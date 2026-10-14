@@ -11,9 +11,11 @@ func TestParseProxyURL(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name:     "triple underscore expansion",
+			// Some providers put routing options in the username with "___":
+			// it is the literal username, sent as is.
+			name:     "triple underscore kept",
 			raw:      "https://user___proxy.example.com___1234___a1b2c3d4e5f6:password@proxy.example.com:8443",
-			wantUser: "erio:proxy.example.com:5001:gXJTnq2rsQhI2i",
+			wantUser: "user___proxy.example.com___1234___a1b2c3d4e5f6",
 			wantPass: "password",
 		},
 		{
