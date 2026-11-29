@@ -71,6 +71,7 @@ type Config struct {
 	AllowPrivateUpstream bool
 	EnableWebSocket      bool
 	ShouldCompressZstd   func(req *http.Request, body []byte) bool
+	ZstdWindowSize       int
 	Logger               *slog.Logger
 }
 
@@ -127,6 +128,7 @@ type wsConnectSpec struct {
 
 type httpResponseMeta struct {
 	Status  int         `json:"status"`
+	Version string      `json:"version,omitempty"`
 	Headers [][2]string `json:"headers"`
 }
 
@@ -154,7 +156,15 @@ func New(cfg Config) *Manager {
 		loopbackClient: execfetch.NoRedirects(&http.Client{Transport: tr}),
 		encPool: sync.Pool{
 			New: func() any {
-				enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+				opts := []zstd.EOption{
+					zstd.WithEncoderLevel(zstd.SpeedDefault),
+					zstd.WithEncoderCRC(false),
+					zstd.WithSingleSegment(false),
+				}
+				if cfg.ZstdWindowSize > 0 {
+					opts = append(opts, zstd.WithWindowSize(cfg.ZstdWindowSize))
+				}
+				enc, err := zstd.NewWriter(nil, opts...)
 				if err != nil {
 					panic(err)
 				}
@@ -254,13 +264,18 @@ func (m *Manager) RoundTripperForAccount(proxy *core.ProxyRef, accountID int64) 
 	}
 }
 
-// CompressZstd compresses plain at Zstandard SpeedDefault (level 3) using the
-// manager's pooled encoders.
+// CompressZstd compresses plain as a streaming Zstandard frame at SpeedDefault
+// (level 3, Single_Segment=0, Content_Checksum=0), matching libzstd
+// `zstd::stream::encode_all(..., 3)` in official Rust clients.
 func (m *Manager) CompressZstd(plain []byte) []byte {
+	var buf bytes.Buffer
+	buf.Grow(len(plain)/2 + 64)
 	enc := m.encPool.Get().(*zstd.Encoder)
-	out := enc.EncodeAll(plain, make([]byte, 0, len(plain)/2+64))
+	enc.Reset(&buf)
+	_, _ = enc.Write(plain)
+	_ = enc.Close()
 	m.encPool.Put(enc)
-	return out
+	return buf.Bytes()
 }
 
 // StopActiveProcess stops the currently running child process (if any) without
@@ -634,18 +649,30 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if statusText != "" {
 		statusLine += " " + statusText
 	}
+	proto, protoMajor, protoMinor := parseHTTPVersion(respMeta.Version)
 	return &http.Response{
 		Status:        statusLine,
 		StatusCode:    respMeta.Status,
-		Proto:         "HTTP/2.0",
-		ProtoMajor:    2,
-		ProtoMinor:    0,
+		Proto:         proto,
+		ProtoMajor:    protoMajor,
+		ProtoMinor:    protoMinor,
 		Header:        upHeader,
 		Body:          bodyReader,
 		ContentLength: cl,
 		Uncompressed:  uncompressed,
 		Request:       req,
 	}, nil
+}
+
+func parseHTTPVersion(ver string) (proto string, major, minor int) {
+	switch strings.ToUpper(strings.TrimSpace(ver)) {
+	case "HTTP/2", "HTTP/2.0":
+		return "HTTP/2.0", 2, 0
+	case "HTTP/1.0":
+		return "HTTP/1.0", 1, 0
+	default:
+		return "HTTP/1.1", 1, 1
+	}
 }
 
 func (rt *RoundTripper) sendLoopbackHTTP(ctx context.Context, proc *bridgeProc, metaHeader string, body []byte) (*http.Response, error) {
