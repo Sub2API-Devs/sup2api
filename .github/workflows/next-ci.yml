@@ -247,6 +247,23 @@ jobs:
             next/**/go.sum
       - name: Verify the Go version matches next/go.work
         run: sh .github/next-ci/next-go-version.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: codex-cli (Rust transport bridge)
+        working-directory: next/codex-cli
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --release --locked
+          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-codex-cli
+      - name: grok-cli (Rust transport bridge)
+        working-directory: next/grok-cli
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --release --locked
+          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-grok-cli
       # Guard before the full run: prove the database cases really execute.
       # TestCoreMigrationsApplyAndAreIdempotent calls testutil.DB(t) on its
       # first line, so a SKIP here means TEST_DATABASE_URL never reached the
