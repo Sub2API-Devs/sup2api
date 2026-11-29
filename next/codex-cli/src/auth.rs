@@ -500,7 +500,15 @@ pub fn save_account_to_file(path: &Path, acc: &mut StoredAccount) -> Result<(), 
     );
     let tmp_path = parent.join(tmp_name);
     {
-        let mut f = fs::File::create(&tmp_path)
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp_path)
             .map_err(|e| format!("create temp credentials {}: {e}", tmp_path.display()))?;
         #[cfg(unix)]
         {

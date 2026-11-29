@@ -12,23 +12,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
 // Credential refresh (CONTRACTS §48): the plugin describes the request and
 // reads the answer; the core decides when, sends it through the account's
 // proxy under a cluster lock and saves the patch (the refresh token rotates).
-
-// terminalRefreshCodes mean the refresh token can never work again: the
-// account has to be authorized again.
-var terminalRefreshCodes = map[string]bool{
-	"invalid_grant":             true,
-	"invalid_refresh_token":     true,
-	"token_expired":             true,
-	"refresh_token_expired":     true,
-	"refresh_token_invalidated": true,
-	"refresh_token_reused":      true,
-}
 
 type refreshRequestBody struct {
 	ClientID      string `json:"client_id"`
@@ -98,9 +88,9 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 		code := oauthErrorCode(in.GetBody())
 		msg := fmt.Sprintf("token endpoint status %d / 令牌端点返回状态 %d: %s", st, st, textutil.Clip(string(in.GetBody()), 300))
 		switch {
-		case terminalRefreshCodes[code]:
+		case oauthutil.IsTerminalRefreshCode(code):
 			return refreshError(pluginv1.RefreshResult_ERROR_TYPE_AUTH_REJECTED, "refresh token refused ("+code+"); authorize the account again / 刷新令牌被拒绝，需重新授权: "+msg), nil
-		case code == "invalid_client":
+		case strings.EqualFold(code, "invalid_client"):
 			return refreshError(pluginv1.RefreshResult_ERROR_TYPE_AUTH_REJECTED, "OAuth client refused (invalid_client): configuration error; authorize the account again / 客户端配置错误，请重新授权: "+msg), nil
 		case st == http.StatusUnauthorized:
 			return refreshError(pluginv1.RefreshResult_ERROR_TYPE_AUTH_REJECTED, "refresh token refused; authorize the account again / 刷新令牌被拒绝，需重新授权: "+msg), nil
@@ -147,20 +137,14 @@ func refreshError(t pluginv1.RefreshResult_ErrorType, msg string) *pluginv1.Refr
 // {"error":"invalid_grant"} form, OpenAI's {"error":{"code"|"type"}} form,
 // or a top-level code / error_code. Empty when there is none.
 func oauthErrorCode(body []byte) string {
+	if code, _ := oauthutil.ExtractError(body); code != "" {
+		return code
+	}
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ""
 	}
-	e := gjson.GetBytes(body, "error")
-	if e.Type == gjson.String {
-		return strings.TrimSpace(e.String())
-	}
-	for _, r := range []gjson.Result{e.Get("code"), e.Get("type"), gjson.GetBytes(body, "code"), gjson.GetBytes(body, "error_code")} {
-		if s := strings.TrimSpace(r.String()); s != "" && (terminalRefreshCodes[s] || s == "invalid_client") {
-			return s
-		}
-	}
-	for _, r := range []gjson.Result{e.Get("code"), gjson.GetBytes(body, "code"), gjson.GetBytes(body, "error_code"), e.Get("type")} {
-		if s := strings.TrimSpace(r.String()); s != "" {
+	for _, k := range []string{"code", "error_code"} {
+		if s := strings.TrimSpace(gjson.GetBytes(body, k).String()); s != "" {
 			return s
 		}
 	}

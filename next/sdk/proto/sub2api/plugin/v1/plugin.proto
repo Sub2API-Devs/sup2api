@@ -50,6 +50,28 @@ message InitHostRequest {
 message InitHostResponse {
   bool ready = 1;
   string message = 2;
+  // Optional plugin-owned local HTTP transport bridge (for plugins granted both
+  // "exec" and "net" that supervise a dedicated helper CLI process).
+  UpstreamTransport upstream_transport = 3;
+}
+
+message UpstreamTransport {
+  // "unix" (socket path inside PLUGIN_UNIX_SOCKET_DIR) or "tcp" (loopback).
+  string network = 1;
+  string address = 2;
+  // Per-process random auth token sent in X-Sub2api-Bridge-Token.
+  string token = 3;
+  // Optional declarative Zstd request-body compression rule.
+  ZstdCompressionRule zstd = 4;
+}
+
+message ZstdCompressionRule {
+  // All non-empty selectors must match; applies only to POST without Content-Encoding.
+  repeated string hosts = 1;
+  repeated string path_suffixes = 2;
+  bool json_only = 3;
+  int32 min_bytes = 4;
+  int32 window_size = 5;
 }
 
 message ConfigureRequest {

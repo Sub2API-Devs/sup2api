@@ -1,7 +1,7 @@
 /// Encodes `input` as a valid RFC 8878 Zstandard single-segment frame using
 /// uncompressed `Raw_Block` chunks (<= 128 KiB each).
 ///
-/// Note: When invoked via the Go core bridge (`codextransport`), request bodies
+/// Note: When invoked via the Go core bridge (`clitransport`), request bodies
 /// are pre-compressed at Zstandard level 3 (`klauspost/compress/zstd`) and arrive
 /// with `Content-Encoding: zstd` already set, bypassing this fallback encoder.
 /// This encoder ensures standalone CLI calls (`sub2api-codex-cli request --compress-zstd`)

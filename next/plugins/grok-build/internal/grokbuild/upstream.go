@@ -1,6 +1,7 @@
 package grokbuild
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,13 +23,16 @@ import (
 )
 
 func accountCredentials(acc *pluginv1.Account) (credentials, error) {
+	if acc == nil {
+		return credentials{}, status.Error(codes.FailedPrecondition, "account required")
+	}
 	typ := acc.GetType()
 	if !knownType(typ) {
 		return credentials{}, status.Errorf(codes.FailedPrecondition, "account %d: unsupported account type %q", acc.GetId(), typ)
 	}
-	c, err := parseCredentials(acc.GetCredentialsJson())
+	c, err := decodeAccountConfig(acc)
 	if err != nil {
-		return c, status.Errorf(codes.InvalidArgument, "account %d: parse credentials: %v", acc.GetId(), err)
+		return c, err
 	}
 	if c.effectiveToken(typ) == "" {
 		return c, status.Errorf(codes.FailedPrecondition, "account %d has no access_token or api_key / 账号缺少凭证，请重新授权", acc.GetId())
@@ -37,50 +41,42 @@ func accountCredentials(acc *pluginv1.Account) (credentials, error) {
 }
 
 func (p *Plugin) resolveBaseURL(typ string, c credentials) string {
-	if c.BaseURL != "" {
-		return c.BaseURL
-	}
-	if s := p.settings.Load(); s != nil && s.BaseURL != "" {
-		return s.BaseURL
-	}
+	fallback := p.ep.APIBase
 	if isOAuthType(typ) {
-		return p.ep.CLIBase
+		fallback = p.ep.CLIBase
 	}
-	return p.ep.APIBase
+	return cmp.Or(c.BaseURL, fallback)
 }
 
 func (p *Plugin) resolveIdentity(c credentials) (ver, ident, ua string) {
-	s := p.settings.Load()
-	ver = c.ClientVersion
-	if ver == "" && s != nil {
-		ver = s.ClientVersion
+	var s Settings
+	if loaded := p.settings.Load(); loaded != nil {
+		s = *loaded
 	}
-	if ver == "" {
-		ver = OfficialCLIVersion
-	}
-	ident = c.ClientIdentifier
-	if ident == "" && s != nil {
-		ident = s.ClientIdentifier
-	}
-	if ident == "" {
-		ident = OfficialClientIdent
-	}
-	ua = c.UserAgent
-	if ua == "" && s != nil {
-		ua = s.UserAgent
-	}
-	if ua == "" {
-		ua = defaultUserAgent(ident, ver)
-	}
+	ver = cmp.Or(c.ClientVersion, s.ClientVersion, OfficialCLIVersion)
+	ident = cmp.Or(c.ClientIdentifier, s.ClientIdentifier, OfficialClientIdent)
+	ua = cmp.Or(c.UserAgent, s.UserAgent, defaultUserAgent(ident, ver))
 	return ver, ident, ua
 }
 
-func isCLIProxyTarget(rawURL string) bool {
+func (p *Plugin) isCLIProxyTarget(rawURL string) bool {
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(u.Hostname()), "cli-chat-proxy.grok.com")
+	if strings.EqualFold(strings.TrimSpace(u.Hostname()), "cli-chat-proxy.grok.com") {
+		return true
+	}
+	if p.ep.CLIBase != "" && p.ep.CLIBase != p.ep.APIBase {
+		if cliURL, err := url.Parse(p.ep.CLIBase); err == nil && cliURL.Host != "" {
+			cliPrefix := strings.TrimRight(p.ep.CLIBase, "/")
+			if strings.EqualFold(u.Host, cliURL.Host) &&
+				(rawURL == cliPrefix || strings.HasPrefix(rawURL, cliPrefix+"/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *Plugin) buildHeaders(typ string, c credentials, targetURL, accept, contentType string) map[string]string {
@@ -96,10 +92,10 @@ func (p *Plugin) buildHeaders(typ string, c credentials, targetURL, accept, cont
 		h["content-type"] = contentType
 	}
 	// Official xai-org/grok-build v1.0.45 identity headers:
-	// `x-xai-token-auth` and `x-authenticateresponse` are stamped strictly on
-	// `cli-chat-proxy.grok.com`, while `x-grok-client-*` headers identify the
-	// client across both `cli-chat-proxy.grok.com` and `api.x.ai`.
-	if isCLIProxyTarget(targetURL) {
+	// `x-xai-token-auth` and `x-authenticateresponse` are stamped strictly for
+	// non-API-Key accounts targeting `cli-chat-proxy.grok.com`, while
+	// `x-grok-client-*` headers identify the client across both endpoints.
+	if typ != TypeAPIKey && p.isCLIProxyTarget(targetURL) {
 		h["x-authenticateresponse"] = OfficialAuthResp
 		h["x-xai-token-auth"] = OfficialTokenAuth
 	}
@@ -184,7 +180,7 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	}
 
 	targetURL := joinBasePath(base, relPath)
-	cliProxy := isCLIProxyTarget(targetURL)
+	cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
 	bodyToSend, err := rewriteGrokBody(proto, rawBody, isStream, cliProxy)
 	if err != nil {
 		return nil, err
@@ -275,7 +271,7 @@ func (p *Plugin) stampSamplingHeaders(headers map[string]string, accountID, apiK
 	headers["x-grok-conv-id"] = deriveConvID(accountID, apiKeyID, body)
 	headers["x-grok-session-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "session", "")
 	headers["x-grok-agent-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "agent", "")
-	headers["x-grok-req-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "req", strconv.FormatInt(p.now().UnixNano(), 10)+":"+shortBodyDigest(body))
+	headers["x-grok-req-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "req", strconv.FormatInt(p.currentTime().UnixNano(), 10)+":"+shortBodyDigest(body))
 	if cliProxy && model != "" && paramoverride.ValidHeaderValue(model) {
 		headers["x-grok-model-override"] = model
 	}
@@ -379,6 +375,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		usageProto = ProtocolChat
 	} else {
 		targetURL = joinBasePath(base, "/responses")
+		cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
 		payload := map[string]any{
 			"model": model,
 			"input": []map[string]any{
@@ -390,7 +387,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 			"stream": true,
 			"store":  false,
 		}
-		if isCLIProxyTarget(targetURL) {
+		if cliProxy {
 			payload["include"] = []string{"reasoning.encrypted_content"}
 		}
 		body, _ = json.Marshal(payload)
@@ -401,8 +398,9 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	if useChat {
 		accept = ""
 	}
+	cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
 	headers := p.buildHeaders(typ, c, targetURL, accept, "application/json")
-	p.stampSamplingHeaders(headers, acc.GetId(), 0, body, model, isCLIProxyTarget(targetURL))
+	p.stampSamplingHeaders(headers, acc.GetId(), 0, body, model, cliProxy)
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           targetURL,

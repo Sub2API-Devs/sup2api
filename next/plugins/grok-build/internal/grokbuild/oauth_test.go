@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -95,7 +96,19 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+
+	// Whitespace-only body decodes cleanly via decodeBody.
+	wsResp, err := p.HandleHTTP(context.Background(), &pluginv1.HTTPRequest{
+		Method:    http.MethodPost,
+		Path:      "/auth/oauth/start",
+		RoutePath: "/auth/oauth/start",
+		Caller:    &pluginv1.Caller{UserId: 1},
+		Body:      []byte("   \n\t "),
+	})
+	if err != nil || wsResp.GetStatus() != http.StatusOK {
+		t.Fatalf("whitespace body start failed: status=%d err=%v body=%s", wsResp.GetStatus(), err, string(wsResp.GetBody()))
+	}
 
 	startResp := callRoute(t, h, "/auth/oauth/start", map[string]any{"team": true})
 	if startResp.GetStatus() != http.StatusOK {
@@ -109,17 +122,53 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 		t.Fatalf("expected principal_type=Team and non-empty nonce in authorize_url: %s", authURL)
 	}
 
+	// Empty state MUST be rejected (no empty-state bypass!).
+	emptyStateResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
+		"session_id":   sid,
+		"code":         "auth-code-1",
+		"proxy_ticket": "ticket-1",
+	})
+	if emptyStateResp.GetStatus() != http.StatusBadRequest || gjson.GetBytes(emptyStateResp.GetBody(), "error.code").String() != "state_mismatch" {
+		t.Fatalf("expected 400 state_mismatch on empty state, got %d %s", emptyStateResp.GetStatus(), string(emptyStateResp.GetBody()))
+	}
+
 	// State mismatch must be rejected.
 	badResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
 		"session_id":   sid,
 		"callback_url": "http://127.0.0.1:56121/callback?code=auth-code-1&state=wrong",
 		"proxy_ticket": "ticket-1",
 	})
-	if badResp.GetStatus() != http.StatusBadRequest {
-		t.Fatalf("expected 400 on state mismatch, got %d", badResp.GetStatus())
+	if badResp.GetStatus() != http.StatusBadRequest || gjson.GetBytes(badResp.GetBody(), "error.code").String() != "state_mismatch" {
+		t.Fatalf("expected 400 state_mismatch, got %d %s", badResp.GetStatus(), string(badResp.GetBody()))
 	}
 
-	// Valid exchange returns normalized credentials.
+	// Cross-user hijacking attempt must fail as session_expired without consuming User 1's session.
+	hijackResp := h.DoAs(2, http.MethodPost, "/auth/oauth/exchange", nil, map[string]any{
+		"session_id":   sid,
+		"callback_url": "http://127.0.0.1:56121/callback?code=auth-code-1&state=" + state,
+		"proxy_ticket": "ticket-1",
+	})
+	if hijackResp.GetStatus() != http.StatusBadRequest || gjson.GetBytes(hijackResp.GetBody(), "error.code").String() != "session_expired" {
+		t.Fatalf("expected cross-user exchange to fail as session_expired, got %d %s", hijackResp.GetStatus(), string(hijackResp.GetBody()))
+	}
+
+	// Callback error with matching state ends session when access_denied.
+	denyStart := callRoute(t, h, "/auth/oauth/start", map[string]any{})
+	denySid := gjson.GetBytes(denyStart.GetBody(), "data.session_id").String()
+	denyURL, _ := url.Parse(gjson.GetBytes(denyStart.GetBody(), "data.authorize_url").String())
+	denyState := denyURL.Query().Get("state")
+	denyResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
+		"session_id":   denySid,
+		"callback_url": "http://127.0.0.1:56121/callback?error=access_denied&error_description=User+cancelled&state=" + denyState,
+		"proxy_ticket": "ticket-1",
+	})
+	if denyResp.GetStatus() != http.StatusBadRequest ||
+		gjson.GetBytes(denyResp.GetBody(), "error.code").String() != "access_denied" ||
+		!strings.Contains(string(denyResp.GetBody()), "User cancelled") {
+		t.Fatalf("expected access_denied with error_description, got %d %s", denyResp.GetStatus(), string(denyResp.GetBody()))
+	}
+
+	// Original User 1 session is still intact and valid exchange returns normalized credentials.
 	exResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
 		"session_id":   sid,
 		"callback_url": "http://127.0.0.1:56121/callback?code=auth-code-1&state=" + state,
@@ -138,6 +187,7 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 
 func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 	pollCount := 0
+	var lastTokenHeaders http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
@@ -153,6 +203,7 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 		case "/oauth2/device/verify", "/oauth2/device/approve":
 			w.WriteHeader(http.StatusOK)
 		case "/oauth2/token":
+			lastTokenHeaders = r.Header.Clone()
 			if r.Header.Get("x-grok-client-surface") != "ui" {
 				http.Error(w, "missing x-grok-client-surface", http.StatusBadRequest)
 				return
@@ -176,23 +227,54 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+	curNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	p.fixedNowUnixNano.Store(curNow.UnixNano())
+	advance := func(d time.Duration) {
+		curNow = curNow.Add(d)
+		p.fixedNowUnixNano.Store(curNow.UnixNano())
+	}
 
-	// Device start + pending + complete.
-	st := callRoute(t, h, "/auth/device/start", map[string]any{"proxy_ticket": "t1"})
+	// Unauthenticated start requests must return 401.
+	if unauth := h.DoAs(0, http.MethodPost, "/auth/device/start", nil, map[string]any{"proxy_ticket": "t1"}); unauth.GetStatus() != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated device start, got %d", unauth.GetStatus())
+	}
+
+	// Device start + poll lock validation + cross-user protection + throttle + complete.
+	st := callRoute(t, h, "/auth/device/start", map[string]any{"proxy_ticket": "t1", "team": true})
 	if st.GetStatus() != http.StatusOK {
 		t.Fatalf("device start failed: %d %s", st.GetStatus(), string(st.GetBody()))
 	}
 	sid := gjson.GetBytes(st.GetBody(), "data.session_id").String()
+	if !pluginsdk.ValidLockName(devicePollLockName(sid)) {
+		t.Fatalf("invalid lock name %q", devicePollLockName(sid))
+	}
+
+	// Another user polling User 1's session gets session_expired without hitting upstream.
+	foreignPoll := h.DoAs(2, http.MethodPost, "/auth/device/poll", nil, map[string]any{"session_id": sid, "proxy_ticket": "t1"})
+	if foreignPoll.GetStatus() != http.StatusBadRequest || pollCount != 0 {
+		t.Fatalf("foreign user poll should fail before lock/upstream: status=%d pollCount=%d", foreignPoll.GetStatus(), pollCount)
+	}
 
 	p1 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
 	if gjson.GetBytes(p1.GetBody(), "data.status").String() != "pending" || gjson.GetBytes(p1.GetBody(), "data.interval").Int() != 10 {
 		t.Fatalf("expected slow_down to bump interval to 10, got %s", string(p1.GetBody()))
 	}
+
+	// Polling again after only 2s is throttled locally via LastPollMs without hitting upstream!
+	advance(2 * time.Second)
+	throttled := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
+	if gjson.GetBytes(throttled.GetBody(), "data.status").String() != "pending" || pollCount != 1 {
+		t.Fatalf("expected early poll to be throttled locally: pollCount=%d body=%s", pollCount, string(throttled.GetBody()))
+	}
+
+	advance(10 * time.Second)
 	p2 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
 	if gjson.GetBytes(p2.GetBody(), "data.status").String() != "pending" || gjson.GetBytes(p2.GetBody(), "data.interval").Int() != 10 {
 		t.Fatalf("expected persisted interval 10 on subsequent pending poll, got %s", string(p2.GetBody()))
 	}
+
+	advance(10 * time.Second)
 	p3 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
 	if gjson.GetBytes(p3.GetBody(), "data.status").String() != "complete" {
 		t.Fatalf("expected complete, got %s", string(p3.GetBody()))
@@ -204,13 +286,29 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 		t.Fatalf("expected 401 for invalid sso, got %d", badSSO.GetStatus())
 	}
 
-	// SSO valid converted to OAuth token bundle.
-	okSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "sso=valid-sso", "proxy_ticket": "t1"})
+	// SSO valid converted to OAuth token bundle with identity overrides forwarded and applied!
+	okSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{
+		"sso_token":         "sso=valid-sso",
+		"proxy_ticket":      "t1",
+		"client_version":    "1.9.0",
+		"client_identifier": "grok-sso-cli",
+		"user_agent":        "grok-sso-cli/1.9.0",
+	})
 	if okSSO.GetStatus() != http.StatusOK {
 		t.Fatalf("sso convert failed: %d %s", okSSO.GetStatus(), string(okSSO.GetBody()))
 	}
 	if got := gjson.GetBytes(okSSO.GetBody(), "data.credentials.access_token").String(); got != "at-dev" {
 		t.Fatalf("unexpected sso converted token: %q", got)
+	}
+	if gjson.GetBytes(okSSO.GetBody(), "data.credentials.client_version").String() != "1.9.0" ||
+		gjson.GetBytes(okSSO.GetBody(), "data.credentials.client_identifier").String() != "grok-sso-cli" ||
+		gjson.GetBytes(okSSO.GetBody(), "data.credentials.user_agent").String() != "grok-sso-cli/1.9.0" {
+		t.Fatalf("sso convert did not apply identity overrides: %s", string(okSSO.GetBody()))
+	}
+	if lastTokenHeaders.Get("x-grok-client-version") != "1.9.0" ||
+		lastTokenHeaders.Get("x-grok-client-identifier") != "grok-sso-cli" ||
+		lastTokenHeaders.Get("User-Agent") != "grok-sso-cli/1.9.0" {
+		t.Fatalf("sso convert did not send identity overrides on token request: %v", lastTokenHeaders)
 	}
 }
 

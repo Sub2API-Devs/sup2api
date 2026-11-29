@@ -233,6 +233,73 @@ func TestPackChecks(t *testing.T) {
 	runFail(t, "nope")
 }
 
+func TestPackExecHelpers(t *testing.T) {
+	const m = `{
+  "apiVersion": 1, "key": "codexx", "name": {"en": "Codex"}, "version": "0.1.0",
+  "publisher": "tester", "runtime": "grpc", "entry": {"grpc": {"binaries": "runtimes/{os}-{arch}/plugin"}},
+  "hostCompat": ">=0.1.0 <0.2.0", "capabilities": [{"id": "http.routes.v1"}],
+  "hostPermissions": [{"id": "exec", "scope": {"binaries": ["runtimes/{os}-{arch}/sub2api-codex-cli"]}}]
+}`
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "manifest.json"), m)
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "plugin"), "ELF-amd64")
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "plugin"), "ELF-arm64")
+
+	// Without --require-exec-helpers, missing helpers emit warnings but allow test/dev packing.
+	var outBuf, errBuf bytes.Buffer
+	if code := run([]string{"pack", "--dir", dir, "--out-dir", t.TempDir()}, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("pack without --require-exec-helpers failed: %d %s", code, errBuf.String())
+	}
+	for _, wantWarn := range []string{
+		"warning: exec helper binary runtimes/linux-amd64/sub2api-codex-cli missing",
+		"warning: exec helper binary runtimes/linux-arm64/sub2api-codex-cli missing",
+	} {
+		if !strings.Contains(errBuf.String(), wantWarn) {
+			t.Fatalf("stderr %q missing %q", errBuf.String(), wantWarn)
+		}
+	}
+
+	// With --require-exec-helpers, missing helpers fail across all packed runtime platforms.
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-amd64/sub2api-codex-cli (exec helper binary)") ||
+		!strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+		t.Fatalf("require-exec-helpers msg = %s", msg)
+	}
+
+	// Stage only linux-amd64 helper: single-arch --exec-platforms linux/amd64 succeeds,
+	// full multi-arch --require-exec-helpers still fails on missing linux-arm64.
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "sub2api-codex-cli"), "ELF-cli-amd64")
+	runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers", "--exec-platforms", "linux/amd64")
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers", "--exec-platforms", "linux/arm64"); !strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+		t.Fatalf("exec-platforms arm64 msg = %s", msg)
+	}
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+		t.Fatalf("multi-arch require-exec-helpers msg = %s", msg)
+	}
+
+	// Stage linux-arm64 helper too: full multi-arch --require-exec-helpers succeeds,
+	// packs both helpers with executable 0755 permissions, and verifies after signing.
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "sub2api-codex-cli"), "ELF-cli-arm64")
+	pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"))
+	zr, err := zip.OpenReader(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]os.FileMode{}
+	for _, f := range zr.File {
+		modes[f.Name] = f.Mode().Perm()
+	}
+	zr.Close()
+	for _, want := range []string{"runtimes/linux-amd64/sub2api-codex-cli", "runtimes/linux-arm64/sub2api-codex-cli"} {
+		if modes[want] != 0o755 {
+			t.Fatalf("%s mode = %o, want 0755", want, modes[want])
+		}
+	}
+	keys := t.TempDir()
+	runOK(t, "keygen", "--key-id", "dev-exec", "--out", keys)
+	runOK(t, "sign", "--key", filepath.Join(keys, "dev-exec.key"), "--key-id", "dev-exec", pkg)
+	runOK(t, "verify", "--pub", filepath.Join(keys, "dev-exec.pub"), pkg)
+}
+
 // Account types are top-level (ARCHITECTURE 6.6): their form is a native
 // component, packed with the native UI, and they need platforms,
 // upstreamFields, the platform adapter capability and the platform.register

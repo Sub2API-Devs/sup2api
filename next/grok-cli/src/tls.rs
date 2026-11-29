@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -8,10 +8,15 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use ring::digest::{Context as DigestContext, SHA256};
 use rustls_pki_types::CertificateDer;
-use tokio::net::lookup_host;
 use url::Url;
 
 const MAX_EXTRA_CA_BYTES: u64 = 1024 * 1024;
+
+const SYSTEM_DEFAULT_CERT_DIRS: &[&str] = &[
+    "/etc/ssl/certs",
+    "/etc/pki/tls/certs",
+    "/usr/share/ca-certificates",
+];
 
 static PROVIDER_INIT: OnceLock<()> = OnceLock::new();
 static EXTRA_CA_CACHE: OnceLock<ExtraCaBundle> = OnceLock::new();
@@ -31,10 +36,167 @@ impl ExtraCaBundle {
     }
 }
 
+struct CaBundleBuilder {
+    certs: Vec<reqwest::Certificate>,
+    hasher: DigestContext,
+}
+
+impl CaBundleBuilder {
+    fn new() -> Self {
+        Self {
+            certs: Vec::new(),
+            hasher: DigestContext::new(&SHA256),
+        }
+    }
+
+    fn append_pem_bytes(&mut self, raw: &[u8], source: &str) {
+        const BEGIN_TAG: &str = "-----BEGIN CERTIFICATE-----";
+        const END_TAG: &str = "-----END CERTIFICATE-----";
+
+        let text = String::from_utf8_lossy(raw);
+        let mut rest = text.as_ref();
+
+        while let Some(start) = rest.find(BEGIN_TAG) {
+            let after_begin = &rest[start + BEGIN_TAG.len()..];
+            let Some(end_rel) = after_begin.find(END_TAG) else {
+                eprintln!(
+                    "sub2api-grok-cli: warning: truncated PEM certificate block in {source}; skipping"
+                );
+                break;
+            };
+            let b64_body: String = after_begin[..end_rel]
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            rest = &after_begin[end_rel + END_TAG.len()..];
+
+            let der = match BASE64_STANDARD.decode(b64_body.as_bytes()) {
+                Ok(d) if !d.is_empty() => d,
+                Ok(_) => {
+                    eprintln!(
+                        "sub2api-grok-cli: warning: skipping empty certificate block in {source}"
+                    );
+                    continue;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "sub2api-grok-cli: warning: skipping malformed base64 certificate in {source}: {err}"
+                    );
+                    continue;
+                }
+            };
+
+            let mut verifier_store = rustls::RootCertStore::empty();
+            if let Err(err) = verifier_store.add(CertificateDer::from(der.as_slice())) {
+                eprintln!(
+                    "sub2api-grok-cli: warning: skipping invalid X.509 certificate in {source}: {err}"
+                );
+                continue;
+            }
+
+            match reqwest::Certificate::from_der(&der) {
+                Ok(cert) => {
+                    self.hasher.update(&(der.len() as u32).to_le_bytes());
+                    self.hasher.update(&der);
+                    self.certs.push(cert);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "sub2api-grok-cli: warning: skipping malformed certificate in {source}: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn append_file(&mut self, path: &Path) {
+        let label = path.display().to_string();
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("sub2api-grok-cli: warning: cannot stat extra CA file {label}: {err}");
+                return;
+            }
+        };
+        if !meta.is_file() {
+            return;
+        }
+        if meta.len() > MAX_EXTRA_CA_BYTES {
+            eprintln!(
+                "sub2api-grok-cli: warning: extra CA file {label} exceeds 1 MiB limit ({} bytes); ignoring",
+                meta.len()
+            );
+            return;
+        }
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("sub2api-grok-cli: warning: cannot read extra CA file {label}: {err}");
+                return;
+            }
+        };
+        if bytes.len() as u64 > MAX_EXTRA_CA_BYTES {
+            eprintln!(
+                "sub2api-grok-cli: warning: extra CA file {label} exceeds 1 MiB limit ({} bytes); ignoring",
+                bytes.len()
+            );
+            return;
+        }
+        self.append_pem_bytes(&bytes, &label);
+    }
+
+    fn append_dir(&mut self, dir: &Path) {
+        let entries = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => {
+                eprintln!(
+                    "sub2api-grok-cli: warning: cannot read SSL_CERT_DIR {}: {err}",
+                    dir.display()
+                );
+                return;
+            }
+        };
+        let mut files: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| is_pem_or_crt_file(p) && fs::metadata(p).is_ok_and(|m| m.is_file()))
+            .collect();
+        files.sort();
+        for file in files {
+            self.append_file(&file);
+        }
+    }
+
+    fn finish(self) -> ExtraCaBundle {
+        if self.certs.is_empty() {
+            return ExtraCaBundle::empty();
+        }
+        let digest = self.hasher.finish();
+        let hash = u64::from_le_bytes(digest.as_ref()[..8].try_into().unwrap());
+        ExtraCaBundle {
+            certs: Arc::new(self.certs),
+            hash,
+        }
+    }
+}
+
 pub fn ensure_rustls_crypto_provider() {
     PROVIDER_INIT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
+}
+
+pub fn is_system_default_cert_dir(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let clean = normalized.trim().trim_end_matches('/');
+    SYSTEM_DEFAULT_CERT_DIRS.contains(&clean)
+}
+
+fn is_pem_or_crt_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pem") || ext.eq_ignore_ascii_case("crt"))
 }
 
 /// Resolves the custom CA path following official `xai-grok-extra-ca` precedence:
@@ -64,122 +226,62 @@ pub fn resolve_extra_ca_path(
 /// Parses individual PEM certificate blocks, eagerly validating each X.509 DER
 /// entry against `rustls::RootCertStore` so malformed certificates are warned
 /// and skipped instead of breaking `reqwest::Client::build` (`xai-grok-extra-ca` parity).
+#[cfg(test)]
 pub fn parse_extra_ca_pem_bytes(raw: &[u8], source: &str) -> ExtraCaBundle {
-    const BEGIN_TAG: &str = "-----BEGIN CERTIFICATE-----";
-    const END_TAG: &str = "-----END CERTIFICATE-----";
-
-    let text = String::from_utf8_lossy(raw);
-    let mut certs = Vec::new();
-    let mut hasher = DigestContext::new(&SHA256);
-    let mut rest = text.as_ref();
-
-    while let Some(start) = rest.find(BEGIN_TAG) {
-        let after_begin = &rest[start + BEGIN_TAG.len()..];
-        let Some(end_rel) = after_begin.find(END_TAG) else {
-            eprintln!(
-                "sub2api-grok-cli: warning: truncated PEM certificate block in {source}; skipping"
-            );
-            break;
-        };
-        let b64_body: String = after_begin[..end_rel]
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        rest = &after_begin[end_rel + END_TAG.len()..];
-
-        let der = match BASE64_STANDARD.decode(b64_body.as_bytes()) {
-            Ok(d) if !d.is_empty() => d,
-            Ok(_) => {
-                eprintln!(
-                    "sub2api-grok-cli: warning: skipping empty certificate block in {source}"
-                );
-                continue;
-            }
-            Err(err) => {
-                eprintln!(
-                    "sub2api-grok-cli: warning: skipping malformed base64 certificate in {source}: {err}"
-                );
-                continue;
-            }
-        };
-
-        let mut verifier_store = rustls::RootCertStore::empty();
-        if let Err(err) = verifier_store.add(CertificateDer::from(der.as_slice())) {
-            eprintln!(
-                "sub2api-grok-cli: warning: skipping invalid X.509 certificate in {source}: {err}"
-            );
-            continue;
-        }
-
-        match reqwest::Certificate::from_der(&der) {
-            Ok(cert) => {
-                hasher.update(&(der.len() as u32).to_le_bytes());
-                hasher.update(&der);
-                certs.push(cert);
-            }
-            Err(err) => {
-                eprintln!(
-                    "sub2api-grok-cli: warning: skipping malformed certificate in {source}: {err}"
-                );
-            }
-        }
-    }
-
-    if certs.is_empty() {
-        return ExtraCaBundle::empty();
-    }
-    let digest = hasher.finish();
-    let hash = u64::from_le_bytes(digest.as_ref()[..8].try_into().unwrap());
-    ExtraCaBundle {
-        certs: Arc::new(certs),
-        hash,
-    }
+    let mut builder = CaBundleBuilder::new();
+    builder.append_pem_bytes(raw, source);
+    builder.finish()
 }
 
 pub fn load_extra_ca_from_path(path: &Path) -> ExtraCaBundle {
-    let label = path.display().to_string();
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("sub2api-grok-cli: warning: cannot stat extra CA file {label}: {err}");
-            return ExtraCaBundle::empty();
-        }
-    };
-    if meta.len() > MAX_EXTRA_CA_BYTES {
-        eprintln!(
-            "sub2api-grok-cli: warning: extra CA file {label} exceeds 1 MiB limit ({} bytes); ignoring",
-            meta.len()
-        );
+    let mut builder = CaBundleBuilder::new();
+    builder.append_file(path);
+    builder.finish()
+}
+
+/// Resolves and loads extra CA certificates:
+/// - When `GROK_EXTRA_CA_BUNDLE` is explicitly empty/whitespace, disables all extra CA fallback;
+/// - When `GROK_EXTRA_CA_BUNDLE` or `SSL_CERT_FILE` hits an existing regular file, loads it;
+/// - Otherwise scans `SSL_CERT_DIR` (`std::env::split_paths`) across index >= 1 directories
+///   and non-system-default directories for `.pem` / `.crt` files (<= 1 MiB each).
+pub fn resolve_and_load_extra_ca(
+    grok_bundle: Option<&str>,
+    ssl_cert_file: Option<&str>,
+    ssl_cert_dir: Option<&str>,
+) -> ExtraCaBundle {
+    if grok_bundle.is_some_and(|v| v.trim().is_empty()) {
         return ExtraCaBundle::empty();
     }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("sub2api-grok-cli: warning: cannot read extra CA file {label}: {err}");
-            return ExtraCaBundle::empty();
+    if let Some(path) = resolve_extra_ca_path(grok_bundle, ssl_cert_file) {
+        if path.is_file() {
+            return load_extra_ca_from_path(&path);
         }
-    };
-    if bytes.len() as u64 > MAX_EXTRA_CA_BYTES {
-        eprintln!(
-            "sub2api-grok-cli: warning: extra CA file {label} exceeds 1 MiB limit ({} bytes); ignoring",
-            bytes.len()
-        );
-        return ExtraCaBundle::empty();
+        let _ = load_extra_ca_from_path(&path);
     }
-    parse_extra_ca_pem_bytes(&bytes, &label)
+    let Some(dirs_raw) = ssl_cert_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ExtraCaBundle::empty();
+    };
+    let mut builder = CaBundleBuilder::new();
+    for (idx, dir) in env::split_paths(dirs_raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .enumerate()
+    {
+        if idx > 0 || !is_system_default_cert_dir(&dir) {
+            builder.append_dir(&dir);
+        }
+    }
+    builder.finish()
 }
 
 /// Returns the process-wide cached extra CA bundle (`OnceLock`), avoiding
 /// per-request filesystem reads and preserving HTTP/2 connection pooling even
-/// when `GROK_EXTRA_CA_BUNDLE` or `SSL_CERT_FILE` is configured.
+/// when `GROK_EXTRA_CA_BUNDLE`, `SSL_CERT_FILE`, or `SSL_CERT_DIR` is configured.
 pub fn cached_extra_ca() -> &'static ExtraCaBundle {
     EXTRA_CA_CACHE.get_or_init(|| {
         let grok_var = env::var("GROK_EXTRA_CA_BUNDLE").ok();
         let ssl_var = env::var("SSL_CERT_FILE").ok();
-        match resolve_extra_ca_path(grok_var.as_deref(), ssl_var.as_deref()) {
-            Some(path) => load_extra_ca_from_path(&path),
-            None => ExtraCaBundle::empty(),
-        }
+        let dir_var = env::var("SSL_CERT_DIR").ok();
+        resolve_and_load_extra_ca(grok_var.as_deref(), ssl_var.as_deref(), dir_var.as_deref())
     })
 }
 
@@ -208,10 +310,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
             if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
                 return false;
             }
-            if octets[0] >= 224 {
-                return false;
-            }
-            true
+            octets[0] < 224
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -240,10 +339,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                     Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
                 return is_public_ip(IpAddr::V4(v4));
             }
-            if (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xffc0) == 0xfec0 {
-                return false;
-            }
-            true
+            (s[0] & 0xfe00) != 0xfc00 && (s[0] & 0xffc0) != 0xfe80 && (s[0] & 0xffc0) != 0xfec0
         }
     }
 }
@@ -253,14 +349,20 @@ pub fn is_blocked_hostname(clean_host: &str) -> bool {
     lower == "localhost" || lower.ends_with(".localhost")
 }
 
-/// Validates a target or proxy URL against SSRF policy and returns resolved
-/// socket addresses when dialing directly.
-pub async fn check_and_resolve_url(
+fn effective_url_port(url: &Url) -> Option<u16> {
+    url.port_or_known_default()
+        .or_else(|| matches!(url.scheme(), "socks5" | "socks5h").then_some(1080))
+        .filter(|&p| p > 0)
+}
+
+/// Validates a target or proxy URL in memory with zero DNS / network I/O.
+/// Domain DNS resolution and private-IP rebinding defense are enforced at
+/// connection establishment time by `GuardedDnsResolver`.
+pub fn validate_url_policy(
     url: &Url,
     allow_private: bool,
-    proxied: bool,
     allow_userinfo: bool,
-) -> Result<Vec<SocketAddr>, String> {
+) -> Result<(), String> {
     if !allow_userinfo && (!url.username().is_empty() || url.password().is_some()) {
         return Err("invalid URL: embedded credentials are not allowed".to_string());
     }
@@ -274,9 +376,9 @@ pub async fn check_and_resolve_url(
     if clean_host.is_empty() {
         return Err("target URL has empty host".to_string());
     }
-    let Some(port) = url.port_or_known_default() else {
-        return Err("target URL has no port".to_string());
-    };
+    if effective_url_port(url).is_none() {
+        return Err("target URL has no valid port".to_string());
+    }
     if !allow_private && is_blocked_hostname(clean_host) {
         return Err("private or non-public upstream address is not allowed".to_string());
     }
@@ -284,27 +386,98 @@ pub async fn check_and_resolve_url(
         if !allow_private && !is_public_ip(ip) {
             return Err("private or non-public upstream address is not allowed".to_string());
         }
-        return Ok(vec![SocketAddr::new(ip, port)]);
     }
-    if proxied {
-        return Ok(Vec::new());
-    }
-    let resolved: Vec<SocketAddr> = lookup_host((clean_host, port))
-        .await
-        .map_err(|e| format!("resolve {clean_host}:{port}: {e}"))?
-        .collect();
-    if resolved.is_empty() {
-        return Err(format!("resolve {clean_host}:{port}: no addresses"));
-    }
-    if !allow_private && resolved.iter().any(|sa| !is_public_ip(sa.ip())) {
-        return Err("private or non-public upstream address is not allowed".to_string());
-    }
-    Ok(resolved)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asn1_wrap(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if content.len() < 128 {
+            out.push(content.len() as u8);
+        } else if content.len() < 256 {
+            out.push(0x81);
+            out.push(content.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push((content.len() >> 8) as u8);
+            out.push(content.len() as u8);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    fn make_test_ca_pem(cn: &str) -> String {
+        use ring::rand::SystemRandom;
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+
+        let sig_alg = asn1_wrap(
+            0x30,
+            &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02],
+        );
+        let mut atv = vec![0x06, 0x03, 0x55, 0x04, 0x03];
+        atv.extend_from_slice(&asn1_wrap(0x0c, cn.as_bytes()));
+        let name = asn1_wrap(0x30, &asn1_wrap(0x31, &asn1_wrap(0x30, &atv)));
+
+        let mut validity_inner = asn1_wrap(0x17, b"250101000000Z");
+        validity_inner.extend_from_slice(&asn1_wrap(0x17, b"350101000000Z"));
+        let validity = asn1_wrap(0x30, &validity_inner);
+
+        let spki_alg = asn1_wrap(
+            0x30,
+            &[
+                0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
+                0xce, 0x3d, 0x03, 0x01, 0x07,
+            ],
+        );
+        let mut bit_str = vec![0x00];
+        bit_str.extend_from_slice(kp.public_key().as_ref());
+        let mut spki_inner = spki_alg;
+        spki_inner.extend_from_slice(&asn1_wrap(0x03, &bit_str));
+        let spki = asn1_wrap(0x30, &spki_inner);
+
+        let bc_ext = asn1_wrap(
+            0x30,
+            &[
+                0x06, 0x03, 0x55, 0x1d, 0x13, 0x01, 0x01, 0xff, 0x04, 0x05, 0x30, 0x03, 0x01, 0x01,
+                0xff,
+            ],
+        );
+        let exts = asn1_wrap(0xa3, &asn1_wrap(0x30, &bc_ext));
+
+        let mut tbs_inner = Vec::new();
+        tbs_inner.extend_from_slice(&asn1_wrap(0xa0, &[0x02, 0x01, 0x02]));
+        tbs_inner.extend_from_slice(&[0x02, 0x01, 0x01]);
+        tbs_inner.extend_from_slice(&sig_alg);
+        tbs_inner.extend_from_slice(&name);
+        tbs_inner.extend_from_slice(&validity);
+        tbs_inner.extend_from_slice(&name);
+        tbs_inner.extend_from_slice(&spki);
+        tbs_inner.extend_from_slice(&exts);
+        let tbs = asn1_wrap(0x30, &tbs_inner);
+
+        let sig = kp.sign(&rng, &tbs).unwrap();
+        let mut sig_bits = vec![0x00];
+        sig_bits.extend_from_slice(sig.as_ref());
+
+        let mut cert_inner = tbs;
+        cert_inner.extend_from_slice(&sig_alg);
+        cert_inner.extend_from_slice(&asn1_wrap(0x03, &sig_bits));
+        let der = asn1_wrap(0x30, &cert_inner);
+
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            BASE64_STANDARD.encode(&der)
+        )
+    }
 
     #[test]
     fn public_ip_guard_blocks_private_and_allows_public() {
@@ -336,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_extra_ca_empty_disables_ssl_cert_file() {
+    fn grok_extra_ca_empty_disables_ssl_cert_file_and_ssl_cert_dir() {
         assert_eq!(
             resolve_extra_ca_path(Some(""), Some("/etc/ssl/cert.pem")),
             None
@@ -353,6 +526,32 @@ mod tests {
             resolve_extra_ca_path(Some("/custom/ca.pem"), Some("/etc/ssl/cert.pem")),
             Some(PathBuf::from("/custom/ca.pem"))
         );
+
+        let base = env::temp_dir().join(format!("sub2api-grok-ca-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir1 = base.join("e2e-tls");
+        let dir2 = base.join("extra-2");
+        fs::create_dir_all(&dir1).unwrap();
+        fs::create_dir_all(&dir2).unwrap();
+        fs::write(dir1.join("ca1.crt"), make_test_ca_pem("grok-ca-1")).unwrap();
+        fs::write(dir2.join("ca2.pem"), make_test_ca_pem("grok-ca-2")).unwrap();
+
+        let joined = env::join_paths([Path::new("/etc/ssl/certs"), dir1.as_path(), dir2.as_path()])
+            .unwrap()
+            .into_string()
+            .unwrap();
+
+        // Explicit empty GROK_EXTRA_CA_BUNDLE disables SSL_CERT_DIR fallback too.
+        let disabled = resolve_and_load_extra_ca(Some(""), None, Some(&joined));
+        assert!(disabled.certs.is_empty());
+        assert_eq!(disabled.hash, 0);
+
+        // Unset GROK_EXTRA_CA_BUNDLE + unset SSL_CERT_FILE scans SSL_CERT_DIR extra dirs.
+        let loaded = resolve_and_load_extra_ca(None, None, Some(&joined));
+        assert_eq!(loaded.certs.len(), 2);
+        assert_ne!(loaded.hash, 0);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -224,6 +224,9 @@ type InitHostResponse struct {
 
 	Ready   bool   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
 	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// Optional plugin-owned local HTTP transport bridge (for plugins granted both
+	// "exec" and "net" that supervise a dedicated helper CLI process).
+	UpstreamTransport *UpstreamTransport `protobuf:"bytes,3,opt,name=upstream_transport,json=upstreamTransport,proto3" json:"upstream_transport,omitempty"`
 }
 
 func (x *InitHostResponse) Reset() {
@@ -272,6 +275,167 @@ func (x *InitHostResponse) GetMessage() string {
 	return ""
 }
 
+func (x *InitHostResponse) GetUpstreamTransport() *UpstreamTransport {
+	if x != nil {
+		return x.UpstreamTransport
+	}
+	return nil
+}
+
+type UpstreamTransport struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// "unix" (socket path inside PLUGIN_UNIX_SOCKET_DIR) or "tcp" (loopback).
+	Network string `protobuf:"bytes,1,opt,name=network,proto3" json:"network,omitempty"`
+	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	// Per-process random auth token sent in X-Sub2api-Bridge-Token.
+	Token string `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`
+	// Optional declarative Zstd request-body compression rule.
+	Zstd *ZstdCompressionRule `protobuf:"bytes,4,opt,name=zstd,proto3" json:"zstd,omitempty"`
+}
+
+func (x *UpstreamTransport) Reset() {
+	*x = UpstreamTransport{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[4]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *UpstreamTransport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpstreamTransport) ProtoMessage() {}
+
+func (x *UpstreamTransport) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[4]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpstreamTransport.ProtoReflect.Descriptor instead.
+func (*UpstreamTransport) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *UpstreamTransport) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *UpstreamTransport) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *UpstreamTransport) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *UpstreamTransport) GetZstd() *ZstdCompressionRule {
+	if x != nil {
+		return x.Zstd
+	}
+	return nil
+}
+
+type ZstdCompressionRule struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// All non-empty selectors must match; applies only to POST without Content-Encoding.
+	Hosts        []string `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
+	PathSuffixes []string `protobuf:"bytes,2,rep,name=path_suffixes,json=pathSuffixes,proto3" json:"path_suffixes,omitempty"`
+	JsonOnly     bool     `protobuf:"varint,3,opt,name=json_only,json=jsonOnly,proto3" json:"json_only,omitempty"`
+	MinBytes     int32    `protobuf:"varint,4,opt,name=min_bytes,json=minBytes,proto3" json:"min_bytes,omitempty"`
+	WindowSize   int32    `protobuf:"varint,5,opt,name=window_size,json=windowSize,proto3" json:"window_size,omitempty"`
+}
+
+func (x *ZstdCompressionRule) Reset() {
+	*x = ZstdCompressionRule{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[5]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ZstdCompressionRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ZstdCompressionRule) ProtoMessage() {}
+
+func (x *ZstdCompressionRule) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[5]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ZstdCompressionRule.ProtoReflect.Descriptor instead.
+func (*ZstdCompressionRule) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ZstdCompressionRule) GetHosts() []string {
+	if x != nil {
+		return x.Hosts
+	}
+	return nil
+}
+
+func (x *ZstdCompressionRule) GetPathSuffixes() []string {
+	if x != nil {
+		return x.PathSuffixes
+	}
+	return nil
+}
+
+func (x *ZstdCompressionRule) GetJsonOnly() bool {
+	if x != nil {
+		return x.JsonOnly
+	}
+	return false
+}
+
+func (x *ZstdCompressionRule) GetMinBytes() int32 {
+	if x != nil {
+		return x.MinBytes
+	}
+	return 0
+}
+
+func (x *ZstdCompressionRule) GetWindowSize() int32 {
+	if x != nil {
+		return x.WindowSize
+	}
+	return 0
+}
+
 type ConfigureRequest struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -287,7 +451,7 @@ type ConfigureRequest struct {
 func (x *ConfigureRequest) Reset() {
 	*x = ConfigureRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[4]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[6]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -300,7 +464,7 @@ func (x *ConfigureRequest) String() string {
 func (*ConfigureRequest) ProtoMessage() {}
 
 func (x *ConfigureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[4]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[6]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -313,7 +477,7 @@ func (x *ConfigureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureRequest.ProtoReflect.Descriptor instead.
 func (*ConfigureRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{4}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ConfigureRequest) GetConfigJson() string {
@@ -342,7 +506,7 @@ type Grant struct {
 func (x *Grant) Reset() {
 	*x = Grant{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[5]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[7]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -355,7 +519,7 @@ func (x *Grant) String() string {
 func (*Grant) ProtoMessage() {}
 
 func (x *Grant) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[5]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[7]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -368,7 +532,7 @@ func (x *Grant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Grant.ProtoReflect.Descriptor instead.
 func (*Grant) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{5}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Grant) GetPermission() string {
@@ -396,7 +560,7 @@ type ConfigureResponse struct {
 func (x *ConfigureResponse) Reset() {
 	*x = ConfigureResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[6]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[8]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -409,7 +573,7 @@ func (x *ConfigureResponse) String() string {
 func (*ConfigureResponse) ProtoMessage() {}
 
 func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[6]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[8]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -422,7 +586,7 @@ func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureResponse.ProtoReflect.Descriptor instead.
 func (*ConfigureResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{6}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ConfigureResponse) GetErrors() []*FieldError {
@@ -441,7 +605,7 @@ type HealthRequest struct {
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[7]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[9]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -454,7 +618,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[7]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[9]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -467,7 +631,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{7}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{9}
 }
 
 type HealthResponse struct {
@@ -484,7 +648,7 @@ type HealthResponse struct {
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[8]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[10]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -497,7 +661,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[8]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[10]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -510,7 +674,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResponse.ProtoReflect.Descriptor instead.
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{8}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *HealthResponse) GetHealthy() bool {
@@ -545,7 +709,7 @@ type ShutdownRequest struct {
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[9]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[11]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -558,7 +722,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[9]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[11]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -571,7 +735,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{9}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ShutdownRequest) GetGraceSeconds() int32 {
@@ -590,7 +754,7 @@ type ShutdownResponse struct {
 func (x *ShutdownResponse) Reset() {
 	*x = ShutdownResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[10]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[12]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -603,7 +767,7 @@ func (x *ShutdownResponse) String() string {
 func (*ShutdownResponse) ProtoMessage() {}
 
 func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[10]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[12]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -616,7 +780,7 @@ func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownResponse.ProtoReflect.Descriptor instead.
 func (*ShutdownResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{10}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 type SettingsChangedRequest struct {
@@ -630,7 +794,7 @@ type SettingsChangedRequest struct {
 func (x *SettingsChangedRequest) Reset() {
 	*x = SettingsChangedRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[11]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[13]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -643,7 +807,7 @@ func (x *SettingsChangedRequest) String() string {
 func (*SettingsChangedRequest) ProtoMessage() {}
 
 func (x *SettingsChangedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[11]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[13]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -656,7 +820,7 @@ func (x *SettingsChangedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsChangedRequest.ProtoReflect.Descriptor instead.
 func (*SettingsChangedRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{11}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SettingsChangedRequest) GetSections() []string {
@@ -675,7 +839,7 @@ type SettingsChangedResponse struct {
 func (x *SettingsChangedResponse) Reset() {
 	*x = SettingsChangedResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[12]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[14]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -688,7 +852,7 @@ func (x *SettingsChangedResponse) String() string {
 func (*SettingsChangedResponse) ProtoMessage() {}
 
 func (x *SettingsChangedResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[12]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[14]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -701,7 +865,7 @@ func (x *SettingsChangedResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsChangedResponse.ProtoReflect.Descriptor instead.
 func (*SettingsChangedResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{12}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 type ValidateSettingsRequest struct {
@@ -719,7 +883,7 @@ type ValidateSettingsRequest struct {
 func (x *ValidateSettingsRequest) Reset() {
 	*x = ValidateSettingsRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[13]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[15]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -732,7 +896,7 @@ func (x *ValidateSettingsRequest) String() string {
 func (*ValidateSettingsRequest) ProtoMessage() {}
 
 func (x *ValidateSettingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[13]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[15]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -745,7 +909,7 @@ func (x *ValidateSettingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateSettingsRequest.ProtoReflect.Descriptor instead.
 func (*ValidateSettingsRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{13}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ValidateSettingsRequest) GetConfigJson() string {
@@ -777,7 +941,7 @@ type ValidateSettingsResponse struct {
 func (x *ValidateSettingsResponse) Reset() {
 	*x = ValidateSettingsResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[14]
+		mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[16]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -790,7 +954,7 @@ func (x *ValidateSettingsResponse) String() string {
 func (*ValidateSettingsResponse) ProtoMessage() {}
 
 func (x *ValidateSettingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[14]
+	mi := &file_sub2api_plugin_v1_plugin_proto_msgTypes[16]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -803,7 +967,7 @@ func (x *ValidateSettingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateSettingsResponse.ProtoReflect.Descriptor instead.
 func (*ValidateSettingsResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{14}
+	return file_sub2api_plugin_v1_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ValidateSettingsResponse) GetErrors() []*FieldError {
@@ -852,11 +1016,37 @@ var file_sub2api_plugin_v1_plugin_proto_rawDesc = []byte{
 	0x17, 0x0a, 0x07, 0x62, 0x6f, 0x6f, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09,
 	0x52, 0x06, 0x62, 0x6f, 0x6f, 0x74, 0x49, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x68, 0x6f, 0x73, 0x74,
 	0x5f, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b,
-	0x68, 0x6f, 0x73, 0x74, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x42, 0x0a, 0x10, 0x49,
-	0x6e, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12,
-	0x14, 0x0a, 0x05, 0x72, 0x65, 0x61, 0x64, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52, 0x05,
-	0x72, 0x65, 0x61, 0x64, 0x79, 0x12, 0x18, 0x0a, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65,
-	0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x22,
+	0x68, 0x6f, 0x73, 0x74, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x97, 0x01, 0x0a, 0x10,
+	0x49, 0x6e, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x12, 0x14, 0x0a, 0x05, 0x72, 0x65, 0x61, 0x64, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52,
+	0x05, 0x72, 0x65, 0x61, 0x64, 0x79, 0x12, 0x18, 0x0a, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67,
+	0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65,
+	0x12, 0x53, 0x0a, 0x12, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x5f, 0x74, 0x72, 0x61,
+	0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x73,
+	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
+	0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x54, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f,
+	0x72, 0x74, 0x52, 0x11, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x54, 0x72, 0x61, 0x6e,
+	0x73, 0x70, 0x6f, 0x72, 0x74, 0x22, 0x99, 0x01, 0x0a, 0x11, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65,
+	0x61, 0x6d, 0x54, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x6e,
+	0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6e, 0x65,
+	0x74, 0x77, 0x6f, 0x72, 0x6b, 0x12, 0x18, 0x0a, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73,
+	0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x12,
+	0x14, 0x0a, 0x05, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05,
+	0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x12, 0x3a, 0x0a, 0x04, 0x7a, 0x73, 0x74, 0x64, 0x18, 0x04, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
+	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x5a, 0x73, 0x74, 0x64, 0x43, 0x6f, 0x6d, 0x70,
+	0x72, 0x65, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x52, 0x75, 0x6c, 0x65, 0x52, 0x04, 0x7a, 0x73, 0x74,
+	0x64, 0x22, 0xab, 0x01, 0x0a, 0x13, 0x5a, 0x73, 0x74, 0x64, 0x43, 0x6f, 0x6d, 0x70, 0x72, 0x65,
+	0x73, 0x73, 0x69, 0x6f, 0x6e, 0x52, 0x75, 0x6c, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x68, 0x6f, 0x73,
+	0x74, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x12,
+	0x23, 0x0a, 0x0d, 0x70, 0x61, 0x74, 0x68, 0x5f, 0x73, 0x75, 0x66, 0x66, 0x69, 0x78, 0x65, 0x73,
+	0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0c, 0x70, 0x61, 0x74, 0x68, 0x53, 0x75, 0x66, 0x66,
+	0x69, 0x78, 0x65, 0x73, 0x12, 0x1b, 0x0a, 0x09, 0x6a, 0x73, 0x6f, 0x6e, 0x5f, 0x6f, 0x6e, 0x6c,
+	0x79, 0x18, 0x03, 0x20, 0x01, 0x28, 0x08, 0x52, 0x08, 0x6a, 0x73, 0x6f, 0x6e, 0x4f, 0x6e, 0x6c,
+	0x79, 0x12, 0x1b, 0x0a, 0x09, 0x6d, 0x69, 0x6e, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x04,
+	0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x6d, 0x69, 0x6e, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x1f,
+	0x0a, 0x0b, 0x77, 0x69, 0x6e, 0x64, 0x6f, 0x77, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x18, 0x05, 0x20,
+	0x01, 0x28, 0x05, 0x52, 0x0a, 0x77, 0x69, 0x6e, 0x64, 0x6f, 0x77, 0x53, 0x69, 0x7a, 0x65, 0x22,
 	0x65, 0x0a, 0x10, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x75, 0x72, 0x65, 0x52, 0x65, 0x71, 0x75,
 	0x65, 0x73, 0x74, 0x12, 0x1f, 0x0a, 0x0b, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x5f, 0x6a, 0x73,
 	0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67,
@@ -972,51 +1162,55 @@ func file_sub2api_plugin_v1_plugin_proto_rawDescGZIP() []byte {
 	return file_sub2api_plugin_v1_plugin_proto_rawDescData
 }
 
-var file_sub2api_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_sub2api_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_sub2api_plugin_v1_plugin_proto_goTypes = []interface{}{
 	(*GetInfoRequest)(nil),           // 0: sub2api.plugin.v1.GetInfoRequest
 	(*GetInfoResponse)(nil),          // 1: sub2api.plugin.v1.GetInfoResponse
 	(*InitHostRequest)(nil),          // 2: sub2api.plugin.v1.InitHostRequest
 	(*InitHostResponse)(nil),         // 3: sub2api.plugin.v1.InitHostResponse
-	(*ConfigureRequest)(nil),         // 4: sub2api.plugin.v1.ConfigureRequest
-	(*Grant)(nil),                    // 5: sub2api.plugin.v1.Grant
-	(*ConfigureResponse)(nil),        // 6: sub2api.plugin.v1.ConfigureResponse
-	(*HealthRequest)(nil),            // 7: sub2api.plugin.v1.HealthRequest
-	(*HealthResponse)(nil),           // 8: sub2api.plugin.v1.HealthResponse
-	(*ShutdownRequest)(nil),          // 9: sub2api.plugin.v1.ShutdownRequest
-	(*ShutdownResponse)(nil),         // 10: sub2api.plugin.v1.ShutdownResponse
-	(*SettingsChangedRequest)(nil),   // 11: sub2api.plugin.v1.SettingsChangedRequest
-	(*SettingsChangedResponse)(nil),  // 12: sub2api.plugin.v1.SettingsChangedResponse
-	(*ValidateSettingsRequest)(nil),  // 13: sub2api.plugin.v1.ValidateSettingsRequest
-	(*ValidateSettingsResponse)(nil), // 14: sub2api.plugin.v1.ValidateSettingsResponse
-	nil,                              // 15: sub2api.plugin.v1.HealthResponse.MetricsEntry
-	(*FieldError)(nil),               // 16: sub2api.plugin.v1.FieldError
+	(*UpstreamTransport)(nil),        // 4: sub2api.plugin.v1.UpstreamTransport
+	(*ZstdCompressionRule)(nil),      // 5: sub2api.plugin.v1.ZstdCompressionRule
+	(*ConfigureRequest)(nil),         // 6: sub2api.plugin.v1.ConfigureRequest
+	(*Grant)(nil),                    // 7: sub2api.plugin.v1.Grant
+	(*ConfigureResponse)(nil),        // 8: sub2api.plugin.v1.ConfigureResponse
+	(*HealthRequest)(nil),            // 9: sub2api.plugin.v1.HealthRequest
+	(*HealthResponse)(nil),           // 10: sub2api.plugin.v1.HealthResponse
+	(*ShutdownRequest)(nil),          // 11: sub2api.plugin.v1.ShutdownRequest
+	(*ShutdownResponse)(nil),         // 12: sub2api.plugin.v1.ShutdownResponse
+	(*SettingsChangedRequest)(nil),   // 13: sub2api.plugin.v1.SettingsChangedRequest
+	(*SettingsChangedResponse)(nil),  // 14: sub2api.plugin.v1.SettingsChangedResponse
+	(*ValidateSettingsRequest)(nil),  // 15: sub2api.plugin.v1.ValidateSettingsRequest
+	(*ValidateSettingsResponse)(nil), // 16: sub2api.plugin.v1.ValidateSettingsResponse
+	nil,                              // 17: sub2api.plugin.v1.HealthResponse.MetricsEntry
+	(*FieldError)(nil),               // 18: sub2api.plugin.v1.FieldError
 }
 var file_sub2api_plugin_v1_plugin_proto_depIdxs = []int32{
-	5,  // 0: sub2api.plugin.v1.ConfigureRequest.grants:type_name -> sub2api.plugin.v1.Grant
-	16, // 1: sub2api.plugin.v1.ConfigureResponse.errors:type_name -> sub2api.plugin.v1.FieldError
-	15, // 2: sub2api.plugin.v1.HealthResponse.metrics:type_name -> sub2api.plugin.v1.HealthResponse.MetricsEntry
-	5,  // 3: sub2api.plugin.v1.ValidateSettingsRequest.grants:type_name -> sub2api.plugin.v1.Grant
-	16, // 4: sub2api.plugin.v1.ValidateSettingsResponse.errors:type_name -> sub2api.plugin.v1.FieldError
-	0,  // 5: sub2api.plugin.v1.PluginService.GetInfo:input_type -> sub2api.plugin.v1.GetInfoRequest
-	2,  // 6: sub2api.plugin.v1.PluginService.InitHost:input_type -> sub2api.plugin.v1.InitHostRequest
-	4,  // 7: sub2api.plugin.v1.PluginService.Configure:input_type -> sub2api.plugin.v1.ConfigureRequest
-	7,  // 8: sub2api.plugin.v1.PluginService.Health:input_type -> sub2api.plugin.v1.HealthRequest
-	9,  // 9: sub2api.plugin.v1.PluginService.Shutdown:input_type -> sub2api.plugin.v1.ShutdownRequest
-	11, // 10: sub2api.plugin.v1.PluginService.SettingsChanged:input_type -> sub2api.plugin.v1.SettingsChangedRequest
-	13, // 11: sub2api.plugin.v1.PluginService.ValidateSettings:input_type -> sub2api.plugin.v1.ValidateSettingsRequest
-	1,  // 12: sub2api.plugin.v1.PluginService.GetInfo:output_type -> sub2api.plugin.v1.GetInfoResponse
-	3,  // 13: sub2api.plugin.v1.PluginService.InitHost:output_type -> sub2api.plugin.v1.InitHostResponse
-	6,  // 14: sub2api.plugin.v1.PluginService.Configure:output_type -> sub2api.plugin.v1.ConfigureResponse
-	8,  // 15: sub2api.plugin.v1.PluginService.Health:output_type -> sub2api.plugin.v1.HealthResponse
-	10, // 16: sub2api.plugin.v1.PluginService.Shutdown:output_type -> sub2api.plugin.v1.ShutdownResponse
-	12, // 17: sub2api.plugin.v1.PluginService.SettingsChanged:output_type -> sub2api.plugin.v1.SettingsChangedResponse
-	14, // 18: sub2api.plugin.v1.PluginService.ValidateSettings:output_type -> sub2api.plugin.v1.ValidateSettingsResponse
-	12, // [12:19] is the sub-list for method output_type
-	5,  // [5:12] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	4,  // 0: sub2api.plugin.v1.InitHostResponse.upstream_transport:type_name -> sub2api.plugin.v1.UpstreamTransport
+	5,  // 1: sub2api.plugin.v1.UpstreamTransport.zstd:type_name -> sub2api.plugin.v1.ZstdCompressionRule
+	7,  // 2: sub2api.plugin.v1.ConfigureRequest.grants:type_name -> sub2api.plugin.v1.Grant
+	18, // 3: sub2api.plugin.v1.ConfigureResponse.errors:type_name -> sub2api.plugin.v1.FieldError
+	17, // 4: sub2api.plugin.v1.HealthResponse.metrics:type_name -> sub2api.plugin.v1.HealthResponse.MetricsEntry
+	7,  // 5: sub2api.plugin.v1.ValidateSettingsRequest.grants:type_name -> sub2api.plugin.v1.Grant
+	18, // 6: sub2api.plugin.v1.ValidateSettingsResponse.errors:type_name -> sub2api.plugin.v1.FieldError
+	0,  // 7: sub2api.plugin.v1.PluginService.GetInfo:input_type -> sub2api.plugin.v1.GetInfoRequest
+	2,  // 8: sub2api.plugin.v1.PluginService.InitHost:input_type -> sub2api.plugin.v1.InitHostRequest
+	6,  // 9: sub2api.plugin.v1.PluginService.Configure:input_type -> sub2api.plugin.v1.ConfigureRequest
+	9,  // 10: sub2api.plugin.v1.PluginService.Health:input_type -> sub2api.plugin.v1.HealthRequest
+	11, // 11: sub2api.plugin.v1.PluginService.Shutdown:input_type -> sub2api.plugin.v1.ShutdownRequest
+	13, // 12: sub2api.plugin.v1.PluginService.SettingsChanged:input_type -> sub2api.plugin.v1.SettingsChangedRequest
+	15, // 13: sub2api.plugin.v1.PluginService.ValidateSettings:input_type -> sub2api.plugin.v1.ValidateSettingsRequest
+	1,  // 14: sub2api.plugin.v1.PluginService.GetInfo:output_type -> sub2api.plugin.v1.GetInfoResponse
+	3,  // 15: sub2api.plugin.v1.PluginService.InitHost:output_type -> sub2api.plugin.v1.InitHostResponse
+	8,  // 16: sub2api.plugin.v1.PluginService.Configure:output_type -> sub2api.plugin.v1.ConfigureResponse
+	10, // 17: sub2api.plugin.v1.PluginService.Health:output_type -> sub2api.plugin.v1.HealthResponse
+	12, // 18: sub2api.plugin.v1.PluginService.Shutdown:output_type -> sub2api.plugin.v1.ShutdownResponse
+	14, // 19: sub2api.plugin.v1.PluginService.SettingsChanged:output_type -> sub2api.plugin.v1.SettingsChangedResponse
+	16, // 20: sub2api.plugin.v1.PluginService.ValidateSettings:output_type -> sub2api.plugin.v1.ValidateSettingsResponse
+	14, // [14:21] is the sub-list for method output_type
+	7,  // [7:14] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_sub2api_plugin_v1_plugin_proto_init() }
@@ -1075,7 +1269,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ConfigureRequest); i {
+			switch v := v.(*UpstreamTransport); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1087,7 +1281,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*Grant); i {
+			switch v := v.(*ZstdCompressionRule); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1099,7 +1293,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ConfigureResponse); i {
+			switch v := v.(*ConfigureRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1111,7 +1305,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[7].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HealthRequest); i {
+			switch v := v.(*Grant); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1123,7 +1317,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HealthResponse); i {
+			switch v := v.(*ConfigureResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1135,7 +1329,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[9].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ShutdownRequest); i {
+			switch v := v.(*HealthRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1147,7 +1341,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[10].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ShutdownResponse); i {
+			switch v := v.(*HealthResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1159,7 +1353,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[11].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*SettingsChangedRequest); i {
+			switch v := v.(*ShutdownRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1171,7 +1365,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[12].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*SettingsChangedResponse); i {
+			switch v := v.(*ShutdownResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1183,7 +1377,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[13].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ValidateSettingsRequest); i {
+			switch v := v.(*SettingsChangedRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1195,6 +1389,30 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_plugin_proto_msgTypes[14].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*SettingsChangedResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_plugin_proto_msgTypes[15].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ValidateSettingsRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_plugin_proto_msgTypes[16].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*ValidateSettingsResponse); i {
 			case 0:
 				return &v.state
@@ -1213,7 +1431,7 @@ func file_sub2api_plugin_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_sub2api_plugin_v1_plugin_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -36,6 +36,17 @@ if [ "${REQUIRE_EXISTING_DEV_KEY:-0}" = 1 ]; then
   }
 fi
 mkdir -p "$OUT/bin" "$OUT/market" "$OUT/builtin"
+CALLER_PWD=$(pwd)
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+[ -n "${CODEX_CLI_BINS_DIR:-}" ] && CODEX_CLI_BINS_DIR=$(abs_path "$CODEX_CLI_BINS_DIR")
+[ -n "${CODEX_CLI_BIN:-}" ] && CODEX_CLI_BIN=$(abs_path "$CODEX_CLI_BIN")
+[ -n "${GROK_CLI_BINS_DIR:-}" ] && GROK_CLI_BINS_DIR=$(abs_path "$GROK_CLI_BINS_DIR")
+[ -n "${GROK_CLI_BIN:-}" ] && GROK_CLI_BIN=$(abs_path "$GROK_CLI_BIN")
 cd "$SRC"
 echo "==> go version: $(go version)"
 echo "==> building server $VERSION"
@@ -44,34 +55,59 @@ echo "==> building server $VERSION"
 echo "==> building tools/sub2api-plugin"
 CLI="$OUT/bin/sub2api-plugin"
 (cd tools/sub2api-plugin && go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$CLI" .)
-if [ -n "${CODEX_CLI_BIN:-}" ]; then
-  echo "==> installing prebuilt sub2api-codex-cli from $CODEX_CLI_BIN"
-  cp "$CODEX_CLI_BIN" "$OUT/bin/sub2api-codex-cli"
-  chmod 0755 "$OUT/bin/sub2api-codex-cli"
-elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
+[ "${GO_BINARIES_ONLY:-0}" = 1 ] && exit 0
+
+CLI_STAGE=$(mktemp -d 2>/dev/null || mktemp -d -t sub2api-cli)
+trap 'rm -rf "$CLI_STAGE"' EXIT INT TERM
+
+if [ -n "${CODEX_CLI_BINS_DIR:-}" ]; then
+  echo "==> using prebuilt sub2api-codex-cli directory $CODEX_CLI_BINS_DIR"
+  export CODEX_CLI_BINS_DIR
+elif [ -n "${CODEX_CLI_BIN:-}" ]; then
+  echo "==> using prebuilt sub2api-codex-cli from $CODEX_CLI_BIN"
+  export CODEX_CLI_BIN
+elif command -v cargo >/dev/null 2>&1; then
   echo "==> building codex-cli (sub2api-codex-cli)"
   (cd codex-cli && cargo build --release --locked)
-  cp codex-cli/target/release/sub2api-codex-cli "$OUT/bin/sub2api-codex-cli"
-  chmod 0755 "$OUT/bin/sub2api-codex-cli"
+  ext=""
+  [ -f codex-cli/target/release/sub2api-codex-cli.exe ] && ext=".exe"
+  cp "codex-cli/target/release/sub2api-codex-cli$ext" "$CLI_STAGE/sub2api-codex-cli$ext"
+  chmod 0755 "$CLI_STAGE/sub2api-codex-cli$ext"
+  CODEX_CLI_BIN="$CLI_STAGE/sub2api-codex-cli$ext"
+  export CODEX_CLI_BIN
 fi
-if [ -n "${GROK_CLI_BIN:-}" ]; then
-  echo "==> installing prebuilt sub2api-grok-cli from $GROK_CLI_BIN"
-  cp "$GROK_CLI_BIN" "$OUT/bin/sub2api-grok-cli"
-  chmod 0755 "$OUT/bin/sub2api-grok-cli"
-elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
+
+if [ -n "${GROK_CLI_BINS_DIR:-}" ]; then
+  echo "==> using prebuilt sub2api-grok-cli directory $GROK_CLI_BINS_DIR"
+  export GROK_CLI_BINS_DIR
+elif [ -n "${GROK_CLI_BIN:-}" ]; then
+  echo "==> using prebuilt sub2api-grok-cli from $GROK_CLI_BIN"
+  export GROK_CLI_BIN
+elif command -v cargo >/dev/null 2>&1; then
   echo "==> building grok-cli (sub2api-grok-cli)"
   (cd grok-cli && cargo build --release --locked)
-  cp grok-cli/target/release/sub2api-grok-cli "$OUT/bin/sub2api-grok-cli"
-  chmod 0755 "$OUT/bin/sub2api-grok-cli"
+  ext=""
+  [ -f grok-cli/target/release/sub2api-grok-cli.exe ] && ext=".exe"
+  cp "grok-cli/target/release/sub2api-grok-cli$ext" "$CLI_STAGE/sub2api-grok-cli$ext"
+  chmod 0755 "$CLI_STAGE/sub2api-grok-cli$ext"
+  GROK_CLI_BIN="$CLI_STAGE/sub2api-grok-cli$ext"
+  export GROK_CLI_BIN
 fi
-[ "${GO_BINARIES_ONLY:-0}" = 1 ] && exit 0
+
 if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ]; then
-  for cli_bin in sub2api-codex-cli sub2api-grok-cli; do
-    if [ ! -x "$OUT/bin/$cli_bin" ]; then
-      echo "::error::missing required transport bridge binary $OUT/bin/$cli_bin (set CODEX_CLI_BIN/GROK_CLI_BIN or install cargo)" >&2
-      exit 1
-    fi
-  done
+  if [ -z "${CODEX_CLI_BINS_DIR:-}" ] && [ -z "${CODEX_CLI_BIN:-}" ]; then
+    echo "::error::missing required codex plugin CLI helper (set CODEX_CLI_BINS_DIR or CODEX_CLI_BIN, or install cargo)" >&2
+    exit 1
+  fi
+  if [ -z "${GROK_CLI_BINS_DIR:-}" ] && [ -z "${GROK_CLI_BIN:-}" ]; then
+    echo "::error::missing required grok-build plugin CLI helper (set GROK_CLI_BINS_DIR or GROK_CLI_BIN, or install cargo)" >&2
+    exit 1
+  fi
+  export REQUIRE_EXEC_HELPERS=1
+  if [ -z "${EXEC_PLATFORMS:-}" ] && { [ -z "${CODEX_CLI_BINS_DIR:-}" ] || [ -z "${GROK_CLI_BINS_DIR:-}" ]; }; then
+    EXEC_PLATFORMS="${TARGETOS:-$(go env GOOS)}/${TARGETARCH:-$(go env GOARCH)}"
+    export EXEC_PLATFORMS
+  fi
 fi
 export PATH="$OUT/bin:$PATH"
 
@@ -133,6 +169,10 @@ ls -l "$OUT/market"
 # codex adds the ChatGPT subscription account types (Codex device code and
 # Sign in with Codex, docs/PLUGIN-CODEX.md) on the built-in openai platform:
 # enabled at install; it does nothing until an operator authorizes an account.
+# grok-build (key grok_build) adds the xAI Grok Build subscription and API key
+# account types on the built-in openai platform and its grok_media platform
+# (docs/PLUGIN-GROK-BUILD.md): enabled at install; it does nothing until an
+# operator adds an account.
 #
 # mailer is install-only: it provides the "email" notification channel
 # (CONTRACTS §74.4) and does nothing until an operator sets its SMTP server.

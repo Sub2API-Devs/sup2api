@@ -20,8 +20,7 @@ import (
 )
 
 // unsupportedFields are top-level request fields absent from `ResponsesApiRequest`
-// and `ResponseCreateWsRequest` (`codex-rs/codex-api/src/common.rs:407-504`) that
-// the ChatGPT Codex backend rejects.
+// (`codex-rs/codex-api/src/common.rs`) that the ChatGPT Codex backend rejects.
 var unsupportedFields = []string{
 	"max_output_tokens",
 	"max_completion_tokens",
@@ -51,6 +50,8 @@ var unsupportedFields = []string{
 	"conversation_id",
 	"moderation",
 	"context_management",
+	"previous_response_id",
+	"generate",
 }
 
 // PassHeaders matches `manifest.json` `passHeaders` on both Codex account
@@ -87,21 +88,23 @@ func (p *Plugin) baseAuthHeaders(c credentials) map[string]string {
 	return h
 }
 
+func setValidHeader(h map[string]string, key, val string) {
+	if val != "" && paramoverride.ValidHeaderValue(val) {
+		h[key] = val
+	}
+}
+
 // responsesHeaders constructs the full header map of an official `codex-rs`
-// `0.172.0` `/backend-api/codex/responses` request (HTTP POST or WebSocket
-// handshake).
-func (p *Plugin) responsesHeaders(
-	c credentials,
-	ids turnIdentity,
-	info bodyInfo,
-	ws bool,
-) map[string]string {
+// `0.172.0` HTTP POST `/backend-api/codex/responses` request.
+func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
 	headerSessionID := ids.HeaderSessionID
 	if headerSessionID == "" {
 		headerSessionID = ids.SessionID
 	}
 	h := p.baseAuthHeaders(c)
 	h["version"] = OfficialVersion
+	h["accept"] = "text/event-stream"
+	h["content-type"] = "application/json"
 	h["session-id"] = headerSessionID
 	h["thread-id"] = ids.ThreadID
 	h["x-client-request-id"] = ids.ThreadID
@@ -110,35 +113,17 @@ func (p *Plugin) responsesHeaders(
 	h["x-codex-beta-features"] = OfficialBetaFeatures
 	h["x-codex-exclude"] = OfficialExclude
 	h["x-codex-exclude-stream-fields"] = OfficialExcludeStreamFields
-	if hint := routingHint(info.model, info.serviceTier); hint != "" && paramoverride.ValidHeaderValue(hint) {
-		h["x-codex-routing-hint"] = hint
-	}
-	if info.subagent != "" && paramoverride.ValidHeaderValue(info.subagent) {
-		h["x-openai-subagent"] = info.subagent
-	}
+	setValidHeader(h, "x-codex-routing-hint", routingHint(info.model, info.serviceTier))
+	setValidHeader(h, "x-openai-subagent", info.subagent)
+	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
+	setValidHeader(h, "x-codex-turn-state", info.turnState)
+	setValidHeader(h, "traceparent", info.traceparent)
+	setValidHeader(h, "tracestate", info.tracestate)
 	if info.memgenRequest {
 		h["x-openai-memgen-request"] = "true"
 	}
-	if info.parentThreadID != "" && paramoverride.ValidHeaderValue(info.parentThreadID) {
-		h["x-codex-parent-thread-id"] = info.parentThreadID
-	}
-	if ws {
-		h["openai-beta"] = WebSocketBeta
-	} else {
-		h["accept"] = "text/event-stream"
-		h["content-type"] = "application/json"
-		if info.traceparent != "" && paramoverride.ValidHeaderValue(info.traceparent) {
-			h["traceparent"] = info.traceparent
-		}
-		if info.tracestate != "" && paramoverride.ValidHeaderValue(info.tracestate) {
-			h["tracestate"] = info.tracestate
-		}
-		if info.turnState != "" && paramoverride.ValidHeaderValue(info.turnState) {
-			h["x-codex-turn-state"] = info.turnState
-		}
-		if info.responsesLite {
-			h["x-openai-internal-codex-responses-lite"] = "true"
-		}
+	if info.responsesLite {
+		h["x-openai-internal-codex-responses-lite"] = "true"
 	}
 	return h
 }
@@ -200,23 +185,20 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	u, ws, err := p.transport(in.GetMeta().GetProtocol())
-	if err != nil {
-		return nil, err
+	if proto := in.GetMeta().GetProtocol(); proto != ProtocolResponses {
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
 	}
 	headers, body, err := p.buildResponsesPayloadWithHeaders(
 		c,
 		in.GetAccount().GetId(),
 		in.GetMeta().GetApiKeyId(),
 		in.GetInboundHeaders(),
-		in.GetMeta().GetSessionFingerprint(),
 		in.GetBody(),
-		ws,
 	)
 	if err != nil {
 		return nil, err
 	}
-	u.HeaderMap(headers)
+	u := pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()).HeaderMap(headers)
 	for _, name := range PassHeaders {
 		if headers[name] == "" {
 			u.RemoveHeader(name)
@@ -229,28 +211,25 @@ func (p *Plugin) buildResponsesPayload(
 	c credentials,
 	accountID, apiKeyID int64,
 	rawBody []byte,
-	ws bool,
 ) (map[string]string, []byte, error) {
-	return p.buildResponsesPayloadWithHeaders(c, accountID, apiKeyID, nil, "", rawBody, ws)
+	return p.buildResponsesPayloadWithHeaders(c, accountID, apiKeyID, nil, rawBody)
 }
 
 func (p *Plugin) buildResponsesPayloadWithHeaders(
 	c credentials,
 	accountID, apiKeyID int64,
 	inboundHeaders map[string]string,
-	sessionFP string,
 	rawBody []byte,
-	ws bool,
 ) (map[string]string, []byte, error) {
 	nowMs := p.currentTime().UnixMilli()
 	a := p.agent(c)
-	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, sessionFP, rawBody, ws, nowMs)
+	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, rawBody, nowMs)
 	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
-	body, info, err := codexBodyWithIdentityAndHeadersAt(rawBody, inboundHeaders, ws, ids, nowMs)
+	body, info, err := codexBodyWithIdentityAndHeadersAt(rawBody, inboundHeaders, ids, nowMs)
 	if err != nil {
 		return nil, nil, err
 	}
-	headers := p.responsesHeaders(c, ids, info, ws)
+	headers := p.responsesHeaders(c, ids, info)
 	return headers, body, nil
 }
 
@@ -260,17 +239,6 @@ func upstreamModel(in *pluginv1.ExecuteRequest) string {
 		return ""
 	}
 	return pluginsdk.RequestModel(in)
-}
-
-func (p *Plugin) transport(protocol string) (u *pluginsdk.Upstream, ws bool, err error) {
-	switch protocol {
-	case ProtocolResponses:
-		return pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()), false, nil
-	case ProtocolResponsesWS:
-		return pluginsdk.NewUpstream(http.MethodGet, pluginsdk.WebSocketURL(p.responsesURL())), true, nil
-	default:
-		return nil, false, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
-	}
 }
 
 type bodyInfo struct {
@@ -286,27 +254,50 @@ type bodyInfo struct {
 	tracestate     string
 }
 
+func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
+	if !st.Exists() {
+		return ""
+	}
+	if st.Type != gjson.String {
+		d.Delete("service_tier")
+		return ""
+	}
+	switch t := strings.ToLower(strings.TrimSpace(st.Str)); t {
+	case "fast", "priority":
+		if st.Str != "priority" {
+			d.Set("service_tier", []byte(`"priority"`))
+		}
+		return "priority"
+	case "auto", "default", "flex":
+		if st.Str != t {
+			d.Set("service_tier", []byte(strconv.Quote(t)))
+		}
+		return t
+	default:
+		d.Delete("service_tier")
+		return ""
+	}
+}
+
 // codexBody rewrites a Responses JSON payload into the exact official
-// `codex-rs` `0.172.0` `ResponsesApiRequest` (HTTP) or `ResponseCreateWsRequest`
-// (WebSocket) shape in a single `jsonedit` pass.
-func codexBody(body []byte, ws bool) ([]byte, error) {
+// `codex-rs` `0.172.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
+func codexBody(body []byte) ([]byte, error) {
 	ids := deriveTurnIdentity(0, 0, body)
-	out, _, err := codexBodyWithIdentity(body, ws, ids)
+	out, _, err := codexBodyWithIdentity(body, ids)
 	return out, err
 }
 
-func codexBodyWithIdentity(body []byte, ws bool, ids turnIdentity) ([]byte, bodyInfo, error) {
-	return codexBodyWithIdentityAt(body, ws, ids, 0)
+func codexBodyWithIdentity(body []byte, ids turnIdentity) ([]byte, bodyInfo, error) {
+	return codexBodyWithIdentityAt(body, ids, 0)
 }
 
-func codexBodyWithIdentityAt(body []byte, ws bool, ids turnIdentity, nowMs int64) ([]byte, bodyInfo, error) {
-	return codexBodyWithIdentityAndHeadersAt(body, nil, ws, ids, nowMs)
+func codexBodyWithIdentityAt(body []byte, ids turnIdentity, nowMs int64) ([]byte, bodyInfo, error) {
+	return codexBodyWithIdentityAndHeadersAt(body, nil, ids, nowMs)
 }
 
 func codexBodyWithIdentityAndHeadersAt(
 	body []byte,
 	inboundHeaders map[string]string,
-	ws bool,
 	ids turnIdentity,
 	nowMs int64,
 ) ([]byte, bodyInfo, error) {
@@ -317,40 +308,16 @@ func codexBodyWithIdentityAndHeadersAt(
 	root := d.Root()
 
 	model := strings.TrimSpace(root.Get("model").Str)
-	serviceTier := ""
-	if st := root.Get("service_tier"); st.Exists() {
-		if st.Type != gjson.String {
-			d.Delete("service_tier")
-		} else {
-			switch t := strings.ToLower(strings.TrimSpace(st.Str)); t {
-			case "fast", "priority":
-				serviceTier = "priority"
-				if st.Str != "priority" {
-					d.Set("service_tier", []byte(`"priority"`))
-				}
-			case "auto", "default", "flex":
-				serviceTier = t
-				if st.Str != t {
-					d.Set("service_tier", []byte(strconv.Quote(t)))
-				}
-			default:
-				d.Delete("service_tier")
-			}
-		}
-	}
+	serviceTier := normalizeServiceTier(d, root.Get("service_tier"))
 	reasoningEffort := ""
 	if re := root.Get("reasoning.effort"); re.Type == gjson.String {
 		reasoningEffort = strings.TrimSpace(re.Str)
 	}
 	inferredLite := strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")
-	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite, ws, nowMs)
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite, nowMs)
 
 	for _, f := range unsupportedFields {
 		d.Delete(f)
-	}
-	if !ws {
-		d.Delete("previous_response_id")
-		d.Delete("generate")
 	}
 
 	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery`.
@@ -365,10 +332,10 @@ func codexBodyWithIdentityAndHeadersAt(
 		}
 	}
 
-	// Top-level `instructions` does not exist on `ResponsesApiRequest` or
-	// `ResponseCreateWsRequest`: non-empty `instructions` becomes the first
-	// `developer` `ResponseItem::Message` in `input` with deterministic UUIDv5 ID
-	// (`core/src/client.rs:1296-1304`), and `instructions` is deleted.
+	// Top-level `instructions` does not exist on `ResponsesApiRequest`:
+	// non-empty `instructions` becomes the first `developer` `ResponseItem::Message`
+	// in `input` with deterministic UUIDv5 ID (`core/src/client.rs:1296-1304`),
+	// and `instructions` is deleted.
 	var devPrefix []byte
 	if instr := root.Get("instructions"); instr.Exists() {
 		if instr.Type == gjson.String && instr.Str != "" {
@@ -380,9 +347,6 @@ func codexBodyWithIdentityAndHeadersAt(
 
 	rewriteInput(d, body, root.Get("input"), devPrefix, ids)
 
-	if ws && !root.Get("type").Exists() {
-		d.Set("type", []byte(`"response.create"`))
-	}
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
 
@@ -734,7 +698,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		seed["tool_choice"] = map[string]string{"type": "image_generation"}
 	}
 	rawSeed, _ := json.Marshal(seed)
-	headers, body, err := p.buildResponsesPayload(c, in.GetAccount().GetId(), 0, rawSeed, false)
+	headers, body, err := p.buildResponsesPayload(c, in.GetAccount().GetId(), 0, rawSeed)
 	if err != nil {
 		return nil, err
 	}

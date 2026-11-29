@@ -15,6 +15,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
 // fakeIssuer is a scripted auth.openai.com. Each handler answers one
@@ -441,7 +442,7 @@ func TestCodexStart(t *testing.T) {
 		Session *codexSession `json:"v"`
 	}{Session: &sess}
 	mustJSON(t, kv.GetValue(), &stored)
-	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 86 {
+	if stored.UserID != 1 || oauthutil.PKCEChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 86 {
 		t.Fatalf("session = %d %+v", stored.UserID, sess)
 	}
 }
@@ -488,7 +489,7 @@ func TestCodexExchange(t *testing.T) {
 	}
 	// The verifier sent is the one behind the challenge.
 	form, _ := url.ParseQuery(iss.lastBody(pathOAuthToken))
-	if pkceChallenge(form.Get("code_verifier")) != q.Get("code_challenge") {
+	if oauthutil.PKCEChallenge(form.Get("code_verifier")) != q.Get("code_challenge") {
 		t.Fatal("code_verifier does not match the challenge")
 	}
 	// The session is used up.

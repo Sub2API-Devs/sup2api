@@ -201,17 +201,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
       - name: codex-cli (Rust transport bridge)
         working-directory: next/codex-cli
         run: |
           cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
           cargo build --release --locked
       - name: grok-cli (Rust transport bridge)
         working-directory: next/grok-cli
         run: |
           cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
           cargo build --release --locked
       # Guard before the full run: prove the database cases really execute.

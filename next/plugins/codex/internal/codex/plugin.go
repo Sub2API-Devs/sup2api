@@ -10,8 +10,8 @@
 //     (authorization code + PKCE).
 //
 // Outbound requests match the official Codex CLI (`codex-rs` 0.172.0): headers,
-// `ResponsesApiRequest` / `ResponseCreateWsRequest` wire payloads, OAuth and
-// refresh requests, paired with the core's `sub2api-codex-cli` Rust transport.
+// `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
+// the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
 
 import (
@@ -29,6 +29,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/clibridge"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
 const (
@@ -43,11 +45,10 @@ const (
 
 	// PlatformID is the built-in platform both types serve.
 	PlatformID = "openai"
-	// Upstream protocols BuildUpstream speaks (manifest endpoints
-	// "responses" and "responses_websocket"; chat completions and image
-	// requests reach the plugin converted to Responses by the core).
-	ProtocolResponses   = "openai.responses"
-	ProtocolResponsesWS = "openai.responses_ws"
+	// ProtocolResponses is the upstream protocol BuildUpstream speaks (manifest
+	// endpoint "responses"; chat completions and image requests reach the plugin
+	// converted to Responses by the core).
+	ProtocolResponses = "openai.responses"
 
 	// Default service roots; tests point them at fake servers (Endpoints).
 	DefaultAuthBase    = "https://auth.openai.com"
@@ -62,10 +63,6 @@ const (
 	// CodexRedirectURI and CodexScope match `codex-rs/login/src/server.rs`.
 	CodexRedirectURI = "http://localhost:1455/auth/callback"
 	CodexScope       = "openid profile email offline_access api.connectors.read api.connectors.invoke"
-
-	// WebSocketBeta opts the upstream connection into the Responses
-	// WebSocket v2 mode (`RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE`).
-	WebSocketBeta = "responses_websockets=2026-02-06"
 
 	// DefaultTestModel is used by BuildTestRequest when no model is given.
 	DefaultTestModel = "gpt-6-luna"
@@ -95,8 +92,9 @@ var DefaultEndpoints = Endpoints{Auth: DefaultAuthBase, ChatGPT: DefaultChatGPTB
 // Plugin is the codex plugin.
 type Plugin struct {
 	*pluginsdk.Router
-	host pluginsdk.Host
-	ep   Endpoints
+	host   pluginsdk.Host
+	ep     Endpoints
+	bridge *clibridge.Bridge
 	// quota are the quota headers ClassifyError reads (quota.go).
 	quota            []manifest.QuotaHeader
 	now              func() time.Time
@@ -146,12 +144,46 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 }
 
 // Init implements pluginsdk.Initializer.
-func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
+func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	p.host = h
 	if l := h.Logger(); l != nil {
 		p.log = l
 	}
+	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
+		Label:             "codex",
+		BinaryName:        "sub2api-codex-cli",
+		EnvOverride:       "SUB2API_CODEX_CLI",
+		BridgeTokenEnv:    "SUB2API_CODEX_BRIDGE_TOKEN",
+		ExtraInheritedEnv: []string{"CODEX_CA_CERTIFICATE"},
+		Zstd: &pluginv1.ZstdCompressionRule{
+			PathSuffixes: []string{"/backend-api/codex/responses"},
+			JsonOnly:     true,
+			MinBytes:     1,
+		},
+		Logger: p.log,
+	})
+	if err != nil {
+		return err
+	}
+	p.bridge = b
 	return nil
+}
+
+var _ pluginsdk.HealthChecker = (*Plugin)(nil)
+
+// Health implements pluginsdk.HealthChecker.
+func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
+	return p.bridge.Health(ctx)
+}
+
+// UpstreamTransport implements pluginsdk.UpstreamTransportProvider.
+func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
+	return p.bridge.UpstreamTransport()
+}
+
+// Shutdown implements pluginsdk.Shutdowner.
+func (p *Plugin) Shutdown(_ context.Context) error {
+	return p.bridge.Close()
 }
 
 // ---------------------------------------------------------------- credentials
@@ -277,28 +309,37 @@ func (m credMap) agentError() (k, code, msg string) {
 
 func (m credMap) normalizeExpiresAt() (changed bool, bad *pluginv1.ValidateCredentialsResponse) {
 	const msg = "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"
-	switch v := m["expires_at"].(type) {
-	case nil:
+	raw, exists := m["expires_at"]
+	if !exists || raw == nil {
 		return false, nil
-	case float64:
-		if v < 0 || v != math.Trunc(v) || v >= math.MaxInt64 {
-			return false, invalid("expires_at", "pattern", msg)
-		}
-		return false, nil
-	case string:
-		if v == "" {
+	}
+	if s, ok := raw.(string); ok {
+		if s == "" {
 			delete(m, "expires_at")
 			return true, nil
 		}
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
+		if s == "0" {
+			m["expires_at"] = int64(0)
+			return true, nil
+		}
+	}
+	if f, ok := raw.(float64); ok {
+		if f == 0 {
+			return false, nil
+		}
+		if f >= math.MaxInt64 {
 			return false, invalid("expires_at", "pattern", msg)
 		}
-		m["expires_at"] = n
-		return true, nil
-	default:
+	}
+	sec, ok := oauthutil.ParseExpiresAt(raw)
+	if !ok {
 		return false, invalid("expires_at", "pattern", msg)
 	}
+	if f, isFloat := raw.(float64); isFloat && int64(f) == sec {
+		return false, nil
+	}
+	m["expires_at"] = sec
+	return true, nil
 }
 
 func (m credMap) fillIdentity() bool {
@@ -326,11 +367,7 @@ func (m credMap) fillInstallationID() bool {
 	if cur, _ := m.str("installation_id"); cur != "" {
 		return false
 	}
-	id, err := newUUID()
-	if err != nil {
-		return false
-	}
-	m["installation_id"] = id
+	m["installation_id"] = newUUID()
 	return true
 }
 

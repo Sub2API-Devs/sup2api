@@ -1,6 +1,7 @@
 package grokbuild
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"regexp"
@@ -80,7 +81,7 @@ var errorPolicy = classify.Policy{
 
 // ClassifyError implements pluginsdk.Platform.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	resp := errorPolicy.Classify(p.now(), in)
+	resp := errorPolicy.Classify(p.currentTime(), in)
 	if e := parseUpstreamError(in.GetBodyPrefix()); clientErrorCodeRe.MatchString(e.Code) {
 		resp.ClientErrorCode = e.Code
 	}
@@ -166,13 +167,11 @@ func parseUpstreamError(body []byte) classify.Error {
 			Message: strings.TrimSpace(errObj.Get("message").String()),
 		}
 	} else {
-		msg := strings.TrimSpace(res.Get("error").String())
-		if msg == "" {
-			msg = strings.TrimSpace(res.Get("detail").String())
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(res.Get("message").String())
-		}
+		msg := cmp.Or(
+			strings.TrimSpace(res.Get("error").String()),
+			strings.TrimSpace(res.Get("detail").String()),
+			strings.TrimSpace(res.Get("message").String()),
+		)
 		out = classify.Error{
 			Type:    strings.TrimSpace(res.Get("type").String()),
 			Code:    strings.TrimSpace(res.Get("code").String()),

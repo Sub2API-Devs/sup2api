@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
 // Every request of both logins is a fetch the core sends through the
@@ -76,7 +77,7 @@ func TestAuthRequestsCarryTheTicket(t *testing.T) {
 	}
 	// The PKCE verifier of the Codex login is the session's, the form the same.
 	sent, _ := url.ParseQuery(string(fetches[3].GetBody()))
-	if string(fetches[3].GetBody()) != form("code-2", sent.Get("code_verifier"), CodexRedirectURI) || pkceChallenge(sent.Get("code_verifier")) != u.Query().Get("code_challenge") {
+	if string(fetches[3].GetBody()) != form("code-2", sent.Get("code_verifier"), CodexRedirectURI) || oauthutil.PKCEChallenge(sent.Get("code_verifier")) != u.Query().Get("code_challenge") {
 		t.Errorf("codex exchange body = %s", fetches[3].GetBody())
 	}
 	// What reached OpenAI: the plugin's headers and nothing of the proxy.

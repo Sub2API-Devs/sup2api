@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
@@ -68,30 +68,14 @@ const (
 
 // ---------------------------------------------------------------- helpers
 
-func randomToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// pkceChallenge is the S256 code challenge of verifier.
-func pkceChallenge(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-// newUUID returns a random UUIDv4 (a reset's redeem_request_id).
-func newUUID() (string, error) {
+// newUUID returns a random UUIDv4 (an account's installation_id or a reset's redeem_request_id).
+func newUUID() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	h := hex.EncodeToString(b[:])
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 // authAnswer is one response of the authorization server.
@@ -188,11 +172,14 @@ func (a authAnswer) ok() bool { return a.status >= 200 && a.status <= 299 }
 
 // describe is a short "status N: <error>" for messages.
 func (a authAnswer) describe() string {
-	detail := oauthErrorCode(a.body)
-	if d := gjson.GetBytes(a.body, "error_description").String(); d != "" {
-		detail += ": " + d
-	} else if m := gjson.GetBytes(a.body, "error.message").String(); m != "" {
-		detail += ": " + m
+	code, desc := oauthutil.ExtractError(a.body)
+	detail := code
+	if desc != "" {
+		if detail != "" {
+			detail += ": " + desc
+		} else {
+			detail = desc
+		}
 	}
 	if strings.TrimSpace(detail) == "" {
 		detail = textutil.Clip(strings.TrimSpace(string(a.body)), 200)
@@ -325,13 +312,6 @@ func upstreamError(code, msg string) *pluginv1.HTTPResponse {
 	return pluginsdk.ErrorResponse(http.StatusBadGateway, code, msg)
 }
 
-// internalError is a 500 for a local failure; msg is "English / 中文".
-func internalError(msg string, err error) *pluginv1.HTTPResponse {
-	return pluginsdk.ErrorResponse(http.StatusInternalServerError, "internal", msg+": "+err.Error())
-}
-
-const msgRandom = "cannot generate random values / 无法生成随机数"
-
 // ---------------------------------------------------------------- credentials
 
 // Credentials is the credential object both logins return: the tokens and
@@ -350,11 +330,7 @@ type Credentials struct {
 	Originator       string `json:"originator,omitempty"`
 }
 
-func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) (Credentials, error) {
-	instID, err := newUUID()
-	if err != nil {
-		return Credentials{}, err
-	}
+func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) Credentials {
 	id := parseIdentity(tr.IDToken, tr.AccessToken)
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),
@@ -364,10 +340,10 @@ func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) (Credentials,
 		Email:            id.Email,
 		PlanType:         id.PlanType,
 		ChatGPTAccountID: id.AccountID,
-		InstallationID:   instID,
+		InstallationID:   newUUID(),
 		UserAgent:        call.formUserAgent,
 		Originator:       call.formOriginator,
-	}, nil
+	}
 }
 
 func readToken(a authAnswer) (tokenResponse, error) {
@@ -414,11 +390,7 @@ func (p *Plugin) redeemCode(ctx context.Context, login string, call routeCall, c
 		p.log.Warn("codex: "+login+" token answer unusable", "error", err.Error())
 		return Credentials{}, &redeemFailure{"token_exchange_failed", err.Error()}
 	}
-	creds, err := p.credentialsFrom(tr, call)
-	if err != nil {
-		return Credentials{}, &redeemFailure{"token_exchange_failed", msgRandom + ": " + err.Error()}
-	}
-	return creds, nil
+	return p.credentialsFrom(tr, call), nil
 }
 
 // ---------------------------------------------------------------- device code
@@ -707,13 +679,9 @@ func (p *Plugin) handleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest
 	if refused != nil {
 		return refused, nil
 	}
-	var s codexSession
-	var err error
-	if s.State, err = randomToken(32); err != nil {
-		return internalError(msgRandom, err), nil
-	}
-	if s.Verifier, err = randomToken(64); err != nil { // 86 base64url chars (`oauth/pkce.rs`)
-		return internalError(msgRandom, err), nil
+	s := codexSession{
+		State:    oauthutil.RandomToken(32),
+		Verifier: oauthutil.RandomToken(64), // 86 base64url chars (`oauth/pkce.rs`)
 	}
 	sessionID, err := p.newSession(ctx, kvCodex, req, s, codexTTL)
 	if err != nil {
@@ -726,7 +694,7 @@ func (p *Plugin) handleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest
 	q.Set("scope", CodexScope)
 	q.Set("state", s.State)
 	q.Set("code_challenge_method", "S256")
-	q.Set("code_challenge", pkceChallenge(s.Verifier))
+	q.Set("code_challenge", oauthutil.PKCEChallenge(s.Verifier))
 	// Matches `build_authorize_url` in `codex-rs/login/src/server.rs`.
 	q.Set("id_token_add_organizations", "true")
 	q.Set("codex_cli_simplified_flow", "true")

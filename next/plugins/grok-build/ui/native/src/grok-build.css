@@ -1,29 +1,70 @@
+/*
+ * Grok Build plugin styles (CONTRACTS §23.4).
+ * Controls come from @sub2api/ui; only layout lives in these grok-build-
+ * prefixed classes, and colours strictly use the 8 semantic RGB CSS variables.
+ */
+
 .grok-build-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0.75rem;
 }
 
 .grok-build-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 0.5rem;
+}
+
+.grok-build-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid rgb(var(--line));
+  border-radius: 0.75rem;
+  background: rgb(var(--surface-2));
+}
+
+.grok-build-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: rgb(var(--fg));
 }
 
 .grok-build-code {
+  display: inline-block;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 16px;
+  font-size: 1.25rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
+  letter-spacing: 0.12em;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px dashed rgb(var(--line-strong));
+  background: rgb(var(--surface));
+  color: rgb(var(--fg));
+  user-select: all;
 }
 
-.grok-build-link {
-  color: var(--primary);
-  word-break: break-all;
+.grok-build-muted {
+  color: rgb(var(--fg-muted));
+}
+
+.grok-build-break {
+  overflow-wrap: anywhere;
+}
+
+.grok-build-list {
+  margin: 0;
+  padding-left: 1rem;
+  list-style: disc;
+}
+
+.grok-build-field-code {
+  font-size: 0.75rem;
+}
+
+.grok-build-num {
+  font-variant-numeric: tabular-nums;
 }

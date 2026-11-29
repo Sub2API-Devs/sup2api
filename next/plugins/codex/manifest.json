@@ -3,20 +3,19 @@
   "key": "codex",
   "name": { "en": "ChatGPT (Codex)", "zh": "ChatGPT（Codex）" },
   "description": {
-    "en": "Serves /v1/responses (including its WebSocket mode) and, through the core's conversion, /v1/chat/completions, /v1/images/generations and /v1/images/edits (the Responses image_generation tool; use the image model gpt-image-2) from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with the official Codex CLI (originator: codex_cli_rs, User-Agent: codex_cli_rs/0.172.0, version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest wire schema, zstd HTTP /responses request compression, and the Rust sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
-    "zh": "用你自己的 ChatGPT 订阅提供 /v1/responses（含 WebSocket 模式），并经核心转换提供 /v1/chat/completions、/v1/images/generations 和 /v1/images/edits（Responses 的 image_generation 工具；生图模型写 gpt-image-2）；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex CLI（originator: codex_cli_rs、User-Agent: codex_cli_rs/0.172.0、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest 报文格式、HTTP /responses 的 zstd 压缩，以及 Rust sub2api-codex-cli 的 TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
+    "en": "Serves HTTP /v1/responses and, through the core's conversion, /v1/chat/completions, /v1/images/generations and /v1/images/edits (the Responses image_generation tool; use the image model gpt-image-2) from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with the official Codex CLI (originator: codex_cli_rs, User-Agent: codex_cli_rs/0.172.0, version, x-codex-* headers, ResponsesApiRequest wire schema, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP transport); originator and User-Agent can also be overridden per account or in plugin settings.",
+    "zh": "用你自己的 ChatGPT 订阅提供 HTTP /v1/responses，并经核心转换提供 /v1/chat/completions、/v1/images/generations 和 /v1/images/edits（Responses 的 image_generation 工具；生图模型写 gpt-image-2）；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex CLI（originator: codex_cli_rs、User-Agent: codex_cli_rs/0.172.0、version、x-codex-* 请求头、ResponsesApiRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
   },
   "version": "0.3.0",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.1.304 <0.2.0",
+  "hostCompat": ">=0.1.305 <0.2.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
     { "id": "platform.adapter.v1" },
-    { "id": "platform.websocket.v1" },
     { "id": "http.routes.v1" }
   ],
 
@@ -61,7 +60,7 @@
       "platforms": [
         {
           "platform": "openai",
-          "endpoints": ["responses", "responses_websocket"],
+          "endpoints": ["responses"],
           "adapted": {
             "chat_completions": {},
             "images_generations": { "model": "gpt-6-luna" },
@@ -124,7 +123,7 @@
       "platforms": [
         {
           "platform": "openai",
-          "endpoints": ["responses", "responses_websocket"],
+          "endpoints": ["responses"],
           "adapted": {
             "chat_completions": {},
             "images_generations": { "model": "gpt-6-luna" },
@@ -205,7 +204,7 @@
     "settings": { "mode": "native", "component": "CodexSettings", "secrets": [] }
   },
 
-  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 32, "maxOpenFiles": 64 },
+  "resources": { "memoryMB": 128, "cpu": 0.5, "maxThreads": 128, "maxOpenFiles": 4096 },
 
   "hostPermissions": [
     { "id": "platform.register",
@@ -219,7 +218,11 @@
     { "id": "routes.admin",
       "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form) and the official usage reset endpoints (list, spend, cached counts)", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）与官方用量重置端点（查询、使用、缓存次数）" } },
     { "id": "ui.native",
-      "reason": { "en": "The account form (CodexAuthForm) that runs the device code and Sign in with Codex flows, the official usage reset decoration and detail tab of the accounts (CodexResetBadge, CodexResetTab), and the settings form (CodexSettings)", "zh": "执行设备码登录与 Sign in with Codex 流程的账号表单（CodexAuthForm），账号的官方重置次数装饰、详情标签页（CodexResetBadge、CodexResetTab），以及设置表单（CodexSettings）" } }
+      "reason": { "en": "The account form (CodexAuthForm) that runs the device code and Sign in with Codex flows, the official usage reset decoration and detail tab of the accounts (CodexResetBadge, CodexResetTab), and the settings form (CodexSettings)", "zh": "执行设备码登录与 Sign in with Codex 流程的账号表单（CodexAuthForm），账号的官方重置次数装饰、详情标签页（CodexResetBadge、CodexResetTab），以及设置表单（CodexSettings）" } },
+    { "id": "exec", "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-codex-cli"] },
+      "reason": { "en": "Start the bundled sub2api-codex-cli helper process to align TLS and HTTP transport fingerprints with the official Codex CLI", "zh": "启动随包附带的 sub2api-codex-cli 辅助进程，使出站 TLS 与 HTTP 传输指纹对齐官方 Codex CLI" } },
+    { "id": "net", "scope": { "domains": ["auth.openai.com", "chatgpt.com"] },
+      "reason": { "en": "Connect to OpenAI authorization and ChatGPT Codex upstream endpoints through the account's configured proxy", "zh": "经账号配置的代理访问 OpenAI 授权与 ChatGPT Codex 上游端点" } }
   ],
 
   "externalServices": ["auth.openai.com", "chatgpt.com"]

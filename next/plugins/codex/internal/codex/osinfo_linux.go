@@ -5,6 +5,7 @@ package codex
 import (
 	"os"
 	"strings"
+	"syscall"
 )
 
 func detectHostOSLabel() string {
@@ -15,8 +16,16 @@ func detectHostOSLabel() string {
 			}
 		}
 	}
-	if rel, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		if trimmed := strings.TrimSpace(string(rel)); trimmed != "" {
+	var uts syscall.Utsname
+	if err := syscall.Uname(&uts); err == nil {
+		var buf []byte
+		for _, c := range uts.Release {
+			if c == 0 {
+				break
+			}
+			buf = append(buf, byte(c))
+		}
+		if trimmed := strings.TrimSpace(string(buf)); trimmed != "" {
 			return "Linux " + trimmed
 		}
 	}

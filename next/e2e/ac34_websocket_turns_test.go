@@ -56,17 +56,15 @@ func wsTurn(ctx context.Context, t testing.TB, conn *websocket.Conn, msg map[str
 // AC 34: the WebSocket mode of OpenAI Responses goes turn by turn through
 // Execute: the plugin's first turn opens the upstream connection (one
 // handshake, with the account's credential), every turn's message is the
-// one the plugin built, and every turn is billed. openai/apikey and codex
-// (whose plugin adds store=false and its own headers) both.
+// one the plugin built, and every turn is billed on openai/apikey.
 func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
 	for _, c := range []struct {
-		name, host, path string
+		name, path string
 	}{
 		{name: "openai", path: "/v1/responses"},
-		{name: "codex", host: "chatgpt.com", path: "/backend-api/codex/responses"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := e.With(t)
@@ -88,8 +86,8 @@ func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 			conn.Close(websocket.StatusNormalClosure, "")
 			calls := mockCallsOf(t, m, mark, k)
 			handshakes, turns := wsCalls(calls)
-			if len(handshakes) != 1 || len(turns) != 2 || handshakes[0].Path != c.path || (c.host != "" && handshakes[0].Host != c.host) {
-				t.Fatalf("upstream: %d handshakes, %d turns, want 1 and 2 on %s%s: %+v", len(handshakes), len(turns), c.host, c.path, calls)
+			if len(handshakes) != 1 || len(turns) != 2 || handshakes[0].Path != c.path {
+				t.Fatalf("upstream: %d handshakes, %d turns, want 1 and 2 on %s: %+v", len(handshakes), len(turns), c.path, calls)
 			}
 			if handshakes[0].Header("authorization") != "Bearer "+k {
 				t.Fatalf("handshake credential: %s", handshakes[0].Headers.Raw)
@@ -97,9 +95,6 @@ func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 			for i, r := range turns {
 				if !strings.Contains(r.Body, prompts[i]) || gjson.Get(r.Body, "model").String() != tn.Model || gjson.Get(r.Body, "type").String() != "response.create" {
 					t.Fatalf("turn %d message: %s", i, r.Body)
-				}
-				if c.name == "codex" && gjson.Get(r.Body, "store").Raw != "false" {
-					t.Fatalf("codex turn %d message without store=false: %s", i, r.Body)
 				}
 			}
 			// One billed usage record per turn.

@@ -72,6 +72,9 @@ const (
 	llRead = unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR
 	// The plugin binary: plugin-exec executes it after restricting itself.
 	llBinary = unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_EXECUTE
+	// System shared libraries and ELF dynamic loader needed when a plugin holds
+	// "exec" and runs a dynamically linked helper binary.
+	llExecLib = llRead | unix.LANDLOCK_ACCESS_FS_EXECUTE
 	// go-plugin's socket directory: the plugin reserves a name with
 	// os.CreateTemp (a regular file it removes), binds its server socket
 	// there and connects to the core's broker socket in the same directory.
@@ -99,7 +102,8 @@ var timeZoneFiles = []string{"/usr/share/zoneinfo", "/etc/localtime"}
 // Only a plugin granted "net" gets them: it makes TLS connections through
 // the egress tunnel. SSL_CERT_FILE and SSL_CERT_DIR are added when set.
 var caCertPaths = []string{
-	"/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem", "/etc/pki/tls", "/etc/pki/ca-trust/extracted",
+	"/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem", "/etc/ssl/openssl.cnf",
+	"/etc/pki/tls", "/etc/pki/tls/openssl.cnf", "/etc/pki/ca-trust/extracted",
 	"/usr/share/ca-certificates", "/usr/local/share/ca-certificates",
 }
 
@@ -108,6 +112,11 @@ var caCertPaths = []string{
 // resolves host names itself, where under strict network the SDK resolves
 // through the tunnel.
 var resolverFiles = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"}
+
+// execLibDirs are the system dynamic loader and shared-library trees granted
+// read+execute only when a plugin holds "exec" (for dynamically linked helper
+// binaries such as OpenSSL/libc).
+var execLibDirs = []string{"/lib", "/lib64", "/usr/lib", "/usr/lib64"}
 
 // envUnixSocketDir is go-plugin's EnvUnixSocketDir: the directory, inside the
 // plugin's private run directory, that holds both unix sockets.
@@ -166,9 +175,26 @@ func landlockRules(o *execOptions, getenv func(string) string) []landlockRule {
 	if o.DataDir != "" {
 		rules = append(rules, landlockRule{o.DataDir, llDataDir})
 	}
+	if len(o.ExecBinaries) > 0 {
+		for _, bin := range o.ExecBinaries {
+			rules = append(rules, landlockRule{bin, llBinary})
+		}
+		for _, dir := range execLibDirs {
+			rules = append(rules, landlockRule{dir, llExecLib})
+		}
+		rules = append(rules, landlockRule{"/etc/ld.so.cache", llRead})
+	}
 	if o.CACerts {
-		paths := append([]string{getenv("SSL_CERT_FILE")}, caCertPaths...)
-		paths = append(paths, filepath.SplitList(getenv("SSL_CERT_DIR"))...)
+		var paths []string
+		for _, envPath := range append([]string{getenv("SSL_CERT_FILE")}, filepath.SplitList(getenv("SSL_CERT_DIR"))...) {
+			if envPath == "" {
+				continue
+			}
+			if cp := filepath.Clean(envPath); filepath.IsAbs(cp) && cp != "/" {
+				paths = append(paths, cp)
+			}
+		}
+		paths = append(paths, caCertPaths...)
 		if !o.StrictNetwork {
 			paths = append(paths, resolverFiles...)
 		}

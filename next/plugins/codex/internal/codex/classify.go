@@ -106,8 +106,7 @@ func withClientCode(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyE
 var clientCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
 // parseError reads an OpenAI-style error body ({"error":{"message","type",
-// "code"}}), a WebSocket error event carrying the same object, a plain
-// {"error":"..."} or a {"detail":"..."} answer.
+// "code"}}), a plain {"error":"..."} or a {"detail":"..."} answer.
 func parseError(body []byte) classify.Error {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return classify.Error{}

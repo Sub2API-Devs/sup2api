@@ -10,11 +10,11 @@ import (
 )
 
 // The client headers (User-Agent, originator) every request of an account
-// sends to OpenAI: the upstream (HTTP and WebSocket), the account test, the
-// token refresh, the usage resets and the authorizations. Each is the
-// account's own value (credentials user_agent / originator), else the
-// plugin settings' value, else the built-in official Codex CLI identity
-// (UserAgent, Originator). Untrusted client request headers are never echoed.
+// sends to OpenAI: the upstream, the account test, the token refresh, the
+// usage resets and the authorizations. Each is the account's own value
+// (credentials user_agent / originator), else the plugin settings' value, else
+// the built-in official Codex CLI identity (UserAgent, Originator). Untrusted
+// client request headers are never echoed.
 
 // agentFields are the credential fields of the account's own values.
 var agentFields = []string{"user_agent", "originator"}

@@ -5,6 +5,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -114,7 +116,7 @@ func pack(args []string, out io.Writer) error {
 	}
 	m := rc.Manifest{ManifestVersion: 1, ReleaseID: *version, CoreVersion: *coreVersion, SourceCommit: *commit, BuildID: *build, CreatedAt: time.Now().UTC(), ShellProtocol: rc.Range{Min: rc.Protocol, Max: rc.Protocol}, CoreControlProtocol: rc.Range{Min: rc.Protocol, Max: rc.Protocol}, ClusterProtocol: rc.Range{Min: 1, Max: 1}, TaskProtocol: rc.Range{Min: 1, Max: 1}, SchemaBefore: *schemaBefore, SchemaAfter: *schema, Strategy: releaseStrategy(*schemaBefore, *schema), HostAPIVersion: *hostAPI}
 	for _, p := range platforms {
-		platform, err := packPlatform(p.Value, output)
+		platform, err := packPlatform(p.Value, output, p.OS, p.Arch)
 		if err != nil {
 			return fmt.Errorf("%s/%s: %w", p.OS, p.Arch, err)
 		}
@@ -141,7 +143,7 @@ func pack(args []string, out io.Writer) error {
 
 // packPlatform bundles one staged directory into output/<digest>.tar.gz and
 // returns its declaration; the caller fills in OS, Arch and RuntimeABI.
-func packPlatform(dir, output string) (rc.Platform, error) {
+func packPlatform(dir, output, goos, goarch string) (rc.Platform, error) {
 	var p rc.Platform
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -156,7 +158,7 @@ func packPlatform(dir, output string) (rc.Platform, error) {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if p.Files, err = bundle(root, tmp); err != nil {
+	if p.Files, err = bundle(root, goos, goarch, tmp); err != nil {
 		return p, err
 	}
 	if err = tmp.Sync(); err != nil {
@@ -235,7 +237,7 @@ func (p *platformFlag) Set(s string) error {
 	return nil
 }
 
-func bundle(root string, out io.Writer) ([]rc.File, error) {
+func bundle(root, goos, goarch string, out io.Writer) ([]rc.File, error) {
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("stage must be a real directory")
@@ -244,7 +246,7 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 	tw := tar.NewWriter(gz)
 	var files []rc.File
 	var total int64
-	var core, codexCLI, grokCLI, builtinCodex, builtinGrok bool
+	var core bool
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -275,20 +277,16 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		mode := uint32(0644)
-		if info.Mode().Perm()&0111 != 0 || rel == "bin/sub2api" || rel == "bin/sub2api-plugin" || rel == "bin/sub2api-codex-cli" || rel == "bin/sub2api-grok-cli" {
+		if info.Mode().Perm()&0111 != 0 || rel == "bin/sub2api" || rel == "bin/sub2api-plugin" {
 			mode = 0755
 		}
-		switch {
-		case rel == "bin/sub2api":
+		if rel == "bin/sub2api" {
 			core = true
-		case rel == "bin/sub2api-codex-cli":
-			codexCLI = true
-		case rel == "bin/sub2api-grok-cli":
-			grokCLI = true
-		case strings.HasPrefix(rel, "builtin/codex-") && strings.HasSuffix(rel, ".s2plugin"):
-			builtinCodex = true
-		case strings.HasPrefix(rel, "builtin/grok_build-") && strings.HasSuffix(rel, ".s2plugin"):
-			builtinGrok = true
+		}
+		if strings.HasPrefix(rel, "builtin/") && strings.HasSuffix(rel, ".s2plugin") {
+			if err := checkBuiltinPluginExec(p, rel, goos, goarch); err != nil {
+				return err
+			}
 		}
 		if err = tw.WriteHeader(&tar.Header{Name: rel, Mode: int64(mode), Size: info.Size(), Typeflag: tar.TypeReg}); err != nil {
 			return err
@@ -320,12 +318,6 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 	if !core {
 		return nil, errors.New("missing bin/sub2api")
 	}
-	if builtinCodex && !codexCLI {
-		return nil, errors.New("missing bin/sub2api-codex-cli for builtin codex plugin")
-	}
-	if builtinGrok && !grokCLI {
-		return nil, errors.New("missing bin/sub2api-grok-cli for builtin grok_build plugin")
-	}
 	if err = tw.Close(); err != nil {
 		return nil, err
 	}
@@ -333,6 +325,102 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 		return nil, err
 	}
 	return files, nil
+}
+
+// checkBuiltinPluginExec verifies that a builtin .s2plugin archive declaring
+// the "exec" hostPermission bundles non-empty helper binaries for goos/goarch.
+func checkBuiltinPluginExec(zipPath, rel, goos, goarch string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("%s: open plugin archive: %w", rel, err)
+	}
+	defer zr.Close()
+
+	entries := make(map[string]*zip.File, len(zr.File))
+	var manifestFile *zip.File
+	for _, zf := range zr.File {
+		if zf.Mode().IsDir() || strings.HasSuffix(zf.Name, "/") {
+			continue
+		}
+		if _, dup := entries[zf.Name]; dup {
+			return fmt.Errorf("%s: duplicate archive entry %q", rel, zf.Name)
+		}
+		entries[zf.Name] = zf
+		if zf.Name == "manifest.json" {
+			manifestFile = zf
+		}
+	}
+	if manifestFile == nil {
+		return fmt.Errorf("%s: missing manifest.json", rel)
+	}
+	mrc, err := manifestFile.Open()
+	if err != nil {
+		return fmt.Errorf("%s: read manifest.json: %w", rel, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(mrc, 16<<20))
+	_ = mrc.Close()
+	if err != nil {
+		return fmt.Errorf("%s: read manifest.json: %w", rel, err)
+	}
+
+	var m struct {
+		HostPermissions []struct {
+			ID    string `json:"id"`
+			Scope struct {
+				Binaries json.RawMessage `json:"binaries"`
+			} `json:"scope"`
+		} `json:"hostPermissions"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return fmt.Errorf("%s: parse manifest.json: %w", rel, err)
+	}
+
+	prefix := "runtimes/" + goos + "-" + goarch + "/"
+	for _, hp := range m.HostPermissions {
+		if hp.ID != "exec" {
+			continue
+		}
+		var bins []string
+		if len(hp.Scope.Binaries) == 0 || json.Unmarshal(hp.Scope.Binaries, &bins) != nil || len(bins) == 0 {
+			return fmt.Errorf("%s: exec hostPermission requires non-empty scope.binaries", rel)
+		}
+		for _, tmpl := range bins {
+			if tmpl == "" || strings.Contains(tmpl, "\\") {
+				return fmt.Errorf("%s: invalid exec scope.binaries template %q", rel, tmpl)
+			}
+			resolved := strings.NewReplacer("{os}", goos, "{arch}", goarch).Replace(tmpl)
+			if path.Clean(resolved) != resolved || !strings.HasPrefix(resolved, prefix) || len(resolved) <= len(prefix) {
+				return fmt.Errorf("%s: exec helper %q must resolve under %s", rel, resolved, prefix)
+			}
+			zf, ok := entries[resolved]
+			if !ok && goos == "windows" && !strings.HasSuffix(strings.ToLower(resolved), ".exe") {
+				zf, ok = entries[resolved+".exe"]
+			}
+			if !ok {
+				return fmt.Errorf("%s: missing exec helper %s for %s/%s", rel, resolved, goos, goarch)
+			}
+			if err := verifyNonEmptyZipEntry(zf); err != nil {
+				return fmt.Errorf("%s: exec helper %s: %w", rel, zf.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func verifyNonEmptyZipEntry(zf *zip.File) error {
+	if zf.UncompressedSize64 == 0 {
+		return errors.New("empty archive entry")
+	}
+	rc, err := zf.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	var one [1]byte
+	if _, err := io.ReadFull(rc, one[:]); err != nil {
+		return errors.New("empty archive entry")
+	}
+	return nil
 }
 
 func writeNew(path string, b []byte, mode fs.FileMode) error {

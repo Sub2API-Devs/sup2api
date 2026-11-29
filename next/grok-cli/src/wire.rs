@@ -173,12 +173,9 @@ pub fn normalize_responses_body(body: Bytes, cli_proxy: bool) -> (Bytes, Option<
                 obj.insert("include".to_string(), json!([ENC_ITEM]));
                 mutated = true;
             }
-            Some(Value::Array(arr)) => {
-                let exists = arr.iter().any(|v| v.as_str() == Some(ENC_ITEM));
-                if !exists {
-                    arr.push(Value::String(ENC_ITEM.to_string()));
-                    mutated = true;
-                }
+            Some(Value::Array(arr)) if !arr.iter().any(|v| v.as_str() == Some(ENC_ITEM)) => {
+                arr.push(Value::String(ENC_ITEM.to_string()));
+                mutated = true;
             }
             _ => {}
         }
@@ -212,12 +209,23 @@ pub fn build_responses_test_body(model: Option<&str>, prompt: &str) -> Value {
     })
 }
 
+fn extract_completed_output_text(val: &Value) -> String {
+    let Some(items) = val.pointer("/response/output").and_then(Value::as_array) else {
+        return String::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("content").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect()
+}
+
 /// Extracts assistant text deltas from an OpenAI/xAI Responses SSE payload.
 pub fn extract_text_from_responses_sse(raw: &str) -> String {
     let mut out = String::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        let Some(data) = trimmed.strip_prefix("data:") else {
+        let Some(data) = line.trim().strip_prefix("data:") else {
             continue;
         };
         let data = data.trim();
@@ -227,23 +235,16 @@ pub fn extract_text_from_responses_sse(raw: &str) -> String {
         let Ok(val) = serde_json::from_str::<Value>(data) else {
             continue;
         };
-        let typ = val.get("type").and_then(Value::as_str).unwrap_or_default();
-        if typ == "response.output_text.delta" {
-            if let Some(delta) = val.get("delta").and_then(Value::as_str) {
-                out.push_str(delta);
-            }
-        } else if typ == "response.completed" && out.is_empty() {
-            if let Some(items) = val.pointer("/response/output").and_then(Value::as_array) {
-                for item in items {
-                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
-                        for part in parts {
-                            if let Some(t) = part.get("text").and_then(Value::as_str) {
-                                out.push_str(t);
-                            }
-                        }
-                    }
+        match val.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "response.output_text.delta" => {
+                if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    out.push_str(delta);
                 }
             }
+            "response.completed" if out.is_empty() => {
+                out.push_str(&extract_completed_output_text(&val));
+            }
+            _ => {}
         }
     }
     out

@@ -3,7 +3,7 @@
 /// `xai-org/grok-build` `request_compression.rs`) using uncompressed
 /// `Raw_Block` chunks (<= 128 KiB each).
 ///
-/// When invoked via the Go core bridge (`groktransport`), `>= 64 KiB` JSON bodies
+/// When invoked via the Go core bridge (`clitransport`), `>= 64 KiB` JSON bodies
 /// targeting `cli-chat-proxy.grok.com` are pre-compressed at Zstandard level 3
 /// (`klauspost/compress/zstd` with `WithWindowSize(2 << 20)`) and arrive with
 /// `Content-Encoding: zstd` already set, bypassing this fallback encoder. This

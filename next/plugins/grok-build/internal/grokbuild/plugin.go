@@ -4,13 +4,12 @@
 package grokbuild
 
 import (
+	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,7 +19,13 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/clibridge"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -57,6 +62,8 @@ const (
 	ProtocolVideosStatus      = "grok_media.videos_status"
 	ProtocolAudioTTS          = "grok_media.audio_tts"
 	ProtocolAudioSTT          = "grok_media.audio_stt"
+
+	secretMask = "******"
 )
 
 // Endpoints holds upstream roots; tests override them with httptest servers.
@@ -74,9 +81,10 @@ var DefaultEndpoints = Endpoints{
 	APIBase:  DefaultAPIBaseURL,
 }
 
-// Settings holds operator plugin-level overrides (CONTRACTS §75.1).
+// Settings holds operator plugin-level identity overrides (CONTRACTS §75.1).
+// Upstream base_url is configured exclusively per account via settingsFields +
+// guardedSettings so OAuth and API Key accounts keep distinct defaults and guards.
 type Settings struct {
-	BaseURL          string `json:"base_url,omitempty"`
 	ClientVersion    string `json:"client_version,omitempty"`
 	ClientIdentifier string `json:"client_identifier,omitempty"`
 	UserAgent        string `json:"user_agent,omitempty"`
@@ -85,11 +93,20 @@ type Settings struct {
 // Plugin is the grok-build plugin instance.
 type Plugin struct {
 	*pluginsdk.Router
-	host     pluginsdk.Host
-	ep       Endpoints
-	now      func() time.Time
-	log      *slog.Logger
-	settings atomic.Pointer[Settings]
+	host             pluginsdk.Host
+	ep               Endpoints
+	bridge           *clibridge.Bridge
+	now              func() time.Time
+	fixedNowUnixNano atomic.Int64
+	log              *slog.Logger
+	settings         atomic.Pointer[Settings]
+}
+
+func (p *Plugin) currentTime() time.Time {
+	if ns := p.fixedNowUnixNano.Load(); ns != math.MinInt64 {
+		return time.Unix(0, ns).UTC()
+	}
+	return p.now()
 }
 
 // New constructs the production grok-build plugin.
@@ -110,6 +127,7 @@ func NewWithEndpoints(ep Endpoints, _ []byte) (*Plugin, error) {
 		now: time.Now,
 		log: slog.New(slog.DiscardHandler),
 	}
+	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(&Settings{})
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)
@@ -121,12 +139,47 @@ func NewWithEndpoints(ep Endpoints, _ []byte) (*Plugin, error) {
 }
 
 // Init implements pluginsdk.Initializer.
-func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
+func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	p.host = h
 	if l := h.Logger(); l != nil {
 		p.log = l
 	}
+	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
+		Label:             "grok",
+		BinaryName:        "sub2api-grok-cli",
+		EnvOverride:       "SUB2API_GROK_CLI",
+		BridgeTokenEnv:    "SUB2API_GROK_BRIDGE_TOKEN",
+		ExtraInheritedEnv: []string{"GROK_EXTRA_CA_BUNDLE"},
+		Zstd: &pluginv1.ZstdCompressionRule{
+			Hosts:      []string{"cli-chat-proxy.grok.com"},
+			JsonOnly:   true,
+			MinBytes:   64 * 1024,
+			WindowSize: 2 << 20,
+		},
+		Logger: p.log,
+	})
+	if err != nil {
+		return err
+	}
+	p.bridge = b
 	return nil
+}
+
+var _ pluginsdk.HealthChecker = (*Plugin)(nil)
+
+// Health implements pluginsdk.HealthChecker.
+func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
+	return p.bridge.Health(ctx)
+}
+
+// UpstreamTransport implements pluginsdk.UpstreamTransportProvider.
+func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
+	return p.bridge.UpstreamTransport()
+}
+
+// Shutdown implements pluginsdk.Shutdowner.
+func (p *Plugin) Shutdown(_ context.Context) error {
+	return p.bridge.Close()
 }
 
 // Configure implements pluginsdk.Configurer.
@@ -150,10 +203,18 @@ func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json
 }
 
 var settingsRules = fieldcheck.Fields{
-	"base_url":          fieldcheck.String(),
 	"client_version":    fieldcheck.String(),
 	"client_identifier": fieldcheck.String(),
 	"user_agent":        fieldcheck.String(),
+}
+
+func badHeaderField(pairs ...[2]string) (field, msg string) {
+	for _, pair := range pairs {
+		if pair[1] != "" && !paramoverride.ValidHeaderValue(pair[1]) {
+			return pair[0], pair[0] + " must not contain control characters / 不能包含控制字符"
+		}
+	}
+	return "", ""
 }
 
 func parseSettingsConfig(cfg pluginsdk.Config) (*Settings, error) {
@@ -161,26 +222,16 @@ func parseSettingsConfig(cfg pluginsdk.Config) (*Settings, error) {
 	if err := fieldcheck.DecodeSettings(cfg, settingsRules, &s); err != nil {
 		return nil, err
 	}
-	s.BaseURL = strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if field, msg := badHeaderField(
+		[2]string{"client_version", s.ClientVersion},
+		[2]string{"client_identifier", s.ClientIdentifier},
+		[2]string{"user_agent", s.UserAgent},
+	); field != "" {
+		return nil, pluginsdk.FieldErrors{}.Add(field, "pattern", msg).Err()
+	}
 	s.ClientVersion = strings.TrimSpace(s.ClientVersion)
 	s.ClientIdentifier = strings.TrimSpace(s.ClientIdentifier)
 	s.UserAgent = strings.TrimSpace(s.UserAgent)
-
-	if s.BaseURL != "" {
-		u, err := url.Parse(s.BaseURL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return nil, pluginsdk.FieldErrors{}.Add("base_url", "invalid", "base_url must be a valid http(s) URL / base_url 必须是合法的 http(s) 地址").Err()
-		}
-	}
-	for _, pair := range [][2]string{
-		{"client_version", s.ClientVersion},
-		{"client_identifier", s.ClientIdentifier},
-		{"user_agent", s.UserAgent},
-	} {
-		if pair[1] != "" && !paramoverride.ValidHeaderValue(pair[1]) {
-			return nil, pluginsdk.FieldErrors{}.Add(pair[0], "pattern", pair[0]+" must not contain control characters / 不能包含控制字符").Err()
-		}
-	}
 	return &s, nil
 }
 
@@ -203,15 +254,9 @@ type credentials struct {
 
 func (c credentials) effectiveToken(accountType string) string {
 	if accountType == TypeAPIKey {
-		if c.APIKey != "" {
-			return c.APIKey
-		}
-		return c.AccessToken
+		return cmp.Or(c.APIKey, c.AccessToken)
 	}
-	if c.AccessToken != "" {
-		return c.AccessToken
-	}
-	return c.APIKey
+	return cmp.Or(c.AccessToken, c.APIKey)
 }
 
 func isOAuthType(typ string) bool {
@@ -222,26 +267,54 @@ func knownType(typ string) bool {
 	return isOAuthType(typ) || typ == TypeAPIKey
 }
 
-func parseCredentials(raw string) (credentials, error) {
-	var c credentials
-	if strings.TrimSpace(raw) == "" {
-		return c, nil
+func lookupString(first, second accountform.Object, key string) string {
+	if v, ok := accountform.Lookup(key, first, second); ok {
+		if s, isStr := v.(string); isStr {
+			return strings.TrimSpace(s)
+		}
 	}
-	err := json.Unmarshal([]byte(raw), &c)
-	c.AccessToken = strings.TrimSpace(c.AccessToken)
-	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
-	c.IDToken = strings.TrimSpace(c.IDToken)
-	c.APIKey = strings.TrimSpace(c.APIKey)
-	c.Email = strings.TrimSpace(c.Email)
-	c.UserID = strings.TrimSpace(c.UserID)
-	c.PrincipalType = strings.TrimSpace(c.PrincipalType)
-	c.PrincipalID = strings.TrimSpace(c.PrincipalID)
-	c.TeamID = strings.TrimSpace(c.TeamID)
-	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	c.ClientVersion = strings.TrimSpace(c.ClientVersion)
-	c.ClientIdentifier = strings.TrimSpace(c.ClientIdentifier)
-	c.UserAgent = strings.TrimSpace(c.UserAgent)
-	return c, err
+	return ""
+}
+
+// decodeAccountConfig merges Account.SettingsJson and Account.CredentialsJson,
+// reading settingsFields from SettingsJson first and credential keys from
+// CredentialsJson first.
+func decodeAccountConfig(acc *pluginv1.Account) (credentials, error) {
+	if acc == nil {
+		return credentials{}, status.Error(codes.FailedPrecondition, "account required")
+	}
+	credsObj, settingsObj, err := accountform.DecodeAccount(acc)
+	if err != nil {
+		return credentials{}, err
+	}
+	c := credentials{
+		AccessToken:      lookupString(credsObj, settingsObj, "access_token"),
+		RefreshToken:     lookupString(credsObj, settingsObj, "refresh_token"),
+		IDToken:          lookupString(credsObj, settingsObj, "id_token"),
+		APIKey:           lookupString(credsObj, settingsObj, "api_key"),
+		Email:            lookupString(credsObj, settingsObj, "email"),
+		UserID:           lookupString(credsObj, settingsObj, "user_id"),
+		PrincipalType:    lookupString(credsObj, settingsObj, "principal_type"),
+		PrincipalID:      lookupString(credsObj, settingsObj, "principal_id"),
+		TeamID:           lookupString(credsObj, settingsObj, "team_id"),
+		BaseURL:          lookupString(settingsObj, credsObj, "base_url"),
+		ClientVersion:    lookupString(settingsObj, credsObj, "client_version"),
+		ClientIdentifier: lookupString(settingsObj, credsObj, "client_identifier"),
+		UserAgent:        lookupString(settingsObj, credsObj, "user_agent"),
+	}
+	if v, ok := accountform.Lookup("expires_at", credsObj, settingsObj); ok {
+		if exp, valid := oauthutil.ParseExpiresAt(v); valid {
+			c.ExpiresAt = exp
+		}
+	}
+	if c.BaseURL != "" {
+		norm, nErr := apikey.NormalizeBaseURL(c.BaseURL)
+		if nErr != nil {
+			return credentials{}, status.Errorf(codes.InvalidArgument, "account %d: invalid base_url: %v", acc.GetId(), nErr)
+		}
+		c.BaseURL = norm
+	}
+	return c, nil
 }
 
 func defaultUserAgent(clientIdent, clientVer string) string {
@@ -268,126 +341,169 @@ func defaultUserAgent(clientIdent, clientVer string) string {
 	return clientIdent + "/" + clientVer + " " + OfficialClientIdent + "/" + OfficialCLIVersion + " (" + osName + "; " + arch + ")"
 }
 
+var (
+	apiKeyAllowedFields = []string{"api_key", "base_url"}
+	oauthAllowedFields  = []string{
+		"access_token", "refresh_token", "id_token", "expires_at",
+		"email", "user_id", "principal_type", "principal_id", "team_id",
+		"base_url", "client_version", "client_identifier", "user_agent",
+	}
+)
+
+func trimStringFields(objs ...accountform.Object) *pluginv1.ValidateCredentialsResponse {
+	for _, obj := range objs {
+		for k, v := range obj {
+			if k == "expires_at" || v == nil {
+				continue
+			}
+			s, isStr := v.(string)
+			if !isStr {
+				return accountform.Invalid(accountform.FieldError(k, "pattern", k+" must be a string / "+k+" 必须是字符串"))
+			}
+			obj[k] = strings.TrimSpace(s)
+		}
+	}
+	return nil
+}
+
+func normalizeObjectExpiresAt(creds accountform.Object) *pluginv1.ValidateCredentialsResponse {
+	const msg = "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"
+	raw, exists := creds["expires_at"]
+	if !exists || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case string:
+		if v == "" {
+			delete(creds, "expires_at")
+			return nil
+		}
+		if v == "0" {
+			creds["expires_at"] = int64(0)
+			return nil
+		}
+	case json.Number:
+		if f, err := v.Float64(); err != nil || f < 0 || f >= math.MaxInt64 || math.Trunc(f) != f {
+			return accountform.Invalid(accountform.FieldError("expires_at", "pattern", msg))
+		}
+		if cur, err := v.Int64(); err == nil && cur == 0 {
+			return nil
+		}
+	case float64:
+		if v == 0 {
+			return nil
+		}
+		if v < 0 || v >= math.MaxInt64 || math.Trunc(v) != v {
+			return accountform.Invalid(accountform.FieldError("expires_at", "pattern", msg))
+		}
+	}
+	sec, ok := oauthutil.ParseExpiresAt(raw)
+	if !ok {
+		return accountform.Invalid(accountform.FieldError("expires_at", "pattern", msg))
+	}
+	if num, isNum := raw.(json.Number); isNum {
+		if cur, err := num.Int64(); err == nil && cur == sec {
+			return nil
+		}
+	}
+	creds["expires_at"] = sec
+	return nil
+}
+
+func fillObjectIdentity(creds accountform.Object) {
+	idt := creds.Str("id_token")
+	if idt == secretMask {
+		idt = ""
+	}
+	at := creds.Str("access_token")
+	if at == secretMask {
+		at = ""
+	}
+	claims := mergeJWTIdentity(idt, at)
+	for _, pair := range [][2]string{
+		{"email", claims.email},
+		{"user_id", claims.sub},
+		{"principal_type", claims.principalType},
+		{"principal_id", claims.principalID},
+		{"team_id", claims.teamID},
+	} {
+		if creds.Str(pair[0]) == "" && pair[1] != "" {
+			creds[pair[0]] = pair[1]
+		}
+	}
+}
+
 // ValidateCredentials implements pluginsdk.Platform.
 func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCredentialsRequest) (*pluginv1.ValidateCredentialsResponse, error) {
 	typ := in.GetAccountType()
 	if !knownType(typ) {
-		return invalid("account_type", "unsupported", "unsupported account type "+strconv.Quote(typ)+" / 不支持的账号类型"), nil
+		return accountform.Invalid(accountform.FieldError("account_type", "unsupported", "unsupported account type "+strconv.Quote(typ)+" / 不支持的账号类型")), nil
 	}
-	raw := strings.TrimSpace(in.GetCredentialsJson())
-	if raw == "" {
-		raw = "{}"
+	form, refused := accountform.DecodeForm(in)
+	if refused != nil {
+		return refused, nil
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil || m == nil {
-		return invalid("credentials", "invalid", "credentials must be a JSON object / 凭证必须是 JSON 对象"), nil
-	}
-
-	changed := false
-	for k, v := range m {
-		if s, ok := v.(string); ok {
-			t := strings.TrimSpace(s)
-			if t != s {
-				m[k] = t
-				changed = true
-			}
-		}
-	}
-	// Never persist raw SSO cookies in credentials.
-	if _, hasSSO := m["sso_token"]; hasSSO {
-		delete(m, "sso_token")
-		changed = true
-	}
-
-	strVal := func(k string) (string, bool) {
-		v, ok := m[k]
-		if !ok || v == nil {
-			return "", true
-		}
-		s, isStr := v.(string)
-		return s, isStr
-	}
+	// Never persist raw SSO cookies in credentials or settings.
+	delete(form.Creds, "sso_token")
+	delete(form.Settings, "sso_token")
 
 	if typ == TypeAPIKey {
-		key, ok := strVal("api_key")
-		if !ok {
-			return invalid("api_key", "pattern", "api_key must be a string / api_key 必须是字符串"), nil
-		}
-		if key == "" {
-			return invalid("api_key", "required", "api_key is required / 请填写 xAI API Key"), nil
+		if refused := form.Only(apiKeyAllowedFields...); refused != nil {
+			return refused, nil
 		}
 	} else {
-		at, ok := strVal("access_token")
-		if !ok {
-			return invalid("access_token", "pattern", "access_token must be a string / access_token 必须是字符串"), nil
-		}
-		if at == "" {
-			return invalid("access_token", "required", "access_token is required: authorize the account first / 请先完成授权以获取 access_token"), nil
+		if refused := form.Only(oauthAllowedFields...); refused != nil {
+			return refused, nil
 		}
 	}
 
-	for _, k := range []string{"refresh_token", "id_token", "email", "user_id", "principal_type", "principal_id", "team_id", "base_url", "client_version", "client_identifier", "user_agent"} {
-		v, ok := strVal(k)
-		if !ok {
-			return invalid(k, "pattern", k+" must be a string / "+k+" 必须是字符串"), nil
-		}
-		if (k == "client_version" || k == "client_identifier" || k == "user_agent") && v != "" && !paramoverride.ValidHeaderValue(v) {
-			return invalid(k, "pattern", k+" must not contain control characters / 不能包含控制字符"), nil
-		}
-	}
-
-	if baseURL, _ := strVal("base_url"); baseURL != "" {
-		u, err := url.Parse(baseURL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return invalid("base_url", "invalid", "base_url must be a valid http(s) URL / base_url 必须是合法的 http(s) 地址"), nil
-		}
-	}
-
-	if expRaw, present := m["expires_at"]; present && expRaw != nil {
-		switch v := expRaw.(type) {
-		case float64:
-			if v < 0 || v != math.Trunc(v) || v >= math.MaxInt64 {
-				return invalid("expires_at", "pattern", "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"), nil
-			}
-		case string:
-			if v == "" {
-				delete(m, "expires_at")
-				changed = true
-			} else if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < 0 {
-				return invalid("expires_at", "pattern", "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"), nil
-			} else {
-				m["expires_at"] = n
-				changed = true
-			}
-		default:
-			return invalid("expires_at", "pattern", "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"), nil
-		}
-	}
-
-	// Fill identity from JWT claims when available.
 	if isOAuthType(typ) {
-		idt, _ := strVal("id_token")
-		at, _ := strVal("access_token")
-		claims := mergeJWTIdentity(idt, at)
-		fill := func(k, v string) {
-			if cur, _ := strVal(k); cur == "" && v != "" {
-				m[k] = v
-				changed = true
+		for _, k := range []string{"client_version", "client_identifier", "user_agent"} {
+			if v, ok := accountform.Lookup(k, form.Settings, form.Creds); ok {
+				if s, isStr := v.(string); isStr {
+					if field, msg := badHeaderField([2]string{k, s}); field != "" {
+						return accountform.Invalid(accountform.FieldError(field, "pattern", msg)), nil
+					}
+				}
 			}
 		}
-		fill("email", claims.email)
-		fill("user_id", claims.sub)
-		fill("principal_type", claims.principalType)
-		fill("principal_id", claims.principalID)
-		fill("team_id", claims.teamID)
 	}
 
-	out := &pluginv1.ValidateCredentialsResponse{}
-	if changed {
-		b, _ := json.Marshal(m)
-		out.NormalizedCredentialsJson = string(b)
+	if refused := trimStringFields(form.Creds, form.Settings); refused != nil {
+		return refused, nil
 	}
-	return out, nil
+
+	reqKey, reqMsg := "access_token", "access_token is required: authorize the account first / 请先完成授权以获取 access_token"
+	if typ == TypeAPIKey {
+		reqKey, reqMsg = "api_key", "api_key is required / 请填写 xAI API Key"
+	}
+	if lookupString(form.Creds, form.Settings, reqKey) == "" {
+		return accountform.Invalid(accountform.FieldError(reqKey, "required", reqMsg)), nil
+	}
+
+	for _, obj := range []accountform.Object{form.Settings, form.Creds} {
+		if raw, exists := obj["base_url"]; exists && raw != nil {
+			s := obj.Str("base_url")
+			if s == "" {
+				obj["base_url"] = ""
+				continue
+			}
+			norm, err := apikey.NormalizeBaseURL(s)
+			if err != nil {
+				return accountform.Invalid(accountform.FieldError("base_url", "format", "base_url "+err.Error()+" / base_url 格式错误")), nil
+			}
+			obj["base_url"] = norm
+		}
+	}
+
+	if isOAuthType(typ) {
+		if refused := normalizeObjectExpiresAt(form.Creds); refused != nil {
+			return refused, nil
+		}
+		fillObjectIdentity(form.Creds)
+	}
+
+	return form.Normalized(), nil
 }
 
 type jwtIdentity struct {
@@ -400,16 +516,8 @@ type jwtIdentity struct {
 }
 
 func decodeJWTIdentity(tok string) jwtIdentity {
-	parts := strings.Split(tok, ".")
-	if len(parts) < 2 {
-		return jwtIdentity{}
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return jwtIdentity{}
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(payload, &obj); err != nil {
+	obj, ok := oauthutil.DecodeJWTClaims(tok)
+	if !ok {
 		return jwtIdentity{}
 	}
 	str := func(keys ...string) string {
@@ -420,10 +528,7 @@ func decodeJWTIdentity(tok string) jwtIdentity {
 		}
 		return ""
 	}
-	var exp int64
-	if f, ok := obj["exp"].(float64); ok && f > 0 {
-		exp = int64(f)
-	}
+	exp, _ := oauthutil.ParseExpiresAt(obj["exp"])
 	return jwtIdentity{
 		sub:           str("sub", "user_id"),
 		email:         str("email"),
@@ -437,28 +542,12 @@ func decodeJWTIdentity(tok string) jwtIdentity {
 func mergeJWTIdentity(idToken, accessToken string) jwtIdentity {
 	a := decodeJWTIdentity(idToken)
 	b := decodeJWTIdentity(accessToken)
-	pick := func(x, y string) string {
-		if x != "" {
-			return x
-		}
-		return y
-	}
-	exp := b.exp
-	if exp <= 0 {
-		exp = a.exp
-	}
 	return jwtIdentity{
-		sub:           pick(a.sub, b.sub),
-		email:         pick(a.email, b.email),
-		principalType: pick(b.principalType, a.principalType),
-		principalID:   pick(b.principalID, a.principalID),
-		teamID:        pick(b.teamID, a.teamID),
-		exp:           exp,
-	}
-}
-
-func invalid(field, code, msg string) *pluginv1.ValidateCredentialsResponse {
-	return &pluginv1.ValidateCredentialsResponse{
-		Errors: []*pluginv1.FieldError{{Field: field, Code: code, Message: msg}},
+		sub:           cmp.Or(a.sub, b.sub),
+		email:         cmp.Or(a.email, b.email),
+		principalType: cmp.Or(b.principalType, a.principalType),
+		principalID:   cmp.Or(b.principalID, a.principalID),
+		teamID:        cmp.Or(b.teamID, a.teamID),
+		exp:           cmp.Or(b.exp, a.exp),
 	}
 }

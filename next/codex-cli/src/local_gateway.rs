@@ -17,18 +17,13 @@ use tokio::net::TcpListener;
 
 use crate::auth::{AuthSession, StoredAccount};
 use crate::http_client::{read_decoded_body, response_headers_vec, HttpRequestSpec};
-use crate::server::{pump_ws_with_transform, WsTurnStateTracker};
 use crate::wham::{
     consume_reset_credit, extract_response_header_windows, fetch_quota_usage, fetch_reset_credits,
     quota_response_json,
 };
 use crate::wire::{
-    build_codex_responses_request, build_responses_headers, build_turn_metadata_json,
-    chat_completions_to_responses_body, derive_turn_identity, normalize_responses_url,
-    TurnIdentity, DEFAULT_TEST_MODEL,
+    build_codex_responses_request, chat_completions_to_responses_body, DEFAULT_TEST_MODEL,
 };
-use crate::ws_client::{connect_upstream_ws, WsConnectOutcome, WsConnectSpec};
-use crate::ws_proto::{derive_ws_accept_key, split_ws, WsMessage, WsRole};
 
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
@@ -36,6 +31,16 @@ fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
     Full::new(bytes.into())
         .map_err(|never| match never {})
         .boxed()
+}
+
+fn json_response(status: StatusCode, body: impl Into<Bytes>) -> Response<BoxBody> {
+    let mut resp = Response::new(full_body(body));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    resp
 }
 
 fn json_error(status: StatusCode, code: &str, message: &str) -> Response<BoxBody> {
@@ -47,13 +52,7 @@ fn json_error(status: StatusCode, code: &str, message: &str) -> Response<BoxBody
         }
     })
     .to_string();
-    let mut resp = Response::new(full_body(body));
-    *resp.status_mut() = status;
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    resp
+    json_response(status, body)
 }
 
 async fn execute_codex_http_with_refresh(
@@ -68,8 +67,6 @@ async fn execute_codex_http_with_refresh(
         session.cli_user_agent(),
         base_url,
         raw_body,
-        false,
-        None,
     )?;
 
     let make_spec = |a: &StoredAccount, url: &str, headers: &[(String, String)]| HttpRequestSpec {
@@ -97,8 +94,6 @@ async fn execute_codex_http_with_refresh(
             session.cli_user_agent(),
             base_url,
             raw_body,
-            false,
-            None,
         )?;
         let retry_spec = make_spec(&acc, &built.url, &built.headers);
         let retry_resp = session
@@ -110,6 +105,37 @@ async fn execute_codex_http_with_refresh(
     Ok((resp, acc, built.model))
 }
 
+fn parse_sse_data_json(line: &str) -> Option<Value> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    serde_json::from_str(data).ok()
+}
+
+fn extract_sse_delta_line(line: &str) -> Option<String> {
+    let ev = parse_sse_data_json(line)?;
+    if ev.get("type").and_then(Value::as_str) != Some("response.output_text.delta") {
+        return None;
+    }
+    ev.get("delta")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+fn drain_sse_delta_lines(line_buf: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+    line_buf.extend_from_slice(chunk);
+    let mut deltas = Vec::new();
+    while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = line_buf.drain(..=nl).collect();
+        let line = String::from_utf8_lossy(&line_bytes);
+        if let Some(delta) = extract_sse_delta_line(&line) {
+            deltas.push(delta);
+        }
+    }
+    deltas
+}
+
 /// Parses an upstream Codex SSE body (`text/event-stream`) into `(assistant_text, terminal_response_json)`.
 pub fn parse_sse_events(sse_bytes: &[u8]) -> (String, Option<Value>) {
     let text_raw = String::from_utf8_lossy(sse_bytes);
@@ -117,20 +143,12 @@ pub fn parse_sse_events(sse_bytes: &[u8]) -> (String, Option<Value>) {
     let mut terminal_resp: Option<Value> = None;
 
     for line in text_raw.lines() {
-        let trimmed = line.trim();
-        let Some(data) = trimmed.strip_prefix("data:") else {
+        let Some(ev) = parse_sse_data_json(line) else {
             continue;
         };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(ev) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        match ev.get("type").and_then(|v| v.as_str()).unwrap_or_default() {
+        match ev.get("type").and_then(Value::as_str).unwrap_or_default() {
             "response.output_text.delta" => {
-                if let Some(d) = ev.get("delta").and_then(|v| v.as_str()) {
+                if let Some(d) = ev.get("delta").and_then(Value::as_str) {
                     deltas.push_str(d);
                 }
             }
@@ -179,14 +197,14 @@ pub async fn run_account_test(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let header_windows = extract_response_header_windows(&resp_headers, now_unix);
-    let primary_pct = resp_headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-primary-used-percent"))
-        .map(|(_, v)| v.clone());
-    let secondary_pct = resp_headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-secondary-used-percent"))
-        .map(|(_, v)| v.clone());
+    let find_header = |name: &str| {
+        resp_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    let primary_pct = find_header("x-codex-primary-used-percent");
+    let secondary_pct = find_header("x-codex-secondary-used-percent");
 
     let (output_text, completed) = parse_sse_events(&body);
     let ok = (200..300).contains(&status) && completed.is_some();
@@ -216,14 +234,13 @@ pub async fn run_account_test(
             println!("account: {} ({})", acc.email, acc.plan_type);
         }
         println!("installation_id: {}", acc.installation_id);
-        if !header_windows.is_empty() {
-            for w in &header_windows {
-                println!(
-                    "window [{}]: {:.2}% used ({:.2}% left)",
-                    w.key, w.used_percent, w.remaining_percent
-                );
-            }
-        } else {
+        for w in &header_windows {
+            println!(
+                "window [{}]: {:.2}% used ({:.2}% left)",
+                w.key, w.used_percent, w.remaining_percent
+            );
+        }
+        if header_windows.is_empty() {
             if let Some(p) = primary_pct {
                 println!("primary_used_percent: {p}%");
             }
@@ -245,124 +262,13 @@ pub async fn run_account_test(
     }
 }
 
-/// Executes a one-shot `/responses` request directly using local credentials
-/// over HTTP/2 zstd or pure-rustls WebSocket (`use_ws == true`).
+/// Executes a one-shot `/responses` request directly using local credentials over HTTP/2 zstd.
 pub async fn run_direct_responses(
     session: &AuthSession,
     base_url: Option<&str>,
     raw_body: &[u8],
-    use_ws: bool,
     raw_sse: bool,
 ) -> Result<(), String> {
-    if use_ws {
-        let mut acc = session.valid_account(None).await?;
-        let built = build_codex_responses_request(
-            &acc,
-            session.cli_originator(),
-            session.cli_user_agent(),
-            base_url,
-            raw_body,
-            true,
-            None,
-        )?;
-        let ws_spec = WsConnectSpec {
-            url: built.url.clone(),
-            headers: built.headers.clone(),
-            proxy: acc.effective_proxy(session.cli_proxy()),
-            allow_private: session.allow_private(),
-            cookie_scope: Some(acc.cookie_scope()),
-            ..Default::default()
-        };
-        let outcome = match connect_upstream_ws(&ws_spec, session.pool().cookies()).await? {
-            WsConnectOutcome::HttpRejected { meta, .. }
-                if meta.status == 401 && !acc.refresh_token.is_empty() =>
-            {
-                acc = session.valid_account(Some("unauthorized_recovery")).await?;
-                let retry_built = build_codex_responses_request(
-                    &acc,
-                    session.cli_originator(),
-                    session.cli_user_agent(),
-                    base_url,
-                    raw_body,
-                    true,
-                    None,
-                )?;
-                let retry_spec = WsConnectSpec {
-                    url: retry_built.url,
-                    headers: retry_built.headers,
-                    proxy: acc.effective_proxy(session.cli_proxy()),
-                    allow_private: session.allow_private(),
-                    cookie_scope: Some(acc.cookie_scope()),
-                    ..Default::default()
-                };
-                connect_upstream_ws(&retry_spec, session.pool().cookies()).await?
-            }
-            other => other,
-        };
-
-        let (mut rd, mut wr) = match outcome {
-            WsConnectOutcome::Connected { reader, writer, .. } => (reader, writer),
-            WsConnectOutcome::HttpRejected { meta, body } => {
-                return Err(format!(
-                    "WebSocket rejected with HTTP {}: {}",
-                    meta.status,
-                    String::from_utf8_lossy(&body)
-                ));
-            }
-        };
-
-        let frame_str = String::from_utf8(built.body).map_err(|e| e.to_string())?;
-        wr.send_message(&WsMessage::Text(frame_str)).await?;
-
-        while let Some(msg) = rd.read_message().await? {
-            match msg {
-                WsMessage::Ping(p) => {
-                    wr.send_message(&WsMessage::Pong(p)).await?;
-                }
-                WsMessage::Text(txt) => {
-                    if raw_sse {
-                        let mut stdout = std::io::stdout().lock();
-                        writeln!(stdout, "{txt}").map_err(|e| e.to_string())?;
-                        stdout.flush().map_err(|e| e.to_string())?;
-                    } else if let Ok(ev) = serde_json::from_str::<Value>(&txt) {
-                        if ev.get("type").and_then(|v| v.as_str())
-                            == Some("response.output_text.delta")
-                        {
-                            if let Some(d) = ev.get("delta").and_then(|v| v.as_str()) {
-                                let mut stdout = std::io::stdout().lock();
-                                write!(stdout, "{d}").map_err(|e| e.to_string())?;
-                                stdout.flush().map_err(|e| e.to_string())?;
-                            }
-                        }
-                    }
-                    if let Ok(ev) = serde_json::from_str::<Value>(&txt) {
-                        let typ = ev.get("type").and_then(|v| v.as_str()).unwrap_or_default();
-                        if matches!(
-                            typ,
-                            "response.completed"
-                                | "response.incomplete"
-                                | "response.failed"
-                                | "error"
-                        ) {
-                            if !raw_sse {
-                                println!();
-                            }
-                            let _ = wr.send_message(&WsMessage::Close(None)).await;
-                            return if typ == "response.failed" || typ == "error" {
-                                Err(format!("upstream error event: {txt}"))
-                            } else {
-                                Ok(())
-                            };
-                        }
-                    }
-                }
-                WsMessage::Close(_) => break,
-                _ => {}
-            }
-        }
-        return Ok(());
-    }
-
     let (resp, _, _) = execute_codex_http_with_refresh(session, base_url, raw_body).await?;
     if !resp.status().is_success() {
         let st = resp.status().as_u16();
@@ -385,8 +291,7 @@ pub async fn run_direct_responses(
         .headers()
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("gzip"))
-        .unwrap_or(false);
+        .is_some_and(|s| s.eq_ignore_ascii_case("gzip"));
     if is_gzip {
         let decoded = read_decoded_body(resp).await?;
         let (text, _) = parse_sse_events(&decoded);
@@ -394,26 +299,22 @@ pub async fn run_direct_responses(
         return Ok(());
     }
 
-    let mut line_buf = String::new();
+    let mut line_buf: Vec<u8> = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("read SSE stream: {e}"))?;
-        line_buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(nl) = line_buf.find('\n') {
-            let line: String = line_buf.drain(..=nl).collect();
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                let data = data.trim();
-                if let Ok(ev) = serde_json::from_str::<Value>(data) {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("response.output_text.delta")
-                    {
-                        if let Some(d) = ev.get("delta").and_then(|v| v.as_str()) {
-                            let mut stdout = std::io::stdout().lock();
-                            write!(stdout, "{d}").map_err(|e| e.to_string())?;
-                            stdout.flush().map_err(|e| e.to_string())?;
-                        }
-                    }
-                }
-            }
+        for delta in drain_sse_delta_lines(&mut line_buf, &chunk) {
+            let mut stdout = std::io::stdout().lock();
+            write!(stdout, "{delta}").map_err(|e| e.to_string())?;
+            stdout.flush().map_err(|e| e.to_string())?;
+        }
+    }
+    if !line_buf.is_empty() {
+        let tail = String::from_utf8_lossy(&line_buf);
+        if let Some(delta) = extract_sse_delta_line(&tail) {
+            let mut stdout = std::io::stdout().lock();
+            write!(stdout, "{delta}").map_err(|e| e.to_string())?;
+            stdout.flush().map_err(|e| e.to_string())?;
         }
     }
     println!();
@@ -428,8 +329,8 @@ pub struct LocalGatewayConfig {
     pub required_api_key: Option<String>,
 }
 
-/// Spawns the local HTTP + WebSocket API gateway on `listener` and returns its
-/// bound `SocketAddr` (used by both `sub2api-codex-cli gateway` and integration tests).
+/// Spawns the local HTTP API gateway on `listener` and returns its bound `SocketAddr`
+/// (used by both `sub2api-codex-cli gateway` and integration tests).
 pub fn spawn_local_gateway_on(
     listener: TcpListener,
     cfg: Arc<LocalGatewayConfig>,
@@ -438,10 +339,7 @@ pub fn spawn_local_gateway_on(
         .local_addr()
         .map_err(|e| format!("read gateway listen addr: {e}"))?;
     tokio::spawn(async move {
-        loop {
-            let Ok((tcp, _)) = listener.accept().await else {
-                break;
-            };
+        while let Ok((tcp, _)) = listener.accept().await {
             let _ = tcp.set_nodelay(true);
             let st = cfg.clone();
             tokio::spawn(async move {
@@ -451,7 +349,7 @@ pub fn spawn_local_gateway_on(
                     async move { Ok::<_, Infallible>(handle_gateway_request(st, req).await) }
                 });
                 let _ = ServerBuilder::new(TokioExecutor::new())
-                    .serve_connection_with_upgrades(io, svc)
+                    .serve_connection(io, svc)
                     .await;
             });
         }
@@ -468,7 +366,7 @@ pub async fn run_local_gateway(
         .map_err(|e| format!("bind {bind_addr}: {e}"))?;
     let addr = spawn_local_gateway_on(listener, cfg)?;
     eprintln!(
-        "sub2api-codex-cli gateway listening on http://{addr} (/v1/responses HTTP+WS, /v1/chat/completions, /v1/quota, /v1/reset-credits)"
+        "sub2api-codex-cli gateway listening on http://{addr} (/v1/responses, /v1/chat/completions, /v1/quota, /v1/reset-credits)"
     );
     std::future::pending::<()>().await;
     Ok(())
@@ -478,26 +376,23 @@ fn check_gateway_auth(cfg: &LocalGatewayConfig, req: &Request<Incoming>) -> bool
     let Some(ref expected) = cfg.required_api_key else {
         return true;
     };
-    if let Some(auth) = req
+    let exp_bytes = expected.as_bytes();
+    let bearer_match = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-    {
-        if let Some(tok) = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-        {
-            if tok.trim() == expected {
-                return true;
-            }
-        }
+        .and_then(|auth| {
+            auth.strip_prefix("Bearer ")
+                .or_else(|| auth.strip_prefix("bearer "))
+        })
+        .is_some_and(|tok| crate::server::constant_time_eq(tok.trim().as_bytes(), exp_bytes));
+    if bearer_match {
+        return true;
     }
-    if let Some(ak) = req.headers().get("x-api-key").and_then(|v| v.to_str().ok()) {
-        if ak.trim() == expected {
-            return true;
-        }
-    }
-    false
+    req.headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ak| crate::server::constant_time_eq(ak.trim().as_bytes(), exp_bytes))
 }
 
 async fn handle_gateway_request(
@@ -506,12 +401,7 @@ async fn handle_gateway_request(
 ) -> Response<BoxBody> {
     if req.method() == Method::GET && req.uri().path() == "/healthz" {
         let body = json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }).to_string();
-        let mut r = Response::new(full_body(body));
-        r.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        return r;
+        return json_response(StatusCode::OK, body);
     }
 
     if !check_gateway_auth(&cfg, &req) {
@@ -522,17 +412,7 @@ async fn handle_gateway_request(
         );
     }
 
-    let is_ws_upgrade = req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("websocket"))
-        .unwrap_or(false);
-
     match (req.method(), req.uri().path()) {
-        (&Method::GET, "/v1/responses" | "/responses") if is_ws_upgrade => {
-            handle_gateway_ws_responses(cfg, req).await
-        }
         (&Method::POST, "/v1/responses" | "/responses") => {
             handle_gateway_http_responses(cfg, req).await
         }
@@ -555,7 +435,7 @@ async fn handle_gateway_request(
         _ => json_error(
             StatusCode::NOT_FOUND,
             "not_found",
-            "unsupported endpoint; use /v1/responses (HTTP POST or WebSocket), /v1/chat/completions, /v1/quota, or /v1/reset-credits",
+            "unsupported endpoint; use POST /v1/responses, POST /v1/chat/completions, GET /v1/quota, or /v1/reset-credits",
         ),
     }
 }
@@ -564,12 +444,7 @@ async fn handle_gateway_quota(cfg: Arc<LocalGatewayConfig>) -> Response<BoxBody>
     match fetch_quota_usage(&cfg.session, cfg.base_url.as_deref()).await {
         Ok((summary, raw)) => {
             let body = serde_json::to_vec(&quota_response_json(&summary, &raw)).unwrap_or_default();
-            let mut r = Response::new(full_body(body));
-            r.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            r
+            json_response(StatusCode::OK, body)
         }
         Err(err) => json_error(StatusCode::BAD_GATEWAY, "upstream_error", &err),
     }
@@ -579,12 +454,7 @@ async fn handle_gateway_reset_credits_list(cfg: Arc<LocalGatewayConfig>) -> Resp
     match fetch_reset_credits(&cfg.session, cfg.base_url.as_deref()).await {
         Ok((list, _)) => {
             let body = serde_json::to_vec(&list).unwrap_or_default();
-            let mut r = Response::new(full_body(body));
-            r.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            r
+            json_response(StatusCode::OK, body)
         }
         Err(err) => json_error(StatusCode::BAD_GATEWAY, "upstream_error", &err),
     }
@@ -607,16 +477,8 @@ async fn handle_gateway_reset_credits_consume(
     let (credit_id, request_id) = if raw_body.is_empty() {
         (None, None)
     } else {
-        match serde_json::from_slice::<Value>(&raw_body) {
-            Ok(v) => (
-                v.get("credit_id")
-                    .and_then(|x| x.as_str())
-                    .map(ToString::to_string),
-                v.get("redeem_request_id")
-                    .or_else(|| v.get("request_id"))
-                    .and_then(|x| x.as_str())
-                    .map(ToString::to_string),
-            ),
+        let v: Value = match serde_json::from_slice(&raw_body) {
+            Ok(v) => v,
             Err(e) => {
                 return json_error(
                     StatusCode::BAD_REQUEST,
@@ -624,7 +486,16 @@ async fn handle_gateway_reset_credits_consume(
                     &format!("invalid JSON body: {e}"),
                 );
             }
-        }
+        };
+        (
+            v.get("credit_id")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            v.get("redeem_request_id")
+                .or_else(|| v.get("request_id"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+        )
     };
 
     match consume_reset_credit(
@@ -642,19 +513,13 @@ async fn handle_gateway_reset_credits_consume(
                 StatusCode::CONFLICT
             };
             let body = serde_json::to_vec(&outcome).unwrap_or_default();
-            let mut r = Response::new(full_body(body));
-            *r.status_mut() = status;
-            r.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            r
+            json_response(status, body)
         }
         Err(err) => json_error(StatusCode::BAD_GATEWAY, "upstream_error", &err),
     }
 }
 
-/// Seeds inbound Codex HTTP/WS headers into `body.client_metadata` when not already
+/// Seeds inbound Codex HTTP headers into `body.client_metadata` when not already
 /// present so client-supplied IDs and conditional headers on `sub2api-codex-cli gateway`
 /// undergo the exact same per-account fixed-salt hashing and header emission.
 fn seed_inbound_headers_into_body(headers: &http::HeaderMap, raw_body: &[u8]) -> Vec<u8> {
@@ -669,22 +534,19 @@ fn seed_inbound_headers_into_body(headers: &http::HeaderMap, raw_body: &[u8]) ->
         ("x-codex-parent-thread-id", "x-codex-parent-thread-id"),
         (
             "x-openai-internal-codex-responses-lite",
-            "ws_request_header_x_openai_internal_codex_responses_lite",
+            "x-openai-internal-codex-responses-lite",
         ),
-        ("traceparent", "ws_request_header_traceparent"),
-        ("tracestate", "ws_request_header_tracestate"),
+        ("x-openai-memgen-request", "x-openai-memgen-request"),
+        ("traceparent", "traceparent"),
+        ("tracestate", "tracestate"),
     ];
-    let mut found: Vec<(&str, String)> = Vec::new();
-    for &(hdr_name, cm_key) in HEADER_MAP {
-        if let Some(val) = headers
-            .get(hdr_name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            found.push((cm_key, val.to_string()));
-        }
-    }
+    let found: Vec<(&str, String)> = HEADER_MAP
+        .iter()
+        .filter_map(|&(hdr_name, cm_key)| {
+            let val = headers.get(hdr_name)?.to_str().ok()?.trim();
+            (!val.is_empty()).then(|| (cm_key, val.to_string()))
+        })
+        .collect();
     if found.is_empty() {
         return raw_body.to_vec();
     }
@@ -724,7 +586,7 @@ async fn handle_gateway_http_responses(
 
     let client_stream = serde_json::from_slice::<Value>(&raw_body)
         .ok()
-        .and_then(|v| v.get("stream").and_then(|b| b.as_bool()))
+        .and_then(|v| v.get("stream").and_then(Value::as_bool))
         .unwrap_or(false);
 
     let (up_resp, _, _) =
@@ -747,13 +609,12 @@ async fn handle_gateway_http_responses(
     }
 
     if client_stream {
-        let is_encoded = up_resp
+        let is_gzip = up_resp
             .headers()
             .get(header::CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.eq_ignore_ascii_case("gzip") || s.eq_ignore_ascii_case("zstd"))
-            .unwrap_or(false);
-        if is_encoded {
+            .is_some_and(|s| s.eq_ignore_ascii_case("gzip"));
+        if is_gzip {
             let decoded = match read_decoded_body(up_resp).await {
                 Ok(b) => b,
                 Err(e) => return json_error(StatusCode::BAD_GATEWAY, "decode_error", &e),
@@ -763,10 +624,9 @@ async fn handle_gateway_http_responses(
             r.headers_mut().remove(header::CONTENT_ENCODING);
             return r;
         }
-        let stream = up_resp.bytes_stream().map(|item| match item {
-            Ok(chunk) => Ok::<Frame<Bytes>, std::io::Error>(Frame::data(chunk)),
-            Err(e) => Err(std::io::Error::other(e)),
-        });
+        let stream = up_resp
+            .bytes_stream()
+            .map(|item| item.map(Frame::data).map_err(std::io::Error::other));
         let mut r = Response::new(BodyExt::boxed(StreamBody::new(stream)));
         copy_safe_upstream_headers(&up_headers, r.headers_mut());
         return r;
@@ -786,7 +646,7 @@ async fn handle_gateway_http_responses(
         );
     };
     let json_bytes = serde_json::to_vec(&resp_obj).unwrap_or_default();
-    let mut r = Response::new(full_body(json_bytes));
+    let mut r = json_response(StatusCode::OK, json_bytes);
     copy_safe_upstream_headers(&up_headers, r.headers_mut());
     r.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -841,7 +701,7 @@ async fn handle_gateway_chat_completions(
     let resp_id = terminal
         .as_ref()
         .and_then(|r| r.get("id"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("chatcmpl-codex")
         .to_string();
     let created = std::time::SystemTime::now()
@@ -884,11 +744,11 @@ async fn handle_gateway_chat_completions(
     let usage = terminal.as_ref().and_then(|r| r.get("usage"));
     let prompt_tokens = usage
         .and_then(|u| u.get("input_tokens"))
-        .and_then(|v| v.as_u64())
+        .and_then(Value::as_u64)
         .unwrap_or(0);
     let completion_tokens = usage
         .and_then(|u| u.get("output_tokens"))
-        .and_then(|v| v.as_u64())
+        .and_then(Value::as_u64)
         .unwrap_or(0);
     let out = json!({
         "id": resp_id,
@@ -906,321 +766,14 @@ async fn handle_gateway_chat_completions(
             "total_tokens": prompt_tokens + completion_tokens,
         }
     });
-    let mut r = Response::new(full_body(out.to_string()));
-    r.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    r
-}
-
-async fn handle_gateway_ws_responses(
-    cfg: Arc<LocalGatewayConfig>,
-    mut req: Request<Incoming>,
-) -> Response<BoxBody> {
-    let Some(ws_key) = req
-        .headers()
-        .get(header::SEC_WEBSOCKET_KEY)
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string)
-    else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "missing_ws_key",
-            "missing Sec-WebSocket-Key",
-        );
-    };
-
-    let mut acc = match cfg.session.valid_account(None).await {
-        Ok(a) => a,
-        Err(e) => return json_error(StatusCode::BAD_GATEWAY, "auth_error", &e),
-    };
-
-    let hs_seed = seed_inbound_headers_into_body(req.headers(), b"{}");
-    let has_client_hs_ids = hs_seed.len() > 2;
-    let conn_seed = format!(
-        "ws-conn:{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
-    let mut conn_ids = if has_client_hs_ids {
-        derive_turn_identity(&acc.installation_id, None, &hs_seed)
-    } else {
-        derive_turn_identity(&acc.installation_id, Some(&conn_seed), b"{}")
-    };
-    let hs_orig = acc.effective_originator(cfg.session.cli_originator());
-    let hs_ua = acc.effective_user_agent(cfg.session.cli_user_agent(), &hs_orig);
-    conn_ids.apply_user_agent(&hs_ua);
-    let hs_turn_meta = build_turn_metadata_json(&conn_ids, "", "");
-    let hs_subagent = req
-        .headers()
-        .get("x-openai-subagent")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let hs_parent_raw = req
-        .headers()
-        .get("x-codex-parent-thread-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let ws_url = normalize_responses_url(cfg.base_url.as_deref(), true);
-
-    let make_ws_spec = |a: &StoredAccount| {
-        let mut headers = build_responses_headers(
-            a,
-            cfg.session.cli_originator(),
-            cfg.session.cli_user_agent(),
-            &conn_ids,
-            &hs_turn_meta,
-            "",
-            "",
-            true,
-        );
-        if let Some(ref sa) = hs_subagent {
-            if HeaderValue::from_str(sa).is_ok() {
-                headers.push(("x-openai-subagent".to_string(), sa.clone()));
-            }
-            if sa.eq_ignore_ascii_case("memory_consolidation") {
-                headers.push(("x-openai-memgen-request".to_string(), "true".to_string()));
-            }
-        }
-        if let Some(ref raw_p) = hs_parent_raw {
-            let p_seed = serde_json::to_vec(&json!({
-                "client_metadata": { "thread_id": raw_p }
-            }))
-            .unwrap_or_default();
-            let salted_p = derive_turn_identity(&a.installation_id, None, &p_seed).thread_id;
-            if HeaderValue::from_str(&salted_p).is_ok() {
-                headers.push(("x-codex-parent-thread-id".to_string(), salted_p));
-            }
-        }
-        for pass_hdr in ["traceparent", "tracestate"] {
-            if let Some(v) = req
-                .headers()
-                .get(pass_hdr)
-                .and_then(|hv| hv.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if HeaderValue::from_str(v).is_ok() {
-                    headers.push((pass_hdr.to_string(), v.to_string()));
-                }
-            }
-        }
-        WsConnectSpec {
-            url: ws_url.clone(),
-            headers,
-            proxy: a.effective_proxy(cfg.session.cli_proxy()),
-            allow_private: cfg.session.allow_private(),
-            cookie_scope: Some(a.cookie_scope()),
-            ..Default::default()
-        }
-    };
-
-    let outcome = match connect_upstream_ws(&make_ws_spec(&acc), cfg.session.pool().cookies()).await
-    {
-        Ok(WsConnectOutcome::HttpRejected { meta, .. })
-            if meta.status == 401 && !acc.refresh_token.is_empty() =>
-        {
-            match cfg
-                .session
-                .valid_account(Some("unauthorized_recovery"))
-                .await
-            {
-                Ok(refreshed) => {
-                    acc = refreshed;
-                    match connect_upstream_ws(&make_ws_spec(&acc), cfg.session.pool().cookies())
-                        .await
-                    {
-                        Ok(o) => o,
-                        Err(e) => return json_error(StatusCode::BAD_GATEWAY, "ws_connect", &e),
-                    }
-                }
-                Err(e) => return json_error(StatusCode::BAD_GATEWAY, "auth_refresh", &e),
-            }
-        }
-        Ok(o) => o,
-        Err(e) => return json_error(StatusCode::BAD_GATEWAY, "ws_connect", &e),
-    };
-
-    match outcome {
-        WsConnectOutcome::Connected {
-            reader: up_rx,
-            writer: up_tx,
-            handshake_meta,
-        } => {
-            let accept_key = derive_ws_accept_key(&ws_key);
-            let on_upgrade = hyper::upgrade::on(&mut req);
-            let cli_orig = cfg.session.cli_originator().map(ToString::to_string);
-            let cli_ua = cfg.session.cli_user_agent().map(ToString::to_string);
-            let base_url = cfg.base_url.clone();
-            let initial_ts = handshake_meta
-                .headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-turn-state"))
-                .map(|(_, v)| v.clone());
-            let tracker = Arc::new(std::sync::Mutex::new(WsTurnStateTracker::new(initial_ts)));
-
-            tokio::spawn(async move {
-                let Ok(upgraded) = on_upgrade.await else {
-                    return;
-                };
-                let (local_rx, local_tx) = split_ws(TokioIo::new(upgraded), &[], WsRole::Server);
-                let mut turn_idx = 0u64;
-                pump_ws_with_transform(
-                    local_rx,
-                    local_tx,
-                    up_rx,
-                    up_tx,
-                    tracker,
-                    move |txt, trk| {
-                        turn_idx += 1;
-                        rewrite_gateway_ws_client_frame(
-                            &acc,
-                            cli_orig.as_deref(),
-                            cli_ua.as_deref(),
-                            base_url.as_deref(),
-                            &conn_ids,
-                            turn_idx,
-                            trk,
-                            &txt,
-                        )
-                    },
-                    true,
-                )
-                .await;
-            });
-
-            let mut resp = Response::new(full_body(Bytes::new()));
-            *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-            copy_safe_upstream_headers(&handshake_meta.headers, resp.headers_mut());
-            resp.headers_mut()
-                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-            resp.headers_mut()
-                .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-            if let Ok(hv) = HeaderValue::from_str(&accept_key) {
-                resp.headers_mut().insert(header::SEC_WEBSOCKET_ACCEPT, hv);
-            }
-            resp.headers_mut().remove(header::SEC_WEBSOCKET_EXTENSIONS);
-            resp
-        }
-        WsConnectOutcome::HttpRejected { meta, body } => {
-            let mut r = Response::new(full_body(body));
-            *r.status_mut() = StatusCode::from_u16(meta.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            copy_safe_upstream_headers(&meta.headers, r.headers_mut());
-            r
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rewrite_gateway_ws_client_frame(
-    acc: &StoredAccount,
-    cli_orig: Option<&str>,
-    cli_ua: Option<&str>,
-    base_url: Option<&str>,
-    conn_ids: &TurnIdentity,
-    turn_idx: u64,
-    tracker: &std::sync::Mutex<WsTurnStateTracker>,
-    raw_txt: &str,
-) -> String {
-    let Ok(val) = serde_json::from_str::<Value>(raw_txt) else {
-        return raw_txt.to_string();
-    };
-    let typ = val
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("response.create");
-    if typ != "response.create" {
-        // Pass through `response.interrupt` or other control events untouched.
-        return raw_txt.to_string();
-    }
-    let frame_has_client_ids = val
-        .get("prompt_cache_key")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.trim().is_empty())
-        || val
-            .get("client_metadata")
-            .and_then(|cm| {
-                cm.get("thread_id")
-                    .or_else(|| cm.get("session_id"))
-                    .and_then(|v| v.as_str())
-            })
-            .is_some_and(|s| !s.trim().is_empty());
-
-    let fixed_ids = if frame_has_client_ids {
-        None
-    } else {
-        let mut ids = conn_ids.clone();
-        ids.turn_id = derive_turn_identity(
-            &acc.installation_id,
-            None,
-            format!("{turn_idx}:{raw_txt}").as_bytes(),
-        )
-        .turn_id;
-        Some(ids)
-    };
-
-    let Ok(built) = build_codex_responses_request(
-        acc,
-        cli_orig,
-        cli_ua,
-        base_url,
-        raw_txt.as_bytes(),
-        true,
-        fixed_ids,
-    ) else {
-        return raw_txt.to_string();
-    };
-
-    let Ok(mut out_val) = serde_json::from_slice::<Value>(&built.body) else {
-        return String::from_utf8(built.body).unwrap_or_else(|_| raw_txt.to_string());
-    };
-    let has_prev_resp = out_val
-        .get("previous_response_id")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.trim().is_empty());
-    if let Some(cm) = out_val
-        .get_mut("client_metadata")
-        .and_then(|v| v.as_object_mut())
-    {
-        let thr = cm
-            .get("thread_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let turn = cm
-            .get("turn_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if let Ok(mut guard) = tracker.lock() {
-            if let Some(ts) = guard.state_for_turn(&thr, &turn, has_prev_resp) {
-                cm.entry("x-codex-turn-state".to_string())
-                    .or_insert(Value::String(ts));
-            }
-        }
-    }
-    serde_json::to_string(&out_val).unwrap_or_else(|_| raw_txt.to_string())
+    json_response(StatusCode::OK, out.to_string())
 }
 
 fn copy_safe_upstream_headers(pairs: &[(String, String)], dst: &mut http::HeaderMap) {
     for (k, v) in pairs {
-        let lower = k.to_ascii_lowercase();
         if matches!(
-            lower.as_str(),
-            "set-cookie"
-                | "transfer-encoding"
-                | "content-length"
-                | "connection"
-                | "upgrade"
-                | "sec-websocket-accept"
-                | "sec-websocket-extensions"
+            k.to_ascii_lowercase().as_str(),
+            "set-cookie" | "transfer-encoding" | "content-length" | "connection" | "upgrade"
         ) {
             continue;
         }
@@ -1245,7 +798,6 @@ mod tests {
     };
     use crate::cookies::ChatGptCookieStore;
     use crate::http_client::CodexHttpPool;
-    use crate::ws_proto::{split_ws_with_deflate, WsDeflateConfig};
 
     fn fake_jwt(email: &str, acct: &str, plan: &str, exp: i64) -> String {
         let h = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
@@ -1265,29 +817,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http_ws() {
+    async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http() {
         let device_polls = Arc::new(std::sync::Mutex::new(0u32));
         let refresh_calls = Arc::new(std::sync::Mutex::new(0u32));
-        let recorded_ws_frames: Arc<std::sync::Mutex<Vec<Value>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
 
         let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_addr = up_listener.local_addr().unwrap();
 
         let dp = device_polls.clone();
         let rc = refresh_calls.clone();
-        let wf = recorded_ws_frames.clone();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = up_listener.accept().await {
                 let dp = dp.clone();
                 let rc = rc.clone();
-                let wf = wf.clone();
                 tokio::spawn(async move {
                     let io = TokioIo::new(tcp);
-                    let svc = service_fn(move |mut req: Request<Incoming>| {
+                    let svc = service_fn(move |req: Request<Incoming>| {
                         let dp = dp.clone();
                         let rc = rc.clone();
-                        let wf = wf.clone();
                         async move {
                             let path = req.uri().path().to_string();
                             if path == "/api/accounts/deviceauth/usercode" {
@@ -1325,7 +872,6 @@ mod tests {
                                     .to_string();
                                 let body = req.into_body().collect().await.unwrap().to_bytes();
                                 if ct.starts_with("application/json") {
-                                    // Refresh call!
                                     let mut g = rc.lock().unwrap();
                                     *g += 1;
                                     let v: Value = serde_json::from_slice(&body).unwrap();
@@ -1347,7 +893,6 @@ mod tests {
                                         .to_string(),
                                     )));
                                 }
-                                // Form-encoded authorization_code exchange!
                                 let params: std::collections::HashMap<String, String> =
                                     url::form_urlencoded::parse(&body).into_owned().collect();
                                 assert_eq!(params["grant_type"], "authorization_code");
@@ -1369,107 +914,6 @@ mod tests {
                                     })
                                     .to_string(),
                                 )));
-                            }
-                            if path == "/backend-api/codex/responses"
-                                && req.headers().contains_key(header::UPGRADE)
-                            {
-                                // Assert upstream WS offered permessage-deflate and negotiate it!
-                                let ext = req
-                                    .headers()
-                                    .get(header::SEC_WEBSOCKET_EXTENSIONS)
-                                    .unwrap()
-                                    .to_str()
-                                    .unwrap()
-                                    .to_string();
-                                assert!(ext.contains("permessage-deflate"));
-                                assert_eq!(
-                                    req.headers().get("user-agent").unwrap().to_str().unwrap(),
-                                    "custom-codex-ua/0.172.0"
-                                );
-                                let ws_key = req
-                                    .headers()
-                                    .get(header::SEC_WEBSOCKET_KEY)
-                                    .unwrap()
-                                    .to_str()
-                                    .unwrap()
-                                    .to_string();
-                                let accept = derive_ws_accept_key(&ws_key);
-                                let on_upgrade = hyper::upgrade::on(&mut req);
-                                tokio::spawn(async move {
-                                    let upgraded = on_upgrade.await.unwrap();
-                                    let (mut rd, mut wr) = split_ws_with_deflate(
-                                        TokioIo::new(upgraded),
-                                        &[],
-                                        WsRole::Server,
-                                        Some(WsDeflateConfig::default()),
-                                    );
-                                    let mut turn = 0;
-                                    while let Ok(Some(WsMessage::Text(txt))) =
-                                        rd.read_message().await
-                                    {
-                                        turn += 1;
-                                        let v: Value = serde_json::from_str(&txt).unwrap();
-                                        wf.lock().unwrap().push(v.clone());
-                                        let model = v["model"].as_str().unwrap_or("gpt-6-sol");
-                                        if turn == 1 {
-                                            wr.send_message(&WsMessage::Text(
-                                                json!({
-                                                    "type": "response.metadata",
-                                                    "headers": { "x-codex-turn-state": "ts-sticky-1" }
-                                                })
-                                                .to_string(),
-                                            ))
-                                            .await
-                                            .unwrap();
-                                        }
-                                        wr.send_message(&WsMessage::Text(
-                                            json!({
-                                                "type": "response.output_text.delta",
-                                                "delta": format!("ws-turn-{turn}")
-                                            })
-                                            .to_string(),
-                                        ))
-                                        .await
-                                        .unwrap();
-                                        wr.send_message(&WsMessage::Text(
-                                            json!({
-                                                "type": "response.completed",
-                                                "response": {
-                                                    "id": format!("resp_ws_{turn}"),
-                                                    "object": "response",
-                                                    "status": "completed",
-                                                    "model": model,
-                                                    "output": [{
-                                                        "type": "message",
-                                                        "role": "assistant",
-                                                        "content": [{ "type": "output_text", "text": format!("ws-turn-{turn}") }]
-                                                    }],
-                                                    "usage": { "input_tokens": 10, "output_tokens": 4, "total_tokens": 14 }
-                                                }
-                                            })
-                                            .to_string(),
-                                        ))
-                                        .await
-                                        .unwrap();
-                                    }
-                                });
-                                let mut r = Response::new(full_body(Bytes::new()));
-                                *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-                                r.headers_mut()
-                                    .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-                                r.headers_mut().insert(
-                                    header::CONNECTION,
-                                    HeaderValue::from_static("Upgrade"),
-                                );
-                                r.headers_mut().insert(
-                                    header::SEC_WEBSOCKET_ACCEPT,
-                                    HeaderValue::from_str(&accept).unwrap(),
-                                );
-                                r.headers_mut().insert(
-                                    header::SEC_WEBSOCKET_EXTENSIONS,
-                                    HeaderValue::from_static("permessage-deflate"),
-                                );
-                                return Ok(r);
                             }
                             if path == "/backend-api/codex/responses" {
                                 let auth = req
@@ -1518,7 +962,7 @@ mod tests {
                         }
                     });
                     let _ = ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection_with_upgrades(io, svc)
+                        .serve_connection(io, svc)
                         .await;
                 });
             }
@@ -1588,7 +1032,7 @@ mod tests {
         );
         assert_eq!(reloaded.user_agent, "custom-codex-ua/0.172.0");
 
-        // 3. Spawn Local Gateway using saved `auth.json` -> verify 401 auto-refresh + HTTP & WebSocket forwarding!
+        // 3. Spawn Local Gateway using saved `auth.json` -> verify 401 auto-refresh + HTTP forwarding!
         let session = Arc::new(AuthSession::new(
             reloaded,
             Some(auth_file.clone()),
@@ -1650,87 +1094,15 @@ mod tests {
         let cc_json: Value = cc.json().await.unwrap();
         assert_eq!(cc_json["choices"][0]["message"]["content"], "gateway-ok");
 
-        // Multi-turn WebSocket GET /v1/responses (upstream negotiates permessage-deflate + sticky turn_state!)
-        let ws_out = connect_upstream_ws(
-            &WsConnectSpec {
-                url: format!("ws://{gw_addr}/v1/responses"),
-                headers: vec![(
-                    "Authorization".to_string(),
-                    "Bearer local-secret".to_string(),
-                )],
-                allow_private: true,
-                ..Default::default()
-            },
-            &Arc::new(ChatGptCookieStore::new()),
-        )
-        .await
-        .unwrap();
-        let WsConnectOutcome::Connected {
-            mut reader,
-            mut writer,
-            ..
-        } = ws_out
-        else {
-            panic!("expected gateway WS Connected");
-        };
-
-        writer
-            .send_message(&WsMessage::Text(
-                json!({
-                    "type": "response.create",
-                    "model": "gpt-6-sol",
-                    "instructions": "Sys",
-                    "input": "turn 1"
-                })
-                .to_string(),
-            ))
+        // Verify GET /v1/responses returns 404 (no WebSocket mode)
+        let get_ws = cli
+            .get(format!("http://{gw_addr}/v1/responses"))
+            .header("Authorization", "Bearer local-secret")
+            .header("Upgrade", "websocket")
+            .send()
             .await
             .unwrap();
-        loop {
-            let Some(WsMessage::Text(t)) = reader.read_message().await.unwrap() else {
-                panic!("EOF on turn 1");
-            };
-            if t.contains("response.completed") {
-                break;
-            }
-        }
-
-        writer
-            .send_message(&WsMessage::Text(
-                json!({
-                    "type": "response.create",
-                    "model": "gpt-6-sol",
-                    "previous_response_id": "resp_ws_1",
-                    "input": "turn 2"
-                })
-                .to_string(),
-            ))
-            .await
-            .unwrap();
-        loop {
-            let Some(WsMessage::Text(t)) = reader.read_message().await.unwrap() else {
-                panic!("EOF on turn 2");
-            };
-            if t.contains("response.completed") {
-                break;
-            }
-        }
-        let _ = writer.send_message(&WsMessage::Close(None)).await;
-
-        let frames = recorded_ws_frames.lock().unwrap().clone();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(
-            frames[0]["client_metadata"]["x-codex-installation-id"],
-            "123e4567-e89b-42d3-a456-426614174000"
-        );
-        assert!(frames[0]["client_metadata"]
-            .get("x-codex-ws-stream-request-start-ms")
-            .is_some());
-        assert_eq!(frames[1]["previous_response_id"], "resp_ws_1");
-        assert_eq!(
-            frames[1]["client_metadata"]["x-codex-turn-state"],
-            "ts-sticky-1"
-        );
+        assert_eq!(get_ws.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -1749,10 +1121,7 @@ mod tests {
         let seen_cl = seen_consume_ids.clone();
 
         tokio::spawn(async move {
-            loop {
-                let Ok((tcp, _)) = up_listener.accept().await else {
-                    break;
-                };
+            while let Ok((tcp, _)) = up_listener.accept().await {
                 let drop_cl = drop_cl.clone();
                 let seen_cl = seen_cl.clone();
                 tokio::spawn(async move {
@@ -1803,12 +1172,10 @@ mod tests {
                                     "rate_limit_reset_credits": { "available_count": 2 }
                                 })
                                 .to_string();
-                                let mut r = Response::new(full_body(body));
-                                r.headers_mut().insert(
-                                    header::CONTENT_TYPE,
-                                    HeaderValue::from_static("application/json"),
-                                );
-                                return Ok::<_, std::io::Error>(r);
+                                return Ok::<_, std::io::Error>(json_response(
+                                    StatusCode::OK,
+                                    body,
+                                ));
                             }
 
                             if path == "/backend-api/wham/rate-limit-reset-credits" {
@@ -1832,12 +1199,7 @@ mod tests {
                                     ]
                                 })
                                 .to_string();
-                                let mut r = Response::new(full_body(body));
-                                r.headers_mut().insert(
-                                    header::CONTENT_TYPE,
-                                    HeaderValue::from_static("application/json"),
-                                );
-                                return Ok(r);
+                                return Ok(json_response(StatusCode::OK, body));
                             }
 
                             if path == "/backend-api/wham/rate-limit-reset-credits/consume" {
@@ -1846,7 +1208,7 @@ mod tests {
                                 let rid = v["redeem_request_id"].as_str().unwrap().to_string();
                                 let cid = v
                                     .get("credit_id")
-                                    .and_then(|x| x.as_str())
+                                    .and_then(Value::as_str)
                                     .map(ToString::to_string);
                                 seen_cl.lock().unwrap().push((rid, cid.clone()));
 
@@ -1867,12 +1229,7 @@ mod tests {
                                     "windows_reset": if code == "reset" { 2 } else { 0 }
                                 })
                                 .to_string();
-                                let mut r = Response::new(full_body(body));
-                                r.headers_mut().insert(
-                                    header::CONTENT_TYPE,
-                                    HeaderValue::from_static("application/json"),
-                                );
-                                return Ok(r);
+                                return Ok(json_response(StatusCode::OK, body));
                             }
 
                             let mut r = Response::new(full_body("not found"));
@@ -1925,7 +1282,6 @@ mod tests {
         assert_eq!(spent.outcome, "reset");
         assert_eq!(spent.windows_reset, 2);
 
-        // Verify both attempts sent the EXACT same idempotent `redeem_request_id`!
         let seen = seen_consume_ids.lock().unwrap().clone();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].0, seen[1].0);
@@ -1976,5 +1332,20 @@ mod tests {
         assert_eq!(noop_resp.status(), StatusCode::CONFLICT);
         let noop_json: Value = noop_resp.json().await.unwrap();
         assert_eq!(noop_json["outcome"], "nothing_to_reset");
+    }
+
+    #[test]
+    fn streaming_sse_byte_line_buffer_preserves_split_multibyte_utf8() {
+        let frame =
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"你好世界 🚀✨\"}\n\n";
+        let mut line_buf = Vec::new();
+        let mut out = String::new();
+        // Feed 1 byte at a time so every UTF-8 multi-byte codepoint is split across chunks.
+        for b in frame.as_bytes() {
+            for delta in drain_sse_delta_lines(&mut line_buf, std::slice::from_ref(b)) {
+                out.push_str(&delta);
+            }
+        }
+        assert_eq!(out, "你好世界 🚀✨");
     }
 }

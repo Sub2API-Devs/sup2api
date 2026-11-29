@@ -4,13 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 )
 
-func TestValidateCredentials(t *testing.T) {
+func TestValidateCredentialsAndSettingsJson(t *testing.T) {
 	p, err := New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,16 +32,82 @@ func TestValidateCredentials(t *testing.T) {
 		t.Fatalf("expected api_key required error, got %+v err=%v", res, err)
 	}
 
-	// OAuth strips ephemeral sso_token and trims whitespace.
-	res, err = p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
-		AccountType:     TypeSSO,
-		CredentialsJson: `{"access_token":"  tok-1  ","sso_token":"secret-cookie"}`,
+	// Unknown keys rejected via form.Only (e.g. client_version on grok_apikey, bogus on grok_oauth).
+	unknownAPIKey, err := p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeAPIKey,
+		CredentialsJson: `{"api_key":"xai-1"}`,
+		SettingsJson:    `{"client_version":"1.0.45"}`,
 	})
-	if err != nil || len(res.GetErrors()) > 0 {
-		t.Fatalf("unexpected validation error: %+v err=%v", res, err)
+	if err != nil || len(unknownAPIKey.GetErrors()) != 1 || unknownAPIKey.GetErrors()[0].GetCode() != "unknown" {
+		t.Fatalf("expected unknown field error on grok_apikey, got %+v err=%v", unknownAPIKey, err)
 	}
-	if strings.Contains(res.GetNormalizedCredentialsJson(), "sso_token") {
-		t.Fatalf("sso_token must be stripped from persisted credentials: %s", res.GetNormalizedCredentialsJson())
+
+	unknownOAuth, err := p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeOAuth,
+		CredentialsJson: `{"access_token":"at-1","extra_unknown":"x"}`,
+	})
+	if err != nil || len(unknownOAuth.GetErrors()) != 1 || unknownOAuth.GetErrors()[0].GetCode() != "unknown" {
+		t.Fatalf("expected unknown field error on grok_oauth, got %+v err=%v", unknownOAuth, err)
+	}
+
+	// SettingsJson base_url is normalized via apikey.NormalizeBaseURL alongside NormalizedCredentialsJson!
+	idTok := makeFakeJWT(map[string]any{"sub": "u-42", "email": "u42@example.com"})
+	normRes, err := p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeSSO,
+		CredentialsJson: `{"access_token":"  tok-1  ","id_token":"` + idTok + `","sso_token":"secret-cookie","expires_at":"1800000000"}`,
+		SettingsJson:    `{"base_url":"  HTTPS://API.X.AI/v1/  ","client_version":" 1.2.3 ","client_identifier":" custom-cli "}`,
+	})
+	if err != nil || len(normRes.GetErrors()) > 0 {
+		t.Fatalf("unexpected validation error: %+v err=%v", normRes, err)
+	}
+	if strings.Contains(normRes.GetNormalizedCredentialsJson(), "sso_token") {
+		t.Fatalf("sso_token must be stripped from persisted credentials: %s", normRes.GetNormalizedCredentialsJson())
+	}
+	var normCreds, normSettings map[string]any
+	if err := json.Unmarshal([]byte(normRes.GetNormalizedCredentialsJson()), &normCreds); err != nil {
+		t.Fatalf("unmarshal NormalizedCredentialsJson: %v", err)
+	}
+	if err := json.Unmarshal([]byte(normRes.GetNormalizedSettingsJson()), &normSettings); err != nil {
+		t.Fatalf("unmarshal NormalizedSettingsJson: %v", err)
+	}
+	if normCreds["access_token"] != "tok-1" || normCreds["email"] != "u42@example.com" || normCreds["expires_at"] != float64(1800000000) {
+		t.Fatalf("unexpected NormalizedCredentialsJson: %+v", normCreds)
+	}
+	if normSettings["base_url"] != "https://API.X.AI/v1" || normSettings["client_version"] != "1.2.3" || normSettings["client_identifier"] != "custom-cli" {
+		t.Fatalf("unexpected NormalizedSettingsJson: %+v", normSettings)
+	}
+
+	// Invalid base_url in SettingsJson (query string, userinfo, non-http) is rejected.
+	for _, badURL := range []string{"https://api.x.ai/v1?foo=1", "https://user:pass@api.x.ai/v1", "ftp://api.x.ai"} {
+		badRes, err := p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
+			AccountType:     TypeAPIKey,
+			CredentialsJson: `{"api_key":"xai-1"}`,
+			SettingsJson:    `{"base_url":"` + badURL + `"}`,
+		})
+		if err != nil || len(badRes.GetErrors()) != 1 || badRes.GetErrors()[0].GetField() != "base_url" {
+			t.Fatalf("expected base_url format error for %q, got %+v err=%v", badURL, badRes, err)
+		}
+	}
+
+	// Control characters in SettingsJson identity headers are rejected.
+	badHdr, err := p.ValidateCredentials(context.Background(), &pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeOAuth,
+		CredentialsJson: `{"access_token":"at-1"}`,
+		SettingsJson:    "{\"user_agent\":\"bad\\nua\"}",
+	})
+	if err != nil || len(badHdr.GetErrors()) != 1 || badHdr.GetErrors()[0].GetField() != "user_agent" {
+		t.Fatalf("expected user_agent control-char error, got %+v err=%v", badHdr, err)
+	}
+
+	// Plugin-level ValidateSettings rejects base_url and validates identity fields.
+	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"base_url":"https://api.x.ai/v1"}`)}); err == nil {
+		t.Fatal("expected plugin-level base_url to be rejected as unknown setting")
+	}
+	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage("{\"client_version\":\"1.0\\r\\n\"}")}); err == nil {
+		t.Fatal("expected plugin-level control char in client_version to be rejected")
+	}
+	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"client_version":"1.0.46","client_identifier":"grok-shell"}`)}); err != nil {
+		t.Fatalf("unexpected ValidateSettings error: %v", err)
 	}
 }
 
@@ -69,6 +142,8 @@ func TestBuildUpstreamAllProtocols(t *testing.T) {
 		{"images gen", oauthAcc, ProtocolImages, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true},
 		{"images edit", apiAcc, ProtocolImagesEdit, nil, DefaultAPIBaseURL + "/images/edits", http.MethodPost, false},
 		{"videos gen", oauthAcc, ProtocolVideosGenerations, nil, DefaultCLIBaseURL + "/videos/generations", http.MethodPost, true},
+		{"videos edits", oauthAcc, ProtocolVideosEdits, nil, DefaultCLIBaseURL + "/videos/edits", http.MethodPost, true},
+		{"videos extensions", apiAcc, ProtocolVideosExtensions, nil, DefaultAPIBaseURL + "/videos/extensions", http.MethodPost, false},
 		{"videos status", oauthAcc, ProtocolVideosStatus, map[string]string{"id": "vid_1"}, DefaultCLIBaseURL + "/videos/vid_1", http.MethodGet, true},
 		{"audio tts", apiAcc, ProtocolAudioTTS, nil, DefaultAPIBaseURL + "/tts", http.MethodPost, false},
 		{"audio stt", oauthAcc, ProtocolAudioSTT, nil, DefaultCLIBaseURL + "/stt", http.MethodPost, true},
@@ -112,6 +187,7 @@ func TestBuildRefreshAndParse(t *testing.T) {
 			Id:              1,
 			Type:            TypeOAuth,
 			CredentialsJson: `{"access_token":"old","refresh_token":"rt-1"}`,
+			SettingsJson:    `{"client_version":"1.2.0","client_identifier":"custom-ident","user_agent":"custom-ua/1.2.0"}`,
 		},
 	})
 	if err != nil {
@@ -119,6 +195,11 @@ func TestBuildRefreshAndParse(t *testing.T) {
 	}
 	if req.GetUrl() != DefaultAuthBase+"/oauth2/token" {
 		t.Fatalf("unexpected refresh URL: %s", req.GetUrl())
+	}
+	if req.GetHeaders()["x-grok-client-version"] != "1.2.0" ||
+		req.GetHeaders()["x-grok-client-identifier"] != "custom-ident" ||
+		req.GetHeaders()["user-agent"] != "custom-ua/1.2.0" {
+		t.Fatalf("expected SettingsJson identity headers on refresh request, got %v", req.GetHeaders())
 	}
 
 	res, err := p.ParseRefreshResponse(context.Background(), &pluginv1.ParseRefreshResponseRequest{
@@ -149,8 +230,14 @@ func TestMergeBillingJSON(t *testing.T) {
 	}
 }
 
-func TestBuildTestRequestAndProxyHeaderScoping(t *testing.T) {
-	p, err := New(nil)
+func TestSettingsJsonAndCLIProxyScoping(t *testing.T) {
+	// Custom test endpoints with distinct CLIBase vs APIBase must also match isCLIProxyTarget for OAuth accounts!
+	p, err := NewWithEndpoints(Endpoints{
+		Auth:     "http://127.0.0.1:18080/auth",
+		Accounts: "http://127.0.0.1:18080/accounts",
+		CLIBase:  "http://127.0.0.1:18081/v1",
+		APIBase:  "http://127.0.0.1:18082/v1",
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,24 +246,34 @@ func TestBuildTestRequestAndProxyHeaderScoping(t *testing.T) {
 			Id:              77,
 			Type:            TypeOAuth,
 			CredentialsJson: `{"access_token":"at-test","user_id":"u-77"}`,
+			SettingsJson:    `{"client_version":"1.0.99","client_identifier":"grok-custom","user_agent":"grok-custom/1.0.99"}`,
 		},
 		Model: "grok-4.6",
 	})
 	if err != nil {
 		t.Fatalf("BuildTestRequest: %v", err)
 	}
+	if testRes.GetUrl() != "http://127.0.0.1:18081/v1/responses" {
+		t.Fatalf("unexpected BuildTestRequest URL: %s", testRes.GetUrl())
+	}
 	for _, hdr := range []string{"x-grok-conv-id", "x-grok-session-id", "x-grok-agent-id", "x-grok-req-id", "x-grok-model-override", "x-authenticateresponse", "x-xai-token-auth"} {
 		if testRes.GetHeaders()[hdr] == "" {
 			t.Fatalf("BuildTestRequest missing header %q: %v", hdr, testRes.GetHeaders())
 		}
 	}
+	if testRes.GetHeaders()["x-grok-client-version"] != "1.0.99" ||
+		testRes.GetHeaders()["x-grok-client-identifier"] != "grok-custom" ||
+		testRes.GetHeaders()["user-agent"] != "grok-custom/1.0.99" {
+		t.Fatalf("SettingsJson identity overrides ignored: %v", testRes.GetHeaders())
+	}
 
-	// OAuth account explicitly pointing to api.x.ai must NOT receive cli-chat-proxy auth headers.
+	// OAuth account explicitly pointing to api.x.ai via SettingsJson must NOT receive cli-chat-proxy auth headers.
 	directUp, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 		Account: &pluginv1.Account{
 			Id:              78,
 			Type:            TypeOAuth,
-			CredentialsJson: `{"access_token":"at-direct","base_url":"https://api.x.ai/v1"}`,
+			CredentialsJson: `{"access_token":"at-direct"}`,
+			SettingsJson:    `{"base_url":"https://api.x.ai/v1"}`,
 		},
 		Meta: &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"},
 		Body: []byte(`{"model":"grok-4.6","input":"hi"}`),
@@ -184,11 +281,32 @@ func TestBuildTestRequestAndProxyHeaderScoping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildUpstream direct api.x.ai: %v", err)
 	}
+	if directUp.GetUrl() != "https://api.x.ai/v1/responses" {
+		t.Fatalf("SettingsJson base_url ignored: got %s", directUp.GetUrl())
+	}
 	if directUp.GetHeaders()["x-xai-token-auth"] != "" || directUp.GetHeaders()["x-authenticateresponse"] != "" {
 		t.Fatalf("proxy-only headers leaked to api.x.ai: %v", directUp.GetHeaders())
 	}
 	if !strings.Contains(string(directUp.GetBody()), `"store":false`) {
 		t.Fatalf("expected default store:false on /responses body, got %s", string(directUp.GetBody()))
+	}
+
+	// grok_apikey account NEVER attaches x-xai-token-auth or x-authenticateresponse even if custom base_url points to cli-chat-proxy.
+	apiKeyUp, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Account: &pluginv1.Account{
+			Id:              79,
+			Type:            TypeAPIKey,
+			CredentialsJson: `{"api_key":"xai-secret"}`,
+			SettingsJson:    `{"base_url":"https://cli-chat-proxy.grok.com/v1"}`,
+		},
+		Meta: &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"},
+		Body: []byte(`{"model":"grok-4.6","input":"hi"}`),
+	})
+	if err != nil {
+		t.Fatalf("BuildUpstream grok_apikey: %v", err)
+	}
+	if apiKeyUp.GetHeaders()["x-xai-token-auth"] != "" || apiKeyUp.GetHeaders()["x-authenticateresponse"] != "" {
+		t.Fatalf("grok_apikey must never attach CLI proxy auth headers: %v", apiKeyUp.GetHeaders())
 	}
 }
 
@@ -279,5 +397,62 @@ func TestDeriveConvIDAndRefreshErrorClassification(t *testing.T) {
 	})
 	if err != nil || transient.GetErrorType() != pluginv1.RefreshResult_ERROR_TYPE_TRANSIENT {
 		t.Fatalf("expected TRANSIENT for 503, got %+v err=%v", transient, err)
+	}
+}
+
+func TestManifestAndLifecycleWithoutExecEnv(t *testing.T) {
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_GROK_CLI", "")
+
+	manifestBytes, err := os.ReadFile(filepath.Join("..", "..", "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal(manifestBytes, &m); err != nil {
+		t.Fatalf("unmarshal manifest.json: %v", err)
+	}
+	perms := map[string]manifest.HostPermission{}
+	for _, hp := range m.HostPermissions {
+		perms[hp.ID] = hp
+	}
+	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
+		t.Fatalf("exec scope = %v", perms["exec"].Scope)
+	}
+	if domains, ok := check.StringList(perms["net"].Scope, "domains"); !ok || !slices.Equal(domains, m.ExternalServices) {
+		t.Fatalf("net scope = %v, want %v", perms["net"].Scope, m.ExternalServices)
+	}
+
+	p, err := New(manifestBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var _ pluginsdk.Initializer = p
+	var _ pluginsdk.UpstreamTransportProvider = p
+	var _ pluginsdk.HealthChecker = p
+	var _ pluginsdk.Shutdowner = p
+
+	h := pluginsdktest.Start(t, p, pluginsdktest.Options{
+		Manifest:      manifestBytes,
+		SDK:           []pluginsdk.Option{pluginsdk.WithInfo("grok_build", Version)},
+		SkipHandshake: true,
+	})
+	initResp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
+		HostBrokerId: pluginsdktest.HostBrokerID,
+		NodeId:       "node-1",
+		BootId:       "boot-1",
+		HostVersion:  "0.1.305",
+	})
+	if err != nil || !initResp.GetReady() {
+		t.Fatalf("InitHost: resp=%v err=%v", initResp, err)
+	}
+	if initResp.GetUpstreamTransport() != nil || p.UpstreamTransport() != nil {
+		t.Fatalf("expected nil UpstreamTransport without exec env, got resp=%v plugin=%v", initResp.GetUpstreamTransport(), p.UpstreamTransport())
+	}
+	if healthResp, err := h.Plugin.Health(context.Background(), &pluginv1.HealthRequest{}); err != nil || !healthResp.GetHealthy() {
+		t.Fatalf("Health: resp=%v err=%v", healthResp, err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
 	}
 }

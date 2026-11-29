@@ -60,10 +60,17 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "test" => Some("usage: sub2api-grok-cli test [--model <id>] [--json] [--base-url <url>] [--proxy <url>]"),
         "responses" => Some("usage: sub2api-grok-cli responses [--model <id>] [--prompt <text>] [--raw-sse] [--compress-zstd]"),
         "gateway" => Some("usage: sub2api-grok-cli gateway [--bind <addr>] [--api-key <key>] [--base-url <url>] [--compress-zstd]"),
-        "serve" => Some("usage: sub2api-grok-cli serve [--bind <addr>]  (requires SUB2API_GROK_BRIDGE_TOKEN)"),
+        "serve" => Some("usage: sub2api-grok-cli serve [--unix <socket_path> | --bind <addr>]  (requires SUB2API_GROK_BRIDGE_TOKEN)"),
         "request" => Some("usage: sub2api-grok-cli request [-X <method>] [-H <Name: Value>] [-d <body>] [-x <proxy>] [--compress-zstd] [--allow-private] <url>"),
         _ => None,
     }
+}
+
+fn take_flag_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("{flag} requires a value"))
 }
 
 #[tokio::main]
@@ -75,15 +82,15 @@ async fn main() -> ExitCode {
     };
 
     if matches!(cmd, "help" | "--help" | "-h") {
-        if let Some(target) = args.get(1).map(String::as_str) {
-            if let Some(text) = subcommand_help(target) {
-                println!("{text}");
-                return ExitCode::SUCCESS;
-            }
+        let Some(target) = args.get(1).map(String::as_str) else {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        };
+        let Some(text) = subcommand_help(target) else {
             eprintln!("sub2api-grok-cli: unknown subcommand {target:?}\n\n{USAGE}");
             return ExitCode::from(2);
-        }
-        println!("{USAGE}");
+        };
+        println!("{text}");
         return ExitCode::SUCCESS;
     }
 
@@ -118,8 +125,7 @@ async fn main() -> ExitCode {
 }
 
 fn run_version_cmd(args: &[String]) -> Result<(), String> {
-    let verbose = args.iter().any(|a| a == "--verbose" || a == "-v");
-    if !verbose {
+    if !args.iter().any(|a| a == "--verbose" || a == "-v") {
         println!("{GROK_CLI_VERSION}");
         return Ok(());
     }
@@ -150,26 +156,22 @@ struct CommonAccountFlags {
 
 impl CommonAccountFlags {
     fn try_consume(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
-        let take_val = |flag: &str, idx: &mut usize| -> Result<String, String> {
-            *idx += 1;
-            args.get(*idx)
-                .cloned()
-                .ok_or_else(|| format!("{flag} requires a value"))
-        };
         match args[*i].as_str() {
-            "--auth-file" => self.auth_file = Some(take_val("--auth-file", i)?),
-            "--profile" => self.profile = Some(take_val("--profile", i)?),
+            "--auth-file" => self.auth_file = Some(take_flag_value(args, i, "--auth-file")?),
+            "--profile" => self.profile = Some(take_flag_value(args, i, "--profile")?),
             "--credentials-json" => {
-                self.credentials_json = Some(take_val("--credentials-json", i)?)
+                self.credentials_json = Some(take_flag_value(args, i, "--credentials-json")?)
             }
-            "--issuer" => self.issuer = Some(take_val("--issuer", i)?),
-            "--base-url" => self.base_url = Some(take_val("--base-url", i)?),
-            "--proxy" | "-x" => self.proxy = Some(take_val("--proxy", i)?),
-            "--client-version" => self.client_version = Some(take_val("--client-version", i)?),
+            "--issuer" => self.issuer = Some(take_flag_value(args, i, "--issuer")?),
+            "--base-url" => self.base_url = Some(take_flag_value(args, i, "--base-url")?),
+            "--proxy" | "-x" => self.proxy = Some(take_flag_value(args, i, "--proxy")?),
+            "--client-version" => {
+                self.client_version = Some(take_flag_value(args, i, "--client-version")?)
+            }
             "--client-identifier" => {
-                self.client_identifier = Some(take_val("--client-identifier", i)?)
+                self.client_identifier = Some(take_flag_value(args, i, "--client-identifier")?)
             }
-            "--user-agent" => self.user_agent = Some(take_val("--user-agent", i)?),
+            "--user-agent" => self.user_agent = Some(take_flag_value(args, i, "--user-agent")?),
             "--allow-private" => self.allow_private = true,
             _ => return Ok(false),
         }
@@ -177,14 +179,21 @@ impl CommonAccountFlags {
     }
 
     fn build_session(&self) -> Result<(Arc<AuthSession>, Option<PathBuf>), String> {
-        let (acc, file_path) = if let Some(ref raw_json) = self.credentials_json {
-            (load_account_from_json_str(raw_json)?, None)
-        } else {
-            let read_path =
-                resolve_auth_file_path(self.auth_file.as_deref(), self.profile.as_deref(), false)?;
-            let write_path =
-                resolve_auth_file_path(self.auth_file.as_deref(), self.profile.as_deref(), true)?;
-            (load_account_from_file(&read_path)?, Some(write_path))
+        let (acc, file_path) = match self.credentials_json.as_deref() {
+            Some(raw_json) => (load_account_from_json_str(raw_json)?, None),
+            None => {
+                let read_path = resolve_auth_file_path(
+                    self.auth_file.as_deref(),
+                    self.profile.as_deref(),
+                    false,
+                )?;
+                let write_path = resolve_auth_file_path(
+                    self.auth_file.as_deref(),
+                    self.profile.as_deref(),
+                    true,
+                )?;
+                (load_account_from_file(&read_path)?, Some(write_path))
+            }
         };
         let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
         let session = Arc::new(AuthSession::new(
@@ -222,20 +231,13 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
             "--team" => team = true,
             "--no-browser" => no_browser = true,
             "--port" => {
-                i += 1;
-                let raw = args.get(i).ok_or("--port requires a port number")?;
+                let raw = take_flag_value(args, &mut i, "--port")?;
                 port = raw
                     .parse::<u16>()
                     .map_err(|e| format!("invalid --port {raw:?}: {e}"))?;
             }
-            "--sso-token" => {
-                i += 1;
-                sso_token = Some(args.get(i).cloned().ok_or("--sso-token requires a value")?);
-            }
-            "--api-key" => {
-                i += 1;
-                api_key = Some(args.get(i).cloned().ok_or("--api-key requires a value")?);
-            }
+            "--sso-token" => sso_token = Some(take_flag_value(args, &mut i, "--sso-token")?),
+            "--api-key" => api_key = Some(take_flag_value(args, &mut i, "--api-key")?),
             other => return Err(format!("unknown login flag {other:?}")),
         }
         i += 1;
@@ -339,15 +341,15 @@ fn run_status_cmd(args: &[String]) -> Result<(), String> {
             }))
             .unwrap()
         );
-    } else {
-        println!("auth_file: {}", path.display());
-        println!("auth_mode: {}", acc.auth_mode);
-        println!("email: {}", acc.email);
-        println!("user_id: {}", acc.user_id);
-        println!("base_url: {base_url}");
-        println!("access_token: {}", mask_secret(acc.effective_token()));
-        println!("has_refresh_token: {}", !acc.refresh_token.is_empty());
+        return Ok(());
     }
+    println!("auth_file: {}", path.display());
+    println!("auth_mode: {}", acc.auth_mode);
+    println!("email: {}", acc.email);
+    println!("user_id: {}", acc.user_id);
+    println!("base_url: {base_url}");
+    println!("access_token: {}", mask_secret(acc.effective_token()));
+    println!("has_refresh_token: {}", !acc.refresh_token.is_empty());
     Ok(())
 }
 
@@ -393,17 +395,17 @@ async fn run_billing_cmd(args: &[String]) -> Result<(), String> {
     let summary = fetch_billing(&session, &base_url).await?;
     if json_out {
         println!("{}", serde_json::to_string_pretty(&summary).unwrap());
-    } else {
-        println!("plan: {}", summary.plan.as_deref().unwrap_or("unknown"));
-        if let Some(pct) = summary.usage_percent {
-            println!("weekly_usage_percent: {pct:.1}%");
-        }
-        if let (Some(used), Some(limit)) = (summary.used_cents, summary.monthly_limit_cents) {
-            println!("monthly: ${:.2} / ${:.2}", used / 100.0, limit / 100.0);
-        }
-        if let Some(bal) = summary.prepaid_balance {
-            println!("prepaid_balance: ${bal:.2}");
-        }
+        return Ok(());
+    }
+    println!("plan: {}", summary.plan.as_deref().unwrap_or("unknown"));
+    if let Some(pct) = summary.usage_percent {
+        println!("weekly_usage_percent: {pct:.1}%");
+    }
+    if let (Some(used), Some(limit)) = (summary.used_cents, summary.monthly_limit_cents) {
+        println!("monthly: ${:.2} / ${:.2}", used / 100.0, limit / 100.0);
+    }
+    if let Some(bal) = summary.prepaid_balance {
+        println!("prepaid_balance: ${bal:.2}");
     }
     Ok(())
 }
@@ -419,10 +421,7 @@ async fn run_test_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--model" | "-m" => {
-                i += 1;
-                model = Some(args.get(i).cloned().ok_or("--model requires a value")?);
-            }
+            "--model" | "-m" => model = Some(take_flag_value(args, &mut i, "--model")?),
             "--json" => json_out = true,
             other => return Err(format!("unknown test flag {other:?}")),
         }
@@ -451,23 +450,14 @@ async fn run_responses_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--model" | "-m" => {
-                i += 1;
-                model = Some(args.get(i).cloned().ok_or("--model requires a value")?);
-            }
-            "--prompt" | "-p" => {
-                i += 1;
-                prompt = Some(args.get(i).cloned().ok_or("--prompt requires a value")?);
-            }
+            "--model" | "-m" => model = Some(take_flag_value(args, &mut i, "--model")?),
+            "--prompt" | "-p" => prompt = Some(take_flag_value(args, &mut i, "--prompt")?),
             "--raw-sse" => raw_sse = true,
             "--compress-zstd" => compress_zstd = true,
-            other => {
-                if prompt.is_none() && !other.starts_with('-') {
-                    prompt = Some(other.to_string());
-                } else {
-                    return Err(format!("unknown responses flag {other:?}"));
-                }
+            other if prompt.is_none() && !other.starts_with('-') => {
+                prompt = Some(other.to_string());
             }
+            other => return Err(format!("unknown responses flag {other:?}")),
         }
         i += 1;
     }
@@ -508,14 +498,8 @@ async fn run_gateway_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--bind" | "-b" => {
-                i += 1;
-                bind = args.get(i).cloned().ok_or("--bind requires a value")?;
-            }
-            "--api-key" => {
-                i += 1;
-                api_key = Some(args.get(i).cloned().ok_or("--api-key requires a value")?);
-            }
+            "--bind" | "-b" => bind = take_flag_value(args, &mut i, "--bind")?,
+            "--api-key" => api_key = Some(take_flag_value(args, &mut i, "--api-key")?),
             "--compress-zstd" => compress_zstd = true,
             other => return Err(format!("unknown gateway flag {other:?}")),
         }
@@ -535,19 +519,8 @@ async fn run_gateway_cmd(args: &[String]) -> Result<(), String> {
 }
 
 async fn run_serve_cmd(args: &[String]) -> Result<(), String> {
-    let mut bind = "127.0.0.1:0".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--bind" => {
-                i += 1;
-                bind = args.get(i).cloned().ok_or("--bind requires a value")?;
-            }
-            other => return Err(format!("unknown serve flag {other:?}")),
-        }
-        i += 1;
-    }
-    server::run_serve(&bind).await
+    let target = server::parse_serve_args(args)?;
+    server::run_serve(target).await
 }
 
 async fn run_request_cmd(args: &[String]) -> Result<(), String> {
@@ -562,35 +535,22 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-X" | "--method" => {
-                i += 1;
-                method = args.get(i).cloned().ok_or("--method requires a value")?;
-            }
+            "-X" | "--method" => method = take_flag_value(args, &mut i, "--method")?,
             "-H" | "--header" => {
-                i += 1;
-                let raw = args.get(i).ok_or("--header requires Name: Value")?;
+                let raw = take_flag_value(args, &mut i, "--header")?;
                 let (k, v) = raw
                     .split_once(':')
                     .ok_or_else(|| format!("invalid header {raw:?}"))?;
                 headers.push((k.trim().to_string(), v.trim().to_string()));
             }
-            "-d" | "--data" => {
-                i += 1;
-                body = Some(args.get(i).cloned().ok_or("--data requires a value")?);
-            }
-            "-x" | "--proxy" => {
-                i += 1;
-                proxy = Some(args.get(i).cloned().ok_or("--proxy requires a value")?);
-            }
+            "-d" | "--data" => body = Some(take_flag_value(args, &mut i, "--data")?),
+            "-x" | "--proxy" => proxy = Some(take_flag_value(args, &mut i, "--proxy")?),
             "--allow-private" => allow_private = true,
             "--compress-zstd" => compress_zstd = true,
-            other => {
-                if url.is_none() && !other.starts_with('-') {
-                    url = Some(other.to_string());
-                } else {
-                    return Err(format!("unknown request flag {other:?}"));
-                }
+            other if url.is_none() && !other.starts_with('-') => {
+                url = Some(other.to_string());
             }
+            other => return Err(format!("unknown request flag {other:?}")),
         }
         i += 1;
     }
@@ -617,4 +577,31 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         .write_all(&bytes)
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subcommand_help_covers_all_commands_and_documents_serve_unix_flag() {
+        for cmd in [
+            "version",
+            "login",
+            "status",
+            "logout",
+            "billing",
+            "test",
+            "responses",
+            "gateway",
+            "serve",
+            "request",
+        ] {
+            let text = subcommand_help(cmd).unwrap_or_else(|| panic!("missing help for {cmd}"));
+            assert!(!text.is_empty());
+        }
+        let serve_help = subcommand_help("serve").unwrap();
+        assert!(serve_help.contains("[--unix <socket_path> | --bind <addr>]"));
+        assert!(subcommand_help("nonexistent").is_none());
+    }
 }

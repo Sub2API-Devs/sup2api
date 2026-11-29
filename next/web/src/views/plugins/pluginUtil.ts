@@ -41,7 +41,8 @@ export const HOST_PERMISSION_RISK: Record<string, Risk> = {
   'ledger.debit': 'critical',
   'ui.native': 'critical',
   'users.write': 'critical',
-  'db.core_read': 'critical'
+  'db.core_read': 'critical',
+  exec: 'critical'
 }
 
 export const RISK_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }

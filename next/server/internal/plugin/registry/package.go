@@ -112,7 +112,11 @@ func (p *Package) BinaryPath(goos, goarch string) (string, error) {
 	if p.Manifest.Entry.GRPC == nil || p.Manifest.Entry.GRPC.Binaries == "" {
 		return "", errors.New("manifest has no entry.grpc.binaries")
 	}
-	name := strings.NewReplacer("{os}", goos, "{arch}", goarch).Replace(p.Manifest.Entry.GRPC.Binaries)
+	return p.resolveRuntimeTemplate(p.Manifest.Entry.GRPC.Binaries, goos, goarch)
+}
+
+func (p *Package) resolveRuntimeTemplate(tmpl, goos, goarch string) (string, error) {
+	name := strings.NewReplacer("{os}", goos, "{arch}", goarch).Replace(tmpl)
 	name = strings.TrimPrefix(path.Clean("/"+name), "/")
 	if p.Has(name) {
 		return name, nil
@@ -131,17 +135,73 @@ func (p *Package) ExtractBinary(goos, goarch string) (binPath, sum string, err e
 	if err != nil {
 		return "", "", err
 	}
+	return p.extractEntryToDir(name, filepath.Join(p.Dir, "bin"))
+}
+
+// HelperBinDir returns the isolated directory holding extracted "exec" helper
+// binaries so helper executables can never collide with or overwrite the main
+// plugin binary in Dir/bin.
+func (p *Package) HelperBinDir() string {
+	return filepath.Join(p.Dir, "bin", "helpers")
+}
+
+// HelperBinaryPaths resolves the deterministic destination paths in
+// Dir/bin/helpers for each declared "exec" helper binary template present in
+// the archive without performing disk I/O.
+func (p *Package) HelperBinaryPaths(goos, goarch string, templates []string) []string {
+	if len(templates) == 0 {
+		return nil
+	}
+	helpersDir := p.HelperBinDir()
+	var paths []string
+	for _, tmpl := range templates {
+		name, err := p.resolveRuntimeTemplate(tmpl, goos, goarch)
+		if err != nil {
+			continue
+		}
+		if binPath, err := filepath.Abs(filepath.Join(helpersDir, path.Base(name))); err == nil {
+			paths = append(paths, binPath)
+		}
+	}
+	return paths
+}
+
+// ExtractHelperBinaries writes each declared "exec" helper binary template for
+// goos/goarch to Dir/bin/helpers and returns the extracted absolute paths.
+// Templates absent from the archive (e.g. unit-test fixtures that mock or
+// override via env) are skipped without error; present entries are
+// checksum-verified.
+func (p *Package) ExtractHelperBinaries(goos, goarch string, templates []string) ([]string, error) {
+	if len(templates) == 0 {
+		return nil, nil
+	}
+	helpersDir := p.HelperBinDir()
+	var paths []string
+	for _, tmpl := range templates {
+		name, err := p.resolveRuntimeTemplate(tmpl, goos, goarch)
+		if err != nil {
+			continue
+		}
+		binPath, _, err := p.extractEntryToDir(name, helpersDir)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, binPath)
+	}
+	return paths, nil
+}
+
+func (p *Package) extractEntryToDir(name, targetDir string) (binPath, sum string, err error) {
 	data, err := fs.ReadFile(p.zr, name)
 	if err != nil {
 		return "", "", err
 	}
 	h := sha256.Sum256(data)
 	sum = hex.EncodeToString(h[:])
-	binDir := filepath.Join(p.Dir, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", "", err
 	}
-	binPath, err = filepath.Abs(filepath.Join(binDir, path.Base(name)))
+	binPath, err = filepath.Abs(filepath.Join(targetDir, path.Base(name)))
 	if err != nil {
 		return "", "", err
 	}

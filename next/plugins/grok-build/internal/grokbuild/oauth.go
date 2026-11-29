@@ -1,11 +1,12 @@
 package grokbuild
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -18,17 +19,22 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
 const (
 	kvOAuthSession  = "grok_oauth_session"
 	kvDeviceSession = "grok_device_session"
 
-	oauthSessionTTL  = 30 * time.Minute
-	deviceSessionTTL = 15 * time.Minute
-	ssoDefaultUA     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	oauthSessionTTL     = 30 * time.Minute
+	deviceSessionTTL    = 15 * time.Minute
+	defaultPollInterval = 5
+	maxPollInterval     = 60
+	slowDownStep        = 5
+	devicePollLockTTL   = 50 * time.Second
+	lockReleaseTimeout  = 5 * time.Second
+	ssoDefaultUA        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 	superGrokLimitCents      = 15000.0
 	superGrokHeavyLimitCents = 150000.0
@@ -46,27 +52,41 @@ type deviceSession struct {
 	UserCode   string `json:"user_code"`
 	Interval   int    `json:"interval"`
 	ExpiresAt  int64  `json:"expires_at,omitempty"`
-}
-
-func randomToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func pkceChallenge(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+	LastPollMs int64  `json:"last_poll_ms,omitempty"`
 }
 
 func decodeBody(req *pluginv1.HTTPRequest, dst any) error {
-	b := req.GetBody()
+	b := bytes.TrimSpace(req.GetBody())
 	if len(b) == 0 {
 		return nil
 	}
 	return json.Unmarshal(b, dst)
+}
+
+func sessionSaveError(label string, err error) *pluginv1.HTTPResponse {
+	if errors.Is(err, pluginsdk.ErrNoCaller) {
+		return pluginsdk.Unauthenticated()
+	}
+	return pluginsdk.Unavailable(label + ": " + err.Error())
+}
+
+func devicePollLockName(sid string) string {
+	sum := sha256.Sum256([]byte(sid))
+	return "grok_device_poll:" + hex.EncodeToString(sum[:16])
+}
+
+func remainingSessionTTL(expiresAt int64, now time.Time, maxTTL time.Duration) time.Duration {
+	if expiresAt <= 0 {
+		return maxTTL
+	}
+	rem := time.Unix(expiresAt, 0).Sub(now)
+	if rem <= 0 {
+		return time.Second
+	}
+	if rem < maxTTL {
+		return rem
+	}
+	return maxTTL
 }
 
 type identityOverride struct {
@@ -76,18 +96,16 @@ type identityOverride struct {
 }
 
 func (o *identityOverride) validate() *pluginv1.HTTPResponse {
+	if field, msg := badHeaderField(
+		[2]string{"client_version", o.ClientVersion},
+		[2]string{"client_identifier", o.ClientIdentifier},
+		[2]string{"user_agent", o.UserAgent},
+	); field != "" {
+		return pluginsdk.BadRequest(field, "pattern", msg)
+	}
 	o.ClientVersion = strings.TrimSpace(o.ClientVersion)
 	o.ClientIdentifier = strings.TrimSpace(o.ClientIdentifier)
 	o.UserAgent = strings.TrimSpace(o.UserAgent)
-	for _, pair := range [][2]string{
-		{"client_version", o.ClientVersion},
-		{"client_identifier", o.ClientIdentifier},
-		{"user_agent", o.UserAgent},
-	} {
-		if pair[1] != "" && !paramoverride.ValidHeaderValue(pair[1]) {
-			return pluginsdk.BadRequest(pair[0], "pattern", pair[0]+" must not contain control characters / 不能包含控制字符")
-		}
-	}
 	return nil
 }
 
@@ -155,10 +173,12 @@ func (p *Plugin) buildCredentialsFromTokenBody(body []byte) (map[string]any, err
 	if tok.IDToken != "" {
 		creds["id_token"] = tok.IDToken
 	}
-	if tok.ExpiresIn > 0 {
-		creds["expires_at"] = p.now().Unix() + tok.ExpiresIn
-	}
 	claims := mergeJWTIdentity(tok.IDToken, tok.AccessToken)
+	if tok.ExpiresIn > 0 {
+		creds["expires_at"] = p.currentTime().Unix() + tok.ExpiresIn
+	} else if claims.exp > 0 {
+		creds["expires_at"] = claims.exp
+	}
 	if claims.email != "" {
 		creds["email"] = claims.email
 	}
@@ -182,6 +202,9 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	if p.host == nil {
 		return pluginsdk.Unavailable("plugin host not ready / 插件尚未就绪"), nil
 	}
+	if req.GetCaller().GetUserId() <= 0 {
+		return pluginsdk.Unauthenticated(), nil
+	}
 	var in struct {
 		RedirectURI string `json:"redirect_uri"`
 		Team        bool   `json:"team"`
@@ -193,30 +216,19 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	if redirectURI == "" {
 		redirectURI = OfficialRedirectURI
 	}
-	sessionID, err := randomToken(24)
-	if err != nil {
-		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
-	}
-	state, err := randomToken(24)
-	if err != nil {
-		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
-	}
-	verifier, err := randomToken(32)
-	if err != nil {
-		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
-	}
-	nonce, err := randomToken(24)
-	if err != nil {
-		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
-	}
-	sessBytes, _ := json.Marshal(oauthSession{
+	state := oauthutil.RandomToken(24)
+	verifier := oauthutil.RandomToken(32)
+	nonce := oauthutil.RandomToken(24)
+
+	sess := oauthSession{
 		State:        state,
 		CodeVerifier: verifier,
 		RedirectURI:  redirectURI,
 		Team:         in.Team,
-	})
-	if err := p.host.KV().Set(ctx, kvOAuthSession, sessionID, sessBytes, oauthSessionTTL); err != nil {
-		return pluginsdk.Unavailable("save oauth session / 保存授权会话失败: " + err.Error()), nil
+	}
+	sessionID, err := pluginsdk.SaveCallerSession(ctx, p.host.KV(), kvOAuthSession, req, sess, oauthSessionTTL)
+	if err != nil {
+		return sessionSaveError("save oauth session / 保存授权会话失败", err), nil
 	}
 
 	scope := OfficialOAuthScope
@@ -228,7 +240,7 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	q.Set("client_id", OfficialClientID)
 	q.Set("redirect_uri", redirectURI)
 	q.Set("scope", scope)
-	q.Set("code_challenge", pkceChallenge(verifier))
+	q.Set("code_challenge", oauthutil.PKCEChallenge(verifier))
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", state)
 	q.Set("nonce", nonce)
@@ -244,6 +256,47 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 		"redirect_uri":  redirectURI,
 		"expires_in":    int(oauthSessionTTL.Seconds()),
 	}), nil
+}
+
+func parseOAuthCallbackInput(rawURL, rawCode, rawState string) (code, state, cbErr, cbErrDesc string, bad *pluginv1.HTTPResponse) {
+	code = strings.TrimSpace(rawCode)
+	state = strings.TrimSpace(rawState)
+	cb := strings.TrimSpace(rawURL)
+	if cb == "" {
+		return code, state, "", "", nil
+	}
+	cb = strings.Trim(cb, "\"'<>` \t\r\n")
+	cb = strings.ReplaceAll(cb, "&amp;", "&")
+	var query, fragment string
+	if i := strings.IndexByte(cb, '#'); i >= 0 {
+		cb, fragment = cb[:i], cb[i+1:]
+	}
+	switch i := strings.IndexByte(cb, '?'); {
+	case i >= 0:
+		query = cb[i+1:]
+	case strings.Contains(cb, "://") || (!strings.Contains(cb, "=") && strings.Contains(cb, "/")):
+		query = ""
+	default:
+		query = cb
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", "", "", "", pluginsdk.BadRequest("callback_url", "invalid", "invalid callback_url / 回调 URL 无效")
+	}
+	if values.Get("code") == "" && values.Get("error") == "" && fragment != "" {
+		if fv, ferr := url.ParseQuery(fragment); ferr == nil {
+			values = fv
+		}
+	}
+	if c := strings.TrimSpace(values.Get("code")); c != "" {
+		code = c
+	}
+	if s := strings.TrimSpace(values.Get("state")); s != "" {
+		state = s
+	}
+	cbErr = strings.TrimSpace(values.Get("error"))
+	cbErrDesc = strings.TrimSpace(values.Get("error_description"))
+	return code, state, cbErr, cbErrDesc, nil
 }
 
 // POST /auth/oauth/exchange
@@ -272,37 +325,36 @@ func (p *Plugin) handleOAuthExchange(ctx context.Context, req *pluginv1.HTTPRequ
 	if sid == "" {
 		return pluginsdk.BadRequest("session_id", "required", "session_id is required / 缺少 session_id"), nil
 	}
-	rawSess, found, err := p.host.KV().Get(ctx, kvOAuthSession, sid)
+
+	var sess oauthSession
+	found, err := pluginsdk.LoadCallerSession(ctx, p.host.KV(), kvOAuthSession, sid, req, &sess)
 	if err != nil {
 		return pluginsdk.Unavailable("read oauth session / 读取授权会话失败: " + err.Error()), nil
 	}
 	if !found {
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "session_expired", "authorization session expired; start again / 授权会话已过期，请重新发起"), nil
 	}
-	var sess oauthSession
-	if err := json.Unmarshal(rawSess, &sess); err != nil {
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, "session_invalid", "invalid authorization session / 授权会话无效"), nil
-	}
 
-	code := strings.TrimSpace(in.Code)
-	gotState := strings.TrimSpace(in.State)
-	if cb := strings.TrimSpace(in.CallbackURL); cb != "" {
-		u, err := url.Parse(cb)
-		if err != nil {
-			return pluginsdk.BadRequest("callback_url", "invalid", "invalid callback_url / 回调 URL 无效"), nil
+	code, gotState, cbErr, cbErrDesc, bad := parseOAuthCallbackInput(in.CallbackURL, in.Code, in.State)
+	if bad != nil {
+		return bad, nil
+	}
+	if gotState == "" || gotState != sess.State {
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "state_mismatch", "OAuth state mismatch; paste the full callback URL with state / OAuth state 不匹配，请粘贴包含 state 的完整回调 URL"), nil
+	}
+	if cbErr != "" {
+		detail := cbErr
+		if cbErrDesc != "" {
+			detail += ": " + cbErrDesc
 		}
-		if c := strings.TrimSpace(u.Query().Get("code")); c != "" {
-			code = c
+		if cbErr == "access_denied" {
+			_ = p.host.KV().Delete(ctx, kvOAuthSession, sid)
+			return pluginsdk.ErrorResponse(http.StatusBadRequest, "access_denied", "OAuth authorization denied / 授权被拒绝 ("+detail+")"), nil
 		}
-		if s := strings.TrimSpace(u.Query().Get("state")); s != "" {
-			gotState = s
-		}
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "oauth_error", "OAuth authorization failed / 授权失败 ("+detail+")"), nil
 	}
 	if code == "" {
 		return pluginsdk.BadRequest("code", "required", "authorization code is required / 缺少授权码 code"), nil
-	}
-	if gotState != "" && gotState != sess.State {
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, "state_mismatch", "OAuth state mismatch / OAuth state 不匹配"), nil
 	}
 
 	form := url.Values{}
@@ -320,7 +372,15 @@ func (p *Plugin) handleOAuthExchange(ctx context.Context, req *pluginv1.HTTPRequ
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", out.GetTransportError()), nil
 	}
 	if out.GetStatus() < 200 || out.GetStatus() >= 300 {
-		return pluginsdk.ErrorResponse(http.StatusBadGateway, "token_exchange_failed", "xAI token exchange failed (HTTP "+strconv.Itoa(int(out.GetStatus()))+")"), nil
+		errCode, errDesc := oauthutil.ExtractError(out.GetBody())
+		suffix := "HTTP " + strconv.Itoa(int(out.GetStatus()))
+		if errCode != "" {
+			suffix += ": " + errCode
+		}
+		if errDesc != "" {
+			suffix += " (" + errDesc + ")"
+		}
+		return pluginsdk.ErrorResponse(http.StatusBadGateway, "token_exchange_failed", "xAI token exchange failed / 换取令牌失败 ("+suffix+")"), nil
 	}
 	creds, err := p.buildCredentialsFromTokenBody(out.GetBody())
 	if err != nil {
@@ -335,6 +395,9 @@ func (p *Plugin) handleOAuthExchange(ctx context.Context, req *pluginv1.HTTPRequ
 func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if p.host == nil {
 		return pluginsdk.Unavailable("plugin host not ready / 插件尚未就绪"), nil
+	}
+	if req.GetCaller().GetUserId() <= 0 {
+		return pluginsdk.Unauthenticated(), nil
 	}
 	ticket, refused := pluginsdk.RouteProxyTicket(req)
 	if refused != nil {
@@ -384,24 +447,23 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "invalid_device_response", "incomplete device code response from xAI / xAI 设备码响应不完整"), nil
 	}
 	if dc.Interval <= 0 {
-		dc.Interval = 5
-	}
-	sid, err := randomToken(24)
-	if err != nil {
-		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
+		dc.Interval = defaultPollInterval
+	} else if dc.Interval > maxPollInterval {
+		dc.Interval = maxPollInterval
 	}
 	ttl := deviceSessionTTL
 	if dc.ExpiresIn > 0 && time.Duration(dc.ExpiresIn)*time.Second < ttl {
 		ttl = time.Duration(dc.ExpiresIn) * time.Second
 	}
-	sessBytes, _ := json.Marshal(deviceSession{
+	sess := deviceSession{
 		DeviceCode: dc.DeviceCode,
 		UserCode:   dc.UserCode,
 		Interval:   dc.Interval,
-		ExpiresAt:  p.now().Add(ttl).Unix(),
-	})
-	if err := p.host.KV().Set(ctx, kvDeviceSession, sid, sessBytes, ttl); err != nil {
-		return pluginsdk.Unavailable("save device session / 保存设备码会话失败: " + err.Error()), nil
+		ExpiresAt:  p.currentTime().Add(ttl).Unix(),
+	}
+	sid, err := pluginsdk.SaveCallerSession(ctx, p.host.KV(), kvDeviceSession, req, sess, ttl)
+	if err != nil {
+		return sessionSaveError("save device session / 保存设备码会话失败", err), nil
 	}
 	return pluginsdk.DataResponse(map[string]any{
 		"session_id":                sid,
@@ -436,29 +498,50 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	if sid == "" {
 		return pluginsdk.BadRequest("session_id", "required", "session_id is required / 缺少 session_id"), nil
 	}
-	lock, acquired, err := p.host.Locks().TryAcquire(ctx, "grok-device-poll:"+sid, 50*time.Second)
+
+	// Verify caller ownership BEFORE acquiring the session lock so another user
+	// cannot probe or block the owner's device session.
+	if found, err := pluginsdk.LoadCallerSession(ctx, p.host.KV(), kvDeviceSession, sid, req, new(deviceSession)); err != nil {
+		return pluginsdk.Unavailable("read device session / 读取设备码会话失败: " + err.Error()), nil
+	} else if !found {
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "session_expired", "device session expired / 设备码会话已过期"), nil
+	}
+
+	lock, acquired, err := p.host.Locks().TryAcquire(ctx, devicePollLockName(sid), devicePollLockTTL)
 	if err != nil {
 		return pluginsdk.Unavailable("lock device session / 锁定设备码会话失败: " + err.Error()), nil
 	}
 	if !acquired {
-		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": 5}), nil
+		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": defaultPollInterval}), nil
 	}
 	defer func() {
-		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
 		defer cancel()
 		_ = lock.Release(relCtx)
 	}()
 
-	rawSess, found, err := p.host.KV().Get(ctx, kvDeviceSession, sid)
+	var sess deviceSession
+	found, err := pluginsdk.LoadCallerSession(ctx, p.host.KV(), kvDeviceSession, sid, req, &sess)
 	if err != nil {
 		return pluginsdk.Unavailable("read device session / 读取设备码会话失败: " + err.Error()), nil
 	}
-	if !found {
+	now := p.currentTime()
+	if !found || (sess.ExpiresAt > 0 && now.Unix() >= sess.ExpiresAt) {
+		if found {
+			_ = p.host.KV().Delete(ctx, kvDeviceSession, sid)
+		}
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "session_expired", "device session expired / 设备码会话已过期"), nil
 	}
-	var sess deviceSession
-	if err := json.Unmarshal(rawSess, &sess); err != nil {
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, "session_invalid", "invalid device session / 设备码会话无效"), nil
+
+	// Enforce minimum polling interval (with 1s slack for browser timer jitter).
+	minWaitMs := int64(max(sess.Interval-1, 1)) * 1000
+	if sess.LastPollMs > 0 && now.UnixMilli()-sess.LastPollMs < minWaitMs {
+		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval}), nil
+	}
+	sess.LastPollMs = now.UnixMilli()
+	remTTL := remainingSessionTTL(sess.ExpiresAt, now, deviceSessionTTL)
+	if err := pluginsdk.UpdateCallerSession(ctx, p.host.KV(), kvDeviceSession, sid, req, sess, remTTL); err != nil {
+		return sessionSaveError("save device session / 保存设备码会话失败", err), nil
 	}
 
 	form := url.Values{}
@@ -485,21 +568,13 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 		return pluginsdk.DataResponse(map[string]any{"status": "complete", "credentials": creds}), nil
 	}
 
-	errCode := strings.TrimSpace(gjson.GetBytes(out.GetBody(), "error").String())
+	errCode, _ := oauthutil.ExtractError(out.GetBody())
 	switch errCode {
 	case "authorization_pending":
 		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval}), nil
 	case "slow_down":
-		sess.Interval += 5
-		remTTL := deviceSessionTTL
-		if sess.ExpiresAt > 0 {
-			if d := time.Duration(sess.ExpiresAt-p.now().Unix()) * time.Second; d > 0 && d < remTTL {
-				remTTL = d
-			}
-		}
-		if updated, mErr := json.Marshal(sess); mErr == nil {
-			_ = p.host.KV().Set(ctx, kvDeviceSession, sid, updated, remTTL)
-		}
+		sess.Interval = min(sess.Interval+slowDownStep, maxPollInterval)
+		_ = pluginsdk.UpdateCallerSession(ctx, p.host.KV(), kvDeviceSession, sid, req, sess, remTTL)
 		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval}), nil
 	case "expired_token":
 		_ = p.host.KV().Delete(ctx, kvDeviceSession, sid)
@@ -521,9 +596,13 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	}
 	var in struct {
 		SSOToken string `json:"sso_token"`
+		identityOverride
 	}
 	if err := decodeBody(req, &in); err != nil {
 		return pluginsdk.BadRequest("body", "invalid_json", "invalid JSON body / 无效的 JSON 请求体"), nil
+	}
+	if bad := in.identityOverride.validate(); bad != nil {
+		return bad, nil
 	}
 	rawSSO := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.SSOToken), "sso="))
 	if rawSSO == "" {
@@ -556,7 +635,7 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	startResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/code", startForm, map[string]string{
 		"User-Agent": ssoDefaultUA,
 		"Cookie":     cookieHdr,
-	})
+	}, in.identityOverride)
 	if err != nil || startResp.GetTransportError() != "" || startResp.GetStatus() < 200 || startResp.GetStatus() >= 300 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_device_start_failed", "start xAI device flow failed / 启动 xAI 设备流失败"), nil
 	}
@@ -571,7 +650,7 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	verifyResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/verify", verifyForm, map[string]string{
 		"User-Agent": ssoDefaultUA,
 		"Cookie":     cookieHdr,
-	})
+	}, in.identityOverride)
 	if err != nil || verifyResp.GetTransportError() != "" || verifyResp.GetStatus() >= 400 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_verify_failed", "xAI device verify failed / 设备码校验失败"), nil
 	}
@@ -585,7 +664,7 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	approveResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/approve", approveForm, map[string]string{
 		"User-Agent": ssoDefaultUA,
 		"Cookie":     cookieHdr,
-	})
+	}, in.identityOverride)
 	if err != nil || approveResp.GetTransportError() != "" || approveResp.GetStatus() >= 400 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_approve_failed", "xAI device approve failed / 设备码授权确认失败"), nil
 	}
@@ -598,7 +677,7 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	}
 	tokResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", pollForm, map[string]string{
 		"x-grok-client-surface": "ui",
-	})
+	}, in.identityOverride)
 	if err != nil || tokResp.GetTransportError() != "" || tokResp.GetStatus() < 200 || tokResp.GetStatus() >= 300 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_token_failed", "xAI SSO token exchange failed / SSO 换取 OAuth 令牌失败"), nil
 	}
@@ -606,6 +685,7 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "invalid_token_response", err.Error()), nil
 	}
+	in.identityOverride.applyToCreds(creds)
 	return pluginsdk.DataResponse(map[string]any{"credentials": creds}), nil
 }
 
@@ -673,24 +753,21 @@ func extractGrokMoney(v gjson.Result) (float64, bool) {
 	case gjson.Number:
 		return v.Float(), true
 	case gjson.String:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v.String()), 64); err == nil {
-			return f, true
-		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(v.String()), 64)
+		return f, err == nil
 	case gjson.JSON:
-		if v.IsObject() {
-			for _, k := range []string{"val", "cents", "amount", "value"} {
-				if sub := v.Get(k); sub.Exists() {
-					if f, ok := extractGrokMoney(sub); ok {
-						return f, true
-					}
-				}
-			}
-			if len(v.Map()) == 0 {
-				return 0, true
+		if !v.IsObject() {
+			return 0, false
+		}
+		for _, k := range []string{"val", "cents", "amount", "value"} {
+			if f, ok := extractGrokMoney(v.Get(k)); ok {
+				return f, true
 			}
 		}
+		return 0, len(v.Map()) == 0
+	default:
+		return 0, false
 	}
-	return 0, false
 }
 
 func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[string]any {
@@ -698,58 +775,67 @@ func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[
 		"weekly_status_code":  wStatus,
 		"monthly_status_code": mStatus,
 	}
-	if len(wBody) > 0 && gjson.ValidBytes(wBody) {
-		cfg := gjson.GetBytes(wBody, "config")
-		if f, ok := extractGrokMoney(cfg.Get("creditUsagePercent")); ok {
-			out["usage_percent"] = f
+	applyWeeklyBilling(out, wBody)
+	applyMonthlyBilling(out, mBody)
+	return out
+}
+
+func applyWeeklyBilling(out map[string]any, body []byte) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return
+	}
+	cfg := gjson.GetBytes(body, "config")
+	for _, pair := range [][2]string{
+		{"usage_percent", "creditUsagePercent"},
+		{"prepaid_balance", "prepaidBalance"},
+		{"on_demand_cap", "onDemandCap"},
+		{"on_demand_used", "onDemandUsed"},
+	} {
+		if f, ok := extractGrokMoney(cfg.Get(pair[1])); ok {
+			out[pair[0]] = f
 		}
+	}
+	for _, pair := range [][2]string{
+		{"period_type", "currentPeriod.type"},
+		{"period_start", "currentPeriod.start"},
+		{"period_end", "currentPeriod.end"},
+	} {
+		if v := cfg.Get(pair[1]); v.Exists() {
+			out[pair[0]] = v.String()
+		}
+	}
+}
+
+func applyMonthlyBilling(out map[string]any, body []byte) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return
+	}
+	cfg := gjson.GetBytes(body, "config")
+	if limit, ok := extractGrokMoney(cfg.Get("monthlyLimit")); ok {
+		out["monthly_limit_cents"] = limit
+		switch {
+		case math.Abs(limit-superGrokHeavyLimitCents) < 1:
+			out["plan"] = "SuperGrok Heavy"
+		case math.Abs(limit-superGrokLimitCents) < 1:
+			out["plan"] = "SuperGrok"
+		}
+	}
+	if used, ok := extractGrokMoney(cfg.Get("used")); ok {
+		out["used_cents"] = used
+	}
+	if _, has := out["prepaid_balance"]; !has {
 		if f, ok := extractGrokMoney(cfg.Get("prepaidBalance")); ok {
 			out["prepaid_balance"] = f
 		}
-		if f, ok := extractGrokMoney(cfg.Get("onDemandCap")); ok {
-			out["on_demand_cap"] = f
-		}
-		if f, ok := extractGrokMoney(cfg.Get("onDemandUsed")); ok {
-			out["on_demand_used"] = f
-		}
-		if v := cfg.Get("currentPeriod.type"); v.Exists() {
-			out["period_type"] = v.String()
-		}
-		if v := cfg.Get("currentPeriod.start"); v.Exists() {
-			out["period_start"] = v.String()
-		}
-		if v := cfg.Get("currentPeriod.end"); v.Exists() {
-			out["period_end"] = v.String()
-		}
 	}
-	if len(mBody) > 0 && gjson.ValidBytes(mBody) {
-		cfg := gjson.GetBytes(mBody, "config")
-		if limit, ok := extractGrokMoney(cfg.Get("monthlyLimit")); ok {
-			out["monthly_limit_cents"] = limit
-			if math.Abs(limit-superGrokHeavyLimitCents) < 1 {
-				out["plan"] = "SuperGrok Heavy"
-			} else if math.Abs(limit-superGrokLimitCents) < 1 {
-				out["plan"] = "SuperGrok"
-			}
-		}
-		if used, ok := extractGrokMoney(cfg.Get("used")); ok {
-			out["used_cents"] = used
-		}
-		if _, has := out["prepaid_balance"]; !has {
-			if f, ok := extractGrokMoney(cfg.Get("prepaidBalance")); ok {
-				out["prepaid_balance"] = f
-			}
-		}
-		if _, has := out["period_start"]; !has {
-			if v := cfg.Get("billingPeriodStart"); v.Exists() {
-				out["period_start"] = v.String()
-			}
-		}
-		if _, has := out["period_end"]; !has {
-			if v := cfg.Get("billingPeriodEnd"); v.Exists() {
-				out["period_end"] = v.String()
+	for _, pair := range [][2]string{
+		{"period_start", "billingPeriodStart"},
+		{"period_end", "billingPeriodEnd"},
+	} {
+		if _, has := out[pair[0]]; !has {
+			if v := cfg.Get(pair[1]); v.Exists() {
+				out[pair[0]] = v.String()
 			}
 		}
 	}
-	return out
 }

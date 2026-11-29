@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/grok-build/internal/grokbuild"
@@ -22,8 +23,12 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if m.Key != "grok_build" || m.Version != grokbuild.Version || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	if m.HostCompat != ">=0.1.304 <0.2.0" {
+	if m.HostCompat != ">=0.1.305 <0.2.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
+	}
+	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
+	if m.Resources == nil || *m.Resources != wantRes {
+		t.Fatalf("resources = %+v, want %+v", m.Resources, wantRes)
 	}
 	files := map[string][]byte{}
 	if svg, err := os.ReadFile(filepath.Join("assets", "grok.svg")); err == nil {
@@ -32,5 +37,24 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	fields, _ := check.Fields(check.Validate(&m, files, check.ValidateOptions{Tooling: true}))
 	for _, f := range fields {
 		t.Errorf("%s: %s (%s)", f.Field, f.Message, f.Code)
+	}
+
+	perms := map[string]manifest.HostPermission{}
+	for _, hp := range m.HostPermissions {
+		if hp.Reason["en"] == "" || hp.Reason["zh"] == "" {
+			t.Errorf("host permission %s missing localized reason: %+v", hp.ID, hp.Reason)
+		}
+		perms[hp.ID] = hp
+	}
+	for _, id := range []string{"platform.register", "gateway.endpoint", "routes.admin", "kv", "lock", "ui.native", "exec", "net"} {
+		if _, ok := perms[id]; !ok {
+			t.Errorf("missing host permission %q", id)
+		}
+	}
+	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
+		t.Errorf("exec scope = %v", perms["exec"].Scope)
+	}
+	if domains, ok := check.StringList(perms["net"].Scope, "domains"); !ok || !slices.Equal(domains, m.ExternalServices) {
+		t.Errorf("net scope = %v, want %v", perms["net"].Scope, m.ExternalServices)
 	}
 }

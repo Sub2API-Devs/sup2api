@@ -663,7 +663,7 @@ stateDiagram-v2
 | 🟢 低 | `kv`、`config`、`log`、`broadcast`、`secrets`（§72.2）、`prices`（只读按模型价格试算费用，§72.13.1） |
 | 🟡 中 | `routes.admin`、`routes.user`、`events`、`jobs`、`ui.menu`、`ui.iframe`、`authz.read`（`AuthzCheck` 查询非本插件的权限 key）、`lock`（CONTRACTS §27.3）、`fs.data`（读写本插件的数据目录，不授予时插件不能读写任何文件，CONTRACTS §43.8） |
 | 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
-| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4） |
+| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4）、`exec`（执行随包附带的 `scope.binaries` 辅助二进制，CONTRACTS §43.8、§131.1） |
 
 - 高和极高风险需要逐项勾选；极高风险只能由拥有 `plugin:grant:critical` 的用户批准（2026-10-05 起不再要求再次输入密码，CONTRACTS §3.3）
 - 批准结果写入 `plugin_permission_grants(plugin_key, permission, scope, status, plugin_version, manifest_hash, granted_by, granted_at)`；管理员可以把范围改得比申请的更小（比如入账上限）
@@ -1582,7 +1582,7 @@ next/
 │   │   └── convert-record/        # 协议转换黄金样例录制工具（手动运行）
 │   ├── internal/
 │   │   ├── app/  config/  core/  store/  migrations/  cluster/  task/  job/  event/
-│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  codextransport/  groktransport/  ...
+│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  clitransport/  ...
 │   │   ├── gateway/               # 流水线、调度、钩子执行、用量提取；convert/ 是协议转换
 │   │   ├── plugin/                # 包、签名与信任、manifest、授权、迁移、注册表、发布、市场
 │   │   │   ├── grpcruntime/       # 唯一允许引用 go-plugin 的包；HostService、EgressService
@@ -1600,11 +1600,13 @@ next/
 │   ├── proto/sub2api/plugin/v1/*.proto
 │   ├── gen/  manifest/  protocol/  pkgsig/
 │   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、测试工具
+│   │   └── clibridge/             # 获授 exec+net 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
 │   ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
 │   └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
 ├── plugins/                       # 官方插件，每个是独立 Go module；released.json 记录线上版本
-│   ├── anthropic/  openai/  gemini/  relay/
-│   ├── codex/                     # 含 ui/native
+│   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
+│   ├── newapi/  sub2api/  typesafe/
+│   ├── codex/  grok-build/        # 含 ui/native 及随包 CLI 传输桥（exec + net）
 │   ├── dynweight/  guard/  moderation/   # 含 ui/native
 │   └── mailer/  payment/
 ├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖

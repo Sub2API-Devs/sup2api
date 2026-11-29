@@ -11,7 +11,7 @@
   "icon": "assets/grok.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.1.304 <0.2.0",
+  "hostCompat": ">=0.1.305 <0.2.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -277,7 +277,7 @@
     "settings": { "mode": "native", "component": "GrokBuildSettings", "secrets": [] }
   },
 
-  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 32, "maxOpenFiles": 64 },
+  "resources": { "memoryMB": 128, "cpu": 0.5, "maxThreads": 128, "maxOpenFiles": 4096 },
 
   "hostPermissions": [
     {
@@ -303,6 +303,16 @@
     {
       "id": "ui.native",
       "reason": { "en": "Render GrokBuildAuthForm, GrokBuildSettings, and GrokBuildBillingTab", "zh": "渲染 GrokBuildAuthForm、GrokBuildSettings 与 GrokBuildBillingTab" }
+    },
+    {
+      "id": "exec",
+      "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-grok-cli"] },
+      "reason": { "en": "Start the bundled sub2api-grok-cli helper process to align rustls HTTP/2 and zstd transport with official Grok Build", "zh": "启动随包附带的 sub2api-grok-cli 辅助进程，使出站 rustls HTTP/2 与 zstd 传输栈对齐官方 Grok Build" }
+    },
+    {
+      "id": "net",
+      "scope": { "domains": ["cli-chat-proxy.grok.com", "api.x.ai", "us-east-1.api.x.ai", "us-west-2.api.x.ai", "eu-west-1.api.x.ai", "auth.x.ai", "accounts.x.ai"] },
+      "reason": { "en": "Connect to xAI and Grok Build authorization, API, and billing endpoints through the account's configured proxy", "zh": "经账号配置的代理访问 xAI 与 Grok Build 授权、接口及账单端点" }
     }
   ],
 

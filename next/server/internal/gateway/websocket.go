@@ -657,7 +657,7 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	header := http.Header{}
 	layerHeaders(header, req, cl.paramOverride.headers.Apply, handshakeOwned)
 	dctx, dcancel := context.WithCancel(ctx)
-	up, resp, err := s.dialUpstream(dctx, rt.binding.Plugin.Key, target.String(), header, x.egress)
+	up, resp, err := s.dialUpstream(dctx, target.String(), header, x.egress)
 	dcancel()
 	if resp != nil {
 		s.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
@@ -688,13 +688,7 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	return attemptResult{kind: attemptDone}
 }
 
-func (s *wsSession) dialUpstream(ctx context.Context, pluginKey, targetURL string, header http.Header, eg core.Egress) (*websocket.Conn, *http.Response, error) {
-	if s.g.d.WebSocketDialer != nil {
-		conn, resp, handled, err := s.g.d.WebSocketDialer.DialWebSocket(ctx, pluginKey, targetURL, header, eg)
-		if handled {
-			return conn, resp, err
-		}
-	}
+func (s *wsSession) dialUpstream(ctx context.Context, targetURL string, header http.Header, eg core.Egress) (*websocket.Conn, *http.Response, error) {
 	return websocket.Dial(ctx, targetURL, &websocket.DialOptions{
 		HTTPClient:      execfetch.NoRedirects(eg.Client),
 		HTTPHeader:      header,

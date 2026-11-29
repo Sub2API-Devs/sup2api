@@ -52,20 +52,15 @@ fn parse_money_number(val: Option<&Value>) -> Option<f64> {
     if let Some(s) = v.as_str() {
         return s.trim().parse::<f64>().ok();
     }
-    if let Some(obj) = v.as_object() {
-        for k in ["val", "value", "amount", "cents"] {
-            if let Some(inner) = obj.get(k) {
-                if let Some(n) = parse_money_number(Some(inner)) {
-                    return Some(n);
-                }
-            }
-        }
-        // Proto3 `Cent` message omits default `val == 0` as `{}`.
-        if obj.is_empty() {
-            return Some(0.0);
-        }
+    let obj = v.as_object()?;
+    if let Some(n) = ["val", "value", "amount", "cents"]
+        .iter()
+        .find_map(|k| parse_money_number(obj.get(*k)))
+    {
+        return Some(n);
     }
-    None
+    // Proto3 `Cent` message omits default `val == 0` as `{}`.
+    obj.is_empty().then_some(0.0)
 }
 
 pub fn merge_billing_payloads(

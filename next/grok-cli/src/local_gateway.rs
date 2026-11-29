@@ -38,6 +38,37 @@ fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
         .boxed()
 }
 
+fn extract_sse_delta_line(line: &str) -> Option<String> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    let val: Value = serde_json::from_str(data).ok()?;
+    if val.get("type").and_then(Value::as_str) != Some("response.output_text.delta") {
+        return None;
+    }
+    val.get("delta")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+fn drain_sse_delta_lines(line_buf: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+    line_buf.extend_from_slice(chunk);
+    let mut deltas = Vec::new();
+    while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = line_buf.drain(..=nl).collect();
+        let line = String::from_utf8_lossy(&line_bytes);
+        if let Some(delta) = extract_sse_delta_line(&line) {
+            deltas.push(delta);
+        }
+    }
+    deltas
+}
+
+fn non_empty_opt(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
+
 pub async fn run_account_test(
     session: &Arc<AuthSession>,
     base_url_override: Option<&str>,
@@ -132,7 +163,7 @@ pub async fn run_direct_responses(
 
     let mut stream = resp.bytes_stream();
     let mut stdout = std::io::stdout();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("read stream: {e}"))?;
         if raw_sse {
@@ -140,28 +171,19 @@ pub async fn run_direct_responses(
             stdout.flush().map_err(|e| e.to_string())?;
             continue;
         }
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
-            if let Some(data) = line.strip_prefix("data:") {
-                let data = data.trim();
-                if data == "[DONE]" || data.is_empty() {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(data) {
-                    if val.get("type").and_then(Value::as_str) == Some("response.output_text.delta")
-                    {
-                        if let Some(delta) = val.get("delta").and_then(Value::as_str) {
-                            print!("{delta}");
-                            let _ = stdout.flush();
-                        }
-                    }
-                }
-            }
+        for delta in drain_sse_delta_lines(&mut buf, &chunk) {
+            print!("{delta}");
+            let _ = stdout.flush();
         }
     }
     if !raw_sse {
+        if !buf.is_empty() {
+            let tail = String::from_utf8_lossy(&buf);
+            if let Some(delta) = extract_sse_delta_line(&tail) {
+                print!("{delta}");
+                let _ = stdout.flush();
+            }
+        }
         println!();
     }
     Ok(())
@@ -203,13 +225,22 @@ async fn handle_gateway_request(
     req: Request<Incoming>,
 ) -> Response<BoxBody> {
     if let Some(ref expected) = cfg.api_key {
-        let got = req
+        let exp_bytes = expected.as_bytes();
+        let bearer_ok = req
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .unwrap_or_default();
-        if got != expected {
+            .and_then(|s| {
+                s.strip_prefix("Bearer ")
+                    .or_else(|| s.strip_prefix("bearer "))
+            })
+            .is_some_and(|tok| crate::server::constant_time_eq(tok.trim().as_bytes(), exp_bytes));
+        let header_ok = req
+            .headers()
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ak| crate::server::constant_time_eq(ak.trim().as_bytes(), exp_bytes));
+        if !bearer_ok && !header_ok {
             return Response::builder()
                 .status(StatusCode::UNAUTHORIZED)
                 .body(full_body("{\"error\":\"unauthorized\"}"))
@@ -305,7 +336,16 @@ async fn handle_gateway_request(
         let name = k.as_str();
         if matches!(
             name,
-            "content-length" | "transfer-encoding" | "connection" | "keep-alive"
+            "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailers"
+                | "upgrade"
+                | "set-cookie"
         ) {
             continue;
         }
@@ -316,10 +356,9 @@ async fn handle_gateway_request(
             builder = builder.header(hn, hv);
         }
     }
-    let stream = up_resp.bytes_stream().map(|item| match item {
-        Ok(chunk) => Ok::<Frame<Bytes>, std::io::Error>(Frame::data(chunk)),
-        Err(e) => Err(std::io::Error::other(e)),
-    });
+    let stream = up_resp
+        .bytes_stream()
+        .map(|item| item.map(Frame::data).map_err(std::io::Error::other));
     builder
         .body(BodyExt::boxed(StreamBody::new(stream)))
         .unwrap()
@@ -405,35 +444,19 @@ async fn execute_once(
         url,
         &RequestIdentity {
             access_token: snap.effective_token(),
-            client_version: session.client_version_override().or(
-                if snap.client_version.is_empty() {
-                    None
-                } else {
-                    Some(snap.client_version.as_str())
-                },
-            ),
-            client_identifier: session.client_identifier_override().or(
-                if snap.client_identifier.is_empty() {
-                    None
-                } else {
-                    Some(snap.client_identifier.as_str())
-                },
-            ),
+            client_version: session
+                .client_version_override()
+                .or_else(|| non_empty_opt(&snap.client_version)),
+            client_identifier: session
+                .client_identifier_override()
+                .or_else(|| non_empty_opt(&snap.client_identifier)),
             user_agent: session
                 .user_agent_override()
-                .or(if snap.user_agent.is_empty() {
-                    None
-                } else {
-                    Some(snap.user_agent.as_str())
-                }),
+                .or_else(|| non_empty_opt(&snap.user_agent)),
             user_id: snap.user_id_opt(),
             conv_id: conv_id.as_deref(),
             req_id: req_id.as_deref(),
-            model_override: if is_sampling {
-                detected_model.as_deref()
-            } else {
-                None
-            },
+            model_override: is_sampling.then_some(detected_model.as_deref()).flatten(),
         },
         accept,
         content_type,
@@ -451,4 +474,23 @@ async fn execute_once(
         ..Default::default()
     };
     session.pool().execute(&spec, final_body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_sse_byte_line_buffer_preserves_split_multibyte_utf8() {
+        let frame =
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"你好世界 🚀✨\"}\n\n";
+        let mut line_buf = Vec::new();
+        let mut out = String::new();
+        for b in frame.as_bytes() {
+            for delta in drain_sse_delta_lines(&mut line_buf, std::slice::from_ref(b)) {
+                out.push_str(&delta);
+            }
+        }
+        assert_eq!(out, "你好世界 🚀✨");
+    }
 }
