@@ -210,7 +210,8 @@ func TestDeviceFlow(t *testing.T) {
 	}
 	c := got.Credentials
 	if c.AccessToken != "at-1" || c.RefreshToken != "rt-1" || c.IDToken != tok || c.ExpiresAt != clk.now().Unix()+864000 ||
-		c.Email != "me@example.com" || c.ChatGPTAccountID != "acct-1" || c.PlanType != "plus" {
+		c.Email != "me@example.com" || c.ChatGPTAccountID != "acct-1" || c.PlanType != "plus" ||
+		len(c.InstallationID) != 36 || c.InstallationID[14] != '4' {
 		t.Fatalf("credentials = %+v", c)
 	}
 	if ct := iss.headers[pathOAuthToken].Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
@@ -416,15 +417,16 @@ func TestCodexStart(t *testing.T) {
 	q := u.Query()
 	want := map[string]string{
 		"client_id": CodexClientID, "response_type": "code", "redirect_uri": "http://localhost:1455/auth/callback",
-		"scope": "openid profile email offline_access", "code_challenge_method": "S256",
+		"scope": CodexScope, "code_challenge_method": "S256",
 		"id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
+		"originator": Originator,
 	}
 	for k, v := range want {
 		if q.Get(k) != v {
 			t.Errorf("%s = %q, want %q", k, q.Get(k), v)
 		}
 	}
-	if len(q) != len(want)+2 || q.Get("state") == "" || len(q.Get("code_challenge")) != 43 {
+	if len(q) != len(want)+2 || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 {
 		t.Errorf("query = %v", q)
 	}
 	// The stored verifier matches the challenge; the session is bound to
@@ -439,7 +441,7 @@ func TestCodexStart(t *testing.T) {
 		Session *codexSession `json:"v"`
 	}{Session: &sess}
 	mustJSON(t, kv.GetValue(), &stored)
-	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 64 {
+	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 86 {
 		t.Fatalf("session = %d %+v", stored.UserID, sess)
 	}
 }
@@ -476,8 +478,11 @@ func TestCodexExchange(t *testing.T) {
 	}
 	var out CodexExchangeResponse
 	mustData(t, r.GetBody(), &out)
+	if len(out.Credentials.InstallationID) != 36 || out.Credentials.InstallationID[14] != '4' {
+		t.Fatalf("expected UUIDv4 installation_id on authorization, got %+v", out.Credentials)
+	}
 	want := Credentials{AccessToken: "at-1", RefreshToken: "rt-1", IDToken: tok, ExpiresAt: testNow.Unix() + 3600,
-		Email: "me@example.com", PlanType: "plus", ChatGPTAccountID: "acct-1"}
+		Email: "me@example.com", PlanType: "plus", ChatGPTAccountID: "acct-1", InstallationID: out.Credentials.InstallationID}
 	if out.Credentials != want {
 		t.Fatalf("credentials = %+v", out.Credentials)
 	}

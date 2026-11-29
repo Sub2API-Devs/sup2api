@@ -30,9 +30,17 @@ var terminalRefreshCodes = map[string]bool{
 	"refresh_token_reused":      true,
 }
 
+type refreshRequestBody struct {
+	ClientID      string `json:"client_id"`
+	GrantType     string `json:"grant_type"`
+	RefreshReason string `json:"refresh_reason"`
+	RefreshToken  string `json:"refresh_token"`
+}
+
 // BuildRefreshRequest implements pluginsdk.CredentialRefresher: POST
-// <auth>/oauth/token, JSON {client_id (Codex public client), grant_type,
-// refresh_token, scope "openid profile email"}, for both account types.
+// <auth>/oauth/token, JSON {client_id, grant_type: "refresh_token",
+// refresh_reason: "proactive_expiry", refresh_token}, matching
+// `request_chatgpt_token_refresh` in `codex-rs/login/src/auth/manager.rs`.
 //
 // Credentials without a refresh token answer FAILED_PRECONDITION, which the
 // core records like a refusal until the account is authorized again.
@@ -48,8 +56,11 @@ func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefres
 	if c.RefreshToken == "" {
 		return nil, status.Error(codes.FailedPrecondition, "the account has no refresh_token; authorize it again / 账号没有 refresh_token，请重新授权")
 	}
-	body, _ := json.Marshal(map[string]string{
-		"client_id": CodexClientID, "grant_type": "refresh_token", "refresh_token": c.RefreshToken, "scope": RefreshScope,
+	body, _ := json.Marshal(refreshRequestBody{
+		ClientID:      CodexClientID,
+		GrantType:     "refresh_token",
+		RefreshReason: RefreshReasonProactive,
+		RefreshToken:  c.RefreshToken,
 	})
 	a := p.agent(c)
 	h := map[string]string{"Accept": "application/json", "Content-Type": "application/json", "User-Agent": a.UserAgent, "Originator": a.Originator}
@@ -67,7 +78,7 @@ type tokenResponse struct {
 // expiresAt is now + expires_in, else the access token's exp claim, else 0.
 func (p *Plugin) expiresAt(tr tokenResponse) int64 {
 	if tr.ExpiresIn > 0 {
-		return p.now().Unix() + tr.ExpiresIn
+		return p.currentTime().Unix() + tr.ExpiresIn
 	}
 	return tokenExpiry(tr.AccessToken)
 }

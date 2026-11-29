@@ -28,6 +28,10 @@ export interface CodexCredentials {
   /** ChatGPT plan, read from the tokens. */
   plan_type?: string
   chatgpt_account_id?: string
+  /** Dedicated per-account UUIDv4 generated on authorization. */
+  installation_id?: string
+  user_agent?: string
+  originator?: string
 }
 
 // ------------------------------------------------------------------ device code (codex_device)

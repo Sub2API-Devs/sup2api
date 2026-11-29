@@ -1582,13 +1582,14 @@ next/
 │   │   └── convert-record/        # 协议转换黄金样例录制工具（手动运行）
 │   ├── internal/
 │   │   ├── app/  config/  core/  store/  migrations/  cluster/  task/  job/  event/
-│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  ...
+│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  clitransport/  codextransport/  ...
 │   │   ├── gateway/               # 流水线、调度、钩子执行、用量提取；convert/ 是协议转换
 │   │   ├── plugin/                # 包、签名与信任、manifest、授权、迁移、注册表、发布、市场
 │   │   │   ├── grpcruntime/       # 唯一允许引用 go-plugin 的包；HostService、EgressService
 │   │   │   └── sandbox/           # Landlock、seccomp、rlimit、oom_score_adj、nice、看门狗（//go:build linux）
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
+├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
 ├── gateway/                       # 节点外壳（独立 Go module）
 │   ├── cmd/sub2api-gateway/       # 公网入口、本机核心的 supervisor、托管升级、节点间转发
 │   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）、插件公钥（pubkey）

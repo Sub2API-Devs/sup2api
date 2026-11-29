@@ -12,10 +12,12 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 
@@ -82,6 +84,15 @@ type Deps struct {
 	// reconnect elsewhere. http.Server.Shutdown does not track upgraded
 	// connections, so the sessions watch this themselves. nil = never.
 	Draining func() bool
+	// WebSocketDialer overrides upstream WebSocket dialing for plugins with a
+	// dedicated transport stack (such as codex); nil uses standard Go dialing.
+	WebSocketDialer WebSocketDialer
+}
+
+// WebSocketDialer opens upstream WebSocket connections for plugins with a
+// dedicated transport. Returning handled=false falls back to standard dialing.
+type WebSocketDialer interface {
+	DialWebSocket(ctx context.Context, pluginKey, targetURL string, header http.Header, eg core.Egress) (conn *websocket.Conn, resp *http.Response, handled bool, err error)
 }
 
 // Gateway serves plugin-declared endpoints and owns sticky sessions.

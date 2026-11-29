@@ -47,8 +47,7 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// The single request path (Execute relaying without waiting) needs the
-	// core that carries forwarding v2.
+	// Every plugin of the current protocol starts at protocol.FirstCoreVersion (0.1.304).
 	if m.HostCompat != ">=0.1.304 <0.2.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}

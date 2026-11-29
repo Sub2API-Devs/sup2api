@@ -13,10 +13,8 @@ import (
 // sends to OpenAI: the upstream (HTTP and WebSocket), the account test, the
 // token refresh, the usage resets and the authorizations. Each is the
 // account's own value (credentials user_agent / originator), else the
-// plugin settings' value, else the built-in one (UserAgent, Originator). An
-// empty value sets nothing and the next level applies. An authorization
-// runs before the account is saved: its account values are the form's, which
-// each route call carries (readCall).
+// plugin settings' value, else the built-in official Codex CLI identity
+// (UserAgent, Originator). Untrusted client request headers are never echoed.
 
 // agentFields are the credential fields of the account's own values.
 var agentFields = []string{"user_agent", "originator"}
@@ -27,8 +25,7 @@ type agent struct {
 	Originator string
 }
 
-// agent resolves the client headers of the account with credentials c (for
-// an authorization, the form's values).
+// agent resolves the client headers of the account with credentials c.
 func (p *Plugin) agent(c credentials) agent {
 	s := p.settings.Load()
 	return agent{
@@ -38,7 +35,7 @@ func (p *Plugin) agent(c credentials) agent {
 }
 
 // Settings are the plugin settings: the client headers of the accounts that
-// set none, "" for the built-in ones.
+// set none, "" for the built-in official Codex CLI values.
 type Settings struct {
 	UserAgent  string `json:"user_agent"`
 	Originator string `json:"originator"`
@@ -54,25 +51,17 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 	return nil
 }
 
-// ValidateSettings implements pluginsdk.SettingsValidator: the console's
-// settings are refused before they are stored when Configure would refuse
-// them.
+// ValidateSettings implements pluginsdk.SettingsValidator.
 func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json.RawMessage, error) {
 	_, err := parseSettings(cfg)
 	return nil, err
 }
 
-// settingsRules are the keys of the settings (the console form,
-// ui/native CodexSettings); every other key is refused. Their values are
-// checked as an account's own (agentError).
 var settingsRules = fieldcheck.Fields{
 	"user_agent": fieldcheck.String(),
 	"originator": fieldcheck.String(),
 }
 
-// parseSettings decodes and checks the settings: the one check of Configure
-// and ValidateSettings. Like an account's own values, a value is trimmed
-// before it is checked.
 func parseSettings(cfg pluginsdk.Config) (*Settings, error) {
 	var m credMap
 	if err := fieldcheck.DecodeSettings(cfg, settingsRules, &m); err != nil {

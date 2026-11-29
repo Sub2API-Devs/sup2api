@@ -28,7 +28,7 @@ func TestBuildRefreshRequest(t *testing.T) {
 			t.Fatalf("%s refresh = %v", typ, r)
 		}
 		if body["client_id"] != CodexClientID || body["grant_type"] != "refresh_token" || body["refresh_token"] != "rt-device" ||
-			body["scope"] != "openid profile email" || len(body) != 4 {
+			body["refresh_reason"] != RefreshReasonProactive || len(body) != 4 {
 			t.Fatalf("%s body = %v", typ, body)
 		}
 	}

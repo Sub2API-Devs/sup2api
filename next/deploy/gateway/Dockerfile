@@ -27,7 +27,7 @@ FROM ${RUNTIME_IMAGE}
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="sub2api-gateway" \
       org.opencontainers.image.version="${VERSION}"
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 sub2api \
     && useradd -u 1000 -g sub2api -d /var/lib/sub2api -s /usr/sbin/nologin sub2api \

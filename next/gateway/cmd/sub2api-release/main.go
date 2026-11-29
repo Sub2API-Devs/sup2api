@@ -244,7 +244,7 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 	tw := tar.NewWriter(gz)
 	var files []rc.File
 	var total int64
-	core := false
+	var core, codexCLI, builtinCodex bool
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -275,11 +275,16 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		mode := uint32(0644)
-		if info.Mode().Perm()&0111 != 0 || rel == "bin/sub2api" || rel == "bin/sub2api-plugin" {
+		if info.Mode().Perm()&0111 != 0 || rel == "bin/sub2api" || rel == "bin/sub2api-plugin" || rel == "bin/sub2api-codex-cli" {
 			mode = 0755
 		}
-		if rel == "bin/sub2api" {
+		switch {
+		case rel == "bin/sub2api":
 			core = true
+		case rel == "bin/sub2api-codex-cli":
+			codexCLI = true
+		case strings.HasPrefix(rel, "builtin/codex-") && strings.HasSuffix(rel, ".s2plugin"):
+			builtinCodex = true
 		}
 		if err = tw.WriteHeader(&tar.Header{Name: rel, Mode: int64(mode), Size: info.Size(), Typeflag: tar.TypeReg}); err != nil {
 			return err
@@ -310,6 +315,9 @@ func bundle(root string, out io.Writer) ([]rc.File, error) {
 	}
 	if !core {
 		return nil, errors.New("missing bin/sub2api")
+	}
+	if builtinCodex && !codexCLI {
+		return nil, errors.New("missing bin/sub2api-codex-cli for builtin codex plugin")
 	}
 	if err = tw.Close(); err != nil {
 		return nil, err

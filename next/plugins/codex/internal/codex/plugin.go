@@ -9,11 +9,9 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Requests identify themselves by default truthfully: originator "sup2api"
-// and User-Agent "sup2api-codex/<version>"; the operator may set others per
-// account or in the plugin settings (agent.go). The plugin does not imitate
-// the Codex CLI (no x-codex-* headers or TLS fingerprint) and does not add
-// the Codex system prompt.
+// Outbound requests match the official Codex CLI (`codex-rs` 0.172.0): headers,
+// `ResponsesApiRequest` / `ResponseCreateWsRequest` wire payloads, OAuth and
+// refresh requests, paired with the core's `sub2api-codex-cli` Rust transport.
 package codex
 
 import (
@@ -34,13 +32,10 @@ import (
 )
 
 const (
-	// Version is the plugin version (manifest.json "version"); it is part of
-	// the User-Agent every request sends.
-	Version = "0.2.0"
-	// UserAgent and Originator name sup2api as the client, truthfully: the
-	// built-in values of the client headers (agent.go).
-	UserAgent  = "sup2api-codex/" + Version
-	Originator = "sup2api"
+	// Version is the plugin version (manifest.json "version").
+	Version = "0.3.0"
+	// Originator is the default `originator` header of the official Codex CLI.
+	Originator = OfficialOriginator
 
 	// Account types (manifest accountTypes[].id).
 	TypeDevice = "codex_device"
@@ -49,8 +44,8 @@ const (
 	// PlatformID is the built-in platform both types serve.
 	PlatformID = "openai"
 	// Upstream protocols BuildUpstream speaks (manifest endpoints
-	// "responses" and "responses_websocket"; chat completions reach the
-	// plugin converted to Responses by the core).
+	// "responses" and "responses_websocket"; chat completions and image
+	// requests reach the plugin converted to Responses by the core).
 	ProtocolResponses   = "openai.responses"
 	ProtocolResponsesWS = "openai.responses_ws"
 
@@ -61,30 +56,30 @@ const (
 	// CodexClientID is the Codex CLI's public OAuth client (both logins and
 	// the refresh).
 	CodexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-	// RefreshScope is the scope of a refresh.
-	RefreshScope = "openid profile email"
-	// CodexRedirectURI and CodexScope are Sign in with Codex's: the redirect
-	// registered for the Codex client and the scope the Codex CLI asks for.
+	// RefreshReasonProactive matches `RefreshReason::ProactiveExpiry` in
+	// `codex-rs/login/src/auth/manager.rs`.
+	RefreshReasonProactive = "proactive_expiry"
+	// CodexRedirectURI and CodexScope match `codex-rs/login/src/server.rs`.
 	CodexRedirectURI = "http://localhost:1455/auth/callback"
-	CodexScope       = "openid profile email offline_access"
+	CodexScope       = "openid profile email offline_access api.connectors.read api.connectors.invoke"
 
 	// WebSocketBeta opts the upstream connection into the Responses
-	// WebSocket mode.
+	// WebSocket v2 mode (`RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE`).
 	WebSocketBeta = "responses_websockets=2026-02-06"
 
-	// DefaultTestModel is used by BuildTestRequest when no model is given
-	// (the smallest model of manifest defaultModels: the test uses the
-	// owner's plan).
+	// DefaultTestModel is used by BuildTestRequest when no model is given.
 	DefaultTestModel = "gpt-6-luna"
 	// ImageChatModel is the chat model driving the image_generation tool of
-	// an image request: manifest adapted.images_*.model, which the core puts
-	// at the top of the converted request, and the model of an image test.
+	// an image request.
 	ImageChatModel = "gpt-6-luna"
 	// Client protocols the core converts to Responses (manifest adapted).
 	ProtocolChat       = "openai.chat"
 	ProtocolImages     = "openai.images"
 	ProtocolImagesEdit = "openai.images_edit"
 )
+
+// UserAgent is the built-in User-Agent matching `codex-rs` `get_codex_user_agent()`.
+var UserAgent = defaultUserAgent()
 
 // Endpoints are the service roots the plugin talks to (no trailing slash).
 type Endpoints struct {
@@ -97,23 +92,24 @@ type Endpoints struct {
 // DefaultEndpoints are the production roots.
 var DefaultEndpoints = Endpoints{Auth: DefaultAuthBase, ChatGPT: DefaultChatGPTBase}
 
-// Plugin is the codex plugin. It implements pluginsdk.Platform (Execute
-// through UpstreamBuilder), CredentialRefresher, HTTP (authorization and
-// usage reset routes) and Initializer. It lists no models: the Codex
-// backend's model list is an internal endpoint of the Codex CLI, so the
-// console keeps the manifest defaults.
+// Plugin is the codex plugin.
 type Plugin struct {
 	*pluginsdk.Router
 	host pluginsdk.Host
 	ep   Endpoints
 	// quota are the quota headers ClassifyError reads (quota.go).
-	quota []manifest.QuotaHeader
-	now   func() time.Time
-	// log is the host log (Init); it discards until then. Never log tokens,
-	// authorization codes, PKCE verifiers, state or session ids.
-	log *slog.Logger
-	// settings are the plugin settings (Configure).
-	settings atomic.Pointer[Settings]
+	quota            []manifest.QuotaHeader
+	now              func() time.Time
+	fixedNowUnixNano atomic.Int64
+	log              *slog.Logger
+	settings         atomic.Pointer[Settings]
+}
+
+func (p *Plugin) currentTime() time.Time {
+	if ns := p.fixedNowUnixNano.Load(); ns != math.MinInt64 {
+		return time.Unix(0, ns).UTC()
+	}
+	return p.now()
 }
 
 // New returns the plugin talking to the production endpoints.
@@ -121,10 +117,7 @@ func New(manifestJSON []byte) (*Plugin, error) {
 	return NewWithEndpoints(DefaultEndpoints, manifestJSON)
 }
 
-// NewWithEndpoints returns the plugin talking to ep. manifestJSON is the
-// plugin's own manifest.json: both account types declare the same quota
-// headers (asserted by manifest_test), and ClassifyError reads codex_device's
-// (quota.go).
+// NewWithEndpoints returns the plugin talking to ep.
 func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	quota, err := quotaHeaders(manifestJSON)
 	if err != nil {
@@ -140,6 +133,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		now:   time.Now,
 		log:   slog.New(slog.DiscardHandler),
 	}
+	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(&Settings{})
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)
@@ -162,17 +156,15 @@ func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
 
 // ---------------------------------------------------------------- credentials
 
-// credentials are the stored fields BuildUpstream and the refresh
-// need. The full set is documented in docs/PLUGIN-CODEX.md §4.
+// credentials are the stored fields BuildUpstream and refresh read.
 type credentials struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
 	IDToken          string `json:"id_token"`
 	ChatGPTAccountID string `json:"chatgpt_account_id"`
-	// UserAgent and Originator are the account's own client headers, ""
-	// for none (agent.go).
-	UserAgent  string `json:"user_agent"`
-	Originator string `json:"originator"`
+	InstallationID   string `json:"installation_id"`
+	UserAgent        string `json:"user_agent"`
+	Originator       string `json:"originator"`
 }
 
 func parseCredentials(raw string) (credentials, error) {
@@ -185,24 +177,17 @@ func parseCredentials(raw string) (credentials, error) {
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
 	c.IDToken = strings.TrimSpace(c.IDToken)
 	c.ChatGPTAccountID = strings.TrimSpace(c.ChatGPTAccountID)
+	c.InstallationID = strings.TrimSpace(c.InstallationID)
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
 	c.Originator = strings.TrimSpace(c.Originator)
 	return c, err
 }
 
-// knownType reports whether the account type is one of the plugin's.
 func knownType(typ string) bool { return typ == TypeDevice || typ == TypeOAuth }
 
-// masked is the value the core shows (and sends back) for a stored
-// sensitive field; it means "keep the stored value".
 const masked = "******"
 
-// ValidateCredentials implements pluginsdk.Platform. Only access_token is
-// required: the refresh token and the identity fields are optional (an
-// account without them simply cannot be renewed or shows no email). String
-// fields are trimmed, expires_at becomes a number, and email /
-// chatgpt_account_id / plan_type missing from the credentials are filled in
-// from the id_token payload (see jwtClaims for why it is not verified).
+// ValidateCredentials implements pluginsdk.Platform.
 func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCredentialsRequest) (*pluginv1.ValidateCredentialsResponse, error) {
 	typ := in.GetAccountType()
 	if !knownType(typ) {
@@ -221,24 +206,19 @@ func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 		return bad, nil
 	}
 	filled := m.fillIdentity()
+	instFilled := m.fillInstallationID()
 	out := &pluginv1.ValidateCredentialsResponse{}
-	if changed || expChanged || filled {
+	if changed || expChanged || filled || instFilled {
 		b, _ := json.Marshal(m)
 		out.NormalizedCredentialsJson = string(b)
 	}
 	return out, nil
 }
 
-// credMap is the submitted credential object ValidateCredentials checks and
-// normalizes in place.
 type credMap map[string]any
 
-// stringFields are the optional credential fields that must be strings
-// besides the client headers (agentError).
-var stringFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type"}
+var stringFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id"}
 
-// str reads a string field: ("", true) when absent or null, ok=false when
-// the value is not a string.
 func (m credMap) str(k string) (string, bool) {
 	v, present := m[k]
 	if !present || v == nil {
@@ -248,7 +228,6 @@ func (m credMap) str(k string) (string, bool) {
 	return s, ok
 }
 
-// trimStrings trims every string value and reports whether one changed.
 func (m credMap) trimStrings() bool {
 	changed := false
 	for k, v := range m {
@@ -260,8 +239,6 @@ func (m credMap) trimStrings() bool {
 	return changed
 }
 
-// checkStrings requires a non-empty access_token, string-typed optional
-// fields and client headers (agentFields) that can be sent as header values.
 func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 	at, ok := m.str("access_token")
 	if !ok {
@@ -271,8 +248,12 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 		return invalid("access_token", "required", "access_token is required: authorize the account first / 请先完成授权以获取 access_token")
 	}
 	for _, k := range stringFields {
-		if _, ok := m.str(k); !ok {
+		v, ok := m.str(k)
+		if !ok {
 			return invalid(k, "pattern", k+" must be a string / "+k+" 必须是字符串")
+		}
+		if k == "installation_id" && v != "" && !isUUIDv4(v) {
+			return invalid(k, "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
 	}
 	if k, code, msg := m.agentError(); k != "" {
@@ -281,10 +262,6 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 	return nil
 }
 
-// agentError names the first client header (agentFields) of m that is not a
-// string or cannot be sent as a header value: its field, code and message,
-// k "" when there is none. The account's credentials and the authorization
-// routes, which carry the form's values (readCall), are checked alike.
 func (m credMap) agentError() (k, code, msg string) {
 	for _, k := range agentFields {
 		v, ok := m.str(k)
@@ -298,9 +275,6 @@ func (m credMap) agentError() (k, code, msg string) {
 	return "", "", ""
 }
 
-// normalizeExpiresAt turns a string expires_at into a number (an empty one is
-// dropped) and refuses anything that is not Unix seconds, a non-negative
-// integer that fits int64, whether it came as a number or a string.
 func (m credMap) normalizeExpiresAt() (changed bool, bad *pluginv1.ValidateCredentialsResponse) {
 	const msg = "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"
 	switch v := m["expires_at"].(type) {
@@ -327,9 +301,6 @@ func (m credMap) normalizeExpiresAt() (changed bool, bad *pluginv1.ValidateCrede
 	}
 }
 
-// fillIdentity fills email, plan_type and chatgpt_account_id from the
-// submitted id_token where the credentials leave them empty. A masked
-// id_token ("******", the stored one) is not read.
 func (m credMap) fillIdentity() bool {
 	idt, _ := m.str("id_token")
 	if idt == "" || idt == masked {
@@ -347,6 +318,20 @@ func (m credMap) fillIdentity() bool {
 	fill("plan_type", id.PlanType)
 	fill("chatgpt_account_id", id.AccountID)
 	return changed
+}
+
+// fillInstallationID ensures every saved Codex account in sub2api persists its
+// own dedicated UUIDv4 installation_id alongside its credentials.
+func (m credMap) fillInstallationID() bool {
+	if cur, _ := m.str("installation_id"); cur != "" {
+		return false
+	}
+	id, err := newUUID()
+	if err != nil {
+		return false
+	}
+	m["installation_id"] = id
+	return true
 }
 
 func invalid(field, code, msg string) *pluginv1.ValidateCredentialsResponse {

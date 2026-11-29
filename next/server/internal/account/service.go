@@ -26,11 +26,12 @@ import (
 
 // Deps are the collaborators of the account service.
 type Deps struct {
-	DB       *store.DB
-	Redis    redis.UniversalClient
-	Cipher   *secret.Cipher
-	Registry core.PluginRegistry
-	Proxies  core.ProxyDirectory
+	DB           *store.DB
+	Redis        redis.UniversalClient
+	Cipher       *secret.Cipher
+	Registry     core.PluginRegistry
+	Proxies      core.ProxyDirectory
+	PluginEgress core.PluginEgress
 	// NetworkAccess is the administrator's plugin network access (CONTRACTS
 	// §113): the host of every request a plugin describes and the core sends
 	// (SendAccountRequest, quota, refresh, test, model list) must pass it;

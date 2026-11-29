@@ -109,8 +109,10 @@ var errUnreachable = errors.New("cannot reach the OpenAI authorization server / 
 // the proxy ticket and the client headers of the account form at that
 // moment. Neither is kept in a session.
 type routeCall struct {
-	ticket string
-	agent  agent
+	ticket         string
+	agent          agent
+	formUserAgent  string
+	formOriginator string
 }
 
 // readCall reads the route call of req: its proxy ticket
@@ -132,7 +134,12 @@ func (p *Plugin) readCall(req *pluginv1.HTTPRequest) (routeCall, *pluginv1.HTTPR
 	}
 	ua, _ := m.str("user_agent")
 	originator, _ := m.str("originator")
-	return routeCall{ticket: ticket, agent: p.agent(credentials{UserAgent: ua, Originator: originator})}, nil
+	return routeCall{
+		ticket:         ticket,
+		agent:          p.agent(credentials{UserAgent: ua, Originator: originator}),
+		formUserAgent:  ua,
+		formOriginator: originator,
+	}, nil
 }
 
 // post has the core send one request of call to the authorization server
@@ -327,8 +334,9 @@ const msgRandom = "cannot generate random values / 无法生成随机数"
 
 // ---------------------------------------------------------------- credentials
 
-// Credentials is the credential object both logins return: the fields the
-// console stores on the account (docs/PLUGIN-CODEX.md §4).
+// Credentials is the credential object both logins return: the tokens and
+// per-account isolated identifiers stored together on the account in sub2api
+// (docs/PLUGIN-CODEX.md §4).
 type Credentials struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token,omitempty"`
@@ -337,9 +345,16 @@ type Credentials struct {
 	Email            string `json:"email,omitempty"`
 	PlanType         string `json:"plan_type,omitempty"`
 	ChatGPTAccountID string `json:"chatgpt_account_id,omitempty"`
+	InstallationID   string `json:"installation_id,omitempty"`
+	UserAgent        string `json:"user_agent,omitempty"`
+	Originator       string `json:"originator,omitempty"`
 }
 
-func (p *Plugin) credentialsFrom(tr tokenResponse) Credentials {
+func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) (Credentials, error) {
+	instID, err := newUUID()
+	if err != nil {
+		return Credentials{}, err
+	}
 	id := parseIdentity(tr.IDToken, tr.AccessToken)
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),
@@ -349,7 +364,10 @@ func (p *Plugin) credentialsFrom(tr tokenResponse) Credentials {
 		Email:            id.Email,
 		PlanType:         id.PlanType,
 		ChatGPTAccountID: id.AccountID,
-	}
+		InstallationID:   instID,
+		UserAgent:        call.formUserAgent,
+		Originator:       call.formOriginator,
+	}, nil
 }
 
 func readToken(a authAnswer) (tokenResponse, error) {
@@ -396,7 +414,11 @@ func (p *Plugin) redeemCode(ctx context.Context, login string, call routeCall, c
 		p.log.Warn("codex: "+login+" token answer unusable", "error", err.Error())
 		return Credentials{}, &redeemFailure{"token_exchange_failed", err.Error()}
 	}
-	return p.credentialsFrom(tr), nil
+	creds, err := p.credentialsFrom(tr, call)
+	if err != nil {
+		return Credentials{}, &redeemFailure{"token_exchange_failed", msgRandom + ": " + err.Error()}
+	}
+	return creds, nil
 }
 
 // ---------------------------------------------------------------- device code
@@ -473,7 +495,7 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	s := deviceSession{
 		DeviceAuthID: deviceAuthID, UserCode: userCode,
 		Interval:  parseInterval(gjson.GetBytes(a.body, "interval")),
-		ExpiresAt: p.now().Add(deviceTTL).Unix(),
+		ExpiresAt: p.currentTime().Add(deviceTTL).Unix(),
 	}
 	sessionID, err := p.newSession(ctx, kvDevice, req, s, deviceTTL)
 	if err != nil {
@@ -583,7 +605,7 @@ func (p *Plugin) pollDevice(ctx context.Context, req *pluginv1.HTTPRequest, id s
 	if err != nil {
 		return sessionUnreadable(err)
 	}
-	now := p.now()
+	now := p.currentTime()
 	if !found || now.Unix() >= s.ExpiresAt {
 		if found {
 			p.deleteSession(ctx, kvDevice, id)
@@ -681,15 +703,16 @@ type CodexExchangeResponse struct {
 // authorize URL. It sends nothing to OpenAI; it still reads the route call,
 // as every route of a login does.
 func (p *Plugin) handleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	if _, refused := p.startCall(req); refused != nil {
+	call, refused := p.startCall(req)
+	if refused != nil {
 		return refused, nil
 	}
 	var s codexSession
 	var err error
-	if s.State, err = randomToken(24); err != nil {
+	if s.State, err = randomToken(32); err != nil {
 		return internalError(msgRandom, err), nil
 	}
-	if s.Verifier, err = randomToken(48); err != nil { // 64 characters
+	if s.Verifier, err = randomToken(64); err != nil { // 86 base64url chars (`oauth/pkce.rs`)
 		return internalError(msgRandom, err), nil
 	}
 	sessionID, err := p.newSession(ctx, kvCodex, req, s, codexTTL)
@@ -704,10 +727,10 @@ func (p *Plugin) handleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest
 	q.Set("state", s.State)
 	q.Set("code_challenge_method", "S256")
 	q.Set("code_challenge", pkceChallenge(s.Verifier))
-	// As the Codex CLI asks: the workspaces in the id_token, and the
-	// ChatGPT-only consent without the API organization setup.
+	// Matches `build_authorize_url` in `codex-rs/login/src/server.rs`.
 	q.Set("id_token_add_organizations", "true")
 	q.Set("codex_cli_simplified_flow", "true")
+	q.Set("originator", call.agent.Originator)
 	return pluginsdk.DataResponse(CodexStartResponse{
 		SessionID: sessionID, AuthorizeURL: p.ep.Auth + "/oauth/authorize?" + q.Encode(),
 	}), nil

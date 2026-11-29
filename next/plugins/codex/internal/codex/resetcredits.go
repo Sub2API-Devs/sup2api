@@ -236,7 +236,7 @@ func (p *Plugin) resetAccount(ctx context.Context, id int64) (c credentials, bad
 // backendHeaders are the headers of a request to the ChatGPT backend's JSON
 // endpoints (reset credits).
 func (p *Plugin) backendHeaders(c credentials) map[string]string {
-	h := p.accountHeaders(c)
+	h := p.baseAuthHeaders(c)
 	h["accept"] = "application/json"
 	return h
 }

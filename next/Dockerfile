@@ -22,10 +22,28 @@
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
+ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
 ARG GO_IMAGE=golang:1.27.1-trixie@sha256:8f58fd67ea075142d947a60e0caa4317746a55118d312f027793d382c7741734
 ARG RUNTIME_IMAGE=debian:trixie-slim
+
+# -----------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS codex-cli
+ARG TARGETARCH=amd64
+WORKDIR /src/codex-cli
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends pkg-config libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
+COPY codex-cli/src ./src
+RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
+    cargo build --release --locked \
+ && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
+
+FROM scratch AS codex-cli-bins
+COPY --from=codex-cli /out/sub2api-codex-cli /sub2api-codex-cli
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
@@ -49,11 +67,12 @@ ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
+COPY --from=codex-cli /out/sub2api-codex-cli /tmp/sub2api-codex-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    CODEX_CLI_BIN=/tmp/sub2api-codex-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
@@ -63,7 +82,7 @@ LABEL org.opencontainers.image.title="sub2api-next" \
 
 # procps: ps/pkill for debugging and for e2e tests that kill plugin processes.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tzdata procps \
+ && apt-get install -y --no-install-recommends ca-certificates libssl3t64 tzdata procps \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 sub2api \
  && useradd -u 1000 -g sub2api -d /var/lib/sub2api -s /usr/sbin/nologin sub2api \

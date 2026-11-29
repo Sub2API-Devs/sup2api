@@ -302,7 +302,7 @@ func (s *Service) callRefresh(ctx context.Context, bt core.AccountTypeBinding, a
 	defer cancel()
 	// The refresh goes out through the row's proxy; without it the plugin is
 	// not called.
-	eg, err := s.proxyEgress(ctx, a.ProxyID)
+	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
 		return nil, store.RefreshTransient, core.AsError(err).Message
 	}

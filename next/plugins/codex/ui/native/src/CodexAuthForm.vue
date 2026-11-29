@@ -22,10 +22,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SDescItem, SDescriptions, SField, SHint, SInput } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
 import { useCodexHost, type CodexCredentials } from './host'
-import { AGENT_FIELDS, agentOf, FLOW_OF, hasAccessToken, KNOWN_PLANS, mergeCredentials, summarize, withAgent, type AgentField } from './flow'
-import { HEADER_VALUE } from './settings'
+import {
+  AGENT_FIELDS,
+  agentOf,
+  CLIENT_FIELDS,
+  FLOW_OF,
+  hasAccessToken,
+  KNOWN_PLANS,
+  mergeCredentials,
+  revertAuthorizedCredentials,
+  summarize,
+  type AgentField
+} from './flow'
+import { HEADER_VALUE, UUID_V4 } from './settings'
+import { syncPresetOriginator } from './uaPresets'
 import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
+import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -56,6 +69,8 @@ const reauthOpen = ref(false)
 const flowBusy = ref(false)
 const localError = ref('')
 const root = ref<HTMLElement>()
+const uaInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
+const CLAIMED_FIELDS = new Set<string>(CLIENT_FIELDS)
 
 // Another account, or another auth method picked while creating (the editor
 // resets the credentials then): start over.
@@ -82,7 +97,9 @@ const hasCurrent = computed(() => editing.value && hasAccessToken(original.value
 /** The flow is shown: creating without fresh tokens, or re-authorizing. */
 const showFlow = computed(() => !fresh.value && (!hasCurrent.value || reauthOpen.value))
 const freshSummary = computed(() => summarize(fresh.value as Record<string, unknown> | null))
-const errorList = computed(() => Object.entries(props.errors || {}).filter(([, v]) => !!v))
+const errorList = computed(() =>
+  Object.entries(props.errors || {}).filter(([k, v]) => !!v && !CLAIMED_FIELDS.has(k))
+)
 
 function planLabel(plan: string): string {
   if (!plan) return ''
@@ -108,19 +125,48 @@ function onAuthorized(creds: CodexCredentials) {
 
 /** Throws the fresh tokens away and shows the flow again. */
 function again() {
+  const prevFresh = fresh.value
   fresh.value = null
   localError.value = ''
-  emit('update:modelValue', withAgent(original.value, props.modelValue))
+  emit('update:modelValue', revertAuthorizedCredentials(original.value, props.modelValue, prevFresh))
   reauthOpen.value = editing.value && hasCurrent.value
 }
 
 /** The account's own client headers as the form holds them now. */
 const agent = computed(() => agentOf(props.modelValue))
-/** The message of a client header the plugin would refuse, '' when it takes it. */
-const agentError = (k: AgentField) => (HEADER_VALUE.test(agent.value[k]) ? '' : t('agent.invalid'))
+const installationId = computed(() => (typeof props.modelValue?.installation_id === 'string' ? (props.modelValue.installation_id as string) : ''))
+/** Local validation message of a client header, '' when valid. */
+const localAgentError = (k: AgentField) => (HEADER_VALUE.test(agent.value[k]) ? '' : t('agent.invalid'))
+const agentFieldError = (k: AgentField) => localAgentError(k) || props.errors?.[k] || ''
+const localInstallationIdError = computed(() => {
+  const trimmed = installationId.value.trim()
+  if (!trimmed) return ''
+  if (!HEADER_VALUE.test(installationId.value)) return t('agent.invalid')
+  return UUID_V4.test(trimmed) ? '' : t('agent.invalidUuid')
+})
+const installationFieldError = computed(() => localInstallationIdError.value || props.errors?.installation_id || '')
 
 function setAgent(k: AgentField, v: string) {
-  emit('update:modelValue', { ...(props.modelValue || {}), [k]: v })
+  const next: Record<string, unknown> = { ...(props.modelValue || {}), [k]: v }
+  if (k === 'originator') {
+    const synced = syncPresetOriginator(agent.value.user_agent, v)
+    if (synced !== undefined) next.user_agent = synced
+  }
+  emit('update:modelValue', next)
+}
+
+function focusCustomUA() {
+  nextTick(() => {
+    if (typeof uaInput.value?.focus === 'function') {
+      uaInput.value.focus()
+      return
+    }
+    uaInput.value?.$el?.querySelector?.('input')?.focus()
+  })
+}
+
+function setInstallationId(v: string) {
+  emit('update:modelValue', { ...(props.modelValue || {}), installation_id: v })
 }
 
 function openReauth() {
@@ -136,7 +182,7 @@ function cancelReauth() {
 async function validate(): Promise<boolean> {
   if (hasAccessToken(props.modelValue)) {
     localError.value = ''
-    return AGENT_FIELDS.every((k) => !agentError(k))
+    return AGENT_FIELDS.every((k) => !localAgentError(k)) && !localInstallationIdError.value
   }
   localError.value = t(flowBusy.value ? 'validate.inProgress' : 'validate.required')
   await nextTick()
@@ -189,11 +235,22 @@ defineExpose({ validate })
     <!-- The account's own client headers -->
     <div class="cx-panel" data-testid="codex-agent">
       <span class="cx-title">{{ t('agent.title') }}</span>
-      <SField :label="t('agent.userAgent')" :hint="t('agent.userAgentHint')" :error="agentError('user_agent')" size="sm">
-        <SInput :model-value="agent.user_agent" mono autocomplete="off" spellcheck="false" placeholder="sup2api-codex/<version>" data-testid="codex-user-agent" @update:model-value="setAgent('user_agent', String($event ?? ''))" />
+      <UserAgentPresetPicker
+        :key="`${account?.id ?? 'new'}-${type}`"
+        :model-value="agent.user_agent"
+        :originator="agent.originator"
+        testid-prefix="codex-ua"
+        @update:model-value="setAgent('user_agent', $event)"
+        @focus-custom="focusCustomUA"
+      />
+      <SField :label="t('agent.userAgent')" :hint="t('agent.userAgentHint')" :error="agentFieldError('user_agent')" size="sm">
+        <SInput ref="uaInput" :model-value="agent.user_agent" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs/0.172.0" data-testid="codex-user-agent" @update:model-value="setAgent('user_agent', String($event ?? ''))" />
       </SField>
-      <SField :label="t('agent.originator')" :hint="t('agent.originatorHint')" :error="agentError('originator')" size="sm">
-        <SInput :model-value="agent.originator" mono autocomplete="off" spellcheck="false" placeholder="sup2api" data-testid="codex-originator" @update:model-value="setAgent('originator', String($event ?? ''))" />
+      <SField :label="t('agent.originator')" :hint="t('agent.originatorHint')" :error="agentFieldError('originator')" size="sm">
+        <SInput :model-value="agent.originator" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs" data-testid="codex-originator" @update:model-value="setAgent('originator', String($event ?? ''))" />
+      </SField>
+      <SField :label="t('agent.installationId')" :hint="t('agent.installationIdHint')" :error="installationFieldError" size="sm">
+        <SInput :model-value="installationId" mono autocomplete="off" spellcheck="false" placeholder="550e8400-e29b-41d4-a716-446655440000" data-testid="codex-installation-id" @update:model-value="setInstallationId(String($event ?? ''))" />
       </SField>
     </div>
 

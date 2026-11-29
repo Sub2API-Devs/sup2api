@@ -25,7 +25,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/codextransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
@@ -220,6 +222,10 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: az})
+	b.cliTransports = clitransport.NewRegistry(
+		codextransport.New(codextransport.Options{AllowPrivateUpstream: cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
+	)
+	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
 	b.stats = account.NewStats(b.rdb, b.db, b.cl.Slots, b.cl.Bus)
@@ -229,7 +235,7 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 		return nil, err
 	}
 	b.acc = account.New(account.Deps{
-		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, NetworkAccess: b.egress, Events: b.events,
+		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
 		Slots: b.cl.Slots, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: cfg.AllowPrivateUpstream, Converters: b.converters,
 		// Ownership checks and proxy_url resolution (CONTRACTS §21).
 		Authorizer: az, Resolver: b.prx, ScopeGrants: az,
@@ -345,7 +351,8 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
 		Accounts:    b.acc, NetworkAccess: egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Quota: b.acc, Config: cfg, Converters: b.converters,
-		Draining: b.gate.isDraining,
+		Draining:        b.gate.isDraining,
+		WebSocketDialer: b.cliTransports,
 	})
 
 	mutations := &cluster.PluginMutations{DB: b.db, Locker: b.cl.Locker}
