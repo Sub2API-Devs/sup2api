@@ -1,0 +1,49 @@
+[package]
+name = "sub2api-grok-cli"
+version = "1.0.45"
+edition = "2021"
+license = "Apache-2.0"
+description = "Official-aligned Grok Build HTTP/2, rustls, zstd transport and standalone CLI for sub2api-next"
+
+[[bin]]
+name = "sub2api-grok-cli"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+flate2 = "1.1"
+futures-util = "0.3"
+getrandom = "0.3"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+reqwest = { version = "0.12.28", default-features = false, features = [
+    "charset",
+    "gzip",
+    "http2",
+    "json",
+    "rustls-tls-native-roots",
+    "rustls-tls-webpki-roots",
+    "socks",
+    "stream",
+] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = [
+    "logging",
+    "ring",
+    "std",
+    "tls12",
+] }
+rustls-pki-types = { version = "1", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+webpki-roots = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

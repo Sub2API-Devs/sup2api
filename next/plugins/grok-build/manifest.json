@@ -1,0 +1,318 @@
+{
+  "apiVersion": 1,
+  "key": "grok_build",
+  "name": { "en": "xAI (Grok Build)", "zh": "xAI（Grok Build）" },
+  "description": {
+    "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and Grok Imagine video/audio endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) using official xAI Grok Build logins (OAuth PKCE, Device Code, ephemeral Web SSO conversion) or an xAI API Key. Outbound traffic aligns with official xai-org/grok-build v1.0.45 headers, zstd compression toward cli-chat-proxy.grok.com, and the Rust sub2api-grok-cli rustls HTTP/2 transport.",
+    "zh": "通过官方 xAI Grok Build 登录（OAuth PKCE、设备码、一次性 Web SSO 转换）或 xAI API Key 提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。出站请求完整对齐官方 xai-org/grok-build 1.0.45 请求头、cli-chat-proxy.grok.com 的 zstd 压缩与 Rust sub2api-grok-cli 的 rustls HTTP/2 传输栈。"
+  },
+  "version": "0.1.0",
+  "publisher": "sub2api",
+  "icon": "assets/grok.svg",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.1.304 <0.2.0",
+  "hostUICompat": "^4.0",
+
+  "capabilities": [
+    { "id": "platform.adapter.v1" },
+    { "id": "http.routes.v1" }
+  ],
+
+  "platforms": [
+    {
+      "id": "grok_media",
+      "label": { "en": "Grok Media & Voice", "zh": "Grok 媒体与语音" },
+      "usage": { "semantics": "exclusive" },
+      "endpoints": [
+        {
+          "id": "videos_generations",
+          "method": "POST",
+          "path": "/grok/v1/videos/generations",
+          "protocol": "grok_media.videos_generations",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "usage",
+          "billingTypes": ["per_request"],
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelPath": "model" },
+          "response": { "nonStream": "json" }
+        },
+        {
+          "id": "videos_edits",
+          "method": "POST",
+          "path": "/grok/v1/videos/edits",
+          "protocol": "grok_media.videos_edits",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "usage",
+          "billingTypes": ["per_request"],
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelPath": "model" },
+          "response": { "nonStream": "json" }
+        },
+        {
+          "id": "videos_extensions",
+          "method": "POST",
+          "path": "/grok/v1/videos/extensions",
+          "protocol": "grok_media.videos_extensions",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "usage",
+          "billingTypes": ["per_request"],
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelPath": "model" },
+          "response": { "nonStream": "json" }
+        },
+        {
+          "id": "videos_status",
+          "method": "GET",
+          "path": "/grok/v1/videos/:id",
+          "protocol": "grok_media.videos_status",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "free",
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelSource": "plugin" },
+          "response": { "nonStream": "json" }
+        },
+        {
+          "id": "audio_tts",
+          "method": "POST",
+          "path": "/grok/v1/tts",
+          "protocol": "grok_media.audio_tts",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "usage",
+          "billingTypes": ["per_request"],
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelPath": "model" },
+          "response": { "nonStream": "binary" }
+        },
+        {
+          "id": "audio_stt",
+          "method": "POST",
+          "path": "/grok/v1/stt",
+          "protocol": "grok_media.audio_stt",
+          "kind": "proxy",
+          "errorFormat": "openai",
+          "billing": "usage",
+          "billingTypes": ["per_request"],
+          "auth": { "headers": ["Authorization"] },
+          "request": { "modelSource": "plugin" },
+          "response": { "nonStream": "json" }
+        }
+      ]
+    }
+  ],
+
+  "accountTypes": [
+    {
+      "id": "grok_oauth",
+      "upstreamFields": ["base_url"],
+      "label": { "en": "Grok Build · OAuth", "zh": "Grok Build · OAuth 登录" },
+      "description": {
+        "en": "Your xAI / SuperGrok subscription authorized via official Grok Build OAuth 2.0 PKCE.",
+        "zh": "通过官方 Grok Build OAuth 2.0 PKCE 授权的 xAI / SuperGrok 订阅账号。"
+      },
+      "form": { "mode": "native", "component": "GrokBuildAuthForm" },
+      "creationGroup": "grok_build",
+      "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
+      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
+      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
+      "guardedSettings": [
+        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
+      ],
+      "refresh": {},
+      "defaultModels": [
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-build-0.1",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-imagine-image",
+        "grok-imagine-image-quality",
+        "grok-imagine-image-2.0",
+        "grok-imagine-video",
+        "grok-imagine-video-1.5"
+      ],
+      "platforms": [
+        { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "grok_media" }
+      ]
+    },
+    {
+      "id": "grok_device",
+      "upstreamFields": ["base_url"],
+      "label": { "en": "Grok Build · Device Code", "zh": "Grok Build · 设备码" },
+      "description": {
+        "en": "Your xAI / SuperGrok subscription authorized via RFC 8628 Device Code login.",
+        "zh": "通过 RFC 8628 设备码登录授权的 xAI / SuperGrok 订阅账号。"
+      },
+      "form": { "mode": "native", "component": "GrokBuildAuthForm" },
+      "creationGroup": "grok_build",
+      "authMethodLabel": { "en": "Device Code", "zh": "设备码" },
+      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
+      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
+      "guardedSettings": [
+        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
+      ],
+      "refresh": {},
+      "defaultModels": [
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-build-0.1",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-imagine-image",
+        "grok-imagine-image-quality",
+        "grok-imagine-image-2.0",
+        "grok-imagine-video",
+        "grok-imagine-video-1.5"
+      ],
+      "platforms": [
+        { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "grok_media" }
+      ]
+    },
+    {
+      "id": "grok_sso",
+      "upstreamFields": ["base_url"],
+      "label": { "en": "Grok Build · Web SSO", "zh": "Grok Build · Web SSO 转换" },
+      "description": {
+        "en": "Converts a Grok Web SSO cookie once into a Grok Build OAuth token bundle (the SSO cookie is never stored).",
+        "zh": "将 Grok Web SSO Cookie 一次性转换为 Grok Build OAuth 令牌（SSO Cookie 不会落库保存）。"
+      },
+      "form": { "mode": "native", "component": "GrokBuildAuthForm" },
+      "creationGroup": "grok_build",
+      "authMethodLabel": { "en": "Web SSO", "zh": "Web SSO" },
+      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
+      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
+      "guardedSettings": [
+        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
+      ],
+      "refresh": {},
+      "defaultModels": [
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-build-0.1",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-imagine-image",
+        "grok-imagine-image-quality",
+        "grok-imagine-image-2.0",
+        "grok-imagine-video",
+        "grok-imagine-video-1.5"
+      ],
+      "platforms": [
+        { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "grok_media" }
+      ]
+    },
+    {
+      "id": "grok_apikey",
+      "upstreamFields": ["base_url"],
+      "label": { "en": "xAI API Key", "zh": "xAI API Key" },
+      "description": {
+        "en": "Standard xAI API key targeting https://api.x.ai/v1 (or regional endpoints).",
+        "zh": "标准 xAI API Key，直连 https://api.x.ai/v1（或区域端点）。"
+      },
+      "form": { "mode": "native", "component": "GrokBuildAuthForm" },
+      "creationGroup": "grok_build",
+      "authMethodLabel": { "en": "API Key", "zh": "API Key" },
+      "sensitiveFields": ["api_key"],
+      "settingsFields": ["base_url"],
+      "guardedSettings": [
+        { "field": "base_url", "allowed": ["https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
+      ],
+      "defaultModels": [
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-imagine-image",
+        "grok-imagine-image-quality",
+        "grok-imagine-image-2.0",
+        "grok-imagine-video",
+        "grok-imagine-video-1.5"
+      ],
+      "platforms": [
+        { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "grok_media" }
+      ]
+    }
+  ],
+
+  "userPermissions": [
+    {
+      "key": "grok_build:manage",
+      "risk": "sensitive",
+      "defaults": { "admin": true, "operator": true },
+      "label": { "en": "Authorize and probe Grok Build accounts", "zh": "授权与查询 Grok Build 账号" },
+      "description": {
+        "en": "Run OAuth PKCE, Device Code, Web SSO conversion, and /v1/billing quota probes for Grok Build accounts",
+        "zh": "执行 Grok Build 账号的 OAuth PKCE、设备码、Web SSO 转换与 /v1/billing 额度查询"
+      }
+    }
+  ],
+
+  "routes": [
+    { "method": "POST", "path": "/auth/device/start", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/auth/device/poll", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/auth/oauth/start", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/auth/oauth/exchange", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/auth/sso/convert", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/billing/probe", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } }
+  ],
+
+  "ui": {
+    "slots": [
+      { "slot": "account.detail.tabs", "component": "GrokBuildBillingTab", "permission": "grok_build:manage", "accountTypes": ["grok_oauth", "grok_device", "grok_sso"] }
+    ],
+    "native": { "entry": "ui/native/entry.js" },
+    "settings": { "mode": "native", "component": "GrokBuildSettings", "secrets": [] }
+  },
+
+  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 32, "maxOpenFiles": 64 },
+
+  "hostPermissions": [
+    {
+      "id": "platform.register",
+      "reason": { "en": "Register Grok Build account types and Grok Media/Voice endpoints", "zh": "注册 Grok Build 账号类型及 Grok 媒体与语音端点" }
+    },
+    {
+      "id": "gateway.endpoint",
+      "reason": { "en": "Expose Grok Imagine video and Voice audio endpoints under /grok/v1/*", "zh": "在 /grok/v1/* 下提供 Grok Imagine 视频与语音网关端点" }
+    },
+    {
+      "id": "routes.admin",
+      "reason": { "en": "Expose admin OAuth, Device Code, Web SSO conversion, and billing probe routes", "zh": "提供管理员 OAuth、设备码、Web SSO 转换与额度查询路由" }
+    },
+    {
+      "id": "kv",
+      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions", "zh": "临时存储 OAuth PKCE 与设备码授权会话" }
+    },
+    {
+      "id": "lock",
+      "reason": { "en": "Serialize device code polling per session", "zh": "串行化单会话的设备码轮询" }
+    },
+    {
+      "id": "ui.native",
+      "reason": { "en": "Render GrokBuildAuthForm, GrokBuildSettings, and GrokBuildBillingTab", "zh": "渲染 GrokBuildAuthForm、GrokBuildSettings 与 GrokBuildBillingTab" }
+    }
+  ],
+
+  "externalServices": [
+    "cli-chat-proxy.grok.com",
+    "api.x.ai",
+    "us-east-1.api.x.ai",
+    "us-west-2.api.x.ai",
+    "eu-west-1.api.x.ai",
+    "auth.x.ai",
+    "accounts.x.ai"
+  ]
+}

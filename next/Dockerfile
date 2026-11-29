@@ -46,6 +46,20 @@ FROM scratch AS codex-cli-bins
 COPY --from=codex-cli /out/sub2api-codex-cli /sub2api-codex-cli
 
 # -----------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS grok-cli
+ARG TARGETARCH=amd64
+WORKDIR /src/grok-cli
+COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
+COPY grok-cli/src ./src
+RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-grok-cargo-target-${TARGETARCH},sharing=locked,target=/src/grok-cli/target \
+    cargo build --release --locked \
+ && install -Dm0755 target/release/sub2api-grok-cli /out/sub2api-grok-cli
+
+FROM scratch AS grok-cli-bins
+COPY --from=grok-cli /out/sub2api-grok-cli /sub2api-grok-cli
+
+# -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
 RUN --mount=type=bind,target=/ctx sh /ctx/deploy/docker/collect-ui.sh /ctx /s
 
@@ -68,11 +82,12 @@ WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
 COPY --from=codex-cli /out/sub2api-codex-cli /tmp/sub2api-codex-cli
+COPY --from=grok-cli /out/sub2api-grok-cli /tmp/sub2api-grok-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    CODEX_CLI_BIN=/tmp/sub2api-codex-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    CODEX_CLI_BIN=/tmp/sub2api-codex-cli GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}

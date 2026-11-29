@@ -13,4 +13,5 @@ e2e/.cache
 server/web/dist/assets
 plugins/*/ui/native/dist
 codex-cli/target
+grok-cli/target
 .git

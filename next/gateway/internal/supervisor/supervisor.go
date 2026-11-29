@@ -194,8 +194,9 @@ var inheritedEnv = append([]string{
 	"SUB2API_PLUGIN_STRICT_NETWORK", "SUB2API_PLUGIN_SECCOMP", "SUB2API_PLUGIN_LANDLOCK",
 	"SUB2API_PLUGIN_MAX_PACKAGE_BYTES", "SUB2API_PLUGIN_MAX_MEMORY_MB",
 	"SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE", "SUB2API_PLUGIN_RUN_DIR", "SUB2API_MARKET_SOURCES",
-	// Managed CLI transport helper override and custom CA bundle.
+	// Managed CLI transport helper overrides and custom CA bundles.
 	"SUB2API_CODEX_CLI", "CODEX_CA_CERTIFICATE",
+	"SUB2API_GROK_CLI", "GROK_EXTRA_CA_BUNDLE",
 }, legacyCoreEnv...)
 
 // legacyCoreEnv is read only by cores before 0.1.304, which this shell still

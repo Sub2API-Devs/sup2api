@@ -54,10 +54,24 @@ elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
   cp codex-cli/target/release/sub2api-codex-cli "$OUT/bin/sub2api-codex-cli"
   chmod 0755 "$OUT/bin/sub2api-codex-cli"
 fi
+if [ -n "${GROK_CLI_BIN:-}" ]; then
+  echo "==> installing prebuilt sub2api-grok-cli from $GROK_CLI_BIN"
+  cp "$GROK_CLI_BIN" "$OUT/bin/sub2api-grok-cli"
+  chmod 0755 "$OUT/bin/sub2api-grok-cli"
+elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
+  echo "==> building grok-cli (sub2api-grok-cli)"
+  (cd grok-cli && cargo build --release --locked)
+  cp grok-cli/target/release/sub2api-grok-cli "$OUT/bin/sub2api-grok-cli"
+  chmod 0755 "$OUT/bin/sub2api-grok-cli"
+fi
 [ "${GO_BINARIES_ONLY:-0}" = 1 ] && exit 0
-if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ] && [ ! -x "$OUT/bin/sub2api-codex-cli" ]; then
-  echo "::error::missing required transport bridge binary $OUT/bin/sub2api-codex-cli (set CODEX_CLI_BIN or install cargo)" >&2
-  exit 1
+if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ]; then
+  for cli_bin in sub2api-codex-cli sub2api-grok-cli; do
+    if [ ! -x "$OUT/bin/$cli_bin" ]; then
+      echo "::error::missing required transport bridge binary $OUT/bin/$cli_bin (set CODEX_CLI_BIN/GROK_CLI_BIN or install cargo)" >&2
+      exit 1
+    fi
+  done
 fi
 export PATH="$OUT/bin:$PATH"
 
@@ -135,7 +149,7 @@ ls -l "$OUT/market"
 #
 # Intentionally NOT built in: relay (a market-only account type), guard (an
 # optional gateway hook).
-BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex}
+BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build}
 BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight newapi sub2api typesafe}
 for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   case " $BUILTIN_PLUGINS " in

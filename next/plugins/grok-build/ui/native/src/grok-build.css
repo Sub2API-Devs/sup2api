@@ -1,0 +1,29 @@
+.grok-build-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.grok-build-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.grok-build-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.grok-build-link {
+  color: var(--primary);
+  word-break: break-all;
+}
