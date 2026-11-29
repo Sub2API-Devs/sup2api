@@ -22,6 +22,8 @@ export const CODEX_FIELDS = ['access_token', 'refresh_token', 'id_token', 'expir
  */
 export const AGENT_FIELDS = ['user_agent', 'originator'] as const
 export type AgentField = (typeof AGENT_FIELDS)[number]
+export const CLIENT_FIELDS = [...AGENT_FIELDS, 'installation_id'] as const
+export type ClientField = (typeof CLIENT_FIELDS)[number]
 /** The account's own client headers, "" for none. */
 export type FormAgent = Record<AgentField, string>
 
@@ -31,17 +33,38 @@ export function agentOf(creds: Record<string, unknown> | null | undefined): Form
   return { user_agent: v('user_agent'), originator: v('originator') }
 }
 
-/** base with the client headers of from (where from has them). */
+/** base with the client headers and installation_id of from (where from has them). */
 export function withAgent(base: Record<string, unknown>, from: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base }
-  for (const k of AGENT_FIELDS) if (from && k in from) out[k] = from[k]
+  for (const k of CLIENT_FIELDS) if (from && k in from) out[k] = from[k]
   return out
 }
 
 export function mergeCredentials(current: Record<string, unknown> | null | undefined, fresh: CodexCredentials): Record<string, unknown> {
   const out: Record<string, unknown> = { ...(current || {}) }
+  const existingInstallId = typeof current?.installation_id === 'string' ? current.installation_id.trim() : ''
   for (const k of CODEX_FIELDS) delete out[k]
   for (const [k, v] of Object.entries(fresh)) if (v !== undefined && v !== null) out[k] = v
+  // Keep an existing account's installation_id across re-authorizations (or an operator-typed override);
+  // keep the form's user_agent / originator authoritative even when explicitly cleared to "".
+  if (existingInstallId) out.installation_id = existingInstallId
+  for (const k of AGENT_FIELDS) {
+    if (current && k in current) out[k] = current[k]
+  }
+  return out
+}
+
+/** Restores `original` when "Authorize again" discards `fresh`, keeping operator edits in `current` without leaking a discarded flow's auto-generated `installation_id`. */
+export function revertAuthorizedCredentials(
+  original: Record<string, unknown>,
+  current: Record<string, unknown> | null | undefined,
+  fresh: CodexCredentials | null
+): Record<string, unknown> {
+  const out = withAgent(original, current)
+  const origInst = typeof original.installation_id === 'string' ? original.installation_id.trim() : ''
+  if (!origInst && fresh?.installation_id && out.installation_id === fresh.installation_id) {
+    delete out.installation_id
+  }
   return out
 }
 

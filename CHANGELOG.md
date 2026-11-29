@@ -8,6 +8,25 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 合入上游 codex 0.3.0 与 grok_build 0.1.0：codex、grok_build 改为模仿官方客户端，核心加 Rust 传输桥（需核心 0.1.321；无迁移，可滚动）
+
+从上游 Sub2API-Devs/sup2api 合并 `a33a0ab0a`（codex 0.3.0）与 `2fb4139e1`（grok_build 0.1.0），保留上游历史。冲突取上游，再补回上游没有覆盖的我们 0.2.1–0.2.5 与核心 §138–§142 的功能。规则见 CONTRACTS §143、§144，[PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 26 节，[PLUGIN-GROK-BUILD.md](next/docs/PLUGIN-GROK-BUILD.md)。
+
+- **核心**：新增 `internal/clitransport`（Rust 传输桥的进程管理与按插件 id 分发）、`codextransport`、`groktransport`。`core.PluginEgress` 包装插件出口的 HTTP 客户端，`gateway.WebSocketDialer` 接管 WebSocket 握手；只对插件 id `codex`、`grok_build` 生效，其他插件不变。核心在第一次处理这两个插件的请求时拉起 `sub2api-codex-cli serve` / `sub2api-grok-cli serve`（只听 127.0.0.1，随机令牌，环境变量白名单）；找不到二进制时请求失败，不回退到 Go 传输。令牌刷新、账号测试、代理票据取回、WebSocket 首次握手、断线重连和 401 重发都经同一出口。`core.Egress` 加 `AccountID`，`core.ProxyRef` 加 `AllowPrivate`（改 `internal/core`）。
+- **codex 0.3.0**：默认身份改为官方 Codex CLI（`originator: codex_cli_rs`、`User-Agent: codex_cli_rs/0.172.0 (<宿主机系统>; <架构>) <终端>`、`version: 0.172.0`），发全套 `x-codex-*` 头；请求体按官方 `ResponsesApiRequest` / `ResponseCreateWsRequest` 重建，顶层 `instructions` 迁入 `input[0]`，不支持字段扩到 24 个。会话、线程等客户端 id 按账号固定盐重写，会话 id 算法换成上游的。每个账号存一个 `installation_id`（UUID v4），授权或保存时生成，凭证里多一个字段，不需要迁移。HTTP `/responses` 请求体用 zstd 压缩。默认模型加 `gpt-5.5`；账号表单和插件设置加 UA 预设选择器，账号表单加 `Installation ID` 字段。Sign in with Codex 的 PKCE `state` / `code_verifier` 改为 32 / 64 字节。
+- **保留的 0.2.x 行为**：`x-codex-turn-state` 仍经清单 `passHeaders` 转交、换号时核心丢弃（`accountBoundHeaders`），插件只转交这一个客户端头；`refresh_reason` 仍取核心传来的原因（核心没给时 `proactive_expiry`）；清单 `quota.events`（WebSocket `codex.rate_limits`）、FedRAMP 头、`server_is_overloaded` → 529、个人使用提示、401 立即续期重发、WebSocket 断线重连都保留。不再保留的：0.2.4 的会话 id 算法，以及 WebSocket 消息保留 `stream_options`（改为与 HTTP 一样只留 `reasoning_summary_delivery`）。
+- **Sign in with Codex 回调**：仍是 `http://127.0.0.1:1455/auth/callback`。上游写的是 `localhost`；对照 codex-rs `rust-v0.172.0` 的 `login/src/server.rs`，官方用 `127.0.0.1`，按官方取。`sub2api-codex-cli login` 也改为只听 `127.0.0.1`。
+- **grok_build 0.1.0（新插件，内置并默认启用）**：四种账号类型 `grok_oauth`、`grok_device`、`grok_sso`（Web SSO 一次性换 OAuth 令牌，SSO 不落库）、`grok_apikey`，挂内置 `openai` 平台的 responses / chat / 生图，另有自带平台 `grok_media`（`/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`）。上游流量经 `sub2api-grok-cli`，对齐官方 grok-build 1.0.45。插件没有表，也没有迁移。升级后它自动安装并启用，账号菜单里会多出 Grok 账号类型。
+- **现有 codex 账号直接可用，不用重新授权、不需要迁移**：账号类型、凭证字段、设置、KV 都与 0.2.5 相同，只多一个可选的 `installation_id`。没有这个字段的账号按账号 id 派生一个固定值，第一次续期成功时把它写进凭证，前后上游看到的请求完全相同；旧的刷新令牌照常能续。回退到 0.2.5 时多出的字段会被忽略（PLUGIN-CODEX 26.6）。
+- **两个插件的 `hostCompat` 都是 `>=0.1.321 <0.2.0`**：0.1.320 及以前的核心没有传输桥。内置插件升级要等滚动计划完成、所有节点都运行新核心后才开始（CONTRACTS §37），所以不影响滚动。
+- **Rust 传输桥**（`next/codex-cli` → `sub2api-codex-cli`，`next/grok-cli` → `sub2api-grok-cli`）：随核心打包在 `bin/`。codex-cli 的 OpenSSL 改为 vendored 静态链接（上游动态链接 `libssl.so.3`），grok-cli 只用 rustls。两个二进制都不链接宿主机的 libssl，核心镜像和网关镜像都去掉了上游加的 `libssl3t64`。CI 用 `.github/next-ci/next-check-static-tls.sh` 以 `ldd` 检查。
+- **发布前提**：
+  - 构建要 Rust 镜像（`rust:1-trixie`）并能访问 crates.io。ovh / ec2pool 本机构建时先用 `next/Dockerfile` 的 `codex-cli-bins`、`grok-cli-bins` 阶段编出两个二进制，再以 `CODEX_CLI_BIN` / `GROK_CLI_BIN` 交给 `build-go.sh`，见 [网关部署手册](next/deploy/gateway/README.md)“构建与发布”。
+  - 上线后 codex 的上游会话 id 全部改变，提示缓存亲和要重建一次（缓存命中率会短暂下降）。
+  - 网关镜像不需要 libssl，只发核心包即可，不用先换网关镜像。
+  - 正在进行中的 Sign in with Codex 授权不受影响，因为回调地址没变。
+- 其他：`next/deploy/gateway/Dockerfile.dockerignore` 只把 `runtime-contract`、`gateway` 放进网关镜像的构建上下文，Rust 的 `target` 目录不再发给 docker；各模块的 Go 依赖随上游升级（gjson 1.20、x/net 等）。
+
 #### 核心：chat `json_object` 请求转 Responses 时 system 留在 input；流内不带 status 的 `invalid_request_error` 按 400 返回、不换号（无迁移）
 
 - `/v1/chat/completions` 带 `response_format: {"type":"json_object"}`、经核心转成 Responses（如 codex 账号）时，开头的 system/developer 消息不再并入 `instructions`，按原位置作为 `role: developer` 的 input 消息发送，也不写 `instructions`。Responses 只在 input 消息里找 “json” 字样，此前 “Reply in JSON.” 之类写在 system 里的请求会被上游拒绝。普通请求和 `json_schema` 请求不变（CONTRACTS §83.2）。

@@ -125,6 +125,45 @@ func TestBundleRejectsMissingCoreAndSymlink(t *testing.T) {
 	}
 }
 
+func TestBundleRequiresCLIBridgesWhenBuiltinPluginsPresent(t *testing.T) {
+	root := t.TempDir()
+	for _, sub := range []string{"bin", "builtin"} {
+		if err := os.MkdirAll(filepath.Join(root, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api"), []byte("core"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "builtin", "codex-0.3.0.s2plugin"), []byte("pkg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle(root, io.Discard); err == nil || !strings.Contains(err.Error(), "bin/sub2api-codex-cli") {
+		t.Fatalf("expected missing codex cli error, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-codex-cli"), []byte("cli"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "builtin", "grok_build-0.1.0.s2plugin"), []byte("pkg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle(root, io.Discard); err == nil || !strings.Contains(err.Error(), "bin/sub2api-grok-cli") {
+		t.Fatalf("expected missing grok cli error, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-grok-cli"), []byte("cli"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	files, err := bundle(root, io.Discard)
+	if err != nil {
+		t.Fatalf("bundle with both CLI bridges failed: %v", err)
+	}
+	for _, f := range files {
+		if (f.Path == "bin/sub2api-codex-cli" || f.Path == "bin/sub2api-grok-cli") && f.Mode != 0755 {
+			t.Fatalf("expected executable mode 0755 on %s, got %#o", f.Path, f.Mode)
+		}
+	}
+}
+
 func TestPublishCannotReplaceArtifact(t *testing.T) {
 	root := t.TempDir()
 	a := filepath.Join(root, "a")

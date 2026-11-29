@@ -72,7 +72,7 @@ func expectAuthCalls(t testing.TB, m *Mock, mark int64, proxied bool, paths ...s
 		t.Fatalf("requests to %s = %d, want %v: %+v", codexAuthHost, len(calls), paths, calls)
 	}
 	for i, r := range calls {
-		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "sup2api" {
+		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "codex_cli_rs" {
 			t.Fatalf("request %d to %s: %s %s tls=%v proxied=%v originator=%q, want POST %s proxied=%v",
 				i, codexAuthHost, r.Method, r.Path, r.TLS, r.Proxied, r.Header("originator"), paths[i], proxied)
 		}

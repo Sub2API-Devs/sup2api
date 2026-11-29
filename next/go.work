@@ -10,6 +10,7 @@ use (
 	./plugins/codex
 	./plugins/dynweight
 	./plugins/gemini
+	./plugins/grok-build
 	./plugins/guard
 	./plugins/mailer
 	./plugins/moderation

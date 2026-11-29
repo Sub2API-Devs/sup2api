@@ -2,6 +2,7 @@ package codex
 
 import (
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
@@ -23,11 +24,13 @@ func TestConformance(t *testing.T) {
 			cases = append(cases, conformance.Case{Name: tc.name + " non-stream", Account: in.GetAccount(), Meta: meta, Body: in.GetBody()})
 		}
 	}
+	plg := mustPlugin(DefaultEndpoints)
 	conformance.Run(t, conformance.Plugin{
-		Platform:      mustPlugin(DefaultEndpoints),
+		Platform:      plg,
 		Manifest:      testManifest,
 		Protocols:     []string{ProtocolResponses},
 		Credentials:   []string{"authorization", "chatgpt-account-id"},
 		Authoritative: authoritativeHeaders,
+		FixClock:      func(now time.Time) { plg.fixedNowUnixNano.Store(now.UnixNano()) },
 	}, cases...)
 }

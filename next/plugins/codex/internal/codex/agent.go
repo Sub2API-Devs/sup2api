@@ -13,10 +13,8 @@ import (
 // sends to OpenAI: the upstream (HTTP and WebSocket), the account test, the
 // token refresh, the usage resets and the authorizations. Each is the
 // account's own value (credentials user_agent / originator), else the
-// plugin settings' value, else the built-in one (UserAgent, Originator). An
-// empty value sets nothing and the next level applies. An authorization
-// runs before the account is saved: its account values are the form's, which
-// each route call carries (readCall).
+// plugin settings' value, else the built-in official Codex CLI identity
+// (UserAgent, Originator). Untrusted client request headers are never echoed.
 
 // agentFields are the credential fields of the account's own values.
 var agentFields = []string{"user_agent", "originator"}
@@ -46,7 +44,7 @@ func (p *Plugin) agent(c credentials) agent {
 }
 
 // Settings are the plugin settings: the client headers of the accounts that
-// set none, "" for the built-in ones.
+// set none, "" for the built-in official Codex CLI values.
 type Settings struct {
 	UserAgent  string `json:"user_agent"`
 	Originator string `json:"originator"`
@@ -73,9 +71,6 @@ func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json
 	return json.Marshal(m)
 }
 
-// settingsRules are the keys of the settings (the console form,
-// ui/native CodexSettings); every other key is refused. Their values are
-// checked as an account's own (agentError).
 var settingsRules = fieldcheck.Fields{
 	"user_agent": fieldcheck.String(),
 	"originator": fieldcheck.String(),

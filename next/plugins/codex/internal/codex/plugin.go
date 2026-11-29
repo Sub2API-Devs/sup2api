@@ -9,17 +9,15 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Requests identify themselves by default truthfully: originator "sup2api"
-// and User-Agent "sup2api-codex/<version>"; the operator may set others per
-// account or in the plugin settings (agent.go). The plugin does not imitate
-// the Codex CLI (no x-codex-* headers of its own, no TLS fingerprint) and
-// does not add the Codex system prompt; the protocol itself (logins, refresh,
-// session headers, the turn state routing token) follows the Codex CLI.
+// Outbound requests match the official Codex CLI (`codex-rs` 0.172.0): headers,
+// `ResponsesApiRequest` / `ResponseCreateWsRequest` wire payloads, OAuth and
+// refresh requests, paired with the core's `sub2api-codex-cli` Rust transport.
 package codex
 
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -30,21 +28,18 @@ import (
 )
 
 const (
-	// Version is the plugin version (manifest.json "version"); it is part of
-	// the User-Agent every request sends.
-	Version = "0.2.5"
-	// UserAgent and Originator name sup2api as the client, truthfully: the
-	// built-in values of the client headers (agent.go).
-	UserAgent  = "sup2api-codex/" + Version
-	Originator = "sup2api"
+	// Version is the plugin version (manifest.json "version").
+	Version = "0.3.0"
+	// Originator is the default `originator` header of the official Codex CLI.
+	Originator = OfficialOriginator
 
 	// Account types (manifest accountTypes[].id).
 	TypeDevice = "codex_device"
 	TypeOAuth  = "codex_oauth"
 
 	// Upstream protocols BuildUpstream speaks (manifest endpoints
-	// "responses" and "responses_websocket"; chat completions reach the
-	// plugin converted to Responses by the core).
+	// "responses" and "responses_websocket"; chat completions and image
+	// requests reach the plugin converted to Responses by the core).
 	ProtocolResponses   = "openai.responses"
 	ProtocolResponsesWS = "openai.responses_ws"
 
@@ -55,29 +50,33 @@ const (
 	// CodexClientID is the Codex CLI's public OAuth client (both logins and
 	// the refresh).
 	CodexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
+	// RefreshReasonProactive matches `RefreshReason::ProactiveExpiry` in
+	// `codex-rs/login/src/auth/manager.rs`.
+	RefreshReasonProactive = "proactive_expiry"
 	// CodexRedirectURI and CodexScope are Sign in with Codex's, as the Codex
-	// CLI's browser login sends them (codex-rs login/src/server.rs): the
+	// CLI's browser login sends them (codex-rs 0.172.0 login/src/server.rs:
+	// `http://127.0.0.1:{port}/auth/callback`, bound on 127.0.0.1): the
 	// local callback on its default port and the scope it asks for.
 	CodexRedirectURI = "http://127.0.0.1:1455/auth/callback"
 	CodexScope       = "openid profile email offline_access api.connectors.read api.connectors.invoke"
 
 	// WebSocketBeta opts the upstream connection into the Responses
-	// WebSocket mode.
+	// WebSocket v2 mode (`RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE`).
 	WebSocketBeta = "responses_websockets=2026-02-06"
 
-	// DefaultTestModel is used by BuildTestRequest when no model is given
-	// (the smallest model of manifest defaultModels: the test uses the
-	// owner's plan).
+	// DefaultTestModel is used by BuildTestRequest when no model is given.
 	DefaultTestModel = "gpt-6-luna"
 	// ImageChatModel is the chat model driving the image_generation tool of
-	// an image request: manifest adapted.images_*.model, which the core puts
-	// at the top of the converted request, and the model of an image test.
+	// an image request.
 	ImageChatModel = "gpt-6-luna"
 	// Client protocols the core converts to Responses (manifest adapted).
 	ProtocolChat       = "openai.chat"
 	ProtocolImages     = "openai.images"
 	ProtocolImagesEdit = "openai.images_edit"
 )
+
+// UserAgent is the built-in User-Agent matching `codex-rs` `get_codex_user_agent()`.
+var UserAgent = defaultUserAgent()
 
 // Endpoints are the service roots the plugin talks to (no trailing slash).
 type Endpoints struct {
@@ -90,23 +89,24 @@ type Endpoints struct {
 // DefaultEndpoints are the production roots.
 var DefaultEndpoints = Endpoints{Auth: DefaultAuthBase, ChatGPT: DefaultChatGPTBase}
 
-// Plugin is the codex plugin. It implements pluginsdk.Platform (Execute
-// through UpstreamBuilder), CredentialRefresher, HTTP (authorization and
-// usage reset routes) and Initializer. It lists no models: the Codex
-// backend's model list is an internal endpoint of the Codex CLI, so the
-// console keeps the manifest defaults.
+// Plugin is the codex plugin.
 type Plugin struct {
 	*pluginsdk.Router
 	host pluginsdk.Host
 	ep   Endpoints
 	// quota are the quota headers ClassifyError reads (quota.go).
-	quota []manifest.QuotaHeader
-	now   func() time.Time
-	// log is the host log (Init); it discards until then. Never log tokens,
-	// authorization codes, PKCE verifiers, state or session ids.
-	log *slog.Logger
-	// settings are the plugin settings (Configure).
-	settings atomic.Pointer[Settings]
+	quota            []manifest.QuotaHeader
+	now              func() time.Time
+	fixedNowUnixNano atomic.Int64
+	log              *slog.Logger
+	settings         atomic.Pointer[Settings]
+}
+
+func (p *Plugin) currentTime() time.Time {
+	if ns := p.fixedNowUnixNano.Load(); ns != math.MinInt64 {
+		return time.Unix(0, ns).UTC()
+	}
+	return p.now()
 }
 
 // New returns the plugin talking to the production endpoints.
@@ -114,10 +114,7 @@ func New(manifestJSON []byte) (*Plugin, error) {
 	return NewWithEndpoints(DefaultEndpoints, manifestJSON)
 }
 
-// NewWithEndpoints returns the plugin talking to ep. manifestJSON is the
-// plugin's own manifest.json: both account types declare the same quota
-// headers (asserted by manifest_test), and ClassifyError reads codex_device's
-// (quota.go).
+// NewWithEndpoints returns the plugin talking to ep.
 func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	quota, err := quotaHeaders(manifestJSON)
 	if err != nil {
@@ -133,6 +130,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		now:   time.Now,
 		log:   slog.New(slog.DiscardHandler),
 	}
+	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(&Settings{})
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)

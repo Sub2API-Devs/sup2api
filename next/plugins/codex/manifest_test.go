@@ -50,9 +50,9 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// The single request path (Execute relaying without waiting) needs the
-	// core that carries forwarding v2.
-	if m.HostCompat != ">=0.1.304 <0.2.0" {
+	// 0.3.0 needs the core's Rust transport bridge (clitransport,
+	// CONTRACTS §143), first in core 0.1.321.
+	if m.HostCompat != ">=0.1.321 <0.2.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	// The compliance boundary is stated in both languages.

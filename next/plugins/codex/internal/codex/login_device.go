@@ -90,7 +90,7 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	s := deviceSession{
 		DeviceAuthID: deviceAuthID, UserCode: userCode,
 		Interval:  parseInterval(gjson.GetBytes(a.body, "interval")),
-		ExpiresAt: p.now().Add(deviceTTL).Unix(),
+		ExpiresAt: p.currentTime().Add(deviceTTL).Unix(),
 	}
 	sessionID, err := p.newSession(ctx, kvDevice, req, s, deviceTTL)
 	if err != nil {
@@ -189,7 +189,7 @@ func (p *Plugin) pollDevice(ctx context.Context, req *pluginv1.HTTPRequest, id s
 	if err != nil {
 		return sessionUnreadable(err)
 	}
-	now := p.now()
+	now := p.currentTime()
 	if !found || now.Unix() >= s.ExpiresAt {
 		if found {
 			p.deleteEntry(ctx, kvDevice, id)

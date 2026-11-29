@@ -179,12 +179,12 @@ func (e *resetEnv) consumeAnswer(status int, body string) {
 func checkHeaders(t *testing.T, h map[string]string) {
 	t.Helper()
 	if h["authorization"] != "Bearer "+resetToken || h["chatgpt-account-id"] != "acc-1" ||
-		h["originator"] != "sup2api" || h["user-agent"] != "sup2api-codex/"+Version || h["accept"] != "application/json" {
+		h["originator"] != Originator || h["user-agent"] != UserAgent || h["accept"] != "application/json" {
 		t.Errorf("headers = %v", h)
 	}
 	for k := range h {
 		if strings.HasPrefix(strings.ToLower(k), "x-codex-") {
-			t.Errorf("header %s imitates the Codex CLI", k)
+			t.Errorf("header %s must not be sent to /wham/*", k)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.1 是线上最后发布的版本（2026-11-21 随核心 0.1.305 发布，迁移一致性审核后的修复，见 CHANGELOG；0.2.0 同日随核心 0.1.304 发布，需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））；0.2.2（未发布）在授权处加个人使用提示，见第 23 节。0.2.0：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）。核心契约见 CONTRACTS §83、§112（WebSocket 每轮见 §83.6），额度见 §44、§69。第 4 节按现状写；第 6–17 节是各版本当时的记录，其中的 `BuildUpstreamRequest`、补丁、`requestFields` 都已被第 18 节取代。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐 2026-11-29）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.2.5 是线上最后发布的版本（2026-11-29 随核心 0.1.319）。0.3.0（未发布，需核心 ≥0.1.321）从上游合入，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 TLS 指纹、HTTP/2 与纯 `rustls` WebSocket 传输、zstd 请求压缩、请求头、请求体格式、OAuth/刷新与账号测试（第 26 节，CONTRACTS §143）。核心契约见 CONTRACTS §83、§112、§143（WebSocket 每轮见 §83.6），额度见 §44、§69。第 4 节按现状写；第 6–25 节是各版本当时的记录，其中的 `BuildUpstreamRequest`、补丁、`requestFields` 都已被第 18 节取代，客户端身份与请求体以第 26 节为准。
 
 ## 1. 目标与边界
 
@@ -9,8 +9,8 @@
   1. `codex_device`：Codex 设备码登录（与 Codex CLI `--device-auth`、OpenCode 等第三方工具相同的公开流程）。
   2. `codex_oauth`：Sign in with Codex，Codex CLI 自己的浏览器登录（授权码 + PKCE，2026-11-17 新增，见第 14 节）。
   - ~~`chatgpt_siwc`：OpenAI 官方第三方入口 Sign in with ChatGPT · ChatGPT plan usage~~（2026-11-17 删除，见第 14 节；下文涉及 `chatgpt_siwc` 的内容只作历史记录）。
-- 守线（写进插件说明，不做技术强制）：
-  - 请求默认如实标明来源：`originator: sup2api`、`User-Agent: sup2api-codex/<版本>`；两者可以在账号上或插件设置里由运营方自定义（第 20 节，2026-11-18 所有者决定）。插件**不**发 `x-codex-*` 头、不仿 TLS 指纹，**不**注入 Codex 官方系统提示词。
+- 客户端标识与边界：
+  - 0.3.0 起默认完全对齐官方 `codex-rs` `0.172.0`：`originator: codex_cli_rs`、`User-Agent: codex_cli_rs/0.172.0 (<OS>; <arch>) <terminal>`（采集宿主机真实操作系统版本、CPU 架构与终端标识，不采集任何硬件序列号/MAC/MachineGuid 指纹）、完整 `x-codex-*` / `session-id` / `thread-id` 头与请求体结构，账号级 `installation_id` 随授权一并存入 `sup2api` 账号凭证，并由核心通过独立 Rust 传输进程 `sub2api-codex-cli` 按账号隔离连接池与 Cookie 池发出（支持官方一致的 TLS / HTTP2 / zstd / WebSocket `permessage-deflate`）；`user_agent` 与 `originator` 仍可在账号凭证或插件设置中自定义覆盖（第 20、26 节）。插件不注入额外的官方系统提示词，但按官方协议把调用方传入的非空顶层 `instructions` 转为 `input[0]` 的 `developer` 消息。
   - 仅供账号所有者自用；把多人 ChatGPT 账号做成号池对外出售违反 OpenAI 条款（付费/托管应用需先通过 OpenAI 的 Sign in with ChatGPT 候补审批）。
 - 不做：连接池/预热、`previous_response_id` 跨连接恢复。
 
@@ -68,7 +68,8 @@
 - 凭证对象：
   - 共有：`access_token`、`refresh_token`、`id_token`、`expires_at`（Unix 秒）、`email`、`plan_type`（从令牌读出，两种类型都可能有）；除 `access_token` 外缺值时省略。
   - `chatgpt_account_id`（两种类型都有）。
-  - `user_agent`、`originator`：账号自己的客户端标识（第 20 节），授权流程不写，表单里填（授权时每次调用也带上表单此刻的值）；空或没有时用插件设置的值。
+  - `installation_id`（UUID v4，0.3.0 起）：授权成功（`/auth/device/poll`、`/auth/codex/exchange`）或保存缺省凭证（`ValidateCredentials`）时为每个账号独立生成并随凭证存入 `sup2api`（`accounts.credentials_enc`），重新授权与刷新令牌时保留原值，也可在 `CodexAuthForm` 中查看或自定义。
+  - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。
   - ~~`chatgpt_siwc`：`client_id`、`ext_agent_host_id`、`scopes`~~（已删除）。
 - 网络权限（与 manifest 一致）：0.2.0 起没有 `net`，插件不开任何对外连接。`auth.openai.com`、`chatgpt.com` 列在 `externalServices`：授权请求是带代理票据的取回（第 19 节），上游请求、令牌刷新与重置次数请求都由核心经账号代理发出。（0.2.0 之前 `net` 只有 `auth.openai.com`，授权请求由插件直连。）不访问 `api.openai.com`，没有模型列表（控制台用 manifest 默认模型），也没有用量查询（窗口由核心从响应头采样，第 13 节）。
 - 其他宿主权限：`platform.register`、`kv`（授权会话）、`lock`（设备码轮询的会话锁，见上）、`routes.admin`、`ui.native`；0.1.3 起另有 `accounts.auto_state`（`types: own`），见第 10 节。
@@ -379,7 +380,7 @@
 
 ## 25. 0.2.5：协议与官方 Codex CLI 对齐（2026-11-28，所有者要求“codex 插件跟官方 codex 仓库的代码逻辑保持一致”“转发逻辑 指纹 请求头保持一致”；对照 openai/codex `codex-rs` 提交 065e18b0；无迁移，可滚动）
 
-本节是插件内能改的部分（官方位置都写在各条里）；TLS 指纹、`User-Agent` / `originator` / `version` 这类客户端身份特征和遥测类 `x-codex-*` 头不模仿（第 1 节守线不变，默认仍如实标 sup2api，可按第 20 节自定义）。
+本节是插件内能改的部分（官方位置都写在各条里）；当时 TLS 指纹、`User-Agent` / `originator` / `version` 这类客户端身份特征和遥测类 `x-codex-*` 头不模仿，默认如实标 sup2api。**0.3.0 起这条守线由第 26 节取代**（默认官方身份、全套 `x-codex-*` 头、Rust 传输桥）；本节其余与身份无关的内容照旧有效（26.5）。
 
 - **会话头**：`session_id` / `conversation_id` 改为 Codex CLI 的 `session-id`、`thread-id`、`x-client-request-id`（`codex-rs/codex-api/src/requests/headers.rs`、`endpoint/responses.rs`；`core/src/client.rs` 注释写明 ChatGPT 按 `session-id` 头做缓存亲和），三个头同值，值仍按第 20.1 节计算。
 - **粘性路由令牌**：清单 `passHeaders` 由 `[]` 改为 `["x-codex-turn-state"]`，插件把核心交来的客户端头作默认头转交；核心把 HTTP 上游响应头 `x-codex-turn-state` 回给客户端（`core.ProviderHeaders`），Codex 客户端在同一轮的后续请求里回放它（`core/src/client.rs` `ModelClientSession`）。WebSocket：官方握手不带这个头（`build_websocket_headers`），核心先接受客户端升级再连上游，上游握手响应头回不到客户端；令牌由流内 `response.metadata` 事件带给客户端（`codex-api/src/endpoint/responses_websocket.rs`），客户端放进下一条消息的 `client_metadata`，都随消息原样转发。
@@ -393,4 +394,71 @@
 - **WebSocket 上游连接可重连**（只改核心，CONTRACTS §142.3）：上游连接结束（60 分钟上限的 `websocket_connection_limit_reached` 之后上游关闭，或断线）时核心保留客户端连接，这一轮的错误事件照常转给客户端，下一轮重新调度、握手新建上游连接；核心不替客户端重发，`previous_response_not_found` 也只是原样转给客户端（官方客户端据此改发完整请求）。此前上游一断客户端连接就以 1011 关闭。
 - **测试**：`execute_test.go`（新会话头、passHeaders 转交为默认头、FedRAMP 用例进一致性套件）、`refresh_test.go`（无 scope、四种续期原因的映射与没有原因时不带字段、新的分类表含大小写与无错误码的 401）、`manifest_test.go`（`accountBoundHeaders`）、`oauth_test.go`（授权地址参数、表单自定义的 originator）、`identity_test.go`；核心 `provider_headers_test.go`。
 - **没做**：426 回退 HTTP 是客户端的事，核心不做；429 错误体 `resets_at` 是否作为用满依据（与第 13 节“只看响应头”冲突，待所有者定）。
+## 26. 0.3.0：对齐官方 Codex CLI（`codex-rs` 0.172.0）传输层、TLS、请求头、请求体与账号隔离（2026-11-29，用户要求；从上游 Sub2API-Devs/sup2api `a33a0ab0a` 合入，上游原为第 23 节；无迁移，需核心 ≥0.1.321，契约见 CONTRACTS §143）
 
+0.3.0 起本节取代第 1 节旧的“如实标 sup2api、不仿指纹”和第 25 节开头的“不模仿客户端身份”；第 25 节里与身份无关的协议对齐（401 续期、`refresh_reason`、`x-codex-turn-state` 换号剥除、WebSocket 用量事件、FedRAMP 等）照旧，合并时保留的内容见 26.5。
+
+目标：作为标准 Codex CLI 客户端访问上游，在 TLS 指纹、HTTP/2 与 WebSocket（含 `permessage-deflate`）传输、zstd 请求体压缩、请求头、JSON 请求体结构、OAuth 授权/刷新及控制台账号测试上与官方 `openai/codex`（`codex-rs` `0.172.0`）完全一致，按账号将需要隔离的字段（`installation_id`、自定义 `user_agent` / `originator` 等）随授权凭证一并持久化到 `sup2api` 并在传输层隔离 HTTP/2 连接池与 Cookie 池，同时支持 `sub2api-codex-cli` 独立授权与直连转发。
+
+### 26.1 独立 Rust 传输与直连 CLI（`next/codex-cli`，二进制 `sub2api-codex-cli`）
+
+- Go 标准库 `crypto/tls` + `net/http` 的 ClientHello、ALPN 与 HTTP/2 帧设置与官方 Rust 客户端不同，因此新增独立 Cargo 工程 `next/codex-cli`，编译为 `sub2api-codex-cli`：
+  - **HTTP 传输**：使用与官方相同的 `reqwest 0.12.28`（默认原生 TLS 栈：Linux OpenSSL（reqwest `native-tls-vendored`：OpenSSL 从源码编译、静态链接进二进制，宿主机和网关镜像都不需要 libssl，CI 用 `.github/next-ci/next-check-static-tls.sh` 以 `ldd` 检查）、Windows Schannel、macOS SecureTransport；连接期若遇 TLS 协议版本协商错误则按 `(origin, proxy)` 记入有界集合并回退 `rustls`；配置了自定义 CA `CODEX_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR` 时走 `rustls` 并加载该 CA），开启 HTTP/2、90 秒空闲连接池，默认请求头 `Accept-Encoding: gzip, zstd`（不带 `br`/`deflate`）。
+  - **WebSocket 传输**：对照 `codex-rs/websocket-client`，使用纯 `rustls 0.23`（`tokio-rustls 0.26`）且保持 ALPN 为空（绝不声明 `h2`，确保走 HTTP/1.1 `Upgrade: websocket`），握手协商 RFC 7692 `permessage-deflate; client_max_window_bits`（`RSV1` raw deflate 压缩/解压，兼容上下文复用与 `no_context_takeover`），支持 HTTP/HTTPS `CONNECT` 与 `SOCKS5` 代理；客户端发出的文本消息超过 1 MiB 时按 UTF-8 字符边界切分为首帧 + 1 MiB 续帧（continuation frames），收到上游 `Ping` 自动回 `Pong`；出站 `response.create` 帧实时注入毫秒时间戳 `client_metadata["x-codex-ws-stream-request-start-ms"]`，并从响应 `metadata["x-codex-turn-state"]` 捕获粘性状态透传到同一连接的后续轮次。
+  - **账号级连接池与 Cookie 池隔离**：核心通过 `core.Egress.AccountID` 向 `sub2api-codex-cli` 传递 `cookie_scope: "account:<id>"`（独立调用时依次按 `cookie_scope` → `installation_id` → `SHA-256(authorization)` → `chatgpt-account-id` → `"default"` 确定隔离域）。`CodexHttpPool`（`PoolKey { scope, proxy, tls, follow_redirects }`）与受信任 `chatgpt.com` / `*.chatgpt.com` 域的 Cloudflare / `__oailb` Cookie 池（`(scope, host)`）均按账号严格隔离：即使同一 ChatGPT Team 工作区下的两个席位共享同一个 `chatgpt-account-id`，也不会串用 HTTP/2 连接或 Cloudflare Cookie；同一账号刷新令牌后隔离域保持不变。
+  - **核心桥接（`server/internal/clitransport` + `server/internal/codextransport`）**：核心对 `pluginKey == "codex"` 的全部出口（网关 HTTP/SSE 转发、网关 WebSocket 握手与双向帧流、控制台账号测试、令牌刷新、OAuth 代理票据取回、官方重置次数请求）统一经本地回环常驻的 `sub2api-codex-cli serve` 转发（环境变量 `SUB2API_CODEX_CLI` 可显式指定二进制路径；子进程按最小环境白名单隔离）；进程懒启动、退出自动重拉，POST `.../backend-api/codex/responses` 请求体按 Zstandard level 3（`SpeedDefault`）压缩并附上 `Content-Encoding: zstd`。其他插件不经过此桥。
+  - **独立 CLI 授权、配额/重置卡与直连转发**：`sub2api-codex-cli` 支持全层级 `help [subcommand]` / `<subcommand> --help` 以及独立子命令 `version [--verbose]`、`login`（本地浏览器 PKCE 登录：与 codex-rs 0.172.0 `login/src/server.rs` 相同，只监听 `127.0.0.1:1455`（被占用时 1457），`redirect_uri` 为 `http://127.0.0.1:<端口>/auth/callback`；以及 `--device-auth` 设备码登录）、`status [--json]`、`logout [--revoke]`、`test [--json]`、`quota`（别名 `usage`，调 `GET /backend-api/wham/usage` 查询 5h/7d 及附加功能窗口、额度余额与可用重置卡数）、`reset-credits [list | use]`（别名 `resets` / `reset-cards`，调 `GET /backend-api/wham/rate-limit-reset-credits` 按到期时间排序列出重置卡，或调 `POST .../consume` 带幂等 `redeem_request_id` 与断连单次重试消费重置卡）、`responses [--ws] [--raw-sse]` 与 `gateway [--bind] [--api-key]`（本地 HTTP + WebSocket `/v1/responses`、`/v1/chat/completions`、`/v1/quota` 与 `/v1/reset-credits` 转发网关）。授权后本地持久化 `access_token`、`refresh_token`、`id_token`、`chatgpt_account_id`、账号专属 `installation_id` 及可选自定义 `user_agent`/`originator`/`proxy` 于 `~/.sub2api-codex/auth.json`（支持 `--profile`、`--auth-file`、`--credentials-json` 并兼容读取 `~/.codex/auth.json`），请求期到期前或遇 401 自动续期并原子写回。
+
+### 26.2 请求头、宿主机真实环境标识与账号级 `installation_id` 持久化
+
+- 默认客户端标识：`Originator = "codex_cli_rs"`、`CodexVersion = "0.172.0"`、`UserAgent = "codex_cli_rs/0.172.0 (<OS>; <arch>) <terminal>"`：
+  - 对照官方 `os_info` 与 `codex-terminal-detection`，采集宿主机真实操作系统版本（Windows 进程内调用 `RtlGetVersion`、Linux 直接读 `/etc/os-release` 与 `/proc/sys/kernel/osrelease` 不起子进程以兼容 Landlock、macOS 读 `SystemVersion.plist`）、真实 CPU 架构（Apple Silicon 为 `arm64`，其余为 `x86_64` / `aarch64`）与 12 步终端标识（`TERM_PROGRAM`、`WT_SESSION`、`TERM` 等），**不采集任何硬件序列号、MAC 地址或 `MachineGuid` 指纹**。
+  - 账号凭证或插件设置自定义了 `user_agent` / `originator` 时仍优先采用自定义值；出站请求根据最终生效 `User-Agent` 中的操作系统标识自动对齐 `x-codex-turn-metadata.sandbox`（`Mac OS` → `"seatbelt"`、`Windows` → `"windows"`、各 Linux 发行版 → `"landlock"`；客户端显式传 `"none"` 时保留 `"none"`），确保跨宿主系统配置其他操作系统的 `User-Agent` 时不会出现系统与沙箱字段矛盾。
+  - 原生账号表单（`CodexAuthForm`）与插件设置页（`CodexSettings`）内置常见操作系统、系统版本/CPU 架构与终端/Shell 组合选择器（`UserAgentPresetPicker`：涵盖 macOS、Windows、Ubuntu、Debian、Arch Linux、Fedora 的官方 `os_info` 版本号、架构与 `codex-terminal-detection` 终端标识，支持按操作系统联动筛选、一键随机组合、已有账号反向识别回填与手动编辑，修改 `originator` 时自动同步预设前缀）。
+- 转发与测试请求头（全部作为插件权威头，对照 `codex-api/src/requests/headers.rs` 与 `core/src/client.rs`）：
+  - 共有：`authorization: Bearer <access_token>`、`chatgpt-account-id`（有时）、`originator`、`user-agent`、`version: 0.172.0`、`session-id: <header_session_id>`、`thread-id: <thread_id>`、`x-client-request-id: <thread_id>`、`x-codex-window-id: <thread_id>:<window_number>`、`x-codex-turn-metadata`（纯 ASCII JSON，含 `turn_id`、`turn_started_at_unix_ms`、`installation_id`、UUIDv7 形态 `context_window_id` 与宿主机 `sandbox` 标识 `"windows"`/`"landlock"`/`"seatbelt"`/`"none"`）、`x-codex-beta-features: remote_compaction_v2`、`x-codex-routing-hint: model=<model>[;tier=<tier>]`、`x-codex-exclude: tools,usage.attribution`、`x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content`；客户端携带子代理或父线程标识时同步附加 `x-openai-subagent` 与加盐后的 `x-codex-parent-thread-id`。不再发送旧版的下划线 `session_id` / `conversation_id` 头，也不把 `x-codex-installation-id` 作为 HTTP/WS 头发送（它只在请求体 `client_metadata` 与 `x-codex-turn-metadata` 中）。
+  - HTTP 专有：`accept: text/event-stream`、`content-type: application/json`（压缩后由传输桥置 `content-encoding: zstd`）；客户端在 `client_metadata` 里携带时另附加条件头 `x-codex-turn-state`（客户端以请求头带来的 `x-codex-turn-state` 照 0.2.5 经清单 `passHeaders` 作为默认头转交、换号时由核心丢弃，见 26.5）、`x-openai-internal-codex-responses-lite: true`（显式声明或请求体 `reasoning.context == "all_turns"` 时触发）、`traceparent`、`tracestate`，并按官方 `ResponsesApiRequest` 从 HTTP `client_metadata` 中剥离仅属 WebSocket 单帧的 `ws_request_header_*`、`x-codex-turn-state` 与 `x-codex-ws-stream-request-start-ms`。
+  - WebSocket 握手专有：`openai-beta: responses_websockets=2026-02-06`（握手不发 `accept`、`content-type`、`x-codex-turn-state` 与 `x-openai-internal-codex-responses-lite`；后者及每轮 `x-codex-turn-state`、`x-codex-ws-stream-request-start-ms` 均在 WS `response.create` 帧的 `client_metadata` 中传递）。
+- 账号固定盐全量关联 ID 哈希与时间戳一致性：
+  - 每次新账号完成设备码授权（`/auth/device/poll`）或浏览器授权（`/auth/codex/exchange`）时，插件直接生成随机 UUID v4 `installation_id`（连同表单自定义的非空 `user_agent` / `originator`）随凭证返回；保存账号时 `ValidateCredentials` 校验 `installation_id`，若缺失则自动补齐随机 UUID v4 一并存入 `sup2api` 的 `accounts.credentials_enc`；重新授权和刷新令牌均保留已有 `installation_id`（表单 `CodexAuthForm` 支持查看与自定义）。
+  - 每个账号由持久化的 `(installation_id, account.id)` 派生永久固定盐：当客户端携带 `installation_id`、`session_id`、`thread_id`、`turn_id`、`x-codex-window-id`（保留 `:<window_number>` 序号后缀）、`context_window_id`、`parent_thread_id`、`forked_from_thread_id`、`parent_turn_id`、`root_turn_id`、`prompt_cache_key`（含官方内部派生格式 `<source>:<parent_thread_id>`）时，统一在同一账号实体命名空间下做固定盐哈希（客户端未带时回退到账号自身 `installation_id` 及基于 `prompt_cache_key`/请求体摘要的确定性派生，并通过 `Plugin` 可注入时钟满足 SDK 一致性套件 `06_deterministic` 与 `07_failover`）：
+    1. **全链路关联不变量 100% 保持**：根会话 `session_id == thread_id == prompt_cache_key`、`root_turn_id == turn_id`；子代理会话 `child.session_id == child.parent_thread_id == root.thread_id`（四处 `parent_thread_id`——请求头、`client_metadata`、请求头版与请求体版 `x-codex-turn-metadata` 完全一致，且存在 `parent_thread_id` 时按官方规则清除 `forked_from_thread_id`）、`child.parent_turn_id == parent.turn_id`、`child.root_turn_id == root.turn_id`；内部派生会话 `"compact:<parent_thread_id>"` 的 `session-id` 头与 `prompt_cache_key` 中的父线程后缀与 `x-codex-parent-thread-id` 严格相等；分叉会话 `forked_from_thread_id == parent.thread_id`。
+    2. **真实 UUIDv7 毫秒时间戳前缀保留**：对客户端传入的合法 UUIDv7，完整保留前 48 位真实毫秒时间戳并仅用账号固定盐替换后 74 位随机熵，保证父线程、子线程、上下文窗口与父/子 Turn 的时间先后顺序严格单调；对 `input[]` 中不含 `encrypted_content`/`encrypted_function_args` 的客户端条目 ID，按改写后的 `thread_id` 重新计算官方 `Uuid::NAMESPACE_OID` UUIDv5（`msg_<uuidv5>`、`at_<uuidv5>`）并对客户端 UUIDv7 条目 ID 同步加盐，服务端加密条目原样不动。
+    3. **毫秒时间戳**：`x-codex-turn-metadata.turn_started_at_unix_ms` 与 WebSocket `client_metadata["x-codex-ws-stream-request-start-ms"]` 在客户端已提供时原样保留客户端值，未提供时自动打上当前毫秒时间戳。
+
+### 26.3 请求体严格对齐（`ResponsesApiRequest` 与 `ResponseCreateWsRequest`）
+
+- 顶层**不保留** `instructions`：非空字符串 `instructions` 转为 `input[0]` 的 `{"id":"msg_<uuidv5>","type":"message","role":"developer","content":[{"type":"input_text","text":...}]}`（ID 按当前 `thread_id` 与文本内容按官方 `NAMESPACE_OID` UUIDv5 派生），空或空白 `instructions` 直接移除。
+- `input` 归一化：字符串 `input` 转为一条 `role: "user"` 的 `ResponseItem::Message` 数组（空白字符串转 `[]`）；数组项里 `role: "system"` 全部改为 `role: "developer"`，客户端自建的 UUIDv5/UUIDv7 `id` 同步重算/加盐以匹配改写后的 `thread_id`。
+- `service_tier`：`"fast"` 映射为 `"priority"`，仅保留 `"auto"`、`"default"`、`"flex"`、`"priority"`，其余值删除；同步写入 `x-codex-routing-hint` 的 `;tier=<tier>`。
+- `stream_options`：剥离 Codex 后端拒绝的 `include_usage` 等键，仅保留合法的 `reasoning_summary_delivery`（为空对象时整个删除）。HTTP 与 WebSocket 一样处理，取代 0.2.x“WebSocket 消息保留 `stream_options`”的做法。
+- 不支持字段剥离：删除 `max_output_tokens`、`max_completion_tokens`、`temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`user`、`metadata`、`safety_identifier`、`truncation`、`prompt_cache_retention`、`stop_sequences`、`modalities`、`audio`、`prediction`、`logprobs`、`top_logprobs`、`n`、`response_format`、`seed`、`web_search_options`；HTTP 另删 `previous_response_id`，WebSocket `response.create` 保留 `previous_response_id` 以支持同连接多轮续接。
+- 固定、补齐与客户端元数据合并透传：HTTP 与 WebSocket 均写 `store: false`、`stream: true`、`tool_choice`（缺省 `"auto"`）、`parallel_tool_calls`（缺省 `false`）、`include`（确保包含 `"reasoning.encrypted_content"`）、`prompt_cache_key`（对齐官方 `PromptCacheKey::SessionDerived`）。对 `client_metadata` 与 `x-codex-turn-metadata`：客户端未传时填带 `turn_started_at_unix_ms` 的干净默认回合元数据（不采集网关本机 Git 目录）；客户端已传时（如真实 Codex CLI 连入网关携带 `workspaces`、`tool_namespaces_info`、`request_kind: "compaction"|"memory"`、`x-openai-subagent`、`guardian_credits_requested` 等）**完整保留其业务、遥测与时间戳字段**（按官方规则请求头版剥离 `tool_namespaces_info` 且保证纯 ASCII `<= 8096` 字节，`request_kind == "memory"` 时不额外注入线程/窗口字段），同时以当前账号固定盐对全部设备、会话、父子线程、父子回合与窗口 ID 完成一致性替换。
+
+### 26.4 授权、刷新、重置次数、默认模型与账号测试
+
+- OAuth 浏览器登录（`codex_oauth`）：`authorize` URL 的 `scope` 同步为 `openid profile email offline_access api.connectors.read api.connectors.invoke`，并附带 `originator=<originator>`；`state` 32 字节、`code_verifier` 64 字节（base64url 后 43、86 个字符，codex-rs `login/src/oauth/pkce.rs`）。`redirect_uri` 仍是 0.2.4 起的 `http://127.0.0.1:1455/auth/callback`：上游这一版写的是 `localhost`，合并时对照 codex-rs `rust-v0.172.0` 的 `login/src/server.rs`（第 197 行 `format!("http://127.0.0.1:{actual_port}/auth/callback")`，`bind_server` 只绑 `127.0.0.1`）核实官方用的是 `127.0.0.1`，按官方取。
+- 令牌刷新（`BuildRefreshRequest`）：请求体按官方字段顺序 `{"client_id":"app_EMoamEEZ73f0CkXaXp7hrann","grant_type":"refresh_token","refresh_reason":...,"refresh_token":...}`（不发 `scope`）；`refresh_reason` 照 0.2.5 取核心传来的原因（CONTRACTS §141.3：定时与保存后的续期 `proactive_expiry`、管理员强制 `forced`、上游 401 后 `unauthorized_recovery`），核心没给原因时按上游写 `proactive_expiry`（字段总是发送）。
+- 账号测试（`BuildTestRequest`）：构造与线上真实转发完全一致的 `0.172.0` 请求头与 `ResponsesApiRequest` 请求体（普通模型发 `ping`，显式指定生图模型时走 `ImageChatModel` + `image_generation` 工具），同样经核心 `codextransport` -> `sub2api-codex-cli`（含账号级连接/Cookie 隔离、zstd 压缩与 HTTP/2）发出。
+- 清单与界面：插件版本升至 `0.3.0`（`hostCompat: ">=0.1.321 <0.2.0"`：0.3.0 的流量必须经核心的 Rust 传输桥，0.1.320 及以前的核心没有它；内置插件升级在滚动计划完成、所有节点都运行新核心后才开始（CONTRACTS §37），所以不影响滚动），两个账号类型的 `defaultModels` 加入 `gpt-5.5`；原生表单新增内置 `User-Agent` 操作系统/版本/终端选择器（`data-testid="codex-ua-picker"`）与 UUID v4 校验的 `Installation ID` 字段（`data-testid="codex-installation-id"`），插件设置页同步提供内置环境预设选择，占位符和说明同步为 `codex_cli_rs/0.172.0` 与 `codex_cli_rs`。
+
+### 26.5 合并时保留的 0.2.x 行为
+
+上游 0.3.0 是在 0.2.0 上改的，没有 0.2.1–0.2.5 与核心 §138–§142。合并时冲突一律取上游，再把上游没有覆盖、也不矛盾的功能补回：
+
+- `x-codex-turn-state`：清单两个类型照旧 `passHeaders: ["x-codex-turn-state"]` 与 `accountBoundHeaders: ["x-codex-turn-state"]`（第 25 节、CONTRACTS §141.4）。插件只把核心交来的这一个客户端头作为默认头转交（`inboundTurnState`），其他客户端头一律不发；上游从 `client_metadata` 读出的 turn state 仍是 HTTP 上插件自己的头（优先于转交的头）。注意：请求体里的 `client_metadata["x-codex-turn-state"]` 不在核心的换号剥除范围内，换号重试时仍会随请求体发出（上游行为，未改）。
+- `refresh_reason` 取核心传入的原因（见 26.4）。
+- WebSocket 流内用量事件：清单 `quota.events` 的 `codex.rate_limits`（CONTRACTS §142）。
+- FedRAMP 账号的 `x-openai-fedramp: true`（`baseAuthHeaders`，`/wham/*` 与 `/responses` 都带）。
+- `server_is_overloaded` 回给客户端 529（第 24 节）、个人使用提示（第 23 节）、401 立即续期重发与 WebSocket 断线重连（核心 §141.2、§142.3，WebSocket 握手、重连与 401 重发都经 `gateway.WebSocketDialer`）。
+- 文件结构：凭证在 `credentials.go`（`installation_id` 的校验与补齐也在这里）、登录在 `login_device.go` / `login_codex.go`；账号表单仍用 `useCredentialForm` / `SCredentialForm`，上游的 UA 预设选择器与 `Installation ID` 字段加在其中（`installation_id` 的 UUID v4 校验是表单规则）。
+- 放弃的（与上游明确替换的部分矛盾）：0.2.4 的会话 id 算法（`prompt_cache_key` + API key + 账号 id 的 UUIDv8）由上游按账号固定盐重写的 UUIDv7 取代，上线后上游提示缓存亲和要重建一次；WebSocket 保留 `stream_options` 由 26.3 的统一规则取代；请求体改为按 `ResponsesApiRequest` / `ResponseCreateWsRequest` 重建（顶层 `instructions` 迁入 `input[0]`）。
+
+### 26.6 0.2.5 的账号升级到 0.3.0：直接可用，无迁移
+
+- 账号类型 `codex_device`、`codex_oauth`，凭证字段（`access_token`、`refresh_token`、`id_token`、`expires_at`、`email`、`plan_type`、`chatgpt_account_id`、`user_agent`、`originator`），插件设置（`user_agent`、`originator`），KV 命名空间与登录会话格式，清单的 `sensitiveFields`、`refresh`、`quota`、`passHeaders`、`accountBoundHeaders` 都与 0.2.5 相同；只多一个可选凭证字段 `installation_id`，默认模型多了 `gpt-5.5`。凭证仍由核心加密存在 `accounts.credentials_enc`，格式不变。
+- 没有 `installation_id` 的账号：`BuildUpstream` 用按账号 id 派生的固定值（`installationID(account.id)`）。第一次续期成功时 `ParseRefreshResponse` 把这个值写进凭证补丁（`legacyInstallationID`），之后与新授权的账号一样。补上前后上游看到的请求完全相同（`TestRefreshSavesLegacyInstallationID`）。注意：如果在第一次续期之前，管理员在表单里重新提交了凭证，`ValidateCredentials` 会按上游的做法补一个随机 UUID v4，这个账号的会话 id 会再变一次（只影响提示缓存亲和）。
+- 续期：令牌端点、Codex 公开客户端 `client_id`、`refresh_token` 都不变，旧的刷新令牌照常能续。“按账号加盐重写”的是客户端带来的会话、线程等 id，与 OAuth 的 `client_id` 无关。
+- 客户端标识：没有自定义 `user_agent` / `originator` 的账号改用官方默认标识；账号或插件设置里写过的值照旧优先。上线后会话 id 全部改变，提示缓存亲和要重建一次。
+- 回退到 0.2.5 时，多出来的 `installation_id` 会被忽略（0.2.5 的 `parseCredentials` 和 `ValidateCredentials` 都不认这个字段，也不拒绝），所以可以回退。
+- 测试：`compat_test.go` 用 0.2.5 格式的凭证，在两种账号类型上分别跑通 `ValidateCredentials`、`Execute`、`BuildRefreshRequest`，并验证续期时补上的 `installation_id`。

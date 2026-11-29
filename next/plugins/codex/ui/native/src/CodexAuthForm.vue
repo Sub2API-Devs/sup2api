@@ -15,19 +15,24 @@
 //   sensitive fields go back as "******" and the core keeps the stored tokens.
 // - The account's own User-Agent and originator (credentials user_agent /
 //   originator, empty for the plugin settings' or built-in values), kept
-//   across re-authorizations. Every call of a login sends their current
-//   values too, so the authorization requests already use them. A value the
-//   plugin refuses (the settings' rule) shows at its field and fails validate().
+//   across re-authorizations, with the preset picker (UserAgentPresetPicker)
+//   for official Codex CLI User-Agents; and its installation_id (a UUIDv4
+//   the authorization generates, kept across re-authorizations). Every call
+//   of a login sends the current client headers too, so the authorization
+//   requests already use them. A value the plugin refuses (the settings'
+//   rule, a malformed installation_id) shows at its field and fails validate().
 // - A field error of the server shows at its field when the form has one
 //   (the client headers), else in the list above the form (SCredentialForm).
 import { computed, nextTick, ref, watch } from 'vue'
 import { nativeAccountFormProps, SAlert, SBadge, SButton, SCredentialForm, SDescItem, SDescriptions, SField, SHint, SInput, useCredentialForm, type Rule } from '@sub2api/ui'
 import { useCodexHost, type CodexCredentials } from './host'
-import { AGENT_FIELDS, agentOf, FLOW_OF, hasAccessToken, KNOWN_PLANS, mergeCredentials, summarize, withAgent } from './flow'
-import { HEADER_VALUE } from './settings'
+import { AGENT_FIELDS, agentOf, FLOW_OF, hasAccessToken, KNOWN_PLANS, mergeCredentials, revertAuthorizedCredentials, summarize, type AgentField } from './flow'
+import { HEADER_VALUE, UUID_V4 } from './settings'
+import { syncPresetOriginator } from './uaPresets'
 import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
 import UsageNotice from './UsageNotice.vue'
+import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
@@ -36,7 +41,18 @@ const t = host.t
 
 /** A client header the plugin would refuse: a control character but tab. */
 const agentRule: Rule = { pattern: HEADER_VALUE, message: () => t('agent.invalid') }
-const form = useCredentialForm(props, emit, { rules: Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])) })
+/** installation_id: empty (the plugin fills it in) or a UUIDv4 (Go: codex.isUUIDv4). */
+const installationRule: Rule = {
+  validator: (v) => {
+    const s = typeof v === 'string' ? v : ''
+    if (!s.trim()) return true
+    if (!HEADER_VALUE.test(s)) return t('agent.invalid')
+    return UUID_V4.test(s.trim()) || t('agent.invalidUuid')
+  }
+}
+const form = useCredentialForm(props, emit, {
+  rules: { ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])), installation_id: installationRule }
+})
 
 // CONTRACTS §23.5: the editor always passes accountType and proxyTicket.
 const type = computed(() => props.accountType!.type)
@@ -51,6 +67,7 @@ const reauthOpen = ref(false)
 const flowBusy = ref(false)
 const localError = ref('')
 const root = ref<HTMLElement>()
+const uaInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
 
 // Another account, or another auth method picked while creating (the editor
 // resets the credentials then): start over.
@@ -103,14 +120,34 @@ function onAuthorized(creds: CodexCredentials) {
 
 /** Throws the fresh tokens away and shows the flow again. */
 function again() {
+  const prevFresh = fresh.value
   fresh.value = null
   localError.value = ''
-  emit('update:modelValue', withAgent(original.value, props.modelValue))
+  emit('update:modelValue', revertAuthorizedCredentials(original.value, props.modelValue, prevFresh))
   reauthOpen.value = editing.value && hasCurrent.value
 }
 
 /** The account's own client headers as the form holds them now. */
 const agent = computed(() => agentOf(props.modelValue))
+
+/** Sets a client header; a new originator also rewrites a preset User-Agent's prefix. */
+function setAgent(k: AgentField, v: string) {
+  if (k === 'originator') {
+    const synced = syncPresetOriginator(agent.value.user_agent, v)
+    if (synced !== undefined) form.set('user_agent', synced)
+  }
+  form.set(k, v)
+}
+
+function focusCustomUA() {
+  nextTick(() => {
+    if (typeof uaInput.value?.focus === 'function') {
+      uaInput.value.focus()
+      return
+    }
+    uaInput.value?.$el?.querySelector?.('input')?.focus()
+  })
+}
 
 function openReauth() {
   reauthOpen.value = true
@@ -180,11 +217,22 @@ defineExpose({ validate })
       <!-- The account's own client headers -->
       <div class="cx-panel" data-testid="codex-agent">
         <span class="cx-title">{{ t('agent.title') }}</span>
+        <UserAgentPresetPicker
+          :key="`${account?.id ?? 'new'}-${type}`"
+          :model-value="agent.user_agent"
+          :originator="agent.originator"
+          testid-prefix="codex-ua"
+          @update:model-value="setAgent('user_agent', $event)"
+          @focus-custom="focusCustomUA"
+        />
         <SField prop="user_agent" :label="t('agent.userAgent')" :hint="t('agent.userAgentHint')" size="sm">
-          <SInput v-bind="form.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="sup2api-codex/<version>" data-testid="codex-user-agent" />
+          <SInput ref="uaInput" :model-value="agent.user_agent" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs/0.172.0" data-testid="codex-user-agent" @update:model-value="setAgent('user_agent', String($event ?? ''))" />
         </SField>
         <SField prop="originator" :label="t('agent.originator')" :hint="t('agent.originatorHint')" size="sm">
-          <SInput v-bind="form.bind('originator')" mono autocomplete="off" spellcheck="false" placeholder="sup2api" data-testid="codex-originator" />
+          <SInput :model-value="agent.originator" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs" data-testid="codex-originator" @update:model-value="setAgent('originator', String($event ?? ''))" />
+        </SField>
+        <SField prop="installation_id" :label="t('agent.installationId')" :hint="t('agent.installationIdHint')" size="sm">
+          <SInput v-bind="form.bind('installation_id')" mono autocomplete="off" spellcheck="false" placeholder="550e8400-e29b-41d4-a716-446655440000" data-testid="codex-installation-id" />
         </SField>
       </div>
 
