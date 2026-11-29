@@ -45,7 +45,35 @@ echo "==> building server $VERSION"
 echo "==> building tools/sub2api-plugin"
 CLI="$OUT/bin/sub2api-plugin"
 (cd tools/sub2api-plugin && go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$CLI" .)
+if [ -n "${CODEX_CLI_BIN:-}" ]; then
+  echo "==> installing prebuilt sub2api-codex-cli from $CODEX_CLI_BIN"
+  cp "$CODEX_CLI_BIN" "$OUT/bin/sub2api-codex-cli"
+  chmod 0755 "$OUT/bin/sub2api-codex-cli"
+elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
+  echo "==> building codex-cli (sub2api-codex-cli)"
+  (cd codex-cli && cargo build --release --locked)
+  cp codex-cli/target/release/sub2api-codex-cli "$OUT/bin/sub2api-codex-cli"
+  chmod 0755 "$OUT/bin/sub2api-codex-cli"
+fi
+if [ -n "${GROK_CLI_BIN:-}" ]; then
+  echo "==> installing prebuilt sub2api-grok-cli from $GROK_CLI_BIN"
+  cp "$GROK_CLI_BIN" "$OUT/bin/sub2api-grok-cli"
+  chmod 0755 "$OUT/bin/sub2api-grok-cli"
+elif [ "${GO_BINARIES_ONLY:-0}" != 1 ] && command -v cargo >/dev/null 2>&1; then
+  echo "==> building grok-cli (sub2api-grok-cli)"
+  (cd grok-cli && cargo build --release --locked)
+  cp grok-cli/target/release/sub2api-grok-cli "$OUT/bin/sub2api-grok-cli"
+  chmod 0755 "$OUT/bin/sub2api-grok-cli"
+fi
 [ "${GO_BINARIES_ONLY:-0}" = 1 ] && exit 0
+if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ]; then
+  for cli_bin in sub2api-codex-cli sub2api-grok-cli; do
+    if [ ! -x "$OUT/bin/$cli_bin" ]; then
+      echo "::error::missing required transport bridge binary $OUT/bin/$cli_bin (set CODEX_CLI_BIN/GROK_CLI_BIN or install cargo)" >&2
+      exit 1
+    fi
+  done
+fi
 export PATH="$OUT/bin:$PATH"
 
 mkdir -p "$KEYS"
@@ -56,6 +84,9 @@ fi
 
 manifest_version() {
   sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
+}
+manifest_key() {
+  sed -n 's/.*"key"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
 }
 
 # build-demo.sh builds, packs and signs one package per
@@ -124,7 +155,7 @@ ls -l "$OUT/market"
 #
 # Intentionally NOT built in: relay (a market-only account type), guard (an
 # optional gateway hook).
-BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex}
+BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build}
 BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight newapi sub2api typesafe}
 for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   case " $BUILTIN_PLUGINS " in
@@ -139,18 +170,19 @@ printf '%s\n' "$KEY_ID" > "$OUT/builtin/trust.keyid"
 : > "$OUT/builtin/install-only.txt"
 for name in $BUILTIN_PLUGINS $BUILTIN_PLUGINS_INSTALL_ONLY; do
   ver=$(manifest_version "plugins/$name/manifest.json")
-  if [ -f "$OUT/market/$name-$ver.s2plugin" ]; then
-    cp "$OUT/market/$name-$ver.s2plugin" "$OUT/builtin/"
-    echo "==> builtin plugin $name $ver"
+  key=$(manifest_key "plugins/$name/manifest.json")
+  if [ -f "$OUT/market/$key-$ver.s2plugin" ]; then
+    cp "$OUT/market/$key-$ver.s2plugin" "$OUT/builtin/"
+    echo "==> builtin plugin $key $ver"
   elif [ -n "${PLUGINS:-}" ]; then
     # The market list was narrowed on purpose (PLUGINS=...), so a built-in
     # whose package was not asked for is expected to be absent.
-    echo "==> builtin plugin $name $ver: not in PLUGINS, skipped" >&2
+    echo "==> builtin plugin $key $ver: not in PLUGINS, skipped" >&2
   else
     # A built-in cannot be uninstalled, so an image missing one is an image
     # whose operator has no way to add it back. This used to warn and carry
     # on: the build went green and the plugin was simply not there.
-    echo "::error::builtin plugin $name $ver: $OUT/market/$name-$ver.s2plugin was not built" >&2
+    echo "::error::builtin plugin $key $ver: $OUT/market/$key-$ver.s2plugin was not built" >&2
     exit 1
   fi
 done

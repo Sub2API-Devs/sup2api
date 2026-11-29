@@ -157,7 +157,7 @@ func (s *Service) runBalanceQuery(ctx context.Context, bt core.AccountTypeBindin
 	}
 	// The queries go out through the row's proxy; without it the plugin is
 	// not called.
-	eg, err := s.proxyEgress(ctx, a.ProxyID)
+	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
 		return nil, queryFailure(false, core.AsError(err).Message, "")
 	}
