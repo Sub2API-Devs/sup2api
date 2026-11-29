@@ -67,7 +67,7 @@ func (s *Service) fetchTypeModels(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	eg, release, err := s.egressClient(ctx, e)
+	eg, release, err := s.egressClient(ctx, bt.Plugin.Key, e)
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
@@ -139,7 +139,7 @@ func (s *Service) fetchAccountModels(c *gin.Context) {
 		}
 		secret, settings = p.secret, p.settings
 	}
-	eg, err := s.proxyEgress(ctx, a.ProxyID)
+	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
@@ -191,7 +191,7 @@ func (s *Service) fetchModels(ctx context.Context, bt core.AccountTypeBinding, a
 	if body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := eg.Client.Do(req)
+	resp, err := s.guardedClient(bt.Plugin.Key, eg, false).Do(req)
 	if err != nil {
 		return nil, core.ErrUnavailable.WithMessage(t(ctx, "upstream request failed: ", "上游请求失败：") + transportError(upstreamAddr(u), err))
 	}

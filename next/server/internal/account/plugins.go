@@ -186,7 +186,7 @@ func (s *Service) SendPluginAccountRequest(ctx context.Context, pluginKey string
 	sendCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
 	var ans pluginAnswer
-	if eg, err := s.proxyEgress(sendCtx, proxyID); err != nil {
+	if eg, err := s.accountEgress(sendCtx, id, pluginKey, proxyID); err != nil {
 		ans.transportError = core.AsError(err).Message
 	} else {
 		ans = s.sendPluginCall(sendCtx, pluginCall{plugin: pluginKey, what: "account request", method: method, url: in.GetUrl(),

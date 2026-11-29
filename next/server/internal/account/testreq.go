@@ -137,7 +137,7 @@ func (s *Service) test(c *gin.Context) {
 	}
 	// The test goes out through the row's proxy; without it nothing is
 	// built or sent.
-	eg, err := s.proxyEgress(ctx, a.ProxyID)
+	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
 		res := TestResult{Model: model, RequestedModel: requested, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "gateway"}
 		s.recordTest(ctx, a.ID, res)
@@ -352,7 +352,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	start := time.Now()
-	resp, err := eg.Client.Do(req)
+	resp, err := s.guardedClient(bt.Plugin.Key, eg, false).Do(req)
 	res.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
 		res.Message = transportError(res.Upstream, err)
@@ -530,4 +530,29 @@ func (s *Service) guardUpstream(ctx context.Context, pluginKey string, u *url.UR
 		return nil
 	}
 	return netguard.CheckHostVia(ctx, u.Hostname(), proxied, netguard.DefaultLookup)
+}
+
+// guardedClient returns a shallow copy of eg.Client that re-runs guardUpstream
+// on every redirect hop, or returns the redirect response directly when
+// noRedirects is set.
+func (s *Service) guardedClient(pluginKey string, eg core.Egress, noRedirects bool) *http.Client {
+	c := *eg.Client
+	if noRedirects {
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &c
+	}
+	prev := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if err := s.guardUpstream(req.Context(), pluginKey, req.URL, eg.Proxied); err != nil {
+			return err
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		return nil
+	}
+	return &c
 }

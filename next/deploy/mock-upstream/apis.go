@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // API error formats of the simulated upstreams.
@@ -92,8 +95,27 @@ func (sw *sseWriter) send(event string, data any) bool {
 }
 
 func readBody(r *http.Request) []byte {
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
-	return body
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
+	case "zstd":
+		zr, err := zstd.NewReader(r.Body)
+		if err != nil {
+			return nil
+		}
+		defer zr.Close()
+		body, _ := io.ReadAll(io.LimitReader(zr, 32<<20))
+		return body
+	case "gzip":
+		gr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil
+		}
+		defer gr.Close()
+		body, _ := io.ReadAll(io.LimitReader(gr, 32<<20))
+		return body
+	default:
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		return body
+	}
 }
 
 // ------------------------------------------------------------------ OpenAI

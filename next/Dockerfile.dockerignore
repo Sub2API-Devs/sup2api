@@ -12,4 +12,5 @@ e2e/.cache
 # build's files would stay next to the new ones in the image and packages.
 server/web/dist/assets
 plugins/*/ui/native/dist
+codex-cli/target
 .git
