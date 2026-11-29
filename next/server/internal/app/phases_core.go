@@ -13,10 +13,13 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/codextransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/groktransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
@@ -162,6 +165,11 @@ func (b *boot) buildKeys() error {
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: b.cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: b.az})
+	b.cliTransports = clitransport.NewRegistry(
+		codextransport.New(codextransport.Options{AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
+		groktransport.New(groktransport.Options{AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
+	)
+	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
 	b.stats = account.NewStats(b.rdb, b.db, b.cl.Slots, b.cl.Bus)
@@ -184,7 +192,7 @@ func (b *boot) buildGroups() {
 // account loops.
 func (b *boot) buildAccounts() error {
 	b.acc = account.New(account.Deps{
-		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, NetworkAccess: b.egress, Events: b.events,
+		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
 		Slots: b.cl.Slots, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Converters: b.converters,
 		// Ownership checks and proxy_url resolution (CONTRACTS §21).
 		Authorizer: b.az, Resolver: b.prx, ScopeGrants: b.az,

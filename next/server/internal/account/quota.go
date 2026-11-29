@@ -280,7 +280,7 @@ func (s *Service) runQuotaQuery(ctx context.Context, bt core.AccountTypeBinding,
 	}
 	// The query goes out through the row's proxy; without it the plugin is
 	// not called.
-	eg, err := s.proxyEgress(ctx, a.ProxyID)
+	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
 		return nil, queryFailure(false, core.AsError(err).Message, "")
 	}
@@ -455,13 +455,7 @@ func (s *Service) sendPluginCall(ctx context.Context, b pluginCall, eg core.Egre
 	if body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	hc := eg.Client
-	if b.noRedirects {
-		c := *hc
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		hc = &c
-	}
-	resp, err := hc.Do(req)
+	resp, err := s.guardedClient(b.plugin, eg, b.noRedirects).Do(req)
 	if err != nil {
 		out.transportError = transportError(upstreamAddr(u), err)
 		return out
