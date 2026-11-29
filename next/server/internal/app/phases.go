@@ -27,14 +27,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/codextransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event/delivery"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/groktransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
@@ -223,11 +221,6 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: az})
-	b.cliTransports = clitransport.NewRegistry(
-		codextransport.New(codextransport.Options{AllowPrivateUpstream: cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
-		groktransport.New(groktransport.Options{AllowPrivateUpstream: cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
-	)
-	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
 	b.stats = account.NewStats(b.rdb, b.db, b.cl.Slots, b.cl.Bus)
@@ -236,6 +229,8 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	if err := b.startEgress(); err != nil {
 		return nil, err
 	}
+	b.cliTransports = clitransport.NewRouter(b.egress, cfg.AllowPrivateUpstream)
+	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	b.acc = account.New(account.Deps{
 		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
 		Slots: b.cl.Slots, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: cfg.AllowPrivateUpstream, Converters: b.converters,
@@ -329,7 +324,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 
 	rt, err := grpcruntime.New(grpcruntime.Options{
 		DB: b.db, Redis: b.rdb, Bus: b.cl.Bus, Locker: b.cl.Locker, Cipher: b.cipher, Node: b.cl.Registry, Launcher: launcher,
-		Egress: egress, NetworkAccess: egress, Authorizer: b.az, Ledger: b.bill, Prices: b.bill, Schemas: schemas, Accounts: b.acc, Sticky: gateway.NewStickyClearer(b.rdb), Environment: b.env, Notifier: b.ntf, Users: b.idm,
+		Egress: egress, UpstreamTransports: b.cliTransports, NetworkAccess: egress, Authorizer: b.az, Ledger: b.bill, Prices: b.bill, Schemas: schemas, Accounts: b.acc, Sticky: gateway.NewStickyClearer(b.rdb), Environment: b.env, Notifier: b.ntf, Users: b.idm,
 		Settings: settings, Tasks: b.jobBridge(),
 		HostVersion: b.version, DataDir: cfg.Plugins.DataDir, RunDir: cfg.Plugins.RunDir,
 		StrictNetwork: cfg.Plugins.StrictNetwork, Seccomp: cfg.Plugins.Seccomp, MaxMemoryMB: cfg.Plugins.MaxMemoryMB,
@@ -353,8 +348,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
 		Accounts:    b.acc, NetworkAccess: egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Quota: b.acc, Config: cfg, Converters: b.converters,
-		Draining:        b.gate.isDraining,
-		WebSocketDialer: b.cliTransports,
+		Draining: b.gate.isDraining,
 	})
 
 	mutations := &cluster.PluginMutations{DB: b.db, Locker: b.cl.Locker}

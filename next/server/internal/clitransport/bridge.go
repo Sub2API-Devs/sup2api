@@ -1,11 +1,14 @@
-// Package clitransport supervises official-aligned local Rust transport helper
-// processes (such as `sub2api-codex-cli`) over authenticated loopback HTTP and
-// WebSocket bridges, providing per-account connection pool and cookie
-// isolation, zstd request compression, and transparent response decompression.
+// Package clitransport connects the core's outbound HTTP client to plugin-owned
+// local transport bridges declared via InitHostResponse.upstream_transport.
+//
+// Core owns no vendor-specific TLS, HTTP/2, or header logic here: each plugin
+// granted "exec" and "net" supervises its own helper binary and exposes a
+// private Unix domain socket (or loopback TCP listener in local dev/tests),
+// while Core enforces egress permissions, domain allowlists, SSRF rules, and
+// plugin_egress_logs accounting before every request.
 package clitransport
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -16,24 +19,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/klauspost/compress/zstd"
 
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
 )
@@ -44,63 +42,8 @@ const (
 	headerBridgeResp = "X-Sub2api-Bridge-Resp"
 	headerBridgeErr  = "X-Sub2api-Bridge-Error"
 
-	startupTimeout = 10 * time.Second
+	unixRespawnRetryDelay = 300 * time.Millisecond
 )
-
-// baseInheritedEnv lists the OS and TLS environment variables safe for a
-// managed Rust transport subprocess to inherit. Core secrets (such as
-// SUB2API_MASTER_KEY, DATABASE_URL, REDIS_URL) are never passed down.
-var baseInheritedEnv = []string{
-	"PATH", "PATHEXT", "HOME", "USER", "USERPROFILE",
-	"APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR", "COMSPEC",
-	"TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ",
-	"SSL_CERT_FILE", "SSL_CERT_DIR",
-}
-
-// Config parameterizes a CLI transport bridge manager for one plugin.
-type Config struct {
-	PluginKey            string
-	Label                string
-	BinaryName           string
-	CargoDir             string
-	EnvBinaryPath        string
-	ReadBinaryEnv        func() string
-	BridgeTokenEnv       string
-	ExtraInheritedEnv    []string
-	BinaryPath           string
-	AllowPrivateUpstream bool
-	EnableWebSocket      bool
-	ShouldCompressZstd   func(req *http.Request, body []byte) bool
-	ZstdWindowSize       int
-	Logger               *slog.Logger
-}
-
-// Manager lazily spawns and supervises a local `<binary> serve` child process
-// and exposes HTTP and optional WebSocket transports over it.
-type Manager struct {
-	cfg            Config
-	log            *slog.Logger
-	loopbackClient *http.Client
-	encPool        sync.Pool
-
-	mu     sync.Mutex
-	closed bool
-	proc   *bridgeProc
-}
-
-type bridgeProc struct {
-	addr   string
-	token  string
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	done   chan struct{}
-	exited atomic.Bool
-}
-
-type readyBanner struct {
-	Addr    string `json:"addr"`
-	Version string `json:"version"`
-}
 
 type httpRequestSpec struct {
 	Method            string      `json:"method"`
@@ -116,366 +59,216 @@ type httpRequestSpec struct {
 	FromBridge        bool        `json:"from_bridge,omitempty"`
 }
 
-type wsConnectSpec struct {
-	URL               string      `json:"url"`
-	Headers           [][2]string `json:"headers,omitempty"`
-	Proxy             *string     `json:"proxy,omitempty"`
-	AllowPrivate      bool        `json:"allow_private"`
-	AllowPrivateProxy bool        `json:"allow_private_proxy,omitempty"`
-	CookieScope       *string     `json:"cookie_scope,omitempty"`
-	Ephemeral         bool        `json:"ephemeral,omitempty"`
-}
-
 type httpResponseMeta struct {
 	Status  int         `json:"status"`
 	Version string      `json:"version,omitempty"`
 	Headers [][2]string `json:"headers"`
 }
 
-// New constructs a lazy CLI transport manager. No child process is started
-// until an outbound call for cfg.PluginKey is actually made.
-func New(cfg Config) *Manager {
-	if cfg.Label == "" {
-		cfg.Label = cfg.PluginKey
+type compiledZstd struct {
+	hosts        []string
+	pathSuffixes []string
+	jsonOnly     bool
+	minBytes     int
+	pool         sync.Pool
+}
+
+func compileZstd(rule *pluginv1.ZstdCompressionRule) (*compiledZstd, error) {
+	if rule == nil {
+		return nil, nil
 	}
-	log := cfg.Logger
-	if log == nil {
-		log = slog.Default()
+	opts := []zstd.EOption{
+		zstd.WithEncoderLevel(zstd.SpeedDefault),
+		zstd.WithEncoderCRC(false),
+		zstd.WithSingleSegment(false),
 	}
+	if rule.GetWindowSize() > 0 {
+		opts = append(opts, zstd.WithWindowSize(int(rule.GetWindowSize())))
+	}
+	probe, err := zstd.NewWriter(nil, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("invalid zstd rule: %w", err)
+	}
+	_ = probe.Close()
+
+	c := &compiledZstd{
+		jsonOnly: rule.GetJsonOnly(),
+		minBytes: max(int(rule.GetMinBytes()), 1),
+	}
+	for _, h := range rule.GetHosts() {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			c.hosts = append(c.hosts, h)
+		}
+	}
+	for _, s := range rule.GetPathSuffixes() {
+		if s = strings.TrimSpace(s); s != "" {
+			c.pathSuffixes = append(c.pathSuffixes, s)
+		}
+	}
+	c.pool = sync.Pool{
+		New: func() any {
+			enc, _ := zstd.NewWriter(nil, opts...)
+			return enc
+		},
+	}
+	return c, nil
+}
+
+func (c *compiledZstd) shouldCompress(req *http.Request, body []byte) bool {
+	if c == nil || req == nil || req.URL == nil {
+		return false
+	}
+	if req.Method != http.MethodPost || len(body) < c.minBytes {
+		return false
+	}
+	if req.Header.Get("Content-Encoding") != "" {
+		return false
+	}
+	if c.jsonOnly && !isJSONContentType(req.Header.Get("Content-Type")) {
+		return false
+	}
+	if len(c.hosts) > 0 {
+		host := strings.ToLower(strings.TrimSpace(req.URL.Hostname()))
+		matched := false
+		for _, h := range c.hosts {
+			if host == h {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(c.pathSuffixes) > 0 {
+		p := req.URL.Path
+		matched := false
+		for _, s := range c.pathSuffixes {
+			if strings.HasSuffix(p, s) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *compiledZstd) compress(plain []byte) []byte {
+	var buf bytes.Buffer
+	buf.Grow(len(plain)/2 + 64)
+	enc := c.pool.Get().(*zstd.Encoder)
+	enc.Reset(&buf)
+	_, _ = enc.Write(plain)
+	_ = enc.Close()
+	c.pool.Put(enc)
+	return buf.Bytes()
+}
+
+func isJSONContentType(ct string) bool {
+	media, _, _ := strings.Cut(ct, ";")
+	return strings.EqualFold(strings.TrimSpace(media), "application/json")
+}
+
+// Endpoint represents one registered plugin bridge listener (Unix socket or
+// loopback TCP) and its declarative Zstd compression policy.
+type Endpoint struct {
+	pluginKey            string
+	network              string
+	addr                 string
+	token                string
+	zstd                 *compiledZstd
+	observer             core.PluginBridgeObserver
+	policy               func() core.EgressPolicy
+	allowPrivateUpstream bool
+	client               *http.Client
+}
+
+// EndpointOptions configures a standalone or router-managed Endpoint.
+type EndpointOptions struct {
+	PluginKey            string
+	Transport            *pluginv1.UpstreamTransport
+	Observer             core.PluginBridgeObserver
+	Policy               func() core.EgressPolicy
+	AllowPrivateUpstream bool
+}
+
+// NewEndpoint validates opts.Transport and builds an Endpoint ready to serve
+// RoundTripper requests over a Unix domain socket or loopback TCP listener.
+func NewEndpoint(opts EndpointOptions) (*Endpoint, error) {
+	ut := opts.Transport
+	if ut == nil {
+		return nil, errors.New("nil upstream transport")
+	}
+	network := strings.ToLower(strings.TrimSpace(ut.GetNetwork()))
+	switch network {
+	case "unix", "tcp":
+	default:
+		return nil, fmt.Errorf("unsupported upstream transport network %q", ut.GetNetwork())
+	}
+	addr := strings.TrimSpace(ut.GetAddress())
+	if addr == "" {
+		return nil, errors.New("empty upstream transport address")
+	}
+	token := strings.TrimSpace(ut.GetToken())
+	if token == "" {
+		return nil, errors.New("empty upstream transport token")
+	}
+	zc, err := compileZstd(ut.GetZstd())
+	if err != nil {
+		return nil, err
+	}
+	var dialer net.Dialer
 	tr := &http.Transport{
-		Proxy:                 nil,
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr)
+		},
 		MaxIdleConns:          256,
 		MaxIdleConnsPerHost:   256,
 		IdleConnTimeout:       90 * time.Second,
 		DisableCompression:    true,
 		ExpectContinueTimeout: 0,
 	}
-	return &Manager{
-		cfg:            cfg,
-		log:            log,
-		loopbackClient: execfetch.NoRedirects(&http.Client{Transport: tr}),
-		encPool: sync.Pool{
-			New: func() any {
-				opts := []zstd.EOption{
-					zstd.WithEncoderLevel(zstd.SpeedDefault),
-					zstd.WithEncoderCRC(false),
-					zstd.WithSingleSegment(false),
-				}
-				if cfg.ZstdWindowSize > 0 {
-					opts = append(opts, zstd.WithWindowSize(cfg.ZstdWindowSize))
-				}
-				enc, err := zstd.NewWriter(nil, opts...)
-				if err != nil {
-					panic(err)
-				}
-				return enc
-			},
-		},
-	}
+	return &Endpoint{
+		pluginKey:            opts.PluginKey,
+		network:              network,
+		addr:                 addr,
+		token:                token,
+		zstd:                 zc,
+		observer:             opts.Observer,
+		policy:               opts.Policy,
+		allowPrivateUpstream: opts.AllowPrivateUpstream,
+		client:               execfetch.NoRedirects(&http.Client{Transport: tr}),
+	}, nil
 }
 
-// PluginKey returns the plugin key owned by this manager.
-func (m *Manager) PluginKey() string { return m.cfg.PluginKey }
-
-// ResolveBinary locates a CLI transport executable using explicit path,
-// environment override, sibling of current executable, PATH, or workspace
-// Cargo target directories. Explicit or env overrides fail fast when missing.
-func ResolveBinary(label, binaryName, cargoDir, envVar, envValue, explicit string) (string, error) {
-	p := strings.TrimSpace(explicit)
-	if p == "" {
-		p = strings.TrimSpace(envValue)
+// Close releases idle bridge connections held by ep.
+func (ep *Endpoint) Close() error {
+	if ep != nil && ep.client != nil {
+		ep.client.CloseIdleConnections()
 	}
-	if p == "" && envVar != "" {
-		p = strings.TrimSpace(os.Getenv(envVar))
-	}
-	if p != "" {
-		info, err := os.Stat(p)
-		if err != nil {
-			return "", fmt.Errorf("%s transport binary %q (%s): %w", label, p, envVar, err)
-		}
-		if info.IsDir() {
-			return "", fmt.Errorf("%s transport binary %q (%s) is a directory", label, p, envVar)
-		}
-		return p, nil
-	}
-
-	binName := binaryName
-	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(binName), ".exe") {
-		binName += ".exe"
-	}
-
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		sibling := filepath.Join(filepath.Dir(exe), binName)
-		if isRegularFile(sibling) {
-			return sibling, nil
-		}
-	}
-	if found, err := exec.LookPath(binName); err == nil && found != "" {
-		return found, nil
-	}
-	if cargoDir != "" {
-		if _, srcFile, _, ok := runtime.Caller(0); ok {
-			nextRoot := filepath.Clean(filepath.Join(filepath.Dir(srcFile), "..", "..", ".."))
-			for _, profile := range []string{"release", "debug"} {
-				cand := filepath.Join(nextRoot, cargoDir, "target", profile, binName)
-				if isRegularFile(cand) {
-					return cand, nil
-				}
-			}
-		}
-	}
-	return "", fmt.Errorf("%s transport binary %q not found (set %s or install alongside sub2api)", label, binName, envVar)
-}
-
-func isRegularFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
-// WrapEgress implements core.PluginEgress for m.cfg.PluginKey.
-func (m *Manager) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
-	if pluginKey != m.cfg.PluginKey || eg.Client == nil {
-		return eg
-	}
-	if eg.Proxied && eg.Proxy == nil {
-		return eg
-	}
-	wrapped := *eg.Client
-	wrapped.Transport = m.RoundTripperForAccount(eg.Proxy, eg.AccountID)
-	eg.Client = &wrapped
-	return eg
+	return nil
 }
 
 // RoundTripper returns an unauthenticated/ephemeral http.RoundTripper.
-func (m *Manager) RoundTripper(proxy *core.ProxyRef) http.RoundTripper {
-	return m.RoundTripperForAccount(proxy, 0)
+func (ep *Endpoint) RoundTripper(proxy *core.ProxyRef) http.RoundTripper {
+	return ep.RoundTripperForAccount(proxy, 0)
 }
 
 // RoundTripperForAccount returns an http.RoundTripper scoped to accountID
 // (when > 0) or isolated in a one-off ephemeral scope (when <= 0).
-func (m *Manager) RoundTripperForAccount(proxy *core.ProxyRef, accountID int64) http.RoundTripper {
+func (ep *Endpoint) RoundTripperForAccount(proxy *core.ProxyRef, accountID int64) http.RoundTripper {
 	scope, ephemeral := accountScope(accountID)
 	return &RoundTripper{
-		mgr:               m,
+		ep:                ep,
 		proxyURL:          formatProxyURL(proxy),
 		allowPrivateProxy: proxy != nil && proxy.AllowPrivate,
 		cookieScope:       scope,
 		ephemeral:         ephemeral,
 	}
-}
-
-// CompressZstd compresses plain as a streaming Zstandard frame at SpeedDefault
-// (level 3, Single_Segment=0, Content_Checksum=0), matching libzstd
-// `zstd::stream::encode_all(..., 3)` in official Rust clients.
-func (m *Manager) CompressZstd(plain []byte) []byte {
-	var buf bytes.Buffer
-	buf.Grow(len(plain)/2 + 64)
-	enc := m.encPool.Get().(*zstd.Encoder)
-	enc.Reset(&buf)
-	_, _ = enc.Write(plain)
-	_ = enc.Close()
-	m.encPool.Put(enc)
-	return buf.Bytes()
-}
-
-// StopActiveProcess stops the currently running child process (if any) without
-// closing the manager, allowing subsequent requests to respawn cleanly.
-func (m *Manager) StopActiveProcess() bool {
-	m.mu.Lock()
-	p := m.proc
-	m.proc = nil
-	m.mu.Unlock()
-	if p == nil {
-		return false
-	}
-	stopProc(p)
-	return true
-}
-
-// Close shuts down the managed child process if running.
-func (m *Manager) Close() error {
-	m.mu.Lock()
-	m.closed = true
-	p := m.proc
-	m.proc = nil
-	m.mu.Unlock()
-
-	if p != nil {
-		stopProc(p)
-	}
-	m.loopbackClient.CloseIdleConnections()
-	return nil
-}
-
-func stopProc(p *bridgeProc) {
-	if p.stdin != nil {
-		_ = p.stdin.Close()
-	}
-	select {
-	case <-p.done:
-	case <-time.After(2 * time.Second):
-		if p.cmd != nil && p.cmd.Process != nil {
-			_ = p.cmd.Process.Kill()
-		}
-		<-p.done
-	}
-}
-
-func (m *Manager) ensureProc(ctx context.Context) (*bridgeProc, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.closed {
-		return nil, fmt.Errorf("%s transport manager is closed", m.cfg.Label)
-	}
-	if m.proc != nil && !m.proc.exited.Load() {
-		return m.proc, nil
-	}
-
-	var envVal string
-	if m.cfg.ReadBinaryEnv != nil {
-		envVal = m.cfg.ReadBinaryEnv()
-	}
-	binPath, err := ResolveBinary(m.cfg.Label, m.cfg.BinaryName, m.cfg.CargoDir, m.cfg.EnvBinaryPath, envVal, m.cfg.BinaryPath)
-	if err != nil {
-		return nil, err
-	}
-
-	var rawTok [32]byte
-	if _, err := rand.Read(rawTok[:]); err != nil {
-		return nil, fmt.Errorf("generate bridge token: %w", err)
-	}
-	token := hex.EncodeToString(rawTok[:])
-
-	cmd := exec.Command(binPath, "serve", "--bind", "127.0.0.1:0")
-	cmd.Env = childEnvironment(os.Environ(), m.cfg.ExtraInheritedEnv, m.cfg.BridgeTokenEnv, token)
-
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("open %s bridge stdin: %w", m.cfg.Label, err)
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		return nil, fmt.Errorf("open %s bridge stdout: %w", m.cfg.Label, err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		return nil, fmt.Errorf("open %s bridge stderr: %w", m.cfg.Label, err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		return nil, fmt.Errorf("start %s bridge %q: %w", m.cfg.Label, binPath, err)
-	}
-
-	p := &bridgeProc{
-		token: token,
-		cmd:   cmd,
-		stdin: stdinPipe,
-		done:  make(chan struct{}),
-	}
-
-	go func() {
-		scanner := bufio.NewScanner(stderrPipe)
-		for scanner.Scan() {
-			m.log.Debug(m.cfg.BinaryName+" stderr", "line", scanner.Text())
-		}
-	}()
-
-	type bannerRes struct {
-		banner readyBanner
-		err    error
-	}
-	ch := make(chan bannerRes, 1)
-	go func() {
-		br := bufio.NewReader(stdoutPipe)
-		line, readErr := br.ReadBytes('\n')
-		if readErr != nil {
-			ch <- bannerRes{err: fmt.Errorf("read %s bridge ready banner: %w", m.cfg.Label, readErr)}
-			return
-		}
-		var b readyBanner
-		if jsonErr := json.Unmarshal(bytes.TrimSpace(line), &b); jsonErr != nil {
-			ch <- bannerRes{err: fmt.Errorf("parse %s bridge ready banner: %w", m.cfg.Label, jsonErr)}
-			return
-		}
-		if b.Addr == "" {
-			ch <- bannerRes{err: fmt.Errorf("%s bridge returned empty listen address", m.cfg.Label)}
-			return
-		}
-		ch <- bannerRes{banner: b}
-		_, _ = io.Copy(io.Discard, br)
-	}()
-
-	go func() {
-		_ = cmd.Wait()
-		p.exited.Store(true)
-		close(p.done)
-		m.mu.Lock()
-		if m.proc == p {
-			m.proc = nil
-		}
-		m.mu.Unlock()
-	}()
-
-	timer := time.NewTimer(startupTimeout)
-	defer timer.Stop()
-
-	select {
-	case res := <-ch:
-		if res.err != nil {
-			stopProc(p)
-			return nil, res.err
-		}
-		p.addr = res.banner.Addr
-		m.proc = p
-		m.log.Info(m.cfg.Label+" transport bridge started", "addr", p.addr, "version", res.banner.Version)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return p, nil
-	case <-timer.C:
-		stopProc(p)
-		return nil, fmt.Errorf("timed out waiting for %s ready banner", m.cfg.BinaryName)
-	}
-}
-
-func childEnvironment(hostEnv, extraKeys []string, tokenKey, tokenVal string) []string {
-	allowed := make(map[string]struct{}, len(baseInheritedEnv)+len(extraKeys))
-	for _, k := range baseInheritedEnv {
-		allowed[strings.ToUpper(k)] = struct{}{}
-	}
-	for _, k := range extraKeys {
-		allowed[strings.ToUpper(k)] = struct{}{}
-	}
-	tokenUpper := strings.ToUpper(tokenKey)
-	out := make([]string, 0, len(allowed)+1)
-	for _, kv := range hostEnv {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		upper := strings.ToUpper(key)
-		if upper == tokenUpper {
-			continue
-		}
-		if _, keep := allowed[upper]; keep {
-			out = append(out, kv)
-		}
-	}
-	if tokenKey != "" {
-		out = append(out, tokenKey+"="+tokenVal)
-	}
-	return out
 }
 
 func accountScope(accountID int64) (scope string, ephemeral bool) {
@@ -487,9 +280,9 @@ func accountScope(accountID int64) (scope string, ephemeral bool) {
 	return "ephemeral:" + hex.EncodeToString(rnd[:]), true
 }
 
-// RoundTripper executes HTTP requests through a managed CLI bridge process.
+// RoundTripper executes HTTP requests through a plugin's local transport bridge.
 type RoundTripper struct {
-	mgr               *Manager
+	ep                *Endpoint
 	proxyURL          string
 	allowPrivateProxy bool
 	cookieScope       string
@@ -508,7 +301,30 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 	}
 	if req.URL == nil {
-		return nil, fmt.Errorf("%s transport: nil request URL", rt.mgr.cfg.Label)
+		return nil, fmt.Errorf("%s transport: nil request URL", rt.ep.pluginKey)
+	}
+
+	// Check egress policy ("the way out first") before reading request body bytes.
+	finishBridge := func(error, int64, int64) {}
+	if rt.ep.observer != nil {
+		var pol core.EgressPolicy
+		if rt.ep.policy != nil {
+			pol = rt.ep.policy()
+		}
+		var err error
+		finishBridge, err = rt.ep.observer.OpenBridge(
+			req.Context(),
+			rt.ep.pluginKey,
+			pol,
+			req.URL.Scheme,
+			req.URL.Hostname(),
+			targetPort(req.URL),
+			rt.proxyURL != "",
+			rt.ep.allowPrivateUpstream,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var rawBody []byte
@@ -516,6 +332,7 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		var err error
 		rawBody, err = io.ReadAll(req.Body)
 		if err != nil {
+			finishBridge(err, 0, 0)
 			return nil, fmt.Errorf("read request body: %w", err)
 		}
 	}
@@ -524,17 +341,18 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	headers := headerPairs(req.Header)
 
 	bodyToSend := rawBody
-	if rt.mgr.cfg.ShouldCompressZstd != nil && rt.mgr.cfg.ShouldCompressZstd(req, rawBody) {
-		bodyToSend = rt.mgr.CompressZstd(rawBody)
+	if rt.ep.zstd.shouldCompress(req, rawBody) {
+		bodyToSend = rt.ep.zstd.compress(rawBody)
 		headers = append(headers, [2]string{"Content-Encoding", "zstd"})
 	}
+	bytesOut := int64(len(bodyToSend))
 
 	spec := httpRequestSpec{
 		Method:            req.Method,
 		URL:               req.URL.String(),
 		Headers:           headers,
 		FollowRedirects:   false,
-		AllowPrivate:      rt.mgr.cfg.AllowPrivateUpstream,
+		AllowPrivate:      rt.ep.allowPrivateUpstream,
 		AllowPrivateProxy: rt.allowPrivateProxy,
 		CompressZstd:      false,
 		Ephemeral:         rt.ephemeral,
@@ -551,42 +369,44 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	metaHeader, err := encodeBridgeMeta(spec)
 	if err != nil {
+		finishBridge(err, 0, 0)
 		return nil, err
 	}
 
-	proc, err := rt.mgr.ensureProc(req.Context())
-	if err != nil {
-		return nil, err
-	}
-
-	// Isolate loopback httptrace so Go's loopback write does not prematurely mark
-	// unsafeTransport before the Rust transport connects to the real upstream.
+	// Isolate local bridge httptrace so writing to the local socket does not
+	// prematurely mark unsafeTransport before the helper connects upstream.
 	loopCtx, loopCancel := detachTraceContext(req.Context())
-	bridgeResp, err := rt.sendLoopbackHTTP(loopCtx, proc, metaHeader, bodyToSend)
-	if err != nil && proc.exited.Load() && req.Context().Err() == nil {
+	bridgeResp, err := rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
+	if err != nil && rt.ep.network == "unix" && req.Context().Err() == nil && isLocalDialError(err) {
 		loopCancel()
-		proc, err = rt.mgr.ensureProc(req.Context())
-		if err != nil {
-			return nil, err
+		if sleepErr := sleepContext(req.Context(), unixRespawnRetryDelay); sleepErr == nil {
+			loopCtx, loopCancel = detachTraceContext(req.Context())
+			bridgeResp, err = rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
 		}
-		loopCtx, loopCancel = detachTraceContext(req.Context())
-		bridgeResp, err = rt.sendLoopbackHTTP(loopCtx, proc, metaHeader, bodyToSend)
 	}
 	if err != nil {
 		loopCancel()
 		if req.Context().Err() != nil {
-			return nil, context.Cause(req.Context())
+			cause := context.Cause(req.Context())
+			finishBridge(cause, 0, 0)
+			return nil, cause
 		}
+		finishBridge(err, 0, 0)
 		return nil, err
 	}
 
 	if errText := bridgeResp.Header.Get(headerBridgeErr); errText != "" {
 		_ = bridgeResp.Body.Close()
 		loopCancel()
-		if !isPreWriteBridgeError(errText) {
-			notifyWroteRequest(req.Context(), errors.New(errText))
+		bErr := errors.New(errText)
+		sentBytes := bytesOut
+		if isPreWriteBridgeError(errText) {
+			sentBytes = 0
+		} else {
+			notifyWroteRequest(req.Context(), bErr)
 		}
-		return nil, errors.New(errText)
+		finishBridge(bErr, 0, sentBytes)
+		return nil, bErr
 	}
 
 	notifyWroteRequest(req.Context(), nil)
@@ -595,40 +415,55 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		_ = bridgeResp.Body.Close()
 		loopCancel()
+		finishBridge(err, 0, bytesOut)
 		return nil, err
 	}
 
 	upHeader := restoreHeaders(respMeta.Headers)
-	bodyReader := io.ReadCloser(&cancelOnCloseBody{ReadCloser: bridgeResp.Body, cancel: loopCancel})
+	tracked := &trackedBridgeBody{
+		ReadCloser: bridgeResp.Body,
+		bytesOut:   bytesOut,
+		cancel:     loopCancel,
+		finish:     finishBridge,
+	}
+	bodyReader := io.ReadCloser(tracked)
 
 	uncompressed := false
 	if !callerHadAcceptEncoding {
 		switch strings.ToLower(strings.TrimSpace(upHeader.Get("Content-Encoding"))) {
 		case "gzip":
-			rawReader := bodyReader
-			gz, gzErr := gzip.NewReader(rawReader)
+			gz, gzErr := gzip.NewReader(tracked)
 			if gzErr != nil {
-				_ = rawReader.Close()
+				tracked.recordErr(gzErr)
+				_ = tracked.Close()
 				return nil, fmt.Errorf("gzip response reader: %w", gzErr)
 			}
-			bodyReader = &chainedCloser{Reader: gz, closeFn: func() error {
-				_ = gz.Close()
-				return rawReader.Close()
-			}}
+			bodyReader = &decodedBodyReader{
+				Reader:  gz,
+				tracked: tracked,
+				closeFn: func() error {
+					_ = gz.Close()
+					return tracked.Close()
+				},
+			}
 			upHeader.Del("Content-Encoding")
 			upHeader.Del("Content-Length")
 			uncompressed = true
 		case "zstd":
-			rawReader := bodyReader
-			zr, zsErr := zstd.NewReader(rawReader)
+			zr, zsErr := zstd.NewReader(tracked)
 			if zsErr != nil {
-				_ = rawReader.Close()
+				tracked.recordErr(zsErr)
+				_ = tracked.Close()
 				return nil, fmt.Errorf("zstd response reader: %w", zsErr)
 			}
-			bodyReader = &chainedCloser{Reader: zr, closeFn: func() error {
-				zr.Close()
-				return rawReader.Close()
-			}}
+			bodyReader = &decodedBodyReader{
+				Reader:  zr,
+				tracked: tracked,
+				closeFn: func() error {
+					zr.Close()
+					return tracked.Close()
+				},
+			}
 			upHeader.Del("Content-Encoding")
 			upHeader.Del("Content-Length")
 			uncompressed = true
@@ -664,6 +499,42 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
+func (rt *RoundTripper) sendBridgeHTTP(ctx context.Context, metaHeader string, body []byte) (*http.Response, error) {
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://plugin-bridge/http", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	hreq.Header.Set(headerBridgeTok, rt.ep.token)
+	hreq.Header.Set(headerBridgeMeta, metaHeader)
+	return rt.ep.client.Do(hreq)
+}
+
+func isLocalDialError(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func targetPort(u *url.URL) int {
+	if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return 80
+	}
+	return 443
+}
+
 func parseHTTPVersion(ver string) (proto string, major, minor int) {
 	switch strings.ToUpper(strings.TrimSpace(ver)) {
 	case "HTTP/2", "HTTP/2.0":
@@ -673,121 +544,6 @@ func parseHTTPVersion(ver string) (proto string, major, minor int) {
 	default:
 		return "HTTP/1.1", 1, 1
 	}
-}
-
-func (rt *RoundTripper) sendLoopbackHTTP(ctx context.Context, proc *bridgeProc, metaHeader string, body []byte) (*http.Response, error) {
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+proc.addr+"/http", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	hreq.Header.Set(headerBridgeTok, proc.token)
-	hreq.Header.Set(headerBridgeMeta, metaHeader)
-	return rt.mgr.loopbackClient.Do(hreq)
-}
-
-// DialWebSocket opens an upstream WebSocket connection through the managed CLI
-// bridge when WebSocket support is enabled for m.cfg.PluginKey.
-func (m *Manager) DialWebSocket(
-	ctx context.Context,
-	pluginKey, targetURL string,
-	header http.Header,
-	eg core.Egress,
-) (*websocket.Conn, *http.Response, bool, error) {
-	if !m.cfg.EnableWebSocket || pluginKey != m.cfg.PluginKey {
-		return nil, nil, false, nil
-	}
-
-	scope, ephemeral := accountScope(eg.AccountID)
-	spec := wsConnectSpec{
-		URL:               normalizeWSURL(targetURL),
-		Headers:           headerPairs(header),
-		AllowPrivate:      m.cfg.AllowPrivateUpstream,
-		AllowPrivateProxy: eg.Proxy != nil && eg.Proxy.AllowPrivate,
-		CookieScope:       &scope,
-		Ephemeral:         ephemeral,
-	}
-	if p := formatProxyURL(eg.Proxy); p != "" {
-		spec.Proxy = &p
-	}
-	metaHeader, err := encodeBridgeMeta(spec)
-	if err != nil {
-		return nil, nil, true, err
-	}
-
-	proc, err := m.ensureProc(ctx)
-	if err != nil {
-		return nil, nil, true, err
-	}
-
-	conn, bridgeResp, err := m.dialLoopbackWS(ctx, proc, metaHeader)
-	if err != nil && bridgeResp == nil && proc.exited.Load() && ctx.Err() == nil {
-		proc, err = m.ensureProc(ctx)
-		if err != nil {
-			return nil, nil, true, err
-		}
-		conn, bridgeResp, err = m.dialLoopbackWS(ctx, proc, metaHeader)
-	}
-
-	if err == nil {
-		var upResp *http.Response
-		if bridgeResp != nil {
-			if meta, mErr := decodeBridgeRespMeta(bridgeResp.Header.Get(headerBridgeResp)); mErr == nil {
-				upResp = &http.Response{
-					StatusCode: meta.Status,
-					Header:     restoreHeaders(meta.Headers),
-					Body:       http.NoBody,
-				}
-			} else {
-				upResp = bridgeResp
-			}
-		}
-		return conn, upResp, true, nil
-	}
-
-	if bridgeResp != nil {
-		if errText := bridgeResp.Header.Get(headerBridgeErr); errText != "" {
-			if bridgeResp.Body != nil {
-				_ = bridgeResp.Body.Close()
-			}
-			return nil, nil, true, errors.New(errText)
-		}
-		if rawMeta := bridgeResp.Header.Get(headerBridgeResp); rawMeta != "" {
-			if meta, mErr := decodeBridgeRespMeta(rawMeta); mErr == nil {
-				upResp := &http.Response{
-					StatusCode: meta.Status,
-					Header:     restoreHeaders(meta.Headers),
-					Body:       bridgeResp.Body,
-				}
-				return nil, upResp, true, err
-			}
-		}
-	}
-	return nil, nil, true, err
-}
-
-func normalizeWSURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	}
-	return u.String()
-}
-
-func (m *Manager) dialLoopbackWS(ctx context.Context, proc *bridgeProc, metaHeader string) (*websocket.Conn, *http.Response, error) {
-	hdr := http.Header{}
-	hdr.Set(headerBridgeTok, proc.token)
-	hdr.Set(headerBridgeMeta, metaHeader)
-	return websocket.Dial(ctx, "ws://"+proc.addr+"/ws", &websocket.DialOptions{
-		HTTPClient:      m.loopbackClient,
-		HTTPHeader:      hdr,
-		CompressionMode: websocket.CompressionDisabled,
-	})
 }
 
 func formatProxyURL(p *core.ProxyRef) string {
@@ -814,6 +570,10 @@ func headerPairs(h http.Header) [][2]string {
 	}
 	out := make([][2]string, 0, len(h))
 	for name, vals := range h {
+		switch strings.ToLower(name) {
+		case "content-length", "transfer-encoding":
+			continue
+		}
 		for _, v := range vals {
 			out = append(out, [2]string{name, v})
 		}
@@ -894,28 +654,74 @@ func isPreWriteBridgeError(msg string) bool {
 	return false
 }
 
-type cancelOnCloseBody struct {
+type trackedBridgeBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
-	once   sync.Once
+	bytesIn  atomic.Int64
+	bytesOut int64
+	readErr  atomic.Value
+	cancel   context.CancelFunc
+	finish   func(err error, bytesIn, bytesOut int64)
+	once     sync.Once
 }
 
-func (b *cancelOnCloseBody) Close() error {
+func (b *trackedBridgeBody) recordErr(err error) {
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.readErr.CompareAndSwap(nil, err)
+	}
+}
+
+func (b *trackedBridgeBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.bytesIn.Add(int64(n))
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.recordErr(err)
+		b.complete()
+	}
+	return n, err
+}
+
+func (b *trackedBridgeBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.once.Do(b.cancel)
+	b.complete()
 	return err
 }
 
-type chainedCloser struct {
+func (b *trackedBridgeBody) complete() {
+	b.once.Do(func() {
+		var rErr error
+		if v := b.readErr.Load(); v != nil {
+			rErr = v.(error)
+		}
+		if b.finish != nil {
+			b.finish(rErr, b.bytesIn.Load(), b.bytesOut)
+		}
+		if b.cancel != nil {
+			b.cancel()
+		}
+	})
+}
+
+type decodedBodyReader struct {
 	io.Reader
+	tracked *trackedBridgeBody
 	closeFn func() error
 	once    sync.Once
 	err     error
 }
 
-func (c *chainedCloser) Close() error {
-	c.once.Do(func() {
-		c.err = c.closeFn()
+func (d *decodedBodyReader) Read(p []byte) (int, error) {
+	n, err := d.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		d.tracked.recordErr(err)
+	}
+	return n, err
+}
+
+func (d *decodedBodyReader) Close() error {
+	d.once.Do(func() {
+		d.err = d.closeFn()
 	})
-	return c.err
+	return d.err
 }

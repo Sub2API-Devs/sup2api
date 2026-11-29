@@ -206,3 +206,11 @@ type HealthChecker interface {
 type Shutdowner interface {
 	Shutdown(ctx context.Context) error
 }
+
+// UpstreamTransportProvider is optionally implemented by a platform plugin
+// granted "exec" and "net" that supervises its own local HTTP transport helper
+// process (e.g. a Rust CLI speaking native TLS/HTTP2). When non-nil after Init,
+// the SDK reports it in InitHostResponse.upstream_transport.
+type UpstreamTransportProvider interface {
+	UpstreamTransport() *pluginv1.UpstreamTransport
+}

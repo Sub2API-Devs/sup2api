@@ -154,6 +154,25 @@ func TestLandlockRulesAllowList(t *testing.T) {
 			t.Fatalf("rule grants %s", p)
 		}
 	}
+	withExec := paths(&execOptions{Binary: "/opt/p/bin", ExecBinaries: []string{"/opt/p/helper"}})
+	if withExec["/opt/p/helper"] != llBinary || withExec["/lib"] != llExecLib || withExec["/usr/lib64"] != llExecLib || withExec["/etc/ld.so.cache"] != llRead {
+		t.Fatalf("exec rules %v", withExec)
+	}
+	if full["/etc/ssl/openssl.cnf"] != llRead {
+		t.Fatalf("expected /etc/ssl/openssl.cnf in net CA paths: %v", full)
+	}
+	// Relative or root CA env entries must be ignored, never widening Landlock to "." or "/".
+	env["SSL_CERT_DIR"] = "/etc/ssl/certs:.:/"
+	safeCA := paths(&execOptions{Binary: "/opt/p/bin", CACerts: true})
+	if _, hasDot := safeCA["."]; hasDot {
+		t.Fatalf("relative CA path leaked into rules: %v", safeCA)
+	}
+	if _, hasRoot := safeCA["/"]; hasRoot {
+		t.Fatalf("root CA path leaked into rules: %v", safeCA)
+	}
+	if _, leaked := base["/lib"]; leaked {
+		t.Fatalf("dynamic loader granted without exec: %v", base)
+	}
 }
 
 // ---------------------------------------------------------------- processes

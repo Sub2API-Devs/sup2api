@@ -115,6 +115,11 @@ func execArgs(spec core.LaunchSpec, nice int, landlock bool) []string {
 	if spec.DataDir != "" {
 		args = append(args, "--data-dir="+spec.DataDir)
 	}
+	for _, bin := range spec.ExecBinaries {
+		if bin != "" {
+			args = append(args, "--exec-bin="+bin)
+		}
+	}
 	if spec.Net {
 		args = append(args, "--ca-certs")
 	}

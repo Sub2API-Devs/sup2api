@@ -16,6 +16,7 @@ import (
 
 	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 )
 
@@ -29,6 +30,12 @@ var zipEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // Directories copied verbatim into the package.
 var packDirs = []string{"migrations", "i18n", "assets"}
 
+type packOptions struct {
+	allowMissingUI     bool
+	requireExecHelpers bool
+	execPlatforms      []string
+}
+
 // cmdPack collects the package files and writes an unsigned .s2plugin.
 func cmdPack(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("pack", stderr)
@@ -38,6 +45,8 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	runtimesDir := fs.String("runtimes", "", "directory containing runtimes/ (default: --dir)")
 	overlay := fs.String("overlay", "", "overlay directory: manifest override plus extra/replacement files")
 	allowMissingUI := fs.Bool("allow-missing-ui", false, "pack even when ui/native/dist is missing")
+	requireExecHelpers := fs.Bool("require-exec-helpers", false, "fail when a declared exec scope.binaries helper is missing for a runtime platform")
+	execPlatforms := fs.String("exec-platforms", "", "comma-separated os/arch platforms required by --require-exec-helpers (default: all packed runtime platforms)")
 	skipDBCheck := fs.Bool("skip-db-check", false, "do not compare the GORM models with migrations/ (where no PostgreSQL is at hand)")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
@@ -53,7 +62,12 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	if rt == "" {
 		rt = *dir
 	}
-	files, m, warnings, err := collectPackage(*dir, rt, ov, *allowMissingUI)
+	opts := packOptions{
+		allowMissingUI:     *allowMissingUI,
+		requireExecHelpers: *requireExecHelpers,
+		execPlatforms:      splitList(*execPlatforms),
+	}
+	files, m, warnings, err := collectPackage(*dir, rt, ov, opts)
 	if err != nil {
 		return err
 	}
@@ -81,7 +95,7 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 }
 
 // collectPackage gathers package path -> content.
-func collectPackage(dir, runtimesDir, overlay string, allowMissingUI bool) (map[string][]byte, *manifest.Manifest, []string, error) {
+func collectPackage(dir, runtimesDir, overlay string, opts packOptions) (map[string][]byte, *manifest.Manifest, []string, error) {
 	raw, m, err := effectiveManifest(dir, overlay)
 	if err != nil {
 		return nil, nil, nil, err
@@ -131,7 +145,7 @@ func collectPackage(dir, runtimesDir, overlay string, allowMissingUI bool) (map[
 		}
 	}
 
-	w, err := checkPackage(files, m, allowMissingUI)
+	w, err := checkPackage(files, m, opts)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -182,7 +196,7 @@ func addTree(files map[string][]byte, root, prefix string, skip func(rel string)
 }
 
 // checkPackage verifies that the files referenced by the manifest exist.
-func checkPackage(files map[string][]byte, m *manifest.Manifest, allowMissingUI bool) ([]string, error) {
+func checkPackage(files map[string][]byte, m *manifest.Manifest, opts packOptions) ([]string, error) {
 	var warnings, missing []string
 	// The manifest is held to the rules the installing host applies
 	// (sdk/manifest/check), so a package that packs here also installs.
@@ -191,7 +205,7 @@ func checkPackage(files map[string][]byte, m *manifest.Manifest, allowMissingUI 
 	}
 	if m.UI != nil && m.UI.Native != nil {
 		if _, ok := files[m.UI.Native.Entry]; !ok {
-			if !allowMissingUI {
+			if !opts.allowMissingUI {
 				return nil, fmt.Errorf("native UI entry %s missing: build ui/native first (dist/) or pass --allow-missing-ui", m.UI.Native.Entry)
 			}
 			warnings = append(warnings, "native UI entry "+m.UI.Native.Entry+" missing (--allow-missing-ui)")
@@ -219,8 +233,8 @@ func checkPackage(files map[string][]byte, m *manifest.Manifest, allowMissingUI 
 	found := 0
 	for _, plat := range defaultPlatforms {
 		goos, goarch, _ := strings.Cut(plat, "/")
-		p := strings.NewReplacer("{os}", goos, "{arch}", goarch).Replace(tmpl)
-		if _, ok := files[p]; ok {
+		p := check.BinaryPath(tmpl, goos, goarch)
+		if hasRuntimeBinary(files, p, goos) {
 			found++
 		} else {
 			warnings = append(warnings, "runtime binary "+p+" missing")
@@ -235,7 +249,139 @@ func checkPackage(files map[string][]byte, m *manifest.Manifest, allowMissingUI 
 			return nil, fmt.Errorf("no runtime binaries: run `sub2api-plugin build` first")
 		}
 	}
+	execWarn, err := checkExecHelpers(files, m, tmpl, opts)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, execWarn...)
 	return warnings, nil
+}
+
+// checkExecHelpers verifies that helper binaries declared in hostPermissions
+// "exec" scope.binaries exist for the packed runtime platforms.
+func checkExecHelpers(files map[string][]byte, m *manifest.Manifest, entryTmpl string, opts packOptions) ([]string, error) {
+	execTemplates := execBinaryTemplates(m)
+	if len(execTemplates) == 0 {
+		return nil, nil
+	}
+	packedPlats := packedRuntimePlatforms(files, entryTmpl)
+	requiredSet := map[string]bool{}
+	var checkOrder []string
+	seenPlat := map[string]bool{}
+	addPlat := func(plat string) {
+		if !seenPlat[plat] {
+			seenPlat[plat] = true
+			checkOrder = append(checkOrder, plat)
+		}
+	}
+	for _, plat := range packedPlats {
+		addPlat(plat)
+	}
+	if opts.requireExecHelpers {
+		reqPlats := opts.execPlatforms
+		if len(reqPlats) == 0 {
+			reqPlats = packedPlats
+			if len(reqPlats) == 0 {
+				reqPlats = defaultPlatforms
+			}
+		}
+		for _, plat := range reqPlats {
+			goos, goarch, ok := strings.Cut(plat, "/")
+			if !ok || goos == "" || goarch == "" {
+				return nil, fmt.Errorf("bad exec platform %q (want os/arch)", plat)
+			}
+			requiredSet[plat] = true
+			addPlat(plat)
+		}
+	}
+	var warnings, missing []string
+	seenMissing := map[string]bool{}
+	seenWarn := map[string]bool{}
+	for _, execTmpl := range execTemplates {
+		for _, plat := range checkOrder {
+			goos, goarch, _ := strings.Cut(plat, "/")
+			hp := check.BinaryPath(execTmpl, goos, goarch)
+			if hasRuntimeBinary(files, hp, goos) {
+				continue
+			}
+			if requiredSet[plat] {
+				if !seenMissing[hp] {
+					seenMissing[hp] = true
+					missing = append(missing, hp+" (exec helper binary)")
+				}
+			} else if !seenWarn[hp] {
+				seenWarn[hp] = true
+				warnings = append(warnings, "exec helper binary "+hp+" missing")
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("missing package files: %s", strings.Join(missing, ", "))
+	}
+	return warnings, nil
+}
+
+func execBinaryTemplates(m *manifest.Manifest) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, hp := range m.HostPermissions {
+		if hp.ID != "exec" {
+			continue
+		}
+		bins, ok := check.StringList(hp.Scope, "binaries")
+		if !ok {
+			continue
+		}
+		for _, tmpl := range bins {
+			if !seen[tmpl] {
+				seen[tmpl] = true
+				out = append(out, tmpl)
+			}
+		}
+	}
+	return out
+}
+
+func packedRuntimePlatforms(files map[string][]byte, entryTmpl string) []string {
+	candidates := map[string]bool{}
+	for _, plat := range defaultPlatforms {
+		candidates[plat] = true
+	}
+	for p := range files {
+		rest, ok := strings.CutPrefix(p, "runtimes/")
+		if !ok {
+			continue
+		}
+		seg, _, ok := strings.Cut(rest, "/")
+		if !ok {
+			continue
+		}
+		if goos, goarch, ok := strings.Cut(seg, "-"); ok && goos != "" && goarch != "" {
+			candidates[goos+"/"+goarch] = true
+		}
+	}
+	var out []string
+	for plat := range candidates {
+		goos, goarch, _ := strings.Cut(plat, "/")
+		if hasRuntimeBinary(files, check.BinaryPath(entryTmpl, goos, goarch), goos) {
+			out = append(out, plat)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func hasRuntimeBinary(files map[string][]byte, p, goos string) bool {
+	if b, ok := files[p]; ok && len(b) > 0 {
+		return true
+	}
+	if goos == "windows" {
+		if b, ok := files[p+".exe"]; ok && len(b) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // fileMode is the zip mode of a package path.

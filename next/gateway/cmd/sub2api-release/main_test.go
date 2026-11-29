@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/ed25519"
@@ -108,7 +109,7 @@ func TestPackImmutableRelease(t *testing.T) {
 
 func TestBundleRejectsMissingCoreAndSymlink(t *testing.T) {
 	root := t.TempDir()
-	if _, err := bundle(root, io.Discard); err == nil {
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err == nil {
 		t.Fatal("accepted empty release")
 	}
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0755); err != nil {
@@ -120,12 +121,33 @@ func TestBundleRejectsMissingCoreAndSymlink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "bin", "sub2api"), filepath.Join(root, "alias")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := bundle(root, io.Discard); err == nil {
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err == nil {
 		t.Fatal("accepted symlink")
 	}
 }
 
-func TestBundleRequiresCLIBridgesWhenBuiltinPluginsPresent(t *testing.T) {
+func writeTestPluginZip(t *testing.T, dest string, entries map[string][]byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range entries {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBundleValidatesBuiltinExecPluginHelpers(t *testing.T) {
 	root := t.TempDir()
 	for _, sub := range []string{"bin", "builtin"} {
 		if err := os.MkdirAll(filepath.Join(root, sub), 0755); err != nil {
@@ -135,31 +157,62 @@ func TestBundleRequiresCLIBridgesWhenBuiltinPluginsPresent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api"), []byte("core"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "builtin", "codex-0.3.0.s2plugin"), []byte("pkg"), 0644); err != nil {
-		t.Fatal(err)
+
+	// Builtin plugin without "exec" packs cleanly with no helper binary.
+	plainManifest := `{"apiVersion":1,"key":"plain","version":"0.1.0","hostPermissions":[{"id":"kv"}]}`
+	writeTestPluginZip(t, filepath.Join(root, "builtin", "plain-0.1.0.s2plugin"), map[string][]byte{
+		"manifest.json":               []byte(plainManifest),
+		"runtimes/linux-amd64/plugin": []byte("plugin-bin"),
+	})
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err != nil {
+		t.Fatalf("plain builtin plugin failed: %v", err)
 	}
-	if _, err := bundle(root, io.Discard); err == nil || !strings.Contains(err.Error(), "bin/sub2api-codex-cli") {
-		t.Fatalf("expected missing codex cli error, got %v", err)
+
+	// Builtin plugin declaring "exec" fails when helper entry for target os/arch is missing.
+	execManifest := `{"apiVersion":1,"key":"bridge","version":"0.1.0","hostPermissions":[{"id":"exec","scope":{"binaries":["runtimes/{os}-{arch}/bridge-helper"]}}]}`
+	execPkg := filepath.Join(root, "builtin", "bridge-0.1.0.s2plugin")
+	writeTestPluginZip(t, execPkg, map[string][]byte{
+		"manifest.json":               []byte(execManifest),
+		"runtimes/linux-amd64/plugin": []byte("plugin-bin"),
+	})
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err == nil || !strings.Contains(err.Error(), "missing exec helper runtimes/linux-amd64/bridge-helper") {
+		t.Fatalf("expected missing exec helper error, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-codex-cli"), []byte("cli"), 0644); err != nil {
-		t.Fatal(err)
+
+	// Empty (0-byte) helper entry is also rejected.
+	writeTestPluginZip(t, execPkg, map[string][]byte{
+		"manifest.json":                      []byte(execManifest),
+		"runtimes/linux-amd64/plugin":        []byte("plugin-bin"),
+		"runtimes/linux-amd64/bridge-helper": nil,
+	})
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err == nil || !strings.Contains(err.Error(), "empty archive entry") {
+		t.Fatalf("expected empty exec helper error, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "builtin", "grok_build-0.1.0.s2plugin"), []byte("pkg"), 0644); err != nil {
-		t.Fatal(err)
+
+	// Non-empty helper for amd64 passes linux/amd64, fails linux/arm64 until arm64 is bundled too.
+	writeTestPluginZip(t, execPkg, map[string][]byte{
+		"manifest.json":                      []byte(execManifest),
+		"runtimes/linux-amd64/plugin":        []byte("plugin-bin-amd64"),
+		"runtimes/linux-amd64/bridge-helper": []byte("helper-bin-amd64"),
+	})
+	if _, err := bundle(root, "linux", "amd64", io.Discard); err != nil {
+		t.Fatalf("expected amd64 bundle to succeed, got %v", err)
 	}
-	if _, err := bundle(root, io.Discard); err == nil || !strings.Contains(err.Error(), "bin/sub2api-grok-cli") {
-		t.Fatalf("expected missing grok cli error, got %v", err)
+	if _, err := bundle(root, "linux", "arm64", io.Discard); err == nil || !strings.Contains(err.Error(), "missing exec helper runtimes/linux-arm64/bridge-helper") {
+		t.Fatalf("expected missing arm64 exec helper error, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-grok-cli"), []byte("cli"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	files, err := bundle(root, io.Discard)
-	if err != nil {
-		t.Fatalf("bundle with both CLI bridges failed: %v", err)
-	}
-	for _, f := range files {
-		if (f.Path == "bin/sub2api-codex-cli" || f.Path == "bin/sub2api-grok-cli") && f.Mode != 0755 {
-			t.Fatalf("expected executable mode 0755 on %s, got %#o", f.Path, f.Mode)
+
+	// Multi-arch package with non-empty helpers passes for both architectures without anything extra in bin/.
+	writeTestPluginZip(t, execPkg, map[string][]byte{
+		"manifest.json":                      []byte(execManifest),
+		"runtimes/linux-amd64/plugin":        []byte("plugin-bin-amd64"),
+		"runtimes/linux-amd64/bridge-helper": []byte("helper-bin-amd64"),
+		"runtimes/linux-arm64/plugin":        []byte("plugin-bin-arm64"),
+		"runtimes/linux-arm64/bridge-helper": []byte("helper-bin-arm64"),
+	})
+	for _, arch := range []string{"amd64", "arm64"} {
+		if _, err := bundle(root, "linux", arch, io.Discard); err != nil {
+			t.Fatalf("bundle linux/%s with bundled exec helper failed: %v", arch, err)
 		}
 	}
 }

@@ -32,6 +32,7 @@ var _ runner.Runner = (*cmdRunner)(nil)
 // cookie, AutoMTLS client certificate, socket directory; the host
 // environment is skipped) into the launcher's command.
 func newCmdRunner(cmd, spec *exec.Cmd, verify func() error) (*cmdRunner, error) {
+	configureProcessGroup(cmd)
 	cmd.Env = append(cmd.Env, spec.Env...)
 	if spec.Stdin != nil {
 		cmd.Stdin = spec.Stdin
@@ -66,6 +67,7 @@ func (r *cmdRunner) Kill(context.Context) error {
 	if r.cmd.Process == nil {
 		return nil
 	}
+	killProcessGroup(r.cmd.Process.Pid)
 	if err := r.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}

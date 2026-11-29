@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,41 +69,65 @@ type Instance struct {
 
 // proc is one OS process of an instance; replaced on restart.
 type proc struct {
-	client     *plugin.Client
-	conn       *grpc.ClientConn
-	broker     *plugin.GRPCBroker
-	plugin     pluginv1.PluginServiceClient
-	platform   pluginv1.PlatformServiceClient
-	hook       pluginv1.HookServiceClient
-	app        pluginv1.AppServiceClient
-	observer   pluginv1.ObservationServiceClient
-	http       pluginv1.HTTPServiceClient
-	sched      pluginv1.SchedulerServiceClient
-	migration  pluginv1.MigrationServiceClient
-	notifier   pluginv1.NotificationServiceClient
-	pid        int
-	runDir     string // private run directory (sockets, TMPDIR); removed with the process
-	stopWatch  func()
-	limits     specLimits               // resource limits the process was started with
-	failures   int                      // consecutive health failures
-	configured atomic.Pointer[settings] // last configuration acknowledged by this process
-	scopes     callScopes               // the Execute and Monitor calls in flight
+	client            *plugin.Client
+	conn              *grpc.ClientConn
+	broker            *plugin.GRPCBroker
+	plugin            pluginv1.PluginServiceClient
+	platform          pluginv1.PlatformServiceClient
+	hook              pluginv1.HookServiceClient
+	app               pluginv1.AppServiceClient
+	observer          pluginv1.ObservationServiceClient
+	http              pluginv1.HTTPServiceClient
+	sched             pluginv1.SchedulerServiceClient
+	migration         pluginv1.MigrationServiceClient
+	notifier          pluginv1.NotificationServiceClient
+	pid               int
+	runDir            string // private run directory (sockets, TMPDIR); removed with the process
+	stopWatch         func()
+	stopTransport     func()
+	stopTransportOnce sync.Once
+	limits            specLimits               // resource limits the process was started with
+	failures          int                      // consecutive health failures
+	configured        atomic.Pointer[settings] // last configuration acknowledged by this process
+	scopes            callScopes               // the Execute and Monitor calls in flight
+}
+
+func (p *proc) unregisterTransport() {
+	if p == nil {
+		return
+	}
+	p.stopTransportOnce.Do(func() {
+		if p.stopTransport != nil {
+			p.stopTransport()
+		}
+	})
 }
 
 // specLimits are the fields of a LaunchSpec fixed for the life of a
 // process: resource limits and what the sandbox grants (a changed or
-// revoked "fs.data" or "net" grant restarts the process, LimitsStale).
+// revoked "fs.data", "net", or "exec" grant restarts the process, LimitsStale).
 type specLimits struct {
-	MemoryMB     int
-	CPU          float64
-	MaxThreads   int
-	MaxOpenFiles int
-	DataDir      string
-	Net          bool
+	MemoryMB      int
+	CPU           float64
+	MaxThreads    int
+	MaxOpenFiles  int
+	DataDir       string
+	Net           bool
+	StrictNetwork bool
+	Exec          string
 }
 
 func limitsOf(s core.LaunchSpec) specLimits {
-	return specLimits{MemoryMB: s.MemoryMB, CPU: s.CPU, MaxThreads: s.MaxThreads, MaxOpenFiles: s.MaxOpenFiles, DataDir: s.DataDir, Net: s.Net}
+	return specLimits{
+		MemoryMB:      s.MemoryMB,
+		CPU:           s.CPU,
+		MaxThreads:    s.MaxThreads,
+		MaxOpenFiles:  s.MaxOpenFiles,
+		DataDir:       s.DataDir,
+		Net:           s.Net,
+		StrictNetwork: s.StrictNetwork,
+		Exec:          strings.Join(s.ExecBinaries, "\x00"),
+	}
 }
 
 func newInstance(rt *Runtime, pkg *registry.Package, binPath, sum string, st *settings) *Instance {
@@ -189,13 +215,23 @@ func (i *Instance) isStopped() bool {
 func (i *Instance) launchSpec() core.LaunchSpec {
 	m := i.pkg.Manifest
 	st := i.settings.Load()
+	hasNet := st.grants.Has("net")
+	hasExec := st.grants.Has("exec")
 	spec := core.LaunchSpec{
-		PluginKey:     i.pkg.Key,
-		Version:       i.pkg.Version,
-		BinaryPath:    i.binPath,
-		Net:           st.grants.Has("net"),
-		StrictNetwork: i.rt.o.StrictNetwork,
+		PluginKey:  i.pkg.Key,
+		Version:    i.pkg.Version,
+		BinaryPath: i.binPath,
+		Net:        hasNet,
+		// A plugin explicitly granted both "exec" and "net" runs a supervised
+		// helper binary whose outbound sockets are authorized and logged by
+		// core's OpenBridge before every request; all other plugins keep strict
+		// socket blocking.
+		StrictNetwork: i.rt.o.StrictNetwork && !(hasExec && hasNet),
 		Seccomp:       i.rt.o.Seccomp,
+	}
+	if hasExec {
+		bins, _ := st.grants.List("exec", "binaries")
+		spec.ExecBinaries = i.pkg.HelperBinaryPaths(goos(), goarch(), bins)
 	}
 	// Only a plugin granted "fs.data" gets a data directory (CONTRACTS §43.8).
 	if st.grants.Has("fs.data") {
@@ -218,6 +254,11 @@ func (i *Instance) launchSpec() core.LaunchSpec {
 		protocol.EnvPluginKey + "=" + i.pkg.Key,
 		protocol.EnvPluginVersion + "=" + i.pkg.Version,
 		protocol.EnvStrictNetwork + "=" + strict,
+	}
+	if hasExec {
+		if absHelpers, err := filepath.Abs(i.pkg.HelperBinDir()); err == nil {
+			spec.Env = append(spec.Env, protocol.EnvExecBinDir+"="+absHelpers)
+		}
 	}
 	return spec
 }
@@ -255,6 +296,12 @@ func (i *Instance) startProc(ctx context.Context) (_ *proc, err error) {
 
 	if err := i.reverifyBinary(); err != nil {
 		return nil, err
+	}
+	if st := i.settings.Load(); st.grants.Has("exec") {
+		bins, _ := st.grants.List("exec", "binaries")
+		if _, err := i.pkg.ExtractHelperBinaries(goos(), goarch(), bins); err != nil {
+			return nil, fmt.Errorf("extract helper binaries: %w", err)
+		}
 	}
 	spec := i.launchSpec()
 	if spec.DataDir != "" {
@@ -468,7 +515,79 @@ func (i *Instance) serveHostBroker(ctx context.Context, p *proc) error {
 	if !initResp.GetReady() {
 		return fmt.Errorf("InitHost: plugin not ready: %s", initResp.GetMessage())
 	}
+	if ut := initResp.GetUpstreamTransport(); ut != nil {
+		if err := i.registerUpstreamTransport(p, ut); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTransport) error {
+	st := i.settings.Load()
+	if !st.grants.Has("exec") || !st.grants.Has("net") {
+		return errors.New("InitHost: upstream_transport requires both exec and net permissions")
+	}
+	switch strings.ToLower(strings.TrimSpace(ut.GetNetwork())) {
+	case "unix":
+		addr := filepath.Clean(strings.TrimSpace(ut.GetAddress()))
+		if err := verifySocketInsideRunDir(p.runDir, addr); err != nil {
+			return fmt.Errorf("InitHost: %w", err)
+		}
+	case "tcp":
+		host, portStr, err := net.SplitHostPort(strings.TrimSpace(ut.GetAddress()))
+		ip := net.ParseIP(host)
+		port, pErr := strconv.Atoi(portStr)
+		if err != nil || pErr != nil || port <= 0 || port > 65535 || ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("InitHost: tcp upstream_transport address %q must be a loopback IP:port", ut.GetAddress())
+		}
+	default:
+		return fmt.Errorf("InitHost: unsupported upstream_transport network %q", ut.GetNetwork())
+	}
+	if i.rt.o.UpstreamTransports == nil {
+		return nil
+	}
+	stopFn, err := i.rt.o.UpstreamTransports.RegisterUpstreamTransport(i.pkg.Key, ut, i.bridgeEgressPolicy)
+	if err != nil {
+		return fmt.Errorf("InitHost: register upstream_transport: %w", err)
+	}
+	p.stopTransport = stopFn
+	return nil
+}
+
+func verifySocketInsideRunDir(runDir, sockAddr string) error {
+	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(sockAddr) == "" {
+		return fmt.Errorf("unix upstream_transport address %q must be inside plugin run directory", sockAddr)
+	}
+	realRun, err := filepath.EvalSymlinks(filepath.Clean(runDir))
+	if err != nil {
+		return fmt.Errorf("resolve plugin run directory: %w", err)
+	}
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(sockAddr))
+	if err != nil {
+		return fmt.Errorf("unix upstream_transport directory of %q does not exist", sockAddr)
+	}
+	rel, err := filepath.Rel(realRun, filepath.Join(realParent, filepath.Base(sockAddr)))
+	if err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("unix upstream_transport address %q must be inside plugin run directory", sockAddr)
+	}
+	fi, err := os.Lstat(sockAddr)
+	if err != nil {
+		return fmt.Errorf("stat unix upstream_transport socket %q: %w", sockAddr, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("unix upstream_transport %q must be a regular unix domain socket (not a symlink)", sockAddr)
+	}
+	return nil
+}
+
+func (i *Instance) bridgeEgressPolicy() core.EgressPolicy {
+	pol := i.egressPolicy()
+	if !i.settings.Load().grants.Has("exec") {
+		pol.Net = false
+	}
+	return pol
 }
 
 // hostServerOptions are the options of the broker server besides go-plugin's
@@ -552,6 +671,7 @@ func (i *Instance) killProc(p *proc, graceful bool) {
 	if p == nil {
 		return
 	}
+	p.unregisterTransport()
 	if p.stopWatch != nil {
 		p.stopWatch()
 	}
@@ -699,6 +819,12 @@ func (i *Instance) Refresh(ctx context.Context) error {
 	p := i.proc.Load()
 	if p == nil {
 		return nil
+	}
+	if !st.grants.Has("exec") || !st.grants.Has("net") {
+		p.unregisterTransport()
+	}
+	if (p.limits.Net && !st.grants.Has("net")) || (p.limits.Exec != "" && !st.grants.Has("exec")) {
+		i.requestRestart("permission_revoked")
 	}
 	if applied := p.configured.Load(); applied != nil && applied.fingerprint == st.fingerprint {
 		return nil
