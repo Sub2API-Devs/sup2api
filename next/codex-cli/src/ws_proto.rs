@@ -13,6 +13,9 @@ pub const WS_FRAGMENT_SIZE: usize = 1024 * 1024;
 /// RFC 7692 handshake offer matching `tungstenite` (`features = ["deflate"]`).
 pub const PERMESSAGE_DEFLATE_OFFER: &str = "permessage-deflate; client_max_window_bits";
 
+/// Maximum inbound WebSocket frame/message size (64 MiB, matching `tungstenite` default).
+pub const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const DEFLATE_SYNC_TRAILER: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
@@ -171,6 +174,7 @@ where
     (
         WsReader {
             reader: rd,
+            role,
             buf,
             frag_opcode: None,
             frag_compressed: false,
@@ -212,6 +216,9 @@ impl WsInflater {
             in_pos += consumed;
 
             if produced > 0 {
+                if out.len().saturating_add(produced) > MAX_WS_MESSAGE_BYTES {
+                    return Err("decompressed WebSocket message exceeds 64 MiB".to_string());
+                }
                 out.extend_from_slice(&chunk[..produced]);
             }
 
@@ -282,6 +289,7 @@ impl WsDeflater {
 
 pub struct WsReader<R> {
     reader: R,
+    role: WsRole,
     buf: BytesMut,
     frag_opcode: Option<u8>,
     frag_compressed: bool,
@@ -322,6 +330,10 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
         let masked = (b1 & 0x80) != 0;
         let len7 = (b1 & 0x7F) as usize;
 
+        if self.role == WsRole::Client && masked {
+            return Err("received masked WebSocket frame from server".to_string());
+        }
+
         if opcode >= 0x8 {
             if !fin {
                 return Err("fragmented WebSocket control frame".to_string());
@@ -355,6 +367,9 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
             }
             n => n,
         };
+        if payload_len > MAX_WS_MESSAGE_BYTES {
+            return Err("WebSocket frame exceeds 64 MiB".to_string());
+        }
 
         let mask_key = if masked {
             let m = self
@@ -451,6 +466,9 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
                     let Some(orig_opcode) = self.frag_opcode else {
                         return Err("unexpected WebSocket continuation frame".to_string());
                     };
+                    if self.frag_buf.len().saturating_add(payload.len()) > MAX_WS_MESSAGE_BYTES {
+                        return Err("fragmented WebSocket message exceeds 64 MiB".to_string());
+                    }
                     self.frag_buf.extend_from_slice(&payload);
                     if fin {
                         self.frag_opcode = None;

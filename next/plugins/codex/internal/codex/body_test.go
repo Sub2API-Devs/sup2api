@@ -501,3 +501,64 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		}
 	}
 }
+
+func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
+	p := newTestPlugin(testEndpoints("https://chatgpt.com"))
+	acc1 := credentials{AccessToken: "at-1", ChatGPTAccountID: "acct-1", InstallationID: "11111111-1111-4111-8111-111111111111"}
+	acc2 := credentials{AccessToken: "at-2", ChatGPTAccountID: "acct-2", InstallationID: "22222222-2222-4222-8222-222222222222"}
+
+	// Late-2026 UUIDv7 thread & msg_input IDs:
+	rawThr := "019ab740-0288-7333-8444-555566667777"
+	rawMsgInput := "msg_input_019ab740-02ec-7555-8666-777788889999"
+	inbound := map[string]string{
+		"session-id":                             "memory_consolidation:" + rawThr,
+		"thread-id":                              rawThr,
+		"x-codex-window-id":                      rawThr + ":2",
+		"x-codex-turn-state":                     "http-sticky-ts-99",
+		"x-openai-internal-codex-responses-lite": "true",
+		"traceparent":                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"tracestate":                             "vendor=ok",
+	}
+	reqBody := []byte(`{"model":"gpt-6-sol","input":[{"id":"` + rawMsgInput + `","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"stateless"}]}]}`)
+
+	h1, b1, err := p.buildResponsesPayloadWithHeaders(acc1, 10, 5, inbound, "", reqBody, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, b2, err := p.buildResponsesPayloadWithHeaders(acc2, 20, 5, inbound, "", reqBody, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if h1["thread-id"] == h2["thread-id"] || h1["session-id"] == h2["session-id"] {
+		t.Fatalf("inbound thread-id/session-id not isolated across accounts: h1=%v h2=%v", h1, h2)
+	}
+	if h1["x-codex-turn-state"] != "http-sticky-ts-99" ||
+		h1["x-openai-internal-codex-responses-lite"] != "true" ||
+		h1["x-openai-memgen-request"] != "true" ||
+		h1["traceparent"] != inbound["traceparent"] ||
+		h1["tracestate"] != inbound["tracestate"] {
+		t.Fatalf("inbound HTTP Codex headers lost: %v", h1)
+	}
+
+	g1 := gjson.ParseBytes(b1)
+	g2 := gjson.ParseBytes(b2)
+	id0Acc1 := g1.Get("input.0.id").Str
+	id0Acc2 := g2.Get("input.0.id").Str
+	id1Acc1 := g1.Get("input.1.id").Str
+	if !strings.HasPrefix(id0Acc1, "msg_input_019ab740-02ec-7") || id0Acc1 == rawMsgInput || id0Acc1 == id0Acc2 {
+		t.Fatalf("msg_input_<uuidv7> not salted per account: raw=%q acc1=%q acc2=%q", rawMsgInput, id0Acc1, id0Acc2)
+	}
+	if !strings.HasPrefix(id1Acc1, "msg_input_") {
+		t.Fatalf("stateless user message did not receive msg_input_<uuidv7>: %q", id1Acc1)
+	}
+
+	// Verify context_window_id timestamp >= thread_id timestamp even for late-2026 UUIDv7 threads!
+	tm1 := gjson.Parse(h1["x-codex-turn-metadata"])
+	thrBytes, _, ok1 := parseUUIDBytes(h1["thread-id"])
+	ctxBytes, _, ok2 := parseUUIDBytes(tm1.Get("context_window_id").Str)
+	if !ok1 || !ok2 || extractUUIDv7TimestampMs(ctxBytes) < extractUUIDv7TimestampMs(thrBytes) {
+		t.Fatalf("context_window_id timestamp (%d) < thread_id timestamp (%d)",
+			extractUUIDv7TimestampMs(ctxBytes), extractUUIDv7TimestampMs(thrBytes))
+	}
+}

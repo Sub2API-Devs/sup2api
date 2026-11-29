@@ -1,7 +1,8 @@
 // Package codextransport bridges Codex outbound HTTP and WebSocket traffic
 // through the official-aligned Rust transport binary (`sub2api-codex-cli`),
-// matching `codex-rs` TLS fingerprints, HTTP/2 settings, zstd request
-// compression, Cloudflare cookie affinity, and WebSocket framing.
+// matching `codex-rs` TLS fingerprints (OS native-tls HTTP/1.1 by default with
+// per-origin rustls HTTP/2 fallback, and pure rustls HTTP/1.1 for WebSocket),
+// zstd request compression, Cloudflare cookie affinity, and WebSocket framing.
 package codextransport
 
 import (

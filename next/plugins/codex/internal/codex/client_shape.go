@@ -15,6 +15,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 )
 
 // Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.172.0):
@@ -72,6 +74,9 @@ var knownTurnMetadataKeys = map[string]bool{
 	"turn_started_at_unix_ms":        true,
 	"model":                          true,
 	"reasoning_effort":               true,
+	"agent_name":                     true,
+	"sandbox_mode":                   true,
+	"codex_version":                  true,
 	"workspaces":                     true,
 	"tool_namespaces_info":           true,
 }
@@ -239,7 +244,7 @@ func parseLinuxOSRelease(content string) string {
 	case id == "debian":
 		distro = "Debian"
 	case id == "alpine":
-		distro = "Alpine"
+		distro = "Alpine Linux"
 	case id == "arch":
 		distro = "Arch Linux"
 	case id == "fedora":
@@ -247,7 +252,7 @@ func parseLinuxOSRelease(content string) string {
 	case id == "centos":
 		distro = "CentOS"
 	case id == "rhel":
-		distro = "RedHatEnterprise"
+		distro = "Red Hat Enterprise Linux"
 	case id == "rocky":
 		distro = "Rocky Linux"
 	case id == "almalinux":
@@ -290,7 +295,9 @@ type turnIdentity struct {
 	Salt               string
 	ApiKeyID           int64
 	NowMs              int64
+	TurnTimestampMs    int64
 	RawClientThreadID  string
+	SessionPrefix      string
 	Sandbox            string
 	ExplicitSandbox    string
 	InstallationID     string
@@ -585,6 +592,21 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+func inboundHeader(headers map[string]string, name string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	if v, ok := headers[name]; ok {
+		return strings.TrimSpace(v)
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func deriveTurnIdentity(accountID, apiKeyID int64, body []byte) turnIdentity {
 	return deriveTurnIdentityAt(accountID, apiKeyID, "", body, 0)
 }
@@ -593,11 +615,24 @@ func deriveTurnIdentityWithInstall(accountID, apiKeyID int64, customInstallID st
 	return deriveTurnIdentityAt(accountID, apiKeyID, customInstallID, body, 0)
 }
 
-// deriveTurnIdentityAt derives all request UUIDs by salt-hashing any client-supplied
-// IDs (`client_metadata`, inner `x-codex-turn-metadata`, or `prompt_cache_key`)
-// under the account's fixed salt in a single unified entity namespace while
-// preserving UUIDv7 timestamp ordering and falling back cleanly for generic clients.
 func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, body []byte, nowMs int64) turnIdentity {
+	return deriveTurnIdentityFull(accountID, apiKeyID, customInstallID, nil, "", body, false, nowMs)
+}
+
+// deriveTurnIdentityFull derives all request UUIDs by salt-hashing any client-supplied
+// IDs (`client_metadata`, inner `x-codex-turn-metadata`, `prompt_cache_key`, or
+// inbound Codex HTTP/WS headers) under the account's fixed salt in a single unified
+// entity namespace while preserving UUIDv7 timestamp ordering and falling back cleanly
+// for generic clients.
+func deriveTurnIdentityFull(
+	accountID, apiKeyID int64,
+	customInstallID string,
+	inboundHeaders map[string]string,
+	sessionFP string,
+	body []byte,
+	ws bool,
+	nowMs int64,
+) turnIdentity {
 	salt, baseInstID := accountFixedSalt(accountID, customInstallID)
 	turnSeed := bodyDigestSeed(body)
 
@@ -606,19 +641,28 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 	var tm gjson.Result
 	if rawTM := cm.Get("x-codex-turn-metadata"); rawTM.Type == gjson.String && gjson.Valid(rawTM.Str) {
 		tm = gjson.Parse(rawTM.Str)
+	} else if hdrTM := inboundHeader(inboundHeaders, "x-codex-turn-metadata"); hdrTM != "" && gjson.Valid(hdrTM) {
+		tm = gjson.Parse(hdrTM)
 	}
 
-	clientInst := firstNonEmpty(cm.Get("x-codex-installation-id").Str, tm.Get("installation_id").Str)
-	clientSess := firstNonEmpty(cm.Get("session_id").Str, tm.Get("session_id").Str)
-	clientThr := firstNonEmpty(cm.Get("thread_id").Str, tm.Get("thread_id").Str)
-	clientTurn := firstNonEmpty(cm.Get("turn_id").Str, tm.Get("turn_id").Str)
-	clientWin := firstNonEmpty(cm.Get("x-codex-window-id").Str, tm.Get("window_id").Str)
-	clientCtxWin := strings.TrimSpace(tm.Get("context_window_id").Str)
+	hdrThr := inboundHeader(inboundHeaders, "thread-id")
+	hdrSess := inboundHeader(inboundHeaders, "session-id")
 	clientPCK := strings.TrimSpace(root.Get("prompt_cache_key").Str)
-	rawParentThread := firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str)
+
+	clientInst := firstNonEmpty(cm.Get("x-codex-installation-id").Str, tm.Get("installation_id").Str)
+	clientThr := firstNonEmpty(cm.Get("thread_id").Str, tm.Get("thread_id").Str, hdrThr)
+	bodySess := firstNonEmpty(cm.Get("session_id").Str, tm.Get("session_id").Str)
+	clientSess := bodySess
+	if clientSess == "" && (clientPCK == "" || hdrThr != "") {
+		clientSess = hdrSess
+	}
+	clientTurn := firstNonEmpty(cm.Get("turn_id").Str, tm.Get("turn_id").Str)
+	clientWin := firstNonEmpty(cm.Get("x-codex-window-id").Str, tm.Get("window_id").Str, inboundHeader(inboundHeaders, "x-codex-window-id"))
+	clientCtxWin := strings.TrimSpace(tm.Get("context_window_id").Str)
+	rawParentThread := firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str, inboundHeader(inboundHeaders, "x-codex-parent-thread-id"))
 	rawParentTurn := firstNonEmpty(cm.Get("parent_turn_id").Str, tm.Get("parent_turn_id").Str)
 	rawRootTurn := firstNonEmpty(cm.Get("root_turn_id").Str, tm.Get("root_turn_id").Str)
-	subagent := strings.TrimSpace(cm.Get("x-openai-subagent").Str)
+	subagent := firstNonEmpty(cm.Get("x-openai-subagent").Str, inboundHeader(inboundHeaders, "x-openai-subagent"))
 
 	instID := baseInstID
 	if clientInst != "" {
@@ -636,7 +680,7 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 		saltedRootTurn = saltedEntityUUIDv7(salt, apiKeyID, rawRootTurn, 0, nowMs)
 	}
 
-	// Reference start timestamp for stateless generated UUIDv7s so `threadTs < ctxWinTs < turnTs < startMs`.
+	// Reference start timestamp for stateless generated UUIDv7s so `threadTs <= ctxWinTs <= turnTs < startMs`.
 	refStartMs := nowMs
 	if tsField := tm.Get("turn_started_at_unix_ms"); tsField.Type == gjson.Number && tsField.Int() >= minPlausibleUUIDv7Ms {
 		refStartMs = tsField.Int()
@@ -652,6 +696,9 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 	convExplicitTs := statelessThrTs
 	if clientPCK != "" {
 		convFallback = "pck:" + clientPCK
+		convExplicitTs = 0
+	} else if ws && strings.TrimSpace(sessionFP) != "" {
+		convFallback = "wsfp:" + strings.TrimSpace(sessionFP)
 		convExplicitTs = 0
 	}
 
@@ -689,6 +736,10 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 	} else {
 		turnID = saltedEntityUUIDv7(salt, apiKeyID, "turn:"+turnSeed, statelessTurnTs, nowMs)
 	}
+	var turnTsMs int64
+	if parsedTurn, ver, ok := parseUUIDBytes(turnID); ok && ver == 7 {
+		turnTsMs = extractUUIDv7TimestampMs(parsedTurn)
+	}
 
 	winNum := 0
 	if n, ok := parseClientWindowSuffix(clientWin); ok {
@@ -698,17 +749,28 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 	}
 	winID := threadID + ":" + strconv.Itoa(winNum)
 
+	var threadTsMs int64
+	if parsedThr, ver, ok := parseUUIDBytes(threadID); ok && ver == 7 {
+		threadTsMs = extractUUIDv7TimestampMs(parsedThr)
+	}
 	var ctxWinID string
 	if clientCtxWin != "" {
 		ctxWinID = saltedEntityUUIDv7(salt, apiKeyID, clientCtxWin, 0, nowMs)
 	} else {
 		ctxExplicitTs := int64(0)
-		if clientThr == "" && clientSess == "" && clientPCK == "" {
+		if clientThr == "" && clientSess == "" && clientPCK == "" && !(ws && strings.TrimSpace(sessionFP) != "") {
 			ctxExplicitTs = statelessCtxTs
+		}
+		if threadTsMs >= minPlausibleUUIDv7Ms && ctxExplicitTs < threadTsMs {
+			ctxExplicitTs = threadTsMs + int64(winNum)*1000
+			if turnTsMs > threadTsMs && ctxExplicitTs >= turnTsMs {
+				ctxExplicitTs = threadTsMs
+			}
 		}
 		ctxWinID = saltedEntityUUIDv7(salt, apiKeyID, "ctxwin:"+winID, ctxExplicitTs, nowMs)
 	}
 
+	effSessionPrefix := sessPrefix
 	promptCacheKey := sessionID
 	headerSessionID := sessionID
 	if sessIsPrefixed && clientPCK == "" {
@@ -717,6 +779,7 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 	}
 	if clientPCK != "" {
 		if pfx, _, isPrefixed := splitPrefixedSessionKey(clientPCK); isPrefixed {
+			effSessionPrefix = pfx
 			promptCacheKey = saltSessionOrPrefixedID(salt, apiKeyID, clientPCK, 0, nowMs)
 			if subagent == "" || pfx == subagent || clientSess == "" || clientSess == clientPCK {
 				headerSessionID = promptCacheKey
@@ -726,11 +789,18 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 		}
 	}
 
+	rawClientThr := clientThr
+	if rawClientThr == "" && !sessIsPrefixed {
+		rawClientThr = clientSess
+	}
+
 	return turnIdentity{
 		Salt:               salt,
 		ApiKeyID:           apiKeyID,
 		NowMs:              nowMs,
-		RawClientThreadID:  clientThr,
+		TurnTimestampMs:    turnTsMs,
+		RawClientThreadID:  rawClientThr,
+		SessionPrefix:      effSessionPrefix,
 		InstallationID:     instID,
 		SessionID:          sessionID,
 		HeaderSessionID:    headerSessionID,
@@ -786,11 +856,19 @@ type mergedMetadata struct {
 	ParentThreadID string
 	TurnState      string
 	ResponsesLite  bool
+	MemgenRequest  bool
 	Traceparent    string
 	Tracestate     string
 }
 
-func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoningEffort string, inferredLite, ws bool, nowMs int64) mergedMetadata {
+func mergeClientMetadata(
+	existing gjson.Result,
+	inboundHeaders map[string]string,
+	ids turnIdentity,
+	model, reasoningEffort string,
+	inferredLite, ws bool,
+	nowMs int64,
+) mergedMetadata {
 	extra := make(map[string]string)
 	var rawTurnMeta, rawParentThread, rawParentTurn, rawRootTurn string
 	if existing.IsObject() {
@@ -816,6 +894,9 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 			return true
 		})
 	}
+	if strings.TrimSpace(rawTurnMeta) == "" {
+		rawTurnMeta = inboundHeader(inboundHeaders, "x-codex-turn-metadata")
+	}
 
 	var tmMap map[string]any
 	if trimmed := strings.TrimSpace(rawTurnMeta); trimmed != "" && gjson.Valid(trimmed) {
@@ -828,6 +909,9 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 			if s, ok := tmMap["parent_thread_id"].(string); ok {
 				rawParentThread = strings.TrimSpace(s)
 			}
+		}
+		if rawParentThread == "" {
+			rawParentThread = inboundHeader(inboundHeaders, "x-codex-parent-thread-id")
 		}
 		if rawParentThread != "" {
 			saltedParentThread = saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, rawParentThread, 0, nowMs)
@@ -869,13 +953,19 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 		nowMs,
 	)
 
-	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"])
-	turnState := strings.TrimSpace(extra["x-codex-turn-state"])
-	responsesLite := inferredLite || strings.EqualFold(strings.TrimSpace(extra["ws_request_header_x_openai_internal_codex_responses_lite"]), "true")
-	traceparent := firstNonEmpty(extra["ws_request_header_traceparent"], extra["traceparent"])
-	tracestate := firstNonEmpty(extra["ws_request_header_tracestate"], extra["tracestate"])
+	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent"))
+	turnState := firstNonEmpty(extra["x-codex-turn-state"], inboundHeader(inboundHeaders, "x-codex-turn-state"))
+	responsesLite := inferredLite ||
+		strings.EqualFold(strings.TrimSpace(extra["ws_request_header_x_openai_internal_codex_responses_lite"]), "true") ||
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true")
+	memgenRequest := ids.SessionPrefix == "memory_consolidation" ||
+		strings.EqualFold(strings.TrimSpace(extra["ws_request_header_x_openai_memgen_request"]), "true") ||
+		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-memgen-request"), "true")
+	traceparent := firstNonEmpty(extra["ws_request_header_traceparent"], extra["traceparent"], inboundHeader(inboundHeaders, "traceparent"))
+	tracestate := firstNonEmpty(extra["ws_request_header_tracestate"], extra["tracestate"], inboundHeader(inboundHeaders, "tracestate"))
 
-	cm := make(map[string]string, len(extra)+10)
+	cm := make(map[string]string, len(extra)+12)
 	for k, v := range extra {
 		cm[k] = v
 	}
@@ -885,6 +975,12 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 	cm["turn_id"] = ids.TurnID
 	cm["x-codex-window-id"] = ids.WindowID
 	cm["x-codex-turn-metadata"] = bodyTurnMeta
+	if subagent != "" {
+		cm["x-openai-subagent"] = subagent
+	}
+	if !strings.EqualFold(subagent, "guardian") && strings.TrimSpace(cm["guardian_credits_requested"]) == "" {
+		cm["guardian_credits_requested"] = "true"
+	}
 	if saltedParentThread != "" {
 		cm["x-codex-parent-thread-id"] = saltedParentThread
 	}
@@ -898,6 +994,7 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 	if ws {
 		delete(cm, "traceparent")
 		delete(cm, "tracestate")
+		delete(cm, "x-openai-memgen-request")
 		if traceparent != "" {
 			cm["ws_request_header_traceparent"] = traceparent
 		}
@@ -906,6 +1003,12 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 		}
 		if responsesLite {
 			cm["ws_request_header_x_openai_internal_codex_responses_lite"] = "true"
+		}
+		if memgenRequest {
+			cm["ws_request_header_x_openai_memgen_request"] = "true"
+		}
+		if turnState != "" && paramoverride.ValidHeaderValue(turnState) {
+			cm["x-codex-turn-state"] = turnState
 		}
 		if strings.TrimSpace(cm["x-codex-ws-stream-request-start-ms"]) == "" && nowMs > 0 {
 			cm["x-codex-ws-stream-request-start-ms"] = strconv.FormatInt(nowMs, 10)
@@ -917,6 +1020,8 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 		delete(cm, "x-codex-ws-stream-request-start-ms")
 		delete(cm, "x-codex-turn-state")
 		delete(cm, "ws_request_header_x_openai_internal_codex_responses_lite")
+		delete(cm, "ws_request_header_x_openai_memgen_request")
+		delete(cm, "x-openai-memgen-request")
 		delete(cm, "ws_request_header_traceparent")
 		delete(cm, "ws_request_header_tracestate")
 		delete(cm, "traceparent")
@@ -930,6 +1035,7 @@ func mergeClientMetadata(existing gjson.Result, ids turnIdentity, model, reasoni
 		ParentThreadID: saltedParentThread,
 		TurnState:      turnState,
 		ResponsesLite:  responsesLite,
+		MemgenRequest:  memgenRequest,
 		Traceparent:    traceparent,
 		Tracestate:     tracestate,
 	}

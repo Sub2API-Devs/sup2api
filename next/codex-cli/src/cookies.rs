@@ -179,26 +179,57 @@ impl ChatGptCookieStore {
         }
     }
 
+    #[cfg(test)]
     pub fn cookie_header_for_url(&self, scope: &str, url: &Url) -> Option<HeaderValue> {
+        self.merged_cookie_header_for_url(scope, url, None)
+    }
+
+    pub fn merged_cookie_header_for_url(
+        &self,
+        scope: &str,
+        url: &Url,
+        existing: Option<&str>,
+    ) -> Option<HeaderValue> {
+        let existing_trimmed = existing.map(str::trim).filter(|s| !s.is_empty());
         if !Self::is_trusted_chatgpt_url(url) {
-            return None;
+            return existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
         }
-        let host = url.host_str()?.to_ascii_lowercase();
-        let guard = self.by_scope_host.read().ok()?;
-        let jar = guard.get(&(scope.to_string(), host))?;
+        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+            return existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
+        };
+        let Ok(guard) = self.by_scope_host.read() else {
+            return existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
+        };
+        let Some(jar) = guard.get(&(scope.to_string(), host)) else {
+            return existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
+        };
         if jar.is_empty() {
-            return None;
+            return existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
         }
-        let mut keys: Vec<&String> = jar.keys().collect();
-        keys.sort();
+
+        let mut existing_names = std::collections::HashSet::new();
         let mut joined = String::new();
-        for (i, k) in keys.iter().enumerate() {
-            if i > 0 {
+        if let Some(ex) = existing_trimmed {
+            for pair in ex.split(';') {
+                if let Some((k, _)) = pair.split_once('=') {
+                    existing_names.insert(k.trim().to_string());
+                }
+            }
+            joined.push_str(ex.trim_end_matches(';').trim_end());
+        }
+
+        let mut keys: Vec<&String> = jar
+            .keys()
+            .filter(|k| !existing_names.contains(k.as_str()))
+            .collect();
+        keys.sort();
+        for k in keys {
+            if !joined.is_empty() {
                 joined.push_str("; ");
             }
             joined.push_str(k);
             joined.push('=');
-            joined.push_str(&jar[*k]);
+            joined.push_str(&jar[k]);
         }
         HeaderValue::from_str(&joined).ok()
     }

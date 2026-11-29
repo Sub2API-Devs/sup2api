@@ -1181,6 +1181,10 @@ fn rewrite_gateway_ws_client_frame(
     let Ok(mut out_val) = serde_json::from_slice::<Value>(&built.body) else {
         return String::from_utf8(built.body).unwrap_or_else(|_| raw_txt.to_string());
     };
+    let has_prev_resp = out_val
+        .get("previous_response_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
     if let Some(cm) = out_val
         .get_mut("client_metadata")
         .and_then(|v| v.as_object_mut())
@@ -1190,8 +1194,13 @@ fn rewrite_gateway_ws_client_frame(
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
+        let turn = cm
+            .get("turn_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         if let Ok(mut guard) = tracker.lock() {
-            if let Some(ts) = guard.state_for_thread(&thr) {
+            if let Some(ts) = guard.state_for_turn(&thr, &turn, has_prev_resp) {
                 cm.entry("x-codex-turn-state".to_string())
                     .or_insert(Value::String(ts));
             }
@@ -1731,8 +1740,9 @@ mod tests {
         let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_addr = up_listener.local_addr().unwrap();
 
+        type SeenConsumeList = Vec<(String, Option<String>)>;
         let drop_first_consume = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let seen_consume_ids: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
+        let seen_consume_ids: Arc<std::sync::Mutex<SeenConsumeList>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
 
         let drop_cl = drop_first_consume.clone();

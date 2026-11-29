@@ -47,6 +47,28 @@ var unsupportedFields = []string{
 	"response_format",
 	"seed",
 	"web_search_options",
+	"conversation",
+	"conversation_id",
+	"moderation",
+	"context_management",
+}
+
+// PassHeaders matches `manifest.json` `passHeaders` on both Codex account
+// types. Every header listed here is either populated with its salted/validated
+// official value or explicitly cleared via `Upstream.RemoveHeader` so operator
+// passthrough never leaks raw client headers.
+var PassHeaders = []string{
+	"session-id",
+	"thread-id",
+	"x-codex-window-id",
+	"x-codex-turn-metadata",
+	"x-codex-turn-state",
+	"x-codex-parent-thread-id",
+	"x-openai-subagent",
+	"x-openai-memgen-request",
+	"x-openai-internal-codex-responses-lite",
+	"traceparent",
+	"tracestate",
 }
 
 // baseAuthHeaders returns the base authorization and client-identity headers
@@ -93,24 +115,24 @@ func (p *Plugin) responsesHeaders(
 	}
 	if info.subagent != "" && paramoverride.ValidHeaderValue(info.subagent) {
 		h["x-openai-subagent"] = info.subagent
-		if info.subagent == "memory_consolidation" {
-			h["x-openai-memgen-request"] = "true"
-		}
+	}
+	if info.memgenRequest {
+		h["x-openai-memgen-request"] = "true"
 	}
 	if info.parentThreadID != "" && paramoverride.ValidHeaderValue(info.parentThreadID) {
 		h["x-codex-parent-thread-id"] = info.parentThreadID
-	}
-	if info.traceparent != "" && paramoverride.ValidHeaderValue(info.traceparent) {
-		h["traceparent"] = info.traceparent
-	}
-	if info.tracestate != "" && paramoverride.ValidHeaderValue(info.tracestate) {
-		h["tracestate"] = info.tracestate
 	}
 	if ws {
 		h["openai-beta"] = WebSocketBeta
 	} else {
 		h["accept"] = "text/event-stream"
 		h["content-type"] = "application/json"
+		if info.traceparent != "" && paramoverride.ValidHeaderValue(info.traceparent) {
+			h["traceparent"] = info.traceparent
+		}
+		if info.tracestate != "" && paramoverride.ValidHeaderValue(info.tracestate) {
+			h["tracestate"] = info.tracestate
+		}
 		if info.turnState != "" && paramoverride.ValidHeaderValue(info.turnState) {
 			h["x-codex-turn-state"] = info.turnState
 		}
@@ -182,17 +204,25 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	headers, body, err := p.buildResponsesPayload(
+	headers, body, err := p.buildResponsesPayloadWithHeaders(
 		c,
 		in.GetAccount().GetId(),
 		in.GetMeta().GetApiKeyId(),
+		in.GetInboundHeaders(),
+		in.GetMeta().GetSessionFingerprint(),
 		in.GetBody(),
 		ws,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return u.HeaderMap(headers).Body(body).Model(upstreamModel(in)).Build()
+	u.HeaderMap(headers)
+	for _, name := range PassHeaders {
+		if headers[name] == "" {
+			u.RemoveHeader(name)
+		}
+	}
+	return u.Body(body).Model(upstreamModel(in)).Build()
 }
 
 func (p *Plugin) buildResponsesPayload(
@@ -201,11 +231,22 @@ func (p *Plugin) buildResponsesPayload(
 	rawBody []byte,
 	ws bool,
 ) (map[string]string, []byte, error) {
+	return p.buildResponsesPayloadWithHeaders(c, accountID, apiKeyID, nil, "", rawBody, ws)
+}
+
+func (p *Plugin) buildResponsesPayloadWithHeaders(
+	c credentials,
+	accountID, apiKeyID int64,
+	inboundHeaders map[string]string,
+	sessionFP string,
+	rawBody []byte,
+	ws bool,
+) (map[string]string, []byte, error) {
 	nowMs := p.currentTime().UnixMilli()
 	a := p.agent(c)
-	ids := deriveTurnIdentityAt(accountID, apiKeyID, c.InstallationID, rawBody, nowMs)
+	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, sessionFP, rawBody, ws, nowMs)
 	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
-	body, info, err := codexBodyWithIdentityAt(rawBody, ws, ids, nowMs)
+	body, info, err := codexBodyWithIdentityAndHeadersAt(rawBody, inboundHeaders, ws, ids, nowMs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,6 +281,7 @@ type bodyInfo struct {
 	parentThreadID string
 	turnState      string
 	responsesLite  bool
+	memgenRequest  bool
 	traceparent    string
 	tracestate     string
 }
@@ -258,6 +300,16 @@ func codexBodyWithIdentity(body []byte, ws bool, ids turnIdentity) ([]byte, body
 }
 
 func codexBodyWithIdentityAt(body []byte, ws bool, ids turnIdentity, nowMs int64) ([]byte, bodyInfo, error) {
+	return codexBodyWithIdentityAndHeadersAt(body, nil, ws, ids, nowMs)
+}
+
+func codexBodyWithIdentityAndHeadersAt(
+	body []byte,
+	inboundHeaders map[string]string,
+	ws bool,
+	ids turnIdentity,
+	nowMs int64,
+) ([]byte, bodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
 		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, "the request body is not a JSON object")
@@ -291,7 +343,7 @@ func codexBodyWithIdentityAt(body []byte, ws bool, ids turnIdentity, nowMs int64
 		reasoningEffort = strings.TrimSpace(re.Str)
 	}
 	inferredLite := strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")
-	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), ids, model, reasoningEffort, inferredLite, ws, nowMs)
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite, ws, nowMs)
 
 	for _, f := range unsupportedFields {
 		d.Delete(f)
@@ -359,6 +411,7 @@ func codexBodyWithIdentityAt(body []byte, ws bool, ids turnIdentity, nowMs int64
 		parentThreadID: mergedMeta.ParentThreadID,
 		turnState:      mergedMeta.TurnState,
 		responsesLite:  mergedMeta.ResponsesLite,
+		memgenRequest:  mergedMeta.MemgenRequest,
 		traceparent:    mergedMeta.Traceparent,
 		tracestate:     mergedMeta.Tracestate,
 	}, nil
@@ -407,7 +460,8 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 			d.Replace(input, []byte("[]"))
 			return
 		}
-		userItem := roleMessageItem("user", input.Str)
+		userID := "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "msg_input:0:"+bodyDigestSeed([]byte(input.Str)), ids.TurnTimestampMs, ids.NowMs)
+		userItem := roleMessageItemWithID("user", input.Str, userID)
 		if devPrefix != nil {
 			d.Replace(input, wrapTwoArray(devPrefix, userItem))
 			return
@@ -417,7 +471,7 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 	case input.IsObject():
 		objSlice := sliceOfResult(src, input)
 		editedObj, err := jsonedit.Edit(objSlice, func(sub *jsonedit.Doc) {
-			rewriteInputElement(sub, sub.Root(), ids)
+			rewriteInputElement(sub, objSlice, sub.Root(), 0, ids)
 		})
 		if err != nil {
 			editedObj = objSlice
@@ -430,15 +484,19 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 
 	case input.IsArray():
 		if devPrefix == nil {
+			idx := 0
 			jsonedit.EachElement(input, func(item gjson.Result) {
-				rewriteInputElement(d, item, ids)
+				rewriteInputElement(d, src, item, idx, ids)
+				idx++
 			})
 			return
 		}
 		arrSlice := sliceOfResult(src, input)
 		editedArr, err := jsonedit.Edit(arrSlice, func(sub *jsonedit.Doc) {
+			idx := 0
 			jsonedit.EachElement(sub.Root(), func(item gjson.Result) {
-				rewriteInputElement(sub, item, ids)
+				rewriteInputElement(sub, arrSlice, item, idx, ids)
+				idx++
 			})
 		})
 		if err != nil {
@@ -455,47 +513,96 @@ func sliceOfResult(src []byte, r gjson.Result) []byte {
 	return []byte(r.Raw)
 }
 
-func rewriteInputElement(d *jsonedit.Doc, item gjson.Result, ids turnIdentity) {
+func rewriteInputElement(d *jsonedit.Doc, src []byte, item gjson.Result, idx int, ids turnIdentity) {
 	if role, ok := systemRole(item); ok {
 		d.Replace(role, []byte(`"developer"`))
 	}
-	rewriteInputItemID(d, item, ids)
+	rewriteInputItemID(d, src, item, idx, ids)
 }
 
-// rewriteInputItemID keeps client-allocated `ResponseItemId`s (`msg_<uuidv5>`,
-// `at_<uuidv5>`, `cu_<uuidv7>`, client `msg_<uuidv7>`) consistent with the salted
-// `ids.ThreadID` and isolated per account, while leaving server/assistant items untouched.
-func rewriteInputItemID(d *jsonedit.Doc, item gjson.Result, ids turnIdentity) {
+// rewriteInputItemID keeps client-allocated `ResponseItemId`s (`msg_input_<uuid>`,
+// `msg_<uuidv5>`, `at_<uuidv5>`, `cu_<uuidv7>`, client `msg_<uuidv7>`) consistent
+// with the salted `ids.ThreadID` and isolated per account, assigns deterministic
+// official item IDs when client items omit `id`, and leaves server/assistant items untouched.
+func rewriteInputItemID(d *jsonedit.Doc, src []byte, item gjson.Result, idx int, ids turnIdentity) {
 	if !item.IsObject() || !isClientAllocatedInputItem(item) {
 		return
 	}
 	idRes := item.Get("id")
+	if !idRes.Exists() || idRes.Type == gjson.Null {
+		if genID := defaultClientItemID(src, item, idx, ids); genID != "" {
+			d.Object(item).Set("id", []byte(strconv.Quote(genID)))
+		}
+		return
+	}
 	if idRes.Type != gjson.String {
 		return
 	}
-	kind, uuidPart, ok := strings.Cut(idRes.Str, "_")
-	if !ok || !isClientItemPrefix(kind) {
+	prefix, uuidPart, ok := splitClientItemID(idRes.Str)
+	if !ok {
 		return
 	}
 	_, ver, validUUID := parseUUIDBytes(uuidPart)
-	if !validUUID || (ver != 5 && ver != 7) {
+	if !validUUID || (ver != 4 && ver != 5 && ver != 7) {
 		return
 	}
 
 	var newUUID string
 	switch ver {
 	case 5:
-		newUUID = recomputeClientItemUUIDv5(kind, uuidPart, item, ids)
+		newUUID = recomputeClientItemUUIDv5(prefix, uuidPart, item, ids)
 	case 7:
 		newUUID = saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, uuidPart, 0, ids.NowMs)
+	case 4:
+		newUUID = saltedUUIDv4(ids.Salt, ids.ApiKeyID, "item", uuidPart)
 	}
 	if newUUID != "" {
-		d.Replace(idRes, []byte(strconv.Quote(kind+"_"+newUUID)))
+		d.Replace(idRes, []byte(strconv.Quote(prefix+newUUID)))
 	}
 }
 
-func isClientItemPrefix(kind string) bool {
-	return kind == "msg" || kind == "at" || kind == "cu"
+func splitClientItemID(raw string) (prefix, uuidPart string, ok bool) {
+	for _, p := range []string{"msg_input_", "msg_", "at_", "cu_"} {
+		if strings.HasPrefix(raw, p) {
+			return p, raw[len(p):], true
+		}
+	}
+	return "", "", false
+}
+
+func defaultClientItemID(src []byte, item gjson.Result, idx int, ids turnIdentity) string {
+	switch item.Get("type").Str {
+	case "additional_tools":
+		toolsRaw := compactOrRawJSON([]byte(item.Get("tools").Raw))
+		return "at_" + threadContentUUIDv5(ids.ThreadID, toolsRaw)
+	case "configuration_update":
+		seed := "cu:" + strconv.Itoa(idx) + ":" + bodyDigestSeed(sliceOfResult(src, item))
+		return "cu_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, ids.TurnTimestampMs, ids.NowMs)
+	case "", "message":
+		switch item.Get("role").Str {
+		case "developer", "system":
+			content := item.Get("content")
+			if content.Type == gjson.String && len(content.Raw) <= bodyHashSampleBytes {
+				return "msg_" + threadContentUUIDv5(ids.ThreadID, []byte(content.Str))
+			}
+			if content.IsArray() && len(content.Raw) <= bodyHashSampleBytes {
+				return "msg_" + threadContentUUIDv5(ids.ThreadID, []byte(extractMessageInputText(content)))
+			}
+			return "msg_" + threadContentUUIDv5(ids.ThreadID, []byte(bodyDigestSeed(sliceOfResult(src, item))))
+		case "user":
+			seed := "msg_input:" + strconv.Itoa(idx) + ":" + bodyDigestSeed(sliceOfResult(src, item))
+			return "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, ids.TurnTimestampMs, ids.NowMs)
+		}
+	}
+	return ""
+}
+
+func compactOrRawJSON(raw []byte) []byte {
+	var buf bytes.Buffer
+	if len(raw) > 0 && json.Compact(&buf, raw) == nil {
+		return buf.Bytes()
+	}
+	return raw
 }
 
 func isClientAllocatedInputItem(item gjson.Result) bool {
@@ -517,18 +624,23 @@ func isClientAllocatedInputItem(item gjson.Result) bool {
 	return false
 }
 
-func recomputeClientItemUUIDv5(kind, uuidPart string, item gjson.Result, ids turnIdentity) string {
+func recomputeClientItemUUIDv5(prefix, uuidPart string, item gjson.Result, ids turnIdentity) string {
 	if ids.RawClientThreadID != "" {
-		switch kind {
-		case "msg":
+		switch prefix {
+		case "msg_":
 			txt := extractMessageInputText(item.Get("content"))
 			if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, []byte(txt))) {
 				return threadContentUUIDv5(ids.ThreadID, []byte(txt))
 			}
-		case "at":
+		case "at_":
 			if toolsRes := item.Get("tools"); toolsRes.Exists() {
-				if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, []byte(toolsRes.Raw))) {
-					return threadContentUUIDv5(ids.ThreadID, []byte(toolsRes.Raw))
+				raw := []byte(toolsRes.Raw)
+				if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, raw)) {
+					return threadContentUUIDv5(ids.ThreadID, raw)
+				}
+				compacted := compactOrRawJSON(raw)
+				if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, compacted)) {
+					return threadContentUUIDv5(ids.ThreadID, compacted)
 				}
 			}
 		}

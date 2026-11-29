@@ -74,12 +74,13 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-routing-hint":                   keptAbove + "; Codex model/tier routing hint",
 	"x-codex-exclude":                        keptAbove + "; Codex response exclusions",
 	"x-codex-exclude-stream-fields":          keptAbove + "; Codex stream field exclusions",
-	"x-openai-subagent":                      keptAbove + "; Codex subagent role from client_metadata",
-	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata",
+	"x-openai-subagent":                      keptAbove + "; Codex subagent role from client_metadata or inbound header",
+	"x-openai-memgen-request":                keptAbove + "; Codex memory consolidation marker",
+	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata or inbound header",
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
-	"traceparent":                            keptAbove + "; W3C traceparent from client_metadata on HTTP",
-	"tracestate":                             keptAbove + "; W3C tracestate from client_metadata on HTTP",
+	"traceparent":                            keptAbove + "; W3C traceparent on HTTP",
+	"tracestate":                             keptAbove + "; W3C tracestate on HTTP",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {

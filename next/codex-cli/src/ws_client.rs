@@ -175,7 +175,7 @@ pub async fn connect_upstream_ws(
     );
     req_bytes.extend_from_slice(format!("Sec-WebSocket-Key: {sec_key}\r\n").as_bytes());
 
-    let mut has_cookie = false;
+    let mut existing_cookies: Vec<String> = Vec::new();
     let mut has_ws_extensions = false;
     for (name, value) in &spec.headers {
         let hn = HeaderName::from_bytes(name.trim().as_bytes())
@@ -191,24 +191,50 @@ pub async fn connect_upstream_ws(
             continue;
         }
         if hn == header::COOKIE {
-            has_cookie = true;
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                existing_cookies.push(trimmed.to_string());
+            }
+            continue;
         } else if hn == header::SEC_WEBSOCKET_EXTENSIONS {
             has_ws_extensions = true;
         }
         let hv = HeaderValue::from_str(value)
             .map_err(|e| format!("invalid header value for {name:?}: {e}"))?;
-        req_bytes.extend_from_slice(hn.as_str().as_bytes());
+        let wire_name: &[u8] = if hn == header::ORIGIN {
+            b"Origin"
+        } else if hn == header::SEC_WEBSOCKET_PROTOCOL {
+            b"Sec-WebSocket-Protocol"
+        } else {
+            hn.as_str().as_bytes()
+        };
+        req_bytes.extend_from_slice(wire_name);
         req_bytes.extend_from_slice(b": ");
         req_bytes.extend_from_slice(hv.as_bytes());
         req_bytes.extend_from_slice(b"\r\n");
     }
     if !has_ws_extensions {
-        req_bytes.extend_from_slice(b"Sec-WebSocket-Extensions: ");
+        req_bytes.extend_from_slice(b"sec-websocket-extensions: ");
         req_bytes.extend_from_slice(PERMESSAGE_DEFLATE_OFFER.as_bytes());
         req_bytes.extend_from_slice(b"\r\n");
     }
-    if !has_cookie && !spec.ephemeral {
-        if let Some(cookie_hv) = cookies.cookie_header_for_url(&scope, &target_url) {
+    let joined_existing_cookie = if existing_cookies.is_empty() {
+        None
+    } else {
+        Some(existing_cookies.join("; "))
+    };
+    if !spec.ephemeral {
+        if let Some(cookie_hv) = cookies.merged_cookie_header_for_url(
+            &scope,
+            &target_url,
+            joined_existing_cookie.as_deref(),
+        ) {
+            req_bytes.extend_from_slice(b"cookie: ");
+            req_bytes.extend_from_slice(cookie_hv.as_bytes());
+            req_bytes.extend_from_slice(b"\r\n");
+        }
+    } else if let Some(ref ex) = joined_existing_cookie {
+        if let Ok(cookie_hv) = HeaderValue::from_str(ex) {
             req_bytes.extend_from_slice(b"cookie: ");
             req_bytes.extend_from_slice(cookie_hv.as_bytes());
             req_bytes.extend_from_slice(b"\r\n");
@@ -254,6 +280,7 @@ pub async fn connect_upstream_ws(
 
     let meta = HttpResponseMeta {
         status,
+        version: "HTTP/1.1".to_string(),
         headers: response_headers_vec(&resp_headers),
     };
 
@@ -414,7 +441,6 @@ async fn dial_direct(addrs: &[std::net::SocketAddr]) -> Result<BoxedStream, Stri
     for addr in addrs {
         match TcpStream::connect(addr).await {
             Ok(stream) => {
-                let _ = stream.set_nodelay(true);
                 return Ok(BoxedStream(Box::new(stream)));
             }
             Err(e) => last_err = Some(e),

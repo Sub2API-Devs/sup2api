@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
+use ring::digest::{digest, SHA256};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
@@ -11,6 +12,7 @@ use tokio::net::lookup_host;
 use url::Url;
 
 static PROVIDER_INIT: OnceLock<()> = OnceLock::new();
+static RUSTLS_CONFIGS: OnceLock<RwLock<HashMap<u64, Arc<ClientConfig>>>> = OnceLock::new();
 
 pub fn ensure_rustls_crypto_provider() {
     PROVIDER_INIT.get_or_init(|| {
@@ -18,67 +20,29 @@ pub fn ensure_rustls_crypto_provider() {
     });
 }
 
-/// Reads optional custom CA PEM bytes from `CODEX_CA_CERTIFICATE`,
-/// `SSL_CERT_FILE`, and any custom directories in `SSL_CERT_DIR` (matching
-/// `codex-rs/http-client/src/custom_ca.rs` plus `SSL_CERT_DIR` support).
+/// Reads optional custom CA PEM bytes from `CODEX_CA_CERTIFICATE`, falling
+/// back to `SSL_CERT_FILE` when `CODEX_CA_CERTIFICATE` is unset or blank
+/// (matching `codex-rs/http-client/src/custom_ca.rs`).
 pub fn load_custom_ca_pem() -> Result<Option<Vec<u8>>, String> {
-    let mut combined = Vec::new();
-
     for var in ["CODEX_CA_CERTIFICATE", "SSL_CERT_FILE"] {
         if let Ok(val) = env::var(var) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 let bytes = fs::read(trimmed)
                     .map_err(|e| format!("read custom CA file {trimmed} ({var}): {e}"))?;
-                combined.extend_from_slice(&bytes);
-                combined.push(b'\n');
+                return Ok(Some(bytes));
             }
         }
     }
-
-    if let Ok(dir_val) = env::var("SSL_CERT_DIR") {
-        let trimmed = dir_val.trim();
-        if !trimmed.is_empty() {
-            for dir in env::split_paths(trimmed) {
-                if dir == Path::new("/etc/ssl/certs") {
-                    continue;
-                }
-                append_dir_pem_certs(&dir, &mut combined);
-            }
-        }
-    }
-
-    if combined.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(combined))
-    }
+    Ok(None)
 }
 
-fn append_dir_pem_certs(dir: &Path, out: &mut Vec<u8>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+pub fn hash_custom_ca(pem: Option<&[u8]>) -> u64 {
+    let Some(bytes) = pem else {
+        return 0;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "pem" | "crt" | "cer") {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(&path) {
-            if bytes.windows(11).any(|w| w == b"-----BEGIN ") {
-                out.extend_from_slice(&bytes);
-                out.push(b'\n');
-            }
-        }
-    }
+    let sum = digest(&SHA256, bytes);
+    u64::from_le_bytes(sum.as_ref()[..8].try_into().unwrap())
 }
 
 pub fn parse_pem_certs(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
@@ -121,25 +85,43 @@ fn load_os_native_roots(root_store: &mut RootCertStore) {
     }
 }
 
-/// Builds a pure-rustls `ClientConfig` with OS native root certificates plus
-/// Mozilla WebPKI roots and any custom CA bundle, with empty ALPN (never
-/// advertising `h2`, matching `codex-websocket-client`).
+/// Builds (and caches per custom CA bundle) a pure-rustls `ClientConfig` with
+/// OS native root certificates plus Mozilla WebPKI roots and any custom CA
+/// bundle, with empty ALPN (never advertising `h2`, matching
+/// `codex-websocket-client`) and shared `ClientSessionMemoryCache` for TLS 1.3
+/// PSK session resumption across WebSocket reconnects.
 pub fn build_rustls_client_config() -> Result<Arc<ClientConfig>, String> {
     ensure_rustls_crypto_provider();
+    let custom_pem = load_custom_ca_pem()?;
+    let ca_hash = hash_custom_ca(custom_pem.as_deref());
+    let cache = RUSTLS_CONFIGS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some(cfg) = guard.get(&ca_hash) {
+            return Ok(cfg.clone());
+        }
+    }
+
     let mut root_store = RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     load_os_native_roots(&mut root_store);
-    if let Some(pem) = load_custom_ca_pem()? {
-        for cert in parse_pem_certs(&pem)? {
+    if let Some(ref pem) = custom_pem {
+        for cert in parse_pem_certs(pem)? {
             root_store
                 .add(cert)
                 .map_err(|e| format!("add custom CA certificate to root store: {e}"))?;
         }
     }
-    let cfg = ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
+    let cfg = Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    );
+    if let Ok(mut guard) = cache.write() {
+        if guard.len() < 32 {
+            guard.insert(ca_hash, cfg.clone());
+        }
+    }
+    Ok(cfg)
 }
 
 /// Matches connection-time TLS protocol negotiation failures that trigger

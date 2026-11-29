@@ -670,9 +670,11 @@ async fn exchange_authorization_code(
     serde_json::from_slice(&bytes).map_err(|e| format!("decode OAuth token response: {e}"))
 }
 
+type CallbackSenderSlot = Arc<std::sync::Mutex<Option<oneshot::Sender<Result<String, String>>>>>;
+
 fn spawn_callback_listener(
     listener: TcpListener,
-    tx_slot: Arc<std::sync::Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
+    tx_slot: CallbackSenderSlot,
     expected_state: String,
 ) {
     tokio::spawn(async move {
@@ -1071,6 +1073,7 @@ pub struct AuthSession {
 }
 
 impl AuthSession {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         account: StoredAccount,
         auth_file: Option<PathBuf>,

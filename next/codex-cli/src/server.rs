@@ -206,6 +206,7 @@ async fn handle_http_proxy(state: Arc<BridgeState>, req: Request<Incoming>) -> R
 
     let meta = HttpResponseMeta {
         status: upstream_resp.status().as_u16(),
+        version: format!("{:?}", upstream_resp.version()),
         headers: response_headers_vec(upstream_resp.headers()),
     };
     let meta_hv = match encode_resp_meta(&meta) {
@@ -250,6 +251,18 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-turn-state"))
                 .map(|(_, v)| v.clone());
+            let conn_thread_id = spec
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("thread-id"))
+                .map(|(_, v)| v.trim().to_string())
+                .unwrap_or_default();
+            let conn_session_id = spec
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("session-id"))
+                .map(|(_, v)| v.trim().to_string())
+                .unwrap_or_default();
             let meta_hv = match encode_resp_meta(&handshake_meta) {
                 Ok(hv) => hv,
                 Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -270,6 +283,8 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
                     up_writer,
                     is_codex_responses,
                     initial_turn_state,
+                    conn_thread_id,
+                    conn_session_id,
                 )
                 .await;
             });
@@ -309,26 +324,69 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
 
 #[derive(Default)]
 pub(crate) struct WsTurnStateTracker {
+    conn_thread_id: String,
+    conn_session_id: String,
     thread_id: String,
+    turn_id: String,
     turn_state: Option<String>,
 }
 
 impl WsTurnStateTracker {
     pub(crate) fn new(initial: Option<String>) -> Self {
+        Self::with_handshake(initial, String::new(), String::new())
+    }
+
+    pub(crate) fn with_handshake(
+        initial: Option<String>,
+        conn_thread_id: String,
+        conn_session_id: String,
+    ) -> Self {
         Self {
+            conn_thread_id,
+            conn_session_id,
             thread_id: String::new(),
+            turn_id: String::new(),
             turn_state: initial,
         }
     }
 
-    pub(crate) fn state_for_thread(&mut self, thread_id: &str) -> Option<String> {
-        if !thread_id.is_empty() {
-            if self.thread_id.is_empty() {
+    pub(crate) fn conn_ids(&self) -> (&str, &str) {
+        (&self.conn_thread_id, &self.conn_session_id)
+    }
+
+    /// Returns the sticky `x-codex-turn-state` for `(thread_id, turn_id, has_prev_resp)`.
+    /// Keeps `turn_state` across requests in the same `(thread_id, turn_id)` or
+    /// continuing a `previous_response_id` chain on the same `thread_id`, and
+    /// clears `turn_state` when starting a new turn without `previous_response_id`.
+    pub(crate) fn state_for_turn(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+        has_prev_resp: bool,
+    ) -> Option<String> {
+        if self.thread_id.is_empty() && self.turn_id.is_empty() {
+            if !thread_id.is_empty() {
                 self.thread_id = thread_id.to_string();
-            } else if self.thread_id != thread_id {
-                self.thread_id = thread_id.to_string();
-                self.turn_state = None;
             }
+            if !turn_id.is_empty() {
+                self.turn_id = turn_id.to_string();
+            }
+            return self.turn_state.clone();
+        }
+        let thread_changed = !thread_id.is_empty() && self.thread_id != thread_id;
+        let turn_changed = !turn_id.is_empty() && self.turn_id != turn_id;
+        if thread_changed || (turn_changed && !has_prev_resp) {
+            if !thread_id.is_empty() {
+                self.thread_id = thread_id.to_string();
+            }
+            if !turn_id.is_empty() {
+                self.turn_id = turn_id.to_string();
+            }
+            self.turn_state = None;
+            return None;
+        }
+        if !turn_id.is_empty() {
+            self.turn_id = turn_id.to_string();
         }
         self.turn_state.clone()
     }
@@ -348,7 +406,16 @@ impl WsTurnStateTracker {
         };
         for (k, v) in headers {
             if k.eq_ignore_ascii_case("x-codex-turn-state") {
-                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let candidate = v
+                    .as_str()
+                    .or_else(|| {
+                        v.as_array()
+                            .and_then(|a| a.first())
+                            .and_then(|x| x.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(s) = candidate {
                     if self.turn_state.is_none() {
                         self.turn_state = Some(s.to_string());
                     }
@@ -359,6 +426,7 @@ impl WsTurnStateTracker {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn pump_websockets<LR, LW, UR, UW>(
     local_rx: WsReader<LR>,
     local_tx: WsWriter<LW>,
@@ -366,14 +434,18 @@ pub(crate) async fn pump_websockets<LR, LW, UR, UW>(
     up_tx: WsWriter<UW>,
     enrich_codex_ws: bool,
     initial_turn_state: Option<String>,
+    conn_thread_id: String,
+    conn_session_id: String,
 ) where
     LR: AsyncRead + Unpin,
     LW: AsyncWrite + Unpin,
     UR: AsyncRead + Unpin,
     UW: AsyncWrite + Unpin,
 {
-    let tracker = Arc::new(std::sync::Mutex::new(WsTurnStateTracker::new(
+    let tracker = Arc::new(std::sync::Mutex::new(WsTurnStateTracker::with_handshake(
         initial_turn_state,
+        conn_thread_id,
+        conn_session_id,
     )));
     pump_ws_with_transform(
         local_rx,
@@ -411,29 +483,27 @@ pub(crate) async fn pump_ws_with_transform<LR, LW, UR, UW, F>(
     let local_tx = Arc::new(Mutex::new(local_tx));
     let up_tx = Arc::new(Mutex::new(up_tx));
 
+    let local_tx_c2u = local_tx.clone();
     let up_tx_c2u = up_tx.clone();
     let ts_c2u = tracker.clone();
     let mut c2u = std::pin::pin!(async move {
         while let Ok(Some(msg)) = local_rx.read_message().await {
             match msg {
                 WsMessage::Ping(p) => {
-                    if up_tx_c2u
+                    // Answer local loopback heartbeat pings directly instead of
+                    // leaking client-initiated WebSocket Pings to chatgpt.com
+                    // (`codex-websocket-client` never sends client Pings).
+                    if local_tx_c2u
                         .lock()
                         .await
-                        .send_message(&WsMessage::Ping(p))
+                        .send_message(&WsMessage::Pong(p))
                         .await
                         .is_err()
                     {
                         break;
                     }
                 }
-                WsMessage::Pong(p) => {
-                    let _ = up_tx_c2u
-                        .lock()
-                        .await
-                        .send_message(&WsMessage::Pong(p))
-                        .await;
-                }
+                WsMessage::Pong(_) => {}
                 WsMessage::Close(frame) => {
                     let mut guard = up_tx_c2u.lock().await;
                     let _ = guard.send_message(&WsMessage::Close(frame)).await;
@@ -540,6 +610,102 @@ fn enrich_ws_outbound_frame(txt: String, tracker: &std::sync::Mutex<WsTurnStateT
     if !is_create {
         return txt;
     }
+    let has_prev_resp = val
+        .get("previous_response_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let (conn_thr, conn_sess) = tracker
+        .lock()
+        .ok()
+        .map(|g| {
+            let (t, s) = g.conn_ids();
+            (t.to_string(), s.to_string())
+        })
+        .unwrap_or_default();
+
+    // If a stateless WebSocket client continues a multi-turn chain via
+    // `previous_response_id` without passing explicit `thread_id`/`prompt_cache_key`,
+    // keep `thread_id`, `session_id`, `x-codex-window-id`, `prompt_cache_key` and
+    // `x-codex-turn-metadata` aligned with the WS handshake's `thread-id`.
+    if has_prev_resp && !conn_thr.is_empty() {
+        let cur_thr = val
+            .get("client_metadata")
+            .and_then(|cm| cm.get("thread_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !cur_thr.is_empty() && cur_thr != conn_thr {
+            let eff_sess = if conn_sess.is_empty() {
+                conn_thr.clone()
+            } else {
+                conn_sess.clone()
+            };
+            val.as_object_mut().map(|root| {
+                root.insert(
+                    "prompt_cache_key".to_string(),
+                    serde_json::Value::String(eff_sess.clone()),
+                )
+            });
+            if let Some(cm) = val
+                .get_mut("client_metadata")
+                .and_then(|v| v.as_object_mut())
+            {
+                let win_suffix = cm
+                    .get("x-codex-window-id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|w| w.rsplit_once(':').map(|(_, n)| n.to_string()))
+                    .unwrap_or_else(|| "0".to_string());
+                let new_win = format!("{conn_thr}:{win_suffix}");
+                cm.insert(
+                    "thread_id".to_string(),
+                    serde_json::Value::String(conn_thr.clone()),
+                );
+                cm.insert(
+                    "session_id".to_string(),
+                    serde_json::Value::String(eff_sess.clone()),
+                );
+                cm.insert(
+                    "x-codex-window-id".to_string(),
+                    serde_json::Value::String(new_win.clone()),
+                );
+                if let Some(tm_str) = cm
+                    .get("x-codex-turn-metadata")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                {
+                    if let Ok(mut tm_val) = serde_json::from_str::<serde_json::Value>(&tm_str) {
+                        if let Some(tm_obj) = tm_val.as_object_mut() {
+                            if tm_obj.contains_key("thread_id") {
+                                tm_obj.insert(
+                                    "thread_id".to_string(),
+                                    serde_json::Value::String(conn_thr.clone()),
+                                );
+                            }
+                            if tm_obj.contains_key("session_id") {
+                                tm_obj.insert(
+                                    "session_id".to_string(),
+                                    serde_json::Value::String(eff_sess),
+                                );
+                            }
+                            if tm_obj.contains_key("window_id") {
+                                tm_obj.insert(
+                                    "window_id".to_string(),
+                                    serde_json::Value::String(new_win),
+                                );
+                            }
+                            if let Ok(reencoded) = serde_json::to_string(&tm_val) {
+                                cm.insert(
+                                    "x-codex-turn-metadata".to_string(),
+                                    serde_json::Value::String(reencoded),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let Some(cm) = val
         .get_mut("client_metadata")
         .and_then(|v| v.as_object_mut())
@@ -551,20 +717,26 @@ fn enrich_ws_outbound_frame(txt: String, tracker: &std::sync::Mutex<WsTurnStateT
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
+    let turn_id = cm
+        .get("turn_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
     let cached_ts = tracker
         .lock()
         .ok()
-        .and_then(|mut g| g.state_for_thread(&thread_id));
-    if !cm.contains_key("x-codex-ws-stream-request-start-ms") {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        cm.insert(
-            "x-codex-ws-stream-request-start-ms".to_string(),
-            serde_json::Value::String(now_ms.to_string()),
-        );
-    }
+        .and_then(|mut g| g.state_for_turn(&thread_id, &turn_id, has_prev_resp));
+
+    // Match `stamp_ws_stream_request_start_ms` (`responses_websocket.rs:568-582`):
+    // stamp fresh current Unix milliseconds right before sending on the WS socket.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    cm.insert(
+        "x-codex-ws-stream-request-start-ms".to_string(),
+        serde_json::Value::String(now_ms.to_string()),
+    );
     if let Some(ts) = cached_ts {
         if !ts.is_empty() && !cm.contains_key("x-codex-turn-state") {
             cm.insert(
@@ -876,5 +1048,46 @@ mod tests {
         async fn writer_flush_noop(&mut self) {
             let _ = self.send_message(&WsMessage::Close(None)).await;
         }
+    }
+
+    #[test]
+    fn enrich_ws_frame_preserves_key_order_and_scopes_turn_state_per_turn() {
+        let tracker = std::sync::Mutex::new(WsTurnStateTracker::with_handshake(
+            None,
+            "conn-thr-1".to_string(),
+            "conn-sess-1".to_string(),
+        ));
+        let frame1 = r#"{"type":"response.create","model":"gpt-6-sol","store":false,"stream":true,"input":[],"tools":[{"type":"function","name":"z_tool","parameters":{"z_key":1,"a_key":2}}],"prompt_cache_key":"conn-sess-1","client_metadata":{"thread_id":"conn-thr-1","session_id":"conn-sess-1","turn_id":"turn-1","x-codex-window-id":"conn-thr-1:0","x-codex-ws-stream-request-start-ms":"1000"}}"#;
+
+        let out1 = enrich_ws_outbound_frame(frame1.to_string(), &tracker);
+        // `type` stays first and nested `z_key` stays before `a_key` (`preserve_order`).
+        assert!(out1.starts_with(r#"{"type":"response.create","model":"gpt-6-sol""#));
+        assert!(out1.contains(r#"{"z_key":1,"a_key":2}"#));
+        assert!(!out1.contains("x-codex-turn-state"));
+
+        // Capture sticky `x-codex-turn-state` from `response.metadata` (array header form).
+        tracker.lock().unwrap().capture_from_upstream_frame(
+            r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["sticky-t1"]}}"#,
+        );
+
+        // Same `(thread_id, turn_id)` follow-up (e.g. tool output within Turn 1) carries `sticky-t1`.
+        let out1_followup = enrich_ws_outbound_frame(frame1.to_string(), &tracker);
+        assert!(out1_followup.contains(r#""x-codex-turn-state":"sticky-t1""#));
+
+        // Continuation with `previous_response_id` keeps `sticky-t1` so sticky pod routing succeeds,
+        // AND aligns stateless `other-thr` to handshake `conn-thr-1`.
+        let frame2_prev = r#"{"type":"response.create","previous_response_id":"resp_1","model":"gpt-6-sol","prompt_cache_key":"other-sess","client_metadata":{"thread_id":"other-thr","session_id":"other-sess","turn_id":"turn-2","x-codex-window-id":"other-thr:0","x-codex-turn-metadata":"{\"thread_id\":\"other-thr\",\"session_id\":\"other-sess\",\"window_id\":\"other-thr:0\"}"}}"#;
+        let out2_prev = enrich_ws_outbound_frame(frame2_prev.to_string(), &tracker);
+        assert!(out2_prev.contains("sticky-t1"));
+        let v2: serde_json::Value = serde_json::from_str(&out2_prev).unwrap();
+        assert_eq!(v2["prompt_cache_key"], "conn-sess-1");
+        assert_eq!(v2["client_metadata"]["thread_id"], "conn-thr-1");
+        assert_eq!(v2["client_metadata"]["session_id"], "conn-sess-1");
+        assert_eq!(v2["client_metadata"]["x-codex-window-id"], "conn-thr-1:0");
+
+        // Brand-new Turn 3 (`turn-3`) WITHOUT `previous_response_id` MUST clear `x-codex-turn-state`!
+        let frame3_new_turn = r#"{"type":"response.create","model":"gpt-6-sol","prompt_cache_key":"conn-sess-1","client_metadata":{"thread_id":"conn-thr-1","session_id":"conn-sess-1","turn_id":"turn-3","x-codex-window-id":"conn-thr-1:0"}}"#;
+        let out3 = enrich_ws_outbound_frame(frame3_new_turn.to_string(), &tracker);
+        assert!(!out3.contains("sticky-t1"));
     }
 }

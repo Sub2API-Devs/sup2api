@@ -15,8 +15,8 @@ use url::Url;
 
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::tls::{
-    check_and_resolve_url, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
-    is_tls_protocol_negotiation_error, load_custom_ca_pem,
+    check_and_resolve_url, ensure_rustls_crypto_provider, hash_custom_ca, is_blocked_hostname,
+    is_public_ip, is_tls_protocol_negotiation_error, load_custom_ca_pem,
 };
 use crate::zstd_frame::encode_zstd_frame;
 
@@ -34,6 +34,7 @@ struct PoolKey {
     scope: String,
     proxy: Option<String>,
     tls: TlsBackend,
+    custom_ca_hash: u64,
     follow_redirects: bool,
     allow_private: bool,
 }
@@ -65,6 +66,8 @@ pub struct HttpRequestSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpResponseMeta {
     pub status: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     pub headers: Vec<(String, String)>,
 }
 
@@ -202,7 +205,7 @@ impl CodexHttpPool {
         custom_ca: Option<&[u8]>,
         cache_client: bool,
     ) -> Result<reqwest::Client, String> {
-        if cache_client && custom_ca.is_none() {
+        if cache_client {
             if let Ok(guard) = self.clients.read() {
                 if let Some(client) = guard.get(&key) {
                     return Ok(client.clone());
@@ -246,7 +249,7 @@ impl CodexHttpPool {
             .build()
             .map_err(|e| format!("build reqwest client: {e}"))?;
 
-        if cache_client && custom_ca.is_none() {
+        if cache_client {
             if let Ok(mut guard) = self.clients.write() {
                 if !guard.contains_key(&key) && guard.len() >= MAX_POOLED_CLIENTS {
                     if let Some(victim) = guard.keys().next().cloned() {
@@ -293,7 +296,7 @@ impl CodexHttpPool {
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
         let mut has_accept_encoding = false;
-        let mut has_cookie = false;
+        let mut existing_cookies: Vec<String> = Vec::new();
         for (name, value) in &spec.headers {
             let hn = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
@@ -302,7 +305,11 @@ impl CodexHttpPool {
             } else if hn == header::ACCEPT_ENCODING {
                 has_accept_encoding = true;
             } else if hn == header::COOKIE {
-                has_cookie = true;
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    existing_cookies.push(trimmed.to_string());
+                }
+                continue;
             }
             let hv = HeaderValue::from_str(value)
                 .map_err(|e| format!("invalid header value for {name:?}: {e}"))?;
@@ -317,8 +324,21 @@ impl CodexHttpPool {
             };
             header_map.insert(header::ACCEPT_ENCODING, ae);
         }
-        if !has_cookie && !spec.ephemeral {
-            if let Some(cookie_hv) = self.cookies.cookie_header_for_url(&scope, &parsed_url) {
+        let joined_existing_cookie = if existing_cookies.is_empty() {
+            None
+        } else {
+            Some(existing_cookies.join("; "))
+        };
+        if !spec.ephemeral {
+            if let Some(cookie_hv) = self.cookies.merged_cookie_header_for_url(
+                &scope,
+                &parsed_url,
+                joined_existing_cookie.as_deref(),
+            ) {
+                header_map.insert(header::COOKIE, cookie_hv);
+            }
+        } else if let Some(ref ex) = joined_existing_cookie {
+            if let Ok(cookie_hv) = HeaderValue::from_str(ex) {
                 header_map.insert(header::COOKIE, cookie_hv);
             }
         }
@@ -333,6 +353,7 @@ impl CodexHttpPool {
             };
 
         let custom_ca = load_custom_ca_pem()?;
+        let ca_hash = hash_custom_ca(custom_ca.as_deref());
         let initial_tls = self.select_tls_backend(&parsed_url, &proxy, custom_ca.is_some());
         let cache_client = !spec.ephemeral;
         let client = self.get_or_build_client(
@@ -340,6 +361,7 @@ impl CodexHttpPool {
                 scope: scope.clone(),
                 proxy: proxy.clone(),
                 tls: initial_tls,
+                custom_ca_hash: ca_hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
             },
@@ -368,6 +390,7 @@ impl CodexHttpPool {
                         scope: scope.clone(),
                         proxy,
                         tls: TlsBackend::Rustls,
+                        custom_ca_hash: ca_hash,
                         follow_redirects: spec.follow_redirects,
                         allow_private: spec.allow_private,
                     },
