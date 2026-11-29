@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
@@ -67,25 +68,26 @@ type boot struct {
 	cl      *cluster.Cluster
 
 	// core services
-	events  *event.Publisher
-	reg     *registry.Registry
-	pkgs    *registry.Packages
-	bill    *billing.Service
-	work    *background.Executor
-	tasks   *task.Service
-	settler *usage.Service
-	az      *authz.Service
-	idm     *iam.Service
-	grp     *group.Service
-	seg     *segment.Service
-	env     *environment.Service
-	ntf     *notify.Service
-	keys    *apikey.Service
-	prx     *proxy.Service
-	stats   *account.Stats
-	acc     *account.Service
-	pay     *payment.Service
-	redeem  *redeem.Service
+	events        *event.Publisher
+	reg           *registry.Registry
+	pkgs          *registry.Packages
+	bill          *billing.Service
+	work          *background.Executor
+	tasks         *task.Service
+	settler       *usage.Service
+	az            *authz.Service
+	idm           *iam.Service
+	grp           *group.Service
+	seg           *segment.Service
+	env           *environment.Service
+	ntf           *notify.Service
+	keys          *apikey.Service
+	prx           *proxy.Service
+	cliTransports *clitransport.Registry
+	stats         *account.Stats
+	acc           *account.Service
+	pay           *payment.Service
+	redeem        *redeem.Service
 
 	converters   *convert.Registry
 	limiter      *account.Limiter
