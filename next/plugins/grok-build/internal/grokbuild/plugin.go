@@ -30,7 +30,8 @@ const (
 	OfficialClientID       = "b1a00492-073a-47ea-816f-4c329264a828"
 	OfficialClientIdent    = "grok-shell"
 	OfficialTokenAuth      = "xai-grok-cli"
-	OfficialClientMode     = "cli"
+	OfficialAuthResp       = "authenticate-response"
+	OfficialClientMode     = "interactive"
 	OfficialOAuthReferrer  = "grok-build"
 	OfficialRedirectURI    = "http://127.0.0.1:56121/callback"
 	OfficialOAuthScope     = "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write workspaces:read workspaces:write"
@@ -264,7 +265,7 @@ func defaultUserAgent(clientIdent, clientVer string) string {
 	if clientIdent == OfficialClientIdent {
 		return OfficialClientIdent + "/" + clientVer + " (" + osName + "; " + arch + ")"
 	}
-	return clientIdent + "/" + clientVer + " " + OfficialClientIdent + "/" + clientVer + " (" + osName + "; " + arch + ")"
+	return clientIdent + "/" + clientVer + " " + OfficialClientIdent + "/" + OfficialCLIVersion + " (" + osName + "; " + arch + ")"
 }
 
 // ValidateCredentials implements pluginsdk.Platform.

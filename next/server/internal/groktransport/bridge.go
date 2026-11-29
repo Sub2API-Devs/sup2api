@@ -23,7 +23,8 @@ const (
 	binaryName     = "sub2api-grok-cli"
 	cargoDir       = "grok-cli"
 	bridgeTokenEnv = "SUB2API_GROK_BRIDGE_TOKEN"
-	zstdMinBytes   = 1024
+	zstdMinBytes   = 64 * 1024
+	zstdMaxWindow  = 2 << 20
 )
 
 // Options configures a Grok transport bridge manager.
@@ -55,6 +56,7 @@ func New(opts Options) *Manager {
 			AllowPrivateUpstream: opts.AllowPrivateUpstream,
 			EnableWebSocket:      false,
 			ShouldCompressZstd:   shouldCompressZstd,
+			ZstdWindowSize:       zstdMaxWindow,
 			Logger:               opts.Logger,
 		}),
 	}

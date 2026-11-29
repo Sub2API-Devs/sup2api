@@ -45,6 +45,7 @@ type deviceSession struct {
 	DeviceCode string `json:"device_code"`
 	UserCode   string `json:"user_code"`
 	Interval   int    `json:"interval"`
+	ExpiresAt  int64  `json:"expires_at,omitempty"`
 }
 
 func randomToken(n int) (string, error) {
@@ -204,6 +205,10 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
 	}
+	nonce, err := randomToken(24)
+	if err != nil {
+		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
+	}
 	sessBytes, _ := json.Marshal(oauthSession{
 		State:        state,
 		CodeVerifier: verifier,
@@ -226,7 +231,11 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	q.Set("code_challenge", pkceChallenge(verifier))
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", state)
+	q.Set("nonce", nonce)
 	q.Set("referrer", OfficialOAuthReferrer)
+	if in.Team {
+		q.Set("principal_type", "Team")
+	}
 
 	authURL := p.ep.Auth + "/oauth2/authorize?" + q.Encode()
 	return pluginsdk.DataResponse(map[string]any{
@@ -381,15 +390,16 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusInternalServerError, "random_failed", err.Error()), nil
 	}
-	sessBytes, _ := json.Marshal(deviceSession{
-		DeviceCode: dc.DeviceCode,
-		UserCode:   dc.UserCode,
-		Interval:   dc.Interval,
-	})
 	ttl := deviceSessionTTL
 	if dc.ExpiresIn > 0 && time.Duration(dc.ExpiresIn)*time.Second < ttl {
 		ttl = time.Duration(dc.ExpiresIn) * time.Second
 	}
+	sessBytes, _ := json.Marshal(deviceSession{
+		DeviceCode: dc.DeviceCode,
+		UserCode:   dc.UserCode,
+		Interval:   dc.Interval,
+		ExpiresAt:  p.now().Add(ttl).Unix(),
+	})
 	if err := p.host.KV().Set(ctx, kvDeviceSession, sid, sessBytes, ttl); err != nil {
 		return pluginsdk.Unavailable("save device session / 保存设备码会话失败: " + err.Error()), nil
 	}
@@ -456,7 +466,9 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	form.Set("client_id", OfficialClientID)
 	form.Set("device_code", sess.DeviceCode)
 
-	out, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", form, nil, in.identityOverride)
+	out, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", form, map[string]string{
+		"x-grok-client-surface": "ui",
+	}, in.identityOverride)
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", err.Error()), nil
 	}
@@ -478,7 +490,17 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	case "authorization_pending":
 		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval}), nil
 	case "slow_down":
-		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval + 5}), nil
+		sess.Interval += 5
+		remTTL := deviceSessionTTL
+		if sess.ExpiresAt > 0 {
+			if d := time.Duration(sess.ExpiresAt-p.now().Unix()) * time.Second; d > 0 && d < remTTL {
+				remTTL = d
+			}
+		}
+		if updated, mErr := json.Marshal(sess); mErr == nil {
+			_ = p.host.KV().Set(ctx, kvDeviceSession, sid, updated, remTTL)
+		}
+		return pluginsdk.DataResponse(map[string]any{"status": "pending", "interval": sess.Interval}), nil
 	case "expired_token":
 		_ = p.host.KV().Delete(ctx, kvDeviceSession, sid)
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "expired_token", "device code expired / 设备码已过期"), nil
@@ -574,7 +596,9 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 		"client_id":   {OfficialClientID},
 		"device_code": {deviceCode},
 	}
-	tokResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", pollForm, nil)
+	tokResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", pollForm, map[string]string{
+		"x-grok-client-surface": "ui",
+	})
 	if err != nil || tokResp.GetTransportError() != "" || tokResp.GetStatus() < 200 || tokResp.GetStatus() >= 300 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_token_failed", "xAI SSO token exchange failed / SSO 换取 OAuth 令牌失败"), nil
 	}
@@ -615,7 +639,10 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 	base := p.resolveBaseURL(acc.GetType(), c)
 	sendBilling := func(rel string) (int, []byte) {
 		target := joinBasePath(base, rel)
-		headers := p.buildHeaders(acc.GetType(), c, target, "application/json", "application/json")
+		headers := p.buildHeaders(acc.GetType(), c, target, "application/json", "")
+		if c.UserID != "" {
+			headers["x-userid"] = c.UserID
+		}
 		resp, reqErr := pluginsdk.SendAccountRequest(ctx, p.host, &pluginv1.SendAccountRequestRequest{
 			AccountId: in.AccountID,
 			Method:    http.MethodGet,
@@ -635,6 +662,37 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 	return pluginsdk.DataResponse(summary), nil
 }
 
+// extractGrokMoney decodes xAI /v1/billing monetary fields, which are encoded
+// as proto3 `Cent` objects (`{"val": 15000}` or `{}` when `val == 0`) or raw
+// JSON numbers/strings.
+func extractGrokMoney(v gjson.Result) (float64, bool) {
+	if !v.Exists() || v.Type == gjson.Null {
+		return 0, false
+	}
+	switch v.Type {
+	case gjson.Number:
+		return v.Float(), true
+	case gjson.String:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v.String()), 64); err == nil {
+			return f, true
+		}
+	case gjson.JSON:
+		if v.IsObject() {
+			for _, k := range []string{"val", "cents", "amount", "value"} {
+				if sub := v.Get(k); sub.Exists() {
+					if f, ok := extractGrokMoney(sub); ok {
+						return f, true
+					}
+				}
+			}
+			if len(v.Map()) == 0 {
+				return 0, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[string]any {
 	out := map[string]any{
 		"weekly_status_code":  wStatus,
@@ -642,11 +700,17 @@ func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[
 	}
 	if len(wBody) > 0 && gjson.ValidBytes(wBody) {
 		cfg := gjson.GetBytes(wBody, "config")
-		if v := cfg.Get("creditUsagePercent"); v.Exists() {
-			out["usage_percent"] = v.Float()
+		if f, ok := extractGrokMoney(cfg.Get("creditUsagePercent")); ok {
+			out["usage_percent"] = f
 		}
-		if v := cfg.Get("prepaidBalance"); v.Exists() {
-			out["prepaid_balance"] = v.Float()
+		if f, ok := extractGrokMoney(cfg.Get("prepaidBalance")); ok {
+			out["prepaid_balance"] = f
+		}
+		if f, ok := extractGrokMoney(cfg.Get("onDemandCap")); ok {
+			out["on_demand_cap"] = f
+		}
+		if f, ok := extractGrokMoney(cfg.Get("onDemandUsed")); ok {
+			out["on_demand_used"] = f
 		}
 		if v := cfg.Get("currentPeriod.type"); v.Exists() {
 			out["period_type"] = v.String()
@@ -660,8 +724,7 @@ func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[
 	}
 	if len(mBody) > 0 && gjson.ValidBytes(mBody) {
 		cfg := gjson.GetBytes(mBody, "config")
-		if v := cfg.Get("monthlyLimit"); v.Exists() {
-			limit := v.Float()
+		if limit, ok := extractGrokMoney(cfg.Get("monthlyLimit")); ok {
 			out["monthly_limit_cents"] = limit
 			if math.Abs(limit-superGrokHeavyLimitCents) < 1 {
 				out["plan"] = "SuperGrok Heavy"
@@ -669,8 +732,23 @@ func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[
 				out["plan"] = "SuperGrok"
 			}
 		}
-		if v := cfg.Get("used"); v.Exists() {
-			out["used_cents"] = v.Float()
+		if used, ok := extractGrokMoney(cfg.Get("used")); ok {
+			out["used_cents"] = used
+		}
+		if _, has := out["prepaid_balance"]; !has {
+			if f, ok := extractGrokMoney(cfg.Get("prepaidBalance")); ok {
+				out["prepaid_balance"] = f
+			}
+		}
+		if _, has := out["period_start"]; !has {
+			if v := cfg.Get("billingPeriodStart"); v.Exists() {
+				out["period_start"] = v.String()
+			}
+		}
+		if _, has := out["period_end"]; !has {
+			if v := cfg.Get("billingPeriodEnd"); v.Exists() {
+				out["period_end"] = v.String()
+			}
 		}
 	}
 	return out

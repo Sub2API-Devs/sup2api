@@ -18,8 +18,9 @@ use crate::auth::AuthSession;
 use crate::billing::fetch_billing;
 use crate::http_client::HttpRequestSpec;
 use crate::wire::{
-    build_endpoint_url, build_grok_headers, build_responses_test_body,
-    extract_text_from_responses_sse, RequestIdentity,
+    build_endpoint_url, build_grok_headers, build_responses_test_body, derive_conv_id,
+    extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body, random_uuid_v4,
+    RequestIdentity,
 };
 
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
@@ -376,11 +377,34 @@ async fn execute_once(
     body: Bytes,
     compress_zstd: bool,
 ) -> Result<reqwest::Response, String> {
+    let is_responses = method.eq_ignore_ascii_case("POST")
+        && (url.ends_with("/responses") || url.contains("/responses?"));
+    let is_sampling = is_responses
+        || (method.eq_ignore_ascii_case("POST")
+            && (url.ends_with("/chat/completions") || url.contains("/chat/completions?")));
+    let cli_proxy = is_cli_proxy_url(url);
+
+    let (final_body, detected_model) = if is_responses {
+        normalize_responses_body(body, cli_proxy)
+    } else {
+        let model = serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
+            v.get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+        (body, model)
+    };
+
+    let scope = snap.cookie_scope();
+    let conv_id = is_sampling.then(|| derive_conv_id(&scope, &final_body));
+    let req_id = is_sampling.then(random_uuid_v4);
+
     let headers = build_grok_headers(
         url,
         &RequestIdentity {
             access_token: snap.effective_token(),
-            is_oauth: snap.is_oauth(),
             client_version: session.client_version_override().or(
                 if snap.client_version.is_empty() {
                     None
@@ -403,7 +427,13 @@ async fn execute_once(
                     Some(snap.user_agent.as_str())
                 }),
             user_id: snap.user_id_opt(),
-            conv_id: None,
+            conv_id: conv_id.as_deref(),
+            req_id: req_id.as_deref(),
+            model_override: if is_sampling {
+                detected_model.as_deref()
+            } else {
+                None
+            },
         },
         accept,
         content_type,
@@ -417,8 +447,8 @@ async fn execute_once(
         allow_private: session.allow_private(),
         compress_zstd,
         force_http1: false,
-        cookie_scope: Some(snap.cookie_scope()),
+        cookie_scope: Some(scope),
         ..Default::default()
     };
-    session.pool().execute(&spec, body).await
+    session.pool().execute(&spec, final_body).await
 }

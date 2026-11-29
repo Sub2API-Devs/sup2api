@@ -180,9 +180,11 @@ impl CommonAccountFlags {
         let (acc, file_path) = if let Some(ref raw_json) = self.credentials_json {
             (load_account_from_json_str(raw_json)?, None)
         } else {
-            let path =
+            let read_path =
                 resolve_auth_file_path(self.auth_file.as_deref(), self.profile.as_deref(), false)?;
-            (load_account_from_file(&path)?, Some(path))
+            let write_path =
+                resolve_auth_file_path(self.auth_file.as_deref(), self.profile.as_deref(), true)?;
+            (load_account_from_file(&read_path)?, Some(write_path))
         };
         let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
         let session = Arc::new(AuthSession::new(

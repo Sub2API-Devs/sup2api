@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
-use http::{header, Request, Response, StatusCode};
-use http_body_util::Full;
+use http::{header, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -442,12 +442,99 @@ pub fn load_account_from_file(path: &Path) -> Result<StoredAccount, String> {
     load_account_from_json_str(&raw)
 }
 
+fn is_official_grok_auth_path(path: &Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()) == Some("auth.json")
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            == Some(".grok")
+}
+
+fn encode_account_for_path(path: &Path, acc: &StoredAccount) -> Result<Vec<u8>, String> {
+    let existing_scope_map = if path.exists() {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|val| match val {
+                Value::Object(map)
+                    if !map.contains_key("access_token") && !map.contains_key("api_key") =>
+                {
+                    Some(map)
+                }
+                _ => None,
+            })
+    } else if is_official_grok_auth_path(path) {
+        Some(serde_json::Map::new())
+    } else {
+        None
+    };
+
+    if let Some(mut root) = existing_scope_map {
+        let issuer = if acc.issuer.trim().is_empty() {
+            DEFAULT_ISSUER
+        } else {
+            acc.issuer.trim()
+        };
+        let client_id = if acc.client_id.trim().is_empty() {
+            GROK_CLIENT_ID
+        } else {
+            acc.client_id.trim()
+        };
+        let scope_key = if acc.is_oauth() {
+            format!("{issuer}::{client_id}")
+        } else {
+            API_KEY_SCOPE_KEY.to_string()
+        };
+        let mut entry = root
+            .remove(&scope_key)
+            .and_then(|v| match v {
+                Value::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        entry.insert(
+            "key".to_string(),
+            Value::String(acc.effective_token().to_string()),
+        );
+        entry.insert(
+            "auth_mode".to_string(),
+            Value::String(if acc.is_oauth() { "oidc" } else { "api_key" }.to_string()),
+        );
+        for (k, v) in [
+            ("refresh_token", acc.refresh_token.as_str()),
+            ("user_id", acc.user_id.as_str()),
+            ("email", acc.email.as_str()),
+            ("principal_type", acc.principal_type.as_str()),
+            ("principal_id", acc.principal_id.as_str()),
+            ("team_id", acc.team_id.as_str()),
+        ] {
+            if !v.trim().is_empty() {
+                entry.insert(k.to_string(), Value::String(v.trim().to_string()));
+            }
+        }
+        if acc.is_oauth() {
+            entry.insert("oidc_issuer".to_string(), Value::String(issuer.to_string()));
+            entry.insert(
+                "oidc_client_id".to_string(),
+                Value::String(client_id.to_string()),
+            );
+        }
+        root.insert(scope_key, Value::Object(entry));
+        return serde_json::to_vec_pretty(&Value::Object(root))
+            .map_err(|e| format!("encode official auth json: {e}"));
+    }
+
+    serde_json::to_vec_pretty(acc).map_err(|e| format!("encode auth json: {e}"))
+}
+
 pub fn save_account_to_file(path: &Path, acc: &StoredAccount) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension("json.tmp");
-    let data = serde_json::to_vec_pretty(acc).map_err(|e| format!("encode auth json: {e}"))?;
+    let data = encode_account_for_path(path, acc)?;
     {
         let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp auth file: {e}"))?;
         f.write_all(&data)
@@ -560,17 +647,16 @@ impl AuthSession {
     }
 
     async fn refresh_locked(&self, acc: &mut StoredAccount) -> Result<(), String> {
+        let fallback_issuer = if acc.issuer.is_empty() {
+            DEFAULT_ISSUER
+        } else {
+            acc.issuer.as_str()
+        };
         let issuer = self
             .issuer_override
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if acc.issuer.is_empty() {
-                    DEFAULT_ISSUER
-                } else {
-                    acc.issuer.as_str()
-                }
-            })
+            .unwrap_or(fallback_issuer)
             .trim_end_matches('/');
         let client_id = if acc.client_id.is_empty() {
             GROK_CLIENT_ID
@@ -578,11 +664,20 @@ impl AuthSession {
             acc.client_id.as_str()
         };
         let token_url = format!("{issuer}/oauth2/token");
-        let form = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "refresh_token")
-            .append_pair("client_id", client_id)
-            .append_pair("refresh_token", &acc.refresh_token)
-            .finish();
+        let form = {
+            let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
+            form_ser
+                .append_pair("grant_type", "refresh_token")
+                .append_pair("client_id", client_id)
+                .append_pair("refresh_token", &acc.refresh_token);
+            if !acc.principal_type.trim().is_empty() {
+                form_ser.append_pair("principal_type", acc.principal_type.trim());
+            }
+            if !acc.principal_id.trim().is_empty() {
+                form_ser.append_pair("principal_id", acc.principal_id.trim());
+            }
+            form_ser.finish()
+        };
         let ver = resolve_client_version(self.client_version_override.as_deref());
         let ident = resolve_client_identifier(self.client_identifier_override.as_deref());
         let ua = resolve_user_agent(self.user_agent_override.as_deref(), &ident, &ver);
@@ -677,6 +772,41 @@ pub fn try_open_browser(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+fn callback_cors_response(
+    status: StatusCode,
+    content_type: Option<&str>,
+    req_origin: Option<&str>,
+    issuer_origin: &str,
+    body: &'static str,
+) -> Response<Full<Bytes>> {
+    let allow_origin = match req_origin.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(o)
+            if o.eq_ignore_ascii_case(ACCOUNTS_BASE_URL)
+                || o.eq_ignore_ascii_case(DEFAULT_ISSUER)
+                || o.eq_ignore_ascii_case(issuer_origin) =>
+        {
+            o
+        }
+        _ => ACCOUNTS_BASE_URL,
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin)
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, OPTIONS")
+        .header(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Content-Type, Authorization",
+        )
+        .header("access-control-allow-private-network", "true")
+        .header(header::VARY, "Origin");
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    builder
+        .body(Full::new(Bytes::from_static(body.as_bytes())))
+        .unwrap()
+}
+
 /// Interactive browser OAuth 2.0 PKCE login aligned with `xai-org/grok-build`.
 pub async fn login_browser_pkce(
     pool: &Arc<GrokHttpPool>,
@@ -694,6 +824,7 @@ pub async fn login_browser_pkce(
     let verifier = random_base64url(32)?;
     let challenge = pkce_challenge(&verifier);
     let state = random_base64url(24)?;
+    let nonce = random_base64url(24)?;
     let scope = if opts.team {
         GROK_TEAM_SCOPE
     } else {
@@ -701,18 +832,28 @@ pub async fn login_browser_pkce(
     };
 
     let issuer = opts.issuer.trim_end_matches('/');
+    let issuer_origin = Url::parse(issuer)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|| DEFAULT_ISSUER.to_string());
     let mut auth_url = Url::parse(&format!("{issuer}/oauth2/authorize"))
         .map_err(|e| format!("build authorize URL: {e}"))?;
-    auth_url
-        .query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", &opts.client_id)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("scope", scope)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", &state)
-        .append_pair("referrer", DEFAULT_OAUTH_REFERRER);
+    {
+        let mut pairs = auth_url.query_pairs_mut();
+        pairs
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &opts.client_id)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("scope", scope)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", &state)
+            .append_pair("nonce", &nonce)
+            .append_pair("referrer", DEFAULT_OAUTH_REFERRER);
+        if opts.team {
+            pairs.append_pair("principal_type", "Team");
+        }
+    }
 
     eprintln!("Open this URL to sign in to xAI (Grok Build):\n  {auth_url}\n");
     if !opts.no_browser {
@@ -730,30 +871,66 @@ pub async fn login_browser_pkce(
             };
             let tx_slot = tx_slot.clone();
             let expected_state = expected_state.clone();
+            let issuer_origin = issuer_origin.clone();
             tokio::spawn(async move {
                 let io = TokioIo::new(tcp);
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let tx_slot = tx_slot.clone();
                     let expected_state = expected_state.clone();
+                    let issuer_origin = issuer_origin.clone();
                     async move {
-                        let query = req.uri().query().unwrap_or_default();
-                        let params: BTreeMap<String, String> =
-                            url::form_urlencoded::parse(query.as_bytes())
-                                .into_owned()
-                                .collect();
+                        let req_origin = req
+                            .headers()
+                            .get(header::ORIGIN)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        if req.method() == Method::OPTIONS {
+                            return Ok::<_, std::convert::Infallible>(callback_cors_response(
+                                StatusCode::NO_CONTENT,
+                                None,
+                                req_origin.as_deref(),
+                                &issuer_origin,
+                                "",
+                            ));
+                        }
+                        let mut params: BTreeMap<String, String> = url::form_urlencoded::parse(
+                            req.uri().query().unwrap_or_default().as_bytes(),
+                        )
+                        .into_owned()
+                        .collect();
+                        if !params.contains_key("code")
+                            && !params.contains_key("error")
+                            && req.method() == Method::POST
+                        {
+                            if let Ok(collected) = req.into_body().collect().await {
+                                let body_bytes = collected.to_bytes();
+                                if let Ok(Value::Object(obj)) =
+                                    serde_json::from_slice::<Value>(&body_bytes)
+                                {
+                                    for k in ["code", "state", "error", "error_description"] {
+                                        if let Some(s) = obj.get(k).and_then(Value::as_str) {
+                                            params.insert(k.to_string(), s.to_string());
+                                        }
+                                    }
+                                } else {
+                                    for (k, v) in url::form_urlencoded::parse(&body_bytes) {
+                                        params.insert(k.into_owned(), v.into_owned());
+                                    }
+                                }
+                            }
+                        }
                         if let Some(err) = params.get("error") {
                             let desc = params.get("error_description").cloned().unwrap_or_default();
                             if let Some(sender) = tx_slot.lock().await.take() {
                                 let _ = sender.send(Err(format!("OAuth error: {err} {desc}")));
                             }
-                            return Ok::<_, std::convert::Infallible>(
-                                Response::builder()
-                                    .status(StatusCode::BAD_REQUEST)
-                                    .body(Full::new(Bytes::from(
-                                        "Authorization failed. You may close this tab.",
-                                    )))
-                                    .unwrap(),
-                            );
+                            return Ok(callback_cors_response(
+                                StatusCode::BAD_REQUEST,
+                                Some("text/plain; charset=utf-8"),
+                                req_origin.as_deref(),
+                                &issuer_origin,
+                                "Authorization failed. You may close this tab.",
+                            ));
                         }
                         if let (Some(code), Some(got_state)) =
                             (params.get("code"), params.get("state"))
@@ -766,18 +943,21 @@ pub async fn login_browser_pkce(
                             if let Some(sender) = tx_slot.lock().await.take() {
                                 let _ = sender.send(outcome);
                             }
-                            return Ok(Response::builder()
-                                .status(StatusCode::OK)
-                                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-                                .body(Full::new(Bytes::from(
-                                    "<html><body><h3>Grok Build login complete.</h3><p>You may close this tab.</p></body></html>",
-                                )))
-                                .unwrap());
+                            return Ok(callback_cors_response(
+                                StatusCode::OK,
+                                Some("text/html; charset=utf-8"),
+                                req_origin.as_deref(),
+                                &issuer_origin,
+                                "<html><body><h3>Grok Build login complete.</h3><p>You may close this tab.</p></body></html>",
+                            ));
                         }
-                        Ok(Response::builder()
-                            .status(StatusCode::NOT_FOUND)
-                            .body(Full::new(Bytes::from("not found")))
-                            .unwrap())
+                        Ok(callback_cors_response(
+                            StatusCode::NOT_FOUND,
+                            Some("text/plain; charset=utf-8"),
+                            req_origin.as_deref(),
+                            &issuer_origin,
+                            "not found",
+                        ))
                     }
                 });
                 let _ = ServerBuilder::new(TokioExecutor::new())
@@ -919,6 +1099,7 @@ pub async fn login_device_code(
                     "x-grok-client-version".to_string(),
                     GROK_CLI_VERSION.to_string(),
                 ),
+                ("x-grok-client-surface".to_string(), "cli".to_string()),
             ],
             proxy: opts.proxy.clone(),
             follow_redirects: false,
@@ -1140,6 +1321,11 @@ pub async fn convert_sso_to_build(
                     "application/x-www-form-urlencoded".to_string(),
                 ),
                 ("Accept".to_string(), "application/json".to_string()),
+                (
+                    "x-grok-client-version".to_string(),
+                    GROK_CLI_VERSION.to_string(),
+                ),
+                ("x-grok-client-surface".to_string(), "cli".to_string()),
             ],
             proxy: opts.proxy.clone(),
             follow_redirects: false,
@@ -1268,5 +1454,75 @@ mod tests {
         assert_eq!(acc.refresh_token, "rt-456");
         assert_eq!(acc.user_id, "u-42");
         assert!(acc.is_oauth());
+    }
+
+    #[test]
+    fn save_preserves_official_scope_keyed_auth_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "sub2api-grok-auth-test-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let grok_dir = dir.join(".grok");
+        fs::create_dir_all(&grok_dir).unwrap();
+        let auth_path = grok_dir.join("auth.json");
+        fs::write(
+            &auth_path,
+            r#"{
+  "https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828": {
+    "key": "old-at",
+    "auth_mode": "oidc",
+    "refresh_token": "old-rt",
+    "custom_field": "keep-me"
+  },
+  "xai::api_key": {
+    "key": "xai-sibling-key",
+    "auth_mode": "api_key"
+  }
+}"#,
+        )
+        .unwrap();
+
+        let mut acc = load_account_from_file(&auth_path).unwrap();
+        acc.access_token = "new-at".to_string();
+        acc.refresh_token = "new-rt".to_string();
+        acc.principal_type = "Team".to_string();
+        acc.principal_id = "team-9".to_string();
+        save_account_to_file(&auth_path, &acc).unwrap();
+
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&auth_path).unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(saved.get("access_token").is_none());
+        let entry = &saved["https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828"];
+        assert_eq!(entry["key"], "new-at");
+        assert_eq!(entry["refresh_token"], "new-rt");
+        assert_eq!(entry["principal_type"], "Team");
+        assert_eq!(entry["principal_id"], "team-9");
+        assert_eq!(entry["custom_field"], "keep-me");
+        assert_eq!(saved["xai::api_key"]["key"], "xai-sibling-key");
+    }
+
+    #[test]
+    fn callback_cors_includes_accounts_x_ai_and_private_network() {
+        let resp = callback_cors_response(
+            StatusCode::NO_CONTENT,
+            None,
+            Some("https://accounts.x.ai"),
+            DEFAULT_ISSUER,
+            "",
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://accounts.x.ai")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-private-network")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
     }
 }

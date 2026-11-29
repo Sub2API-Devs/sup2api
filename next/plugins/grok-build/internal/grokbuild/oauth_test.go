@@ -97,7 +97,7 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 
 	_, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
 
-	startResp := callRoute(t, h, "/auth/oauth/start", map[string]any{})
+	startResp := callRoute(t, h, "/auth/oauth/start", map[string]any{"team": true})
 	if startResp.GetStatus() != http.StatusOK {
 		t.Fatalf("start status=%d body=%s", startResp.GetStatus(), string(startResp.GetBody()))
 	}
@@ -105,6 +105,9 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 	authURL := gjson.GetBytes(startResp.GetBody(), "data.authorize_url").String()
 	parsed, _ := url.Parse(authURL)
 	state := parsed.Query().Get("state")
+	if parsed.Query().Get("principal_type") != "Team" || parsed.Query().Get("nonce") == "" {
+		t.Fatalf("expected principal_type=Team and non-empty nonce in authorize_url: %s", authURL)
+	}
 
 	// State mismatch must be rejected.
 	badResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
@@ -150,9 +153,18 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 		case "/oauth2/device/verify", "/oauth2/device/approve":
 			w.WriteHeader(http.StatusOK)
 		case "/oauth2/token":
+			if r.Header.Get("x-grok-client-surface") != "ui" {
+				http.Error(w, "missing x-grok-client-surface", http.StatusBadRequest)
+				return
+			}
 			pollCount++
 			w.Header().Set("Content-Type", "application/json")
 			if pollCount == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"slow_down"}`))
+				return
+			}
+			if pollCount == 2 {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
 				return
@@ -174,12 +186,16 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 	sid := gjson.GetBytes(st.GetBody(), "data.session_id").String()
 
 	p1 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
-	if gjson.GetBytes(p1.GetBody(), "data.status").String() != "pending" {
-		t.Fatalf("expected pending, got %s", string(p1.GetBody()))
+	if gjson.GetBytes(p1.GetBody(), "data.status").String() != "pending" || gjson.GetBytes(p1.GetBody(), "data.interval").Int() != 10 {
+		t.Fatalf("expected slow_down to bump interval to 10, got %s", string(p1.GetBody()))
 	}
 	p2 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
-	if gjson.GetBytes(p2.GetBody(), "data.status").String() != "complete" {
-		t.Fatalf("expected complete, got %s", string(p2.GetBody()))
+	if gjson.GetBytes(p2.GetBody(), "data.status").String() != "pending" || gjson.GetBytes(p2.GetBody(), "data.interval").Int() != 10 {
+		t.Fatalf("expected persisted interval 10 on subsequent pending poll, got %s", string(p2.GetBody()))
+	}
+	p3 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
+	if gjson.GetBytes(p3.GetBody(), "data.status").String() != "complete" {
+		t.Fatalf("expected complete, got %s", string(p3.GetBody()))
 	}
 
 	// SSO invalid rejected.

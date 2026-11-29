@@ -43,6 +43,9 @@ pub struct BillingSummary {
 
 fn parse_money_number(val: Option<&Value>) -> Option<f64> {
     let v = val?;
+    if v.is_null() {
+        return None;
+    }
     if let Some(n) = v.as_f64() {
         return Some(n);
     }
@@ -56,6 +59,10 @@ fn parse_money_number(val: Option<&Value>) -> Option<f64> {
                     return Some(n);
                 }
             }
+        }
+        // Proto3 `Cent` message omits default `val == 0` as `{}`.
+        if obj.is_empty() {
+            return Some(0.0);
         }
     }
     None
@@ -76,7 +83,7 @@ pub fn merge_billing_payloads(
     };
 
     if let Some(cfg) = weekly.as_ref().and_then(|v| v.get("config")) {
-        out.usage_percent = cfg.get("creditUsagePercent").and_then(Value::as_f64);
+        out.usage_percent = parse_money_number(cfg.get("creditUsagePercent"));
         out.prepaid_balance = parse_money_number(cfg.get("prepaidBalance"));
         out.on_demand_cap = parse_money_number(cfg.get("onDemandCap"));
         out.on_demand_used = parse_money_number(cfg.get("onDemandUsed"));
@@ -150,20 +157,24 @@ async fn fetch_one_billing(
 ) -> Result<(u16, Option<Value>), String> {
     let url = build_endpoint_url(base_url, rel_path);
     let snap = session.ensure_fresh_snapshot().await?;
-    let headers = build_grok_headers(
+    let mut headers = build_grok_headers(
         &url,
         &RequestIdentity {
-            access_token: &snap.access_token,
-            is_oauth: snap.is_oauth(),
+            access_token: snap.effective_token(),
             client_version: session.client_version_override(),
             client_identifier: session.client_identifier_override(),
             user_agent: session.user_agent_override(),
             user_id: snap.user_id_opt(),
             conv_id: None,
+            req_id: None,
+            model_override: None,
         },
         "application/json",
-        Some("application/json"),
+        None,
     );
+    if let Some(uid) = snap.user_id_opt() {
+        headers.push(("x-userid".to_string(), uid.to_string()));
+    }
 
     let spec = HttpRequestSpec {
         method: "GET".to_string(),
@@ -213,5 +224,30 @@ mod tests {
         assert_eq!(summary.usage_percent, Some(24.5));
         assert_eq!(summary.monthly_limit_cents, Some(15000.0));
         assert_eq!(summary.used_cents, Some(3200.0));
+    }
+
+    #[test]
+    fn parses_proto3_cent_objects_and_zero_empty_maps() {
+        let weekly = json!({
+            "config": {
+                "creditUsagePercent": 12.0,
+                "prepaidBalance": { "val": "25.5" },
+                "onDemandCap": { "val": 5000 },
+                "onDemandUsed": {}
+            }
+        });
+        let monthly = json!({
+            "config": {
+                "monthlyLimit": { "val": 150000 },
+                "used": {}
+            }
+        });
+        let summary = merge_billing_payloads(200, Some(weekly), 200, Some(monthly));
+        assert_eq!(summary.plan.as_deref(), Some("SuperGrok Heavy"));
+        assert_eq!(summary.prepaid_balance, Some(25.5));
+        assert_eq!(summary.on_demand_cap, Some(5000.0));
+        assert_eq!(summary.on_demand_used, Some(0.0));
+        assert_eq!(summary.monthly_limit_cents, Some(150000.0));
+        assert_eq!(summary.used_cents, Some(0.0));
     }
 }

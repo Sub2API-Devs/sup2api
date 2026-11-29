@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
@@ -79,12 +80,18 @@ func TestConformance(t *testing.T) {
 			"accept":                   "protocol response media type",
 			"content-type":             "protocol request media type",
 			"user-agent":               "grok-build 1.0.45 identity",
+			"x-authenticateresponse":   "cli-chat-proxy auth response gate",
 			"x-xai-token-auth":         "cli-chat-proxy auth",
 			"x-grok-client-version":    "grok-build version gate",
 			"x-grok-client-identifier": "grok-build client identifier",
-			"x-grok-client-mode":       "grok-build client mode",
+			"x-grok-client-mode":       "grok-build interactive client mode",
 			"x-grok-user-id":           "grok account user id",
 			"x-grok-conv-id":           "deterministic conversation affinity id for prompt cache",
+			"x-grok-session-id":        "deterministic session correlation uuid",
+			"x-grok-agent-id":          "deterministic agent correlation uuid",
+			"x-grok-req-id":            "per-request correlation uuid",
+			"x-grok-model-override":    "cli-chat-proxy model override header",
 		},
+		FixClock: func(now time.Time) { plg.now = func() time.Time { return now } },
 	}, cases...)
 }

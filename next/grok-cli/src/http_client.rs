@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -13,14 +13,13 @@ use url::Url;
 
 use crate::cookies::{resolve_account_scope, GrokCookieStore};
 use crate::tls::{
-    check_and_resolve_url, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
-    load_custom_ca_pem,
+    cached_extra_ca, check_and_resolve_url, ensure_rustls_crypto_provider, is_blocked_hostname,
+    is_public_ip,
 };
 use crate::zstd_frame::encode_zstd_frame;
 
 const MAX_POOLED_CLIENTS: usize = 512;
-const MAX_HTTP1_FALLBACK_ORIGINS: usize = 512;
-const ZSTD_MIN_BYTES: usize = 1024;
+const ZSTD_MIN_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HttpVersionMode {
@@ -33,6 +32,7 @@ struct PoolKey {
     scope: String,
     proxy: Option<String>,
     http_mode: HttpVersionMode,
+    custom_ca_hash: u64,
     follow_redirects: bool,
     allow_private: bool,
 }
@@ -66,6 +66,8 @@ pub struct HttpRequestSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpResponseMeta {
     pub status: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     pub headers: Vec<(String, String)>,
 }
 
@@ -139,15 +141,15 @@ fn build_redirect_policy(follow_redirects: bool, allow_private: bool) -> Policy 
 }
 
 /// Account- and route-aware HTTP client pool aligned with `xai-org/grok-build`:
-/// - `reqwest 0.12.28` pinned to `rustls 0.23` (webpki + OS native roots + `GROK_EXTRA_CA_BUNDLE`)
+/// - `reqwest 0.12.28` pinned to `rustls 0.23` (webpki + OS native roots + cached `GROK_EXTRA_CA_BUNDLE`)
 /// - HTTP/2 with `pool_max_idle_per_host(2)`, 90s idle timeout, 10s connect timeout,
-///   `tcp_nodelay(true)`, and 15s/5s HTTP/2 keepalive, with per-origin HTTP/1.1 fallback
+///   `tcp_nodelay(true)`, and 15s/5s HTTP/2 keepalive, with per-request HTTP/1.1 retry
+///   on HTTP/2 transport errors (next request automatically resumes HTTP/2)
 /// - Per-account isolated connection pools and trusted `grok.com` / `x.ai` cookie jars
 /// - Optional Zstandard request body compression toward `cli-chat-proxy.grok.com`.
 pub struct GrokHttpPool {
     cookies: Arc<GrokCookieStore>,
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
-    http1_origins: RwLock<HashSet<(String, Option<String>)>>,
 }
 
 impl GrokHttpPool {
@@ -155,7 +157,6 @@ impl GrokHttpPool {
         Self {
             cookies,
             clients: RwLock::new(HashMap::new()),
-            http1_origins: RwLock::new(HashSet::new()),
         }
     }
 
@@ -164,52 +165,13 @@ impl GrokHttpPool {
         &self.cookies
     }
 
-    fn origin_key(url: &Url) -> String {
-        format!(
-            "{}://{}:{}",
-            url.scheme(),
-            url.host_str().unwrap_or_default().to_ascii_lowercase(),
-            url.port_or_known_default().unwrap_or(0)
-        )
-    }
-
-    fn select_http_mode(
-        &self,
-        url: &Url,
-        proxy: &Option<String>,
-        force_http1: bool,
-    ) -> HttpVersionMode {
-        if force_http1 {
-            return HttpVersionMode::Http1Only;
-        }
-        let key = (Self::origin_key(url), proxy.clone());
-        if let Ok(guard) = self.http1_origins.read() {
-            if guard.contains(&key) {
-                return HttpVersionMode::Http1Only;
-            }
-        }
-        HttpVersionMode::Http2
-    }
-
-    fn mark_http1_fallback(&self, url: &Url, proxy: &Option<String>) {
-        if let Ok(mut guard) = self.http1_origins.write() {
-            let key = (Self::origin_key(url), proxy.clone());
-            if !guard.contains(&key) && guard.len() >= MAX_HTTP1_FALLBACK_ORIGINS {
-                if let Some(victim) = guard.iter().next().cloned() {
-                    guard.remove(&victim);
-                }
-            }
-            guard.insert(key);
-        }
-    }
-
     fn get_or_build_client(
         &self,
         key: PoolKey,
-        custom_ca: Option<&[u8]>,
+        extra_certs: &[reqwest::Certificate],
         cache_client: bool,
     ) -> Result<reqwest::Client, String> {
-        if cache_client && custom_ca.is_none() {
+        if cache_client {
             if let Ok(guard) = self.clients.read() {
                 if let Some(client) = guard.get(&key) {
                     return Ok(client.clone());
@@ -254,19 +216,15 @@ impl GrokHttpPool {
                 })),
         };
 
-        if let Some(pem) = custom_ca {
-            let certs = reqwest::Certificate::from_pem_bundle(pem)
-                .map_err(|e| format!("load custom CA PEM bundle: {e}"))?;
-            for cert in certs {
-                builder = builder.add_root_certificate(cert);
-            }
+        for cert in extra_certs {
+            builder = builder.add_root_certificate(cert.clone());
         }
 
         let client = builder
             .build()
             .map_err(|e| format!("build reqwest client: {e}"))?;
 
-        if cache_client && custom_ca.is_none() {
+        if cache_client {
             if let Ok(mut guard) = self.clients.write() {
                 if !guard.contains_key(&key) && guard.len() >= MAX_POOLED_CLIENTS {
                     if let Some(victim) = guard.keys().next().cloned() {
@@ -321,15 +279,12 @@ impl GrokHttpPool {
 
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
-        let mut has_accept_encoding = false;
         let mut has_cookie = false;
         for (name, value) in &spec.headers {
             let hn = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
             if hn == header::CONTENT_ENCODING {
                 has_content_encoding = true;
-            } else if hn == header::ACCEPT_ENCODING {
-                has_accept_encoding = true;
             } else if hn == header::COOKIE {
                 has_cookie = true;
             }
@@ -338,9 +293,6 @@ impl GrokHttpPool {
             header_map.append(hn, hv);
         }
 
-        if !has_accept_encoding && spec.from_bridge {
-            header_map.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-        }
         if !has_cookie && !spec.ephemeral {
             if let Some(cookie_hv) = self.cookies.cookie_header_for_url(&scope, &parsed_url) {
                 header_map.insert(header::COOKIE, cookie_hv);
@@ -356,18 +308,23 @@ impl GrokHttpPool {
                 body
             };
 
-        let custom_ca = load_custom_ca_pem()?;
-        let initial_mode = self.select_http_mode(&parsed_url, &proxy, spec.force_http1);
-        let cache_client = !spec.ephemeral;
+        let extra_ca = cached_extra_ca();
+        let initial_mode = if spec.force_http1 {
+            HttpVersionMode::Http1Only
+        } else {
+            HttpVersionMode::Http2
+        };
+        let cache_client = !spec.ephemeral && initial_mode == HttpVersionMode::Http2;
         let client = self.get_or_build_client(
             PoolKey {
                 scope: scope.clone(),
                 proxy: proxy.clone(),
                 http_mode: initial_mode,
+                custom_ca_hash: extra_ca.hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
             },
-            custom_ca.as_deref(),
+            &extra_ca.certs,
             cache_client,
         )?;
 
@@ -381,17 +338,19 @@ impl GrokHttpPool {
         let resp = match resp_res {
             Ok(r) => r,
             Err(err) if initial_mode == HttpVersionMode::Http2 && is_h2_transport_error(&err) => {
-                self.mark_http1_fallback(&parsed_url, &proxy);
+                // Retry this single request over an unpooled HTTP/1.1 client;
+                // subsequent requests automatically try pooled HTTP/2 again.
                 let fb_client = self.get_or_build_client(
                     PoolKey {
                         scope: scope.clone(),
                         proxy,
                         http_mode: HttpVersionMode::Http1Only,
+                        custom_ca_hash: extra_ca.hash,
                         follow_redirects: spec.follow_redirects,
                         allow_private: spec.allow_private,
                     },
-                    custom_ca.as_deref(),
-                    cache_client,
+                    &extra_ca.certs,
+                    false,
                 )?;
                 fb_client
                     .request(method, parsed_url)

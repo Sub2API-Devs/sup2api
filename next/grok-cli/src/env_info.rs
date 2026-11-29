@@ -6,18 +6,15 @@ pub const GROK_CLI_VERSION: &str = "1.0.45";
 pub const DEFAULT_CLIENT_IDENTIFIER: &str = "grok-shell";
 /// Default `x-xai-token-auth` value for `cli-chat-proxy.grok.com` OAuth traffic.
 pub const DEFAULT_TOKEN_AUTH: &str = "xai-grok-cli";
-/// Default `x-grok-client-mode` value for CLI billing/sampling surfaces.
-pub const DEFAULT_CLIENT_MODE: &str = "cli";
+/// Required `x-authenticateresponse` header value on `cli-chat-proxy.grok.com`.
+pub const DEFAULT_AUTHENTICATE_RESPONSE: &str = "authenticate-response";
+/// Default `x-grok-client-mode` value (`interactive` in `xai-org/grok-build`).
+pub const DEFAULT_CLIENT_MODE: &str = "interactive";
 /// Default OAuth referrer sent to `auth.x.ai`.
 pub const DEFAULT_OAUTH_REFERRER: &str = "grok-build";
 
 pub fn detect_os() -> &'static str {
-    match env::consts::OS {
-        "macos" => "macos",
-        "windows" => "windows",
-        "linux" => "linux",
-        other => other,
-    }
+    env::consts::OS
 }
 
 pub fn detect_arch() -> &'static str {

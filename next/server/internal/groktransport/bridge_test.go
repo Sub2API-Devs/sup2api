@@ -120,15 +120,30 @@ func TestBridgeZstdPreCompression(t *testing.T) {
 	mgr := New(Options{AllowPrivateUpstream: true})
 	defer mgr.Close()
 
-	large := []byte(`{"model":"grok-4.6","input":"` + strings.Repeat("a", 2048) + `"}`)
+	small := []byte(`{"model":"grok-4.6","input":"` + strings.Repeat("a", 2048) + `"}`)
+	large := []byte(`{"model":"grok-4.6","input":"` + strings.Repeat("a", 68*1024) + `"}`)
 	req, _ := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses", nil)
 	req.Header.Set("Content-Type", "application/json")
+	if shouldCompressZstd(req, small) {
+		t.Fatalf("expected <64KiB JSON POST not to compress with zstd")
+	}
 	if !shouldCompressZstd(req, large) {
-		t.Fatalf("expected >=1KiB JSON POST to cli-chat-proxy.grok.com to compress with zstd")
+		t.Fatalf("expected >=64KiB JSON POST to cli-chat-proxy.grok.com to compress with zstd")
 	}
 	compressed := mgr.CompressZstd(large)
 	if len(compressed) >= len(large) {
 		t.Fatalf("expected compressed size < raw size (%d >= %d)", len(compressed), len(large))
+	}
+	// Verify streaming Zstandard Frame_Header_Descriptor has Single_Segment=0 (0x20) and Content_Checksum=0 (0x04),
+	// and Window_Descriptor (RFC 8878 §3.1.1.1.2) stays within cli-chat-proxy's 2 MiB limit.
+	if len(compressed) < 6 || (compressed[4]&0x24) != 0 {
+		t.Fatalf("expected streaming zstd FHD with Single_Segment=0 and Content_Checksum=0, got %#x", compressed[4])
+	}
+	wd := compressed[5]
+	winBase := uint64(1) << (10 + (wd >> 3))
+	winSize := winBase + (winBase/8)*uint64(wd&0x07)
+	if winSize > zstdMaxWindow {
+		t.Fatalf("expected zstd window <= %d bytes (2 MiB), got %d (descriptor %#x)", zstdMaxWindow, winSize, wd)
 	}
 	zr, err := zstd.NewReader(bytes.NewReader(compressed))
 	if err != nil {

@@ -33,11 +33,12 @@
   - `POST /auth/sso/convert`
   - `POST /billing/probe`（查询 `/v1/billing?format=credits` 与 `/v1/billing` 合并周/月额度与 SuperGrok 套餐）
 
-## 3. 官方 `1.0.45` 传输与身份头对齐
+## 3. 官方 `1.0.45` 传输、身份头与错误分类对齐
 
-- **传输栈（`sub2api-grok-cli`）**：固定使用 `reqwest 0.12.28` + `rustls 0.23`（webpki + OS 根证书 + `GROK_EXTRA_CA_BUNDLE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`），HTTP/2 `pool_max_idle_per_host(2)`、90 秒空闲池、15 秒/5 秒 HTTP/2 keepalive，遇到 HTTP/2 传输错误按 `(origin, proxy)` 自动回退 HTTP/1.1；按 `cookie_scope: "account:<id>"` 严格隔离连接池与 `grok.com`/`x.ai` Cookie。
-- **请求体压缩**：发往 `cli-chat-proxy.grok.com` 且大于等于 1 KiB 的 JSON POST 请求体默认由核心按 Zstandard level 3 压缩并设置 `Content-Encoding: zstd`。
-- **身份头**：默认版本 `1.0.45`、`x-grok-client-identifier: grok-shell`、`User-Agent: grok-shell/1.0.45 (<os>; <arch>)`、`X-XAI-Token-Auth: xai-grok-cli`、`x-grok-client-mode: cli`；支持账号级与插件设置级覆盖。
+- **传输栈（`sub2api-grok-cli`）**：固定使用 `reqwest 0.12.28` + `rustls 0.23`（`ring` 密码提供方——全平台免 CMake/NASM 构建，与官方非 Windows ARM64 默认 `aws-lc-rs` 存在后量子密钥交换/P-521 曲线差异；webpki + OS 根证书 + 进程级 `OnceLock` 缓存 `GROK_EXTRA_CA_BUNDLE`：显式设为空串时禁用 `SSL_CERT_FILE` 回退、文件大小上限 1 MiB、单块损坏 PEM 仅告警跳过且按 `custom_ca_hash` 完整保留 HTTP/2 连接池复用；不额外注入 `Accept-Encoding: gzip`），HTTP/2 `pool_max_idle_per_host(2)`、90 秒空闲池、15 秒/5 秒 HTTP/2 keepalive，遇到 HTTP/2 传输错误仅对当次请求临时回退 HTTP/1.1 重试，下次请求自动恢复 HTTP/2；按 `cookie_scope: "account:<id>"` 严格隔离连接池与 `grok.com`/`x.ai` Cookie。
+- **请求体压缩**：发往 `cli-chat-proxy.grok.com` 且大于等于 64 KiB（`MIN_COMPRESS_BYTES = 65536`）的 JSON POST 请求体默认按流式 Zstandard level 3（解码窗口上限 2 MiB，`WithWindowSize(2 << 20)` / `Window_Descriptor = 0x58`）压缩并设置 `Content-Encoding: zstd`。
+- **身份头与载荷默认值**：默认版本 `1.0.45`、`x-grok-client-identifier: grok-shell`、`User-Agent: grok-shell/1.0.45 (<os>; <arch>)`、`x-grok-client-mode: interactive`；仅在目标主机为 `cli-chat-proxy.grok.com` 时发送 `x-authenticateresponse: authenticate-response` 与 `X-XAI-Token-Auth: xai-grok-cli`（OAuth 账号显式配置 `api.x.ai` 时绝不发送）；对话、`/responses` 与账号测试请求附加确定性 `x-grok-{conv,session,agent,req}-id`（`cli-chat-proxy.grok.com` 另附 `x-grok-model-override`），仅流式请求发送 `Accept: text/event-stream`，并默认补齐 `/responses` 的 `store: false`（ZDR 合规）/ `include: ["reasoning.encrypted_content"]` 与流式 `/chat/completions` 的 `stream_options.include_usage: true`；`/v1/billing` 探针额外附带 `x-userid` 并解析 proto3 `Cent` 对象（`{"val": N}` 与零值 `{}`）。
+- **错误分类与授权细节**：403 仅在明确返回账号封禁/停用码时禁用账号，内容安全或 ZDR 策略拒绝原样回传客户端而不禁用账号；426（客户端版本过旧）自动冷却并故障转移；429 区分额度/消费上限耗尽（含提取 `[WKE=...]` 错误码）与常规限流（遵循 `Retry-After`）；OAuth Team 授权附带 `principal_type=Team` 与 `nonce`，设备码两阶段请求统一携带 `x-grok-client-surface` 并在 `slow_down` 时持久化递增间隔，刷新令牌保留 `principal_type`/`principal_id`。
 
 ## 4. 独立 CLI 用法（`sub2api-grok-cli`）
 
@@ -54,4 +55,4 @@ sub2api-grok-cli responses --model grok-4.6 --prompt "hello"
 sub2api-grok-cli gateway --bind 127.0.0.1:8788
 ```
 
-本地凭证保存在 `~/.sub2api-grok/auth.json`，并兼容读取官方 `~/.grok/auth.json`（按 scope key 映射格式）。
+本地凭证默认保存在 `~/.sub2api-grok/auth.json`（本地浏览器回调内置 `accounts.x.ai` CORS 与 `Access-Control-Allow-Private-Network: true` 预检支持）；未创建自有文件时兼容回退读取官方 `~/.grok/auth.json`（自动刷新写入 `~/.sub2api-grok/auth.json`；若显式指定官方 scope-keyed `auth.json` 路径则原地保留多 scope 结构与兄弟条目，绝不扁平覆盖）。

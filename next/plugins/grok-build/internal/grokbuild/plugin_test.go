@@ -90,9 +90,13 @@ func TestBuildUpstreamAllProtocols(t *testing.T) {
 			if up.GetMethod() != tc.wantMeth || up.GetUrl() != tc.wantURL {
 				t.Fatalf("got %s %s, want %s %s", up.GetMethod(), up.GetUrl(), tc.wantMeth, tc.wantURL)
 			}
-			hasCLI := up.GetHeaders()["x-grok-client-version"] == OfficialCLIVersion
-			if hasCLI != tc.wantCLI {
-				t.Fatalf("CLI headers mismatch: got %v want %v headers=%v", hasCLI, tc.wantCLI, up.GetHeaders())
+			if up.GetHeaders()["x-grok-client-version"] != OfficialCLIVersion || up.GetHeaders()["x-grok-client-mode"] != OfficialClientMode {
+				t.Fatalf("missing grok-client headers: %v", up.GetHeaders())
+			}
+			hasProxyAuth := up.GetHeaders()["x-xai-token-auth"] == OfficialTokenAuth &&
+				up.GetHeaders()["x-authenticateresponse"] == OfficialAuthResp
+			if hasProxyAuth != tc.wantCLI {
+				t.Fatalf("CLI proxy auth headers mismatch: got %v want %v headers=%v", hasProxyAuth, tc.wantCLI, up.GetHeaders())
 			}
 		})
 	}
@@ -134,14 +138,116 @@ func TestBuildRefreshAndParse(t *testing.T) {
 }
 
 func TestMergeBillingJSON(t *testing.T) {
-	w := []byte(`{"config":{"creditUsagePercent":18.5,"prepaidBalance":10,"currentPeriod":{"type":"weekly"}}}`)
-	m := []byte(`{"config":{"monthlyLimit":150000,"used":4500}}`)
+	w := []byte(`{"config":{"creditUsagePercent":18.5,"prepaidBalance":{"val":"10.5"},"onDemandCap":{"val":5000},"onDemandUsed":{},"currentPeriod":{"type":"weekly"}}}`)
+	m := []byte(`{"config":{"monthlyLimit":{"val":150000},"used":{}}}`)
 	out := mergeBillingJSON(200, w, 200, m)
 	if out["plan"] != "SuperGrok Heavy" {
 		t.Fatalf("expected SuperGrok Heavy, got %v", out["plan"])
 	}
-	if out["usage_percent"] != 18.5 {
-		t.Fatalf("expected 18.5, got %v", out["usage_percent"])
+	if out["usage_percent"] != 18.5 || out["prepaid_balance"] != 10.5 || out["used_cents"] != 0.0 || out["on_demand_cap"] != 5000.0 || out["on_demand_used"] != 0.0 {
+		t.Fatalf("unexpected merged billing fields: %+v", out)
+	}
+}
+
+func TestBuildTestRequestAndProxyHeaderScoping(t *testing.T) {
+	p, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testRes, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{
+		Account: &pluginv1.Account{
+			Id:              77,
+			Type:            TypeOAuth,
+			CredentialsJson: `{"access_token":"at-test","user_id":"u-77"}`,
+		},
+		Model: "grok-4.6",
+	})
+	if err != nil {
+		t.Fatalf("BuildTestRequest: %v", err)
+	}
+	for _, hdr := range []string{"x-grok-conv-id", "x-grok-session-id", "x-grok-agent-id", "x-grok-req-id", "x-grok-model-override", "x-authenticateresponse", "x-xai-token-auth"} {
+		if testRes.GetHeaders()[hdr] == "" {
+			t.Fatalf("BuildTestRequest missing header %q: %v", hdr, testRes.GetHeaders())
+		}
+	}
+
+	// OAuth account explicitly pointing to api.x.ai must NOT receive cli-chat-proxy auth headers.
+	directUp, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Account: &pluginv1.Account{
+			Id:              78,
+			Type:            TypeOAuth,
+			CredentialsJson: `{"access_token":"at-direct","base_url":"https://api.x.ai/v1"}`,
+		},
+		Meta: &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"},
+		Body: []byte(`{"model":"grok-4.6","input":"hi"}`),
+	})
+	if err != nil {
+		t.Fatalf("BuildUpstream direct api.x.ai: %v", err)
+	}
+	if directUp.GetHeaders()["x-xai-token-auth"] != "" || directUp.GetHeaders()["x-authenticateresponse"] != "" {
+		t.Fatalf("proxy-only headers leaked to api.x.ai: %v", directUp.GetHeaders())
+	}
+	if !strings.Contains(string(directUp.GetBody()), `"store":false`) {
+		t.Fatalf("expected default store:false on /responses body, got %s", string(directUp.GetBody()))
+	}
+}
+
+func TestClassifyErrorOfficialSemantics(t *testing.T) {
+	p, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 403 content-safety / ZDR block returns to client without disabling account.
+	safety403, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
+		Status:     http.StatusForbidden,
+		BodyPrefix: []byte(`{"error":{"type":"permission_error","code":"content_policy_violation","message":"Prompt blocked by content safety guidelines"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safety403.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT ||
+		safety403.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED {
+		t.Fatalf("403 content safety must not disable account: %+v", safety403)
+	}
+
+	// 403 explicit account suspension disables account and fails over.
+	suspended403, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
+		Status:     http.StatusForbidden,
+		BodyPrefix: []byte(`{"error":{"code":"account_suspended","message":"Your account has been suspended"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suspended403.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER ||
+		suspended403.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE {
+		t.Fatalf("403 account_suspended must disable account: %+v", suspended403)
+	}
+
+	// 426 Upgrade Required cools down and fails over.
+	upgrade426, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
+		Status:     http.StatusUpgradeRequired,
+		BodyPrefix: []byte(`{"detail":"Please upgrade Grok CLI"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgrade426.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER ||
+		upgrade426.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN {
+		t.Fatalf("426 must cooldown and failover: %+v", upgrade426)
+	}
+
+	// 429 WKE spending-limit extracts code and applies billing cooldown.
+	spend429, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
+		Status:     http.StatusTooManyRequests,
+		BodyPrefix: []byte(`{"error":"Team ran out of credits [WKE=personal-team-blocked:spending-limit]"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spend429.GetClientErrorCode() != "personal-team-blocked:spending-limit" ||
+		spend429.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN {
+		t.Fatalf("unexpected 429 spending-limit classification: %+v", spend429)
 	}
 }
 

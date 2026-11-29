@@ -202,6 +202,7 @@ async fn handle_http_proxy(state: Arc<BridgeState>, req: Request<Incoming>) -> R
 
     let meta = HttpResponseMeta {
         status: upstream_resp.status().as_u16(),
+        version: format!("{:?}", upstream_resp.version()),
         headers: response_headers_vec(upstream_resp.headers()),
     };
     let meta_hv = match encode_resp_meta(&meta) {
@@ -238,6 +239,7 @@ mod tests {
     fn encodes_response_meta_roundtrip() {
         let meta = HttpResponseMeta {
             status: 200,
+            version: "HTTP/2.0".to_string(),
             headers: vec![("content-type".to_string(), "application/json".to_string())],
         };
         let hv = encode_resp_meta(&meta).unwrap();

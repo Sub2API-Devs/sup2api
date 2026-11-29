@@ -44,6 +44,12 @@ func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefres
 	form.Set("grant_type", "refresh_token")
 	form.Set("client_id", OfficialClientID)
 	form.Set("refresh_token", c.RefreshToken)
+	if c.PrincipalType != "" {
+		form.Set("principal_type", c.PrincipalType)
+	}
+	if c.PrincipalID != "" {
+		form.Set("principal_id", c.PrincipalID)
+	}
 
 	ver, _, ua := p.resolveIdentity(c)
 	return &pluginv1.BuildRefreshRequestResponse{
