@@ -152,6 +152,65 @@ describe('CodexAuthForm: client headers', () => {
     const w = mountForm({ accountType: { type: 'codex_oauth' } })
     expect(w.find('[data-testid="codex-user-agent"]').exists()).toBe(true)
     expect(w.find('[data-testid="codex-originator"]').exists()).toBe(true)
+    expect(w.find('[data-testid="codex-installation-id"]').exists()).toBe(true)
+  })
+
+  it('edits and validates per-account installation_id as UUID v4 in credentials', async () => {
+    const loaded = { access_token: '******', email: 'me@example.com' }
+    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+    await w.get('[data-testid="codex-installation-id"]').setValue('550e8400-e29b-41d4-a716-446655440000')
+    expect(lastValue(w)).toEqual({ ...loaded, installation_id: '550e8400-e29b-41d4-a716-446655440000' })
+    await w.setProps({ modelValue: { ...loaded, installation_id: '550e8400-e29b-41d4-a716-446655440000' } })
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
+
+    await w.setProps({ modelValue: { ...loaded, installation_id: 'not-a-uuid' } })
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(false)
+    expect(w.get('[data-testid="codex-agent"]').text()).toContain('agent.invalidUuid')
+  })
+
+  it('builds official User-Agent from built-in OS, version/arch and terminal/shell presets', async () => {
+    const loaded = { access_token: '******', email: 'me@example.com' }
+    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
+
+    // Pick macOS -> emits default macOS Sequoia 15.5 arm64 + Terminal.app
+    const osSelect = w.get('[data-testid="codex-ua-os"]')
+    // Options: [0]=default, [1]=macos, [2]=windows, [3]=ubuntu ...
+    await osSelect.setValue('1')
+    const macDefault = 'codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) Apple_Terminal/455'
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macDefault })
+
+    await w.setProps({ modelValue: { ...loaded, user_agent: macDefault } })
+    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(true)
+
+    // Change macOS shell to iTerm2 (index 1 in macOS shells)
+    await w.get('[data-testid="codex-ua-shell"]').setValue('1')
+    const macIterm = 'codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) iTerm.app/3.5.11'
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macIterm })
+
+    // Editing originator updates the built-in preset prefix in lockstep
+    await w.setProps({ modelValue: { ...loaded, user_agent: macIterm } })
+    await w.get('[data-testid="codex-originator"]').setValue('codex_exec')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      originator: 'codex_exec',
+      user_agent: 'codex_exec/0.172.0 (Mac OS 15.5; arm64) iTerm.app/3.5.11'
+    })
+
+    // Switching from a preset directly to Custom hides preset version/shell selectors
+    // Options: [0]=default, [1..6]=6 OS presets, [7]=custom
+    await osSelect.setValue('7')
+    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
+
+    // Random button picks a valid built-in preset
+    await w.get('[data-testid="codex-ua-random"]').trigger('click')
+    const randUA = String(lastValue(w)?.user_agent ?? '')
+    expect(randUA).toMatch(/^codex_cli_rs\/0\.172\.0 \(/)
+
+    // Selecting Default clears user_agent back to ""
+    await w.setProps({ modelValue: { ...loaded, user_agent: randUA } })
+    await w.get('[data-testid="codex-ua-os"]').setValue('0')
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: '' })
   })
 })
 

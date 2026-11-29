@@ -25,8 +25,8 @@ describe('CodexSettings', () => {
   it('labels, help and placeholders', async () => {
     const { w } = await mountSettings({ originator: 'ops' })
     for (const key of ['settings.userAgent', 'settings.userAgentHint', 'settings.originator', 'settings.originatorHint']) expect(w.text()).toContain(key)
-    expect(input(w, 'user-agent').attributes('placeholder')).toBe('sup2api-codex/<version>')
-    expect(input(w, 'originator').attributes('placeholder')).toBe('sup2api')
+    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex_cli_rs/0.172.0')
+    expect(input(w, 'originator').attributes('placeholder')).toBe('codex_cli_rs')
     expect((input(w, 'originator').element as HTMLInputElement).value).toBe('ops')
   })
 
@@ -34,6 +34,24 @@ describe('CodexSettings', () => {
     const { w } = await mountSettings({}, [])
     expect(w.find('fieldset').attributes('disabled')).toBeDefined()
     expect(w.find('[data-testid="settings-save-bar"]').exists()).toBe(false)
+  })
+
+  it('populates default User-Agent from built-in OS and shell presets', async () => {
+    const { w, core, settings } = await mountSettings({})
+    await w.get('[data-testid="codex-settings-ua-os"]').setValue('2') // windows
+    expect(settings.value().user_agent).toBe('codex_cli_rs/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal')
+    await input(w, 'originator').setValue('codex_exec')
+    expect(settings.value()).toEqual({
+      user_agent: 'codex_exec/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal',
+      originator: 'codex_exec'
+    })
+    expect(await settings.save()).toBe(true)
+    expect(core.puts).toEqual([
+      {
+        user_agent: 'codex_exec/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal',
+        originator: 'codex_exec'
+      }
+    ])
   })
 })
 

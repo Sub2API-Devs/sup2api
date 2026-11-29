@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, hasAccessToken, mergeCredentials, MIN_POLL_SECONDS, pollDelay, summarize, withAgent } from './flow'
+import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, hasAccessToken, mergeCredentials, MIN_POLL_SECONDS, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
 
 describe('withAgent', () => {
   it('takes the client headers the source has and keeps the rest of the base', () => {
@@ -30,8 +30,29 @@ describe('mergeCredentials', () => {
     expect(current.access_token).toBe('******')
   })
 
-  it('starts from nothing when creating', () => {
-    expect(mergeCredentials(undefined, { access_token: 'a', refresh_token: 'r' })).toEqual({ access_token: 'a', refresh_token: 'r' })
+  it('starts from nothing when creating and keeps existing installation_id on re-auth', () => {
+    expect(mergeCredentials(undefined, { access_token: 'a', refresh_token: 'r', installation_id: 'inst-fresh' })).toEqual({
+      access_token: 'a',
+      refresh_token: 'r',
+      installation_id: 'inst-fresh'
+    })
+    expect(
+      mergeCredentials({ access_token: '******', installation_id: 'inst-existing', user_agent: '' }, { access_token: 'a2', installation_id: 'inst-new', user_agent: 'server-ua' })
+    ).toEqual({
+      access_token: 'a2',
+      installation_id: 'inst-existing',
+      user_agent: ''
+    })
+  })
+
+  it('drops auto-generated fresh installation_id when reverting in create mode while keeping custom edits', () => {
+    const fresh = { access_token: 'a', installation_id: 'inst-auto' }
+    expect(revertAuthorizedCredentials({}, { access_token: 'a', installation_id: 'inst-auto', originator: 'ops' }, fresh)).toEqual({
+      originator: 'ops'
+    })
+    expect(revertAuthorizedCredentials({}, { access_token: 'a', installation_id: 'inst-custom' }, fresh)).toEqual({
+      installation_id: 'inst-custom'
+    })
   })
 
   it('covers the documented credential fields', () => {

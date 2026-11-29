@@ -23,10 +23,42 @@
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
+ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
 ARG GO_IMAGE=golang:1.27.1-trixie@sha256:8f58fd67ea075142d947a60e0caa4317746a55118d312f027793d382c7741734
 ARG RUNTIME_IMAGE=debian:trixie-slim
+
+# -----------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS codex-cli
+ARG TARGETARCH=amd64
+WORKDIR /src/codex-cli
+# OpenSSL is built from source and linked statically (reqwest
+# native-tls-vendored; the rust image has the C toolchain and perl it needs),
+# so no libssl-dev here and no libssl in the runtime images.
+COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
+COPY codex-cli/src ./src
+RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
+    cargo build --release --locked \
+ && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
+
+FROM scratch AS codex-cli-bins
+COPY --from=codex-cli /out/sub2api-codex-cli /sub2api-codex-cli
+
+# -----------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS grok-cli
+ARG TARGETARCH=amd64
+WORKDIR /src/grok-cli
+COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
+COPY grok-cli/src ./src
+RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-grok-cargo-target-${TARGETARCH},sharing=locked,target=/src/grok-cli/target \
+    cargo build --release --locked \
+ && install -Dm0755 target/release/sub2api-grok-cli /out/sub2api-grok-cli
+
+FROM scratch AS grok-cli-bins
+COPY --from=grok-cli /out/sub2api-grok-cli /sub2api-grok-cli
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
@@ -50,11 +82,13 @@ ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
+COPY --from=codex-cli /out/sub2api-codex-cli /tmp/sub2api-codex-cli
+COPY --from=grok-cli /out/sub2api-grok-cli /tmp/sub2api-grok-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    CODEX_CLI_BIN=/tmp/sub2api-codex-cli GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}

@@ -23,8 +23,8 @@ const t = host.t
 // update): without account:update at any scope both are refused, so the tab
 // says so instead of failing to load. An account outside the scope still
 // gets the core's 404.
-const mayUpdate = host.permissions.hasAction?.('account:update') === true
-const canUse = computed(() => mayUpdate && host.can('codex:reset'))
+const mayUpdate = computed(() => host.permissions.hasAction?.('account:update') === true)
+const canUse = computed(() => mayUpdate.value && host.can('codex:reset'))
 
 /** Refusals that spent nothing: shown as a warning with the plugin's message. */
 const REFUSALS = new Set(['nothing_to_reset', 'no_credit'])
@@ -54,7 +54,7 @@ const usage = computed(() => {
 const full = computed(() => anyFull(usage.value))
 
 async function load() {
-  if (!mayUpdate) return
+  if (!mayUpdate.value) return
   const id = props.account.id
   loading.value = true
   error.value = ''

@@ -299,14 +299,14 @@ func (s *Service) Load(ctx context.Context, id int64) (*core.Account, error) {
 
 // Egress implements core.AccountDirectory: the way out of account id as it
 // stands now (Load's snapshot, dropped on account:changed). Paths of this
-// package holding the account's live row take proxyEgress of its proxy_id
+// package holding the account's live row take rowEgress of it
 // instead.
 func (s *Service) Egress(ctx context.Context, id int64) (core.Egress, error) {
 	a, err := s.Load(ctx, id)
 	if err != nil {
 		return core.Egress{}, err
 	}
-	return s.proxyEgress(ctx, a.ProxyID)
+	return s.accountEgress(ctx, a.ID, a.PluginKey, a.ProxyID)
 }
 
 // proxyEgress is the way out through proxy proxyID: its client (cached by
@@ -316,6 +316,35 @@ func (s *Service) Egress(ctx context.Context, id int64) (core.Egress, error) {
 func (s *Service) proxyEgress(ctx context.Context, proxyID *int64) (core.Egress, error) {
 	pc, err := s.d.Proxies.HTTPClient(ctx, proxyID)
 	return core.Egress{Client: pc.Client, Proxied: proxyID != nil, Proxy: pc.Proxy}, err
+}
+
+// pluginEgress resolves proxyEgress and applies any plugin-specific transport
+// wrapper (such as codex's Rust HTTP/TLS transport) without an account ID.
+func (s *Service) pluginEgress(ctx context.Context, pluginKey string, proxyID *int64) (core.Egress, error) {
+	return s.accountEgress(ctx, 0, pluginKey, proxyID)
+}
+
+// accountEgress resolves proxyEgress for accountID and applies any
+// plugin-specific transport wrapper with per-account connection/cookie scope.
+func (s *Service) accountEgress(ctx context.Context, accountID int64, pluginKey string, proxyID *int64) (core.Egress, error) {
+	eg, err := s.proxyEgress(ctx, proxyID)
+	eg.AccountID = accountID
+	if err != nil {
+		return eg, err
+	}
+	return s.wrapEgress(pluginKey, eg), nil
+}
+
+// rowEgress resolves accountEgress directly from a live account row.
+func (s *Service) rowEgress(ctx context.Context, a *row) (core.Egress, error) {
+	return s.accountEgress(ctx, a.ID, a.PluginKey, a.ProxyID)
+}
+
+func (s *Service) wrapEgress(pluginKey string, eg core.Egress) core.Egress {
+	if s.d.PluginEgress == nil {
+		return eg
+	}
+	return s.d.PluginEgress.WrapEgress(pluginKey, eg)
 }
 
 // loadLive is loadRow of any live account, unlocked, for Load: a miss of

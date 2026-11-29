@@ -78,7 +78,8 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// newUUID returns a random UUIDv4 (a reset's redeem_request_id).
+// newUUID returns a random UUIDv4 (a reset's redeem_request_id, an
+// account's installation_id).
 func newUUID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -103,8 +104,10 @@ var errUnreachable = errors.New("cannot reach the OpenAI authorization server / 
 // the proxy ticket and the client headers of the account form at that
 // moment. Neither is kept in a session.
 type routeCall struct {
-	ticket string
-	agent  agent
+	ticket         string
+	agent          agent
+	formUserAgent  string
+	formOriginator string
 }
 
 // readCall reads the route call of req: its proxy ticket
@@ -126,7 +129,12 @@ func (p *Plugin) readCall(req *pluginv1.HTTPRequest) (routeCall, *pluginv1.HTTPR
 	}
 	ua, _ := m.str("user_agent")
 	originator, _ := m.str("originator")
-	return routeCall{ticket: ticket, agent: p.agent(credentials{UserAgent: ua, Originator: originator})}, nil
+	return routeCall{
+		ticket:         ticket,
+		agent:          p.agent(credentials{UserAgent: ua, Originator: originator}),
+		formUserAgent:  ua,
+		formOriginator: originator,
+	}, nil
 }
 
 // startCall reads the route call a start route needs; the response is set
@@ -227,8 +235,9 @@ func (a authAnswer) describe() string {
 
 // ---------------------------------------------------------------- credentials
 
-// Credentials is the credential object both logins return: the fields the
-// console stores on the account (docs/PLUGIN-CODEX.md §4).
+// Credentials is the credential object both logins return: the tokens and
+// per-account isolated identifiers stored together on the account in sub2api
+// (docs/PLUGIN-CODEX.md §4).
 type Credentials struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token,omitempty"`
@@ -237,9 +246,14 @@ type Credentials struct {
 	Email            string `json:"email,omitempty"`
 	PlanType         string `json:"plan_type,omitempty"`
 	ChatGPTAccountID string `json:"chatgpt_account_id,omitempty"`
+	InstallationID   string `json:"installation_id,omitempty"`
+	UserAgent        string `json:"user_agent,omitempty"`
+	Originator       string `json:"originator,omitempty"`
 }
 
-func (p *Plugin) credentialsFrom(tr tokenResponse) Credentials {
+// credentialsFrom are the credentials of a token answer: a fresh
+// installation_id and the form's client headers of the route call.
+func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) Credentials {
 	id := parseIdentity(tr.IDToken, tr.AccessToken)
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),
@@ -249,6 +263,9 @@ func (p *Plugin) credentialsFrom(tr tokenResponse) Credentials {
 		Email:            id.Email,
 		PlanType:         id.PlanType,
 		ChatGPTAccountID: id.AccountID,
+		InstallationID:   newUUID(),
+		UserAgent:        call.formUserAgent,
+		Originator:       call.formOriginator,
 	}
 }
 
@@ -303,5 +320,5 @@ func (p *Plugin) redeemCode(ctx context.Context, login string, call routeCall, c
 		p.log.Warn("codex: "+login+" token answer unusable", "error", err.Error())
 		return Credentials{}, &redeemFailure{code: "token_exchange_failed", msg: err.Error()}
 	}
-	return p.credentialsFrom(tr), nil
+	return p.credentialsFrom(tr, call), nil
 }

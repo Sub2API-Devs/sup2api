@@ -210,7 +210,8 @@ func TestDeviceFlow(t *testing.T) {
 	}
 	c := got.Credentials
 	if c.AccessToken != "at-1" || c.RefreshToken != "rt-1" || c.IDToken != tok || c.ExpiresAt != clk.now().Unix()+864000 ||
-		c.Email != "me@example.com" || c.ChatGPTAccountID != "acct-1" || c.PlanType != "plus" {
+		c.Email != "me@example.com" || c.ChatGPTAccountID != "acct-1" || c.PlanType != "plus" ||
+		len(c.InstallationID) != 36 || c.InstallationID[14] != '4' {
 		t.Fatalf("credentials = %+v", c)
 	}
 	if ct := iss.headers[pathOAuthToken].Get("Content-Type"); ct != "application/x-www-form-urlencoded" {

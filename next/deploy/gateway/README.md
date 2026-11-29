@@ -20,6 +20,8 @@ docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-g
 
 网关镜像不包含业务核心。现有 `next/Dockerfile` 的 `build` 阶段继续用于构建带控制台的核心和插件；取出 `/out/bin/` 和需要随首装提供的 `/out/builtin/`，组成独立的暂存目录。不要把市场缓存、私钥或构建目录放入暂存目录。
 
+核心 0.1.321 起暂存目录的 `bin/` 里除了 `sub2api` 还有两个 Rust 传输桥 `sub2api-codex-cli`、`sub2api-grok-cli`（CONTRACTS §143、§144；带内置 codex / grok_build 的包缺它们时 `sub2api-release` 拒绝打包）。它们用 `next/Dockerfile` 的 `codex-cli`、`grok-cli` 阶段在 `rust:1-trixie` 里构建（`docker build --target codex-cli-bins --output type=local,dest=<目录> -f next/Dockerfile next`，grok 同理），再以 `CODEX_CLI_BIN`、`GROK_CLI_BIN` 交给 `deploy/docker/build-go.sh`；`GO_IMAGE` 里没有 cargo，不给这两个变量时 `build-go.sh` 直接失败。构建要能访问 crates.io（OpenSSL 由 `openssl-src` 从源码编译，没有缓存时构建会更久）。两个二进制的 TLS 都静态链接，只动态链接 glibc（`libc`、`libm`、`libgcc_s`），网关镜像（debian trixie-slim）不需要另装 libssl，所以不用为它换网关镜像；在别的发行版上构建时注意 glibc 版本不能高于运行镜像。
+
 在可信 Linux 构建机安装 `sub2api-release`（`go build ./gateway/cmd/sub2api-release`），然后打包：
 
 ```sh

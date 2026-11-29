@@ -252,8 +252,12 @@ func (s *Service) buildEntry(id int64, r *row) (*entry, error) {
 		return nil, err
 	}
 	pw, _ := u.User.Password()
-	return &entry{client: c, ref: core.ProxyRef{ID: id, ProxySpec: core.ProxySpec{
-		Protocol: r.Protocol, Host: r.Host, Port: r.Port, Username: r.Username, Password: pw}}}, nil
+	return &entry{client: c, ref: core.ProxyRef{
+		ID:           id,
+		AllowPrivate: r.AllowPrivate || s.opts.AllowPrivate,
+		ProxySpec: core.ProxySpec{
+			Protocol: r.Protocol, Host: r.Host, Port: r.Port, Username: r.Username, Password: pw},
+	}}, nil
 }
 
 // clientFor is the client of r through proxy URL u.

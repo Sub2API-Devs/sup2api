@@ -252,7 +252,8 @@ func (b *boot) buildGateway() {
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
 		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.converters,
-		Draining: b.gate.isDraining,
+		Draining:        b.gate.isDraining,
+		WebSocketDialer: b.cliTransports,
 	})
 }
 

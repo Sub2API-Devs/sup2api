@@ -48,7 +48,7 @@ func (p *Plugin) handleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest
 	if refused != nil {
 		return refused, nil
 	}
-	s := codexSession{State: randomToken(24), Verifier: randomToken(48)} // the verifier has 64 characters
+	s := codexSession{State: randomToken(32), Verifier: randomToken(64)} // 86 base64url characters (codex-rs login/src/pkce.rs)
 	sessionID, err := p.newSession(ctx, kvCodex, req, s, codexTTL)
 	if err != nil {
 		return sessionNotStored(err), nil

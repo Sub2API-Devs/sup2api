@@ -29,14 +29,14 @@ func TestBuildRefreshRequest(t *testing.T) {
 			t.Fatalf("%s refresh = %v", typ, r)
 		}
 		if body["client_id"] != CodexClientID || body["grant_type"] != "refresh_token" || body["refresh_token"] != "rt-device" ||
-			body["refresh_reason"] != "proactive_expiry" || len(body) != 4 {
+			body["refresh_reason"] != RefreshReasonProactive || len(body) != 4 {
 			t.Fatalf("%s body = %v", typ, body)
 		}
 	}
 }
 
-// The core's reason maps to the Codex CLI's refresh_reason; without one none
-// is sent, as the CLI does when it has none.
+// The core's reason maps to the Codex CLI's refresh_reason; a core that
+// gives none gets the CLI's proactive_expiry (the field is always sent).
 func TestBuildRefreshRequestReason(t *testing.T) {
 	h := startPlugin(t, newTestPlugin(DefaultEndpoints))
 	ctx := context.Background()
@@ -45,7 +45,7 @@ func TestBuildRefreshRequestReason(t *testing.T) {
 		pluginv1.BuildRefreshRequestRequest_REASON_FORCED:       "forced",
 		pluginv1.BuildRefreshRequestRequest_REASON_SAVED:        "proactive_expiry",
 		pluginv1.BuildRefreshRequestRequest_REASON_UNAUTHORIZED: "unauthorized_recovery",
-		pluginv1.BuildRefreshRequestRequest_REASON_UNSPECIFIED:  "",
+		pluginv1.BuildRefreshRequestRequest_REASON_UNSPECIFIED:  "proactive_expiry",
 	} {
 		r, err := h.Platform.BuildRefreshRequest(ctx, &pluginv1.BuildRefreshRequestRequest{Account: account(TypeOAuth, deviceCreds), Reason: reason})
 		if err != nil {
@@ -53,8 +53,8 @@ func TestBuildRefreshRequestReason(t *testing.T) {
 		}
 		var body map[string]string
 		mustJSON(t, []byte(r.GetBodyJson()), &body)
-		if got, has := body["refresh_reason"]; got != want || has != (want != "") {
-			t.Errorf("%s: refresh_reason = %q (present %v), want %q", reason, got, has, want)
+		if got := body["refresh_reason"]; got != want || len(body) != 4 {
+			t.Errorf("%s: refresh_reason = %q (body %v), want %q", reason, got, body, want)
 		}
 	}
 }
@@ -103,7 +103,8 @@ func TestParseRefreshResponse(t *testing.T) {
 		mustJSON(t, []byte(r.GetCredentialsPatchJson()), &patch)
 		if patch["access_token"] != "at-new" || patch["refresh_token"] != "rt-new" || patch["id_token"] != tok ||
 			patch["expires_at"] != float64(testNow.Unix()+3600) || patch["email"] != "me@example.com" ||
-			patch["chatgpt_account_id"] != "acct-2" || patch["plan_type"] != "pro" || len(patch) != 7 {
+			patch["chatgpt_account_id"] != "acct-2" || patch["plan_type"] != "pro" ||
+			patch["installation_id"] != installationID(7) || len(patch) != 8 {
 			t.Fatalf("%s patch = %v", typ, patch)
 		}
 	}

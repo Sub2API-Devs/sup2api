@@ -19,6 +19,9 @@ type credentials struct {
 	RefreshToken     string `json:"refresh_token"`
 	IDToken          string `json:"id_token"`
 	ChatGPTAccountID string `json:"chatgpt_account_id"`
+	// InstallationID is the account's own Codex installation id (UUIDv4,
+	// filled in by ValidateCredentials and the authorizations).
+	InstallationID string `json:"installation_id"`
 	// UserAgent and Originator are the account's own client headers, ""
 	// for none (agent.go).
 	UserAgent  string `json:"user_agent"`
@@ -35,6 +38,7 @@ func parseCredentials(raw string) (credentials, error) {
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
 	c.IDToken = strings.TrimSpace(c.IDToken)
 	c.ChatGPTAccountID = strings.TrimSpace(c.ChatGPTAccountID)
+	c.InstallationID = strings.TrimSpace(c.InstallationID)
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
 	c.Originator = strings.TrimSpace(c.Originator)
 	return c, err
@@ -71,8 +75,9 @@ func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 		return bad, nil
 	}
 	filled := m.fillIdentity()
+	instFilled := m.fillInstallationID()
 	out := &pluginv1.ValidateCredentialsResponse{}
-	if changed || expChanged || filled {
+	if changed || expChanged || filled || instFilled {
 		b, _ := json.Marshal(m)
 		out.NormalizedCredentialsJson = string(b)
 	}
@@ -85,7 +90,7 @@ type credMap map[string]any
 
 // stringFields are the optional credential fields that must be strings
 // besides the client headers (agentError).
-var stringFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type"}
+var stringFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id"}
 
 // str reads a string field: ("", true) when absent or null, ok=false when
 // the value is not a string.
@@ -121,8 +126,12 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 		return invalid("access_token", "required", "access_token is required: authorize the account first / 请先完成授权以获取 access_token")
 	}
 	for _, k := range stringFields {
-		if _, ok := m.str(k); !ok {
+		v, ok := m.str(k)
+		if !ok {
 			return invalid(k, "pattern", k+" must be a string / "+k+" 必须是字符串")
+		}
+		if k == "installation_id" && v != "" && !isUUIDv4(v) {
+			return invalid(k, "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
 	}
 	if k, code, msg := m.agentError(); k != "" {
@@ -197,6 +206,16 @@ func (m credMap) fillIdentity() bool {
 	fill("plan_type", id.PlanType)
 	fill("chatgpt_account_id", id.AccountID)
 	return changed
+}
+
+// fillInstallationID ensures every saved Codex account in sub2api persists its
+// own dedicated UUIDv4 installation_id alongside its credentials.
+func (m credMap) fillInstallationID() bool {
+	if cur, _ := m.str("installation_id"); cur != "" {
+		return false
+	}
+	m["installation_id"] = newUUID()
+	return true
 }
 
 // invalid is the ValidateCredentials answer refusing field.

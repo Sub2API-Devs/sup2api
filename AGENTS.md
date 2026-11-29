@@ -22,6 +22,8 @@
 | `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135） |
+| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` 0.172.0 的 TLS/HTTP2/zstd/纯 rustls WebSocket 传输；核心按需拉起，CONTRACTS §143） |
+| `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的 rustls HTTP2/zstd 传输；CONTRACTS §144） |
 | `next/tools/sub2api-plugin` | 插件 CLI：keygen、build、pack、sign、verify、index、`registry`、`released-check`、`db diff/check`、`dev` |
 | `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |
 | `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除；现在有协议绑定的升级手册 `protocol-binding-release.md` 和它的只读查询 `protocol-binding-conversions.sql`，以及插件商店迁移 0125 的发布手册 `0.1.313-market-0125-release.md`、核心充值迁移 0126 的发布手册 `topup-0126-release.md`） |
@@ -152,6 +154,17 @@ cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins 
 cd next/plugins/<name> && go test -count=1 ./...
 ```
 
+### Rust 传输桥（`next/codex-cli`、`next/grok-cli`）
+
+```sh
+cd next/codex-cli && cargo fmt --check && cargo test --locked && cargo build --release --locked
+cd next/grok-cli && cargo fmt --check && cargo test --locked && cargo build --release --locked
+sh .github/next-ci/next-check-static-tls.sh next/codex-cli/target/release/sub2api-codex-cli   # 在仓库根；不许动态链接 libssl/libcrypto
+```
+
+- 核心按插件 id 把 codex、grok_build 的上游流量交给它们（CONTRACTS §143、§144）。`server/internal/app/codex_wire_test.go` 要用 `next/codex-cli/target/{release,debug}/sub2api-codex-cli`，跑核心测试前先构建；CI 的 server 任务先构建两个 Rust 工程再跑 Go 测试。
+- codex-cli 的 OpenSSL 是 vendored 静态链接（reqwest `native-tls-vendored`），构建要 C 编译器、`perl`、`make`，不要 `libssl-dev`；改依赖后提交 `Cargo.lock`（`--locked`）。
+
 - 平台插件的测试里调一致性套件 `sdk/pluginsdk/pluginsdktest/conformance`（`conformance.Run`）；它在运行期间替换进程的默认传输和解析器，不要和用网络的测试并行。用 `standard` 库写的插件另跑黄金样例（`sdk/pluginsdk/standard/goldentest`）。
 
 - 插件打包：`sub2api-plugin pack` 默认先跑 `db check`（需要 PostgreSQL，规则同上）。
@@ -184,7 +197,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 
 ## 读代码从哪里开始
 
-- 契约与构建规则：`next/docs/CONTRACTS.md` §1–§3；最近的大改动：§140（核心内置充值：易支付、Stripe、插件网关 `payment.gateway.v1`、优惠码与兑换码；迁移 0126）、§137（插件 id = 发布者 + key，`_<发布者>__<key>`；只有官方商店，频道是它的分支；迁移 0125 并入原 0126 的检查）、§136（插件商店：信任取自索引并记在版本行，去掉密钥，只用 HTTPS，包只限 GitHub Release，弃用）、§135（索引登记处 touwaeriol/sup2api-plugin、`sub2api-plugin index`/`registry`/`released-check`）、§97（账号分组与用户分组定价：实付 = 标价 × 四层里取一个的倍率，账号分组、用户分组连同价格和倍率一次请求写入；迁移 0124）、§133（页面操作留在页面里：页头工具栏、`STabs #end`、列表卡片底部、筛选条四个位置，UI 4.3）、§132（侧栏“账号/代理”目录）、§112（平台插件转发 V2）、§113（插件联网）、§114（插件包不依赖主节点）、§130（插件数据库隔离，取代 §115）、§131（计费方式只留可视化与表达式）、§116（删除 Claude OAuth）、§117（代理票据）、§118（OpenAI 生图）、§119（上游插件 newapi、sub2api、typesafe）、§124（插件按归属收到账号的全部信息）、§125（删除 growth）、§127（密钥与基础地址）、§128（删除 volcengine）、§129（删除 anthropic 的模型目录）、§23 与 §75（插件界面只用代码写、界面包 4.0）、§52（账号余额）、§111（请求体上限、插件内存）、§110（协议绑定）、§99（Casbin）、§100（会话）、§2 的“核心的 SQL”“插件数据库”。
+- 契约与构建规则：`next/docs/CONTRACTS.md` §1–§3；最近的大改动：§143、§144（codex 0.3.0 与 grok_build 0.1.0 从上游合入：核心的 Rust 传输桥 `clitransport`、`core.PluginEgress`、`gateway.WebSocketDialer`，官方客户端身份）、§140（核心内置充值：易支付、Stripe、插件网关 `payment.gateway.v1`、优惠码与兑换码；迁移 0126）、§137（插件 id = 发布者 + key，`_<发布者>__<key>`；只有官方商店，频道是它的分支；迁移 0125 并入原 0126 的检查）、§136（插件商店：信任取自索引并记在版本行，去掉密钥，只用 HTTPS，包只限 GitHub Release，弃用）、§135（索引登记处 touwaeriol/sup2api-plugin、`sub2api-plugin index`/`registry`/`released-check`）、§97（账号分组与用户分组定价：实付 = 标价 × 四层里取一个的倍率，账号分组、用户分组连同价格和倍率一次请求写入；迁移 0124）、§133（页面操作留在页面里：页头工具栏、`STabs #end`、列表卡片底部、筛选条四个位置，UI 4.3）、§132（侧栏“账号/代理”目录）、§112（平台插件转发 V2）、§113（插件联网）、§114（插件包不依赖主节点）、§130（插件数据库隔离，取代 §115）、§131（计费方式只留可视化与表达式）、§116（删除 Claude OAuth）、§117（代理票据）、§118（OpenAI 生图）、§119（上游插件 newapi、sub2api、typesafe）、§124（插件按归属收到账号的全部信息）、§125（删除 growth）、§127（密钥与基础地址）、§128（删除 volcengine）、§129（删除 anthropic 的模型目录）、§23 与 §75（插件界面只用代码写、界面包 4.0）、§52（账号余额）、§111（请求体上限、插件内存）、§110（协议绑定）、§99（Casbin）、§100（会话）、§2 的“核心的 SQL”“插件数据库”。
 - 架构与数据模型：`next/docs/ARCHITECTURE.md` §2–§5、§13、§16。
 - 最近发生了什么：`CHANGELOG.md` 的“未发布”与最新几节。
 - 组装入口：`next/server/cmd/sub2api/main.go`、`next/server/internal/app`。

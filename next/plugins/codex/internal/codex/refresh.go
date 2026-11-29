@@ -39,36 +39,39 @@ func refreshPermanent(status int32, code string) bool {
 
 // refreshReasons maps why the core renews (BuildRefreshRequestRequest.reason,
 // CONTRACTS §141.3) to the refresh_reason the Codex CLI sends
-// (codex-rs login/src/oauth/client.rs RefreshReason): the sweep and the
+// (codex-rs login/src/auth/manager.rs RefreshReason): the sweep and the
 // renewal right after a save renew credentials close to their expiry
-// (beforeExpirySec), which the CLI calls proactive_expiry (its scheduled is
-// the eight-day renewal of a token without an expiry, which the core has
-// no counterpart of); an administrator's refresh is forced and the one after
-// an upstream 401 unauthorized_recovery. The field is diagnostic; a
-// core that gives no reason gets none sent, as the CLI omits it when it has
-// none.
+// (beforeExpirySec), which the CLI calls proactive_expiry; an
+// administrator's refresh is forced and the one after an upstream 401
+// unauthorized_recovery.
 var refreshReasons = map[pluginv1.BuildRefreshRequestRequest_Reason]string{
-	pluginv1.BuildRefreshRequestRequest_REASON_SCHEDULED:    "proactive_expiry",
+	pluginv1.BuildRefreshRequestRequest_REASON_SCHEDULED:    RefreshReasonProactive,
 	pluginv1.BuildRefreshRequestRequest_REASON_FORCED:       "forced",
-	pluginv1.BuildRefreshRequestRequest_REASON_SAVED:        "proactive_expiry",
+	pluginv1.BuildRefreshRequestRequest_REASON_SAVED:        RefreshReasonProactive,
 	pluginv1.BuildRefreshRequestRequest_REASON_UNAUTHORIZED: "unauthorized_recovery",
 }
 
-// refreshBody is the JSON body of a refresh with refresh token rt for reason.
-func refreshBody(rt string, reason pluginv1.BuildRefreshRequestRequest_Reason) []byte {
-	body := map[string]string{"grant_type": "refresh_token", "client_id": CodexClientID, "refresh_token": rt}
+// refreshReason is the refresh_reason of a renewal for the core's reason; a
+// core that gives none gets the CLI's proactive_expiry.
+func refreshReason(reason pluginv1.BuildRefreshRequestRequest_Reason) string {
 	if r, ok := refreshReasons[reason]; ok {
-		body["refresh_reason"] = r
+		return r
 	}
-	b, _ := json.Marshal(body)
-	return b
+	return RefreshReasonProactive
+}
+
+type refreshRequestBody struct {
+	ClientID      string `json:"client_id"`
+	GrantType     string `json:"grant_type"`
+	RefreshReason string `json:"refresh_reason"`
+	RefreshToken  string `json:"refresh_token"`
 }
 
 // BuildRefreshRequest implements pluginsdk.CredentialRefresher: POST
-// <auth>/oauth/token, JSON {grant_type, client_id (Codex public client),
-// refresh_token, refresh_reason (refreshReasons)}, for both account types;
-// no scope, as the Codex CLI sends it (codex-rs login/src/oauth/client.rs
-// refresh).
+// <auth>/oauth/token, JSON {client_id, grant_type: "refresh_token",
+// refresh_reason, refresh_token}, matching `request_chatgpt_token_refresh`
+// in `codex-rs/login/src/auth/manager.rs`; refresh_reason is the core's
+// reason (refreshReason).
 //
 // Credentials without a refresh token answer FAILED_PRECONDITION, which the
 // core records like a refusal until the account is authorized again.
@@ -84,9 +87,15 @@ func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefres
 	if c.RefreshToken == "" {
 		return nil, status.Error(codes.FailedPrecondition, "the account has no refresh_token; authorize it again / 账号没有 refresh_token，请重新授权")
 	}
-	h := p.agent(c).setHeaders(map[string]string{"Accept": "application/json", "Content-Type": "application/json"})
-	return &pluginv1.BuildRefreshRequestResponse{Method: http.MethodPost, Url: p.ep.Auth + "/oauth/token", Headers: h,
-		BodyJson: string(refreshBody(c.RefreshToken, in.GetReason()))}, nil
+	a := p.agent(c)
+	body, _ := json.Marshal(refreshRequestBody{
+		ClientID:      CodexClientID,
+		GrantType:     "refresh_token",
+		RefreshReason: refreshReason(in.GetReason()),
+		RefreshToken:  c.RefreshToken,
+	})
+	h := map[string]string{"Accept": "application/json", "Content-Type": "application/json", "User-Agent": a.UserAgent, "Originator": a.Originator}
+	return &pluginv1.BuildRefreshRequestResponse{Method: http.MethodPost, Url: p.ep.Auth + "/oauth/token", Headers: h, BodyJson: string(body)}, nil
 }
 
 // tokenResponse is the answer of the token endpoint.
@@ -100,16 +109,17 @@ type tokenResponse struct {
 // expiresAt is now + expires_in, else the access token's exp claim, else 0.
 func (p *Plugin) expiresAt(tr tokenResponse) int64 {
 	if tr.ExpiresIn > 0 {
-		return p.now().Unix() + tr.ExpiresIn
+		return p.currentTime().Unix() + tr.ExpiresIn
 	}
 	return tokenExpiry(tr.AccessToken)
 }
 
 // ParseRefreshResponse implements pluginsdk.CredentialRefresher. A success
 // saves access_token and expires_at, plus refresh_token (rotated), id_token
-// and the identity fields read from it, when the answer carries them. A
-// permanent failure (refreshPermanent) is AUTH_REJECTED (authorize again);
-// anything else is TRANSIENT.
+// and the identity fields read from it, when the answer carries them, and
+// the derived installation_id of an account authorized before 0.3.0
+// (legacyInstallationID). A permanent failure (refreshPermanent) is
+// AUTH_REJECTED (authorize again); anything else is TRANSIENT.
 func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefreshResponseRequest) (*pluginv1.RefreshResult, error) {
 	st := in.GetStatus()
 	switch {
@@ -126,8 +136,26 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 	if tr.AccessToken == "" {
 		return refreshError(pluginv1.RefreshResult_ERROR_TYPE_TRANSIENT, "token response has no access_token / 令牌响应中没有 access_token"), nil
 	}
-	b, _ := json.Marshal(p.refreshPatch(tr))
+	patch := p.refreshPatch(tr)
+	if id := legacyInstallationID(in.GetAccount()); id != "" {
+		patch["installation_id"] = id
+	}
+	b, _ := json.Marshal(patch)
 	return &pluginv1.RefreshResult{CredentialsPatchJson: string(b)}, nil
+}
+
+// legacyInstallationID is the installation_id a refresh saves for an
+// account authorized before 0.3.0, "" for one that has its own: the id
+// BuildUpstream already derives for it (installationID of the account id),
+// so saving it changes nothing the upstream sees (docs/PLUGIN-CODEX.md 26.6).
+func legacyInstallationID(acc *pluginv1.Account) string {
+	if acc.GetId() <= 0 {
+		return ""
+	}
+	if c, err := parseCredentials(acc.GetCredentialsJson()); err != nil || c.InstallationID != "" {
+		return ""
+	}
+	return installationID(acc.GetId())
 }
 
 // refreshPatch is the credentials patch of a refreshed token answer: the
