@@ -1,0 +1,424 @@
+use std::convert::Infallible;
+use std::io::Write;
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http::{header, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as ServerBuilder;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use crate::auth::AuthSession;
+use crate::billing::fetch_billing;
+use crate::http_client::HttpRequestSpec;
+use crate::wire::{
+    build_endpoint_url, build_grok_headers, build_responses_test_body,
+    extract_text_from_responses_sse, RequestIdentity,
+};
+
+type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+
+pub struct LocalGatewayConfig {
+    pub bind: String,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub compress_zstd: bool,
+}
+
+fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
+    Full::new(bytes.into())
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+pub async fn run_account_test(
+    session: &Arc<AuthSession>,
+    base_url_override: Option<&str>,
+    model: Option<&str>,
+    json_output: bool,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let snap = session.ensure_fresh_snapshot().await?;
+    let base_url = snap.effective_base_url(base_url_override);
+    let url = build_endpoint_url(&base_url, "/responses");
+    let body =
+        serde_json::to_vec(&build_responses_test_body(model, "ping")).map_err(|e| e.to_string())?;
+
+    let resp = send_with_auto_refresh(
+        session,
+        "POST",
+        &url,
+        "text/event-stream",
+        Some("application/json"),
+        Bytes::from(body),
+        false,
+    )
+    .await?;
+    let status = resp.status();
+    let raw_bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("read test response: {e}"))?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let raw_str = String::from_utf8_lossy(&raw_bytes);
+    let text = extract_text_from_responses_sse(&raw_str);
+
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": status.is_success(),
+                "status": status.as_u16(),
+                "url": url,
+                "elapsed_ms": elapsed_ms,
+                "text": text,
+            }))
+            .unwrap()
+        );
+    } else if status.is_success() {
+        println!("OK ({} ms): {}", elapsed_ms, text.trim());
+    } else {
+        eprintln!(
+            "FAILED HTTP {} ({} ms): {}",
+            status.as_u16(),
+            elapsed_ms,
+            raw_str
+        );
+    }
+
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!("account test failed with HTTP {}", status.as_u16()))
+    }
+}
+
+pub async fn run_direct_responses(
+    session: &Arc<AuthSession>,
+    base_url_override: Option<&str>,
+    model: Option<&str>,
+    prompt: &str,
+    raw_sse: bool,
+    compress_zstd: bool,
+) -> Result<(), String> {
+    let snap = session.ensure_fresh_snapshot().await?;
+    let base_url = snap.effective_base_url(base_url_override);
+    let url = build_endpoint_url(&base_url, "/responses");
+    let body =
+        serde_json::to_vec(&build_responses_test_body(model, prompt)).map_err(|e| e.to_string())?;
+
+    let resp = send_with_auto_refresh(
+        session,
+        "POST",
+        &url,
+        "text/event-stream",
+        Some("application/json"),
+        Bytes::from(body),
+        compress_zstd,
+    )
+    .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {}: {err_body}", status.as_u16()));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut stdout = std::io::stdout();
+    let mut buf = String::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("read stream: {e}"))?;
+        if raw_sse {
+            stdout.write_all(&chunk).map_err(|e| e.to_string())?;
+            stdout.flush().map_err(|e| e.to_string())?;
+            continue;
+        }
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf.drain(..=pos);
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" || data.is_empty() {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    if val.get("type").and_then(Value::as_str) == Some("response.output_text.delta")
+                    {
+                        if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                            print!("{delta}");
+                            let _ = stdout.flush();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !raw_sse {
+        println!();
+    }
+    Ok(())
+}
+
+pub async fn run_local_gateway(
+    session: Arc<AuthSession>,
+    cfg: LocalGatewayConfig,
+) -> Result<(), String> {
+    let listener = TcpListener::bind(&cfg.bind)
+        .await
+        .map_err(|e| format!("bind {}: {e}", cfg.bind))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    eprintln!("sub2api-grok-cli gateway listening on http://{addr}");
+    let cfg = Arc::new(cfg);
+
+    loop {
+        let (tcp, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let _ = tcp.set_nodelay(true);
+        let session = session.clone();
+        let cfg = cfg.clone();
+        tokio::spawn(async move {
+            let io = TokioIo::new(tcp);
+            let svc = service_fn(move |req| {
+                let session = session.clone();
+                let cfg = cfg.clone();
+                async move { Ok::<_, Infallible>(handle_gateway_request(session, cfg, req).await) }
+            });
+            let _ = ServerBuilder::new(TokioExecutor::new())
+                .serve_connection(io, svc)
+                .await;
+        });
+    }
+}
+
+async fn handle_gateway_request(
+    session: Arc<AuthSession>,
+    cfg: Arc<LocalGatewayConfig>,
+    req: Request<Incoming>,
+) -> Response<BoxBody> {
+    if let Some(ref expected) = cfg.api_key {
+        let got = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        if got != expected {
+            return Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .body(full_body("{\"error\":\"unauthorized\"}"))
+                .unwrap();
+        }
+    }
+
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().map(ToString::to_string);
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let accept = req
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json, text/event-stream")
+        .to_string();
+
+    if method == Method::GET && path == "/healthz" {
+        return Response::new(full_body("ok"));
+    }
+    if method == Method::GET && path == "/v1/billing" {
+        let snap = session.snapshot().await;
+        let base_url = snap.effective_base_url(cfg.base_url.as_deref());
+        return match fetch_billing(&session, &base_url).await {
+            Ok(summary) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(full_body(serde_json::to_vec(&summary).unwrap_or_default()))
+                .unwrap(),
+            Err(e) => Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(full_body(json!({"error": e}).to_string()))
+                .unwrap(),
+        };
+    }
+
+    let body = match req.into_body().collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(e) => {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(full_body(format!("read body: {e}")))
+                .unwrap();
+        }
+    };
+
+    let snap = match session.ensure_fresh_snapshot().await {
+        Ok(s) => s,
+        Err(e) => {
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(json!({"error": e}).to_string()))
+                .unwrap();
+        }
+    };
+    let base_url = snap.effective_base_url(cfg.base_url.as_deref());
+    let mut target = build_endpoint_url(&base_url, &path);
+    if let Some(q) = query {
+        target.push('?');
+        target.push_str(&q);
+    }
+
+    let up_resp = match send_with_auto_refresh(
+        &session,
+        method.as_str(),
+        &target,
+        &accept,
+        content_type.as_deref(),
+        body,
+        cfg.compress_zstd,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(full_body(json!({"error": e}).to_string()))
+                .unwrap();
+        }
+    };
+
+    let status = StatusCode::from_u16(up_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut builder = Response::builder().status(status);
+    for (k, v) in up_resp.headers() {
+        let name = k.as_str();
+        if matches!(
+            name,
+            "content-length" | "transfer-encoding" | "connection" | "keep-alive"
+        ) {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(v.as_bytes()),
+        ) {
+            builder = builder.header(hn, hv);
+        }
+    }
+    let stream = up_resp.bytes_stream().map(|item| match item {
+        Ok(chunk) => Ok::<Frame<Bytes>, std::io::Error>(Frame::data(chunk)),
+        Err(e) => Err(std::io::Error::other(e)),
+    });
+    builder
+        .body(BodyExt::boxed(StreamBody::new(stream)))
+        .unwrap()
+}
+
+async fn send_with_auto_refresh(
+    session: &Arc<AuthSession>,
+    method: &str,
+    url: &str,
+    accept: &str,
+    content_type: Option<&str>,
+    body: Bytes,
+    compress_zstd: bool,
+) -> Result<reqwest::Response, String> {
+    let snap = session.ensure_fresh_snapshot().await?;
+    let resp = execute_once(
+        session,
+        &snap,
+        method,
+        url,
+        accept,
+        content_type,
+        body.clone(),
+        compress_zstd,
+    )
+    .await?;
+    if resp.status() == StatusCode::UNAUTHORIZED
+        && snap.is_oauth()
+        && !snap.refresh_token.is_empty()
+    {
+        let refreshed = session.force_refresh().await?;
+        return execute_once(
+            session,
+            &refreshed,
+            method,
+            url,
+            accept,
+            content_type,
+            body,
+            compress_zstd,
+        )
+        .await;
+    }
+    Ok(resp)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_once(
+    session: &Arc<AuthSession>,
+    snap: &crate::auth::StoredAccount,
+    method: &str,
+    url: &str,
+    accept: &str,
+    content_type: Option<&str>,
+    body: Bytes,
+    compress_zstd: bool,
+) -> Result<reqwest::Response, String> {
+    let headers = build_grok_headers(
+        url,
+        &RequestIdentity {
+            access_token: snap.effective_token(),
+            is_oauth: snap.is_oauth(),
+            client_version: session.client_version_override().or(
+                if snap.client_version.is_empty() {
+                    None
+                } else {
+                    Some(snap.client_version.as_str())
+                },
+            ),
+            client_identifier: session.client_identifier_override().or(
+                if snap.client_identifier.is_empty() {
+                    None
+                } else {
+                    Some(snap.client_identifier.as_str())
+                },
+            ),
+            user_agent: session
+                .user_agent_override()
+                .or(if snap.user_agent.is_empty() {
+                    None
+                } else {
+                    Some(snap.user_agent.as_str())
+                }),
+            user_id: snap.user_id_opt(),
+            conv_id: None,
+        },
+        accept,
+        content_type,
+    );
+    let spec = HttpRequestSpec {
+        method: method.to_string(),
+        url: url.to_string(),
+        headers,
+        proxy: session.effective_proxy(snap),
+        follow_redirects: false,
+        allow_private: session.allow_private(),
+        compress_zstd,
+        force_http1: false,
+        cookie_scope: Some(snap.cookie_scope()),
+        ..Default::default()
+    };
+    session.pool().execute(&spec, body).await
+}

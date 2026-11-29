@@ -254,7 +254,7 @@ func TestProxyCRUDTestAndDirectory(t *testing.T) {
 	if c1 != pc2.Client {
 		t.Fatal("client not cached")
 	}
-	if want := (core.ProxyRef{ID: id, ProxySpec: core.ProxySpec{Protocol: "http", Host: host, Port: port, Username: "bob", Password: "s3cret"}}); pc1.Proxy == nil || *pc1.Proxy != want {
+	if want := (core.ProxyRef{ID: id, AllowPrivate: true, ProxySpec: core.ProxySpec{Protocol: "http", Host: host, Port: port, Username: "bob", Password: "s3cret"}}); pc1.Proxy == nil || *pc1.Proxy != want {
 		t.Fatalf("proxy = %#v", pc1.Proxy)
 	}
 	before := hits.Load()

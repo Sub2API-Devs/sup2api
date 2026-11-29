@@ -53,7 +53,7 @@ func TestAuthRequestsCarryTheTicket(t *testing.T) {
 	}
 
 	headers := func(contentType string) string {
-		return fmt.Sprint(map[string]string{"Accept": "application/json", "Content-Type": contentType, "Originator": "sup2api", "User-Agent": "sup2api-codex/" + Version})
+		return fmt.Sprint(map[string]string{"Accept": "application/json", "Content-Type": contentType, "Originator": Originator, "User-Agent": UserAgent})
 	}
 	form := func(code, verifier, redirect string) string {
 		return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "client_id": {CodexClientID}, "code_verifier": {verifier}}.Encode()

@@ -21,17 +21,28 @@ const zh = {
   },
   agent: {
     title: '客户端标识',
+    uaOs: '内置系统环境',
+    uaVersion: '系统版本与架构',
+    uaShell: '终端与 Shell',
+    uaRandom: '随机组合',
+    uaModeDefault: '默认（跟随插件设置 / 宿主环境）',
+    uaModeCustom: '自定义 User-Agent',
     userAgent: 'User-Agent',
-    userAgentHint: '这个账号发往 OpenAI 的全部请求（授权、上游、测试、令牌刷新、用量重置）使用的 User-Agent，授权时用这里当前填的值。留空沿用插件设置，插件设置也留空时为 sup2api-codex/插件版本。',
+    userAgentHint: '这个账号发往 OpenAI 的全部请求（授权、上游、测试、令牌刷新、用量重置）使用的 User-Agent，可直接从上方选择常见操作系统、版本与终端组合，也可手动编辑；授权时使用当前填的值。留空沿用插件设置，插件设置也留空时为 codex_cli_rs/0.172.0（自动读取宿主真实系统版本与架构）。',
     originator: 'originator',
-    originatorHint: '同上，originator 请求头。留空沿用插件设置，插件设置也留空时为 sup2api。',
-    invalid: '不能包含制表符以外的控制字符'
+    originatorHint: '同上，originator 请求头。留空沿用插件设置，插件设置也留空时为 codex_cli_rs。',
+    installationId: 'Installation ID',
+    installationIdHint: '这个账号专属的 Codex installation_id（UUID v4）。留空时按账号自动派生固定且互不共享的 UUID v4；也可粘贴本地 Codex CLI 的 installation_id 保持一致。',
+    invalid: '不能包含制表符以外的控制字符',
+    invalidUuid: '必须是合法的 UUID v4 格式（例如 550e8400-e29b-41d4-a716-446655440000）'
   },
   settings: {
+    uaPreset: '内置系统环境预设',
+    uaPresetHint: '快速选择常见操作系统、版本与终端组合填充下方全局默认 User-Agent；选回“默认”则恢复读取宿主真实系统版本与架构。',
     userAgent: 'User-Agent',
-    userAgentHint: '未自定义 User-Agent 的账号发往 OpenAI 的全部请求（授权、上游、账号测试、令牌刷新、用量重置）使用的 User-Agent 请求头；授权时账号表单里填了值就用表单的值。留空使用内置的 sup2api-codex/<插件版本>。',
+    userAgentHint: '未自定义 User-Agent 的账号发往 OpenAI 的全部请求（授权、上游、账号测试、令牌刷新、用量重置）使用的 User-Agent 请求头；授权时账号表单里填了值就用表单的值。留空使用内置的 codex_cli_rs/0.172.0（自动读取宿主真实系统版本与架构）。',
     originator: 'originator',
-    originatorHint: '未自定义 originator 的账号在上述请求中使用的 originator 请求头。留空使用内置的 sup2api。'
+    originatorHint: '未自定义 originator 的账号在上述请求中使用的 originator 请求头。留空使用内置的 codex_cli_rs。'
   },
   done: {
     title: '已授权',
@@ -155,17 +166,28 @@ const en: Messages = {
   },
   agent: {
     title: 'Client identification',
+    uaOs: 'Built-in environment',
+    uaVersion: 'OS version & arch',
+    uaShell: 'Terminal & shell',
+    uaRandom: 'Random preset',
+    uaModeDefault: 'Default (plugin settings / host OS)',
+    uaModeCustom: 'Custom User-Agent',
     userAgent: 'User-Agent',
-    userAgentHint: "The User-Agent of every request of this account to OpenAI (authorization, upstream, test, token refresh, usage resets); an authorization uses the value entered here at that moment. Leave empty for the plugin settings' value, or sup2api-codex/plugin version when that is empty too.",
+    userAgentHint: "The User-Agent of every request of this account to OpenAI (authorization, upstream, test, token refresh, usage resets); pick a built-in OS, version and terminal preset above or edit directly. Leave empty for the plugin settings' value, or codex_cli_rs/0.172.0 (with real host OS and architecture) when that is empty too.",
     originator: 'originator',
-    originatorHint: "The same for the originator header. Leave empty for the plugin settings' value, or sup2api when that is empty too.",
-    invalid: 'Must not contain control characters other than tab'
+    originatorHint: "The same for the originator header. Leave empty for the plugin settings' value, or codex_cli_rs when that is empty too.",
+    installationId: 'Installation ID',
+    installationIdHint: "This account's dedicated Codex installation_id (UUID v4). Leave empty to derive a permanent, isolated UUID v4 automatically per account, or paste an installation_id from a local Codex CLI.",
+    invalid: 'Must not contain control characters other than tab',
+    invalidUuid: 'Must be a valid UUID v4 (e.g. 550e8400-e29b-41d4-a716-446655440000)'
   },
   settings: {
+    uaPreset: 'Built-in environment preset',
+    uaPresetHint: 'Pick a built-in OS, version and terminal preset to populate the default User-Agent below, or select Default to use the real host OS and architecture.',
     userAgent: 'User-Agent',
-    userAgentHint: "The User-Agent header of every request to OpenAI (authorization, upstream, account test, token refresh, usage resets) of the accounts that set none of their own; an authorization uses the account form's value when it has one. Leave empty for the built-in sup2api-codex/<plugin version>.",
+    userAgentHint: "The User-Agent header of every request to OpenAI (authorization, upstream, account test, token refresh, usage resets) of the accounts that set none of their own; an authorization uses the account form's value when it has one. Leave empty for the built-in codex_cli_rs/0.172.0 (with real host OS and architecture).",
     originator: 'originator',
-    originatorHint: 'The originator header of the same requests, for the accounts that set none of their own. Leave empty for the built-in sup2api.'
+    originatorHint: 'The originator header of the same requests, for the accounts that set none of their own. Leave empty for the built-in codex_cli_rs.'
   },
   done: {
     title: 'Authorized',

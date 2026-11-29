@@ -112,7 +112,7 @@ export E2E_LONG=1
 
 其他与生产不同、只为这套环境存在的安排：
 
-- 镜像版本默认 `0.1.999`（`E2E_VERSION`），必须满足全部内置插件的 `hostCompat`（目前 `>=0.1.304 <0.2.0`），否则节点拒绝安装内置插件。
+- 镜像版本默认 `0.1.999`（`E2E_VERSION`），必须满足全部内置插件的 `hostCompat`（目前最高的下限是 codex 与 grok_build 的 `>=0.1.321`），否则节点拒绝安装内置插件。
 - 两个节点直接运行核心（没有网关外壳），核心的插件包目录 `plugins/blobs` 只服务一个节点；这里两个节点挂同一个卷 `pkgblobs`，上传的插件包两边都能取到。
 - 没有可配置地址的平台插件（bedrock、vertex、codex）和用默认官方地址的 typesafe 账号访问厂商主机。mock 在 `e2e` 网络上带这些主机名的别名（`compose.yml` 的 `aliases`），在 443 端口提供 TLS，证书按客户端请求的主机名（SNI）用自建 CA 现签（`MOCK_TLS_ADDR`、`MOCK_TLS_DIR`，mock-upstream 的 `tls.go`），所以主机名只列在 `aliases` 一处，CA 写在卷 `mocktls`，节点以 `SSL_CERT_DIR=/etc/ssl/certs:/e2e-tls` 信任它。所以这些插件以正式构建原样运行，请求只到 mock；内网是 `internal: true`，到不了真实厂商。
 - mock 同时是 HTTP 正向代理（账号的 `proxy_url` 指向它时记 `proxied`）：http 地址是绝对 URI 的请求；https 地址经 `CONNECT`，mock 自己用 TLS 监听的证书和处理器接管隧道，隧道里的请求记 `tls` 和 `proxied`（mock-upstream 的 `connect.go`）。mock 还扮演 OpenAI 授权服务器 `auth.openai.com`（codex 两种登录的设备码与换令牌，`openaiauth.go`；同一设备码第一次轮询答“未批准”，之后批准，轮询间隔 1 秒），并能按提示里的 `MOCK-TOOL-CALL` 返回工具调用（官方 SDK 用例）；它也扮演 New API、Sub2API 站点的余额接口和 OpenAI 生图接口（`sites.go`，余额应答可用 `/__control` 规则的 `balance` 换掉），在 `api.typesafe.ai` 主机名下按 TypeSafe 的形状列模型；Responses 请求带 `image_generation` 工具时回 `tools` 回显与 `tool_usage.image_gen`（提示里有 `MOCK-IMAGE-ECHO-NO-MODEL` 时回显不带模型）。两个网络都由本次 Compose 项目创建，没有外部网络引用或宿主网络。`edge` 为 Caddy 提供宿主端口发布通路，也供显式启动的 runner 访问入口；PG、Redis、节点和 mock 不因此获得外部网桥连接。

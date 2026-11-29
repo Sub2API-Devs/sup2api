@@ -45,7 +45,7 @@ func TestCodexStart(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, q.Get(k), v)
 		}
 	}
-	if len(q) != len(want)+2 || q.Get("state") == "" || len(q.Get("code_challenge")) != 43 {
+	if len(q) != len(want)+2 || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 {
 		t.Errorf("query = %v", q)
 	}
 	// The stored verifier matches the challenge; the session is bound to
@@ -60,7 +60,7 @@ func TestCodexStart(t *testing.T) {
 		Session *codexSession `json:"v"`
 	}{Session: &sess}
 	mustJSON(t, kv.GetValue(), &stored)
-	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 64 {
+	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 86 {
 		t.Fatalf("session = %d %+v", stored.UserID, sess)
 	}
 }
@@ -97,8 +97,11 @@ func TestCodexExchange(t *testing.T) {
 	}
 	var out CodexExchangeResponse
 	mustData(t, r.GetBody(), &out)
+	if len(out.Credentials.InstallationID) != 36 || out.Credentials.InstallationID[14] != '4' {
+		t.Fatalf("expected UUIDv4 installation_id on authorization, got %+v", out.Credentials)
+	}
 	want := Credentials{AccessToken: "at-1", RefreshToken: "rt-1", IDToken: tok, ExpiresAt: testNow.Unix() + 3600,
-		Email: "me@example.com", PlanType: "plus", ChatGPTAccountID: "acct-1"}
+		Email: "me@example.com", PlanType: "plus", ChatGPTAccountID: "acct-1", InstallationID: out.Credentials.InstallationID}
 	if out.Credentials != want {
 		t.Fatalf("credentials = %+v", out.Credentials)
 	}

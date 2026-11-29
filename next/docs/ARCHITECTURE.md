@@ -745,6 +745,13 @@ sequenceDiagram
 
 ---
 
+
+### 5.8 插件专用的出口传输：Rust 传输桥（CONTRACTS §143、§144）
+
+- 插件的上游请求仍由核心发出（§112 `RelayUpstream`），但核心可以按插件 id 换掉发出请求的传输：`core.PluginEgress.WrapEgress` 包装 HTTP 客户端，`gateway.WebSocketDialer` 接管 WebSocket 握手。两者都由 `server/internal/clitransport.Registry` 实现，现在只注册了 `codex`（`codextransport`）和 `grok_build`（`groktransport`），其他插件原样走 Go 的 `http.Transport` 和 `coder/websocket`。
+- 传输本身在核心按需拉起的 Rust 子进程里：`sub2api-codex-cli serve`、`sub2api-grok-cli serve`（`next/codex-cli`、`next/grok-cli`，随核心打包在 `bin/` 同目录），只听 127.0.0.1、带随机令牌、环境变量按白名单传入，退出后下次请求重拉；找不到二进制时请求失败，不回退到 Go 传输。超时、SSRF 检查、账号代理、插件联网名单仍由核心在调用前后强制。
+- 两个二进制的 TLS 都静态链接（codex-cli 的 OpenSSL 用 vendored 构建，grok-cli 只用 rustls），运行镜像不需要 libssl。
+
 ## 6. 网关
 
 ### 6.1 请求流水线（`POST /v1/messages`）
@@ -1600,13 +1607,15 @@ next/
 │   │   └── convert-record/        # 协议转换黄金样例录制工具（手动运行）
 │   ├── internal/
 │   │   ├── app/  config/  core/  store/  migrations/  cluster/  task/  job/  event/
-│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  ...
+│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  clitransport/  codextransport/  groktransport/  ...
 │   │   ├── gateway/               # 流水线、调度、钩子执行、用量提取；convert/ 是协议转换
 │   │   ├── plugin/                # 包、签名与信任、manifest、授权、迁移、注册表、发布、市场
 │   │   │   ├── grpcruntime/       # 唯一允许引用 go-plugin 的包；HostService、EgressService
 │   │   │   └── sandbox/           # Landlock、seccomp、rlimit、oom_score_adj、nice、看门狗（//go:build linux）
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
+├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
+├── grok-cli/                      # Grok Build 官方对齐的 Rust 传输 CLI sub2api-grok-cli（独立 Cargo 工程）
 ├── gateway/                       # 节点外壳（独立 Go module）
 │   ├── cmd/sub2api-gateway/       # 公网入口、本机核心的 supervisor、托管升级、节点间转发
 │   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）、插件公钥（pubkey）

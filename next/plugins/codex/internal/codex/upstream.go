@@ -1,11 +1,9 @@
 package codex
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,40 +14,45 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
-// unsupportedFields are body fields the ChatGPT Codex backend rejects
-// ("Unsupported parameter"); they are removed, not reinterpreted.
+// unsupportedFields are top-level request fields absent from `ResponsesApiRequest`
+// and `ResponseCreateWsRequest` (`codex-rs/codex-api/src/common.rs:407-504`) that
+// the ChatGPT Codex backend rejects.
 var unsupportedFields = []string{
-	"max_output_tokens", "max_completion_tokens", "temperature", "top_p",
-	"frequency_penalty", "presence_penalty", "user", "metadata",
-	"safety_identifier", "stream_options", "truncation", "prompt_cache_retention",
+	"max_output_tokens",
+	"max_completion_tokens",
+	"temperature",
+	"top_p",
+	"frequency_penalty",
+	"presence_penalty",
+	"user",
+	"metadata",
+	"safety_identifier",
+	"truncation",
+	"prompt_cache_retention",
 	"stop_sequences",
+	"chat_template_kwargs",
+	"max_tool_calls",
+	"background",
+	"modalities",
+	"audio",
+	"prediction",
+	"logprobs",
+	"top_logprobs",
+	"n",
+	"response_format",
+	"seed",
+	"web_search_options",
 }
 
-// wsKept is the field of unsupportedFields a WebSocket message keeps: a
-// response.create has no stream, and the plugin leaves stream settings alone
-// there.
-const wsKept = "stream_options"
-
-// removedFields are the fields removed from a request, over HTTP or in a
-// WebSocket message.
-func removedFields(ws bool) []string {
-	if !ws {
-		return unsupportedFields
-	}
-	return slices.DeleteFunc(slices.Clone(unsupportedFields), func(f string) bool { return f == wsKept })
-}
-
-// accountHeaders are the bearer token, the ChatGPT account it acts for and
-// the account's client headers (agent). Every header of the plugin
-// (these, httpHeaders, the WebSocket beta and the session) is authoritative,
-// written after the operator's header settings: no passthrough or override
-// changes what the plugin sends. Of the client's headers only the passed
-// ones (manifest passHeaders) go on, below them (BuildUpstream).
-func (p *Plugin) accountHeaders(c credentials) map[string]string {
+// baseAuthHeaders returns the base authorization and client-identity headers
+// shared across Codex backend endpoints (used directly by `/wham/*` reset
+// routes and extended by `/backend-api/codex/responses`).
+func (p *Plugin) baseAuthHeaders(c credentials) map[string]string {
 	a := p.agent(c)
 	h := map[string]string{
 		"authorization": "Bearer " + c.AccessToken,
@@ -69,50 +72,64 @@ func (p *Plugin) accountHeaders(c credentials) map[string]string {
 // CLI does (codex-rs model-provider/src/bearer_auth_provider.rs).
 const fedRAMPHeader = "x-openai-fedramp"
 
-// sessionHeaders carry the upstream session under the names the Codex CLI
-// sends it with (codex-rs codex-api/src/requests/headers.rs and the
-// responses endpoint): the backend keeps a conversation's prompt cache by
-// session-id; thread-id and x-client-request-id carry the same
-// conversation.
-var sessionHeaders = []string{"session-id", "thread-id", "x-client-request-id"}
-
-// httpHeaders are the further headers of an HTTP request: the upstream only
-// streams.
-var httpHeaders = map[string]string{"accept": "text/event-stream", "content-type": "application/json"}
-
-// upstreamSession is the upstream session of the request's conversation,
-// "" for none. The Codex backend keeps a conversation's prompt cache on the
-// machine its session picks; without one the turns land anywhere and most
-// of a long prompt is read uncached. The session is derived from the
-// client's prompt_cache_key - the key the core's sticky rule already binds
-// the conversation to one account by - mixed with the API key, so two keys
-// sending the same prompt_cache_key never share an upstream session and the
-// client's value is not echoed, and salted with the account id, so the
-// session differs per account. A body without the key (or with a key that is
-// not a non-empty string) gets none.
-func upstreamSession(accountID, apiKeyID int64, body []byte) string {
-	key := gjson.GetBytes(body, "prompt_cache_key")
-	if key.Type != gjson.String || key.Str == "" {
-		return ""
+// responsesHeaders constructs the full header map of an official `codex-rs`
+// `0.172.0` `/backend-api/codex/responses` request (HTTP POST or WebSocket
+// handshake).
+func (p *Plugin) responsesHeaders(
+	c credentials,
+	ids turnIdentity,
+	info bodyInfo,
+	ws bool,
+) map[string]string {
+	headerSessionID := ids.HeaderSessionID
+	if headerSessionID == "" {
+		headerSessionID = ids.SessionID
 	}
-	return upstreamSessionID(accountID, apiKeyID, key.Str)
+	h := p.baseAuthHeaders(c)
+	h["version"] = OfficialVersion
+	h["session-id"] = headerSessionID
+	h["thread-id"] = ids.ThreadID
+	h["x-client-request-id"] = ids.ThreadID
+	h["x-codex-window-id"] = ids.WindowID
+	h["x-codex-turn-metadata"] = info.turnMeta
+	h["x-codex-beta-features"] = OfficialBetaFeatures
+	h["x-codex-exclude"] = OfficialExclude
+	h["x-codex-exclude-stream-fields"] = OfficialExcludeStreamFields
+	if hint := routingHint(info.model, info.serviceTier); hint != "" && paramoverride.ValidHeaderValue(hint) {
+		h["x-codex-routing-hint"] = hint
+	}
+	if info.subagent != "" && paramoverride.ValidHeaderValue(info.subagent) {
+		h["x-openai-subagent"] = info.subagent
+		if info.subagent == "memory_consolidation" {
+			h["x-openai-memgen-request"] = "true"
+		}
+	}
+	if info.parentThreadID != "" && paramoverride.ValidHeaderValue(info.parentThreadID) {
+		h["x-codex-parent-thread-id"] = info.parentThreadID
+	}
+	if info.traceparent != "" && paramoverride.ValidHeaderValue(info.traceparent) {
+		h["traceparent"] = info.traceparent
+	}
+	if info.tracestate != "" && paramoverride.ValidHeaderValue(info.tracestate) {
+		h["tracestate"] = info.tracestate
+	}
+	if ws {
+		h["openai-beta"] = WebSocketBeta
+	} else {
+		h["accept"] = "text/event-stream"
+		h["content-type"] = "application/json"
+		if info.turnState != "" && paramoverride.ValidHeaderValue(info.turnState) {
+			h["x-codex-turn-state"] = info.turnState
+		}
+		if info.responsesLite {
+			h["x-openai-internal-codex-responses-lite"] = "true"
+		}
+	}
+	return h
 }
 
-// upstreamSessionID is a UUID (version 8, RFC 9562) hashed from the account
-// id, the API key id and the prompt cache key: SHA-256 of
-// "<account id>:<api key id>:<prompt cache key>" (the two ids are decimal
-// integers, so the parts cannot run into each other).
-func upstreamSessionID(accountID, apiKeyID int64, key string) string {
-	sum := sha256.Sum256([]byte(strconv.FormatInt(accountID, 10) + ":" + strconv.FormatInt(apiKeyID, 10) + ":" + key))
-	sum[6] = sum[6]&0x0f | 0x80
-	sum[8] = sum[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
-}
-
-// responsesURL is the HTTP Responses endpoint of the Codex backend.
 func (p *Plugin) responsesURL() string { return p.ep.ChatGPT + "/backend-api/codex/responses" }
 
-// accountCredentials checks the account type and reads the credentials.
 func accountCredentials(acc *pluginv1.Account) (credentials, error) {
 	if typ := acc.GetType(); !knownType(typ) {
 		return credentials{}, status.Errorf(codes.FailedPrecondition, "account %d: unsupported account type %q", acc.GetId(), typ)
@@ -127,35 +144,52 @@ func accountCredentials(acc *pluginv1.Account) (credentials, error) {
 	return c, nil
 }
 
-// userMessage is a Responses input array holding one user text message.
-func userMessage(text string) []byte {
-	b, _ := json.Marshal([]map[string]any{{
-		"type": "message", "role": "user",
-		"content": []map[string]string{{"type": "input_text", "text": text}},
-	}})
+type messageContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type messageItem struct {
+	ID      string           `json:"id,omitempty"`
+	Type    string           `json:"type"`
+	Role    string           `json:"role"`
+	Content []messageContent `json:"content"`
+}
+
+func roleMessageItem(role, text string) []byte {
+	return roleMessageItemWithID(role, text, "")
+}
+
+func roleMessageItemWithID(role, text, itemID string) []byte {
+	b, _ := json.Marshal(messageItem{
+		ID:      itemID,
+		Type:    "message",
+		Role:    role,
+		Content: []messageContent{{Type: "input_text", Text: text}},
+	})
 	return b
+}
+
+func userMessage(text string) []byte {
+	item := roleMessageItem("user", text)
+	out := make([]byte, 0, len(item)+2)
+	out = append(out, '[')
+	out = append(out, item...)
+	out = append(out, ']')
+	return out
 }
 
 // BuildUpstream implements pluginsdk.UpstreamBuilder.
 //
-// HTTP (openai.responses): POST to the Codex backend's Responses endpoint
-// with the body made acceptable by codexBody. stream is not touched: the
-// upstream only streams, and the core sets it before Execute for account
-// types that declare streamOnly; keeping it is all the plugin does.
-//
-// WebSocket (openai.responses_ws): one call per turn, the body being the
-// turn's response.create message. The request is the handshake (GET on the
-// ws(s) URL with the beta header) and the edited message; the core opens
-// the connection with the handshake of the session's first turn and sends
-// every turn's message on it.
-//
-// The client headers the core hands over (manifest passHeaders: the Codex
-// backend's x-codex-turn-state sticky routing token, which a Codex client
-// replays on a turn's later requests, codex-rs core/src/client.rs) go on as
-// default headers. Every attempt is built alike (CONTRACTS §112.2), so a
-// failover to another account carries the token too, where the Codex CLI
-// drops it on an account change (turn_state_with_auth_owner); see
-// docs/PLUGIN-CODEX.md §25.
+// Every header of the plugin (responsesHeaders) is authoritative, written
+// after the operator's header settings. The client headers the core hands
+// over (manifest passHeaders: only the Codex backend's x-codex-turn-state
+// sticky routing token, which a Codex client replays on a turn's later
+// requests, inboundTurnState) go on below them as a default header; the core drops them on an attempt
+// on another account (manifest accountBoundHeaders, CONTRACTS §141.4). A
+// turn state the client put in client_metadata instead becomes the
+// plugin's own header on HTTP (mergeClientMetadata); see
+// docs/PLUGIN-CODEX.md §25, §26.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	c, err := accountCredentials(in.GetAccount())
 	if err != nil {
@@ -165,25 +199,57 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	body, err := codexBody(in.GetBody(), ws)
+	headers, body, err := p.buildResponsesPayload(
+		c,
+		in.GetAccount().GetId(),
+		in.GetMeta().GetApiKeyId(),
+		in.GetBody(),
+		ws,
+	)
 	if err != nil {
 		return nil, err
 	}
-	session := upstreamSession(in.GetAccount().GetId(), in.GetMeta().GetApiKeyId(), body)
-	u.HeaderMap(p.accountHeaders(c))
-	for _, name := range sessionHeaders {
-		u.Header(name, session)
+	if ts := inboundTurnState(in.GetInboundHeaders()); ts != "" {
+		u.DefaultHeader(turnStateHeader, ts)
 	}
-	return u.DefaultHeaderMap(in.GetInboundHeaders()).
-		Body(body).
-		Model(upstreamModel(in)).
-		Build()
+	return u.HeaderMap(headers).Body(body).Model(upstreamModel(in)).Build()
 }
 
-// upstreamModel is the model the request reports going upstream with: the
-// body's, except for an image request, whose body's model is the chat model
-// driving the image tool (ImageChatModel); the core then records the image
-// model the response echoes (CONTRACTS §121.4).
+// turnStateHeader is the Codex backend's sticky routing token (manifest
+// passHeaders and accountBoundHeaders).
+const turnStateHeader = "x-codex-turn-state"
+
+// inboundTurnState is the client's x-codex-turn-state among the headers the
+// core hands over, "" for none. It is the only client header that goes on;
+// every other one stays behind (the plugin's own headers are a complete,
+// self-consistent Codex CLI set).
+func inboundTurnState(h map[string]string) string {
+	for k, v := range h {
+		if strings.EqualFold(k, turnStateHeader) && paramoverride.ValidHeaderValue(v) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (p *Plugin) buildResponsesPayload(
+	c credentials,
+	accountID, apiKeyID int64,
+	rawBody []byte,
+	ws bool,
+) (map[string]string, []byte, error) {
+	nowMs := p.currentTime().UnixMilli()
+	a := p.agent(c)
+	ids := deriveTurnIdentityAt(accountID, apiKeyID, c.InstallationID, rawBody, nowMs)
+	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
+	body, info, err := codexBodyWithIdentityAt(rawBody, ws, ids, nowMs)
+	if err != nil {
+		return nil, nil, err
+	}
+	headers := p.responsesHeaders(c, ids, info, ws)
+	return headers, body, nil
+}
+
 func upstreamModel(in *pluginv1.ExecuteRequest) string {
 	switch in.GetMeta().GetClientProtocol() {
 	case ProtocolImages, ProtocolImagesEdit:
@@ -192,85 +258,379 @@ func upstreamModel(in *pluginv1.ExecuteRequest) string {
 	return pluginsdk.RequestModel(in)
 }
 
-// transport starts the request of an upstream protocol: the HTTP request
-// or the WebSocket handshake, with the headers of each.
 func (p *Plugin) transport(protocol string) (u *pluginsdk.Upstream, ws bool, err error) {
 	switch protocol {
 	case ProtocolResponses:
-		return pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()).HeaderMap(httpHeaders), false, nil
+		return pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()), false, nil
 	case ProtocolResponsesWS:
-		return pluginsdk.NewUpstream(http.MethodGet, pluginsdk.WebSocketURL(p.responsesURL())).Header("openai-beta", WebSocketBeta), true, nil
+		return pluginsdk.NewUpstream(http.MethodGet, pluginsdk.WebSocketURL(p.responsesURL())), true, nil
 	default:
 		return nil, false, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
 	}
 }
 
-// codexBody makes a Responses body (an HTTP request or a WebSocket
-// response.create message) one the Codex backend accepts, editing the
-// received bytes in place of the fields concerned (jsonedit):
-//
-//   - store=false (stored responses are refused);
-//   - a string input becomes an array holding one user message (an array
-//     is required; a blank (whitespace-only) string becomes []);
-//   - input items with role "system" get role "developer" (instructions or
-//     developer messages carry the system prompt);
-//   - instructions "" when the body has none or null (the field is
-//     required);
-//   - the fields the upstream refuses are removed (removedFields).
+type bodyInfo struct {
+	model          string
+	serviceTier    string
+	turnMeta       string
+	subagent       string
+	parentThreadID string
+	turnState      string
+	responsesLite  bool
+	traceparent    string
+	tracestate     string
+}
+
+// codexBody rewrites a Responses JSON payload into the exact official
+// `codex-rs` `0.172.0` `ResponsesApiRequest` (HTTP) or `ResponseCreateWsRequest`
+// (WebSocket) shape in a single `jsonedit` pass.
 func codexBody(body []byte, ws bool) ([]byte, error) {
+	ids := deriveTurnIdentity(0, 0, body)
+	out, _, err := codexBodyWithIdentity(body, ws, ids)
+	return out, err
+}
+
+func codexBodyWithIdentity(body []byte, ws bool, ids turnIdentity) ([]byte, bodyInfo, error) {
+	return codexBodyWithIdentityAt(body, ws, ids, 0)
+}
+
+func codexBodyWithIdentityAt(body []byte, ws bool, ids turnIdentity, nowMs int64) ([]byte, bodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
-		return nil, status.Error(codes.InvalidArgument, "the request body is not a JSON object")
+		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, "the request body is not a JSON object")
 	}
-	for _, f := range removedFields(ws) {
+	root := d.Root()
+
+	model := strings.TrimSpace(root.Get("model").Str)
+	serviceTier := ""
+	if st := root.Get("service_tier"); st.Exists() {
+		if st.Type != gjson.String {
+			d.Delete("service_tier")
+		} else {
+			switch t := strings.ToLower(strings.TrimSpace(st.Str)); t {
+			case "fast", "priority":
+				serviceTier = "priority"
+				if st.Str != "priority" {
+					d.Set("service_tier", []byte(`"priority"`))
+				}
+			case "auto", "default", "flex":
+				serviceTier = t
+				if st.Str != t {
+					d.Set("service_tier", []byte(strconv.Quote(t)))
+				}
+			default:
+				d.Delete("service_tier")
+			}
+		}
+	}
+	reasoningEffort := ""
+	if re := root.Get("reasoning.effort"); re.Type == gjson.String {
+		reasoningEffort = strings.TrimSpace(re.Str)
+	}
+	inferredLite := strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), ids, model, reasoningEffort, inferredLite, ws, nowMs)
+
+	for _, f := range unsupportedFields {
 		d.Delete(f)
 	}
-	d.Set("store", []byte("false"))
-	if d.Root().Get("instructions").Type == gjson.Null {
-		d.Set("instructions", []byte(`""`))
+	if !ws {
+		d.Delete("previous_response_id")
+		d.Delete("generate")
 	}
-	inputEdits(d, d.Root().Get("input"))
+
+	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery`.
+	// Strip `include_usage` and any extra keys so mixed objects cannot fail upstream validation.
+	if so := root.Get("stream_options"); so.Exists() {
+		rsd := so.Get("reasoning_summary_delivery")
+		if so.IsObject() && rsd.Type == gjson.String && strings.TrimSpace(rsd.Str) != "" {
+			cleanSO := `{"reasoning_summary_delivery":` + strconv.Quote(strings.TrimSpace(rsd.Str)) + `}`
+			d.Replace(so, []byte(cleanSO))
+		} else {
+			d.Delete("stream_options")
+		}
+	}
+
+	// Top-level `instructions` does not exist on `ResponsesApiRequest` or
+	// `ResponseCreateWsRequest`: non-empty `instructions` becomes the first
+	// `developer` `ResponseItem::Message` in `input` with deterministic UUIDv5 ID
+	// (`core/src/client.rs:1296-1304`), and `instructions` is deleted.
+	var devPrefix []byte
+	if instr := root.Get("instructions"); instr.Exists() {
+		if instr.Type == gjson.String && instr.Str != "" {
+			msgID := "msg_" + threadContentUUIDv5(ids.ThreadID, []byte(instr.Str))
+			devPrefix = roleMessageItemWithID("developer", instr.Str, msgID)
+		}
+		d.Delete("instructions")
+	}
+
+	rewriteInput(d, body, root.Get("input"), devPrefix, ids)
+
+	if ws && !root.Get("type").Exists() {
+		d.Set("type", []byte(`"response.create"`))
+	}
+	d.Set("store", []byte("false"))
+	d.Set("stream", []byte("true"))
+
+	if tc := root.Get("tool_choice"); !tc.Exists() || tc.Type == gjson.Null {
+		d.Set("tool_choice", []byte(`"auto"`))
+	}
+	if ptc := root.Get("parallel_tool_calls"); !ptc.Exists() || ptc.Type == gjson.Null {
+		d.Set("parallel_tool_calls", []byte("false"))
+	}
+
+	rewriteInclude(d, root.Get("include"))
+
+	// Uses account-salted `PromptCacheKey` (`SessionID` by default, or salted custom key).
+	d.Set("prompt_cache_key", []byte(strconv.Quote(ids.PromptCacheKey)))
+	d.Set("client_metadata", mergedMeta.ClientMetaJSON)
+
 	out, err := d.Bytes()
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, err.Error())
 	}
-	return out, nil
+	return out, bodyInfo{
+		model:          model,
+		serviceTier:    serviceTier,
+		turnMeta:       mergedMeta.HeaderTurnMeta,
+		subagent:       mergedMeta.Subagent,
+		parentThreadID: mergedMeta.ParentThreadID,
+		turnState:      mergedMeta.TurnState,
+		responsesLite:  mergedMeta.ResponsesLite,
+		traceparent:    mergedMeta.Traceparent,
+		tracestate:     mergedMeta.Tracestate,
+	}, nil
 }
 
-// inputEdits turn a string input into an array and system items into
-// developer items.
-func inputEdits(d *jsonedit.Doc, input gjson.Result) {
-	switch {
-	case input.Type == gjson.String && strings.TrimSpace(input.Str) == "":
-		d.Replace(input, []byte("[]"))
-	case input.Type == gjson.String:
-		d.Replace(input, userMessage(input.Str))
-	default:
-		jsonedit.EachElement(input, func(item gjson.Result) {
-			if role, ok := systemRole(item); ok {
-				d.Replace(role, []byte(`"developer"`))
+func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
+	const reqItem = "reasoning.encrypted_content"
+	if !inc.IsArray() {
+		d.Set("include", []byte(`["reasoning.encrypted_content"]`))
+		return
+	}
+	var items []string
+	hasEncrypted := false
+	inc.ForEach(func(_, v gjson.Result) bool {
+		if v.Type == gjson.String {
+			if v.Str == reqItem {
+				hasEncrypted = true
 			}
+			items = append(items, v.Str)
+		}
+		return true
+	})
+	if hasEncrypted {
+		return
+	}
+	items = append(items, reqItem)
+	raw, _ := json.Marshal(items)
+	d.Replace(inc, raw)
+}
+
+func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []byte, ids turnIdentity) {
+	switch {
+	case !input.Exists() || input.Type == gjson.Null:
+		if devPrefix != nil {
+			d.Set("input", wrapSingleArray(devPrefix))
+			return
+		}
+		d.Set("input", []byte("[]"))
+
+	case input.Type == gjson.String:
+		if strings.TrimSpace(input.Str) == "" {
+			if devPrefix != nil {
+				d.Replace(input, wrapSingleArray(devPrefix))
+				return
+			}
+			d.Replace(input, []byte("[]"))
+			return
+		}
+		userItem := roleMessageItem("user", input.Str)
+		if devPrefix != nil {
+			d.Replace(input, wrapTwoArray(devPrefix, userItem))
+			return
+		}
+		d.Replace(input, wrapSingleArray(userItem))
+
+	case input.IsObject():
+		objSlice := sliceOfResult(src, input)
+		editedObj, err := jsonedit.Edit(objSlice, func(sub *jsonedit.Doc) {
+			rewriteInputElement(sub, sub.Root(), ids)
 		})
+		if err != nil {
+			editedObj = objSlice
+		}
+		if devPrefix != nil {
+			d.Replace(input, wrapTwoArray(devPrefix, editedObj))
+			return
+		}
+		d.Replace(input, wrapSingleArray(editedObj))
+
+	case input.IsArray():
+		if devPrefix == nil {
+			jsonedit.EachElement(input, func(item gjson.Result) {
+				rewriteInputElement(d, item, ids)
+			})
+			return
+		}
+		arrSlice := sliceOfResult(src, input)
+		editedArr, err := jsonedit.Edit(arrSlice, func(sub *jsonedit.Doc) {
+			jsonedit.EachElement(sub.Root(), func(item gjson.Result) {
+				rewriteInputElement(sub, item, ids)
+			})
+		})
+		if err != nil {
+			editedArr = arrSlice
+		}
+		d.Replace(input, prependToJSONArray(devPrefix, editedArr))
 	}
 }
 
-// systemRole returns the role of an input item whose role is the string
-// "system".
+func sliceOfResult(src []byte, r gjson.Result) []byte {
+	if r.Index > 0 && r.Index+len(r.Raw) <= len(src) {
+		return src[r.Index : r.Index+len(r.Raw)]
+	}
+	return []byte(r.Raw)
+}
+
+func rewriteInputElement(d *jsonedit.Doc, item gjson.Result, ids turnIdentity) {
+	if role, ok := systemRole(item); ok {
+		d.Replace(role, []byte(`"developer"`))
+	}
+	rewriteInputItemID(d, item, ids)
+}
+
+// rewriteInputItemID keeps client-allocated `ResponseItemId`s (`msg_<uuidv5>`,
+// `at_<uuidv5>`, `cu_<uuidv7>`, client `msg_<uuidv7>`) consistent with the salted
+// `ids.ThreadID` and isolated per account, while leaving server/assistant items untouched.
+func rewriteInputItemID(d *jsonedit.Doc, item gjson.Result, ids turnIdentity) {
+	if !item.IsObject() || !isClientAllocatedInputItem(item) {
+		return
+	}
+	idRes := item.Get("id")
+	if idRes.Type != gjson.String {
+		return
+	}
+	kind, uuidPart, ok := strings.Cut(idRes.Str, "_")
+	if !ok || !isClientItemPrefix(kind) {
+		return
+	}
+	_, ver, validUUID := parseUUIDBytes(uuidPart)
+	if !validUUID || (ver != 5 && ver != 7) {
+		return
+	}
+
+	var newUUID string
+	switch ver {
+	case 5:
+		newUUID = recomputeClientItemUUIDv5(kind, uuidPart, item, ids)
+	case 7:
+		newUUID = saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, uuidPart, 0, ids.NowMs)
+	}
+	if newUUID != "" {
+		d.Replace(idRes, []byte(strconv.Quote(kind+"_"+newUUID)))
+	}
+}
+
+func isClientItemPrefix(kind string) bool {
+	return kind == "msg" || kind == "at" || kind == "cu"
+}
+
+func isClientAllocatedInputItem(item gjson.Result) bool {
+	if enc := item.Get("encrypted_content"); enc.Exists() && enc.Type != gjson.Null {
+		return false
+	}
+	if encArgs := item.Get("encrypted_function_args"); encArgs.Exists() && encArgs.Type != gjson.Null {
+		return false
+	}
+	switch item.Get("type").Str {
+	case "additional_tools", "configuration_update":
+		return true
+	case "", "message":
+		switch item.Get("role").Str {
+		case "user", "developer", "system":
+			return true
+		}
+	}
+	return false
+}
+
+func recomputeClientItemUUIDv5(kind, uuidPart string, item gjson.Result, ids turnIdentity) string {
+	if ids.RawClientThreadID != "" {
+		switch kind {
+		case "msg":
+			txt := extractMessageInputText(item.Get("content"))
+			if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, []byte(txt))) {
+				return threadContentUUIDv5(ids.ThreadID, []byte(txt))
+			}
+		case "at":
+			if toolsRes := item.Get("tools"); toolsRes.Exists() {
+				if strings.EqualFold(uuidPart, threadContentUUIDv5(ids.RawClientThreadID, []byte(toolsRes.Raw))) {
+					return threadContentUUIDv5(ids.ThreadID, []byte(toolsRes.Raw))
+				}
+			}
+		}
+	}
+	return saltedUUIDv5(ids.Salt, ids.ApiKeyID, uuidPart)
+}
+
+func extractMessageInputText(content gjson.Result) string {
+	if content.Type == gjson.String {
+		return content.Str
+	}
+	if !content.IsArray() {
+		return ""
+	}
+	var sb strings.Builder
+	content.ForEach(func(_, part gjson.Result) bool {
+		if t := part.Get("text"); t.Type == gjson.String {
+			sb.WriteString(t.Str)
+		}
+		return true
+	})
+	return sb.String()
+}
+
+func wrapSingleArray(item []byte) []byte {
+	out := make([]byte, 0, len(item)+2)
+	out = append(out, '[')
+	out = append(out, item...)
+	out = append(out, ']')
+	return out
+}
+
+func wrapTwoArray(first, second []byte) []byte {
+	out := make([]byte, 0, len(first)+len(second)+3)
+	out = append(out, '[')
+	out = append(out, first...)
+	out = append(out, ',')
+	out = append(out, second...)
+	out = append(out, ']')
+	return out
+}
+
+func prependToJSONArray(first, arr []byte) []byte {
+	trimmed := bytes.TrimSpace(arr)
+	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+	if len(inner) == 0 {
+		return wrapSingleArray(first)
+	}
+	out := make([]byte, 0, 2+len(first)+1+len(inner))
+	out = append(out, '[')
+	out = append(out, first...)
+	out = append(out, ',')
+	out = append(out, inner...)
+	out = append(out, ']')
+	return out
+}
+
 func systemRole(item gjson.Result) (gjson.Result, bool) {
 	role := item.Get("role")
 	return role, role.Type == gjson.String && role.Str == "system"
 }
 
-// BuildTestRequest implements pluginsdk.Platform: a streaming Responses
-// request (store=false, stream=true, an input array, empty instructions)
-// for the first of the offered protocols the plugin tests (CONTRACTS
-// §122; as with the standard library, none offered is the Responses test
-// and none of them among those offered FailedPrecondition):
-// openai.responses, or openai.chat that reaches it converted, is
-// the smallest one ("ping"); openai.images is the image request the core
-// converts an image generation to (CONTRACTS §121.2): the model in the
-// image tool, forced, driven by ImageChatModel. Its usage is read with
-// the openai.responses rules.
+// BuildTestRequest implements pluginsdk.Platform using the exact same official
+// `codex-rs` `0.172.0` payload and header construction as live `BuildUpstream`
+// traffic, routed through `sub2api-codex-cli` (with HTTP zstd compression).
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	c, err := accountCredentials(in.GetAccount())
 	if err != nil {
@@ -280,12 +640,9 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	if model == "" {
 		model = DefaultTestModel
 	}
-	body := map[string]any{
-		"model":        model,
-		"instructions": "",
-		"input":        json.RawMessage(userMessage("ping")),
-		"store":        false,
-		"stream":       true,
+	seed := map[string]any{
+		"model": model,
+		"input": json.RawMessage(userMessage("ping")),
 	}
 	protocols := in.GetProtocols()
 	i := slices.IndexFunc(protocols, func(p string) bool {
@@ -296,18 +653,21 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	case i < 0:
 		return nil, status.Errorf(codes.FailedPrecondition, "no test request for protocols %v", protocols)
 	case protocols[i] == ProtocolImages:
-		body["model"], body["input"] = ImageChatModel, json.RawMessage(userMessage("a small white dot"))
-		body["tools"] = []map[string]any{{"type": "image_generation", "model": model, "output_format": "png", "quality": "low"}}
-		body["tool_choice"] = map[string]string{"type": "image_generation"}
+		seed["model"] = ImageChatModel
+		seed["input"] = json.RawMessage(userMessage("a small white dot"))
+		seed["tools"] = []map[string]any{{"type": "image_generation", "model": model, "output_format": "png", "quality": "low"}}
+		seed["tool_choice"] = map[string]string{"type": "image_generation"}
 	}
-	b, _ := json.Marshal(body)
-	h := p.accountHeaders(c)
-	maps.Copy(h, httpHeaders)
+	rawSeed, _ := json.Marshal(seed)
+	headers, body, err := p.buildResponsesPayload(c, in.GetAccount().GetId(), 0, rawSeed, false)
+	if err != nil {
+		return nil, err
+	}
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           p.responsesURL(),
-		Headers:       h,
-		BodyJson:      string(b),
+		Headers:       headers,
+		BodyJson:      string(body),
 		Model:         model,
 		UsageProtocol: ProtocolResponses,
 	}, nil

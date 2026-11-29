@@ -1,5 +1,9 @@
 # OVH当前部署入口
 
+> 2026-11-30 删除 sup2api-cc1（用户要求，未备份）：ovh 上独立单节点（compose 项目 `sup2api-cc1`，目录 `/home/debian/sup2api-cc1`，网关 0.1.133，本机 3140，域名 `cc1.prophey.ai`，自带 PG/Redis，不属于本集群）已整套删除：容器 `sup2api-cc1`、`sup2api-cc1-pg`、`sup2api-cc1-redis`；卷 `sup2api-cc1_gateway-data`、`sup2api-cc1_pg-data`、`sup2api-cc1_redis-data`（数据未保留）；网络 `sup2api-cc1_default`；镜像 `sup2api-gateway:0.1.133`（只有 cc1 在用）；部署目录 `~/sup2api-cc1`（含 `.env`、证书、`config/`）；Caddyfile 里的 `cc1.prophey.ai` 站点（删前备份 `~/caddy/Caddyfile.bak-pre-cc1-delete-20261129T183526Z`）。外部网络 `sup2api_default`（cc1 只借它访问 `releases`）和 `postgres:17-alpine`、`redis:7-alpine` 镜像仍有别的容器在用，保留。sup2api-1、ovh 3130 与 api.prophey.ai `/readyz` 删后都是 200。盘点和验证输出在 ovh `~/rel-cc1-delete/`。
+>
+> Caddy 注意：`caddy` 容器单文件绑定挂载 `~/caddy/Caddyfile`，此前有人用换 inode 的方式改过宿主文件，容器内 `/etc/caddy/Caddyfile` 一直是 11-27 的旧版本（没有 `s3.agent-backend.prophey.ai`）。所以 `caddy reload --config /etc/caddy/Caddyfile` 会加载旧配置；这次就因此让 s3.agent-backend 掉线约 35 秒（UTC 18:35:31–18:36:06）。现在的做法：先 `docker cp ~/caddy/Caddyfile caddy:/tmp/Caddyfile.new`，`caddy validate` 通过后再 `caddy reload --adapter caddyfile --config /tmp/Caddyfile.new`。容器重建后挂载会重新指向当前文件。
+
 > 0.1.290 删除了 CCGateway 插件（`plugins/ccgateway`、`docs/ccgateway-*`、`verify-ccgateway.py`、`verify-account-runtimes.py`、`build-ccgateway-images.sh`）：下文指向它们的链接只作出处，原文用 `git show 317b0c331:<路径>` 读取。ovh 上的 ccg-* 容器已在 0.1.290 上线后停止。
 >
 > 2026-11-02 再次清理：ovh `~/sup2api-managed/stage/` 只留 `0.1.229`、`0.1.230`、`ccgateway-0.1.120`、`ccgateway-0.1.121`、`gateway-0.1.130`，`~/sup2api/` 的 worktree 只留 `src` 与同名的五个 `release-*`；下文更早版本的 `stage/…` 脚本路径只作出处（能从会话记录还原的放在 `stage/_scripts/`），旧定制 CLI 二进制归档在 `~/sup2api/checks/cli-releases/`。

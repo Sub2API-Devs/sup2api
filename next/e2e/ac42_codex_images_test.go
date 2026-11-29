@@ -86,7 +86,7 @@ func TestAC42_CodexImages(t *testing.T) {
 			j.Get("tools.0.action").String() != action || j.Get("tool_choice.type").String() != "image_generation" {
 			t.Fatalf("%s: upstream %s %s proxied=%v body %s", what, r.Host, r.Path, r.Proxied, r.Body)
 		}
-		if action == "edit" && j.Get("input.0.content.1.type").String() != "input_image" {
+		if action == "edit" && j.Get(`input.#(role=="user").content.1.type`).String() != "input_image" {
 			t.Fatalf("%s: no input image upstream: %s", what, r.Body)
 		}
 	}

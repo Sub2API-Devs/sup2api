@@ -1,0 +1,7 @@
+# Build context: next/ (see Dockerfile). The gateway image copies only these
+# two modules (GOWORK=off); everything else (Rust target dirs, node_modules,
+# plugin builds) stays out of the context.
+*
+!runtime-contract
+!gateway
+**/*.test

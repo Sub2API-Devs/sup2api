@@ -76,17 +76,20 @@ func (s *Service) checkChoice(ctx context.Context, c ProxyChoice, action perm.Ke
 // egressClient is the way out through e: the proxy's client (cached), a
 // transient one for a pasted URL (Proxy is that URL's address, id 0), or the
 // direct one. release ends what a transient client holds.
-func (s *Service) egressClient(ctx context.Context, e egress) (eg core.Egress, release func(), err error) {
+func (s *Service) egressClient(ctx context.Context, pluginKey string, e egress) (eg core.Egress, release func(), err error) {
 	if e.spec == nil {
-		eg, err = s.proxyEgress(ctx, e.proxyID)
+		eg, err = s.pluginEgress(ctx, pluginKey, e.proxyID)
 		return eg, func() {}, err
 	}
 	eg.Proxied = true
-	if eg.Client, err = s.d.Proxies.HTTPClientFor(ctx, *e.spec); err != nil {
+	baseClient, err := s.d.Proxies.HTTPClientFor(ctx, *e.spec)
+	if err != nil {
 		return eg, nil, err
 	}
-	eg.Proxy = &core.ProxyRef{ProxySpec: *e.spec}
-	return eg, eg.Client.CloseIdleConnections, nil
+	eg.Client = baseClient
+	eg.Proxy = &core.ProxyRef{AllowPrivate: s.d.AllowPrivateUpstream, ProxySpec: *e.spec}
+	eg = s.wrapEgress(pluginKey, eg)
+	return eg, baseClient.CloseIdleConnections, nil
 }
 
 // ---------------------------------------------------------------- proxy tickets (CONTRACTS §117)
@@ -195,7 +198,7 @@ func (s *Service) FetchWithProxyTicket(ctx context.Context, pluginKey string, in
 	}
 	// A proxy that cannot be used (disabled since the ticket was issued) is
 	// a refusal like the checks above: nothing was sent.
-	eg, release, err := s.egressClient(ctx, e)
+	eg, release, err := s.egressClient(ctx, pluginKey, e)
 	if err != nil {
 		return nil, err
 	}

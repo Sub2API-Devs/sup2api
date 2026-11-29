@@ -121,6 +121,35 @@
   overflow-wrap: anywhere;
 }
 
+/* ---- built-in User-Agent environment picker (UserAgentPresetPicker) */
+.cx-ua-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+.cx-ua-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.cx-ua-os {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.cx-ua-random {
+  flex-shrink: 0;
+}
+.cx-ua-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.625rem;
+}
+.cx-settings-ua {
+  width: 100%;
+  max-width: 42rem;
+}
+
 /* ---- official usage resets (CodexResetTab) */
 .cx-reset {
   display: flex;

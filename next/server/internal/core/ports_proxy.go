@@ -23,15 +23,25 @@ import (
 // shown as Account.proxy (CONTRACTS §124). It is nil for a direct
 // connection, and nil whenever the client cannot be had.
 type Egress struct {
-	Client  *http.Client
-	Proxied bool
-	Proxy   *ProxyRef
+	Client    *http.Client
+	Proxied   bool
+	Proxy     *ProxyRef
+	AccountID int64
+}
+
+// PluginEgress wraps outbound HTTP clients for plugins that use a dedicated
+// native transport stack (such as codex). Non-matching plugins receive eg as is.
+type PluginEgress interface {
+	WrapEgress(pluginKey string, eg Egress) Egress
 }
 
 // ProxyRef is a proxy: its id and address, password included. ID is 0 for a
-// proxy URL an account form pasted, which is not stored.
+// proxy URL an account form pasted, which is not stored. AllowPrivate reports
+// whether the proxy itself may resolve to a private or loopback address
+// (proxies.allow_private or SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM, CONTRACTS §43.3).
 type ProxyRef struct {
-	ID int64
+	ID           int64
+	AllowPrivate bool
 	ProxySpec
 }
 
