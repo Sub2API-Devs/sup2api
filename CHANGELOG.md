@@ -27,6 +27,18 @@
   - 正在进行中的 Sign in with Codex 授权不受影响，因为回调地址没变。
 - 其他：`next/deploy/gateway/Dockerfile.dockerignore` 只把 `runtime-contract`、`gateway` 放进网关镜像的构建上下文，Rust 的 `target` 目录不再发给 docker；各模块的 Go 依赖随上游升级（gjson 1.20、x/net 等）。
 
+## 2026-11-30
+
+### 核心 0.1.320：chat `json_object` 请求转 Responses 时 system 留在 input，只流式上游不带 status 的 `invalid_request_error` 按 400 返回、不换号（`4bfdb952c`；无迁移；ovh 集群滚动、ec2pool 单节点；网关仍 0.1.139）
+
+- **构建**：两处都在本机从 develop `4bfdb952c` 构建（PR #2 的合并提交 = 0.1.319 的 `f1152a84f` 加上 PR #1 的修复（`fccdd4e1f`，只改 `next/server/internal/gateway`、`internal/devenv` 和文档）与 0.1.319 的发布记录；核心迁移仍到 0126，schema 仍 `f8252885…5531`，Host API 10）。ovh：worktree `~/sup2api/release-0.1.320`，`stage/own-0.1.320/`（取 0.1.319 的 rolling 脚本；156 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` `fcb98208…7b08` 与线上一致），清单 `c3b4ede1064e77423201db4fc43cf115883e27bb1052d8246352000164112975`（amd64 `d657752c…0d64`、arm64 `e2c0578c…afa6`）。ec2pool：`src320`，`stage/own-0.1.320/`（取 own-0.1.318 的脚本；167 秒），`sup2api-ec2pool-2026`（`PREV_TRUST_SHA256` `2214b9b9…03ad`），清单 `b0cd73674ee5661e102b320a35c829735f77ede0b5021087341408ea9be23995`（amd64 `45e00e4b…45a4`、arm64 `14bad5a5…805a`）。两边都是 rolling，核心 amd64 `sub2api` `b32df2fd…da77` 逐字节相同。内置插件版本与 0.1.319 相同（anthropic 0.4.0、codex 0.2.5、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1）。PR #2 的 next CI 里 “sdk, tools and e2e” 因 `released-check`（moderation 0.13.0 源码变了没升版本，已知）失败、后面三步没跑；发布前在 `4bfdb952c` 上本地补跑 mock-upstream、e2e（只编译）、go.sum / go.work.sum 检查，全部通过。
+- **ovh 集群**（北京时间 2026-11-30 00:57–01:00，用户同意发布）：00:57:09 import，预检 rolling-v1、无阻断（expected_revision 603），计划 `700039faf8be4202c88e416a2b2b4067` 00:57:21.3→01:00:00.8（先 sup2api-ccp：00:57:31 让出、00:58:03 就绪、00:58:09 恢复；后 sup2api-1：00:58:10 让出，排空 6 个在途请求到 00:59:54，00:59:58 就绪），ovh 3130 与 api.prophey.ai `/readyz` 全程 200。没有关 new-api 渠道 392。
+- **ec2pool**（北京时间 01:02，0.1.319 没有发到这里，从 0.1.318 直接升）：01:02:04 import，预检 primary-first-v1（单节点，expected_revision 28），计划 `a63667f3af754944ed1a07b627353c76` 01:02:12.9→01:02:21.0；`/readyz`（本机 18080 与公网 sslip）503 01:02:17.8→01:02:20.9 约 3 秒。内置同步把 codex 0.2.3 升到 0.2.5。
+- **核验**：ovh 两节点核心 0.1.320、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex 0.2.5、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200、`billed`，密钥已删；sup2api-1 自计划开始 ERROR 0（WARN 只有让出、重启、Landlock、超管登录）；sup2api-ccp 的容器日志没有查（没有 clicodeplus 的访问），按 `/nodes` 与 usage_logs 看正常。api_key 118（渠道 392）升级前 10 分钟 347/347、计划期间 50/50、升级后 10 分钟 299/299 成功，5xx 0；同期全部密钥只有 1 个 400。ec2pool：核心 0.1.320、网关 0.1.139，5 个启用插件（anthropic、codex 0.2.5、gemini、moderation、openai）active、restarts 0，日志 ERROR 0（WARN 是已知的 Landlock、验签关闭、内置包同版本不同内容）。**ec2pool 的请求链路没有实测**：73 个 codex 账号自 11-29 19:00 起全部停用（不可调度），24 小时内无请求；`chatgpt_test.py` 11 个请求全部 503 `no_available_account`（临时密钥已删），账号没有动。记录在 ovh `~/rel320/`、ec2pool `/opt/sup2api-gw/rel320/`。
+- 回退：无迁移，ovh 可用 0.1.319 清单 `4a53857c…2221` 建滚动计划，ec2pool 可用 0.1.318 清单 `12a0756d…d7dd` 建 primary-first 计划（单节点会停服几秒）（插件只升不降，codex 留在 0.2.5）。
+
+本次发布包含的改动：
+
 #### 核心：chat `json_object` 请求转 Responses 时 system 留在 input；流内不带 status 的 `invalid_request_error` 按 400 返回、不换号（无迁移）
 
 - `/v1/chat/completions` 带 `response_format: {"type":"json_object"}`、经核心转成 Responses（如 codex 账号）时，开头的 system/developer 消息不再并入 `instructions`，按原位置作为 `role: developer` 的 input 消息发送，也不写 `instructions`。Responses 只在 input 消息里找 “json” 字样，此前 “Reply in JSON.” 之类写在 system 里的请求会被上游拒绝。普通请求和 `json_schema` 请求不变（CONTRACTS §83.2）。
