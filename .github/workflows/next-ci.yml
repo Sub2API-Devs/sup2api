@@ -208,6 +208,12 @@ jobs:
           cargo fmt --check
           cargo test --locked
           cargo build --release --locked
+      - name: grok-cli (Rust transport bridge)
+        working-directory: next/grok-cli
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --release --locked
       # Guard before the full run: prove the database cases really execute.
       # TestCoreMigrationsApplyAndAreIdempotent calls testutil.DB(t) on its
       # first line, so a SKIP here means TEST_DATABASE_URL never reached the

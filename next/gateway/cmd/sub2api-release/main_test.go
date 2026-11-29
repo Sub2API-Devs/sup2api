@@ -144,12 +144,21 @@ func TestBundleRequiresCLIBridgesWhenBuiltinPluginsPresent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-codex-cli"), []byte("cli"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "builtin", "grok_build-0.1.0.s2plugin"), []byte("pkg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle(root, io.Discard); err == nil || !strings.Contains(err.Error(), "bin/sub2api-grok-cli") {
+		t.Fatalf("expected missing grok cli error, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "sub2api-grok-cli"), []byte("cli"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	files, err := bundle(root, io.Discard)
 	if err != nil {
-		t.Fatalf("bundle with codex CLI bridge failed: %v", err)
+		t.Fatalf("bundle with both CLI bridges failed: %v", err)
 	}
 	for _, f := range files {
-		if f.Path == "bin/sub2api-codex-cli" && f.Mode != 0755 {
+		if (f.Path == "bin/sub2api-codex-cli" || f.Path == "bin/sub2api-grok-cli") && f.Mode != 0755 {
 			t.Fatalf("expected executable mode 0755 on %s, got %#o", f.Path, f.Mode)
 		}
 	}

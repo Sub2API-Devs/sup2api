@@ -34,6 +34,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event/delivery"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/groktransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
@@ -224,6 +225,7 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: az})
 	b.cliTransports = clitransport.NewRegistry(
 		codextransport.New(codextransport.Options{AllowPrivateUpstream: cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
+		groktransport.New(groktransport.Options{AllowPrivateUpstream: cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
 	)
 	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	// Per-account rpm/tpm limits (CONTRACTS §18).
