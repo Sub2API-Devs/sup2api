@@ -8,6 +8,17 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+## 2026-11-29
+
+### 核心 0.1.319 + codex 0.2.5：上游 401 立即续期并重发、账号绑定的头、WebSocket 流内用量事件与断线重连，codex 协议与官方 Codex CLI 对齐（`f1152a84f`；无迁移；ovh 集群滚动；网关仍 0.1.139）
+
+- **构建**：在 ovh 本机从 develop `f1152a84f` 构建（= 0.1.318 的 `268bdf448` 加上 core-http 的 401 恢复与账号绑定头、WebSocket 用量事件与重连、codex 0.2.4/0.2.5；核心迁移仍到 0126，sdk proto 只给 `BuildRefreshRequestRequest` 加了 `reason` 字段，Host API 10），worktree `~/sup2api/release-0.1.319`，`stage/own-0.1.319/`（取 0.1.318 的 rolling 脚本；155 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` `fcb98208…7b08` 与线上 `trust.pub` 一致）。清单 `4a53857c5a43b3bb497e2be711e1c84f4a3e08abc74216049bc214b3b6b02221`（amd64 `d6cda567…55e0`、arm64 `77f45d08…871b`），strategy rolling，schema 仍 `f8252885…5531`（0126）。核心 amd64 `sub2api` `9011a743…82ed`。内置插件只有 codex 升到 0.2.5，其余版本与线上相同（anthropic 0.4.0、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1）；SDK 变了，这些同版本的包内容与 0.1.318 的不同，节点上继续跑已装的同版本包，内置同步只换了 codex。GitHub next CI 在 `f1152a84f` 上 `released-check` 失败（moderation 0.13.0 源码变了没升版本），其余任务通过；codex 0.2.5 的 Release `plugin-codex-v0.2.5` 已由 plugin release 发出。
+- **ovh 集群**（北京时间 2026-11-29 21:40–21:43，用户同意直接带流量滚动上线）：21:40:03 import，预检 rolling-v1、无阻断（expected_revision 601），计划 `c6afffdd6de78170af1025fe8172acd4` 21:40:42.3→21:43:12.9（先 sup2api-ccp：21:40:52 让出、21:41:21 就绪、21:41:27 恢复；后 sup2api-1：21:41:30 让出，排空 10 个在途请求到 21:43:05，21:43:10 就绪），ovh 3130 与 api.prophey.ai `/readyz` 全程 200；`revision` 601→603。没有关 new-api 渠道 392。
+- **核验**：两节点核心 0.1.319、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；内置同步 21:43:26 在 sup2api-1 把 codex 0.2.3 换成 0.2.5，两节点都是 0.2.5。临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200、`billed`，密钥已删。sup2api-1 自计划开始只有 1 条 ERROR：21:47:15 `gateway: request unreported, not billed`（账号 129 的 claude-opus-5-5 流，上游回了 200 但没有用量；这类 `usage_unreported` 自 11-27 18:48 起在 0.1.317/0.1.318 上已有 13 次，不是新问题）；**sup2api-ccp 的容器日志没有查**（没有 clicodeplus 的访问），改看 `/nodes` 的节点与插件状态和 usage_logs 按节点的统计。api_key 118（new-api 渠道 392）升级前 21:30–21:40:42 161/161、计划期间 42/43、升级后 10 分钟 168/169 成功；两个 502 都是账号 129 上游回的 `Internal server error`（换号 2 次后返回，sup2api-ccp 21:43:08、sup2api-1 21:47:15），11-29 当天升级前已有 61 个同类 502，没有别的 5xx。记录在 ovh `~/rel319/`。
+- 回退：无迁移，可用 0.1.318 清单 `bd95b577…4891` 建滚动计划（插件只升不降，codex 留在 0.2.5）。
+
+本次发布包含的改动：
+
 #### codex 0.2.5 与核心改动：协议与官方 Codex CLI 对齐（无迁移，可滚动；插件在旧核心上照常工作，只是没有核心那部分）
 
 （0.2.4 是本批前半部分合入 develop 时 CI 自动发出的 Release，只含插件改动，不登记商店。）
