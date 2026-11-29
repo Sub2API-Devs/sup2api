@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-11-28 起）：网关托管，单节点，网关 0.1.139、核心 0.1.318（本机构建）
+## 现状（2026-11-30 起）：网关托管，单节点，网关 0.1.139、核心 0.1.320（本机构建）
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,14 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-11-30 核心 0.1.320（无迁移，本机构建；0.1.319 跳过）
+
+- 用户同意把 develop `4bfdb952c`（PR #2 合并提交）依次发到 ovh 和 ec2pool。0.1.319 只发到了 ovh，这里从 0.1.318 直接升到 0.1.320。
+- 构建：`src320`（`git -C src318 worktree add`，develop `4bfdb952c`，与 ovh 0.1.320 同一提交），`stage/own-0.1.320/`（照 own-0.1.318 的 rolling 脚本，`LIVE_SCHEMA` = `SCHEMA` = `f8252885…5531`，密钥 `sup2api-ec2pool-2026`，`PREV_TRUST_SHA256` `2214b9b9…03ad`），167 秒；清单 `b0cd73674ee5661e102b320a35c829735f77ede0b5021087341408ea9be23995`（amd64 `45e00e4b…45a4`、arm64 `14bad5a5…805a`），rolling。核心 amd64 `sub2api` `b32df2fd…da77` 与 ovh 逐字节相同；内置 codex 0.2.5（原 0.2.3），其余版本不变，同版本的包因 SDK 变化内容不同，节点保留已存的包（WARN `version already stored with other content`）。
+- 升级（`rel320/`，北京时间）：01:02:04 import，预检 primary-first-v1（单节点，expected_revision 28），计划 `a63667f3af754944ed1a07b627353c76` 01:02:12.9→01:02:21.0；`/readyz` 503 01:02:17.8→01:02:20.9 约 3 秒。
+- 核验：核心 0.1.320、网关 0.1.139；anthropic 0.4.0、codex 0.2.5、gemini 0.4.1、moderation 0.13.0、openai 0.5.0 active、restarts 0（`check-after.out`）；计划开始后日志 ERROR 0。**请求链路没有实测**：分组 chatGPT 的 73 个 codex 账号自 11-29 19:00 起全部 disabled、不可调度，usage_logs 最后一个请求在 11-28 09:41；`chatgpt_test.py` 11 个请求全部 503 `no_available_account`（`chatgpt-after.out`，临时密钥已删）。账号没有动。
+- 回滚：无迁移，可用 0.1.318 清单 `12a0756d…d7dd` 建计划。
 
 ## 2026-11-28 核心 0.1.318（无迁移，本机构建）
 
