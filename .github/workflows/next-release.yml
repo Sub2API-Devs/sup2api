@@ -156,6 +156,18 @@ jobs:
         with:
           # next/Dockerfile NODE_IMAGE
           node-version: '24'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Codex transport CLI (linux/amd64 and linux/arm64)
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --target codex-cli-bins --output "type=local,dest=$RUNNER_TEMP/codex-cli" -f next/Dockerfile next
+      - name: Grok transport CLI (linux/amd64 and linux/arm64)
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --target grok-cli-bins --output "type=local,dest=$RUNNER_TEMP/grok-cli" -f next/Dockerfile next
       - name: Console and native plugin UIs
         run: sh next/deploy/docker/build-ui.sh "$PWD/next" "$RUNNER_TEMP/ui"
       # Same script and builtin set as the image build. It signs with a key it
@@ -163,11 +175,15 @@ jobs:
       - name: Core, plugin CLI and plugins (linux/amd64)
         env:
           SKIP_DB_CHECK: '0'
+          CODEX_CLI_BIN: ${{ runner.temp }}/codex-cli/linux_amd64/sub2api-codex-cli
+          GROK_CLI_BIN: ${{ runner.temp }}/grok-cli/linux_amd64/sub2api-grok-cli
         run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/amd64" "$RUNNER_TEMP/throwaway-key"
       - name: Core and plugin CLI (linux/arm64)
         env:
           GOARCH: arm64
           GO_BINARIES_ONLY: '1'
+          CODEX_CLI_BIN: ${{ runner.temp }}/codex-cli/linux_arm64/sub2api-codex-cli
+          GROK_CLI_BIN: ${{ runner.temp }}/grok-cli/linux_arm64/sub2api-grok-cli
         run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/arm64" "$RUNNER_TEMP/throwaway-key"
       - id: core
         name: Core version and schema contract
