@@ -16,7 +16,7 @@
 - **ovh 集群**（北京时间 2026-11-30 00:57–01:00，用户同意发布）：00:57:09 import，预检 rolling-v1、无阻断（expected_revision 603），计划 `700039faf8be4202c88e416a2b2b4067` 00:57:21.3→01:00:00.8（先 sup2api-ccp：00:57:31 让出、00:58:03 就绪、00:58:09 恢复；后 sup2api-1：00:58:10 让出，排空 6 个在途请求到 00:59:54，00:59:58 就绪），ovh 3130 与 api.prophey.ai `/readyz` 全程 200。没有关 new-api 渠道 392。
 - **ec2pool**（北京时间 01:02，0.1.319 没有发到这里，从 0.1.318 直接升）：01:02:04 import，预检 primary-first-v1（单节点，expected_revision 28），计划 `a63667f3af754944ed1a07b627353c76` 01:02:12.9→01:02:21.0；`/readyz`（本机 18080 与公网 sslip）503 01:02:17.8→01:02:20.9 约 3 秒。内置同步把 codex 0.2.3 升到 0.2.5。
 - **核验**：ovh 两节点核心 0.1.320、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex 0.2.5、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200、`billed`，密钥已删；sup2api-1 自计划开始 ERROR 0（WARN 只有让出、重启、Landlock、超管登录）；sup2api-ccp 的容器日志没有查（没有 clicodeplus 的访问），按 `/nodes` 与 usage_logs 看正常。api_key 118（渠道 392）升级前 10 分钟 347/347、计划期间 50/50、升级后 10 分钟 299/299 成功，5xx 0；同期全部密钥只有 1 个 400。ec2pool：核心 0.1.320、网关 0.1.139，5 个启用插件（anthropic、codex 0.2.5、gemini、moderation、openai）active、restarts 0，日志 ERROR 0（WARN 是已知的 Landlock、验签关闭、内置包同版本不同内容）。**ec2pool 的请求链路没有实测**：73 个 codex 账号自 11-29 19:00 起全部停用（不可调度），24 小时内无请求；`chatgpt_test.py` 11 个请求全部 503 `no_available_account`（临时密钥已删），账号没有动。记录在 ovh `~/rel320/`、ec2pool `/opt/sup2api-gw/rel320/`。
-- 回退：无迁移，ovh 可用 0.1.319 清单 `4a53857c…2221`、ec2pool 可用 0.1.318 清单 `12a0756d…d7dd` 建滚动计划（插件只升不降，codex 留在 0.2.5）。
+- 回退：无迁移，ovh 可用 0.1.319 清单 `4a53857c…2221` 建滚动计划，ec2pool 可用 0.1.318 清单 `12a0756d…d7dd` 建 primary-first 计划（单节点会停服几秒）（插件只升不降，codex 留在 0.2.5）。
 
 本次发布包含的改动：
 
