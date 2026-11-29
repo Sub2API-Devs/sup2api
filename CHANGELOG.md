@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 核心：chat `json_object` 请求转 Responses 时 system 留在 input；流内不带 status 的 `invalid_request_error` 按 400 返回、不换号（无迁移）
+
+- `/v1/chat/completions` 带 `response_format: {"type":"json_object"}`、经核心转成 Responses（如 codex 账号）时，开头的 system/developer 消息不再并入 `instructions`，按原位置作为 `role: developer` 的 input 消息发送，也不写 `instructions`。Responses 只在 input 消息里找 “json” 字样，此前 “Reply in JSON.” 之类写在 system 里的请求会被上游拒绝。普通请求和 `json_schema` 请求不变（CONTRACTS §83.2）。
+- 上游只接受流式的账号（codex）在 200 的 SSE 里回 `error` / `response.failed` 事件、不带 `status` 且错误类型是 `invalid_request_error` 时，按 400 交给插件分类并返回客户端，不再按 502 冷却账号、换号重试；code 为账号或凭证类（如 `account_deactivated`、`invalid_api_key`）的仍按 502 换号，自动停用的关键字规则照常生效（CONTRACTS §83.1）。
+- 客户端要流式时，回答开始前的流内错误事件仍按 §138 一律 500（所有者定），不在此列；`json_object` 请求的 system 留在 input 后，这类请求本身也不再触发这个错误。
+
 ## 2026-11-29
 
 ### 核心 0.1.319 + codex 0.2.5：上游 401 立即续期并重发、账号绑定的头、WebSocket 流内用量事件与断线重连，codex 协议与官方 Codex CLI 对齐（`f1152a84f`；无迁移；ovh 集群滚动；网关仍 0.1.139）
