@@ -153,9 +153,12 @@ type LaunchSpec struct {
 	// "fs.data": the core creates it, passes it as SUB2API_PLUGIN_DATA_DIR
 	// and Landlock grants it (CONTRACTS §43.8). "" = no file access.
 	DataDir string
-	// Net is set when the plugin is granted "net": Landlock lets it read the
-	// CA certificates for TLS through the egress tunnel.
-	Net           bool
+	// Net is set when the plugin is granted "net" or "net.direct": Landlock
+	// lets it read the CA certificates for TLS.
+	Net bool
+	// ExecBinaries lists extracted helper binary paths granted by "exec":
+	// Landlock lets the plugin execute them (CONTRACTS §43.8).
+	ExecBinaries  []string
 	Env           []string // extra env, e.g. SUB2API_PLUGIN_KEY
 	MemoryMB      int      // 0 = no limit
 	CPU           float64  // cores, informational without cgroup
@@ -215,6 +218,12 @@ type EgressPolicy struct {
 // registers the returned server on the plugin's host broker.
 type EgressProvider interface {
 	ServerFor(pluginKey string, policy func() EgressPolicy) pluginv1.EgressServiceServer
+}
+
+// UpstreamTransportRegistry registers and removes plugin-owned local transport
+// bridges declared in InitHostResponse.upstream_transport.
+type UpstreamTransportRegistry interface {
+	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (unregister func(), err error)
 }
 
 // PluginAccountPurger (owner: account) deletes the accounts of a plugin's

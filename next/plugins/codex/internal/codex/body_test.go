@@ -10,7 +10,7 @@ import (
 
 func TestCodexBodyStrictWireShape(t *testing.T) {
 	// 1. Non-empty top-level instructions moves to input[0] developer message and instructions is removed.
-	out, err := codexBody([]byte(`{"model":"gpt-6-sol","instructions":"You are Codex","input":"hi","temperature":0.5,"user":"u1","previous_response_id":"resp_old"}`), false)
+	out, err := codexBody([]byte(`{"model":"gpt-6-sol","instructions":"You are Codex","input":"hi","temperature":0.5,"user":"u1","previous_response_id":"resp_old"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestCodexBodyStrictWireShape(t *testing.T) {
 
 	// 2. Empty or null instructions is simply removed without adding a blank developer message.
 	for _, raw := range []string{`{"model":"m","instructions":"","input":[]}`, `{"model":"m","instructions":null}`} {
-		b, err := codexBody([]byte(raw), false)
+		b, err := codexBody([]byte(raw))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,36 +41,37 @@ func TestCodexBodyStrictWireShape(t *testing.T) {
 		}
 	}
 
-	// 3. WebSocket keeps previous_response_id, sets type=response.create, drops include_usage stream_options, keeps reasoning_summary_delivery.
-	wsDrop, err := codexBody([]byte(`{"model":"m","previous_response_id":"resp_2","stream_options":{"include_usage":true},"input":[]}`), true)
+	// 3. stream_options strips include_usage while keeping reasoning_summary_delivery; explicit tool_choice, parallel_tool_calls, and include are preserved.
+	soDrop, err := codexBody([]byte(`{"model":"m","previous_response_id":"resp_2","stream_options":{"include_usage":true},"input":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	gDrop := gjson.ParseBytes(wsDrop)
-	if gDrop.Get("type").Str != "response.create" || gDrop.Get("previous_response_id").Str != "resp_2" || gDrop.Get("stream_options").Exists() {
-		t.Fatalf("ws include_usage body = %s", wsDrop)
+	gDrop := gjson.ParseBytes(soDrop)
+	if gDrop.Get("previous_response_id").Exists() || gDrop.Get("stream_options").Exists() {
+		t.Fatalf("include_usage / previous_response_id body = %s", soDrop)
 	}
 
-	wsKeep, err := codexBody([]byte(`{"type":"response.create","model":"m","stream_options":{"reasoning_summary_delivery":"sequential_cutoff"},"include":["output.encrypted_content"],"tool_choice":"none","parallel_tool_calls":true}`), true)
+	soKeep, err := codexBody([]byte(`{"model":"m","stream_options":{"reasoning_summary_delivery":"sequential_cutoff","include_usage":true},"include":["output.encrypted_content"],"tool_choice":"none","parallel_tool_calls":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	gKeep := gjson.ParseBytes(wsKeep)
+	gKeep := gjson.ParseBytes(soKeep)
 	if gKeep.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
+		gKeep.Get("stream_options.include_usage").Exists() ||
 		gKeep.Get("tool_choice").Str != "none" || gKeep.Get("parallel_tool_calls").Raw != "true" ||
 		gKeep.Get("include.#").Int() != 2 || gKeep.Get("include.1").Str != "reasoning.encrypted_content" {
-		t.Fatalf("ws preserved fields = %s", wsKeep)
+		t.Fatalf("preserved fields = %s", soKeep)
 	}
 
 	// 4. service_tier normalizes "fast" -> "priority", keeps valid tiers, and strips invalid values.
-	stFast, stInfo, err := codexBodyWithIdentity([]byte(`{"model":"gpt-6-sol","service_tier":"fast","input":[]}`), false, deriveTurnIdentity(1, 2, []byte(`{}`)))
+	stFast, stInfo, err := codexBodyWithIdentity([]byte(`{"model":"gpt-6-sol","service_tier":"fast","input":[]}`), deriveTurnIdentity(1, 2, []byte(`{}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gjson.GetBytes(stFast, "service_tier").Str != "priority" || stInfo.serviceTier != "priority" {
 		t.Fatalf("service_tier fast normalization = %s, info=%+v", stFast, stInfo)
 	}
-	stBad, stBadInfo, err := codexBodyWithIdentity([]byte(`{"model":"gpt-6-sol","service_tier":"bogus","input":[]}`), false, deriveTurnIdentity(1, 2, []byte(`{}`)))
+	stBad, stBadInfo, err := codexBodyWithIdentity([]byte(`{"model":"gpt-6-sol","service_tier":"bogus","input":[]}`), deriveTurnIdentity(1, 2, []byte(`{}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,16 +79,14 @@ func TestCodexBodyStrictWireShape(t *testing.T) {
 		t.Fatalf("service_tier bogus normalization = %s, info=%+v", stBad, stBadInfo)
 	}
 
-	// 5. Every unsupported field is stripped on both HTTP and WebSocket.
-	for _, ws := range []bool{false, true} {
-		for _, f := range unsupportedFields {
-			res, err := codexBody([]byte(`{"model":"m","`+f+`":1}`), ws)
-			if err != nil {
-				t.Fatalf("ws=%v %s: %v", ws, f, err)
-			}
-			if gjson.GetBytes(res, f).Exists() {
-				t.Errorf("ws=%v unsupported field %q was not removed: %s", ws, f, res)
-			}
+	// 5. Every unsupported field is stripped on HTTP /responses.
+	for _, f := range unsupportedFields {
+		res, err := codexBody([]byte(`{"model":"m","` + f + `":1}`))
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if gjson.GetBytes(res, f).Exists() {
+			t.Errorf("unsupported field %q was not removed: %s", f, res)
 		}
 	}
 }
@@ -95,20 +94,18 @@ func TestCodexBodyStrictWireShape(t *testing.T) {
 func TestSystemItemsBecomeDeveloper(t *testing.T) {
 	in := `{"instructions":"top rule","input":[{"role":"system","content":"be brief"},{"type":"function_call","call_id":"c","name":"f","arguments":"{\"role\":\"system\"}"},` +
 		`{"role":"user","content":"system"},{"type":"message","role" : "system","content":[{"type":"input_text","text":"x"}]},{"role":"developer","content":"d"}]}`
-	for _, ws := range []bool{false, true} {
-		out, err := codexBody([]byte(in), ws)
-		if err != nil {
-			t.Fatalf("ws=%v: %v", ws, err)
-		}
-		g := gjson.ParseBytes(out)
-		if g.Get("instructions").Exists() ||
-			g.Get("input.0.role").Str != "developer" || g.Get("input.0.content.0.text").Str != "top rule" ||
-			g.Get("input.1.role").Str != "developer" || g.Get("input.1.content").Str != "be brief" ||
-			g.Get("input.2.arguments").Str != `{"role":"system"}` ||
-			g.Get("input.3.role").Str != "user" || g.Get("input.3.content").Str != "system" ||
-			g.Get("input.4.role").Str != "developer" {
-			t.Fatalf("ws=%v got %s", ws, out)
-		}
+	out, err := codexBody([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := gjson.ParseBytes(out)
+	if g.Get("instructions").Exists() ||
+		g.Get("input.0.role").Str != "developer" || g.Get("input.0.content.0.text").Str != "top rule" ||
+		g.Get("input.1.role").Str != "developer" || g.Get("input.1.content").Str != "be brief" ||
+		g.Get("input.2.arguments").Str != `{"role":"system"}` ||
+		g.Get("input.3.role").Str != "user" || g.Get("input.3.content").Str != "system" ||
+		g.Get("input.4.role").Str != "developer" {
+		t.Fatalf("got %s", out)
 	}
 }
 
@@ -117,7 +114,7 @@ func TestCodexBodyAllocations(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	out, err := codexBody(body, false)
+	out, err := codexBody(body)
 	runtime.ReadMemStats(&after)
 	if err != nil || len(out) < len(body) {
 		t.Fatalf("out %d bytes: %v", len(out), err)
@@ -158,6 +155,7 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 
 	incoming := []byte(`{
 		"model": "gpt-6-sol",
+		"reasoning": {"context": "all_turns"},
 		"input": [{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],
 		"client_metadata": {
 			"x-codex-installation-id": "client-local-install-id",
@@ -168,8 +166,10 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 			"x-openai-subagent": "review",
 			"x-codex-parent-thread-id": "client-local-thread",
 			"x-codex-turn-state": "sticky-state-abc",
-			"ws_request_header_x_openai_internal_codex_responses_lite": "true",
-			"ws_request_header_traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			"x-openai-memgen-request": "true",
+			"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			"x-codex-ws-stream-request-start-ms": "1777777777000",
+			"ws_request_header_tracestate": "ignored-ws-only",
 			"guardian_credits_requested": "true",
 			"x-codex-turn-metadata": "{\"installation_id\":\"client-local-install-id\",\"session_id\":\"client-local-session\",\"thread_id\":\"client-local-thread\",\"turn_id\":\"client-local-turn-1\",\"turn_started_at_unix_ms\":1777777777123,\"request_kind\":\"compaction\",\"workspaces\":{\"/repo/目录\":{\"latest_git_commit_hash\":\"abc1234\",\"has_changes\":true}},\"tool_namespaces_info\":{\"mcp\":2}}"
 		}
@@ -186,15 +186,15 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 		}
 	}`)
 
-	h1, b1, err := p.buildResponsesPayload(acc1, 10, 5, incoming, false)
+	h1, b1, err := p.buildResponsesPayload(acc1, 10, 5, incoming)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h1Turn2, b1Turn2, err := p.buildResponsesPayload(acc1, 10, 5, incomingTurn2, false)
+	h1Turn2, b1Turn2, err := p.buildResponsesPayload(acc1, 10, 5, incomingTurn2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h2, b2, err := p.buildResponsesPayload(acc2, 20, 5, incoming, false)
+	h2, b2, err := p.buildResponsesPayload(acc2, 20, 5, incoming)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,13 +232,15 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 		t.Fatalf("parent_thread_id lineage correlation failed: parent=%q thread=%q", h1["x-codex-parent-thread-id"], h1["thread-id"])
 	}
 
-	// 2. Conditional HTTP headers & client_metadata preserved!
+	// 2. Conditional HTTP headers & client_metadata preserved, while `ws_request_header_*` is never promoted to HTTP headers!
 	if g1.Get("client_metadata.guardian_credits_requested").Str != "true" ||
 		h1["x-openai-subagent"] != "review" ||
 		h1["x-codex-turn-state"] != "sticky-state-abc" ||
+		h1["x-openai-memgen-request"] != "true" ||
 		h1["x-openai-internal-codex-responses-lite"] != "true" ||
-		h1["traceparent"] != "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" {
-		t.Fatalf("conditional headers / metadata dropped: headers=%v body=%s", h1, b1)
+		h1["traceparent"] != "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" ||
+		h1["tracestate"] != "" {
+		t.Fatalf("conditional headers / metadata mismatch: headers=%v body=%s", h1, b1)
 	}
 
 	// 3. Client's `turn_started_at_unix_ms` (1777777777123) is kept on Turn 1, while Turn 2 (omitted) stamps `testNow.UnixMilli()`!
@@ -256,11 +258,13 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 		bodyTM.Get("tool_namespaces_info.mcp").Int() != 2 || hdrTM.Get("tool_namespaces_info").Exists() {
 		t.Fatalf("turn_metadata fields mismatch: body=%s hdr=%s", bodyTM.Raw, hdrTM.Raw)
 	}
-	// On HTTP, WS-only pseudo-header keys and `x-codex-turn-state` are promoted to HTTP headers and stripped from `client_metadata`.
+	// Header-only and stray WS keys are stripped from HTTP `client_metadata`.
 	if g1.Get("client_metadata.x-codex-turn-state").Exists() ||
-		g1.Get("client_metadata.ws_request_header_x_openai_internal_codex_responses_lite").Exists() ||
-		g1.Get("client_metadata.ws_request_header_traceparent").Exists() {
-		t.Fatalf("WS-only keys leaked into HTTP client_metadata: %s", g1.Get("client_metadata").Raw)
+		g1.Get("client_metadata.x-openai-memgen-request").Exists() ||
+		g1.Get("client_metadata.x-codex-ws-stream-request-start-ms").Exists() ||
+		g1.Get("client_metadata.ws_request_header_tracestate").Exists() ||
+		g1.Get("client_metadata.traceparent").Exists() {
+		t.Fatalf("header-only keys leaked into HTTP client_metadata: %s", g1.Get("client_metadata").Raw)
 	}
 }
 
@@ -303,7 +307,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 			"x-codex-turn-metadata": "{\"installation_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"session_id\":\"` + rawRootThread + `\",\"thread_id\":\"` + rawRootThread + `\",\"turn_id\":\"` + rawRootTurn + `\",\"root_turn_id\":\"` + rawRootTurn + `\",\"window_id\":\"` + rawRootThread + `:0\",\"window_number\":0,\"request_kind\":\"turn\"}"
 		}
 	}`)
-	hRoot, bRoot, err := p.buildResponsesPayload(acc1, 10, 5, rootReq, false)
+	hRoot, bRoot, err := p.buildResponsesPayload(acc1, 10, 5, rootReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +368,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 			"x-codex-turn-metadata": "{\"session_id\":\"` + rawRootThread + `\",\"thread_id\":\"` + rawChildThread + `\",\"parent_thread_id\":\"` + rawRootThread + `\",\"forked_from_thread_id\":\"` + rawRootThread + `\",\"turn_id\":\"` + rawChildTurn + `\",\"request_kind\":\"turn\"}"
 		}
 	}`)
-	hChild, bChild, err := p.buildResponsesPayload(acc1, 10, 5, childReq, true)
+	hChild, bChild, err := p.buildResponsesPayload(acc1, 10, 5, childReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +413,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 			"x-codex-parent-thread-id": "` + rawRootThread + `"
 		}
 	}`)
-	hCompact, bCompact, err := p.buildResponsesPayload(acc1, 10, 5, compactReq, false)
+	hCompact, bCompact, err := p.buildResponsesPayload(acc1, 10, 5, compactReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,11 +436,11 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 			"x-codex-turn-metadata": "{\"forked_from_thread_id\":\"` + rawRootThread + `\",\"request_kind\":\"turn\"}"
 		}
 	}`)
-	_, bFork1, err := p.buildResponsesPayload(acc1, 10, 5, forkReq, false)
+	_, bFork1, err := p.buildResponsesPayload(acc1, 10, 5, forkReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, bFork2, err := p.buildResponsesPayload(acc2, 20, 5, forkReq, false)
+	_, bFork2, err := p.buildResponsesPayload(acc2, 20, 5, forkReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +493,7 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		if tc.clientSB != "" {
 			raw = []byte(`{"model":"gpt-6-sol","input":"hi","client_metadata":{"x-codex-turn-metadata":"{\"sandbox\":\"` + tc.clientSB + `\"}"}}`)
 		}
-		h, body, err := p.buildResponsesPayload(cred, 1, 1, raw, false)
+		h, body, err := p.buildResponsesPayload(cred, 1, 1, raw)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.ua, err)
 		}
@@ -499,5 +503,66 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 			t.Fatalf("ua=%q clientSB=%q: header sandbox=%q body sandbox=%q, want %q",
 				tc.ua, tc.clientSB, headerTM.Get("sandbox").Str, bodyTM.Get("sandbox").Str, tc.wantSandbox)
 		}
+	}
+}
+
+func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
+	p := newTestPlugin(testEndpoints("https://chatgpt.com"))
+	acc1 := credentials{AccessToken: "at-1", ChatGPTAccountID: "acct-1", InstallationID: "11111111-1111-4111-8111-111111111111"}
+	acc2 := credentials{AccessToken: "at-2", ChatGPTAccountID: "acct-2", InstallationID: "22222222-2222-4222-8222-222222222222"}
+
+	// Late-2026 UUIDv7 thread & msg_input IDs:
+	rawThr := "019ab740-0288-7333-8444-555566667777"
+	rawMsgInput := "msg_input_019ab740-02ec-7555-8666-777788889999"
+	inbound := map[string]string{
+		"session-id":                             "memory_consolidation:" + rawThr,
+		"thread-id":                              rawThr,
+		"x-codex-window-id":                      rawThr + ":2",
+		"x-codex-turn-state":                     "http-sticky-ts-99",
+		"x-openai-internal-codex-responses-lite": "true",
+		"traceparent":                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"tracestate":                             "vendor=ok",
+	}
+	reqBody := []byte(`{"model":"gpt-6-sol","input":[{"id":"` + rawMsgInput + `","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"stateless"}]}]}`)
+
+	h1, b1, err := p.buildResponsesPayloadWithHeaders(acc1, 10, 5, inbound, reqBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, b2, err := p.buildResponsesPayloadWithHeaders(acc2, 20, 5, inbound, reqBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if h1["thread-id"] == h2["thread-id"] || h1["session-id"] == h2["session-id"] {
+		t.Fatalf("inbound thread-id/session-id not isolated across accounts: h1=%v h2=%v", h1, h2)
+	}
+	if h1["x-codex-turn-state"] != "http-sticky-ts-99" ||
+		h1["x-openai-internal-codex-responses-lite"] != "true" ||
+		h1["x-openai-memgen-request"] != "true" ||
+		h1["traceparent"] != inbound["traceparent"] ||
+		h1["tracestate"] != inbound["tracestate"] {
+		t.Fatalf("inbound HTTP Codex headers lost: %v", h1)
+	}
+
+	g1 := gjson.ParseBytes(b1)
+	g2 := gjson.ParseBytes(b2)
+	id0Acc1 := g1.Get("input.0.id").Str
+	id0Acc2 := g2.Get("input.0.id").Str
+	id1Acc1 := g1.Get("input.1.id").Str
+	if !strings.HasPrefix(id0Acc1, "msg_input_019ab740-02ec-7") || id0Acc1 == rawMsgInput || id0Acc1 == id0Acc2 {
+		t.Fatalf("msg_input_<uuidv7> not salted per account: raw=%q acc1=%q acc2=%q", rawMsgInput, id0Acc1, id0Acc2)
+	}
+	if !strings.HasPrefix(id1Acc1, "msg_input_") {
+		t.Fatalf("stateless user message did not receive msg_input_<uuidv7>: %q", id1Acc1)
+	}
+
+	// Verify context_window_id timestamp >= thread_id timestamp even for late-2026 UUIDv7 threads!
+	tm1 := gjson.Parse(h1["x-codex-turn-metadata"])
+	thrBytes, _, ok1 := parseUUIDBytes(h1["thread-id"])
+	ctxBytes, _, ok2 := parseUUIDBytes(tm1.Get("context_window_id").Str)
+	if !ok1 || !ok2 || extractUUIDv7TimestampMs(ctxBytes) < extractUUIDv7TimestampMs(thrBytes) {
+		t.Fatalf("context_window_id timestamp (%d) < thread_id timestamp (%d)",
+			extractUUIDv7TimestampMs(ctxBytes), extractUUIDv7TimestampMs(thrBytes))
 	}
 }

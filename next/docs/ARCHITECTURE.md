@@ -41,7 +41,7 @@
 | | 角色 / 权限 | 自定义角色、权限目录（核心权限 + 插件注册的权限）、给角色授权、给用户分配角色；后端鉴权；前端按权限显示菜单和按钮 |
 | | API Key | 用户创建、查看、删除自己的 Key，每个 Key 绑定一个分组；只保存哈希 |
 | | 分组 | 分组包含哪些账号、倍率、模型白名单、哪些用户可用 |
-| | 代理 | 增删改查（http / https / socks5），账号可以绑定代理 |
+| | 代理 | 增删改查（http / https / socks5 / socks5h），账号可以绑定代理 |
 | | 账号 | 通用账号表；录入时先选择插件定义的账号类型，再由插件提供录入界面；凭证加密存储 |
 | | 计费与余额 | 独立的模型价格页面，支持可视化、表达式两种计费方式（可视化的档位带条件，按次就是按次计的档位；可以给缓存单独定价、按请求头/参数/时段加价），插件提供默认价格，管理员可覆盖；价格试算；用户余额、余额流水（账本）、请求前余额检查、请求后结算、管理员调整余额 |
 | | 使用记录 | 每次请求记录用户、Key、分组、账号、模型、token 数、费用、耗时、状态 |
@@ -673,8 +673,8 @@ stateDiagram-v2
 |---|---|
 | 🟢 低 | `kv`、`config`、`log`、`broadcast`、`secrets`（§72.2）、`prices`（只读按模型价格试算费用，§72.13.1） |
 | 🟡 中 | `routes.admin`、`routes.user`、`events`、`jobs`、`ui.menu`、`ui.iframe`、`authz.read`（`AuthzCheck` 查询非本插件的权限 key）、`lock`（CONTRACTS §27.3）、`fs.data`（读写本插件的数据目录，不授予时插件不能读写任何文件，CONTRACTS §43.8） |
-| 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`payment.gateway`（验签通过的通知可把本网关的订单标为已支付，金额以订单为准，§140）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
-| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4） |
+| 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下；内核 seccomp 禁死直连外部套接字，只能经核心 `EgressService` 隧道出网，平台插件不得申请）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`payment.gateway`（验签通过的通知可把本网关的订单标为已支付，金额以订单为准，§140）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
+| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4）、`exec`（执行随包附带的 `scope.binaries` 辅助二进制，CONTRACTS §43.8、§143.1）、`net.direct`（无 `scope`；放开内核 seccomp 对 `AF_INET`/`AF_INET6` 外部套接字的封锁，允许插件及其随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理，CONTRACTS §43.8、§143.1） |
 
 - 高和极高风险需要逐项勾选；极高风险只能由拥有 `plugin:grant:critical` 的用户批准（2026-10-05 起不再要求再次输入密码，CONTRACTS §3.3）
 - 批准结果写入 `plugin_permission_grants(plugin_key, permission, scope, status, plugin_version, manifest_hash, granted_by, granted_at)`；管理员可以把范围改得比申请的更小（比如入账上限）
@@ -746,11 +746,11 @@ sequenceDiagram
 ---
 
 
-### 5.8 插件专用的出口传输：Rust 传输桥（CONTRACTS §143、§144）
+### 5.8 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`，CONTRACTS §143、§144）
 
-- 插件的上游请求仍由核心发出（§112 `RelayUpstream`），但核心可以按插件 id 换掉发出请求的传输：`core.PluginEgress.WrapEgress` 包装 HTTP 客户端，`gateway.WebSocketDialer` 接管 WebSocket 握手。两者都由 `server/internal/clitransport.Registry` 实现，现在只注册了 `codex`（`codextransport`）和 `grok_build`（`groktransport`），其他插件原样走 Go 的 `http.Transport` 和 `coder/websocket`。
-- 传输本身在核心按需拉起的 Rust 子进程里：`sub2api-codex-cli serve`、`sub2api-grok-cli serve`（`next/codex-cli`、`next/grok-cli`，随核心打包在 `bin/` 同目录），只听 127.0.0.1、带随机令牌、环境变量按白名单传入，退出后下次请求重拉；找不到二进制时请求失败，不回退到 Go 传输。超时、SSRF 检查、账号代理、插件联网名单仍由核心在调用前后强制。
-- 两个二进制的 TLS 都静态链接（codex-cli 的 OpenSSL 用 vendored 构建，grok-cli 只用 rustls），运行镜像不需要 libssl。
+- 常规平台插件默认使用核心内置的 Go `http.Transport`（无需申请 `exec` 或 `net.direct`；平台插件禁止申请普通 `net`）。仅当上游严格核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（目前为 `codex` 与 `grok_build`），插件才在清单中声明极高风险宿主权限 `exec`（`scope.binaries`）与 `net.direct`（无 `scope`，均由持有 `plugin:grant:critical` 权限的用户批准），随 `.s2plugin` 的 `runtimes/<os>-<arch>/` 携带辅助可执行文件。
+- 插件启动时通过 `sdk/pluginsdk/clibridge` 拉起随包辅助 CLI（`sub2api-codex-cli serve`、`sub2api-grok-cli serve`，Linux 下优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket，崩溃自动重拉），并在 `InitHostResponse.upstream_transport` 中向核心通用 `server/internal/clitransport.Router`（实现 `core.PluginEgress` 与 `core.UpstreamTransportRegistry`，核心无任何厂商专属代码）注册本地桥接端点与可选 Zstandard 压缩规则。超时、并发槽位、SSRF 检查、插件联网名单以及账号代理可用性（fail-closed）仍由核心统一把关，再由放开 `seccomp` 外部套接字限制的辅助 CLI 直接建立外部连接并原样应用账号代理（支持 `http` / `https` / `socks5` / `socks5h`）。
+- 两个二进制的 TLS 都静态链接（`codex-cli` 默认系统原生 TLS，Linux 下用 `native-tls-vendored` 静态编译 OpenSSL 并在协商回退或自定义 CA 时切 `rustls`；`grok-cli` 全程用纯 `rustls`），运行镜像与网关镜像都不需要 `libssl`。
 
 ## 6. 网关
 
@@ -1278,11 +1278,11 @@ http.Get / GORM（Host.DB）/ redis …
 插件由核心二进制的隐藏子命令 `sub2api plugin-exec` 启动，它在 `execve` 插件之前：
 
 1. `prctl(PR_SET_NO_NEW_PRIVS)`，设置 rlimit、`oom_score_adj`、nice（见第 10 章）
-2. Landlock（CONTRACTS §43.8，默认开启）：按内核支持的版本处理全部文件权限、抽象 unix socket 与信号作用域、路径型 unix socket、严格网络下的 TCP/UDP 端口，只放行插件二进制、go-plugin 的 socket 目录、`/dev/null`、时区文件，以及获授 `fs.data` 时的数据目录、获授 `net` 时的 CA 证书
-3. 加载 seccomp 规则：拒绝 `socket(AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK)`、`io_uring_setup`、`ptrace`、`mount` 等；允许 `AF_UNIX`
+2. Landlock（CONTRACTS §43.8，默认开启）：按内核支持的版本处理全部文件权限、抽象 unix socket 与信号作用域、路径型 unix socket、严格网络（未获授 `net.direct`）下的 TCP/UDP 端口，只放行插件二进制、go-plugin 的 socket 目录、`/dev/null`、时区文件，以及获授 `fs.data` 时的数据目录、获授 `exec` 时的获批随包辅助二进制与系统动态加载库、获授 `net` 或 `net.direct` 时的 CA 证书（获授 `net.direct` 时另放行 `/etc/resolv.conf`、`/etc/hosts`、`/etc/nsswitch.conf`）
+3. 加载 seccomp 规则：未获授 `net.direct` 时拒绝 `socket(AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK)`（获授极高风险 `net.direct` 时放开 `AF_INET / AF_INET6` 以允许插件及其随包辅助 CLI 直接建立外部连接，仍拒绝 `AF_PACKET / AF_NETLINK`）、`io_uring_setup`、`ptrace`、`mount` 等；允许 `AF_UNIX`
 4. `execve` 插件二进制
 
-效果：插件只能通过 unix socket 与核心通信，**所有对外连接只能经过出口隧道**，自己建立的 TCP/UDP 连接会被内核拒绝；不申请 `fs.data` 的插件读写不了任何文件（包括同一系统用户的网关管理令牌），内核 6.12 起连不到沙箱外的抽象 socket、发不了信号，7.1 起连不到自己 socket 目录之外的路径型 socket。内核缺的层照常启动插件，核心启动时逐层记 WARN，节点页显示。不需要 root。
+效果：常规插件只能通过 unix socket 与核心通信，**所有对外连接只能经过出口隧道**，自己建立的 TCP/UDP 连接会被内核拒绝（仅获授极高风险 `net.direct` 的插件放开外部套接字供随包 CLI 直连并自动应用账号代理，CONTRACTS §143.1）；不申请 `fs.data` 的插件读写不了任何文件（包括同一系统用户的网关管理令牌），内核 6.12 起连不到沙箱外的抽象 socket、发不了信号，7.1 起连不到自己 socket 目录之外的路径型 socket。内核缺的层照常启动插件，核心启动时逐层记 WARN，节点页显示。不需要 root。
 
 | 配置 | 默认值 |
 |---|---|
@@ -1607,7 +1607,7 @@ next/
 │   │   └── convert-record/        # 协议转换黄金样例录制工具（手动运行）
 │   ├── internal/
 │   │   ├── app/  config/  core/  store/  migrations/  cluster/  task/  job/  event/
-│   │   ├── iam/  authz/  apikey/  group/  proxy/  account/  billing/  usage/  clitransport/  codextransport/  groktransport/  ...
+│   │   ├── iam/  authz/  apikey/  group/  segment/  proxy/  account/  billing/  payment/  redeem/  usage/  clitransport/  ...
 │   │   ├── gateway/               # 流水线、调度、钩子执行、用量提取；convert/ 是协议转换
 │   │   ├── plugin/                # 包、签名与信任、manifest、授权、迁移、注册表、发布、市场
 │   │   │   ├── grpcruntime/       # 唯一允许引用 go-plugin 的包；HostService、EgressService
@@ -1625,11 +1625,13 @@ next/
 │   ├── proto/sub2api/plugin/v1/*.proto
 │   ├── gen/  manifest/  protocol/  pkgsig/
 │   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、测试工具
+│   │   └── clibridge/             # 获授 exec+net.direct 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
 │   ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
 │   └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
-├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin
-│   ├── anthropic/  openai/  gemini/  relay/
-│   ├── codex/                     # 含 ui/native
+├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
+│   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
+│   ├── newapi/  sub2api/  typesafe/
+│   ├── codex/  grok-build/        # 含 ui/native 及随包 CLI 传输桥（exec + net.direct）
 │   ├── dynweight/  guard/  moderation/   # 含 ui/native
 │   └── mailer/  payment/
 ├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖

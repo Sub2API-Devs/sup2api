@@ -591,7 +591,7 @@ func TestFindOrCreate(t *testing.T) {
 	if !created {
 		t.Fatal("first resolve did not create")
 	}
-	if name, status, by, hasPw := load(p1); name != "socks5://proxy.example.com:1080" || status != "active" || by == nil || *by != alice || !hasPw {
+	if name, status, by, hasPw := load(p1); name != "socks5h://proxy.example.com:1080" || status != "active" || by == nil || *by != alice || !hasPw {
 		t.Fatalf("created row: %s %s %v %v", name, status, by, hasPw)
 	}
 	if id, created := resolve(spec, alice, &alice); id != p1 || created {

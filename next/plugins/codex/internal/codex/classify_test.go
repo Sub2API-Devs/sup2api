@@ -69,7 +69,7 @@ func TestClassifyError(t *testing.T) {
 		{name: "usage_limit_reached body alone goes back", status: 429,
 			body:   `{"error":{"type":"usage_limit_reached","resets_at":1800007200}}`,
 			action: ret, effect: none, code: "usage_limit_reached"},
-		{name: "websocket usage_limit_reached event goes back", status: 429,
+		{name: "nested error envelope usage_limit_reached goes back", status: 429,
 			body:   `{"type":"error","status":429,"error":{"type":"usage_limit_reached","resets_in_seconds":60}}`,
 			action: ret, effect: none, code: "usage_limit_reached"},
 		{name: "usage_limit_reached on another status goes back", status: 400,

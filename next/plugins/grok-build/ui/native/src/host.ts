@@ -1,8 +1,18 @@
-import { definePluginHost, type ProxyTicketSource } from '@sub2api/host'
+import { definePluginHost, errorMessage as hostErrorMessage, type ProxyTicketSource } from '@sub2api/host'
 
 export const { setHost, useHost: useGrokBuildHost } = definePluginHost('grok_build')
 
 const api = () => useGrokBuildHost().pluginApi
+
+export function formatError(err: unknown, fallback: string): string {
+  const host = useGrokBuildHost()
+  if (host.i18n?.t) {
+    const msg = hostErrorMessage(err, host.i18n.t)
+    if (msg) return msg
+  }
+  if (err instanceof Error && err.message) return err.message
+  return String(err || fallback)
+}
 
 export interface GrokCredentials {
   access_token?: string
@@ -49,6 +59,8 @@ export interface BillingProbeResponse {
   monthly_limit_cents?: number
   used_cents?: number
   prepaid_balance?: number
+  on_demand_cap?: number
+  on_demand_used?: number
   period_type?: string
   period_start?: string
   period_end?: string
@@ -84,22 +96,16 @@ export async function startOAuth(team = false): Promise<OAuthStartResponse> {
 
 export async function exchangeOAuth(
   sessionId: string,
-  callbackOrCode: string,
+  callbackUrl: string,
   proxyTicket?: ProxyTicketSource,
   overrides?: IdentityOverrides
 ): Promise<{ credentials: GrokCredentials }> {
-  const trimmed = callbackOrCode.trim()
-  const payload: Record<string, unknown> = {
+  return api().post<{ credentials: GrokCredentials }>('/auth/oauth/exchange', {
     ...cleanOverrides(overrides),
     session_id: sessionId,
+    callback_url: callbackUrl.trim(),
     proxy_ticket: await ticketOf(proxyTicket),
-  }
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    payload.callback_url = trimmed
-  } else {
-    payload.code = trimmed
-  }
-  return api().post<{ credentials: GrokCredentials }>('/auth/oauth/exchange', payload)
+  })
 }
 
 export async function startDevice(
@@ -128,9 +134,11 @@ export async function pollDevice(
 
 export async function convertSSO(
   ssoToken: string,
-  proxyTicket?: ProxyTicketSource
+  proxyTicket?: ProxyTicketSource,
+  overrides?: IdentityOverrides
 ): Promise<{ credentials: GrokCredentials }> {
   return api().post<{ credentials: GrokCredentials }>('/auth/sso/convert', {
+    ...cleanOverrides(overrides),
     sso_token: ssoToken,
     proxy_ticket: await ticketOf(proxyTicket),
   })

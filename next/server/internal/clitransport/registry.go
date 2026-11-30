@@ -1,74 +1,124 @@
 package clitransport
 
 import (
-	"context"
-	"net/http"
+	"sync"
 
-	"github.com/coder/websocket"
-
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// Registry dispatches outbound HTTP egress wrapping and WebSocket dialing to
-// plugin-specific CLI transport managers in O(1) by plugin key.
-type Registry struct {
-	byPlugin map[string]*Manager
-	ordered  []*Manager
+// Router dynamically maps plugin keys to the UpstreamTransport endpoints
+// registered by active plugin instances during InitHost, implementing
+// core.PluginEgress without hardcoding any plugin or vendor logic in Core.
+type Router struct {
+	allowPrivateUpstream bool
+
+	mu       sync.RWMutex
+	closed   bool
+	byPlugin map[string]*Endpoint
 }
 
-// NewRegistry builds a Registry over the given managers. Nil entries are ignored.
-func NewRegistry(mgrs ...*Manager) *Registry {
-	r := &Registry{
-		byPlugin: make(map[string]*Manager, len(mgrs)),
+var (
+	_ core.PluginEgress              = (*Router)(nil)
+	_ core.UpstreamTransportRegistry = (*Router)(nil)
+)
+
+// NewRouter constructs a dynamic plugin transport router.
+func NewRouter(allowPrivateUpstream bool) *Router {
+	return &Router{
+		allowPrivateUpstream: allowPrivateUpstream,
+		byPlugin:             make(map[string]*Endpoint),
 	}
-	for _, m := range mgrs {
-		if m == nil || m.cfg.PluginKey == "" {
-			continue
-		}
-		r.byPlugin[m.cfg.PluginKey] = m
-		r.ordered = append(r.ordered, m)
+}
+
+// RegisterUpstreamTransport implements core.UpstreamTransportRegistry.
+func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (func(), error) {
+	ep, err := r.Register(pluginKey, ut)
+	if err != nil {
+		return nil, err
 	}
-	return r
+	return func() { r.Unregister(pluginKey, ep) }, nil
+}
+
+// Register installs a transport endpoint for pluginKey. Returning the created
+// *Endpoint lets the caller pass it back to Unregister so a newer process
+// generation is never removed by an older process shutting down.
+func (r *Router) Register(pluginKey string, ut *pluginv1.UpstreamTransport) (*Endpoint, error) {
+	ep, err := NewEndpoint(EndpointOptions{
+		PluginKey:            pluginKey,
+		Transport:            ut,
+		AllowPrivateUpstream: r.allowPrivateUpstream,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		_ = ep.Close()
+		return nil, nil
+	}
+	prev := r.byPlugin[pluginKey]
+	r.byPlugin[pluginKey] = ep
+	r.mu.Unlock()
+
+	if prev != nil {
+		_ = prev.Close()
+	}
+	return ep, nil
+}
+
+// Unregister removes ep from pluginKey if it is still the active endpoint.
+func (r *Router) Unregister(pluginKey string, ep *Endpoint) {
+	if r == nil || ep == nil {
+		return
+	}
+	r.mu.Lock()
+	cur := r.byPlugin[pluginKey]
+	if cur == ep {
+		delete(r.byPlugin, pluginKey)
+	}
+	r.mu.Unlock()
+	_ = ep.Close()
 }
 
 // WrapEgress implements core.PluginEgress.
-func (r *Registry) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
-	if r == nil {
+func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
+	if r == nil || eg.Client == nil {
 		return eg
 	}
-	if m, ok := r.byPlugin[pluginKey]; ok {
-		return m.WrapEgress(pluginKey, eg)
+	if eg.Proxied && eg.Proxy == nil {
+		return eg
 	}
+	r.mu.RLock()
+	ep := r.byPlugin[pluginKey]
+	r.mu.RUnlock()
+	if ep == nil {
+		return eg
+	}
+	wrapped := *eg.Client
+	wrapped.Transport = ep.RoundTripperForAccount(eg.Proxy, eg.AccountID)
+	eg.Client = &wrapped
 	return eg
 }
 
-// DialWebSocket dispatches WebSocket dials to the matching plugin's transport
-// manager when registered and WebSocket-enabled.
-func (r *Registry) DialWebSocket(
-	ctx context.Context,
-	pluginKey, targetURL string,
-	header http.Header,
-	eg core.Egress,
-) (*websocket.Conn, *http.Response, bool, error) {
-	if r == nil {
-		return nil, nil, false, nil
-	}
-	if m, ok := r.byPlugin[pluginKey]; ok {
-		return m.DialWebSocket(ctx, pluginKey, targetURL, header, eg)
-	}
-	return nil, nil, false, nil
-}
-
-// Close shuts down all registered CLI transport managers.
-func (r *Registry) Close() error {
+// Close shuts down all registered endpoints.
+func (r *Router) Close() error {
 	if r == nil {
 		return nil
 	}
-	var firstErr error
-	for _, m := range r.ordered {
-		if err := m.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	r.mu.Lock()
+	r.closed = true
+	eps := make([]*Endpoint, 0, len(r.byPlugin))
+	for k, ep := range r.byPlugin {
+		eps = append(eps, ep)
+		delete(r.byPlugin, k)
 	}
-	return firstErr
+	r.mu.Unlock()
+
+	for _, ep := range eps {
+		_ = ep.Close()
+	}
+	return nil
 }

@@ -50,19 +50,17 @@ func checkAgent(t *testing.T, what string, c agentCase, ua, originator string) {
 	}
 }
 
-// The upstream (HTTP and WebSocket), the account test and the token refresh
-// send the resolved client headers.
+// The upstream, the account test and the token refresh send the resolved
+// client headers.
 func TestAgentAccountRequests(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
 	ctx := context.Background()
 	for _, c := range agentCases {
 		c.configure(t, h)
-		for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
-			in := execRequest(TypeDevice, protocol, `{"model":"gpt-5.4"}`)
-			in.Account = account(TypeOAuth, c.creds())
-			hd := relayed(t, h, in).GetHeaders()
-			checkAgent(t, protocol, c, hd["user-agent"], hd["originator"])
-		}
+		in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-5.4"}`)
+		in.Account = account(TypeOAuth, c.creds())
+		hd := relayed(t, h, in).GetHeaders()
+		checkAgent(t, ProtocolResponses, c, hd["user-agent"], hd["originator"])
 		tr, err := h.Platform.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{Account: account(TypeDevice, c.creds())})
 		if err != nil {
 			t.Fatal(err)

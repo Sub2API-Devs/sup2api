@@ -398,7 +398,11 @@ func (rt *runtime) InitHost(ctx context.Context, in *pluginv1.InitHostRequest) (
 		}
 	}
 	rt.host, rt.conn, rt.inited = h, conn, true
-	return &pluginv1.InitHostResponse{Ready: true}, nil
+	resp := &pluginv1.InitHostResponse{Ready: true}
+	if tp, ok := rt.p.(UpstreamTransportProvider); ok {
+		resp.UpstreamTransport = tp.UpstreamTransport()
+	}
+	return resp, nil
 }
 
 func (rt *runtime) Configure(ctx context.Context, in *pluginv1.ConfigureRequest) (*pluginv1.ConfigureResponse, error) {

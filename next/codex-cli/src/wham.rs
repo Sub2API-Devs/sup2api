@@ -446,6 +446,16 @@ pub struct QuotaSummary {
     pub available_reset_credits: Option<i64>,
 }
 
+fn push_or_max_window(out: &mut Vec<QuotaWindowView>, view: QuotaWindowView) {
+    if let Some(existing) = out.iter_mut().find(|e| e.key == view.key) {
+        if view.used_percent > existing.used_percent {
+            *existing = view;
+        }
+    } else {
+        out.push(view);
+    }
+}
+
 fn convert_windows(details: &RawRateLimitDetails, now_unix: i64) -> Vec<QuotaWindowView> {
     let mut out: Vec<QuotaWindowView> = Vec::new();
     for (slot, raw_opt) in [
@@ -469,23 +479,19 @@ fn convert_windows(details: &RawRateLimitDetails, now_unix: i64) -> Vec<QuotaWin
         let remaining = (100.0 - used).clamp(0.0, 100.0);
         let reset_at = resolve_reset_unix(now_unix, w.reset_at, w.reset_after_seconds);
         let resets_in = reset_at.map(|ts| format_duration_until(now_unix, ts));
-        let view = QuotaWindowView {
-            key: key.clone(),
-            slot: slot.to_string(),
-            window_minutes: minutes,
-            used_percent: (used * 100.0).round() / 100.0,
-            remaining_percent: (remaining * 100.0).round() / 100.0,
-            used_up: used >= 100.0,
-            reset_at,
-            resets_in,
-        };
-        if let Some(existing) = out.iter_mut().find(|e| e.key == key) {
-            if view.used_percent > existing.used_percent {
-                *existing = view;
-            }
-        } else {
-            out.push(view);
-        }
+        push_or_max_window(
+            &mut out,
+            QuotaWindowView {
+                key,
+                slot: slot.to_string(),
+                window_minutes: minutes,
+                used_percent: (used * 100.0).round() / 100.0,
+                remaining_percent: (remaining * 100.0).round() / 100.0,
+                used_up: used >= 100.0,
+                reset_at,
+                resets_in,
+            },
+        );
     }
     out
 }
@@ -961,23 +967,19 @@ pub fn extract_response_header_windows(
             .and_then(|v| resolve_reset_unix(now_unix, Some(v), None));
         let resets_in = reset_at.map(|ts| format_duration_until(now_unix, ts));
 
-        let view = QuotaWindowView {
-            key: key.clone(),
-            slot: slot.to_string(),
-            window_minutes: minutes,
-            used_percent: (used_clamped * 100.0).round() / 100.0,
-            remaining_percent: (remaining * 100.0).round() / 100.0,
-            used_up: used_clamped >= 100.0,
-            reset_at,
-            resets_in,
-        };
-        if let Some(existing) = out.iter_mut().find(|e| e.key == key) {
-            if view.used_percent > existing.used_percent {
-                *existing = view;
-            }
-        } else {
-            out.push(view);
-        }
+        push_or_max_window(
+            &mut out,
+            QuotaWindowView {
+                key,
+                slot: slot.to_string(),
+                window_minutes: minutes,
+                used_percent: (used_clamped * 100.0).round() / 100.0,
+                remaining_percent: (remaining * 100.0).round() / 100.0,
+                used_up: used_clamped >= 100.0,
+                reset_at,
+                resets_in,
+            },
+        );
     }
     out
 }

@@ -347,7 +347,7 @@ func TestProxyURL(t *testing.T) {
 	if err := e.db.SQL.QueryRowContext(ctx, `SELECT name, protocol, host, created_by FROM proxies WHERE id = $1`, p1).Scan(&pname, &proto, &host, &createdBy); err != nil {
 		t.Fatal(err)
 	}
-	if pname != "socks5://proxy.example:1080" || proto != "socks5" || host != "proxy.example" || createdBy == nil || *createdBy != alice {
+	if pname != "socks5h://proxy.example:1080" || proto != "socks5h" || host != "proxy.example" || createdBy == nil || *createdBy != alice {
 		t.Fatalf("auto proxy: %s %s %s %v", pname, proto, host, createdBy)
 	}
 	rs := e.audits("proxy", p1)

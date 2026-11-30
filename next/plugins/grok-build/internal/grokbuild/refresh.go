@@ -13,28 +13,26 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
-
-var terminalRefreshCodes = map[string]bool{
-	"invalid_grant":             true,
-	"invalid_refresh_token":     true,
-	"token_expired":             true,
-	"refresh_token_expired":     true,
-	"refresh_token_invalidated": true,
-	"refresh_token_reused":      true,
-	"invalid_client":            true,
-}
 
 // BuildRefreshRequest implements pluginsdk.CredentialRefresher.
 func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefreshRequestRequest) (*pluginv1.BuildRefreshRequestResponse, error) {
 	acc := in.GetAccount()
-	if !isOAuthType(acc.GetType()) {
+	if acc == nil {
+		return nil, status.Error(codes.FailedPrecondition, "account required")
+	}
+	typ := acc.GetType()
+	if typ == TypeAPIKey {
 		return nil, status.Error(codes.Unimplemented, "api key accounts do not refresh")
 	}
-	c, err := parseCredentials(acc.GetCredentialsJson())
+	if !isOAuthType(typ) {
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported account type %q", typ)
+	}
+	c, err := decodeAccountConfig(acc)
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "parse credentials: %v", err)
+		return nil, err
 	}
 	if c.RefreshToken == "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "account %d has no refresh_token", acc.GetId())
@@ -44,16 +42,23 @@ func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefres
 	form.Set("grant_type", "refresh_token")
 	form.Set("client_id", OfficialClientID)
 	form.Set("refresh_token", c.RefreshToken)
+	if c.PrincipalType != "" {
+		form.Set("principal_type", c.PrincipalType)
+	}
+	if c.PrincipalID != "" {
+		form.Set("principal_id", c.PrincipalID)
+	}
 
-	ver, _, ua := p.resolveIdentity(c)
+	ver, ident, ua := p.resolveIdentity(c)
 	return &pluginv1.BuildRefreshRequestResponse{
 		Method: http.MethodPost,
 		Url:    p.ep.Auth + "/oauth2/token",
 		Headers: map[string]string{
-			"content-type":          "application/x-www-form-urlencoded",
-			"accept":                "application/json",
-			"user-agent":            ua,
-			"x-grok-client-version": ver,
+			"content-type":             "application/x-www-form-urlencoded",
+			"accept":                   "application/json",
+			"user-agent":               ua,
+			"x-grok-client-version":    ver,
+			"x-grok-client-identifier": ident,
 		},
 		BodyJson: form.Encode(),
 	}, nil
@@ -75,7 +80,7 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 		code := oauthRefreshErrorCode(in.GetBody())
 		msg := textutil.Clip(fmt.Sprintf("xAI token refresh status %d / 刷新令牌返回状态 %d: %s", st, st, string(in.GetBody())), 500)
 		errType := pluginv1.RefreshResult_ERROR_TYPE_TRANSIENT
-		if st == http.StatusUnauthorized || terminalRefreshCodes[code] {
+		if st == http.StatusUnauthorized || oauthutil.IsTerminalRefreshCode(code) || strings.EqualFold(code, "invalid_client") {
 			errType = pluginv1.RefreshResult_ERROR_TYPE_AUTH_REJECTED
 		}
 		return &pluginv1.RefreshResult{
@@ -84,57 +89,13 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 		}, nil
 	}
 
-	var payload struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-		ExpiresIn    int64  `json:"expires_in"`
-	}
-	if err := json.Unmarshal(in.GetBody(), &payload); err != nil {
+	patch, err := p.buildCredentialsFromTokenBody(in.GetBody())
+	if err != nil {
 		return &pluginv1.RefreshResult{
 			ErrorType:    pluginv1.RefreshResult_ERROR_TYPE_TRANSIENT,
 			ErrorMessage: "decode refresh response: " + err.Error(),
 		}, nil
 	}
-	payload.AccessToken = strings.TrimSpace(payload.AccessToken)
-	payload.RefreshToken = strings.TrimSpace(payload.RefreshToken)
-	payload.IDToken = strings.TrimSpace(payload.IDToken)
-	if payload.AccessToken == "" {
-		return &pluginv1.RefreshResult{
-			ErrorType:    pluginv1.RefreshResult_ERROR_TYPE_TRANSIENT,
-			ErrorMessage: "refresh response missing access_token",
-		}, nil
-	}
-
-	patch := map[string]any{
-		"access_token": payload.AccessToken,
-	}
-	if payload.RefreshToken != "" {
-		patch["refresh_token"] = payload.RefreshToken
-	}
-	if payload.IDToken != "" {
-		patch["id_token"] = payload.IDToken
-	}
-	if payload.ExpiresIn > 0 {
-		patch["expires_at"] = p.now().Unix() + payload.ExpiresIn
-	}
-	claims := mergeJWTIdentity(payload.IDToken, payload.AccessToken)
-	if claims.email != "" {
-		patch["email"] = claims.email
-	}
-	if claims.sub != "" {
-		patch["user_id"] = claims.sub
-	}
-	if claims.principalType != "" {
-		patch["principal_type"] = claims.principalType
-	}
-	if claims.principalID != "" {
-		patch["principal_id"] = claims.principalID
-	}
-	if claims.teamID != "" {
-		patch["team_id"] = claims.teamID
-	}
-
 	patchBytes, _ := json.Marshal(patch)
 	return &pluginv1.RefreshResult{
 		CredentialsPatchJson: string(patchBytes),
@@ -142,20 +103,14 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 }
 
 func oauthRefreshErrorCode(body []byte) string {
+	if code, _ := oauthutil.ExtractError(body); code != "" {
+		return code
+	}
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ""
 	}
-	e := gjson.GetBytes(body, "error")
-	if e.Type == gjson.String {
-		return strings.TrimSpace(e.String())
-	}
-	for _, r := range []gjson.Result{
-		e.Get("code"),
-		e.Get("type"),
-		gjson.GetBytes(body, "code"),
-		gjson.GetBytes(body, "error_code"),
-	} {
-		if s := strings.TrimSpace(r.String()); s != "" {
+	for _, k := range []string{"code", "error_code"} {
+		if s := strings.TrimSpace(gjson.GetBytes(body, k).String()); s != "" {
 			return s
 		}
 	}

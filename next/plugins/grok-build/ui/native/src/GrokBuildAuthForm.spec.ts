@@ -1,9 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import type { PluginHost } from '@sub2api/host'
+import { cleanup } from '@sub2api/ui/testing'
+import type { AccountTypeView, PluginHost } from '@sub2api/host'
 import GrokBuildAuthForm from './GrokBuildAuthForm.vue'
 import { setHost } from './host'
+
+function accountType(type: string): AccountTypeView {
+  return { plugin_key: 'grok_build', type }
+}
 
 function fakeHost(postImpl = vi.fn()): PluginHost {
   const notUsed = vi.fn(async () => {
@@ -14,6 +19,8 @@ function fakeHost(postImpl = vi.fn()): PluginHost {
     i18n: {
       locale: ref('en'),
       formatDateTime: (v: unknown) => `T(${Number(v)})`,
+      formatNumber: (n: unknown, d?: number) => Number(n).toFixed(d ?? 0),
+      formatMoney: (n: unknown, d?: number) => `$${Number(n).toFixed(d ?? 2)}`,
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? ''),
     },
@@ -21,28 +28,33 @@ function fakeHost(postImpl = vi.fn()): PluginHost {
   } as unknown as PluginHost
 }
 
+afterEach(() => {
+  setHost(null)
+  cleanup()
+})
+
 describe('GrokBuildAuthForm', () => {
-  it('validates api key mode and emits api_key', async () => {
+  it('validates api key mode via SSecretInput and emits api_key', async () => {
     setHost(fakeHost())
 
     const wrapper = mount(GrokBuildAuthForm, {
       props: {
         modelValue: {},
-        accountType: { type: 'grok_apikey' },
+        accountType: accountType('grok_apikey'),
       },
     })
 
     const vm = wrapper.vm as unknown as { validate: () => boolean }
     expect(vm.validate()).toBe(false)
 
-    const input = wrapper.find('[data-testid="grok-build-api-key"]')
+    const input = wrapper.get('[data-testid="grok-build-api-key"]')
     await input.setValue('xai-secret-key')
     const emitted = wrapper.emitted('update:modelValue')
     expect(emitted).toBeTruthy()
     expect(emitted![0][0]).toMatchObject({ api_key: 'xai-secret-key' })
   })
 
-  it('starts OAuth PKCE flow when clicking start button', async () => {
+  it('supports Team SSwitch on OAuth PKCE flow and renders external SLink + SCopyButton', async () => {
     const post = vi.fn().mockResolvedValue({
       session_id: 'sid-1',
       authorize_url: 'https://auth.x.ai/oauth2/authorize?state=abc',
@@ -54,12 +66,129 @@ describe('GrokBuildAuthForm', () => {
     const wrapper = mount(GrokBuildAuthForm, {
       props: {
         modelValue: {},
-        accountType: { type: 'grok_oauth' },
+        accountType: accountType('grok_oauth'),
       },
     })
 
-    await wrapper.find('[data-testid="grok-build-oauth-start"]').trigger('click')
+    const teamSwitch = wrapper.get('[data-testid="grok-build-oauth-team"]')
+    await teamSwitch.setValue(true)
+
+    await wrapper.get('[data-testid="grok-build-oauth-start"]').trigger('click')
     await flushPromises()
-    expect(post).toHaveBeenCalledWith('/auth/oauth/start', { team: false })
+    expect(post).toHaveBeenCalledWith('/auth/oauth/start', { team: true })
+
+    const openLink = wrapper.get('[data-testid="grok-build-oauth-open"]')
+    expect(openLink.attributes('href')).toBe('https://auth.x.ai/oauth2/authorize?state=abc')
+    expect(openLink.attributes('target')).toBe('_blank')
+    expect(openLink.attributes('rel')).toBe('noopener noreferrer')
+    expect(wrapper.find('[data-testid="grok-build-oauth-copy"]').exists()).toBe(true)
+  })
+
+  it('supports Team SSwitch on Device Code flow', async () => {
+    const post = vi.fn().mockResolvedValue({
+      session_id: 'dev-sid',
+      user_code: 'ABCD-EFGH',
+      verification_uri: 'https://accounts.x.ai/device',
+      verification_uri_complete: 'https://accounts.x.ai/device?user_code=ABCD-EFGH',
+      interval: 60,
+      expires_in: 600,
+    })
+    setHost(fakeHost(post))
+
+    const wrapper = mount(GrokBuildAuthForm, {
+      props: {
+        modelValue: {},
+        accountType: accountType('grok_device'),
+        proxyTicket: async () => 'ticket-dev',
+      },
+    })
+
+    await wrapper.get('[data-testid="grok-build-device-team"]').setValue(true)
+    await wrapper.get('[data-testid="grok-build-device-start"]').trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/auth/device/start', {
+      team: true,
+      proxy_ticket: 'ticket-dev',
+    })
+    expect(wrapper.get('[data-testid="grok-build-device-code"]').text()).toBe('ABCD-EFGH')
+    expect(wrapper.get('[data-testid="grok-build-device-url"]').attributes('target')).toBe('_blank')
+  })
+
+  it('forwards identity overrides when converting Web SSO cookie', async () => {
+    const post = vi.fn().mockResolvedValue({
+      credentials: {
+        access_token: 'at-from-sso',
+        email: 'sso@x.ai',
+      },
+    })
+    setHost(fakeHost(post))
+
+    const wrapper = mount(GrokBuildAuthForm, {
+      props: {
+        modelValue: {},
+        accountType: accountType('grok_sso'),
+        proxyTicket: async () => 'ticket-sso',
+      },
+    })
+
+    await wrapper.get('[data-testid="grok-build-client-version"]').setValue('1.0.99')
+    await wrapper.get('[data-testid="grok-build-client-identifier"]').setValue('grok-custom')
+    await wrapper.get('[data-testid="grok-build-user-agent"]').setValue('grok-custom/1.0.99')
+    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=cookie-val')
+    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/auth/sso/convert', {
+      sso_token: 'sso=cookie-val',
+      proxy_ticket: 'ticket-sso',
+      client_version: '1.0.99',
+      client_identifier: 'grok-custom',
+      user_agent: 'grok-custom/1.0.99',
+    })
+  })
+
+  it('displays unclaimed server errors and reverts original credentials on cancel re-authorization', async () => {
+    const post = vi.fn().mockResolvedValue({
+      credentials: {
+        access_token: 'new-token',
+        email: 'new@x.ai',
+      },
+    })
+    setHost(fakeHost(post))
+
+    const originalCreds = {
+      access_token: '******',
+      refresh_token: '******',
+      email: 'orig@x.ai',
+      user_id: 'u-orig',
+    }
+    const wrapper = mount(GrokBuildAuthForm, {
+      props: {
+        mode: 'edit',
+        account: { id: 9, type: 'grok_sso', credentials: originalCreds },
+        modelValue: { ...originalCreds },
+        accountType: accountType('grok_sso'),
+        errors: { access_token: 'token expired', base_url: 'bad url' },
+      },
+    })
+
+    // Unclaimed access_token error is shown in server errors SAlert, while base_url is claimed by its SField.
+    const errAlert = wrapper.get('[data-testid="grok-build-server-errors"]')
+    expect(errAlert.text()).toContain('access_token')
+    expect(errAlert.text()).toContain('token expired')
+    expect(errAlert.text()).not.toContain('bad url')
+
+    // Re-authorize with new SSO token, then cancel re-authorization -> original masked tokens restored!
+    await wrapper.get('[data-testid="grok-build-reauthorize"]').trigger('click')
+    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=fresh-cookie')
+    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
+    await flushPromises()
+
+    const emitted = wrapper.emitted('update:modelValue')!
+    expect(emitted.at(-1)![0]).toMatchObject({ access_token: 'new-token', email: 'new@x.ai' })
+
+    await wrapper.get('[data-testid="grok-build-cancel-reauth"]').trigger('click')
+    expect(emitted.at(-1)![0]).toEqual(originalCreds)
   })
 })

@@ -1,299 +1,199 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { SAlert, SBadge, SButton, SDescItem, SDescriptions, SField, SHint, SInput } from '@sub2api/ui'
-import type { ProxyTicketSource } from '@sub2api/host'
+import { computed, ref, watch } from 'vue'
 import {
-  convertSSO,
-  exchangeOAuth,
-  pollDevice,
-  startDevice,
-  startOAuth,
-  useGrokBuildHost,
-  type DeviceStartResponse,
-  type GrokCredentials,
-  type IdentityOverrides,
-  type OAuthStartResponse,
-} from './host'
+  nativeAccountFormProps,
+  SAlert,
+  SBadge,
+  SButton,
+  SDescItem,
+  SDescriptions,
+  SField,
+  SInput,
+  SSecretInput,
+} from '@sub2api/ui'
+import { useGrokBuildHost, type GrokCredentials, type IdentityOverrides } from './host'
+import {
+  applyFormSettings,
+  GROK_IDENTITY_FIELDS,
+  hasAccountToken,
+  isValidBaseUrl,
+  isValidHeaderField,
+  mergeAuthorizedCredentials,
+  revertAuthorizedCredentials,
+  strOf,
+  unclaimedServerErrors,
+  type GrokIdentityField,
+} from './flow'
+import GrokDeviceFlow from './GrokDeviceFlow.vue'
+import GrokOAuthFlow from './GrokOAuthFlow.vue'
+import GrokSsoFlow from './GrokSsoFlow.vue'
 
-const props = withDefaults(
-  defineProps<{
-    modelValue: Record<string, unknown> | null | undefined
-    mode?: 'create' | 'edit'
-    account?: ({ id?: number; type?: string } & Record<string, unknown>) | null
-    errors?: Record<string, string>
-    accountType: { type: string }
-    proxyTicket?: ProxyTicketSource
-  }>(),
-  { mode: 'create', account: null, errors: () => ({}) }
-)
-
+const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
+
 const host = useGrokBuildHost()
 const t = host.t
 
-const type = computed(() => props.accountType.type)
+const type = computed(() => props.accountType?.type ?? '')
 const isApiKey = computed(() => type.value === 'grok_apikey')
 const editing = computed(() => props.mode === 'edit')
 
 const original = ref<Record<string, unknown>>({ ...(props.modelValue || {}) })
 const fresh = ref<GrokCredentials | null>(null)
 const reauthOpen = ref(false)
-const busy = ref(false)
-const errorMsg = ref('')
+const flowBusy = ref(false)
+const localError = ref('')
 
-// OAuth PKCE state
-const oauthSession = ref<OAuthStartResponse | null>(null)
-const callbackInput = ref('')
+const apiKeyInput = ref(strOf(props.modelValue, 'api_key'))
+const baseUrlInput = ref(strOf(props.modelValue, 'base_url'))
+const clientVersionInput = ref(strOf(props.modelValue, 'client_version'))
+const clientIdentifierInput = ref(strOf(props.modelValue, 'client_identifier'))
+const userAgentInput = ref(strOf(props.modelValue, 'user_agent'))
 
-// Device Code state with automatic interval polling & countdown
-const deviceSession = ref<DeviceStartResponse | null>(null)
-const deviceStatus = ref('')
-const deviceRemainingSec = ref(0)
-let pollGeneration = 0
-let pollTimer: ReturnType<typeof setTimeout> | null = null
-let countdownTimer: ReturnType<typeof setInterval> | null = null
+const currentOverrides = computed<IdentityOverrides>(() => ({
+  client_version: clientVersionInput.value,
+  client_identifier: clientIdentifierInput.value,
+  user_agent: userAgentInput.value,
+}))
 
-function stopDevicePolling() {
-  pollGeneration++
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-    countdownTimer = null
-  }
+const hasOriginalToken = computed(() => editing.value && hasAccountToken(original.value, isApiKey.value))
+const hasToken = computed(() => hasAccountToken(props.modelValue, isApiKey.value))
+const showFlow = computed(() => !isApiKey.value && !fresh.value && (!hasOriginalToken.value || reauthOpen.value))
+
+const currentEmail = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'email') || strOf(props.modelValue, 'email'))
+const currentUserId = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'user_id') || strOf(props.modelValue, 'user_id'))
+const currentTeamId = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'team_id') || strOf(props.modelValue, 'team_id'))
+
+const baseUrlError = computed(() =>
+  (!isValidBaseUrl(baseUrlInput.value) ? t('auth.baseUrlInvalid') : '') || props.errors?.base_url || ''
+)
+
+function headerFieldError(field: GrokIdentityField, val: string): string {
+  if (!isValidHeaderField(val)) return t('auth.headerInvalid')
+  return props.errors?.[field] || ''
 }
 
-onBeforeUnmount(stopDevicePolling)
-
-function currentOverrides(): IdentityOverrides {
-  return {
-    client_version: clientVersionInput.value,
-    client_identifier: clientIdentifierInput.value,
-    user_agent: userAgentInput.value,
-  }
-}
-
-// Web SSO state (ephemeral, never written to v-model)
-const ssoInput = ref('')
-
-// API Key / Base URL / optional per-account identity overrides
-const apiKeyInput = ref(String(props.modelValue?.api_key ?? ''))
-const baseUrlInput = ref(String(props.modelValue?.base_url ?? ''))
-const clientVersionInput = ref(String(props.modelValue?.client_version ?? ''))
-const clientIdentifierInput = ref(String(props.modelValue?.client_identifier ?? ''))
-const userAgentInput = ref(String(props.modelValue?.user_agent ?? ''))
-
-const hasToken = computed(() => {
-  const cur = (props.modelValue || {}) as Record<string, unknown>
-  if (isApiKey.value) return String(cur.api_key || '').trim().length > 0
-  return String(cur.access_token || '').trim().length > 0
-})
-
-const currentEmail = computed(() => String(fresh.value?.email ?? props.modelValue?.email ?? ''))
-const currentUserId = computed(() => String(fresh.value?.user_id ?? props.modelValue?.user_id ?? ''))
+const unclaimedErrors = computed(() => unclaimedServerErrors(props.errors, isApiKey.value))
 
 watch(
   () => [props.account?.id, type.value] as const,
   () => {
-    stopDevicePolling()
     original.value = { ...(props.modelValue || {}) }
     fresh.value = null
     reauthOpen.value = false
-    busy.value = false
-    errorMsg.value = ''
-    oauthSession.value = null
-    callbackInput.value = ''
-    deviceSession.value = null
-    deviceStatus.value = ''
-    deviceRemainingSec.value = 0
-    ssoInput.value = ''
-    apiKeyInput.value = String(props.modelValue?.api_key ?? '')
-    baseUrlInput.value = String(props.modelValue?.base_url ?? '')
-    clientVersionInput.value = String(props.modelValue?.client_version ?? '')
-    clientIdentifierInput.value = String(props.modelValue?.client_identifier ?? '')
-    userAgentInput.value = String(props.modelValue?.user_agent ?? '')
+    flowBusy.value = false
+    localError.value = ''
+    apiKeyInput.value = strOf(props.modelValue, 'api_key')
+    baseUrlInput.value = strOf(props.modelValue, 'base_url')
+    clientVersionInput.value = strOf(props.modelValue, 'client_version')
+    clientIdentifierInput.value = strOf(props.modelValue, 'client_identifier')
+    userAgentInput.value = strOf(props.modelValue, 'user_agent')
   }
 )
 
-function emitMerged(patch: Record<string, unknown>) {
-  const next: Record<string, unknown> = { ...(props.modelValue || {}), ...patch }
-  const setOrDel = (k: string, raw: string) => {
-    const v = raw.trim()
-    if (v) next[k] = v
-    else delete next[k]
-  }
-  setOrDel('base_url', baseUrlInput.value)
-  if (!isApiKey.value) {
-    setOrDel('client_version', clientVersionInput.value)
-    setOrDel('client_identifier', clientIdentifierInput.value)
-    setOrDel('user_agent', userAgentInput.value)
-  }
-  delete next.sso_token
-  emit('update:modelValue', next)
-}
-
-function onApiKeyChange(val: string | number | FileList | null) {
-  const s = String(val ?? '')
-  apiKeyInput.value = s
-  emitMerged({ api_key: s.trim() })
-}
-
-function onBaseUrlChange(val: string | number | FileList | null) {
-  baseUrlInput.value = String(val ?? '')
-  emitMerged({})
-}
-
-function onClientVersionChange(val: string | number | FileList | null) {
-  clientVersionInput.value = String(val ?? '')
-  emitMerged({})
-}
-
-function onClientIdentifierChange(val: string | number | FileList | null) {
-  clientIdentifierInput.value = String(val ?? '')
-  emitMerged({})
-}
-
-function onUserAgentChange(val: string | number | FileList | null) {
-  userAgentInput.value = String(val ?? '')
-  emitMerged({})
-}
-
-async function onStartOAuth() {
-  busy.value = true
-  errorMsg.value = ''
-  try {
-    oauthSession.value = await startOAuth(false)
-  } catch (err: unknown) {
-    errorMsg.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    busy.value = false
-  }
-}
-
-async function onExchangeOAuth() {
-  if (!oauthSession.value) return
-  busy.value = true
-  errorMsg.value = ''
-  try {
-    const res = await exchangeOAuth(
-      oauthSession.value.session_id,
-      callbackInput.value,
-      props.proxyTicket,
-      currentOverrides()
-    )
-    fresh.value = res.credentials
-    reauthOpen.value = false
-    emitMerged(res.credentials as Record<string, unknown>)
-  } catch (err: unknown) {
-    errorMsg.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    busy.value = false
-  }
-}
-
-function scheduleDevicePoll(gen: number, intervalSec: number) {
-  if (gen !== pollGeneration) return
-  const delayMs = Math.max(1, intervalSec) * 1000
-  pollTimer = setTimeout(() => void runDevicePoll(gen), delayMs)
-}
-
-async function onStartDevice() {
-  stopDevicePolling()
-  const gen = pollGeneration
-  busy.value = true
-  errorMsg.value = ''
-  deviceStatus.value = ''
-  try {
-    const s = await startDevice(props.proxyTicket, false, currentOverrides())
-    if (gen !== pollGeneration) return
-    deviceSession.value = s
-    deviceStatus.value = t('auth.devicePending')
-    deviceRemainingSec.value = Math.max(0, Number(s.expires_in) || 900)
-    countdownTimer = setInterval(() => {
-      if (deviceRemainingSec.value <= 1) {
-        deviceRemainingSec.value = 0
-        stopDevicePolling()
-        deviceStatus.value = ''
-        errorMsg.value = t('auth.deviceExpired')
-        return
-      }
-      deviceRemainingSec.value -= 1
-    }, 1000)
-    scheduleDevicePoll(gen, s.interval || 5)
-  } catch (err: unknown) {
-    if (gen !== pollGeneration) return
-    errorMsg.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    busy.value = false
-  }
-}
-
-async function runDevicePoll(gen: number) {
-  if (!deviceSession.value || gen !== pollGeneration) return
-  try {
-    const res = await pollDevice(deviceSession.value.session_id, props.proxyTicket, currentOverrides())
-    if (gen !== pollGeneration) return
-    if (res.status === 'complete' && res.credentials) {
-      stopDevicePolling()
-      fresh.value = res.credentials
-      reauthOpen.value = false
-      deviceStatus.value = ''
-      emitMerged(res.credentials as Record<string, unknown>)
-      return
+watch(
+  () => props.modelValue,
+  (v) => {
+    if (fresh.value && !hasAccountToken(v, false)) {
+      fresh.value = null
     }
-    deviceStatus.value = t('auth.devicePending')
-    scheduleDevicePoll(gen, res.interval || deviceSession.value.interval || 5)
-  } catch (err: unknown) {
-    if (gen !== pollGeneration) return
-    stopDevicePolling()
-    errorMsg.value = err instanceof Error ? err.message : String(err)
+    if (isApiKey.value && strOf(v, 'api_key') !== apiKeyInput.value) {
+      apiKeyInput.value = strOf(v, 'api_key')
+    }
   }
+)
+
+function syncSettings(patch: Record<string, unknown> = {}) {
+  const base: Record<string, unknown> = { ...(props.modelValue || {}), ...patch }
+  emit('update:modelValue', applyFormSettings(base, baseUrlInput.value, currentOverrides.value, isApiKey.value))
 }
 
-async function onPollDevice() {
-  if (!deviceSession.value) return
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
-  busy.value = true
-  errorMsg.value = ''
-  try {
-    await runDevicePoll(pollGeneration)
-  } finally {
-    busy.value = false
-  }
+function onApiKeyChange(val: string) {
+  apiKeyInput.value = val
+  localError.value = ''
+  const trimmed = val.trim()
+  const patch: Record<string, unknown> = {}
+  if (trimmed) patch.api_key = trimmed
+  const base: Record<string, unknown> = { ...(props.modelValue || {}) }
+  if (trimmed) base.api_key = trimmed
+  else delete base.api_key
+  emit('update:modelValue', applyFormSettings(base, baseUrlInput.value, currentOverrides.value, true))
 }
 
-async function onConvertSSO() {
-  busy.value = true
-  errorMsg.value = ''
-  try {
-    const res = await convertSSO(ssoInput.value, props.proxyTicket)
-    ssoInput.value = ''
-    fresh.value = res.credentials
-    reauthOpen.value = false
-    emitMerged(res.credentials as Record<string, unknown>)
-  } catch (err: unknown) {
-    errorMsg.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    busy.value = false
+function onBaseUrlChange(val: unknown) {
+  baseUrlInput.value = String(val ?? '')
+  syncSettings()
+}
+
+function onClientVersionChange(val: unknown) {
+  clientVersionInput.value = String(val ?? '')
+  syncSettings()
+}
+
+function onClientIdentifierChange(val: unknown) {
+  clientIdentifierInput.value = String(val ?? '')
+  syncSettings()
+}
+
+function onUserAgentChange(val: unknown) {
+  userAgentInput.value = String(val ?? '')
+  syncSettings()
+}
+
+function onAuthorized(creds: GrokCredentials) {
+  fresh.value = creds
+  reauthOpen.value = false
+  flowBusy.value = false
+  localError.value = ''
+  emit(
+    'update:modelValue',
+    mergeAuthorizedCredentials(props.modelValue, creds, baseUrlInput.value, currentOverrides.value)
+  )
+}
+
+function onFlowBusy(busy: boolean) {
+  flowBusy.value = busy
+  if (busy) localError.value = ''
+}
+
+function openReauth() {
+  if (fresh.value) {
+    fresh.value = null
+    emit(
+      'update:modelValue',
+      revertAuthorizedCredentials(original.value, baseUrlInput.value, currentOverrides.value, false)
+    )
   }
+  reauthOpen.value = true
+  localError.value = ''
+}
+
+function cancelReauth() {
+  fresh.value = null
+  reauthOpen.value = false
+  flowBusy.value = false
+  localError.value = ''
+  emit(
+    'update:modelValue',
+    revertAuthorizedCredentials(original.value, baseUrlInput.value, currentOverrides.value, false)
+  )
 }
 
 function validate(): boolean {
-  errorMsg.value = ''
-  if (isApiKey.value) {
-    if (!hasToken.value) {
-      errorMsg.value = t('auth.needApiKey')
+  localError.value = ''
+  if (!isValidBaseUrl(baseUrlInput.value)) return false
+  if (!isApiKey.value) {
+    const vals: Record<GrokIdentityField, string> = {
+      client_version: clientVersionInput.value,
+      client_identifier: clientIdentifierInput.value,
+      user_agent: userAgentInput.value,
+    }
+    if (!GROK_IDENTITY_FIELDS.every((f) => isValidHeaderField(vals[f]))) {
       return false
     }
-    return true
   }
   if (!hasToken.value) {
-    errorMsg.value = t('auth.needAuth')
+    localError.value = t(isApiKey.value ? 'auth.needApiKey' : 'auth.needAuth')
     return false
   }
   return true
@@ -303,16 +203,28 @@ defineExpose({ validate })
 </script>
 
 <template>
-  <div class="grok-build-stack" data-testid="grok-build-auth-form">
-    <SAlert v-if="errorMsg" tone="danger">{{ errorMsg }}</SAlert>
+  <div class="grok-build-stack" data-testid="grok-build-auth-form" :data-type="type" :data-mode="mode">
+    <SAlert v-if="localError" tone="danger" dense data-testid="grok-build-validate-error">{{ localError }}</SAlert>
+
+    <SAlert
+      v-if="unclaimedErrors.length"
+      tone="danger"
+      dense
+      :title="t('auth.serverErrors')"
+      data-testid="grok-build-server-errors"
+    >
+      <ul class="grok-build-list">
+        <li v-for="[field, message] in unclaimedErrors" :key="field">
+          <code v-if="field" class="grok-build-field-code">{{ field }}</code>
+          {{ message }}
+        </li>
+      </ul>
+    </SAlert>
 
     <template v-if="isApiKey">
       <SField :label="t('auth.apiKeyLabel')" :error="errors?.api_key">
-        <SInput
+        <SSecretInput
           :model-value="apiKeyInput"
-          type="password"
-          mono
-          autocomplete="off"
           :placeholder="t('auth.apiKeyPlaceholder')"
           data-testid="grok-build-api-key"
           @update:model-value="onApiKeyChange"
@@ -321,128 +233,80 @@ defineExpose({ validate })
     </template>
 
     <template v-else>
-      <div v-if="(editing || fresh) && hasToken && !reauthOpen" class="grok-build-stack">
+      <div v-if="!showFlow && hasToken" class="grok-build-panel" data-testid="grok-build-authorized">
         <div class="grok-build-row">
           <SBadge tone="success">{{ t('auth.authorized') }}</SBadge>
-          <SButton type="button" variant="secondary" @click="reauthOpen = true">
+          <SButton type="button" size="sm" variant="secondary" data-testid="grok-build-reauthorize" @click="openReauth">
             {{ t('auth.reauthorize') }}
           </SButton>
+          <SButton
+            v-if="fresh && hasOriginalToken"
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="grok-build-cancel-reauth"
+            @click="cancelReauth"
+          >
+            {{ t('auth.cancelReauth') }}
+          </SButton>
         </div>
-        <SDescriptions v-if="currentEmail || currentUserId">
+        <SDescriptions v-if="currentEmail || currentUserId || currentTeamId" dense>
           <SDescItem v-if="currentEmail" :label="t('auth.email')">{{ currentEmail }}</SDescItem>
-          <SDescItem v-if="currentUserId" :label="t('auth.userId')">{{ currentUserId }}</SDescItem>
+          <SDescItem v-if="currentUserId" :label="t('auth.userId')" mono>{{ currentUserId }}</SDescItem>
+          <SDescItem v-if="currentTeamId" :label="t('auth.teamId')" mono>{{ currentTeamId }}</SDescItem>
         </SDescriptions>
       </div>
 
-      <div v-else class="grok-build-stack">
-        <div v-if="editing && hasToken" class="grok-build-row">
-          <SButton type="button" variant="secondary" @click="reauthOpen = false">
+      <div v-else class="grok-build-panel">
+        <div v-if="hasOriginalToken" class="grok-build-row">
+          <SButton type="button" size="sm" variant="ghost" data-testid="grok-build-cancel-reauth" @click="cancelReauth">
             {{ t('auth.cancelReauth') }}
           </SButton>
         </div>
 
-        <template v-if="type === 'grok_oauth'">
-          <div class="grok-build-row">
-            <SButton type="button" :loading="busy" data-testid="grok-build-oauth-start" @click="onStartOAuth">
-              {{ t('auth.startOAuth') }}
-            </SButton>
-            <a
-              v-if="oauthSession"
-              class="grok-build-link"
-              :href="oauthSession.authorize_url"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {{ t('auth.openOAuth') }}
-            </a>
-          </div>
-          <SField v-if="oauthSession" :label="t('auth.callbackLabel')">
-            <SInput
-              v-model="callbackInput"
-              mono
-              autocomplete="off"
-              :placeholder="t('auth.callbackPlaceholder')"
-              data-testid="grok-build-oauth-callback"
-            />
-          </SField>
-          <div v-if="oauthSession" class="grok-build-row">
-            <SButton type="button" :loading="busy" :disabled="!callbackInput.trim()" @click="onExchangeOAuth">
-              {{ t('auth.exchangeCode') }}
-            </SButton>
-          </div>
-        </template>
-
-        <template v-else-if="type === 'grok_device'">
-          <div class="grok-build-row">
-            <SButton type="button" :loading="busy" data-testid="grok-build-device-start" @click="onStartDevice">
-              {{ t('auth.startDevice') }}
-            </SButton>
-          </div>
-          <template v-if="deviceSession">
-            <div class="grok-build-row">
-              <span>{{ t('auth.deviceCodeLabel') }}:</span>
-              <span class="grok-build-code">{{ deviceSession.user_code }}</span>
-            </div>
-            <div class="grok-build-row">
-              <span>{{ t('auth.deviceUrlLabel') }}:</span>
-              <a
-                class="grok-build-link"
-                :href="deviceSession.verification_uri_complete || deviceSession.verification_uri"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ deviceSession.verification_uri_complete || deviceSession.verification_uri }}
-              </a>
-            </div>
-            <SHint v-if="deviceStatus">
-              {{ deviceStatus }}
-              <span v-if="deviceRemainingSec > 0">
-                ({{ t('auth.deviceCountdown') }}: {{ deviceRemainingSec }}s)
-              </span>
-            </SHint>
-            <div class="grok-build-row">
-              <SButton type="button" :loading="busy" @click="onPollDevice">
-                {{ t('auth.pollDevice') }}
-              </SButton>
-            </div>
-          </template>
-        </template>
-
-        <template v-else-if="type === 'grok_sso'">
-          <SField :label="t('auth.ssoLabel')">
-            <SInput
-              v-model="ssoInput"
-              type="password"
-              mono
-              autocomplete="off"
-              :placeholder="t('auth.ssoPlaceholder')"
-              data-testid="grok-build-sso-input"
-            />
-            <SHint>{{ t('auth.ssoHint') }}</SHint>
-          </SField>
-          <div class="grok-build-row">
-            <SButton type="button" :loading="busy" :disabled="!ssoInput.trim()" @click="onConvertSSO">
-              {{ t('auth.convertSSO') }}
-            </SButton>
-          </div>
-        </template>
+        <GrokOAuthFlow
+          v-if="type === 'grok_oauth'"
+          :key="`oauth-${account?.id ?? 'new'}`"
+          :proxy-ticket="proxyTicket"
+          :overrides="currentOverrides"
+          @authorized="onAuthorized"
+          @busy="onFlowBusy"
+        />
+        <GrokDeviceFlow
+          v-else-if="type === 'grok_device'"
+          :key="`device-${account?.id ?? 'new'}`"
+          :proxy-ticket="proxyTicket"
+          :overrides="currentOverrides"
+          @authorized="onAuthorized"
+          @busy="onFlowBusy"
+        />
+        <GrokSsoFlow
+          v-else-if="type === 'grok_sso'"
+          :key="`sso-${account?.id ?? 'new'}`"
+          :proxy-ticket="proxyTicket"
+          :overrides="currentOverrides"
+          @authorized="onAuthorized"
+          @busy="onFlowBusy"
+        />
       </div>
     </template>
 
-    <SField :label="t('auth.baseUrlLabel')" :error="errors?.base_url">
+    <SField :label="t('auth.baseUrlLabel')" :hint="t('auth.baseUrlHint')" :error="baseUrlError">
       <SInput
         :model-value="baseUrlInput"
         mono
         autocomplete="off"
-        placeholder="https://cli-chat-proxy.grok.com/v1"
+        :placeholder="isApiKey ? 'https://api.x.ai/v1' : 'https://cli-chat-proxy.grok.com/v1'"
         data-testid="grok-build-base-url"
         @update:model-value="onBaseUrlChange"
       />
-      <SHint>{{ t('auth.baseUrlHint') }}</SHint>
     </SField>
 
     <template v-if="!isApiKey">
-      <SField :label="t('auth.clientVersionLabel')" :error="errors?.client_version">
+      <SField
+        :label="t('auth.clientVersionLabel')"
+        :error="headerFieldError('client_version', clientVersionInput)"
+      >
         <SInput
           :model-value="clientVersionInput"
           mono
@@ -452,7 +316,10 @@ defineExpose({ validate })
           @update:model-value="onClientVersionChange"
         />
       </SField>
-      <SField :label="t('auth.clientIdentifierLabel')" :error="errors?.client_identifier">
+      <SField
+        :label="t('auth.clientIdentifierLabel')"
+        :error="headerFieldError('client_identifier', clientIdentifierInput)"
+      >
         <SInput
           :model-value="clientIdentifierInput"
           mono
@@ -462,7 +329,11 @@ defineExpose({ validate })
           @update:model-value="onClientIdentifierChange"
         />
       </SField>
-      <SField :label="t('auth.userAgentLabel')" :error="errors?.user_agent">
+      <SField
+        :label="t('auth.userAgentLabel')"
+        :hint="t('auth.identityOverrideHint')"
+        :error="headerFieldError('user_agent', userAgentInput)"
+      >
         <SInput
           :model-value="userAgentInput"
           mono
@@ -471,7 +342,6 @@ defineExpose({ validate })
           data-testid="grok-build-user-agent"
           @update:model-value="onUserAgentChange"
         />
-        <SHint>{{ t('auth.identityOverrideHint') }}</SHint>
       </SField>
     </template>
   </div>

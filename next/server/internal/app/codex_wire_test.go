@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/coder/websocket"
 	"github.com/klauspost/compress/zstd"
 	"github.com/tidwall/gjson"
 
@@ -55,7 +54,6 @@ type recordedCodexWireCall struct {
 	Headers         http.Header
 	RawWireBytes    []byte
 	Body            []byte
-	WSFrames        [][]byte
 	ContentEncoding string
 }
 
@@ -70,8 +68,6 @@ type mockCodexWireUpstream struct {
 	devicePolled map[string]bool
 	authCalls    []recordedCodexWireCall
 	httpCalls    []recordedCodexWireCall
-	wsHandshakes []recordedCodexWireCall
-	wsTurnFrames []string
 }
 
 func newMockCodexWireUpstream(t *testing.T) *mockCodexWireUpstream {
@@ -292,70 +288,6 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if r.URL.Path == "/backend-api/codex/responses" && r.Method == http.MethodGet {
-		var alpn, sni string
-		var tlsVer uint16
-		if r.TLS != nil {
-			alpn = r.TLS.NegotiatedProtocol
-			sni = r.TLS.ServerName
-			tlsVer = r.TLS.Version
-		}
-		hs := recordedCodexWireCall{
-			Method:     r.Method,
-			Host:       r.Host,
-			Path:       r.URL.Path,
-			Proto:      r.Proto,
-			ALPN:       alpn,
-			SNI:        sni,
-			TLSVersion: tlsVer,
-			Headers:    r.Header.Clone(),
-		}
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-			CompressionMode: websocket.CompressionContextTakeover,
-		})
-		if err != nil {
-			m.t.Logf("mock upstream websocket.Accept failed: %v", err)
-			return
-		}
-		conn.SetReadLimit(16 << 20)
-		defer conn.CloseNow()
-		m.mu.Lock()
-		m.wsHandshakes = append(m.wsHandshakes, hs)
-		m.mu.Unlock()
-
-		ctx := context.Background()
-		for turn := 1; ; turn++ {
-			_, data, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			m.mu.Lock()
-			m.wsTurnFrames = append(m.wsTurnFrames, string(data))
-			m.mu.Unlock()
-
-			model := gjson.GetBytes(data, "model").String()
-			respID := fmt.Sprintf("resp_ws_%d", turn)
-			msgID := fmt.Sprintf("msg_ws_%d", turn)
-			send := func(v map[string]any) bool {
-				b, _ := json.Marshal(v)
-				return conn.Write(ctx, websocket.MessageText, b) == nil
-			}
-			if !send(map[string]any{"type": "response.created", "sequence_number": 0, "response": map[string]any{"id": respID, "object": "response", "status": "in_progress", "model": model, "output": []any{}}}) {
-				return
-			}
-			if !send(map[string]any{"type": "response.output_text.delta", "sequence_number": 1, "item_id": msgID, "output_index": 0, "content_index": 0, "delta": fmt.Sprintf("ws-ok-%d", turn)}) {
-				return
-			}
-			if !send(map[string]any{"type": "response.completed", "sequence_number": 2, "response": map[string]any{
-				"id": respID, "object": "response", "status": "completed", "model": model,
-				"output": []any{map[string]any{"type": "message", "id": msgID, "status": "completed", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": fmt.Sprintf("ws-ok-%d", turn), "annotations": []any{}}}}},
-				"usage":  map[string]any{"input_tokens": 30, "output_tokens": 12, "input_tokens_details": map[string]any{"cached_tokens": 6}, "total_tokens": 42},
-			}}) {
-				return
-			}
-		}
-	}
-
 	if r.URL.Path == "/backend-api/codex/responses" && r.Method == http.MethodPost {
 		call := m.recordCall(r)
 		m.mu.Lock()
@@ -484,6 +416,17 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	}
 	files[binEntry] = binBytes
 
+	cliPath := locateOrBuildCodexCLI(t, filepath.Clean(filepath.Join(serverDir, "..", "codex-cli")))
+	cliBytes, err := os.ReadFile(cliPath)
+	if err != nil {
+		t.Fatalf("read sub2api-codex-cli %s: %v", cliPath, err)
+	}
+	helperEntry := fmt.Sprintf("runtimes/%s-%s/sub2api-codex-cli", goruntime.GOOS, goruntime.GOARCH)
+	if goruntime.GOOS == "windows" {
+		helperEntry += ".exe"
+	}
+	files[helperEntry] = cliBytes
+
 	if m.Icon != "" {
 		if iconBytes, err := os.ReadFile(filepath.Join(codexDir, filepath.FromSlash(m.Icon))); err == nil {
 			files[m.Icon] = iconBytes
@@ -546,7 +489,30 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	return keyID + "=" + pubB64
 }
 
-func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken, wantModelHint string, isWS bool) {
+func locateOrBuildCodexCLI(t *testing.T, cargoDir string) string {
+	t.Helper()
+	if env := strings.TrimSpace(os.Getenv("SUB2API_CODEX_CLI")); env != "" {
+		return env
+	}
+	binName := "sub2api-codex-cli"
+	if goruntime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	for _, profile := range []string{"release", "debug"} {
+		cand := filepath.Join(cargoDir, "target", profile, binName)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	cmd := exec.Command("cargo", "build", "--release", "--locked")
+	cmd.Dir = cargoDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build sub2api-codex-cli: %v\n%s", err, out)
+	}
+	return filepath.Join(cargoDir, "target", "release", binName)
+}
+
+func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken, wantModelHint string) {
 	t.Helper()
 	if got := h.Get("Authorization"); got != "Bearer "+wantToken {
 		t.Fatalf("%s: authorization=%q, want Bearer %s", what, got, wantToken)
@@ -593,24 +559,15 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 			t.Fatalf("%s: unexpected forbidden header %s=%q", what, forbidden, got)
 		}
 	}
-	if isWS {
-		if got := h.Get("Openai-Beta"); got != "responses_websockets=2026-02-06" {
-			t.Fatalf("%s: openai-beta=%q", what, got)
-		}
-		if h.Get("Accept") != "" || h.Get("Content-Type") != "" {
-			t.Fatalf("%s: unexpected accept/content-type on WS handshake: %v", what, h)
-		}
-	} else {
-		if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
-			t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
-		}
-		if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-			t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
-		}
+	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
+		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
+	}
+	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
+		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
 	}
 }
 
-func assertCodex0172Body(t *testing.T, what string, raw []byte, isWS bool) gjson.Result {
+func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 	t.Helper()
 	if !gjson.ValidBytes(raw) {
 		t.Fatalf("%s: invalid JSON body: %q", what, raw)
@@ -619,13 +576,10 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte, isWS bool) gjson
 	if j.Get("store").Raw != "false" || j.Get("stream").Raw != "true" {
 		t.Fatalf("%s: store=%s stream=%s in %s", what, j.Get("store").Raw, j.Get("stream").Raw, raw)
 	}
-	for _, forbidden := range []string{"instructions", "temperature", "max_output_tokens", "max_completion_tokens", "user", "metadata", "truncation"} {
+	for _, forbidden := range []string{"instructions", "temperature", "max_output_tokens", "max_completion_tokens", "user", "metadata", "truncation", "previous_response_id"} {
 		if j.Get(forbidden).Exists() {
 			t.Fatalf("%s: forbidden field %q still present in %s", what, forbidden, raw)
 		}
-	}
-	if !isWS && j.Get("previous_response_id").Exists() {
-		t.Fatalf("%s: previous_response_id must not exist on HTTP: %s", what, raw)
 	}
 	if !j.Get("input").IsArray() {
 		t.Fatalf("%s: input must be an array: %s", what, raw)
@@ -658,24 +612,20 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte, isWS bool) gjson
 	if tm.Get("sandbox").String() == "" || len(tm.Get("context_window_id").String()) != 36 || tm.Get("turn_started_at_unix_ms").Int() <= 0 {
 		t.Fatalf("%s: turn_metadata missing sandbox, context_window_id, or turn_started_at_unix_ms: %s", what, cm.Get("x-codex-turn-metadata").String())
 	}
-	if isWS && cm.Get("x-codex-ws-stream-request-start-ms").String() == "" {
-		t.Fatalf("%s: WS frame missing x-codex-ws-stream-request-start-ms: %s", what, raw)
-	}
 	return j
 }
 
 // TestCodexEndToEndWireAlignment boots a complete standalone Core node with
-// PostgreSQL, Redis, the real compiled codex plugin (0.3.0) and the real Rust
-// sub2api-codex-cli transport process, driving OAuth login, console account
-// test, client HTTP (/v1/responses streaming & non-streaming,
-// /v1/chat/completions, /v1/images/generations) and client WebSocket
-// (/v1/responses multi-turn) through an HTTP CONNECT proxy to a TLS HTTP/2 +
-// WebSocket upstream.
+// PostgreSQL, Redis, the real compiled codex plugin and its bundled Rust
+// sub2api-codex-cli helper process (supervised by the plugin under exec + net.direct
+// grants), driving OAuth login, console account test, and client HTTP
+// (/v1/responses streaming & non-streaming, /v1/chat/completions,
+// /v1/images/generations) through an HTTP CONNECT proxy to a TLS HTTP/2 upstream.
 func TestCodexEndToEndWireAlignment(t *testing.T) {
 	db := testutil.DB(t)
 	mr := miniredis.RunT(t)
 	up := newMockCodexWireUpstream(t)
-	t.Setenv("CODEX_CA_CERTIFICATE", up.caPEM)
+	t.Setenv("SSL_CERT_FILE", up.caPEM)
 
 	workDir, err := os.MkdirTemp("", "s2w-")
 	if err != nil {
@@ -930,8 +880,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		t.Fatalf("account test wire transport mismatch: proto=%s alpn=%s sni=%s enc=%s magic=%x",
 			testWire.Proto, testWire.ALPN, testWire.SNI, testWire.ContentEncoding, testWire.RawWireBytes[:min(4, len(testWire.RawWireBytes))])
 	}
-	assertCodex0172Headers(t, "account test", testWire.Headers, accessToken, "model=gpt-6-luna", false)
-	testBody := assertCodex0172Body(t, "account test", testWire.Body, false)
+	assertCodex0172Headers(t, "account test", testWire.Headers, accessToken, "model=gpt-6-luna")
+	testBody := assertCodex0172Body(t, "account test", testWire.Body)
 	if testBody.Get("model").String() != "gpt-6-luna" || testBody.Get("input.0.content.0.text").String() != "ping" ||
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
@@ -988,8 +938,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			t.Fatalf("responses HTTP call %d wire mismatch: proto=%s alpn=%s enc=%s", i, c.Proto, c.ALPN, c.ContentEncoding)
 		}
 	}
-	assertCodex0172Headers(t, "responses stream", respCall1.Headers, accessToken, "model=gpt-6-sol;tier=priority", false)
-	assertCodex0172Headers(t, "responses non-stream", respCall2.Headers, accessToken, "model=gpt-6-sol", false)
+	assertCodex0172Headers(t, "responses stream", respCall1.Headers, accessToken, "model=gpt-6-sol;tier=priority")
+	assertCodex0172Headers(t, "responses non-stream", respCall2.Headers, accessToken, "model=gpt-6-sol")
 	// Per-account Cloudflare cookie store in sub2api-codex-cli must forward Account 1's __cf_bm!
 	wantCookie1 := "__cf_bm=cf_bm_" + accessToken
 	if !strings.Contains(respCall2.Headers.Get("Cookie"), wantCookie1) {
@@ -999,13 +949,13 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if respCall1.Headers.Get("Session-Id") != respCall2.Headers.Get("Session-Id") {
 		t.Fatalf("session-id drifted across turns: %q vs %q", respCall1.Headers.Get("Session-Id"), respCall2.Headers.Get("Session-Id"))
 	}
-	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body, false)
+	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body)
 	if jb1.Get("service_tier").String() != "priority" || jb1.Get("stream_options").Exists() ||
 		jb1.Get("input.0.role").String() != "developer" || jb1.Get("input.0.content.0.text").String() != "Follow strict format." ||
 		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" {
 		t.Fatalf("responses stream body rewrite mismatch: %s", respCall1.Body)
 	}
-	_ = assertCodex0172Body(t, "responses non-stream", respCall2.Body, false)
+	_ = assertCodex0172Body(t, "responses non-stream", respCall2.Body)
 
 	// 4. Client HTTP POST /v1/chat/completions (adapted to Codex Responses).
 	ccCode, _, ccBody := gwPost("/v1/chat/completions", map[string]any{
@@ -1023,8 +973,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	up.mu.Lock()
 	ccWire := up.httpCalls[3]
 	up.mu.Unlock()
-	assertCodex0172Headers(t, "chat completions", ccWire.Headers, accessToken, "model=gpt-6-sol", false)
-	_ = assertCodex0172Body(t, "chat completions", ccWire.Body, false)
+	assertCodex0172Headers(t, "chat completions", ccWire.Headers, accessToken, "model=gpt-6-sol")
+	_ = assertCodex0172Body(t, "chat completions", ccWire.Body)
 
 	// 5. Client HTTP POST /v1/images/generations (adapted to Codex Responses + image_generation tool).
 	imgCode, _, imgBody := gwPost("/v1/images/generations", map[string]any{
@@ -1038,100 +988,21 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	up.mu.Lock()
 	imgWire := up.httpCalls[4]
 	up.mu.Unlock()
-	assertCodex0172Headers(t, "images generations", imgWire.Headers, accessToken, "model=gpt-6-luna", false)
-	imgJB := assertCodex0172Body(t, "images generations", imgWire.Body, false)
+	assertCodex0172Headers(t, "images generations", imgWire.Headers, accessToken, "model=gpt-6-luna")
+	imgJB := assertCodex0172Body(t, "images generations", imgWire.Body)
 	if imgJB.Get("model").String() != "gpt-6-luna" || imgJB.Get("tools.0.type").String() != "image_generation" ||
 		imgJB.Get("input.0.role").String() != "developer" {
 		t.Fatalf("images generations upstream body: %s", imgWire.Body)
 	}
 
-	// 6. Client WebSocket GET /v1/responses (multi-turn over pure rustls empty-ALPN wss://).
-	wsCtx, wsCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer wsCancel()
-	wsConn, _, err := websocket.Dial(wsCtx, "ws://"+coreAddr+"/v1/responses", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + apiKey}},
-	})
-	if err != nil {
-		t.Fatalf("client websocket dial: %v", err)
-	}
-	defer wsConn.CloseNow()
-
-	runWSTurn := func(msg map[string]any) gjson.Result {
-		t.Helper()
-		raw, _ := json.Marshal(msg)
-		if err := wsConn.Write(wsCtx, websocket.MessageText, raw); err != nil {
-			t.Fatalf("ws write: %v", err)
-		}
-		for {
-			_, frame, err := wsConn.Read(wsCtx)
-			if err != nil {
-				t.Fatalf("ws read: %v", err)
-			}
-			ev := gjson.ParseBytes(frame)
-			if ev.Get("type").String() == "response.completed" {
-				return ev
-			}
-			if ev.Get("type").String() == "error" || ev.Get("type").String() == "response.failed" {
-				t.Fatalf("unexpected ws error event: %s", frame)
-			}
-		}
+	// Verify codex plugin holds exec + net.direct grants!
+	plgDetail := mustOK(http.MethodGet, "/plugins/codex", nil)
+	if plgDetail.Get(`grants.#(permission=="exec").status`).String() != "granted" ||
+		plgDetail.Get(`grants.#(permission=="net.direct").status`).String() != "granted" {
+		t.Fatalf("expected exec and net.direct grants on codex plugin, got %s", plgDetail.Get("grants").Raw)
 	}
 
-	ev1 := runWSTurn(map[string]any{
-		"type":             "response.create",
-		"model":            "gpt-6-sol",
-		"instructions":     "WS system instruction.",
-		"input":            "ws turn one",
-		"prompt_cache_key": "pck-wire-ws",
-	})
-	if ev1.Get("response.id").String() != "resp_ws_1" {
-		t.Fatalf("ws turn 1 completed: %s", ev1.Raw)
-	}
-	ev2 := runWSTurn(map[string]any{
-		"type":                 "response.create",
-		"model":                "gpt-6-sol",
-		"input":                "ws turn two",
-		"previous_response_id": "resp_ws_1",
-		"service_tier":         "fast",
-		"stream_options":       map[string]any{"include_usage": true},
-		"prompt_cache_key":     "pck-wire-ws",
-	})
-	if ev2.Get("response.id").String() != "resp_ws_2" {
-		t.Fatalf("ws turn 2 completed: %s", ev2.Raw)
-	}
-	_ = wsConn.Close(websocket.StatusNormalClosure, "")
-
-	up.mu.Lock()
-	wsHS := append([]recordedCodexWireCall(nil), up.wsHandshakes...)
-	wsFrames := append([]string(nil), up.wsTurnFrames...)
-	up.mu.Unlock()
-	if len(wsHS) != 1 || len(wsFrames) != 2 {
-		t.Fatalf("expected 1 WS handshake and 2 WS frames, got %d and %d", len(wsHS), len(wsFrames))
-	}
-	// Pure rustls WebSocket client MUST NOT advertise h2 ALPN even when server enables HTTP/2!
-	if wsHS[0].Proto != "HTTP/1.1" || wsHS[0].ALPN != "" || wsHS[0].SNI != "chatgpt.com" {
-		t.Fatalf("WS TLS/ALPN mismatch: proto=%s alpn=%q sni=%s", wsHS[0].Proto, wsHS[0].ALPN, wsHS[0].SNI)
-	}
-	assertCodex0172Headers(t, "WS handshake", wsHS[0].Headers, accessToken, "model=gpt-6-sol", true)
-	if !strings.Contains(wsHS[0].Headers.Get("Sec-Websocket-Extensions"), "permessage-deflate") {
-		t.Fatalf("WS handshake missing permessage-deflate offer: %q", wsHS[0].Headers.Get("Sec-Websocket-Extensions"))
-	}
-	if !strings.Contains(wsHS[0].Headers.Get("Cookie"), wantCookie1) {
-		t.Fatalf("WS handshake missing Account 1 Cloudflare cookie: %q", wsHS[0].Headers.Get("Cookie"))
-	}
-
-	wsJB1 := assertCodex0172Body(t, "WS turn 1", []byte(wsFrames[0]), true)
-	if wsJB1.Get("type").String() != "response.create" || wsJB1.Get("input.0.role").String() != "developer" ||
-		wsJB1.Get("input.0.content.0.text").String() != "WS system instruction." {
-		t.Fatalf("WS turn 1 frame: %s", wsFrames[0])
-	}
-	wsJB2 := assertCodex0172Body(t, "WS turn 2", []byte(wsFrames[1]), true)
-	if wsJB2.Get("previous_response_id").String() != "resp_ws_1" || wsJB2.Get("service_tier").String() != "priority" ||
-		wsJB2.Get("stream_options").Exists() {
-		t.Fatalf("WS turn 2 frame: %s", wsFrames[1])
-	}
-
-	// Verify passive 5h quota window sampled from X-Codex-Primary-* headers and all 6 gateway requests billed!
+	// Verify passive 5h quota window sampled from X-Codex-Primary-* headers and all 4 gateway requests billed!
 	acctView := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota", accountID), nil)
 	if acctView.Get(`windows.#(key=="5h").utilization`).Float() != 37.5 {
 		t.Fatalf("expected 5h quota window utilization=37.5, got %s", acctView.Raw)
@@ -1146,11 +1017,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 				billed++
 			}
 		}
-		if billed == 6 {
+		if billed == 4 {
 			break
 		}
 		if time.Now().After(billDeadline) {
-			t.Fatalf("expected 6 billed usage records (2 responses + 1 chat + 1 image + 2 ws turns), got %d", billed)
+			t.Fatalf("expected 4 billed usage records (2 responses + 1 chat + 1 image), got %d", billed)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

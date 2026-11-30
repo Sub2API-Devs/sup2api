@@ -223,7 +223,7 @@ func (b *boot) newRuntime() (*grpcruntime.Runtime, error) {
 	}
 	rt, err := grpcruntime.New(grpcruntime.Options{
 		DB: b.db, Redis: b.rdb, Bus: b.cl.Bus, Locker: b.cl.Locker, Cipher: b.cipher, Node: b.cl.Registry, Launcher: launcher,
-		Egress: b.egress, NetworkAccess: b.egress, Authorizer: b.az, Ledger: b.bill, Prices: b.bill, Schemas: b.schemas, Accounts: b.acc, Sticky: gateway.NewStickyClearer(b.rdb), Environment: b.env, Notifier: b.ntf, Users: b.idm,
+		Egress: b.egress, UpstreamTransports: b.cliTransports, NetworkAccess: b.egress, Authorizer: b.az, Ledger: b.bill, Prices: b.bill, Schemas: b.schemas, Accounts: b.acc, Sticky: gateway.NewStickyClearer(b.rdb), Environment: b.env, Notifier: b.ntf, Users: b.idm,
 		Settings: settings, Tasks: b.jobBridge(),
 		HostVersion: b.version, DataDir: cfg.Plugins.DataDir, RunDir: cfg.Plugins.RunDir,
 		StrictNetwork: cfg.Plugins.StrictNetwork, Seccomp: cfg.Plugins.Seccomp, MaxMemoryMB: cfg.Plugins.MaxMemoryMB,
@@ -252,8 +252,7 @@ func (b *boot) buildGateway() {
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
 		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.converters,
-		Draining:        b.gate.isDraining,
-		WebSocketDialer: b.cliTransports,
+		Draining: b.gate.isDraining,
 	})
 }
 

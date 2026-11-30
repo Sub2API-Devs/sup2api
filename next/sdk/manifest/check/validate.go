@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"path"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -483,11 +484,6 @@ func (v *validator) hostPermissions() {
 		if hp.ID == "accounts.auto_state" && !reflect.DeepEqual(NormalizeScope(hp.Scope), scopeOwn) {
 			v.add(f+".scope", "invalid", `%s scope must be {"types": "own"}`, hp.ID)
 		}
-		if hp.ID == "net" && len(v.m.AccountTypes) > 0 {
-			// A platform plugin's upstream traffic leaves only through the
-			// core's client, under the account's proxy (CONTRACTS §124.1).
-			v.add(f+".id", "platform_net", "a plugin declaring account types cannot request %q: the core sends every request of a platform plugin", hp.ID)
-		}
 		if hp.ID == "net" {
 			if d, ok := StringList(hp.Scope, "domains"); ok {
 				for _, dom := range d {
@@ -499,6 +495,37 @@ func (v *validator) hostPermissions() {
 				v.add(f+".scope.domains", "invalid_type", "domains must be a list of strings")
 			}
 		}
+		if hp.ID == "net.direct" && len(hp.Scope) > 0 {
+			v.add(f+".scope", "unsupported", "net.direct takes no scope")
+		}
+		if hp.ID == "exec" {
+			if bins, ok := StringList(hp.Scope, "binaries"); ok {
+				if len(bins) == 0 {
+					v.add(f+".scope.binaries", "required", "exec requires at least one helper binary in scope.binaries")
+				}
+				seenBins := map[string]bool{}
+				seenBases := map[string]bool{}
+				for _, tmpl := range bins {
+					if !validExecBinaryTemplate(tmpl) {
+						v.add(f+".scope.binaries", "invalid_binary", "exec binary %q must be a clean relative path under runtimes/ without wildcards", tmpl)
+						continue
+					}
+					base := path.Base(tmpl)
+					if seenBins[tmpl] || seenBases[base] {
+						v.add(f+".scope.binaries", "duplicate", "duplicate exec helper binary %q", tmpl)
+					}
+					seenBins[tmpl] = true
+					seenBases[base] = true
+				}
+			} else if _, present := hp.Scope["binaries"]; present {
+				v.add(f+".scope.binaries", "invalid_type", "binaries must be a list of strings")
+			} else {
+				v.add(f+".scope.binaries", "required", "exec requires scope.binaries")
+			}
+		}
+	}
+	if v.perms["net"] != nil && v.perms["net.direct"] != nil {
+		v.add("hostPermissions", "conflict", `"net" and "net.direct" cannot be requested together`)
 	}
 }
 
@@ -1074,4 +1101,24 @@ func (v *validator) resources() {
 	if r.MaxOpenFiles < 0 || r.MaxOpenFiles > MaxOpenFiles {
 		v.add("resources.maxOpenFiles", "out_of_range", "maxOpenFiles must be between 0 and %d", MaxOpenFiles)
 	}
+}
+
+func validExecBinaryTemplate(tmpl string) bool {
+	if tmpl == "" || strings.HasPrefix(tmpl, "/") || strings.Contains(tmpl, "\\") {
+		return false
+	}
+	if !strings.HasPrefix(tmpl, "runtimes/") || len(tmpl) == len("runtimes/") {
+		return false
+	}
+	for _, r := range tmpl {
+		if r < 0x20 || r == 0x7f || r == ':' || r == '*' || r == '?' {
+			return false
+		}
+	}
+	for _, seg := range strings.Split(tmpl, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }

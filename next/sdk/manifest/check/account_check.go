@@ -66,6 +66,12 @@ func (v *validator) accountTypes() {
 	}
 	v.needCap("accountTypes", manifest.CapPlatformAdapter)
 	v.needPerm("accountTypes", "platform.register", "account types")
+	if v.perms["net"] != nil {
+		v.add("hostPermissions", "platform_net", `platform plugins cannot request "net" (the host sends upstream requests; a dedicated CLI transport requires "exec" and "net.direct")`)
+	}
+	if v.perms["net.direct"] != nil && v.perms["exec"] == nil {
+		v.add("hostPermissions", "missing_host_permission", `platform plugins requesting "net.direct" must also request "exec"`)
+	}
 	ownPlatforms := map[string]*manifest.Platform{}
 	for i := range v.m.Platforms {
 		ownPlatforms[v.m.Platforms[i].ID] = &v.m.Platforms[i]

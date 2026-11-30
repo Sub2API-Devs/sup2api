@@ -203,7 +203,7 @@ func oauthErrorCode(body []byte) string {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ""
 	}
-	for _, path := range []string{"error", "error.code", "code"} {
+	for _, path := range []string{"error", "error.code", "code", "error_code"} {
 		if r := gjson.GetBytes(body, path); r.Type == gjson.String {
 			if s := strings.TrimSpace(r.Str); s != "" {
 				return s

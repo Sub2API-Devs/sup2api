@@ -50,10 +50,13 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// 0.3.0 needs the core's Rust transport bridge (clitransport,
-	// CONTRACTS §143), first in core 0.1.321.
+	// Host permissions exec, net.direct, and upstream_transport require core >= 0.1.321.
 	if m.HostCompat != ">=0.1.321 <0.2.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
+	}
+	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
+	if m.Resources == nil || *m.Resources != wantRes {
+		t.Fatalf("resources = %+v, want %+v", m.Resources, wantRes)
 	}
 	// The compliance boundary is stated in both languages.
 	if !strings.Contains(m.Description["en"], "own use with their own ChatGPT subscription") ||
@@ -68,13 +71,12 @@ func TestManifestShape(t *testing.T) {
 	if m.UI == nil || m.UI.Native == nil || m.UI.Native.Entry != "ui/native/entry.js" {
 		t.Fatalf("ui.native = %+v", m.UI)
 	}
-	// The settings (user_agent, originator) hold no secret, so
-	// ui.settings.secrets masks nothing.
+	// The settings (user_agent, originator) hold no secret: ui.settings.secrets masks nothing.
 	pluginsdktest.SettingsSecrets(t, manifestJSON)
 	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" {
 		t.Fatalf("ui.settings = %+v", st)
 	}
-	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes}
+	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapHTTPRoutes}
 	var caps []string
 	for _, c := range m.Capabilities {
 		caps = append(caps, c.ID)
@@ -127,13 +129,11 @@ func TestManifestShape(t *testing.T) {
 			t.Fatalf("%s platforms = %+v", at.ID, at.Platforms)
 		}
 		ap := at.Platforms[0]
-		// The plugin identifies itself and writes every header it sends; of
-		// the client's headers it is handed only the Codex backend's turn
-		// state routing token, which it passes on (upstream.go). The token is
-		// the account's: the core leaves it out once the request moves to
-		// another account (CONTRACTS §141.4).
-		if ap.Platform != "openai" || !slices.Equal(ap.Endpoints, []string{"responses", "responses_websocket"}) ||
-			!slices.Equal(ap.StreamOnly, []string{codex.ProtocolResponses}) || !slices.Equal(ap.PassHeaders, []string{"x-codex-turn-state"}) ||
+		// PassHeaders lists the official Codex inbound headers the plugin salts,
+		// validates, or explicitly clears via Upstream.RemoveHeader; x-codex-turn-state
+		// is account-bound so failover drops it on another account (CONTRACTS §141.4).
+		if ap.Platform != codex.PlatformID || !slices.Equal(ap.Endpoints, []string{"responses"}) ||
+			!slices.Equal(ap.StreamOnly, []string{codex.ProtocolResponses}) || !slices.Equal(ap.PassHeaders, codex.PassHeaders) ||
 			!slices.Equal(ap.AccountBoundHeaders, []string{"x-codex-turn-state"}) {
 			t.Errorf("%s platform = %+v", at.ID, ap)
 		}
@@ -163,20 +163,26 @@ func TestManifestShape(t *testing.T) {
 		perms[perm.ID] = perm
 	}
 	// No account grant: the plugin receives its own accounts (CONTRACTS §124).
-	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "routes.admin", "ui.native"} {
+	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "routes.admin", "ui.native", "exec", "net.direct"} {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("host permission %s missing", id)
 		}
 	}
-	if len(perms) != 6 {
+	if _, ok := perms["net"]; ok {
+		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
+	}
+	if len(perms) != 8 {
 		t.Errorf("host permissions = %v", perms)
 	}
 	if c := perms["accounts.auto_state"]; c.Scope["types"] != "own" || len(c.Scope) != 1 {
 		t.Errorf("accounts.auto_state scope = %v", c.Scope)
 	}
-	// The plugin opens no connection: the core sends the authorization
-	// requests (through the account form's proxy, CONTRACTS §117), the
-	// upstream requests and the refreshes; so no net permission.
+	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-codex-cli"}) {
+		t.Errorf("exec scope = %v", perms["exec"].Scope)
+	}
+	if len(perms["net.direct"].Scope) != 0 {
+		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
+	}
 	if !slices.Equal(m.ExternalServices, []string{"auth.openai.com", "chatgpt.com"}) {
 		t.Errorf("externalServices = %v", m.ExternalServices)
 	}
@@ -262,6 +268,8 @@ var codexQuotaEvents = []manifest.QuotaEvent{{Type: "codex.rate_limits", Windows
 
 // TestManifestServes runs the plugin with its embedded manifest.
 func TestManifestServes(t *testing.T) {
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_CODEX_CLI", "")
 	p, err := codex.New(manifestJSON)
 	if err != nil {
 		t.Fatal(err)
@@ -270,10 +278,16 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "codex" {
 		t.Fatalf("info = %v", h.Info)
 	}
-	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes} {
+	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapHTTPRoutes} {
 		if !slices.Contains(h.Info.GetCapabilities(), c) {
 			t.Errorf("capability %s missing from %v", c, h.Info.GetCapabilities())
 		}
+	}
+	if got := p.UpstreamTransport(); got != nil {
+		t.Fatalf("UpstreamTransport() = %v, want nil without exec env", got)
+	}
+	if health, err := p.Health(context.Background()); err != nil || !health.GetHealthy() {
+		t.Fatalf("Health() = %v, %v; want healthy", health, err)
 	}
 }
 

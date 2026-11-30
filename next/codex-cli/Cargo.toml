@@ -3,7 +3,7 @@ name = "sub2api-codex-cli"
 version = "0.172.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Official-aligned Codex HTTP/2, TLS, zstd and WebSocket transport CLI for sub2api-next"
+description = "Official-aligned Codex TLS, HTTP/2, zstd transport and standalone CLI for sub2api-next"
 
 [[bin]]
 name = "sub2api-codex-cli"
@@ -17,7 +17,6 @@ futures-util = "0.3"
 getrandom = "0.3"
 http = "1"
 http-body-util = "0.1"
-httparse = "1.10"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 # native-tls-vendored: the native TLS stack (OpenSSL on Linux, the
@@ -27,6 +26,7 @@ reqwest = { version = "0.12.28", default-features = true, features = [
     "json",
     "native-tls-vendored",
     "rustls-tls",
+    "rustls-tls-native-roots",
     "socks",
     "stream",
 ] }
@@ -39,18 +39,9 @@ rustls = { version = "0.23", default-features = false, features = [
 ] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
-tokio-rustls = { version = "0.26", default-features = false, features = [
-    "logging",
-    "ring",
-    "tls12",
-] }
 url = "2"
-webpki-roots = "1"
-
-[target.'cfg(windows)'.dependencies]
-schannel = "0.1"
 
 [profile.release]
 lto = "thin"

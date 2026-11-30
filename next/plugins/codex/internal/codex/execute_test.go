@@ -44,9 +44,7 @@ func executeCases() []executeCase {
 			executeCase{typ + "/http", execRequest(typ, ProtocolResponses,
 				`{"model":"gpt-6-sol","stream":true,"input":"hello","temperature":0.2,"prompt_cache_key":"conv-1"}`)},
 			executeCase{typ + "/http-codex-meta", execRequest(typ, ProtocolResponses,
-				`{"model":"gpt-6-sol","stream":true,"input":"hello","client_metadata":{"session_id":"cli-sess","thread_id":"cli-thr","turn_id":"cli-turn","x-codex-window-id":"cli-thr:2","x-openai-subagent":"review","x-codex-parent-thread-id":"cli-parent","x-codex-turn-state":"ts-1","ws_request_header_x_openai_internal_codex_responses_lite":"true","ws_request_header_traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","ws_request_header_tracestate":"congo=t61rcWkgMzE"}}`)},
-			executeCase{typ + "/websocket", execRequest(typ, ProtocolResponsesWS,
-				`{"type":"response.create","model":"gpt-6-sol","input":[{"role":"system","content":"s"}],"stream_options":{"include_usage":true}}`)},
+				`{"model":"gpt-6-sol","stream":true,"reasoning":{"context":"all_turns"},"input":"hello","client_metadata":{"session_id":"cli-sess","thread_id":"cli-thr","turn_id":"cli-turn","x-codex-window-id":"cli-thr:2","x-openai-subagent":"review","x-openai-memgen-request":"true","x-codex-parent-thread-id":"cli-parent","x-codex-turn-state":"ts-1","traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","tracestate":"congo=t61rcWkgMzE"}}`)},
 		)
 	}
 	// A FedRAMP account (its id_token marks it) sends x-openai-fedramp.
@@ -60,7 +58,7 @@ func executeCases() []executeCase {
 const keptAbove = "official Codex CLI 0.172.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
-// HTTP and/or WebSocket relays, verified by `TestConformance` (`04_headers`).
+// HTTP relays, verified by `TestConformance` (`04_headers`).
 var authoritativeHeaders = map[string]string{
 	"authorization":                          "credential",
 	"chatgpt-account-id":                     "credential: the ChatGPT account the token acts for",
@@ -69,7 +67,6 @@ var authoritativeHeaders = map[string]string{
 	"version":                                keptAbove + "; Codex CLI provider version",
 	"accept":                                 keptAbove + "; HTTP SSE accept header",
 	"content-type":                           keptAbove + "; HTTP JSON content-type header",
-	"openai-beta":                            keptAbove + "; WebSocket responses_websockets beta header",
 	"session-id":                             keptAbove + "; Codex salted session UUID",
 	"thread-id":                              keptAbove + "; Codex salted thread UUID",
 	"x-client-request-id":                    keptAbove + "; Codex salted thread request correlation UUID",
@@ -79,12 +76,13 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-routing-hint":                   keptAbove + "; Codex model/tier routing hint",
 	"x-codex-exclude":                        keptAbove + "; Codex response exclusions",
 	"x-codex-exclude-stream-fields":          keptAbove + "; Codex stream field exclusions",
-	"x-openai-subagent":                      keptAbove + "; Codex subagent role from client_metadata",
-	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata",
+	"x-openai-subagent":                      keptAbove + "; Codex subagent role from client_metadata or inbound header",
+	"x-openai-memgen-request":                keptAbove + "; Codex memory consolidation marker",
+	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata or inbound header",
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
-	"traceparent":                            keptAbove + "; W3C traceparent from client_metadata on HTTP",
-	"tracestate":                             keptAbove + "; W3C tracestate from client_metadata on HTTP",
+	"traceparent":                            keptAbove + "; W3C traceparent on HTTP",
+	"tracestate":                             keptAbove + "; W3C tracestate on HTTP",
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
 }
 
@@ -251,94 +249,71 @@ func TestExecuteImagesReportNoModel(t *testing.T) {
 
 func TestExecuteOAuthIsDevice(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
-		body := `{"model":"gpt-6-sol","input":"  ","prompt_cache_key":"k"}`
-		device, oauth := relayed(t, h, execRequest(TypeDevice, protocol, body)), relayed(t, h, execRequest(TypeOAuth, protocol, body))
-		if !proto.Equal(device, oauth) {
-			t.Fatalf("%s: codex_oauth = %v, want the device request %v", protocol, oauth, device)
-		}
-		if gjson.GetBytes(oauth.GetBody(), "input").Raw != "[]" {
-			t.Fatalf("%s: blank input = %s", protocol, oauth.GetBody())
-		}
+	body := `{"model":"gpt-6-sol","input":"  ","prompt_cache_key":"k"}`
+	device := relayed(t, h, execRequest(TypeDevice, ProtocolResponses, body))
+	oauth := relayed(t, h, execRequest(TypeOAuth, ProtocolResponses, body))
+	if !proto.Equal(device, oauth) {
+		t.Fatalf("codex_oauth = %v, want the device request %v", oauth, device)
+	}
+	if gjson.GetBytes(oauth.GetBody(), "input").Raw != "[]" {
+		t.Fatalf("blank input = %s", oauth.GetBody())
 	}
 }
 
-func TestExecuteWebSocket(t *testing.T) {
-	h := startExecuting(t, DefaultEndpoints)
-	turns := []string{
-		`{"type":"response.create","model":"gpt-6-sol","input":"hello","stream_options":{"include_usage":true},"temperature":1,"prompt_cache_key":"conv-1"}`,
-		`{"type":"response.create","model":"gpt-6-sol","previous_response_id":"resp_1","input":[{"role":"user","content":"more"}],"prompt_cache_key":"conv-1"}`,
+func TestUpstreamTransportNilWithoutExecEnv(t *testing.T) {
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_CODEX_CLI", "")
+	p := newTestPlugin(DefaultEndpoints)
+	var _ pluginsdk.UpstreamTransportProvider = p
+	var _ pluginsdk.HealthChecker = p
+	var _ pluginsdk.Shutdowner = p
+	h := pluginsdktest.Start(t, p, pluginsdktest.Options{
+		Manifest:      testManifest,
+		SDK:           []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)},
+		SkipHandshake: true,
+	})
+	initResp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
+		HostBrokerId: pluginsdktest.HostBrokerID,
+		NodeId:       "node-1",
+		BootId:       "boot-1",
+		HostVersion:  "0.1.305",
+	})
+	if err != nil || !initResp.GetReady() {
+		t.Fatalf("InitHost: resp=%v err=%v", initResp, err)
 	}
-	wantThread := deriveTurnIdentity(7, 7, []byte(turns[0])).ThreadID
-	for _, typ := range accountTypes {
-		var turnIDs []string
-		for i, turn := range turns {
-			r := relayed(t, h, execRequest(typ, ProtocolResponsesWS, turn))
-			hd := r.GetHeaders()
-			if r.GetMethod() != http.MethodGet || r.GetUrl() != "wss://chatgpt.com/backend-api/codex/responses" ||
-				len(r.GetDefaultHeaders()) != 0 || r.GetResponseStream() != "" {
-				t.Fatalf("%s turn %d handshake = %s %s %v", typ, i, r.GetMethod(), r.GetUrl(), hd)
-			}
-			if hd["openai-beta"] != WebSocketBeta || hd["thread-id"] != wantThread || hd["x-client-request-id"] != wantThread ||
-				hd["version"] != OfficialVersion || hd["originator"] != OfficialOriginator {
-				t.Fatalf("%s turn %d ws headers = %v", typ, i, hd)
-			}
-			if _, hasAccept := hd["accept"]; hasAccept {
-				t.Fatalf("%s turn %d ws handshake must not set accept: %v", typ, i, hd)
-			}
-			if _, hasCT := hd["content-type"]; hasCT {
-				t.Fatalf("%s turn %d ws handshake must not set content-type: %v", typ, i, hd)
-			}
-			doc := gjson.ParseBytes(r.GetBody())
-			if doc.Get("type").Str != "response.create" || doc.Get("stream").Raw != "true" || doc.Get("store").Raw != "false" ||
-				doc.Get("stream_options").Exists() || doc.Get("instructions").Exists() ||
-				doc.Get("client_metadata.thread_id").Str != wantThread {
-				t.Fatalf("%s turn %d ws body = %s", typ, i, r.GetBody())
-			}
-			if i == 1 && doc.Get("previous_response_id").Str != "resp_1" {
-				t.Fatalf("%s turn 1 must preserve previous_response_id on WS: %s", typ, r.GetBody())
-			}
-			turnIDs = append(turnIDs, doc.Get("client_metadata.turn_id").Str)
-		}
-		if turnIDs[0] == "" || turnIDs[1] == "" || turnIDs[0] == turnIDs[1] {
-			t.Fatalf("%s expected distinct per-turn IDs across WS turns: %v", typ, turnIDs)
-		}
+	if initResp.GetUpstreamTransport() != nil || p.UpstreamTransport() != nil {
+		t.Fatalf("expected nil UpstreamTransport without exec env, got resp=%v plugin=%v", initResp.GetUpstreamTransport(), p.UpstreamTransport())
 	}
-
-	h = startExecuting(t, testEndpoints("http://127.0.0.1:9"))
-	h.Host.ExternalServices = []string{"127.0.0.1"}
-	if r := relayed(t, h, execRequest(TypeOAuth, ProtocolResponsesWS, turns[1])); r.GetUrl() != "ws://127.0.0.1:9/backend-api/codex/responses" {
-		t.Fatalf("ws url = %s", r.GetUrl())
+	if healthResp, err := h.Plugin.Health(context.Background(), &pluginv1.HealthRequest{}); err != nil || !healthResp.GetHealthy() {
+		t.Fatalf("Health: resp=%v err=%v", healthResp, err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
 	}
 }
 
 func TestExecuteSessionIsolation(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	build := func(protocol string, accountID, apiKeyID int64, body string) *pluginv1.UpstreamRequest {
-		in := execRequest(TypeDevice, protocol, body)
+	build := func(accountID, apiKeyID int64, body string) *pluginv1.UpstreamRequest {
+		in := execRequest(TypeDevice, ProtocolResponses, body)
 		in.Account.Id = accountID
 		in.Meta.ApiKeyId = apiKeyID
 		return relayed(t, h, in)
 	}
 	conv := `{"model":"gpt-6-sol","prompt_cache_key":"conv-1"}`
-	r1 := build(ProtocolResponses, 7, 7, conv)
+	r1 := build(7, 7, conv)
 	tid := r1.GetHeaders()["thread-id"]
 	sid := r1.GetHeaders()["session-id"]
 	if len(tid) != 36 || tid[14] != '7' || len(sid) != 36 || sid[14] != '7' || strings.Contains(tid, "conv-1") {
 		t.Fatalf("unexpected UUIDs: thread=%q session=%q", tid, sid)
 	}
-	// Same conversation over WS shares thread-id and session-id
-	ws1 := build(ProtocolResponsesWS, 7, 7, conv)
-	if ws1.GetHeaders()["thread-id"] != tid || ws1.GetHeaders()["session-id"] != sid {
-		t.Fatalf("ws session mismatch: %v", ws1.GetHeaders())
-	}
 	// Different API key gets isolated thread-id and session-id
-	rKey8 := build(ProtocolResponses, 7, 8, conv)
+	rKey8 := build(7, 8, conv)
 	if rKey8.GetHeaders()["thread-id"] == tid || rKey8.GetHeaders()["session-id"] == sid {
 		t.Fatal("two API keys must not share thread-id or session-id")
 	}
 	// Different account gets isolated thread-id, session-id, and installation-id
-	rAcc8 := build(ProtocolResponses, 8, 7, conv)
+	rAcc8 := build(8, 7, conv)
 	if rAcc8.GetHeaders()["thread-id"] == tid ||
 		gjson.GetBytes(rAcc8.GetBody(), "client_metadata.x-codex-installation-id").Str == gjson.GetBytes(r1.GetBody(), "client_metadata.x-codex-installation-id").Str {
 		t.Fatal("two accounts must not share thread-id or installation-id")
@@ -354,7 +329,7 @@ func TestExecuteSessionIsolation(t *testing.T) {
 		t.Fatalf("turn_metadata custom installation_id = %q", tmInst)
 	}
 	// Raw account ID never appears anywhere in headers, URL, or body
-	rBig := build(ProtocolResponses, 987654321, 7, conv)
+	rBig := build(987654321, 7, conv)
 	for k, v := range rBig.GetHeaders() {
 		if strings.Contains(k+v, "987654321") {
 			t.Fatalf("header %s leaks account ID", k)
@@ -375,12 +350,13 @@ func TestExecuteErrors(t *testing.T) {
 		code     codes.Code
 	}{
 		{"chat protocol", "openai.chat", account(TypeDevice, deviceCreds), `{}`, codes.InvalidArgument},
+		{"websocket protocol", "openai.responses_ws", account(TypeDevice, deviceCreds), `{}`, codes.InvalidArgument},
 		{"embeddings", "openai.embeddings", account(TypeOAuth, deviceCreds), `{}`, codes.InvalidArgument},
 		{"foreign type", ProtocolResponses, account("apikey", deviceCreds), `{}`, codes.FailedPrecondition},
 		{"no token", ProtocolResponses, account(TypeDevice, `{"refresh_token":"x"}`), `{}`, codes.FailedPrecondition},
 		{"bad credentials", ProtocolResponses, account(TypeDevice, `{`), `{}`, codes.InvalidArgument},
 		{"array body", ProtocolResponses, account(TypeDevice, deviceCreds), `[1]`, codes.InvalidArgument},
-		{"no body", ProtocolResponsesWS, account(TypeDevice, deviceCreds), ``, codes.InvalidArgument},
+		{"no body", ProtocolResponses, account(TypeDevice, deviceCreds), ``, codes.InvalidArgument},
 	} {
 		in := execRequest(TypeDevice, tc.protocol, tc.body)
 		in.Account = tc.acc
@@ -404,17 +380,23 @@ func TestExecuteLargeBody(t *testing.T) {
 }
 
 // The client's x-codex-turn-state (manifest passHeaders, accountBoundHeaders)
-// goes on as the one default header, over HTTP and on the WebSocket
-// handshake; no other client header does.
+// is forwarded authoritatively over HTTP when present, and explicitly cleared
+// via RemoveHeader (empty authoritative entry) when absent (such as after
+// failover to another account).
 func TestInboundTurnStatePassed(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
-		in := execRequest(TypeDevice, protocol, `{"model":"gpt-6-sol","input":"hello"}`)
-		in.InboundHeaders = maps.Clone(clientHeaders)
-		in.InboundHeaders["X-Codex-Turn-State"] = "turn-1"
-		r := relayed(t, h, in)
-		if want := map[string]string{"x-codex-turn-state": "turn-1"}; !maps.Equal(r.GetDefaultHeaders(), want) {
-			t.Errorf("%s: default headers = %v, want %v", protocol, r.GetDefaultHeaders(), want)
-		}
+	in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hello"}`)
+	in.InboundHeaders = maps.Clone(clientHeaders)
+	in.InboundHeaders["X-Codex-Turn-State"] = "turn-1"
+	r := relayed(t, h, in)
+	if got := r.GetHeaders()["x-codex-turn-state"]; got != "turn-1" {
+		t.Errorf("headers x-codex-turn-state = %q, want turn-1", got)
+	}
+
+	// On failover to another account, Core strips accountBoundHeaders from InboundHeaders.
+	delete(in.InboundHeaders, "X-Codex-Turn-State")
+	r2 := relayed(t, h, in)
+	if val, present := r2.GetHeaders()["x-codex-turn-state"]; !present || val != "" {
+		t.Errorf("absent x-codex-turn-state should be cleared via RemoveHeader: present=%v val=%q", present, val)
 	}
 }

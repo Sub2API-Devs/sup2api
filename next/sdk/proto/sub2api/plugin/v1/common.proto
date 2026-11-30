@@ -50,7 +50,7 @@ message Account {
 // the password is in clear.
 message AccountProxy {
   int64 id = 1;
-  string protocol = 2;   // http | https | socks5
+  string protocol = 2;   // http | https | socks5 | socks5h
   string host = 3;
   int32 port = 4;
   string username = 5;

@@ -94,11 +94,11 @@ var requestAccessStatement = core.LocalizedText{
 	"en": "This plugin receives everything about the accounts of the account types it declares — their settings, " +
 		"decrypted credentials and proxy (address, username and password) — and the full content of every request " +
 		"sent through them and the data relevant to their responses, and it decides where each request is sent. " +
-		"The core sends every request; the plugin never connects to the network itself. This is how every platform " +
-		"plugin works; it is not a permission and cannot be turned off.",
+		"By default the core sends every request and the plugin never connects to the network itself unless explicitly " +
+		"granted external network access. This is how every platform plugin works; it is not a permission and cannot be turned off.",
 	"zh": "此插件会收到它声明的账号类型下账号的全部信息（设置、解密的凭证、代理的地址、用户名和密码），" +
 		"以及经这些账号发出的每个请求的完整内容和与响应有关的数据，并决定请求发往哪个地址。" +
-		"请求都由核心发出，插件自己不联网。所有平台插件都是这样工作的：这不是一项权限，不能取消。",
+		"默认情况下请求均由核心发出，除非单独授予外部网络权限，否则插件自己不联网。所有平台插件都是这样工作的：这不是一项权限，不能取消。",
 }
 
 // ReviewEndpoint is a gateway endpoint of a declared platform. In

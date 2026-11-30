@@ -27,14 +27,15 @@ import (
 // and Sign in with Codex); every route call sends at most two requests to
 // OpenAI and never waits in a loop.
 //
-// The plugin opens no connection of its own: every request to OpenAI is a
-// fetch the core sends (pluginsdk.Fetch) through the proxy the operator
-// chose in the account form. Every route call of a login carries that
-// choice as a proxy ticket the console got from the core for this call
-// (CONTRACTS §117), and the requests of the call carry it, so each leaves
-// through the proxy the form names at that moment; the session keeps no
-// ticket and the plugin never learns the proxy. The call carries the form's
-// User-Agent and originator the same way (routeCall).
+// The plugin opens no direct external socket from Go: every request to OpenAI
+// is a fetch the core sends (pluginsdk.Fetch, routed through the plugin's
+// sub2api-codex-cli transport bridge) through the proxy the operator chose in
+// the account form. Every route call of a login carries that choice as a proxy
+// ticket the console got from the core for this call (CONTRACTS §117), and the
+// requests of the call carry it, so each leaves through the proxy the form
+// names at that moment; the session keeps no ticket and the plugin never learns
+// the proxy. The call carries the form's User-Agent and originator the same
+// way (routeCall).
 //
 // Sessions live in the plugin KV (shared by every node), keyed by a random
 // session id. Answers follow CONTRACTS §3.1: a success is {"data": ...}

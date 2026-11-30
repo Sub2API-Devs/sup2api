@@ -165,8 +165,13 @@ func TestExecArgs(t *testing.T) {
 	}
 	// The data directory and the CA certificates only for a plugin granted
 	// "fs.data" and "net".
-	args = execArgs(core.LaunchSpec{BinaryPath: "/p/bin", DataDir: "/data/p", Net: true}, 10, true)
-	if o, err = parseExecArgs(args[1:], os.Stderr); err != nil || !o.Landlock || o.DataDir != "/data/p" || !o.CACerts {
+	args = execArgs(core.LaunchSpec{
+		BinaryPath:   "/p/bin",
+		DataDir:      "/data/p",
+		Net:          true,
+		ExecBinaries: []string{"/p/helper1", "/p/helper2"},
+	}, 10, true)
+	if o, err = parseExecArgs(args[1:], os.Stderr); err != nil || !o.Landlock || o.DataDir != "/data/p" || !o.CACerts || !slices.Equal(o.ExecBinaries, []string{"/p/helper1", "/p/helper2"}) {
 		t.Fatalf("landlock round trip %+v %v", o, err)
 	}
 }

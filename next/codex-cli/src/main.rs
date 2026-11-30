@@ -7,8 +7,6 @@ mod server;
 mod tls;
 mod wham;
 mod wire;
-mod ws_client;
-mod ws_proto;
 mod zstd_frame;
 
 use std::io::{Read, Write};
@@ -42,7 +40,7 @@ use crate::wham::{
 use crate::wire::DEFAULT_RESPONSES_MODEL;
 
 const TOP_HELP: &str = "\
-sub2api-codex-cli — Official OpenAI Codex CLI (0.172.0) compatible client & transport
+sub2api-codex-cli — Official OpenAI Codex CLI (0.172.0) compatible HTTP client & transport
 
 USAGE:
   sub2api-codex-cli <subcommand> [options]
@@ -57,8 +55,8 @@ SUBCOMMANDS:
   test            Run official Codex 0.172.0 account test ('ping') with saved/passed credentials
   quota           Query account quota / rate-limit usage windows (alias: usage)
   reset-credits   List or consume rate-limit reset cards (aliases: resets, reset-cards)
-  responses       Send a direct /responses request (HTTP/2 zstd or --ws WebSocket)
-  gateway         Start local HTTP + WebSocket API gateway (/v1/responses, /v1/chat/completions, /v1/quota, /v1/reset-credits)
+  responses       Send a direct /responses request over HTTP/2 zstd
+  gateway         Start local HTTP API gateway (/v1/responses, /v1/chat/completions, /v1/quota, /v1/reset-credits)
   serve           Run internal loopback transport bridge for sub2api Core
   request         Execute a raw HTTP/2 request with Codex TLS/zstd transport
 
@@ -84,7 +82,7 @@ EXAMPLES:
   sub2api-codex-cli reset-credits list
   sub2api-codex-cli reset-credits use
   sub2api-codex-cli test
-  sub2api-codex-cli responses --ws \"Explain Rust ownership in one paragraph\"
+  sub2api-codex-cli responses \"Explain Rust ownership in one paragraph\"
   sub2api-codex-cli gateway --bind 127.0.0.1:8787 --api-key sk-local
 
 Run `sub2api-codex-cli help <subcommand>` or `sub2api-codex-cli <subcommand> --help` for subcommand details.";
@@ -216,7 +214,7 @@ EXAMPLES:
   sub2api-codex-cli reset-credits use --credit-id rc_123456 --json";
 
 const HELP_RESPONSES: &str = "\
-sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request (HTTP/2 zstd or WebSocket)
+sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request over HTTP/2 zstd
 
 USAGE:
   sub2api-codex-cli responses [options] [PROMPT]
@@ -228,8 +226,7 @@ OPTIONS:
   --service-tier <TIER>       Service tier (`auto`, `default`, `flex`, `priority`, or `fast` -> `priority`)
   -d, --data <JSON>           Raw Responses JSON request object
   --stdin                     Read raw Responses JSON request object from stdin
-  --ws                        Send over pure-rustls WebSocket (`wss://.../responses` with permessage-deflate)
-  --raw-sse                   Print raw upstream SSE / WebSocket event frames instead of assistant text
+  --raw-sse                   Print raw upstream SSE frames instead of assistant text
   --auth-file <PATH>          Credentials JSON path
   --profile <NAME>            Profile name
   --credentials-json <JSON>   Inline credentials JSON
@@ -238,11 +235,10 @@ OPTIONS:
   -h, --help                  Show this help message";
 
 const HELP_GATEWAY: &str = "\
-sub2api-codex-cli gateway — Run local OpenAI-compatible HTTP + WebSocket forwarding server
+sub2api-codex-cli gateway — Run local OpenAI-compatible HTTP forwarding server
 
 Exposes local endpoints backed by your saved ChatGPT Codex credentials (with automatic token refresh):
   POST /v1/responses                HTTP streaming SSE & non-streaming JSON forwarding
-  GET  /v1/responses (WebSocket)    Multi-turn Responses WebSocket forwarding
   POST /v1/chat/completions         Chat Completions -> Codex Responses conversion (streaming & JSON)
   GET  /v1/quota (or /v1/usage)     Account quota windows & credits JSON
   GET  /v1/reset-credits            List rate-limit reset cards JSON
@@ -262,13 +258,14 @@ OPTIONS:
   -h, --help                  Show this help message";
 
 const HELP_SERVE: &str = "\
-sub2api-codex-cli serve — Internal loopback HTTP/2 + WebSocket transport bridge for sub2api Core
+sub2api-codex-cli serve — Internal loopback HTTP/2 transport bridge for sub2api Core
 
 USAGE:
-  sub2api-codex-cli serve [--bind <HOST:PORT>]
+  sub2api-codex-cli serve [--unix <socket_path> | --bind <addr>]
 
 OPTIONS:
-  --bind <HOST:PORT>    Loopback listen address (default: 127.0.0.1:0)
+  --unix <socket_path>  Listen on a Unix domain socket (Unix platforms only)
+  --bind <addr>         Loopback TCP listen address (default: 127.0.0.1:0)
   -h, --help            Show this help message";
 
 const HELP_REQUEST: &str = "\
@@ -311,6 +308,13 @@ pub(crate) fn help_text_for(topic: Option<&str>) -> Result<&'static str, String>
 
 fn has_help_flag(args: &[String]) -> bool {
     args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+fn take_flag_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("{flag} requires a value"))
 }
 
 #[tokio::main]
@@ -359,8 +363,7 @@ fn run_version_cmd(args: &[String]) -> Result<(), String> {
         println!("{HELP_VERSION}");
         return Ok(());
     }
-    let verbose = args.iter().any(|a| a == "--verbose" || a == "-v");
-    if !verbose {
+    if !args.iter().any(|a| a == "--verbose" || a == "-v") {
         println!("{CODEX_VERSION}");
         return Ok(());
     }
@@ -393,23 +396,17 @@ struct CommonAccountFlags {
 
 impl CommonAccountFlags {
     fn try_consume(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
-        let take_val = |flag: &str, idx: &mut usize| -> Result<String, String> {
-            *idx += 1;
-            args.get(*idx)
-                .cloned()
-                .ok_or_else(|| format!("{flag} requires a value"))
-        };
         match args[*i].as_str() {
-            "--auth-file" => self.auth_file = Some(take_val("--auth-file", i)?),
-            "--profile" => self.profile = Some(take_val("--profile", i)?),
+            "--auth-file" => self.auth_file = Some(take_flag_value(args, i, "--auth-file")?),
+            "--profile" => self.profile = Some(take_flag_value(args, i, "--profile")?),
             "--credentials-json" => {
-                self.credentials_json = Some(take_val("--credentials-json", i)?)
+                self.credentials_json = Some(take_flag_value(args, i, "--credentials-json")?)
             }
-            "--issuer" => self.issuer = Some(take_val("--issuer", i)?),
-            "--base-url" => self.base_url = Some(take_val("--base-url", i)?),
-            "--proxy" | "-x" => self.proxy = Some(take_val("--proxy", i)?),
-            "--originator" => self.originator = Some(take_val("--originator", i)?),
-            "--user-agent" => self.user_agent = Some(take_val("--user-agent", i)?),
+            "--issuer" => self.issuer = Some(take_flag_value(args, i, "--issuer")?),
+            "--base-url" => self.base_url = Some(take_flag_value(args, i, "--base-url")?),
+            "--proxy" | "-x" => self.proxy = Some(take_flag_value(args, i, "--proxy")?),
+            "--originator" => self.originator = Some(take_flag_value(args, i, "--originator")?),
+            "--user-agent" => self.user_agent = Some(take_flag_value(args, i, "--user-agent")?),
             "--allow-private" => self.allow_private = true,
             _ => return Ok(false),
         }
@@ -417,12 +414,16 @@ impl CommonAccountFlags {
     }
 
     fn build_session(&self) -> Result<(Arc<AuthSession>, Option<PathBuf>), String> {
-        let (acc, file_path) = if let Some(ref raw_json) = self.credentials_json {
-            (load_account_from_json_str(raw_json)?, None)
-        } else {
-            let path =
-                resolve_auth_file_path(self.auth_file.as_deref(), self.profile.as_deref(), false)?;
-            (load_account_from_file(&path)?, Some(path))
+        let (acc, file_path) = match self.credentials_json.as_deref() {
+            Some(raw_json) => (load_account_from_json_str(raw_json)?, None),
+            None => {
+                let path = resolve_auth_file_path(
+                    self.auth_file.as_deref(),
+                    self.profile.as_deref(),
+                    false,
+                )?;
+                (load_account_from_file(&path)?, Some(path))
+            }
         };
         let pool = Arc::new(CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())));
         let session = Arc::new(AuthSession::new(
@@ -460,22 +461,14 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
             "--device-auth" => device_auth = true,
             "--no-browser" => no_browser = true,
             "--port" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "--port requires a port number".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--port")?;
                 port = Some(
                     raw.parse::<u16>()
                         .map_err(|e| format!("invalid --port {raw:?}: {e}"))?,
                 );
             }
             "--installation-id" => {
-                i += 1;
-                installation_id = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--installation-id requires a UUID".to_string())?,
-                );
+                installation_id = Some(take_flag_value(args, &mut i, "--installation-id")?);
             }
             other => return Err(format!("unknown login flag {other:?}")),
         }
@@ -484,11 +477,10 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
 
     let save_path =
         resolve_auth_file_path(common.auth_file.as_deref(), common.profile.as_deref(), true)?;
-    let existing = if save_path.exists() {
-        load_account_from_file(&save_path).ok()
-    } else {
-        None
-    };
+    let existing = save_path
+        .exists()
+        .then(|| load_account_from_file(&save_path).ok())
+        .flatten();
 
     let opts = LoginOptions {
         issuer: common.issuer.unwrap_or_else(|| DEFAULT_ISSUER.to_string()),
@@ -504,7 +496,9 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
     let pool = CodexHttpPool::new(Arc::new(ChatGptCookieStore::new()));
     let mut account: StoredAccount = if device_auth {
         login_device_code(&pool, existing, &opts, |url, code| {
-            eprintln!("Open this URL in your browser:\n  {url}\nEnter code:\n  {code}\nWaiting for approval...");
+            eprintln!(
+                "Open this URL in your browser:\n  {url}\nEnter code:\n  {code}\nWaiting for approval..."
+            );
         })
         .await?
     } else {
@@ -534,6 +528,14 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn non_empty_or<'a>(s: &'a str, fallback: &'a str) -> &'a str {
+    if s.is_empty() {
+        fallback
+    } else {
+        s
+    }
+}
+
 fn run_status_cmd(args: &[String]) -> Result<(), String> {
     if has_help_flag(args) {
         println!("{HELP_STATUS}");
@@ -554,19 +556,20 @@ fn run_status_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let (acc, path_display) = if let Some(ref raw_json) = common.credentials_json {
-        (
+    let (acc, path_display) = match common.credentials_json.as_deref() {
+        Some(raw_json) => (
             load_account_from_json_str(raw_json)?,
             "(inline --credentials-json)".to_string(),
-        )
-    } else {
-        let path = resolve_auth_file_path(
-            common.auth_file.as_deref(),
-            common.profile.as_deref(),
-            false,
-        )?;
-        let loaded = load_account_from_file(&path)?;
-        (loaded, path.display().to_string())
+        ),
+        None => {
+            let path = resolve_auth_file_path(
+                common.auth_file.as_deref(),
+                common.profile.as_deref(),
+                false,
+            )?;
+            let loaded = load_account_from_file(&path)?;
+            (loaded, path.display().to_string())
+        }
     };
     let orig = acc.effective_originator(common.originator.as_deref());
     let ua = acc.effective_user_agent(common.user_agent.as_deref(), &orig);
@@ -591,29 +594,14 @@ fn run_status_cmd(args: &[String]) -> Result<(), String> {
     }
 
     println!("auth_file:       {path_display}");
-    println!(
-        "email:           {}",
-        if acc.email.is_empty() {
-            "(unknown)"
-        } else {
-            &acc.email
-        }
-    );
+    println!("email:           {}", non_empty_or(&acc.email, "(unknown)"));
     println!(
         "plan_type:       {}",
-        if acc.plan_type.is_empty() {
-            "(unknown)"
-        } else {
-            &acc.plan_type
-        }
+        non_empty_or(&acc.plan_type, "(unknown)")
     );
     println!(
         "account_id:      {}",
-        if acc.chatgpt_account_id.is_empty() {
-            "(none)"
-        } else {
-            &acc.chatgpt_account_id
-        }
+        non_empty_or(&acc.chatgpt_account_id, "(none)")
     );
     println!("installation_id: {}", acc.installation_id);
     println!("access_token:    {}", mask_secret(&acc.access_token));
@@ -682,14 +670,7 @@ async fn run_test_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--model" | "-m" => {
-                i += 1;
-                model = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--model requires a model slug".to_string())?,
-                );
-            }
+            "--model" | "-m" => model = Some(take_flag_value(args, &mut i, "--model")?),
             "--json" => json_output = true,
             other => return Err(format!("unknown test flag {other:?}")),
         }
@@ -783,20 +764,10 @@ async fn run_reset_credits_cmd(args: &[String]) -> Result<(), String> {
             "--json" => json_output = true,
             "--raw" if action == "list" => raw_output = true,
             "--credit-id" | "--id" if action == "use" => {
-                i += 1;
-                credit_id = Some(
-                    rest.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--credit-id requires a credit ID".to_string())?,
-                );
+                credit_id = Some(take_flag_value(rest, &mut i, "--credit-id")?);
             }
             "--request-id" if action == "use" => {
-                i += 1;
-                request_id = Some(
-                    rest.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--request-id requires a UUID".to_string())?,
-                );
+                request_id = Some(take_flag_value(rest, &mut i, "--request-id")?);
             }
             "-y" | "--yes" if action == "use" => {}
             other => return Err(format!("unknown reset-credits {action} flag {other:?}")),
@@ -856,7 +827,6 @@ async fn run_responses_cmd(args: &[String]) -> Result<(), String> {
     let mut service_tier: Option<String> = None;
     let mut data_json: Option<String> = None;
     let mut read_stdin = false;
-    let mut use_ws = false;
     let mut raw_sse = false;
 
     let mut i = 0;
@@ -866,47 +836,16 @@ async fn run_responses_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--model" | "-m" => {
-                i += 1;
-                model = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "--model requires a value".to_string())?;
-            }
-            "--prompt" | "-p" => {
-                i += 1;
-                prompt = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--prompt requires text".to_string())?,
-                );
-            }
+            "--model" | "-m" => model = take_flag_value(args, &mut i, "--model")?,
+            "--prompt" | "-p" => prompt = Some(take_flag_value(args, &mut i, "--prompt")?),
             "--instructions" => {
-                i += 1;
-                instructions = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--instructions requires text".to_string())?,
-                );
+                instructions = Some(take_flag_value(args, &mut i, "--instructions")?)
             }
             "--service-tier" => {
-                i += 1;
-                service_tier = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--service-tier requires a value".to_string())?,
-                );
+                service_tier = Some(take_flag_value(args, &mut i, "--service-tier")?)
             }
-            "--data" | "-d" => {
-                i += 1;
-                data_json = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--data requires JSON".to_string())?,
-                );
-            }
+            "--data" | "-d" => data_json = Some(take_flag_value(args, &mut i, "--data")?),
             "--stdin" => read_stdin = true,
-            "--ws" => use_ws = true,
             "--raw-sse" => raw_sse = true,
             other if !other.starts_with('-') && prompt.is_none() && data_json.is_none() => {
                 prompt = Some(other.to_string());
@@ -941,14 +880,7 @@ async fn run_responses_cmd(args: &[String]) -> Result<(), String> {
     };
 
     let (session, _) = common.build_session()?;
-    run_direct_responses(
-        &session,
-        common.base_url.as_deref(),
-        &raw_body,
-        use_ws,
-        raw_sse,
-    )
-    .await
+    run_direct_responses(&session, common.base_url.as_deref(), &raw_body, raw_sse).await
 }
 
 async fn run_gateway_cmd(args: &[String]) -> Result<(), String> {
@@ -967,21 +899,13 @@ async fn run_gateway_cmd(args: &[String]) -> Result<(), String> {
             continue;
         }
         match args[i].as_str() {
-            "--bind" => {
-                i += 1;
-                bind = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "--bind requires HOST:PORT".to_string())?;
-            }
+            "--bind" => bind = take_flag_value(args, &mut i, "--bind")?,
             "--api-key" => {
-                i += 1;
-                api_key = Some(
-                    args.get(i)
-                        .cloned()
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or_else(|| "--api-key requires a non-empty value".to_string())?,
-                );
+                let raw = take_flag_value(args, &mut i, "--api-key")?;
+                if raw.trim().is_empty() {
+                    return Err("--api-key requires a non-empty value".to_string());
+                }
+                api_key = Some(raw);
             }
             other => return Err(format!("unknown gateway flag {other:?}")),
         }
@@ -1002,22 +926,8 @@ async fn run_serve_cmd(args: &[String]) -> Result<(), String> {
         println!("{HELP_SERVE}");
         return Ok(());
     }
-    let mut bind = "127.0.0.1:0".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--bind" => {
-                i += 1;
-                bind = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "--bind requires an address".to_string())?;
-            }
-            other => return Err(format!("unknown serve flag {other:?}")),
-        }
-        i += 1;
-    }
-    server::run_serve(&bind).await
+    let target = server::parse_serve_args(args)?;
+    server::run_serve(target).await
 }
 
 /// One-shot raw HTTP/2 request invocation:
@@ -1038,72 +948,32 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--method" | "-X" => {
-                i += 1;
-                spec.method = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "--method requires a value".to_string())?;
-            }
-            "--url" => {
-                i += 1;
-                spec.url = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "--url requires a value".to_string())?;
-            }
+            "--method" | "-X" => spec.method = take_flag_value(args, &mut i, "--method")?,
+            "--url" => spec.url = take_flag_value(args, &mut i, "--url")?,
             "--header" | "-H" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "--header requires NAME:VALUE".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--header")?;
                 let (k, v) = raw
                     .split_once(':')
                     .ok_or_else(|| format!("header {raw:?} must be NAME:VALUE"))?;
                 spec.headers
                     .push((k.trim().to_string(), v.trim().to_string()));
             }
-            "--proxy" | "-x" => {
-                i += 1;
-                spec.proxy = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--proxy requires a URL".to_string())?,
-                );
-            }
+            "--proxy" | "-x" => spec.proxy = Some(take_flag_value(args, &mut i, "--proxy")?),
             "--cookie-scope" => {
-                i += 1;
-                spec.cookie_scope = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| "--cookie-scope requires a value".to_string())?,
-                );
+                spec.cookie_scope = Some(take_flag_value(args, &mut i, "--cookie-scope")?);
             }
             "--data" | "-d" => {
-                i += 1;
-                let d = args
-                    .get(i)
-                    .ok_or_else(|| "--data requires a value".to_string())?;
+                let d = take_flag_value(args, &mut i, "--data")?;
                 if spec.method == "GET" {
                     spec.method = "POST".to_string();
                 }
-                body_arg = Some(d.as_bytes().to_vec());
+                body_arg = Some(d.into_bytes());
             }
-            "--stdin" => {
-                read_stdin = true;
-            }
-            "--compress-zstd" => {
-                spec.compress_zstd = true;
-            }
-            "--follow-redirects" | "-L" => {
-                spec.follow_redirects = true;
-            }
-            "--allow-private" => {
-                spec.allow_private = true;
-            }
-            "--include" | "-i" => {
-                include_headers = true;
-            }
+            "--stdin" => read_stdin = true,
+            "--compress-zstd" => spec.compress_zstd = true,
+            "--follow-redirects" | "-L" => spec.follow_redirects = true,
+            "--allow-private" => spec.allow_private = true,
+            "--include" | "-i" => include_headers = true,
             other if !other.starts_with('-') && spec.url.is_empty() => {
                 spec.url = other.to_string();
             }
@@ -1130,12 +1000,11 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
     let pool = CodexHttpPool::new(cookies);
     let resp = pool.execute(&spec, body).await?;
 
-    let is_encoded = resp
+    let is_gzip = resp
         .headers()
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("gzip") || s.eq_ignore_ascii_case("zstd"))
-        .unwrap_or(false);
+        .is_some_and(|s| s.eq_ignore_ascii_case("gzip"));
 
     if include_headers {
         let mut stdout = std::io::stdout().lock();
@@ -1146,7 +1015,7 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         writeln!(stdout).map_err(|e| e.to_string())?;
     }
 
-    if is_encoded {
+    if is_gzip {
         let decoded = read_decoded_body(resp).await?;
         let mut stdout = std::io::stdout().lock();
         stdout.write_all(&decoded).map_err(|e| e.to_string())?;
@@ -1174,6 +1043,7 @@ mod tests {
         assert!(top.contains("quota"));
         assert!(top.contains("reset-credits"));
         assert!(top.contains("help"));
+        assert!(!top.contains("--ws"));
 
         for topic in [
             "help",
@@ -1195,6 +1065,12 @@ mod tests {
             let txt = help_text_for(Some(topic)).unwrap();
             assert!(!txt.is_empty(), "empty help for {topic}");
         }
+        let serve_help = help_text_for(Some("serve")).unwrap();
+        assert!(serve_help.contains("[--unix <socket_path> | --bind <addr>]"));
+        assert!(!help_text_for(Some("responses")).unwrap().contains("--ws"));
+        assert!(!help_text_for(Some("gateway"))
+            .unwrap()
+            .contains("WebSocket"));
         assert!(help_text_for(Some("nonexistent-cmd")).is_err());
     }
 }

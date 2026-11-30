@@ -50,6 +50,9 @@ type Options struct {
 	Launcher core.PluginLauncher
 
 	Egress core.EgressProvider
+	// UpstreamTransports registers local CLI transport bridges returned by
+	// plugins holding "exec" and "net.direct" in InitHostResponse.upstream_transport.
+	UpstreamTransports core.UpstreamTransportRegistry
 	// NetworkAccess is the administrator's plugin network access (CONTRACTS
 	// §113), which a fetch's host must pass as well (requireFetchHost); nil
 	// = no such setting (tests).

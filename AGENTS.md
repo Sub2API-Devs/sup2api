@@ -22,9 +22,9 @@
 | `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135） |
-| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` 0.172.0 的 TLS/HTTP2/zstd/纯 rustls WebSocket 传输；核心按需拉起，CONTRACTS §143） |
-| `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的 rustls HTTP2/zstd 传输；CONTRACTS §144） |
-| `next/tools/sub2api-plugin` | 插件 CLI：keygen、build、pack、sign、verify、index、`registry`、`released-check`、`db diff/check`、`dev` |
+| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` 0.172.0 的原生静态 OpenSSL / `rustls` 回退、HTTP2、zstd 传输；随 `codex` 插件包分发，CONTRACTS §143） |
+| `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；随 `grok_build` 插件包分发，CONTRACTS §144） |
+| `next/tools/sub2api-plugin` | 插件 CLI：keygen、build、pack（含 `--require-exec-helpers`）、sign、verify、index、`registry`、`released-check`、`db diff/check`、`dev` |
 | `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |
 | `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除；现在有协议绑定的升级手册 `protocol-binding-release.md` 和它的只读查询 `protocol-binding-conversions.sql`，以及插件商店迁移 0125 的发布手册 `0.1.313-market-0125-release.md`、核心充值迁移 0126 的发布手册 `topup-0126-release.md`） |
 | `next/e2e` | 验收测试，需要部署好的栈；CI 只编译不运行 |
@@ -82,7 +82,7 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
 - 插件包：`manifest.json`、`migrations/*.sql`、`i18n/`、`assets/`、`ui/`（`ui/iframe/` 沙箱页面或 `ui/native/` 原生微前端）。插件界面只用代码写：没有声明式的 schema 表单与表格页，也没有 `forms/`；账号凭证与插件设置只由插件的 `ValidateCredentials`、`ValidateSettings` 把关，设置的密钥在清单 `ui.settings.secrets` 里声明（CONTRACTS §23、§75.1）。手动上传与内置的包用 Ed25519 签名；市场索引是不签名的静态 JSON（index.json v2）；商店只有官方登记处仓库 touwaeriol/sup2api-plugin，频道是它的分支（管理员可增删改），索引在 `index-<分支>`，包只从 GitHub Release 下载（CONTRACTS §137.6）；从市场安装的包按索引里的 sha256 校验、信任级别取自索引里发布者的 `trust` 并记在版本行上（`plugin_versions.trust_level`，读信任一律用 `pkg.VersionTrust`），不改本地发布者（CONTRACTS §11.1、§136）。
 - 插件的表在核心的模式里，表、索引、序列一律以 `plg_<插件 id>__` 开头（`manifest.TablePrefix`；插件 id = 发布者 + key，第一方插件就是 key，其他发布者的是 `_<发布者>__<key>`，CONTRACTS §137）；每个插件有自己的数据库身份 `plg<库OID>_<插件 id>`，表归它所有，迁移和运行时都以它登录，核心的表和别的插件的表它碰不到，要用插件以外的表在清单 `database.access` 里申请（宿主权限 `db.core_read`，CONTRACTS §130）。插件迁移由核心执行一次，脚本必须幂等、对旧版本向后兼容；各节点独立切换版本（CONTRACTS §36）。插件的 GORM 模型放在 `internal/model`，`sub2api-plugin db check` 对照迁移检查，`pack` 会自动执行。
 - 一次请求上的超时和大小上限只有管理员配置的（请求体上限、上游超时、钩子和热路径超时等），加上安全、钱算对和防止崩溃的检查；不要在请求路径上加写死的超时、大小或次数上限（所有者决定，完整列表见 CONTRACTS §112.16）。
-- 平台插件（声明账号类型的插件）都是有进程的代码插件，没有只有清单的插件。每个网关请求只有一条路径（CONTRACTS §112）：核心做完协议转换和运营方的改写，把完整请求体交给账号类型插件的 `PlatformService.Execute`；插件构造最终请求，经 `HostService.RelayUpstream` 交给核心的 HTTP 客户端发出（插件不开套接字，账号代理、SSRF、超时、运营方的请求头设置由核心强制；插件随 `Account` 收到账号的凭证和代理详情，但代理只是数据，不得用于自行联网，CONTRACTS §124）；用量与任务事实只在 `Execute` / `Monitor` 的返回值里。插件写法、`sdk/pluginsdk/standard` 库、`jsonedit`、一致性套件见 `next/docs/PLUGIN-DEVELOPMENT.md`。
+- 平台插件（声明账号类型的插件）都是有进程的代码插件，没有只有清单的插件。每个网关请求只有一条路径（CONTRACTS §112）：核心做完协议转换和运营方的改写，把完整请求体交给账号类型插件的 `PlatformService.Execute`；插件构造最终请求，经 `HostService.RelayUpstream` 交给核心的 HTTP 客户端发出（常规插件不开套接字，账号代理、SSRF、超时、运营方的请求头设置由核心强制；插件随 `Account` 收到账号的凭证和代理详情，但代理只是数据，不得用于自行联网，CONTRACTS §124；确需原生 TLS 指纹 / HTTP2 帧行为的特例见 CONTRACTS §143–§144 极高风险 `exec` + `net.direct` 随包传输桥——平台插件不得申请普通 `net`，`net.direct` 放开内核 `seccomp` 外部套接字封锁，由随包辅助 CLI 直接建立外部连接并自动应用核心经 `clitransport` 下发的账号代理）；用量与任务事实只在 `Execute` / `Monitor` 的返回值里。插件写法、`sdk/pluginsdk/standard` 库、`jsonedit`、一致性套件见 `next/docs/PLUGIN-DEVELOPMENT.md`。
 - 平台插件必须遵守全部系统设置：每项设置在 HTTP 与 WebSocket 两种传输上由谁生效、插件要配合什么，见 `next/docs/PLUGIN-DEVELOPMENT.md` 第 5 节，改动相关行为时同步它。
 - 内置插件随核心升级（CONTRACTS §37）。**插件内容变了必须升版本号**：版本记录只在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135），`pack` 把源码摘要写进包里的 `source.json`，登记时记成版本的 `source_digest`；CI 的 `sub2api-plugin released-check` 对照测试频道的索引（`index-develop`），某个插件的清单版本已经登记、源码摘要却变了就失败。升了版本的清单一合进 develop，`plugin-release.yml` 就把它打包发成 GitHub Release（tag `plugin-<key>-v<版本>`，发过的版本不再改），所以内容定了再升版本；之后用 `sub2api-plugin registry add-version` 生成版本文件，向 sup2api-plugin 的 `develop` 提 PR 登记。
 - Host API 版本在 `runtime-contract.HostAPIVersion`（现为 10），`sdk/protocol.HostAPIVersion` 就定义为它。插件线协议是 `sdk/protocol.ProtocolVersion`（现为 2）：改了不兼容的插件契约就升它，旧插件包在握手和清单检查时以同一条信息被拒绝（CONTRACTS §112.10）。
@@ -162,14 +162,14 @@ cd next/grok-cli && cargo fmt --check && cargo test --locked && cargo build --re
 sh .github/next-ci/next-check-static-tls.sh next/codex-cli/target/release/sub2api-codex-cli   # 在仓库根；不许动态链接 libssl/libcrypto
 ```
 
-- 核心按插件 id 把 codex、grok_build 的上游流量交给它们（CONTRACTS §143、§144）。`server/internal/app/codex_wire_test.go` 要用 `next/codex-cli/target/{release,debug}/sub2api-codex-cli`，跑核心测试前先构建；CI 的 server 任务先构建两个 Rust 工程再跑 Go 测试。
+- `codex` 与 `grok_build` 将它们打进各自 `.s2plugin` 的 `runtimes/<os>-<arch>/`，启动时经 `exec` + `net.direct`（由 `plugin:grant:critical` 批准）与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册本地 Unix socket 传输桥（CONTRACTS §143、§144）。`server/internal/app/codex_wire_test.go` 要用 `next/codex-cli/target/{release,debug}/sub2api-codex-cli`，跑核心测试前先构建；CI 的 server 任务先构建两个 Rust 工程再跑 Go 测试。
 - codex-cli 的 OpenSSL 是 vendored 静态链接（reqwest `native-tls-vendored`），构建要 C 编译器、`perl`、`make`，不要 `libssl-dev`；改依赖后提交 `Cargo.lock`（`--locked`）。
 
 - 平台插件的测试里调一致性套件 `sdk/pluginsdk/pluginsdktest/conformance`（`conformance.Run`）；它在运行期间替换进程的默认传输和解析器，不要和用网络的测试并行。用 `standard` 库写的插件另跑黄金样例（`sdk/pluginsdk/standard/goldentest`）。
 
 - 插件打包：`sub2api-plugin pack` 默认先跑 `db check`（需要 PostgreSQL，规则同上）。
 - 重新生成 proto：`cd next/sdk && buf generate`（buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
-- e2e 不在 CI 里运行，需要专用的 e2e 栈，见 `next/deploy/e2e/README.md`（建 `.env`、构建镜像、`up -d --wait` 之后在仓库根执行 `sh next/deploy/e2e/test.sh`；只跑几个用例时加 `-run '^TestAC(30|36)'`）。整套约 27 分钟，脚本默认 `-timeout=150m`（直接 `go test` 时自己带上）。AC30–AC36 是转发 V2 的用例（十一个平台插件经 `Execute`、运营方设置、换号与未上报、旧契约被拒、Responses WebSocket、请求体上限、官方 OpenAI / Anthropic Go SDK 作客户端），AC37 是插件联网，AC38 是 codex 授权经账号表单的代理（代理票据），AC39 是账号余额，AC40 是 OpenAI 生图，AC41 是 Responses 生图工具的 token 计入请求模型，AC42 是 Codex 账号经核心转换服务 OpenAI 生图，AC43 是插件账号上下文（`GetAccount` 的审计、账号请求经账号代理、带旧账号授权的包被拒）。mock 按客户端请求的主机名（SNI）用自建 CA 现签证书，厂商主机名只写在 e2e `compose.yml` 的网络别名里。
+- e2e 不在 CI 里运行，需要专用的 e2e 栈，见 `next/deploy/e2e/README.md`（建 `.env`、构建镜像、`up -d --wait` 之后在仓库根执行 `sh next/deploy/e2e/test.sh`；只跑几个用例时加 `-run '^TestAC(30|36)'`）。整套约 27 分钟，脚本默认 `-timeout=150m`（直接 `go test` 时自己带上）。仓库现有十二个平台插件；AC30–AC36 是转发 V2 的用例（AC30 覆盖十一个平台插件经 `Execute`、运营方设置、换号与未上报、旧契约被拒、Responses WebSocket、请求体上限、官方 OpenAI / Anthropic Go SDK 作客户端），AC37 是插件联网，AC38 是 codex 授权经账号表单的代理（代理票据），AC39 是账号余额，AC40 是 OpenAI 生图，AC41 是 Responses 生图工具的 token 计入请求模型，AC42 是 Codex 账号经核心转换服务 OpenAI 生图，AC43 是插件账号上下文（`GetAccount` 的审计、账号请求经账号代理、带旧账号授权的包被拒）。mock 按客户端请求的主机名（SNI）用自建 CA 现签证书，厂商主机名只写在 e2e `compose.yml` 的网络别名里。
 
 ### 控制台（`next/web`，Node 24，npm）
 
@@ -197,7 +197,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 
 ## 读代码从哪里开始
 
-- 契约与构建规则：`next/docs/CONTRACTS.md` §1–§3；最近的大改动：§143、§144（codex 0.3.0 与 grok_build 0.1.0 从上游合入：核心的 Rust 传输桥 `clitransport`、`core.PluginEgress`、`gateway.WebSocketDialer`，官方客户端身份）、§140（核心内置充值：易支付、Stripe、插件网关 `payment.gateway.v1`、优惠码与兑换码；迁移 0126）、§137（插件 id = 发布者 + key，`_<发布者>__<key>`；只有官方商店，频道是它的分支；迁移 0125 并入原 0126 的检查）、§136（插件商店：信任取自索引并记在版本行，去掉密钥，只用 HTTPS，包只限 GitHub Release，弃用）、§135（索引登记处 touwaeriol/sup2api-plugin、`sub2api-plugin index`/`registry`/`released-check`）、§97（账号分组与用户分组定价：实付 = 标价 × 四层里取一个的倍率，账号分组、用户分组连同价格和倍率一次请求写入；迁移 0124）、§133（页面操作留在页面里：页头工具栏、`STabs #end`、列表卡片底部、筛选条四个位置，UI 4.3）、§132（侧栏“账号/代理”目录）、§112（平台插件转发 V2）、§113（插件联网）、§114（插件包不依赖主节点）、§130（插件数据库隔离，取代 §115）、§131（计费方式只留可视化与表达式）、§116（删除 Claude OAuth）、§117（代理票据）、§118（OpenAI 生图）、§119（上游插件 newapi、sub2api、typesafe）、§124（插件按归属收到账号的全部信息）、§125（删除 growth）、§127（密钥与基础地址）、§128（删除 volcengine）、§129（删除 anthropic 的模型目录）、§23 与 §75（插件界面只用代码写、界面包 4.0）、§52（账号余额）、§111（请求体上限、插件内存）、§110（协议绑定）、§99（Casbin）、§100（会话）、§2 的“核心的 SQL”“插件数据库”。
+- 契约与构建规则：`next/docs/CONTRACTS.md` §1–§3；最近的大改动：§143、§144（插件自定义上游传输桥 `exec` + `net.direct` + `UpstreamTransport`、`clibridge` 与 `clitransport.Router`、一等 `socks5h` 代理协议，以及 codex 0.3.0（仅 HTTP）与 grok_build 0.1.0 官方客户端全链路对齐）、§140（核心内置充值：易支付、Stripe、插件网关 `payment.gateway.v1`、优惠码与兑换码；迁移 0126）、§137（插件 id = 发布者 + key，`_<发布者>__<key>`；只有官方商店，频道是它的分支；迁移 0125 并入原 0126 的检查）、§136（插件商店：信任取自索引并记在版本行，去掉密钥，只用 HTTPS，包只限 GitHub Release，弃用）、§135（索引登记处 touwaeriol/sup2api-plugin、`sub2api-plugin index`/`registry`/`released-check`）、§97（账号分组与用户分组定价：实付 = 标价 × 四层里取一个的倍率，账号分组、用户分组连同价格和倍率一次请求写入；迁移 0124）、§133（页面操作留在页面里：页头工具栏、`STabs #end`、列表卡片底部、筛选条四个位置，UI 4.3）、§132（侧栏“账号/代理”目录）、§112（平台插件转发 V2）、§113（插件联网）、§114（插件包不依赖主节点）、§130（插件数据库隔离，取代 §115）、§131（计费方式只留可视化与表达式）、§116（删除 Claude OAuth）、§117（代理票据）、§118（OpenAI 生图）、§119（上游插件 newapi、sub2api、typesafe）、§124（插件按归属收到账号的全部信息）、§125（删除 growth）、§127（密钥与基础地址）、§128（删除 volcengine）、§129（删除 anthropic 的模型目录）、§23 与 §75（插件界面只用代码写、界面包 4.0）、§52（账号余额）、§111（请求体上限、插件内存）、§110（协议绑定）、§99（Casbin）、§100（会话）、§2 的“核心的 SQL”“插件数据库”。
 - 架构与数据模型：`next/docs/ARCHITECTURE.md` §2–§5、§13、§16。
 - 最近发生了什么：`CHANGELOG.md` 的“未发布”与最新几节。
 - 组装入口：`next/server/cmd/sub2api/main.go`、`next/server/internal/app`。

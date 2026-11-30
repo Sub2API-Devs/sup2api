@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 use http::{header, HeaderMap, HeaderValue};
@@ -6,6 +6,8 @@ use ring::digest::{digest, SHA256};
 use url::Url;
 
 const MAX_SCOPED_HOST_JARS: usize = 4096;
+const MAX_COOKIES_PER_HOST: usize = 32;
+const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 
 const EXACT_ALLOWED_COOKIES: &[&str] = &[
     "__cf_bm",
@@ -22,6 +24,14 @@ const EXACT_ALLOWED_COOKIES: &[&str] = &[
 
 const PREFIX_ALLOWED_COOKIE: &str = "cf_chl_";
 
+fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
 /// Derives an account-isolated scope key so two different ChatGPT accounts
 /// (even two seats in the same Team workspace sharing `chatgpt-account-id`)
 /// never share Cloudflare / `__oailb` affinity cookies or HTTP/2 connections:
@@ -31,47 +41,32 @@ const PREFIX_ALLOWED_COOKIE: &str = "cf_chl_";
 /// 4. `chatgpt-account-id` request header if present;
 /// 5. `"default"`.
 pub fn resolve_account_scope(explicit: Option<&str>, headers: &[(String, String)]) -> String {
-    if let Some(s) = explicit {
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+    if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return trimmed.to_string();
     }
-    for (k, v) in headers {
-        if k.trim().eq_ignore_ascii_case("x-codex-turn-metadata") {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(v) {
-                if let Some(inst) = val
-                    .get("installation_id")
-                    .and_then(|x| x.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return format!("inst:{inst}");
-                }
-            }
-        }
+    if let Some(inst) = find_header_value(headers, "x-codex-turn-metadata")
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+        .and_then(|val| {
+            val.get("installation_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+    {
+        return format!("inst:{inst}");
     }
-    for (k, v) in headers {
-        if k.trim().eq_ignore_ascii_case("authorization") {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                let sum = digest(&SHA256, trimmed.as_bytes());
-                return format!("auth:{}", hex_encode(&sum.as_ref()[..16]));
-            }
-        }
+    if let Some(auth) = find_header_value(headers, "authorization") {
+        let sum = digest(&SHA256, auth.as_bytes());
+        return format!("auth:{}", hex_encode(&sum.as_ref()[..16]));
     }
-    for (k, v) in headers {
-        if k.trim().eq_ignore_ascii_case("chatgpt-account-id") {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                return format!("acct:{trimmed}");
-            }
-        }
+    if let Some(acct) = find_header_value(headers, "chatgpt-account-id") {
+        return format!("acct:{acct}");
     }
     "default".to_string()
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -99,7 +94,7 @@ impl ChatGptCookieStore {
     }
 
     pub fn is_trusted_chatgpt_url(url: &Url) -> bool {
-        if !matches!(url.scheme(), "https" | "wss") {
+        if url.scheme() != "https" {
             return false;
         }
         let Some(host) = url.host_str() else {
@@ -129,79 +124,108 @@ impl ChatGptCookieStore {
         let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
             return;
         };
-        let mut updates = Vec::new();
-        for hv in cookie_headers {
-            let Ok(raw) = hv.to_str() else {
-                continue;
-            };
-            let mut segments = raw.split(';');
-            let Some(first_pair) = segments.next() else {
-                continue;
-            };
-            let Some((name, value)) = first_pair.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            let value = value.trim();
-            if name.is_empty() || !Self::is_allowed_cookie_name(name) {
-                continue;
-            }
-            let expired_by_max_age = segments.any(|attr| {
-                attr.split_once('=')
-                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("max-age"))
-                    .and_then(|(_, v)| v.trim().parse::<i64>().ok())
-                    .is_some_and(|secs| secs <= 0)
-            });
-            if expired_by_max_age {
-                updates.push((name.to_string(), String::new()));
-            } else {
-                updates.push((name.to_string(), value.to_string()));
-            }
-        }
+        let updates: Vec<(String, String)> = cookie_headers
+            .filter_map(|hv| hv.to_str().ok())
+            .filter_map(parse_allowed_set_cookie)
+            .collect();
         if updates.is_empty() {
             return;
         }
-        if let Ok(mut guard) = self.by_scope_host.write() {
-            let key = (scope.to_string(), host);
-            if !guard.contains_key(&key) && guard.len() >= MAX_SCOPED_HOST_JARS {
-                if let Some(victim) = guard.keys().next().cloned() {
-                    guard.remove(&victim);
-                }
+        let Ok(mut guard) = self.by_scope_host.write() else {
+            return;
+        };
+        let key = (scope.to_string(), host);
+        if !guard.contains_key(&key) && guard.len() >= MAX_SCOPED_HOST_JARS {
+            if let Some(victim) = guard.keys().next().cloned() {
+                guard.remove(&victim);
             }
-            let jar = guard.entry(key).or_default();
-            for (name, value) in updates {
-                if value.is_empty() {
-                    jar.remove(&name);
-                } else {
-                    jar.insert(name, value);
-                }
+        }
+        let jar = guard.entry(key).or_default();
+        for (name, value) in updates {
+            if value.is_empty() {
+                jar.remove(&name);
+            } else if jar.contains_key(&name) || jar.len() < MAX_COOKIES_PER_HOST {
+                jar.insert(name, value);
             }
         }
     }
 
+    #[cfg(test)]
     pub fn cookie_header_for_url(&self, scope: &str, url: &Url) -> Option<HeaderValue> {
+        self.merged_cookie_header_for_url(scope, url, None)
+    }
+
+    pub fn merged_cookie_header_for_url(
+        &self,
+        scope: &str,
+        url: &Url,
+        existing: Option<&str>,
+    ) -> Option<HeaderValue> {
+        let existing_trimmed = existing.map(str::trim).filter(|s| !s.is_empty());
+        let fallback = || existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
         if !Self::is_trusted_chatgpt_url(url) {
-            return None;
+            return fallback();
         }
-        let host = url.host_str()?.to_ascii_lowercase();
-        let guard = self.by_scope_host.read().ok()?;
-        let jar = guard.get(&(scope.to_string(), host))?;
-        if jar.is_empty() {
-            return None;
-        }
-        let mut keys: Vec<&String> = jar.keys().collect();
-        keys.sort();
+        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+            return fallback();
+        };
+        let Ok(guard) = self.by_scope_host.read() else {
+            return fallback();
+        };
+        let Some(jar) = guard
+            .get(&(scope.to_string(), host))
+            .filter(|j| !j.is_empty())
+        else {
+            return fallback();
+        };
+
+        let mut existing_names = HashSet::new();
         let mut joined = String::new();
-        for (i, k) in keys.iter().enumerate() {
-            if i > 0 {
+        if let Some(ex) = existing_trimmed {
+            for (k, _) in ex.split(';').filter_map(|pair| pair.split_once('=')) {
+                existing_names.insert(k.trim().to_string());
+            }
+            joined.push_str(ex.trim_end_matches(';').trim_end());
+        }
+
+        let mut keys: Vec<&String> = jar
+            .keys()
+            .filter(|k| !existing_names.contains(k.as_str()))
+            .collect();
+        keys.sort();
+        for k in keys {
+            if !joined.is_empty() {
                 joined.push_str("; ");
             }
             joined.push_str(k);
             joined.push('=');
-            joined.push_str(&jar[*k]);
+            joined.push_str(&jar[k]);
         }
         HeaderValue::from_str(&joined).ok()
     }
+}
+
+fn parse_allowed_set_cookie(raw: &str) -> Option<(String, String)> {
+    let mut segments = raw.split(';');
+    let (name, value) = segments.next()?.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() || !ChatGptCookieStore::is_allowed_cookie_name(name) {
+        return None;
+    }
+    let expired = segments.any(|attr| {
+        attr.split_once('=')
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case("max-age"))
+            .and_then(|(_, v)| v.trim().parse::<i64>().ok())
+            .is_some_and(|secs| secs <= 0)
+    });
+    if expired {
+        return Some((name.to_string(), String::new()));
+    }
+    let trimmed_val = value.trim();
+    if trimmed_val.len() > MAX_COOKIE_VALUE_BYTES {
+        return None;
+    }
+    Some((name.to_string(), trimmed_val.to_string()))
 }
 
 #[cfg(test)]
@@ -258,17 +282,33 @@ mod tests {
                 .unwrap(),
             "__cf_bm=bm_acct_b; __oailb=lb_acct_b"
         );
-        // Unrelated account C never sees account A or B cookies!
         assert!(store.cookie_header_for_url(&scope_c, &chatgpt).is_none());
+    }
 
-        let wss = Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
+    #[test]
+    fn enforces_per_host_cookie_count_and_value_size_limits() {
+        let store = ChatGptCookieStore::new();
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+
+        let oversize = format!("__cf_bm={}; Path=/", "x".repeat(MAX_COOKIE_VALUE_BYTES + 1));
+        let oversize_hv = [HeaderValue::from_str(&oversize).unwrap()];
+        store.set_cookies("acct:1", &mut oversize_hv.iter(), &chatgpt);
+        assert!(store.cookie_header_for_url("acct:1", &chatgpt).is_none());
+
+        let many: Vec<HeaderValue> = (0..40)
+            .map(|i| HeaderValue::from_str(&format!("cf_chl_{i}=v{i}; Path=/")).unwrap())
+            .collect();
+        store.set_cookies("acct:1", &mut many.iter(), &chatgpt);
+        let hdr = store.cookie_header_for_url("acct:1", &chatgpt).unwrap();
         assert_eq!(
-            store
-                .cookie_header_for_url(&scope_a, &wss)
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "__cf_bm=bm_acct_a; __oailb=lb_acct_a; cf_chl_2=chl3"
+            hdr.to_str().unwrap().split("; ").count(),
+            MAX_COOKIES_PER_HOST
         );
+
+        // Existing cookie key can still be updated even at capacity.
+        let update_hv = [HeaderValue::from_static("cf_chl_0=updated; Path=/")];
+        store.set_cookies("acct:1", &mut update_hv.iter(), &chatgpt);
+        let updated = store.cookie_header_for_url("acct:1", &chatgpt).unwrap();
+        assert!(updated.to_str().unwrap().contains("cf_chl_0=updated"));
     }
 }

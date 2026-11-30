@@ -15,8 +15,8 @@ use url::Url;
 
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::tls::{
-    check_and_resolve_url, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
-    is_tls_protocol_negotiation_error, load_custom_ca_pem,
+    cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
+    is_tls_protocol_negotiation_error, validate_url_policy,
 };
 use crate::zstd_frame::encode_zstd_frame;
 
@@ -34,8 +34,10 @@ struct PoolKey {
     scope: String,
     proxy: Option<String>,
     tls: TlsBackend,
+    custom_ca_hash: u64,
     follow_redirects: bool,
     allow_private: bool,
+    allow_private_proxy: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -65,6 +67,8 @@ pub struct HttpRequestSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpResponseMeta {
     pub status: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     pub headers: Vec<(String, String)>,
 }
 
@@ -124,17 +128,53 @@ fn build_redirect_policy(follow_redirects: bool, allow_private: bool) -> Policy 
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .trim_end_matches('.');
-            if is_blocked_hostname(host) {
+            if is_blocked_hostname(host) || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+            {
                 return attempt.error("private or non-public upstream address is not allowed");
-            }
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                if !is_public_ip(ip) {
-                    return attempt.error("private or non-public upstream address is not allowed");
-                }
             }
         }
         attempt.follow()
     })
+}
+
+/// Validates proxy URL scheme (`http`, `https`, `socks5`, `socks5h`) and enforces
+/// SSRF policy in memory while preserving `socks5` vs `socks5h` as configured.
+pub(crate) fn normalize_proxy_url(
+    raw: &str,
+    allow_private: bool,
+    allow_private_proxy: bool,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid proxy URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
+        other => return Err(format!("unsupported proxy scheme {other}")),
+    }
+    let normalized = format!("{}{}", parsed.scheme(), &trimmed[parsed.scheme().len()..]);
+    let final_url = Url::parse(&normalized).map_err(|e| format!("invalid proxy URL: {e}"))?;
+    validate_url_policy(&final_url, allow_private || allow_private_proxy, true)?;
+    Ok(normalized)
+}
+
+/// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
+/// prefixing `"connect failed: "` when `err.is_connect()` so Go `clitransport`'s
+/// `isPreWriteBridgeError` reliably classifies pre-write connection/proxy failures.
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut out = String::new();
+    if err.is_connect() {
+        out.push_str("connect failed: ");
+    }
+    out.push_str(&err.to_string());
+    let mut cur = std::error::Error::source(err);
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.is_empty() && !out.contains(&msg) {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        cur = src.source();
+    }
+    out
 }
 
 /// Account- and route-aware HTTP client pool aligned with `codex-rs/http-client`.
@@ -151,10 +191,6 @@ impl CodexHttpPool {
             clients: RwLock::new(HashMap::new()),
             rustls_origins: RwLock::new(HashSet::new()),
         }
-    }
-
-    pub fn cookies(&self) -> &Arc<ChatGptCookieStore> {
-        &self.cookies
     }
 
     fn origin_key(url: &Url) -> String {
@@ -176,37 +212,56 @@ impl CodexHttpPool {
             return TlsBackend::Rustls;
         }
         let key = (Self::origin_key(url), proxy.clone());
-        if let Ok(guard) = self.rustls_origins.read() {
-            if guard.contains(&key) {
-                return TlsBackend::Rustls;
-            }
+        let uses_rustls = self
+            .rustls_origins
+            .read()
+            .map(|g| g.contains(&key))
+            .unwrap_or(false);
+        if uses_rustls {
+            TlsBackend::Rustls
+        } else {
+            TlsBackend::NativeDefault
         }
-        TlsBackend::NativeDefault
     }
 
     fn mark_rustls_fallback(&self, url: &Url, proxy: &Option<String>) {
-        if let Ok(mut guard) = self.rustls_origins.write() {
-            let key = (Self::origin_key(url), proxy.clone());
-            if !guard.contains(&key) && guard.len() >= MAX_RUSTLS_FALLBACK_ORIGINS {
-                if let Some(victim) = guard.iter().next().cloned() {
-                    guard.remove(&victim);
-                }
+        let Ok(mut guard) = self.rustls_origins.write() else {
+            return;
+        };
+        let key = (Self::origin_key(url), proxy.clone());
+        if !guard.contains(&key) && guard.len() >= MAX_RUSTLS_FALLBACK_ORIGINS {
+            if let Some(victim) = guard.iter().next().cloned() {
+                guard.remove(&victim);
             }
-            guard.insert(key);
         }
+        guard.insert(key);
+    }
+
+    fn lookup_cached_client(&self, key: &PoolKey) -> Option<reqwest::Client> {
+        self.clients.read().ok()?.get(key).cloned()
+    }
+
+    fn store_cached_client(&self, key: PoolKey, client: reqwest::Client) {
+        let Ok(mut guard) = self.clients.write() else {
+            return;
+        };
+        if !guard.contains_key(&key) && guard.len() >= MAX_POOLED_CLIENTS {
+            if let Some(victim) = guard.keys().next().cloned() {
+                guard.remove(&victim);
+            }
+        }
+        guard.insert(key, client);
     }
 
     fn get_or_build_client(
         &self,
         key: PoolKey,
-        custom_ca: Option<&[u8]>,
+        custom_certs: &[reqwest::Certificate],
         cache_client: bool,
     ) -> Result<reqwest::Client, String> {
-        if cache_client && custom_ca.is_none() {
-            if let Ok(guard) = self.clients.read() {
-                if let Some(client) = guard.get(&key) {
-                    return Ok(client.clone());
-                }
+        if cache_client {
+            if let Some(client) = self.lookup_cached_client(&key) {
+                return Ok(client);
             }
         }
 
@@ -221,7 +276,11 @@ impl CodexHttpPool {
             Some(proxy_url) => {
                 let proxy = reqwest::Proxy::all(proxy_url)
                     .map_err(|e| format!("invalid proxy URL: {e}"))?;
-                builder.proxy(proxy)
+                builder
+                    .proxy(proxy)
+                    .dns_resolver(Arc::new(GuardedDnsResolver {
+                        allow_private: key.allow_private || key.allow_private_proxy,
+                    }))
             }
             None => builder
                 .no_proxy()
@@ -233,12 +292,8 @@ impl CodexHttpPool {
         if key.tls == TlsBackend::Rustls {
             ensure_rustls_crypto_provider();
             builder = builder.use_rustls_tls();
-            if let Some(pem) = custom_ca {
-                let certs = reqwest::Certificate::from_pem_bundle(pem)
-                    .map_err(|e| format!("load custom CA PEM bundle: {e}"))?;
-                for cert in certs {
-                    builder = builder.add_root_certificate(cert);
-                }
+            for cert in custom_certs {
+                builder = builder.add_root_certificate(cert.clone());
             }
         }
 
@@ -246,15 +301,8 @@ impl CodexHttpPool {
             .build()
             .map_err(|e| format!("build reqwest client: {e}"))?;
 
-        if cache_client && custom_ca.is_none() {
-            if let Ok(mut guard) = self.clients.write() {
-                if !guard.contains_key(&key) && guard.len() >= MAX_POOLED_CLIENTS {
-                    if let Some(victim) = guard.keys().next().cloned() {
-                        guard.remove(&victim);
-                    }
-                }
-                guard.insert(key, client.clone());
-            }
+        if cache_client {
+            self.store_cached_client(key, client.clone());
         }
         Ok(client)
     }
@@ -268,23 +316,20 @@ impl CodexHttpPool {
         if !matches!(parsed_url.scheme(), "http" | "https") {
             return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()));
         }
-        let proxy = spec
+        let proxy = match spec
             .proxy
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        if let Some(ref p) = proxy {
-            let proxy_parsed = Url::parse(p).map_err(|e| format!("invalid proxy URL: {e}"))?;
-            check_and_resolve_url(
-                &proxy_parsed,
-                spec.allow_private || spec.allow_private_proxy,
-                false,
-                true,
-            )
-            .await?;
-        }
-        check_and_resolve_url(&parsed_url, spec.allow_private, proxy.is_some(), false).await?;
+        {
+            Some(raw_proxy) => Some(normalize_proxy_url(
+                raw_proxy,
+                spec.allow_private,
+                spec.allow_private_proxy,
+            )?),
+            None => None,
+        };
+        validate_url_policy(&parsed_url, spec.allow_private, false)?;
 
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
@@ -293,7 +338,7 @@ impl CodexHttpPool {
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
         let mut has_accept_encoding = false;
-        let mut has_cookie = false;
+        let mut existing_cookies: Vec<String> = Vec::new();
         for (name, value) in &spec.headers {
             let hn = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
@@ -302,7 +347,11 @@ impl CodexHttpPool {
             } else if hn == header::ACCEPT_ENCODING {
                 has_accept_encoding = true;
             } else if hn == header::COOKIE {
-                has_cookie = true;
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    existing_cookies.push(trimmed.to_string());
+                }
+                continue;
             }
             let hv = HeaderValue::from_str(value)
                 .map_err(|e| format!("invalid header value for {name:?}: {e}"))?;
@@ -317,33 +366,46 @@ impl CodexHttpPool {
             };
             header_map.insert(header::ACCEPT_ENCODING, ae);
         }
-        if !has_cookie && !spec.ephemeral {
-            if let Some(cookie_hv) = self.cookies.cookie_header_for_url(&scope, &parsed_url) {
-                header_map.insert(header::COOKIE, cookie_hv);
-            }
+
+        let joined_existing_cookie =
+            (!existing_cookies.is_empty()).then(|| existing_cookies.join("; "));
+        let resolved_cookie = if spec.ephemeral {
+            joined_existing_cookie
+                .as_deref()
+                .and_then(|ex| HeaderValue::from_str(ex).ok())
+        } else {
+            self.cookies.merged_cookie_header_for_url(
+                &scope,
+                &parsed_url,
+                joined_existing_cookie.as_deref(),
+            )
+        };
+        if let Some(cookie_hv) = resolved_cookie {
+            header_map.insert(header::COOKIE, cookie_hv);
         }
 
         let final_body =
             if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body) {
-                let compressed = encode_zstd_frame(&body);
                 header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-                Bytes::from(compressed)
+                Bytes::from(encode_zstd_frame(&body))
             } else {
                 body
             };
 
-        let custom_ca = load_custom_ca_pem()?;
-        let initial_tls = self.select_tls_backend(&parsed_url, &proxy, custom_ca.is_some());
+        let custom_ca = cached_custom_ca();
+        let initial_tls = self.select_tls_backend(&parsed_url, &proxy, !custom_ca.is_empty());
         let cache_client = !spec.ephemeral;
         let client = self.get_or_build_client(
             PoolKey {
                 scope: scope.clone(),
                 proxy: proxy.clone(),
                 tls: initial_tls,
+                custom_ca_hash: custom_ca.hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
+                allow_private_proxy: spec.allow_private_proxy,
             },
-            custom_ca.as_deref(),
+            &custom_ca.certs,
             cache_client,
         )?;
 
@@ -360,7 +422,10 @@ impl CodexHttpPool {
             Err(err)
                 if initial_tls == TlsBackend::NativeDefault
                     && err.is_connect()
-                    && is_tls_protocol_negotiation_error(&format!("{err:?} {err}")) =>
+                    && is_tls_protocol_negotiation_error(&format!(
+                        "{err:?} {}",
+                        format_reqwest_error(&err)
+                    )) =>
             {
                 self.mark_rustls_fallback(&parsed_url, &proxy);
                 let fallback_client = self.get_or_build_client(
@@ -368,17 +433,19 @@ impl CodexHttpPool {
                         scope: scope.clone(),
                         proxy,
                         tls: TlsBackend::Rustls,
+                        custom_ca_hash: custom_ca.hash,
                         follow_redirects: spec.follow_redirects,
                         allow_private: spec.allow_private,
+                        allow_private_proxy: spec.allow_private_proxy,
                     },
-                    custom_ca.as_deref(),
+                    &custom_ca.certs,
                     cache_client,
                 )?;
                 send_once(fallback_client)
                     .await
-                    .map_err(|e| format!("upstream request failed after rustls fallback: {e}"))?
+                    .map_err(|e| format!("{} (after rustls fallback)", format_reqwest_error(&e)))?
             }
-            Err(err) => return Err(format!("upstream request failed: {err}")),
+            Err(err) => return Err(format_reqwest_error(&err)),
         };
 
         if !spec.ephemeral {
@@ -395,21 +462,19 @@ pub async fn read_decoded_body(resp: reqwest::Response) -> Result<Vec<u8>, Strin
         .headers()
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("gzip"))
-        .unwrap_or(false);
+        .is_some_and(|s| s.eq_ignore_ascii_case("gzip"));
     let raw = resp
         .bytes()
         .await
-        .map_err(|e| format!("read upstream response body: {e}"))?;
-    if is_gzip {
-        let mut dec = MultiGzDecoder::new(Cursor::new(raw));
-        let mut out = Vec::new();
-        dec.read_to_end(&mut out)
-            .map_err(|e| format!("gunzip upstream response: {e}"))?;
-        Ok(out)
-    } else {
-        Ok(raw.to_vec())
+        .map_err(|e| format!("read upstream response body: {}", format_reqwest_error(&e)))?;
+    if !is_gzip {
+        return Ok(raw.to_vec());
     }
+    let mut dec = MultiGzDecoder::new(Cursor::new(raw));
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)
+        .map_err(|e| format!("gunzip upstream response: {e}"))?;
+    Ok(out)
 }
 
 fn should_compress_zstd(
@@ -425,13 +490,24 @@ fn should_compress_zstd(
     spec.compress_zstd || url.path().ends_with("/backend-api/codex/responses")
 }
 
+fn is_hop_by_hop_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "upgrade"
+    )
+}
+
 pub fn response_headers_vec(headers: &HeaderMap) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(headers.len());
     for (name, value) in headers {
-        if matches!(
-            *name,
-            header::TRANSFER_ENCODING | header::CONTENT_LENGTH | header::CONNECTION
-        ) {
+        if is_hop_by_hop_header(name) {
             continue;
         }
         if let Ok(s) = value.to_str() {
@@ -477,5 +553,81 @@ mod tests {
             true,
             &body
         ));
+    }
+
+    #[test]
+    fn preserves_socks5_and_socks5h_and_rejects_bad_proxy_schemes() {
+        assert_eq!(
+            normalize_proxy_url("socks5://user:pass@127.0.0.1:1080", false, true).unwrap(),
+            "socks5://user:pass@127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy_url("SOCKS5://[::1]:1080", false, true).unwrap(),
+            "socks5://[::1]:1080"
+        );
+        assert_eq!(
+            normalize_proxy_url("SOCKS5H://user:pass@127.0.0.1:1080", false, true).unwrap(),
+            "socks5h://user:pass@127.0.0.1:1080"
+        );
+        assert!(normalize_proxy_url("socks5://127.0.0.1:1080", false, false).is_err());
+        assert!(normalize_proxy_url("socks4://1.1.1.1:1080", true, true).is_err());
+        assert!(normalize_proxy_url("ftp://1.1.1.1:21", true, true).is_err());
+    }
+
+    #[test]
+    fn response_headers_vec_strips_hop_by_hop_and_preserves_content_length() {
+        let mut hm = HeaderMap::new();
+        hm.insert(header::CONTENT_LENGTH, HeaderValue::from_static("42"));
+        hm.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        for h in [
+            "transfer-encoding",
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailers",
+            "upgrade",
+        ] {
+            hm.insert(
+                HeaderName::from_bytes(h.as_bytes()).unwrap(),
+                HeaderValue::from_static("drop"),
+            );
+        }
+        let pairs = response_headers_vec(&hm);
+        assert!(pairs
+            .iter()
+            .any(|(k, v)| k == "content-length" && v == "42"));
+        assert!(pairs
+            .iter()
+            .any(|(k, v)| k == "content-type" && v == "application/json"));
+        assert_eq!(pairs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn format_reqwest_error_prefixes_connect_failed_and_includes_source_chain() {
+        let tmp_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = tmp_listener.local_addr().unwrap();
+        drop(tmp_listener);
+
+        let pool = CodexHttpPool::new(Arc::new(ChatGptCookieStore::new()));
+        let spec = HttpRequestSpec {
+            method: "GET".to_string(),
+            url: format!("http://{closed_addr}/healthz"),
+            allow_private: true,
+            ..Default::default()
+        };
+        let err = pool.execute(&spec, Bytes::new()).await.unwrap_err();
+        assert!(
+            err.starts_with("connect failed: "),
+            "expected 'connect failed: ' prefix, got: {err}"
+        );
+        assert!(
+            err.matches(": ").count() >= 2,
+            "expected causal chain in error, got: {err}"
+        );
     }
 }

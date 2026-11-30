@@ -1226,6 +1226,8 @@ var HostPermissionRisk = map[string]string{
 	"ui.native":           RiskCritical,
 	"users.write":         RiskCritical,
 	"db.core_read":        RiskCritical, // database.access: access to tables outside the plugin
+	"exec":                RiskCritical, // execute helper binaries bundled inside the plugin package
+	"net.direct":          RiskCritical, // direct outbound network sockets without kernel seccomp blocking
 }
 
 // Values of Endpoint.Kind.

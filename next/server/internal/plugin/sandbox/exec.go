@@ -45,6 +45,7 @@ type execOptions struct {
 	Seccomp       bool
 	Nice          int
 	KeepEnv       []string
+	ExecBinaries  []string // helper binaries granted by "exec" (Landlock grants read+execute)
 	Binary        string
 	Args          []string
 	DataDir       string // data directory of a plugin granted "fs.data" (Landlock grants it)
@@ -64,6 +65,12 @@ func parseExecArgs(args []string, stderr io.Writer) (*execOptions, error) {
 	fs.BoolVar(&o.Seccomp, "seccomp", false, "install the seccomp filter (Linux)")
 	fs.IntVar(&o.Nice, "nice", DefaultNice, "added to the nice value")
 	fs.StringVar(&keep, "keep-env", "", "comma separated SUB2API_* variables passed to the plugin")
+	fs.Func("exec-bin", "helper executable path granted by exec (repeatable, Landlock)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			o.ExecBinaries = append(o.ExecBinaries, v)
+		}
+		return nil
+	})
 	fs.StringVar(&o.DataDir, "data-dir", "", "data directory the plugin may read and write (Landlock)")
 	fs.BoolVar(&o.CACerts, "ca-certs", false, "let the plugin read the CA certificates (Landlock)")
 	fs.BoolVar(&o.Landlock, "landlock", false, "restrict files, sockets and signals with Landlock (Linux 5.13+)")
@@ -109,6 +116,7 @@ var pluginEnvAllowed = map[string]bool{
 	protocol.EnvPluginVersion:         true,
 	protocol.EnvStrictNetwork:         true,
 	protocol.EnvDataDir:               true,
+	protocol.EnvExecBinDir:            true,
 }
 
 // buildEnv filters the inherited environment and adds the Go runtime

@@ -4,13 +4,13 @@ use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY, SHA256};
 use serde_json::{json, Map, Value};
 
 use crate::auth::{StoredAccount, DEFAULT_CHATGPT_BASE};
+use crate::cookies::hex_encode;
 use crate::env_info::{default_sandbox, sandbox_for_user_agent, CODEX_VERSION};
 
 pub const OFFICIAL_BETA_FEATURES: &str = "remote_compaction_v2";
 pub const OFFICIAL_EXCLUDE: &str = "tools,usage.attribution";
 pub const OFFICIAL_EXCLUDE_STREAM_FIELDS: &str =
     "delta.sequence_number,reasoning.added.encrypted_content";
-pub const WEBSOCKET_BETA_HEADER: &str = "responses_websockets=2026-02-06";
 pub const DEFAULT_TEST_MODEL: &str = "gpt-6-luna";
 pub const DEFAULT_RESPONSES_MODEL: &str = "gpt-6-sol";
 
@@ -51,6 +51,8 @@ const UNSUPPORTED_FIELDS: &[&str] = &[
     "response_format",
     "seed",
     "web_search_options",
+    "previous_response_id",
+    "generate",
 ];
 
 const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
@@ -82,6 +84,7 @@ pub struct TurnIdentity {
     pub salt: String,
     pub now_ms: i64,
     pub raw_client_thread_id: String,
+    pub session_prefix: String,
     pub sandbox: &'static str,
     pub explicit_sandbox: Option<&'static str>,
     pub installation_id: String,
@@ -114,28 +117,19 @@ pub struct BuiltCodexRequest {
     pub model: String,
 }
 
-pub fn normalize_responses_url(base_url: Option<&str>, ws: bool) -> String {
+pub fn normalize_responses_url(base_url: Option<&str>) -> String {
     let base = base_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_CHATGPT_BASE)
         .trim_end_matches('/');
-    let full = if base.ends_with("/responses") {
+    if base.ends_with("/responses") {
         base.to_string()
     } else if base.ends_with("/backend-api/codex") || base.ends_with("/v1") {
         format!("{base}/responses")
     } else {
         format!("{base}/backend-api/codex/responses")
-    };
-    if ws {
-        if let Some(rest) = full.strip_prefix("https://") {
-            return format!("wss://{rest}");
-        }
-        if let Some(rest) = full.strip_prefix("http://") {
-            return format!("ws://{rest}");
-        }
     }
-    full
 }
 
 fn unix_now_ms() -> i64 {
@@ -153,8 +147,7 @@ fn format_uuid_bytes(b: &[u8; 16]) -> String {
 }
 
 fn parse_uuid_bytes(s: &str) -> Option<([u8; 16], u8)> {
-    let s = s.trim();
-    let bytes = s.as_bytes();
+    let bytes = s.trim().as_bytes();
     if bytes.len() != 36
         || bytes[8] != b'-'
         || bytes[13] != b'-'
@@ -183,10 +176,7 @@ fn parse_uuid_bytes(s: &str) -> Option<([u8; 16], u8)> {
         let lo = hex_val(compact[2 * i + 1])?;
         out[i] = (hi << 4) | lo;
     }
-    if (out[8] & 0xc0) != 0x80 {
-        return None;
-    }
-    Some((out, out[6] >> 4))
+    ((out[8] & 0xc0) == 0x80).then_some((out, out[6] >> 4))
 }
 
 fn extract_uuidv7_ts_ms(b: &[u8; 16]) -> i64 {
@@ -243,11 +233,7 @@ fn account_fixed_salt(saved_install_id: &str) -> (String, String) {
         &SHA256,
         format!("sub2api-codex-salt:v1:{base_inst}").as_bytes(),
     );
-    let mut hex = String::with_capacity(32);
-    for &b in &sum.as_ref()[..16] {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    (hex, base_inst)
+    (hex_encode(&sum.as_ref()[..16]), base_inst)
 }
 
 fn salted_uuid_v4(salt: &str, domain: &str, raw: &str) -> String {
@@ -289,15 +275,7 @@ fn salted_entity_uuid_v7(salt: &str, raw: &str, explicit_ts_ms: i64, now_ms: i64
     let sum = digest(&SHA256, format!("{salt}:0:entity:{canon}").as_bytes());
     let sb = sum.as_ref();
     if ts_ms == 0 {
-        if explicit_ts_ms >= MIN_PLAUSIBLE_UUIDV7_MS {
-            ts_ms = explicit_ts_ms;
-        } else {
-            let rnd = u32::from_be_bytes([sb[0], sb[1], sb[2], sb[3]]) as i64;
-            ts_ms = FALLBACK_EPOCH_2026_MS + (rnd % FALLBACK_SPAN_MS);
-            if now_ms >= MIN_PLAUSIBLE_UUIDV7_MS && ts_ms > now_ms - 60_000 {
-                ts_ms = now_ms - 60_000;
-            }
-        }
+        ts_ms = resolve_fallback_uuidv7_ts(sb, explicit_ts_ms, now_ms);
     }
     let mut out = [0u8; 16];
     out.copy_from_slice(&sb[..16]);
@@ -305,6 +283,19 @@ fn salted_entity_uuid_v7(salt: &str, raw: &str, explicit_ts_ms: i64, now_ms: i64
     out[6] = (out[6] & 0x0f) | 0x70;
     out[8] = (out[8] & 0x3f) | 0x80;
     format_uuid_bytes(&out)
+}
+
+fn resolve_fallback_uuidv7_ts(sb: &[u8], explicit_ts_ms: i64, now_ms: i64) -> i64 {
+    if explicit_ts_ms >= MIN_PLAUSIBLE_UUIDV7_MS {
+        return explicit_ts_ms;
+    }
+    let rnd = u32::from_be_bytes([sb[0], sb[1], sb[2], sb[3]]) as i64;
+    let candidate = FALLBACK_EPOCH_2026_MS + (rnd % FALLBACK_SPAN_MS);
+    if now_ms >= MIN_PLAUSIBLE_UUIDV7_MS && candidate > now_ms - 60_000 {
+        now_ms - 60_000
+    } else {
+        candidate
+    }
 }
 
 fn split_prefixed_session_key(raw: &str) -> Option<(&str, &str)> {
@@ -325,13 +316,12 @@ fn split_prefixed_session_key(raw: &str) -> Option<(&str, &str)> {
 }
 
 fn salt_session_or_prefixed_id(salt: &str, raw: &str, explicit_ts_ms: i64, now_ms: i64) -> String {
-    if let Some((prefix, rhs)) = split_prefixed_session_key(raw) {
-        format!(
+    match split_prefixed_session_key(raw) {
+        Some((prefix, rhs)) => format!(
             "{prefix}:{}",
             salted_entity_uuid_v7(salt, rhs, explicit_ts_ms, now_ms)
-        )
-    } else {
-        salted_entity_uuid_v7(salt, raw, explicit_ts_ms, now_ms)
+        ),
+        None => salted_entity_uuid_v7(salt, raw, explicit_ts_ms, now_ms),
     }
 }
 
@@ -353,11 +343,7 @@ fn body_digest_seed(raw: &[u8]) -> String {
     input.extend_from_slice(format!("{}:", raw.len()).as_bytes());
     input.extend_from_slice(sample);
     let sum = digest(&SHA256, &input);
-    let mut hex = String::with_capacity(32);
-    for &b in &sum.as_ref()[..16] {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
+    hex_encode(&sum.as_ref()[..16])
 }
 
 pub fn derive_turn_identity(
@@ -381,11 +367,11 @@ pub fn derive_turn_identity_at(
     let cm = parsed.as_ref().and_then(|v| v.get("client_metadata"));
     let tm: Option<Value> = cm
         .and_then(|c| c.get("x-codex-turn-metadata"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
 
-    let cm_str = |k: &str| cm.and_then(|c| c.get(k)).and_then(|v| v.as_str());
-    let tm_str = |k: &str| tm.as_ref().and_then(|t| t.get(k)).and_then(|v| v.as_str());
+    let cm_str = |k: &str| cm.and_then(|c| c.get(k)).and_then(Value::as_str);
+    let tm_str = |k: &str| tm.as_ref().and_then(|t| t.get(k)).and_then(Value::as_str);
 
     let client_inst =
         first_non_empty(&[cm_str("x-codex-installation-id"), tm_str("installation_id")]);
@@ -410,7 +396,7 @@ pub fn derive_turn_identity_at(
         parsed
             .as_ref()
             .and_then(|v| v.get("prompt_cache_key"))
-            .and_then(|v| v.as_str()),
+            .and_then(Value::as_str),
         conv_hint,
     ]);
 
@@ -476,7 +462,7 @@ pub fn derive_turn_identity_at(
         .or_else(|| {
             tm.as_ref()
                 .and_then(|t| t.get("window_number"))
-                .and_then(|v| v.as_u64())
+                .and_then(Value::as_u64)
         })
         .unwrap_or(0);
     let window_id = format!("{thread_id}:{window_number}");
@@ -493,16 +479,18 @@ pub fn derive_turn_identity_at(
         }
     };
 
+    let mut eff_session_prefix = sess_prefixed
+        .map(|(pfx, _)| pfx.to_string())
+        .unwrap_or_default();
     let mut prompt_cache_key = session_id.clone();
     let mut header_session_id = session_id.clone();
-    if let Some((sess_pfx, _)) = sess_prefixed {
-        if client_pck.is_none() {
-            prompt_cache_key = format!("{sess_pfx}:{session_id}");
-            header_session_id = prompt_cache_key.clone();
-        }
+    if let Some((sess_pfx, _)) = sess_prefixed.filter(|_| client_pck.is_none()) {
+        prompt_cache_key = format!("{sess_pfx}:{session_id}");
+        header_session_id = prompt_cache_key.clone();
     }
     if let Some(pck) = client_pck {
         if let Some((pfx, _)) = split_prefixed_session_key(pck) {
+            eff_session_prefix = pfx.to_string();
             prompt_cache_key = salt_session_or_prefixed_id(&salt, pck, 0, now_ms);
             let sa_str = subagent.as_deref().unwrap_or_default();
             if sa_str.is_empty()
@@ -512,10 +500,8 @@ pub fn derive_turn_identity_at(
             {
                 header_session_id = prompt_cache_key.clone();
             }
-        } else if let Some(cs) = client_sess {
-            if pck != cs {
-                prompt_cache_key = salt_session_or_prefixed_id(&salt, pck, 0, now_ms);
-            }
+        } else if client_sess.is_some_and(|cs| pck != cs) {
+            prompt_cache_key = salt_session_or_prefixed_id(&salt, pck, 0, now_ms);
         }
     }
 
@@ -523,6 +509,7 @@ pub fn derive_turn_identity_at(
         salt,
         now_ms,
         raw_client_thread_id: client_thr.unwrap_or_default().to_string(),
+        session_prefix: eff_session_prefix,
         sandbox: default_sandbox(),
         explicit_sandbox: None,
         installation_id: inst,
@@ -545,12 +532,8 @@ fn valid_turn_start_ms(v: &Value) -> Option<i64> {
     if let Some(i) = v.as_i64() {
         return (i >= MIN_PLAUSIBLE_UUIDV7_MS).then_some(i);
     }
-    if let Some(f) = v.as_f64() {
-        if f.is_finite() && f >= MIN_PLAUSIBLE_UUIDV7_MS as f64 && f < 1e16 {
-            return Some(f as i64);
-        }
-    }
-    None
+    let f = v.as_f64()?;
+    (f.is_finite() && f >= MIN_PLAUSIBLE_UUIDV7_MS as f64 && f < 1e16).then_some(f as i64)
 }
 
 /// Escapes all non-ASCII characters (`> 0x7f`) as lowercase `\uXXXX` UTF-16
@@ -573,19 +556,6 @@ pub fn to_ascii_json_string(s: &str) -> String {
     out
 }
 
-pub fn build_turn_metadata_json(ids: &TurnIdentity, model: &str, reasoning_effort: &str) -> String {
-    let (hdr, _) = merge_turn_metadata_map(
-        Map::new(),
-        ids,
-        ids.salted_parent_thread.as_deref(),
-        ids.salted_parent_turn.as_deref(),
-        ids.salted_root_turn.as_deref(),
-        model,
-        reasoning_effort,
-    );
-    hdr
-}
-
 pub struct MergedMetadata {
     pub header_turn_meta: String,
     pub client_metadata: Map<String, Value>,
@@ -593,8 +563,15 @@ pub struct MergedMetadata {
     pub parent_thread_id: Option<String>,
     pub turn_state: Option<String>,
     pub responses_lite: bool,
+    pub memgen_request: bool,
     pub traceparent: Option<String>,
     pub tracestate: Option<String>,
+}
+
+struct SaltedLineage<'a> {
+    parent_thread: Option<&'a str>,
+    parent_turn: Option<&'a str>,
+    root_turn: Option<&'a str>,
 }
 
 fn trim_workspace_remotes_to_origin(cp: &mut Map<String, Value>) -> bool {
@@ -718,19 +695,16 @@ fn fit_turn_metadata_ascii(
     encode(&minimal)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn merge_turn_metadata_map(
     mut map: Map<String, Value>,
     ids: &TurnIdentity,
-    salted_parent_thread: Option<&str>,
-    salted_parent_turn: Option<&str>,
-    salted_root_turn: Option<&str>,
+    lineage: SaltedLineage<'_>,
     model: &str,
     reasoning_effort: &str,
 ) -> (String, String) {
     let req_kind = map
         .get("request_kind")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("turn")
@@ -778,7 +752,7 @@ fn merge_turn_metadata_map(
     }
     map.insert("turn_id".to_string(), Value::String(ids.turn_id.clone()));
 
-    if let Some(pt) = salted_parent_thread {
+    if let Some(pt) = lineage.parent_thread {
         map.insert(
             "parent_thread_id".to_string(),
             Value::String(pt.to_string()),
@@ -786,7 +760,7 @@ fn merge_turn_metadata_map(
         map.remove("forked_from_thread_id");
     } else if let Some(f) = map
         .get("forked_from_thread_id")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
@@ -796,10 +770,10 @@ fn merge_turn_metadata_map(
             Value::String(salted_entity_uuid_v7(&ids.salt, &f, 0, ids.now_ms)),
         );
     }
-    if let Some(ptu) = salted_parent_turn {
+    if let Some(ptu) = lineage.parent_turn {
         map.insert("parent_turn_id".to_string(), Value::String(ptu.to_string()));
     }
-    if let Some(rtu) = salted_root_turn {
+    if let Some(rtu) = lineage.root_turn {
         map.insert("root_turn_id".to_string(), Value::String(rtu.to_string()));
     }
 
@@ -816,6 +790,7 @@ fn merge_turn_metadata_map(
             );
         }
     }
+
     let eff_sandbox = if ids.sandbox.is_empty() {
         default_sandbox()
     } else {
@@ -823,7 +798,7 @@ fn merge_turn_metadata_map(
     };
     let existing_sb = map
         .get("sandbox")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
@@ -832,13 +807,12 @@ fn merge_turn_metadata_map(
             "sandbox".to_string(),
             Value::String(eff_sandbox.to_string()),
         );
-    } else if let Some(exp_sb) = ids.explicit_sandbox {
-        if matches!(existing_sb.as_str(), "seatbelt" | "windows" | "landlock")
-            && existing_sb != exp_sb
-        {
-            map.insert("sandbox".to_string(), Value::String(exp_sb.to_string()));
-        }
+    } else if let Some(exp_sb) = ids.explicit_sandbox.filter(|&exp| {
+        matches!(existing_sb.as_str(), "seatbelt" | "windows" | "landlock") && existing_sb != exp
+    }) {
+        map.insert("sandbox".to_string(), Value::String(exp_sb.to_string()));
     }
+
     if !is_memory {
         map.entry("auto_review_enabled".to_string())
             .or_insert(Value::Bool(false));
@@ -862,13 +836,19 @@ fn merge_turn_metadata_map(
     (header_tm, body_tm)
 }
 
+fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 pub fn merge_client_metadata(
     existing: Option<Value>,
     ids: &TurnIdentity,
     model: &str,
     reasoning_effort: &str,
     inferred_lite: bool,
-    ws: bool,
 ) -> MergedMetadata {
     let mut cm = Map::new();
     let mut raw_tm: Option<String> = None;
@@ -883,33 +863,24 @@ pub fn merge_client_metadata(
             if key.is_empty() {
                 continue;
             }
+            let trimmed_val = val_str.trim();
             match key {
                 "x-codex-installation-id"
                 | "session_id"
                 | "thread_id"
                 | "turn_id"
                 | "x-codex-window-id" => {}
-                "x-codex-turn-metadata" => {
-                    raw_tm = Some(val_str.to_string());
+                "x-codex-turn-metadata" => raw_tm = Some(val_str.to_string()),
+                "x-codex-parent-thread-id" if !trimmed_val.is_empty() => {
+                    raw_parent_thread = Some(trimmed_val.to_string());
                 }
-                "x-codex-parent-thread-id" => {
-                    let t = val_str.trim();
-                    if !t.is_empty() {
-                        raw_parent_thread = Some(t.to_string());
-                    }
+                "parent_turn_id" if !trimmed_val.is_empty() => {
+                    raw_parent_turn = Some(trimmed_val.to_string());
                 }
-                "parent_turn_id" => {
-                    let t = val_str.trim();
-                    if !t.is_empty() {
-                        raw_parent_turn = Some(t.to_string());
-                    }
+                "root_turn_id" if !trimmed_val.is_empty() => {
+                    raw_root_turn = Some(trimmed_val.to_string());
                 }
-                "root_turn_id" => {
-                    let t = val_str.trim();
-                    if !t.is_empty() {
-                        raw_root_turn = Some(t.to_string());
-                    }
-                }
+                "x-codex-parent-thread-id" | "parent_turn_id" | "root_turn_id" => {}
                 _ => {
                     cm.insert(key.to_string(), Value::String(val_str.to_string()));
                 }
@@ -927,84 +898,54 @@ pub fn merge_client_metadata(
         })
         .unwrap_or_default();
 
-    let salted_parent_thread = ids.salted_parent_thread.clone().or_else(|| {
-        raw_parent_thread
-            .or_else(|| {
-                tm_map
-                    .get("parent_thread_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
+    let resolve_salted_id =
+        |precomputed: &Option<String>, raw_opt: Option<String>, tm_key: &str| {
+            precomputed.clone().or_else(|| {
+                raw_opt
+                    .or_else(|| non_empty_trimmed(tm_map.get(tm_key)))
+                    .map(|p| salted_entity_uuid_v7(&ids.salt, &p, 0, ids.now_ms))
             })
-            .map(|p| salted_entity_uuid_v7(&ids.salt, &p, 0, ids.now_ms))
-    });
-    let salted_parent_turn = ids.salted_parent_turn.clone().or_else(|| {
-        raw_parent_turn
-            .or_else(|| {
-                tm_map
-                    .get("parent_turn_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .map(|p| salted_entity_uuid_v7(&ids.salt, &p, 0, ids.now_ms))
-    });
-    let salted_root_turn = ids.salted_root_turn.clone().or_else(|| {
-        raw_root_turn
-            .or_else(|| {
-                tm_map
-                    .get("root_turn_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .map(|p| salted_entity_uuid_v7(&ids.salt, &p, 0, ids.now_ms))
-    });
+        };
+
+    let salted_parent_thread = resolve_salted_id(
+        &ids.salted_parent_thread,
+        raw_parent_thread,
+        "parent_thread_id",
+    );
+    let salted_parent_turn =
+        resolve_salted_id(&ids.salted_parent_turn, raw_parent_turn, "parent_turn_id");
+    let salted_root_turn = resolve_salted_id(&ids.salted_root_turn, raw_root_turn, "root_turn_id");
 
     let (header_turn_meta, body_turn_meta) = merge_turn_metadata_map(
         tm_map,
         ids,
-        salted_parent_thread.as_deref(),
-        salted_parent_turn.as_deref(),
-        salted_root_turn.as_deref(),
+        SaltedLineage {
+            parent_thread: salted_parent_thread.as_deref(),
+            parent_turn: salted_parent_turn.as_deref(),
+            root_turn: salted_root_turn.as_deref(),
+        },
         model,
         reasoning_effort,
     );
 
-    let subagent = ids.subagent.clone().or_else(|| {
-        cm.get("x-openai-subagent")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    });
-    let turn_state = cm
-        .get("x-codex-turn-state")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let responses_lite = inferred_lite
-        || cm
-            .get("ws_request_header_x_openai_internal_codex_responses_lite")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-    let traceparent = first_non_empty(&[
-        cm.get("ws_request_header_traceparent")
-            .and_then(|v| v.as_str()),
-        cm.get("traceparent").and_then(|v| v.as_str()),
-    ])
-    .map(ToString::to_string);
-    let tracestate = first_non_empty(&[
-        cm.get("ws_request_header_tracestate")
-            .and_then(|v| v.as_str()),
-        cm.get("tracestate").and_then(|v| v.as_str()),
-    ])
-    .map(ToString::to_string);
+    let subagent = ids
+        .subagent
+        .clone()
+        .or_else(|| non_empty_trimmed(cm.get("x-openai-subagent")));
+    let turn_state = non_empty_trimmed(cm.get("x-codex-turn-state"));
+    let is_truthy = |key: &str| {
+        cm.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+    };
+    let responses_lite = inferred_lite || is_truthy("x-openai-internal-codex-responses-lite");
+    let memgen_request = ids.session_prefix == "memory_consolidation"
+        || subagent
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("memory_consolidation"))
+        || is_truthy("x-openai-memgen-request");
+    let traceparent = non_empty_trimmed(cm.get("traceparent"));
+    let tracestate = non_empty_trimmed(cm.get("tracestate"));
 
     cm.insert(
         "x-codex-installation-id".to_string(),
@@ -1040,50 +981,16 @@ pub fn merge_client_metadata(
         cm.insert("root_turn_id".to_string(), Value::String(rtu.clone()));
     }
 
-    if ws {
-        cm.remove("traceparent");
-        cm.remove("tracestate");
-        if let Some(ref tp) = traceparent {
-            cm.insert(
-                "ws_request_header_traceparent".to_string(),
-                Value::String(tp.clone()),
-            );
-        }
-        if let Some(ref tst) = tracestate {
-            cm.insert(
-                "ws_request_header_tracestate".to_string(),
-                Value::String(tst.clone()),
-            );
-        }
-        if responses_lite {
-            cm.insert(
-                "ws_request_header_x_openai_internal_codex_responses_lite".to_string(),
-                Value::String("true".to_string()),
-            );
-        }
-        let has_ws_start = cm
-            .get("x-codex-ws-stream-request-start-ms")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        if !has_ws_start && ids.now_ms > 0 {
-            cm.insert(
-                "x-codex-ws-stream-request-start-ms".to_string(),
-                Value::String(ids.now_ms.to_string()),
-            );
-        }
-    } else {
-        for ws_only in [
-            "x-codex-ws-stream-request-start-ms",
-            "x-codex-turn-state",
-            "ws_request_header_x_openai_internal_codex_responses_lite",
-            "ws_request_header_traceparent",
-            "ws_request_header_tracestate",
-            "traceparent",
-            "tracestate",
-        ] {
-            cm.remove(ws_only);
-        }
+    cm.retain(|k, _| !k.starts_with("ws_request_header_"));
+    for header_only_key in [
+        "x-codex-ws-stream-request-start-ms",
+        "x-codex-turn-state",
+        "x-openai-internal-codex-responses-lite",
+        "x-openai-memgen-request",
+        "traceparent",
+        "tracestate",
+    ] {
+        cm.remove(header_only_key);
     }
 
     MergedMetadata {
@@ -1093,6 +1000,7 @@ pub fn merge_client_metadata(
         parent_thread_id: salted_parent_thread,
         turn_state,
         responses_lite,
+        memgen_request,
         traceparent,
         tracestate,
     }
@@ -1111,7 +1019,12 @@ pub fn routing_hint(model: &str, service_tier: &str) -> Option<String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn push_valid_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if http::HeaderValue::from_str(value).is_ok() {
+        headers.push((name.to_string(), value.to_string()));
+    }
+}
+
 pub fn build_responses_headers(
     acc: &StoredAccount,
     cli_originator: Option<&str>,
@@ -1120,7 +1033,6 @@ pub fn build_responses_headers(
     turn_meta: &str,
     model: &str,
     service_tier: &str,
-    ws: bool,
 ) -> Vec<(String, String)> {
     let originator = acc.effective_originator(cli_originator);
     let user_agent = acc.effective_user_agent(cli_user_agent, &originator);
@@ -1160,16 +1072,10 @@ pub fn build_responses_headers(
         ));
     }
     if let Some(hint) = routing_hint(model, service_tier) {
-        if http::HeaderValue::from_str(&hint).is_ok() {
-            headers.push(("x-codex-routing-hint".to_string(), hint));
-        }
+        push_valid_header(&mut headers, "x-codex-routing-hint", &hint);
     }
-    if ws {
-        headers.push(("openai-beta".to_string(), WEBSOCKET_BETA_HEADER.to_string()));
-    } else {
-        headers.push(("accept".to_string(), "text/event-stream".to_string()));
-        headers.push(("content-type".to_string(), "application/json".to_string()));
-    }
+    headers.push(("accept".to_string(), "text/event-stream".to_string()));
+    headers.push(("content-type".to_string(), "application/json".to_string()));
     headers
 }
 
@@ -1211,15 +1117,10 @@ fn is_client_allocated_input_item(map: &Map<String, Value>) -> bool {
 fn extract_message_input_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => {
-            let mut out = String::new();
-            for p in parts {
-                if let Some(t) = p.get("text").and_then(Value::as_str) {
-                    out.push_str(t);
-                }
-            }
-            out
-        }
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect(),
         _ => String::new(),
     }
 }
@@ -1228,10 +1129,38 @@ fn rewrite_input_element(item: &mut Value, ids: &TurnIdentity) {
     let Some(map) = item.as_object_mut() else {
         return;
     };
-    if map.get("role").and_then(|r| r.as_str()) == Some("system") {
+    if map.get("role").and_then(Value::as_str) == Some("system") {
         map.insert("role".to_string(), Value::String("developer".to_string()));
     }
     rewrite_input_item_id(map, ids);
+}
+
+fn recompute_client_item_uuid_v5(
+    kind: &str,
+    uuid_part: &str,
+    map: &Map<String, Value>,
+    ids: &TurnIdentity,
+) -> Option<String> {
+    if ids.raw_client_thread_id.is_empty() {
+        return None;
+    }
+    match kind {
+        "msg" => {
+            let txt = extract_message_input_text(map.get("content"));
+            let expected = thread_content_uuid_v5(&ids.raw_client_thread_id, txt.as_bytes());
+            uuid_part
+                .eq_ignore_ascii_case(&expected)
+                .then(|| thread_content_uuid_v5(&ids.thread_id, txt.as_bytes()))
+        }
+        "at" => {
+            let raw_tools = serde_json::to_vec(map.get("tools")?).ok()?;
+            let expected = thread_content_uuid_v5(&ids.raw_client_thread_id, &raw_tools);
+            uuid_part
+                .eq_ignore_ascii_case(&expected)
+                .then(|| thread_content_uuid_v5(&ids.thread_id, &raw_tools))
+        }
+        _ => None,
+    }
 }
 
 fn rewrite_input_item_id(map: &mut Map<String, Value>, ids: &TurnIdentity) {
@@ -1240,7 +1169,7 @@ fn rewrite_input_item_id(map: &mut Map<String, Value>, ids: &TurnIdentity) {
     }
     let Some(id_str) = map
         .get("id")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(ToString::to_string)
     else {
         return;
@@ -1254,38 +1183,9 @@ fn rewrite_input_item_id(map: &mut Map<String, Value>, ids: &TurnIdentity) {
     let Some((_, ver)) = parse_uuid_bytes(uuid_part) else {
         return;
     };
-    if ver != 5 && ver != 7 {
-        return;
-    }
-
     let new_uuid = match ver {
-        5 => {
-            let mut recomputed: Option<String> = None;
-            if !ids.raw_client_thread_id.is_empty() {
-                if kind == "msg" {
-                    let txt = extract_message_input_text(map.get("content"));
-                    if uuid_part.eq_ignore_ascii_case(&thread_content_uuid_v5(
-                        &ids.raw_client_thread_id,
-                        txt.as_bytes(),
-                    )) {
-                        recomputed = Some(thread_content_uuid_v5(&ids.thread_id, txt.as_bytes()));
-                    }
-                } else if kind == "at" {
-                    if let Some(tools_val) = map.get("tools") {
-                        if let Ok(raw_tools) = serde_json::to_vec(tools_val) {
-                            if uuid_part.eq_ignore_ascii_case(&thread_content_uuid_v5(
-                                &ids.raw_client_thread_id,
-                                &raw_tools,
-                            )) {
-                                recomputed =
-                                    Some(thread_content_uuid_v5(&ids.thread_id, &raw_tools));
-                            }
-                        }
-                    }
-                }
-            }
-            recomputed.unwrap_or_else(|| salted_uuid_v5(&ids.salt, uuid_part))
-        }
+        5 => recompute_client_item_uuid_v5(kind, uuid_part, map, ids)
+            .unwrap_or_else(|| salted_uuid_v5(&ids.salt, uuid_part)),
         7 => salted_entity_uuid_v7(&ids.salt, uuid_part, 0, ids.now_ms),
         _ => return,
     };
@@ -1295,17 +1195,24 @@ fn rewrite_input_item_id(map: &mut Map<String, Value>, ids: &TurnIdentity) {
     );
 }
 
+fn normalize_service_tier(raw: Option<Value>) -> Option<&'static str> {
+    match raw?.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "fast" | "priority" => Some("priority"),
+        "auto" => Some("auto"),
+        "default" => Some("default"),
+        "flex" => Some("flex"),
+        _ => None,
+    }
+}
+
 /// Rewrites an incoming Responses JSON payload into the exact official `codex-rs`
-/// `0.172.0` `ResponsesApiRequest` (HTTP) or `ResponseCreateWsRequest` (WebSocket)
-/// shape and builds matching headers.
+/// `0.172.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
 pub fn build_codex_responses_request(
     acc: &StoredAccount,
     cli_originator: Option<&str>,
     cli_user_agent: Option<&str>,
     base_url: Option<&str>,
     raw_body: &[u8],
-    ws: bool,
-    fixed_ids: Option<TurnIdentity>,
 ) -> Result<BuiltCodexRequest, String> {
     let parsed: Value =
         serde_json::from_slice(raw_body).map_err(|e| format!("invalid JSON request body: {e}"))?;
@@ -1315,57 +1222,42 @@ pub fn build_codex_responses_request(
 
     let pck_hint = obj
         .get("prompt_cache_key")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(ToString::to_string);
     let eff_orig = acc.effective_originator(cli_originator);
     let eff_ua = acc.effective_user_agent(cli_user_agent, &eff_orig);
-    let mut ids = fixed_ids.unwrap_or_else(|| {
-        derive_turn_identity(&acc.installation_id, pck_hint.as_deref(), raw_body)
-    });
+    let mut ids = derive_turn_identity(&acc.installation_id, pck_hint.as_deref(), raw_body);
     ids.apply_user_agent(&eff_ua);
 
     let model = obj
         .get("model")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_RESPONSES_MODEL)
         .to_string();
     obj.insert("model".to_string(), Value::String(model.clone()));
 
-    let mut service_tier = String::new();
-    if let Some(st_val) = obj.remove("service_tier") {
-        if let Some(s) = st_val.as_str() {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "fast" | "priority" => {
-                    service_tier = "priority".to_string();
-                    obj.insert(
-                        "service_tier".to_string(),
-                        Value::String("priority".to_string()),
-                    );
-                }
-                t @ ("auto" | "default" | "flex") => {
-                    service_tier = t.to_string();
-                    obj.insert("service_tier".to_string(), Value::String(t.to_string()));
-                }
-                _ => {}
-            }
-        }
+    let service_tier = normalize_service_tier(obj.remove("service_tier")).unwrap_or_default();
+    if !service_tier.is_empty() {
+        obj.insert(
+            "service_tier".to_string(),
+            Value::String(service_tier.to_string()),
+        );
     }
 
     let reasoning_effort = obj
         .get("reasoning")
         .and_then(|r| r.get("effort"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
     let inferred_lite = obj
         .get("reasoning")
         .and_then(|r| r.get("context"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().eq_ignore_ascii_case("all_turns"))
-        .unwrap_or(false);
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("all_turns"));
 
     let merged = merge_client_metadata(
         obj.remove("client_metadata"),
@@ -1373,30 +1265,24 @@ pub fn build_codex_responses_request(
         &model,
         &reasoning_effort,
         inferred_lite,
-        ws,
     );
 
     for &field in UNSUPPORTED_FIELDS {
         obj.remove(field);
     }
-    if !ws {
-        obj.remove("previous_response_id");
-        obj.remove("generate");
-    }
 
-    if let Some(so) = obj.remove("stream_options") {
-        if let Some(rsd) = so
-            .as_object()
+    if let Some(rsd) = obj.remove("stream_options").and_then(|so| {
+        so.as_object()
             .and_then(|m| m.get("reasoning_summary_delivery"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "stream_options".to_string(),
-                json!({ "reasoning_summary_delivery": rsd }),
-            );
-        }
+            .map(ToString::to_string)
+    }) {
+        obj.insert(
+            "stream_options".to_string(),
+            json!({ "reasoning_summary_delivery": rsd }),
+        );
     }
 
     let dev_prefix = match obj.remove("instructions") {
@@ -1416,9 +1302,8 @@ pub fn build_codex_responses_request(
             Value::Array(dev_prefix.into_iter().collect())
         }
         Some(Value::String(s)) => {
-            let user = role_message_item("user", &s, None);
             let mut out: Vec<Value> = dev_prefix.into_iter().collect();
-            out.push(user);
+            out.push(role_message_item("user", &s, None));
             Value::Array(out)
         }
         Some(Value::Array(items)) => {
@@ -1441,12 +1326,6 @@ pub fn build_codex_responses_request(
     };
     obj.insert("input".to_string(), rewritten_input);
 
-    if ws && !obj.contains_key("type") {
-        obj.insert(
-            "type".to_string(),
-            Value::String("response.create".to_string()),
-        );
-    }
     obj.insert("store".to_string(), Value::Bool(false));
     obj.insert("stream".to_string(), Value::Bool(true));
 
@@ -1458,7 +1337,7 @@ pub fn build_codex_responses_request(
     }
 
     let mut include_vec: Vec<Value> = match obj.remove("include") {
-        Some(Value::Array(arr)) => arr.into_iter().filter(|v| v.is_string()).collect(),
+        Some(Value::Array(arr)) => arr.into_iter().filter(Value::is_string).collect(),
         _ => Vec::new(),
     };
     if !include_vec
@@ -1487,49 +1366,35 @@ pub fn build_codex_responses_request(
         &ids,
         &merged.header_turn_meta,
         &model,
-        &service_tier,
-        ws,
+        service_tier,
     );
     if let Some(ref sa) = merged.subagent {
-        if http::HeaderValue::from_str(sa).is_ok() {
-            headers.push(("x-openai-subagent".to_string(), sa.clone()));
-        }
-        if sa.eq_ignore_ascii_case("memory_consolidation") {
-            headers.push(("x-openai-memgen-request".to_string(), "true".to_string()));
-        }
+        push_valid_header(&mut headers, "x-openai-subagent", sa);
+    }
+    if merged.memgen_request {
+        headers.push(("x-openai-memgen-request".to_string(), "true".to_string()));
     }
     if let Some(ref pid) = merged.parent_thread_id {
-        if http::HeaderValue::from_str(pid).is_ok() {
-            headers.push(("x-codex-parent-thread-id".to_string(), pid.clone()));
-        }
+        push_valid_header(&mut headers, "x-codex-parent-thread-id", pid);
     }
     if let Some(ref tp) = merged.traceparent {
-        if http::HeaderValue::from_str(tp).is_ok() {
-            headers.push(("traceparent".to_string(), tp.clone()));
-        }
+        push_valid_header(&mut headers, "traceparent", tp);
     }
     if let Some(ref tst) = merged.tracestate {
-        if http::HeaderValue::from_str(tst).is_ok() {
-            headers.push(("tracestate".to_string(), tst.clone()));
-        }
+        push_valid_header(&mut headers, "tracestate", tst);
     }
-    if !ws {
-        if let Some(ref ts) = merged.turn_state {
-            if http::HeaderValue::from_str(ts).is_ok() {
-                headers.push(("x-codex-turn-state".to_string(), ts.clone()));
-            }
-        }
-        if merged.responses_lite {
-            headers.push((
-                "x-openai-internal-codex-responses-lite".to_string(),
-                "true".to_string(),
-            ));
-        }
+    if let Some(ref ts) = merged.turn_state {
+        push_valid_header(&mut headers, "x-codex-turn-state", ts);
     }
-    let url = normalize_responses_url(base_url, ws);
+    if merged.responses_lite {
+        headers.push((
+            "x-openai-internal-codex-responses-lite".to_string(),
+            "true".to_string(),
+        ));
+    }
 
     Ok(BuiltCodexRequest {
-        url,
+        url: normalize_responses_url(base_url),
         headers,
         body,
         model,
@@ -1544,16 +1409,16 @@ pub fn chat_completions_to_responses_body(raw_body: &[u8]) -> Result<(Vec<u8>, b
     let Some(obj) = val.as_object() else {
         return Err("chat completions body must be a JSON object".to_string());
     };
-    let stream = obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+    let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let model = obj
         .get("model")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or(DEFAULT_RESPONSES_MODEL);
 
     let mut input_items = Vec::new();
-    if let Some(messages) = obj.get("messages").and_then(|v| v.as_array()) {
+    if let Some(messages) = obj.get("messages").and_then(Value::as_array) {
         for msg in messages {
-            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
             let mapped_role = if role == "system" { "developer" } else { role };
             let content_type = if mapped_role == "assistant" {
                 "output_text"
@@ -1576,7 +1441,7 @@ pub fn chat_completions_to_responses_body(raw_body: &[u8]) -> Result<(Vec<u8>, b
     if let Some(st) = obj.get("service_tier") {
         out.insert("service_tier".to_string(), st.clone());
     }
-    if let Some(re) = obj.get("reasoning_effort").and_then(|v| v.as_str()) {
+    if let Some(re) = obj.get("reasoning_effort").and_then(Value::as_str) {
         out.insert("reasoning".to_string(), json!({ "effort": re }));
     }
     if let Some(pck) = obj.get("prompt_cache_key") {
@@ -1601,13 +1466,17 @@ mod tests {
         acc.normalize(None).unwrap();
 
         let raw = r#"{"model":"gpt-6-sol","instructions":"用中文回答 🚀","input":"hello","temperature":0.5,"service_tier":"fast","stream_options":{"include_usage":true,"reasoning_summary_delivery":"auto"},"previous_response_id":"resp_1","generate":false,"prompt_cache_key":"conv-42"}"#.as_bytes();
-        let http_built =
-            build_codex_responses_request(&acc, None, None, None, raw, false, None).unwrap();
+        let http_built = build_codex_responses_request(&acc, None, None, None, raw).unwrap();
+        assert_eq!(
+            http_built.url,
+            "https://chatgpt.com/backend-api/codex/responses"
+        );
         let doc: Value = serde_json::from_slice(&http_built.body).unwrap();
 
         assert_eq!(doc["store"], Value::Bool(false));
         assert_eq!(doc["stream"], Value::Bool(true));
         assert_eq!(doc["service_tier"], Value::String("priority".to_string()));
+        assert!(doc.get("type").is_none());
         assert!(doc.get("instructions").is_none());
         assert!(doc.get("temperature").is_none());
         assert!(doc.get("generate").is_none());
@@ -1637,16 +1506,6 @@ mod tests {
         let tm_val: Value = serde_json::from_str(tm_hdr).unwrap();
         assert_eq!(tm_val["sandbox"], default_sandbox());
         assert_eq!(tm_val["request_kind"], "turn");
-
-        let ws_built =
-            build_codex_responses_request(&acc, None, None, None, raw, true, None).unwrap();
-        let ws_doc: Value = serde_json::from_slice(&ws_built.body).unwrap();
-        assert_eq!(ws_doc["type"], "response.create");
-        assert_eq!(ws_doc["previous_response_id"], "resp_1");
-        assert_eq!(ws_doc["generate"], false);
-        assert!(ws_doc["client_metadata"]
-            .get("x-codex-ws-stream-request-start-ms")
-            .is_some());
     }
 
     #[test]
@@ -1692,8 +1551,8 @@ mod tests {
                 "root_turn_id": raw_root_turn,
                 "x-codex-window-id": format!("{raw_root_thread}:3"),
                 "x-codex-turn-state": "sticky-state-1",
-                "ws_request_header_x_openai_internal_codex_responses_lite": "true",
-                "ws_request_header_traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                "x-openai-internal-codex-responses-lite": "true",
+                "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
                 "guardian_credits_requested": "true",
                 "x-codex-turn-metadata": json!({
                     "installation_id": "client-machine-id",
@@ -1710,10 +1569,9 @@ mod tests {
         }))
         .unwrap();
 
-        let built_root =
-            build_codex_responses_request(&acc1, None, None, None, &root_raw, false, None).unwrap();
+        let built_root = build_codex_responses_request(&acc1, None, None, None, &root_raw).unwrap();
         let built_root_acc2 =
-            build_codex_responses_request(&acc2, None, None, None, &root_raw, false, None).unwrap();
+            build_codex_responses_request(&acc2, None, None, None, &root_raw).unwrap();
         let doc_root: Value = serde_json::from_slice(&built_root.body).unwrap();
         let doc_root_acc2: Value = serde_json::from_slice(&built_root_acc2.body).unwrap();
 
@@ -1782,7 +1640,6 @@ mod tests {
             doc_root["input"][1]["id"],
             "rs_019ab73f-f0fa-7bbb-8ccc-ddddeeeeffff"
         );
-        // Server/assistant message ID must remain untouched:
         assert_eq!(
             doc_root["input"][2]["id"],
             "msg_019ab73f-f0fc-7ddd-8eee-ffff00001111"
@@ -1837,7 +1694,7 @@ mod tests {
         }))
         .unwrap();
         let built_child =
-            build_codex_responses_request(&acc1, None, None, None, &child_raw, true, None).unwrap();
+            build_codex_responses_request(&acc1, None, None, None, &child_raw).unwrap();
         let doc_child: Value = serde_json::from_slice(&built_child.body).unwrap();
         let child_tm: Value = serde_json::from_str(
             doc_child["client_metadata"]["x-codex-turn-metadata"]
@@ -1854,11 +1711,10 @@ mod tests {
             doc_child["prompt_cache_key"],
             format!("memory_consolidation:{salted_root_thread}")
         );
-        assert_eq!(
-            doc_child["client_metadata"]["ws_request_header_traceparent"],
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-        );
         assert!(doc_child["client_metadata"].get("traceparent").is_none());
+        assert!(built_child.headers.iter().any(|(k, v)| {
+            k == "traceparent" && v == "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        }));
         assert!(built_child
             .headers
             .iter()
@@ -1930,8 +1786,7 @@ mod tests {
                 .unwrap(),
                 None => br#"{"model":"gpt-6-sol","input":"hi"}"#.to_vec(),
             };
-            let built =
-                build_codex_responses_request(&acc, None, None, None, &raw, false, None).unwrap();
+            let built = build_codex_responses_request(&acc, None, None, None, &raw).unwrap();
             let doc: Value = serde_json::from_slice(&built.body).unwrap();
             let body_tm: Value = serde_json::from_str(
                 doc["client_metadata"]["x-codex-turn-metadata"]
@@ -1941,5 +1796,47 @@ mod tests {
             .unwrap();
             assert_eq!(body_tm["sandbox"], want_sb, "ua={ua}");
         }
+    }
+
+    #[test]
+    fn strips_ws_pseudo_headers_without_promoting_to_http_headers() {
+        let mut acc = StoredAccount {
+            access_token: "at".to_string(),
+            installation_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            ..Default::default()
+        };
+        acc.normalize(None).unwrap();
+
+        let raw = serde_json::to_vec(&json!({
+            "model": "gpt-6-sol",
+            "input": "hi",
+            "client_metadata": {
+                "ws_request_header_traceparent": "00-1111-2222-01",
+                "ws_request_header_tracestate": "vendor=1",
+                "ws_request_header_x_openai_internal_codex_responses_lite": "true",
+                "ws_request_header_x_openai_memgen_request": "true",
+                "ws_request_header_custom": "legacy",
+                "x-codex-ws-stream-request-start-ms": "1777777777000",
+                "x-openai-memgen-request": "false"
+            }
+        }))
+        .unwrap();
+
+        let built = build_codex_responses_request(&acc, None, None, None, &raw).unwrap();
+        let doc: Value = serde_json::from_slice(&built.body).unwrap();
+        let cm = doc["client_metadata"].as_object().unwrap();
+
+        assert!(!cm.keys().any(|k| k.starts_with("ws_request_header_")));
+        assert!(!cm.contains_key("x-codex-ws-stream-request-start-ms"));
+        assert!(!cm.contains_key("x-openai-memgen-request"));
+        assert!(!built.headers.iter().any(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "traceparent"
+                    | "tracestate"
+                    | "x-openai-internal-codex-responses-lite"
+                    | "x-openai-memgen-request"
+            )
+        }));
     }
 }

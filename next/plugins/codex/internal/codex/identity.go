@@ -2,9 +2,8 @@ package codex
 
 import (
 	"cmp"
-	"encoding/base64"
-	"encoding/json"
-	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
 // identity is what the plugin reads from OpenAI's tokens.
@@ -23,39 +22,11 @@ const (
 
 // jwtClaims decodes the payload of a JWT WITHOUT verifying its signature.
 //
-// It reads tokens from two places:
-//
-//   - the answers of OpenAI's token endpoint (authorization and refresh),
-//     straight over TLS in the same exchange;
-//   - the id_token an administrator submits with the account's credentials
-//     (ValidateCredentials), from which missing email / plan_type /
-//     chatgpt_account_id are filled in. That account id is
-//     then sent upstream as the chatgpt-account-id header.
-//
-// Not verifying is deliberate and safe in both cases. The credentials are
-// the operator's own (the account owner pastes or authorizes their own
-// ChatGPT login; only administrators with account permissions can submit
-// them), so there is no other party whose claims could be forged against
-// them. The plugin copies display fields (email, plan) and the account id,
-// which the upstream itself checks against the access token: a wrong id only
-// makes the operator's own requests fail. No authorization decision of
-// sup2api is ever made on these claims.
+// Tokens come either directly over TLS from OpenAI's token endpoint or from the
+// account owner's own credentials, and no sup2api authorization decision is
+// made on these claims.
 func jwtClaims(token string) map[string]any {
-	parts := strings.Split(strings.TrimSpace(token), ".")
-	if len(parts) != 3 {
-		return nil
-	}
-	seg := strings.TrimRight(parts[1], "=")
-	raw, err := base64.RawURLEncoding.DecodeString(seg)
-	if err != nil {
-		if raw, err = base64.RawStdEncoding.DecodeString(seg); err != nil {
-			return nil
-		}
-	}
-	var claims map[string]any
-	if json.Unmarshal(raw, &claims) != nil {
-		return nil
-	}
+	claims, _ := oauthutil.DecodeJWTClaims(token)
 	return claims
 }
 
@@ -101,8 +72,10 @@ func claimString(c map[string]any, key string) string {
 
 // tokenExpiry returns the exp claim of a JWT access token, 0 when it has none.
 func tokenExpiry(accessToken string) int64 {
-	if exp, ok := jwtClaims(accessToken)["exp"].(float64); ok && exp > 0 {
-		return int64(exp)
+	claims, ok := oauthutil.DecodeJWTClaims(accessToken)
+	if !ok {
+		return 0
 	}
-	return 0
+	exp, _ := oauthutil.ParseExpiresAt(claims["exp"])
+	return exp
 }

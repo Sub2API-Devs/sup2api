@@ -164,10 +164,16 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 \
             --target codex-cli-bins --output "type=local,dest=$RUNNER_TEMP/codex-cli" -f next/Dockerfile next
+          sh .github/next-ci/next-check-static-tls.sh \
+            "$RUNNER_TEMP/codex-cli/linux_amd64/sub2api-codex-cli" \
+            "$RUNNER_TEMP/codex-cli/linux_arm64/sub2api-codex-cli"
       - name: Grok transport CLI (linux/amd64 and linux/arm64)
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 \
             --target grok-cli-bins --output "type=local,dest=$RUNNER_TEMP/grok-cli" -f next/Dockerfile next
+          sh .github/next-ci/next-check-static-tls.sh \
+            "$RUNNER_TEMP/grok-cli/linux_amd64/sub2api-grok-cli" \
+            "$RUNNER_TEMP/grok-cli/linux_arm64/sub2api-grok-cli"
       - name: Console and native plugin UIs
         run: sh next/deploy/docker/build-ui.sh "$PWD/next" "$RUNNER_TEMP/ui"
       # Same script and builtin set as the image build. It signs with a key it
@@ -175,15 +181,13 @@ jobs:
       - name: Core, plugin CLI and plugins (linux/amd64)
         env:
           SKIP_DB_CHECK: '0'
-          CODEX_CLI_BIN: ${{ runner.temp }}/codex-cli/linux_amd64/sub2api-codex-cli
-          GROK_CLI_BIN: ${{ runner.temp }}/grok-cli/linux_amd64/sub2api-grok-cli
+          CODEX_CLI_BINS_DIR: ${{ runner.temp }}/codex-cli
+          GROK_CLI_BINS_DIR: ${{ runner.temp }}/grok-cli
         run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/amd64" "$RUNNER_TEMP/throwaway-key"
       - name: Core and plugin CLI (linux/arm64)
         env:
           GOARCH: arm64
           GO_BINARIES_ONLY: '1'
-          CODEX_CLI_BIN: ${{ runner.temp }}/codex-cli/linux_arm64/sub2api-codex-cli
-          GROK_CLI_BIN: ${{ runner.temp }}/grok-cli/linux_arm64/sub2api-grok-cli
         run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/arm64" "$RUNNER_TEMP/throwaway-key"
       - id: core
         name: Core version and schema contract

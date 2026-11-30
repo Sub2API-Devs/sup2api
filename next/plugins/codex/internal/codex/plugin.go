@@ -10,8 +10,8 @@
 //     (authorization code + PKCE).
 //
 // Outbound requests match the official Codex CLI (`codex-rs` 0.172.0): headers,
-// `ResponsesApiRequest` / `ResponseCreateWsRequest` wire payloads, OAuth and
-// refresh requests, paired with the core's `sub2api-codex-cli` Rust transport.
+// `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
+// the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
 
 import (
@@ -23,8 +23,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/clibridge"
 )
 
 const (
@@ -37,11 +39,12 @@ const (
 	TypeDevice = "codex_device"
 	TypeOAuth  = "codex_oauth"
 
-	// Upstream protocols BuildUpstream speaks (manifest endpoints
-	// "responses" and "responses_websocket"; chat completions and image
-	// requests reach the plugin converted to Responses by the core).
-	ProtocolResponses   = "openai.responses"
-	ProtocolResponsesWS = "openai.responses_ws"
+	// PlatformID is the built-in platform both types serve.
+	PlatformID = "openai"
+	// ProtocolResponses is the upstream protocol BuildUpstream speaks (manifest
+	// endpoint "responses"; chat completions and image requests reach the plugin
+	// converted to Responses by the core).
+	ProtocolResponses = "openai.responses"
 
 	// Default service roots; tests point them at fake servers (Endpoints).
 	DefaultAuthBase    = "https://auth.openai.com"
@@ -59,10 +62,6 @@ const (
 	// local callback on its default port and the scope it asks for.
 	CodexRedirectURI = "http://127.0.0.1:1455/auth/callback"
 	CodexScope       = "openid profile email offline_access api.connectors.read api.connectors.invoke"
-
-	// WebSocketBeta opts the upstream connection into the Responses
-	// WebSocket v2 mode (`RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE`).
-	WebSocketBeta = "responses_websockets=2026-02-06"
 
 	// DefaultTestModel is used by BuildTestRequest when no model is given.
 	DefaultTestModel = "gpt-6-luna"
@@ -92,8 +91,9 @@ var DefaultEndpoints = Endpoints{Auth: DefaultAuthBase, ChatGPT: DefaultChatGPTB
 // Plugin is the codex plugin.
 type Plugin struct {
 	*pluginsdk.Router
-	host pluginsdk.Host
-	ep   Endpoints
+	host   pluginsdk.Host
+	ep     Endpoints
+	bridge *clibridge.Bridge
 	// quota are the quota headers ClassifyError reads (quota.go).
 	quota            []manifest.QuotaHeader
 	now              func() time.Time
@@ -143,10 +143,44 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 }
 
 // Init implements pluginsdk.Initializer.
-func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
+func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	p.host = h
 	if l := h.Logger(); l != nil {
 		p.log = l
 	}
+	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
+		Label:             "codex",
+		BinaryName:        "sub2api-codex-cli",
+		EnvOverride:       "SUB2API_CODEX_CLI",
+		BridgeTokenEnv:    "SUB2API_CODEX_BRIDGE_TOKEN",
+		ExtraInheritedEnv: []string{"CODEX_CA_CERTIFICATE"},
+		Zstd: &pluginv1.ZstdCompressionRule{
+			PathSuffixes: []string{"/backend-api/codex/responses"},
+			JsonOnly:     true,
+			MinBytes:     1,
+		},
+		Logger: p.log,
+	})
+	if err != nil {
+		return err
+	}
+	p.bridge = b
 	return nil
+}
+
+var _ pluginsdk.HealthChecker = (*Plugin)(nil)
+
+// Health implements pluginsdk.HealthChecker.
+func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
+	return p.bridge.Health(ctx)
+}
+
+// UpstreamTransport implements pluginsdk.UpstreamTransportProvider.
+func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
+	return p.bridge.UpstreamTransport()
+}
+
+// Shutdown implements pluginsdk.Shutdowner.
+func (p *Plugin) Shutdown(_ context.Context) error {
+	return p.bridge.Close()
 }

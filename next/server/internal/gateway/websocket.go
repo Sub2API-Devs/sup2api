@@ -679,7 +679,7 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	if req == nil {
 		return res
 	}
-	pacct := x.acct
+	client, pacct := x.egress.Client, x.acct
 	// The handshake's headers in the layers of an HTTP request
 	// (layerHeaders) without the passthrough: the plugin's defaults, the
 	// account's header override (§108) and parameter override, the plugin's
@@ -689,7 +689,8 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	header := http.Header{}
 	layerHeaders(header, req, cl.paramOverride.headers.Apply, handshakeOwned)
 	dctx, dcancel := context.WithCancel(s.present)
-	up, resp, err := s.dialUpstream(dctx, rt.binding.Plugin.Key, target.String(), header, x.egress)
+	up, resp, err := websocket.Dial(dctx, target.String(), &websocket.DialOptions{HTTPClient: execfetch.NoRedirects(client), HTTPHeader: header,
+		CompressionMode: websocket.CompressionContextTakeover})
 	dcancel()
 	if resp != nil {
 		s.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
@@ -717,20 +718,6 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	s.opening = req.GetBody()
 	s.watchUpstream(ctx, up)
 	return attemptResult{kind: attemptDone}
-}
-
-func (s *wsSession) dialUpstream(ctx context.Context, pluginKey, targetURL string, header http.Header, eg core.Egress) (*websocket.Conn, *http.Response, error) {
-	if s.g.d.WebSocketDialer != nil {
-		conn, resp, handled, err := s.g.d.WebSocketDialer.DialWebSocket(ctx, pluginKey, targetURL, header, eg)
-		if handled {
-			return conn, resp, err
-		}
-	}
-	return websocket.Dial(ctx, targetURL, &websocket.DialOptions{
-		HTTPClient:      execfetch.NoRedirects(eg.Client),
-		HTTPHeader:      header,
-		CompressionMode: websocket.CompressionContextTakeover,
-	})
 }
 
 // executeTurn asks the session's plugin for the turn of cl on ref: the
