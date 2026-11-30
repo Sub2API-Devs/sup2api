@@ -20,7 +20,7 @@ import (
 // rather than formatting the Account or AccountProxy message.
 type AccountProxy struct {
 	ID       int64
-	Protocol string // http | https | socks5
+	Protocol string // http | https | socks5 | socks5h
 	Host     string
 	Port     int
 	Username string

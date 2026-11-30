@@ -137,9 +137,8 @@ fn build_redirect_policy(follow_redirects: bool, allow_private: bool) -> Policy 
     })
 }
 
-/// Validates proxy URL scheme (`http`, `https`, `socks5`, `socks5h`), enforces
-/// SSRF policy in memory, and rewrites `socks5://` to `socks5h://` so target
-/// hostnames are resolved remotely by the SOCKS5 proxy rather than leaking local DNS.
+/// Validates proxy URL scheme (`http`, `https`, `socks5`, `socks5h`) and enforces
+/// SSRF policy in memory while preserving `socks5` vs `socks5h` as configured.
 pub(crate) fn normalize_proxy_url(
     raw: &str,
     allow_private: bool,
@@ -147,11 +146,11 @@ pub(crate) fn normalize_proxy_url(
 ) -> Result<String, String> {
     let trimmed = raw.trim();
     let parsed = Url::parse(trimmed).map_err(|e| format!("invalid proxy URL: {e}"))?;
-    let normalized = match parsed.scheme() {
-        "http" | "https" | "socks5h" => trimmed.to_string(),
-        "socks5" => format!("socks5h{}", &trimmed["socks5".len()..]),
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
         other => return Err(format!("unsupported proxy scheme {other}")),
-    };
+    }
+    let normalized = format!("{}{}", parsed.scheme(), &trimmed[parsed.scheme().len()..]);
     let final_url = Url::parse(&normalized).map_err(|e| format!("invalid proxy URL: {e}"))?;
     validate_url_policy(&final_url, allow_private || allow_private_proxy, true)?;
     Ok(normalized)
@@ -557,14 +556,18 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_socks5_to_socks5h_and_rejects_bad_proxy_schemes() {
+    fn preserves_socks5_and_socks5h_and_rejects_bad_proxy_schemes() {
         assert_eq!(
             normalize_proxy_url("socks5://user:pass@127.0.0.1:1080", false, true).unwrap(),
-            "socks5h://user:pass@127.0.0.1:1080"
+            "socks5://user:pass@127.0.0.1:1080"
         );
         assert_eq!(
             normalize_proxy_url("SOCKS5://[::1]:1080", false, true).unwrap(),
-            "socks5h://[::1]:1080"
+            "socks5://[::1]:1080"
+        );
+        assert_eq!(
+            normalize_proxy_url("SOCKS5H://user:pass@127.0.0.1:1080", false, true).unwrap(),
+            "socks5h://user:pass@127.0.0.1:1080"
         );
         assert!(normalize_proxy_url("socks5://127.0.0.1:1080", false, false).is_err());
         assert!(normalize_proxy_url("socks4://1.1.1.1:1080", true, true).is_err());

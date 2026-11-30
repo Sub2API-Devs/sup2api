@@ -1012,7 +1012,7 @@ on('DELETE', '/me/api-keys/:id', (req) => {
 interface MockProxy {
   id: number
   name: string
-  protocol: 'http' | 'https' | 'socks5'
+  protocol: 'http' | 'https' | 'socks5' | 'socks5h'
   host: string
   port: number
   username: string
@@ -1037,7 +1037,7 @@ function proxyOut(p: MockProxy) {
 
 function validateProxy(b: any, partial: boolean) {
   if ((!partial || b.name !== undefined) && !String(b.name || '').trim()) return invalid('name', 'name is required')
-  if ((!partial || b.protocol !== undefined) && !['http', 'https', 'socks5'].includes(b.protocol)) return invalid('protocol', 'invalid protocol')
+  if ((!partial || b.protocol !== undefined) && !['http', 'https', 'socks5', 'socks5h'].includes(b.protocol)) return invalid('protocol', 'invalid protocol')
   if ((!partial || b.host !== undefined) && !String(b.host || '').trim()) return invalid('host', 'host is required')
   if ((!partial || b.port !== undefined) && !(Number(b.port) >= 1 && Number(b.port) <= 65535)) return invalid('port', 'port out of range')
   return null
@@ -1058,7 +1058,7 @@ function managedProxy(req: MockRequest): { p: MockProxy } | { __status: number; 
 }
 
 // CONTRACTS §21.4: proxy.ParseURL. scheme://user:pass@host:port, scheme
-// http / https / socks5 / socks5h (-> socks5); no path, query or fragment.
+// http / https / socks5 / socks5h; no path, query or fragment.
 interface ProxySpec {
   protocol: MockProxy['protocol']
   host: string
@@ -1066,7 +1066,7 @@ interface ProxySpec {
   username: string
   password: string
 }
-const PROXY_SCHEMES: Record<string, MockProxy['protocol']> = { http: 'http', https: 'https', socks5: 'socks5', socks5h: 'socks5' }
+const PROXY_SCHEMES: Record<string, MockProxy['protocol']> = { http: 'http', https: 'https', socks5: 'socks5', socks5h: 'socks5h' }
 
 function parseProxyURL(raw: string): ProxySpec | null {
   const s = String(raw).trim()

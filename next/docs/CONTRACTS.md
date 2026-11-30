@@ -652,7 +652,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 
 | 方法 路径 | 权限 | 请求 | 约定 |
 |---|---|---|---|
-| POST `/proxies` | `proxy:manage` | `{name, protocol, host, port, username?, password?, status?}` | `name` 1–100 字符（去首尾空格）；`protocol` 为 `http` \| `https` \| `socks5`；`host` 不含 `/ ? # @` 和空白、≤255；`port` 1–65535；`username` ≤255；`password` ≤1024；`status` 为 `active`（默认）\| `disabled`；前四项必填 |
+| POST `/proxies` | `proxy:manage` | `{name, protocol, host, port, username?, password?, status?}` | `name` 1–100 字符（去首尾空格）；`protocol` 为 `http` \| `https` \| `socks5` \| `socks5h`；`host` 不含 `/ ? # @` 和空白、≤255；`port` 1–65535；`username` ≤255；`password` ≤1024；`status` 为 `active`（默认）\| `disabled`；前四项必填 |
 | PATCH `/proxies/:id` | `proxy:manage` | 同上，全部可选 | 省略的字段不修改。**密码约定：省略或 `null` 表示不修改；`""` 表示清除密码；其他任何字符串（包括 `"******"`）都会被保存为新密码**。代理没有掩码约定，前端不要回填 `"******"` |
 | DELETE `/proxies/:id` | `proxy:manage` | | 仍被账号引用时返回 409 `conflict`，`details.account_count` |
 | POST `/proxies/:id/test` | `proxy:manage`（注意不是 `proxy:read`） | 无请求体 | `{ok, status, latency_ms, message}` |
@@ -1245,7 +1245,7 @@ own 级用户（只有 `account:own:create` / `account:own:update`，无全部�
 
 POST/PATCH `/accounts` 新增 `proxy_url`（字符串，可选；去首尾空白后为空视同未给出）：与 `proxy_id` 同时给出（`proxy_id` 为 `null` 也算给出）返回 400 `fields[{field:"proxy_url", code:"conflict"}]`。
 
-解析（`core.ParseProxyURL(raw string) (core.ProxySpec, error)`，`ProxySpec{Protocol, Host, Port, Username, Password}`；解析器放在 core，账号模块不 import 代理模块；`proxy.ParseURL` 是它的别名）：去首尾空白；`url.Parse`；scheme 小写后必须是 `http` / `https` / `socks5` / `socks5h`（`socks5h` 记为 `socks5`）；host 取 `Hostname()` **小写**（IPv6 去方括号）、非空；port 必填 1–65535；用户名/密码取 `User.Username()`/`User.Password()`（已 URL 解码；`url.Parse` 按最后一个 `@` 切分，密码里未转义的 `@` 因此被接受）；opaque 形式（`http:host:1080`）、带 path（`/` 以外）、query（含空 `?`）、fragment 拒绝；结果再过 §15.4 的字段校验（host 不含 `/ ? # @` 与空白、≤255；username ≤255；password ≤1024）。任何错误返回 400 `invalid_argument`，`fields[{field:"proxy_url", code:"invalid", message:"invalid proxy URL: <原因>"}]`，**message 不回显原串**（可能含密码；`url.Error` 会引用整串，所以也不透传）。
+解析（`core.ParseProxyURL(raw string) (core.ProxySpec, error)`，`ProxySpec{Protocol, Host, Port, Username, Password}`；解析器放在 core，账号模块不 import 代理模块；`proxy.ParseURL` 是它的别名）：去首尾空白；`url.Parse`；scheme 小写后必须是 `http` / `https` / `socks5` / `socks5h`（原样保留 `socks5` 与 `socks5h`）；host 取 `Hostname()` **小写**（IPv6 去方括号）、非空；port 必填 1–65535；用户名/密码取 `User.Username()`/`User.Password()`（已 URL 解码；`url.Parse` 按最后一个 `@` 切分，密码里未转义的 `@` 因此被接受）；opaque 形式（`http:host:1080`）、带 path（`/` 以外）、query（含空 `?`）、fragment 拒绝；结果再过 §15.4 的字段校验（host 不含 `/ ? # @` 与空白、≤255；username ≤255；password ≤1024）。任何错误返回 400 `invalid_argument`，`fields[{field:"proxy_url", code:"invalid", message:"invalid proxy URL: <原因>"}]`，**message 不回显原串**（可能含密码；`url.Error` 会引用整串，所以也不透传）。
 
 查找或创建（新端口 `core.ProxyResolver`，由 `proxy.Service` 实现，通过 `account.Deps` 注入；`tx` 是调用方事务里的 `*gorm.DB`，与 `core.PermissionCatalog` 一致；`scope` 是调用者 `proxy:manage` 编译出的 `core.DataScope`，§21.0）：
 
