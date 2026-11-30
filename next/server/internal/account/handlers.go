@@ -598,6 +598,30 @@ func (s *Service) fullView(ctx context.Context, id int64, scope core.DataScope) 
 func (s *Service) list(c *gin.Context) {
 	ctx := c.Request.Context()
 	page, size := httpapi.Pagination(c)
+	conds, ok := s.listConds(c, true)
+	if !ok {
+		return
+	}
+	total, rows, err := s.listPage(ctx, conds, page, size)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	vs, err := s.views(ctx, rows)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	httpapi.List(c, vs, httpapi.Page{Page: page, PageSize: size, Total: total})
+}
+
+// listConds reads the filters of GET /accounts from the query into the
+// conditions on "accounts a", within the caller's account:read scope;
+// GET /accounts/type-counts takes the same ones without the account type
+// (typed false: plugin_key and type are ignored). A bad filter fails the
+// request (false).
+func (s *Service) listConds(c *gin.Context, typed bool) (store.Conds, bool) {
+	ctx := c.Request.Context()
 	var conds store.Conds
 	conds.And("a.deleted_at IS NULL")
 	// Visible range: the caller's account:read scope (CONTRACTS §21, its
@@ -608,7 +632,7 @@ func (s *Service) list(c *gin.Context) {
 	scope, err := s.scopeOf(ctx, perm.AccountRead)
 	if err != nil {
 		httpapi.Fail(c, err)
-		return
+		return nil, false
 	}
 	conds = append(conds, core.AccountRows().Scope(scope))
 	uid, _ := core.UserID(ctx)
@@ -620,14 +644,14 @@ func (s *Service) list(c *gin.Context) {
 	}
 	createdBy, ok := userIDQuery(c, "created_by")
 	if !ok {
-		return
+		return nil, false
 	}
 	if createdBy != 0 {
 		conds.And("a.created_by = ?", createdBy)
 	}
 	ownerID, ok := userIDQuery(c, "owner_id")
 	if !ok {
-		return
+		return nil, false
 	}
 	if ownerID != 0 {
 		conds.And("a.owner_id = ?", ownerID)
@@ -645,15 +669,15 @@ func (s *Service) list(c *gin.Context) {
 	}
 	// An account type is identified by (plugin key, type id): two plugins
 	// may both declare "apikey".
-	if c.Query("type") != "" && c.Query("plugin_key") == "" {
+	if typed && c.Query("type") != "" && c.Query("plugin_key") == "" {
 		httpapi.Fail(c, core.InvalidFields(core.FieldError{Field: "type", Code: "requires_plugin_key",
 			Message: "type filters by (plugin_key, type); pass plugin_key too"}))
-		return
+		return nil, false
 	}
-	if v := c.Query("plugin_key"); v != "" {
+	if v := c.Query("plugin_key"); typed && v != "" {
 		conds.And("a.plugin_key = ?", v)
 	}
-	if v := c.Query("type"); v != "" {
+	if v := c.Query("type"); typed && v != "" {
 		conds.And("a.type = ?", v)
 	}
 	if v := c.Query("status"); v != "" {
@@ -670,7 +694,7 @@ func (s *Service) list(c *gin.Context) {
 		gid, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("invalid group_id"))
-			return
+			return nil, false
 		}
 		conds.And("EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id = a.id AND ag.group_id = ?)", gid)
 	}
@@ -680,14 +704,14 @@ func (s *Service) list(c *gin.Context) {
 		parts := strings.Split(v, ",")
 		if len(parts) > manifest.MaxAccountBatch {
 			httpapi.Fail(c, core.ErrInvalidArgument.WithMessage(fmt.Sprintf("ids accepts at most %d account ids", manifest.MaxAccountBatch)))
-			return
+			return nil, false
 		}
 		ids := make([]int64, 0, len(parts))
 		for _, p := range parts {
 			id, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
 			if err != nil {
 				httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("ids must be comma-separated account ids"))
-				return
+				return nil, false
 			}
 			ids = append(ids, id)
 		}
@@ -699,17 +723,7 @@ func (s *Service) list(c *gin.Context) {
 	if v := strings.TrimSpace(c.Query("model")); v != "" {
 		conds.And("(a.models = '{}' OR ? = ANY(a.models))", v)
 	}
-	total, rows, err := s.listPage(ctx, conds, page, size)
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	vs, err := s.views(ctx, rows)
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.List(c, vs, httpapi.Page{Page: page, PageSize: size, Total: total})
+	return conds, true
 }
 
 // userIDQuery reads the user id of query parameter name, 0 when absent; a

@@ -50,3 +50,41 @@ func (s *Service) summary(c *gin.Context) {
 	}
 	httpapi.OK(c, counts)
 }
+
+// TypeCount is the number of accounts of one account type, in GET
+// /accounts/type-counts.
+type TypeCount struct {
+	PluginKey string `json:"plugin_key"`
+	Type      string `json:"type"`
+	Count     int64  `json:"count"`
+}
+
+// TypeCounts is the body of GET /accounts/type-counts: the accounts the
+// list's filters keep, by account type, and their total.
+type TypeCounts struct {
+	Items []TypeCount `json:"items"`
+	Total int64       `json:"total"`
+}
+
+// typeCounts is GET /accounts/type-counts: the accounts GET /accounts would
+// list with the same query, minus its account type (plugin_key and type are
+// ignored), counted by account type, so the console's type filter shows how
+// many each choice lists while one is picked (CONTRACTS §145).
+func (s *Service) typeCounts(c *gin.Context) {
+	conds, ok := s.listConds(c, false)
+	if !ok {
+		return
+	}
+	out := TypeCounts{Items: []TypeCount{}}
+	err := listCount(store.G(c.Request.Context(), s.d.DB.Gorm), conds).
+		Select("a.plugin_key, a.type, count(*) AS count").
+		Group("a.plugin_key, a.type").Order("a.plugin_key, a.type").Scan(&out.Items).Error
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	for _, it := range out.Items {
+		out.Total += it.Count
+	}
+	httpapi.OK(c, out)
+}
