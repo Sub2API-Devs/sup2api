@@ -191,6 +191,7 @@
 | ~~GET `/account-types/:platform/:type/form`~~ | | 已删除（2026-11-19，插件界面只用代码写）：账号表单是插件的 native 组件，核心不再提供表单 schema |
 | GET `/accounts`（`?plugin_key=&type=&group_id=&status=&q=&model=&created_by=&mine=&orphaned=`） | `account:read` | 列表含 `in_use`（实时并发）、`cooldown_until`、`orphaned`、`rate_usage`（§18）、`created_by`、`created_by_email`（§21）。**默认不列出孤立账号**（所属插件已禁用/卸载，数据仍在）；`orphaned=true` 只列孤立的，`orphaned=all` 都列；详情 `GET /accounts/:id` 不受影响 |
 | GET `/accounts/summary` | `account:read` 的任意范围 | 调用者 `account:read` 范围内未删除账号的状态计数 `{total, available, auto_disabled, disabled}`，口径同 `GET /usage/overview` 的 `accounts`（`available` = active 且可调度；`auto_disabled` 含 active 但不可调度；不区分孤立账号）；供应商仪表盘账号状态卡片（T81，2026-11-13 权限加固期 4 P4F5） |
+| GET `/accounts/type-counts`（与 `GET /accounts` 相同的筛选参数） | `account:read` 的任意范围 | 列表筛选去掉账号类型（忽略 `plugin_key`、`type`）后按账号类型计数 `{items: [{plugin_key, type, count}], total}`，给控制台类型筛选的数量用（§145） |
 | POST `/accounts` | `account:create` | `{name, plugin_key, type, group_ids[], proxy_id \| proxy_url, priority, weight, max_concurrency, schedulable, auto_disable, models[], model_mapping{}, rpm_limit, tpm_limit, credentials:{...}}`（§18、§21.4、§42.3）；响应另带 `proxy_created` |
 | GET/PATCH `/accounts/:id` | `account:read` / `account:update` | 凭证中的敏感字段返回 `"******"`；PATCH 时敏感字段传 `"******"` 表示不修改 |
 | DELETE `/accounts/:id` | `account:delete` | |
@@ -9853,3 +9854,16 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
   - 仅提供官方 Grok Build 订阅的 `grok_oauth`、`grok_device`、`grok_sso` 三种账号类型（`creationGroup: "grok_build"`；`0.1.1` 移除 `grok_apikey`），原生服务内置 `openai` 平台的 `responses`/`chat_completions`/`images_generations`/`images_edits`（默认模型含 `grok-voice`）及插件自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`（`modelSource: "plugin"`）、`/grok/v1/stt`（`modelSource: "plugin"`）。
   - 账号级反关联与头部语义：新建账号打开 `GrokBuildAuthForm` 时立即预生成随机 UUID v4 `agent_id`（支持手动修改或点击“重新生成”）并在授权及 `ValidateCredentials` 时原样持久化，未存储 `agent_id` 的账号仅按 `accountID` 确定性派生并在首次刷新时落库固化，使 `x-grok-agent-id` 与每个 Grok 账号严格 1 对 1 绑定；`x-grok-session-id` 仅由 `(accountID, bootNonce)` 派生，`x-grok-req-id` 结合 `accountID`、`UnixNano`、原子序号 `reqSeq` 与全量请求体 SHA-256 派生（绝不混入下游 `apiKeyID`）；仅在目标主机为 `cli-chat-proxy.grok.com` 时附加 `x-authenticateresponse: authenticate-response` 与 `x-xai-token-auth: xai-grok-cli`，全端点发送 `x-grok-client-version`、`x-grok-client-identifier`、`x-grok-client-mode: interactive`（自定义 `client_identifier` 不为 `grok-shell` 时默认 `User-Agent` 按 `<ident>/<ver> grok-shell/<ver> (<os>; <arch>)` 拼接），并在全部流式请求（含流式 `/v1/images/*`）发送 `Accept: text/event-stream`，同时补齐 `/responses` 的 `store: false` / `include: ["reasoning.encrypted_content"]` 与流式 `/chat/completions` 的 `stream_options.include_usage: true`。
   - 错误分类与管理路由：403 区分账号封禁禁用、额度/消费上限阻断（如 `personal-team-blocked:spending-limit` 或 `[WKE=...]`，自动计费冷却并故障转移）与单次内容安全/ZDR 策略回传，426 冷却并换号，429 区分消费上限耗尽与 `Retry-After` 限流；OAuth 启动校验本机回环 `redirect_uri`，Team 授权携带 `principal_type=Team` 与 `nonce`，设备码两阶段与 SSO 换码统一携带 `x-grok-client-surface: cli` 并持久化 `slow_down` 间隔，`/auth/sso/convert` 校验登录者身份与无控制字符 `sso_token`、支持多 Cookie 提取 `sso`、`accounts.x.ai` 步骤纯浏览器头访问并校验重定向、第 4 步最多 10 次有界轮询换码，令牌刷新保留 `principal_type`/`principal_id` 并固化旧账号 `agent_id`，`/billing/probe` 发送无控制字符 `x-userid`、仅合并 2xx JSON、忽略 `null` 周周期回退月周期并解析 proto3 `Cent`。原生界面提供 `GrokBuildAuthForm`、`GrokBuildSettings`、`GrokBuildBillingTab`。详见 [PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)。
+
+## 145. 账号列表的类型筛选：弹出菜单与按类型计数（2026-11-30，用户要求“做简单点，类型优化成这样”：不加顶部分类 Tab，只把类型筛选改成带图标和数量的弹出菜单；无迁移，可滚动；只新增接口）
+
+**接口 `GET /accounts/type-counts`**（`account:read` 的任意范围，与列表一致）：接受 `GET /accounts` 的全部筛选参数（`q`、`status`、`group_id`、`model`、`mine`、`subordinates`、`owner_id`、`created_by`、`orphaned`、`ids`），**忽略 `plugin_key` 和 `type`**（只给 `type` 也不报错），返回列表在这些筛选下会列出的账号按 `(plugin_key, type)` 分组的数量：
+
+```json
+{ "items": [ { "plugin_key": "vertex", "type": "vertex_sa", "count": 3 } ], "total": 17 }
+```
+
+`items` 按 `plugin_key, type` 排序，只含数量大于 0 的类型；`total` 是 `items` 之和，等于去掉类型筛选后列表的 `page.total`。筛选条件与列表共用 `account.listConds`（`internal/account/handlers.go`），权限范围（§21、§103.4）、孤立账号的默认隐藏（`orphaned`）和参数校验（如 `group_id` 不是整数时返回 400）都与列表相同；不支持的类型（插件已停用）在 `orphaned=true|all` 时照样计数。`GET /accounts/summary` 不变。
+
+**控制台**：账号列表的“类型”从下拉框改成筛选按钮 `⊕ 类型 | <已选值>`（`web/src/views/accounts/AccountTypeFilter.vue`，用 `SDropdown` 的 `#trigger` 与 `#header`，不改 `@sub2api/ui` 的公开接口）。弹出菜单顶部是搜索框（按插件名或类型名过滤，回车选第一项），第一项“所有类型”带总数，其后每个声明了账号类型的插件一行（插件清单图标 `PluginAvatar`，没有图标时用首字母兜底；名称；右侧数量），声明了多个类型的插件在下面缩进列出各类型；单选，选中项打勾，底部“清除筛选器”。选插件只设 `plugin_key`（列出该插件的全部类型），选类型同时设 `plugin_key` 与 `type`（`useAccountFilters` 的 `typeFilter`：`''`、`"plugin"` 或 `"plugin/type"`）；“清除筛选（n）”里类型筛选只算一项。数量来自 `GET /accounts/type-counts`（`useAccountTypeCounts.ts`），带列表除类型以外的筛选，列表每次加载（改筛选、自动刷新、编辑后的重新加载）都重新读；较早请求的结果丢弃，读取失败时不显示数量、不弹错误。
+
