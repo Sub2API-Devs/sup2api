@@ -364,11 +364,23 @@ fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
         .boxed()
 }
 
+pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    for c in msg.chars() {
+        if !c.is_ascii() {
+            use std::fmt::Write;
+            let _ = write!(out, "\\u{{{:04x}}}", c as u32);
+        } else if c.is_ascii_control() {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
-    let clean: String = msg
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let clean = sanitize_bridge_error_ascii(msg);
     let mut resp = Response::new(full_body(clean.clone()));
     *resp.status_mut() = status;
     if let Ok(hv) = HeaderValue::from_str(&clean) {
@@ -574,5 +586,24 @@ mod tests {
         assert!(err.contains("non-loopback"));
         let (_, addr) = bind_loopback_tcp("127.0.0.1:0").await.unwrap();
         assert!(addr.ip().is_loopback());
+    }
+
+    #[test]
+    fn error_response_ascii_escapes_non_ascii_and_never_drops_bridge_error_header() {
+        let localized =
+            "connect failed: tcp connect error: 由于目标计算机积极拒绝，无法连接。 (os error 10061)\r\n🚀";
+        let resp = error_response(StatusCode::BAD_GATEWAY, localized);
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let hv = resp
+            .headers()
+            .get(HEADER_BRIDGE_ERROR)
+            .expect("x-sub2api-bridge-error header must be present even on non-ASCII OS errors")
+            .to_str()
+            .unwrap();
+        assert!(hv.starts_with("connect failed: tcp connect error: "));
+        assert!(hv.contains("\\u{7531}"));
+        assert!(hv.contains("\\u{1f680}"));
+        assert!(hv.contains("(os error 10061)"));
+        assert!(!hv.contains('\r') && !hv.contains('\n'));
     }
 }

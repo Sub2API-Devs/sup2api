@@ -27,9 +27,9 @@ var (
 
 // errorPolicy aligns with official xai-org/grok-build (xai-grok-sampling-types):
 //   - 401 indicates rejected credentials (cooled down while token refresh runs).
-//   - 403 on xAI covers per-request content-safety / ZDR / policy blocks and
-//     must NOT disable the account unless the error explicitly reports account
-//     suspension or deactivation.
+//   - 403 on xAI distinguishes explicit account suspension (disable), spending-limit
+//     blocks such as `personal-team-blocked:spending-limit` (billing cooldown + failover),
+//     and per-request content-safety / ZDR / policy blocks (return to client, no disable).
 //   - 426 indicates an outdated x-grok-client-version rejected by cli-chat-proxy.
 //   - 429 distinguishes spending-limit / credit exhaustion from transient rate
 //     limits (honoring Retry-After headers when present).
@@ -57,6 +57,12 @@ var errorPolicy = classify.Policy{
 			Reason: "upstream disabled Grok account (%d)",
 		},
 		{
+			When:     classify.All(classify.Status(http.StatusForbidden), isBillingExhausted),
+			Effect:   classify.Cooldown,
+			Cooldown: billingCooldown,
+			Reason:   "Grok spending limit or credits exhausted (%d)",
+		},
+		{
 			When:   classify.Status(http.StatusForbidden),
 			Return: true,
 			Effect: classify.None,
@@ -69,7 +75,7 @@ var errorPolicy = classify.Policy{
 			Reason:   "Grok client version rejected (%d); update client_version in settings",
 		},
 		{
-			When:     classify.All(classify.Status(http.StatusTooManyRequests), isBillingExhausted429),
+			When:     classify.All(classify.Status(http.StatusTooManyRequests), isBillingExhausted),
 			Effect:   classify.Cooldown,
 			Cooldown: billingCooldown,
 			Reason:   "Grok spending limit or credits exhausted (%d)",
@@ -113,7 +119,7 @@ func isAccountDisabled403(in *classify.Input) bool {
 	return false
 }
 
-func isBillingExhausted429(in *classify.Input) bool {
+func isBillingExhausted(in *classify.Input) bool {
 	code := strings.ToLower(in.Error.Code)
 	if strings.Contains(code, "spending-limit") || strings.Contains(code, "spending_limit") ||
 		code == "insufficient_quota" || code == "out_of_credits" || code == "billing_hard_limit_reached" {

@@ -17,6 +17,11 @@
   gap: 0.5rem;
 }
 
+.grok-build-grow {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
 .grok-build-panel {
   display: flex;
   flex-direction: column;

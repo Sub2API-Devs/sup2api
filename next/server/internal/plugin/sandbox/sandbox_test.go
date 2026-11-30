@@ -182,6 +182,8 @@ func TestCommandUnwrapped(t *testing.T) {
 		t.Fatal("empty binary accepted")
 	}
 	t.Setenv("SUB2API_MASTER_KEY", "top-secret")
+	t.Setenv("CODEX_CA_CERTIFICATE", "/etc/ssl/codex-ca.pem")
+	t.Setenv("GROK_EXTRA_CA_BUNDLE", "/etc/ssl/grok-ca.pem")
 	cmd, err := l.Command(context.Background(), core.LaunchSpec{
 		PluginKey: "demo", Version: "1.0.0", BinaryPath: "/x/plugin", DataDir: "/data/demo",
 		MemoryMB: 100, CPU: 1.5, StrictNetwork: true, Env: []string{"FOO=bar"},
@@ -195,6 +197,7 @@ func TestCommandUnwrapped(t *testing.T) {
 	for _, kv := range []string{
 		"SUB2API_PLUGIN_KEY=demo", "SUB2API_PLUGIN_VERSION=1.0.0", "SUB2API_PLUGIN_STRICT_NETWORK=0",
 		"SUB2API_PLUGIN_DATA_DIR=/data/demo", "GOMAXPROCS=2", "FOO=bar", "GOMEMLIMIT=94371840",
+		"CODEX_CA_CERTIFICATE=/etc/ssl/codex-ca.pem", "GROK_EXTRA_CA_BUNDLE=/etc/ssl/grok-ca.pem",
 	} {
 		if !slices.Contains(cmd.Env, kv) {
 			t.Fatalf("missing %s in %q", kv, cmd.Env)

@@ -32,7 +32,8 @@ const zh = {
     originator: 'originator',
     originatorHint: '同上，originator 请求头。留空沿用插件设置，插件设置也留空时为 codex_cli_rs。',
     installationId: 'Installation ID',
-    installationIdHint: '这个账号专属的 Codex installation_id（UUID v4）。留空时按账号自动派生固定且互不共享的 UUID v4；也可粘贴本地 Codex CLI 的 installation_id 保持一致。',
+    regenerateInstallationId: '重新生成',
+    installationIdHint: '新建账号时已自动生成专属的 Codex installation_id（UUID v4），可直接手动修改、粘贴本地 Codex CLI 的 installation_id 或点“重新生成”；授权完成时保留当前值。旧版未固化的账号留空时按账号派生固定值并在首次刷新时自动固化。',
     invalid: '不能包含制表符以外的控制字符',
     invalidUuid: '必须是合法的 UUID v4 格式（例如 550e8400-e29b-41d4-a716-446655440000）'
   },
@@ -177,7 +178,8 @@ const en: Messages = {
     originator: 'originator',
     originatorHint: "The same for the originator header. Leave empty for the plugin settings' value, or codex_cli_rs when that is empty too.",
     installationId: 'Installation ID',
-    installationIdHint: "This account's dedicated Codex installation_id (UUID v4). Leave empty to derive a permanent, isolated UUID v4 automatically per account, or paste an installation_id from a local Codex CLI.",
+    regenerateInstallationId: 'Regenerate',
+    installationIdHint: "A dedicated Codex installation_id (UUID v4) is pre-generated when creating an account; edit it directly, paste one from a local Codex CLI, or click Regenerate — authorization keeps the current value. Legacy accounts without one derive a fixed per-account UUID v4 until solidified on first refresh.",
     invalid: 'Must not contain control characters other than tab',
     invalidUuid: 'Must be a valid UUID v4 (e.g. 550e8400-e29b-41d4-a716-446655440000)'
   },

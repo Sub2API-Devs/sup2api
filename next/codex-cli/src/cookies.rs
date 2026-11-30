@@ -32,19 +32,8 @@ fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<
         .filter(|v| !v.is_empty())
 }
 
-/// Derives an account-isolated scope key so two different ChatGPT accounts
-/// (even two seats in the same Team workspace sharing `chatgpt-account-id`)
-/// never share Cloudflare / `__oailb` affinity cookies or HTTP/2 connections:
-/// 1. Explicit `cookie_scope` if provided (e.g. `account:<id>` from Core or CLI profile);
-/// 2. `installation_id` inside `x-codex-turn-metadata` if present;
-/// 3. Truncated SHA-256 digest of `authorization` header if present;
-/// 4. `chatgpt-account-id` request header if present;
-/// 5. `"default"`.
-pub fn resolve_account_scope(explicit: Option<&str>, headers: &[(String, String)]) -> String {
-    if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return trimmed.to_string();
-    }
-    if let Some(inst) = find_header_value(headers, "x-codex-turn-metadata")
+fn extract_turn_installation_id(headers: &[(String, String)]) -> Option<String> {
+    find_header_value(headers, "x-codex-turn-metadata")
         .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
         .and_then(|val| {
             val.get("installation_id")
@@ -53,17 +42,63 @@ pub fn resolve_account_scope(explicit: Option<&str>, headers: &[(String, String)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
         })
-    {
-        return format!("inst:{inst}");
-    }
-    if let Some(auth) = find_header_value(headers, "authorization") {
+}
+
+fn proxy_fingerprint(proxy: Option<&str>) -> String {
+    let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "direct".to_string();
+    };
+    let normalized = match Url::parse(raw) {
+        Ok(parsed) => format!("{}{}", parsed.scheme(), &raw[parsed.scheme().len()..]),
+        Err(_) => raw.to_string(),
+    };
+    let sum = digest(&SHA256, normalized.as_bytes());
+    hex_encode(&sum.as_ref()[..8])
+}
+
+/// Derives a partition-isolated scope key combining:
+/// 1. Base scope (`explicit` e.g. `"account:<id>"` or standalone fallback);
+/// 2. Normalized outbound `proxy` fingerprint (`"direct"` or 16-char hex SHA-256);
+/// 3. Stable upstream account identity fingerprint (`installation_id` from
+///    `x-codex-turn-metadata` and/or `chatgpt-account-id`, intentionally excluding
+///    `authorization` when `explicit` scope is provided so hourly `access_token`
+///    refreshes on the same account & proxy preserve warm Cloudflare cookies while
+///    proxy switches or re-authorized accounts get a clean jar).
+pub fn resolve_account_scope(
+    explicit: Option<&str>,
+    proxy: Option<&str>,
+    headers: &[(String, String)],
+) -> String {
+    let inst = extract_turn_installation_id(headers);
+    let acct = find_header_value(headers, "chatgpt-account-id");
+
+    let base = if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        trimmed.to_string()
+    } else if let Some(ref i) = inst {
+        format!("inst:{i}")
+    } else if let Some(auth) = find_header_value(headers, "authorization") {
         let sum = digest(&SHA256, auth.as_bytes());
-        return format!("auth:{}", hex_encode(&sum.as_ref()[..16]));
-    }
-    if let Some(acct) = find_header_value(headers, "chatgpt-account-id") {
-        return format!("acct:{acct}");
-    }
-    "default".to_string()
+        format!("auth:{}", hex_encode(&sum.as_ref()[..16]))
+    } else if let Some(a) = acct {
+        format!("acct:{a}")
+    } else {
+        "default".to_string()
+    };
+
+    let proxy_fp = proxy_fingerprint(proxy);
+    let id_fp = match (inst.as_deref(), acct) {
+        (None, None) => "none".to_string(),
+        (i, a) => {
+            let seed = format!(
+                "inst={}|acct={}",
+                i.unwrap_or_default(),
+                a.unwrap_or_default()
+            );
+            let sum = digest(&SHA256, seed.as_bytes());
+            hex_encode(&sum.as_ref()[..8])
+        }
+    };
+    format!("{base}|proxy:{proxy_fp}|id:{id_fp}")
 }
 
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
@@ -250,13 +285,16 @@ mod tests {
         ];
         let scope_a = resolve_account_scope(
             None,
+            None,
             &[("chatgpt-account-id".to_string(), "acct-a".to_string())],
         );
         let scope_b = resolve_account_scope(
             None,
+            None,
             &[("chatgpt-account-id".to_string(), "acct-b".to_string())],
         );
         let scope_c = resolve_account_scope(
+            None,
             None,
             &[("Authorization".to_string(), "Bearer tok-c".to_string())],
         );
@@ -310,5 +348,122 @@ mod tests {
         store.set_cookies("acct:1", &mut update_hv.iter(), &chatgpt);
         let updated = store.cookie_header_for_url("acct:1", &chatgpt).unwrap();
         assert!(updated.to_str().unwrap().contains("cf_chl_0=updated"));
+    }
+
+    #[test]
+    fn isolates_cookies_on_proxy_or_identity_change_and_preserves_across_token_refresh() {
+        let store = ChatGptCookieStore::new();
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let set_cf = [
+            HeaderValue::from_static("__cf_bm=bm_proxy_a_user_1; Path=/; HttpOnly"),
+            HeaderValue::from_static("cf_clearance=clr_proxy_a_user_1; Path=/"),
+            HeaderValue::from_static("__oailb=lb_proxy_a_user_1; Path=/"),
+        ];
+
+        let headers_tok_1 = vec![
+            (
+                "authorization".to_string(),
+                "Bearer access-tok-hour-1".to_string(),
+            ),
+            ("chatgpt-account-id".to_string(), "org-team-1".to_string()),
+            (
+                "x-codex-turn-metadata".to_string(),
+                r#"{"installation_id":"550e8400-e29b-41d4-a716-446655440001"}"#.to_string(),
+            ),
+        ];
+        let scope_initial = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1080"),
+            &headers_tok_1,
+        );
+        store.set_cookies(&scope_initial, &mut set_cf.iter(), &chatgpt);
+
+        // (a) Switching proxy on "account:42" MUST NOT send Proxy A's __cf_bm cookie on Proxy B.
+        let scope_proxy_b = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1081"),
+            &headers_tok_1,
+        );
+        assert_ne!(scope_initial, scope_proxy_b);
+        assert!(store
+            .cookie_header_for_url(&scope_proxy_b, &chatgpt)
+            .is_none());
+
+        let scope_direct = resolve_account_scope(Some("account:42"), None, &headers_tok_1);
+        assert_ne!(scope_initial, scope_direct);
+        assert!(store
+            .cookie_header_for_url(&scope_direct, &chatgpt)
+            .is_none());
+
+        // (b) Changing installation_id (or chatgpt-account-id) on "account:42" MUST NOT send old user's cookies.
+        let headers_new_inst = vec![
+            (
+                "authorization".to_string(),
+                "Bearer access-tok-hour-1".to_string(),
+            ),
+            ("chatgpt-account-id".to_string(), "org-team-1".to_string()),
+            (
+                "x-codex-turn-metadata".to_string(),
+                r#"{"installation_id":"660e8400-e29b-41d4-a716-446655440002"}"#.to_string(),
+            ),
+        ];
+        let scope_new_inst = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1080"),
+            &headers_new_inst,
+        );
+        assert_ne!(scope_initial, scope_new_inst);
+        assert!(store
+            .cookie_header_for_url(&scope_new_inst, &chatgpt)
+            .is_none());
+
+        let headers_new_acct = vec![
+            (
+                "authorization".to_string(),
+                "Bearer access-tok-hour-1".to_string(),
+            ),
+            ("chatgpt-account-id".to_string(), "org-team-2".to_string()),
+            (
+                "x-codex-turn-metadata".to_string(),
+                r#"{"installation_id":"550e8400-e29b-41d4-a716-446655440001"}"#.to_string(),
+            ),
+        ];
+        let scope_new_acct = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1080"),
+            &headers_new_acct,
+        );
+        assert_ne!(scope_initial, scope_new_acct);
+        assert!(store
+            .cookie_header_for_url(&scope_new_acct, &chatgpt)
+            .is_none());
+
+        // (c) Rotating Authorization: Bearer <new_access_token> on SAME "account:42", SAME proxy,
+        //     and SAME installation_id / chatgpt-account-id DOES preserve warm Cloudflare cookies!
+        let headers_tok_2 = vec![
+            (
+                "authorization".to_string(),
+                "Bearer access-tok-hour-2-refreshed".to_string(),
+            ),
+            ("chatgpt-account-id".to_string(), "org-team-1".to_string()),
+            (
+                "x-codex-turn-metadata".to_string(),
+                r#"{"installation_id":"550e8400-e29b-41d4-a716-446655440001"}"#.to_string(),
+            ),
+        ];
+        let scope_rotated_tok = resolve_account_scope(
+            Some("account:42"),
+            Some("SOCKS5://127.0.0.1:1080"),
+            &headers_tok_2,
+        );
+        assert_eq!(scope_initial, scope_rotated_tok);
+        assert_eq!(
+            store
+                .cookie_header_for_url(&scope_rotated_tok, &chatgpt)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "__cf_bm=bm_proxy_a_user_1; __oailb=lb_proxy_a_user_1; cf_clearance=clr_proxy_a_user_1"
+        );
     }
 }

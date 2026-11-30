@@ -24,10 +24,7 @@ func (p *Plugin) BuildRefreshRequest(_ context.Context, in *pluginv1.BuildRefres
 		return nil, status.Error(codes.FailedPrecondition, "account required")
 	}
 	typ := acc.GetType()
-	if typ == TypeAPIKey {
-		return nil, status.Error(codes.Unimplemented, "api key accounts do not refresh")
-	}
-	if !isOAuthType(typ) {
+	if !knownType(typ) {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported account type %q", typ)
 	}
 	c, err := decodeAccountConfig(acc)
@@ -96,10 +93,25 @@ func (p *Plugin) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefre
 			ErrorMessage: "decode refresh response: " + err.Error(),
 		}, nil
 	}
+	if id := legacyAgentID(in.GetAccount()); id != "" {
+		patch["agent_id"] = id
+	}
 	patchBytes, _ := json.Marshal(patch)
 	return &pluginv1.RefreshResult{
 		CredentialsPatchJson: string(patchBytes),
 	}, nil
+}
+
+// legacyAgentID returns the deterministic per-account agent_id when an account
+// does not yet store one, so saving it on refresh keeps x-grok-agent-id unchanged.
+func legacyAgentID(acc *pluginv1.Account) string {
+	if acc.GetId() <= 0 {
+		return ""
+	}
+	if c, err := decodeAccountConfig(acc); err != nil || c.AgentID != "" {
+		return ""
+	}
+	return accountAgentID(acc.GetId())
 }
 
 func oauthRefreshErrorCode(body []byte) string {

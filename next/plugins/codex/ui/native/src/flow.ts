@@ -2,6 +2,7 @@
 // account type, how fresh credentials replace the old ones, and the checks
 // on what the operator pastes. Covered by flow.spec.ts.
 import type { CodexCredentials } from './host'
+import { UUID_V4 } from './settings'
 
 export type Flow = 'device' | 'oauth'
 
@@ -24,13 +25,40 @@ export const AGENT_FIELDS = ['user_agent', 'originator'] as const
 export type AgentField = (typeof AGENT_FIELDS)[number]
 export const CLIENT_FIELDS = [...AGENT_FIELDS, 'installation_id'] as const
 export type ClientField = (typeof CLIENT_FIELDS)[number]
-/** The account's own client headers, "" for none. */
-export type FormAgent = Record<AgentField, string>
+/** The account's own client headers and valid UUIDv4 installation_id, "" for none. */
+export interface FormAgent {
+  user_agent: string
+  originator: string
+  installation_id?: string
+}
 
-/** The client headers of creds ("" where it has none or not a string). */
+/** Generates a cryptographically random RFC 9562 UUID v4 (with non-secure context fallback). */
+export function generateUUIDv4(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    const u = globalThis.crypto.randomUUID()
+    if (UUID_V4.test(u)) return u.toLowerCase()
+  }
+  const bytes = new Uint8Array(16)
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** The client headers of creds ("" where it has none or not a string) plus valid UUIDv4 installation_id. */
 export function agentOf(creds: Record<string, unknown> | null | undefined): FormAgent {
-  const v = (k: AgentField) => (typeof creds?.[k] === 'string' ? (creds[k] as string) : '')
-  return { user_agent: v('user_agent'), originator: v('originator') }
+  const v = (k: string) => (typeof creds?.[k] === 'string' ? (creds[k] as string) : '')
+  const inst = v('installation_id').trim()
+  return {
+    user_agent: v('user_agent'),
+    originator: v('originator'),
+    ...(UUID_V4.test(inst) ? { installation_id: inst } : {})
+  }
 }
 
 /** base with the client headers and installation_id of from (where from has them). */

@@ -1,44 +1,53 @@
 # Grok Build 插件与 `sub2api-grok-cli` 传输桥
 
-本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.0`，发布者 `sub2api`，`hostCompat: ">=0.1.321 <0.2.0"`，CONTRACTS §144）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，与 `exec` 均由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，原生支持 `http` / `https` / `socks5` / `socks5h`，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
+本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.1`，发布者 `sub2api`，`hostCompat: ">=0.1.321 <0.2.0"`，CONTRACTS §144）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，与 `exec` 均由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，原生支持 `http` / `https` / `socks5` / `socks5h`，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
 
 ## 1. 账号类型与授权方式
 
-全部账号类型归属 `creationGroup: "grok_build"`，共用原生表单 `GrokBuildAuthForm`：
+仅提供官方 Grok Build 订阅的三种授权方式（`0.1.1` 起移除多余的 `grok_apikey` 方式），全部归属 `creationGroup: "grok_build"`，共用原生表单 `GrokBuildAuthForm`：
 
 | 类型 ID | 授权方式 | 默认上游 | 说明 |
 |---|---|---|---|
-| `grok_oauth` | 浏览器 OAuth 2.0 PKCE | `https://cli-chat-proxy.grok.com/v1` | `https://auth.x.ai`，Client ID `b1a00492-073a-47ea-816f-4c329264a828`，`referrer=grok-build` |
-| `grok_device` | RFC 8628 设备码登录 | `https://cli-chat-proxy.grok.com/v1` | `POST /oauth2/device/code`（附带 `x-grok-client-surface`）+ 轮询 `/oauth2/token` |
-| `grok_sso` | Web SSO 一次性转换 | `https://cli-chat-proxy.grok.com/v1` | 经 `accounts.x.ai` + 设备码审批换取 OAuth 令牌；SSO Cookie 永不落库 |
-| `grok_apikey` | 标准 xAI API Key | `https://api.x.ai/v1` | 支持区域端点（`us-east-1` / `us-west-2` / `eu-west-1`） |
+| `grok_oauth` | 浏览器 OAuth 2.0 PKCE | `https://cli-chat-proxy.grok.com/v1` | `https://auth.x.ai`，Client ID `b1a00492-073a-47ea-816f-4c329264a828`，`referrer=grok-build`，校验本机回环 `redirect_uri` |
+| `grok_device` | RFC 8628 设备码登录 | `https://cli-chat-proxy.grok.com/v1` | `POST /oauth2/device/code` + 轮询 `/oauth2/token`（两阶段均附带 `x-grok-client-surface: cli`） |
+| `grok_sso` | Web SSO 一次性转换 | `https://cli-chat-proxy.grok.com/v1` | 经 `accounts.x.ai`（纯浏览器头访问与审批）+ 设备码轮询换取 OAuth 令牌；SSO Cookie 永不落库 |
+
+新建账号打开 `GrokBuildAuthForm` 时，前端立即预生成随机 UUID v4 填入专属设备标识 `Agent ID`（`agent_id`），支持手动修改或点击“重新生成 / Regenerate”，并在完成 OAuth / 设备码 / SSO 转换及后端保存时原样保留该 `agent_id`。
 
 ## 2. 服务端点与平台
 
-- **内置 `openai` 平台**：
+- **内置 `openai` 平台**（默认模型含 `grok-voice`）：
   - `POST /v1/responses`（`openai.responses`）
   - `POST /v1/chat/completions`（`openai.chat`）
-  - `POST /v1/images/generations`（`openai.images`）
-  - `POST /v1/images/edits`（`openai.images_edit`）
+  - `POST /v1/images/generations`（`openai.images`，流式时自动附加 `Accept: text/event-stream`）
+  - `POST /v1/images/edits`（`openai.images_edit`，流式时自动附加 `Accept: text/event-stream`）
 - **插件自有 `grok_media` 平台**：
   - `POST /grok/v1/videos/generations` → `/v1/videos/generations`
   - `POST /grok/v1/videos/edits` → `/v1/videos/edits`
   - `POST /grok/v1/videos/extensions` → `/v1/videos/extensions`
   - `GET /grok/v1/videos/:id` → `/v1/videos/:id`
-  - `POST /grok/v1/tts` → `/v1/tts`
-  - `POST /grok/v1/stt` → `/v1/stt`
+  - `POST /grok/v1/tts` → `/v1/tts`（`modelSource: "plugin"`，不强制要求请求体携带顶层 `model`，统一按 `grok-voice` 计费解析）
+  - `POST /grok/v1/stt` → `/v1/stt`（`modelSource: "plugin"`，统一按 `grok-voice` 计费解析）
 - **管理路由（`grok_build:manage`）**：
   - `POST /auth/oauth/start`、`POST /auth/oauth/exchange`
   - `POST /auth/device/start`、`POST /auth/device/poll`
-  - `POST /auth/sso/convert`
-  - `POST /billing/probe`（查询 `/v1/billing?format=credits` 与 `/v1/billing` 合并周/月额度与 SuperGrok 套餐）
+  - `POST /auth/sso/convert`（校验登录管理员身份与无控制字符 `sso_token`，支持整串多 Cookie 自动提取 `sso`，`accounts.x.ai` 步骤不发 CLI `x-grok-client-*` 头并检查未登录重定向，令牌换取支持有界 `authorization_pending`/`slow_down` 重试）
+  - `POST /billing/probe`（查询 `/v1/billing?format=credits` 与 `/v1/billing`，仅合并 2xx 响应，忽略 `null` 周周期字段以回退月周期，解析 proto3 `Cent`）
 
-## 3. 官方 `1.0.45` 传输、身份头与错误分类对齐
+## 3. 官方 `1.0.45` 传输、账号反关联身份头与错误分类对齐
 
-- **传输栈（`sub2api-grok-cli`）**：固定使用 `reqwest 0.12.28` + `rustls 0.23`（`ring` 密码提供方——全平台免 CMake/NASM 构建，与官方非 Windows ARM64 默认 `aws-lc-rs` 存在后量子密钥交换/P-521 曲线差异；webpki + OS 根证书 + 进程级 `OnceLock` 缓存 `GROK_EXTRA_CA_BUNDLE`：显式设为空串时禁用 `SSL_CERT_FILE` 回退、文件大小上限 1 MiB、单块损坏 PEM 仅告警跳过且按 `custom_ca_hash` 完整保留 HTTP/2 连接池复用；不额外注入 `Accept-Encoding: gzip`），HTTP/2 `pool_max_idle_per_host(2)`、90 秒空闲池、15 秒/5 秒 HTTP/2 keepalive，遇到 HTTP/2 传输错误仅对当次请求临时回退 HTTP/1.1 重试，下次请求自动恢复 HTTP/2；按 `cookie_scope: "account:<id>"` 严格隔离连接池与 `grok.com`/`x.ai` Cookie。
+- **传输栈（`sub2api-grok-cli`）**：固定使用 `reqwest 0.12.28` + `rustls 0.23`（`ring` 密码提供方——全平台免 CMake/NASM 构建，与官方非 Windows ARM64 默认 `aws-lc-rs` 存在后量子密钥交换/P-521 曲线差异；webpki + OS 根证书 + 进程级 `OnceLock` 缓存 `GROK_EXTRA_CA_BUNDLE`：显式设为空串时禁用 `SSL_CERT_FILE` 回退、文件大小上限 1 MiB、单块损坏 PEM 仅告警跳过且按 `custom_ca_hash` 完整保留 HTTP/2 连接池复用；不额外注入 `Accept-Encoding: gzip`），严格 HTTP/2（`pool_max_idle_per_host(2)`、90 秒空闲池、15 秒/5 秒 HTTP/2 keepalive，**零自动 HTTP/1.1 降级回退**）；按 `(cookie_scope, proxy_fingerprint, user_id_fingerprint)` 及目标域名严格隔离连接池与受信任 HTTPS `grok.com`/`x.ai` Cookie，切换代理或重新授权不同用户时绝不串用旧 Cloudflare Cookie。
 - **请求体压缩**：发往 `cli-chat-proxy.grok.com` 且大于等于 64 KiB（`MIN_COMPRESS_BYTES = 65536`）的 JSON POST 请求体默认按流式 Zstandard level 3（解码窗口上限 2 MiB，`WithWindowSize(2 << 20)` / `Window_Descriptor = 0x58`）压缩并设置 `Content-Encoding: zstd`。
-- **身份头与载荷默认值**：默认版本 `1.0.45`、`x-grok-client-identifier: grok-shell`、`User-Agent: grok-shell/1.0.45 (<os>; <arch>)`、`x-grok-client-mode: interactive`；仅在目标主机为 `cli-chat-proxy.grok.com` 时发送 `x-authenticateresponse: authenticate-response` 与 `X-XAI-Token-Auth: xai-grok-cli`（OAuth 账号显式配置 `api.x.ai` 时绝不发送）；对话、`/responses` 与账号测试请求附加确定性 `x-grok-{conv,session,agent,req}-id`（`cli-chat-proxy.grok.com` 另附 `x-grok-model-override`），仅流式请求发送 `Accept: text/event-stream`，并默认补齐 `/responses` 的 `store: false`（ZDR 合规）/ `include: ["reasoning.encrypted_content"]` 与流式 `/chat/completions` 的 `stream_options.include_usage: true`；`/v1/billing` 探针额外附带 `x-userid` 并解析 proto3 `Cent` 对象（`{"val": N}` 与零值 `{}`）。
-- **错误分类与授权细节**：403 仅在明确返回账号封禁/停用码时禁用账号，内容安全或 ZDR 策略拒绝原样回传客户端而不禁用账号；426（客户端版本过旧）自动冷却并故障转移；429 区分额度/消费上限耗尽（含提取 `[WKE=...]` 错误码）与常规限流（遵循 `Retry-After`）；OAuth Team 授权附带 `principal_type=Team` 与 `nonce`，设备码两阶段请求统一携带 `x-grok-client-surface` 并在 `slow_down` 时持久化递增间隔，刷新令牌保留 `principal_type`/`principal_id`。
+- **账号级反关联身份头与载荷默认值**：
+  - 默认版本 `1.0.45`、`x-grok-client-identifier: grok-shell`、`User-Agent: grok-shell/1.0.45 (<os>; <arch>)`（自定义 `client_identifier` 不为 `grok-shell` 时按官方格式拼接 `<ident>/<ver> grok-shell/<ver> (<os>; <arch>)`）、`x-grok-client-mode: interactive`。
+  - 仅在目标主机为 `cli-chat-proxy.grok.com` 时发送 `x-authenticateresponse: authenticate-response` 与 `x-xai-token-auth: xai-grok-cli`（自定义 `api.x.ai` `base_url` 时绝不发送）。
+  - 严格按 Grok 账号隔离，绝不混入下游 `apiKeyID` 或泄露跨账号关联特征：
+    - `x-grok-agent-id`：每个 Grok 账号 1 对 1 固定 UUID v4（读取凭证持久化的 `agent_id`；未存 `agent_id` 的账号仅按 `accountID` 确定性派生并在首次刷新令牌时落库固化），同一账号服务任意多下游密钥始终表现为同一台 CLI 设备，不同账号永不共享 `x-grok-agent-id`。
+    - `x-grok-session-id`：仅由 `(accountID, bootNonce)` 派生，使单个 Grok 账号在单次进程生命周期内表现为单一 CLI 会话。
+    - `x-grok-req-id`：由 `(accountID, UnixNano, reqSeq, SHA-256(全量请求体))` 派生，保证高并发长系统提示词请求绝不碰撞。
+    - `x-grok-conv-id`：按 `(accountID, conversationKey)` 派生，不同账号换号重试时互不关联。
+  - 仅在流式请求（含流式 `/v1/images/*`）发送 `Accept: text/event-stream`，并默认补齐 `/responses` 的 `store: false`（ZDR 合规）/ `include: ["reasoning.encrypted_content"]` 与流式 `/chat/completions` 的 `stream_options.include_usage: true`；`/v1/billing` 探针额外附带 `x-userid`（`ValidateCredentials` 拒绝控制字符）。
+- **错误分类与授权细节**：403 区分账号封禁禁用、额度/消费上限阻断（如 `personal-team-blocked:spending-limit` 或 `[WKE=...]`，自动触发计费冷却并换号故障转移）与单次内容安全/ZDR 策略拒绝（原样回传客户端）；426（客户端版本过旧）自动冷却并故障转移；429 区分额度/消费上限耗尽（含提取 `[WKE=...]` 错误码）与常规限流（遵循 `Retry-After`）；OAuth Team 授权附带 `principal_type=Team` 与 `nonce`，设备码两阶段与 SSO 换码统一携带 `x-grok-client-surface: cli` 并在 `slow_down` 时持久化递增间隔，刷新令牌保留 `principal_type`/`principal_id` 并固化旧账号 `agent_id`。
 
 ## 4. 独立 CLI 用法（`sub2api-grok-cli`）
 
@@ -47,7 +56,6 @@ sub2api-grok-cli version --verbose
 sub2api-grok-cli login                     # 浏览器 OAuth PKCE（127.0.0.1:56121/callback）
 sub2api-grok-cli login --device-auth       # RFC 8628 设备码登录
 sub2api-grok-cli login --sso-token <sso>   # Web SSO 一次性转 OAuth
-sub2api-grok-cli login --api-key <key>     # 保存 xAI API Key
 sub2api-grok-cli status --json
 sub2api-grok-cli billing --json
 sub2api-grok-cli test --json

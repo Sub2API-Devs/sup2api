@@ -3,10 +3,10 @@
   "key": "grok_build",
   "name": { "en": "xAI (Grok Build)", "zh": "xAI（Grok Build）" },
   "description": {
-    "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and Grok Imagine video/audio endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) using official xAI Grok Build logins (OAuth PKCE, Device Code, ephemeral Web SSO conversion) or an xAI API Key. Outbound traffic aligns with official xai-org/grok-build v1.0.45 headers, zstd compression toward cli-chat-proxy.grok.com, and the Rust sub2api-grok-cli rustls HTTP/2 transport.",
-    "zh": "通过官方 xAI Grok Build 登录（OAuth PKCE、设备码、一次性 Web SSO 转换）或 xAI API Key 提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。出站请求完整对齐官方 xai-org/grok-build 1.0.45 请求头、cli-chat-proxy.grok.com 的 zstd 压缩与 Rust sub2api-grok-cli 的 rustls HTTP/2 传输栈。"
+    "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and Grok Imagine video/audio endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) using official xAI Grok Build logins (OAuth PKCE, Device Code, or ephemeral Web SSO conversion). Outbound traffic aligns with official xai-org/grok-build v1.0.45 headers, zstd compression toward cli-chat-proxy.grok.com, and the Rust sub2api-grok-cli rustls HTTP/2 transport.",
+    "zh": "通过官方 xAI Grok Build 登录（OAuth PKCE、设备码或一次性 Web SSO 转换）提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。出站请求完整对齐官方 xai-org/grok-build 1.0.45 请求头、cli-chat-proxy.grok.com 的 zstd 压缩与 Rust sub2api-grok-cli 的 rustls HTTP/2 传输栈。"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "sub2api",
   "icon": "assets/grok.svg",
   "runtime": "grpc",
@@ -86,7 +86,7 @@
           "billing": "usage",
           "billingTypes": ["per_request"],
           "auth": { "headers": ["Authorization"] },
-          "request": { "modelPath": "model" },
+          "request": { "modelSource": "plugin" },
           "response": { "nonStream": "binary" }
         },
         {
@@ -135,7 +135,8 @@
         "grok-imagine-image-quality",
         "grok-imagine-image-2.0",
         "grok-imagine-video",
-        "grok-imagine-video-1.5"
+        "grok-imagine-video-1.5",
+        "grok-voice"
       ],
       "platforms": [
         { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
@@ -170,7 +171,8 @@
         "grok-imagine-image-quality",
         "grok-imagine-image-2.0",
         "grok-imagine-video",
-        "grok-imagine-video-1.5"
+        "grok-imagine-video-1.5",
+        "grok-voice"
       ],
       "platforms": [
         { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
@@ -205,40 +207,8 @@
         "grok-imagine-image-quality",
         "grok-imagine-image-2.0",
         "grok-imagine-video",
-        "grok-imagine-video-1.5"
-      ],
-      "platforms": [
-        { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
-        { "platform": "grok_media" }
-      ]
-    },
-    {
-      "id": "grok_apikey",
-      "upstreamFields": ["base_url"],
-      "label": { "en": "xAI API Key", "zh": "xAI API Key" },
-      "description": {
-        "en": "Standard xAI API key targeting https://api.x.ai/v1 (or regional endpoints).",
-        "zh": "标准 xAI API Key，直连 https://api.x.ai/v1（或区域端点）。"
-      },
-      "form": { "mode": "native", "component": "GrokBuildAuthForm" },
-      "creationGroup": "grok_build",
-      "authMethodLabel": { "en": "API Key", "zh": "API Key" },
-      "sensitiveFields": ["api_key"],
-      "settingsFields": ["base_url"],
-      "guardedSettings": [
-        { "field": "base_url", "allowed": ["https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
-      ],
-      "defaultModels": [
-        "grok-4.6",
-        "grok-4.5",
-        "grok-4.3",
-        "grok-4.20-0309-reasoning",
-        "grok-4.20-0309-non-reasoning",
-        "grok-imagine-image",
-        "grok-imagine-image-quality",
-        "grok-imagine-image-2.0",
-        "grok-imagine-video",
-        "grok-imagine-video-1.5"
+        "grok-imagine-video-1.5",
+        "grok-voice"
       ],
       "platforms": [
         { "platform": "openai", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },

@@ -1,11 +1,14 @@
 // Package grokbuild implements the grok-build plugin: official xAI Grok Build
-// (OAuth PKCE, Device Code, ephemeral Web SSO conversion) and xAI API Key
-// account types for the built-in openai platform and the grok-media platform.
+// (OAuth PKCE, Device Code, and ephemeral Web SSO conversion) account types
+// for the built-in openai platform and the grok_media platform.
 package grokbuild
 
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"math"
@@ -29,7 +32,7 @@ import (
 )
 
 const (
-	Version = "0.1.0"
+	Version = "0.1.1"
 
 	OfficialCLIVersion     = "1.0.45"
 	OfficialClientID       = "b1a00492-073a-47ea-816f-4c329264a828"
@@ -37,6 +40,7 @@ const (
 	OfficialTokenAuth      = "xai-grok-cli"
 	OfficialAuthResp       = "authenticate-response"
 	OfficialClientMode     = "interactive"
+	OfficialClientSurface  = "cli"
 	OfficialOAuthReferrer  = "grok-build"
 	OfficialRedirectURI    = "http://127.0.0.1:56121/callback"
 	OfficialOAuthScope     = "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write workspaces:read workspaces:write"
@@ -44,13 +48,11 @@ const (
 	DefaultAuthBase        = "https://auth.x.ai"
 	DefaultAccountsBase    = "https://accounts.x.ai"
 	DefaultCLIBaseURL      = "https://cli-chat-proxy.grok.com/v1"
-	DefaultAPIBaseURL      = "https://api.x.ai/v1"
 	DefaultTestModel       = "grok-4.6"
 
 	TypeOAuth  = "grok_oauth"
 	TypeDevice = "grok_device"
 	TypeSSO    = "grok_sso"
-	TypeAPIKey = "grok_apikey"
 
 	ProtocolResponses         = "openai.responses"
 	ProtocolChat              = "openai.chat"
@@ -63,7 +65,9 @@ const (
 	ProtocolAudioTTS          = "grok_media.audio_tts"
 	ProtocolAudioSTT          = "grok_media.audio_stt"
 
-	secretMask = "******"
+	secretMask             = "******"
+	fixedTestBootNonce     = "fixed-test-boot-nonce"
+	defaultSSOTokenPollGap = 2 * time.Second
 )
 
 // Endpoints holds upstream roots; tests override them with httptest servers.
@@ -71,19 +75,16 @@ type Endpoints struct {
 	Auth     string
 	Accounts string
 	CLIBase  string
-	APIBase  string
 }
 
 var DefaultEndpoints = Endpoints{
 	Auth:     DefaultAuthBase,
 	Accounts: DefaultAccountsBase,
 	CLIBase:  DefaultCLIBaseURL,
-	APIBase:  DefaultAPIBaseURL,
 }
 
 // Settings holds operator plugin-level identity overrides (CONTRACTS §75.1).
-// Upstream base_url is configured exclusively per account via settingsFields +
-// guardedSettings so OAuth and API Key accounts keep distinct defaults and guards.
+// Upstream base_url is configured per account via settingsFields + guardedSettings.
 type Settings struct {
 	ClientVersion    string `json:"client_version,omitempty"`
 	ClientIdentifier string `json:"client_identifier,omitempty"`
@@ -96,6 +97,9 @@ type Plugin struct {
 	host             pluginsdk.Host
 	ep               Endpoints
 	bridge           *clibridge.Bridge
+	bootNonce        string
+	reqSeq           atomic.Uint64
+	ssoPollDelay     time.Duration
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
 	log              *slog.Logger
@@ -107,6 +111,64 @@ func (p *Plugin) currentTime() time.Time {
 		return time.Unix(0, ns).UTC()
 	}
 	return p.now()
+}
+
+func (p *Plugin) effectiveBootNonce() string {
+	if p.fixedNowUnixNano.Load() != math.MinInt64 {
+		return fixedTestBootNonce
+	}
+	return p.bootNonce
+}
+
+func (p *Plugin) nextReqSeq() uint64 {
+	if p.fixedNowUnixNano.Load() != math.MinInt64 {
+		return 0
+	}
+	return p.reqSeq.Add(1)
+}
+
+func randomHex16() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func newUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+func isUUIDv4(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return false
+	}
+	var hexBuf [32]byte
+	copy(hexBuf[0:8], s[0:8])
+	copy(hexBuf[8:12], s[9:13])
+	copy(hexBuf[12:16], s[14:18])
+	copy(hexBuf[16:20], s[19:23])
+	copy(hexBuf[20:32], s[24:36])
+	var raw [16]byte
+	if _, err := hex.Decode(raw[:], hexBuf[:]); err != nil {
+		return false
+	}
+	return (raw[6]>>4) == 4 && (raw[8]&0xc0) == 0x80
+}
+
+// accountAgentID derives a deterministic per-account UUIDv4 agent_id from
+// accountID ONLY (never mixing apiKeyID), used when an account does not yet
+// have a stored agent_id and solidified on first token refresh.
+func accountAgentID(accountID int64) string {
+	sum := sha256.Sum256([]byte("sub2api-grok-agent:v1:" + strconv.FormatInt(accountID, 10)))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 // New constructs the production grok-build plugin.
@@ -122,10 +184,11 @@ func NewWithEndpoints(ep Endpoints, _ []byte) (*Plugin, error) {
 			Auth:     strings.TrimRight(ep.Auth, "/"),
 			Accounts: strings.TrimRight(ep.Accounts, "/"),
 			CLIBase:  strings.TrimRight(ep.CLIBase, "/"),
-			APIBase:  strings.TrimRight(ep.APIBase, "/"),
 		},
-		now: time.Now,
-		log: slog.New(slog.DiscardHandler),
+		bootNonce:    randomHex16(),
+		ssoPollDelay: defaultSSOTokenPollGap,
+		now:          time.Now,
+		log:          slog.New(slog.DiscardHandler),
 	}
 	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(&Settings{})
@@ -239,12 +302,12 @@ type credentials struct {
 	AccessToken      string `json:"access_token,omitempty"`
 	RefreshToken     string `json:"refresh_token,omitempty"`
 	IDToken          string `json:"id_token,omitempty"`
-	APIKey           string `json:"api_key,omitempty"`
 	Email            string `json:"email,omitempty"`
 	UserID           string `json:"user_id,omitempty"`
 	PrincipalType    string `json:"principal_type,omitempty"`
 	PrincipalID      string `json:"principal_id,omitempty"`
 	TeamID           string `json:"team_id,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
 	ExpiresAt        int64  `json:"expires_at,omitempty"`
 	BaseURL          string `json:"base_url,omitempty"`
 	ClientVersion    string `json:"client_version,omitempty"`
@@ -252,19 +315,8 @@ type credentials struct {
 	UserAgent        string `json:"user_agent,omitempty"`
 }
 
-func (c credentials) effectiveToken(accountType string) string {
-	if accountType == TypeAPIKey {
-		return cmp.Or(c.APIKey, c.AccessToken)
-	}
-	return cmp.Or(c.AccessToken, c.APIKey)
-}
-
-func isOAuthType(typ string) bool {
-	return typ == TypeOAuth || typ == TypeDevice || typ == TypeSSO
-}
-
 func knownType(typ string) bool {
-	return isOAuthType(typ) || typ == TypeAPIKey
+	return typ == TypeOAuth || typ == TypeDevice || typ == TypeSSO
 }
 
 func lookupString(first, second accountform.Object, key string) string {
@@ -291,12 +343,12 @@ func decodeAccountConfig(acc *pluginv1.Account) (credentials, error) {
 		AccessToken:      lookupString(credsObj, settingsObj, "access_token"),
 		RefreshToken:     lookupString(credsObj, settingsObj, "refresh_token"),
 		IDToken:          lookupString(credsObj, settingsObj, "id_token"),
-		APIKey:           lookupString(credsObj, settingsObj, "api_key"),
 		Email:            lookupString(credsObj, settingsObj, "email"),
 		UserID:           lookupString(credsObj, settingsObj, "user_id"),
 		PrincipalType:    lookupString(credsObj, settingsObj, "principal_type"),
 		PrincipalID:      lookupString(credsObj, settingsObj, "principal_id"),
 		TeamID:           lookupString(credsObj, settingsObj, "team_id"),
+		AgentID:          lookupString(credsObj, settingsObj, "agent_id"),
 		BaseURL:          lookupString(settingsObj, credsObj, "base_url"),
 		ClientVersion:    lookupString(settingsObj, credsObj, "client_version"),
 		ClientIdentifier: lookupString(settingsObj, credsObj, "client_identifier"),
@@ -317,6 +369,7 @@ func decodeAccountConfig(acc *pluginv1.Account) (credentials, error) {
 	return c, nil
 }
 
+// defaultUserAgent matches `build_host_user_agent` in `grok-cli/src/env_info.rs`.
 func defaultUserAgent(clientIdent, clientVer string) string {
 	osName := runtime.GOOS
 	if osName == "darwin" {
@@ -338,17 +391,14 @@ func defaultUserAgent(clientIdent, clientVer string) string {
 	if clientIdent == OfficialClientIdent {
 		return OfficialClientIdent + "/" + clientVer + " (" + osName + "; " + arch + ")"
 	}
-	return clientIdent + "/" + clientVer + " " + OfficialClientIdent + "/" + OfficialCLIVersion + " (" + osName + "; " + arch + ")"
+	return clientIdent + "/" + clientVer + " " + OfficialClientIdent + "/" + clientVer + " (" + osName + "; " + arch + ")"
 }
 
-var (
-	apiKeyAllowedFields = []string{"api_key", "base_url"}
-	oauthAllowedFields  = []string{
-		"access_token", "refresh_token", "id_token", "expires_at",
-		"email", "user_id", "principal_type", "principal_id", "team_id",
-		"base_url", "client_version", "client_identifier", "user_agent",
-	}
-)
+var allowedFields = []string{
+	"access_token", "refresh_token", "id_token", "expires_at",
+	"email", "user_id", "principal_type", "principal_id", "team_id", "agent_id",
+	"base_url", "client_version", "client_identifier", "user_agent",
+}
 
 func trimStringFields(objs ...accountform.Object) *pluginv1.ValidateCredentialsResponse {
 	for _, obj := range objs {
@@ -447,23 +497,15 @@ func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 	delete(form.Creds, "sso_token")
 	delete(form.Settings, "sso_token")
 
-	if typ == TypeAPIKey {
-		if refused := form.Only(apiKeyAllowedFields...); refused != nil {
-			return refused, nil
-		}
-	} else {
-		if refused := form.Only(oauthAllowedFields...); refused != nil {
-			return refused, nil
-		}
+	if refused := form.Only(allowedFields...); refused != nil {
+		return refused, nil
 	}
 
-	if isOAuthType(typ) {
-		for _, k := range []string{"client_version", "client_identifier", "user_agent"} {
-			if v, ok := accountform.Lookup(k, form.Settings, form.Creds); ok {
-				if s, isStr := v.(string); isStr {
-					if field, msg := badHeaderField([2]string{k, s}); field != "" {
-						return accountform.Invalid(accountform.FieldError(field, "pattern", msg)), nil
-					}
+	for _, k := range []string{"client_version", "client_identifier", "user_agent", "user_id"} {
+		if v, ok := accountform.Lookup(k, form.Settings, form.Creds); ok {
+			if s, isStr := v.(string); isStr {
+				if field, msg := badHeaderField([2]string{k, s}); field != "" {
+					return accountform.Invalid(accountform.FieldError(field, "pattern", msg)), nil
 				}
 			}
 		}
@@ -473,12 +515,8 @@ func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 		return refused, nil
 	}
 
-	reqKey, reqMsg := "access_token", "access_token is required: authorize the account first / 请先完成授权以获取 access_token"
-	if typ == TypeAPIKey {
-		reqKey, reqMsg = "api_key", "api_key is required / 请填写 xAI API Key"
-	}
-	if lookupString(form.Creds, form.Settings, reqKey) == "" {
-		return accountform.Invalid(accountform.FieldError(reqKey, "required", reqMsg)), nil
+	if lookupString(form.Creds, form.Settings, "access_token") == "" {
+		return accountform.Invalid(accountform.FieldError("access_token", "required", "access_token is required: authorize the account first / 请先完成授权以获取 access_token")), nil
 	}
 
 	for _, obj := range []accountform.Object{form.Settings, form.Creds} {
@@ -496,11 +534,26 @@ func (p *Plugin) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 		}
 	}
 
-	if isOAuthType(typ) {
-		if refused := normalizeObjectExpiresAt(form.Creds); refused != nil {
-			return refused, nil
+	if refused := normalizeObjectExpiresAt(form.Creds); refused != nil {
+		return refused, nil
+	}
+	fillObjectIdentity(form.Creds)
+	if field, msg := badHeaderField([2]string{"user_id", form.Creds.Str("user_id")}); field != "" {
+		return accountform.Invalid(accountform.FieldError(field, "pattern", msg)), nil
+	}
+
+	// Ensure agent_id lives in credentials as a dedicated per-account UUID v4,
+	// preserving any existing or operator-provided agent_id.
+	if sAgent := form.Settings.Str("agent_id"); sAgent != "" && form.Creds.Str("agent_id") == "" {
+		form.Creds["agent_id"] = sAgent
+	}
+	delete(form.Settings, "agent_id")
+	if curAgent := form.Creds.Str("agent_id"); curAgent != "" {
+		if !isUUIDv4(curAgent) {
+			return accountform.Invalid(accountform.FieldError("agent_id", "pattern", "agent_id must be a valid UUID v4 / agent_id 必须是合法的 UUID v4")), nil
 		}
-		fillObjectIdentity(form.Creds)
+	} else {
+		form.Creds["agent_id"] = newUUIDv4()
 	}
 
 	return form.Normalized(), nil

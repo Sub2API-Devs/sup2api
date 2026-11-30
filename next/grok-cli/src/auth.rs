@@ -26,7 +26,6 @@ use url::Url;
 use crate::cookies::hex_encode;
 use crate::env_info::{
     resolve_client_identifier, resolve_client_version, resolve_user_agent, DEFAULT_OAUTH_REFERRER,
-    GROK_CLI_VERSION,
 };
 use crate::http_client::{GrokHttpPool, HttpRequestSpec};
 use crate::wire::{DEFAULT_API_BASE_URL, DEFAULT_CLI_BASE_URL};
@@ -153,6 +152,12 @@ impl StoredAccount {
     pub fn cookie_scope(&self) -> String {
         if !self.user_id.trim().is_empty() {
             return format!("user:{}", self.user_id.trim());
+        }
+        if !self.principal_id.trim().is_empty() {
+            return format!("principal:{}", self.principal_id.trim());
+        }
+        if !self.email.trim().is_empty() {
+            return format!("email:{}", self.email.trim().to_ascii_lowercase());
         }
         let tok = self.effective_token();
         if !tok.is_empty() {
@@ -620,16 +625,27 @@ impl AuthSession {
         self.allow_private
     }
 
-    pub fn client_version_override(&self) -> Option<&str> {
-        self.client_version_override.as_deref()
+    pub fn effective_client_version<'a>(&'a self, snap: &'a StoredAccount) -> Option<&'a str> {
+        self.client_version_override
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!snap.client_version.is_empty()).then_some(snap.client_version.as_str()))
     }
 
-    pub fn client_identifier_override(&self) -> Option<&str> {
-        self.client_identifier_override.as_deref()
+    pub fn effective_client_identifier<'a>(&'a self, snap: &'a StoredAccount) -> Option<&'a str> {
+        self.client_identifier_override
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                (!snap.client_identifier.is_empty()).then_some(snap.client_identifier.as_str())
+            })
     }
 
-    pub fn user_agent_override(&self) -> Option<&str> {
-        self.user_agent_override.as_deref()
+    pub fn effective_user_agent<'a>(&'a self, snap: &'a StoredAccount) -> Option<&'a str> {
+        self.user_agent_override
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!snap.user_agent.is_empty()).then_some(snap.user_agent.as_str()))
     }
 
     pub fn effective_proxy(&self, snap: &StoredAccount) -> Option<String> {
@@ -676,92 +692,18 @@ impl AuthSession {
     }
 
     async fn refresh_locked(&self, acc: &mut StoredAccount) -> Result<(), String> {
-        let fallback_issuer = if acc.issuer.is_empty() {
-            DEFAULT_ISSUER
-        } else {
-            acc.issuer.as_str()
-        };
-        let issuer = self
-            .issuer_override
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(fallback_issuer)
-            .trim_end_matches('/');
-        let client_id = if acc.client_id.is_empty() {
-            GROK_CLIENT_ID
-        } else {
-            acc.client_id.as_str()
-        };
-        let token_url = format!("{issuer}/oauth2/token");
-        let form = {
-            let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
-            form_ser
-                .append_pair("grant_type", "refresh_token")
-                .append_pair("client_id", client_id)
-                .append_pair("refresh_token", &acc.refresh_token);
-            if !acc.principal_type.trim().is_empty() {
-                form_ser.append_pair("principal_type", acc.principal_type.trim());
-            }
-            if !acc.principal_id.trim().is_empty() {
-                form_ser.append_pair("principal_id", acc.principal_id.trim());
-            }
-            form_ser.finish()
-        };
-        let ver = resolve_client_version(self.client_version_override.as_deref());
-        let ident = resolve_client_identifier(self.client_identifier_override.as_deref());
-        let ua = resolve_user_agent(self.user_agent_override.as_deref(), &ident, &ver);
-
-        let spec = HttpRequestSpec {
-            method: "POST".to_string(),
-            url: token_url,
-            headers: vec![
-                (
-                    "Content-Type".to_string(),
-                    "application/x-www-form-urlencoded".to_string(),
-                ),
-                ("Accept".to_string(), "application/json".to_string()),
-                ("User-Agent".to_string(), ua),
-                ("x-grok-client-version".to_string(), ver),
-            ],
-            proxy: self.effective_proxy(acc),
-            follow_redirects: false,
-            allow_private: self.allow_private,
-            compress_zstd: false,
-            force_http1: false,
-            cookie_scope: Some(acc.cookie_scope()),
-            ..Default::default()
-        };
-
-        let resp = self.pool.execute(&spec, Bytes::from(form)).await?;
-        let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("read refresh response: {e}"))?;
-        if !status.is_success() {
-            let text = String::from_utf8_lossy(&body);
-            return Err(format!(
-                "refresh token failed (HTTP {}): {}",
-                status.as_u16(),
-                text
-            ));
-        }
-        let parsed: TokenEndpointResponse =
-            serde_json::from_slice(&body).map_err(|e| format!("parse refresh json: {e}"))?;
-        if parsed.access_token.trim().is_empty() {
-            return Err("refresh response missing access_token".to_string());
-        }
-        acc.access_token = parsed.access_token.trim().to_string();
-        if !parsed.refresh_token.trim().is_empty() {
-            acc.refresh_token = parsed.refresh_token.trim().to_string();
-        }
-        if !parsed.id_token.trim().is_empty() {
-            acc.id_token = parsed.id_token.trim().to_string();
-        }
-        if parsed.expires_in > 0 {
-            acc.expires_at = now_unix() + parsed.expires_in;
-        }
-        acc.normalize();
+        refresh_account_tokens(
+            &self.pool,
+            acc,
+            self.issuer_override.as_deref(),
+            self.effective_proxy(acc),
+            self.effective_client_version(acc).map(ToString::to_string),
+            self.effective_client_identifier(acc)
+                .map(ToString::to_string),
+            self.effective_user_agent(acc).map(ToString::to_string),
+            self.allow_private,
+        )
+        .await?;
         if let Some(ref path) = self.file_path {
             let _ = save_account_to_file(path, acc);
         }
@@ -769,10 +711,143 @@ impl AuthSession {
     }
 }
 
+pub fn oauth_client_headers(
+    client_version: Option<&str>,
+    client_identifier: Option<&str>,
+    user_agent: Option<&str>,
+    surface: Option<&str>,
+) -> Vec<(String, String)> {
+    let ver = resolve_client_version(client_version);
+    let ident = resolve_client_identifier(client_identifier);
+    let ua = resolve_user_agent(user_agent, &ident, &ver);
+    let mut headers = vec![
+        ("Accept".to_string(), "application/json".to_string()),
+        ("User-Agent".to_string(), ua),
+        ("x-grok-client-version".to_string(), ver),
+        ("x-grok-client-identifier".to_string(), ident),
+    ];
+    if let Some(s) = surface {
+        headers.push(("x-grok-client-surface".to_string(), s.to_string()));
+    }
+    headers
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn refresh_account_tokens(
+    pool: &GrokHttpPool,
+    acc: &mut StoredAccount,
+    issuer_override: Option<&str>,
+    proxy: Option<String>,
+    client_version: Option<String>,
+    client_identifier: Option<String>,
+    user_agent: Option<String>,
+    allow_private: bool,
+) -> Result<(), String> {
+    let fallback_issuer = if acc.issuer.is_empty() {
+        DEFAULT_ISSUER
+    } else {
+        acc.issuer.as_str()
+    };
+    let issuer = issuer_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_issuer)
+        .trim_end_matches('/');
+    let client_id = if acc.client_id.is_empty() {
+        GROK_CLIENT_ID
+    } else {
+        acc.client_id.as_str()
+    };
+    let token_url = format!("{issuer}/oauth2/token");
+    let form = {
+        let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
+        form_ser
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("client_id", client_id)
+            .append_pair("refresh_token", &acc.refresh_token);
+        if !acc.principal_type.trim().is_empty() {
+            form_ser.append_pair("principal_type", acc.principal_type.trim());
+        }
+        if !acc.principal_id.trim().is_empty() {
+            form_ser.append_pair("principal_id", acc.principal_id.trim());
+        }
+        form_ser.finish()
+    };
+
+    let eff_ver = client_version
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!acc.client_version.is_empty()).then_some(acc.client_version.as_str()));
+    let eff_ident = client_identifier
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!acc.client_identifier.is_empty()).then_some(acc.client_identifier.as_str()));
+    let eff_ua = user_agent
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!acc.user_agent.is_empty()).then_some(acc.user_agent.as_str()));
+
+    let mut headers = vec![(
+        "Content-Type".to_string(),
+        "application/x-www-form-urlencoded".to_string(),
+    )];
+    headers.extend(oauth_client_headers(eff_ver, eff_ident, eff_ua, None));
+
+    let spec = HttpRequestSpec {
+        method: "POST".to_string(),
+        url: token_url,
+        headers,
+        proxy,
+        follow_redirects: false,
+        allow_private,
+        compress_zstd: false,
+        force_http1: false,
+        cookie_scope: Some(acc.cookie_scope()),
+        ..Default::default()
+    };
+
+    let resp = pool.execute(&spec, Bytes::from(form)).await?;
+    let status = resp.status();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("read refresh response: {e}"))?;
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&body);
+        return Err(format!(
+            "refresh token failed (HTTP {}): {}",
+            status.as_u16(),
+            text
+        ));
+    }
+    let parsed: TokenEndpointResponse =
+        serde_json::from_slice(&body).map_err(|e| format!("parse refresh json: {e}"))?;
+    if parsed.access_token.trim().is_empty() {
+        return Err("refresh response missing access_token".to_string());
+    }
+    acc.access_token = parsed.access_token.trim().to_string();
+    if !parsed.refresh_token.trim().is_empty() {
+        acc.refresh_token = parsed.refresh_token.trim().to_string();
+    }
+    if !parsed.id_token.trim().is_empty() {
+        acc.id_token = parsed.id_token.trim().to_string();
+    }
+    if parsed.expires_in > 0 {
+        acc.expires_at = now_unix() + parsed.expires_in;
+    } else {
+        acc.expires_at = 0;
+    }
+    acc.normalize();
+    Ok(())
+}
+
+#[derive(Default, Clone)]
 pub struct LoginOptions {
     pub issuer: String,
     pub client_id: String,
     pub proxy: Option<String>,
+    pub client_version: Option<String>,
+    pub client_identifier: Option<String>,
+    pub user_agent: Option<String>,
     pub allow_private: bool,
     pub team: bool,
     pub port: u16,
@@ -1054,15 +1129,7 @@ pub async fn login_browser_pkce(
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("code_verifier", &verifier)
         .finish();
-    exchange_token(
-        pool,
-        issuer,
-        &opts.client_id,
-        &form,
-        &opts.proxy,
-        opts.allow_private,
-    )
-    .await
+    exchange_token(pool, issuer, opts, &form).await
 }
 
 /// RFC 8628 Device Authorization Grant aligned with `xai-org/grok-build`.
@@ -1083,14 +1150,12 @@ pub async fn login_device_code(
         .finish();
 
     let cli_surface_headers = || {
-        vec![
-            ("Accept".to_string(), "application/json".to_string()),
-            (
-                "x-grok-client-version".to_string(),
-                GROK_CLI_VERSION.to_string(),
-            ),
-            ("x-grok-client-surface".to_string(), "cli".to_string()),
-        ]
+        oauth_client_headers(
+            opts.client_version.as_deref(),
+            opts.client_identifier.as_deref(),
+            opts.user_agent.as_deref(),
+            Some("cli"),
+        )
     };
 
     let spec = ephemeral_form_post_spec(
@@ -1168,7 +1233,7 @@ pub async fn login_device_code(
             .await
             .map_err(|e| format!("read device poll response: {e}"))?;
         if p_status.is_success() {
-            return parse_token_to_account(&p_body, issuer, &opts.client_id, &opts.proxy);
+            return parse_token_to_account(&p_body, issuer, opts);
         }
         let val = serde_json::from_slice::<Value>(&p_body).unwrap_or_default();
         let err_code = val.get("error").and_then(Value::as_str).unwrap_or_default();
@@ -1241,6 +1306,9 @@ pub async fn convert_sso_to_build(
         return Err("Grok Web SSO cookie is invalid or expired".to_string());
     }
 
+    let ver = resolve_client_version(opts.client_version.as_deref());
+    let ident = resolve_client_identifier(opts.client_identifier.as_deref());
+
     // 2. Start device flow.
     let start_form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("client_id", &opts.client_id)
@@ -1252,6 +1320,8 @@ pub async fn convert_sso_to_build(
         vec![
             ("Accept".to_string(), "application/json".to_string()),
             ("User-Agent".to_string(), SSO_DEFAULT_UA.to_string()),
+            ("x-grok-client-version".to_string(), ver.clone()),
+            ("x-grok-client-identifier".to_string(), ident.clone()),
             ("Cookie".to_string(), cookie_hdr.clone()),
         ],
         opts.proxy.clone(),
@@ -1284,6 +1354,8 @@ pub async fn convert_sso_to_build(
         format!("{issuer}/oauth2/device/verify"),
         vec![
             ("User-Agent".to_string(), SSO_DEFAULT_UA.to_string()),
+            ("x-grok-client-version".to_string(), ver.clone()),
+            ("x-grok-client-identifier".to_string(), ident.clone()),
             ("Cookie".to_string(), cookie_hdr.clone()),
         ],
         opts.proxy.clone(),
@@ -1308,6 +1380,8 @@ pub async fn convert_sso_to_build(
         format!("{issuer}/oauth2/device/approve"),
         vec![
             ("User-Agent".to_string(), SSO_DEFAULT_UA.to_string()),
+            ("x-grok-client-version".to_string(), ver),
+            ("x-grok-client-identifier".to_string(), ident),
             ("Cookie".to_string(), cookie_hdr),
         ],
         opts.proxy.clone(),
@@ -1335,14 +1409,12 @@ pub async fn convert_sso_to_build(
             .finish();
         let poll_spec = ephemeral_form_post_spec(
             format!("{issuer}/oauth2/token"),
-            vec![
-                ("Accept".to_string(), "application/json".to_string()),
-                (
-                    "x-grok-client-version".to_string(),
-                    GROK_CLI_VERSION.to_string(),
-                ),
-                ("x-grok-client-surface".to_string(), "cli".to_string()),
-            ],
+            oauth_client_headers(
+                opts.client_version.as_deref(),
+                opts.client_identifier.as_deref(),
+                opts.user_agent.as_deref(),
+                Some("cli"),
+            ),
             opts.proxy.clone(),
             opts.allow_private,
             false,
@@ -1351,7 +1423,7 @@ pub async fn convert_sso_to_build(
         let p_status = poll_resp.status();
         let p_body = poll_resp.bytes().await.map_err(|e| e.to_string())?;
         if p_status.is_success() {
-            return parse_token_to_account(&p_body, issuer, &opts.client_id, &opts.proxy);
+            return parse_token_to_account(&p_body, issuer, opts);
         }
         let val = serde_json::from_slice::<Value>(&p_body).unwrap_or_default();
         if val.get("error").and_then(Value::as_str) == Some("authorization_pending") {
@@ -1369,22 +1441,19 @@ pub async fn convert_sso_to_build(
 async fn exchange_token(
     pool: &Arc<GrokHttpPool>,
     issuer: &str,
-    client_id: &str,
+    opts: &LoginOptions,
     form: &str,
-    proxy: &Option<String>,
-    allow_private: bool,
 ) -> Result<StoredAccount, String> {
     let spec = ephemeral_form_post_spec(
         format!("{issuer}/oauth2/token"),
-        vec![
-            ("Accept".to_string(), "application/json".to_string()),
-            (
-                "x-grok-client-version".to_string(),
-                GROK_CLI_VERSION.to_string(),
-            ),
-        ],
-        proxy.clone(),
-        allow_private,
+        oauth_client_headers(
+            opts.client_version.as_deref(),
+            opts.client_identifier.as_deref(),
+            opts.user_agent.as_deref(),
+            None,
+        ),
+        opts.proxy.clone(),
+        opts.allow_private,
         false,
     );
     let resp = pool.execute(&spec, Bytes::from(form.to_string())).await?;
@@ -1400,14 +1469,13 @@ async fn exchange_token(
             String::from_utf8_lossy(&body)
         ));
     }
-    parse_token_to_account(&body, issuer, client_id, proxy)
+    parse_token_to_account(&body, issuer, opts)
 }
 
 fn parse_token_to_account(
     body: &[u8],
     issuer: &str,
-    client_id: &str,
-    proxy: &Option<String>,
+    opts: &LoginOptions,
 ) -> Result<StoredAccount, String> {
     let parsed: TokenEndpointResponse =
         serde_json::from_slice(body).map_err(|e| format!("parse token json: {e}"))?;
@@ -1425,8 +1493,11 @@ fn parse_token_to_account(
             0
         },
         issuer: issuer.to_string(),
-        client_id: client_id.to_string(),
-        proxy: proxy.clone().unwrap_or_default(),
+        client_id: opts.client_id.clone(),
+        client_version: opts.client_version.clone().unwrap_or_default(),
+        client_identifier: opts.client_identifier.clone().unwrap_or_default(),
+        user_agent: opts.user_agent.clone().unwrap_or_default(),
+        proxy: opts.proxy.clone().unwrap_or_default(),
         ..Default::default()
     };
     acc.normalize();
@@ -1564,5 +1635,142 @@ mod tests {
         expired.expires_at = now_unix() - 10;
         let session_exp = AuthSession::new(expired, None, pool, None, None, None, None, None, true);
         assert!(session_exp.ensure_fresh_snapshot().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn oauth_exchange_device_and_refresh_send_client_identity_and_update_jwt_exp_when_expires_in_zero(
+    ) {
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+
+        let hdr_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let new_exp = 2_100_000_000i64;
+        let jwt_payload = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({
+                "sub": "u-refreshed-7",
+                "email": "user7@x.ai",
+                "exp": new_exp,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let fresh_jwt = format!("{hdr_b64}.{jwt_payload}.sig");
+        let fresh_jwt_srv = fresh_jwt.clone();
+
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = up_listener.accept().await {
+                let jwt_cl = fresh_jwt_srv.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(tcp);
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let jwt_resp = jwt_cl.clone();
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let ua = req
+                                .headers()
+                                .get(header::USER_AGENT)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            let ident = req
+                                .headers()
+                                .get("x-grok-client-identifier")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            let ver = req
+                                .headers()
+                                .get("x-grok-client-version")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+
+                            assert_eq!(ident, "grok-pager");
+                            assert_eq!(ver, "2.0.0");
+                            assert!(
+                                ua.starts_with("grok-pager/2.0.0 grok-shell/1.0.45 ("),
+                                "unexpected OAuth User-Agent: {ua}"
+                            );
+
+                            if path == "/oauth2/device/code" {
+                                assert_eq!(
+                                    req.headers()
+                                        .get("x-grok-client-surface")
+                                        .and_then(|v| v.to_str().ok()),
+                                    Some("cli")
+                                );
+                                let b = serde_json::json!({
+                                    "device_code": "dc-1",
+                                    "user_code": "UC-1",
+                                    "verification_uri": "https://auth.x.ai/device",
+                                    "interval": 1,
+                                    "expires_in": 60
+                                })
+                                .to_string();
+                                return Ok::<_, std::convert::Infallible>(Response::new(
+                                    Full::new(Bytes::from(b)),
+                                ));
+                            }
+
+                            let b = serde_json::json!({
+                                "access_token": jwt_resp,
+                                "refresh_token": "rt-2",
+                                "expires_in": 0
+                            })
+                            .to_string();
+                            Ok(Response::new(Full::new(Bytes::from(b))))
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let pool = Arc::new(GrokHttpPool::new(Arc::new(
+            crate::cookies::GrokCookieStore::new(),
+        )));
+        let issuer = format!("http://{up_addr}");
+        let opts = LoginOptions {
+            issuer: issuer.clone(),
+            client_id: GROK_CLIENT_ID.to_string(),
+            client_version: Some("2.0.0".to_string()),
+            client_identifier: Some("grok-pager".to_string()),
+            allow_private: true,
+            no_browser: true,
+            ..Default::default()
+        };
+
+        let exchanged = exchange_token(&pool, &issuer, &opts, "grant_type=authorization_code")
+            .await
+            .unwrap();
+        assert_eq!(exchanged.expires_at, new_exp);
+        assert_eq!(exchanged.client_identifier, "grok-pager");
+        assert_eq!(exchanged.client_version, "2.0.0");
+
+        let dev_acc = login_device_code(&pool, &opts).await.unwrap();
+        assert_eq!(dev_acc.expires_at, new_exp);
+
+        let mut stale_acc = StoredAccount {
+            auth_mode: "oidc".to_string(),
+            access_token: "old-jwt".to_string(),
+            refresh_token: "rt-1".to_string(),
+            expires_at: 1_700_000_000, // Old non-zero expires_at!
+            issuer: issuer.clone(),
+            client_version: "2.0.0".to_string(),
+            client_identifier: "grok-pager".to_string(),
+            ..Default::default()
+        };
+        stale_acc.normalize();
+        assert_eq!(stale_acc.expires_at, 1_700_000_000);
+
+        refresh_account_tokens(&pool, &mut stale_acc, None, None, None, None, None, true)
+            .await
+            .unwrap();
+        // Because `expires_in <= 0` resets `acc.expires_at = 0` before `normalize()`,
+        // `stale_acc.expires_at` is updated to the new JWT's `exp`!
+        assert_eq!(stale_acc.expires_at, new_exp);
+        assert_eq!(stale_acc.access_token, fresh_jwt);
     }
 }

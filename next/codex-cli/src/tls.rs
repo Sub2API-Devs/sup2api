@@ -18,6 +18,18 @@ const SYSTEM_DEFAULT_CERT_DIRS: &[&str] = &[
     "/usr/share/ca-certificates",
 ];
 
+const SYSTEM_DEFAULT_CERT_FILES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/tls/certs/ca-bundle.trust.crt",
+    "/etc/pki/tls/cert.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/certs/ca-bundle.crt",
+    "/usr/local/share/certs/ca-root-nss.crt",
+];
+
 static PROVIDER_INIT: OnceLock<()> = OnceLock::new();
 static CUSTOM_CA_CACHE: OnceLock<CustomCaBundle> = OnceLock::new();
 
@@ -197,6 +209,12 @@ pub fn is_system_default_cert_dir(path: &Path) -> bool {
     SYSTEM_DEFAULT_CERT_DIRS.contains(&clean)
 }
 
+pub fn is_system_default_cert_file(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let clean = normalized.trim();
+    SYSTEM_DEFAULT_CERT_FILES.contains(&clean)
+}
+
 fn is_pem_or_crt_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -218,7 +236,9 @@ pub fn load_custom_ca_from_path(path: &Path) -> CustomCaBundle {
 
 /// Resolves and loads custom CA certificates:
 /// 1. `CODEX_CA_CERTIFICATE` if set and non-empty;
-/// 2. `SSL_CERT_FILE` if set and points to an existing regular file;
+/// 2. Non-system `SSL_CERT_FILE` if set and points to an existing regular file
+///    (standard OS CA bundles such as `/etc/ssl/certs/ca-certificates.crt` are
+///    excluded so container images never silently switch from OpenSSL to `rustls`);
 /// 3. Additional non-system directories in `SSL_CERT_DIR` (`std::env::split_paths`,
 ///    excluding `/etc/ssl/certs`, `/etc/pki/tls/certs`, `/usr/share/ca-certificates`),
 ///    scanning `.pem` / `.crt` files up to 1 MiB each.
@@ -232,10 +252,12 @@ pub fn resolve_and_load_custom_ca(
     }
     if let Some(raw) = ssl_cert_file.map(str::trim).filter(|s| !s.is_empty()) {
         let path = Path::new(raw);
-        if path.is_file() {
-            return load_custom_ca_from_path(path);
+        if !is_system_default_cert_file(path) {
+            if path.is_file() {
+                return load_custom_ca_from_path(path);
+            }
+            let _ = load_custom_ca_from_path(path);
         }
-        let _ = load_custom_ca_from_path(path);
     }
     let Some(dirs_raw) = ssl_cert_dir.map(str::trim).filter(|s| !s.is_empty()) else {
         return CustomCaBundle::empty();
@@ -262,19 +284,6 @@ pub fn cached_custom_ca() -> &'static CustomCaBundle {
             dir_var.as_deref(),
         )
     })
-}
-
-/// Matches connection-time TLS protocol negotiation failures that trigger
-/// bounded per-origin fallback from `native-tls` to `rustls` in
-/// `codex-rs/http-client/src/tls_backend_fallback.rs`.
-pub fn is_tls_protocol_negotiation_error(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("protocol version")
-        || lower.contains("bad protocol version")
-        || lower.contains("unsupported protocol")
-        || lower.contains("tlsv1 alert protocol version")
-        || lower.contains("0x80090302")
-        || lower.contains("sec_e_unsupported_function")
 }
 
 /// Checks whether an IP address is publicly routable (1:1 parity with Go `netguard`).
@@ -519,12 +528,51 @@ mod tests {
     }
 
     #[test]
-    fn detects_tls_fallback_messages() {
-        assert!(is_tls_protocol_negotiation_error(
-            "error:1409442E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version"
-        ));
-        assert!(is_tls_protocol_negotiation_error("OS error 0x80090302"));
-        assert!(!is_tls_protocol_negotiation_error("connection refused"));
+    fn ssl_cert_file_excludes_standard_system_ca_bundles_and_loads_explicit_custom_ca() {
+        for sys_bundle in [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/cert.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/pki/tls/certs/ca-bundle.trust.crt",
+            "/etc/pki/tls/cert.pem",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "/etc/ssl/certs/ca-bundle.crt",
+            "/usr/local/share/certs/ca-root-nss.crt",
+        ] {
+            assert!(
+                is_system_default_cert_file(Path::new(sys_bundle)),
+                "expected {sys_bundle} excluded as system CA bundle"
+            );
+            let skipped = resolve_and_load_custom_ca(None, Some(sys_bundle), None);
+            assert!(
+                skipped.is_empty(),
+                "system SSL_CERT_FILE {sys_bundle} must not activate custom CA rustls mode"
+            );
+            assert_eq!(skipped.hash, 0);
+        }
+
+        let base = env::temp_dir().join(format!("sub2api-codex-ca-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let custom_file = base.join("corp-root.pem");
+        fs::write(&custom_file, make_test_ca_pem("sub2api-corp-ca")).unwrap();
+        let custom_str = custom_file.to_str().unwrap();
+
+        assert!(!is_system_default_cert_file(&custom_file));
+        let via_ssl_file = resolve_and_load_custom_ca(None, Some(custom_str), None);
+        assert_eq!(via_ssl_file.certs.len(), 1);
+        assert_ne!(via_ssl_file.hash, 0);
+
+        let via_codex_ca = resolve_and_load_custom_ca(
+            Some(custom_str),
+            Some("/etc/ssl/certs/ca-certificates.crt"),
+            None,
+        );
+        assert_eq!(via_codex_ca.certs.len(), 1);
+        assert_eq!(via_codex_ca.hash, via_ssl_file.hash);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

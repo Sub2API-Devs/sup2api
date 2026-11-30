@@ -40,11 +40,14 @@ type executeCase struct {
 func executeCases() []executeCase {
 	var out []executeCase
 	for _, typ := range accountTypes {
+		metaCase := execRequest(typ, ProtocolResponses,
+			`{"model":"gpt-6-sol","stream":true,"reasoning":{"context":"all_turns"},"input":"hello","client_metadata":{"session_id":"cli-sess","thread_id":"cli-thr","turn_id":"cli-turn","x-codex-window-id":"cli-thr:2","x-openai-subagent":"review","x-openai-memgen-request":"true","x-codex-parent-thread-id":"cli-parent","x-codex-turn-state":"body-ignored"}}`)
+		metaCase.InboundHeaders = maps.Clone(clientHeaders)
+		metaCase.InboundHeaders["x-codex-turn-state"] = "ts-1"
 		out = append(out,
 			executeCase{typ + "/http", execRequest(typ, ProtocolResponses,
 				`{"model":"gpt-6-sol","stream":true,"input":"hello","temperature":0.2,"prompt_cache_key":"conv-1"}`)},
-			executeCase{typ + "/http-codex-meta", execRequest(typ, ProtocolResponses,
-				`{"model":"gpt-6-sol","stream":true,"reasoning":{"context":"all_turns"},"input":"hello","client_metadata":{"session_id":"cli-sess","thread_id":"cli-thr","turn_id":"cli-turn","x-codex-window-id":"cli-thr:2","x-openai-subagent":"review","x-openai-memgen-request":"true","x-codex-parent-thread-id":"cli-parent","x-codex-turn-state":"ts-1","traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","tracestate":"congo=t61rcWkgMzE"}}`)},
+			executeCase{typ + "/http-codex-meta", metaCase},
 		)
 	}
 	// A FedRAMP account (its id_token marks it) sends x-openai-fedramp.
@@ -81,8 +84,6 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata or inbound header",
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
-	"traceparent":                            keptAbove + "; W3C traceparent on HTTP",
-	"tracestate":                             keptAbove + "; W3C tracestate on HTTP",
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
 }
 
@@ -385,7 +386,7 @@ func TestExecuteLargeBody(t *testing.T) {
 // failover to another account).
 func TestInboundTurnStatePassed(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hello"}`)
+	in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hello","client_metadata":{"x-codex-turn-state":"body-turn-bypass"}}`)
 	in.InboundHeaders = maps.Clone(clientHeaders)
 	in.InboundHeaders["X-Codex-Turn-State"] = "turn-1"
 	r := relayed(t, h, in)
@@ -393,10 +394,11 @@ func TestInboundTurnStatePassed(t *testing.T) {
 		t.Errorf("headers x-codex-turn-state = %q, want turn-1", got)
 	}
 
-	// On failover to another account, Core strips accountBoundHeaders from InboundHeaders.
+	// On failover to another account, Core strips accountBoundHeaders from InboundHeaders,
+	// and body.client_metadata["x-codex-turn-state"] MUST NOT bypass it into an HTTP header!
 	delete(in.InboundHeaders, "X-Codex-Turn-State")
 	r2 := relayed(t, h, in)
 	if val, present := r2.GetHeaders()["x-codex-turn-state"]; !present || val != "" {
-		t.Errorf("absent x-codex-turn-state should be cleared via RemoveHeader: present=%v val=%q", present, val)
+		t.Errorf("absent inbound x-codex-turn-state should be cleared via RemoveHeader even if present in body.client_metadata: present=%v val=%q", present, val)
 	}
 }

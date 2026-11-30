@@ -68,8 +68,6 @@ var PassHeaders = []string{
 	"x-openai-subagent",
 	"x-openai-memgen-request",
 	"x-openai-internal-codex-responses-lite",
-	"traceparent",
-	"tracestate",
 }
 
 // baseAuthHeaders returns the base authorization and client-identity headers
@@ -124,8 +122,6 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	setValidHeader(h, "x-openai-subagent", info.subagent)
 	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
 	setValidHeader(h, "x-codex-turn-state", info.turnState)
-	setValidHeader(h, "traceparent", info.traceparent)
-	setValidHeader(h, "tracestate", info.tracestate)
 	if info.memgenRequest {
 		h["x-openai-memgen-request"] = "true"
 	}
@@ -264,8 +260,6 @@ type bodyInfo struct {
 	turnState      string
 	responsesLite  bool
 	memgenRequest  bool
-	traceparent    string
-	tracestate     string
 }
 
 func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
@@ -390,8 +384,6 @@ func codexBodyWithIdentityAndHeadersAt(
 		turnState:      mergedMeta.TurnState,
 		responsesLite:  mergedMeta.ResponsesLite,
 		memgenRequest:  mergedMeta.MemgenRequest,
-		traceparent:    mergedMeta.Traceparent,
-		tracestate:     mergedMeta.Tracestate,
 	}, nil
 }
 

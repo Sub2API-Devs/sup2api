@@ -39,6 +39,8 @@ pub struct RequestIdentity<'a> {
     pub user_agent: Option<&'a str>,
     pub user_id: Option<&'a str>,
     pub conv_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub agent_id: Option<&'a str>,
     pub req_id: Option<&'a str>,
     pub model_override: Option<&'a str>,
 }
@@ -93,6 +95,12 @@ pub fn build_grok_headers(
     if let Some(cid) = id.conv_id.map(str::trim).filter(|s| !s.is_empty()) {
         headers.push(("x-grok-conv-id".to_string(), cid.to_string()));
     }
+    if let Some(sid) = id.session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        headers.push(("x-grok-session-id".to_string(), sid.to_string()));
+    }
+    if let Some(aid) = id.agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        headers.push(("x-grok-agent-id".to_string(), aid.to_string()));
+    }
     if let Some(rid) = id.req_id.map(str::trim).filter(|s| !s.is_empty()) {
         headers.push(("x-grok-req-id".to_string(), rid.to_string()));
     }
@@ -117,6 +125,18 @@ pub fn format_uuid_bytes(mut b: [u8; 16], version_nibble: u8) -> String {
 pub fn random_uuid_v4() -> String {
     let mut b = [0u8; 16];
     let _ = getrandom::fill(&mut b);
+    format_uuid_bytes(b, 4)
+}
+
+/// Derives a deterministic UUIDv4 (`x-grok-session-id` or `x-grok-agent-id`)
+/// scoped strictly to the account identity (never to any inbound gateway API key).
+pub fn derive_account_uuid_v4(account_scope: &str, kind: &str) -> String {
+    let sum = digest(
+        &SHA256,
+        format!("sub2api-grok-{kind}:{account_scope}").as_bytes(),
+    );
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&sum.as_ref()[..16]);
     format_uuid_bytes(b, 4)
 }
 
@@ -256,6 +276,14 @@ mod tests {
 
     #[test]
     fn builds_cli_proxy_headers_for_oauth() {
+        let sid = derive_account_uuid_v4("user:u-1", "session");
+        let aid = derive_account_uuid_v4("user:u-1", "agent");
+        let sid_other = derive_account_uuid_v4("user:u-2", "session");
+        assert_ne!(sid, aid);
+        assert_ne!(sid, sid_other);
+        assert_eq!(sid.len(), 36);
+        assert_eq!(&sid[14..15], "4");
+
         let id = RequestIdentity {
             access_token: "tok-123",
             client_version: None,
@@ -263,6 +291,8 @@ mod tests {
             user_agent: None,
             user_id: Some("u-1"),
             conv_id: Some("c-1"),
+            session_id: Some(&sid),
+            agent_id: Some(&aid),
             req_id: Some("r-1"),
             model_override: Some("grok-4.6"),
         };
@@ -288,6 +318,8 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "x-grok-client-mode" && v == "interactive"));
         assert!(h.iter().any(|(k, v)| k == "x-grok-conv-id" && v == "c-1"));
+        assert!(h.iter().any(|(k, v)| k == "x-grok-session-id" && v == &sid));
+        assert!(h.iter().any(|(k, v)| k == "x-grok-agent-id" && v == &aid));
         assert!(h.iter().any(|(k, v)| k == "x-grok-req-id" && v == "r-1"));
         assert!(h
             .iter()

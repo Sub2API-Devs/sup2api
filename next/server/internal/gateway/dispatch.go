@@ -672,12 +672,14 @@ func layerHeaders(h http.Header, req *pluginv1.UpstreamRequest, operator func(ht
 // (CONTRACTS §81), the passthrough keys of its header override (§108) and
 // the matched sticky rule (§5.6; the built-in Claude Code rule forwards the
 // session and sub-agent headers) forward, where h has none yet.
-func (c *call) passthroughHeaders(h http.Header, acc *core.Account) {
+func (c *call) passthroughHeaders(ctx context.Context, h http.Header, acc *core.Account, rt *typeRoute) {
 	if c.c == nil || c.c.Request == nil {
 		return
 	}
+	var accID int64
 	var rules [][]string
 	if acc != nil {
+		accID = acc.ID
 		rules = append(rules, acc.HeaderPassthrough, acc.HeaderOverride.Passthrough())
 	}
 	if c.sticky != nil {
@@ -685,6 +687,9 @@ func (c *call) passthroughHeaders(h http.Header, acc *core.Account) {
 	}
 	for _, r := range rules {
 		for k, vs := range core.PassthroughHeaders(r, c.c.Request.Header) {
+			if !c.allowPassthroughBoundHeader(ctx, rt, accID, k, vs) {
+				continue
+			}
 			if _, set := h[k]; !set {
 				h[k] = vs
 			}
@@ -699,7 +704,7 @@ func (c *call) passthroughHeaders(h http.Header, acc *core.Account) {
 // parameter override (§84), which may replace or remove; the plugin's
 // authoritative headers, which always win (an empty one removes); then a
 // Content-Type when none.
-func (c *call) upstreamRequest(ctx context.Context, req *pluginv1.UpstreamRequest, target *url.URL, acc *core.Account) (*http.Request, error) {
+func (c *call) upstreamRequest(ctx context.Context, req *pluginv1.UpstreamRequest, target *url.URL, acc *core.Account, rt *typeRoute) (*http.Request, error) {
 	method := cmp.Or(strings.ToUpper(req.GetMethod()), http.MethodPost)
 	var body io.Reader
 	if method != http.MethodGet && method != http.MethodHead {
@@ -710,7 +715,7 @@ func (c *call) upstreamRequest(ctx context.Context, req *pluginv1.UpstreamReques
 		return nil, err
 	}
 	layerHeaders(r.Header, req, func(h http.Header) {
-		c.passthroughHeaders(h, acc)
+		c.passthroughHeaders(ctx, h, acc, rt)
 		c.paramOverride.headers.Apply(h)
 	}, nil)
 	if r.Header.Get("Content-Type") == "" && body != nil {
@@ -747,7 +752,7 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		stop := context.AfterFunc(w.ctx, func() { ucancel(errExecutionAborted) })
 		defer stop()
 	}
-	hreq, err := c.upstreamRequest(uctx, req, target, acc)
+	hreq, err := c.upstreamRequest(uctx, req, target, acc, rt)
 	if err != nil {
 		return attemptResult{kind: attemptFailover, err: fromCore(core.ErrInternal.WithCause(err), errTypeInternal)}
 	}
@@ -798,6 +803,7 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		c.observeRequest(observation.ResponseStarted, &rec)
 	}
 	c.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
+	c.g.recordBoundHeaders(ctx, rt, acc.ID, resp.Header)
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, readErr := c.readUpstreamError(resp.Body)

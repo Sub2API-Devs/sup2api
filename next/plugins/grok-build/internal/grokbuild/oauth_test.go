@@ -44,6 +44,7 @@ func startTestPlugin(t *testing.T, ep Endpoints) (*Plugin, *pluginsdktest.Harnes
 	if err != nil {
 		t.Fatalf("NewWithEndpoints: %v", err)
 	}
+	p.ssoPollDelay = time.Millisecond
 	h := pluginsdktest.Start(t, p, pluginsdktest.Options{
 		Manifest: m,
 		SDK:      []pluginsdk.Option{pluginsdk.WithInfo("grok_build", Version)},
@@ -96,7 +97,7 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1"})
 
 	// Whitespace-only body decodes cleanly via decodeBody.
 	wsResp, err := p.HandleHTTP(context.Background(), &pluginv1.HTTPRequest{
@@ -108,6 +109,17 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 	})
 	if err != nil || wsResp.GetStatus() != http.StatusOK {
 		t.Fatalf("whitespace body start failed: status=%d err=%v body=%s", wsResp.GetStatus(), err, string(wsResp.GetBody()))
+	}
+
+	// Non-loopback custom redirect_uri must be rejected!
+	for _, badRedir := range []string{"https://evil.example/cb", "http://127.0.0.1:56121/cb?x=1", "http://user:pw@127.0.0.1:56121/cb"} {
+		badRedirResp := callRoute(t, h, "/auth/oauth/start", map[string]any{"redirect_uri": badRedir})
+		if badRedirResp.GetStatus() != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid redirect_uri %q, got %d %s", badRedir, badRedirResp.GetStatus(), string(badRedirResp.GetBody()))
+		}
+	}
+	if okLocalhost := callRoute(t, h, "/auth/oauth/start", map[string]any{"redirect_uri": "http://localhost:56121/callback"}); okLocalhost.GetStatus() != http.StatusOK {
+		t.Fatalf("expected localhost loopback redirect_uri to pass, got %d %s", okLocalhost.GetStatus(), string(okLocalhost.GetBody()))
 	}
 
 	startResp := callRoute(t, h, "/auth/oauth/start", map[string]any{"team": true})
@@ -168,11 +180,13 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 		t.Fatalf("expected access_denied with error_description, got %d %s", denyResp.GetStatus(), string(denyResp.GetBody()))
 	}
 
-	// Original User 1 session is still intact and valid exchange returns normalized credentials.
+	// Original User 1 session is still intact and valid exchange preserves operator-provided agent_id!
+	const customAgent = "550e8400-e29b-41d4-a716-446655440000"
 	exResp := callRoute(t, h, "/auth/oauth/exchange", map[string]any{
 		"session_id":   sid,
 		"callback_url": "http://127.0.0.1:56121/callback?code=auth-code-1&state=" + state,
 		"proxy_ticket": "ticket-1",
+		"agent_id":     customAgent,
 	})
 	if exResp.GetStatus() != http.StatusOK {
 		t.Fatalf("exchange status=%d body=%s", exResp.GetStatus(), string(exResp.GetBody()))
@@ -183,29 +197,66 @@ func TestOAuthPKCEFlowRoutes(t *testing.T) {
 	if got := gjson.GetBytes(exResp.GetBody(), "data.credentials.email").String(); got != "oauth@example.com" {
 		t.Fatalf("unexpected email: %q", got)
 	}
+	if got := gjson.GetBytes(exResp.GetBody(), "data.credentials.agent_id").String(); got != customAgent {
+		t.Fatalf("expected preserved agent_id %q, got %q", customAgent, got)
+	}
 }
 
 func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 	pollCount := 0
+	ssoTokenAttempts := 0
 	var lastTokenHeaders http.Header
+	var verifyHeaders, approveHeaders http.Header
+	checkStatusOverride := 0
+	verifySignInRedirect := false
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
-			if !strings.Contains(r.Header.Get("Cookie"), "sso=valid-sso") {
+			if checkStatusOverride != 0 {
+				w.WriteHeader(checkStatusOverride)
+				return
+			}
+			if strings.Contains(r.Header.Get("Cookie"), "sso=signup-sso") {
+				w.Header().Set("Location", "https://accounts.x.ai/sign-up")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			if !strings.Contains(r.Header.Get("Cookie"), "sso=valid-sso; sso-rw=valid-sso") {
 				w.Header().Set("Location", "/sign-in")
 				w.WriteHeader(http.StatusFound)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
 		case "/oauth2/device/code":
+			if r.Header.Get("Cookie") == "" && r.Header.Get("x-grok-client-surface") != "cli" {
+				http.Error(w, "expected x-grok-client-surface: cli on device start", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"device_code":"dc-1","user_code":"ABCD-EFGH","verification_uri":"https://accounts.x.ai/device","verification_uri_complete":"https://accounts.x.ai/device?user_code=ABCD-EFGH","interval":5,"expires_in":600}`))
-		case "/oauth2/device/verify", "/oauth2/device/approve":
+		case "/oauth2/device/verify":
+			verifyHeaders = r.Header.Clone()
+			if verifySignInRedirect {
+				w.Header().Set("Location", "/sign-in")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/oauth2/device/approve":
+			approveHeaders = r.Header.Clone()
 			w.WriteHeader(http.StatusOK)
 		case "/oauth2/token":
 			lastTokenHeaders = r.Header.Clone()
-			if r.Header.Get("x-grok-client-surface") != "ui" {
-				http.Error(w, "missing x-grok-client-surface", http.StatusBadRequest)
+			if r.Header.Get("x-grok-client-surface") != "cli" {
+				http.Error(w, "expected x-grok-client-surface: cli", http.StatusBadRequest)
+				return
+			}
+			if ssoTokenAttempts > 0 {
+				ssoTokenAttempts--
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusPreconditionRequired)
+				_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
 				return
 			}
 			pollCount++
@@ -227,7 +278,7 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1", APIBase: srv.URL + "/v1"})
+	p, h := startTestPlugin(t, Endpoints{Auth: srv.URL, Accounts: srv.URL, CLIBase: srv.URL + "/v1"})
 	curNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	p.fixedNowUnixNano.Store(curNow.UnixNano())
 	advance := func(d time.Duration) {
@@ -235,9 +286,17 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 		p.fixedNowUnixNano.Store(curNow.UnixNano())
 	}
 
-	// Unauthenticated start requests must return 401.
+	// Unauthenticated start & SSO convert requests must return 401.
 	if unauth := h.DoAs(0, http.MethodPost, "/auth/device/start", nil, map[string]any{"proxy_ticket": "t1"}); unauth.GetStatus() != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for unauthenticated device start, got %d", unauth.GetStatus())
+	}
+	if unauthSSO := h.DoAs(0, http.MethodPost, "/auth/sso/convert", nil, map[string]any{"sso_token": "valid-sso", "proxy_ticket": "t1"}); unauthSSO.GetStatus() != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated sso convert, got %d", unauthSSO.GetStatus())
+	}
+
+	// Control characters in sso_token return 400 (never 502).
+	if ctrlSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "bad\nsso", "proxy_ticket": "t1"}); ctrlSSO.GetStatus() != http.StatusBadRequest {
+		t.Fatalf("expected 400 for control-char sso_token, got %d %s", ctrlSSO.GetStatus(), string(ctrlSSO.GetBody()))
 	}
 
 	// Device start + poll lock validation + cross-user protection + throttle + complete.
@@ -276,39 +335,62 @@ func TestDeviceFlowAndSSOConvertRoutes(t *testing.T) {
 
 	advance(10 * time.Second)
 	p3 := callRoute(t, h, "/auth/device/poll", map[string]any{"session_id": sid, "proxy_ticket": "t1"})
-	if gjson.GetBytes(p3.GetBody(), "data.status").String() != "complete" {
-		t.Fatalf("expected complete, got %s", string(p3.GetBody()))
+	if gjson.GetBytes(p3.GetBody(), "data.status").String() != "complete" ||
+		!isUUIDv4(gjson.GetBytes(p3.GetBody(), "data.credentials.agent_id").String()) {
+		t.Fatalf("expected complete with generated UUIDv4 agent_id, got %s", string(p3.GetBody()))
 	}
 
-	// SSO invalid rejected.
-	badSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "expired", "proxy_ticket": "t1"})
-	if badSSO.GetStatus() != http.StatusUnauthorized {
+	// SSO invalid / sign-up redirect -> 401; 403/500 on accounts.x.ai -> 502; 302 sign-in on verify -> 401.
+	if badSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "expired", "proxy_ticket": "t1"}); badSSO.GetStatus() != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for invalid sso, got %d", badSSO.GetStatus())
 	}
+	if signUpSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "signup-sso", "proxy_ticket": "t1"}); signUpSSO.GetStatus() != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for sign-up redirect, got %d", signUpSSO.GetStatus())
+	}
+	checkStatusOverride = http.StatusForbidden
+	if forbiddenSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "valid-sso", "proxy_ticket": "t1"}); forbiddenSSO.GetStatus() != http.StatusBadGateway {
+		t.Fatalf("expected 502 for 403 on accounts.x.ai, got %d", forbiddenSSO.GetStatus())
+	}
+	checkStatusOverride = 0
 
-	// SSO valid converted to OAuth token bundle with identity overrides forwarded and applied!
+	verifySignInRedirect = true
+	if redirVerify := callRoute(t, h, "/auth/sso/convert", map[string]any{"sso_token": "valid-sso", "proxy_ticket": "t1"}); redirVerify.GetStatus() != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when /oauth2/device/verify redirects to /sign-in, got %d %s", redirVerify.GetStatus(), string(redirVerify.GetBody()))
+	}
+	verifySignInRedirect = false
+
+	// Multi-cookie string (`sso-rw=other; sso=valid-sso`) + Step 4 eventual-consistency polling + pure browser headers on verify/approve!
+	ssoTokenAttempts = 2
+	const ssoAgent = "123e4567-e89b-42d3-a456-426614174000"
 	okSSO := callRoute(t, h, "/auth/sso/convert", map[string]any{
-		"sso_token":         "sso=valid-sso",
+		"sso_token":         "sso-rw=other; cf_clearance=abc; sso=valid-sso",
 		"proxy_ticket":      "t1",
 		"client_version":    "1.9.0",
 		"client_identifier": "grok-sso-cli",
 		"user_agent":        "grok-sso-cli/1.9.0",
+		"agent_id":          ssoAgent,
 	})
 	if okSSO.GetStatus() != http.StatusOK {
 		t.Fatalf("sso convert failed: %d %s", okSSO.GetStatus(), string(okSSO.GetBody()))
 	}
+	if verifyHeaders.Get("x-grok-client-version") != "" || verifyHeaders.Get("x-grok-client-identifier") != "" ||
+		approveHeaders.Get("x-grok-client-version") != "" || approveHeaders.Get("x-grok-client-identifier") != "" {
+		t.Fatalf("browser verify/approve steps must NOT carry CLI x-grok-client-* headers: verify=%v approve=%v", verifyHeaders, approveHeaders)
+	}
 	if got := gjson.GetBytes(okSSO.GetBody(), "data.credentials.access_token").String(); got != "at-dev" {
 		t.Fatalf("unexpected sso converted token: %q", got)
 	}
-	if gjson.GetBytes(okSSO.GetBody(), "data.credentials.client_version").String() != "1.9.0" ||
+	if gjson.GetBytes(okSSO.GetBody(), "data.credentials.agent_id").String() != ssoAgent ||
+		gjson.GetBytes(okSSO.GetBody(), "data.credentials.client_version").String() != "1.9.0" ||
 		gjson.GetBytes(okSSO.GetBody(), "data.credentials.client_identifier").String() != "grok-sso-cli" ||
 		gjson.GetBytes(okSSO.GetBody(), "data.credentials.user_agent").String() != "grok-sso-cli/1.9.0" {
-		t.Fatalf("sso convert did not apply identity overrides: %s", string(okSSO.GetBody()))
+		t.Fatalf("sso convert did not apply identity overrides / agent_id: %s", string(okSSO.GetBody()))
 	}
 	if lastTokenHeaders.Get("x-grok-client-version") != "1.9.0" ||
 		lastTokenHeaders.Get("x-grok-client-identifier") != "grok-sso-cli" ||
+		lastTokenHeaders.Get("x-grok-client-surface") != "cli" ||
 		lastTokenHeaders.Get("User-Agent") != "grok-sso-cli/1.9.0" {
-		t.Fatalf("sso convert did not send identity overrides on token request: %v", lastTokenHeaders)
+		t.Fatalf("sso convert did not send identity overrides + surface=cli on token request: %v", lastTokenHeaders)
 	}
 }
 

@@ -5,6 +5,7 @@ import { cleanup } from '@sub2api/ui/testing'
 import type { AccountTypeView, PluginHost } from '@sub2api/host'
 import GrokBuildAuthForm from './GrokBuildAuthForm.vue'
 import { setHost } from './host'
+import { UUID_V4 } from './settings'
 
 function accountType(type: string): AccountTypeView {
   return { plugin_key: 'grok_build', type }
@@ -34,24 +35,60 @@ afterEach(() => {
 })
 
 describe('GrokBuildAuthForm', () => {
-  it('validates api key mode via SSecretInput and emits api_key', async () => {
-    setHost(fakeHost())
+  it('pre-generates a UUID v4 agent_id on create, supports Regenerate and manual edit, and has no API Key input', async () => {
+    const post = vi.fn().mockResolvedValue({
+      credentials: {
+        access_token: 'at-from-sso',
+        email: 'sso@x.ai',
+        agent_id: '99999999-9999-4999-8999-999999999999',
+      },
+    })
+    setHost(fakeHost(post))
 
     const wrapper = mount(GrokBuildAuthForm, {
       props: {
         modelValue: {},
-        accountType: accountType('grok_apikey'),
+        accountType: accountType('grok_sso'),
+        proxyTicket: async () => 'ticket-sso',
       },
     })
 
+    expect(wrapper.find('[data-testid="grok-build-api-key"]').exists()).toBe(false)
+    const agentInput = wrapper.get('[data-testid="grok-build-agent-id"]')
+    const initialAgentId = (agentInput.element as HTMLInputElement).value
+    expect(UUID_V4.test(initialAgentId)).toBe(true)
+
+    const emitted = wrapper.emitted('update:modelValue')!
+    expect(emitted[0][0]).toEqual({ agent_id: initialAgentId })
+
+    // Regenerate produces a fresh UUID v4 immediately
+    await wrapper.get('[data-testid="grok-build-agent-id-regenerate"]').trigger('click')
+    const regeneratedAgentId = (agentInput.element as HTMLInputElement).value
+    expect(UUID_V4.test(regeneratedAgentId)).toBe(true)
+    expect(regeneratedAgentId).not.toBe(initialAgentId)
+
+    // Invalid UUID fails validate()
     const vm = wrapper.vm as unknown as { validate: () => boolean }
+    await agentInput.setValue('invalid-uuid')
     expect(vm.validate()).toBe(false)
 
-    const input = wrapper.get('[data-testid="grok-build-api-key"]')
-    await input.setValue('xai-secret-key')
-    const emitted = wrapper.emitted('update:modelValue')
-    expect(emitted).toBeTruthy()
-    expect(emitted![0][0]).toMatchObject({ api_key: 'xai-secret-key' })
+    // Custom valid UUID v4 is forwarded on SSO convert and preserved in emitted credentials!
+    const customAgentId = '550e8400-e29b-41d4-a716-446655440000'
+    await agentInput.setValue(customAgentId)
+    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=cookie-val')
+    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/auth/sso/convert', {
+      sso_token: 'sso=cookie-val',
+      proxy_ticket: 'ticket-sso',
+      agent_id: customAgentId,
+    })
+    expect(emitted.at(-1)![0]).toMatchObject({
+      access_token: 'at-from-sso',
+      email: 'sso@x.ai',
+      agent_id: customAgentId,
+    })
   })
 
   it('supports Team SSwitch on OAuth PKCE flow and renders external SLink + SCopyButton', async () => {
@@ -102,6 +139,7 @@ describe('GrokBuildAuthForm', () => {
         proxyTicket: async () => 'ticket-dev',
       },
     })
+    const agentId = (wrapper.get('[data-testid="grok-build-agent-id"]').element as HTMLInputElement).value
 
     await wrapper.get('[data-testid="grok-build-device-team"]').setValue(true)
     await wrapper.get('[data-testid="grok-build-device-start"]').trigger('click')
@@ -110,6 +148,7 @@ describe('GrokBuildAuthForm', () => {
     expect(post).toHaveBeenCalledWith('/auth/device/start', {
       team: true,
       proxy_ticket: 'ticket-dev',
+      agent_id: agentId,
     })
     expect(wrapper.get('[data-testid="grok-build-device-code"]').text()).toBe('ABCD-EFGH')
     expect(wrapper.get('[data-testid="grok-build-device-url"]').attributes('target')).toBe('_blank')
@@ -131,6 +170,7 @@ describe('GrokBuildAuthForm', () => {
         proxyTicket: async () => 'ticket-sso',
       },
     })
+    const agentId = (wrapper.get('[data-testid="grok-build-agent-id"]').element as HTMLInputElement).value
 
     await wrapper.get('[data-testid="grok-build-client-version"]').setValue('1.0.99')
     await wrapper.get('[data-testid="grok-build-client-identifier"]').setValue('grok-custom')
@@ -145,6 +185,7 @@ describe('GrokBuildAuthForm', () => {
       client_version: '1.0.99',
       client_identifier: 'grok-custom',
       user_agent: 'grok-custom/1.0.99',
+      agent_id: agentId,
     })
   })
 
@@ -153,6 +194,7 @@ describe('GrokBuildAuthForm', () => {
       credentials: {
         access_token: 'new-token',
         email: 'new@x.ai',
+        agent_id: '11111111-1111-4111-8111-111111111111',
       },
     })
     setHost(fakeHost(post))
@@ -162,6 +204,7 @@ describe('GrokBuildAuthForm', () => {
       refresh_token: '******',
       email: 'orig@x.ai',
       user_id: 'u-orig',
+      agent_id: '550e8400-e29b-41d4-a716-446655440000',
     }
     const wrapper = mount(GrokBuildAuthForm, {
       props: {
@@ -179,14 +222,18 @@ describe('GrokBuildAuthForm', () => {
     expect(errAlert.text()).toContain('token expired')
     expect(errAlert.text()).not.toContain('bad url')
 
-    // Re-authorize with new SSO token, then cancel re-authorization -> original masked tokens restored!
+    // Re-authorize with new SSO token preserves existing agent_id, then cancel re-authorization restores original masked tokens!
     await wrapper.get('[data-testid="grok-build-reauthorize"]').trigger('click')
     await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=fresh-cookie')
     await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
     await flushPromises()
 
     const emitted = wrapper.emitted('update:modelValue')!
-    expect(emitted.at(-1)![0]).toMatchObject({ access_token: 'new-token', email: 'new@x.ai' })
+    expect(emitted.at(-1)![0]).toMatchObject({
+      access_token: 'new-token',
+      email: 'new@x.ai',
+      agent_id: '550e8400-e29b-41d4-a716-446655440000',
+    })
 
     await wrapper.get('[data-testid="grok-build-cancel-reauth"]').trigger('click')
     expect(emitted.at(-1)![0]).toEqual(originalCreds)

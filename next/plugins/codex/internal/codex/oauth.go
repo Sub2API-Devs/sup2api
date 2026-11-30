@@ -105,15 +105,17 @@ var errUnreachable = errors.New("cannot reach the OpenAI authorization server / 
 // the proxy ticket and the client headers of the account form at that
 // moment. Neither is kept in a session.
 type routeCall struct {
-	ticket         string
-	agent          agent
-	formUserAgent  string
-	formOriginator string
+	ticket             string
+	agent              agent
+	formUserAgent      string
+	formOriginator     string
+	formInstallationID string
 }
 
 // readCall reads the route call of req: its proxy ticket
-// (pluginsdk.RouteProxyTicket) and the form's user_agent / originator ("" or
-// absent for none), checked as ValidateCredentials checks the account's and
+// (pluginsdk.RouteProxyTicket), the form's user_agent / originator ("" or
+// absent for none), and optional pre-generated / operator-specified
+// installation_id, checked as ValidateCredentials checks the account's and
 // resolved as an account's (agent).
 func (p *Plugin) readCall(req *pluginv1.HTTPRequest) (routeCall, *pluginv1.HTTPResponse) {
 	ticket, refused := pluginsdk.RouteProxyTicket(req)
@@ -128,13 +130,21 @@ func (p *Plugin) readCall(req *pluginv1.HTTPRequest) (routeCall, *pluginv1.HTTPR
 	if k, code, msg := m.agentError(); k != "" {
 		return routeCall{}, pluginsdk.BadRequest(k, code, msg)
 	}
+	instID, ok := m.str("installation_id")
+	if !ok {
+		return routeCall{}, pluginsdk.BadRequest("installation_id", "pattern", "installation_id must be a string / installation_id 必须是字符串")
+	}
+	if instID != "" && !isUUIDv4(instID) {
+		return routeCall{}, pluginsdk.BadRequest("installation_id", "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
+	}
 	ua, _ := m.str("user_agent")
 	originator, _ := m.str("originator")
 	return routeCall{
-		ticket:         ticket,
-		agent:          p.agent(credentials{UserAgent: ua, Originator: originator}),
-		formUserAgent:  ua,
-		formOriginator: originator,
+		ticket:             ticket,
+		agent:              p.agent(credentials{UserAgent: ua, Originator: originator}),
+		formUserAgent:      ua,
+		formOriginator:     originator,
+		formInstallationID: instID,
 	}, nil
 }
 
@@ -252,10 +262,15 @@ type Credentials struct {
 	Originator       string `json:"originator,omitempty"`
 }
 
-// credentialsFrom are the credentials of a token answer: a fresh
-// installation_id and the form's client headers of the route call.
+// credentialsFrom are the credentials of a token answer: the form's
+// pre-generated / operator-specified installation_id (or a fresh UUIDv4 if
+// omitted) and the form's client headers of the route call.
 func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) Credentials {
 	id := parseIdentity(tr.IDToken, tr.AccessToken)
+	instID := call.formInstallationID
+	if instID == "" {
+		instID = newUUID()
+	}
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),
 		RefreshToken:     strings.TrimSpace(tr.RefreshToken),
@@ -264,7 +279,7 @@ func (p *Plugin) credentialsFrom(tr tokenResponse, call routeCall) Credentials {
 		Email:            id.Email,
 		PlanType:         id.PlanType,
 		ChatGPTAccountID: id.AccountID,
-		InstallationID:   newUUID(),
+		InstallationID:   instID,
 		UserAgent:        call.formUserAgent,
 		Originator:       call.formOriginator,
 	}

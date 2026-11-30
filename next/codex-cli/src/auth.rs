@@ -104,6 +104,7 @@ struct JwtClaims {
     email: String,
     account_id: String,
     plan_type: String,
+    is_fedramp: bool,
     exp: i64,
 }
 
@@ -247,6 +248,11 @@ impl StoredAccount {
     pub fn cookie_scope(&self) -> String {
         format!("inst:{}", self.installation_id)
     }
+
+    pub fn is_fedramp(&self) -> bool {
+        parse_jwt_claims(&self.id_token).is_fedramp
+            || parse_jwt_claims(&self.access_token).is_fedramp
+    }
 }
 
 pub fn generate_uuid_v4() -> Result<String, String> {
@@ -339,11 +345,20 @@ fn parse_jwt_claims(jwt: &str) -> JwtClaims {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&decoded) else {
         return JwtClaims::default();
     };
+    let profile_obj = val.get("https://api.openai.com/profile");
     let email = val
         .get("email")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            profile_obj
+                .and_then(|p| p.get("email"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_default()
-        .trim()
         .to_string();
     let exp = val.get("exp").and_then(|v| v.as_i64()).unwrap_or(0);
     let auth_obj = val.get("https://api.openai.com/auth");
@@ -359,10 +374,15 @@ fn parse_jwt_claims(jwt: &str) -> JwtClaims {
         .unwrap_or_default()
         .trim()
         .to_string();
+    let is_fedramp = auth_obj
+        .and_then(|o| o.get("chatgpt_account_is_fedramp"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     JwtClaims {
         email,
         account_id,
         plan_type,
+        is_fedramp,
         exp,
     }
 }
@@ -1218,7 +1238,7 @@ impl AuthSession {
         acc.expires_at = if tr.expires_in > 0 {
             unix_now_secs() + tr.expires_in
         } else {
-            parse_jwt_claims(&acc.access_token).exp
+            0
         };
         let parent = self.auth_file.as_deref().and_then(Path::parent);
         acc.normalize(parent)?;

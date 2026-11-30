@@ -165,13 +165,16 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 			"x-codex-window-id": "client-local-thread:3",
 			"x-openai-subagent": "review",
 			"x-codex-parent-thread-id": "client-local-thread",
-			"x-codex-turn-state": "sticky-state-abc",
+			"x-codex-turn-state": "sticky-state-body-bypass",
 			"x-openai-memgen-request": "true",
+			"x-openai-internal-codex-responses-lite": "true",
 			"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			"tracestate": "vendor=leak",
+			"custom_client_tracking_id": "must-not-correlate-accounts",
 			"x-codex-ws-stream-request-start-ms": "1777777777000",
 			"ws_request_header_tracestate": "ignored-ws-only",
 			"guardian_credits_requested": "true",
-			"x-codex-turn-metadata": "{\"installation_id\":\"client-local-install-id\",\"session_id\":\"client-local-session\",\"thread_id\":\"client-local-thread\",\"turn_id\":\"client-local-turn-1\",\"turn_started_at_unix_ms\":1777777777123,\"request_kind\":\"compaction\",\"workspaces\":{\"/repo/目录\":{\"latest_git_commit_hash\":\"abc1234\",\"has_changes\":true}},\"tool_namespaces_info\":{\"mcp\":2}}"
+			"x-codex-turn-metadata": "{\"installation_id\":\"client-local-install-id\",\"session_id\":\"client-local-session\",\"thread_id\":\"client-local-thread\",\"turn_id\":\"client-local-turn-1\",\"turn_started_at_unix_ms\":1777777777123,\"request_kind\":\"compaction\",\"workspaces\":{\"/repo/目录\":{\"latest_git_commit_hash\":\"abc1234\",\"has_changes\":true}},\"custom_tm_fingerprint\":\"drop-me\",\"tool_namespaces_info\":{\"mcp\":2}}"
 		}
 	}`)
 	incomingTurn2 := []byte(`{
@@ -232,18 +235,21 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 		t.Fatalf("parent_thread_id lineage correlation failed: parent=%q thread=%q", h1["x-codex-parent-thread-id"], h1["thread-id"])
 	}
 
-	// 2. Conditional HTTP headers & client_metadata preserved, while `ws_request_header_*` is never promoted to HTTP headers!
+	// 2. Conditional HTTP headers & client_metadata preserved, while body `x-codex-turn-state`
+	//    NEVER bypasses Core's `accountBoundHeaders` into an HTTP header, and `traceparent` /
+	//    `tracestate` / `ws_request_header_*` are never forwarded!
 	if g1.Get("client_metadata.guardian_credits_requested").Str != "true" ||
 		h1["x-openai-subagent"] != "review" ||
-		h1["x-codex-turn-state"] != "sticky-state-abc" ||
+		h1["x-codex-turn-state"] != "" ||
 		h1["x-openai-memgen-request"] != "true" ||
 		h1["x-openai-internal-codex-responses-lite"] != "true" ||
-		h1["traceparent"] != "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" ||
+		h1["traceparent"] != "" ||
 		h1["tracestate"] != "" {
 		t.Fatalf("conditional headers / metadata mismatch: headers=%v body=%s", h1, b1)
 	}
 
-	// 3. Client's `turn_started_at_unix_ms` (1777777777123) is kept on Turn 1, while Turn 2 (omitted) stamps `testNow.UnixMilli()`!
+	// 3. Client's `turn_started_at_unix_ms` (1777777777123) is kept on Turn 1, while Turn 2 (omitted) stamps `testNow.UnixMilli()`,
+	//    and `workspaces` / unknown turn_metadata keys are stripped so accounts cannot be correlated!
 	bodyTM := gjson.Parse(g1.Get("client_metadata.x-codex-turn-metadata").Str)
 	hdrTM := gjson.Parse(h1["x-codex-turn-metadata"])
 	hdrTM2 := gjson.Parse(h1Turn2["x-codex-turn-metadata"])
@@ -254,17 +260,42 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 		t.Fatalf("fallback turn_started_at_unix_ms = %d, want %d", hdrTM2.Get("turn_started_at_unix_ms").Int(), testNow.UnixMilli())
 	}
 	if bodyTM.Get("window_number").Int() != 3 || bodyTM.Get("request_kind").Str != "compaction" ||
-		bodyTM.Get("workspaces./repo/目录.latest_git_commit_hash").Str != "abc1234" ||
+		bodyTM.Get("workspaces").Exists() || hdrTM.Get("workspaces").Exists() ||
+		bodyTM.Get("custom_tm_fingerprint").Exists() || hdrTM.Get("custom_tm_fingerprint").Exists() ||
 		bodyTM.Get("tool_namespaces_info.mcp").Int() != 2 || hdrTM.Get("tool_namespaces_info").Exists() {
 		t.Fatalf("turn_metadata fields mismatch: body=%s hdr=%s", bodyTM.Raw, hdrTM.Raw)
 	}
-	// Header-only and stray WS keys are stripped from HTTP `client_metadata`.
+	// Header-only, unknown, and stray WS keys are stripped from HTTP `client_metadata`.
 	if g1.Get("client_metadata.x-codex-turn-state").Exists() ||
+		g1.Get("client_metadata.x-openai-internal-codex-responses-lite").Exists() ||
 		g1.Get("client_metadata.x-openai-memgen-request").Exists() ||
 		g1.Get("client_metadata.x-codex-ws-stream-request-start-ms").Exists() ||
 		g1.Get("client_metadata.ws_request_header_tracestate").Exists() ||
-		g1.Get("client_metadata.traceparent").Exists() {
-		t.Fatalf("header-only keys leaked into HTTP client_metadata: %s", g1.Get("client_metadata").Raw)
+		g1.Get("client_metadata.traceparent").Exists() ||
+		g1.Get("client_metadata.tracestate").Exists() ||
+		g1.Get("client_metadata.custom_client_tracking_id").Exists() {
+		t.Fatalf("header-only or unknown keys leaked into HTTP client_metadata: %s", g1.Get("client_metadata").Raw)
+	}
+
+	// 4. `x-openai-internal-codex-responses-lite` in `client_metadata` (without `reasoning.context = all_turns`)
+	//    and `x-openai-subagent = memory_consolidation` set their HTTP headers and strip header-only keys from `client_metadata`.
+	liteMemBody := []byte(`{
+		"model": "gpt-6-sol",
+		"input": "consolidate",
+		"client_metadata": {
+			"x-openai-internal-codex-responses-lite": "true",
+			"x-openai-subagent": "memory_consolidation"
+		}
+	}`)
+	hLite, bLite, err := p.buildResponsesPayload(acc1, 10, 5, liteMemBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hLite["x-openai-internal-codex-responses-lite"] != "true" || hLite["x-openai-memgen-request"] != "true" {
+		t.Fatalf("expected responses-lite and memgen headers from client_metadata, got %v", hLite)
+	}
+	if gjson.GetBytes(bLite, "client_metadata.x-openai-internal-codex-responses-lite").Exists() {
+		t.Fatalf("x-openai-internal-codex-responses-lite leaked into outbound client_metadata: %s", bLite)
 	}
 }
 
@@ -540,9 +571,9 @@ func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
 	if h1["x-codex-turn-state"] != "http-sticky-ts-99" ||
 		h1["x-openai-internal-codex-responses-lite"] != "true" ||
 		h1["x-openai-memgen-request"] != "true" ||
-		h1["traceparent"] != inbound["traceparent"] ||
-		h1["tracestate"] != inbound["tracestate"] {
-		t.Fatalf("inbound HTTP Codex headers lost: %v", h1)
+		h1["traceparent"] != "" ||
+		h1["tracestate"] != "" {
+		t.Fatalf("inbound HTTP Codex headers mismatch (traceparent/tracestate must be dropped): %v", h1)
 	}
 
 	g1 := gjson.ParseBytes(b1)

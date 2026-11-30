@@ -20,7 +20,7 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.1.1" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
 	// Core 0.1.321 is the first release supporting exec + net.direct CLI transport bridges.
@@ -38,6 +38,35 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	fields, _ := check.Fields(check.Validate(&m, files, check.ValidateOptions{Tooling: true}))
 	for _, f := range fields {
 		t.Errorf("%s: %s (%s)", f.Field, f.Message, f.Code)
+	}
+
+	// Only the 3 official Grok Build login types exist (grok_apikey removed).
+	var gotTypes []string
+	for _, at := range m.AccountTypes {
+		gotTypes = append(gotTypes, at.ID)
+		if !slices.Contains(at.DefaultModels, "grok-voice") {
+			t.Errorf("%s defaultModels missing grok-voice: %v", at.ID, at.DefaultModels)
+		}
+	}
+	wantTypes := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
+	if !slices.Equal(gotTypes, wantTypes) {
+		t.Fatalf("accountTypes = %v, want %v", gotTypes, wantTypes)
+	}
+
+	if len(m.Platforms) != 1 || m.Platforms[0].ID != "grok_media" {
+		t.Fatalf("platforms = %+v", m.Platforms)
+	}
+	var sawTTS bool
+	for _, ep := range m.Platforms[0].Endpoints {
+		if ep.ID == "audio_tts" {
+			sawTTS = true
+			if ep.Request.ModelSource != "plugin" || ep.Request.ModelPath != "" {
+				t.Errorf("audio_tts request = %+v, want modelSource=plugin", ep.Request)
+			}
+		}
+	}
+	if !sawTTS {
+		t.Fatal("missing audio_tts endpoint")
 	}
 
 	perms := map[string]manifest.HostPermission{}

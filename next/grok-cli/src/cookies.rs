@@ -5,7 +5,7 @@ use http::{header, HeaderMap, HeaderValue};
 use ring::digest::{digest, SHA256};
 use url::Url;
 
-const MAX_SCOPES: usize = 512;
+const MAX_SCOPES: usize = 4096;
 const MAX_COOKIES_PER_HOST: usize = 32;
 const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 
@@ -169,20 +169,53 @@ fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<
         .filter(|v| !v.is_empty())
 }
 
-/// Resolves an account isolation scope from explicit `cookie_scope`,
-/// `x-grok-user-id`, `SHA-256(authorization)`, or `"default"`.
-pub fn resolve_account_scope(explicit: Option<&str>, headers: &[(String, String)]) -> String {
-    if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return s.to_string();
-    }
-    if let Some(uid) = find_header_value(headers, "x-grok-user-id") {
-        return format!("user:{uid}");
-    }
-    if let Some(auth) = find_header_value(headers, "authorization") {
+fn proxy_fingerprint(proxy: Option<&str>) -> String {
+    let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "direct".to_string();
+    };
+    let normalized = match Url::parse(raw) {
+        Ok(parsed) => format!("{}{}", parsed.scheme(), &raw[parsed.scheme().len()..]),
+        Err(_) => raw.to_string(),
+    };
+    let d = digest(&SHA256, normalized.as_bytes());
+    hex_encode(&d.as_ref()[..8])
+}
+
+/// Derives a partition-isolated scope key combining:
+/// 1. Base scope (`explicit` e.g. `"account:<id>"` or standalone fallback);
+/// 2. Normalized outbound `proxy` fingerprint (`"direct"` or 16-char hex SHA-256);
+/// 3. Stable upstream user identity fingerprint (`x-grok-user-id` or `x-userid`,
+///    intentionally excluding `authorization` when `explicit` scope is provided so
+///    hourly `access_token` refreshes on the same account & proxy preserve warm
+///    Cloudflare cookies while proxy switches or re-authorized `user_id`s get a clean jar).
+pub fn resolve_account_scope(
+    explicit: Option<&str>,
+    proxy: Option<&str>,
+    headers: &[(String, String)],
+) -> String {
+    let uid = find_header_value(headers, "x-grok-user-id")
+        .or_else(|| find_header_value(headers, "x-userid"));
+
+    let base = if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        s.to_string()
+    } else if let Some(u) = uid {
+        format!("user:{u}")
+    } else if let Some(auth) = find_header_value(headers, "authorization") {
         let d = digest(&SHA256, auth.as_bytes());
-        return format!("auth:{}", hex_encode(&d.as_ref()[..12]));
-    }
-    "default".to_string()
+        format!("auth:{}", hex_encode(&d.as_ref()[..12]))
+    } else {
+        "default".to_string()
+    };
+
+    let proxy_fp = proxy_fingerprint(proxy);
+    let id_fp = match uid {
+        Some(u) => {
+            let d = digest(&SHA256, u.as_bytes());
+            hex_encode(&d.as_ref()[..8])
+        }
+        None => "none".to_string(),
+    };
+    format!("{base}|proxy:{proxy_fp}|id:{id_fp}")
 }
 
 #[cfg(test)]
@@ -252,5 +285,87 @@ mod tests {
         assert!(store
             .cookie_header_for_url("account:1", &untrusted)
             .is_none());
+    }
+
+    #[test]
+    fn isolates_cookies_on_proxy_or_user_id_change_and_preserves_across_token_refresh() {
+        let store = GrokCookieStore::new();
+        let url = Url::parse("https://cli-chat-proxy.grok.com/v1/responses").unwrap();
+        let mut cf_headers = HeaderMap::new();
+        cf_headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("__cf_bm=bm_proxy_a_u1; Path=/; HttpOnly"),
+        );
+        cf_headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("cf_clearance=clr_proxy_a_u1; Path=/"),
+        );
+
+        let headers_tok_1 = vec![
+            (
+                "Authorization".to_string(),
+                "Bearer grok-at-hour-1".to_string(),
+            ),
+            ("x-grok-user-id".to_string(), "user-alpha-1".to_string()),
+        ];
+        let scope_initial = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1080"),
+            &headers_tok_1,
+        );
+        store.record_from_headers(&scope_initial, &url, &cf_headers);
+
+        // (a) Switching proxy on "account:42" MUST NOT send Proxy A's __cf_bm cookie on Proxy B.
+        let scope_proxy_b = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1081"),
+            &headers_tok_1,
+        );
+        assert_ne!(scope_initial, scope_proxy_b);
+        assert!(store.cookie_header_for_url(&scope_proxy_b, &url).is_none());
+
+        let scope_direct = resolve_account_scope(Some("account:42"), None, &headers_tok_1);
+        assert_ne!(scope_initial, scope_direct);
+        assert!(store.cookie_header_for_url(&scope_direct, &url).is_none());
+
+        // (b) Changing x-grok-user-id / x-userid on "account:42" MUST NOT send old user's cookies.
+        let headers_new_uid = vec![
+            (
+                "Authorization".to_string(),
+                "Bearer grok-at-hour-1".to_string(),
+            ),
+            ("x-grok-user-id".to_string(), "user-beta-2".to_string()),
+        ];
+        let scope_new_uid = resolve_account_scope(
+            Some("account:42"),
+            Some("socks5://127.0.0.1:1080"),
+            &headers_new_uid,
+        );
+        assert_ne!(scope_initial, scope_new_uid);
+        assert!(store.cookie_header_for_url(&scope_new_uid, &url).is_none());
+
+        // (c) Rotating Authorization: Bearer <new_access_token> on SAME "account:42", SAME proxy,
+        //     and SAME x-grok-user-id (or x-userid) DOES preserve warm Cloudflare cookies!
+        let headers_tok_2 = vec![
+            (
+                "Authorization".to_string(),
+                "Bearer grok-at-hour-2-rotated".to_string(),
+            ),
+            ("x-userid".to_string(), "user-alpha-1".to_string()),
+        ];
+        let scope_rotated_tok = resolve_account_scope(
+            Some("account:42"),
+            Some("SOCKS5://127.0.0.1:1080"),
+            &headers_tok_2,
+        );
+        assert_eq!(scope_initial, scope_rotated_tok);
+        assert_eq!(
+            store
+                .cookie_header_for_url(&scope_rotated_tok, &url)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "__cf_bm=bm_proxy_a_u1; cf_clearance=clr_proxy_a_u1"
+        );
     }
 }

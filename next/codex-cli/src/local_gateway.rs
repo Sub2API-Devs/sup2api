@@ -537,8 +537,6 @@ fn seed_inbound_headers_into_body(headers: &http::HeaderMap, raw_body: &[u8]) ->
             "x-openai-internal-codex-responses-lite",
         ),
         ("x-openai-memgen-request", "x-openai-memgen-request"),
-        ("traceparent", "traceparent"),
-        ("tracestate", "tracestate"),
     ];
     let found: Vec<(&str, String)> = HEADER_MAP
         .iter()

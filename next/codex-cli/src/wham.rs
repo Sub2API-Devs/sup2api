@@ -72,6 +72,9 @@ pub fn build_wham_headers(
             acc.chatgpt_account_id.clone(),
         ));
     }
+    if acc.is_fedramp() {
+        headers.push(("x-openai-fedramp".to_string(), "true".to_string()));
+    }
     if has_json_body {
         headers.push(("content-type".to_string(), "application/json".to_string()));
     }

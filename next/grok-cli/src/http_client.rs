@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -73,15 +73,53 @@ pub struct HttpResponseMeta {
 }
 
 struct GuardedDnsResolver {
-    allow_private: bool,
+    allow_private_upstream: bool,
+    allowed_private_proxy_host: Option<String>,
+}
+
+fn extract_private_proxy_domain_host(
+    proxy_url: Option<&str>,
+    allow_private_proxy: bool,
+) -> Option<String> {
+    if !allow_private_proxy {
+        return None;
+    }
+    let parsed = Url::parse(proxy_url?).ok()?;
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 impl Resolve for GuardedDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let allow_private = self.allow_private;
-        let host = name.as_str().trim_end_matches('.').to_string();
+        let host = name
+            .as_str()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_string();
+        let host_lower = host.to_ascii_lowercase();
+        let allow_private = self.allow_private_upstream
+            || self.allowed_private_proxy_host.as_deref() == Some(host_lower.as_str());
         Box::pin(async move {
-            if !allow_private && is_blocked_hostname(&host) {
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                if !allow_private && !is_public_ip(ip) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "private or non-public upstream address is not allowed",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                let iter: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                return Ok(iter);
+            }
+            if !allow_private && is_blocked_hostname(&host_lower) {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "private or non-public upstream address is not allowed",
@@ -179,10 +217,10 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 
 /// Account- and route-aware HTTP client pool aligned with `xai-org/grok-build`:
 /// - `reqwest 0.12.28` pinned to `rustls 0.23` (webpki + OS native roots + cached extra CAs)
-/// - HTTP/2 with `pool_max_idle_per_host(2)`, 90s idle timeout, `tcp_nodelay(true)`,
-///   and 15s/5s HTTP/2 keepalive, with per-request HTTP/1.1 retry on HTTP/2 transport
-///   errors (next request automatically resumes HTTP/2)
-/// - Per-account isolated connection pools and trusted HTTPS `grok.com` / `x.ai` cookie jars
+/// - Strict HTTP/2 (`pool_max_idle_per_host(2)`, 90s idle timeout, `tcp_nodelay(true)`,
+///   and 15s/5s HTTP/2 keepalive) with zero automatic HTTP/1.1 downgrade unless
+///   `spec.force_http1` is explicitly requested
+/// - Per-account/proxy/identity isolated connection pools and trusted HTTPS `grok.com` / `x.ai` cookie jars
 /// - Optional Zstandard request body compression toward `cli-chat-proxy.grok.com`.
 pub struct GrokHttpPool {
     cookies: Arc<GrokCookieStore>,
@@ -248,21 +286,20 @@ impl GrokHttpPool {
                 .pool_idle_timeout(Duration::from_secs(0)),
         };
 
+        let allowed_private_proxy_host =
+            extract_private_proxy_domain_host(key.proxy.as_deref(), key.allow_private_proxy);
+        let resolver = Arc::new(GuardedDnsResolver {
+            allow_private_upstream: key.allow_private,
+            allowed_private_proxy_host,
+        });
+
         builder = match &key.proxy {
             Some(proxy_url) => {
                 let proxy = reqwest::Proxy::all(proxy_url)
                     .map_err(|e| format!("invalid proxy URL: {e}"))?;
-                builder
-                    .proxy(proxy)
-                    .dns_resolver(Arc::new(GuardedDnsResolver {
-                        allow_private: key.allow_private || key.allow_private_proxy,
-                    }))
+                builder.proxy(proxy).dns_resolver(resolver)
             }
-            None => builder
-                .no_proxy()
-                .dns_resolver(Arc::new(GuardedDnsResolver {
-                    allow_private: key.allow_private,
-                })),
+            None => builder.no_proxy().dns_resolver(resolver),
         };
 
         for cert in extra_certs {
@@ -305,7 +342,11 @@ impl GrokHttpPool {
 
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
-        let scope = resolve_account_scope(spec.cookie_scope.as_deref(), &spec.headers);
+        let scope = resolve_account_scope(
+            spec.cookie_scope.as_deref(),
+            proxy.as_deref(),
+            &spec.headers,
+        );
 
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
@@ -359,17 +400,17 @@ impl GrokHttpPool {
         };
 
         let extra_ca = cached_extra_ca();
-        let initial_mode = if spec.force_http1 {
+        let http_mode = if spec.force_http1 {
             HttpVersionMode::Http1Only
         } else {
             HttpVersionMode::Http2
         };
-        let cache_client = !spec.ephemeral && initial_mode == HttpVersionMode::Http2;
+        let cache_client = !spec.ephemeral && http_mode == HttpVersionMode::Http2;
         let client = self.get_or_build_client(
             PoolKey {
                 scope: scope.clone(),
-                proxy: proxy.clone(),
-                http_mode: initial_mode,
+                proxy,
+                http_mode,
                 custom_ca_hash: extra_ca.hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
@@ -379,41 +420,13 @@ impl GrokHttpPool {
             cache_client,
         )?;
 
-        let resp_res = client
-            .request(method.clone(), parsed_url.clone())
-            .headers(header_map.clone())
-            .body(final_body.clone())
+        let resp = client
+            .request(method, parsed_url)
+            .headers(header_map)
+            .body(final_body)
             .send()
-            .await;
-
-        let resp = match resp_res {
-            Ok(r) => r,
-            Err(err) if initial_mode == HttpVersionMode::Http2 && is_h2_transport_error(&err) => {
-                // Retry this single request over an unpooled HTTP/1.1 client;
-                // subsequent requests automatically try pooled HTTP/2 again.
-                let fb_client = self.get_or_build_client(
-                    PoolKey {
-                        scope: scope.clone(),
-                        proxy,
-                        http_mode: HttpVersionMode::Http1Only,
-                        custom_ca_hash: extra_ca.hash,
-                        follow_redirects: spec.follow_redirects,
-                        allow_private: spec.allow_private,
-                        allow_private_proxy: spec.allow_private_proxy,
-                    },
-                    &extra_ca.certs,
-                    false,
-                )?;
-                fb_client
-                    .request(method, parsed_url)
-                    .headers(header_map)
-                    .body(final_body)
-                    .send()
-                    .await
-                    .map_err(|e| format!("{} (after http1 fallback)", format_reqwest_error(&e)))?
-            }
-            Err(err) => return Err(format_reqwest_error(&err)),
-        };
+            .await
+            .map_err(|err| format_reqwest_error(&err))?;
 
         if !spec.ephemeral {
             self.cookies
@@ -451,31 +464,6 @@ fn should_compress_zstd(
     host == "cli-chat-proxy.grok.com" || spec.allow_private
 }
 
-fn matches_h2_transport_marker(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("http2 error")
-        || lower.contains("h2::")
-        || lower.contains("http_1_1_required")
-        || lower.contains("goaway")
-}
-
-fn has_h2_transport_source(err: &dyn std::error::Error) -> bool {
-    let mut cur = err.source();
-    while let Some(src) = cur {
-        if matches_h2_transport_marker(&src.to_string())
-            || matches_h2_transport_marker(&format!("{src:?}"))
-        {
-            return true;
-        }
-        cur = src.source();
-    }
-    false
-}
-
-fn is_h2_transport_error(err: &reqwest::Error) -> bool {
-    has_h2_transport_source(err)
-}
-
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
     matches!(
         name.as_str(),
@@ -507,43 +495,50 @@ pub fn response_headers_vec(headers: &HeaderMap) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
-    #[derive(Debug)]
-    struct OuterErr<'a> {
-        msg: &'a str,
-        inner: Option<Box<dyn std::error::Error + 'static>>,
-    }
+    #[tokio::test]
+    async fn guarded_dns_resolver_separates_proxy_from_target_ssrf_and_handles_ipv6_brackets() {
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("socks5://127.0.0.1:1080"), true),
+            None
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("socks5://[::1]:1080"), true),
+            None
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("http://Grok-Proxy.Internal.:8080"), true),
+            Some("grok-proxy.internal".to_string())
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("http://grok-proxy.internal:8080"), false),
+            None
+        );
 
-    impl std::fmt::Display for OuterErr<'_> {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(self.msg)
-        }
-    }
-
-    impl std::error::Error for OuterErr<'_> {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            self.inner.as_deref()
-        }
-    }
-
-    #[test]
-    fn h2_transport_error_ignores_outer_url_and_matches_source_chain_only() {
-        // Outer error contains `/oauth2/token` and `/h2/path`, but inner cause is plain TCP refusal.
-        let non_h2 = OuterErr {
-            msg: "error sending request for url (https://auth.x.ai/oauth2/h2/token)",
-            inner: Some(Box::new(std::io::Error::new(
-                std::io::ErrorKind::ConnectionRefused,
-                "connection refused",
-            ))),
+        let resolver = GuardedDnsResolver {
+            allow_private_upstream: false,
+            allowed_private_proxy_host: Some("localhost".to_string()),
         };
-        assert!(!has_h2_transport_source(&non_h2));
 
-        let real_h2 = OuterErr {
-            msg: "error sending request",
-            inner: Some(Box::new(std::io::Error::other(
-                "http2 error: stream error received: HTTP_1_1_REQUIRED",
-            ))),
-        };
-        assert!(has_h2_transport_source(&real_h2));
+        let pub_v6: Vec<_> = resolver
+            .resolve("[2606:4700:4700::1111]".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(pub_v6.len(), 1);
+        assert_eq!(
+            pub_v6[0].ip(),
+            "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+        );
+
+        assert!(resolver.resolve("[::1]".parse().unwrap()).await.is_err());
+        assert!(resolver
+            .resolve("localhost.".parse().unwrap())
+            .await
+            .is_ok());
+        assert!(resolver
+            .resolve("api.localhost".parse().unwrap())
+            .await
+            .is_err());
     }
 
     #[test]

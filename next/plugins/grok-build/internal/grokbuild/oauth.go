@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
@@ -34,6 +35,7 @@ const (
 	slowDownStep        = 5
 	devicePollLockTTL   = 50 * time.Second
 	lockReleaseTimeout  = 5 * time.Second
+	ssoTokenMaxAttempts = 10
 	ssoDefaultUA        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 	superGrokLimitCents      = 15000.0
@@ -93,6 +95,7 @@ type identityOverride struct {
 	ClientVersion    string `json:"client_version"`
 	ClientIdentifier string `json:"client_identifier"`
 	UserAgent        string `json:"user_agent"`
+	AgentID          string `json:"agent_id"`
 }
 
 func (o *identityOverride) validate() *pluginv1.HTTPResponse {
@@ -106,6 +109,10 @@ func (o *identityOverride) validate() *pluginv1.HTTPResponse {
 	o.ClientVersion = strings.TrimSpace(o.ClientVersion)
 	o.ClientIdentifier = strings.TrimSpace(o.ClientIdentifier)
 	o.UserAgent = strings.TrimSpace(o.UserAgent)
+	o.AgentID = strings.TrimSpace(o.AgentID)
+	if o.AgentID != "" && !isUUIDv4(o.AgentID) {
+		return pluginsdk.BadRequest("agent_id", "pattern", "agent_id must be a valid UUID v4 / agent_id 必须是合法的 UUID v4")
+	}
 	return nil
 }
 
@@ -118,6 +125,11 @@ func (o identityOverride) applyToCreds(creds map[string]any) {
 	}
 	if o.UserAgent != "" {
 		creds["user_agent"] = o.UserAgent
+	}
+	if o.AgentID != "" {
+		creds["agent_id"] = o.AgentID
+	} else if cur, _ := creds["agent_id"].(string); strings.TrimSpace(cur) == "" {
+		creds["agent_id"] = newUUIDv4()
 	}
 }
 
@@ -197,6 +209,27 @@ func (p *Plugin) buildCredentialsFromTokenBody(body []byte) (map[string]any, err
 	return creds, nil
 }
 
+func validLoopbackRedirectURI(raw string) bool {
+	if raw == "" || !paramoverride.ValidHeaderValue(raw) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	if host != "127.0.0.1" && !strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, pErr := strconv.Atoi(port)
+		if pErr != nil || n <= 0 || n > 65535 {
+			return false
+		}
+	}
+	return true
+}
+
 // POST /auth/oauth/start
 func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if p.host == nil {
@@ -215,6 +248,8 @@ func (p *Plugin) handleOAuthStart(ctx context.Context, req *pluginv1.HTTPRequest
 	redirectURI := strings.TrimSpace(in.RedirectURI)
 	if redirectURI == "" {
 		redirectURI = OfficialRedirectURI
+	} else if !validLoopbackRedirectURI(redirectURI) {
+		return pluginsdk.BadRequest("redirect_uri", "format", "redirect_uri must be an http://127.0.0.1 or http://localhost loopback URL / redirect_uri 必须是 http://127.0.0.1 或 http://localhost 本地回环地址"), nil
 	}
 	state := oauthutil.RandomToken(24)
 	verifier := oauthutil.RandomToken(32)
@@ -423,7 +458,7 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	form.Set("referrer", OfficialOAuthReferrer)
 
 	out, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/code", form, map[string]string{
-		"x-grok-client-surface": "ui",
+		"x-grok-client-surface": OfficialClientSurface,
 	}, in.identityOverride)
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", err.Error()), nil
@@ -550,7 +585,7 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	form.Set("device_code", sess.DeviceCode)
 
 	out, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", form, map[string]string{
-		"x-grok-client-surface": "ui",
+		"x-grok-client-surface": OfficialClientSurface,
 	}, in.identityOverride)
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", err.Error()), nil
@@ -587,9 +622,85 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	}
 }
 
+func headerValue(headers map[string]string, name string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	if v, ok := headers[name]; ok {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func isSignInRedirect(headers map[string]string) bool {
+	loc := strings.ToLower(headerValue(headers, "location"))
+	return strings.Contains(loc, "sign-in") || strings.Contains(loc, "sign-up")
+}
+
+// extractSSOCookieValue extracts the `sso` cookie value from a raw token,
+// `sso=<val>`, or a multi-cookie string such as `sso-rw=abc; sso=xyz`.
+func extractSSOCookieValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, ";") {
+		var fallbackRW string
+		for _, part := range strings.Split(s, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			k, v, hasEq := strings.Cut(part, "=")
+			if !hasEq {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(k))
+			val := strings.TrimSpace(v)
+			if key == "sso" && val != "" {
+				return val
+			}
+			if key == "sso-rw" && val != "" && fallbackRW == "" {
+				fallbackRW = val
+			}
+		}
+		return fallbackRW
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "sso=") {
+		return strings.TrimSpace(s[4:])
+	}
+	if strings.HasPrefix(lower, "sso-rw=") {
+		return strings.TrimSpace(s[7:])
+	}
+	return s
+}
+
+func fetchBrowserForm(ctx context.Context, ticket, rawURL, cookieHdr string, form url.Values) (*pluginv1.ExecutionHTTPResponse, error) {
+	return pluginsdk.Fetch(ctx, &pluginv1.ExecutionHTTPRequest{
+		Method: http.MethodPost,
+		Url:    rawURL,
+		Headers: map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"User-Agent":   ssoDefaultUA,
+			"Cookie":       cookieHdr,
+		},
+		Body:        []byte(form.Encode()),
+		ProxyTicket: ticket,
+	})
+}
+
 // POST /auth/sso/convert — converts a Grok Web SSO cookie once into a Grok
 // Build OAuth token bundle. The SSO cookie is never stored.
 func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	if req.GetCaller().GetUserId() <= 0 {
+		return pluginsdk.Unauthenticated(), nil
+	}
 	ticket, refused := pluginsdk.RouteProxyTicket(req)
 	if refused != nil {
 		return refused, nil
@@ -604,7 +715,10 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	if bad := in.identityOverride.validate(); bad != nil {
 		return bad, nil
 	}
-	rawSSO := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.SSOToken), "sso="))
+	if field, msg := badHeaderField([2]string{"sso_token", in.SSOToken}); field != "" {
+		return pluginsdk.BadRequest(field, "pattern", msg), nil
+	}
+	rawSSO := extractSSOCookieValue(in.SSOToken)
 	if rawSSO == "" {
 		return pluginsdk.BadRequest("sso_token", "required", "sso_token is required / 请提供 Grok Web SSO Cookie"), nil
 	}
@@ -623,8 +737,12 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	if err != nil || checkResp.GetTransportError() != "" {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", "cannot reach accounts.x.ai / 无法连接 accounts.x.ai"), nil
 	}
-	if checkResp.GetStatus() == http.StatusUnauthorized || strings.Contains(checkResp.GetHeaders()["location"], "sign-in") {
+	checkStatus := int(checkResp.GetStatus())
+	if checkStatus == http.StatusUnauthorized || (checkStatus >= 300 && checkStatus < 400 && isSignInRedirect(checkResp.GetHeaders())) {
 		return pluginsdk.ErrorResponse(http.StatusUnauthorized, "sso_unauthorized", "Grok Web SSO cookie is invalid or expired / Grok Web SSO Cookie 无效或已过期"), nil
+	}
+	if checkStatus < 200 || checkStatus >= 400 || (checkStatus >= 300 && strings.TrimSpace(headerValue(checkResp.GetHeaders(), "location")) == "") {
+		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_check_failed", "accounts.x.ai rejected SSO check (HTTP "+strconv.Itoa(checkStatus)+") / accounts.x.ai 校验 SSO 会话失败 (HTTP "+strconv.Itoa(checkStatus)+")"), nil
 	}
 
 	// 2. Start device flow.
@@ -645,14 +763,17 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_device_incomplete", "xAI device flow response incomplete / 设备流响应不完整"), nil
 	}
 
-	// 3. Verify & approve using SSO cookie.
-	verifyForm := url.Values{"user_code": {userCode}}
-	verifyResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/verify", verifyForm, map[string]string{
-		"User-Agent": ssoDefaultUA,
-		"Cookie":     cookieHdr,
-	}, in.identityOverride)
-	if err != nil || verifyResp.GetTransportError() != "" || verifyResp.GetStatus() >= 400 {
+	// 3a & 3b. Verify & approve using pure browser headers (no CLI x-grok-client-* headers).
+	verifyResp, err := fetchBrowserForm(ctx, ticket, p.ep.Auth+"/oauth2/device/verify", cookieHdr, url.Values{"user_code": {userCode}})
+	if err != nil || verifyResp.GetTransportError() != "" {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_verify_failed", "xAI device verify failed / 设备码校验失败"), nil
+	}
+	vStatus := int(verifyResp.GetStatus())
+	if vStatus == http.StatusUnauthorized || (vStatus >= 300 && vStatus < 400 && isSignInRedirect(verifyResp.GetHeaders())) {
+		return pluginsdk.ErrorResponse(http.StatusUnauthorized, "sso_unauthorized", "Grok Web SSO cookie is invalid or expired / Grok Web SSO Cookie 无效或已过期"), nil
+	}
+	if vStatus < 200 || vStatus >= 300 {
+		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_verify_failed", "xAI device verify failed (HTTP "+strconv.Itoa(vStatus)+") / 设备码校验失败 (HTTP "+strconv.Itoa(vStatus)+")"), nil
 	}
 
 	approveForm := url.Values{
@@ -661,24 +782,59 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 		"principal_type": {"User"},
 		"principal_id":   {""},
 	}
-	approveResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/device/approve", approveForm, map[string]string{
-		"User-Agent": ssoDefaultUA,
-		"Cookie":     cookieHdr,
-	}, in.identityOverride)
-	if err != nil || approveResp.GetTransportError() != "" || approveResp.GetStatus() >= 400 {
+	approveResp, err := fetchBrowserForm(ctx, ticket, p.ep.Auth+"/oauth2/device/approve", cookieHdr, approveForm)
+	if err != nil || approveResp.GetTransportError() != "" {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_approve_failed", "xAI device approve failed / 设备码授权确认失败"), nil
 	}
+	aStatus := int(approveResp.GetStatus())
+	if aStatus == http.StatusUnauthorized || (aStatus >= 300 && aStatus < 400 && isSignInRedirect(approveResp.GetHeaders())) {
+		return pluginsdk.ErrorResponse(http.StatusUnauthorized, "sso_unauthorized", "Grok Web SSO cookie is invalid or expired / Grok Web SSO Cookie 无效或已过期"), nil
+	}
+	if aStatus < 200 || aStatus >= 300 {
+		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_approve_failed", "xAI device approve failed (HTTP "+strconv.Itoa(aStatus)+") / 设备码授权确认失败 (HTTP "+strconv.Itoa(aStatus)+")"), nil
+	}
 
-	// 4. Exchange device_code for OAuth token bundle.
+	// 4. Exchange device_code for OAuth token bundle, polling in a bounded loop
+	// when auth.x.ai briefly reports authorization_pending / slow_down.
 	pollForm := url.Values{
 		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 		"client_id":   {OfficialClientID},
 		"device_code": {deviceCode},
 	}
-	tokResp, err := p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", pollForm, map[string]string{
-		"x-grok-client-surface": "ui",
-	}, in.identityOverride)
-	if err != nil || tokResp.GetTransportError() != "" || tokResp.GetStatus() < 200 || tokResp.GetStatus() >= 300 {
+	pollGap := p.ssoPollDelay
+	if pollGap <= 0 {
+		pollGap = defaultSSOTokenPollGap
+	}
+	var tokResp *pluginv1.ExecutionHTTPResponse
+	for attempt := 0; attempt < ssoTokenMaxAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(pollGap)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return pluginsdk.ErrorResponse(http.StatusBadGateway, "upstream_unavailable", ctx.Err().Error()), nil
+			case <-timer.C:
+			}
+		}
+		tokResp, err = p.fetchForm(ctx, ticket, p.ep.Auth+"/oauth2/token", pollForm, map[string]string{
+			"x-grok-client-surface": OfficialClientSurface,
+		}, in.identityOverride)
+		if err != nil || tokResp.GetTransportError() != "" {
+			return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_token_failed", "xAI SSO token exchange failed / SSO 换取 OAuth 令牌失败"), nil
+		}
+		st := int(tokResp.GetStatus())
+		if st >= 200 && st < 300 {
+			break
+		}
+		if st == http.StatusBadRequest || st == http.StatusPreconditionRequired {
+			errCode, _ := oauthutil.ExtractError(tokResp.GetBody())
+			if errCode == "authorization_pending" || errCode == "slow_down" {
+				continue
+			}
+		}
+		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_token_failed", "xAI SSO token exchange failed / SSO 换取 OAuth 令牌失败"), nil
+	}
+	if tokResp == nil || tokResp.GetStatus() < 200 || tokResp.GetStatus() >= 300 {
 		return pluginsdk.ErrorResponse(http.StatusBadGateway, "sso_token_failed", "xAI SSO token exchange failed / SSO 换取 OAuth 令牌失败"), nil
 	}
 	creds, err := p.buildCredentialsFromTokenBody(tokResp.GetBody())
@@ -716,11 +872,11 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "invalid_credentials", err.Error()), nil
 	}
 
-	base := p.resolveBaseURL(acc.GetType(), c)
+	base := p.resolveBaseURL(c)
 	sendBilling := func(rel string) (int, []byte) {
 		target := joinBasePath(base, rel)
-		headers := p.buildHeaders(acc.GetType(), c, target, "application/json", "")
-		if c.UserID != "" {
+		headers := p.buildHeaders(c, target, "application/json", "")
+		if c.UserID != "" && paramoverride.ValidHeaderValue(c.UserID) {
 			headers["x-userid"] = c.UserID
 		}
 		resp, reqErr := pluginsdk.SendAccountRequest(ctx, p.host, &pluginv1.SendAccountRequestRequest{
@@ -775,9 +931,21 @@ func mergeBillingJSON(wStatus int, wBody []byte, mStatus int, mBody []byte) map[
 		"weekly_status_code":  wStatus,
 		"monthly_status_code": mStatus,
 	}
-	applyWeeklyBilling(out, wBody)
-	applyMonthlyBilling(out, mBody)
+	if wStatus >= 200 && wStatus < 300 {
+		applyWeeklyBilling(out, wBody)
+	}
+	if mStatus >= 200 && mStatus < 300 {
+		applyMonthlyBilling(out, mBody)
+	}
 	return out
+}
+
+func nonEmptyJSONString(v gjson.Result) (string, bool) {
+	if !v.Exists() || v.Type == gjson.Null {
+		return "", false
+	}
+	s := strings.TrimSpace(v.String())
+	return s, s != ""
 }
 
 func applyWeeklyBilling(out map[string]any, body []byte) {
@@ -800,8 +968,8 @@ func applyWeeklyBilling(out map[string]any, body []byte) {
 		{"period_start", "currentPeriod.start"},
 		{"period_end", "currentPeriod.end"},
 	} {
-		if v := cfg.Get(pair[1]); v.Exists() {
-			out[pair[0]] = v.String()
+		if s, ok := nonEmptyJSONString(cfg.Get(pair[1])); ok {
+			out[pair[0]] = s
 		}
 	}
 }
@@ -833,8 +1001,8 @@ func applyMonthlyBilling(out map[string]any, body []byte) {
 		{"period_end", "billingPeriodEnd"},
 	} {
 		if _, has := out[pair[0]]; !has {
-			if v := cfg.Get(pair[1]); v.Exists() {
-				out[pair[0]] = v.String()
+			if s, ok := nonEmptyJSONString(cfg.Get(pair[1])); ok {
+				out[pair[0]] = s
 			}
 		}
 	}

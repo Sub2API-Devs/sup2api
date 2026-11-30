@@ -34,18 +34,14 @@ func accountCredentials(acc *pluginv1.Account) (credentials, error) {
 	if err != nil {
 		return c, err
 	}
-	if c.effectiveToken(typ) == "" {
-		return c, status.Errorf(codes.FailedPrecondition, "account %d has no access_token or api_key / 账号缺少凭证，请重新授权", acc.GetId())
+	if c.AccessToken == "" {
+		return c, status.Errorf(codes.FailedPrecondition, "account %d has no access_token; authorize it again / 账号缺少 access_token，请重新授权", acc.GetId())
 	}
 	return c, nil
 }
 
-func (p *Plugin) resolveBaseURL(typ string, c credentials) string {
-	fallback := p.ep.APIBase
-	if isOAuthType(typ) {
-		fallback = p.ep.CLIBase
-	}
-	return cmp.Or(c.BaseURL, fallback)
+func (p *Plugin) resolveBaseURL(c credentials) string {
+	return cmp.Or(c.BaseURL, p.ep.CLIBase)
 }
 
 func (p *Plugin) resolveIdentity(c credentials) (ver, ident, ua string) {
@@ -67,7 +63,7 @@ func (p *Plugin) isCLIProxyTarget(rawURL string) bool {
 	if strings.EqualFold(strings.TrimSpace(u.Hostname()), "cli-chat-proxy.grok.com") {
 		return true
 	}
-	if p.ep.CLIBase != "" && p.ep.CLIBase != p.ep.APIBase {
+	if p.ep.CLIBase != "" {
 		if cliURL, err := url.Parse(p.ep.CLIBase); err == nil && cliURL.Host != "" {
 			cliPrefix := strings.TrimRight(p.ep.CLIBase, "/")
 			if strings.EqualFold(u.Host, cliURL.Host) &&
@@ -79,10 +75,10 @@ func (p *Plugin) isCLIProxyTarget(rawURL string) bool {
 	return false
 }
 
-func (p *Plugin) buildHeaders(typ string, c credentials, targetURL, accept, contentType string) map[string]string {
+func (p *Plugin) buildHeaders(c credentials, targetURL, accept, contentType string) map[string]string {
 	ver, ident, ua := p.resolveIdentity(c)
 	h := map[string]string{
-		"authorization": "Bearer " + c.effectiveToken(typ),
+		"authorization": "Bearer " + c.AccessToken,
 		"user-agent":    ua,
 	}
 	if accept != "" {
@@ -92,17 +88,17 @@ func (p *Plugin) buildHeaders(typ string, c credentials, targetURL, accept, cont
 		h["content-type"] = contentType
 	}
 	// Official xai-org/grok-build v1.0.45 identity headers:
-	// `x-xai-token-auth` and `x-authenticateresponse` are stamped strictly for
-	// non-API-Key accounts targeting `cli-chat-proxy.grok.com`, while
-	// `x-grok-client-*` headers identify the client across both endpoints.
-	if typ != TypeAPIKey && p.isCLIProxyTarget(targetURL) {
+	// `x-xai-token-auth` and `x-authenticateresponse` are stamped strictly when
+	// targeting `cli-chat-proxy.grok.com` (never on direct `api.x.ai`), while
+	// `x-grok-client-*` headers identify the client across endpoints.
+	if p.isCLIProxyTarget(targetURL) {
 		h["x-authenticateresponse"] = OfficialAuthResp
 		h["x-xai-token-auth"] = OfficialTokenAuth
 	}
 	h["x-grok-client-version"] = ver
 	h["x-grok-client-identifier"] = ident
 	h["x-grok-client-mode"] = OfficialClientMode
-	if c.UserID != "" {
+	if c.UserID != "" && paramoverride.ValidHeaderValue(c.UserID) {
 		h["x-grok-user-id"] = c.UserID
 	}
 	return h
@@ -120,12 +116,11 @@ func joinBasePath(base, rel string) string {
 // BuildUpstream implements pluginsdk.UpstreamBuilder.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	acc := in.GetAccount()
-	typ := acc.GetType()
 	c, err := accountCredentials(acc)
 	if err != nil {
 		return nil, err
 	}
-	base := p.resolveBaseURL(typ, c)
+	base := p.resolveBaseURL(c)
 	proto := in.GetMeta().GetProtocol()
 
 	rawBody := in.GetBody()
@@ -154,8 +149,14 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 		}
 	case ProtocolImages:
 		relPath = "/images/generations"
+		if isStream {
+			accept = "text/event-stream"
+		}
 	case ProtocolImagesEdit:
 		relPath = "/images/edits"
+		if isStream {
+			accept = "text/event-stream"
+		}
 	case ProtocolVideosGenerations:
 		relPath = "/videos/generations"
 	case ProtocolVideosEdits:
@@ -173,22 +174,32 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	case ProtocolAudioTTS:
 		relPath = "/tts"
 		accept = "application/json, audio/*"
+		if len(rawBody) > 0 {
+			if bodyModel := strings.TrimSpace(gjson.GetBytes(rawBody, "model").String()); bodyModel != "" && (model == "" || model == "grok-voice") {
+				model = bodyModel
+			}
+		}
 	case ProtocolAudioSTT:
 		relPath = "/stt"
+		if len(rawBody) > 0 {
+			if bodyModel := strings.TrimSpace(gjson.GetBytes(rawBody, "model").String()); bodyModel != "" && (model == "" || model == "grok-voice") {
+				model = bodyModel
+			}
+		}
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
 	}
 
 	targetURL := joinBasePath(base, relPath)
-	cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
+	cliProxy := p.isCLIProxyTarget(targetURL)
 	bodyToSend, err := rewriteGrokBody(proto, rawBody, isStream, cliProxy)
 	if err != nil {
 		return nil, err
 	}
 
-	headers := p.buildHeaders(typ, c, targetURL, accept, contentType)
+	headers := p.buildHeaders(c, targetURL, accept, contentType)
 	if proto == ProtocolResponses || proto == ProtocolChat {
-		p.stampSamplingHeaders(headers, acc.GetId(), in.GetMeta().GetApiKeyId(), bodyToSend, model, cliProxy)
+		p.stampSamplingHeaders(headers, c, acc.GetId(), in.GetMeta().GetApiKeyId(), bodyToSend, model, cliProxy)
 	}
 
 	u := pluginsdk.NewUpstream(method, targetURL).HeaderMap(headers)
@@ -267,27 +278,33 @@ func ensureEncryptedContentInclude(d *jsonedit.Doc, inc gjson.Result) {
 	d.Replace(inc, encoded)
 }
 
-func (p *Plugin) stampSamplingHeaders(headers map[string]string, accountID, apiKeyID int64, body []byte, model string, cliProxy bool) {
+func (p *Plugin) stampSamplingHeaders(headers map[string]string, c credentials, accountID, apiKeyID int64, body []byte, model string, cliProxy bool) {
 	headers["x-grok-conv-id"] = deriveConvID(accountID, apiKeyID, body)
-	headers["x-grok-session-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "session", "")
-	headers["x-grok-agent-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "agent", "")
-	headers["x-grok-req-id"] = deriveScopedUUIDv4(accountID, apiKeyID, "req", strconv.FormatInt(p.currentTime().UnixNano(), 10)+":"+shortBodyDigest(body))
+	// Session ID is derived strictly per (accountID, bootNonce) — NEVER mixing apiKeyID —
+	// so one Grok account presents a single coherent CLI session per process lifetime.
+	headers["x-grok-session-id"] = deriveAccountUUIDv4("session", accountID, p.effectiveBootNonce())
+	// Agent ID is strictly 1-to-1 per Grok account (stored `agent_id` or deterministic
+	// `accountAgentID(accountID)`), NEVER per downstream API key and NEVER shared across accounts.
+	agentID := c.AgentID
+	if agentID == "" || !paramoverride.ValidHeaderValue(agentID) {
+		agentID = accountAgentID(accountID)
+	}
+	headers["x-grok-agent-id"] = agentID
+	seq := p.nextReqSeq()
+	reqSeed := strconv.FormatInt(p.currentTime().UnixNano(), 10) + ":" + strconv.FormatUint(seq, 10) + ":" + fullBodyDigest(body)
+	headers["x-grok-req-id"] = deriveAccountUUIDv4("req", accountID, reqSeed)
 	if cliProxy && model != "" && paramoverride.ValidHeaderValue(model) {
 		headers["x-grok-model-override"] = model
 	}
 }
 
-func shortBodyDigest(body []byte) string {
-	sample := body
-	if len(sample) > 4096 {
-		sample = sample[:4096]
-	}
-	sum := sha256.Sum256(sample)
-	return hex.EncodeToString(sum[:12])
+func fullBodyDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:16])
 }
 
-func deriveScopedUUIDv4(accountID, apiKeyID int64, kind, extra string) string {
-	sum := sha256.Sum256([]byte("sub2api-grok-" + kind + ":" + strconv.FormatInt(accountID, 10) + ":" + strconv.FormatInt(apiKeyID, 10) + ":" + extra))
+func deriveAccountUUIDv4(kind string, accountID int64, extra string) string {
+	sum := sha256.Sum256([]byte("sub2api-grok-" + kind + ":" + strconv.FormatInt(accountID, 10) + ":" + extra))
 	sum[6] = (sum[6] & 0x0f) | 0x40
 	sum[8] = (sum[8] & 0x3f) | 0x80
 	h := hex.EncodeToString(sum[:16])
@@ -317,13 +334,12 @@ func deriveConvID(accountID, apiKeyID int64, body []byte) string {
 // BuildModelsRequest implements pluginsdk.ModelLister (console "fetch models").
 func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsRequestRequest) (*pluginv1.BuildModelsRequestResponse, error) {
 	acc := in.GetAccount()
-	typ := acc.GetType()
 	c, err := accountCredentials(acc)
 	if err != nil {
 		return nil, err
 	}
-	targetURL := joinBasePath(p.resolveBaseURL(typ, c), "/models")
-	headers := p.buildHeaders(typ, c, targetURL, "application/json", "")
+	targetURL := joinBasePath(p.resolveBaseURL(c), "/models")
+	headers := p.buildHeaders(c, targetURL, "application/json", "")
 	return &pluginv1.BuildModelsRequestResponse{
 		Method:  http.MethodGet,
 		Url:     targetURL,
@@ -332,12 +348,12 @@ func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsR
 }
 
 // ResolveModel implements pluginsdk.ModelResolver for endpoints whose model
-// is not carried in the JSON body (videos_status, audio_stt).
+// is optional or not carried in the JSON body (videos_status, audio_tts, audio_stt).
 func (p *Plugin) ResolveModel(_ context.Context, in *pluginv1.ResolveModelRequest) (*pluginv1.ResolveModelResponse, error) {
 	switch in.GetMeta().GetProtocol() {
 	case ProtocolVideosStatus:
 		return &pluginv1.ResolveModelResponse{Model: "grok-imagine-video"}, nil
-	case ProtocolAudioSTT:
+	case ProtocolAudioTTS, ProtocolAudioSTT:
 		return &pluginv1.ResolveModelResponse{Model: "grok-voice"}, nil
 	default:
 		return &pluginv1.ResolveModelResponse{Model: DefaultTestModel}, nil
@@ -347,7 +363,6 @@ func (p *Plugin) ResolveModel(_ context.Context, in *pluginv1.ResolveModelReques
 // BuildTestRequest implements pluginsdk.Platform.
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	acc := in.GetAccount()
-	typ := acc.GetType()
 	c, err := accountCredentials(acc)
 	if err != nil {
 		return nil, err
@@ -360,7 +375,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	protocols := in.GetProtocols()
 	useChat := len(protocols) > 0 && !slices.Contains(protocols, ProtocolResponses) && slices.Contains(protocols, ProtocolChat)
 
-	base := p.resolveBaseURL(typ, c)
+	base := p.resolveBaseURL(c)
 	var targetURL string
 	var body []byte
 	var usageProto string
@@ -375,7 +390,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		usageProto = ProtocolChat
 	} else {
 		targetURL = joinBasePath(base, "/responses")
-		cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
+		cliProxy := p.isCLIProxyTarget(targetURL)
 		payload := map[string]any{
 			"model": model,
 			"input": []map[string]any{
@@ -398,9 +413,9 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	if useChat {
 		accept = ""
 	}
-	cliProxy := typ != TypeAPIKey && p.isCLIProxyTarget(targetURL)
-	headers := p.buildHeaders(typ, c, targetURL, accept, "application/json")
-	p.stampSamplingHeaders(headers, acc.GetId(), 0, body, model, cliProxy)
+	cliProxy := p.isCLIProxyTarget(targetURL)
+	headers := p.buildHeaders(c, targetURL, accept, "application/json")
+	p.stampSamplingHeaders(headers, c, acc.GetId(), 0, body, model, cliProxy)
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           targetURL,

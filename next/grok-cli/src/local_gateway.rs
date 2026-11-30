@@ -18,9 +18,9 @@ use crate::auth::AuthSession;
 use crate::billing::fetch_billing;
 use crate::http_client::HttpRequestSpec;
 use crate::wire::{
-    build_endpoint_url, build_grok_headers, build_responses_test_body, derive_conv_id,
-    extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body, random_uuid_v4,
-    RequestIdentity,
+    build_endpoint_url, build_grok_headers, build_responses_test_body, derive_account_uuid_v4,
+    derive_conv_id, extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body,
+    random_uuid_v4, RequestIdentity,
 };
 
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
@@ -63,10 +63,6 @@ fn drain_sse_delta_lines(line_buf: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
         }
     }
     deltas
-}
-
-fn non_empty_opt(s: &str) -> Option<&str> {
-    (!s.is_empty()).then_some(s)
 }
 
 pub async fn run_account_test(
@@ -438,23 +434,21 @@ async fn execute_once(
 
     let scope = snap.cookie_scope();
     let conv_id = is_sampling.then(|| derive_conv_id(&scope, &final_body));
+    let session_id = is_sampling.then(|| derive_account_uuid_v4(&scope, "session"));
+    let agent_id = is_sampling.then(|| derive_account_uuid_v4(&scope, "agent"));
     let req_id = is_sampling.then(random_uuid_v4);
 
     let headers = build_grok_headers(
         url,
         &RequestIdentity {
             access_token: snap.effective_token(),
-            client_version: session
-                .client_version_override()
-                .or_else(|| non_empty_opt(&snap.client_version)),
-            client_identifier: session
-                .client_identifier_override()
-                .or_else(|| non_empty_opt(&snap.client_identifier)),
-            user_agent: session
-                .user_agent_override()
-                .or_else(|| non_empty_opt(&snap.user_agent)),
+            client_version: session.effective_client_version(snap),
+            client_identifier: session.effective_client_identifier(snap),
+            user_agent: session.effective_user_agent(snap),
             user_id: snap.user_id_opt(),
             conv_id: conv_id.as_deref(),
+            session_id: session_id.as_deref(),
+            agent_id: agent_id.as_deref(),
             req_id: req_id.as_deref(),
             model_override: is_sampling.then_some(detected_model.as_deref()).flatten(),
         },

@@ -223,6 +223,7 @@ type EgressProvider interface {
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.
 type UpstreamTransportRegistry interface {
+	SetRequired(pluginKey string, required bool)
 	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (unregister func(), err error)
 }
 

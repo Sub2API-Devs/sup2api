@@ -30,6 +30,7 @@ const (
 	startupTimeout    = 10 * time.Second
 	respawnBaseDelay  = 250 * time.Millisecond
 	respawnMaxDelay   = 5 * time.Second
+	healthyUptime     = 5 * time.Second
 	unhealthyFailures = 3
 )
 
@@ -40,6 +41,7 @@ var baseInheritedEnv = []string{
 	"APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR", "COMSPEC",
 	"TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ",
 	"SSL_CERT_FILE", "SSL_CERT_DIR",
+	"CODEX_CA_CERTIFICATE", "GROK_EXTRA_CA_BUNDLE",
 }
 
 // Config configures a supervised CLI transport helper process.
@@ -82,13 +84,15 @@ type Bridge struct {
 	stopCancel context.CancelFunc
 	respawnWG  sync.WaitGroup
 
-	mu         sync.Mutex
-	closed     bool
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	procDone   chan struct{}
-	failures   int
-	lastErrMsg string
+	mu               sync.Mutex
+	closed           bool
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	procDone         chan struct{}
+	startedAt        time.Time
+	minHealthyUptime time.Duration
+	failures         int
+	lastErrMsg       string
 }
 
 // MaybeStart starts the helper CLI bridge when the host granted "exec"
@@ -398,6 +402,7 @@ func (b *Bridge) spawnOnce(ctx context.Context, sockPath string) (readyBanner, e
 			return readyBanner{}, errors.New("bridge closed during startup")
 		}
 		b.cmd, b.stdin, b.procDone = cmd, stdinPipe, done
+		b.startedAt = time.Now()
 		b.failures = 0
 		b.lastErrMsg = ""
 		b.mu.Unlock()
@@ -412,35 +417,60 @@ func (b *Bridge) spawnOnce(ctx context.Context, sockPath string) (readyBanner, e
 	}
 }
 
+func (b *Bridge) healthyUptimeThreshold() time.Duration {
+	if b.minHealthyUptime > 0 {
+		return b.minHealthyUptime
+	}
+	return healthyUptime
+}
+
 func (b *Bridge) watchUnixRespawn() {
-	delay := respawnBaseDelay
+	backoff := respawnBaseDelay
 	for {
 		b.mu.Lock()
 		done := b.procDone
+		startedAt := b.startedAt
 		closed := b.closed
+		threshold := b.healthyUptimeThreshold()
 		b.mu.Unlock()
 		if closed {
 			return
 		}
+		var waitDelay time.Duration
 		if done != nil {
 			select {
 			case <-b.stopCtx.Done():
 				return
 			case <-done:
 			}
+			uptime := time.Since(startedAt)
 			b.mu.Lock()
 			if b.procDone == done {
 				b.procDone = nil
 			}
 			b.mu.Unlock()
+			if !startedAt.IsZero() && uptime >= threshold {
+				waitDelay = 0
+				backoff = respawnBaseDelay
+			} else {
+				waitDelay = backoff
+				backoff = min(backoff*2, respawnMaxDelay)
+			}
+		} else {
+			waitDelay = backoff
+			backoff = min(backoff*2, respawnMaxDelay)
 		}
 
-		timer := time.NewTimer(delay)
-		select {
-		case <-b.stopCtx.Done():
-			timer.Stop()
+		if waitDelay > 0 {
+			timer := time.NewTimer(waitDelay)
+			select {
+			case <-b.stopCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		} else if b.stopCtx.Err() != nil {
 			return
-		case <-timer.C:
 		}
 
 		if _, err := b.spawnOnce(b.stopCtx, b.sockPath); err != nil {
@@ -450,12 +480,11 @@ func (b *Bridge) watchUnixRespawn() {
 			b.mu.Lock()
 			b.failures++
 			b.lastErrMsg = err.Error()
+			failures := b.failures
 			b.mu.Unlock()
-			b.log.Warn("respawn helper CLI failed", "helper", b.cfg.BinaryName, "failures", b.failures, "err", err)
-			delay = min(delay*2, respawnMaxDelay)
+			b.log.Warn("respawn helper CLI failed", "helper", b.cfg.BinaryName, "failures", failures, "err", err)
 			continue
 		}
-		delay = respawnBaseDelay
 	}
 }
 

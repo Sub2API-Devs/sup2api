@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -16,12 +16,11 @@ use url::Url;
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
-    is_tls_protocol_negotiation_error, validate_url_policy,
+    validate_url_policy,
 };
 use crate::zstd_frame::encode_zstd_frame;
 
 const MAX_POOLED_CLIENTS: usize = 512;
-const MAX_RUSTLS_FALLBACK_ORIGINS: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TlsBackend {
@@ -73,15 +72,53 @@ pub struct HttpResponseMeta {
 }
 
 struct GuardedDnsResolver {
-    allow_private: bool,
+    allow_private_upstream: bool,
+    allowed_private_proxy_host: Option<String>,
+}
+
+fn extract_private_proxy_domain_host(
+    proxy_url: Option<&str>,
+    allow_private_proxy: bool,
+) -> Option<String> {
+    if !allow_private_proxy {
+        return None;
+    }
+    let parsed = Url::parse(proxy_url?).ok()?;
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 impl Resolve for GuardedDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let allow_private = self.allow_private;
-        let host = name.as_str().trim_end_matches('.').to_string();
+        let host = name
+            .as_str()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_string();
+        let host_lower = host.to_ascii_lowercase();
+        let allow_private = self.allow_private_upstream
+            || self.allowed_private_proxy_host.as_deref() == Some(host_lower.as_str());
         Box::pin(async move {
-            if !allow_private && is_blocked_hostname(&host) {
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                if !allow_private && !is_public_ip(ip) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "private or non-public upstream address is not allowed",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                let iter: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                return Ok(iter);
+            }
+            if !allow_private && is_blocked_hostname(&host_lower) {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "private or non-public upstream address is not allowed",
@@ -178,10 +215,11 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 }
 
 /// Account- and route-aware HTTP client pool aligned with `codex-rs/http-client`.
+/// Strictly uses static vendored OpenSSL (`TlsBackend::NativeDefault`) unless an
+/// explicit custom CA bundle is configured — never falls back to `rustls` on error.
 pub struct CodexHttpPool {
     cookies: Arc<ChatGptCookieStore>,
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
-    rustls_origins: RwLock<HashSet<(String, Option<String>)>>,
 }
 
 impl CodexHttpPool {
@@ -189,52 +227,15 @@ impl CodexHttpPool {
         Self {
             cookies,
             clients: RwLock::new(HashMap::new()),
-            rustls_origins: RwLock::new(HashSet::new()),
         }
     }
 
-    fn origin_key(url: &Url) -> String {
-        format!(
-            "{}://{}:{}",
-            url.scheme(),
-            url.host_str().unwrap_or_default().to_ascii_lowercase(),
-            url.port_or_known_default().unwrap_or(0)
-        )
-    }
-
-    fn select_tls_backend(
-        &self,
-        url: &Url,
-        proxy: &Option<String>,
-        has_custom_ca: bool,
-    ) -> TlsBackend {
+    fn select_tls_backend(has_custom_ca: bool) -> TlsBackend {
         if has_custom_ca {
-            return TlsBackend::Rustls;
-        }
-        let key = (Self::origin_key(url), proxy.clone());
-        let uses_rustls = self
-            .rustls_origins
-            .read()
-            .map(|g| g.contains(&key))
-            .unwrap_or(false);
-        if uses_rustls {
             TlsBackend::Rustls
         } else {
             TlsBackend::NativeDefault
         }
-    }
-
-    fn mark_rustls_fallback(&self, url: &Url, proxy: &Option<String>) {
-        let Ok(mut guard) = self.rustls_origins.write() else {
-            return;
-        };
-        let key = (Self::origin_key(url), proxy.clone());
-        if !guard.contains(&key) && guard.len() >= MAX_RUSTLS_FALLBACK_ORIGINS {
-            if let Some(victim) = guard.iter().next().cloned() {
-                guard.remove(&victim);
-            }
-        }
-        guard.insert(key);
     }
 
     fn lookup_cached_client(&self, key: &PoolKey) -> Option<reqwest::Client> {
@@ -272,21 +273,20 @@ impl CodexHttpPool {
             ))
             .pool_idle_timeout(Duration::from_secs(90));
 
+        let allowed_private_proxy_host =
+            extract_private_proxy_domain_host(key.proxy.as_deref(), key.allow_private_proxy);
+        let resolver = Arc::new(GuardedDnsResolver {
+            allow_private_upstream: key.allow_private,
+            allowed_private_proxy_host,
+        });
+
         builder = match &key.proxy {
             Some(proxy_url) => {
                 let proxy = reqwest::Proxy::all(proxy_url)
                     .map_err(|e| format!("invalid proxy URL: {e}"))?;
-                builder
-                    .proxy(proxy)
-                    .dns_resolver(Arc::new(GuardedDnsResolver {
-                        allow_private: key.allow_private || key.allow_private_proxy,
-                    }))
+                builder.proxy(proxy).dns_resolver(resolver)
             }
-            None => builder
-                .no_proxy()
-                .dns_resolver(Arc::new(GuardedDnsResolver {
-                    allow_private: key.allow_private,
-                })),
+            None => builder.no_proxy().dns_resolver(resolver),
         };
 
         if key.tls == TlsBackend::Rustls {
@@ -333,7 +333,11 @@ impl CodexHttpPool {
 
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
-        let scope = resolve_account_scope(spec.cookie_scope.as_deref(), &spec.headers);
+        let scope = resolve_account_scope(
+            spec.cookie_scope.as_deref(),
+            proxy.as_deref(),
+            &spec.headers,
+        );
 
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
@@ -393,13 +397,13 @@ impl CodexHttpPool {
             };
 
         let custom_ca = cached_custom_ca();
-        let initial_tls = self.select_tls_backend(&parsed_url, &proxy, !custom_ca.is_empty());
+        let tls = Self::select_tls_backend(!custom_ca.is_empty());
         let cache_client = !spec.ephemeral;
         let client = self.get_or_build_client(
             PoolKey {
                 scope: scope.clone(),
-                proxy: proxy.clone(),
-                tls: initial_tls,
+                proxy,
+                tls,
                 custom_ca_hash: custom_ca.hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
@@ -409,44 +413,13 @@ impl CodexHttpPool {
             cache_client,
         )?;
 
-        let send_once = |c: reqwest::Client| {
-            let m = method.clone();
-            let u = parsed_url.clone();
-            let h = header_map.clone();
-            let b = final_body.clone();
-            async move { c.request(m, u).headers(h).body(b).send().await }
-        };
-
-        let resp = match send_once(client).await {
-            Ok(resp) => resp,
-            Err(err)
-                if initial_tls == TlsBackend::NativeDefault
-                    && err.is_connect()
-                    && is_tls_protocol_negotiation_error(&format!(
-                        "{err:?} {}",
-                        format_reqwest_error(&err)
-                    )) =>
-            {
-                self.mark_rustls_fallback(&parsed_url, &proxy);
-                let fallback_client = self.get_or_build_client(
-                    PoolKey {
-                        scope: scope.clone(),
-                        proxy,
-                        tls: TlsBackend::Rustls,
-                        custom_ca_hash: custom_ca.hash,
-                        follow_redirects: spec.follow_redirects,
-                        allow_private: spec.allow_private,
-                        allow_private_proxy: spec.allow_private_proxy,
-                    },
-                    &custom_ca.certs,
-                    cache_client,
-                )?;
-                send_once(fallback_client)
-                    .await
-                    .map_err(|e| format!("{} (after rustls fallback)", format_reqwest_error(&e)))?
-            }
-            Err(err) => return Err(format_reqwest_error(&err)),
-        };
+        let resp = client
+            .request(method, parsed_url)
+            .headers(header_map)
+            .body(final_body)
+            .send()
+            .await
+            .map_err(|err| format_reqwest_error(&err))?;
 
         if !spec.ephemeral {
             self.cookies
@@ -486,6 +459,9 @@ fn should_compress_zstd(
 ) -> bool {
     if has_content_encoding || body.is_empty() || *method != Method::POST {
         return false;
+    }
+    if spec.from_bridge {
+        return spec.compress_zstd;
     }
     spec.compress_zstd || url.path().ends_with("/backend-api/codex/responses")
 }
@@ -553,6 +529,91 @@ mod tests {
             true,
             &body
         ));
+
+        // Bridge requests strictly honor `spec.compress_zstd == false` (Go `clitransport`
+        // already enforces `ZstdCompressionRule` with `JsonOnly: true`).
+        let mut bridge_uncompressed = spec.clone();
+        bridge_uncompressed.compress_zstd = false;
+        assert!(!should_compress_zstd(
+            &bridge_uncompressed,
+            &Method::POST,
+            &url,
+            false,
+            &body
+        ));
+
+        // Standalone CLI requests (`from_bridge == false`) still auto-compress `/backend-api/codex/responses`.
+        let mut standalone = bridge_uncompressed;
+        standalone.from_bridge = false;
+        assert!(should_compress_zstd(
+            &standalone,
+            &Method::POST,
+            &url,
+            false,
+            &body
+        ));
+    }
+
+    #[tokio::test]
+    async fn guarded_dns_resolver_separates_proxy_from_target_ssrf_and_handles_ipv6_brackets() {
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("socks5://127.0.0.1:1080"), true),
+            None
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("socks5://[::1]:1080"), true),
+            None
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("http://Warp-Proxy.Internal.:8080"), true),
+            Some("warp-proxy.internal".to_string())
+        );
+        assert_eq!(
+            extract_private_proxy_domain_host(Some("http://warp-proxy.internal:8080"), false),
+            None
+        );
+
+        let resolver = GuardedDnsResolver {
+            allow_private_upstream: false,
+            allowed_private_proxy_host: Some("localhost".to_string()),
+        };
+
+        // Bracketed IPv6 public IP parses cleanly as IpAddr without DNS lookup.
+        let pub_v6: Vec<_> = resolver
+            .resolve("[2606:4700:4700::1111]".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(pub_v6.len(), 1);
+        assert_eq!(
+            pub_v6[0].ip(),
+            "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+        );
+
+        // Bracketed IPv6 loopback `[::1]` is blocked when `allow_private_upstream == false`.
+        assert!(resolver.resolve("[::1]".parse().unwrap()).await.is_err());
+
+        // Allowed private proxy domain (`localhost`) resolves, while non-proxy target (`api.localhost`) is blocked!
+        assert!(resolver
+            .resolve("localhost.".parse().unwrap())
+            .await
+            .is_ok());
+        assert!(resolver
+            .resolve("api.localhost".parse().unwrap())
+            .await
+            .is_err());
+
+        // With `allow_private_upstream: true`, `[::1]` resolves cleanly to `::1`.
+        let priv_resolver = GuardedDnsResolver {
+            allow_private_upstream: true,
+            allowed_private_proxy_host: None,
+        };
+        let loop_v6: Vec<_> = priv_resolver
+            .resolve("[::1]".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(loop_v6[0].ip(), "::1".parse::<IpAddr>().unwrap());
     }
 
     #[test]

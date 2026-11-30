@@ -424,7 +424,7 @@ if !sticky.Enabled { ... }
 
 ## 7. 现有平台插件
 
-全部十二个平台插件都是 gRPC 代码插件，清单 `hostCompat` 下限 `>=0.1.304`（带随包辅助 CLI 传输桥的 `codex` 0.3.0 与 `grok_build` 0.1.0 为 `>=0.1.321 <0.2.0`）。
+全部十二个平台插件都是 gRPC 代码插件，清单 `hostCompat` 下限 `>=0.1.304`（带随包辅助 CLI 传输桥的 `codex` 0.3.1 与 `grok_build` 0.1.1 为 `>=0.1.321 <0.2.0`）。
 
 | 插件 | 怎么构造请求 | 插件配合的部分 |
 |---|---|---|
@@ -433,7 +433,7 @@ if !sticky.Enabled { ... }
 | azure_openai（目录 `plugins/azure-openai`，市场） | `standard` 库，两个类型（v1 与按部署） | 同上；错误分类用 openai 预设的策略 |
 | vertex（市场） | 自己的 `BuildUpstream`；把核心交来的 `user-agent`、`x-goog-api-client` 作为默认头转发；`externalServices` 是 `googleapis.com`（全局与各区域的 Vertex AI 主机都在它下面；不取回） | `ClassifyError`；凭证续期 `BuildRefreshRequest` / `ParseRefreshResponse`（CONTRACTS §48），第一枚令牌靠保存后续期（§48.3 第 5 条）；服务账号断言用 `golang-jwt/jwt/v5` 签名，密钥文件由插件自己解析（§109.6） |
 | bedrock（市场；只服务 anthropic 平台的 messages，OpenAI 协议的请求由核心转换后走同一条路；带 CONTRACTS §110 的核心上这是跨平台转换，要在账号上为模型开启） | 自己的 `BuildUpstream`：把 Messages 请求装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider` 总是删除，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`，AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`（不看请求体的 `stream`，运营方参数覆盖加的 `stream:true` 不会把非流式请求变成流式），流式请求给 `response_stream`；`externalServices` 是 `amazonaws.com`（各区域的运行时主机） | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
-| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL / `rustls` 回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`、`adapted`（chat 与生图）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，换号后核心不交），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
+| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL TLS 指纹、零错误回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`、`adapted`（chat 与生图）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，由核心跨轮归属校验并默认拒绝），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
 | grok-build（目录 `plugins/grok-build`，清单键 `grok_build`） | 自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-grok-cli` 注册本地 Unix socket 传输桥（纯 `rustls` HTTP/2 + `cli-chat-proxy.grok.com` >=64 KiB JSON Zstd 压缩） | `ClassifyError`（403 区分账号封禁与内容安全/ZDR 拒绝，426 冷却换号，429 区分消费上限耗尽与 `Retry-After` 限流）、`ModelResolver`、凭证续期、OAuth PKCE / 设备码 / Web SSO 一次性转换与 `/billing/probe` 额度探针；`openai` 平台 `passHeaders: []`，按目标主机精确区分 `cli-chat-proxy.grok.com` 专属认证头与全端点 `x-grok-*` 头（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §144） |
 
 ## 8. 新插件自查

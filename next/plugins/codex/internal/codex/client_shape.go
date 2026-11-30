@@ -75,7 +75,6 @@ var knownTurnMetadataKeys = map[string]bool{
 	"agent_name":                     true,
 	"sandbox_mode":                   true,
 	"codex_version":                  true,
-	"workspaces":                     true,
 	"tool_namespaces_info":           true,
 }
 
@@ -922,8 +921,6 @@ type mergedMetadata struct {
 	TurnState      string
 	ResponsesLite  bool
 	MemgenRequest  bool
-	Traceparent    string
-	Tracestate     string
 }
 
 func mergeClientMetadata(
@@ -975,32 +972,36 @@ func mergeClientMetadata(
 	)
 
 	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent"))
-	turnState := firstNonEmpty(extra["x-codex-turn-state"], inboundHeader(inboundHeaders, "x-codex-turn-state"))
+	// Read `x-codex-turn-state` strictly from `inboundHeaders`, which the core's
+	// cross-turn `accountBoundHeaders` tracker validates against `account.id` and
+	// strips on any other account (never from `body.client_metadata`).
+	turnState := inboundHeader(inboundHeaders, "x-codex-turn-state")
 	responsesLite := inferredLite ||
+		strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "true") ||
 		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true")
 	memgenRequest := ids.SessionPrefix == "memory_consolidation" ||
+		strings.EqualFold(subagent, "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
 		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-memgen-request"), "true")
-	traceparent := firstNonEmpty(extra["traceparent"], inboundHeader(inboundHeaders, "traceparent"))
-	tracestate := firstNonEmpty(extra["tracestate"], inboundHeader(inboundHeaders, "tracestate"))
 
-	cm := make(map[string]string, len(extra)+12)
-	for k, v := range extra {
-		if strings.HasPrefix(k, "ws_request_header_") {
-			continue
-		}
-		cm[k] = v
+	// Emit strictly the known official `CodexResponsesMetadata::client_metadata()`
+	// keys (`responses_metadata.rs:361-398`); never forward arbitrary client keys
+	// or header-only tokens (`x-codex-turn-state`, `x-openai-internal-codex-responses-lite`,
+	// `x-openai-memgen-request`, `traceparent`, `tracestate`, `ws_request_header_*`).
+	cm := map[string]string{
+		"x-codex-installation-id": ids.InstallationID,
+		"session_id":              ids.SessionID,
+		"thread_id":               ids.ThreadID,
+		"turn_id":                 ids.TurnID,
+		"x-codex-window-id":       ids.WindowID,
+		"x-codex-turn-metadata":   bodyTurnMeta,
 	}
-	cm["x-codex-installation-id"] = ids.InstallationID
-	cm["session_id"] = ids.SessionID
-	cm["thread_id"] = ids.ThreadID
-	cm["turn_id"] = ids.TurnID
-	cm["x-codex-window-id"] = ids.WindowID
-	cm["x-codex-turn-metadata"] = bodyTurnMeta
 	if subagent != "" {
 		cm["x-openai-subagent"] = subagent
 	}
-	if !strings.EqualFold(subagent, "guardian") && strings.TrimSpace(cm["guardian_credits_requested"]) == "" {
+	if gcr := strings.TrimSpace(extra["guardian_credits_requested"]); gcr != "" {
+		cm["guardian_credits_requested"] = gcr
+	} else if !strings.EqualFold(subagent, "guardian") {
 		cm["guardian_credits_requested"] = "true"
 	}
 	if ids.SaltedParentThread != "" {
@@ -1013,19 +1014,6 @@ func mergeClientMetadata(
 		cm["root_turn_id"] = ids.SaltedRootTurn
 	}
 
-	// On HTTP `/responses`, `ResponsesApiRequest.client_metadata` comes from
-	// `CodexResponsesMetadata::client_metadata()` (`responses_metadata.rs:361-398`),
-	// which omits header-only keys (`ws_request_header_*` already skipped above).
-	for _, k := range []string{
-		"x-codex-ws-stream-request-start-ms",
-		"x-codex-turn-state",
-		"x-openai-memgen-request",
-		"traceparent",
-		"tracestate",
-	} {
-		delete(cm, k)
-	}
-
 	return mergedMetadata{
 		HeaderTurnMeta: headerTurnMeta,
 		ClientMetaJSON: marshalJSONNoEscape(cm),
@@ -1034,8 +1022,6 @@ func mergeClientMetadata(
 		TurnState:      turnState,
 		ResponsesLite:  responsesLite,
 		MemgenRequest:  memgenRequest,
-		Traceparent:    traceparent,
-		Tracestate:     tracestate,
 	}
 }
 
@@ -1048,6 +1034,14 @@ func mergeTurnMetadataMap(
 ) (headerJSON, bodyJSON string) {
 	if m == nil {
 		m = make(map[string]any, 16)
+	} else {
+		// Drop client `workspaces` (local paths, git remotes, commit hashes) and
+		// any unknown client keys so failover across accounts cannot correlate them.
+		for k := range m {
+			if !knownTurnMetadataKeys[k] {
+				delete(m, k)
+			}
+		}
 	}
 
 	reqKind, _ := m["request_kind"].(string)
@@ -1164,27 +1158,8 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		return ascii
 	}
 
-	// 1. Strip any unknown/custom client keys first.
-	for k := range cp {
-		if !knownTurnMetadataKeys[k] {
-			delete(cp, k)
-		}
-	}
-	ascii = encode()
-	if len(ascii) <= maxTurnMetadataBytes {
-		return ascii
-	}
-
-	// 2. Trim workspace remote URLs down to "origin" before dropping workspaces.
-	if trimWorkspaceRemotesToOrigin(cp) {
-		ascii = encode()
-		if len(ascii) <= maxTurnMetadataBytes {
-			return ascii
-		}
-	}
-
-	// 3. Progressively drop optional bulky fields.
-	for _, dropKey := range []string{"workspaces", "tool_namespaces_info", "model", "reasoning_effort"} {
+	// Progressively drop optional bulky fields if still above 8096 bytes.
+	for _, dropKey := range []string{"tool_namespaces_info", "model", "reasoning_effort"} {
 		if len(ascii) <= maxTurnMetadataBytes {
 			break
 		}
@@ -1195,7 +1170,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		return ascii
 	}
 
-	// 4. Final guarantee that header/metadata never exceeds 8096 bytes while preserving
+	// Final guarantee that header/metadata never exceeds 8096 bytes while preserving
 	// sandbox, request_kind, window_number, and non-nil core IDs.
 	sb, _ := cp["sandbox"].(string)
 	if strings.TrimSpace(sb) == "" {
@@ -1219,42 +1194,6 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		}
 	}
 	return toASCIIJSON(marshalJSONNoEscape(minimal))
-}
-
-func trimWorkspaceRemotesToOrigin(cp map[string]any) bool {
-	wsMap, ok := cp["workspaces"].(map[string]any)
-	if !ok || len(wsMap) == 0 {
-		return false
-	}
-	trimmed := false
-	newWS := make(map[string]any, len(wsMap))
-	for dir, rawEntry := range wsMap {
-		entry, ok := rawEntry.(map[string]any)
-		if !ok {
-			newWS[dir] = rawEntry
-			continue
-		}
-		remotes, ok := entry["associated_remote_urls"].(map[string]any)
-		if !ok || len(remotes) <= 1 {
-			newWS[dir] = entry
-			continue
-		}
-		entryCopy := make(map[string]any, len(entry))
-		for k, v := range entry {
-			entryCopy[k] = v
-		}
-		if origin, hasOrigin := remotes["origin"]; hasOrigin {
-			entryCopy["associated_remote_urls"] = map[string]any{"origin": origin}
-		} else {
-			delete(entryCopy, "associated_remote_urls")
-		}
-		newWS[dir] = entryCopy
-		trimmed = true
-	}
-	if trimmed {
-		cp["workspaces"] = newWS
-	}
-	return trimmed
 }
 
 // routingHint formats `x-codex-routing-hint` matching

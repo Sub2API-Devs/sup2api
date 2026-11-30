@@ -115,10 +115,30 @@ func TestCodexExchange(t *testing.T) {
 		t.Fatalf("reused session = %d %s", r.GetStatus(), r.GetBody())
 	}
 
-	// Only the query pasted works as well.
+	// Only the query pasted works as well, and an operator/form-supplied UUIDv4 installation_id is preserved!
 	id, q = start()
-	if r := exchange(id, "code=code-1&state="+q.Get("state")); r.GetStatus() != 200 {
-		t.Fatalf("query only = %d %s", r.GetStatus(), r.GetBody())
+	const customInst = "550e8400-e29b-41d4-a716-446655440000"
+	rInst := h.Do("POST", "/auth/codex/exchange", nil, map[string]string{
+		"proxy_ticket":    testTicket,
+		"session_id":      id,
+		"callback_url":    "code=code-1&state=" + q.Get("state"),
+		"installation_id": customInst,
+	})
+	if rInst.GetStatus() != 200 {
+		t.Fatalf("query only = %d %s", rInst.GetStatus(), rInst.GetBody())
+	}
+	var outInst CodexExchangeResponse
+	mustData(t, rInst.GetBody(), &outInst)
+	if outInst.Credentials.InstallationID != customInst {
+		t.Fatalf("expected custom installation_id %q to be preserved, got %q", customInst, outInst.Credentials.InstallationID)
+	}
+	if rBadInst := h.Do("POST", "/auth/codex/exchange", nil, map[string]string{
+		"proxy_ticket":    testTicket,
+		"session_id":      id,
+		"callback_url":    "code=code-1&state=" + q.Get("state"),
+		"installation_id": "not-a-uuid",
+	}); rBadInst.GetStatus() != 400 || decodeError(t, rBadInst).Error.Code != "invalid_argument" {
+		t.Fatalf("invalid installation_id = %d %s", rBadInst.GetStatus(), rBadInst.GetBody())
 	}
 
 	for _, tc := range []struct {

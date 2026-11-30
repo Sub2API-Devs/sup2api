@@ -53,7 +53,7 @@ pub fn resolve_client_identifier(override_id: Option<&str>) -> String {
 
 /// Builds the official `xai-grok-http` User-Agent:
 ///   - `grok-shell/<version> (<os>; <arch>)` when identifier == `grok-shell`
-///   - `<identifier>/<version> grok-shell/<version> (<os>; <arch>)` otherwise
+///   - `<identifier>/<version> grok-shell/1.0.45 (<os>; <arch>)` otherwise
 pub fn build_host_user_agent(client_identifier: &str, client_version: &str) -> String {
     let ident = {
         let trimmed = client_identifier.trim();
@@ -76,7 +76,7 @@ pub fn build_host_user_agent(client_identifier: &str, client_version: &str) -> S
     if ident == DEFAULT_CLIENT_IDENTIFIER {
         format!("{DEFAULT_CLIENT_IDENTIFIER}/{ver} ({os}; {arch})")
     } else {
-        format!("{ident}/{ver} {DEFAULT_CLIENT_IDENTIFIER}/{ver} ({os}; {arch})")
+        format!("{ident}/{ver} {DEFAULT_CLIENT_IDENTIFIER}/{GROK_CLI_VERSION} ({os}; {arch})")
     }
 }
 
@@ -108,6 +108,11 @@ mod tests {
         assert!(
             ua.starts_with("grok-pager/1.0.45 grok-shell/1.0.45 ("),
             "got {ua}"
+        );
+        let custom_ver_ua = build_host_user_agent("grok-pager", "2.0.0");
+        assert!(
+            custom_ver_ua.starts_with("grok-pager/2.0.0 grok-shell/1.0.45 ("),
+            "got {custom_ver_ua}"
         );
     }
 }

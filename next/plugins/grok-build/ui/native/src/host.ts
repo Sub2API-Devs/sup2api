@@ -1,4 +1,5 @@
 import { definePluginHost, errorMessage as hostErrorMessage, type ProxyTicketSource } from '@sub2api/host'
+import { UUID_V4 } from './settings'
 
 export const { setHost, useHost: useGrokBuildHost } = definePluginHost('grok_build')
 
@@ -18,13 +19,13 @@ export interface GrokCredentials {
   access_token?: string
   refresh_token?: string
   id_token?: string
-  api_key?: string
   expires_at?: number
   email?: string
   user_id?: string
   principal_type?: string
   principal_id?: string
   team_id?: string
+  agent_id?: string
   base_url?: string
   client_version?: string
   client_identifier?: string
@@ -72,6 +73,7 @@ export interface IdentityOverrides {
   client_version?: string
   client_identifier?: string
   user_agent?: string
+  agent_id?: string
 }
 
 async function ticketOf(source?: ProxyTicketSource): Promise<string | undefined> {
@@ -86,6 +88,10 @@ function cleanOverrides(ov?: IdentityOverrides): Record<string, string> {
   for (const key of ['client_version', 'client_identifier', 'user_agent'] as const) {
     const val = ov[key]?.trim()
     if (val) out[key] = val
+  }
+  const agentId = ov.agent_id?.trim()
+  if (agentId && UUID_V4.test(agentId)) {
+    out.agent_id = agentId
   }
   return out
 }

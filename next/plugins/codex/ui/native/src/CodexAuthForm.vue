@@ -26,7 +26,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { nativeAccountFormProps, SAlert, SBadge, SButton, SCredentialForm, SDescItem, SDescriptions, SField, SHint, SInput, useCredentialForm, type Rule } from '@sub2api/ui'
 import { useCodexHost, type CodexCredentials } from './host'
-import { AGENT_FIELDS, agentOf, FLOW_OF, hasAccessToken, KNOWN_PLANS, mergeCredentials, revertAuthorizedCredentials, summarize, type AgentField } from './flow'
+import { AGENT_FIELDS, agentOf, FLOW_OF, generateUUIDv4, hasAccessToken, KNOWN_PLANS, mergeCredentials, revertAuthorizedCredentials, summarize, type AgentField } from './flow'
 import { HEADER_VALUE, UUID_V4 } from './settings'
 import { syncPresetOriginator } from './uaPresets'
 import DeviceFlow from './DeviceFlow.vue'
@@ -59,8 +59,29 @@ const type = computed(() => props.accountType!.type)
 const flow = computed(() => FLOW_OF[type.value])
 const editing = computed(() => props.mode === 'edit')
 
-/** v-model as the editor loaded it (edit: the masked credentials), restored when a re-authorization is undone. */
-const original = ref<Record<string, unknown>>({ ...(props.modelValue || {}) })
+/** Pre-generated UUID v4 in create mode so the Installation ID input is immediately populated before login. */
+const prefillInstallationId = ref('')
+
+function initModelWithInstallationId(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  const base: Record<string, unknown> = { ...(raw || {}) }
+  if (props.mode !== 'create') {
+    prefillInstallationId.value = typeof base.installation_id === 'string' ? base.installation_id : ''
+    return base
+  }
+  const cur = typeof base.installation_id === 'string' ? base.installation_id.trim() : ''
+  if (!('installation_id' in base) || !cur) {
+    const generated = generateUUIDv4()
+    prefillInstallationId.value = generated
+    const next = { ...base, installation_id: generated }
+    emit('update:modelValue', next)
+    return next
+  }
+  prefillInstallationId.value = cur
+  return base
+}
+
+/** v-model as the editor loaded it (edit: the masked credentials; create: pre-filled installation_id), restored when a re-authorization is undone. */
+const original = ref<Record<string, unknown>>(initModelWithInstallationId(props.modelValue))
 /** Credentials a flow returned in this form. */
 const fresh = ref<CodexCredentials | null>(null)
 const reauthOpen = ref(false)
@@ -69,12 +90,24 @@ const localError = ref('')
 const root = ref<HTMLElement>()
 const uaInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
 
+const effectiveModel = computed<Record<string, unknown>>(() => {
+  const mv = props.modelValue || {}
+  if (props.mode === 'create' && !('installation_id' in mv) && prefillInstallationId.value) {
+    return { ...mv, installation_id: prefillInstallationId.value }
+  }
+  return mv
+})
+
+const installationIdValue = computed(() =>
+  typeof effectiveModel.value.installation_id === 'string' ? effectiveModel.value.installation_id : ''
+)
+
 // Another account, or another auth method picked while creating (the editor
 // resets the credentials then): start over.
 watch(
   () => [props.account?.id, type.value] as const,
   () => {
-    original.value = { ...(props.modelValue || {}) }
+    original.value = initModelWithInstallationId(props.modelValue)
     fresh.value = null
     reauthOpen.value = false
     flowBusy.value = false
@@ -87,6 +120,13 @@ watch(
   () => props.modelValue,
   (v) => {
     if (fresh.value && !hasAccessToken(v)) fresh.value = null
+    if (props.mode === 'create' && v && !('installation_id' in v) && Object.keys(v).length === 0) {
+      original.value = initModelWithInstallationId(v)
+      return
+    }
+    if (v && 'installation_id' in v) {
+      prefillInstallationId.value = typeof v.installation_id === 'string' ? v.installation_id : ''
+    }
   }
 )
 
@@ -115,7 +155,11 @@ function onAuthorized(creds: CodexCredentials) {
   fresh.value = creds
   flowBusy.value = false
   localError.value = ''
-  emit('update:modelValue', mergeCredentials(props.modelValue, creds))
+  const merged = mergeCredentials(effectiveModel.value, creds)
+  if (typeof merged.installation_id === 'string') {
+    prefillInstallationId.value = merged.installation_id
+  }
+  emit('update:modelValue', merged)
 }
 
 /** Throws the fresh tokens away and shows the flow again. */
@@ -123,20 +167,34 @@ function again() {
   const prevFresh = fresh.value
   fresh.value = null
   localError.value = ''
-  emit('update:modelValue', revertAuthorizedCredentials(original.value, props.modelValue, prevFresh))
+  emit('update:modelValue', revertAuthorizedCredentials(original.value, effectiveModel.value, prevFresh))
   reauthOpen.value = editing.value && hasCurrent.value
 }
 
 /** The account's own client headers as the form holds them now. */
-const agent = computed(() => agentOf(props.modelValue))
+const agent = computed(() => agentOf(effectiveModel.value))
 
 /** Sets a client header; a new originator also rewrites a preset User-Agent's prefix. */
 function setAgent(k: AgentField, v: string) {
+  const next: Record<string, unknown> = { ...effectiveModel.value, [k]: v }
   if (k === 'originator') {
     const synced = syncPresetOriginator(agent.value.user_agent, v)
-    if (synced !== undefined) form.set('user_agent', synced)
+    if (synced !== undefined) next.user_agent = synced
   }
-  form.set(k, v)
+  emit('update:modelValue', next)
+  void form.validateField(k === 'originator' ? ['originator', 'user_agent'] : [k])
+}
+
+function setInstallationId(v: string) {
+  prefillInstallationId.value = v
+  form.set('installation_id', v)
+}
+
+function regenerateInstallationId() {
+  const next = generateUUIDv4()
+  prefillInstallationId.value = next
+  emit('update:modelValue', { ...effectiveModel.value, installation_id: next })
+  form.clearValidate('installation_id')
 }
 
 function focusCustomUA() {
@@ -232,7 +290,10 @@ defineExpose({ validate })
           <SInput :model-value="agent.originator" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs" data-testid="codex-originator" @update:model-value="setAgent('originator', String($event ?? ''))" />
         </SField>
         <SField prop="installation_id" :label="t('agent.installationId')" :hint="t('agent.installationIdHint')" size="sm">
-          <SInput v-bind="form.bind('installation_id')" mono autocomplete="off" spellcheck="false" placeholder="550e8400-e29b-41d4-a716-446655440000" data-testid="codex-installation-id" />
+          <div class="cx-link-row">
+            <SInput :model-value="installationIdValue" mono class="cx-grow" autocomplete="off" spellcheck="false" placeholder="550e8400-e29b-41d4-a716-446655440000" data-testid="codex-installation-id" @update:model-value="setInstallationId(String($event ?? ''))" />
+            <SButton size="sm" variant="secondary" icon="refresh" data-testid="codex-installation-id-regenerate" @click="regenerateInstallationId">{{ t('agent.regenerateInstallationId') }}</SButton>
+          </div>
         </SField>
       </div>
 

@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import CodexAuthForm from './CodexAuthForm.vue'
 import { setHost } from './host'
+import { UUID_V4 } from './settings'
 
 // A plugin host whose t() returns the key, and whose plugin API answers
 // POSTs from `answer` (calls are recorded).
@@ -44,6 +45,7 @@ function mountForm(props: { accountType: { type: string } } & Record<string, unk
 }
 /** The last v-model value the form emitted. */
 const lastValue = (w: VueWrapper) => (w.emitted('update:modelValue') as unknown[][] | undefined)?.at(-1)?.[0] as Record<string, unknown> | undefined
+const installInput = (w: VueWrapper) => (w.get('[data-testid="codex-installation-id"]').element as HTMLInputElement).value
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -128,31 +130,68 @@ describe('CodexAuthForm: client headers', () => {
       throw new Error(`unexpected ${path}`)
     }
     const w = mountForm({ accountType: { type: 'codex_device' }, modelValue: { user_agent: 'ua-1' } })
+    const id1 = installInput(w)
+    expect(UUID_V4.test(id1)).toBe(true)
     await w.get('[data-testid="codex-device-start"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-1', originator: '' })
+    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-1', originator: '', installation_id: id1 })
     // Changed while the login runs: the next call has the new values.
-    await w.setProps({ modelValue: { user_agent: 'ua-2', originator: 'or-2' } })
+    await w.setProps({ modelValue: { user_agent: 'ua-2', originator: 'or-2', installation_id: id1 } })
     await vi.advanceTimersByTimeAsync(5000)
-    expect(calls.at(-1)?.body).toEqual({ session_id: 's1', proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2' })
+    expect(calls.at(-1)?.body).toEqual({ session_id: 's1', proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2', installation_id: id1 })
 
     // The other auth method picked: its login sends them too.
     await w.setProps({ accountType: { type: 'codex_oauth' } })
+    const id2 = installInput(w)
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2' })
-    await w.setProps({ modelValue: { originator: 'or-3' } })
+    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2', installation_id: id2 })
+    await w.setProps({ modelValue: { originator: 'or-3', installation_id: id2 } })
     await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
     await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ session_id: 'w1', callback_url: `${CALLBACK}?code=c&state=s`, proxy_ticket: 'sealed-ticket', user_agent: '', originator: 'or-3' })
+    expect(calls.at(-1)?.body).toEqual({ session_id: 'w1', callback_url: `${CALLBACK}?code=c&state=s`, proxy_ticket: 'sealed-ticket', user_agent: '', originator: 'or-3', installation_id: id2 })
   })
 
-  it('shows the fields while creating, before any authorization', () => {
+  it('pre-generates a UUID v4 installation_id on create, supports Regenerate and manual edit, and preserves it across authorization', async () => {
+    answer = (path) => {
+      if (path === '/auth/codex/start') return { session_id: 'w1', authorize_url: 'https://auth.openai.com/a' }
+      if (path === '/auth/codex/exchange') return { credentials: { ...OAUTH_CREDS, installation_id: '99999999-9999-4999-8999-999999999999' } }
+      throw new Error(`unexpected ${path}`)
+    }
     const w = mountForm({ accountType: { type: 'codex_oauth' } })
     expect(w.find('[data-testid="codex-user-agent"]').exists()).toBe(true)
     expect(w.find('[data-testid="codex-originator"]').exists()).toBe(true)
-    expect(w.find('[data-testid="codex-installation-id"]').exists()).toBe(true)
+    const pregenerated = installInput(w)
+    expect(UUID_V4.test(pregenerated)).toBe(true)
+    expect(lastValue(w)).toEqual({ installation_id: pregenerated })
+
+    // Regenerate button produces a fresh UUID v4 immediately
+    await w.get('[data-testid="codex-installation-id-regenerate"]').trigger('click')
+    const regenerated = installInput(w)
+    expect(UUID_V4.test(regenerated)).toBe(true)
+    expect(regenerated).not.toBe(pregenerated)
+    expect(lastValue(w)).toEqual({ installation_id: regenerated })
+
+    // Operator can also manually specify their own UUID v4 before completing login
+    const customId = '550e8400-e29b-41d4-a716-446655440000'
+    await w.get('[data-testid="codex-installation-id"]').setValue(customId)
+    await w.setProps({ modelValue: { installation_id: customId } })
+
+    await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
+    await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)?.body).toEqual({
+      session_id: 'w1',
+      callback_url: `${CALLBACK}?code=c&state=s`,
+      proxy_ticket: 'sealed-ticket',
+      ...NO_AGENT,
+      installation_id: customId
+    })
+    // Preserves the form's customId rather than overwriting with server's fallback UUID
+    expect(lastValue(w)).toEqual({ ...OAUTH_CREDS, installation_id: customId })
   })
 
   it('edits and validates per-account installation_id as UUID v4 in credentials', async () => {
@@ -226,6 +265,8 @@ describe('CodexAuthForm: device code', () => {
   it('starts, polls every interval and writes the credentials when done', async () => {
     deviceAnswers([{ status: 'pending' }, { status: 'done', credentials: DEVICE_CREDS }])
     const w = mountForm({ accountType: { type: 'codex_device' } })
+    const instId = installInput(w)
+    expect(UUID_V4.test(instId)).toBe(true)
     await w.get('[data-testid="codex-device-start"]').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid="codex-device-code"]').text()).toBe('ABCD-1234')
@@ -234,20 +275,20 @@ describe('CodexAuthForm: device code', () => {
     expect(w.find('[data-testid="codex-device-url-copy"]').exists()).toBe(true)
     expect(w.get('[data-testid="codex-device-countdown"]').text()).toBe('device.expiresIn')
     expect(calls.filter((c) => c.path === '/auth/device/poll')).toHaveLength(0)
-    // Every call carries a fresh ticket of the editor's current proxy choice.
-    expect(calls[0]).toEqual({ path: '/auth/device/start', body: { proxy_ticket: 'sealed-ticket', ...NO_AGENT } })
+    // Every call carries a fresh ticket of the editor's current proxy choice and the pre-generated installation_id.
+    expect(calls[0]).toEqual({ path: '/auth/device/start', body: { proxy_ticket: 'sealed-ticket', ...NO_AGENT, installation_id: instId } })
     expect(proxyTicket).toHaveBeenCalledTimes(1)
 
     // The operator picks another proxy after starting: the next poll has it.
     proxyTicket.mockResolvedValue('changed-ticket')
     await vi.advanceTimersByTimeAsync(5000)
-    expect(calls.filter((c) => c.path === '/auth/device/poll')).toEqual([{ path: '/auth/device/poll', body: { session_id: 's1', proxy_ticket: 'changed-ticket', ...NO_AGENT } }])
+    expect(calls.filter((c) => c.path === '/auth/device/poll')).toEqual([{ path: '/auth/device/poll', body: { session_id: 's1', proxy_ticket: 'changed-ticket', ...NO_AGENT, installation_id: instId } }])
     expect(proxyTicket).toHaveBeenCalledTimes(2)
-    expect(lastValue(w)).toBeUndefined()
+    expect(lastValue(w)).toEqual({ installation_id: instId })
 
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
-    expect(lastValue(w)).toEqual(DEVICE_CREDS)
+    expect(lastValue(w)).toEqual({ ...DEVICE_CREDS, installation_id: instId })
     expect(w.get('[data-testid="codex-authorized"]').text()).toContain('done.detail')
     expect(w.find('[data-testid="codex-device-flow"]').exists()).toBe(false)
     expect(w.find('[data-testid="codex-notice"]').exists()).toBe(false)
@@ -298,6 +339,7 @@ describe('CodexAuthForm: device code', () => {
   it('shows why a pending poll could not ask OpenAI and polls on', async () => {
     deviceAnswers([{ status: 'pending', message: 'the request was not sent; check the proxy in the account form and try again' }, { status: 'pending' }, { status: 'done', credentials: DEVICE_CREDS }])
     const w = mountForm({ accountType: { type: 'codex_device' } })
+    const instId = installInput(w)
     await w.get('[data-testid="codex-device-start"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid="codex-device-notice"]').exists()).toBe(false)
@@ -309,12 +351,13 @@ describe('CodexAuthForm: device code', () => {
     expect(w.find('[data-testid="codex-device-notice"]').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
-    expect(lastValue(w)).toEqual(DEVICE_CREDS)
+    expect(lastValue(w)).toEqual({ ...DEVICE_CREDS, installation_id: instId })
   })
 
   it('shows a refused proxy ticket and polls on without counting a failure', async () => {
     deviceAnswers([{ status: 'done', credentials: DEVICE_CREDS }])
     const w = mountForm({ accountType: { type: 'codex_device' } })
+    const instId = installInput(w)
     await w.get('[data-testid="codex-device-start"]').trigger('click')
     await flushPromises()
     // More refusals in a row than a dropped request may fail.
@@ -329,7 +372,7 @@ describe('CodexAuthForm: device code', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
     expect(calls.filter((c) => c.path === '/auth/device/poll')).toHaveLength(1)
-    expect(lastValue(w)).toEqual(DEVICE_CREDS)
+    expect(lastValue(w)).toEqual({ ...DEVICE_CREDS, installation_id: instId })
   })
 
   it('drops the notice of a refused ticket when the next poll request fails', async () => {
@@ -371,9 +414,10 @@ describe('CodexAuthForm: Sign in with Codex', () => {
       throw new Error(`unexpected ${path}`)
     }
     const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    const instId = installInput(w)
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    expect(calls[0]).toEqual({ path: '/auth/codex/start', body: { proxy_ticket: 'sealed-ticket', ...NO_AGENT } })
+    expect(calls[0]).toEqual({ path: '/auth/codex/start', body: { proxy_ticket: 'sealed-ticket', ...NO_AGENT, installation_id: instId } })
     expect((w.get('[data-testid="codex-oauth-url"]').element as HTMLInputElement).value).toBe('https://auth.openai.com/oauth/authorize?x=1')
     expect(w.get('[data-testid="codex-oauth-open"]').attributes('target')).toBe('_blank')
     expect(w.find('[data-testid="codex-oauth-note"]').exists()).toBe(true)
@@ -390,9 +434,9 @@ describe('CodexAuthForm: Sign in with Codex', () => {
     expect(w.find('[data-testid="codex-oauth-error"]').exists()).toBe(false)
     await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
     await flushPromises()
-    // The exchange carries the ticket of the proxy chosen since the start.
-    expect(calls.at(-1)).toEqual({ path: '/auth/codex/exchange', body: { session_id: 'w1', callback_url: `${CALLBACK}?code=c&state=s`, proxy_ticket: 'changed-ticket', ...NO_AGENT } })
-    expect(lastValue(w)).toEqual(OAUTH_CREDS)
+    // The exchange carries the ticket of the proxy chosen since the start and the pre-generated installation_id.
+    expect(calls.at(-1)).toEqual({ path: '/auth/codex/exchange', body: { session_id: 'w1', callback_url: `${CALLBACK}?code=c&state=s`, proxy_ticket: 'changed-ticket', ...NO_AGENT, installation_id: instId } })
+    expect(lastValue(w)).toEqual({ ...OAUTH_CREDS, installation_id: instId })
     expect(w.find('[data-testid="codex-authorized"]').exists()).toBe(true)
   })
 
@@ -586,6 +630,7 @@ describe('CodexAuthForm: proxy ticket', () => {
     }
     proxyTicket.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'invalid', details: { fields: [{ field: 'proxy_url', code: 'invalid', message: 'invalid proxy URL: missing port' }] } }))
     const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    const instId = installInput(w)
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
     expect(calls).toHaveLength(0)
@@ -594,7 +639,7 @@ describe('CodexAuthForm: proxy ticket', () => {
     proxyTicket.mockResolvedValueOnce('another-ticket')
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    expect(calls).toEqual([{ path: '/auth/codex/start', body: { proxy_ticket: 'another-ticket', ...NO_AGENT } }])
+    expect(calls).toEqual([{ path: '/auth/codex/start', body: { proxy_ticket: 'another-ticket', ...NO_AGENT, installation_id: instId } }])
     expect(proxyTicket).toHaveBeenCalledTimes(2)
   })
 })

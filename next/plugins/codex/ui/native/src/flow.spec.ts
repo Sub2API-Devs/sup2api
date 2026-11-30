@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, hasAccessToken, mergeCredentials, MIN_POLL_SECONDS, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
+import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, generateUUIDv4, hasAccessToken, mergeCredentials, MIN_POLL_SECONDS, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
+import { UUID_V4 } from './settings'
 
 describe('withAgent', () => {
   it('takes the client headers the source has and keeps the rest of the base', () => {
@@ -13,9 +14,14 @@ describe('withAgent', () => {
   })
 })
 
-describe('agentOf', () => {
-  it('reads the client headers, "" where there is none or not a string', () => {
+describe('agentOf & generateUUIDv4', () => {
+  it('reads the client headers, "" where there is none or not a string, and includes valid UUIDv4 installation_id', () => {
+    const id = generateUUIDv4()
+    expect(UUID_V4.test(id)).toBe(true)
+    expect(generateUUIDv4()).not.toBe(id)
     expect(agentOf({ access_token: 'x', user_agent: 'ua', originator: 7 })).toEqual({ user_agent: 'ua', originator: '' })
+    expect(agentOf({ user_agent: 'ua', originator: 'or', installation_id: id })).toEqual({ user_agent: 'ua', originator: 'or', installation_id: id })
+    expect(agentOf({ user_agent: 'ua', installation_id: 'not-a-uuid' })).toEqual({ user_agent: 'ua', originator: '' })
     expect(agentOf(null)).toEqual({ user_agent: '', originator: '' })
   })
 })

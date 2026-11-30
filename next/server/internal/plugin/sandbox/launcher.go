@@ -142,7 +142,8 @@ func execArgs(spec core.LaunchSpec, nice int, landlock bool) []string {
 // dropped.
 var baseEnvKeys = []string{
 	"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP",
-	"SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "SystemRoot", "WINDIR", "ComSpec",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE", "GROK_EXTRA_CA_BUNDLE",
+	"SYSTEMROOT", "SystemRoot", "WINDIR", "ComSpec",
 }
 
 // tempEnvKeys name the temporary directory; with a private run directory the

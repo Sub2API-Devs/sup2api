@@ -23,25 +23,19 @@ func TestConformance(t *testing.T) {
 	oauthAcc := &pluginv1.Account{
 		Id:              101,
 		Type:            TypeOAuth,
-		CredentialsJson: `{"access_token":"grok-oauth-at","user_id":"u-101"}`,
+		CredentialsJson: `{"access_token":"grok-oauth-at","user_id":"u-101","agent_id":"11111111-1111-4111-8111-111111111111"}`,
 		SettingsJson:    `{"client_version":"1.0.45","client_identifier":"grok-shell"}`,
 	}
 	deviceAcc := &pluginv1.Account{
 		Id:              102,
 		Type:            TypeDevice,
-		CredentialsJson: `{"access_token":"grok-device-at","user_id":"u-102"}`,
+		CredentialsJson: `{"access_token":"grok-device-at","user_id":"u-102","agent_id":"22222222-2222-4222-8222-222222222222"}`,
 		SettingsJson:    `{"base_url":"https://api.x.ai/v1"}`,
 	}
 	ssoAcc := &pluginv1.Account{
 		Id:              103,
 		Type:            TypeSSO,
-		CredentialsJson: `{"access_token":"grok-sso-at","user_id":"u-103"}`,
-	}
-	apiAcc := &pluginv1.Account{
-		Id:              104,
-		Type:            TypeAPIKey,
-		CredentialsJson: `{"api_key":"xai-test-key"}`,
-		SettingsJson:    `{"base_url":"https://api.x.ai/v1"}`,
+		CredentialsJson: `{"access_token":"grok-sso-at","user_id":"u-103","agent_id":"33333333-3333-4333-8333-333333333333"}`,
 	}
 
 	cases := []conformance.Case{
@@ -52,8 +46,8 @@ func TestConformance(t *testing.T) {
 			Body:    []byte(`{"model":"grok-4.6","input":"hi","stream":true}`),
 		},
 		{
-			Name:    "apikey responses non-stream",
-			Account: apiAcc,
+			Name:    "device responses non-stream",
+			Account: deviceAcc,
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6", Stream: false},
 			Body:    []byte(`{"model":"grok-4.6","input":"hi","stream":false}`),
 		},
@@ -82,8 +76,8 @@ func TestConformance(t *testing.T) {
 			Body:    []byte(`{"model":"grok-imagine-image","prompt":"a cat","stream":true}`),
 		},
 		{
-			Name:    "apikey images edit non-stream",
-			Account: apiAcc,
+			Name:    "device images edit non-stream",
+			Account: deviceAcc,
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImagesEdit, Model: "grok-imagine-image"},
 			Body:    []byte(`{"model":"grok-imagine-image","prompt":"edit cat"}`),
 		},
@@ -106,8 +100,8 @@ func TestConformance(t *testing.T) {
 			Body:    []byte(`{"model":"grok-imagine-video","prompt":"add sunset"}`),
 		},
 		{
-			Name:    "apikey videos extensions",
-			Account: apiAcc,
+			Name:    "device videos extensions",
+			Account: deviceAcc,
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolVideosExtensions, Model: "grok-imagine-video"},
 			Body:    []byte(`{"model":"grok-imagine-video","prompt":"continue panning"}`),
 		},
@@ -124,10 +118,16 @@ func TestConformance(t *testing.T) {
 			Body:    []byte(`{}`),
 		},
 		{
-			Name:    "apikey audio tts",
-			Account: apiAcc,
+			Name:    "sso audio tts non-stream",
+			Account: ssoAcc,
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolAudioTTS, Model: "grok-voice"},
 			Body:    []byte(`{"model":"grok-voice","input":"hello","voice":"ara"}`),
+		},
+		{
+			Name:    "sso audio tts stream",
+			Account: ssoAcc,
+			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolAudioTTS, Model: "grok-voice", Stream: true},
+			Body:    []byte(`{"model":"grok-voice","input":"hello","voice":"ara","stream":true}`),
 		},
 		{
 			Name:    "oauth audio stt non-stream",
