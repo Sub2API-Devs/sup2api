@@ -38,8 +38,10 @@ const props = withDefaults(
     /** Bumped by the page's refresh button: reload everything (the page owns the header). */
     revision?: number
     extraTabs?: TabItem[]
+    /** Every search field in sight, no More filters to open (the operators' request log). */
+    expandFilters?: boolean
   }>(),
-  { revision: 0, extraTabs: () => [] }
+  { revision: 0, extraTabs: () => [], expandFilters: false }
 )
 const emit = defineEmits<{ (e: 'update:loading', value: boolean): void; (e: 'update:tab', value: string): void }>()
 const { t } = useI18n()
@@ -137,6 +139,7 @@ async function exportCsv() {
       :model-options="modelOptions"
       :log-types="logTypes"
       :searchable="!extraOpen"
+      :expand-all="expandFilters"
       @update:model-value="Object.assign(filters, $event)"
       @reset="tab = 'records'"
     >
@@ -144,8 +147,9 @@ async function exportCsv() {
         <slot v-if="extraOpen" :name="`tab-${tab}-range`" />
         <SDateRange v-else v-model:range="range" v-model:from="filters.from" v-model:to="filters.to" size="sm" :label="false" time />
       </template>
-      <template #filters>
-        <slot v-if="extraOpen" :name="`tab-${tab}-filters`" />
+      <!-- Only a type the page added brings filters here: an empty slot would still fold a phone's bar behind Filters. -->
+      <template v-if="extraOpen" #filters>
+        <slot :name="`tab-${tab}-filters`" />
       </template>
       <template v-if="!extraOpen" #stats>
         <UsageLiveStats :realtime-path="`${listPath}/realtime`" :summary-path="summaryPath" :filters="filters" :revision="revision" :view="view" />
