@@ -6376,6 +6376,7 @@ UI 3.8 及以前，`SPageHeader` 只有在自己的 `title` 与路由标题文�
 - 常用一行：时间、日志类型、模型、用户（仅全站日志；纯数字 → `user_id`，否则 → `user_email` 包含）、API Key（纯数字 → `api_key_id`，否则 → `api_key_name` 包含）；使用日志用分组代替用户。
 - 更多筛选：全站日志为分组（有选项时下拉 → `group_id`，否则输入 → `group_name`）、请求 ID（→ `request_id`，见 95.4）、账号（有 `account:read` 时；纯数字 → `account_id`，否则 → `account_name` 包含）、调用 IP、请求类型、协议转换、状态、计费状态；使用日志为请求 ID、调用 IP、请求类型、状态、计费状态。失败请求日志类型下去掉状态（已由日志类型确定），加 HTTP 状态码、错误类型。
 - 界面不再有字段、后端与链接照常支持的参数（`client_request_id`、`platform`、`endpoint`、`stream`、`plugin_key`、`account_type`、`node_id`、`upstream_model`、`upstream_protocol`，没被选作字段的那一个分组参数，以及失败请求以外的日志类型下的 `status_code`、`error_type`）生效时，与更多筛选里已生效的条件一起用 `SFilterChips` 显示在筛选条下方，可单独删除或清除全部（「清除全部」只清标签里的参数，常用一行不动；删除 `plugin_key` 标签时 `account_type` 一并清除，因为后端拒绝只带 `account_type`）。合并框的显示值从已生效参数反推（`user_id=7` → 框里显示 7）。代码：`web/src/views/usage/usageFilters.ts`（`usageSearchLayout`）、`UsageFilters.vue`、`UsageFilterFields.vue`。
+- **全站日志全部展开（2026-11-30，用户要求：全站日志直接展开全部搜索条件，不用手动点开）。** 全站日志（`/usage`，`UsageView` 的 `view='all'` 经 `UsageRecords` 的 `expandFilters` 传给 `UsageFilters` 的 `expandAll`）不再有“更多筛选”：上面“更多筛选”里的字段全部接在常用一行之后，同一行排列、按宽度自动换行；手机端也不进“筛选”底部抽屉，字段直接排在页面上（每行两个，已选中的选择器占整行）。选择类（选择器、下拉）选中即生效，文本框仍在搜索或回车时生效。`SFilterChips` 标签只显示界面没有字段的参数（上面所列），「清除全部」也只清这些。账号日志（`/account-usage`）、我的使用日志、使用概览不传 `expandAll`，照旧用“更多筛选”。折叠状态从来只在组件内，没有本地存储。
 
 ### 95.4 使用记录 `request_id` 同时匹配客户端请求 ID（核心 0.1.277）
 
