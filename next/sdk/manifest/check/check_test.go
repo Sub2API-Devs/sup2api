@@ -146,16 +146,86 @@ func TestToolingMode(t *testing.T) {
 	}
 }
 
-// A plugin declaring account types never connects on its own (CONTRACTS
-// §124.1), so "net" is refused for it and only for it.
-func TestPlatformPluginCannotRequestNet(t *testing.T) {
+// Platform plugins cannot request tunnelled "net", and may request "net.direct"
+// together with "exec" when they supervise a dedicated CLI transport (e.g.
+// codex, grok_build); exec binary templates must stay under runtimes/ without
+// path traversal.
+func TestPlatformPluginNetAndExecPermissions(t *testing.T) {
 	m := minimal()
-	m.HostPermissions = []manifest.HostPermission{{ID: "net"}}
-	if err := Validate(m, nil, ValidateOptions{Tooling: true}); err != nil {
-		t.Fatalf("net without account types: %v", codes(err))
+	form := keyForm(m)
+	m.AccountTypes = []manifest.AccountType{{
+		ID:             "apikey",
+		Label:          manifest.LocalizedText{"en": "API Key"},
+		UpstreamFields: []string{},
+		Form:           form,
+		Platforms: []manifest.AccountPlatform{{
+			Platform:  "openai",
+			Endpoints: []string{"responses"},
+		}},
+	}}
+	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
+	basePerms := append([]manifest.HostPermission{}, m.HostPermissions...)
+	basePerms = append(basePerms, manifest.HostPermission{ID: "platform.register"})
+
+	// Ordinary "net" is rejected on platform plugins.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net", Scope: map[string]any{"domains": []any{"chatgpt.com"}}},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "platform_net" {
+		t.Fatalf("expected platform_net for ordinary net on platform plugin, got %v", c)
 	}
-	m.AccountTypes = []manifest.AccountType{{ID: "apikey"}}
-	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[0].id"] != "platform_net" {
-		t.Fatalf("net with account types: %v", c)
+
+	// "net.direct" without "exec" is rejected on platform plugins.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct"},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "missing_host_permission" {
+		t.Fatalf("expected missing_host_permission for net.direct without exec, got %v", c)
+	}
+
+	// "net.direct" takes no fake scope.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct", Scope: map[string]any{"domains": []any{"chatgpt.com"}}},
+		manifest.HostPermission{ID: "exec", Scope: map[string]any{"binaries": []any{"runtimes/{os}-{arch}/sub2api-codex-cli"}}},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[2].scope"] != "unsupported" {
+		t.Fatalf("expected unsupported for scoped net.direct, got %v", c)
+	}
+
+	// "net" and "net.direct" cannot be combined.
+	nonPlat := minimal()
+	nonPlat.HostPermissions = append(nonPlat.HostPermissions,
+		manifest.HostPermission{ID: "net"},
+		manifest.HostPermission{ID: "net.direct"},
+	)
+	if c := codes(Validate(nonPlat, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "conflict" {
+		t.Fatalf("expected conflict for net + net.direct, got %v", c)
+	}
+
+	// Valid "net.direct" + "exec" on platform plugin.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct"},
+		manifest.HostPermission{ID: "exec", Scope: map[string]any{"binaries": []any{"runtimes/{os}-{arch}/sub2api-codex-cli"}}},
+	)
+	if err := Validate(m, nil, ValidateOptions{Tooling: true}); err != nil {
+		t.Fatalf("valid platform net.direct+exec: %v", codes(err))
+	}
+
+	last := len(m.HostPermissions) - 1
+	m.HostPermissions[last].Scope = map[string]any{"binaries": []any{"../bin/sh"}}
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[3].scope.binaries"] != "invalid_binary" {
+		t.Fatalf("expected invalid_binary for traversal path, got %v", c)
+	}
+	m.HostPermissions[last].Scope = map[string]any{"binaries": []any{"runtimes/*"}}
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[3].scope.binaries"] != "invalid_binary" {
+		t.Fatalf("expected invalid_binary for wildcard path, got %v", c)
+	}
+	m.HostPermissions[last].Scope = nil
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[3].scope.binaries"] != "required" {
+		t.Fatalf("expected required for missing scope.binaries, got %v", c)
+	}
+	m.HostPermissions[last].Scope = map[string]any{"binaries": []any{"runtimes/a/helper", "runtimes/b/helper"}}
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[3].scope.binaries"] != "duplicate" {
+		t.Fatalf("expected duplicate for colliding basenames, got %v", c)
 	}
 }

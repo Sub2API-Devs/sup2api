@@ -14,12 +14,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/codextransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/groktransport"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
@@ -165,17 +163,17 @@ func (b *boot) buildKeys() error {
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: b.cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: b.az})
-	b.cliTransports = clitransport.NewRegistry(
-		codextransport.New(codextransport.Options{AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
-		groktransport.New(groktransport.Options{AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Logger: b.log}).Manager,
-	)
-	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
 	b.stats = account.NewStats(b.rdb, b.db, b.cl.Slots, b.cl.Bus)
 	b.stats.Start()
 	b.stopper.add("account-stats", b.stats.Close)
-	return b.startEgress()
+	if err := b.startEgress(); err != nil {
+		return err
+	}
+	b.cliTransports = clitransport.NewRouter(b.cfg.AllowPrivateUpstream)
+	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
+	return nil
 }
 
 // buildGroups builds the groups and the user groups. The segment service

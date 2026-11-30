@@ -18,7 +18,7 @@ func ParseURL(raw string) (Spec, error) { return core.ParseProxyURL(raw) }
 // HTTPClientFor trust nothing that did not come through ParseURL).
 func checkSpec(spec Spec) error {
 	switch spec.Protocol {
-	case "http", "https", "socks5":
+	case "http", "https", "socks5", "socks5h":
 	default:
 		return core.ErrInvalidArgument.WithMessage("invalid proxy protocol")
 	}

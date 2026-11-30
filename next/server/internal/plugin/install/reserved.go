@@ -31,7 +31,7 @@ var (
 	// needs is gone.
 	removedKeys = map[string]string{"ccgateway": "0.1.290", "claude_oauth": "0.1.304", "custom": "0.1.301", "growth": "0.1.304", "volcengine": "0.1.304"}
 	// reservedPlatforms maps a platform id to the plugin id it belongs to.
-	reservedPlatforms = map[string]string{"typesafe": "typesafe", "grok_media": "grok_build"}
+	reservedPlatforms = map[string]string{"grok_media": "grok_build", "typesafe": "typesafe"}
 	// reservedChannels maps a notification channel id to the plugin id it
 	// belongs to.
 	reservedChannels = map[string]string{"email": "mailer"}

@@ -83,7 +83,7 @@ type boot struct {
 	ntf           *notify.Service
 	keys          *apikey.Service
 	prx           *proxy.Service
-	cliTransports *clitransport.Registry
+	cliTransports *clitransport.Router
 	stats         *account.Stats
 	acc           *account.Service
 	pay           *payment.Service

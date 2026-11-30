@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -38,7 +39,12 @@ func checkFailCases() map[string]failCase {
 			moveBehindSymlink(t, filepath.Join(head, "plugins", "tester", "demo", "versions"))
 		}, "alice", "plugins/tester/demo/versions: not a directory"},
 		"control character": {func(t *testing.T, f *regFixture, head string) {
-			writeFile(t, filepath.Join(head, "notes\n.txt"), "x")
+			if err := os.WriteFile(filepath.Join(head, "notes\n.txt"), []byte("x"), 0o644); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("Windows filesystem rejects control characters in filenames: %v", err)
+				}
+				t.Fatal(err)
+			}
 		}, "alice", `"notes\n.txt": a path with control characters`},
 	}
 }
@@ -50,7 +56,15 @@ func moveBehindSymlink(t *testing.T, dir string) {
 	if err := os.Rename(dir, outside); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, dir); err != nil {
+	mustSymlink(t, outside, dir)
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 }
@@ -77,9 +91,7 @@ func TestRegistryCheckFailures(t *testing.T) {
 
 func TestRegistrySymlinksAreRefused(t *testing.T) {
 	f := newRegFixture(t)
-	if err := os.Symlink("/etc/hostname", filepath.Join(f.base, "publishers", "other.json")); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, "/etc/hostname", filepath.Join(f.base, "publishers", "other.json"))
 	if msg := runFail(t, "index", "--registry", f.base); !strings.Contains(msg, `publishers: unexpected entry "other.json"`) {
 		t.Fatalf("index: %s", msg)
 	}

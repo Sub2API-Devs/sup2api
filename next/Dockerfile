@@ -5,6 +5,8 @@
 #   docker build -f next/Dockerfile next/ --build-arg VERSION=0.1.0
 #
 # Stages:
+#   codex-cli, grok-cli - build the Rust CLI transport helpers bundled into
+#            the codex and grok_build plugin packages
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
 #            npm stage is cached independently of Go changes
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
@@ -74,6 +76,8 @@ RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
 
 # -----------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS build
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 ARG VERSION=0.1.0-dev
 ARG GOPROXY=
 ARG REQUIRE_EXISTING_DEV_KEY=0
@@ -88,7 +92,7 @@ RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    CODEX_CLI_BIN=/tmp/sub2api-codex-cli GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" CODEX_CLI_BIN=/tmp/sub2api-codex-cli GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}

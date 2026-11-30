@@ -108,4 +108,5 @@ const (
 	EnvPluginVersion = "SUB2API_PLUGIN_VERSION"
 	EnvStrictNetwork = "SUB2API_PLUGIN_STRICT_NETWORK" // "1" when direct sockets are blocked
 	EnvDataDir       = "SUB2API_PLUGIN_DATA_DIR"       // the plugin's data directory, set only when it is granted "fs.data" (CONTRACTS §43.8)
+	EnvExecBinDir    = "SUB2API_PLUGIN_BIN_DIR"        // directory containing extracted helper binaries, set only when granted "exec"
 )

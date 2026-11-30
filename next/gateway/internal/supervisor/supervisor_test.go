@@ -27,6 +27,8 @@ func TestCoreEnvironmentInheritsOnlyAllowlist(t *testing.T) {
 	inherited := []string{
 		"PATH=/usr/bin",
 		"HOME=/var/lib/sub2api",
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+		"SSL_CERT_DIR=/etc/ssl/certs",
 		"SUB2API_MASTER_KEY=master",
 		"SUB2API_PLUGIN_SECCOMP=true",
 		// Shell-only or unrelated variables.
@@ -37,6 +39,7 @@ func TestCoreEnvironmentInheritsOnlyAllowlist(t *testing.T) {
 		"SUB2API_GATEWAY_POOL_MAX_CONNS=8",
 		"SUB2API_PEER_AUTH_KEY=node-secret",
 		"AWS_SECRET_ACCESS_KEY=cloud",
+		"VENDOR_CA_BUNDLE=/tmp/vendor-ca.pem",
 		"OPERATOR_TOKEN=x",
 		"PATHOLOGICAL=1",
 		"EXTRA_FOR_CORE=yes",
@@ -57,12 +60,12 @@ func TestCoreEnvironmentInheritsOnlyAllowlist(t *testing.T) {
 			t.Errorf("inherited variable %q is not allowlisted", key)
 		}
 	}
-	for _, name := range []string{"SUB2API_DATABASE_URL", "SUB2API_REDIS_URL", "SUB2API_GATEWAY_POOL_MAX_CONNS", "SUB2API_PEER_AUTH_KEY", "AWS_SECRET_ACCESS_KEY", "OPERATOR_TOKEN", "PATHOLOGICAL", "malformed"} {
+	for _, name := range []string{"SUB2API_DATABASE_URL", "SUB2API_REDIS_URL", "SUB2API_GATEWAY_POOL_MAX_CONNS", "SUB2API_PEER_AUTH_KEY", "AWS_SECRET_ACCESS_KEY", "VENDOR_CA_BUNDLE", "OPERATOR_TOKEN", "PATHOLOGICAL", "malformed"} {
 		if _, ok := got[name]; ok {
 			t.Errorf("%s reached the core", name)
 		}
 	}
-	for name, want := range map[string]string{"PATH": "/usr/bin", "HOME": "/var/lib/sub2api", "SUB2API_MASTER_KEY": "master", "SUB2API_PLUGIN_SECCOMP": "true", "EXTRA_FOR_CORE": "yes", "SUB2API_MANAGED": "true"} {
+	for name, want := range map[string]string{"PATH": "/usr/bin", "HOME": "/var/lib/sub2api", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_DIR": "/etc/ssl/certs", "SUB2API_MASTER_KEY": "master", "SUB2API_PLUGIN_SECCOMP": "true", "EXTRA_FOR_CORE": "yes", "SUB2API_MANAGED": "true"} {
 		if !slices.Equal(got[name], []string{want}) {
 			t.Errorf("%s = %v, want [%s]", name, got[name], want)
 		}

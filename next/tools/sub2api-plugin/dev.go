@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -29,6 +30,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 )
 
@@ -277,21 +279,97 @@ func (d *devSession) packSource(s *devSource, stamp string) (map[string][]byte, 
 	if err := os.RemoveAll(filepath.Join(out, "runtimes")); err != nil {
 		return nil, nil, err
 	}
+	if err := os.RemoveAll(filepath.Join(out, "bin", "helpers")); err != nil {
+		return nil, nil, err
+	}
 	local := runtime.GOOS + "/" + runtime.GOARCH
 	if _, err := buildRuntimes(s.dir, out, m.Key, version, []string{local}, d.tags, ".", d.stderr); err != nil {
 		return nil, nil, err
 	}
-	files, pm, warnings, err := collectPackage(s.dir, out, ov, d.allowMissingUI)
+	if err := stageExecHelpers(s.dir, out, m, runtime.GOOS, runtime.GOARCH, d.stderr); err != nil {
+		return nil, nil, err
+	}
+	files, pm, warnings, err := collectPackage(s.dir, out, ov, packOptions{allowMissingUI: d.allowMissingUI})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", s.dir, err)
 	}
 	for _, w := range warnings {
-		// Only the local platform is built in dev mode.
-		if !strings.HasPrefix(w, "runtime binary ") {
+		// Only the local platform is built in dev mode; missing exec helpers
+		// are reported with an actionable dev hint by stageExecHelpers.
+		if !strings.HasPrefix(w, "runtime binary ") && !strings.HasPrefix(w, "exec helper binary ") {
 			fmt.Fprintln(d.stderr, "warning:", w)
 		}
 	}
 	return files, pm, nil
+}
+
+// stageExecHelpers copies any declared "exec" scope.binaries helper for the
+// local OS/arch into the dev work directory's runtimes/<os>-<arch>/ and
+// bin/helpers/ with mode 0755, or prints a clear developer hint when missing.
+func stageExecHelpers(dir, out string, m *manifest.Manifest, goos, goarch string, stderr io.Writer) error {
+	templates := execBinaryTemplates(m)
+	if len(templates) == 0 {
+		return nil
+	}
+	for _, tmpl := range templates {
+		rel := check.BinaryPath(tmpl, goos, goarch)
+		dstRel := rel
+		if goos == "windows" && !strings.HasSuffix(strings.ToLower(dstRel), ".exe") {
+			dstRel += ".exe"
+		}
+		src := resolveDevHelperSource(dir, rel, goos)
+		if src == "" {
+			if lp, err := exec.LookPath(path.Base(rel)); err == nil && isRegularDevFile(lp) {
+				src = lp
+			}
+		}
+		if src == "" {
+			fmt.Fprintf(stderr, "hint: plugin %s declares exec helper %s, not found at %s or on PATH; build the helper CLI or place it in %s\n",
+				m.Key, path.Base(rel), filepath.Join(dir, filepath.FromSlash(rel)), filepath.Join(dir, "runtimes", goos+"-"+goarch))
+			continue
+		}
+		for _, dst := range []string{
+			filepath.Join(out, filepath.FromSlash(dstRel)),
+			filepath.Join(out, "bin", "helpers", path.Base(dstRel)),
+		} {
+			if err := copyExecutableFile(src, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func resolveDevHelperSource(dir, rel, goos string) string {
+	cand := filepath.Join(dir, filepath.FromSlash(rel))
+	if isRegularDevFile(cand) {
+		return cand
+	}
+	if goos == "windows" && !strings.HasSuffix(strings.ToLower(cand), ".exe") {
+		if isRegularDevFile(cand + ".exe") {
+			return cand + ".exe"
+		}
+	}
+	return ""
+}
+
+func isRegularDevFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func copyExecutableFile(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dst, 0o755)
 }
 
 // devVersion is a version newer than v and than every earlier dev build of

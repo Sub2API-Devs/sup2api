@@ -27,18 +27,28 @@
 #   deploy/docker/build-go.sh. Being in the market is not being built in.
 #
 # Environment:
-#   SUB2API_PLUGIN  CLI to use (default: sub2api-plugin on PATH, else built
-#                   from tools/sub2api-plugin into a temp dir).
-#   PLUGINS=...     space separated plugin names to package instead of every
-#                   plugins/*/manifest.json (debugging / partial rebuilds).
-#   PLATFORMS=...   override target platforms (default linux/amd64,linux/arm64).
-#   SKIP_DB_CHECK=1 pack without comparing the GORM models with migrations/
-#                   (pack --skip-db-check), where no PostgreSQL can run: the
-#                   image build (root, no network). TestDBCheck covers it.
+#   SUB2API_PLUGIN      CLI to use (default: sub2api-plugin on PATH, else built
+#                       from tools/sub2api-plugin into a temp dir).
+#   PLUGINS=...         space separated plugin names to package instead of every
+#                       plugins/*/manifest.json (debugging / partial rebuilds).
+#   PLATFORMS=...       override target platforms (default linux/amd64,linux/arm64).
+#   CODEX_CLI_BINS_DIR  multi-arch directory (<os>_<arch>/sub2api-codex-cli) to
+#                       stage into the codex plugin's runtimes/<os>-<arch>/.
+#   CODEX_CLI_BIN       single-arch sub2api-codex-cli binary to stage into the
+#                       codex plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
+#   GROK_CLI_BINS_DIR   multi-arch directory (<os>_<arch>/sub2api-grok-cli) to
+#                       stage into the grok-build plugin's runtimes/<os>-<arch>/.
+#   GROK_CLI_BIN        single-arch sub2api-grok-cli binary to stage into the
+#                       grok-build plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
+#   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack (with optional
+#                       EXEC_PLATFORMS=os/arch,... for single-arch builds).
+#   SKIP_DB_CHECK=1     pack without comparing the GORM models with migrations/
+#                       (pack --skip-db-check), where no PostgreSQL can run: the
+#                       image build (root, no network). TestDBCheck covers it.
 set -eu
 
 if [ $# -lt 3 ]; then
-  sed -n '2,37p' "$0"
+  sed -n '2,47p' "$0"
   exit 2
 fi
 
@@ -71,6 +81,63 @@ if [ -z "$BIN" ]; then
   fi
 fi
 
+# stage_single_helper <stage_dir> <bin_name> <bin_file>
+stage_single_helper() {
+  stage_dir=$1; bin_name=$2; bin_file=$3
+  if [ ! -f "$bin_file" ]; then
+    echo "missing helper binary: $bin_file" >&2
+    exit 1
+  fi
+  helper_os=${TARGETOS:-$(go env GOOS)}
+  helper_arch=${TARGETARCH:-$(go env GOARCH)}
+  dest_name=$bin_name
+  case "$helper_os" in
+    windows)
+      case "$dest_name" in *.exe) ;; *) dest_name="$dest_name.exe" ;; esac
+      ;;
+  esac
+  mkdir -p "$stage_dir/runtimes/$helper_os-$helper_arch"
+  cp "$bin_file" "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
+  chmod 0755 "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
+}
+
+# stage_helper <stage_dir> <bin_name> <bins_dir> <bin_file>
+stage_helper() {
+  stage_dir=$1; bin_name=$2; bins_dir=$3; bin_file=$4
+  if [ -n "$bins_dir" ]; then
+    if [ ! -d "$bins_dir" ]; then
+      echo "missing helper binaries directory: $bins_dir" >&2
+      exit 1
+    fi
+    staged=0
+    for sub in "$bins_dir"/*/; do
+      [ -d "$sub" ] || continue
+      base=$(basename "$sub")
+      case "$base" in
+        linux_amd64|linux_amd64_*) plat=linux-amd64 ;;
+        linux_arm64|linux_arm64_*) plat=linux-arm64 ;;
+        *) plat=$(printf '%s' "$base" | tr '_' '-') ;;
+      esac
+      if [ -f "$sub/$bin_name" ]; then
+        mkdir -p "$stage_dir/runtimes/$plat"
+        cp "$sub/$bin_name" "$stage_dir/runtimes/$plat/$bin_name"
+        chmod 0755 "$stage_dir/runtimes/$plat/$bin_name"
+        staged=$((staged + 1))
+      fi
+    done
+    if [ "$staged" -eq 0 ] && [ -f "$bins_dir/$bin_name" ]; then
+      stage_single_helper "$stage_dir" "$bin_name" "$bins_dir/$bin_name"
+      staged=1
+    fi
+    if [ "$staged" -eq 0 ]; then
+      echo "no $bin_name found under $bins_dir" >&2
+      exit 1
+    fi
+  elif [ -n "$bin_file" ]; then
+    stage_single_helper "$stage_dir" "$bin_name" "$bin_file"
+  fi
+}
+
 # package <plugin> <stage name> <dest dir> [overlay] [tags]
 package() {
   plugin=$1; name=$2; dest=$3; overlay=${4:-}; tags=${5:-}
@@ -83,7 +150,20 @@ package() {
   [ -n "${PLATFORMS:-}" ] && set -- "$@" --platforms "$PLATFORMS"
   "$BIN" "$@" >/dev/null
 
+  case "$plugin" in
+    codex)
+      stage_helper "$stage" "sub2api-codex-cli" "${CODEX_CLI_BINS_DIR:-}" "${CODEX_CLI_BIN:-}"
+      ;;
+    grok-build)
+      stage_helper "$stage" "sub2api-grok-cli" "${GROK_CLI_BINS_DIR:-}" "${GROK_CLI_BIN:-}"
+      ;;
+  esac
+
   set -- pack --dir "$dir" --runtimes "$stage" --out-dir "$dest"
+  if [ "${REQUIRE_EXEC_HELPERS:-0}" = "1" ]; then
+    set -- "$@" --require-exec-helpers
+    [ -n "${EXEC_PLATFORMS:-}" ] && set -- "$@" --exec-platforms "$EXEC_PLATFORMS"
+  fi
   # An overlay fixture carries migrations ahead of the plugin's GORM models
   # on purpose (dynweight's upgrade adds a column no model maps): db check,
   # which compares the overlay's migrations too, does not apply to it.

@@ -48,5 +48,66 @@ cli="$work/sub2api-plugin"
 (cd next/tools/sub2api-plugin && CGO_ENABLED=0 go build -trimpath -o "$cli" .)
 echo "==> building $key $ver runtimes" >&2
 "$cli" build --dir "$dir" --out "$work/stage" >&2
+
+# stage_multiarch_helper <stage_dir> <bin_name> <bins_dir>
+stage_multiarch_helper() {
+  stage_dir=$1; bin_name=$2; bins_dir=$3
+  for pair in linux_amd64:linux-amd64 linux_arm64:linux-arm64; do
+    sub=${pair%:*}
+    plat=${pair#*:}
+    src="$bins_dir/$sub/$bin_name"
+    if [ ! -f "$src" ]; then
+      for cand in "$bins_dir/${sub}"_*/"$bin_name"; do
+        if [ -f "$cand" ]; then src=$cand; break; fi
+      done
+    fi
+    if [ ! -f "$src" ]; then
+      echo "::error::missing $plat helper binary $bin_name under $bins_dir" >&2
+      exit 1
+    fi
+    sh .github/next-ci/next-check-static-tls.sh "$src" >&2
+    mkdir -p "$stage_dir/runtimes/$plat"
+    cp "$src" "$stage_dir/runtimes/$plat/$bin_name"
+    chmod 0755 "$stage_dir/runtimes/$plat/$bin_name"
+  done
+}
+
+has_exec=$(jq -r '[.hostPermissions[]? | select(.id == "exec")] | length > 0' "$dir/manifest.json")
+if [ "$has_exec" = true ]; then
+  case "$key" in
+    codex)
+      bins_dir=${CODEX_CLI_BINS_DIR:-}
+      if [ -z "$bins_dir" ]; then
+        bins_dir="$work/codex-cli"
+        echo "==> building sub2api-codex-cli (linux/amd64 and linux/arm64)" >&2
+        docker buildx build --platform linux/amd64,linux/arm64 \
+          --target codex-cli-bins --output "type=local,dest=$bins_dir" -f next/Dockerfile next >&2
+      fi
+      stage_multiarch_helper "$work/stage" "sub2api-codex-cli" "$bins_dir"
+      ;;
+    grok_build)
+      bins_dir=${GROK_CLI_BINS_DIR:-}
+      if [ -z "$bins_dir" ]; then
+        bins_dir="$work/grok-cli"
+        echo "==> building sub2api-grok-cli (linux/amd64 and linux/arm64)" >&2
+        docker buildx build --platform linux/amd64,linux/arm64 \
+          --target grok-cli-bins --output "type=local,dest=$bins_dir" -f next/Dockerfile next >&2
+      fi
+      stage_multiarch_helper "$work/stage" "sub2api-grok-cli" "$bins_dir"
+      ;;
+    *)
+      if [ -n "${EXEC_HELPERS_DIR:-}" ]; then
+        for tmpl in $(jq -r '.hostPermissions[]? | select(.id == "exec") | .scope.binaries[]?' "$dir/manifest.json"); do
+          stage_multiarch_helper "$work/stage" "$(basename "$tmpl")" "$EXEC_HELPERS_DIR"
+        done
+      else
+        echo "::error::plugin $key declares exec host permission; set EXEC_HELPERS_DIR or add a buildx rule in package-plugin.sh" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
 mkdir -p "$OUT"
-"$cli" pack --dir "$dir" --runtimes "$work/stage" --out-dir "$OUT"
+"$cli" pack --dir "$dir" --runtimes "$work/stage" --out-dir "$OUT" \
+  --require-exec-helpers --exec-platforms linux/amd64,linux/arm64
