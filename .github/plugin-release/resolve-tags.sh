@@ -2,7 +2,7 @@
 # resolve-tags.sh
 #
 # Prints, as a JSON array, the release tags plugin-release.yml publishes on a
-# push to develop: plugin-<key>-v<version> for every next/plugins/*/
+# push to main: plugin-<key>-v<version> for every next/plugins/*/
 # manifest.json at its manifest version, leaving out tags that already have a
 # release (gh release view, GH_REPO). Run from the repository root.
 set -eu
