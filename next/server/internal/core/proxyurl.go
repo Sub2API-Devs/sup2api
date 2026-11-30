@@ -9,12 +9,12 @@ import (
 // ParseProxyURL parses a proxy URL such as socks5://user:pass@host:1080 into
 // a ProxySpec (CONTRACTS §21.4). It lives in core so that the account module
 // can accept proxy_url without importing the proxy module: the scheme must be
-// http, https, socks5 or socks5h (recorded as socks5); host (lower-case, IPv6
-// brackets removed) and port (1-65535) are required; user info is
-// URL-decoded; a path other than "/", a query or a fragment is rejected. The
-// result also passes the field rules of POST /proxies (§15.4). Errors are
-// invalid_argument with details.fields[{field:"proxy_url", code:"invalid"}];
-// their messages never echo the input, which may contain a password.
+// http, https, socks5 or socks5h; host (lower-case, IPv6 brackets removed) and
+// port (1-65535) are required; user info is URL-decoded; a path other than "/",
+// a query or a fragment is rejected. The result also passes the field rules of
+// POST /proxies (§15.4). Errors are invalid_argument with
+// details.fields[{field:"proxy_url", code:"invalid"}]; their messages never
+// echo the input, which may contain a password.
 func ParseProxyURL(raw string) (ProxySpec, error) {
 	fail := func(reason string) (ProxySpec, error) {
 		return ProxySpec{}, InvalidFields(FieldError{
@@ -35,10 +35,8 @@ func ParseProxyURL(raw string) (ProxySpec, error) {
 	}
 	var spec ProxySpec
 	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "socks5":
+	case "http", "https", "socks5", "socks5h":
 		spec.Protocol = strings.ToLower(u.Scheme)
-	case "socks5h":
-		spec.Protocol = "socks5"
 	default:
 		return fail("scheme must be http, https, socks5 or socks5h")
 	}

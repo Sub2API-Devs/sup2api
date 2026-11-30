@@ -20,7 +20,7 @@ func TestParseURL(t *testing.T) {
 		{"https with auth", "https://bob:" + secret + "@Proxy.Example.com:443/",
 			Spec{Protocol: "https", Host: "proxy.example.com", Port: 443, Username: "bob", Password: secret}, false},
 		{"socks5", "SOCKS5://10.0.0.1:1080", Spec{Protocol: "socks5", Host: "10.0.0.1", Port: 1080}, false},
-		{"socks5h normalised", "socks5h://u:p@h.example:1080", Spec{Protocol: "socks5", Host: "h.example", Port: 1080, Username: "u", Password: "p"}, false},
+		{"socks5h preserved", "socks5h://u:p@h.example:1080", Spec{Protocol: "socks5h", Host: "h.example", Port: 1080, Username: "u", Password: "p"}, false},
 		{"ipv6 brackets removed", "http://[2001:db8::1]:3128", Spec{Protocol: "http", Host: "2001:db8::1", Port: 3128}, false},
 		{"url-decoded credentials", "http://us%40er:p%3Ass@h:1/", Spec{Protocol: "http", Host: "h", Port: 1, Username: "us@er", Password: "p:ss"}, false},
 		{"whitespace trimmed", "  http://h:80 \n", Spec{Protocol: "http", Host: "h", Port: 80}, false},

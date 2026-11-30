@@ -387,7 +387,7 @@ export interface Platform {
 export interface Proxy {
   id: number
   name: string
-  protocol: 'http' | 'https' | 'socks5'
+  protocol: 'http' | 'https' | 'socks5' | 'socks5h'
   host: string
   port: number
   username: string
@@ -420,7 +420,7 @@ export interface ProxyLocation {
 }
 
 export interface ProxyProbeAttempt {
-  protocol: 'http' | 'https' | 'socks5'
+  protocol: 'http' | 'https' | 'socks5' | 'socks5h'
   ok: boolean
   status?: number
   latency_ms: number
@@ -429,7 +429,7 @@ export interface ProxyProbeAttempt {
 
 export interface ProxyProbeResult {
   ok: boolean
-  protocol?: 'http' | 'https' | 'socks5'
+  protocol?: 'http' | 'https' | 'socks5' | 'socks5h'
   proxy_url?: string
   ip?: string
   latency_ms?: number

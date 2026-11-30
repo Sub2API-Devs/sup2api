@@ -1156,9 +1156,9 @@ type ProxyDirectory interface {
 }
 
 // ProxySpec is a parsed proxy address (proxy.ParseURL, CONTRACTS §21.4).
-// Protocol is http, https or socks5 (socks5h is normalised to socks5);
-// Host is lower-case without IPv6 brackets. String, GoString, Format and
-// LogValue leave the password out, so a logged spec never shows it.
+// Protocol is http, https, socks5 or socks5h; Host is lower-case without IPv6
+// brackets. String, GoString, Format and LogValue leave the password out, so a
+// logged spec never shows it.
 type ProxySpec struct {
 	Protocol string
 	Host     string

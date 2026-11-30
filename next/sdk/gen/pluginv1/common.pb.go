@@ -254,7 +254,7 @@ type AccountProxy struct {
 	unknownFields protoimpl.UnknownFields
 
 	Id       int64  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Protocol string `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"` // http | https | socks5
+	Protocol string `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"` // http | https | socks5 | socks5h
 	Host     string `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
 	Port     int32  `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
 	Username string `protobuf:"bytes,5,opt,name=username,proto3" json:"username,omitempty"`

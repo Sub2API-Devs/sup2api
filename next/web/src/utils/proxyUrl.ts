@@ -3,7 +3,7 @@
 // account editor only uses this for a shape hint, the proxies form to fill
 // its fields.
 
-export type ProxyProtocol = 'http' | 'https' | 'socks5'
+export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
 
 export interface ProxySpec {
   protocol: ProxyProtocol
@@ -17,7 +17,7 @@ export type ProxyURLError = 'scheme' | 'host' | 'port' | 'extra' | 'invalid'
 
 export type ProxyURLResult = { ok: true; spec: ProxySpec } | { ok: false; error: ProxyURLError }
 
-const SCHEMES: Record<string, ProxyProtocol> = { http: 'http', https: 'https', socks5: 'socks5', socks5h: 'socks5' }
+const SCHEMES: Record<string, ProxyProtocol> = { http: 'http', https: 'https', socks5: 'socks5', socks5h: 'socks5h' }
 
 /** True when `raw` looks like "scheme://..." at all (used to decide whether to hint). */
 export function looksLikeProxyURL(raw: string): boolean {

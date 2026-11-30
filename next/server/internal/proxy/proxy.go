@@ -544,9 +544,9 @@ func (in *input) validate(ctx context.Context, create bool) error {
 	}
 	if req("protocol", in.Protocol != nil) {
 		switch *in.Protocol {
-		case "http", "https", "socks5":
+		case "http", "https", "socks5", "socks5h":
 		default:
-			add("protocol", "invalid", "protocol must be http, https or socks5", "协议必须为 http、https 或 socks5")
+			add("protocol", "invalid", "protocol must be http, https, socks5 or socks5h", "协议必须为 http、https、socks5 或 socks5h")
 		}
 	}
 	if req("host", in.Host != nil) {
