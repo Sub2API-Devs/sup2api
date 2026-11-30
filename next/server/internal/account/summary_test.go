@@ -1,7 +1,10 @@
 package account
 
 import (
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -51,6 +54,83 @@ func TestAccountSummaryFollowsOwnerScope(t *testing.T) {
 		}
 	}
 	if code, _ := summary(nobody); code != 403 {
+		t.Fatalf("without account read: %d", code)
+	}
+}
+
+// GET /accounts/type-counts counts what GET /accounts lists with the same
+// query by account type, leaving out the type filter itself: the caller's
+// range, the status / q / group filters and the orphaned rule apply, while
+// plugin_key and type (even type alone, which the list refuses) are ignored.
+func TestAccountTypeCountsFollowListFilters(t *testing.T) {
+	authz := fakeAuthz{keys: map[int64][]string{}}
+	e := setupWith(t, authz)
+	admin := e.uid
+	alice := e.addUser("alice-typecounts@example.test")
+	nobody := e.addUser("nobody-typecounts@example.test")
+	authz.keys[admin], authz.keys[alice], authz.keys[nobody] = adminKeys, supplierKeys, nil
+	insert := func(owner int64, plugin, typ, name, status string) int64 {
+		t.Helper()
+		return e.exec1(`INSERT INTO accounts (name, plugin_key, type, credentials_enc, owner_id, status)
+			VALUES ($1, $2, $3, ''::bytea, $4, $5) RETURNING id`, name, plugin, typ, owner, status)
+	}
+	insert(alice, "anthropic", "apikey", "a-pro-1", "active")
+	insert(alice, "anthropic", "apikey", "a-free-2", "disabled")
+	insert(alice, "relay", "relay_key", "r-pro-3", "active")
+	grouped := insert(admin, "relay", "relay_key", "r-free-4", "active")
+	insert(admin, "gone", "x", "g-pro-5", "active") // plugin not in the generation: orphaned
+	deleted := insert(admin, "anthropic", "apikey", "a-del-6", "active")
+	e.exec1(`UPDATE accounts SET deleted_at = now() WHERE id = $1 RETURNING id`, deleted)
+	g := e.exec1(`INSERT INTO groups (name) VALUES ('typecounts') RETURNING id`)
+	e.exec1(`INSERT INTO account_groups (account_id, group_id) VALUES ($1, $2) RETURNING account_id`, grouped, g)
+
+	counts := func(uid int64, query string) map[string]float64 {
+		t.Helper()
+		code, out := e.doAs(uid, "GET", "/accounts/type-counts"+query, nil)
+		if code != 200 {
+			t.Fatalf("%q as %d: %d %v", query, uid, code, out)
+		}
+		d := data(out)
+		got := map[string]float64{"total": d["total"].(float64)}
+		for _, it := range d["items"].([]any) {
+			m := it.(map[string]any)
+			got[m["plugin_key"].(string)+"/"+m["type"].(string)] = m["count"].(float64)
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		uid   int64
+		query string
+		want  map[string]float64
+	}{
+		{admin, "", map[string]float64{"total": 4, "anthropic/apikey": 2, "relay/relay_key": 2}},
+		// The type filter of the list is not applied, nor refused alone.
+		{admin, "?plugin_key=relay&type=relay_key", map[string]float64{"total": 4, "anthropic/apikey": 2, "relay/relay_key": 2}},
+		{admin, "?type=apikey", map[string]float64{"total": 4, "anthropic/apikey": 2, "relay/relay_key": 2}},
+		{admin, "?status=active", map[string]float64{"total": 3, "anthropic/apikey": 1, "relay/relay_key": 2}},
+		{admin, "?q=pro", map[string]float64{"total": 2, "anthropic/apikey": 1, "relay/relay_key": 1}},
+		{admin, fmt.Sprintf("?group_id=%d", g), map[string]float64{"total": 1, "relay/relay_key": 1}},
+		{admin, "?orphaned=all", map[string]float64{"total": 5, "anthropic/apikey": 2, "relay/relay_key": 2, "gone/x": 1}},
+		{admin, "?orphaned=true", map[string]float64{"total": 1, "gone/x": 1}},
+		// account:read:own counts the caller's own accounts only, as the list.
+		{alice, "", map[string]float64{"total": 3, "anthropic/apikey": 2, "relay/relay_key": 1}},
+		{admin, "?status=nope", map[string]float64{"total": 0}},
+	} {
+		if got := counts(tc.uid, tc.query); !maps.Equal(got, tc.want) {
+			t.Fatalf("%q as %d: got %v, want %v", tc.query, tc.uid, got, tc.want)
+		}
+		// The total is what the list reports for the same query, type filter dropped.
+		if !strings.Contains(tc.query, "type") {
+			_, out := e.doAs(tc.uid, "GET", "/accounts"+tc.query, nil)
+			if total := out["page"].(map[string]any)["total"].(float64); total != tc.want["total"] {
+				t.Fatalf("%q as %d: list total %v, counts total %v", tc.query, tc.uid, total, tc.want["total"])
+			}
+		}
+	}
+	if code, out := e.do("GET", "/accounts/type-counts?group_id=x", nil); code != 400 {
+		t.Fatalf("bad group_id: %d %v", code, out)
+	}
+	if code, _ := e.doAs(nobody, "GET", "/accounts/type-counts", nil); code != 403 {
 		t.Fatalf("without account read: %d", code)
 	}
 }
