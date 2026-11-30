@@ -68,7 +68,7 @@ func TestManifest(t *testing.T) {
 	// hostCompat: the core of SDK 0.2.0 and of risk and defaults, 0.1.290.
 	// UI 4.0: native pages only; the settings pages are written with
 	// useForm, SForm and SSecretInput (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
-	if m.Key != "moderation" || m.Version != "0.13.1" || m.HostCompat != ">=0.1.304 <0.2.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.13.2" || m.HostCompat != ">=0.1.304 <0.2.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}
