@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -176,5 +177,100 @@ func TestStartCrashStderrAndTCPHealthLifecycle(t *testing.T) {
 			t.Fatal("expected TCP bridge Health=false after helper exit")
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestWatchUnixRespawnImmediateAfterHealthyUptimeAndBackoffOnRapidCrash(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(t.TempDir(), "demo.sock")
+	t.Setenv("TEST_HELPER_BIN", exe)
+	t.Setenv("CLIBRIDGE_TEST_HELPER_MODE", "serve")
+	t.Setenv("CLIBRIDGE_TEST_EXIT_SOON", "")
+
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	b := &Bridge{
+		cfg: Config{
+			Label:             "demo",
+			BinaryName:        "test",
+			ArgsPrefix:        []string{"-test.run=^TestHelperProcess$", "--", "serve"},
+			EnvOverride:       "TEST_HELPER_BIN",
+			BridgeTokenEnv:    "DEMO_TOK",
+			ExtraInheritedEnv: []string{"CLIBRIDGE_TEST_HELPER_MODE", "CLIBRIDGE_TEST_EXIT_SOON"},
+		},
+		binPath:          exe,
+		token:            "tok",
+		sockPath:         sockPath,
+		stopCtx:          stopCtx,
+		stopCancel:       stopCancel,
+		minHealthyUptime: 100 * time.Millisecond,
+		log:              slog.New(slog.DiscardHandler),
+	}
+	defer b.Close()
+
+	if _, err := b.spawnOnce(context.Background(), sockPath); err != nil {
+		t.Fatalf("initial spawnOnce: %v", err)
+	}
+	b.respawnWG.Add(1)
+	go func() {
+		defer b.respawnWG.Done()
+		b.watchUnixRespawn()
+	}()
+
+	// Let helper run past minHealthyUptime (100ms), then kill it: respawn must be immediate (<< 250ms).
+	time.Sleep(130 * time.Millisecond)
+	b.mu.Lock()
+	firstDone := b.procDone
+	firstCmd := b.cmd
+	b.mu.Unlock()
+	killAt := time.Now()
+	_ = firstCmd.Process.Kill()
+	<-firstDone
+
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for {
+		b.mu.Lock()
+		alive := b.procDone != nil && !isClosedChan(b.procDone)
+		b.mu.Unlock()
+		if alive {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected immediate 0ms respawn after healthy uptime, took > %v", time.Since(killAt))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Now kill immediately (< 100ms uptime): respawn must wait respawnBaseDelay (~250ms).
+	b.mu.Lock()
+	secondDone := b.procDone
+	secondCmd := b.cmd
+	b.mu.Unlock()
+	rapidKillAt := time.Now()
+	_ = secondCmd.Process.Kill()
+	<-secondDone
+
+	time.Sleep(80 * time.Millisecond)
+	b.mu.Lock()
+	premature := b.procDone != nil && !isClosedChan(b.procDone)
+	b.mu.Unlock()
+	if premature {
+		t.Fatal("expected rapid crash (< healthyUptime) to wait respawnBaseDelay before respawning")
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		b.mu.Lock()
+		alive := b.procDone != nil && !isClosedChan(b.procDone)
+		b.mu.Unlock()
+		if alive {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected respawn after backoff, elapsed=%v", time.Since(rapidKillAt))
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 }

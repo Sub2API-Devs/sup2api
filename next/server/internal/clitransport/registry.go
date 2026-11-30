@@ -1,6 +1,8 @@
 package clitransport
 
 import (
+	"fmt"
+	"net/http"
 	"sync"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -15,7 +17,8 @@ type Router struct {
 
 	mu       sync.RWMutex
 	closed   bool
-	byPlugin map[string]*Endpoint
+	byPlugin map[string][]*Endpoint
+	required map[string]bool
 }
 
 var (
@@ -27,7 +30,27 @@ var (
 func NewRouter(allowPrivateUpstream bool) *Router {
 	return &Router{
 		allowPrivateUpstream: allowPrivateUpstream,
-		byPlugin:             make(map[string]*Endpoint),
+		byPlugin:             make(map[string][]*Endpoint),
+		required:             make(map[string]bool),
+	}
+}
+
+// SetRequired marks whether pluginKey requires a local transport bridge. When
+// true, WrapEgress always wraps outbound clients for pluginKey and RoundTrip
+// fails closed whenever no active endpoint is currently registered.
+func (r *Router) SetRequired(pluginKey string, required bool) {
+	if r == nil || pluginKey == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if required {
+		r.required[pluginKey] = true
+	} else {
+		delete(r.required, pluginKey)
 	}
 }
 
@@ -40,9 +63,9 @@ func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.Upstre
 	return func() { r.Unregister(pluginKey, ep) }, nil
 }
 
-// Register installs a transport endpoint for pluginKey. Returning the created
-// *Endpoint lets the caller pass it back to Unregister so a newer process
-// generation is never removed by an older process shutting down.
+// Register appends a transport endpoint for pluginKey without closing any
+// earlier still-serving endpoint of another instance generation. The newest
+// active endpoint is at the top of the stack (eps[len(eps)-1]).
 func (r *Router) Register(pluginKey string, ut *pluginv1.UpstreamTransport) (*Endpoint, error) {
 	ep, err := NewEndpoint(EndpointOptions{
 		PluginKey:            pluginKey,
@@ -59,28 +82,51 @@ func (r *Router) Register(pluginKey string, ut *pluginv1.UpstreamTransport) (*En
 		_ = ep.Close()
 		return nil, nil
 	}
-	prev := r.byPlugin[pluginKey]
-	r.byPlugin[pluginKey] = ep
+	r.byPlugin[pluginKey] = append(r.byPlugin[pluginKey], ep)
 	r.mu.Unlock()
 
-	if prev != nil {
-		_ = prev.Close()
-	}
 	return ep, nil
 }
 
-// Unregister removes ep from pluginKey if it is still the active endpoint.
+// Unregister removes only the exact ep pointer from pluginKey's active stack
+// and closes ep alone, leaving any older or newer live endpoint untouched.
 func (r *Router) Unregister(pluginKey string, ep *Endpoint) {
 	if r == nil || ep == nil {
 		return
 	}
 	r.mu.Lock()
-	cur := r.byPlugin[pluginKey]
-	if cur == ep {
-		delete(r.byPlugin, pluginKey)
+	eps := r.byPlugin[pluginKey]
+	for i, cur := range eps {
+		if cur == ep {
+			eps = append(eps[:i], eps[i+1:]...)
+			if len(eps) == 0 {
+				delete(r.byPlugin, pluginKey)
+			} else {
+				r.byPlugin[pluginKey] = eps
+			}
+			break
+		}
 	}
 	r.mu.Unlock()
 	_ = ep.Close()
+}
+
+func (r *Router) hasOrRequiresEndpoint(pluginKey string) bool {
+	r.mu.RLock()
+	ok := len(r.byPlugin[pluginKey]) > 0 || r.required[pluginKey]
+	r.mu.RUnlock()
+	return ok
+}
+
+func (r *Router) currentEndpoint(pluginKey string) *Endpoint {
+	r.mu.RLock()
+	eps := r.byPlugin[pluginKey]
+	var ep *Endpoint
+	if len(eps) > 0 {
+		ep = eps[len(eps)-1]
+	}
+	r.mu.RUnlock()
+	return ep
 }
 
 // WrapEgress implements core.PluginEgress.
@@ -91,16 +137,55 @@ func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	if eg.Proxied && eg.Proxy == nil {
 		return eg
 	}
-	r.mu.RLock()
-	ep := r.byPlugin[pluginKey]
-	r.mu.RUnlock()
-	if ep == nil {
+	if !r.hasOrRequiresEndpoint(pluginKey) {
 		return eg
 	}
+	scope, ephemeral := accountScope(eg.AccountID)
 	wrapped := *eg.Client
-	wrapped.Transport = ep.RoundTripperForAccount(eg.Proxy, eg.AccountID)
+	wrapped.Transport = &routerRoundTripper{
+		router:            r,
+		pluginKey:         pluginKey,
+		proxyURL:          formatProxyURL(eg.Proxy),
+		allowPrivateProxy: eg.Proxy != nil && eg.Proxy.AllowPrivate,
+		cookieScope:       scope,
+		ephemeral:         ephemeral,
+	}
 	eg.Client = &wrapped
 	return eg
+}
+
+type routerRoundTripper struct {
+	router            *Router
+	pluginKey         string
+	proxyURL          string
+	allowPrivateProxy bool
+	cookieScope       string
+	ephemeral         bool
+}
+
+// CookieScope reports the cookie/connection isolation key assigned to rt.
+func (rt *routerRoundTripper) CookieScope() string { return rt.cookieScope }
+
+// Ephemeral reports whether rt uses a non-cached one-off client scope.
+func (rt *routerRoundTripper) Ephemeral() bool { return rt.ephemeral }
+
+// RoundTrip resolves the active transport endpoint at execution time and fails
+// closed without opening any network connection if none is available.
+func (rt *routerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	ep := rt.router.currentEndpoint(rt.pluginKey)
+	if ep == nil {
+		if req != nil && req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("clitransport: upstream transport bridge for plugin %s is unavailable (fail-closed)", rt.pluginKey)
+	}
+	return (&RoundTripper{
+		ep:                ep,
+		proxyURL:          rt.proxyURL,
+		allowPrivateProxy: rt.allowPrivateProxy,
+		cookieScope:       rt.cookieScope,
+		ephemeral:         rt.ephemeral,
+	}).RoundTrip(req)
 }
 
 // Close shuts down all registered endpoints.
@@ -110,11 +195,12 @@ func (r *Router) Close() error {
 	}
 	r.mu.Lock()
 	r.closed = true
-	eps := make([]*Endpoint, 0, len(r.byPlugin))
-	for k, ep := range r.byPlugin {
-		eps = append(eps, ep)
+	var eps []*Endpoint
+	for k, list := range r.byPlugin {
+		eps = append(eps, list...)
 		delete(r.byPlugin, k)
 	}
+	clear(r.required)
 	r.mu.Unlock()
 
 	for _, ep := range eps {

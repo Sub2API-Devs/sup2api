@@ -153,6 +153,7 @@ func newInstance(rt *Runtime, pkg *registry.Package, binPath, sum string, st *se
 		i.caps[c.ID] = true
 	}
 	i.settings.Store(st)
+	rt.trackInstance(i)
 	return i
 }
 
@@ -497,13 +498,16 @@ func (i *Instance) serveHostBroker(ctx context.Context, p *proc) error {
 	if pol := i.egressPolicy(); i.rt.o.Egress != nil && (pol.Net || pol.Database) {
 		egress = i.rt.o.Egress.ServerFor(i.pkg.Key, i.egressPolicy)
 	}
-	brokerID := p.broker.NextId()
-	go p.broker.AcceptAndServe(brokerID, func(opts []grpc.ServerOption) *grpc.Server {
-		s := grpc.NewServer(append(opts, hostServerOptions()...)...)
-		pluginv1.RegisterHostServiceServer(s, host)
-		pluginv1.RegisterEgressServiceServer(s, egress)
-		return s
-	})
+	var brokerID uint32
+	if p.broker != nil {
+		brokerID = p.broker.NextId()
+		go p.broker.AcceptAndServe(brokerID, func(opts []grpc.ServerOption) *grpc.Server {
+			s := grpc.NewServer(append(opts, hostServerOptions()...)...)
+			pluginv1.RegisterHostServiceServer(s, host)
+			pluginv1.RegisterEgressServiceServer(s, egress)
+			return s
+		})
+	}
 	node := i.rt.o.Node
 	initResp, err := p.plugin.InitHost(ctx, &pluginv1.InitHostRequest{
 		HostBrokerId:   brokerID,
@@ -518,7 +522,17 @@ func (i *Instance) serveHostBroker(ctx context.Context, p *proc) error {
 	if !initResp.GetReady() {
 		return fmt.Errorf("InitHost: plugin not ready: %s", initResp.GetMessage())
 	}
-	if ut := initResp.GetUpstreamTransport(); ut != nil {
+	ut := initResp.GetUpstreamTransport()
+	if requiresDirectBridge(i.pkg.Manifest) {
+		st := i.settings.Load()
+		if !st.grants.Has("exec") || !st.grants.Has("net.direct") {
+			return errors.New("InitHost: direct transport bridge plugin requires both exec and net.direct grants")
+		}
+		if ut == nil {
+			return errors.New("InitHost: direct transport bridge plugin returned nil upstream_transport (fail-closed)")
+		}
+	}
+	if ut != nil {
 		if err := i.registerUpstreamTransport(p, ut); err != nil {
 			return err
 		}
@@ -811,6 +825,9 @@ func (i *Instance) Refresh(ctx context.Context) error {
 	// a plugin cannot delay them by failing Configure. Its acknowledgement is
 	// tracked separately so a transient RPC error is retried on the next pass.
 	i.settings.Store(st)
+	if i.pkg != nil {
+		i.rt.markTransportRequired(i.pkg.Key, i.pkg.Manifest)
+	}
 	p := i.proc.Load()
 	if p == nil {
 		return nil
@@ -895,6 +912,7 @@ func (i *Instance) Stop() {
 		i.mu.Unlock()
 		p := i.proc.Swap(nil)
 		i.killProc(p, true)
+		i.rt.untrackInstance(i)
 		i.setState(StateStopped, "")
 	})
 }

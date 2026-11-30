@@ -694,6 +694,7 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 	dcancel()
 	if resp != nil {
 		s.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
+		s.g.recordBoundHeaders(ctx, rt, acc.ID, resp.Header)
 	}
 	if err != nil {
 		if s.present.Err() != nil {

@@ -109,7 +109,13 @@ func TestLandlockHandledPerABI(t *testing.T) {
 // without "net", never the run directory itself (TMPDIR), the shared
 // temporary directory or anything of other plugins.
 func TestLandlockRulesAllowList(t *testing.T) {
-	env := map[string]string{envUnixSocketDir: "/data/.run/p-1/plugin-dir1", "SSL_CERT_DIR": "/etc/ssl/certs:/e2e-tls", "TMPDIR": "/data/.run/p-1/tmp"}
+	env := map[string]string{
+		envUnixSocketDir:       "/data/.run/p-1/plugin-dir1",
+		"SSL_CERT_DIR":         "/etc/ssl/certs:/e2e-tls",
+		"CODEX_CA_CERTIFICATE": "/etc/ssl/codex-custom-ca.pem",
+		"GROK_EXTRA_CA_BUNDLE": "/etc/ssl/grok-custom-ca.pem",
+		"TMPDIR":               "/data/.run/p-1/tmp",
+	}
 	paths := func(o *execOptions) map[string]uint64 {
 		m := map[string]uint64{}
 		for _, r := range landlockRules(o, func(k string) string { return env[k] }) {
@@ -134,7 +140,8 @@ func TestLandlockRulesAllowList(t *testing.T) {
 		t.Fatal("socket directory grants more than sockets")
 	}
 	full := paths(&execOptions{Binary: "/opt/p/bin", DataDir: "/data/p/work", CACerts: true})
-	if full["/data/p/work"] != llDataDir || full["/e2e-tls"] != llRead || full["/etc/ssl/certs"] != llRead {
+	if full["/data/p/work"] != llDataDir || full["/e2e-tls"] != llRead || full["/etc/ssl/certs"] != llRead ||
+		full["/etc/ssl/codex-custom-ca.pem"] != llRead || full["/etc/ssl/grok-custom-ca.pem"] != llRead {
 		t.Fatalf("fs.data / net rules %v", full)
 	}
 	// Without strict network a "net" plugin resolves names itself; under it

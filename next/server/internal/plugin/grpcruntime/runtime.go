@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -153,6 +154,91 @@ func (c Concurrency) withDefaults() Concurrency {
 type Runtime struct {
 	o   Options
 	log *slog.Logger
+
+	mu        sync.Mutex
+	instances map[string]map[*Instance]bool
+}
+
+func requiresDirectBridge(m *manifest.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	var hasExec, hasNetDirect bool
+	for _, hp := range m.HostPermissions {
+		switch hp.ID {
+		case "exec":
+			hasExec = true
+		case "net.direct":
+			hasNetDirect = true
+		}
+	}
+	return hasNetDirect && (hasExec || len(m.AccountTypes) > 0)
+}
+
+func (r *Runtime) markTransportRequired(key string, m *manifest.Manifest) {
+	if r == nil || r.o.UpstreamTransports == nil || key == "" {
+		return
+	}
+	if requiresDirectBridge(m) {
+		r.o.UpstreamTransports.SetRequired(key, true)
+	}
+}
+
+func (r *Runtime) trackInstance(inst *Instance) {
+	if r == nil || inst == nil || inst.pkg == nil || inst.pkg.Key == "" {
+		return
+	}
+	key := inst.pkg.Key
+	req := requiresDirectBridge(inst.pkg.Manifest)
+	r.mu.Lock()
+	if r.instances == nil {
+		r.instances = make(map[string]map[*Instance]bool)
+	}
+	byInst := r.instances[key]
+	if byInst == nil {
+		byInst = make(map[*Instance]bool)
+		r.instances[key] = byInst
+	}
+	byInst[inst] = req
+	anyReq := false
+	for _, need := range byInst {
+		if need {
+			anyReq = true
+			break
+		}
+	}
+	r.mu.Unlock()
+	if r.o.UpstreamTransports != nil {
+		r.o.UpstreamTransports.SetRequired(key, anyReq)
+	}
+}
+
+func (r *Runtime) untrackInstance(inst *Instance) {
+	if r == nil || inst == nil || inst.pkg == nil || inst.pkg.Key == "" {
+		return
+	}
+	key := inst.pkg.Key
+	r.mu.Lock()
+	byInst := r.instances[key]
+	delete(byInst, inst)
+	remaining := len(byInst)
+	anyReq := false
+	for _, need := range byInst {
+		if need {
+			anyReq = true
+			break
+		}
+	}
+	if remaining == 0 {
+		delete(r.instances, key)
+	}
+	r.mu.Unlock()
+	// Clear SetRequired only when another version without net.direct is now the
+	// sole live generation; keep true when 0 instances remain so a crashed,
+	// failed, or restarting net.direct plugin never falls back to Go net/http.
+	if r.o.UpstreamTransports != nil && remaining > 0 && !anyReq {
+		r.o.UpstreamTransports.SetRequired(key, false)
+	}
 }
 
 func New(o Options) (*Runtime, error) {
@@ -196,6 +282,7 @@ func (r *Runtime) Load(ctx context.Context, pkg *registry.Package) (*Instance, e
 	if err := r.checkHostCompat(pkg); err != nil {
 		return nil, err
 	}
+	r.markTransportRequired(pkg.Key, pkg.Manifest)
 	binPath, sum, err := pkg.ExtractBinary(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return nil, fmt.Errorf("plugin %s@%s: %w", manifest.DisplayID(pkg.Key), pkg.Version, err)

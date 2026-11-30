@@ -186,7 +186,12 @@ func landlockRules(o *execOptions, getenv func(string) string) []landlockRule {
 	}
 	if o.CACerts {
 		var paths []string
-		for _, envPath := range append([]string{getenv("SSL_CERT_FILE")}, filepath.SplitList(getenv("SSL_CERT_DIR"))...) {
+		caEnvFiles := []string{
+			getenv("SSL_CERT_FILE"),
+			getenv("CODEX_CA_CERTIFICATE"),
+			getenv("GROK_EXTRA_CA_BUNDLE"),
+		}
+		for _, envPath := range append(caEnvFiles, filepath.SplitList(getenv("SSL_CERT_DIR"))...) {
 			if envPath == "" {
 				continue
 			}

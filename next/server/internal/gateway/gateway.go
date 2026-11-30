@@ -98,10 +98,11 @@ type Gateway struct {
 
 	table atomic.Pointer[routeTable]
 
-	settings *settingsCache
-	gwStore  gatewaySettingsStore
-	rules    *ruleCache
-	hooks    *hookRuntime
+	settings     *settingsCache
+	gwStore      gatewaySettingsStore
+	rules        *ruleCache
+	hooks        *hookRuntime
+	boundHeaders *boundHeaderTracker
 
 	allowPrivate bool
 	health       func() bool
@@ -187,6 +188,7 @@ func New(d Deps) *Gateway {
 	g.gwStore = dbGatewaySettings{db: d.DB, events: d.Events}
 	g.rules = newRuleCache(d.DB)
 	g.hooks = newHookRuntime(d.Redis)
+	g.boundHeaders = newBoundHeaderTracker(d.Redis, func() time.Time { return g.now() })
 
 	if d.DB != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

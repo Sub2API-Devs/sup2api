@@ -38,9 +38,13 @@ const (
 	headerBridgeMeta = "X-Sub2api-Bridge-Meta"
 	headerBridgeResp = "X-Sub2api-Bridge-Resp"
 	headerBridgeErr  = "X-Sub2api-Bridge-Error"
-
-	unixRespawnRetryDelay = 300 * time.Millisecond
 )
+
+var unixRespawnRetryDelays = [...]time.Duration{
+	50 * time.Millisecond,
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+}
 
 type httpRequestSpec struct {
 	Method            string      `json:"method"`
@@ -342,9 +346,15 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// prematurely mark unsafeTransport before the helper connects upstream.
 	loopCtx, loopCancel := detachTraceContext(req.Context())
 	bridgeResp, err := rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
-	if err != nil && rt.ep.network == "unix" && req.Context().Err() == nil && isLocalDialError(err) {
-		loopCancel()
-		if sleepErr := sleepContext(req.Context(), unixRespawnRetryDelay); sleepErr == nil {
+	if rt.ep.network == "unix" {
+		for _, delay := range unixRespawnRetryDelays {
+			if err == nil || req.Context().Err() != nil || !isLocalDialError(err) {
+				break
+			}
+			loopCancel()
+			if sleepContext(req.Context(), delay) != nil {
+				break
+			}
 			loopCtx, loopCancel = detachTraceContext(req.Context())
 			bridgeResp, err = rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
 		}
@@ -579,6 +589,13 @@ func isPreWriteBridgeError(msg string) bool {
 		"invalid url",
 		"invalid target url",
 		"invalid proxy url",
+		"unsupported proxy scheme",
+		"build reqwest client:",
+		"unsupported http scheme",
+		"target url ",
+		"proxy url ",
+		"invalid header ",
+		"upstream transport bridge",
 		"connect failed",
 		"error trying to connect",
 		"tls handshake",

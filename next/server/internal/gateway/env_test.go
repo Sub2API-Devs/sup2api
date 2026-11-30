@@ -993,7 +993,8 @@ type upstreamRule struct {
 	linger      bool          // SSE: keep the stream open after message_stop until canceled
 	waitCancel  bool          // block until the request is canceled
 	// body replaces the default error body of a status rule.
-	body string
+	body    string
+	headers map[string]string
 }
 
 type upstreamCall struct {
@@ -1069,6 +1070,9 @@ func (u *upstream) handle(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		}
+	}
+	for k, v := range rule.headers {
+		w.Header().Set(k, v)
 	}
 	if rule.status != 0 {
 		w.Header().Set("Content-Type", "application/json")
