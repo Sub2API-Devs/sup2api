@@ -613,8 +613,31 @@ on('GET', '/accounts/summary', (req) => {
 })
 on('GET', '/accounts', (req) => {
   const { who, scope } = accountScope(req, 'read')
-  let list = filterOwned(accounts, scope, who, req.query)
   const q = req.query
+  const list = listed(filterOwned(accounts, scope, who, q), q)
+  if (!Array.isArray(list)) return list
+  // Newest first (§18.3).
+  const sorted = [...list].sort((x, y) => y.created_at.localeCompare(x.created_at) || y.id - x.id)
+  return paginate(sorted.map(({ credentials: _c, ...a }) => withGroups(a)), q)
+})
+// The list's filters without the type filter, counted by account type (CONTRACTS §145).
+on('GET', '/accounts/type-counts', (req) => {
+  const { who, scope } = accountScope(req, 'read')
+  const q = { ...req.query, plugin_key: '', type: '' }
+  const list = listed(filterOwned(accounts, scope, who, q), q)
+  if (!Array.isArray(list)) return list
+  const counts = new Map<string, { plugin_key: string; type: string; count: number }>()
+  for (const a of list) {
+    const key = `${a.plugin_key}/${a.type}`
+    const it = counts.get(key) ?? { plugin_key: a.plugin_key, type: a.type, count: 0 }
+    it.count++
+    counts.set(key, it)
+  }
+  return { items: [...counts.values()], total: list.length }
+})
+/** The accounts of GET /accounts's filters (the error of a bad ids=). */
+function listed(owned: any[], q: Record<string, any>): any[] | { __status: number; body: unknown } {
+  let list = owned
   // Accounts of disabled plugins are hidden unless orphaned=true|all.
   if (q.orphaned === 'true') list = list.filter((a) => a.orphaned)
   else if (q.orphaned !== 'all') list = list.filter((a) => !a.orphaned)
@@ -632,10 +655,8 @@ on('GET', '/accounts', (req) => {
     if (ids.length > 500 || ids.some((id) => !Number.isInteger(id))) return fail(400, 'invalid_argument', 'ids must be up to 500 integers')
     list = list.filter((a) => ids.includes(a.id))
   }
-  // Newest first (§18.3).
-  list = [...list].sort((x, y) => y.created_at.localeCompare(x.created_at) || y.id - x.id)
-  return paginate(list.map(({ credentials: _c, ...a }) => withGroups(a)), q)
-})
+  return list
+}
 /**
  * The account of :id within the caller's scope for `action`: 403 without the
  * action at any scope, 404 when missing or out of it (the two are not told apart).
