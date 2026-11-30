@@ -216,17 +216,14 @@ func (i *Instance) launchSpec() core.LaunchSpec {
 	m := i.pkg.Manifest
 	st := i.settings.Load()
 	hasNet := st.grants.Has("net")
+	hasNetDirect := st.grants.Has("net.direct")
 	hasExec := st.grants.Has("exec")
 	spec := core.LaunchSpec{
-		PluginKey:  i.pkg.Key,
-		Version:    i.pkg.Version,
-		BinaryPath: i.binPath,
-		Net:        hasNet,
-		// A plugin explicitly granted both "exec" and "net" runs a supervised
-		// helper binary whose outbound sockets are authorized and logged by
-		// core's OpenBridge before every request; all other plugins keep strict
-		// socket blocking.
-		StrictNetwork: i.rt.o.StrictNetwork && !(hasExec && hasNet),
+		PluginKey:     i.pkg.Key,
+		Version:       i.pkg.Version,
+		BinaryPath:    i.binPath,
+		Net:           hasNet || hasNetDirect,
+		StrictNetwork: i.rt.o.StrictNetwork && !hasNetDirect,
 		Seccomp:       i.rt.o.Seccomp,
 	}
 	if hasExec {
@@ -525,8 +522,8 @@ func (i *Instance) serveHostBroker(ctx context.Context, p *proc) error {
 
 func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTransport) error {
 	st := i.settings.Load()
-	if !st.grants.Has("exec") || !st.grants.Has("net") {
-		return errors.New("InitHost: upstream_transport requires both exec and net permissions")
+	if !st.grants.Has("exec") || !st.grants.Has("net.direct") {
+		return errors.New("InitHost: upstream_transport requires both exec and net.direct permissions")
 	}
 	switch strings.ToLower(strings.TrimSpace(ut.GetNetwork())) {
 	case "unix":
@@ -547,7 +544,7 @@ func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTrans
 	if i.rt.o.UpstreamTransports == nil {
 		return nil
 	}
-	stopFn, err := i.rt.o.UpstreamTransports.RegisterUpstreamTransport(i.pkg.Key, ut, i.bridgeEgressPolicy)
+	stopFn, err := i.rt.o.UpstreamTransports.RegisterUpstreamTransport(i.pkg.Key, ut)
 	if err != nil {
 		return fmt.Errorf("InitHost: register upstream_transport: %w", err)
 	}
@@ -580,14 +577,6 @@ func verifySocketInsideRunDir(runDir, sockAddr string) error {
 		return fmt.Errorf("unix upstream_transport %q must be a regular unix domain socket (not a symlink)", sockAddr)
 	}
 	return nil
-}
-
-func (i *Instance) bridgeEgressPolicy() core.EgressPolicy {
-	pol := i.egressPolicy()
-	if !i.settings.Load().grants.Has("exec") {
-		pol.Net = false
-	}
-	return pol
 }
 
 // hostServerOptions are the options of the broker server besides go-plugin's
@@ -820,10 +809,12 @@ func (i *Instance) Refresh(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	if !st.grants.Has("exec") || !st.grants.Has("net") {
+	if !st.grants.Has("exec") || !st.grants.Has("net.direct") {
 		p.unregisterTransport()
 	}
-	if (p.limits.Net && !st.grants.Has("net")) || (p.limits.Exec != "" && !st.grants.Has("exec")) {
+	if (p.limits.Net && !st.grants.Has("net") && !st.grants.Has("net.direct")) ||
+		(!p.limits.StrictNetwork && i.rt.o.StrictNetwork && !st.grants.Has("net.direct")) ||
+		(p.limits.Exec != "" && !st.grants.Has("exec")) {
 		i.requestRestart("permission_revoked")
 	}
 	if applied := p.configured.Load(); applied != nil && applied.fingerprint == st.fingerprint {

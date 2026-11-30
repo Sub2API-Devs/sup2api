@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -106,9 +105,8 @@ type Provider struct {
 }
 
 var (
-	_ core.EgressProvider       = (*Provider)(nil)
-	_ core.PluginNetworkAccess  = (*Provider)(nil)
-	_ core.PluginBridgeObserver = (*Provider)(nil)
+	_ core.EgressProvider      = (*Provider)(nil)
+	_ core.PluginNetworkAccess = (*Provider)(nil)
 )
 
 // New builds a provider and starts its log writer. db may be nil (logs are
@@ -535,95 +533,6 @@ func (p *Provider) PluginRequestRefusal(ctx context.Context, pluginKey string, t
 			Port: port, StartedAt: time.Now(), Result: ResultDenied, Error: msg})
 	}
 	return msg
-}
-
-// OpenBridge checks pol ("net" grant, per-plugin domain allowlist, global
-// plugin network access, core service addresses, and SSRF when unproxied) and
-// opens a plugin_egress_logs entry for a request routed through a plugin's own
-// local CLI transport bridge. The returned finish callback records completion
-// status and byte counters.
-func (p *Provider) OpenBridge(ctx context.Context, pluginKey string, pol core.EgressPolicy, targetScheme, targetHost string, targetPort int, proxied, allowPrivate bool) (func(err error, bytesIn, bytesOut int64), error) {
-	start := time.Now()
-	allowPriv := p.opts.AllowPrivate || allowPrivate
-	host := normalizeHost(targetHost)
-	scheme := strings.ToLower(strings.TrimSpace(targetScheme))
-	if scheme == "" {
-		scheme = "https"
-	}
-	if targetPort <= 0 {
-		if scheme == "http" {
-			targetPort = 80
-		} else {
-			targetPort = 443
-		}
-	}
-	entry := logEntry{
-		PluginKey: pluginKey,
-		NodeID:    p.opts.NodeID,
-		Network:   scheme,
-		Host:      truncate(host, 255),
-		Port:      targetPort,
-		StartedAt: start,
-	}
-	deny := func(result, msg string) error {
-		entry.Result, entry.Error = result, msg
-		entry.DurationMS = int(time.Since(start).Milliseconds())
-		p.logs.add(entry)
-		return errors.New("egress: " + msg)
-	}
-	if host == "" {
-		return nil, deny(ResultDenied, "invalid address")
-	}
-	p.logs.observe(pluginKey, entry.Host, targetPort)
-
-	if !pol.Net {
-		return nil, deny(ResultDenied, "the plugin has no net permission")
-	}
-	if !AllowedHost(pol, host) {
-		return nil, deny(ResultDenied, host+" is not allowed by the plugin egress policy")
-	}
-	if msg := p.hostRefusal(ctx, host); msg != "" {
-		return nil, deny(ResultDenied, msg)
-	}
-	hp := net.JoinHostPort(host, strconv.Itoa(targetPort))
-	if p.core.matchName(hp) {
-		return nil, deny(ResultDenied, hp+" is a core service address")
-	}
-	if !proxied {
-		if _, reason, msg := p.resolveAndCheckAddrs(ctx, host, targetPort, allowPriv); reason != "" {
-			res := ResultDenied
-			if reason == "resolve" {
-				res = ResultDialError
-			}
-			return nil, deny(res, msg)
-		}
-	} else {
-		if !allowPriv && netguard.LiteralPrivate(host) {
-			return nil, deny(ResultDenied, host+" is a non-public address and is not allowed")
-		}
-		if addr, err := netip.ParseAddr(host); err == nil {
-			if p.core.matchAddr(ctx, addr, targetPort) {
-				return nil, deny(ResultDenied, host+" is a core service address")
-			}
-		} else if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-			if p.core.matchAddr(ctx, netip.AddrFrom4([4]byte{127, 0, 0, 1}), targetPort) ||
-				p.core.matchAddr(ctx, netip.IPv6Loopback(), targetPort) {
-				return nil, deny(ResultDenied, host+" is a core service address")
-			}
-		}
-	}
-
-	oc := p.logs.open(entry)
-	var once sync.Once
-	return func(err error, bytesIn, bytesOut int64) {
-		once.Do(func() {
-			if err != nil {
-				p.logs.close(oc, ResultReset, err.Error(), bytesIn, bytesOut, start)
-			} else {
-				p.logs.close(oc, ResultOK, "", bytesIn, bytesOut, start)
-			}
-		})
-	}, nil
 }
 
 // AllowedHost reports whether host may be reached under pol. In allowlist

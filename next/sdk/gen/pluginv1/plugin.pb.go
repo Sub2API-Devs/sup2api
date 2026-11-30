@@ -225,7 +225,7 @@ type InitHostResponse struct {
 	Ready   bool   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
 	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	// Optional plugin-owned local HTTP transport bridge (for plugins granted both
-	// "exec" and "net" that supervise a dedicated helper CLI process).
+	// "exec" and "net.direct" that supervise a dedicated helper CLI process).
 	UpstreamTransport *UpstreamTransport `protobuf:"bytes,3,opt,name=upstream_transport,json=upstreamTransport,proto3" json:"upstream_transport,omitempty"`
 }
 

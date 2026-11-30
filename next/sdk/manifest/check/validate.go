@@ -445,6 +445,9 @@ func (v *validator) hostPermissions() {
 				v.add(f+".scope.domains", "invalid_type", "domains must be a list of strings")
 			}
 		}
+		if hp.ID == "net.direct" && len(hp.Scope) > 0 {
+			v.add(f+".scope", "unsupported", "net.direct takes no scope")
+		}
 		if hp.ID == "exec" {
 			if bins, ok := StringList(hp.Scope, "binaries"); ok {
 				if len(bins) == 0 {
@@ -470,6 +473,9 @@ func (v *validator) hostPermissions() {
 				v.add(f+".scope.binaries", "required", "exec requires scope.binaries")
 			}
 		}
+	}
+	if v.perms["net"] != nil && v.perms["net.direct"] != nil {
+		v.add("hostPermissions", "conflict", `"net" and "net.direct" cannot be requested together`)
 	}
 }
 
