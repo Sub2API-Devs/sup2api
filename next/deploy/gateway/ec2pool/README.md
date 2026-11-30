@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-11-30 起）：网关托管，单节点，网关 0.1.139、核心 0.1.320（本机构建）
+## 现状（2026-11-30 起）：网关托管，单节点，网关 0.1.139、核心 0.1.321（本机构建）
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,14 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-11-30 核心 0.1.321（无迁移，本机构建；内置 codex 0.3.0、grok_build 0.1.0、moderation 0.13.1，一等 socks5h）
+
+- 用户要求对齐 `touwaeriol/sup2api` 与 `Sub2API-Devs/sup2api` 的 `develop`（双父节点合并提交 `1ae824e0a`）并部署到 ec2pool。
+- 构建：`src321`（develop `1ae824e0a`），`stage/own-0.1.321/`（`LIVE_SCHEMA` = `SCHEMA` = `f8252885…5531`，最后迁移 `0126_topup.sql`，密钥 `sup2api-ec2pool-2026`，`PREV_TRUST_SHA256` `2214b9b9…03ad`），264 秒；清单 `7819a96124f065023f99d5d198fe6bc08498afa3ff5ba79a4e18a715958ea133`（amd64 `3c2637bc…1245`、arm64 `f57f2d88…9d7f`），rolling。核心 amd64 `sub2api` `200f0596…1337`；两个 Rust 辅助 CLI（`sub2api-codex-cli` 0.172.0、`sub2api-grok-cli` 1.0.45）双架构通过静态 TLS 检查并分别随 `codex-0.3.0.s2plugin`、`grok_build-0.1.0.s2plugin` 打包签名，内置集合新增 `grok_build 0.1.0`（默认启用），升级 `codex 0.3.0`（原 0.2.5）、`moderation 0.13.1`（原 0.13.0），其余版本不变。
+- 升级（`rel321/`，北京时间）：16:13:57 import，预检 primary-first-v1、只有 node-a、无阻断（expected_revision 30，在途请求 0），计划 `5b6e30e0743e45110b5f610735decc64` 16:14:35.4→16:14:44.6；`/readyz`（本机 18080 与公网 sslip）503 16:14:40.4→16:14:44.4 约 4 秒。
+- 核验：核心 0.1.321、网关 0.1.139；anthropic 0.4.0、codex 0.3.0、gemini 0.4.1、grok_build 0.1.0、moderation 0.13.1、openai 0.5.0 共 6 个启用插件全部 active、ready、restarts 0（16:14:50–16:14:54 内置同步自动批准 `exec` + `net.direct` 并完成升级与启用，5 个 install-only 插件保持未启用，`check-after.out`）；容器内 `sub2api-codex-cli serve --unix` 与 `sub2api-grok-cli serve --unix` 辅助进程常驻监听私有 Unix socket；`/account-types` 含 `codex_device`、`codex_oauth`、`grok_apikey`、`grok_device`、`grok_oauth`、`grok_sso`，`/platforms` 含 `grok_media`；自计划开始日志 ERROR 0、panic 0。分组 chatGPT 的 73 个 codex 账号仍为 disabled，未动。
+- 回滚：无迁移，可用 0.1.320 清单 `b0cd7367…3995` 建计划（插件只升不降；codex 0.3.0 与 grok_build 0.1.0 要求核心 >=0.1.321，若回退核心需先停用这两个插件）。
 
 ## 2026-11-30 核心 0.1.320（无迁移，本机构建；0.1.319 跳过）
 
