@@ -83,7 +83,7 @@ export default {
   title: 'Accounts',
   subtitle: 'Upstream accounts used by the gateway. Account types are declared by plugins; an account group can mix accounts of different types.',
   new: 'New account',
-  allTypes: 'All types',
+  typeFilter: { label: 'Type', search: 'Type', all: 'All types', clear: 'Clear filter', none: 'No matching type' },
   allStatus: 'All status',
   status: {
     active: 'Enabled',

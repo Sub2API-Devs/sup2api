@@ -82,7 +82,7 @@ export default {
   title: '账号',
   subtitle: '网关使用的上游账号。账号类型由插件声明，同一账号分组可以混放不同类型的账号。',
   new: '新建账号',
-  allTypes: '全部类型',
+  typeFilter: { label: '类型', search: '类型', all: '所有类型', clear: '清除筛选器', none: '没有匹配的类型' },
   allStatus: '全部状态',
   status: {
     active: '启用',
