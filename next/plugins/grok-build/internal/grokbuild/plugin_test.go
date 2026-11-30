@@ -419,8 +419,11 @@ func TestManifestAndLifecycleWithoutExecEnv(t *testing.T) {
 	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
 		t.Fatalf("exec scope = %v", perms["exec"].Scope)
 	}
-	if domains, ok := check.StringList(perms["net"].Scope, "domains"); !ok || !slices.Equal(domains, m.ExternalServices) {
-		t.Fatalf("net scope = %v, want %v", perms["net"].Scope, m.ExternalServices)
+	if nd, ok := perms["net.direct"]; !ok || len(nd.Scope) != 0 {
+		t.Fatalf("net.direct = %+v, ok=%v", nd, ok)
+	}
+	if _, hasNet := perms["net"]; hasNet {
+		t.Fatal("unexpected ordinary net permission on grok_build")
 	}
 
 	p, err := New(manifestBytes)

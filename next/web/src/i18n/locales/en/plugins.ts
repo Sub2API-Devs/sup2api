@@ -114,7 +114,8 @@ export default {
     ui_native: 'Native console UI',
     users_write: 'Modify users',
     db_core_read: 'Access tables outside the plugin',
-    exec: 'Run bundled helper executables'
+    exec: 'Run bundled helper executables',
+    net_direct: 'Direct outbound network access'
   },
 
   hpDesc: {
@@ -123,7 +124,8 @@ export default {
     fs_data: 'Read and write files in the data directory the core gives this plugin (on this node only). Without it the plugin can read or write no files at all.',
     broadcast: 'Broadcast messages to the instances of this plugin on other nodes (e.g. reload rules right after they change).',
     lock: 'Keep the instances of this plugin on different nodes from doing the same work at the same time (e.g. a scheduled sync). Its locks are invisible to other plugins.',
-    exec: 'Execute the approved helper binaries bundled inside this plugin package (under Landlock and memory watchdog limits).'
+    exec: 'Execute the approved helper binaries bundled inside this plugin package (under Landlock and memory watchdog limits).',
+    net_direct: 'Open outbound network sockets directly without kernel socket blocking (used by helper CLI processes that apply configured account proxies).'
   },
 
   hpWarn: {
@@ -132,7 +134,8 @@ export default {
     ledger_debit: 'The plugin can deduct user balance.',
     users_write: 'The plugin can create and modify users.',
     db_core_read: 'The plugin can access core tables directly, bypassing the core\'s APIs, as it asks.',
-    exec: 'The plugin can start its bundled helper binaries as subprocesses on each node.'
+    exec: 'The plugin can start its bundled helper binaries as subprocesses on each node.',
+    net_direct: 'The plugin and its helper subprocesses can open outbound network sockets directly without kernel socket blocking.'
   },
 
   fields: {

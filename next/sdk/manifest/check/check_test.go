@@ -146,9 +146,10 @@ func TestToolingMode(t *testing.T) {
 	}
 }
 
-// Platform plugins may request "net" and "exec" when they supervise a dedicated
-// CLI transport (e.g. codex, grok_build); exec binary templates must stay under
-// runtimes/ without path traversal.
+// Platform plugins cannot request tunnelled "net", and may request "net.direct"
+// together with "exec" when they supervise a dedicated CLI transport (e.g.
+// codex, grok_build); exec binary templates must stay under runtimes/ without
+// path traversal.
 func TestPlatformPluginNetAndExecPermissions(t *testing.T) {
 	m := minimal()
 	form := keyForm(m)
@@ -163,13 +164,51 @@ func TestPlatformPluginNetAndExecPermissions(t *testing.T) {
 		}},
 	}}
 	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
-	m.HostPermissions = append(m.HostPermissions,
-		manifest.HostPermission{ID: "platform.register"},
+	basePerms := append([]manifest.HostPermission{}, m.HostPermissions...)
+	basePerms = append(basePerms, manifest.HostPermission{ID: "platform.register"})
+
+	// Ordinary "net" is rejected on platform plugins.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
 		manifest.HostPermission{ID: "net", Scope: map[string]any{"domains": []any{"chatgpt.com"}}},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "platform_net" {
+		t.Fatalf("expected platform_net for ordinary net on platform plugin, got %v", c)
+	}
+
+	// "net.direct" without "exec" is rejected on platform plugins.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct"},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "missing_host_permission" {
+		t.Fatalf("expected missing_host_permission for net.direct without exec, got %v", c)
+	}
+
+	// "net.direct" takes no fake scope.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct", Scope: map[string]any{"domains": []any{"chatgpt.com"}}},
+		manifest.HostPermission{ID: "exec", Scope: map[string]any{"binaries": []any{"runtimes/{os}-{arch}/sub2api-codex-cli"}}},
+	)
+	if c := codes(Validate(m, nil, ValidateOptions{Tooling: true})); c["hostPermissions[2].scope"] != "unsupported" {
+		t.Fatalf("expected unsupported for scoped net.direct, got %v", c)
+	}
+
+	// "net" and "net.direct" cannot be combined.
+	nonPlat := minimal()
+	nonPlat.HostPermissions = append(nonPlat.HostPermissions,
+		manifest.HostPermission{ID: "net"},
+		manifest.HostPermission{ID: "net.direct"},
+	)
+	if c := codes(Validate(nonPlat, nil, ValidateOptions{Tooling: true})); c["hostPermissions"] != "conflict" {
+		t.Fatalf("expected conflict for net + net.direct, got %v", c)
+	}
+
+	// Valid "net.direct" + "exec" on platform plugin.
+	m.HostPermissions = append(append([]manifest.HostPermission{}, basePerms...),
+		manifest.HostPermission{ID: "net.direct"},
 		manifest.HostPermission{ID: "exec", Scope: map[string]any{"binaries": []any{"runtimes/{os}-{arch}/sub2api-codex-cli"}}},
 	)
 	if err := Validate(m, nil, ValidateOptions{Tooling: true}); err != nil {
-		t.Fatalf("valid platform net+exec: %v", codes(err))
+		t.Fatalf("valid platform net.direct+exec: %v", codes(err))
 	}
 
 	last := len(m.HostPermissions) - 1

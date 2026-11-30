@@ -995,24 +995,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		t.Fatalf("images generations upstream body: %s", imgWire.Body)
 	}
 
-	// Verify codex plugin holds exec + net grants and egress logs/domains recorded bridge traffic!
+	// Verify codex plugin holds exec + net.direct grants!
 	plgDetail := mustOK(http.MethodGet, "/plugins/codex", nil)
 	if plgDetail.Get(`grants.#(permission=="exec").status`).String() != "granted" ||
-		plgDetail.Get(`grants.#(permission=="net").status`).String() != "granted" {
-		t.Fatalf("expected exec and net grants on codex plugin, got %s", plgDetail.Get("grants").Raw)
-	}
-	egDeadline := time.Now().Add(10 * time.Second)
-	for {
-		egView := mustOK(http.MethodGet, "/plugins/codex/egress", nil)
-		hasChatGPT := egView.Get(`domains.#(host=="chatgpt.com").host`).String() == "chatgpt.com"
-		hasAuth := egView.Get(`domains.#(host=="auth.openai.com").host`).String() == "auth.openai.com"
-		if hasChatGPT && hasAuth && egView.Get("page.total").Int() >= 9 {
-			break
-		}
-		if time.Now().After(egDeadline) {
-			t.Fatalf("expected chatgpt.com and auth.openai.com in codex plugin egress logs/domains, got %s", egView.Raw)
-		}
-		time.Sleep(100 * time.Millisecond)
+		plgDetail.Get(`grants.#(permission=="net.direct").status`).String() != "granted" {
+		t.Fatalf("expected exec and net.direct grants on codex plugin, got %s", plgDetail.Get("grants").Raw)
 	}
 
 	// Verify passive 5h quota window sampled from X-Codex-Primary-* headers and all 4 gateway requests billed!

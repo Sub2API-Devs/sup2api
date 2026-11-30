@@ -11,7 +11,6 @@ import (
 // registered by active plugin instances during InitHost, implementing
 // core.PluginEgress without hardcoding any plugin or vendor logic in Core.
 type Router struct {
-	observer             core.PluginBridgeObserver
 	allowPrivateUpstream bool
 
 	mu       sync.RWMutex
@@ -25,17 +24,16 @@ var (
 )
 
 // NewRouter constructs a dynamic plugin transport router.
-func NewRouter(observer core.PluginBridgeObserver, allowPrivateUpstream bool) *Router {
+func NewRouter(allowPrivateUpstream bool) *Router {
 	return &Router{
-		observer:             observer,
 		allowPrivateUpstream: allowPrivateUpstream,
 		byPlugin:             make(map[string]*Endpoint),
 	}
 }
 
 // RegisterUpstreamTransport implements core.UpstreamTransportRegistry.
-func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport, policy func() core.EgressPolicy) (func(), error) {
-	ep, err := r.Register(pluginKey, ut, policy)
+func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (func(), error) {
+	ep, err := r.Register(pluginKey, ut)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +43,10 @@ func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.Upstre
 // Register installs a transport endpoint for pluginKey. Returning the created
 // *Endpoint lets the caller pass it back to Unregister so a newer process
 // generation is never removed by an older process shutting down.
-func (r *Router) Register(pluginKey string, ut *pluginv1.UpstreamTransport, policy func() core.EgressPolicy) (*Endpoint, error) {
+func (r *Router) Register(pluginKey string, ut *pluginv1.UpstreamTransport) (*Endpoint, error) {
 	ep, err := NewEndpoint(EndpointOptions{
 		PluginKey:            pluginKey,
 		Transport:            ut,
-		Observer:             r.observer,
-		Policy:               policy,
 		AllowPrivateUpstream: r.allowPrivateUpstream,
 	})
 	if err != nil {

@@ -229,7 +229,7 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	if err := b.startEgress(); err != nil {
 		return nil, err
 	}
-	b.cliTransports = clitransport.NewRouter(b.egress, cfg.AllowPrivateUpstream)
+	b.cliTransports = clitransport.NewRouter(cfg.AllowPrivateUpstream)
 	b.stopper.add("cli-transports", func(context.Context) { _ = b.cliTransports.Close() })
 	b.acc = account.New(account.Deps{
 		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,

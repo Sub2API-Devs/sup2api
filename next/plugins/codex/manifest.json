@@ -221,8 +221,8 @@
       "reason": { "en": "The account form (CodexAuthForm) that runs the device code and Sign in with Codex flows, the official usage reset decoration and detail tab of the accounts (CodexResetBadge, CodexResetTab), and the settings form (CodexSettings)", "zh": "执行设备码登录与 Sign in with Codex 流程的账号表单（CodexAuthForm），账号的官方重置次数装饰、详情标签页（CodexResetBadge、CodexResetTab），以及设置表单（CodexSettings）" } },
     { "id": "exec", "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-codex-cli"] },
       "reason": { "en": "Start the bundled sub2api-codex-cli helper process to align TLS and HTTP transport fingerprints with the official Codex CLI", "zh": "启动随包附带的 sub2api-codex-cli 辅助进程，使出站 TLS 与 HTTP 传输指纹对齐官方 Codex CLI" } },
-    { "id": "net", "scope": { "domains": ["auth.openai.com", "chatgpt.com"] },
-      "reason": { "en": "Connect to OpenAI authorization and ChatGPT Codex upstream endpoints through the account's configured proxy", "zh": "经账号配置的代理访问 OpenAI 授权与 ChatGPT Codex 上游端点" } }
+    { "id": "net.direct",
+      "reason": { "en": "Allow the bundled sub2api-codex-cli helper to open direct outbound connections to OpenAI authorization and ChatGPT Codex upstream endpoints (automatically applying the account's configured proxy) so native TLS and HTTP/2 fingerprints are preserved", "zh": "允许随包附带的 sub2api-codex-cli 辅助进程直接建立发往 OpenAI 授权与 ChatGPT Codex 上游端点的外部连接（自动应用账号配置的代理），以保持官方原生 TLS/HTTP2 指纹" } }
   ],
 
   "externalServices": ["auth.openai.com", "chatgpt.com"]

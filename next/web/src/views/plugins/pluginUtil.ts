@@ -42,7 +42,8 @@ export const HOST_PERMISSION_RISK: Record<string, Risk> = {
   'ui.native': 'critical',
   'users.write': 'critical',
   'db.core_read': 'critical',
-  exec: 'critical'
+  exec: 'critical',
+  'net.direct': 'critical'
 }
 
 export const RISK_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }

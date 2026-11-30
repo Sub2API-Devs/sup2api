@@ -46,15 +46,21 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 		}
 		perms[hp.ID] = hp
 	}
-	for _, id := range []string{"platform.register", "gateway.endpoint", "routes.admin", "kv", "lock", "ui.native", "exec", "net"} {
+	for _, id := range []string{"platform.register", "gateway.endpoint", "routes.admin", "kv", "lock", "ui.native", "exec", "net.direct"} {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("missing host permission %q", id)
 		}
 	}
+	if _, ok := perms["net"]; ok {
+		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
+	}
+	if len(perms) != 8 {
+		t.Errorf("host permissions = %v", perms)
+	}
 	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
 		t.Errorf("exec scope = %v", perms["exec"].Scope)
 	}
-	if domains, ok := check.StringList(perms["net"].Scope, "domains"); !ok || !slices.Equal(domains, m.ExternalServices) {
-		t.Errorf("net scope = %v, want %v", perms["net"].Scope, m.ExternalServices)
+	if len(perms["net.direct"].Scope) != 0 {
+		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
 	}
 }

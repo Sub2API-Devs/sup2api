@@ -1,6 +1,6 @@
 # Grok Build 插件与 `sub2api-grok-cli` 传输桥
 
-本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.0`，`hostCompat: ">=0.1.305 <0.2.0"`）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过 `exec` + `net` 宿主权限与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
+本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.0`，`hostCompat: ">=0.1.305 <0.2.0"`）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
 
 ## 1. 账号类型与授权方式
 

@@ -2,10 +2,8 @@
 // local transport bridges declared via InitHostResponse.upstream_transport.
 //
 // Core owns no vendor-specific TLS, HTTP/2, or header logic here: each plugin
-// granted "exec" and "net" supervises its own helper binary and exposes a
-// private Unix domain socket (or loopback TCP listener in local dev/tests),
-// while Core enforces egress permissions, domain allowlists, SSRF rules, and
-// plugin_egress_logs accounting before every request.
+// granted "exec" and "net.direct" supervises its own helper binary and exposes
+// a private Unix domain socket (or loopback TCP listener in local dev/tests).
 package clitransport
 
 import (
@@ -26,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -180,8 +177,6 @@ type Endpoint struct {
 	addr                 string
 	token                string
 	zstd                 *compiledZstd
-	observer             core.PluginBridgeObserver
-	policy               func() core.EgressPolicy
 	allowPrivateUpstream bool
 	client               *http.Client
 }
@@ -190,8 +185,6 @@ type Endpoint struct {
 type EndpointOptions struct {
 	PluginKey            string
 	Transport            *pluginv1.UpstreamTransport
-	Observer             core.PluginBridgeObserver
-	Policy               func() core.EgressPolicy
 	AllowPrivateUpstream bool
 }
 
@@ -238,8 +231,6 @@ func NewEndpoint(opts EndpointOptions) (*Endpoint, error) {
 		addr:                 addr,
 		token:                token,
 		zstd:                 zc,
-		observer:             opts.Observer,
-		policy:               opts.Policy,
 		allowPrivateUpstream: opts.AllowPrivateUpstream,
 		client:               execfetch.NoRedirects(&http.Client{Transport: tr}),
 	}, nil
@@ -304,35 +295,11 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%s transport: nil request URL", rt.ep.pluginKey)
 	}
 
-	// Check egress policy ("the way out first") before reading request body bytes.
-	finishBridge := func(error, int64, int64) {}
-	if rt.ep.observer != nil {
-		var pol core.EgressPolicy
-		if rt.ep.policy != nil {
-			pol = rt.ep.policy()
-		}
-		var err error
-		finishBridge, err = rt.ep.observer.OpenBridge(
-			req.Context(),
-			rt.ep.pluginKey,
-			pol,
-			req.URL.Scheme,
-			req.URL.Hostname(),
-			targetPort(req.URL),
-			rt.proxyURL != "",
-			rt.ep.allowPrivateUpstream,
-		)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	var rawBody []byte
 	if req.Body != nil && req.Body != http.NoBody {
 		var err error
 		rawBody, err = io.ReadAll(req.Body)
 		if err != nil {
-			finishBridge(err, 0, 0)
 			return nil, fmt.Errorf("read request body: %w", err)
 		}
 	}
@@ -345,7 +312,6 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		bodyToSend = rt.ep.zstd.compress(rawBody)
 		headers = append(headers, [2]string{"Content-Encoding", "zstd"})
 	}
-	bytesOut := int64(len(bodyToSend))
 
 	spec := httpRequestSpec{
 		Method:            req.Method,
@@ -369,7 +335,6 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	metaHeader, err := encodeBridgeMeta(spec)
 	if err != nil {
-		finishBridge(err, 0, 0)
 		return nil, err
 	}
 
@@ -387,11 +352,8 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		loopCancel()
 		if req.Context().Err() != nil {
-			cause := context.Cause(req.Context())
-			finishBridge(cause, 0, 0)
-			return nil, cause
+			return nil, context.Cause(req.Context())
 		}
-		finishBridge(err, 0, 0)
 		return nil, err
 	}
 
@@ -399,13 +361,9 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = bridgeResp.Body.Close()
 		loopCancel()
 		bErr := errors.New(errText)
-		sentBytes := bytesOut
-		if isPreWriteBridgeError(errText) {
-			sentBytes = 0
-		} else {
+		if !isPreWriteBridgeError(errText) {
 			notifyWroteRequest(req.Context(), bErr)
 		}
-		finishBridge(bErr, 0, sentBytes)
 		return nil, bErr
 	}
 
@@ -415,53 +373,43 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		_ = bridgeResp.Body.Close()
 		loopCancel()
-		finishBridge(err, 0, bytesOut)
 		return nil, err
 	}
 
 	upHeader := restoreHeaders(respMeta.Headers)
-	tracked := &trackedBridgeBody{
-		ReadCloser: bridgeResp.Body,
-		bytesOut:   bytesOut,
-		cancel:     loopCancel,
-		finish:     finishBridge,
-	}
-	bodyReader := io.ReadCloser(tracked)
+	baseBody := &bridgeBody{ReadCloser: bridgeResp.Body, cancel: loopCancel}
+	bodyReader := io.ReadCloser(baseBody)
 
 	uncompressed := false
 	if !callerHadAcceptEncoding {
 		switch strings.ToLower(strings.TrimSpace(upHeader.Get("Content-Encoding"))) {
 		case "gzip":
-			gz, gzErr := gzip.NewReader(tracked)
+			gz, gzErr := gzip.NewReader(baseBody)
 			if gzErr != nil {
-				tracked.recordErr(gzErr)
-				_ = tracked.Close()
+				_ = baseBody.Close()
 				return nil, fmt.Errorf("gzip response reader: %w", gzErr)
 			}
 			bodyReader = &decodedBodyReader{
-				Reader:  gz,
-				tracked: tracked,
+				Reader: gz,
 				closeFn: func() error {
 					_ = gz.Close()
-					return tracked.Close()
+					return baseBody.Close()
 				},
 			}
 			upHeader.Del("Content-Encoding")
 			upHeader.Del("Content-Length")
 			uncompressed = true
 		case "zstd":
-			zr, zsErr := zstd.NewReader(tracked)
+			zr, zsErr := zstd.NewReader(baseBody)
 			if zsErr != nil {
-				tracked.recordErr(zsErr)
-				_ = tracked.Close()
+				_ = baseBody.Close()
 				return nil, fmt.Errorf("zstd response reader: %w", zsErr)
 			}
 			bodyReader = &decodedBodyReader{
-				Reader:  zr,
-				tracked: tracked,
+				Reader: zr,
 				closeFn: func() error {
 					zr.Close()
-					return tracked.Close()
+					return baseBody.Close()
 				},
 			}
 			upHeader.Del("Content-Encoding")
@@ -523,16 +471,6 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-func targetPort(u *url.URL) int {
-	if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-		return p
-	}
-	if strings.EqualFold(u.Scheme, "http") {
-		return 80
-	}
-	return 443
 }
 
 func parseHTTPVersion(ver string) (proto string, major, minor int) {
@@ -654,69 +592,27 @@ func isPreWriteBridgeError(msg string) bool {
 	return false
 }
 
-type trackedBridgeBody struct {
+type bridgeBody struct {
 	io.ReadCloser
-	bytesIn  atomic.Int64
-	bytesOut int64
-	readErr  atomic.Value
-	cancel   context.CancelFunc
-	finish   func(err error, bytesIn, bytesOut int64)
-	once     sync.Once
+	cancel context.CancelFunc
+	once   sync.Once
 }
 
-func (b *trackedBridgeBody) recordErr(err error) {
-	if err != nil && !errors.Is(err, io.EOF) {
-		b.readErr.CompareAndSwap(nil, err)
-	}
-}
-
-func (b *trackedBridgeBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
-		b.bytesIn.Add(int64(n))
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		b.recordErr(err)
-		b.complete()
-	}
-	return n, err
-}
-
-func (b *trackedBridgeBody) Close() error {
+func (b *bridgeBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.complete()
-	return err
-}
-
-func (b *trackedBridgeBody) complete() {
 	b.once.Do(func() {
-		var rErr error
-		if v := b.readErr.Load(); v != nil {
-			rErr = v.(error)
-		}
-		if b.finish != nil {
-			b.finish(rErr, b.bytesIn.Load(), b.bytesOut)
-		}
 		if b.cancel != nil {
 			b.cancel()
 		}
 	})
+	return err
 }
 
 type decodedBodyReader struct {
 	io.Reader
-	tracked *trackedBridgeBody
 	closeFn func() error
 	once    sync.Once
 	err     error
-}
-
-func (d *decodedBodyReader) Read(p []byte) (int, error) {
-	n, err := d.Reader.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		d.tracked.recordErr(err)
-	}
-	return n, err
 }
 
 func (d *decodedBodyReader) Close() error {

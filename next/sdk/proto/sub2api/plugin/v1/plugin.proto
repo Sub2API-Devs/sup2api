@@ -51,7 +51,7 @@ message InitHostResponse {
   bool ready = 1;
   string message = 2;
   // Optional plugin-owned local HTTP transport bridge (for plugins granted both
-  // "exec" and "net" that supervise a dedicated helper CLI process).
+  // "exec" and "net.direct" that supervise a dedicated helper CLI process).
   UpstreamTransport upstream_transport = 3;
 }
 

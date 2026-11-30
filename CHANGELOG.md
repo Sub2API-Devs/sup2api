@@ -8,11 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 插件自定义上游传输桥（`exec` + `net`）与 Grok Build / Codex 官方 CLI 全链路对齐（核心、SDK、控制台、打包工具、codex 0.3.0、grok_build 0.1.0；无迁移）
+### 插件自定义上游传输桥（`exec` + `net.direct`）与 Grok Build / Codex 官方 CLI 全链路对齐（核心、SDK、控制台、打包工具、codex 0.3.0、grok_build 0.1.0；无迁移）
 
 - **通用插件自定义传输桥与核心零厂商耦合**：
-  - 核心移除 `codextransport`、`groktransport` 及 `gateway.WebSocketDialer`，仅提供完全中立的 `clitransport.Router` 与 `InitHostResponse.upstream_transport`（含声明式 `ZstdCompressionRule`）；常规平台插件推荐且默认继续使用核心内置 HTTP 客户端（无需申请 `exec` 或 `net`）。
-  - 新增极高风险宿主权限 `exec`（`scope.binaries` 限定 `runtimes/` 下随包辅助二进制，控制台补齐风险等级与中英文审查提示）并允许确需原生 TLS 指纹 / HTTP2 帧行为的平台插件同时声明 `exec` 与 `net`（`scope.domains`）：插件通过 `sdk/pluginsdk/clibridge` 自托管随 `.s2plugin` 分发的辅助 CLI（Linux 优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket 并在崩溃时自动重拉，Landlock 按白名单精确放行获批二进制与系统动态加载库）；每次请求进入桥接层前由核心 `egress.Provider.OpenBridge` 强制执行 `net` 授权、插件域名白名单、全局 `PluginNetworkAccess`、核心地址与 SSRF 校验，并完整记入 `plugin_egress_logs` 与 `plugin_egress_domains`。
+  - 核心移除 `codextransport`、`groktransport` 及 `gateway.WebSocketDialer`，仅提供完全中立的 `clitransport.Router` 与 `InitHostResponse.upstream_transport`（含声明式 `ZstdCompressionRule`）；常规平台插件推荐且默认继续使用核心内置 HTTP 客户端（无需申请 `exec` 或 `net.direct`；平台插件不得申请普通 `net`，清单检查报 `platform_net`）。
+  - 新增极高风险宿主权限 `exec`（`scope.binaries` 限定 `runtimes/` 下随包辅助二进制）与 `net.direct`（无 `scope`；两项均为 `RiskCritical`，由持有 `plugin:grant:critical` 权限的用户批准，控制台补齐风险等级与中英文审查提示）：普通 `net`（`RiskHigh`）受 Linux 内核 `seccomp` 严格禁死直连外部套接字，只能经核心 `EgressService` 隧道出网并记录出口日志；`net.direct` 放开内核 `seccomp` 对外部套接字（`AF_INET`/`AF_INET6`）的封锁，允许插件及其随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理（账号要求代理而代理不可用时核心仍保持 fail-closed 拒绝）；自定义上游传输桥 `InitHostResponse.upstream_transport` 要求同时获授 `exec` 与 `net.direct`，插件通过 `sdk/pluginsdk/clibridge` 自托管随 `.s2plugin` 分发的辅助 CLI（Linux 优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket 并在崩溃时自动重拉，Landlock 按白名单精确放行获批二进制与系统动态加载库）。
   - `sub2api-plugin pack` 新增 `--require-exec-helpers` / `--exec-platforms`，将 `sub2api-codex-cli` 与 `sub2api-grok-cli` 直接打包进各自 `.s2plugin` 的 `runtimes/linux-{amd64,arm64}/` 并纳入 Ed25519 签名（不再放入核心 `$OUT/bin/`），核心发布工具 `sub2api-release pack` 按包内清单通用校验 `exec` 辅助二进制归档非空。规则见 CONTRACTS §43.8、§124.1、§131.1。
 - **Grok Build 0.1.0 插件与 `sub2api-grok-cli`（`next/grok-cli`）**：
   - 新增内置平台插件 `next/plugins/grok-build`（清单键 `grok_build` 0.1.0，`hostCompat` `>=0.1.305 <0.2.0`，含原生 Vue 3 管理界面 `GrokBuildAuthForm` / `GrokBuildSettings` / `GrokBuildBillingTab`）及随包 Rust 传输工具 `sub2api-grok-cli`：完整对齐官方 `xai-org/grok-build` v`1.0.45` 的 `rustls 0.23` TLS 栈（含进程级 `OnceLock` 缓存 `GROK_EXTRA_CA_BUNDLE`、1 MiB 上限与损坏证书跳过）、HTTP/2 keepalive 与单次请求级 HTTP/1.1 回退、账号级连接池与 Cookie 隔离，以及发往 `cli-chat-proxy.grok.com` 且 >= 64 KiB JSON 请求体的 2 MiB 窗口流式 Zstandard level 3 压缩。

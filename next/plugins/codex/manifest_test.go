@@ -47,7 +47,7 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Host permissions exec and upstream_transport require core >= 0.1.305.
+	// Host permissions exec, net.direct, and upstream_transport require core >= 0.1.305.
 	if m.HostCompat != ">=0.1.305 <0.2.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
@@ -156,10 +156,13 @@ func TestManifestShape(t *testing.T) {
 		perms[perm.ID] = perm
 	}
 	// No account grant: the plugin receives its own accounts (CONTRACTS §124).
-	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "routes.admin", "ui.native", "exec", "net"} {
+	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "routes.admin", "ui.native", "exec", "net.direct"} {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("host permission %s missing", id)
 		}
+	}
+	if _, ok := perms["net"]; ok {
+		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
 	}
 	if len(perms) != 8 {
 		t.Errorf("host permissions = %v", perms)
@@ -170,8 +173,8 @@ func TestManifestShape(t *testing.T) {
 	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-codex-cli"}) {
 		t.Errorf("exec scope = %v", perms["exec"].Scope)
 	}
-	if domains, ok := check.StringList(perms["net"].Scope, "domains"); !ok || !slices.Equal(domains, []string{"auth.openai.com", "chatgpt.com"}) {
-		t.Errorf("net scope = %v", perms["net"].Scope)
+	if len(perms["net.direct"].Scope) != 0 {
+		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
 	}
 	if !slices.Equal(m.ExternalServices, []string{"auth.openai.com", "chatgpt.com"}) {
 		t.Errorf("externalServices = %v", m.ExternalServices)

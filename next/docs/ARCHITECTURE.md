@@ -662,8 +662,8 @@ stateDiagram-v2
 |---|---|
 | 🟢 低 | `kv`、`config`、`log`、`broadcast`、`secrets`（§72.2）、`prices`（只读按模型价格试算费用，§72.13.1） |
 | 🟡 中 | `routes.admin`、`routes.user`、`events`、`jobs`、`ui.menu`、`ui.iframe`、`authz.read`（`AuthzCheck` 查询非本插件的权限 key）、`lock`（CONTRACTS §27.3）、`fs.data`（读写本插件的数据目录，不授予时插件不能读写任何文件，CONTRACTS §43.8） |
-| 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
-| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4）、`exec`（执行随包附带的 `scope.binaries` 辅助二进制，CONTRACTS §43.8、§131.1） |
+| 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下；内核 seccomp 禁死直连外部套接字，只能经核心 `EgressService` 隧道出网，平台插件不得申请）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
+| 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4）、`exec`（执行随包附带的 `scope.binaries` 辅助二进制，CONTRACTS §43.8、§131.1）、`net.direct`（无 `scope`；放开内核 seccomp 对 `AF_INET`/`AF_INET6` 外部套接字的封锁，允许插件及其随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理，CONTRACTS §43.8、§131.1） |
 
 - 高和极高风险需要逐项勾选；极高风险只能由拥有 `plugin:grant:critical` 的用户批准（2026-10-05 起不再要求再次输入密码，CONTRACTS §3.3）
 - 批准结果写入 `plugin_permission_grants(plugin_key, permission, scope, status, plugin_version, manifest_hash, granted_by, granted_at)`；管理员可以把范围改得比申请的更小（比如入账上限）
@@ -1258,11 +1258,11 @@ http.Get / GORM（Host.DB）/ redis …
 插件由核心二进制的隐藏子命令 `sub2api plugin-exec` 启动，它在 `execve` 插件之前：
 
 1. `prctl(PR_SET_NO_NEW_PRIVS)`，设置 rlimit、`oom_score_adj`、nice（见第 10 章）
-2. Landlock（CONTRACTS §43.8，默认开启）：按内核支持的版本处理全部文件权限、抽象 unix socket 与信号作用域、路径型 unix socket、严格网络下的 TCP/UDP 端口，只放行插件二进制、go-plugin 的 socket 目录、`/dev/null`、时区文件，以及获授 `fs.data` 时的数据目录、获授 `net` 时的 CA 证书
-3. 加载 seccomp 规则：拒绝 `socket(AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK)`、`io_uring_setup`、`ptrace`、`mount` 等；允许 `AF_UNIX`
+2. Landlock（CONTRACTS §43.8，默认开启）：按内核支持的版本处理全部文件权限、抽象 unix socket 与信号作用域、路径型 unix socket、严格网络（未获授 `net.direct`）下的 TCP/UDP 端口，只放行插件二进制、go-plugin 的 socket 目录、`/dev/null`、时区文件，以及获授 `fs.data` 时的数据目录、获授 `exec` 时的获批随包辅助二进制与系统动态加载库、获授 `net` 或 `net.direct` 时的 CA 证书（获授 `net.direct` 时另放行 `/etc/resolv.conf`、`/etc/hosts`、`/etc/nsswitch.conf`）
+3. 加载 seccomp 规则：未获授 `net.direct` 时拒绝 `socket(AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK)`（获授极高风险 `net.direct` 时放开 `AF_INET / AF_INET6` 以允许插件及其随包辅助 CLI 直接建立外部连接，仍拒绝 `AF_PACKET / AF_NETLINK`）、`io_uring_setup`、`ptrace`、`mount` 等；允许 `AF_UNIX`
 4. `execve` 插件二进制
 
-效果：插件只能通过 unix socket 与核心通信，**所有对外连接只能经过出口隧道**，自己建立的 TCP/UDP 连接会被内核拒绝；不申请 `fs.data` 的插件读写不了任何文件（包括同一系统用户的网关管理令牌），内核 6.12 起连不到沙箱外的抽象 socket、发不了信号，7.1 起连不到自己 socket 目录之外的路径型 socket。内核缺的层照常启动插件，核心启动时逐层记 WARN，节点页显示。不需要 root。
+效果：常规插件只能通过 unix socket 与核心通信，**所有对外连接只能经过出口隧道**，自己建立的 TCP/UDP 连接会被内核拒绝（仅获授极高风险 `net.direct` 的插件放开外部套接字供随包 CLI 直连并自动应用账号代理，CONTRACTS §131.1）；不申请 `fs.data` 的插件读写不了任何文件（包括同一系统用户的网关管理令牌），内核 6.12 起连不到沙箱外的抽象 socket、发不了信号，7.1 起连不到自己 socket 目录之外的路径型 socket。内核缺的层照常启动插件，核心启动时逐层记 WARN，节点页显示。不需要 root。
 
 | 配置 | 默认值 |
 |---|---|
@@ -1600,13 +1600,13 @@ next/
 │   ├── proto/sub2api/plugin/v1/*.proto
 │   ├── gen/  manifest/  protocol/  pkgsig/
 │   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、测试工具
-│   │   └── clibridge/             # 获授 exec+net 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
+│   │   └── clibridge/             # 获授 exec+net.direct 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
 │   ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
 │   └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
 ├── plugins/                       # 官方插件，每个是独立 Go module；released.json 记录线上版本
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
 │   ├── newapi/  sub2api/  typesafe/
-│   ├── codex/  grok-build/        # 含 ui/native 及随包 CLI 传输桥（exec + net）
+│   ├── codex/  grok-build/        # 含 ui/native 及随包 CLI 传输桥（exec + net.direct）
 │   ├── dynweight/  guard/  moderation/   # 含 ui/native
 │   └── mailer/  payment/
 ├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖

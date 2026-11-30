@@ -310,9 +310,8 @@
       "reason": { "en": "Start the bundled sub2api-grok-cli helper process to align rustls HTTP/2 and zstd transport with official Grok Build", "zh": "启动随包附带的 sub2api-grok-cli 辅助进程，使出站 rustls HTTP/2 与 zstd 传输栈对齐官方 Grok Build" }
     },
     {
-      "id": "net",
-      "scope": { "domains": ["cli-chat-proxy.grok.com", "api.x.ai", "us-east-1.api.x.ai", "us-west-2.api.x.ai", "eu-west-1.api.x.ai", "auth.x.ai", "accounts.x.ai"] },
-      "reason": { "en": "Connect to xAI and Grok Build authorization, API, and billing endpoints through the account's configured proxy", "zh": "经账号配置的代理访问 xAI 与 Grok Build 授权、接口及账单端点" }
+      "id": "net.direct",
+      "reason": { "en": "Allow the bundled sub2api-grok-cli helper to open direct outbound connections to xAI and Grok Build authorization, API, and billing endpoints (automatically applying the account's configured proxy) so official rustls TLS and HTTP/2 fingerprints are preserved", "zh": "允许随包附带的 sub2api-grok-cli 辅助进程直接建立发往 xAI 与 Grok Build 授权、接口及账单端点的外部连接（自动应用账号配置的代理），以保持官方 rustls TLS/HTTP2 指纹" }
     }
   ],
 

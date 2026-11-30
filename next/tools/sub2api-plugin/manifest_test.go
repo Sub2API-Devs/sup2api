@@ -41,7 +41,7 @@ func TestPluginsStartAtTheFirstCoreOfTheProtocol(t *testing.T) {
 			}
 		}
 		minCore := firstCore
-		if slices.ContainsFunc(m.HostPermissions, func(hp manifest.HostPermission) bool { return hp.ID == "exec" }) && firstExecCore.GreaterThan(minCore) {
+		if slices.ContainsFunc(m.HostPermissions, func(hp manifest.HostPermission) bool { return hp.ID == "exec" || hp.ID == "net.direct" }) && firstExecCore.GreaterThan(minCore) {
 			minCore = firstExecCore
 		}
 		if len(lower) != 1 {
