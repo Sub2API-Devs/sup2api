@@ -13,7 +13,8 @@ const base = props.view === 'account' ? '/account-usage' : '/usage'
 // The page owns the header and the refresh button, which sits in the search
 // bar (#actions) rather than on a row of its own; the records component
 // follows `revision` and reports its loading state, so no ref reaches into
-// its methods.
+// its methods. The operators' request log (/usage) shows every search field
+// at once rather than behind More filters.
 const revision = ref(0)
 const loading = ref(false)
 function refresh() {
@@ -24,7 +25,7 @@ function refresh() {
 <template>
   <div>
     <SPageHeader :title="t(view === 'account' ? 'usage.accountTitle' : 'usage.title')" :description="t(view === 'account' ? 'usage.accountDescription' : 'usage.description')" />
-    <UsageRecords v-model:loading="loading" :revision="revision" :list-path="base" :summary-path="`${base}/summary`" :view="view">
+    <UsageRecords v-model:loading="loading" :revision="revision" :list-path="base" :summary-path="`${base}/summary`" :view="view" :expand-filters="view === 'all'">
       <template #actions>
         <SButton size="sm" :loading="loading" icon="refresh" @click="refresh">{{ t('common.refresh') }}</SButton>
       </template>
