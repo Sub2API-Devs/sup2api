@@ -84,7 +84,7 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
 - 一次请求上的超时和大小上限只有管理员配置的（请求体上限、上游超时、钩子和热路径超时等），加上安全、钱算对和防止崩溃的检查；不要在请求路径上加写死的超时、大小或次数上限（所有者决定，完整列表见 CONTRACTS §112.16）。
 - 平台插件（声明账号类型的插件）都是有进程的代码插件，没有只有清单的插件。每个网关请求只有一条路径（CONTRACTS §112）：核心做完协议转换和运营方的改写，把完整请求体交给账号类型插件的 `PlatformService.Execute`；插件构造最终请求，经 `HostService.RelayUpstream` 交给核心的 HTTP 客户端发出（常规插件不开套接字，账号代理、SSRF、超时、运营方的请求头设置由核心强制；插件随 `Account` 收到账号的凭证和代理详情，但代理只是数据，不得用于自行联网，CONTRACTS §124；确需原生 TLS 指纹 / HTTP2 帧行为的特例见 CONTRACTS §143–§144 极高风险 `exec` + `net.direct` 随包传输桥——平台插件不得申请普通 `net`，`net.direct` 放开内核 `seccomp` 外部套接字封锁，由随包辅助 CLI 直接建立外部连接并自动应用核心经 `clitransport` 下发的账号代理）；用量与任务事实只在 `Execute` / `Monitor` 的返回值里。插件写法、`sdk/pluginsdk/standard` 库、`jsonedit`、一致性套件见 `next/docs/PLUGIN-DEVELOPMENT.md`。
 - 平台插件必须遵守全部系统设置：每项设置在 HTTP 与 WebSocket 两种传输上由谁生效、插件要配合什么，见 `next/docs/PLUGIN-DEVELOPMENT.md` 第 5 节，改动相关行为时同步它。
-- 内置插件随核心升级（CONTRACTS §37）。**插件内容变了必须升版本号**：版本记录只在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135），`pack` 把源码摘要写进包里的 `source.json`，登记时记成版本的 `source_digest`；CI 的 `sub2api-plugin released-check` 对照测试频道的索引（`index-develop`），某个插件的清单版本已经登记、源码摘要却变了就失败。升了版本的清单一合进 develop，`plugin-release.yml` 就把它打包发成 GitHub Release（tag `plugin-<key>-v<版本>`，发过的版本不再改），所以内容定了再升版本；之后用 `sub2api-plugin registry add-version` 生成版本文件，向 sup2api-plugin 的 `develop` 提 PR 登记。
+- 内置插件随核心升级（CONTRACTS §37）。**插件内容变了必须升版本号**：版本记录只在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135），`pack` 把源码摘要写进包里的 `source.json`，登记时记成版本的 `source_digest`；CI 的 `sub2api-plugin released-check` 对照商店正式与测试频道的索引（`index-main`、`index-develop`），某个插件的清单版本已经登记、源码摘要却变了就失败。升了版本的清单一合进 `main`，`plugin-release.yml` 就把它打包发成 GitHub Release（tag `plugin-<key>-v<版本>`，发过的版本不再改），所以内容定了再升版本；之后用 `sub2api-plugin registry add-version` 生成版本文件，向 sup2api-plugin 的 `develop` 提 PR 登记（验证后晋级至 `main`）。
 - Host API 版本在 `runtime-contract.HostAPIVersion`（现为 10），`sdk/protocol.HostAPIVersion` 就定义为它。插件线协议是 `sdk/protocol.ProtocolVersion`（现为 2）：改了不兼容的插件契约就升它，旧插件包在握手和清单检查时以同一条信息被拒绝（CONTRACTS §112.10）。
 
 ### 网关与托管升级（CONTRACTS §33、§34、§39、§82、§102）
@@ -150,7 +150,7 @@ cd next/gateway && go test -race -count=1 ./...          # 控制器测试需要
 cd next/runtime-contract && go test -race -count=1 ./...
 cd next/sdk && go test -count=1 ./...                    # 含 pgdb 的 TestNoRawSQL、TestNoPgxImports
 cd next/tools/sub2api-plugin && go test -count=1 ./...   # 含 TestDBCheck、TestReleasedCheck
-cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-develop/index.json   # 读不到索引只警告，CI 加 --strict
+cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-main/index.json   # 读不到索引只警告，CI 加 --strict（同时核对 index-main 与 index-develop）
 cd next/plugins/<name> && go test -count=1 ./...
 ```
 
@@ -188,11 +188,11 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 
 ## Git 流程
 
-- 开发分支是 `develop`。新工作从 `develop` 开分支，在 `git worktree` 里做，完成后合回 `develop`；不要在主工作区里切来切去，也不要直接在 `main` 上开发。
+- 主维护与开发分支是 `main`（主仓库 `touwaeriol/sup2api`）。新工作从 `main` 开分支，在 `git worktree` 里做，完成后合回 `main`；不要在主工作区里切来切去。
 - 提交时写明路径（`git add next/server/internal/authz/...`），不要用 `git add -A`。工作区里有别人的改动时不要一起提交；生成物、构建产物、`server/web/dist` 的改动不要提交。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。
-- 上游 `Sub2API-Devs/sup2api` 只在用户明确要求时同步，同步一律走 PR，不直接推送。
+- `Sub2API-Devs/sup2api` 只在用户明确要求时同步。
 - 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
 
 ## 读代码从哪里开始
