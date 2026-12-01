@@ -88,3 +88,114 @@ func TestUploadPlatformCheck(t *testing.T) {
 		t.Fatalf("recorded %s artifacts %+v %v", v.PackageSha256, got, err)
 	}
 }
+
+// storeVersion is guard 0.1.0 as a store version with a package for host and
+// for other: the packages and the upload options of a market install.
+func storeVersion(host, other string) (hostPkg, otherPkg []byte, opt UploadOptions) {
+	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
+	hostPkg, otherPkg = pkgtest.Zip(pkgtest.FilesFor(m, host)), pkgtest.Zip(pkgtest.FilesFor(m, other))
+	arts := pkg.Artifacts{
+		host:  {URL: "https://x/" + host, SHA256: pkg.SHA256Hex(hostPkg), Size: int64(len(hostPkg))},
+		other: {URL: "https://x/" + other, SHA256: pkg.SHA256Hex(otherPkg), Size: int64(len(otherPkg))},
+	}
+	indexed := &pkg.IndexedPublisher{Name: "sub2api", Trust: pkg.TrustOfficial, Status: pkg.PublisherActive}
+	return hostPkg, otherPkg, UploadOptions{Source: "market:1", PackageURL: "https://x/" + host, Indexed: indexed, Artifacts: arts}
+}
+
+// otherNode makes e's service a node of platform (its own package).
+func otherNode(e *env, platform string) {
+	e.svc.opt.GOOS, e.svc.opt.GOARCH, _ = manifest.SplitPlatform(platform)
+}
+
+// hostAndOther are this host's platform and the other store platform.
+func hostAndOther() (string, string) {
+	host := manifest.PlatformKey(runtime.GOOS, runtime.GOARCH)
+	if host == "linux-arm64" {
+		return host, "linux-amd64"
+	}
+	return host, "linux-arm64"
+}
+
+// The review and the install with consent of a store version may reach
+// nodes of different platforms: the consent given on the review of one
+// platform's package installs the other's, which the version row records.
+func TestStoreInstallAcrossPlatforms(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	host, other := hostAndOther()
+	e.svc.d.Nodes = platformNodes{host, other}
+	hostPkg, otherPkg, opt := storeVersion(host, other)
+
+	r, err := e.svc.ReviewPackage(ctx, hostPkg, e.admin, opt)
+	if err != nil || r.PackageSHA256 != pkg.SHA256Hex(hostPkg) {
+		t.Fatalf("review on %s: %+v %v", host, r, err)
+	}
+	otherNode(e, other)
+	consent := InstallConsent{ConsentRequest: ConsentRequest{Grants: explicitGuardGrants()}, PackageSHA256: r.PackageSHA256}
+	if _, err := e.svc.InstallWithConsent(ctx, otherPkg, e.admin, opt, consent); err != nil {
+		t.Fatalf("install on %s with the %s review's consent: %v", other, host, err)
+	}
+	var v model.PluginVersion
+	if err := versionRow(e.db.Gorm, "guard", "0.1.0").Take(&v).Error; err != nil {
+		t.Fatal(err)
+	}
+	if v.PackageSha256 != pkg.SHA256Hex(otherPkg) || core.ValueOr(v.ConsentStatus, "") != ConsentApproved {
+		t.Fatalf("version %s %v", v.PackageSha256, v.ConsentStatus)
+	}
+	// A package of neither platform is still another package.
+	consent.PackageSHA256 = strings.Repeat("c", 64)
+	if _, err := e.svc.InstallWithConsent(ctx, otherPkg, e.admin, opt, consent); core.AsError(err).Code != ErrPackageChanged.Code {
+		t.Fatalf("consent on another package: %v", err)
+	}
+}
+
+// Once a node of one platform recorded a store version, a node of the other
+// platform reviews and installs it as the same version: no conflict, the
+// review reports the recorded reference package, and the row keeps it.
+func TestStoreVersionRecordedByOtherPlatform(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	host, other := hostAndOther()
+	e.svc.d.Nodes = platformNodes{host, other}
+	hostPkg, otherPkg, opt := storeVersion(host, other)
+	ref := pkg.SHA256Hex(hostPkg)
+
+	if r, err := e.svc.Upload(ctx, hostPkg, e.admin, opt); err != nil || r.ConsentStatus != ConsentAwaiting {
+		t.Fatalf("record on %s: %+v %v", host, r, err)
+	}
+	otherNode(e, other)
+	if ok, err := e.svc.storedIdentical(ctx, mustOpen(t, e, otherPkg)); err != nil || !ok {
+		t.Fatalf("stored identical %v %v", ok, err)
+	}
+	r, err := e.svc.ReviewPackage(ctx, otherPkg, e.admin, opt)
+	if err != nil || r.PackageSHA256 != ref || r.PackageSize != int64(len(hostPkg)) || r.ConsentStatus != ConsentAwaiting {
+		t.Fatalf("review on %s: %+v %v", other, r, err)
+	}
+	consent := InstallConsent{ConsentRequest: ConsentRequest{Grants: explicitGuardGrants()}, PackageSHA256: r.PackageSHA256}
+	res, err := e.svc.InstallWithConsent(ctx, otherPkg, e.admin, opt, consent)
+	if err != nil || res.Review.PackageSHA256 != ref {
+		t.Fatalf("install on %s: %+v %v", other, res, err)
+	}
+	var v model.PluginVersion
+	if err := versionRow(e.db.Gorm, "guard", "0.1.0").Take(&v).Error; err != nil {
+		t.Fatal(err)
+	}
+	if v.PackageSha256 != ref || core.ValueOr(v.ConsentStatus, "") != ConsentApproved {
+		t.Fatalf("version %s %v", v.PackageSha256, v.ConsentStatus)
+	}
+	// Other content under the same version is still a conflict.
+	changed := pkgtest.Guard("guard", "0.1.0", "sub2api")
+	changed.HostPermissions = append(changed.HostPermissions, manifest.HostPermission{ID: "log"})
+	if _, err := e.svc.Upload(ctx, pkgtest.Zip(pkgtest.FilesFor(changed, other)), e.admin, opt); core.AsError(err).Code != "conflict" {
+		t.Fatalf("other content: %v", err)
+	}
+}
+
+func mustOpen(t *testing.T, e *env, data []byte) *pkg.Package {
+	t.Helper()
+	p, err := pkg.Open(data, e.svc.Limits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
