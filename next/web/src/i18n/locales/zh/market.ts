@@ -53,6 +53,19 @@ export default {
   repo: '仓库',
   sourceCode: '源码',
   releaseNotes: 'Release 说明',
+  platform: {
+    unsupported: '不支持',
+    blocked: '没有支持当前集群全部节点平台的版本，无法安装：{reasons}',
+    newerUnsupported: '新版本 v{version} 不支持当前集群：{reasons}',
+    versionUnsupported: 'v{version} 不支持当前集群：{reasons}',
+    sep: '；',
+    issue: {
+      platform_unsupported: '不支持 {platform}',
+      node_platform_missing: '节点 {node}（{platform}）无对应包',
+      node_platform_unknown: '节点 {node} 核心版本过旧，平台未知',
+      cluster_unknown: '读不到在线节点的平台'
+    }
+  },
   detail: {
     viewInstalled: '查看已安装',
     channel: '{store} · {name}渠道',
@@ -68,6 +81,7 @@ export default {
     current: '当前版本',
     belowInstalled: '低于已装版本',
     incompatible: '不兼容当前核心',
+    unsupported: '不支持当前集群',
     upgradeToThis: '升级到此版本',
     installThis: '安装此版本',
     builtinNoDowngrade: '内置插件只升不降：低于已装版本的不提供安装。'

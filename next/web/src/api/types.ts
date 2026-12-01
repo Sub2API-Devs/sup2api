@@ -1643,6 +1643,8 @@ export interface NodeInfo {
   boot_id: string
   addr: string
   host_version: string
+  /** os-arch of the node, e.g. linux-amd64 (CONTRACTS §146); absent from older cores. */
+  platform?: string
   started_at: string
   last_heartbeat: string
   plugins: Record<string, string | Record<string, any>>
