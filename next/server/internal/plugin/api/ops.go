@@ -153,6 +153,9 @@ type NodeView struct {
 	Plugins       map[string]json.RawMessage `json:"plugins"`
 	// PluginSandbox is what the node's plugin sandbox enforces (CONTRACTS §43.8).
 	PluginSandbox *core.PluginSandboxStatus `json:"plugin_sandbox,omitempty"`
+	// Platform is the node's platform ("linux-amd64"); absent from a core
+	// that does not report it (CONTRACTS §146).
+	Platform string `json:"platform,omitempty"`
 }
 
 func (a *API) nodes(c *gin.Context) {
@@ -168,7 +171,7 @@ func (a *API) nodes(c *gin.Context) {
 	out := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
 		v := NodeView{NodeID: n.NodeID, BootID: n.BootID, Addr: n.Addr, HostVersion: n.HostVersion, StartedAt: n.StartedAt,
-			LastHeartbeat: n.LastHeartbeat, Plugins: map[string]json.RawMessage{}, PluginSandbox: n.PluginSandbox}
+			LastHeartbeat: n.LastHeartbeat, Plugins: map[string]json.RawMessage{}, PluginSandbox: n.PluginSandbox, Platform: n.Platform()}
 		for k, s := range n.Plugins {
 			v.Plugins[k] = stateJSON(s)
 		}

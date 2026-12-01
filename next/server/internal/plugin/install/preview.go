@@ -35,6 +35,7 @@ func (s *Service) ReviewPackage(ctx context.Context, data []byte, actorID int64,
 		return nil, err
 	}
 	r.ConsentStatus = prior.consent
+	prior.reportOn(r)
 	return r, nil
 }
 
