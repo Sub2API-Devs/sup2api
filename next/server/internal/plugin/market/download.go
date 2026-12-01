@@ -27,16 +27,52 @@ func (s *Service) Download(ctx context.Context, sourceID int64, publisher, key, 
 	if err := e.publisher.Check(); err != nil {
 		return nil, install.UploadOptions{}, err
 	}
-	dl, err := s.downloadURL(e)
+	pick, arts, err := s.pickArtifact(ctx, e)
 	if err != nil {
 		return nil, install.UploadOptions{}, err
 	}
-	data, err := s.fetchChecked(ctx, dl, e.version)
+	dl, err := s.downloadURL(e, pick.URL, pick.Size)
+	if err != nil {
+		return nil, install.UploadOptions{}, err
+	}
+	data, err := s.fetchChecked(ctx, dl, pick)
 	if err != nil {
 		return nil, install.UploadOptions{}, err
 	}
 	return data, install.UploadOptions{ExpectID: manifest.PluginID(publisher, key), ExpectVersion: version, Source: fmt.Sprintf("market:%d", e.src.ID),
-		PackageURL: dl, Indexed: &e.publisher}, nil
+		PackageURL: dl, Indexed: &e.publisher, Artifacts: arts}, nil
+}
+
+// pickArtifact is the package of e this node downloads and the artifacts
+// to record. An entry without artifacts has one package for every node
+// (arts nil; the installer checks the live nodes' platforms against the
+// package). Otherwise each artifact's URL is resolved and checked like a
+// package URL (one that fails is no package), every live node's platform
+// must have one (pkg.CheckClusterPlatforms, before anything is downloaded),
+// and this node takes the one of its platform.
+func (s *Service) pickArtifact(ctx context.Context, e *entry) (pkg.Artifact, pkg.Artifacts, error) {
+	v := e.version
+	if len(v.Artifacts) == 0 {
+		return pkg.Artifact{URL: v.URL, SHA256: v.SHA256, Size: v.Size}, nil, nil
+	}
+	arts := pkg.Artifacts{}
+	for plat, a := range v.Artifacts {
+		if !manifest.KnownPlatform(plat) || len(a.SHA256) != 64 {
+			continue
+		}
+		if dl, err := s.downloadURL(e, a.URL, a.Size); err == nil {
+			arts[plat] = pkg.Artifact{URL: dl, SHA256: strings.ToLower(a.SHA256), Size: a.Size}
+		}
+	}
+	if err := pkg.CheckClusterPlatforms(ctx, s.opt.Nodes, s.opt.Platform, arts.Supports); err != nil {
+		return pkg.Artifact{}, nil, err
+	}
+	pick, ok := arts[s.opt.Platform]
+	if !ok { // this node is not live in the registry (a test, a node starting)
+		return pkg.Artifact{}, nil, pkg.PlatformError([]pkg.PlatformIssue{{Code: pkg.IssuePlatformUnsupported,
+			Platform: s.opt.Platform, Message: s.opt.Platform + " is not supported"}})
+	}
+	return pick, arts, nil
 }
 
 // entry is a version of the index of src and what the index says of its
@@ -75,12 +111,12 @@ func (s *Service) newEntry(src *Source, idx *Index, p *IndexPlugin, v *IndexVers
 // .s2plugin asset of a GitHub release.
 var releaseAssetRe = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+/releases/download/[^/?#]+/[^/?#]+\.s2plugin$`)
 
-// downloadURL is the package URL of e resolved against its index URL:
+// downloadURL is a package URL raw of e resolved against its index URL:
 // https (http with AllowHTTP), a GitHub release asset (releaseAssetRe)
 // unless the market is a local one (Options.BaseURL or AllowHTTP set), for
 // a version whose size is within the download limit.
-func (s *Service) downloadURL(e *entry) (string, error) {
-	ref, err := url.Parse(e.version.URL)
+func (s *Service) downloadURL(e *entry, raw string, size int64) (string, error) {
+	ref, err := url.Parse(raw)
 	if err != nil {
 		return "", core.ErrUnavailable.WithMessage("market entry has an invalid url")
 	}
@@ -91,8 +127,8 @@ func (s *Service) downloadURL(e *entry) (string, error) {
 	if s.releasesOnly() && !releaseAssetRe.MatchString(dl.String()) {
 		return "", core.ErrUnavailable.WithMessage("market entry url must be https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.s2plugin")
 	}
-	if e.version.Size > s.opt.MaxPackageBytes {
-		return "", core.ErrInvalidArgument.WithMessage(fmt.Sprintf("package size %d exceeds the limit of %d bytes", e.version.Size, s.opt.MaxPackageBytes))
+	if size > s.opt.MaxPackageBytes {
+		return "", core.ErrInvalidArgument.WithMessage(fmt.Sprintf("package size %d exceeds the limit of %d bytes", size, s.opt.MaxPackageBytes))
 	}
 	return dl.String(), nil
 }
@@ -105,7 +141,7 @@ func (s *Service) releasesOnly() bool {
 
 // fetchChecked downloads the package at dl and checks it against the size
 // and sha256 of v.
-func (s *Service) fetchChecked(ctx context.Context, dl string, v *IndexVersion) ([]byte, error) {
+func (s *Service) fetchChecked(ctx context.Context, dl string, v pkg.Artifact) ([]byte, error) {
 	data, err := Fetch(ctx, s.pkg, dl, s.opt.MaxPackageBytes)
 	if err != nil {
 		return nil, err
