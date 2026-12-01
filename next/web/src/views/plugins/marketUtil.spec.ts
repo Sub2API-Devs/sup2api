@@ -136,7 +136,7 @@ describe('platform support (CONTRACTS §146)', () => {
   ]
   const arm = mv('3.0.0', { supported: false, unsupported_reasons: issues })
 
-  it('takes a version a core does not mark as supported', () => {
+  it('reads whether a version and a plugin are supported', () => {
     expect(unsupported(mv('1.0.0'))).toBe(false)
     expect(unsupported(arm)).toBe(true)
     expect(pluginUnsupported(plugin())).toBe(false)
