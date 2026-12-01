@@ -444,7 +444,6 @@
 - `url` 可以是相对地址，相对 index.json 所在目录解析（本地与测试市场用相对地址；登记处生成的是 GitHub Release 的绝对地址；`artifacts` 里的 `url` 同样处理）。解析后的地址须是 https，开了 `SUB2API_MARKET_ALLOW_HTTP` 时也接受 http。
 - `release_url` 是该版本的发布页（更新说明），核心不校验它指向哪里（本地导入可能只是 `…/releases`）。控制台原样打开的链接（`publishers[].homepage`、`plugins[].source`、`versions[].release_url`）须是绝对的 https 地址（开了 `SUB2API_MARKET_ALLOW_HTTP` 时也可以是 http），否则核心丢弃该字段（按缺省处理），索引照常可用。
 - 核心的行为（信任取自索引、发布者被吊销或不在索引中、弃用、https）见 §136。
-- `versions[].artifacts`（2026-12-01 起，§146）：一个商店版本按平台各有一个包，`{"linux-amd64": {"url", "sha256", "size"}, "linux-arm64": {...}}`，平台键只认 `manifest.KnownPlatforms`。有 `artifacts` 的版本可以不带顶层 `url`/`sha256`/`size`；老条目只有顶层字段，表示所有节点用同一个包（登记处新生成的索引也会给老条目按两个平台补出指向同一个包的 `artifacts`）。核心的行为见 §146。
 
 ### 11.2 插件出口 SDK（D 实现 `sdk/pluginsdk/egress`，E 调用）
 
