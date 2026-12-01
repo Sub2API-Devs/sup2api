@@ -9883,7 +9883,7 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 
 **各节点加载**（`registry.Packages`）：版本行 `artifacts` 不为空时，按本机平台（`registry.WithPlatform`，默认 runtime）取对应条目的 sha256 和 url 下载并校验 sha256，再核对包里 `manifest.json` 的 SHA256 等于版本行的 `manifest_hash`（平台包和审核过的参考包是同一个版本），然后加载。`Package.SHA256` 是本机包，`Package.RefSHA256` 是参考包（与本机包相同时为空）；`VersionHash()`/`AssetBase()` 用参考包，包目录 `DirHash()` 用本机包，一个目录只放一种内容。包目录清理（rollout housekeeping）保留参考包和每个 artifact 的目录。本机平台不在 `artifacts` 里：这个版本在本节点加载失败，按现有的加载失败处理，不新增“节点不可用”机制。UI 资源（`ReadVersionAsset`）仍读参考包。
 
-**节点平台**：节点心跳 `node:info:{boot}` 新增 `os`、`arch`（`cluster.RegistryOptions.OS/Arch`，默认 runtime），`core.NodeStatus` 同名字段和 `Platform()`。`core.ClusterPlatforms(ctx, nodes) ([]core.NodePlatform, error)` 只列心跳未过期的节点（`LiveNodes`），旧核心的节点 `Platform` 为空。
+**节点平台**：节点心跳 `node:info:{boot}` 新增 `os`、`arch`（`cluster.RegistryOptions.OS/Arch`，默认 runtime），`core.NodeStatus` 同名字段和 `Platform()`；`GET /nodes` 每行多一个 `platform`（旧核心的节点没有这个字段）。`core.ClusterPlatforms(ctx, nodes) ([]core.NodePlatform, error)` 只列心跳未过期的节点（`LiveNodes`），旧核心的节点 `Platform` 为空。
 
 **平台预检**（安装、更新、预审之前；内置插件不做）：`pkg.CheckClusterPlatforms(ctx, nodes core.NodeRegistry, self string, supported func(platform string) bool) error`，每个在线节点的平台都要 `supported`，否则 409 `platform_unavailable`，`details.issues` 是 `[]pkg.PlatformIssue{code, node_id?, platform?, message}`：
 
