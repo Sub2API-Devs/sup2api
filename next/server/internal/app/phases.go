@@ -176,7 +176,8 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		return err
 	}
 	b.mkt = market.New(b.db, hostVersion(b.version), b.marketClient, market.Options{
-		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL})
+		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL,
+		Nodes: b.cl.Registry})
 	b.inst = install.New(install.Deps{Mutations: mutations,
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,

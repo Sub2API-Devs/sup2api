@@ -9913,3 +9913,29 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 
 **控制台**：账号列表的“类型”从下拉框改成筛选按钮 `⊕ 类型 | <已选值>`（`web/src/views/accounts/AccountTypeFilter.vue`，用 `SDropdown` 的 `#trigger` 与 `#header`，不改 `@sub2api/ui` 的公开接口）。弹出菜单顶部是搜索框（按插件名或类型名过滤，回车选第一项），第一项“所有类型”带总数，其后每个声明了账号类型的插件一行（插件清单图标 `PluginAvatar`，没有图标时用首字母兜底；名称；右侧数量），声明了多个类型的插件在下面缩进列出各类型；单选，选中项打勾，底部“清除筛选器”。选插件只设 `plugin_key`（列出该插件的全部类型），选类型同时设 `plugin_key` 与 `type`（`useAccountFilters` 的 `typeFilter`：`''`、`"plugin"` 或 `"plugin/type"`）；“清除筛选（n）”里类型筛选只算一项。数量来自 `GET /accounts/type-counts`（`useAccountTypeCounts.ts`），带列表除类型以外的筛选，列表每次加载（改筛选、自动刷新、编辑后的重新加载）都重新读；较早请求的结果丢弃，读取失败时不显示数量、不弹错误。
 
+## 146. 插件按平台分包：商店版本的 artifacts、安装前的平台预检（2026-12-01，用户确认精简方案：插件发布者按系统/架构分别发包，商店每个版本声明支持的平台；迁移 0127，只加一列，可滚动；网关外壳要先于核心更新）
+
+**数据**：迁移 0127 给 `plugin_versions` 加 `artifacts jsonb`（可为空），内容是从商店索引版本条目复制的“平台 → `{url, sha256, size}`”（`pkg.Artifacts`）。手动上传、内置插件、0127 之前记录的版本这一列为空，照旧一个包给所有节点，不回填。`package_sha256` / `package_url` 仍是**参考包**，即发起安装的节点下载的那个本机平台的包：授权（`package_sha256` 的同意校验）、版本 hash、`AssetBase` 和控制台看到的标识都用它，所有节点一致。
+
+**商店安装和更新**（`market.Download`）：版本条目有 `artifacts` 时，先丢掉平台不在 `KnownPlatforms`、sha256 不是 64 位或地址不合规（同 `url` 的规则）的条目，再做平台预检，通过后按本机平台（`market.Options.Platform`，默认 `runtime.GOOS-GOARCH`）下载对应条目、核对大小和 sha256，交给安装器时带上全部 `artifacts`（地址已解析成绝对地址），写进版本行。安装器照常按本机平台校验包（`check.Validate` 只要求本机平台的主二进制和 exec helper，包里其他平台的目录忽略）。条目没有 `artifacts` 时照旧下载顶层 `url`。
+
+**各节点加载**（`registry.Packages`）：版本行 `artifacts` 不为空时，按本机平台（`registry.WithPlatform`，默认 runtime）取对应条目的 sha256 和 url 下载并校验 sha256，再核对包里 `manifest.json` 的 SHA256 等于版本行的 `manifest_hash`（平台包和审核过的参考包是同一个版本），然后加载。`Package.SHA256` 是本机包，`Package.RefSHA256` 是参考包（与本机包相同时为空）；`VersionHash()`/`AssetBase()` 用参考包，包目录 `DirHash()` 用本机包，一个目录只放一种内容。包目录清理（rollout housekeeping）保留参考包和每个 artifact 的目录。本机平台不在 `artifacts` 里：这个版本在本节点加载失败，按现有的加载失败处理，不新增“节点不可用”机制。UI 资源（`ReadVersionAsset`）仍读参考包。
+
+**节点平台**：节点心跳 `node:info:{boot}` 新增 `os`、`arch`（`cluster.RegistryOptions.OS/Arch`，默认 runtime），`core.NodeStatus` 同名字段和 `Platform()`；`GET /nodes` 每行多一个 `platform`（旧核心的节点没有这个字段）。`core.ClusterPlatforms(ctx, nodes) ([]core.NodePlatform, error)` 只列心跳未过期的节点（`LiveNodes`），旧核心的节点 `Platform` 为空。
+
+**平台预检**（安装、更新、预审之前；内置插件不做）：`pkg.CheckClusterPlatforms(ctx, nodes core.NodeRegistry, self string, supported func(platform string) bool) error`，每个在线节点的平台都要 `supported`，否则 409 `platform_unavailable`，`details.issues` 是 `[]pkg.PlatformIssue{code, node_id?, platform?, message}`：
+
+| code | 含义 |
+|---|---|
+| `platform_unsupported` | 版本没有这个平台的包（每个缺的平台一条，message `linux-xxx is not supported`） |
+| `node_platform_missing` | 节点 nX（linux-xxx）无对应包（每个节点一条） |
+| `node_platform_unknown` | 节点在线但心跳里没有 os/arch：核心版本过旧，平台未知，按不满足处理 |
+| `cluster_unknown` | 读不到在线节点（Redis 出错），拒绝 |
+
+**滚动升级核心完成前不能安装或更新插件**：还在跑旧核心的节点心跳里没有 os/arch，平台未知（`node_platform_unknown`），预检一律拒绝，要等所有在线节点都换成带本节的核心。`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表复用 `core.ClusterPlatforms` 加 `pkg.PlatformIssues(nodes, supported)`（同样的判断，不报错，返回原因列表）。
+
+**同一版本的各平台包算同一个包**：预审和安装可能落在不同平台的节点上，各自下载本机平台的包。所以 `InstallConsent.package_sha256` 等于本机包，或等于这个商店版本 `artifacts` 里任一平台的 sha256，都放行（否则仍是 409 `package_changed`）。版本行已存在时，上传的包等于它的 `package_sha256` 或它 `artifacts` 里任一 sha256，都算同一内容（幂等重传，不报“already uploaded with different content”，也不重跑已存过版本的校验）；版本行的参考包不变，预审和上传返回的 `package_sha256`/`package_size` 是版本行记录的参考包。`artifacts` 不是 JSON 对象时视为没有列出任何包。
+
+**网关外壳**（`gateway/internal/control/store.go`）：节点间取包（`plugin-artifact`）的引用检查和外壳的包清理（`CollectPluginBlobs`）除 `package_sha256` 外，把 `plugin_versions.artifacts` 里每个平台的 sha256 也算作被引用（大小写不敏感；`artifacts` 不是 JSON 对象的行跳过）。库里没有这一列（0127 之前的核心）时只查 `package_sha256`，不报错。所以要先更新网关外壳，再上带 0127 的核心，否则别的平台的包会被拒绝传输、并在 1 小时宽限后被清理。
+
+**不做**：商店同步（已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。

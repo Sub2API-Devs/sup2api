@@ -146,7 +146,7 @@ func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logge
 
 func (s *Service) ensureBuiltin(ctx context.Context, b *builtinPkg, installOnly bool, log *slog.Logger) error {
 	version := b.version.Original()
-	_, err := s.Upload(ctx, b.data, 0, UploadOptions{ExpectID: b.key, ExpectVersion: version, Source: "builtin"})
+	_, err := s.Upload(ctx, b.data, 0, UploadOptions{ExpectID: b.key, ExpectVersion: version, Source: SourceBuiltin})
 	var ce *core.Error
 	switch {
 	case err == nil:

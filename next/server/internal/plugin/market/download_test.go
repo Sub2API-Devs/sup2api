@@ -29,12 +29,12 @@ func TestDownloadURLReleaseAsset(t *testing.T) {
 	} {
 		s := New(nil, fakeInstaller{}, nil, c.opt)
 		for _, u := range c.allowed {
-			if _, err := s.downloadURL(&entry{base: base, version: &IndexVersion{URL: u}}); err != nil {
+			if _, err := s.downloadURL(&entry{base: base, version: &IndexVersion{URL: u}}, u, 0); err != nil {
 				t.Errorf("%+v %s: %v", c.opt, u, err)
 			}
 		}
 		for _, u := range c.refused {
-			if _, err := s.downloadURL(&entry{base: base, version: &IndexVersion{URL: u}}); err == nil {
+			if _, err := s.downloadURL(&entry{base: base, version: &IndexVersion{URL: u}}, u, 0); err == nil {
 				t.Errorf("%+v %s: allowed", c.opt, u)
 			}
 		}
