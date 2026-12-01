@@ -13,9 +13,12 @@
 #   (deploy/docker/build-ui.sh builds them all); pack refuses a missing one.
 #
 # Output:
-#   <outdir>/<name>-<version>.s2plugin for every next/plugins/<name> that has a
+#   <outdir>/<key>-<version>.s2plugin for every next/plugins/<name> that has a
 #     manifest.json -- the list is DISCOVERED, not enumerated here, so a new
-#     plugin lands in the market with no change to this script,
+#     plugin lands in the market with no change to this script. Each carries
+#     every platform built (pack --all-platforms; PLATFORMS below): these are
+#     the built-in packages too (deploy/docker/build-go.sh), not store
+#     packages, which carry one platform each (.github/plugin-release),
 #   <outdir>/anthropic-0.4.1-test.s2plugin, dynweight-0.7.1-test.s2plugin
 #     (upgrade test fixtures),
 #   <outdir>/index.json  index v2 of the packages above, built from a
@@ -40,8 +43,9 @@
 #                       stage into the grok-build plugin's runtimes/<os>-<arch>/.
 #   GROK_CLI_BIN        single-arch sub2api-grok-cli binary to stage into the
 #                       grok-build plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
-#   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack (with optional
-#                       EXEC_PLATFORMS=os/arch,... for single-arch builds).
+#   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack: every built
+#                       platform needs its exec helpers, or only those of
+#                       EXEC_PLATFORMS=os/arch,... (a single-arch helper build).
 #   SKIP_DB_CHECK=1     pack without comparing the GORM models with migrations/
 #                       (pack --skip-db-check), where no PostgreSQL can run: the
 #                       image build (root, no network). TestDBCheck covers it.
@@ -159,7 +163,9 @@ package() {
       ;;
   esac
 
-  set -- pack --dir "$dir" --runtimes "$stage" --out-dir "$dest"
+  # One package with every platform built: the built-in package and the
+  # local market's (registry import lists it for both platforms).
+  set -- pack --dir "$dir" --runtimes "$stage" --out-dir "$dest" --all-platforms
   if [ "${REQUIRE_EXEC_HELPERS:-0}" = "1" ]; then
     set -- "$@" --require-exec-helpers
     [ -n "${EXEC_PLATFORMS:-}" ] && set -- "$@" --exec-platforms "$EXEC_PLATFORMS"

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,13 +37,20 @@ type packOptions struct {
 	// platform is the platform key packed ("linux-amd64"); "" takes the one
 	// platform below runtimes/.
 	platform string
+	// allPlatforms packs every platform below runtimes/ into one package:
+	// a built-in package (or a local market's), not a store package.
+	allPlatforms bool
+	// execPlatforms limits requireExecHelpers to these platform keys
+	// (allPlatforms only; nil: every platform packed).
+	execPlatforms []string
 }
 
 // packed is a collected package.
 type packed struct {
 	files    map[string][]byte
 	m        *manifest.Manifest
-	platform string // "" for the shared files (--shared-only)
+	platform string // "" for the shared files (--shared-only) and all
+	all      bool   // every platform below runtimes/ (--all-platforms)
 	warnings []string
 }
 
@@ -61,11 +69,12 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	runtimesDir := fs.String("runtimes", "", "directory containing runtimes/ (default: --dir)")
 	overlay := fs.String("overlay", "", "overlay directory: manifest override plus extra/replacement files")
 	platform := fs.String("platform", "", "os/arch to pack (a package carries one platform; default: the only one below runtimes/)")
+	allPlatforms := fs.Bool("all-platforms", false, "pack every platform below runtimes/ into one <key>-<version>.s2plugin: a built-in package (build-demo.sh), not a store package")
 	sharedOnly := fs.Bool("shared-only", false, "write only the files the platform packages share (everything but runtimes/) as a tar, for --shared")
 	shared := fs.String("shared", "", "take everything but runtimes/ from this tar of pack --shared-only instead of --dir (no db check: it ran there)")
 	allowMissingUI := fs.Bool("allow-missing-ui", false, "pack even when ui/native/dist is missing")
 	requireExecHelpers := fs.Bool("require-exec-helpers", false, "fail when a declared exec scope.binaries helper is missing for the packed platform")
-	execPlatforms := fs.String("exec-platforms", "", "deprecated: the packed platform (--platform) is the one checked")
+	execPlatforms := fs.String("exec-platforms", "", "with --all-platforms: the os/arch list whose helpers --require-exec-helpers requires (default all); otherwise deprecated, the packed platform is the one checked")
 	skipDBCheck := fs.Bool("skip-db-check", false, "do not compare the GORM models with migrations/ (where no PostgreSQL is at hand)")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
@@ -76,14 +85,30 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	if *sharedOnly && (*shared != "" || *platform != "") {
 		return fmt.Errorf("--shared-only takes neither --shared nor --platform")
 	}
-	opts := packOptions{allowMissingUI: *allowMissingUI, requireExecHelpers: *requireExecHelpers}
+	if *allPlatforms && (*platform != "" || *sharedOnly || *shared != "") {
+		return fmt.Errorf("--all-platforms takes none of --platform, --shared-only, --shared")
+	}
+	if *shared != "" && *overlay != "" {
+		return fmt.Errorf("--shared takes no --overlay: pass it to pack --shared-only, whose tar already holds it")
+	}
+	opts := packOptions{allowMissingUI: *allowMissingUI, requireExecHelpers: *requireExecHelpers, allPlatforms: *allPlatforms}
 	if *platform != "" {
 		var err error
 		if opts.platform, err = parsePlatform(*platform); err != nil {
 			return err
 		}
 	}
-	if err := checkExecPlatforms(splitList(*execPlatforms), opts.platform, stderr); err != nil {
+	if opts.allPlatforms {
+		// One package of every platform: --exec-platforms names the
+		// platforms whose helpers --require-exec-helpers requires.
+		for _, p := range splitList(*execPlatforms) {
+			key, err := parsePlatform(p)
+			if err != nil {
+				return err
+			}
+			opts.execPlatforms = append(opts.execPlatforms, key)
+		}
+	} else if err := checkExecPlatforms(splitList(*execPlatforms), opts.platform, stderr); err != nil {
 		return err
 	}
 	ov, err := resolveOverlay(*dir, *overlay)
@@ -119,7 +144,7 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	}
 	dest := *out
 	if dest == "" {
-		dest = filepath.Join(*outDir, packageFileName(pk.m, pk.platform))
+		dest = filepath.Join(*outDir, pk.fileName())
 	}
 	if *sharedOnly {
 		err = writeSharedTar(dest, pk.files)
@@ -130,12 +155,24 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	what := pk.platform
-	if what == "" {
+	switch {
+	case pk.all:
+		what = strings.Join(runtimeDirs(pk.files), ", ")
+	case what == "":
 		what = "shared files"
 	}
 	fmt.Fprintf(stderr, "packed %s %s (%s): %d files\n", pk.m.Key, pk.m.Version, what, len(pk.files))
 	fmt.Fprintln(stdout, dest)
 	return nil
+}
+
+// fileName is the --out-dir file name: packageFileName, or for every
+// platform in one package <key>-<version>.s2plugin.
+func (pk *packed) fileName() string {
+	if pk.all {
+		return pk.m.Key + "-" + pk.m.Version + PackageExt
+	}
+	return packageFileName(pk.m, pk.platform)
 }
 
 // packageFileName is <key>-<version>-<os>-<arch>.s2plugin, or for the shared
@@ -364,13 +401,22 @@ func (pk *packed) checkShared(opts packOptions) error {
 	return nil
 }
 
-// checkPlatform settles the one platform packed and requires its plugin
-// binary and, with --require-exec-helpers, its exec helpers.
+// checkPlatform settles the one platform packed (with --all-platforms,
+// every platform below runtimes/) and requires its plugin binary and, with
+// --require-exec-helpers, its exec helpers.
 func (pk *packed) checkPlatform(opts packOptions) error {
-	files, m := pk.files, pk.m
+	files := pk.files
 	dirs := runtimeDirs(files)
 	plat := opts.platform
 	switch {
+	case opts.allPlatforms && len(dirs) > 0:
+		pk.all = true
+		for _, d := range dirs {
+			if err := pk.checkRuntime(d, opts); err != nil {
+				return err
+			}
+		}
+		return nil
 	case plat != "":
 		for _, d := range keepPlatform(files, plat) {
 			pk.warnings = append(pk.warnings, "runtimes/"+d+"/ skipped: the package carries "+plat+" only")
@@ -382,6 +428,17 @@ func (pk *packed) checkPlatform(opts packOptions) error {
 	default:
 		plat = dirs[0]
 	}
+	if err := pk.checkRuntime(plat, opts); err != nil {
+		return err
+	}
+	pk.platform = plat
+	return nil
+}
+
+// checkRuntime requires the plugin binary of plat and, with
+// --require-exec-helpers, its exec helpers (a warning each otherwise).
+func (pk *packed) checkRuntime(plat string, opts packOptions) error {
+	files, m := pk.files, pk.m
 	if !manifest.KnownPlatform(plat) {
 		pk.warnings = append(pk.warnings, "platform "+plat+" is not a store platform ("+strings.Join(manifest.KnownPlatforms, ", ")+")")
 	}
@@ -391,13 +448,12 @@ func (pk *packed) checkPlatform(opts packOptions) error {
 	if p := check.BinaryPath(m.Entry.GRPC.Binaries, goos, goarch); !check.HasBinary(files, p, goos) {
 		return fmt.Errorf("runtime binary %s missing: run `sub2api-plugin build --platforms %s/%s` first", p, goos, goarch)
 	}
-	pk.platform = plat
 	var missing []string
 	for _, tmpl := range execBinaryTemplates(m) {
 		hp := check.BinaryPath(tmpl, goos, goarch)
 		switch {
 		case check.HasBinary(files, hp, goos):
-		case opts.requireExecHelpers:
+		case opts.requireExecHelpers && (len(opts.execPlatforms) == 0 || slices.Contains(opts.execPlatforms, plat)):
 			missing = append(missing, hp+" (exec helper binary)")
 		default:
 			pk.warnings = append(pk.warnings, "exec helper binary "+hp+" missing")

@@ -19,13 +19,17 @@ Usage:
   sub2api-plugin build  --dir <plugin dir> [--out <dir>] [--dev] [--tags a,b] [--overlay <dir>] [--platforms linux/amd64,...]
                         (default platform: the local one)
   sub2api-plugin pack   --dir <plugin dir> (--out <file.s2plugin> | --out-dir <dir>) [--runtimes <dir>] [--overlay <dir>] [--allow-missing-ui]
-                        [--platform <os/arch>] [--shared-only | --shared <file.tar>] [--require-exec-helpers] [--skip-db-check]
+                        [--platform <os/arch> | --all-platforms] [--shared-only | --shared <file.tar>] [--require-exec-helpers] [--skip-db-check]
                         (a package carries one platform: --platform, or the only one below runtimes/; named
                          <key>-<version>-<os>-<arch>.s2plugin. --shared-only writes everything but runtimes/ as
-                         <key>-<version>-shared.tar, --shared packs a platform from it, so the platform packages of
-                         a version share one shared digest. pack runs db check, overlay included, when the plugin
+                         <key>-<version>-shared.tar, --shared packs a platform from it (the overlay goes to
+                         --shared-only, not --shared), so the platform packages of a version share one shared
+                         digest. --all-platforms packs every platform below runtimes/ into <key>-<version>.s2plugin:
+                         a built-in package, not a store one. pack runs db check, overlay included, when the plugin
                          has internal/model and a database; see db below for the PostgreSQL it needs;
                          source.json records the digest of the plugin directory's sources)
+  sub2api-plugin platforms
+                        (print the store platforms, one os/arch per line: a store version has a package per platform)
   sub2api-plugin compare <file.s2plugin>...
                         (fail unless the packages are the platform packages of one version: one platform each,
                          the same manifest.json, source.json and shared digest)
@@ -69,6 +73,7 @@ var commands = map[string]func([]string, io.Writer, io.Writer) error{
 	"build":          cmdBuild,
 	"pack":           cmdPack,
 	"compare":        cmdCompare,
+	"platforms":      cmdPlatforms,
 	"sign":           cmdSign,
 	"verify":         cmdVerify,
 	"index":          cmdIndex,

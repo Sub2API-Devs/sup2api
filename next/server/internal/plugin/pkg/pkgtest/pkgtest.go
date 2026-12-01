@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"runtime"
+	"slices"
 	"sort"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -182,9 +184,14 @@ func Anthropic(key, version, publisher string) *manifest.Manifest {
 
 // Files returns manifest.json plus every file the manifest references, with
 // the runtimes of every known platform: a package as packed before packages
-// carried one platform each.
+// carried one platform each. The platform the test runs on joins them, so a
+// host check passes on a developer machine that is neither (darwin-arm64).
 func Files(m *manifest.Manifest) map[string][]byte {
-	return FilesFor(m, manifest.KnownPlatforms...)
+	platforms := slices.Clone(manifest.KnownPlatforms)
+	if host := runtime.GOOS + "-" + runtime.GOARCH; !slices.Contains(platforms, host) {
+		platforms = append(platforms, host)
+	}
+	return FilesFor(m, platforms...)
 }
 
 // FilesFor is Files with the plugin binary and exec helpers of the given
