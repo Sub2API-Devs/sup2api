@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,10 @@ type RegistryOptions struct {
 	// PluginSandbox is what the plugin sandbox enforces on this node,
 	// published for the nodes page (nil: not reported).
 	PluginSandbox *core.PluginSandboxStatus
+	// OS and Arch are the node's platform, published for the platform check
+	// of plugin installs (core.ClusterPlatforms); default runtime.GOOS and
+	// runtime.GOARCH.
+	OS, Arch string
 }
 
 // Registry implements core.NodeRegistry. Heartbeats write node:live,
@@ -68,6 +73,9 @@ func NewRegistry(rdb redis.UniversalClient, pg Pinger, opts RegistryOptions) *Re
 	if opts.TTL <= 0 {
 		opts.TTL = DefaultNodeTTL
 	}
+	if opts.OS == "" || opts.Arch == "" {
+		opts.OS, opts.Arch = runtime.GOOS, runtime.GOARCH
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -96,9 +104,10 @@ local ttl = tonumber(ARGV[2])
 redis.call('ZADD',KEYS[1],now,ARGV[3])
 redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf','('..tostring(now-ttl))
 redis.call('HSET',KEYS[2],'node_id',ARGV[4],'addr',ARGV[5],'host_version',ARGV[6],
-  'started_at',ARGV[7],'last_heartbeat',tostring(now),'managed',ARGV[8],'core_boot_id',ARGV[9],'plugin_sandbox',ARGV[10])
+  'started_at',ARGV[7],'last_heartbeat',tostring(now),'managed',ARGV[8],'core_boot_id',ARGV[9],'plugin_sandbox',ARGV[10],
+  'os',ARGV[11],'arch',ARGV[12])
 redis.call('PEXPIRE',KEYS[2],ttl)
-if #ARGV > 10 then redis.call('HSET',KEYS[3],unpack(ARGV,11)) end
+if #ARGV > 12 then redis.call('HSET',KEYS[3],unpack(ARGV,13)) end
 redis.call('PEXPIRE',KEYS[3],ttl)
 return 1`)
 
@@ -150,7 +159,7 @@ func (r *Registry) Heartbeat(ctx context.Context) error {
 	}
 	r.mu.Unlock()
 
-	args := []any{sharedClockOverride(r.opts.Now), ttl.Milliseconds(), boot, r.opts.NodeID, r.opts.Addr, r.opts.HostVersion, r.start.UTC().Format(time.RFC3339Nano), strconv.FormatBool(r.opts.Managed), r.opts.CoreBootID, r.sandbox}
+	args := []any{sharedClockOverride(r.opts.Now), ttl.Milliseconds(), boot, r.opts.NodeID, r.opts.Addr, r.opts.HostVersion, r.start.UTC().Format(time.RFC3339Nano), strconv.FormatBool(r.opts.Managed), r.opts.CoreBootID, r.sandbox, r.opts.OS, r.opts.Arch}
 	args = append(args, plugins...)
 	_, err := heartbeatScript.Run(ctx, r.rdb, []string{keyNodeLive, infoKey, plugKey}, args...).Result()
 	if err != nil {
@@ -213,6 +222,8 @@ func (r *Registry) LiveNodes(ctx context.Context) ([]core.NodeStatus, error) {
 			BootID:        boot,
 			Addr:          info["addr"],
 			HostVersion:   info["host_version"],
+			OS:            info["os"],
+			Arch:          info["arch"],
 			LastHeartbeat: time.UnixMilli(int64(z.Score)).UTC(),
 			Plugins:       plugs[i].Val(),
 		}

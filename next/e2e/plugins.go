@@ -1,11 +1,18 @@
 package e2e
 
 import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -406,4 +413,242 @@ func semverLess(a, b string) bool {
 		}
 	}
 	return false
+}
+
+// ------------------------------------------------------------------ platforms (CONTRACTS §146)
+
+// NodePlatforms maps each live node id to the platform it reports (GET
+// /nodes platform; node-2 runs with SUB2API_TEST_NODE_PLATFORM, compose
+// E2E_NODE2_PLATFORM).
+func (e *Env) NodePlatforms(admin *Session) map[string]string {
+	e.T.Helper()
+	out := map[string]string{}
+	for _, n := range e.ClusterNodes(admin) {
+		out[n.Get("node_id").String()] = n.Get("platform").String()
+	}
+	return out
+}
+
+// MixedPlatforms returns the platform node-1 runs on (its real one) and the
+// one node-2 reports, and skips the test unless the two differ: a cluster
+// of mixed platforms, whose node-2 runs the binaries of node-1's platform.
+func (e *Env) MixedPlatforms(admin *Session) (own, other string) {
+	e.T.Helper()
+	var p map[string]string
+	Eventually(e.T, 30*time.Second, time.Second, "both nodes report a platform", func() bool {
+		p = e.NodePlatforms(admin)
+		return p["node-1"] != "" && p["node-2"] != ""
+	})
+	own, other = p["node-1"], p["node-2"]
+	if own == other {
+		e.T.Skipf("node-1 and node-2 both report %s: set E2E_NODE2_PLATFORM to the other platform", own)
+	}
+	return own, other
+}
+
+// PlatformPackages are a version's packages by platform key.
+type PlatformPackages map[string][]byte
+
+// PlatformBuilds builds version of plugin dp for a mixed cluster
+// (MixedPlatforms): the package of own carries own's binary only, as a
+// store package does; the package of other carries both platforms, since
+// node-2 only reports other and runs own's binary. Platforms not in want
+// are left out (a version not released for them).
+func (e *Env) PlatformBuilds(dp DerivedPlugin, version, own, other string, want ...string) PlatformPackages {
+	e.T.Helper()
+	setVersion := func(m map[string]any) { m["version"] = version }
+	out := PlatformPackages{}
+	for _, plat := range want {
+		pkg := dp.Package(e, setVersion)
+		if plat == own {
+			for p := range pkg {
+				if strings.HasPrefix(p, "runtimes/") && !strings.HasPrefix(p, "runtimes/"+own+"/") {
+					delete(pkg, p)
+				}
+			}
+			pkg.Sign(e.T, dp.Signer)
+		} else if plat != other {
+			e.T.Fatalf("platform %s is neither %s nor %s", plat, own, other)
+		}
+		out[plat] = pkg.Bytes(e.T)
+	}
+	return out
+}
+
+// PlatformChannel is a channel of the official store whose index the test
+// writes into the stack's market (index-<Branch>/), listing plugins of
+// derived publishers with packages by platform (artifacts).
+type PlatformChannel struct {
+	ID     int64
+	Branch string
+	e      *Env
+	admin  *Session
+	plugin DerivedPlugin
+	vers   []map[string]any
+	files  map[string][]byte
+}
+
+// NewPlatformChannel adds a channel to the official store for plugin dp,
+// removed (with its index directory in the market volume) when the test
+// ends. Publish writes its index.
+func (e *Env) NewPlatformChannel(admin *Session, dp DerivedPlugin) *PlatformChannel {
+	e.T.Helper()
+	def := e.MarketSource(admin)
+	var store int64
+	for _, s := range admin.OK(e.T, http.MethodGet, "/market/sources", nil).Array() {
+		if s.Get("id").Int() == def {
+			store = s.Get("store_id").Int()
+		}
+	}
+	branch := fmt.Sprintf("e2e-plat-%s-%d", e.RunID, nextSeq())
+	c := &PlatformChannel{Branch: branch, e: e, admin: admin, plugin: dp, files: map[string][]byte{}}
+	// The index exists before the channel: a channel's index is read when
+	// it is listed.
+	c.Publish()
+	e.T.Cleanup(func() { e.RemoveMarket("index-" + branch) })
+	d := admin.OK(e.T, http.MethodPost, fmt.Sprintf("/market/stores/%d/sources", store), map[string]any{"name": branch, "branch": branch})
+	c.ID = d.Get("id").Int()
+	e.T.Cleanup(func() { admin.API(e.T, http.MethodDelete, fmt.Sprintf("/market/sources/%d", c.ID), nil) })
+	return c
+}
+
+// AddVersion lists version (its host_compat that of pkgs' manifest) with
+// an artifact per package and publishes the index again.
+func (c *PlatformChannel) AddVersion(version string, pkgs PlatformPackages) {
+	c.e.T.Helper()
+	arts := map[string]any{}
+	hostCompat := ""
+	for plat, data := range pkgs {
+		name := fmt.Sprintf("pkgs/%s-%s-%s.s2plugin", c.plugin.Key, version, plat)
+		c.files[name] = data
+		arts[plat] = map[string]any{"url": name, "sha256": sha256hex(data), "size": len(data)}
+		hostCompat = fmt.Sprint(ReadPackage(c.e.T, data).Manifest(c.e.T)["hostCompat"])
+	}
+	c.vers = append([]map[string]any{{"version": version, "host_compat": hostCompat, "artifacts": arts}}, c.vers...)
+	c.Publish()
+}
+
+// Publish writes the channel's index.json and packages into the market
+// volume (a one-off container of the node image, as root: the volume is
+// read-only to Caddy).
+func (c *PlatformChannel) Publish() {
+	e := c.e
+	e.T.Helper()
+	pub := c.plugin.Signer.Publisher
+	idx := map[string]any{
+		"version": 2, "generated_at": time.Now().UTC().Format(time.RFC3339),
+		"publishers": []any{map[string]any{"id": pub, "name": map[string]any{"en": pub}, "trust": "verified", "status": "active"}},
+		"plugins": []any{map[string]any{"key": c.plugin.Key, "publisher": pub, "name": map[string]any{"en": "E2E " + c.plugin.Key},
+			"description": map[string]any{"en": "packages by platform"}, "repo": "e2e/" + c.plugin.Key, "versions": c.vers}},
+	}
+	raw, err := json.Marshal(idx)
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	files := map[string][]byte{"index.json": raw}
+	maps.Copy(files, c.files)
+	e.WriteMarket("index-"+c.Branch, files)
+}
+
+// WriteMarket writes files (path -> content) under dir of the stack's
+// market volume.
+func (e *Env) WriteMarket(dir string, files map[string][]byte) {
+	e.T.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	dirs := map[string]bool{}
+	names := slices.Sorted(maps.Keys(files))
+	for _, n := range names {
+		full := path.Join(dir, n)
+		for d := path.Dir(full); d != "." && !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	for _, d := range slices.Sorted(maps.Keys(dirs)) {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/", Mode: 0o755}); err != nil {
+			e.T.Fatal(err)
+		}
+	}
+	for _, n := range names {
+		b := files[n]
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: path.Join(dir, n), Mode: 0o644, Size: int64(len(b))}); err != nil {
+			e.T.Fatal(err)
+		}
+		if _, err := tw.Write(b); err != nil {
+			e.T.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		e.T.Fatal(err)
+	}
+	e.DockerInput(buf.Bytes(), e.marketRun("tar", "-x", "-C", "/market")...)
+}
+
+// RemoveMarket removes dir of the stack's market volume (the way
+// WriteMarket writes it).
+func (e *Env) RemoveMarket(dir string) {
+	e.T.Helper()
+	e.Docker(e.marketRun("rm", "-rf", path.Join("/market", dir))...)
+}
+
+// marketRun is the docker arguments running cmd (with args) in a one-off
+// container of the node image, as root, with the market volume at /market
+// (read-only to Caddy), reading stdin.
+func (e *Env) marketRun(cmd string, args ...string) []string {
+	image := strings.TrimSpace(e.Docker("inspect", "--format", "{{.Config.Image}}", e.Container("node-1")))
+	return append([]string{"run", "--rm", "-i", "--user", "0:0", "--network", "none",
+		"-v", e.Project + "_market:/market", "--entrypoint", cmd, image}, args...)
+}
+
+// InstallFromChannel calls POST /plugins/install-from-market for
+// publisher's key@version from channel src and returns the response (a 409
+// platform_unavailable when a live node's platform has no package).
+func (e *Env) InstallFromChannel(admin *Session, src int64, publisher, key, version string) *Resp {
+	e.T.Helper()
+	return admin.API(e.T, http.MethodPost, "/plugins/install-from-market",
+		map[string]any{"source_id": src, "publisher": publisher, "key": key, "version": version})
+}
+
+// ChannelPlugin is plugin key of the listing of channel src, read afresh
+// (refresh=true).
+func (e *Env) ChannelPlugin(admin *Session, src int64, key string) gjson.Result {
+	e.T.Helper()
+	list := admin.OK(e.T, http.MethodGet, "/market/plugins", nil, Query("source_id", itoa(src)), Query("refresh", "true")).Array()
+	p, ok := Find(list, "key", key)
+	if !ok {
+		e.T.Fatalf("%s not listed by channel %d: %v", key, src, list)
+	}
+	return p
+}
+
+// AssertPlatformRefused checks that r is the 409 platform_unavailable of a
+// version without a package for node-2's platform other.
+func AssertPlatformRefused(t testing.TB, r *Resp, other string) {
+	t.Helper()
+	if r.Status != http.StatusConflict || r.ErrCode() != "platform_unavailable" {
+		t.Fatalf("want 409 platform_unavailable, got %s", r)
+	}
+	var missing bool
+	for _, is := range r.JSON().Get("error.details.issues").Array() {
+		missing = missing || is.Get("code").String() == "node_platform_missing" && is.Get("node_id").String() == "node-2" && is.Get("platform").String() == other
+	}
+	if !missing {
+		t.Fatalf("issues lack node-2 (%s) node_platform_missing: %s", other, r)
+	}
+}
+
+// NodePackages lists the sha256 of the packages node n holds for plugin
+// key (each version directory's package.s2plugin: the package of the
+// node's platform it downloaded and loaded).
+func (e *Env) NodePackages(n int, key string) []string {
+	e.T.Helper()
+	out := e.NodeExec(n, fmt.Sprintf(`sha256sum /var/lib/sub2api/plugins/%s/*/package.s2plugin 2>/dev/null || true`, key))
+	var sums []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if f := strings.Fields(l); len(f) == 2 {
+			sums = append(sums, f[0])
+		}
+	}
+	slices.Sort(sums)
+	return slices.Compact(sums)
 }

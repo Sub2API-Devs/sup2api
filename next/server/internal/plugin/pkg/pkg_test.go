@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -267,7 +268,9 @@ func TestValidateConsistency(t *testing.T) {
 		{"bad key", func(m *manifest.Manifest, _ map[string][]byte) { m.Key = "Guard" }, "key", "invalid_format"},
 		{"bad semver", func(m *manifest.Manifest, _ map[string][]byte) { m.Version = "1.0" }, "version", "invalid_semver"},
 		{"runtime", func(m *manifest.Manifest, _ map[string][]byte) { m.Runtime = "js" }, "runtime", "unsupported"},
-		{"missing arm64", func(_ *manifest.Manifest, f map[string][]byte) { delete(f, "runtimes/linux-arm64/plugin") }, "entry.grpc.binaries", "binary_missing"},
+		{"missing host platform binary", func(_ *manifest.Manifest, f map[string][]byte) {
+			delete(f, "runtimes/"+runtime.GOOS+"-"+runtime.GOARCH+"/plugin")
+		}, "entry.grpc.binaries", "binary_missing"},
 		{"host compat", func(m *manifest.Manifest, _ map[string][]byte) { m.HostCompat = ">=0.2.0" }, "hostCompat", "incompatible"},
 		{"unknown cap", func(m *manifest.Manifest, _ map[string][]byte) {
 			m.Capabilities = append(m.Capabilities, manifest.Capability{ID: "x.v1"})

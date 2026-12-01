@@ -67,6 +67,11 @@ type IndexVersion struct {
 	// ReleaseURL is the GitHub release page of the version (its notes).
 	ReleaseURL string       `json:"release_url"`
 	Deprecated *Deprecation `json:"deprecated,omitempty"`
+	// Artifacts are the version's packages by platform key (CONTRACTS
+	// §11.1): a store version has one per platform. An entry without them
+	// has one package (URL, SHA256, Size) for every node; an index written
+	// since lists that package under both platforms as well.
+	Artifacts pkg.Artifacts `json:"artifacts,omitempty"`
 }
 
 // parseIndex parses index.json v2, checks each publisher (an invalid one

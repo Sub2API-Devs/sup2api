@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // One plugin of the market list: name (opens its store page), plugin id,
 // badges, publisher links, installed and latest versions, notes (deprecated,
-// blocked, newer but incompatible) and the action of its state (CONTRACTS §136.4).
+// blocked, newer but incompatible or unsupported by this cluster's platforms) and the action of its state (CONTRACTS §136.4).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SBadge, SButton, SHint, SIcon, SLink } from '@sub2api/ui'
 import type { MarketPlugin, MarketSource } from '@/api/marketTypes'
 import { lt } from '@/i18n'
-import { deprecatedVersion, newerIncompatible, versionOf, type MarketState } from '../marketUtil'
+import { deprecatedVersion, newerIncompatible, platformReasons, unsupportedNewest, versionOf, type MarketState } from '../marketUtil'
 import { marketPluginPath } from '../consent/paths'
 import PluginAvatar from './PluginAvatar.vue'
 import PluginIdText from './PluginIdText.vue'
@@ -32,6 +32,7 @@ const detail = computed(() => marketPluginPath(props.plugin, props.channel))
 const latest = computed(() => versionOf(props.plugin, props.plugin.latest_version))
 const oldDeprecated = computed(() => deprecatedVersion(props.plugin))
 const newer = computed(() => (props.state !== 'install' ? newerIncompatible(props.plugin) : ''))
+const newerUnsupported = computed(() => unsupportedNewest(props.plugin))
 </script>
 
 <template>
@@ -67,6 +68,9 @@ const newer = computed(() => (props.state !== 'install' ? newerIncompatible(prop
       </SHint>
       <SHint v-if="blocked" size="xs" tone="danger" class="flex items-center gap-1" data-testid="market-blocked">
         <SIcon name="warning" class="h-3.5 w-3.5 shrink-0" />{{ blocked }}
+      </SHint>
+      <SHint v-else-if="newerUnsupported" size="xs" tone="warning" data-testid="market-newer-unsupported">
+        {{ t('market.platform.newerUnsupported', { version: newerUnsupported.version, reasons: platformReasons(t, plugin.unsupported_reasons) }) }}
       </SHint>
       <SHint v-else-if="newer" size="xs">{{ t('market.newerIncompatible', { version: newer }) }}</SHint>
     </div>

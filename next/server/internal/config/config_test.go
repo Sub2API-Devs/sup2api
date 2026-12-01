@@ -252,3 +252,21 @@ func TestBuiltinTrustKeyFromBundle(t *testing.T) {
 		t.Fatalf("env override: %v %v", cfg.Plugins.OfficialRootKeys, err)
 	}
 }
+
+// SUB2API_TEST_NODE_PLATFORM disguises the node's platform (the e2e stack's
+// mixed-platform cluster); unset, the node is what it runs on.
+func TestNodePlatform(t *testing.T) {
+	setRequired(t)
+	cfg, err := config.Load("linux")
+	if err != nil || cfg.NodePlatform() != "" || cfg.NodeOS != "" {
+		t.Fatalf("default: %q %v", cfg.NodePlatform(), err)
+	}
+	t.Setenv("SUB2API_TEST_NODE_PLATFORM", "linux-arm64")
+	if cfg, err = config.Load("linux"); err != nil || cfg.NodeOS != "linux" || cfg.NodeArch != "arm64" || cfg.NodePlatform() != "linux-arm64" {
+		t.Fatalf("disguised: %+v %v", cfg, err)
+	}
+	t.Setenv("SUB2API_TEST_NODE_PLATFORM", "arm64")
+	if _, err = config.Load("linux"); err == nil {
+		t.Fatal("a value without <os>-<arch> is accepted")
+	}
+}

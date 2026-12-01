@@ -3,7 +3,10 @@
 // Each row names its store and channel, the plugin id and
 // display id, the publisher with its GitHub logins, trust level and status,
 // repo, source, built-in and deprecation; each version its sha256;
-// latest_version and update_available skip deprecated versions.
+// latest_version and update_available skip deprecated versions and versions
+// without a package for every live node's platform (supported, with the
+// unsupported_reasons of CONTRACTS §146; a version without artifacts has one
+// package for every node).
 import { fail, now, on } from './router'
 import { channelOf, INDEXED_BRANCHES } from './marketStores'
 import { HOST_VERSION, plugins, type Any } from './plugins'
@@ -22,14 +25,32 @@ const official = {
 const release = (repo: string, version: string) => `https://github.com/${repo}/releases/tag/v${version}`
 /** A stand-in sha256 of a package (64 hex digits). */
 const sha = (repo: string, version: string) => [...`${repo}@${version}`].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64)
-const v = (repo: string, version: string, hostCompat: string, size = 4_194_304, deprecated?: Any) => ({
+const v = (repo: string, version: string, hostCompat: string, size = 4_194_304, deprecated?: Any, platforms?: string[]) => ({
   version,
   sha256: sha(repo, version),
   host_compat: hostCompat,
   size,
   release_url: release(repo, version),
-  ...(deprecated ? { deprecated: { reason: deprecated } } : {})
+  ...(deprecated ? { deprecated: { reason: deprecated } } : {}),
+  ...(platforms ? { platforms } : {})
 })
+
+/** The live nodes' platforms (mock/nodes.ts: node-3 is stale, so not live). */
+const LIVE_NODES = [
+  { node_id: 'node-1', platform: 'linux-amd64' },
+  { node_id: 'node-2', platform: 'linux-arm64' }
+]
+
+/** The platform issues of a version with packages for platforms only (pkg.PlatformIssues); none without artifacts. */
+function platformIssues(platforms: string[] | undefined): Any[] {
+  if (!platforms) return []
+  const missing = LIVE_NODES.filter(n => !platforms.includes(n.platform))
+  const unsupported = [...new Set(missing.map(n => n.platform))].map(p => ({ code: 'platform_unsupported', platform: p, message: `${p} is not supported` }))
+  return [
+    ...unsupported,
+    ...missing.map(n => ({ code: 'node_platform_missing', node_id: n.node_id, platform: n.platform, message: `node ${n.node_id} (${n.platform}) has no package` }))
+  ]
+}
 const first = (key: string, name: Any, description: Any, versions: Any[], extra: Any = {}): Any => ({
   key,
   name,
@@ -90,7 +111,9 @@ const market: Any[] = [
   ),
   first('guard', L('Guard', '请求守卫'), L('Request inspection and blocking.', '请求检查与拦截。'), [
     v('touwaeriol/sup2api', '0.0.9', '>=0.0.1 <0.2.0', 7_077_888, L('Rules flapped on error rates; upgrade to 0.1.0.', '错误率规则来回抖动，请升级到 0.1.0。')),
-    v('touwaeriol/sup2api', '0.1.0', '>=0.1.0 <0.2.0', 7_340_032)
+    v('touwaeriol/sup2api', '0.1.0', '>=0.1.0 <0.2.0', 7_340_032),
+    // released for linux/amd64 only: not offered while an arm64 node is live
+    v('touwaeriol/sup2api', '0.2.0', '>=0.1.0 <0.2.0', 7_471_104, undefined, ['linux-amd64'])
   ]),
   first('openai', L('OpenAI', 'OpenAI'), L('OpenAI API keys for the built-in openai platform.', '内置 openai 平台的 OpenAI API Key。'), [
     v('touwaeriol/sup2api', '0.1.0', '>=0.1.0 <0.2.0', 8_912_896)
@@ -107,6 +130,9 @@ const market: Any[] = [
   ]),
   third(barlabs, 'bar_platform', L('Bar Platform', 'Bar 平台'), L('Community adapter for the Bar API.', 'Bar API 的社区适配器。'), 'barlabs/s2a-bar', [
     v('barlabs/s2a-bar', '1.0.0', '>=0.1.0', 6_291_456)
+  ]),
+  third(erio, 'gpu_router', L('GPU Router', 'GPU 路由'), L('Routes requests to local GPU workers; released for linux/amd64 only.', '把请求路由到本地 GPU 节点；只发布了 linux/amd64 版本。'), 'erio/s2-gpu-router', [
+    v('erio/s2-gpu-router', '0.1.0', '>=0.1.0', 5_767_168, undefined, ['linux-amd64'])
   ]),
   third(foolabs, 'foo_platform', L('Foo Platform', 'Foo 平台'), L('Community adapter for the Foo API.', 'Foo API 的社区适配器。'), 'foolabs/s2a-foo', [
     v('foolabs/s2a-foo', '1.0.0', '>=0.1.0')
@@ -131,22 +157,28 @@ export function marketEntry(id: string): Any | undefined {
   return market.find(x => x.id === id)
 }
 
-/** Newest compatible version that is not deprecated, as the core computes latest_version. */
+/** Newest compatible and supported version that is not deprecated, as the core computes latest_version. */
 function latestOf(versions: Any[]): string {
-  const ok = versions.filter(x => x.compatible && !x.deprecated).map(x => x.version)
+  const ok = versions.filter(x => x.compatible && x.supported && !x.deprecated).map(x => x.version)
   return ok.sort((a, b) => cmp(b, a))[0] ?? ''
+}
+
+/** A version as the listing shows it: compatible, supported and why not. */
+function withSupport({ platforms, ...x }: Any): Any {
+  const issues = platformIssues(platforms)
+  return { ...x, compatible: satisfies(HOST_VERSION, x.host_compat), supported: !issues.length, ...(issues.length ? { unsupported_reasons: issues } : {}) }
 }
 
 type Listed = NonNullable<ReturnType<typeof channelOf>>
 
 /** A listing row of channel c: its store and channel, the install state here. */
 function listed(m: Any, c: Listed): Any {
-  const versions = [...m.versions]
-    .sort((a, b) => cmp(b.version, a.version))
-    .map((x: Any) => ({ ...x, compatible: satisfies(HOST_VERSION, x.host_compat) }))
+  const versions = [...m.versions].sort((a, b) => cmp(b.version, a.version)).map(withSupport)
   const here = plugins.get(m.id)
   const installed = here?.active_version ?? undefined
   const latest = latestOf(versions)
+  // The reasons of the newest compatible version that is not deprecated (the newest one when none is).
+  const ref = versions.find((x: Any) => x.compatible && !x.deprecated) ?? versions[0]
   return {
     store_id: c.store.id,
     store_name: c.store.name,
@@ -157,7 +189,9 @@ function listed(m: Any, c: Listed): Any {
     installed_version: installed,
     installed_status: here?.status,
     latest_version: latest,
-    update_available: !!installed && !!latest && cmp(latest, installed) > 0
+    update_available: !!installed && !!latest && cmp(latest, installed) > 0,
+    supported: !versions.length || versions.some((x: Any) => x.supported),
+    ...(ref?.unsupported_reasons ? { unsupported_reasons: ref.unsupported_reasons, unsupported_version: ref.version } : {})
   }
 }
 

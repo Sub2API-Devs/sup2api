@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 // ============================================================ cluster (owner: D sandbox-network)
@@ -26,6 +28,43 @@ type NodeStatus struct {
 	// PluginSandbox is what the node's plugin sandbox enforces (nil: a core
 	// that does not report it).
 	PluginSandbox *PluginSandboxStatus `json:"plugin_sandbox,omitempty"`
+	// OS and Arch are the node's platform (runtime.GOOS/GOARCH); empty from
+	// a core that does not report them.
+	OS   string `json:"os,omitempty"`
+	Arch string `json:"arch,omitempty"`
+}
+
+// Platform is the node's platform key ("linux-amd64",
+// manifest.PlatformKey), "" when the node does not report it.
+func (n NodeStatus) Platform() string {
+	if n.OS == "" || n.Arch == "" {
+		return ""
+	}
+	return manifest.PlatformKey(n.OS, n.Arch)
+}
+
+// NodePlatform is the platform of one live node (ClusterPlatforms).
+type NodePlatform struct {
+	NodeID string `json:"node_id"`
+	BootID string `json:"boot_id"`
+	// Platform is "linux-amd64" and the like; "" for a node whose core is
+	// too old to report its platform.
+	Platform string `json:"platform"`
+}
+
+// ClusterPlatforms lists the platform of every node whose heartbeat has not
+// expired (NodeRegistry.LiveNodes): nodes that are down are not counted, a
+// node with a platform the store does not cover is.
+func ClusterPlatforms(ctx context.Context, nodes NodeRegistry) ([]NodePlatform, error) {
+	live, err := nodes.LiveNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NodePlatform, 0, len(live))
+	for _, n := range live {
+		out = append(out, NodePlatform{NodeID: n.NodeID, BootID: n.BootID, Platform: n.Platform()})
+	}
+	return out, nil
 }
 
 // NodeRegistry manages heartbeats and per-node plugin state.

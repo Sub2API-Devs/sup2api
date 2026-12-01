@@ -15,7 +15,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
-const registryUsage = "usage: sub2api-plugin registry check|add-version|codeowners|import --registry <dir> ..."
+const registryUsage = "usage: sub2api-plugin registry check|add-version|add-artifact|codeowners|import --registry <dir> ..."
 
 // cmdRegistry runs the registry subcommands (CONTRACTS §135).
 func cmdRegistry(args []string, stdout, stderr io.Writer) error {
@@ -24,10 +24,11 @@ func cmdRegistry(args []string, stdout, stderr io.Writer) error {
 		sub, args = args[0], args[1:]
 	}
 	cmds := map[string]func([]string, io.Writer, io.Writer) error{
-		"check":       cmdRegistryCheck,
-		"add-version": cmdRegistryAddVersion,
-		"codeowners":  cmdRegistryCodeowners,
-		"import":      cmdRegistryImport,
+		"check":        cmdRegistryCheck,
+		"add-version":  cmdRegistryAddVersion,
+		"add-artifact": cmdRegistryAddArtifact,
+		"codeowners":   cmdRegistryCodeowners,
+		"import":       cmdRegistryImport,
 	}
 	if fn, ok := cmds[sub]; ok {
 		return fn(args, stdout, stderr)
@@ -66,10 +67,108 @@ func addVersion(root, ref, tag string, r *remote) (string, error) {
 		return "", fmt.Errorf("no %s/%s", pluginDir(ref), regPluginFile)
 	}
 	_, v, err := r.releaseVersion(&e.plugin, tag)
+	if err == nil {
+		err = releaseConsistent(&e.plugin, &v)
+	}
 	if err != nil {
 		return "", err
 	}
 	return writeVersion(root, ref, v)
+}
+
+// cmdRegistryAddArtifact adds to a published version the package of a
+// platform its release gained (CONTRACTS §135): the other artifacts and
+// fields stay as they are.
+func cmdRegistryAddArtifact(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("registry add-artifact", stderr)
+	root := fs.String("registry", "", "registry checkout (required)")
+	plugin := fs.String("plugin", "", "plugin as <publisher>/<key>, or a bare key of publisher sub2api (required)")
+	tag := fs.String("tag", "", "release tag of the version (required)")
+	platform := fs.String("platform", "", "os/arch of the package the release gained (required)")
+	if err := parseNoArgs(fs, args); err != nil {
+		return err
+	}
+	if *root == "" || *plugin == "" || *tag == "" || *platform == "" {
+		return errors.New("--registry, --plugin, --tag and --platform are required")
+	}
+	plat, err := parsePlatform(*platform)
+	if err != nil {
+		return err
+	}
+	written, err := addArtifact(*root, parseRegRef(*plugin), *tag, plat, newRemote())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, written)
+	return nil
+}
+
+func addArtifact(root, ref, tag, plat string, r *remote) (string, error) {
+	if !manifest.KnownPlatform(plat) {
+		return "", fmt.Errorf("platform %s is not one of %v", plat, manifest.KnownPlatforms)
+	}
+	reg, err := loadRegistry(root, false)
+	if err != nil {
+		return "", err
+	}
+	e, ok := reg.plugins[ref]
+	if !ok {
+		return "", fmt.Errorf("no %s/%s", pluginDir(ref), regPluginFile)
+	}
+	var v *regVersion
+	for _, cand := range e.versions {
+		if _, primary := cand.primary(); !cand.legacy() {
+			if t, err := releaseAssetTag(e.plugin.Repo, primary.URL); err == nil && t == tag {
+				v = cand
+			}
+		}
+	}
+	switch {
+	case v == nil:
+		return "", fmt.Errorf("%s has no version with artifacts released as %s (a version registered with one package for both platforms gains none)", ref, tag)
+	case v.Artifacts[plat] != (regArtifact{}):
+		return "", fmt.Errorf("%s %s already lists artifacts.%s", ref, v.Version, plat)
+	}
+	rel, err := r.release(e.plugin.Repo, tag)
+	if err != nil {
+		return "", err
+	}
+	name := e.plugin.Key + "-" + v.Version + "-" + plat + PackageExt
+	var asset *ghAsset
+	for _, a := range rel.packageAssets() {
+		if a.Name == name {
+			asset = a
+		}
+	}
+	if asset == nil {
+		return "", fmt.Errorf("release %s has no asset %s", tag, name)
+	}
+	_, primary := v.primary()
+	ref0, err := r.fetchPackage(&e.plugin, primary.URL)
+	if err != nil {
+		return "", err
+	}
+	a := regArtifact{URL: asset.URL}
+	info, err := r.fetchPackage(&e.plugin, asset.URL)
+	if err == nil {
+		err = rel.backs(&e.plugin, asset, info)
+	}
+	if err == nil {
+		_, err = assetPlatform(e.plugin.Key, v.Version, name, info)
+	}
+	if err == nil {
+		if d := samePlatformSet(ref0, info); len(d) > 0 {
+			err = fmt.Errorf("%s is not a platform package of %s %s: %s", name, ref, v.Version, strings.Join(d, "; "))
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	a.SHA256, a.Size = info.sha256, info.size
+	nv := *v
+	nv.Artifacts = maps.Clone(v.Artifacts)
+	nv.Artifacts[plat] = a
+	return replaceVersion(root, ref, nv)
 }
 
 // cmdRegistryCodeowners prints a CODEOWNERS file: each active publisher's
@@ -163,9 +262,34 @@ func importPackage(o importOptions, pkg string) (string, error) {
 	if err := writeIfMissing(filepath.Join(o.root, filepath.FromSlash(pluginDir(ref)), regPluginFile), ref, &pl, checkPlugin); err != nil {
 		return "", err
 	}
-	v := info.version(o.urlPrefix + url.PathEscape(filepath.Base(pkg)))
+	u := o.urlPrefix + url.PathEscape(filepath.Base(pkg))
+	v := info.version(u)
 	v.ReleaseURL = githubURL(o.repo, "releases") // no release behind a local package
-	return writeVersion(o.root, ref, v)
+	plat, err := packagePlatform(info.files, m)
+	if err != nil {
+		// A package of several platforms, as packed before packages carried
+		// one, is registered the way it was then.
+		return writeVersion(o.root, ref, v)
+	}
+	v.URL, v.SHA256, v.Size = "", "", 0
+	v.Artifacts = map[string]regArtifact{plat: {URL: u, SHA256: info.sha256, Size: info.size}}
+	p := filepath.Join(o.root, filepath.FromSlash(pluginDir(ref)), regVersionsDir, v.Version+regJSONExt)
+	if _, err := os.Stat(p); err != nil {
+		return writeVersion(o.root, ref, v)
+	}
+	// The version's other platform packages are registered already.
+	cur := &regVersion{}
+	if err := readRegistryFile(o.root, filepath.ToSlash(filepath.Join(pluginDir(ref), regVersionsDir, v.Version+regJSONExt)), v.Version, cur, checkVersion); err != nil {
+		return "", err
+	}
+	if cur.legacy() {
+		return "", fmt.Errorf("%s holds one package for both platforms; a %s package cannot join it", p, plat)
+	}
+	if old, ok := cur.Artifacts[plat]; ok && old != v.Artifacts[plat] {
+		return "", fmt.Errorf("%s lists another %s package", p, plat)
+	}
+	cur.Artifacts[plat] = v.Artifacts[plat]
+	return replaceVersion(o.root, ref, *cur)
 }
 
 // bilingual fills every registry language from t, falling back to the other
@@ -188,6 +312,24 @@ func bilingual(t manifest.LocalizedText, fallback string) manifest.LocalizedText
 func writeVersion(root, ref string, v regVersion) (string, error) {
 	p := filepath.Join(root, filepath.FromSlash(pluginDir(ref)), regVersionsDir, v.Version+regJSONExt)
 	return p, writeRegistryFile(p, v.Version, &v, checkVersion)
+}
+
+// replaceVersion validates v and replaces plugins/<ref>/versions/<version>.json
+// with it.
+func replaceVersion(root, ref string, v regVersion) (string, error) {
+	p := filepath.Join(root, filepath.FromSlash(pluginDir(ref)), regVersionsDir, v.Version+regJSONExt)
+	if problems := checkVersion(v.Version, &v); len(problems) > 0 {
+		return "", fmt.Errorf("%s: %s", filepath.ToSlash(p), strings.Join(problems, "; "))
+	}
+	raw, err := encodeJSON(&v)
+	if err != nil {
+		return "", err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return "", err
+	}
+	return p, os.Rename(tmp, p)
 }
 
 func writeIfMissing[T any](p, name string, v *T, check func(string, *T) []string) error {

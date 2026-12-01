@@ -35,8 +35,8 @@ func TestAC23_OwnershipAndProxyURL(t *testing.T) {
 
 	const (
 		proxyURL      = "socks5://u:p@10.0.0.1:1080"
-		proxyURLAlt   = "SOCKS5H://u:p@10.0.0.1:1080/" // equivalent: scheme case, socks5h, trailing "/"
-		proxyURLOther = "socks5://u:x@10.0.0.1:1080"   // different password -> another proxy
+		proxyURLAlt   = "SOCKS5://u:p@10.0.0.1:1080/" // equivalent: scheme case, trailing "/" (socks5h is its own scheme)
+		proxyURLOther = "socks5://u:x@10.0.0.1:1080"  // different password -> another proxy
 	)
 
 	// 2. A creates accounts with proxy_url: first creates the proxy, the

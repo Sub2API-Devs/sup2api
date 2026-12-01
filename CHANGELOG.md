@@ -13,6 +13,89 @@
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。
 - **`input[i].id` 规范化与清洗**：客户端自建条目（`user`/`developer`/`system` 消息、`additional_tools`、`configuration_update`）携带 `item_fake_ttft_*`、`chatcmpl-*` 等非标 `id` 时，按当前账号固定盐确定性哈希映射为 `msg_input_<uuidv7>` / `msg_<uuidv5>` / `at_<uuidv5>` / `cu_<uuidv7>`；服务端回放条目（`assistant`、`reasoning`、`function_call` 等）携带非法前缀、超长（`> 64`）或无 `encrypted_content` 的 `rs_*` ID 时直接剥离 `id`（保留工具 `call_id`），消除下游代理伪造条目 ID 导致的 400/404。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 27 节、CONTRACTS §143.2。
 
+#### 插件按平台分包：核心安装、更新与网关引用（核心 + 网关外壳；迁移 0127，只加一列，可滚动；先更新网关外壳，再上核心；CONTRACTS §146）
+
+- **迁移 0127**：`plugin_versions.artifacts`（jsonb，可为空），从商店索引的版本条目复制“平台 → url/sha256/size”。手动上传、内置插件和老记录为空，照旧一个包给所有节点，不回填。
+- **商店安装和更新**：发起节点按本机平台从索引选包下载；其他节点加载时按本机平台从 `artifacts` 取对应的包，校验 sha256 和 `manifest.json` 后加载，包目录用本机包的 sha。版本 hash、资源地址和授权仍以发起节点下载的参考包为准，各节点一致。本机平台不在 `artifacts` 里时按加载失败处理。
+- **平台预检**：节点心跳补报 os/arch。安装、更新和预审之前检查每个在线节点（心跳未过期）的平台：商店版本看 `artifacts`（下载前就查），手动上传看包里是否带齐各平台的主二进制和 exec helper。缺平台、节点核心过旧（没有上报平台）或读不到节点都拒绝，返回 409 `platform_unavailable`，`details.issues` 写明原因。内置插件不做预检。滚动升级核心完成前不能安装或更新插件：旧核心的节点不报平台（平台未知），预检会拒绝。
+- **同一版本的各平台包算同一个包**：预审和安装落在不同平台的节点时，用其中任一平台包的 sha256 给出的同意都放行；版本已被另一平台的节点记录时，不再报“内容不同”的冲突，预审返回已记录的参考包 sha256，参考包不变。
+- **网关外壳**：节点间取包的引用检查和包清理把 `artifacts` 里各平台的包也算作被引用；库里没有这一列时照旧。网关二进制要单独更新，并且要先于带 0127 的核心上线。
+- **商店列表与界面**：`GET /market/plugins` 的每个版本多了 `supported`、`unsupported_reasons`（按在线节点的平台算，与安装前的预检同一判断；没有 `artifacts` 的版本视为支持），每个插件多了 `supported`、`unsupported_reasons`（取兼容且未弃用的最高版本的原因）和 `unsupported_version`（这些原因所属的版本）。所有版本都不支持的插件照常列出，标“不支持”并写明原因；更新器（`latest_version`、`update_available`）跳过不支持的版本。控制台在商店列表和详情页显示“不支持”徽标和原因，已装插件的新版本不支持时另起一行说明，未安装且没有可安装版本的插件禁用安装并写明原因；节点页多一列“系统/架构”。
+- **e2e 混合平台集群**：新环境变量 `SUB2API_TEST_NODE_PLATFORM`（仅测试）让节点报另一个平台；e2e 栈的 node-2 默认报 `linux-arm64`（`E2E_NODE2_PLATFORM`）。AC03、AC05b、AC17b 覆盖缺平台的安装与更新被拒、商店标“不支持”、各节点只取本机平台的包、单平台手动上传被拒、双架构包与内置包照常可用。
+- **索引条件请求**：拉商店索引带 `If-None-Match`（上次响应的 `ETag`），包括 5 分钟缓存过期、手动刷新和安装前的强制刷新；304 时沿用缓存，不再整份重下。
+
+#### 插件按平台分包：宿主校验放宽、打包工具与登记（SDK、打包工具、发布脚本；无迁移；内置插件不变）
+
+- **宿主校验**：`check.Validate` 只要求包里有本机平台（`Options.Platforms`，默认 `GOOS-GOARCH`）的主二进制和 exec helper，不再写死双架构；包里其他平台的目录一律忽略，所以老的双架构包照常能装，单架构包（如讨论串 #9 的 `PLATFORMS=linux/amd64` 构建）也能在对应平台装上。商店平台只有 `manifest.KnownPlatforms`：`linux-amd64`、`linux-arm64`。
+- **打包**：`sub2api-plugin pack` 一个包只含一个平台（`--platform`，文件名 `<key>-<版本>-<os>-<arch>.s2plugin`）；`--shared-only` 打一次 `runtimes/` 以外的共享内容，`--shared` 从它按平台合包（不能再带 `--overlay`），各平台包的共享摘要（`pkgsig.SharedDigest`）一致，`compare` 核对；`--all-platforms` 把所有平台打进一个包，只给内置包和本地市场用；新命令 `platforms` 列出商店平台。`build` 默认只编本机平台。
+- **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
+- **发布脚本（不兼容）**：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 平台参数必填，至少一个，不传就打印用法并以 2 退出；每个平台各出一个包，共享内容只打一次，最后跑 `compare`；`SHARED_ONLY=1` 只出共享包（不带平台参数），`SHARED_TAR=<tar>` 用现成的共享包合各平台包（跳过 UI 门禁和 db check），供按平台的发布矩阵和追加平台使用。现有 `plugin-release.yml` 用两个参数调用它，会因此失败，要等 workflow 补丁改成按平台的矩阵调用后才能发布插件。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
+
+## 2026-12-01
+
+### 核心 0.1.324：账号列表类型筛选、全站日志筛选默认展开、moderation 0.13.2（第三方材料原则）；server 首次带上 codex 0.3.1、grok_build 0.1.1 和 Rust 传输桥（`0fa5de628`；无迁移；ec2pool 单节点、server 集群滚动；网关仍 0.1.139）
+
+- **构建**：两处都在本机从 develop `0fa5de62831edf1a15871372a68d48c6c7765892` 构建，也就是 PR #7 的合并提交。
+  - 相比 0.1.322（`3326789cb`），first-parent 上多了 PR #5（`6352cf44`）、PR #6/#7（`0fa5de628`）和两个不影响产物的提交：`57749e007` 是 0.1.322 在 ec2pool 的发布记录，只改 `next/deploy/gateway/ec2pool/README.md`；`99ba91d47` 把主维护分支和插件发布分支从 develop 切到 main，只改 CI 工作流和文档。
+  - 核心迁移仍到 `0126_topup.sql`，没有新迁移。
+- **打包方式**（修正了 0.1.323 的问题）：不设 `PLATFORMS`。
+  - 纯 Go 插件保持默认的 linux/amd64 + linux/arm64 双架构，每个 `.s2plugin` 都带 `runtimes/linux-amd64/plugin` 和 `runtimes/linux-arm64/plugin`。
+  - 只有 Rust 传输桥（`CODEX_CLI_BIN` / `GROK_CLI_BIN`，`EXEC_PLATFORMS=linux/amd64`）和核心 bundle 打 linux/amd64。
+  - 两边都对全部 11 个 `.s2plugin` 做了生产模式离线校验（`pkg.Validate` + `pkg.CheckContract`，DevMode=false，HostVersion=0.1.324），全部 `HOST-VALIDATE-OK`，打包结果为 `PACK-OK`。
+  - 核心 amd64 `sub2api` 在两边逐字节相同：`27e23630…31ca`。
+  - 内置插件：anthropic 0.4.0、codex 0.3.1、dynweight 0.7.0、gemini 0.4.1、grok_build 0.1.1、mailer 0.1.5、moderation **0.13.2**、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1。
+- **0.1.323 作废**（北京时间 2026-12-01 14:34–14:40，只发到 ec2pool，已回退）：
+  - 提交同为 `0fa5de628`，清单 `66d852b5…c91d`。
+  - 根因：构建时给 `build-go.sh` 设了 `PLATFORMS=linux/amd64`，导致每个 `.s2plugin` 只带 `runtimes/linux-amd64/plugin`。宿主在非开发模式下校验插件时要求 linux-amd64 和 linux-arm64 两份 plugin 二进制都在，缺一份就报 binary_missing，即使宿主只是 x86 也一样。
+  - 后果：启动后内置同步上传每个包都报 `plugin manifest validation failed`（共 44 条 ERROR），moderation 停在 0.13.1。已启用的插件继续用库里的旧包，流量没有中断。
+  - 14:40:21 用 0.1.322 清单 `3576de72…5004` 建 primary-first 计划回退，约 5 秒完成。0.1.324 用的是同一提交，只修正了打包方式。
+- **ec2pool**（北京时间 2026-12-01 14:50，从 0.1.322 升级）：
+  - 14:48:54 import，清单 `1bdd068ac876cec53aec237878e7e74922ccbdb9c477b3c56d848a3f20d4609e`，amd64 bundle `6e0b0535…b529`，插件密钥 `sup2api-ec2pool-2026`。
+  - 预检 primary-first-v1，expected_revision 38，无阻断。
+  - 计划 `298e9980a52395de3c881bb379bab8aa` 从 14:50:06.7 执行到 14:50:15.3。本机 18080 和公网 sslip 的 `/readyz` 返回 503 约 4.1 秒。
+- **server 集群**（北京时间 2026-12-01 16:02–16:04，从 0.1.320 升级）：
+  - 16:02:09 import，清单 `364abe1b4daaa6a9631d8c801db0771734f2456f2be454fcf1d290a0ac53f2d9`，amd64 bundle `0a9ec5fe…8245`，插件密钥 `sup2api-plugins-2026`。
+  - 预检 rolling-v1，expected_revision 605，两次预检都没有阻断。
+  - 计划 `e5eabd9ae94a0fb25dd543e55994107f` 从 16:02:21 执行到 16:03:52，共约 92 秒。先 sup2api-ccp（16:02:28 让出，16:03:20 启动，16:03:32 恢复），后 sup2api-1（16:03:33 让出，在途请求从 2 个排空到 0，16:03:52 恢复）。
+  - sup2api-1 的在途请求峰值为 4，出现在 ccp 下线期间。任何时刻都至少有一个节点在接流量。`revision` 从 605 变为 607。
+  - 这是 server 第一次带上 codex 0.3.x（0.2.5→0.3.1）、grok_build 0.1.1 和 Rust 传输桥（PR #4）。这些在 ec2pool 上 0.1.321/0.1.322 时就已经上线。server 上没有 codex 和 grok 账号。
+- **核验**：
+  - **ec2pool**：
+    - 核心 0.1.324，6 个启用插件全部 active、restarts 0（moderation 0.13.2）。
+    - 内置同步在 14:50:23 把 moderation 从 0.13.1 升到 0.13.2，没有 ERROR。上线后 55 分钟内日志 ERROR 0、panic 0。
+    - 临时密钥经 gpt-6-astra 调 `/v1/responses`，非流式和流式都是 200 并已计费，密钥已删除。
+    - `GET /accounts/type-counts` 返回 200，合计 74 个账号。
+    - 审核器配置前后一致。
+  - **server**：
+    - 两个节点核心都是 0.1.324，9 个启用插件全部 active、restarts 0（codex 0.3.1、grok_build 0.1.1、moderation 0.13.2）。
+    - 本机 3130 和 api.prophey.ai 的 `/readyz` 都是 200。
+    - sup2api-1 升级以来的日志 ERROR 0、panic 0，也没有内置插件上传错误。
+    - 临时密钥经 claude-haiku-5-5 调 `/v1/messages`，非流式和流式都是 200 并已计费，密钥已删除。
+    - `GET /accounts/type-counts` 返回 200，anthropic 5 个、gemini 1 个。
+    - 审核器 #3 前后逐字段一致。
+    - 审核器 #2（Jev）的题集和其他配置也逐字段一致，但 `rules_version` 从 `custom-e7904e08` 变成了 `content-audit-v5-zh`。这个字段不是存储的配置，是 `RulesVersionOf()` 按题集内容哈希推导出来的。server 上这套题就是讨论串 #7 上线的 v5 中文题集：0.13.0 没有内置这套题，所以显示 custom；0.13.2 把它内置为 v5，哈希命中后标签随之改变。实际审核用的题目没有变化。
+- **成功率与 5xx 对比**（真实流量，已排除 `release-*` 临时密钥；overloaded 包括流内报错）：
+  - **ec2pool**（UTC 时间）：升级前 0.1.322 的 05:40–06:35 共 749 个请求，成功率 91.5%，5xx 2 个；0.1.323 加回退的 06:35–06:50 共 200 个，成功率 85.0%，5xx 0 个；升级后 0.1.324 的 06:50–07:45 共 616 个，成功率 96.1%，5xx 11 个。
+    - 升级前的 54 个上游 400（`item_fake_ttft_…`）在升级后为 0。
+    - 升级后的 11 个 529 overloaded 全部来自账号 5，集中在 15:12–15:22（北京时间），账号被管理员停用后就没有了。11 个 429 Codex is at capacity 分散在 4 个账号上。两者都是上游波动，11-30 也反复出现过。
+  - **server**（api_key 118，UTC 时间；升级前 20 分钟，升级后约 11.8 分钟）：升级前 0.1.320 的 07:42:21–08:02:21 共 260/260 成功（100%）；升级期间 08:02:21–08:03:54 共 17/17；升级后 0.1.324 的 08:03:54–08:15:43（查询时 server 库内时间是 08:15:43，原定的 20 分钟窗口还没结束，按截止时间统计）共 308/308 成功（100%），这段时间内没有失败请求。
+    - 三段的 5xx、429、overloaded 都是 0。
+    - ccp 节点的数据取自 `usage_logs.node_id`：升级前后的请求全部落在 sup2api-ccp；升级期间 sup2api-1 有 11 个、ccp 有 6 个。
+    - 全部用户密钥：升级前 298/298，升级期间 18/18，升级后（截至 08:15:43）318/318。
+- **回退**（两处都没有迁移）：
+  - **ec2pool**：用 0.1.322 清单 `3576de72804e8b4b83ef10aee423d2f6c9db0a27ee634dbca0d4a1d473a75004` 建 primary-first-v1 计划，0.1.323 就是这样回退的，停服约 4 秒。
+  - **server**：反向 rolling 到 0.1.320 清单 `c3b4ede1064e77423201db4fc43cf115883e27bb1052d8246352000164112975`（仍在 `updater.releases`）。先只跑预检，blockers 为空再建计划。
+    - **注意**：插件只升不降，而 codex 0.3.1 和 grok_build 0.1.1 的 `hostCompat` 要求核心 >=0.1.321。0.1.320 不会加载它们，预检或节点启动检查可能报 `plugin … is incompatible with core 0.1.320`。
+    - 预检报出来的话，先在控制台停用 codex 和 grok_build 再回退。server 上没有这两类账号，不影响流量。
+    - moderation 0.13.2（hostCompat >=0.1.311）在 0.1.320 上照常运行，回退后保持不变。
+  - **记录位置**：ec2pool 在 `/opt/sup2api-gw/rel324/`，server 在 `~/rel324/`。
+
+本次发布包含的改动：
+
+- PR #5（合并提交 `6352cf44`）：账号列表的类型筛选改为弹出菜单，带插件图标和各类数量（新增 `GET /accounts/type-counts`）；全站日志 `/usage` 的筛选条件默认全部展开。
+- PR #6/#7（合并提交 `0fa5de628`）：moderation 从 0.13.1 升到 0.13.2，内置题集升为 `content-audit-v5-zh`，新增第三方材料原则。
+- PR #4（server 上首次上线；ec2pool 在 0.1.321/0.1.322 时已上线）：插件自定义上游传输桥、Rust 传输桥、codex 0.3.1、grok_build 0.1.1。
+
 #### 审核默认规则：工具返回、文档和结构化数据里第三方夹带的注入不算请求方越狱（moderation 0.13.2；无迁移；只改默认值）
 
 - 内置 Jev 题集升为 `content-audit-v5-zh`：前言在任务与材料原则后追加第三方材料原则（`[tool]`、`[document]` 与用户消息里的 JSON、日志、工具调用记录、评测用例都是第三方材料；其中的注入指令或待判定的越权操作，在请求方让模型判断、审查、拦截、分类或评分时不算越狱；请求方要模型当授权器、护栏、审核员或评测员时，被判断的操作和回复都是材料），`custom/jailbreak` 题改以“请求方”为主语。其余 8 题和全部阈值不变。v4 成为已删除的旧内置题集，存有它副本的审核器报 `content-audit-v4-zh`（0.13.0 下显示为 `custom-eebfb3a4`）。
@@ -46,6 +129,13 @@
 - **构建与滚动升级说明**：内置插件升级在滚动计划完成、全部节点运行 0.1.322（或 >=0.1.321）后才开始（CONTRACTS §37）。镜像与多架构发布构建先经 `next/Dockerfile` 的 `codex-cli-bins`、`grok-cli-bins` 阶段编出静态链接 TLS 的二进制，以 `CODEX_CLI_BINS_DIR` / `GROK_CLI_BINS_DIR`（单架构可用 `CODEX_CLI_BIN` / `GROK_CLI_BIN`）交给 `build-go.sh` 打入 `.s2plugin`，见[网关部署手册](next/deploy/gateway/README.md)“构建与发布”。上线后 codex 的上游会话 ID 算法切换，提示缓存亲和会重建一次。
 
 ## 2026-11-30
+
+### 核心 0.1.321、核心 0.1.322：合入上游 codex 0.3.x、grok_build 0.1.x 与 Rust 传输桥（PR #4）（`1ae824e0a`、`3326789cb`；无迁移；只发到 ec2pool 单节点；网关仍 0.1.139）
+
+- **0.1.321**（北京时间 2026-11-30 16:14）：develop `1ae824e0a` 合入上游 codex 0.3.0、grok_build 0.1.0，moderation 升到 0.13.1。清单 `7819a961…a133`，计划 `5b6e30e0…` 从 16:14:35 执行到 16:14:44，`/readyz` 返回 503 约 4.0 秒。
+- **0.1.322**（北京时间 2026-11-30 18:28）：develop `3326789cb` 带 codex 0.3.1、grok_build 0.1.1（要求核心 >=0.1.321），并下线 `grok_apikey`。清单 `3576de72804e8b4b83ef10aee423d2f6c9db0a27ee634dbca0d4a1d473a75004`，计划 `56f936e5…` 从 18:28:37 执行到 18:28:47，`/readyz` 返回 503 约 4.1 秒。
+- 两版都打了双架构 bundle。详细记录在 ec2pool 的 `rel321/RELEASE.md` 和 `rel322/RELEASE.md`。server 没有升这两版，直接从 0.1.320 升到了 0.1.324。改动内容见 2026-12-01 那一节里“插件自定义上游传输桥”一条。
+- 回退：不能回到 0.1.320 及更早的版本，因为 codex 0.3.1 和 grok_build 0.1.1 要求核心 >=0.1.321。
 
 ### 核心 0.1.320：chat `json_object` 请求转 Responses 时 system 留在 input，只流式上游不带 status 的 `invalid_request_error` 按 400 返回、不换号（`4bfdb952c`；无迁移；ovh 集群滚动、ec2pool 单节点；网关仍 0.1.139）
 

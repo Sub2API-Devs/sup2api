@@ -14,6 +14,7 @@ export default {
   pluginIssues: '插件异常',
   hostVersions: '版本数',
   coreVersion: '核心版本',
+  platform: '系统/架构',
   gatewayVersion: '网关版本',
   unknownVersion: '未知',
   versionCounts: '核心 {core} · 网关 {gateway}',

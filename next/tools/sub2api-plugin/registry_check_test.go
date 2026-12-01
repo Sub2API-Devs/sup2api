@@ -159,8 +159,8 @@ func TestRegistryIndexAndCodeowners(t *testing.T) {
 
 func TestRegistryImport(t *testing.T) {
 	dir, pkgs, reg := demoPlugin(t), t.TempDir(), t.TempDir()
-	p1 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", pkgs))
-	p2 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--overlay", "testdata/v2", "--out-dir", pkgs))
+	p1 := packLegacy(t, dir, pkgs)
+	p2 := packLegacy(t, dir, pkgs, "--overlay", "testdata/v2")
 	runOK(t, "registry", "import", "--registry", reg, "--repo", "acme/demo", "--trust", "official", p1, p2)
 	runFail(t, "registry", "import", "--registry", reg, "--repo", "acme/demo", p1)
 	if v := readVersionFile(t, reg, "tester/demo", "0.2.0"); v.URL != "demo-0.2.0.s2plugin" {

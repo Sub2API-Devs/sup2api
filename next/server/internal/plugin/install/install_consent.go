@@ -48,15 +48,17 @@ func (s *Service) InstallWithConsent(ctx context.Context, data []byte, actorID i
 
 // matches checks that p is the package the consent was given for (a nil
 // consent checks nothing): package_sha256 is required, and another package
-// is ErrPackageChanged.
-func (c *InstallConsent) matches(p *pkg.Package) error {
+// is ErrPackageChanged. A market version's packages of every platform
+// (arts) are the same package: the review may have been made on a node of
+// another platform, or report the version's recorded reference package.
+func (c *InstallConsent) matches(p *pkg.Package, arts pkg.Artifacts) error {
 	switch {
 	case c == nil:
 		return nil
 	case c.PackageSHA256 == "":
 		return core.InvalidFields(core.FieldError{Field: "consent.package_sha256", Code: "required",
 			Message: "the consent must name the package_sha256 of the review it was given on"})
-	case !strings.EqualFold(c.PackageSHA256, p.SHA256):
+	case !strings.EqualFold(c.PackageSHA256, p.SHA256) && !arts.HasSHA256(c.PackageSHA256):
 		return ErrPackageChanged.WithDetails(map[string]any{"package_sha256": p.SHA256})
 	}
 	return nil

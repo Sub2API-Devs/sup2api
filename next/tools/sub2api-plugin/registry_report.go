@@ -114,6 +114,13 @@ func writeSection(b *strings.Builder, title string, lines []string) {
 func writeVersionReport(b *strings.Builder, v versionReport) {
 	fmt.Fprintf(b, "\n### `%s` %s\n\n", v.Plugin, v.Version)
 	fmt.Fprintf(b, "- Package: %s (%d bytes, sha256 `%s`)\n", codeSpan(v.URL), v.Size, v.SHA256)
+	if len(v.Platforms) > 0 {
+		fmt.Fprintf(b, "- Platforms: %s\n", codeList(v.Platforms))
+	}
+	if len(v.Appended) > 0 {
+		fmt.Fprintf(b, "- **Platforms added to the published version: %s** (each checked as a platform package of it)\n", codeList(v.Appended))
+		return
+	}
 	switch {
 	case v.Previous == "":
 		b.WriteString("- Compared with: no earlier version\n")

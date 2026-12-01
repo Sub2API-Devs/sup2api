@@ -40,16 +40,35 @@ type Signature struct {
 
 // Digest computes the package digest from path -> content.
 func Digest(files map[string][]byte) (string, error) {
+	return digest("sub2api-plugin-digest-v1", files, func(string) bool { return false })
+}
+
+// RuntimesDir is the package directory of the platform binaries
+// (runtimes/<os>-<arch>/).
+const RuntimesDir = "runtimes/"
+
+// SharedDigest is the digest of what a version's packages for different
+// platforms share: the files Digest covers except those below runtimes/.
+// Every platform package of one version has the same shared digest, so the
+// consent, the UI assets and the migrations reviewed for one apply to all.
+// Its canonical text starts "sub2api-plugin-shared-digest-v1".
+func SharedDigest(files map[string][]byte) (string, error) {
+	return digest("sub2api-plugin-shared-digest-v1", files, func(p string) bool { return strings.HasPrefix(p, RuntimesDir) })
+}
+
+// digest writes the canonical text under header, leaving out signature.json
+// and the paths skip reports.
+func digest(header string, files map[string][]byte, skip func(string) bool) (string, error) {
 	m, ok := files[ManifestFile]
 	if !ok {
 		return "", errors.New("pkgsig: manifest.json missing")
 	}
 	var b strings.Builder
-	b.WriteString("sub2api-plugin-digest-v1\n")
+	b.WriteString(header + "\n")
 	fmt.Fprintf(&b, "%s  %s\n", sum(m), ManifestFile)
 	paths := make([]string, 0, len(files))
 	for p := range files {
-		if p == ManifestFile || p == SignatureFile {
+		if p == ManifestFile || p == SignatureFile || skip(p) {
 			continue
 		}
 		if strings.Contains(p, "\\") || strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
