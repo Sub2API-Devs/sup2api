@@ -1329,27 +1329,58 @@ func (s *Store) ConfirmStoppedCore(ctx context.Context, node, shellBoot, coreBoo
 
 func (s *Store) packageReferenced(ctx context.Context, sum string) (bool, error) {
 	db := s.db(ctx)
-	if present, err := gormpg.RelationExists(db, "public.plugin_versions"); err != nil || !present {
+	present, artifacts, err := pluginVersionsColumns(db)
+	if err != nil || !present {
 		return false, err
 	}
 	var referenced bool
-	err := gormpg.ExistsQuery(db, db.Table("plugin_versions").Where("package_sha256 = ?", sum)).Row().Scan(&referenced)
+	err = gormpg.ExistsQuery(db, db.Table("plugin_versions").Where("package_sha256 = ?", sum)).Row().Scan(&referenced)
+	if err != nil || referenced || !artifacts {
+		return referenced, err
+	}
+	err = gormpg.ExistsQuery(db, db.Table("plugin_versions v").
+		Where("EXISTS (SELECT 1 FROM jsonb_each(v.artifacts) a WHERE lower(a.value->>'sha256') = lower(?))", sum)).Row().Scan(&referenced)
 	return referenced, err
 }
 
-// ReferencedPackages lists every plugin package digest a version names.
+// pluginVersionsColumns reports whether the core's schema has
+// plugin_versions, and whether it has its artifacts column (core migration
+// 0127: the packages of a store version by platform). A core before either
+// is read as it was then.
+func pluginVersionsColumns(db *gorm.DB) (present, artifacts bool, err error) {
+	if present, err = gormpg.RelationExists(db, "public.plugin_versions"); err != nil || !present {
+		return present, false, err
+	}
+	err = gormpg.ExistsQuery(db, db.Table("information_schema.columns").
+		Where("table_schema = 'public' AND table_name = 'plugin_versions' AND column_name = 'artifacts'")).Row().Scan(&artifacts)
+	return present, artifacts, err
+}
+
+// ReferencedPackages lists every plugin package digest a version names: its
+// package and the package of each platform it lists (artifacts).
 func (s *Store) ReferencedPackages(ctx context.Context) (map[string]bool, error) {
 	out := map[string]bool{}
 	db := s.db(ctx)
-	if present, err := gormpg.RelationExists(db, "public.plugin_versions"); err != nil || !present {
+	present, artifacts, err := pluginVersionsColumns(db)
+	if err != nil || !present {
 		return out, err
 	}
 	var sums []string
 	if err := db.Table("plugin_versions").Distinct().Pluck("lower(package_sha256)", &sums).Error; err != nil {
 		return nil, err
 	}
+	if artifacts {
+		var listed []string
+		if err := db.Table("plugin_versions v, jsonb_each(v.artifacts) a").Where("v.artifacts IS NOT NULL").
+			Distinct().Pluck("lower(a.value->>'sha256')", &listed).Error; err != nil {
+			return nil, err
+		}
+		sums = append(sums, listed...)
+	}
 	for _, sum := range sums {
-		out[sum] = true
+		if sum != "" {
+			out[sum] = true
+		}
 	}
 	return out, nil
 }

@@ -32,7 +32,15 @@ type UploadOptions struct {
 	// market install takes its trust level from it, not from the package
 	// signature (TrustStore.VerifyIndexed, CONTRACTS §136). Nil otherwise.
 	Indexed *pkg.IndexedPublisher
+	// Artifacts are the version's packages by platform from the market
+	// index (the package uploaded is this node's); recorded in
+	// plugin_versions.artifacts, every node loads its own. Nil for one
+	// package for every node.
+	Artifacts pkg.Artifacts
 }
+
+// SourceBuiltin is UploadOptions.Source of a built-in package.
+const SourceBuiltin = "builtin"
 
 // Upload validates a package, stores it and returns the review. New plugins
 // start in awaiting_consent; new versions of existing plugins wait for
@@ -125,8 +133,30 @@ func (s *Service) openAndValidate(ctx context.Context, data []byte, opt UploadOp
 	if err := pkg.CheckContract(m, p.Files, s.opt.HostVersion); err != nil {
 		return nil, err
 	}
+	if err := s.checkPlatforms(ctx, p, opt); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
+
+// checkPlatforms is the platform check before an install or update
+// (pkg.CheckClusterPlatforms): every live node's platform must have a
+// package, in the market's artifacts or, for one package for every node, in
+// the package itself. A built-in package is not checked: each node installs
+// the one of its image.
+func (s *Service) checkPlatforms(ctx context.Context, p *pkg.Package, opt UploadOptions) error {
+	if opt.Source == SourceBuiltin {
+		return nil
+	}
+	supported := pkg.PackageSupports(p.Manifest, p.Files)
+	if opt.Artifacts != nil {
+		supported = opt.Artifacts.Supports
+	}
+	return pkg.CheckClusterPlatforms(ctx, s.d.Nodes, s.platform(), supported)
+}
+
+// platform is this node's platform key (Options.GOOS/GOARCH).
+func (s *Service) platform() string { return manifest.PlatformKey(s.opt.GOOS, s.opt.GOARCH) }
 
 // checkContent validates p (validatePackage) unless this exact package is
 // stored already: the core that took it validated it, and checks added
@@ -297,7 +327,17 @@ func newVersion(p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorI
 		PackageSha256: p.SHA256, PackageURL: opt.PackageURL, PackageSize: int64(len(p.Raw)),
 		PublisherID: ver.PublisherID, KeyID: nullStr(ver.KeyID), SignatureStatus: ver.SignatureStatus,
 		TrustLevel: versionTrust(ver), ConsentStatus: &consent, UploadedBy: nullID(actorID),
+		Artifacts: artifactsJSON(opt.Artifacts),
 	}
+}
+
+// artifactsJSON is plugin_versions.artifacts of a: NULL when there are none.
+func artifactsJSON(a pkg.Artifacts) json.RawMessage {
+	if len(a) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(a)
+	return b
 }
 
 // versionTrust is the trust level a version records of its own: the index's

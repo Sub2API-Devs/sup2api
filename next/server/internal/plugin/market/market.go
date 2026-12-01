@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
@@ -42,6 +44,13 @@ type Options struct {
 	// OfficialBase when empty (SUB2API_MARKET_BASE_URL: the local market of
 	// a test stack or development).
 	BaseURL string
+	// Nodes are the live nodes whose platforms a version must cover before
+	// it is downloaded (pkg.CheckClusterPlatforms); nil checks this node
+	// alone.
+	Nodes core.NodeRegistry
+	// Platform is this node's platform key, the artifact it downloads
+	// (default runtime.GOOS-runtime.GOARCH).
+	Platform string
 }
 
 // Service fetches and caches market indexes.
@@ -74,6 +83,9 @@ func New(db *store.DB, inst Installer, client *http.Client, opt Options) *Servic
 	}
 	if opt.MaxPackageBytes <= 0 {
 		opt.MaxPackageBytes = rc.PluginPackageMaxBytes
+	}
+	if opt.Platform == "" {
+		opt.Platform = manifest.PlatformKey(runtime.GOOS, runtime.GOARCH)
 	}
 	s := &Service{db: db, inst: inst, opt: opt, base: officialBase(opt.BaseURL), now: time.Now, cache: map[int64]cached{}}
 	idxClient, pkgClient := *client, *client
