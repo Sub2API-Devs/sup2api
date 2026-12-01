@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path"
@@ -425,7 +426,8 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 		return nil, fmt.Errorf("plugin %s@%s: manifest identifies %s@%s", manifest.DisplayID(key), version, m.ID(), m.Version)
 	}
 	p := &Package{Key: key, Version: version, SHA256: sum, Manifest: &m}
-	if err := s.localArtifact(p, artifacts, &url); err != nil {
+	listed, err := s.localArtifact(p, artifacts, &url)
+	if err != nil {
 		return nil, err
 	}
 	if publisher != nil {
@@ -443,7 +445,13 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 		p.Trust = "community"
 	}
 	p.Dir = filepath.Join(s.dataDir, key, p.DirHash())
-	err = s.materialize(ctx, p, func() ([]byte, error) { return s.source.Fetch(ctx, p.SHA256, url) })
+	fetch := s.source.Fetch
+	if listed {
+		// A platform package: the nodes' store first (another node of
+		// this platform may have shared it), the market after.
+		fetch = s.source.FetchStoredFirst
+	}
+	err = s.materialize(ctx, p, func() ([]byte, error) { return fetch(ctx, p.SHA256, url) })
 	if err != nil {
 		return nil, err
 	}
@@ -453,29 +461,56 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 			return nil, err
 		}
 	}
+	if listed {
+		s.share(ctx, p)
+	}
 	return p, nil
+}
+
+// share puts the verified platform package p into the nodes' store (by
+// sha256, as the reference package is), so a node of the same platform can
+// load it when the market cannot serve it. The shell counts every artifact's
+// sha256 as referenced (CONTRACTS §146). A failure is logged: the package is
+// loaded here either way.
+func (s *Packages) share(ctx context.Context, p *Package) {
+	if s.source == nil || s.source.Store == nil {
+		return
+	}
+	if ok, err := s.source.Store.Has(ctx, p.SHA256); err == nil && ok {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, "package.s2plugin"))
+	if err == nil && pluginpkg.SHA256Hex(data) != p.SHA256 {
+		err = errors.New("the cached package changed")
+	}
+	if err == nil {
+		err = s.source.Store.Put(ctx, p.SHA256, data)
+	}
+	if err != nil {
+		slog.Warn("plugin registry: platform package not shared with the other nodes", "plugin", p.Key, "version", p.Version, "sha256", p.SHA256, "err", err)
+	}
 }
 
 // localArtifact points p (the reference package, sum) at the package of this
 // node's platform when the version lists artifacts: their sha256 and URL
 // (url). A version without artifacts has one package for every node. A
 // version without this node's platform fails to load here, like any package
-// that cannot be had.
-func (s *Packages) localArtifact(p *Package, raw []byte, url *string) error {
+// that cannot be had. listed reports that the version lists artifacts.
+func (s *Packages) localArtifact(p *Package, raw []byte, url *string) (listed bool, err error) {
 	arts, err := pluginpkg.ParseArtifacts(raw)
 	if err != nil || arts == nil {
-		return err
+		return false, err
 	}
 	a, ok := arts[s.platform]
 	sum := strings.ToLower(a.SHA256)
 	if !ok || len(sum) != 64 {
-		return fmt.Errorf("plugin %s@%s: no package for %s (the version has %s)", manifest.DisplayID(p.Key), p.Version, s.platform, strings.Join(slices.Sorted(maps.Keys(arts)), ", "))
+		return false, fmt.Errorf("plugin %s@%s: no package for %s (the version has %s)", manifest.DisplayID(p.Key), p.Version, s.platform, strings.Join(slices.Sorted(maps.Keys(arts)), ", "))
 	}
 	if sum != p.SHA256 {
 		p.RefSHA256, p.SHA256 = p.SHA256, sum
 	}
 	*url = a.URL
-	return nil
+	return true, nil
 }
 
 // checkManifest fails unless the package's manifest.json is the version's
