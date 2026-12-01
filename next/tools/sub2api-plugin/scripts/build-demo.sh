@@ -13,9 +13,12 @@
 #   (deploy/docker/build-ui.sh builds them all); pack refuses a missing one.
 #
 # Output:
-#   <outdir>/<name>-<version>.s2plugin for every next/plugins/<name> that has a
+#   <outdir>/<key>-<version>.s2plugin for every next/plugins/<name> that has a
 #     manifest.json -- the list is DISCOVERED, not enumerated here, so a new
-#     plugin lands in the market with no change to this script,
+#     plugin lands in the market with no change to this script. Each carries
+#     every platform built (pack --all-platforms; PLATFORMS below): these are
+#     the built-in packages too (deploy/docker/build-go.sh), not store
+#     packages, which carry one platform each (.github/plugin-release),
 #   <outdir>/anthropic-0.4.1-test.s2plugin, dynweight-0.7.1-test.s2plugin
 #     (upgrade test fixtures),
 #   <outdir>/index.json  index v2 of the packages above, built from a
@@ -31,7 +34,8 @@
 #                       from tools/sub2api-plugin into a temp dir).
 #   PLUGINS=...         space separated plugin names to package instead of every
 #                       plugins/*/manifest.json (debugging / partial rebuilds).
-#   PLATFORMS=...       override target platforms (default linux/amd64,linux/arm64).
+#   PLATFORMS=...       override target platforms (default: the store platforms,
+#                       `sub2api-plugin platforms`: linux/amd64,linux/arm64).
 #   CODEX_CLI_BINS_DIR  multi-arch directory (<os>_<arch>/sub2api-codex-cli) to
 #                       stage into the codex plugin's runtimes/<os>-<arch>/.
 #   CODEX_CLI_BIN       single-arch sub2api-codex-cli binary to stage into the
@@ -40,15 +44,16 @@
 #                       stage into the grok-build plugin's runtimes/<os>-<arch>/.
 #   GROK_CLI_BIN        single-arch sub2api-grok-cli binary to stage into the
 #                       grok-build plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
-#   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack (with optional
-#                       EXEC_PLATFORMS=os/arch,... for single-arch builds).
+#   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack: every built
+#                       platform needs its exec helpers, or only those of
+#                       EXEC_PLATFORMS=os/arch,... (a single-arch helper build).
 #   SKIP_DB_CHECK=1     pack without comparing the GORM models with migrations/
 #                       (pack --skip-db-check), where no PostgreSQL can run: the
 #                       image build (root, no network). TestDBCheck covers it.
 set -eu
 
 if [ $# -lt 3 ]; then
-  sed -n '2,47p' "$0"
+  sed -n '2,52p' "$0"
   exit 2
 fi
 
@@ -81,6 +86,21 @@ if [ -z "$BIN" ]; then
   fi
 fi
 
+# The platforms built into every package: the store platforms unless
+# PLATFORMS narrows them (build's own default is the local platform only).
+if [ -z "${PLATFORMS:-}" ]; then
+  PLATFORMS=$("$BIN" platforms | tr '\n' ',' | sed 's/,$//')
+fi
+
+# built_platform <os-arch>: whether PLATFORMS builds it. A helper is staged
+# only for a platform whose plugin binary is built.
+built_platform() {
+  case ",$PLATFORMS," in
+    *",$(printf '%s' "$1" | tr - /),"*) return 0 ;;
+  esac
+  return 1
+}
+
 # stage_single_helper <stage_dir> <bin_name> <bin_file>
 stage_single_helper() {
   stage_dir=$1; bin_name=$2; bin_file=$3
@@ -96,6 +116,10 @@ stage_single_helper() {
       case "$dest_name" in *.exe) ;; *) dest_name="$dest_name.exe" ;; esac
       ;;
   esac
+  if ! built_platform "$helper_os-$helper_arch"; then
+    echo "warning: $bin_name for $helper_os-$helper_arch skipped: not in PLATFORMS ($PLATFORMS)" >&2
+    return 0
+  fi
   mkdir -p "$stage_dir/runtimes/$helper_os-$helper_arch"
   cp "$bin_file" "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
   chmod 0755 "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
@@ -118,7 +142,9 @@ stage_helper() {
         linux_arm64|linux_arm64_*) plat=linux-arm64 ;;
         *) plat=$(printf '%s' "$base" | tr '_' '-') ;;
       esac
-      if [ -f "$sub/$bin_name" ]; then
+      if [ -f "$sub/$bin_name" ] && ! built_platform "$plat"; then
+        staged=$((staged + 1)) # found; not built here
+      elif [ -f "$sub/$bin_name" ]; then
         mkdir -p "$stage_dir/runtimes/$plat"
         cp "$sub/$bin_name" "$stage_dir/runtimes/$plat/$bin_name"
         chmod 0755 "$stage_dir/runtimes/$plat/$bin_name"
@@ -147,7 +173,7 @@ package() {
   set -- build --dir "$dir" --out "$stage"
   [ -n "$overlay" ] && set -- "$@" --overlay "$overlay"
   [ -n "$tags" ] && set -- "$@" --tags "$tags"
-  [ -n "${PLATFORMS:-}" ] && set -- "$@" --platforms "$PLATFORMS"
+  set -- "$@" --platforms "$PLATFORMS"
   "$BIN" "$@" >/dev/null
 
   case "$plugin" in
@@ -159,7 +185,9 @@ package() {
       ;;
   esac
 
-  set -- pack --dir "$dir" --runtimes "$stage" --out-dir "$dest"
+  # One package with every platform built: the built-in package and the
+  # local market's (registry import lists it for both platforms).
+  set -- pack --dir "$dir" --runtimes "$stage" --out-dir "$dest" --all-platforms
   if [ "${REQUIRE_EXEC_HELPERS:-0}" = "1" ]; then
     set -- "$@" --require-exec-helpers
     [ -n "${EXEC_PLATFORMS:-}" ] && set -- "$@" --exec-platforms "$EXEC_PLATFORMS"
