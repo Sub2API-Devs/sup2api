@@ -515,7 +515,7 @@ sub2api-plugin dev      [--with <dir|pkg>]... [--reset]  # 本机起核心并装
 
 `<command> -h` 看单个命令的 flag。
 
-**按平台打包**（CONTRACTS §135“按平台发布”、§136.6）：`build` 默认只编本机平台，要两个平台就传 `--platforms`（脚本里取 `sub2api-plugin platforms` 的输出）。商店包一个平台一个：`pack --platform <os/arch>` 出 `<key>-<版本>-<os>-<arch>.s2plugin`，`runtimes/` 下有多个平台又不传 `--platform` 时报错；`--shared-only` / `--shared <tar>` 让各平台包共用一份 `runtimes/` 以外的内容。内置包与本地市场仍是双架构，用 `pack --all-platforms`（`build-demo.sh`、`deploy/ci/check.sh`）。发布脚本 `.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 的平台参数必填，不传以 2 退出；`plugin-release.yml` 要换成按平台的矩阵（讨论串 #11 的补丁）才能发布。
+**按平台打包**（CONTRACTS §135“按平台发布”、§146）：`build` 默认只编本机平台，要两个平台就传 `--platforms`（脚本里取 `sub2api-plugin platforms` 的输出）。商店包一个平台一个：`pack --platform <os/arch>` 出 `<key>-<版本>-<os>-<arch>.s2plugin`，`runtimes/` 下有多个平台又不传 `--platform` 时报错；`--shared-only` / `--shared <tar>` 让各平台包共用一份 `runtimes/` 以外的内容。内置包与本地市场仍是双架构，用 `pack --all-platforms`（`build-demo.sh`、`deploy/ci/check.sh`）。发布脚本 `.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 的平台参数必填，不传以 2 退出；`plugin-release.yml` 要换成按平台的矩阵（讨论串 #11 的补丁）才能发布。
 
 **本机试插件**（CONTRACTS §47）：在插件目录里运行 `sub2api-plugin dev`。它会做这些事：
 

@@ -439,7 +439,7 @@
 - **按平台的包**（2026-12-01，讨论串 #11）：版本条目的 `artifacts` 是平台键到该平台包 `{url, sha256, size}` 的映射；平台键 `<os>-<arch>` 与包内目录 `runtimes/<os>-<arch>/` 一致，只有 `manifest.KnownPlatforms` 里的 `linux-amd64`、`linux-arm64`。登记处有两种版本：
   - 按平台登记的（新版本）：只写 `artifacts`，不写顶层 `url`、`sha256`、`size`；每个包只带它那个平台的 `runtimes/`，同一版本各平台包除 `runtimes/` 与 `signature.json` 外的内容相同（`pkgsig.SharedDigest` 相等）。`host_compat` 必须排除 0.1.325 以前的核心，所以老核心把这些版本判为不兼容，不算最新、不提示更新，也装不上（没有顶层 `url`）。
   - 以前登记的单包版本：照旧写顶层三项，生成器另外补出 `artifacts`，两个平台键都指向这个双架构包。
-  - `version` 仍是 2，老核心忽略 `artifacts` 这个未知字段，整份索引照常可用。核心（0.1.325 起）按 `artifacts` 取包：没有 `artifacts` 而有顶层 `url` 时按两个平台都用这个包处理；安装与更新前的平台预检和各节点按本机平台取包见 §136.6。
+  - `version` 仍是 2，老核心忽略 `artifacts` 这个未知字段，整份索引照常可用。核心（0.1.325 起）按 `artifacts` 取包：没有 `artifacts` 的条目照旧下载顶层 `url`，平台预检改看包里带齐了哪些平台；安装与更新前的平台预检和各节点按本机平台取包见 §146。
   - 已发布的版本可以在登记处追加新平台的键，已有的键不能改、不能删（§135）；追加只改登记处，对之后的安装和更新生效。
 - `url` 可以是相对地址，相对 index.json 所在目录解析（本地与测试市场用相对地址；登记处生成的是 GitHub Release 的绝对地址；`artifacts` 里的 `url` 同样处理）。解析后的地址须是 https，开了 `SUB2API_MARKET_ALLOW_HTTP` 时也接受 http。
 - `release_url` 是该版本的发布页（更新说明），核心不校验它指向哪里（本地导入可能只是 `…/releases`）。控制台原样打开的链接（`publishers[].homepage`、`plugins[].source`、`versions[].release_url`）须是绝对的 https 地址（开了 `SUB2API_MARKET_ALLOW_HTTP` 时也可以是 http），否则核心丢弃该字段（按缺省处理），索引照常可用。
@@ -9470,20 +9470,15 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - 部署：生产（ovh、clicodeplus）不设 `SUB2API_MARKET_BASE_URL` 和 `SUB2API_MARKET_ALLOW_HTTP`，用官方商店的默认地址；compose 已删掉 `SUB2API_MARKET_SOURCES`。新核心不读 `SUB2API_MARKET_SOURCES`，旧核心照旧读它，所以发布前不用改 `.env`，升级后再从 `.env` 删掉 `MARKET_SOURCES`。用本地 http 市场的栈设 `SUB2API_MARKET_BASE_URL` 与 `SUB2API_MARKET_ALLOW_HTTP=true`（e2e、single 的 compose 已设），这样的栈要先换上透传这两个变量的网关再发核心。
 - 测试：`app`（`ensureMarket`：不受托管、bootstrap、主节点补回丢了的默认频道，从节点不写但仍检查 base；频道地址跟随 base）、`market`（`EnsureStores` 补回官方商店与默认频道、不删频道，不带源 id 的列表读官方商店的默认频道、v2 解析、发布者 id 与插件 id、链接丢弃、跳转、包地址只限 GitHub Release、发布者状态、弃用与最新版本、https 规则、下载拒绝吊销与缺失的发布者、下载重新拉索引）、`pkg`（`VerifyIndexed` 不改发布者行、`VerifyRecorded` 含缺失的发布者、`ReadVersionTrust`）、`install`（插件 id 相同即可从商店升级、索引列的发布者与已装插件不同时 409、版本信任、保留标识要索引的 official、官方发布者不能加密钥）、`plugin/api`（未签名的包经市场安装取得索引的 official，手动上传同一个包被拒；版本信任出现在列表与 review，发布者行仍是 community）、`registry`（加载时按版本行验签）、`migrations`（0125 的检查、首次运行与重跑）。
 
-### 136.6 按平台的包：宿主校验、安装预检、各节点取包（2026-12-01，讨论串 #11，核心 0.1.325；迁移 0127，可滚动）
+### 136.6 按平台的包（2026-12-01，讨论串 #11；核心一侧的完整约定见 §146）
 
-用户定的精简方案：按平台出包，一个包一个平台；宿主只校验本机平台；安装或更新前检查所有在线节点的平台都有包；各节点只下载本机平台的包。不做节点“不可用”状态、不回填老版本、核心不同步登记处的追加；内置插件包仍是双架构。索引与登记处的格式见 §11.1、§135。
+用户确认的精简方案：按平台出包、一个包一个平台；宿主只校验本机平台；安装或更新前检查所有在线节点的平台都有包；各节点只下载本机平台的包。不做节点“不可用”状态、不回填、核心不同步登记处的追加；内置插件包仍是双架构。
 
-- **宿主校验**：`check.Validate` 只要求 `ValidateOptions.Platforms` 里各平台的主二进制（`entry.grpc.binaries`）和每个 exec helper（`exec` 的 `scope.binaries`），缺了报 `binary_missing`（字段 `entry.grpc.binaries`、`hostPermissions[i].scope.binaries[j]`）；`Platforms` 缺省为本机 `GOOS-GOARCH`，包里其他平台的目录一律忽略。所以单平台包、双架构的内置包与以前的商店包都能在对应平台的宿主上通过。
-- **版本行**：迁移 `0127` 给 `plugin_versions` 加一列 `artifacts`（jsonb，可空），从商店索引的版本条目原样复制 `{平台: {url, sha256, size}}`。手动上传、内置与 0127 之前的版本这一列为空，照旧按单个包处理，不回填。`package_sha256` 仍是发起安装的节点下载的那个包（它所在平台的包）；版本 hash、`AssetBase` 与控制台看到的标识一律用它，所以各节点一致。
-- **商店安装与更新**：发起的节点按本机平台从索引条目的 `artifacts` 选包（只有顶层 `url` 的老条目两个平台都用它），按该条目的 sha256 与大小下载校验，并核对包里确实是这个平台；其余照 §136.2。
-- **其他节点加载**：版本行 `artifacts` 不为空时，按本机平台取对应条目的 url 与 sha256 下载、校验后加载，包目录与清理键用本机包的 sha256；为空时照旧用 `package_sha256` 的包。本机平台不在 `artifacts` 里按加载失败处理（与其他加载失败相同，没有新的节点状态）。
-- **平台预检**（安装与更新之前，商店与手动上传都做）：节点心跳带上 `os`、`arch`，`ClusterPlatforms` 只统计心跳未过期的在线节点（离线节点不算，也不提供移除）。
-  - 商店版本：每个在线节点的平台都要在这个版本的 `artifacts` 里（老条目视为两个平台都有），缺一个就拒绝，409，原因写明“不支持 linux-xxx”或“节点 nX（linux-xxx）没有对应的包”；在线但心跳里没有 `os`/`arch` 的节点（核心太旧）按不满足处理，原因是“节点 nX 核心版本过旧，平台未知”；读 Redis 出错时也拒绝，不放行。
-  - 手动上传：包里必须带齐所有在线节点平台的主二进制和 exec helper，否则同样拒绝。
-  - 预检函数导出，商店列表复用：每个版本输出 `supported` 与 `unsupported_reasons`；不支持的版本照常列出并标“不支持”（不隐藏），能否安装由 `compatible`（`host_compat`）与 `supported` 共同决定，更新器只在两者都满足的版本里挑选。
-- **追加平台**：登记处给已发布版本追加平台键（§135 `registry add-artifact`）只改登记处，对之后的安装和更新生效；已经装好的版本行不变，核心不同步。
-- **老核心**（0.1.324 及以前）：读到的索引仍是 v2，`artifacts` 被忽略；按平台的版本 `host_compat` 排除了它们，不算最新、不提示更新，也因为没有顶层 `url` 装不上，不会装错平台。新格式版本要求先把核心升级到 0.1.325。
+- 格式：索引版本条目的 `artifacts` 见 §11.1，登记处的写法、`registry add-artifact` 与“按平台发布”见 §135。
+- 宿主校验：`check.Validate` 只要求 `ValidateOptions.Platforms`（缺省本机 `GOOS-GOARCH`）的主二进制和每个 exec helper，缺了 `binary_missing`；包里其他平台的目录忽略。
+- 版本行 `plugin_versions.artifacts`（迁移 `0127_plugin_version_artifacts.sql`）、参考包与本机包、各节点按本机平台取包、平台预检（409 `platform_unavailable`，`details.issues` 的四种 code：`platform_unsupported`、`node_platform_missing`、`node_platform_unknown`、`cluster_unknown`）与网关外壳的包引用，见 §146。
+- 市场来源的信任规则（本节 136.2）对每个平台的包同样适用：按索引条目的 sha256 与大小校验，包不签名。
+- 追加平台只改登记处，对之后的安装和更新生效；已装的版本行不变。老核心（0.1.324 及以前）忽略 `artifacts`，按平台的版本 `host_compat` 排除了它们，装不上也不会装错平台。
 
 ## 137. 插件标识：发布者 + key；商店与频道（2026-11-24，用户定“插件 id = 发布者 + key”“商店 = 一个 GitHub 仓库，频道 = 分支”，16:03 定“只有官方仓库能做商店”；迁移 0125（未发布，原地修改），单向）
 
