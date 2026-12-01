@@ -92,6 +92,11 @@ type Options struct {
 	Plugins     config.PluginConfig
 	// GOOS/GOARCH override the dev-mode binary target (default runtime).
 	GOOS, GOARCH string
+	// BuiltinGOOS/BuiltinGOARCH are the platform a built-in package's
+	// content is validated for (default GOOS/GOARCH). Set to the process's
+	// own only when SUB2API_TEST_NODE_PLATFORM disguises the node: the
+	// image's built-in packages carry the real platform's binaries.
+	BuiltinGOOS, BuiltinGOARCH string
 	// MaxUnpackedBytes / MaxFiles override pkg defaults (0 = default).
 	MaxUnpackedBytes int64
 	MaxFiles         int
@@ -128,6 +133,9 @@ func New(d Deps, opt Options) *Service {
 	}
 	if opt.GOARCH == "" {
 		opt.GOARCH = runtime.GOARCH
+	}
+	if opt.BuiltinGOOS == "" {
+		opt.BuiltinGOOS, opt.BuiltinGOARCH = opt.GOOS, opt.GOARCH
 	}
 	return &Service{d: d, opt: opt}
 }
