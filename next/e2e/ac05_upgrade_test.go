@@ -234,15 +234,15 @@ func TestAC05_UpdateRefusedWithoutEveryPlatform(t *testing.T) {
 	if r.Status != http.StatusOK {
 		t.Fatalf("install 1.0.0: %s", r)
 	}
-	if rev := reviewOf(e, r.Data()); rev.Get("consent_status").String() == "awaiting_consent" {
-		e.Consent(admin, rev, nil)
-	}
-	e.Enable(admin, dp.ID)
 	t.Cleanup(func() {
 		if _, ok := e.Plugin(admin, dp.ID); ok {
 			e.Uninstall(admin, dp.ID, true)
 		}
 	})
+	if rev := reviewOf(e, r.Data()); rev.Get("consent_status").String() == "awaiting_consent" {
+		e.Consent(admin, rev, nil)
+	}
+	e.Enable(admin, dp.ID)
 	e.WaitPlugin(admin, dp.ID, "enabled", "1.0.0")
 
 	ch.AddVersion("1.1.0", e.PlatformBuilds(dp, "1.1.0", own, other, own))

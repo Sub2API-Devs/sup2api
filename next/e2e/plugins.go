@@ -489,7 +489,8 @@ type PlatformChannel struct {
 }
 
 // NewPlatformChannel adds a channel to the official store for plugin dp,
-// removed when the test ends. Publish writes its index.
+// removed (with its index directory in the market volume) when the test
+// ends. Publish writes its index.
 func (e *Env) NewPlatformChannel(admin *Session, dp DerivedPlugin) *PlatformChannel {
 	e.T.Helper()
 	def := e.MarketSource(admin)
@@ -504,6 +505,7 @@ func (e *Env) NewPlatformChannel(admin *Session, dp DerivedPlugin) *PlatformChan
 	// The index exists before the channel: a channel's index is read when
 	// it is listed.
 	c.Publish()
+	e.T.Cleanup(func() { e.RemoveMarket("index-" + branch) })
 	d := admin.OK(e.T, http.MethodPost, fmt.Sprintf("/market/stores/%d/sources", store), map[string]any{"name": branch, "branch": branch})
 	c.ID = d.Get("id").Int()
 	e.T.Cleanup(func() { admin.API(e.T, http.MethodDelete, fmt.Sprintf("/market/sources/%d", c.ID), nil) })
@@ -579,9 +581,23 @@ func (e *Env) WriteMarket(dir string, files map[string][]byte) {
 	if err := tw.Close(); err != nil {
 		e.T.Fatal(err)
 	}
+	e.DockerInput(buf.Bytes(), e.marketRun("tar", "-x", "-C", "/market")...)
+}
+
+// RemoveMarket removes dir of the stack's market volume (the way
+// WriteMarket writes it).
+func (e *Env) RemoveMarket(dir string) {
+	e.T.Helper()
+	e.Docker(e.marketRun("rm", "-rf", path.Join("/market", dir))...)
+}
+
+// marketRun is the docker arguments running cmd (with args) in a one-off
+// container of the node image, as root, with the market volume at /market
+// (read-only to Caddy), reading stdin.
+func (e *Env) marketRun(cmd string, args ...string) []string {
 	image := strings.TrimSpace(e.Docker("inspect", "--format", "{{.Config.Image}}", e.Container("node-1")))
-	e.DockerInput(buf.Bytes(), "run", "--rm", "-i", "--user", "0:0", "--network", "none",
-		"-v", e.Project+"_market:/market", "--entrypoint", "tar", image, "-x", "-C", "/market")
+	return append([]string{"run", "--rm", "-i", "--user", "0:0", "--network", "none",
+		"-v", e.Project + "_market:/market", "--entrypoint", cmd, image}, args...)
 }
 
 // InstallFromChannel calls POST /plugins/install-from-market for
