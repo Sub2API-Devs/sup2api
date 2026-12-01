@@ -1338,10 +1338,15 @@ func (s *Store) packageReferenced(ctx context.Context, sum string) (bool, error)
 	if err != nil || referenced || !artifacts {
 		return referenced, err
 	}
-	err = gormpg.ExistsQuery(db, db.Table("plugin_versions v").
-		Where("EXISTS (SELECT 1 FROM jsonb_each(v.artifacts) a WHERE lower(a.value->>'sha256') = lower(?))", sum)).Row().Scan(&referenced)
+	err = gormpg.ExistsQuery(db, db.Table("plugin_versions v").Where("jsonb_typeof(v.artifacts) = 'object'").
+		Where("EXISTS (SELECT 1 FROM jsonb_each("+artifactsObject+") a WHERE lower(a.value->>'sha256') = lower(?))", sum)).Row().Scan(&referenced)
 	return referenced, err
 }
+
+// artifactsObject is v.artifacts when it is a JSON object, else NULL:
+// jsonb_each fails on any other JSON value and gives no row for NULL, and
+// SQL does not promise to apply the WHERE's jsonb_typeof test first.
+const artifactsObject = "CASE WHEN jsonb_typeof(v.artifacts) = 'object' THEN v.artifacts END"
 
 // pluginVersionsColumns reports whether the core's schema has
 // plugin_versions, and whether it has its artifacts column (core migration
@@ -1371,7 +1376,7 @@ func (s *Store) ReferencedPackages(ctx context.Context) (map[string]bool, error)
 	}
 	if artifacts {
 		var listed []string
-		if err := db.Table("plugin_versions v, jsonb_each(v.artifacts) a").Where("v.artifacts IS NOT NULL").
+		if err := db.Table("plugin_versions v, jsonb_each("+artifactsObject+") a").Where("jsonb_typeof(v.artifacts) = 'object'").
 			Distinct().Pluck("lower(a.value->>'sha256')", &listed).Error; err != nil {
 			return nil, err
 		}

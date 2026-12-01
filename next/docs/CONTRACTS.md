@@ -9932,8 +9932,10 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 | `node_platform_unknown` | 节点在线但心跳里没有 os/arch：核心版本过旧，平台未知，按不满足处理 |
 | `cluster_unknown` | 读不到在线节点（Redis 出错），拒绝 |
 
-`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表复用 `core.ClusterPlatforms` 加 `pkg.PlatformIssues(nodes, supported)`（同样的判断，不报错，返回原因列表）。
+**滚动升级核心完成前不能安装或更新插件**：还在跑旧核心的节点心跳里没有 os/arch，平台未知（`node_platform_unknown`），预检一律拒绝，要等所有在线节点都换成带本节的核心。`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表复用 `core.ClusterPlatforms` 加 `pkg.PlatformIssues(nodes, supported)`（同样的判断，不报错，返回原因列表）。
 
-**网关外壳**（`gateway/internal/control/store.go`）：节点间取包（`plugin-artifact`）的引用检查和外壳的包清理（`CollectPluginBlobs`）除 `package_sha256` 外，把 `plugin_versions.artifacts` 里每个平台的 sha256 也算作被引用（大小写不敏感）。库里没有这一列（0127 之前的核心）时只查 `package_sha256`，不报错。所以要先更新网关外壳，再上带 0127 的核心，否则别的平台的包会被拒绝传输、并在 1 小时宽限后被清理。
+**同一版本的各平台包算同一个包**：预审和安装可能落在不同平台的节点上，各自下载本机平台的包。所以 `InstallConsent.package_sha256` 等于本机包，或等于这个商店版本 `artifacts` 里任一平台的 sha256，都放行（否则仍是 409 `package_changed`）。版本行已存在时，上传的包等于它的 `package_sha256` 或它 `artifacts` 里任一 sha256，都算同一内容（幂等重传，不报“already uploaded with different content”，也不重跑已存过版本的校验）；版本行的参考包不变，预审和上传返回的 `package_sha256`/`package_size` 是版本行记录的参考包。`artifacts` 不是 JSON 对象时视为没有列出任何包。
+
+**网关外壳**（`gateway/internal/control/store.go`）：节点间取包（`plugin-artifact`）的引用检查和外壳的包清理（`CollectPluginBlobs`）除 `package_sha256` 外，把 `plugin_versions.artifacts` 里每个平台的 sha256 也算作被引用（大小写不敏感；`artifacts` 不是 JSON 对象的行跳过）。库里没有这一列（0127 之前的核心）时只查 `package_sha256`，不报错。所以要先更新网关外壳，再上带 0127 的核心，否则别的平台的包会被拒绝传输、并在 1 小时宽限后被清理。
 
 **不做**：商店同步（已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。

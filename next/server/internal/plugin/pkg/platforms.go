@@ -47,6 +47,16 @@ func (a Artifacts) Supports(platform string) bool {
 	return ok
 }
 
+// HasSHA256 reports whether a lists a package of sha256 (any case).
+func (a Artifacts) HasSHA256(sha256 string) bool {
+	for _, art := range a {
+		if strings.EqualFold(art.SHA256, sha256) {
+			return true
+		}
+	}
+	return false
+}
+
 // PackageSupports reports whether a package (manifest m, files) carries the
 // plugin binary and every exec helper of platform, what the host of that
 // platform requires (check.Validate).

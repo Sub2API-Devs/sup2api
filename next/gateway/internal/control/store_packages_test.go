@@ -99,7 +99,10 @@ func TestPostgresReferencedPackagesWithAndWithoutArtifacts(t *testing.T) {
 	// artifacts (NULL) still counts by its package.
 	execAll(t, s, pluginVersionArtifactsDDL,
 		`UPDATE plugin_versions SET artifacts = '{"linux-amd64": {"url": "u", "sha256": "`+ref+`", "size": 1}, "linux-arm64": {"url": "u", "sha256": "`+strings.ToUpper(arm)+`", "size": 1}}'`,
-		`INSERT INTO plugin_versions (plugin_key, version, package_sha256) VALUES ('mailer', '0.1.0', '`+pkgSum('d')+`')`)
+		`INSERT INTO plugin_versions (plugin_key, version, package_sha256) VALUES ('mailer', '0.1.0', '`+pkgSum('d')+`')`,
+		// Artifacts that are not an object (JSON null, an array) list
+		// nothing and do not fail the queries.
+		`INSERT INTO plugin_versions (plugin_key, version, package_sha256, artifacts) VALUES ('mailer', '0.0.9', '`+pkgSum('d')+`', 'null'), ('mailer', '0.0.8', '`+pkgSum('d')+`', '["`+gone+`"]')`)
 	assertReferenced(t, s, map[string]bool{ref: true, arm: true, gone: false, pkgSum('d'): true})
 	got, err := s.ReferencedPackages(context.Background())
 	if err != nil || len(got) != 3 {
