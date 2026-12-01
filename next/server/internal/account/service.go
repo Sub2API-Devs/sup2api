@@ -161,6 +161,7 @@ func (s *Service) RegisterRoutes(r *httpapi.Router) {
 	r.PermScoped("POST", "/accounts/param-override/preview", s.previewParamOverride, perm.AccountCreate, perm.AccountUpdate)
 	r.PermScoped("GET", "/accounts/stats", s.getAccountStats, perm.AccountRead)
 	r.PermScoped("GET", "/accounts/summary", s.summary, perm.AccountRead)
+	r.PermScoped("GET", "/accounts/type-counts", s.typeCounts, perm.AccountRead)
 	r.PermScoped("GET", "/accounts/:id/stats", s.getAccountStats, perm.AccountRead)
 	// Browsing platforms and types: whoever reads or creates some accounts.
 	browse := []perm.Key{perm.AccountRead, perm.AccountCreate}

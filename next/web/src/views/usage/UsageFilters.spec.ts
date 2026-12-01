@@ -370,4 +370,55 @@ describe('shared usage search', () => {
     expect(document.querySelector('[data-testid="filter-sheet"]')).toBeNull()
     document.body.innerHTML = ''
   })
+
+  /** Every search field of an operator's request log who may read accounts, failed requests listed. */
+  const ALL_FIELDS = ['model', 'user', 'api_key', 'group', 'request_id', 'account', 'client_ip', 'protocol', 'conversion', 'retried', 'billing_status', 'status_code', 'error_type']
+
+  it('shows every search field at once with expandAll, no More filters to open, and chips only what has no field', async () => {
+    const w = mount(UsageFilters, {
+      props: { modelValue: { group_id: '7', retried: 'true', group_name: 'vip', stream: 'true' }, view: 'all', accounts: true, logType: 'errors', expandAll: true },
+      global,
+      attachTo: document.body
+    })
+    await flushPromises()
+    expect(w.find('[data-testid="filter-advanced-toggle"]').exists()).toBe(false)
+    expect(w.find('[data-testid="filter-advanced"]').exists()).toBe(false)
+    for (const field of ALL_FIELDS) expect(w.get(`[data-testid="filter-${field}"]`).isVisible()).toBe(true)
+    // a field in sight shows its own value; a parameter without a field stays a chip
+    expect(w.find('[data-filter-key="group_id"]').exists()).toBe(false)
+    expect(w.find('[data-filter-key="retried"]').exists()).toBe(false)
+    expect(w.get('[data-filter-key="group_name"]').text()).toContain('vip')
+    expect(w.get('[data-filter-key="stream"]').text()).toBeTruthy()
+    // a pick applies at once, typed text on Search
+    await w.get('[data-testid="filter-client_ip"]').setValue('192.0.2.7')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await w.get('[data-testid="filter-billing_status"]').setValue('1')
+    expect(applied(w)).toMatchObject({ billing_status: 'billed', client_ip: '192.0.2.7', group_id: '7' })
+    document.body.innerHTML = ''
+  })
+
+  it('shows every search field on a phone too with expandAll, no Filters sheet, a pick applying at once', async () => {
+    const w = mountPinned(UsageFilters, {
+      props: { view: 'all', modelValue: {}, accounts: true, logType: 'errors', expandAll: true },
+      slots: { range: '<button class="range">Today</button>', stats: '<span>stats</span>' },
+      global
+    })
+    expect(w.find('[data-testid="filter-sheet-open"]').exists()).toBe(false)
+    expect(w.find('.range').exists()).toBe(true)
+    for (const field of ALL_FIELDS) expect(w.find(`[data-testid="filter-${field}"]`).exists()).toBe(true)
+    await w.get('[data-testid="filter-retried"]').setValue('1')
+    expect(applied(w)).toMatchObject({ retried: 'true' })
+    document.body.innerHTML = ''
+  })
+
+  it('opens the operators\' request log with every search field in sight, the account log with More filters', async () => {
+    route.query = {}
+    for (const view of ['all', 'account'] as const) {
+      const w = mount(UsageView, { props: { view }, global: { plugins: [i18n, createPinia()], stubs: { UsageTable: true, SChart: true } } })
+      await flushPromises()
+      expect(w.getComponent(UsageFilters).props('expandAll')).toBe(view === 'all')
+      expect(w.find('[data-testid="filter-advanced-toggle"]').exists()).toBe(view === 'account')
+      expect(w.find('[data-testid="filter-request_id"]').exists()).toBe(true)
+    }
+  })
 })
