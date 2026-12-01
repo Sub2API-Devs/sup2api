@@ -161,7 +161,7 @@ const columns = computed<TableColumn[]>(() => [
   { key: 'node_id', label: t('nodes.node'), mobile: 'title' },
   { key: 'addr', label: t('nodes.addr'), mobile: 'subtitle' },
   { key: 'host_version', label: t('nodes.coreVersion'), mobile: 'meta' },
-  { key: 'platform', label: t('nodes.platform'), mobile: 'meta' },
+  { key: 'platform', label: t('nodes.platform'), nowrap: true, mobile: 'meta' },
   ...(gatewayVersions.value ? [{ key: 'gateway_version', label: t('nodes.gatewayVersion'), mobile: 'meta' } satisfies TableColumn] : []),
   { key: 'plugin_sandbox', label: t('nodes.sandbox'), mobile: 'meta' },
   { key: 'started_at', label: t('nodes.uptime'), mobile: 'meta' },
