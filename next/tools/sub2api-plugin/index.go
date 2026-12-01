@@ -57,6 +57,17 @@ func cmdIndex(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// indexVersion is a version as index.json lists it: with artifacts, which a
+// legacy version gets for both platforms (its one package), keeping its
+// top-level url, sha256 and size for cores that read only those. A version
+// listing artifacts has no top-level package, so such a core finds nothing
+// to install (its host_compat excludes those cores too).
+func indexVersion(v *regVersion) regVersion {
+	out := *v
+	out.Artifacts = v.platforms()
+	return out
+}
+
 // buildIndex lists every publisher by id, the plugins in registry order
 // (sortedPlugins) and each plugin's versions newest first.
 func buildIndex(reg *registry, now time.Time) *marketIndex {
@@ -68,7 +79,7 @@ func buildIndex(reg *registry, now time.Time) *marketIndex {
 	for _, e := range reg.sortedPlugins() {
 		p := indexPlugin{regPlugin: e.plugin, Versions: []regVersion{}}
 		for _, v := range e.sortedVersions() {
-			p.Versions = append(p.Versions, *v)
+			p.Versions = append(p.Versions, indexVersion(v))
 		}
 		idx.Plugins = append(idx.Plugins, p)
 	}
