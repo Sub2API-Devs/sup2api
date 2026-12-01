@@ -201,9 +201,11 @@ func TestExecuteHTTP(t *testing.T) {
 		doc.Get("temperature").Exists() || doc.Get("metadata").Exists() {
 		t.Fatalf("removed fields still present: %s", r.GetBody())
 	}
-	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != "be concise" ||
-		doc.Get("input.1.role").Str != "user" || doc.Get("input.1.content.0.text").Str != "hello" {
-		t.Fatalf("instructions -> developer input[0] failed: %s", r.GetBody())
+	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != codexIdentityGPT6 ||
+		doc.Get("input.1.role").Str != "developer" || doc.Get("input.1.content.0.text").Str != "be concise" ||
+		doc.Get("input.2.role").Str != "user" || !strings.Contains(doc.Get("input.2.content.0.text").Str, "<environment_context>") ||
+		doc.Get("input.3.role").Str != "user" || doc.Get("input.3.content.0.text").Str != "hello" {
+		t.Fatalf("synthetic context + instructions -> developer/user input failed: %s", r.GetBody())
 	}
 	if doc.Get("store").Raw != "false" || doc.Get("stream").Raw != "true" ||
 		doc.Get("tool_choice").Str != "auto" || doc.Get("parallel_tool_calls").Raw != "false" ||
@@ -374,7 +376,10 @@ func TestExecuteLargeBody(t *testing.T) {
 	head := `{"model":"gpt-6-sol","stream":true,"input":[{"role":"system","content":"s"},{"role":"user","content":"`
 	r := relayed(t, h, execRequest(TypeDevice, ProtocolResponses, head+big+`"}],"temperature":1,"instructions":""}`))
 	doc := gjson.ParseBytes(r.GetBody())
-	if doc.Get("input.0.role").Str != "developer" || len(doc.Get("input.1.content").Str) != len(big) ||
+	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != codexIdentityGPT6 ||
+		doc.Get("input.1.role").Str != "developer" || doc.Get("input.1.content").Str != "s" ||
+		doc.Get("input.2.role").Str != "user" || !strings.Contains(doc.Get("input.2.content.0.text").Str, "<environment_context>") ||
+		len(doc.Get("input.3.content").Str) != len(big) ||
 		doc.Get("instructions").Exists() || doc.Get("temperature").Exists() || doc.Get("store").Raw != "false" {
 		t.Fatalf("large body rewrite failed (len %d)", len(r.GetBody()))
 	}

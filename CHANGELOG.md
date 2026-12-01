@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
+
+- **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。
+- **`input[i].id` 规范化与清洗**：客户端自建条目（`user`/`developer`/`system` 消息、`additional_tools`、`configuration_update`）携带 `item_fake_ttft_*`、`chatcmpl-*` 等非标 `id` 时，按当前账号固定盐确定性哈希映射为 `msg_input_<uuidv7>` / `msg_<uuidv5>` / `at_<uuidv5>` / `cu_<uuidv7>`；服务端回放条目（`assistant`、`reasoning`、`function_call` 等）携带非法前缀、超长（`> 64`）或无 `encrypted_content` 的 `rs_*` ID 时直接剥离 `id`（保留工具 `call_id`），消除下游代理伪造条目 ID 导致的 400/404。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 27 节、CONTRACTS §143.2。
+
 #### 插件按平台分包：核心安装、更新与网关引用（核心 + 网关外壳；迁移 0127，只加一列，可滚动；先更新网关外壳，再上核心；CONTRACTS §146）
 
 - **迁移 0127**：`plugin_versions.artifacts`（jsonb，可为空），从商店索引的版本条目复制“平台 → url/sha256/size”。手动上传、内置插件和老记录为空，照旧一个包给所有节点，不回填。

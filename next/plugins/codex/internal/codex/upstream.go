@@ -59,6 +59,8 @@ var unsupportedFields = []string{
 // official value or explicitly cleared via `Upstream.RemoveHeader` so operator
 // passthrough never leaks raw client headers.
 var PassHeaders = []string{
+	"user-agent",
+	"originator",
 	"session-id",
 	"thread-id",
 	"x-codex-window-id",
@@ -198,12 +200,14 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if proto := in.GetMeta().GetProtocol(); proto != ProtocolResponses {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
 	}
-	headers, body, err := p.buildResponsesPayloadWithHeaders(
+	headers, body, err := p.buildResponsesPayloadForClient(
 		c,
 		in.GetAccount().GetId(),
 		in.GetMeta().GetApiKeyId(),
+		in.GetMeta().GetClientProtocol(),
 		in.GetInboundHeaders(),
 		in.GetBody(),
+		true,
 	)
 	if err != nil {
 		return nil, err
@@ -231,11 +235,22 @@ func (p *Plugin) buildResponsesPayloadWithHeaders(
 	inboundHeaders map[string]string,
 	rawBody []byte,
 ) (map[string]string, []byte, error) {
+	return p.buildResponsesPayloadForClient(c, accountID, apiKeyID, "", inboundHeaders, rawBody, true)
+}
+
+func (p *Plugin) buildResponsesPayloadForClient(
+	c credentials,
+	accountID, apiKeyID int64,
+	clientProtocol string,
+	inboundHeaders map[string]string,
+	rawBody []byte,
+	injectSynthetic bool,
+) (map[string]string, []byte, error) {
 	nowMs := p.currentTime().UnixMilli()
 	a := p.agent(c)
 	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, rawBody, nowMs)
 	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
-	body, info, err := codexBodyWithIdentityAndHeadersAt(rawBody, inboundHeaders, ids, nowMs)
+	body, info, err := codexBodyFull(rawBody, inboundHeaders, clientProtocol, ids, nowMs, injectSynthetic)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -309,6 +324,17 @@ func codexBodyWithIdentityAndHeadersAt(
 	ids turnIdentity,
 	nowMs int64,
 ) ([]byte, bodyInfo, error) {
+	return codexBodyFull(body, inboundHeaders, "", ids, nowMs, false)
+}
+
+func codexBodyFull(
+	body []byte,
+	inboundHeaders map[string]string,
+	clientProtocol string,
+	ids turnIdentity,
+	nowMs int64,
+	injectSynthetic bool,
+) ([]byte, bodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
 		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, "the request body is not a JSON object")
@@ -323,6 +349,11 @@ func codexBodyWithIdentityAndHeadersAt(
 	}
 	inferredLite := strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")
 	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite, nowMs)
+
+	var synth syntheticContext
+	if injectSynthetic {
+		synth = buildSyntheticContext(root, inboundHeaders, clientProtocol, model, ids, nowMs)
+	}
 
 	for _, f := range unsupportedFields {
 		d.Delete(f)
@@ -341,7 +372,7 @@ func codexBodyWithIdentityAndHeadersAt(
 	}
 
 	// Top-level `instructions` does not exist on `ResponsesApiRequest`:
-	// non-empty `instructions` becomes the first `developer` `ResponseItem::Message`
+	// non-empty `instructions` becomes a `developer` `ResponseItem::Message`
 	// in `input` with deterministic UUIDv5 ID (`core/src/client.rs:1296-1304`),
 	// and `instructions` is deleted.
 	var devPrefix []byte
@@ -353,7 +384,7 @@ func codexBodyWithIdentityAndHeadersAt(
 		d.Delete("instructions")
 	}
 
-	rewriteInput(d, body, root.Get("input"), devPrefix, ids)
+	rewriteInput(d, body, root.Get("input"), synth, devPrefix, ids)
 
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
@@ -412,19 +443,24 @@ func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
 	d.Replace(inc, raw)
 }
 
-func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []byte, ids turnIdentity) {
+func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, synth syntheticContext, devPrefix []byte, ids turnIdentity) {
+	leadDevs := collectNonEmptyItems(synth.devItem, devPrefix)
+	envUser := synth.envUserItem
+
 	switch {
 	case !input.Exists() || input.Type == gjson.Null:
-		if devPrefix != nil {
-			d.Set("input", wrapSingleArray(devPrefix))
+		extra := collectNonEmptyItems(append(leadDevs, envUser)...)
+		if len(extra) > 0 {
+			d.Set("input", joinJSONArray(extra))
 			return
 		}
 		d.Set("input", []byte("[]"))
 
 	case input.Type == gjson.String:
 		if strings.TrimSpace(input.Str) == "" {
-			if devPrefix != nil {
-				d.Replace(input, wrapSingleArray(devPrefix))
+			extra := collectNonEmptyItems(append(leadDevs, envUser)...)
+			if len(extra) > 0 {
+				d.Replace(input, joinJSONArray(extra))
 				return
 			}
 			d.Replace(input, []byte("[]"))
@@ -432,11 +468,8 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 		}
 		userID := "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "msg_input:0:"+bodyDigestSeed([]byte(input.Str)), ids.TurnTimestampMs, ids.NowMs)
 		userItem := roleMessageItemWithID("user", input.Str, userID)
-		if devPrefix != nil {
-			d.Replace(input, wrapTwoArray(devPrefix, userItem))
-			return
-		}
-		d.Replace(input, wrapSingleArray(userItem))
+		items := collectNonEmptyItems(append(append(leadDevs, envUser), userItem)...)
+		d.Replace(input, joinJSONArray(items))
 
 	case input.IsObject():
 		objSlice := sliceOfResult(src, input)
@@ -446,14 +479,16 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 		if err != nil {
 			editedObj = objSlice
 		}
-		if devPrefix != nil {
-			d.Replace(input, wrapTwoArray(devPrefix, editedObj))
-			return
+		var items [][]byte
+		if isDeveloperOrSystemMessageItem(input) {
+			items = collectNonEmptyItems(append(append(leadDevs, editedObj), envUser)...)
+		} else {
+			items = collectNonEmptyItems(append(append(leadDevs, envUser), editedObj)...)
 		}
-		d.Replace(input, wrapSingleArray(editedObj))
+		d.Replace(input, joinJSONArray(items))
 
 	case input.IsArray():
-		if devPrefix == nil {
+		if len(leadDevs) == 0 && len(envUser) == 0 {
 			idx := 0
 			jsonedit.EachElement(input, func(item gjson.Result) {
 				rewriteInputElement(d, src, item, idx, ids)
@@ -472,7 +507,7 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 		if err != nil {
 			editedArr = arrSlice
 		}
-		d.Replace(input, prependToJSONArray(devPrefix, editedArr))
+		d.Replace(input, spliceInputArray(editedArr, leadDevs, envUser))
 	}
 }
 
@@ -488,47 +523,6 @@ func rewriteInputElement(d *jsonedit.Doc, src []byte, item gjson.Result, idx int
 		d.Replace(role, []byte(`"developer"`))
 	}
 	rewriteInputItemID(d, src, item, idx, ids)
-}
-
-// rewriteInputItemID keeps client-allocated `ResponseItemId`s (`msg_input_<uuid>`,
-// `msg_<uuidv5>`, `at_<uuidv5>`, `cu_<uuidv7>`, client `msg_<uuidv7>`) consistent
-// with the salted `ids.ThreadID` and isolated per account, assigns deterministic
-// official item IDs when client items omit `id`, and leaves server/assistant items untouched.
-func rewriteInputItemID(d *jsonedit.Doc, src []byte, item gjson.Result, idx int, ids turnIdentity) {
-	if !item.IsObject() || !isClientAllocatedInputItem(item) {
-		return
-	}
-	idRes := item.Get("id")
-	if !idRes.Exists() || idRes.Type == gjson.Null {
-		if genID := defaultClientItemID(src, item, idx, ids); genID != "" {
-			d.Object(item).Set("id", []byte(strconv.Quote(genID)))
-		}
-		return
-	}
-	if idRes.Type != gjson.String {
-		return
-	}
-	prefix, uuidPart, ok := splitClientItemID(idRes.Str)
-	if !ok {
-		return
-	}
-	_, ver, validUUID := parseUUIDBytes(uuidPart)
-	if !validUUID || (ver != 4 && ver != 5 && ver != 7) {
-		return
-	}
-
-	var newUUID string
-	switch ver {
-	case 5:
-		newUUID = recomputeClientItemUUIDv5(prefix, uuidPart, item, ids)
-	case 7:
-		newUUID = saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, uuidPart, 0, ids.NowMs)
-	case 4:
-		newUUID = saltedUUIDv4(ids.Salt, ids.ApiKeyID, "item", uuidPart)
-	}
-	if newUUID != "" {
-		d.Replace(idRes, []byte(strconv.Quote(prefix+newUUID)))
-	}
 }
 
 func splitClientItemID(raw string) (prefix, uuidPart string, ok bool) {
@@ -635,37 +629,140 @@ func extractMessageInputText(content gjson.Result) string {
 	return sb.String()
 }
 
-func wrapSingleArray(item []byte) []byte {
-	out := make([]byte, 0, len(item)+2)
+func collectNonEmptyItems(items ...[]byte) [][]byte {
+	var out [][]byte
+	for _, it := range items {
+		if len(it) > 0 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func joinJSONArray(items [][]byte) []byte {
+	if len(items) == 0 {
+		return []byte("[]")
+	}
+	total := 2 + len(items) - 1
+	for _, it := range items {
+		total += len(it)
+	}
+	out := make([]byte, 0, total)
 	out = append(out, '[')
-	out = append(out, item...)
+	for i, it := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, it...)
+	}
 	out = append(out, ']')
 	return out
 }
 
-func wrapTwoArray(first, second []byte) []byte {
-	out := make([]byte, 0, len(first)+len(second)+3)
-	out = append(out, '[')
-	out = append(out, first...)
-	out = append(out, ',')
-	out = append(out, second...)
-	out = append(out, ']')
-	return out
-}
-
-func prependToJSONArray(first, arr []byte) []byte {
+func prependItemsToJSONArray(items [][]byte, arr []byte) []byte {
+	if len(items) == 0 {
+		return arr
+	}
 	trimmed := bytes.TrimSpace(arr)
 	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
 	if len(inner) == 0 {
-		return wrapSingleArray(first)
+		return joinJSONArray(items)
 	}
-	out := make([]byte, 0, 2+len(first)+1+len(inner))
+	total := 2 + len(inner)
+	for _, it := range items {
+		total += len(it) + 1
+	}
+	out := make([]byte, 0, total)
 	out = append(out, '[')
-	out = append(out, first...)
-	out = append(out, ',')
+	for _, it := range items {
+		out = append(out, it...)
+		out = append(out, ',')
+	}
 	out = append(out, inner...)
 	out = append(out, ']')
 	return out
+}
+
+// spliceInputArray inserts `leadDevs` at the start of `arr` and `envUser`
+// immediately after any leading `developer` messages (before the first
+// non-developer item) in a single buffer allocation.
+func spliceInputArray(arr []byte, leadDevs [][]byte, envUser []byte) []byte {
+	trimmed := bytes.TrimSpace(arr)
+	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+	if len(inner) == 0 {
+		return joinJSONArray(collectNonEmptyItems(append(leadDevs, envUser)...))
+	}
+	if len(envUser) == 0 {
+		return prependItemsToJSONArray(leadDevs, trimmed)
+	}
+
+	splitPos := -1
+	elemIdx := 0
+	gjson.ParseBytes(trimmed).ForEach(func(_, elem gjson.Result) bool {
+		if !isDeveloperOrSystemMessageItem(elem) {
+			splitPos = elem.Index
+			return false
+		}
+		elemIdx++
+		return true
+	})
+
+	if elemIdx == 0 && splitPos > 0 {
+		return prependItemsToJSONArray(append(slices.Clone(leadDevs), envUser), trimmed)
+	}
+	if splitPos < 0 {
+		// Every element in `trimmed` is a `developer` message; append `envUser` at the end.
+		total := 2 + len(inner) + 1 + len(envUser)
+		for _, it := range leadDevs {
+			total += len(it) + 1
+		}
+		out := make([]byte, 0, total)
+		out = append(out, '[')
+		for _, it := range leadDevs {
+			out = append(out, it...)
+			out = append(out, ',')
+		}
+		out = append(out, inner...)
+		out = append(out, ',')
+		out = append(out, envUser...)
+		out = append(out, ']')
+		return out
+	}
+
+	leadSlice := bytes.TrimRight(bytes.TrimSpace(trimmed[1:splitPos]), ", \t\r\n")
+	tailSlice := trimmed[splitPos:] // starts at first non-developer element and ends with `]`
+	total := 1 + len(leadSlice) + 1 + len(envUser) + 1 + len(tailSlice)
+	for _, it := range leadDevs {
+		total += len(it) + 1
+	}
+	out := make([]byte, 0, total)
+	out = append(out, '[')
+	for _, it := range leadDevs {
+		out = append(out, it...)
+		out = append(out, ',')
+	}
+	out = append(out, leadSlice...)
+	out = append(out, ',')
+	out = append(out, envUser...)
+	out = append(out, ',')
+	out = append(out, tailSlice...)
+	return out
+}
+
+func isDeveloperOrSystemMessageItem(item gjson.Result) bool {
+	if !item.IsObject() {
+		return false
+	}
+	typ := item.Get("type").Str
+	if typ != "" && typ != "message" {
+		return false
+	}
+	switch item.Get("role").Str {
+	case "developer", "system":
+		return true
+	default:
+		return false
+	}
 }
 
 func systemRole(item gjson.Result) (gjson.Result, bool) {
@@ -704,7 +801,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		seed["tool_choice"] = map[string]string{"type": "image_generation"}
 	}
 	rawSeed, _ := json.Marshal(seed)
-	headers, body, err := p.buildResponsesPayload(c, in.GetAccount().GetId(), 0, rawSeed)
+	headers, body, err := p.buildResponsesPayloadForClient(c, in.GetAccount().GetId(), 0, "", nil, rawSeed, false)
 	if err != nil {
 		return nil, err
 	}
