@@ -34,7 +34,8 @@
 #                       from tools/sub2api-plugin into a temp dir).
 #   PLUGINS=...         space separated plugin names to package instead of every
 #                       plugins/*/manifest.json (debugging / partial rebuilds).
-#   PLATFORMS=...       override target platforms (default linux/amd64,linux/arm64).
+#   PLATFORMS=...       override target platforms (default: the store platforms,
+#                       `sub2api-plugin platforms`: linux/amd64,linux/arm64).
 #   CODEX_CLI_BINS_DIR  multi-arch directory (<os>_<arch>/sub2api-codex-cli) to
 #                       stage into the codex plugin's runtimes/<os>-<arch>/.
 #   CODEX_CLI_BIN       single-arch sub2api-codex-cli binary to stage into the
@@ -52,7 +53,7 @@
 set -eu
 
 if [ $# -lt 3 ]; then
-  sed -n '2,47p' "$0"
+  sed -n '2,52p' "$0"
   exit 2
 fi
 
@@ -83,6 +84,12 @@ if [ -z "$BIN" ]; then
     case "$(go env GOOS)" in windows) BIN="$BIN.exe" ;; esac
     (cd "$NEXT/tools/sub2api-plugin" && CGO_ENABLED=0 go build -o "$BIN" .)
   fi
+fi
+
+# The platforms built into every package: the store platforms unless
+# PLATFORMS narrows them (build's own default is the local platform only).
+if [ -z "${PLATFORMS:-}" ]; then
+  PLATFORMS=$("$BIN" platforms | tr '\n' ',' | sed 's/,$//')
 fi
 
 # stage_single_helper <stage_dir> <bin_name> <bin_file>
@@ -151,7 +158,7 @@ package() {
   set -- build --dir "$dir" --out "$stage"
   [ -n "$overlay" ] && set -- "$@" --overlay "$overlay"
   [ -n "$tags" ] && set -- "$@" --tags "$tags"
-  [ -n "${PLATFORMS:-}" ] && set -- "$@" --platforms "$PLATFORMS"
+  set -- "$@" --platforms "$PLATFORMS"
   "$BIN" "$@" >/dev/null
 
   case "$plugin" in
