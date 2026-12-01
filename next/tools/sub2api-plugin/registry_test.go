@@ -16,12 +16,13 @@ import (
 type fakeGitHub struct {
 	pkgs     map[string]string // tag -> package file
 	releases map[string]*ghRelease
+	files    map[string]string // "<tag>/<asset name>" -> file of an asset addAsset added
 	latest   string
 	auth     []string // Authorization headers the API saw
 }
 
 func newFakeGitHub(t *testing.T, pkgs map[string]string, latest string) *fakeGitHub {
-	g := &fakeGitHub{pkgs: pkgs, releases: map[string]*ghRelease{}, latest: latest}
+	g := &fakeGitHub{pkgs: pkgs, releases: map[string]*ghRelease{}, files: map[string]string{}, latest: latest}
 	for tag, p := range pkgs {
 		sum, _, err := fileSHA256(p)
 		if err != nil {
@@ -52,7 +53,29 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, p)
 		return
 	}
+	if p := g.files[tag+"/"+file]; p != "" {
+		http.ServeFile(w, r, p)
+		return
+	}
 	http.NotFound(w, r)
+}
+
+// addAsset adds file p to release tag (created when missing) under its base
+// name, with its digest.
+func (g *fakeGitHub) addAsset(t *testing.T, tag, p string) {
+	t.Helper()
+	sum, _, err := fileSHA256(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := g.releases[tag]
+	if rel == nil {
+		rel = &ghRelease{TagName: tag, HTMLURL: releasePage("acme/demo", tag)}
+		g.releases[tag] = rel
+	}
+	name := filepath.Base(p)
+	rel.Assets = append(rel.Assets, ghAsset{Name: name, URL: "https://github.com/acme/demo/releases/download/" + tag + "/" + name, Digest: "sha256:" + sum})
+	g.files[tag+"/"+name] = p
 }
 
 // rewriteTransport sends every request to one test server.

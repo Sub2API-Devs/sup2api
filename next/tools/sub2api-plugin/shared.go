@@ -133,10 +133,7 @@ func cmdCompare(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	if len(problems) > 0 {
-		for _, p := range problems {
-			fmt.Fprintln(stdout, p)
-		}
-		return fmt.Errorf("%d difference(s)", len(problems))
+		return fmt.Errorf("%d difference(s):\n%s", len(problems), strings.Join(problems, "\n"))
 	}
 	fmt.Fprintf(stdout, "%s %s: %d platform package(s), shared digest %s\n", infos[0].m.Key, infos[0].m.Version, len(infos), infos[0].sharedDigest)
 	return nil
