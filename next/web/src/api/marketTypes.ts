@@ -99,6 +99,22 @@ export interface MarketPlugin {
   installed_version?: string
   installed_status?: string
   update_available: boolean
+  /** False when no version has a package for every live node's platform: still listed, marked unsupported (CONTRACTS §146); absent from older cores. */
+  supported?: boolean
+  /** Why the newest compatible version that is not deprecated (the newest one when none is) cannot be installed or updated to here; absent when it can. */
+  unsupported_reasons?: PlatformIssue[]
+}
+
+/** A reason a version cannot run on every live node (pkg.PlatformIssue, CONTRACTS §146). */
+export type PlatformIssueCode = 'platform_unsupported' | 'node_platform_missing' | 'node_platform_unknown' | 'cluster_unknown'
+
+export interface PlatformIssue {
+  code: PlatformIssueCode
+  node_id?: string
+  /** Platform key, e.g. linux-arm64. */
+  platform?: string
+  /** The core's English text. */
+  message: string
 }
 
 /** A version of a market plugin (CONTRACTS §11.1, §14.3). */
@@ -113,4 +129,7 @@ export interface MarketVersion {
   /** GitHub release page of the version (release notes); '' when the index's is not an absolute https URL. */
   release_url: string
   deprecated?: MarketDeprecation
+  /** Every live node's platform has a package of the version (says nothing of host_compat); absent from older cores. A version installs when compatible and supported. */
+  supported?: boolean
+  unsupported_reasons?: PlatformIssue[]
 }

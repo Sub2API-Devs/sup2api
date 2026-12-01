@@ -11,7 +11,7 @@ import { fetchFirstPage } from '@/composables/lookups'
 import { notifyError } from '@/utils/errors'
 import { useAuthStore } from '@/stores/auth'
 import { marketInstallLocation } from './consent/paths'
-import { installedVersionOf, marketStateOf, noCompatible, publisherBlocked } from './marketUtil'
+import { installedVersionOf, marketStateOf, noCompatible, platformReasons, pluginUnsupported, publisherBlocked } from './marketUtil'
 import { NO_PREFS, pickChannel, pickStore, rememberChannel, rememberStore, type MarketPrefs } from './marketChannels'
 
 /** The listing as the store pages keep it (no plugins until it loads). */
@@ -129,7 +129,8 @@ function selectChannel(s: State, id: number) {
 function blockedOf(t: ReturnType<typeof useI18n>['t'], m: MarketPlugin, hostVersion: string): string {
   if (m.publisher_status === 'revoked') return t('market.revokedExplain')
   if (publisherBlocked(m)) return t('market.missingExplain')
-  return noCompatible(m) ? t('market.noCompatible', { version: hostVersion || '?' }) : ''
+  if (noCompatible(m)) return t('market.noCompatible', { version: hostVersion || '?' })
+  return pluginUnsupported(m) ? t('market.platform.blocked', { reasons: platformReasons(t, m.unsupported_reasons) }) : ''
 }
 
 /** The store pages' state; `prefs` names the store and channel to open (the official store's default channel when it names none). */

@@ -161,6 +161,7 @@ const columns = computed<TableColumn[]>(() => [
   { key: 'node_id', label: t('nodes.node'), mobile: 'title' },
   { key: 'addr', label: t('nodes.addr'), mobile: 'subtitle' },
   { key: 'host_version', label: t('nodes.coreVersion'), mobile: 'meta' },
+  { key: 'platform', label: t('nodes.platform'), mobile: 'meta' },
   ...(gatewayVersions.value ? [{ key: 'gateway_version', label: t('nodes.gatewayVersion'), mobile: 'meta' } satisfies TableColumn] : []),
   { key: 'plugin_sandbox', label: t('nodes.sandbox'), mobile: 'meta' },
   { key: 'started_at', label: t('nodes.uptime'), mobile: 'meta' },
@@ -206,6 +207,10 @@ const versionsText = computed(() => (gatewayVersions.value?.size ? t('nodes.vers
       </template>
       <template #cell-host_version="{ row }">
         <SBadge tone="gray">{{ row.host_version }}</SBadge>
+      </template>
+      <template #cell-platform="{ row }">
+        <span v-if="row.platform" class="font-mono text-sm" data-testid="node-platform">{{ row.platform }}</span>
+        <SHint v-else inline data-testid="node-platform">{{ t('nodes.unknownVersion') }}</SHint>
       </template>
       <template #cell-gateway_version="{ row }">
         <SBadge v-if="gatewayVersions?.get(row.node_id)" tone="gray" data-testid="node-gateway-version">{{ gatewayVersions.get(row.node_id) }}</SBadge>

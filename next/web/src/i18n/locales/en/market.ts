@@ -53,6 +53,19 @@ export default {
   repo: 'Repository',
   sourceCode: 'Source code',
   releaseNotes: 'Release notes',
+  platform: {
+    unsupported: 'Unsupported',
+    blocked: 'No version has a package for every node platform of this cluster, so it cannot be installed: {reasons}',
+    newerUnsupported: 'The newer v{version} does not support this cluster: {reasons}',
+    versionUnsupported: 'v{version} does not support this cluster: {reasons}',
+    sep: '; ',
+    issue: {
+      platform_unsupported: '{platform} is not supported',
+      node_platform_missing: 'node {node} ({platform}) has no package',
+      node_platform_unknown: 'node {node} runs an older core, its platform is unknown',
+      cluster_unknown: 'the platforms of the live nodes could not be read'
+    }
+  },
   detail: {
     viewInstalled: 'View installed',
     channel: '{store} · {name} channel',
@@ -68,6 +81,7 @@ export default {
     current: 'Current version',
     belowInstalled: 'Below the installed version',
     incompatible: 'Incompatible with this core',
+    unsupported: 'Not supported by this cluster',
     upgradeToThis: 'Upgrade to this version',
     installThis: 'Install this version',
     builtinNoDowngrade: 'Built-in plugins only move up: versions below the installed one are not offered.'
