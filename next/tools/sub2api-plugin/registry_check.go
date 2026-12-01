@@ -23,13 +23,16 @@ type checkResult struct {
 	Versions          []versionReport `json:"versions"`
 }
 
-// versionReport describes one verified new version.
+// versionReport describes one verified new version, or the platforms a
+// published version gained (Appended).
 type versionReport struct {
 	Plugin        string           `json:"plugin"`
 	Version       string           `json:"version"`
-	URL           string           `json:"url"`
+	URL           string           `json:"url"` // the primary package's
 	SHA256        string           `json:"sha256"`
 	Size          int64            `json:"size"`
+	Platforms     []string         `json:"platforms"`
+	Appended      []string         `json:"appended,omitempty"`
 	Previous      string           `json:"previous,omitempty"`
 	PreviousError string           `json:"previous_error,omitempty"`
 	Changes       *manifestChanges `json:"changes"`
@@ -213,7 +216,7 @@ func (c *checker) pluginFileChange(ref string, ch fileChange) {
 	case ch.kind == changeDeleted:
 		c.manual("%s: version %s deleted", ch.path, ver)
 	case ch.kind == changeModified && old != nil:
-		c.immutable(ch.path, old, c.head.plugins[ref].versions[ver])
+		c.immutable(ref, ch.path, old, c.head.plugins[ref].versions[ver])
 	case c.promotion:
 		c.manual("%s: version %s promoted from develop", ch.path, ver)
 	default: // added, or a base version that did not load
@@ -244,25 +247,110 @@ func (c *checker) requireAuthor(pubID, what string) {
 }
 
 // immutable allows a published version file only to gain (or reword) its
-// deprecation.
-func (c *checker) immutable(file string, old, cur *regVersion) {
+// deprecation and to gain artifacts: the package of a platform the release
+// added (verifyAppended). An artifact once listed never changes or goes.
+func (c *checker) immutable(ref, file string, old, cur *regVersion) {
 	o, n := *old, *cur
 	if o.Deprecated != nil && n.Deprecated == nil {
 		c.fail("%s: a deprecation cannot be removed", file)
 	}
 	o.Deprecated, n.Deprecated = nil, nil
-	if o != n {
-		c.fail("%s: a published version may only add deprecated; %s", file, versionMismatch(o, n))
+	var added []string
+	if !o.legacy() && !n.legacy() {
+		for plat, a := range o.Artifacts {
+			if b, ok := n.Artifacts[plat]; !ok || a != b {
+				c.fail("%s: artifacts.%s of a published version cannot change or go", file, plat)
+				return
+			}
+		}
+		for plat := range n.Artifacts {
+			if _, ok := o.Artifacts[plat]; !ok {
+				added = append(added, plat)
+			}
+		}
+		n.Artifacts = o.Artifacts
+	}
+	if !equalVersion(o, n) {
+		c.fail("%s: a published version may only add deprecated and artifacts; %s", file, versionMismatch(o, n))
+		return
+	}
+	if len(added) > 0 {
+		slices.Sort(added)
+		if c.promotion {
+			c.manual("%s: artifacts %s promoted from develop", file, strings.Join(added, ", "))
+			return
+		}
+		c.verifyAppended(ref, file, old, cur, added)
 	}
 }
 
+// verifyAppended checks the artifacts a published version gained: each is
+// an asset of the version's release, a package of its platform only, and a
+// platform package of the version (compare: manifest.json, source.json and
+// the shared digest of an artifact already listed).
+func (c *checker) verifyAppended(ref, file string, old, cur *regVersion, added []string) {
+	p := &c.head.plugins[ref].plugin
+	_, primary := old.primary()
+	tag, err := releaseAssetTag(p.Repo, primary.URL)
+	var rel *ghRelease
+	var ref0 *pkgInfo
+	if err == nil {
+		rel, err = c.remote.release(p.Repo, tag)
+	}
+	if err == nil {
+		ref0, err = c.remote.fetchPackage(p, primary.URL)
+	}
+	if err != nil {
+		c.fail("%s: %v", file, err)
+		return
+	}
+	for _, plat := range added {
+		a := cur.Artifacts[plat]
+		if err := c.appendedArtifact(p, rel, plat, a, ref0, cur); err != nil {
+			c.fail("%s: artifacts.%s: %v", file, plat, err)
+			return
+		}
+	}
+	// The gained packages share the reviewed manifest: nothing changes.
+	_, a := cur.primary()
+	c.res.Versions = append(c.res.Versions, versionReport{Plugin: ref, Version: cur.Version, URL: a.URL, SHA256: a.SHA256, Size: a.Size,
+		Platforms: slices.Sorted(maps.Keys(cur.platforms())), Appended: added, Changes: compareManifests(factsOf(ref0), factsOf(ref0))})
+}
+
+// appendedArtifact checks one gained artifact against its release asset and
+// the version's reference package ref0.
+func (c *checker) appendedArtifact(p *regPlugin, rel *ghRelease, plat string, a regArtifact, ref0 *pkgInfo, v *regVersion) error {
+	asset, err := rel.asset(a.URL)
+	if err != nil {
+		return err
+	}
+	info, err := c.remote.fetchPackage(p, a.URL)
+	if err == nil {
+		err = rel.backs(p, asset, info)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := assetPlatform(p.Key, v.Version, asset.Name, info); err != nil {
+		return err
+	}
+	if info.sha256 != a.SHA256 || info.size != a.Size {
+		return fmt.Errorf("the package is sha256 %s, %d bytes; the file says %s, %d", info.sha256, info.size, a.SHA256, a.Size)
+	}
+	if d := samePlatformSet(ref0, info); len(d) > 0 {
+		return fmt.Errorf("not a platform package of the version: %s", strings.Join(d, "; "))
+	}
+	return nil
+}
+
 // verifyNew reads the release a new version's url names, downloads its
-// package and compares the version file with what they say, source_digest
+// packages and compares the version file with what they say, source_digest
 // included (the package's source.json).
 func (c *checker) verifyNew(ref string, v *regVersion) {
 	file := path.Join(pluginDir(ref), regVersionsDir, v.Version+regJSONExt)
 	p := &c.head.plugins[ref].plugin
-	tag, err := releaseAssetTag(p.Repo, v.URL)
+	_, primary := v.primary()
+	tag, err := releaseAssetTag(p.Repo, primary.URL)
 	var info *pkgInfo
 	var want regVersion
 	if err == nil {
@@ -273,13 +361,14 @@ func (c *checker) verifyNew(ref string, v *regVersion) {
 		return
 	}
 	want.Deprecated = v.Deprecated
-	if want != *v {
+	if !equalVersion(want, *v) {
 		c.fail("%s: does not match the package: %s", file, versionMismatch(*v, want))
 		return
 	}
 	prev := c.previousOf(ref)
-	c.res.Versions = append(c.res.Versions, versionReport{Plugin: ref, Version: v.Version, URL: v.URL, SHA256: v.SHA256,
-		Size: v.Size, Previous: prev.version, PreviousError: prev.err, Changes: compareManifests(factsOf(prev.info), factsOf(info))})
+	c.res.Versions = append(c.res.Versions, versionReport{Plugin: ref, Version: v.Version, URL: primary.URL, SHA256: primary.SHA256,
+		Size: primary.Size, Platforms: slices.Sorted(maps.Keys(v.platforms())), Previous: prev.version, PreviousError: prev.err,
+		Changes: compareManifests(factsOf(prev.info), factsOf(info))})
 }
 
 // previousOf is the newest non-deprecated version the base lists for ref,
@@ -296,7 +385,8 @@ func (c *checker) previousOf(ref string) *previousPackage {
 	}
 	if v := old.newestVersion(func(v *regVersion) bool { return v.Deprecated == nil }); v != nil {
 		prev.version = v.Version
-		info, err := c.remote.fetchPackage(&old.plugin, v.URL)
+		_, primary := v.primary()
+		info, err := c.remote.fetchPackage(&old.plugin, primary.URL)
 		if prev.info = info; err != nil {
 			prev.err = err.Error()
 		}
@@ -319,6 +409,25 @@ func versionMismatch(file, want regVersion) string {
 	for _, f := range fields {
 		if f[1] != f[2] {
 			out = append(out, fmt.Sprintf("%s is %q, expected %q", f[0], f[1], f[2]))
+		}
+	}
+	plats := map[string]bool{}
+	for plat := range file.Artifacts {
+		plats[plat] = true
+	}
+	for plat := range want.Artifacts {
+		plats[plat] = true
+	}
+	for _, plat := range slices.Sorted(maps.Keys(plats)) {
+		a, inFile := file.Artifacts[plat]
+		b, inWant := want.Artifacts[plat]
+		switch {
+		case !inWant:
+			out = append(out, fmt.Sprintf("artifacts.%s is not expected", plat))
+		case !inFile:
+			out = append(out, fmt.Sprintf("artifacts.%s is missing", plat))
+		case a != b:
+			out = append(out, fmt.Sprintf("artifacts.%s is %+v, expected %+v", plat, a, b))
 		}
 	}
 	return strings.Join(out, "; ")

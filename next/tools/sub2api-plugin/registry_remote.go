@@ -118,6 +118,7 @@ type pkgInfo struct {
 	sha256       string
 	size         int64
 	sourceDigest string // from source.json; "" without one
+	sharedDigest string // pkgsig.SharedDigest
 	m            *manifest.Manifest
 	files        map[string][]byte
 }
@@ -140,11 +141,15 @@ func inspectPackage(p string) (*pkgInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	shared, err := pkgsig.SharedDigest(files)
+	if err != nil {
+		return nil, err
+	}
 	sum, size, err := fileSHA256(p)
 	if err != nil {
 		return nil, err
 	}
-	return &pkgInfo{sha256: sum, size: size, sourceDigest: source, m: m, files: files}, nil
+	return &pkgInfo{sha256: sum, size: size, sourceDigest: source, sharedDigest: shared, m: m, files: files}, nil
 }
 
 // version is the registry version file describing this package at u.

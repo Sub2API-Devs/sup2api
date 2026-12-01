@@ -17,11 +17,18 @@ const usage = `sub2api-plugin - sub2api-next plugin developer tool
 Usage:
   sub2api-plugin keygen --key-id <id> --out <dir>
   sub2api-plugin build  --dir <plugin dir> [--out <dir>] [--dev] [--tags a,b] [--overlay <dir>] [--platforms linux/amd64,...]
+                        (default platform: the local one)
   sub2api-plugin pack   --dir <plugin dir> (--out <file.s2plugin> | --out-dir <dir>) [--runtimes <dir>] [--overlay <dir>] [--allow-missing-ui]
-                        [--require-exec-helpers] [--exec-platforms linux/amd64,...] [--skip-db-check]
-                        (pack runs db check, overlay included, when the plugin has internal/model
-                         and a database; see db below for the PostgreSQL it needs;
+                        [--platform <os/arch>] [--shared-only | --shared <file.tar>] [--require-exec-helpers] [--skip-db-check]
+                        (a package carries one platform: --platform, or the only one below runtimes/; named
+                         <key>-<version>-<os>-<arch>.s2plugin. --shared-only writes everything but runtimes/ as
+                         <key>-<version>-shared.tar, --shared packs a platform from it, so the platform packages of
+                         a version share one shared digest. pack runs db check, overlay included, when the plugin
+                         has internal/model and a database; see db below for the PostgreSQL it needs;
                          source.json records the digest of the plugin directory's sources)
+  sub2api-plugin compare <file.s2plugin>...
+                        (fail unless the packages are the platform packages of one version: one platform each,
+                         the same manifest.json, source.json and shared digest)
   sub2api-plugin sign   --key <private key file> --key-id <id> [--publisher <name>] <file.s2plugin>
   sub2api-plugin verify --pub <public key file|base64> <file.s2plugin>
   sub2api-plugin index  --registry <registry dir> [--out <index.json>] [--dev]
@@ -30,7 +37,10 @@ Usage:
                         (review a registry pull request; downloads every new version's package)
   sub2api-plugin registry add-version --registry <dir> --plugin <publisher/key | key of sub2api> [--tag <tag>]
                         (write plugins/<publisher>/<key>/versions/<version>.json from the plugin repo's GitHub release,
-                         source_digest from the package's source.json; GITHUB_TOKEN is used if set)
+                         an artifact per platform package, source_digest from the package's source.json;
+                         GITHUB_TOKEN is used if set)
+  sub2api-plugin registry add-artifact --registry <dir> --plugin <publisher/key | key> --tag <tag> --platform <os/arch>
+                        (add the platform package the release gained to a published version; the other artifacts stay)
   sub2api-plugin registry codeowners --registry <dir> [--default-owner <login>]   (print CODEOWNERS)
   sub2api-plugin registry import --registry <dir> --repo <owner/name> [--trust <level>] [--url-prefix <url>] <file.s2plugin>...
                         (register local packages for a development market)
@@ -58,6 +68,7 @@ var commands = map[string]func([]string, io.Writer, io.Writer) error{
 	"keygen":         cmdKeygen,
 	"build":          cmdBuild,
 	"pack":           cmdPack,
+	"compare":        cmdCompare,
 	"sign":           cmdSign,
 	"verify":         cmdVerify,
 	"index":          cmdIndex,
