@@ -14,9 +14,6 @@ import (
 // sdkPkg is the package whose build-time variables carry key and version.
 const sdkPkg = "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 
-// defaultPlatforms are the production targets (ARCHITECTURE 5.1).
-var defaultPlatforms = []string{"linux/amd64", "linux/arm64"}
-
 // binaryName returns the runtime binary name for an OS. The manifest
 // template is runtimes/{os}-{arch}/plugin; Windows (dev mode only) needs the
 // .exe suffix to be executable.
@@ -37,7 +34,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	dev := fs.Bool("dev", false, "also build for the local platform ("+runtime.GOOS+"/"+runtime.GOARCH+")")
 	tags := fs.String("tags", "", "comma-separated Go build tags")
 	overlay := fs.String("overlay", "", "overlay directory (manifest.json / manifest.patch.json override)")
-	platforms := fs.String("platforms", "", "comma-separated os/arch list (default linux/amd64,linux/arm64)")
+	platforms := fs.String("platforms", "", "comma-separated os/arch list (default: the local platform; a package carries one, see pack --platform)")
 	pkg := fs.String("pkg", ".", "main package, relative to --dir")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
@@ -61,7 +58,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if outDir, err = filepath.Abs(outDir); err != nil {
 		return err
 	}
-	targets := defaultPlatforms
+	targets := []string{runtime.GOOS + "/" + runtime.GOARCH}
 	if *platforms != "" {
 		targets = splitList(*platforms)
 	}

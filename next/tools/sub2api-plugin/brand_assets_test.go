@@ -17,7 +17,7 @@ func TestBrandAssetsPackWithAccountTypes(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			dir := filepath.Join("..", "..", "plugins", key)
 			// The brand assets only: the native UI is built separately.
-			pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--runtimes", runtimes, "--allow-missing-ui"))
+			pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--runtimes", runtimes, "--platform", "linux/amd64", "--allow-missing-ui"))
 			files, err := readPackage(pkg)
 			if err != nil {
 				t.Fatal(err)

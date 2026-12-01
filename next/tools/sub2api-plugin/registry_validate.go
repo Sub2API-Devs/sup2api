@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -117,11 +118,23 @@ func checkVersion(name string, v *regVersion) []string {
 	p.when(v.Version != name, "version %q must equal the file name %q", v.Version, name)
 	sv, err := semver.StrictNewVersion(v.Version)
 	p.when(err != nil || sv.Metadata() != "", "version %q is not semver without build metadata", v.Version)
-	u, err := url.Parse(v.URL)
-	p.when(v.URL == "" || err != nil || strings.ContainsAny(v.URL, " \t\r\n") || u.Fragment != "" || !strings.HasSuffix(u.Path, PackageExt),
-		"url %q is invalid (a %s file)", v.URL, PackageExt)
-	p.when(!regSHA256Re.MatchString(v.SHA256), "sha256 must be 64 lowercase hex digits")
-	p.when(v.Size <= 0 || v.Size > runtimecontract.PluginPackageMaxBytes, "size must be 1..%d", runtimecontract.PluginPackageMaxBytes)
+	if v.legacy() {
+		p.artifact("", regArtifact{URL: v.URL, SHA256: v.SHA256, Size: v.Size})
+	} else {
+		p.when(v.URL != "" || v.SHA256 != "" || v.Size != 0, "a version lists artifacts or the top-level url, sha256 and size, not both")
+		seen := map[string]string{}
+		for _, plat := range slices.Sorted(maps.Keys(v.Artifacts)) {
+			a := v.Artifacts[plat]
+			p.when(!manifest.KnownPlatform(plat), "artifacts: platform %q is not one of %v", plat, manifest.KnownPlatforms)
+			p.artifact("artifacts."+plat+".", a)
+			// A package carries one platform: one package for two keys
+			// would be a package of several.
+			if other, dup := seen[a.SHA256]; dup {
+				p.addf("artifacts.%s is the package of %s: each platform has a package of its own", plat, other)
+			}
+			seen[a.SHA256] = plat
+		}
+	}
 	_, err = semver.NewConstraint(v.HostCompat)
 	p.when(err != nil, "host_compat %q is not a semver range", v.HostCompat)
 	p.when(v.ReleaseURL == "", "release_url is required")
@@ -129,6 +142,39 @@ func checkVersion(name string, v *regVersion) []string {
 	p.when(v.SourceDigest != "" && !sourceDigestRe.MatchString(v.SourceDigest), "source_digest must be sha256:<64 lowercase hex digits>")
 	p.deprecated("deprecated", v.Deprecated)
 	return p
+}
+
+// artifact checks the url, sha256 and size of a package; field prefixes
+// them.
+func (p *problems) artifact(field string, a regArtifact) {
+	u, err := url.Parse(a.URL)
+	p.when(a.URL == "" || err != nil || strings.ContainsAny(a.URL, " \t\r\n") || u.Fragment != "" || !strings.HasSuffix(u.Path, PackageExt),
+		"%surl %q is invalid (a %s file)", field, a.URL, PackageExt)
+	p.when(!regSHA256Re.MatchString(a.SHA256), "%ssha256 must be 64 lowercase hex digits", field)
+	p.when(a.Size <= 0 || a.Size > runtimecontract.PluginPackageMaxBytes, "%ssize must be 1..%d", field, runtimecontract.PluginPackageMaxBytes)
+}
+
+// artifactsMinHost is the first core that reads a version's artifacts; a
+// store version listing them must not admit an older one (CONTRACTS §11.1):
+// an older core ignores artifacts and finds no package to install.
+const artifactsMinHost = "0.1.325"
+
+// admitsPreArtifactsHost reports whether hostCompat admits a core older than
+// artifactsMinHost. It samples: it tries the last core before artifacts and
+// two early ones, not every older version, which catches the ranges
+// registrations use (">=0.1.x", "^0.1", "<0.2.0"); a range that excludes all
+// three samples but admits another old core slips through.
+func admitsPreArtifactsHost(hostCompat string) bool {
+	c, err := semver.NewConstraint(hostCompat)
+	if err != nil {
+		return false // checkVersion reports it
+	}
+	for _, old := range []string{"0.1.324", "0.1.0", "0.0.1"} {
+		if c.Check(semver.MustParse(old)) {
+			return true
+		}
+	}
+	return false
 }
 
 // newestVersion is the highest version of e accepted by keep (nil: none).
