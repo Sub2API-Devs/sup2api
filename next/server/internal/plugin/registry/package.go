@@ -11,9 +11,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
-	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -34,9 +34,9 @@ import (
 // Package is one verified .s2plugin cached on local disk, read straight
 // from the zip; the struct is safe for concurrent use.
 type Package struct {
-	Key       string // the plugin id (CONTRACTS §137); Manifest.Key is the bare key
-	Version   string
-	SHA256    string // hex sha256 of the .s2plugin file this node holds
+	Key     string // the plugin id (CONTRACTS §137); Manifest.Key is the bare key
+	Version string
+	SHA256  string // hex sha256 of the .s2plugin file this node holds
 	// RefSHA256 is the version's reference package (plugin_versions.
 	// package_sha256) when this node holds the package of its own platform
 	// (plugin_versions.artifacts) instead; "" when they are the same.
