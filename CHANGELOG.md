@@ -8,6 +8,33 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+（暂无）
+
+## 2026-12-02
+
+### 网关 0.1.140 + 核心 0.1.325：插件按平台分包（PR #10，迁移 0127）、codex 0.3.2（非 Codex 客户端注入官方身份句与 `<environment_context>`）（`35d74e90c`；只发到 ec2pool 单节点，先网关后核心，primary-first；server 未更新，仍是网关 0.1.139、核心 0.1.324）
+
+- **构建**：都在 ec2pool 本机从 develop `35d74e90c20d90237f2a1e01ca6e5f2ff4b6c457`（PR #11 的合并提交，含 PR #10、PR #9 和用户直推的 `86c6467ac` codex 0.3.2，以及 `2833b47ec` 修正的 codex 线缆对齐测试）构建。
+  - 网关：`stage/own-gateway-0.1.140/`，`deploy/gateway/Dockerfile`，`--build-arg VERSION=0.1.140`，镜像 `sha256:0c5ba9e03dd3b3c3b7d9719bacc5bc14c4a28acf0d39d313040f9b8cbd5bab75`，`sub2api-gateway` 二进制 `6fa9a10b810973ee55aa01be8cda73b223ae438e81cc34a3b67f4c3b2545eaff`。相比 0.1.139（`05638760e`）的运行时改动只有两处：`control/store.go` 统计插件包引用时把 `plugin_versions.artifacts` 里各平台的包也算上（库里没有这一列时照旧）；supervisor 传给核心的环境变量把 `SUB2API_MARKET_SOURCES` 换成 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`（ec2pool 都没设，行为不变）。其余是 `sub2api-release` 打包工具和测试。
+  - 核心：`stage/own-0.1.325/`（照 own-0.1.324：`LIVE_SCHEMA` `f8252885…5531`，`SCHEMA` `8af1656d557f2b256d67887f68726c526dce5fa1fba6020dc4dd6c1357b9ef8b`，最后迁移 `0127_plugin_version_artifacts.sql`，`pack.sh` 断言改为 maintenance、`codex-0.3.2.s2plugin`），203 秒。不设 `PLATFORMS`：纯 Go 插件仍是 linux/amd64 + linux/arm64 双架构；Rust 传输桥和核心 bundle 只打 linux/amd64；离线校验不设 `Platforms`（按宿主平台），11 个 `.s2plugin` 全部 `HOST-VALIDATE-OK`。
+  - 清单 `c9f3fa72db7badd3a43126307556ce9d32b83bf8c8f1cdedd2faf1812e681f16`（amd64 bundle `a2e787e0…d6ff`），strategy maintenance，插件密钥 `sup2api-ec2pool-2026`。核心 amd64 `sub2api` `13481d9e…9f53`，`sub2api-codex-cli` `dc5eabc2…3aad`（随 codex 0.3.2 重新编译），`sub2api-grok-cli` 与 0.1.324 相同。
+  - 内置插件：codex **0.3.2**（原 0.3.1），其余 anthropic 0.4.0、dynweight 0.7.0、gemini 0.4.1、grok_build 0.1.1、mailer 0.1.5、moderation 0.13.2、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1 不变。
+- **备份**（升级前，`rel305/backup.sh`）：`/opt/sup2api-gw/backups/sup2api-pre-0.1.325-20261201T171734Z.dump`，`pg_dump -Fc`，72,511,134 字节，0600，9 秒，`pg_restore --list` 757 项，sha256 `716d3d0b09f00f6f0939f9cde89629d18b66e2210e0e4801ec1bb280d6addb45`。
+- **网关 0.1.139 → 0.1.140**（UTC 2026-12-01 17:18，北京时间 12-02 01:18）：在途请求 0；`.env` 备份为 `.env.bak-gw139`，`GATEWAY_IMAGE=sup2api-gateway:0.1.140`，17:18:23.8 `docker compose up -d --no-deps node-a` 重建。本机 `/readyz` 17:18:23.96 → 17:18:28.97 不可用（503/连接失败）约 5 秒。之后网关 0.1.140、核心仍 0.1.324，6 个启用插件 active、restarts 0，日志 ERROR 0。
+- **核心 0.1.324 → 0.1.325**（UTC 2026-12-01 17:32，北京时间 12-02 01:32）：17:32:17 import；预检 primary-first-v1、只有 node-a、无阻断，expected_revision 40；计划 `bca9e678a801504095f90183af7bfb03` 从 17:32:31.4 执行到 17:32:40.6，迁移 0127 于 17:32:39.1 应用。本机 18080 和公网 sslip 的 `/readyz` 17:32:36.5 → 17:32:40.5 返回 503 约 4 秒。revision 40 → 42。
+- **核验**：
+  - 网关 0.1.140、核心 0.1.325；anthropic 0.4.0、codex 0.3.2、gemini 0.4.1、grok_build 0.1.1、moderation 0.13.2、openai 0.5.0 共 6 个启用插件全部 active、restarts 0；dynweight、mailer、newapi、sub2api、typesafe 仍是 install-only、未启用。
+  - 内置同步 17:32:46 把 codex 从 0.3.1 升到 0.3.2，17:32:48 rollout 完成，旧包清理。另外 10 个同版本内置包各有一条 WARN `builtin plugin: version already stored with other content, keeping the stored one`（重新构建、内容不同，保留库里的那份），属正常。日志 ERROR 0、panic 0。
+  - `plugin_versions.artifacts`（jsonb）列存在，`schema_migrations` 最后一行是 `0127_plugin_version_artifacts.sql`。
+  - 临时密钥（分组 chatGPT，模型 gpt-6-astra，已删）：`/v1/responses` 非流式、流式，`/v1/chat/completions` 非流式、流式都是 200、`billed`，用的是 codex@0.3.2（账号 76、20、48、35）。同样的提示在 0.1.324 上计 13 个输入 token，这次是 89 个，就是注入的官方身份句和 `<environment_context>` 块，上游正常接受。`/v1/messages` 返回 404 `no account in this group serves this model on this endpoint`：chatGPT 分组只有 codex 账号，Anthropic 协议没有绑定，0.1.318 起一直如此，不是这次引入的。
+  - 记录在 ec2pool `/opt/sup2api-gw/rel325/`（`check-before.out`、`gwswap.out`、`check-after-gw.out`、`import.out`、`preflight.out`、`plan325.out`、`check-after.out`、`smoke.out`）。
+- **回退**：
+  - 网关：`.env` 换回 `.env.bak-gw139`（`sup2api-gateway:0.1.139`）后 `docker compose --env-file .env up -d --no-deps node-a`。网关 0.1.139 能跑在带 0127 的库上，只是统计包引用时不认 `artifacts`。
+  - 核心：0127 改了 schema，**不能用反向计划回到 0.1.324**（预检会拦，旧核心也会因 `schema_migrations` 里有未知迁移拒绝启动）。首选修复前进。必须回到 0.1.324 时停机处理：停 node-a → `ALTER TABLE plugin_versions DROP COLUMN IF EXISTS artifacts; DELETE FROM schema_migrations WHERE id = '0127_plugin_version_artifacts.sql';`（或用上面的备份 `pg_restore`，会丢掉升级后的数据）→ `redeploy -digest 1bdd068ac876cec53aec237878e7e74922ccbdb9c477b3c56d848a3f20d4609e` → `serve -bootstrap` 启动。codex 0.3.2 只升不降，0.3.2 的 `hostCompat` 仍允许 0.1.324。
+- **server**：没有动，仍是网关 0.1.139、核心 0.1.324。下面三节改动在 server 上还没有上线；server 升 0.1.325 时要先升网关（PR #10 要求网关先于带 0127 的核心）。
+
+本次发布包含的改动：
+
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。

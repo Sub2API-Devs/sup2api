@@ -2,12 +2,12 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-11-30 起）：网关托管，单节点，网关 0.1.139、核心 0.1.322（本机构建）
+## 现状（2026-12-02 起）：网关托管，单节点，网关 0.1.140、核心 0.1.325（都是本机构建）
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
 - 目录 `/opt/sup2api-gw`，compose 项目 `sup2api-gw`，接入外部网络 `sup2api_default`。
-  - `node-a`（容器 `sup2api-gw-a`，主节点，`127.0.0.1:18080`），镜像 `sup2api-gateway:0.1.139`（本机从源码构建），状态卷 `sup2api-gw_node-a`（`/var/lib/sub2api`，持久）。只有一个节点（用户 11-17 决定）：核心更新没有别的节点承接流量，走主节点优先，会短暂停服；网关一键更新单节点中断约 10 秒，控制台要求确认。
+  - `node-a`（容器 `sup2api-gw-a`，主节点，`127.0.0.1:18080`），镜像 `sup2api-gateway:0.1.140`（本机从源码构建；`.env.bak-gw139` 指向 0.1.139），状态卷 `sup2api-gw_node-a`（`/var/lib/sub2api`，持久）。只有一个节点（用户 11-17 决定）：核心更新没有别的节点承接流量，走主节点优先，会短暂停服；网关一键更新单节点中断约 10 秒，控制台要求确认。
   - `releases`（`sup2api-gw-releases`，caddy，`https://sup2api-gw-releases/sup2api` 提供 `publish/sup2api/`）：节点配置的 `release_origin`，离线导入核心清单用；平时更新走控制台的更新源（默认 GitHub `Sub2API-Devs/sup2api`），这里的超管能用密码完成二次验证。
   - 证书是本机自签的 Ed25519 CA（`certs/`，CA 私钥在 `certs/ca/`，0700），SAN 为容器名；`config/node-a.json`：`cluster_id` = `sup2api-ec2pool`，`trusted_proxies` = docker 网关 `10.200.70.1/32`。
   - `.env`（0600）：与旧部署同一个 PostgreSQL、Valkey、`SUB2API_MASTER_KEY` 与引导管理员。
@@ -16,6 +16,17 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-02 网关 0.1.140 + 核心 0.1.325（迁移 0127，primary-first，本机构建；PR #10 插件分平台、codex 0.3.2）
+
+- 用户授权：先升网关，再升核心，只动 ec2pool（讨论串 #12）。准备与评估见共享文件 `thread12/pre-deploy.md`，完整发布说明见 CHANGELOG 2026-12-02 一节。
+- 发布前（只读，`rel325/check-before.out`）：网关 0.1.139（二进制 `c02f39bf…9870`）、核心 0.1.324（清单 `1bdd068a…609e`），revision 40，6 个启用插件 active、restarts 0；`updater.releases` 没有 0.1.325。09:33 UTC 以后没有真实流量。
+- **备份**：`rel305/backup.sh pre-0.1.325` → `backups/sup2api-pre-0.1.325-20261201T171734Z.dump`（72,511,134 字节，0600，9 秒，`pg_restore --list` 757 项，sha256 `716d3d0b…db45`，`rel325/backup.out`）。
+- 源码：`src325`（`git -C src324 worktree add --detach`，develop `35d74e90c`）。
+- **网关**：`stage/own-gateway-0.1.140/`，`docker build -f deploy/gateway/Dockerfile --build-arg VERSION=0.1.140`（8 秒），镜像 `sha256:0c5ba9e0…ab75`，二进制 `6fa9a10b810973ee55aa01be8cda73b223ae438e81cc34a3b67f4c3b2545eaff`。`rel325/gwswap.sh`：在途 0 → `.env` 备份 `.env.bak-gw139` → `GATEWAY_IMAGE=sup2api-gateway:0.1.140` → `docker compose up -d --no-deps node-a`（17:18:23.8 UTC）；`/readyz` 17:18:23.96→17:18:28.97 不可用约 5 秒（`gw-probe.log`）。核验（`check-after-gw.out`）：网关 0.1.140、核心 0.1.324，插件正常，ERROR 0。
+- **核心**：`stage/own-0.1.325/`（`env.sh`：`SCHEMA` `8af1656d…ef8b`、`LAST_MIGRATION=0127_plugin_version_artifacts.sql`；`pack.sh`：strategy 断言 maintenance、`codex-0.3.2.s2plugin`），构建 203 秒、打包 `PACK-OK`；清单 `c9f3fa72db7badd3a43126307556ce9d32b83bf8c8f1cdedd2faf1812e681f16`（amd64 `a2e787e0…d6ff`），maintenance。17:32:17 import；`observe.py`（要 `sudo`，读 `shell.token`）预检 primary-first-v1、无阻断、expected_revision 40；计划 `bca9e678a801504095f90183af7bfb03` 17:32:31.4→17:32:40.6，0127 于 17:32:39.1 应用；**停服** 本机与公网 sslip `/readyz` 503 17:32:36.5→17:32:40.5 约 4 秒；revision 42。
+- 核验（`check-after.out`、`smoke.out`）：核心 0.1.325、网关 0.1.140；anthropic 0.4.0、codex **0.3.2**、gemini 0.4.1、grok_build 0.1.1、moderation 0.13.2、openai 0.5.0 active、restarts 0，5 个 install-only 不变；内置同步 17:32:46 升级 codex，另 10 条同版本内置包 WARN（正常）；ERROR 0、panic 0；`plugin_versions.artifacts` 存在。临时密钥 gpt-6-astra 的 `/v1/responses`、`/v1/chat/completions` 非流式与流式 200、`billed`（codex@0.3.2；输入 token 由 0.1.324 的 13 变为 89，即注入块），`/v1/messages` 404（分组没有 Anthropic 协议绑定，0.1.318 起如此），密钥已删。
+- 回退：网关换回 `.env.bak-gw139` 重建 node-a；核心不能用反向计划回 0.1.324，只能停机撤销 0127（删列与 `schema_migrations` 行，或恢复上面的备份）后 `redeploy -digest 1bdd068a…` + `serve -bootstrap`，步骤见 CHANGELOG。
 
 ## 2026-11-30 核心 0.1.322（无迁移，本机构建；内置 codex 0.3.1、grok_build 0.1.1，零回退与零关联加固、新建预生成 ID、移除 grok_apikey）
 
