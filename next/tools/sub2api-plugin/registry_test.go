@@ -16,12 +16,13 @@ import (
 type fakeGitHub struct {
 	pkgs     map[string]string // tag -> package file
 	releases map[string]*ghRelease
+	files    map[string]string // "<tag>/<asset name>" -> file of an asset addAsset added
 	latest   string
 	auth     []string // Authorization headers the API saw
 }
 
 func newFakeGitHub(t *testing.T, pkgs map[string]string, latest string) *fakeGitHub {
-	g := &fakeGitHub{pkgs: pkgs, releases: map[string]*ghRelease{}, latest: latest}
+	g := &fakeGitHub{pkgs: pkgs, releases: map[string]*ghRelease{}, files: map[string]string{}, latest: latest}
 	for tag, p := range pkgs {
 		sum, _, err := fileSHA256(p)
 		if err != nil {
@@ -52,7 +53,29 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, p)
 		return
 	}
+	if p := g.files[tag+"/"+file]; p != "" {
+		http.ServeFile(w, r, p)
+		return
+	}
 	http.NotFound(w, r)
+}
+
+// addAsset adds file p to release tag (created when missing) under its base
+// name, with its digest.
+func (g *fakeGitHub) addAsset(t *testing.T, tag, p string) {
+	t.Helper()
+	sum, _, err := fileSHA256(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := g.releases[tag]
+	if rel == nil {
+		rel = &ghRelease{TagName: tag, HTMLURL: releasePage("acme/demo", tag)}
+		g.releases[tag] = rel
+	}
+	name := filepath.Base(p)
+	rel.Assets = append(rel.Assets, ghAsset{Name: name, URL: "https://github.com/acme/demo/releases/download/" + tag + "/" + name, Digest: "sha256:" + sum})
+	g.files[tag+"/"+name] = p
 }
 
 // rewriteTransport sends every request to one test server.
@@ -79,8 +102,8 @@ const demoRef = "tester/demo"
 func newRegFixture(t *testing.T) *regFixture {
 	t.Helper()
 	dir, out := demoPlugin(t), t.TempDir()
-	p1 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", out))
-	p2 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--overlay", "testdata/v2", "--out-dir", out))
+	p1 := packLegacy(t, dir, out)
+	p2 := packLegacy(t, dir, out, "--overlay", "testdata/v2")
 	gh := newFakeGitHub(t, map[string]string{"v0.1.0": p1, "demo-v0.2.0": p2}, "demo-v0.2.0")
 	srv := httptest.NewServer(gh)
 	t.Cleanup(srv.Close)
@@ -161,7 +184,7 @@ func TestRegistryAddVersion(t *testing.T) {
 	}
 	want := regVersion{Version: "0.1.0", URL: "https://github.com/acme/demo/releases/download/v0.1.0/demo-0.1.0.s2plugin",
 		SHA256: sum, Size: size, HostCompat: ">=0.1.0 <0.2.0", ReleaseURL: "https://github.com/acme/demo/releases/tag/v0.1.0", SourceDigest: digest}
-	if v != want || f.gh.auth[0] != "Bearer tok" {
+	if !equalVersion(v, want) || f.gh.auth[0] != "Bearer tok" {
 		t.Fatalf("version = %+v, auth %q", v, f.gh.auth)
 	}
 	if msg := runFail(t, "registry", "add-version", "--registry", f.base, "--plugin", demoRef, "--tag", "v0.1.0"); !strings.Contains(msg, "already exists") {
@@ -207,8 +230,8 @@ func TestRegistryAddVersionRejectsRelease(t *testing.T) {
 		want string
 	}{
 		"digest":    {func(rel *ghRelease) { rel.Assets[1].Digest = "sha256:" + strings.Repeat("0", 64) }, "asset digest"},
-		"two":       {func(rel *ghRelease) { rel.Assets[0].Name = "x.s2plugin" }, "has 2 .s2plugin assets"},
-		"none":      {func(rel *ghRelease) { rel.Assets = rel.Assets[:1] }, "has 0 .s2plugin assets"},
+		"two":       {func(rel *ghRelease) { rel.Assets[0].Name = "x.s2plugin" }, "must be https://github.com/acme/demo/releases/download/<tag>/<file>.s2plugin"},
+		"none":      {func(rel *ghRelease) { rel.Assets = rel.Assets[:1] }, "has no .s2plugin asset"},
 		"tag":       {func(rel *ghRelease) { rel.TagName = "release-1" }, `tag "release-1" must be one of v0.2.0, demo-v0.2.0, plugin-demo-v0.2.0`},
 		"html_url":  {func(rel *ghRelease) { rel.HTMLURL = releasePage("acme/other", rel.TagName) }, "html_url"},
 		"asset tag": {func(rel *ghRelease) { rel.TagName, rel.HTMLURL = "v0.2.0", releasePage("acme/demo", "v0.2.0") }, "is not under the tag"},

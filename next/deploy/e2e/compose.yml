@@ -121,6 +121,13 @@ services:
     environment:
       <<: *node-env
       NODE_ID: node-2
+      # node-2 reports another platform than it runs (CONTRACTS §146): a
+      # cluster of mixed platforms for the platform check and the packages by
+      # platform (AC03, AC05b, AC17b). Its plugin processes still run the
+      # binaries of the real platform. On an arm64 Docker host set
+      # E2E_NODE2_PLATFORM=linux-amd64; the same platform as node-1 skips the
+      # mixed-platform tests.
+      SUB2API_TEST_NODE_PLATFORM: ${E2E_NODE2_PLATFORM:-linux-arm64}
     volumes:
       - node2data:/var/lib/sub2api
       - mocktls:/e2e-tls:ro

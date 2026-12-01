@@ -8,16 +8,23 @@ import {
   matches,
   newerIncompatible,
   noCompatible,
+  noInstallable,
   offersVersion,
+  platformReasons,
   pluginSource,
+  pluginUnsupported,
   publisherBlocked,
   publisherOptions,
   releaseTag,
   repoURL,
   shortSha,
   stateMatches,
+  unsupported,
+  unsupportedNewest,
   upgradesByPlugin
 } from './marketUtil'
+import { i18n } from '@/i18n'
+import type { PlatformIssue } from '@/api/marketTypes'
 
 const reason = { reason: { en: 'old', zh: '旧' } }
 
@@ -119,5 +126,42 @@ describe('installed source', () => {
     expect(pluginSource({ signature_status: 'indexed', builtin: false })).toBe('market')
     expect(pluginSource({ signature_status: 'valid', builtin: false })).toBe('upload')
     expect(pluginSource({ signature_status: 'unsigned' })).toBe('upload')
+  })
+})
+
+describe('platform support (CONTRACTS §146)', () => {
+  const issues: PlatformIssue[] = [
+    { code: 'platform_unsupported', platform: 'linux-arm64', message: 'linux-arm64 is not supported' },
+    { code: 'node_platform_missing', node_id: 'n2', platform: 'linux-arm64', message: 'node n2 (linux-arm64) has no package' },
+    { code: 'node_platform_unknown', node_id: 'n3', message: 'node n3 does not report its platform' }
+  ]
+  const arm = mv('3.0.0', { supported: false, unsupported_reasons: issues })
+
+  it('reads whether a version and a plugin are supported', () => {
+    expect(unsupported(mv('1.0.0'))).toBe(false)
+    expect(unsupported(arm)).toBe(true)
+    expect(pluginUnsupported(plugin())).toBe(false)
+    expect(pluginUnsupported(plugin({ supported: false }))).toBe(true)
+  })
+  it('never offers an unsupported version', () => {
+    expect(offersVersion(plugin(), arm, '1.0.0')).toBe(false)
+  })
+  it('names the version the plugin\'s reasons are of, as the core says', () => {
+    expect(unsupportedNewest(plugin())).toBeUndefined()
+    const versions = [mv('1.0.0'), arm, mv('4.0.0', { compatible: false })]
+    expect(unsupportedNewest(plugin({ versions, unsupported_reasons: issues, unsupported_version: '3.0.0' }))?.version).toBe('3.0.0')
+    // Not looked for again in the versions: without unsupported_version there is none.
+    expect(unsupportedNewest(plugin({ versions, unsupported_reasons: issues }))).toBeUndefined()
+  })
+  it('finds no installable version only for a plugin not installed without latest_version', () => {
+    expect(noInstallable(plugin({ latest_version: '' }), 'install')).toBe(true)
+    expect(noInstallable(plugin({ latest_version: '1.0.0' }), 'install')).toBe(false)
+    expect(noInstallable(plugin({ latest_version: '' }), 'installed')).toBe(false)
+  })
+  it('words each reason in the console language', () => {
+    i18n.global.locale.value = 'zh'
+    expect(platformReasons(i18n.global.t, issues)).toBe('不支持 linux-arm64；节点 n2（linux-arm64）无对应包；节点 n3 核心版本过旧，平台未知')
+    i18n.global.locale.value = 'en'
+    expect(platformReasons(i18n.global.t, [{ code: 'cluster_unknown', message: '' }])).toBe('the platforms of the live nodes could not be read')
   })
 })

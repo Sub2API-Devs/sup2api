@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginpkg "github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -136,17 +137,27 @@ func (c *Controller) referencedPackages(ctx context.Context) (map[string]bool, e
 	}
 	out := map[string]bool{}
 	for _, v := range rows {
-		if sum := v.PackageSha256; len(sum) >= 8 {
-			out[v.PluginKey+"@"+core.PluginVersionHash(v.Version, sum)] = true
+		sums := []string{v.PackageSha256}
+		// The node's directory is its platform's package (registry
+		// Package.DirHash); the reference package's serves assets.
+		if arts, err := pluginpkg.ParseArtifacts(v.Artifacts); err == nil {
+			for _, a := range arts {
+				sums = append(sums, a.SHA256)
+			}
+		}
+		for _, sum := range sums {
+			if len(sum) >= 8 {
+				out[v.PluginKey+"@"+core.PluginVersionHash(v.Version, sum)] = true
+			}
 		}
 	}
 	return out, nil
 }
 
-// referencedVersions selects the package of every version a plugin or an
+// referencedVersions selects the packages of every version a plugin or an
 // open rollout names.
 func referencedVersions(g *gorm.DB) *gorm.DB {
-	return g.Table("plugin_versions v").Select("v.plugin_key, v.version, v.package_sha256").
+	return g.Table("plugin_versions v").Select("v.plugin_key, v.version, v.package_sha256, v.artifacts").
 		Where(`EXISTS (SELECT 1 FROM plugins p WHERE p.key = v.plugin_key
 				AND (v.version = p.active_version OR v.version = p.desired_version))
 			OR EXISTS (SELECT 1 FROM plugin_rollouts r WHERE r.plugin_key = v.plugin_key

@@ -57,7 +57,29 @@ const demoManifest = `{
   "ui": {"native": {"entry": "ui/native/entry.js"}, "settings": {"mode": "native", "component": "DemoSettings", "secrets": []}}
 }`
 
-// demoPlugin creates a plugin directory with fake runtimes.
+// packLegacy packs dir (with extra pack flags) as a package of both Linux
+// platforms named <key>-<version>.s2plugin in out: a package as packed
+// before packages carried one platform.
+func packLegacy(t *testing.T, dir, out string, extra ...string) string {
+	t.Helper()
+	args := append([]string{"pack", "--dir", dir, "--platform", "linux/amd64", "--out", filepath.Join(t.TempDir(), "p.s2plugin")}, extra...)
+	files, err := readPackage(strings.TrimSpace(runOK(t, args...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["runtimes/linux-arm64/plugin"] = []byte("ELF-arm64")
+	m, err := parseManifest(files["manifest.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(out, m.Key+"-"+m.Version+".s2plugin")
+	if err := writePackage(dest, files); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+// demoPlugin creates a plugin directory with a fake linux-amd64 runtime.
 func demoPlugin(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -72,7 +94,6 @@ func demoPlugin(t *testing.T) string {
 	writeFile(t, filepath.Join(dir, "ui", "iframe", "index.html"), `<html></html>`)
 	writeFile(t, filepath.Join(dir, "i18n", "en.json"), `{}`)
 	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "plugin"), "ELF-amd64")
-	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "plugin"), "ELF-arm64")
 	writeFile(t, filepath.Join(dir, ".hidden"), "skip me")
 	writeFile(t, filepath.Join(dir, "testdata", "v2", "manifest.patch.json"), `{"version": "0.2.0", "name": {"zh": null}}`)
 	writeFile(t, filepath.Join(dir, "testdata", "v2", "migrations", "0002_more.sql"), `ALTER TABLE plg__tester__demo__t ADD COLUMN x int;`)
@@ -83,7 +104,7 @@ func TestPackSignVerify(t *testing.T) {
 	dir, market := demoPlugin(t), t.TempDir()
 	priv, pub := keygenDev(t)
 	pkg1 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", market))
-	if filepath.Base(pkg1) != "demo-0.1.0.s2plugin" {
+	if filepath.Base(pkg1) != "demo-0.1.0-linux-amd64.s2plugin" {
 		t.Fatalf("pkg1 = %s", pkg1)
 	}
 	checkPackedFiles(t, pkg1)
@@ -119,7 +140,7 @@ func checkPackedFiles(t *testing.T, pkg string) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"assets/brand.svg", "assets/LICENSE.txt", "manifest.json", "migrations/0001_init.sql", "ui/native/entry.js",
-		"ui/native/assets/a.css", "ui/iframe/index.html", "i18n/en.json", "runtimes/linux-amd64/plugin", "runtimes/linux-arm64/plugin"} {
+		"ui/native/assets/a.css", "ui/iframe/index.html", "i18n/en.json", "runtimes/linux-amd64/plugin"} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("missing %s", want)
 		}
@@ -143,7 +164,7 @@ func checkOverlayPack(t *testing.T, dir, market string) string {
 	t.Helper()
 	pkg2 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--overlay", "testdata/v2", "--out-dir", market))
 	files2, _ := readPackage(pkg2)
-	if _, ok := files2["migrations/0002_more.sql"]; !ok || filepath.Base(pkg2) != "demo-0.2.0.s2plugin" {
+	if _, ok := files2["migrations/0002_more.sql"]; !ok || filepath.Base(pkg2) != "demo-0.2.0-linux-amd64.s2plugin" {
 		t.Fatalf("overlay package %s: %v", pkg2, keysOf(files2))
 	}
 	var m2 map[string]any
@@ -227,41 +248,51 @@ func TestPackExecHelpers(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "plugin"), "ELF-amd64")
 	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "plugin"), "ELF-arm64")
 
-	// Without --require-exec-helpers, missing helpers emit warnings but allow test/dev packing.
+	// Without --require-exec-helpers, a missing helper of the packed platform
+	// warns; other platforms are not packed, so not checked.
 	var outBuf, errBuf bytes.Buffer
-	if code := run([]string{"pack", "--dir", dir, "--out-dir", t.TempDir()}, &outBuf, &errBuf); code != 0 {
+	if code := run([]string{"pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/arm64"}, &outBuf, &errBuf); code != 0 {
 		t.Fatalf("pack without --require-exec-helpers failed: %d %s", code, errBuf.String())
 	}
-	for _, wantWarn := range []string{
-		"warning: exec helper binary runtimes/linux-amd64/sub2api-codex-cli missing",
+	for _, want := range []string{
 		"warning: exec helper binary runtimes/linux-arm64/sub2api-codex-cli missing",
+		"warning: runtimes/linux-amd64/ skipped: the package carries linux-arm64 only",
 	} {
-		if !strings.Contains(errBuf.String(), wantWarn) {
-			t.Fatalf("stderr %q missing %q", errBuf.String(), wantWarn)
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("stderr %q missing %q", errBuf.String(), want)
 		}
 	}
+	if strings.Contains(errBuf.String(), "linux-amd64/sub2api-codex-cli") {
+		t.Fatalf("the unpacked platform's helper was checked: %s", errBuf.String())
+	}
+	// Two platforms below runtimes/ and no --platform: a package carries one.
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir()); !strings.Contains(msg, "pass --platform") {
+		t.Fatalf("two platforms msg = %s", msg)
+	}
 
-	// With --require-exec-helpers, missing helpers fail across all packed runtime platforms.
-	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-amd64/sub2api-codex-cli (exec helper binary)") ||
-		!strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+	// With --require-exec-helpers, a missing helper of the packed platform fails.
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/amd64", "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-amd64/sub2api-codex-cli (exec helper binary)") ||
+		strings.Contains(msg, "linux-arm64") {
 		t.Fatalf("require-exec-helpers msg = %s", msg)
 	}
 
-	// Stage only linux-amd64 helper: single-arch --exec-platforms linux/amd64 succeeds,
-	// full multi-arch --require-exec-helpers still fails on missing linux-arm64.
+	// The linux-amd64 helper staged: the linux-amd64 package packs; the
+	// deprecated --exec-platforms must name the packed platform.
 	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "sub2api-codex-cli"), "ELF-cli-amd64")
-	runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers", "--exec-platforms", "linux/amd64")
-	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers", "--exec-platforms", "linux/arm64"); !strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+	runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/amd64", "--require-exec-helpers", "--exec-platforms", "linux/amd64")
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/amd64", "--exec-platforms", "linux/arm64"); !strings.Contains(msg, "carries one platform") {
 		t.Fatalf("exec-platforms arm64 msg = %s", msg)
 	}
-	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
-		t.Fatalf("multi-arch require-exec-helpers msg = %s", msg)
+	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/arm64", "--require-exec-helpers"); !strings.Contains(msg, "runtimes/linux-arm64/sub2api-codex-cli (exec helper binary)") {
+		t.Fatalf("arm64 require-exec-helpers msg = %s", msg)
 	}
 
-	// Stage linux-arm64 helper too: full multi-arch --require-exec-helpers succeeds,
-	// packs both helpers with executable 0755 permissions, and verifies after signing.
-	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "sub2api-codex-cli"), "ELF-cli-arm64")
-	pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--require-exec-helpers"))
+	// The package of one platform holds its plugin binary and helper only,
+	// executable 0755, and verifies after signing.
+	pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", t.TempDir(), "--platform", "linux/amd64", "--require-exec-helpers"))
+	if filepath.Base(pkg) != "codexx-0.1.0-linux-amd64.s2plugin" {
+		t.Fatalf("pkg = %s", pkg)
+	}
 	zr, err := zip.OpenReader(pkg)
 	if err != nil {
 		t.Fatal(err)
@@ -271,9 +302,14 @@ func TestPackExecHelpers(t *testing.T) {
 		modes[f.Name] = f.Mode().Perm()
 	}
 	zr.Close()
-	for _, want := range []string{"runtimes/linux-amd64/sub2api-codex-cli", "runtimes/linux-arm64/sub2api-codex-cli"} {
+	for _, want := range []string{"runtimes/linux-amd64/plugin", "runtimes/linux-amd64/sub2api-codex-cli"} {
 		if modes[want] != 0o755 {
 			t.Fatalf("%s mode = %o, want 0755", want, modes[want])
+		}
+	}
+	for name := range modes {
+		if strings.HasPrefix(name, "runtimes/linux-arm64/") {
+			t.Fatalf("the linux-amd64 package holds %s", name)
 		}
 	}
 	keys := t.TempDir()
@@ -302,7 +338,6 @@ func TestPackAccountTypes(t *testing.T) {
 	out := t.TempDir()
 	writeFile(t, filepath.Join(dir, "manifest.json"), m)
 	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "plugin"), "ELF-amd64")
-	writeFile(t, filepath.Join(dir, "runtimes", "linux-arm64", "plugin"), "ELF-arm64")
 	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", out); !strings.Contains(msg, "build ui/native first") {
 		t.Fatalf("msg = %s", msg)
 	}
