@@ -87,20 +87,24 @@ plugins() {
   CGO_ENABLED=0 go build -o "$checks/sub2api-plugin" ./tools/sub2api-plugin
   [ -f "$checks/keys/managed-test.key" ] || "$checks/sub2api-plugin" keygen --key-id managed-test --out "$checks/keys" > "$out/plugin-keygen.log"
   mkdir -p "$checks/upload" "$checks/market"
+  # Every package carries both store platforms, named <key>-<version>.s2plugin
+  # (pack --all-platforms, as build-demo.sh): build defaults to the local
+  # platform only.
+  platforms=$("$checks/sub2api-plugin" platforms | tr '\n' ',' | sed 's/,$//')
   # anthropic, openai and dynweight are bundled, guard is uploaded, relay comes
   # from a market.
   for spec in anthropic:builtin openai:builtin dynweight:builtin guard:upload relay:market; do
     p=${spec%%:*}; dest="$checks/${spec#*:}"
-    "$checks/sub2api-plugin" build --dir "plugins/$p" --out "$checks/$p-runtime" > "$out/plugin-build-$p.log"
-    pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --out-dir "$dest")
+    "$checks/sub2api-plugin" build --dir "plugins/$p" --out "$checks/$p-runtime" --platforms "$platforms" > "$out/plugin-build-$p.log"
+    pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest")
     "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-$p.log"
   done
   # R2 alone bundles a newer dynweight (the 0.7.1-test overlay, which adds a
   # migration), so updating the core must update it.
   mkdir -p "$checks/builtin-next"
-  "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" >> "$out/plugin-build-dynweight.log"
+  "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" --platforms "$platforms" >> "$out/plugin-build-dynweight.log"
   # The overlay's migration has no model on purpose: no db check for it.
-  pkg=$("$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --out-dir "$checks/builtin-next")
+  pkg=$("$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --all-platforms --out-dir "$checks/builtin-next")
   "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-dynweight.log"
   # The market's unsigned index v2, from a registry of its packages.
   rm -rf "$checks/registry"
