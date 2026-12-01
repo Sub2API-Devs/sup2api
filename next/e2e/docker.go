@@ -22,12 +22,21 @@ func (e *Env) Container(service string) string {
 // host) and returns stdout. The test is skipped when no host is configured.
 func (e *Env) Docker(args ...string) string {
 	e.T.Helper()
+	return e.DockerInput(nil, args...)
+}
+
+// DockerInput is Docker with stdin (nil: none).
+func (e *Env) DockerInput(stdin []byte, args ...string) string {
+	e.T.Helper()
 	e.RequireDocker()
 	var cmd *exec.Cmd
 	if e.DockerHost == "local" {
 		cmd = exec.Command("docker", args...)
 	} else {
 		cmd = exec.Command("ssh", e.DockerHost, shellJoin(append([]string{"docker"}, args...)))
+	}
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
