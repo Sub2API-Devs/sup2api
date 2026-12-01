@@ -56,7 +56,7 @@ const WarningNoIndex = "no_index"
 func (s *Service) probe(ctx context.Context, url string) string {
 	u, err := s.indexURL(url)
 	if err == nil {
-		_, err = s.fetchIndex(ctx, u.String())
+		_, _, err = s.fetchIndex(ctx, u.String(), nil)
 	}
 	if err != nil {
 		return WarningNoIndex

@@ -55,15 +55,7 @@ func (s *Service) pickArtifact(ctx context.Context, e *entry) (pkg.Artifact, pkg
 	if len(v.Artifacts) == 0 {
 		return pkg.Artifact{URL: v.URL, SHA256: v.SHA256, Size: v.Size}, nil, nil
 	}
-	arts := pkg.Artifacts{}
-	for plat, a := range v.Artifacts {
-		if !manifest.KnownPlatform(plat) || len(a.SHA256) != 64 {
-			continue
-		}
-		if dl, err := s.downloadURL(e, a.URL, a.Size); err == nil {
-			arts[plat] = pkg.Artifact{URL: dl, SHA256: strings.ToLower(a.SHA256), Size: a.Size}
-		}
-	}
+	arts := s.artifacts(e)
 	if err := pkg.CheckClusterPlatforms(ctx, s.opt.Nodes, s.opt.Platform, arts.Supports); err != nil {
 		return pkg.Artifact{}, nil, err
 	}
@@ -73,6 +65,26 @@ func (s *Service) pickArtifact(ctx context.Context, e *entry) (pkg.Artifact, pkg
 			Platform: s.opt.Platform, Message: s.opt.Platform + " is not supported"}})
 	}
 	return pick, arts, nil
+}
+
+// artifacts are the artifacts of e's version that are packages: a known
+// platform, a 64-digit sha256 (lower-cased) and a URL that passes
+// downloadURL (resolved). Empty (not nil) when the version lists artifacts
+// but none of them is one; nil when it lists none.
+func (s *Service) artifacts(e *entry) pkg.Artifacts {
+	if len(e.version.Artifacts) == 0 {
+		return nil
+	}
+	arts := pkg.Artifacts{}
+	for plat, a := range e.version.Artifacts {
+		if !manifest.KnownPlatform(plat) || len(a.SHA256) != 64 {
+			continue
+		}
+		if dl, err := s.downloadURL(e, a.URL, a.Size); err == nil {
+			arts[plat] = pkg.Artifact{URL: dl, SHA256: strings.ToLower(a.SHA256), Size: a.Size}
+		}
+	}
+	return arts
 }
 
 // entry is a version of the index of src and what the index says of its

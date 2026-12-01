@@ -142,20 +142,38 @@ var ErrPlatformUnavailable = core.NewError(http.StatusConflict, "platform_unavai
 // nodes nil (a core without a node registry: tests, dev) checks this node
 // alone, as self.
 func CheckClusterPlatforms(ctx context.Context, nodes core.NodeRegistry, self string, supported func(platform string) bool) error {
-	var live []core.NodePlatform
-	if nodes == nil {
-		live = []core.NodePlatform{{NodeID: "self", Platform: self}}
-	} else {
-		var err error
-		if live, err = core.ClusterPlatforms(ctx, nodes); err != nil {
-			return PlatformError([]PlatformIssue{{Code: IssueClusterUnknown,
-				Message: "the platforms of the live nodes could not be read: " + err.Error()}}).WithCause(err)
-		}
-	}
-	if issues := PlatformIssues(live, supported); len(issues) > 0 {
+	if issues := ReadClusterPlatforms(ctx, nodes, self).Issues(supported); len(issues) > 0 {
 		return PlatformError(issues)
 	}
 	return nil
+}
+
+// ClusterPlatforms are the live nodes' platforms read once
+// (ReadClusterPlatforms), to check many versions against (the store
+// listing).
+type ClusterPlatforms struct {
+	nodes []core.NodePlatform
+	err   error // the live nodes could not be read
+}
+
+// ReadClusterPlatforms reads the live nodes' platforms (core.
+// ClusterPlatforms); nodes nil reads this node alone, as self.
+func ReadClusterPlatforms(ctx context.Context, nodes core.NodeRegistry, self string) ClusterPlatforms {
+	if nodes == nil {
+		return ClusterPlatforms{nodes: []core.NodePlatform{{NodeID: "self", Platform: self}}}
+	}
+	live, err := core.ClusterPlatforms(ctx, nodes)
+	return ClusterPlatforms{nodes: live, err: err}
+}
+
+// Issues checks a version against c (PlatformIssues): when the live nodes
+// could not be read, the one IssueClusterUnknown.
+func (c ClusterPlatforms) Issues(supported func(platform string) bool) []PlatformIssue {
+	if c.err != nil {
+		return []PlatformIssue{{Code: IssueClusterUnknown,
+			Message: "the platforms of the live nodes could not be read: " + c.err.Error()}}
+	}
+	return PlatformIssues(c.nodes, supported)
 }
 
 // PlatformError is ErrPlatformUnavailable with issues.
