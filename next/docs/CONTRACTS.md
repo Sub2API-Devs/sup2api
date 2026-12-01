@@ -406,10 +406,23 @@
     "builtin": true,
     "deprecated": {"reason": {"en": "...", "zh": "..."}},
     "versions": [{
+      "version": "0.3.2",
+      "artifacts": {
+        "linux-amd64": {"url": "https://github.com/touwaeriol/sup2api/releases/download/plugin-codex-v0.3.2/codex-0.3.2-linux-amd64.s2plugin", "sha256": "<hex>", "size": 13400000},
+        "linux-arm64": {"url": "https://github.com/touwaeriol/sup2api/releases/download/plugin-codex-v0.3.2/codex-0.3.2-linux-arm64.s2plugin", "sha256": "<hex>", "size": 13000000}
+      },
+      "host_compat": ">=0.1.325 <0.2.0",
+      "release_url": "https://github.com/touwaeriol/sup2api/releases/tag/plugin-codex-v0.3.2",
+      "source_digest": "sha256:<hex of the plugin sources>"
+    }, {
       "version": "0.2.3",
       "url": "https://github.com/touwaeriol/sup2api/releases/download/codex-v0.2.3/codex-0.2.3.s2plugin",
       "sha256": "<hex of the .s2plugin file>",
       "size": 1234567,
+      "artifacts": {
+        "linux-amd64": {"url": "<同顶层 url>", "sha256": "<同顶层>", "size": 1234567},
+        "linux-arm64": {"url": "<同顶层 url>", "sha256": "<同顶层>", "size": 1234567}
+      },
       "host_compat": ">=0.1.311",
       "release_url": "https://github.com/touwaeriol/sup2api/releases/tag/codex-v0.2.3",
       "source_digest": "sha256:<hex of the plugin sources>",
@@ -423,7 +436,12 @@
 - 插件由 `(publisher, key)` 确定（插件 id，§137）：同一对出现两次整份索引作废（`plugin "codex" of publisher "erio" is listed twice`）；不同发布者可以各有一个 `codex`。
 - 可选字段缺省时省略：`homepage`、`github`（发布者能登记插件的 GitHub 登录名，登记处的 `publishers/<id>.json` 必须写；商店列表原样返回为 `publisher_github`）、`source`、`builtin`、`deprecated`、`source_digest`（版本包里 `source.json` 记录的源码摘要 `sha256:<hex>`，§135“源码摘要”；`released-check` 用它，核心忽略）。`publishers` 按 `id` 排序，`plugins` 先列发布者 `sub2api` 的、再按发布者与 `key` 排序，`versions` 按 semver 降序；核心不依赖这些顺序。
 - `plugins[].publisher` 是 `publishers[].id`，也是包清单的 `publisher`；`key`、`version`、`host_compat` 与清单的 `key`、`version`、`hostCompat` 一致（由登记处的检查保证，核心安装时照常按清单校验）。
-- `url` 可以是相对地址，相对 index.json 所在目录解析（本地与测试市场用相对地址；登记处生成的是 GitHub Release 的绝对地址）。解析后的地址须是 https，开了 `SUB2API_MARKET_ALLOW_HTTP` 时也接受 http。
+- **按平台的包**（2026-12-01，讨论串 #11）：版本条目的 `artifacts` 是平台键到该平台包 `{url, sha256, size}` 的映射；平台键 `<os>-<arch>` 与包内目录 `runtimes/<os>-<arch>/` 一致，只有 `manifest.KnownPlatforms` 里的 `linux-amd64`、`linux-arm64`。登记处有两种版本：
+  - 按平台登记的（新版本）：只写 `artifacts`，不写顶层 `url`、`sha256`、`size`；每个包只带它那个平台的 `runtimes/`，同一版本各平台包除 `runtimes/` 与 `signature.json` 外的内容相同（`pkgsig.SharedDigest` 相等）。`host_compat` 必须排除 0.1.325 以前的核心，所以老核心把这些版本判为不兼容，不算最新、不提示更新，也装不上（没有顶层 `url`）。
+  - 以前登记的单包版本：照旧写顶层三项，生成器另外补出 `artifacts`，两个平台键都指向这个双架构包。
+  - `version` 仍是 2，老核心忽略 `artifacts` 这个未知字段，整份索引照常可用。核心（0.1.325 起）按 `artifacts` 取包：没有 `artifacts` 而有顶层 `url` 时按两个平台都用这个包处理；安装与更新前的平台预检和各节点按本机平台取包见 §136.6。
+  - 已发布的版本可以在登记处追加新平台的键，已有的键不能改、不能删（§135）；追加只改登记处，对之后的安装和更新生效。
+- `url` 可以是相对地址，相对 index.json 所在目录解析（本地与测试市场用相对地址；登记处生成的是 GitHub Release 的绝对地址；`artifacts` 里的 `url` 同样处理）。解析后的地址须是 https，开了 `SUB2API_MARKET_ALLOW_HTTP` 时也接受 http。
 - `release_url` 是该版本的发布页（更新说明），核心不校验它指向哪里（本地导入可能只是 `…/releases`）。控制台原样打开的链接（`publishers[].homepage`、`plugins[].source`、`versions[].release_url`）须是绝对的 https 地址（开了 `SUB2API_MARKET_ALLOW_HTTP` 时也可以是 http），否则核心丢弃该字段（按缺省处理），索引照常可用。
 - 核心的行为（信任取自索引、发布者被吊销或不在索引中、弃用、https）见 §136。
 
@@ -9366,7 +9384,7 @@ Go 类型是 `expr.VisualConfig`、`TierConfig`、`TierCond`、`TokenPrices`、`
 
 - `publishers/<id>.json`：`{"id","name":{"zh","en"},"homepage"?,"github":["login",...],"trust":"official|verified|community","status":"active|revoked"}`。`id` 等于文件名，也等于包清单的 `publisher`；`homepage` 必须是 https。`github` 必须非空、不重复（不分大小写），每个登录名按 GitHub 规则：字母数字，连字符只能单个出现在中间，最长 39 字节；`registry check` 与 CODEOWNERS 用它；它也原样写进索引的发布者条目（`publishers[].github`），控制台显示。
 - `plugins/<publisher>/<key>/plugin.json`：`{"key","publisher","name":{"zh","en"},"description":{"zh","en"},"repo":"owner/name","source"?,"builtin"?,"deprecated"?:{"reason":{"zh","en"}}}`。`publisher`、`key` 分别等于两级目录名，按 `sdk/manifest/check.ValidatePluginID` 校验：发布者 id 合规（`ValidatePublisherID`：`^[a-z0-9](_?[a-z0-9])*$`、至多 25 字节，没有 `-`、`__`、结尾的 `_`），key 与清单的规则相同（`ValidatePluginKey`：`^[a-z](_?[a-z0-9]){1,29}$`、不是核心保留的 `core`、`system`；目录用 key，所以 `azure_openai` 的目录不是源码里的 `azure-openai`），两者组成的插件 id（`manifest.PluginID`）不超过 30 字节；`publisher` 必须有对应的发布者文件；`repo` 的 owner 按 GitHub 登录名规则，name 不能是 `.`、`..`。
-- `plugins/<publisher>/<key>/versions/<version>.json`：`{"version","url","sha256","size","host_compat","release_url","source_digest"?,"deprecated"?}`。`version` 等于文件名，是不带构建元数据（`+…`）的 semver；`url` 以 `.s2plugin` 结尾；`sha256` 是包文件的小写 hex；`size` 在 1 到 `runtime-contract.PluginPackageMaxBytes`（64 MiB）之间；`host_compat` 是 semver 范围；`release_url` 是 GitHub Release 页面（商店里的“更新说明”）；`source_digest` 是包里 `source.json` 记录的源码摘要（`sha256:<hex>`，见下文“源码摘要”），包里没有 `source.json` 时省略。另外必须指向插件仓库的 Release：`url` 是 `https://github.com/<repo>/releases/download/<tag>/<文件>.s2plugin`，tag 是 `v<version>`、`<key>-v<version>` 或 `plugin-<key>-v<version>`（我们自己的插件在 touwaeriol/sup2api 用最后一种），`release_url` 等于 `https://github.com/<repo>/releases/tag/<tag>`。已发布的版本文件只能加上（或改写）`deprecated`，不能去掉它，其他字段不能改。
+- `plugins/<publisher>/<key>/versions/<version>.json`：`{"version","url","sha256","size","host_compat","release_url","source_digest"?,"deprecated"?}`，或者按平台写成 `{"version","artifacts":{"<os>-<arch>":{"url","sha256","size"},...},"host_compat","release_url","source_digest"?,"deprecated"?}`（2026-12-01 起新版本用这种写法，见下文“按平台发布”）。`version` 等于文件名，是不带构建元数据（`+…`）的 semver；`url` 以 `.s2plugin` 结尾；`sha256` 是包文件的小写 hex；`size` 在 1 到 `runtime-contract.PluginPackageMaxBytes`（64 MiB）之间；`host_compat` 是 semver 范围；`release_url` 是 GitHub Release 页面（商店里的“更新说明”）；`source_digest` 是包里 `source.json` 记录的源码摘要（`sha256:<hex>`，见下文“源码摘要”），包里没有 `source.json` 时省略。`artifacts` 与顶层 `url`、`sha256`、`size` 二选一，两者都有报错（`not both`）：键只能是 `manifest.KnownPlatforms`（`linux-amd64`、`linux-arm64`），至少一项，每项的 `url`、`sha256`、`size` 规则与顶层相同，同一个 sha256 不能出现在两个键下（一个包只带一个平台）；`host_compat` 必须排除 0.1.325 以前的核心（`artifactsMinHost`；工具按 0.1.324、0.1.0、0.0.1 抽样检查，常见写法都能拦住）。另外必须指向插件仓库的 Release：`url` 是 `https://github.com/<repo>/releases/download/<tag>/<文件>.s2plugin`，tag 是 `v<version>`、`<key>-v<version>` 或 `plugin-<key>-v<version>`（我们自己的插件在 touwaeriol/sup2api 用最后一种），`release_url` 等于 `https://github.com/<repo>/releases/tag/<tag>`；按平台的版本每个 `artifacts` 的 `url` 都在同一个 tag 下，文件名是 `<key>-<version>-<os>-<arch>.s2plugin`（与键一致）。已发布的版本文件只能加上（或改写）`deprecated`，不能去掉它；按平台的版本还可以追加新的平台键（`registry add-artifact`），已有的键一个字节都不能改，也不能删；其他字段不能改。以前登记的单包版本不能改成按平台，也不能追加键。
 - 下架：删除版本文件（商店里消失），或加 `deprecated`（仍可安装，但不算最新版本、不触发“有更新”）；`plugin.json` 也可以整体加 `deprecated`。
 
 **命令**（`next/tools/sub2api-plugin`；多余的位置参数一律报错）：
@@ -9375,30 +9393,41 @@ Go 类型是 `expr.VisualConfig`、`TierConfig`、`TierCond`、`TokenPrices`、`
 sub2api-plugin index --registry <仓库根> [--out <index.json>] [--dev]
 sub2api-plugin registry check --registry <PR 头> --base <PR 基> --author <GitHub login> [--promotion] [--summary <file.md>] [--json]
 sub2api-plugin registry add-version --registry <仓库根> --plugin <publisher/key | sub2api 的 key> [--tag <tag>]
+sub2api-plugin registry add-artifact --registry <仓库根> --plugin <publisher/key | sub2api 的 key> --tag <tag> --platform <os/arch>
 sub2api-plugin registry codeowners --registry <仓库根> [--default-owner <login>]
 sub2api-plugin registry import --registry <目录> --repo <owner/name> [--trust <级别>] [--url-prefix <url>] <file.s2plugin>...
 sub2api-plugin released-check --plugins <插件目录的上级> --index <index.json 地址> [--strict]
 ```
 
-- `index`：离线校验全部文件（规则同上，不下载）后写出 index.json v2（默认 stdout）：发布者按 id 排序，每个发布者条目是发布者文件的全部字段（含 `github`）；插件按展示顺序排列：先列发布者 `sub2api` 的，再按发布者、key 排序；版本按 semver 从新到旧（相等时按字符串），可选字段缺省时省略。`--dev` 只用于开发与测试的本地市场：放宽“`url`、tag、`release_url` 指向插件仓库的 Release”这三条，允许相对 `url`（相对 index.json 所在目录），其余规则不变。旧的“扫描 `*.s2plugin` 目录 + `--key` 签名”用法与 `index.json.sig` 已删除。
-- `registry add-version`：读 `plugin.json` 的 `repo`，调 GitHub REST `GET /repos/{repo}/releases/latest` 或 `/releases/tags/{tag}`（有 `GITHUB_TOKEN` 就带上，只发给 API），要求 Release 恰好有一个 `*.s2plugin` 附件、tag 按上面三种命名之一对应包的版本、`html_url` 是 `https://github.com/<repo>/releases/tag/<tag>`、附件地址在这个 tag 下、附件有 `digest`（`sha256:<hex>`）时与下载算出的一致；下载（上限 `PluginPackageMaxBytes`）、解包、按 `pack` 的规则校验清单，清单的 `key`、`publisher` 必须与 `plugin.json` 一致，然后写 `plugins/<publisher>/<key>/versions/<version>.json`（已存在则报错），包里有 `source.json` 时带上 `source_digest`。
+- `index`：离线校验全部文件（规则同上，不下载）后写出 index.json v2（默认 stdout；版本条目的 `artifacts` 见 §11.1：按平台的版本只写 `artifacts`，单包版本写顶层三项并补出两个平台键都指向它的 `artifacts`）：发布者按 id 排序，每个发布者条目是发布者文件的全部字段（含 `github`）；插件按展示顺序排列：先列发布者 `sub2api` 的，再按发布者、key 排序；版本按 semver 从新到旧（相等时按字符串），可选字段缺省时省略。`--dev` 只用于开发与测试的本地市场：放宽“`url`、tag、`release_url` 指向插件仓库的 Release”这三条，允许相对 `url`（相对 index.json 所在目录），其余规则不变。旧的“扫描 `*.s2plugin` 目录 + `--key` 签名”用法与 `index.json.sig` 已删除。
+- `registry add-version`：读 `plugin.json` 的 `repo`，调 GitHub REST `GET /repos/{repo}/releases/latest` 或 `/releases/tags/{tag}`（有 `GITHUB_TOKEN` 就带上，只发给 API），读 Release 的全部 `*.s2plugin` 附件（`-shared.tar` 等其他附件忽略）：只有一个、且不是按平台命名的附件时按单包登记，这个包必须带齐两个平台的主二进制和 exec helper；否则每个附件都必须命名为 `<key>-<version>-<os>-<arch>.s2plugin`，包里只有这一个平台的 `runtimes/` 目录并带齐它的主二进制和 exec helper，各附件之间 manifest、`source.json`、共享摘要一致（`compare` 的规则），写出 `artifacts`，`host_compat` 下限按上文检查。tag 按上面三种命名之一对应包的版本、`html_url` 是 `https://github.com/<repo>/releases/tag/<tag>`、附件地址在这个 tag 下、附件有 `digest`（`sha256:<hex>`）时与下载算出的一致；下载（上限 `PluginPackageMaxBytes`）、解包、按 `pack` 的规则校验清单，清单的 `key`、`publisher` 必须与 `plugin.json` 一致，然后写 `plugins/<publisher>/<key>/versions/<version>.json`（已存在则报错），包里有 `source.json` 时带上 `source_digest`。
+- `registry add-artifact`：给已登记的按平台版本追加一个平台键：按 `--tag` 找到这个版本（单包版本报错），读 Release 里 `<key>-<version>-<os>-<arch>.s2plugin` 附件，按 add-version 对单个平台包的规则下载检查，并且要与该版本已有的一个平台包是同一版本的平台包（manifest、`source.json`、共享摘要一致），然后只把这个键加进版本文件；这个键已存在则报错。
 - `registry check`：PR 头的文件必须通过上面的全部校验；PR 基按同样的规则读，读不过（例如规则收紧了）不判失败，读得到多少用多少，并标为需人工审核、在摘要里说明。对比头与基的全部文件（只跳过 `.git`；符号链接等非普通文件直接失败，路径带控制字符直接失败）：
   - 一个 PR 只能改一个发布者名下的文件（`publishers/<id>.json` 或它的插件目录 `plugins/<id>/`），否则失败；发布者一律取自路径；
   - 改动已有插件、或在已有发布者名下新建插件时，`--author` 必须在基里该发布者的 `github` 列表里（不分大小写）且发布者 `active`，否则失败；
   - 新增或改动发布者文件、新增或删除插件、改动 `plugin.json` 或 `icon.svg`、删除版本、改动 `publishers/`、`plugins/` 以外的文件（包括 `.github/`）标为需人工审核（`needs_manual_review: true`），本身不判失败；
   - 每个新增的版本文件：按 url 里的 tag 读 Release 并做 add-version 的全部检查，再要求版本文件与 Release、包推出的内容完全一致（`version`、`url`、`sha256`、`size`、`host_compat`、`release_url`，以及 `source_digest`：包里有 `source.json` 时必须写且相同，没有时不能写）；
-  - 已有版本文件只能加 `deprecated`；
+  - 按平台的新版本：每个 `artifacts` 都按 add-version 的规则下载检查（命名、只带一个平台、主二进制与 exec helper、各平台包一致），版本文件与推出的内容完全一致；
+  - 已有版本文件只能加 `deprecated`，按平台的版本还可以新增平台键（`immutable`）：已有键必须原样保留，新增的键逐个按 add-artifact 的规则从 Release 下载检查（`verifyAppended`：在 Release 里、sha256 与大小一致、包的平台就是这个键、与已有平台包一致）；摘要和 `--json` 的 `versions[]` 用 `platforms`、`appended` 列出现有平台与追加的平台，追加不算新版本；
   - `--promotion`（`develop` 晋级到 `main` 的 PR，`check.yml` 只在 PR 来自本仓库的 `develop` 分支时传它，该分支只有维护者能推）：其中每个改动都在 `develop` 上单独检查过，所以不查提交者、不限一个发布者、不下载包，新增的版本逐个标为需人工审核（“promoted from develop”）；文件规则、已有版本只能加 `deprecated` 照旧；
   - 一次检查下载的总量不超过 `8 × PluginPackageMaxBytes`（`checkDownloadBudget`），每个插件的上一版只下载一次。
   - 输出：默认 stdout 写 Markdown 摘要，`--json` 改为在 stdout 写机器可读的结果（`ok`、`needs_manual_review`、`publisher`、`errors`、`manual_review`、`versions`），`--summary` 另把 Markdown 写进文件。摘要里来自 PR 或包的文字（问题、路径、文件名、地址）都放进行内代码段（按内容加长反引号，控制字符换成 U+FFFD）。摘要对每个新版本列出与该插件上一版（基里最新的非弃用版本）相比增删的宿主权限（新增的 high/critical 单独标出）、用户权限（带风险级别）、迁移文件名、出口域名（`net` 权限的 `domains` 与 `externalServices`）。有问题时退出码 1，需人工审核不影响退出码。
 - `registry codeowners`：stdout 输出 CODEOWNERS：第一行 `* @touwaeriol`，然后每个 `active` 的发布者 `/publishers/<id>.json @login...`（按 id），和它的插件目录 `/plugins/<id>/ @login...`。
-- `registry import`：开发与测试用，不联网：把本地包登记进一个 registry 目录（缺发布者文件、`plugin.json` 时按清单生成；新建的发布者 `github` 写占位登录名 `local-dev`，`--trust` 只用于新建的发布者），版本 `url` 默认是包的文件名，`release_url` 填 `https://github.com/<repo>/releases`，所以它生成的登记处要用 `index --dev`。`tools/sub2api-plugin/scripts/build-demo.sh`（镜像里的开发市场）与 `deploy/ci/check.sh` 用 `import` 加 `index --dev` 生成本地市场，发布者 `sub2api` 的 trust 为 `official`。
+- `registry import`：开发与测试用，不联网：把本地包登记进一个 registry 目录（单平台包写进 `artifacts`，同一版本的其他平台包合并进同一个版本文件；带多个平台的包按单包登记；`--dev` 的本地市场不检查 `host_compat` 下限）（缺发布者文件、`plugin.json` 时按清单生成；新建的发布者 `github` 写占位登录名 `local-dev`，`--trust` 只用于新建的发布者），版本 `url` 默认是包的文件名，`release_url` 填 `https://github.com/<repo>/releases`，所以它生成的登记处要用 `index --dev`。`tools/sub2api-plugin/scripts/build-demo.sh`（镜像里的开发市场）与 `deploy/ci/check.sh` 用 `import` 加 `index --dev` 生成本地市场，发布者 `sub2api` 的 trust 为 `official`。
 
 - `released-check`：读 `--index`（http(s)，上限 16 MiB），对 `<插件目录的上级>/*/manifest.json` 的每个插件：索引里同一插件 id（发布者加 key）列出了清单的版本、且记了 `source_digest`，而目录现在的源码摘要不同，就报“已登记的版本源码变了，升版本、发布、用 `registry add-version` 登记”并以 1 退出；没有 `source_digest` 的条目（本节之前登记的版本）不比较。索引取不到或解析失败时打印警告、以 0 退出，`--strict` 时失败。next CI（`.github/workflows/next-ci.yml` 的 sdk-tools 任务）对 `next/plugins` 用测试频道的索引加 `--strict` 运行它，取代原来的 `next/plugins/released.json` 与 `TestReleasedPluginsBumped`（已删除）。
 
+**按平台发布**（2026-12-01，讨论串 #11）。商店包一个平台一个，平台只有 `manifest.KnownPlatforms`（`linux-amd64`、`linux-arm64`），同一版本的各平台包除 `runtimes/` 外完全相同：
+
+- `pack --platform <os/arch>`：只把这个平台的 `runtimes/<os>-<arch>/` 打进包，文件名 `<key>-<version>-<os>-<arch>.s2plugin`；不传时 `runtimes/` 下只有一个平台就用它，有多个就报错（`pass --platform`）。`--require-exec-helpers` 只检查这个平台。`--all-platforms` 打出带全部平台的包，文件名不带平台，只用于内置包与本地市场（`build-demo.sh`、`deploy/ci/check.sh`）。
+- `pack --shared-only`：只输出共享部分（`runtimes/` 以外的全部文件，含 `source.json`）为确定性的 tar `<key>-<version>-shared.tar`；`pack --shared <tar> --platform <os/arch>`：用这个 tar 加本平台的 `runtimes/` 合包，不再收集共享内容，也不跑 db check（`--shared` 不能和 `--overlay` 一起用）。共享摘要 `pkgsig.SharedDigest`（除 `runtimes/**` 与 `signature.json` 外全部文件的摘要，规范文本头 `sub2api-plugin-shared-digest-v1`）因此在各平台包里相同。
+- `compare <pkg>...`：检查这些包是同一版本的平台包：各带一个平台且互不重复、身份与版本相同、共享摘要相同；不同就逐个列出不同的文件并以 1 退出。
+- `build` 的 `--platforms` 默认只编本机平台，CI 与脚本显式传入；`sub2api-plugin platforms` 每行输出一个商店平台（`linux/amd64`、`linux/arm64`），`build-demo.sh` 与 `deploy/ci/check.sh` 用它取默认的两个平台。
+- 发布：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...`（`SHARED_ONLY=1` 只出共享 tar，`SHARED_TAR=<tar>` 用它合包），`plugin-release.yml` 先由一个 job 构建共享 tar，再在 `ubuntu-latest`、`ubuntu-24.04-arm` 上原生编译各平台并合包，`compare` 通过后建 Release，附件是各平台包加 `-shared.tar`（工作流改动以补丁交付，见讨论串 #11）。已发布的 Release 只能追加新平台的附件（`gh release upload` 不带 `--clobber`），共享内容取自它的 `-shared.tar`，然后用 `registry add-artifact` 登记；没有 `-shared.tar` 的 Release（以前发布的）不能追加。
+
 **源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，按路径、长度、内容求 SHA-256）。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
 
-测试：`tools/sub2api-plugin/registry_test.go`、`registry_check_test.go`、`registry_rules_test.go`、`registry_layout_test.go`、`released_test.go`（假 GitHub 与索引用 httptest，不访问网络）。
+测试：`tools/sub2api-plugin/registry_test.go`、`registry_check_test.go`、`registry_rules_test.go`、`registry_layout_test.go`、`released_test.go`、`platform_test.go`（按平台打包、`--shared` 与 `compare`、`artifacts`、追加平台、缺 helper 与多平台附件被拒）（假 GitHub 与索引用 httptest，不访问网络）。
 
 ## 136. 插件商店：信任取自索引，去掉密钥，只用 HTTPS，弃用（2026-11-24，用户定“全部去掉密钥”“包地址只限 GitHub Release”“下架两种都支持”“插件 id 一致都可以升级”；同日 16:03 用户最终定“只有官方仓库能做商店”，它的频道可配置，§137.6；迁移 0125，单向）
 
@@ -9440,6 +9469,21 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
   - 可以重跑：重跑不改数据，管理员删掉、改过的频道保持原样。删掉的公钥、地址与源行此后任何核心都不用，回退只能恢复升级前的备份。预检查询（检查的两条 SQL、源行的名字）与发布、回退步骤见 `next/deploy/rollback/0.1.313-market-0125-release.md`。
 - 部署：生产（ovh、clicodeplus）不设 `SUB2API_MARKET_BASE_URL` 和 `SUB2API_MARKET_ALLOW_HTTP`，用官方商店的默认地址；compose 已删掉 `SUB2API_MARKET_SOURCES`。新核心不读 `SUB2API_MARKET_SOURCES`，旧核心照旧读它，所以发布前不用改 `.env`，升级后再从 `.env` 删掉 `MARKET_SOURCES`。用本地 http 市场的栈设 `SUB2API_MARKET_BASE_URL` 与 `SUB2API_MARKET_ALLOW_HTTP=true`（e2e、single 的 compose 已设），这样的栈要先换上透传这两个变量的网关再发核心。
 - 测试：`app`（`ensureMarket`：不受托管、bootstrap、主节点补回丢了的默认频道，从节点不写但仍检查 base；频道地址跟随 base）、`market`（`EnsureStores` 补回官方商店与默认频道、不删频道，不带源 id 的列表读官方商店的默认频道、v2 解析、发布者 id 与插件 id、链接丢弃、跳转、包地址只限 GitHub Release、发布者状态、弃用与最新版本、https 规则、下载拒绝吊销与缺失的发布者、下载重新拉索引）、`pkg`（`VerifyIndexed` 不改发布者行、`VerifyRecorded` 含缺失的发布者、`ReadVersionTrust`）、`install`（插件 id 相同即可从商店升级、索引列的发布者与已装插件不同时 409、版本信任、保留标识要索引的 official、官方发布者不能加密钥）、`plugin/api`（未签名的包经市场安装取得索引的 official，手动上传同一个包被拒；版本信任出现在列表与 review，发布者行仍是 community）、`registry`（加载时按版本行验签）、`migrations`（0125 的检查、首次运行与重跑）。
+
+### 136.6 按平台的包：宿主校验、安装预检、各节点取包（2026-12-01，讨论串 #11，核心 0.1.325；迁移 0127，可滚动）
+
+用户定的精简方案：按平台出包，一个包一个平台；宿主只校验本机平台；安装或更新前检查所有在线节点的平台都有包；各节点只下载本机平台的包。不做节点“不可用”状态、不回填老版本、核心不同步登记处的追加；内置插件包仍是双架构。索引与登记处的格式见 §11.1、§135。
+
+- **宿主校验**：`check.Validate` 只要求 `ValidateOptions.Platforms` 里各平台的主二进制（`entry.grpc.binaries`）和每个 exec helper（`exec` 的 `scope.binaries`），缺了报 `binary_missing`（字段 `entry.grpc.binaries`、`hostPermissions[i].scope.binaries[j]`）；`Platforms` 缺省为本机 `GOOS-GOARCH`，包里其他平台的目录一律忽略。所以单平台包、双架构的内置包与以前的商店包都能在对应平台的宿主上通过。
+- **版本行**：迁移 `0127` 给 `plugin_versions` 加一列 `artifacts`（jsonb，可空），从商店索引的版本条目原样复制 `{平台: {url, sha256, size}}`。手动上传、内置与 0127 之前的版本这一列为空，照旧按单个包处理，不回填。`package_sha256` 仍是发起安装的节点下载的那个包（它所在平台的包）；版本 hash、`AssetBase` 与控制台看到的标识一律用它，所以各节点一致。
+- **商店安装与更新**：发起的节点按本机平台从索引条目的 `artifacts` 选包（只有顶层 `url` 的老条目两个平台都用它），按该条目的 sha256 与大小下载校验，并核对包里确实是这个平台；其余照 §136.2。
+- **其他节点加载**：版本行 `artifacts` 不为空时，按本机平台取对应条目的 url 与 sha256 下载、校验后加载，包目录与清理键用本机包的 sha256；为空时照旧用 `package_sha256` 的包。本机平台不在 `artifacts` 里按加载失败处理（与其他加载失败相同，没有新的节点状态）。
+- **平台预检**（安装与更新之前，商店与手动上传都做）：节点心跳带上 `os`、`arch`，`ClusterPlatforms` 只统计心跳未过期的在线节点（离线节点不算，也不提供移除）。
+  - 商店版本：每个在线节点的平台都要在这个版本的 `artifacts` 里（老条目视为两个平台都有），缺一个就拒绝，409，原因写明“不支持 linux-xxx”或“节点 nX（linux-xxx）没有对应的包”；在线但心跳里没有 `os`/`arch` 的节点（核心太旧）按不满足处理，原因是“节点 nX 核心版本过旧，平台未知”；读 Redis 出错时也拒绝，不放行。
+  - 手动上传：包里必须带齐所有在线节点平台的主二进制和 exec helper，否则同样拒绝。
+  - 预检函数导出，商店列表复用：每个版本输出 `supported` 与 `unsupported_reasons`；不支持的版本照常列出并标“不支持”（不隐藏），能否安装由 `compatible`（`host_compat`）与 `supported` 共同决定，更新器只在两者都满足的版本里挑选。
+- **追加平台**：登记处给已发布版本追加平台键（§135 `registry add-artifact`）只改登记处，对之后的安装和更新生效；已经装好的版本行不变，核心不同步。
+- **老核心**（0.1.324 及以前）：读到的索引仍是 v2，`artifacts` 被忽略；按平台的版本 `host_compat` 排除了它们，不算最新、不提示更新，也因为没有顶层 `url` 装不上，不会装错平台。新格式版本要求先把核心升级到 0.1.325。
 
 ## 137. 插件标识：发布者 + key；商店与频道（2026-11-24，用户定“插件 id = 发布者 + key”“商店 = 一个 GitHub 仓库，频道 = 分支”，16:03 定“只有官方仓库能做商店”；迁移 0125（未发布，原地修改），单向）
 
