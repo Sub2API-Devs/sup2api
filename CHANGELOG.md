@@ -13,7 +13,7 @@
 - **宿主校验**：`check.Validate` 只要求包里有本机平台（`Options.Platforms`，默认 `GOOS-GOARCH`）的主二进制和 exec helper，不再写死双架构；包里其他平台的目录一律忽略，所以老的双架构包照常能装，单架构包（如讨论串 #9 的 `PLATFORMS=linux/amd64` 构建）也能在对应平台装上。商店平台只有 `manifest.KnownPlatforms`：`linux-amd64`、`linux-arm64`。
 - **打包**：`sub2api-plugin pack` 一个包只含一个平台（`--platform`，文件名 `<key>-<版本>-<os>-<arch>.s2plugin`）；`--shared-only` 打一次 `runtimes/` 以外的共享内容，`--shared` 从它按平台合包（不能再带 `--overlay`），各平台包的共享摘要（`pkgsig.SharedDigest`）一致，`compare` 核对；`--all-platforms` 把所有平台打进一个包，只给内置包和本地市场用；新命令 `platforms` 列出商店平台。`build` 默认只编本机平台。
 - **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
-- **发布脚本**：`.github/plugin-release/package-plugin.sh <tag> <outdir> [<os/arch>...]` 按平台各出一个包（不传平台就出全部商店平台），共享内容只打一次，最后跑 `compare`。现有 `plugin-release.yml` 的 publish 步骤假定只有一个包，要配合 workflow 补丁一起上线。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
+- **发布脚本（不兼容）**：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 平台参数必填，至少一个，不传就打印用法并以 2 退出；每个平台各出一个包，共享内容只打一次，最后跑 `compare`。现有 `plugin-release.yml` 用两个参数调用它，会因此失败，要等 workflow 补丁改成按平台的矩阵调用后才能发布插件。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
 
 #### 审核默认规则：工具返回、文档和结构化数据里第三方夹带的注入不算请求方越狱（moderation 0.13.2；无迁移；只改默认值）
 
