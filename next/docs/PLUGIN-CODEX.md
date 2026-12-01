@@ -1,6 +1,6 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.2.5 是线上最后部署的版本（2026-11-29 随核心 0.1.319；0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）。当前版本为 0.3.1（未发布，清单 `hostCompat: ">=0.1.321 <0.2.0"`，随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，需核心 ≥0.1.321、UI ^4.0）：全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26 节为准。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）。当前版本为 0.3.2（未发布，清单 `hostCompat: ">=0.1.321 <0.2.0"`）：识别入站官方 Codex 客户端与非 Codex 客户端——原本就是 Codex 客户端的请求保持不注入，非 Codex 客户端请求自动注入官方首段 `You are Codex...` `developer` 身份句与当日 UTC `<environment_context>` `user` 块（保持同线程跨轮前缀缓存一致），同时对客户端非标 `input[i].id` 按账号固定盐哈希映射为合法前缀 UUID、对服务端回放条目的非法前缀或未加密 `rs_*` ID 自动剥离（第 27 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26、27 节为准。
 
 ## 1. 目标与边界
 
@@ -10,7 +10,7 @@
   2. `codex_oauth`：Sign in with Codex，Codex CLI 自己的浏览器登录（授权码 + PKCE，2026-11-17 新增，见第 14 节）。
   - ~~`chatgpt_siwc`：OpenAI 官方第三方入口 Sign in with ChatGPT · ChatGPT plan usage~~（2026-11-17 删除，见第 14 节；下文涉及 `chatgpt_siwc` 的内容只作历史记录）。
 - 客户端标识与边界：
-  - 0.3.0/0.3.1 起默认完全对齐官方 `codex-rs` `0.172.0`：`originator: codex_cli_rs`、`User-Agent: codex_cli_rs/0.172.0 (<OS>; <arch>) <terminal>`（采集宿主机真实操作系统版本、CPU 架构与终端标识，不采集任何硬件序列号/MAC/MachineGuid 指纹）、完整 `x-codex-*` / `session-id` / `thread-id` 头与请求体结构，新建账号打开 `CodexAuthForm` 时前端立即预生成专属 UUID v4 `installation_id`（支持手动修改或点击“重新生成”）并在授权及保存时随凭证存入 `sup2api`；插件声明极高风险宿主权限 `exec` 与 `net.direct`（无 `scope`，两项均由持有 `plugin:grant:critical` 权限的用户批准；平台插件不申请普通 `net`），自行监管随包附带的 Rust 传输辅助进程 `sub2api-codex-cli`（放开内核 `seccomp` 外部套接字封锁以直接建立外部连接并自动应用核心随请求下发的账号代理，经私有 Unix socket 向核心注册 `UpstreamTransport`，核心零厂商专属代码），按账号、代理与身份隔离连接池与 Cookie 池发出（严格固定原生静态 OpenSSL TLS 指纹，零 `rustls` 错误回退，支持 zstd 压缩）；`user_agent` 与 `originator` 仍可在账号凭证或插件设置中自定义覆盖（第 20、26 节）。插件不注入额外的官方系统提示词，但按官方协议把调用方传入的非空顶层 `instructions` 转为 `input[0]` 的 `developer` 消息。
+  - 0.3.0/0.3.1 起默认完全对齐官方 `codex-rs` `0.172.0`：`originator: codex_cli_rs`、`User-Agent: codex_cli_rs/0.172.0 (<OS>; <arch>) <terminal>`（采集宿主机真实操作系统版本、CPU 架构与终端标识，不采集任何硬件序列号/MAC/MachineGuid 指纹）、完整 `x-codex-*` / `session-id` / `thread-id` 头与请求体结构，新建账号打开 `CodexAuthForm` 时前端立即预生成专属 UUID v4 `installation_id`（支持手动修改或点击“重新生成”）并在授权及保存时随凭证存入 `sup2api`；插件声明极高风险宿主权限 `exec` 与 `net.direct`（无 `scope`，两项均由持有 `plugin:grant:critical` 权限的用户批准；平台插件不申请普通 `net`），自行监管随包附带的 Rust 传输辅助进程 `sub2api-codex-cli`（放开内核 `seccomp` 外部套接字封锁以直接建立外部连接并自动应用核心随请求下发的账号代理，经私有 Unix socket 向核心注册 `UpstreamTransport`，核心零厂商专属代码），按账号、代理与身份隔离连接池与 Cookie 池发出（严格固定原生静态 OpenSSL TLS 指纹，零 `rustls` 错误回退，支持 zstd 压缩）；`user_agent` 与 `originator` 仍可在账号凭证或插件设置中自定义覆盖（第 20、26 节）。0.3.2 起，按官方协议把调用方传入的非空顶层 `instructions` 转为 `developer` 消息的同时，对非 Codex 客户端请求自动补入官方首段 `You are Codex...` `developer` 身份句与当日 UTC `<environment_context>` `user` 块（原本就是官方 Codex 客户端的请求或生图请求跳过不注入，第 27 节）。
   - 仅供账号所有者自用；把多人 ChatGPT 账号做成号池对外出售违反 OpenAI 条款（付费/托管应用需先通过 OpenAI 的 Sign in with ChatGPT 候补审批）。
 - 不做：连接池/预热、`previous_response_id` 跨连接恢复。
 
@@ -455,3 +455,32 @@
 - 客户端标识：没有自定义 `user_agent` / `originator` 的账号改用官方默认标识；账号或插件设置里写过的值照旧优先。上线后会话 id 全部改变，提示缓存亲和要重建一次。
 - 回退到 0.2.5 时，多出来的 `installation_id` 会被忽略（0.2.5 的 `parseCredentials` 和 `ValidateCredentials` 都不认这个字段，也不拒绝），所以可以回退。
 - 测试：`compat_test.go` 用 0.2.5 格式的凭证，在两种账号类型上分别跑通 `ValidateCredentials`、`Execute`、`BuildRefreshRequest`，并验证续期时补上的 `installation_id`。
+
+## 27. 0.3.2：非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（2026-12-01，用户要求；无迁移，可滚动）
+
+### 27.1 官方 Codex 客户端防重识别（本来是 Codex 客户端绝不注入）
+
+- 清单两个账号类型的 `passHeaders`（及 `upstream.go` `PassHeaders`）新增 `"user-agent"` 与 `"originator"`：核心将客户端原始请求头交入 `ExecuteRequest.InboundHeaders` 仅供插件入站识别，出站请求仍由插件权威 `user-agent` / `originator` 100% 覆盖，绝不透传下游原始头。
+- 多层客户端识别（`context_inject.go` `isCodexClientRequest`）：满足以下任一条件即视为官方 Codex 客户端（不依赖换号时会被剥离的 `accountBoundHeaders`，确保故障转移前后构建结果一致），完全跳过合成块注入：
+  1. 入站 `Originator` 或 `User-Agent` 命中官方家族（`codex_cli_rs`、`codex-tui`、`codex_vscode`、`codex_vscode_copilot`、`codex_app`、`codex_chatgpt_desktop`、`codex_atlas`、`codex_exec`、`codex_sdk_ts`、`Codex ` 家族前缀如 `Codex Desktop`，以及 `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` 场景下的 UA 尾部括号组 `(name; version)`）；
+  2. 请求体带有 `ResponsesApiRequest` 专属对象 `client_metadata`；
+  3. 入站带有合法 JSON 对象 `x-codex-turn-metadata`、带 `:<window_number>` 后缀的 `x-codex-window-id`、合法 UUID `x-codex-parent-thread-id`、`x-openai-memgen-request: true` 或 `x-openai-internal-codex-responses-lite: true`。
+- 生图端点（`meta.client_protocol` 为 `openai.images` / `openai.images_edit` 或 `tool_choice.type == "image_generation"`）、空白 `input` / 仅含 `compaction_trigger` 的非对话输入，以及控制台账号测试 `BuildTestRequest` 均不注入。
+- 代理剥头兜底按块去重：若中间网关剥去了客户端头，但 `instructions` 或 `input` 中已含 `"You are Codex"` / `"running in the Codex CLI"` / `"<permissions instructions>"` 或 `"<environment_context>"`，对应块同样自动跳过不重复添加。
+
+### 27.2 官方首段身份句 + `<environment_context>` 双块注入与前缀缓存稳定性
+
+- 对非 Codex 客户端的有效对话请求，按 `codex-rs` 原始消息层次注入两个轻量原生块（总计约 50 tokens，不含 `apply_patch` / `update_plan` 工具假设和“禁小标题”散文约束）：
+  1. **首条 `developer` 身份声明（`msg_<uuidv5>`）**：置于 `input[0]`（在调用方顶层 `instructions` 或开头 `system`/`developer` 消息之前），按模型匹配官方 `models.json` 原文首段（`gpt-6*` 用 GPT-6 首段，含 `codex` 的非 GPT-6 模型用 Codex CLI 首段，其余用 GPT-5 首段），ID 由 `threadContentUUIDv5(ids.ThreadID, text)` 派生。
+  2. **当日 UTC `<environment_context>` 块（`role: "user"`，`msg_input_<uuidv7>`）**：置于全部前导 `developer` 消息之后、第一条非 `developer` 消息之前，内容为 `<environment_context>\n  <current_date>YYYY-MM-DD</current_date>\n  <timezone>UTC</timezone>\n</environment_context>`；其 UUIDv7 毫秒前缀与种子锚定当前加盐 `ids.ThreadID` 与当日文本（不随单轮 `turn_id` 变化），确保同一会话多轮请求的 `input` 前缀逐字节不变，100% 命中 `prompt_cache_key` 前缀缓存，同时跨账号严格隔离。
+
+### 27.3 `input[i].id` 账号加盐哈希映射与回放条目非法 ID 剥离（`item_id.go`）
+
+- **客户端自建条目**（无 `encrypted_content` / `encrypted_function_args` 的 `user` / `developer` / `system` 消息、`additional_tools`、`configuration_update`）：
+  - 缺失、空串或非字符串 `id` 补齐确定性官方 ID；
+  - 已带类型匹配的官方前缀 + 规范 UUID（v4/v5/v7）时按原逻辑重算或加盐；
+  - 携带下游网关伪造的非标 `id`（如 `item_fake_ttft_*`、`chatcmpl-*`、类型前缀错配或非 UUID 后缀）时，按当前账号固定盐确定性哈希映射为对应类型的合法官方 ID（`user` → `msg_input_<uuidv7>`、`developer`/`system` → `msg_<uuidv5>`、`additional_tools` → `at_<uuidv5>`、`configuration_update` → `cu_<uuidv7>`），彻底消除上游 400 `"Expected an ID that begins with 'msg'"`。
+- **服务端回放条目**（`assistant` 消息、`reasoning`、`function_call`、`function_call_output`、`custom_tool_call`、`tool_search_call`、`web_search_call`、`compaction_summary`、`image_generation_call` 等）：
+  - 满足上游命名空间前缀（`msg` / `rs` / `fc` / `ctc` / `tsc` / `ws` / `cmp` / `ig`）且长度 `<= 64` 的合法 ID 原样保留（其中 `reasoning` 在 `store: false` 下须同时带非空 `encrypted_content`，否则重放裸 `rs_*` 会触发上游 404）；
+  - 前缀不符（如 `item_fake_ttft_*`）、超长（`> 64`）、非字符串或无 `encrypted_content` 的 `rs_*` 一律直接剥离 `id`（保留工具配对所需的 `call_id`），同时剥离 `message` / `reasoning` / `image_generation_call` 上误带的 `call_id`。
+- 测试：`context_inject_test.go`（非 Codex 多轮前缀逐字节一致与跨账号隔离、按模型身份句切换、8 种 Codex 客户端头与文本防重跳过、客户端非标 ID 哈希映射及 17 类混合回放条目 ID/call_id 清洗）。
