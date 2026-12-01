@@ -26,10 +26,14 @@ export function pluginUnsupported(m: MarketPlugin): boolean {
   return m.supported === false
 }
 
-/** The newest compatible version of m that is not deprecated when it is unsupported here (the version the plugin's unsupported_reasons are of), else undefined. */
+/** The version the plugin's unsupported_reasons are of, as the core names it (unsupported_version), else undefined. */
 export function unsupportedNewest(m: MarketPlugin): MarketVersion | undefined {
-  const v = sortedVersions(m).find(x => !incompatible(x) && !x.deprecated)
-  return unsupported(v) ? v : undefined
+  return m.unsupported_version ? versionOf(m, m.unsupported_version) : undefined
+}
+
+/** m is not installed here and no version of it installs (no latest_version: none is compatible, supported and not deprecated). */
+export function noInstallable(m: MarketPlugin, state: MarketState): boolean {
+  return state === 'install' && !m.latest_version
 }
 
 type Translate = (key: string, values?: Record<string, unknown>) => string

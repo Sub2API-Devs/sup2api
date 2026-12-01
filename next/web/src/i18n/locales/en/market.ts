@@ -41,6 +41,8 @@ export default {
   revokedExplain: 'The publisher was revoked: its plugins cannot be installed or upgraded. Installed copies keep running; disable or uninstall them under installed plugins.',
   missingExplain: 'The publisher is not in the index: the plugin cannot be installed or upgraded. Installed copies keep running.',
   noCompatible: 'No version is compatible with the running core (v{version}); it cannot be installed.',
+  noInstallable: 'No version can be installed.',
+  noInstallableReasons: 'No version can be installed: {reasons}',
   newerIncompatible: 'Newer version v{version} is incompatible with this core; upgrade the core first.',
   publisherRevoked: 'Publisher revoked',
   publisherMissing: 'Publisher not in the index',
