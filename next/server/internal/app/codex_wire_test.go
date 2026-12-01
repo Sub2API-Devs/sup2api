@@ -949,13 +949,31 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if respCall1.Headers.Get("Session-Id") != respCall2.Headers.Get("Session-Id") {
 		t.Fatalf("session-id drifted across turns: %q vs %q", respCall1.Headers.Get("Session-Id"), respCall2.Headers.Get("Session-Id"))
 	}
+	// gwPost sends no Codex client User-Agent / Originator, so codex (0.3.2+)
+	// treats it as a non-Codex client and injects the official developer
+	// identity sentence first and a UTC <environment_context> user block
+	// after the leading developer messages (PLUGIN-CODEX.md §27).
 	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body)
 	if jb1.Get("service_tier").String() != "priority" || jb1.Get("stream_options").Exists() ||
-		jb1.Get("input.0.role").String() != "developer" || jb1.Get("input.0.content.0.text").String() != "Follow strict format." ||
-		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" {
+		jb1.Get("input.#").Int() != 4 ||
+		jb1.Get("input.0.role").String() != "developer" || !strings.HasPrefix(jb1.Get("input.0.content.0.text").String(), "You are Codex") ||
+		!strings.HasPrefix(jb1.Get("input.0.id").String(), "msg_") ||
+		jb1.Get("input.1.role").String() != "developer" || jb1.Get("input.1.content.0.text").String() != "Follow strict format." ||
+		jb1.Get("input.2.role").String() != "user" || !strings.HasPrefix(jb1.Get("input.2.content.0.text").String(), "<environment_context>") ||
+		!strings.HasPrefix(jb1.Get("input.2.id").String(), "msg_input_") ||
+		jb1.Get("input.3.role").String() != "user" || jb1.Get("input.3.content.0.text").String() != "hello stream" {
 		t.Fatalf("responses stream body rewrite mismatch: %s", respCall1.Body)
 	}
-	_ = assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	jb2 := assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	// Same session (prompt_cache_key) and day: the injected blocks are
+	// byte-identical across turns, so the prompt cache prefix holds.
+	if jb2.Get("input.0.id").String() != jb1.Get("input.0.id").String() ||
+		jb2.Get("input.0.content.0.text").String() != jb1.Get("input.0.content.0.text").String() ||
+		jb2.Get("input.1.role").String() != "user" || jb2.Get("input.1.id").String() != jb1.Get("input.2.id").String() ||
+		jb2.Get("input.1.content.0.text").String() != jb1.Get("input.2.content.0.text").String() ||
+		jb2.Get("input.2.content.0.text").String() != "hello non-stream" {
+		t.Fatalf("responses non-stream injected prefix differs from the stream turn: %s", respCall2.Body)
+	}
 
 	// 4. Client HTTP POST /v1/chat/completions (adapted to Codex Responses).
 	ccCode, _, ccBody := gwPost("/v1/chat/completions", map[string]any{
@@ -1083,5 +1101,32 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 	if gotInst := gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-installation-id").String(); gotInst != acct2InstID {
 		t.Fatalf("Account 2 installation_id=%q, want saved %q", gotInst, acct2InstID)
+	}
+
+	// 8. An official Codex client (codex_cli_rs User-Agent and Originator)
+	// gets no synthetic identity or <environment_context> block.
+	offRaw, _ := json.Marshal(map[string]any{"model": "gpt-6-sol", "input": "hello official", "stream": false})
+	offReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(offRaw))
+	offReq.Header.Set("Authorization", "Bearer "+apiKey)
+	offReq.Header.Set("Content-Type", "application/json")
+	offReq.Header.Set("User-Agent", "codex_cli_rs/0.172.0 (Ubuntu 24.4.0; x86_64) xterm-256color")
+	offReq.Header.Set("Originator", "codex_cli_rs")
+	offResp, err := httpCli.Do(offReq)
+	if err != nil {
+		t.Fatalf("official client /v1/responses: %v", err)
+	}
+	offBody, _ := io.ReadAll(offResp.Body)
+	offResp.Body.Close()
+	if offResp.StatusCode != 200 {
+		t.Fatalf("official client /v1/responses: %d %s", offResp.StatusCode, offBody)
+	}
+	up.mu.Lock()
+	offWire := up.httpCalls[len(up.httpCalls)-1]
+	up.mu.Unlock()
+	offJB := assertCodex0172Body(t, "official client", offWire.Body)
+	if offJB.Get("input.#").Int() != 1 || offJB.Get("input.0.role").String() != "user" ||
+		offJB.Get("input.0.content.0.text").String() != "hello official" ||
+		strings.Contains(string(offWire.Body), "<environment_context>") || strings.Contains(string(offWire.Body), "You are Codex") {
+		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
 	}
 }
