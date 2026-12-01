@@ -101,7 +101,8 @@ func (b *boot) startCluster() error {
 	pc := b.cfg.Plugins
 	sb := sandbox.ProbeStatus(runtime.GOOS == "linux" && !pc.DevMode, pc.Landlock, pc.StrictNetwork)
 	sandbox.LogStatus(b.log, sb)
-	b.cl = cluster.New(b.rdb, b.db, cluster.Options{NodeID: b.cfg.NodeID, Addr: b.cfg.PublicURL, HostVersion: b.version, Logger: b.log, Managed: b.cfg.Managed.Enabled, CoreBootID: b.cfg.Managed.BootID, PluginSandbox: &sb})
+	b.cl = cluster.New(b.rdb, b.db, cluster.Options{NodeID: b.cfg.NodeID, Addr: b.cfg.PublicURL, HostVersion: b.version, Logger: b.log, Managed: b.cfg.Managed.Enabled, CoreBootID: b.cfg.Managed.BootID, PluginSandbox: &sb,
+		OS: b.cfg.NodeOS, Arch: b.cfg.NodeArch})
 	if err := b.cl.Start(b.ctx); err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
@@ -177,12 +178,12 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 	}
 	b.mkt = market.New(b.db, hostVersion(b.version), b.marketClient, market.Options{
 		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL,
-		Nodes: b.cl.Registry})
+		Nodes: b.cl.Registry, Platform: b.cfg.NodePlatform()})
 	b.inst = install.New(install.Deps{Mutations: mutations,
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
 		Store: b.mkt,
-	}, install.Options{HostVersion: b.version, Plugins: b.cfg.Plugins})
+	}, install.Options{HostVersion: b.version, Plugins: b.cfg.Plugins, GOOS: b.cfg.NodeOS, GOARCH: b.cfg.NodeArch})
 	if err := b.ensureMarket(); err != nil {
 		return err
 	}
