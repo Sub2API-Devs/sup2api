@@ -331,8 +331,12 @@ func (c *checker) appendedArtifact(p *regPlugin, rel *ghRelease, plat string, a 
 	if err != nil {
 		return err
 	}
-	if _, err := assetPlatform(p.Key, v.Version, asset.Name, info); err != nil {
+	got, err := assetPlatform(p.Key, v.Version, asset.Name, info)
+	if err != nil {
 		return err
+	}
+	if got != plat {
+		return fmt.Errorf("asset %s is the package of %s", asset.Name, got)
 	}
 	if info.sha256 != a.SHA256 || info.size != a.Size {
 		return fmt.Errorf("the package is sha256 %s, %d bytes; the file says %s, %d", info.sha256, info.size, a.SHA256, a.Size)

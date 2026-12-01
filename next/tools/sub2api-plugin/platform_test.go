@@ -79,6 +79,43 @@ func TestPackSharedAndCompare(t *testing.T) {
 	if msg := runFail(t, "pack", "--dir", dir, "--shared-only", "--platform", "linux/amd64", "--out-dir", t.TempDir()); !strings.Contains(msg, "--shared-only takes") {
 		t.Fatalf("shared-only with platform: %s", msg)
 	}
+	// The overlay is in the shared tar already: --shared refuses another.
+	if msg := runFail(t, "pack", "--dir", dir, "--shared", shared, "--overlay", "testdata/art", "--platform", "linux/amd64", "--out-dir", t.TempDir()); !strings.Contains(msg, "--shared takes no --overlay") {
+		t.Fatalf("shared with overlay: %s", msg)
+	}
+}
+
+// --all-platforms packs every platform below runtimes/ into one
+// <key>-<version>.s2plugin, the built-in package (build-demo.sh): each
+// platform needs its plugin binary, and with --require-exec-helpers its
+// helpers. A single built platform (PLATFORMS=linux/amd64) packs that one.
+func TestPackAllPlatforms(t *testing.T) {
+	dir := platformPlugin(t)
+	pkg := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--all-platforms", "--skip-db-check", "--out-dir", t.TempDir()))
+	info, err := inspectPackage(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(pkg) != "demo-0.1.0.s2plugin" || joined(runtimeDirs(info.files)) != joined([]string{"linux-amd64", "linux-arm64"}) {
+		t.Fatalf("package %s: %v", pkg, runtimeDirs(info.files))
+	}
+	single := strings.TrimSpace(runOK(t, "pack", "--dir", demoPlugin(t), "--all-platforms", "--skip-db-check", "--out-dir", t.TempDir()))
+	if info, _ := inspectPackage(single); filepath.Base(single) != "demo-0.1.0.s2plugin" || joined(runtimeDirs(info.files)) != "linux-amd64" {
+		t.Fatalf("single platform: %s", single)
+	}
+	writeFile(t, filepath.Join(dir, "testdata", "ex", "manifest.patch.json"), `{"hostPermissions": [{"id": "db.schema"}, {"id": "ui.native"}, {"id": "exec", "scope": {"binaries": ["runtimes/{os}-{arch}/helper"]}}]}`)
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "helper"), "ELF-helper")
+	if msg := runFail(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--skip-db-check", "--out-dir", t.TempDir()); !strings.Contains(msg, "runtimes/linux-arm64/helper (exec helper binary)") {
+		t.Fatalf("missing arm64 helper: %s", msg)
+	}
+	// A single-arch helper build requires the helpers of that platform only.
+	runOK(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--exec-platforms", "linux/amd64", "--skip-db-check", "--out-dir", t.TempDir())
+	if msg := runFail(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--exec-platforms", "linux/arm64", "--skip-db-check", "--out-dir", t.TempDir()); !strings.Contains(msg, "runtimes/linux-arm64/helper (exec helper binary)") {
+		t.Fatalf("missing arm64 helper, arm64 required: %s", msg)
+	}
+	if msg := runFail(t, "pack", "--dir", dir, "--all-platforms", "--platform", "linux/amd64", "--out-dir", t.TempDir()); !strings.Contains(msg, "--all-platforms takes") {
+		t.Fatalf("all-platforms with platform: %s", msg)
+	}
 }
 
 // artifactFixture is newRegFixture plus demo 0.3.0 released as an amd64
@@ -269,4 +306,52 @@ func TestRegistryImportPlatforms(t *testing.T) {
 		t.Fatalf("version = %+v", v)
 	}
 	runOK(t, "index", "--registry", reg, "--out", filepath.Join(t.TempDir(), "index.json"), "--dev")
+}
+
+// A store package carries the plugin binary and every declared exec helper
+// of its platform: the host checks both. An artifact whose package lacks the
+// helper is refused, by add-version and add-artifact alike.
+func TestRegistryArtifactNeedsExecHelper(t *testing.T) {
+	f := newRegFixture(t)
+	dir := platformPlugin(t)
+	writeFile(t, filepath.Join(dir, "testdata", "art", "manifest.patch.json"), `{"version": "0.3.0", "hostCompat": ">=0.1.325 <0.2.0",
+		"hostPermissions": [{"id": "db.schema"}, {"id": "ui.native"}, {"id": "exec", "scope": {"binaries": ["runtimes/{os}-{arch}/helper"]}}]}`)
+	writeFile(t, filepath.Join(dir, "runtimes", "linux-amd64", "helper"), "ELF-helper-amd64")
+	amd, arm, _ := packPlatforms(t, dir, "--overlay", "testdata/art") // arm64 packed without its helper (a warning)
+	f.gh.addAsset(t, artifactRelease, amd)
+	f.gh.addAsset(t, artifactRelease, arm)
+	if msg := runFail(t, "registry", "add-version", "--registry", f.head(t), "--plugin", demoRef, "--tag", artifactRelease); !strings.Contains(msg, "no exec helper runtimes/linux-arm64/helper for linux-arm64") {
+		t.Fatalf("add-version: %s", msg)
+	}
+	// Listed with amd64 only, the arm64 package cannot be appended either.
+	rel := f.gh.releases[artifactRelease]
+	rel.Assets = rel.Assets[:1]
+	runOK(t, "registry", "add-version", "--registry", f.base, "--plugin", demoRef, "--tag", artifactRelease)
+	f.gh.addAsset(t, artifactRelease, arm)
+	if msg := runFail(t, "registry", "add-artifact", "--registry", f.head(t), "--plugin", demoRef, "--tag", artifactRelease, "--platform", "linux/arm64"); !strings.Contains(msg, "no exec helper runtimes/linux-arm64/helper") {
+		t.Fatalf("add-artifact: %s", msg)
+	}
+}
+
+// An asset named for one platform that carries two platform directories (a
+// package packed before packages carried one) is refused by add-version.
+func TestRegistryPlatformAssetWithTwoPlatforms(t *testing.T) {
+	f := newRegFixture(t)
+	legacy := packLegacy(t, platformPlugin(t), t.TempDir(), "--overlay", "testdata/art", "--skip-db-check")
+	named := filepath.Join(t.TempDir(), "demo-0.3.0-linux-amd64.s2plugin")
+	raw, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, named, string(raw))
+	f.gh.addAsset(t, artifactRelease, named)
+	if msg := runFail(t, "registry", "add-version", "--registry", f.head(t), "--plugin", demoRef, "--tag", artifactRelease); !strings.Contains(msg, "carries 2 platforms") {
+		t.Fatalf("add-version: %s", msg)
+	}
+}
+
+func TestPlatformsCommand(t *testing.T) {
+	if out := runOK(t, "platforms"); out != "linux/amd64\nlinux/arm64\n" {
+		t.Fatalf("platforms = %q", out)
+	}
 }

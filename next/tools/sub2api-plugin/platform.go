@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -68,17 +69,25 @@ func keepPlatform(files map[string][]byte, plat string) []string {
 }
 
 // packagePlatform is the one platform of a package: its only runtimes/
-// directory, holding the plugin binary. A package with several platforms
-// (packed before packages carried one) or none fails.
+// directory, holding the plugin binary and every exec helper the manifest
+// declares (the host requires both for its platform). A package with several
+// platforms (packed before packages carried one) or none fails.
 func packagePlatform(files map[string][]byte, m *manifest.Manifest) (string, error) {
 	dirs := runtimeDirs(files)
 	if len(dirs) != 1 {
 		return "", fmt.Errorf("the package carries %d platforms (%s), a store package carries exactly one", len(dirs), strings.Join(dirs, ", "))
 	}
-	if m.Entry.GRPC == nil || !hasPlatformBinary(files, m.Entry.GRPC.Binaries, dirs[0]) {
-		return "", fmt.Errorf("the package has no plugin binary for %s", dirs[0])
+	plat := dirs[0]
+	if m.Entry.GRPC == nil || !hasPlatformBinary(files, m.Entry.GRPC.Binaries, plat) {
+		return "", fmt.Errorf("the package has no plugin binary for %s", plat)
 	}
-	return dirs[0], nil
+	goos, goarch, _ := manifest.SplitPlatform(plat)
+	for _, tpl := range execBinaryTemplates(m) {
+		if !hasPlatformBinary(files, tpl, plat) {
+			return "", fmt.Errorf("the package has no exec helper %s for %s", check.BinaryPath(tpl, goos, goarch), plat)
+		}
+	}
+	return plat, nil
 }
 
 // withoutRuntimes is files less runtimes/: what a version's platform
@@ -91,4 +100,20 @@ func withoutRuntimes(files map[string][]byte) map[string][]byte {
 		}
 	}
 	return out
+}
+
+// cmdPlatforms prints the store platforms as os/arch, one per line, for the
+// release scripts (.github/plugin-release/package-plugin.sh).
+func cmdPlatforms(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("platforms", stderr)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("platforms takes no arguments")
+	}
+	for _, key := range manifest.KnownPlatforms {
+		fmt.Fprintln(stdout, strings.Replace(key, "-", "/", 1))
+	}
+	return nil
 }

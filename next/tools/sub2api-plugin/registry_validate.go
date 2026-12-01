@@ -160,7 +160,10 @@ func (p *problems) artifact(field string, a regArtifact) {
 const artifactsMinHost = "0.1.325"
 
 // admitsPreArtifactsHost reports whether hostCompat admits a core older than
-// artifactsMinHost.
+// artifactsMinHost. It samples: it tries the last core before artifacts and
+// two early ones, not every older version, which catches the ranges
+// registrations use (">=0.1.x", "^0.1", "<0.2.0"); a range that excludes all
+// three samples but admits another old core slips through.
 func admitsPreArtifactsHost(hostCompat string) bool {
 	c, err := semver.NewConstraint(hostCompat)
 	if err != nil {
