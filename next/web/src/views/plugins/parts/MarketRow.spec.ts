@@ -48,9 +48,18 @@ describe('MarketRow', () => {
   it('explains a newer version this cluster does not support', () => {
     i18n.global.locale.value = 'en'
     const issue = { code: 'platform_unsupported' as const, platform: 'linux-arm64', message: '' }
-    const plugin = storePlugin('acme', 'tool', { unsupported_reasons: [issue], versions: [marketVersion('2.0.0', { supported: false, unsupported_reasons: [issue] }), marketVersion('1.0.0')] })
+    const plugin = storePlugin('acme', 'tool', { unsupported_reasons: [issue], unsupported_version: '2.0.0', versions: [marketVersion('2.0.0', { supported: false, unsupported_reasons: [issue] }), marketVersion('1.0.0')] })
     const w = render({ plugin, installedVersion: '1.0.0', state: 'installed' })
     expect(w.find('[data-testid="market-unsupported"]').exists()).toBe(false)
     expect(w.get('[data-testid="market-newer-unsupported"]').text()).toContain('v2.0.0 does not support this cluster: linux-arm64 is not supported')
+  })
+  it('offers no install of a plugin without an installable version, saying why', () => {
+    i18n.global.locale.value = 'en'
+    const plugin = storePlugin('acme', 'tool', { latest_version: '', versions: [marketVersion('1.0.0', { deprecated: { reason: { en: 'broken' } } })] })
+    const w = render({ plugin, blocked: i18n.global.t('market.noInstallable') })
+    expect(w.find('[data-testid="market-install"]').exists()).toBe(false)
+    expect(w.get('[data-testid="market-not-installable"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="market-blocked"]').text()).toBe('No version can be installed.')
+    expect(w.find('[data-testid="market-newer-unsupported"]').exists()).toBe(false)
   })
 })

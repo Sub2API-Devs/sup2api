@@ -64,6 +64,9 @@ type MarketPlugin struct {
 	// version that is not deprecated (the newest version when none is):
 	// why it cannot be installed or updated to here. Absent when it can.
 	UnsupportedReasons []pkg.PlatformIssue `json:"unsupported_reasons,omitempty"`
+	// UnsupportedVersion is the version UnsupportedReasons are of; absent
+	// with them.
+	UnsupportedVersion string `json:"unsupported_version,omitempty"`
 }
 
 type MarketVersion struct {
@@ -198,7 +201,7 @@ func (st *listState) setPublisher(mp *MarketPlugin, idx *Index, id string) {
 // deprecated, what an update goes to. mp is supported unless every
 // version is unsupported, and gets the reasons of the newest compatible
 // version that is not deprecated (of the newest version when there is
-// none).
+// none), with that version.
 func (st *listState) setVersions(mp *MarketPlugin, vs []IndexVersion) *semver.Version {
 	var latest, newest *semver.Version
 	mp.Supported = len(vs) == 0
@@ -209,18 +212,21 @@ func (st *listState) setVersions(mp *MarketPlugin, vs []IndexVersion) *semver.Ve
 			ReleaseURL: v.ReleaseURL, Deprecated: v.Deprecated, Supported: supported, UnsupportedReasons: issues})
 		mp.Supported = mp.Supported || supported
 		if i == 0 {
-			mp.UnsupportedReasons = issues
+			mp.UnsupportedReasons, mp.UnsupportedVersion = issues, v.Version
 		}
 		sv, err := semver.NewVersion(v.Version)
 		if err != nil || !ok || v.Deprecated != nil {
 			continue
 		}
 		if newest == nil || sv.GreaterThan(newest) {
-			newest, mp.UnsupportedReasons = sv, issues
+			newest, mp.UnsupportedReasons, mp.UnsupportedVersion = sv, issues, v.Version
 		}
 		if supported && (latest == nil || sv.GreaterThan(latest)) {
 			latest, mp.LatestVersion = sv, v.Version
 		}
+	}
+	if len(mp.UnsupportedReasons) == 0 {
+		mp.UnsupportedVersion = ""
 	}
 	return latest
 }
