@@ -88,8 +88,8 @@ func TestListingPlatformSupport(t *testing.T) {
 		}
 	}
 	if !tool.Supported || tool.LatestVersion != "2.0.0" || tool.UpdateAvailable ||
-		issueCodes(tool.UnsupportedReasons) != want["3.0.0"] {
-		t.Fatalf("tool: supported=%v latest=%s update=%v reasons %s", tool.Supported, tool.LatestVersion, tool.UpdateAvailable, issueCodes(tool.UnsupportedReasons))
+		issueCodes(tool.UnsupportedReasons) != want["3.0.0"] || tool.UnsupportedVersion != "3.0.0" {
+		t.Fatalf("tool: supported=%v latest=%s update=%v reasons %s of %q", tool.Supported, tool.LatestVersion, tool.UpdateAvailable, issueCodes(tool.UnsupportedReasons), tool.UnsupportedVersion)
 	}
 	// The updater skips the unsupported 3.0.0: from 1.0.0 it offers 2.0.0.
 	st.installed["_acme__tool"] = [2]string{"1.0.0", "enabled"}
@@ -99,8 +99,8 @@ func TestListingPlatformSupport(t *testing.T) {
 
 	for _, p := range idx.Plugins[1:] {
 		m := st.plugin(&Source{ID: 1}, idx, p)
-		if m.Supported || m.LatestVersion != "" || len(m.UnsupportedReasons) == 0 || m.Versions[0].Supported {
-			t.Errorf("%s: supported=%v latest=%q reasons %s", p.Key, m.Supported, m.LatestVersion, issueCodes(m.UnsupportedReasons))
+		if m.Supported || m.LatestVersion != "" || len(m.UnsupportedReasons) == 0 || m.UnsupportedVersion != "1.0.0" || m.Versions[0].Supported {
+			t.Errorf("%s: supported=%v latest=%q reasons %s of %q", p.Key, m.Supported, m.LatestVersion, issueCodes(m.UnsupportedReasons), m.UnsupportedVersion)
 		}
 	}
 
@@ -115,9 +115,16 @@ func TestListingPlatformSupport(t *testing.T) {
 	} {
 		code := c.code
 		m := listStateFor(t, c.nodes, nil).plugin(&Source{ID: 1}, idx, idx.Plugins[0])
-		if m.Supported != true || m.LatestVersion != "1.0.0" || issueCodes(m.UnsupportedReasons) != code {
-			t.Errorf("%s: supported=%v latest=%s reasons %s", code, m.Supported, m.LatestVersion, issueCodes(m.UnsupportedReasons))
+		if m.Supported != true || m.LatestVersion != "1.0.0" || issueCodes(m.UnsupportedReasons) != code || m.UnsupportedVersion != "3.0.0" {
+			t.Errorf("%s: supported=%v latest=%s reasons %s of %q", code, m.Supported, m.LatestVersion, issueCodes(m.UnsupportedReasons), m.UnsupportedVersion)
 		}
+	}
+
+	// amd64 nodes only: the newest compatible version is supported, no
+	// reasons and no version of them.
+	amd := listStateFor(t, platformNodes{platforms: []string{"linux-amd64"}}, nil).plugin(&Source{ID: 1}, idx, idx.Plugins[0])
+	if amd.LatestVersion != "3.0.0" || len(amd.UnsupportedReasons) != 0 || amd.UnsupportedVersion != "" {
+		t.Errorf("amd64 only: latest=%s reasons %s of %q", amd.LatestVersion, issueCodes(amd.UnsupportedReasons), amd.UnsupportedVersion)
 	}
 }
 

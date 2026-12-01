@@ -103,6 +103,8 @@ export interface MarketPlugin {
   supported: boolean
   /** Why the newest compatible version that is not deprecated (the newest one when none is) cannot be installed or updated to here; absent when it can. */
   unsupported_reasons?: PlatformIssue[]
+  /** The version unsupported_reasons are of; absent with them. */
+  unsupported_version?: string
 }
 
 /** A reason a version cannot run on every live node (pkg.PlatformIssue, CONTRACTS §146). */
