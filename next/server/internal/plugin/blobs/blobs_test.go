@@ -84,6 +84,40 @@ func TestSourcePrefersMarketAndFallsBackToStore(t *testing.T) {
 	}
 }
 
+// A platform package (FetchStoredFirst) comes from the store when it holds
+// it, from the market only otherwise; tampered market bytes fail.
+func TestSourceFetchStoredFirst(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("platform package")
+	sum := sumOf(data)
+	store := Dir(t.TempDir())
+	var downloads int
+	market := map[string][]byte{"https://market/ok": data, "https://market/tampered": []byte("evil")}
+	src := &Source{Store: store, MaxBytes: 1 << 20, Download: func(_ context.Context, url string, _ int64) ([]byte, error) {
+		downloads++
+		if b, ok := market[url]; ok {
+			return b, nil
+		}
+		return nil, errors.New("market unreachable")
+	}}
+	if got, err := src.FetchStoredFirst(ctx, sum, "https://market/ok"); err != nil || string(got) != string(data) || downloads != 1 {
+		t.Fatalf("not stored: %q %v %d", got, err, downloads)
+	}
+	if _, err := src.FetchStoredFirst(ctx, sum, "https://market/tampered"); err == nil {
+		t.Fatal("tampered market bytes accepted")
+	}
+	if _, err := src.FetchStoredFirst(ctx, sum, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("neither stored nor a URL: %v", err)
+	}
+	if err := store.Put(ctx, sum, data); err != nil {
+		t.Fatal(err)
+	}
+	before := downloads
+	if got, err := src.FetchStoredFirst(ctx, sum, "https://market/down"); err != nil || string(got) != string(data) || downloads != before {
+		t.Fatalf("stored: %q %v, %d download(s)", got, err, downloads-before)
+	}
+}
+
 func TestShellStoreSpeaksTheManagementSocket(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "shell.sock")
 	ln, err := net.Listen("unix", socket)
