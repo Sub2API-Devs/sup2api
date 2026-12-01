@@ -11,7 +11,7 @@ import { fetchFirstPage } from '@/composables/lookups'
 import { notifyError } from '@/utils/errors'
 import { useAuthStore } from '@/stores/auth'
 import { marketInstallLocation } from './consent/paths'
-import { installedVersionOf, marketStateOf, noCompatible, platformReasons, pluginUnsupported, publisherBlocked } from './marketUtil'
+import { installedVersionOf, marketStateOf, noCompatible, noInstallable, platformReasons, pluginUnsupported, publisherBlocked, type MarketState } from './marketUtil'
 import { NO_PREFS, pickChannel, pickStore, rememberChannel, rememberStore, type MarketPrefs } from './marketChannels'
 
 /** The listing as the store pages keep it (no plugins until it loads). */
@@ -125,12 +125,14 @@ function selectChannel(s: State, id: number) {
   return loadListing(s)
 }
 
-/** Why m cannot be installed or upgraded at all ('' when it can), against the core version of the listing. */
-function blockedOf(t: ReturnType<typeof useI18n>['t'], m: MarketPlugin, hostVersion: string): string {
+/** Why m, in state here, cannot be installed or upgraded at all ('' when it can), against the core version of the listing. */
+function blockedOf(t: ReturnType<typeof useI18n>['t'], m: MarketPlugin, hostVersion: string, state: MarketState): string {
   if (m.publisher_status === 'revoked') return t('market.revokedExplain')
   if (publisherBlocked(m)) return t('market.missingExplain')
   if (noCompatible(m)) return t('market.noCompatible', { version: hostVersion || '?' })
-  return pluginUnsupported(m) ? t('market.platform.blocked', { reasons: platformReasons(t, m.unsupported_reasons) }) : ''
+  if (pluginUnsupported(m)) return t('market.platform.blocked', { reasons: platformReasons(t, m.unsupported_reasons) })
+  if (!noInstallable(m, state)) return ''
+  return m.unsupported_reasons?.length ? t('market.noInstallableReasons', { reasons: platformReasons(t, m.unsupported_reasons) }) : t('market.noInstallable')
 }
 
 /** The store pages' state; `prefs` names the store and channel to open (the official store's default channel when it names none). */
@@ -157,7 +159,7 @@ export function useMarket(prefs: MarketPrefs = NO_PREFS) {
     selectChannel: (id: number) => selectChannel(s, id),
     installedOf: (m: MarketPlugin) => installedVersionOf(m, s.installed.value[m.id]),
     stateOf: (m: MarketPlugin) => marketStateOf(m, s.installed.value[m.id]),
-    blockedOf: (m: MarketPlugin) => blockedOf(t, m, s.listing.value.host_version),
+    blockedOf: (m: MarketPlugin) => blockedOf(t, m, s.listing.value.host_version, marketStateOf(m, s.installed.value[m.id])),
     /** The consent page of a version of the channel being viewed: nothing is downloaded or registered before it. */
     installLocation: (m: MarketPlugin, version: string) => marketInstallLocation(s.channel.value?.id ?? 0, m, version)
   }

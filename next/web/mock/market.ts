@@ -191,7 +191,7 @@ function listed(m: Any, c: Listed): Any {
     latest_version: latest,
     update_available: !!installed && !!latest && cmp(latest, installed) > 0,
     supported: !versions.length || versions.some((x: Any) => x.supported),
-    ...(ref?.unsupported_reasons ? { unsupported_reasons: ref.unsupported_reasons } : {})
+    ...(ref?.unsupported_reasons ? { unsupported_reasons: ref.unsupported_reasons, unsupported_version: ref.version } : {})
   }
 }
 

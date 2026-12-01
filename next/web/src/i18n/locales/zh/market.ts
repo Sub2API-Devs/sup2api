@@ -41,6 +41,8 @@ export default {
   revokedExplain: '发布者已被吊销，不能安装或升级。已安装的副本不受影响，可在已安装插件里停用或卸载。',
   missingExplain: '索引中没有该发布者，不能安装或升级。已安装的副本不受影响。',
   noCompatible: '没有兼容当前核心版本（v{version}）的版本，无法安装。',
+  noInstallable: '没有可安装的版本。',
+  noInstallableReasons: '没有可安装的版本：{reasons}',
   newerIncompatible: '新版本 v{version} 不兼容当前核心版本，需先升级核心。',
   publisherRevoked: '发布者已吊销',
   publisherMissing: '索引中没有该发布者',
