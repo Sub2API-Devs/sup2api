@@ -20,15 +20,13 @@ var KnownCapabilities = check.KnownCapabilities
 
 // Resource caps besides the configurable memory cap.
 const (
-	MaxCPU          = check.MaxCPU
-	MaxThreads      = check.MaxThreads
-	MaxOpenFiles    = check.MaxOpenFiles
-	MaxHookTimeout  = check.MaxHookTimeout
-	MinRankTimeout  = check.MinRankTimeout
-	MaxRankTimeout  = check.MaxRankTimeout
-	MaxPromptBytes  = check.MaxPromptBytes
-	RequiredArchAMD = check.RequiredArchAMD
-	RequiredArchARM = check.RequiredArchARM
+	MaxCPU         = check.MaxCPU
+	MaxThreads     = check.MaxThreads
+	MaxOpenFiles   = check.MaxOpenFiles
+	MaxHookTimeout = check.MaxHookTimeout
+	MinRankTimeout = check.MinRankTimeout
+	MaxRankTimeout = check.MaxRankTimeout
+	MaxPromptBytes = check.MaxPromptBytes
 )
 
 // EndpointOwner is a gateway endpoint of a platform declared by another

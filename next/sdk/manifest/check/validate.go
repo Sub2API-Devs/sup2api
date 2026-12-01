@@ -60,15 +60,13 @@ var KnownCapabilities = map[string]bool{
 
 // Resource caps besides the configurable memory cap.
 const (
-	MaxCPU          = 16.0
-	MaxThreads      = 4096
-	MaxOpenFiles    = 65536
-	MaxHookTimeout  = 30000 // ms; CONTRACTS §20.1
-	MinRankTimeout  = 50    // ms; scheduler.rank runs on the hot path
-	MaxRankTimeout  = 1000  // ms
-	MaxPromptBytes  = 1 << 20
-	RequiredArchAMD = "linux-amd64"
-	RequiredArchARM = "linux-arm64"
+	MaxCPU         = 16.0
+	MaxThreads     = 4096
+	MaxOpenFiles   = 65536
+	MaxHookTimeout = 30000 // ms; CONTRACTS §20.1
+	MinRankTimeout = 50    // ms; scheduler.rank runs on the hot path
+	MaxRankTimeout = 1000  // ms
+	MaxPromptBytes = 1 << 20
 )
 
 // EndpointOwner is a gateway endpoint of a platform declared by another
@@ -100,11 +98,16 @@ type ValidateOptions struct {
 	// HostVersion is the server version; a pre-release suffix is ignored
 	// when matching hostCompat ("0.1.0-dev" matches ">=0.1.0 <0.2.0").
 	HostVersion string
-	// DevMode requires a binary for GOOS/GOARCH instead of linux-amd64 and
-	// linux-arm64.
+	// DevMode marks a development host (SUB2API_PLUGIN_DEV_MODE). The
+	// binaries checked are those of Platforms either way.
 	DevMode bool
 	GOOS    string // default runtime.GOOS
 	GOARCH  string // default runtime.GOARCH
+	// Platforms are the platform keys ("linux-amd64", manifest.PlatformKey)
+	// whose plugin binary and exec helpers the package must carry; default
+	// the host's GOOS-GOARCH. Runtimes of other platforms in the package are
+	// ignored: a package carries one platform, an older one both.
+	Platforms []string
 	// MaxMemoryMB is the global per-plugin memory cap (0 = no cap).
 	MaxMemoryMB int
 	// OtherEndpoints are the platform endpoints of all other installed
@@ -294,6 +297,9 @@ func Validate(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions
 	if opt.GOARCH == "" {
 		opt.GOARCH = runtime.GOARCH
 	}
+	if len(opt.Platforms) == 0 {
+		opt.Platforms = []string{manifest.PlatformKey(opt.GOOS, opt.GOARCH)}
+	}
 	v := &validator{m: m, files: files, opt: opt, perms: map[string]*manifest.HostPermission{}}
 	for _, section := range sections {
 		section(v)
@@ -407,21 +413,7 @@ func (v *validator) basics() {
 	case m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "":
 		v.add("entry.grpc.binaries", "required", "entry.grpc.binaries is required")
 	case !v.opt.Tooling:
-		tpl := m.Entry.GRPC.Binaries
-		targets := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}}
-		if v.opt.DevMode {
-			targets = [][2]string{{v.opt.GOOS, v.opt.GOARCH}}
-		}
-		for _, t := range targets {
-			p := BinaryPath(tpl, t[0], t[1])
-			b, ok := v.files[p]
-			if !ok && t[0] == "windows" {
-				b, ok = v.files[p+".exe"]
-			}
-			if !ok || len(b) == 0 {
-				v.add("entry.grpc.binaries", "binary_missing", "binary for %s-%s not found at %q", t[0], t[1], p)
-			}
-		}
+		v.requireBinary("entry.grpc.binaries", "binary", m.Entry.GRPC.Binaries)
 	}
 	switch {
 	case m.HostCompat == "":
@@ -441,6 +433,30 @@ func (v *validator) basics() {
 	if m.Icon != "" && !strings.HasPrefix(m.Icon, "text:") {
 		v.needFile("icon", m.Icon)
 	}
+}
+
+// requireBinary reports binary_missing at field for every platform of
+// opt.Platforms the package has no non-empty file for at template tpl.
+func (v *validator) requireBinary(field, what, tpl string) {
+	for _, plat := range v.opt.Platforms {
+		goos, goarch, ok := manifest.SplitPlatform(plat)
+		if !ok {
+			v.add(field, "invalid_platform", "platform %q is not <os>-<arch>", plat)
+			continue
+		}
+		if p := BinaryPath(tpl, goos, goarch); !HasBinary(v.files, p, goos) {
+			v.add(field, "binary_missing", "%s for %s not found at %q", what, plat, p)
+		}
+	}
+}
+
+// HasBinary reports whether files holds a non-empty binary at p (on Windows,
+// a development host only, also p.exe).
+func HasBinary(files map[string][]byte, p, goos string) bool {
+	if len(files[p]) > 0 {
+		return true
+	}
+	return goos == "windows" && len(files[p+".exe"]) > 0
 }
 
 // BinaryPath expands the {os}/{arch} template.
@@ -505,10 +521,13 @@ func (v *validator) hostPermissions() {
 				}
 				seenBins := map[string]bool{}
 				seenBases := map[string]bool{}
-				for _, tmpl := range bins {
+				for j, tmpl := range bins {
 					if !validExecBinaryTemplate(tmpl) {
 						v.add(f+".scope.binaries", "invalid_binary", "exec binary %q must be a clean relative path under runtimes/ without wildcards", tmpl)
 						continue
+					}
+					if !v.opt.Tooling {
+						v.requireBinary(fmt.Sprintf("%s.scope.binaries[%d]", f, j), "exec helper", tmpl)
 					}
 					base := path.Base(tmpl)
 					if seenBins[tmpl] || seenBases[base] {
