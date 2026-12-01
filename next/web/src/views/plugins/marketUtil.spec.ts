@@ -8,6 +8,7 @@ import {
   matches,
   newerIncompatible,
   noCompatible,
+  noInstallable,
   offersVersion,
   platformReasons,
   pluginSource,
@@ -145,9 +146,17 @@ describe('platform support (CONTRACTS §146)', () => {
   it('never offers an unsupported version', () => {
     expect(offersVersion(plugin(), arm, '1.0.0')).toBe(false)
   })
-  it('names the newest compatible version when it is unsupported', () => {
+  it('names the version the plugin\'s reasons are of, as the core says', () => {
     expect(unsupportedNewest(plugin())).toBeUndefined()
-    expect(unsupportedNewest(plugin({ versions: [mv('1.0.0'), arm, mv('4.0.0', { compatible: false })] }))?.version).toBe('3.0.0')
+    const versions = [mv('1.0.0'), arm, mv('4.0.0', { compatible: false })]
+    expect(unsupportedNewest(plugin({ versions, unsupported_reasons: issues, unsupported_version: '3.0.0' }))?.version).toBe('3.0.0')
+    // Not looked for again in the versions: without unsupported_version there is none.
+    expect(unsupportedNewest(plugin({ versions, unsupported_reasons: issues }))).toBeUndefined()
+  })
+  it('finds no installable version only for a plugin not installed without latest_version', () => {
+    expect(noInstallable(plugin({ latest_version: '' }), 'install')).toBe(true)
+    expect(noInstallable(plugin({ latest_version: '1.0.0' }), 'install')).toBe(false)
+    expect(noInstallable(plugin({ latest_version: '' }), 'installed')).toBe(false)
   })
   it('words each reason in the console language', () => {
     i18n.global.locale.value = 'zh'

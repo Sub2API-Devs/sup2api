@@ -9936,9 +9936,9 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 
 **商店列表**（`GET /market/plugins`，2026-12-01 讨论串 #11）：
 - 每个版本多两个字段：`supported`（每个在线节点的平台都有这个版本的包：`artifacts` 先按安装时的规则过滤（同 `market.Download`），再走上面的判断；没有 `artifacts` 的版本是给所有节点的同一个包，视为支持，装的时候安装器再按包内容预检），`unsupported_reasons`（`[]pkg.PlatformIssue`，支持时省略）。`supported` 只说平台，不管 `host_compat`；一个版本能装要 `compatible` 且 `supported`。
-- 每个插件多两个字段：`supported`（有任一版本 `supported` 就是 true；没有版本时也是 true），`unsupported_reasons`（`host_compat` 兼容且未弃用的最高版本的原因，没有这样的版本时取最新版本的；该版本支持时省略）。所有版本都不支持的插件照常列出，不过滤。
+- 每个插件多三个字段：`supported`（有任一版本 `supported` 就是 true；没有版本时也是 true），`unsupported_reasons`（`host_compat` 兼容且未弃用的最高版本的原因，没有这样的版本时取最新版本的；该版本支持时省略），`unsupported_version`（`unsupported_reasons` 是哪个版本的，随它一起省略；控制台直接用它，不自己再找）。所有版本都不支持的插件照常列出，不过滤。
 - `latest_version`、`update_available`（更新器）只在 `compatible` 且 `supported` 且未弃用的版本里挑。
-- 控制台：插件不支持时列表和详情页显示“不支持”徽标和原因（不可安装）；最高的兼容版本不支持、但有更早的版本支持时，已装版本照常显示，另起一行写明“新版本 vX 不支持当前集群：原因”；版本表里不支持的版本带徽标、不给安装按钮，表下逐条写原因。节点页多一列“系统/架构”（`platform`，旧核心的节点显示“未知”）。
+- 控制台：插件不支持时列表和详情页显示“不支持”徽标和原因（不可安装）；最高的兼容版本不支持、但有更早的版本支持时，已装版本照常显示，另起一行写明“新版本 vX 不支持当前集群：原因”；版本表里不支持的版本带徽标、不给安装按钮，表下逐条写原因。未安装的插件 `latest_version` 为空（没有同时兼容、支持、未弃用的版本）时也不可安装：列表和详情页禁用安装，原因有插件级 `unsupported_reasons` 就写它，没有就写“没有可安装的版本”。节点页多一列“系统/架构”（`platform`，旧核心的节点显示“未知”）。
 
 **索引的条件请求**：核心记下每个频道索引响应的 `ETag`，再次拉取（缓存过了 5 分钟、`refresh=true`、安装前 `market.Download` 的强制刷新）都带 `If-None-Match`；304 时沿用缓存的那份（`fetched_at` 更新），200 时换成新的。没有 `ETag` 的源照旧每次全量拉取。
 
