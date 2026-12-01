@@ -1,11 +1,11 @@
 #!/bin/sh
-# package-plugin.sh <tag> <outdir> [<os/arch>...]
+# package-plugin.sh <tag> <outdir> <os/arch>...
 #
 # Packs the plugin a release tag names, for its GitHub release (CONTRACTS
 # §135): tag plugin-<key>-v<version>, where <key> is a next/plugins/*/
 # manifest's key and <version> its manifest version. A store version has a
-# package per platform: for each platform given (default: the store
-# platforms, `sub2api-plugin platforms`) it writes
+# package per platform: for each platform given (at least one, e.g.
+# linux/amd64; the store platforms are `sub2api-plugin platforms`) it writes
 # <outdir>/<key>-<version>-<os>-<arch>.s2plugin (with source.json) and prints
 # its path, one per line.
 #
@@ -28,7 +28,8 @@
 # <os>_<arch>/<binary> (buildx's multi-platform layout).
 # Run from the repository root.
 set -eu
-if [ $# -lt 2 ]; then
+if [ $# -lt 3 ]; then
+  echo "usage: package-plugin.sh <tag> <outdir> <os/arch>... (at least one platform)" >&2
   sed -n '2,29p' "$0" >&2
   exit 2
 fi
@@ -66,11 +67,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 cli="$work/sub2api-plugin"
 (cd next/tools/sub2api-plugin && CGO_ENABLED=0 go build -trimpath -o "$cli" .)
-
-if [ $# -eq 0 ]; then
-  # shellcheck disable=SC2046 # one os/arch per line, no spaces
-  set -- $("$cli" platforms)
-fi
 
 # stage_helper <stage_dir> <os/arch> <bin_name> <bins_dir>
 # copies <bins_dir>/<os>_<arch>[_*]/<bin_name> into the stage's runtimes/.
