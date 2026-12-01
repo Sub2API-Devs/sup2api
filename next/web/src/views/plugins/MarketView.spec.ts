@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
-import { STORE, channel, serveStore, store } from '@/testing/marketFixtures'
+import { STORE, channel, marketVersion, serveStore, store, storePlugin } from '@/testing/marketFixtures'
 
 const mocks = vi.hoisted(() => ({ firstPage: vi.fn(), raw: vi.fn(), push: vi.fn() }))
 vi.mock('@/composables/lookups', () => ({ fetchFirstPage: mocks.firstPage }))
@@ -98,6 +98,29 @@ describe('MarketView', () => {
     expect(revoked.get('[data-testid="market-not-installable"]').attributes('disabled')).toBeDefined()
     expect(revoked.get('[data-testid="market-blocked"]').text()).toContain(tt('market.revokedExplain'))
     expect(w.get('[data-testid="market-summary"]').text()).toContain(tt('market.updatable', { n: 1 }))
+  })
+
+  it('blocks the install of a plugin no version of which installs here, with the reasons of the core', async () => {
+    const issue = { code: 'platform_unsupported' as const, platform: 'linux-arm64', message: '' }
+    const deprecated = { deprecated: { reason: { en: 'old' } } }
+    mocks.raw.mockResolvedValue({
+      host_version: '0.1.5',
+      data: [
+        STORE[0],
+        storePlugin('acme', 'arm', { latest_version: '', unsupported_reasons: [issue], unsupported_version: '2.0.0', versions: [marketVersion('2.0.0', { supported: false, unsupported_reasons: [issue] }), marketVersion('1.0.0', deprecated)] }),
+        storePlugin('acme', 'old', { latest_version: '', versions: [marketVersion('1.0.0', deprecated)] })
+      ]
+    })
+    const w = await render()
+    const arm = row(w, '_acme__arm')
+    expect(arm.find('[data-testid="market-install"]').exists()).toBe(false)
+    expect(arm.get('[data-testid="market-not-installable"]').attributes('disabled')).toBeDefined()
+    expect(arm.get('[data-testid="market-blocked"]').text()).toBe(tt('market.noInstallableReasons', { reasons: tt('market.platform.issue.platform_unsupported', { platform: 'linux-arm64' }) }))
+    const old = row(w, '_acme__old')
+    expect(old.find('[data-testid="market-install"]').exists()).toBe(false)
+    expect(old.get('[data-testid="market-blocked"]').text()).toBe(tt('market.noInstallable'))
+    // An installed plugin is not blocked by it: no latest version only means no upgrade.
+    expect(row(w, 'codex').find('[data-testid="market-blocked"]').exists()).toBe(false)
   })
 
   it('filters by state', async () => {
