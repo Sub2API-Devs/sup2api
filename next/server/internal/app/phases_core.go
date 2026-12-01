@@ -88,8 +88,12 @@ func (b *boot) buildPackages(trust *pkg.TrustStore) {
 		}}
 	// Nodes re-verify package signatures before unpacking, so revoked keys
 	// and publishers stop loading everywhere.
-	pkgs := registry.NewPackages(b.db, cfg.Plugins.DataDir, registry.WithSource(b.packageSrc), registry.WithVerifier(
-		registry.TrustVerifier(trust, b.db.Gorm, pkg.Limits{MaxPackageBytes: cfg.Plugins.MaxPackageBytes})))
+	opts := []registry.PackagesOption{registry.WithSource(b.packageSrc), registry.WithVerifier(
+		registry.TrustVerifier(trust, b.db.Gorm, pkg.Limits{MaxPackageBytes: cfg.Plugins.MaxPackageBytes}))}
+	if p := cfg.NodePlatform(); p != "" {
+		opts = append(opts, registry.WithPlatform(p))
+	}
+	pkgs := registry.NewPackages(b.db, cfg.Plugins.DataDir, opts...)
 	b.pkgs = pkgs
 	b.stopper.add("packages", func(context.Context) { pkgs.Close() })
 }
