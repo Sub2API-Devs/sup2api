@@ -16,7 +16,7 @@ export function incompatible(v: MarketVersion | undefined | null): boolean {
   return v?.compatible === false
 }
 
-/** The version has no package for some live node's platform (CONTRACTS §146); a core that does not say is taken as supporting it. */
+/** The version has no package for some live node's platform (CONTRACTS §146). */
 export function unsupported(v: MarketVersion | undefined | null): boolean {
   return v?.supported === false
 }

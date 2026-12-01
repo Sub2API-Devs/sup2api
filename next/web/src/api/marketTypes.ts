@@ -99,8 +99,8 @@ export interface MarketPlugin {
   installed_version?: string
   installed_status?: string
   update_available: boolean
-  /** False when no version has a package for every live node's platform: still listed, marked unsupported (CONTRACTS §146); absent from older cores. */
-  supported?: boolean
+  /** False when no version has a package for every live node's platform: still listed, marked unsupported (CONTRACTS §146). */
+  supported: boolean
   /** Why the newest compatible version that is not deprecated (the newest one when none is) cannot be installed or updated to here; absent when it can. */
   unsupported_reasons?: PlatformIssue[]
 }
@@ -129,7 +129,7 @@ export interface MarketVersion {
   /** GitHub release page of the version (release notes); '' when the index's is not an absolute https URL. */
   release_url: string
   deprecated?: MarketDeprecation
-  /** Every live node's platform has a package of the version (says nothing of host_compat); absent from older cores. A version installs when compatible and supported. */
-  supported?: boolean
+  /** Every live node's platform has a package of the version (says nothing of host_compat). A version installs when compatible and supported. */
+  supported: boolean
   unsupported_reasons?: PlatformIssue[]
 }

@@ -38,6 +38,7 @@ export const marketVersion = (version: string, over: Partial<MarketVersion> = {}
   size: 1024,
   host_compat: '>=0.1.0',
   compatible: true,
+  supported: true,
   release_url: `https://github.com/x/releases/tag/v${version}`,
   ...over
 })
@@ -60,6 +61,7 @@ export function storePlugin(publisher: string, key: string, over: Partial<Market
     builtin: false,
     latest_version: '1.0.0',
     update_available: false,
+    supported: true,
     versions: [marketVersion('1.0.0', { release_url: `https://github.com/x/releases/tag/${key}-v1.0.0` })],
     ...over
   }
