@@ -9932,10 +9932,18 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 | `node_platform_unknown` | 节点在线但心跳里没有 os/arch：核心版本过旧，平台未知，按不满足处理 |
 | `cluster_unknown` | 读不到在线节点（Redis 出错），拒绝 |
 
-**滚动升级核心完成前不能安装或更新插件**：还在跑旧核心的节点心跳里没有 os/arch，平台未知（`node_platform_unknown`），预检一律拒绝，要等所有在线节点都换成带本节的核心。`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表复用 `core.ClusterPlatforms` 加 `pkg.PlatformIssues(nodes, supported)`（同样的判断，不报错，返回原因列表）。
+**滚动升级核心完成前不能安装或更新插件**：还在跑旧核心的节点心跳里没有 os/arch，平台未知（`node_platform_unknown`），预检一律拒绝，要等所有在线节点都换成带本节的核心。`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表用同样的判断但不报错：`pkg.ReadClusterPlatforms(ctx, nodes, self)` 读一次在线节点，再对每个版本调 `.Issues(supported)` 拿原因列表（读不到节点时是一条 `cluster_unknown`）；`CheckClusterPlatforms` 就是它加 `PlatformError`。
+
+**商店列表**（`GET /market/plugins`，2026-12-01 讨论串 #11）：
+- 每个版本多两个字段：`supported`（每个在线节点的平台都有这个版本的包：`artifacts` 先按安装时的规则过滤（同 `market.Download`），再走上面的判断；没有 `artifacts` 的版本是给所有节点的同一个包，视为支持，装的时候安装器再按包内容预检），`unsupported_reasons`（`[]pkg.PlatformIssue`，支持时省略）。`supported` 只说平台，不管 `host_compat`；一个版本能装要 `compatible` 且 `supported`。
+- 每个插件多两个字段：`supported`（有任一版本 `supported` 就是 true；没有版本时也是 true），`unsupported_reasons`（`host_compat` 兼容且未弃用的最高版本的原因，没有这样的版本时取最新版本的；该版本支持时省略）。所有版本都不支持的插件照常列出，不过滤。
+- `latest_version`、`update_available`（更新器）只在 `compatible` 且 `supported` 且未弃用的版本里挑。
+- 控制台：插件不支持时列表和详情页显示“不支持”徽标和原因（不可安装）；最高的兼容版本不支持、但有更早的版本支持时，已装版本照常显示，另起一行写明“新版本 vX 不支持当前集群：原因”；版本表里不支持的版本带徽标、不给安装按钮，表下逐条写原因。节点页多一列“系统/架构”（`platform`，旧核心的节点显示“未知”）。
+
+**索引的条件请求**：核心记下每个频道索引响应的 `ETag`，再次拉取（缓存过了 5 分钟、`refresh=true`、安装前 `market.Download` 的强制刷新）都带 `If-None-Match`；304 时沿用缓存的那份（`fetched_at` 更新），200 时换成新的。没有 `ETag` 的源照旧每次全量拉取。
 
 **同一版本的各平台包算同一个包**：预审和安装可能落在不同平台的节点上，各自下载本机平台的包。所以 `InstallConsent.package_sha256` 等于本机包，或等于这个商店版本 `artifacts` 里任一平台的 sha256，都放行（否则仍是 409 `package_changed`）。版本行已存在时，上传的包等于它的 `package_sha256` 或它 `artifacts` 里任一 sha256，都算同一内容（幂等重传，不报“already uploaded with different content”，也不重跑已存过版本的校验）；版本行的参考包不变，预审和上传返回的 `package_sha256`/`package_size` 是版本行记录的参考包。`artifacts` 不是 JSON 对象时视为没有列出任何包。
 
 **网关外壳**（`gateway/internal/control/store.go`）：节点间取包（`plugin-artifact`）的引用检查和外壳的包清理（`CollectPluginBlobs`）除 `package_sha256` 外，把 `plugin_versions.artifacts` 里每个平台的 sha256 也算作被引用（大小写不敏感；`artifacts` 不是 JSON 对象的行跳过）。库里没有这一列（0127 之前的核心）时只查 `package_sha256`，不报错。所以要先更新网关外壳，再上带 0127 的核心，否则别的平台的包会被拒绝传输、并在 1 小时宽限后被清理。
 
-**不做**：商店同步（已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。
+**不做**：商店同步（`SyncArtifacts`；已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。

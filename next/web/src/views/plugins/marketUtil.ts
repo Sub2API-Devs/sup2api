@@ -1,5 +1,5 @@
 // Helpers of the plugin store pages (GET /market/plugins, CONTRACTS §11.1, §136, §137).
-import type { MarketPlugin, MarketVersion } from '@/api/marketTypes'
+import type { MarketPlugin, MarketVersion, PlatformIssue } from '@/api/marketTypes'
 import type { PluginSummary } from '@/api/types'
 import { lt } from '@/i18n'
 import { compareVersions } from './pluginUtil'
@@ -14,6 +14,29 @@ export type MarketStatusFilter = '' | 'upgrade' | 'installed' | 'notInstalled'
 /** The version cannot run on this core (CONTRACTS §14.3). */
 export function incompatible(v: MarketVersion | undefined | null): boolean {
   return v?.compatible === false
+}
+
+/** The version has no package for some live node's platform (CONTRACTS §146). */
+export function unsupported(v: MarketVersion | undefined | null): boolean {
+  return v?.supported === false
+}
+
+/** No version of m has a package for every live node's platform: still listed, marked unsupported. */
+export function pluginUnsupported(m: MarketPlugin): boolean {
+  return m.supported === false
+}
+
+/** The newest compatible version of m that is not deprecated when it is unsupported here (the version the plugin's unsupported_reasons are of), else undefined. */
+export function unsupportedNewest(m: MarketPlugin): MarketVersion | undefined {
+  const v = sortedVersions(m).find(x => !incompatible(x) && !x.deprecated)
+  return unsupported(v) ? v : undefined
+}
+
+type Translate = (key: string, values?: Record<string, unknown>) => string
+
+/** The platform issues as one line of text, in the console's language. */
+export function platformReasons(t: Translate, issues: PlatformIssue[] | undefined): string {
+  return (issues || []).map(i => t(`market.platform.issue.${i.code}`, { node: i.node_id || '?', platform: i.platform || '?' })).join(t('market.platform.sep'))
 }
 
 export function versionOf(m: MarketPlugin, version: string): MarketVersion | undefined {
@@ -104,9 +127,9 @@ export function stateMatches(state: MarketState, filter: MarketStatusFilter): bo
   return !filter || state === filter
 }
 
-/** The store versions of m that can be installed here: compatible, not the installed one, and for a built-in plugin never below it. */
+/** The store versions of m that can be installed here: compatible, supported by every live node's platform, not the installed one, and for a built-in plugin never below it. */
 export function offersVersion(m: MarketPlugin, v: MarketVersion, installed: string): boolean {
-  if (incompatible(v) || v.version === installed) return false
+  if (incompatible(v) || unsupported(v) || v.version === installed) return false
   return !(m.builtin && installed && compareVersions(v.version, installed) < 0)
 }
 

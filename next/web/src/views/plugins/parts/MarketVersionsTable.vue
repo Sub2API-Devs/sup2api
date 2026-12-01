@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A store plugin's versions, newest first: status (latest, installed,
-// deprecated), the core they need, size, sha256 (when the core sends it),
+// deprecated, unsupported by this cluster's platforms with why), the core they need, size, sha256 (when the core sends it),
 // release and the version's action; a built-in plugin never offers a version
 // below the installed one (CONTRACTS §136.4).
 import { computed } from 'vue'
@@ -10,7 +10,7 @@ import type { MarketPlugin, MarketVersion } from '@/api/marketTypes'
 import { lt } from '@/i18n'
 import { formatBytes } from '@/utils/format'
 import { compareVersions } from '../pluginUtil'
-import { incompatible, offersVersion, publisherBlocked, releaseTag, shortSha, sortedVersions } from '../marketUtil'
+import { incompatible, offersVersion, platformReasons, publisherBlocked, releaseTag, shortSha, sortedVersions, unsupported } from '../marketUtil'
 
 const props = defineProps<{ plugin: MarketPlugin; installedVersion: string; canInstall: boolean }>()
 const emit = defineEmits<{ install: [version: string] }>()
@@ -18,6 +18,7 @@ const { t } = useI18n()
 
 const versions = computed(() => sortedVersions(props.plugin))
 const deprecated = computed(() => versions.value.filter(v => v.deprecated))
+const unsupportedVersions = computed(() => versions.value.filter(v => unsupported(v)))
 const withSha = computed(() => versions.value.some(v => v.sha256))
 const columns = computed<TableColumn[]>(() => [
   { key: 'version', label: t('market.detail.version'), mobile: 'title' },
@@ -33,6 +34,7 @@ const columns = computed<TableColumn[]>(() => [
 function note(v: MarketVersion): string {
   if (v.version === props.installedVersion) return t('market.detail.current')
   if (incompatible(v)) return t('market.detail.incompatible')
+  if (unsupported(v)) return t('market.detail.unsupported')
   return offersVersion(props.plugin, v, props.installedVersion) ? '' : t('market.detail.belowInstalled')
 }
 const upgrades = (v: MarketVersion) => !!props.installedVersion && compareVersions(v.version, props.installedVersion) > 0
@@ -52,7 +54,8 @@ const builtinFloor = computed(() => props.plugin.builtin && versions.value.some(
           <SBadge v-if="row.version === plugin.latest_version" tone="success">{{ t('market.detail.latest') }}</SBadge>
           <SBadge v-if="row.version === installedVersion" tone="primary">{{ t('market.detail.installed') }}</SBadge>
           <SBadge v-if="row.deprecated" tone="warning" :title="lt(row.deprecated.reason)" data-testid="version-deprecated">{{ t('market.deprecated') }}</SBadge>
-          <SHint v-if="row.version !== plugin.latest_version && row.version !== installedVersion && !row.deprecated" inline>—</SHint>
+          <SBadge v-if="unsupported(row)" tone="danger" :title="platformReasons(t, row.unsupported_reasons)" data-testid="version-unsupported">{{ t('market.platform.unsupported') }}</SBadge>
+          <SHint v-if="row.version !== plugin.latest_version && row.version !== installedVersion && !row.deprecated && !unsupported(row)" inline>—</SHint>
         </div>
       </template>
       <template #cell-host_compat="{ row }"><span class="font-mono text-sm">{{ row.host_compat || '—' }}</span></template>
@@ -73,6 +76,9 @@ const builtinFloor = computed(() => props.plugin.builtin && versions.value.some(
     </STable>
     <SHint v-for="v in deprecated" :key="v.version" size="xs" tone="warning" class="border-t border-line px-4 py-2.5">
       {{ t('market.versionDeprecated', { version: v.version, reason: lt(v.deprecated?.reason) }) }}
+    </SHint>
+    <SHint v-for="v in unsupportedVersions" :key="`u-${v.version}`" size="xs" tone="danger" class="border-t border-line px-4 py-2.5" :data-testid="`version-unsupported-reason-${v.version}`">
+      {{ t('market.platform.versionUnsupported', { version: v.version, reasons: platformReasons(t, v.unsupported_reasons) }) }}
     </SHint>
     <SHint v-if="builtinFloor" size="xs" class="border-t border-line px-4 py-2.5" data-testid="market-builtin-floor">{{ t('market.detail.builtinNoDowngrade') }}</SHint>
   </SCard>
