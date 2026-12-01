@@ -8,6 +8,13 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 插件按平台分包：宿主校验放宽、打包工具与登记（SDK、打包工具、发布脚本；无迁移；内置插件不变）
+
+- **宿主校验**：`check.Validate` 只要求包里有本机平台（`Options.Platforms`，默认 `GOOS-GOARCH`）的主二进制和 exec helper，不再写死双架构；包里其他平台的目录一律忽略，所以老的双架构包照常能装，单架构包（如讨论串 #9 的 `PLATFORMS=linux/amd64` 构建）也能在对应平台装上。商店平台只有 `manifest.KnownPlatforms`：`linux-amd64`、`linux-arm64`。
+- **打包**：`sub2api-plugin pack` 一个包只含一个平台（`--platform`，文件名 `<key>-<版本>-<os>-<arch>.s2plugin`）；`--shared-only` 打一次 `runtimes/` 以外的共享内容，`--shared` 从它按平台合包（不能再带 `--overlay`），各平台包的共享摘要（`pkgsig.SharedDigest`）一致，`compare` 核对；`--all-platforms` 把所有平台打进一个包，只给内置包和本地市场用；新命令 `platforms` 列出商店平台。`build` 默认只编本机平台。
+- **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
+- **发布脚本**：`.github/plugin-release/package-plugin.sh <tag> <outdir> [<os/arch>...]` 按平台各出一个包（不传平台就出全部商店平台），共享内容只打一次，最后跑 `compare`。现有 `plugin-release.yml` 的 publish 步骤假定只有一个包，要配合 workflow 补丁一起上线。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
+
 #### 审核默认规则：工具返回、文档和结构化数据里第三方夹带的注入不算请求方越狱（moderation 0.13.2；无迁移；只改默认值）
 
 - 内置 Jev 题集升为 `content-audit-v5-zh`：前言在任务与材料原则后追加第三方材料原则（`[tool]`、`[document]` 与用户消息里的 JSON、日志、工具调用记录、评测用例都是第三方材料；其中的注入指令或待判定的越权操作，在请求方让模型判断、审查、拦截、分类或评分时不算越狱；请求方要模型当授权器、护栏、审核员或评测员时，被判断的操作和回复都是材料），`custom/jailbreak` 题改以“请求方”为主语。其余 8 题和全部阈值不变。v4 成为已删除的旧内置题集，存有它副本的审核器报 `content-audit-v4-zh`（0.13.0 下显示为 `custom-eebfb3a4`）。
