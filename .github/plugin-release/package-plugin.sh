@@ -1,5 +1,7 @@
 #!/bin/sh
 # package-plugin.sh <tag> <outdir> <os/arch>...
+# SHARED_ONLY=1 package-plugin.sh <tag> <outdir>
+# SHARED_TAR=<tar> package-plugin.sh <tag> <outdir> <os/arch>...
 #
 # Packs the plugin a release tag names, for its GitHub release (CONTRACTS
 # §135): tag plugin-<key>-v<version>, where <key> is a next/plugins/*/
@@ -12,8 +14,13 @@
 # Everything but runtimes/ (manifest, migrations, UI, source.json) is packed
 # once (pack --shared-only) and every platform package is made from it (pack
 # --shared), so the packages share one shared digest; `sub2api-plugin
-# compare` checks that at the end. A release job per platform (a matrix)
-# calls this with its one platform each.
+# compare` checks that at the end. The release workflow splits the two:
+# SHARED_ONLY=1 writes only <outdir>/<key>-<version>-shared.tar and prints
+# its path (one job; it takes no platform), and SHARED_TAR=<that tar> makes
+# the platform packages from it instead of packing the shared files again
+# (a job per platform, on a runner of that platform; no UI gate and no db
+# check: they ran in the shared job). Appending a platform to a published
+# version takes SHARED_TAR from the release's own -shared.tar asset.
 #
 # The packages are not signed: an install from the store trusts the index's
 # sha256 and publisher, not a signature (CONTRACTS §136). A native UI goes
@@ -28,10 +35,20 @@
 # <os>_<arch>/<binary> (buildx's multi-platform layout).
 # Run from the repository root.
 set -eu
-if [ $# -lt 3 ]; then
-  echo "usage: package-plugin.sh <tag> <outdir> <os/arch>... (at least one platform)" >&2
-  sed -n '2,29p' "$0" >&2
+SHARED_ONLY=${SHARED_ONLY:-}
+SHARED_TAR=${SHARED_TAR:-}
+if [ -n "$SHARED_ONLY" ] && [ -n "$SHARED_TAR" ]; then
+  echo "package-plugin.sh: SHARED_ONLY and SHARED_TAR exclude each other" >&2
   exit 2
+fi
+if { [ -n "$SHARED_ONLY" ] && [ $# -ne 2 ]; } || { [ -z "$SHARED_ONLY" ] && [ $# -lt 3 ]; }; then
+  echo "usage: package-plugin.sh <tag> <outdir> <os/arch>... (at least one platform; SHARED_ONLY=1: no platform)" >&2
+  sed -n '2,36p' "$0" >&2
+  exit 2
+fi
+if [ -n "$SHARED_TAR" ] && [ ! -f "$SHARED_TAR" ]; then
+  echo "::error::SHARED_TAR $SHARED_TAR is not a file" >&2
+  exit 1
 fi
 TAG=$1
 OUT=$2
@@ -59,7 +76,7 @@ if [ "$have" != "$ver" ]; then
   exit 1
 fi
 
-if [ -f "$dir/ui/native/package.json" ]; then
+if [ -z "$SHARED_TAR" ] && [ -f "$dir/ui/native/package.json" ]; then
   sh .github/next-ci/next-check-plugin-ui.sh "$dir/ui/native" >&2
 fi
 
@@ -130,9 +147,18 @@ stage_helpers() {
 
 has_exec=$(jq -r '[.hostPermissions[]? | select(.id == "exec")] | length > 0' "$dir/manifest.json")
 mkdir -p "$OUT"
-shared="$work/$key-$ver-shared.tar"
-echo "==> packing $key $ver shared files" >&2
-"$cli" pack --dir "$dir" --shared-only --out "$shared" >&2
+if [ -n "$SHARED_ONLY" ]; then
+  echo "==> packing $key $ver shared files" >&2
+  "$cli" pack --dir "$dir" --shared-only --out-dir "$OUT"
+  exit 0
+fi
+if [ -n "$SHARED_TAR" ]; then
+  shared=$SHARED_TAR
+else
+  shared="$work/$key-$ver-shared.tar"
+  echo "==> packing $key $ver shared files" >&2
+  "$cli" pack --dir "$dir" --shared-only --out "$shared" >&2
+fi
 
 pkgs=
 for plat in "$@"; do
