@@ -108,6 +108,17 @@ func TestPackAllPlatforms(t *testing.T) {
 	if msg := runFail(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--skip-db-check", "--out-dir", t.TempDir()); !strings.Contains(msg, "runtimes/linux-arm64/helper (exec helper binary)") {
 		t.Fatalf("missing arm64 helper: %s", msg)
 	}
+	// A directory holding only a helper (its plugin binary not built) is
+	// left out with a warning.
+	helperOnly := demoPlugin(t)
+	writeFile(t, filepath.Join(helperOnly, "runtimes", "linux-arm64", "helper"), "ELF-helper")
+	var stdout, stderr strings.Builder
+	if code := run([]string{"pack", "--dir", helperOnly, "--all-platforms", "--skip-db-check", "--out-dir", t.TempDir()}, &stdout, &stderr); code != 0 {
+		t.Fatalf("helper-only directory: %d %s", code, stderr.String())
+	}
+	if info, _ := inspectPackage(strings.TrimSpace(stdout.String())); joined(runtimeDirs(info.files)) != "linux-amd64" || !strings.Contains(stderr.String(), "runtimes/linux-arm64/ skipped: no plugin binary") {
+		t.Fatalf("helper-only directory: %v %s", runtimeDirs(info.files), stderr.String())
+	}
 	// A single-arch helper build requires the helpers of that platform only.
 	runOK(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--exec-platforms", "linux/amd64", "--skip-db-check", "--out-dir", t.TempDir())
 	if msg := runFail(t, "pack", "--dir", dir, "--overlay", "testdata/ex", "--all-platforms", "--require-exec-helpers", "--exec-platforms", "linux/arm64", "--skip-db-check", "--out-dir", t.TempDir()); !strings.Contains(msg, "runtimes/linux-arm64/helper (exec helper binary)") {

@@ -92,6 +92,15 @@ if [ -z "${PLATFORMS:-}" ]; then
   PLATFORMS=$("$BIN" platforms | tr '\n' ',' | sed 's/,$//')
 fi
 
+# built_platform <os-arch>: whether PLATFORMS builds it. A helper is staged
+# only for a platform whose plugin binary is built.
+built_platform() {
+  case ",$PLATFORMS," in
+    *",$(printf '%s' "$1" | tr - /),"*) return 0 ;;
+  esac
+  return 1
+}
+
 # stage_single_helper <stage_dir> <bin_name> <bin_file>
 stage_single_helper() {
   stage_dir=$1; bin_name=$2; bin_file=$3
@@ -107,6 +116,10 @@ stage_single_helper() {
       case "$dest_name" in *.exe) ;; *) dest_name="$dest_name.exe" ;; esac
       ;;
   esac
+  if ! built_platform "$helper_os-$helper_arch"; then
+    echo "warning: $bin_name for $helper_os-$helper_arch skipped: not in PLATFORMS ($PLATFORMS)" >&2
+    return 0
+  fi
   mkdir -p "$stage_dir/runtimes/$helper_os-$helper_arch"
   cp "$bin_file" "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
   chmod 0755 "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
@@ -129,7 +142,9 @@ stage_helper() {
         linux_arm64|linux_arm64_*) plat=linux-arm64 ;;
         *) plat=$(printf '%s' "$base" | tr '_' '-') ;;
       esac
-      if [ -f "$sub/$bin_name" ]; then
+      if [ -f "$sub/$bin_name" ] && ! built_platform "$plat"; then
+        staged=$((staged + 1)) # found; not built here
+      elif [ -f "$sub/$bin_name" ]; then
         mkdir -p "$stage_dir/runtimes/$plat"
         cp "$sub/$bin_name" "$stage_dir/runtimes/$plat/$bin_name"
         chmod 0755 "$stage_dir/runtimes/$plat/$bin_name"

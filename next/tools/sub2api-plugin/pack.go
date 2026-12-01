@@ -410,8 +410,28 @@ func (pk *packed) checkPlatform(opts packOptions) error {
 	plat := opts.platform
 	switch {
 	case opts.allPlatforms && len(dirs) > 0:
-		pk.all = true
+		// A directory without the plugin binary (only a helper staged for a
+		// platform not built) is left out, not an error.
+		var kept []string
 		for _, d := range dirs {
+			goos, goarch, ok := manifest.SplitPlatform(d)
+			if ok && hasPlatformBinary(files, pk.m.Entry.GRPC.Binaries, d) {
+				kept = append(kept, d)
+				continue
+			}
+			pk.warnings = append(pk.warnings, "runtimes/"+d+"/ skipped: no plugin binary "+check.BinaryPath(pk.m.Entry.GRPC.Binaries, goos, goarch))
+			prefix := pkgsig.RuntimesDir + d + "/"
+			for p := range files {
+				if strings.HasPrefix(p, prefix) {
+					delete(files, p)
+				}
+			}
+		}
+		if len(kept) == 0 {
+			return fmt.Errorf("no runtime binaries: run `sub2api-plugin build` first")
+		}
+		pk.all = true
+		for _, d := range kept {
 			if err := pk.checkRuntime(d, opts); err != nil {
 				return err
 			}
