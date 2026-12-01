@@ -61,7 +61,8 @@ type Config struct {
 	// package load; CONTRACTS §146): runtime.GOOS/GOARCH unless
 	// SUB2API_TEST_NODE_PLATFORM ("linux-arm64") disguises the node. Test
 	// only (the e2e stack's mixed-platform cluster): plugin processes still
-	// run the binary of the real platform.
+	// run the binary of the real platform, and the image's built-in packages
+	// are validated for it.
 	NodeOS, NodeArch string
 
 	// AllowPrivateUpstream disables the SSRF guard for upstream URLs built by

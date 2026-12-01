@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"runtime"
 	"strings"
 	"testing"
@@ -198,4 +199,35 @@ func mustOpen(t *testing.T, e *env, data []byte) *pkg.Package {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// On a node disguised by SUB2API_TEST_NODE_PLATFORM a built-in package
+// (the image's, with the real platform's binaries) is validated for
+// BuiltinGOOS/BuiltinGOARCH; any other package for the node's platform.
+func TestBuiltinValidatedForRealPlatform(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	host, other := hostAndOther()
+	otherNode(e, other)
+	e.svc.opt.BuiltinGOOS, e.svc.opt.BuiltinGOARCH = e.svc.opt.GOOS, e.svc.opt.GOARCH
+	e.svc.d.Nodes = platformNodes{} // the content check alone
+	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
+	data := pkgtest.Zip(pkgtest.Sign(pkgtest.FilesFor(m, host), "sub2api", e.root))
+
+	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{Source: SourceBuiltin}); !strings.Contains(errJSON(err), "binary_missing") {
+		t.Fatalf("built-in for %s on an undisguised %s node: %v", host, other, err)
+	}
+	e.svc.opt.BuiltinGOOS, e.svc.opt.BuiltinGOARCH = runtime.GOOS, runtime.GOARCH
+	if _, err := e.svc.Upload(ctx, data, e.admin, UploadOptions{Source: "upload"}); !strings.Contains(errJSON(err), "binary_missing") {
+		t.Fatalf("upload for %s on a %s node: %v", host, other, err)
+	}
+	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{Source: SourceBuiltin}); err != nil {
+		t.Fatalf("built-in on a node disguised as %s: %v", other, err)
+	}
+}
+
+// errJSON is err as its API response body.
+func errJSON(err error) string {
+	b, _ := json.Marshal(core.AsError(err))
+	return string(b)
 }

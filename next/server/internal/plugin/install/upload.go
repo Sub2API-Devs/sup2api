@@ -201,11 +201,15 @@ func (s *Service) validatePackage(ctx context.Context, p *pkg.Package, opt Uploa
 	if err != nil {
 		return err
 	}
+	goos, goarch := s.opt.GOOS, s.opt.GOARCH
+	if opt.Source == SourceBuiltin {
+		goos, goarch = s.opt.BuiltinGOOS, s.opt.BuiltinGOARCH
+	}
 	if err := pkg.Validate(m, p.Files, pkg.ValidateOptions{
 		HostVersion:    s.opt.HostVersion,
 		DevMode:        s.opt.Plugins.DevMode,
-		GOOS:           s.opt.GOOS,
-		GOARCH:         s.opt.GOARCH,
+		GOOS:           goos,
+		GOARCH:         goarch,
 		MaxMemoryMB:    s.opt.Plugins.MaxMemoryMB,
 		OtherEndpoints: otherEndpoints,
 		OtherPlatforms: otherPlatforms,
