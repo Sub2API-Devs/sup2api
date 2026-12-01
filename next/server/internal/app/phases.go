@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event/delivery"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway"
@@ -183,7 +184,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
 		Store: b.mkt,
-	}, install.Options{HostVersion: b.version, Plugins: b.cfg.Plugins, GOOS: b.cfg.NodeOS, GOARCH: b.cfg.NodeArch})
+	}, installOptions(b.cfg, b.version))
 	if err := b.ensureMarket(); err != nil {
 		return err
 	}
@@ -468,4 +469,15 @@ func redisAddr(raw string) (string, bool) {
 		return "", false
 	}
 	return o.Addr, true
+}
+
+// installOptions are the install service's options: the node's platform,
+// and for a node disguised by SUB2API_TEST_NODE_PLATFORM (NodeOS set) the
+// real one for the image's built-in packages.
+func installOptions(cfg *config.Config, version string) install.Options {
+	o := install.Options{HostVersion: version, Plugins: cfg.Plugins, GOOS: cfg.NodeOS, GOARCH: cfg.NodeArch}
+	if cfg.NodeOS != "" {
+		o.BuiltinGOOS, o.BuiltinGOARCH = runtime.GOOS, runtime.GOARCH
+	}
+	return o
 }
