@@ -616,8 +616,9 @@ on('GET', '/accounts', (req) => {
   const q = req.query
   const list = listed(filterOwned(accounts, scope, who, q), q)
   if (!Array.isArray(list)) return list
-  // Newest first (§18.3).
-  const sorted = [...list].sort((x, y) => y.created_at.localeCompare(x.created_at) || y.id - x.id)
+  // Newest first, after the account a q of digits names (§18.3).
+  const pin = searchID(q.q)
+  const sorted = [...list].sort((x, y) => Number(y.id === pin) - Number(x.id === pin) || y.created_at.localeCompare(x.created_at) || y.id - x.id)
   return paginate(sorted.map(({ credentials: _c, ...a }) => withGroups(a)), q)
 })
 // The list's filters without the type filter, counted by account type (CONTRACTS §145).
@@ -635,6 +636,11 @@ on('GET', '/accounts/type-counts', (req) => {
   }
   return { items: [...counts.values()], total: list.length }
 })
+/** The account id a search q of digits (after an optional "#") names, else undefined. */
+function searchID(q: unknown): number | undefined {
+  const m = /^#?(\d+)$/.exec(String(q ?? '').trim())
+  return m ? Number(m[1]) : undefined
+}
 /** The accounts of GET /accounts's filters (the error of a bad ids=). */
 function listed(owned: any[], q: Record<string, any>): any[] | { __status: number; body: unknown } {
   let list = owned
@@ -647,7 +653,8 @@ function listed(owned: any[], q: Record<string, any>): any[] | { __status: numbe
   if (q.status) list = list.filter((a) => statusKey(a) === q.status)
   // ?model=: accounts that can serve it (empty `models` = all models, §18.3).
   if (q.model) list = list.filter((a) => !(a.models || []).length || (a.models || []).includes(q.model))
-  if (q.q) list = list.filter((a) => a.name.includes(q.q))
+  // ?q=: the name, and also the id for digits (after an optional "#").
+  if (q.q) list = list.filter((a) => a.name.includes(String(q.q).trim()) || a.id === searchID(q.q))
   // ?ids=1,2: at most 500 integers (MAX_ACCOUNT_BATCH in @sub2api/host, which the
   // mock does not import; 400 otherwise), ANDed with the other filters.
   if (q.ids) {
