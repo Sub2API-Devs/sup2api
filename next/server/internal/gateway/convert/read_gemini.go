@@ -120,6 +120,8 @@ type geminiReader struct {
 	// answered: the reply has content the client can use (text, a tool
 	// call, an image); reasoning alone is no answer.
 	answered bool
+	// promptBlocked: promptFeedback blocked the request.
+	promptBlocked bool
 }
 
 func newGeminiReader(respOpts) Reader { return &geminiReader{} }
@@ -144,6 +146,10 @@ func (r *geminiReader) End() ([]Delta, error) {
 		r.fail(UpstreamError{Status: geminiRetryStatus, Message: "Gemini ended the reply with " + f.Raw, Retryable: true})
 	case f.Reason == FinishStop && !r.answered:
 		r.fail(UpstreamError{Status: geminiRetryStatus, Message: "Gemini returned an empty reply (" + f.Raw + ")", Retryable: true})
+	case f.Reason == FinishFilter && !r.answered:
+		// A refusal with nothing to show says why.
+		r.add("text", Block{Kind: BlockText}, DeltaText, r.blockedText(f.Raw))
+		r.finish(*f)
 	default:
 		r.finish(*f)
 	}
@@ -176,6 +182,7 @@ func (r *geminiReader) Event(ev Event) ([]Delta, error) {
 		}
 	} else if pf := resp.PromptFeedback; pf != nil && pf.BlockReason != "" {
 		r.pending = &Finish{Reason: FinishFilter, Raw: pf.BlockReason}
+		r.promptBlocked = true
 	}
 	return r.take(), nil
 }
@@ -231,6 +238,14 @@ func (r *geminiReader) part(raw json.RawMessage) error {
 			Signature: p.ThoughtSignature, Src: src})
 	}
 	return nil
+}
+
+// blockedText explains a refusal without content.
+func (r *geminiReader) blockedText(reason string) string {
+	if r.promptBlocked {
+		return "Request blocked by upstream safety filter (blockReason: " + reason + ")"
+	}
+	return "Response blocked by upstream safety filter (finishReason: " + reason + ")"
 }
 
 // callSeed is the seed of the ids of tool calls without one: the response
