@@ -38,8 +38,12 @@ type canonReq struct {
 	params    []canonParam
 	format    *canonFormat
 	reasoning *canonReasoning
-	tools     []canonTool
-	choice    *canonChoice
+	// thinkingOff is the path where the client explicitly turned reasoning
+	// off (Anthropic thinking.type disabled) without asking for an effort;
+	// only a builder that can switch thinking off (Gemini) reads it.
+	thinkingOff string
+	tools       []canonTool
+	choice      *canonChoice
 	// resp carries what the response side needs (includeUsage,
 	// legacyFunctions); builders add theirs.
 	resp respOpts
@@ -126,8 +130,21 @@ type canonPart struct {
 	detail *canonParam
 	// data is a file's content as a data URL; filename its name.
 	data, filename string
-	call           *canonCall
-	result         *canonResult
+	// declaredType is the media type the client declared for a URL source
+	// (an Anthropic document URL is a PDF); a builder labelling the media
+	// falls back to it when the content does not say.
+	declaredType string
+	call         *canonCall
+	result       *canonResult
+	// signature is an upstream reasoning signature restored for an
+	// assistant text or tool call part (a Gemini thoughtSignature); empty
+	// when the client sent none the parser could restore. A builder that
+	// carries signatures writes it on the part instead of a bypass.
+	signature string
+	// gts1 is the gts1 signature of the Anthropic thinking block the
+	// client placed this part's signature in (CONVERT-MATRIX §9.10),
+	// unchecked; a Gemini builder replays it under its binding.
+	gts1 string
 }
 
 // canonCall is a tool call: Args is JSON for a function, the free-form
@@ -160,6 +177,10 @@ type canonReasoning struct {
 	path string
 	// effort is an OpenAI effort: none, minimal, low, medium, high, xhigh.
 	effort string
+	// budget is the client's thinking budget in tokens (Anthropic
+	// thinking.budget_tokens); 0 when it gave an effort instead. A builder
+	// taking a token budget uses it rather than the effort's.
+	budget int64
 }
 
 // canonTool is a tool definition.
@@ -241,6 +262,7 @@ func canonRequest(parse canonParse, build canonBuild) requestFunc {
 			return nil, respOpts{}, err
 		}
 		c.resp.model = c.model
+		c.resp.signatureBinding = opt.SignatureBinding
 		return b, c.resp, nil
 	}
 }
@@ -376,6 +398,9 @@ func (c *canonReq) maxTokensParam(path string, v any) error {
 	c.maxTokens, c.maxPath = n, path
 	return nil
 }
+
+// isMedia reports an image or a file part.
+func (p canonPart) isMedia() bool { return p.kind == partImage || p.kind == partFile }
 
 // isHTTPURL reports whether a media reference is an http(s) URL.
 func isHTTPURL(url string) bool {

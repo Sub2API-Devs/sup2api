@@ -27,6 +27,30 @@ type sink interface {
 	json(m *Msg) ([]byte, error)
 }
 
+// truncator is a sink that reports a stream the upstream ended before the
+// reply finished as an error event of its protocol, instead of leaving the
+// client with a stream that just stops: truncated is the error End writes.
+type truncator interface{ truncated() *UpstreamError }
+
+// StreamError is returned by a StreamConverter's Flush when the stream it
+// converted ended with an error event of the client protocol (an upstream
+// error, a retryable reply failure, a cut stream): the events returned
+// with it, that error event among them, are to be written all the same, and
+// the request recorded as failed.
+type StreamError struct{ UpstreamError }
+
+func (e *StreamError) Error() string { return "stream ended with an error: " + e.UpstreamError.Error() }
+
+// Unwrap gives the upstream error, so errors.As finds *UpstreamError too.
+func (e *StreamError) Unwrap() error { return &e.UpstreamError }
+
+// failer is a Writer that reports the error event it wrote, nil when none.
+type failer interface{ failed() *UpstreamError }
+
+// answerer is a Writer that reports whether it wrote content: a block or
+// the reply's finish (HeadReporter).
+type answerer interface{ answered() bool }
+
 // batcher is a sink that writes one event per Write call (Gemini chunks).
 type batcher interface{ flush() []Event }
 
@@ -41,9 +65,11 @@ type writerCaps struct {
 type writerBase struct {
 	sink    sink
 	caps    writerCaps
+	failure *UpstreamError // the error event written, if any
 	opts    respOpts
 	b       msgBuilder
 	started bool // sink.start called
+	content bool // a block or the finish written (answerer)
 	done    bool
 	lost    losses
 }
@@ -82,6 +108,7 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 		if e == nil {
 			e = &UpstreamError{Message: "upstream error"}
 		}
+		w.failure = e
 		return w.sink.fail(e), nil
 	}
 	out := w.start()
@@ -93,6 +120,9 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 	}
 	if err := w.b.apply(d); err != nil {
 		return nil, err
+	}
+	if d.Op == DeltaBlockStart || d.Op == DeltaFinish {
+		w.content = true
 	}
 	switch d.Op {
 	case DeltaBlockStart:
@@ -138,11 +168,21 @@ func (w *writerBase) stopOpen() []Event {
 }
 
 func (w *writerBase) End() ([]Event, error) {
-	if !w.done {
+	if w.done {
+		return nil, nil
+	}
+	t, ok := w.sink.(truncator)
+	if !ok {
 		return nil, errNoFinish
 	}
-	return nil, nil
+	w.done = true
+	w.failure = t.truncated()
+	return append(w.start(), w.sink.fail(w.failure)...), nil
 }
+
+func (w *writerBase) failed() *UpstreamError { return w.failure }
+
+func (w *writerBase) answered() bool { return w.content }
 
 func (w *writerBase) JSON(m *Msg) ([]byte, error) {
 	if m == nil {
@@ -192,8 +232,17 @@ func (w *writerBase) noteBlock(i int, b *Block) {
 	}
 }
 
-// noteState records the reasoning state that never crosses protocols.
-func (w *writerBase) noteState(i int, b *Block) { w.lost.add(LossReasoning, w.src(i, b)) }
+// stateKeeper is a sink that carries some blocks' reasoning state to its
+// client (an Anthropic writer with a gts1 binding, CONVERT-MATRIX §9.10).
+type stateKeeper interface{ keepsState(b *Block) bool }
+
+// noteState records the reasoning state that does not cross protocols.
+func (w *writerBase) noteState(i int, b *Block) {
+	if k, ok := w.sink.(stateKeeper); ok && k.keepsState(b) {
+		return
+	}
+	w.lost.add(LossReasoning, w.src(i, b))
+}
 
 func (w *writerBase) src(i int, b *Block) string {
 	if b.Src == "" {

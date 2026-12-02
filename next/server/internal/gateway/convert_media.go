@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -21,15 +21,17 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
-// Media downloads for the conversions to Gemini, which take media inline
-// only (CONVERT-MATRIX §9.2, D6). The core fetches an http(s) URL itself:
+// Media downloads for the conversions to Gemini, which take http(s) media
+// inline only (CONVERT-MATRIX §9.2, D6; gs:// and Gemini Files API URIs go
+// as fileData without a download). The core fetches an http(s) URL itself:
 // never through the account's proxy, but through the process environment's
 // HTTP proxy when it names one (envProxy), else directly; through the SSRF
-// guard, at most
-// media_download_max_mb per file, each file within mediaDownloadTimeout
-// and the request's context. A request downloads each URL once, however
-// many account types or attempts convert it; a failed download fails
-// every conversion needing it, so those types cannot serve the request.
+// guard, at most media_download_max_mb per file, each file within
+// mediaDownloadTimeout and the request's context. A request downloads each
+// URL once, however many account types or attempts convert it. A failed
+// download does not fail the request: the conversion leaves that media out
+// (a loss) and the reason is logged here (mediaFetcher), never shown to the
+// API client.
 
 // mediaDownloadTimeout bounds one download (a variable for tests).
 var mediaDownloadTimeout = 60 * time.Second
@@ -38,9 +40,44 @@ var mediaDownloadTimeout = 60 * time.Second
 // downloads by URL. The downloader is set up on the first download: most
 // requests have nothing to download.
 func (c *call) mediaFetcher() convert.MediaFetcher {
-	return cachedMedia(func(ctx context.Context, url string) (string, string, error) {
+	return cachedMedia(logMediaFailure(func(ctx context.Context, url string) (string, string, error) {
 		return c.g.mediaDownloader(c.gw.mediaDownloadMaxBytes()).download(ctx, url)
-	})
+	}))
+}
+
+// logMediaFailure logs why a download failed (the SSRF guard refused it, it
+// is too large, a status, a network error): the conversion only records the
+// media as left out. The URL is logged without its query, which may carry a
+// signature, and so is the error (mediaLogError).
+func logMediaFailure(download convert.MediaFetcher) convert.MediaFetcher {
+	return func(ctx context.Context, url string) (string, string, error) {
+		mt, data, err := download(ctx, url)
+		if err != nil {
+			slog.WarnContext(ctx, "gateway: media download failed, media left out", "url", redactURL(url), "err", mediaLogError(err))
+		}
+		return mt, data, err
+	}
+}
+
+// mediaLogError is err's text for a log. A network error is a *url.Error
+// whose text holds the whole URL, query included: only its Op and Err are
+// kept.
+func mediaLogError(err error) string {
+	var uerr *neturl.Error
+	if errors.As(err, &uerr) {
+		return uerr.Op + ": " + uerr.Err.Error()
+	}
+	return err.Error()
+}
+
+// redactURL is url without its query, fragment and user info.
+func redactURL(url string) string {
+	u, err := neturl.Parse(url)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
 }
 
 // envProxy picks a download's proxy from HTTP_PROXY, HTTPS_PROXY and
@@ -147,9 +184,10 @@ func (d mediaDownloader) download(ctx context.Context, url string) (string, stri
 // address, which is the operator's (CONTRACTS §88.5).
 var errViaProxy = errors.New("connection through the proxy failed")
 
-// clientError is err, failing the request to hop, as the API client sees
-// it: a network error on a hop through the environment's proxy is logged
-// and replaced by errViaProxy; anything else is returned as is.
+// clientError is err, failing the request to hop, as callers outside the
+// download see it: a network error on a hop through the environment's
+// proxy is logged and replaced by errViaProxy; anything else is returned as
+// is.
 func (d mediaDownloader) clientError(ctx context.Context, hop string, err error) error {
 	var operr *net.OpError
 	if d.proxy == nil || !errors.As(err, &operr) {
@@ -162,16 +200,13 @@ func (d mediaDownloader) clientError(ctx context.Context, hop string, err error)
 	if p, _ := d.proxy(u); p == nil {
 		return err
 	}
-	slog.WarnContext(ctx, "gateway: media download through the environment's proxy failed", "url", hop, "err", err)
+	slog.WarnContext(ctx, "gateway: media download through the environment's proxy failed", "url", redactURL(hop), "err", mediaLogError(err))
 	return errViaProxy
 }
 
-// mediaExtTypes are media types by extension Go's table may lack.
-var mediaExtTypes = map[string]string{".heic": "image/heic", ".heif": "image/heif", ".webp": "image/webp"}
-
 // mediaType returns the type a server declared unless it is the generic
 // octet-stream; else the type the content sniffs as, else the one of the
-// URL's extension.
+// URL's extension (convert.MediaTypeByExtension).
 func mediaType(declared string, data []byte, urlPath string) string {
 	generic := func(t string) bool { return t == "" || strings.HasSuffix(t, "/octet-stream") }
 	parse := func(s string) string {
@@ -184,12 +219,5 @@ func mediaType(declared string, data []byte, urlPath string) string {
 	if t := parse(http.DetectContentType(data)); !generic(t) {
 		return t
 	}
-	ext := strings.ToLower(path.Ext(urlPath))
-	if t, ok := mediaExtTypes[ext]; ok {
-		return t
-	}
-	if t := parse(mime.TypeByExtension(ext)); t != "" {
-		return t
-	}
-	return "application/octet-stream"
+	return cmp.Or(convert.MediaTypeByExtension(urlPath), "application/octet-stream")
 }

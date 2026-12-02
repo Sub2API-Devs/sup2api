@@ -126,10 +126,15 @@ type Options struct {
 	Ctx context.Context
 	// Model is the client model (from the body, or the path for Gemini).
 	Model string
+	// UpstreamModel is the model the request goes upstream with: Model after
+	// the account's model mapping (CONTRACTS §18). Builders whose output
+	// depends on the upstream model's generation (Gemini thinkingConfig,
+	// media in function responses) read it; empty means Model.
+	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
-	// Fetch downloads media URLs; nil makes a conversion that needs a
-	// download fail with RequestError.
+	// Fetch downloads media URLs; with nil, media that needs a download is
+	// left out (a loss).
 	Fetch MediaFetcher
 	// ClaudeDefaultMaxTokens gives max_tokens for a request converted to
 	// Anthropic without an output limit (the gateway's claude_max_tokens
@@ -139,6 +144,15 @@ type Options struct {
 	// request is served on (manifest.AdaptOptions.Model): the chat model an
 	// image request is generated with (CONTRACTS §121.3).
 	AdaptModel string
+	// SignatureBinding is the gts1 binding (package gts1) of the Gemini
+	// account the request goes to, empty for any other upstream
+	// (CONVERT-MATRIX §9.10). An Anthropic client's reply carries the
+	// account's thought signatures under it, and its request replays the
+	// signatures issued under it.
+	SignatureBinding string
+	// NoSignatureReplay replays no signature: the retry after Gemini
+	// rejected one. Replies still carry the new ones.
+	NoSignatureReplay bool
 }
 
 // Converter converts between a client protocol (From) and an upstream
@@ -175,6 +189,20 @@ type StreamConverter interface {
 	// Flush is called once when the upstream stream ended (normally or
 	// not) and returns any trailing client events.
 	Flush() ([]Event, error)
+}
+
+// HeadReporter is implemented by a StreamConverter that can tell, while
+// the gateway holds the head of a stream to fail over (CONVERT-MATRIX
+// §9.5), whether the events it produced so far carry an answer and whether
+// the stream failed before one. Content is a block of any kind - text,
+// reasoning, a tool call, an image - or the reply's finish; the opening
+// event (message_start), usage and keepalives are not. Reasoning counts,
+// so a hold never delays the first thinking delta.
+type HeadReporter interface {
+	// Answered reports whether content has been produced.
+	Answered() bool
+	// Failed is the upstream error the stream ended with, nil when none.
+	Failed() *UpstreamError
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists

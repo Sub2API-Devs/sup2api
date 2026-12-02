@@ -30,6 +30,10 @@ type respOpts struct {
 	// upstream wrapped as functions taking {"input": string}; their calls
 	// are unwrapped before the writer sees them.
 	customTools map[string]bool
+	// signatureBinding is the gts1 binding an Anthropic writer carries the
+	// upstream's Gemini thought signatures under (Options.SignatureBinding);
+	// empty: they are dropped.
+	signatureBinding string
 }
 
 // readers and writers are the IR reader of each upstream protocol and the
@@ -180,7 +184,29 @@ func (s *pairStream) Flush() ([]Event, error) {
 		return nil, err
 	}
 	end, err := s.w.End()
-	return append(out, end...), err
+	out = append(out, end...)
+	if err != nil {
+		return out, err
+	}
+	if f, ok := s.w.(failer); ok && f.failed() != nil {
+		return out, &StreamError{UpstreamError: *f.failed()}
+	}
+	return out, nil
+}
+
+// Answered implements HeadReporter for a writer that reports its content;
+// one that does not is taken as answered, so it is never held.
+func (s *pairStream) Answered() bool {
+	a, ok := s.w.(answerer)
+	return !ok || a.answered()
+}
+
+// Failed implements HeadReporter.
+func (s *pairStream) Failed() *UpstreamError {
+	if f, ok := s.w.(failer); ok {
+		return f.failed()
+	}
+	return nil
 }
 
 // customInput returns the input of a custom tool call that went upstream

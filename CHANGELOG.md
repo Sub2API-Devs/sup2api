@@ -8,6 +8,32 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 核心：Anthropic 客户端直连 Gemini 账号，请求侧整形、媒体与 thinking，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
+
+- **直连**：`anthropic.messages` → `gemini.generate` / `gemini.stream_generate` 注册为直连转换（等级 fair），不再经 `openai.responses` 两跳组合。`top_k`、`stop_sequences`、`tool_result.is_error` 能到达 Gemini；消息 id 由 `msg_resp_<responseId>` 变为 `msg_<responseId>`；使用记录里的损失路径不再带 `1:` 前缀。
+- **Gemini 结束原因**（所有经 Gemini 上游的客户端协议同样生效）：
+  - `MAX_TOKENS` → `max_tokens`；`OTHER` 与 `FINISH_REASON_UNSPECIFIED` → `end_turn`；安全类（`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY` 等）和 `promptFeedback.blockReason` → `refusal`，不重试；没有任何内容时补一句说明拦截原因的文字，非流式仍返回 200。
+  - `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE` 算可重试的上游错误。
+  - **空回复也算可重试的上游错误**：`STOP`、`OTHER` 结束但没有文本、工具调用或图片，**只有 thinking 也算空回复**。这个判定在通用的 Gemini 读取逻辑里，**经 Gemini 账号的 OpenAI chat / responses 客户端也会收到错误**，不再是一条空的正常结束。
+  - **还没写出内容时换号重试**（CONTRACTS §138.5）：经转换的 Gemini 回答在转换器写出第一个内容（正文、推理、工具调用、图片的块，或回复结束）之前由网关扣住；这期间出现可重试错误、上游流内错误或流在内容前结束，按上游 HTTP 错误（可重试的为 502 `UNAVAILABLE`）交给插件分类，故障策略换号重试，客户端只看到成功的那次回答；非流式回答先整体转换，可重试错误同样换号。所有账号都失败时，Anthropic 客户端收到 HTTP 502 `{"type":"error","error":{"type":"overloaded_error",…}}`，不再是 200 的 SSE。推理算内容：已经开始输出 thinking 的回复不再换号。promptFeedback 拦截仍按 `refusal` 返回，不重试。
+  - 来不及换号时（已经写出内容）：流式回答以错误事件结束，内容块之前是 `overloaded_error`，之后是 `api_error`，不发 `message_stop`，使用记录记为失败。
+- **流错误**：Anthropic 客户端遇到上游流中途出错时，按上游 HTTP 码给出错误类型（400 invalid_request_error、401 authentication_error、403 permission_error、404 not_found_error、413 request_too_large、429 rate_limit_error、500 api_error、503/529 overloaded_error），没有码时按 Gemini 的状态名映射，以前一律是 `api_error`。上游流没有结束标记就断开或为空时，Anthropic 客户端会收到 `event: error`（空流先补 `message_start`），以前流直接结束。
+- **使用记录**：转换后的流只要以 error 事件结束（上游错误、可重试失败、流被截断），这次请求就记为失败（`upstream_error`），并打 Warn 日志 `gateway: converted stream ended with an error`。以前截断流会被记成成功。
+- **用量**：Gemini 首块带 `usageMetadata` 时，`message_start` 里就有真实的 `input_tokens`（已扣除缓存）和 `cache_read_input_tokens`；只带用量的结尾帧也会计入最终 `message_delta`。
+- **工具调用 id**：上游没有 `responseId` 时，合成的调用 id 用随机种子生成，不同回复之间不会再重复。
+- **请求侧**：`parseAnthropicRequest` → `buildGeminiRequest` 组成上面的直连 pair；`tool_result.is_error` → `functionResponse.response.error`、`top_k` / `stop_sequences` 直达 `generationConfig`；`thinking.budget_tokens` 透传并夹到模型范围，`thinking.type: disabled` 时 2.x 给 0（Pro 128）。
+- **按上游模型判代际**：`Options.UpstreamModel` 由网关在账号模型映射后传入，Gemini 代际判断用它。
+- **历史整形**（所有到 Gemini 的转换）：首条 model 前补 user 回合；未回答的 `functionCall` 补合成错误结果；同一调用多次回答只留第一次；分散的并行结果合并；孤立结果转成 user 文本（记 other 损失），不再丢弃；user/model 严格交替，补的文本固定。
+- **占位签名**改为 `skip_thought_signature_validator`；部件带恢复出的签名时写原签名。
+- **Gemini 签名往返（gts1，与 new-api 同一格式）**：Anthropic 客户端经 Gemini 账号时，Gemini 的 `thoughtSignature` 编进回复：函数调用的签名进 `tool_use.id`（`<id>__gts1_<binding>_<len>_<P>`），thought 的签名进 thinking 块 `signature`（`gts1.<binding>.<P>`），文本的签名进紧跟文本的空 thinking 块；超过 2048 字节不编码。下一轮请求还原 id，签名只回放给签发它的账号（binding = HMAC(`SUB2API_MASTER_KEY`, `"gts1:"+账号 id`) 前 8 位）。Gemini 以签名无效回 400 时，不回放签名在同一账号重发一次（CONTRACTS §141.6）。发往非 Gemini 上游（原生 Anthropic 或其他转换）的请求先清洗 gts1：id 还原、gts1 thinking 块删除、删空的消息删除，工具循环里最后一个 assistant 回合因此没有 thinking 块时本次关闭手动 thinking（CONVERT-MATRIX §9.10）。
+- **媒体**：http(s) URL 仍由核心下载后内联；只有 `gs://` 与 Gemini Files API URI（解析后精确比对 host）写 `fileData`。下载失败、`gs://` 推不出类型、MIME 不受支持（如 `.png` 地址返回 `text/html`、gif）时只丢该块并记损失，不再让请求 400（OpenAI → Gemini 同样如此，golden `media_download_failed`、`media_unsupported` 随之更新）；user 回合的部件全被丢掉时补 `[unsupported media omitted]`。MIME 推断改用固定扩展名表，下载报告的类型只在为空或通用类型时才回退到声明类型、扩展名；Anthropic URL document 默认 `application/pdf`；扩展名表含 Gemini 支持的音视频（mp3、wav、flac、mp4、webm 等），以 octet-stream 下发的音视频也能内联。下载失败的原因（SSRF 拦截、超过大小上限、HTTP 状态码等）记 Warn 日志 `gateway: media download failed, media left out`，URL 去掉查询串和用户信息；网络错误只记操作与底层原因，不带含查询串的完整 URL；原因不返回给客户端。
+- **thinking**：Gemini 1.x、2.0 不发 `thinkingConfig`（effort 与 disabled 两条路径）；版本解析 `gemini-<主>.<次>`，解析不出时 `-latest` 别名按 3.x，Gemma 与自定义名按 2.5。对 1.x、2.0 传 `reasoning_effort: "none"` 是无操作，不记 reasoning 损失（strict 策略不再因此拒绝）。转换结果按上游模型分槽缓存，交替挑选不同映射模型的账号不重复转换；钩子改写请求体后丢弃旧请求体的各槽。见 CONVERT-MATRIX §3.2、§9.2、§9.4、§9.9、D6、D8。
+
+#### 核心：Anthropic 客户端经协议转换收到的上游 HTTP 错误改用 Anthropic 格式（无迁移，可滚动；CONTRACTS §「client_error_code」2026-12-02 更新）
+
+- Anthropic 端点（`/v1/messages` 等）的请求经转换路由发往 Gemini 等其他协议的上游时，上游返回的 HTTP 错误不再原样透传 Gemini 格式的错误体，改为 `{"type":"error","error":{"type","message","code"}}`。`type` 按 Google 的 `status` 或 HTTP 状态映射，`message` 保留上游原文，`code` 为 Google 的 status 名。Google 的 `RetryInfo` 换算成 `Retry-After` 响应头。这样 Anthropic SDK 和 Claude Code 能读出错误类型，按类型做重试和退避。
+- 同协议路由和其他错误格式的端点照旧原样透传。重试、换号和账号状态的判断不受影响。
+
 #### 控制台账号列表可按账号 ID 搜索（核心 + 控制台；无迁移，可滚动）
 
 - **按 ID 搜索**：`GET /accounts` 与 `GET /accounts/type-counts` 的 `q` 是纯数字（可带一个前导 `#`，与日志页显示的 `#12` 一致）且能解析成 int64 时，除名称外还匹配账号 ID，ID 精确命中的账号排在第一位，分页后也不会被挤到后面；非数字的 `q` 仍只搜名称。搜索框提示改为“搜索账号名称或 ID”。见 CONTRACTS 账号列表接口表（`GET /accounts` 的 `q`）。

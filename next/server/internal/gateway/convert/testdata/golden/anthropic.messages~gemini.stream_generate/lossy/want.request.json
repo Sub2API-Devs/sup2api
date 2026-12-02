@@ -12,7 +12,7 @@
       "parts": [
         {
           "text": "Seen.",
-          "thoughtSignature": "context_engineering_is_the_way_to_go"
+          "thoughtSignature": "skip_thought_signature_validator"
         }
       ],
       "role": "model"
@@ -27,7 +27,8 @@
     }
   ],
   "generationConfig": {
-    "maxOutputTokens": 128
+    "maxOutputTokens": 128,
+    "topK": 40
   },
   "tools": [
     {

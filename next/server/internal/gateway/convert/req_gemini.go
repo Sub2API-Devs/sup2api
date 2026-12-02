@@ -1,13 +1,16 @@
 package convert
 
 import (
+	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"mime"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // The request side of the conversions to Gemini generateContent
@@ -16,9 +19,12 @@ import (
 // the endpoint decides streaming and the body carries no model.
 
 // thoughtSignatureBypass is the thoughtSignature Google documents for
-// model turns Gemini did not produce; Gemini 3 rejects a function call
-// without a signature in the current turn (CONVERT-MATRIX §3.2).
-const thoughtSignatureBypass = "context_engineering_is_the_way_to_go"
+// model turns Gemini did not produce, on both the Gemini API and Vertex AI
+// (ai.google.dev/gemini-api/docs/thought-signatures,
+// cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures);
+// Gemini 3 rejects a function call without a signature in the current turn
+// (CONVERT-MATRIX §3.2).
+const thoughtSignatureBypass = "skip_thought_signature_validator"
 
 // geminiStopLimit is the most stop sequences Gemini accepts.
 const geminiStopLimit = 5
@@ -27,6 +33,31 @@ const geminiStopLimit = 5
 // and video/* (CONVERT-MATRIX §9.2).
 var geminiMediaTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/heic": true,
 	"image/heif": true, "application/pdf": true, "text/plain": true}
+
+// genericMediaTypes are reported media types that say nothing about the
+// content.
+var genericMediaTypes = []string{"", "application/octet-stream", "binary/octet-stream", "application/binary", "application/unknown"}
+
+// mediaExtTypes are the media types of file extensions: a fixed table, the
+// system MIME database differs from host to host.
+var mediaExtTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+	".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif",
+	".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain",
+	// Audio and video Gemini takes (ai.google.dev/gemini-api/docs/audio,
+	// /video).
+	".wav": "audio/wav", ".mp3": "audio/mp3", ".aiff": "audio/aiff", ".aac": "audio/aac", ".ogg": "audio/ogg",
+	".flac": "audio/flac", ".mp4": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpg", ".mov": "video/mov",
+	".avi": "video/avi", ".flv": "video/x-flv", ".webm": "video/webm", ".wmv": "video/wmv", ".3gp": "video/3gpp"}
+
+// MediaTypeByExtension returns the media type the extension of a URL path
+// names, "" when it names none.
+func MediaTypeByExtension(urlPath string) string {
+	return mediaExtTypes[strings.ToLower(path.Ext(urlPath))]
+}
+
+// mediaOmittedText stands for a user turn whose media were all left out:
+// Gemini rejects a turn without parts.
+const mediaOmittedText = "[unsupported media omitted]"
 
 func geminiMediaSupported(mt string) bool {
 	return geminiMediaTypes[mt] || strings.HasPrefix(mt, "audio/") || strings.HasPrefix(mt, "video/")
@@ -55,7 +86,8 @@ type geminiBuilder struct {
 
 func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	b := &geminiBuilder{c: c, opt: opt, l: l, callNames: map[string]string{}}
-	if err := b.conversation(); err != nil {
+	b.replaySignatures()
+	if err := b.conversation(shapeGeminiHistory(c.msgs, l)); err != nil {
 		return nil, err
 	}
 	if len(b.contents) == 0 {
@@ -70,6 +102,45 @@ func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 		out["generationConfig"] = gc
 	}
 	return out, nil
+}
+
+// replaySignatures reads the gts1 values of an Anthropic client's history
+// (CONVERT-MATRIX §9.10): tool call and result ids get their original id
+// back, and a signature issued under the request's binding goes back on its
+// part. One of another account, or any on the retry after Gemini rejected
+// one (NoSignatureReplay), is dropped; signTurn then writes the bypass.
+func (b *geminiBuilder) replaySignatures() {
+	for _, m := range b.c.msgs {
+		for i := range m.parts {
+			b.replaySignature(&m.parts[i])
+		}
+	}
+}
+
+func (b *geminiBuilder) replaySignature(p *canonPart) {
+	switch p.kind {
+	case partToolCall:
+		if s, ok := gts1.DecodeToolID(p.call.id); ok {
+			p.call.id = s.ID
+			if p.signature == "" {
+				p.signature = b.replayed(s)
+			}
+		}
+	case partToolResult:
+		p.result.id = gts1.RestoreToolID(p.result.id)
+	}
+	if s, ok := gts1.DecodeThinkingSignature(p.gts1); ok && p.signature == "" {
+		p.signature = b.replayed(s)
+	}
+}
+
+// replayed is the signature a decoded gts1 value gives back upstream: only
+// the account that issued it can read it.
+func (b *geminiBuilder) replayed(s gts1.Signed) string {
+	if b.opt.NoSignatureReplay || b.opt.SignatureBinding == "" || s.Binding != b.opt.SignatureBinding {
+		return ""
+	}
+	return s.Signature
 }
 
 // system collects the system prompt and every system or developer message
@@ -114,15 +185,21 @@ func (b *geminiBuilder) dropCache(p canonPart) {
 	}
 }
 
-// conversation writes the messages as contents: assistant turns as role
-// model, tool results as functionResponse parts of a user turn;
-// consecutive messages of one role share a turn. Every model turn is
-// signed with the bypass thoughtSignature.
-func (b *geminiBuilder) conversation() error {
-	for _, m := range b.c.msgs {
-		if m.isSystem() {
-			continue
-		}
+// model is the model the request goes upstream with: the account's
+// mapped model when the gateway gave it, else the client's.
+func (b *geminiBuilder) model() string {
+	if b.opt.UpstreamModel != "" {
+		return b.opt.UpstreamModel
+	}
+	return b.c.model
+}
+
+// conversation writes the turns (shapeGeminiHistory) as contents: assistant
+// turns as role model, tool results as functionResponse parts of a user
+// turn. Every model turn without a restored signature is signed with the
+// bypass thoughtSignature.
+func (b *geminiBuilder) conversation(turns []canonMsg) error {
+	for _, m := range turns {
 		var parts []jobject
 		for _, p := range m.parts {
 			ps, err := b.part(p, m.role)
@@ -130,6 +207,9 @@ func (b *geminiBuilder) conversation() error {
 				return err
 			}
 			parts = append(parts, ps...)
+		}
+		if len(parts) == 0 && m.role == roleUser && slices.ContainsFunc(m.parts, canonPart.isMedia) {
+			parts = textParts(mediaOmittedText)
 		}
 		role := roleUser
 		if m.role == roleAssistant {
@@ -157,7 +237,8 @@ func (b *geminiBuilder) appendContent(role string, parts []jobject) {
 }
 
 // signTurn writes the bypass thoughtSignature on the first function call
-// of a model turn, else on its first text part.
+// of a model turn, else on its first text part, unless that part carries a
+// restored signature.
 func signTurn(parts []jobject) {
 	has := func(key string) func(jobject) bool {
 		return func(p jobject) bool { _, ok := p[key]; return ok }
@@ -166,7 +247,10 @@ func signTurn(parts []jobject) {
 	if i < 0 {
 		i = slices.IndexFunc(parts, has("text"))
 	}
-	if i >= 0 {
+	if i < 0 {
+		return
+	}
+	if _, signed := parts[i]["thoughtSignature"]; !signed {
 		parts[i]["thoughtSignature"] = thoughtSignatureBypass
 	}
 }
@@ -179,14 +263,14 @@ func (b *geminiBuilder) part(p canonPart, role string) ([]jobject, error) {
 		if role == roleUser {
 			return userTextParts(p.text), nil
 		}
-		return textParts(p.text), nil
+		return signed(textParts(p.text), p.signature), nil
 	case partRefusal:
 		return textParts(p.text), nil
 	case partImage, partFile:
 		o, err := b.media(p)
 		return someParts(o), err
 	case partToolCall:
-		return []jobject{b.functionCall(p)}, nil
+		return signed([]jobject{b.functionCall(p)}, p.signature), nil
 	case partToolResult:
 		o, err := b.functionResponse(p)
 		return someParts(o), err
@@ -200,6 +284,14 @@ func textParts(text string) []jobject {
 		return nil
 	}
 	return []jobject{{"text": text}}
+}
+
+// signed writes a restored thoughtSignature on the first of parts.
+func signed(parts []jobject, signature string) []jobject {
+	if signature != "" && len(parts) > 0 {
+		parts[0]["thoughtSignature"] = signature
+	}
+	return parts
 }
 
 func someParts(o jobject) []jobject {
@@ -243,50 +335,95 @@ func mediaType(mt string) string {
 	return strings.ToLower(strings.TrimSpace(mt))
 }
 
-// media writes an image or a file as inline data, nil when it is left
-// out: a file id names an OpenAI file Gemini does not know. A filename is
-// a label Gemini has no field for, not content; it is not kept.
+// media writes an image or a file: a data URL as inline data, an http(s)
+// URL downloaded through Options.Fetch as inline data (CONVERT-MATRIX D6),
+// a gs:// or Gemini Files API URI as file data Gemini reads itself. It is
+// nil when left out (a loss) rather than failing the request, whose history
+// would carry it on every turn: a file id names an OpenAI file Gemini does
+// not know, a download fails, or Gemini does not accept the media type. A
+// filename is a label Gemini has no field for, not content; it is not kept.
 func (b *geminiBuilder) media(p canonPart) (jobject, error) {
 	if p.detail != nil {
 		b.l.add(LossImage, p.detail.path)
 	}
-	src := p.url
-	if p.data != "" {
-		src = p.data
+	src := cmp.Or(p.data, p.url)
+	if strings.HasPrefix(src, "data:") {
+		mt, data, ok := parseDataURL(src)
+		if !ok {
+			return nil, cfail(p.path, "invalid data URL")
+		}
+		return b.inlineMedia(p, mediaType(mt), data), nil
 	}
-	if !isHTTPURL(src) && !strings.HasPrefix(src, "data:") {
-		b.l.add(partLossCategory(p), p.path)
-		return nil, nil
+	u, err := url.Parse(src)
+	switch {
+	case err != nil:
+	case geminiFileURI(u):
+		return b.fileData(p, src, u), nil
+	case u.Scheme == "http" || u.Scheme == "https":
+		return b.download(p, src, u), nil
 	}
-	mt, data, err := b.inline(src)
-	if err != nil {
-		return nil, cfail(p.path, err.Error())
-	}
-	return inlineDataPart(mt, data), nil
+	return b.drop(p), nil
 }
 
-// inline returns the media type and base64 data of a data URL, or of an
-// http(s) URL downloaded through Options.Fetch (CONVERT-MATRIX D6). Media
-// that cannot be fetched or that Gemini does not accept cannot be
-// converted.
-func (b *geminiBuilder) inline(url string) (string, string, error) {
-	mt, data, ok := parseDataURL(url)
-	switch {
-	case ok:
-	case !isHTTPURL(url):
-		return "", "", errors.New("invalid data URL")
-	case b.opt.Fetch == nil:
-		return "", "", fmt.Errorf("media %s cannot be downloaded", url)
-	default:
-		var err error
-		if mt, data, err = b.opt.Fetch(b.ctx(), url); err != nil {
-			return "", "", fmt.Errorf("downloading media %s: %v", url, err)
-		}
+// geminiFileURI reports a URI Gemini reads itself: gs:// or a Gemini Files
+// API file. The host is compared exactly, so a look-alike host such as
+// generativelanguage.googleapis.com.example.com is an ordinary URL.
+func geminiFileURI(u *url.URL) bool {
+	if u.Scheme == "gs" {
+		return u.Host != ""
 	}
-	if mt = mediaType(mt); !geminiMediaSupported(mt) {
-		return "", "", fmt.Errorf("media type %q is not supported by Gemini", mt)
+	return u.Scheme == "https" && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") &&
+		strings.Contains(u.Path, "/files/")
+}
+
+// fileData writes a gs:// or Files API URI as file data, typed by the
+// declared type, else the extension. A Files API file carries its type; a
+// gs:// URI of no known type is left out (Vertex AI requires the type).
+func (b *geminiBuilder) fileData(p canonPart, uri string, u *url.URL) jobject {
+	fd := jobject{"fileUri": uri}
+	mt := cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+	if mt == "" && u.Scheme != "gs" {
+		return jobject{"fileData": fd}
 	}
-	return mt, data, nil
+	if !geminiMediaSupported(mt) {
+		return b.drop(p)
+	}
+	fd["mimeType"] = mt
+	return jobject{"fileData": fd}
+}
+
+// download inlines media at an http(s) URL. The type the download reports
+// wins unless it is missing or generic; then the declared type, then the
+// extension's. A specific type Gemini does not take (an HTML login page
+// behind a .png URL, a GIF) is left out, not relabelled.
+func (b *geminiBuilder) download(p canonPart, src string, u *url.URL) jobject {
+	if b.opt.Fetch == nil {
+		return b.drop(p)
+	}
+	got, data, err := b.opt.Fetch(b.ctx(), src)
+	if err != nil {
+		return b.drop(p)
+	}
+	mt := mediaType(got)
+	if slices.Contains(genericMediaTypes, mt) {
+		mt = cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+	}
+	return b.inlineMedia(p, mt, data)
+}
+
+// inlineMedia is media of type mt as inline data, left out when Gemini does
+// not accept mt.
+func (b *geminiBuilder) inlineMedia(p canonPart, mt, data string) jobject {
+	if !geminiMediaSupported(mt) {
+		return b.drop(p)
+	}
+	return inlineDataPart(mt, data)
+}
+
+// drop records media left out as a loss.
+func (b *geminiBuilder) drop(p canonPart) jobject {
+	b.l.add(partLossCategory(p), p.path)
+	return nil
 }
 
 func (b *geminiBuilder) ctx() context.Context {
@@ -327,8 +464,9 @@ func (b *geminiBuilder) markCustom(name string) {
 	b.c.resp.customTools[name] = true
 }
 
-// functionResponse writes a tool result, named by its call; a result of no
-// call in the request is a tool loss. Text that is a JSON object is the
+// functionResponse writes a tool result, named by its call
+// (shapeGeminiHistory pairs every result left as a result with a call of
+// the model turn before; one of no call is a tool loss). Text that is a JSON object is the
 // response as is, other text {"output": text}, an error {"error": text}.
 // Images and files go inline as response parts on Gemini 3 and later.
 func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
@@ -345,7 +483,7 @@ func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
 		switch {
 		case part.kind == partText || part.kind == partRefusal:
 			text = append(text, part.text)
-		case (part.kind == partImage || part.kind == partFile) && !geminiLegacy(b.c.model):
+		case part.isMedia() && !geminiLegacy(b.model()):
 			o, err := b.media(part)
 			if err != nil {
 				return nil, err
@@ -396,7 +534,7 @@ func (b *geminiBuilder) generationConfig() jobject {
 	b.format(gc)
 	// A client asking for reasoning or its summary sees the thoughts.
 	_, summary := c.take("reasoning_summary")
-	if t := geminiThinking(c.model, c.reasoning, summary || c.reasoning != nil, b.l); t != nil {
+	if t := geminiThinking(b.model(), c.reasoning, c.thinkingOff, summary || c.reasoning != nil, b.l); t != nil {
 		gc["thinkingConfig"] = t
 	}
 	return gc

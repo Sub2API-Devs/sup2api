@@ -221,6 +221,9 @@ type fakeConv struct {
 	respErr  error
 	losses   []convert.Loss // reported by every bound converter
 	prepares int
+	// failWith ends a stream with an error event and a *StreamError of it,
+	// and a JSON reply with a *RetryableError of it.
+	failWith *convert.UpstreamError
 }
 
 func (f *fakeConv) From() string         { return f.from }
@@ -246,6 +249,9 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 	if f.respErr != nil {
 		return nil, f.respErr
 	}
+	if f.failWith != nil {
+		return nil, &convert.RetryableError{UpstreamError: *f.failWith}
+	}
 	if !gjson.ValidBytes(b) {
 		return nil, errors.New("bad upstream json")
 	}
@@ -253,9 +259,12 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 		"content": []any{map[string]any{"type": "text", "text": gjson.GetBytes(b, "q_text").String()}}})
 }
 
-func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{} }
+func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{failWith: f.failWith} }
 
-type fakeConvStream struct{ started bool }
+type fakeConvStream struct {
+	started  bool
+	failWith *convert.UpstreamError
+}
 
 func ev(name string, v any) convert.Event {
 	b, _ := json.Marshal(v)
@@ -283,6 +292,10 @@ func (s *fakeConvStream) Event(in convert.Event) ([]convert.Event, error) {
 }
 
 func (s *fakeConvStream) Flush() ([]convert.Event, error) {
+	if e := s.failWith; e != nil {
+		return []convert.Event{ev("error", map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": e.Message}})},
+			&convert.StreamError{UpstreamError: *e}
+	}
 	return []convert.Event{ev("message_stop", map[string]any{"type": "message_stop"})}, nil
 }
 
@@ -297,6 +310,8 @@ type qUpstream struct {
 	status int
 	// text replaces "hello" in a non-streaming answer.
 	text string
+	// errBody replaces {"q_error":"boom"} in an error answer.
+	errBody string
 }
 
 func newQUpstream(t *testing.T) *qUpstream {
@@ -305,7 +320,7 @@ func newQUpstream(t *testing.T) *qUpstream {
 		b, _ := io.ReadAll(r.Body)
 		q.mu.Lock()
 		q.bodies = append(q.bodies, b)
-		status, text := q.status, q.text
+		status, text, errBody := q.status, q.text, q.errBody
 		q.mu.Unlock()
 		if text == "" {
 			text = "hello"
@@ -313,7 +328,10 @@ func newQUpstream(t *testing.T) *qUpstream {
 		if status != 0 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"q_error":"boom"}`))
+			if errBody == "" {
+				errBody = `{"q_error":"boom"}`
+			}
+			_, _ = w.Write([]byte(errBody))
 			return
 		}
 		if !gjson.GetBytes(b, "q_stream").Bool() {
@@ -463,11 +481,13 @@ func TestConvertedStream(t *testing.T) {
 }
 
 func TestConvertedErrors(t *testing.T) {
-	// Error responses remain upstream bytes even on a converted route.
+	// An Anthropic client gets a converted route's error in Anthropic's
+	// envelope, the upstream body as its message when it names none.
 	e, q, qp := convEnv(t, nil)
 	q.status = 400
 	r := e.messages(body(testModel, false))
-	if r.status != 400 || string(r.body) != `{"q_error":"boom"}` {
+	if r.status != 400 || r.json().Get("type").String() != "error" || r.json().Get("error.type").String() != "invalid_request_error" ||
+		r.json().Get("error.message").String() != `{"q_error":"boom"}` {
 		t.Fatalf("converted 400: %d %s", r.status, r.body)
 	}
 	if c := qp.classify[0]; c.GetMeta().GetProtocol() != "q.chat" || !strings.Contains(string(c.GetBodyPrefix()), "q_error") {
@@ -481,6 +501,28 @@ func TestConvertedErrors(t *testing.T) {
 		t.Fatalf("failover from converted: %d %v", r.status, e.up.keys())
 	}
 	if rec := e.record(); rec.UpstreamProtocol != "anthropic.messages" || rec.AccountType != "apikey" {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+// A Google error body on a converted route reaches an Anthropic client
+// wrapped, its message and status kept; the plugin classified the attempt on
+// the upstream's own status and body, and the usage record keeps its message.
+func TestConvertedGoogleErrorWrapped(t *testing.T) {
+	e, q, qp := convEnv(t, nil)
+	q.status = 400
+	q.errBody = `{"error":{"code":400,"message":"Unable to process input image.","status":"INVALID_ARGUMENT"}}`
+	r := e.messages(body(testModel, false))
+	j := r.json()
+	if r.status != 400 || j.Get("type").String() != "error" || j.Get("error.type").String() != "invalid_request_error" ||
+		j.Get("error.message").String() != "Unable to process input image." || j.Get("error.code").String() != "INVALID_ARGUMENT" ||
+		!strings.HasPrefix(r.header.Get("Content-Type"), "application/json") {
+		t.Fatalf("wrapped: %d %s", r.status, r.body)
+	}
+	if c := qp.classify[0]; c.GetStatus() != 400 || string(c.GetBodyPrefix()) != q.errBody {
+		t.Fatalf("classify %+v", c)
+	}
+	if rec := e.record(); rec.StatusCode != 400 || rec.ErrorMessage != "Unable to process input image." {
 		t.Fatalf("record %+v", rec)
 	}
 }

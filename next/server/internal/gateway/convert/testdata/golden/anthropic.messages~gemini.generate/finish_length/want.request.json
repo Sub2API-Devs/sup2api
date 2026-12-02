@@ -10,6 +10,6 @@
     }
   ],
   "generationConfig": {
-    "maxOutputTokens": 16
+    "maxOutputTokens": 8
   }
 }

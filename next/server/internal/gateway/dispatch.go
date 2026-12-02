@@ -575,9 +575,9 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	}
 	// The request was converted for the route when the account was picked;
 	// the body is final by then, so this only reads that result.
-	upBody := c.body
+	upBody := c.bodyFor(ctx, rt)
 	if rt.conv != nil {
-		if !c.prepareRoute(ctx, rt) {
+		if !c.prepareRoute(ctx, rt, ref) {
 			return unavailable("request conversion failed", rt.prepared.err)
 		}
 		upBody = rt.body
@@ -828,6 +828,9 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	if res, failed := c.holdStreamHead(ctx, uctx, x, resp); failed {
 		return res
 	}
+	if res, failed := c.holdConvertedHead(ctx, uctx, x, resp); failed {
+		return res
+	}
 	if w := x.waited; w != nil {
 		return w.answer(ctx, resp)
 	}
@@ -865,7 +868,7 @@ func (c *call) upstreamFailure(ctx context.Context, x *execution, status int, he
 		c.recordTaskFailure(ctx, status, raw, "upstream rejected task submission")
 		res.kind = attemptReturn
 	}
-	c.preserveHTTPError(res.err, status, header, body)
+	c.preserveHTTPError(res.err, status, header, body, x.rt.conv != nil)
 	return res
 }
 
@@ -896,7 +899,7 @@ const (
 // status) is the policy's alone: there is no answer for the plugin to read.
 func (c *call) classify(ctx context.Context, rt *typeRoute, acct *pluginv1.Account,
 	status int, header http.Header, body []byte, transportErr string) attemptResult {
-	if c.recoverUnauthorized(ctx, rt, acct, status) {
+	if c.recoverUnauthorized(ctx, rt, acct, status) || c.retryRejectedSignature(ctx, rt, acct, status, body) {
 		return attemptResult{kind: attemptRecovered}
 	}
 	var cls *pluginv1.ClassifyErrorResponse

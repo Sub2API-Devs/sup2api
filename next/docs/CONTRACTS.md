@@ -1938,6 +1938,14 @@ message RankedAccount {
 
 **2026-10-19 更新（Core 0.1.168）：以下插件错误码规则只用于本系统生成的错误结构。收到真实上游 HTTP 错误时，最终响应的状态（插件给出 400–599 的 `client_status` 时用它，§139）、Content-Type 和正文原样传给客户端，不新增/替换 code，不因插件分类或协议转换重新包装 JSON；空正文、HTML、文本、非 UTF-8 和超长正文同样保留。分类仍用于重试及账号效果。Core 的 64 KiB 限制现在仅用于分类/诊断前缀，完整大错误体写私有临时文件，调用结束清理；读取不完整等本地转发失败才生成自己的错误。用量日志独立提取真实 message，不用调度原因替代它；数据库不接受的字节只在诊断中转义。**
 
+**2026-12-02 更新（讨论串 #14，用户决定 D4）：Anthropic 客户端经协议转换的路由收到上游 HTTP 错误时，按 Anthropic 格式包装**（`gateway/upstream_error.go` 的 `wrapAnthropicHTTPError`）。触发条件是端点 `errorFormat` 为 `anthropic`，并且这次尝试的路由做了协议转换（例如上游是 Gemini）。不满足条件时（同协议路由，或其他错误格式）仍按上一段原样透传。包装规则：
+- 响应状态不变（上游状态；插件给了 `client_status` 时用插件的，§139）。正文为 `{"type":"error","error":{"type","message","code"}}`，Content-Type 为 `application/json`。
+- `error.type` 先看 Google 错误体里的 `error.status`：`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` → `invalid_request_error`；`UNAUTHENTICATED` → `authentication_error`；`PERMISSION_DENIED` → `permission_error`；`NOT_FOUND` → `not_found_error`；`RESOURCE_EXHAUSTED` → `rate_limit_error`；`INTERNAL`、`UNKNOWN`、`DEADLINE_EXCEEDED` → `api_error`；`UNAVAILABLE` → `overloaded_error`。没有 status 或 status 不在表里时按 HTTP 状态判断：400 `invalid_request_error`、401 `authentication_error`、402 `billing_error`、403 `permission_error`、404 `not_found_error`、413 `request_too_large`、429 `rate_limit_error`、503 和 529 `overloaded_error`，其他 5xx 为 `api_error`。
+- `error.message` 取上游错误体自己的 message（`error.message`、`message`、字符串形式的 `error`；错误体是数组时取第一项）。取不到时（非 JSON，或结构不认识），填去掉首尾空白的原始正文（最多为诊断前缀的 64 KiB）；正文为空时填 `upstream returned HTTP <状态>`。
+- `error.code`：插件给了 `client_error_code` 时用插件的，否则用 Google 的 status 名，两者都没有时为 `upstream_error`。
+- Google 错误体的 `google.rpc.RetryInfo.retryDelay` 换算成 `Retry-After` 响应头（秒，向上取整）。上游自己带了 `Retry-After` 时保持原样。
+- 重试、换号、账号冷却和禁用、失败策略都在包装之前，按上游的原始状态和原始正文判断，包装不影响这些决定；使用记录的 `error_message` 照旧是从原始正文提取的 message。
+
 网关原来把客户端错误码**硬编码**成 `"upstream_error"`，插件已经分类出来的信息在最后一步被抹掉——Ark 的 `InputTextSensitiveContentDetected`（内容审核拦截）和普通参数错误，到 OpenAI SDK 手里都是 `400 + invalid_request_error + code="upstream_error"`，客户端分不出「换个 prompt」和「改参数」。
 
 现在插件可以填 `client_error_code`：
@@ -9552,6 +9560,21 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 `server/internal/gateway/streamhead.go`（`holdStreamHead`、`readStreamHead`，与 §83 共用的 `streamFailure`、`failStream`、`errorEventFailure`）、`sse_reader.go`（`sseReader`：逐个读事件，可留住读过的字节；§83 的 `readStreamOnly` 也改用它），接入点在 `dispatch.go` 的 `collectStreamOnly` 之后。测试 `streamhead_test.go`（测试上游在错误前照真实上游发 `response.in_progress`、`keepalive`、`response.metadata`，错误事件用真实的形状）：开头报错换号后客户端只看到成功的回答、只有一个账号时回 500 和错误体、`response.failed` 带 429 也回 500、开头就结束按传输错误、扣住的开头逐字节转发、开头之后的 `error` 与 `response.failed` 仍在流里、经适配的 Chat Completions 同样回 500、没有输出直接 `response.completed` 的流放行、不先宣布就发 delta 的流放行并逐字节转发、开头的无名错误块回 500、回答一开始就放行（不等后面的流，`io.Pipe`）、`sseReader` 的边界；`usagerules/stream_error_test.go`：原始错误事件被复制留住。扣住阶段的读缓冲是 4 KiB（`headBufferSize`，只是缓冲，超长的行照样整行读）。
 
+### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，讨论串 #14 / #21 用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
+
+- 范围：经转换的路由（`rt.conv` 非空），上游协议以 `gemini.` 开头（`gemini.generate`、`gemini.stream_generate`），不论入站协议。转换器的流实现 `convert.HeadReporter`（`Answered()`、`Failed()`）才扣；pair 与组合转换器都实现，chat↔responses、images 等自有转换器不实现，不扣。
+- 流式：转发前用一个探针转换器（`NewStream()`，用完丢掉）逐个喂上游事件，读过的字节全部留住，直到探针写出**内容**：任意块（正文、推理、工具调用、图片）的开始或回复的结束。`message_start` 一类开头事件、用量、keepalive 不算内容。**推理算内容**（设计待决 U1 定 A），所以第一个 thinking 增量不会被拖慢；“只有推理就结束”的失败只能留在流里。写出内容后把留住的字节原样放回，`forward` 用自己的转换器从头转换，客户端看到的和不扣时逐字节一致。
+- 内容之前的失败按上游 HTTP 错误回答交给 `upstreamFailure`（插件 `ClassifyError`，故障策略决定重试、换号或返回）：
+  - 可重试失败（`UpstreamError.Retryable`：`MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE`，`STOP`/`OTHER` 却没有可用内容的空回复，流没有结束标记就断开或为空）：状态 **502**，错误体 `{"error":{"code":502,"message":<转换器的说明>,"status":"UNAVAILABLE"}}`。Gemini 插件对 5xx 换号、不冷却账号。
+  - 上游在流里发来的错误（`{"error":{code,message,status}}`）：保留它的状态（没有或不在 400–599 时为 500）和 Google status，插件照常分类（429 冷却换号，400 直接返回）。
+  - 读流出错（非 EOF）与 §138.2 一样按传输错误处理。
+- 所有账号都失败（或策略不重试）时，客户端得到 HTTP 错误回答而不是 200 的 SSE：Anthropic 入站经 `wrapAnthropicHTTPError` 包成 `{"type":"error","error":{"type":"overloaded_error",…}}`（可重试失败）或按 Google status 映射的类型；其他入站原样拿到上面的 Google 形状错误体。
+- 非流式：先把整个回答读完并转换（`holdConvertedJSON`），转换器返回 `*convert.RetryableError` 时同样交给 `upstreamFailure`（502，同上）；否则结果留给 `forwardJSONConverted` 直接写出，不再转换第二次。
+- 写出内容之后的失败照旧（§14 / CONVERT-MATRIX §9.5）：Anthropic 客户端收到 `api_error` 错误事件、没有 `message_stop`，使用记录记失败，不换号。
+- promptFeedback 拦截与安全类结束原因不是失败：转换器写出 `refusal`（无内容时补一句说明文字），算内容，不扣、不重试。
+- 上限：扣住没有写死的时间或大小上限（§112.16），只受管理员配置的流式空闲超时和上游整体超时约束。
+- 实现：`server/internal/gateway/convert_head.go`（`holdConvertedHead`、`readConvertedHead`、`holdConvertedJSON`、`failedAnswer`），接入点在 `dispatch.go` 的 `holdStreamHead` 之后；`convert.HeadReporter`（`convert.go`），`writerBase` 记录是否写出内容（`write.go`），`pairStream`、`composedStream` 实现它。测试 `convert_head_test.go`（真实转换器 + 两个 Gemini 账号：MALFORMED_FUNCTION_CALL 与空回复在流式、非流式下换号成功；写出内容后不重试；推理之后的失败不重试；两个账号都失败时回 502 的 Anthropic 错误；空流与流内 429 的分类）、`convert/head_test.go`。
+
 ## 139. 插件的 `client_status` 是上游错误回答的回复状态（2026-11-25，所有者要求 codex 把 `server_is_overloaded` 回成 529；无迁移；插件协议、Host API 不变）
 
 - `ClassifyErrorResponse.client_status` 的定义一直是“回给客户端的状态，0 = 上游状态”，但核心在回上游的 HTTP 错误回答（`upstreamFailure`、等待形式的 `classified`）时一律用上游状态覆盖了它（`preserveHTTPError`），发布了故障策略时也根本不读它，所以以前没有生效。
@@ -9806,6 +9829,10 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 - `gateway/account_bound_test.go`：跨请求记录签发账号并在同账号后续轮放行、未签发/伪造/过期/跨账号的值默认剥离、单次请求换号后去掉账号绑定的头、同账号重试与换回第一个账号时保留；WebSocket 会话重连到别的账号后去掉、留在归属账号上保留；没声明时换号照常交。
 - `account/refresh_recover_test.go`：等锁期间是否有新的续期尝试的判断；数据库用例（需要 PostgreSQL）：`awaitRefreshLock` 等集群锁与本节点锁、客户端离开时放弃；401 恢复不看过期时间且原因是 `REASON_UNAUTHORIZED`、过时的 `used` 不再续期、拒绝后同一份凭证不再试、锁被占时（持锁者换了凭证则重试、在这份凭证上续期失败则放弃、只持锁没续期则照常续期）、扫描 / 强制 / 保存后三处的原因。
 - `sdk/manifest/check/account_bound_headers_test.go`；codex `manifest_test.go`、`internal/codex/refresh_test.go`（四种原因的映射、没有原因时不带字段）。
+
+### 141.6 Gemini 拒绝回放的签名时同账号重发（2026-12-02，讨论串 #21；无迁移，可滚动）
+
+Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回放给签发它的账号（CONVERT-MATRIX §9.10）。上游回 400、错误信息说签名无效（`convert.SignatureRejected`）、请求里确有 gts1 值、这个账号在本请求里还没这样重发过时，`classify`（等待形式是 `waitedRelay.classified`）不问插件，直接返回 `attemptRecovered`；`recovering` 在同一账号上重发，这次转换带 `Options.NoSignatureReplay`，不回放任何签名（Gemini 3 拿到旁路值）。与 §141.2 一样不算另一次尝试：不换号、不冷却、不计尝试次数。`recovering` 改成循环：每种重发原因每个账号最多一次，所以 401 续期和签名重发都发生时最多重发两次。实现 `gateway/gts1.go`，测试 `gateway/gts1_test.go`（重发后成功、第二次被拒即返回 400、原生路由清洗）。
 
 ## 142. WebSocket 流内用量事件；上游连接结束不再关闭客户端连接（2026-11-28，所有者选“插件加核心一起做”；设计见 [DESIGN-2026-11-28-CODEX-CORE-ALIGN.md](DESIGN-2026-11-28-CODEX-CORE-ALIGN.md) 第 3、4 节；无迁移，可滚动；插件协议、Host API 不变；改契约：清单 `quota.events`、`core.QuotaObserver.ObserveQuotaEvent`）
 
