@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 核心：Anthropic 客户端经协议转换收到的上游 HTTP 错误改用 Anthropic 格式（无迁移，可滚动；CONTRACTS §「client_error_code」2026-12-02 更新）
+
+- Anthropic 端点（`/v1/messages` 等）的请求经转换路由发往 Gemini 等其他协议的上游时，上游返回的 HTTP 错误不再原样透传 Gemini 格式的错误体，改为 `{"type":"error","error":{"type","message","code"}}`。`type` 按 Google 的 `status` 或 HTTP 状态映射，`message` 保留上游原文，`code` 为 Google 的 status 名。Google 的 `RetryInfo` 换算成 `Retry-After` 响应头。这样 Anthropic SDK 和 Claude Code 能读出错误类型，按类型做重试和退避。
+- 同协议路由和其他错误格式的端点照旧原样透传。重试、换号和账号状态的判断不受影响。
+
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。

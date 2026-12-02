@@ -321,7 +321,7 @@ func (w *waitedRelay) classified(ctx context.Context, cls *pluginv1.ClassifyErro
 	if x.c.ep.TaskSubmit() {
 		res.kind = attemptReturn
 	}
-	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody)
+	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody, x.rt.conv != nil)
 	return res
 }
 
