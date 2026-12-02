@@ -144,6 +144,15 @@ type Options struct {
 	// request is served on (manifest.AdaptOptions.Model): the chat model an
 	// image request is generated with (CONTRACTS §121.3).
 	AdaptModel string
+	// SignatureBinding is the gts1 binding (package gts1) of the Gemini
+	// account the request goes to, empty for any other upstream
+	// (CONVERT-MATRIX §9.11). An Anthropic client's reply carries the
+	// account's thought signatures under it, and its request replays the
+	// signatures issued under it.
+	SignatureBinding string
+	// NoSignatureReplay replays no signature: the retry after Gemini
+	// rejected one. Replies still carry the new ones.
+	NoSignatureReplay bool
 }
 
 // Converter converts between a client protocol (From) and an upstream

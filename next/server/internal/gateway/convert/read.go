@@ -92,7 +92,12 @@ func (r *readerBase) add(key string, b Block, op DeltaOp, text string) {
 // start, content, citations, reasoning state, stop.
 func (r *readerBase) emitBlock(key string, b Block) {
 	text, args, cites, state, sig := b.Text, b.Args, b.Annotations, b.HasState, b.Signature
-	b.Text, b.Args, b.Annotations, b.HasState, b.Signature = "", "", nil, false, ""
+	b.Text, b.Args, b.Annotations, b.HasState = "", "", nil, false
+	if b.Kind != BlockToolCall {
+		// A tool call keeps its signature from the start: a writer may
+		// carry it in the call's id (an Anthropic writer, gts1).
+		b.Signature = ""
+	}
 	i := r.ensure(key, b)
 	op := DeltaText
 	if b.Kind == BlockReasoning {

@@ -63,8 +63,9 @@ type Block struct {
 	Raw json.RawMessage
 	// Signature is the upstream's own reasoning signature of the block (a
 	// Gemini part's thoughtSignature), the latest one when several parts
-	// carried one. No writer sends it (CONVERT-MATRIX §3.2, D8); it is kept
-	// for a later signature round trip.
+	// carried one. Only an Anthropic writer with a gts1 binding sends it, as
+	// a gts1 value (CONVERT-MATRIX §9.11); other writers drop it (§3.2, D8).
+	// A BlockToolCall has it from its DeltaBlockStart on.
 	Signature string
 	// Src is where the block sits in the upstream reply, without the
 	// "response." prefix ("output[2]", "content[1]"); response loss paths

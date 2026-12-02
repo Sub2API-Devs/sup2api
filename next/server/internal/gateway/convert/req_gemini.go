@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // The request side of the conversions to Gemini generateContent
@@ -84,6 +86,7 @@ type geminiBuilder struct {
 
 func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	b := &geminiBuilder{c: c, opt: opt, l: l, callNames: map[string]string{}}
+	b.replaySignatures()
 	if err := b.conversation(shapeGeminiHistory(c.msgs, l)); err != nil {
 		return nil, err
 	}
@@ -99,6 +102,45 @@ func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 		out["generationConfig"] = gc
 	}
 	return out, nil
+}
+
+// replaySignatures reads the gts1 values of an Anthropic client's history
+// (CONVERT-MATRIX §9.11): tool call and result ids get their original id
+// back, and a signature issued under the request's binding goes back on its
+// part. One of another account, or any on the retry after Gemini rejected
+// one (NoSignatureReplay), is dropped; signTurn then writes the bypass.
+func (b *geminiBuilder) replaySignatures() {
+	for _, m := range b.c.msgs {
+		for i := range m.parts {
+			b.replaySignature(&m.parts[i])
+		}
+	}
+}
+
+func (b *geminiBuilder) replaySignature(p *canonPart) {
+	switch p.kind {
+	case partToolCall:
+		if s, ok := gts1.DecodeToolID(p.call.id); ok {
+			p.call.id = s.ID
+			if p.signature == "" {
+				p.signature = b.replayed(s)
+			}
+		}
+	case partToolResult:
+		p.result.id = gts1.RestoreToolID(p.result.id)
+	}
+	if s, ok := gts1.DecodeThinkingSignature(p.gts1); ok && p.signature == "" {
+		p.signature = b.replayed(s)
+	}
+}
+
+// replayed is the signature a decoded gts1 value gives back upstream: only
+// the account that issued it can read it.
+func (b *geminiBuilder) replayed(s gts1.Signed) string {
+	if b.opt.NoSignatureReplay || b.opt.SignatureBinding == "" || s.Binding != b.opt.SignatureBinding {
+		return ""
+	}
+	return s.Signature
 }
 
 // system collects the system prompt and every system or developer message

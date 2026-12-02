@@ -3,17 +3,24 @@ package convert
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // anthropicWriter writes Messages replies (CONVERT-MATRIX §9.8): thinking
-// blocks never carry a signature (D8), refusals are text, a custom tool's
-// input is wrapped as {"input": ...} and sent whole when its block stops.
+// blocks carry no signature (D8) but a Gemini one under a gts1 binding
+// (§9.11), refusals are text, a custom tool's input is wrapped as
+// {"input": ...} and sent whole when its block stops.
 type anthropicWriter struct {
 	writerBase
-	idx map[int]int // content index per written block
+	idx  map[int]int // content index per written block
+	next int         // the next content index
 }
 
-var _ truncator = (*anthropicWriter)(nil)
+var (
+	_ truncator   = (*anthropicWriter)(nil)
+	_ stateKeeper = (*anthropicWriter)(nil)
+)
 
 func newAnthropicWriter(o respOpts) Writer {
 	w := &anthropicWriter{idx: map[int]int{}}
@@ -67,6 +74,52 @@ func anthropicCitation(c Citation, text string) jmap {
 	return jmap{"type": "web_search_result_location", "url": c.URL, "title": c.Title, "cited_text": cited}
 }
 
+// thinkingSignature is the gts1 thinking signature of a block's Gemini
+// signature, "" without a binding or a signature that has no gts1 form.
+func (w *anthropicWriter) thinkingSignature(b *Block) string {
+	if w.opts.signatureBinding == "" || b.Signature == "" {
+		return ""
+	}
+	return gts1.EncodeThinkingSignature(w.opts.signatureBinding, b.Signature)
+}
+
+// toolID is the tool_use id of a call: its id with its Gemini signature
+// appended under the binding (gts1), else as it is (no binding, no
+// signature, or an id that would grow past gts1.MaxToolIDBytes).
+func (w *anthropicWriter) toolID(b *Block) string {
+	if w.opts.signatureBinding == "" || b.Signature == "" {
+		return b.ToolID
+	}
+	id, _ := gts1.EncodeToolID(b.ToolID, w.opts.signatureBinding, b.Signature)
+	return id
+}
+
+// keepsState implements stateKeeper: a signature carried as gts1 is no
+// reasoning loss. A text block's goes in an empty thinking block after it
+// (signatureCarrier).
+func (w *anthropicWriter) keepsState(b *Block) bool {
+	switch b.Kind {
+	case BlockToolCall:
+		return w.toolID(b) != b.ToolID
+	case BlockReasoning, BlockText:
+		return w.thinkingSignature(b) != ""
+	}
+	return false
+}
+
+// signatureCarrier is the empty thinking block that carries a text block's
+// signature, nil when there is none to carry. The request side puts it back
+// on the text before it.
+func (w *anthropicWriter) signatureCarrier(b *Block) jmap {
+	if b.Kind != BlockText {
+		return nil
+	}
+	if sig := w.thinkingSignature(b); sig != "" {
+		return jmap{"type": "thinking", "thinking": "", "signature": sig}
+	}
+	return nil
+}
+
 // contentBlock is the content block of b: empty unless done.
 func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 	text := ""
@@ -75,7 +128,11 @@ func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 	}
 	switch b.Kind {
 	case BlockReasoning:
-		return jmap{"type": "thinking", "thinking": text}
+		out := jmap{"type": "thinking", "thinking": text}
+		if sig := w.thinkingSignature(b); done && sig != "" {
+			out["signature"] = sig
+		}
+		return out
 	case BlockToolCall:
 		input := json.RawMessage("{}")
 		if done {
@@ -84,7 +141,7 @@ func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 				w.lost.add(LossTool, w.src(i, b))
 			}
 		}
-		return jmap{"type": "tool_use", "id": b.ToolID, "name": b.ToolName, "input": input}
+		return jmap{"type": "tool_use", "id": w.toolID(b), "name": b.ToolName, "input": input}
 	}
 	out := jmap{"type": "text", "text": text}
 	if done && len(b.Annotations) > 0 {
@@ -102,6 +159,9 @@ func (w *anthropicWriter) json(m *Msg) ([]byte, error) {
 	for i := range m.Blocks {
 		if b := &m.Blocks[i]; anthropicWritten(b) {
 			content = append(content, w.contentBlock(i, b, true))
+			if c := w.signatureCarrier(b); c != nil {
+				content = append(content, c)
+			}
 		}
 	}
 	reason, seq := anthropicStop(m.Finish)
@@ -119,7 +179,8 @@ func (w *anthropicWriter) blockStart(i int, b *Block) []Event {
 	if !anthropicWritten(b) {
 		return nil
 	}
-	w.idx[i] = len(w.idx)
+	w.idx[i] = w.next
+	w.next++
 	return []Event{jsonEvent("content_block_start", jmap{"type": "content_block_start", "index": w.idx[i],
 		"content_block": w.contentBlock(i, b, false)})}
 }
@@ -149,6 +210,9 @@ func (w *anthropicWriter) blockStop(i int, b *Block) []Event {
 		return nil
 	}
 	var out []Event
+	if sig := w.thinkingSignature(b); b.Kind == BlockReasoning && sig != "" {
+		out = w.delta(i, jmap{"type": "signature_delta", "signature": sig})
+	}
 	if b.Kind == BlockToolCall {
 		input, ok := toolObject(b)
 		switch {
@@ -158,7 +222,26 @@ func (w *anthropicWriter) blockStop(i int, b *Block) []Event {
 			w.lost.add(LossTool, w.src(i, b))
 		}
 	}
-	return append(out, jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": w.idx[i]}))
+	out = append(out, jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": w.idx[i]}))
+	return append(out, w.carrierEvents(b)...)
+}
+
+// carrierEvents writes a text block's signatureCarrier as a block of its
+// own: start, signature_delta, stop.
+func (w *anthropicWriter) carrierEvents(b *Block) []Event {
+	c := w.signatureCarrier(b)
+	if c == nil {
+		return nil
+	}
+	n := w.next
+	w.next++
+	return []Event{
+		jsonEvent("content_block_start", jmap{"type": "content_block_start", "index": n,
+			"content_block": jmap{"type": "thinking", "thinking": ""}}),
+		jsonEvent("content_block_delta", jmap{"type": "content_block_delta", "index": n,
+			"delta": jmap{"type": "signature_delta", "signature": c["signature"]}}),
+		jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": n}),
+	}
 }
 
 func (w *anthropicWriter) finish(m *Msg) []Event {
@@ -213,7 +296,7 @@ func (w *anthropicWriter) fail(e *UpstreamError) []Event {
 	typ := anthropicErrorType(e)
 	if e.Retryable {
 		typ = "api_error"
-		if len(w.idx) == 0 {
+		if w.next == 0 {
 			typ = "overloaded_error"
 		}
 	}

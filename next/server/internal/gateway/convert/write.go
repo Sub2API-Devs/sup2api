@@ -232,8 +232,17 @@ func (w *writerBase) noteBlock(i int, b *Block) {
 	}
 }
 
-// noteState records the reasoning state that never crosses protocols.
-func (w *writerBase) noteState(i int, b *Block) { w.lost.add(LossReasoning, w.src(i, b)) }
+// stateKeeper is a sink that carries some blocks' reasoning state to its
+// client (an Anthropic writer with a gts1 binding, CONVERT-MATRIX §9.11).
+type stateKeeper interface{ keepsState(b *Block) bool }
+
+// noteState records the reasoning state that does not cross protocols.
+func (w *writerBase) noteState(i int, b *Block) {
+	if k, ok := w.sink.(stateKeeper); ok && k.keepsState(b) {
+		return
+	}
+	w.lost.add(LossReasoning, w.src(i, b))
+}
 
 func (w *writerBase) src(i int, b *Block) string {
 	if b.Src == "" {
