@@ -2,6 +2,7 @@ package convert
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -12,12 +13,57 @@ import (
 // geminiModel returns a model name without the "models/" resource prefix.
 func geminiModel(model string) string { return strings.TrimPrefix(model, "models/") }
 
-// geminiLegacy reports a model before Gemini 3: it takes thinkingBudget
-// rather than thinkingLevel, and no media in function responses.
-func geminiLegacy(model string) bool {
-	m := geminiModel(model)
-	return strings.HasPrefix(m, "gemini-1.") || strings.HasPrefix(m, "gemini-2.")
+// geminiThinkingStyle is how a model takes thinking configuration.
+type geminiThinkingStyle int
+
+const (
+	// geminiNoThinking: Gemini 1.x and 2.0 take no thinkingConfig.
+	geminiNoThinking geminiThinkingStyle = iota
+	// geminiThinkingBudget: Gemini 2.5, and names of no Gemini version
+	// (Gemma, custom names), take thinkingBudget.
+	geminiThinkingBudget
+	// geminiThinkingLevel: Gemini 3 and later take thinkingLevel.
+	geminiThinkingLevel
+)
+
+// geminiLevelAliases are model aliases of no version that serve a model
+// taking thinkingLevel.
+var geminiLevelAliases = []string{"gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"}
+
+// geminiThinkingStyleOf is the thinking style of a model: by its
+// gemini-<major>.<minor> version, else by the alias table.
+func geminiThinkingStyleOf(model string) geminiThinkingStyle {
+	m := strings.ToLower(geminiModel(model))
+	major, minor, versioned := geminiVersion(m)
+	switch {
+	case versioned && major >= 3, !versioned && slices.Contains(geminiLevelAliases, m):
+		return geminiThinkingLevel
+	case !versioned, major == 2 && minor >= 5:
+		return geminiThinkingBudget
+	}
+	return geminiNoThinking
 }
+
+// geminiVersion reads the version of a gemini-<major>[.<minor>]-... model
+// name; versioned is false for any other name.
+func geminiVersion(m string) (major, minor int, versioned bool) {
+	rest, ok := strings.CutPrefix(m, "gemini-")
+	if !ok {
+		return 0, 0, false
+	}
+	version, _, _ := strings.Cut(rest, "-")
+	majorText, minorText, _ := strings.Cut(version, ".")
+	major, err := strconv.Atoi(majorText)
+	if err != nil {
+		return 0, 0, false
+	}
+	minor, _ = strconv.Atoi(minorText)
+	return major, minor, true
+}
+
+// geminiLegacy reports a model before Gemini 3: it takes no thinkingLevel,
+// and no media in function responses.
+func geminiLegacy(model string) bool { return geminiThinkingStyleOf(model) != geminiThinkingLevel }
 
 // geminiPro reports a Pro model: Gemini 2.5 Pro cannot turn thinking off
 // (its smallest budget is 128) and Gemini 3 Pro takes the levels low and
@@ -43,9 +89,17 @@ var (
 // off" (canonReq.thinkingOff), used when no reasoning is requested. Models
 // before Gemini 3 take the client's token budget, clamped to the model's
 // range, else the effort's; later ones a level (the effort follows the
-// budget, budgetEffort). An effort Gemini has no counterpart for is a
-// reasoning loss.
+// budget, budgetEffort). An effort Gemini has no counterpart for, or any
+// reasoning asked of a model without thinking (1.x, 2.0), is a reasoning
+// loss.
 func geminiThinking(model string, r *canonReasoning, off string, visible bool, l *losses) jobject {
+	style := geminiThinkingStyleOf(model)
+	if style == geminiNoThinking {
+		if r != nil {
+			l.add(LossReasoning, r.path)
+		}
+		return nil
+	}
 	if r == nil && off != "" {
 		r, visible = &canonReasoning{path: off, effort: "none"}, false
 	}
@@ -55,7 +109,7 @@ func geminiThinking(model string, r *canonReasoning, off string, visible bool, l
 		switch {
 		case !known:
 			l.add(LossReasoning, r.path)
-		case geminiLegacy(model):
+		case style == geminiThinkingBudget:
 			if r.budget > 0 {
 				lo, hi := geminiBudgetRange(model)
 				budget = min(max(r.budget, lo), hi)
