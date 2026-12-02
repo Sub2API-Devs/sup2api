@@ -96,7 +96,7 @@ func TestListViewsConcurrentReads(t *testing.T) {
 	svc := e.listService(slots)
 
 	for range 5 {
-		total, rows, err := svc.listPage(ctx, liveAccounts(), 1, 50)
+		total, rows, err := svc.listPage(ctx, liveAccounts(), 0, 1, 50)
 		if err != nil || total != int64(len(ids)) || len(rows) != len(ids) {
 			t.Fatalf("list page: %d %d %v", total, len(rows), err)
 		}
@@ -146,7 +146,7 @@ func TestListViewsConcurrentReads(t *testing.T) {
 	// An empty page past the end still reports the total.
 	conds := liveAccounts()
 	conds.And("a.name LIKE ?", "sk-list-%")
-	total, rows, err := svc.listPage(ctx, conds, 3, 10)
+	total, rows, err := svc.listPage(ctx, conds, 0, 3, 10)
 	if err != nil || total != int64(len(ids)) || len(rows) != 0 {
 		t.Fatalf("page past the end: %d %d %v", total, len(rows), err)
 	}
@@ -157,7 +157,7 @@ func TestListViewsSurvivePanickingRead(t *testing.T) {
 	ctx := context.Background()
 	e.mkAccount("sk-panic-0001")
 	svc := e.listService(&slowSlots{calls: map[string]int{}, panic: true})
-	_, rows, err := svc.listPage(ctx, liveAccounts(), 1, 20)
+	_, rows, err := svc.listPage(ctx, liveAccounts(), 0, 1, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
