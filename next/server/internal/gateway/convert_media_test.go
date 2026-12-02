@@ -234,46 +234,22 @@ func TestCachedMedia(t *testing.T) {
 	}
 }
 
-// A conversion to Gemini inlines downloaded media and cannot convert media
-// Gemini does not take (CONVERT-MATRIX §9.2).
+// A conversion to Gemini hands http(s) media to Gemini as fileData without
+// downloading it (CONVERT-MATRIX D6); the fetcher stays for the gateway.
 func TestMediaConversionToGemini(t *testing.T) {
-	srv := mediaServer(t)
 	conv, ok := convert.Default().Resolve("openai.chat", "gemini.generate")
 	if !ok {
 		t.Fatal("no chat -> gemini converter")
 	}
-	g := &Gateway{allowPrivate: true, lookupIP: netguard.DefaultLookup}
-	fetch := cachedMedia(g.mediaDownloader(1 << 20).download)
-	req := func(path string) []byte {
-		return []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
-			`{"type":"image_url","image_url":{"url":"` + srv.URL + path + `"}}]}]}`)
+	fetch := func(context.Context, string) (string, string, error) {
+		t.Fatal("a conversion to Gemini downloaded media")
+		return "", "", nil
 	}
-	_, out, err := conv.Prepare(req("/png"), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if err != nil || !strings.Contains(string(out), `"inlineData":{"data":"`+base64.StdEncoding.EncodeToString(pngBytes)+`","mimeType":"image/png"}`) {
-		t.Fatalf("inline: %s %v", out, err)
-	}
-	var re *convert.RequestError
-	for path, want := range map[string]string{"/blob.heic": "", "/missing": "status 404"} {
-		_, _, err := conv.Prepare(req(path), convert.Options{Ctx: context.Background(), Fetch: fetch})
-		if want == "" {
-			if err != nil {
-				t.Errorf("%s: %v", path, err)
-			}
-			continue
-		}
-		if !errors.As(err, &re) || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", path, err)
-		}
-	}
-	// A type Gemini does not take: the content sniffs as plain HTML.
-	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("<html><body>hi</body></html>"))
-	}))
-	defer html.Close()
-	_, _, err = conv.Prepare([]byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[`+
-		`{"type":"image_url","image_url":{"url":"`+html.URL+`/page"}}]}]}`), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if !errors.As(err, &re) || !strings.Contains(err.Error(), `"text/html" is not supported`) {
-		t.Fatalf("unsupported type: %v", err)
+	_, out, err := conv.Prepare([]byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[`+
+		`{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`),
+		convert.Options{Ctx: context.Background(), Fetch: fetch})
+	if err != nil || !strings.Contains(string(out), `"fileData":{"fileUri":"https://example.com/a.png","mimeType":"image/png"}`) {
+		t.Fatalf("fileData: %s %v", out, err)
 	}
 	if (&call{}).convertOptions(context.Background()).Fetch == nil {
 		t.Fatal("the gateway gives conversions no fetcher")

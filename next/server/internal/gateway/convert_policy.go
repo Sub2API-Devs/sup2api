@@ -42,10 +42,13 @@ type conversionState struct {
 }
 
 // preparedConversion is the request converted for one route, once per body
-// version.
+// version and upstream model: a conversion may depend on the model the
+// account maps the request to (convert.Options.UpstreamModel).
 type preparedConversion struct {
 	done    bool
 	version uint64
+	// model is the upstream model it was converted for.
+	model string
 	// unbound is the registry's converter the route's conv was bound from.
 	unbound convert.Converter
 	// err: the request does not convert, the type cannot serve it.
@@ -67,14 +70,18 @@ func (c *call) usable(ctx context.Context, ref *core.AccountRef) bool {
 	if rt.conv == nil {
 		return true
 	}
-	return c.prepareRoute(ctx, rt) && c.admits(rt, c.lossPolicy(ref))
+	return c.prepareRoute(ctx, rt, ref) && c.admits(rt, c.lossPolicy(ref))
 }
 
 // routed reports whether ref has a route not already known to be unable to
 // serve the request, without converting anything.
 func (c *call) routed(ref *core.AccountRef) bool {
 	rt := c.route(ref)
-	return rt != nil && (!rt.prepared.done || rt.prepared.err == nil)
+	if rt == nil {
+		return false
+	}
+	p := &rt.prepared
+	return !p.done || p.model != ref.MapModel(c.model) || p.err == nil
 }
 
 // lossPolicy is the effective conversion loss policy of ref in the
@@ -83,19 +90,21 @@ func (c *call) lossPolicy(ref *core.AccountRef) string {
 	return core.EffectiveLossPolicy(ref.ConversionLossPolicy, c.principal.Group.ConversionLossPolicy)
 }
 
-// prepareRoute converts the request for a converting route, unless already
-// done for the current body. It reports whether the request converts.
-func (c *call) prepareRoute(ctx context.Context, rt *typeRoute) bool {
+// prepareRoute converts the request for a converting route and the model
+// ref maps it to, unless already done for the current body and that model.
+// It reports whether the request converts.
+func (c *call) prepareRoute(ctx context.Context, rt *typeRoute, ref *core.AccountRef) bool {
 	p := &rt.prepared
-	if p.done && p.version == c.bodyVersion {
+	model := ref.MapModel(c.model)
+	if p.done && p.version == c.bodyVersion && p.model == model {
 		return p.err == nil
 	}
 	if p.unbound == nil {
 		p.unbound = rt.conv
 	}
-	*p = preparedConversion{done: true, version: c.bodyVersion, unbound: p.unbound}
+	*p = preparedConversion{done: true, version: c.bodyVersion, model: model, unbound: p.unbound}
 	opt := c.convertOptions(ctx)
-	opt.AdaptModel = rt.adaptModel
+	opt.AdaptModel, opt.UpstreamModel = rt.adaptModel, model
 	bound, body, err := p.unbound.Prepare(c.body, opt)
 	if err == nil && (bound == nil || bound.From() != p.unbound.From() || bound.To() != p.unbound.To()) {
 		err = fmt.Errorf("converter %s -> %s returned a different pair", p.unbound.From(), p.unbound.To())
@@ -114,7 +123,8 @@ func (c *call) prepareRoute(ctx context.Context, rt *typeRoute) bool {
 }
 
 // convertOptions are the request facts every conversion of the request
-// shares, built once; prepareRoute adds the route's own (AdaptModel).
+// shares, built once; prepareRoute adds the route's and account's own
+// (AdaptModel, UpstreamModel).
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
 		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
