@@ -32,10 +32,6 @@ import (
 // (forward). A JSON answer is converted before anything is written, so its
 // failure is held the same way.
 
-// convertedHeadLimit bounds the bytes held before content; past it the
-// stream is relayed as it is.
-const convertedHeadLimit = 1 << 20
-
 // heldJSON is a converted JSON answer read before forward, for
 // forwardJSONConverted to write.
 type heldJSON struct {
@@ -91,11 +87,12 @@ type convertedProbe interface {
 // readConvertedHead feeds r's events to probe until it has content or
 // failed; fail is that failure. err is a read error other than the
 // stream's end; at the end the probe is flushed, which reports a stream cut
-// before content as a failure. A conversion error, or more than
-// convertedHeadLimit bytes before content, ends the hold with neither:
-// forward meets the rest as before.
+// before content as a failure. A conversion error ends the hold with
+// neither: forward meets the rest as before. The hold has no fixed time or
+// size limit (CONTRACTS §112.16); only the stream idle timeout and the
+// upstream deadline bound it.
 func readConvertedHead(r *sseReader, probe convertedProbe) (fail *convert.UpstreamError, err error) {
-	for len(r.read) <= convertedHeadLimit {
+	for {
 		event, data, rerr := r.next()
 		var cerr error
 		switch {
@@ -110,7 +107,6 @@ func readConvertedHead(r *sseReader, probe convertedProbe) (fail *convert.Upstre
 			return f, nil
 		}
 	}
-	return nil, nil
 }
 
 // headVerdict is the failure a probe reports before content, nil when it

@@ -9572,7 +9572,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 - 非流式：先把整个回答读完并转换（`holdConvertedJSON`），转换器返回 `*convert.RetryableError` 时同样交给 `upstreamFailure`（502，同上）；否则结果留给 `forwardJSONConverted` 直接写出，不再转换第二次。
 - 写出内容之后的失败照旧（§14 / CONVERT-MATRIX §9.5）：Anthropic 客户端收到 `api_error` 错误事件、没有 `message_stop`，使用记录记失败，不换号。
 - promptFeedback 拦截与安全类结束原因不是失败：转换器写出 `refusal`（无内容时补一句说明文字），算内容，不扣、不重试。
-- 上限：内容之前最多留住 1 MiB，超过就停止扣住、照常转发；此外只受流式空闲超时和上游整体超时约束。
+- 上限：扣住没有写死的时间或大小上限（§112.16），只受管理员配置的流式空闲超时和上游整体超时约束。
 - 实现：`server/internal/gateway/convert_head.go`（`holdConvertedHead`、`readConvertedHead`、`holdConvertedJSON`、`failedAnswer`），接入点在 `dispatch.go` 的 `holdStreamHead` 之后；`convert.HeadReporter`（`convert.go`），`writerBase` 记录是否写出内容（`write.go`），`pairStream`、`composedStream` 实现它。测试 `convert_head_test.go`（真实转换器 + 两个 Gemini 账号：MALFORMED_FUNCTION_CALL 与空回复在流式、非流式下换号成功；写出内容后不重试；推理之后的失败不重试；两个账号都失败时回 502 的 Anthropic 错误；空流与流内 429 的分类）、`convert/head_test.go`。
 
 ## 139. 插件的 `client_status` 是上游错误回答的回复状态（2026-11-25，所有者要求 codex 把 `server_is_overloaded` 回成 529；无迁移；插件协议、Host API 不变）
