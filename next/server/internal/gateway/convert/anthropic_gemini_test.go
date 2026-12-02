@@ -36,7 +36,22 @@ func agStream(t *testing.T, chunks ...string) (string, error) {
 		sse.WriteString("data: " + c + "\n\n")
 	}
 	out, err := runStream(agBound(t, "gemini.stream_generate"), parseSSE([]byte(sse.String())))
+	if errors.As(err, new(*StreamError)) {
+		// the stream ended with an error event, written: agStreamErr tells
+		err = nil
+	}
 	return string(out), err
+}
+
+// agStreamErr is the error a stream's Flush returned with its events.
+func agStreamErr(t *testing.T, chunks ...string) error {
+	t.Helper()
+	var sse strings.Builder
+	for _, c := range chunks {
+		sse.WriteString("data: " + c + "\n\n")
+	}
+	_, err := runStream(agBound(t, "gemini.stream_generate"), parseSSE([]byte(sse.String())))
+	return err
 }
 
 func agJSON(t *testing.T, body string) ([]byte, error) {
@@ -360,5 +375,31 @@ func TestGeminiReaderKeepsSignatures(t *testing.T) {
 	out, _ := agStream(t, `{"candidates":[{"content":{"parts":[{"text":"plan","thought":true,"thoughtSignature":"SIGX"},{"text":"ok"}],"role":"model"},"finishReason":"STOP","index":0}],"responseId":"r1"}`)
 	if strings.Contains(out, "SIGX") {
 		t.Errorf("a signature reached the client:\n%s", out)
+	}
+}
+
+// A stream that ended with an error event (an upstream error, a retryable
+// failure, a cut) flushes a *StreamError beside its events, for the gateway
+// to record the request failed; a finished one flushes none.
+func TestAnthropicGeminiStreamError(t *testing.T) {
+	for name, c := range map[string]struct {
+		chunks    []string
+		retryable bool
+		status    int
+	}{
+		"midstream": {[]string{agText, `{"error":{"code":503,"message":"boom","status":"UNAVAILABLE"}}`}, false, 503},
+		"malformed": {[]string{`{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL","index":0}],"responseId":"r1"}`}, true, 502},
+		"empty":     {[]string{`{"candidates":[{"finishReason":"STOP","index":0}],"responseId":"r1"}`}, true, 502},
+		"cut":       {[]string{agText}, true, 0},
+		"no events": {nil, true, 0},
+	} {
+		var se *StreamError
+		if err := agStreamErr(t, c.chunks...); !errors.As(err, &se) || se.Retryable != c.retryable || se.Status != c.status {
+			t.Errorf("%s: %v (%+v)", name, err, se)
+		}
+	}
+	end := `{"candidates":[{"content":{"parts":[{"text":"Hi"}],"role":"model"},"finishReason":"STOP","index":0}],"responseId":"r1"}`
+	if err := agStreamErr(t, end); err != nil {
+		t.Errorf("a finished stream: %v", err)
 	}
 }

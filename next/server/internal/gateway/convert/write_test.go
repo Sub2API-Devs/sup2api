@@ -81,7 +81,9 @@ func TestWriterRoundTrip(t *testing.T) {
 				continue
 			}
 			out, _, err := convertSample(t, s, client, irOpts)
-			if err != nil {
+			if err != nil && (origErr == nil || !errors.As(err, new(*StreamError))) {
+				// a stream ending with an upstream error is a StreamError
+				// with its events written
 				t.Errorf("%s -> %s: %v", s.path, client, err)
 				continue
 			}
