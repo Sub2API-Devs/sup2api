@@ -20,6 +20,8 @@ var builtinPairs = []builtinPair{
 	{"anthropic.messages", "openai.responses", GradeFair, canonRequest(parseAnthropicRequest, buildResponsesRequest)},
 	{"openai.chat", "gemini.generate", GradeFair, canonRequest(parseChatRequest, buildGeminiRequest)},
 	{"openai.chat", "gemini.stream_generate", GradeFair, canonRequest(parseChatRequest, buildGeminiRequest)},
+	{"anthropic.messages", "gemini.generate", GradeFair, canonRequest(parseAnthropicRequest, buildGeminiRequest)},
+	{"anthropic.messages", "gemini.stream_generate", GradeFair, canonRequest(parseAnthropicRequest, buildGeminiRequest)},
 	{"openai.responses", "gemini.generate", GradeFair, canonRequest(parseResponsesRequest, buildGeminiRequest)},
 	{"openai.responses", "gemini.stream_generate", GradeFair, canonRequest(parseResponsesRequest, buildGeminiRequest)},
 	{"gemini.generate", "openai.chat", GradeFair, geminiRequest(buildChatRequest("max_tokens"))},
