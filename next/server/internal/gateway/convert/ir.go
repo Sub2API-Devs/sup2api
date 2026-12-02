@@ -64,7 +64,7 @@ type Block struct {
 	// Signature is the upstream's own reasoning signature of the block (a
 	// Gemini part's thoughtSignature), the latest one when several parts
 	// carried one. Only an Anthropic writer with a gts1 binding sends it, as
-	// a gts1 value (CONVERT-MATRIX §9.11); other writers drop it (§3.2, D8).
+	// a gts1 value (CONVERT-MATRIX §9.10); other writers drop it (§3.2, D8).
 	// A BlockToolCall has it from its DeltaBlockStart on.
 	Signature string
 	// Src is where the block sits in the upstream reply, without the

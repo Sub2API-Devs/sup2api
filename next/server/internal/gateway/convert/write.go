@@ -233,7 +233,7 @@ func (w *writerBase) noteBlock(i int, b *Block) {
 }
 
 // stateKeeper is a sink that carries some blocks' reasoning state to its
-// client (an Anthropic writer with a gts1 binding, CONVERT-MATRIX §9.11).
+// client (an Anthropic writer with a gts1 binding, CONVERT-MATRIX §9.10).
 type stateKeeper interface{ keepsState(b *Block) bool }
 
 // noteState records the reasoning state that does not cross protocols.

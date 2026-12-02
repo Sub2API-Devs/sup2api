@@ -14,7 +14,7 @@ import (
 )
 
 // Gemini thought signatures through Anthropic clients (CONVERT-MATRIX
-// §9.11). An Anthropic Messages request converted for a Gemini account
+// §9.10). An Anthropic Messages request converted for a Gemini account
 // gets the account's gts1 binding: the reply carries the account's
 // signatures under it, and the history replays the ones it issued. When
 // Gemini rejects a replayed signature, the attempt runs once more on the

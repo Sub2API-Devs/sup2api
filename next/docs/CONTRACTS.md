@@ -9830,6 +9830,10 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 - `account/refresh_recover_test.go`：等锁期间是否有新的续期尝试的判断；数据库用例（需要 PostgreSQL）：`awaitRefreshLock` 等集群锁与本节点锁、客户端离开时放弃；401 恢复不看过期时间且原因是 `REASON_UNAUTHORIZED`、过时的 `used` 不再续期、拒绝后同一份凭证不再试、锁被占时（持锁者换了凭证则重试、在这份凭证上续期失败则放弃、只持锁没续期则照常续期）、扫描 / 强制 / 保存后三处的原因。
 - `sdk/manifest/check/account_bound_headers_test.go`；codex `manifest_test.go`、`internal/codex/refresh_test.go`（四种原因的映射、没有原因时不带字段）。
 
+### 141.6 Gemini 拒绝回放的签名时同账号重发（2026-12-02，讨论串 #21；无迁移，可滚动）
+
+Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回放给签发它的账号（CONVERT-MATRIX §9.10）。上游回 400、错误信息说签名无效（`convert.SignatureRejected`）、请求里确有 gts1 值、这个账号在本请求里还没这样重发过时，`classify`（等待形式是 `waitedRelay.classified`）不问插件，直接返回 `attemptRecovered`；`recovering` 在同一账号上重发，这次转换带 `Options.NoSignatureReplay`，不回放任何签名（Gemini 3 拿到旁路值）。与 §141.2 一样不算另一次尝试：不换号、不冷却、不计尝试次数。`recovering` 改成循环：每种重发原因每个账号最多一次，所以 401 续期和签名重发都发生时最多重发两次。实现 `gateway/gts1.go`，测试 `gateway/gts1_test.go`（重发后成功、第二次被拒即返回 400、原生路由清洗）。
+
 ## 142. WebSocket 流内用量事件；上游连接结束不再关闭客户端连接（2026-11-28，所有者选“插件加核心一起做”；设计见 [DESIGN-2026-11-28-CODEX-CORE-ALIGN.md](DESIGN-2026-11-28-CODEX-CORE-ALIGN.md) 第 3、4 节；无迁移，可滚动；插件协议、Host API 不变；改契约：清单 `quota.events`、`core.QuotaObserver.ObserveQuotaEvent`）
 
 官方 Codex CLI 在 WebSocket 下读流内事件 `codex.rate_limits` 更新用量，并把 `websocket_connection_limit_reached`（单条连接 60 分钟上限）、`previous_response_not_found` 当作可重试、新建连接重发（codex-rs `codex-api/src/rate_limits.rs`、`codex-api/src/endpoint/responses_websocket.rs`）。核心做成通用机制：清单声明、核心执行，核心里没有 codex 专用分支。

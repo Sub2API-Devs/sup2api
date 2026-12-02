@@ -12,7 +12,7 @@ import (
 )
 
 // Gemini thought signatures through an Anthropic client (CONVERT-MATRIX
-// §9.11): the reply carries them as gts1 values, the next request gives
+// §9.10): the reply carries them as gts1 values, the next request gives
 // them back to the account that issued them.
 
 const (
