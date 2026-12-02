@@ -1104,7 +1104,8 @@ func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, err
 		if src["type"] == "base64" {
 			part.data = ref
 		} else {
-			part.url = ref
+			// A URL document source is a PDF (Anthropic takes no other).
+			part.url, part.declaredType = ref, "application/pdf"
 		}
 		return part, true, err
 	case "text":

@@ -130,8 +130,12 @@ type canonPart struct {
 	detail *canonParam
 	// data is a file's content as a data URL; filename its name.
 	data, filename string
-	call           *canonCall
-	result         *canonResult
+	// declaredType is the media type the client declared for a URL source
+	// (an Anthropic document URL is a PDF); a builder labelling the media
+	// falls back to it when the content does not say.
+	declaredType string
+	call         *canonCall
+	result       *canonResult
 	// signature is an upstream reasoning signature restored for an
 	// assistant text or tool call part (a Gemini thoughtSignature); empty
 	// when the client sent none the parser could restore. A builder that
@@ -389,6 +393,9 @@ func (c *canonReq) maxTokensParam(path string, v any) error {
 	c.maxTokens, c.maxPath = n, path
 	return nil
 }
+
+// isMedia reports an image or a file part.
+func (p canonPart) isMedia() bool { return p.kind == partImage || p.kind == partFile }
 
 // isHTTPURL reports whether a media reference is an http(s) URL.
 func isHTTPURL(url string) bool {

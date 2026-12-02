@@ -5,10 +5,6 @@
       "role": "user",
       "content": [
         {
-          "type": "text",
-          "text": "What is in this picture?"
-        },
-        {
           "type": "image_url",
           "image_url": {
             "url": "data:image/gif;base64,R0lGODlhAQABAAAAACw="

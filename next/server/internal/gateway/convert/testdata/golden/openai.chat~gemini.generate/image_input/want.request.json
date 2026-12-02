@@ -15,8 +15,8 @@
           "text": " and the next two."
         },
         {
-          "fileData": {
-            "fileUri": "https://example.com/cat.png",
+          "inlineData": {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
             "mimeType": "image/png"
           }
         },

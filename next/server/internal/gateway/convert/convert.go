@@ -133,8 +133,8 @@ type Options struct {
 	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
-	// Fetch downloads media URLs; nil makes a conversion that needs a
-	// download fail with RequestError.
+	// Fetch downloads media URLs; with nil, media that needs a download is
+	// left out (a loss).
 	Fetch MediaFetcher
 	// ClaudeDefaultMaxTokens gives max_tokens for a request converted to
 	// Anthropic without an output limit (the gateway's claude_max_tokens
