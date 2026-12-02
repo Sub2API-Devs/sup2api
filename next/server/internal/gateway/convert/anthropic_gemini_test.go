@@ -189,9 +189,27 @@ func TestAnthropicGeminiRetryableBeforeContent(t *testing.T) {
 	if !strings.Contains(out, `"stop_reason":"refusal"`) {
 		t.Errorf("blocked prompt is a refusal:\n%s", out)
 	}
+	if !strings.Contains(out, `"text":"Request blocked by upstream safety filter (blockReason: PROHIBITED_CONTENT)"`) {
+		t.Errorf("blocked prompt says why:\n%s", out)
+	}
 	js, err := agJSON(t, `{"promptFeedback":{"blockReason":"SAFETY"}}`)
-	if err != nil || !strings.Contains(string(js), `"stop_reason":"refusal"`) {
+	if err != nil || !strings.Contains(string(js), `"stop_reason":"refusal"`) ||
+		!strings.Contains(string(js), `"text":"Request blocked by upstream safety filter (blockReason: SAFETY)"`) {
 		t.Errorf("blocked prompt JSON: %s %v", js, err)
+	}
+	// A safety stop without content says why; with content it adds nothing.
+	empty := `{"candidates":[{"finishReason":"SAFETY","index":0}],"responseId":"r1"}`
+	js, err = agJSON(t, empty)
+	if err != nil || !strings.Contains(string(js), `"text":"Response blocked by upstream safety filter (finishReason: SAFETY)"`) {
+		t.Errorf("safety stop JSON: %s %v", js, err)
+	}
+	out, _ = agStream(t, empty)
+	if !strings.Contains(out, `(finishReason: SAFETY)`) || !strings.Contains(out, `"stop_reason":"refusal"`) {
+		t.Errorf("safety stop stream:\n%s", out)
+	}
+	out, _ = agStream(t, `{"candidates":[{"content":{"parts":[{"text":"Hi"}],"role":"model"},"finishReason":"SAFETY","index":0}],"responseId":"r1"}`)
+	if strings.Contains(out, "safety filter") {
+		t.Errorf("a safety stop after content adds text:\n%s", out)
 	}
 }
 
