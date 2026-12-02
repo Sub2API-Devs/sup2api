@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -104,6 +105,9 @@ func (c *call) prepareRoute(ctx context.Context, rt *typeRoute, ref *core.Accoun
 		if rt.conversions == nil {
 			rt.conversions = map[string]*preparedConversion{}
 		}
+		// A hook replaced the body: the other models' conversions are of
+		// the old one and would only hold its (inlined media) bytes.
+		maps.DeleteFunc(rt.conversions, func(_ string, q *preparedConversion) bool { return q.version != c.bodyVersion })
 		rt.conversions[model] = p
 	}
 	rt.prepared, rt.conv, rt.body = p, p.conv, p.body

@@ -102,6 +102,20 @@ func TestGeminiThinking(t *testing.T) {
 	if got := geminiThinking("gemini-2.0-flash", &canonReasoning{path: "p", effort: "high"}, "", true, &l); got != nil || len(l.list) != 1 {
 		t.Errorf("effort on 2.0: got %v, losses %v", got, l.list)
 	}
+	// "none" asks for what a model without thinking does anyway: no loss.
+	for _, model := range []string{"gemini-2.0-flash", "gemini-1.5-pro"} {
+		l = losses{}
+		if got := geminiThinking(model, &canonReasoning{path: "p", effort: "none"}, "", true, &l); got != nil || len(l.list) != 0 {
+			t.Errorf("none on %s: got %v, losses %v", model, got, l.list)
+		}
+	}
+	// Through the chat -> gemini converter too: no loss a strict policy
+	// would refuse.
+	conv, _ := Default().Resolve("openai.chat", "gemini.generate")
+	bound, out, err := conv.Prepare([]byte(`{"model":"gemini-2.0-flash","reasoning_effort":"none","messages":[{"role":"user","content":"hi"}]}`), Options{})
+	if err != nil || strings.Contains(string(out), "thinkingConfig") || len(Losses(bound)) != 0 {
+		t.Errorf("chat none on 2.0: %s %v, losses %v", out, err, Losses(bound))
+	}
 	l = losses{}
 	if got := geminiThinking("gemini-3-flash", &canonReasoning{path: "p", effort: "max"}, "", false, &l); got != nil || len(l.list) != 1 {
 		t.Errorf("unknown effort: got %v, losses %v", got, l.list)
@@ -485,7 +499,9 @@ func TestAnthropicToGeminiHistory(t *testing.T) {
 }
 
 // TestAnthropicToGeminiMedia: an unsupported image is left out, not the
-// request (SB-8); URL images and documents go as fileData.
+// request (SB-8); URL images and documents are downloaded and go inline,
+// typed by the declared type or extension when the download's is generic;
+// media that fails to download is left out too.
 func TestAnthropicToGeminiMedia(t *testing.T) {
 	var asked []string
 	fetch := fakeFetch(map[string]string{
@@ -534,5 +550,24 @@ func TestGeminiRestoredSignature(t *testing.T) {
 	if !strings.Contains(got, `{"text":"calling","thoughtSignature":"U0lHX1Q="},{"functionCall":{"args":{},"id":"t1","name":"f"},"thoughtSignature":"U0lHX0M="}`) ||
 		strings.Contains(got, thoughtSignatureBypass) {
 		t.Errorf("contents %s", got)
+	}
+}
+
+// TestMediaTypeByExtension: audio and video Gemini takes are typed by
+// extension too, from the fixed table rather than the host's MIME database,
+// so a download served as octet-stream still goes inline.
+func TestMediaTypeByExtension(t *testing.T) {
+	for p, want := range map[string]string{"/a.PNG": "image/png", "/talk.mp3": "audio/mp3", "/clip.mp4": "video/mp4",
+		"/x.webm": "video/webm", "/s.flac": "audio/flac", "/a.exe": "", "/noext": ""} {
+		if got := MediaTypeByExtension(p); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+	var asked []string
+	fetch := fakeFetch(map[string]string{"https://example.com/talk.mp3": "application/octet-stream;TVAz"}, &asked)
+	out, lost := anthropicToGemini(t, `{"model":"gemini-2.5-flash","max_tokens":10,"messages":[{"role":"user","content":[
+		{"type":"image","source":{"type":"url","url":"https://example.com/talk.mp3"}}]}]}`, Options{Fetch: fetch})
+	if got := jsonOf(t, out["contents"]); !strings.Contains(got, `{"inlineData":{"data":"TVAz","mimeType":"audio/mp3"}}`) || len(lost) != 0 {
+		t.Errorf("mp3: %s, losses %v", got, lost)
 	}
 }

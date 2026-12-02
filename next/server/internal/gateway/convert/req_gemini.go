@@ -40,7 +40,12 @@ var genericMediaTypes = []string{"", "application/octet-stream", "binary/octet-s
 // system MIME database differs from host to host.
 var mediaExtTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 	".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif",
-	".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain"}
+	".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain",
+	// Audio and video Gemini takes (ai.google.dev/gemini-api/docs/audio,
+	// /video).
+	".wav": "audio/wav", ".mp3": "audio/mp3", ".aiff": "audio/aiff", ".aac": "audio/aac", ".ogg": "audio/ogg",
+	".flac": "audio/flac", ".mp4": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpg", ".mov": "video/mov",
+	".avi": "video/avi", ".flv": "video/x-flv", ".webm": "video/webm", ".wmv": "video/wmv", ".3gp": "video/3gpp"}
 
 // MediaTypeByExtension returns the media type the extension of a URL path
 // names, "" when it names none.
