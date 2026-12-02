@@ -128,8 +128,11 @@ func headVerdict(probe convertedProbe, cerr error) *convert.UpstreamError {
 
 // holdConvertedJSON converts a JSON answer before anything is written: a
 // retryable failure is the attempt's upstream error answer; anything else
-// is kept for forwardJSONConverted.
+// is kept for forwardJSONConverted. The read is armed like forward's: a
+// client that leaves meanwhile does not cancel an answer its disconnect
+// policy reads on for the upstream's usage.
 func (c *call) holdConvertedJSON(ctx context.Context, x *execution, resp *http.Response) (attemptResult, bool) {
+	c.drain.arm()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		// forward reads the rest and meets the error again.
