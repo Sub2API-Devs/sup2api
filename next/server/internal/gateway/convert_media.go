@@ -48,15 +48,26 @@ func (c *call) mediaFetcher() convert.MediaFetcher {
 // logMediaFailure logs why a download failed (the SSRF guard refused it, it
 // is too large, a status, a network error): the conversion only records the
 // media as left out. The URL is logged without its query, which may carry a
-// signature.
+// signature, and so is the error (mediaLogError).
 func logMediaFailure(download convert.MediaFetcher) convert.MediaFetcher {
 	return func(ctx context.Context, url string) (string, string, error) {
 		mt, data, err := download(ctx, url)
 		if err != nil {
-			slog.WarnContext(ctx, "gateway: media download failed, media left out", "url", redactURL(url), "err", err)
+			slog.WarnContext(ctx, "gateway: media download failed, media left out", "url", redactURL(url), "err", mediaLogError(err))
 		}
 		return mt, data, err
 	}
+}
+
+// mediaLogError is err's text for a log. A network error is a *url.Error
+// whose text holds the whole URL, query included: only its Op and Err are
+// kept.
+func mediaLogError(err error) string {
+	var uerr *neturl.Error
+	if errors.As(err, &uerr) {
+		return uerr.Op + ": " + uerr.Err.Error()
+	}
+	return err.Error()
 }
 
 // redactURL is url without its query, fragment and user info.
@@ -189,7 +200,7 @@ func (d mediaDownloader) clientError(ctx context.Context, hop string, err error)
 	if p, _ := d.proxy(u); p == nil {
 		return err
 	}
-	slog.WarnContext(ctx, "gateway: media download through the environment's proxy failed", "url", hop, "err", err)
+	slog.WarnContext(ctx, "gateway: media download through the environment's proxy failed", "url", redactURL(hop), "err", mediaLogError(err))
 	return errViaProxy
 }
 

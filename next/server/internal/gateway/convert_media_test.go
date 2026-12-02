@@ -288,17 +288,27 @@ func TestMediaDownloadFailureLogged(t *testing.T) {
 	}
 	small := testDownloader(true)
 	small.maxBytes = 16
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	_ = ln.Close()
 	for _, c := range []struct {
-		d                mediaDownloader
-		user, path, want string
+		d                      mediaDownloader
+		base, user, path, want string
 	}{
-		{testDownloader(false), "", "/png", netguard.ErrPrivate.Error()},
-		{small, "", "/png", "larger than"},
-		{testDownloader(true), "", "/missing", "status 404"},
-		{testDownloader(true), "user:pw@", "/png", "credentials in url"},
+		{testDownloader(false), "", "", "/png", netguard.ErrPrivate.Error()},
+		{small, "", "", "/png", "larger than"},
+		{testDownloader(true), "", "", "/missing", "status 404"},
+		{testDownloader(true), "", "user:pw@", "/png", "credentials in url"},
+		{testDownloader(true), refused, "", "/png", "connection refused"},
 	} {
 		buf.Reset()
-		url := strings.Replace(srv.URL, "://", "://"+c.user, 1) + c.path + "?sig=secret"
+		if c.base == "" {
+			c.base = srv.URL
+		}
+		url := strings.Replace(c.base, "://", "://"+c.user, 1) + c.path + "?sig=secret"
 		body := `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
 			`{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`
 		_, out, err := conv.Prepare([]byte(body), convert.Options{Ctx: context.Background(),
@@ -308,7 +318,7 @@ func TestMediaDownloadFailureLogged(t *testing.T) {
 			t.Errorf("%s: converted %s %v", c.path, out, err)
 		}
 		if !strings.Contains(logged, "media download failed") || !strings.Contains(logged, c.want) ||
-			!strings.Contains(logged, srv.URL[len("http://"):]+c.path) || strings.Contains(logged, "secret") ||
+			!strings.Contains(logged, c.base[len("http://"):]+c.path) || strings.Contains(logged, "secret") ||
 			strings.Contains(logged, "pw@") {
 			t.Errorf("%s: log %q, want reason %q", c.path, logged, c.want)
 		}
