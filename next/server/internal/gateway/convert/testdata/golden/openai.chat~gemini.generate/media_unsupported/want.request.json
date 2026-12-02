@@ -1,0 +1,12 @@
+{
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "What is in this picture?"
+        }
+      ],
+      "role": "user"
+    }
+  ]
+}

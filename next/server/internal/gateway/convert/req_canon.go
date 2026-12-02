@@ -38,8 +38,12 @@ type canonReq struct {
 	params    []canonParam
 	format    *canonFormat
 	reasoning *canonReasoning
-	tools     []canonTool
-	choice    *canonChoice
+	// thinkingOff is the path where the client explicitly turned reasoning
+	// off (Anthropic thinking.type disabled) without asking for an effort;
+	// only a builder that can switch thinking off (Gemini) reads it.
+	thinkingOff string
+	tools       []canonTool
+	choice      *canonChoice
 	// resp carries what the response side needs (includeUsage,
 	// legacyFunctions); builders add theirs.
 	resp respOpts
@@ -128,6 +132,11 @@ type canonPart struct {
 	data, filename string
 	call           *canonCall
 	result         *canonResult
+	// signature is an upstream reasoning signature restored for an
+	// assistant text or tool call part (a Gemini thoughtSignature); empty
+	// when the client sent none the parser could restore. A builder that
+	// carries signatures writes it on the part instead of a bypass.
+	signature string
 }
 
 // canonCall is a tool call: Args is JSON for a function, the free-form
@@ -160,6 +169,10 @@ type canonReasoning struct {
 	path string
 	// effort is an OpenAI effort: none, minimal, low, medium, high, xhigh.
 	effort string
+	// budget is the client's thinking budget in tokens (Anthropic
+	// thinking.budget_tokens); 0 when it gave an effort instead. A builder
+	// taking a token budget uses it rather than the effort's.
+	budget int64
 }
 
 // canonTool is a tool definition.

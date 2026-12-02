@@ -3,5 +3,5 @@
     "model": "gemini-2.5-flash",
     "stream": false
   },
-  "note": "Gemini takes no image/gif."
+  "note": "Gemini takes no image/gif: the image is left out (an image loss) and the rest of the request goes on (SB-8)."
 }

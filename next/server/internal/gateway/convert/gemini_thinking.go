@@ -37,11 +37,18 @@ var (
 	geminiProLevels = []string{"low", "high"}
 )
 
-// geminiThinking returns the thinkingConfig of a requested reasoning effort
-// (nil: the model default) whose thoughts the client sees when visible; nil
-// when there is nothing to configure. An effort Gemini has no counterpart
-// for is a reasoning loss.
-func geminiThinking(model string, r *canonReasoning, visible bool, l *losses) jobject {
+// geminiThinking returns the thinkingConfig of a requested reasoning (nil:
+// the model default) whose thoughts the client sees when visible; nil when
+// there is nothing to configure. off is the path of an explicit "thinking
+// off" (canonReq.thinkingOff), used when no reasoning is requested. Models
+// before Gemini 3 take the client's token budget, clamped to the model's
+// range, else the effort's; later ones a level (the effort follows the
+// budget, budgetEffort). An effort Gemini has no counterpart for is a
+// reasoning loss.
+func geminiThinking(model string, r *canonReasoning, off string, visible bool, l *losses) jobject {
+	if r == nil && off != "" {
+		r, visible = &canonReasoning{path: off, effort: "none"}, false
+	}
 	cfg := jobject{}
 	if r != nil {
 		budget, known := geminiBudgets[r.effort]
@@ -49,6 +56,10 @@ func geminiThinking(model string, r *canonReasoning, visible bool, l *losses) jo
 		case !known:
 			l.add(LossReasoning, r.path)
 		case geminiLegacy(model):
+			if r.budget > 0 {
+				lo, hi := geminiBudgetRange(model)
+				budget = min(max(r.budget, lo), hi)
+			}
 			if budget == 0 && geminiPro(model) {
 				budget = geminiProMinBudget
 			}
@@ -65,6 +76,20 @@ func geminiThinking(model string, r *canonReasoning, visible bool, l *losses) jo
 		return nil
 	}
 	return cfg
+}
+
+// geminiBudgetRange is the thinking budget a model before Gemini 3 takes
+// when thinking is on: 2.5 Pro 128-32768, Flash-Lite 512-24576, Flash
+// 1-24576 (ai.google.dev/gemini-api/docs/thinking).
+func geminiBudgetRange(model string) (lo, hi int64) {
+	m := geminiModel(model)
+	switch {
+	case geminiPro(m):
+		return geminiProMinBudget, 32768
+	case strings.Contains(m, "flash-lite"):
+		return 512, 24576
+	}
+	return 1, 24576
 }
 
 // geminiLevel returns the thinking level the model takes nearest to an

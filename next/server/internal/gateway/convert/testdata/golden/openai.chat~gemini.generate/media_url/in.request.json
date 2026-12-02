@@ -7,14 +7,10 @@
         {
           "type": "image_url",
           "image_url": {
-            "url": "https://example.com/missing.png"
+            "url": "https://example.com/photo.png"
           }
         }
       ]
     }
-  ],
-  "stream": true,
-  "stream_options": {
-    "include_usage": true
-  }
+  ]
 }
