@@ -993,29 +993,29 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 	return parts, nil
 }
 
-// gts1Placer puts the gts1 signatures of thinking blocks on the parts
-// around them (canonPart.gts1), as new-api does: Gemini has no part that
-// carries a signature alone. An empty thinking block right after a text
+// gts1Placer puts the gts1 signatures of empty thinking blocks on the
+// parts around them (canonPart.gts1), as new-api does: Gemini has no part
+// that carries a signature alone. An empty thinking block right after a text
 // block is the carrier of that text's signature and goes back on it;
 // otherwise the signature rides on the next part, or on the part before
 // when the next one is signed or none follows.
 type gts1Placer struct{ pending string }
 
-// thinking takes a thinking block signed with a gts1 value and reports
-// whether it is done with: an empty one (a signature carrier) is no
-// reasoning history to lose, one with text still goes to block, which
-// records the loss of its text.
+// thinking takes an empty thinking block signed with a gts1 value (a
+// signature carrier) and reports whether it did; such a block is no
+// reasoning history to lose. A thinking block with text is reasoning
+// history, dropped with its signature by block (CONVERT-MATRIX §3.2).
 func (g *gts1Placer) thinking(o jobject, parts []canonPart) bool {
 	sig, _ := o["signature"].(string)
-	if typ, _ := o["type"].(string); typ != "thinking" || !gts1.IsThinkingSignature(sig) {
+	text, _ := o["thinking"].(string)
+	if typ, _ := o["type"].(string); typ != "thinking" || text != "" || !gts1.IsThinkingSignature(sig) {
 		return false
 	}
-	text, _ := o["thinking"].(string)
-	if text != "" || !g.afterText(parts) {
+	if g.afterText(parts) {
+		parts[len(parts)-1].gts1 = sig
+	} else {
 		g.pending = sig
-		return text == ""
 	}
-	parts[len(parts)-1].gts1 = sig
 	return true
 }
 
