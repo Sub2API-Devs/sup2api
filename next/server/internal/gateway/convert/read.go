@@ -2,6 +2,7 @@ package convert
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -90,8 +91,8 @@ func (r *readerBase) add(key string, b Block, op DeltaOp, text string) {
 // emitBlock emits a block that arrives complete under a key of its own:
 // start, content, citations, reasoning state, stop.
 func (r *readerBase) emitBlock(key string, b Block) {
-	text, args, cites, state := b.Text, b.Args, b.Annotations, b.HasState
-	b.Text, b.Args, b.Annotations, b.HasState = "", "", nil, false
+	text, args, cites, state, sig := b.Text, b.Args, b.Annotations, b.HasState, b.Signature
+	b.Text, b.Args, b.Annotations, b.HasState, b.Signature = "", "", nil, false, ""
 	i := r.ensure(key, b)
 	op := DeltaText
 	if b.Kind == BlockReasoning {
@@ -107,15 +108,19 @@ func (r *readerBase) emitBlock(key string, b Block) {
 		r.emit(Delta{Op: DeltaCitation, Index: i, Cite: &c})
 	}
 	if state {
-		r.emit(Delta{Op: DeltaReasoningState, Index: i})
+		r.emit(Delta{Op: DeltaReasoningState, Index: i, Text: sig})
 	}
 	r.stop()
 }
 
 // state marks a started block as carrying reasoning state.
-func (r *readerBase) state(key string) {
+func (r *readerBase) state(key string) { r.signed(key, "") }
+
+// signed marks a started block as carrying reasoning state, with its
+// signature when the upstream gave one.
+func (r *readerBase) signed(key, sig string) {
 	if i, ok := r.keys[key]; ok {
-		r.emit(Delta{Op: DeltaReasoningState, Index: i})
+		r.emit(Delta{Op: DeltaReasoningState, Index: i, Text: sig})
 	}
 }
 
@@ -208,6 +213,9 @@ func (b *msgBuilder) apply(d Delta) error {
 			return fmt.Errorf("convert: reasoning state for unknown block %d", d.Index)
 		}
 		b.m.Blocks[d.Index].HasState = true
+		if d.Text != "" {
+			b.m.Blocks[d.Index].Signature = d.Text
+		}
 		return nil
 	}
 	if d.Index != b.open || b.open < 0 {
@@ -239,12 +247,35 @@ func collect(ds []Delta) (*Msg, error) {
 		}
 	}
 	if b.err != nil {
+		if b.err.Retryable {
+			return nil, &RetryableError{UpstreamError: *b.err}
+		}
 		return nil, b.err
 	}
 	if !b.ended {
 		return nil, errors.New("convert: upstream reply has no end")
 	}
 	return &b.m, nil
+}
+
+// RetryableError is a non-stream upstream reply that ended without a
+// usable answer (CONVERT-MATRIX §9.5: an empty reply, a malformed or
+// unexpected tool call): Response returns it so the gateway can try the
+// request again or on another account. Status is 0 when the upstream gave
+// none; Type is empty or the client protocol's error type.
+type RetryableError struct{ UpstreamError }
+
+func (e *RetryableError) Error() string { return "retryable " + e.UpstreamError.Error() }
+
+// Unwrap gives the upstream error, so errors.As finds *UpstreamError too.
+func (e *RetryableError) Unwrap() error { return &e.UpstreamError }
+
+// randomSeed returns 16 random hex digits, for ids an upstream reply
+// without an id of its own must not share with another reply.
+func randomSeed() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // synthCallID returns a stable call id for an upstream tool call without

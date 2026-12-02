@@ -3,7 +3,7 @@
     "messages[0].content[1]"
   ],
   "other": [
-    "top_k"
+    "metadata.user_id"
   ],
   "reasoning": [
     "messages[1].content[0]"

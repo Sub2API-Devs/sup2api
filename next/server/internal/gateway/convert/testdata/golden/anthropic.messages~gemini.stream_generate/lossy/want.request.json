@@ -27,7 +27,8 @@
     }
   ],
   "generationConfig": {
-    "maxOutputTokens": 128
+    "maxOutputTokens": 128,
+    "topK": 40
   },
   "tools": [
     {

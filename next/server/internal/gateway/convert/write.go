@@ -27,6 +27,11 @@ type sink interface {
 	json(m *Msg) ([]byte, error)
 }
 
+// truncator is a sink that reports a stream the upstream ended before the
+// reply finished as an error event of its protocol, instead of leaving the
+// client with a stream that just stops (End then succeeds).
+type truncator interface{ truncated() []Event }
+
 // batcher is a sink that writes one event per Write call (Gemini chunks).
 type batcher interface{ flush() []Event }
 
@@ -138,10 +143,15 @@ func (w *writerBase) stopOpen() []Event {
 }
 
 func (w *writerBase) End() ([]Event, error) {
-	if !w.done {
+	if w.done {
+		return nil, nil
+	}
+	t, ok := w.sink.(truncator)
+	if !ok {
 		return nil, errNoFinish
 	}
-	return nil, nil
+	w.done = true
+	return append(w.start(), t.truncated()...), nil
 }
 
 func (w *writerBase) JSON(m *Msg) ([]byte, error) {

@@ -180,7 +180,7 @@ func TestReaderContent(t *testing.T) {
 
 func TestReaderLosses(t *testing.T) {
 	r := newGeminiReader(respOpts{})
-	_, err := r.JSON([]byte(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}`))
+	_, err := r.JSON([]byte(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"NEW_FINISH_REASON"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
