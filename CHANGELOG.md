@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 转换：Anthropic → Gemini 请求侧直连准备、到 Gemini 的历史整形与媒体（无迁移）
+
+- **请求侧**：`parseAnthropicRequest` → `buildGeminiRequest` 可单独组成直连 pair（pair 注册与响应侧另行合入）；`tool_result.is_error` → `functionResponse.response.error`、`top_k` / `stop_sequences` 直达 `generationConfig`；`thinking.budget_tokens` 透传并夹到模型范围，`thinking.type: disabled` 时 2.x 给 0（Pro 128）。
+- **按上游模型判代际**：`Options.UpstreamModel` 由网关在账号模型映射后传入，Gemini 2.x / 3.x 判断用它；转换缓存键加上上游模型。
+- **历史整形**（所有到 Gemini 的转换）：首条 model 前补 user 回合；未回答的 `functionCall` 补合成错误结果；同一调用多次回答只留第一次；分散的并行结果合并；孤立结果转成 user 文本（记 other 损失），不再丢弃；user/model 严格交替，补的文本固定。
+- **占位签名**改为 `skip_thought_signature_validator`；部件带恢复出的签名时写原签名（签名往返接口，尚未填充）。
+- **媒体**：http(s) URL 改写 `fileData`，核心不再下载；gif 等不受支持的 MIME 只丢该块并记 image 损失，不再让请求 400。见 CONVERT-MATRIX §3.2、§9.2、§9.4、§9.9、D6、D8。
+
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。
