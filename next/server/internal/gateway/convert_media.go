@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -166,12 +166,9 @@ func (d mediaDownloader) clientError(ctx context.Context, hop string, err error)
 	return errViaProxy
 }
 
-// mediaExtTypes are media types by extension Go's table may lack.
-var mediaExtTypes = map[string]string{".heic": "image/heic", ".heif": "image/heif", ".webp": "image/webp"}
-
 // mediaType returns the type a server declared unless it is the generic
 // octet-stream; else the type the content sniffs as, else the one of the
-// URL's extension.
+// URL's extension (convert.MediaTypeByExtension).
 func mediaType(declared string, data []byte, urlPath string) string {
 	generic := func(t string) bool { return t == "" || strings.HasSuffix(t, "/octet-stream") }
 	parse := func(s string) string {
@@ -184,12 +181,5 @@ func mediaType(declared string, data []byte, urlPath string) string {
 	if t := parse(http.DetectContentType(data)); !generic(t) {
 		return t
 	}
-	ext := strings.ToLower(path.Ext(urlPath))
-	if t, ok := mediaExtTypes[ext]; ok {
-		return t
-	}
-	if t := parse(mime.TypeByExtension(ext)); t != "" {
-		return t
-	}
-	return "application/octet-stream"
+	return cmp.Or(convert.MediaTypeByExtension(urlPath), "application/octet-stream")
 }

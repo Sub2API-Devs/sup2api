@@ -736,31 +736,35 @@ func (p *anthropicParser) serviceTier(v any) error {
 	return err
 }
 
-// thinking reads the thinking configuration as an effort; an explicit
-// output_config.effort wins (outputConfig).
+// thinking reads the thinking configuration as an effort, keeping an
+// enabled budget for builders taking tokens and a disabled one as
+// thinkingOff; an explicit output_config.effort wins (outputConfig).
 func (p *anthropicParser) thinking(v any) error {
 	o, err := jobj(v, "thinking")
 	if err != nil {
 		return err
 	}
 	keepOther(o, "thinking", p.l, "type", "budget_tokens")
-	effort := ""
+	effort, budget := "", int64(0)
 	switch o["type"] {
 	case "enabled":
-		budget, err := jint(o["budget_tokens"], "thinking.budget_tokens", 0, 1<<31-1)
-		if err != nil {
+		var err error
+		if budget, err = jint(o["budget_tokens"], "thinking.budget_tokens", 0, 1<<31-1); err != nil {
 			return err
 		}
 		effort = budgetEffort(budget)
 	case "adaptive":
 		effort = "medium"
 	case "disabled":
+		if p.c.reasoning == nil {
+			p.c.thinkingOff = "thinking"
+		}
 		return nil
 	default:
 		return cfail("thinking.type", "expected enabled, adaptive or disabled")
 	}
 	if p.c.reasoning == nil {
-		p.c.reasoning = &canonReasoning{path: "thinking", effort: effort}
+		p.c.reasoning = &canonReasoning{path: "thinking", effort: effort, budget: budget}
 	}
 	return nil
 }
@@ -1100,7 +1104,8 @@ func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, err
 		if src["type"] == "base64" {
 			part.data = ref
 		} else {
-			part.url = ref
+			// A URL document source is a PDF (Anthropic takes no other).
+			part.url, part.declaredType = ref, "application/pdf"
 		}
 		return part, true, err
 	case "text":
