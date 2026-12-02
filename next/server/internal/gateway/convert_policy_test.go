@@ -39,12 +39,12 @@ func TestPreparedConversionDoesNotShareRequestOptions(t *testing.T) {
 			defer wg.Done()
 			want := fmt.Sprintf("request-%d", i)
 			c, route := policyCall(want), &typeRoute{conv: shared}
-			if !c.prepareRoute(context.Background(), route) || string(route.body) != want {
+			if !c.prepareRoute(context.Background(), route, &core.AccountRef{}) || string(route.body) != want {
 				t.Errorf("prepare %s: %s", want, route.body)
 				return
 			}
 			c.body = []byte("retry carrier") // same body version: not converted again
-			if !c.prepareRoute(context.Background(), route) || string(route.body) != want {
+			if !c.prepareRoute(context.Background(), route, &core.AccountRef{}) || string(route.body) != want {
 				t.Errorf("retry %s: %s", want, route.body)
 			}
 			if got, err := route.conv.Response(nil); err != nil || string(got) != want {
@@ -88,20 +88,72 @@ func TestPreparedFailureIsKeptPerBodyVersion(t *testing.T) {
 		t.Fatalf("refusal %+v", e)
 	}
 	c.bodyVersion++
-	c.prepareRoute(context.Background(), route)
+	c.prepareRoute(context.Background(), route, &core.AccountRef{})
 	if count != 2 {
 		t.Fatal("a new body version was not converted again")
 	}
 
 	// A converter failure refuses the type too.
 	other := policyCall("a")
-	other.prepareRoute(context.Background(), &typeRoute{conv: failedPrepared{calls: &count, err: errors.New("bug")}, upstream: "y"})
+	other.prepareRoute(context.Background(), &typeRoute{conv: failedPrepared{calls: &count, err: errors.New("bug")}, upstream: "y"}, ref)
 	if e := other.unsupportedConversion(); e == nil || e.Message != "request cannot be converted to y: bug" || other.conversion.rejected[0].Error != "bug" {
 		t.Fatalf("converter failure %+v", other.conversion)
 	}
 	// A bound converter of another pair is a failure too.
-	if other.prepareRoute(context.Background(), &typeRoute{conv: failedPrepared{calls: &count, bound: stubPair{"a", "b"}}}) {
+	if other.prepareRoute(context.Background(), &typeRoute{conv: failedPrepared{calls: &count, bound: stubPair{"a", "b"}}}, ref) {
 		t.Fatal("bound converter of another pair accepted")
+	}
+}
+
+// upstreamModelConverter converts to the upstream model it is given and
+// counts its conversions; it refuses the model "bad".
+type upstreamModelConverter struct{ calls *int }
+
+func (c upstreamModelConverter) From() string         { return "anthropic.messages" }
+func (c upstreamModelConverter) To() string           { return "gemini.generate" }
+func (c upstreamModelConverter) Grade() convert.Grade { return convert.GradeFair }
+func (c upstreamModelConverter) Prepare(_ []byte, opt convert.Options) (convert.Converter, []byte, error) {
+	*c.calls++
+	if opt.UpstreamModel == "bad" {
+		return nil, nil, &convert.RequestError{Cause: errors.New("bad model")}
+	}
+	return c, []byte(opt.UpstreamModel), nil
+}
+func (c upstreamModelConverter) Response(b []byte) ([]byte, error)  { return b, nil }
+func (c upstreamModelConverter) NewStream() convert.StreamConverter { return nil }
+
+// A conversion is for the model the account maps the request to (SB-6):
+// accounts mapping to another model convert again, each model keeps its
+// conversion (alternating accounts do not convert again), and a failure for
+// one model does not rule out another.
+func TestPreparedConversionPerUpstreamModel(t *testing.T) {
+	count := 0
+	c, route := policyCall("{}"), &typeRoute{conv: upstreamModelConverter{calls: &count}}
+	c.model = "claude-sonnet-4-5"
+	c.routes = map[core.AccountTypeKey]*typeRoute{{}: route}
+	flash := &core.AccountRef{ModelMapping: map[string]string{"claude-sonnet-4-5": "gemini-2.5-flash"}}
+	pro := &core.AccountRef{ModelMapping: map[string]string{"claude-sonnet-4-5": "gemini-3-pro-preview"}}
+	bad := &core.AccountRef{ModelMapping: map[string]string{"claude-sonnet-4-5": "bad"}}
+	for _, step := range []struct {
+		ref   *core.AccountRef
+		body  string
+		count int
+	}{{flash, "gemini-2.5-flash", 1}, {flash, "gemini-2.5-flash", 1}, {pro, "gemini-3-pro-preview", 2},
+		{&core.AccountRef{}, "claude-sonnet-4-5", 3}, {flash, "gemini-2.5-flash", 3}, {pro, "gemini-3-pro-preview", 3}} {
+		if !c.prepareRoute(context.Background(), route, step.ref) || string(route.body) != step.body || count != step.count {
+			t.Fatalf("%s: body %q after %d conversions", step.body, route.body, count)
+		}
+	}
+	// A new body version keeps no conversion of the old one.
+	c.bodyVersion++
+	if !c.prepareRoute(context.Background(), route, flash) || count != 4 || len(route.conversions) != 1 {
+		t.Fatalf("after a body change: %d conversions, kept %d", count, len(route.conversions))
+	}
+	if c.usable(context.Background(), bad) || c.routed(bad) {
+		t.Fatal("route usable for a model that does not convert")
+	}
+	if !c.routed(flash) || !c.usable(context.Background(), flash) || string(route.body) != "gemini-2.5-flash" {
+		t.Fatalf("another model's failure ruled out the route: %q", route.body)
 	}
 }
 
@@ -143,7 +195,7 @@ func TestLossPolicies(t *testing.T) {
 	// Verdicts are cached per policy; a refusal is recorded once.
 	c := policyCall("{}")
 	rt := &typeRoute{upstream: "anthropic.messages", binding: core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "p"}}}
-	rt.prepared.losses = []convert.Loss{tool}
+	rt.prepared = &preparedConversion{losses: []convert.Loss{tool}}
 	rt.binding.Type.ID = "k"
 	for range 2 {
 		if c.admits(rt, core.LossPolicySafe) || !c.admits(rt, core.LossPolicyAllow) {

@@ -61,6 +61,12 @@ type Block struct {
 	// Raw is a BlockOpaque as the upstream sent it; a writer drops it and
 	// records the loss.
 	Raw json.RawMessage
+	// Signature is the upstream's own reasoning signature of the block (a
+	// Gemini part's thoughtSignature), the latest one when several parts
+	// carried one. Only an Anthropic writer with a gts1 binding sends it, as
+	// a gts1 value (CONVERT-MATRIX §9.10); other writers drop it (§3.2, D8).
+	// A BlockToolCall has it from its DeltaBlockStart on.
+	Signature string
 	// Src is where the block sits in the upstream reply, without the
 	// "response." prefix ("output[2]", "content[1]"); response loss paths
 	// name it.
@@ -114,7 +120,7 @@ const (
 	DeltaBlockStart                    // block Index started: Block
 	DeltaText                          // text appended to block Index
 	DeltaReasoning                     // reasoning text appended to block Index
-	DeltaReasoningState                // block Index carries reasoning state (no content)
+	DeltaReasoningState                // block Index carries reasoning state (no content; Text: the signature, if known)
 	DeltaArgs                          // tool arguments appended to block Index
 	DeltaCitation                      // citation added to block Index: Cite
 	DeltaBlockStop                     // block Index ended
@@ -152,6 +158,10 @@ type UpstreamError struct {
 	Status  int // HTTP status or the protocol's error code, 0 when unknown
 	Type    string
 	Message string
+	// Retryable marks a reply the upstream ended without a usable answer
+	// (an empty reply, a malformed tool call, a cut stream): another
+	// attempt may succeed. JSON conversions return it as *RetryableError.
+	Retryable bool
 }
 
 func (e *UpstreamError) Error() string {

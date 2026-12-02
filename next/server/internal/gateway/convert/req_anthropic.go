@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // ---------------------------------------------------------------- build
@@ -736,31 +738,35 @@ func (p *anthropicParser) serviceTier(v any) error {
 	return err
 }
 
-// thinking reads the thinking configuration as an effort; an explicit
-// output_config.effort wins (outputConfig).
+// thinking reads the thinking configuration as an effort, keeping an
+// enabled budget for builders taking tokens and a disabled one as
+// thinkingOff; an explicit output_config.effort wins (outputConfig).
 func (p *anthropicParser) thinking(v any) error {
 	o, err := jobj(v, "thinking")
 	if err != nil {
 		return err
 	}
 	keepOther(o, "thinking", p.l, "type", "budget_tokens")
-	effort := ""
+	effort, budget := "", int64(0)
 	switch o["type"] {
 	case "enabled":
-		budget, err := jint(o["budget_tokens"], "thinking.budget_tokens", 0, 1<<31-1)
-		if err != nil {
+		var err error
+		if budget, err = jint(o["budget_tokens"], "thinking.budget_tokens", 0, 1<<31-1); err != nil {
 			return err
 		}
 		effort = budgetEffort(budget)
 	case "adaptive":
 		effort = "medium"
 	case "disabled":
+		if p.c.reasoning == nil {
+			p.c.thinkingOff = "thinking"
+		}
 		return nil
 	default:
 		return cfail("thinking.type", "expected enabled, adaptive or disabled")
 	}
 	if p.c.reasoning == nil {
-		p.c.reasoning = &canonReasoning{path: "thinking", effort: effort}
+		p.c.reasoning = &canonReasoning{path: "thinking", effort: effort, budget: budget}
 	}
 	return nil
 }
@@ -960,11 +966,15 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 		return []canonPart{textPart(s, path)}, err
 	}
 	var parts []canonPart
+	var sigs gts1Placer
 	for i, bv := range list {
 		bp := jpos(path, i)
 		o, err := jobj(bv, bp)
 		if err != nil {
 			return nil, err
+		}
+		if sigs.thinking(o, parts) {
+			continue
 		}
 		part, ok, err := p.block(o, bp)
 		if err != nil {
@@ -977,8 +987,78 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 			part.cache = &canonParam{name: "cache_control", path: bp + ".cache_control", value: cc}
 		}
 		parts = append(parts, part)
+		sigs.placed(parts)
 	}
+	sigs.end(parts)
 	return parts, nil
+}
+
+// gts1Placer puts the gts1 signatures of empty thinking blocks on the
+// parts around them (canonPart.gts1), as new-api does: Gemini has no part
+// that carries a signature alone. An empty thinking block right after a text
+// block is the carrier of that text's signature and goes back on it;
+// otherwise the signature rides on the next part, or on the part before
+// when the next one is signed or none follows.
+type gts1Placer struct{ pending string }
+
+// thinking takes an empty thinking block signed with a gts1 value (a
+// signature carrier) and reports whether it did; such a block is no
+// reasoning history to lose. A thinking block with text is reasoning
+// history, dropped with its signature by block (CONVERT-MATRIX §3.2).
+func (g *gts1Placer) thinking(o jobject, parts []canonPart) bool {
+	sig, _ := o["signature"].(string)
+	text, _ := o["thinking"].(string)
+	if typ, _ := o["type"].(string); typ != "thinking" || text != "" || !gts1.IsThinkingSignature(sig) {
+		return false
+	}
+	if g.afterText(parts) {
+		parts[len(parts)-1].gts1 = sig
+	} else {
+		g.pending = sig
+	}
+	return true
+}
+
+// afterText reports whether the last part is an unsigned text part.
+func (g *gts1Placer) afterText(parts []canonPart) bool {
+	n := len(parts)
+	return n > 0 && parts[n-1].kind == partText && parts[n-1].text != "" && !gts1Signed(parts[n-1])
+}
+
+// placed puts a pending signature on the part just added, or on the one
+// before it when that one is signed.
+func (g *gts1Placer) placed(parts []canonPart) {
+	if g.pending == "" {
+		return
+	}
+	n := len(parts)
+	switch {
+	case !gts1Signed(parts[n-1]):
+		parts[n-1].gts1 = g.pending
+	case n > 1 && !gts1Signed(parts[n-2]):
+		parts[n-2].gts1 = g.pending
+	}
+	g.pending = ""
+}
+
+// end puts a signature no part followed on the last part.
+func (g *gts1Placer) end(parts []canonPart) {
+	if n := len(parts); g.pending != "" && n > 0 && !gts1Signed(parts[n-1]) {
+		parts[n-1].gts1 = g.pending
+	}
+}
+
+// gts1Signed reports a part that has a gts1 signature: placed, or in its
+// tool call id.
+func gts1Signed(p canonPart) bool {
+	if p.gts1 != "" {
+		return true
+	}
+	if p.kind != partToolCall {
+		return false
+	}
+	_, ok := gts1.DecodeToolID(p.call.id)
+	return ok
 }
 
 // isServerToolBlock reports a history block of a server tool.
@@ -1100,7 +1180,8 @@ func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, err
 		if src["type"] == "base64" {
 			part.data = ref
 		} else {
-			part.url = ref
+			// A URL document source is a PDF (Anthropic takes no other).
+			part.url, part.declaredType = ref, "application/pdf"
 		}
 		return part, true, err
 	case "text":

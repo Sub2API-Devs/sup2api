@@ -3,15 +3,24 @@ package convert
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // anthropicWriter writes Messages replies (CONVERT-MATRIX §9.8): thinking
-// blocks never carry a signature (D8), refusals are text, a custom tool's
-// input is wrapped as {"input": ...} and sent whole when its block stops.
+// blocks carry no signature (D8) but a Gemini one under a gts1 binding
+// (§9.10), refusals are text, a custom tool's input is wrapped as
+// {"input": ...} and sent whole when its block stops.
 type anthropicWriter struct {
 	writerBase
-	idx map[int]int // content index per written block
+	idx  map[int]int // content index per written block
+	next int         // the next content index
 }
+
+var (
+	_ truncator   = (*anthropicWriter)(nil)
+	_ stateKeeper = (*anthropicWriter)(nil)
+)
 
 func newAnthropicWriter(o respOpts) Writer {
 	w := &anthropicWriter{idx: map[int]int{}}
@@ -65,6 +74,52 @@ func anthropicCitation(c Citation, text string) jmap {
 	return jmap{"type": "web_search_result_location", "url": c.URL, "title": c.Title, "cited_text": cited}
 }
 
+// thinkingSignature is the gts1 thinking signature of a block's Gemini
+// signature, "" without a binding or a signature that has no gts1 form.
+func (w *anthropicWriter) thinkingSignature(b *Block) string {
+	if w.opts.signatureBinding == "" || b.Signature == "" {
+		return ""
+	}
+	return gts1.EncodeThinkingSignature(w.opts.signatureBinding, b.Signature)
+}
+
+// toolID is the tool_use id of a call: its id with its Gemini signature
+// appended under the binding (gts1), else as it is (no binding, no
+// signature, or an id that would grow past gts1.MaxToolIDBytes).
+func (w *anthropicWriter) toolID(b *Block) string {
+	if w.opts.signatureBinding == "" || b.Signature == "" {
+		return b.ToolID
+	}
+	id, _ := gts1.EncodeToolID(b.ToolID, w.opts.signatureBinding, b.Signature)
+	return id
+}
+
+// keepsState implements stateKeeper: a signature carried as gts1 is no
+// reasoning loss. A text block's goes in an empty thinking block after it
+// (signatureCarrier).
+func (w *anthropicWriter) keepsState(b *Block) bool {
+	switch b.Kind {
+	case BlockToolCall:
+		return w.toolID(b) != b.ToolID
+	case BlockReasoning, BlockText:
+		return w.thinkingSignature(b) != ""
+	}
+	return false
+}
+
+// signatureCarrier is the empty thinking block that carries a text block's
+// signature, nil when there is none to carry. The request side puts it back
+// on the text before it.
+func (w *anthropicWriter) signatureCarrier(b *Block) jmap {
+	if b.Kind != BlockText {
+		return nil
+	}
+	if sig := w.thinkingSignature(b); sig != "" {
+		return jmap{"type": "thinking", "thinking": "", "signature": sig}
+	}
+	return nil
+}
+
 // contentBlock is the content block of b: empty unless done.
 func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 	text := ""
@@ -73,7 +128,11 @@ func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 	}
 	switch b.Kind {
 	case BlockReasoning:
-		return jmap{"type": "thinking", "thinking": text}
+		out := jmap{"type": "thinking", "thinking": text}
+		if sig := w.thinkingSignature(b); done && sig != "" {
+			out["signature"] = sig
+		}
+		return out
 	case BlockToolCall:
 		input := json.RawMessage("{}")
 		if done {
@@ -82,7 +141,7 @@ func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 				w.lost.add(LossTool, w.src(i, b))
 			}
 		}
-		return jmap{"type": "tool_use", "id": b.ToolID, "name": b.ToolName, "input": input}
+		return jmap{"type": "tool_use", "id": w.toolID(b), "name": b.ToolName, "input": input}
 	}
 	out := jmap{"type": "text", "text": text}
 	if done && len(b.Annotations) > 0 {
@@ -100,6 +159,9 @@ func (w *anthropicWriter) json(m *Msg) ([]byte, error) {
 	for i := range m.Blocks {
 		if b := &m.Blocks[i]; anthropicWritten(b) {
 			content = append(content, w.contentBlock(i, b, true))
+			if c := w.signatureCarrier(b); c != nil {
+				content = append(content, c)
+			}
 		}
 	}
 	reason, seq := anthropicStop(m.Finish)
@@ -117,7 +179,8 @@ func (w *anthropicWriter) blockStart(i int, b *Block) []Event {
 	if !anthropicWritten(b) {
 		return nil
 	}
-	w.idx[i] = len(w.idx)
+	w.idx[i] = w.next
+	w.next++
 	return []Event{jsonEvent("content_block_start", jmap{"type": "content_block_start", "index": w.idx[i],
 		"content_block": w.contentBlock(i, b, false)})}
 }
@@ -147,6 +210,9 @@ func (w *anthropicWriter) blockStop(i int, b *Block) []Event {
 		return nil
 	}
 	var out []Event
+	if sig := w.thinkingSignature(b); b.Kind == BlockReasoning && sig != "" {
+		out = w.delta(i, jmap{"type": "signature_delta", "signature": sig})
+	}
 	if b.Kind == BlockToolCall {
 		input, ok := toolObject(b)
 		switch {
@@ -156,7 +222,26 @@ func (w *anthropicWriter) blockStop(i int, b *Block) []Event {
 			w.lost.add(LossTool, w.src(i, b))
 		}
 	}
-	return append(out, jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": w.idx[i]}))
+	out = append(out, jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": w.idx[i]}))
+	return append(out, w.carrierEvents(b)...)
+}
+
+// carrierEvents writes a text block's signatureCarrier as a block of its
+// own: start, signature_delta, stop.
+func (w *anthropicWriter) carrierEvents(b *Block) []Event {
+	c := w.signatureCarrier(b)
+	if c == nil {
+		return nil
+	}
+	n := w.next
+	w.next++
+	return []Event{
+		jsonEvent("content_block_start", jmap{"type": "content_block_start", "index": n,
+			"content_block": jmap{"type": "thinking", "thinking": ""}}),
+		jsonEvent("content_block_delta", jmap{"type": "content_block_delta", "index": n,
+			"delta": jmap{"type": "signature_delta", "signature": c["signature"]}}),
+		jsonEvent("content_block_stop", jmap{"type": "content_block_stop", "index": n}),
+	}
 }
 
 func (w *anthropicWriter) finish(m *Msg) []Event {
@@ -173,10 +258,53 @@ var anthropicErrorTypes = map[string]bool{
 	"request_too_large": true, "rate_limit_error": true, "api_error": true, "overloaded_error": true,
 }
 
+// anthropicStatusTypes are the Anthropic error types of HTTP statuses.
+var anthropicStatusTypes = map[int]string{
+	400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error",
+	413: "request_too_large", 429: "rate_limit_error", 500: "api_error", 503: "overloaded_error", 529: "overloaded_error",
+}
+
+// anthropicCodeTypes are the Anthropic error types of the Google RPC status
+// names a Gemini error carries, for an error without an HTTP code.
+var anthropicCodeTypes = map[string]string{
+	"INVALID_ARGUMENT": "invalid_request_error", "FAILED_PRECONDITION": "invalid_request_error",
+	"OUT_OF_RANGE": "invalid_request_error", "UNAUTHENTICATED": "authentication_error",
+	"PERMISSION_DENIED": "permission_error", "NOT_FOUND": "not_found_error", "RESOURCE_EXHAUSTED": "rate_limit_error",
+	"INTERNAL": "api_error", "UNAVAILABLE": "overloaded_error",
+}
+
+// anthropicErrorType is the Anthropic error type of an upstream error: an
+// Anthropic type as it is, else by HTTP status, else by RPC status name,
+// else api_error.
+func anthropicErrorType(e *UpstreamError) string {
+	if anthropicErrorTypes[e.Type] {
+		return e.Type
+	}
+	if t, ok := anthropicStatusTypes[e.Status]; ok {
+		return t
+	}
+	if t, ok := anthropicCodeTypes[strings.ToUpper(e.Type)]; ok {
+		return t
+	}
+	return "api_error"
+}
+
+// fail writes an error event. A retryable failure before any content block
+// is an overload, which Anthropic clients retry; after content it is an
+// api_error (the client has part of a reply).
 func (w *anthropicWriter) fail(e *UpstreamError) []Event {
-	typ := e.Type
-	if !anthropicErrorTypes[typ] {
-		typ = errorKind(e.Status, 0, "api_error")
+	typ := anthropicErrorType(e)
+	if e.Retryable {
+		typ = "api_error"
+		if w.next == 0 {
+			typ = "overloaded_error"
+		}
 	}
 	return []Event{jsonEvent("error", jmap{"type": "error", "error": jmap{"type": typ, "message": e.Message}})}
+}
+
+// truncated reports a stream that ended before the reply finished (cut
+// off, or empty) as a retryable error.
+func (w *anthropicWriter) truncated() *UpstreamError {
+	return &UpstreamError{Message: "upstream stream ended unexpectedly", Retryable: true}
 }

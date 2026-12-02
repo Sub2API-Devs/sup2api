@@ -21,7 +21,7 @@
             "id": "call_w1",
             "name": "get_weather"
           },
-          "thoughtSignature": "context_engineering_is_the_way_to_go"
+          "thoughtSignature": "skip_thought_signature_validator"
         },
         {
           "functionCall": {
@@ -71,7 +71,7 @@
       "parts": [
         {
           "text": "18C and cloudy; 14:05.",
-          "thoughtSignature": "context_engineering_is_the_way_to_go"
+          "thoughtSignature": "skip_thought_signature_validator"
         }
       ],
       "role": "model"

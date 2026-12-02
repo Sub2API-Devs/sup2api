@@ -90,6 +90,7 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 		c.rec.UpstreamModel = u.Model
 	}
 	var cerr *convertError
+	var serr *convert.StreamError
 	switch {
 	case err == nil:
 		if u.StreamError != "" {
@@ -108,6 +109,19 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 			writeError(c.c, c.format, &gwError{Status: http.StatusBadGateway, Code: "upstream_error",
 				Message: "upstream response could not be converted"})
 		}
+	case errors.As(err, &serr):
+		// The converted stream ended with an error event it wrote: an
+		// upstream error, a reply that failed retryably, or a cut stream.
+		c.rec.Success = false
+		c.rec.ErrorType = errTypeUpstream
+		msg := u.StreamError
+		if msg == "" {
+			msg = serr.Message
+		}
+		c.rec.ErrorMessage = truncateUTF8(msg, 1000)
+		slog.WarnContext(ctx, "gateway: converted stream ended with an error", "request_id", c.rid,
+			"from", rt.upstream, "to", c.ep.Protocol, "status", serr.Status, "type", serr.Type,
+			"retryable", serr.Retryable, "err", serr.Message)
 	case errors.Is(err, errSpool):
 		c.rec.Success = false
 		c.rec.ErrorType = errTypeInternal
@@ -307,13 +321,12 @@ func (c *call) forwardJSON(resp *http.Response, u *usageAcc, cap *usageCapture) 
 // from it (upstream rules) and writes the converted body. Nothing is written
 // when reading or converting fails.
 func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usageCapture, conv convert.Converter) error {
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
+	raw, out, err := c.convertJSON(resp, conv)
+	if raw == nil && err != nil {
 		return err
 	}
 	u.ApplyJSON(raw)
 	cap.setBody(raw)
-	out, err := conv.Response(raw)
 	if err != nil {
 		return &convertError{err: err}
 	}
@@ -325,6 +338,20 @@ func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usage
 	}
 	w.Flush()
 	return nil
+}
+
+// convertJSON reads and converts a JSON answer, or takes the one
+// holdConvertedJSON already did. raw is nil when reading failed (err).
+func (c *call) convertJSON(resp *http.Response, conv convert.Converter) (raw, out []byte, err error) {
+	if h := c.heldJSON; h != nil {
+		c.heldJSON = nil
+		return h.raw, h.out, h.err
+	}
+	if raw, err = io.ReadAll(resp.Body); err != nil {
+		return nil, nil, err
+	}
+	out, err = conv.Response(raw)
+	return raw, out, err
 }
 
 // forwardSSE relays the event stream, flushing at every event boundary and
@@ -355,10 +382,24 @@ func (c *call) forwardSSE(ctx context.Context, resp *http.Response, u *usageAcc,
 	passthrough := sc == nil && !arr
 	var out []byte
 	elements := 0
+	// A *convert.StreamError comes with events to write (the client
+	// protocol's error event among them): they are written, then it is
+	// returned, for forward to record the request failed.
+	var write func(evs []convert.Event) error
 	emit := func(evs []convert.Event, err error) error {
-		if err != nil {
+		var streamErr *convert.StreamError
+		if err != nil && !errors.As(err, &streamErr) {
 			return &convertError{err: err}
 		}
+		if werr := write(evs); werr != nil {
+			return werr
+		}
+		if streamErr != nil {
+			return streamErr
+		}
+		return nil
+	}
+	write = func(evs []convert.Event) error {
 		out = out[:0]
 		for _, ev := range evs {
 			if !arr {
@@ -458,10 +499,13 @@ func (c *call) forwardSSE(ctx context.Context, resp *http.Response, u *usageAcc,
 			if sc != nil && derr == nil {
 				derr = emit(sc.Flush())
 			}
-			if derr == nil && rerr == io.EOF {
+			if streamErr := (*convert.StreamError)(nil); (derr == nil || errors.As(derr, &streamErr)) && rerr == io.EOF {
 				// An interrupted stream leaves the array open, so the
-				// client notices the truncation.
-				derr = closeArray()
+				// client notices the truncation; one that ended on an
+				// error event is closed after it.
+				if cerr := closeArray(); cerr != nil {
+					derr = cerr
+				}
 			}
 			w.Flush()
 			if derr != nil {

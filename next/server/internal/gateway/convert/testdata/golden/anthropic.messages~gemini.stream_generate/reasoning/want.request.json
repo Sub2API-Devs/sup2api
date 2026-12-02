@@ -12,7 +12,7 @@
       "parts": [
         {
           "text": "Yes.",
-          "thoughtSignature": "context_engineering_is_the_way_to_go"
+          "thoughtSignature": "skip_thought_signature_validator"
         }
       ],
       "role": "model"
@@ -30,7 +30,7 @@
     "maxOutputTokens": 32000,
     "thinkingConfig": {
       "includeThoughts": true,
-      "thinkingBudget": 24576
+      "thinkingBudget": 16000
     }
   }
 }

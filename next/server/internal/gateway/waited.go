@@ -311,7 +311,8 @@ func (w *waitedRelay) settle(ctx context.Context, res core.ExecutionResult, err 
 // the default one when it gave none. A task submission is never retried.
 func (w *waitedRelay) classified(ctx context.Context, cls *pluginv1.ClassifyErrorResponse) attemptResult {
 	x, f := w.x, w.failure
-	if x.c.recoverUnauthorized(ctx, x.rt, x.acct, int(f.GetStatus())) {
+	if x.c.recoverUnauthorized(ctx, x.rt, x.acct, int(f.GetStatus())) ||
+		x.c.retryRejectedSignature(ctx, x.rt, x.acct, int(f.GetStatus()), w.raw) {
 		return attemptResult{kind: attemptRecovered}
 	}
 	if cls == nil {
@@ -321,7 +322,7 @@ func (w *waitedRelay) classified(ctx context.Context, cls *pluginv1.ClassifyErro
 	if x.c.ep.TaskSubmit() {
 		res.kind = attemptReturn
 	}
-	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody)
+	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody, x.rt.conv != nil)
 	return res
 }
 
