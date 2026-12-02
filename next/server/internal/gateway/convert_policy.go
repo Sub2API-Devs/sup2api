@@ -40,6 +40,7 @@ type conversionState struct {
 	// policy of its account.
 	served *typeRoute
 	policy string
+	gts1   gts1State
 }
 
 // preparedConversion is the request converted for one route and one
@@ -80,7 +81,7 @@ func (c *call) routed(ref *core.AccountRef) bool {
 	if rt == nil {
 		return false
 	}
-	p := rt.conversions[ref.MapModel(c.model)]
+	p := rt.conversions[c.conversionKey(ref.MapModel(c.model), c.signatureOptions(rt, ref))]
 	return p == nil || p.version != c.bodyVersion || p.err == nil
 }
 
@@ -99,31 +100,37 @@ func (c *call) prepareRoute(ctx context.Context, rt *typeRoute, ref *core.Accoun
 		rt.unbound = rt.conv
 	}
 	model := ref.MapModel(c.model)
-	p := rt.conversions[model]
+	sig := c.signatureOptions(rt, ref)
+	key := c.conversionKey(model, sig)
+	p := rt.conversions[key]
 	if p == nil || p.version != c.bodyVersion {
-		p = c.convertRoute(ctx, rt, model)
+		p = c.convertRoute(ctx, rt, model, sig)
 		if rt.conversions == nil {
 			rt.conversions = map[string]*preparedConversion{}
 		}
 		// A hook replaced the body: the other models' conversions are of
 		// the old one and would only hold its (inlined media) bytes.
 		maps.DeleteFunc(rt.conversions, func(_ string, q *preparedConversion) bool { return q.version != c.bodyVersion })
-		rt.conversions[model] = p
+		rt.conversions[key] = p
 	}
 	rt.prepared, rt.conv, rt.body = p, p.conv, p.body
-	if p.err != nil {
+	switch {
+	case p.err != nil:
 		rt.conv = rt.unbound
+	case sig.binding != "":
+		rt.conv = convert.BindSignatures(p.conv, sig.binding)
 	}
 	return p.err == nil
 }
 
 // convertRoute converts the request for a converting route and an upstream
 // model.
-func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string) *preparedConversion {
+func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, sig signatureOptions) *preparedConversion {
 	p := &preparedConversion{version: c.bodyVersion}
 	opt := c.convertOptions(ctx)
 	opt.AdaptModel, opt.UpstreamModel = rt.adaptModel, model
-	bound, body, err := rt.unbound.Prepare(c.body, opt)
+	opt.SignatureBinding, opt.NoSignatureReplay = sig.binding, sig.noReplay
+	bound, body, err := rt.unbound.Prepare(c.bodyFor(ctx, rt), opt)
 	if err == nil && (bound == nil || bound.From() != rt.unbound.From() || bound.To() != rt.unbound.To()) {
 		err = fmt.Errorf("converter %s -> %s returned a different pair", rt.unbound.From(), rt.unbound.To())
 	}

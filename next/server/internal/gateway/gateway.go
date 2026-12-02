@@ -110,6 +110,9 @@ type Gateway struct {
 	// master key, so fingerprints differ between installations and cannot be
 	// recomputed from a guessed session value.
 	fingerprintKey []byte
+	// gts1Secret is the deployment secret gts1 bindings derive from (the
+	// master key, gts1.go).
+	gts1Secret []byte
 
 	// Overridable in tests.
 	now        func() time.Time
@@ -177,6 +180,7 @@ func New(d Deps) *Gateway {
 		mac := hmac.New(sha256.New, d.Config.MasterKey)
 		mac.Write([]byte("session-fingerprint"))
 		g.fingerprintKey = mac.Sum(nil)
+		g.gts1Secret = d.Config.MasterKey
 	}
 	g.health = d.Health
 	if g.health == nil {
