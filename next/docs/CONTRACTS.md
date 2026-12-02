@@ -1938,6 +1938,14 @@ message RankedAccount {
 
 **2026-10-19 更新（Core 0.1.168）：以下插件错误码规则只用于本系统生成的错误结构。收到真实上游 HTTP 错误时，最终响应的状态（插件给出 400–599 的 `client_status` 时用它，§139）、Content-Type 和正文原样传给客户端，不新增/替换 code，不因插件分类或协议转换重新包装 JSON；空正文、HTML、文本、非 UTF-8 和超长正文同样保留。分类仍用于重试及账号效果。Core 的 64 KiB 限制现在仅用于分类/诊断前缀，完整大错误体写私有临时文件，调用结束清理；读取不完整等本地转发失败才生成自己的错误。用量日志独立提取真实 message，不用调度原因替代它；数据库不接受的字节只在诊断中转义。**
 
+**2026-12-02 更新（讨论串 #14，用户决定 D4）：Anthropic 客户端经协议转换的路由收到上游 HTTP 错误时，按 Anthropic 格式包装**（`gateway/upstream_error.go` 的 `wrapAnthropicHTTPError`）。触发条件是端点 `errorFormat` 为 `anthropic`，并且这次尝试的路由做了协议转换（例如上游是 Gemini）。不满足条件时（同协议路由，或其他错误格式）仍按上一段原样透传。包装规则：
+- 响应状态不变（上游状态；插件给了 `client_status` 时用插件的，§139）。正文为 `{"type":"error","error":{"type","message","code"}}`，Content-Type 为 `application/json`。
+- `error.type` 先看 Google 错误体里的 `error.status`：`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` → `invalid_request_error`；`UNAUTHENTICATED` → `authentication_error`；`PERMISSION_DENIED` → `permission_error`；`NOT_FOUND` → `not_found_error`；`RESOURCE_EXHAUSTED` → `rate_limit_error`；`INTERNAL`、`UNKNOWN`、`DEADLINE_EXCEEDED` → `api_error`；`UNAVAILABLE` → `overloaded_error`。没有 status 或 status 不在表里时按 HTTP 状态判断：400 `invalid_request_error`、401 `authentication_error`、402 `billing_error`、403 `permission_error`、404 `not_found_error`、413 `request_too_large`、429 `rate_limit_error`、503 和 529 `overloaded_error`，其他 5xx 为 `api_error`。
+- `error.message` 取上游错误体自己的 message（`error.message`、`message`、字符串形式的 `error`；错误体是数组时取第一项）。取不到时（非 JSON，或结构不认识），填去掉首尾空白的原始正文（最多为诊断前缀的 64 KiB）；正文为空时填 `upstream returned HTTP <状态>`。
+- `error.code`：插件给了 `client_error_code` 时用插件的，否则用 Google 的 status 名，两者都没有时为 `upstream_error`。
+- Google 错误体的 `google.rpc.RetryInfo.retryDelay` 换算成 `Retry-After` 响应头（秒，向上取整）。上游自己带了 `Retry-After` 时保持原样。
+- 重试、换号、账号冷却和禁用、失败策略都在包装之前，按上游的原始状态和原始正文判断，包装不影响这些决定；使用记录的 `error_message` 照旧是从原始正文提取的 message。
+
 网关原来把客户端错误码**硬编码**成 `"upstream_error"`，插件已经分类出来的信息在最后一步被抹掉——Ark 的 `InputTextSensitiveContentDetected`（内容审核拦截）和普通参数错误，到 OpenAI SDK 手里都是 `400 + invalid_request_error + code="upstream_error"`，客户端分不出「换个 prompt」和「改参数」。
 
 现在插件可以填 `client_error_code`：

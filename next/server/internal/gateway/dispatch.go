@@ -865,7 +865,7 @@ func (c *call) upstreamFailure(ctx context.Context, x *execution, status int, he
 		c.recordTaskFailure(ctx, status, raw, "upstream rejected task submission")
 		res.kind = attemptReturn
 	}
-	c.preserveHTTPError(res.err, status, header, body)
+	c.preserveHTTPError(res.err, status, header, body, x.rt.conv != nil)
 	return res
 }
 
