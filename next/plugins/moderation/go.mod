@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
 	github.com/tidwall/gjson v1.20.0
-	golang.org/x/image v0.45.0
+	golang.org/x/image v0.41.0
 	golang.org/x/sync v0.23.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
