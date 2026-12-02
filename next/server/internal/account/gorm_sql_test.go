@@ -30,7 +30,11 @@ func TestSQLAccountList(t *testing.T) {
 		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listCount(db, conds).Count(&n) })
 	})
 	t.Run("page", func(t *testing.T) {
-		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 3, 20).Scan(&struct{}{}) })
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 0, 3, 20).Scan(&struct{}{}) })
+	})
+	// A search by id lists that account first.
+	t.Run("pinned", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 4, 1, 20).Scan(&struct{}{}) })
 	})
 }
 

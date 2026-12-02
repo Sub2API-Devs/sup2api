@@ -602,7 +602,8 @@ func (s *Service) list(c *gin.Context) {
 	if !ok {
 		return
 	}
-	total, rows, err := s.listPage(ctx, conds, page, size)
+	pin, _ := searchID(c.Query("q"))
+	total, rows, err := s.listPage(ctx, conds, pin, page, size)
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
@@ -718,12 +719,28 @@ func (s *Service) listConds(c *gin.Context, typed bool) (store.Conds, bool) {
 		conds.And("a.id = ANY(?)", store.Int64s(ids))
 	}
 	if v := strings.TrimSpace(c.Query("q")); v != "" {
-		conds.And("a.name ILIKE '%' || ? || '%'", v)
+		if id, ok := searchID(v); ok {
+			conds.And("(a.name ILIKE '%' || ? || '%' OR a.id = ?)", v, id)
+		} else {
+			conds.And("a.name ILIKE '%' || ? || '%'", v)
+		}
 	}
 	if v := strings.TrimSpace(c.Query("model")); v != "" {
 		conds.And("(a.models = '{}' OR ? = ANY(a.models))", v)
 	}
 	return conds, true
+}
+
+// searchID reads the account id a search q of digits (after an optional
+// "#", as the logs show ids) also names, as /lookup/account does; false when
+// q names none. One too long for an id can still be part of a name.
+func searchID(q string) (int64, bool) {
+	q = strings.TrimPrefix(strings.TrimSpace(q), "#")
+	if q == "" || strings.Trim(q, "0123456789") != "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(q, 10, 64)
+	return id, err == nil
 }
 
 // userIDQuery reads the user id of query parameter name, 0 when absent; a
@@ -752,13 +769,14 @@ var listRowColumns = strings.Replace(rowColumns, "a.credentials_enc", "NULL::byt
 // listPage reads the total and one page of the accounts conds keep, in one
 // statement: each row of the page carries the total (listRows). A page past
 // the end has no row to carry it, so only then is it counted on its own (on
-// the first page no row means none). Newest accounts come first; editing
-// priority or weight never moves a row, so the console's auto-refresh
-// keeps every account in place.
-func (s *Service) listPage(ctx context.Context, conds store.Conds, page, size int) (int64, []*row, error) {
+// the first page no row means none). Newest accounts come first, after the
+// account of id pin (a search by id; 0 for none); editing priority or
+// weight never moves a row, so the console's auto-refresh keeps every
+// account in place.
+func (s *Service) listPage(ctx context.Context, conds store.Conds, pin int64, page, size int) (int64, []*row, error) {
 	db := store.G(ctx, s.d.DB.Gorm)
 	var total int64
-	rows, err := store.CollectRows(listRows(db, conds, page, size), func(rs *sql.Rows) (*row, error) {
+	rows, err := store.CollectRows(listRows(db, conds, pin, page, size), func(rs *sql.Rows) (*row, error) {
 		return scanRow(withTotal{rs, &total})
 	})
 	if err != nil {
@@ -785,11 +803,18 @@ func listCount(db *gorm.DB, conds store.Conds) *gorm.DB {
 
 // listRows selects one page of the accounts conds keep, in listRowColumns,
 // each row followed by the number of accounts conds keep (listCount as a
-// subquery, which PostgreSQL runs once, in the page's snapshot).
-func listRows(db *gorm.DB, conds store.Conds, page, size int) *gorm.DB {
+// subquery, which PostgreSQL runs once, in the page's snapshot). The
+// account of id pin, when not 0, comes first.
+func listRows(db *gorm.DB, conds store.Conds, pin int64, page, size int) *gorm.DB {
 	total := listCount(db.Session(&gorm.Session{NewDB: true}), conds).Select("count(*)")
-	return db.Table("accounts a").Select(listRowColumns+", (?)", total).Joins(rowJoins).
-		Scopes(conds.Scope()).Order("a.created_at DESC, a.id DESC").Limit(size).Offset((page - 1) * size)
+	q := db.Table("accounts a").Select(listRowColumns+", (?)", total).Joins(rowJoins).Scopes(conds.Scope())
+	if pin != 0 {
+		q = q.Order(clause.OrderBy{Expression: clause.Expr{SQL: "(a.id = ?) DESC, a.created_at DESC, a.id DESC",
+			Vars: []any{pin}, WithoutParentheses: true}})
+	} else {
+		q = q.Order("a.created_at DESC, a.id DESC")
+	}
+	return q.Limit(size).Offset((page - 1) * size)
 }
 
 func (s *Service) get(c *gin.Context) {
