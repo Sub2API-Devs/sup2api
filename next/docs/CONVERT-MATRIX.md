@@ -454,9 +454,12 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | Length | `length` | `incomplete` / `max_output_tokens` | `max_tokens`、`model_context_window_exceeded` | `MAX_TOKENS` |
 | Filter | `content_filter` | `incomplete` / `content_filter` | `refusal` | `SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY`、`LANGUAGE`；`promptFeedback.blockReason`（无候选） |
 | Pause | `stop` | `completed` | `pause_turn` | — |
-| Stop（其他） | `stop` | `completed` | `end_turn` | `OTHER`、`MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL` 等，响应侧丢 other |
+| Stop（其他） | `stop` | `completed` | `end_turn` | `OTHER`、`FINISH_REASON_UNSPECIFIED` |
+| 可重试失败（`UpstreamError.Retryable`） | 错误 | 错误 | 错误事件 / 502 | `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE`；`STOP`、`OTHER` 却没有文本、工具调用或图片（只有推理也算空回复） |
 
-写出时：IR Stop 但有调用块 → ToolUse；anthropic writer 的 Filter 写 `refusal`；`stop_sequence` 在 chat/responses 客户端没有对应字段，不记。
+写出时：IR Stop 但有调用块 → ToolUse；anthropic writer 的 Filter 写 `refusal`（无内容时补一句说明拦截原因的文字）；`stop_sequence` 在 chat/responses 客户端没有对应字段，不记。
+
+**可重试失败与换号**（Gemini 上游）：网关把经转换的 Gemini 回答扣到转换器写出第一个内容（任意块的开始或回复结束；推理算内容）为止，见 CONTRACTS §138.5。这之前出现的可重试失败、流内错误或空流按上游 HTTP 错误交给插件分类，故障策略换号重试；都失败时 Anthropic 客户端得到 502 `overloaded_error`（HTTP 错误回答，不是 SSE）。非流式回答先整体转换，`*RetryableError` 同样换号。已写出内容后失败：流式发错误事件（内容块之前 `overloaded_error`、之后 `api_error`），不发 `message_stop`，记失败，不换号。
 
 ### 9.6 用量
 

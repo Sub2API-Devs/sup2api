@@ -321,13 +321,12 @@ func (c *call) forwardJSON(resp *http.Response, u *usageAcc, cap *usageCapture) 
 // from it (upstream rules) and writes the converted body. Nothing is written
 // when reading or converting fails.
 func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usageCapture, conv convert.Converter) error {
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
+	raw, out, err := c.convertJSON(resp, conv)
+	if raw == nil && err != nil {
 		return err
 	}
 	u.ApplyJSON(raw)
 	cap.setBody(raw)
-	out, err := conv.Response(raw)
 	if err != nil {
 		return &convertError{err: err}
 	}
@@ -339,6 +338,20 @@ func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usage
 	}
 	w.Flush()
 	return nil
+}
+
+// convertJSON reads and converts a JSON answer, or takes the one
+// holdConvertedJSON already did. raw is nil when reading failed (err).
+func (c *call) convertJSON(resp *http.Response, conv convert.Converter) (raw, out []byte, err error) {
+	if h := c.heldJSON; h != nil {
+		c.heldJSON = nil
+		return h.raw, h.out, h.err
+	}
+	if raw, err = io.ReadAll(resp.Body); err != nil {
+		return nil, nil, err
+	}
+	out, err = conv.Response(raw)
+	return raw, out, err
 }
 
 // forwardSSE relays the event stream, flushing at every event boundary and

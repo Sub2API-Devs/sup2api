@@ -96,6 +96,24 @@ func (s *composedStream) Flush() ([]Event, error) {
 	return out, nil
 }
 
+// Answered implements HeadReporter: what the client hop wrote decides; a
+// hop that does not report is taken as answered.
+func (s *composedStream) Answered() bool {
+	h, ok := s.a.(HeadReporter)
+	return !ok || h.Answered()
+}
+
+// Failed implements HeadReporter: the upstream hop's failure, which is the
+// one that knows whether another attempt may succeed, else the client hop's.
+func (s *composedStream) Failed() *UpstreamError {
+	for _, sc := range []StreamConverter{s.b, s.a} {
+		if h, ok := sc.(HeadReporter); ok && h.Failed() != nil {
+			return h.Failed()
+		}
+	}
+	return nil
+}
+
 func (s *composedStream) feed(mid []Event) ([]Event, error) {
 	var out []Event
 	for _, ev := range mid {

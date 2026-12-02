@@ -190,6 +190,21 @@ func (s *pairStream) Flush() ([]Event, error) {
 	return out, nil
 }
 
+// Answered implements HeadReporter for a writer that reports its content;
+// one that does not is taken as answered, so it is never held.
+func (s *pairStream) Answered() bool {
+	a, ok := s.w.(answerer)
+	return !ok || a.answered()
+}
+
+// Failed implements HeadReporter.
+func (s *pairStream) Failed() *UpstreamError {
+	if f, ok := s.w.(failer); ok {
+		return f.failed()
+	}
+	return nil
+}
+
 // customInput returns the input of a custom tool call that went upstream
 // as a function taking {"input": string}; other arguments stay as they are.
 func customInput(args string) string {

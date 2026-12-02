@@ -9560,6 +9560,21 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 `server/internal/gateway/streamhead.go`（`holdStreamHead`、`readStreamHead`，与 §83 共用的 `streamFailure`、`failStream`、`errorEventFailure`）、`sse_reader.go`（`sseReader`：逐个读事件，可留住读过的字节；§83 的 `readStreamOnly` 也改用它），接入点在 `dispatch.go` 的 `collectStreamOnly` 之后。测试 `streamhead_test.go`（测试上游在错误前照真实上游发 `response.in_progress`、`keepalive`、`response.metadata`，错误事件用真实的形状）：开头报错换号后客户端只看到成功的回答、只有一个账号时回 500 和错误体、`response.failed` 带 429 也回 500、开头就结束按传输错误、扣住的开头逐字节转发、开头之后的 `error` 与 `response.failed` 仍在流里、经适配的 Chat Completions 同样回 500、没有输出直接 `response.completed` 的流放行、不先宣布就发 delta 的流放行并逐字节转发、开头的无名错误块回 500、回答一开始就放行（不等后面的流，`io.Pipe`）、`sseReader` 的边界；`usagerules/stream_error_test.go`：原始错误事件被复制留住。扣住阶段的读缓冲是 4 KiB（`headBufferSize`，只是缓冲，超长的行照样整行读）。
 
+### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，讨论串 #14 / #21 用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
+
+- 范围：经转换的路由（`rt.conv` 非空），上游协议以 `gemini.` 开头（`gemini.generate`、`gemini.stream_generate`），不论入站协议。转换器的流实现 `convert.HeadReporter`（`Answered()`、`Failed()`）才扣；pair 与组合转换器都实现，chat↔responses、images 等自有转换器不实现，不扣。
+- 流式：转发前用一个探针转换器（`NewStream()`，用完丢掉）逐个喂上游事件，读过的字节全部留住，直到探针写出**内容**：任意块（正文、推理、工具调用、图片）的开始或回复的结束。`message_start` 一类开头事件、用量、keepalive 不算内容。**推理算内容**（设计待决 U1 定 A），所以第一个 thinking 增量不会被拖慢；“只有推理就结束”的失败只能留在流里。写出内容后把留住的字节原样放回，`forward` 用自己的转换器从头转换，客户端看到的和不扣时逐字节一致。
+- 内容之前的失败按上游 HTTP 错误回答交给 `upstreamFailure`（插件 `ClassifyError`，故障策略决定重试、换号或返回）：
+  - 可重试失败（`UpstreamError.Retryable`：`MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE`，`STOP`/`OTHER` 却没有可用内容的空回复，流没有结束标记就断开或为空）：状态 **502**，错误体 `{"error":{"code":502,"message":<转换器的说明>,"status":"UNAVAILABLE"}}`。Gemini 插件对 5xx 换号、不冷却账号。
+  - 上游在流里发来的错误（`{"error":{code,message,status}}`）：保留它的状态（没有或不在 400–599 时为 500）和 Google status，插件照常分类（429 冷却换号，400 直接返回）。
+  - 读流出错（非 EOF）与 §138.2 一样按传输错误处理。
+- 所有账号都失败（或策略不重试）时，客户端得到 HTTP 错误回答而不是 200 的 SSE：Anthropic 入站经 `wrapAnthropicHTTPError` 包成 `{"type":"error","error":{"type":"overloaded_error",…}}`（可重试失败）或按 Google status 映射的类型；其他入站原样拿到上面的 Google 形状错误体。
+- 非流式：先把整个回答读完并转换（`holdConvertedJSON`），转换器返回 `*convert.RetryableError` 时同样交给 `upstreamFailure`（502，同上）；否则结果留给 `forwardJSONConverted` 直接写出，不再转换第二次。
+- 写出内容之后的失败照旧（§14 / CONVERT-MATRIX §9.5）：Anthropic 客户端收到 `api_error` 错误事件、没有 `message_stop`，使用记录记失败，不换号。
+- promptFeedback 拦截与安全类结束原因不是失败：转换器写出 `refusal`（无内容时补一句说明文字），算内容，不扣、不重试。
+- 上限：内容之前最多留住 1 MiB，超过就停止扣住、照常转发；此外只受流式空闲超时和上游整体超时约束。
+- 实现：`server/internal/gateway/convert_head.go`（`holdConvertedHead`、`readConvertedHead`、`holdConvertedJSON`、`failedAnswer`），接入点在 `dispatch.go` 的 `holdStreamHead` 之后；`convert.HeadReporter`（`convert.go`），`writerBase` 记录是否写出内容（`write.go`），`pairStream`、`composedStream` 实现它。测试 `convert_head_test.go`（真实转换器 + 两个 Gemini 账号：MALFORMED_FUNCTION_CALL 与空回复在流式、非流式下换号成功；写出内容后不重试；推理之后的失败不重试；两个账号都失败时回 502 的 Anthropic 错误；空流与流内 429 的分类）、`convert/head_test.go`。
+
 ## 139. 插件的 `client_status` 是上游错误回答的回复状态（2026-11-25，所有者要求 codex 把 `server_is_overloaded` 回成 529；无迁移；插件协议、Host API 不变）
 
 - `ClassifyErrorResponse.client_status` 的定义一直是“回给客户端的状态，0 = 上游状态”，但核心在回上游的 HTTP 错误回答（`upstreamFailure`、等待形式的 `classified`）时一律用上游状态覆盖了它（`preserveHTTPError`），发布了故障策略时也根本不读它，所以以前没有生效。

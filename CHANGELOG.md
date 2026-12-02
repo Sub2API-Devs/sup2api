@@ -15,7 +15,8 @@
   - `MAX_TOKENS` → `max_tokens`；`OTHER` 与 `FINISH_REASON_UNSPECIFIED` → `end_turn`；安全类（`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY` 等）和 `promptFeedback.blockReason` → `refusal`，不重试；没有任何内容时补一句说明拦截原因的文字，非流式仍返回 200。
   - `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE` 算可重试的上游错误。
   - **空回复也算可重试的上游错误**：`STOP`、`OTHER` 结束但没有文本、工具调用或图片，**只有 thinking 也算空回复**。这个判定在通用的 Gemini 读取逻辑里，**经 Gemini 账号的 OpenAI chat / responses 客户端也会收到错误**，不再是一条空的正常结束。
-  - 可重试错误的表现：流式时，还没写出内容块就发 `overloaded_error`，已写出就发 `api_error`，不发 `message_stop`；非流式时网关返回 502。两种情况使用记录都记为失败。网关暂时还不会因此换号或重试。
+  - **还没写出内容时换号重试**（CONTRACTS §138.5）：经转换的 Gemini 回答在转换器写出第一个内容（正文、推理、工具调用、图片的块，或回复结束）之前由网关扣住；这期间出现可重试错误、上游流内错误或流在内容前结束，按上游 HTTP 错误（可重试的为 502 `UNAVAILABLE`）交给插件分类，故障策略换号重试，客户端只看到成功的那次回答；非流式回答先整体转换，可重试错误同样换号。所有账号都失败时，Anthropic 客户端收到 HTTP 502 `{"type":"error","error":{"type":"overloaded_error",…}}`，不再是 200 的 SSE。推理算内容：已经开始输出 thinking 的回复不再换号。promptFeedback 拦截仍按 `refusal` 返回，不重试。
+  - 来不及换号时（已经写出内容，或内容前留住的数据超过 1 MiB）：流式回答以错误事件结束，内容块之前是 `overloaded_error`，之后是 `api_error`，不发 `message_stop`，使用记录记为失败。
 - **流错误**：Anthropic 客户端遇到上游流中途出错时，按上游 HTTP 码给出错误类型（400 invalid_request_error、401 authentication_error、403 permission_error、404 not_found_error、413 request_too_large、429 rate_limit_error、500 api_error、503/529 overloaded_error），没有码时按 Gemini 的状态名映射，以前一律是 `api_error`。上游流没有结束标记就断开或为空时，Anthropic 客户端会收到 `event: error`（空流先补 `message_start`），以前流直接结束。
 - **使用记录**：转换后的流只要以 error 事件结束（上游错误、可重试失败、流被截断），这次请求就记为失败（`upstream_error`），并打 Warn 日志 `gateway: converted stream ended with an error`。以前截断流会被记成成功。
 - **用量**：Gemini 首块带 `usageMetadata` 时，`message_start` 里就有真实的 `input_tokens`（已扣除缓存）和 `cache_read_input_tokens`；只带用量的结尾帧也会计入最终 `message_delta`。
