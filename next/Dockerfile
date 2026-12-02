@@ -28,7 +28,7 @@ ARG NODE_IMAGE=node:24
 ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
-ARG GO_IMAGE=golang:1.27.1-trixie@sha256:8f58fd67ea075142d947a60e0caa4317746a55118d312f027793d382c7741734
+ARG GO_IMAGE=golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 ARG RUNTIME_IMAGE=debian:trixie-slim
 
 # -----------------------------------------------------------------------------
