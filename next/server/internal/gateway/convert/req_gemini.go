@@ -1,7 +1,10 @@
 package convert
 
 import (
+	"cmp"
+	"context"
 	"mime"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -28,6 +31,26 @@ const geminiStopLimit = 5
 // and video/* (CONVERT-MATRIX §9.2).
 var geminiMediaTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/heic": true,
 	"image/heif": true, "application/pdf": true, "text/plain": true}
+
+// genericMediaTypes are reported media types that say nothing about the
+// content.
+var genericMediaTypes = []string{"", "application/octet-stream", "binary/octet-stream", "application/binary", "application/unknown"}
+
+// mediaExtTypes are the media types of file extensions: a fixed table, the
+// system MIME database differs from host to host.
+var mediaExtTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+	".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif",
+	".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain"}
+
+// MediaTypeByExtension returns the media type the extension of a URL path
+// names, "" when it names none.
+func MediaTypeByExtension(urlPath string) string {
+	return mediaExtTypes[strings.ToLower(path.Ext(urlPath))]
+}
+
+// mediaOmittedText stands for a user turn whose media were all left out:
+// Gemini rejects a turn without parts.
+const mediaOmittedText = "[unsupported media omitted]"
 
 func geminiMediaSupported(mt string) bool {
 	return geminiMediaTypes[mt] || strings.HasPrefix(mt, "audio/") || strings.HasPrefix(mt, "video/")
@@ -137,6 +160,9 @@ func (b *geminiBuilder) conversation(turns []canonMsg) error {
 				return err
 			}
 			parts = append(parts, ps...)
+		}
+		if len(parts) == 0 && m.role == roleUser && slices.ContainsFunc(m.parts, canonPart.isMedia) {
+			parts = textParts(mediaOmittedText)
 		}
 		role := roleUser
 		if m.role == roleAssistant {
@@ -263,55 +289,101 @@ func mediaType(mt string) string {
 }
 
 // media writes an image or a file: a data URL as inline data, an http(s)
-// URL as file data Gemini reads itself. It is nil when left out (a loss):
-// a file id names an OpenAI file Gemini does not know, and Gemini does not
-// accept the media type (an image such as GIF is dropped rather than
-// failing the request, whose history would carry it on every turn). A
-// filename is a label Gemini has no field for, not content; it is not
-// kept.
+// URL downloaded through Options.Fetch as inline data (CONVERT-MATRIX D6),
+// a gs:// or Gemini Files API URI as file data Gemini reads itself. It is
+// nil when left out (a loss) rather than failing the request, whose history
+// would carry it on every turn: a file id names an OpenAI file Gemini does
+// not know, a download fails, or Gemini does not accept the media type. A
+// filename is a label Gemini has no field for, not content; it is not kept.
 func (b *geminiBuilder) media(p canonPart) (jobject, error) {
 	if p.detail != nil {
 		b.l.add(LossImage, p.detail.path)
 	}
-	src := p.url
-	if p.data != "" {
-		src = p.data
+	src := cmp.Or(p.data, p.url)
+	if strings.HasPrefix(src, "data:") {
+		mt, data, ok := parseDataURL(src)
+		if !ok {
+			return nil, cfail(p.path, "invalid data URL")
+		}
+		return b.inlineMedia(p, mediaType(mt), data), nil
 	}
-	if isHTTPURL(src) {
-		return b.fileData(p, src), nil
-	}
-	mt, data, ok := parseDataURL(src)
+	u, err := url.Parse(src)
 	switch {
-	case !strings.HasPrefix(src, "data:"):
-		b.l.add(partLossCategory(p), p.path)
-		return nil, nil
-	case !ok:
-		return nil, cfail(p.path, "invalid data URL")
+	case err != nil:
+	case geminiFileURI(u):
+		return b.fileData(p, src, u), nil
+	case u.Scheme == "http" || u.Scheme == "https":
+		return b.download(p, src, u), nil
 	}
-	if mt = mediaType(mt); !geminiMediaSupported(mt) {
-		b.l.add(partLossCategory(p), p.path)
-		return nil, nil
-	}
-	return inlineDataPart(mt, data), nil
+	return b.drop(p), nil
 }
 
-// fileData writes media at an http(s) URL as fileData, with the media type
-// its file extension names when there is one; a type Gemini does not accept
-// is dropped like inline media.
-func (b *geminiBuilder) fileData(p canonPart, url string) jobject {
-	fd := jobject{"fileUri": url}
-	u := url
-	if i := strings.IndexAny(u, "?#"); i >= 0 {
-		u = u[:i]
+// geminiFileURI reports a URI Gemini reads itself: gs:// or a Gemini Files
+// API file. The host is compared exactly, so a look-alike host such as
+// generativelanguage.googleapis.com.example.com is an ordinary URL.
+func geminiFileURI(u *url.URL) bool {
+	if u.Scheme == "gs" {
+		return u.Host != ""
 	}
-	if mt := mediaType(mime.TypeByExtension(path.Ext(u))); mt != "" {
-		if !geminiMediaSupported(mt) {
-			b.l.add(partLossCategory(p), p.path)
-			return nil
-		}
-		fd["mimeType"] = mt
+	return u.Scheme == "https" && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") &&
+		strings.Contains(u.Path, "/files/")
+}
+
+// fileData writes a gs:// or Files API URI as file data, typed by the
+// declared type, else the extension. A Files API file carries its type; a
+// gs:// URI of no known type is left out (Vertex AI requires the type).
+func (b *geminiBuilder) fileData(p canonPart, uri string, u *url.URL) jobject {
+	fd := jobject{"fileUri": uri}
+	mt := cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+	if mt == "" && u.Scheme != "gs" {
+		return jobject{"fileData": fd}
 	}
+	if !geminiMediaSupported(mt) {
+		return b.drop(p)
+	}
+	fd["mimeType"] = mt
 	return jobject{"fileData": fd}
+}
+
+// download inlines media at an http(s) URL. The type the download reports
+// wins unless it is missing or generic; then the declared type, then the
+// extension's. A specific type Gemini does not take (an HTML login page
+// behind a .png URL, a GIF) is left out, not relabelled.
+func (b *geminiBuilder) download(p canonPart, src string, u *url.URL) jobject {
+	if b.opt.Fetch == nil {
+		return b.drop(p)
+	}
+	got, data, err := b.opt.Fetch(b.ctx(), src)
+	if err != nil {
+		return b.drop(p)
+	}
+	mt := mediaType(got)
+	if slices.Contains(genericMediaTypes, mt) {
+		mt = cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+	}
+	return b.inlineMedia(p, mt, data)
+}
+
+// inlineMedia is media of type mt as inline data, left out when Gemini does
+// not accept mt.
+func (b *geminiBuilder) inlineMedia(p canonPart, mt, data string) jobject {
+	if !geminiMediaSupported(mt) {
+		return b.drop(p)
+	}
+	return inlineDataPart(mt, data)
+}
+
+// drop records media left out as a loss.
+func (b *geminiBuilder) drop(p canonPart) jobject {
+	b.l.add(partLossCategory(p), p.path)
+	return nil
+}
+
+func (b *geminiBuilder) ctx() context.Context {
+	if b.opt.Ctx != nil {
+		return b.opt.Ctx
+	}
+	return context.Background()
 }
 
 // functionCall writes a tool call. A custom tool's input goes as the
@@ -364,7 +436,7 @@ func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
 		switch {
 		case part.kind == partText || part.kind == partRefusal:
 			text = append(text, part.text)
-		case (part.kind == partImage || part.kind == partFile) && !geminiLegacy(b.model()):
+		case part.isMedia() && !geminiLegacy(b.model()):
 			o, err := b.media(part)
 			if err != nil {
 				return nil, err

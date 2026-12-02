@@ -1,7 +1,10 @@
 package convert
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -151,28 +154,78 @@ func TestUserTextParts(t *testing.T) {
 	}
 }
 
+// fakeFetch serves media by URL as type;data and fails other URLs,
+// recording what it was asked for.
+func fakeFetch(media map[string]string, asked *[]string) MediaFetcher {
+	return func(_ context.Context, url string) (string, string, error) {
+		*asked = append(*asked, url)
+		m, ok := media[url]
+		if !ok {
+			return "", "", errors.New("status 404")
+		}
+		mt, data, _ := strings.Cut(m, ";")
+		return mt, data, nil
+	}
+}
+
 func TestChatToGeminiMedia(t *testing.T) {
-	// An http(s) URL goes as fileData (typed by its extension when known),
-	// nothing is downloaded; a type Gemini does not take is left out with an
-	// image loss instead of failing the request (SB-8).
-	body := `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
-		`{"type":"image_url","image_url":{"url":"https://example.com/a.png?x=1"}},` +
-		`{"type":"image_url","image_url":{"url":"https://example.com/render"}},` +
-		`{"type":"image_url","image_url":{"url":"https://example.com/a.gif"}},` +
-		`{"type":"image_url","image_url":{"url":"data:image/gif;base64,R0lG"}},` +
-		`{"type":"text","text":"what"}]}]}`
-	out, lost, err := convertWith(t, pChat, "gemini.generate", body, Options{})
+	// http(s) media is downloaded and inlined, typed by what the download
+	// reports unless that is generic; gs:// and Files API URIs go as
+	// fileData. Media Gemini cannot take is left out with an image loss
+	// instead of failing the request.
+	var asked []string
+	fetch := fakeFetch(map[string]string{
+		"https://example.com/a.png?x=1":                                        "image/png;UE5H",
+		"https://example.com/s3.jpg":                                           "binary/octet-stream;SlBH",
+		"https://example.com/login.png":                                        "text/html;PGh0bWw+",
+		"https://example.com/anim.png":                                         "image/gif;R0lG",
+		"https://example.com/blob":                                             "application/octet-stream;Qk9C",
+		"https://generativelanguage.googleapis.com.example.com/v1beta/files/x": "image/webp;V0VC",
+	}, &asked)
+	urls := []string{
+		"https://example.com/a.png?x=1",                                        // 0 reported type
+		"https://example.com/s3.jpg",                                           // 1 generic: extension
+		"https://example.com/login.png",                                        // 2 specific, not taken
+		"https://example.com/anim.png",                                         // 3 GIF
+		"https://example.com/blob",                                             // 4 generic, no extension
+		"https://example.com/missing.png",                                      // 5 download fails
+		"gs://bucket/doc.pdf",                                                  // 6 gs://, typed by extension
+		"gs://bucket/blob",                                                     // 7 gs:// of no type
+		"https://generativelanguage.googleapis.com/v1beta/files/abc",           // 8 Files API
+		"https://generativelanguage.googleapis.com.example.com/v1beta/files/x", // 9 look-alike host
+		"ftp://example.com/a.png",                                              // 10
+		"data:image/gif;base64,R0lG",                                           // 11
+	}
+	var content []string
+	for _, u := range urls {
+		content = append(content, `{"type":"image_url","image_url":{"url":"`+u+`"}}`)
+	}
+	body := `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` + strings.Join(content, ",") +
+		`,{"type":"text","text":"what"}]}]}`
+	out, lost, err := convertWith(t, pChat, "gemini.generate", body, Options{Fetch: fetch})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[{"parts":[{"fileData":{"fileUri":"https://example.com/a.png?x=1","mimeType":"image/png"}},` +
-		`{"fileData":{"fileUri":"https://example.com/render"}},{"text":"what"}],"role":"user"}]`
+	want := `[{"parts":[{"inlineData":{"data":"UE5H","mimeType":"image/png"}},{"inlineData":{"data":"SlBH","mimeType":"image/jpeg"}},` +
+		`{"fileData":{"fileUri":"gs://bucket/doc.pdf","mimeType":"application/pdf"}},` +
+		`{"fileData":{"fileUri":"https://generativelanguage.googleapis.com/v1beta/files/abc"}},` +
+		`{"inlineData":{"data":"V0VC","mimeType":"image/webp"}},{"text":"what"}],"role":"user"}]`
 	if got := jsonOf(t, out["contents"]); got != want {
-		t.Errorf("got %s\nwant %s", got, want)
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	wantLost := []Loss{{Category: LossImage, Path: "messages[0].content[2]"}, {Category: LossImage, Path: "messages[0].content[3]"}}
+	var wantLost []Loss
+	for _, i := range []int{10, 11, 2, 3, 4, 5, 7} { // losses sort by path
+		wantLost = append(wantLost, Loss{Category: LossImage, Path: fmt.Sprintf("messages[0].content[%d]", i)})
+	}
 	if !reflect.DeepEqual(lost, wantLost) {
 		t.Errorf("losses %v", lost)
+	}
+	if want := urls[:6]; !reflect.DeepEqual(asked[:6], want) || len(asked) != 7 || asked[6] != urls[9] {
+		t.Errorf("downloaded %v", asked)
+	}
+	// Without a fetcher http(s) media is left out too.
+	if _, lost, err := convertWith(t, pChat, "gemini.generate", body, Options{}); err != nil || len(lost) != 10 {
+		t.Errorf("no fetcher: %v %v", lost, err)
 	}
 }
 
@@ -416,17 +469,29 @@ func TestAnthropicToGeminiHistory(t *testing.T) {
 // TestAnthropicToGeminiMedia: an unsupported image is left out, not the
 // request (SB-8); URL images and documents go as fileData.
 func TestAnthropicToGeminiMedia(t *testing.T) {
+	var asked []string
+	fetch := fakeFetch(map[string]string{
+		"https://example.com/cat.jpg": "application/octet-stream;Q0FU",
+		"https://example.com/report":  "application/unknown;UERG",
+	}, &asked)
+	// A URL document is a PDF; a user turn whose media are all left out gets
+	// a placeholder text (Gemini rejects a turn without parts).
 	out, lost := anthropicToGemini(t, `{"model":"gemini-2.5-flash","max_tokens":100,"messages":[{"role":"user","content":[
 		{"type":"image","source":{"type":"base64","media_type":"image/gif","data":"R0lGODlhAQABAAAAACw="}},
 		{"type":"image","source":{"type":"url","url":"https://example.com/cat.jpg"}},
-		{"type":"document","source":{"type":"url","url":"https://example.com/doc.pdf"}},
-		{"type":"text","text":"describe"}]}]}`, Options{})
-	want := `[{"parts":[{"fileData":{"fileUri":"https://example.com/cat.jpg","mimeType":"image/jpeg"}},` +
-		`{"fileData":{"fileUri":"https://example.com/doc.pdf","mimeType":"application/pdf"}},{"text":"describe"}],"role":"user"}]`
+		{"type":"document","source":{"type":"url","url":"https://example.com/report"}},
+		{"type":"text","text":"describe"}]},
+		{"role":"assistant","content":"ok"},
+		{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/gone.png"}}]}]}`,
+		Options{Fetch: fetch})
+	want := `[{"parts":[{"inlineData":{"data":"Q0FU","mimeType":"image/jpeg"}},` +
+		`{"inlineData":{"data":"UERG","mimeType":"application/pdf"}},{"text":"describe"}],"role":"user"},` +
+		`{"parts":[{"text":"ok","thoughtSignature":"skip_thought_signature_validator"}],"role":"model"},` +
+		`{"parts":[{"text":"[unsupported media omitted]"}],"role":"user"}]`
 	if got := jsonOf(t, out["contents"]); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	if want := []Loss{{Category: LossImage, Path: "messages[0].content[0]"}}; !reflect.DeepEqual(lost, want) {
+	if want := []Loss{{Category: LossImage, Path: "messages[0].content[0]"}, {Category: LossImage, Path: "messages[2].content[0]"}}; !reflect.DeepEqual(lost, want) {
 		t.Errorf("losses %v", lost)
 	}
 }
