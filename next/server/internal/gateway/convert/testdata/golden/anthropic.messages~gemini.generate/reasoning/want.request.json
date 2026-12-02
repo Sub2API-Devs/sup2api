@@ -30,7 +30,7 @@
     "maxOutputTokens": 32000,
     "thinkingConfig": {
       "includeThoughts": true,
-      "thinkingBudget": 24576
+      "thinkingBudget": 16000
     }
   }
 }
