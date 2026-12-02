@@ -1,6 +1,9 @@
 package convert
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 // relay is the one protocol a composition passes through
 // (CONVERT-MATRIX §4): a pair without a converter of its own is served by
@@ -67,20 +70,30 @@ func (s *composedStream) Event(ev Event) ([]Event, error) {
 	return s.feed(mid)
 }
 
+// Flush flushes b, then a. A *StreamError of either hop comes with
+// events still to write: they go through, and the error (a's, which is
+// what the client saw, else b's) is returned with them.
 func (s *composedStream) Flush() ([]Event, error) {
-	mid, err := s.b.Flush()
-	if err != nil {
-		return nil, err
+	mid, errB := s.b.Flush()
+	var se *StreamError
+	if errB != nil && !errors.As(errB, &se) {
+		return nil, errB
 	}
 	out, err := s.feed(mid)
 	if err != nil {
 		return nil, err
 	}
-	tail, err := s.a.Flush()
-	if err != nil {
-		return nil, err
+	tail, errA := s.a.Flush()
+	out = append(out, tail...)
+	switch {
+	case errA != nil && !errors.As(errA, new(*StreamError)):
+		return nil, errA
+	case errA != nil:
+		return out, errA
+	case se != nil:
+		return out, se
 	}
-	return append(out, tail...), nil
+	return out, nil
 }
 
 func (s *composedStream) feed(mid []Event) ([]Event, error) {

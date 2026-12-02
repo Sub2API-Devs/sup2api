@@ -222,6 +222,6 @@ func (w *anthropicWriter) fail(e *UpstreamError) []Event {
 
 // truncated reports a stream that ended before the reply finished (cut
 // off, or empty) as a retryable error.
-func (w *anthropicWriter) truncated() []Event {
-	return w.fail(&UpstreamError{Message: "upstream stream ended unexpectedly", Retryable: true})
+func (w *anthropicWriter) truncated() *UpstreamError {
+	return &UpstreamError{Message: "upstream stream ended unexpectedly", Retryable: true}
 }

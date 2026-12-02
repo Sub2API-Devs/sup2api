@@ -29,8 +29,23 @@ type sink interface {
 
 // truncator is a sink that reports a stream the upstream ended before the
 // reply finished as an error event of its protocol, instead of leaving the
-// client with a stream that just stops (End then succeeds).
-type truncator interface{ truncated() []Event }
+// client with a stream that just stops: truncated is the error End writes.
+type truncator interface{ truncated() *UpstreamError }
+
+// StreamError is returned by a StreamConverter's Flush when the stream it
+// converted ended with an error event of the client protocol (an upstream
+// error, a retryable reply failure, a cut stream): the events returned
+// with it, that error event among them, are to be written all the same, and
+// the request recorded as failed.
+type StreamError struct{ UpstreamError }
+
+func (e *StreamError) Error() string { return "stream ended with an error: " + e.UpstreamError.Error() }
+
+// Unwrap gives the upstream error, so errors.As finds *UpstreamError too.
+func (e *StreamError) Unwrap() error { return &e.UpstreamError }
+
+// failer is a Writer that reports the error event it wrote, nil when none.
+type failer interface{ failed() *UpstreamError }
 
 // batcher is a sink that writes one event per Write call (Gemini chunks).
 type batcher interface{ flush() []Event }
@@ -46,6 +61,7 @@ type writerCaps struct {
 type writerBase struct {
 	sink    sink
 	caps    writerCaps
+	failure *UpstreamError // the error event written, if any
 	opts    respOpts
 	b       msgBuilder
 	started bool // sink.start called
@@ -87,6 +103,7 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 		if e == nil {
 			e = &UpstreamError{Message: "upstream error"}
 		}
+		w.failure = e
 		return w.sink.fail(e), nil
 	}
 	out := w.start()
@@ -151,8 +168,11 @@ func (w *writerBase) End() ([]Event, error) {
 		return nil, errNoFinish
 	}
 	w.done = true
-	return append(w.start(), t.truncated()...), nil
+	w.failure = t.truncated()
+	return append(w.start(), w.sink.fail(w.failure)...), nil
 }
+
+func (w *writerBase) failed() *UpstreamError { return w.failure }
 
 func (w *writerBase) JSON(m *Msg) ([]byte, error) {
 	if m == nil {
