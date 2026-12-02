@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -75,12 +78,18 @@ func (g *gemScript) calls() []string {
 // the real converters.
 func gemHeadEnv(t *testing.T, script ...[]string) (*env, *gemScript, *fakePlatform) {
 	g := newGemScript(t, script...)
+	e, gp := gemEnvAt(t, g.srv.URL)
+	return e, g, gp
+}
+
+// gemEnvAt is gemHeadEnv on the Gemini upstream at base.
+func gemEnvAt(t *testing.T, base string) (*env, *fakePlatform) {
 	gp := &fakePlatform{route: func(in *pluginv1.ExecuteRequest) string {
 		m := in.GetMeta()
 		if m.GetProtocol() == "gemini.stream_generate" {
-			return g.srv.URL + "/v1beta/models/" + m.GetModel() + ":streamGenerateContent?alt=sse"
+			return base + "/v1beta/models/" + m.GetModel() + ":streamGenerateContent?alt=sse"
 		}
-		return g.srv.URL + "/v1beta/models/" + m.GetModel() + ":generateContent"
+		return base + "/v1beta/models/" + m.GetModel() + ":generateContent"
 	}}
 	e := newEnv(t, func(e *env) {
 		e.conv = convert.Default()
@@ -92,7 +101,7 @@ func gemHeadEnv(t *testing.T, script ...[]string) (*env, *gemScript, *fakePlatfo
 		e.accounts.serveOn(22, "anthropic.messages")
 		e.pricer.rules["gemini-2.5-pro"] = &core.PriceRule{ID: 10, Model: "gemini-2.5-pro", Mode: "visual"}
 	})
-	return e, g, gp
+	return e, gp
 }
 
 func gemBody(stream bool) map[string]any { return body("gemini-2.5-pro", stream) }
@@ -225,5 +234,59 @@ func TestFailedAnswer(t *testing.T) {
 		if status != c.status || string(body) != c.body {
 			t.Errorf("%+v: %d %s", c.in, status, body)
 		}
+	}
+}
+
+// A client that hangs up while a converted JSON answer is held does not
+// cancel it under "continue": the upstream answer is read to its end and the
+// request pays what the upstream reported, as when forward read it.
+func TestConvertedJSONHoldReadsOnAfterHangUp(t *testing.T) {
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, gemWhole)
+		case <-r.Context().Done():
+			close(canceled)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	e, _ := gemEnvAt(t, srv.URL)
+	e.balance.disconnect = core.DisconnectContinue
+
+	raw, _ := json.Marshal(gemBody(false))
+	ctx, hangUp := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.srv.URL+"/v1/messages", strings.NewReader(string(raw)))
+	req.Header.Set("x-api-key", testKey)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	// Nothing reaches the client before the answer is read: give the
+	// gateway time to take the headers and start reading the body.
+	time.Sleep(200 * time.Millisecond)
+	hangUp()
+	<-done
+	select {
+	case <-canceled:
+		t.Fatal("upstream canceled although its answer is to be read on")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	rec := e.record()
+	if rec.ErrorType != errTypeClientCanceled || !rec.Billable || rec.UsageExtract == core.UsageExtractPrecharge {
+		t.Fatalf("record: type = %q billable = %v extract = %q", rec.ErrorType, rec.Billable, rec.UsageExtract)
+	}
+	if rec.Tokens.Input != 10 || rec.Tokens.Output != 2 {
+		t.Fatalf("tokens %+v, want the upstream's 10 in, 2 out", rec.Tokens)
 	}
 }
