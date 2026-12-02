@@ -72,6 +72,17 @@ func TestGeminiThinking(t *testing.T) {
 		{"gemini-2.5-pro", "", 0, true, true, `{"thinkingBudget":128}`},
 		{"gemini-3-flash-preview", "", 0, true, false, `{"thinkingLevel":"minimal"}`},
 		{"gemini-3-pro-preview", "", 0, true, false, `{"thinkingLevel":"low"}`},
+		// Models without thinking (1.x, 2.0) get no thinkingConfig, on and
+		// off alike.
+		{"gemini-2.0-flash", "high", 0, false, true, `null`},
+		{"gemini-1.5-pro", "", 0, true, false, `null`},
+		{"models/gemini-2.0-flash-lite", "", 0, true, false, `null`},
+		// Names of no version: the -latest aliases are Gemini 3, Gemma and
+		// custom names take a budget like 2.x.
+		{"gemini-flash-latest", "low", 0, false, false, `{"thinkingLevel":"low"}`},
+		{"gemini-pro-latest", "", 0, true, false, `{"thinkingLevel":"low"}`},
+		{"gemma-3-27b-it", "low", 0, false, false, `{"thinkingBudget":1024}`},
+		{"my-gemini", "", 0, true, false, `{"thinkingBudget":0}`},
 	}
 	for _, c := range cases {
 		var r *canonReasoning
@@ -88,6 +99,10 @@ func TestGeminiThinking(t *testing.T) {
 		}
 	}
 	var l losses
+	if got := geminiThinking("gemini-2.0-flash", &canonReasoning{path: "p", effort: "high"}, "", true, &l); got != nil || len(l.list) != 1 {
+		t.Errorf("effort on 2.0: got %v, losses %v", got, l.list)
+	}
+	l = losses{}
 	if got := geminiThinking("gemini-3-flash", &canonReasoning{path: "p", effort: "max"}, "", false, &l); got != nil || len(l.list) != 1 {
 		t.Errorf("unknown effort: got %v, losses %v", got, l.list)
 	}
@@ -368,6 +383,9 @@ func TestAnthropicToGeminiThinking(t *testing.T) {
 		{"level from budget", "gemini-3-flash-preview", "", `{"type":"enabled","budget_tokens":5000}`, `{"includeThoughts":true,"thinkingLevel":"medium"}`},
 		{"mapped to 2.5", "claude-sonnet-4-5", "gemini-2.5-flash", `{"type":"enabled","budget_tokens":4000}`, `{"includeThoughts":true,"thinkingBudget":4000}`},
 		{"mapped to 3", "claude-sonnet-4-5", "gemini-3-pro-preview", `{"type":"enabled","budget_tokens":4000}`, `{"includeThoughts":true,"thinkingLevel":"high"}`},
+		{"enabled 2.0", "gemini-2.0-flash", "", `{"type":"enabled","budget_tokens":4000}`, `null`},
+		{"disabled 2.0", "gemini-2.0-flash", "", `{"type":"disabled"}`, `null`},
+		{"disabled latest alias", "gemini-flash-latest", "", `{"type":"disabled"}`, `{"thinkingLevel":"minimal"}`},
 	}
 	for _, c := range cases {
 		out, _ := anthropicToGemini(t, body(c.model, c.thinking), Options{UpstreamModel: c.upstream})
