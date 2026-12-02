@@ -41,13 +41,15 @@ type conversionState struct {
 	policy string
 }
 
-// preparedConversion is the request converted for one route, once per body
-// version.
+// preparedConversion is the request converted for one route and one
+// upstream model, once per body version: a conversion may depend on the
+// model the account maps the request to (convert.Options.UpstreamModel).
 type preparedConversion struct {
-	done    bool
 	version uint64
-	// unbound is the registry's converter the route's conv was bound from.
-	unbound convert.Converter
+	// conv is the converter bound to the request, body the converted
+	// request; set when it converts.
+	conv convert.Converter
+	body []byte
 	// err: the request does not convert, the type cannot serve it.
 	err    error
 	losses []convert.Loss // request losses
@@ -67,14 +69,18 @@ func (c *call) usable(ctx context.Context, ref *core.AccountRef) bool {
 	if rt.conv == nil {
 		return true
 	}
-	return c.prepareRoute(ctx, rt) && c.admits(rt, c.lossPolicy(ref))
+	return c.prepareRoute(ctx, rt, ref) && c.admits(rt, c.lossPolicy(ref))
 }
 
 // routed reports whether ref has a route not already known to be unable to
 // serve the request, without converting anything.
 func (c *call) routed(ref *core.AccountRef) bool {
 	rt := c.route(ref)
-	return rt != nil && (!rt.prepared.done || rt.prepared.err == nil)
+	if rt == nil {
+		return false
+	}
+	p := rt.conversions[ref.MapModel(c.model)]
+	return p == nil || p.version != c.bodyVersion || p.err == nil
 }
 
 // lossPolicy is the effective conversion loss policy of ref in the
@@ -83,38 +89,56 @@ func (c *call) lossPolicy(ref *core.AccountRef) string {
 	return core.EffectiveLossPolicy(ref.ConversionLossPolicy, c.principal.Group.ConversionLossPolicy)
 }
 
-// prepareRoute converts the request for a converting route, unless already
-// done for the current body. It reports whether the request converts.
-func (c *call) prepareRoute(ctx context.Context, rt *typeRoute) bool {
-	p := &rt.prepared
-	if p.done && p.version == c.bodyVersion {
-		return p.err == nil
+// prepareRoute converts the request for a converting route and the model
+// ref maps it to, unless already done for the current body and that model,
+// and makes that conversion the route's (rt.prepared, rt.conv, rt.body). It
+// reports whether the request converts.
+func (c *call) prepareRoute(ctx context.Context, rt *typeRoute, ref *core.AccountRef) bool {
+	if rt.unbound == nil {
+		rt.unbound = rt.conv
 	}
-	if p.unbound == nil {
-		p.unbound = rt.conv
+	model := ref.MapModel(c.model)
+	p := rt.conversions[model]
+	if p == nil || p.version != c.bodyVersion {
+		p = c.convertRoute(ctx, rt, model)
+		if rt.conversions == nil {
+			rt.conversions = map[string]*preparedConversion{}
+		}
+		rt.conversions[model] = p
 	}
-	*p = preparedConversion{done: true, version: c.bodyVersion, unbound: p.unbound}
+	rt.prepared, rt.conv, rt.body = p, p.conv, p.body
+	if p.err != nil {
+		rt.conv = rt.unbound
+	}
+	return p.err == nil
+}
+
+// convertRoute converts the request for a converting route and an upstream
+// model.
+func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string) *preparedConversion {
+	p := &preparedConversion{version: c.bodyVersion}
 	opt := c.convertOptions(ctx)
-	opt.AdaptModel = rt.adaptModel
-	bound, body, err := p.unbound.Prepare(c.body, opt)
-	if err == nil && (bound == nil || bound.From() != p.unbound.From() || bound.To() != p.unbound.To()) {
-		err = fmt.Errorf("converter %s -> %s returned a different pair", p.unbound.From(), p.unbound.To())
+	opt.AdaptModel, opt.UpstreamModel = rt.adaptModel, model
+	bound, body, err := rt.unbound.Prepare(c.body, opt)
+	if err == nil && (bound == nil || bound.From() != rt.unbound.From() || bound.To() != rt.unbound.To()) {
+		err = fmt.Errorf("converter %s -> %s returned a different pair", rt.unbound.From(), rt.unbound.To())
 	}
 	if err != nil {
-		rt.conv, rt.body, p.err = p.unbound, nil, err
+		p.err = err
 		c.refuseConversion(ctx, rt, err)
-		return false
+		return p
 	}
-	rt.conv, rt.body, p.losses = bound, body, convert.Losses(bound)
+	p.conv, p.body, p.losses = bound, body, convert.Losses(bound)
 	if len(p.losses) > 0 && slog.Default().Enabled(ctx, slog.LevelDebug) {
 		slog.DebugContext(ctx, "gateway: request conversion dropped fields", "from", c.ep.Protocol, "to", rt.upstream,
 			"fields", lossStrings(p.losses))
 	}
-	return true
+	return p
 }
 
 // convertOptions are the request facts every conversion of the request
-// shares, built once; prepareRoute adds the route's own (AdaptModel).
+// shares, built once; prepareRoute adds the route's and account's own
+// (AdaptModel, UpstreamModel).
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
 		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
@@ -126,7 +150,7 @@ func (c *call) convertOptions(ctx context.Context) convert.Options {
 // admits judges the route's request losses under policy: allow admits
 // everything, safe refuses a tool loss, strict any loss.
 func (c *call) admits(rt *typeRoute, policy string) bool {
-	p := &rt.prepared
+	p := rt.prepared
 	loss, judged := p.verdicts[policy]
 	if judged {
 		return loss == nil

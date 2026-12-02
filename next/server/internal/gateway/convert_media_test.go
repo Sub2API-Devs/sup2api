@@ -234,8 +234,9 @@ func TestCachedMedia(t *testing.T) {
 	}
 }
 
-// A conversion to Gemini inlines downloaded media and cannot convert media
-// Gemini does not take (CONVERT-MATRIX §9.2).
+// A conversion to Gemini inlines downloaded media; media that does not
+// download or that Gemini does not take is left out (a loss), the request
+// still converts (CONVERT-MATRIX §9.2, D6).
 func TestMediaConversionToGemini(t *testing.T) {
 	srv := mediaServer(t)
 	conv, ok := convert.Default().Resolve("openai.chat", "gemini.generate")
@@ -244,44 +245,32 @@ func TestMediaConversionToGemini(t *testing.T) {
 	}
 	g := &Gateway{allowPrivate: true, lookupIP: netguard.DefaultLookup}
 	fetch := cachedMedia(g.mediaDownloader(1 << 20).download)
-	req := func(path string) []byte {
+	req := func(url string) []byte {
 		return []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
-			`{"type":"image_url","image_url":{"url":"` + srv.URL + path + `"}}]}]}`)
-	}
-	_, out, err := conv.Prepare(req("/png"), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if err != nil || !strings.Contains(string(out), `"inlineData":{"data":"`+base64.StdEncoding.EncodeToString(pngBytes)+`","mimeType":"image/png"}`) {
-		t.Fatalf("inline: %s %v", out, err)
-	}
-	var re *convert.RequestError
-	for path, want := range map[string]string{"/blob.heic": "", "/missing": "status 404"} {
-		_, _, err := conv.Prepare(req(path), convert.Options{Ctx: context.Background(), Fetch: fetch})
-		if want == "" {
-			if err != nil {
-				t.Errorf("%s: %v", path, err)
-			}
-			continue
-		}
-		if !errors.As(err, &re) || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", path, err)
-		}
+			`{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`)
 	}
 	// A type Gemini does not take: the content sniffs as plain HTML.
 	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html><body>hi</body></html>"))
 	}))
 	defer html.Close()
-	_, _, err = conv.Prepare([]byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[`+
-		`{"type":"image_url","image_url":{"url":"`+html.URL+`/page"}}]}]}`), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if !errors.As(err, &re) || !strings.Contains(err.Error(), `"text/html" is not supported`) {
-		t.Fatalf("unsupported type: %v", err)
+	inline := `"inlineData":{"data":"` + base64.StdEncoding.EncodeToString(pngBytes) + `","mimeType":"image/png"}`
+	for url, want := range map[string]string{
+		srv.URL + "/png":       inline,
+		srv.URL + "/blob.heic": `"mimeType":"image/heic"`,
+		srv.URL + "/missing":   `"text":"[unsupported media omitted]"`,
+		html.URL + "/page.png": `"text":"[unsupported media omitted]"`,
+	} {
+		_, out, err := conv.Prepare(req(url), convert.Options{Ctx: context.Background(), Fetch: fetch})
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Errorf("%s: %s %v", url, out, err)
+		}
 	}
 	if (&call{}).convertOptions(context.Background()).Fetch == nil {
 		t.Fatal("the gateway gives conversions no fetcher")
 	}
 }
 
-// A network error through the environment's proxy does not show the
-// proxy's address to the API client; the direct path's errors are kept.
 func TestMediaDownloadEnvProxyErrorHidesProxy(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

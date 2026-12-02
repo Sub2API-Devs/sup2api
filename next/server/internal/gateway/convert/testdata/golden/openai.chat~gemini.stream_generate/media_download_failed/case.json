@@ -3,5 +3,5 @@
     "model": "gemini-2.5-flash",
     "stream": true
   },
-  "note": "A failed download makes the request impossible for Gemini (D6)."
+  "note": "A failed download leaves the image out (a loss); its only block gone, the turn gets a placeholder text."
 }

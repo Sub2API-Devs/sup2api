@@ -127,9 +127,9 @@ type HopReporter interface{ Hops() []string }
 
 每个转换器对客户端请求的每个成员只做三件事之一，写进代码注释和本文 §9：
 
-1. **映射**：有确定等价，或映射到对方文档里最接近的取值（`budget_tokens` → effort 档位、角色改名、schema 格式互转、`developer` → `system`、URL 图片下载后内联）。不算损失。
+1. **映射**：有确定等价，或映射到对方文档里最接近的取值（`budget_tokens` → effort 档位、角色改名、schema 格式互转、`developer` → `system`、URL 媒体下载后内联）。不算损失。
 2. **有损**：丢掉、位置改变、取值被截断或改写，但请求仍然合法、主要意图仍在。照常转换，记一条 `Loss`。
-3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话、JSON 无效、字段类型错误、到 Gemini 的媒体下载失败或 MIME 不受支持）。返回 `RequestError`。
+3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话、JSON 无效、字段类型错误、无效的 data URL）。返回 `RequestError`。
 
 显式写成默认值的字段（`n: 1`、`logprobs: false`、罚分 0、`null`）等于没写，既不转换也不记录（沿用 §83.2 规则 4）。
 
@@ -148,7 +148,7 @@ type HopReporter interface{ Hops() []string }
 
 转换器不知道策略。网关在**挑选账号时**（`pick` / 粘性绑定检查里的 `usable(ref)`，不在 `attempt` 里）：
 
-1. 该账号路由需要转换且本请求还没转换过 → `Prepare(c.body, Options{...})`，结果缓存在 `typeRoute`（按 `c.bodyVersion` 失效）。只在挑选时真正考察到该账号时才转换（按 §5.2 的排序惰性进行），没被考察到的类型不转换、不下载媒体。
+1. 该账号路由需要转换且本请求还没转换过 → `Prepare(c.body, Options{...})`，结果按账号映射后的上游模型分槽缓存在 `typeRoute`（按 `c.bodyVersion` 失效：同一类型下映射到不同上游模型的账号各占一槽，交替挑选不重复转换，`Options.UpstreamModel` 传映射后的模型，Gemini 按它判断 2.x / 3.x）。只在挑选时真正考察到该账号时才转换（按 §5.2 的排序惰性进行），没被考察到的类型不转换、不下载媒体。
 2. `Prepare` 返回错误 → 整个账号类型不可用（`RequestError` 记为“不可能”，其他错误记 warn）。
 3. 否则取账号的生效策略 `effective(ref.ConversionLossPolicy, group.ConversionLossPolicy)`，对请求侧损失判定：`allow` 总通过；`safe` 有 `tool` 损失则拒绝；`strict` 有任何损失则拒绝。结果按 (路由, 策略) 缓存（只有 3 种）。
 4. 被拒绝的账号不进候选池，不占并发槽、不计 `attempts`、不触发失败切换。拒绝原因记入 `c.convTrace.Rejected`。
@@ -234,7 +234,7 @@ type Writer interface {
 - **请求侧丢弃别家推理**：客户端历史里的推理（chat `reasoning_content`、responses reasoning 项、anthropic thinking/redacted_thinking、gemini thought 部件与 `thoughtSignature`）到另一家上游时一律丢弃，记 `reasoning` 损失。
 - **不做信封、不做原生清理**：sup2api 不生成任何 `sup2api-` 推理信封（现有 `sup2api-anthropic-thinking-v1:` 停止生成）；原生路由不扫描、不改写请求。对话从转换路由换到原生账号时，客户端带回的无签名 thinking 等由原生上游自行处理（可能 400），靠粘性会话把对话留在同一账号（new-api 靠渠道亲和）。
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
-- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `context_engineering_is_the_way_to_go`（Google 文档公开的值；new-api 默认开启同一行为），不记损失。
+- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，签名往返的接口，目前 parser 不填）时写原签名，不写旁路值。
 
 ## 4. 多跳组合
 
@@ -403,16 +403,16 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 |---|---|---|---|---|
 | 文本 | `{type:text}` / 字符串 | `input_text` / `output_text` | `{type:text}`（空文本删除，不算损失） | `{text}`；user 文本里的 markdown 内联 data URL 图片 `![…](data:…)` 拆成文本 + `inlineData` 部件（new-api 同样只对 Gemini 这样做） |
 | 图片 base64 | `image_url.url` = data URL | `input_image.image_url` = data URL | `image.source{type:base64, media_type, data}` | `inlineData{mimeType, data}` |
-| 图片 URL | `image_url.url` = http(s) | 同 | `source{type:url}` | 核心下载后 `inlineData`（D6，见下） |
+| 图片 URL | `image_url.url` = http(s) | 同 | `source{type:url}` | 核心下载后 `inlineData`；`gs://` 与 Files API URI 写 `fileData`（D6，见下） |
 | 图片 file_id | — | `input_image.file_id` | 丢 image | 丢 image |
 | detail | `detail` | `detail` | 丢 image（非 auto 时） | 丢 image（非 auto 时） |
-| PDF | `file{file_data, filename}` | `input_file{file_data, filename}`；`file_url` | `document.source{base64, application/pdf}`；文本源 → 文本；url 源丢 other | `inlineData application/pdf`；`file_url` 下载后内联（D6）；`file_id` 丢 other |
+| PDF | `file{file_data, filename}` | `input_file{file_data, filename}`；`file_url` | `document.source{base64, application/pdf}`；文本源 → 文本；url 源按 PDF 下载（D6） | `inlineData application/pdf`；`file_url` 下载后内联（D6）；`file_id` 丢 other |
 | 音频输入 | `input_audio{data, format}` | —（丢 other） | —（丢 other） | `inlineData audio/wav\|mp3` |
 | 助手拒绝 | `refusal` | `refusal` 部件 | 文本 | 文本 |
 | 引用 | `annotations[url_citation]` | `output_text.annotations` | `text.citations`（web_search_result_location 等，转 url_citation；其他丢 other） | `groundingMetadata` → url_citation（无法定位偏移时只给 url，丢 other） |
-| 工具结果里的图片 | 不支持：图片移到紧随其后的 user 消息，加说明文字，丢 other（位置） | `function_call_output.output` 数组里的 `input_image` | `tool_result.content` 里的 image 块 | `functionResponse.parts[].inlineData`（Gemini 3+；更早模型丢 image）；URL 同样下载 |
+| 工具结果里的图片 | 不支持：图片移到紧随其后的 user 消息，加说明文字，丢 other（位置） | `function_call_output.output` 数组里的 `input_image` | `tool_result.content` 里的 image 块 | `functionResponse.parts[].inlineData`（Gemini 3+，按上游模型判断；更早模型丢 image）；URL 同样下载 |
 
-**到 Gemini 的媒体下载**（D6，参考 new-api `service/file_service.go` `loadFromURL`）：`gateway/convert_media.go` 实现 `MediaFetcher`：只允许 http(s)，经 `internal/netguard` 的 SSRF 检查下载：不走账号代理，核心进程环境配了 `HTTP_PROXY` / `HTTPS_PROXY`（`NO_PROXY` 除外）时经该代理，否则直连（规则见 CONTRACTS §88.5）；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 同样放行私有地址，单个文件不超过 `media_download_max_mb`（默认 64），单个文件 60 秒超时且受请求 ctx 约束；MIME 取响应 `Content-Type`，不可信时按内容嗅探与扩展名；同一请求内按 URL 缓存（多个类型、多次重试只下载一次）。下载失败、超限或 MIME 不在 Gemini 支持的列表（图片 png/jpeg/webp/heic/heif、`application/pdf`、`text/plain`、audio/*、video/*）→ `RequestError`（该类型不可用；没有其他类型时 400 `unsupported_conversion`，消息带 URL 与原因）。到 Anthropic 的 URL 图片保持 `source{type:url}`（Anthropic 原生支持，不下载）。
+**到 Gemini 的媒体**（D6，参考 new-api `service/file_service.go` `loadFromURL`）：http(s) URL 由核心下载后写 `inlineData`。`gateway/convert_media.go` 实现 `MediaFetcher`：只允许 http(s)，经 `internal/netguard` 的 SSRF 检查下载：不走账号代理，核心进程环境配了 `HTTP_PROXY` / `HTTPS_PROXY`（`NO_PROXY` 除外）时经该代理，否则直连（规则见 CONTRACTS §88.5）；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 同样放行私有地址，单个文件不超过 `media_download_max_mb`（默认 64），单个文件 60 秒超时且受请求 ctx 约束；同一请求内按 URL 缓存（多个类型、多次重试只下载一次）。只有 `gs://` 与 Gemini Files API URI（解析 URL 后 host 恰为 `generativelanguage.googleapis.com` 且路径含 `/files/`，不按字符串前缀判断）写 `fileData{fileUri, mimeType}`，由 Gemini 自己取。MIME：下载报告的类型为空或是通用类型（`application/octet-stream`、`binary/octet-stream`、`application/binary`、`application/unknown`）时，才依次取声明的类型（Anthropic URL document 声明为 `application/pdf`）、扩展名（固定表 `convert.MediaTypeByExtension`，不用系统 MIME 库）；明确的其他类型照用。下载失败、超限、MIME 不在 Gemini 支持的列表（图片 png/jpeg/webp/heic/heif、`application/pdf`、`text/plain`、audio/*、video/*；例如 `.png` 地址返回 `text/html` 或 `image/gif`）、`gs://` 推不出类型时，只丢该块，记 image 损失（文件记 other），请求照常转换；一个 user 回合的部件全被丢掉时补固定文本 `[unsupported media omitted]`。无效的 data URL 仍是 `RequestError`。到 Anthropic 的 URL 图片保持 `source{type:url}`（Anthropic 原生支持，不下载）。
 
 ### 9.3 工具
 
@@ -438,7 +438,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | chat `reasoning_effort` ↔ responses `reasoning.effort` | 同值 |
 | effort → anthropic | `thinking:{type:enabled, budget_tokens}`：minimal/low 2048、medium 8192、high 24576、xhigh 32768；客户端给了输出上限时截到 `max_tokens-1`，结果 < 1024 则不开 thinking，丢 reasoning；`none` 不开 |
 | anthropic → effort | `output_config.effort` 原值（`max` → `xhigh`）；否则 `budget_tokens` ≤ 2048 low、≤ 8192 medium、其余 high；`type:adaptive` → medium；`disabled` → 不写 |
-| effort → gemini | 模型名 `gemini-2.` 开头：`thinkingBudget` minimal 0（pro 128）、low 1024、medium 8192、high 24576、xhigh -1（动态）；其他：`thinkingLevel` 同名（Gemini 不支持的档位就近取）；客户端要推理时 `includeThoughts: true` |
+| effort → gemini | 按上游模型（账号映射后）的 `gemini-<主>.<次>` 版本：1.x、2.0 不支持 thinking，不写 `thinkingConfig`（要了推理记 reasoning 损失，disabled 也不写）；解析不出版本时，`gemini-pro-latest`、`gemini-flash-latest`、`gemini-flash-lite-latest` 按 3.x，Gemma 与自定义名按 2.5。2.5：`thinkingBudget` minimal 0（pro 128）、low 1024、medium 8192、high 24576、xhigh -1（动态）；客户端给了 Anthropic `budget_tokens` 时直接透传，夹到模型范围（Pro 128–32768、flash-lite 512–24576、其余 1–24576）；Anthropic `thinking.type: disabled` → 2.x `thinkingBudget` 0（Pro 128），3.x 按 `none` 取最低档，不设 `includeThoughts`；其他：`thinkingLevel` 同名（Gemini 不支持的档位就近取）；客户端要推理时 `includeThoughts: true` |
 | gemini → effort | `thinkingLevel` 原值；`thinkingBudget` 0 → 不写、-1 → medium、≤1024 low、≤8192 medium、其余 high |
 | responses `reasoning.summary` | 到 anthropic/gemini：有值即 thinking 可见 / `includeThoughts`；到 chat 丢 other |
 | 历史里的推理 | 跨协议一律丢弃，记 reasoning（§3.2） |
@@ -499,7 +499,8 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 - **anthropic → responses（fair）**：`system` → `instructions`；thinking → 丢 reasoning；`tool_result` → `function_call_output`（含图片时输出为 `input_text`/`input_image` 数组）；`stop_sequences`、`top_k`、`cache_control` 丢 other。上游是 codex 时 streamOnly 照旧由 §83.1 处理。
 - **chat / responses → gemini（fair）**：assistant → role `model`；连续 tool 结果合并为一条 user 内容的多个 `functionResponse`；所有系统消息进 `systemInstruction`；`response_format.json_object` → `responseMimeType` 无 schema；不加 safetySettings；URL 媒体下载内联（9.2）；model 轮次写 thoughtSignature 旁路值（§3.2）。
 - **gemini → chat / responses（fair）**：`contents[].role` `model` → assistant、`user`/`function` → user；`thought:true` 历史部件与 `thoughtSignature` → 丢 reasoning；`fileData` http(s) 图片 → URL 图片，`files/…` URI → 丢 image（非图片丢 other）；`functionResponse` → tool 消息 / `function_call_output`（`tool_call_id` 按 id，没有 id 按同名调用的出现顺序配对）；`toolConfig` 见 9.3。
-- **anthropic ↔ gemini（discouraged）**：组合，损失为两跳之和；无专门映射。
+- **anthropic ↔ gemini**：请求侧 `parseAnthropicRequest` → `buildGeminiRequest` 直连，不经 `openai.responses`（pair 注册与响应侧由响应侧任务做；注册前仍是组合）。`is_error` → `functionResponse.response.error`，`top_k`、`stop_sequences` 直达 `generationConfig`，`budget_tokens` 透传（9.4）。
+- **到 gemini 的历史整形**（所有客户端协议）：首条是 model 时前面补 user 文本 `[Earlier conversation omitted.]`；带 `functionCall` 的 model 回合，下一个 user 回合开头按调用顺序放结果（分散在多条消息里的并行结果合并，同一 id 只取第一个），缺结果的补合成错误结果 `No result is available for this tool call: the turn was interrupted before it finished.`；找不到调用、重复或迟到的结果转成 user 文本 `Tool result for call <id>[ (error)]:` 加原文，记 other 损失；保证 user/model 严格交替。补的文本固定，字节稳定。
 - **images / images_edit → responses（good，2026-11-19）**：请求、应答、流式事件与错误的映射表见 CONTRACTS §121.2、§121.7、§121.8。要点：顶层 `model` 是账号类型 `adapted` 选项的驱动模型（`Options.AdaptModel`，没有时转换器报配置错误），客户端模型与其余参数原样进 `tools[0]`（`ModelLocator` 指向 `tools.0.model`），`size`、`quality`、`background` 另写进一句 `instructions`；`n` ≠ 1、`response_format` 不是 `b64_json` 为 `RequestError`；`user`、`safety_identifier`、`style` 丢 other。应答以上游的结果为准：有几张图给几张，没有图时 `data` 为空、流里没有 `completed` 事件，失败的生图项与文字只记应答损失；只有上游自己的 `response.failed`、`error` 事件转成客户端的 `error` 事件。`ResponseModelLocator` 把用量规则读 `model` 的路径换成回显的生图模型（`tools.0.model`），记进 `upstream_model`。
 
 ## 10. 测试
@@ -532,7 +533,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 - 路由（`gateway/convert_routing_test.go`）：等级选择与确定性（同类型多个可转端点）、流式相容（chat 流式选 stream_generate）、§83.3 同平台规则不变、WebSocket/任务不转换、所有类型都参与转换。
 - 调度（同上）：priority 优先、同 priority 内原生先于转换先于 local、同 (priority, 等级) 内权重不变、粘性不变。
 - 策略（`gateway/convert_policy_test.go`）：allow/safe/strict × 有无 tool/other 损失；账号 > 分组 > 默认；被拒绝不占槽、`attempts` 不增、不切换计数；全部被拒绝 400 `unsupported_conversion` 且 attempts 0；`RequestError` 跳过类型后原生账号成功；只考察到的类型才转换。
-- 媒体（`gateway/convert_media_test.go`）：下载成功内联、超限、超时、SSRF 拒绝、MIME 不支持、同请求缓存。
+- 媒体（`gateway/convert_media_test.go`）：下载成功内联、超限、超时、SSRF 拒绝、同请求缓存；到 Gemini 的转换下载失败或 MIME 不支持时丢块补占位文本（D6）。
 - 使用记录：`conversion` 字段各情形（原生 NULL、转换、组合、rejected、截断）。
 - count_tokens（`gateway/count_local_test.go`）：挑中原生账号转发、挑中 local 账号估算（不占限流额度、记录形状、无额外响应头）、priority 决定、gemini 两种请求体、估算数值（文本、工具、各类媒体常数）。
 - 设置：`claude_max_tokens`（2026-11-14 前为 `claude_default_max_tokens`）、`media_download_max_mb` 读写与校验；账号/分组字段读写与校验、`/account-types` 的 grade/via、使用记录筛选；迁移测试。
@@ -575,9 +576,9 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 | D3 | 账号类型能否拒绝转换 | 全部自然接受转换，没有任何退出机制（同 new-api）。**2026-11-17 修订，见表后** | 渠道按格式自动转换 | §5.1 |
 | D4 | chat 客户端的推理输出 | 输出 `reasoning_content` | 同（`relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go` 等） | §9.8 chat writer；现有 chat → responses 一并输出 |
 | D5 | 到 Anthropic 的 `max_tokens` 缺省 | 参考 new-api | 全局设置 `claude.default_max_tokens`：模型名 → 值的映射，必须有 `default`，默认 `{"default": 8192}`（`setting/model_setting/claude.go`）；转换时客户端没给就按模型取值（`relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go` 108–113、`oai_responses/to_claude_messages_req.go` 71）；有推理时至少 1280、手动 thinking 抬到 `budget + 1`（`internal/shared/claude/reasoning.go` 92–115）；原生 Claude 请求也补（`relay/channel/claude/adaptor.go` 50–53） | 网关设置 `claude_max_tokens`（2026-11-14 起：可开关的内置参数覆盖，默认关闭，`default` 不必填，CONTRACTS §84.1）：开启时原生请求也补（同 new-api），转换请求客户端没给时用它的值，关闭时转换器兜底 8192；thinking 时抬高规则同 new-api（§6.1、§9.4） |
-| D6 | 到 Gemini 的 http(s) 图片 URL | 参考 new-api | 转 Gemini 时所有媒体都解析为 base64 `inlineData`（`internal/oai_chat/to_gemini_chat_req.go` 330–345、`internal/oai_responses/to_gemini_chat_req.go` 236、365）；URL 由 `service/file_service.go` `loadFromURL` 下载：SSRF 防护客户端（`service/download.go` 52–68），单文件上限 `MAX_FILE_DOWNLOAD_MB` 默认 64（`common/init.go` 193），失败或 MIME 不受 Gemini 支持时整个请求报错；user 文本里的 markdown data URL 图片拆成 `inlineData`（同文件 280–320） | `gateway/convert_media.go`：netguard SSRF 检查、直连或环境 HTTP 代理（不走账号代理）、单文件 `media_download_max_mb`（默认 64）、60 秒超时、同请求缓存；失败/超限/MIME 不支持 → `RequestError`（该类型跳过，没有其他类型则 400）；markdown 内联图片同样拆分；到 Anthropic 的 URL 保持 url 源（§9.2） |
+| D6 | 到 Gemini 的 http(s) 图片 URL | 参考 new-api | 转 Gemini 时所有媒体都解析为 base64 `inlineData`（`internal/oai_chat/to_gemini_chat_req.go` 330–345、`internal/oai_responses/to_gemini_chat_req.go` 236、365）；URL 由 `service/file_service.go` `loadFromURL` 下载：SSRF 防护客户端（`service/download.go` 52–68），单文件上限 `MAX_FILE_DOWNLOAD_MB` 默认 64（`common/init.go` 193），失败或 MIME 不受 Gemini 支持时整个请求报错；user 文本里的 markdown data URL 图片拆成 `inlineData`（同文件 280–320） | http(s) URL 下载后 `inlineData`；`gs://` 与 Files API URI → `fileData`；data URL → `inlineData`；下载失败或 MIME 不受支持只丢该块并记损失，不让请求失败；markdown 内联图片同样拆分；到 Anthropic 的 URL 保持 url 源（§9.2） |
 | D7 | 提示缓存参数与标记 | 参考 new-api | 不做 OpenAI `prompt_cache_*` 与 Anthropic `cache_control` 的互转；`prompt_cache_key` chat ↔ responses 原样（`internal/oai_chat/to_oai_responses_req.go` 405、`internal/oai_responses/to_oai_chat_req.go` 81、112），Claude → chat 把消息文本块的 `cache_control` 原样带到 chat 文本部件（`internal/claude_messages/to_oai_chat_req.go` 184–189；system 块只对 OpenRouter 的 Claude 带，133–144）；chat → Claude 不带缓存标记 | 同 new-api：§9.1“缓存”行与说明；sup2api 没有 OpenRouter 方言，system 块的 `cache_control` 一律丢 other |
-| D8 | 推理签名跨协议、换到原生上游 | 参考 new-api | 不做任何信封或清理：OpenAI 推理 → Claude thinking 块不带 signature（`internal/oai_chat/to_claude_messages_resp.go` 342–363、461–466）；Claude signature 不传给 OpenAI 客户端（`internal/claude_messages/to_oai_chat_resp.go` 88–90），`redacted_thinking` 记“continuation_state_lost”诊断（`internal/toolconv/response.go` 214–220）；请求转换不搬运别家推理历史；原生 Claude 渠道不清理请求；对话靠渠道亲和留在同一渠道（`service/channel_affinity.go`）；Gemini 转换的 model 轮次第一个 functionCall（或文本）部件写旁路签名 `context_engineering_is_the_way_to_go`，默认开启（`internal/shared/gemini/request.go` 64–95、`setting/model_setting/gemini.go` 53） | §3.2：推理只传文本；签名与加密推理记响应侧 reasoning 损失；请求侧丢弃别家推理；不生成信封（现有 `sup2api-anthropic-thinking-v1:` 停用）；原生路由不清理，靠粘性；Gemini 旁路签名同值；另加 Anthropic 工具循环关 thinking 规则防 400 |
+| D8 | 推理签名跨协议、换到原生上游 | 参考 new-api | 不做任何信封或清理：OpenAI 推理 → Claude thinking 块不带 signature（`internal/oai_chat/to_claude_messages_resp.go` 342–363、461–466）；Claude signature 不传给 OpenAI 客户端（`internal/claude_messages/to_oai_chat_resp.go` 88–90），`redacted_thinking` 记“continuation_state_lost”诊断（`internal/toolconv/response.go` 214–220）；请求转换不搬运别家推理历史；原生 Claude 渠道不清理请求；对话靠渠道亲和留在同一渠道（`service/channel_affinity.go`）；Gemini 转换的 model 轮次第一个 functionCall（或文本）部件写旁路签名 `context_engineering_is_the_way_to_go`，默认开启（`internal/shared/gemini/request.go` 64–95、`setting/model_setting/gemini.go` 53） | §3.2：推理只传文本；签名与加密推理记响应侧 reasoning 损失；请求侧丢弃别家推理；不生成信封（现有 `sup2api-anthropic-thinking-v1:` 停用）；原生路由不清理，靠粘性；Gemini 旁路签名改用 `skip_thought_signature_validator`（Vertex 文档只写这个值）；另加 Anthropic 工具循环关 thinking 规则防 400 |
 | D9 | count_tokens 兜底与响应头 | 参考 new-api；不加任意响应头 | `/v1/messages/count_tokens` 照常选渠道（`router/relay-router.go` 106）；选中非 Anthropic 渠道回 404 不估算，Anthropic 渠道按 `claude_count_tokens_mode` 转发上游 / 转发指定渠道 / 本地估算，不占速率、不记用量、失败不重试（`relay/claude_count_tokens.go` 35–60）；本地估算 `service.CountRequestToken`（`service/token_counter.go` 59–170）：tokenizer 计 system、role、文本、tool_use 名与入参、tool_result 文本、工具定义（`relaykit/dto/claude.go` 288–418），图片按 `tokenkit/image.go` 规则（非流式默认不下载，按 1024×1024），文件 4096、音频 256、视频 8192；响应只有 `{"input_tokens": N}`，无额外头；Gemini `:countTokens` 一律 404（`router/relay-router.go` 222–229） | §8：照常挑账号，选中账号的路由决定转发还是本地估算（原生计数账号不可用时自然落到 local 路由的账号）；估算口径与媒体常数照 new-api；响应只有 `input_tokens` / `totalTokens`，不加响应头；与 new-api 的差别：按已批准的设计对没有计数端点的类型估算而不是 404，保留原生 Gemini 计数，不做按账号的计数模式 |
 
 **D3 的修订（2026-11-17，用户要求“协议转换默认不支持，需要显式开启”）**：跨平台协议转换改为默认关闭、在账号上按模型显式开启；“同 new-api”不再适用（new-api 仍是隐式转换）。同平台转换（chat ↔ Responses）不算协议转换，默认照常，可以在账号上关闭。账号类型、插件、分组层面仍然没有开关。存量账号不回填，升级后依赖转换的请求返回 404，直到在账号上配置。规则见 CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)；D1、D2、D4–D9 不变。

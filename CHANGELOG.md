@@ -8,7 +8,7 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-#### 核心：Anthropic 客户端直连 Gemini 账号，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
+#### 核心：Anthropic 客户端直连 Gemini 账号，请求侧整形、媒体与 thinking，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
 
 - **直连**：`anthropic.messages` → `gemini.generate` / `gemini.stream_generate` 注册为直连转换（等级 fair），不再经 `openai.responses` 两跳组合。`top_k`、`stop_sequences`、`tool_result.is_error` 能到达 Gemini；消息 id 由 `msg_resp_<responseId>` 变为 `msg_<responseId>`；使用记录里的损失路径不再带 `1:` 前缀。
 - **Gemini 结束原因**（所有经 Gemini 上游的客户端协议同样生效）：
@@ -20,6 +20,12 @@
 - **使用记录**：转换后的流只要以 error 事件结束（上游错误、可重试失败、流被截断），这次请求就记为失败（`upstream_error`），并打 Warn 日志 `gateway: converted stream ended with an error`。以前截断流会被记成成功。
 - **用量**：Gemini 首块带 `usageMetadata` 时，`message_start` 里就有真实的 `input_tokens`（已扣除缓存）和 `cache_read_input_tokens`；只带用量的结尾帧也会计入最终 `message_delta`。
 - **工具调用 id**：上游没有 `responseId` 时，合成的调用 id 用随机种子生成，不同回复之间不会再重复。
+- **请求侧**：`parseAnthropicRequest` → `buildGeminiRequest` 组成上面的直连 pair；`tool_result.is_error` → `functionResponse.response.error`、`top_k` / `stop_sequences` 直达 `generationConfig`；`thinking.budget_tokens` 透传并夹到模型范围，`thinking.type: disabled` 时 2.x 给 0（Pro 128）。
+- **按上游模型判代际**：`Options.UpstreamModel` 由网关在账号模型映射后传入，Gemini 代际判断用它。
+- **历史整形**（所有到 Gemini 的转换）：首条 model 前补 user 回合；未回答的 `functionCall` 补合成错误结果；同一调用多次回答只留第一次；分散的并行结果合并；孤立结果转成 user 文本（记 other 损失），不再丢弃；user/model 严格交替，补的文本固定。
+- **占位签名**改为 `skip_thought_signature_validator`；部件带恢复出的签名时写原签名（签名往返接口，尚未填充）。
+- **媒体**：http(s) URL 仍由核心下载后内联；只有 `gs://` 与 Gemini Files API URI（解析后精确比对 host）写 `fileData`。下载失败、`gs://` 推不出类型、MIME 不受支持（如 `.png` 地址返回 `text/html`、gif）时只丢该块并记损失，不再让请求 400（OpenAI → Gemini 同样如此，golden `media_download_failed`、`media_unsupported` 随之更新）；user 回合的部件全被丢掉时补 `[unsupported media omitted]`。MIME 推断改用固定扩展名表，下载报告的类型只在为空或通用类型时才回退到声明类型、扩展名；Anthropic URL document 默认 `application/pdf`。
+- **thinking**：Gemini 1.x、2.0 不发 `thinkingConfig`（effort 与 disabled 两条路径）；版本解析 `gemini-<主>.<次>`，解析不出时 `-latest` 别名按 3.x，Gemma 与自定义名按 2.5。转换结果按上游模型分槽缓存，交替挑选不同映射模型的账号不重复转换。见 CONVERT-MATRIX §3.2、§9.2、§9.4、§9.9、D6、D8。
 
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
