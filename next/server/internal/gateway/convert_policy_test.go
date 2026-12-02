@@ -144,6 +144,11 @@ func TestPreparedConversionPerUpstreamModel(t *testing.T) {
 			t.Fatalf("%s: body %q after %d conversions", step.body, route.body, count)
 		}
 	}
+	// A new body version keeps no conversion of the old one.
+	c.bodyVersion++
+	if !c.prepareRoute(context.Background(), route, flash) || count != 4 || len(route.conversions) != 1 {
+		t.Fatalf("after a body change: %d conversions, kept %d", count, len(route.conversions))
+	}
 	if c.usable(context.Background(), bad) || c.routed(bad) {
 		t.Fatal("route usable for a model that does not convert")
 	}
