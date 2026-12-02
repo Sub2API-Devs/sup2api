@@ -290,3 +290,28 @@ func TestConvertedJSONHoldReadsOnAfterHangUp(t *testing.T) {
 		t.Fatalf("tokens %+v, want the upstream's 10 in, 2 out", rec.Tokens)
 	}
 }
+
+// Only a converting route to Gemini is held, and never on a task
+// submission endpoint: its answer is the task, not content.
+func TestHoldsConvertedHead(t *testing.T) {
+	conv, ok := convert.Default().Resolve("anthropic.messages", "gemini.generate")
+	if !ok {
+		t.Fatal("no anthropic.messages -> gemini.generate converter")
+	}
+	gem := &typeRoute{conv: conv, upstream: "gemini.generate"}
+	submit := manifest.Endpoint{Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionSubmit}}
+	for name, tc := range map[string]struct {
+		ep   manifest.Endpoint
+		rt   *typeRoute
+		want bool
+	}{
+		"gemini":      {rt: gem, want: true},
+		"native":      {rt: &typeRoute{upstream: "gemini.generate"}},
+		"anthropic":   {rt: &typeRoute{conv: conv, upstream: "anthropic.messages"}},
+		"task submit": {ep: submit, rt: gem},
+	} {
+		if got := (&call{ep: tc.ep}).holdsConvertedHead(tc.rt); got != tc.want {
+			t.Errorf("%s: holds = %v, want %v", name, got, tc.want)
+		}
+	}
+}
