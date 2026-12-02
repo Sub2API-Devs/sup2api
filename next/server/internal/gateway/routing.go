@@ -95,10 +95,16 @@ type typeRoute struct {
 	// of the upstream endpoint, with their platforms'.
 	attemptRules []*manifest.AttemptUsageRule
 
-	// prepared is the request converted for this route, at pick time and
-	// only when an account of the type is considered (convert_policy.go).
-	prepared preparedConversion
-	// body is the converted request; kept here so releaseBodies frees it.
+	// conversions are the request converted for this route by upstream
+	// model, at pick time and only when an account of the type is
+	// considered (convert_policy.go): accounts mapping the request to
+	// different models keep theirs. prepared is the one prepareRoute last
+	// made the route's, which conv and body are of; unbound is the
+	// registry's converter conv was bound from.
+	conversions map[string]*preparedConversion
+	prepared    *preparedConversion
+	unbound     convert.Converter
+	// body is the converted request of prepared.
 	body []byte
 }
 

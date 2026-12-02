@@ -123,8 +123,9 @@ func (c upstreamModelConverter) Response(b []byte) ([]byte, error)  { return b, 
 func (c upstreamModelConverter) NewStream() convert.StreamConverter { return nil }
 
 // A conversion is for the model the account maps the request to (SB-6):
-// accounts mapping to another model convert again, the same model reuses
-// the conversion, and a failure for one model does not rule out another.
+// accounts mapping to another model convert again, each model keeps its
+// conversion (alternating accounts do not convert again), and a failure for
+// one model does not rule out another.
 func TestPreparedConversionPerUpstreamModel(t *testing.T) {
 	count := 0
 	c, route := policyCall("{}"), &typeRoute{conv: upstreamModelConverter{calls: &count}}
@@ -137,7 +138,8 @@ func TestPreparedConversionPerUpstreamModel(t *testing.T) {
 		ref   *core.AccountRef
 		body  string
 		count int
-	}{{flash, "gemini-2.5-flash", 1}, {flash, "gemini-2.5-flash", 1}, {pro, "gemini-3-pro-preview", 2}, {&core.AccountRef{}, "claude-sonnet-4-5", 3}} {
+	}{{flash, "gemini-2.5-flash", 1}, {flash, "gemini-2.5-flash", 1}, {pro, "gemini-3-pro-preview", 2},
+		{&core.AccountRef{}, "claude-sonnet-4-5", 3}, {flash, "gemini-2.5-flash", 3}, {pro, "gemini-3-pro-preview", 3}} {
 		if !c.prepareRoute(context.Background(), route, step.ref) || string(route.body) != step.body || count != step.count {
 			t.Fatalf("%s: body %q after %d conversions", step.body, route.body, count)
 		}
@@ -188,7 +190,7 @@ func TestLossPolicies(t *testing.T) {
 	// Verdicts are cached per policy; a refusal is recorded once.
 	c := policyCall("{}")
 	rt := &typeRoute{upstream: "anthropic.messages", binding: core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "p"}}}
-	rt.prepared.losses = []convert.Loss{tool}
+	rt.prepared = &preparedConversion{losses: []convert.Loss{tool}}
 	rt.binding.Type.ID = "k"
 	for range 2 {
 		if c.admits(rt, core.LossPolicySafe) || !c.admits(rt, core.LossPolicyAllow) {
