@@ -1,10 +1,8 @@
 package convert
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"mime"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,9 +14,12 @@ import (
 // the endpoint decides streaming and the body carries no model.
 
 // thoughtSignatureBypass is the thoughtSignature Google documents for
-// model turns Gemini did not produce; Gemini 3 rejects a function call
-// without a signature in the current turn (CONVERT-MATRIX §3.2).
-const thoughtSignatureBypass = "context_engineering_is_the_way_to_go"
+// model turns Gemini did not produce, on both the Gemini API and Vertex AI
+// (ai.google.dev/gemini-api/docs/thought-signatures,
+// cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures);
+// Gemini 3 rejects a function call without a signature in the current turn
+// (CONVERT-MATRIX §3.2).
+const thoughtSignatureBypass = "skip_thought_signature_validator"
 
 // geminiStopLimit is the most stop sequences Gemini accepts.
 const geminiStopLimit = 5
@@ -55,7 +56,7 @@ type geminiBuilder struct {
 
 func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	b := &geminiBuilder{c: c, opt: opt, l: l, callNames: map[string]string{}}
-	if err := b.conversation(); err != nil {
+	if err := b.conversation(shapeGeminiHistory(c.msgs, l)); err != nil {
 		return nil, err
 	}
 	if len(b.contents) == 0 {
@@ -114,15 +115,21 @@ func (b *geminiBuilder) dropCache(p canonPart) {
 	}
 }
 
-// conversation writes the messages as contents: assistant turns as role
-// model, tool results as functionResponse parts of a user turn;
-// consecutive messages of one role share a turn. Every model turn is
-// signed with the bypass thoughtSignature.
-func (b *geminiBuilder) conversation() error {
-	for _, m := range b.c.msgs {
-		if m.isSystem() {
-			continue
-		}
+// model is the model the request goes upstream with: the account's
+// mapped model when the gateway gave it, else the client's.
+func (b *geminiBuilder) model() string {
+	if b.opt.UpstreamModel != "" {
+		return b.opt.UpstreamModel
+	}
+	return b.c.model
+}
+
+// conversation writes the turns (shapeGeminiHistory) as contents: assistant
+// turns as role model, tool results as functionResponse parts of a user
+// turn. Every model turn without a restored signature is signed with the
+// bypass thoughtSignature.
+func (b *geminiBuilder) conversation(turns []canonMsg) error {
+	for _, m := range turns {
 		var parts []jobject
 		for _, p := range m.parts {
 			ps, err := b.part(p, m.role)
@@ -157,7 +164,8 @@ func (b *geminiBuilder) appendContent(role string, parts []jobject) {
 }
 
 // signTurn writes the bypass thoughtSignature on the first function call
-// of a model turn, else on its first text part.
+// of a model turn, else on its first text part, unless that part carries a
+// restored signature.
 func signTurn(parts []jobject) {
 	has := func(key string) func(jobject) bool {
 		return func(p jobject) bool { _, ok := p[key]; return ok }
@@ -166,7 +174,10 @@ func signTurn(parts []jobject) {
 	if i < 0 {
 		i = slices.IndexFunc(parts, has("text"))
 	}
-	if i >= 0 {
+	if i < 0 {
+		return
+	}
+	if _, signed := parts[i]["thoughtSignature"]; !signed {
 		parts[i]["thoughtSignature"] = thoughtSignatureBypass
 	}
 }
@@ -179,14 +190,14 @@ func (b *geminiBuilder) part(p canonPart, role string) ([]jobject, error) {
 		if role == roleUser {
 			return userTextParts(p.text), nil
 		}
-		return textParts(p.text), nil
+		return signed(textParts(p.text), p.signature), nil
 	case partRefusal:
 		return textParts(p.text), nil
 	case partImage, partFile:
 		o, err := b.media(p)
 		return someParts(o), err
 	case partToolCall:
-		return []jobject{b.functionCall(p)}, nil
+		return signed([]jobject{b.functionCall(p)}, p.signature), nil
 	case partToolResult:
 		o, err := b.functionResponse(p)
 		return someParts(o), err
@@ -200,6 +211,14 @@ func textParts(text string) []jobject {
 		return nil
 	}
 	return []jobject{{"text": text}}
+}
+
+// signed writes a restored thoughtSignature on the first of parts.
+func signed(parts []jobject, signature string) []jobject {
+	if signature != "" && len(parts) > 0 {
+		parts[0]["thoughtSignature"] = signature
+	}
+	return parts
 }
 
 func someParts(o jobject) []jobject {
@@ -243,9 +262,13 @@ func mediaType(mt string) string {
 	return strings.ToLower(strings.TrimSpace(mt))
 }
 
-// media writes an image or a file as inline data, nil when it is left
-// out: a file id names an OpenAI file Gemini does not know. A filename is
-// a label Gemini has no field for, not content; it is not kept.
+// media writes an image or a file: a data URL as inline data, an http(s)
+// URL as file data Gemini reads itself. It is nil when left out (a loss):
+// a file id names an OpenAI file Gemini does not know, and Gemini does not
+// accept the media type (an image such as GIF is dropped rather than
+// failing the request, whose history would carry it on every turn). A
+// filename is a label Gemini has no field for, not content; it is not
+// kept.
 func (b *geminiBuilder) media(p canonPart) (jobject, error) {
 	if p.detail != nil {
 		b.l.add(LossImage, p.detail.path)
@@ -254,46 +277,41 @@ func (b *geminiBuilder) media(p canonPart) (jobject, error) {
 	if p.data != "" {
 		src = p.data
 	}
-	if !isHTTPURL(src) && !strings.HasPrefix(src, "data:") {
+	if isHTTPURL(src) {
+		return b.fileData(p, src), nil
+	}
+	mt, data, ok := parseDataURL(src)
+	switch {
+	case !strings.HasPrefix(src, "data:"):
 		b.l.add(partLossCategory(p), p.path)
 		return nil, nil
+	case !ok:
+		return nil, cfail(p.path, "invalid data URL")
 	}
-	mt, data, err := b.inline(src)
-	if err != nil {
-		return nil, cfail(p.path, err.Error())
+	if mt = mediaType(mt); !geminiMediaSupported(mt) {
+		b.l.add(partLossCategory(p), p.path)
+		return nil, nil
 	}
 	return inlineDataPart(mt, data), nil
 }
 
-// inline returns the media type and base64 data of a data URL, or of an
-// http(s) URL downloaded through Options.Fetch (CONVERT-MATRIX D6). Media
-// that cannot be fetched or that Gemini does not accept cannot be
-// converted.
-func (b *geminiBuilder) inline(url string) (string, string, error) {
-	mt, data, ok := parseDataURL(url)
-	switch {
-	case ok:
-	case !isHTTPURL(url):
-		return "", "", errors.New("invalid data URL")
-	case b.opt.Fetch == nil:
-		return "", "", fmt.Errorf("media %s cannot be downloaded", url)
-	default:
-		var err error
-		if mt, data, err = b.opt.Fetch(b.ctx(), url); err != nil {
-			return "", "", fmt.Errorf("downloading media %s: %v", url, err)
+// fileData writes media at an http(s) URL as fileData, with the media type
+// its file extension names when there is one; a type Gemini does not accept
+// is dropped like inline media.
+func (b *geminiBuilder) fileData(p canonPart, url string) jobject {
+	fd := jobject{"fileUri": url}
+	u := url
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	if mt := mediaType(mime.TypeByExtension(path.Ext(u))); mt != "" {
+		if !geminiMediaSupported(mt) {
+			b.l.add(partLossCategory(p), p.path)
+			return nil
 		}
+		fd["mimeType"] = mt
 	}
-	if mt = mediaType(mt); !geminiMediaSupported(mt) {
-		return "", "", fmt.Errorf("media type %q is not supported by Gemini", mt)
-	}
-	return mt, data, nil
-}
-
-func (b *geminiBuilder) ctx() context.Context {
-	if b.opt.Ctx != nil {
-		return b.opt.Ctx
-	}
-	return context.Background()
+	return jobject{"fileData": fd}
 }
 
 // functionCall writes a tool call. A custom tool's input goes as the
@@ -327,8 +345,9 @@ func (b *geminiBuilder) markCustom(name string) {
 	b.c.resp.customTools[name] = true
 }
 
-// functionResponse writes a tool result, named by its call; a result of no
-// call in the request is a tool loss. Text that is a JSON object is the
+// functionResponse writes a tool result, named by its call
+// (shapeGeminiHistory pairs every result left as a result with a call of
+// the model turn before; one of no call is a tool loss). Text that is a JSON object is the
 // response as is, other text {"output": text}, an error {"error": text}.
 // Images and files go inline as response parts on Gemini 3 and later.
 func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
@@ -345,7 +364,7 @@ func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
 		switch {
 		case part.kind == partText || part.kind == partRefusal:
 			text = append(text, part.text)
-		case (part.kind == partImage || part.kind == partFile) && !geminiLegacy(b.c.model):
+		case (part.kind == partImage || part.kind == partFile) && !geminiLegacy(b.model()):
 			o, err := b.media(part)
 			if err != nil {
 				return nil, err
@@ -396,7 +415,7 @@ func (b *geminiBuilder) generationConfig() jobject {
 	b.format(gc)
 	// A client asking for reasoning or its summary sees the thoughts.
 	_, summary := c.take("reasoning_summary")
-	if t := geminiThinking(c.model, c.reasoning, summary || c.reasoning != nil, b.l); t != nil {
+	if t := geminiThinking(b.model(), c.reasoning, c.thinkingOff, summary || c.reasoning != nil, b.l); t != nil {
 		gc["thinkingConfig"] = t
 	}
 	return gc

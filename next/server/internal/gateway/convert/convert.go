@@ -126,6 +126,11 @@ type Options struct {
 	Ctx context.Context
 	// Model is the client model (from the body, or the path for Gemini).
 	Model string
+	// UpstreamModel is the model the request goes upstream with: Model after
+	// the account's model mapping (CONTRACTS §18). Builders whose output
+	// depends on the upstream model's generation (Gemini thinkingConfig,
+	// media in function responses) read it; empty means Model.
+	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
 	// Fetch downloads media URLs; nil makes a conversion that needs a

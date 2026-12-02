@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": true
+  },
+  "note": "An http(s) media URL goes as fileData with the type its extension names; Gemini reads it, the gateway downloads nothing."
+}
