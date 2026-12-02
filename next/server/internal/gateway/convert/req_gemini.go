@@ -105,7 +105,7 @@ func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 }
 
 // replaySignatures reads the gts1 values of an Anthropic client's history
-// (CONVERT-MATRIX §9.11): tool call and result ids get their original id
+// (CONVERT-MATRIX §9.10): tool call and result ids get their original id
 // back, and a signature issued under the request's binding goes back on its
 // part. One of another account, or any on the retry after Gemini rejected
 // one (NoSignatureReplay), is dropped; signTurn then writes the bypass.

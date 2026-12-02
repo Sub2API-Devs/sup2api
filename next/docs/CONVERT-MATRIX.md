@@ -230,11 +230,11 @@ type Writer interface {
 
 ### 3.2 推理跨协议（参考 new-api，D8）
 
-- **响应侧只传文本**：上游的推理文本按客户端协议输出（chat `reasoning_content`、responses reasoning 项的 `summary`、anthropic thinking 块、gemini `thought: true` 部件）。上游的签名（Anthropic `signature`、`redacted_thinking.data`、Gemini `thoughtSignature`）和 OpenAI `encrypted_content` **不**带给客户端，记一条响应侧 `reasoning` 损失。anthropic writer 写 thinking 块时不带 `signature` 字段（与 new-api 一致）；responses writer 的 reasoning 项不带 `encrypted_content`。
+- **响应侧只传文本**：上游的推理文本按客户端协议输出（chat `reasoning_content`、responses reasoning 项的 `summary`、anthropic thinking 块、gemini `thought: true` 部件）。上游的签名（Anthropic `signature`、`redacted_thinking.data`、Gemini `thoughtSignature`）和 OpenAI `encrypted_content` **不**带给客户端，记一条响应侧 `reasoning` 损失。anthropic writer 写 thinking 块时不带 `signature` 字段（与 new-api 一致）；responses writer 的 reasoning 项不带 `encrypted_content`。例外：Anthropic 客户端经 Gemini 账号时，Gemini 的 `thoughtSignature` 编成 gts1 值带给客户端（§9.10），不记损失。
 - **请求侧丢弃别家推理**：客户端历史里的推理（chat `reasoning_content`、responses reasoning 项、anthropic thinking/redacted_thinking、gemini thought 部件与 `thoughtSignature`）到另一家上游时一律丢弃，记 `reasoning` 损失。
-- **不做信封、不做原生清理**：sup2api 不生成任何 `sup2api-` 推理信封（现有 `sup2api-anthropic-thinking-v1:` 停止生成）；原生路由不扫描、不改写请求。对话从转换路由换到原生账号时，客户端带回的无签名 thinking 等由原生上游自行处理（可能 400），靠粘性会话把对话留在同一账号（new-api 靠渠道亲和）。
+- **不做信封、不做原生清理**：sup2api 不生成任何 `sup2api-` 推理信封（现有 `sup2api-anthropic-thinking-v1:` 停止生成）；原生路由不扫描、不改写请求。对话从转换路由换到原生账号时，客户端带回的无签名 thinking 等由原生上游自行处理（可能 400），靠粘性会话把对话留在同一账号（new-api 靠渠道亲和）。例外：gts1 值（§9.10）在发往非 Gemini 上游前清洗掉。
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
-- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，签名往返的接口，目前 parser 不填）时写原签名，不写旁路值。
+- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
 
 ## 4. 多跳组合
 
@@ -505,6 +505,24 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 - **anthropic ↔ gemini**：请求侧 `parseAnthropicRequest` → `buildGeminiRequest` 直连，不经 `openai.responses`（pair 注册与响应侧由响应侧任务做；注册前仍是组合）。`is_error` → `functionResponse.response.error`，`top_k`、`stop_sequences` 直达 `generationConfig`，`budget_tokens` 透传（9.4）。
 - **到 gemini 的历史整形**（所有客户端协议）：首条是 model 时前面补 user 文本 `[Earlier conversation omitted.]`；带 `functionCall` 的 model 回合，下一个 user 回合开头按调用顺序放结果（分散在多条消息里的并行结果合并，同一 id 只取第一个），缺结果的补合成错误结果 `No result is available for this tool call: the turn was interrupted before it finished.`；找不到调用、重复或迟到的结果转成 user 文本 `Tool result for call <id>[ (error)]:` 加原文，记 other 损失；保证 user/model 严格交替。补的文本固定，字节稳定。
 - **images / images_edit → responses（good，2026-11-19）**：请求、应答、流式事件与错误的映射表见 CONTRACTS §121.2、§121.7、§121.8。要点：顶层 `model` 是账号类型 `adapted` 选项的驱动模型（`Options.AdaptModel`，没有时转换器报配置错误），客户端模型与其余参数原样进 `tools[0]`（`ModelLocator` 指向 `tools.0.model`），`size`、`quality`、`background` 另写进一句 `instructions`；`n` ≠ 1、`response_format` 不是 `b64_json` 为 `RequestError`；`user`、`safety_identifier`、`style` 丢 other。应答以上游的结果为准：有几张图给几张，没有图时 `data` 为空、流里没有 `completed` 事件，失败的生图项与文字只记应答损失；只有上游自己的 `response.failed`、`error` 事件转成客户端的 `error` 事件。`ResponseModelLocator` 把用量规则读 `model` 的路径换成回显的生图模型（`tools.0.model`），记进 `upstream_model`。
+
+### 9.10 Gemini 签名经 Anthropic 客户端往返（gts1，2026-12-02，讨论串 #21 / #14 t76）
+
+Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却没有地方存它。做法与 new-api 完全一致（`relaykit/relayconvert/gts1`），无状态：签名藏在客户端下一轮会原样带回的值里。格式（`convert/gts1`）：
+
+- `P = base64url_nopad(0x01 + 签名字节)`（0x02、0x03 保留）；`binding = HMAC-SHA256(部署密钥, "gts1:" + 账号 id)` 的十六进制前 8 位。sup2api 的部署密钥是 `SUB2API_MASTER_KEY`（`Gateway.gts1Secret`），各节点共用；换密钥后旧签名不再回放，Gemini 3 拿到旁路值。
+- 工具调用 id：`<原 id>__gts1_<binding>_<len(P)>_<P>`；解析时从左到右逐个尝试 `__gts1_` 出现的位置，binding、长度、载荷都对上才算，截断的 id 原样保留。编码后超过 2048 字节不编码（id 不变，记 reasoning 损失）。
+- thinking 块签名：`gts1.<binding>.<P>`。
+
+**响应侧**（`anthropicWriter`，只在网关给了 binding 时，即 Anthropic Messages 客户端经 Gemini 账号）：函数调用的签名编进 `tool_use.id`（流式在 `content_block_start` 就有，reader 的 `emitBlock` 让工具块的开始就带签名）；thought 部件的签名写在 thinking 块的 `signature`（流式为块结束前的 `signature_delta`）；text 部件的签名放进紧跟在该文本块后面的空 thinking 块（`{"type":"thinking","thinking":"","signature":"gts1..."}`）。这些签名不再记 reasoning 损失。图片等 Anthropic 写不出的块上的签名照旧丢弃。
+
+**请求侧**（`parseAnthropicRequest` → `buildGeminiRequest`）：空 thinking 块的 gts1 签名紧跟在文本块后面时放回那个文本部件；否则放到下一个部件，下一个已有签名或后面没有部件时放到前一个部件（`gts1Placer`，同 new-api）；这样的空块不记损失。有文字的 thinking 块照旧作为推理历史丢弃（§3.2），签名随之丢弃。`buildGeminiRequest` 还原工具调用与结果的 id；签名的 binding 等于这次账号的 binding 才回放，否则（换了账号、密钥变了）丢弃，由旁路值兜底。
+
+**被拒重试**：Gemini 回 400 且错误信息说签名无效（`Corrupted thought signature.`、`Thought signature is not valid`、`...thought_signature` 字段无效；“缺少签名”不算）时，网关在同一账号上不回放任何签名重发一次（`gateway/gts1.go` `retryRejectedSignature`，走 §141.2 的 `recovering`，CONTRACTS §141.6），不分类、不冷却、不换号；第二次的结果就是这次尝试的结果。
+
+**原生路由清洗**（`convert.StripGTS1`，客户端协议 `anthropic.messages` / `anthropic.count_tokens`、上游不是 Gemini，原生或转换都算；请求里没有 `gts1` 时不解析）：`tool_use.id` 与 `tool_result.tool_use_id` 还原；签名以 `gts1.` 开头的 thinking 块删除，删空的消息一并删除；有改动、`thinking.type` 是 `enabled`、请求停在工具结果上而最后一个 assistant 回合不以 thinking 块开头时，本次去掉 `thinking`（Anthropic 手动 thinking 在工具循环里要求回合以 thinking 块开头；Gemini 回合往往只签调用、没有 thinking 块）。已知限制：一点 gts1 值都没留下的 Gemini 回合认不出来，`thinking` 保留，Anthropic 可能拒绝。
+
+**转换缓存**：请求带 gts1 值时，转换结果按“上游模型 + binding（+ 不回放）”缓存；不带时仍按模型缓存，所有账号共用一份，回答侧的 binding 在每次尝试时换上（`convert.BindSignatures`）。
 
 ## 10. 测试
 

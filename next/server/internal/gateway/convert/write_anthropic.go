@@ -9,7 +9,7 @@ import (
 
 // anthropicWriter writes Messages replies (CONVERT-MATRIX §9.8): thinking
 // blocks carry no signature (D8) but a Gemini one under a gts1 binding
-// (§9.11), refusals are text, a custom tool's input is wrapped as
+// (§9.10), refusals are text, a custom tool's input is wrapped as
 // {"input": ...} and sent whole when its block stops.
 type anthropicWriter struct {
 	writerBase

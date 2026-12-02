@@ -14,7 +14,7 @@ import (
 
 // SignatureBinder is implemented by a bound converter whose replies can
 // carry Gemini thought signatures under a gts1 binding (CONVERT-MATRIX
-// §9.11).
+// §9.10).
 type SignatureBinder interface {
 	// WithSignatureBinding returns the converter with its replies carrying
 	// signatures under binding; the request side is unchanged.
@@ -43,7 +43,7 @@ func (p *pairConverter) WithSignatureBinding(binding string) Converter {
 
 // StripGTS1 removes the gts1 values (package gts1) from an Anthropic
 // Messages request bound for an upstream that cannot read them: anything
-// but Gemini (CONVERT-MATRIX §9.11). A session that ran on a Gemini
+// but Gemini (CONVERT-MATRIX §9.10). A session that ran on a Gemini
 // account carries them in its history. new-api strips the same way
 // (relay/common/thought_signature.go).
 //

@@ -2,7 +2,7 @@
 // hold them, without any server-side state. A signature rides inside a value
 // the client echoes back on its next turn: a tool call id, or the signature
 // field of a Claude thinking block. new-api implements the same format
-// (relaykit/relayconvert/gts1); keep the two in step (CONVERT-MATRIX §9.11).
+// (relaykit/relayconvert/gts1); keep the two in step (CONVERT-MATRIX §9.10).
 //
 // Format (gts1):
 //

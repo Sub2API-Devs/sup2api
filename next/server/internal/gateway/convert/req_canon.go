@@ -142,7 +142,7 @@ type canonPart struct {
 	// carries signatures writes it on the part instead of a bypass.
 	signature string
 	// gts1 is the gts1 signature of the Anthropic thinking block the
-	// client placed this part's signature in (CONVERT-MATRIX §9.11),
+	// client placed this part's signature in (CONVERT-MATRIX §9.10),
 	// unchecked; a Gemini builder replays it under its binding.
 	gts1 string
 }

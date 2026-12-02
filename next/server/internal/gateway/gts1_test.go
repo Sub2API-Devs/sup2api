@@ -14,7 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
-// ---------------------------------------------------------------- gts1 (CONVERT-MATRIX §9.11)
+// ---------------------------------------------------------------- gts1 (CONVERT-MATRIX §9.10)
 
 const (
 	gtsSigCall = "U0lHX0NBTEw=" // "SIG_CALL"

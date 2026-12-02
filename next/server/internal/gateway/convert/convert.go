@@ -146,7 +146,7 @@ type Options struct {
 	AdaptModel string
 	// SignatureBinding is the gts1 binding (package gts1) of the Gemini
 	// account the request goes to, empty for any other upstream
-	// (CONVERT-MATRIX §9.11). An Anthropic client's reply carries the
+	// (CONVERT-MATRIX §9.10). An Anthropic client's reply carries the
 	// account's thought signatures under it, and its request replays the
 	// signatures issued under it.
 	SignatureBinding string
