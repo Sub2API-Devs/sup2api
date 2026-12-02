@@ -25,8 +25,8 @@
 - **按上游模型判代际**：`Options.UpstreamModel` 由网关在账号模型映射后传入，Gemini 代际判断用它。
 - **历史整形**（所有到 Gemini 的转换）：首条 model 前补 user 回合；未回答的 `functionCall` 补合成错误结果；同一调用多次回答只留第一次；分散的并行结果合并；孤立结果转成 user 文本（记 other 损失），不再丢弃；user/model 严格交替，补的文本固定。
 - **占位签名**改为 `skip_thought_signature_validator`；部件带恢复出的签名时写原签名（签名往返接口，尚未填充）。
-- **媒体**：http(s) URL 仍由核心下载后内联；只有 `gs://` 与 Gemini Files API URI（解析后精确比对 host）写 `fileData`。下载失败、`gs://` 推不出类型、MIME 不受支持（如 `.png` 地址返回 `text/html`、gif）时只丢该块并记损失，不再让请求 400（OpenAI → Gemini 同样如此，golden `media_download_failed`、`media_unsupported` 随之更新）；user 回合的部件全被丢掉时补 `[unsupported media omitted]`。MIME 推断改用固定扩展名表，下载报告的类型只在为空或通用类型时才回退到声明类型、扩展名；Anthropic URL document 默认 `application/pdf`。
-- **thinking**：Gemini 1.x、2.0 不发 `thinkingConfig`（effort 与 disabled 两条路径）；版本解析 `gemini-<主>.<次>`，解析不出时 `-latest` 别名按 3.x，Gemma 与自定义名按 2.5。转换结果按上游模型分槽缓存，交替挑选不同映射模型的账号不重复转换。见 CONVERT-MATRIX §3.2、§9.2、§9.4、§9.9、D6、D8。
+- **媒体**：http(s) URL 仍由核心下载后内联；只有 `gs://` 与 Gemini Files API URI（解析后精确比对 host）写 `fileData`。下载失败、`gs://` 推不出类型、MIME 不受支持（如 `.png` 地址返回 `text/html`、gif）时只丢该块并记损失，不再让请求 400（OpenAI → Gemini 同样如此，golden `media_download_failed`、`media_unsupported` 随之更新）；user 回合的部件全被丢掉时补 `[unsupported media omitted]`。MIME 推断改用固定扩展名表，下载报告的类型只在为空或通用类型时才回退到声明类型、扩展名；Anthropic URL document 默认 `application/pdf`；扩展名表含 Gemini 支持的音视频（mp3、wav、flac、mp4、webm 等），以 octet-stream 下发的音视频也能内联。下载失败的原因（SSRF 拦截、超过大小上限、HTTP 状态码等）记 Warn 日志 `gateway: media download failed, media left out`，URL 去掉查询串和用户信息，原因不返回给客户端。
+- **thinking**：Gemini 1.x、2.0 不发 `thinkingConfig`（effort 与 disabled 两条路径）；版本解析 `gemini-<主>.<次>`，解析不出时 `-latest` 别名按 3.x，Gemma 与自定义名按 2.5。对 1.x、2.0 传 `reasoning_effort: "none"` 是无操作，不记 reasoning 损失（strict 策略不再因此拒绝）。转换结果按上游模型分槽缓存，交替挑选不同映射模型的账号不重复转换；钩子改写请求体后丢弃旧请求体的各槽。见 CONVERT-MATRIX §3.2、§9.2、§9.4、§9.9、D6、D8。
 
 #### 核心：Anthropic 客户端经协议转换收到的上游 HTTP 错误改用 Anthropic 格式（无迁移，可滚动；CONTRACTS §「client_error_code」2026-12-02 更新）
 

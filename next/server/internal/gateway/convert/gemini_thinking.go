@@ -91,11 +91,11 @@ var (
 // range, else the effort's; later ones a level (the effort follows the
 // budget, budgetEffort). An effort Gemini has no counterpart for, or any
 // reasoning asked of a model without thinking (1.x, 2.0), is a reasoning
-// loss.
+// loss; the effort "none" is not, such a model does not think anyway.
 func geminiThinking(model string, r *canonReasoning, off string, visible bool, l *losses) jobject {
 	style := geminiThinkingStyleOf(model)
 	if style == geminiNoThinking {
-		if r != nil {
+		if r != nil && r.effort != "none" {
 			l.add(LossReasoning, r.path)
 		}
 		return nil
