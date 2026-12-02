@@ -575,7 +575,7 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	}
 	// The request was converted for the route when the account was picked;
 	// the body is final by then, so this only reads that result.
-	upBody := c.body
+	upBody := c.bodyFor(ctx, rt)
 	if rt.conv != nil {
 		if !c.prepareRoute(ctx, rt, ref) {
 			return unavailable("request conversion failed", rt.prepared.err)
@@ -899,7 +899,7 @@ const (
 // status) is the policy's alone: there is no answer for the plugin to read.
 func (c *call) classify(ctx context.Context, rt *typeRoute, acct *pluginv1.Account,
 	status int, header http.Header, body []byte, transportErr string) attemptResult {
-	if c.recoverUnauthorized(ctx, rt, acct, status) {
+	if c.recoverUnauthorized(ctx, rt, acct, status) || c.retryRejectedSignature(ctx, rt, acct, status, body) {
 		return attemptResult{kind: attemptRecovered}
 	}
 	var cls *pluginv1.ClassifyErrorResponse

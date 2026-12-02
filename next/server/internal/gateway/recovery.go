@@ -41,7 +41,9 @@ func (c *call) attemptRecovering(ctx context.Context, ref *core.AccountRef, n in
 // recovering runs try, one attempt on one account (an HTTP attempt, or a
 // WebSocket handshake: s.dial), with 401 recovery: when the upstream's 401
 // to it renewed the account's credentials (recoverUnauthorized), try runs
-// once more, on the same account, and its result is the attempt's. try must
+// once more, on the same account, and its result is the attempt's. A
+// Gemini 400 rejecting a replayed thought signature runs it once more the
+// same way, without replaying any (retryRejectedSignature, gts1.go). try must
 // load the account afresh (AccountDirectory.Load serves the renewed
 // credentials by then). present ends when the client leaves: the request's
 // context, a WebSocket session's present.
@@ -49,13 +51,15 @@ func (c *call) recovering(present context.Context, try func() attemptResult) att
 	c.recovery.armed, c.recovery.until = true, present
 	defer func() { c.recovery.armed, c.recovery.until = false, nil }()
 	res := try()
-	if res.kind != attemptRecovered {
-		return res
+	// Each cause of running again (a renewal, a rejected signature,
+	// gts1.go) happens once per account, so this ends.
+	for res.kind == attemptRecovered {
+		if present.Err() != nil {
+			return attemptResult{kind: attemptCanceled, err: canceledErr()}
+		}
+		res = try()
 	}
-	if present.Err() != nil {
-		return attemptResult{kind: attemptCanceled, err: canceledErr()}
-	}
-	return try()
+	return res
 }
 
 // recoverUnauthorized is the first step of classifying an upstream failure
