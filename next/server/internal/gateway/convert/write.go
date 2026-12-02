@@ -47,6 +47,10 @@ func (e *StreamError) Unwrap() error { return &e.UpstreamError }
 // failer is a Writer that reports the error event it wrote, nil when none.
 type failer interface{ failed() *UpstreamError }
 
+// answerer is a Writer that reports whether it wrote content: a block or
+// the reply's finish (HeadReporter).
+type answerer interface{ answered() bool }
+
 // batcher is a sink that writes one event per Write call (Gemini chunks).
 type batcher interface{ flush() []Event }
 
@@ -65,6 +69,7 @@ type writerBase struct {
 	opts    respOpts
 	b       msgBuilder
 	started bool // sink.start called
+	content bool // a block or the finish written (answerer)
 	done    bool
 	lost    losses
 }
@@ -115,6 +120,9 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 	}
 	if err := w.b.apply(d); err != nil {
 		return nil, err
+	}
+	if d.Op == DeltaBlockStart || d.Op == DeltaFinish {
+		w.content = true
 	}
 	switch d.Op {
 	case DeltaBlockStart:
@@ -173,6 +181,8 @@ func (w *writerBase) End() ([]Event, error) {
 }
 
 func (w *writerBase) failed() *UpstreamError { return w.failure }
+
+func (w *writerBase) answered() bool { return w.content }
 
 func (w *writerBase) JSON(m *Msg) ([]byte, error) {
 	if m == nil {

@@ -167,9 +167,12 @@ type call struct {
 	// watcher of the current upstream exchange, whether that exchange was
 	// read to its end after the client left (its usage is then complete and
 	// billed as reported).
-	disconnect               string
-	drain                    *upstreamDrain
-	drained                  bool
+	disconnect string
+	drain      *upstreamDrain
+	drained    bool
+	// heldJSON is the converted JSON answer holdConvertedJSON read, for
+	// forwardJSONConverted (convert_head.go).
+	heldJSON                 *heldJSON
 	task                     *core.TaskSnapshot
 	taskPublicID             string
 	executionOwnsUsage       bool

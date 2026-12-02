@@ -182,6 +182,20 @@ type StreamConverter interface {
 	Flush() ([]Event, error)
 }
 
+// HeadReporter is implemented by a StreamConverter that can tell, while
+// the gateway holds the head of a stream to fail over (CONVERT-MATRIX
+// §9.5), whether the events it produced so far carry an answer and whether
+// the stream failed before one. Content is a block of any kind - text,
+// reasoning, a tool call, an image - or the reply's finish; the opening
+// event (message_start), usage and keepalives are not. Reasoning counts,
+// so a hold never delays the first thinking delta.
+type HeadReporter interface {
+	// Answered reports whether content has been produced.
+	Answered() bool
+	// Failed is the upstream error the stream ended with, nil when none.
+	Failed() *UpstreamError
+}
+
 // LossReporter is implemented by a bound converter. After Prepare it lists
 // the request losses; after Response or a stream's Flush it also lists the
 // response losses (paths starting with "response."). Sorted, without
