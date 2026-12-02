@@ -577,7 +577,7 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	// the body is final by then, so this only reads that result.
 	upBody := c.body
 	if rt.conv != nil {
-		if !c.prepareRoute(ctx, rt) {
+		if !c.prepareRoute(ctx, rt, ref) {
 			return unavailable("request conversion failed", rt.prepared.err)
 		}
 		upBody = rt.body
