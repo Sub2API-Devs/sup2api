@@ -30,6 +30,10 @@ type respOpts struct {
 	// upstream wrapped as functions taking {"input": string}; their calls
 	// are unwrapped before the writer sees them.
 	customTools map[string]bool
+	// signatureBinding is the gts1 binding an Anthropic writer carries the
+	// upstream's Gemini thought signatures under (Options.SignatureBinding);
+	// empty: they are dropped.
+	signatureBinding string
 }
 
 // readers and writers are the IR reader of each upstream protocol and the

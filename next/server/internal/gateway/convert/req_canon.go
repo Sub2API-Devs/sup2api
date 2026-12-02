@@ -141,6 +141,10 @@ type canonPart struct {
 	// when the client sent none the parser could restore. A builder that
 	// carries signatures writes it on the part instead of a bypass.
 	signature string
+	// gts1 is the gts1 signature of the Anthropic thinking block the
+	// client placed this part's signature in (CONVERT-MATRIX §9.11),
+	// unchecked; a Gemini builder replays it under its binding.
+	gts1 string
 }
 
 // canonCall is a tool call: Args is JSON for a function, the free-form
@@ -258,6 +262,7 @@ func canonRequest(parse canonParse, build canonBuild) requestFunc {
 			return nil, respOpts{}, err
 		}
 		c.resp.model = c.model
+		c.resp.signatureBinding = opt.SignatureBinding
 		return b, c.resp, nil
 	}
 }
