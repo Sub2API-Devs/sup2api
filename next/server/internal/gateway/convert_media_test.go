@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -271,6 +273,50 @@ func TestMediaConversionToGemini(t *testing.T) {
 	}
 }
 
+// A failed download is logged with its reason (SSRF refusal, size limit,
+// status) and the URL without its query or user info; the converted request
+// carries only the placeholder, not the reason.
+func TestMediaDownloadFailureLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	srv := mediaServer(t)
+	conv, ok := convert.Default().Resolve("openai.chat", "gemini.generate")
+	if !ok {
+		t.Fatal("no chat -> gemini converter")
+	}
+	small := testDownloader(true)
+	small.maxBytes = 16
+	for _, c := range []struct {
+		d                mediaDownloader
+		user, path, want string
+	}{
+		{testDownloader(false), "", "/png", netguard.ErrPrivate.Error()},
+		{small, "", "/png", "larger than"},
+		{testDownloader(true), "", "/missing", "status 404"},
+		{testDownloader(true), "user:pw@", "/png", "credentials in url"},
+	} {
+		buf.Reset()
+		url := strings.Replace(srv.URL, "://", "://"+c.user, 1) + c.path + "?sig=secret"
+		body := `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
+			`{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`
+		_, out, err := conv.Prepare([]byte(body), convert.Options{Ctx: context.Background(),
+			Fetch: cachedMedia(logMediaFailure(c.d.download))})
+		logged := buf.String()
+		if err != nil || strings.Contains(string(out), c.want) || !strings.Contains(string(out), "[unsupported media omitted]") {
+			t.Errorf("%s: converted %s %v", c.path, out, err)
+		}
+		if !strings.Contains(logged, "media download failed") || !strings.Contains(logged, c.want) ||
+			!strings.Contains(logged, srv.URL[len("http://"):]+c.path) || strings.Contains(logged, "secret") ||
+			strings.Contains(logged, "pw@") {
+			t.Errorf("%s: log %q, want reason %q", c.path, logged, c.want)
+		}
+	}
+}
+
+// A network error through the environment's proxy does not show the
+// proxy's address to the API client; the direct path's errors are kept.
 func TestMediaDownloadEnvProxyErrorHidesProxy(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
