@@ -180,7 +180,14 @@ func (s *pairStream) Flush() ([]Event, error) {
 		return nil, err
 	}
 	end, err := s.w.End()
-	return append(out, end...), err
+	out = append(out, end...)
+	if err != nil {
+		return out, err
+	}
+	if f, ok := s.w.(failer); ok && f.failed() != nil {
+		return out, &StreamError{UpstreamError: *f.failed()}
+	}
+	return out, nil
 }
 
 // customInput returns the input of a custom tool call that went upstream

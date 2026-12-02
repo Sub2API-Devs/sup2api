@@ -221,6 +221,9 @@ type fakeConv struct {
 	respErr  error
 	losses   []convert.Loss // reported by every bound converter
 	prepares int
+	// failWith ends a stream with an error event and a *StreamError of it,
+	// and a JSON reply with a *RetryableError of it.
+	failWith *convert.UpstreamError
 }
 
 func (f *fakeConv) From() string         { return f.from }
@@ -246,6 +249,9 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 	if f.respErr != nil {
 		return nil, f.respErr
 	}
+	if f.failWith != nil {
+		return nil, &convert.RetryableError{UpstreamError: *f.failWith}
+	}
 	if !gjson.ValidBytes(b) {
 		return nil, errors.New("bad upstream json")
 	}
@@ -253,9 +259,12 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 		"content": []any{map[string]any{"type": "text", "text": gjson.GetBytes(b, "q_text").String()}}})
 }
 
-func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{} }
+func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{failWith: f.failWith} }
 
-type fakeConvStream struct{ started bool }
+type fakeConvStream struct {
+	started  bool
+	failWith *convert.UpstreamError
+}
 
 func ev(name string, v any) convert.Event {
 	b, _ := json.Marshal(v)
@@ -283,6 +292,10 @@ func (s *fakeConvStream) Event(in convert.Event) ([]convert.Event, error) {
 }
 
 func (s *fakeConvStream) Flush() ([]convert.Event, error) {
+	if e := s.failWith; e != nil {
+		return []convert.Event{ev("error", map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": e.Message}})},
+			&convert.StreamError{UpstreamError: *e}
+	}
 	return []convert.Event{ev("message_stop", map[string]any{"type": "message_stop"})}, nil
 }
 

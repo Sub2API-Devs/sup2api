@@ -8,6 +8,19 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 核心：Anthropic 客户端直连 Gemini 账号，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
+
+- **直连**：`anthropic.messages` → `gemini.generate` / `gemini.stream_generate` 注册为直连转换（等级 fair），不再经 `openai.responses` 两跳组合。`top_k`、`stop_sequences`、`tool_result.is_error` 能到达 Gemini；消息 id 由 `msg_resp_<responseId>` 变为 `msg_<responseId>`；使用记录里的损失路径不再带 `1:` 前缀。
+- **Gemini 结束原因**（所有经 Gemini 上游的客户端协议同样生效）：
+  - `MAX_TOKENS` → `max_tokens`；`OTHER` 与 `FINISH_REASON_UNSPECIFIED` → `end_turn`；安全类（`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY` 等）和 `promptFeedback.blockReason` → `refusal`，不重试；没有任何内容时补一句说明拦截原因的文字，非流式仍返回 200。
+  - `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE` 算可重试的上游错误。
+  - **空回复也算可重试的上游错误**：`STOP`、`OTHER` 结束但没有文本、工具调用或图片，**只有 thinking 也算空回复**。这个判定在通用的 Gemini 读取逻辑里，**经 Gemini 账号的 OpenAI chat / responses 客户端也会收到错误**，不再是一条空的正常结束。
+  - 可重试错误的表现：流式时，还没写出内容块就发 `overloaded_error`，已写出就发 `api_error`，不发 `message_stop`；非流式时网关返回 502。两种情况使用记录都记为失败。网关暂时还不会因此换号或重试。
+- **流错误**：Anthropic 客户端遇到上游流中途出错时，按上游 HTTP 码给出错误类型（400 invalid_request_error、401 authentication_error、403 permission_error、404 not_found_error、413 request_too_large、429 rate_limit_error、500 api_error、503/529 overloaded_error），没有码时按 Gemini 的状态名映射，以前一律是 `api_error`。上游流没有结束标记就断开或为空时，Anthropic 客户端会收到 `event: error`（空流先补 `message_start`），以前流直接结束。
+- **使用记录**：转换后的流只要以 error 事件结束（上游错误、可重试失败、流被截断），这次请求就记为失败（`upstream_error`），并打 Warn 日志 `gateway: converted stream ended with an error`。以前截断流会被记成成功。
+- **用量**：Gemini 首块带 `usageMetadata` 时，`message_start` 里就有真实的 `input_tokens`（已扣除缓存）和 `cache_read_input_tokens`；只带用量的结尾帧也会计入最终 `message_delta`。
+- **工具调用 id**：上游没有 `responseId` 时，合成的调用 id 用随机种子生成，不同回复之间不会再重复。
+
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。

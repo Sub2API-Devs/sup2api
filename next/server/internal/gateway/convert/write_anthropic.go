@@ -13,6 +13,8 @@ type anthropicWriter struct {
 	idx map[int]int // content index per written block
 }
 
+var _ truncator = (*anthropicWriter)(nil)
+
 func newAnthropicWriter(o respOpts) Writer {
 	w := &anthropicWriter{idx: map[int]int{}}
 	w.init(w, writerCaps{citations: true}, o)
@@ -173,10 +175,53 @@ var anthropicErrorTypes = map[string]bool{
 	"request_too_large": true, "rate_limit_error": true, "api_error": true, "overloaded_error": true,
 }
 
+// anthropicStatusTypes are the Anthropic error types of HTTP statuses.
+var anthropicStatusTypes = map[int]string{
+	400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error",
+	413: "request_too_large", 429: "rate_limit_error", 500: "api_error", 503: "overloaded_error", 529: "overloaded_error",
+}
+
+// anthropicCodeTypes are the Anthropic error types of the Google RPC status
+// names a Gemini error carries, for an error without an HTTP code.
+var anthropicCodeTypes = map[string]string{
+	"INVALID_ARGUMENT": "invalid_request_error", "FAILED_PRECONDITION": "invalid_request_error",
+	"OUT_OF_RANGE": "invalid_request_error", "UNAUTHENTICATED": "authentication_error",
+	"PERMISSION_DENIED": "permission_error", "NOT_FOUND": "not_found_error", "RESOURCE_EXHAUSTED": "rate_limit_error",
+	"INTERNAL": "api_error", "UNAVAILABLE": "overloaded_error",
+}
+
+// anthropicErrorType is the Anthropic error type of an upstream error: an
+// Anthropic type as it is, else by HTTP status, else by RPC status name,
+// else api_error.
+func anthropicErrorType(e *UpstreamError) string {
+	if anthropicErrorTypes[e.Type] {
+		return e.Type
+	}
+	if t, ok := anthropicStatusTypes[e.Status]; ok {
+		return t
+	}
+	if t, ok := anthropicCodeTypes[strings.ToUpper(e.Type)]; ok {
+		return t
+	}
+	return "api_error"
+}
+
+// fail writes an error event. A retryable failure before any content block
+// is an overload, which Anthropic clients retry; after content it is an
+// api_error (the client has part of a reply).
 func (w *anthropicWriter) fail(e *UpstreamError) []Event {
-	typ := e.Type
-	if !anthropicErrorTypes[typ] {
-		typ = errorKind(e.Status, 0, "api_error")
+	typ := anthropicErrorType(e)
+	if e.Retryable {
+		typ = "api_error"
+		if len(w.idx) == 0 {
+			typ = "overloaded_error"
+		}
 	}
 	return []Event{jsonEvent("error", jmap{"type": "error", "error": jmap{"type": typ, "message": e.Message}})}
+}
+
+// truncated reports a stream that ended before the reply finished (cut
+// off, or empty) as a retryable error.
+func (w *anthropicWriter) truncated() *UpstreamError {
+	return &UpstreamError{Message: "upstream stream ended unexpectedly", Retryable: true}
 }

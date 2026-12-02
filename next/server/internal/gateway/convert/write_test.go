@@ -81,7 +81,9 @@ func TestWriterRoundTrip(t *testing.T) {
 				continue
 			}
 			out, _, err := convertSample(t, s, client, irOpts)
-			if err != nil {
+			if err != nil && (origErr == nil || !errors.As(err, new(*StreamError))) {
+				// a stream ending with an upstream error is a StreamError
+				// with its events written
 				t.Errorf("%s -> %s: %v", s.path, client, err)
 				continue
 			}
@@ -204,11 +206,19 @@ func TestWriterContract(t *testing.T) {
 		if _, err := w.Write([]Delta{start, {Op: DeltaBlockStart, Index: 0, Block: &text}, {Op: DeltaText, Index: 0, Text: "a"}}); err != nil {
 			t.Fatal(client, err)
 		}
-		if _, err := w.End(); !errors.Is(err, errNoFinish) {
-			t.Errorf("%s: End without finish: %v", client, err)
-		}
-		if _, err := w.Write([]Delta{{Op: DeltaText, Index: 3, Text: "b"}}); err == nil {
-			t.Errorf("%s: a delta for a block that is not open must fail", client)
+		if _, ok := w.(truncator); ok {
+			// A cut stream ends with the protocol's error event.
+			evs, err := w.End()
+			if err != nil || len(evs) != 1 || evs[0].Name != "error" {
+				t.Errorf("%s: End without finish: %v %q", client, err, evs)
+			}
+		} else {
+			if _, err := w.End(); !errors.Is(err, errNoFinish) {
+				t.Errorf("%s: End without finish: %v", client, err)
+			}
+			if _, err := w.Write([]Delta{{Op: DeltaText, Index: 3, Text: "b"}}); err == nil {
+				t.Errorf("%s: a delta for a block that is not open must fail", client)
+			}
 		}
 		w = writerFor(client)(respOpts{})
 		evs, err := w.Write([]Delta{start, {Op: DeltaError, Err: &UpstreamError{Status: 429, Message: "slow down"}},
