@@ -40,8 +40,12 @@ type heldJSON struct {
 }
 
 // holdsConvertedHead reports whether the answers of route rt are held: a
-// conversion whose upstream is Gemini.
-func holdsConvertedHead(rt *typeRoute) bool {
+// conversion whose upstream is Gemini, on an endpoint that is not a task
+// submission (whose answer is the task, not content).
+func (c *call) holdsConvertedHead(rt *typeRoute) bool {
+	if c.ep.TaskSubmit() {
+		return false
+	}
 	return rt.conv != nil && strings.HasPrefix(rt.upstream, manifest.PlatformGemini+".")
 }
 
@@ -50,7 +54,7 @@ func holdsConvertedHead(rt *typeRoute) bool {
 // otherwise the answer is left for forward.
 func (c *call) holdConvertedHead(ctx, uctx context.Context, x *execution, resp *http.Response) (attemptResult, bool) {
 	c.heldJSON = nil
-	if !holdsConvertedHead(x.rt) {
+	if !c.holdsConvertedHead(x.rt) {
 		return attemptResult{}, false
 	}
 	if !isSSE(resp.Header.Get("Content-Type")) {
