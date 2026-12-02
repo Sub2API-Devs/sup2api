@@ -2,6 +2,9 @@
   "model": "gemini-2.5-flash",
   "max_tokens": 128,
   "top_k": 40,
+  "metadata": {
+    "user_id": "user-123"
+  },
   "tools": [
     {
       "name": "get_weather",

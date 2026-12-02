@@ -17,6 +17,7 @@ data: {"content_index":0,"delta":"Once upon","item_id":"msg_chatcmpl-B9MHDbslfkB
 event: response.failed
 data: {"response":{"created_at":0,"error":{"code":"server_error","message":"The server had an error while processing your request."},"id":"resp_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG","incomplete_details":null,"model":"gpt-4o-2024-08-06","object":"response","output":[{"content":[{"annotations":[],"text":"Once upon","type":"output_text"}],"id":"msg_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG_0","role":"assistant","status":"completed","type":"message"}],"status":"failed","usage":null},"sequence_number":5,"type":"response.failed"}
 
+--- error: stream ended with an error: upstream error 0 server_error: The server had an error while processing your request.
 --- losses: {}
 
 === anthropic.messages
@@ -32,6 +33,7 @@ data: {"delta":{"text":"Once upon","type":"text_delta"},"index":0,"type":"conten
 event: error
 data: {"error":{"message":"The server had an error while processing your request.","type":"api_error"},"type":"error"}
 
+--- error: stream ended with an error: upstream error 0 server_error: The server had an error while processing your request.
 --- losses: {}
 
 === gemini.generate
@@ -39,5 +41,6 @@ data: {"candidates":[{"content":{"parts":[{"text":"Once upon"}],"role":"model"},
 
 data: {"error":{"code":500,"message":"The server had an error while processing your request.","status":"INTERNAL"}}
 
+--- error: stream ended with an error: upstream error 0 server_error: The server had an error while processing your request.
 --- losses: {}
 
