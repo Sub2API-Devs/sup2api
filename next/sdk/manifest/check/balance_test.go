@@ -19,7 +19,7 @@ func TestAccountTypeBalance(t *testing.T) {
 		Label:          manifest.LocalizedText{"en": "OAuth"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 	}}
 	files := map[string][]byte{}
 

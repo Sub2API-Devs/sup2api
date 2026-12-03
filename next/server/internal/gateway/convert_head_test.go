@@ -93,7 +93,7 @@ func gemEnvAt(t *testing.T, base string) (*env, *fakePlatform) {
 	}}
 	e := newEnv(t, func(e *env) {
 		e.conv = convert.Default()
-		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini"})
+		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough})
 		e.accounts.addTyped(testGroup, 21, 99, "gem-21", "gemini", "apikey")
 		e.accounts.addTyped(testGroup, 22, 99, "gem-22", "gemini", "apikey")
 		e.accounts.groups[testGroup] = []int64{21, 22}

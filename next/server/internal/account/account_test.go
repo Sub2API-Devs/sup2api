@@ -464,7 +464,7 @@ func testGen(plat core.PlatformPlugin) *fakeGen {
 				SettingsFields:  []string{"base_url"},
 				GuardedSettings: []manifest.GuardedSetting{{Field: "base_url", Allowed: []string{officialBaseURL}}},
 				UpstreamFields:  []string{"base_url"},
-				Platforms:       []manifest.AccountPlatform{{Platform: "anthropic"}}},
+				Platforms:       []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}}},
 			Client: plat,
 		}, {
 			Plugin: relay,
@@ -472,13 +472,13 @@ func testGen(plat core.PlatformPlugin) *fakeGen {
 				Form: manifest.Form{Mode: "native", Component: "RelayKeyForm"}, SensitiveFields: []string{"api_key"},
 				SettingsFields: []string{"base_url"},
 				UpstreamFields: []string{"base_url"},
-				Platforms:      []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "ghost"}}},
+				Platforms:      []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "ghost"}}},
 			Client: plat,
 		}, {
 			Plugin: video,
 			Type: manifest.AccountType{ID: "vkey", Label: manifest.LocalizedText{"en": "Video key"},
 				Form: manifest.Form{Mode: "native", Component: "VideoKeyForm"}, UpstreamFields: []string{},
-				Platforms: []manifest.AccountPlatform{{Platform: "aivideo"}}},
+				Platforms: []manifest.AccountPlatform{{Platform: "aivideo", Answer: manifest.AnswerPassthrough}}},
 			Client: plat,
 		}},
 		// Plugin platform first: /platforms must still list built-ins first.
@@ -624,7 +624,7 @@ func TestTypeViewEndpointSubset(t *testing.T) {
 		}
 	}
 	b := g.types[0]
-	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Endpoints: []string{"count_tokens"}}}
+	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"count_tokens"}}}
 	got := endpointList(typeView(g, b, fakeConverters{}).Endpoints)
 	if got != "POST /v1/messages/count_tokens anthropic native" {
 		t.Fatalf("excluded native/conversion endpoints leaked: %s", got)
