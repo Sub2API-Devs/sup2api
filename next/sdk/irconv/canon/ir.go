@@ -10,7 +10,7 @@ import (
 // of an upstream reply into IR, an eventWriter per client protocol turns IR
 // into the events of a client reply. The Reader and Writer of a protocol's
 // sides (unit.go) are these two over the bytes of a reply (reply.go). The
-// request goes through canonReq (req_canon.go).
+// request goes through Request (req_canon.go).
 
 // Msg is one complete model reply.
 type Msg struct {

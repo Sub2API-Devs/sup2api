@@ -86,7 +86,7 @@ var (
 // geminiThinking returns the thinkingConfig of a requested reasoning (nil:
 // the model default) whose thoughts the client sees when visible; nil when
 // there is nothing to configure. off is the path of an explicit "thinking
-// off" (canonReq.reasoningOff), used when no reasoning is requested. Models
+// off" (Request.reasoningOff), used when no reasoning is requested. Models
 // before Gemini 3 take the client's token budget, clamped to the model's
 // range, else the effort's; later ones a level (the effort follows the
 // budget, budgetEffort). An effort Gemini has no counterpart for, or any

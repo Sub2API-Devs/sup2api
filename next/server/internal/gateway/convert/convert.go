@@ -1,22 +1,26 @@
-// Package convert holds the core's built-in protocol converters
-// (ARCHITECTURE 6.6). A converter lets a client endpoint speaking protocol P
-// be served by an account type whose upstream speaks protocol Q: the gateway
-// converts the request body P→Q before the account type's plugin builds the
-// upstream request, and converts the upstream response (JSON or SSE) Q→P on
-// the way back. Conversion never goes through a plugin.
+// Package convert is the core's side of protocol conversion (ARCHITECTURE
+// 6.6). A converter lets a client endpoint speaking protocol P be served by
+// an account type whose upstream speaks protocol Q: the gateway converts
+// the request body P→Q before the account type's plugin builds the upstream
+// request, and converts the upstream response (JSON or SSE) Q→P on the way
+// back.
 //
 // Converters never apply a policy: each client request member is mapped,
 // left out as a Loss of some category, or rejected with RequestError when
 // the request cannot be expressed at all; the gateway decides per account
 // whether the losses are acceptable (docs/CONVERT-MATRIX.md §2).
 //
-// A protocol converts through its two sides (unit.go): its Inbound parses
-// a client's request into the IR and writes the reply from it, its
-// Outbound builds an upstream's request from the IR and reads the reply
-// into it. The Registry holds the sides by protocol, so a client protocol
-// with an inbound side converts to any upstream protocol with an outbound
-// side, never through a third protocol. The built-in protocols are in
-// builtins.go.
+// A protocol converts through its two sides: its Inbound parses a client's
+// request into the IR and writes the reply from it, its Outbound builds an
+// upstream's request from the IR and reads the reply into it. The IR, the
+// interfaces of the sides and the built-in protocols are the SDK's
+// conversion library (sdk/irconv/canon), which plugins use too. What stays
+// here is what only the core has: the Registry of the sides by protocol
+// (a client protocol with an inbound side converts to any upstream
+// protocol with an outbound side, never through a third), the signature
+// encoding that holds the deployment's key (gts1, given to the sides as a
+// canon.SignatureCodec), and the transition converters of the pairs that
+// do not go through the IR yet.
 package convert
 
 import (

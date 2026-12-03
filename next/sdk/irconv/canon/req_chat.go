@@ -7,7 +7,7 @@ import (
 
 // ---------------------------------------------------------------- parse
 
-// chatParser reads an OpenAI chat request into a canonReq.
+// chatParser reads an OpenAI chat request into a Request.
 type chatParser struct {
 	c *Request
 	l *losses
@@ -580,7 +580,7 @@ func (p *chatParser) functionResult(msg jobject, path string) ([]Part, error) {
 // chatStopLimit is the most stop sequences chat accepts.
 const chatStopLimit = 4
 
-// chatBuilder writes a canonReq as an OpenAI chat request.
+// chatBuilder writes a Request as an OpenAI chat request.
 type chatBuilder struct {
 	c    *Request
 	l    *losses

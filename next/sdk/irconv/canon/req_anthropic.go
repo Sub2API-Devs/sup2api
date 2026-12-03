@@ -19,7 +19,7 @@ const (
 	claudeThinkingFloor    = 1280 // smallest derived max_tokens with thinking
 )
 
-// anthropicBuilder writes a canonReq as an Anthropic messages request.
+// anthropicBuilder writes a Request as an Anthropic messages request.
 type anthropicBuilder struct {
 	c   *Request
 	opt buildOpts
@@ -580,7 +580,7 @@ func (b *anthropicBuilder) metadata(out jobject) {
 
 // ---------------------------------------------------------------- parse
 
-// anthropicParser reads an Anthropic messages request into a canonReq.
+// anthropicParser reads an Anthropic messages request into a Request.
 type anthropicParser struct {
 	c *Request
 	l *losses
@@ -953,7 +953,7 @@ func interleave(parts []Part, before map[int][]Part) []Part {
 }
 
 // gts1Placer puts the gts1 signatures of empty thinking blocks on the
-// parts around them (canonPart.gts1), as new-api does: Gemini has no part
+// parts around them (Part.gts1), as new-api does: Gemini has no part
 // that carries a signature alone. An empty thinking block right after a text
 // block is the carrier of that text's signature and goes back on it;
 // otherwise the signature rides on the next part, or on the part before

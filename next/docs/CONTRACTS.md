@@ -5891,6 +5891,8 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ### 88.1 转换器与注册表（`server/internal/gateway/convert`）
 
+- 包的分工（#25 T3，CONVERT-MATRIX §4.1）：内部 IR、五个内置协议的两侧和 `Inbound`/`Outbound`/`Reader`/`Writer` 接口在 SDK 的 `sdk/irconv/canon`，`convert` 里同名的类型是别名；给插件的同形接口（参数是线格式 `irv1`）在稳定面 `sdk/irconv`。`convert` 留下注册表、gts1（经 `canon.SignatureCodec` 注入协议两侧）和过渡转换器。`Outbound.Build` 不改动请求，一次解析可以构造多次。
+
 - `Converter`：`From`、`To`、`Grade`（good / fair / discouraged）、`Prepare(body, Options)` 返回绑定本请求的转换器与上游请求体、`Response`、`NewStream`。`Options`：`Ctx`、`Model`（客户端模型）、`Stream`、`Fetch`（媒体下载，网关提供）、`ClaudeDefaultMaxTokens`、`AdaptModel`（路由的适配选项，§121.3）。可选接口 `ModelLocator`（客户端模型在上游请求体里的位置）与 `ResponseModelLocator`（上游应答里服务了它的模型的位置），§121.4。
 - 转换器不判断策略：每个请求成员要么映射，要么记一条 `Loss{Category, Path}`（类别 `tool`、`reasoning`、`image`、`other`，判定规则见 CONVERT-MATRIX §2.3），要么返回 `RequestError`（请求无法表达）。绑定的转换器实现 `LossReporter`：Prepare 后列请求侧损失，Response / 流 Flush 后追加响应侧损失（路径以 `response.` 开头）。
 - 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（`gemini.generate` 与 `gemini.stream_generate`）之间不算转换。还没迁到 IR 的转换器（chat → responses、生图两对，§121.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
@@ -8557,7 +8559,7 @@ ALTER TABLE usage_logs
 
 - 服务的账号：openai `apikey`、codex 两种类型，以及服务内置 `openai` 平台 `responses` 端点的其它插件（New API、Sub2API 中转等），用的是同一份平台规则；插件不用改。
 - 管理员要做什么：请求用到生图工具的模型，价格表达式按需要写 `img` / `img_o`（118.3、118.6）。
-- `/v1/chat/completions` 转成 Responses 时（`convert/req_responses.go`）丢掉 `image_generation` 工具（已知的转换损失），所以经 Chat Completions 的请求不会生图。
+- `/v1/chat/completions` 转成 Responses 时（`sdk/irconv/canon/req_responses.go`）丢掉 `image_generation` 工具（已知的转换损失），所以经 Chat Completions 的请求不会生图。
 - 官方 Codex 客户端 2026-07 起改用 Codex 后端的 `/images/generations` 专用接口生图；网关没有这个端点（已知限制，不在本节范围）。
 - `/v1/images/generations`、`/v1/images/edits` 经转换由 Responses 服务时（§121）用的就是这份规则，只是 `model` 读应答回显的生图模型（§121.4、§121.5）。
 
@@ -9353,7 +9355,7 @@ Go 类型是 `expr.VisualConfig`、`TierConfig`、`TierCond`、`TokenPrices`、`
 
 - 内置 gemini 平台（`sdk/platforms/gemini.json`）每个端点有两份：v1beta 版（原 id）与 v1 版（id 加 `_v1`，路径 `/v1/models/…`），除 id 和路径外逐字相同（`sdk/platforms` 的 `TestGeminiEndpointsOnBothVersions` 锁定），协议 id 相同，所以调度、计费、审核钩子、粘性规则、价格都按协议照旧，不分版本。使用记录的 `endpoint` 是客户端实际调用的那一个（如 `/v1/models/:model:generateContent`）。
 - 端点：`generate_content`（`gemini.generate`）、`stream_generate_content`（`gemini.stream_generate`）、`count_tokens`（`gemini.count_tokens`，免费）、新增 `embed_content`（`gemini.embed`，`:embedContent`）、`batch_embed_contents`（`gemini.batch_embed`，`:batchEmbedContents`），各带 `_v1` 版。
-- embed 两个协议只原生透传，不是任何协议转换的源或目标（`convert/builtins.go` 没有它们的转换对）。计费按应答 `usageMetadata.promptTokenCount` 记 `input_tokens`（端点级 usage，inclusive；Google 的 `EmbedContentResponse`、`BatchEmbedContentsResponse` 都带 `usageMetadata`），预扣按 `promptTextPaths`（`content.parts.#.text`、`requests.#.content.parts.#.text`）本地估算；应答没有用量时照 §25.3 按未上报处理，不按估算补记。
+- embed 两个协议只原生透传，不是任何协议转换的源或目标（`sdk/irconv/canon/builtins.go` 的内置协议里没有它们）。计费按应答 `usageMetadata.promptTokenCount` 记 `input_tokens`（端点级 usage，inclusive；Google 的 `EmbedContentResponse`、`BatchEmbedContentsResponse` 都带 `usageMetadata`），预扣按 `promptTextPaths`（`content.parts.#.text`、`requests.#.content.parts.#.text`）本地估算；应答没有用量时照 §25.3 按未上报处理，不按估算补记。
 - 声明了显式端点子集的账号类型要写出 `_v1` 的 id 才服务 v1：省略 `endpoints` 的（gemini、sub2api）自动服务两个版本。
 
 ### 134.2 上游版本
