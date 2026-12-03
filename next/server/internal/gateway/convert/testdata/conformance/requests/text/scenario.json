@@ -1,0 +1,9 @@
+{
+  "note": "One user message and an output limit.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}
