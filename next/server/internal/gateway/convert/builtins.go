@@ -1,35 +1,33 @@
 package convert
 
 import (
-	"maps"
-	"slices"
+	"context"
+	"encoding/json"
 )
 
-// protocolSides are the four sides of a built-in protocol: as the client's
-// protocol its requests are parsed into canonReq and its replies written
-// from IR; as the upstream's its requests are built from canonReq and its
-// replies read into IR (CONVERT-MATRIX §3).
-type protocolSides struct {
+// builtinProtocol is a built-in protocol, both sides of it: its requests
+// are parsed into and built from canonReq, its replies read into and
+// written from IR (CONVERT-MATRIX §3). It implements Inbound and Outbound.
+type builtinProtocol struct {
+	name  string
 	parse canonParse
-	// endpointModel: the model and streaming of a client request come
-	// from the endpoint (Options), not the body.
-	endpointModel bool
-	build         canonBuild
-	reader        func(respOpts) Reader
-	writer        func(respOpts) Writer
+	// endpoint: the model and streaming of a client request come from
+	// the endpoint (the path's model, stream by protocol), not the body.
+	endpoint, stream bool
+	build            canonBuild
+	reader           func(respOpts) eventReader
+	writer           func(respOpts) eventWriter
 }
 
-// gemini is one API under two protocols, the stream mode apart: they take
-// and give the same bodies.
-var gemini = &protocolSides{
-	parse: parseGeminiRequest, endpointModel: true, build: buildGeminiRequest,
-	reader: newGeminiReader, writer: newGeminiWriter,
-}
+// apiGemini is the API of the two Gemini protocols: one API in two stream
+// modes, with the same bodies.
+const apiGemini = "gemini"
 
-// builtinProtocols are the protocols converted through the IR. Every two
-// of them are a pair (assembled), no list of pairs is kept.
-var builtinProtocols = map[string]*protocolSides{
-	protocolChat: {parse: parseChatRequest, build: buildChatRequest, reader: newChatReader, writer: newChatWriter},
+// builtinProtocols are the protocols converted through the IR.
+var builtinProtocols = map[string]*builtinProtocol{
+	protocolChat: {
+		parse: parseChatRequest, build: buildChatRequest, reader: newChatReader, writer: newChatWriter,
+	},
 	protocolResponses: {
 		parse: parseResponsesRequest, build: buildResponsesRequest,
 		reader: newResponsesReader, writer: newResponsesWriter,
@@ -38,48 +36,101 @@ var builtinProtocols = map[string]*protocolSides{
 		parse: parseAnthropicRequest, build: buildAnthropicRequest,
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
-	protocolGemini:       gemini,
-	protocolGeminiStream: gemini,
+	protocolGemini: {
+		parse: parseGeminiRequest, endpoint: true, build: buildGeminiRequest,
+		reader: newGeminiReader, writer: newGeminiWriter,
+	},
+	protocolGeminiStream: {
+		parse: parseGeminiRequest, endpoint: true, stream: true, build: buildGeminiRequest,
+		reader: newGeminiReader, writer: newGeminiWriter,
+	},
 }
 
-// assembled returns the pair from -> to of two built-in protocols. Two
-// protocols of one API are no conversion, so no pair. The grade is good
-// within a platform and fair across two (CONVERT-MATRIX §5.2).
-func assembled(from, to string) (*pairConverter, bool) {
-	client, upstream := builtinProtocols[from], builtinProtocols[to]
-	if client == nil || upstream == nil || client == upstream {
-		return nil, false
+func init() {
+	for name, p := range builtinProtocols {
+		p.name = name
 	}
-	grade := GradeFair
-	if platformOf(from) == platformOf(to) {
-		grade = GradeGood
-	}
-	return newPair(from, to, grade, canonRequest(from, client, upstream.build)), true
 }
 
-// handwritten are the built-in converters that do not go through canonReq:
-// chat -> responses (CONVERT-MATRIX §0), which takes the place of the
-// assembled pair, and the image pairs (CONTRACTS §121).
-func handwritten() []Converter {
-	return []Converter{&chatResponses{}, newImagesResponses(protocolImages), newImagesResponses(protocolImagesEdit)}
+// Parse implements Inbound.
+func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []Loss, error) {
+	var l losses
+	c, err := p.parse(in.Body, &l)
+	if err != nil {
+		return nil, nil, asRequestError(err)
+	}
+	c.protocol = p.name
+	if p.endpoint {
+		c.model, c.stream = in.PathParams[ParamModel], p.stream
+	}
+	c.resp.model = c.model
+	return c, l.sorted(), nil
 }
 
-// builtinConverters returns new instances of the built-in converters: the
-// handwritten ones, and the assembled pair of every two built-in protocols
-// without one.
-func builtinConverters() []Converter {
-	out := handwritten()
-	taken := map[pair]bool{}
-	for _, c := range out {
-		taken[pair{c.From(), c.To()}] = true
+// Build implements Outbound. Before the protocol's builder it takes out of
+// the request what no built-in builder writes (leaveOut), after it what the
+// builder did not take: both losses of the build, not of the parse, so the
+// parsed request is whole for a builder that writes more.
+func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOptions) (*Built, error) {
+	var l losses
+	leaveOut(req, &l)
+	out, err := p.build(req, opt.options(ctx, req), &l)
+	if err != nil {
+		return nil, asRequestError(err)
 	}
-	names := slices.Sorted(maps.Keys(builtinProtocols))
-	for _, from := range names {
-		for _, to := range names {
-			if p, ok := assembled(from, to); ok && !taken[pair{from, to}] {
-				out = append(out, p)
-			}
+	req.dropUntaken(&l)
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.resp.customTools, binding: opt.SignatureBinding}, nil
+}
+
+// options are opt as the builders take them.
+func (opt BuildOptions) options(ctx context.Context, req *Request) Options {
+	return Options{
+		Ctx: ctx, Model: req.model, UpstreamModel: opt.UpstreamModel, Stream: req.stream, Fetch: opt.Fetch,
+		ClaudeDefaultMaxTokens: opt.ClaudeDefaultMaxTokens,
+		SignatureBinding:       opt.SignatureBinding, NoSignatureReplay: opt.NoSignatureReplay,
+	}
+}
+
+// NewReader implements Outbound.
+func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
+	built := open.Built
+	if built == nil {
+		built = &Built{}
+	}
+	return &replyReader{
+		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, binding: built.binding,
+		custom: newCustomStream(built.customTools),
+	}, nil
+}
+
+// NewWriter implements Inbound.
+func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
+	var o respOpts
+	if open.Request != nil {
+		o = open.Request.resp
+	}
+	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
+}
+
+// builtinUnits returns the units of the default registry: the built-in
+// protocols, and the transition converters of the pairs that do not go
+// through the IR yet: chat -> responses (CONVERT-MATRIX §0) and the image
+// pairs (CONTRACTS §121).
+func builtinUnits() []Unit {
+	out := []Unit{
+		{Legacy: &chatResponses{}},
+		{Legacy: newImagesResponses(protocolImages)}, {Legacy: newImagesResponses(protocolImagesEdit)},
+	}
+	for name, p := range builtinProtocols {
+		u := Unit{Protocol: name, Inbound: p, Outbound: p}
+		if p.endpoint {
+			u.API = apiGemini
 		}
+		out = append(out, u)
 	}
 	return out
 }
