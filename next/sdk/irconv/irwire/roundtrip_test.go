@@ -191,6 +191,7 @@ func TestRoundTripRequestAsParsed(t *testing.T) {
 	c.Service.Tier = param(canon.ParamServiceTier, "service_tier", json.Number("1"))
 	c.ReasoningSummary = param(canon.ParamReasoningSummary, "reasoning.summary", "verbose")
 	c.Reasoning.Path, c.ReasoningOff = "reasoning", ""
+	c.Reasoning.Effort = "High" // not a word the enum names
 	c.Msgs[1].Parts[1].URL = "data:image/png;base64,not base64!"
 	c.Msgs[1].Parts[1].Detail.Path = "messages[1].content[1].image_url.detail"
 	c.Msgs[1].Parts[3].Data = "data:application/pdf;base64,JVBERi0xLjc" // no padding
@@ -208,7 +209,7 @@ func TestRoundTripRequestAsParsed(t *testing.T) {
 	// The values their fields cannot hold are ext under the param's name,
 	// before the client's own ext, with the client's path.
 	spilled := map[string]string{}
-	for _, x := range w1.GetExt()[:5] {
+	for _, x := range w1.GetExt()[:6] {
 		require.Equal(t, "anthropic", x.GetFamily())
 		spilled[x.GetKey()] = x.GetSrc() + " " + string(x.GetRaw())
 	}
@@ -218,10 +219,15 @@ func TestRoundTripRequestAsParsed(t *testing.T) {
 		"parallel_tool_calls": `parallel_tool_calls "yes"`,
 		"service_tier":        "service_tier 1",
 		"reasoning_summary":   `reasoning.summary "verbose"`,
+		"reasoning_effort":    `reasoning "High"`,
 	}, spilled)
+	require.Equal(t, "High", back.Reasoning.Effort)
+	for _, x := range back.Ext {
+		require.NotEqual(t, extReasoningEffort, x.Name)
+	}
 	require.Nil(t, w1.GetSampling().TopK)
 	require.Empty(t, back.Sampling.TopK)
-	require.Equal(t, json.Number("40.5"), back.Ext[0].Value)
+	require.Equal(t, json.Number("40.5"), back.Ext[0].Value) // the effort went back to Reasoning
 	require.Equal(t, json.Number("0.5"), back.Sampling.Temperature.Value)
 	require.Equal(t, "sampling.temperature", back.Sampling.Temperature.Path)
 
@@ -542,4 +548,17 @@ func mark(v reflect.Value, set map[string]bool) {
 			mark(v.Field(i), set)
 		}
 	}
+}
+
+// An effort the enum does not name is all the request says about reasoning:
+// it still comes back.
+func TestRoundTripUnnamedEffortAlone(t *testing.T) {
+	c := &canon.Request{Platform: canon.PlatformOpenAI, Protocol: "openai.chat", Model: "m",
+		Reasoning: &canon.Reasoning{Path: "reasoning_effort", Effort: "ultra"}}
+	w := overWire(t, EncodeRequest(c, Envelope{Version: Version}))
+	require.Equal(t, irv1.Reasoning_EFFORT_UNSPECIFIED, w.GetReasoning().GetEffort())
+	back, _, err := DecodeRequest(w)
+	require.NoError(t, err)
+	require.Equal(t, c.Reasoning, back.Reasoning)
+	require.Empty(t, back.Ext)
 }

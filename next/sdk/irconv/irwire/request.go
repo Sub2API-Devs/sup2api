@@ -105,6 +105,9 @@ func DecodeRequest(w *irv1.Request) (*canon.Request, Envelope, error) {
 		if err != nil {
 			return nil, env, err
 		}
+		if restoreEffort(c, x, v) {
+			continue
+		}
 		c.Ext = append(c.Ext, canon.Ext{Platform: x.GetFamily(), Param: canon.Param{Name: x.GetKey(), Path: orPath(x.GetSrc(), x.GetKey()), Value: v}})
 	}
 	return c, env, nil
@@ -299,7 +302,11 @@ func (e *reqEncoder) reasoning(c *canon.Request) *irv1.Reasoning {
 	w := &irv1.Reasoning{Src: c.ReasoningOff}
 	if r := c.Reasoning; r != nil {
 		w.Src = r.Path
-		w.Effort = efforts.wire(r.Effort)
+		if w.Effort = efforts.wire(r.Effort); w.Effort == irv1.Reasoning_EFFORT_UNSPECIFIED && r.Effort != "" {
+			// First of the ext: decoding takes it out again, and the rest
+			// keeps its order.
+			e.spilled = append([]*irv1.Ext{e.asExt(canon.Param{Name: extReasoningEffort, Path: r.Path, Value: r.Effort})}, e.spilled...)
+		}
 		if r.Budget > 0 {
 			w.BudgetTokens = &r.Budget
 		}
@@ -315,6 +322,24 @@ func (e *reqEncoder) reasoning(c *canon.Request) *irv1.Reasoning {
 		}
 	}
 	return orNil(w)
+}
+
+// extReasoningEffort is the key of the Ext an effort the enum does not name
+// travels as (a client may send any word; a built-in builder writes it as it
+// came).
+const extReasoningEffort = "reasoning_effort"
+
+// restoreEffort puts a spilled effort back; false when x is not one.
+func restoreEffort(c *canon.Request, x *irv1.Ext, v any) bool {
+	effort, ok := asString(v)
+	if !ok || x.GetKey() != extReasoningEffort || (c.Reasoning != nil && c.Reasoning.Effort != "") {
+		return false
+	}
+	if c.Reasoning == nil {
+		c.Reasoning = &canon.Reasoning{Path: orPath(x.GetSrc(), "reasoning")}
+	}
+	c.Reasoning.Effort = effort
+	return true
 }
 
 func decodeReasoning(c *canon.Request, w *irv1.Reasoning) {
