@@ -12,12 +12,12 @@ import (
 // canonConvert runs the request side of a built-in canonReq pair.
 func canonConvert(t *testing.T, from, to, body string, opt Options) (gjson.Result, respOpts, []string, error) {
 	t.Helper()
-	i := slices.IndexFunc(builtinPairs, func(p builtinPair) bool { return p.from == from && p.to == to })
-	if i < 0 {
+	p, ok := assembled(from, to)
+	if !ok {
 		t.Fatalf("no canon pair %s -> %s", from, to)
 	}
 	var l losses
-	out, ro, err := builtinPairs[i].req([]byte(body), opt, &l)
+	out, ro, err := p.req([]byte(body), opt, &l)
 	return gjson.ParseBytes(out), ro, lossStrings(l.sorted()), err
 }
 
@@ -47,7 +47,7 @@ func expectJSON(t *testing.T, j gjson.Result, want map[string]string) {
 	}
 }
 
-// lossStrings renders losses as "category:path" (hop 0).
+// lossStrings renders losses as "category:path".
 func lossStrings(ls []Loss) []string {
 	out := make([]string, len(ls))
 	for i, l := range ls {
@@ -72,15 +72,40 @@ const (
 	pAnthropic = "anthropic.messages"
 )
 
-func TestBuiltinConvertersAreDistinctPairs(t *testing.T) {
-	r := NewRegistry(builtinConverters()...)
-	if n := len(r.Pairs()); n < len(builtinPairs)+1 {
-		t.Fatalf("pairs = %d", n)
+// Every two built-in protocols are a pair, good within a platform and fair
+// across two, never through a third protocol; the two Gemini protocols are
+// one API and no pair. chat -> responses stays the handwritten converter.
+func TestBuiltinPairsAreAssembled(t *testing.T) {
+	r := Default()
+	n := 0
+	for from := range builtinProtocols {
+		for to := range builtinProtocols {
+			c, ok := r.Resolve(from, to)
+			if platformOf(from) == platformGemini && platformOf(to) == platformGemini {
+				if ok {
+					t.Errorf("%s -> %s is a pair", from, to)
+				}
+				continue
+			}
+			if from == to {
+				continue
+			}
+			n++
+			want := GradeFair
+			if platformOf(from) == platformOf(to) {
+				want = GradeGood
+			}
+			if !ok || c.Grade() != want || len(Hops(c)) != 2 {
+				t.Errorf("%s -> %s: registered %v, want grade %s", from, to, ok, want)
+			}
+		}
 	}
-	for _, p := range builtinPairs {
-		c, ok := r.Resolve(p.from, p.to)
-		if !ok || c.Grade() != p.grade {
-			t.Errorf("%s -> %s not registered with grade %s", p.from, p.to, p.grade)
+	if n != 18 || len(r.Pairs()) != n+2 { // and the two image pairs
+		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
+	}
+	if c, _ := r.Resolve(protocolChat, protocolResponses); c != nil {
+		if _, handwritten := c.(*chatResponses); !handwritten {
+			t.Errorf("chat -> responses is %T", c)
 		}
 	}
 }

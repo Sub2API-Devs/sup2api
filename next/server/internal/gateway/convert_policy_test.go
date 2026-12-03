@@ -169,7 +169,7 @@ func (s stubPair) Response(b []byte) ([]byte, error)  { return b, nil }
 func (s stubPair) NewStream() convert.StreamConverter { return nil }
 
 func TestLossPolicies(t *testing.T) {
-	tool := convert.Loss{Category: convert.LossTool, Path: "tools[1]", Hop: 1}
+	tool := convert.Loss{Category: convert.LossTool, Path: "tools[1]"}
 	other := convert.Loss{Category: convert.LossOther, Path: "top_k"}
 	for _, tc := range []struct {
 		policy string
@@ -202,11 +202,11 @@ func TestLossPolicies(t *testing.T) {
 			t.Fatal("verdicts")
 		}
 	}
-	want := []core.ConversionRejection{{Type: "p/k", Policy: "safe", Category: "tool", Path: "1:tools[1]"}}
+	want := []core.ConversionRejection{{Type: "p/k", Policy: "safe", Category: "tool", Path: "tools[1]"}}
 	if !reflect.DeepEqual(c.conversion.rejected, want) {
 		t.Fatalf("rejected %+v", c.conversion.rejected)
 	}
-	if e := c.unsupportedConversion(); e.Message != "request cannot be converted to anthropic.messages: 1:tools[1] would be lost (tool, policy safe)" {
+	if e := c.unsupportedConversion(); e.Message != "request cannot be converted to anthropic.messages: tools[1] would be lost (tool, policy safe)" {
 		t.Fatalf("refusal %q", e.Message)
 	}
 }
@@ -230,7 +230,7 @@ func TestConversionTrace(t *testing.T) {
 	for i := range 45 {
 		f.losses = append(f.losses, convert.Loss{Category: convert.LossOther, Path: fmt.Sprintf("p%02d", i)})
 	}
-	f.losses[0] = convert.Loss{Category: convert.LossTool, Path: "tools[0]", Hop: 1}
+	f.losses[0] = convert.Loss{Category: convert.LossTool, Path: "tools[0]"}
 	f.losses[1] = convert.Loss{Category: convert.LossReasoning, Path: "response." + strings.Repeat("x", 200)}
 	rt := &typeRoute{conv: f, grade: convert.GradeDiscouraged, hops: []string{"a", "openai.responses", "b"}}
 	c = policyCall("{}")
@@ -238,7 +238,7 @@ func TestConversionTrace(t *testing.T) {
 	c.serveRoute(rt, &core.AccountRef{})
 	tr := c.conversionTrace()
 	if tr.V != 1 || tr.Grade != "discouraged" || tr.Policy != "safe" || len(tr.Hops) != 3 || tr.Omitted != 5 ||
-		!reflect.DeepEqual(tr.Lost["tool"], []string{"1:tools[0]"}) || len(tr.Lost["other"]) != 38 ||
+		!reflect.DeepEqual(tr.Lost["tool"], []string{"tools[0]"}) || len(tr.Lost["other"]) != 38 ||
 		len(tr.ResponseLost["reasoning"][0]) != maxTracePathBytes {
 		t.Fatalf("trace %+v", tr)
 	}
