@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package sub2api.ir.v1;
+
+option go_package = "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1;irv1";
+
+// sub2api.ir.v1 is the wire format of the conversion IR: what a plugin
+// converter (ConverterService) exchanges with the core. A request is one
+// Request message, a reply is a stream of Event messages. The built-in
+// converters of the core do not use it: they work on the in-process form
+// (sdk/irconv/canon), and sdk/irconv/irwire maps between the two.
+//
+// Contract rules:
+//  - field numbers are frozen and never reused; a removed field is reserved;
+//  - a minor version (ir_version "1.<minor>") only adds fields, enum values
+//    and events. sdk/irconv/irwire/since.go records the minor version each
+//    one came with: the core takes newer content out of what it hands to a
+//    converter that negotiated an older version, and records each as a loss;
+//  - free-form JSON travels as bytes in a field named raw, raw_json or
+//    <name>_json, as the client or the upstream sent it;
+//  - src is where an element sits in the client's request (a JSON path such
+//    as "messages[3].content[1]") or in the upstream's reply: losses are
+//    reported there.
+
+// Ext is a request member the IR does not type, passed through as the
+// client sent it. The core only writes it back to an upstream of the same
+// family.
+message Ext {
+  // openai | anthropic | gemini | plugin:<plugin key>. The core sets it for
+  // the built-in protocols and checks it on what a plugin converter parsed:
+  // a plugin may only name its own family.
+  string family = 1;
+  // The member's name; a known key is documented with its family
+  // (anthropic "metadata", gemini "generationConfig.<key>", openai "include").
+  string key = 2;
+  // The member's JSON value.
+  bytes raw = 3;
+  // Where the client gave it.
+  string src = 4;
+}
+
+// Loss is one member of a request or reply a conversion left out or altered
+// while keeping the result valid. The account's loss policy decides on the
+// category whether the conversion is refused.
+message Loss {
+  enum Category {
+    CATEGORY_UNSPECIFIED = 0;
+    // The callable tool set, a forced tool choice or the tool call history
+    // differs from the client's.
+    CATEGORY_TOOL = 1;
+    // Reasoning configuration ignored, reasoning history dropped, signatures
+    // or sealed reasoning not carried.
+    CATEGORY_REASONING = 2;
+    // An input image (or its detail) dropped or replaced by text.
+    CATEGORY_IMAGE = 3;
+    // Anything else.
+    CATEGORY_OTHER = 4;
+  }
+  Category category = 1;
+  // A parse loss names the client's path; a build loss the IR path
+  // ("messages[3].parts[1]"); a reply loss starts with "response.".
+  string path = 2;
+  // The conversion step the loss happened in; empty for the only one.
+  string hop = 3;
+  string note = 4;
+}
+
+// Signer names who issued a reasoning signature.
+message Signer {
+  // The family whose upstreams can read the signature.
+  string family = 1;
+  // The gts1 binding of the issuing account; empty when unknown (a
+  // signature the client sent back as its own protocol carries it).
+  string binding = 2;
+}
+
+// CacheMark is a prompt cache mark on a part or a tool.
+message CacheMark {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_EPHEMERAL = 1;
+  }
+  Type type = 1;
+  // "" | "5m" | "1h".
+  string ttl = 2;
+  // The member the client used (cache_control, prompt_cache_breakpoint); an
+  // upstream of the same family gets it back under that name.
+  string src_name = 3;
+  // The member's JSON value as the client gave it.
+  bytes raw_json = 4;
+}
