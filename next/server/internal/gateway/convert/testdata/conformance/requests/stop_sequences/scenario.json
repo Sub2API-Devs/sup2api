@@ -1,5 +1,8 @@
 {
   "note": "Two stop sequences. Responses has no stop parameter, so there is no Responses input.",
+  "contains": [
+    "Count to ten."
+  ],
   "losses": [
     {
       "pair": "*",

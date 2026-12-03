@@ -534,7 +534,7 @@ func (b *geminiBuilder) generationConfig() jobject {
 	b.format(gc)
 	// A client asking for reasoning or its summary sees the thoughts.
 	_, summary := c.take("reasoning_summary")
-	if t := geminiThinking(b.model(), c.reasoning, c.thinkingOff, summary || c.reasoning != nil, b.l); t != nil {
+	if t := geminiThinking(b.model(), c.reasoning, c.reasoningOff, summary || c.reasoning != nil, b.l); t != nil {
 		gc["thinkingConfig"] = t
 	}
 	return gc
