@@ -10,9 +10,13 @@
 // the request cannot be expressed at all; the gateway decides per account
 // whether the losses are acceptable (docs/CONVERT-MATRIX.md §2).
 //
-// Every two built-in protocols convert through one IR, the request as
-// canonReq and the reply as Delta and Msg (builtins.go); a conversion never
-// passes through a third protocol.
+// A protocol converts through its two sides (unit.go): its Inbound parses
+// a client's request into the IR and writes the reply from it, its
+// Outbound builds an upstream's request from the IR and reads the reply
+// into it. The Registry holds the sides by protocol, so a client protocol
+// with an inbound side converts to any upstream protocol with an outbound
+// side, never through a third protocol. The built-in protocols are in
+// builtins.go.
 package convert
 
 import (
@@ -151,7 +155,10 @@ type Options struct {
 }
 
 // Converter converts between a client protocol (From) and an upstream
-// protocol (To). Registry entries are stateless and safe for concurrent use;
+// protocol (To). It is what the gateway drives: the two sides of a pair as
+// one (pairConverter), or a transition converter that does not go through
+// the IR (Unit.Legacy). Registry entries are stateless and safe for
+// concurrent use;
 // Prepare returns a converter bound to one request, and per-stream state
 // lives in the StreamConverter returned by NewStream.
 type Converter interface {

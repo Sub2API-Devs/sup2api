@@ -36,7 +36,7 @@ type canonReq struct {
 	// sealed reasoning the client sent back.
 	platform string
 	// protocol is the client protocol, e.g. "anthropic.messages"
-	// (canonRequest sets it: two protocols may share a parser).
+	// (Inbound.Parse sets it: two protocols may share a parser).
 	protocol string
 	model    string
 	stream   bool
