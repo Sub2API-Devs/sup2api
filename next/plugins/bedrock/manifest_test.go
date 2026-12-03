@@ -23,7 +23,7 @@ import (
 // RelayUpstream with UpstreamRequest.response_stream,
 // docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md "core V"); an older core
 // speaks another plugin protocol version and refuses the package anyway.
-const hostCompat = ">=0.1.304 <0.2.0"
+const hostCompat = ">=0.2.0 <0.3.0"
 
 // TestManifestPassesCoreChecks runs manifest.json through the checks the
 // server runs before it installs a plugin (Tooling: the runtime binaries are
@@ -39,12 +39,12 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	}
 }
 
-// The plugin refuses cores before the forwarding V2 contract.
+// The plugin refuses cores before plugin protocol 3.
 func TestHostCompat(t *testing.T) {
 	for version, want := range map[string]bool{
-		"0.1.290": false, "0.1.302": false, "0.1.303": false,
-		"0.1.304": true, "0.1.304-rc.1": true, "0.1.999": true,
-		"0.2.0": false,
+		"0.1.304": false, "0.1.999": false,
+		"0.2.0": true, "0.2.0-rc.1": true, "0.2.999": true,
+		"0.3.0": false,
 	} {
 		if got, err := check.HostCompatible(hostCompat, version); err != nil || got != want {
 			t.Errorf("core %s: compatible = %v (%v), want %v", version, got, err, want)

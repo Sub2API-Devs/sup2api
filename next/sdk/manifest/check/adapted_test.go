@@ -38,7 +38,7 @@ func TestAccountAdapted(t *testing.T) {
 			v := validator{opt: ValidateOptions{Tooling: tc.tooling, OtherPlatforms: []PlatformOwner{{ID: "video", Endpoints: []manifest.Endpoint{
 				{ID: "submit", Protocol: "video.submit", Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionSubmit}},
 				{ID: "query", Protocol: "video.query", Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionQuery}}}}}}}
-			v.accountAdapted("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Endpoints: tc.endpoints, Adapted: tc.adapted}, nil)
+			v.accountAdapted("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Answer: manifest.AnswerPassthrough, Endpoints: tc.endpoints, Adapted: tc.adapted}, nil)
 			if tc.code == "" {
 				if len(v.errs) != 0 {
 					t.Fatalf("unexpected errors: %+v", v.errs)
@@ -55,10 +55,10 @@ func TestAccountAdapted(t *testing.T) {
 // Adapts answers by the protocol of an endpoint listed in adapted.
 func TestAccountPlatformAdapts(t *testing.T) {
 	p := builtinPlatform(t, manifest.PlatformOpenAI)
-	ap := manifest.AccountPlatform{Platform: "openai", Endpoints: []string{"responses"},
+	ap := manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
 		Adapted: map[string]manifest.AdaptOptions{"images_generations": {Model: "m"}}}
 	if !ap.Adapts(&p, "openai.images") || ap.Adapts(&p, "openai.chat") || ap.Adapts(&p, "openai.responses") ||
-		(manifest.AccountPlatform{Platform: "openai"}).Adapts(&p, "openai.images") {
+		(manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}).Adapts(&p, "openai.images") {
 		t.Fatal("Adapts")
 	}
 }

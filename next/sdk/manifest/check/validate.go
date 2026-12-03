@@ -56,6 +56,8 @@ var KnownCapabilities = map[string]bool{
 	manifest.CapAppBroadcast:      true,
 	manifest.CapNotifyChannel:     true,
 	manifest.CapPaymentGateway:    true,
+	manifest.CapPlatformAnswer:    true,
+	manifest.CapPlatformConverter: true,
 }
 
 // Resource caps besides the configurable memory cap.
@@ -126,6 +128,10 @@ type ValidateOptions struct {
 	// CLI, a plugin's own tests) sets it; the host never does, so install-time
 	// validation is unchanged.
 	Tooling bool
+	// Convertible reports whether an installed converter pair serves
+	// clients of protocol from on accounts declaring protocol to. nil: the
+	// caller does not know (tooling), and the rules asking it are skipped.
+	Convertible func(from, to string) bool
 }
 
 // OthersFromManifests collects the platforms and endpoints declared by the
@@ -187,6 +193,8 @@ type validator struct {
 	files map[string][]byte
 	opt   ValidateOptions
 	errs  []FieldError
+	// warns are the problems that do not refuse the manifest (Warnings).
+	warns []FieldError
 	perms map[string]*manifest.HostPermission
 	// standalone marks a run without a manifest around the platform
 	// (CheckPlatform): manifest-level rules - the capabilities and host
@@ -207,6 +215,11 @@ type validator struct {
 
 func (v *validator) add(field, code, format string, args ...any) {
 	v.errs = append(v.errs, FieldError{Field: field, Code: code, Message: fmt.Sprintf(format, args...)})
+}
+
+// warn records a problem that does not refuse the manifest.
+func (v *validator) warn(field, code, format string, args ...any) {
+	v.warns = append(v.warns, FieldError{Field: field, Code: code, Message: fmt.Sprintf(format, args...)})
 }
 
 // needPerm records an error unless the host permission is requested.
@@ -271,6 +284,7 @@ var sections = []func(*validator){
 	(*validator).platforms,
 	func(v *validator) { v.taskPairs(v.m.Platforms) },
 	(*validator).accountTypes,
+	(*validator).converters,
 	(*validator).pricing,
 	(*validator).hooks,
 	(*validator).scheduler,
@@ -291,6 +305,23 @@ var sections = []func(*validator){
 // Validate checks a manifest against the package contents and host facts.
 // All problems are reported together as a *ValidationError.
 func Validate(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) error {
+	if v := run(m, files, opt); len(v.errs) > 0 {
+		return &ValidationError{Fields: v.errs}
+	}
+	return nil
+}
+
+// Warnings returns what Validate finds worth telling without refusing the
+// manifest for it: a converter of a protocol the plugin does not own
+// (converter_duplicate), a suggested protocol no installed converter serves
+// (suggested_unserved). The field paths and codes are as stable as those of
+// the errors.
+func Warnings(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) []FieldError {
+	return run(m, files, opt).warns
+}
+
+// run applies every section to the manifest.
+func run(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) *validator {
 	if opt.GOOS == "" {
 		opt.GOOS = runtime.GOOS
 	}
@@ -304,10 +335,7 @@ func Validate(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions
 	for _, section := range sections {
 		section(v)
 	}
-	if len(v.errs) > 0 {
-		return &ValidationError{Fields: v.errs}
-	}
-	return nil
+	return v
 }
 
 // CheckPlatform applies the endpoint, usage and sticky rules Validate applies
@@ -564,7 +592,7 @@ func (v *validator) capabilities() {
 			v.add(f, "duplicate", "capability %q declared twice", c.ID)
 		}
 		seen[c.ID] = true
-		if c.ID == manifest.CapPlatformMonitor || c.ID == manifest.CapPlatformWebSocket {
+		if c.ID == manifest.CapPlatformMonitor || c.ID == manifest.CapPlatformWebSocket || c.ID == manifest.CapPlatformAnswer {
 			v.needCap(f, manifest.CapPlatformAdapter)
 		}
 		// Cluster broadcast (HostService.Publish / AppService.OnBroadcast)

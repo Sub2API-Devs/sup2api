@@ -22,7 +22,7 @@ import (
 
 const (
 	key     = "typesafe"
-	version = "0.1.1"
+	version = "0.2.0"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before
@@ -36,7 +36,7 @@ func TestManifest(t *testing.T) {
 	if m.Key != key || m.Version != version || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.Icon != "assets/typesafeai.svg" {
 		t.Fatalf("identity = %s %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime, m.Icon)
 	}
-	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.1.304 <0.2.0" {
+	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.2.0 <0.3.0" {
 		t.Fatalf("entry/hostCompat = %+v %s", m.Entry, m.HostCompat)
 	}
 	if len(m.Capabilities) != 1 || m.Capabilities[0].ID != manifest.CapPlatformAdapter {
@@ -49,7 +49,7 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("accountTypes = %+v", m.AccountTypes)
 	}
 	at := m.AccountTypes[0]
-	if at.ID != typesafe.TypeAPIKey || !reflect.DeepEqual(at.Platforms, []manifest.AccountPlatform{{Platform: preset.PlatformID}}) {
+	if at.ID != typesafe.TypeAPIKey || !reflect.DeepEqual(at.Platforms, []manifest.AccountPlatform{{Platform: preset.PlatformID, Answer: manifest.AnswerPassthrough}}) {
 		t.Fatalf("account type %s platforms = %+v, want apikey on %s with its client headers", at.ID, at.Platforms, preset.PlatformID)
 	}
 	if !slices.Equal(at.SensitiveFields, []string{"api_key"}) || !slices.Equal(at.SettingsFields, []string{"base_url"}) {
