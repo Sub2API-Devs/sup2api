@@ -1,0 +1,13 @@
+{
+  "model": "client-model",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Count to ten."
+    }
+  ],
+  "stop": [
+    "five",
+    "END"
+  ]
+}

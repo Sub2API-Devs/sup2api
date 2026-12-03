@@ -1,0 +1,20 @@
+{
+  "note": "The conversation ends with an assistant message. For an Anthropic client that is a prefill the model continues; for the other clients it is a finished turn (IR v1 last_is_turn).",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "*~gemini.*",
+      "check": "validate",
+      "rules": [
+        "gemini_last_user"
+      ],
+      "reason": "A conversation ending with an assistant message goes to Gemini ending with a model content.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4): a trailing user turn is added (SS-2)"
+    }
+  ]
+}

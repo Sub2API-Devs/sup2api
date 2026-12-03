@@ -1,0 +1,19 @@
+{
+  "model": "client-model",
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 2+2?"
+    },
+    {
+      "role": "assistant",
+      "content": "4.",
+      "reasoning_content": "Simple sum."
+    },
+    {
+      "role": "user",
+      "content": "Times 3?"
+    }
+  ],
+  "reasoning_effort": "medium"
+}

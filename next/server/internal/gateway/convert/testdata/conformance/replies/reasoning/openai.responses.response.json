@@ -1,0 +1,44 @@
+{
+  "id": "resp_conf1",
+  "object": "response",
+  "created_at": 1700000000,
+  "model": "up-model",
+  "status": "completed",
+  "incomplete_details": null,
+  "output": [
+    {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "The user wants a simple sum."
+        }
+      ]
+    },
+    {
+      "type": "message",
+      "id": "msg_1",
+      "role": "assistant",
+      "status": "completed",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "The answer is 4.",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "input_tokens": 20,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 40,
+    "output_tokens_details": {
+      "reasoning_tokens": 12
+    },
+    "total_tokens": 60
+  }
+}

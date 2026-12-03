@@ -1,0 +1,9 @@
+{
+  "note": "Two steps of a tool loop: a call, its result, text with a second call, its result.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

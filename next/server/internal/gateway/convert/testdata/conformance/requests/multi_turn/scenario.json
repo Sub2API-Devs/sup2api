@@ -1,0 +1,9 @@
+{
+  "note": "Five alternating turns of plain text.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

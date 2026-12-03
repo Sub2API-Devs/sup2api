@@ -1,0 +1,26 @@
+{
+  "model": "client-model",
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "role": "user",
+      "content": "My name is Ada."
+    },
+    {
+      "role": "assistant",
+      "content": "Nice to meet you, Ada."
+    },
+    {
+      "role": "user",
+      "content": "What is 2+2?"
+    },
+    {
+      "role": "assistant",
+      "content": "4."
+    },
+    {
+      "role": "user",
+      "content": "And my name?"
+    }
+  ]
+}
