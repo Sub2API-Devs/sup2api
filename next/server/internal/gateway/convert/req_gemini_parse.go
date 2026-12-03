@@ -15,15 +15,6 @@ import (
 // write it. Members are accepted in camelCase and snake_case, as proto JSON
 // does (§9).
 
-// geminiRequest is the requestFunc of a pair from a Gemini client: the
-// model and streaming come from the endpoint, not the body.
-func geminiRequest(build canonBuild) requestFunc {
-	return canonRequest(parseGeminiRequest, func(c *canonReq, opt Options, l *losses) (any, error) {
-		c.model, c.stream = opt.Model, opt.Stream
-		return build(c, opt, l)
-	})
-}
-
 // camelize renames the snake_case members of o to camelCase in place; a
 // member given both ways keeps the camelCase value. Only Gemini's own
 // objects are renamed, never schemas, arguments or responses.

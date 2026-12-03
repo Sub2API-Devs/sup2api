@@ -13,8 +13,10 @@
    |---|---|---|---|---|
    | chat | — | good（已有） | fair（已有，重写） | fair |
    | responses | good | — | fair（已有，重写） | fair |
-   | anthropic | fair | fair | — | discouraged（两跳） |
-   | gemini | fair | fair | discouraged（两跳） | — |
+   | anthropic | fair | fair | — | fair |
+   | gemini | fair | fair | fair | — |
+
+   （2026-12-03，#25 P3a：所有对都经 IR 直连，不再有两跳，见 §4。discouraged 这一档保留，内置转换器不再产生。）
 
 3. 调度：优先级（priority）优先；同一优先级内原生优先，再按等级（good → fair → discouraged）。原生与转换的先后由管理员用优先级控制。等级和实际步骤记入使用记录。
 4. 丢失策略（账号或分组上选）：`allow`（默认，丢掉并记录）、`safe`（会丢工具定义或工具调用时拒绝）、`strict`（任何有损都拒绝）。拒绝 = 跳过该账号，不计失败切换次数。优先级：账号 > 分组 > 默认 allow。
@@ -30,7 +32,7 @@
 
 本规格定下的实现方式：
 
-- 响应侧统一用一个内部表示（IR）：每个协议一个 reader（上游 → IR）和一个 writer（IR → 客户端），请求侧逐对实现。两跳只在注册表里做通用组合。
+- 响应侧统一用一个内部表示（IR）：每个协议一个 reader（上游 → IR）和一个 writer（IR → 客户端），请求侧同样经 IR（canonReq）：每个协议一个 parser 和一个 builder。任意两个协议由各自的四侧自动组装成一对（§4），不逐对登记，也不经第三个协议。
 - 转换器不判断策略：只把每个字段归为“映射 / 有损（带类别）/ 不可能”，策略由网关按账号判断。
 - 转换留在核心（`server/internal/gateway/convert`），在交给插件之前完成：转发 V2 起平台插件的 `Execute` 拿到的是已经转换成上游协议、改写完的完整请求体，响应的转换也由核心在中继时做（CONTRACTS §112.2）。
 - 推理内容跨协议只传文本，签名和加密推理状态不跨协议携带（参考 new-api，§3.2）；例外是 Gemini 签名经 Anthropic 客户端的 gts1 往返（§9.10）。
@@ -64,7 +66,7 @@
 | chat → anthropic、responses → anthropic | strict 已接入 | 重写请求侧为宽松（一个 anthropic 构造器，两个入口）；响应走 anthropic reader + chat/responses writer；strict 的测试输入移植为样例：strict 接受的输入（推理信封相关的除外），新转换在 `strict` 策略下必须零损失、请求语义等价；`sup2api-anthropic-thinking-v1:` 信封不再生成，请求里遇到按普通“别家推理”丢弃 |
 | anthropic → chat、anthropic → responses | codec 里有，未接入 | 新写，codec 只作行为参考 |
 | chat/responses → gemini、gemini → chat/responses | 无 | 新写，行为参考 relaykit `gemini_chat`、`oai_chat/to_gemini_*`（只看行为） |
-| anthropic ↔ gemini | 无 | 注册表通用组合（§4），无专门代码 |
+| anthropic ↔ gemini | 无 | 两个方向都由 parser × builder 自动组装（§4），无专门代码 |
 
 ## 2. 转换器接口
 
@@ -115,13 +117,13 @@ type Converter interface {
 // Response / 流 Flush 之后再追加响应侧损失（Path 以 "response." 开头）。排序、去重。
 type LossReporter interface{ Losses() []Loss }
 
-// HopReporter：组合转换器实现；默认 [From, To]。
-type HopReporter interface{ Hops() []string }
 ```
+
+（`HopReporter` 已删除：转换不经第三个协议，`Hops(c)` 恒为 `[From, To]`。）
 
 - 去掉 `Converter.Request` 和 `DropReporter`：`Prepare` 必须实现（`convert.Prepare` 辅助函数删除；测试桩 `fakeConv` 跟着改）。`Losses(c)`、`Hops(c)` 两个辅助函数对未实现接口的转换器返回 nil / `[From, To]`。
 - `RequestError` 保留，只表示“不可能”（§2.2 第 3 类），与策略无关。
-- `Registry`：`Register` 校验 `Grade()` ∈ {good, fair, discouraged}；新增 `Resolve(from, to) (Converter, bool)`：有直接转换器就返回它，否则 from→`openai.responses` 和 `openai.responses`→to 都存在时返回组合转换器（§4，缓存）；`CanConvert` 改用 `Resolve`；`Pairs()` 返回 `[]PairInfo{From, To, Grade, Hops}`（含组合）。`Lookup` 删除。
+- `Registry`：`Register` 校验 `Grade()` ∈ {good, fair, discouraged}；新增 `Resolve(from, to) (Converter, bool)`：返回登记的转换器（内置的对由 §4 自动组装后登记）；`CanConvert` 改用 `Resolve`；`Pairs()` 返回 `[]PairInfo{From, To, Grade, Hops}`。`Lookup` 删除。
 
 ### 2.2 字段的三类处理
 
@@ -248,17 +250,16 @@ type Writer interface {
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
 - **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
 
-## 4. 多跳组合
+## 4. 自动组装（取代多跳组合）
 
-`convert/compose.go`：`compose(a, b Converter) Converter`，要求 `a.To() == b.From() == "openai.responses"`（唯一中转协议，最多两跳）。
+`convert/builtins.go`：`builtinProtocols` 给每个内置协议登记四侧——`parse`（客户端请求 → canonReq）、`build`（canonReq → 上游请求）、`reader`（上游回复 → IR）、`writer`（IR → 客户端回复）。`assembled(from, to)` 用 `from` 的 parse、writer 和 `to` 的 build、reader 组成一对，`builtinConverters` 对每两个协议各组一对，不再有手写的转换对清单。
 
-- `Grade()` = discouraged；`Hops()` = `[a.From, "openai.responses", b.To]`。
-- `Prepare(body, opt)`：`a.Prepare(body, opt)` → `bodyR`；`b.Prepare(bodyR, opt)` → `bodyB`（`opt` 原样传：模型、流式在两跳间不变）。任一步错误即返回该错误（`RequestError` 保持类型）。损失 = a 的（Hop 0）+ b 的（Hop 1）。
-- `Response(x)` = `a.Response(b.Response(x))`。
-- 流：`Event(ev)`：`rs := bs.Event(ev)`，对每个 `r` 依次 `out += as.Event(r)`；`Flush`：`bs.Flush()` 的事件喂给 `as.Event`，再加 `as.Flush()`。中间事件的 `Data` 只在本次调用内使用，不需复制。
-- 前提：每个 writer 产出的事件对同协议的 reader 必须是合法输入（responses writer → responses reader）。黄金测试里每个组合对都有专门样例，并断言“组合结果 = 手动两步结果”。
-
-组合在注册时为每个缺直接转换器的对生成（两端属于同一平台时不组合，如 `gemini.generate` ↔ `gemini.stream_generate`；生图两对实现 `terminal`，不作第一跳：`image_generation` 工具只有 Responses 有），不注册；`Resolve` 返回它，`Pairs()` 列出。
+- 不组的对：同一个协议；`gemini.generate` ↔ `gemini.stream_generate`（同一个 API 的两种流模式，共用同一份四侧，不是转换）。
+- 等级：同平台 good，跨平台 fair。`Hops()` 恒为 `[from, to]`。
+- 手写转换器优先：`openai.chat → openai.responses`（`chatResponses`）和两对生图转换（CONTRACTS §121）照旧单独登记，占了位置的对不再组装。
+- Gemini 客户端的模型和是否流式来自端点（`protocolSides.endpointModel`），不在请求体里。
+- chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
+- 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 
 ## 5. 路由与调度
 
@@ -289,7 +290,7 @@ type Writer interface {
 
 ### 5.3 其他
 
-- 账号类型接口 `GET /account-types`：`endpoints[]` 新增 `grade`（native/good/fair/discouraged/local）和 `via`（经过的协议，组合时 3 项）。
+- 账号类型接口 `GET /account-types`：`endpoints[]` 新增 `grade`（native/good/fair/discouraged/local）和 `via`（经过的协议，恒为客户端协议与上游协议两项）。
 - `sdk/manifest/check/corefloor.go`：`SamePlatformConversions` 加 `{"openai.responses", "openai.chat"}`，新常量 `ConvertMatrixFirstCore`（本期核心版本）用于该项的 hostCompat 下限；`convert` 包测试保证两边一致。
 - `forward.go` / `resource_response.go` / `streamonly.go` 只换成调用绑定后的转换器（字段名不变，`rt.conv`）。响应完成后把 `Losses(rt.conv)` 的响应侧部分并入使用记录。
 
@@ -352,7 +353,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 ```
 
 - 写入条件：最终路由是转换或本地估算，或有 `rejected`。原生且无事发生时为 NULL。
-- 上限：路径合计 40 条、每条 160 字节，超出计入 `omitted`；`rejected` 最多 5 条。组合时路径前加跳标记 `"1:tools[0]"`（第 2 跳的路径是 Responses 请求里的路径）。
+- 上限：路径合计 40 条、每条 160 字节，超出计入 `omitted`；`rejected` 最多 5 条。路径都是客户端请求（或上游回复）里的路径，没有跳标记。
 - `policy` 是最终服务账号的生效策略；本地估算为 `{"v":1,"grade":"local","hops":["anthropic.count_tokens"]}`。
 - 用量与计费：照旧由上游端点的用量规则从**上游**响应读取（`routing.go` `usagerules.For` 按最后一跳），转换后给客户端看的 usage 只是换算展示，不参与计费。生图两对也是：Responses 端点的规则本来就把生图工具的用量加进来（CONTRACTS §118.10、§121.5），只有 `model` 的路径换成转换器 `ResponseModelLocator` 给的（回显的生图模型，§121.4）。
 - 生图转换的记录：`hops` 为 `["openai.images", "openai.responses"]`（edits 为 `openai.images_edit`），`grade` good；应答里 assistant 的文字等非图片输出项记 `response_lost.other`（`response.output[i]`）。

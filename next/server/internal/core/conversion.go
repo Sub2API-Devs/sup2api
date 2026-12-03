@@ -167,7 +167,7 @@ type ConversionTrace struct {
 	// Policy is the effective loss policy of the serving account.
 	Policy string `json:"policy,omitempty"`
 	// Lost and ResponseLost list the request and response paths left out,
-	// by loss category ("1:" prefixes a path of the second hop).
+	// by loss category.
 	Lost         map[string][]string `json:"lost,omitempty"`
 	ResponseLost map[string][]string `json:"response_lost,omitempty"`
 	// Omitted counts the paths beyond the cap.

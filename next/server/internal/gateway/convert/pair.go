@@ -36,30 +36,28 @@ type respOpts struct {
 	signatureBinding string
 }
 
-// readers and writers are the IR reader of each upstream protocol and the
-// IR writer of each client protocol.
-var (
-	readers = map[string]func(respOpts) Reader{
-		"openai.chat": newChatReader, "openai.responses": newResponsesReader, "anthropic.messages": newAnthropicReader,
-		"gemini.generate": newGeminiReader, "gemini.stream_generate": newGeminiReader,
-	}
-	writers = map[string]func(respOpts) Writer{
-		"openai.chat": newChatWriter, "openai.responses": newResponsesWriter, "anthropic.messages": newAnthropicWriter,
-		"gemini.generate": newGeminiWriter, "gemini.stream_generate": newGeminiWriter,
-	}
-)
-
 // readerFor returns the IR reader of an upstream protocol, nil when none.
-func readerFor(protocol string) func(respOpts) Reader { return readers[protocol] }
+func readerFor(protocol string) func(respOpts) Reader {
+	if p := builtinProtocols[protocol]; p != nil {
+		return p.reader
+	}
+	return nil
+}
 
 // writerFor returns the IR writer of a client protocol, nil when none.
-func writerFor(protocol string) func(respOpts) Writer { return writers[protocol] }
+func writerFor(protocol string) func(respOpts) Writer {
+	if p := builtinProtocols[protocol]; p != nil {
+		return p.writer
+	}
+	return nil
+}
 
 var errUnbound = errors.New("convert: response requires a prepared request")
 
-// pairConverter is a Converter declared by its request function alone: the
-// response side chains the upstream protocol's Reader into the client
-// protocol's Writer (CONVERT-MATRIX §3.1).
+// pairConverter is a Converter through the IR: req converts the request,
+// and the response side chains the upstream protocol's Reader into the
+// client protocol's Writer (CONVERT-MATRIX §3.1). The built-in ones are
+// assembled from the sides of their two protocols (builtins.go).
 type pairConverter struct {
 	from, to string
 	grade    Grade

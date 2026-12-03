@@ -10,8 +10,9 @@
 // the request cannot be expressed at all; the gateway decides per account
 // whether the losses are acceptable (docs/CONVERT-MATRIX.md §2).
 //
-// A pair without a converter of its own is served through openai.responses
-// when both hops exist (compose.go).
+// Every two built-in protocols convert through one IR, the request as
+// canonReq and the reply as Delta and Msg (builtins.go); a conversion never
+// passes through a third protocol.
 package convert
 
 import (
@@ -44,7 +45,7 @@ const (
 	GradeNative      Grade = 0 // no conversion (routes only)
 	GradeGood        Grade = 1
 	GradeFair        Grade = 2
-	GradeDiscouraged Grade = 3 // a composition of two converters
+	GradeDiscouraged Grade = 3 // no built-in converter reports it
 	GradeLocal       Grade = 9 // count_tokens estimated by the core (routes only)
 )
 
@@ -90,15 +91,13 @@ const (
 // altered while keeping the result valid (CONVERT-MATRIX §2.2 class 2).
 type Loss struct {
 	Category LossCategory
-	// Path locates the member in this hop's input protocol: "tools[2]",
-	// "messages[3].content[1]" for a request, "response.content[2]" for a
-	// response.
+	// Path locates the member in the client's request ("tools[2]",
+	// "messages[3].content[1]") or the upstream's response
+	// ("response.content[2]").
 	Path string
-	// Hop is the conversion step the loss happened in (0 for a single hop).
-	Hop int
 }
 
-// losses collects the Loss entries of one conversion hop. The zero value is
+// losses collects the Loss entries of one conversion. The zero value is
 // ready to use.
 type losses struct{ list []Loss }
 
@@ -106,12 +105,12 @@ func (l *losses) add(category LossCategory, path string) {
 	l.list = append(l.list, Loss{Category: category, Path: path})
 }
 
-// sorted returns the entries ordered by hop, path and category, without
+// sorted returns the entries ordered by path and category, without
 // duplicates.
 func (l *losses) sorted() []Loss {
 	out := slices.Clone(l.list)
 	slices.SortFunc(out, func(a, b Loss) int {
-		return cmp.Or(cmp.Compare(a.Hop, b.Hop), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Category, b.Category))
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Category, b.Category))
 	})
 	return slices.Compact(out)
 }
@@ -213,12 +212,6 @@ type LossReporter interface {
 	Losses() []Loss
 }
 
-// HopReporter is implemented by a composed converter: the protocols it
-// passes through, client first.
-type HopReporter interface {
-	Hops() []string
-}
-
 // ModelLocator is implemented by a converter whose upstream request carries
 // the client's model elsewhere than the upstream endpoint's model path:
 // ModelPath is its body path, where the gateway writes the account's
@@ -236,13 +229,6 @@ type ResponseModelLocator interface {
 	ResponseModelPaths() (json, sse string)
 }
 
-// terminal is implemented by a converter whose upstream request uses what
-// only its upstream protocol has (the Responses image_generation tool): it
-// is never the first hop of a composition.
-type terminal interface {
-	terminal()
-}
-
 // Losses returns the losses of a bound converter, nil when it reports none.
 func Losses(c Converter) []Loss {
 	if r, ok := c.(LossReporter); ok {
@@ -251,14 +237,9 @@ func Losses(c Converter) []Loss {
 	return nil
 }
 
-// Hops returns the protocols a converter passes through: [From, To] unless
-// it is a HopReporter.
-func Hops(c Converter) []string {
-	if h, ok := c.(HopReporter); ok {
-		return h.Hops()
-	}
-	return []string{c.From(), c.To()}
-}
+// Hops returns the protocols a converter passes through, client first:
+// its two, a conversion has no protocol in between.
+func Hops(c Converter) []string { return []string{c.From(), c.To()} }
 
 // PairInfo describes one protocol pair a Registry can convert.
 type PairInfo struct {
@@ -269,15 +250,12 @@ type PairInfo struct {
 
 type pair struct{ from, to string }
 
-// Registry holds converters keyed by (client protocol, upstream protocol),
-// and the compositions of two of them through openai.responses for the
-// pairs without a converter of their own. The zero value and a nil
-// *Registry are empty registries. Registry implements
-// core.ProtocolConverters.
+// Registry holds converters keyed by (client protocol, upstream protocol).
+// The zero value and a nil *Registry are empty registries. Registry
+// implements core.ProtocolConverters.
 type Registry struct {
-	mu       sync.RWMutex
-	m        map[pair]Converter
-	composed map[pair]Converter
+	mu sync.RWMutex
+	m  map[pair]Converter
 }
 
 var _ core.ProtocolConverters = (*Registry)(nil)
@@ -324,25 +302,19 @@ func (r *Registry) Register(c Converter) error {
 		return fmt.Errorf("%w: %s -> %s", ErrDuplicate, from, to)
 	}
 	r.m[k] = c
-	r.compose()
 	return nil
 }
 
 // Resolve returns the converter serving a clientProtocol endpoint with an
-// upstreamProtocol account: the registered one, else the composition
-// through openai.responses (CONVERT-MATRIX §4). Identical protocols need no
-// converter and report false.
+// upstreamProtocol account. Identical protocols need no converter and
+// report false.
 func (r *Registry) Resolve(clientProtocol, upstreamProtocol string) (Converter, bool) {
 	if r == nil || clientProtocol == upstreamProtocol {
 		return nil, false
 	}
-	k := pair{clientProtocol, upstreamProtocol}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if c, ok := r.m[k]; ok {
-		return c, true
-	}
-	c, ok := r.composed[k]
+	c, ok := r.m[pair{clientProtocol, upstreamProtocol}]
 	return c, ok
 }
 
@@ -361,18 +333,15 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 	return core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}, true
 }
 
-// Pairs lists the convertible pairs, compositions included, sorted by From
-// then To.
+// Pairs lists the convertible pairs, sorted by From then To.
 func (r *Registry) Pairs() []PairInfo {
 	if r == nil {
 		return nil
 	}
 	r.mu.RLock()
-	out := make([]PairInfo, 0, len(r.m)+len(r.composed))
-	for _, m := range []map[pair]Converter{r.m, r.composed} {
-		for _, c := range m {
-			out = append(out, PairInfo{From: c.From(), To: c.To(), Grade: c.Grade(), Hops: Hops(c)})
-		}
+	out := make([]PairInfo, 0, len(r.m))
+	for _, c := range r.m {
+		out = append(out, PairInfo{From: c.From(), To: c.To(), Grade: c.Grade(), Hops: Hops(c)})
 	}
 	r.mu.RUnlock()
 	slices.SortFunc(out, func(a, b PairInfo) int {
@@ -381,27 +350,14 @@ func (r *Registry) Pairs() []PairInfo {
 	return out
 }
 
-// compose rebuilds the compositions: from -> relay -> to for every pair of
-// registered hops whose (from, to) has no converter of its own and spans
-// two platforms (gemini.generate and gemini.stream_generate are one API in
-// two stream modes, not a conversion). Called with r.mu held.
-func (r *Registry) compose() {
-	r.composed = map[pair]Converter{}
-	for k1, a := range r.m {
-		if _, last := a.(terminal); k1.to != relay || last {
-			continue
-		}
-		for k2, b := range r.m {
-			k := pair{k1.from, k2.to}
-			if k2.from != relay || platformOf(k.from) == platformOf(k.to) {
-				continue
-			}
-			if _, direct := r.m[k]; !direct {
-				r.composed[k] = &composed{a: a, b: b}
-			}
-		}
-	}
-}
+// The built-in protocols converted through the IR (builtinProtocols).
+const (
+	protocolChat         = "openai.chat"
+	protocolResponses    = "openai.responses"
+	protocolAnthropic    = "anthropic.messages"
+	protocolGemini       = "gemini.generate"
+	protocolGeminiStream = "gemini.stream_generate"
+)
 
 // The platforms of the built-in protocols.
 const (

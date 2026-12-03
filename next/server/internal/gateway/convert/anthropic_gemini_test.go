@@ -17,9 +17,6 @@ func agBound(t *testing.T, to string) Converter {
 	if !ok {
 		t.Fatalf("no converter anthropic.messages -> %s", to)
 	}
-	if hops := Hops(c); len(hops) != 2 {
-		t.Fatalf("anthropic.messages -> %s is composed: %v", to, hops)
-	}
 	body := `{"model":"gemini-2.5-flash","max_tokens":256,"messages":[{"role":"user","content":"hi"}]}`
 	bound, _, err := c.Prepare([]byte(body), Options{Model: "gemini-2.5-flash", Stream: to == "gemini.stream_generate"})
 	if err != nil {

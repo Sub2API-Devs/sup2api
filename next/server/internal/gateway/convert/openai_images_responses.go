@@ -39,7 +39,7 @@ type imagesResponses struct {
 func newImagesResponses(from string) *imagesResponses { return &imagesResponses{from: from} }
 
 func (c *imagesResponses) From() string { return c.from }
-func (c *imagesResponses) To() string   { return relay }
+func (c *imagesResponses) To() string   { return protocolResponses }
 func (c *imagesResponses) Grade() Grade { return GradeGood }
 
 // ModelPath implements ModelLocator: the client's image model travels in
@@ -52,10 +52,6 @@ func (c *imagesResponses) ModelPath() string { return "tools.0.model" }
 func (c *imagesResponses) ResponseModelPaths() (json, sse string) {
 	return "tools.0.model", "response.tools.0.model"
 }
-
-// terminal implements terminal: the image_generation tool is the relay's
-// own, so the pair is never composed with a hop to another platform.
-func (c *imagesResponses) terminal() {}
 
 // Losses implements LossReporter.
 func (c *imagesResponses) Losses() []Loss { return c.lost.sorted() }
@@ -82,7 +78,7 @@ var imagesInstructed = []string{"size", "quality", "background"}
 
 func (c *imagesResponses) Prepare(body []byte, opt Options) (Converter, []byte, error) {
 	if opt.AdaptModel == "" {
-		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's adapted endpoint", c.from, relay)
+		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's adapted endpoint", c.from, protocolResponses)
 	}
 	p := &imagesResponses{from: c.from, prepared: true}
 	out, err := p.request(body, opt.AdaptModel)

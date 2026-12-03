@@ -14,16 +14,5 @@
         "other"
       ]
     }
-  ],
-  "known_gaps": [
-    {
-      "pair": "gemini.*~anthropic.messages",
-      "check": "losses",
-      "today": [
-        "other"
-      ],
-      "reason": "The pair is a composition through openai.responses, which has no stop parameter, so the stop sequences are lost although Anthropic takes them.",
-      "lifts": "P3a automatic assembly: gemini.* -> anthropic.messages becomes a direct pair"
-    }
   ]
 }
