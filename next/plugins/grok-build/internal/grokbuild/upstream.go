@@ -278,11 +278,16 @@ func ensureEncryptedContentInclude(d *jsonedit.Doc, inc gjson.Result) {
 	d.Replace(inc, encoded)
 }
 
+const (
+	poolSizeHeader = "x-sub2api-grok-pool-size"
+	poolTTLHeader  = "x-sub2api-grok-pool-ttl-min"
+)
+
 func (p *Plugin) stampSamplingHeaders(headers map[string]string, c credentials, accountID, apiKeyID int64, body []byte, model string, cliProxy bool) {
 	headers["x-grok-conv-id"] = deriveConvID(accountID, apiKeyID, body)
-	// Session ID is derived strictly per (accountID, bootNonce) — NEVER mixing apiKeyID —
-	// so one Grok account presents a single coherent CLI session per process lifetime.
-	headers["x-grok-session-id"] = deriveAccountUUIDv4("session", accountID, p.effectiveBootNonce())
+	// Session ID starts from a deterministic per-account seed in Go while
+	// sub2api-grok-cli manages bounded slot pooling and sliding TTL rotation.
+	headers["x-grok-session-id"] = deriveAccountUUIDv4("session", accountID, "v1")
 	// Agent ID is strictly 1-to-1 per Grok account (stored `agent_id` or deterministic
 	// `accountAgentID(accountID)`), NEVER per downstream API key and NEVER shared across accounts.
 	agentID := c.AgentID
@@ -296,6 +301,9 @@ func (p *Plugin) stampSamplingHeaders(headers map[string]string, c credentials, 
 	if cliProxy && model != "" && paramoverride.ValidHeaderValue(model) {
 		headers["x-grok-model-override"] = model
 	}
+	poolSize, poolTTL := p.settings.Load().sessionPoolValues()
+	headers[poolSizeHeader] = strconv.Itoa(poolSize)
+	headers[poolTTLHeader] = strconv.Itoa(poolTTL)
 }
 
 func fullBodyDigest(body []byte) string {

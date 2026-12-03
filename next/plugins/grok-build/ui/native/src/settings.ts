@@ -4,12 +4,16 @@ export interface GrokBuildSettingsValue extends Record<string, unknown> {
   client_version: string
   client_identifier: string
   user_agent: string
+  session_pool_size: number
+  session_ttl_minutes: number
 }
 
 export const SETTINGS_DEFAULTS: GrokBuildSettingsValue = {
   client_version: '',
   client_identifier: '',
   user_agent: '',
+  session_pool_size: 4,
+  session_ttl_minutes: 240,
 }
 
 /** Valid HTTP header value: no control characters other than tab (Go: paramoverride.ValidHeaderValue). */
@@ -25,4 +29,6 @@ export const SETTINGS_RULES: Rules<GrokBuildSettingsValue> = {
   client_version: { type: 'string', pattern: HEADER_VALUE },
   client_identifier: { type: 'string', pattern: HEADER_VALUE },
   user_agent: { type: 'string', pattern: HEADER_VALUE },
+  session_pool_size: { type: 'integer', min: 0, max: 64 },
+  session_ttl_minutes: { type: 'integer', min: 5, max: 1440 },
 }

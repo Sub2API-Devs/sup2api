@@ -8,6 +8,50 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### `grok_build` 0.1.2 与 `sub2api-grok-cli`：对齐 `codex` 的「核心 / 插件本体 / Rust CLI」职责隔离，新增懒过期对话池与会话 TTL 轮换（无迁移，可滚动）
+
+- **职责边界收口与随包 Rust CLI 懒过期池（`next/grok-cli/src/session_pool.rs`）**：核心保持零 Grok 专属代码；Go 插件本体移除进程级 `bootNonce` 会话生命周期状态，专注协议转换、固定每账号 `x-grok-agent-id` 与设置透传（内部头 `x-sub2api-grok-pool-size`、`x-sub2api-grok-pool-ttl-min`，默认 `4` 槽位 / `240` 分钟，可在设置页调整）；`sub2api-grok-cli` 发出前一律剥离内部配置头，并以 `mini-moka`（`time_to_idle` 惰性过期）维护每账号有界 `x-grok-conv-id` 对话槽位池及 `x-grok-session-id` 滑动空闲轮换。见 [PLUGIN-GROK-BUILD.md](next/docs/PLUGIN-GROK-BUILD.md)。
+
+#### `codex` 0.3.12 与 `sub2api-codex-cli`：修复会话 ↔ 根轮次亲和、多级子代理链、`memory` 请求豁免与 UUIDv7 时间序对齐（无迁移，可滚动）
+
+- **会话 ↔ 根轮次防跨会话漂移与多级子代理精确对齐**：`root_turns` 溢出复用优先选择属于当前出站会话（`owner_session`）的活跃槽位；`root_turn_id` 优先按 `orig_root_turn_id` 收敛并保持子代理 `parent_turn_id` 与父轮次真实出站 `turn_id` 一致；对 `request_kind == "memory"` 请求跳过 `root_turn_id` 分配与注入，并保持 `thread_id <= context_window_id <= root_turn_id < turn_id` 的 UUIDv7 时间序单调。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 34 节。
+
+#### `codex` 0.3.11 与 `sub2api-codex-cli`：新增 5 槽位 / 10 分钟 `root_turn_id` 懒过期池，消除并发单轮对话 `429 turn_rate_limit_exceeded`（无迁移，可滚动）
+
+- **独立 `root_turn_id` 有界池与 `turn_id != root_turn_id` 收敛**：针对线上实证确认的上游“每账号 10 分钟最多 5 个 `root_turn_id == turn_id` 根轮次”限流，在 `sub2api-codex-cli` 中提炼共享 `SlotPool`（`mini-moka` `time_to_idle` 懒过期），为每个账号额外维护独立的 `root_turn_id` 槽位池（插件设置默认 `turn_pool_size = 5`、`turn_ttl_minutes = 10`，可调 `0..64` 槽位与 `1..1440` 分钟，`0` 为关闭）：
+  - 有空槽位或空闲超过 10 分钟懒过期时自动签发全新 UUIDv7 `root_turn_id`，10 分钟内超出 5 个并发根轮次时按 LRU 复用活跃槽位（子代理优先与父轮次共享同一 `root_turn_id`）并自动保证 `turn_id != root_turn_id`；`session/thread` 池与 `root_turn_id` 池互不耦合、可各自独立配置与关闭。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 33 节。
+
+#### `codex` 0.3.10 与 `sub2api-codex-cli`：每账号固定 `installation_id` 与随包 Rust CLI 懒过期 4 槽位会话池，缓解 `turn_rate_limit_exceeded`（无迁移，可滚动）
+
+- **每账号固定 `installation_id`**：Go 插件不再对客户端传入的 `client_metadata.x-codex-installation-id` 做加盐衍生，每个账号对外始终固定发送自身专属的 `installation_id`，消除多来源/多 API Key 代理请求导致的单账号百级 `installation_id` 膨胀。
+- **随包 Rust CLI 懒过期会话池（`mini-moka`）**：Go 插件仅负责协议转换、凭证、`installation_id` 与参数透传，由 `sub2api-codex-cli` 使用 `mini-moka`（`time_to_idle` 惰性过期，无后台定时线程）为每个账号维护有界出站会话槽位（插件设置默认 `session_pool_size = 4`、`session_ttl_minutes = 240`，支持在插件设置页调整 `0..64` 槽位与 `5..1440` 分钟空闲 TTL，`0` 为关闭）：
+  - 每次命中槽位均自动滑动延长空闲 TTL；当存在空槽位或槽位空闲超时惰性过期时，自动签发全新 UUIDv7 ID 实现周期性自然刷新；
+  - 并发逻辑会话超出槽位上限时复用最久未用（LRU）活跃槽位并规避父子线程同槽冲突，一致收敛出站 HTTP 头、JSON 体 `prompt_cache_key` 与 `client_metadata` / `x-codex-turn-metadata` 会话链；`TurnStateStore` 与 `ReasoningCache` 仍按逻辑 `thread-id` 隔离，多并发会话共享出站槽位绝不串状态。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 32 节。
+
+#### `codex` 0.3.9 与 `sub2api-codex-cli` 0.173.0：对齐官方 `openai/codex` `0.173.0`、按操作系统内置默认与自定义终端预设，并补齐 `x-codex-turn-metadata` 全量 22 键与沙箱系统家族对齐（无迁移，可滚动）
+
+- **全链路升级至官方 `codex-rs` `0.173.0`**：对照 `openai/codex` `rust-v0.172.0..rust-v0.173.0` 源码差异，将出站 `version` 请求头、默认 `User-Agent`（`codex_cli_rs/0.173.0 (<OS>; <arch>) <terminal>`）、原生前端内置环境预设（兼容解析旧版 `0.172.0` 已存预设）与随包 `sub2api-codex-cli` 版本统一升至 `0.173.0`；独立 CLI `wire.rs` 同步对齐官方 `0.173.0` 剥离 `client_metadata.mcp_attribution`，并将入站 `x-codex-turn-metadata` 中携带的旧版 `"codex_version"` 统一归一化为 `"0.173.0"`，消除头与元数据版本混搭；会话锚点与缓存亲和保持不变。
+- **按系统内置默认与常见终端/Shell 预设并支持自定义终端输入（`codex` 0.3.8）**：无 `TERM` 环境变量的容器/后台环境不再回退末尾 `unknown`（按宿主系统自动回退默认终端 `xterm-256color` / `Apple_Terminal/455` / `WindowsTerminal`）；插件全局设置与单账号编辑器的 `UserAgentPresetPicker` 按操作系统内置默认终端项与常见终端/Shell 选项（如 Windows 默认 `WindowsTerminal` 及 `powershell`、`pwsh`、`cmd` 等，macOS / Linux 内置 `zsh`、`bash`、`fish` 等，移除 `unknown` 项），同时在“终端与 Shell”中支持“自定义终端 / Shell…”输入任意终端标识且保持所选系统与版本不变。
+- **`x-codex-turn-metadata` 全量 22 键对齐与跨系统沙箱家族防漏（`codex` 0.3.9）**：将 `windows_elevated`、`bwrap`、`linux_bubblewrap` 及非标 `seccomp`/`linux` 一并纳入按出站 `User-Agent` 操作系统家族自动对齐（消除客户端本地系统沙箱标识与全局/单账号预设 `User-Agent` 系统不一致），并为未带 `client_metadata` 的外接 `"turn"` 请求自动补齐缺省 `sandbox_mode`、`history_initialization`、`thread_source`、`turn_trigger` 与 `analytics_enabled`，使外接 API 与官方 Codex 客户端出站 `x-codex-turn-metadata` 22 键完全一致。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 31 节、CONTRACTS §143.2。
+
+#### `codex` 0.3.6 与 `sub2api-codex-cli`：移除默认提示词注入，修复 `zstd` 桥接下 `x-codex-turn-state` 自动回放与异常驱逐，新增上游 `reasoning.encrypted_content` 推理签名缓存与无状态自动回填（无迁移，可滚动）
+
+- **移除默认提示词注入（`codex` 0.3.6）**：移除 0.3.2 起对非官方 Codex 客户端请求默认注入的 `You are Codex...` `developer` 身份句与当日 UTC `<environment_context>` `user` 块（同时移除仅用于该判断的 `passHeaders` `user-agent` / `originator`），保留调用方原始系统/开发者提示词与输入消息结构；`Responses Lite`（`additional_tools`）、推理档位与 `minimal -> low` 归一化、`reasoning.summary: "auto"`、`text.verbosity`、无状态会话锚点及 `input[i].id` 规范化清洗全部保留不变。
+- **修复 `Content-Encoding: zstd` 桥接请求下 `x-codex-turn-state` 自动回放与流内异常驱逐（`sub2api-codex-cli`）**：核心 `clitransport` 按 `ZstdCompressionRule` 预先压缩 `/backend-api/codex/responses` 请求体后，`sub2api-codex-cli` 先透明解压 JSON 再执行回合锚点扫描与 `x-codex-turn-state` 自动回放（修复此前因 `has_content_encoding` 跳过扫描导致无状态多步工具续接未回放 `x-codex-turn-state` 的问题），并在同轮续接返回 `200` 但未下发新头时刷新 TTL，在上游返回非 2xx 或 SSE 流内出现 `error` / `response.failed` 事件时立即驱逐失效路由令牌。
+- **上游 `reasoning.encrypted_content` 推理签名自动缓存与无状态回填（`sub2api-codex-cli`）**：旁路观测上游 SSE `response.output_item.done`（支持明文、`gzip`、`zstd` 流）中的合法 OpenAI Fernet `reasoning.encrypted_content`（`gAAAA...`），按 `(account_scope, thread_id)` 关联后续 `function_call` / `custom_tool_call` 的 `call_id` 与 `assistant` 消息文本摘要缓存（2 小时 TTL，跨账号严格隔离）；后续多轮对话或工具调用续接（如 `/v1/chat/completions` 转换丢失 `encrypted_content` 或下游转发站剥离签名）缺失对应 `reasoning` 项时，自动按序幂等回填至目标消息或工具调用前并重新按 Zstandard level 3 压缩发出。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 30 节、CONTRACTS §143.2。
+
+#### `codex` 0.3.5：GPT-6 / GPT-5.6 模型自动兼容旧版 `minimal` 推理档位、对话参数逐项幂等检查补齐与 `reasoning` 回放外层 `rs_*` ID 剥离及外源密文清洗（无迁移，可滚动）
+
+- **GPT-6 / GPT-5.6 旧版 `minimal` 推理档位自动兼容（`0.3.5`）**：当下游客户端传入旧版 GPT-5 的 `reasoning.effort: "minimal"`（或顶层 `reasoning_effort: "minimal"`）调用仅支持 `low` 及以上档位的模型（`gpt-6*`、`gpt-5.6*`、`gpt-daybreak*`、`codex-auto-review`）时，自动归一化为 `"low"` 并同步 `x-codex-turn-metadata.reasoning_effort`，消除上游 `400 Unsupported value: 'minimal' is not supported`。
+- **对话请求逐字段幂等检查补齐，不再因 `originator` / `client_metadata` 整包跳过（`0.3.4`）**：针对部分下游 Go 中转站（如 `User-Agent: Go-http-client/2.0`）自行附加 `originator: codex_cli_rs`、`client_metadata` 或部分提示词却漏开 `Responses Lite`、漏传 `<environment_context>` 或在高 `reasoning.effort` 下漏传 `reasoning.summary: "auto"` 的场景，改为对除生图、`compaction_trigger`/空输入及 `memory_consolidation` 外的全部对话请求逐字段真实检查并仅补缺失项：未显式传 `x-openai-internal-codex-responses-lite: false` 时按模型与工具兼容性自动启用 `Responses Lite`（打包 `additional_tools`、保持已有 `additional_tools` 幂等）；逐子字段补齐缺省 `reasoning.effort`、`reasoning.summary: "auto"`、`reasoning.context: "all_turns"` 与 `text.verbosity`；对非官方 Codex `User-Agent` 全文去重检测并补齐缺失的 `You are Codex...` 或 `<environment_context>` 块。
+- **`reasoning` 回放条目剥离外层 `rs_*` ID 并清洗外源 `encrypted_content`（`0.3.4`）**：在 `store: false` 下始终剥离 `input` 中 `reasoning` 条目的外层 `id`（由 OpenAI 直接从合法 `gAAAA...` Fernet `encrypted_content` 密文内部恢复权威 `item_id`，彻底消除下游中转改写/错配 `rs_*` ID 触发的 `400 invalid_encrypted_content: Encrypted content item_id did not match the target item id`，并保留多轮前缀缓存命中），同时自动剥离非 OpenAI 格式的外源签名（如 Anthropic `Eqgf...` 或火山方舟密文）并补齐 `"summary": []`。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 29 节、CONTRACTS §143.2。
+
+#### `codex` 0.3.3 与 `sub2api-codex-cli`：非 Codex 客户端自动接入 `Responses Lite` 快车道、补齐官方模型推理与流式摘要默认值、无状态会话首轮缓存锚点与同轮 `x-codex-turn-state` 自动回放（仅改插件与随包 CLI，无核心与数据库迁移，可滚动）
+
+- **非 Codex 客户端自动 `Responses Lite`（`RLite`）与推理默认值对齐**：对非官方 Codex 客户端请求，目标模型在官方 `models.json` 中启用 `use_responses_lite: true`（`gpt-5.6*`、`gpt-6*`、`gpt-6.1*`、`gpt-6.2*`、`gpt-daybreak*`、`codex-auto-review`）且 `tool_choice` 与 `tools` 兼容时，自动发送 `x-openai-internal-codex-responses-lite: true`、将顶层 `tools` 打包迁入 `input[0]` `additional_tools`（`at_<uuidv5>`，`functions` 命名空间）并设 `parallel_tool_calls: false`、`reasoning.context: "all_turns"`；未传 `reasoning.effort` 时按模型补齐官方默认推理档位（如 `gpt-6.2-*`/`gpt-6.1-*`/`gpt-6-astra`/`gpt-5.6-sol` 为 `"low"`，`gpt-6-sol`/`gpt-6-luna`/`gpt-5.6-terra`/`gpt-5.5` 为 `"medium"`），在推理启用且未显式禁摘要时补齐 `reasoning.summary: "auto"`（对齐真实 CLI 默认不发 `stream_options`，消除静默推理导致的 20–43 秒首包卡顿，并经核心自动流式输出 `reasoning_content`），同时补齐缺省 `text.verbosity`。
+- **无状态会话首轮缓存锚点、同轮 `turn_id` 连续性与条目 ID 加盐稳定化**：客户端未传 `prompt_cache_key` / `thread_id` / `session_id`（如 `/v1/chat/completions`）时，从 `model + tools + instructions + 前导 system/developer + 首条 user 消息` 派生稳定会话锚点，按最后一条非 `<environment_context>` 的 `user` 消息保持同轮工具续接 `turn_id` / `root_turn_id` 不变，并将客户端消息与工具输出条目（`fco_`/`ctco_` 等）UUIDv7 时间戳锚定在 `thread_id` 基础毫秒值 + 序号上（同时加盐重写 `internal_chat_message_metadata_passthrough.turn_id`），保证多轮对话跨轮 `prompt_cache_key` 与历史条目 100% 逐字节一致且跨账号零关联；出站 JSON 顶层字段按 `ResponsesApiRequest` 声明顺序输出，根轮次 `x-codex-turn-metadata` 补齐 `agent_name: "/root"`、`root_turn_id`、生效 `model`/`reasoning_effort` 与按模型的 `node_repl_auto_review_required`。
+- **`sub2api-codex-cli` 同轮工具续接 `x-codex-turn-state` 自动回放**：传输桥按 `(account_scope, thread_id, active_user_turn_anchor)` 缓存上游响应头 `x-codex-turn-state`（30 分钟 TTL、最多 4096 条），同一用户轮次的后续工具输出续接请求未带该头时自动回放，进入下一用户轮次立即清除。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 28 节、CONTRACTS §143.2。
+
 #### 核心：Anthropic 客户端直连 Gemini 账号，请求侧整形、媒体与 thinking，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
 
 - **直连**：`anthropic.messages` → `gemini.generate` / `gemini.stream_generate` 注册为直连转换（等级 fair），不再经 `openai.responses` 两跳组合。`top_k`、`stop_sequences`、`tool_result.is_error` 能到达 Gemini；消息 id 由 `msg_resp_<responseId>` 变为 `msg_<responseId>`；使用记录里的损失路径不再带 `1:` 前缀。
