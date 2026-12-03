@@ -275,6 +275,7 @@ func (p *geminiParser) inlineData(o jobject, path string) (canonPart, bool, erro
 		return canonPart{kind: partFile, path: path, data: url}, true, nil
 	}
 	p.l.add(LossOther, path)
+	p.c.leftMedia = append(p.c.leftMedia, mt)
 	return canonPart{}, false, nil
 }
 
@@ -307,6 +308,7 @@ func (p *geminiParser) fileData(o jobject, path string) (canonPart, bool, error)
 	default:
 		p.l.add(LossOther, path)
 	}
+	p.c.leftMedia = append(p.c.leftMedia, mediaType(mt))
 	return canonPart{}, false, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -124,7 +125,7 @@ var fullEnvelope = Envelope{
 		{Category: canon.LossTool, Path: "tools[3]"},
 		{Category: canon.LossReasoning, Path: "messages[2].content[0]"},
 		{Category: canon.LossImage, Path: "messages[1].content[1].detail"},
-		{Category: canon.LossOther, Path: "metadata.x"},
+		{Category: canon.LossOther, Path: "metadata.x", Note: "no such member upstream"},
 	},
 }
 
@@ -288,7 +289,8 @@ func TestDecodeRequestFromAPlugin(t *testing.T) {
 		ToolChoice: &irv1.ToolChoice{Mode: irv1.ToolChoice_MODE_NONE},
 		Format:     &irv1.Format{Type: irv1.Format_TYPE_JSON_OBJECT},
 		Ext:        []*irv1.Ext{{Family: "plugin:_acme__codec", Key: "mood", Raw: []byte(`"calm"`)}},
-		Losses:     []*irv1.Loss{{Category: irv1.Loss_Category(99), Path: "x", Hop: "parse"}},
+		Losses: []*irv1.Loss{{Category: irv1.Loss_Category(99), Path: "x", Hop: "parse"},
+			{Category: irv1.Loss_CATEGORY_TOOL, Path: "y", Hop: "parse", Note: "why"}, {Category: irv1.Loss_CATEGORY_TOOL, Path: "z", Note: "why"}},
 	}
 	c, env, err := DecodeRequest(w)
 	require.NoError(t, err)
@@ -304,7 +306,8 @@ func TestDecodeRequestFromAPlugin(t *testing.T) {
 	require.Equal(t, "tool_choice", c.Choice.Path)
 	require.Equal(t, "format", c.Format.Path)
 	require.Equal(t, canon.Ext{Platform: "plugin:_acme__codec", Param: canon.Param{Name: "mood", Path: "mood", Value: "calm"}}, c.Ext[0])
-	require.Equal(t, []canon.Loss{{Category: canon.LossOther, Path: "x"}}, env.Losses)
+	require.Equal(t, []canon.Loss{{Category: canon.LossOther, Path: "x", Note: "parse"},
+		{Category: canon.LossTool, Path: "y", Note: "parse: why"}, {Category: canon.LossTool, Path: "z", Note: "why"}}, env.Losses)
 }
 
 // ---------------------------------------------------------------- replies
@@ -356,7 +359,7 @@ func TestRoundTripStream(t *testing.T) {
 	want := fullStream()
 	failed := []canon.Delta{
 		{Op: canon.DeltaStart, Start: &canon.Msg{}},
-		{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: 529, Type: "overloaded_error", Message: "Overloaded", Retryable: true}},
+		{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: 529, Type: "overloaded_error", Message: "Overloaded", Retryable: true, RetryAfter: 1500 * time.Millisecond}},
 	}
 	// A streamed block starts without content and a start names no blocks:
 	// those fields belong to a complete reply (TestRoundTripMsg).

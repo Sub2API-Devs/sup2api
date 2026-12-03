@@ -102,7 +102,7 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 		built = &Built{}
 	}
 	return &replyReader{
-		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, binding: built.binding,
+		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, status: open.Status, binding: built.binding,
 		custom: newCustomStream(built.customTools),
 	}, nil
 }

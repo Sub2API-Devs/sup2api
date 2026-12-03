@@ -3,6 +3,7 @@ package canon
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Msg is one complete model reply.
@@ -162,6 +163,9 @@ type UpstreamError struct {
 	// (an empty reply, a malformed tool call, a cut stream): another
 	// attempt may succeed.
 	Retryable bool
+	// RetryAfter is how long the upstream asked to wait before another
+	// request (a Google RetryInfo detail), 0 when it named none.
+	RetryAfter time.Duration
 }
 
 func (e *UpstreamError) Error() string {

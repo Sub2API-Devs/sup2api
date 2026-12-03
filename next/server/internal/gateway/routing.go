@@ -71,6 +71,11 @@ type typeRoute struct {
 	// being checked is the one the upstream answers with.
 	resp         manifest.EndpointResp
 	respDeclared bool
+	// errorFormat is the error format of the upstream endpoint
+	// (endpoint.errorFormat): the shape of the upstream's error answers. A
+	// converting route whose client endpoint has another renders them in
+	// the client's (preserveHTTPError).
+	errorFormat string
 	// modelPath is the body path of the model in the upstream protocol
 	// (empty when the model travels in the path); a converter placing the
 	// client's model elsewhere names its own (convert.ModelLocator).
@@ -214,10 +219,15 @@ func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string, samePlatfo
 }
 
 // addLocalCountRoute adds the local route of b for a count_tokens request
-// when the type serves the generation protocol of the request's family.
+// when the type serves the generation protocol of the request's family and
+// that protocol has an inbound side to parse the request with
+// (estimateTokens).
 func (c *call) addLocalCountRoute(b core.AccountTypeBinding) {
 	family := core.CountTokensFamily(c.ep.Protocol)
 	if family == "" || !core.ServesProtocol(c.gen, b, c.g.conv, family) {
+		return
+	}
+	if _, _, ok := c.g.conv.Inbound(family); !ok {
 		return
 	}
 	k := b.Key()
@@ -261,6 +271,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 		usageRequestFields: ep.UsageRequestFields,
 		resp:               ep.Response,
 		respDeclared:       ep.Protocol != "",
+		errorFormat:        ep.ErrorFormat,
 		modelPath:          ep.Request.ModelPath,
 		streamPath:         ep.Request.StreamPath,
 		modelReferences:    ep.Request.ModelReferences}

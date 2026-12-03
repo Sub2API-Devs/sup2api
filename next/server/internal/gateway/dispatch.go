@@ -817,24 +817,27 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		return c.upstreamFailure(ctx, x, resp.StatusCode, resp.Header, body)
 	}
 	adaptResponseStream(resp, req.GetResponseStream())
+	// From here on the upstream's answer is an answer like any other (the
+	// reply pipeline, answer.go).
+	ans := passthroughAnswer(resp)
 	if c.stream || forced {
-		sniffEventStream(resp)
+		ans.sniffEventStream()
 	}
 	if forced {
-		if res, failed := c.collectStreamOnly(ctx, uctx, x, resp); failed {
+		if res, failed := c.collectStreamOnly(ctx, uctx, x, ans); failed {
 			return res
 		}
 	}
-	if res, failed := c.holdStreamHead(ctx, uctx, x, resp); failed {
+	if res, failed := c.holdStreamHead(ctx, uctx, x, ans); failed {
 		return res
 	}
-	if res, failed := c.holdConvertedHead(ctx, uctx, x, resp); failed {
+	if res, failed := c.holdConvertedHead(ctx, uctx, x, ans); failed {
 		return res
 	}
 	if w := x.waited; w != nil {
-		return w.answer(ctx, resp)
+		return w.answer(ctx, ans)
 	}
-	return c.forward(ctx, rt, x.acct, resp, x.body, nil)
+	return c.forward(ctx, rt, x.acct, ans, x.body, nil)
 }
 
 // classifyUpstream decides what an upstream failure of x means: the
@@ -868,7 +871,7 @@ func (c *call) upstreamFailure(ctx context.Context, x *execution, status int, he
 		c.recordTaskFailure(ctx, status, raw, "upstream rejected task submission")
 		res.kind = attemptReturn
 	}
-	c.preserveHTTPError(res.err, status, header, body, x.rt.conv != nil)
+	c.preserveHTTPError(res.err, status, header, body, x.rt)
 	return res
 }
 

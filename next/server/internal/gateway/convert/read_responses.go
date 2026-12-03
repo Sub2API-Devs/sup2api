@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // Responses API wire shapes read by the responses reader; the writer
@@ -81,6 +86,8 @@ type responsesEvent struct {
 	Input        *string                  `json:"input"`
 	Annotation   *responsesAnnotationJSON `json:"annotation"`
 	upstreamErrorJSON
+	// RawResponse is Response as sent, of a terminal event.
+	RawResponse json.RawMessage `json:"-"`
 }
 
 // responsesReader reads Responses replies (CONVERT-MATRIX §9.7). Blocks are
@@ -90,6 +97,10 @@ type responsesReader struct {
 	readerBase
 	sent    map[string]*strings.Builder // tool arguments streamed per block
 	summary map[string]int              // last summary index per reasoning block
+	// items are the output items as they were done, by output index, and
+	// reply the response object of the terminal event (Verbatim).
+	items map[int]json.RawMessage
+	reply []byte
 }
 
 func newResponsesReader(respOpts) eventReader {
@@ -235,6 +246,9 @@ func (r *responsesReader) Event(ev Event) ([]Delta, error) {
 	if e.Type == "" {
 		e.Type = ev.Name
 	}
+	if e.Type == "response.completed" || e.Type == "response.incomplete" {
+		e.RawResponse = json.RawMessage(gjson.GetBytes(d, "response").Raw)
+	}
 	if e.Type == "error" {
 		ue, nested := errorPayload(d)
 		if !nested {
@@ -258,6 +272,7 @@ func (r *responsesReader) event(e *responsesEvent) error {
 	case "response.output_item.added":
 		return r.itemAdded(e)
 	case "response.output_item.done":
+		r.keepItem(e)
 		return r.itemDone(e)
 	case "response.content_part.added":
 		r.partAdded(e)
@@ -277,6 +292,7 @@ func (r *responsesReader) event(e *responsesEvent) error {
 	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
 		return r.argsDone(respItemKey(e.OutputIndex), e.Arguments, e.Input)
 	case "response.completed", "response.incomplete":
+		r.reply = e.reply(r.items)
 		return r.completed(e.Response)
 	case "response.failed":
 		ue := upstreamErrorJSON{Message: "upstream response failed"}
@@ -288,6 +304,43 @@ func (r *responsesReader) event(e *responsesEvent) error {
 	// Progress events, server tool progress and event families added
 	// later carry nothing the IR holds.
 	return nil
+}
+
+// keepItem keeps a done output item for the reply (Verbatim).
+func (r *responsesReader) keepItem(e *responsesEvent) {
+	if len(e.Item) == 0 {
+		return
+	}
+	if r.items == nil {
+		r.items = map[int]json.RawMessage{}
+	}
+	r.items[e.OutputIndex] = append(json.RawMessage(nil), e.Item...)
+}
+
+// Reply implements Verbatim.
+func (r *responsesReader) Reply() []byte { return r.reply }
+
+// reply is the response object of a terminal event as the upstream sent
+// it, nil when the event has none. An upstream that leaves its output
+// empty there (the ChatGPT backends) gets the items it sent as done, in
+// output index order.
+func (e *responsesEvent) reply(items map[int]json.RawMessage) []byte {
+	if !gjson.ParseBytes(e.RawResponse).IsObject() {
+		return nil
+	}
+	body := []byte(e.RawResponse)
+	if out := gjson.GetBytes(body, "output"); len(items) == 0 || out.IsArray() && len(out.Array()) > 0 {
+		return body
+	}
+	list := make([]json.RawMessage, 0, len(items))
+	for _, i := range slices.Sorted(maps.Keys(items)) {
+		list = append(list, items[i])
+	}
+	arr, _ := json.Marshal(list)
+	if filled, err := sjson.SetRawBytes(body, "output", arr); err == nil {
+		return filled
+	}
+	return body
 }
 
 func (r *responsesReader) item(e *responsesEvent) (*responsesItemJSON, error) {

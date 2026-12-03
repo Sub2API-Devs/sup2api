@@ -64,6 +64,11 @@ type canonReq struct {
 	reasoningOff string
 	tools        []canonTool
 	choice       *canonChoice
+	// leftMedia are the media types of the parts the form cannot hold
+	// (audio, video, a file only the client's own upstream knows). They
+	// are losses of the parse, and still count for an estimate of the
+	// request's tokens (Counted).
+	leftMedia []string
 	// resp carries what the response side needs (includeUsage,
 	// legacyFunctions); builders add theirs.
 	resp respOpts
