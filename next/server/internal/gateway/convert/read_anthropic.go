@@ -99,7 +99,7 @@ type anthropicReader struct {
 	startInput map[string]string
 }
 
-func newAnthropicReader(respOpts) Reader {
+func newAnthropicReader(respOpts) eventReader {
 	return &anthropicReader{startInput: map[string]string{}}
 }
 

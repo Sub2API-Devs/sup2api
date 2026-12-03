@@ -9,5 +9,9 @@
       "role": "assistant"
     }
   ],
-  "model": "gpt-5"
+  "model": "gpt-5",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
 }

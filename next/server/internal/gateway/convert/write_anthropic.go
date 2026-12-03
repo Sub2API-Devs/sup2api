@@ -22,7 +22,7 @@ var (
 	_ stateKeeper = (*anthropicWriter)(nil)
 )
 
-func newAnthropicWriter(o respOpts) Writer {
+func newAnthropicWriter(o respOpts) eventWriter {
 	w := &anthropicWriter{idx: map[int]int{}}
 	w.init(w, writerCaps{citations: true}, o)
 	return w

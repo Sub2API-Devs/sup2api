@@ -39,7 +39,7 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 	}})
 	gen.accountTypes = types
 	anth := builtinPlatform(t, "anthropic")
-	c := &call{g: &Gateway{conv: convert.NewRegistry(convs...)}, gen: gen, ep: endpointOf(t, anth, protocol),
+	c := &call{g: &Gateway{conv: convert.NewRegistry(convert.Legacy(convs...)...)}, gen: gen, ep: endpointOf(t, anth, protocol),
 		platform: "anthropic", pf: anth, stream: stream}
 	c.planRoutes()
 	return c
