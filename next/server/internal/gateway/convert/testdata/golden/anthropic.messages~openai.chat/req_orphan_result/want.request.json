@@ -1,0 +1,64 @@
+{
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "content": "Weather in Paris?",
+      "role": "user"
+    },
+    {
+      "content": "Let me check.",
+      "role": "assistant"
+    },
+    {
+      "content": "Tool result for call toolu_gone:\n18C, cloudy",
+      "role": "user"
+    },
+    {
+      "content": "18C and cloudy.",
+      "role": "assistant"
+    },
+    {
+      "content": "And tomorrow?",
+      "role": "user"
+    }
+  ],
+  "model": "client-model",
+  "tools": [
+    {
+      "function": {
+        "description": "Current weather",
+        "name": "get_weather",
+        "parameters": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Current time",
+        "name": "get_time",
+        "parameters": {
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tz"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

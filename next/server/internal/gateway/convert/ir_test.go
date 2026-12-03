@@ -110,7 +110,8 @@ func TestParsersKeepReasoningHistory(t *testing.T) {
 }
 
 // A Gemini functionResponse that answers no call stays in the parsed
-// request and is left out before a builder sees it, the tool loss it was.
+// request, and becomes user content in its turn (pairTools, joinSplitUser):
+// an "other" loss, its text kept.
 func TestGeminiUnansweringResponse(t *testing.T) {
 	var l losses
 	c, err := parseGeminiRequest([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"checking"}]},
@@ -124,9 +125,11 @@ func TestGeminiUnansweringResponse(t *testing.T) {
 	}
 	expectLosses(t, lossStrings(l.sorted()))
 	leaveOut(c, &l)
-	expectLosses(t, lossStrings(l.sorted()), "tool:contents[2].parts[0]")
-	if slices.ContainsFunc(c.msgs, func(m canonMsg) bool { return m.role == roleTool }) {
-		t.Error("the unanswering result is still there")
+	normalize(c, toolRules, &l)
+	expectLosses(t, lossStrings(l.sorted()), "other:contents[2].parts[0]")
+	last := c.msgs[len(c.msgs)-1]
+	if len(c.msgs) != 3 || last.role != roleUser || last.path != "contents[2]" || texts(last.parts, "|") != "Tool result:\n18C|and?" {
+		t.Errorf("the unanswering result is not user content of its turn: %+v", c.msgs)
 	}
 }
 

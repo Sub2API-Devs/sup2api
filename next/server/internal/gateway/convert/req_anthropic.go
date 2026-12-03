@@ -80,8 +80,9 @@ func blockObjects(bs []aBlock) []any {
 }
 
 // conversation returns the system blocks and the messages: user and
-// assistant alternating, starting with a user message, every tool_use
-// answered by a tool_result in the next message.
+// assistant alternating, the tool results first in a user message. The
+// normalize rules have made every tool_use answered by a tool_result right
+// after its turn, and the conversation start with a user message.
 func (b *anthropicBuilder) conversation() ([]aBlock, []aMsg) {
 	system := b.textBlocks(b.c.system)
 	var msgs []aMsg
@@ -102,11 +103,6 @@ func (b *anthropicBuilder) conversation() ([]aBlock, []aMsg) {
 			role = roleAssistant
 		}
 		msgs = appendMsg(msgs, aMsg{role: role, path: m.path, blocks: b.blocks(m)})
-	}
-	msgs = mergeMsgs(b.pairTools(msgs))
-	if len(msgs) > 0 && msgs[0].role != roleUser {
-		b.l.add(LossOther, msgs[0].path)
-		msgs = slices.Insert(msgs, 0, aMsg{role: roleUser, blocks: []aBlock{{o: jobject{"type": "text", "text": "."}}}})
 	}
 	return system, msgs
 }
@@ -134,69 +130,6 @@ func boolRank(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-// mergeMsgs re-merges messages after blocks were dropped.
-func mergeMsgs(msgs []aMsg) []aMsg {
-	var out []aMsg
-	for _, m := range msgs {
-		out = appendMsg(out, m)
-	}
-	return out
-}
-
-// pairTools drops the tool_use blocks the next message does not answer and
-// the tool_result blocks answering no tool_use of the previous message
-// (Anthropic rejects both): a tool loss each.
-func (b *anthropicBuilder) pairTools(msgs []aMsg) []aMsg {
-	for i := range msgs {
-		if msgs[i].role != roleAssistant {
-			continue
-		}
-		var answered map[string]bool
-		if i+1 < len(msgs) {
-			answered = blockIDs(msgs[i+1].blocks, "tool_result", "tool_use_id")
-		}
-		msgs[i].blocks = b.dropBlocks(msgs[i].blocks, "tool_use", func(o jobject) bool { return answered[o["id"].(string)] })
-	}
-	for i := range msgs {
-		if msgs[i].role != roleUser {
-			continue
-		}
-		var calls map[string]bool
-		if i > 0 {
-			calls = blockIDs(msgs[i-1].blocks, "tool_use", "id")
-		}
-		seen := map[string]bool{}
-		msgs[i].blocks = b.dropBlocks(msgs[i].blocks, "tool_result", func(o jobject) bool {
-			id := o["tool_use_id"].(string)
-			ok := calls[id] && !seen[id]
-			seen[id] = true
-			return ok
-		})
-	}
-	return msgs
-}
-
-// dropBlocks drops the blocks of typ that keep rejects, a tool loss each.
-func (b *anthropicBuilder) dropBlocks(bs []aBlock, typ string, keep func(jobject) bool) []aBlock {
-	return slices.DeleteFunc(bs, func(x aBlock) bool {
-		if x.typ() != typ || keep(x.o) {
-			return false
-		}
-		b.l.add(LossTool, x.path)
-		return true
-	})
-}
-
-func blockIDs(bs []aBlock, typ, key string) map[string]bool {
-	ids := map[string]bool{}
-	for _, x := range bs {
-		if x.typ() == typ {
-			ids[x.o[key].(string)] = true
-		}
-	}
-	return ids
 }
 
 // textBlocks writes system parts as text blocks; anything else in them,

@@ -11,12 +11,14 @@ import (
 // stream, or the one JSON body), and gives the events as the build of the
 // request left them to be read (Built).
 type replyReader struct {
-	r       eventReader
-	stream  bool
-	sse     sseFramer
-	body    []byte // of a JSON reply, until Close
-	binding string
-	custom  customStream
+	r      eventReader
+	stream bool
+	sse    sseFramer
+	body   []byte // of a JSON reply, until Close
+	// signer is who issues the signatures of the reply: the upstream's
+	// platform, under the account's binding.
+	signer Signer
+	custom customStream
 }
 
 func (r *replyReader) Feed(chunk []byte) ([]Delta, error) {
@@ -58,9 +60,9 @@ func (r *replyReader) finish(ds []Delta) []Delta {
 	for i := range ds {
 		switch d := &ds[i]; {
 		case d.Op == DeltaReasoningState:
-			d.SignedBy = r.binding
+			d.SignedBy = r.signer
 		case d.Op == DeltaBlockStart && d.Block != nil:
-			d.Block.signBy(r.binding)
+			d.Block.signBy(r.signer)
 		}
 	}
 	return r.custom.apply(ds)

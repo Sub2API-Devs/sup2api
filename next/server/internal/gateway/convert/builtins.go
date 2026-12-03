@@ -14,34 +14,41 @@ type builtinProtocol struct {
 	// endpoint: the model and streaming of a client request come from
 	// the endpoint (the path's model, stream by protocol), not the body.
 	endpoint, stream bool
-	build            canonBuild
-	reader           func(respOpts) eventReader
-	writer           func(respOpts) eventWriter
+	// normalize are the rules a conversation is reshaped by before build
+	// (normalize.go).
+	normalize []normalizeRule
+	build     canonBuild
+	reader    func(respOpts) eventReader
+	writer    func(respOpts) eventWriter
 }
 
 // apiGemini is the API of the two Gemini protocols: one API in two stream
 // modes, with the same bodies.
 const apiGemini = "gemini"
 
+// geminiRules are the normalize rules of both Gemini protocols.
+var geminiRules = rules(toolRules, leadingUser, trailingUser)
+
 // builtinProtocols are the protocols converted through the IR.
 var builtinProtocols = map[string]*builtinProtocol{
 	protocolChat: {
-		parse: parseChatRequest, build: buildChatRequest, reader: newChatReader, writer: newChatWriter,
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), build: buildChatRequest,
+		reader: newChatReader, writer: newChatWriter,
 	},
 	protocolResponses: {
-		parse: parseResponsesRequest, build: buildResponsesRequest,
+		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), build: buildResponsesRequest,
 		reader: newResponsesReader, writer: newResponsesWriter,
 	},
 	protocolAnthropic: {
-		parse: parseAnthropicRequest, build: buildAnthropicRequest,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicRequest,
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
 	protocolGemini: {
-		parse: parseGeminiRequest, endpoint: true, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 	protocolGeminiStream: {
-		parse: parseGeminiRequest, endpoint: true, stream: true, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 }
@@ -64,16 +71,19 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 		c.model, c.stream = in.PathParams[ParamModel], p.stream
 	}
 	c.resp.model = c.model
+	unsign(c)
 	return c, l.sorted(), nil
 }
 
 // Build implements Outbound. Before the protocol's builder it takes out of
-// the request what no built-in builder writes (leaveOut), after it what the
-// builder did not take: both losses of the build, not of the parse, so the
+// the request what no built-in builder writes (leaveOut) and reshapes the
+// conversation as the protocol takes it (normalize), after it what the
+// builder did not take: all losses of the build, not of the parse, so the
 // parsed request is whole for a builder that writes more.
 func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOptions) (*Built, error) {
 	var l losses
 	leaveOut(req, &l)
+	normalize(req, p.normalize, &l)
 	out, err := p.build(req, opt.options(ctx, req), &l)
 	if err != nil {
 		return nil, asRequestError(err)
@@ -102,7 +112,8 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 		built = &Built{}
 	}
 	return &replyReader{
-		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, binding: built.binding,
+		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream,
+		signer: Signer{Family: platformOf(p.name), Binding: built.binding},
 		custom: newCustomStream(built.customTools),
 	}, nil
 }
