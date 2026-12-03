@@ -674,8 +674,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.1.321", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- Run(ctx, cfg, "0.1.321", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -689,14 +690,17 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	baseURL := "http://" + coreAddr
 	httpCli := &http.Client{Timeout: 30 * time.Second}
 
-	deadline := time.Now().Add(30 * time.Second)
+	// The builtin bundle converges in one install round and a 5s pause
+	// when idle; a CI runner testing every package at once can take many
+	// times that.
+	deadline := time.Now().Add(120 * time.Second)
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for core /healthz 200 (builtin codex convergence)")
+			t.Fatalf("timed out waiting for core /healthz 200 (builtin codex convergence); core log:\n%s", coreLog)
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("core exited early: %v", err)
+			t.Fatalf("core exited early: %v; core log:\n%s", err, coreLog)
 		default:
 		}
 		resp, err := httpCli.Get(baseURL + "/healthz")
@@ -1122,4 +1126,22 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		strings.Contains(string(offWire.Body), "<environment_context>") || strings.Contains(string(offWire.Body), "You are Codex") {
 		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
 	}
+}
+
+// lockedBuffer collects the log of a core running in the background.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
