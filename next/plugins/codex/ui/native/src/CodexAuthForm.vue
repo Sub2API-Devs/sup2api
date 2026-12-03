@@ -284,7 +284,7 @@ defineExpose({ validate })
           @focus-custom="focusCustomUA"
         />
         <SField prop="user_agent" :label="t('agent.userAgent')" :hint="t('agent.userAgentHint')" size="sm">
-          <SInput ref="uaInput" :model-value="agent.user_agent" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs/0.172.0" data-testid="codex-user-agent" @update:model-value="setAgent('user_agent', String($event ?? ''))" />
+          <SInput ref="uaInput" :model-value="agent.user_agent" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs/0.173.0" data-testid="codex-user-agent" @update:model-value="setAgent('user_agent', String($event ?? ''))" />
         </SField>
         <SField prop="originator" :label="t('agent.originator')" :hint="t('agent.originatorHint')" size="sm">
           <SInput :model-value="agent.originator" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs" data-testid="codex-originator" @update:model-value="setAgent('originator', String($event ?? ''))" />

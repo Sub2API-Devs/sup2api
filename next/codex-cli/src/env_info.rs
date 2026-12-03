@@ -56,10 +56,30 @@ pub fn build_host_user_agent(originator: &str) -> String {
     };
     let (os_type, os_version) = detect_os_type_and_version();
     let arch = detect_arch();
-    let terminal = detect_terminal();
+    let detected = detect_terminal();
+    let terminal = if detected == "unknown" {
+        default_preset_terminal().to_string()
+    } else {
+        detected
+    };
     let candidate = format!("{orig}/{CODEX_VERSION} ({os_type} {os_version}; {arch}) {terminal}");
     let fallback = format!("{orig}/{CODEX_VERSION}");
     sanitize_user_agent(&candidate, &fallback)
+}
+
+fn default_preset_terminal() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Apple_Terminal/455"
+    }
+    #[cfg(windows)]
+    {
+        "WindowsTerminal"
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        "xterm-256color"
+    }
 }
 
 /// Returns the platform sandbox identifier matching `turn_metadata.rs` in `codex-rs`.

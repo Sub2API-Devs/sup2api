@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // Structured built-in Codex CLI User-Agent selector (OS + OS version/arch +
 // terminal/shell) paired with the raw User-Agent input. Selecting an OS
-// scopes both version/architecture and terminal/shell options strictly to
-// authentic combinations of that OS, so an impossible cross-OS User-Agent can
-// never be assembled by accident.
-import { computed, ref, unref, watch } from 'vue'
-import { localizedText, SButton, SField, SSelect, type SelectOption } from '@sub2api/ui'
+// scopes version/architecture and built-in terminal/shell options (starting
+// with that OS's default) while also allowing a custom terminal/shell token.
+import { computed, nextTick, ref, unref, watch } from 'vue'
+import { localizedText, SButton, SField, SInput, SSelect, type SelectOption } from '@sub2api/ui'
 import { useCodexHost } from './host'
 import {
   buildUserAgentForOS,
+  CUSTOM_SHELL_VALUE,
   findOSPreset,
   formatPresetUserAgent,
   parsePresetUserAgent,
@@ -40,22 +40,45 @@ const locale = computed(() => {
   return raw.toLowerCase().startsWith('zh') ? 'zh' : raw
 })
 
-/** Keeps "Custom" selected when the operator explicitly chooses it before editing the raw input. */
+/** Keeps full "Custom User-Agent" selected when explicitly chosen before editing the raw input. */
 const forceCustom = ref(false)
-
-watch(
-  () => props.modelValue,
-  (next) => {
-    if (next.trim() !== '' && parsePresetUserAgent(next).mode !== 'custom') {
-      forceCustom.value = false
-    }
-  }
-)
+/** Keeps "Custom terminal / shell" open when explicitly chosen or while typing a custom token. */
+const forceCustomShell = ref(false)
+const customShellDraft = ref('')
+const customShellInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
 
 const parsed = computed(() => parsePresetUserAgent(props.modelValue))
 const activeMode = computed<UserAgentMode>(() => (forceCustom.value ? 'custom' : parsed.value.mode))
 const activeOSGroup = computed(() =>
   activeMode.value !== 'custom' && parsed.value.osId ? findOSPreset(parsed.value.osId) : undefined
+)
+const showCustomShell = computed(
+  () => Boolean(activeOSGroup.value) && (forceCustomShell.value || Boolean(parsed.value.customShell))
+)
+const activeShellValue = computed(() =>
+  showCustomShell.value ? CUSTOM_SHELL_VALUE : (parsed.value.shellToken ?? activeOSGroup.value?.shells[0]?.token)
+)
+
+watch(
+  () => props.modelValue,
+  (next) => {
+    const trimmed = next.trim()
+    if (trimmed === '') {
+      forceCustomShell.value = false
+      customShellDraft.value = ''
+      return
+    }
+    const p = parsePresetUserAgent(next)
+    if (p.mode !== 'custom') {
+      forceCustom.value = false
+      if ((p.shellToken ?? '') !== customShellDraft.value.trim()) {
+        customShellDraft.value = p.shellToken ?? ''
+      }
+    } else {
+      forceCustomShell.value = false
+    }
+  },
+  { immediate: true }
 )
 
 const osOptions = computed<SelectOption[]>(() => [
@@ -71,46 +94,80 @@ const versionOptions = computed<SelectOption[]>(() =>
   }))
 )
 
-const shellOptions = computed<SelectOption[]>(() =>
-  (activeOSGroup.value?.shells ?? []).map((s) => ({
+const shellOptions = computed<SelectOption[]>(() => [
+  ...(activeOSGroup.value?.shells ?? []).map((s) => ({
     value: s.token,
     label: localizedText(s.label, locale.value)
-  }))
-)
+  })),
+  { value: CUSTOM_SHELL_VALUE, label: t('agent.uaShellCustomOption') }
+])
+
+function focusCustomShell() {
+  nextTick(() => {
+    if (typeof customShellInput.value?.focus === 'function') {
+      customShellInput.value.focus()
+      return
+    }
+    customShellInput.value?.$el?.querySelector?.('input')?.focus()
+  })
+}
 
 function onSelectMode(raw: SelectOption['value']) {
   const next = String(raw ?? 'default') as UserAgentMode
   if (next === 'default') {
     forceCustom.value = false
+    forceCustomShell.value = false
     if (props.modelValue !== '') emit('update:modelValue', '')
     return
   }
   if (next === 'custom') {
     forceCustom.value = true
+    forceCustomShell.value = false
     emit('focusCustom')
     return
   }
   forceCustom.value = false
-  emit('update:modelValue', buildUserAgentForOS(next as PresetOSId, parsed.value.shellToken, props.originator))
+  forceCustomShell.value = false
+  const preserveShell = parsed.value.customShell ? undefined : parsed.value.shellToken
+  emit('update:modelValue', buildUserAgentForOS(next as PresetOSId, preserveShell, props.originator))
 }
 
 function onSelectVersion(raw: SelectOption['value']) {
   const group = activeOSGroup.value
   if (!group || !raw) return
   const verId = String(raw)
-  const shell = parsed.value.shellToken ?? group.shells[0].token
-  emit('update:modelValue', formatPresetUserAgent(group.id, verId, shell, props.originator))
+  const shell = showCustomShell.value ? customShellDraft.value : (parsed.value.shellToken ?? group.shells[0].token)
+  emit('update:modelValue', formatPresetUserAgent(group.id, verId, shell, props.originator, showCustomShell.value))
 }
 
 function onSelectShell(raw: SelectOption['value']) {
   const group = activeOSGroup.value
   if (!group || !raw) return
+  const picked = String(raw)
+  if (picked === CUSTOM_SHELL_VALUE) {
+    forceCustomShell.value = true
+    customShellDraft.value = parsed.value.shellToken ?? ''
+    focusCustomShell()
+    return
+  }
+  forceCustomShell.value = false
   const verId = parsed.value.versionId ?? group.versions[0].id
-  emit('update:modelValue', formatPresetUserAgent(group.id, verId, String(raw), props.originator))
+  emit('update:modelValue', formatPresetUserAgent(group.id, verId, picked, props.originator))
+}
+
+function onCustomShellInput(raw: unknown) {
+  const group = activeOSGroup.value
+  if (!group) return
+  const text = String(raw ?? '')
+  forceCustomShell.value = true
+  customShellDraft.value = text
+  const verId = parsed.value.versionId ?? group.versions[0].id
+  emit('update:modelValue', formatPresetUserAgent(group.id, verId, text, props.originator, true))
 }
 
 function onRandomize() {
   forceCustom.value = false
+  forceCustomShell.value = false
   emit('update:modelValue', pickRandomPresetUserAgent(props.modelValue, props.originator))
 }
 </script>
@@ -157,7 +214,7 @@ function onRandomize() {
       </SField>
       <SField :label="t('agent.uaShell')" size="sm">
         <SSelect
-          :model-value="parsed.shellToken"
+          :model-value="activeShellValue"
           :options="shellOptions"
           :disabled="disabled"
           size="sm"
@@ -166,5 +223,20 @@ function onRandomize() {
         />
       </SField>
     </div>
+
+    <SField v-if="activeOSGroup && showCustomShell" :label="t('agent.uaShellCustom')" size="sm">
+      <SInput
+        ref="customShellInput"
+        :model-value="customShellDraft"
+        mono
+        size="sm"
+        autocomplete="off"
+        spellcheck="false"
+        :disabled="disabled"
+        :placeholder="activeOSGroup.shellPlaceholder"
+        :data-testid="`${testidPrefix}-shell-custom`"
+        @update:model-value="onCustomShellInput"
+      />
+    </SField>
   </div>
 </template>

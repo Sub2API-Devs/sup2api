@@ -1,14 +1,18 @@
-// Built-in official Codex CLI (`codex-rs` 0.172.0) User-Agent presets:
-// `{originator}/0.172.0 ({os_type} {os_version}; {arch}) {terminal_token}`
+// Built-in official Codex CLI (`codex-rs` 0.173.0) User-Agent presets:
+// `{originator}/0.173.0 ({os_type} {os_version}; {arch}) {terminal_token}`
 //
-// Every OS type, version string, architecture token, and terminal/shell token
-// matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`) and
-// `codex-rs/terminal-detection/src/lib.rs` (`user_agent()`), paired only with
-// combinations that occur on real machines of that operating system.
+// Every OS type, version string, architecture token, and built-in terminal/shell
+// token matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`)
+// and `codex-rs/terminal-detection/src/lib.rs` (`user_agent()`). Each OS group's
+// first shell entry (`shells[0]`) is that OS's built-in default terminal/shell,
+// and operators can also enter any custom terminal/shell token while keeping
+// the selected OS and version.
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.172.0'
+export const CODEX_CLI_VERSION = '0.173.0'
+const LEGACY_PRESET_VERSIONS = new Set(['0.172.0'])
 export const DEFAULT_ORIGINATOR = 'codex_cli_rs'
+export const CUSTOM_SHELL_VALUE = '__custom__'
 
 export type PresetOSId = 'macos' | 'windows' | 'ubuntu' | 'debian' | 'arch' | 'fedora'
 export type UserAgentMode = 'default' | PresetOSId | 'custom'
@@ -29,13 +33,33 @@ export interface OSPresetGroup {
   id: PresetOSId
   osType: string
   label: LocalizedText
+  shellPlaceholder: string
   versions: readonly OSVersionPreset[]
   shells: readonly ShellPreset[]
 }
 
+const SHELL_XTERM_DEFAULT: ShellPreset = {
+  token: 'xterm-256color',
+  label: {
+    zh: '默认 · SSH / 标准终端 (xterm-256color)',
+    en: 'Default · SSH / xterm (xterm-256color)'
+  }
+}
 const SHELL_XTERM: ShellPreset = {
   token: 'xterm-256color',
-  label: { zh: 'SSH / 标准终端 · bash / zsh (xterm-256color)', en: 'SSH / xterm · bash / zsh (xterm-256color)' }
+  label: { zh: 'SSH / 标准终端 (xterm-256color)', en: 'SSH / xterm (xterm-256color)' }
+}
+const SHELL_BASH: ShellPreset = {
+  token: 'bash',
+  label: { zh: 'Bash (bash)', en: 'Bash (bash)' }
+}
+const SHELL_ZSH: ShellPreset = {
+  token: 'zsh',
+  label: { zh: 'Zsh (zsh)', en: 'Zsh (zsh)' }
+}
+const SHELL_FISH: ShellPreset = {
+  token: 'fish',
+  label: { zh: 'Fish (fish)', en: 'Fish (fish)' }
 }
 const SHELL_TMUX: ShellPreset = {
   token: 'tmux-256color',
@@ -71,7 +95,10 @@ const SHELL_WEZTERM: ShellPreset = {
 }
 
 const LINUX_COMMON_SHELLS: readonly ShellPreset[] = [
-  SHELL_XTERM,
+  SHELL_XTERM_DEFAULT,
+  SHELL_BASH,
+  SHELL_ZSH,
+  SHELL_FISH,
   SHELL_TMUX,
   SHELL_VSCODE,
   SHELL_GNOME,
@@ -87,6 +114,7 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     id: 'macos',
     osType: 'Mac OS',
     label: { zh: 'macOS', en: 'macOS' },
+    shellPlaceholder: 'Apple_Terminal/455 / zsh / bash / iTerm.app',
     versions: [
       {
         id: 'macos-15.5-arm64',
@@ -134,12 +162,17 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     shells: [
       {
         token: 'Apple_Terminal/455',
-        label: { zh: '系统终端 Terminal.app · zsh (Apple_Terminal/455)', en: 'Terminal.app · zsh (Apple_Terminal/455)' }
+        label: {
+          zh: '默认 · 系统终端 Terminal.app (Apple_Terminal/455)',
+          en: 'Default · Terminal.app (Apple_Terminal/455)'
+        }
       },
       {
         token: 'iTerm.app/3.5.11',
         label: { zh: 'iTerm2 · zsh (iTerm.app/3.5.11)', en: 'iTerm2 · zsh (iTerm.app/3.5.11)' }
       },
+      SHELL_ZSH,
+      SHELL_BASH,
       {
         token: 'ghostty/1.1.3',
         label: { zh: 'Ghostty · zsh (ghostty/1.1.3)', en: 'Ghostty · zsh (ghostty/1.1.3)' }
@@ -168,16 +201,14 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
         token: 'tmux-256color',
         label: { zh: 'tmux · zsh / bash (tmux-256color)', en: 'tmux · zsh / bash (tmux-256color)' }
       },
-      {
-        token: 'xterm-256color',
-        label: { zh: 'SSH / 标准终端 · zsh / bash (xterm-256color)', en: 'SSH / xterm · zsh / bash (xterm-256color)' }
-      }
+      SHELL_XTERM
     ]
   },
   {
     id: 'windows',
     osType: 'Windows',
     label: { zh: 'Windows', en: 'Windows' },
+    shellPlaceholder: 'powershell / pwsh / cmd / WindowsTerminal',
     versions: [
       {
         id: 'win-10.0.26100-x86_64',
@@ -213,7 +244,22 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     shells: [
       {
         token: 'WindowsTerminal',
-        label: { zh: 'Windows Terminal · PowerShell / CMD (WindowsTerminal)', en: 'Windows Terminal · PowerShell / CMD (WindowsTerminal)' }
+        label: {
+          zh: '默认 · Windows Terminal (WindowsTerminal)',
+          en: 'Default · Windows Terminal (WindowsTerminal)'
+        }
+      },
+      {
+        token: 'powershell',
+        label: { zh: 'Windows PowerShell (powershell)', en: 'Windows PowerShell (powershell)' }
+      },
+      {
+        token: 'pwsh',
+        label: { zh: 'PowerShell 7 (pwsh)', en: 'PowerShell 7 (pwsh)' }
+      },
+      {
+        token: 'cmd',
+        label: { zh: '命令提示符 CMD (cmd)', en: 'Command Prompt CMD (cmd)' }
       },
       {
         token: 'vscode/1.105.1',
@@ -230,10 +276,6 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
       {
         token: 'xterm-256color',
         label: { zh: 'SSH / WSL · bash (xterm-256color)', en: 'SSH / WSL · bash (xterm-256color)' }
-      },
-      {
-        token: 'unknown',
-        label: { zh: '原生 PowerShell / CMD 控制台 (unknown)', en: 'Native PowerShell / CMD console (unknown)' }
       }
     ]
   },
@@ -241,6 +283,7 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     id: 'ubuntu',
     osType: 'Ubuntu',
     label: { zh: 'Ubuntu', en: 'Ubuntu' },
+    shellPlaceholder: 'xterm-256color / bash / zsh / fish',
     versions: [
       {
         id: 'ubuntu-24.04-x86_64',
@@ -273,6 +316,7 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     id: 'debian',
     osType: 'Debian',
     label: { zh: 'Debian', en: 'Debian' },
+    shellPlaceholder: 'xterm-256color / bash / zsh / fish',
     versions: [
       {
         id: 'debian-12-x86_64',
@@ -299,6 +343,7 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     id: 'arch',
     osType: 'Arch Linux',
     label: { zh: 'Arch Linux', en: 'Arch Linux' },
+    shellPlaceholder: 'kitty / zsh / bash / fish / xterm-256color',
     versions: [
       {
         id: 'arch-rolling-x86_64',
@@ -308,7 +353,13 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
       }
     ],
     shells: [
-      SHELL_KITTY,
+      {
+        token: 'kitty',
+        label: { zh: '默认 · kitty · zsh / fish (kitty)', en: 'Default · kitty · zsh / fish (kitty)' }
+      },
+      SHELL_ZSH,
+      SHELL_BASH,
+      SHELL_FISH,
       SHELL_ALACRITTY,
       SHELL_GHOSTTY,
       SHELL_WEZTERM,
@@ -322,6 +373,7 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     id: 'fedora',
     osType: 'Fedora',
     label: { zh: 'Fedora', en: 'Fedora' },
+    shellPlaceholder: 'gnome-terminal / bash / zsh / fish / xterm-256color',
     versions: [
       {
         id: 'fedora-41-x86_64',
@@ -343,7 +395,13 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
       }
     ],
     shells: [
-      SHELL_GNOME,
+      {
+        token: 'gnome-terminal',
+        label: { zh: '默认 · GNOME 终端 · bash (gnome-terminal)', en: 'Default · GNOME Terminal · bash (gnome-terminal)' }
+      },
+      SHELL_BASH,
+      SHELL_ZSH,
+      SHELL_FISH,
       SHELL_KONSOLE,
       SHELL_XTERM,
       SHELL_TMUX,
@@ -376,6 +434,7 @@ export interface ParsedPresetSelection {
   osId?: PresetOSId
   versionId?: string
   shellToken?: string
+  customShell?: boolean
 }
 
 export function findOSPreset(osId: string | null | undefined): OSPresetGroup | undefined {
@@ -387,32 +446,44 @@ function effectiveOriginator(originator: string | undefined): string {
   return trimmed || DEFAULT_ORIGINATOR
 }
 
-/** Formats an official `codex-rs` User-Agent string from a built-in OS, version/arch, and shell/terminal preset. */
+/**
+ * Formats an official `codex-rs` User-Agent string from a built-in OS, version/arch,
+ * and either a built-in or custom terminal/shell token. When `shellToken` is empty,
+ * falls back to the OS's default shell unless `allowEmptyShell` is true.
+ */
 export function formatPresetUserAgent(
   osId: PresetOSId,
   versionId: string,
   shellToken: string,
-  originator?: string
+  originator?: string,
+  allowEmptyShell = false
 ): string {
   const group = findOSPreset(osId) ?? UA_OS_PRESETS[0]
   const ver = group.versions.find((v) => v.id === versionId) ?? group.versions[0]
-  const shell = group.shells.find((s) => s.token === shellToken) ?? group.shells[0]
   const orig = effectiveOriginator(originator)
-  return `${orig}/${CODEX_CLI_VERSION} (${group.osType} ${ver.version}; ${ver.arch}) ${shell.token}`
+  const trimmedShell = shellToken.trim()
+  const base = `${orig}/${CODEX_CLI_VERSION} (${group.osType} ${ver.version}; ${ver.arch})`
+  if (trimmedShell) return `${base} ${trimmedShell}`
+  if (allowEmptyShell) return base
+  return `${base} ${group.shells[0].token}`
 }
 
-const PRESET_UA_RE = /^(.+)\/([^\s(/]+)\s+\(([^;()]+);\s*([^;()]+)\)\s+(\S+)$/
+const PRESET_UA_RE = /^(.+)\/([^\s(/]+)\s+\(([^;()]+);\s*([^;()]+)\)(?:\s+(.+))?$/
 
-/** Parses a stored `user_agent` back into a built-in `(osId, versionId, shellToken)` selection when it matches. */
+/**
+ * Parses a stored `user_agent` back into a built-in `(osId, versionId, shellToken)`
+ * selection when its OS and version/arch match a built-in preset. Any terminal/shell
+ * token outside `group.shells` keeps the OS & version selected with `customShell: true`.
+ */
 export function parsePresetUserAgent(rawUA: string | null | undefined): ParsedPresetSelection {
   const trimmed = (rawUA ?? '').trim()
   if (!trimmed) return { mode: 'default' }
   const m = PRESET_UA_RE.exec(trimmed)
   if (!m) return { mode: 'custom' }
   const [, , verStr, osAndVer, archRaw, termRaw] = m
-  if (verStr !== CODEX_CLI_VERSION) return { mode: 'custom' }
+  if (verStr !== CODEX_CLI_VERSION && !LEGACY_PRESET_VERSIONS.has(verStr)) return { mode: 'custom' }
   const arch = archRaw.trim()
-  const term = termRaw.trim()
+  const term = (termRaw ?? '').trim()
   const sys = osAndVer.trim()
 
   for (const group of UA_OS_PRESETS) {
@@ -420,8 +491,9 @@ export function parsePresetUserAgent(rawUA: string | null | undefined): ParsedPr
     if (!sys.startsWith(prefix)) continue
     const osVersion = sys.slice(prefix.length).trim()
     const matchedVer = group.versions.find((v) => v.version === osVersion && v.arch === arch)
+    if (!matchedVer) continue
     const matchedShell = group.shells.find((s) => s.token === term)
-    if (matchedVer && matchedShell) {
+    if (matchedShell) {
       return {
         mode: group.id,
         osId: group.id,
@@ -429,20 +501,33 @@ export function parsePresetUserAgent(rawUA: string | null | undefined): ParsedPr
         shellToken: matchedShell.token
       }
     }
+    return {
+      mode: group.id,
+      osId: group.id,
+      versionId: matchedVer.id,
+      shellToken: term,
+      customShell: true
+    }
   }
   return { mode: 'custom' }
 }
 
-/** Updates the originator prefix of `currentUA` in lockstep when `currentUA` matches a built-in preset. */
+/** Updates the originator prefix of `currentUA` in lockstep when `currentUA` matches a built-in OS preset. */
 export function syncPresetOriginator(currentUA: string, nextOriginator: string): string | undefined {
   const parsed = parsePresetUserAgent(currentUA)
-  if (parsed.osId && parsed.versionId && parsed.shellToken) {
-    return formatPresetUserAgent(parsed.osId, parsed.versionId, parsed.shellToken, nextOriginator)
+  if (parsed.osId && parsed.versionId) {
+    return formatPresetUserAgent(
+      parsed.osId,
+      parsed.versionId,
+      parsed.shellToken ?? '',
+      nextOriginator,
+      Boolean(parsed.customShell && !parsed.shellToken)
+    )
   }
   return undefined
 }
 
-/** Switches to `nextOsId`, preserving `currentShellToken` only if valid on the target OS. */
+/** Switches to `nextOsId`, preserving `currentShellToken` if valid on the target OS else selecting its default shell. */
 export function buildUserAgentForOS(
   nextOsId: PresetOSId,
   currentShellToken?: string,

@@ -1,6 +1,6 @@
 [package]
 name = "sub2api-codex-cli"
-version = "0.172.0"
+version = "0.173.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Official-aligned Codex TLS, HTTP/2, zstd transport and standalone CLI for sub2api-next"
@@ -19,6 +19,7 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+mini-moka = "0.10"
 # native-tls-vendored: the native TLS stack (OpenSSL on Linux, the
 # fingerprint codex-rs ships) is built from source and linked statically, so
 # the binary needs no libssl on the host or in the gateway image.
@@ -42,6 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 url = "2"
+zstd = { version = "0.13", default-features = false }
 
 [profile.release]
 lto = "thin"

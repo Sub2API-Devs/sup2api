@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::net::{IpAddr, SocketAddr};
@@ -14,11 +15,16 @@ use tokio::net::lookup_host;
 use url::Url;
 
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
+use crate::reasoning_cache::{ReasoningCache, ReasoningStreamObserver};
+use crate::session_pool::{SessionPool, SessionPoolConfig};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
 };
-use crate::zstd_frame::encode_zstd_frame;
+use crate::turn_state::{
+    is_codex_responses_endpoint, scan_responses_turn, TurnStateStore, THREAD_ID_HEADER,
+    X_CODEX_TURN_STATE_HEADER,
+};
 
 const MAX_POOLED_CLIENTS: usize = 512;
 
@@ -219,6 +225,9 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 /// explicit custom CA bundle is configured — never falls back to `rustls` on error.
 pub struct CodexHttpPool {
     cookies: Arc<ChatGptCookieStore>,
+    turn_states: Arc<TurnStateStore>,
+    reasoning_cache: Arc<ReasoningCache>,
+    session_pool: Arc<SessionPool>,
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
 }
 
@@ -226,8 +235,60 @@ impl CodexHttpPool {
     pub fn new(cookies: Arc<ChatGptCookieStore>) -> Self {
         Self {
             cookies,
+            turn_states: Arc::new(TurnStateStore::new()),
+            reasoning_cache: Arc::new(ReasoningCache::new()),
+            session_pool: Arc::new(SessionPool::new()),
             clients: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub fn maybe_stream_observer(
+        &self,
+        spec: &HttpRequestSpec,
+        resp: &reqwest::Response,
+    ) -> Option<ReasoningStreamObserver> {
+        if spec.ephemeral || !spec.method.trim().eq_ignore_ascii_case("POST") {
+            return None;
+        }
+        let parsed_url = Url::parse(&spec.url).ok()?;
+        if !is_codex_responses_endpoint(&parsed_url) || !resp.status().is_success() {
+            return None;
+        }
+        let thread_id = spec
+            .headers
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(THREAD_ID_HEADER))
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let proxy = spec
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|raw| {
+                normalize_proxy_url(raw, spec.allow_private, spec.allow_private_proxy).ok()
+            });
+        let scope = resolve_account_scope(
+            spec.cookie_scope.as_deref(),
+            proxy.as_deref(),
+            &spec.headers,
+        );
+        let ce = resp
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok());
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok());
+        Some(ReasoningStreamObserver::new(
+            scope,
+            thread_id,
+            ce,
+            ct,
+            self.reasoning_cache.clone(),
+            self.turn_states.clone(),
+        ))
     }
 
     fn select_tls_backend(has_custom_ca: bool) -> TlsBackend {
@@ -341,6 +402,7 @@ impl CodexHttpPool {
 
         let mut header_map = HeaderMap::new();
         let mut has_content_encoding = false;
+        let mut incoming_encoding: Option<String> = None;
         let mut has_accept_encoding = false;
         let mut existing_cookies: Vec<String> = Vec::new();
         for (name, value) in &spec.headers {
@@ -348,6 +410,7 @@ impl CodexHttpPool {
                 .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
             if hn == header::CONTENT_ENCODING {
                 has_content_encoding = true;
+                incoming_encoding = Some(value.trim().to_string());
             } else if hn == header::ACCEPT_ENCODING {
                 has_accept_encoding = true;
             } else if hn == header::COOKIE {
@@ -388,13 +451,91 @@ impl CodexHttpPool {
             header_map.insert(header::COOKIE, cookie_hv);
         }
 
-        let final_body =
-            if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body) {
-                header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-                Bytes::from(encode_zstd_frame(&body))
+        let mut rewritten_plain_json: Option<Vec<u8>> = None;
+        // Internal bridge-only session-pool config headers; always popped before
+        // sending upstream.
+        let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+
+        let is_codex_post =
+            !spec.ephemeral && method == Method::POST && is_codex_responses_endpoint(&parsed_url);
+
+        let decoded_plain = if is_codex_post {
+            decode_request_json_cow(&body, incoming_encoding.as_deref())
+        } else {
+            None
+        };
+
+        let turn_tracking = if is_codex_post {
+            if let Some(tid) = header_map
+                .get(THREAD_ID_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+            {
+                if let Some(ref plain_json) = decoded_plain {
+                    if let Some((patched_json, _count)) = self
+                        .reasoning_cache
+                        .backfill_request(&scope, &tid, plain_json)
+                    {
+                        let scan = scan_responses_turn(&patched_json);
+                        rewritten_plain_json = Some(patched_json);
+                        scan.map(|s| (tid, s))
+                    } else {
+                        scan_responses_turn(plain_json).map(|s| (tid, s))
+                    }
+                } else {
+                    None
+                }
             } else {
-                body
-            };
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((ref tid, ref scan)) = turn_tracking {
+            if !header_map.contains_key(X_CODEX_TURN_STATE_HEADER) {
+                if let Some(cached_ts) = self.turn_states.resolve_for_request(&scope, tid, scan) {
+                    header_map.insert(X_CODEX_TURN_STATE_HEADER, cached_ts);
+                }
+            }
+        }
+
+        if is_codex_post && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0) {
+            let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
+            if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
+                &scope,
+                &pool_cfg,
+                &mut header_map,
+                active_plain,
+            ) {
+                rewritten_plain_json = Some(pooled_json);
+            }
+        }
+
+        let final_body = if let Some(patched) = rewritten_plain_json {
+            let want_zstd = incoming_encoding
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
+                || should_compress_zstd(spec, &method, &parsed_url, false, &patched);
+            if want_zstd {
+                header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                let compressed = zstd::stream::encode_all(Cursor::new(&patched), 3)
+                    .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&patched));
+                Bytes::from(compressed)
+            } else {
+                header_map.remove(header::CONTENT_ENCODING);
+                Bytes::from(patched)
+            }
+        } else if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body) {
+            header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+            let compressed = zstd::stream::encode_all(Cursor::new(body.as_ref()), 3)
+                .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&body));
+            Bytes::from(compressed)
+        } else {
+            body
+        };
 
         let custom_ca = cached_custom_ca();
         let tls = Self::select_tls_backend(!custom_ca.is_empty());
@@ -424,8 +565,42 @@ impl CodexHttpPool {
         if !spec.ephemeral {
             self.cookies
                 .record_header_map(&scope, resp.url(), resp.headers());
+            if let Some((ref tid, ref scan)) = turn_tracking {
+                self.turn_states.record_from_response(
+                    &scope,
+                    tid,
+                    scan,
+                    resp.status().as_u16(),
+                    resp.headers(),
+                );
+            }
         }
         Ok(resp)
+    }
+}
+
+fn decode_request_json_cow<'a>(
+    body: &'a [u8],
+    content_encoding: Option<&str>,
+) -> Option<Cow<'a, [u8]>> {
+    if body.is_empty() {
+        return None;
+    }
+    match content_encoding
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("identity") => Some(Cow::Borrowed(body)),
+        Some("zstd") => zstd::stream::decode_all(Cursor::new(body))
+            .ok()
+            .map(Cow::Owned),
+        Some("gzip") => {
+            let mut dec = MultiGzDecoder::new(Cursor::new(body));
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out).ok()?;
+            Some(Cow::Owned(out))
+        }
+        _ => None,
     }
 }
 
@@ -455,7 +630,7 @@ fn should_compress_zstd(
     method: &Method,
     url: &Url,
     has_content_encoding: bool,
-    body: &Bytes,
+    body: &[u8],
 ) -> bool {
     if has_content_encoding || body.is_empty() || *method != Method::POST {
         return false;

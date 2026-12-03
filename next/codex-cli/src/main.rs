@@ -3,8 +3,11 @@ mod cookies;
 mod env_info;
 mod http_client;
 mod local_gateway;
+mod reasoning_cache;
 mod server;
+mod session_pool;
 mod tls;
+mod turn_state;
 mod wham;
 mod wire;
 mod zstd_frame;
@@ -40,7 +43,7 @@ use crate::wham::{
 use crate::wire::DEFAULT_RESPONSES_MODEL;
 
 const TOP_HELP: &str = "\
-sub2api-codex-cli — Official OpenAI Codex CLI (0.172.0) compatible HTTP client & transport
+sub2api-codex-cli — Official OpenAI Codex CLI (0.173.0) compatible HTTP client & transport
 
 USAGE:
   sub2api-codex-cli <subcommand> [options]
@@ -52,7 +55,7 @@ SUBCOMMANDS:
   login           Authorize ChatGPT account (browser PKCE or --device-auth) and save locally
   status          Show saved local account status, installation_id, and User-Agent
   logout          Remove saved local credentials (optionally --revoke upstream)
-  test            Run official Codex 0.172.0 account test ('ping') with saved/passed credentials
+  test            Run official Codex 0.173.0 account test ('ping') with saved/passed credentials
   quota           Query account quota / rate-limit usage windows (alias: usage)
   reset-credits   List or consume rate-limit reset cards (aliases: resets, reset-cards)
   responses       Send a direct /responses request over HTTP/2 zstd
@@ -147,7 +150,7 @@ OPTIONS:
   -h, --help            Show this help message";
 
 const HELP_TEST: &str = "\
-sub2api-codex-cli test — Run official Codex 0.172.0 account liveness test ('ping')
+sub2api-codex-cli test — Run official Codex 0.173.0 account liveness test ('ping')
 
 USAGE:
   sub2api-codex-cli test [--model <SLUG>] [--json] [account options]

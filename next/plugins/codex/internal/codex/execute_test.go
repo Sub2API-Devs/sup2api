@@ -85,6 +85,10 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
+	"x-sub2api-codex-pool-size":              keptAbove + "; internal Rust CLI session pool size setting (stripped before upstream)",
+	"x-sub2api-codex-pool-ttl-min":           keptAbove + "; internal Rust CLI session pool idle TTL in minutes (stripped before upstream)",
+	"x-sub2api-codex-turn-pool-size":         keptAbove + "; internal Rust CLI root_turn_id pool size setting (stripped before upstream)",
+	"x-sub2api-codex-turn-ttl-min":           keptAbove + "; internal Rust CLI root_turn_id pool idle TTL in minutes (stripped before upstream)",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {
@@ -186,7 +190,8 @@ func TestExecuteHTTP(t *testing.T) {
 		hd["x-codex-beta-features"] != OfficialBetaFeatures ||
 		hd["x-codex-routing-hint"] != "model=gpt-6-sol;tier=priority" ||
 		hd["x-codex-exclude"] != OfficialExclude ||
-		hd["x-codex-exclude-stream-fields"] != OfficialExcludeStreamFields {
+		hd["x-codex-exclude-stream-fields"] != OfficialExcludeStreamFields ||
+		hd["x-openai-internal-codex-responses-lite"] != "true" {
 		t.Fatalf("unexpected HTTP headers = %v", hd)
 	}
 	if _, hasBeta := hd["openai-beta"]; hasBeta {
@@ -195,33 +200,46 @@ func TestExecuteHTTP(t *testing.T) {
 	if _, hasUnderscore := hd["session_id"]; hasUnderscore {
 		t.Fatalf("HTTP /responses must use hyphenated session-id only: %v", hd)
 	}
+	if !strings.HasPrefix(string(r.GetBody()), `{"model":"gpt-6-sol","stream":true,"service_tier":"priority","input":[`) {
+		t.Fatalf("top-level fields not ordered per ResponsesApiRequest: %s", r.GetBody())
+	}
 
 	doc := gjson.ParseBytes(r.GetBody())
 	if doc.Get("instructions").Exists() || doc.Get("previous_response_id").Exists() ||
-		doc.Get("temperature").Exists() || doc.Get("metadata").Exists() {
+		doc.Get("temperature").Exists() || doc.Get("metadata").Exists() || doc.Get("tools").Exists() {
 		t.Fatalf("removed fields still present: %s", r.GetBody())
 	}
-	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != codexIdentityGPT6 ||
+	if doc.Get("input.0.type").Str != "additional_tools" || doc.Get("input.0.role").Str != "developer" ||
+		!strings.HasPrefix(doc.Get("input.0.id").Str, "at_") ||
+		doc.Get("input.0.tools.0.type").Str != "namespace" || doc.Get("input.0.tools.0.name").Str != "functions" ||
+		doc.Get("input.0.tools.0.tools.0.name").Str != "f" ||
 		doc.Get("input.1.role").Str != "developer" || doc.Get("input.1.content.0.text").Str != "be concise" ||
-		doc.Get("input.2.role").Str != "user" || !strings.Contains(doc.Get("input.2.content.0.text").Str, "<environment_context>") ||
-		doc.Get("input.3.role").Str != "user" || doc.Get("input.3.content.0.text").Str != "hello" {
-		t.Fatalf("synthetic context + instructions -> developer/user input failed: %s", r.GetBody())
+		doc.Get("input.2.role").Str != "user" || doc.Get("input.2.content.0.text").Str != "hello" {
+		t.Fatalf("RLite additional_tools + instructions -> input failed: %s", r.GetBody())
 	}
 	if doc.Get("store").Raw != "false" || doc.Get("stream").Raw != "true" ||
 		doc.Get("tool_choice").Str != "auto" || doc.Get("parallel_tool_calls").Raw != "false" ||
+		doc.Get("reasoning.effort").Str != "high" || doc.Get("reasoning.summary").Str != "auto" ||
+		doc.Get("reasoning.context").Str != "all_turns" ||
+		doc.Get("stream_options").Exists() ||
+		doc.Get("text.verbosity").Str != "low" ||
 		doc.Get("include.0").Str != "reasoning.encrypted_content" {
 		t.Fatalf("default Codex fields missing: %s", r.GetBody())
 	}
 	if doc.Get("client_metadata.session_id").Str != hd["session-id"] ||
 		doc.Get("client_metadata.thread_id").Str != hd["thread-id"] ||
+		doc.Get("client_metadata.root_turn_id").Str != doc.Get("client_metadata.turn_id").Str ||
 		doc.Get("client_metadata.x-codex-window-id").Str != hd["x-codex-window-id"] ||
 		doc.Get("client_metadata.x-codex-turn-metadata").Str != hd["x-codex-turn-metadata"] ||
 		doc.Get("prompt_cache_key").Str != hd["session-id"] {
 		t.Fatalf("metadata correlation mismatch: headers=%v body=%s", hd, r.GetBody())
 	}
 	turnMeta := gjson.Parse(hd["x-codex-turn-metadata"])
-	if turnMeta.Get("request_kind").Str != "turn" || turnMeta.Get("model").Str != "gpt-6-sol" ||
-		turnMeta.Get("reasoning_effort").Str != "high" || turnMeta.Get("sandbox").Str != hostSandbox() ||
+	if turnMeta.Get("request_kind").Str != "turn" || turnMeta.Get("agent_name").Str != "/root" ||
+		turnMeta.Get("root_turn_id").Str != turnMeta.Get("turn_id").Str ||
+		turnMeta.Get("model").Str != "gpt-6-sol" || turnMeta.Get("reasoning_effort").Str != "high" ||
+		!turnMeta.Get("node_repl_auto_review_required").Bool() ||
+		turnMeta.Get("sandbox").Str != hostSandbox() ||
 		turnMeta.Get("turn_started_at_unix_ms").Int() != testNow.UnixMilli() ||
 		len(turnMeta.Get("context_window_id").Str) != 36 {
 		t.Fatalf("turn metadata = %s", hd["x-codex-turn-metadata"])
@@ -376,10 +394,8 @@ func TestExecuteLargeBody(t *testing.T) {
 	head := `{"model":"gpt-6-sol","stream":true,"input":[{"role":"system","content":"s"},{"role":"user","content":"`
 	r := relayed(t, h, execRequest(TypeDevice, ProtocolResponses, head+big+`"}],"temperature":1,"instructions":""}`))
 	doc := gjson.ParseBytes(r.GetBody())
-	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != codexIdentityGPT6 ||
-		doc.Get("input.1.role").Str != "developer" || doc.Get("input.1.content").Str != "s" ||
-		doc.Get("input.2.role").Str != "user" || !strings.Contains(doc.Get("input.2.content.0.text").Str, "<environment_context>") ||
-		len(doc.Get("input.3.content").Str) != len(big) ||
+	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content").Str != "s" ||
+		len(doc.Get("input.1.content").Str) != len(big) ||
 		doc.Get("instructions").Exists() || doc.Get("temperature").Exists() || doc.Get("store").Raw != "false" {
 		t.Fatalf("large body rewrite failed (len %d)", len(r.GetBody()))
 	}

@@ -171,6 +171,20 @@ func TestValidateSettings(t *testing.T) {
 		{`{"originator":null}`, "originator", "type"},
 		{`{"user-agent":"x"}`, "user-agent", "unknown"},
 		{`[1]`, "", "invalid_json"},
+		{`{"session_pool_size":-1}`, "session_pool_size", "minimum"},
+		{`{"session_pool_size":65}`, "session_pool_size", "maximum"},
+		{`{"session_pool_size":1.5}`, "session_pool_size", "type"},
+		{`{"session_pool_size":"4"}`, "session_pool_size", "type"},
+		{`{"session_ttl_minutes":0}`, "session_ttl_minutes", "minimum"},
+		{`{"session_ttl_minutes":4}`, "session_ttl_minutes", "minimum"},
+		{`{"session_ttl_minutes":1441}`, "session_ttl_minutes", "maximum"},
+		{`{"session_ttl_minutes":"240"}`, "session_ttl_minutes", "type"},
+		{`{"turn_pool_size":-1}`, "turn_pool_size", "minimum"},
+		{`{"turn_pool_size":65}`, "turn_pool_size", "maximum"},
+		{`{"turn_pool_size":"5"}`, "turn_pool_size", "type"},
+		{`{"turn_ttl_minutes":0}`, "turn_ttl_minutes", "minimum"},
+		{`{"turn_ttl_minutes":1441}`, "turn_ttl_minutes", "maximum"},
+		{`{"turn_ttl_minutes":"10"}`, "turn_ttl_minutes", "type"},
 	}
 	for _, c := range refused {
 		resp, err := h.ValidateSettings(c.settings, nil)
@@ -188,8 +202,14 @@ func TestValidateSettings(t *testing.T) {
 	// trimmed settings are what the core stores.
 	for ok, normalized := range map[string]string{
 		`{}`: "", `{"user_agent":"","originator":""}`: "", `{"user_agent":"sup2api-codex/0.2.0\tx","originator":"codex_cli_rs"}`: "",
-		`{"user_agent":"UA/1\n","originator":" o\r\n"}`: `{"originator":"o","user_agent":"UA/1"}`,
-		`{"user_agent":" "}`:                            `{"user_agent":""}`,
+		`{"user_agent":"UA/1\n","originator":" o\r\n"}`:       `{"originator":"o","user_agent":"UA/1"}`,
+		`{"user_agent":" "}`:                                  `{"user_agent":""}`,
+		`{"session_pool_size":4,"session_ttl_minutes":240}`:   "",
+		`{"session_pool_size":0,"session_ttl_minutes":5}`:     "",
+		`{"session_pool_size":64,"session_ttl_minutes":1440}`: "",
+		`{"turn_pool_size":5,"turn_ttl_minutes":10}`:          "",
+		`{"turn_pool_size":0,"turn_ttl_minutes":1}`:           "",
+		`{"turn_pool_size":64,"turn_ttl_minutes":1440}`:       "",
 	} {
 		if resp, err := h.ValidateSettings(ok, nil); err != nil || len(resp.GetErrors()) != 0 || resp.GetNormalizedConfigJson() != normalized {
 			t.Errorf("%s: %v %q %v, want normalized %q", ok, resp.GetErrors(), resp.GetNormalizedConfigJson(), err, normalized)
@@ -201,5 +221,29 @@ func TestValidateSettings(t *testing.T) {
 	}
 	if got := p.agent(credentials{}); got != (agent{UserAgent: "UA/1", Originator: "o"}) {
 		t.Fatalf("agent = %+v, want the trimmed settings", got)
+	}
+	if size, ttl := p.settings.Load().sessionPoolValues(); size != 4 || ttl != 240 {
+		t.Fatalf("default sessionPoolValues = (%d, %d), want (4, 240)", size, ttl)
+	}
+	if size, ttl := p.settings.Load().turnPoolValues(); size != 5 || ttl != 10 {
+		t.Fatalf("default turnPoolValues = (%d, %d), want (5, 10)", size, ttl)
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"session_pool_size":8,"session_ttl_minutes":120,"turn_pool_size":7,"turn_ttl_minutes":15}`)}); err != nil {
+		t.Fatalf("configure pool settings: %v", err)
+	}
+	if size, ttl := p.settings.Load().sessionPoolValues(); size != 8 || ttl != 120 {
+		t.Fatalf("custom sessionPoolValues = (%d, %d), want (8, 120)", size, ttl)
+	}
+	if size, ttl := p.settings.Load().turnPoolValues(); size != 7 || ttl != 15 {
+		t.Fatalf("custom turnPoolValues = (%d, %d), want (7, 15)", size, ttl)
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"session_pool_size":0,"turn_pool_size":0}`)}); err != nil {
+		t.Fatalf("configure disabled pool: %v", err)
+	}
+	if size, ttl := p.settings.Load().sessionPoolValues(); size != 0 || ttl != 240 {
+		t.Fatalf("disabled sessionPoolValues = (%d, %d), want (0, 240)", size, ttl)
+	}
+	if size, ttl := p.settings.Load().turnPoolValues(); size != 0 || ttl != 10 {
+		t.Fatalf("disabled turnPoolValues = (%d, %d), want (0, 10)", size, ttl)
 	}
 }

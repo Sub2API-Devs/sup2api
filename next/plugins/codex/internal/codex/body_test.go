@@ -125,7 +125,7 @@ func TestCodexBodyAllocations(t *testing.T) {
 }
 
 func TestHostOSAndTerminalDetection(t *testing.T) {
-	if !strings.HasPrefix(UserAgent, OfficialOriginator+"/"+OfficialVersion+" (") || !strings.Contains(UserAgent, "; ") {
+	if !strings.HasPrefix(UserAgent, OfficialOriginator+"/"+OfficialVersion+" (") || !strings.Contains(UserAgent, "; ") || strings.HasSuffix(UserAgent, " unknown") {
 		t.Fatalf("unexpected default UserAgent = %q", UserAgent)
 	}
 	lookup := func(env map[string]string) func(string) (string, bool) {
@@ -206,15 +206,20 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 	g1T2 := gjson.ParseBytes(b1Turn2)
 	g2 := gjson.ParseBytes(b2)
 
-	// 1. Client's `installation_id`, `session_id`, `thread_id`, `turn_id` are salt-hashed per account:
+	// 1. `installation_id` is fixed per account (client-supplied value ignored, distinct across accounts),
+	//    `session_id`, `thread_id`, `turn_id` are salt-hashed per account:
 	//    - never equal to client's raw IDs,
 	//    - `installation_id`, `session_id`, `thread_id` stay identical across Turn 1 and Turn 2 on acc1,
 	//    - `turn_id` differs between Turn 1 and Turn 2,
 	//    - every ID differs between acc1 and acc2!
 	inst1 := g1.Get("client_metadata.x-codex-installation-id").Str
 	inst2 := g2.Get("client_metadata.x-codex-installation-id").Str
-	if inst1 == "client-local-install-id" || inst1 == acc1.InstallationID || inst1 == inst2 || len(inst1) != 36 {
-		t.Fatalf("salted installation_id mismatch: inst1=%q inst2=%q", inst1, inst2)
+	if inst1 != acc1.InstallationID || inst2 != acc2.InstallationID || inst1 == "client-local-install-id" || inst1 == inst2 {
+		t.Fatalf("fixed installation_id mismatch: inst1=%q (want %q) inst2=%q (want %q)", inst1, acc1.InstallationID, inst2, acc2.InstallationID)
+	}
+	h1T2Inst := g1T2.Get("client_metadata.x-codex-installation-id").Str
+	if h1T2Inst != acc1.InstallationID {
+		t.Fatalf("Turn 2 installation_id = %q, want %q", h1T2Inst, acc1.InstallationID)
 	}
 	if g1T2.Get("client_metadata.x-codex-installation-id").Str != inst1 ||
 		h1Turn2["session-id"] != h1["session-id"] ||
@@ -297,6 +302,26 @@ func TestClientMetadataPreservesFieldsWhileIsolatingAccountIDs(t *testing.T) {
 	if gjson.GetBytes(bLite, "client_metadata.x-openai-internal-codex-responses-lite").Exists() {
 		t.Fatalf("x-openai-internal-codex-responses-lite leaked into outbound client_metadata: %s", bLite)
 	}
+
+	// 5. Varying inbound `x-codex-installation-id` across different API keys MUST keep outbound
+	//    `installation_id` strictly equal to the account's fixed InstallationID.
+	altInstBody := []byte(`{
+		"model": "gpt-6-sol",
+		"input": "hello",
+		"client_metadata": {
+			"x-codex-installation-id": "another-client-inst-999"
+		}
+	}`)
+	hAlt, bAlt, err := p.buildResponsesPayload(acc1, 10, 999, altInstBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gjson.GetBytes(bAlt, "client_metadata.x-codex-installation-id").Str; got != acc1.InstallationID {
+		t.Fatalf("alt apiKey outbound client_metadata installation_id = %q, want %q", got, acc1.InstallationID)
+	}
+	if got := gjson.Parse(hAlt["x-codex-turn-metadata"]).Get("installation_id").Str; got != acc1.InstallationID {
+		t.Fatalf("alt apiKey turn_metadata installation_id = %q, want %q", got, acc1.InstallationID)
+	}
 }
 
 func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testing.T) {
@@ -318,6 +343,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 	baseText := "Base Codex instructions"
 	rawBaseMsgID := "msg_" + threadContentUUIDv5(rawRootThread, []byte(baseText))
 	serverEncryptedID := "rs_019ab73f-f0fa-7bbb-8ccc-ddddeeeeffff"
+	validFernetBlob := "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y"
 
 	// 1. Root session turn (session_id == thread_id, root_turn_id == turn_id, input UUIDv5 + UUIDv7 + encrypted_content).
 	rootReq := []byte(`{
@@ -326,7 +352,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 		"input": [
 			{"id":"` + rawBaseMsgID + `","type":"message","role":"developer","content":[{"type":"input_text","text":"` + baseText + `"}]},
 			{"id":"msg_` + rawUserMsgUUID + `","type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]},
-			{"id":"` + serverEncryptedID + `","type":"reasoning","summary":[],"encrypted_content":"ciphertext-blob"}
+			{"id":"` + serverEncryptedID + `","type":"reasoning","summary":[],"encrypted_content":"` + validFernetBlob + `"}
 		],
 		"client_metadata": {
 			"x-codex-installation-id": "550e8400-e29b-41d4-a716-446655440000",
@@ -371,12 +397,13 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 	if got := gRoot.Get("input.0.id").Str; got != wantBaseMsgID {
 		t.Fatalf("input[0].id = %q, want recomputed UUIDv5 %q", got, wantBaseMsgID)
 	}
-	// User `input[1].id` salted as UUIDv7 preserving timestamp prefix, while `input[2].id` (encrypted_content) is untouched!
+	// User `input[1].id` salted as UUIDv7 preserving timestamp prefix; `input[2]` (`reasoning` with `encrypted_content`)
+	// strips outer `id` (avoiding `400 invalid_encrypted_content` when downstream relays rewrite `rs_*`) while preserving `encrypted_content`!
 	if got := gRoot.Get("input.1.id").Str; !strings.HasPrefix(got, "msg_019ab73f-f0f5-7") || got == "msg_"+rawUserMsgUUID {
 		t.Fatalf("input[1].id = %q, want salted UUIDv7", got)
 	}
-	if got := gRoot.Get("input.2.id").Str; got != serverEncryptedID {
-		t.Fatalf("encrypted_content item id was mutated: got %q, want %q", got, serverEncryptedID)
+	if gRoot.Get("input.2.id").Exists() || gRoot.Get("input.2.encrypted_content").Str != validFernetBlob {
+		t.Fatalf("reasoning replay item sanitization failed: %s", gRoot.Get("input.2").Raw)
 	}
 
 	// 2. Child SubAgent spawned from Root:
@@ -491,24 +518,44 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		wantSandbox string
 	}{
 		{
-			ua:          "codex_cli_rs/0.172.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+			ua:          "codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
 			wantSandbox: "windows",
 		},
 		{
-			ua:          "codex_cli_rs/0.172.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.172.0 (Arch Linux rolling; x86_64) kitty",
+			ua:          "codex_cli_rs/0.173.0 (Arch Linux rolling; x86_64) kitty",
 			clientSB:    "windows",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.172.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			clientSB:    "windows_elevated",
+			wantSandbox: "landlock",
+		},
+		{
+			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			clientSB:    "seccomp",
+			wantSandbox: "landlock",
+		},
+		{
+			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			clientSB:    "bwrap",
+			wantSandbox: "seatbelt",
+		},
+		{
+			ua:          "codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) powershell",
+			clientSB:    "windows_elevated",
+			wantSandbox: "windows_elevated",
+		},
+		{
+			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
 			clientSB:    "none",
 			wantSandbox: "none",
 		},

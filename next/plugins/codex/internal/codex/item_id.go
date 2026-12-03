@@ -22,19 +22,31 @@ const maxResponsesItemIDLen = 64
 //     item's official prefix (`msg_input_<uuidv7>`, `msg_<uuidv5>`,
 //     `at_<uuidv5>`, `cu_<uuidv7>`).
 //   - Server/replay items (`assistant` messages, `reasoning`, `function_call`,
-//     `custom_tool_call`, `web_search_call`, etc.): valid official IDs are
-//     kept untouched, while fabricated, wrong-prefix, unencrypted `rs_*`, or
-//     overlong (`> 64`) IDs are stripped so `store: false` requests never 400
-//     or 404 upstream.
+//     `custom_tool_call`, `web_search_call`, etc.):
+//   - On `reasoning` items, outer `id` is always stripped because `store: false`
+//     never looks up server-stored `rs_*` items and OpenAI recovers the
+//     authoritative `item_id` directly from inside the Fernet `encrypted_content`
+//     token (keeping outer `id` only triggers `400 invalid_encrypted_content`
+//     when a downstream relay rewrites or mismatches `rs_*` IDs); foreign or
+//     malformed `encrypted_content` is also stripped while ensuring `summary`
+//     is a valid JSON array.
+//   - On other server items, valid official IDs are kept untouched while
+//     fabricated, wrong-prefix, or overlong (`> 64`) IDs are stripped.
 func rewriteInputItemID(d *jsonedit.Doc, src []byte, item gjson.Result, idx int, ids turnIdentity) {
 	if !item.IsObject() {
 		return
+	}
+	if ptTurn := item.Get("internal_chat_message_metadata_passthrough.turn_id"); ptTurn.Type == gjson.String {
+		if rawTurn := strings.TrimSpace(ptTurn.Str); rawTurn != "" {
+			saltedTurn := saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, rawTurn, 0, ids.NowMs)
+			d.Replace(ptTurn, []byte(strconv.Quote(saltedTurn)))
+		}
 	}
 	if shouldStripNonPairCallID(item) && item.Get("call_id").Exists() {
 		d.Object(item).Delete("call_id")
 	}
 	if !isClientAllocatedInputItem(item) {
-		sanitizeReplayItemID(d, item)
+		sanitizeReplayItem(d, item)
 		return
 	}
 
@@ -94,7 +106,14 @@ func matchOfficialClientItemID(item gjson.Result, raw string) (prefix, uuidPart 
 	if !validUUID || (v != 4 && v != 5 && v != 7) {
 		return "", "", 0, false
 	}
-	switch item.Get("type").Str {
+	typ := item.Get("type").Str
+	if wantPfx := toolOutputItemPrefix(typ); wantPfx != "" {
+		if p != wantPfx {
+			return "", "", 0, false
+		}
+		return p, rest, v, true
+	}
+	switch typ {
 	case "additional_tools":
 		if p != "at_" {
 			return "", "", 0, false
@@ -123,7 +142,11 @@ func matchOfficialClientItemID(item gjson.Result, raw string) (prefix, uuidPart 
 }
 
 func saltedNonStandardClientItemID(item gjson.Result, rawID string, ids turnIdentity) string {
-	switch item.Get("type").Str {
+	typ := item.Get("type").Str
+	if pfx := toolOutputItemPrefix(typ); pfx != "" {
+		return pfx + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, pfx+"id:"+rawID, 0, ids.NowMs)
+	}
+	switch typ {
 	case "additional_tools":
 		return "at_" + saltedUUIDv5(ids.Salt, ids.ApiKeyID, "at_id:"+rawID)
 	case "configuration_update":
@@ -139,7 +162,11 @@ func saltedNonStandardClientItemID(item gjson.Result, rawID string, ids turnIden
 	return ""
 }
 
-func sanitizeReplayItemID(d *jsonedit.Doc, item gjson.Result) {
+func sanitizeReplayItem(d *jsonedit.Doc, item gjson.Result) {
+	if strings.TrimSpace(item.Get("type").Str) == "reasoning" {
+		sanitizeReasoningReplayItem(d, item)
+		return
+	}
 	idRes := item.Get("id")
 	if !idRes.Exists() {
 		return
@@ -153,6 +180,39 @@ func sanitizeReplayItemID(d *jsonedit.Doc, item gjson.Result) {
 	}
 }
 
+func sanitizeReasoningReplayItem(d *jsonedit.Doc, item gjson.Result) {
+	obj := d.Object(item)
+	if item.Get("id").Exists() {
+		obj.Delete("id")
+	}
+	if enc := item.Get("encrypted_content"); enc.Exists() {
+		if enc.Type != gjson.String || !isValidOpenAIEncryptedContent(strings.TrimSpace(enc.Str)) {
+			obj.Delete("encrypted_content")
+		}
+	}
+	if sum := item.Get("summary"); !sum.IsArray() {
+		obj.Set("summary", []byte("[]"))
+	}
+}
+
+// isValidOpenAIEncryptedContent validates that `s` is an OpenAI Fernet token
+// (`0x80` version byte + 64-bit big-endian timestamp -> `"gAAAA..."` base64/base64url),
+// filtering out empty strings and foreign provider thinking signatures (e.g.
+// Anthropic protobuf `Eqgf...`, `sup2api-anthropic-thinking-v1:...`, or Volcengine blobs).
+func isValidOpenAIEncryptedContent(s string) bool {
+	if len(s) < 64 || !strings.HasPrefix(s, "gAAAA") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' && c != '+' && c != '/' && c != '=' {
+			return false
+		}
+	}
+	return true
+}
+
 func shouldStripReplayItemID(item gjson.Result, id string) bool {
 	if id == "" || len(id) > maxResponsesItemIDLen {
 		return true
@@ -162,17 +222,7 @@ func shouldStripReplayItemID(item gjson.Result, id string) bool {
 	case "", "message":
 		return !strings.HasPrefix(id, "msg")
 	case "reasoning":
-		if !strings.HasPrefix(id, "rs") {
-			return true
-		}
-		enc := item.Get("encrypted_content")
-		if !enc.Exists() || enc.Type == gjson.Null {
-			return true
-		}
-		if enc.Type == gjson.String && strings.TrimSpace(enc.Str) == "" {
-			return true
-		}
-		return false
+		return true
 	case "function_call",
 		"tool_call",
 		"local_shell_call",
