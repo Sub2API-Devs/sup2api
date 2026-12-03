@@ -1,0 +1,245 @@
+syntax = "proto3";
+
+package sub2api.ir.v1;
+
+import "sub2api/ir/v1/common.proto";
+import "sub2api/ir/v1/request.proto";
+
+option go_package = "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1;irv1";
+
+// Event is one step of a reply. A reply is a sequence of events, the same
+// for a streamed and a complete answer.
+//
+// Invariants (the core checks them; a converter breaking one has failed):
+//  - seq starts at 1 and grows by one, across batches;
+//  - blocks are sequential: at most one is open, a block_stop ends it before
+//    the next block_start;
+//  - delta, citation and image_data name the open block; signature and
+//    sealed may name any started block;
+//  - exactly one of finish and error ends the reply, as its last event.
+message Event {
+  oneof kind {
+    Start start = 1;
+    BlockStart block_start = 2;
+    Delta delta = 3;
+    Signature signature = 4;
+    Sealed sealed = 5;
+    Citation citation = 6;
+    Search search = 7;
+    ImageData image_data = 8;
+    BlockStop block_stop = 9;
+    Usage usage = 10;
+    Facts facts = 11;
+    Finish finish = 12;
+    Error error = 13;
+    Alive alive = 14;
+  }
+  uint64 seq = 15;
+}
+
+// EventBatch carries events in order; how they are batched means nothing.
+message EventBatch {
+  repeated Event events = 1;
+}
+
+// Start opens a reply.
+message Start {
+  string id = 1;
+  string model = 2;
+  // Unix seconds, 0 when unknown.
+  int64 created = 3;
+  // The input side of the usage, when the upstream gives it up front.
+  optional Usage usage_in = 4;
+}
+
+message BlockStart {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_TEXT = 1;
+    TYPE_THINKING = 2;
+    TYPE_TOOL_CALL = 3;
+    TYPE_REFUSAL = 4;
+    // Its content comes in image_data events.
+    TYPE_IMAGE = 5;
+    TYPE_SEARCH = 6;
+    // Anything else, in raw_json (a server tool block); a writer drops it
+    // and records the loss.
+    TYPE_OPAQUE = 7;
+  }
+  // Blocks are numbered from 0 in order of appearance.
+  uint32 index = 1;
+  Type type = 2;
+  // A tool call's id, name and kind.
+  string call_id = 3;
+  string name = 4;
+  ToolKind tool_kind = 5;
+  // The upstream's id of the block; opaque.
+  string upstream_id = 6;
+  // A signature known when the block starts (a tool call's: a writer may
+  // have to carry it in the call's id). One that comes later is a signature
+  // event.
+  optional bytes signature = 7;
+  Signer signed_by = 8;
+  // An opaque block as the upstream sent it.
+  bytes raw_json = 9;
+  // Where the block sits in the upstream's reply ("output[2]").
+  string src = 10;
+}
+
+// Delta appends to the open block.
+message Delta {
+  uint32 index = 1;
+  oneof content {
+    string text = 2;
+    string thinking = 3;
+    // Tool arguments: JSON for a function, free-form input for a custom tool.
+    string args = 4;
+  }
+}
+
+// Signature is the upstream's reasoning signature of a block, as issued; a
+// later one replaces an earlier one.
+message Signature {
+  uint32 index = 1;
+  bytes value = 2;
+  // Set by the core; what a reader put there is replaced.
+  Signer signed_by = 3;
+}
+
+// Sealed is reasoning of a block in a form only its upstream can read.
+message Sealed {
+  uint32 index = 1;
+  // As the upstream sent it: JSON.
+  bytes raw = 2;
+  // The family that sealed it.
+  string sealed_by = 3;
+}
+
+// Citation is a url citation of a text block. start and end are character
+// offsets into the block's text, both 0 when the upstream gives none.
+message Citation {
+  uint32 index = 1;
+  string url = 2;
+  string title = 3;
+  int64 start = 4;
+  int64 end = 5;
+}
+
+// Search is a web search the upstream ran.
+message Search {
+  message Hit {
+    string title = 1;
+    string url = 2;
+    string page_age = 3;
+    bool cited = 4;
+  }
+  string query = 1;
+  repeated Hit hits = 2;
+}
+
+// ImageData is content of an image block; a large image may come in several,
+// the last one final.
+message ImageData {
+  uint32 index = 1;
+  string media_type = 2;
+  bytes data = 3;
+  bool final = 4;
+}
+
+message BlockStop {
+  uint32 index = 1;
+}
+
+// Usage is the token usage so far, in OpenAI terms: input includes the
+// cached tokens and output the reasoning tokens. It is cumulative, a later
+// one replaces an earlier one. It is what the client is told; billing reads
+// the upstream's own answer, not this.
+message Usage {
+  int64 input_tokens = 1;
+  // Of input: read from the cache.
+  int64 cache_read_tokens = 2;
+  // Of input: written to the 5 minute and to the 1 hour cache.
+  int64 cache_write_5m_tokens = 3;
+  int64 cache_write_1h_tokens = 4;
+  int64 output_tokens = 5;
+  // Of output: reasoning.
+  int64 reasoning_tokens = 6;
+  // "estimated" of a draft that was never released.
+  reserved 7;
+}
+
+// Facts are what the upstream says about how it served the request.
+message Facts {
+  string served_model = 1;
+  string upstream = 2;
+  string request_id = 3;
+  string tier = 4;
+  string raw_stop = 5;
+  bytes detail_json = 6;
+}
+
+// Finish ends a reply the model completed.
+message Finish {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // A natural end, a stop sequence or a pause.
+    REASON_STOP = 1;
+    // The output or context limit.
+    REASON_LENGTH = 2;
+    // Stopped to call tools. The core turns REASON_STOP into it when the
+    // reply has a tool call.
+    REASON_TOOL = 3;
+    // A content filter or a refusal.
+    REASON_FILTER = 4;
+  }
+  Reason reason = 1;
+  // An Anthropic upstream's stop_reason in its own word (end_turn,
+  // pause_turn, model_context_window_exceeded, ...); empty for another
+  // upstream. An Anthropic writer writes it back.
+  string anthropic = 2;
+  // The stop sequence that matched, if any.
+  string stop_sequence = 3;
+  // The upstream's own reason, for logs and losses.
+  string raw = 4;
+}
+
+// Error ends a reply the upstream failed, or stands for an error answer.
+message Error {
+  // A label for status; the retry loop goes by status and retryable.
+  enum Class {
+    CLASS_UNSPECIFIED = 0;
+    CLASS_INVALID_REQUEST = 1;
+    CLASS_AUTH = 2;
+    CLASS_PERMISSION = 3;
+    CLASS_NOT_FOUND = 4;
+    CLASS_CONTEXT_TOO_LONG = 5;
+    CLASS_REQUEST_TOO_LARGE = 6;
+    CLASS_RATE_LIMIT = 7;
+    CLASS_OVERLOADED = 8;
+    CLASS_CONTENT_FILTERED = 9;
+    CLASS_SIGNATURE_REJECTED = 10;
+    CLASS_EMPTY_REPLY = 11;
+    CLASS_TIMEOUT = 12;
+    CLASS_UPSTREAM = 13;
+  }
+  Class class = 1;
+  // The status the retry loop acts on (failover, cooldown); 0 when unknown.
+  int32 status = 2;
+  // The status rendered to the client; 0 means status.
+  int32 client_status = 3;
+  string code = 4;
+  // The upstream's error type in its own word, when it is one of its
+  // protocol's.
+  string type = 5;
+  string message = 6;
+  // Another attempt may succeed; only acted on before the first content.
+  bool retryable = 7;
+  optional int64 retry_after_ms = 8;
+  optional int64 resets_at_unix = 9;
+  bytes raw_json = 10;
+  string request_id = 11;
+}
+
+// Alive keeps the reply open; the core sends the client protocol's
+// heartbeat.
+message Alive {}
