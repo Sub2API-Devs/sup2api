@@ -10,12 +10,7 @@ import (
 
 // Encoder writes one reply as wire events, numbering them from 1. The zero
 // value is ready to use.
-type Encoder struct {
-	// Family is the family of the upstream the reply came from: the family
-	// of the signers of its signatures.
-	Family string
-	seq    uint64
-}
+type Encoder struct{ seq uint64 }
 
 // Encode writes deltas as events. Most deltas are one event; a block that
 // starts with content (an image, a block of a complete reply) is several.
@@ -46,11 +41,16 @@ func (e *Encoder) add(out []*irv1.Event, ev *irv1.Event) []*irv1.Event {
 	return append(out, ev)
 }
 
-func (e *Encoder) signer(binding string) *irv1.Signer {
-	if e.Family == "" && binding == "" {
+// encodeSigner and decodeSigner map who issued a signature; nobody is nil.
+func encodeSigner(s canon.Signer) *irv1.Signer {
+	if s == (canon.Signer{}) {
 		return nil
 	}
-	return &irv1.Signer{Family: e.Family, Binding: binding}
+	return &irv1.Signer{Family: s.Family, Binding: s.Binding}
+}
+
+func decodeSigner(w *irv1.Signer) canon.Signer {
+	return canon.Signer{Family: w.GetFamily(), Binding: w.GetBinding()}
 }
 
 func (e *Encoder) delta(out []*irv1.Event, d *canon.Delta) []*irv1.Event {
@@ -75,7 +75,7 @@ func (e *Encoder) delta(out []*irv1.Event, d *canon.Delta) []*irv1.Event {
 	case canon.DeltaArgs:
 		return e.add(out, &irv1.Event{Kind: &irv1.Event_Delta{Delta: &irv1.Delta{Index: i, Content: &irv1.Delta_Args{Args: d.Text}}}})
 	case canon.DeltaReasoningState:
-		return e.add(out, &irv1.Event{Kind: &irv1.Event_Signature{Signature: &irv1.Signature{Index: i, Value: []byte(d.Text), SignedBy: e.signer(d.SignedBy)}}})
+		return e.add(out, &irv1.Event{Kind: &irv1.Event_Signature{Signature: &irv1.Signature{Index: i, Value: []byte(d.Text), SignedBy: encodeSigner(d.SignedBy)}}})
 	case canon.DeltaSealed:
 		return e.add(out, &irv1.Event{Kind: &irv1.Event_Sealed{Sealed: &irv1.Sealed{Index: i, Raw: d.Sealed, SealedBy: d.SealedBy}}})
 	case canon.DeltaCitation:
@@ -101,7 +101,7 @@ func (e *Encoder) block(out []*irv1.Event, i uint32, b *canon.Block) []*irv1.Eve
 		start.ToolKind = toolKinds.wire(b.ToolKind)
 	}
 	if b.Signature != "" {
-		start.Signature, start.SignedBy = []byte(b.Signature), e.signer(b.SignedBy)
+		start.Signature, start.SignedBy = []byte(b.Signature), encodeSigner(b.SignedBy)
 	}
 	out = e.add(out, &irv1.Event{Kind: &irv1.Event_BlockStart{BlockStart: start}})
 	switch {
@@ -223,7 +223,7 @@ func (d *Decoder) event(out []canon.Delta, ev *irv1.Event) ([]canon.Delta, error
 		}
 	case *irv1.Event_Signature:
 		s := k.Signature
-		out = append(out, canon.Delta{Op: canon.DeltaReasoningState, Index: int(s.GetIndex()), Text: string(s.GetValue()), SignedBy: s.GetSignedBy().GetBinding()})
+		out = append(out, canon.Delta{Op: canon.DeltaReasoningState, Index: int(s.GetIndex()), Text: string(s.GetValue()), SignedBy: decodeSigner(s.GetSignedBy())})
 	case *irv1.Event_Sealed:
 		out = append(out, canon.Delta{Op: canon.DeltaSealed, Index: int(k.Sealed.GetIndex()), Sealed: k.Sealed.GetRaw(), SealedBy: k.Sealed.GetSealedBy()})
 	case *irv1.Event_Citation:
@@ -255,10 +255,8 @@ func (d *Decoder) blockStart(out []canon.Delta, s *irv1.BlockStart) ([]canon.Del
 	if !ok {
 		kind = canon.BlockOpaque
 	}
-	b := &canon.Block{Kind: kind, ToolID: s.GetCallId(), ToolName: s.GetName(), Raw: s.GetRawJson(), Src: s.GetSrc(), Signature: string(s.GetSignature())}
-	if b.Signature != "" {
-		b.SignedBy = s.GetSignedBy().GetBinding()
-	}
+	b := &canon.Block{Kind: kind, ToolID: s.GetCallId(), ToolName: s.GetName(), Raw: s.GetRawJson(), Src: s.GetSrc(),
+		Signature: string(s.GetSignature()), SignedBy: decodeSigner(s.GetSignedBy())}
 	if kind == canon.BlockToolCall {
 		if b.ToolKind, ok = toolKinds.canon(s.GetToolKind()); !ok || b.ToolKind == canon.ToolWebSearch {
 			return out, fmt.Errorf("irwire: block %d: a tool call is a function or a custom call", s.GetIndex())

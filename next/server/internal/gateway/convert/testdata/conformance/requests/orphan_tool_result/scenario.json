@@ -17,65 +17,20 @@
   ],
   "known_gaps": [
     {
-      "pair": "[ao]*~openai.chat",
-      "check": "validate",
-      "rules": [
-        "chat_orphan_result"
-      ],
-      "reason": "The chat builder writes an orphan tool message as it is; the upstream rejects a tool message that answers no tool_call.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
-    },
-    {
-      "pair": "[ao]*~openai.responses",
+      "pair": "openai.chat~openai.responses",
       "check": "validate",
       "rules": [
         "responses_orphan_output"
       ],
-      "reason": "The responses builder (and the hand-written chat -> responses converter) writes an orphan function_call_output as it is; the upstream rejects an output without its call.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
+      "reason": "The hand-written chat -> responses converter does not go through the IR, so the normalize rules do not reach it: it writes an orphan function_call_output as it is.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
     },
     {
-      "pair": "[ao]*~openai.*",
+      "pair": "openai.chat~openai.responses",
       "check": "losses",
       "today": [],
-      "reason": "The orphan result goes upstream unchanged, so no loss is reported.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
-    },
-    {
-      "pair": "openai.*~anthropic.messages",
-      "check": "losses",
-      "today": [
-        "tool"
-      ],
-      "reason": "The Anthropic builder drops an orphan result as a tool loss instead of keeping its content as text.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
-    },
-    {
-      "pair": "gemini.*~*",
-      "check": "losses",
-      "today": [
-        "tool"
-      ],
-      "reason": "A Gemini functionResponse that follows no functionCall is kept in the parsed request (IR), and left out before the builders as the tool loss it always was (leaveOut): Gemini pairs responses with calls by name, so the result has no call id a target could stand it on.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
-    },
-    {
-      "pair": "openai.*~anthropic.messages",
-      "check": "contains",
-      "missing": [
-        "18C, cloudy"
-      ],
-      "reason": "The Anthropic builder drops an orphan result, content and all.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
-    },
-    {
-      "pair": "gemini.*~*",
-      "check": "contains",
-      "missing": [
-        "18C, cloudy"
-      ],
-      "reason": "The orphan functionResponse of a Gemini client is left out before the builders, content and all.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
+      "reason": "The hand-written chat -> responses converter sends the orphan result upstream unchanged, so no loss is reported.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
     }
   ]
 }
