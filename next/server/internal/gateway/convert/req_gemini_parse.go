@@ -75,7 +75,7 @@ func parseGeminiRequest(body []byte, l *losses) (*canonReq, error) {
 		return nil, err
 	}
 	camelize(in)
-	p := &geminiParser{c: &canonReq{}, l: l}
+	p := &geminiParser{c: &canonReq{platform: platformGemini}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
@@ -199,10 +199,21 @@ func (p *geminiParser) turn(parts []any, path string, turn int, model bool) erro
 		if err != nil {
 			return err
 		}
+		sig, signed := o["thoughtSignature"]
+		delete(o, "thoughtSignature")
 		part, ok, err := p.part(o, pp, turn, j, model)
+		if ok && signed {
+			part.signature, _ = sig.(string)
+			part.sigPath = pp + ".thoughtSignature"
+		}
 		switch {
 		case err != nil:
 			return err
+		case !ok && signed:
+			// The signature of a part left out (an empty text part is how
+			// Gemini sends one alone) stays, as reasoning history.
+			s, _ := sig.(string)
+			cur = append(cur, thinkingPart(pp+".thoughtSignature", "", s))
 		case !ok:
 		case part.kind == partToolResult:
 			flush()
@@ -215,16 +226,12 @@ func (p *geminiParser) turn(parts []any, path string, turn int, model bool) erro
 	return nil
 }
 
-// part reads one part; ok is false for a part left out. Thoughts and
-// thought signatures are reasoning history, dropped (CONVERT-MATRIX §3.2).
+// part reads one part; ok is false for a part left out. A thought is
+// reasoning history, a thinking part.
 func (p *geminiParser) part(o jobject, path string, turn, index int, model bool) (canonPart, bool, error) {
-	if _, ok := o["thoughtSignature"]; ok {
-		p.l.add(LossReasoning, path+".thoughtSignature")
-		delete(o, "thoughtSignature")
-	}
 	if o["thought"] == true {
-		p.l.add(LossReasoning, path)
-		return canonPart{}, false, nil
+		text, _ := o["text"].(string)
+		return thinkingPart(path, text, ""), true, nil
 	}
 	delete(o, "thought")
 	has := func(k string) bool { _, ok := o[k]; return ok }
@@ -368,8 +375,7 @@ func (p *geminiParser) functionResponse(o jobject, path string) (canonPart, bool
 	r := &canonResult{}
 	var ok bool
 	if r.id, ok = p.answer(id, name); !ok {
-		p.l.add(LossTool, path)
-		return canonPart{}, false, nil
+		r.id, r.unanswering = id, true
 	}
 	text, isError := functionResponseText(fr["response"])
 	r.parts = []canonPart{textPart(text, fp+".response")}
@@ -504,9 +510,10 @@ func (p *geminiParser) genMember(k string, v any, path string) (err error) {
 	case "responseMimeType", "responseSchema", "responseJsonSchema":
 		// responseFormat
 	default:
-		// logprobs, mediaResolution, speechConfig, ... unless off
+		// logprobs, mediaResolution, speechConfig, ... unless off: only a
+		// Gemini upstream takes them.
 		if v != false && !isEmpty(v) {
-			p.l.add(LossOther, path)
+			c.param(path, path, v)
 		}
 	}
 	return err

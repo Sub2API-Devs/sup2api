@@ -176,7 +176,11 @@ type BlockKind uint8 // Text | Reasoning | ToolCall | Refusal | Image | Opaque�
 type Block struct {
 	Kind        BlockKind
 	Text        string     // 文本 / 推理摘要 / 拒绝
-	HasState    bool       // Reasoning：上游带了签名或加密推理（不跨协议携带，writer 记 reasoning 损失）
+	Signature   string     // 上游自己的推理签名原文（Gemini thoughtSignature、Anthropic thinking.signature）
+	SignedBy    string     // 签发该签名的账号的 gts1 binding；由转换器在 reader 交回后填，reader 不填
+	Sealed      json.RawMessage // 只有上游自己能读的推理原文（redacted_thinking、带 encrypted_content 的 reasoning item）
+	SealedBy    string     // 封存它的平台（anthropic | openai）
+	// 签名与封存推理不跨平台携带：writer 带不走时记 reasoning 损失（Block.hasState）
 	ToolID      string
 	ToolName    string
 	ToolKind    string     // function | custom
@@ -186,8 +190,13 @@ type Block struct {
 	Raw         json.RawMessage // Opaque：原样保留，writer 决定丢弃并记损失
 	Src         string          // 块在上游回复里的位置（不带 "response." 前缀，如 "output[2]"、"content[1]"），响应侧损失路径用它
 }
-type FinishReason uint8 // Stop | ToolUse | Length | Filter | Pause | Error
-type Finish struct{ Reason FinishReason; Raw, StopSequence string }
+type FinishReason uint8 // Stop | ToolUse | Length | Filter（四值；上游失败一律走 DeltaError，不借用结束原因）
+type Finish struct {
+	Reason       FinishReason
+	Anthropic    string // Anthropic 上游的 stop_reason 原词（pause_turn 记为 Stop + 原词）；其他上游为空
+	Raw          string // 上游原词，只用于日志和损失
+	StopSequence string
+}
 type Usage struct {
 	Set                                   bool
 	Input                                 int64 // 含缓存（OpenAI/Gemini 口径）
@@ -198,10 +207,13 @@ type Usage struct {
 
 // 流式增量
 type Delta struct {
-	Op     DeltaOp // Start | BlockStart | Text | Reasoning | ReasoningState | Args | Citation | BlockStop | Usage | Finish | Error
+	Op     DeltaOp // Start | BlockStart | Text | Reasoning | ReasoningState | Sealed | Args | Citation | BlockStop | Usage | Finish | Error
 	Index  int     // 块序号（按出现顺序从 0 起）
 	Block  *Block  // BlockStart：Kind、ToolID、ToolName、ToolKind
-	Text   string  // Text / Reasoning / Args 的增量
+	Text   string  // Text / Reasoning / Args 的增量；ReasoningState 的签名
+	SignedBy string          // ReasoningState：同 Block.SignedBy
+	Sealed   json.RawMessage // Sealed：同 Block.Sealed
+	SealedBy string
 	Cite   *Citation
 	Usage  *Usage  // 累计值，后到的覆盖先到的
 	Finish *Finish
@@ -231,7 +243,7 @@ type Writer interface {
 ### 3.2 推理跨协议（参考 new-api，D8）
 
 - **响应侧只传文本**：上游的推理文本按客户端协议输出（chat `reasoning_content`、responses reasoning 项的 `summary`、anthropic thinking 块、gemini `thought: true` 部件）。上游的签名（Anthropic `signature`、`redacted_thinking.data`、Gemini `thoughtSignature`）和 OpenAI `encrypted_content` **不**带给客户端，记一条响应侧 `reasoning` 损失。anthropic writer 写 thinking 块时不带 `signature` 字段（与 new-api 一致）；responses writer 的 reasoning 项不带 `encrypted_content`。例外：Anthropic 客户端经 Gemini 账号时，Gemini 的 `thoughtSignature` 编成 gts1 值带给客户端（§9.10），不记损失。
-- **请求侧丢弃别家推理**：客户端历史里的推理（chat `reasoning_content`、responses reasoning 项、anthropic thinking/redacted_thinking、gemini thought 部件与 `thoughtSignature`）到另一家上游时一律丢弃，记 `reasoning` 损失。
+- **请求侧丢弃别家推理**：客户端历史里的推理（chat `reasoning_content`、responses reasoning 项、anthropic thinking/redacted_thinking、gemini thought 部件与 `thoughtSignature`）到另一家上游时一律丢弃，记 `reasoning` 损失。解析器只负责读：这些都读进请求 IR 的 thinking 部件（文字、签名、封存原文）与部件上的 `signature`；丢弃发生在 build 之前的 `leaveOut`，损失记在客户端原路径。IR 因此保有客户端发来的全部推理历史，供将来能写回的 builder（同平台且签发方相同）和线格式使用。
 - **不做信封、不做原生清理**：sup2api 不生成任何 `sup2api-` 推理信封（现有 `sup2api-anthropic-thinking-v1:` 停止生成）；原生路由不扫描、不改写请求。对话从转换路由换到原生账号时，客户端带回的无签名 thinking 等由原生上游自行处理（可能 400），靠粘性会话把对话留在同一账号（new-api 靠渠道亲和）。例外：gts1 值（§9.10）在发往非 Gemini 上游前清洗掉。
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
 - **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
@@ -516,7 +528,7 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 **响应侧**（`anthropicWriter`，只在网关给了 binding 时，即 Anthropic Messages 客户端经 Gemini 账号）：函数调用的签名编进 `tool_use.id`（流式在 `content_block_start` 就有，reader 的 `emitBlock` 让工具块的开始就带签名）；thought 部件的签名写在 thinking 块的 `signature`（流式为块结束前的 `signature_delta`）；text 部件的签名放进紧跟在该文本块后面的空 thinking 块（`{"type":"thinking","thinking":"","signature":"gts1..."}`）。这些签名不再记 reasoning 损失。图片等 Anthropic 写不出的块上的签名照旧丢弃。
 
-**请求侧**（`parseAnthropicRequest` → `buildGeminiRequest`）：空 thinking 块的 gts1 签名紧跟在文本块后面时放回那个文本部件；否则放到下一个部件，下一个已有签名或后面没有部件时放到前一个部件（`gts1Placer`，同 new-api）；这样的空块不记损失。有文字的 thinking 块照旧作为推理历史丢弃（§3.2），签名随之丢弃。`buildGeminiRequest` 还原工具调用与结果的 id；签名的 binding 等于这次账号的 binding 才回放，否则（换了账号、密钥变了）丢弃，由旁路值兜底。
+**请求侧**（`parseAnthropicRequest` → `buildGeminiRequest`）：空 thinking 块的 gts1 签名紧跟在文本块后面时放回那个文本部件；否则放到下一个部件，下一个已有签名或后面没有部件时放到前一个部件（`gts1Placer`，同 new-api）；这样的空块不记损失。有文字的 thinking 块是推理历史：解析器读成 thinking 部件（文字、签名、封存原文都保留在请求 IR 里），内置的 builder 都写不回去，由 `leaveOut` 在 build 之前按原路径记 reasoning 损失后去掉（§3.2），签名随之丢弃。`buildGeminiRequest` 还原工具调用与结果的 id；签名的 binding 等于这次账号的 binding 才回放，否则（换了账号、密钥变了）丢弃，由旁路值兜底。
 
 **被拒重试**：Gemini 回 400 且错误信息说签名无效（`Corrupted thought signature.`、`Thought signature is not valid`、`...thought_signature` 字段无效；“缺少签名”不算）时，网关在同一账号上不回放任何签名重发一次（`gateway/gts1.go` `retryRejectedSignature`，走 §141.2 的 `recovering`，CONTRACTS §141.6），不分类、不冷却、不换号；第二次的结果就是这次尝试的结果。
 

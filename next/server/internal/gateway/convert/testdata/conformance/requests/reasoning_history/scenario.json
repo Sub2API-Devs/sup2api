@@ -1,5 +1,10 @@
 {
-  "note": "Reasoning is on and an earlier assistant turn carries its reasoning, in each protocol's own form (signed or encrypted where the protocol has that). Reasoning state never crosses protocol families (IR v1 §B.5), so every pair reports a reasoning loss; that is the expected result, not a gap.",
+  "note": "Reasoning is on and an earlier assistant turn carries its reasoning, in each protocol's own form (signed or encrypted where the protocol has that). Reasoning state never crosses protocol families (IR v1 §IR.5), so every pair reports a reasoning loss; that is the expected result, not a gap. The two OpenAI protocols are one family and lose it all the same, because neither has a place for what the other sent: chat completions has no member for a Responses reasoning item or its encrypted_content, and the reasoning_content of a chat message is plain text of a chat-compatible upstream, not a reasoning item Responses would take back.",
+  "contains": [
+    "What is 2+2?",
+    "4.",
+    "Times 3?"
+  ],
   "losses": [
     {
       "pair": "*",

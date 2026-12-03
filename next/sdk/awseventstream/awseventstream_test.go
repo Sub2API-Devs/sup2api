@@ -102,7 +102,7 @@ func chunkFrame(t testing.TB, event string) []byte {
 func TestSDKRecordedFrames(t *testing.T) {
 	for name, v := range sdkVectors(t) {
 		t.Run(name, func(t *testing.T) {
-			d := newDecoder(bytes.NewReader(v.raw))
+			d := NewDecoder(bytes.NewReader(v.raw))
 			msg, err := d.Decode()
 			if err != nil {
 				t.Fatal(err)
@@ -136,7 +136,7 @@ func TestSDKRecordedFrames(t *testing.T) {
 
 func TestRoundTrip(t *testing.T) {
 	big := bytes.Repeat([]byte("x"), 1<<20)
-	msgs := []eventMessage{
+	msgs := []Message{
 		{Headers: eventHeaders(), Payload: chunkPayload(`{"type":"ping"}`)},
 		{},
 		{Payload: big},
@@ -146,7 +146,7 @@ func TestRoundTrip(t *testing.T) {
 	for _, m := range msgs {
 		stream = mustAppend(t, stream, m.Headers, m.Payload)
 	}
-	d := newDecoder(iotest.OneByteReader(bytes.NewReader(stream)))
+	d := NewDecoder(iotest.OneByteReader(bytes.NewReader(stream)))
 	for i, want := range msgs {
 		got, err := d.Decode()
 		if err != nil {
@@ -185,7 +185,7 @@ func TestAppendMessageLimits(t *testing.T) {
 	}
 	// The largest message is written and read back.
 	out := mustAppend(t, nil, nil, make([]byte, maxMessageSize-minMessageSize))
-	if msg, err := newDecoder(bytes.NewReader(out)).Decode(); err != nil || len(msg.Payload) != maxMessageSize-minMessageSize {
+	if msg, err := NewDecoder(bytes.NewReader(out)).Decode(); err != nil || len(msg.Payload) != maxMessageSize-minMessageSize {
 		t.Fatalf("largest message: %v", err)
 	}
 }
@@ -197,13 +197,13 @@ func TestEveryCorruptedByteIsRejected(t *testing.T) {
 		for _, bit := range []byte{0x01, 0x80} {
 			bad := bytes.Clone(frame)
 			bad[i] ^= bit
-			_, err := newDecoder(bytes.NewReader(bad)).Decode()
+			_, err := NewDecoder(bytes.NewReader(bad)).Decode()
 			if err == nil {
 				t.Fatalf("byte %d bit %#x: accepted", i, bit)
 			}
 			// A corrupted length fails the prelude checksum before the
 			// length is used, so this is never a mere "unexpected EOF".
-			if !errors.Is(err, errCorrupt) {
+			if !errors.Is(err, ErrCorrupt) {
 				t.Fatalf("byte %d bit %#x: %v", i, bit, err)
 			}
 		}
@@ -214,17 +214,17 @@ func TestChecksums(t *testing.T) {
 	frame := sdkVectors(t)["chunk-message-start"].raw
 	prelude := bytes.Clone(frame)
 	prelude[9]++
-	if _, err := newDecoder(bytes.NewReader(prelude)).Decode(); !errors.Is(err, errCorrupt) || !strings.Contains(err.Error(), "prelude checksum") {
+	if _, err := NewDecoder(bytes.NewReader(prelude)).Decode(); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "prelude checksum") {
 		t.Fatalf("prelude: %v", err)
 	}
 	message := bytes.Clone(frame)
 	message[len(message)-1]++
-	if _, err := newDecoder(bytes.NewReader(message)).Decode(); !errors.Is(err, errCorrupt) || !strings.Contains(err.Error(), "message checksum") {
+	if _, err := NewDecoder(bytes.NewReader(message)).Decode(); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "message checksum") {
 		t.Fatalf("message: %v", err)
 	}
 	payload := bytes.Clone(frame)
 	payload[len(payload)-10]++
-	if _, err := newDecoder(bytes.NewReader(payload)).Decode(); !errors.Is(err, errCorrupt) || !strings.Contains(err.Error(), "message checksum") {
+	if _, err := NewDecoder(bytes.NewReader(payload)).Decode(); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "message checksum") {
 		t.Fatalf("payload: %v", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestTruncation(t *testing.T) {
 	first, second := chunkFrame(t, `{"type":"a"}`), chunkFrame(t, `{"type":"b"}`)
 	stream := append(bytes.Clone(first), second...)
 	for cut := 0; cut <= len(stream); cut++ {
-		d := newDecoder(bytes.NewReader(stream[:cut]))
+		d := NewDecoder(bytes.NewReader(stream[:cut]))
 		complete := 0
 		var err error
 		for {
@@ -273,8 +273,8 @@ func TestLengthLimits(t *testing.T) {
 		"headers past the end":   rawPrelude(100, 100-minMessageSize+1),
 		"headers over 128 KiB":   rawPrelude(maxMessageSize, maxHeadersSize+1),
 	} {
-		d := newDecoder(endless(prelude))
-		if _, err := d.Decode(); !errors.Is(err, errCorrupt) {
+		d := NewDecoder(endless(prelude))
+		if _, err := d.Decode(); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if d.buf != nil {
@@ -300,7 +300,7 @@ func TestBufferFollowsTheData(t *testing.T) {
 	for _, sent := range []int{0, 1000, 64 << 10} {
 		cut := append(rawPrelude(maxMessageSize, 0), make([]byte, sent)...)
 		var err error
-		got := allocated(func() { _, err = newDecoder(bytes.NewReader(cut)).Decode() })
+		got := allocated(func() { _, err = NewDecoder(bytes.NewReader(cut)).Decode() })
 		if err != io.ErrUnexpectedEOF {
 			t.Fatalf("cut message: %v", err)
 		}
@@ -315,7 +315,7 @@ func TestBufferFollowsTheData(t *testing.T) {
 	big := mustAppend(t, nil, nil, bytes.Repeat([]byte("x"), 3<<20))
 	// A large message is decoded whole, and its buffer goes with the next.
 	small := mustAppend(t, nil, eventHeaders(), []byte("small"))
-	d := newDecoder(bytes.NewReader(append(bytes.Clone(big), append(bytes.Clone(small), small...)...)))
+	d := NewDecoder(bytes.NewReader(append(bytes.Clone(big), append(bytes.Clone(small), small...)...)))
 	if msg, err := d.Decode(); err != nil || len(msg.Payload) != 3<<20 {
 		t.Fatalf("large message: %v", err)
 	}
@@ -359,17 +359,17 @@ func TestMalformedHeaders(t *testing.T) {
 		"timestamp cut":          {1, 'a', typeTimestamp, 1, 2, 3},
 		"name fills whole block": {3, 'a', 'b', 'c'},
 	} {
-		if _, err := newDecoder(bytes.NewReader(rawFrame(headers, []byte("{}")))).Decode(); !errors.Is(err, errCorrupt) {
+		if _, err := NewDecoder(bytes.NewReader(rawFrame(headers, []byte("{}")))).Decode(); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	msg, err := newDecoder(bytes.NewReader(rawFrame(append(str("a", ""), good...), nil))).Decode()
+	msg, err := NewDecoder(bytes.NewReader(rawFrame(append(str("a", ""), good...), nil))).Decode()
 	if err != nil || len(msg.Headers) != 2 || msg.Header(HeaderMessageType) != "event" || len(msg.Payload) != 0 {
 		t.Fatalf("good block: %v %v", msg, err)
 	}
 	// What the official decoder accepts although no encoder writes it, and
 	// stays accepted: a header without a name.
-	msg, err = newDecoder(bytes.NewReader(rawFrame(append(str("", "x"), str("a", "1")...), nil))).Decode()
+	msg, err = NewDecoder(bytes.NewReader(rawFrame(append(str("", "x"), str("a", "1")...), nil))).Decode()
 	if err != nil || len(msg.Headers) != 2 || msg.Header("") != "x" || msg.Header("a") != "1" {
 		t.Fatalf("lenient block: %v %v", msg, err)
 	}
@@ -392,7 +392,7 @@ func TestRepeatedHeaders(t *testing.T) {
 	event, chunk := str(HeaderMessageType, MessageTypeEvent), str(HeaderEventType, "chunk")
 
 	for name, headers := range map[string][]byte{
-		"string then string":         join(event, chunk, str(HeaderMessageType, messageTypeException)),
+		"string then string":         join(event, chunk, str(HeaderMessageType, MessageTypeException)),
 		"same string twice":          join(event, event),
 		"string then int32":          join(event, chunk, typed(HeaderMessageType, typeInt32, 0, 0, 0, 1)),
 		"string then bool":           join(event, typed(HeaderMessageType, 0)),
@@ -400,8 +400,8 @@ func TestRepeatedHeaders(t *testing.T) {
 		"bool then bool":             join(event, typed("flag", 0), typed("flag", 1)),
 		"event type repeated":        join(event, chunk, str(HeaderEventType, "other")),
 		"event type then uuid":       join(event, chunk, typed(HeaderEventType, typeUUID, make([]byte, 16)...)),
-		"exception type repeated":    join(str(HeaderMessageType, messageTypeException), str(headerExceptionType, "a"), str(headerExceptionType, "b")),
-		"exception type then bytes":  join(str(headerExceptionType, "a"), typed(headerExceptionType, typeBytes, 0, 1, 'x')),
+		"exception type repeated":    join(str(HeaderMessageType, MessageTypeException), str(HeaderExceptionType, "a"), str(HeaderExceptionType, "b")),
+		"exception type then bytes":  join(str(HeaderExceptionType, "a"), typed(HeaderExceptionType, typeBytes, 0, 1, 'x')),
 		"an unrelated header":        join(event, str("x", "1"), chunk, str("x", "2")),
 		"an empty name":              join(str("", "1"), event, str("", "2")),
 		"three of a name":            join(event, event, event),
@@ -409,14 +409,14 @@ func TestRepeatedHeaders(t *testing.T) {
 		"bytes value over the limit": join(event, typed("big", typeBytes, append([]byte{0xff, 0xff}, make([]byte, 1<<16-1)...)...)),
 	} {
 		frame := rawFrame(headers, chunkPayload(evStart))
-		if msg, err := newDecoder(bytes.NewReader(frame)).Decode(); !errors.Is(err, errCorrupt) || len(msg.Headers) != 0 || msg.Payload != nil {
+		if msg, err := NewDecoder(bytes.NewReader(frame)).Decode(); !errors.Is(err, ErrCorrupt) || len(msg.Headers) != 0 || msg.Payload != nil {
 			t.Errorf("%s: decoded %v, err %v", name, msg, err)
 		}
 		// The SSE view delivers what came before the frame and then fails:
 		// the frame is neither skipped nor read as an event or an exception.
 		stream := append(chunkFrame(t, evStop), frame...)
 		got, err := io.ReadAll(NewChunkSSEReader(bytes.NewReader(stream)))
-		if want := "event: message_stop\ndata: " + evStop + "\n\n"; !errors.Is(err, errCorrupt) || string(got) != want {
+		if want := "event: message_stop\ndata: " + evStop + "\n\n"; !errors.Is(err, ErrCorrupt) || string(got) != want {
 			t.Errorf("%s: sse %q, err %v", name, got, err)
 		}
 	}
@@ -425,7 +425,7 @@ func TestRepeatedHeaders(t *testing.T) {
 	// are read as before.
 	block := join(event, chunk, typed("b", 0), typed("B", 1), typed("i", typeInt32, 0, 0, 0, 1), typed("u", typeUUID, make([]byte, 16)...),
 		typed("t", typeTimestamp, make([]byte, 8)...), typed("y", typeBytes, append([]byte{0x7f, 0xff}, make([]byte, 1<<15-1)...)...))
-	msg, err := newDecoder(bytes.NewReader(rawFrame(block, nil))).Decode()
+	msg, err := NewDecoder(bytes.NewReader(rawFrame(block, nil))).Decode()
 	if err != nil || len(msg.Headers) != 2 || msg.Header(HeaderMessageType) != MessageTypeEvent || msg.Header(HeaderEventType) != "chunk" {
 		t.Fatalf("distinct names: %v %v", msg.Headers, err)
 	}
@@ -440,12 +440,12 @@ func FuzzDecoder(f *testing.F) {
 	f.Add(rawFrame([]byte{1, 'a', 10}, nil))
 	f.Add(rawFrame([]byte{1, 'a', 0, 1, 'a', 1}, nil))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		d := newDecoder(bytes.NewReader(data))
+		d := NewDecoder(bytes.NewReader(data))
 		read := 0
 		for {
 			msg, err := d.Decode()
 			if err != nil {
-				if err != io.EOF && err != io.ErrUnexpectedEOF && !errors.Is(err, errCorrupt) {
+				if err != io.EOF && err != io.ErrUnexpectedEOF && !errors.Is(err, ErrCorrupt) {
 					t.Fatalf("unexpected error %v", err)
 				}
 				break
@@ -458,7 +458,7 @@ func FuzzDecoder(f *testing.F) {
 		}
 		// The SSE view never panics and ends the same way.
 		if _, err := io.Copy(io.Discard, NewChunkSSEReader(bytes.NewReader(data))); err != nil &&
-			err != io.ErrUnexpectedEOF && !errors.Is(err, errCorrupt) {
+			err != io.ErrUnexpectedEOF && !errors.Is(err, ErrCorrupt) {
 			t.Fatalf("sse: %v", err)
 		}
 	})
@@ -580,11 +580,11 @@ func TestChunkSSEReaderExceptions(t *testing.T) {
 			`{"type":"error","error":{"type":"throttlingException","message":"Too many requests, please wait before trying again."}}`},
 		"error": {v["error-internal"].raw,
 			`{"type":"error","error":{"type":"InternalFailure","message":"An internal error occurred"}}`},
-		"exception with a plain payload": {mustAppend(t, nil, []Header{{HeaderMessageType, messageTypeException}, {headerExceptionType, "modelStreamErrorException"}}, []byte(" boom \"quoted\"\n")),
+		"exception with a plain payload": {mustAppend(t, nil, []Header{{HeaderMessageType, MessageTypeException}, {HeaderExceptionType, "modelStreamErrorException"}}, []byte(" boom \"quoted\"\n")),
 			`{"type":"error","error":{"type":"modelStreamErrorException","message":"boom \"quoted\""}}`},
-		"exception without details": {mustAppend(t, nil, []Header{{HeaderMessageType, messageTypeException}}, nil),
+		"exception without details": {mustAppend(t, nil, []Header{{HeaderMessageType, MessageTypeException}}, nil),
 			`{"type":"error","error":{"type":"upstream_error","message":"upstream_error"}}`},
-		"error without details": {mustAppend(t, nil, []Header{{HeaderMessageType, messageTypeError}}, nil),
+		"error without details": {mustAppend(t, nil, []Header{{HeaderMessageType, MessageTypeError}}, nil),
 			`{"type":"error","error":{"type":"upstream_error","message":"upstream_error"}}`},
 	} {
 		stream := append(append(chunkFrame(t, evStart), tc.frame...), after...)
@@ -621,13 +621,13 @@ func TestChunkSSEReaderCorruptAndTruncated(t *testing.T) {
 		tail []byte
 		is   error
 	}{
-		"corrupt payload":      {corrupt, errCorrupt},
+		"corrupt payload":      {corrupt, ErrCorrupt},
 		"cut in the prelude":   {bad[:5], io.ErrUnexpectedEOF},
 		"cut in the message":   {bad[:len(bad)-1], io.ErrUnexpectedEOF},
-		"oversized":            {rawPrelude(maxMessageSize+1, 0), errCorrupt},
-		"prelude checksum":     {append(rawPrelude(64, 0)[:11], 0), errCorrupt},
-		"headers past the end": {rawPrelude(64, 64), errCorrupt},
-		"garbage":              {[]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"), errCorrupt},
+		"oversized":            {rawPrelude(maxMessageSize+1, 0), ErrCorrupt},
+		"prelude checksum":     {append(rawPrelude(64, 0)[:11], 0), ErrCorrupt},
+		"headers past the end": {rawPrelude(64, 64), ErrCorrupt},
+		"garbage":              {[]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"), ErrCorrupt},
 	} {
 		r := NewChunkSSEReader(bytes.NewReader(append(bytes.Clone(good), tc.tail...)))
 		got, err := io.ReadAll(r)

@@ -29,8 +29,6 @@ func geminiFinishReason(f Finish) string {
 		return "MAX_TOKENS"
 	case FinishFilter:
 		return "SAFETY"
-	case FinishError:
-		return "OTHER"
 	}
 	return "STOP"
 }
