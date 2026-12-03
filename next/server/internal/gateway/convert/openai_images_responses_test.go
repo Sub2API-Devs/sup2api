@@ -6,22 +6,22 @@ import (
 	"testing"
 )
 
-// The image pairs are same-platform pairs of their own: never composed into
-// a pair to another platform, and they place the client's model in the
+// The image pairs are same-platform pairs of their own: an image client is
+// served by no other protocol, and they place the client's model in the
 // tool (CONTRACTS §121).
 func TestImagesPairs(t *testing.T) {
 	reg := Default()
 	for _, from := range []string{protocolImages, protocolImagesEdit} {
-		c, ok := reg.Resolve(from, relay)
+		c, ok := reg.Resolve(from, protocolResponses)
 		if !ok || c.Grade() != GradeGood {
-			t.Fatalf("%s -> %s: %v", from, relay, ok)
+			t.Fatalf("%s -> %s: %v", from, protocolResponses, ok)
 		}
 		if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
 			t.Fatalf("%s: model path", from)
 		}
 		for _, p := range reg.Pairs() {
-			if p.From == from && p.To != relay {
-				t.Errorf("%s composed to %s", from, p.To)
+			if p.From == from && p.To != protocolResponses {
+				t.Errorf("%s converts to %s", from, p.To)
 			}
 		}
 	}
@@ -30,7 +30,7 @@ func TestImagesPairs(t *testing.T) {
 // Without the adapted model the converter cannot build the request: a
 // configuration error, not the request's.
 func TestImagesNeedAdaptModel(t *testing.T) {
-	c, _ := Default().Resolve(protocolImages, relay)
+	c, _ := Default().Resolve(protocolImages, protocolResponses)
 	_, _, err := c.Prepare([]byte(`{"model":"gpt-image-2","prompt":"x"}`), Options{Ctx: context.Background()})
 	if err == nil || errors.As(err, new(*RequestError)) {
 		t.Fatalf("err = %v", err)

@@ -118,7 +118,7 @@ type confReply struct {
 func conformancePairs(reg *Registry) []PairInfo {
 	var out []PairInfo
 	for _, p := range reg.Pairs() {
-		if conformanceClients[p.From] != "" && readers[p.To] != nil {
+		if conformanceClients[p.From] != "" && readerFor(p.To) != nil {
 			out = append(out, p)
 		}
 	}
