@@ -172,7 +172,7 @@ func (c *call) admits(rt *typeRoute, policy string) bool {
 	}
 	p.verdicts[policy] = loss
 	if loss != nil {
-		path := tracePath(*loss)
+		path := loss.Path
 		c.refuse(rt, core.ConversionRejection{Policy: policy, Category: string(loss.Category), Path: path},
 			fmt.Sprintf("%s would be lost (%s, policy %s)", path, loss.Category, policy))
 	}
@@ -266,24 +266,15 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 			*dst = map[string][]string{}
 		}
 		cat := string(l.Category)
-		(*dst)[cat] = append((*dst)[cat], truncateUTF8(tracePath(l), maxTracePathBytes))
+		(*dst)[cat] = append((*dst)[cat], truncateUTF8(l.Path, maxTracePathBytes))
 	}
 	return t
-}
-
-// tracePath is a loss path as the trace shows it: a second hop's path
-// carries its hop ("1:tools[0]").
-func tracePath(l convert.Loss) string {
-	if l.Hop == 0 {
-		return l.Path
-	}
-	return fmt.Sprintf("%d:%s", l.Hop, l.Path)
 }
 
 func lossStrings(losses []convert.Loss) []string {
 	out := make([]string, len(losses))
 	for i, l := range losses {
-		out[i] = string(l.Category) + ":" + tracePath(l)
+		out[i] = string(l.Category) + ":" + l.Path
 	}
 	return out
 }

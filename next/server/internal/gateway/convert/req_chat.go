@@ -590,27 +590,29 @@ type chatBuilder struct {
 	moved []any
 }
 
-// buildChatRequest returns the builder writing the output limit under
-// maxField: max_completion_tokens for a responses client, max_tokens (which
-// more chat-compatible upstreams know) for an Anthropic client.
-func buildChatRequest(maxField string) canonBuild {
-	return func(c *canonReq, _ Options, l *losses) (any, error) {
-		b := &chatBuilder{c: c, l: l}
-		out := jobject{"model": c.model}
-		if c.maxTokens > 0 {
-			out[maxField] = c.maxTokens
+// buildChatRequest writes a chat request. The output limit goes under
+// max_completion_tokens for an OpenAI client, and under max_tokens, which
+// more chat-compatible upstreams know, for any other.
+func buildChatRequest(c *canonReq, _ Options, l *losses) (any, error) {
+	b := &chatBuilder{c: c, l: l}
+	out := jobject{"model": c.model}
+	if c.maxTokens > 0 {
+		maxField := "max_tokens"
+		if c.platform == platformOpenAI {
+			maxField = "max_completion_tokens"
 		}
-		if c.stream {
-			// Billing needs the usage of a stream (CONVERT-MATRIX §9.1).
-			out["stream"] = true
-			out["stream_options"] = jobject{"include_usage": true}
-		}
-		b.params(out)
-		b.tools(out)
-		b.messages()
-		out["messages"] = b.msgs
-		return out, nil
+		out[maxField] = c.maxTokens
 	}
+	if c.stream {
+		// Billing needs the usage of a stream (CONVERT-MATRIX §9.1).
+		out["stream"] = true
+		out["stream_options"] = jobject{"include_usage": true}
+	}
+	b.params(out)
+	b.tools(out)
+	b.messages()
+	out["messages"] = b.msgs
+	return out, nil
 }
 
 func (b *chatBuilder) params(out jobject) {

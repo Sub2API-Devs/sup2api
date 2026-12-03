@@ -1,5 +1,5 @@
 {
   "reasoning": [
-    "1:response.content[0]"
+    "response.content[0]"
   ]
 }

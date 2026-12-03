@@ -50,8 +50,7 @@ var goldenImagesRequired = []struct {
 func imagePair(p PairInfo) bool { return p.From == protocolImages || p.From == protocolImagesEdit }
 
 // goldenSpecs lists the required samples of a pair: pairs to Anthropic
-// also need max_tokens_default and thinking_tool_loop, compositions
-// compose_equals_chain.
+// also need max_tokens_default and thinking_tool_loop.
 func goldenSpecs(p PairInfo) map[string]string {
 	out := map[string]string{}
 	required := goldenRequired
@@ -63,9 +62,6 @@ func goldenSpecs(p PairInfo) map[string]string {
 	}
 	if p.To == "anthropic.messages" {
 		out["max_tokens_default"], out["thinking_tool_loop"] = "", ""
-	}
-	if len(p.Hops) == 3 {
-		out["compose_equals_chain"] = "both"
 	}
 	return out
 }

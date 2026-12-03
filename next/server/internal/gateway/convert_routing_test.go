@@ -55,8 +55,8 @@ func routeOf(c *call, id string) *typeRoute {
 }
 
 // The converted route goes to the endpoint the request converts to best:
-// lowest grade, then fewest hops, then declaration order (§5.1).
-func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
+// lowest grade, then declaration order (§5.1).
+func TestConvertedRouteByGradeAndOrder(t *testing.T) {
 	const x = "anthropic.messages"
 	c := routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
 		conv(x, "x.fair", convert.GradeFair), conv(x, "x.good", convert.GradeGood))
@@ -72,17 +72,11 @@ func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
 		t.Fatalf("declaration order: %+v", rt)
 	}
 
-	// A one-hop conversion beats a composition through openai.responses.
-	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
-		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood),
-		conv(x, "x.good", convert.GradeFair))
-	if rt := routeOf(c, "all"); rt == nil || rt.upstream != "x.good" || len(rt.hops) != 2 {
-		t.Fatalf("one hop over two: %+v", rt)
-	}
+	// A conversion never passes through a third protocol: two converters
+	// that meet at openai.responses do not serve the pair of their ends.
 	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("faironly", []string{"fair"})},
 		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood))
-	if rt := routeOf(c, "faironly"); rt == nil || rt.grade != convert.GradeDiscouraged ||
-		!slices.Equal(rt.hops, []string{x, "openai.responses", "x.fair"}) {
+	if rt := routeOf(c, "faironly"); rt != nil {
 		t.Fatalf("composition: %+v", rt)
 	}
 }
