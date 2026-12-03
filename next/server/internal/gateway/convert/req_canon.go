@@ -32,40 +32,40 @@ import (
 // format types, this form names.
 
 // canonReq is a client request in the protocol-neutral form.
-type canonReq struct {
+type Request struct {
 	// platform is the platform of the client protocol (platformOpenAI,
 	// ...), set by the parser: the family of ext and of the signatures and
 	// sealed reasoning the client sent back.
-	platform string
+	Platform string
 	// protocol is the client protocol, e.g. "anthropic.messages"
 	// (Inbound.Parse sets it: two protocols may share a parser).
-	protocol string
-	model    string
-	stream   bool
+	Protocol string
+	Model    string
+	Stream   bool
 	// maxTokens is the client's output limit (0: none) given at maxPath.
-	maxTokens int64
-	maxPath   string
+	MaxTokens int64
+	MaxPath   string
 	// system is the system prompt outside the conversation (Anthropic
 	// system, Responses instructions); system and developer messages in the
 	// conversation stay in msgs.
-	system   []canonPart
-	msgs     []canonMsg
-	sampling canonSampling
-	service  canonService
+	System   []Part
+	Msgs     []Message
+	Sampling Sampling
+	Service  Service
 	// ext are the scalar members IR v1 does not type, as the client gave
 	// them, each under the client's platform.
-	ext       []canonExt
-	format    *canonFormat
-	reasoning *canonReasoning
+	Ext       []Ext
+	Format    *Format
+	Reasoning *Reasoning
 	// reasoningSummary is the reasoning summary the client asked to see
 	// (auto, concise, detailed), with or without an effort.
-	reasoningSummary *canonParam
+	ReasoningSummary *Param
 	// reasoningOff is the path where the client explicitly turned reasoning
 	// off (Anthropic thinking.type disabled) without asking for an effort;
 	// only a builder that can switch thinking off (Gemini) reads it.
-	reasoningOff string
-	tools        []canonTool
-	choice       *canonChoice
+	ReasoningOff string
+	Tools        []Tool
+	Choice       *Choice
 	// resp carries what the response side needs (includeUsage,
 	// legacyFunctions); builders add theirs.
 	resp respOpts
@@ -73,32 +73,32 @@ type canonReq struct {
 
 // canonParam is a scalar request member under its neutral name (the OpenAI
 // one where both exist), with the client path it came from.
-type canonParam struct {
-	name, path string
-	value      any
+type Param struct {
+	Name, Path string
+	Value      any
 	taken      bool
 }
 
 // canonSampling are the sampling parameters of IR v1, each nil when the
 // client gave none. Values stay as decoded (json.Number, bool, a list of
 // strings for stop), so a builder writes a number as the client wrote it.
-type canonSampling struct {
-	temperature, topP, topK           *canonParam
-	stop, seed                        *canonParam
-	presencePenalty, frequencyPenalty *canonParam
-	parallelToolCalls                 *canonParam
+type Sampling struct {
+	Temperature, TopP, TopK           *Param
+	Stop, Seed                        *Param
+	PresencePenalty, FrequencyPenalty *Param
+	ParallelToolCalls                 *Param
 }
 
 // canonService are the service parameters of IR v1.
-type canonService struct {
-	tier, cacheKey, safetyIdentifier *canonParam
+type Service struct {
+	Tier, CacheKey, SafetyIdentifier *Param
 }
 
 // canonExt is a member outside IR v1, kept under the platform whose client
 // sent it. Its name is the client's member name.
-type canonExt struct {
-	platform string
-	canonParam
+type Ext struct {
+	Platform string
+	Param
 }
 
 // typedParams are the names of the params with a field of their own.
@@ -106,72 +106,72 @@ var typedParams = []string{"temperature", "top_p", "top_k", "stop", "seed", "pre
 	"parallel_tool_calls", "service_tier", "prompt_cache_key", "safety_identifier", "reasoning_summary"}
 
 // typed returns the field of the param called name, nil for an ext.
-func (c *canonReq) typed(name string) **canonParam {
+func (c *Request) typed(name string) **Param {
 	switch name {
 	case "temperature":
-		return &c.sampling.temperature
+		return &c.Sampling.Temperature
 	case "top_p":
-		return &c.sampling.topP
+		return &c.Sampling.TopP
 	case "top_k":
-		return &c.sampling.topK
+		return &c.Sampling.TopK
 	case "stop":
-		return &c.sampling.stop
+		return &c.Sampling.Stop
 	case "seed":
-		return &c.sampling.seed
+		return &c.Sampling.Seed
 	case "presence_penalty":
-		return &c.sampling.presencePenalty
+		return &c.Sampling.PresencePenalty
 	case "frequency_penalty":
-		return &c.sampling.frequencyPenalty
+		return &c.Sampling.FrequencyPenalty
 	case "parallel_tool_calls":
-		return &c.sampling.parallelToolCalls
+		return &c.Sampling.ParallelToolCalls
 	case "service_tier":
-		return &c.service.tier
+		return &c.Service.Tier
 	case "prompt_cache_key":
-		return &c.service.cacheKey
+		return &c.Service.CacheKey
 	case "safety_identifier":
-		return &c.service.safetyIdentifier
+		return &c.Service.SafetyIdentifier
 	case "reasoning_summary":
-		return &c.reasoningSummary
+		return &c.ReasoningSummary
 	}
 	return nil
 }
 
 // param records a scalar member for the builders under its neutral name: in
 // its typed field, or in ext when it has none or the client gave it twice.
-func (c *canonReq) param(name, path string, v any) {
-	p := canonParam{name: name, path: path, value: v}
+func (c *Request) param(name, path string, v any) {
+	p := Param{Name: name, Path: path, Value: v}
 	if f := c.typed(name); f != nil && *f == nil {
 		*f = &p
 		return
 	}
-	c.ext = append(c.ext, canonExt{platform: c.platform, canonParam: p})
+	c.Ext = append(c.Ext, Ext{Platform: c.Platform, Param: p})
 }
 
 // take hands a param to the builder that expresses it.
-func (c *canonReq) take(name string) (canonParam, bool) {
+func (c *Request) take(name string) (Param, bool) {
 	if f := c.typed(name); f != nil && *f != nil && !(*f).taken {
 		(*f).taken = true
 		return **f, true
 	}
-	for i := range c.ext {
-		if p := &c.ext[i].canonParam; p.name == name && !p.taken {
+	for i := range c.Ext {
+		if p := &c.Ext[i].Param; p.Name == name && !p.taken {
 			p.taken = true
 			return *p, true
 		}
 	}
-	return canonParam{}, false
+	return Param{}, false
 }
 
 // dropUntaken records every param no builder took as an "other" loss.
-func (c *canonReq) dropUntaken(l *losses) {
+func (c *Request) dropUntaken(l *losses) {
 	for _, name := range typedParams {
 		if p := *c.typed(name); p != nil && !p.taken {
-			l.add(LossOther, p.path)
+			l.add(LossOther, p.Path)
 		}
 	}
-	for _, e := range c.ext {
+	for _, e := range c.Ext {
 		if !e.taken {
-			l.add(LossOther, e.path)
+			l.add(LossOther, e.Path)
 		}
 	}
 }
@@ -179,170 +179,170 @@ func (c *canonReq) dropUntaken(l *losses) {
 // lastIsTurn reports a conversation that ends with an assistant message the
 // client means as a finished turn (OpenAI), not as the start of the reply
 // for the model to continue (a prefill: Anthropic, Gemini).
-func (c *canonReq) lastIsTurn() bool {
-	n := len(c.msgs)
-	return n > 0 && c.msgs[n-1].role == roleAssistant && c.platform == platformOpenAI
+func (c *Request) lastIsTurn() bool {
+	n := len(c.Msgs)
+	return n > 0 && c.Msgs[n-1].Role == RoleAssistant && c.Platform == PlatformOpenAI
 }
 
 // Message roles of a canonMsg. System and developer keep the client's
 // name; a roleTool message holds exactly one tool result part.
 const (
-	roleSystem    = "system"
-	roleDeveloper = "developer"
-	roleUser      = "user"
-	roleAssistant = "assistant"
-	roleTool      = "tool"
+	RoleSystem    = "system"
+	RoleDeveloper = "developer"
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+	RoleTool      = "tool"
 )
 
 // canonMsg is one conversation message.
-type canonMsg struct {
-	role  string
-	path  string
-	parts []canonPart
+type Message struct {
+	Role  string
+	Path  string
+	Parts []Part
 }
 
-func (m canonMsg) isSystem() bool { return m.role == roleSystem || m.role == roleDeveloper }
+func (m Message) isSystem() bool { return m.Role == RoleSystem || m.Role == RoleDeveloper }
 
 // partKind is the kind of a canonPart.
-type partKind uint8
+type PartKind uint8
 
 const (
-	partText partKind = iota
-	partRefusal
-	partImage
-	partFile
-	partToolCall
-	partToolResult
+	PartText PartKind = iota
+	PartRefusal
+	PartImage
+	PartFile
+	PartToolCall
+	PartToolResult
 	// partThinking is reasoning history: the text the model showed (text),
 	// its signature (signature) or reasoning only its upstream can read
 	// (sealed), any of them alone.
-	partThinking
+	PartThinking
 )
 
 // canonPart is one content part of a message. Only the fields of its kind
 // are set.
-type canonPart struct {
-	kind partKind
-	path string
+type Part struct {
+	Kind PartKind
+	Path string
 	// text of a partText or partRefusal; a partFile with a text source.
-	text string
+	Text string
 	// cache is a cache mark on the part: Anthropic cache_control or OpenAI
 	// prompt_cache_breakpoint, under that name (CONVERT-MATRIX D7).
-	cache *canonParam
+	Cache *Param
 	// url is an image URL (http(s) or data URL) or a file URL.
-	url    string
-	fileID string
+	URL    string
+	FileID string
 	// detail is an image detail other than auto.
-	detail *canonParam
+	Detail *Param
 	// data is a file's content as a data URL; filename its name.
-	data, filename string
+	Data, Filename string
 	// declaredType is the media type the client declared for a URL source
 	// (an Anthropic document URL is a PDF); a builder labelling the media
 	// falls back to it when the content does not say.
-	declaredType string
-	call         *canonCall
-	result       *canonResult
+	DeclaredType string
+	Call         *Call
+	Result       *Result
 	// signature is an upstream reasoning signature of an assistant text,
 	// tool call or thinking part, as the upstream issued it (a Gemini
 	// thoughtSignature, an Anthropic thinking signature): the one the
 	// client sent back (with sigPath), or one a gts1 value gave back
 	// (unsign). A builder that carries signatures writes it on the part
 	// instead of a bypass.
-	signature string
+	Signature string
 	// signedBy is who issued signature (IR v1 signed_by): the client's
 	// platform without a binding for one the client sent back as it was,
 	// Gemini under the issuing account's binding for one out of a gts1
 	// value.
-	signedBy Signer
+	SignedBy Signer
 	// sigPath is where the client gave signature, when that is not path
 	// (a Gemini part's thoughtSignature); a signature left out is a loss
 	// there.
-	sigPath string
+	SigPath string
 	// sealed is the sealed reasoning of a partThinking as the client sent
 	// it back (an Anthropic redacted_thinking block, a Responses reasoning
 	// item); sealedBy the platform that sealed it.
-	sealed   json.RawMessage
-	sealedBy string
+	Sealed   json.RawMessage
+	SealedBy string
 	// gts1 is the gts1 signature of the Anthropic thinking block the
 	// client placed this part's signature in (CONVERT-MATRIX §9.10),
 	// as the client sent it; unsign reads it.
-	gts1 string
+	GTS1 string
 }
 
 // canonCall is a tool call: Args is JSON for a function, the free-form
 // input for a custom tool.
-type canonCall struct {
-	id, name, kind, args string
+type Call struct {
+	ID, Name, Kind, Args string
 }
 
 // canonResult is a tool result: text, image and file parts.
-type canonResult struct {
-	id      string
-	parts   []canonPart
-	isError bool
+type Result struct {
+	ID      string
+	Parts   []Part
+	IsError bool
 	// errorPath is where the client marked the result an error.
-	errorPath string
+	ErrorPath string
 	// unanswering marks a Gemini functionResponse that answers no call of
 	// the conversation: Gemini pairs responses with calls by name and
 	// order, so such a result has no call id to stand on. It becomes user
 	// content like any result without its call (pairTools).
-	unanswering bool
+	Unanswering bool
 }
 
 // canonFormat is the requested output format.
-type canonFormat struct {
-	path              string
-	typ               string // text | json_object | json_schema
-	name, description string
-	schema            any
+type Format struct {
+	Path              string
+	Type              string // text | json_object | json_schema
+	Name, Description string
+	Schema            any
 	// strict is set when the client gave it.
-	strict *bool
+	Strict *bool
 }
 
 // canonReasoning is the requested reasoning.
-type canonReasoning struct {
-	path string
+type Reasoning struct {
+	Path string
 	// effort is an OpenAI effort: none, minimal, low, medium, high, xhigh.
-	effort string
+	Effort string
 	// budget is the client's thinking budget in tokens (Anthropic
 	// thinking.budget_tokens); 0 when it gave an effort instead. A builder
 	// taking a token budget uses it rather than the effort's.
-	budget int64
+	Budget int64
 }
 
 // canonTool is a tool definition.
-type canonTool struct {
-	path              string
-	kind              string // function | custom | web_search
-	name, description string
-	schema            any // function parameters
+type Tool struct {
+	Path              string
+	Kind              string // function | custom | web_search
+	Name, Description string
+	Schema            any // function parameters
 	// details are definition details a target may not carry: strict,
 	// cache_control, a custom tool's format, web search options
 	// (search_context_size, allowed_domains, blocked_domains, max_uses).
-	details []canonParam
+	Details []Param
 	// location is a web search user location: city, country, region,
 	// timezone.
-	location map[string]any
+	Location map[string]any
 }
 
 // canonChoice is a tool choice.
-type canonChoice struct {
-	path string
-	mode string // auto | none | required | tool | allowed
+type Choice struct {
+	Path string
+	Mode string // auto | none | required | tool | allowed
 	// name of a mode tool choice.
-	name string
+	Name string
 	// allowed names the tools of a mode allowed choice; allowedMode is
 	// auto or required.
-	allowed     []string
-	allowedMode string
+	Allowed     []string
+	AllowedMode string
 }
 
 // toolKind returns the kind of the declared tool name ("function" when
 // undeclared).
-func (c *canonReq) toolKind(name string) string {
-	for _, t := range c.tools {
-		if t.name == name {
-			return t.kind
+func (c *Request) toolKind(name string) string {
+	for _, t := range c.Tools {
+		if t.Name == name {
+			return t.Kind
 		}
 	}
 	return ToolFunction
@@ -368,8 +368,8 @@ func budgetEffort(budget int64) string {
 
 // canonParse reads a client request; canonBuild writes an upstream request.
 type (
-	canonParse func(body []byte, l *losses) (*canonReq, error)
-	canonBuild func(c *canonReq, opt Options, l *losses) (any, error)
+	canonParse func(body []byte, l *losses) (*Request, error)
+	canonBuild func(c *Request, opt Options, l *losses) (any, error)
 )
 
 // leaveOut takes out of a parsed request what no built-in builder writes,
@@ -384,33 +384,33 @@ type (
 //
 // The parsed request itself, before this, is the whole of what the client
 // sent: that is what goes out on the wire format.
-func leaveOut(c *canonReq, l *losses) {
-	msgs := make([]canonMsg, 0, len(c.msgs))
-	for _, m := range c.msgs {
-		kept := make([]canonPart, 0, len(m.parts))
-		for _, p := range m.parts {
-			if p.sigPath != "" {
-				l.add(LossReasoning, p.sigPath)
-				p.signature, p.sigPath = "", ""
+func leaveOut(c *Request, l *losses) {
+	msgs := make([]Message, 0, len(c.Msgs))
+	for _, m := range c.Msgs {
+		kept := make([]Part, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			if p.SigPath != "" {
+				l.add(LossReasoning, p.SigPath)
+				p.Signature, p.SigPath = "", ""
 			}
-			if p.kind == partThinking {
-				l.add(LossReasoning, p.path)
+			if p.Kind == PartThinking {
+				l.add(LossReasoning, p.Path)
 				continue
 			}
 			kept = append(kept, p)
 		}
-		if len(kept) == 0 && len(m.parts) > 0 {
+		if len(kept) == 0 && len(m.Parts) > 0 {
 			continue
 		}
-		m.parts = kept
+		m.Parts = kept
 		msgs = append(msgs, m)
 	}
-	c.msgs = msgs
+	c.Msgs = msgs
 }
 
 // thinkingPart is a part of reasoning history at path.
-func thinkingPart(path, text, signature string) canonPart {
-	return canonPart{kind: partThinking, path: path, text: text, signature: signature}
+func thinkingPart(path, text, signature string) Part {
+	return Part{Kind: PartThinking, Path: path, Text: text, Signature: signature}
 }
 
 // asRequestError wraps a conversion failure as RequestError.
@@ -481,7 +481,7 @@ func optStrings(o jobject, path string, dst map[string]*string) error {
 }
 
 // numberParam records a numeric member.
-func (c *canonReq) numberParam(name, path string, v any) error {
+func (c *Request) numberParam(name, path string, v any) error {
 	if _, err := jnumber(v, path); err != nil {
 		return err
 	}
@@ -490,7 +490,7 @@ func (c *canonReq) numberParam(name, path string, v any) error {
 }
 
 // stringParam records a string member.
-func (c *canonReq) stringParam(name, path string, v any) error {
+func (c *Request) stringParam(name, path string, v any) error {
 	s, err := jstr(v, path)
 	if err != nil {
 		return err
@@ -500,7 +500,7 @@ func (c *canonReq) stringParam(name, path string, v any) error {
 }
 
 // boolParam records a boolean member.
-func (c *canonReq) boolParam(name, path string, v any) error {
+func (c *Request) boolParam(name, path string, v any) error {
 	b, err := jbool(v, path)
 	if err != nil {
 		return err
@@ -511,7 +511,7 @@ func (c *canonReq) boolParam(name, path string, v any) error {
 
 // stopParam records stop sequences given as a string or a string array; an
 // empty value means none.
-func (c *canonReq) stopParam(path string, v any) error {
+func (c *Request) stopParam(path string, v any) error {
 	list := []any{v}
 	if _, isStr := v.(string); !isStr {
 		var err error
@@ -536,17 +536,17 @@ func (c *canonReq) stopParam(path string, v any) error {
 }
 
 // maxTokensParam records the output limit at path.
-func (c *canonReq) maxTokensParam(path string, v any) error {
+func (c *Request) maxTokensParam(path string, v any) error {
 	n, err := jint(v, path, 1, 1<<31-1)
 	if err != nil {
 		return err
 	}
-	c.maxTokens, c.maxPath = n, path
+	c.MaxTokens, c.MaxPath = n, path
 	return nil
 }
 
 // isMedia reports an image or a file part.
-func (p canonPart) isMedia() bool { return p.kind == partImage || p.kind == partFile }
+func (p Part) isMedia() bool { return p.Kind == PartImage || p.Kind == PartFile }
 
 // isHTTPURL reports whether a media reference is an http(s) URL.
 func isHTTPURL(url string) bool {
@@ -566,21 +566,21 @@ func parseDataURL(url string) (mime, data string, ok bool) {
 }
 
 // textPart is a text part.
-func textPart(text, path string) canonPart { return canonPart{kind: partText, text: text, path: path} }
+func textPart(text, path string) Part { return Part{Kind: PartText, Text: text, Path: path} }
 
 // texts joins the text of parts.
-func texts(parts []canonPart, sep string) string {
+func texts(parts []Part, sep string) string {
 	list := make([]string, len(parts))
 	for i, p := range parts {
-		list[i] = p.text
+		list[i] = p.Text
 	}
 	return strings.Join(list, sep)
 }
 
 // onlyText reports whether parts are all plain text without cache marks.
-func onlyText(parts []canonPart) bool {
+func onlyText(parts []Part) bool {
 	for _, p := range parts {
-		if p.kind != partText || p.cache != nil {
+		if p.Kind != PartText || p.Cache != nil {
 			return false
 		}
 	}
@@ -594,42 +594,42 @@ func onlyText(parts []canonPart) bool {
 // upstream wrote it is signed by the client's platform, account unknown. A
 // value that does not decode (cut short, another deployment's format) gives
 // nothing back.
-func unsign(c *canonReq) {
-	for _, m := range c.msgs {
-		for i := range m.parts {
-			unsignPart(&m.parts[i], c.platform)
+func unsign(c *Request) {
+	for _, m := range c.Msgs {
+		for i := range m.Parts {
+			unsignPart(&m.Parts[i], c.Platform)
 		}
 	}
 }
 
-func unsignPart(p *canonPart, platform string) {
-	if p.signature != "" {
-		p.signedBy = Signer{Family: platform}
+func unsignPart(p *Part, platform string) {
+	if p.Signature != "" {
+		p.SignedBy = Signer{Family: platform}
 	}
-	switch p.kind {
-	case partToolCall:
-		if s, ok := gts1.DecodeToolID(p.call.id); ok {
-			call := *p.call
-			call.id = s.ID
-			p.call = &call
+	switch p.Kind {
+	case PartToolCall:
+		if s, ok := gts1.DecodeToolID(p.Call.ID); ok {
+			call := *p.Call
+			call.ID = s.ID
+			p.Call = &call
 			p.restore(s)
 		}
-	case partToolResult:
-		if id := gts1.RestoreToolID(p.result.id); id != p.result.id {
-			result := *p.result
-			result.id = id
-			p.result = &result
+	case PartToolResult:
+		if id := gts1.RestoreToolID(p.Result.ID); id != p.Result.ID {
+			result := *p.Result
+			result.ID = id
+			p.Result = &result
 		}
 	}
-	if s, ok := gts1.DecodeThinkingSignature(p.gts1); ok {
+	if s, ok := gts1.DecodeThinkingSignature(p.GTS1); ok {
 		p.restore(s)
 	}
 }
 
 // restore puts the signature of a decoded gts1 value on the part, unless
 // the part has one of its own.
-func (p *canonPart) restore(s gts1.Signed) {
-	if p.signature == "" && s.Signature != "" {
-		p.signature, p.signedBy = s.Signature, Signer{Family: platformGemini, Binding: s.Binding}
+func (p *Part) restore(s gts1.Signed) {
+	if p.Signature == "" && s.Signature != "" {
+		p.Signature, p.SignedBy = s.Signature, Signer{Family: PlatformGemini, Binding: s.Binding}
 	}
 }

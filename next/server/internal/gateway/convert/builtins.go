@@ -66,11 +66,11 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 	if err != nil {
 		return nil, nil, asRequestError(err)
 	}
-	c.protocol = p.name
+	c.Protocol = p.name
 	if p.endpoint {
-		c.model, c.stream = in.PathParams[ParamModel], p.stream
+		c.Model, c.Stream = in.PathParams[ParamModel], p.stream
 	}
-	c.resp.model = c.model
+	c.resp.model = c.Model
 	unsign(c)
 	return c, l.sorted(), nil
 }
@@ -98,7 +98,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 // options are opt as the builders take them.
 func (opt BuildOptions) options(ctx context.Context, req *Request) Options {
 	return Options{
-		Ctx: ctx, Model: req.model, UpstreamModel: opt.UpstreamModel, Stream: req.stream, Fetch: opt.Fetch,
+		Ctx: ctx, Model: req.Model, UpstreamModel: opt.UpstreamModel, Stream: req.Stream, Fetch: opt.Fetch,
 		ClaudeDefaultMaxTokens: opt.ClaudeDefaultMaxTokens,
 		SignatureBinding:       opt.SignatureBinding, NoSignatureReplay: opt.NoSignatureReplay,
 	}

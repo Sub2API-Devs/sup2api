@@ -23,7 +23,7 @@ const (
 
 // anthropicBuilder writes a canonReq as an Anthropic messages request.
 type anthropicBuilder struct {
-	c   *canonReq
+	c   *Request
 	opt Options
 	l   *losses
 	// usedIDs are the tool_use ids written so far.
@@ -45,9 +45,9 @@ type aMsg struct {
 
 func (b aBlock) typ() string { return b.o["type"].(string) }
 
-func buildAnthropicRequest(c *canonReq, opt Options, l *losses) (any, error) {
+func buildAnthropicRequest(c *Request, opt Options, l *losses) (any, error) {
 	b := &anthropicBuilder{c: c, opt: opt, l: l, usedIDs: map[string]bool{}}
-	out := jobject{"model": c.model}
+	out := jobject{"model": c.Model}
 	system, msgs := b.conversation()
 	if len(msgs) == 0 {
 		return nil, cfail("messages", "at least one user or assistant message is required")
@@ -60,7 +60,7 @@ func buildAnthropicRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	b.sampling(out, thinking)
 	b.format(out)
 	b.metadata(out)
-	if c.stream {
+	if c.Stream {
 		out["stream"] = true
 	}
 	rendered := make([]any, len(msgs))
@@ -84,25 +84,25 @@ func blockObjects(bs []aBlock) []any {
 // normalize rules have made every tool_use answered by a tool_result right
 // after its turn, and the conversation start with a user message.
 func (b *anthropicBuilder) conversation() ([]aBlock, []aMsg) {
-	system := b.textBlocks(b.c.system)
+	system := b.textBlocks(b.c.System)
 	var msgs []aMsg
 	leading := true
-	for _, m := range b.c.msgs {
+	for _, m := range b.c.Msgs {
 		if m.isSystem() {
 			// System messages after the conversation started move into
 			// the system prompt.
 			if !leading {
-				b.l.add(LossOther, m.path)
+				b.l.add(LossOther, m.Path)
 			}
-			system = append(system, b.textBlocks(m.parts)...)
+			system = append(system, b.textBlocks(m.Parts)...)
 			continue
 		}
 		leading = false
-		role := roleUser
-		if m.role == roleAssistant {
-			role = roleAssistant
+		role := RoleUser
+		if m.Role == RoleAssistant {
+			role = RoleAssistant
 		}
-		msgs = appendMsg(msgs, aMsg{role: role, path: m.path, blocks: b.blocks(m)})
+		msgs = appendMsg(msgs, aMsg{role: role, path: m.Path, blocks: b.blocks(m)})
 	}
 	return system, msgs
 }
@@ -134,15 +134,15 @@ func boolRank(b bool) int {
 
 // textBlocks writes system parts as text blocks; anything else in them,
 // and cache marks, are lost.
-func (b *anthropicBuilder) textBlocks(parts []canonPart) []aBlock {
+func (b *anthropicBuilder) textBlocks(parts []Part) []aBlock {
 	var out []aBlock
 	for _, p := range parts {
 		b.dropCache(p)
 		switch {
-		case p.kind != partText && p.kind != partRefusal:
-			b.l.add(partLossCategory(p), p.path)
-		case p.text != "":
-			out = append(out, aBlock{o: jobject{"type": "text", "text": p.text}, path: p.path})
+		case p.Kind != PartText && p.Kind != PartRefusal:
+			b.l.add(partLossCategory(p), p.Path)
+		case p.Text != "":
+			out = append(out, aBlock{o: jobject{"type": "text", "text": p.Text}, path: p.Path})
 		}
 	}
 	return out
@@ -150,50 +150,50 @@ func (b *anthropicBuilder) textBlocks(parts []canonPart) []aBlock {
 
 // dropCache records a cache mark as lost: cache marks do not cross between
 // OpenAI and Anthropic (CONVERT-MATRIX D7).
-func (b *anthropicBuilder) dropCache(p canonPart) {
-	if p.cache != nil {
-		b.l.add(LossOther, p.cache.path)
+func (b *anthropicBuilder) dropCache(p Part) {
+	if p.Cache != nil {
+		b.l.add(LossOther, p.Cache.Path)
 	}
 }
 
 // partLossCategory is the loss category of dropping a part.
-func partLossCategory(p canonPart) LossCategory {
-	switch p.kind {
-	case partImage:
+func partLossCategory(p Part) LossCategory {
+	switch p.Kind {
+	case PartImage:
 		return LossImage
-	case partToolCall, partToolResult:
+	case PartToolCall, PartToolResult:
 		return LossTool
 	}
 	return LossOther
 }
 
 // blocks writes the parts of a user, assistant or tool message.
-func (b *anthropicBuilder) blocks(m canonMsg) []aBlock {
+func (b *anthropicBuilder) blocks(m Message) []aBlock {
 	var out []aBlock
-	for _, p := range m.parts {
+	for _, p := range m.Parts {
 		b.dropCache(p)
 		if o := b.block(p); o != nil {
-			out = append(out, aBlock{o: o, path: p.path})
+			out = append(out, aBlock{o: o, path: p.Path})
 		}
 	}
 	return out
 }
 
 // block writes one part, nil when it is left out.
-func (b *anthropicBuilder) block(p canonPart) jobject {
-	switch p.kind {
-	case partText, partRefusal:
-		if p.text == "" {
+func (b *anthropicBuilder) block(p Part) jobject {
+	switch p.Kind {
+	case PartText, PartRefusal:
+		if p.Text == "" {
 			return nil
 		}
-		return jobject{"type": "text", "text": p.text}
-	case partImage:
+		return jobject{"type": "text", "text": p.Text}
+	case PartImage:
 		return b.image(p)
-	case partFile:
+	case PartFile:
 		return b.document(p)
-	case partToolCall:
+	case PartToolCall:
 		return b.toolUse(p)
-	case partToolResult:
+	case PartToolResult:
 		return b.toolResult(p)
 	}
 	return nil
@@ -202,13 +202,13 @@ func (b *anthropicBuilder) block(p canonPart) jobject {
 // anthropicImageTypes are the media types Anthropic accepts for images.
 var anthropicImageTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true}
 
-func (b *anthropicBuilder) image(p canonPart) jobject {
-	if p.detail != nil {
-		b.l.add(LossImage, p.detail.path)
+func (b *anthropicBuilder) image(p Part) jobject {
+	if p.Detail != nil {
+		b.l.add(LossImage, p.Detail.Path)
 	}
-	src := mediaSource(p.url, anthropicImageTypes)
+	src := mediaSource(p.URL, anthropicImageTypes)
 	if src == nil {
-		b.l.add(LossImage, p.path)
+		b.l.add(LossImage, p.Path)
 		return nil
 	}
 	return jobject{"type": "image", "source": src}
@@ -229,26 +229,26 @@ func mediaSource(url string, types map[string]bool) jobject {
 
 // document writes a file part: a PDF (data or URL) or plain text data; a
 // file id names an OpenAI file Anthropic does not know.
-func (b *anthropicBuilder) document(p canonPart) jobject {
+func (b *anthropicBuilder) document(p Part) jobject {
 	var src jobject
 	switch {
-	case p.url != "":
-		src = jobject{"type": "url", "url": p.url}
-	case p.data != "":
-		src = mediaSource(p.data, map[string]bool{"application/pdf": true})
-		if mime, data, _ := parseDataURL(p.data); src == nil && mime == "text/plain" {
+	case p.URL != "":
+		src = jobject{"type": "url", "url": p.URL}
+	case p.Data != "":
+		src = mediaSource(p.Data, map[string]bool{"application/pdf": true})
+		if mime, data, _ := parseDataURL(p.Data); src == nil && mime == "text/plain" {
 			if text, err := base64.StdEncoding.DecodeString(data); err == nil {
 				src = jobject{"type": "text", "media_type": "text/plain", "data": string(text)}
 			}
 		}
 	}
 	if src == nil {
-		b.l.add(LossOther, p.path)
+		b.l.add(LossOther, p.Path)
 		return nil
 	}
 	doc := jobject{"type": "document", "source": src}
-	if p.filename != "" {
-		doc["title"] = p.filename
+	if p.Filename != "" {
+		doc["title"] = p.Filename
 	}
 	return doc
 }
@@ -277,19 +277,19 @@ func anthropicToolID(id string) string {
 var customInputSchema = jobject{"type": "object", "properties": jobject{"input": jobject{"type": "string"}},
 	"required": []any{"input"}}
 
-func (b *anthropicBuilder) toolUse(p canonPart) jobject {
-	call := p.call
-	id := anthropicToolID(call.id)
+func (b *anthropicBuilder) toolUse(p Part) jobject {
+	call := p.Call
+	id := anthropicToolID(call.ID)
 	if b.usedIDs[id] {
-		b.l.add(LossTool, p.path) // Anthropic tool_use ids are unique
+		b.l.add(LossTool, p.Path) // Anthropic tool_use ids are unique
 		return nil
 	}
 	b.usedIDs[id] = true
-	var input any = jobject{"input": call.args}
-	if call.kind != ToolCustom {
-		input = b.toolInput(call.args, p.path)
+	var input any = jobject{"input": call.Args}
+	if call.Kind != ToolCustom {
+		input = b.toolInput(call.Args, p.Path)
 	}
-	return jobject{"type": "tool_use", "id": id, "name": call.name, "input": input}
+	return jobject{"type": "tool_use", "id": id, "name": call.Name, "input": input}
 }
 
 // toolInput parses function arguments; arguments that are not a JSON object
@@ -306,25 +306,25 @@ func (b *anthropicBuilder) toolInput(args, path string) jobject {
 	return o
 }
 
-func (b *anthropicBuilder) toolResult(p canonPart) jobject {
-	r := p.result
-	o := jobject{"type": "tool_result", "tool_use_id": anthropicToolID(r.id)}
+func (b *anthropicBuilder) toolResult(p Part) jobject {
+	r := p.Result
+	o := jobject{"type": "tool_result", "tool_use_id": anthropicToolID(r.ID)}
 	var content []any
-	for _, part := range r.parts {
+	for _, part := range r.Parts {
 		b.dropCache(part)
-		switch part.kind {
-		case partText, partRefusal, partImage, partFile:
+		switch part.Kind {
+		case PartText, PartRefusal, PartImage, PartFile:
 			if x := b.block(part); x != nil {
 				content = append(content, x)
 			}
 		default:
-			b.l.add(LossOther, part.path)
+			b.l.add(LossOther, part.Path)
 		}
 	}
 	if len(content) > 0 {
 		o["content"] = content
 	}
-	if r.isError {
+	if r.IsError {
 		o["is_error"] = true
 	}
 	return o
@@ -333,7 +333,7 @@ func (b *anthropicBuilder) toolResult(p canonPart) jobject {
 // tools writes the tool definitions and tool_choice.
 func (b *anthropicBuilder) tools(out jobject) {
 	var tools []any
-	for _, t := range b.c.tools {
+	for _, t := range b.c.Tools {
 		tools = append(tools, b.tool(t))
 	}
 	if len(tools) > 0 {
@@ -344,43 +344,43 @@ func (b *anthropicBuilder) tools(out jobject) {
 	}
 }
 
-func (b *anthropicBuilder) tool(t canonTool) jobject {
-	for _, d := range t.details {
+func (b *anthropicBuilder) tool(t Tool) jobject {
+	for _, d := range t.Details {
 		// strict: false is the default; other details have no Anthropic
 		// equivalent (a custom tool's grammar, search_context_size, ...).
-		if d.name == "strict" && d.value == false {
+		if d.Name == "strict" && d.Value == false {
 			continue
 		}
-		if !(t.kind == "web_search" && slices.Contains(anthropicSearchFields, d.name)) {
-			b.l.add(LossOther, d.path)
+		if !(t.Kind == "web_search" && slices.Contains(anthropicSearchFields, d.Name)) {
+			b.l.add(LossOther, d.Path)
 		}
 	}
-	switch t.kind {
+	switch t.Kind {
 	case "web_search":
 		o := jobject{"type": "web_search_20250305", "name": "web_search"}
-		for _, d := range t.details {
-			if slices.Contains(anthropicSearchFields, d.name) {
-				o[d.name] = d.value
+		for _, d := range t.Details {
+			if slices.Contains(anthropicSearchFields, d.Name) {
+				o[d.Name] = d.Value
 			}
 		}
-		if len(t.location) > 0 {
-			o["user_location"] = locationFields(jobject{"type": "approximate"}, t.location)
+		if len(t.Location) > 0 {
+			o["user_location"] = locationFields(jobject{"type": "approximate"}, t.Location)
 		}
 		return o
 	case ToolCustom:
 		if b.c.resp.customTools == nil {
 			b.c.resp.customTools = map[string]bool{}
 		}
-		b.c.resp.customTools[t.name] = true
+		b.c.resp.customTools[t.Name] = true
 	}
-	o := jobject{"name": t.name, "input_schema": t.schema}
-	if t.kind == ToolCustom {
+	o := jobject{"name": t.Name, "input_schema": t.Schema}
+	if t.Kind == ToolCustom {
 		o["input_schema"] = customInputSchema
-	} else if t.schema == nil {
+	} else if t.Schema == nil {
 		o["input_schema"] = jobject{"type": "object"}
 	}
-	if t.description != "" {
-		o["description"] = t.description
+	if t.Description != "" {
+		o["description"] = t.Description
 	}
 	return o
 }
@@ -391,12 +391,12 @@ var anthropicSearchFields = []string{"allowed_domains", "blocked_domains", "max_
 // toolChoice writes tool_choice with parallel_tool_calls folded in; nil
 // when there is nothing to say.
 func (b *anthropicBuilder) toolChoice(hasTools bool) jobject {
-	ch := b.c.choice
+	ch := b.c.Choice
 	parallel, hasParallel := b.c.take("parallel_tool_calls")
 	if !hasTools {
 		// Without tools a choice other than none or auto cannot be kept.
-		if ch != nil && ch.mode != "none" && ch.mode != "auto" {
-			b.l.add(LossTool, ch.path)
+		if ch != nil && ch.Mode != "none" && ch.Mode != "auto" {
+			b.l.add(LossTool, ch.Path)
 		}
 		return nil
 	}
@@ -407,7 +407,7 @@ func (b *anthropicBuilder) toolChoice(hasTools bool) jobject {
 	if o["type"] == "none" {
 		return o // parallel calls are moot; none takes no options
 	}
-	if (hasParallel && parallel.value == false) || (!hasParallel && b.c.resp.legacyFunctions) {
+	if (hasParallel && parallel.Value == false) || (!hasParallel && b.c.resp.legacyFunctions) {
 		o["disable_parallel_tool_use"] = true
 	}
 	if ch == nil && len(o) == 1 {
@@ -416,25 +416,25 @@ func (b *anthropicBuilder) toolChoice(hasTools bool) jobject {
 	return o
 }
 
-func (b *anthropicBuilder) choiceObject(ch *canonChoice) jobject {
-	switch ch.mode {
+func (b *anthropicBuilder) choiceObject(ch *Choice) jobject {
+	switch ch.Mode {
 	case "none", "auto":
-		return jobject{"type": ch.mode}
+		return jobject{"type": ch.Mode}
 	case "required":
 		return jobject{"type": "any"}
 	case "tool":
-		if slices.ContainsFunc(b.c.tools, func(t canonTool) bool { return t.name == ch.name }) {
-			return jobject{"type": "tool", "name": ch.name}
+		if slices.ContainsFunc(b.c.Tools, func(t Tool) bool { return t.Name == ch.Name }) {
+			return jobject{"type": "tool", "name": ch.Name}
 		}
 	case "allowed":
 		// Anthropic cannot restrict the tools: the restriction is relaxed.
-		b.l.add(LossTool, ch.path)
-		if ch.allowedMode == "required" {
+		b.l.add(LossTool, ch.Path)
+		if ch.AllowedMode == "required" {
 			return jobject{"type": "any"}
 		}
 		return jobject{"type": "auto"}
 	}
-	b.l.add(LossTool, ch.path)
+	b.l.add(LossTool, ch.Path)
 	return jobject{"type": "auto"}
 }
 
@@ -445,10 +445,10 @@ func (b *anthropicBuilder) thinking(msgs []aMsg, out jobject) bool {
 	b.c.take("reasoning_summary")
 	budget := b.budget()
 	if budget > 0 && b.thinkingBlocked(msgs, out) {
-		b.l.add(LossReasoning, b.c.reasoning.path)
+		b.l.add(LossReasoning, b.c.Reasoning.Path)
 		budget = 0
 	}
-	maxTokens := b.c.maxTokens
+	maxTokens := b.c.MaxTokens
 	if maxTokens == 0 {
 		maxTokens = b.defaultMaxTokens()
 		if budget > 0 {
@@ -467,16 +467,16 @@ func (b *anthropicBuilder) thinking(msgs []aMsg, out jobject) bool {
 // for, 0 for none. A budget that does not fit the client's output limit is
 // cut to it; below Anthropic's minimum thinking is off (a reasoning loss).
 func (b *anthropicBuilder) budget() int64 {
-	r := b.c.reasoning
-	if r == nil || r.effort == "none" {
+	r := b.c.Reasoning
+	if r == nil || r.Effort == "none" {
 		return 0
 	}
-	budget, ok := effortBudget[r.effort]
-	if ok && b.c.maxTokens > 0 {
-		budget = min(budget, b.c.maxTokens-1)
+	budget, ok := effortBudget[r.Effort]
+	if ok && b.c.MaxTokens > 0 {
+		budget = min(budget, b.c.MaxTokens-1)
 	}
 	if !ok || budget < claudeMinThinking {
-		b.l.add(LossReasoning, r.path)
+		b.l.add(LossReasoning, r.Path)
 		return 0
 	}
 	return budget
@@ -491,7 +491,7 @@ func (b *anthropicBuilder) thinkingBlocked(msgs []aMsg, out jobject) bool {
 		return true
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].role != roleAssistant {
+		if msgs[i].role != RoleAssistant {
 			continue
 		}
 		bs := msgs[i].blocks
@@ -504,7 +504,7 @@ func (b *anthropicBuilder) thinkingBlocked(msgs []aMsg, out jobject) bool {
 
 func (b *anthropicBuilder) defaultMaxTokens() int64 {
 	if f := b.opt.ClaudeDefaultMaxTokens; f != nil {
-		if n := f(b.c.model); n > 0 {
+		if n := f(b.c.Model); n > 0 {
 			return int64(n)
 		}
 	}
@@ -519,16 +519,16 @@ func (b *anthropicBuilder) sampling(out jobject, thinking bool) {
 		switch {
 		case !ok:
 		case thinking:
-			b.l.add(LossOther, p.path)
-		case name == "temperature" && numberAbove(p.value, 1):
-			b.l.add(LossOther, p.path)
+			b.l.add(LossOther, p.Path)
+		case name == "temperature" && numberAbove(p.Value, 1):
+			b.l.add(LossOther, p.Path)
 			out[name] = 1
 		default:
-			out[name] = p.value
+			out[name] = p.Value
 		}
 	}
 	if p, ok := b.c.take("stop"); ok {
-		out["stop_sequences"] = p.value
+		out["stop_sequences"] = p.Value
 	}
 }
 
@@ -542,21 +542,21 @@ func numberAbove(v any, limit float64) bool {
 // format writes a json_schema output format; Anthropic decoding is always
 // constrained, so a non-strict schema or a description is lost.
 func (b *anthropicBuilder) format(out jobject) {
-	f := b.c.format
-	if f == nil || f.typ == "text" {
+	f := b.c.Format
+	if f == nil || f.Type == "text" {
 		return
 	}
-	if f.typ != "json_schema" || f.schema == nil {
-		b.l.add(LossOther, f.path)
+	if f.Type != "json_schema" || f.Schema == nil {
+		b.l.add(LossOther, f.Path)
 		return
 	}
-	if f.description != "" {
-		b.l.add(LossOther, f.path+".description")
+	if f.Description != "" {
+		b.l.add(LossOther, f.Path+".description")
 	}
-	if f.strict == nil || !*f.strict {
-		b.l.add(LossOther, f.path+".strict")
+	if f.Strict == nil || !*f.Strict {
+		b.l.add(LossOther, f.Path+".strict")
 	}
-	out["output_config"] = jobject{"format": jobject{"type": "json_schema", "schema": f.schema}}
+	out["output_config"] = jobject{"format": jobject{"type": "json_schema", "schema": f.Schema}}
 }
 
 // anthropicServiceTiers maps OpenAI service tiers to Anthropic ones.
@@ -569,13 +569,13 @@ func (b *anthropicBuilder) metadata(out jobject) {
 		user, ok = b.c.take("safety_identifier")
 	}
 	if ok {
-		out["metadata"] = jobject{"user_id": user.value}
+		out["metadata"] = jobject{"user_id": user.Value}
 	}
 	if p, ok := b.c.take("service_tier"); ok {
-		if tier, known := anthropicServiceTiers[p.value.(string)]; known {
+		if tier, known := anthropicServiceTiers[p.Value.(string)]; known {
 			out["service_tier"] = tier
 		} else {
-			b.l.add(LossOther, p.path)
+			b.l.add(LossOther, p.Path)
 		}
 	}
 }
@@ -584,25 +584,25 @@ func (b *anthropicBuilder) metadata(out jobject) {
 
 // anthropicParser reads an Anthropic messages request into a canonReq.
 type anthropicParser struct {
-	c *canonReq
+	c *Request
 	l *losses
 }
 
-func parseAnthropicRequest(body []byte, l *losses) (*canonReq, error) {
+func parseAnthropicRequest(body []byte, l *losses) (*Request, error) {
 	in, err := decodeJObject(body, "request")
 	if err != nil {
 		return nil, err
 	}
-	p := &anthropicParser{c: &canonReq{platform: platformAnthropic}, l: l}
+	p := &anthropicParser{c: &Request{Platform: PlatformAnthropic}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
 		}
 	}
-	if p.c.model == "" {
+	if p.c.Model == "" {
 		return nil, cfail("model", "expected nonempty string")
 	}
-	if len(p.c.msgs) == 0 {
+	if len(p.c.Msgs) == 0 {
 		return nil, cfail("messages", "at least one message is required")
 	}
 	return p.c, nil
@@ -612,15 +612,15 @@ func (p *anthropicParser) member(k string, v any) (err error) {
 	c := p.c
 	switch k {
 	case "model":
-		c.model, err = jnonempty(v, k)
+		c.Model, err = jnonempty(v, k)
 	case "messages":
 		err = p.messages(v)
 	case "system":
-		c.system, err = p.content(v, k)
+		c.System, err = p.content(v, k)
 	case "max_tokens":
 		err = c.maxTokensParam(k, v)
 	case "stream":
-		c.stream, err = jbool(v, k)
+		c.Stream, err = jbool(v, k)
 	case "temperature", "top_p", "top_k":
 		err = c.numberParam(k, k, v)
 	case "stop_sequences":
@@ -696,15 +696,15 @@ func (p *anthropicParser) thinking(v any) error {
 	case "adaptive":
 		effort = "medium"
 	case "disabled":
-		if p.c.reasoning == nil {
-			p.c.reasoningOff = "thinking"
+		if p.c.Reasoning == nil {
+			p.c.ReasoningOff = "thinking"
 		}
 		return nil
 	default:
 		return cfail("thinking.type", "expected enabled, adaptive or disabled")
 	}
-	if p.c.reasoning == nil {
-		p.c.reasoning = &canonReasoning{path: "thinking", effort: effort, budget: budget}
+	if p.c.Reasoning == nil {
+		p.c.Reasoning = &Reasoning{Path: "thinking", Effort: effort, Budget: budget}
 	}
 	return nil
 }
@@ -717,11 +717,11 @@ func (p *anthropicParser) outputConfig(v any) error {
 	}
 	keepOther(o, path, p.l, "effort", "format")
 	if e, ok := o["effort"]; ok {
-		if p.c.reasoning, err = readReasoningEffort(e, path+".effort"); err != nil {
+		if p.c.Reasoning, err = readReasoningEffort(e, path+".effort"); err != nil {
 			return err
 		}
-		if p.c.reasoning.effort == "max" {
-			p.c.reasoning.effort = "xhigh"
+		if p.c.Reasoning.Effort == "max" {
+			p.c.Reasoning.Effort = "xhigh"
 		}
 	}
 	if f, ok := o["format"]; ok {
@@ -741,7 +741,7 @@ func (p *anthropicParser) format(v any, path string) error {
 	}
 	schema, err := jobj(o["schema"], path+".schema")
 	strict := true
-	p.c.format = &canonFormat{path: path, typ: "json_schema", name: "output", schema: schema, strict: &strict}
+	p.c.Format = &Format{Path: path, Type: "json_schema", Name: "output", Schema: schema, Strict: &strict}
 	return err
 }
 
@@ -757,7 +757,7 @@ func (p *anthropicParser) tools(v any) error {
 			return err
 		}
 		typ, _ := o["type"].(string)
-		var t canonTool
+		var t Tool
 		switch {
 		case typ == "" || typ == "custom":
 			t, err = p.functionTool(o, path)
@@ -772,31 +772,31 @@ func (p *anthropicParser) tools(v any) error {
 		if err != nil {
 			return err
 		}
-		p.c.tools = append(p.c.tools, t)
+		p.c.Tools = append(p.c.Tools, t)
 	}
 	return nil
 }
 
-func (p *anthropicParser) functionTool(o jobject, path string) (canonTool, error) {
+func (p *anthropicParser) functionTool(o jobject, path string) (Tool, error) {
 	keepOther(o, path, p.l, "type", "name", "description", "input_schema", "strict", "cache_control")
-	t := canonTool{path: path, kind: ToolFunction}
+	t := Tool{Path: path, Kind: ToolFunction}
 	var err error
-	if t.name, err = jnonempty(o["name"], path+".name"); err != nil {
+	if t.Name, err = jnonempty(o["name"], path+".name"); err != nil {
 		return t, err
 	}
 	if err = readDescription(o, path, &t); err != nil {
 		return t, err
 	}
-	if t.schema, err = jobj(o["input_schema"], path+".input_schema"); err != nil {
+	if t.Schema, err = jobj(o["input_schema"], path+".input_schema"); err != nil {
 		return t, err
 	}
-	t.details = toolDetails(o, path, "strict", "cache_control")
+	t.Details = toolDetails(o, path, "strict", "cache_control")
 	return t, nil
 }
 
-func (p *anthropicParser) webSearchTool(o jobject, path string) (canonTool, error) {
+func (p *anthropicParser) webSearchTool(o jobject, path string) (Tool, error) {
 	keepOther(o, path, p.l, append(anthropicSearchFields, "type", "name", "user_location", "cache_control")...)
-	t := canonTool{path: path, kind: "web_search", details: toolDetails(o, path, append(anthropicSearchFields, "cache_control")...)}
+	t := Tool{Path: path, Kind: "web_search", Details: toolDetails(o, path, append(anthropicSearchFields, "cache_control")...)}
 	lv, ok := o["user_location"]
 	if !ok {
 		return t, nil
@@ -805,16 +805,16 @@ func (p *anthropicParser) webSearchTool(o jobject, path string) (canonTool, erro
 	if err != nil {
 		return t, err
 	}
-	t.location, err = readLocation(loc, path+".user_location", p.l, "type")
+	t.Location, err = readLocation(loc, path+".user_location", p.l, "type")
 	return t, err
 }
 
 // toolDetails returns the named members of a tool definition as details.
-func toolDetails(o jobject, path string, names ...string) []canonParam {
-	var out []canonParam
+func toolDetails(o jobject, path string, names ...string) []Param {
+	var out []Param
 	for _, k := range names {
 		if v, ok := o[k]; ok {
-			out = append(out, canonParam{name: k, path: path + "." + k, value: v})
+			out = append(out, Param{Name: k, Path: path + "." + k, Value: v})
 		}
 	}
 	return out
@@ -836,19 +836,19 @@ func (p *anthropicParser) toolChoice(v any) error {
 			p.c.param("parallel_tool_calls", path+".disable_parallel_tool_use", false)
 		}
 	}
-	ch := &canonChoice{path: path}
+	ch := &Choice{Path: path}
 	switch o["type"] {
 	case "auto", "none":
-		ch.mode = o["type"].(string)
+		ch.Mode = o["type"].(string)
 	case "any":
-		ch.mode = "required"
+		ch.Mode = "required"
 	case "tool":
-		ch.mode = "tool"
-		ch.name, err = jnonempty(o["name"], path+".name")
+		ch.Mode = "tool"
+		ch.Name, err = jnonempty(o["name"], path+".name")
 	default:
 		return cfail(path+".type", "expected auto, any, tool or none")
 	}
-	p.c.choice = ch
+	p.c.Choice = ch
 	return err
 }
 
@@ -865,7 +865,7 @@ func (p *anthropicParser) messages(v any) error {
 		}
 		keepOther(msg, path, p.l, "role", "content")
 		role, _ := msg["role"].(string)
-		if role != roleUser && role != roleAssistant {
+		if role != RoleUser && role != RoleAssistant {
 			return cfail(path+".role", "expected user or assistant")
 		}
 		parts, err := p.content(msg["content"], path+".content")
@@ -879,34 +879,34 @@ func (p *anthropicParser) messages(v any) error {
 
 // addMessage adds the parts of a message; each tool result becomes its own
 // tool message, in order.
-func (p *anthropicParser) addMessage(role, path string, parts []canonPart) {
-	m := canonMsg{role: role, path: path}
+func (p *anthropicParser) addMessage(role, path string, parts []Part) {
+	m := Message{Role: role, Path: path}
 	for _, part := range parts {
-		if part.kind != partToolResult {
-			m.parts = append(m.parts, part)
+		if part.Kind != PartToolResult {
+			m.Parts = append(m.Parts, part)
 			continue
 		}
-		if len(m.parts) > 0 {
-			p.c.msgs = append(p.c.msgs, m)
-			m.parts = nil
+		if len(m.Parts) > 0 {
+			p.c.Msgs = append(p.c.Msgs, m)
+			m.Parts = nil
 		}
-		p.c.msgs = append(p.c.msgs, canonMsg{role: roleTool, path: part.path, parts: []canonPart{part}})
+		p.c.Msgs = append(p.c.Msgs, Message{Role: RoleTool, Path: part.Path, Parts: []Part{part}})
 	}
-	if len(m.parts) > 0 {
-		p.c.msgs = append(p.c.msgs, m)
+	if len(m.Parts) > 0 {
+		p.c.Msgs = append(p.c.Msgs, m)
 	}
 }
 
 // content reads a string or content blocks.
-func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
+func (p *anthropicParser) content(v any, path string) ([]Part, error) {
 	s, list, isStr, err := textOrParts(v, path)
 	if err != nil || isStr {
-		return []canonPart{textPart(s, path)}, err
+		return []Part{textPart(s, path)}, err
 	}
-	var parts []canonPart
+	var parts []Part
 	// thinking holds the reasoning history by the number of parts read
 	// before it: the placer below only knows the parts Gemini has.
-	thinking := map[int][]canonPart{}
+	thinking := map[int][]Part{}
 	var sigs gts1Placer
 	for i, bv := range list {
 		bp := jpos(path, i)
@@ -924,12 +924,12 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 		if !ok {
 			continue
 		}
-		if part.kind == partThinking {
+		if part.Kind == PartThinking {
 			thinking[len(parts)] = append(thinking[len(parts)], part)
 			continue
 		}
 		if cc, ok := o["cache_control"]; ok {
-			part.cache = &canonParam{name: "cache_control", path: bp + ".cache_control", value: cc}
+			part.Cache = &Param{Name: "cache_control", Path: bp + ".cache_control", Value: cc}
 		}
 		parts = append(parts, part)
 		sigs.placed(parts)
@@ -940,11 +940,11 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 
 // interleave puts the parts of before back where they stood: before[i]
 // ahead of parts[i], before[len(parts)] at the end.
-func interleave(parts []canonPart, before map[int][]canonPart) []canonPart {
+func interleave(parts []Part, before map[int][]Part) []Part {
 	if len(before) == 0 {
 		return parts
 	}
-	var out []canonPart
+	var out []Part
 	for i, p := range parts {
 		out = append(append(out, before[i]...), p)
 	}
@@ -963,14 +963,14 @@ type gts1Placer struct{ pending string }
 // signature carrier) and reports whether it did; such a block is no
 // reasoning history to lose. A thinking block with text is reasoning
 // history, dropped with its signature by block (CONVERT-MATRIX §3.2).
-func (g *gts1Placer) thinking(o jobject, parts []canonPart) bool {
+func (g *gts1Placer) thinking(o jobject, parts []Part) bool {
 	sig, _ := o["signature"].(string)
 	text, _ := o["thinking"].(string)
 	if typ, _ := o["type"].(string); typ != "thinking" || text != "" || !gts1.IsThinkingSignature(sig) {
 		return false
 	}
 	if g.afterText(parts) {
-		parts[len(parts)-1].gts1 = sig
+		parts[len(parts)-1].GTS1 = sig
 	} else {
 		g.pending = sig
 	}
@@ -978,44 +978,44 @@ func (g *gts1Placer) thinking(o jobject, parts []canonPart) bool {
 }
 
 // afterText reports whether the last part is an unsigned text part.
-func (g *gts1Placer) afterText(parts []canonPart) bool {
+func (g *gts1Placer) afterText(parts []Part) bool {
 	n := len(parts)
-	return n > 0 && parts[n-1].kind == partText && parts[n-1].text != "" && !gts1Signed(parts[n-1])
+	return n > 0 && parts[n-1].Kind == PartText && parts[n-1].Text != "" && !gts1Signed(parts[n-1])
 }
 
 // placed puts a pending signature on the part just added, or on the one
 // before it when that one is signed.
-func (g *gts1Placer) placed(parts []canonPart) {
+func (g *gts1Placer) placed(parts []Part) {
 	if g.pending == "" {
 		return
 	}
 	n := len(parts)
 	switch {
 	case !gts1Signed(parts[n-1]):
-		parts[n-1].gts1 = g.pending
+		parts[n-1].GTS1 = g.pending
 	case n > 1 && !gts1Signed(parts[n-2]):
-		parts[n-2].gts1 = g.pending
+		parts[n-2].GTS1 = g.pending
 	}
 	g.pending = ""
 }
 
 // end puts a signature no part followed on the last part.
-func (g *gts1Placer) end(parts []canonPart) {
+func (g *gts1Placer) end(parts []Part) {
 	if n := len(parts); g.pending != "" && n > 0 && !gts1Signed(parts[n-1]) {
-		parts[n-1].gts1 = g.pending
+		parts[n-1].GTS1 = g.pending
 	}
 }
 
 // gts1Signed reports a part that has a gts1 signature: placed, or in its
 // tool call id.
-func gts1Signed(p canonPart) bool {
-	if p.gts1 != "" {
+func gts1Signed(p Part) bool {
+	if p.GTS1 != "" {
 		return true
 	}
-	if p.kind != partToolCall {
+	if p.Kind != PartToolCall {
 		return false
 	}
-	_, ok := gts1.DecodeToolID(p.call.id)
+	_, ok := gts1.DecodeToolID(p.Call.ID)
 	return ok
 }
 
@@ -1025,18 +1025,18 @@ func isServerToolBlock(typ string) bool {
 }
 
 // block reads one content block; ok is false for a block left out.
-func (p *anthropicParser) block(o jobject, path string) (canonPart, bool, error) {
+func (p *anthropicParser) block(o jobject, path string) (Part, bool, error) {
 	typ, _ := o["type"].(string)
-	part := canonPart{path: path}
+	part := Part{Path: path}
 	var err error
 	switch {
 	case typ == "text":
 		keepOther(o, path, p.l, "type", "text", "cache_control")
-		part.text, err = jstr(o["text"], path+".text")
+		part.Text, err = jstr(o["text"], path+".text")
 	case typ == "image":
 		keepOther(o, path, p.l, "type", "source", "cache_control")
-		part.kind = partImage
-		if err = p.imageSource(o["source"], path+".source", &part); err == nil && part.url == "" {
+		part.Kind = PartImage
+		if err = p.imageSource(o["source"], path+".source", &part); err == nil && part.URL == "" {
 			p.l.add(LossImage, path)
 			return part, false, nil
 		}
@@ -1045,7 +1045,7 @@ func (p *anthropicParser) block(o jobject, path string) (canonPart, bool, error)
 		return p.document(o, path)
 	case typ == "search_result":
 		p.l.add(LossOther, path)
-		part.text = searchResultText(o)
+		part.Text = searchResultText(o)
 	case typ == "tool_use":
 		return p.toolUse(o, path)
 	case typ == "tool_result":
@@ -1055,7 +1055,7 @@ func (p *anthropicParser) block(o jobject, path string) (canonPart, bool, error)
 		sig, _ := o["signature"].(string)
 		return thinkingPart(path, text, sig), true, nil
 	case typ == "redacted_thinking":
-		part.kind, part.sealed, part.sealedBy = partThinking, json.RawMessage(compactValue(o)), platformAnthropic
+		part.Kind, part.Sealed, part.SealedBy = PartThinking, json.RawMessage(compactValue(o)), PlatformAnthropic
 		return part, true, nil
 	case isServerToolBlock(typ):
 		p.l.add(LossTool, path)
@@ -1088,12 +1088,12 @@ func searchResultText(o jobject) string {
 }
 
 // imageSource reads an image source into part.
-func (p *anthropicParser) imageSource(v any, path string, part *canonPart) error {
+func (p *anthropicParser) imageSource(v any, path string, part *Part) error {
 	src, err := jobj(v, path)
 	if err != nil {
 		return err
 	}
-	part.url, err = p.mediaRef(src, path)
+	part.URL, err = p.mediaRef(src, path)
 	return err
 }
 
@@ -1119,11 +1119,11 @@ func (p *anthropicParser) mediaRef(src jobject, path string) (string, error) {
 }
 
 // document reads a document block: a PDF or text source, a URL or a file.
-func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, error) {
-	part := canonPart{kind: partFile, path: path}
+func (p *anthropicParser) document(o jobject, path string) (Part, bool, error) {
+	part := Part{Kind: PartFile, Path: path}
 	if t, ok := o["title"]; ok {
 		var err error
-		if part.filename, err = jstr(t, path+".title"); err != nil {
+		if part.Filename, err = jstr(t, path+".title"); err != nil {
 			return part, false, err
 		}
 	}
@@ -1140,16 +1140,16 @@ func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, err
 			return part, false, nil
 		}
 		if src["type"] == "base64" {
-			part.data = ref
+			part.Data = ref
 		} else {
 			// A URL document source is a PDF (Anthropic takes no other).
-			part.url, part.declaredType = ref, "application/pdf"
+			part.URL, part.DeclaredType = ref, "application/pdf"
 		}
 		return part, true, err
 	case "text":
 		keepOther(src, sp, p.l, "type", "media_type", "data")
-		part.kind = partText
-		part.text, err = jstr(src["data"], sp+".data")
+		part.Kind = PartText
+		part.Text, err = jstr(src["data"], sp+".data")
 		return part, true, err
 	}
 	// content sources and source types added later
@@ -1157,41 +1157,41 @@ func (p *anthropicParser) document(o jobject, path string) (canonPart, bool, err
 	return part, false, nil
 }
 
-func (p *anthropicParser) toolUse(o jobject, path string) (canonPart, bool, error) {
+func (p *anthropicParser) toolUse(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "type", "id", "name", "input", "cache_control")
 	id, err := jnonempty(o["id"], path+".id")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	name, err := jnonempty(o["name"], path+".name")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	input, err := jobj(o["input"], path+".input")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	args, err := json.Marshal(input)
-	return canonPart{kind: partToolCall, path: path, call: &canonCall{id: id, name: name, kind: ToolFunction, args: string(args)}}, true, err
+	return Part{Kind: PartToolCall, Path: path, Call: &Call{ID: id, Name: name, Kind: ToolFunction, Args: string(args)}}, true, err
 }
 
-func (p *anthropicParser) toolResult(o jobject, path string) (canonPart, bool, error) {
+func (p *anthropicParser) toolResult(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "type", "tool_use_id", "content", "is_error", "cache_control")
-	r := &canonResult{}
+	r := &Result{}
 	var err error
-	if r.id, err = jnonempty(o["tool_use_id"], path+".tool_use_id"); err != nil {
-		return canonPart{}, false, err
+	if r.ID, err = jnonempty(o["tool_use_id"], path+".tool_use_id"); err != nil {
+		return Part{}, false, err
 	}
 	if v, ok := o["content"]; ok {
-		if r.parts, err = p.content(v, path+".content"); err != nil {
-			return canonPart{}, false, err
+		if r.Parts, err = p.content(v, path+".content"); err != nil {
+			return Part{}, false, err
 		}
 	}
 	if v, ok := o["is_error"]; ok {
-		if r.isError, err = jbool(v, path+".is_error"); err != nil {
-			return canonPart{}, false, err
+		if r.IsError, err = jbool(v, path+".is_error"); err != nil {
+			return Part{}, false, err
 		}
-		r.errorPath = path + ".is_error"
+		r.ErrorPath = path + ".is_error"
 	}
-	return canonPart{kind: partToolResult, path: path, result: r}, true, nil
+	return Part{Kind: PartToolResult, Path: path, Result: r}, true, nil
 }

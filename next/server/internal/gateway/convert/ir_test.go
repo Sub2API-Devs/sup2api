@@ -16,18 +16,18 @@ import (
 
 // describeParts renders parts one per line: kind, text, and the reasoning
 // state they carry.
-func describeParts(parts []canonPart) string {
+func describeParts(parts []Part) string {
 	kinds := [...]string{"text", "refusal", "image", "file", "call", "result", "thinking"}
 	var b strings.Builder
 	for _, p := range parts {
-		fmt.Fprintf(&b, "%s@%s %q", kinds[p.kind], p.path, p.text)
-		if p.signature != "" {
-			fmt.Fprintf(&b, " sig=%s@%s", p.signature, p.sigPath)
+		fmt.Fprintf(&b, "%s@%s %q", kinds[p.Kind], p.Path, p.Text)
+		if p.Signature != "" {
+			fmt.Fprintf(&b, " sig=%s@%s", p.Signature, p.SigPath)
 		}
-		if len(p.sealed) > 0 {
-			fmt.Fprintf(&b, " sealed=%s:%s", p.sealedBy, p.sealed)
+		if len(p.Sealed) > 0 {
+			fmt.Fprintf(&b, " sealed=%s:%s", p.SealedBy, p.Sealed)
 		}
-		if p.result != nil && p.result.unanswering {
+		if p.Result != nil && p.Result.Unanswering {
 			b.WriteString(" unanswering")
 		}
 		b.WriteString("\n")
@@ -84,9 +84,9 @@ func TestParsersKeepReasoningHistory(t *testing.T) {
 				t.Errorf("the parser recorded losses, it only reads: %v", lossStrings(parsed.sorted()))
 			}
 			var got strings.Builder
-			for _, m := range c.msgs {
-				if m.role == roleAssistant {
-					got.WriteString(describeParts(m.parts))
+			for _, m := range c.Msgs {
+				if m.Role == RoleAssistant {
+					got.WriteString(describeParts(m.Parts))
 				}
 			}
 			if got.String() != tc.want {
@@ -95,13 +95,13 @@ func TestParsersKeepReasoningHistory(t *testing.T) {
 			var l losses
 			leaveOut(c, &l)
 			expectLosses(t, lossStrings(l.sorted()), tc.lost...)
-			for _, m := range c.msgs {
-				if len(m.parts) == 0 {
-					t.Errorf("%s: a message without parts is left", m.path)
+			for _, m := range c.Msgs {
+				if len(m.Parts) == 0 {
+					t.Errorf("%s: a message without parts is left", m.Path)
 				}
-				for _, p := range m.parts {
-					if p.kind == partThinking || p.signature != "" {
-						t.Errorf("%s: reasoning history is left", p.path)
+				for _, p := range m.Parts {
+					if p.Kind == PartThinking || p.Signature != "" {
+						t.Errorf("%s: reasoning history is left", p.Path)
 					}
 				}
 			}
@@ -119,17 +119,17 @@ func TestGeminiUnansweringResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(c.msgs, func(m canonMsg) bool { return m.role == roleTool })
-	if i < 0 || !c.msgs[i].parts[0].result.unanswering || c.msgs[i].parts[0].result.parts[0].text != "18C" {
-		t.Fatalf("the response is not kept as an unanswering result: %+v", c.msgs)
+	i := slices.IndexFunc(c.Msgs, func(m Message) bool { return m.Role == RoleTool })
+	if i < 0 || !c.Msgs[i].Parts[0].Result.Unanswering || c.Msgs[i].Parts[0].Result.Parts[0].Text != "18C" {
+		t.Fatalf("the response is not kept as an unanswering result: %+v", c.Msgs)
 	}
 	expectLosses(t, lossStrings(l.sorted()))
 	leaveOut(c, &l)
 	normalize(c, toolRules, &l)
 	expectLosses(t, lossStrings(l.sorted()), "other:contents[2].parts[0]")
-	last := c.msgs[len(c.msgs)-1]
-	if len(c.msgs) != 3 || last.role != roleUser || last.path != "contents[2]" || texts(last.parts, "|") != "Tool result:\n18C|and?" {
-		t.Errorf("the unanswering result is not user content of its turn: %+v", c.msgs)
+	last := c.Msgs[len(c.Msgs)-1]
+	if len(c.Msgs) != 3 || last.Role != RoleUser || last.Path != "contents[2]" || texts(last.Parts, "|") != "Tool result:\n18C|and?" {
+		t.Errorf("the unanswering result is not user content of its turn: %+v", c.Msgs)
 	}
 }
 
@@ -141,27 +141,27 @@ func TestTypedParamsAndExt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	typed := map[string]*canonParam{"0.50": c.sampling.temperature, "1": c.sampling.topP, "[a b]": c.sampling.stop, "7": c.sampling.seed,
-		"0.1": c.sampling.presencePenalty, "0.2": c.sampling.frequencyPenalty, "false": c.sampling.parallelToolCalls,
-		"flex": c.service.tier, "k": c.service.cacheKey, "s": c.service.safetyIdentifier}
+	typed := map[string]*Param{"0.50": c.Sampling.Temperature, "1": c.Sampling.TopP, "[a b]": c.Sampling.Stop, "7": c.Sampling.Seed,
+		"0.1": c.Sampling.PresencePenalty, "0.2": c.Sampling.FrequencyPenalty, "false": c.Sampling.ParallelToolCalls,
+		"flex": c.Service.Tier, "k": c.Service.CacheKey, "s": c.Service.SafetyIdentifier}
 	for want, p := range typed {
-		if p == nil || fmt.Sprint(p.value) != want {
+		if p == nil || fmt.Sprint(p.Value) != want {
 			t.Errorf("typed param %s: got %+v", want, p)
 		}
 	}
-	if c.sampling.topK != nil || c.reasoningSummary != nil {
+	if c.Sampling.TopK != nil || c.ReasoningSummary != nil {
 		t.Error("a param the client did not give is set")
 	}
 	var ext []string
-	for _, e := range c.ext {
-		ext = append(ext, e.platform+"."+e.name)
+	for _, e := range c.Ext {
+		ext = append(ext, e.Platform+"."+e.Name)
 	}
 	slices.Sort(ext)
 	if want := []string{"openai.metadata", "openai.user", "openai.verbosity"}; !slices.Equal(ext, want) {
 		t.Errorf("ext %v, want %v", ext, want)
 	}
 	// A builder takes a param once, by its neutral name; the rest is lost.
-	if p, ok := c.take("temperature"); !ok || p.path != "temperature" {
+	if p, ok := c.take("temperature"); !ok || p.Path != "temperature" {
 		t.Errorf("take temperature: %+v %v", p, ok)
 	}
 	if _, ok := c.take("temperature"); ok {
@@ -198,8 +198,8 @@ func TestExtByPlatform(t *testing.T) {
 				t.Fatal(err)
 			}
 			var ext []string
-			for _, e := range c.ext {
-				ext = append(ext, e.platform+"."+e.name)
+			for _, e := range c.Ext {
+				ext = append(ext, e.Platform+"."+e.Name)
 			}
 			slices.Sort(ext)
 			if !slices.Equal(ext, tc.ext) {

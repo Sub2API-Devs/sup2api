@@ -256,9 +256,9 @@ const (
 
 // The platforms of the built-in protocols.
 const (
-	platformOpenAI    = "openai"
-	platformAnthropic = "anthropic"
-	platformGemini    = "gemini"
+	PlatformOpenAI    = "openai"
+	PlatformAnthropic = "anthropic"
+	PlatformGemini    = "gemini"
 )
 
 // platformOf is the platform of a protocol: the part before the first ".".

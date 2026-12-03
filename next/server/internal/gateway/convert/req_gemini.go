@@ -73,7 +73,7 @@ type geminiContent struct {
 
 // geminiBuilder writes a canonReq as a Gemini generateContent request.
 type geminiBuilder struct {
-	c        *canonReq
+	c        *Request
 	opt      Options
 	l        *losses
 	contents []geminiContent
@@ -82,14 +82,14 @@ type geminiBuilder struct {
 	callNames map[string]string
 }
 
-func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
+func buildGeminiRequest(c *Request, opt Options, l *losses) (any, error) {
 	b := &geminiBuilder{c: c, opt: opt, l: l, callNames: map[string]string{}}
 	b.ownSignatures()
 	if err := b.conversation(); err != nil {
 		return nil, err
 	}
 	if len(b.contents) == 0 {
-		return nil, cfail(c.msgs[0].path, "a conversation of system messages only cannot be converted")
+		return nil, cfail(c.Msgs[0].Path, "a conversation of system messages only cannot be converted")
 	}
 	out := jobject{"contents": b.contents}
 	if sys := b.system(); sys != nil {
@@ -108,12 +108,12 @@ func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 // retry after Gemini rejected one (NoSignatureReplay), is dropped; signTurn
 // then writes the bypass.
 func (b *geminiBuilder) ownSignatures() {
-	own := Signer{Family: platformGemini, Binding: b.opt.SignatureBinding}
+	own := Signer{Family: PlatformGemini, Binding: b.opt.SignatureBinding}
 	replay := !b.opt.NoSignatureReplay && own.Binding != ""
-	for _, m := range b.c.msgs {
-		for i := range m.parts {
-			if p := &m.parts[i]; !replay || p.signedBy != own {
-				p.signature = ""
+	for _, m := range b.c.Msgs {
+		for i := range m.Parts {
+			if p := &m.Parts[i]; !replay || p.SignedBy != own {
+				p.Signature = ""
 			}
 		}
 	}
@@ -124,28 +124,28 @@ func (b *geminiBuilder) ownSignatures() {
 // (an "other" loss, the position changes).
 func (b *geminiBuilder) system() jobject {
 	var parts []jobject
-	add := func(ps []canonPart) {
+	add := func(ps []Part) {
 		for _, p := range ps {
 			b.dropCache(p)
 			switch {
-			case p.kind != partText && p.kind != partRefusal:
-				b.l.add(partLossCategory(p), p.path)
-			case p.text != "":
-				parts = append(parts, jobject{"text": p.text})
+			case p.Kind != PartText && p.Kind != PartRefusal:
+				b.l.add(partLossCategory(p), p.Path)
+			case p.Text != "":
+				parts = append(parts, jobject{"text": p.Text})
 			}
 		}
 	}
-	add(b.c.system)
+	add(b.c.System)
 	talked := false
-	for _, m := range b.c.msgs {
+	for _, m := range b.c.Msgs {
 		switch {
 		case !m.isSystem():
 			talked = true
 			continue
 		case talked:
-			b.l.add(LossOther, m.path)
+			b.l.add(LossOther, m.Path)
 		}
-		add(m.parts)
+		add(m.Parts)
 	}
 	if len(parts) == 0 {
 		return nil
@@ -155,9 +155,9 @@ func (b *geminiBuilder) system() jobject {
 
 // dropCache records a cache mark as lost: Gemini caches through
 // cachedContent only (CONVERT-MATRIX D7).
-func (b *geminiBuilder) dropCache(p canonPart) {
-	if p.cache != nil {
-		b.l.add(LossOther, p.cache.path)
+func (b *geminiBuilder) dropCache(p Part) {
+	if p.Cache != nil {
+		b.l.add(LossOther, p.Cache.Path)
 	}
 }
 
@@ -167,7 +167,7 @@ func (b *geminiBuilder) model() string {
 	if b.opt.UpstreamModel != "" {
 		return b.opt.UpstreamModel
 	}
-	return b.c.model
+	return b.c.Model
 }
 
 // conversation writes the messages as contents, consecutive ones of a role
@@ -176,23 +176,23 @@ func (b *geminiBuilder) model() string {
 // them with the calls of the model turn before). Every model turn without
 // a restored signature is signed with the bypass thoughtSignature.
 func (b *geminiBuilder) conversation() error {
-	for _, m := range b.c.msgs {
+	for _, m := range b.c.Msgs {
 		if m.isSystem() {
 			continue
 		}
 		var parts []jobject
-		for _, p := range m.parts {
-			ps, err := b.part(p, m.role)
+		for _, p := range m.Parts {
+			ps, err := b.part(p, m.Role)
 			if err != nil {
 				return err
 			}
 			parts = append(parts, ps...)
 		}
-		if len(parts) == 0 && m.role == roleUser && slices.ContainsFunc(m.parts, canonPart.isMedia) {
+		if len(parts) == 0 && m.Role == RoleUser && slices.ContainsFunc(m.Parts, Part.isMedia) {
 			parts = textParts(mediaOmittedText)
 		}
-		role := roleUser
-		if m.role == roleAssistant {
+		role := RoleUser
+		if m.Role == RoleAssistant {
 			role = "model"
 		}
 		b.appendContent(role, parts)
@@ -236,22 +236,22 @@ func signTurn(parts []jobject) {
 }
 
 // part writes one message part of a message of role.
-func (b *geminiBuilder) part(p canonPart, role string) ([]jobject, error) {
+func (b *geminiBuilder) part(p Part, role string) ([]jobject, error) {
 	b.dropCache(p)
-	switch p.kind {
-	case partText:
-		if role == roleUser {
-			return userTextParts(p.text), nil
+	switch p.Kind {
+	case PartText:
+		if role == RoleUser {
+			return userTextParts(p.Text), nil
 		}
-		return signed(textParts(p.text), p.signature), nil
-	case partRefusal:
-		return textParts(p.text), nil
-	case partImage, partFile:
+		return signed(textParts(p.Text), p.Signature), nil
+	case PartRefusal:
+		return textParts(p.Text), nil
+	case PartImage, PartFile:
 		o, err := b.media(p)
 		return someParts(o), err
-	case partToolCall:
-		return signed([]jobject{b.functionCall(p)}, p.signature), nil
-	case partToolResult:
+	case PartToolCall:
+		return signed([]jobject{b.functionCall(p)}, p.Signature), nil
+	case PartToolResult:
 		o, err := b.functionResponse(p)
 		return someParts(o), err
 	}
@@ -322,15 +322,15 @@ func mediaType(mt string) string {
 // would carry it on every turn: a file id names an OpenAI file Gemini does
 // not know, a download fails, or Gemini does not accept the media type. A
 // filename is a label Gemini has no field for, not content; it is not kept.
-func (b *geminiBuilder) media(p canonPart) (jobject, error) {
-	if p.detail != nil {
-		b.l.add(LossImage, p.detail.path)
+func (b *geminiBuilder) media(p Part) (jobject, error) {
+	if p.Detail != nil {
+		b.l.add(LossImage, p.Detail.Path)
 	}
-	src := cmp.Or(p.data, p.url)
+	src := cmp.Or(p.Data, p.URL)
 	if strings.HasPrefix(src, "data:") {
 		mt, data, ok := parseDataURL(src)
 		if !ok {
-			return nil, cfail(p.path, "invalid data URL")
+			return nil, cfail(p.Path, "invalid data URL")
 		}
 		return b.inlineMedia(p, mediaType(mt), data), nil
 	}
@@ -359,9 +359,9 @@ func geminiFileURI(u *url.URL) bool {
 // fileData writes a gs:// or Files API URI as file data, typed by the
 // declared type, else the extension. A Files API file carries its type; a
 // gs:// URI of no known type is left out (Vertex AI requires the type).
-func (b *geminiBuilder) fileData(p canonPart, uri string, u *url.URL) jobject {
+func (b *geminiBuilder) fileData(p Part, uri string, u *url.URL) jobject {
 	fd := jobject{"fileUri": uri}
-	mt := cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+	mt := cmp.Or(mediaType(p.DeclaredType), MediaTypeByExtension(u.Path))
 	if mt == "" && u.Scheme != "gs" {
 		return jobject{"fileData": fd}
 	}
@@ -376,7 +376,7 @@ func (b *geminiBuilder) fileData(p canonPart, uri string, u *url.URL) jobject {
 // wins unless it is missing or generic; then the declared type, then the
 // extension's. A specific type Gemini does not take (an HTML login page
 // behind a .png URL, a GIF) is left out, not relabelled.
-func (b *geminiBuilder) download(p canonPart, src string, u *url.URL) jobject {
+func (b *geminiBuilder) download(p Part, src string, u *url.URL) jobject {
 	if b.opt.Fetch == nil {
 		return b.drop(p)
 	}
@@ -386,14 +386,14 @@ func (b *geminiBuilder) download(p canonPart, src string, u *url.URL) jobject {
 	}
 	mt := mediaType(got)
 	if slices.Contains(genericMediaTypes, mt) {
-		mt = cmp.Or(mediaType(p.declaredType), MediaTypeByExtension(u.Path))
+		mt = cmp.Or(mediaType(p.DeclaredType), MediaTypeByExtension(u.Path))
 	}
 	return b.inlineMedia(p, mt, data)
 }
 
 // inlineMedia is media of type mt as inline data, left out when Gemini does
 // not accept mt.
-func (b *geminiBuilder) inlineMedia(p canonPart, mt, data string) jobject {
+func (b *geminiBuilder) inlineMedia(p Part, mt, data string) jobject {
 	if !geminiMediaSupported(mt) {
 		return b.drop(p)
 	}
@@ -401,8 +401,8 @@ func (b *geminiBuilder) inlineMedia(p canonPart, mt, data string) jobject {
 }
 
 // drop records media left out as a loss.
-func (b *geminiBuilder) drop(p canonPart) jobject {
-	b.l.add(partLossCategory(p), p.path)
+func (b *geminiBuilder) drop(p Part) jobject {
+	b.l.add(partLossCategory(p), p.Path)
 	return nil
 }
 
@@ -416,23 +416,23 @@ func (b *geminiBuilder) ctx() context.Context {
 // functionCall writes a tool call. A custom tool's input goes as the
 // argument of a function taking {"input": string}; function arguments that
 // are not a JSON object become {} (a tool loss).
-func (b *geminiBuilder) functionCall(p canonPart) jobject {
-	call := p.call
-	b.callNames[call.id] = call.name
+func (b *geminiBuilder) functionCall(p Part) jobject {
+	call := p.Call
+	b.callNames[call.ID] = call.Name
 	var args any = jobject{}
 	switch {
-	case call.kind == ToolCustom:
-		b.markCustom(call.name)
-		args = jobject{"input": call.args}
-	case strings.TrimSpace(call.args) == "":
+	case call.Kind == ToolCustom:
+		b.markCustom(call.Name)
+		args = jobject{"input": call.Args}
+	case strings.TrimSpace(call.Args) == "":
 	default:
-		if o, err := decodeJObject([]byte(call.args), p.path); err == nil {
+		if o, err := decodeJObject([]byte(call.Args), p.Path); err == nil {
 			args = o
 		} else {
-			b.l.add(LossTool, p.path)
+			b.l.add(LossTool, p.Path)
 		}
 	}
-	return jobject{"functionCall": jobject{"id": call.id, "name": call.name, "args": args}}
+	return jobject{"functionCall": jobject{"id": call.ID, "name": call.Name, "args": args}}
 }
 
 // markCustom notes a custom tool sent as a function, for the response side
@@ -449,20 +449,20 @@ func (b *geminiBuilder) markCustom(name string) {
 // before; one of no call is a tool loss). Text that is a JSON object is the
 // response as is, other text {"output": text}, an error {"error": text}.
 // Images and files go inline as response parts on Gemini 3 and later.
-func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
-	r := p.result
-	name, ok := b.callNames[r.id]
+func (b *geminiBuilder) functionResponse(p Part) (jobject, error) {
+	r := p.Result
+	name, ok := b.callNames[r.ID]
 	if !ok {
-		b.l.add(LossTool, p.path)
+		b.l.add(LossTool, p.Path)
 		return nil, nil
 	}
 	var text []string
 	var media []jobject
-	for _, part := range r.parts {
+	for _, part := range r.Parts {
 		b.dropCache(part)
 		switch {
-		case part.kind == partText || part.kind == partRefusal:
-			text = append(text, part.text)
+		case part.Kind == PartText || part.Kind == PartRefusal:
+			text = append(text, part.Text)
 		case part.isMedia() && !geminiLegacy(b.model()):
 			o, err := b.media(part)
 			if err != nil {
@@ -470,10 +470,10 @@ func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
 			}
 			media = append(media, someParts(o)...)
 		default:
-			b.l.add(partLossCategory(part), part.path)
+			b.l.add(partLossCategory(part), part.Path)
 		}
 	}
-	fr := jobject{"id": r.id, "name": name, "response": functionOutput(strings.Join(text, "\n"), r.isError)}
+	fr := jobject{"id": r.ID, "name": name, "response": functionOutput(strings.Join(text, "\n"), r.IsError)}
 	if len(media) > 0 {
 		fr["parts"] = media
 	}
@@ -495,18 +495,18 @@ func functionOutput(text string, isError bool) jobject {
 func (b *geminiBuilder) generationConfig() jobject {
 	c := b.c
 	gc := jobject{}
-	if c.maxTokens > 0 {
-		gc["maxOutputTokens"] = c.maxTokens
+	if c.MaxTokens > 0 {
+		gc["maxOutputTokens"] = c.MaxTokens
 	}
 	for _, n := range geminiParams {
 		if p, ok := c.take(n[0]); ok {
-			gc[n[1]] = p.value
+			gc[n[1]] = p.Value
 		}
 	}
 	if p, ok := c.take("stop"); ok {
-		stops := p.value.([]any)
+		stops := p.Value.([]any)
 		if len(stops) > geminiStopLimit {
-			b.l.add(LossOther, p.path)
+			b.l.add(LossOther, p.Path)
 			stops = stops[:geminiStopLimit]
 		}
 		gc["stopSequences"] = stops
@@ -514,7 +514,7 @@ func (b *geminiBuilder) generationConfig() jobject {
 	b.format(gc)
 	// A client asking for reasoning or its summary sees the thoughts.
 	_, summary := c.take("reasoning_summary")
-	if t := geminiThinking(b.model(), c.reasoning, c.reasoningOff, summary || c.reasoning != nil, b.l); t != nil {
+	if t := geminiThinking(b.model(), c.Reasoning, c.ReasoningOff, summary || c.Reasoning != nil, b.l); t != nil {
 		gc["thinkingConfig"] = t
 	}
 	return gc
@@ -523,22 +523,22 @@ func (b *geminiBuilder) generationConfig() jobject {
 // format writes JSON output; Gemini decoding with a schema is always
 // constrained, so a non-strict schema or a description is lost.
 func (b *geminiBuilder) format(gc jobject) {
-	f := b.c.format
-	if f == nil || f.typ == "text" {
+	f := b.c.Format
+	if f == nil || f.Type == "text" {
 		return
 	}
 	gc["responseMimeType"] = "application/json"
-	if f.typ != "json_schema" {
+	if f.Type != "json_schema" {
 		return
 	}
-	if f.schema != nil {
-		gc["responseJsonSchema"] = f.schema
+	if f.Schema != nil {
+		gc["responseJsonSchema"] = f.Schema
 	}
-	if f.description != "" {
-		b.l.add(LossOther, f.path+".description")
+	if f.Description != "" {
+		b.l.add(LossOther, f.Path+".description")
 	}
-	if f.strict == nil || !*f.strict {
-		b.l.add(LossOther, f.path+".strict")
+	if f.Strict == nil || !*f.Strict {
+		b.l.add(LossOther, f.Path+".strict")
 	}
 }
 
@@ -547,8 +547,8 @@ func (b *geminiBuilder) format(gc jobject) {
 func (b *geminiBuilder) tools(out jobject) {
 	var decls, tools []jobject
 	search := false
-	for _, t := range b.c.tools {
-		if t.kind != "web_search" {
+	for _, t := range b.c.Tools {
+		if t.Kind != "web_search" {
 			decls = append(decls, b.declaration(t))
 			continue
 		}
@@ -571,72 +571,72 @@ func (b *geminiBuilder) tools(out jobject) {
 
 // declaration writes a function or custom tool; the schema goes as JSON
 // Schema. Details other than the default strict: false are lost.
-func (b *geminiBuilder) declaration(t canonTool) jobject {
-	for _, d := range t.details {
-		if d.name != "strict" || d.value != false {
-			b.l.add(LossOther, d.path)
+func (b *geminiBuilder) declaration(t Tool) jobject {
+	for _, d := range t.Details {
+		if d.Name != "strict" || d.Value != false {
+			b.l.add(LossOther, d.Path)
 		}
 	}
-	o := jobject{"name": t.name}
-	if t.description != "" {
-		o["description"] = t.description
+	o := jobject{"name": t.Name}
+	if t.Description != "" {
+		o["description"] = t.Description
 	}
 	switch {
-	case t.kind == ToolCustom:
-		b.markCustom(t.name)
+	case t.Kind == ToolCustom:
+		b.markCustom(t.Name)
 		o["parametersJsonSchema"] = customInputSchema
-	case t.schema != nil:
-		o["parametersJsonSchema"] = t.schema
+	case t.Schema != nil:
+		o["parametersJsonSchema"] = t.Schema
 	}
 	return o
 }
 
 // webSearch records the web search options Google Search does not take.
-func (b *geminiBuilder) webSearch(t canonTool) {
-	for _, d := range t.details {
-		b.l.add(LossOther, d.path)
+func (b *geminiBuilder) webSearch(t Tool) {
+	for _, d := range t.Details {
+		b.l.add(LossOther, d.Path)
 	}
-	if len(t.location) > 0 {
-		b.l.add(LossOther, t.path+".user_location")
+	if len(t.Location) > 0 {
+		b.l.add(LossOther, t.Path+".user_location")
 	}
 }
 
 // toolConfig writes the tool choice as a function calling config; nil when
 // there is nothing to say. parallel_tool_calls: false has no Gemini form.
 func (b *geminiBuilder) toolConfig(decls []jobject) jobject {
-	if p, ok := b.c.take("parallel_tool_calls"); ok && p.value == false {
-		b.l.add(LossOther, p.path)
+	if p, ok := b.c.take("parallel_tool_calls"); ok && p.Value == false {
+		b.l.add(LossOther, p.Path)
 	}
-	ch := b.c.choice
+	ch := b.c.Choice
 	switch {
 	case ch == nil:
 		return nil
 	case len(decls) == 0:
 		// Without functions a choice other than none or auto cannot be kept.
-		if ch.mode != "none" && ch.mode != "auto" {
-			b.l.add(LossTool, ch.path)
+		if ch.Mode != "none" && ch.Mode != "auto" {
+			b.l.add(LossTool, ch.Path)
 		}
 		return nil
 	}
 	declared := func(name string) bool {
 		return slices.ContainsFunc(decls, func(d jobject) bool { return d["name"] == name })
 	}
-	switch ch.mode {
+	switch ch.Mode {
 	case "none", "auto":
-		return jobject{"mode": strings.ToUpper(ch.mode)}
+		return jobject{"mode": strings.ToUpper(ch.Mode)}
 	case "required":
 		return jobject{"mode": "ANY"}
 	case "tool":
-		if declared(ch.name) {
-			return jobject{"mode": "ANY", "allowedFunctionNames": []string{ch.name}}
+		if declared(ch.Name) {
+			return jobject{"mode": "ANY", "allowedFunctionNames": []string{ch.Name}}
 		}
 	case "allowed":
 		mode := "AUTO"
-		if ch.allowedMode == "required" {
+		if ch.AllowedMode == "required" {
 			mode = "ANY"
 		}
-		return jobject{"mode": mode, "allowedFunctionNames": ch.allowed}
+		return jobject{"mode": mode, "allowedFunctionNames": ch.Allowed}
 	}
-	b.l.add(LossTool, ch.path)
+	b.l.add(LossTool, ch.Path)
 	return nil
 }

@@ -9,28 +9,28 @@ import (
 
 // chatParser reads an OpenAI chat request into a canonReq.
 type chatParser struct {
-	c *canonReq
+	c *Request
 	l *losses
 	// legacy are the legacy function calls still waiting for their
 	// function message.
 	legacy []legacyCall
 }
 
-func parseChatRequest(body []byte, l *losses) (*canonReq, error) {
+func parseChatRequest(body []byte, l *losses) (*Request, error) {
 	in, err := decodeJObject(body, "request")
 	if err != nil {
 		return nil, err
 	}
-	p := &chatParser{c: &canonReq{platform: platformOpenAI}, l: l}
+	p := &chatParser{c: &Request{Platform: PlatformOpenAI}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
 		}
 	}
-	if p.c.model == "" {
+	if p.c.Model == "" {
 		return nil, cfail("model", "expected nonempty string")
 	}
-	if p.c.msgs == nil {
+	if p.c.Msgs == nil {
 		return nil, cfail("messages", "at least one message is required")
 	}
 	if err := p.maxTokens(in); err != nil {
@@ -48,13 +48,13 @@ func (p *chatParser) member(k string, v any) (err error) {
 	c := p.c
 	switch k {
 	case "model":
-		c.model, err = jnonempty(v, k)
+		c.Model, err = jnonempty(v, k)
 	case "messages":
 		err = p.messages(v)
 	case "max_tokens", "max_completion_tokens":
 		// maxTokens, once both are known
 	case "stream":
-		c.stream, err = jbool(v, k)
+		c.Stream, err = jbool(v, k)
 	case "stream_options":
 		err = p.streamOptions(v)
 	case "temperature", "top_p":
@@ -84,9 +84,9 @@ func (p *chatParser) member(k string, v any) (err error) {
 			c.param(k, k, v)
 		}
 	case "reasoning_effort":
-		c.reasoning, err = readReasoningEffort(v, k)
+		c.Reasoning, err = readReasoningEffort(v, k)
 	case "response_format":
-		c.format, err = p.responseFormat(v)
+		c.Format, err = p.responseFormat(v)
 	case "tools":
 		err = p.tools(v)
 	case "functions":
@@ -95,10 +95,10 @@ func (p *chatParser) member(k string, v any) (err error) {
 		err = p.webSearch(v)
 	case "tool_choice":
 		// It wins over the legacy function_call, read before it.
-		if c.choice != nil {
-			p.l.add(LossTool, c.choice.path)
+		if c.Choice != nil {
+			p.l.add(LossTool, c.Choice.Path)
 		}
-		c.choice, err = readToolChoice(v, k, p.l, true)
+		c.Choice, err = readToolChoice(v, k, p.l, true)
 	case "function_call":
 		err = p.functionCall(v)
 	case "audio":
@@ -155,17 +155,17 @@ func (p *chatParser) modalities(v any) error {
 	return nil
 }
 
-func (p *chatParser) responseFormat(v any) (*canonFormat, error) {
+func (p *chatParser) responseFormat(v any) (*Format, error) {
 	const path = "response_format"
 	rf, err := jobj(v, path)
 	if err != nil {
 		return nil, err
 	}
-	f := &canonFormat{path: path}
+	f := &Format{Path: path}
 	switch rf["type"] {
 	case "text", "json_object":
 		keepOther(rf, path, p.l, "type")
-		f.typ = rf["type"].(string)
+		f.Type = rf["type"].(string)
 		return f, nil
 	case "json_schema":
 		keepOther(rf, path, p.l, "type", "json_schema")
@@ -173,8 +173,8 @@ func (p *chatParser) responseFormat(v any) (*canonFormat, error) {
 		if err != nil {
 			return nil, err
 		}
-		f.typ, f.path = "json_schema", path+".json_schema"
-		return f, readSchemaFormat(js, f.path, p.l, f)
+		f.Type, f.Path = "json_schema", path+".json_schema"
+		return f, readSchemaFormat(js, f.Path, p.l, f)
 	}
 	return nil, cfail(path+".type", "expected text, json_object or json_schema")
 }
@@ -190,7 +190,7 @@ func (p *chatParser) tools(v any) error {
 		if err != nil {
 			return err
 		}
-		var t canonTool
+		var t Tool
 		switch o["type"] {
 		case ToolFunction:
 			keepOther(o, path, p.l, "type", "function")
@@ -213,8 +213,8 @@ func (p *chatParser) tools(v any) error {
 		if err != nil {
 			return err
 		}
-		t.path = path
-		p.c.tools = append(p.c.tools, t)
+		t.Path = path
+		p.c.Tools = append(p.c.Tools, t)
 	}
 	return nil
 }
@@ -235,7 +235,7 @@ func (p *chatParser) functions(v any) error {
 		if err != nil {
 			return err
 		}
-		p.c.tools = append(p.c.tools, t)
+		p.c.Tools = append(p.c.Tools, t)
 	}
 	return nil
 }
@@ -247,7 +247,7 @@ func (p *chatParser) functionCall(v any) error {
 		if s != "none" && s != "auto" {
 			return cfail(path, "expected none, auto or a function")
 		}
-		p.c.choice = &canonChoice{path: path, mode: s}
+		p.c.Choice = &Choice{Path: path, Mode: s}
 		return nil
 	}
 	o, err := jobj(v, path)
@@ -256,7 +256,7 @@ func (p *chatParser) functionCall(v any) error {
 	}
 	keepOther(o, path, p.l, "name")
 	name, err := jnonempty(o["name"], path+".name")
-	p.c.choice = &canonChoice{path: path, mode: "tool", name: name}
+	p.c.Choice = &Choice{Path: path, Mode: "tool", Name: name}
 	return err
 }
 
@@ -268,7 +268,7 @@ func (p *chatParser) webSearch(v any) error {
 		return err
 	}
 	keepOther(o, path, p.l, "search_context_size", "user_location")
-	t := canonTool{path: path, kind: "web_search", details: toolDetails(o, path, "search_context_size")}
+	t := Tool{Path: path, Kind: "web_search", Details: toolDetails(o, path, "search_context_size")}
 	if lv, ok := o["user_location"]; ok {
 		lp := path + ".user_location"
 		loc, err := jobj(lv, lp)
@@ -281,12 +281,12 @@ func (p *chatParser) webSearch(v any) error {
 			if err != nil {
 				return err
 			}
-			if t.location, err = readLocation(ao, lp+".approximate", p.l); err != nil {
+			if t.Location, err = readLocation(ao, lp+".approximate", p.l); err != nil {
 				return err
 			}
 		}
 	}
-	p.c.tools = append(p.c.tools, t)
+	p.c.Tools = append(p.c.Tools, t)
 	return nil
 }
 
@@ -298,7 +298,7 @@ func (p *chatParser) messages(v any) error {
 	if len(msgs) == 0 {
 		return cfail("messages", "at least one message is required")
 	}
-	p.c.msgs = []canonMsg{}
+	p.c.Msgs = []Message{}
 	for i, mv := range msgs {
 		path := jpos("messages", i)
 		msg, err := jobj(mv, path)
@@ -309,41 +309,41 @@ func (p *chatParser) messages(v any) error {
 		if err != nil {
 			return err
 		}
-		m := canonMsg{role: role, path: path}
+		m := Message{Role: role, Path: path}
 		switch role {
-		case roleSystem, roleDeveloper, roleUser:
+		case RoleSystem, RoleDeveloper, RoleUser:
 			keepOther(msg, path, p.l, "role", "content")
-			m.parts, err = p.content(msg["content"], path+".content")
-		case roleAssistant:
-			m.parts, err = p.assistant(msg, path, i)
-		case roleTool:
-			m.parts, err = p.toolResult(msg, path)
+			m.Parts, err = p.content(msg["content"], path+".content")
+		case RoleAssistant:
+			m.Parts, err = p.assistant(msg, path, i)
+		case RoleTool:
+			m.Parts, err = p.toolResult(msg, path)
 		case "function":
-			m.role = roleTool
-			m.parts, err = p.functionResult(msg, path)
+			m.Role = RoleTool
+			m.Parts, err = p.functionResult(msg, path)
 		default:
 			err = cfail(path+".role", "role is not converted")
 		}
 		if err != nil {
 			return err
 		}
-		if m.parts != nil {
-			p.c.msgs = append(p.c.msgs, m)
+		if m.Parts != nil {
+			p.c.Msgs = append(p.c.Msgs, m)
 		}
 	}
 	return nil
 }
 
 // content reads a message content: a string or text, image and file parts.
-func (p *chatParser) content(v any, path string) ([]canonPart, error) {
+func (p *chatParser) content(v any, path string) ([]Part, error) {
 	if v == nil {
-		return []canonPart{}, nil
+		return []Part{}, nil
 	}
 	s, list, isStr, err := textOrParts(v, path)
 	if err != nil || isStr {
-		return []canonPart{textPart(s, path)}, err
+		return []Part{textPart(s, path)}, err
 	}
-	parts := []canonPart{}
+	parts := []Part{}
 	for i, pv := range list {
 		pp := jpos(path, i)
 		o, err := jobj(pv, pp)
@@ -358,7 +358,7 @@ func (p *chatParser) content(v any, path string) ([]canonPart, error) {
 			continue
 		}
 		if b, ok := o["prompt_cache_breakpoint"]; ok {
-			part.cache = &canonParam{name: "prompt_cache_breakpoint", path: pp + ".prompt_cache_breakpoint", value: b}
+			part.Cache = &Param{Name: "prompt_cache_breakpoint", Path: pp + ".prompt_cache_breakpoint", Value: b}
 		}
 		parts = append(parts, part)
 	}
@@ -366,24 +366,24 @@ func (p *chatParser) content(v any, path string) ([]canonPart, error) {
 }
 
 // part reads one content part; ok is false for a part left out.
-func (p *chatParser) part(o jobject, path string) (canonPart, bool, error) {
-	part := canonPart{path: path}
+func (p *chatParser) part(o jobject, path string) (Part, bool, error) {
+	part := Part{Path: path}
 	var err error
 	switch o["type"] {
 	case "text":
 		keepOther(o, path, p.l, "type", "text", "prompt_cache_breakpoint")
-		part.text, err = jstr(o["text"], path+".text")
+		part.Text, err = jstr(o["text"], path+".text")
 	case "refusal":
 		keepOther(o, path, p.l, "type", "refusal")
-		part.kind = partRefusal
-		part.text, err = jstr(o["refusal"], path+".refusal")
+		part.Kind = PartRefusal
+		part.Text, err = jstr(o["refusal"], path+".refusal")
 	case "image_url":
 		keepOther(o, path, p.l, "type", "image_url", "prompt_cache_breakpoint")
-		part.kind = partImage
+		part.Kind = PartImage
 		err = p.image(o["image_url"], path+".image_url", &part)
 	case "file":
 		keepOther(o, path, p.l, "type", "file", "prompt_cache_breakpoint")
-		part.kind = partFile
+		part.Kind = PartFile
 		err = p.file(o["file"], path+".file", &part)
 	default:
 		// input_audio and part types added later
@@ -393,31 +393,31 @@ func (p *chatParser) part(o jobject, path string) (canonPart, bool, error) {
 	return part, true, err
 }
 
-func (p *chatParser) image(v any, path string, part *canonPart) error {
+func (p *chatParser) image(v any, path string, part *Part) error {
 	img, err := jobj(v, path)
 	if err != nil {
 		return err
 	}
 	keepOther(img, path, p.l, "url", "detail")
-	if part.url, err = jnonempty(img["url"], path+".url"); err != nil {
+	if part.URL, err = jnonempty(img["url"], path+".url"); err != nil {
 		return err
 	}
 	if d, ok := img["detail"]; ok {
-		part.detail = readImageDetail(d, path+".detail", p.l)
+		part.Detail = readImageDetail(d, path+".detail", p.l)
 	}
 	return nil
 }
 
-func (p *chatParser) file(v any, path string, part *canonPart) error {
+func (p *chatParser) file(v any, path string, part *Part) error {
 	f, err := jobj(v, path)
 	if err != nil {
 		return err
 	}
 	keepOther(f, path, p.l, "file_id", "file_data", "filename")
-	if err = optStrings(f, path, map[string]*string{"file_id": &part.fileID, "file_data": &part.data, "filename": &part.filename}); err != nil {
+	if err = optStrings(f, path, map[string]*string{"file_id": &part.FileID, "file_data": &part.Data, "filename": &part.Filename}); err != nil {
 		return err
 	}
-	if part.fileID == "" && part.data == "" {
+	if part.FileID == "" && part.Data == "" {
 		return cfail(path, "file_id or file_data is required")
 	}
 	return nil
@@ -426,8 +426,8 @@ func (p *chatParser) file(v any, path string, part *canonPart) error {
 // assistant reads an assistant message: content, refusal, tool calls and
 // the legacy function_call. The reasoning chat-compatible upstreams put in
 // reasoning_content or reasoning comes first, as thinking parts.
-func (p *chatParser) assistant(msg jobject, path string, index int) ([]canonPart, error) {
-	var thinking []canonPart
+func (p *chatParser) assistant(msg jobject, path string, index int) ([]Part, error) {
+	var thinking []Part
 	for _, k := range []string{"reasoning_content", "reasoning"} {
 		if v, ok := msg[k]; ok && !isEmpty(v) {
 			text, _ := v.(string)
@@ -449,7 +449,7 @@ func (p *chatParser) assistant(msg jobject, path string, index int) ([]canonPart
 			return nil, err
 		}
 		if s != "" {
-			parts = append(parts, canonPart{kind: partRefusal, text: s, path: path + ".refusal"})
+			parts = append(parts, Part{Kind: PartRefusal, Text: s, Path: path + ".refusal"})
 		}
 	}
 	if tc, ok := msg["tool_calls"]; ok {
@@ -469,12 +469,12 @@ func (p *chatParser) assistant(msg jobject, path string, index int) ([]canonPart
 	return parts, nil
 }
 
-func (p *chatParser) toolCalls(v any, path string) ([]canonPart, error) {
+func (p *chatParser) toolCalls(v any, path string) ([]Part, error) {
 	calls, err := jlist(v, path)
 	if err != nil {
 		return nil, err
 	}
-	parts := make([]canonPart, 0, len(calls))
+	parts := make([]Part, 0, len(calls))
 	for i, cv := range calls {
 		cp := jpos(path, i)
 		call, err := jobj(cv, cp)
@@ -509,7 +509,7 @@ func (p *chatParser) toolCalls(v any, path string) ([]canonPart, error) {
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, canonPart{kind: partToolCall, path: cp, call: &canonCall{id: id, name: name, kind: typ, args: arg}})
+		parts = append(parts, Part{Kind: PartToolCall, Path: cp, Call: &Call{ID: id, Name: name, Kind: typ, Args: arg}})
 	}
 	return parts, nil
 }
@@ -517,26 +517,26 @@ func (p *chatParser) toolCalls(v any, path string) ([]canonPart, error) {
 // legacyCall reads the function_call of the assistant message at index.
 // Legacy calls have no id; the function message answering one is matched
 // by name.
-func (p *chatParser) legacyCall(v any, path string, index int) (canonPart, error) {
+func (p *chatParser) legacyCall(v any, path string, index int) (Part, error) {
 	fn, err := jobj(v, path)
 	if err != nil {
-		return canonPart{}, err
+		return Part{}, err
 	}
 	keepOther(fn, path, p.l, "name", "arguments")
 	name, err := jnonempty(fn["name"], path+".name")
 	if err != nil {
-		return canonPart{}, err
+		return Part{}, err
 	}
 	args, err := jstr(fn["arguments"], path+".arguments")
 	if err != nil {
-		return canonPart{}, err
+		return Part{}, err
 	}
 	id := fmt.Sprintf("call_legacy_%d", index)
 	p.legacy = append(p.legacy, legacyCall{name: name, id: id})
-	return canonPart{kind: partToolCall, path: path, call: &canonCall{id: id, name: name, kind: ToolFunction, args: args}}, nil
+	return Part{Kind: PartToolCall, Path: path, Call: &Call{ID: id, Name: name, Kind: ToolFunction, Args: args}}, nil
 }
 
-func (p *chatParser) toolResult(msg jobject, path string) ([]canonPart, error) {
+func (p *chatParser) toolResult(msg jobject, path string) ([]Part, error) {
 	keepOther(msg, path, p.l, "role", "content", "tool_call_id")
 	id, err := jnonempty(msg["tool_call_id"], path+".tool_call_id")
 	if err != nil {
@@ -546,13 +546,13 @@ func (p *chatParser) toolResult(msg jobject, path string) ([]canonPart, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []canonPart{{kind: partToolResult, path: path, result: &canonResult{id: id, parts: parts}}}, nil
+	return []Part{{Kind: PartToolResult, Path: path, Result: &Result{ID: id, Parts: parts}}}, nil
 }
 
 // functionResult reads a legacy function message as the result of the
 // latest earlier function_call with its name still unanswered; without one
 // the result is a tool loss.
-func (p *chatParser) functionResult(msg jobject, path string) ([]canonPart, error) {
+func (p *chatParser) functionResult(msg jobject, path string) ([]Part, error) {
 	keepOther(msg, path, p.l, "role", "content", "name")
 	name, err := jnonempty(msg["name"], path+".name")
 	if err != nil {
@@ -572,7 +572,7 @@ func (p *chatParser) functionResult(msg jobject, path string) ([]canonPart, erro
 	if err != nil {
 		return nil, err
 	}
-	return []canonPart{{kind: partToolResult, path: path, result: &canonResult{id: id, parts: parts}}}, nil
+	return []Part{{Kind: PartToolResult, Path: path, Result: &Result{ID: id, Parts: parts}}}, nil
 }
 
 // ---------------------------------------------------------------- build
@@ -582,7 +582,7 @@ const chatStopLimit = 4
 
 // chatBuilder writes a canonReq as an OpenAI chat request.
 type chatBuilder struct {
-	c    *canonReq
+	c    *Request
 	l    *losses
 	msgs []any
 	// moved are tool result parts chat tool messages cannot hold (images,
@@ -593,17 +593,17 @@ type chatBuilder struct {
 // buildChatRequest writes a chat request. The output limit goes under
 // max_completion_tokens for an OpenAI client, and under max_tokens, which
 // more chat-compatible upstreams know, for any other.
-func buildChatRequest(c *canonReq, _ Options, l *losses) (any, error) {
+func buildChatRequest(c *Request, _ Options, l *losses) (any, error) {
 	b := &chatBuilder{c: c, l: l}
-	out := jobject{"model": c.model}
-	if c.maxTokens > 0 {
+	out := jobject{"model": c.Model}
+	if c.MaxTokens > 0 {
 		maxField := "max_tokens"
-		if c.platform == platformOpenAI {
+		if c.Platform == PlatformOpenAI {
 			maxField = "max_completion_tokens"
 		}
-		out[maxField] = c.maxTokens
+		out[maxField] = c.MaxTokens
 	}
-	if c.stream {
+	if c.Stream {
 		// Billing needs the usage of a stream (CONVERT-MATRIX §9.1).
 		out["stream"] = true
 		out["stream_options"] = jobject{"include_usage": true}
@@ -620,22 +620,22 @@ func (b *chatBuilder) params(out jobject) {
 	takeOpenAIParams(c, out, append(openAIShared, "verbosity", "seed", "presence_penalty", "frequency_penalty")...)
 	if p, ok := c.take("top_logprobs"); ok {
 		out["logprobs"] = true
-		out["top_logprobs"] = p.value
+		out["top_logprobs"] = p.Value
 	}
 	if p, ok := c.take("stop"); ok {
-		stops := p.value.([]any)
+		stops := p.Value.([]any)
 		if len(stops) > chatStopLimit {
-			b.l.add(LossOther, p.path)
+			b.l.add(LossOther, p.Path)
 			stops = stops[:chatStopLimit]
 		}
 		out["stop"] = stops
 	}
-	if c.reasoning != nil {
-		out["reasoning_effort"] = c.reasoning.effort
+	if c.Reasoning != nil {
+		out["reasoning_effort"] = c.Reasoning.Effort
 	}
-	if f := c.format; f != nil {
-		rf := jobject{"type": f.typ}
-		if f.typ == "json_schema" {
+	if f := c.Format; f != nil {
+		rf := jobject{"type": f.Type}
+		if f.Type == "json_schema" {
 			js := writeSchemaFormat(f)
 			delete(js, "type")
 			rf["json_schema"] = js
@@ -646,31 +646,31 @@ func (b *chatBuilder) params(out jobject) {
 
 func (b *chatBuilder) tools(out jobject) {
 	var tools []any
-	for _, t := range b.c.tools {
-		switch t.kind {
+	for _, t := range b.c.Tools {
+		switch t.Kind {
 		case "web_search":
 			out["web_search_options"] = b.webSearch(t)
 		case ToolCustom:
-			ct := jobject{"name": t.name}
-			b.toolFields(t, ct, func(d canonParam) bool {
-				if d.name != "format" {
+			ct := jobject{"name": t.Name}
+			b.toolFields(t, ct, func(d Param) bool {
+				if d.Name != "format" {
 					return false
 				}
-				f := d.value.(jobject)
+				f := d.Value.(jobject)
 				ct["format"] = jobject{"type": "grammar", "grammar": jobject{"syntax": f["syntax"], "definition": f["definition"]}}
 				return true
 			})
 			tools = append(tools, jobject{"type": ToolCustom, ToolCustom: ct})
 		default:
-			fn := jobject{"name": t.name}
-			if t.schema != nil {
-				fn["parameters"] = t.schema
+			fn := jobject{"name": t.Name}
+			if t.Schema != nil {
+				fn["parameters"] = t.Schema
 			}
-			b.toolFields(t, fn, func(d canonParam) bool {
-				if d.name == "strict" {
-					fn["strict"] = d.value
+			b.toolFields(t, fn, func(d Param) bool {
+				if d.Name == "strict" {
+					fn["strict"] = d.Value
 				}
-				return d.name == "strict"
+				return d.Name == "strict"
 			})
 			tools = append(tools, jobject{"type": ToolFunction, ToolFunction: fn})
 		}
@@ -678,57 +678,57 @@ func (b *chatBuilder) tools(out jobject) {
 	if len(tools) > 0 {
 		out["tools"] = tools
 	}
-	if ch := b.c.choice; ch != nil && (len(tools) > 0 || ch.mode == "none" || ch.mode == "auto") {
+	if ch := b.c.Choice; ch != nil && (len(tools) > 0 || ch.Mode == "none" || ch.Mode == "auto") {
 		out["tool_choice"] = writeToolChoice(b.c, ch, true)
 	} else if ch != nil {
-		b.l.add(LossTool, ch.path)
+		b.l.add(LossTool, ch.Path)
 	}
 }
 
 // toolFields writes the description of t into o and offers each detail to
 // take; a detail it does not take is lost.
-func (b *chatBuilder) toolFields(t canonTool, o jobject, take func(canonParam) bool) {
-	if t.description != "" {
-		o["description"] = t.description
+func (b *chatBuilder) toolFields(t Tool, o jobject, take func(Param) bool) {
+	if t.Description != "" {
+		o["description"] = t.Description
 	}
-	for _, d := range t.details {
+	for _, d := range t.Details {
 		if !take(d) {
-			b.l.add(LossOther, d.path)
+			b.l.add(LossOther, d.Path)
 		}
 	}
 }
 
-func (b *chatBuilder) webSearch(t canonTool) jobject {
+func (b *chatBuilder) webSearch(t Tool) jobject {
 	ws := jobject{}
-	b.toolFields(t, jobject{}, func(d canonParam) bool {
-		if d.name == "search_context_size" {
-			ws[d.name] = d.value
+	b.toolFields(t, jobject{}, func(d Param) bool {
+		if d.Name == "search_context_size" {
+			ws[d.Name] = d.Value
 		}
-		return d.name == "search_context_size"
+		return d.Name == "search_context_size"
 	})
-	if len(t.location) > 0 {
-		ws["user_location"] = jobject{"type": "approximate", "approximate": locationFields(jobject{}, t.location)}
+	if len(t.Location) > 0 {
+		ws["user_location"] = jobject{"type": "approximate", "approximate": locationFields(jobject{}, t.Location)}
 	}
 	return ws
 }
 
 func (b *chatBuilder) messages() {
-	for _, p := range b.c.system {
-		if p.cache != nil {
-			b.l.add(LossOther, p.cache.path)
+	for _, p := range b.c.System {
+		if p.Cache != nil {
+			b.l.add(LossOther, p.Cache.Path)
 		}
 	}
-	if sys := texts(b.c.system, "\n\n"); sys != "" {
-		b.emit(jobject{"role": roleSystem, "content": sys})
+	if sys := texts(b.c.System, "\n\n"); sys != "" {
+		b.emit(jobject{"role": RoleSystem, "content": sys})
 	}
-	for _, m := range b.c.msgs {
-		switch m.role {
-		case roleTool:
-			b.toolMessage(m.parts[0])
-		case roleAssistant:
+	for _, m := range b.c.Msgs {
+		switch m.Role {
+		case RoleTool:
+			b.toolMessage(m.Parts[0])
+		case RoleAssistant:
 			b.assistant(m)
 		default:
-			b.emit(jobject{"role": m.role, "content": b.content(m.parts)})
+			b.emit(jobject{"role": m.Role, "content": b.content(m.Parts)})
 		}
 	}
 	b.flushMoved()
@@ -746,14 +746,14 @@ func (b *chatBuilder) flushMoved() {
 		return
 	}
 	note := jobject{"type": "text", "text": "Content returned by the tool calls above:"}
-	b.msgs = append(b.msgs, jobject{"role": roleUser, "content": append([]any{note}, b.moved...)})
+	b.msgs = append(b.msgs, jobject{"role": RoleUser, "content": append([]any{note}, b.moved...)})
 	b.moved = nil
 }
 
 // content returns a string for one plain text part, parts otherwise.
-func (b *chatBuilder) content(parts []canonPart) any {
+func (b *chatBuilder) content(parts []Part) any {
 	if len(parts) == 1 && onlyText(parts) {
-		return parts[0].text
+		return parts[0].Text
 	}
 	out := []any{}
 	for _, p := range parts {
@@ -765,31 +765,31 @@ func (b *chatBuilder) content(parts []canonPart) any {
 }
 
 // part writes one user content part, nil when it is left out.
-func (b *chatBuilder) part(p canonPart) jobject {
+func (b *chatBuilder) part(p Part) jobject {
 	var o jobject
-	switch p.kind {
-	case partText, partRefusal:
-		o = jobject{"type": "text", "text": p.text}
-	case partImage:
-		if p.url == "" {
-			b.l.add(LossImage, p.path)
+	switch p.Kind {
+	case PartText, PartRefusal:
+		o = jobject{"type": "text", "text": p.Text}
+	case PartImage:
+		if p.URL == "" {
+			b.l.add(LossImage, p.Path)
 			return nil
 		}
-		img := jobject{"url": p.url}
-		if p.detail != nil {
-			img["detail"] = p.detail.value
+		img := jobject{"url": p.URL}
+		if p.Detail != nil {
+			img["detail"] = p.Detail.Value
 		}
 		o = jobject{"type": "image_url", "image_url": img}
-	case partFile:
-		if p.data == "" && p.fileID == "" {
-			b.l.add(LossOther, p.path) // a file URL
+	case PartFile:
+		if p.Data == "" && p.FileID == "" {
+			b.l.add(LossOther, p.Path) // a file URL
 			return nil
 		}
 		f := jobject{}
-		setNonEmpty(f, map[string]string{"file_data": p.data, "file_id": p.fileID, "filename": p.filename})
+		setNonEmpty(f, map[string]string{"file_data": p.Data, "file_id": p.FileID, "filename": p.Filename})
 		o = jobject{"type": "file", "file": f}
 	default:
-		b.l.add(partLossCategory(p), p.path)
+		b.l.add(partLossCategory(p), p.Path)
 		return nil
 	}
 	b.cache(p, o)
@@ -798,33 +798,33 @@ func (b *chatBuilder) part(p canonPart) jobject {
 
 // cache carries a cache mark onto a chat part: prompt_cache_breakpoint on
 // any part, an Anthropic cache_control on text (CONVERT-MATRIX D7).
-func (b *chatBuilder) cache(p canonPart, o jobject) {
+func (b *chatBuilder) cache(p Part, o jobject) {
 	switch {
-	case p.cache == nil:
-	case p.cache.name == "prompt_cache_breakpoint" || o["type"] == "text":
-		o[p.cache.name] = p.cache.value
+	case p.Cache == nil:
+	case p.Cache.Name == "prompt_cache_breakpoint" || o["type"] == "text":
+		o[p.Cache.Name] = p.Cache.Value
 	default:
-		b.l.add(LossOther, p.cache.path)
+		b.l.add(LossOther, p.Cache.Path)
 	}
 }
 
 // assistant writes an assistant message.
-func (b *chatBuilder) assistant(m canonMsg) {
-	var content, refusal []canonPart
+func (b *chatBuilder) assistant(m Message) {
+	var content, refusal []Part
 	var calls []any
-	for _, p := range m.parts {
-		switch p.kind {
-		case partText:
+	for _, p := range m.Parts {
+		switch p.Kind {
+		case PartText:
 			content = append(content, p)
-		case partRefusal:
+		case PartRefusal:
 			refusal = append(refusal, p)
-		case partToolCall:
-			calls = append(calls, chatToolCallObject(p.call))
+		case PartToolCall:
+			calls = append(calls, chatToolCallObject(p.Call))
 		default:
-			b.l.add(partLossCategory(p), p.path)
+			b.l.add(partLossCategory(p), p.Path)
 		}
 	}
-	msg := jobject{"role": roleAssistant, "content": nil}
+	msg := jobject{"role": RoleAssistant, "content": nil}
 	if len(content) > 0 {
 		msg["content"] = b.content(content)
 	}
@@ -837,30 +837,30 @@ func (b *chatBuilder) assistant(m canonMsg) {
 	b.emit(msg)
 }
 
-func chatToolCallObject(call *canonCall) jobject {
-	if call.kind == ToolCustom {
-		return jobject{"id": call.id, "type": ToolCustom, ToolCustom: jobject{"name": call.name, "input": call.args}}
+func chatToolCallObject(call *Call) jobject {
+	if call.Kind == ToolCustom {
+		return jobject{"id": call.ID, "type": ToolCustom, ToolCustom: jobject{"name": call.Name, "input": call.Args}}
 	}
-	return jobject{"id": call.id, "type": ToolFunction, ToolFunction: jobject{"name": call.name, "arguments": call.args}}
+	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": call.Args}}
 }
 
 // toolMessage writes a tool result. Chat tool messages hold text only:
 // images and files move to a user message after the tool messages (an
 // "other" loss, the position changes) and is_error is lost.
-func (b *chatBuilder) toolMessage(p canonPart) {
-	r := p.result
-	if r.isError && r.errorPath != "" {
+func (b *chatBuilder) toolMessage(p Part) {
+	r := p.Result
+	if r.IsError && r.ErrorPath != "" {
 		// (a result the normalize rules made up has no path: no loss)
-		b.l.add(LossOther, r.errorPath)
+		b.l.add(LossOther, r.ErrorPath)
 	}
-	var text []canonPart
-	for _, part := range r.parts {
-		if part.kind == partText || part.kind == partRefusal {
+	var text []Part
+	for _, part := range r.Parts {
+		if part.Kind == PartText || part.Kind == PartRefusal {
 			text = append(text, part)
 			continue
 		}
 		if o := b.part(part); o != nil {
-			b.l.add(LossOther, part.path)
+			b.l.add(LossOther, part.Path)
 			b.moved = append(b.moved, o)
 		}
 	}
@@ -868,5 +868,5 @@ func (b *chatBuilder) toolMessage(p canonPart) {
 	if len(text) > 0 {
 		content = b.content(text)
 	}
-	b.msgs = append(b.msgs, jobject{"role": roleTool, "tool_call_id": r.id, "content": content})
+	b.msgs = append(b.msgs, jobject{"role": RoleTool, "tool_call_id": r.ID, "content": content})
 }

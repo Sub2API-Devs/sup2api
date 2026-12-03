@@ -135,7 +135,7 @@ func (r *anthropicReader) blockOf(b *anthropicBlockJSON, raw json.RawMessage, sr
 	case "thinking":
 		return Block{Kind: BlockReasoning, Text: b.Thinking, Signature: b.Signature, Src: src}
 	case "redacted_thinking":
-		return Block{Kind: BlockReasoning, Sealed: append(json.RawMessage(nil), raw...), SealedBy: platformAnthropic, Src: src}
+		return Block{Kind: BlockReasoning, Sealed: append(json.RawMessage(nil), raw...), SealedBy: PlatformAnthropic, Src: src}
 	case "tool_use":
 		return Block{Kind: BlockToolCall, ToolID: b.ID, ToolName: b.Name, ToolKind: ToolFunction, Src: src}
 	}

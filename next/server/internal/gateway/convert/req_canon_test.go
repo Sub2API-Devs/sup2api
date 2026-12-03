@@ -82,7 +82,7 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 	for from := range builtinProtocols {
 		for to := range builtinProtocols {
 			c, ok := r.Resolve(from, to)
-			if platformOf(from) == platformGemini && platformOf(to) == platformGemini {
+			if platformOf(from) == PlatformGemini && platformOf(to) == PlatformGemini {
 				if ok {
 					t.Errorf("%s -> %s is a pair", from, to)
 				}
