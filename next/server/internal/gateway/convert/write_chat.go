@@ -17,7 +17,7 @@ type chatWriter struct {
 	textBase map[int]int // content offset where each text block started
 }
 
-func newChatWriter(o respOpts) Writer {
+func newChatWriter(o respOpts) eventWriter {
 	w := &chatWriter{tools: map[int]int{}, textBase: map[int]int{}}
 	w.init(w, writerCaps{citations: true}, o)
 	return w

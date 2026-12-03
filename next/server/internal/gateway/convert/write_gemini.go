@@ -12,7 +12,7 @@ type geminiWriter struct {
 	parts []jmap // parts of the next chunk
 }
 
-func newGeminiWriter(o respOpts) Writer {
+func newGeminiWriter(o respOpts) eventWriter {
 	w := &geminiWriter{}
 	w.init(w, writerCaps{images: true}, o)
 	return w
