@@ -1,25 +1,19 @@
 package convert
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 )
 
-// requestFunc converts a client request body of one pair to the upstream
-// protocol, recording losses in l, and returns what the response side needs.
-// A request that cannot be expressed fails with RequestError.
-type requestFunc func(body []byte, opt Options, l *losses) ([]byte, respOpts, error)
-
-// respOpts is what the response side of a pair needs from the request. The
-// request function returns it, Prepare binds it, and the reader and writer
-// get it.
+// respOpts is what the reply to a request needs from the request: the
+// parser of the client's protocol notes what its writer reads, the builder
+// of the upstream's what its reader undoes (Built).
 type respOpts struct {
-	// model is the client model, echoed when the upstream reply lacks one
-	// (Prepare fills it from Options.Model when the request function did
-	// not).
+	// model is the client model, echoed when the upstream reply lacks one.
 	model string
 	// includeUsage: a chat client asked for stream_options.include_usage.
 	includeUsage bool
@@ -30,102 +24,103 @@ type respOpts struct {
 	// upstream wrapped as functions taking {"input": string}; their calls
 	// are unwrapped before the writer sees them.
 	customTools map[string]bool
-	// signatureBinding is the gts1 binding an Anthropic writer carries the
-	// upstream's Gemini thought signatures under (Options.SignatureBinding);
-	// empty: they are dropped.
-	signatureBinding string
-}
-
-// readerFor returns the IR reader of an upstream protocol, nil when none.
-func readerFor(protocol string) func(respOpts) Reader {
-	if p := builtinProtocols[protocol]; p != nil {
-		return p.reader
-	}
-	return nil
-}
-
-// writerFor returns the IR writer of a client protocol, nil when none.
-func writerFor(protocol string) func(respOpts) Writer {
-	if p := builtinProtocols[protocol]; p != nil {
-		return p.writer
-	}
-	return nil
 }
 
 var errUnbound = errors.New("convert: response requires a prepared request")
 
-// pairConverter is a Converter through the IR: req converts the request,
-// and the response side chains the upstream protocol's Reader into the
-// client protocol's Writer (CONVERT-MATRIX §3.1). The built-in ones are
-// assembled from the sides of their two protocols (builtins.go).
+// pairConverter serves a pair with the Inbound of its client protocol and
+// the Outbound of its upstream protocol, as the Converter the gateway
+// drives (the transition until the gateway drives the sides itself).
 type pairConverter struct {
 	from, to string
 	grade    Grade
-	req      requestFunc
-	reader   func(respOpts) Reader
-	writer   func(respOpts) Writer
+	in       Inbound
+	out      Outbound
 
 	// Set on the bound converter returned by Prepare.
-	bound    bool
-	opts     respOpts
+	req      *Request
+	built    *Built
 	reqLost  []Loss
 	mu       sync.Mutex
 	respLost []Loss // of the latest response or stream
-}
-
-// newPair declares the pair from -> to served by req, with the reader of
-// to and the writer of from.
-func newPair(from, to string, grade Grade, req requestFunc) *pairConverter {
-	return &pairConverter{from: from, to: to, grade: grade, req: req, reader: readerFor(to), writer: writerFor(from)}
 }
 
 func (p *pairConverter) From() string { return p.from }
 func (p *pairConverter) To() string   { return p.to }
 func (p *pairConverter) Grade() Grade { return p.grade }
 
-// Prepare runs req and returns a copy bound to its respOpts and losses.
+// Prepare parses and builds the request and returns a copy bound to it.
 func (p *pairConverter) Prepare(body []byte, opt Options) (Converter, []byte, error) {
-	if p.req == nil || p.reader == nil || p.writer == nil {
-		return nil, nil, fmt.Errorf("convert: pair %s -> %s has no request, reader or writer", p.from, p.to)
-	}
-	var l losses
-	out, ro, err := p.req(body, opt, &l)
+	req, built, lost, err := p.request(body, opt)
 	if err != nil {
 		return nil, nil, err
 	}
-	if ro.model == "" {
-		ro.model = opt.Model
-	}
-	return &pairConverter{from: p.from, to: p.to, grade: p.grade, req: p.req, reader: p.reader, writer: p.writer,
-		bound: true, opts: ro, reqLost: l.sorted()}, out, nil
+	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
+		req: req, built: built, reqLost: lost}, built.Body, nil
 }
 
-// Response chains reader.JSON into writer.JSON.
-func (p *pairConverter) Response(body []byte) ([]byte, error) {
-	if !p.bound {
-		return nil, errUnbound
+// request takes a client request through the two sides; the losses are
+// those of both.
+func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []Loss, error) {
+	ctx := opt.Ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	r, w := p.reader(p.opts), p.writer(p.opts)
-	m, err := r.JSON(body)
+	req, parsed, err := p.in.Parse(ctx, ParseInput{Body: body, PathParams: map[string]string{ParamModel: opt.Model}})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if req.resp.model == "" {
+		req.resp.model = opt.Model
+	}
+	built, err := p.out.Build(ctx, req, BuildOptions{
+		UpstreamModel: opt.UpstreamModel, SignatureBinding: opt.SignatureBinding, NoSignatureReplay: opt.NoSignatureReplay,
+		Fetch: opt.Fetch, ClaudeDefaultMaxTokens: opt.ClaudeDefaultMaxTokens,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	l := losses{list: append(parsed, built.Losses...)}
+	return req, built, l.sorted(), nil
+}
+
+// open starts reading and writing one reply to the bound request.
+func (p *pairConverter) open(stream bool) (Reader, Writer, error) {
+	if p.built == nil {
+		return nil, nil, errUnbound
+	}
+	r, err := p.out.NewReader(ReadOpen{Stream: stream, Built: p.built})
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := p.in.NewWriter(WriteOpen{Stream: stream, Request: p.req})
+	return r, w, err
+}
+
+// Response reads the complete upstream body and writes the client's.
+func (p *pairConverter) Response(body []byte) ([]byte, error) {
+	r, w, err := p.open(false)
 	if err != nil {
 		return nil, err
 	}
-	unwrapCustom(m, p.opts.customTools)
-	for i := range m.Blocks {
-		m.Blocks[i].signBy(p.opts.signatureBinding)
+	if _, err := r.Feed(body); err != nil {
+		return nil, err
 	}
-	out, err := w.JSON(m)
-	p.setRespLosses(r, w)
-	return out, err
+	ds, err := r.Close()
+	if err != nil {
+		return nil, err
+	}
+	defer p.setRespLosses(r, w)
+	if _, err := w.Write(ds); err != nil {
+		return nil, err
+	}
+	return w.Close()
 }
 
-// NewStream chains a new reader into a new writer.
+// NewStream starts a new reader and writer.
 func (p *pairConverter) NewStream() StreamConverter {
-	if !p.bound {
-		return &pairStream{p: p}
-	}
-	return &pairStream{p: p, r: p.reader(p.opts), w: p.writer(p.opts),
-		custom: customStream{tools: p.opts.customTools, buf: map[int]*strings.Builder{}}}
+	r, w, err := p.open(true)
+	return &pairStream{p: p, r: r, w: w, err: err}
 }
 
 // Losses implements LossReporter: the request losses, then those of the
@@ -142,87 +137,87 @@ func (p *pairConverter) Losses() []Loss {
 
 // setRespLosses records the response losses of a reader and writer.
 func (p *pairConverter) setRespLosses(r Reader, w Writer) {
-	var list []Loss
-	if lr, ok := r.(LossReporter); ok {
-		list = lr.Losses()
-	}
-	list = append(list, w.Losses()...)
+	list := append(Losses(r), Losses(w)...)
 	p.mu.Lock()
 	p.respLost = list
 	p.mu.Unlock()
 }
 
-// pairStream feeds upstream events through a Reader into a Writer.
+// pairStream feeds the upstream's events through a Reader into a Writer,
+// as the bytes they are on the wire.
 type pairStream struct {
-	p      *pairConverter
-	r      Reader
-	w      Writer
-	custom customStream
+	p   *pairConverter
+	r   Reader
+	w   Writer
+	err error // of opening them
+	buf []byte
 }
 
 func (s *pairStream) Event(ev Event) ([]Event, error) {
-	if !s.p.bound {
-		return nil, errUnbound
+	if s.err != nil {
+		return nil, s.err
 	}
-	ds, err := s.r.Event(ev)
+	s.buf = AppendSSE(s.buf[:0], ev)
+	ds, err := s.r.Feed(s.buf)
 	if err != nil {
 		return nil, err
 	}
-	return s.w.Write(s.custom.apply(s.sign(ds)))
-}
-
-// sign names the account that issued the signatures in ds (Block.SignedBy):
-// the one the request went to.
-func (s *pairStream) sign(ds []Delta) []Delta {
-	by := s.p.opts.signatureBinding
-	for i := range ds {
-		switch d := &ds[i]; {
-		case d.Op == DeltaReasoningState:
-			d.SignedBy = by
-		case d.Op == DeltaBlockStart && d.Block != nil:
-			d.Block.signBy(by)
-		}
+	out, err := s.w.Write(ds)
+	if err != nil {
+		return nil, err
 	}
-	return ds
+	return sseEvents(out), nil
 }
 
 func (s *pairStream) Flush() ([]Event, error) {
-	if !s.p.bound {
-		return nil, errUnbound
+	if s.err != nil {
+		return nil, s.err
 	}
 	defer s.p.setRespLosses(s.r, s.w)
-	ds, err := s.r.End()
+	ds, err := s.r.Close()
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.w.Write(s.custom.apply(s.sign(ds)))
+	out, err := s.w.Write(ds)
 	if err != nil {
 		return nil, err
 	}
-	end, err := s.w.End()
-	out = append(out, end...)
+	end, err := s.w.Close()
+	evs := sseEvents(append(out, end...))
 	if err != nil {
-		return out, err
+		return evs, err
 	}
-	if f, ok := s.w.(failer); ok && f.failed() != nil {
-		return out, &StreamError{UpstreamError: *f.failed()}
+	if f := s.Failed(); f != nil {
+		return evs, &StreamError{UpstreamError: *f}
 	}
-	return out, nil
+	return evs, nil
 }
 
 // Answered implements HeadReporter for a writer that reports its content;
 // one that does not is taken as answered, so it is never held.
 func (s *pairStream) Answered() bool {
-	a, ok := s.w.(answerer)
-	return !ok || a.answered()
+	h, ok := s.w.(HeadReporter)
+	return !ok || h.Answered()
 }
 
 // Failed implements HeadReporter.
 func (s *pairStream) Failed() *UpstreamError {
-	if f, ok := s.w.(failer); ok {
-		return f.failed()
+	if h, ok := s.w.(HeadReporter); ok {
+		return h.Failed()
 	}
 	return nil
+}
+
+// sseEvents returns the events of a writer's bytes.
+func sseEvents(b []byte) []Event {
+	var out []Event
+	var f sseFramer
+	_ = f.feed(b, func(ev Event) error {
+		ev.Data = bytes.Clone(ev.Data)
+		out = append(out, ev)
+		return nil
+	})
+	return out
 }
 
 // customInput returns the input of a custom tool call that went upstream
@@ -242,21 +237,16 @@ func isWrappedCustom(b *Block, tools map[string]bool) bool {
 	return b.Kind == BlockToolCall && b.ToolKind == ToolFunction && tools[b.ToolName]
 }
 
-// unwrapCustom turns the wrapped calls of the client's custom tools in m
-// back into custom calls.
-func unwrapCustom(m *Msg, tools map[string]bool) {
-	for i := range m.Blocks {
-		if b := &m.Blocks[i]; isWrappedCustom(b, tools) {
-			b.ToolKind, b.Args = ToolCustom, customInput(b.Args)
-		}
-	}
-}
-
-// customStream does what unwrapCustom does on a stream: the arguments of a
-// wrapped call are held until its block stops.
+// customStream turns the wrapped calls of the client's custom tools back
+// into custom calls: the arguments of a wrapped call are held until its
+// block stops.
 type customStream struct {
 	tools map[string]bool
 	buf   map[int]*strings.Builder
+}
+
+func newCustomStream(tools map[string]bool) customStream {
+	return customStream{tools: tools, buf: map[int]*strings.Builder{}}
 }
 
 func (c *customStream) apply(ds []Delta) []Delta {

@@ -66,7 +66,7 @@
 | chat → anthropic、responses → anthropic | strict 已接入 | 重写请求侧为宽松（一个 anthropic 构造器，两个入口）；响应走 anthropic reader + chat/responses writer；strict 的测试输入移植为样例：strict 接受的输入（推理信封相关的除外），新转换在 `strict` 策略下必须零损失、请求语义等价；`sup2api-anthropic-thinking-v1:` 信封不再生成，请求里遇到按普通“别家推理”丢弃 |
 | anthropic → chat、anthropic → responses | codec 里有，未接入 | 新写，codec 只作行为参考 |
 | chat/responses → gemini、gemini → chat/responses | 无 | 新写，行为参考 relaykit `gemini_chat`、`oai_chat/to_gemini_*`（只看行为） |
-| anthropic ↔ gemini | 无 | 两个方向都由 parser × builder 自动组装（§4），无专门代码 |
+| anthropic ↔ gemini | 无 | 两个方向都由各自协议的两侧组成（§4），无专门代码 |
 
 ## 2. 转换器接口
 
@@ -88,8 +88,7 @@ const (LossTool = "tool"; LossReasoning = "reasoning"; LossImage = "image"; Loss
 
 type Loss struct {
 	Category LossCategory
-	Path     string // 本跳输入协议里的路径：请求 "tools[2]"、"messages[3].content[1]"；响应 "response.content[2]"
-	Hop      int    // 第几跳（单跳 0）
+	Path     string // 客户端请求里的路径 "tools[2]"、"messages[3].content[1]"；上游响应里的路径 "response.content[2]"
 }
 
 // MediaFetcher 下载 http(s) 媒体，返回 MIME 与 base64；同一请求内按 URL 缓存。只给到 Gemini 的转换用（D6）。
@@ -123,7 +122,7 @@ type LossReporter interface{ Losses() []Loss }
 
 - 去掉 `Converter.Request` 和 `DropReporter`：`Prepare` 必须实现（`convert.Prepare` 辅助函数删除；测试桩 `fakeConv` 跟着改）。`Losses(c)`、`Hops(c)` 两个辅助函数对未实现接口的转换器返回 nil / `[From, To]`。
 - `RequestError` 保留，只表示“不可能”（§2.2 第 3 类），与策略无关。
-- `Registry`：`Register` 校验 `Grade()` ∈ {good, fair, discouraged}；新增 `Resolve(from, to) (Converter, bool)`：返回登记的转换器（内置的对由 §4 自动组装后登记）；`CanConvert` 改用 `Resolve`；`Pairs()` 返回 `[]PairInfo{From, To, Grade, Hops}`。`Lookup` 删除。
+- `Registry`：按协议登记两侧（§4），过渡转换器的 `Grade()` 须 ∈ {good, fair, discouraged}；`Resolve(from, to) (Converter, bool)`：返回这一对的转换器（过渡转换器，或两侧合成的一个）；`CanConvert` 改用 `Resolve`；`Pairs()` 返回 `[]PairInfo{From, To, Grade, Hops}`。`Lookup` 删除。
 
 ### 2.2 字段的三类处理
 
@@ -262,16 +261,28 @@ IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内
 - **版本登记 `irwire/since.go`**：`Version` 现在是 `1.0`，`added` 表登记 1.0 之后加的每个字段和枚举值（现在为空）。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
 - 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
 
-## 4. 自动组装（取代多跳组合）
+## 4. 协议的两侧与注册表（取代多跳组合）
 
-`convert/builtins.go`：`builtinProtocols` 给每个内置协议登记四侧——`parse`（客户端请求 → canonReq）、`build`（canonReq → 上游请求）、`reader`（上游回复 → IR）、`writer`（IR → 客户端回复）。`assembled(from, to)` 用 `from` 的 parse、writer 和 `to` 的 build、reader 组成一对，`builtinConverters` 对每两个协议各组一对，不再有手写的转换对清单。
+一个协议经它的两侧参与转换（`convert/unit.go`）：
 
-- 不组的对：同一个协议；`gemini.generate` ↔ `gemini.stream_generate`（同一个 API 的两种流模式，共用同一份四侧，不是转换）。
-- 等级：同平台 good，跨平台 fair。`Hops()` 恒为 `[from, to]`。
-- 手写转换器优先：`openai.chat → openai.responses`（`chatResponses`）和两对生图转换（CONTRACTS §121）照旧单独登记，占了位置的对不再组装。
-- Gemini 客户端的模型和是否流式来自端点（`protocolSides.endpointModel`），不在请求体里。
-- chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
+- `Inbound`：协议作为客户端协议。`Parse(ctx, ParseInput)` 把客户端请求读成 `Request`（内部 IR，即 canonReq）并报告损失；`NewWriter(WriteOpen)` 返回把 IR 事件写成本协议回复字节的 `Writer`。
+- `Outbound`：协议作为上游协议。`Build(ctx, req, BuildOptions)` 把 `Request` 写成上游请求（`Built`：请求体与损失）；`NewReader(ReadOpen)` 返回把上游回复字节读成 IR 事件的 `Reader`。
+- `Reader`：`Feed(chunk)`、`Close()`，字节可以在任意位置切开。`Writer`：`Head()`、`Write(events)`、`Close()`。流式和非流式是同一套：JSON 回复就是 `Feed` 整个体、`Close` 时给出全部事件，`Writer` 在 `Close` 时写出一个 JSON 体。`Write` 收的是 reader 一次 `Feed` 给出的一批事件，协议可以为一批只写一个块（Gemini）。
+- 一个 `Request` 只 `Build` 一次：构造会消耗它（取走参数、去掉内置 builder 写不回的内容）。
+- 回复还原请求时做过的事由各侧自己负责：writer 从 `WriteOpen.Request` 取客户端模型、是否要用量、旧式 functions；reader 从 `ReadOpen.Built` 取被包成函数的自定义工具和签发签名的账号（gts1 binding），在交出事件前还原。
+
+内置的五个协议在 `convert/builtins.go` 的 `builtinProtocols` 里各登记一份 `builtinProtocol`（parser、builder、事件 reader、事件 writer），同时实现两侧。Gemini 客户端的模型来自路径参数（`ParamModel`），是否流式由协议决定。
+
+注册表（`convert/registry.go`）由若干 `Unit` 构建，建好后不再变：
+
+- `Unit{Protocol, Inbound, Outbound, API, Owner, Plugin, Version, Grade}` 登记一个协议的一侧或两侧；`Provider` 记录每一侧由谁提供（内置为 `core`）。
+- `Inbound(p)`、`Outbound(p)` 取生效的一侧；`Providers()` 列出全部。
+- 能否转换：客户端协议有入站侧、上游协议有出站侧，且二者不是同一个 API（`gemini.generate` ↔ `gemini.stream_generate` 用 `Unit.API` 标成同一个）。
+- 等级：两侧自报等级（夹在 good 与 fair 之间）的较差者；跨平台最好是 fair。`Hops()` 恒为 `[from, to]`。
+- 过渡转换器 `Unit{Legacy: c}`：还没迁到 IR 的成对转换器（`openai.chat → openai.responses` 的 `chatResponses`、两对生图转换，CONTRACTS §121）。它只服务自己那一对，并优先于两侧的组装；替换完成后删掉对应的 `Unit` 即可。
+- `Resolve(from, to)` 返回网关驱动的 `Converter`：过渡转换器，或把两侧合成一个的 `pairConverter`（`pair.go`，过渡用，网关改为直接驱动两侧后删除）。
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
+- chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
 
 ## 5. 路由与调度
 

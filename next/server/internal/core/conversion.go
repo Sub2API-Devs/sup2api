@@ -74,7 +74,8 @@ type Conversion struct {
 	Rank int
 	// Grade names the rank: good, fair or discouraged.
 	Grade string
-	// Hops are the protocols passed through, client first.
+	// Hops are the two protocols, the client's first: a conversion passes
+	// through no other.
 	Hops []string
 }
 
@@ -91,7 +92,7 @@ type ConvertTarget struct {
 // clientProtocol converts to best, among the endpoints of the type's subset
 // accept admits that may receive a converted request at all (a proxy
 // endpoint that neither is a WebSocket nor counts tokens): the lowest rank,
-// then the fewest hops, then the first declared, platforms in the type's
+// then the first declared, platforms in the type's
 // order and endpoints in the platform's (CONVERT-MATRIX §5.1). An endpoint
 // of the client endpoint's own platform is a target only when the type
 // lists the client endpoint in adapted (CONTRACTS §83.3).
@@ -111,7 +112,7 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 				continue
 			}
 			c, found := conv.Conversion(clientProtocol, ep.Protocol)
-			if found && (!ok || c.Rank < best.Rank || c.Rank == best.Rank && len(c.Hops) < len(best.Hops)) {
+			if found && (!ok || c.Rank < best.Rank) {
 				best, ok = ConvertTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep, Conversion: c}, true
 			}
 		}

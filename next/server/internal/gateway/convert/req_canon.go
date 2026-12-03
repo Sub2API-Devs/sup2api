@@ -36,7 +36,7 @@ type canonReq struct {
 	// sealed reasoning the client sent back.
 	platform string
 	// protocol is the client protocol, e.g. "anthropic.messages"
-	// (canonRequest sets it: two protocols may share a parser).
+	// (Inbound.Parse sets it: two protocols may share a parser).
 	protocol string
 	model    string
 	stream   bool
@@ -363,35 +363,6 @@ type (
 	canonParse func(body []byte, l *losses) (*canonReq, error)
 	canonBuild func(c *canonReq, opt Options, l *losses) (any, error)
 )
-
-// canonRequest is the requestFunc of a pair converted through canonReq:
-// a request of the client's protocol from, parsed by its sides, built for
-// the upstream by build.
-func canonRequest(from string, client *protocolSides, build canonBuild) requestFunc {
-	return func(body []byte, opt Options, l *losses) ([]byte, respOpts, error) {
-		c, err := client.parse(body, l)
-		var out any
-		if err == nil {
-			c.protocol = from
-			if client.endpointModel {
-				c.model, c.stream = opt.Model, opt.Stream
-			}
-			leaveOut(c, l)
-			out, err = build(c, opt, l)
-		}
-		if err != nil {
-			return nil, respOpts{}, asRequestError(err)
-		}
-		c.dropUntaken(l)
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, respOpts{}, err
-		}
-		c.resp.model = c.model
-		c.resp.signatureBinding = opt.SignatureBinding
-		return b, c.resp, nil
-	}
-}
 
 // leaveOut takes out of a parsed request what no built-in builder writes,
 // each as the loss it is at the client's path:

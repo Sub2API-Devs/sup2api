@@ -9,18 +9,18 @@ import (
 
 // testPair is anthropic upstream serving a responses client whose custom
 // tool apply_patch went upstream wrapped as a function.
-func testPair(req requestFunc) *pairConverter {
-	return newPair("openai.responses", "anthropic.messages", GradeFair, req)
-}
-
-func wrappedRequest(body []byte, opt Options, l *losses) ([]byte, respOpts, error) {
-	if string(body) == "bad" {
-		return nil, respOpts{}, &RequestError{Cause: errors.New("cannot")}
-	}
-	l.add(LossOther, "top_k")
-	l.add(LossTool, "tools[1]")
-	l.add(LossOther, "top_k")
-	return []byte(`{"converted":true}`), respOpts{customTools: map[string]bool{"apply_patch": true}}, nil
+func testPair() *pairConverter {
+	in := fakeSide{builtinProtocol: builtinProtocols[protocolResponses], parse: func(body []byte) (*Request, []Loss, error) {
+		if string(body) == "bad" {
+			return nil, nil, &RequestError{Cause: errors.New("cannot")}
+		}
+		return &Request{}, []Loss{{LossOther, "top_k"}}, nil
+	}}
+	out := fakeSide{builtinProtocol: builtinProtocols[protocolAnthropic], build: func(*Request) (*Built, error) {
+		return &Built{Body: []byte(`{"converted":true}`), Losses: []Loss{{LossTool, "tools[1]"}, {LossOther, "top_k"}},
+			customTools: map[string]bool{"apply_patch": true}}, nil
+	}}
+	return &pairConverter{from: protocolResponses, to: protocolAnthropic, grade: GradeFair, in: in, out: out}
 }
 
 const patchCall = `{"id":"msg_1","model":"claude","content":[` +
@@ -29,7 +29,7 @@ const patchCall = `{"id":"msg_1","model":"claude","content":[` +
 	`"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`
 
 func TestPairPrepare(t *testing.T) {
-	p := testPair(wrappedRequest)
+	p := testPair()
 	if _, err := p.Response([]byte(patchCall)); !errors.Is(err, errUnbound) {
 		t.Fatalf("unbound Response: %v", err)
 	}
@@ -46,20 +46,17 @@ func TestPairPrepare(t *testing.T) {
 	if got := fmt.Sprint(Losses(bound)); got != "[{tool tools[1]} {other top_k}]" {
 		t.Errorf("request losses %s", got)
 	}
-	if bound.(*pairConverter).opts.model != "gpt-5" {
+	if bound.(*pairConverter).req.resp.model != "gpt-5" {
 		t.Error("client model not bound")
 	}
 	var re *RequestError
 	if _, _, err := p.Prepare([]byte("bad"), Options{}); !errors.As(err, &re) {
 		t.Errorf("RequestError not kept: %v", err)
 	}
-	if _, _, err := newPair("openai.chat", "nowhere", GradeFair, wrappedRequest).Prepare(nil, Options{}); err == nil {
-		t.Error("a pair without reader must not prepare")
-	}
 }
 
 func TestPairResponseUnwrapsCustomTools(t *testing.T) {
-	bound, _, err := testPair(wrappedRequest).Prepare([]byte(`{}`), Options{Model: "gpt-5"})
+	bound, _, err := testPair().Prepare([]byte(`{}`), Options{Model: "gpt-5"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +78,7 @@ func TestPairResponseUnwrapsCustomTools(t *testing.T) {
 }
 
 func TestPairStreamUnwrapsCustomTools(t *testing.T) {
-	bound, _, err := testPair(wrappedRequest).Prepare([]byte(`{}`), Options{})
+	bound, _, err := testPair().Prepare([]byte(`{}`), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

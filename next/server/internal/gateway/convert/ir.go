@@ -5,11 +5,12 @@ import (
 	"fmt"
 )
 
-// The response side of a conversion goes through one internal
-// representation (IR, CONVERT-MATRIX §3): a Reader per upstream protocol
-// turns upstream replies into IR, a Writer per client protocol turns IR into
-// client replies. Request conversions are written per pair and do not use
-// the IR.
+// The reply of a conversion goes through one internal representation (IR,
+// CONVERT-MATRIX §3): an eventReader per upstream protocol turns the events
+// of an upstream reply into IR, an eventWriter per client protocol turns IR
+// into the events of a client reply. The Reader and Writer of a protocol's
+// sides (unit.go) are these two over the bytes of a reply (reply.go). The
+// request goes through canonReq (req_canon.go).
 
 // Msg is one complete model reply.
 type Msg struct {
@@ -218,12 +219,12 @@ func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("upstream error %d %s: %s", e.Status, e.Type, e.Message)
 }
 
-// Reader turns one upstream protocol into IR. A reader emits DeltaUsage as
+// eventReader turns one upstream protocol into IR. A reader emits DeltaUsage as
 // soon as usage is known and DeltaFinish only at the protocol's end point
-// (CONVERT-MATRIX §3.1). One Reader serves one stream or one JSON body. A
+// (CONVERT-MATRIX §3.1). One eventReader serves one stream or one JSON body. A
 // reader may also be a LossReporter for what the IR cannot hold (unmapped
 // finish reasons, citations without a url).
-type Reader interface {
+type eventReader interface {
 	// Event converts one upstream SSE event. ev.Data is only valid during
 	// the call.
 	Event(ev Event) ([]Delta, error)
@@ -233,12 +234,12 @@ type Reader interface {
 	JSON(body []byte) (*Msg, error)
 }
 
-// Writer turns IR into one client protocol. It writes the terminal event at
+// eventWriter turns IR into one client protocol. It writes the terminal event at
 // DeltaFinish and drops later deltas; End without a prior DeltaFinish is a
 // conversion failure (the client sees a truncated stream). DeltaError is
 // written as the client protocol's error event and ends the stream. One
-// Writer serves one stream or one JSON body.
-type Writer interface {
+// eventWriter serves one stream or one JSON body.
+type eventWriter interface {
 	Write(ds []Delta) ([]Event, error)
 	End() ([]Event, error)
 	JSON(m *Msg) ([]byte, error)
