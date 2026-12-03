@@ -20,21 +20,60 @@
 package convert
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
-	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
-// Event is one server-sent event. Name is the "event:" field ("" when the
-// event had none); Data is the joined "data:" lines without the trailing
-// newline.
-type Event struct {
-	Name string
-	Data []byte
-}
+// The IR, the built-in protocols and the interfaces of a protocol's two
+// sides are the SDK's (sdk/irconv/canon), which plugins build converters
+// with too; the names the gateway uses are these.
+type (
+	// Event is one server-sent event.
+	Event = canon.Event
+	// Loss is one member of a request or response a conversion left out
+	// or altered while keeping the result valid (CONVERT-MATRIX §2.2).
+	Loss = canon.Loss
+	// LossCategory classifies a Loss for the conversion loss policies
+	// (CONVERT-MATRIX §2.3).
+	LossCategory = canon.LossCategory
+	// MediaFetcher downloads a media URL for a build that must inline it.
+	MediaFetcher = canon.MediaFetcher
+	// RequestError rejects a request the conversion cannot express at all.
+	RequestError = canon.RequestError
+	// UpstreamError is an upstream's error as the IR holds it.
+	UpstreamError = canon.UpstreamError
+	// RetryableError is an upstream reply that failed before any content.
+	RetryableError = canon.RetryableError
+	// StreamError is a stream that ended with an error event.
+	StreamError = canon.StreamError
+
+	Inbound      = canon.Inbound
+	Outbound     = canon.Outbound
+	Reader       = canon.Reader
+	Writer       = canon.Writer
+	Request      = canon.Request
+	Built        = canon.Built
+	ParseInput   = canon.ParseInput
+	BuildOptions = canon.BuildOptions
+	ReadOpen     = canon.ReadOpen
+	WriteOpen    = canon.WriteOpen
+	WriteHead    = canon.WriteHead
+)
+
+const (
+	LossTool      = canon.LossTool
+	LossReasoning = canon.LossReasoning
+	LossImage     = canon.LossImage
+	LossOther     = canon.LossOther
+)
+
+// AppendSSE appends ev in wire format.
+func AppendSSE(dst []byte, ev Event) []byte { return canon.AppendSSE(dst, ev) }
+
+// MediaTypeByExtension is the media type a URL path's extension names.
+func MediaTypeByExtension(urlPath string) string { return canon.MediaTypeByExtension(urlPath) }
 
 // Grade is the quality of serving a client protocol with an upstream
 // protocol; lower is better. Converters report good, fair or discouraged;
@@ -69,36 +108,8 @@ func (g Grade) String() string {
 // converted reports whether a converter may report g.
 func (g Grade) converted() bool { return g >= GradeGood && g <= GradeDiscouraged }
 
-// LossCategory classifies a Loss for the conversion loss policies
-// (CONVERT-MATRIX §2.3): safe rejects tool losses, strict rejects any.
-type LossCategory string
-
-const (
-	// LossTool: the callable tool set, a forced tool choice or the tool
-	// call history seen upstream differs from the client's.
-	LossTool LossCategory = "tool"
-	// LossReasoning: reasoning configuration ignored, reasoning history
-	// dropped, or upstream signatures/encrypted reasoning not carried back.
-	LossReasoning LossCategory = "reasoning"
-	// LossImage: an input image (or its detail) dropped or replaced by text.
-	LossImage LossCategory = "image"
-	// LossOther: anything else (sampling, stop, metadata, cache marks,
-	// system message position, files, audio, response_format details, ...).
-	LossOther LossCategory = "other"
-)
-
-// Loss is one member of a request or response a conversion left out or
-// altered while keeping the result valid (CONVERT-MATRIX §2.2 class 2).
-type Loss struct {
-	Category LossCategory
-	// Path locates the member in the client's request ("tools[2]",
-	// "messages[3].content[1]") or the upstream's response
-	// ("response.content[2]").
-	Path string
-}
-
-// losses collects the Loss entries of one conversion. The zero value is
-// ready to use.
+// losses collects the Loss entries of a transition converter. The zero
+// value is ready to use.
 type losses struct{ list []Loss }
 
 func (l *losses) add(category LossCategory, path string) {
@@ -107,18 +118,7 @@ func (l *losses) add(category LossCategory, path string) {
 
 // sorted returns the entries ordered by path and category, without
 // duplicates.
-func (l *losses) sorted() []Loss {
-	out := slices.Clone(l.list)
-	slices.SortFunc(out, func(a, b Loss) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Category, b.Category))
-	})
-	return slices.Compact(out)
-}
-
-// MediaFetcher downloads an http(s) media URL for a conversion that must
-// inline it (to Gemini, CONVERT-MATRIX §9.2) and returns its MIME type and
-// base64 data. The gateway's implementation caches by URL within a request.
-type MediaFetcher func(ctx context.Context, url string) (mime, b64 string, err error)
+func (l *losses) sorted() []Loss { return canon.SortLosses(l.list) }
 
 // Options are the request facts a conversion needs beyond the body.
 type Options struct {
@@ -245,50 +245,8 @@ func Losses(c any) []Loss {
 // its two, a conversion has no protocol in between.
 func Hops(c Converter) []string { return []string{c.From(), c.To()} }
 
-// The built-in protocols converted through the IR (builtinProtocols).
+// The protocols the transition converters convert between.
 const (
-	protocolChat         = "openai.chat"
-	protocolResponses    = "openai.responses"
-	protocolAnthropic    = "anthropic.messages"
-	protocolGemini       = "gemini.generate"
-	protocolGeminiStream = "gemini.stream_generate"
+	protocolChat      = canon.ProtocolChat
+	protocolResponses = canon.ProtocolResponses
 )
-
-// The platforms of the built-in protocols.
-const (
-	PlatformOpenAI    = "openai"
-	PlatformAnthropic = "anthropic"
-	PlatformGemini    = "gemini"
-)
-
-// platformOf is the platform of a protocol: the part before the first ".".
-func platformOf(protocol string) string {
-	p, _, _ := strings.Cut(protocol, ".")
-	return p
-}
-
-// AppendSSE appends ev in wire format ("event: ...", one "data:" line per
-// data line, blank line).
-func AppendSSE(dst []byte, ev Event) []byte {
-	if ev.Name != "" {
-		dst = append(dst, "event: "...)
-		dst = append(dst, ev.Name...)
-		dst = append(dst, '\n')
-	}
-	data := ev.Data
-	for {
-		i := bytes.IndexByte(data, '\n')
-		line := data
-		if i >= 0 {
-			line = data[:i]
-		}
-		dst = append(dst, "data: "...)
-		dst = append(dst, line...)
-		dst = append(dst, '\n')
-		if i < 0 {
-			break
-		}
-		data = data[i+1:]
-	}
-	return append(dst, '\n')
-}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
@@ -141,7 +142,7 @@ func (r *Registry) addSides(u Unit) error {
 // §5.2).
 func pairGrade(in, out Provider) Grade {
 	g := max(in.Grade, out.Grade)
-	if platformOf(in.Protocol) != platformOf(out.Protocol) {
+	if canon.PlatformOf(in.Protocol) != canon.PlatformOf(out.Protocol) {
 		g = max(g, GradeFair)
 	}
 	return g
