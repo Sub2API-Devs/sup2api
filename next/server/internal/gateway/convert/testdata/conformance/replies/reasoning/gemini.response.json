@@ -1,0 +1,28 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "The user wants a simple sum.",
+            "thought": true
+          },
+          {
+            "text": "The answer is 4."
+          }
+        ]
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 20,
+    "candidatesTokenCount": 28,
+    "totalTokenCount": 60,
+    "thoughtsTokenCount": 12
+  },
+  "modelVersion": "up-model",
+  "responseId": "gemconf1"
+}

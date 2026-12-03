@@ -1,0 +1,9 @@
+{
+  "note": "The model called two tools in one turn; both results come back together and the model is to continue.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}
