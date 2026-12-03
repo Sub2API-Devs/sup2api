@@ -403,6 +403,13 @@ func (r *Registry) compose() {
 	}
 }
 
+// The platforms of the built-in protocols.
+const (
+	platformOpenAI    = "openai"
+	platformAnthropic = "anthropic"
+	platformGemini    = "gemini"
+)
+
 // platformOf is the platform of a protocol: the part before the first ".".
 func platformOf(protocol string) string {
 	p, _, _ := strings.Cut(protocol, ".")

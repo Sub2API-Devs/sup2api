@@ -156,7 +156,11 @@ func (r *responsesReader) itemBlocks(it *responsesItemJSON, raw json.RawMessage,
 		}
 		return out
 	case "reasoning":
-		return []Block{{Kind: BlockReasoning, Text: it.reasoningText(), HasState: it.EncryptedContent != "", Src: src}}
+		b := Block{Kind: BlockReasoning, Text: it.reasoningText(), Src: src}
+		if it.EncryptedContent != "" {
+			b.Sealed, b.SealedBy = append(json.RawMessage(nil), raw...), platformOpenAI
+		}
+		return []Block{b}
 	case "function_call", "custom_tool_call":
 		return []Block{it.toolBlock(src)}
 	}
@@ -336,7 +340,7 @@ func (r *responsesReader) itemDone(e *responsesEvent) error {
 			r.add(key, Block{}, DeltaReasoning, it.reasoningText())
 		}
 		if it.EncryptedContent != "" {
-			r.state(key)
+			r.sealed(key, append(json.RawMessage(nil), e.Item...), platformOpenAI)
 		}
 	case "function_call", "custom_tool_call":
 		if !started {

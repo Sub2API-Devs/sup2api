@@ -91,8 +91,8 @@ func (r *readerBase) add(key string, b Block, op DeltaOp, text string) {
 // emitBlock emits a block that arrives complete under a key of its own:
 // start, content, citations, reasoning state, stop.
 func (r *readerBase) emitBlock(key string, b Block) {
-	text, args, cites, state, sig := b.Text, b.Args, b.Annotations, b.HasState, b.Signature
-	b.Text, b.Args, b.Annotations, b.HasState = "", "", nil, false
+	text, args, cites, sig, sealed := b.Text, b.Args, b.Annotations, b.Signature, b.Sealed
+	b.Text, b.Args, b.Annotations, b.Sealed = "", "", nil, nil
 	if b.Kind != BlockToolCall {
 		// A tool call keeps its signature from the start: a writer may
 		// carry it in the call's id (an Anthropic writer, gts1).
@@ -112,20 +112,27 @@ func (r *readerBase) emitBlock(key string, b Block) {
 	for _, c := range cites {
 		r.emit(Delta{Op: DeltaCitation, Index: i, Cite: &c})
 	}
-	if state {
+	if sig != "" {
 		r.emit(Delta{Op: DeltaReasoningState, Index: i, Text: sig})
+	}
+	if len(sealed) > 0 {
+		r.emit(Delta{Op: DeltaSealed, Index: i, Sealed: sealed, SealedBy: b.SealedBy})
 	}
 	r.stop()
 }
 
-// state marks a started block as carrying reasoning state.
-func (r *readerBase) state(key string) { r.signed(key, "") }
-
-// signed marks a started block as carrying reasoning state, with its
-// signature when the upstream gave one.
+// signed gives a started block the signature the upstream sent for it.
 func (r *readerBase) signed(key, sig string) {
-	if i, ok := r.keys[key]; ok {
+	if i, ok := r.keys[key]; ok && sig != "" {
 		r.emit(Delta{Op: DeltaReasoningState, Index: i, Text: sig})
+	}
+}
+
+// sealed gives a started block the sealed reasoning the upstream sent for
+// it.
+func (r *readerBase) sealed(key string, raw json.RawMessage, by string) {
+	if i, ok := r.keys[key]; ok && len(raw) > 0 {
+		r.emit(Delta{Op: DeltaSealed, Index: i, Sealed: raw, SealedBy: by})
 	}
 }
 
@@ -140,8 +147,8 @@ func (r *readerBase) finish(f Finish) {
 	if r.done {
 		return
 	}
-	if f.Reason == FinishStop && r.tools {
-		f.Reason = FinishToolUse
+	if r.tools {
+		f = f.withTools()
 	}
 	r.start("", "", 0)
 	r.stop()
@@ -217,10 +224,15 @@ func (b *msgBuilder) apply(d Delta) error {
 		if d.Index < 0 || d.Index >= len(b.m.Blocks) {
 			return fmt.Errorf("convert: reasoning state for unknown block %d", d.Index)
 		}
-		b.m.Blocks[d.Index].HasState = true
 		if d.Text != "" {
-			b.m.Blocks[d.Index].Signature = d.Text
+			b.m.Blocks[d.Index].Signature, b.m.Blocks[d.Index].SignedBy = d.Text, d.SignedBy
 		}
+		return nil
+	case DeltaSealed:
+		if d.Index < 0 || d.Index >= len(b.m.Blocks) {
+			return fmt.Errorf("convert: sealed reasoning for unknown block %d", d.Index)
+		}
+		b.m.Blocks[d.Index].Sealed, b.m.Blocks[d.Index].SealedBy = d.Sealed, d.SealedBy
 		return nil
 	}
 	if d.Index != b.open || b.open < 0 {
