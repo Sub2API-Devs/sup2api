@@ -61,6 +61,12 @@
 - **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
 - **发布脚本（不兼容）**：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 平台参数必填，至少一个，不传就打印用法并以 2 退出；每个平台各出一个包，共享内容只打一次，最后跑 `compare`；`SHARED_ONLY=1` 只出共享包（不带平台参数），`SHARED_TAR=<tar>` 用现成的共享包合各平台包（跳过 UI 门禁和 db check），供按平台的发布矩阵和追加平台使用。现有 `plugin-release.yml` 用两个参数调用它，会因此失败，要等 workflow 补丁改成按平台的矩阵调用后才能发布插件。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
 
+#### Go 工具链升到 1.27.4，第三方依赖修复已知漏洞（核心 + 网关外壳 + 插件构建；无迁移，可滚动）
+
+- **Go 1.27.1 → 1.27.4**：`next/Dockerfile` 与 `next/deploy/gateway/Dockerfile` 的 `GO_IMAGE` 改为 `golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28`，`next/go.work` 改为 `go 1.27.4`（next CI、插件发布都按它装 Go）。修复 govulncheck 报出的 15 个标准库漏洞（net/http、http2、crypto/tls、crypto/x509、mime/multipart、html/template；最新的是 GO-2026-6859）。`next-release` 的 `go_version` 从 `next/Dockerfile` 读，跟着变。
+- **依赖**：`next/server` 的 `github.com/klauspost/compress` v1.17.6 → v1.20.2（GO-2026-6865，codex 的 zstd 请求体）、`github.com/quic-go/quic-go` v0.59.0 → v0.59.1（GO-2026-5676，间接依赖）；`next/deploy/mock-upstream` 的 `klauspost/compress` 同步升级；`moderation` 插件的 `golang.org/x/image` v0.41.0 → v0.45.0（GO-2026-4961、GO-2026-5061、GO-2026-6222，webp 解码）。升级后 next/ 全部 24 个模块 govulncheck 无告警。
+- **插件**：源码摘要不含 `go.mod`/`go.sum`，`released-check` 不要求升版本，本次没有升插件版本；已发布的插件包不变，`moderation` 的 x/image 修复要等它下次发版才进线上包。之后新构建的插件二进制由 Go 1.27.4 编译。
+
 ## 2026-12-01
 
 ### 核心 0.1.324：账号列表类型筛选、全站日志筛选默认展开、moderation 0.13.2（第三方材料原则）；server 首次带上 codex 0.3.1、grok_build 0.1.1 和 Rust 传输桥（`0fa5de628`；无迁移；ec2pool 单节点、server 集群滚动；网关仍 0.1.139）
