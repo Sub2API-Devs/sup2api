@@ -949,30 +949,23 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if respCall1.Headers.Get("Session-Id") != respCall2.Headers.Get("Session-Id") {
 		t.Fatalf("session-id drifted across turns: %q vs %q", respCall1.Headers.Get("Session-Id"), respCall2.Headers.Get("Session-Id"))
 	}
-	// gwPost sends no Codex client User-Agent / Originator, so codex (0.3.2+)
-	// treats it as a non-Codex client and injects the official developer
-	// identity sentence first and a UTC <environment_context> user block
-	// after the leading developer messages (PLUGIN-CODEX.md §27).
+	// codex 0.3.6+ preserves caller developer/user messages as-is without
+	// injecting synthetic identity or <environment_context> blocks.
 	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body)
 	if jb1.Get("service_tier").String() != "priority" || jb1.Get("stream_options").Exists() ||
-		jb1.Get("input.#").Int() != 4 ||
-		jb1.Get("input.0.role").String() != "developer" || !strings.HasPrefix(jb1.Get("input.0.content.0.text").String(), "You are Codex") ||
+		jb1.Get("input.#").Int() != 2 ||
+		jb1.Get("input.0.role").String() != "developer" || jb1.Get("input.0.content.0.text").String() != "Follow strict format." ||
 		!strings.HasPrefix(jb1.Get("input.0.id").String(), "msg_") ||
-		jb1.Get("input.1.role").String() != "developer" || jb1.Get("input.1.content.0.text").String() != "Follow strict format." ||
-		jb1.Get("input.2.role").String() != "user" || !strings.HasPrefix(jb1.Get("input.2.content.0.text").String(), "<environment_context>") ||
-		!strings.HasPrefix(jb1.Get("input.2.id").String(), "msg_input_") ||
-		jb1.Get("input.3.role").String() != "user" || jb1.Get("input.3.content.0.text").String() != "hello stream" {
+		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" ||
+		!strings.HasPrefix(jb1.Get("input.1.id").String(), "msg_input_") ||
+		strings.Contains(string(respCall1.Body), "<environment_context>") || strings.Contains(string(respCall1.Body), "You are Codex") {
 		t.Fatalf("responses stream body rewrite mismatch: %s", respCall1.Body)
 	}
 	jb2 := assertCodex0172Body(t, "responses non-stream", respCall2.Body)
-	// Same session (prompt_cache_key) and day: the injected blocks are
-	// byte-identical across turns, so the prompt cache prefix holds.
-	if jb2.Get("input.0.id").String() != jb1.Get("input.0.id").String() ||
-		jb2.Get("input.0.content.0.text").String() != jb1.Get("input.0.content.0.text").String() ||
-		jb2.Get("input.1.role").String() != "user" || jb2.Get("input.1.id").String() != jb1.Get("input.2.id").String() ||
-		jb2.Get("input.1.content.0.text").String() != jb1.Get("input.2.content.0.text").String() ||
-		jb2.Get("input.2.content.0.text").String() != "hello non-stream" {
-		t.Fatalf("responses non-stream injected prefix differs from the stream turn: %s", respCall2.Body)
+	if jb2.Get("input.#").Int() != 1 || jb2.Get("input.0.role").String() != "user" ||
+		jb2.Get("input.0.content.0.text").String() != "hello non-stream" ||
+		strings.Contains(string(respCall2.Body), "<environment_context>") || strings.Contains(string(respCall2.Body), "You are Codex") {
+		t.Fatalf("responses non-stream body rewrite mismatch: %s", respCall2.Body)
 	}
 
 	// 4. Client HTTP POST /v1/chat/completions (adapted to Codex Responses).
