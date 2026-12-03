@@ -83,17 +83,17 @@ type Built struct {
 
 	// What the reader of the reply undoes or continues (ReadOpen.Built).
 	customTools map[string]bool
-	signer      Signer
+	binding     string
 }
 
 // SignedBy returns b as built for the account of another signature
 // binding: the reply's signatures are issued under it.
 func (b *Built) SignedBy(binding string) *Built {
-	if b.signer.Binding == binding {
+	if b.binding == binding {
 		return b
 	}
 	out := *b
-	out.signer.Binding = binding
+	out.binding = binding
 	return &out
 }
 

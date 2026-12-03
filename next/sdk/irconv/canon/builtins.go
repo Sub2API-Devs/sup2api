@@ -24,7 +24,7 @@ type builtinProtocol struct {
 	writer    func(respOpts) eventWriter
 }
 
-// geminiRules reshape a conversation for Gemini.
+// geminiRules are the normalize rules of both Gemini protocols.
 var geminiRules = rules(toolRules, leadingUser, trailingUser)
 
 // apiGemini is the API of the two Gemini protocols: one API in two stream
@@ -95,7 +95,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	if err != nil {
 		return nil, err
 	}
-	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, signer: Signer{Family: PlatformOf(p.name), Binding: opt.SignatureBinding}}, nil
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, binding: opt.SignatureBinding}, nil
 }
 
 // buildOpts are the options of a build as the builders take them.
@@ -111,7 +111,8 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 		built = &Built{}
 	}
 	return &replyReader{
-		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, signer: built.signer,
+		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream,
+		signer: Signer{Family: PlatformOf(p.name), Binding: built.binding},
 		custom: newCustomStream(built.customTools),
 	}, nil
 }
