@@ -26,6 +26,4 @@ type Loss struct {
 	// "messages[3].content[1]" for a request, "response.content[2]" for a
 	// response.
 	Path string
-	// Hop is the conversion step the loss happened in (0 for a single hop).
-	Hop int
 }

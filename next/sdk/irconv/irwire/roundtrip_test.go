@@ -122,7 +122,7 @@ var fullEnvelope = Envelope{
 	UpstreamModel: "claude-sonnet-4-5-20250929",
 	Losses: []canon.Loss{
 		{Category: canon.LossTool, Path: "tools[3]"},
-		{Category: canon.LossReasoning, Path: "messages[2].content[0]", Hop: 1},
+		{Category: canon.LossReasoning, Path: "messages[2].content[0]"},
 		{Category: canon.LossImage, Path: "messages[1].content[1].detail"},
 		{Category: canon.LossOther, Path: "metadata.x"},
 	},

@@ -2,7 +2,6 @@ package irwire
 
 import (
 	"fmt"
-	"strconv"
 
 	"google.golang.org/protobuf/proto"
 
@@ -125,15 +124,12 @@ func builtinPlatform(protocol string) string {
 }
 
 // EncodeLosses and DecodeLosses map losses; a wire loss of a category this
-// version does not know is an "other" loss.
+// version does not know is an "other" loss. The in-process form has no hop
+// (conversions are single hops): a wire loss's hop is dropped.
 func EncodeLosses(list []canon.Loss) []*irv1.Loss {
 	var out []*irv1.Loss
 	for _, l := range list {
-		w := &irv1.Loss{Category: lossCategories.wire(string(l.Category)), Path: l.Path}
-		if l.Hop != 0 {
-			w.Hop = strconv.Itoa(l.Hop)
-		}
-		out = append(out, w)
+		out = append(out, &irv1.Loss{Category: lossCategories.wire(string(l.Category)), Path: l.Path})
 	}
 	return out
 }
@@ -145,8 +141,7 @@ func DecodeLosses(list []*irv1.Loss) []canon.Loss {
 		if !ok {
 			category = string(canon.LossOther)
 		}
-		hop, _ := strconv.Atoi(w.GetHop())
-		out = append(out, canon.Loss{Category: canon.LossCategory(category), Path: w.GetPath(), Hop: hop})
+		out = append(out, canon.Loss{Category: canon.LossCategory(category), Path: w.GetPath()})
 	}
 	return out
 }
