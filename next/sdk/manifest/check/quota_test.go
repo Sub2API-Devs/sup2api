@@ -18,7 +18,7 @@ func TestAccountTypeQuota(t *testing.T) {
 		ID: "oauth", Label: manifest.LocalizedText{"en": "OAuth"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		Quota: &manifest.AccountQuota{Query: true, Headers: []manifest.QuotaHeader{
 			{Key: "5h", Utilization: "anthropic-ratelimit-unified-5h-utilization",
 				Reset: "anthropic-ratelimit-unified-5h-reset", Status: "anthropic-ratelimit-unified-5h-status"},
@@ -106,7 +106,7 @@ func quotaEventsManifest(events ...manifest.QuotaEvent) *manifest.Manifest {
 	m.Platforms = []manifest.Platform{validPlatform()}
 	m.AccountTypes = []manifest.AccountType{{
 		ID: "oauth", Label: manifest.LocalizedText{"en": "OAuth"}, Form: keyForm(m), UpstreamFields: []string{},
-		Platforms: []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms: []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		Quota:     &manifest.AccountQuota{Events: events},
 	}}
 	return m
@@ -174,7 +174,7 @@ func TestAccountTypeRefresh(t *testing.T) {
 		ID: "oauth", Label: manifest.LocalizedText{"en": "OAuth"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		SettingsFields: []string{"region"},
 		Refresh:        &manifest.AccountRefresh{},
 	}}

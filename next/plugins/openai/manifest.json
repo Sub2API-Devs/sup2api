@@ -6,14 +6,14 @@
     "en": "OpenAI API key account type for the built-in openai platform (/v1/chat/completions, /v1/responses including its WebSocket mode, /v1/embeddings, /v1/images/generations and the JSON form of /v1/images/edits). The plugin builds the upstream requests; the core sends them, so the plugin itself makes no network connection. Model prices are set by administrators in the core.",
     "zh": "为内置 openai 平台提供 OpenAI API Key 账号类型（/v1/chat/completions、/v1/responses（含 WebSocket 模式）、/v1/embeddings、/v1/images/generations 和 JSON 形式的 /v1/images/edits）。插件构造上游请求，由核心发送，插件自身不发起任何网络连接。模型价格由管理员在核心中配置。"
   },
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
   "entry": {
     "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" }
   },
-  "hostCompat": ">=0.1.304 <0.2.0",
+  "hostCompat": ">=0.2.0 <0.3.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -122,7 +122,7 @@
         "gpt-image-1-mini"
       ],
       "platforms": [
-        { "platform": "openai" }
+        { "platform": "openai", "answer": "passthrough" }
       ]
     }
   ],

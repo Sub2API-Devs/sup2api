@@ -87,7 +87,7 @@ func usageEnvEP(t *testing.T, rules manifest.UsageRules, mut func(*manifest.Endp
 			mut(&ep)
 		}
 		pf := manifest.Platform{ID: "pu", Usage: rules, Endpoints: []manifest.Endpoint{ep}}
-		info := e.addAccountType("pu", "pu_key", pp, manifest.AccountPlatform{Platform: "pu"})
+		info := e.addAccountType("pu", "pu_key", pp, manifest.AccountPlatform{Platform: "pu", Answer: manifest.AnswerPassthrough})
 		e.gen.addPlatform(info, pf, pp)
 		e.accounts.addTyped(testGroup, 9, 100, "pu-9", "pu", "pu_key")
 		e.accounts.groups[testGroup] = []int64{9}

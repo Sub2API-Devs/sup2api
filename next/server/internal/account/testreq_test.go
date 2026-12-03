@@ -490,7 +490,7 @@ func TestAccountTestDefaultModel(t *testing.T) {
 func TestAccountTestProtocols(t *testing.T) {
 	e := setup(t)
 	at := &e.gen.types[0]
-	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "openai"}}
+	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "openai"}}
 	openai := &e.gen.plats[1].Platform
 	ws := ep("GET", "/v1/responses", "openai.responses_ws", "usage")
 	ws.Kind = manifest.EndpointKindWebSocket
@@ -545,7 +545,7 @@ func TestAccountTestProtocols(t *testing.T) {
 func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	e := setup(t)
 	at := &e.gen.types[0]
-	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "openai"}}
+	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "openai"}}
 	openai := &e.gen.plats[1].Platform
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.Test = manifest.EndpointTestExplicit
@@ -643,7 +643,7 @@ func TestAccountTestProtocolsSubset(t *testing.T) {
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
 	openai.Endpoints = append(openai.Endpoints, responses, images)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"}}}
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}
 	id := e.mkAccount("sk-wrong-key-1")
 	for _, model := range []string{"", "gpt-5", "gpt-image-2"} {
 		if code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{"model": model}); code != 200 {
@@ -670,7 +670,7 @@ func TestAccountTestProtocolsAdapted(t *testing.T) {
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
 	openai.Endpoints = append(openai.Endpoints, responses, images)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"},
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
 		Adapted: map[string]manifest.AdaptOptions{"images_generations": {Model: "gpt-6-luna"}}}}
 	id := e.mkAccount("sk-wrong-key-1")
 	for model, want := range map[string]string{"": "openai.responses", "gpt-image-2": "openai.responses,openai.images"} {
@@ -698,7 +698,7 @@ func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	edits := ep("POST", "/v1/images/edits", "openai.images_edit", "usage")
 	edits.ID, edits.Test = "images_edits", manifest.EndpointTestNever
 	openai.Endpoints = append(openai.Endpoints, images, edits)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"images_generations", "images_edits"}}}
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"images_generations", "images_edits"}}}
 	id := e.mkAccount("sk-wrong-key-1")
 	code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), nil)
 	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {
