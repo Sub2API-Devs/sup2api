@@ -63,7 +63,7 @@ func Legacy(cs ...Converter) []Unit {
 	return out
 }
 
-// Default returns a new registry of the built-in units (builtins.go).
+// Default returns a new registry of the built-in units (builtinUnits).
 func Default() *Registry { return NewRegistry(builtinUnits()...) }
 
 func newRegistry(units []Unit) (*Registry, error) {
