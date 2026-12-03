@@ -1,5 +1,14 @@
 {
   "note": "The model called two tools in one turn; both results come back together and the model is to continue.",
+  "contains": [
+    "Weather and local time in Paris?",
+    "get_weather",
+    "get_time",
+    "Paris",
+    "Europe/Paris",
+    "18C, cloudy",
+    "14:05"
+  ],
   "losses": [
     {
       "pair": "*",

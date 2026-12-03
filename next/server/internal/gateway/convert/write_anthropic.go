@@ -47,7 +47,13 @@ func anthropicUsage(u Usage) jmap {
 	return out
 }
 
+// anthropicStop is the stop_reason and stop_sequence of a finish: the
+// upstream's own word when it was an Anthropic one, else the word of the
+// reason.
 func anthropicStop(f Finish) (reason string, seq any) {
+	if f.Anthropic != "" && f.Anthropic != "stop_sequence" {
+		return f.Anthropic, nil
+	}
 	switch f.Reason {
 	case FinishToolUse:
 		return "tool_use", nil
@@ -55,8 +61,6 @@ func anthropicStop(f Finish) (reason string, seq any) {
 		return "max_tokens", nil
 	case FinishFilter:
 		return "refusal", nil
-	case FinishPause:
-		return "pause_turn", nil
 	}
 	if f.StopSequence != "" {
 		return "stop_sequence", f.StopSequence
@@ -77,20 +81,20 @@ func anthropicCitation(c Citation, text string) jmap {
 // thinkingSignature is the gts1 thinking signature of a block's Gemini
 // signature, "" without a binding or a signature that has no gts1 form.
 func (w *anthropicWriter) thinkingSignature(b *Block) string {
-	if w.opts.signatureBinding == "" || b.Signature == "" {
+	if b.SignedBy == "" || b.Signature == "" {
 		return ""
 	}
-	return gts1.EncodeThinkingSignature(w.opts.signatureBinding, b.Signature)
+	return gts1.EncodeThinkingSignature(b.SignedBy, b.Signature)
 }
 
 // toolID is the tool_use id of a call: its id with its Gemini signature
 // appended under the binding (gts1), else as it is (no binding, no
 // signature, or an id that would grow past gts1.MaxToolIDBytes).
 func (w *anthropicWriter) toolID(b *Block) string {
-	if w.opts.signatureBinding == "" || b.Signature == "" {
+	if b.SignedBy == "" || b.Signature == "" {
 		return b.ToolID
 	}
-	id, _ := gts1.EncodeToolID(b.ToolID, w.opts.signatureBinding, b.Signature)
+	id, _ := gts1.EncodeToolID(b.ToolID, b.SignedBy, b.Signature)
 	return id
 }
 

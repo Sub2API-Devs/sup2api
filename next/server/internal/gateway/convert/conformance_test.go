@@ -27,10 +27,12 @@ import (
 // that cannot express the scenario has no file) and scenario.json:
 //
 //	{"note": "...",
+//	 "contains": ["a text of the conversation", "a tool name", ...],
 //	 "losses":  [{"pair": "<from>~<to> glob", "want": ["tool", ...]}, ...],
 //	 "rejects": [{"pair": "...", "reason": "..."}],
 //	 "known_gaps": [{"pair": "...", "check": "validate", "rules": ["gemini_last_user"], "reason": "...", "lifts": "..."},
-//	                {"pair": "...", "check": "losses", "today": ["reasoning"], "reason": "...", "lifts": "..."}]}
+//	                {"pair": "...", "check": "losses", "today": ["reasoning"], "reason": "...", "lifts": "..."},
+//	                {"pair": "...", "check": "contains", "missing": ["a text"], "reason": "...", "lifts": "..."}]}
 //
 // TestConformanceRequests converts every scenario over every pair of
 // Default() that carries a conversation, not streamed and streamed, and
@@ -39,7 +41,11 @@ import (
 //  1. the upstream request passes the rule validator of the target protocol
 //     (validate_test.go);
 //  2. the categories of the request losses are those of the "losses" table
-//     (the last entry matching the pair counts).
+//     (the last entry matching the pair counts);
+//  3. every string of "contains" is in the upstream request, within one of
+//     its string values: a conversion must not drop what the client said
+//     without a word, and the golden samples, rewritten with the code,
+//     would not tell.
 //
 // testdata/conformance/replies/<reply>/ holds one model reply as each
 // upstream protocol sends it (<protocol>.response.json and
@@ -51,10 +57,11 @@ import (
 //
 // A known gap is a check that fails today. It names the pairs, what fails
 // (the validator rules violated, the loss categories reported instead, the
-// reply fields that differ), why, and the step expected to lift it. The
+// strings missing, the reply fields that differ), why, and the step expected
+// to lift it. The
 // tests hold today's behaviour to exactly that: a gap that no longer fails
-// is an error, as is a failure no gap covers. Lifting a gap means deleting
-// its entry.
+// is an error, as is a failure no gap covers, a gap of an unknown check and a
+// gap matching no pair. Lifting a gap means deleting its entry.
 
 const conformanceDir = "testdata/conformance"
 
@@ -70,11 +77,14 @@ var conformanceUpstreamModel = map[string]string{"openai": "gpt-5", "anthropic":
 
 type confGap struct {
 	Pair  string `json:"pair"`
-	Check string `json:"check"` // validate | losses | reply
+	Check string `json:"check"` // validate | losses | contains (requests); reply (replies)
 	// Rules are the validator rules violated today (check validate).
 	Rules []string `json:"rules"`
 	// Today are the loss categories reported today (check losses).
 	Today []string `json:"today"`
+	// Missing are the strings of "contains" the upstream request lacks
+	// today (check contains).
+	Missing []string `json:"missing"`
 	// Fields are the reply fields that differ today (check reply), in the
 	// form "<json|stream>:<field>".
 	Fields []string `json:"fields"`
@@ -83,8 +93,10 @@ type confGap struct {
 }
 
 type confScenario struct {
-	Note   string `json:"note"`
-	Losses []struct {
+	Note string `json:"note"`
+	// Contains are strings every upstream request of the scenario carries.
+	Contains []string `json:"contains"`
+	Losses   []struct {
 		Pair string   `json:"pair"`
 		Want []string `json:"want"`
 	} `json:"losses"`
@@ -151,10 +163,52 @@ func gapsFor(t *testing.T, gaps []confGap, check, from, to string) (allowed []st
 		any = true
 		allowed = append(allowed, g.Rules...)
 		allowed = append(allowed, g.Today...)
+		allowed = append(allowed, g.Missing...)
 		allowed = append(allowed, g.Fields...)
 	}
 	slices.Sort(allowed)
 	return slices.Compact(allowed), any
+}
+
+// checkGaps fails for a known gap whose check is not one of checks, and for
+// one no pair of pairs matches: an entry that can never fail, or never
+// apply, is left over from something else.
+func checkGaps(t *testing.T, where string, gaps []confGap, pairs []PairInfo, checks ...string) {
+	t.Helper()
+	for _, g := range gaps {
+		if !slices.Contains(checks, g.Check) {
+			t.Errorf("%s: known gap %s: check %q, want one of %v", where, g.Pair, g.Check, checks)
+		}
+		if !slices.ContainsFunc(pairs, func(p PairInfo) bool { return pairMatches(t, g.Pair, p.From, p.To) }) {
+			t.Errorf("%s: known gap %s %s matches no pair", where, g.Check, g.Pair)
+		}
+	}
+}
+
+// stringValues joins every string value of a JSON document, each on a line
+// of its own; a string that is itself JSON (tool arguments) is searched as
+// it stands.
+func stringValues(body []byte) string {
+	var v any
+	_ = json.Unmarshal(body, &v)
+	var b strings.Builder
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			b.WriteString(x + "\n")
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return b.String()
 }
 
 func conformanceOptions(from, to string, stream bool) Options {
@@ -258,6 +312,12 @@ func TestConformanceRequests(t *testing.T) {
 		if len(files) < 4 {
 			t.Errorf("%s: inputs for fewer than three client protocols", name)
 		}
+		if len(sc.Contains) == 0 {
+			t.Errorf("%s: scenario.json names no string the upstream request must contain", name)
+		}
+		checkGaps(t, name, sc.Gaps, slices.DeleteFunc(slices.Clone(pairs), func(p PairInfo) bool {
+			return !fileExists(filepath.Join(conformanceDir, "requests", name, conformanceClients[p.From]+".json"))
+		}), "validate", "losses", "contains")
 		for _, p := range pairs {
 			for _, stream := range streamModes(p.From, p.To) {
 				in, ok := clientRequest(t, name, p.From, stream)
@@ -332,6 +392,19 @@ func checkRequest(t *testing.T, reg *Registry, sc confScenario, p PairInfo, in [
 	case !gap && !slices.Equal(got, want):
 		t.Errorf("loss categories %v, want %v\n%s", got, want, lossJSON(Losses(bound), false))
 	}
+
+	// 3. What the client said is in the upstream request.
+	said := stringValues(out)
+	missing := []string{}
+	for _, s := range sc.Contains {
+		if !strings.Contains(said, s) {
+			missing = append(missing, s)
+		}
+	}
+	slices.Sort(missing)
+	if allowed, _ := gapsFor(t, sc.Gaps, "contains", p.From, p.To); !slices.Equal(missing, allowed) {
+		t.Errorf("missing from the upstream request: %q, known gaps allow exactly %q\nupstream request:\n%s", missing, allowed, normalizeJSON(out))
+	}
 }
 
 // ---- replies ----
@@ -384,6 +457,7 @@ func TestConformanceReplies(t *testing.T) {
 		dir := filepath.Join(conformanceDir, "replies", name)
 		var rp confReply
 		loadJSONFile(t, filepath.Join(dir, "reply.json"), &rp)
+		checkGaps(t, name, rp.Gaps, conformancePairs(reg), "reply")
 		for _, p := range conformancePairs(reg) {
 			t.Run(fmt.Sprintf("%s/%s~%s", name, p.From, p.To), func(t *testing.T) {
 				var differs []string

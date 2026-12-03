@@ -113,6 +113,9 @@ func (p *pairConverter) Response(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	unwrapCustom(m, p.opts.customTools)
+	for i := range m.Blocks {
+		m.Blocks[i].signBy(p.opts.signatureBinding)
+	}
 	out, err := w.JSON(m)
 	p.setRespLosses(r, w)
 	return out, err
@@ -167,7 +170,22 @@ func (s *pairStream) Event(ev Event) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.w.Write(s.custom.apply(ds))
+	return s.w.Write(s.custom.apply(s.sign(ds)))
+}
+
+// sign names the account that issued the signatures in ds (Block.SignedBy):
+// the one the request went to.
+func (s *pairStream) sign(ds []Delta) []Delta {
+	by := s.p.opts.signatureBinding
+	for i := range ds {
+		switch d := &ds[i]; {
+		case d.Op == DeltaReasoningState:
+			d.SignedBy = by
+		case d.Op == DeltaBlockStart && d.Block != nil:
+			d.Block.signBy(by)
+		}
+	}
+	return ds
 }
 
 func (s *pairStream) Flush() ([]Event, error) {
@@ -179,7 +197,7 @@ func (s *pairStream) Flush() ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.w.Write(s.custom.apply(ds))
+	out, err := s.w.Write(s.custom.apply(s.sign(ds)))
 	if err != nil {
 		return nil, err
 	}

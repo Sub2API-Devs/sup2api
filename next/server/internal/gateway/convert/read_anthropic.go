@@ -86,7 +86,7 @@ func (u *anthropicUsageJSON) ir() Usage {
 var anthropicStopReasons = map[string]FinishReason{
 	"end_turn": FinishStop, "stop_sequence": FinishStop, "tool_use": FinishToolUse,
 	"max_tokens": FinishLength, "model_context_window_exceeded": FinishLength,
-	"refusal": FinishFilter, "pause_turn": FinishPause,
+	"refusal": FinishFilter, "pause_turn": FinishStop,
 }
 
 // anthropicReader reads Messages replies (CONVERT-MATRIX §9.7). Blocks are
@@ -133,9 +133,9 @@ func (r *anthropicReader) blockOf(b *anthropicBlockJSON, raw json.RawMessage, sr
 	case "text":
 		return Block{Kind: BlockText, Text: b.Text, Annotations: r.citations(b.Citations, src), Src: src}
 	case "thinking":
-		return Block{Kind: BlockReasoning, Text: b.Thinking, HasState: b.Signature != "", Src: src}
+		return Block{Kind: BlockReasoning, Text: b.Thinking, Signature: b.Signature, Src: src}
 	case "redacted_thinking":
-		return Block{Kind: BlockReasoning, HasState: true, Src: src}
+		return Block{Kind: BlockReasoning, Sealed: append(json.RawMessage(nil), raw...), SealedBy: platformAnthropic, Src: src}
 	case "tool_use":
 		return Block{Kind: BlockToolCall, ToolID: b.ID, ToolName: b.Name, ToolKind: ToolFunction, Src: src}
 	}
@@ -164,8 +164,9 @@ func (r *anthropicReader) finishOf(raw, seq string) Finish {
 	reason, ok := anthropicStopReasons[raw]
 	if !ok {
 		r.lost.add(LossOther, "response.stop_reason")
+		return Finish{Raw: raw, StopSequence: seq}
 	}
-	return Finish{Reason: reason, Raw: raw, StopSequence: seq}
+	return Finish{Reason: reason, Anthropic: raw, Raw: raw, StopSequence: seq}
 }
 
 func (r *anthropicReader) End() ([]Delta, error) { return nil, nil }
@@ -181,6 +182,7 @@ type anthropicEvent struct {
 		Text         string                 `json:"text"`
 		Thinking     string                 `json:"thinking"`
 		PartialJSON  string                 `json:"partial_json"`
+		Signature    string                 `json:"signature"`
 		Citation     *anthropicCitationJSON `json:"citation"`
 		StopReason   string                 `json:"stop_reason"`
 		StopSequence string                 `json:"stop_sequence"`
@@ -259,16 +261,15 @@ func (r *anthropicReader) blockStart(key string, e *anthropicEvent) error {
 		r.emitBlock(key, blk)
 		return nil
 	}
-	text, state := blk.Text, blk.HasState
-	blk.Text, blk.HasState = "", false
+	text, sig, sealed := blk.Text, blk.Signature, blk.Sealed
+	blk.Text, blk.Signature, blk.Sealed = "", "", nil
 	op := DeltaText
 	if blk.Kind == BlockReasoning {
 		op = DeltaReasoning
 	}
 	r.add(key, blk, op, text)
-	if state {
-		r.state(key)
-	}
+	r.signed(key, sig)
+	r.sealed(key, sealed, blk.SealedBy)
 	if blk.Kind == BlockToolCall {
 		r.startInput[key] = compactJSON(b.Input)
 	}
@@ -282,7 +283,7 @@ func (r *anthropicReader) delta(key string, e *anthropicEvent) {
 	case "thinking_delta":
 		r.add(key, Block{}, DeltaReasoning, e.Delta.Thinking)
 	case "signature_delta":
-		r.state(key)
+		r.signed(key, e.Delta.Signature)
 	case "input_json_delta":
 		if e.Delta.PartialJSON != "" {
 			delete(r.startInput, key)

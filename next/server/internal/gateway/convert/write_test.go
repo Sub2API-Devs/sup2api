@@ -123,9 +123,6 @@ func carried(m *Msg, client string, stream bool) *Msg {
 	if fam != "anthropic.messages" {
 		out.Usage.CacheWrite5m, out.Usage.CacheWrite1h = 0, 0
 		out.Finish.StopSequence = ""
-		if out.Finish.Reason == FinishPause {
-			out.Finish.Reason = FinishStop
-		}
 	} else {
 		out.Usage.Reasoning = 0
 	}
@@ -133,7 +130,7 @@ func carried(m *Msg, client string, stream bool) *Msg {
 		if b.Kind == BlockOpaque || (b.Kind == BlockImage && fam != "gemini") {
 			continue
 		}
-		b.HasState, b.Src, b.Raw = false, "", nil
+		b.Signature, b.Sealed, b.Src, b.Raw = "", nil, "", nil
 		switch {
 		case fam == "gemini":
 			b.Annotations = nil

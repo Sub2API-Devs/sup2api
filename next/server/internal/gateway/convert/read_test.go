@@ -68,7 +68,7 @@ func essence(m *Msg) string {
 	var b strings.Builder
 	for _, blk := range m.Blocks {
 		state := ""
-		if blk.HasState {
+		if blk.hasState() {
 			state = "*"
 		}
 		switch blk.Kind {

@@ -135,7 +135,7 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 		w.done = true
 		w.b.m.Finish = finalFinish(&w.b.m)
 		return append(out, w.sink.finish(&w.b.m)...), nil
-	case DeltaReasoningState:
+	case DeltaReasoningState, DeltaSealed:
 		w.noteState(d.Index, &w.b.m.Blocks[d.Index])
 		return out, nil
 	case DeltaCitation:
@@ -194,7 +194,7 @@ func (w *writerBase) JSON(m *Msg) ([]byte, error) {
 	for i := range c.Blocks {
 		b := &c.Blocks[i]
 		w.noteBlock(i, b)
-		if b.HasState {
+		if b.hasState() {
 			w.noteState(i, b)
 		}
 		if len(b.Annotations) > 0 && !w.caps.citations {
@@ -254,11 +254,10 @@ func (w *writerBase) src(i int, b *Block) string {
 // finalFinish is the finish a client sees: a natural stop after tool calls
 // is a tool-use stop (CONVERT-MATRIX §9.5).
 func finalFinish(m *Msg) Finish {
-	f := m.Finish
-	if f.Reason == FinishStop && hasToolCall(m.Blocks) {
-		f.Reason = FinishToolUse
+	if hasToolCall(m.Blocks) {
+		return m.Finish.withTools()
 	}
-	return f
+	return m.Finish
 }
 
 func hasToolCall(bs []Block) bool {
