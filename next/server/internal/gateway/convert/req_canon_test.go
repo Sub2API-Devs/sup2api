@@ -152,7 +152,8 @@ func TestChatToAnthropicMapping(t *testing.T) {
 		"messages.0.content.3.type": "document", "messages.0.content.3.title": "a.pdf",
 		"messages.1.content.1.id":          anthropicToolID("call.1"),
 		"messages.1.content.2.input.input": "ls",
-		"messages.2.content.0.tool_use_id": anthropicToolID("call_2"), "messages.2.content.1.tool_use_id": anthropicToolID("call.1"),
+		// The results follow the order of the calls, not the client's.
+		"messages.2.content.0.tool_use_id": anthropicToolID("call.1"), "messages.2.content.1.tool_use_id": anthropicToolID("call_2"),
 		"messages.2.content.2.text": "thanks",
 	})
 	if !strings.Contains(j.Raw, "9007199254740993") {
@@ -228,7 +229,8 @@ func TestChatToAnthropicThinkingToolLoop(t *testing.T) {
 }
 
 // Anthropic needs alternating roles starting with user and every tool_use
-// answered in the next message; what cannot be paired is a tool loss.
+// answered in the next message (the normalize rules): a call without a
+// result gets one saying so, a result without its call becomes text.
 func TestChatToAnthropicConversationRepair(t *testing.T) {
 	j, _, lost := mustConvert(t, pChat, pAnthropic, `{"model":"m","messages":[
 		{"role":"assistant","content":"hello"},
@@ -245,15 +247,19 @@ func TestChatToAnthropicConversationRepair(t *testing.T) {
 		{"role":"assistant","content":"x","tool_calls":[{"id":"c9","type":"function","function":{"name":"f","arguments":"{}"}}]}
 	]}`, Options{})
 	expectJSON(t, j, map[string]string{
-		"messages.#": "6", "messages.0.role": "user", "messages.0.content.0.text": ".", "messages.5.content.0.text": "x",
+		"messages.#": "7", "messages.0.role": "user", "messages.0.content.0.text": historyStartText,
 		"messages.1.role": "assistant", "messages.1.content.0.text": "hello",
 		"messages.2.content.#": "2", "messages.2.content.1.text": "b",
-		"messages.3.content.#": "2", "messages.3.content.0.input": "{}", "messages.3.content.1.id": "c2",
-		"messages.4.role": "user", "messages.4.content.0.tool_use_id": "c1", "messages.4.content.1.tool_use_id": "c2",
-		"messages.4.content.2.text": "interrupt",
+		"messages.3.content.#": "3", "messages.3.content.0.input": "{}", "messages.3.content.1.id": "c2", "messages.3.content.2.id": "c3",
+		"messages.4.role": "user", "messages.4.content.#": "5",
+		"messages.4.content.0.tool_use_id": "c1", "messages.4.content.1.tool_use_id": "c2",
+		"messages.4.content.2.tool_use_id": "c3", "messages.4.content.2.is_error": "true",
+		"messages.4.content.2.content.0.text": missingToolResult,
+		"messages.4.content.3.text":           "interrupt", "messages.4.content.4.text": "Tool result for call zz:\norphan",
+		"messages.5.content.0.text": "x", "messages.5.content.1.id": "c9",
+		"messages.6.role": "user", "messages.6.content.0.tool_use_id": "c9", "messages.6.content.0.is_error": "true",
 	})
-	expectLosses(t, lost, "other:messages[0]", "tool:messages[3].tool_calls[0].arguments",
-		"tool:messages[3].tool_calls[2]", "tool:messages[7]", "tool:messages[9].tool_calls[0]")
+	expectLosses(t, lost, "other:messages[7]", "tool:messages[3].tool_calls[0].arguments")
 }
 
 func TestChatToAnthropicImpossible(t *testing.T) {

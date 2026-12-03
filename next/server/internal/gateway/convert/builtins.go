@@ -14,28 +14,35 @@ type protocolSides struct {
 	// endpointModel: the model and streaming of a client request come
 	// from the endpoint (Options), not the body.
 	endpointModel bool
-	build         canonBuild
-	reader        func(respOpts) Reader
-	writer        func(respOpts) Writer
+	// normalize are the rules a conversation is reshaped by before build
+	// (normalize.go).
+	normalize []normalizeRule
+	build     canonBuild
+	reader    func(respOpts) Reader
+	writer    func(respOpts) Writer
 }
 
 // gemini is one API under two protocols, the stream mode apart: they take
 // and give the same bodies.
 var gemini = &protocolSides{
-	parse: parseGeminiRequest, endpointModel: true, build: buildGeminiRequest,
+	parse: parseGeminiRequest, endpointModel: true,
+	normalize: rules(toolRules, leadingUser, trailingUser), build: buildGeminiRequest,
 	reader: newGeminiReader, writer: newGeminiWriter,
 }
 
 // builtinProtocols are the protocols converted through the IR. Every two
 // of them are a pair (assembled), no list of pairs is kept.
 var builtinProtocols = map[string]*protocolSides{
-	protocolChat: {parse: parseChatRequest, build: buildChatRequest, reader: newChatReader, writer: newChatWriter},
+	protocolChat: {
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), build: buildChatRequest,
+		reader: newChatReader, writer: newChatWriter,
+	},
 	protocolResponses: {
-		parse: parseResponsesRequest, build: buildResponsesRequest,
+		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), build: buildResponsesRequest,
 		reader: newResponsesReader, writer: newResponsesWriter,
 	},
 	protocolAnthropic: {
-		parse: parseAnthropicRequest, build: buildAnthropicRequest,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicRequest,
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
 	protocolGemini:       gemini,
@@ -54,7 +61,7 @@ func assembled(from, to string) (*pairConverter, bool) {
 	if platformOf(from) == platformOf(to) {
 		grade = GradeGood
 	}
-	return newPair(from, to, grade, canonRequest(from, client, upstream.build)), true
+	return newPair(from, to, grade, canonRequest(from, client, upstream)), true
 }
 
 // handwritten are the built-in converters that do not go through canonReq:
