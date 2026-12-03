@@ -5,11 +5,12 @@ import (
 	"fmt"
 )
 
-// The response side of a conversion goes through one internal
-// representation (IR, CONVERT-MATRIX §3): an eventReader per upstream protocol
-// turns upstream replies into IR, an eventWriter per client protocol turns IR into
-// client replies. Request conversions are written per pair and do not use
-// the IR.
+// The reply of a conversion goes through one internal representation (IR,
+// CONVERT-MATRIX §3): an eventReader per upstream protocol turns the events
+// of an upstream reply into IR, an eventWriter per client protocol turns IR
+// into the events of a client reply. The Reader and Writer of a protocol's
+// sides (unit.go) are these two over the bytes of a reply (reply.go). The
+// request goes through canonReq (req_canon.go).
 
 // Msg is one complete model reply.
 type Msg struct {
