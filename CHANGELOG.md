@@ -82,12 +82,43 @@
 
 - **按 ID 搜索**：`GET /accounts` 与 `GET /accounts/type-counts` 的 `q` 是纯数字（可带一个前导 `#`，与日志页显示的 `#12` 一致）且能解析成 int64 时，除名称外还匹配账号 ID，ID 精确命中的账号排在第一位，分页后也不会被挤到后面；非数字的 `q` 仍只搜名称。搜索框提示改为“搜索账号名称或 ID”。见 CONTRACTS 账号列表接口表（`GET /accounts` 的 `q`）。
 
+#### Go 工具链升到 1.27.4，第三方依赖修复已知漏洞（核心 + 网关外壳 + 插件构建；无迁移，可滚动）
+
+- **Go 1.27.1 → 1.27.4**：`next/Dockerfile` 与 `next/deploy/gateway/Dockerfile` 的 `GO_IMAGE` 改为 `golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28`，`next/go.work` 改为 `go 1.27.4`（next CI、插件发布都按它装 Go）。修复 govulncheck 报出的 15 个标准库漏洞（net/http、http2、crypto/tls、crypto/x509、mime/multipart、html/template；最新的是 GO-2026-6859）。`next-release` 的 `go_version` 从 `next/Dockerfile` 读，跟着变。
+- **依赖**：`next/server` 的 `github.com/klauspost/compress` v1.17.6 → v1.20.2（GO-2026-6865，codex 的 zstd 请求体）、`github.com/quic-go/quic-go` v0.59.0 → v0.59.1（GO-2026-5676，间接依赖）；`next/deploy/mock-upstream` 的 `klauspost/compress` 同步升级；`moderation` 插件的 `golang.org/x/image` v0.41.0 → v0.45.0（GO-2026-4961、GO-2026-5061、GO-2026-6222，webp 解码）。升级后 next/ 全部 24 个模块 govulncheck 无告警。
+- **插件**：源码摘要不含 `go.mod`/`go.sum`，`released-check` 不要求升版本，本次没有升插件版本；已发布的插件包不变，`moderation` 的 x/image 修复要等它下次发版才进线上包。之后新构建的插件二进制由 Go 1.27.4 编译。
+
+## 2026-12-02
+
+### 网关 0.1.140 + 核心 0.1.325：插件按平台分包（PR #10，迁移 0127）、codex 0.3.2（非 Codex 客户端注入官方身份句与 `<environment_context>`）（`35d74e90c`；只发到 ec2pool 单节点，先网关后核心，primary-first；server 未更新，仍是网关 0.1.139、核心 0.1.324）
+
+- **构建**：都在 ec2pool 本机从 develop `35d74e90c20d90237f2a1e01ca6e5f2ff4b6c457`（PR #11 的合并提交，含 PR #10、PR #9 和用户直推的 `86c6467ac` codex 0.3.2，以及 `2833b47ec` 修正的 codex 线缆对齐测试）构建。
+  - 网关：`stage/own-gateway-0.1.140/`，`deploy/gateway/Dockerfile`，`--build-arg VERSION=0.1.140`，镜像 `sha256:0c5ba9e03dd3b3c3b7d9719bacc5bc14c4a28acf0d39d313040f9b8cbd5bab75`，`sub2api-gateway` 二进制 `6fa9a10b810973ee55aa01be8cda73b223ae438e81cc34a3b67f4c3b2545eaff`。相比 0.1.139（`05638760e`）的运行时改动只有两处：`control/store.go` 统计插件包引用时把 `plugin_versions.artifacts` 里各平台的包也算上（库里没有这一列时照旧）；supervisor 传给核心的环境变量把 `SUB2API_MARKET_SOURCES` 换成 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`（ec2pool 都没设，行为不变）。其余是 `sub2api-release` 打包工具和测试。
+  - 核心：`stage/own-0.1.325/`（照 own-0.1.324：`LIVE_SCHEMA` `f8252885…5531`，`SCHEMA` `8af1656d557f2b256d67887f68726c526dce5fa1fba6020dc4dd6c1357b9ef8b`，最后迁移 `0127_plugin_version_artifacts.sql`，`pack.sh` 断言改为 maintenance、`codex-0.3.2.s2plugin`），203 秒。不设 `PLATFORMS`：纯 Go 插件仍是 linux/amd64 + linux/arm64 双架构；Rust 传输桥和核心 bundle 只打 linux/amd64；离线校验不设 `Platforms`（按宿主平台），11 个 `.s2plugin` 全部 `HOST-VALIDATE-OK`。
+  - 清单 `c9f3fa72db7badd3a43126307556ce9d32b83bf8c8f1cdedd2faf1812e681f16`（amd64 bundle `a2e787e0…d6ff`），strategy maintenance，插件密钥 `sup2api-ec2pool-2026`。核心 amd64 `sub2api` `13481d9e…9f53`，`sub2api-codex-cli` `dc5eabc2…3aad`（`next/codex-cli` 源码相对 0.1.324 未变，重新构建的产物与 0.1.324 的 `346dafcf…c383` 不同，属不可复现构建），`sub2api-grok-cli` 与 0.1.324 相同。
+  - 内置插件：codex **0.3.2**（原 0.3.1），其余 anthropic 0.4.0、dynweight 0.7.0、gemini 0.4.1、grok_build 0.1.1、mailer 0.1.5、moderation 0.13.2、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1 不变。
+- **备份**（升级前，`rel305/backup.sh`）：`/opt/sup2api-gw/backups/sup2api-pre-0.1.325-20261201T171734Z.dump`，`pg_dump -Fc`，72,511,134 字节，0600，9 秒，`pg_restore --list` 757 项，sha256 `716d3d0b09f00f6f0939f9cde89629d18b66e2210e0e4801ec1bb280d6addb45`。
+- **网关 0.1.139 → 0.1.140**（UTC 2026-12-01 17:18，北京时间 12-02 01:18）：在途请求 0；`.env` 备份为 `.env.bak-gw139`，`GATEWAY_IMAGE=sup2api-gateway:0.1.140`，17:18:23.8 `docker compose up -d --no-deps node-a` 重建。本机 `/readyz` 17:18:23.96 → 17:18:28.97 不可用（503/连接失败）约 5 秒。之后网关 0.1.140、核心仍 0.1.324，6 个启用插件 active、restarts 0，日志 ERROR 0。
+- **核心 0.1.324 → 0.1.325**（UTC 2026-12-01 17:32，北京时间 12-02 01:32）：17:32:17 import；预检 primary-first-v1、只有 node-a、无阻断，expected_revision 40；计划 `bca9e678a801504095f90183af7bfb03` 从 17:32:31.4 执行到 17:32:40.6，迁移 0127 于 17:32:39.1 应用。本机 18080 和公网 sslip 的 `/readyz` 17:32:36.5 → 17:32:40.5 返回 503 约 4 秒。revision 40 → 42。
+- **核验**：
+  - 网关 0.1.140、核心 0.1.325；anthropic 0.4.0、codex 0.3.2、gemini 0.4.1、grok_build 0.1.1、moderation 0.13.2、openai 0.5.0 共 6 个启用插件全部 active、restarts 0；dynweight、mailer、newapi、sub2api、typesafe 仍是 install-only、未启用。
+  - 内置同步 17:32:46 把 codex 从 0.3.1 升到 0.3.2，17:32:48 rollout 完成，旧包清理。另外 10 个同版本内置包各有一条 WARN `builtin plugin: version already stored with other content, keeping the stored one`（重新构建、内容不同，保留库里的那份），属正常。日志 ERROR 0、panic 0。
+  - `plugin_versions.artifacts`（jsonb）列存在，`schema_migrations` 最后一行是 `0127_plugin_version_artifacts.sql`。
+  - 临时密钥（分组 chatGPT，模型 gpt-6-astra，已删）：`/v1/responses` 非流式、流式，`/v1/chat/completions` 非流式、流式都是 200、`billed`，用的是 codex@0.3.2（账号 76、20、48、35）。同样的提示在 0.1.324 上计 13 个输入 token，这次是 89 个，就是注入的官方身份句和 `<environment_context>` 块，上游正常接受。`/v1/messages` 返回 404 `no account in this group serves this model on this endpoint`：chatGPT 分组只有 codex 账号，Anthropic 协议没有绑定，0.1.318 起一直如此，不是这次引入的。
+  - 记录在 ec2pool `/opt/sup2api-gw/rel325/`（`check-before.out`、`gwswap.out`、`check-after-gw.out`、`import.out`、`preflight.out`、`plan325.out`、`check-after.out`、`smoke.out`）。
+- **回退**：
+  - 网关：`.env` 换回 `.env.bak-gw139`（`sup2api-gateway:0.1.139`）后 `docker compose --env-file .env up -d --no-deps node-a`。网关 0.1.139 能跑在带 0127 的库上，只是统计包引用时不认 `artifacts`。
+  - 核心：0127 改了 schema，**不能用反向计划回到 0.1.324**（预检会拦，旧核心也会因 `schema_migrations` 里有未知迁移拒绝启动）。首选修复前进。必须回到 0.1.324 时停机处理：停 node-a → `ALTER TABLE plugin_versions DROP COLUMN IF EXISTS artifacts; DELETE FROM schema_migrations WHERE id = '0127_plugin_version_artifacts.sql';`（或用上面的备份 `pg_restore`，会丢掉升级后的数据）→ `redeploy -digest 1bdd068ac876cec53aec237878e7e74922ccbdb9c477b3c56d848a3f20d4609e` → `serve -bootstrap` 启动。codex 0.3.2 只升不降，0.3.2 的 `hostCompat` 仍允许 0.1.324。
+- **server**：没有动，仍是网关 0.1.139、核心 0.1.324。下面三节改动在 server 上还没有上线；server 升 0.1.325 时要先升网关（PR #10 要求网关先于带 0127 的核心）。
+
+本次发布包含的改动：
+
 #### `codex` 0.3.2：非 Codex 客户端自动注入官方身份句与 `<environment_context>` 双块，`input[i].id` 非标前缀加盐映射与回放清洗（无迁移，可滚动）
 
 - **官方 Codex 客户端识别与非 Codex 双块注入**：清单 `passHeaders` 新增接收 `user-agent` 与 `originator`（仅作入站识别，出站仍由插件权威头覆盖）。入站请求命中官方 Codex 客户端家族（`User-Agent` / `Originator` 含 `codex_cli_rs`、`codex-tui`、`codex_vscode`、`Codex Desktop` 及 UA 尾部 `(codex-tui; ...)`，或带 `client_metadata`、`x-codex-turn-metadata`、`x-codex-window-id` 等协议特征）或生图接口时完全跳过注入；非 Codex 客户端的有效对话请求自动在 `input[0]` 注入按模型匹配的官方首段 `You are Codex...` `developer` 身份句（`msg_<uuidv5>`），并在前导 `developer` 消息之后注入当日 UTC `<environment_context>` `user` 块（`msg_input_<uuidv7>`，ID 锚定线程与日期，多轮请求前缀逐字节一致、不破 `prompt_cache_key` 缓存；已有对应文本块时自动去重）。
 - **`input[i].id` 规范化与清洗**：客户端自建条目（`user`/`developer`/`system` 消息、`additional_tools`、`configuration_update`）携带 `item_fake_ttft_*`、`chatcmpl-*` 等非标 `id` 时，按当前账号固定盐确定性哈希映射为 `msg_input_<uuidv7>` / `msg_<uuidv5>` / `at_<uuidv5>` / `cu_<uuidv7>`；服务端回放条目（`assistant`、`reasoning`、`function_call` 等）携带非法前缀、超长（`> 64`）或无 `encrypted_content` 的 `rs_*` ID 时直接剥离 `id`（保留工具 `call_id`），消除下游代理伪造条目 ID 导致的 400/404。见 [PLUGIN-CODEX.md](next/docs/PLUGIN-CODEX.md) 第 27 节、CONTRACTS §143.2。
 
-#### 插件按平台分包：核心安装、更新与网关引用（核心 + 网关外壳；迁移 0127，只加一列，可滚动；先更新网关外壳，再上核心；CONTRACTS §146）
+#### 插件按平台分包：核心安装、更新与网关引用（核心 + 网关外壳；迁移 0127，只加一列，清单 strategy 为 maintenance，单节点走 primary-first；旧核心遇到 0127 会拒绝启动，不能用反向计划回退；先更新网关外壳，再上核心；CONTRACTS §146）
 
 - **迁移 0127**：`plugin_versions.artifacts`（jsonb，可为空），从商店索引的版本条目复制“平台 → url/sha256/size”。手动上传、内置插件和老记录为空，照旧一个包给所有节点，不回填。
 - **商店安装和更新**：发起节点按本机平台从索引选包下载；其他节点加载时按本机平台从 `artifacts` 取对应的包，校验 sha256 和 `manifest.json` 后加载，包目录用本机包的 sha。版本 hash、资源地址和授权仍以发起节点下载的参考包为准，各节点一致。本机平台不在 `artifacts` 里时按加载失败处理。
@@ -104,12 +135,6 @@
 - **打包**：`sub2api-plugin pack` 一个包只含一个平台（`--platform`，文件名 `<key>-<版本>-<os>-<arch>.s2plugin`）；`--shared-only` 打一次 `runtimes/` 以外的共享内容，`--shared` 从它按平台合包（不能再带 `--overlay`），各平台包的共享摘要（`pkgsig.SharedDigest`）一致，`compare` 核对；`--all-platforms` 把所有平台打进一个包，只给内置包和本地市场用；新命令 `platforms` 列出商店平台。`build` 默认只编本机平台。
 - **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
 - **发布脚本（不兼容）**：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 平台参数必填，至少一个，不传就打印用法并以 2 退出；每个平台各出一个包，共享内容只打一次，最后跑 `compare`；`SHARED_ONLY=1` 只出共享包（不带平台参数），`SHARED_TAR=<tar>` 用现成的共享包合各平台包（跳过 UI 门禁和 db check），供按平台的发布矩阵和追加平台使用。现有 `plugin-release.yml` 用两个参数调用它，会因此失败，要等 workflow 补丁改成按平台的矩阵调用后才能发布插件。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
-
-#### Go 工具链升到 1.27.4，第三方依赖修复已知漏洞（核心 + 网关外壳 + 插件构建；无迁移，可滚动）
-
-- **Go 1.27.1 → 1.27.4**：`next/Dockerfile` 与 `next/deploy/gateway/Dockerfile` 的 `GO_IMAGE` 改为 `golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28`，`next/go.work` 改为 `go 1.27.4`（next CI、插件发布都按它装 Go）。修复 govulncheck 报出的 15 个标准库漏洞（net/http、http2、crypto/tls、crypto/x509、mime/multipart、html/template；最新的是 GO-2026-6859）。`next-release` 的 `go_version` 从 `next/Dockerfile` 读，跟着变。
-- **依赖**：`next/server` 的 `github.com/klauspost/compress` v1.17.6 → v1.20.2（GO-2026-6865，codex 的 zstd 请求体）、`github.com/quic-go/quic-go` v0.59.0 → v0.59.1（GO-2026-5676，间接依赖）；`next/deploy/mock-upstream` 的 `klauspost/compress` 同步升级；`moderation` 插件的 `golang.org/x/image` v0.41.0 → v0.45.0（GO-2026-4961、GO-2026-5061、GO-2026-6222，webp 解码）。升级后 next/ 全部 24 个模块 govulncheck 无告警。
-- **插件**：源码摘要不含 `go.mod`/`go.sum`，`released-check` 不要求升版本，本次没有升插件版本；已发布的插件包不变，`moderation` 的 x/image 修复要等它下次发版才进线上包。之后新构建的插件二进制由 Go 1.27.4 编译。
 
 ## 2026-12-01
 
