@@ -83,7 +83,7 @@ type Built struct {
 
 	// What the reader of the reply undoes or continues (ReadOpen.Built).
 	customTools map[string]bool
-	binding     string
+	signer      Signer
 }
 
 // ReadOpen opens the reply to one upstream request.

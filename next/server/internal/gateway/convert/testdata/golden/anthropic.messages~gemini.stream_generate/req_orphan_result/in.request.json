@@ -1,0 +1,64 @@
+{
+  "model": "client-model",
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Weather in Paris?"
+    },
+    {
+      "role": "assistant",
+      "content": "Let me check."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_gone",
+          "content": "18C, cloudy"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "18C and cloudy."
+    },
+    {
+      "role": "user",
+      "content": "And tomorrow?"
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Current weather",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    },
+    {
+      "name": "get_time",
+      "description": "Current time",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tz": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tz"
+        ]
+      }
+    }
+  ]
+}

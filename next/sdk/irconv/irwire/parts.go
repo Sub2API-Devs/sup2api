@@ -18,10 +18,7 @@ func (e *reqEncoder) parts(list []canon.Part) []*irv1.Part {
 }
 
 func (e *reqEncoder) part(p canon.Part) *irv1.Part {
-	w := &irv1.Part{Src: p.Path, Cache: encodeCache(p.Cache), ClientToken: p.GTS1}
-	if p.Signature != "" || p.SignedBy != "" {
-		w.SignedBy = &irv1.Signer{Family: e.family, Binding: p.SignedBy}
-	}
+	w := &irv1.Part{Src: p.Path, Cache: encodeCache(p.Cache), ClientToken: p.GTS1, SignedBy: encodeSigner(p.SignedBy)}
 	var sig []byte
 	if p.Signature != "" {
 		sig = []byte(p.Signature)
@@ -77,7 +74,7 @@ func decodeParts(list []*irv1.Part, at string) ([]canon.Part, error) {
 }
 
 func decodePart(w *irv1.Part, at string) (canon.Part, error) {
-	p := canon.Part{Path: w.GetSrc(), GTS1: w.GetClientToken(), SignedBy: w.GetSignedBy().GetBinding()}
+	p := canon.Part{Path: w.GetSrc(), GTS1: w.GetClientToken(), SignedBy: decodeSigner(w.GetSignedBy())}
 	var err error
 	if p.Cache, err = decodeCache(w.GetCache(), p.Path, at); err != nil {
 		return p, err

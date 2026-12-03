@@ -49,10 +49,10 @@ type Block struct {
 	// latest one when several parts carried one, as the upstream sent it. A
 	// BlockToolCall has it from its DeltaBlockStart on.
 	Signature string
-	// SignedBy is the gts1 binding of the account that issued Signature,
-	// empty when the account has none. The converter sets it on what a
-	// reader returns; readers leave it empty.
-	SignedBy string
+	// SignedBy is who issued Signature: the upstream's platform and the
+	// gts1 binding of the account, empty when the account has none. The
+	// converter sets it on what a reader returns; readers leave it empty.
+	SignedBy Signer
 	// Sealed is reasoning the upstream sent in a form only it can read, as
 	// it sent it; SealedBy is the platform that sealed it.
 	Sealed   json.RawMessage
@@ -61,6 +61,17 @@ type Block struct {
 	// "response." prefix ("output[2]", "content[1]"); response loss paths
 	// name it.
 	Src string
+}
+
+// Signer is who issued a reasoning signature (IR v1 signed_by): only an
+// upstream of the family reads it, and one issued under a binding only the
+// account of that binding.
+type Signer struct {
+	// Family is the platform of the issuing upstream (PlatformGemini, ...).
+	Family string
+	// Binding is the gts1 binding of the issuing account; empty for a
+	// signature that came back as the upstream wrote it, issuer unknown.
+	Binding string
 }
 
 // Citation is a url citation in one shape for all protocols. Start and End
@@ -140,7 +151,7 @@ type Delta struct {
 	Text string
 	// SignedBy of a DeltaReasoningState, Sealed and SealedBy of a
 	// DeltaSealed: as in Block.
-	SignedBy string
+	SignedBy Signer
 	Sealed   json.RawMessage
 	SealedBy string
 	Cite     *Citation

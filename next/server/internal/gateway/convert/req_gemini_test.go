@@ -324,7 +324,9 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 		t.Errorf("arguments %v", args)
 	}
 	for _, want := range []string{`"content":"boom","role":"tool","tool_call_id":"call_`,
-		`"content":"ok","role":"tool","tool_call_id":"x1"`, `"content":"before","role":"user"`} {
+		`"content":"ok","role":"tool","tool_call_id":"x1"`,
+		// The response to no call is user content, with the text of its turn.
+		`{"content":[{"text":"before","type":"text"},{"text":"Tool result:\n{}","type":"text"}],"role":"user"}`} {
 		if !strings.Contains(msgs, want) {
 			t.Errorf("messages lack %s: %s", want, msgs)
 		}
@@ -333,7 +335,7 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 		t.Errorf("model and stream come from the endpoint: %v %v", out["model"], out["stream"])
 	}
 	wantLost := []Loss{{Category: LossOther, Path: "contents[1].parts[1].functionResponse.response.error"},
-		{Category: LossTool, Path: "contents[1].parts[3]"}}
+		{Category: LossOther, Path: "contents[1].parts[3]"}}
 	if !reflect.DeepEqual(lost, wantLost) {
 		t.Errorf("losses %v", lost)
 	}
@@ -440,16 +442,16 @@ func TestAnthropicToGeminiHistory(t *testing.T) {
 			{"role":"user","content":"never mind"}`,
 		want: `[{"parts":[{"text":"ls"}],"role":"user"},` +
 			`{"parts":[{"functionCall":{"args":{"cmd":"ls"},"id":"t1","name":"bash"},"thoughtSignature":"skip_thought_signature_validator"}],"role":"model"},` +
-			`{"parts":[{"functionResponse":{"id":"t1","name":"bash","response":{"error":"` + geminiMissingResult + `"}}},{"text":"never mind"}],"role":"user"}]`,
+			`{"parts":[{"functionResponse":{"id":"t1","name":"bash","response":{"error":"` + missingToolResult + `"}}},{"text":"never mind"}],"role":"user"}]`,
 	}, {
 		name: "last turn's calls answered too",
 		msgs: `{"role":"user","content":"ls"},
 			{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"bash","input":{}}]}`,
 		want: `[{"parts":[{"text":"ls"}],"role":"user"},` +
 			`{"parts":[{"functionCall":{"args":{},"id":"t1","name":"bash"},"thoughtSignature":"skip_thought_signature_validator"}],"role":"model"},` +
-			`{"parts":[{"functionResponse":{"id":"t1","name":"bash","response":{"error":"` + geminiMissingResult + `"}}}],"role":"user"}]`,
+			`{"parts":[{"functionResponse":{"id":"t1","name":"bash","response":{"error":"` + missingToolResult + `"}}}],"role":"user"}]`,
 	}, {
-		name: "scattered parallel results merged in call order, a repeat becomes text",
+		name: "scattered parallel results merged in call order, a repeat is dropped",
 		msgs: `{"role":"user","content":"go"},
 			{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":{}},{"type":"tool_use","id":"b","name":"g","input":{}}]},
 			{"role":"user","content":[{"type":"text","text":"note"},{"type":"tool_result","tool_use_id":"b","content":"B"}]},
@@ -457,8 +459,8 @@ func TestAnthropicToGeminiHistory(t *testing.T) {
 		want: `[{"parts":[{"text":"go"}],"role":"user"},` +
 			`{"parts":[{"functionCall":{"args":{},"id":"a","name":"f"},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"args":{},"id":"b","name":"g"}}],"role":"model"},` +
 			`{"parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"b","name":"g","response":{"output":"B"}}},` +
-			`{"text":"note"},{"text":"Tool result for call a:\nA2"}],"role":"user"}]`,
-		lost: []Loss{{Category: LossOther, Path: "messages[3].content[1]"}},
+			`{"text":"note"}],"role":"user"}]`,
+		lost: []Loss{{Category: LossTool, Path: "messages[3].content[1]"}},
 	}, {
 		name: "orphan and late results become user text (SB-7)",
 		msgs: `{"role":"user","content":[{"type":"tool_result","tool_use_id":"gone","is_error":true,"content":"boom"},{"type":"text","text":"continue"}]},
@@ -471,7 +473,7 @@ func TestAnthropicToGeminiHistory(t *testing.T) {
 	}, {
 		name: "a conversation starting with the assistant gets a user turn",
 		msgs: `{"role":"assistant","content":"Earlier summary"},{"role":"user","content":"continue"}`,
-		want: `[{"parts":[{"text":"` + geminiHistoryStart + `"}],"role":"user"},` +
+		want: `[{"parts":[{"text":"` + historyStartText + `"}],"role":"user"},` +
 			`{"parts":[{"text":"Earlier summary","thoughtSignature":"skip_thought_signature_validator"}],"role":"model"},` +
 			`{"parts":[{"text":"continue"}],"role":"user"}]`,
 	}}
@@ -531,16 +533,17 @@ func TestAnthropicToGeminiMedia(t *testing.T) {
 // TestGeminiRestoredSignature: a signature restored on a part is written
 // instead of the bypass (the round trip's request side).
 func TestGeminiRestoredSignature(t *testing.T) {
+	own := Signer{Family: platformGemini, Binding: "0a1b2c3d"}
 	c := &canonReq{model: "gemini-3-pro-preview", msgs: []canonMsg{
 		{role: roleUser, path: "messages[0]", parts: []canonPart{textPart("go", "messages[0].content")}},
 		{role: roleAssistant, path: "messages[1]", parts: []canonPart{
-			{kind: partText, path: "messages[1].content[0]", text: "calling", signature: "U0lHX1Q="},
-			{kind: partToolCall, path: "messages[1].content[1]", call: &canonCall{id: "t1", name: "f", kind: ToolFunction, args: "{}"}, signature: "U0lHX0M="}}},
+			{kind: partText, path: "messages[1].content[0]", text: "calling", signature: "U0lHX1Q=", signedBy: own},
+			{kind: partToolCall, path: "messages[1].content[1]", call: &canonCall{id: "t1", name: "f", kind: ToolFunction, args: "{}"}, signature: "U0lHX0M=", signedBy: own}}},
 		{role: roleTool, path: "messages[2]", parts: []canonPart{{kind: partToolResult, path: "messages[2]",
 			result: &canonResult{id: "t1", parts: []canonPart{textPart("ok", "messages[2].content")}}}}},
 	}}
 	var l losses
-	out, err := buildGeminiRequest(c, Options{}, &l)
+	out, err := buildGeminiRequest(c, Options{SignatureBinding: own.Binding}, &l)
 	if err != nil {
 		t.Fatal(err)
 	}

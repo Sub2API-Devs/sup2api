@@ -47,7 +47,7 @@ func fullRequest() *canon.Request {
 				{Kind: canon.PartFile, Path: "messages[1].content[6]", Text: "plain text source", Filename: "notes.txt"},
 			}},
 			{Role: canon.RoleAssistant, Path: "messages[2]", UpstreamID: "msg_0a1b", Parts: []canon.Part{
-				{Kind: canon.PartThinking, Path: "messages[2].content[0]", Text: "Let me look.", Signature: "c2lnLXRoaW5raW5n", SignedBy: "acct-7", GTS1: "gts1.AAAA"},
+				{Kind: canon.PartThinking, Path: "messages[2].content[0]", Text: "Let me look.", Signature: "c2lnLXRoaW5raW5n", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, GTS1: "gts1.AAAA"},
 				{Kind: canon.PartThinking, Path: "messages[2].content[1]", Sealed: json.RawMessage(`{"type":"redacted_thinking","data":"b3BhcXVl"}`), SealedBy: canon.PlatformAnthropic},
 				{Kind: canon.PartText, Path: "messages[2].content[2]", Text: "A cat.", Signature: "c2lnLXRleHQ=", SigPath: "messages[2].content[2]"},
 				{Kind: canon.PartRefusal, Path: "messages[2].content[3]", Text: "I cannot open the second file."},
@@ -161,7 +161,7 @@ func TestRoundTripRequest(t *testing.T) {
 	require.Equal(t, "image/png", img.GetMediaType())
 	require.Equal(t, []byte{0x89, 'P', 'N', 'G', 0, 1, 2}, img.GetData())
 	require.Empty(t, img.GetUrl())
-	require.True(t, proto.Equal(&irv1.Signer{Family: "anthropic", Binding: "acct-7"}, w.GetMessages()[2].GetParts()[0].GetSignedBy()))
+	require.True(t, proto.Equal(&irv1.Signer{Family: "gemini", Binding: "acct-7"}, w.GetMessages()[2].GetParts()[0].GetSignedBy()))
 	require.Equal(t, "anthropic.messages", w.GetSrcProtocol())
 }
 
@@ -318,14 +318,14 @@ func fullStream() []canon.Delta {
 		{Op: canon.DeltaBlockStart, Index: 0, Block: &canon.Block{Kind: canon.BlockReasoning, Src: "content[0]"}},
 		{Op: canon.DeltaReasoning, Index: 0, Text: "Thinking about "},
 		{Op: canon.DeltaReasoning, Index: 0, Text: "cats."},
-		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMQ==", SignedBy: "acct-7"},
+		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMQ==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}},
 		{Op: canon.DeltaSealed, Index: 0, Sealed: json.RawMessage(`{"type":"reasoning","encrypted_content":"eA=="}`), SealedBy: canon.PlatformOpenAI},
 		{Op: canon.DeltaBlockStop, Index: 0},
 		{Op: canon.DeltaBlockStart, Index: 1, Block: &canon.Block{Kind: canon.BlockText, Src: "content[1]"}},
 		{Op: canon.DeltaText, Index: 1, Text: "Cats purr [1]."},
 		{Op: canon.DeltaCitation, Index: 1, Cite: &canon.Citation{URL: "https://example.com/cats", Title: "Cats", Start: 10, End: 13}},
 		{Op: canon.DeltaBlockStop, Index: 1},
-		{Op: canon.DeltaBlockStart, Index: 2, Block: &canon.Block{Kind: canon.BlockToolCall, ToolID: "call_1", ToolName: "get_weather", ToolKind: canon.ToolFunction, Signature: "c2lnMg==", SignedBy: "acct-7", Src: "content[2]"}},
+		{Op: canon.DeltaBlockStart, Index: 2, Block: &canon.Block{Kind: canon.BlockToolCall, ToolID: "call_1", ToolName: "get_weather", ToolKind: canon.ToolFunction, Signature: "c2lnMg==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, Src: "content[2]"}},
 		{Op: canon.DeltaArgs, Index: 2, Text: `{"city":`},
 		{Op: canon.DeltaArgs, Index: 2, Text: `"Paris"}`},
 		{Op: canon.DeltaBlockStop, Index: 2},
@@ -339,7 +339,7 @@ func fullStream() []canon.Delta {
 		{Op: canon.DeltaBlockStop, Index: 5},
 		{Op: canon.DeltaBlockStart, Index: 6, Block: &canon.Block{Kind: canon.BlockOpaque, Raw: json.RawMessage(`{"type":"server_tool_use","id":"srv_1"}`), Src: "content[6]"}},
 		{Op: canon.DeltaBlockStop, Index: 6},
-		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMy1sYXRl", SignedBy: "acct-7"},
+		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMy1sYXRl", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}},
 		{Op: canon.DeltaUsage, Usage: &canon.Usage{Set: true, Input: 120, CacheRead: 40, CacheWrite5m: 10, CacheWrite1h: 5, Output: 60, Reasoning: 20}},
 		{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: canon.FinishToolUse, Anthropic: "tool_use", Raw: "STOP", StopSequence: "END"}},
 	}
@@ -362,7 +362,7 @@ func TestRoundTripStream(t *testing.T) {
 	// those fields belong to a complete reply (TestRoundTripMsg).
 	requireEveryFieldSet(t, append(want, failed...), "Block.Text", "Block.Args", "Block.Annotations", "Block.Sealed", "Block.SealedBy", "Msg.Blocks", "Msg.Finish", "Msg.Usage")
 
-	enc := &Encoder{Family: canon.PlatformGemini}
+	enc := &Encoder{}
 	evs := enc.Encode(want)
 	for i, ev := range evs {
 		require.Equal(t, uint64(i+1), ev.GetSeq())
