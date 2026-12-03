@@ -34,8 +34,8 @@ func recordedSamples(t *testing.T) []sample {
 }
 
 // readSample reads a sample with its protocol's reader: a JSON body with
-// Reader.JSON, a stream event by event into a Msg.
-func readSample(t *testing.T, s sample) (*Msg, Reader, error) {
+// eventReader.JSON, a stream event by event into a Msg.
+func readSample(t *testing.T, s sample) (*Msg, eventReader, error) {
 	t.Helper()
 	r := readerFor(s.protocol)(respOpts{})
 	body, err := os.ReadFile(s.path)

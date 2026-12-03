@@ -124,7 +124,7 @@ type geminiReader struct {
 	promptBlocked bool
 }
 
-func newGeminiReader(respOpts) Reader { return &geminiReader{} }
+func newGeminiReader(respOpts) eventReader { return &geminiReader{} }
 
 func (r *geminiReader) JSON(body []byte) (*Msg, error) {
 	ds, err := r.Event(Event{Data: body})
