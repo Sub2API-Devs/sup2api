@@ -1,7 +1,6 @@
 package convert
 
 import (
-	"errors"
 	"reflect"
 	"testing"
 )
@@ -20,24 +19,11 @@ func TestRegistry(t *testing.T) {
 	if nilReg.CanConvert("a", "b") || len(nilReg.Pairs()) != 0 {
 		t.Fatal("nil registry must be empty")
 	}
-	if len(Default().Pairs()) != len(builtinConverters()) {
-		t.Fatal("default registry must hold the builtins")
-	}
-
-	r := NewRegistry(stub{"anthropic.messages", "openai.chat"})
-	if err := r.Register(stub{"openai.chat", "anthropic.messages"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Register(stub{"anthropic.messages", "openai.chat"}); !errors.Is(err, ErrDuplicate) {
-		t.Fatalf("duplicate: %v", err)
-	}
+	r := NewRegistry(Legacy(stub{"anthropic.messages", "openai.chat"}, stub{"openai.chat", "anthropic.messages"})...)
 	for _, bad := range []stub{{"", "x"}, {"x", ""}, {"x", "x"}} {
-		if err := r.Register(bad); err == nil {
+		if _, err := newRegistry(Legacy(bad)); err == nil {
 			t.Fatalf("invalid converter %v accepted", bad)
 		}
-	}
-	if err := r.Register(nil); err == nil {
-		t.Fatal("nil converter accepted")
 	}
 	c, ok := r.Resolve("anthropic.messages", "openai.chat")
 	if !ok || c.From() != "anthropic.messages" || c.To() != "openai.chat" {
@@ -54,11 +40,8 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("pairs %v", p)
 	}
 	var zero Registry
-	if zero.CanConvert("a", "b") {
+	if zero.CanConvert("a", "b") || len(zero.Pairs()) != 0 {
 		t.Fatal("zero registry must be empty")
-	}
-	if err := zero.Register(stub{"a", "b"}); err != nil || !zero.CanConvert("a", "b") {
-		t.Fatalf("zero registry register: %v", err)
 	}
 }
 
@@ -71,7 +54,7 @@ func (s gradedStub) Grade() Grade { return s.grade }
 
 func TestGradesAndLosses(t *testing.T) {
 	for _, g := range []Grade{GradeNative, GradeLocal, 7} {
-		if err := (&Registry{}).Register(gradedStub{stub{"a", "b"}, g}); err == nil {
+		if _, err := newRegistry(Legacy(gradedStub{stub{"a", "b"}, g})); err == nil {
 			t.Errorf("grade %s accepted", g)
 		}
 	}

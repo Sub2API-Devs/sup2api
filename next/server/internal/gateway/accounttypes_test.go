@@ -166,7 +166,7 @@ func TestPlanRoutes(t *testing.T) {
 		mk("g", "convacct", cl, manifest.AccountPlatform{Platform: "x",
 			Usage: map[string]manifest.UsageRules{"x.up": acctUsage}}),
 	}
-	g := &Gateway{conv: convert.NewRegistry(&fakeConv{from: "anthropic.messages", to: "x.up"})}
+	g := &Gateway{conv: convert.NewRegistry(convert.Legacy(&fakeConv{from: "anthropic.messages", to: "x.up"})...)}
 	c := &call{g: g, gen: gen, ep: endpointOf(t, anth, "anthropic.messages"), platform: "anthropic", pf: anth}
 	c.planRoutes()
 	if len(c.routeKeys) != 4 {
@@ -374,9 +374,7 @@ func convEnv(t *testing.T, conv *fakeConv) (*env, *qUpstream, *fakePlatform) {
 			conv = &fakeConv{}
 		}
 		conv.from, conv.to = "anthropic.messages", "q.chat"
-		if err := e.conv.Register(conv); err != nil {
-			t.Fatal(err)
-		}
+		e.conv = convert.NewRegistry(convert.Legacy(conv)...)
 		info := e.addAccountType("qplug", "q_key", qp, manifest.AccountPlatform{Platform: "q"})
 		e.gen.addPlatform(info, manifest.Platform{ID: "q", Usage: *qUsage, Endpoints: []manifest.Endpoint{{
 			ID: "chat", Method: "POST", Path: "/q/chat", Protocol: "q.chat", Kind: "proxy", Response: sseOrJSON,
