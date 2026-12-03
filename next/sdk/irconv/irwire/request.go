@@ -125,11 +125,13 @@ func builtinPlatform(protocol string) string {
 
 // EncodeLosses and DecodeLosses map losses; a wire loss of a category this
 // version does not know is an "other" loss. The in-process form has no hop
-// (conversions are single hops): a wire loss's hop is dropped.
+// (a conversion is one step): the step a wire loss names is kept in front
+// of its note ("step: note"), so what a plugin converter reported reaches
+// the log whole.
 func EncodeLosses(list []canon.Loss) []*irv1.Loss {
 	var out []*irv1.Loss
 	for _, l := range list {
-		out = append(out, &irv1.Loss{Category: lossCategories.wire(string(l.Category)), Path: l.Path})
+		out = append(out, &irv1.Loss{Category: lossCategories.wire(string(l.Category)), Path: l.Path, Note: l.Note})
 	}
 	return out
 }
@@ -141,9 +143,21 @@ func DecodeLosses(list []*irv1.Loss) []canon.Loss {
 		if !ok {
 			category = string(canon.LossOther)
 		}
-		out = append(out, canon.Loss{Category: canon.LossCategory(category), Path: w.GetPath()})
+		out = append(out, canon.Loss{Category: canon.LossCategory(category), Path: w.GetPath(), Note: lossNote(w)})
 	}
 	return out
+}
+
+// lossNote is the note of a wire loss, after the step it names.
+func lossNote(w *irv1.Loss) string {
+	hop, note := w.GetHop(), w.GetNote()
+	switch {
+	case hop == "":
+		return note
+	case note == "":
+		return hop
+	}
+	return hop + ": " + note
 }
 
 // reqEncoder holds what encoding a request collects on the way.

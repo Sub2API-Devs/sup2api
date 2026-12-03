@@ -29,8 +29,11 @@ type respOpts struct {
 var errUnbound = errors.New("convert: response requires a prepared request")
 
 // pairConverter serves a pair with the Inbound of its client protocol and
-// the Outbound of its upstream protocol, as the Converter the gateway
-// drives (the transition until the gateway drives the sides itself).
+// the Outbound of its upstream protocol as a Converter, the form a route of
+// the gateway holds a conversion in, whether it goes through the IR or not.
+// The gateway converts the request with Prepare and drives the two sides of
+// the reply itself (Replier); Response and NewStream drive them for a
+// caller that does not.
 type pairConverter struct {
 	from, to string
 	grade    Grade
@@ -84,12 +87,12 @@ func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []L
 	return req, built, l.sorted(), nil
 }
 
-// open starts reading and writing one reply to the bound request.
-func (p *pairConverter) open(stream bool) (Reader, Writer, error) {
+// Reply implements Replier.
+func (p *pairConverter) Reply(stream bool, status int) (Reader, Writer, error) {
 	if p.built == nil {
 		return nil, nil, errUnbound
 	}
-	r, err := p.out.NewReader(ReadOpen{Stream: stream, Built: p.built})
+	r, err := p.out.NewReader(ReadOpen{Stream: stream, Status: status, Built: p.built})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -99,7 +102,7 @@ func (p *pairConverter) open(stream bool) (Reader, Writer, error) {
 
 // Response reads the complete upstream body and writes the client's.
 func (p *pairConverter) Response(body []byte) ([]byte, error) {
-	r, w, err := p.open(false)
+	r, w, err := p.Reply(false, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +122,7 @@ func (p *pairConverter) Response(body []byte) ([]byte, error) {
 
 // NewStream starts a new reader and writer.
 func (p *pairConverter) NewStream() StreamConverter {
-	r, w, err := p.open(true)
+	r, w, err := p.Reply(true, 0)
 	return &pairStream{p: p, r: r, w: w, err: err}
 }
 
@@ -193,17 +196,10 @@ func (s *pairStream) Flush() ([]Event, error) {
 	return evs, nil
 }
 
-// Answered implements HeadReporter for a writer that reports its content;
-// one that does not is taken as answered, so it is never held.
-func (s *pairStream) Answered() bool {
-	h, ok := s.w.(HeadReporter)
-	return !ok || h.Answered()
-}
-
-// Failed implements HeadReporter.
+// Failed is the error the writer ended the stream with, nil when none.
 func (s *pairStream) Failed() *UpstreamError {
-	if h, ok := s.w.(HeadReporter); ok {
-		return h.Failed()
+	if f, ok := s.w.(interface{ failed() *UpstreamError }); ok {
+		return f.failed()
 	}
 	return nil
 }

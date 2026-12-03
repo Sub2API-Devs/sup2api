@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/tokenizer"
 )
 
@@ -20,13 +21,15 @@ func tokens(t *testing.T, lines ...string) int64 {
 
 func estimate(t *testing.T, protocol, body string) int64 {
 	t.Helper()
-	n, err := estimateTokens(context.Background(), protocol, []byte(body))
+	n, err := estimateTokens(context.Background(), convert.Default(), protocol, []byte(body))
 	if err != nil {
 		t.Fatalf("%s: %v", body, err)
 	}
 	return n
 }
 
+// The estimate counts the request as its generation protocol's inbound side
+// parses it: the text of the IR in order, and fixed amounts for media.
 func TestEstimateAnthropicTokens(t *testing.T) {
 	body := `{"model":"m","system":[{"type":"text","text":"Be brief."}],
 		"tools":[{"name":"get_weather","description":"Weather","input_schema":{"type":"object"}},
@@ -36,12 +39,12 @@ func TestEstimateAnthropicTokens(t *testing.T) {
 		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"get_weather","input":{"city": "Paris"}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"18C"},
 			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"x"}}]}]}]}`
-	want := tokens(t, "Be brief.", "user", "Hi", "assistant", "get_weather", `{"city":"Paris"}`, "user", "18C",
+	want := tokens(t, "Be brief.", "user", "Hi", "assistant", "get_weather", `{"city":"Paris"}`, "tool", "18C",
 		"get_weather", "Weather", `{"type":"object"}`, "web_search", `{"city":"Paris"}`) + 2*anthropicImageTokens + fileTokens
 	if got := estimate(t, "anthropic.count_tokens", body); got != want {
 		t.Fatalf("got %d, want %d", got, want)
 	}
-	if got, want := estimate(t, "anthropic.count_tokens", `{"system":"S","messages":[{"role":"user","content":"Hello"}]}`),
+	if got, want := estimate(t, "anthropic.count_tokens", `{"model":"m","system":"S","messages":[{"role":"user","content":"Hello"}]}`),
 		tokens(t, "S", "user", "Hello"); got != want {
 		t.Fatalf("string content: got %d, want %d", got, want)
 	}
@@ -54,8 +57,9 @@ func TestEstimateGeminiTokens(t *testing.T) {
 			{"fileData":{"mimeType":"video/mp4","fileUri":"files/v"}}]},
 		{"role":"model","parts":[{"functionCall":{"name":"f","args":{"a": 1}}}]},
 		{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":"ok"}}}]}]}`
-	want := tokens(t, "Be brief.", "user", "Hi", "model", "f", `{"a":1}`, "user",
-		`{"name":"f","response":{"output":"ok"}}`, `[{"name":"f"}]`) + geminiImageTokens + fileTokens + audioTokens + videoTokens
+	// Media the IR cannot hold (audio, video, a Gemini file URI) counts too.
+	want := tokens(t, "Be brief.", "user", "Hi", "assistant", "f", `{"a":1}`, "tool", "ok", "f") +
+		geminiImageTokens + fileTokens + audioTokens + videoTokens
 	snake := strings.NewReplacer("systemInstruction", "system_instruction", "functionDeclarations", "function_declarations",
 		"inlineData", "inline_data", "mimeType", "mime_type", "fileData", "file_data", "functionCall", "function_call").Replace(req)
 	for name, body := range map[string]string{"plain": req, "wrapped": `{"generateContentRequest":` + req + `}`,
@@ -64,8 +68,12 @@ func TestEstimateGeminiTokens(t *testing.T) {
 			t.Errorf("%s: got %d, want %d", name, got, want)
 		}
 	}
-	if _, err := estimateTokens(context.Background(), "gemini.count_tokens", []byte("{")); err == nil {
+	if _, err := estimateTokens(context.Background(), convert.Default(), "gemini.count_tokens", []byte("{")); err == nil {
 		t.Error("invalid JSON estimated")
+	}
+	// A protocol without an inbound side has no estimate.
+	if _, err := estimateTokens(context.Background(), convert.NewRegistry(), "gemini.count_tokens", []byte(req)); err == nil {
+		t.Error("estimated without an inbound side")
 	}
 }
 

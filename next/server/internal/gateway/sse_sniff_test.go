@@ -52,10 +52,11 @@ func TestSniffEventStreamKeepsBody(t *testing.T) {
 		if tc.ct != "" {
 			resp.Header.Set("Content-Type", tc.ct)
 		}
-		sniffEventStream(resp)
-		got, _ := io.ReadAll(resp.Body)
-		if resp.Header.Get("Content-Type") != tc.want || string(got) != tc.body {
-			t.Errorf("%q %q: content-type %q, body %q", tc.ct, tc.body, resp.Header.Get("Content-Type"), got)
+		ans := passthroughAnswer(resp)
+		ans.sniffEventStream()
+		got, _ := io.ReadAll(ans.Body)
+		if ans.Header.Get("Content-Type") != tc.want || string(got) != tc.body {
+			t.Errorf("%q %q: content-type %q, body %q", tc.ct, tc.body, ans.Header.Get("Content-Type"), got)
 		}
 	}
 }

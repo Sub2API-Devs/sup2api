@@ -14,10 +14,10 @@ func testPair() *pairConverter {
 		if string(body) == "bad" {
 			return nil, nil, &RequestError{Cause: errors.New("cannot")}
 		}
-		return &Request{}, []Loss{{LossOther, "top_k"}}, nil
+		return &Request{}, []Loss{{Category: LossOther, Path: "top_k"}}, nil
 	}}
 	out := fakeSide{builtinProtocol: builtinProtocols[protocolAnthropic], build: func(*Request) (*Built, error) {
-		return &Built{Body: []byte(`{"converted":true}`), Losses: []Loss{{LossTool, "tools[1]"}, {LossOther, "top_k"}},
+		return &Built{Body: []byte(`{"converted":true}`), Losses: []Loss{{Category: LossTool, Path: "tools[1]"}, {Category: LossOther, Path: "top_k"}},
 			customTools: map[string]bool{"apply_patch": true}}, nil
 	}}
 	return &pairConverter{from: protocolResponses, to: protocolAnthropic, grade: GradeFair, in: in, out: out}
@@ -43,7 +43,7 @@ func TestPairPrepare(t *testing.T) {
 	if bound.From() != p.From() || bound.To() != p.To() || bound.Grade() != GradeFair {
 		t.Fatal("bound converter changed its pair")
 	}
-	if got := fmt.Sprint(Losses(bound)); got != "[{tool tools[1]} {other top_k}]" {
+	if got := fmt.Sprint(Losses(bound)); got != "[tool:tools[1] other:top_k]" {
 		t.Errorf("request losses %s", got)
 	}
 	if bound.(*pairConverter).req.resp.model != "gpt-5" {
@@ -72,7 +72,7 @@ func TestPairResponseUnwrapsCustomTools(t *testing.T) {
 	if strings.Contains(string(out), "encrypted_content") || strings.Contains(string(out), "sig") {
 		t.Errorf("reasoning state crossed protocols: %s", out)
 	}
-	if got := fmt.Sprint(Losses(bound)); got != "[{reasoning response.content[0]} {tool tools[1]} {other top_k}]" {
+	if got := fmt.Sprint(Losses(bound)); got != "[reasoning:response.content[0] tool:tools[1] other:top_k]" {
 		t.Errorf("losses %s", got)
 	}
 }

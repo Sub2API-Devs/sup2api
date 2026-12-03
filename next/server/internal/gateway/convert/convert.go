@@ -95,6 +95,19 @@ type Loss struct {
 	// "messages[3].content[1]") or the upstream's response
 	// ("response.content[2]").
 	Path string
+	// Note says what happened, for the log, when a converter has more to
+	// say than the category (a plugin converter's own words: they are
+	// logged, never shown to the client or judged by a loss policy).
+	Note string
+}
+
+// String is the loss as logs show it: "category:path", and the note.
+func (l Loss) String() string {
+	s := string(l.Category) + ":" + l.Path
+	if l.Note != "" {
+		s += " (" + l.Note + ")"
+	}
+	return s
 }
 
 // losses collects the Loss entries of one conversion. The zero value is
@@ -193,18 +206,14 @@ type StreamConverter interface {
 	Flush() ([]Event, error)
 }
 
-// HeadReporter is implemented by a StreamConverter that can tell, while
-// the gateway holds the head of a stream to fail over (CONVERT-MATRIX
-// §9.5), whether the events it produced so far carry an answer and whether
-// the stream failed before one. Content is a block of any kind - text,
-// reasoning, a tool call, an image - or the reply's finish; the opening
-// event (message_start), usage and keepalives are not. Reasoning counts,
-// so a hold never delays the first thinking delta.
-type HeadReporter interface {
-	// Answered reports whether content has been produced.
-	Answered() bool
-	// Failed is the upstream error the stream ended with, nil when none.
-	Failed() *UpstreamError
+// Replier is implemented by a bound converter that goes through the IR:
+// Reply starts the Reader of the upstream's protocol and the Writer of the
+// client's for one reply, for the gateway to drive (the reply pipeline,
+// ARCHITECTURE 6.6). status is the HTTP status of an upstream error answer,
+// else 0 (ReadOpen.Status). A transition converter is none: its replies go
+// through Response and NewStream.
+type Replier interface {
+	Reply(stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists
