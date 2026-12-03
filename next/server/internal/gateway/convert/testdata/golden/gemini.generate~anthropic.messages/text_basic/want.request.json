@@ -12,6 +12,9 @@
     }
   ],
   "model": "claude-sonnet-4-5",
+  "stop_sequences": [
+    "END"
+  ],
   "system": [
     {
       "text": "Be brief.",

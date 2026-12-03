@@ -3,7 +3,6 @@
     "contents[0].parts[1]"
   ],
   "other": [
-    "generationConfig.topK",
     "safetySettings"
   ],
   "reasoning": [

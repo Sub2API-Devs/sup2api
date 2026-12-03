@@ -43,7 +43,7 @@ func TestPairPrepare(t *testing.T) {
 	if bound.From() != p.From() || bound.To() != p.To() || bound.Grade() != GradeFair {
 		t.Fatal("bound converter changed its pair")
 	}
-	if got := fmt.Sprint(Losses(bound)); got != "[{tool tools[1] 0} {other top_k 0}]" {
+	if got := fmt.Sprint(Losses(bound)); got != "[{tool tools[1]} {other top_k}]" {
 		t.Errorf("request losses %s", got)
 	}
 	if bound.(*pairConverter).opts.model != "gpt-5" {
@@ -75,7 +75,7 @@ func TestPairResponseUnwrapsCustomTools(t *testing.T) {
 	if strings.Contains(string(out), "encrypted_content") || strings.Contains(string(out), "sig") {
 		t.Errorf("reasoning state crossed protocols: %s", out)
 	}
-	if got := fmt.Sprint(Losses(bound)); got != "[{reasoning response.content[0] 0} {tool tools[1] 0} {other top_k 0}]" {
+	if got := fmt.Sprint(Losses(bound)); got != "[{reasoning response.content[0]} {tool tools[1]} {other top_k}]" {
 		t.Errorf("losses %s", got)
 	}
 }

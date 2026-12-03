@@ -184,7 +184,7 @@ func TestReaderLosses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(r.(LossReporter).Losses()); got != "[{other response.candidates[0].finishReason 0}]" {
+	if got := fmt.Sprint(r.(LossReporter).Losses()); got != "[{other response.candidates[0].finishReason}]" {
 		t.Errorf("gemini losses %s", got)
 	}
 	a := newAnthropicReader(respOpts{})
@@ -192,7 +192,7 @@ func TestReaderLosses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(a.(LossReporter).Losses()); got != "[{other response.content[0].citations 0}]" {
+	if got := fmt.Sprint(a.(LossReporter).Losses()); got != "[{other response.content[0].citations}]" {
 		t.Errorf("anthropic losses %s", got)
 	}
 }

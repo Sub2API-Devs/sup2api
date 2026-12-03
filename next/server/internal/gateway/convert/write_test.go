@@ -239,7 +239,7 @@ func TestWriterLegacyFunctions(t *testing.T) {
 		!strings.Contains(string(out), `"finish_reason":"function_call"`) || strings.Contains(string(out), "tool_calls") {
 		t.Errorf("legacy reply %s", out)
 	}
-	if got := fmt.Sprint(lost); got != "[{tool response.content[2] 0}]" {
+	if got := fmt.Sprint(lost); got != "[{tool response.content[2]}]" {
 		t.Errorf("losses %s", got)
 	}
 }
@@ -253,7 +253,7 @@ func TestWriterInvalidArguments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(out), `{}`) || fmt.Sprint(w.Losses()) != "[{tool response.s 0}]" {
+		if !strings.Contains(string(out), `{}`) || fmt.Sprint(w.Losses()) != "[{tool response.s}]" {
 			t.Errorf("%s: %s %v", client, out, w.Losses())
 		}
 	}
