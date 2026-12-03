@@ -66,10 +66,11 @@ type Block struct {
 	// writers drop it (§3.2, D8). A BlockToolCall has it from its
 	// DeltaBlockStart on.
 	Signature string
-	// SignedBy is the gts1 binding of the account that issued Signature
-	// (Options.SignatureBinding), empty when the account has none. The
-	// converter sets it on what a reader returns; readers leave it empty.
-	SignedBy string
+	// SignedBy is who issued Signature: the upstream's platform and the
+	// gts1 binding of the account (Options.SignatureBinding), empty when
+	// the account has none. The converter sets it on what a reader returns;
+	// readers leave it empty.
+	SignedBy Signer
 	// Sealed is reasoning the upstream sent in a form only it can read, as
 	// it sent it: an Anthropic redacted_thinking block, a Responses
 	// reasoning item with encrypted_content. SealedBy is the platform that
@@ -133,10 +134,21 @@ func (f Finish) withTools() Finish {
 	return f
 }
 
+// Signer is who issued a reasoning signature (IR v1 signed_by): only an
+// upstream of the family reads it, and one issued under a binding only the
+// account of that binding.
+type Signer struct {
+	// Family is the platform of the issuing upstream (platformGemini, ...).
+	Family string
+	// Binding is the gts1 binding of the issuing account; empty for a
+	// signature that came back as the upstream wrote it, issuer unknown.
+	Binding string
+}
+
 // signBy names the issuer of the block's signature, if it has one.
-func (b *Block) signBy(binding string) {
+func (b *Block) signBy(by Signer) {
 	if b.Signature != "" {
-		b.SignedBy = binding
+		b.SignedBy = by
 	}
 }
 
@@ -191,7 +203,7 @@ type Delta struct {
 	Text string
 	// SignedBy of a DeltaReasoningState, Sealed and SealedBy of a
 	// DeltaSealed: as in Block.
-	SignedBy string
+	SignedBy Signer
 	Sealed   json.RawMessage
 	SealedBy string
 	Cite     *Citation
