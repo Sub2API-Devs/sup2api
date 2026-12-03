@@ -1088,7 +1088,7 @@ mod tests {
                                 3 => (fernet_b, Some("turn-state-conv-C")),
                                 _ => ("", None),
                             };
-                            let sse = if let Some(_) = ts_resp {
+                            let sse = if ts_resp.is_some() {
                                 let call_id = if call_num == 1 { "call_a" } else { "call_c" };
                                 format!(
                                     "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_{call_num}\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{sig}\"}}}}\n\n\
