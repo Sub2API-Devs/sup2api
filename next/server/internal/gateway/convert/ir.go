@@ -44,10 +44,6 @@ type Block struct {
 	Kind BlockKind
 	// Text is the text of a BlockText, BlockReasoning or BlockRefusal.
 	Text string
-	// HasState marks a BlockReasoning whose upstream carried a signature or
-	// encrypted reasoning. The state never crosses protocols; a writer
-	// records a reasoning loss for it.
-	HasState bool
 	// ToolID, ToolName, ToolKind (ToolFunction or ToolCustom) and Args
 	// describe a BlockToolCall.
 	ToolID   string
@@ -62,11 +58,24 @@ type Block struct {
 	// records the loss.
 	Raw json.RawMessage
 	// Signature is the upstream's own reasoning signature of the block (a
-	// Gemini part's thoughtSignature), the latest one when several parts
-	// carried one. Only an Anthropic writer with a gts1 binding sends it, as
-	// a gts1 value (CONVERT-MATRIX §9.10); other writers drop it (§3.2, D8).
-	// A BlockToolCall has it from its DeltaBlockStart on.
+	// Gemini part's thoughtSignature, an Anthropic thinking block's
+	// signature), the latest one when several parts carried one, as the
+	// upstream sent it. Only an Anthropic writer sends one, a Gemini
+	// signature as a gts1 value under SignedBy (CONVERT-MATRIX §9.10); other
+	// writers drop it (§3.2, D8). A BlockToolCall has it from its
+	// DeltaBlockStart on.
 	Signature string
+	// SignedBy is the gts1 binding of the account that issued Signature
+	// (Options.SignatureBinding), empty when the account has none. The
+	// converter sets it on what a reader returns; readers leave it empty.
+	SignedBy string
+	// Sealed is reasoning the upstream sent in a form only it can read, as
+	// it sent it: an Anthropic redacted_thinking block, a Responses
+	// reasoning item with encrypted_content. SealedBy is the platform that
+	// sealed it ("anthropic", "openai"). No writer carries it to a client
+	// of another platform.
+	Sealed   json.RawMessage
+	SealedBy string
 	// Src is where the block sits in the upstream reply, without the
 	// "response." prefix ("output[2]", "content[1]"); response loss paths
 	// name it.
@@ -81,25 +90,59 @@ type Citation struct {
 	Start, End int
 }
 
-// FinishReason is why the model stopped (CONVERT-MATRIX §9.5).
+// FinishReason is why the model stopped, in the four values every protocol
+// can say (CONVERT-MATRIX §9.5). A reply the upstream failed does not
+// finish: it ends with DeltaError.
 type FinishReason uint8
 
 const (
-	FinishStop    FinishReason = iota // natural end or stop sequence
+	FinishStop    FinishReason = iota // natural end, stop sequence or pause
 	FinishToolUse                     // stopped to call tools
 	FinishLength                      // output or context limit
 	FinishFilter                      // content filter or refusal
-	FinishPause                       // Anthropic pause_turn
-	FinishError                       // the upstream failed the reply
 )
 
-// Finish is the end of a reply. Raw is the upstream's own reason;
-// StopSequence is the matched stop sequence, if any.
+// Finish is the end of a reply.
 type Finish struct {
-	Reason       FinishReason
-	Raw          string
+	Reason FinishReason
+	// Anthropic is the stop_reason of an Anthropic upstream, in its own
+	// word (end_turn, stop_sequence, max_tokens, tool_use, pause_turn,
+	// refusal, model_context_window_exceeded); empty for another upstream
+	// and for a word this package does not know. It says what Reason
+	// cannot (a pause, which limit was hit); an Anthropic writer writes it
+	// back.
+	Anthropic string
+	// Raw is the upstream's own reason, for logs and losses.
+	Raw string
+	// StopSequence is the matched stop sequence, if any.
 	StopSequence string
 }
+
+// withTools is the finish of a reply that called tools: a natural stop is a
+// tool-use stop, whatever word the upstream ended with (a pause is not a
+// natural stop and stays).
+func (f Finish) withTools() Finish {
+	if f.Reason != FinishStop || f.Anthropic == "pause_turn" {
+		return f
+	}
+	f.Reason = FinishToolUse
+	if f.Anthropic != "" {
+		f.Anthropic = "tool_use"
+	}
+	return f
+}
+
+// signBy names the issuer of the block's signature, if it has one.
+func (b *Block) signBy(binding string) {
+	if b.Signature != "" {
+		b.SignedBy = binding
+	}
+}
+
+// hasState reports a block carrying reasoning state of its upstream: a
+// signature or sealed reasoning. The state does not cross platforms; a
+// writer that cannot carry it records a reasoning loss.
+func (b *Block) hasState() bool { return b.Signature != "" || len(b.Sealed) > 0 }
 
 // Usage is the token usage of a reply, in OpenAI terms: Input includes the
 // cached tokens and Output the reasoning tokens. Set reports whether the
@@ -120,7 +163,8 @@ const (
 	DeltaBlockStart                    // block Index started: Block
 	DeltaText                          // text appended to block Index
 	DeltaReasoning                     // reasoning text appended to block Index
-	DeltaReasoningState                // block Index carries reasoning state (no content; Text: the signature, if known)
+	DeltaReasoningState                // block Index is signed: Text is the signature, SignedBy its issuer
+	DeltaSealed                        // block Index carries sealed reasoning: Sealed, SealedBy
 	DeltaArgs                          // tool arguments appended to block Index
 	DeltaCitation                      // citation added to block Index: Cite
 	DeltaBlockStop                     // block Index ended
@@ -132,7 +176,7 @@ const (
 // Delta is one step of a streamed reply. Blocks are sequential: a reader
 // stops the open block before it starts the next, and DeltaText,
 // DeltaReasoning, DeltaArgs and DeltaCitation only name the open block;
-// DeltaReasoningState may name any started block. DeltaText and
+// DeltaReasoningState and DeltaSealed may name any started block. DeltaText and
 // DeltaReasoning both append to the block's Text.
 type Delta struct {
 	Op DeltaOp
@@ -141,9 +185,15 @@ type Delta struct {
 	// Block of a DeltaBlockStart: Kind, and ToolID, ToolName and ToolKind
 	// for a tool call.
 	Block *Block
-	// Text is the increment of a DeltaText, DeltaReasoning or DeltaArgs.
+	// Text is the increment of a DeltaText, DeltaReasoning or DeltaArgs, or
+	// the signature of a DeltaReasoningState.
 	Text string
-	Cite *Citation
+	// SignedBy of a DeltaReasoningState, Sealed and SealedBy of a
+	// DeltaSealed: as in Block.
+	SignedBy string
+	Sealed   json.RawMessage
+	SealedBy string
+	Cite     *Citation
 	// Usage is cumulative; a later value replaces an earlier one.
 	Usage  *Usage
 	Finish *Finish

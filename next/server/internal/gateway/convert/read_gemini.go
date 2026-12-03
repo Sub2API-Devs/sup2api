@@ -216,7 +216,6 @@ func (r *geminiReader) part(raw json.RawMessage) error {
 	n := r.parts
 	r.parts++
 	src := fmt.Sprintf("candidates[0].content.parts[%d]", n)
-	signed := p.ThoughtSignature != ""
 	switch {
 	case p.FunctionCall != nil:
 		fc := p.FunctionCall
@@ -226,15 +225,15 @@ func (r *geminiReader) part(raw json.RawMessage) error {
 		}
 		r.answered = true
 		r.emitBlock(fmt.Sprintf("f%d", n), Block{Kind: BlockToolCall, ToolID: id, ToolName: fc.Name, ToolKind: ToolFunction,
-			Args: compactJSON(fc.Args), HasState: signed, Signature: p.ThoughtSignature, Src: src})
+			Args: compactJSON(fc.Args), Signature: p.ThoughtSignature, Src: src})
 	case p.InlineData != nil:
 		r.answered = true
 		r.emitBlock(fmt.Sprintf("i%d", n), Block{Kind: BlockImage, MIME: p.InlineData.MimeType, Data: p.InlineData.Data,
-			HasState: signed, Signature: p.ThoughtSignature, Src: src})
+			Signature: p.ThoughtSignature, Src: src})
 	case p.Text != nil:
 		r.textPart(p, src)
 	default:
-		r.emitBlock(fmt.Sprintf("x%d", n), Block{Kind: BlockOpaque, Raw: append(json.RawMessage(nil), raw...), HasState: signed,
+		r.emitBlock(fmt.Sprintf("x%d", n), Block{Kind: BlockOpaque, Raw: append(json.RawMessage(nil), raw...),
 			Signature: p.ThoughtSignature, Src: src})
 	}
 	return nil
