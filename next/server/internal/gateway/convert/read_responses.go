@@ -92,7 +92,7 @@ type responsesReader struct {
 	summary map[string]int              // last summary index per reasoning block
 }
 
-func newResponsesReader(respOpts) Reader {
+func newResponsesReader(respOpts) eventReader {
 	return &responsesReader{sent: map[string]*strings.Builder{}, summary: map[string]int{}}
 }
 

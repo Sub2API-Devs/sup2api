@@ -109,7 +109,7 @@ type chatReader struct {
 	textBase   int // textLen when the open text block started
 }
 
-func newChatReader(respOpts) Reader { return &chatReader{} }
+func newChatReader(respOpts) eventReader { return &chatReader{} }
 
 func (r *chatReader) Event(ev Event) ([]Delta, error) {
 	if r.done {

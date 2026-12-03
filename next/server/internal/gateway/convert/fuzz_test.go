@@ -22,7 +22,7 @@ func fuzzReader(f *testing.F, dirs ...string) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r := mk(respOpts{})
 		b := newMsgBuilder()
-		ws := make([]Writer, len(clientProtocols))
+		ws := make([]eventWriter, len(clientProtocols))
 		for i, p := range clientProtocols {
 			ws[i] = writerFor(p)(respOpts{customTools: map[string]bool{"f": true}, includeUsage: true})
 		}

@@ -19,7 +19,7 @@ type responsesWriter struct {
 	out map[int]int // output_index per written block
 }
 
-func newResponsesWriter(o respOpts) Writer {
+func newResponsesWriter(o respOpts) eventWriter {
 	w := &responsesWriter{out: map[int]int{}}
 	w.init(w, writerCaps{citations: true}, o)
 	return w

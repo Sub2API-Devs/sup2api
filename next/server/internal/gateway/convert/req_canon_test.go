@@ -2,6 +2,7 @@ package convert
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ func canonConvert(t *testing.T, from, to, body string, opt Options) (gjson.Resul
 		t.Fatalf("no canon pair %s -> %s", from, to)
 	}
 	var l losses
-	out, ro, err := p.req([]byte(body), opt, &l)
+	out, ro, err := p.convert([]byte(body), opt, &l)
 	return gjson.ParseBytes(out), ro, lossStrings(l.sorted()), err
 }
 
@@ -103,10 +104,8 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 	if n != 18 || len(r.Pairs()) != n+2 { // and the two image pairs
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
-	if c, _ := r.Resolve(protocolChat, protocolResponses); c != nil {
-		if _, handwritten := c.(*chatResponses); !handwritten {
-			t.Errorf("chat -> responses is %T", c)
-		}
+	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&chatResponses{}) {
+		t.Errorf("chat -> responses is %T", c)
 	}
 }
 
