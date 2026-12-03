@@ -74,9 +74,10 @@ func dropEmptyTurns(c *canonReq, _ *losses) {
 
 // pairTools pairs tool calls with results. The calls of an assistant turn
 // (consecutive assistant messages: a client may split parallel calls over
-// several) are answered by the results that follow it, up to the next
-// assistant message. After the turn come one result per call, in call
-// order, then everything else that followed, in its order:
+// several, which become one message) are answered by the results that
+// follow it, up to the next assistant message. After the turn come one
+// result per call, in call order, then everything else that followed, in
+// its order:
 //
 //   - a call without a result gets one saying so, as an error
 //     (missingToolResult);
@@ -128,7 +129,7 @@ type pendingAnswer struct {
 func (p *toolPairer) turn(turn, after []canonMsg) {
 	var calls []*pendingAnswer
 	nameless := map[string]bool{}
-	for _, m := range turn {
+	for _, m := range joinCalling(turn) {
 		m.parts = slices.Clone(m.parts)
 		m.parts = slices.DeleteFunc(m.parts, func(part canonPart) bool {
 			if part.kind != partToolCall || part.call.name != "" {
@@ -171,6 +172,23 @@ func (p *toolPairer) turn(turn, after []canonMsg) {
 		p.out = append(p.out, *a.result)
 	}
 	p.out = append(p.out, rest...)
+}
+
+// joinCalling makes one message of an assistant turn in several messages
+// that calls tools: the results follow the message of their calls, so
+// calls split over messages cannot stay apart.
+func joinCalling(turn []canonMsg) []canonMsg {
+	calls := func(m canonMsg) bool {
+		return slices.ContainsFunc(m.parts, func(p canonPart) bool { return p.kind == partToolCall })
+	}
+	if len(turn) < 2 || !slices.ContainsFunc(turn, calls) {
+		return turn
+	}
+	joined := canonMsg{role: roleAssistant, path: turn[0].path}
+	for _, m := range turn {
+		joined.parts = append(joined.parts, m.parts...)
+	}
+	return []canonMsg{joined}
 }
 
 // call registers a call of the turn, under a new id when the conversation

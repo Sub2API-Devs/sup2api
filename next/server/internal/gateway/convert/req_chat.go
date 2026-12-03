@@ -808,8 +808,7 @@ func (b *chatBuilder) cache(p canonPart, o jobject) {
 	}
 }
 
-// assistant writes an assistant message; one holding only tool calls joins
-// the assistant message before it.
+// assistant writes an assistant message.
 func (b *chatBuilder) assistant(m canonMsg) {
 	var content, refusal []canonPart
 	var calls []any
@@ -825,13 +824,6 @@ func (b *chatBuilder) assistant(m canonMsg) {
 			b.l.add(partLossCategory(p), p.path)
 		}
 	}
-	if len(content) == 0 && len(refusal) == 0 && len(calls) > 0 && len(b.moved) == 0 {
-		if prev, ok := b.lastAssistant(); ok {
-			prevCalls, _ := prev["tool_calls"].([]any)
-			prev["tool_calls"] = append(prevCalls, calls...)
-			return
-		}
-	}
 	msg := jobject{"role": roleAssistant, "content": nil}
 	if len(content) > 0 {
 		msg["content"] = b.content(content)
@@ -843,14 +835,6 @@ func (b *chatBuilder) assistant(m canonMsg) {
 		msg["tool_calls"] = calls
 	}
 	b.emit(msg)
-}
-
-func (b *chatBuilder) lastAssistant() (jobject, bool) {
-	if len(b.msgs) == 0 {
-		return nil, false
-	}
-	prev := b.msgs[len(b.msgs)-1].(jobject)
-	return prev, prev["role"] == roleAssistant
 }
 
 func chatToolCallObject(call *canonCall) jobject {
