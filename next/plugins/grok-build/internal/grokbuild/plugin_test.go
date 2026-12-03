@@ -138,6 +138,43 @@ func TestValidateCredentialsAndSettingsJson(t *testing.T) {
 	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"client_version":"1.0.46","client_identifier":"grok-shell"}`)}); err != nil {
 		t.Fatalf("unexpected ValidateSettings error: %v", err)
 	}
+	for _, bad := range []string{
+		`{"session_pool_size":-1}`,
+		`{"session_pool_size":65}`,
+		`{"session_pool_size":1.5}`,
+		`{"session_ttl_minutes":4}`,
+		`{"session_ttl_minutes":1441}`,
+	} {
+		if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(bad)}); err == nil {
+			t.Fatalf("expected invalid pool settings %s to be rejected", bad)
+		}
+	}
+	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":0,"session_ttl_minutes":5}`)}); err != nil {
+		t.Fatalf("unexpected ValidateSettings error on valid min pool: %v", err)
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":8,"session_ttl_minutes":120}`)}); err != nil {
+		t.Fatalf("Configure custom pool settings: %v", err)
+	}
+	if sz, ttl := p.settings.Load().sessionPoolValues(); sz != 8 || ttl != 120 {
+		t.Fatalf("custom sessionPoolValues = (%d, %d), want (8, 120)", sz, ttl)
+	}
+	upPool, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Account: &pluginv1.Account{Id: 10, Type: TypeOAuth, CredentialsJson: `{"access_token":"at-10"}`},
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"},
+		Body:    []byte(`{"model":"grok-4.6","input":"hi"}`),
+	})
+	if err != nil {
+		t.Fatalf("BuildUpstream custom pool: %v", err)
+	}
+	if upPool.GetHeaders()["x-sub2api-grok-pool-size"] != "8" || upPool.GetHeaders()["x-sub2api-grok-pool-ttl-min"] != "120" {
+		t.Fatalf("missing bridge pool headers: %v", upPool.GetHeaders())
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":0}`)}); err != nil {
+		t.Fatalf("Configure disabled pool: %v", err)
+	}
+	if sz, ttl := p.settings.Load().sessionPoolValues(); sz != 0 || ttl != 240 {
+		t.Fatalf("disabled sessionPoolValues = (%d, %d), want (0, 240)", sz, ttl)
+	}
 }
 
 func TestBuildUpstreamAllProtocolsAndAcceptHeaders(t *testing.T) {

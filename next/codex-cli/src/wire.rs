@@ -72,11 +72,15 @@ const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
     "window_number",
     "context_window_id",
     "request_kind",
+    "history_initialization",
+    "thread_source",
+    "turn_trigger",
     "sandbox",
     "auto_review_enabled",
     "node_repl_auto_review_required",
     "node_repl_disabled",
     "turn_started_at_unix_ms",
+    "analytics_enabled",
     "model",
     "reasoning_effort",
     "agent_name",
@@ -84,6 +88,40 @@ const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
     "codex_version",
     "tool_namespaces_info",
 ];
+
+fn sandbox_os_family(tag: &str) -> Option<&'static str> {
+    match tag {
+        "seatbelt" => Some("macos"),
+        "windows" | "windows_elevated" => Some("windows"),
+        "landlock" | "bwrap" | "linux_bubblewrap" => Some("linux"),
+        _ => None,
+    }
+}
+
+fn align_turn_sandbox(
+    raw_client_sb: &str,
+    ids: &TurnIdentity,
+    eff_sandbox: &'static str,
+) -> String {
+    let trimmed = raw_client_sb.trim();
+    if trimmed.is_empty() || matches!(trimmed, "seccomp" | "linux") {
+        return eff_sandbox.to_string();
+    }
+    let target = ids.explicit_sandbox.unwrap_or(eff_sandbox);
+    if let (Some(in_fam), Some(target_fam)) =
+        (sandbox_os_family(trimmed), sandbox_os_family(target))
+    {
+        if in_fam != target_fam {
+            return target.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn model_requires_node_repl_auto_review(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("gpt-6.2-") || m.starts_with("gpt-6.1-") || m == "gpt-6-astra" || m == "gpt-6-sol"
+}
 
 #[derive(Debug, Clone)]
 pub struct TurnIdentity {
@@ -769,25 +807,60 @@ fn merge_turn_metadata_map(
     let existing_sb = map
         .get("sandbox")
         .and_then(Value::as_str)
-        .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    if existing_sb.is_empty() {
-        map.insert(
-            "sandbox".to_string(),
-            Value::String(eff_sandbox.to_string()),
-        );
-    } else if let Some(exp_sb) = ids.explicit_sandbox.filter(|&exp| {
-        matches!(existing_sb.as_str(), "seatbelt" | "windows" | "landlock") && existing_sb != exp
-    }) {
-        map.insert("sandbox".to_string(), Value::String(exp_sb.to_string()));
+    let final_sandbox = align_turn_sandbox(&existing_sb, ids, eff_sandbox);
+    map.insert("sandbox".to_string(), Value::String(final_sandbox.clone()));
+
+    let is_turn = req_kind.eq_ignore_ascii_case("turn");
+    if is_turn {
+        if non_empty_trimmed(map.get("sandbox_mode")).is_none() {
+            let mode = if final_sandbox == "none" {
+                "danger-full-access"
+            } else {
+                "workspace-write"
+            };
+            map.insert("sandbox_mode".to_string(), Value::String(mode.to_string()));
+        }
+        if non_empty_trimmed(map.get("history_initialization")).is_none() {
+            map.insert(
+                "history_initialization".to_string(),
+                Value::String("new".to_string()),
+            );
+        }
+        if non_empty_trimmed(map.get("thread_source")).is_none() {
+            let src = if ids.subagent.is_some() || lineage.parent_thread.is_some() {
+                "subagent"
+            } else {
+                "user"
+            };
+            map.insert("thread_source".to_string(), Value::String(src.to_string()));
+        }
+        if non_empty_trimmed(map.get("turn_trigger")).is_none() {
+            let trig = if ids
+                .subagent
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("memory_consolidation"))
+            {
+                "memory_consolidation"
+            } else {
+                "user"
+            };
+            map.insert("turn_trigger".to_string(), Value::String(trig.to_string()));
+        }
+        map.entry("analytics_enabled".to_string())
+            .or_insert(Value::Bool(true));
     }
 
     if !is_memory {
+        if ids.subagent.is_none() && lineage.parent_thread.is_none() {
+            map.entry("agent_name".to_string())
+                .or_insert_with(|| Value::String("/root".to_string()));
+        }
         map.entry("auto_review_enabled".to_string())
             .or_insert(Value::Bool(false));
         map.entry("node_repl_auto_review_required".to_string())
-            .or_insert(Value::Bool(false));
+            .or_insert(Value::Bool(model_requires_node_repl_auto_review(model)));
         map.entry("node_repl_disabled".to_string())
             .or_insert(Value::Bool(false));
     }
@@ -798,6 +871,12 @@ fn merge_turn_metadata_map(
         map.insert(
             "reasoning_effort".to_string(),
             Value::String(reasoning_effort.to_string()),
+        );
+    }
+    if map.contains_key("codex_version") {
+        map.insert(
+            "codex_version".to_string(),
+            Value::String(CODEX_VERSION.to_string()),
         );
     }
 
@@ -968,6 +1047,7 @@ pub fn merge_client_metadata(
         "x-codex-turn-state",
         "x-openai-internal-codex-responses-lite",
         "x-openai-memgen-request",
+        "mcp_attribution",
         "workspaces",
         "traceparent",
         "tracestate",
@@ -1677,7 +1757,7 @@ mod tests {
         assert_eq!(body_tm["request_kind"], "compaction");
         assert_eq!(body_tm["agent_name"], "planner");
         assert_eq!(body_tm["sandbox_mode"], "workspace-write");
-        assert_eq!(body_tm["codex_version"], "0.172.0");
+        assert_eq!(body_tm["codex_version"], "0.173.0");
         assert!(body_tm.get("workspaces").is_none());
         assert_eq!(body_tm["tool_namespaces_info"]["mcp"], 3);
 

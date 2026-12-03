@@ -12,6 +12,7 @@ use tokio::net::lookup_host;
 use url::Url;
 
 use crate::cookies::{resolve_account_scope, GrokCookieStore};
+use crate::session_pool::{is_grok_sampling_endpoint, SessionPool, SessionPoolConfig};
 use crate::tls::{
     cached_extra_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -225,6 +226,7 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 pub struct GrokHttpPool {
     cookies: Arc<GrokCookieStore>,
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
+    session_pool: Arc<SessionPool>,
 }
 
 impl GrokHttpPool {
@@ -232,6 +234,7 @@ impl GrokHttpPool {
         Self {
             cookies,
             clients: RwLock::new(HashMap::new()),
+            session_pool: Arc::new(SessionPool::new()),
         }
     }
 
@@ -383,6 +386,17 @@ impl GrokHttpPool {
         };
         if let Some(cookie_hv) = resolved_cookie {
             header_map.insert(header::COOKIE, cookie_hv);
+        }
+
+        // Internal bridge-only session-pool config headers; always popped before sending upstream.
+        let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+        if !spec.ephemeral
+            && method == Method::POST
+            && pool_cfg.pool_size > 0
+            && is_grok_sampling_endpoint(&parsed_url)
+        {
+            self.session_pool
+                .rewrite_outbound_headers(&scope, &pool_cfg, &mut header_map);
         }
 
         let final_body = if should_compress_zstd(

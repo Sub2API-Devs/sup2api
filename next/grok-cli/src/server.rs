@@ -606,4 +606,143 @@ mod tests {
         assert!(hv.contains("(os error 10061)"));
         assert!(!hv.contains('\r') && !hv.contains('\n'));
     }
+
+    #[tokio::test]
+    async fn bridge_pools_excess_conversations_and_strips_internal_headers() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Seen {
+            conv_id: String,
+            session_id: String,
+            agent_id: String,
+            leaked_size: Option<String>,
+            leaked_ttl: Option<String>,
+        }
+
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_req = seen_clone.clone();
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let seen_req = seen_req.clone();
+                        async move {
+                            let hdrs = req.headers().clone();
+                            let h = |name: &str| {
+                                hdrs.get(name)
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_string()
+                            };
+                            seen_req.lock().unwrap().push(Seen {
+                                conv_id: h("x-grok-conv-id"),
+                                session_id: h("x-grok-session-id"),
+                                agent_id: h("x-grok-agent-id"),
+                                leaked_size: hdrs
+                                    .get("x-sub2api-grok-pool-size")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
+                                leaked_ttl: hdrs
+                                    .get("x-sub2api-grok-pool-ttl-min")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
+                            });
+                            let _ = req.into_body().collect().await;
+                            Ok::<_, Infallible>(Response::new(full_body(r#"{"id":"resp_1"}"#)))
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let state = Arc::new(BridgeState {
+            token: "grok-bridge-pool-test".to_string(),
+            pool: GrokHttpPool::new(Arc::new(GrokCookieStore::new())),
+        });
+        let (bridge_listener, bridge_addr) = bind_loopback_tcp("127.0.0.1:0").await.unwrap();
+        tokio::spawn(async move {
+            let mut conns = JoinSet::new();
+            while let Ok((stream, _)) = bridge_listener.accept().await {
+                spawn_bridge_conn(&mut conns, stream, state.clone());
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for conv in [
+            "logical-conv-A",
+            "logical-conv-B",
+            "logical-conv-C",
+            "logical-conv-A",
+        ] {
+            let spec = HttpRequestSpec {
+                method: "POST".to_string(),
+                url: format!("http://{upstream_addr}/v1/responses"),
+                headers: vec![
+                    ("content-type".to_string(), "application/json".to_string()),
+                    ("x-grok-conv-id".to_string(), conv.to_string()),
+                    (
+                        "x-grok-session-id".to_string(),
+                        "go-static-session".to_string(),
+                    ),
+                    (
+                        "x-grok-agent-id".to_string(),
+                        "550e8400-e29b-41d4-a716-446655440000".to_string(),
+                    ),
+                    ("x-sub2api-grok-pool-size".to_string(), "2".to_string()),
+                    ("x-sub2api-grok-pool-ttl-min".to_string(), "240".to_string()),
+                ],
+                allow_private: true,
+                force_http1: true,
+                cookie_scope: Some("account:10".to_string()),
+                ..Default::default()
+            };
+            let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+            let resp = client
+                .post(format!("http://{bridge_addr}/http"))
+                .header(HEADER_BRIDGE_TOKEN, "grok-bridge-pool-test")
+                .header(HEADER_BRIDGE_META, meta_b64)
+                .body(r#"{"model":"grok-4.6","input":"hi"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let captured = seen.lock().unwrap().clone();
+        assert_eq!(captured.len(), 4);
+        let mut distinct_convs = HashSet::new();
+        let mut distinct_sessions = HashSet::new();
+        for (i, item) in captured.iter().enumerate() {
+            assert!(item.leaked_size.is_none(), "call {i} leaked pool-size");
+            assert!(item.leaked_ttl.is_none(), "call {i} leaked pool-ttl");
+            assert_eq!(item.agent_id, "550e8400-e29b-41d4-a716-446655440000");
+            assert_ne!(item.conv_id, "logical-conv-A");
+            assert_ne!(item.session_id, "go-static-session");
+            distinct_convs.insert(item.conv_id.clone());
+            distinct_sessions.insert(item.session_id.clone());
+        }
+        assert_eq!(
+            distinct_convs.len(),
+            2,
+            "3 convs must converge into 2 slots"
+        );
+        assert_eq!(
+            distinct_sessions.len(),
+            1,
+            "account shares 1 CLI session UUID"
+        );
+        assert_eq!(captured[3].conv_id, captured[0].conv_id);
+    }
 }

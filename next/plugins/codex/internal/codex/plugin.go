@@ -9,7 +9,7 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.172.0): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.173.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
@@ -31,7 +31,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.3.2"
+	Version = "0.3.12"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -131,7 +131,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		log:   slog.New(slog.DiscardHandler),
 	}
 	p.fixedNowUnixNano.Store(math.MinInt64)
-	p.settings.Store(&Settings{})
+	p.settings.Store(defaultSettings())
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)
 	p.Handle(http.MethodPost, "/auth/codex/start", p.handleCodexStart)

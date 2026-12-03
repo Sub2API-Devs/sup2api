@@ -1,6 +1,6 @@
 # Grok Build 插件与 `sub2api-grok-cli` 传输桥
 
-本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.1`，发布者 `sub2api`，`hostCompat: ">=0.1.321 <0.2.0"`，CONTRACTS §144）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，与 `exec` 均由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，原生支持 `http` / `https` / `socks5` / `socks5h`，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
+本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.1.2`，发布者 `sub2api`，`hostCompat: ">=0.1.321 <0.2.0"`，CONTRACTS §144）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，与 `exec` 均由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，原生支持 `http` / `https` / `socks5` / `socks5h`，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
 
 ## 1. 账号类型与授权方式
 
@@ -41,11 +41,10 @@
 - **账号级反关联身份头与载荷默认值**：
   - 默认版本 `1.0.45`、`x-grok-client-identifier: grok-shell`、`User-Agent: grok-shell/1.0.45 (<os>; <arch>)`（自定义 `client_identifier` 不为 `grok-shell` 时按官方格式拼接 `<ident>/<ver> grok-shell/<ver> (<os>; <arch>)`）、`x-grok-client-mode: interactive`。
   - 仅在目标主机为 `cli-chat-proxy.grok.com` 时发送 `x-authenticateresponse: authenticate-response` 与 `x-xai-token-auth: xai-grok-cli`（自定义 `api.x.ai` `base_url` 时绝不发送）。
-  - 严格按 Grok 账号隔离，绝不混入下游 `apiKeyID` 或泄露跨账号关联特征：
-    - `x-grok-agent-id`：每个 Grok 账号 1 对 1 固定 UUID v4（读取凭证持久化的 `agent_id`；未存 `agent_id` 的账号仅按 `accountID` 确定性派生并在首次刷新令牌时落库固化），同一账号服务任意多下游密钥始终表现为同一台 CLI 设备，不同账号永不共享 `x-grok-agent-id`。
-    - `x-grok-session-id`：仅由 `(accountID, bootNonce)` 派生，使单个 Grok 账号在单次进程生命周期内表现为单一 CLI 会话。
-    - `x-grok-req-id`：由 `(accountID, UnixNano, reqSeq, SHA-256(全量请求体))` 派生，保证高并发长系统提示词请求绝不碰撞。
-    - `x-grok-conv-id`：按 `(accountID, conversationKey)` 派生，不同账号换号重试时互不关联。
+  - 严格按 Grok 账号隔离，并采用与 `codex` 一致的「核心 / 插件本体 / Rust CLI」三层职责划分（`0.1.2`）：
+    - **核心**：零 Grok 专属代码，只负责调度、计费与透明 `clitransport` Unix socket 转发；
+    - **Go 插件本体**：只做协议与凭证解码、固定每账号 `x-grok-agent-id`、派生逻辑 `x-grok-conv-id` / `x-grok-req-id`，并通过内部桥接头 `x-sub2api-grok-pool-size` / `x-sub2api-grok-pool-ttl-min` 透传插件设置（`session_pool_size` 默认 `4`，`0..64`；`session_ttl_minutes` 默认 `240`，`5..1440`），不再在 Go 进程上持有 `bootNonce` 会话生命周期状态；
+    - **随包 Rust CLI（`next/grok-cli/src/session_pool.rs`）**：在发出前一律剥离 `x-sub2api-grok-*` 内部配置头，并使用 `mini-moka`（`time_to_idle` 懒过期，无后台定时线程）为每个账号维护有界 `x-grok-conv-id` 对话槽位池（溢出复用 LRU 活跃槽位、空闲超 `TTL` 自动换签新 UUIDv4）以及每账号单槽 `x-grok-session-id` 滑动 TTL 生命周期；`x-grok-agent-id` 仍对每账号 1 对 1 固定不变。
   - 仅在流式请求（含流式 `/v1/images/*`）发送 `Accept: text/event-stream`，并默认补齐 `/responses` 的 `store: false`（ZDR 合规）/ `include: ["reasoning.encrypted_content"]` 与流式 `/chat/completions` 的 `stream_options.include_usage: true`；`/v1/billing` 探针额外附带 `x-userid`（`ValidateCredentials` 拒绝控制字符）。
 - **错误分类与授权细节**：403 区分账号封禁禁用、额度/消费上限阻断（如 `personal-team-blocked:spending-limit` 或 `[WKE=...]`，自动触发计费冷却并换号故障转移）与单次内容安全/ZDR 策略拒绝（原样回传客户端）；426（客户端版本过旧）自动冷却并故障转移；429 区分额度/消费上限耗尽（含提取 `[WKE=...]` 错误码）与常规限流（遵循 `Retry-After`）；OAuth Team 授权附带 `principal_type=Team` 与 `nonce`，设备码两阶段与 SSO 换码统一携带 `x-grok-client-surface: cli` 并在 `slow_down` 时持久化递增间隔，刷新令牌保留 `principal_type`/`principal_id` 并固化旧账号 `agent_id`。
 

@@ -17,11 +17,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.172.0):
+// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.173.0):
 //
 //   - login/src/auth/default_client.rs: DEFAULT_ORIGINATOR = "codex_cli_rs",
 //     User-Agent "{originator}/{version} ({os_type} {os_version}; {arch}) {term}"
-//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.172.0")
+//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.173.0")
 //   - core/src/client.rs & codex-api/src/requests/headers.rs: session-id,
 //     thread-id, x-client-request-id, x-codex-window-id, x-codex-turn-metadata,
 //     x-codex-beta-features, x-codex-routing-hint, x-codex-exclude,
@@ -32,8 +32,8 @@ import (
 const (
 	// OfficialOriginator is `DEFAULT_ORIGINATOR` in `codex-rs`.
 	OfficialOriginator = "codex_cli_rs"
-	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.172.0`).
-	OfficialVersion = "0.172.0"
+	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.173.0`).
+	OfficialVersion = "0.173.0"
 	// OfficialBetaFeatures is the default `x-codex-beta-features` header value.
 	OfficialBetaFeatures = "remote_compaction_v2"
 	// OfficialExclude and OfficialExcludeStreamFields match `build_responses_headers`
@@ -65,11 +65,15 @@ var knownTurnMetadataKeys = map[string]bool{
 	"window_number":                  true,
 	"context_window_id":              true,
 	"request_kind":                   true,
+	"history_initialization":         true,
+	"thread_source":                  true,
+	"turn_trigger":                   true,
 	"sandbox":                        true,
 	"auto_review_enabled":            true,
 	"node_repl_auto_review_required": true,
 	"node_repl_disabled":             true,
 	"turn_started_at_unix_ms":        true,
+	"analytics_enabled":              true,
 	"model":                          true,
 	"reasoning_effort":               true,
 	"agent_name":                     true,
@@ -84,8 +88,22 @@ var knownTurnMetadataKeys = map[string]bool{
 func defaultUserAgent() string {
 	osLabel := detectHostOSLabel()
 	term := detectTerminalFrom(os.LookupEnv)
+	if term == "unknown" {
+		term = defaultPresetTerminalForGOOS(runtime.GOOS)
+	}
 	candidate := OfficialOriginator + "/" + OfficialVersion + " (" + osLabel + "; " + officialArch() + ") " + term
 	return sanitizeUserAgentASCII(candidate)
+}
+
+func defaultPresetTerminalForGOOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "Apple_Terminal/455"
+	case "windows":
+		return "WindowsTerminal"
+	default:
+		return "xterm-256color"
+	}
 }
 
 func officialArch() string {
@@ -370,13 +388,39 @@ func (ids turnIdentity) effectiveSandbox() string {
 	return hostSandbox()
 }
 
-func isOSSpecificSandbox(s string) bool {
+func sandboxOSFamily(s string) string {
 	switch s {
-	case "seatbelt", "windows", "landlock":
-		return true
+	case "seatbelt":
+		return "macos"
+	case "windows", "windows_elevated":
+		return "windows"
+	case "landlock", "bwrap", "linux_bubblewrap":
+		return "linux"
 	default:
-		return false
+		return ""
 	}
+}
+
+func alignTurnSandbox(rawClientSandbox string, ids turnIdentity) string {
+	eff := ids.effectiveSandbox()
+	trimmed := strings.TrimSpace(rawClientSandbox)
+	if trimmed == "" {
+		return eff
+	}
+	// Non-official proxy aliases ("seccomp", "linux") normalize to `eff`.
+	if trimmed == "seccomp" || trimmed == "linux" {
+		return eff
+	}
+	target := ids.ExplicitSandbox
+	if target == "" {
+		target = eff
+	}
+	inFam := sandboxOSFamily(trimmed)
+	targetFam := sandboxOSFamily(target)
+	if inFam != "" && targetFam != "" && inFam != targetFam {
+		return target
+	}
+	return trimmed
 }
 
 // uuidNamespaceOID is RFC 9562 `NameSpace_OID` (`6ba7b812-9dad-11d1-80b4-00c04fd430c8`),
@@ -618,6 +662,9 @@ func deriveTurnIdentityAt(accountID, apiKeyID int64, customInstallID string, bod
 
 type rawTurnInputs struct {
 	clientPCK       string
+	anchorSeed      string
+	activeTurnSeed  string
+	activeTurnIdx   int
 	clientInst      string
 	clientThr       string
 	clientSess      string
@@ -634,7 +681,7 @@ type rawTurnInputs struct {
 }
 
 func extractRawTurnInputs(body []byte, inboundHeaders map[string]string) rawTurnInputs {
-	root := gjson.ParseBytes(body)
+	root := parseBytesReadOnly(body)
 	cm := root.Get("client_metadata")
 	var tm gjson.Result
 	if rawTM := cm.Get("x-codex-turn-metadata"); rawTM.Type == gjson.String && gjson.Valid(rawTM.Str) {
@@ -651,6 +698,18 @@ func extractRawTurnInputs(body []byte, inboundHeaders map[string]string) rawTurn
 	if clientSess == "" && (clientPCK == "" || hdrThr != "") {
 		clientSess = hdrSess
 	}
+	clientThr := firstNonEmpty(cm.Get("thread_id").Str, tm.Get("thread_id").Str, hdrThr)
+	clientTurn := firstNonEmpty(cm.Get("turn_id").Str, tm.Get("turn_id").Str)
+
+	var anchorSeed string
+	if clientThr == "" && clientSess == "" && clientPCK == "" {
+		anchorSeed = deriveConversationAnchorSeed(body, root)
+	}
+	var activeTurnSeed string
+	var activeTurnIdx int
+	if clientTurn == "" {
+		activeTurnIdx, activeTurnSeed = deriveActiveUserTurnSeed(body, root)
+	}
 
 	var turnStartedMs int64
 	if tsField := tm.Get("turn_started_at_unix_ms"); tsField.Type == gjson.Number && tsField.Int() >= minPlausibleUUIDv7Ms {
@@ -665,10 +724,13 @@ func extractRawTurnInputs(body []byte, inboundHeaders map[string]string) rawTurn
 
 	return rawTurnInputs{
 		clientPCK:       clientPCK,
+		anchorSeed:      anchorSeed,
+		activeTurnSeed:  activeTurnSeed,
+		activeTurnIdx:   activeTurnIdx,
 		clientInst:      firstNonEmpty(cm.Get("x-codex-installation-id").Str, tm.Get("installation_id").Str),
-		clientThr:       firstNonEmpty(cm.Get("thread_id").Str, tm.Get("thread_id").Str, hdrThr),
+		clientThr:       clientThr,
 		clientSess:      clientSess,
-		clientTurn:      firstNonEmpty(cm.Get("turn_id").Str, tm.Get("turn_id").Str),
+		clientTurn:      clientTurn,
 		clientWin:       firstNonEmpty(cm.Get("x-codex-window-id").Str, tm.Get("window_id").Str, inboundHeader(inboundHeaders, "x-codex-window-id")),
 		clientCtxWin:    strings.TrimSpace(tm.Get("context_window_id").Str),
 		rawParentThread: firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str, inboundHeader(inboundHeaders, "x-codex-parent-thread-id")),
@@ -679,6 +741,167 @@ func extractRawTurnInputs(body []byte, inboundHeaders map[string]string) rawTurn
 		tmWindowNum:     tmWindowNum,
 		hasTMWindowNum:  hasTMWindowNum,
 	}
+}
+
+// deriveActiveUserTurnSeed locates the last non-`<environment_context>` `user`
+// message in `input` so tool-call continuation requests within the same user turn
+// keep the exact same `turn_id` and `root_turn_id` (matching official `codex` CLI),
+// while advancing to a new `turn_id` as soon as a new user message is appended.
+func deriveActiveUserTurnSeed(body []byte, root gjson.Result) (int, string) {
+	in := root.Get("input")
+	switch {
+	case in.Type == gjson.String:
+		raw := sliceOfResult(body, in)
+		if len(raw) <= 1024 && strings.TrimSpace(in.Str) == "" {
+			return 0, ""
+		}
+		if len(raw) <= maxPromptScanItemSample && strings.HasPrefix(strings.TrimSpace(in.Str), envContextMarker) {
+			return 0, ""
+		}
+		return 0, "uturn:0:" + bodyDigestSeed(raw)
+	case in.IsObject():
+		if isActiveUserTurnItem(body, in) {
+			return 0, "uturn:0:" + bodyDigestSeed(sliceOfResult(body, in))
+		}
+		return 0, ""
+	case in.IsArray():
+		lastIdx := -1
+		var lastItem gjson.Result
+		idx := 0
+		in.ForEach(func(_, item gjson.Result) bool {
+			if isActiveUserTurnItem(body, item) {
+				lastIdx = idx
+				lastItem = item
+			}
+			idx++
+			return true
+		})
+		if lastIdx < 0 {
+			return 0, ""
+		}
+		return lastIdx, "uturn:" + strconv.Itoa(lastIdx) + ":" + bodyDigestSeed(sliceOfResult(body, lastItem))
+	default:
+		return 0, ""
+	}
+}
+
+func isActiveUserTurnItem(body []byte, item gjson.Result) bool {
+	if !item.IsObject() {
+		return false
+	}
+	typ := item.Get("type").Str
+	if typ != "" && typ != "message" {
+		return false
+	}
+	if item.Get("role").Str != "user" {
+		return false
+	}
+	contentStr := anchorMessageContent(body, item.Get("content"))
+	return contentStr != "" && !strings.HasPrefix(strings.TrimSpace(contentStr), envContextMarker)
+}
+
+// deriveConversationAnchorSeed hashes the immutable prefix of a conversation
+// (`model`, `tools`, top-level `instructions`, leading `system`/`developer`
+// messages, and the first non-`<environment_context>` `user` message) so clients
+// that omit `prompt_cache_key`, `thread_id`, and `session_id` (such as
+// `/v1/chat/completions`) keep a stable `thread_id`, `session_id`, and
+// `prompt_cache_key` across turns while each turn still gets its own `turn_id`.
+func deriveConversationAnchorSeed(body []byte, root gjson.Result) string {
+	h := sha256.New()
+	h.Write([]byte("sub2api-conv-anchor:v1\x00model:"))
+	h.Write([]byte(canonicalModelSlug(root.Get("model").Str)))
+	h.Write([]byte{0})
+
+	if tools := root.Get("tools"); tools.IsArray() {
+		rawTools := sliceOfResult(body, tools)
+		if len(rawTools) > 2 {
+			h.Write([]byte("tools:"))
+			if len(rawTools) <= maxPromptScanItemSample {
+				h.Write(compactOrRawJSON(rawTools))
+			} else {
+				h.Write([]byte(bodyDigestSeed(rawTools)))
+			}
+			h.Write([]byte{0})
+		}
+	}
+
+	hasAnchor := false
+	writeSegment := func(tag, val string) {
+		h.Write([]byte(tag))
+		if len(val) > maxPromptScanItemSample {
+			val = val[:maxPromptScanItemSample]
+		}
+		h.Write([]byte(val))
+		h.Write([]byte{0})
+		hasAnchor = true
+	}
+
+	if instr := root.Get("instructions"); instr.Type == gjson.String {
+		if trimmed := strings.TrimSpace(instr.Str); trimmed != "" {
+			writeSegment("instr:", instr.Str)
+		}
+	}
+
+	inspectItem := func(item gjson.Result) (stop bool) {
+		if !item.IsObject() {
+			return true
+		}
+		typ := item.Get("type").Str
+		if typ == "additional_tools" || typ == "configuration_update" {
+			return false
+		}
+		if typ != "" && typ != "message" {
+			return true
+		}
+		switch item.Get("role").Str {
+		case "developer", "system":
+			writeSegment("dev:", anchorMessageContent(body, item.Get("content")))
+			return false
+		case "user":
+			contentStr := anchorMessageContent(body, item.Get("content"))
+			if strings.HasPrefix(strings.TrimSpace(contentStr), envContextMarker) {
+				return false
+			}
+			writeSegment("user:", contentStr)
+			return true
+		default:
+			return true
+		}
+	}
+
+	in := root.Get("input")
+	switch {
+	case in.Type == gjson.String:
+		if len(in.Raw) <= maxPromptScanItemSample {
+			if trimmed := strings.TrimSpace(in.Str); trimmed != "" && !strings.HasPrefix(trimmed, envContextMarker) {
+				writeSegment("user:", in.Str)
+			}
+		} else {
+			writeSegment("user_raw:", in.Raw[:maxPromptScanItemSample])
+		}
+	case in.IsObject():
+		inspectItem(in)
+	case in.IsArray():
+		in.ForEach(func(_, item gjson.Result) bool {
+			return !inspectItem(item)
+		})
+	}
+
+	if !hasAnchor {
+		return ""
+	}
+	sum := h.Sum(nil)
+	return "anchor:" + hex.EncodeToString(sum[:16])
+}
+
+func anchorMessageContent(body []byte, content gjson.Result) string {
+	if txt := sampleMessageText(content); txt != "" {
+		return txt
+	}
+	if !content.Exists() || content.Type == gjson.Null {
+		return ""
+	}
+	return "raw:" + bodyDigestSeed(sliceOfResult(body, content))
 }
 
 func saltedEntityOrEmpty(salt string, apiKeyID int64, raw string, nowMs int64) string {
@@ -712,6 +935,9 @@ func deriveThreadAndSessionIDs(
 	convExplicitTs := statelessThrTs
 	if in.clientPCK != "" {
 		convFallback = "pck:" + in.clientPCK
+		convExplicitTs = 0
+	} else if in.anchorSeed != "" {
+		convFallback = in.anchorSeed
 		convExplicitTs = 0
 	}
 
@@ -768,7 +994,7 @@ func deriveWindowAndContextIDs(
 		threadTsMs = extractUUIDv7TimestampMs(parsedThr)
 	}
 	ctxExplicitTs := int64(0)
-	if in.clientThr == "" && in.clientSess == "" && in.clientPCK == "" {
+	if in.clientThr == "" && in.clientSess == "" && in.clientPCK == "" && in.anchorSeed == "" {
 		ctxExplicitTs = statelessCtxTs
 	}
 	if threadTsMs >= minPlausibleUUIDv7Ms && ctxExplicitTs < threadTsMs {
@@ -828,10 +1054,8 @@ func deriveTurnIdentityFull(
 	turnSeed := bodyDigestSeed(body)
 	in := extractRawTurnInputs(body, inboundHeaders)
 
+	// Always fix `installation_id` to the account's own persisted/derived value.
 	instID := baseInstID
-	if in.clientInst != "" {
-		instID = saltedUUIDv4(salt, apiKeyID, "install", in.clientInst)
-	}
 
 	saltedParentThread := saltedEntityOrEmpty(salt, apiKeyID, in.rawParentThread, nowMs)
 	saltedParentTurn := saltedEntityOrEmpty(salt, apiKeyID, in.rawParentTurn, nowMs)
@@ -842,9 +1066,32 @@ func deriveTurnIdentityFull(
 		salt, apiKeyID, in, turnSeed, saltedParentThread, statelessThrTs, nowMs,
 	)
 
-	turnID := saltedEntityUUIDv7(salt, apiKeyID, "turn:"+turnSeed, statelessTurnTs, nowMs)
-	if in.clientTurn != "" {
+	var winNum int
+	if n, ok := parseClientWindowSuffix(in.clientWin); ok {
+		winNum = n
+	} else if in.hasTMWindowNum {
+		winNum = in.tmWindowNum
+	}
+
+	var turnID string
+	switch {
+	case in.clientTurn != "":
 		turnID = saltedEntityUUIDv7(salt, apiKeyID, in.clientTurn, 0, nowMs)
+	case in.activeTurnSeed != "":
+		turnExplicitTs := statelessTurnTs
+		if in.turnStartedMs < minPlausibleUUIDv7Ms {
+			if parsedThr, ver, ok := parseUUIDBytes(threadID); ok && ver == 7 {
+				if thrTs := extractUUIDv7TimestampMs(parsedThr); thrTs >= minPlausibleUUIDv7Ms {
+					turnExplicitTs = thrTs + int64(winNum)*1000 + 100 + int64(in.activeTurnIdx)*1000
+				}
+			}
+		}
+		turnID = saltedEntityUUIDv7(salt, apiKeyID, "turn:"+threadID+":"+in.activeTurnSeed, turnExplicitTs, nowMs)
+	default:
+		turnID = saltedEntityUUIDv7(salt, apiKeyID, "turn:"+turnSeed, statelessTurnTs, nowMs)
+	}
+	if saltedRootTurn == "" && saltedParentThread == "" && saltedParentTurn == "" && in.subagent == "" {
+		saltedRootTurn = turnID
 	}
 	var turnTsMs int64
 	if parsedTurn, ver, ok := parseUUIDBytes(turnID); ok && ver == 7 {
@@ -960,25 +1207,39 @@ func mergeClientMetadata(
 		_ = json.Unmarshal([]byte(trimmed), &tmMap)
 	}
 
+	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent"))
+	isMemKind := false
+	if tmMap != nil {
+		if rk, _ := tmMap["request_kind"].(string); strings.EqualFold(strings.TrimSpace(rk), "memory") {
+			isMemKind = true
+		}
+	}
+	effRootTurn := ids.SaltedRootTurn
+	if isMemKind && ids.SaltedParentTurn == "" {
+		effRootTurn = ""
+	}
+
 	headerTurnMeta, bodyTurnMeta := mergeTurnMetadataMap(
 		tmMap,
 		ids,
 		ids.SaltedParentThread,
 		ids.SaltedParentTurn,
-		ids.SaltedRootTurn,
+		effRootTurn,
+		subagent,
 		model,
 		reasoningEffort,
 		nowMs,
 	)
 
-	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent"))
 	// Read `x-codex-turn-state` strictly from `inboundHeaders`, which the core's
 	// cross-turn `accountBoundHeaders` tracker validates against `account.id` and
 	// strips on any other account (never from `body.client_metadata`).
 	turnState := inboundHeader(inboundHeaders, "x-codex-turn-state")
-	responsesLite := inferredLite ||
+	explicitLiteOff := strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "false") ||
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false")
+	responsesLite := !explicitLiteOff && (inferredLite ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "true") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true")
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true"))
 	memgenRequest := ids.SessionPrefix == "memory_consolidation" ||
 		strings.EqualFold(subagent, "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
@@ -1010,8 +1271,8 @@ func mergeClientMetadata(
 	if ids.SaltedParentTurn != "" {
 		cm["parent_turn_id"] = ids.SaltedParentTurn
 	}
-	if ids.SaltedRootTurn != "" {
-		cm["root_turn_id"] = ids.SaltedRootTurn
+	if effRootTurn != "" {
+		cm["root_turn_id"] = effRootTurn
 	}
 
 	return mergedMetadata{
@@ -1029,7 +1290,7 @@ func mergeTurnMetadataMap(
 	m map[string]any,
 	ids turnIdentity,
 	saltedParentThread, saltedParentTurn, saltedRootTurn string,
-	model, reasoningEffort string,
+	subagent, model, reasoningEffort string,
 	nowMs int64,
 ) (headerJSON, bodyJSON string) {
 	if m == nil {
@@ -1102,16 +1363,48 @@ func mergeTurnMetadataMap(
 		}
 	}
 	effSandbox := ids.effectiveSandbox()
-	if s, ok := m["sandbox"].(string); !ok || strings.TrimSpace(s) == "" {
-		m["sandbox"] = effSandbox
-	} else if trimmed := strings.TrimSpace(s); ids.ExplicitSandbox != "" && isOSSpecificSandbox(trimmed) && trimmed != ids.ExplicitSandbox {
-		m["sandbox"] = ids.ExplicitSandbox
+	existingSB, _ := m["sandbox"].(string)
+	finalSandbox := alignTurnSandbox(existingSB, ids)
+	m["sandbox"] = finalSandbox
+
+	isTurnKind := strings.EqualFold(reqKind, "turn")
+	if isTurnKind {
+		if sm, ok := m["sandbox_mode"].(string); !ok || strings.TrimSpace(sm) == "" {
+			if finalSandbox == "none" {
+				m["sandbox_mode"] = "danger-full-access"
+			} else {
+				m["sandbox_mode"] = "workspace-write"
+			}
+		}
+		if hi, ok := m["history_initialization"].(string); !ok || strings.TrimSpace(hi) == "" {
+			m["history_initialization"] = "new"
+		}
+		if ts, ok := m["thread_source"].(string); !ok || strings.TrimSpace(ts) == "" {
+			if subagent != "" || saltedParentThread != "" {
+				m["thread_source"] = "subagent"
+			} else {
+				m["thread_source"] = "user"
+			}
+		}
+		if tt, ok := m["turn_trigger"].(string); !ok || strings.TrimSpace(tt) == "" {
+			if strings.EqualFold(subagent, "memory_consolidation") {
+				m["turn_trigger"] = "memory_consolidation"
+			} else {
+				m["turn_trigger"] = "user"
+			}
+		}
+		if _, ok := m["analytics_enabled"]; !ok {
+			m["analytics_enabled"] = true
+		}
+	}
+	if _, ok := m["agent_name"]; !ok && !isMemoryKind && subagent == "" && saltedParentThread == "" {
+		m["agent_name"] = "/root"
 	}
 	if _, ok := m["auto_review_enabled"]; !ok && !isMemoryKind {
 		m["auto_review_enabled"] = false
 	}
 	if _, ok := m["node_repl_auto_review_required"]; !ok && !isMemoryKind {
-		m["node_repl_auto_review_required"] = false
+		m["node_repl_auto_review_required"] = modelProfileFor(model).nodeReplAutoReviewRequired
 	}
 	if _, ok := m["node_repl_disabled"]; !ok && !isMemoryKind {
 		m["node_repl_disabled"] = false
@@ -1121,6 +1414,9 @@ func mergeTurnMetadataMap(
 	}
 	if reasoningEffort != "" {
 		m["reasoning_effort"] = reasoningEffort
+	}
+	if _, ok := m["codex_version"]; ok {
+		m["codex_version"] = OfficialVersion
 	}
 
 	bodyJSON = fitTurnMetadataASCII(m, true, effSandbox)

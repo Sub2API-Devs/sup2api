@@ -43,11 +43,58 @@ func (p *Plugin) agent(c credentials) agent {
 	}
 }
 
+const (
+	defaultSessionPoolSize   = 4
+	maxSessionPoolSize       = 64
+	defaultSessionTTLMinutes = 240
+	minSessionTTLMinutes     = 5
+	maxSessionTTLMinutes     = 1440
+
+	defaultTurnPoolSize   = 5
+	defaultTurnTTLMinutes = 10
+	minTurnTTLMinutes     = 1
+)
+
 // Settings are the plugin settings: the client headers of the accounts that
-// set none, "" for the built-in official Codex CLI values.
+// set none ("" for the built-in official Codex CLI values) and per-account
+// session and root-turn pool convergence parameters.
 type Settings struct {
-	UserAgent  string `json:"user_agent"`
-	Originator string `json:"originator"`
+	UserAgent         string `json:"user_agent"`
+	Originator        string `json:"originator"`
+	SessionPoolSize   int    `json:"session_pool_size"`
+	SessionTTLMinutes int    `json:"session_ttl_minutes"`
+	TurnPoolSize      int    `json:"turn_pool_size"`
+	TurnTTLMinutes    int    `json:"turn_ttl_minutes"`
+}
+
+func defaultSettings() *Settings {
+	return &Settings{
+		SessionPoolSize:   defaultSessionPoolSize,
+		SessionTTLMinutes: defaultSessionTTLMinutes,
+		TurnPoolSize:      defaultTurnPoolSize,
+		TurnTTLMinutes:    defaultTurnTTLMinutes,
+	}
+}
+
+func resolveTTLMinutes(raw, minMinutes, fallback int) int {
+	if raw < minMinutes {
+		return fallback
+	}
+	return raw
+}
+
+func (s *Settings) sessionPoolValues() (poolSize, ttlMinutes int) {
+	if s == nil {
+		return defaultSessionPoolSize, defaultSessionTTLMinutes
+	}
+	return s.SessionPoolSize, resolveTTLMinutes(s.SessionTTLMinutes, minSessionTTLMinutes, defaultSessionTTLMinutes)
+}
+
+func (s *Settings) turnPoolValues() (poolSize, ttlMinutes int) {
+	if s == nil {
+		return defaultTurnPoolSize, defaultTurnTTLMinutes
+	}
+	return s.TurnPoolSize, resolveTTLMinutes(s.TurnTTLMinutes, minTurnTTLMinutes, defaultTurnTTLMinutes)
 }
 
 // Configure implements pluginsdk.Configurer.
@@ -72,8 +119,12 @@ func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json
 }
 
 var settingsRules = fieldcheck.Fields{
-	"user_agent": fieldcheck.String(),
-	"originator": fieldcheck.String(),
+	"user_agent":          fieldcheck.String(),
+	"originator":          fieldcheck.String(),
+	"session_pool_size":   fieldcheck.Integer().Range(0, maxSessionPoolSize),
+	"session_ttl_minutes": fieldcheck.Integer().Range(minSessionTTLMinutes, maxSessionTTLMinutes),
+	"turn_pool_size":      fieldcheck.Integer().Range(0, maxSessionPoolSize),
+	"turn_ttl_minutes":    fieldcheck.Integer().Range(minTurnTTLMinutes, maxSessionTTLMinutes),
 }
 
 // checkSettings decodes, trims and checks the settings: the one check of
@@ -96,7 +147,11 @@ func parseSettings(cfg pluginsdk.Config) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	ua, _ := m.str("user_agent")
-	originator, _ := m.str("originator")
-	return &Settings{UserAgent: ua, Originator: originator}, nil
+	s := defaultSettings()
+	if err := fieldcheck.DecodeSettings(cfg, settingsRules, s); err != nil {
+		return nil, err
+	}
+	s.UserAgent, _ = m.str("user_agent")
+	s.Originator, _ = m.str("originator")
+	return s, nil
 }

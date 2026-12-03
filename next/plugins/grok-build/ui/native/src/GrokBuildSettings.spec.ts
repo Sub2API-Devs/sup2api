@@ -29,24 +29,40 @@ describe('GrokBuildSettings & messages', () => {
       client_version: '',
       client_identifier: '',
       user_agent: '',
+      session_pool_size: 4,
+      session_ttl_minutes: 240,
     })
 
     await w.get('[data-testid="grok-build-settings-client-version"]').setValue('1.0.46')
     await w.get('[data-testid="grok-build-settings-client-identifier"]').setValue('grok-shell')
+    await w.get('[data-testid="grok-build-settings-session-pool-size"]').setValue('6')
+    await w.get('[data-testid="grok-build-settings-session-ttl-minutes"]').setValue('180')
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
         client_version: '1.0.46',
         client_identifier: 'grok-shell',
         user_agent: '',
+        session_pool_size: 6,
+        session_ttl_minutes: 180,
       },
     ])
   })
 
-  it('rejects control characters in client_version, client_identifier, and user_agent', async () => {
+  it('rejects control characters in identity fields and out-of-range pool settings', async () => {
     for (const field of ['client_version', 'client_identifier', 'user_agent'] as const) {
       const { settings } = await mountSettings({})
       settings.set(field, 'bad\nvalue')
+      expect(await settings.validate()).toBe(false)
+    }
+    for (const bad of [
+      { session_pool_size: -1 },
+      { session_pool_size: 65 },
+      { session_ttl_minutes: 4 },
+      { session_ttl_minutes: 1441 },
+    ]) {
+      const { settings } = await mountSettings({})
+      for (const [k, v] of Object.entries(bad)) settings.set(k, v)
       expect(await settings.validate()).toBe(false)
     }
   })

@@ -22,7 +22,7 @@
 | `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135） |
-| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` 0.172.0 的原生静态 OpenSSL TLS 指纹（仅自定义 CA 走 `rustls`）、HTTP2、zstd 传输；随 `codex` 插件包分发，CONTRACTS §143） |
+| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` 0.173.0 的原生静态 OpenSSL TLS 指纹（仅自定义 CA 走 `rustls`）、HTTP2、zstd 传输；随 `codex` 插件包分发，CONTRACTS §143） |
 | `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；随 `grok_build` 插件包分发，CONTRACTS §144） |
 | `next/tools/sub2api-plugin` | 插件 CLI：keygen、build（默认只编本机平台）、pack（一个包只含一个平台：`--platform`；`--shared-only` 先打 `runtimes/` 以外的共享内容，`--shared` 再按平台合包，同一版本各平台包的共享摘要一致；`--all-platforms` 把所有平台打进一个 `<key>-<版本>.s2plugin`，只给内置包和本地市场用；`--require-exec-helpers`）、`compare`（核对同一版本的各平台包）、`platforms`（列出商店平台 linux/amd64、linux/arm64）、sign、verify、index（版本条目带 `artifacts`）、`registry`（含 `add-artifact`：给已发布版本追加平台）、`released-check`、`db diff/check`、`dev` |
 | `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |

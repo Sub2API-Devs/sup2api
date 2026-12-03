@@ -6,9 +6,20 @@ import type { Rules } from '@sub2api/ui'
 export interface CodexSettingsValue extends Record<string, unknown> {
   user_agent?: string
   originator?: string
+  session_pool_size?: number
+  session_ttl_minutes?: number
+  turn_pool_size?: number
+  turn_ttl_minutes?: number
 }
 
-export const SETTINGS_DEFAULTS: CodexSettingsValue = { user_agent: '', originator: '' }
+export const SETTINGS_DEFAULTS: CodexSettingsValue = {
+  user_agent: '',
+  originator: '',
+  session_pool_size: 4,
+  session_ttl_minutes: 240,
+  turn_pool_size: 5,
+  turn_ttl_minutes: 10
+}
 
 /** A header value: no control character but tab (Go: paramoverride.ValidHeaderValue). */
 export const HEADER_VALUE = /^[^\x00-\x08\x0A-\x1F\x7F]*$/
@@ -18,5 +29,9 @@ export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 
 export const SETTINGS_RULES: Rules<CodexSettingsValue> = {
   user_agent: { type: 'string', pattern: HEADER_VALUE },
-  originator: { type: 'string', pattern: HEADER_VALUE }
+  originator: { type: 'string', pattern: HEADER_VALUE },
+  session_pool_size: { type: 'integer', min: 0, max: 64 },
+  session_ttl_minutes: { type: 'integer', min: 5, max: 1440 },
+  turn_pool_size: { type: 'integer', min: 0, max: 64 },
+  turn_ttl_minutes: { type: 'integer', min: 1, max: 1440 }
 }
