@@ -222,7 +222,7 @@ func TestMsgDeltasRoundTrip(t *testing.T) {
 		ID: "r1", Model: "m", Created: 7,
 		Blocks: []Block{
 			{Kind: BlockReasoning, Text: "plan", Signature: "sig"},
-			{Kind: BlockReasoning, Sealed: []byte(`{"data":"x"}`), SealedBy: platformAnthropic},
+			{Kind: BlockReasoning, Sealed: []byte(`{"data":"x"}`), SealedBy: PlatformAnthropic},
 			{Kind: BlockText, Text: "hi", Annotations: []Citation{{URL: "https://a.example", Title: "A"}}},
 			{Kind: BlockToolCall, ToolKind: ToolFunction, ToolID: "c1", ToolName: "f", Args: `{"a":1}`, Signature: "ts"},
 		},

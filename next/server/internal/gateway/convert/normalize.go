@@ -25,7 +25,7 @@ import (
 // where they are, for the builder to place.
 
 // normalizeRule reshapes a parsed request for the target protocol.
-type normalizeRule func(c *canonReq, l *losses)
+type normalizeRule func(c *Request, l *losses)
 
 // Fixed texts of the rules.
 const (
@@ -55,7 +55,7 @@ func rules(common []normalizeRule, more ...normalizeRule) []normalizeRule {
 }
 
 // normalize runs the rules of a target protocol.
-func normalize(c *canonReq, rules []normalizeRule, l *losses) {
+func normalize(c *Request, rules []normalizeRule, l *losses) {
 	for _, rule := range rules {
 		rule(c, l)
 	}
@@ -64,10 +64,10 @@ func normalize(c *canonReq, rules []normalizeRule, l *losses) {
 // dropEmptyTurns takes out the assistant messages that say nothing (no
 // part, or empty text only): what a client keeps of a turn that was cut
 // before the model wrote anything. Nothing is lost with them.
-func dropEmptyTurns(c *canonReq, _ *losses) {
-	c.msgs = slices.DeleteFunc(c.msgs, func(m canonMsg) bool {
-		return m.role == roleAssistant && !slices.ContainsFunc(m.parts, func(p canonPart) bool {
-			return p.kind != partText || p.text != ""
+func dropEmptyTurns(c *Request, _ *losses) {
+	c.Msgs = slices.DeleteFunc(c.Msgs, func(m Message) bool {
+		return m.Role == RoleAssistant && !slices.ContainsFunc(m.Parts, func(p Part) bool {
+			return p.Kind != PartText || p.Text != ""
 		})
 	})
 }
@@ -88,32 +88,32 @@ func dropEmptyTurns(c *canonReq, _ *losses) {
 //   - a call without a name goes, with its results (a tool loss each);
 //   - a call id used before in the conversation gets a new one, with its
 //     results: ids are unique upstream.
-func pairTools(c *canonReq, l *losses) {
+func pairTools(c *Request, l *losses) {
 	p := toolPairer{l: l, seen: map[string]int{}}
-	msgs := c.msgs
+	msgs := c.Msgs
 	for i := 0; i < len(msgs); {
-		if msgs[i].role != roleAssistant {
+		if msgs[i].Role != RoleAssistant {
 			p.out = append(p.out, p.unanswering(msgs[i])...)
 			i++
 			continue
 		}
 		turn := i
-		for i < len(msgs) && msgs[i].role == roleAssistant {
+		for i < len(msgs) && msgs[i].Role == RoleAssistant {
 			i++
 		}
 		after := i
-		for i < len(msgs) && msgs[i].role != roleAssistant {
+		for i < len(msgs) && msgs[i].Role != RoleAssistant {
 			i++
 		}
 		p.turn(msgs[turn:after], msgs[after:i])
 	}
-	c.msgs = p.out
+	c.Msgs = p.out
 }
 
 // toolPairer is the state of pairTools.
 type toolPairer struct {
 	l   *losses
-	out []canonMsg
+	out []Message
 	// seen counts the calls of each id so far.
 	seen map[string]int
 }
@@ -122,45 +122,45 @@ type toolPairer struct {
 type pendingAnswer struct {
 	// id the client gave, and the one the call goes on with.
 	clientID, id string
-	result       *canonMsg
+	result       *Message
 }
 
 // turn writes an assistant turn and what followed it.
-func (p *toolPairer) turn(turn, after []canonMsg) {
+func (p *toolPairer) turn(turn, after []Message) {
 	var calls []*pendingAnswer
 	nameless := map[string]bool{}
 	for _, m := range joinCalling(turn) {
-		m.parts = slices.Clone(m.parts)
-		m.parts = slices.DeleteFunc(m.parts, func(part canonPart) bool {
-			if part.kind != partToolCall || part.call.name != "" {
+		m.Parts = slices.Clone(m.Parts)
+		m.Parts = slices.DeleteFunc(m.Parts, func(part Part) bool {
+			if part.Kind != PartToolCall || part.Call.Name != "" {
 				return false
 			}
-			p.l.add(LossTool, part.path)
-			nameless[part.call.id] = true
+			p.l.add(LossTool, part.Path)
+			nameless[part.Call.ID] = true
 			return true
 		})
-		for i := range m.parts {
-			if part := &m.parts[i]; part.kind == partToolCall && part.call.id != "" {
+		for i := range m.Parts {
+			if part := &m.Parts[i]; part.Kind == PartToolCall && part.Call.ID != "" {
 				calls = append(calls, p.call(part))
 			}
 		}
-		if len(m.parts) > 0 {
+		if len(m.Parts) > 0 {
 			p.out = append(p.out, m)
 		}
 	}
-	var rest []canonMsg
+	var rest []Message
 	for _, m := range after {
-		if m.role != roleTool {
+		if m.Role != RoleTool {
 			rest = append(rest, m)
 			continue
 		}
-		r := m.parts[0].result
-		i := slices.IndexFunc(calls, func(a *pendingAnswer) bool { return a.clientID == r.id && a.result == nil })
+		r := m.Parts[0].Result
+		i := slices.IndexFunc(calls, func(a *pendingAnswer) bool { return a.clientID == r.ID && a.result == nil })
 		switch {
 		case i >= 0:
 			calls[i].result = p.renamed(m, calls[i].id)
-		case nameless[r.id] || slices.ContainsFunc(calls, func(a *pendingAnswer) bool { return a.clientID == r.id }):
-			p.l.add(LossTool, m.path)
+		case nameless[r.ID] || slices.ContainsFunc(calls, func(a *pendingAnswer) bool { return a.clientID == r.ID }):
+			p.l.add(LossTool, m.Path)
 		default:
 			rest = append(rest, p.unanswering(m)...)
 		}
@@ -177,81 +177,81 @@ func (p *toolPairer) turn(turn, after []canonMsg) {
 // joinCalling makes one message of an assistant turn in several messages
 // that calls tools: the results follow the message of their calls, so
 // calls split over messages cannot stay apart.
-func joinCalling(turn []canonMsg) []canonMsg {
-	calls := func(m canonMsg) bool {
-		return slices.ContainsFunc(m.parts, func(p canonPart) bool { return p.kind == partToolCall })
+func joinCalling(turn []Message) []Message {
+	calls := func(m Message) bool {
+		return slices.ContainsFunc(m.Parts, func(p Part) bool { return p.Kind == PartToolCall })
 	}
 	if len(turn) < 2 || !slices.ContainsFunc(turn, calls) {
 		return turn
 	}
-	joined := canonMsg{role: roleAssistant, path: turn[0].path}
+	joined := Message{Role: RoleAssistant, Path: turn[0].Path}
 	for _, m := range turn {
-		joined.parts = append(joined.parts, m.parts...)
+		joined.Parts = append(joined.Parts, m.Parts...)
 	}
-	return []canonMsg{joined}
+	return []Message{joined}
 }
 
 // call registers a call of the turn, under a new id when the conversation
 // used its id before.
-func (p *toolPairer) call(part *canonPart) *pendingAnswer {
-	a := &pendingAnswer{clientID: part.call.id, id: part.call.id}
+func (p *toolPairer) call(part *Part) *pendingAnswer {
+	a := &pendingAnswer{clientID: part.Call.ID, id: part.Call.ID}
 	p.seen[a.clientID]++
 	if n := p.seen[a.clientID]; n > 1 {
-		call := *part.call
-		call.id = a.clientID + "_" + strconv.Itoa(n)
-		part.call, a.id = &call, call.id
+		call := *part.Call
+		call.ID = a.clientID + "_" + strconv.Itoa(n)
+		part.Call, a.id = &call, call.ID
 	}
 	return a
 }
 
 // renamed is the result message m answering the call id.
-func (p *toolPairer) renamed(m canonMsg, id string) *canonMsg {
-	if r := m.parts[0].result; r.id != id {
+func (p *toolPairer) renamed(m Message, id string) *Message {
+	if r := m.Parts[0].Result; r.ID != id {
 		result := *r
-		result.id = id
-		part := m.parts[0]
-		part.result = &result
-		m.parts = []canonPart{part}
+		result.ID = id
+		part := m.Parts[0]
+		part.Result = &result
+		m.Parts = []Part{part}
 	}
 	return &m
 }
 
 // unanswering returns m, a tool message that answers no call as user
 // content instead (an "other" loss).
-func (p *toolPairer) unanswering(m canonMsg) []canonMsg {
-	if m.role != roleTool {
-		return []canonMsg{m}
+func (p *toolPairer) unanswering(m Message) []Message {
+	if m.Role != RoleTool {
+		return []Message{m}
 	}
-	p.l.add(LossOther, m.path)
-	return []canonMsg{{role: roleUser, path: m.path, parts: resultAsUser(m.parts[0])}}
+	p.l.add(LossOther, m.Path)
+	return []Message{{Role: RoleUser, Path: m.Path, Parts: resultAsUser(m.Parts[0])}}
 }
 
 // missingResult is the result of a call the client sent none for.
-func missingResult(id string) *canonMsg {
-	return &canonMsg{role: roleTool, parts: []canonPart{{kind: partToolResult,
-		result: &canonResult{id: id, isError: true, parts: []canonPart{textPart(missingToolResult, "")}}}}}
+func missingResult(id string) *Message {
+	return &Message{Role: RoleTool, Parts: []Part{{Kind: PartToolResult,
+		Result: &Result{ID: id, IsError: true, Parts: []Part{textPart(missingToolResult, "")}}}}}
 }
 
 // resultAsUser is a tool result as user content: a text naming its call,
 // then its media.
-func resultAsUser(p canonPart) []canonPart {
-	r := p.result
+func resultAsUser(p Part) []Part {
+	r := p.Result
 	head := "Tool result"
-	if r.id != "" {
-		head += " for call " + r.id
+	if r.ID != "" {
+		head += " for call " + r.ID
 	}
-	if r.isError {
+	if r.IsError {
 		head += " (error)"
 	}
-	var text, media []canonPart
-	for _, part := range r.parts {
-		if part.kind == partText || part.kind == partRefusal {
+	var text, media []Part
+	for _, part := range r.Parts {
+		if part.Kind == PartText || part.Kind == PartRefusal {
 			text = append(text, part)
 		} else {
 			media = append(media, part)
 		}
 	}
-	out := []canonPart{textPart(head+":\n"+texts(text, "\n"), p.path)}
+	out := []Part{textPart(head+":\n"+texts(text, "\n"), p.Path)}
 	return append(out, media...)
 }
 
@@ -259,19 +259,19 @@ func resultAsUser(p canonPart) []canonPart {
 // message: a parser gives every tool result a message of its own, which
 // splits the user message around it, and a result turned into user content
 // (pairTools) leaves the pieces next to each other.
-func joinSplitUser(c *canonReq, _ *losses) {
-	var out []canonMsg
-	for _, m := range c.msgs {
-		if n := len(out); n > 0 && m.role == roleUser && out[n-1].role == roleUser && sameClientMessage(out[n-1].path, m.path) {
-			out[n-1].parts = append(slices.Clone(out[n-1].parts), m.parts...)
-			if len(m.path) < len(out[n-1].path) {
-				out[n-1].path = m.path
+func joinSplitUser(c *Request, _ *losses) {
+	var out []Message
+	for _, m := range c.Msgs {
+		if n := len(out); n > 0 && m.Role == RoleUser && out[n-1].Role == RoleUser && sameClientMessage(out[n-1].Path, m.Path) {
+			out[n-1].Parts = append(slices.Clone(out[n-1].Parts), m.Parts...)
+			if len(m.Path) < len(out[n-1].Path) {
+				out[n-1].Path = m.Path
 			}
 			continue
 		}
 		out = append(out, m)
 	}
-	c.msgs = out
+	c.Msgs = out
 }
 
 // sameClientMessage reports two paths in one client message: equal, or one
@@ -288,31 +288,31 @@ func sameClientMessage(a, b string) bool {
 
 // conversation returns the indexes of the first and the last message that
 // is not a system message, -1 when there is none.
-func (c *canonReq) conversation() (first, last int) {
-	talk := func(m canonMsg) bool { return !m.isSystem() }
-	first = slices.IndexFunc(c.msgs, talk)
+func (c *Request) conversation() (first, last int) {
+	talk := func(m Message) bool { return !m.isSystem() }
+	first = slices.IndexFunc(c.Msgs, talk)
 	if first < 0 {
 		return -1, -1
 	}
-	for last = len(c.msgs) - 1; !talk(c.msgs[last]); last-- {
+	for last = len(c.Msgs) - 1; !talk(c.Msgs[last]); last-- {
 	}
 	return first, last
 }
 
 // leadingUser opens a conversation that starts with an assistant turn with
 // a user turn (historyStartText): the upstream wants a user turn first.
-func leadingUser(c *canonReq, _ *losses) {
-	if i, _ := c.conversation(); i >= 0 && c.msgs[i].role == roleAssistant {
-		c.msgs = slices.Insert(c.msgs, i, canonMsg{role: roleUser, parts: []canonPart{textPart(historyStartText, "")}})
+func leadingUser(c *Request, _ *losses) {
+	if i, _ := c.conversation(); i >= 0 && c.Msgs[i].Role == RoleAssistant {
+		c.Msgs = slices.Insert(c.Msgs, i, Message{Role: RoleUser, Parts: []Part{textPart(historyStartText, "")}})
 	}
 }
 
 // trailingUser closes a conversation that ends with an assistant turn with
 // a user turn (continueText): the upstream answers a user turn only, so it
 // takes neither a finished turn nor a prefill as the end.
-func trailingUser(c *canonReq, _ *losses) {
-	if _, i := c.conversation(); i >= 0 && c.msgs[i].role == roleAssistant {
-		c.msgs = slices.Insert(c.msgs, i+1, canonMsg{role: roleUser, parts: []canonPart{textPart(continueText, "")}})
+func trailingUser(c *Request, _ *losses) {
+	if _, i := c.conversation(); i >= 0 && c.Msgs[i].Role == RoleAssistant {
+		c.Msgs = slices.Insert(c.Msgs, i+1, Message{Role: RoleUser, Parts: []Part{textPart(continueText, "")}})
 	}
 }
 
@@ -328,18 +328,18 @@ func shortCallIDs(limit int) normalizeRule {
 		sum := sha256.Sum256([]byte(id))
 		return "call_" + hex.EncodeToString(sum[:16])
 	}
-	return func(c *canonReq, _ *losses) {
-		for _, m := range c.msgs {
-			for i := range m.parts {
-				switch p := &m.parts[i]; {
-				case p.kind == partToolCall && len(p.call.id) > limit:
-					call := *p.call
-					call.id = short(call.id)
-					p.call = &call
-				case p.kind == partToolResult && len(p.result.id) > limit:
-					result := *p.result
-					result.id = short(result.id)
-					p.result = &result
+	return func(c *Request, _ *losses) {
+		for _, m := range c.Msgs {
+			for i := range m.Parts {
+				switch p := &m.Parts[i]; {
+				case p.Kind == PartToolCall && len(p.Call.ID) > limit:
+					call := *p.Call
+					call.ID = short(call.ID)
+					p.Call = &call
+				case p.Kind == PartToolResult && len(p.Result.ID) > limit:
+					result := *p.Result
+					result.ID = short(result.ID)
+					p.Result = &result
 				}
 			}
 		}

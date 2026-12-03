@@ -82,9 +82,9 @@ func TestGeminiThinking(t *testing.T) {
 		{"my-gemini", "", 0, true, false, `{"thinkingBudget":0}`},
 	}
 	for _, c := range cases {
-		var r *canonReasoning
+		var r *Reasoning
 		if c.effort != "" {
-			r = &canonReasoning{path: "reasoning_effort", effort: c.effort, budget: c.budget}
+			r = &Reasoning{Path: "reasoning_effort", Effort: c.effort, Budget: c.budget}
 		}
 		off := ""
 		if c.off {
@@ -96,13 +96,13 @@ func TestGeminiThinking(t *testing.T) {
 		}
 	}
 	var l losses
-	if got := geminiThinking("gemini-2.0-flash", &canonReasoning{path: "p", effort: "high"}, "", true, &l); got != nil || len(l.list) != 1 {
+	if got := geminiThinking("gemini-2.0-flash", &Reasoning{Path: "p", Effort: "high"}, "", true, &l); got != nil || len(l.list) != 1 {
 		t.Errorf("effort on 2.0: got %v, losses %v", got, l.list)
 	}
 	// "none" asks for what a model without thinking does anyway: no loss.
 	for _, model := range []string{"gemini-2.0-flash", "gemini-1.5-pro"} {
 		l = losses{}
-		if got := geminiThinking(model, &canonReasoning{path: "p", effort: "none"}, "", true, &l); got != nil || len(l.list) != 0 {
+		if got := geminiThinking(model, &Reasoning{Path: "p", Effort: "none"}, "", true, &l); got != nil || len(l.list) != 0 {
 			t.Errorf("none on %s: got %v, losses %v", model, got, l.list)
 		}
 	}
@@ -114,7 +114,7 @@ func TestGeminiThinking(t *testing.T) {
 		t.Errorf("chat none on 2.0: %s %v, losses %v", out, err, Losses(bound))
 	}
 	l = losses{}
-	if got := geminiThinking("gemini-3-flash", &canonReasoning{path: "p", effort: "max"}, "", false, &l); got != nil || len(l.list) != 1 {
+	if got := geminiThinking("gemini-3-flash", &Reasoning{Path: "p", Effort: "max"}, "", false, &l); got != nil || len(l.list) != 1 {
 		t.Errorf("unknown effort: got %v, losses %v", got, l.list)
 	}
 }
@@ -138,7 +138,7 @@ func TestReadGeminiThinking(t *testing.T) {
 		}
 		got := ""
 		if r != nil {
-			got = r.effort
+			got = r.Effort
 		}
 		if got != want {
 			t.Errorf("%s: got %q, want %q", in, got, want)
@@ -533,14 +533,14 @@ func TestAnthropicToGeminiMedia(t *testing.T) {
 // TestGeminiRestoredSignature: a signature restored on a part is written
 // instead of the bypass (the round trip's request side).
 func TestGeminiRestoredSignature(t *testing.T) {
-	own := Signer{Family: platformGemini, Binding: "0a1b2c3d"}
-	c := &canonReq{model: "gemini-3-pro-preview", msgs: []canonMsg{
-		{role: roleUser, path: "messages[0]", parts: []canonPart{textPart("go", "messages[0].content")}},
-		{role: roleAssistant, path: "messages[1]", parts: []canonPart{
-			{kind: partText, path: "messages[1].content[0]", text: "calling", signature: "U0lHX1Q=", signedBy: own},
-			{kind: partToolCall, path: "messages[1].content[1]", call: &canonCall{id: "t1", name: "f", kind: ToolFunction, args: "{}"}, signature: "U0lHX0M=", signedBy: own}}},
-		{role: roleTool, path: "messages[2]", parts: []canonPart{{kind: partToolResult, path: "messages[2]",
-			result: &canonResult{id: "t1", parts: []canonPart{textPart("ok", "messages[2].content")}}}}},
+	own := Signer{Family: PlatformGemini, Binding: "0a1b2c3d"}
+	c := &Request{Model: "gemini-3-pro-preview", Msgs: []Message{
+		{Role: RoleUser, Path: "messages[0]", Parts: []Part{textPart("go", "messages[0].content")}},
+		{Role: RoleAssistant, Path: "messages[1]", Parts: []Part{
+			{Kind: PartText, Path: "messages[1].content[0]", Text: "calling", Signature: "U0lHX1Q=", SignedBy: own},
+			{Kind: PartToolCall, Path: "messages[1].content[1]", Call: &Call{ID: "t1", Name: "f", Kind: ToolFunction, Args: "{}"}, Signature: "U0lHX0M=", SignedBy: own}}},
+		{Role: RoleTool, Path: "messages[2]", Parts: []Part{{Kind: PartToolResult, Path: "messages[2]",
+			Result: &Result{ID: "t1", Parts: []Part{textPart("ok", "messages[2].content")}}}}},
 	}}
 	var l losses
 	out, err := buildGeminiRequest(c, Options{SignatureBinding: own.Binding}, &l)

@@ -92,36 +92,36 @@ var (
 // budget, budgetEffort). An effort Gemini has no counterpart for, or any
 // reasoning asked of a model without thinking (1.x, 2.0), is a reasoning
 // loss; the effort "none" is not, such a model does not think anyway.
-func geminiThinking(model string, r *canonReasoning, off string, visible bool, l *losses) jobject {
+func geminiThinking(model string, r *Reasoning, off string, visible bool, l *losses) jobject {
 	style := geminiThinkingStyleOf(model)
 	if style == geminiNoThinking {
-		if r != nil && r.effort != "none" {
-			l.add(LossReasoning, r.path)
+		if r != nil && r.Effort != "none" {
+			l.add(LossReasoning, r.Path)
 		}
 		return nil
 	}
 	if r == nil && off != "" {
-		r, visible = &canonReasoning{path: off, effort: "none"}, false
+		r, visible = &Reasoning{Path: off, Effort: "none"}, false
 	}
 	cfg := jobject{}
 	if r != nil {
-		budget, known := geminiBudgets[r.effort]
+		budget, known := geminiBudgets[r.Effort]
 		switch {
 		case !known:
-			l.add(LossReasoning, r.path)
+			l.add(LossReasoning, r.Path)
 		case style == geminiThinkingBudget:
-			if r.budget > 0 {
+			if r.Budget > 0 {
 				lo, hi := geminiBudgetRange(model)
-				budget = min(max(r.budget, lo), hi)
+				budget = min(max(r.Budget, lo), hi)
 			}
 			if budget == 0 && geminiPro(model) {
 				budget = geminiProMinBudget
 			}
 			cfg["thinkingBudget"] = budget
 		default:
-			cfg["thinkingLevel"] = geminiLevel(model, r.effort)
+			cfg["thinkingLevel"] = geminiLevel(model, r.Effort)
 		}
-		visible = visible && r.effort != "none"
+		visible = visible && r.Effort != "none"
 	}
 	if visible {
 		cfg["includeThoughts"] = true
@@ -168,7 +168,7 @@ func geminiLevel(model, effort string) string {
 // readGeminiThinking reads a Gemini client's thinkingConfig as an OpenAI
 // effort: the level as is, a budget by size (0 turns thinking off and
 // writes nothing, -1 is dynamic: medium). nil when no effort is given.
-func readGeminiThinking(v any, path string, l *losses) (*canonReasoning, error) {
+func readGeminiThinking(v any, path string, l *losses) (*Reasoning, error) {
 	o, err := jobj(v, path)
 	if err != nil {
 		return nil, err
@@ -187,7 +187,7 @@ func readGeminiThinking(v any, path string, l *losses) (*canonReasoning, error) 
 			return nil, err
 		}
 		if level := strings.ToLower(s); slices.Contains(geminiLevels, level) {
-			return &canonReasoning{path: p, effort: level}, nil
+			return &Reasoning{Path: p, Effort: level}, nil
 		}
 		return nil, cfail(p, "expected MINIMAL, LOW, MEDIUM or HIGH")
 	}
@@ -204,7 +204,7 @@ func readGeminiThinking(v any, path string, l *losses) (*canonReasoning, error) 
 	if n > 0 {
 		effort = geminiBudgetEffort(n)
 	}
-	return &canonReasoning{path: p, effort: effort}, nil
+	return &Reasoning{Path: p, Effort: effort}, nil
 }
 
 // geminiBudgetEffort maps a positive thinking budget to an effort.

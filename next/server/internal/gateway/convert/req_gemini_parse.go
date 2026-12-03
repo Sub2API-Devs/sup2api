@@ -47,7 +47,7 @@ func geminiObject(v any, path string) (jobject, error) {
 
 // geminiParser reads a Gemini generateContent request into a canonReq.
 type geminiParser struct {
-	c *canonReq
+	c *Request
 	l *losses
 	// calls are the function calls not answered yet, in order.
 	calls []pendingCall
@@ -60,19 +60,19 @@ type pendingCall struct {
 	synth    bool
 }
 
-func parseGeminiRequest(body []byte, l *losses) (*canonReq, error) {
+func parseGeminiRequest(body []byte, l *losses) (*Request, error) {
 	in, err := decodeJObject(body, "request")
 	if err != nil {
 		return nil, err
 	}
 	camelize(in)
-	p := &geminiParser{c: &canonReq{platform: platformGemini}, l: l}
+	p := &geminiParser{c: &Request{Platform: PlatformGemini}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
 		}
 	}
-	if len(p.c.msgs) == 0 {
+	if len(p.c.Msgs) == 0 {
 		return nil, cfail("contents", "at least one content is required")
 	}
 	return p.c, nil
@@ -126,7 +126,7 @@ func (p *geminiParser) system(v any) error {
 			return err
 		}
 		if s != "" {
-			p.c.system = append(p.c.system, textPart(s, pp))
+			p.c.System = append(p.c.System, textPart(s, pp))
 		}
 	}
 	return nil
@@ -144,7 +144,7 @@ func (p *geminiParser) contents(v any) error {
 			return err
 		}
 		keepOther(o, path, p.l, "role", "parts")
-		role := roleUser
+		role := RoleUser
 		if r, ok := o["role"]; ok {
 			if role, err = jstr(r, path+".role"); err != nil {
 				return err
@@ -157,7 +157,7 @@ func (p *geminiParser) contents(v any) error {
 		switch role {
 		case "model":
 			err = p.turn(parts, path, i, true)
-		case roleUser, "function", "":
+		case RoleUser, "function", "":
 			err = p.turn(parts, path, i, false)
 		default:
 			err = cfail(path+".role", "expected user or model")
@@ -173,14 +173,14 @@ func (p *geminiParser) contents(v any) error {
 // message; a user turn a user message, with each function response a tool
 // message of its own in place.
 func (p *geminiParser) turn(parts []any, path string, turn int, model bool) error {
-	role := roleUser
+	role := RoleUser
 	if model {
-		role = roleAssistant
+		role = RoleAssistant
 	}
-	var cur []canonPart
+	var cur []Part
 	flush := func() {
 		if len(cur) > 0 {
-			p.c.msgs = append(p.c.msgs, canonMsg{role: role, path: path, parts: cur})
+			p.c.Msgs = append(p.c.Msgs, Message{Role: role, Path: path, Parts: cur})
 			cur = nil
 		}
 	}
@@ -194,8 +194,8 @@ func (p *geminiParser) turn(parts []any, path string, turn int, model bool) erro
 		delete(o, "thoughtSignature")
 		part, ok, err := p.part(o, pp, turn, j, model)
 		if ok && signed {
-			part.signature, _ = sig.(string)
-			part.sigPath = pp + ".thoughtSignature"
+			part.Signature, _ = sig.(string)
+			part.SigPath = pp + ".thoughtSignature"
 		}
 		switch {
 		case err != nil:
@@ -206,9 +206,9 @@ func (p *geminiParser) turn(parts []any, path string, turn int, model bool) erro
 			s, _ := sig.(string)
 			cur = append(cur, thinkingPart(pp+".thoughtSignature", "", s))
 		case !ok:
-		case part.kind == partToolResult:
+		case part.Kind == PartToolResult:
 			flush()
-			p.c.msgs = append(p.c.msgs, canonMsg{role: roleTool, path: pp, parts: []canonPart{part}})
+			p.c.Msgs = append(p.c.Msgs, Message{Role: RoleTool, Path: pp, Parts: []Part{part}})
 		default:
 			cur = append(cur, part)
 		}
@@ -219,7 +219,7 @@ func (p *geminiParser) turn(parts []any, path string, turn int, model bool) erro
 
 // part reads one part; ok is false for a part left out. A thought is
 // reasoning history, a thinking part.
-func (p *geminiParser) part(o jobject, path string, turn, index int, model bool) (canonPart, bool, error) {
+func (p *geminiParser) part(o jobject, path string, turn, index int, model bool) (Part, bool, error) {
 	if o["thought"] == true {
 		text, _ := o["text"].(string)
 		return thinkingPart(path, text, ""), true, nil
@@ -245,69 +245,69 @@ func (p *geminiParser) part(o jobject, path string, turn, index int, model bool)
 	default:
 		p.l.add(LossOther, path)
 	}
-	return canonPart{}, false, nil
+	return Part{}, false, nil
 }
 
 // inlineData reads inline media: an image, or a PDF or text file, as a
 // data URL. Audio and video have no counterpart the targets write.
-func (p *geminiParser) inlineData(o jobject, path string) (canonPart, bool, error) {
+func (p *geminiParser) inlineData(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "inlineData")
 	bp := path + ".inlineData"
 	blob, err := geminiObject(o["inlineData"], bp)
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	keepOther(blob, bp, p.l, "mimeType", "data")
 	mt, err := jnonempty(blob["mimeType"], bp+".mimeType")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	data, err := jstr(blob["data"], bp+".data")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	mt = mediaType(mt)
 	url := dataURL(mt, data)
 	switch {
 	case strings.HasPrefix(mt, "image/"):
-		return canonPart{kind: partImage, path: path, url: url}, true, nil
+		return Part{Kind: PartImage, Path: path, URL: url}, true, nil
 	case mt == "application/pdf" || strings.HasPrefix(mt, "text/"):
-		return canonPart{kind: partFile, path: path, data: url}, true, nil
+		return Part{Kind: PartFile, Path: path, Data: url}, true, nil
 	}
 	p.l.add(LossOther, path)
-	return canonPart{}, false, nil
+	return Part{}, false, nil
 }
 
 // fileData reads media by URI: an http(s) image as an image URL. Gemini
 // file URIs (files/..., gs://...) name files only Gemini knows.
-func (p *geminiParser) fileData(o jobject, path string) (canonPart, bool, error) {
+func (p *geminiParser) fileData(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "fileData")
 	fp := path + ".fileData"
 	f, err := geminiObject(o["fileData"], fp)
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	keepOther(f, fp, p.l, "mimeType", "fileUri")
 	uri, err := jnonempty(f["fileUri"], fp+".fileUri")
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	mt := uriType(uri)
 	if x, ok := f["mimeType"]; ok {
 		if mt, err = jstr(x, fp+".mimeType"); err != nil {
-			return canonPart{}, false, err
+			return Part{}, false, err
 		}
 	}
 	image := strings.HasPrefix(mediaType(mt), "image/")
 	switch {
 	case image && isHTTPURL(uri):
-		return canonPart{kind: partImage, path: path, url: uri}, true, nil
+		return Part{Kind: PartImage, Path: path, URL: uri}, true, nil
 	case image:
 		p.l.add(LossImage, path)
 	default:
 		p.l.add(LossOther, path)
 	}
-	return canonPart{}, false, nil
+	return Part{}, false, nil
 }
 
 // uriType guesses the media type of a URI from its extension.
@@ -315,88 +315,88 @@ func uriType(uri string) string { return mime.TypeByExtension(path.Ext(uri)) }
 
 // functionCall reads a call of a model turn; a call without an id gets one
 // from its position (CONVERT-MATRIX §9.3).
-func (p *geminiParser) functionCall(o jobject, path string, turn, index int) (canonPart, bool, error) {
+func (p *geminiParser) functionCall(o jobject, path string, turn, index int) (Part, bool, error) {
 	keepOther(o, path, p.l, "functionCall")
 	fp := path + ".functionCall"
 	fc, err := jobj(o["functionCall"], fp)
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	keepOther(fc, fp, p.l, "id", "name", "args")
-	call := canonCall{kind: ToolFunction, args: "{}"}
-	if call.name, err = jnonempty(fc["name"], fp+".name"); err != nil {
-		return canonPart{}, false, err
+	call := Call{Kind: ToolFunction, Args: "{}"}
+	if call.Name, err = jnonempty(fc["name"], fp+".name"); err != nil {
+		return Part{}, false, err
 	}
-	if err = optStrings(fc, fp, map[string]*string{"id": &call.id}); err != nil {
-		return canonPart{}, false, err
+	if err = optStrings(fc, fp, map[string]*string{"id": &call.ID}); err != nil {
+		return Part{}, false, err
 	}
-	synth := call.id == ""
+	synth := call.ID == ""
 	if synth {
-		call.id = synthCallID(strconv.Itoa(turn), index)
+		call.ID = synthCallID(strconv.Itoa(turn), index)
 	}
 	if a, ok := fc["args"]; ok {
 		args, err := jobj(a, fp+".args")
 		if err != nil {
-			return canonPart{}, false, err
+			return Part{}, false, err
 		}
-		call.args = compactValue(args)
+		call.Args = compactValue(args)
 	}
-	p.calls = append(p.calls, pendingCall{id: call.id, name: call.name, synth: synth})
-	return canonPart{kind: partToolCall, path: path, call: &call}, true, nil
+	p.calls = append(p.calls, pendingCall{id: call.ID, name: call.Name, synth: synth})
+	return Part{Kind: PartToolCall, Path: path, Call: &call}, true, nil
 }
 
 // functionResponse reads the response to a call: matched by id, else to
 // the first unanswered call of its name without an id of its own; a response to no call is a tool
 // loss. Its media parts are the result's images and files.
-func (p *geminiParser) functionResponse(o jobject, path string) (canonPart, bool, error) {
+func (p *geminiParser) functionResponse(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "functionResponse")
 	fp := path + ".functionResponse"
 	fr, err := jobj(o["functionResponse"], fp)
 	if err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	keepOther(fr, fp, p.l, "id", "name", "response", "parts")
 	var id, name string
 	if name, err = jnonempty(fr["name"], fp+".name"); err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
 	if err = optStrings(fr, fp, map[string]*string{"id": &id}); err != nil {
-		return canonPart{}, false, err
+		return Part{}, false, err
 	}
-	r := &canonResult{}
+	r := &Result{}
 	var ok bool
-	if r.id, ok = p.answer(id, name); !ok {
-		r.id, r.unanswering = id, true
+	if r.ID, ok = p.answer(id, name); !ok {
+		r.ID, r.Unanswering = id, true
 	}
 	text, isError := functionResponseText(fr["response"])
-	r.parts = []canonPart{textPart(text, fp+".response")}
+	r.Parts = []Part{textPart(text, fp+".response")}
 	if isError {
-		r.isError, r.errorPath = true, fp+".response.error"
+		r.IsError, r.ErrorPath = true, fp+".response.error"
 	}
 	if pv, ok := fr["parts"]; ok {
 		media, err := p.responseParts(pv, fp+".parts")
 		if err != nil {
-			return canonPart{}, false, err
+			return Part{}, false, err
 		}
-		r.parts = append(r.parts, media...)
+		r.Parts = append(r.Parts, media...)
 	}
-	return canonPart{kind: partToolResult, path: path, result: r}, true, nil
+	return Part{Kind: PartToolResult, Path: path, Result: r}, true, nil
 }
 
 // responseParts reads the media parts of a function response.
-func (p *geminiParser) responseParts(v any, path string) ([]canonPart, error) {
+func (p *geminiParser) responseParts(v any, path string) ([]Part, error) {
 	list, err := jlist(v, path)
 	if err != nil {
 		return nil, err
 	}
-	var out []canonPart
+	var out []Part
 	for j, x := range list {
 		pp := jpos(path, j)
 		o, err := geminiObject(x, pp)
 		if err != nil {
 			return nil, err
 		}
-		var part canonPart
+		var part Part
 		ok := false
 		switch {
 		case o["inlineData"] != nil:
@@ -497,7 +497,7 @@ func (p *geminiParser) genMember(k string, v any, path string) (err error) {
 	case "responseModalities":
 		err = p.modalities(v, path)
 	case "thinkingConfig":
-		c.reasoning, err = readGeminiThinking(v, path, p.l)
+		c.Reasoning, err = readGeminiThinking(v, path, p.l)
 	case "responseMimeType", "responseSchema", "responseJsonSchema":
 		// responseFormat
 	default:
@@ -547,17 +547,17 @@ func (p *geminiParser) responseFormat(o jobject, path string) error {
 		if err != nil {
 			return err
 		}
-		f := &canonFormat{path: sp, typ: "json_schema", name: "response", schema: schema}
+		f := &Format{Path: sp, Type: "json_schema", Name: "response", Schema: schema}
 		if k == "responseSchema" {
-			f.schema = openAPISchema(schema, sp, p.l)
+			f.Schema = openAPISchema(schema, sp, p.l)
 		}
-		p.c.format = f
+		p.c.Format = f
 		return nil
 	}
 	switch mt {
 	case "", "text/plain":
 	case "application/json":
-		p.c.format = &canonFormat{path: path + ".responseMimeType", typ: "json_object"}
+		p.c.Format = &Format{Path: path + ".responseMimeType", Type: "json_object"}
 	default:
 		p.l.add(LossOther, path+".responseMimeType")
 	}
@@ -581,7 +581,7 @@ func (p *geminiParser) tools(v any) error {
 			case "functionDeclarations":
 				err = p.declarations(o[k], kp)
 			case "googleSearch", "googleSearchRetrieval":
-				p.c.tools = append(p.c.tools, canonTool{path: kp, kind: "web_search"})
+				p.c.Tools = append(p.c.Tools, Tool{Path: kp, Kind: "web_search"})
 				if !isEmpty(o[k]) {
 					p.l.add(LossOther, kp) // search options
 				}
@@ -611,8 +611,8 @@ func (p *geminiParser) declarations(v any, path string) error {
 			return err
 		}
 		keepOther(d, dp, p.l, "name", "description", "parameters", "parametersJsonSchema")
-		t := canonTool{path: dp, kind: ToolFunction}
-		if t.name, err = jnonempty(d["name"], dp+".name"); err != nil {
+		t := Tool{Path: dp, Kind: ToolFunction}
+		if t.Name, err = jnonempty(d["name"], dp+".name"); err != nil {
 			return err
 		}
 		if err = readDescription(d, dp, &t); err != nil {
@@ -627,13 +627,13 @@ func (p *geminiParser) declarations(v any, path string) error {
 			if err != nil {
 				return err
 			}
-			t.schema = schema
+			t.Schema = schema
 			if k == "parameters" {
-				t.schema = openAPISchema(schema, dp+"."+k, p.l)
+				t.Schema = openAPISchema(schema, dp+"."+k, p.l)
 			}
 			break
 		}
-		p.c.tools = append(p.c.tools, t)
+		p.c.Tools = append(p.c.Tools, t)
 	}
 	return nil
 }
@@ -670,28 +670,28 @@ func (p *geminiParser) toolConfig(v any) error {
 			return err
 		}
 	}
-	ch := &canonChoice{path: fp}
+	ch := &Choice{Path: fp}
 	switch strings.ToUpper(mode) {
 	case "AUTO", "MODE_UNSPECIFIED":
-		ch.mode = "auto"
+		ch.Mode = "auto"
 	case "VALIDATED":
-		ch.mode = "auto"
+		ch.Mode = "auto"
 		p.l.add(LossOther, fp+".mode")
 	case "ANY":
-		ch.mode = "required"
+		ch.Mode = "required"
 	case "NONE":
-		p.c.choice = &canonChoice{path: fp, mode: "none"}
+		p.c.Choice = &Choice{Path: fp, Mode: "none"}
 		return nil
 	default:
 		return cfail(fp+".mode", "expected AUTO, ANY, NONE or VALIDATED")
 	}
 	switch {
-	case len(names) == 1 && ch.mode == "required":
-		ch.mode, ch.name = "tool", names[0]
+	case len(names) == 1 && ch.Mode == "required":
+		ch.Mode, ch.Name = "tool", names[0]
 	case len(names) > 0:
-		ch.allowedMode, ch.mode, ch.allowed = ch.mode, "allowed", names
+		ch.AllowedMode, ch.Mode, ch.Allowed = ch.Mode, "allowed", names
 	}
-	p.c.choice = ch
+	p.c.Choice = ch
 	return nil
 }
 

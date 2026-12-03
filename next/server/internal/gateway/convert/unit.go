@@ -12,9 +12,6 @@ import (
 // protocols meet in the IR only, so any Inbound works with any Outbound,
 // whoever provides them (Registry).
 
-// Request is the IR of a client request.
-type Request = canonReq
-
 // Inbound is a protocol as the client's protocol.
 type Inbound interface {
 	// Parse reads a client request, with what it had to leave out. A

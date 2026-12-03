@@ -82,7 +82,7 @@ func anthropicCitation(c Citation, text string) jmap {
 // value: gts1 carries Gemini signatures only, so "" for a block another
 // family signed, and without a binding or a signature.
 func gts1Binding(b *Block) string {
-	if b.Signature == "" || b.SignedBy.Family != platformGemini {
+	if b.Signature == "" || b.SignedBy.Family != PlatformGemini {
 		return ""
 	}
 	return b.SignedBy.Binding
