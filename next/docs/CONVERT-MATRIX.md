@@ -249,6 +249,18 @@ type Writer interface {
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
 - **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
 
+### 3.3 线格式 `sub2api.ir.v1` 与内部形式的映射（2026-12-03，#25 T1）
+
+IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，尚未实现）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
+
+- **内部形式的类型在 `sdk/irconv/canon` 另有一份导出的**，逐字段对应本包的类型（`canonReq`→`canon.Request`、`canonPart`→`canon.Part`，事件类型同名）。协议单元搬进 `canon` 之前两份并存，`convert/canon_mirror_test.go` 保证字段、常量一致：改了这里的 IR 类型，那边要同步改，并在 `irwire` 里补映射。`canon` 多出的字段是线格式带、而本包暂时用别的方式表达的：`Request.LastIsTurn`、`Message.UpstreamID`、`Part.SignedBy`。
+- **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有五条规范形式：类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
+- **线格式比设计附录 A 多的字段**（为了无损）：`Ext.src`、`CacheMark.raw_json`、`Part.signed_by` / `client_token`、`File.text` / `data_url`、`ToolResult.unanswering`、`ToolChoice.src` / `Format.src` / `Reasoning.src`、`BlockStart.signature` / `signed_by` / `raw_json` / `src`、`EventBatch`。工具调用的签名放在 `block_start` 上，因为 Anthropic writer 在块开始时就要用它拼调用 id。
+- **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，签名方的 `family`，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
+- **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
+- **版本登记 `irwire/since.go`**：`Version` 现在是 `1.0`，`added` 表登记 1.0 之后加的每个字段和枚举值（现在为空）。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
+- 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
+
 ## 4. 协议的两侧与注册表（取代多跳组合）
 
 一个协议经它的两侧参与转换（`convert/unit.go`）：
