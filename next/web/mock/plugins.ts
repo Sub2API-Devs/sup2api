@@ -12,6 +12,8 @@ import { mailerSettings } from './mailer'
 import { marketEntry } from './market'
 import { genericReview } from './marketReviews'
 import { displayId } from './pluginIds'
+import { CORE, catalogEntry, converterPlugins, pluginConverters, setConverterPlugin } from './protocols'
+import { converterImpact } from './protocolsApi'
 
 export type Any = Record<string, any>
 
@@ -346,8 +348,54 @@ plugins.set('relay', {
     capabilities: [{ id: 'platform.adapter.v1' }],
     platforms: [],
     gateway_endpoints: [],
-    account_types: [{ id: 'relay_key', label: { en: 'Relay key', zh: '中转 Key' }, form_mode: 'native', platforms: ['anthropic'] }]
+    // The relay's answers go through the plugin (answer: plugin); every other account type passes the upstream's through.
+    account_types: [{ id: 'relay_key', label: { en: 'Relay key', zh: '中转 Key' }, form_mode: 'native', platforms: [{ platform: 'anthropic', answer: 'plugin' }] }]
   },
+  settings: null
+})
+
+// A converter plugin without account types: it declares the acme platform, owns
+// the converter of acme.chat and brings a second inbound converter of
+// openai.chat, which stays out of force while the core's is kept
+// (mock/protocols.ts). 1.3.0 waits for consent.
+const CODEC = '_acme__codec'
+function codecManifest(version: string): Any {
+  return {
+    key: 'codec',
+    version,
+    publisher: 'acme',
+    description: { en: 'Serves Acme chat clients with accounts of other platforms.', zh: '让 Acme 对话客户端可以由其他平台的账号服务。' },
+    hostCompat: '>=0.2.0',
+    capabilities: [{ id: 'gateway.platform.v1' }, { id: 'platform.converter.v1' }],
+    platforms: [{ id: 'acme', label: { en: 'Acme', zh: 'Acme' }, endpoints: [{ id: 'chat', method: 'POST', path: '/acme/v1/chat', protocol: 'acme.chat', billing: 'usage' }] }],
+    converters: [
+      { protocol: 'acme.chat', inbound: true, outbound: false, grade: 'fair' },
+      { protocol: 'openai.chat', inbound: true, outbound: false, grade: 'good' }
+    ],
+    account_types: [],
+    gateway_endpoints: [{ method: 'POST', path: '/acme/v1/chat', protocol: 'acme.chat' }]
+  }
+}
+
+plugins.set(CODEC, {
+  key: CODEC,
+  name: { en: 'Acme codec', zh: 'Acme 转换器' },
+  description: codecManifest('1.2.0').description,
+  status: 'enabled',
+  status_reason: '',
+  active_version: '1.2.0',
+  desired_version: '1.2.0',
+  publisher: 'acme',
+  trust: 'community',
+  signature_status: 'indexed',
+  egress_policy: 'allow_all',
+  resources: { memory_mb: 64, cpu: 0.1 },
+  versions: [
+    { version: '1.2.0', consent_status: 'approved' },
+    { version: '1.3.0', consent_status: 'pending' }
+  ],
+  grants: [grant('platform.register', null, '1.2.0'), grant('gateway.endpoint', null, '1.2.0')],
+  manifest: codecManifest('1.2.0'),
   settings: null
 })
 
@@ -666,12 +714,90 @@ reviews.set('guard@0.1.0', guardReview('0.1.0'))
 reviews.set('guard@0.2.0', guardReview('0.2.0', { added: [diffItem('net', 'high')], widened: [diffItem('db.core_read', 'critical')], removed: [] }))
 reviews.set('_foolabs__foo_platform@1.0.0', genericReview('_foolabs__foo_platform', '1.0.0', { key: 'foo_platform', name: { en: 'Foo Platform', zh: 'Foo 平台' }, publisher: 'foolabs', trust: 'community' }))
 reviews.set('anthropic@0.2.0', anthropicReview('0.2.0'))
+reviews.set(`${CODEC}@1.3.0`, codecReview('1.3.0'))
+
+/** The review of acme/codec: nothing but its platform and its two converters. */
+function codecReview(version: string): Any {
+  const m = codecManifest(version)
+  return {
+    plugin_key: CODEC,
+    version,
+    name: { en: 'Acme codec', zh: 'Acme 转换器' },
+    publisher: 'acme',
+    trust: 'community',
+    signature_status: 'indexed',
+    host_compat_ok: true,
+    host_compat: m.hostCompat,
+    capabilities: m.capabilities,
+    gateway_endpoints: m.gateway_endpoints,
+    platforms: m.platforms,
+    account_types: [],
+    hooks: [],
+    jobs: [],
+    events: [],
+    routes: [],
+    menus: [],
+    user_permissions: [],
+    database: null,
+    resources: { memoryMB: 64, cpu: 0.1 },
+    external_services: [],
+    host_permissions: [
+      { id: 'platform.register', risk: 'high', requires: 'plugin:grant:high' },
+      { id: 'gateway.endpoint', risk: 'high', requires: 'plugin:grant:high' }
+    ],
+    diff: version === '1.2.0' ? null : { added: [], widened: [], removed: [] }
+  }
+}
+
+/**
+ * What a review says about conversion (worked out when it is served, the
+ * providers in force may have changed since): the converters the version
+ * declares with what replacing the current one touches, the answer modes of
+ * its account types, the risks of both and the converters that stay out of
+ * force unless the consent chooses to replace.
+ */
+export function conversionReview(r: Any): Any {
+  const installed = plugins.get(r.plugin_key)
+  const firstInstall = !installed?.active_version
+  const declared = converterPlugins.get(r.plugin_key)
+  const converters = (declared?.inbound ?? []).flatMap((protocol) => {
+    const e = catalogEntry(protocol)
+    if (!e) return []
+    const owner = e.platform.builtin ? CORE : (e.platform.plugin_key ?? CORE)
+    const duplicate = owner !== r.plugin_key
+    return [{
+      protocol,
+      side: 'inbound',
+      owner,
+      builtin: e.platform.builtin,
+      current_provider: pluginConverters(r.plugin_key).find((c) => c.protocol === protocol && c.side === 'inbound')?.active_provider || owner,
+      duplicate,
+      default_choice: 'keep',
+      choices: duplicate ? ['keep', 'replace'] : ['keep'],
+      impact: converterImpact(protocol)
+    }]
+  })
+  const answer_modes = answerModes(r.account_types)
+  const risk = (code: string, message: string) => ({ code, level: 'high', new: firstInstall, message })
+  return {
+    converters,
+    answer_modes,
+    risks: [
+      ...(answer_modes.some((m) => m.answer === 'plugin') ? [risk('answer_plugin', '生成给客户端的回答，并决定计费用量')] : []),
+      ...(converters.length ? [risk('converter', '转换并生成给客户端的回答')] : [])
+    ],
+    warnings: converters
+      .filter((c) => c.duplicate && c.current_provider !== r.plugin_key)
+      .map((c) => ({ code: 'converter_duplicate', protocol: c.protocol, side: c.side, owner: c.owner, provider: r.plugin_key, state: 'inactive', message: `${c.owner} keeps converting ${c.protocol} unless you choose to replace it` }))
+  }
+}
 
 export function reviewFor(key: string, version: string): Any {
   const existing = reviews.get(`${key}@${version}`)
   if (existing) return existing
   let r: Any
   if (key === 'guard') r = guardReview(version)
+  else if (key === CODEC) r = codecReview(version)
   else if (key === 'anthropic') r = anthropicReview(version)
   else r = genericReview(key, version, marketEntry(key))
   reviews.set(`${key}@${version}`, r)
@@ -750,8 +876,9 @@ function rolloutView(r: MockRollout): Any {
       p.desired_version = p.active_version
     }
     if (phase === 'failed') p.status_reason = error
-    // Plugin platforms exist only while their plugin is enabled.
+    // Plugin platforms exist only while their plugin is enabled; so do its converters.
     for (const pp of pluginPlatforms) if (pp.plugin_key === p.key) pp.enabled = p.status === 'enabled'
+    setConverterPlugin(p.key, p.status === 'enabled')
   }
   return {
     id: r.id,
@@ -790,9 +917,36 @@ function startRollout(p: MockPlugin, action: MockRollout['action'], target: stri
 /** The role grants a consent held back for a super admin's review (D2), by plugin, each with its version. */
 export const reviewQueue = new Map<string, Any[]>()
 
+/** answer_modes: the account types of a manifest or review on each of their platforms; a platform entry without `answer` passes through. */
+export function answerModes(accountTypes: Any[] | undefined): Any[] {
+  return (accountTypes ?? []).flatMap((t) =>
+    (t.platforms ?? []).map((p: Any) => ({ account_type: t.id, platform: typeof p === 'string' ? p : p.platform, answer: (typeof p === 'object' && p.answer) || 'passthrough' }))
+  )
+}
+
+/** SDK version every mock plugin reports, and the one with a known problem (acme/codec is built with it). */
+const SDK_VERSION = '0.2.1'
+const OLD_SDK_VERSION = '0.2.0'
+const sdkOf = (p: MockPlugin) => (p.key === CODEC ? OLD_SDK_VERSION : SDK_VERSION)
+const advisoriesOf = (sdk: string): Any[] =>
+  sdk === OLD_SDK_VERSION ? [{ code: 'irconv_tool_choice', message: `SDK ${sdk} drops tool_choice when it converts a request; rebuild the plugin with SDK ${SDK_VERSION} or later` }] : []
+
+/** What a plugin's converters and answers add to its summary. */
+function conversionSummary(p: MockPlugin): Any {
+  const converters = pluginConverters(p.key)
+  return {
+    converters,
+    inactive_converters: converters.filter((c) => c.state === 'inactive').length,
+    answer_modes: answerModes(p.manifest?.account_types),
+    sdk_version: sdkOf(p),
+    advisories: advisoriesOf(sdkOf(p))
+  }
+}
+
 function summary(p: MockPlugin): Any {
   const running = p.status === 'enabled' || p.status === 'upgrading'
   return {
+    ...conversionSummary(p),
     key: p.key,
     display_id: displayId(p.key),
     // Like the server (plugins.go): the manifest declares ui.settings.
@@ -930,6 +1084,7 @@ on('DELETE', '/plugins/:key', (req) => {
   if (p.status === 'enabled') return fail(409, 'conflict', 'disable the plugin before uninstalling it')
   plugins.delete(p.key)
   rollouts.delete(p.key)
+  setConverterPlugin(p.key, false, 'plugin_uninstalled')
   // CONTRACTS §14.3: accounts are kept (orphaned) unless purge_accounts=true.
   const purgeAccounts = req.query.purge_accounts === 'true'
   const deleted = uninstallPluginAccounts(p.key, purgeAccounts)
