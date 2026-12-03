@@ -90,7 +90,7 @@ func Manifest(key, version string) *manifest.Manifest {
 		AccountTypes: []manifest.AccountType{{
 			ID: "apikey", Label: manifest.LocalizedText{"en": "API key", "zh": "API 密钥"},
 			Form:      manifest.Form{Mode: "native", Component: "ApiKeyForm"},
-			Platforms: []manifest.AccountPlatform{{Platform: "p_" + key}},
+			Platforms: []manifest.AccountPlatform{{Platform: "p_" + key, Answer: manifest.AnswerPassthrough}},
 		}},
 		Hooks:           []manifest.Hook{{Point: "gateway.request", Order: 10, Needs: []string{"model", "prompt_text"}, TimeoutMs: 500}},
 		Database:        &manifest.Database{Migrations: "migrations/"},

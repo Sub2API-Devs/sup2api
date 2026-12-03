@@ -167,8 +167,8 @@ func apiEnv(t *testing.T) (*env, *apiUpstream, *fakePlatform, *fakePlatform) {
 	u := newAPIUpstream(t)
 	op, gp := apiPlatform(u), apiPlatform(u)
 	e := newEnv(t, func(e *env) {
-		e.addAccountType("openai", "apikey", op, manifest.AccountPlatform{Platform: "openai"})
-		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini"})
+		e.addAccountType("openai", "apikey", op, manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough})
+		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough})
 		e.accounts.addTyped(testGroup, 11, 99, "oai-11", "openai", "apikey")
 		e.accounts.addTyped(testGroup, 21, 99, "gem-21", "gemini", "apikey")
 		for _, m := range []string{"gpt-4o", "gpt-5", "text-embedding-3-small", "gemini-2.5-pro"} {
@@ -289,7 +289,7 @@ func TestMixedPluginTypesServeBuiltinEndpoint(t *testing.T) {
 		return openaiRoute(in)
 	}
 	e.addAccountType("relay", "relay_key", relay,
-		manifest.AccountPlatform{Platform: "anthropic"}, manifest.AccountPlatform{Platform: "openai"})
+		manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough})
 	e.accounts.addTyped(testGroup, 12, 100, "relay-12", "relay", "relay_key")
 
 	r := e.post("/v1/chat/completions", chatBody(false), bearer())

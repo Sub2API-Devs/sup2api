@@ -34,9 +34,14 @@ message GetInfoResponse {
   string plugin_key = 1;       // must equal manifest.key
   string version = 2;          // must equal manifest.version
   string sdk_version = 3;
-  int32 protocol_version = 4;  // must equal the host's supported protocol (2)
+  int32 protocol_version = 4;  // must equal the host's supported protocol (3)
   // Capability ids actually implemented, e.g. "platform.adapter.v1".
   repeated string capabilities = 5;
+  // The highest IR wire version the plugin's SDK speaks ("1.0"), for a
+  // plugin providing converters (platform.converter.v1). The host converts
+  // with the lower minor of the two (ConvertContext.ir_version); with
+  // another major the plugin's converters are not in effect.
+  string ir_version = 6;
 }
 
 message InitHostRequest {

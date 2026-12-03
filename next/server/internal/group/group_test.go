@@ -99,7 +99,7 @@ func (fakeRegistry) OnChange(func(core.Generation)) (cancel func()) { return fun
 func accountType(plugin, id string, platforms ...string) core.AccountTypeBinding {
 	b := core.AccountTypeBinding{Plugin: core.PluginInfo{Key: plugin}, Type: manifest.AccountType{ID: id}}
 	for _, p := range platforms {
-		b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: p})
+		b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: p, Answer: manifest.AnswerPassthrough})
 	}
 	return b
 }
