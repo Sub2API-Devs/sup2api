@@ -8,7 +8,7 @@ import (
 )
 
 // builtinProtocol is a built-in protocol, both sides of it: its requests
-// are parsed into and built from canonReq, its replies read into and
+// are parsed into and built from Request, its replies read into and
 // written from IR (CONVERT-MATRIX §3). It implements Inbound and Outbound.
 type builtinProtocol struct {
 	name  string

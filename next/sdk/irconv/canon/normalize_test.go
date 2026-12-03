@@ -104,6 +104,12 @@ func TestPairTools(t *testing.T) {
 			assistantMsg(3, "", "call_0", "call_0"), resultMsg(4, "call_0", "two"), resultMsg(5, "call_0", "three")},
 		want: "U(go) A(|call_0) T(call_0=one) A(|call_0_2,call_0_3) T(call_0_2=two) T(call_0_3=three)",
 	}, {
+		name: "a new id is none the client uses",
+		msgs: []Message{userMsg(0, "go"), assistantMsg(1, "", "call_0"), resultMsg(2, "call_0", "one"),
+			assistantMsg(3, "", "call_0", "call_0_2"), resultMsg(4, "call_0", "two"), resultMsg(5, "call_0_2", "its own"),
+			assistantMsg(6, "", "call_0_3"), resultMsg(7, "call_0_3", "later")},
+		want: "U(go) A(|call_0) T(call_0=one) A(|call_0_4,call_0_2) T(call_0_4=two) T(call_0_2=its own) A(|call_0_3) T(call_0_3=later)",
+	}, {
 		name: "a call without a name goes with its result",
 		msgs: []Message{userMsg(0, "go"), assistantMsg(1, "calling", "a", "n:"), resultMsg(2, "n", "N"), resultMsg(3, "a", "A"),
 			assistantMsg(4, "", "m:"), resultMsg(5, "m", "M")},

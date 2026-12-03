@@ -11,7 +11,7 @@ import (
 )
 
 // The request side of the conversions from Gemini generateContent clients
-// (CONVERT-MATRIX §9, §9.9): a parser into canonReq; the OpenAI builders
+// (CONVERT-MATRIX §9, §9.9): a parser into Request; the OpenAI builders
 // write it. Members are accepted in camelCase and snake_case, as proto JSON
 // does (§9).
 
@@ -45,7 +45,7 @@ func geminiObject(v any, path string) (jobject, error) {
 	return o, err
 }
 
-// geminiParser reads a Gemini generateContent request into a canonReq.
+// geminiParser reads a Gemini generateContent request into a Request.
 type geminiParser struct {
 	c *Request
 	l *losses

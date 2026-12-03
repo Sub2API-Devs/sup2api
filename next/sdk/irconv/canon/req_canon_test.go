@@ -9,7 +9,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// canonConvert runs the request side of a built-in canonReq pair.
+// canonConvert runs the request side of a built-in Request pair.
 func canonConvert(t *testing.T, from, to, body string, opt Options) (gjson.Result, respOpts, []string, error) {
 	t.Helper()
 	p, ok := assembled(from, to)

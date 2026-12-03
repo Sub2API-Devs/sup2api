@@ -7,7 +7,7 @@ import (
 
 // ---------------------------------------------------------------- parse
 
-// responsesParser reads an OpenAI responses request into a canonReq.
+// responsesParser reads an OpenAI responses request into a Request.
 type responsesParser struct {
 	c *Request
 	l *losses
@@ -412,7 +412,7 @@ func (p *responsesParser) callOutput(item jobject, path string) (Part, error) {
 // responsesMinOutput is the smallest max_output_tokens responses accepts.
 const responsesMinOutput = 16
 
-// responsesBuilder writes a canonReq as an OpenAI responses request.
+// responsesBuilder writes a Request as an OpenAI responses request.
 type responsesBuilder struct {
 	c     *Request
 	l     *losses

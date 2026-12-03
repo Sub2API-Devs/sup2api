@@ -13,7 +13,7 @@ import (
 
 // The request side of the conversions to Gemini generateContent
 // (CONVERT-MATRIX §9, §9.9): OpenAI chat and responses clients through
-// canonReq. gemini.generate and gemini.stream_generate take the same body;
+// Request. gemini.generate and gemini.stream_generate take the same body;
 // the endpoint decides streaming and the body carries no model.
 
 // thoughtSignatureBypass is the thoughtSignature Google documents for
@@ -71,7 +71,7 @@ type geminiContent struct {
 	Parts []jobject `json:"parts"`
 }
 
-// geminiBuilder writes a canonReq as a Gemini generateContent request.
+// geminiBuilder writes a Request as a Gemini generateContent request.
 type geminiBuilder struct {
 	c        *Request
 	opt      buildOpts
@@ -103,7 +103,7 @@ func buildGeminiRequest(c *Request, opt buildOpts, l *losses) (any, error) {
 }
 
 // ownSignatures leaves on the parts only the signatures this request's
-// account issued (canonPart.signedBy, CONVERT-MATRIX §9.10): only that
+// account issued (Part.signedBy, CONVERT-MATRIX §9.10): only that
 // account can read them. One of another account or family, or any on the
 // retry after Gemini rejected one (NoSignatureReplay), is dropped; signTurn
 // then writes the bypass.

@@ -10,7 +10,7 @@ import (
 
 // The request conversions between OpenAI chat, OpenAI responses and
 // Anthropic messages (CONVERT-MATRIX §9) share one protocol-neutral request
-// form: a parser per client protocol reads the body into a canonReq, a
+// form: a parser per client protocol reads the body into a Request, a
 // builder per upstream protocol writes it out. Every element keeps its
 // client path, so whichever side cannot express it records the Loss there.
 //
@@ -23,14 +23,14 @@ import (
 //     client's path.
 //   - A builder takes what its protocol expresses. Scalar parameters are
 //     recorded with param: the ones of IR v1 in the typed fields of
-//     canonReq (sampling, service, reasoningSummary), the rest in ext
+//     Request (sampling, service, reasoningSummary), the rest in ext
 //     under the client's platform. A builder takes the ones it knows and
 //     every param left over is an "other" loss.
 //
 // The form follows IR v1 (the Request of sub2api.ir.v1): what the wire
 // format types, this form names.
 
-// canonReq is a client request in the protocol-neutral form.
+// Request is a client request in the protocol-neutral form.
 type Request struct {
 	// platform is the platform of the client protocol (platformOpenAI,
 	// ...), set by the parser: the family of ext and of the signatures and
@@ -87,7 +87,7 @@ type ReplyOptions struct {
 	LegacyFunctions bool
 }
 
-// canonParam is a scalar request member under its neutral name (the OpenAI
+// Param is a scalar request member under its neutral name (the OpenAI
 // one where both exist), with the client path it came from.
 type Param struct {
 	Name, Path string
@@ -95,7 +95,7 @@ type Param struct {
 	taken      bool
 }
 
-// canonSampling are the sampling parameters of IR v1, each nil when the
+// Sampling are the sampling parameters of IR v1, each nil when the
 // client gave none. Values stay as decoded (json.Number, bool, a list of
 // strings for stop), so a builder writes a number as the client wrote it.
 type Sampling struct {
@@ -105,12 +105,12 @@ type Sampling struct {
 	ParallelToolCalls                 *Param
 }
 
-// canonService are the service parameters of IR v1.
+// Service are the service parameters of IR v1.
 type Service struct {
 	Tier, CacheKey, SafetyIdentifier *Param
 }
 
-// canonExt is a member outside IR v1, kept under the platform whose client
+// Ext is a member outside IR v1, kept under the platform whose client
 // sent it. Its name is the client's member name.
 type Ext struct {
 	Platform string
@@ -200,7 +200,7 @@ func (c *Request) lastIsTurn() bool {
 	return n > 0 && c.Msgs[n-1].Role == RoleAssistant && c.LastIsTurn
 }
 
-// Message roles of a canonMsg. System and developer keep the client's
+// Message roles of a Message. System and developer keep the client's
 // name; a roleTool message holds exactly one tool result part.
 const (
 	RoleSystem    = "system"
@@ -210,7 +210,7 @@ const (
 	RoleTool      = "tool"
 )
 
-// canonMsg is one conversation message.
+// Message is one conversation message.
 type Message struct {
 	Role  string
 	Path  string
@@ -223,7 +223,7 @@ type Message struct {
 
 func (m Message) isSystem() bool { return m.Role == RoleSystem || m.Role == RoleDeveloper }
 
-// partKind is the kind of a canonPart.
+// partKind is the kind of a Part.
 type PartKind uint8
 
 const (
@@ -239,7 +239,7 @@ const (
 	PartThinking
 )
 
-// canonPart is one content part of a message. Only the fields of its kind
+// Part is one content part of a message. Only the fields of its kind
 // are set.
 type Part struct {
 	Kind PartKind
@@ -289,13 +289,13 @@ type Part struct {
 	GTS1 string
 }
 
-// canonCall is a tool call: Args is JSON for a function, the free-form
+// Call is a tool call: Args is JSON for a function, the free-form
 // input for a custom tool.
 type Call struct {
 	ID, Name, Kind, Args string
 }
 
-// canonResult is a tool result: text, image and file parts.
+// Result is a tool result: text, image and file parts.
 type Result struct {
 	ID      string
 	Parts   []Part
@@ -309,7 +309,7 @@ type Result struct {
 	Unanswering bool
 }
 
-// canonFormat is the requested output format.
+// Format is the requested output format.
 type Format struct {
 	Path              string
 	Type              string // text | json_object | json_schema
@@ -319,7 +319,7 @@ type Format struct {
 	Strict *bool
 }
 
-// canonReasoning is the requested reasoning.
+// Reasoning is the requested reasoning.
 type Reasoning struct {
 	Path string
 	// effort is an OpenAI effort: none, minimal, low, medium, high, xhigh.
@@ -330,7 +330,7 @@ type Reasoning struct {
 	Budget int64
 }
 
-// canonTool is a tool definition.
+// Tool is a tool definition.
 type Tool struct {
 	Path              string
 	Kind              string // function | custom | web_search
@@ -345,7 +345,7 @@ type Tool struct {
 	Location map[string]any
 }
 
-// canonChoice is a tool choice.
+// Choice is a tool choice.
 type Choice struct {
 	Path string
 	Mode string // auto | none | required | tool | allowed
@@ -411,7 +411,7 @@ func leaveOut(c *Request, l *losses) {
 		for _, p := range m.Parts {
 			if p.SigPath != "" {
 				l.add(LossReasoning, p.SigPath)
-				p.Signature, p.SigPath = "", ""
+				p.Signature, p.SigPath, p.SignedBy = "", "", Signer{}
 			}
 			if p.Kind == PartThinking {
 				l.add(LossReasoning, p.Path)

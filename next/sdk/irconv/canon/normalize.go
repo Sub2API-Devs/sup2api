@@ -89,8 +89,15 @@ func dropEmptyTurns(c *Request, _ *losses) {
 //   - a call id used before in the conversation gets a new one, with its
 //     results: ids are unique upstream.
 func pairTools(c *Request, l *losses) {
-	p := toolPairer{l: l, seen: map[string]int{}}
+	p := toolPairer{l: l, seen: map[string]int{}, ids: map[string]bool{}}
 	msgs := c.Msgs
+	for _, m := range msgs {
+		for _, part := range m.Parts {
+			if part.Kind == PartToolCall {
+				p.ids[part.Call.ID] = true
+			}
+		}
+	}
 	for i := 0; i < len(msgs); {
 		if msgs[i].Role != RoleAssistant {
 			p.out = append(p.out, p.unanswering(msgs[i])...)
@@ -116,6 +123,9 @@ type toolPairer struct {
 	out []Message
 	// seen counts the calls of each id so far.
 	seen map[string]int
+	// ids are the call ids of the conversation, the client's and the new
+	// ones: a new id is none of them.
+	ids map[string]bool
 }
 
 // pendingAnswer is a call of the turn being paired and its result.
@@ -198,10 +208,21 @@ func (p *toolPairer) call(part *Part) *pendingAnswer {
 	p.seen[a.clientID]++
 	if n := p.seen[a.clientID]; n > 1 {
 		call := *part.Call
-		call.ID = a.clientID + "_" + strconv.Itoa(n)
+		call.ID = p.newID(a.clientID, n)
 		part.Call, a.id = &call, call.ID
 	}
 	return a
+}
+
+// newID is the id of the nth call of an id: "<id>_<n>", or with the next
+// number no call of the conversation has.
+func (p *toolPairer) newID(id string, n int) string {
+	for ; ; n++ {
+		if next := id + "_" + strconv.Itoa(n); !p.ids[next] {
+			p.ids[next] = true
+			return next
+		}
+	}
 }
 
 // renamed is the result message m answering the call id.
