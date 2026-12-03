@@ -1,0 +1,9 @@
+{
+  "note": "A user message with text and one inline PNG.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

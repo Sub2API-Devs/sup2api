@@ -1,0 +1,35 @@
+{
+  "note": "A tool call in the history whose id is 125 characters and whose reasoning signature is 6000: what a client replays after an upstream that issues long ids, and what gts1-wrapped values look like.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "reasoning"
+      ]
+    },
+    {
+      "pair": "openai.chat~*",
+      "want": []
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "*~openai.chat",
+      "check": "validate",
+      "rules": [
+        "call_id_length"
+      ],
+      "reason": "Call ids go upstream as the client sent them; chat completions rejects a tool_call id over 40 characters.",
+      "lifts": "P5 signature round trip (safeCallIDs / unsign of wrapped ids); the design gives no length rule for ids sent to an OpenAI upstream yet, P5 has to add one"
+    },
+    {
+      "pair": "*~openai.responses",
+      "check": "validate",
+      "rules": [
+        "call_id_length"
+      ],
+      "reason": "Call ids go upstream as the client sent them; responses rejects a call_id over 64 characters.",
+      "lifts": "P5 signature round trip (safeCallIDs / unsign of wrapped ids); the design gives no length rule for ids sent to an OpenAI upstream yet, P5 has to add one"
+    }
+  ]
+}

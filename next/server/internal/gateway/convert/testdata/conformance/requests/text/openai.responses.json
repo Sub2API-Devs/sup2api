@@ -1,0 +1,10 @@
+{
+  "model": "client-model",
+  "input": [
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ],
+  "max_output_tokens": 64
+}

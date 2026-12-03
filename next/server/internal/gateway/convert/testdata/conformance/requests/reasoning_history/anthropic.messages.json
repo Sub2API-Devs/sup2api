@@ -1,0 +1,32 @@
+{
+  "model": "client-model",
+  "max_tokens": 16000,
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 2+2?"
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "Simple sum.",
+          "signature": "EqQBCkYIAxgCKkBsignature"
+        },
+        {
+          "type": "text",
+          "text": "4."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "Times 3?"
+    }
+  ],
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 8192
+  }
+}

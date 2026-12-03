@@ -1,0 +1,85 @@
+{
+  "model": "client-model",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Weather in Paris, then the local time."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_w1",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\":\"Paris\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "18C, cloudy"
+    },
+    {
+      "role": "assistant",
+      "content": "18C. Now the time.",
+      "tool_calls": [
+        {
+          "id": "call_t1",
+          "type": "function",
+          "function": {
+            "name": "get_time",
+            "arguments": "{\"tz\":\"Europe/Paris\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_t1",
+      "content": "14:05"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Current weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_time",
+        "description": "Current time",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tz"
+          ]
+        }
+      }
+    }
+  ]
+}

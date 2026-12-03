@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Once upon a"}]},"index":0}],"modelVersion":"up-model","responseId":"gemconf1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":" time there"}]},"index":0,"finishReason":"MAX_TOKENS"}],"modelVersion":"up-model","responseId":"gemconf1","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":16,"totalTokenCount":26}}
+

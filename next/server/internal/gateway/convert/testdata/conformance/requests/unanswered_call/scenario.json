@@ -1,0 +1,38 @@
+{
+  "note": "A tool call the client never answered: the user moved on instead.",
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "*~openai.chat",
+      "check": "validate",
+      "rules": [
+        "chat_unanswered_call"
+      ],
+      "reason": "The chat builder writes an unanswered tool call as it is; the upstream wants a tool message for every tool_call.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4): a synthetic result is added"
+    },
+    {
+      "pair": "*~openai.responses",
+      "check": "validate",
+      "rules": [
+        "responses_unanswered_call"
+      ],
+      "reason": "The responses builder (and the hand-written chat -> responses converter) writes an unanswered function_call as it is; the upstream wants an output item for every call.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4): a synthetic result is added"
+    },
+    {
+      "pair": "*~anthropic.messages",
+      "check": "losses",
+      "today": [
+        "tool"
+      ],
+      "reason": "The Anthropic builder drops an unanswered tool call (a tool loss) instead of answering it with a synthetic result, which loses nothing.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4): a synthetic is_error result is added"
+    }
+  ]
+}
