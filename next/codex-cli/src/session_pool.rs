@@ -689,12 +689,8 @@ impl SessionPool {
         }
 
         // Update JSON body fields (`prompt_cache_key`, `client_metadata`, nested `x-codex-turn-metadata`).
-        let Some(ref mut doc) = doc_opt else {
-            return None;
-        };
-        let Some(obj) = doc.as_object_mut() else {
-            return None;
-        };
+        let doc = doc_opt.as_mut()?;
+        let obj = doc.as_object_mut()?;
         let mut body_changed = false;
 
         if cfg.pool_size > 0 {
