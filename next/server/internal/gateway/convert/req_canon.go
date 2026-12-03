@@ -13,37 +13,54 @@ import (
 // builder per upstream protocol writes it out. Every element keeps its
 // client path, so whichever side cannot express it records the Loss there.
 //
-//   - A parser maps what at least one target can express, records a Loss
-//     for what none can (unknown members, hosted tools, reasoning history,
-//     ...), and fails with RequestError when the request cannot be
-//     expressed at all.
-//   - A builder takes what its protocol expresses. Scalar parameters live
-//     in canonReq.params: a builder takes the ones it knows and every param
-//     left over is an "other" loss.
+//   - A parser only reads: it maps what the request form can hold, records
+//     a Loss for what it cannot (unknown members, hosted tools, ...), and
+//     fails with RequestError when the request cannot be expressed at all.
+//     Reasoning history is read too (partThinking); what becomes of it is
+//     not the parser's to decide.
+//   - leaveOut then takes out what no built-in builder writes yet, at the
+//     client's path.
+//   - A builder takes what its protocol expresses. Scalar parameters are
+//     recorded with param: the ones of IR v1 in the typed fields of
+//     canonReq (sampling, service, reasoningSummary), the rest in ext
+//     under the client's platform. A builder takes the ones it knows and
+//     every param left over is an "other" loss.
 //
-// Reasoning history never crosses protocols (§3.2): parsers drop it.
+// The form follows IR v1 (the Request of sub2api.ir.v1): what the wire
+// format types, this form names.
 
 // canonReq is a client request in the protocol-neutral form.
 type canonReq struct {
-	model  string
-	stream bool
+	// platform is the platform of the client protocol (platformOpenAI,
+	// ...), set by the parser: the family of ext and of the signatures and
+	// sealed reasoning the client sent back.
+	platform string
+	model    string
+	stream   bool
 	// maxTokens is the client's output limit (0: none) given at maxPath.
 	maxTokens int64
 	maxPath   string
 	// system is the system prompt outside the conversation (Anthropic
 	// system, Responses instructions); system and developer messages in the
 	// conversation stay in msgs.
-	system    []canonPart
-	msgs      []canonMsg
-	params    []canonParam
+	system   []canonPart
+	msgs     []canonMsg
+	sampling canonSampling
+	service  canonService
+	// ext are the scalar members IR v1 does not type, as the client gave
+	// them, each under the client's platform.
+	ext       []canonExt
 	format    *canonFormat
 	reasoning *canonReasoning
-	// thinkingOff is the path where the client explicitly turned reasoning
+	// reasoningSummary is the reasoning summary the client asked to see
+	// (auto, concise, detailed), with or without an effort.
+	reasoningSummary *canonParam
+	// reasoningOff is the path where the client explicitly turned reasoning
 	// off (Anthropic thinking.type disabled) without asking for an effort;
 	// only a builder that can switch thinking off (Gemini) reads it.
-	thinkingOff string
-	tools       []canonTool
-	choice      *canonChoice
+	reasoningOff string
+	tools        []canonTool
+	choice       *canonChoice
 	// resp carries what the response side needs (includeUsage,
 	// legacyFunctions); builders add theirs.
 	resp respOpts
@@ -57,15 +74,82 @@ type canonParam struct {
 	taken      bool
 }
 
-// param records a scalar member for the builders.
+// canonSampling are the sampling parameters of IR v1, each nil when the
+// client gave none. Values stay as decoded (json.Number, bool, a list of
+// strings for stop), so a builder writes a number as the client wrote it.
+type canonSampling struct {
+	temperature, topP, topK           *canonParam
+	stop, seed                        *canonParam
+	presencePenalty, frequencyPenalty *canonParam
+	parallelToolCalls                 *canonParam
+}
+
+// canonService are the service parameters of IR v1.
+type canonService struct {
+	tier, cacheKey, safetyIdentifier *canonParam
+}
+
+// canonExt is a member outside IR v1, kept under the platform whose client
+// sent it. Its name is the client's member name.
+type canonExt struct {
+	platform string
+	canonParam
+}
+
+// typedParams are the names of the params with a field of their own.
+var typedParams = []string{"temperature", "top_p", "top_k", "stop", "seed", "presence_penalty", "frequency_penalty",
+	"parallel_tool_calls", "service_tier", "prompt_cache_key", "safety_identifier", "reasoning_summary"}
+
+// typed returns the field of the param called name, nil for an ext.
+func (c *canonReq) typed(name string) **canonParam {
+	switch name {
+	case "temperature":
+		return &c.sampling.temperature
+	case "top_p":
+		return &c.sampling.topP
+	case "top_k":
+		return &c.sampling.topK
+	case "stop":
+		return &c.sampling.stop
+	case "seed":
+		return &c.sampling.seed
+	case "presence_penalty":
+		return &c.sampling.presencePenalty
+	case "frequency_penalty":
+		return &c.sampling.frequencyPenalty
+	case "parallel_tool_calls":
+		return &c.sampling.parallelToolCalls
+	case "service_tier":
+		return &c.service.tier
+	case "prompt_cache_key":
+		return &c.service.cacheKey
+	case "safety_identifier":
+		return &c.service.safetyIdentifier
+	case "reasoning_summary":
+		return &c.reasoningSummary
+	}
+	return nil
+}
+
+// param records a scalar member for the builders under its neutral name: in
+// its typed field, or in ext when it has none or the client gave it twice.
 func (c *canonReq) param(name, path string, v any) {
-	c.params = append(c.params, canonParam{name: name, path: path, value: v})
+	p := canonParam{name: name, path: path, value: v}
+	if f := c.typed(name); f != nil && *f == nil {
+		*f = &p
+		return
+	}
+	c.ext = append(c.ext, canonExt{platform: c.platform, canonParam: p})
 }
 
 // take hands a param to the builder that expresses it.
 func (c *canonReq) take(name string) (canonParam, bool) {
-	for i := range c.params {
-		if p := &c.params[i]; p.name == name && !p.taken {
+	if f := c.typed(name); f != nil && *f != nil && !(*f).taken {
+		(*f).taken = true
+		return **f, true
+	}
+	for i := range c.ext {
+		if p := &c.ext[i].canonParam; p.name == name && !p.taken {
 			p.taken = true
 			return *p, true
 		}
@@ -75,11 +159,24 @@ func (c *canonReq) take(name string) (canonParam, bool) {
 
 // dropUntaken records every param no builder took as an "other" loss.
 func (c *canonReq) dropUntaken(l *losses) {
-	for _, p := range c.params {
-		if !p.taken {
+	for _, name := range typedParams {
+		if p := *c.typed(name); p != nil && !p.taken {
 			l.add(LossOther, p.path)
 		}
 	}
+	for _, e := range c.ext {
+		if !e.taken {
+			l.add(LossOther, e.path)
+		}
+	}
+}
+
+// lastIsTurn reports a conversation that ends with an assistant message the
+// client means as a finished turn (OpenAI), not as the start of the reply
+// for the model to continue (a prefill: Anthropic, Gemini).
+func (c *canonReq) lastIsTurn() bool {
+	n := len(c.msgs)
+	return n > 0 && c.msgs[n-1].role == roleAssistant && c.platform == platformOpenAI
 }
 
 // Message roles of a canonMsg. System and developer keep the client's
@@ -111,6 +208,10 @@ const (
 	partFile
 	partToolCall
 	partToolResult
+	// partThinking is reasoning history: the text the model showed (text),
+	// its signature (signature) or reasoning only its upstream can read
+	// (sealed), any of them alone.
+	partThinking
 )
 
 // canonPart is one content part of a message. Only the fields of its kind
@@ -136,11 +237,22 @@ type canonPart struct {
 	declaredType string
 	call         *canonCall
 	result       *canonResult
-	// signature is an upstream reasoning signature restored for an
-	// assistant text or tool call part (a Gemini thoughtSignature); empty
-	// when the client sent none the parser could restore. A builder that
-	// carries signatures writes it on the part instead of a bypass.
+	// signature is an upstream reasoning signature of an assistant text,
+	// tool call or thinking part, as the upstream issued it (a Gemini
+	// thoughtSignature, an Anthropic thinking signature): the one the
+	// client sent back (with sigPath), or one a builder restored from a
+	// gts1 value. A builder that carries signatures writes it on the part
+	// instead of a bypass.
 	signature string
+	// sigPath is where the client gave signature, when that is not path
+	// (a Gemini part's thoughtSignature); a signature left out is a loss
+	// there.
+	sigPath string
+	// sealed is the sealed reasoning of a partThinking as the client sent
+	// it back (an Anthropic redacted_thinking block, a Responses reasoning
+	// item); sealedBy the platform that sealed it.
+	sealed   json.RawMessage
+	sealedBy string
 	// gts1 is the gts1 signature of the Anthropic thinking block the
 	// client placed this part's signature in (CONVERT-MATRIX §9.10),
 	// unchecked; a Gemini builder replays it under its binding.
@@ -160,6 +272,10 @@ type canonResult struct {
 	isError bool
 	// errorPath is where the client marked the result an error.
 	errorPath string
+	// unanswering marks a Gemini functionResponse that answers no call of
+	// the conversation: Gemini pairs responses with calls by name and
+	// order, so such a result has no call id to stand on.
+	unanswering bool
 }
 
 // canonFormat is the requested output format.
@@ -251,6 +367,7 @@ func canonRequest(parse canonParse, build canonBuild) requestFunc {
 		c, err := parse(body, l)
 		var out any
 		if err == nil {
+			leaveOut(c, l)
 			out, err = build(c, opt, l)
 		}
 		if err != nil {
@@ -265,6 +382,52 @@ func canonRequest(parse canonParse, build canonBuild) requestFunc {
 		c.resp.signatureBinding = opt.SignatureBinding
 		return b, c.resp, nil
 	}
+}
+
+// leaveOut takes out of a parsed request what no built-in builder writes,
+// each as the loss it is at the client's path:
+//
+//   - reasoning history (thinking parts, and the signatures the client sent
+//     back on other parts): reasoning state does not cross platforms
+//     (CONVERT-MATRIX §3.2), and no built-in pair stays within one with an
+//     upstream that takes it back. A message that was reasoning only goes
+//     with it;
+//   - a Gemini functionResponse that answers no call: a tool loss.
+//
+// The parsed request itself, before this, is the whole of what the client
+// sent: that is what goes out on the wire format. A builder that can write
+// one of these (a signature under its own binding, an orphan result as
+// text) takes over its case from here.
+func leaveOut(c *canonReq, l *losses) {
+	msgs := make([]canonMsg, 0, len(c.msgs))
+	for _, m := range c.msgs {
+		kept := make([]canonPart, 0, len(m.parts))
+		for _, p := range m.parts {
+			if p.sigPath != "" {
+				l.add(LossReasoning, p.sigPath)
+				p.signature, p.sigPath = "", ""
+			}
+			switch {
+			case p.kind == partThinking:
+				l.add(LossReasoning, p.path)
+			case p.kind == partToolResult && p.result.unanswering:
+				l.add(LossTool, p.path)
+			default:
+				kept = append(kept, p)
+			}
+		}
+		if len(kept) == 0 && len(m.parts) > 0 {
+			continue
+		}
+		m.parts = kept
+		msgs = append(msgs, m)
+	}
+	c.msgs = msgs
+}
+
+// thinkingPart is a part of reasoning history at path.
+func thinkingPart(path, text, signature string) canonPart {
+	return canonPart{kind: partThinking, path: path, text: text, signature: signature}
 }
 
 // asRequestError wraps a conversion failure as RequestError.

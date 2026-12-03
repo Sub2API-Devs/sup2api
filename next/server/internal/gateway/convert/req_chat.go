@@ -21,7 +21,7 @@ func parseChatRequest(body []byte, l *losses) (*canonReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &chatParser{c: &canonReq{}, l: l}
+	p := &chatParser{c: &canonReq{platform: platformOpenAI}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
@@ -424,11 +424,14 @@ func (p *chatParser) file(v any, path string, part *canonPart) error {
 }
 
 // assistant reads an assistant message: content, refusal, tool calls and
-// the legacy function_call. Reasoning history is dropped.
+// the legacy function_call. The reasoning chat-compatible upstreams put in
+// reasoning_content or reasoning comes first, as thinking parts.
 func (p *chatParser) assistant(msg jobject, path string, index int) ([]canonPart, error) {
+	var thinking []canonPart
 	for _, k := range []string{"reasoning_content", "reasoning"} {
-		if _, ok := msg[k]; ok && !isEmpty(msg[k]) {
-			p.l.add(LossReasoning, path+"."+k)
+		if v, ok := msg[k]; ok && !isEmpty(v) {
+			text, _ := v.(string)
+			thinking = append(thinking, thinkingPart(path+"."+k, text, ""))
 		}
 		delete(msg, k)
 	}
@@ -436,6 +439,9 @@ func (p *chatParser) assistant(msg jobject, path string, index int) ([]canonPart
 	parts, err := p.content(msg["content"], path+".content")
 	if err != nil {
 		return nil, err
+	}
+	if len(thinking) > 0 {
+		parts = append(thinking, parts...)
 	}
 	if r, ok := msg["refusal"]; ok {
 		s, err := jstr(r, path+".refusal")

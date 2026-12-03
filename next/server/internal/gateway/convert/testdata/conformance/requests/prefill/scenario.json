@@ -1,5 +1,8 @@
 {
   "note": "The conversation ends with an assistant message. For an Anthropic client that is a prefill the model continues; for the other clients it is a finished turn (IR v1 last_is_turn).",
+  "contains": [
+    "List two colors as a JSON array."
+  ],
   "losses": [
     {
       "pair": "*",

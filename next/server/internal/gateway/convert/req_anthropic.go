@@ -660,7 +660,7 @@ func parseAnthropicRequest(body []byte, l *losses) (*canonReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &anthropicParser{c: &canonReq{}, l: l}
+	p := &anthropicParser{c: &canonReq{platform: platformAnthropic}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
@@ -718,9 +718,14 @@ func (p *anthropicParser) metadata(v any) error {
 	if err != nil {
 		return err
 	}
-	keepOther(o, "metadata", p.l, "user_id")
-	if u, ok := o["user_id"]; ok {
-		return p.c.stringParam("user", "metadata.user_id", u)
+	for _, k := range members(o) {
+		path := "metadata." + k
+		if k != "user_id" {
+			// Only an Anthropic upstream takes the rest.
+			p.c.param(path, path, o[k])
+		} else if err := p.c.stringParam("user", path, o[k]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -740,7 +745,7 @@ func (p *anthropicParser) serviceTier(v any) error {
 
 // thinking reads the thinking configuration as an effort, keeping an
 // enabled budget for builders taking tokens and a disabled one as
-// thinkingOff; an explicit output_config.effort wins (outputConfig).
+// reasoningOff; an explicit output_config.effort wins (outputConfig).
 func (p *anthropicParser) thinking(v any) error {
 	o, err := jobj(v, "thinking")
 	if err != nil {
@@ -759,7 +764,7 @@ func (p *anthropicParser) thinking(v any) error {
 		effort = "medium"
 	case "disabled":
 		if p.c.reasoning == nil {
-			p.c.thinkingOff = "thinking"
+			p.c.reasoningOff = "thinking"
 		}
 		return nil
 	default:
@@ -966,6 +971,9 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 		return []canonPart{textPart(s, path)}, err
 	}
 	var parts []canonPart
+	// thinking holds the reasoning history by the number of parts read
+	// before it: the placer below only knows the parts Gemini has.
+	thinking := map[int][]canonPart{}
 	var sigs gts1Placer
 	for i, bv := range list {
 		bp := jpos(path, i)
@@ -983,6 +991,10 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 		if !ok {
 			continue
 		}
+		if part.kind == partThinking {
+			thinking[len(parts)] = append(thinking[len(parts)], part)
+			continue
+		}
 		if cc, ok := o["cache_control"]; ok {
 			part.cache = &canonParam{name: "cache_control", path: bp + ".cache_control", value: cc}
 		}
@@ -990,7 +1002,20 @@ func (p *anthropicParser) content(v any, path string) ([]canonPart, error) {
 		sigs.placed(parts)
 	}
 	sigs.end(parts)
-	return parts, nil
+	return interleave(parts, thinking), nil
+}
+
+// interleave puts the parts of before back where they stood: before[i]
+// ahead of parts[i], before[len(parts)] at the end.
+func interleave(parts []canonPart, before map[int][]canonPart) []canonPart {
+	if len(before) == 0 {
+		return parts
+	}
+	var out []canonPart
+	for i, p := range parts {
+		out = append(append(out, before[i]...), p)
+	}
+	return append(out, before[len(parts)]...)
 }
 
 // gts1Placer puts the gts1 signatures of empty thinking blocks on the
@@ -1092,9 +1117,13 @@ func (p *anthropicParser) block(o jobject, path string) (canonPart, bool, error)
 		return p.toolUse(o, path)
 	case typ == "tool_result":
 		return p.toolResult(o, path)
-	case typ == "thinking" || typ == "redacted_thinking":
-		p.l.add(LossReasoning, path)
-		return part, false, nil
+	case typ == "thinking":
+		text, _ := o["thinking"].(string)
+		sig, _ := o["signature"].(string)
+		return thinkingPart(path, text, sig), true, nil
+	case typ == "redacted_thinking":
+		part.kind, part.sealed, part.sealedBy = partThinking, json.RawMessage(compactValue(o)), platformAnthropic
+		return part, true, nil
 	case isServerToolBlock(typ):
 		p.l.add(LossTool, path)
 		return part, false, nil

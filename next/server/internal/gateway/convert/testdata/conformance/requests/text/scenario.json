@@ -1,5 +1,8 @@
 {
   "note": "One user message and an output limit.",
+  "contains": [
+    "Say hello."
+  ],
   "losses": [
     {
       "pair": "*",

@@ -1,6 +1,9 @@
 package convert
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // ---------------------------------------------------------------- parse
 
@@ -23,7 +26,7 @@ func parseResponsesRequest(body []byte, l *losses) (*canonReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &responsesParser{c: &canonReq{}, l: l}
+	p := &responsesParser{c: &canonReq{platform: platformOpenAI}, l: l}
 	for _, k := range members(in) {
 		if err := p.member(k, in[k]); err != nil {
 			return nil, err
@@ -80,8 +83,9 @@ func (p *responsesParser) member(k string, v any) (err error) {
 			p.l.add(LossOther, k)
 		}
 	case "include":
+		// Only a Responses upstream takes it.
 		if !isEmpty(v) {
-			p.l.add(LossOther, k)
+			c.param(k, k, v)
 		}
 	case "reasoning":
 		err = p.reasoning(v)
@@ -250,13 +254,36 @@ func (p *responsesParser) item(item jobject, path string) (*canonMsg, error) {
 		part, err := p.callOutput(item, path)
 		return &canonMsg{role: roleTool, path: path, parts: []canonPart{part}}, err
 	case "reasoning":
-		p.l.add(LossReasoning, path)
+		return &canonMsg{role: roleAssistant, path: path, parts: []canonPart{reasoningItem(item, path)}}, nil
 	case "item_reference":
 		return nil, cfail(path, "a stored item cannot be converted")
 	default:
 		p.l.add(responsesItemLoss(typ), path)
 	}
 	return nil, nil
+}
+
+// reasoningItem reads a reasoning item as a thinking part: its summary and
+// content texts, and the item itself as sealed reasoning when it carries
+// encrypted_content (only the upstream that issued it reads that).
+func reasoningItem(item jobject, path string) canonPart {
+	part := thinkingPart(path, "", "")
+	var texts []string
+	for _, k := range []string{"summary", "content"} {
+		list, _ := item[k].([]any)
+		for _, x := range list {
+			if o, _ := x.(jobject); o != nil {
+				if s, _ := o["text"].(string); s != "" {
+					texts = append(texts, s)
+				}
+			}
+		}
+	}
+	part.text = strings.Join(texts, "\n\n")
+	if s, _ := item["encrypted_content"].(string); s != "" {
+		part.sealed, part.sealedBy = json.RawMessage(compactValue(item)), platformOpenAI
+	}
+	return part
 }
 
 // responsesItemLoss classifies an input item no target carries: the calls

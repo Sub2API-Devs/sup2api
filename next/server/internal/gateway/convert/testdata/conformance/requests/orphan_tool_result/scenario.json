@@ -1,5 +1,12 @@
 {
   "note": "A tool result whose call is no longer in the history (the client trimmed the assistant turn down to its text).",
+  "contains": [
+    "Weather in Paris?",
+    "Let me check.",
+    "18C, cloudy",
+    "18C and cloudy.",
+    "And tomorrow?"
+  ],
   "losses": [
     {
       "pair": "*",
@@ -49,8 +56,26 @@
       "today": [
         "tool"
       ],
-      "reason": "The Gemini parser drops a functionResponse that follows no functionCall as a tool loss, before any builder sees it.",
-      "lifts": "P2 request IR (the parser keeps it) and P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
+      "reason": "A Gemini functionResponse that follows no functionCall is kept in the parsed request (IR), and left out before the builders as the tool loss it always was (leaveOut): Gemini pairs responses with calls by name, so the result has no call id a target could stand it on.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
+    },
+    {
+      "pair": "openai.*~anthropic.messages",
+      "check": "contains",
+      "missing": [
+        "18C, cloudy"
+      ],
+      "reason": "The Anthropic builder drops an orphan result, content and all.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
+    },
+    {
+      "pair": "gemini.*~*",
+      "check": "contains",
+      "missing": [
+        "18C, cloudy"
+      ],
+      "reason": "The orphan functionResponse of a Gemini client is left out before the builders, content and all.",
+      "lifts": "P4 normalize (design #14 sup2api §2.4). An orphan result is to become text at its place, an other loss, for every target; the design states it for Gemini and Anthropic, P4 has to settle it for chat and responses too."
     }
   ]
 }

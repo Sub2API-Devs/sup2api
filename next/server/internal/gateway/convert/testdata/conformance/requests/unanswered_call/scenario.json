@@ -1,5 +1,10 @@
 {
   "note": "A tool call the client never answered: the user moved on instead.",
+  "contains": [
+    "Weather in Paris?",
+    "Never mind, just say hello.",
+    "get_weather"
+  ],
   "losses": [
     {
       "pair": "*",
