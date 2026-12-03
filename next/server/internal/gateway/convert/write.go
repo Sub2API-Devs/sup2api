@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// sink is the protocol half of a Writer: writerBase drives it with a
+// sink is the protocol half of an eventWriter: writerBase drives it with a
 // normalized delta stream (started before any block, blocks sequential and
 // stopped before the finish) and keeps the accumulated reply in m.
 type sink interface {
@@ -44,10 +44,10 @@ func (e *StreamError) Error() string { return "stream ended with an error: " + e
 // Unwrap gives the upstream error, so errors.As finds *UpstreamError too.
 func (e *StreamError) Unwrap() error { return &e.UpstreamError }
 
-// failer is a Writer that reports the error event it wrote, nil when none.
+// failer is an eventWriter that reports the error event it wrote, nil when none.
 type failer interface{ failed() *UpstreamError }
 
-// answerer is a Writer that reports whether it wrote content: a block or
+// answerer is an eventWriter that reports whether it wrote content: a block or
 // the reply's finish (HeadReporter).
 type answerer interface{ answered() bool }
 
@@ -60,7 +60,7 @@ type writerCaps struct {
 	images, citations bool
 }
 
-// writerBase implements Writer around a sink: lifecycle, accumulation,
+// writerBase implements eventWriter around a sink: lifecycle, accumulation,
 // header defaults and the response losses every writer shares.
 type writerBase struct {
 	sink    sink

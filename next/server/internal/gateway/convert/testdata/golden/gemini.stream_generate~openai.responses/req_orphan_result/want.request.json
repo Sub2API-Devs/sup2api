@@ -55,6 +55,7 @@
   ],
   "model": "gpt-5",
   "store": false,
+  "stream": true,
   "tools": [
     {
       "description": "Current weather",

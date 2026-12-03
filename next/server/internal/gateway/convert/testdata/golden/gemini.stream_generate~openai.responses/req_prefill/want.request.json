@@ -23,5 +23,6 @@
     }
   ],
   "model": "gpt-5",
-  "store": false
+  "store": false,
+  "stream": true
 }

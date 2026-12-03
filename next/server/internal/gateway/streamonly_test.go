@@ -413,7 +413,7 @@ func relayPlatform(t *testing.T) manifest.Platform {
 // collected answer is converted back to chat JSON.
 func TestStreamOnlyConvertedRoute(t *testing.T) {
 	up := newResponsesUpstream(t)
-	e := newEnv(t, func(e *env) { e.conv = convert.NewRegistry(chatToRelay{}) })
+	e := newEnv(t, func(e *env) { e.conv = convert.NewRegistry(convert.Legacy(chatToRelay{})...) })
 	relayInfo := core.PluginInfo{Key: "relayx", Version: "1.0.0", Manifest: &manifest.Manifest{Key: "relayx", ExternalServices: []string{testUpstreamHost}}}
 	e.gen.plugins = append(e.gen.plugins, relayInfo)
 	e.gen.addPlatform(relayInfo, relayPlatform(t))

@@ -15,7 +15,7 @@ func convertWith(t *testing.T, from, to, body string, opt Options) (jobject, []L
 	t.Helper()
 	if p, ok := assembled(from, to); ok {
 		var l losses
-		out, _, err := p.req([]byte(body), opt, &l)
+		out, _, err := p.convert([]byte(body), opt, &l)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -315,7 +315,7 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 		{"role":"model","parts":[{"functionCall":{"id":"x1","name":"f","args":{"a":"<b>"}}},{"functionCall":{"name":"f","args":{}}}]},
 		{"role":"user","parts":[{"text":"before"},{"functionResponse":{"name":"f","response":{"error":"boom"}}},
 			{"functionResponse":{"id":"x1","name":"f","response":{"output":"ok"}}},{"functionResponse":{"name":"g","response":{}}}]}]}`
-	out, lost, err := convertWith(t, "gemini.generate", pChat, body, Options{Model: "gpt-5", Stream: true})
+	out, lost, err := convertWith(t, "gemini.stream_generate", pChat, body, Options{Model: "gpt-5", Stream: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func anthropicToGemini(t *testing.T, body string, opt Options) (jobject, []Loss)
 	t.Helper()
 	p, _ := assembled(protocolAnthropic, protocolGemini)
 	var l losses
-	out, _, err := p.req([]byte(body), opt, &l)
+	out, _, err := p.convert([]byte(body), opt, &l)
 	if err != nil {
 		t.Fatal(err)
 	}
