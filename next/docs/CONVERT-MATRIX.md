@@ -179,7 +179,7 @@ type Block struct {
 	Kind        BlockKind
 	Text        string     // 文本 / 推理摘要 / 拒绝
 	Signature   string     // 上游自己的推理签名原文（Gemini thoughtSignature、Anthropic thinking.signature）
-	SignedBy    string     // 签发该签名的账号的 gts1 binding；由转换器在 reader 交回后填，reader 不填
+	SignedBy    Signer     // 谁签发的：{Family: 上游平台, Binding: 账号的 gts1 binding}；由转换器在 reader 交回后填，reader 不填
 	Sealed      json.RawMessage // 只有上游自己能读的推理原文（redacted_thinking、带 encrypted_content 的 reasoning item）
 	SealedBy    string     // 封存它的平台（anthropic | openai）
 	// 签名与封存推理不跨平台携带：writer 带不走时记 reasoning 损失（Block.hasState）
@@ -213,7 +213,7 @@ type Delta struct {
 	Index  int     // 块序号（按出现顺序从 0 起）
 	Block  *Block  // BlockStart：Kind、ToolID、ToolName、ToolKind
 	Text   string  // Text / Reasoning / Args 的增量；ReasoningState 的签名
-	SignedBy string          // ReasoningState：同 Block.SignedBy
+	SignedBy Signer          // ReasoningState：同 Block.SignedBy
 	Sealed   json.RawMessage // Sealed：同 Block.Sealed
 	SealedBy string
 	Cite   *Citation
@@ -254,13 +254,43 @@ type Writer interface {
 
 IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，尚未实现）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
 
-- **内部形式的类型在 `sdk/irconv/canon` 另有一份导出的**，逐字段对应本包的类型（`canonReq`→`canon.Request`、`canonPart`→`canon.Part`，事件类型同名）。协议单元搬进 `canon` 之前两份并存，`convert/canon_mirror_test.go` 保证字段、常量一致：改了这里的 IR 类型，那边要同步改，并在 `irwire` 里补映射。`canon` 多出的字段是线格式带、而本包暂时用别的方式表达的：`Request.LastIsTurn`、`Message.UpstreamID`、`Part.SignedBy`。
+- **内部形式的类型在 `sdk/irconv/canon` 另有一份导出的**，逐字段对应本包的类型（`canonReq`→`canon.Request`、`canonPart`→`canon.Part`，事件类型同名）。协议单元搬进 `canon` 之前两份并存，`convert/canon_mirror_test.go` 保证字段、常量一致：改了这里的 IR 类型，那边要同步改，并在 `irwire` 里补映射。`canon` 多出的字段是线格式带、而本包暂时用别的方式表达的：`Request.LastIsTurn`、`Message.UpstreamID`。
 - **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有五条规范形式：类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
 - **线格式比设计附录 A 多的字段**（为了无损）：`Ext.src`、`CacheMark.raw_json`、`Part.signed_by` / `client_token`、`File.text` / `data_url`、`ToolResult.unanswering`、`ToolChoice.src` / `Format.src` / `Reasoning.src`、`BlockStart.signature` / `signed_by` / `raw_json` / `src`、`EventBatch`。工具调用的签名放在 `block_start` 上，因为 Anthropic writer 在块开始时就要用它拼调用 id。
-- **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，签名方的 `family`，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
+- **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
 - **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
 - **版本登记 `irwire/since.go`**：`Version` 现在是 `1.0`，`added` 表登记 1.0 之后加的每个字段和枚举值（现在为空）。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
 - 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
+
+### 3.4 normalize 阶段（2026-12-03，#25 t76）
+
+客户端发来的对话比上游肯收的松：没人回答的调用、调用已被裁掉的结果、拆在两条消息里的并行调用、以模型开头或结尾的对话。请求在 parse 之后、build 之前先整形：`canonRequest` 的顺序是 parse → `unsign`（§9.10）→ `leaveOut`（§3.2）→ normalize → build。规则在 `convert/normalize.go`，每条是只看请求的函数 `func(c *canonReq, l *losses)`；每个协议作为**目标**时跑哪些规则登记在 `builtinProtocols` 的 `normalize` 里。
+
+| 规则 | 做什么 | chat | responses | anthropic | gemini |
+|---|---|---|---|---|---|
+| `dropEmptyTurns` | 什么都没说的 assistant 消息（没有部件，或只有空文本）删掉，不记损失 | ✓ | ✓ | ✓ | ✓ |
+| `pairTools` | 调用与结果配对，见下 | ✓ | ✓ | ✓ | ✓ |
+| `joinSplitUser` | 同一条客户端消息被拆成的几段 user 消息（解析器把每个工具结果单独成消息，结果转成文本后两段相邻）合回一条：路径相同，或一个在另一个之下 | ✓ | ✓ | ✓ | ✓ |
+| `leadingUser` | 对话以 assistant 开头时前面补一条 user：`[Earlier conversation omitted.]` | — | — | ✓ | ✓ |
+| `trailingUser` | 对话以 assistant 结尾（已说完的回合或 prefill）时后面补一条 user：`[Continue.]` | — | — | — | ✓ |
+| `shortCallIDs(n)` | 超过上限的调用 id 换成 `call_` 加原 id 的 sha256 前 32 位十六进制，调用和结果一起换 | 40 | 64 | — | — |
+
+`pairTools`：一个 assistant 回合是连续的若干条 assistant 消息；回合里有调用时这几条合成一条（客户端把并行调用拆开的情况）。回合的调用由它后面、下一条 assistant 消息之前的结果回答。整形后回合后面先是每个调用一个结果，按调用顺序，然后是原来跟在后面的其他消息，顺序不变：
+
+- 没有结果的调用补一个合成结果，标为错误：`No result is available for this tool call: the turn was interrupted before it finished.`；
+- 夹在别的消息之间的结果提到回合后面；
+- 同一个调用的第二个结果丢掉，记 tool 损失；
+- 不回答这个回合任何调用的结果（调用被裁掉了、来得太晚、Gemini 的 `unanswering`）转成 user 内容 `Tool result[ for call <id>][ (error)]:` 加原文，图片和文件跟在后面，记 other 损失；
+- 没有名字的调用连同它的结果丢掉，各记 tool 损失（内置解析器遇到没有名字的调用直接报请求错误，这条是给插件转换器的 parse 结果准备的）；
+- 对话里用过的调用 id 再次出现时，后面的调用和它的结果一起改成 `<id>_<第几次>`（有的客户端每轮都用 `call_0`），不记损失。
+
+约定：
+
+- 规则补进去的都是固定文字，没有客户端路径，所以同一段历史每次转出来字节相同（上游的前缀缓存不受影响），也不记损失；只有改写或丢掉客户端原有内容时才在原路径记损失。chat、responses 的 builder 遇到没有路径的 `is_error`（合成结果）不记损失。
+- system / developer 消息规则一律不动，位置由 builder 决定（2026-11-19 的 json_object 决定不受影响）。
+- 到 Gemini 时，结果和同一回合的文本仍写在同一条 user 内容里（结果在前），没有拆成两个回合：拆开会出现两条相邻的 user 内容。
+- 各 builder 不再自己配对：Anthropic builder 的 `pairTools`（丢掉未回答的调用和孤立结果）和首条前插 `.`、chat builder 的"只有调用的 assistant 消息并入前一条"、`shapeGeminiHistory` 都已删除。Anthropic builder 仍合并相邻同角色消息并把结果排在前面，Gemini builder 仍把相邻同角色消息写成一个回合。
+- `openai.chat → openai.responses` 还是手写转换器（§0），不经 IR，这些规则到不了它；P3b 迁入 IR 后自动获得。
 
 ## 4. 自动组装（取代多跳组合）
 
@@ -454,7 +484,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 结果 | `tool{tool_call_id, content}` | `function_call_output{call_id, output}` | user 消息里的 `tool_result{tool_use_id, content, is_error}`，紧跟对应调用；`is_error` 到 chat/responses 丢 other | user 部件 `functionResponse{id?, name, response}`：name 按 id 回查调用；输出是 JSON 对象时原样，否则 `{"output": 文本}`；`is_error` → `{"error": 文本}` |
 | 旧式 functions | `functions` / `function_call` | — | 同 tools | 同 tools |
 
-工具 id：anthropic 要求 `^[A-Za-z0-9_-]+$`，不符的 id 确定性改写（非法字符换 `_`，后缀 8 位 sha1），同一请求内调用与结果一致；响应里的 id 原样。Gemini model 轮次的 `thoughtSignature` 见 §3.2。
+工具 id：anthropic 要求 `^[A-Za-z0-9_-]+$`，不符的 id 确定性改写（非法字符换 `_`，后缀 8 位 sha1），同一请求内调用与结果一致；响应里的 id 原样。chat 的调用 id 最长 40 个字符、responses 最长 64 个，超过的由 normalize 的 `shortCallIDs` 换成短 id（§3.4）；重复的 id 由 `pairTools` 改名。Gemini model 轮次的 `thoughtSignature` 见 §3.2。
 
 ### 9.4 推理
 
@@ -522,13 +552,13 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 - **chat → responses（good，已有）**：映射见 CONTRACTS §83.2，不变。已有丢弃路径的类别：`tools`、`functions`、`function_call`、`tool_choice`、`web_search_options` 下的 → tool；`image_url.detail` → image；其余 other。新增：assistant 消息上的 `reasoning_content` → 丢 reasoning（原来按未知成员记 other）；响应侧推理摘要输出为 `reasoning_content`。
 - **responses → chat（good）**：`instructions` → 第一条 system 消息；input 项：message → 同角色消息；连续的 `function_call`/`custom_tool_call` 合入前一条 assistant 消息的 `tool_calls`（没有就新建）；`function_call_output`/`custom_tool_call_output` → tool 消息（数组输出：文本拼接，图片按 9.2 移到 user 消息）；`reasoning` → 丢 reasoning；托管工具调用项 → 丢 tool；`item_reference` 不可能；`include` 丢 other。`text.format` → `response_format`，`reasoning.effort` → `reasoning_effort`。
-- **chat / responses → anthropic（fair，重写）**：消息必须 user/assistant 交替：同角色合并；第一条不是 user 时前插 `{"role":"user","content":"."}`，丢 other；tool 结果合入同一 user 消息且排在其他内容前；空 assistant 消息删除（不记）。refusal → 文本。`max_tokens` 缺省按 9.4 末行。
+- **chat / responses → anthropic（fair，重写）**：消息必须 user/assistant 交替：同角色合并；第一条不是 user 时前面补一条 user（normalize `leadingUser`，§3.4，不记损失）；tool 结果合入同一 user 消息且排在其他内容前；调用与结果的配对、空 assistant 消息的删除见 §3.4。refusal → 文本。`max_tokens` 缺省按 9.4 末行。
 - **anthropic → chat（fair）**：`system` 文本块拼接为一条 system 消息（`cache_control` 丢 other）；消息文本块的 `cache_control` 原样带到 chat 部件（D7）；thinking/redacted_thinking → 丢 reasoning；`tool_result` → tool 消息；`search_result` 块 → 文本，丢 other；`server_tool_use`/`*_tool_result` 历史 → 丢 tool；`top_k` 丢 other。
 - **anthropic → responses（fair）**：`system` → `instructions`；thinking → 丢 reasoning；`tool_result` → `function_call_output`（含图片时输出为 `input_text`/`input_image` 数组）；`stop_sequences`、`top_k`、`cache_control` 丢 other。上游是 codex 时 streamOnly 照旧由 §83.1 处理。
 - **chat / responses → gemini（fair）**：assistant → role `model`；连续 tool 结果合并为一条 user 内容的多个 `functionResponse`；所有系统消息进 `systemInstruction`；`response_format.json_object` → `responseMimeType` 无 schema；不加 safetySettings；URL 媒体下载内联（9.2）；model 轮次写 thoughtSignature 旁路值（§3.2）。
 - **gemini → chat / responses（fair）**：`contents[].role` `model` → assistant、`user`/`function` → user；`thought:true` 历史部件与 `thoughtSignature` → 丢 reasoning；`fileData` http(s) 图片 → URL 图片，`files/…` URI → 丢 image（非图片丢 other）；`functionResponse` → tool 消息 / `function_call_output`（`tool_call_id` 按 id，没有 id 按同名调用的出现顺序配对）；`toolConfig` 见 9.3。
 - **anthropic ↔ gemini**：请求侧 `parseAnthropicRequest` → `buildGeminiRequest` 直连，不经 `openai.responses`（pair 注册与响应侧由响应侧任务做；注册前仍是组合）。`is_error` → `functionResponse.response.error`，`top_k`、`stop_sequences` 直达 `generationConfig`，`budget_tokens` 透传（9.4）。
-- **到 gemini 的历史整形**（所有客户端协议）：首条是 model 时前面补 user 文本 `[Earlier conversation omitted.]`；带 `functionCall` 的 model 回合，下一个 user 回合开头按调用顺序放结果（分散在多条消息里的并行结果合并，同一 id 只取第一个），缺结果的补合成错误结果 `No result is available for this tool call: the turn was interrupted before it finished.`；找不到调用、重复或迟到的结果转成 user 文本 `Tool result for call <id>[ (error)]:` 加原文，记 other 损失；保证 user/model 严格交替。补的文本固定，字节稳定。
+- **历史整形**（所有目标协议）：调用与结果配对、补合成结果、孤立结果转文本、首尾补 user 回合，见 §3.4 的 normalize 规则。补的文本固定，字节稳定。
 - **images / images_edit → responses（good，2026-11-19）**：请求、应答、流式事件与错误的映射表见 CONTRACTS §121.2、§121.7、§121.8。要点：顶层 `model` 是账号类型 `adapted` 选项的驱动模型（`Options.AdaptModel`，没有时转换器报配置错误），客户端模型与其余参数原样进 `tools[0]`（`ModelLocator` 指向 `tools.0.model`），`size`、`quality`、`background` 另写进一句 `instructions`；`n` ≠ 1、`response_format` 不是 `b64_json` 为 `RequestError`；`user`、`safety_identifier`、`style` 丢 other。应答以上游的结果为准：有几张图给几张，没有图时 `data` 为空、流里没有 `completed` 事件，失败的生图项与文字只记应答损失；只有上游自己的 `response.failed`、`error` 事件转成客户端的 `error` 事件。`ResponseModelLocator` 把用量规则读 `model` 的路径换成回显的生图模型（`tools.0.model`），记进 `upstream_model`。
 
 ### 9.10 Gemini 签名经 Anthropic 客户端往返（gts1，2026-12-02，讨论串 #21 / #14 t76）
@@ -541,7 +571,9 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 **响应侧**（`anthropicWriter`，只在网关给了 binding 时，即 Anthropic Messages 客户端经 Gemini 账号）：函数调用的签名编进 `tool_use.id`（流式在 `content_block_start` 就有，reader 的 `emitBlock` 让工具块的开始就带签名）；thought 部件的签名写在 thinking 块的 `signature`（流式为块结束前的 `signature_delta`）；text 部件的签名放进紧跟在该文本块后面的空 thinking 块（`{"type":"thinking","thinking":"","signature":"gts1..."}`）。这些签名不再记 reasoning 损失。图片等 Anthropic 写不出的块上的签名照旧丢弃。
 
-**请求侧**（`parseAnthropicRequest` → `buildGeminiRequest`）：空 thinking 块的 gts1 签名紧跟在文本块后面时放回那个文本部件；否则放到下一个部件，下一个已有签名或后面没有部件时放到前一个部件（`gts1Placer`，同 new-api）；这样的空块不记损失。有文字的 thinking 块是推理历史：解析器读成 thinking 部件（文字、签名、封存原文都保留在请求 IR 里），内置的 builder 都写不回去，由 `leaveOut` 在 build 之前按原路径记 reasoning 损失后去掉（§3.2），签名随之丢弃。`buildGeminiRequest` 还原工具调用与结果的 id；签名的 binding 等于这次账号的 binding 才回放，否则（换了账号、密钥变了）丢弃，由旁路值兜底。
+**请求侧**（`parseAnthropicRequest` → `buildGeminiRequest`）：空 thinking 块的 gts1 签名紧跟在文本块后面时放回那个文本部件；否则放到下一个部件，下一个已有签名或后面没有部件时放到前一个部件（`gts1Placer`，同 new-api）；这样的空块不记损失。有文字的 thinking 块是推理历史：解析器读成 thinking 部件（文字、签名、封存原文都保留在请求 IR 里），内置的 builder 都写不回去，由 `leaveOut` 在 build 之前按原路径记 reasoning 损失后去掉（§3.2），签名随之丢弃。parse 之后的 `unsign`（`req_canon.go`，所有目标协议都跑）还原工具调用与结果的 id，并把 gts1 值里的签名放回部件，同时记下签发方 `canonPart.signedBy = {gemini, binding}`（IR v1 的 signed_by）；客户端原样带回的本家签名记为 `{客户端平台, ""}`。解不出来的 gts1 值（被截断、别的部署的格式）什么都不还原。到非 Gemini 上游时 id 也是还原后的，不会把带后缀的长 id 发上去。`buildGeminiRequest` 只留下签发方等于 `{gemini, 这次账号的 binding}` 的签名，其余（换了账号、密钥变了、别家签的）丢弃，由旁路值兜底。
+
+**签发方带家族**：事件侧 `Block.SignedBy` / `Delta.SignedBy` 也是 `Signer{Family, Binding}`，由转换器填上游平台和账号 binding。gts1 只装 Gemini 签名，`anthropicWriter` 只在 `Family` 是 gemini 且有 binding 时才编码，别家签的签名不会被当成 Gemini 签名包进去。
 
 **被拒重试**：Gemini 回 400 且错误信息说签名无效（`Corrupted thought signature.`、`Thought signature is not valid`、`...thought_signature` 字段无效；“缺少签名”不算）时，网关在同一账号上不回放任何签名重发一次（`gateway/gts1.go` `retryRejectedSignature`，走 §141.2 的 `recovering`，CONTRACTS §141.6），不分类、不冷却、不换号；第二次的结果就是这次尝试的结果。
 
@@ -569,6 +601,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 
 - 驱动 `golden_test.go`：遍历目录，跑 `Prepare` / `Response` / `NewStream`（逐事件喂），比对；`-update` 重写 `want.*`（人工审阅后提交）。规范化：32 位以上十六进制 id、`created`/`created_at` 等时间戳。媒体下载用 `case.json` 的 `media` 映射到本地文件的假 `MediaFetcher`，不联网。
 - 生图两对的必备样例是另一张表（`goldenImagesRequired`）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
+- 经 IR 的转换对（手写的 chat → responses 和生图两对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
 - 每对必备样例（缺一项测试失败，由 `golden_coverage_test.go` 按清单检查）：`text_basic`、`image_input`（到 gemini 的对含 URL 图片下载）、`tools_call`（两个并行调用、参数分 ≥3 个增量）、`tool_roundtrip`（历史里有调用和结果）、`reasoning`（请求推理 + 响应推理文本 + 响应侧签名丢失记录 + 历史推理丢弃）、`finish_length`、`usage_cache`、`error_midstream`、`lossy`（每个类别至少一条）、`impossible`。到 anthropic 的对另有 `max_tokens_default`（含 thinking 时抬高）与 `thinking_tool_loop`；组合对另有 `compose_equals_chain`。
 - 录制工具 `next/server/cmd/convert-record`（Go；放在 server 模块里才能引用 `internal/` 包）：按 `recorded/<protocol>/<case>.request.json` 用测试环境账号（环境变量给 base_url/key）请求真实上游，写 `response.json`/`stream.sse`；脱敏 id、签名换成固定假值。手动运行，不进 CI。`-live <from>~<to>` 模式把转换后的请求发给真实上游，只断言 2xx 与流完整：发布前在测试环境跑一遍（尤其 anthropic 工具循环 + thinking、Gemini 3 functionCall 的旁路签名）。
 - strict 等价：`protocol-codec/strict/*_test.go` 里 strict 接受的输入（推理信封相关的除外）全部移植，新 chat/responses → anthropic 在 `strict` 策略下零损失、`want.request.json` 与 strict 输出语义等价（差异逐条写进样例的 `note`）。
