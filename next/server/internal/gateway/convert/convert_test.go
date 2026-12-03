@@ -20,13 +20,7 @@ func TestRegistry(t *testing.T) {
 	if nilReg.CanConvert("a", "b") || len(nilReg.Pairs()) != 0 {
 		t.Fatal("nil registry must be empty")
 	}
-	direct := 0
-	for _, p := range Default().Pairs() {
-		if len(p.Hops) == 2 {
-			direct++
-		}
-	}
-	if direct != len(builtinConverters()) {
+	if len(Default().Pairs()) != len(builtinConverters()) {
 		t.Fatal("default registry must hold the builtins")
 	}
 
@@ -90,7 +84,7 @@ func TestGradesAndLosses(t *testing.T) {
 	l.add(LossTool, "tools[1]")
 	l.add(LossOther, "top_k")
 	l.add(LossImage, "messages[0].content[1]")
-	want := []Loss{{LossImage, "messages[0].content[1]", 0}, {LossTool, "tools[1]", 0}, {LossOther, "top_k", 0}}
+	want := []Loss{{LossImage, "messages[0].content[1]"}, {LossTool, "tools[1]"}, {LossOther, "top_k"}}
 	if got := l.sorted(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("losses %v", got)
 	}

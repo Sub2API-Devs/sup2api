@@ -13,10 +13,7 @@ import (
 // convertWith runs the request side of a built-in pair.
 func convertWith(t *testing.T, from, to, body string, opt Options) (jobject, []Loss, error) {
 	t.Helper()
-	for _, p := range builtinPairs {
-		if p.from != from || p.to != to {
-			continue
-		}
+	if p, ok := assembled(from, to); ok {
 		var l losses
 		out, _, err := p.req([]byte(body), opt, &l)
 		if err != nil {
@@ -346,8 +343,9 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 // anthropic.messages -> gemini.* pair does.
 func anthropicToGemini(t *testing.T, body string, opt Options) (jobject, []Loss) {
 	t.Helper()
+	p, _ := assembled(protocolAnthropic, protocolGemini)
 	var l losses
-	out, _, err := canonRequest(parseAnthropicRequest, buildGeminiRequest)([]byte(body), opt, &l)
+	out, _, err := p.req([]byte(body), opt, &l)
 	if err != nil {
 		t.Fatal(err)
 	}
