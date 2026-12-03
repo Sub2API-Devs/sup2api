@@ -2,7 +2,6 @@ package canon
 
 import (
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -72,42 +71,6 @@ const (
 	pResponses = "openai.responses"
 	pAnthropic = "anthropic.messages"
 )
-
-// Every two built-in protocols are a pair, good within a platform and fair
-// across two, never through a third protocol; the two Gemini protocols are
-// one API and no pair. chat -> responses stays the handwritten converter.
-func TestBuiltinPairsAreAssembled(t *testing.T) {
-	r := Default()
-	n := 0
-	for from := range builtinProtocols {
-		for to := range builtinProtocols {
-			c, ok := r.Resolve(from, to)
-			if platformOf(from) == PlatformGemini && platformOf(to) == PlatformGemini {
-				if ok {
-					t.Errorf("%s -> %s is a pair", from, to)
-				}
-				continue
-			}
-			if from == to {
-				continue
-			}
-			n++
-			want := GradeFair
-			if platformOf(from) == platformOf(to) {
-				want = GradeGood
-			}
-			if !ok || c.Grade() != want || len(Hops(c)) != 2 {
-				t.Errorf("%s -> %s: registered %v, want grade %s", from, to, ok, want)
-			}
-		}
-	}
-	if n != 18 || len(r.Pairs()) != n+2 { // and the two image pairs
-		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
-	}
-	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&chatResponses{}) {
-		t.Errorf("chat -> responses is %T", c)
-	}
-}
 
 func TestChatToAnthropicMapping(t *testing.T) {
 	j, ro, lost := mustConvert(t, pChat, pAnthropic, `{

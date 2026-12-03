@@ -35,8 +35,9 @@ const (
 
 // Tool kinds of a BlockToolCall.
 const (
-	ToolFunction = "function" // Args is JSON
-	ToolCustom   = "custom"   // Args is the free-form input
+	ToolFunction  = "function" // Args is JSON
+	ToolCustom    = "custom"   // Args is the free-form input
+	ToolWebSearch = "web_search"
 )
 
 // Block is one content block of a reply. Only the fields of its Kind are

@@ -72,7 +72,6 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 	if p.endpoint {
 		c.Model, c.Stream = in.PathParams[ParamModel], p.stream
 	}
-	c.resp.model = c.Model
 	unsign(c, in.Signature, &l)
 	return c, l.sorted(), nil
 }
@@ -96,7 +95,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	if err != nil {
 		return nil, err
 	}
-	return &Built{Body: body, Losses: l.sorted(), customTools: req.resp.customTools, signer: Signer{Family: PlatformOf(p.name), Binding: opt.SignatureBinding}}, nil
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, signer: Signer{Family: PlatformOf(p.name), Binding: opt.SignatureBinding}}, nil
 }
 
 // buildOpts are the options of a build as the builders take them.
@@ -119,11 +118,10 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 
 // NewWriter implements Inbound.
 func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
-	var o respOpts
-	if open.Request != nil {
-		o = open.Request.resp
+	o := respOpts{signature: open.Signature}
+	if req := open.Request; req != nil {
+		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
 	}
-	o.signature = open.Signature
 	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
 }
 

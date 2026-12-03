@@ -70,9 +70,21 @@ type Request struct {
 	// the model to continue (a prefill: Anthropic, Gemini). The parser
 	// sets it.
 	LastIsTurn bool
-	// resp carries what the response side needs (includeUsage,
-	// legacyFunctions); builders add theirs.
-	resp respOpts
+	// Reply is what the client's reply depends on in its request; the
+	// writer of the client's protocol reads it (WriteOpen.Request).
+	Reply ReplyOptions
+	// customTools is a build's note for the reader of its reply
+	// (Built): the custom tools that went upstream wrapped as functions.
+	customTools map[string]bool
+}
+
+// ReplyOptions are the members of a client request that shape its reply.
+type ReplyOptions struct {
+	// IncludeUsage: a chat client asked for stream_options.include_usage.
+	IncludeUsage bool
+	// LegacyFunctions: a chat client used functions/function_call, so the
+	// reply carries message.function_call instead of tool_calls.
+	LegacyFunctions bool
 }
 
 // canonParam is a scalar request member under its neutral name (the OpenAI
@@ -106,8 +118,8 @@ type Ext struct {
 }
 
 // typedParams are the names of the params with a field of their own.
-var typedParams = []string{"temperature", "top_p", "top_k", "stop", "seed", "presence_penalty", "frequency_penalty",
-	"parallel_tool_calls", "service_tier", "prompt_cache_key", "safety_identifier", "reasoning_summary"}
+var typedParams = []string{ParamTemperature, ParamTopP, ParamTopK, ParamStop, ParamSeed, ParamPresencePenalty, ParamFrequencyPenalty,
+	ParamParallelToolCalls, ParamServiceTier, ParamCacheKey, ParamSafetyIdentifier, ParamReasoningSummary}
 
 // typed returns the field of the param called name, nil for an ext.
 func (c *Request) typed(name string) **Param {

@@ -345,7 +345,7 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 // anthropic.messages -> gemini.* pair does.
 func anthropicToGemini(t *testing.T, body string, opt Options) (jobject, []Loss) {
 	t.Helper()
-	p, _ := assembled(protocolAnthropic, protocolGemini)
+	p, _ := assembled(ProtocolAnthropic, ProtocolGemini)
 	var l losses
 	out, _, err := p.convert([]byte(body), opt, &l)
 	if err != nil {
@@ -543,7 +543,7 @@ func TestGeminiRestoredSignature(t *testing.T) {
 			Result: &Result{ID: "t1", Parts: []Part{textPart("ok", "messages[2].content")}}}}},
 	}}
 	var l losses
-	out, err := buildGeminiRequest(c, Options{SignatureBinding: own.Binding}, &l)
+	out, err := buildGeminiRequest(c, buildOpts{BuildOptions: BuildOptions{SignatureBinding: own.Binding}}, &l)
 	if err != nil {
 		t.Fatal(err)
 	}

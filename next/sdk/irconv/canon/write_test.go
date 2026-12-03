@@ -28,7 +28,8 @@ var irOpts = respOpts{model: "client-model", includeUsage: true}
 func convertSample(t *testing.T, s sample, client string, o respOpts) ([]byte, []Loss, error) {
 	t.Helper()
 	p := &pairConverter{from: client, to: s.protocol, in: builtinProtocols[client], out: builtinProtocols[s.protocol],
-		req: &Request{resp: o}, built: &Built{customTools: o.customTools}}
+		req:   &Request{Model: o.model, Reply: ReplyOptions{IncludeUsage: o.includeUsage, LegacyFunctions: o.legacyFunctions}},
+		built: &Built{customTools: o.customTools}}
 	body, err := os.ReadFile(s.path)
 	if err != nil {
 		t.Fatal(err)

@@ -38,7 +38,7 @@ func parseChatRequest(req ParseInput, l *losses) (*Request, error) {
 	}
 	_, hasTools := in["tools"]
 	if _, ok := in["functions"]; ok && !hasTools {
-		p.c.resp.legacyFunctions = true
+		p.c.Reply.LegacyFunctions = true
 	}
 	return p.c, nil
 }
@@ -139,7 +139,7 @@ func (p *chatParser) streamOptions(v any) error {
 	}
 	keepOther(o, "stream_options", p.l, "include_usage")
 	if x, ok := o["include_usage"]; ok {
-		p.c.resp.includeUsage, err = jbool(x, "stream_options.include_usage")
+		p.c.Reply.IncludeUsage, err = jbool(x, "stream_options.include_usage")
 	}
 	return err
 }
@@ -268,7 +268,7 @@ func (p *chatParser) webSearch(v any) error {
 		return err
 	}
 	keepOther(o, path, p.l, "search_context_size", "user_location")
-	t := Tool{Path: path, Kind: "web_search", Details: toolDetails(o, path, "search_context_size")}
+	t := Tool{Path: path, Kind: ToolWebSearch, Details: toolDetails(o, path, "search_context_size")}
 	if lv, ok := o["user_location"]; ok {
 		lp := path + ".user_location"
 		loc, err := jobj(lv, lp)

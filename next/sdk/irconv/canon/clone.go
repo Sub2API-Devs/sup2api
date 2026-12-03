@@ -30,7 +30,7 @@ func (c *Request) clone() *Request {
 		choice.Allowed = slices.Clone(choice.Allowed)
 		out.Choice = &choice
 	}
-	out.resp.customTools = nil
+	out.customTools = nil
 	return &out
 }
 
