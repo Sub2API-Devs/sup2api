@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // These tests look at the two internal forms themselves (IR v1): what a
@@ -76,7 +74,7 @@ func TestParsersKeepReasoningHistory(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var parsed losses
-			c, err := tc.parse([]byte(tc.body), &parsed)
+			c, err := tc.parse(ParseInput{Body: []byte(tc.body)}, &parsed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,8 +112,8 @@ func TestParsersKeepReasoningHistory(t *testing.T) {
 // an "other" loss, its text kept.
 func TestGeminiUnansweringResponse(t *testing.T) {
 	var l losses
-	c, err := parseGeminiRequest([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"checking"}]},
-		{"role":"user","parts":[{"functionResponse":{"name":"get_weather","response":{"output":"18C"}}},{"text":"and?"}]}]}`), &l)
+	c, err := parseGeminiRequest(ParseInput{Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"checking"}]},
+		{"role":"user","parts":[{"functionResponse":{"name":"get_weather","response":{"output":"18C"}}},{"text":"and?"}]}]}`)}, &l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +133,9 @@ func TestGeminiUnansweringResponse(t *testing.T) {
 
 func TestTypedParamsAndExt(t *testing.T) {
 	var l losses
-	c, err := parseChatRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":0.50,"top_p":1,"stop":["a","b"],"seed":7,
+	c, err := parseChatRequest(ParseInput{Body: []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":0.50,"top_p":1,"stop":["a","b"],"seed":7,
 		"presence_penalty":0.1,"frequency_penalty":0.2,"parallel_tool_calls":false,"service_tier":"flex","prompt_cache_key":"k","safety_identifier":"s",
-		"user":"u","metadata":{"a":"b"},"verbosity":"low"}`), &l)
+		"user":"u","metadata":{"a":"b"},"verbosity":"low"}`)}, &l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +191,7 @@ func TestExtByPlatform(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var l losses
-			c, err := tc.parse([]byte(tc.body), &l)
+			c, err := tc.parse(ParseInput{Body: []byte(tc.body)}, &l)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +225,7 @@ func TestLastIsTurn(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var l losses
-			c, err := tc.parse([]byte(tc.body), &l)
+			c, err := tc.parse(ParseInput{Body: []byte(tc.body)}, &l)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +387,7 @@ func TestReadersKeepReasoningState(t *testing.T) {
 func TestSignedByComesFromTheAccount(t *testing.T) {
 	const reply = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"f","args":{}},"thoughtSignature":"c2ln"}]},"finishReason":"STOP"}]}`
 	conv, _ := Default().Resolve("anthropic.messages", "gemini.generate")
-	for _, binding := range []string{"", gts1.Binding([]byte("secret"), "21")} {
+	for _, binding := range []string{"", "0a1b2c3d"} {
 		bound, _, err := conv.Prepare([]byte(`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`),
 			Options{Model: "m", UpstreamModel: "gemini-2.5-flash", SignatureBinding: binding})
 		if err != nil {
@@ -407,7 +405,7 @@ func TestSignedByComesFromTheAccount(t *testing.T) {
 		if err := json.Unmarshal(out, &m); err != nil || len(m.Content) != 1 {
 			t.Fatalf("reply: %v %s", err, out)
 		}
-		if _, wrapped := gts1.DecodeToolID(m.Content[0].ID); wrapped != (binding != "") {
+		if _, state := testSignatures.UnwrapToolID(m.Content[0].ID); (state == SigOwn) != (binding != "") {
 			t.Errorf("binding %q: tool id %q", binding, m.Content[0].ID)
 		}
 	}

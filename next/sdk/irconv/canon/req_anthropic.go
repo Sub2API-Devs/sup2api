@@ -349,7 +349,7 @@ func (b *anthropicBuilder) tool(t Tool) jobject {
 		if d.Name == "strict" && d.Value == false {
 			continue
 		}
-		if !(t.Kind == "web_search" && slices.Contains(anthropicSearchFields, d.Name)) {
+		if !(t.Kind == ToolWebSearch && slices.Contains(anthropicSearchFields, d.Name)) {
 			b.l.add(LossOther, d.Path)
 		}
 	}
@@ -366,10 +366,10 @@ func (b *anthropicBuilder) tool(t Tool) jobject {
 		}
 		return o
 	case ToolCustom:
-		if b.c.resp.customTools == nil {
-			b.c.resp.customTools = map[string]bool{}
+		if b.c.customTools == nil {
+			b.c.customTools = map[string]bool{}
 		}
-		b.c.resp.customTools[t.Name] = true
+		b.c.customTools[t.Name] = true
 	}
 	o := jobject{"name": t.Name, "input_schema": t.Schema}
 	if t.Kind == ToolCustom {
@@ -405,7 +405,7 @@ func (b *anthropicBuilder) toolChoice(hasTools bool) jobject {
 	if o["type"] == "none" {
 		return o // parallel calls are moot; none takes no options
 	}
-	if (hasParallel && parallel.Value == false) || (!hasParallel && b.c.resp.legacyFunctions) {
+	if (hasParallel && parallel.Value == false) || (!hasParallel && b.c.Reply.LegacyFunctions) {
 		o["disable_parallel_tool_use"] = true
 	}
 	if ch == nil && len(o) == 1 {
@@ -797,7 +797,7 @@ func (p *anthropicParser) functionTool(o jobject, path string) (Tool, error) {
 
 func (p *anthropicParser) webSearchTool(o jobject, path string) (Tool, error) {
 	keepOther(o, path, p.l, append(anthropicSearchFields, "type", "name", "user_location", "cache_control")...)
-	t := Tool{Path: path, Kind: "web_search", Details: toolDetails(o, path, append(anthropicSearchFields, "cache_control")...)}
+	t := Tool{Path: path, Kind: ToolWebSearch, Details: toolDetails(o, path, append(anthropicSearchFields, "cache_control")...)}
 	lv, ok := o["user_location"]
 	if !ok {
 		return t, nil

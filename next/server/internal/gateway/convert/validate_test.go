@@ -1,4 +1,4 @@
-package canon
+package convert
 
 import (
 	"encoding/json"

@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// respOpts is what the reply to a request needs from the request: the
-// parser of the client's protocol notes what its writer reads, the builder
-// of the upstream's what its reader undoes (Built).
+// respOpts is what a reply's event reader or writer needs to know of the
+// request: the writer of the client's protocol what the client asked of
+// the reply (Request.Reply), the reader of the upstream's what the build
+// has to undo (Built).
 type respOpts struct {
 	// model is the client model, echoed when the upstream reply lacks one.
 	model string

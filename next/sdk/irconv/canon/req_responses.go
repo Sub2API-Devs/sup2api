@@ -191,7 +191,7 @@ func (p *responsesParser) tools(v any) error {
 
 func (p *responsesParser) webSearchTool(o jobject, path string) (Tool, error) {
 	keepOther(o, path, p.l, "type", "search_context_size", "user_location", "filters")
-	t := Tool{Path: path, Kind: "web_search", Details: toolDetails(o, path, "search_context_size")}
+	t := Tool{Path: path, Kind: ToolWebSearch, Details: toolDetails(o, path, "search_context_size")}
 	if fv, ok := o["filters"]; ok {
 		f, err := jobj(fv, path+".filters")
 		if err != nil {
@@ -485,7 +485,7 @@ func (b *responsesBuilder) tools(out jobject) {
 	var tools []any
 	for _, t := range b.c.Tools {
 		o := jobject{"type": t.Kind}
-		if t.Kind == "web_search" {
+		if t.Kind == ToolWebSearch {
 			b.webSearch(t, o)
 			tools = append(tools, o)
 			continue

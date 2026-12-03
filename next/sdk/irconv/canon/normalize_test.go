@@ -1,14 +1,10 @@
 package canon
 
 import (
-	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // Messages of a conversation in the IR, for the tests of the rules.
@@ -128,22 +124,6 @@ func TestPairTools(t *testing.T) {
 				t.Errorf("conversation:\n got %s\nwant %s", got, tc.want)
 			}
 			expectLosses(t, lossStrings(l.sorted()), tc.lost...)
-			// Whatever the conversation, every target takes what its own
-			// rules leave.
-			for _, to := range slices.Sorted(maps.Keys(builtinProtocols)) {
-				sides := builtinProtocols[to]
-				c := &Request{Model: "m", Platform: PlatformOpenAI, Msgs: slices.Clone(tc.msgs)}
-				var l losses
-				normalize(c, sides.normalize, &l)
-				out, err := sides.build(c, Options{UpstreamModel: conformanceUpstreamModel[platformOf(to)]}, &l)
-				if err != nil {
-					t.Fatalf("%s: %v", to, err)
-				}
-				body, _ := json.Marshal(out)
-				if lines := validateUpstream(to, body); len(lines) > 0 {
-					t.Errorf("%s rejects the request: %v\n%s", to, lines, body)
-				}
-			}
 		})
 	}
 }
@@ -204,27 +184,23 @@ func TestShortCallIDs(t *testing.T) {
 // signatures they carry back, signed by Gemini under the binding; what the
 // client sends back as the upstream wrote it is signed by its own platform.
 func TestUnsign(t *testing.T) {
-	binding := gts1.Binding([]byte("secret"), "21")
-	id, err := gts1.EncodeToolID("toolu_1", binding, "c2lnLWNhbGw=")
-	if err != nil {
-		t.Fatal(err)
-	}
+	own := Signer{Family: PlatformGemini, Binding: "0a1b2c3d"}
+	id := testSignatures.WrapToolID("toolu_1", own, "c2lnLWNhbGw=")
 	body := `{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"go"},
 		{"role":"assistant","content":[
 			{"type":"thinking","thinking":"hm","signature":"claude-signature"},
 			{"type":"text","text":"calling"},
-			{"type":"thinking","thinking":"","signature":"` + gts1.EncodeThinkingSignature(binding, "c2lnLXRleHQ=") + `"},
+			{"type":"thinking","thinking":"","signature":"` + testSignatures.WrapThinking(own, "c2lnLXRleHQ=") + `"},
 			{"type":"tool_use","id":"` + id + `","name":"f","input":{}},
-			{"type":"tool_use","id":"toolu_2__gts1_cut","name":"f","input":{}}]},
+			{"type":"tool_use","id":"toolu_2~sig1~cut","name":"f","input":{}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + id + `","content":"ok"}]}]}`
 	var l losses
-	c, err := parseAnthropicRequest([]byte(body), &l)
+	c, err := parseAnthropicRequest(ParseInput{Body: []byte(body), Signature: testSignatures}, &l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unsign(c)
+	unsign(c, testSignatures, &l)
 	parts := c.Msgs[1].Parts
-	own := Signer{Family: PlatformGemini, Binding: binding}
 	want := []struct {
 		signature string
 		by        Signer
@@ -240,8 +216,13 @@ func TestUnsign(t *testing.T) {
 	if parts[2].Call.ID != "toolu_1" || c.Msgs[2].Parts[0].Result.ID != "toolu_1" {
 		t.Errorf("ids not restored: call %q, result %q", parts[2].Call.ID, c.Msgs[2].Parts[0].Result.ID)
 	}
-	if parts[3].Call.ID != "toolu_2__gts1_cut" {
+	// A value of the codec that does not read stays as it is, and what it
+	// carried is a reasoning loss there (SigForeign).
+	if parts[3].Call.ID != "toolu_2~sig1~cut" {
 		t.Errorf("an id that does not decode changed: %q", parts[3].Call.ID)
+	}
+	if got := fmt.Sprint(l.sorted()); got != "[{reasoning messages[1].content[4]}]" {
+		t.Errorf("losses %s", got)
 	}
 
 	// Every target gets the original ids, not only Gemini.
@@ -254,14 +235,15 @@ func TestUnsign(t *testing.T) {
 	}
 }
 
-// gts1 carries Gemini signatures: an Anthropic writer wraps no signature
-// another family issued, whatever its binding.
+// The codec says whose signatures it carries (the tests', like gts1, Gemini's
+// only): an Anthropic writer wraps no other, whatever its binding.
 func TestAnthropicWriterWrapsGeminiSignaturesOnly(t *testing.T) {
-	binding := gts1.Binding([]byte("secret"), "21")
+	const binding = "0a1b2c3d"
 	for family, wrapped := range map[string]bool{PlatformGemini: true, PlatformAnthropic: false, PlatformOpenAI: false} {
 		b := &Block{Kind: BlockToolCall, ToolID: "t1", Signature: "c2ln", SignedBy: Signer{Family: family, Binding: binding}}
 		w := &anthropicWriter{}
-		if _, ok := gts1.DecodeToolID(w.toolID(b)); ok != wrapped {
+		w.opts.signature = testSignatures
+		if _, state := testSignatures.UnwrapToolID(w.toolID(b)); (state == SigOwn) != wrapped {
 			t.Errorf("%s: tool id %q", family, w.toolID(b))
 		}
 		if got := w.thinkingSignature(b) != ""; got != wrapped {

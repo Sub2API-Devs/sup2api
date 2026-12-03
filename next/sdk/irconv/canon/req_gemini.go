@@ -438,10 +438,10 @@ func (b *geminiBuilder) functionCall(p Part) jobject {
 // markCustom notes a custom tool sent as a function, for the response side
 // to unwrap its calls.
 func (b *geminiBuilder) markCustom(name string) {
-	if b.c.resp.customTools == nil {
-		b.c.resp.customTools = map[string]bool{}
+	if b.c.customTools == nil {
+		b.c.customTools = map[string]bool{}
 	}
-	b.c.resp.customTools[name] = true
+	b.c.customTools[name] = true
 }
 
 // functionResponse writes a tool result, named by its call (pairTools
@@ -548,7 +548,7 @@ func (b *geminiBuilder) tools(out jobject) {
 	var decls, tools []jobject
 	search := false
 	for _, t := range b.c.Tools {
-		if t.Kind != "web_search" {
+		if t.Kind != ToolWebSearch {
 			decls = append(decls, b.declaration(t))
 			continue
 		}

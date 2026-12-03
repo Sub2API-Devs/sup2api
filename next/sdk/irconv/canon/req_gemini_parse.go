@@ -581,7 +581,7 @@ func (p *geminiParser) tools(v any) error {
 			case "functionDeclarations":
 				err = p.declarations(o[k], kp)
 			case "googleSearch", "googleSearchRetrieval":
-				p.c.Tools = append(p.c.Tools, Tool{Path: kp, Kind: "web_search"})
+				p.c.Tools = append(p.c.Tools, Tool{Path: kp, Kind: ToolWebSearch})
 				if !isEmpty(o[k]) {
 					p.l.add(LossOther, kp) // search options
 				}
