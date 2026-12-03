@@ -26,9 +26,9 @@ func TestCanonMirrorsTheIR(t *testing.T) {
 		diff
 	}{
 		// resp is this package's response-side state, not part of the IR.
-		// Protocol and LastIsTurn are what the wire carries and a plugin's
-		// parse sets: here the platform stands for both (lastIsTurn).
-		{canonReq{}, canon.Request{}, diff{onlyHere: []string{"resp"}, onlyCanon: []string{"protocol", "lastisturn"}}},
+		// LastIsTurn is what the wire carries and a plugin's parse sets:
+		// here the platform stands for it (lastIsTurn).
+		{canonReq{}, canon.Request{}, diff{onlyHere: []string{"resp"}, onlyCanon: []string{"lastisturn"}}},
 		// taken is the builders' bookkeeping.
 		{canonParam{}, canon.Param{}, diff{onlyHere: []string{"taken"}}},
 		{canonSampling{}, canon.Sampling{}, diff{}},
