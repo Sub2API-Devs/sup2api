@@ -8,16 +8,5 @@
       "pair": "*",
       "want": []
     }
-  ],
-  "known_gaps": [
-    {
-      "pair": "*~gemini.*",
-      "check": "validate",
-      "rules": [
-        "gemini_last_user"
-      ],
-      "reason": "A conversation ending with an assistant message goes to Gemini ending with a model content.",
-      "lifts": "P4 normalize (design #14 sup2api §2.4): a trailing user turn is added (SS-2)"
-    }
   ]
 }

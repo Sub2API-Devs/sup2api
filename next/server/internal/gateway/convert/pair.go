@@ -112,11 +112,17 @@ func (p *pairConverter) Response(body []byte) ([]byte, error) {
 	}
 	unwrapCustom(m, p.opts.customTools)
 	for i := range m.Blocks {
-		m.Blocks[i].signBy(p.opts.signatureBinding)
+		m.Blocks[i].signBy(p.signer())
 	}
 	out, err := w.JSON(m)
 	p.setRespLosses(r, w)
 	return out, err
+}
+
+// signer is who issues the signatures of the pair's replies: the upstream
+// platform, under the account's binding.
+func (p *pairConverter) signer() Signer {
+	return Signer{Family: platformOf(p.to), Binding: p.opts.signatureBinding}
 }
 
 // NewStream chains a new reader into a new writer.
@@ -174,7 +180,7 @@ func (s *pairStream) Event(ev Event) ([]Event, error) {
 // sign names the account that issued the signatures in ds (Block.SignedBy):
 // the one the request went to.
 func (s *pairStream) sign(ds []Delta) []Delta {
-	by := s.p.opts.signatureBinding
+	by := s.p.signer()
 	for i := range ds {
 		switch d := &ds[i]; {
 		case d.Op == DeltaReasoningState:

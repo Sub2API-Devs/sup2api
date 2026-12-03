@@ -78,23 +78,35 @@ func anthropicCitation(c Citation, text string) jmap {
 	return jmap{"type": "web_search_result_location", "url": c.URL, "title": c.Title, "cited_text": cited}
 }
 
+// gts1Binding is the binding a block's signature travels under as a gts1
+// value: gts1 carries Gemini signatures only, so "" for a block another
+// family signed, and without a binding or a signature.
+func gts1Binding(b *Block) string {
+	if b.Signature == "" || b.SignedBy.Family != platformGemini {
+		return ""
+	}
+	return b.SignedBy.Binding
+}
+
 // thinkingSignature is the gts1 thinking signature of a block's Gemini
 // signature, "" without a binding or a signature that has no gts1 form.
 func (w *anthropicWriter) thinkingSignature(b *Block) string {
-	if b.SignedBy == "" || b.Signature == "" {
+	by := gts1Binding(b)
+	if by == "" {
 		return ""
 	}
-	return gts1.EncodeThinkingSignature(b.SignedBy, b.Signature)
+	return gts1.EncodeThinkingSignature(by, b.Signature)
 }
 
 // toolID is the tool_use id of a call: its id with its Gemini signature
 // appended under the binding (gts1), else as it is (no binding, no
 // signature, or an id that would grow past gts1.MaxToolIDBytes).
 func (w *anthropicWriter) toolID(b *Block) string {
-	if b.SignedBy == "" || b.Signature == "" {
+	by := gts1Binding(b)
+	if by == "" {
 		return b.ToolID
 	}
-	id, _ := gts1.EncodeToolID(b.ToolID, b.SignedBy, b.Signature)
+	id, _ := gts1.EncodeToolID(b.ToolID, by, b.Signature)
 	return id
 }
 

@@ -164,10 +164,10 @@ type Part struct {
 	// SigPath is where the client gave Signature, when that is not Path; a
 	// signature left out is a loss there.
 	SigPath string
-	// SignedBy is the gts1 binding of the account that issued Signature;
-	// empty when unknown (a signature the client sent back as its own
-	// protocol carries it).
-	SignedBy string
+	// SignedBy is who issued Signature: the client's platform without a
+	// binding for one the client sent back as it was, Gemini under the
+	// issuing account's binding for one out of a gts1 value.
+	SignedBy Signer
 	// Sealed is the sealed reasoning of a PartThinking as the client sent
 	// it back; SealedBy the platform that sealed it.
 	Sealed   json.RawMessage
