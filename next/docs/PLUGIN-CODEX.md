@@ -53,7 +53,7 @@
 ## 4. 插件 `codex`
 
 - 目录 `next/plugins/codex`，key `codex`，runtime grpc，能力 `platform.adapter.v1`、`platform.websocket.v1`、`http.routes.v1`。
-- 两个账号类型都挂内置 `openai` 平台，`endpoints: ["responses", "responses_websocket"]`（chat 由核心转换成 Responses；0.2.0 起要在 `adapted` 里显式列出 `chat_completions` 和两个生图端点，第 21 节），`streamOnly: ["openai.responses"]`，`refresh: {}`，`sensitiveFields: ["access_token","refresh_token","id_token"]`（没有 `settingsFields`：账号的代理是账号的 `proxy_id` 列，原来写的 `settingsFields: ["proxy_id"]` 没有写入方，已删，第 22 节），表单 `mode: "native"`、组件 `CodexAuthForm`。
+- 两个账号类型都挂内置 `openai` 平台，声明 `endpoints: ["responses"]`（`responses_websocket` 在 0.3.0 移除，第 26 节）、`answer: "passthrough"`。chat 和两个生图协议由核心转换成 Responses：类型不声明它们，只在 `suggestedProtocols` 里建议（控制台新建账号时默认勾选），账号开放了才服务；生图转换的驱动模型写在 `conversionOptions`（0.4.0，第 35 节；此前用清单的同平台适配声明，第 21 节），`streamOnly: ["openai.responses"]`，`refresh: {}`，`sensitiveFields: ["access_token","refresh_token","id_token"]`（没有 `settingsFields`：账号的代理是账号的 `proxy_id` 列，原来写的 `settingsFields: ["proxy_id"]` 没有写入方，已删，第 22 节），表单 `mode: "native"`、组件 `CodexAuthForm`。
 - 插件只实现 `BuildUpstream`，`Execute` 由 SDK 的 `ExecuteDefault` 提供（不等待地中继，返回 `host_usage`，用量由核心按 `openai.responses` 规则读）；`BuildUpstream` 两种类型完全相同，上游是 `chatgpt.com/backend-api/codex/responses`（§2.1 第 7 条的 URL 与头）；请求体用 `jsonedit` 一次改完：`store=false`；字符串 `input` 转数组（空白字符串转 `[]`，其余包成一条 user 消息）；`role:"system"` 的 input 项改成 `developer`；缺 `instructions` 或为 `null` 时补空串（与旧版后端一致；其他值原样转发）；删除不支持字段；WebSocket 协议换成 `wss` + `GET` + `openai-beta`，每轮 `response.create` 消息同样改写（不碰 stream 相关字段；核心每轮调一次 `Execute`，CONTRACTS §83.6）。插件的头全部是权威头（与转发 V2 之前一样，运营方的透传和覆盖改不了），客户端头只转交 `passHeaders` 里的 `x-codex-turn-state`（默认头，第 25 节）；请求体里有非空字符串 `prompt_cache_key` 时加 `session-id`、`thread-id`、`x-client-request-id`（第 16、25 节）。
 - `ClassifyError`：reason 一律纯英文（与 SDK `classify` 一致）；401 → 冷却 5 分钟（`authCooldown`）并提示重新授权（刷新由核心按 `refresh` 声明处理）；408、5xx 与传输错误 → 冷却 10 秒（`serverErrorCooldown`）；429 且响应头显示某个用量窗口 ≥100% 并给出重置时刻 → 自动禁用到最晚的重置时刻（0.1.7 起只看响应头，见第 13 节；0.1.2–0.1.6 见第 9 节）；其他 429 原样返回客户端、不冷却不禁用（0.1.2 起；0.1.1 为冷却）；其他 403 → 禁用；400 原样返回。错误码 `server_is_overloaded`（ChatGPT 后端过载）另把 `client_status` 设为 529：分类照上游状态（5xx 冷却 10 秒、换号），重试用完时客户端收到 529（0.2.3 起，第 24 节）。
 - 刷新：`BuildRefreshRequest` / `ParseRefreshResponse`，两种类型相同（Codex 客户端的 `POST /oauth/token` JSON，§2.1 第 5 条）；轮换后的 refresh token 一并保存。失败分类同 Codex CLI：401、`refresh_token_expired` / `refresh_token_reused` / `refresh_token_invalidated`、400 的 `invalid_grant` 是 `AUTH_REJECTED`，其余 `TRANSIENT`（第 25 节）。
@@ -338,7 +338,7 @@
 
 ### 21.1 清单
 
-- 两种类型的 `openai` 平台加 `adapted`：`chat_completions: {}`（chat 适配从核心的隐式规则改为显式声明，CONTRACTS §83.3）、`images_generations` 与 `images_edits` 都是 `{"model": "gpt-6-luna"}`（驱动 `image_generation` 工具的对话模型，插件常量 `ImageChatModel`，与清单同值，清单测试钉住）。
+- （当时的写法，0.4.0 起被第 35 节取代）两种类型的 `openai` 平台加同平台适配声明：chat 一项不带选项（chat 适配从核心的隐式规则改为显式声明），两个生图端点各带 `{"model": "gpt-6-luna"}`（驱动 `image_generation` 工具的对话模型，插件常量 `ImageChatModel`，与清单同值，清单测试钉住）。
 - `defaultModels` 末尾只加 `gpt-image-2`：Codex 后端只有一个生图模型 `gpt-image-2-codex`，工具里写什么名字都按它出图；不要把 2.5、2.6 等名字加进 codex 账号。
 - 描述里写明经核心转换提供 `/v1/images/generations`、`/v1/images/edits`，生图模型写 `gpt-image-2`。
 
@@ -352,7 +352,7 @@
 
 ### 21.4 测试
 
-`manifest_test.go`（`adapted` 与唯一的生图默认模型）、`execute_test.go` `TestExecuteImagesReportNoModel`（两个生图客户端协议不上报模型、请求体改写照旧）、`upstream_test.go` `TestBuildTestRequestByProtocol`（chat 测 Responses、生图测试的请求体、没有可测协议）。
+清单测试（适配声明与唯一的生图默认模型；0.4.0 起钉住的是建议的协议与转换选项，第 35 节）、`execute_test.go` `TestExecuteImagesReportNoModel`（两个生图客户端协议不上报模型、请求体改写照旧）、`upstream_test.go` `TestBuildTestRequestByProtocol`（chat 测 Responses、生图测试的请求体、没有可测协议）。
 
 ## 22. 账号的全部信息随调用下发，删掉账号授权（2026-11-19，所有者要求“调度的那个账号 让插件执行，就给哪个账号”“旧的两个权限和旧接口：移除”；需核心 ≥0.1.304；版本仍是未发布的 0.2.0；契约见 CONTRACTS §124）
 
@@ -609,3 +609,23 @@
 - **多级子代理与记忆提炼请求精确区分**：`root_turn_id` 优先按 `orig_root_turn_id` 路由并保持 `parent_turn_id` 与父轮次真实出站 `turn_id` 一致（修复多级嵌套 `Root -> Child -> Grandchild` 时 `root_turn_id` 分裂与 `parent_turn_id` 断链）；`patch_turn_metadata_json` 将 `root_turn_id` 与 `turn_id` 拆开按需更新，并对 `request_kind == "memory"`（无 `root_turn_id`）请求跳过 `root_turn_id` 分配与注入。
 - **UUIDv7 单调时间序对齐**：按确定性低 80 位保留同轮连续性的前提下，单调校验并对齐 `thread_id <= context_window_id <= root_turn_id < turn_id` 与 `child.parent_turn_id == parent.turn_id`，消除 Go 无状态哈希日期早于池化新槽位的时间序倒挂。
 - **测试**：`next/codex-cli/src/session_pool.rs`（`nested_subagents_share_root_turn_preserve_parent_turn_and_skip_memory_requests`、`root_turn_overflow_prefers_same_session_slot_without_cross_session_drift`）。
+
+## 35. 0.4.0：插件协议 3（2026-12-04，讨论串 #25；需核心 ≥0.2.0，`hostCompat: ">=0.2.0 <0.3.0"`；存量账号由核心迁移 0130 处理，插件自己没有迁移；契约见 CONTRACTS §83.3、§110、§112.18、§121）
+
+协议 3 里账号插件只声明自己对外的协议，协议转换由核心一侧的转换器做、由账号决定是否开放。codex 的转发逻辑没有变，变的只有清单：
+
+- **声明协议只有 `openai.responses`**，`answer: "passthrough"`：上游的回答就是 Responses 协议，核心直接中继，不经插件。
+- **同平台适配声明删除**，换成账号类型上的两个字段：
+
+  ```json
+  "suggestedProtocols": ["openai.chat", "openai.images", "openai.images_edit"],
+  "conversionOptions": {
+    "openai.images":      { "model": "gpt-6-luna" },
+    "openai.images_edit": { "model": "gpt-6-luna" }
+  }
+  ```
+
+  `suggestedProtocols` 只是建议：控制台新建 codex 账号时在“额外开放协议”里预先勾选这三项，管理员可以改；经接口创建账号时不带 `extra_protocols` 就一个都不开。`conversionOptions` 的 `model` 是生图转换的驱动模型（与插件常量 `ImageChatModel` 同值）；没写的话这个生图协议在账号上不可勾选，请求到不了 codex 账号（CONTRACTS §121.3）。
+- **存量账号不用动**：升级时核心的迁移 0130 把原来默认开放的 `openai.chat`、`openai.images`、`openai.images_edit` 写进每个 codex 账号的 `extra_protocols`（账号原来用“本平台协议”关掉的照样不开），服务的协议与升级前相同（CONTRACTS §110.10）。
+- **不想让某个账号接 chat 或出图**：在账号的“额外开放协议”里取消对应的勾选（此前是在“本平台协议”里取消）。
+- 请求与上报的模型（21.2）、账号测试（21.3）不变：`BuildTestRequest` 仍按核心给的 `protocols` 取第一个 `openai.responses`、`openai.chat`、`openai.images`。
