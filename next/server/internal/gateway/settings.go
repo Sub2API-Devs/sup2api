@@ -63,8 +63,10 @@ type GatewaySettings struct {
 	MaxRequestBodyMB int `json:"max_request_body_mb"`
 	// PluginAnswerIdleTimeoutMs is how long a plugin that writes the answer
 	// (ExecuteStream) may send no frame while the core waits for its next
-	// one; ConverterCallTimeoutMs bounds one unary call of a plugin's
-	// converter (ParseRequest, BuildRequest). 0, the default, is no limit:
+	// one; ConverterCallTimeoutMs bounds one call of a plugin's converter:
+	// ParseRequest and BuildRequest as a whole, a reply's stream each time
+	// the core waits for the plugin (convert/limit.go). 0, the default, is
+	// no limit:
 	// nothing times a plugin's own work unless the administrator says so
 	// (CONTRACTS §112.16).
 	PluginAnswerIdleTimeoutMs int `json:"plugin_answer_idle_timeout_ms"`
@@ -169,8 +171,8 @@ func (s GatewaySettings) pluginAnswerIdle() time.Duration {
 	return time.Duration(s.PluginAnswerIdleTimeoutMs) * time.Millisecond
 }
 
-// ConverterCallTimeout bounds one unary call of a plugin's converter; 0 is
-// no limit.
+// ConverterCallTimeout bounds one call of a plugin's converter; 0 is no
+// limit.
 func (s GatewaySettings) ConverterCallTimeout() time.Duration {
 	return time.Duration(s.ConverterCallTimeoutMs) * time.Millisecond
 }

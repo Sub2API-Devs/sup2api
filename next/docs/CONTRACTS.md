@@ -10199,7 +10199,14 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 核心校验的帧序：`ReadResponse` 是若干 `events`、每个 `data` 一个 `ack`、最后一个 `done`；`WriteResponse` 是一个 `head` 在任何 `data` 之前、每个 `events` 一个 `ack`、最后一个 `done`。`ack` 严格计数：没有对应输入帧的 `ack` 是转换器失败（多出来的 `ack` 最迟在流结束时被发现）。上游回答没有读到结束就断了时，核心在 `ReadEnd.transport_error` 里说明，插件的 reader 以一个可重试的 `error` 事件收尾（SDK 自动补）。这算上游失败，不算转换器失败。
 
-`ConvertContext` 里：`request_id` 是请求 ID，`endpoint_id` 入站侧是客户端端点、出站侧暂时为空，`headers` 只含清单 `converters[].passHeaders` 列出的客户端头。转换调用不占并发槽、不设单独的时限（时限设置 `converter_call_timeout_ms` 归 T7）。
+`ConvertContext` 里：`request_id` 是请求 ID，`endpoint_id` 入站侧是客户端端点、出站侧暂时为空，`headers` 只含清单 `converters[].passHeaders` 列出的客户端头。转换调用不占并发槽。
+
+**调用时限**：网关设置 `converter_call_timeout_ms`（§151.5；0 为不限，默认）限定转换器的每次调用，由 `convert/limit.go` 生效：
+
+- `ParseRequest`、`BuildRequest` 两个一元调用，各自整体不超过这个时限；
+- `ReadResponse`、`WriteResponse` 两条回答流，核心每次等插件都不超过这个时限：送出一帧（`open`、`data`、`events`、`end`），以及等插件的下一帧（输出或 `ack`、`done`）。它不是整条回答的时限：每一帧都按时到的回答，转换多久都行。
+
+超时算转换器失败（`ConverterError`，原因是 `the converter did not answer within converter_call_timeout_ms`），调用或流随即取消，计入转换器的失败计数（§150.4 的健康统计），客户端收到的和转换器其它失败一样：请求侧失败时这个转换器服务的账号接不了这次请求，回答侧失败时 502、不换号。请求自己结束（客户端离开、尝试结束）造成的失败仍不计。时限在每次调用、每次等待时读当前设置（`RemoteConfig.CallTimeout`，核心里接的是 `Gateway.ConverterCallTimeout`，经 `converters.Service.UseCallTimeout`），改设置不用重启，进行中的回答流从下一次等待起按新值。内置转换器在进程内，不受它限制。
 
 **回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是这次尝试的回答 context（网关 `send` 里脱离客户端的那个，`call.replyContext`），不是客户端请求的，也不是上游交换自己的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束。上游超时（响应头、流空闲、总时限）只切上游交换，不切回答的转换：转换器的流还在，客户端协议的错误事件照常写出。流在一次尝试结束、或客户端断开且不续读（含服务关闭）时取消。账号插件写回答（§151）的尝试也是这个 context；它在发出上游请求之前给的 `failed`，错误体在插件调用的 context 下转换。解析和构造两个一元调用仍在请求的 context 下。
 
@@ -10213,7 +10220,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 150.4 失败与计数
 
-转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、帧序不对、事件违反不变式、插件进程不在、出站侧返回了网关带不了的 `path_suffix` 或 `headers`。
+转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、超过调用时限（§150.2）、帧序不对、事件违反不变式、插件进程不在、出站侧返回了网关带不了的 `path_suffix` 或 `headers`。
 
 - 回答阶段失败：502，这次尝试到此为止，**不换号、不冷却账号**（上游已经应答并计费）。
 - 请求阶段失败（parse、build）：该路由不可用；所有路由都因此不可用时回 502 `converter_failed`，而不是 400 `unsupported_conversion`。
@@ -10228,7 +10235,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 150.6 测试
 
-`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
+`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
 
 ## 151. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04，讨论串 #25 总任务表 T7 + S7；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
 
@@ -10267,7 +10274,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 | 键 | 含义 | 取值 |
 | --- | --- | --- |
 | `plugin_answer_idle_timeout_ms` | 核心在等插件下一帧时，插件最长可以不发帧的时间。只在核心等待时计时（核心自己读上游、客户端读得慢都不算）。到时：提交前按插件失败换号，提交后流中断 | 0（不限，默认）或 1000–3600000 |
-| `converter_call_timeout_ms` | 协议转换器一次调用的时限 | 同上。**本节只加了设置键**（`GatewaySettings.ConverterCallTimeout()`），转换器接入时生效 |
+| `converter_call_timeout_ms` | 插件转换器一次调用的时限：解析、构造各自整体；回答流里核心每次等插件（送一帧、等下一帧）。超时算转换器失败并计入失败计数。由远程转换器生效（`convert/limit.go`），细则见 §150.2“调用时限” | 同上 |
 
 超出范围的值 PUT 时 400。账号测试不套空闲时限。
 

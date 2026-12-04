@@ -30,7 +30,7 @@
 - **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
 - **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
 - **插件协议**：`UpstreamRequest.response_stream`（字段 7）删除、字段号保留；SDK 的 `Upstream.ResponseStream`、`awseventstream.FormatChunk` 删除。自己写的插件用了它们的要改成实现 `pluginsdk.Answerer`（见 PLUGIN-DEVELOPMENT.md）。
-- **两个新的网关设置**（`/settings/gateway`，默认 0 即不限，可设 1000–3600000 毫秒）：`plugin_answer_idle_timeout_ms`（核心等插件下一帧的最长时间）；`converter_call_timeout_ms`（协议转换器一次调用的时限，本版只有设置键，转换器接入后生效）。
+- **两个新的网关设置**（`/settings/gateway`，默认 0 即不限，可设 1000–3600000 毫秒）：`plugin_answer_idle_timeout_ms`（核心等插件下一帧的最长时间）；`converter_call_timeout_ms`（插件转换器一次调用的时限：解析、构造请求各自整体，回答流里核心每次等插件的一帧；超时算转换器失败，计入它的失败计数，客户端收到的和转换器其它失败一样；改设置不用重启，CONTRACTS §150.2）。
 - **回答由插件写的账号类型，账号测试走真实请求的路**：核心写一个最小请求（一句 `hi`、16 个输出 token、非流式）交给插件回答，不再调 `BuildTestRequest`。
 - **行为变化：流内错误的状态统一到一张表**（`canon.ErrorStatus`）：`overloaded_error` 一律 529；认不出类型的流内错误是 500（此前部分路径 502 或 503）；`rate_limit_exceeded`、`insufficient_quota` 是 429；`FAILED_PRECONDITION` 是 400。账号类错误码（`invalid_api_key`、`account_deactivated` 等）仍换号。
 - **OpenAI 形状的错误体带上游的错误码**：经转换的错误里，上游给的非数字错误码写进 `error.code`。
@@ -115,7 +115,6 @@
 - **账号类型与账号**：`GET /account-types` 新增 `declared_protocols`，`selectable_protocols` 每项新增 `label`、`family`、`inbound`、`outbound`、`lossy_hints`、`legacy`，顺序改为"本平台 → 其他内置平台 → 插件平台"；账号的 `served_protocols` 每项新增 `inbound_provider`、`outbound_provider`。
 - **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`、`advisories`（目前恒为空）。
 - 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
-
 
 #### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
 

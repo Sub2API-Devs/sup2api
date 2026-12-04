@@ -54,7 +54,7 @@ type remoteReader struct {
 	// stream is opened with the first bytes: a reader nothing is fed costs
 	// the plugin nothing.
 	stream core.ConverterReadStream
-	cancel context.CancelFunc
+	limit  streamLimit
 	acks   acks
 
 	check irconv.EventChecker
@@ -80,7 +80,7 @@ func (rd *remoteReader) Feed(chunk []byte) ([]Delta, error) {
 		return nil, rd.fail(err)
 	}
 	rd.acks.asked++
-	if err := rd.stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Data{Data: chunk}}); err != nil {
+	if err := sent(&rd.limit, rd.stream.Send, &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Data{Data: chunk}}); err != nil {
 		return nil, rd.fail(rd.sendError(err))
 	}
 	return rd.until(false)
@@ -96,8 +96,8 @@ func (rd *remoteReader) Close() ([]Delta, error) {
 	if err := rd.start(); err != nil {
 		return nil, rd.fail(err)
 	}
-	defer rd.cancel()
-	err := rd.stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_End{End: &pluginv1.ReadEnd{TransportError: errCut}}})
+	defer rd.limit.end()
+	err := sent(&rd.limit, rd.stream.Send, &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_End{End: &pluginv1.ReadEnd{TransportError: errCut}}})
 	if err == nil {
 		err = rd.stream.CloseSend()
 	}
@@ -117,14 +117,13 @@ func (rd *remoteReader) start() error {
 	if rd.stream != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(rd.under())
-	rd.cancel = cancel
+	ctx := rd.limit.open(rd.r, rd.under())
 	stream, err := rd.r.Client.ReadResponse(ctx)
 	if err != nil {
 		return err
 	}
 	rd.stream = stream
-	return stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{
+	return sent(&rd.limit, stream.Send, &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{
 		Ctx: rd.r.callContext(ctx, ""), Status: int32(cmp.Or(rd.open.Status, http.StatusOK)), Stream: rd.open.Stream,
 	}}})
 }
@@ -148,7 +147,7 @@ func (rd *remoteReader) sendError(err error) error {
 func (rd *remoteReader) until(last bool) ([]Delta, error) {
 	var out []Delta
 	for {
-		frame, err := rd.stream.Recv()
+		frame, err := awaited(&rd.limit, rd.stream.Recv)
 		if err != nil {
 			return nil, rd.fail(err)
 		}
@@ -227,10 +226,7 @@ func (rd *remoteReader) own(d *Delta) {
 
 // fail ends the reading with the converter's failure.
 func (rd *remoteReader) fail(err error) error {
-	if rd.cancel != nil {
-		rd.cancel()
-	}
-	rd.err = rd.r.failed(rd.under(), SideOutbound, "read", err)
+	rd.err = rd.r.failed(rd.under(), SideOutbound, "read", rd.limit.fail(err))
 	return rd.err
 }
 
@@ -243,7 +239,7 @@ type remoteWriter struct {
 	open WriteOpen
 
 	stream core.ConverterWriteStream
-	cancel context.CancelFunc
+	limit  streamLimit
 	acks   acks
 	enc    irwire.Encoder
 	head   *pluginv1.WriteHead
@@ -283,7 +279,7 @@ func (w *remoteWriter) Write(events []Delta) ([]byte, error) {
 	}
 	w.acks.asked++
 	batch := &irv1.EventBatch{Events: w.enc.Encode(events)}
-	if err := w.stream.Send(&pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Events{Events: batch}}); err != nil {
+	if err := sent(&w.limit, w.stream.Send, &pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Events{Events: batch}}); err != nil {
 		return nil, w.fail(w.sendError(err))
 	}
 	return w.until(false)
@@ -298,7 +294,7 @@ func (w *remoteWriter) Close() ([]byte, error) {
 	if err := w.start(nil); err != nil {
 		return nil, w.fail(err)
 	}
-	defer w.cancel()
+	defer w.limit.end()
 	if err := w.stream.CloseSend(); err != nil {
 		return nil, w.fail(w.sendError(err))
 	}
@@ -322,8 +318,7 @@ func (w *remoteWriter) start(tokens map[string]string) error {
 	if w.stream != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(w.under())
-	w.cancel = cancel
+	ctx := w.limit.open(w.r, w.under())
 	stream, err := w.r.Client.WriteResponse(ctx)
 	if err != nil {
 		return err
@@ -333,7 +328,7 @@ func (w *remoteWriter) start(tokens map[string]string) error {
 	if w.open.Request != nil {
 		open.ClientModel = w.open.Request.Model
 	}
-	return stream.Send(&pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Open{Open: open}})
+	return sent(&w.limit, stream.Send, &pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Open{Open: open}})
 }
 
 // tokened gives events as the plugin gets them: each one that brings a
@@ -400,7 +395,7 @@ func (w *remoteWriter) sendError(err error) error {
 func (w *remoteWriter) until(last bool) ([]byte, error) {
 	var out []byte
 	for {
-		frame, err := w.stream.Recv()
+		frame, err := awaited(&w.limit, w.stream.Recv)
 		if err != nil {
 			return nil, w.fail(err)
 		}
@@ -440,10 +435,7 @@ func (w *remoteWriter) until(last bool) ([]byte, error) {
 
 // fail ends the writing with the converter's failure.
 func (w *remoteWriter) fail(err error) error {
-	if w.cancel != nil {
-		w.cancel()
-	}
-	w.err = w.r.failed(w.under(), SideInbound, "write", err)
+	w.err = w.r.failed(w.under(), SideInbound, "write", w.limit.fail(err))
 	return w.err
 }
 
