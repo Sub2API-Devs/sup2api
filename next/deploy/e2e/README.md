@@ -69,7 +69,7 @@ sh next/deploy/e2e/test.sh -run '^TestAC(14|15|17)'
 | AC30 | 十一个平台插件各经 `Execute` 转发一个非流式、一个流式请求（typesafe 的 `/v1/systemone` 只有非流式），另有 New API 账号转发 Jev；mock 看到的是插件构造的请求（主机、路径、凭证、请求体；sub2api 的 Gemini 只带 `x-goog-api-key`，systemone 的请求体逐字节不变、危险区头透传），请求只计费一次。newapi、sub2api、typesafe 是只安装的内置插件，用例先启用；它们不申请文件和网络权限，在默认沙箱下运行 |
 | AC31 | 运营方的请求头覆盖压过插件的默认头、透传只补没有的头、签名（权威）头改不了、账号代理 |
 | AC32 | 上游出错和插件在发送前失败时换号（只计费一次，账号不受罚） |
-| AC33 | 旧契约的清单在上传时以固定信息被拒、不留版本行；旧协议的二进制在首次启用时加载被拒，发布在准备阶段失败后插件列表的 `refusal` 仍给出代码、版本、核心版本和信息 |
+| AC33 | 旧契约的清单（含账号平台条目写了 `adapted` / `adaptOptions` 或缺 `answer`）在上传时以固定信息被拒、不留版本行；清单看不出旧契约的旧包因 `hostCompat` 不含本核心被拒；只改 `hostCompat` 不重建的包，上一个协议版本的二进制在首次启用时加载被拒，发布在准备阶段失败后插件列表的 `refusal` 仍给出代码、版本、核心版本和信息 |
 | AC34、AC35 | Responses WebSocket 逐轮（openai）；请求体上限设置（413、WebSocket 1009、运行时调高） |
 | AC36 | 官方 OpenAI（openai-go）和 Anthropic（anthropic-sdk-go）Go SDK 驱动网关：同协议、流式与非流式、工具调用往返、Responses WebSocket，账号开启转换后的跨协议（开启前 404） |
 | AC37 | 插件联网（CONTRACTS §113）：guard 的 webhook 告警在默认设置下送达 mock；mock 的主机进屏蔽列表后连接被拒、出口日志记 `denied` 和屏蔽原因；切到“屏蔽所有域名”而允许列表没有它时被拒，加进允许列表后送达。设置只管新建连接，用例先等 guard 到 mock 的空闲连接关闭；另一个用例把 anthropic 账号的上游主机（mock）加进屏蔽列表或不列进允许列表，经网关的请求不再到达 mock、客户端得到 5xx、anthropic 的出口日志记 `denied` 和原因，移出或列入后恢复；保存与触发都发到节点 1（另一节点要等广播）；结束时恢复默认 |
