@@ -1,0 +1,3 @@
+-- sql
+SELECT c.protocol, c.side, c.provider_plugin_key, c.owner, p.status, v.manifest -> 'converters' AS converters FROM protocol_converter_choices AS c LEFT JOIN plugins p ON p.key = c.provider_plugin_key LEFT JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = p.active_version ORDER BY c.protocol, c.side FOR UPDATE OF "c"
+-- vars

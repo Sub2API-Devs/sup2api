@@ -65,6 +65,9 @@ func Legacy(cs ...Converter) []Unit {
 // Default returns a new registry of the built-in units (builtins.go).
 func Default() *Registry { return NewRegistry(builtinUnits()...) }
 
+// Builtin returns the built-in units: what the core gives a Selection.
+func Builtin() []Unit { return builtinUnits() }
+
 func newRegistry(units []Unit) (*Registry, error) {
 	r := &Registry{in: map[string]side[Inbound]{}, out: map[string]side[Outbound]{}, pairs: map[pair]Converter{}}
 	for _, u := range units {
