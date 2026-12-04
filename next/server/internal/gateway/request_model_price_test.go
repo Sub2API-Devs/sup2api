@@ -96,7 +96,7 @@ func TestImageGenerationToolIsTheRequestsUsage(t *testing.T) {
 		srv := imageToolUpstream(t, tc.event, tc.image)
 		plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return srv.URL + "/v1/responses" }}
 		e := newEnv(t)
-		e.addAccountType("oai", "apikey", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI})
+		e.addAccountType("oai", "apikey", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough})
 		e.accounts.addTyped(testGroup, 11, 200, "oai-11", "oai", "apikey")
 		e.pricer.rules["gpt-5.6"] = &core.PriceRule{ID: 20, Model: "gpt-5.6", Mode: "expression", Expression: "p*1.25 + img_o*30 + c*10", ExprHash: "chat"}
 		e.pricer.rules["gpt-image-2-codex"] = &core.PriceRule{ID: 21, Model: "gpt-image-2-codex", Mode: "expression", Expression: "p*5", ExprHash: "img"}

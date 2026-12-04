@@ -168,7 +168,7 @@ func streamOnlyEnv(t *testing.T, sp manifest.AccountPlatform, opts ...envOpt) (*
 }
 
 func openAIStreamOnly() manifest.AccountPlatform {
-	return manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"responses"},
+	return manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
 		StreamOnly: []string{"openai.responses"}, Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}
 }
 
@@ -418,7 +418,7 @@ func TestStreamOnlyConvertedRoute(t *testing.T) {
 	e.gen.plugins = append(e.gen.plugins, relayInfo)
 	e.gen.addPlatform(relayInfo, relayPlatform(t))
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/relayx/v1/responses" }}
-	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: "relayx", StreamOnly: []string{"relayx.responses"}})
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: "relayx", Answer: manifest.AnswerPassthrough, StreamOnly: []string{"relayx.responses"}})
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
 	e.accounts.serveOn(10, "openai.chat") // relayx is not the platform of the chat endpoint
 	chat := func(stream bool) result {
@@ -803,7 +803,7 @@ func TestSamePlatformChatRejectsUnconvertible(t *testing.T) {
 // Native wins: a type serving the chat endpoint itself is never converted,
 // and the type's other platforms are not a way around its subset.
 func TestSamePlatformConversionScope(t *testing.T) {
-	e, _, up := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI})
+	e, _, up := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough})
 	up.streamOnly = false
 	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -822,7 +822,7 @@ func TestSamePlatformConversionScope(t *testing.T) {
 	// openai, not to anthropic.messages.
 	e2, _, _ := sameChatEnv(t, openAIStreamOnly())
 	b := &e2.gen.accountTypes[len(e2.gen.accountTypes)-1]
-	b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: manifest.PlatformAnthropic})
+	b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: manifest.PlatformAnthropic, Answer: manifest.AnswerPassthrough})
 	if r := e2.chat(false); r.status != 200 || r.json().Get("choices.0.message.content").String() != "hello" {
 		t.Fatalf("subset: %d %s", r.status, r.body)
 	}
@@ -831,7 +831,7 @@ func TestSamePlatformConversionScope(t *testing.T) {
 	}
 
 	// openai limited to embeddings: no converter, the endpoint is not served.
-	e3, _, _ := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"embeddings"}})
+	e3, _, _ := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"embeddings"}})
 	if r := e3.chat(false); r.status != 404 {
 		t.Fatalf("embeddings only: %d %s", r.status, r.body)
 	}
