@@ -63,6 +63,7 @@ export default {
     unknown: '未知'
   },
 
+  answerPlugin: '回答经插件',
   risk: {
     low: '低',
     medium: '中',
@@ -166,6 +167,7 @@ export default {
   },
 
   consent: {
+    converterOf: '{protocol}（{side}）',
     titleInstall: '安装插件',
     titleUpgrade: '升级插件',
     notFound: '没有找到该版本的审查信息。请重新上传插件包或从插件市场安装。',
