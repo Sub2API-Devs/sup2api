@@ -6,12 +6,15 @@ import { useI18n } from 'vue-i18n'
 import { api, type ToastKind } from '@sub2api/host'
 import { SDateTime, SBadge, SButton, SHint, SInput, SPagination, SSectionTitle, SSelect, SSettingRow, SSettingsGroup, STable, localizedText, toast, type TableColumn, type Tone } from '@sub2api/ui'
 import type { NotificationChannel, NotificationRecord, NotificationStatus } from '@/api/types'
+import { useOptionalT } from '@/composables/optionalText'
 import { useList } from '@/composables/useList'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
 import { applyFormError } from '@/utils/formErrors'
 
 const { t, locale } = useI18n()
+// A kind this console does not know yet shows as its id.
+const tr = useOptionalT()
 const auth = useAuthStore()
 const canManage = computed(() => auth.has('settings:manage'))
 
@@ -137,6 +140,7 @@ onMounted(loadChannels)
       </template>
       <template #cell-subject="{ row }">
         <SBadge :tone="SEVERITY_TONE[row.severity]" class="mr-1">{{ t(`settings.notifications.severity.${row.severity}`) }}</SBadge>
+        <SBadge v-if="row.kind" tone="info" class="mr-1" data-testid="notification-kind">{{ tr(`settings.notifications.kinds.${row.kind}`, undefined, row.kind) }}</SBadge>
         <span :title="row.body">{{ row.subject }}</span>
       </template>
       <template #cell-status="{ row }">
