@@ -746,7 +746,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 8. **Gemini schema**：直接用 `parametersJsonSchema`/`responseJsonSchema`，Gemini 1.5/2.0 等旧模型可能不支持（备选：清洗为 OpenAPI 子集 `parameters`，有损 other）。
 9. **性能**：转换提前到挑选阶段，按顺序惰性进行；组合对做两次。大请求（多 MB base64 图片）在多次回退时 CPU 增加。
 10. **缓存与费用（D7）**：OpenAI 客户端走 Anthropic 上游没有提示缓存，输入成本明显上升。
-11. **只有 chat 的 OpenAI 兼容站点**：openai 的 API Key 类型声明全部 openai 端点为原生，responses 请求不会走 responses → chat（设计已知，账号级关协议不在本期）。**修订（2026-11-17）**：账号级关协议已实现。这类账号把“本平台协议”设成只开放 `openai.chat`（`protocols: ["openai.chat"]`），responses 请求就不会再调度到它（跳过原因 `protocol_closed`），由组内其他账号服务，都不提供时返回 404；它不会因此改走 responses → chat，要这种转换仍得用子集不含 responses 的账号类型（CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)）。
+11. **只有 chat 的 OpenAI 兼容站点**：openai 的 API Key 类型声明全部 openai 端点为原生，responses 请求不会走 responses → chat（设计已知，账号级关协议不在本期）。**修订（2026-11-17）**：账号级关协议已实现。这类账号把“本平台协议”（2026-12-04 起称“声明协议”）设成只开放 `openai.chat`（`protocols: ["openai.chat"]`），responses 请求就不会再调度到它（跳过原因 `protocol_closed`），由组内其他账号服务，都不提供时返回 404；它不会因此改走 responses → chat，要这种转换仍得用子集不含 responses 的账号类型（CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)）。
 12. **第 2 期并行**：`AccountEditor.vue`、`GroupsView.vue`、`GatewaySettingsCard.vue` 可能与第 2 期冲突，合并时手工合并；迁移号与节号按 0093、§88。
 
 ## 13. 已定决策（用户 2026-11-09）
