@@ -9,7 +9,10 @@
 // The session cap and its window are one field (fixed when either is).
 // The own protocols and the protocols per model (DESIGN-2026-11-17-PROTOCOL-BINDING §4)
 // replace each account's; what can be ticked depends on the account type, so
-// they are offered only when every selected account is of one type.
+// they are offered only when every selected account is of one type. So are
+// the extra protocols (§UB.1.5), which replace, add to or remove from each
+// account's own: the server takes the whole list, so each account's result is
+// worked out here.
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
@@ -22,12 +25,14 @@ import { useAccountCaps } from '@/composables/useAccountCaps'
 import { errorMessage } from '@/utils/errors'
 import { fixedCount, type CommonControlName } from './commonControls'
 import { todayQuery } from './accountUsage'
-import { buildBulkPatch, BULK_LIMITS, type BulkFields, type GroupMode, type NumberField } from './bulkEdit'
+import { buildBulkPatch, BULK_LIMITS, type BulkFields, type ListMode, type NumberField } from './bulkEdit'
 import { typeKey } from './accountTypes'
+import ExtraProtocolChoices from './protocols/ExtraProtocolChoices.vue'
+import { staleExtras } from './protocols/extraProtocols'
 import ModelProtocolList from './protocols/ModelProtocolList.vue'
 import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
 import ProtocolIssues from './protocols/ProtocolIssues.vue'
-import { bindingIssues, sharedOwnProtocols, type ProtocolBinding } from './protocols/protocolBinding'
+import { bindingIssues, sharedOwnProtocols } from './protocols/protocolBinding'
 import { useProtocolEdit } from './protocols/useProtocolEdit'
 import { SPM_WINDOW_DEFAULT, validWindow } from './spmWindow'
 import SessionLimitInput from './controls/SessionLimitInput.vue'
@@ -36,10 +41,10 @@ const props = defineProps<{ open: boolean; accounts: Account[]; typeOf: (a: Acco
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'saved', rows: Account[]): void }>()
 const { t } = useI18n()
 
-const on = reactive({ priority: false, weight: false, max_concurrency: false, tpm_limit: false, rpm_limit: false, spm_limit: false, groups: false, proxy: false, auto_disable: false, protocols: false, model_protocols: false })
-/** The fields edited here; the two protocol fields are edited in `protocolEdit`. */
-type Values = Omit<BulkFields, keyof ProtocolBinding>
-const initialValues = (): Values => ({ priority: 10, weight: 1, max_concurrency: 10, tpm_limit: 0, rpm_limit: 0, spm_limit: 0, spm_window_seconds: SPM_WINDOW_DEFAULT, group_ids: [], groupMode: 'replace', proxy_id: null, auto_disable: true })
+const on = reactive({ priority: false, weight: false, max_concurrency: false, tpm_limit: false, rpm_limit: false, spm_limit: false, groups: false, proxy: false, auto_disable: false, protocols: false, model_protocols: false, extras: false })
+/** The fields edited here; the own protocols and the protocols per model are edited in `protocolEdit`. */
+type Values = Omit<BulkFields, 'protocols' | 'model_protocols'>
+const initialValues = (): Values => ({ priority: 10, weight: 1, max_concurrency: 10, tpm_limit: 0, rpm_limit: 0, spm_limit: 0, spm_window_seconds: SPM_WINDOW_DEFAULT, group_ids: [], groupMode: 'replace', proxy_id: null, auto_disable: true, extras: [], extrasMode: 'replace' })
 const values = reactive<Values>(initialValues())
 const failures = ref<BulkFailure<Account>[]>([])
 /** The fields that are common controls. */
@@ -60,7 +65,7 @@ const protocolModels = computed(() => [...new Set([...props.accounts.flatMap((a)
 // Editing either field ticks it (sync, so resetting on open can untick afterwards).
 watch(protocolEdit.protocols, () => (on.protocols = true), { flush: 'sync' })
 watch(protocolEdit.rules, () => (on.model_protocols = true), { flush: 'sync' })
-watch(sharedType, (at) => !at && (on.protocols = on.model_protocols = false))
+watch(sharedType, (at) => !at && (on.protocols = on.model_protocols = on.extras = false))
 /**
  * Findings of the ticked protocol fields. Whether an account still serves a
  * protocol takes both fields: with one ticked the other is each account's
@@ -73,6 +78,15 @@ const protocolIssues = computed(() => {
   const own = on.protocols ? protocolEdit.protocols.value : sharedOwnProtocols(props.accounts.map((a) => a.protocols))
   return bindingIssues(own, protocolEdit.rules.value, protocolEdit.columns.value).filter((i) => i.code !== 'no_protocol' || on.protocols)
 })
+/** Ticked protocols no conversion serves now: nothing can add them, so they are offered only to be removed. */
+const staleChoices = computed(() => (values.extrasMode === 'remove' ? staleExtras(props.accounts, sharedType.value) : []))
+/** The picked protocols the current way of changing offers. */
+const pickedExtras = computed(() => {
+  const offered = [...(sharedType.value?.selectable_protocols ?? []).map((s) => s.protocol), ...staleChoices.value]
+  return values.extras.filter((id) => offered.includes(id))
+})
+/** Selected accounts with protocols per model: an extra protocol does not reach the models of their entries. */
+const withRules = computed(() => props.accounts.filter((a) => a.model_protocols?.length).length)
 const protocolsInvalid = computed(() => protocolIssues.value.some((i) => i.level === 'error'))
 
 watch(() => props.open, (open) => {
@@ -103,7 +117,7 @@ const invalid = computed(() => numberFields.value.filter((f) => {
   const [min, max] = BULK_LIMITS[f.key]
   return values[f.key] === null || !Number.isInteger(v) || v < min || v > max || (f.key === 'spm_limit' && !validWindow(values.spm_window_seconds))
 }).map((f) => f.key))
-const groupModes = computed(() => (['replace', 'add', 'remove'] as GroupMode[]).map((m) => ({ value: m, label: t(`accounts.bulk.groupMode.${m}`) })))
+const listModes = computed(() => (['replace', 'add', 'remove'] as ListMode[]).map((m) => ({ value: m, label: t(`accounts.bulk.groupMode.${m}`) })))
 const anyOn = computed(() => Object.values(on).some(Boolean))
 /** Controls behind a field: the session limit is the cap and its window. */
 const controlsOf = (k: (typeof FIXABLE)[number]): CommonControlName[] => (k === 'spm_limit' ? ['spm_limit', 'spm_window_seconds'] : [k])
@@ -113,7 +127,8 @@ watch(fixed, (f) => (Object.keys(f) as Array<keyof typeof f>).forEach((k) => f[k
 
 async function apply() {
   if (!anyOn.value || invalid.value.length || protocolsInvalid.value || bulk.running.value) return
-  const fields: BulkFields = { ...values, ...protocolEdit.binding() }
+  const { protocols, model_protocols } = protocolEdit.binding()
+  const fields: BulkFields = { ...values, extras: pickedExtras.value, protocols, model_protocols }
   failures.value = []
   const saved: Account[] = []
   let unchanged = 0
@@ -169,7 +184,7 @@ async function apply() {
         </div>
         <div class="space-y-1 sm:col-span-2" data-testid="bulk-field-groups">
           <SCheckbox v-model="on.groups" size="sm" :disabled="!caps.bindGroups.value">{{ t('accounts.groups') }}</SCheckbox>
-          <SSegmented :model-value="values.groupMode" :options="groupModes" size="sm" :aria-label="t('accounts.bulk.groupModeLabel')" :disabled="!caps.bindGroups.value" @update:model-value="set('groupMode', $event as GroupMode, 'groups')" />
+          <SSegmented :model-value="values.groupMode" :options="listModes" size="sm" :aria-label="t('accounts.bulk.groupModeLabel')" :disabled="!caps.bindGroups.value" @update:model-value="set('groupMode', $event as ListMode, 'groups')" />
           <GroupPicker :model-value="values.group_ids" multiple :disabled="!caps.bindGroups.value" @update:model-value="set('group_ids', $event as number[], 'groups')" />
           <SHint size="xs" :tone="caps.bindGroups.value ? undefined : 'warning'">{{ caps.bindGroups.value ? t(`accounts.bulk.groupModeHint.${values.groupMode}`) : t('accounts.groupsLocked') }}</SHint>
         </div>
@@ -185,6 +200,13 @@ async function apply() {
             <OwnProtocolsField :editor="protocolEdit" :class="on.protocols ? '' : 'opacity-60'" />
             <SHint size="xs">{{ t('accounts.protocols.bulk.replaceHint') }}</SHint>
           </template>
+        </div>
+        <div v-if="sharedType" class="space-y-1 sm:col-span-2" data-testid="bulk-field-extras">
+          <SCheckbox v-model="on.extras" size="sm">{{ t('accounts.protocols.bulk.extra') }}</SCheckbox>
+          <SSegmented :model-value="values.extrasMode" :options="listModes" size="sm" :aria-label="t('accounts.protocols.bulk.extraModeLabel')" @update:model-value="set('extrasMode', $event as ListMode, 'extras')" />
+          <ExtraProtocolChoices :model-value="pickedExtras" :options="sharedType.selectable_protocols ?? []" :stale="staleChoices" :class="on.extras ? '' : 'opacity-60'" @update:model-value="set('extras', $event, 'extras')" />
+          <SHint size="xs">{{ t(`accounts.protocols.bulk.extraModeHint.${values.extrasMode}`) }}</SHint>
+          <SHint v-if="withRules" size="xs" data-testid="bulk-extras-rules">{{ t('accounts.protocols.bulk.extraRules', { n: withRules }) }}</SHint>
         </div>
         <div v-if="sharedType" class="space-y-1 sm:col-span-2" data-testid="bulk-field-model_protocols">
           <SCheckbox v-model="on.model_protocols" size="sm">{{ t('accounts.protocols.bulk.rules') }}</SCheckbox>

@@ -3,14 +3,14 @@ import { mount } from '@vue/test-utils'
 import type { Account, AccountType } from '@/api/types'
 import PlatformIcon from '@/components/platform/PlatformIcon.vue'
 import { i18n } from '@/i18n'
-import { codex, openai } from './protocols/fixtures'
+import { codex, ep, openai, selectable, type } from './protocols/fixtures'
 import AccountProtocolMarks from './AccountProtocolMarks.vue'
 
 // The platform list falls back to the built-in catalog.
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 
 /** `accountType` null: the type of the account is gone. */
-const render = (account: Pick<Account, 'protocols' | 'model_protocols'>, accountType: AccountType | null = openai) =>
+const render = (account: Partial<Pick<Account, 'models' | 'protocols' | 'extra_protocols' | 'model_protocols'>>, accountType: AccountType | null = openai) =>
   mount(AccountProtocolMarks, { props: { account, accountType: accountType ?? undefined }, global: { plugins: [i18n] } })
 type View = ReturnType<typeof render>
 /** [platform, hover text] of each mark. */
@@ -48,5 +48,27 @@ describe('account protocol marks', () => {
   it('says which own protocol is adapted, and shows nothing for a type that is gone', () => {
     expect(marks(render({}, codex))).toEqual([['openai', 'OpenAI：全部本平台协议（Responses、Chat Completions（适配））']])
     expect(render({}, null).find('[data-testid="account-platforms"]').exists()).toBe(false)
+  })
+
+  it('counts a ticked extra protocol into a converted mark, for every model or with the models a rule keeps off it', () => {
+    const responses = type(['openai'], [ep('openai.responses', true), ep('anthropic.messages', false, 'fair', ['anthropic.messages', 'openai.responses'])], {
+      selectable_protocols: [selectable('openai.chat', 'openai.responses', 'good', { label: { zh: 'Chat Completions' } }), selectable('anthropic.messages', 'openai.responses', 'fair', { label: { zh: 'Anthropic Messages' } })]
+    })
+    const w = render({ extra_protocols: ['openai.chat', 'anthropic.messages'], model_protocols: [{ models: ['a'], protocols: ['openai.responses', 'openai.chat'] }] }, responses)
+    expect(marks(w)).toEqual([
+      ['openai', 'OpenAI：全部本平台协议（Responses）'],
+      ['openai', 'OpenAI（经转换）：Chat Completions（全部模型）'],
+      ['anthropic', 'Anthropic（经转换）：Anthropic Messages（全部模型，1 个另有限定）']
+    ])
+    expect(w.findAll('[data-testid="account-platform-converted"]')).toHaveLength(2)
+    expect(w.find('[data-testid="account-protocols-stale"]').exists()).toBe(false)
+    // Covered by the rule of the other models: not marked.
+    expect(marks(render({ extra_protocols: ['openai.chat'], model_protocols: [{ models: ['*'], protocols: ['openai.responses'] }] }, responses))).toHaveLength(1)
+  })
+
+  it('warns of a ticked protocol no converter serves now', () => {
+    const w = render({ extra_protocols: ['gemini.generate'] })
+    expect(marks(w)).toHaveLength(1)
+    expect(w.get('[data-testid="account-protocols-stale"]').attributes('aria-label')).toBe('有已勾选的协议当前没有可用转换器：generateContent')
   })
 })
