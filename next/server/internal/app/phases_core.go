@@ -17,7 +17,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
@@ -38,9 +37,6 @@ import (
 // phase instead of being kept on the boot.
 func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.events = event.NewPublisher(b.db)
-	// One converter registry for the gateway (conversion) and the account
-	// module (the protocols an account type can serve), ARCHITECTURE 6.6.
-	b.converters = convert.Default()
 	b.reg = registry.New()
 	trust, err := b.trustStore()
 	if err != nil {
@@ -147,6 +143,9 @@ func (b *boot) buildIdentity() error {
 	b.az = az
 	// Who provides the inbound side of a protocol when it is not its owner
 	// (design #25 §D.3): the choices, taken back with their provider.
+	// It binds the converters in effect, one registry for the gateway
+	// (conversion) and the account module (the protocols an account type
+	// can serve), ARCHITECTURE 6.6.
 	b.convChoices = converters.New(converters.Deps{DB: b.db, Registry: b.reg, Bus: b.cl.Bus, Notifier: b.ntf, Recorder: b.ntf, Holders: az})
 	if err := b.tasks.Register(b.convChoices.ReconcileTaskSpec()); err != nil {
 		return fmt.Errorf("converter choices task: %w", err)
@@ -201,7 +200,7 @@ func (b *boot) buildGroups() {
 func (b *boot) buildAccounts() error {
 	b.acc = account.New(account.Deps{
 		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
-		Slots: b.cl.Slots, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Converters: b.converters,
+		Slots: b.cl.Slots, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Converters: b.convChoices,
 		// Ownership checks and proxy_url resolution (CONTRACTS §21).
 		Authorizer: b.az, Resolver: b.prx, ScopeGrants: b.az,
 		// Credential refresh: one renewal per account cluster-wide, one

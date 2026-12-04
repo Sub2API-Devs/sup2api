@@ -38,6 +38,9 @@ type conversionState struct {
 	// it, returned when no account could.
 	rejected []core.ConversionRejection
 	refusal  string
+	// broken: the refusal is a plugin converter's own failure
+	// (convert.ConverterError), not the request's fault.
+	broken bool
 	// served is the route of the last attempt and policy the effective loss
 	// policy of its account.
 	served *typeRoute
@@ -134,6 +137,7 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 	p := &preparedConversion{version: c.bodyVersion}
 	opt := c.convertOptions(ctx)
 	opt.AdaptModel, opt.UpstreamModel = rt.adaptModel, model
+	opt.ConversionOptions = rt.binding.Type.ConversionOptions[c.ep.Protocol]
 	opt.SignatureBinding, opt.NoSignatureReplay = sig.binding, sig.noReplay
 	bound, body, err := rt.unbound.Prepare(c.bodyFor(ctx, rt), opt)
 	if err == nil && (bound == nil || bound.From() != rt.unbound.From() || bound.To() != rt.unbound.To()) {
@@ -158,7 +162,7 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
 		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
-			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens}
+			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, Headers: c.c.Request.Header, ClientEndpoint: c.ep.ID}
 	}
 	return *c.conversion.opts
 }
@@ -204,6 +208,9 @@ func (c *call) refuseConversion(ctx context.Context, rt *typeRoute, err error) {
 		level = slog.LevelWarn
 	}
 	slog.Log(ctx, level, "gateway: request conversion failed", "from", c.ep.Protocol, "to", rt.upstream, "err", err)
+	if c.conversion.refusal == "" {
+		c.conversion.broken = errors.As(err, new(*convert.ConverterError))
+	}
 	c.refuse(rt, core.ConversionRejection{Error: err.Error()}, err.Error())
 }
 
@@ -223,10 +230,18 @@ func (c *call) refuse(rt *typeRoute, rej core.ConversionRejection, reason string
 }
 
 // unsupportedConversion is the answer to a request no account could take
-// because of its conversion; nil when nothing was refused.
+// because of its conversion; nil when nothing was refused. A request the
+// conversion cannot express is the client's (400); a plugin converter that
+// failed is not (502).
 func (c *call) unsupportedConversion() *gwError {
 	if c.conversion.refusal == "" {
 		return nil
+	}
+	if c.conversion.broken {
+		// The converter failed, not the request: nothing the client can
+		// fix (design #25 §C.4).
+		return &gwError{Status: http.StatusBadGateway, Code: "converter_failed", Message: c.conversion.refusal,
+			RecordType: errTypeInternal}
 	}
 	return &gwError{Status: http.StatusBadRequest, Code: "unsupported_conversion", Message: c.conversion.refusal,
 		RecordType: errTypeInvalidRequest}
