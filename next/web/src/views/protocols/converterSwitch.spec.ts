@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({ put: vi.fn(), confirm: vi.fn(), toast: vi.fn()
 vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api: { put: mocks.put } }))
 vi.mock('@sub2api/ui', async (original) => ({ ...(await original<object>()), confirm: mocks.confirm, toast: mocks.toast }))
 
-import { CODEC, acmeChat, chat, chatReplaced } from './fixtures'
+import { CODEC, acmeChat, candidate, chat, chatReplaced, protocol } from './fixtures'
+import { switchKind } from './protocols'
 import { switchInbound } from './converterSwitch'
 
 const t = (key: string, named: Record<string, unknown> = {}) => i18n.global.t(key, named)
@@ -50,6 +51,13 @@ describe('switchInbound', () => {
     expect(await switchInbound(t, acmeChat(), CODEC, { ...names, protocol: 'acme.chat' })).toBe('done')
     expect(mocks.put.mock.calls).toEqual([['/protocols/acme.chat/converters/inbound', { provider: CODEC }]])
     expect(mocks.confirm).toHaveBeenCalledWith({ message: t('protocols.switch.confirm', { protocol: 'acme.chat', from: 'acme', to: CODEC }) })
+  })
+
+  it('names no previous provider when nobody provides the side (its owner is gone)', async () => {
+    const orphan = protocol('gone.chat', { owner: '', inbound: { active: null, candidates: [candidate(CODEC, { reason: 'owner_gone' })], choice: { provider: '', chosen_by: null, chosen_at: null } } })
+    expect(switchKind(orphan, CODEC)).toBe('switch')
+    await switchInbound(t, orphan, CODEC, { ...names, protocol: 'gone.chat' })
+    expect(mocks.confirm).toHaveBeenCalledWith({ message: t('protocols.switch.confirmFirst', { protocol: 'gone.chat', to: CODEC }) })
   })
 
   it('asks nothing more of the server when the confirmation is refused', async () => {

@@ -78,7 +78,6 @@ function providersOf(e: AccountTypeEndpoint) {
           <template v-else>
             <ConversionGradeBadge v-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
             <SBadge v-if="entryOf(e)?.source" tone="info" size="xs" data-testid="endpoint-source">{{ t(`accounts.protocols.served.source.${entryOf(e)!.source}`) }}</SBadge>
-            <SBadge v-if="entryOf(e)?.stale" tone="warning" size="xs" data-testid="endpoint-stale">{{ t('accounts.protocols.extraState.stale') }}</SBadge>
             <SHint v-if="modelsOf(e)" inline size="xs" :title="modelsOf(e)!.all" data-testid="endpoint-models">{{ modelsOf(e)!.text }}</SHint>
             <SHint v-if="entryOf(e)?.overridden_models" inline size="xs" data-testid="endpoint-overridden">{{ t('accounts.protocols.served.overridden', { n: entryOf(e)!.overridden_models }) }}</SHint>
             <SHint v-if="providersOf(e)" inline size="xs" data-testid="endpoint-providers">{{ providersOf(e) }}</SHint>

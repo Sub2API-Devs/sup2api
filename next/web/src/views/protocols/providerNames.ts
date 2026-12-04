@@ -1,6 +1,8 @@
 // Display names of the providers and owners of converters: the core, or a
 // plugin by its name (its id while the name is not known). The names come
-// from GET /plugins, which the page's own permission (plugin:read) covers.
+// from GET /plugins, which the page's own permission (plugin:read) covers,
+// and are asked for when the first plugin is named: a view that names none
+// (a usage list without converters) sends nothing.
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isApiError } from '@sub2api/host'
@@ -33,9 +35,11 @@ export function resetProviderNames() {
 
 export function useProviderNames() {
   const { t } = useI18n()
-  load()
 
-  const pluginName = (id: string) => lt(plugins.value.get(id)) || displayPluginId(id)
+  const pluginName = (id: string) => {
+    load()
+    return lt(plugins.value.get(id)) || displayPluginId(id)
+  }
   /** A converter's provider: "Built-in" for the core's. */
   const providerName = (id: string) => (id === CORE ? t('protocols.provider.builtin') : pluginName(id))
   /** A provider with the version of its plugin; the core's has none. */

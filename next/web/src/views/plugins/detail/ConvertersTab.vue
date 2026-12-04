@@ -11,7 +11,7 @@ import type { PluginDetail } from '../pluginUtil'
 // place that does it.
 const props = defineProps<{ detail: PluginDetail }>()
 const { t } = useI18n()
-const { protocolName, sideName, reasonText, providerName, stateText } = useConverterText()
+const { protocolName, sideName, reasonText, providerName, ownerName, stateText } = useConverterText()
 
 const rows = computed(() => (props.detail.converters || []).map((c) => ({ ...c, _k: `${c.protocol}/${c.side}` })))
 const columns = computed<TableColumn[]>(() => [
@@ -42,7 +42,7 @@ const TONES: Record<ConverterState, Tone> = { owner: 'success', replaced: 'info'
           <SBadge :tone="TONES[row.state as ConverterState] ?? 'gray'" :data-state="row.state">{{ stateText(row) }}</SBadge>
         </template>
         <template #cell-reason="{ row }">{{ reasonText(row.reason) || '—' }}</template>
-        <template #cell-owner="{ row }">{{ row.owner ? providerName(row.owner) : '—' }}</template>
+        <template #cell-owner="{ row }">{{ row.owner ? ownerName(row.owner) : '—' }}</template>
         <template #cell-active="{ row }">{{ row.active_provider ? providerName(row.active_provider) : t('plugins.converters.none') }}</template>
       </STable>
     </SCard>

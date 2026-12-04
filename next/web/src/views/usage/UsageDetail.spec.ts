@@ -133,7 +133,7 @@ describe('protocol conversion', () => {
     expect(card.get('[data-testid="conversion-lost"]').text()).toMatch(/工具\s*tools\[3\]\s*其他\s*top_k/)
     expect(card.get('[data-testid="conversion-response-lost"]').text()).toContain('推理')
     // the converters of both sides: the core by its name, a plugin by its id and version
-    expect(card.get('[data-testid="conversion-inbound"]').text()).toBe(i18n.global.t('plugins.converters.core'))
+    expect(card.get('[data-testid="conversion-inbound"]').text()).toBe(i18n.global.t('protocols.provider.builtin'))
     expect(card.get('[data-testid="conversion-outbound"]').text()).toBe('acme-bridge 1.2.0')
     expect(card.text()).toContain('3')
     const rejected = card.get('[data-testid="conversion-rejected"]').findAll('li').map(li => li.text())

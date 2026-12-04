@@ -8,7 +8,7 @@ import { useViewport } from '@sub2api/ui'
 import type { Account, AccountType } from '@/api/types'
 import {
   bindingIssues, bindingJSON, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, parseBinding, protocolColumns,
-  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type BindingProblem, type ModelRules, type ProtocolBinding, type ProtocolColumn
+  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type BindingProblem, type ModelRules, type ProtocolBinding, type ProtocolColumn, type TypeProtocols
 } from './protocolBinding'
 import { learnProtocolLabels } from './protocolLabels'
 
@@ -131,9 +131,20 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     extra.value = [...suggested.value]
   }
 
+  /**
+   * After the type of a new account changed to one offering the same
+   * protocols: ticks left as the previous type suggested follow the new
+   * type's suggestion; ticks the user changed stay.
+   */
+  function followSuggestion(previous: TypeProtocols) {
+    if (!sameProtocols(extra.value, suggestedExtras(previous))) return
+    resetExtraToSuggested()
+    prefilled.value = suggested.value.length
+  }
+
   return {
     columns, mode, protocols, extra, prefilled, staleExtra, extraDiffers, rules, defaults, issues, summary, conversionUsed, view, text, textProblem,
-    binding, setSaved, setMode, toggleOwn, removeOwn, toggleExtra, removeExtra, resetExtraToSuggested, setView, syncText, commitPending
+    binding, setSaved, setMode, toggleOwn, removeOwn, toggleExtra, removeExtra, resetExtraToSuggested, followSuggestion, setView, syncText, commitPending
   }
 }
 

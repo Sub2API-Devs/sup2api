@@ -29,7 +29,7 @@ export function extraStates(a: ExtraAccount, at: ExtraType): ExtraState[] {
   const listed = a.models ?? []
   const named = Object.keys(rules).filter(m => m !== REST && (!listed.length || listed.includes(m)))
   /** Whether the account has models no rule names: always without a model list. */
-  const others = !listed.length || listed.some(m => !(m in rules))
+  const others = !listed.length || listed.some(m => !Object.hasOwn(rules, m))
   /** Some model is served on the protocol: one without a rule (by the tick, or by the rule of the other models), or one whose rule names it. */
   const served = (p: string) => (others && (rules[REST]?.includes(p) ?? true)) || named.some(m => rules[m].includes(p))
   const status = (p: string): ExtraStatus => (!at?.selectable_protocols?.some(s => s.protocol === p) ? 'stale' : served(p) ? 'open' : 'covered')

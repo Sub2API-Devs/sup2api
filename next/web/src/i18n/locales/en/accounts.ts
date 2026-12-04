@@ -240,7 +240,7 @@ export default {
     },
     served: {
       closed: 'Closed',
-      models: '{n} model(s): {models}', needsModel: 'Turned on per model on the account',
+      models: '{n} model(s): {models}', needsModel: 'Not served by default: tick it under “Extra protocols” on the account, or turn it on per model',
       source: { extra: 'Ticked on the account', model_rule: 'Model rule' },
       providers: 'Converter: {names}', inbound: 'inbound {name}', outbound: 'outbound {name}',
       overridden: '{n} model(s) limited otherwise'
@@ -249,7 +249,7 @@ export default {
       own: 'Declared protocols', rules: 'Protocols per model',
       replaceHint: 'Replaces what each account has',
       extra: 'Extra protocols', extraModeLabel: 'How to change the extra protocols',
-      extraModeHint: { replace: 'Each account gets exactly the chosen extra protocols (none opens none)', add: 'The chosen protocols are added to those each account has ticked', remove: 'The chosen protocols are removed from each account; others stay' },
+      extraModeHint: { replace: 'Each account gets exactly the chosen extra protocols (none opens none); ticks no conversion serves any more are cleared too', add: 'The chosen protocols are added to those each account has ticked', remove: 'The chosen protocols are removed from each account; others stay' },
       extraNone: 'This account type has no protocol to open through a conversion for now.',
       extraRules: '{n} of the selected accounts have protocols per model: the models of their entries are not affected.',
       mixedTypes: 'The selected accounts are of different account types (or of a type whose plugin is not enabled): protocols depend on the type, so only accounts of one type can be edited together'

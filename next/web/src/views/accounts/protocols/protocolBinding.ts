@@ -42,7 +42,7 @@ export interface ProtocolColumns {
   cross: ProtocolColumn[]
 }
 
-type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'declared_protocols' | 'selectable_protocols' | 'suggested_protocols'> | null | undefined
+export type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'declared_protocols' | 'selectable_protocols' | 'suggested_protocols'> | null | undefined
 
 /** Folds the columns of a merged set into the first of them. */
 function merged(columns: ProtocolColumn[]): ProtocolColumn[] {

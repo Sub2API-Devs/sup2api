@@ -56,7 +56,7 @@ const sides = (c: ProtocolColumn) => (['inbound', 'outbound'] as const).map(side
 <template>
   <div class="space-y-2" data-testid="extra-protocols">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <SHint v-if="prefilled" size="xs" data-testid="extra-protocols-prefilled">{{ t('accounts.protocols.extra.prefilled', { n: prefilled }) }}</SHint>
+      <SHint v-if="prefilled && !extraDiffers" size="xs" data-testid="extra-protocols-prefilled">{{ t('accounts.protocols.extra.prefilled', { n: prefilled }) }}</SHint>
       <SLink v-if="extraDiffers" as="button" class="ms-auto text-xs" :disabled="disabled" data-testid="extra-protocols-reset" @click="editor.resetExtraToSuggested()">{{ t('accounts.protocols.extra.resetSuggested') }}</SLink>
     </div>
     <SHint v-if="!columns.cross.length" size="xs" data-testid="extra-protocols-none">{{ t('accounts.protocols.extra.none') }}</SHint>

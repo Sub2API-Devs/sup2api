@@ -43,6 +43,25 @@ describe('protocol editor state', () => {
     expect(editor.conversionUsed.value).toBe(false)
   })
 
+  it('follows the suggestion of a new type offering the same protocols, unless the ticks were changed', () => {
+    // The same columns as codex, with nothing suggested.
+    const plain: AccountType = { ...codex, suggested_protocols: [] }
+    const { editor, type } = editorOf([], false, codex)
+    editor.setSaved(null)
+    type.value = plain
+    editor.followSuggestion(codex)
+    expect([editor.extra.value, editor.prefilled.value]).toEqual([[], 0])
+    type.value = codex
+    editor.followSuggestion(plain)
+    expect([editor.extra.value, editor.prefilled.value]).toEqual([['openai.chat'], 1])
+    // Ticks the user changed stay when the type changes.
+    editor.toggleExtra(column(editor, 'anthropic.messages'))
+    const changed = [...editor.extra.value]
+    type.value = plain
+    editor.followSuggestion(codex)
+    expect(editor.extra.value).toEqual(changed)
+  })
+
   it('ticks, removes and restores the extra protocols', () => {
     const { editor } = editorOf([], false, codex)
     editor.setSaved({ extra_protocols: ['acme.chat'] })
