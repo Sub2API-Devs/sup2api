@@ -117,8 +117,14 @@ func (r *Registry) addSides(u Unit) error {
 	if u.Protocol == "" || u.Inbound == nil && u.Outbound == nil {
 		return fmt.Errorf("convert: unit of protocol %q has no side", u.Protocol)
 	}
+	// A unit naming neither is the core's own. One a plugin provides keeps
+	// its owner as given: empty when nobody declares the protocol (Select).
+	owner := u.Owner
+	if owner == "" && u.Plugin == "" {
+		owner = ProviderCore
+	}
 	p := Provider{
-		Protocol: u.Protocol, Owner: cmp.Or(u.Owner, ProviderCore), Plugin: cmp.Or(u.Plugin, ProviderCore),
+		Protocol: u.Protocol, Owner: owner, Plugin: cmp.Or(u.Plugin, ProviderCore),
 		Version: u.Version, Grade: min(max(u.Grade, GradeGood), GradeFair),
 	}
 	api := cmp.Or(u.API, u.Protocol)
