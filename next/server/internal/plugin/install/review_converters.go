@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 
 	"gorm.io/gorm"
@@ -89,23 +90,79 @@ func risks(ctx context.Context, m, prior *manifest.Manifest) []ReviewRisk {
 	return out
 }
 
+// ErrAnswerRiskForbidden refuses an approval of a version that starts
+// writing or converting answers by an operator without plugin:grant:high
+// (design #25 §H.4); details name the risks and the permission.
+var ErrAnswerRiskForbidden = core.NewError(http.StatusForbidden, "answer_risk_forbidden",
+	"approving a plugin that writes or converts the answers sent to clients requires "+PermGrantHigh)
+
+// newHighRisks are the codes of the risks of level high the replaced
+// version does not have.
+func newHighRisks(rs []ReviewRisk) []string {
+	var out []string
+	for _, k := range rs {
+		if k.New && k.Level == RiskHigh {
+			out = append(out, k.Code)
+		}
+	}
+	return out
+}
+
 // newHighRisk reports a risk of level high the replaced version does not
 // have: an upgrade bringing one is not approved without an administrator
-// (carryOverConsent).
-func (r *Review) newHighRisk() bool {
-	return slices.ContainsFunc(r.Risks, func(k ReviewRisk) bool { return k.New && k.Level == RiskHigh })
+// (carryOverConsent), and approving it takes plugin:grant:high
+// (checkAnswerRisks).
+func (r *Review) newHighRisk() bool { return len(newHighRisks(r.Risks)) > 0 }
+
+// priorManifest is the manifest of the version upgradeFrom of plugin key
+// that a new one replaces; nil for a first install ("").
+func priorManifest(ctx context.Context, q *gorm.DB, key, upgradeFrom string) (*manifest.Manifest, error) {
+	if upgradeFrom == "" {
+		return nil, nil
+	}
+	return LoadManifest(ctx, q, key, upgradeFrom)
+}
+
+// checkAnswerRisks verifies the operator may approve what version of the
+// plugin starts doing to answers: a risk of level high the version it
+// replaces does not have (as its review shows it, Review.Risks) takes
+// plugin:grant:high, else ErrAnswerRiskForbidden. Risks the replaced
+// version has were approved with it; built-in plugins ship with the image.
+// Only an approval checks it: enabling or upgrading to an approved version
+// goes by that approval.
+func (s *Service) checkAnswerRisks(ctx context.Context, tx *gorm.DB, actorID int64, version string, c *consentable) error {
+	if isSystem(ctx) {
+		return nil
+	}
+	upgradeFrom := ""
+	if c.upgrade {
+		var err error
+		if upgradeFrom, err = s.runningVersion(ctx, tx, c.manifest.ID(), version); err != nil {
+			return err
+		}
+	}
+	prior, err := priorManifest(ctx, tx, c.manifest.ID(), upgradeFrom)
+	if err != nil {
+		return err
+	}
+	codes := newHighRisks(risks(ctx, c.manifest, prior))
+	if len(codes) == 0 {
+		return nil
+	}
+	ok, err := s.d.Authz.Can(ctx, actorID, PermGrantHigh)
+	if err != nil || ok {
+		return err
+	}
+	return ErrAnswerRiskForbidden.WithDetails(map[string]any{"permission": PermGrantHigh, "risks": codes})
 }
 
 // noteConverters fills the answer modes, the risks (against the version
 // upgradeFrom, "" for a first install), the converters the version
 // declares and the warnings of keeping every provider there is now.
 func (s *Service) noteConverters(ctx context.Context, q *gorm.DB, r *Review, m *manifest.Manifest, upgradeFrom string) error {
-	var prior *manifest.Manifest
-	if upgradeFrom != "" {
-		var err error
-		if prior, err = LoadManifest(ctx, q, m.ID(), upgradeFrom); err != nil {
-			return err
-		}
+	prior, err := priorManifest(ctx, q, m.ID(), upgradeFrom)
+	if err != nil {
+		return err
 	}
 	r.AnswerModes, r.Risks = AnswerModes(m.AccountTypes), risks(ctx, m, prior)
 	r.Converters, r.Warnings = []converters.Offer{}, []converters.Warning{}
