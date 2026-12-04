@@ -70,23 +70,25 @@ func (s *replyState) headFailure() *convert.UpstreamError {
 	return s.failure
 }
 
-// replyContext is the context a reply is converted under: that of the
-// upstream exchange it is of, which outlives a client that left while the
-// answer is read to its end for billing (disconnect.go) and ends with the
-// attempt. A plugin's converter holds a stream for the reply under it.
-// Outside an exchange it is one that never ends.
+// replyContext is the context a reply is converted under: the attempt's
+// (send). It outlives a client that left while the answer is read to its
+// end for billing (disconnect.go) and an upstream exchange a timeout cut,
+// whose reply still ends in the client's protocol; it ends with the
+// attempt, or when the exchange is given up because nobody reads on. A
+// plugin's converter holds a stream for the reply under it. Outside an
+// exchange it is one that never ends.
 func (c *call) replyContext() context.Context {
-	return cmp.Or(c.exchange, context.Background())
+	return cmp.Or(c.replying, context.Background())
 }
 
-// abandoned is the reason the upstream exchange was given up (a timeout,
-// the client's hang-up), nil while it goes on. A conversion that fails
-// after it did not fail: its stream went with the exchange.
+// abandoned is the reason the reply was given up (the client's hang-up,
+// the server closing), nil while it is converted. A conversion that fails
+// after it did not fail: its stream went with the reply.
 func (c *call) abandoned() error {
-	if c.exchange == nil || c.exchange.Err() == nil {
+	if c.replying == nil || c.replying.Err() == nil {
 		return nil
 	}
-	return context.Cause(c.exchange)
+	return context.Cause(c.replying)
 }
 
 // irReply converts one reply through the IR.
@@ -148,8 +150,10 @@ func (t *irReply) finish(ds []convert.Delta) ([]byte, error) {
 }
 
 // close ends the reply when the answer ended: what the reader held, then
-// the writer's end. A reply without a finish was cut (failure); the bytes
-// are the client's all the same.
+// the writer's end. A reply without a finish was cut: it ends with the
+// error event of the client's protocol, as the reader of a plugin's
+// converter ends one (convert errCut), and the failure is the upstream's,
+// not the conversion's.
 func (t *irReply) close() ([]byte, error) {
 	ds, err := t.r.Close()
 	if err != nil {
@@ -159,13 +163,16 @@ func (t *irReply) close() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	finished := t.ended
-	t.cut()
+	cut := !t.ended
+	if cut {
+		e := errCutReply
+		// A writer that cannot say it leaves the client's stream to stop.
+		said, _ := t.write([]convert.Delta{{Op: convert.DeltaError, Err: &e}})
+		out = append(out, said...)
+		t.cut()
+	}
 	end, err := t.w.Close()
-	if err != nil && !finished {
-		// The writer has no word for a cut reply: the client sees the
-		// stream stop, and the failure is the upstream's, not the
-		// conversion's.
+	if cut {
 		err = nil
 	}
 	return append(out, end...), err

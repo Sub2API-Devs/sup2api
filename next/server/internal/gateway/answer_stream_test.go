@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,8 +154,11 @@ func TestPluginAnswerFailedAfterTheClientLeft(t *testing.T) {
 	e := newEnv(t, answeredByPlugin)
 	e.up.set("acc-1", &upstreamRule{status: 429})
 	answered := make(chan struct{})
+	var once sync.Once
 	e.answering.answer = func(ctx context.Context, in *pluginv1.ExecuteRequest, up *fakeUpstreamAnswer, w *fakeAnswerWriter) error {
-		close(answered)
+		// A second call is a request that moved on: the assertions below
+		// say so.
+		once.Do(func() { close(answered) })
 		<-ctx.Done()
 		return e.answering.passAnswer(context.WithoutCancel(ctx), in, up, w)
 	}

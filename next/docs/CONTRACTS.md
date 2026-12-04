@@ -10004,7 +10004,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 **网关直接驱动两侧**：经 IR 的转换（绑定后的转换器实现 `convert.Replier`：`Reply(stream, status) (Reader, Writer, error)`）不再经 `Converter.Response` / `NewStream`。流式时网关把上游字节按读到的行喂给 `Reader.Feed`，把 `Writer.Write` 的字节直接写给客户端，中间没有“事件 → 字节 → 再分帧”的往返。过渡转换器（chat → Responses、两对生图）不经 IR，仍走 `Response` / `NewStream`（`legacyRelay`）。回复的损失由网关记在 `conversionState.replyLost`，并入使用记录的转换痕迹。
 
-**IR 事件上的判定**（`replyState`）：内容 = 任意块的开始（`DeltaBlockStart`，正文、推理、工具调用、图片）或回复结束（`DeltaFinish`）；`DeltaStart`、`DeltaUsage` 不是内容。失败 = `DeltaError`，或回答结束时既没有结束也没有错误（被截断，按可重试失败 `upstream stream ended unexpectedly` 处理）。回复结束之后的事件不计。
+**IR 事件上的判定**（`replyState`）：内容 = 任意块的开始（`DeltaBlockStart`，正文、推理、工具调用、图片）或回复结束（`DeltaFinish`）；`DeltaStart`、`DeltaUsage` 不是内容。失败 = `DeltaError`，或回答结束时既没有结束也没有错误（被截断，按可重试失败 `upstream stream ended unexpectedly` 处理）。被截断的流式回答先写客户端协议的错误事件再结束（内置转换器由网关补这个事件，插件转换器的 reader 由 SDK 补，两者客户端收到的结尾相同），不是让流直接停住。回复结束之后的事件不计。
 
 `convert` 包的配合：`ReadOpen.Status`（非 2xx 的错误回答，Reader 把整个正文读成一个 `DeltaError`）；`Reader.Close` 在流尾最后一个事件后面没有空行、甚至没有换行时也会交出它；非流式回答里上游的错误或“没有可用回答”是 `DeltaError` 事件，不再是 `Close` 返回的 Go error；`convert.HeadReporter` 删除。
 
@@ -10201,7 +10201,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 `ConvertContext` 里：`request_id` 是请求 ID，`endpoint_id` 入站侧是客户端端点、出站侧暂时为空，`headers` 只含清单 `converters[].passHeaders` 列出的客户端头。转换调用不占并发槽、不设单独的时限（时限设置 `converter_call_timeout_ms` 归 T7）。
 
-**回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是上游交换的 context（网关 `send` 里脱离客户端的那个），不是客户端请求的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束；上游交换结束（超时、客户端断开且不续读、一次尝试结束）时流随之取消。解析和构造两个一元调用仍在请求的 context 下。
+**回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是这次尝试的回答 context（网关 `send` 里脱离客户端的那个，`call.replyContext`），不是客户端请求的，也不是上游交换自己的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束。上游超时（响应头、流空闲、总时限）只切上游交换，不切回答的转换：转换器的流还在，客户端协议的错误事件照常写出。流在一次尝试结束、或客户端断开且不续读（含服务关闭）时取消。账号插件写回答（§151）的尝试也是这个 context；它在发出上游请求之前给的 `failed`，错误体在插件调用的 context 下转换。解析和构造两个一元调用仍在请求的 context 下。
 
 ### 150.3 只有核心能做的事
 
