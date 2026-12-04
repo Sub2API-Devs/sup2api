@@ -232,6 +232,10 @@ func (c *call) refuse(rt *typeRoute, rej core.ConversionRejection, reason string
 	c.conversion.rejected = append(c.conversion.rejected, rej)
 }
 
+// codeConverterFailed is the error code of a request no account could take
+// because a plugin's converter failed on it (CONTRACTS §150.4).
+const codeConverterFailed = "converter_failed"
+
 // unsupportedConversion is the answer to a request no account could take
 // because of its conversion; nil when nothing was refused. A request the
 // conversion cannot express is the client's (400); a plugin converter that
@@ -243,7 +247,7 @@ func (c *call) unsupportedConversion() *gwError {
 	if c.conversion.broken {
 		// The converter failed, not the request: nothing the client can
 		// fix (design #25 §C.4).
-		return &gwError{Status: http.StatusBadGateway, Code: "converter_failed", Message: c.conversion.refusal,
+		return &gwError{Status: http.StatusBadGateway, Code: codeConverterFailed, Message: c.conversion.refusal,
 			RecordType: errTypeInternal}
 	}
 	return &gwError{Status: http.StatusBadRequest, Code: "unsupported_conversion", Message: c.conversion.refusal,
