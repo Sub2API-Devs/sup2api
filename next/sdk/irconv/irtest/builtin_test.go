@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irtest"
 )
 
@@ -17,6 +18,11 @@ const recorded = "../canon/testdata/recorded"
 // and replies of the protocol.
 func TestBuiltinProtocols(t *testing.T) {
 	for _, p := range irconv.Protocols() {
+		if p.Task != canon.TaskGenerate {
+			// The kit's vectors are conversations; the embedding units
+			// have tests of their own (canon/embed_test.go).
+			continue
+		}
 		in, _ := irconv.BuiltinInbound(p.Name)
 		out, _ := irconv.BuiltinOutbound(p.Name)
 		// The two Gemini protocols are one API in one form each; a count

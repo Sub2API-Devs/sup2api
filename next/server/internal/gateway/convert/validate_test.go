@@ -41,6 +41,10 @@ func validateUpstream(protocol string, body []byte) []string {
 		validateAnthropicCount(v, req)
 	case "gemini.count_tokens":
 		validateGeminiCount(v, req)
+	case "openai.embeddings":
+		validateOpenAIEmbeddings(v, req)
+	case "gemini.batch_embed":
+		validateGeminiBatchEmbed(v, req)
 	default:
 		v.addf("protocol", "no validator for %s", protocol)
 	}
@@ -1016,5 +1020,70 @@ func TestValidators(t *testing.T) {
 				t.Errorf("rules violated:\n got  %v\n want %v\n%s", rules, want, strings.Join(got, "\n"))
 			}
 		})
+	}
+}
+
+// validateOpenAIEmbeddings holds an embeddings request to what the API
+// takes: a model, input as a string or a nonempty array of strings, a
+// positive dimensions, no stream.
+func validateOpenAIEmbeddings(v *violations, req map[string]any) {
+	if m, _ := req["model"].(string); m == "" {
+		v.addf("embed_model", "model must be a nonempty string")
+	}
+	switch in := req["input"].(type) {
+	case string:
+	case []any:
+		if len(in) == 0 {
+			v.addf("embed_input", "input must not be empty")
+		}
+		for i, x := range in {
+			if _, ok := x.(string); !ok {
+				v.addf("embed_input", "input[%d] is not a string", i)
+			}
+		}
+	default:
+		v.addf("embed_input", "input must be a string or an array of strings")
+	}
+	if d, ok := req["dimensions"]; ok {
+		if n, isNum := d.(float64); !isNum || n < 1 || n != float64(int64(n)) {
+			v.addf("embed_dimensions", "dimensions must be a positive integer")
+		}
+	}
+	for _, k := range []string{"stream", "messages"} {
+		if _, ok := req[k]; ok {
+			v.addf("embed_member", "%s is not a member of an embeddings request", k)
+		}
+	}
+}
+
+// validateGeminiBatchEmbed holds a batchEmbedContents request to what the
+// API takes: nonempty requests, each naming a model ("models/...") and a
+// content of text parts.
+func validateGeminiBatchEmbed(v *violations, req map[string]any) {
+	list, _ := req["requests"].([]any)
+	if len(list) == 0 {
+		v.addf("batch_requests", "requests must not be empty")
+	}
+	for i, x := range list {
+		r, _ := x.(map[string]any)
+		if m, _ := r["model"].(string); !strings.HasPrefix(m, "models/") || len(m) == len("models/") {
+			v.addf("batch_model", "requests[%d].model must be models/<model>", i)
+		}
+		content, _ := r["content"].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		if len(parts) == 0 {
+			v.addf("batch_content", "requests[%d].content.parts must not be empty", i)
+		}
+		for j, p := range parts {
+			po, _ := p.(map[string]any)
+			if _, ok := po["text"].(string); !ok || len(po) != 1 {
+				v.addf("batch_content", "requests[%d].content.parts[%d] must be a text part", i, j)
+			}
+		}
+		if d, ok := r["outputDimensionality"]; ok {
+			if n, isNum := d.(float64); !isNum || n < 1 {
+				v.addf("batch_dimensions", "requests[%d].outputDimensionality must be a positive integer", i)
+			}
+		}
 	}
 }

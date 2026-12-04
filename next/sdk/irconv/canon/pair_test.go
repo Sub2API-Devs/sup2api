@@ -121,8 +121,8 @@ func TestReaderWriterTables(t *testing.T) {
 			t.Errorf("%s: missing reader or writer", p)
 		}
 	}
-	if readerFor("openai.embeddings") != nil {
-		t.Error("openai.embeddings has a reader")
+	if readerFor("openai.images") != nil {
+		t.Error("openai.images has a reader")
 	}
 }
 

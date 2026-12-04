@@ -25,6 +25,10 @@ type builtinProtocol struct {
 	// task, needs and offers are as in Protocol.
 	task          Task
 	needs, offers []string
+	// api is the protocol's API when it is not its own or Gemini's (an
+	// endpoint protocol's); inboundOnly: the protocol is never an upstream's.
+	api         string
+	inboundOnly bool
 }
 
 // geminiRules are the normalize rules of both Gemini protocols.
@@ -64,6 +68,18 @@ var builtinProtocols = map[string]*builtinProtocol{
 	ProtocolGeminiCount: {
 		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, build: buildGeminiCount,
 		reader: countReader(geminiCountKey), writer: countWriter(geminiCountKey), task: TaskCount,
+	},
+	// Embeddings (req_embed.go): a request to Gemini always goes to
+	// batchEmbedContents.
+	ProtocolEmbeddings: {
+		parse: parseOpenAIEmbed, build: buildOpenAIEmbed, reader: newOpenAIEmbedReader, writer: newOpenAIEmbedWriter, task: TaskEmbed,
+	},
+	ProtocolGeminiEmbed: {
+		parse: parseGeminiEmbed, endpoint: true, writer: newGeminiEmbedWriter, task: TaskEmbed, api: apiGeminiEmbed, inboundOnly: true,
+	},
+	ProtocolGeminiBatchEmbed: {
+		parse: parseGeminiBatchEmbed, endpoint: true, build: buildGeminiBatchEmbed, reader: newGeminiBatchEmbedReader, writer: newGeminiBatchEmbedWriter,
+		task: TaskEmbed, api: apiGeminiEmbed,
 	},
 }
 
@@ -139,6 +155,12 @@ func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
 	o := respOpts{signature: open.Signature}
 	if req := open.Request; req != nil {
 		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
+		if req.Embed != nil {
+			o.encoding = req.Embed.EncodingFormat
+		}
+		if req.Task == TaskEmbed {
+			o.inputs = len(req.Msgs)
+		}
 	}
 	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
 }
@@ -180,9 +202,12 @@ func Builtin(name string) (Protocol, bool) {
 }
 
 func (p *builtinProtocol) protocol() Protocol {
-	u := Protocol{Name: p.name, Inbound: p, Outbound: p, Task: p.task, Needs: p.needs, Offers: p.offers}
-	if p.endpoint {
+	u := Protocol{Name: p.name, Inbound: p, Outbound: p, Task: p.task, Needs: p.needs, Offers: p.offers, API: p.api}
+	if p.endpoint && u.API == "" {
 		u.API = apiGemini
+	}
+	if p.inboundOnly {
+		u.Outbound = nil
 	}
 	return u
 }
