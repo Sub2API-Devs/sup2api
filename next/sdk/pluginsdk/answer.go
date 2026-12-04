@@ -85,9 +85,10 @@ type AnswerDone struct {
 	UpstreamModel string
 	// Detail is JSON for the usage log's detail (optional).
 	Detail []byte
-	// Usage is the usage the plugin read, for endpoints of usageSource
-	// "plugin" only; nil lets the host read it from the answer by the
-	// declared rules.
+	// Usage is not used yet: leave it nil. The host reads the usage of
+	// every answer from the bytes the plugin wrote, by the declared
+	// rules, ignores a usage returned here and logs a warning (endpoints
+	// of usageSource "plugin" are not served through Answer).
 	Usage *pluginv1.UsageReport
 }
 

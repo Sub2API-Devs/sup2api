@@ -44,7 +44,7 @@ const design25 = "design #25 (protocol conversion) "
 var answerChecks = []check{
 	{"13_answer_declared", "every platform entry of an account type declares answer, \"passthrough\" or \"plugin\", and the plugin implements pluginsdk.Answerer exactly when one says \"plugin\" (" + design25 + "§D.1, §PA.5)", answerDeclaredItems},
 	{"14_answer_protocol", "a 2xx upstream answer is answered in the declared protocol: the content type of the request's form, and bytes the protocol's own reader reads to a finished reply (" + design25 + "§PA.5 ①)", perAnswered(checkAnswerProtocol)},
-	{"15_answer_usage", "the usage of the answer can be read: by the manifest's usage rules from the bytes the plugin wrote, or for an endpoint of usageSource \"plugin\" from the usage the plugin returns (" + design25 + "§PA.5 ②, §G)", perAnswered(checkAnswerUsage)},
+	{"15_answer_usage", "the usage of the answer can be read by the manifest's usage rules from the bytes the plugin wrote, and the plugin returns none: the host ignores AnswerDone.Usage (" + design25 + "§PA.5 ②, §G)", perAnswered(checkAnswerUsage)},
 	{"16_answer_upstream_error", "a non-2xx upstream answer is failed before the commit point with a classification, a status and an error body in the declared protocol's shape (" + design25 + "§PA.5 ③)", perAnswered(checkAnswerUpstreamError)},
 	{"17_answer_error_first", "a 2xx upstream answer that starts with an error is not committed: it fails with a classification, so that the host can move to another account (" + design25 + "§PA.5 ④)", perAnswered(checkAnswerErrorFirst)},
 	{"18_answer_cut_upstream", "an upstream answer cut in transport: a committed stream ends with the declared protocol's error event; nothing else is committed, the attempt fails with a classification (" + design25 + "§PA.5 ⑤)", perAnswered(checkAnswerCutUpstream)},
@@ -162,6 +162,9 @@ func checkAnswerProtocol(s *suite, t testing.TB, c *Case) {
 	}
 }
 
+// checkAnswerUsage: the host reads the usage from the answer and ignores the
+// usage a plugin returns. The usageSource "plugin" branch is for an endpoint
+// the host does not serve through Answer today (it takes the waited Execute).
 func checkAnswerUsage(s *suite, t testing.TB, c *Case) {
 	ex := s.answeredOK(t, c)
 	ap, ep, pf := s.declared.route(c.Account.GetType(), c.Meta.GetProtocol())
