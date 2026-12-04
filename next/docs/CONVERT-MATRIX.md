@@ -326,7 +326,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
 - **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
 - **`Writer.Write` 收一批事件**（两套都是）：Gemini writer 为 reader 一次给出的一批事件只写一个块。逐个事件写得到相同内容、不同的分块。
-- **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由 T8 的 `client_tokens` 负责）。三态见 §9.10。
+- **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由核心算好随事件交给插件，§4.3）。三态见 §9.10。
 - **测试的归属**：需要协议单元内部的测试（parser、builder、reader、writer、normalize、IR 快照）在 `canon`，用包内的测试驱动 `driver_test.go`（两侧拼成一对）和一个假的签名编码；黄金样例、一致性测试、gts1 往返和注册表测试留在核心，经注册表和真实的 gts1 跑同一套协议单元。录制样例在 `sdk/irconv/canon/testdata/recorded`，核心的黄金样例按相对路径引用。
 
 ### 4.2 所有权与选择（2026-12-04，#25 T10）
@@ -353,7 +353,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 插件用 `ConverterService` 提供的转换器由 `convert.Remote` 包成 `Inbound` / `Outbound`，和内置协议一样登记进注册表；映射经 `irwire`，核心内置的两侧不走线格式。细节见 CONTRACTS §149，要点：
 
 - 本节点生效的注册表由 `plugin/converters` 的 `Service.Registry()` 给出，插件 generation 或管理员选择变化时重新绑定；网关和账号模块取同一张。
-- 核心对插件交回的事件校验 IR 不变式，覆盖签名的签发方，把出现过工具调用的 STOP 改为 TOOL；gts1 令牌只由核心编码和解码，插件只负责放置（`WriteOpen.client_tokens`）。
+- 核心对插件交回的事件校验 IR 不变式，覆盖签名的签发方，把出现过工具调用的 STOP 改为 TOOL；gts1 令牌只由核心编码和解码，插件只负责放置（令牌随带来签名的事件到：IR v1 `client_token`；开流时已知的也在 `WriteOpen.client_tokens`）。
 - 转换器自身失败（`ConverterError`）回 502，不换号、不冷却账号，并计入该转换器的健康统计。
 - 等级取清单 `converters[].grade`（默认 fair），跨平台最好是 fair（§5.2 不变）。
 

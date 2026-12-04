@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -115,5 +118,140 @@ func TestRemoteConverterRequestFailure(t *testing.T) {
 	}
 	if e := c.unsupportedConversion(); e == nil || e.Status != 502 || e.Code != "converter_failed" || e.RecordType != errTypeInternal {
 		t.Fatalf("refusal %+v", e)
+	}
+}
+
+// watchedConverter is a plugin's ConverterService whose outbound side reads
+// any reply as one text block, and remembers the context and the frames of
+// every stream it was opened.
+type watchedConverter struct {
+	core.ConverterPlugin
+	mu      sync.Mutex
+	streams []*watchedStream
+	// gone is waited for before the second data frame of a reply's own
+	// stream (the one after the probe of the held answer) is answered.
+	gone chan struct{}
+}
+
+func (c *watchedConverter) BuildRequest(context.Context, *pluginv1.BuildRequestIn) (*pluginv1.BuildRequestOut, error) {
+	return &pluginv1.BuildRequestOut{Body: []byte(`{"q_model":"m","q_stream":true}`)}, nil
+}
+
+func (c *watchedConverter) ReadResponse(ctx context.Context) (core.ConverterReadStream, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := &watchedStream{ctx: ctx}
+	if len(c.streams) > 0 {
+		s.wait = c.gone
+	}
+	c.streams = append(c.streams, s)
+	return s, nil
+}
+
+func (c *watchedConverter) stream(i int) *watchedStream {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i >= len(c.streams) {
+		return nil
+	}
+	return c.streams[i]
+}
+
+type watchedStream struct {
+	ctx  context.Context
+	wait chan struct{}
+	seq  uint64
+	data int
+	out  []*pluginv1.ReadResponseOut
+	// endedLive: the reply's end came while the stream's context was live.
+	endedLive atomic.Bool
+}
+
+func (s *watchedStream) events(kinds ...*irv1.Event) *pluginv1.ReadResponseOut {
+	for _, ev := range kinds {
+		s.seq++
+		ev.Seq = s.seq
+	}
+	return &pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Events{Events: &irv1.EventBatch{Events: kinds}}}
+}
+
+func (s *watchedStream) Send(in *pluginv1.ReadResponseIn) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	switch {
+	case in.GetData() != nil:
+		if s.data++; s.data == 1 {
+			s.out = append(s.out, s.events(&irv1.Event{Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "r", Model: "q-up"}}},
+				&irv1.Event{Kind: &irv1.Event_BlockStart{BlockStart: &irv1.BlockStart{Type: irv1.BlockStart_TYPE_TEXT}}},
+				&irv1.Event{Kind: &irv1.Event_Delta{Delta: &irv1.Delta{Content: &irv1.Delta_Text{Text: "hello"}}}}))
+		}
+		if s.data == 2 && s.wait != nil {
+			<-s.wait
+		}
+		s.out = append(s.out, &pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Ack{Ack: &pluginv1.ConvertAck{}}})
+	case in.GetEnd() != nil:
+		s.endedLive.Store(s.ctx.Err() == nil)
+		s.out = append(s.out, s.events(&irv1.Event{Kind: &irv1.Event_BlockStop{BlockStop: &irv1.BlockStop{}}},
+			&irv1.Event{Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}}),
+			&pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Done{Done: &pluginv1.ConvertDone{}}})
+	}
+	return nil
+}
+
+func (s *watchedStream) CloseSend() error { return nil }
+
+func (s *watchedStream) Recv() (*pluginv1.ReadResponseOut, error) {
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(s.out) == 0 {
+		return nil, io.EOF
+	}
+	next := s.out[0]
+	s.out = s.out[1:]
+	return next, nil
+}
+
+// A reply a plugin's converter reads is converted under the context of the
+// upstream exchange (convert.Replier): a client that leaves while the
+// answer is read to its end for billing ("continue", CONTRACTS §25.8) does
+// not end the converter's stream, the reply is read to its end and nothing
+// counts against the converter. The stream of the probe that held the
+// answer for content is released when the hold ends, the reply's own when
+// the attempt does.
+func TestRemoteConverterOutlivesTheClient(t *testing.T) {
+	conv := &watchedConverter{gone: make(chan struct{})}
+	e, _, health := remoteEnv(t, conv)
+	e.balance.disconnect = core.DisconnectContinue
+
+	_, hangUp := openStream(t, e, "/v1/messages", body(testModel, true), nil, `"type":"content_block_delta"`)
+	probe, reply := conv.stream(0), conv.stream(1)
+	if probe == nil || reply == nil {
+		t.Fatal("the held answer and the reply each open a stream")
+	}
+	if probe.ctx.Err() == nil {
+		t.Fatal("the probe's stream is still held after the hold ended")
+	}
+	hangUp()
+	// The gateway has noticed the client is gone before the reply goes on.
+	time.Sleep(200 * time.Millisecond)
+	close(conv.gone)
+
+	rec := e.record()
+	if rec.ErrorType != errTypeClientCanceled || !rec.Billable || rec.UsageExtract == core.UsageExtractPrecharge {
+		t.Fatalf("record of an answer read on: type %q billable %v extract %q (%s)", rec.ErrorType, rec.Billable, rec.UsageExtract, rec.ErrorMessage)
+	}
+	if !reply.endedLive.Load() {
+		t.Fatal("the converter's stream ended with the client instead of with the reply")
+	}
+	got := health.Stats(convert.Provider{Protocol: "q.chat", Side: convert.SideOutbound, Plugin: "qplug", Version: "1.0.0"})
+	if got.Failures != 0 || got.Calls == 0 {
+		t.Fatalf("health %+v", got)
+	}
+	select {
+	case <-reply.ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reply's stream was not released when the attempt ended")
 	}
 }

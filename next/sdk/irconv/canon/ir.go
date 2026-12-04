@@ -213,7 +213,7 @@ type Delta struct {
 	// DeltaSealed: as in Block.
 	SignedBy Signer
 	// GTS1 of a DeltaReasoningState: as in Block.
-	GTS1 string
+	GTS1     string
 	Sealed   json.RawMessage
 	SealedBy string
 	Cite     *Citation

@@ -96,16 +96,20 @@ func TestConverterAcrossProcess(t *testing.T) {
 		t.Fatalf("health of the outbound side: %+v", h)
 	}
 
-	// The plugin is gone: a conversion fails as the converter's failure,
-	// and is counted as one.
+	// The plugin is stopped: a conversion fails, but the converter never
+	// had the call (an upgrade or a restart does the same), so nothing is
+	// counted against it.
 	inst.Stop()
 	_, _, err = conv.Prepare([]byte(`{"model":"m1","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`), convert.Options{Ctx: ctx, Model: "m1"})
 	var broken *convert.ConverterError
 	if !errors.As(err, &broken) || broken.Plugin != e.key {
 		t.Fatalf("a stopped plugin: %v", err)
 	}
-	if h := svc.ConverterHealth(p); h.Failures != 1 {
-		t.Fatalf("health after the failure: %+v", h)
+	if !errors.Is(err, core.ErrPluginNotServing) {
+		t.Fatalf("a stopped plugin is not serving: %v", err)
+	}
+	if h := svc.ConverterHealth(p); h.Failures != 0 {
+		t.Fatalf("health after a call the plugin never had: %+v", h)
 	}
 }
 

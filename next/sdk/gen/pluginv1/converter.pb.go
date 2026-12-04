@@ -786,9 +786,12 @@ type WriteOpen struct {
 	Ctx         *ConvertContext `protobuf:"bytes,1,opt,name=ctx,proto3" json:"ctx,omitempty"`
 	Stream      bool            `protobuf:"varint,2,opt,name=stream,proto3" json:"stream,omitempty"`                             // the client asked for a stream
 	ClientModel string          `protobuf:"bytes,3,opt,name=client_model,json=clientModel,proto3" json:"client_model,omitempty"` // the model the client named
-	// gts1 values the host computed for this answer, by the value they stand
-	// for (a tool call id, a signature): the writer puts the token where its
-	// protocol carries that value.
+	// gts1 values the host computed for the first events of this answer, by
+	// the value they stand for (a tool call id, a signature): the writer puts
+	// the token where its protocol carries that value. An answer that is not
+	// streamed has all of them here. Every token also comes with the event
+	// that brings its signature (BlockStart.client_token,
+	// Signature.client_token): a streamed answer's later ones only there.
 	ClientTokens map[string]string `protobuf:"bytes,4,rep,name=client_tokens,json=clientTokens,proto3" json:"client_tokens,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
 }
 

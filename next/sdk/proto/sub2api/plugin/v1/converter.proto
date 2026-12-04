@@ -18,7 +18,8 @@ option go_package = "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1;plugi
 // A converter sees no account: the calls carry no execution token, so it
 // cannot use HostService.ExecuteHTTP or RelayUpstream, and it has no
 // network. It never sees a gts1 value's secret either: the host encodes and
-// decodes those (WriteOpen.client_tokens, Part.client_token).
+// decodes those (Part.client_token of a request; BlockStart.client_token and
+// Signature.client_token of an answer, WriteOpen.client_tokens).
 //
 // The two answer RPCs are streams that advance with the answer: neither
 // side holds a whole answer. An answer that is not streamed takes the same
@@ -128,9 +129,12 @@ message WriteOpen {
   ConvertContext ctx = 1;
   bool stream = 2;         // the client asked for a stream
   string client_model = 3; // the model the client named
-  // gts1 values the host computed for this answer, by the value they stand
-  // for (a tool call id, a signature): the writer puts the token where its
-  // protocol carries that value.
+  // gts1 values the host computed for the first events of this answer, by
+  // the value they stand for (a tool call id, a signature): the writer puts
+  // the token where its protocol carries that value. An answer that is not
+  // streamed has all of them here. Every token also comes with the event
+  // that brings its signature (BlockStart.client_token,
+  // Signature.client_token): a streamed answer's later ones only there.
   map<string, string> client_tokens = 4;
 }
 
