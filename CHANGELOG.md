@@ -22,6 +22,7 @@
   - `moderation`、`prompt_cache_options`、`stream_options.include_obfuscation` 在 chat 与 responses 之间原样带。
   - Responses 上游回 `cancelled` 等非完成状态时报上游错误，不再当成空回答。
   - 丢掉不能转换的部分后对话为空的请求一律 400。
+  - 到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不合法的写成 `{}` 并记 tool 损失。
 
 #### 修复：插件转换器在请求阶段失败时的回答；Responses 被切断的项（讨论串 #25 t257；CONTRACTS §150.4、§150.2）
 

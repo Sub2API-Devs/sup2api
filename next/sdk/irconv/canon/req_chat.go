@@ -826,7 +826,7 @@ func (b *chatBuilder) assistant(m Message) {
 		case PartRefusal:
 			refusal = append(refusal, p)
 		case PartToolCall:
-			calls = append(calls, chatToolCallObject(p.Call))
+			calls = append(calls, b.toolCall(p))
 		default:
 			b.l.add(partLossCategory(p), p.Path)
 		}
@@ -844,11 +844,12 @@ func (b *chatBuilder) assistant(m Message) {
 	b.emit(msg)
 }
 
-func chatToolCallObject(call *Call) jobject {
+func (b *chatBuilder) toolCall(p Part) jobject {
+	call := p.Call
 	if call.Kind == ToolCustom {
 		return jobject{"id": call.ID, "type": ToolCustom, ToolCustom: jobject{"name": call.Name, "input": call.Args}}
 	}
-	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": call.Args}}
+	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": openAIArgs(call.Args, p.Path, b.l)}}
 }
 
 // toolMessage writes a tool result. Chat tool messages hold text only:

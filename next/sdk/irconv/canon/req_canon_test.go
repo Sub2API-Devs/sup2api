@@ -428,3 +428,20 @@ func TestNothingLeftToConvert(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenAICallArguments: an OpenAI upstream takes the arguments of a call
+// as a JSON text: empty ones become {}, invalid ones {} with a tool loss.
+func TestOpenAICallArguments(t *testing.T) {
+	body := `{"model": "m", "tools": [{"type": "function", "function": {"name": "f"}}], "messages": [{"role": "user", "content": "x"},
+		{"role": "assistant", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "f", "arguments": "{\"a\":"}},
+			{"id": "b", "type": "function", "function": {"name": "f", "arguments": ""}}]},
+		{"role": "tool", "tool_call_id": "a", "content": "r"}, {"role": "tool", "tool_call_id": "b", "content": "r"}]}`
+	j, _, lost := mustConvert(t, pChat, pResponses, body, Options{})
+	expectJSON(t, j, map[string]string{"input.1.arguments": "{}", "input.2.arguments": "{}"})
+	expectLosses(t, lost, "tool:messages[1].tool_calls[0].arguments")
+
+	j, _, lost = mustConvert(t, pResponses, pChat, `{"model": "m", "tools": [{"type": "function", "name": "f"}], "input": [{"role": "user", "content": "x"},
+		{"type": "function_call", "call_id": "a", "name": "f", "arguments": ""}, {"type": "function_call_output", "call_id": "a", "output": "r"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"messages.1.tool_calls.0.function.arguments": "{}"})
+	expectLosses(t, lost)
+}
