@@ -576,7 +576,8 @@ func (b *responsesBuilder) call(call *canonCall) jobject {
 // callOutput writes a tool result; is_error is lost.
 func (b *responsesBuilder) callOutput(p canonPart) {
 	r := p.result
-	if r.isError {
+	if r.isError && r.errorPath != "" {
+		// (a result the normalize rules made up has no path: no loss)
 		b.l.add(LossOther, r.errorPath)
 	}
 	typ := "function_call_output"

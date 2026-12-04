@@ -1,0 +1,28 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "List two colors as a JSON array.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "text": "[",
+          "type": "output_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    }
+  ],
+  "model": "gpt-5",
+  "store": false,
+  "stream": true
+}

@@ -20,22 +20,13 @@
   ],
   "known_gaps": [
     {
-      "pair": "*~openai.chat",
+      "pair": "openai.chat~openai.responses",
       "check": "validate",
       "rules": [
         "call_id_length"
       ],
-      "reason": "Call ids go upstream as the client sent them; chat completions rejects a tool_call id over 40 characters.",
-      "lifts": "P5 signature round trip (safeCallIDs / unsign of wrapped ids); the design gives no length rule for ids sent to an OpenAI upstream yet, P5 has to add one"
-    },
-    {
-      "pair": "*~openai.responses",
-      "check": "validate",
-      "rules": [
-        "call_id_length"
-      ],
-      "reason": "Call ids go upstream as the client sent them; responses rejects a call_id over 64 characters.",
-      "lifts": "P5 signature round trip (safeCallIDs / unsign of wrapped ids); the design gives no length rule for ids sent to an OpenAI upstream yet, P5 has to add one"
+      "reason": "The hand-written chat -> responses converter does not go through the IR, so the rule that shortens call ids (shortCallIDs) does not reach it.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
     }
   ]
 }

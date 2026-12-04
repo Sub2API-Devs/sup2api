@@ -21,7 +21,7 @@
 //
 // What the wire format has and the in-process form has no place for yet is
 // dropped on the way in: the search and facts events, Start.usage_in beyond
-// a usage delta, an error's class and the family of a signer.
+// a usage delta and an error's class.
 //
 // since.go keeps the minor version each field came with (Strip,
 // UnknownLosses).

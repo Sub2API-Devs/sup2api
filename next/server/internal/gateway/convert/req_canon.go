@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // The request conversions between OpenAI chat, OpenAI responses and
@@ -248,10 +250,15 @@ type canonPart struct {
 	// signature is an upstream reasoning signature of an assistant text,
 	// tool call or thinking part, as the upstream issued it (a Gemini
 	// thoughtSignature, an Anthropic thinking signature): the one the
-	// client sent back (with sigPath), or one a builder restored from a
-	// gts1 value. A builder that carries signatures writes it on the part
+	// client sent back (with sigPath), or one a gts1 value gave back
+	// (unsign). A builder that carries signatures writes it on the part
 	// instead of a bypass.
 	signature string
+	// signedBy is who issued signature (IR v1 signed_by): the client's
+	// platform without a binding for one the client sent back as it was,
+	// Gemini under the issuing account's binding for one out of a gts1
+	// value.
+	signedBy Signer
 	// sigPath is where the client gave signature, when that is not path
 	// (a Gemini part's thoughtSignature); a signature left out is a loss
 	// there.
@@ -263,7 +270,7 @@ type canonPart struct {
 	sealedBy string
 	// gts1 is the gts1 signature of the Anthropic thinking block the
 	// client placed this part's signature in (CONVERT-MATRIX §9.10),
-	// unchecked; a Gemini builder replays it under its binding.
+	// as the client sent it; unsign reads it.
 	gts1 string
 }
 
@@ -282,7 +289,8 @@ type canonResult struct {
 	errorPath string
 	// unanswering marks a Gemini functionResponse that answers no call of
 	// the conversation: Gemini pairs responses with calls by name and
-	// order, so such a result has no call id to stand on.
+	// order, so such a result has no call id to stand on. It becomes user
+	// content like any result without its call (pairTools).
 	unanswering bool
 }
 
@@ -376,13 +384,11 @@ type (
 //     back on other parts): reasoning state does not cross platforms
 //     (CONVERT-MATRIX §3.2), and no built-in pair stays within one with an
 //     upstream that takes it back. A message that was reasoning only goes
-//     with it;
-//   - a Gemini functionResponse that answers no call: a tool loss.
+//     with it. A signature a gts1 value gave back (unsign) stays: the
+//     builder of its family decides.
 //
 // The parsed request itself, before this, is the whole of what the client
-// sent: that is what goes out on the wire format. A builder that can write
-// one of these (a signature under its own binding, an orphan result as
-// text) takes over its case from here.
+// sent: that is what goes out on the wire format.
 func leaveOut(c *canonReq, l *losses) {
 	msgs := make([]canonMsg, 0, len(c.msgs))
 	for _, m := range c.msgs {
@@ -392,14 +398,11 @@ func leaveOut(c *canonReq, l *losses) {
 				l.add(LossReasoning, p.sigPath)
 				p.signature, p.sigPath = "", ""
 			}
-			switch {
-			case p.kind == partThinking:
+			if p.kind == partThinking {
 				l.add(LossReasoning, p.path)
-			case p.kind == partToolResult && p.result.unanswering:
-				l.add(LossTool, p.path)
-			default:
-				kept = append(kept, p)
+				continue
 			}
+			kept = append(kept, p)
 		}
 		if len(kept) == 0 && len(m.parts) > 0 {
 			continue
@@ -587,4 +590,51 @@ func onlyText(parts []canonPart) bool {
 		}
 	}
 	return true
+}
+
+// unsign reads the gts1 values a client sent back (CONVERT-MATRIX §9.10,
+// IR v1 signed_by): a tool call and its result get their original id back,
+// and the Gemini signature a value carries goes on its part under the
+// binding it was issued with. A signature the client sent back as the
+// upstream wrote it is signed by the client's platform, account unknown. A
+// value that does not decode (cut short, another deployment's format) gives
+// nothing back.
+func unsign(c *canonReq) {
+	for _, m := range c.msgs {
+		for i := range m.parts {
+			unsignPart(&m.parts[i], c.platform)
+		}
+	}
+}
+
+func unsignPart(p *canonPart, platform string) {
+	if p.signature != "" {
+		p.signedBy = Signer{Family: platform}
+	}
+	switch p.kind {
+	case partToolCall:
+		if s, ok := gts1.DecodeToolID(p.call.id); ok {
+			call := *p.call
+			call.id = s.ID
+			p.call = &call
+			p.restore(s)
+		}
+	case partToolResult:
+		if id := gts1.RestoreToolID(p.result.id); id != p.result.id {
+			result := *p.result
+			result.id = id
+			p.result = &result
+		}
+	}
+	if s, ok := gts1.DecodeThinkingSignature(p.gts1); ok {
+		p.restore(s)
+	}
+}
+
+// restore puts the signature of a decoded gts1 value on the part, unless
+// the part has one of its own.
+func (p *canonPart) restore(s gts1.Signed) {
+	if p.signature == "" && s.Signature != "" {
+		p.signature, p.signedBy = s.Signature, Signer{Family: platformGemini, Binding: s.Binding}
+	}
 }
