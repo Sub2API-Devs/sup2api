@@ -42,6 +42,19 @@ type Loss struct {
 	// "messages[3].content[1]") or the upstream's response
 	// ("response.content[2]").
 	Path string
+	// Note says what happened, for the log, when a converter has more to
+	// say than the category (a plugin converter's own words: they are
+	// logged, never shown to the client or judged by a loss policy).
+	Note string
+}
+
+// String is the loss as logs show it: "category:path", and the note.
+func (l Loss) String() string {
+	s := string(l.Category) + ":" + l.Path
+	if l.Note != "" {
+		s += " (" + l.Note + ")"
+	}
+	return s
 }
 
 // losses collects the Loss entries of one conversion. The zero value is

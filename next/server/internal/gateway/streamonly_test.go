@@ -160,12 +160,19 @@ func (u *responsesUpstream) handle(w http.ResponseWriter, r *http.Request) {
 func streamOnlyEnv(t *testing.T, sp manifest.AccountPlatform, opts ...envOpt) (*env, *fakePlatform, *responsesUpstream) {
 	t.Helper()
 	up := newResponsesUpstream(t)
-	e := newEnv(t, opts...)
+	e := newEnv(t, append([]envOpt{responsesSides}, opts...)...)
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/v1/responses" }}
 	e.addAccountType("codexlike", "chatgpt", plat, sp)
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
 	e.accounts.open(10, "openai.chat")
 	return e, plat, up
+}
+
+// responsesSides gives the env the sides of openai.responses and nothing
+// else: they collect the stream of a stream-only upstream, and there is no
+// conversion unless a test brings its own registry.
+func responsesSides(e *env) {
+	e.conv = convert.NewRegistry(builtinSides(e.t, "openai.responses", ""))
 }
 
 // openAIStreamOnly is the openai entry of an account type serving the
@@ -417,7 +424,11 @@ func relayPlatform(t *testing.T) manifest.Platform {
 // collected answer is converted back to chat JSON.
 func TestStreamOnlyConvertedRoute(t *testing.T) {
 	up := newResponsesUpstream(t)
-	e := newEnv(t, func(e *env) { e.conv = convert.NewRegistry(convert.Legacy(chatToRelay{})...) })
+	// relayx.responses is a plugin's protocol with the shapes of Responses:
+	// its sides collect the stream, the transition converter converts.
+	e := newEnv(t, func(e *env) {
+		e.conv = convert.NewRegistry(append(convert.Legacy(chatToRelay{}), builtinSides(t, "openai.responses", "relayx.responses"))...)
+	})
 	relayInfo := core.PluginInfo{Key: "relayx", Version: "1.0.0", Manifest: &manifest.Manifest{Key: "relayx", ExternalServices: []string{testUpstreamHost}}}
 	e.gen.plugins = append(e.gen.plugins, relayInfo)
 	e.gen.addPlatform(relayInfo, relayPlatform(t))
@@ -511,6 +522,16 @@ func (p *fakePlatform) buildCalls() []*pluginv1.ExecuteRequest {
 	return append([]*pluginv1.ExecuteRequest(nil), p.builds...)
 }
 
+// collectResponses reads a Responses stream as collectStreamOnly does.
+func collectResponses(t *testing.T, in string) streamOnlyAnswer {
+	t.Helper()
+	k, ok := (&Gateway{conv: convert.Default()}).newReplyCollector("openai.responses")
+	if !ok {
+		t.Fatal("no collector for openai.responses")
+	}
+	return readStreamOnly(strings.NewReader(in), k, FormatOpenAI)
+}
+
 // A stream-only answer whose items and response together pass 32 MiB (the
 // accumulation cap it once had) is kept whole.
 func TestReadStreamOnlyLarge(t *testing.T) {
@@ -518,7 +539,7 @@ func TestReadStreamOnlyLarge(t *testing.T) {
 	in := "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"a\",\"t\":\"" + big + "\"}}\n\n" +
 		"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"b\",\"t\":\"" + big + "\"}}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n"
-	ans := readStreamOnly(strings.NewReader(in))
+	ans := collectResponses(t, in)
 	if ans.broken != nil || ans.errBody != nil || gjson.GetBytes(ans.body, "output.#").Int() != 2 || len(gjson.GetBytes(ans.body, "output.1.t").String()) != len(big) {
 		t.Fatalf("answer: broken=%v status=%d %d bytes", ans.broken, ans.status, len(ans.body))
 	}
@@ -530,23 +551,34 @@ func TestReadStreamOnlyFraming(t *testing.T) {
 	in := "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\r\ndata: \"item\":{\"id\":\"a\"}}\r\n\r\n" +
 		": keep-alive\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":null}}"
-	ans := readStreamOnly(strings.NewReader(in))
+	ans := collectResponses(t, in)
 	if ans.broken != nil || ans.errBody != nil || gjson.GetBytes(ans.body, "output.0.id").String() != "a" || gjson.GetBytes(ans.body, "id").String() != "r" {
 		t.Fatalf("answer %+v %s", ans, ans.body)
 	}
 	// A full output is kept as the upstream sent it.
 	in = "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"a\"}}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"b\"}]}}\n\n"
-	if ans := readStreamOnly(strings.NewReader(in)); gjson.GetBytes(ans.body, "output.#").Int() != 1 || gjson.GetBytes(ans.body, "output.0.id").String() != "b" {
+	if ans := collectResponses(t, in); gjson.GetBytes(ans.body, "output.#").Int() != 1 || gjson.GetBytes(ans.body, "output.0.id").String() != "b" {
 		t.Fatalf("full output rewritten: %s", ans.body)
 	}
 	// No terminal event.
-	if ans := readStreamOnly(strings.NewReader("data: {\"type\":\"response.created\"}\n\n")); ans.broken == nil {
+	if ans := collectResponses(t, "data: {\"type\":\"response.created\"}\n\n"); ans.broken == nil {
 		t.Fatalf("unfinished stream accepted: %+v", ans)
 	}
-	// A terminal event without a response object is an upstream error.
-	if ans := readStreamOnly(strings.NewReader("event: response.completed\ndata: {}\n\n")); ans.status != 502 || ans.errBody == nil {
-		t.Fatalf("empty terminal: %+v", ans)
+	// A terminal event without a response object, and no item before it:
+	// nothing to answer, a 502 the attempt fails with.
+	if ans := collectResponses(t, "event: response.completed\ndata: {}\n\n"); ans.status != http.StatusBadGateway ||
+		!strings.Contains(string(ans.errBody), "no response object") || ans.body != nil {
+		t.Fatalf("empty terminal: %+v %s", ans, ans.body)
+	}
+	// With items before it, the protocol's writer writes the reply.
+	in = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\n" +
+		"event: response.completed\ndata: {}\n\n"
+	if ans := collectResponses(t, in); ans.broken != nil || ans.errBody != nil ||
+		gjson.GetBytes(ans.body, "object").String() != "response" || gjson.GetBytes(ans.body, "output.0.content.0.text").String() != "hi" {
+		t.Fatalf("terminal without a response object after an item: %+v %s", ans, ans.body)
 	}
 }
 
@@ -872,7 +904,7 @@ func TestStreamOnlyClientHangUpIsBilled(t *testing.T) {
 			}))
 			defer srv.Close()
 			defer close(finish)
-			e := newEnv(t)
+			e := newEnv(t, responsesSides)
 			e.balance.disconnect = policy
 			plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return srv.URL + "/v1/responses" }}
 			e.addAccountType("codexlike", "chatgpt", plat, openAIStreamOnly())

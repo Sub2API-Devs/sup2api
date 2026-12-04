@@ -53,7 +53,25 @@ type Notification struct {
 	// source within DedupeSeconds (0 = the default window).
 	DedupeKey     string
 	DedupeSeconds int
+	// Kind names what a notification of the core is about (a
+	// NotificationKind* constant), for the console's record; empty for any
+	// other notification.
+	Kind string
 }
+
+// Kinds of the core's notifications about protocol converters (design #25
+// §H.5).
+const (
+	// NotificationKindConverterInactive: an install left a converter that
+	// is not in effect.
+	NotificationKindConverterInactive = "converter_inactive"
+	// NotificationKindConverterReverted: a protocol's inbound side went
+	// back to its owner's converter.
+	NotificationKindConverterReverted = "converter_reverted"
+	// NotificationKindConverterUnhealthy: a plugin's converter keeps
+	// failing.
+	NotificationKindConverterUnhealthy = "converter_unhealthy"
+)
 
 // NotifyResult is the queued notification, or the earlier one a duplicate
 // was folded into.
@@ -69,4 +87,14 @@ type Notifier interface {
 	// exceeded rate limit are errors.
 	Notify(ctx context.Context, source string, n Notification) (NotifyResult, error)
 	NotificationChannels() []NotificationChannelBinding
+}
+
+// NotificationRecorder (owner: notify) keeps the notifications nobody can
+// be sent.
+type NotificationRecorder interface {
+	// RecordNotification keeps a notification of source no channel can
+	// take, for the console's record only: nothing is delivered. n's
+	// channel and recipients are not read. A dedupe key folds it into a
+	// record of the same key within the window.
+	RecordNotification(ctx context.Context, source string, n Notification) (NotifyResult, error)
 }

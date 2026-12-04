@@ -40,7 +40,7 @@ func TestUpstreamHTTPErrorVerbatim(t *testing.T) {
 			if tc.ct != "" {
 				h.Set("Content-Type", tc.ct)
 			}
-			c.preserveHTTPError(e, 400, h, body, false)
+			c.preserveHTTPError(e, 400, h, body, &typeRoute{})
 			writeError(ctx, FormatAnthropic, e)
 			require.Equal(t, 400, w.Code)
 			require.True(t, bytes.Equal(tc.body, w.Body.Bytes()), "upstream bytes changed")
@@ -104,7 +104,7 @@ func wrappedHTTPError(t *testing.T, format string, status int, h http.Header, ra
 	body, err := c.readUpstreamError(strings.NewReader(raw))
 	require.NoError(t, err)
 	e := &gwError{Status: 502, Code: codeUpstreamError, Message: "upstream returned HTTP " + itoa(int64(status))}
-	c.preserveHTTPError(e, status, h, body, true)
+	c.preserveHTTPError(e, status, h, body, &typeRoute{conv: &fakeConv{}, errorFormat: FormatGemini})
 	writeError(ctx, format, e)
 	require.Equal(t, upstreamErrorMessage([]byte(raw)), c.rec.ErrorMessage)
 	return w
@@ -177,25 +177,100 @@ func TestUpstreamHTTPErrorNonJSONWrappedForAnthropic(t *testing.T) {
 	}
 }
 
-// Only an Anthropic client on a converted route is answered with a wrapped
-// error: another endpoint format, or a route speaking the endpoint's own
-// protocol, gets the upstream bytes as they came.
-func TestUpstreamHTTPErrorPassthroughUnlessAnthropicConverted(t *testing.T) {
+// The upstream bytes pass through as they came on a route speaking the
+// endpoint's own protocol, and on a converting route whose upstream answers
+// errors in the client endpoint's format; any other converting route is
+// answered in the client's format.
+func TestUpstreamHTTPErrorPassthroughUnlessAnotherFormat(t *testing.T) {
 	raw := `{"error":{"code":400,"message":"bad","status":"INVALID_ARGUMENT"}}`
+	conv := &fakeConv{}
 	for _, tc := range []struct {
-		format    string
-		converted bool
-	}{{FormatAnthropic, false}, {FormatOpenAI, true}, {FormatGemini, true}, {FormatGemini, false}} {
+		format string
+		rt     *typeRoute
+		passed bool
+	}{
+		{FormatAnthropic, &typeRoute{errorFormat: FormatAnthropic}, true},
+		{FormatGemini, &typeRoute{errorFormat: FormatGemini}, true},
+		{FormatGemini, nil, true},
+		{FormatOpenAI, &typeRoute{conv: conv, errorFormat: FormatOpenAI}, true},
+		{FormatOpenAI, &typeRoute{conv: conv, errorFormat: FormatGemini}, false},
+		{FormatAnthropic, &typeRoute{conv: conv, errorFormat: FormatGemini}, false},
+		{FormatGemini, &typeRoute{conv: conv, errorFormat: FormatOpenAI}, false},
+	} {
 		w := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(w)
 		c := &call{c: ctx, format: tc.format}
 		body, err := c.readUpstreamError(strings.NewReader(raw))
 		require.NoError(t, err)
 		e := &gwError{Status: 502, Code: codeUpstreamError}
-		c.preserveHTTPError(e, 400, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, body, tc.converted)
+		c.preserveHTTPError(e, 400, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, body, tc.rt)
 		writeError(ctx, tc.format, e)
 		require.Equal(t, 400, w.Code)
-		require.Equal(t, raw, w.Body.String(), "%s converted=%v", tc.format, tc.converted)
-		require.Equal(t, "application/json; charset=UTF-8", w.Header().Get("Content-Type"))
+		require.Equal(t, tc.passed, raw == w.Body.String(), "%s %+v: %s", tc.format, tc.rt, w.Body.String())
+		if tc.passed {
+			require.Equal(t, "application/json; charset=UTF-8", w.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// An OpenAI or Gemini client on a converted route gets the upstream's error
+// in its own protocol's shape: the status and message are the upstream's,
+// the type or status name the format's word for that status.
+func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
+	google := `{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED","details":[` +
+		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}`
+	anthropic := `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	openai := `{"error":{"message":"no such model","type":"invalid_request_error","param":"model","code":"model_not_found"}}`
+	for _, tc := range []struct {
+		name, format, upstream, raw string
+		status                      int
+		check                       func(t *testing.T, j gjson.Result, h http.Header)
+	}{
+		{"openai client, gemini upstream", FormatOpenAI, FormatGemini, google, 429, func(t *testing.T, j gjson.Result, h http.Header) {
+			require.Equal(t, "quota", j.Get("error.message").String())
+			require.Equal(t, "rate_limit_error", j.Get("error.type").String())
+			require.Equal(t, "RESOURCE_EXHAUSTED", j.Get("error.code").String())
+			require.True(t, j.Get("error.param").Exists())
+			require.Equal(t, "2", h.Get("Retry-After"))
+		}},
+		{"openai client, anthropic upstream", FormatOpenAI, FormatAnthropic, anthropic, 529, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "Overloaded", j.Get("error.message").String())
+			require.Equal(t, "server_error", j.Get("error.type").String())
+			require.False(t, j.Get("type").Exists(), "Anthropic's envelope leaked")
+		}},
+		{"gemini client, openai upstream", FormatGemini, FormatOpenAI, openai, 404, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.EqualValues(t, 404, j.Get("error.code").Int())
+			require.Equal(t, "no such model", j.Get("error.message").String())
+			require.Equal(t, "NOT_FOUND", j.Get("error.status").String())
+			require.False(t, j.Get("error.type").Exists(), "OpenAI's error object leaked")
+		}},
+		{"gemini client, anthropic upstream", FormatGemini, FormatAnthropic, anthropic, 529, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.EqualValues(t, 529, j.Get("error.code").Int())
+			require.Equal(t, "Overloaded", j.Get("error.message").String())
+			require.Equal(t, "UNAVAILABLE", j.Get("error.status").String())
+		}},
+		{"anthropic client, openai upstream", FormatAnthropic, FormatOpenAI, openai, 404, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "error", j.Get("type").String())
+			require.Equal(t, "not_found_error", j.Get("error.type").String())
+			require.Equal(t, "no such model", j.Get("error.message").String())
+		}},
+		{"openai client, not JSON", FormatOpenAI, FormatGemini, "<h1>502 Bad Gateway</h1>", 502, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "<h1>502 Bad Gateway</h1>", j.Get("error.message").String())
+			require.Equal(t, "server_error", j.Get("error.type").String())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			c := &call{c: ctx, format: tc.format, rec: &core.UsageRecord{}}
+			body, err := c.readUpstreamError(strings.NewReader(tc.raw))
+			require.NoError(t, err)
+			e := &gwError{Status: 502, Code: codeUpstreamError}
+			c.preserveHTTPError(e, tc.status, http.Header{"Content-Type": {"text/plain"}}, body, &typeRoute{conv: &fakeConv{}, errorFormat: tc.upstream})
+			writeError(ctx, tc.format, e)
+			require.Equal(t, tc.status, w.Code)
+			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), w.Header().Get("Content-Type"))
+			tc.check(t, gjson.ParseBytes(w.Body.Bytes()), w.Header())
+		})
 	}
 }

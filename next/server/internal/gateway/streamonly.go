@@ -1,9 +1,10 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -11,24 +12,25 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
 )
 
-// Upstreams that only accept streaming requests (CONTRACTS §83).
+// Upstreams that only accept streaming requests (CONTRACTS §83; stage 3 of
+// the reply pipeline, answer.go).
 //
 // An account type lists such upstream protocols in
 // AccountPlatform.streamOnly. A non-streaming request routed to one of them is
 // sent upstream with the endpoint's streamPath set to true (upstreamBody,
 // before the plugin's Execute; the plugin hands the flag back unchanged).
 // The SSE answer is read here, before anything reaches the client, and turned
-// back into what a non-streaming upstream would have answered: the response
-// object of the terminal event becomes the JSON body and the attempt goes on
-// through the ordinary non-streaming path (JSON usage rules, conversion to the
-// client protocol, the record with stream=false, billing). Error events are
-// upstream errors and go to the plugin's ClassifyError like an HTTP error.
-
-// streamOnlyTerminal are the events whose "response" object is the answer.
-var streamOnlyTerminal = map[string]bool{"response.completed": true, "response.incomplete": true}
+// back into what a non-streaming upstream would have answered: the Reader of
+// the upstream's protocol reads the stream, and the reply it adds up to
+// becomes the JSON body (collectReply). The attempt then goes on through the
+// ordinary non-streaming path (JSON usage rules, conversion to the client
+// protocol, the record with stream=false, billing). Error events are
+// upstream errors and go to the plugin's ClassifyError like an HTTP error,
+// as the upstream sent them.
 
 // forcesStream reports whether this request goes upstream as a stream
 // although the client did not ask for one.
@@ -53,85 +55,113 @@ type streamOnlyAnswer struct {
 
 var errStreamOnlyUnfinished = errors.New("upstream stream ended before response.completed")
 
-// readStreamOnly reads the SSE answer of a stream-only upstream. Only the
-// terminal event's response object and the output_item.done items are kept,
-// never the whole stream.
-func readStreamOnly(rd io.Reader) streamOnlyAnswer {
+// replyCollector collects the stream of one reply of a protocol into the
+// JSON body the protocol answers without streaming: its Reader reads the
+// stream, and the body is the reply as the upstream gave it whole
+// (convert.Verbatim), else the one the protocol's Writer writes from the
+// reader's events.
+type replyCollector struct {
+	r convert.Reader
+	w convert.Writer
+	replyState
+	// blocks: the reader gave a block of the reply.
+	blocks bool
+}
+
+// newReplyCollector is the collector of a protocol; ok is false for a
+// protocol the registry does not read and write.
+func (g *Gateway) newReplyCollector(protocol string) (*replyCollector, bool) {
+	out, _, readable := g.conv.Outbound(protocol)
+	in, _, writable := g.conv.Inbound(protocol)
+	if !readable || !writable {
+		return nil, false
+	}
+	r, err := out.NewReader(convert.ReadOpen{Stream: true})
+	if err != nil {
+		return nil, false
+	}
+	w, err := in.NewWriter(convert.WriteOpen{})
+	return &replyCollector{r: r, w: w}, err == nil
+}
+
+// add takes the events a step of the reader gave.
+func (k *replyCollector) add(ds []convert.Delta, err error) error {
+	if err != nil {
+		return err
+	}
+	k.note(ds)
+	k.blocks = k.blocks || slices.ContainsFunc(ds, func(d convert.Delta) bool { return d.Op == convert.DeltaBlockStart })
+	_, err = k.w.Write(ds)
+	return err
+}
+
+// errNoReply is a reply whose upstream gives it whole at the end of the
+// stream (convert.Verbatim) and gave neither that nor a single block: there
+// is nothing to answer, and an empty 200 would be paid for.
+var errNoReply = errors.New("upstream terminal event carries no response object")
+
+// body is the JSON reply, once the reply finished: the upstream's own, else
+// the one the writer writes from the blocks the stream gave, errNoReply
+// when a Verbatim upstream gave neither.
+func (k *replyCollector) body() ([]byte, error) {
+	if v, ok := k.r.(convert.Verbatim); ok {
+		if body := v.Reply(); body != nil {
+			return body, nil
+		}
+		if !k.blocks {
+			return nil, errNoReply
+		}
+	}
+	return k.w.Close()
+}
+
+// readStreamOnly reads the SSE answer of a stream-only upstream into k. An
+// error event ends it as the failure the event names (an error only the
+// reader knows is answered in errorFormat, the upstream's); a stream that
+// ends before the reply finished, or cannot be read as the protocol, is
+// broken; a terminal event with neither a response object nor a block
+// before it is a 502 (errNoReply).
+func readStreamOnly(rd io.Reader, k *replyCollector, errorFormat string) streamOnlyAnswer {
 	r := newSSEReader(rd, 64<<10, false)
-	items := map[int64][]byte{}
-	var ans streamOnlyAnswer
-	for {
+	broken := func(err error) streamOnlyAnswer {
+		return streamOnlyAnswer{streamFailure: streamFailure{broken: err}}
+	}
+	var frame []byte
+	for !k.ended {
 		event, data, err := r.next()
+		if err == io.EOF {
+			if err = k.add(k.r.Close()); err == nil && !k.ended {
+				err = errStreamOnlyUnfinished
+			}
+			if err != nil {
+				return broken(err)
+			}
+			break
+		}
 		if err != nil {
-			return streamOnlyAnswer{streamFailure: streamFailure{broken: unfinished(err, errStreamOnlyUnfinished)}}
+			return broken(err)
 		}
-		if streamOnlyEvent(event, data, items, &ans) {
-			return finishStreamOnly(ans, items)
+		if name := usagerules.EventName(event, data); streamErrorEvent(name, data) {
+			return streamOnlyAnswer{streamFailure: errorEventFailure(name, data)}
+		}
+		frame = convert.AppendSSE(frame[:0], convert.Event{Name: event, Data: data})
+		if err := k.add(k.r.Feed(frame)); err != nil {
+			return broken(err)
 		}
 	}
-}
-
-func finishStreamOnly(ans streamOnlyAnswer, items map[int64][]byte) streamOnlyAnswer {
-	if ans.body != nil {
-		ans.body = fillStreamOnlyOutput(ans.body, items)
+	if f := k.failure; f != nil {
+		status, body := failedAnswer(errorFormat, f)
+		return streamOnlyAnswer{streamFailure: streamFailure{status: status, errBody: body}}
 	}
-	return ans
-}
-
-// streamOnlyEvent records one event and reports whether it ends the answer.
-func streamOnlyEvent(event string, data []byte, items map[int64][]byte, ans *streamOnlyAnswer) bool {
-	if event == "" && len(data) == 0 {
-		return false
+	body, err := k.body()
+	if err == errNoReply {
+		errBody, _ := json.Marshal(map[string]any{"error": map[string]any{"message": err.Error()}})
+		return streamOnlyAnswer{streamFailure: streamFailure{status: http.StatusBadGateway, errBody: errBody}}
 	}
-	name := usagerules.EventName(event, data)
-	switch {
-	case name == "response.output_item.done":
-		idx, item := gjson.GetBytes(data, "output_index"), gjson.GetBytes(data, "item")
-		if idx.Type != gjson.Number || !item.IsObject() {
-			return false
-		}
-		items[idx.Int()] = []byte(item.Raw)
-	case streamOnlyTerminal[name]:
-		resp := gjson.GetBytes(data, "response")
-		if !resp.IsObject() {
-			ans.status, ans.errBody = http.StatusBadGateway, []byte(`{"error":{"message":"upstream terminal event carries no response object"}}`)
-			return true
-		}
-		ans.body = []byte(resp.Raw)
-		return true
-	case streamErrorEvent(name, data):
-		ans.streamFailure = errorEventFailure(name, data)
-		return true
+	if err != nil {
+		return broken(err)
 	}
-	return false
-}
-
-// fillStreamOnlyOutput puts the output_item.done items, in output_index
-// order, into a response object whose output is missing or empty.
-func fillStreamOnlyOutput(body []byte, items map[int64][]byte) []byte {
-	if len(items) == 0 {
-		return body
-	}
-	if out := gjson.GetBytes(body, "output"); out.IsArray() && len(out.Array()) > 0 {
-		return body
-	}
-	idxs := make([]int64, 0, len(items))
-	for i := range items {
-		idxs = append(idxs, i)
-	}
-	slices.Sort(idxs)
-	arr := []byte{'['}
-	for n, i := range idxs {
-		if n > 0 {
-			arr = append(arr, ',')
-		}
-		arr = append(arr, items[i]...)
-	}
-	arr = append(arr, ']')
-	if filled, err := sjson.SetRawBytes(body, "output", arr); err == nil {
-		return filled
-	}
-	return body
+	return streamOnlyAnswer{body: body}
 }
 
 // streamOnlyError turns an error event into the HTTP status it carries and
@@ -200,25 +230,27 @@ func streamOnlyRequestError(data []byte, detail gjson.Result) bool {
 }
 
 // collectStreamOnly reads the SSE answer of a stream-only upstream and either
-// replaces resp with the JSON answer for the non-streaming path (failed
-// false) or returns the attempt's result (failed true). An upstream that
-// answered JSON after all is left untouched.
+// makes the JSON reply the answer for the non-streaming path (failed false)
+// or returns the attempt's result (failed true). An upstream that answered
+// JSON after all is left untouched.
 //
 // The upstream answered and is producing while it is read, so a client that
 // leaves meanwhile is a hang-up of an answered request (CONTRACTS §25.8):
 // under "continue" the stream is read on to its end and the JSON answer
 // billed, otherwise the request pays the estimate.
-func (c *call) collectStreamOnly(ctx, uctx context.Context, x *execution, resp *http.Response) (res attemptResult, failed bool) {
-	if !isSSE(resp.Header.Get("Content-Type")) {
+func (c *call) collectStreamOnly(ctx, uctx context.Context, x *execution, ans *answer) (res attemptResult, failed bool) {
+	if !ans.sse() {
 		return attemptResult{}, false
 	}
 	c.drain.arm()
-	ans := readStreamOnly(resp.Body)
-	if res, failed := c.failStream(ctx, uctx, x, resp, ans.streamFailure); failed {
+	k, ok := c.g.newReplyCollector(x.rt.upstream)
+	if !ok {
+		return c.failStream(ctx, uctx, x, ans, streamFailure{broken: fmt.Errorf("no converter reads and writes %s: its stream cannot be collected", x.rt.upstream)})
+	}
+	collected := readStreamOnly(ans.Body, k, x.rt.errorFormat)
+	if res, failed := c.failStream(ctx, uctx, x, ans, collected.streamFailure); failed {
 		return res, true
 	}
-	resp.Header = jsonHeader(resp.Header)
-	resp.ContentLength = int64(len(ans.body))
-	resp.Body = io.NopCloser(bytes.NewReader(ans.body))
+	ans.setJSON(collected.body)
 	return attemptResult{}, false
 }
