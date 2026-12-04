@@ -109,6 +109,8 @@ type Deps struct {
 	Holders  core.PermissionHolders
 	// Usage counts the accounts a change of converter touches.
 	Usage core.ProtocolUsage
+	// Health reports how the plugins' converters do.
+	Health Health
 }
 
 // Service owns protocol_converter_choices.
@@ -130,6 +132,10 @@ func New(d Deps) *Service {
 	s.choices.Store(&[]convert.Choice{})
 	return s
 }
+
+// UseAccounts sets who counts the accounts a change of converter touches
+// (Deps.Usage), for a module built after this one; before Start.
+func (s *Service) UseAccounts(u core.ProtocolUsage) { s.d.Usage = u }
 
 // Choices are the choices as this node last read them (Refresh), sorted by
 // protocol: what convert.Select takes.

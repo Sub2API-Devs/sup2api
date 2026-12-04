@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
@@ -44,6 +45,10 @@ func scanSummary(row store.RowScanner) (*PluginSummary, error) {
 // and the resource conflicts of the current generation.
 func (a *API) fillSummary(ctx context.Context, s *PluginSummary) error {
 	s.ResourceConflicts = []core.ResourceConflict{}
+	s.AnswerModes, s.Advisories = []install.ReviewAnswerMode{}, []PluginAdvisory{}
+	if s.Converters == nil {
+		s.Converters = []PluginConverter{}
+	}
 	if a.d.Registry != nil {
 		if g := a.d.Registry.Current(); g != nil {
 			if info, ok := g.Plugin(s.Key); ok && len(info.Conflicts) > 0 {
@@ -67,15 +72,20 @@ func (a *API) fillSummary(ctx context.Context, s *PluginSummary) error {
 
 // fillCurrentVersion adds what the summary shows of s.CurrentVersion: its
 // signature status, trust level (pkg.VersionTrust: a market install's is
-// its own), settings, icon and asset base.
+// its own), settings, icon, asset base and answer modes.
 func (a *API) fillCurrentVersion(ctx context.Context, s *PluginSummary) error {
 	var sum string
+	var types []byte
 	db := store.G(ctx, a.d.DB.Gorm)
 	err := currentVersionSummary(db, s.Key, s.CurrentVersion).
-		Row().Scan(&s.SignatureStatus, &s.HasSettings, &s.Icon, &sum, &s.Trust)
+		Row().Scan(&s.SignatureStatus, &s.HasSettings, &s.Icon, &sum, &s.Trust, &types)
 	if err != nil {
 		return err
 	}
+	// An old version's account types that no longer decode show none.
+	var ats []manifest.AccountType
+	_ = json.Unmarshal(types, &ats)
+	s.AnswerModes = install.AnswerModes(ats)
 	s.AssetBase = core.PluginAssetBase(s.Key, core.PluginVersionHash(s.CurrentVersion, sum))
 	return nil
 }
@@ -85,7 +95,8 @@ func (a *API) fillCurrentVersion(ctx context.Context, s *PluginSummary) error {
 func currentVersionSummary(db *gorm.DB, key, version string) *gorm.DB {
 	return db.Model(&model.PluginVersion{}).
 		Select(`signature_status, COALESCE(manifest->'ui'->'settings'->>'mode' = 'native', false),
-			COALESCE(manifest->>'icon', ''), package_sha256, COALESCE((?), 'unsigned')`,
+			COALESCE(manifest->>'icon', ''), package_sha256, COALESCE((?), 'unsigned'),
+			COALESCE(manifest->'accountTypes', '[]')`,
 			pkg.VersionTrust(db, key, version)).
 		Where("plugin_key = ? AND version = ?", key, version)
 }
