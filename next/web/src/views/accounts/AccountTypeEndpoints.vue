@@ -6,6 +6,7 @@ import type { AccountServedProtocol, AccountTypeEndpoint } from '@/api/types'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
 import { usePlatforms } from '@/composables/platforms'
 import { isConvertedGrade } from '@/utils/conversion'
+import { useProviderNames } from '@/views/protocols/providerNames'
 import { COUNT_TOKENS_FAMILY } from './protocols/protocolBinding'
 import { useProtocolLabels } from './protocols/protocolLabels'
 
@@ -15,12 +16,15 @@ import { useProtocolLabels } from './protocols/protocolLabels'
 // reached through conversion, which an account turns on per model
 // (DESIGN-2026-11-17-PROTOCOL-BINDING §5.2). With `served` (an account's
 // served_protocols) the endpoints the account does not open are greyed, and
-// one served for some models only lists them.
+// one served for some models only lists them; a converted one says what
+// opens it (ticked on the account, or a model rule), who converts it when
+// that is not the core, and how many models a rule keeps off it (§UB.1.6).
 const props = defineProps<{ endpoints: AccountTypeEndpoint[]; compact?: boolean; platforms?: string[]; served?: AccountServedProtocol[] }>()
 const { t } = useI18n()
 const catalog = usePlatforms()
 catalog.load()
 const labels = useProtocolLabels()
+const { providerName } = useProviderNames()
 
 const byPlatform = computed(() => {
   const out: Array<{ id: string; label: string; items: AccountTypeEndpoint[] }> = []
@@ -51,6 +55,14 @@ function modelsOf(e: AccountTypeEndpoint) {
   const sep = t('common.listSeparator')
   return { text: t('accounts.protocols.served.models', { n: names.length, models: names.slice(0, 3).join(sep) + (names.length > 3 ? ' …' : '') }), all: names.join(sep) }
 }
+
+const CORE = 'core'
+/** The sides of an endpoint's conversion a plugin provides, named; null when the core does both. */
+function providersOf(e: AccountTypeEndpoint) {
+  const s = entryOf(e)
+  const sides = ([['inbound', s?.inbound_provider], ['outbound', s?.outbound_provider]] as const).filter(([, id]) => id && id !== CORE)
+  return sides.length ? t('accounts.protocols.served.providers', { names: sides.map(([side, id]) => t(`accounts.protocols.served.${side}`, { name: providerName(id!) })).join(' · ') }) : null
+}
 </script>
 
 <template>
@@ -66,7 +78,10 @@ function modelsOf(e: AccountTypeEndpoint) {
           <SBadge v-if="closed(e)" tone="gray" size="xs" data-testid="endpoint-closed">{{ t('accounts.protocols.served.closed') }}</SBadge>
           <template v-else>
             <ConversionGradeBadge v-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
+            <SBadge v-if="entryOf(e)?.source" tone="info" size="xs" data-testid="endpoint-source">{{ t(`accounts.protocols.served.source.${entryOf(e)!.source}`) }}</SBadge>
             <SHint v-if="modelsOf(e)" inline size="xs" :title="modelsOf(e)!.all" data-testid="endpoint-models">{{ modelsOf(e)!.text }}</SHint>
+            <SHint v-if="entryOf(e)?.overridden_models" inline size="xs" data-testid="endpoint-overridden">{{ t('accounts.protocols.served.overridden', { n: entryOf(e)!.overridden_models }) }}</SHint>
+            <SHint v-if="providersOf(e)" inline size="xs" data-testid="endpoint-providers">{{ providersOf(e) }}</SHint>
           </template>
         </li>
       </ul>

@@ -1,0 +1,24 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "client-model",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "Is 391 prime?"
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "reasoning": {
+    "effort": "EFFORT_LOW",
+    "src": "generationConfig.thinkingConfig.thinkingBudget"
+  },
+  "srcProtocol": "gemini.stream_generate"
+}

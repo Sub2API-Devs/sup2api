@@ -21,7 +21,7 @@ func controlsManifest(controls map[string]manifest.AccountCommonControl) *manife
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		CommonControls: controls,
 	}}
 	return m

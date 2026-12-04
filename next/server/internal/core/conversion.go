@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -74,8 +75,42 @@ type Conversion struct {
 	Rank int
 	// Grade names the rank: good, fair or discouraged.
 	Grade string
-	// Hops are the protocols passed through, client first.
+	// Hops are the two protocols, the client's first: a conversion passes
+	// through no other.
 	Hops []string
+	// Inbound and Outbound are who provides the two sides of the
+	// conversion: the client protocol's inbound side and the upstream
+	// protocol's outbound side.
+	Inbound, Outbound ConverterProvider
+	// Legacy: a transition converter of the core serves the pair in place
+	// of the two sides (CONVERT-MATRIX §0).
+	Legacy bool
+	// LossyHints say what the conversion cannot carry, as its converter
+	// states it; what a request loses is still judged request by request.
+	LossyHints []LocalizedText
+	// Requires are the conversion options (manifest.ConversionOptionNames)
+	// the converter cannot work without: an account type that does not set
+	// them for the client protocol is not served through it.
+	Requires []string
+}
+
+// ConverterCore is the provider and owner of what the core has built in.
+const ConverterCore = "core"
+
+// ConverterProvider is who provides one side of a conversion: Provider is
+// ConverterCore or a plugin's key, Version the plugin's version ("" for
+// the core).
+type ConverterProvider struct {
+	Provider string `json:"provider"`
+	Version  string `json:"version"`
+	// ThirdParty: the provider is not the owner of the side's protocol.
+	ThirdParty bool `json:"third_party"`
+}
+
+// configured reports whether the options an account type sets for a client
+// protocol cover what the conversion requires.
+func (c Conversion) configured(options map[string]string) bool {
+	return !slices.ContainsFunc(c.Requires, func(name string) bool { return options[name] == "" })
 }
 
 // ConvertTarget is an endpoint of an account type that a converted request
@@ -91,19 +126,21 @@ type ConvertTarget struct {
 // clientProtocol converts to best, among the endpoints of the type's subset
 // accept admits that may receive a converted request at all (a proxy
 // endpoint that neither is a WebSocket nor counts tokens): the lowest rank,
-// then the fewest hops, then the first declared, platforms in the type's
-// order and endpoints in the platform's (CONVERT-MATRIX §5.1). An endpoint
-// of the client endpoint's own platform is a target only when the type
-// lists the client endpoint in adapted (CONTRACTS §83.3).
+// then the first declared, platforms in the type's
+// order and endpoints in the platform's (CONVERT-MATRIX §5.1). The
+// platform of the target does not matter: the client endpoint's own or
+// another, whether the type's accounts serve the protocol is each account's
+// choice (ProtocolRules). A conversion whose required options the type does
+// not set for clientProtocol (Conversion.Requires) is no target: the
+// protocol is then neither selectable nor routed.
 func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverters, clientProtocol string,
 	accept func(manifest.AccountPlatform, manifest.Endpoint) bool) (best ConvertTarget, ok bool) {
 	if conv == nil {
 		return best, false
 	}
-	client, _ := g.PlatformForProtocol(clientProtocol)
 	for _, ap := range b.Type.Platforms {
 		pb, found := g.Platform(ap.Platform)
-		if !found || ap.Platform == client.Platform.ID && !ap.Adapts(&pb.Platform, clientProtocol) {
+		if !found {
 			continue
 		}
 		for _, ep := range pb.Platform.Endpoints {
@@ -111,7 +148,7 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 				continue
 			}
 			c, found := conv.Conversion(clientProtocol, ep.Protocol)
-			if found && (!ok || c.Rank < best.Rank || c.Rank == best.Rank && len(c.Hops) < len(best.Hops)) {
+			if found && c.configured(b.Type.ConversionOptions[clientProtocol]) && (!ok || c.Rank < best.Rank) {
 				best, ok = ConvertTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep, Conversion: c}, true
 			}
 		}
@@ -124,9 +161,10 @@ func convertible(ep manifest.Endpoint) bool {
 	return (ep.Kind == "" || ep.Kind == manifest.EndpointKindProxy) && !strings.HasSuffix(ep.Protocol, ".count_tokens")
 }
 
-// ServesProtocol reports whether an account type serves a protocol, natively
-// (an endpoint of its subset speaks it) or through a conversion.
-func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters, protocol string) bool {
+// DeclaresProtocol reports whether an account type declares a protocol: an
+// endpoint of its subset on an available platform speaks it. The other
+// protocols reach its accounts through a conversion only.
+func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool {
 	for _, ap := range b.Type.Platforms {
 		pb, found := g.Platform(ap.Platform)
 		if !found {
@@ -137,6 +175,15 @@ func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters,
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// ServesProtocol reports whether an account type serves a protocol, natively
+// (it declares it) or through a conversion.
+func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters, protocol string) bool {
+	if DeclaresProtocol(g, b, protocol) {
+		return true
 	}
 	_, ok := BestConvertTarget(g, b, conv, protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
 	return ok
@@ -164,10 +211,16 @@ type ConversionTrace struct {
 	// Hops are the protocols passed through, client first; absent when the
 	// final route is native.
 	Hops []string `json:"hops,omitempty"`
+	// Inbound and Outbound are who provided the two sides of the
+	// conversion (Conversion.Inbound, Outbound) when the request was
+	// routed: the one to look at when a converted reply is wrong. Absent
+	// when the final route is native or local.
+	Inbound  *ConverterProvider `json:"inbound,omitempty"`
+	Outbound *ConverterProvider `json:"outbound,omitempty"`
 	// Policy is the effective loss policy of the serving account.
 	Policy string `json:"policy,omitempty"`
 	// Lost and ResponseLost list the request and response paths left out,
-	// by loss category ("1:" prefixes a path of the second hop).
+	// by loss category.
 	Lost         map[string][]string `json:"lost,omitempty"`
 	ResponseLost map[string][]string `json:"response_lost,omitempty"`
 	// Omitted counts the paths beyond the cap.

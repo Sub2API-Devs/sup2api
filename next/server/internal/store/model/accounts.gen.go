@@ -63,6 +63,7 @@ type Account struct {
 	Protocols        *store.Strings  `gorm:"column:protocols"`                   // text[]
 	ModelProtocols   json.RawMessage `gorm:"column:model_protocols;default:(-)"` // jsonb default '[]'::jsonb
 	LastTestProtocol *string         `gorm:"column:last_test_protocol"`          // text
+	ExtraProtocols   store.Strings   `gorm:"column:extra_protocols;default:(-)"` // text[] default '{}'::text[]
 }
 
 // TableName implements gorm's schema.Tabler.

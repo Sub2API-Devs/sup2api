@@ -1,0 +1,8 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Checkin"}]},"index":0}],"modelVersion":"up-model","responseId":"gemconf1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"g both."}]},"index":0}],"modelVersion":"up-model","responseId":"gemconf1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Paris"}}}]},"index":0}],"modelVersion":"up-model","responseId":"gemconf1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_time","args":{"tz":"Europe/Paris"}}}]},"index":0,"finishReason":"STOP"}],"modelVersion":"up-model","responseId":"gemconf1","usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":20,"totalTokenCount":70}}
+

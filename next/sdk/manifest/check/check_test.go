@@ -161,6 +161,7 @@ func TestPlatformPluginNetAndExecPermissions(t *testing.T) {
 		Platforms: []manifest.AccountPlatform{{
 			Platform:  "openai",
 			Endpoints: []string{"responses"},
+			Answer:    manifest.AnswerPassthrough,
 		}},
 	}}
 	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}

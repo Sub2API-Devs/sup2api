@@ -169,6 +169,8 @@ func (s *Service) RegisterRoutes(r *httpapi.Router) {
 	r.AuthedRead("/me/platforms", s.listMyPlatforms)
 	r.PermScoped("GET", "/account-types", s.listTypes, browse...)
 	r.PermScoped("GET", "/accounts", s.list, perm.AccountRead)
+	// The accounts opening or declaring a protocol (design #25 §H.3).
+	r.PermScoped("GET", "/protocols/:protocol/accounts", s.protocolAccounts, perm.AccountRead)
 	// Group binding, custom upstreams and guarded settings are checked per
 	// field (checkOwnChange, customSettings).
 	fieldKeys := []perm.Key{perm.GroupManage, perm.AccountGroupBind, perm.AccountRelay, perm.AccountSettingsCustom}

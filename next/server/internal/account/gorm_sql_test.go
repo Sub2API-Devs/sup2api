@@ -52,3 +52,18 @@ func TestSQLPluginAccountsPage(t *testing.T) {
 		})
 	})
 }
+
+// The accounts opening a protocol through a conversion, and those of the
+// types declaring one, in the caller's scope.
+func TestSQLProtocolAccounts(t *testing.T) {
+	t.Run("converting", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+			return convertingAccounts(db).Scopes(core.AccountRows().Scope(snapshotScope)).Find(&[]convertingRow{})
+		})
+	})
+	t.Run("declaring", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+			return declaringAccounts(db, nil, "openai.responses").Scopes(core.AccountRows().Scope(snapshotScope)).Find(&[]convertingRow{})
+		})
+	})
+}

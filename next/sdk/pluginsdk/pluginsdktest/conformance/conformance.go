@@ -103,6 +103,10 @@ type Case struct {
 	// Observed is the upstream answer of the waited relay (PluginUsage and
 	// TaskSubmission cases), e.g. pluginsdktest.Observed(200, body).
 	Observed *pluginv1.RelayUpstreamResponse
+	// Answer are the recorded upstream answers of a case whose endpoint the
+	// plugin answers for (manifest answer "plugin"); required there, unused
+	// elsewhere.
+	Answer *Answer
 	// Failover is the account of the failover attempt; nil derives one from
 	// Account (other id, every top-level credential string suffixed). Set it when
 	// the credentials have structure a suffix breaks.
@@ -195,6 +199,9 @@ func newSuite(p Plugin, cases []Case) (*suite, error) {
 		}
 		names[c.Name] = true
 		errs = append(errs, checkCase(&c), s.passHeaders(&c))
+		if s.answered(&c) && (c.Answer == nil || c.Answer.OK.Status/100 != 2 || len(c.Answer.OK.Chunks) == 0 || c.Answer.Error.Status < 300) {
+			errs = append(errs, fmt.Errorf("case %q: the plugin answers for its endpoint (manifest answer \"plugin\"): it needs Answer with OK, a 2xx upstream answer with its bytes, and Error, a non-2xx one", c.Name))
+		}
 		s.cases = append(s.cases, &c)
 	}
 	errs = append(errs, s.indexExceptions())

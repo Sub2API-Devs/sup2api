@@ -1,0 +1,60 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "14",
+      "outputTokens": "1"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "content[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": "Hello!"
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "text": " How can I"
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "text": " help you today?"
+    },
+    "seq": "6"
+  },
+  {
+    "blockStop": {},
+    "seq": "7"
+  },
+  {
+    "usage": {
+      "inputTokens": "14",
+      "outputTokens": "12"
+    },
+    "seq": "8"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "anthropic": "end_turn",
+      "raw": "end_turn"
+    },
+    "seq": "9"
+  }
+]

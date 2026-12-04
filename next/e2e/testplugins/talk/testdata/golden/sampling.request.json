@@ -1,0 +1,11 @@
+{
+  "limit": 64,
+  "model": "upstream-model",
+  "stream": true,
+  "turns": [
+    {
+      "say": "Count to three.",
+      "who": "user"
+    }
+  ]
+}

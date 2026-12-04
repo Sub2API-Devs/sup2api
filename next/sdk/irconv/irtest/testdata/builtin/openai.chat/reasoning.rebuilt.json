@@ -1,0 +1,14 @@
+{
+  "messages": [
+    {
+      "content": "Is 391 prime?",
+      "role": "user"
+    }
+  ],
+  "model": "gpt-4o",
+  "reasoning_effort": "medium",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
+}

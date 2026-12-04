@@ -482,8 +482,8 @@ func TestBackoffThenDeadLetter(t *testing.T) {
 	}}
 	o := testOpts()
 	o.MaxFailures = 4
-	o.BackoffMin = 150 * time.Millisecond
-	o.BackoffMax = 150 * time.Millisecond
+	o.BackoffMin = 400 * time.Millisecond
+	o.BackoffMax = 400 * time.Millisecond
 	startNode(t, db, newMemLocker(), nil, newRegistry(binding("guard", app, 0, "usage.recorded")), "n1", o)
 	eventually(t, 20*time.Second, "cursor created", func() bool { return cursorExists(db, "guard") })
 
@@ -502,10 +502,14 @@ func TestBackoffThenDeadLetter(t *testing.T) {
 	if c.retry == nil || c.lastErr == "" || c.last != a-1 {
 		t.Fatalf("after failure cursor = %+v", c)
 	}
-	// Backoff: no immediate retry.
-	time.Sleep(60 * time.Millisecond)
-	if n := app.callCount(); n != 1 {
-		t.Fatalf("retried during backoff: %d calls", n)
+	// Backoff: no retry before next_retry_at. Only the part of the backoff
+	// still ahead is observable (the poll above may have seen the failure
+	// late on a busy runner), less a margin for the clocks of the database
+	// and the test.
+	for until := c.retry.Add(-50 * time.Millisecond); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		if n := app.callCount(); n != 1 {
+			t.Fatalf("retried during backoff: %d calls", n)
+		}
 	}
 
 	eventually(t, 30*time.Second, "dead letter", func() bool { return readCursor(t, db, "guard").last == b })

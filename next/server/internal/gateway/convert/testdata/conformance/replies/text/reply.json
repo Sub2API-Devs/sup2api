@@ -1,0 +1,14 @@
+{
+  "note": "Plain text with a natural stop; 100 of the 120 input tokens were read from the cache.",
+  "want": {
+    "text": "Hello there, friend.",
+    "reasoning": "",
+    "tool_calls": [],
+    "finish": "stop",
+    "usage": {
+      "input": 120,
+      "cache_read": 100,
+      "output": 30
+    }
+  }
+}

@@ -10,6 +10,7 @@ import AccountBalanceCell from './AccountBalanceCell.vue'
 import LastTestCell from './AccountLastTest.vue'
 import AccountLimitsTable from './AccountLimitsTable.vue'
 import AccountQuotaCell from './AccountQuotaCell.vue'
+import AccountExtraProtocolNotes from './AccountExtraProtocolNotes.vue'
 import AccountTypeEndpoints from './AccountTypeEndpoints.vue'
 import AccountTypePlatforms from './AccountTypePlatforms.vue'
 import AccountUsageCell from './AccountUsageCell.vue'
@@ -68,7 +69,10 @@ function expiry(at: string | null | undefined): string {
       </SDescItem>
       <SDescItem v-if="type" :label="t('platforms.supported')"><AccountTypePlatforms :items="type.platforms" /></SDescItem>
       <SDescItem :label="t('accounts.servesEndpoints')">
-        <AccountTypeEndpoints v-if="type" :endpoints="type.endpoints" :platforms="type.platforms.map((p) => p.id)" :served="account.served_protocols" />
+        <template v-if="type">
+          <AccountTypeEndpoints :endpoints="type.endpoints" :platforms="type.platforms.map((p) => p.id)" :served="account.served_protocols" />
+          <AccountExtraProtocolNotes :account="account" :account-type="type" />
+        </template>
         <SHint v-else inline size="xs">{{ t('accounts.typeUnavailable') }}</SHint>
       </SDescItem>
       <SDescItem :label="t('common.status')">

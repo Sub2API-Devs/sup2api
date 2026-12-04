@@ -42,7 +42,7 @@ func TestMixedAccountTypesServeOneEndpoint(t *testing.T) {
 	e := newEnv(t)
 	relay := &fakePlatform{base: e.up.srv.URL}
 	e.addAccountType("relay", "relay_key", relay,
-		manifest.AccountPlatform{Platform: "anthropic", PassHeaders: []string{"x-relay-hint"}})
+		manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, PassHeaders: []string{"x-relay-hint"}})
 	e.accounts.addTyped(testGroup, 4, 100, "relay-4", "relay", "relay_key")
 
 	// Priority: the relay account (priority 100) goes first.
@@ -101,7 +101,7 @@ func TestMixedAccountTypesServeOneEndpoint(t *testing.T) {
 func TestUnsupportedAccountTypeNotScheduled(t *testing.T) {
 	e := newEnv(t)
 	other := &fakePlatform{base: e.up.srv.URL}
-	e.addAccountType("gem", "gem_key", other, manifest.AccountPlatform{Platform: "gemini"})
+	e.addAccountType("gem", "gem_key", other, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough})
 	e.accounts.addTyped(testGroup, 5, 100, "gem-5", "gem", "gem_key")
 
 	if r := e.messages(body(testModel, false)); r.status != 200 || strings.Join(e.up.keys(), ",") != "acc-1" {
@@ -153,20 +153,20 @@ func TestPlanRoutes(t *testing.T) {
 	gen := newFakeGen()
 	gen.addPlatform(core.PluginInfo{Key: "xplug"}, xp)
 	gen.accountTypes = []core.AccountTypeBinding{
-		mk("a", "native", cl, manifest.AccountPlatform{Platform: "anthropic"}),
-		mk("b", "conv", cl, manifest.AccountPlatform{Platform: "gemini"},
-			manifest.AccountPlatform{Platform: "x"}),
-		mk("c", "both", cl, manifest.AccountPlatform{Platform: "x"}, manifest.AccountPlatform{Platform: "anthropic",
+		mk("a", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}),
+		mk("b", "conv", cl, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough},
+			manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough}),
+		mk("c", "both", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough,
 			PassHeaders: []string{"h1"}, Usage: map[string]manifest.UsageRules{"anthropic.messages": acctUsage}}),
-		mk("d", "none", cl, manifest.AccountPlatform{Platform: "openai"}),
-		mk("e", "noclient", nil, manifest.AccountPlatform{Platform: "anthropic"}),
-		mk("f", "gone", cl, manifest.AccountPlatform{Platform: "disabled_plugin_platform"}),
-		mk("restricted", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Endpoints: []string{"count_tokens"}}),
-		mk("restricted", "converted", cl, manifest.AccountPlatform{Platform: "x", Endpoints: []string{"plain"}}),
-		mk("g", "convacct", cl, manifest.AccountPlatform{Platform: "x",
+		mk("d", "none", cl, manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}),
+		mk("e", "noclient", nil, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}),
+		mk("f", "gone", cl, manifest.AccountPlatform{Platform: "disabled_plugin_platform", Answer: manifest.AnswerPassthrough}),
+		mk("restricted", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"count_tokens"}}),
+		mk("restricted", "converted", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough, Endpoints: []string{"plain"}}),
+		mk("g", "convacct", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough,
 			Usage: map[string]manifest.UsageRules{"x.up": acctUsage}}),
 	}
-	g := &Gateway{conv: convert.NewRegistry(&fakeConv{from: "anthropic.messages", to: "x.up"})}
+	g := &Gateway{conv: convert.NewRegistry(convert.Legacy(&fakeConv{from: "anthropic.messages", to: "x.up"})...)}
 	c := &call{g: g, gen: gen, ep: endpointOf(t, anth, "anthropic.messages"), platform: "anthropic", pf: anth}
 	c.planRoutes()
 	if len(c.routeKeys) != 4 {
@@ -374,10 +374,8 @@ func convEnv(t *testing.T, conv *fakeConv) (*env, *qUpstream, *fakePlatform) {
 			conv = &fakeConv{}
 		}
 		conv.from, conv.to = "anthropic.messages", "q.chat"
-		if err := e.conv.Register(conv); err != nil {
-			t.Fatal(err)
-		}
-		info := e.addAccountType("qplug", "q_key", qp, manifest.AccountPlatform{Platform: "q"})
+		e.conv = convert.NewRegistry(convert.Legacy(conv)...)
+		info := e.addAccountType("qplug", "q_key", qp, manifest.AccountPlatform{Platform: "q", Answer: manifest.AnswerPassthrough})
 		e.gen.addPlatform(info, manifest.Platform{ID: "q", Usage: *qUsage, Endpoints: []manifest.Endpoint{{
 			ID: "chat", Method: "POST", Path: "/q/chat", Protocol: "q.chat", Kind: "proxy", Response: sseOrJSON,
 			Auth: manifest.EndpointAuth{Headers: []string{"x-api-key"}}, Request: manifest.EndpointRequest{ModelPath: "q_model"},
@@ -575,7 +573,7 @@ func TestPluginPlatformEndpoints(t *testing.T) {
 		Auth: manifest.EndpointAuth{Headers: []string{"x-api-key"}}, Request: manifest.EndpointRequest{ModelPath: "model", StreamPath: "stream"},
 		ErrorFormat: "plain", Billing: "usage", BillingTypes: []string{"per_request", "per_token", "expression"}}
 	vp := &fakePlatform{base: e.up.srv.URL}
-	info := e.addAccountType("video", "video_key", vp, manifest.AccountPlatform{Platform: "myvideo"})
+	info := e.addAccountType("video", "video_key", vp, manifest.AccountPlatform{Platform: "myvideo", Answer: manifest.AnswerPassthrough})
 	e.gen.addPlatform(info, manifest.Platform{ID: "myvideo", Usage: anth.Usage, Endpoints: []manifest.Endpoint{ep}})
 	e.accounts.addTyped(testGroup, 8, 100, "video-8", "video", "video_key")
 	e.reg.set(e.gen)

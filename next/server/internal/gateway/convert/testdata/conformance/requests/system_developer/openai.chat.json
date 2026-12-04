@@ -1,0 +1,17 @@
+{
+  "model": "client-model",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Be brief."
+    },
+    {
+      "role": "developer",
+      "content": "Answer in French."
+    },
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}

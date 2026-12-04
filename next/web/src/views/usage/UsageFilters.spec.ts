@@ -224,7 +224,7 @@ describe('shared usage search', () => {
     expect(inAdvanced(w, 'conversion')).toBe(true)
     const select = w.get('[data-testid="filter-conversion"]')
     const options = select.findAll('option')
-    expect(options.map(option => option.text())).toEqual(['协议转换', '原生', '已转换', '良好', '一般', '不推荐', '本地估算', '有丢失'])
+    expect(options.map(option => option.text())).toEqual(['协议转换', '原生', '已转换', '良好', '一般', '本地估算', '有丢失'])
     expect(options[(select.element as HTMLSelectElement).selectedIndex].text()).toBe('有丢失')
     // set behind the folded More filters: counted on the toggle, listed as a chip
     expect(w.get('[data-testid="filter-advanced-count"]').text()).toBe('1')

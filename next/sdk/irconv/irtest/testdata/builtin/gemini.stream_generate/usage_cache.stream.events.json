@@ -1,0 +1,41 @@
+[
+  {
+    "start": {
+      "id": "Ws0QacGWJdiVz7IPuv6E8Qo",
+      "model": "gemini-2.5-flash"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "1290",
+      "cacheReadTokens": "1152",
+      "outputTokens": "2"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "candidates[0].content.parts[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": "Hello."
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "STOP"
+    },
+    "seq": "6"
+  }
+]

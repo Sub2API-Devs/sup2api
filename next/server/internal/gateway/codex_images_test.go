@@ -105,19 +105,21 @@ func (u *codexImageUpstream) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 // codexImagesEnv has account 10, of a stream-only type serving the openai
-// responses endpoint that declares the image endpoints adapted with the
-// chat model gpt-6-luna, as the codex plugin does; gpt-image-2 is priced,
-// the chat model is not.
+// responses endpoint that declares the chat model gpt-6-luna for the
+// conversion of the image protocols, as the codex plugin does; the account
+// opens chat and the image protocols. gpt-image-2 is priced, the chat model
+// is not.
 func codexImagesEnv(t *testing.T) (*env, *fakePlatform, *codexImageUpstream) {
 	t.Helper()
 	up := newCodexImageUpstream(t)
 	e := newEnv(t, func(e *env) { e.conv = convert.Default() })
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/v1/responses" }}
-	adapted := manifest.AdaptOptions{Model: "gpt-6-luna"}
-	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI,
-		Endpoints: []string{"responses"}, StreamOnly: []string{"openai.responses"},
-		Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}, "images_generations": adapted, "images_edits": adapted}})
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough,
+		Endpoints: []string{"responses"}, StreamOnly: []string{"openai.responses"}})
+	driver := map[string]string{manifest.ConversionOptionModel: "gpt-6-luna"}
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Type.ConversionOptions = map[string]map[string]string{"openai.images": driver, "openai.images_edit": driver}
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
+	e.accounts.open(10, "openai.chat", "openai.images", "openai.images_edit")
 	e.accounts.groups[testGroup] = []int64{10}
 	e.pricer.rules["gpt-image-2"] = &core.PriceRule{ID: 21, Model: "gpt-image-2", Mode: "expression", Expression: "p*5 + img_o*30 + c*30", ExprHash: "img"}
 	return e, plat, up
@@ -258,19 +260,24 @@ func TestCodexImagesNoImage(t *testing.T) {
 	}
 }
 
-// An adapted image endpoint without the chat model cannot be converted:
-// the type does not serve the request (a configuration error, logged), and
-// nothing goes upstream.
+// An image protocol without the chat model its converter requires is not
+// routed to the type (core.BestConvertTarget): no account serves the
+// endpoint, as the account's page says, and nothing goes upstream.
 func TestCodexImagesWithoutAdaptModel(t *testing.T) {
 	e, _, up := codexImagesEnv(t)
 	b := &e.gen.accountTypes[len(e.gen.accountTypes)-1]
-	b.Type.Platforms[0].Adapted = map[string]manifest.AdaptOptions{"images_generations": {}}
+	b.Type.ConversionOptions = map[string]map[string]string{"openai.images_edit": {manifest.ConversionOptionModel: "gpt-6-luna"}}
 	path, body := imageRequest(false, false)
-	if r := e.post(path, body, bearer()); r.status != 400 || r.json().Get("error.code").String() != "unsupported_conversion" {
+	if r := e.post(path, body, bearer()); r.status != 404 || r.json().Get("error.code").String() != "not_found" {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	if up.calls() != 0 {
 		t.Fatal("the request went upstream")
+	}
+	// The other image protocol names its model and is still served.
+	path, body = imageRequest(true, false)
+	if r := e.post(path, body, bearer()); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
 	}
 	e.record()
 }

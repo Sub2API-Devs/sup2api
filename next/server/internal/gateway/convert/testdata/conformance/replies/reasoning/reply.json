@@ -1,0 +1,14 @@
+{
+  "note": "Visible reasoning, then the answer; 12 of the 40 output tokens are reasoning.",
+  "want": {
+    "text": "The answer is 4.",
+    "reasoning": "The user wants a simple sum.",
+    "tool_calls": [],
+    "finish": "stop",
+    "usage": {
+      "input": 20,
+      "cache_read": 0,
+      "output": 40
+    }
+  }
+}

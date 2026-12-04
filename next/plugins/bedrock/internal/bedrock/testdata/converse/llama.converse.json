@@ -1,0 +1,66 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "weather?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "toolUse": {
+            "toolUseId": "tooluse_1",
+            "name": "get_weather",
+            "input": {}
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "toolResult": {
+            "toolUseId": "tooluse_1",
+            "content": [
+              {
+                "text": "down"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "system": [
+    {
+      "text": "You are terse."
+    }
+  ],
+  "inferenceConfig": {
+    "maxTokens": 64
+  },
+  "toolConfig": {
+    "tools": [
+      {
+        "toolSpec": {
+          "name": "get_weather",
+          "inputSchema": {
+            "json": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    ],
+    "toolChoice": {
+      "tool": {
+        "name": "get_weather"
+      }
+    }
+  }
+}

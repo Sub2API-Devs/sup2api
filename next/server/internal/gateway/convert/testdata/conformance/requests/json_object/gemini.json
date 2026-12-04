@@ -1,0 +1,22 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "List two colors."
+        }
+      ]
+    }
+  ],
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Reply in JSON."
+      }
+    ]
+  },
+  "generationConfig": {
+    "responseMimeType": "application/json"
+  }
+}

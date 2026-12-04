@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SBadge, SCard, SCode, SDisclosure, SHint } from '@sub2api/ui'
+import { SAlert, SBadge, SCard, SCode, SDisclosure, SHint } from '@sub2api/ui'
 import PluginStatusBadge from '../parts/PluginStatusBadge.vue'
 import { lt } from '@/i18n'
 import { formatNumber } from '@/utils/format'
@@ -44,6 +44,7 @@ const nodeStates = computed(() => {
 <template>
   <div class="grid gap-4 lg:grid-cols-3">
     <SCard :title="t('plugins.detail.overview')" class="lg:col-span-2">
+      <SAlert v-for="a in detail.advisories || []" :key="a.code" tone="warning" :title="t('plugins.advisory')" class="mb-4" data-testid="plugin-advisory">{{ a.message }}</SAlert>
       <p v-if="description" class="mb-4 text-sm text-gray-700 dark:text-gray-300">{{ description }}</p>
       <dl class="kv">
         <dt>{{ t('plugins.key') }}</dt>
@@ -127,6 +128,10 @@ const nodeStates = computed(() => {
           </template>
           <SHint v-else inline>—</SHint>
         </dd>
+        <template v-if="detail.sdk_version">
+          <dt>{{ t('plugins.sdkVersion') }}</dt>
+          <dd class="font-mono" data-testid="plugin-sdk-version">{{ detail.sdk_version }}</dd>
+        </template>
         <dt>{{ t('plugins.detail.tabs.hooks') }}</dt>
         <dd>{{ detail.hooks?.length || 0 }}</dd>
         <dt>{{ t('plugins.detail.tabs.jobs') }}</dt>

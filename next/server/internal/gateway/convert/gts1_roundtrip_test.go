@@ -187,7 +187,7 @@ func TestGTS1ReplayOnlyUnderItsBinding(t *testing.T) {
 		if strings.Contains(req.Raw, sigCall) || strings.Contains(req.Raw, sigText) || strings.Contains(req.Raw, "gts1") {
 			t.Errorf("%s: replayed %s", name, req.Raw)
 		}
-		if parts.Get("1.functionCall.id").String() != "c1" || parts.Get("1.thoughtSignature").String() != thoughtSignatureBypass {
+		if parts.Get("1.functionCall.id").String() != "c1" || parts.Get("1.thoughtSignature").String() != "skip_thought_signature_validator" {
 			t.Errorf("%s: model turn %s", name, parts.Raw)
 		}
 	}

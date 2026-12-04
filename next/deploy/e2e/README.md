@@ -69,7 +69,7 @@ sh next/deploy/e2e/test.sh -run '^TestAC(14|15|17)'
 | AC30 | 十一个平台插件各经 `Execute` 转发一个非流式、一个流式请求（typesafe 的 `/v1/systemone` 只有非流式），另有 New API 账号转发 Jev；mock 看到的是插件构造的请求（主机、路径、凭证、请求体；sub2api 的 Gemini 只带 `x-goog-api-key`，systemone 的请求体逐字节不变、危险区头透传），请求只计费一次。newapi、sub2api、typesafe 是只安装的内置插件，用例先启用；它们不申请文件和网络权限，在默认沙箱下运行 |
 | AC31 | 运营方的请求头覆盖压过插件的默认头、透传只补没有的头、签名（权威）头改不了、账号代理 |
 | AC32 | 上游出错和插件在发送前失败时换号（只计费一次，账号不受罚） |
-| AC33 | 旧契约的清单在上传时以固定信息被拒、不留版本行；旧协议的二进制在首次启用时加载被拒，发布在准备阶段失败后插件列表的 `refusal` 仍给出代码、版本、核心版本和信息 |
+| AC33 | 旧契约的清单（含账号平台条目写了 `adapted` / `adaptOptions` 或缺 `answer`）在上传时以固定信息被拒、不留版本行；清单看不出旧契约的旧包因 `hostCompat` 不含本核心被拒；只改 `hostCompat` 不重建的包，上一个协议版本的二进制在首次启用时加载被拒，发布在准备阶段失败后插件列表的 `refusal` 仍给出代码、版本、核心版本和信息 |
 | AC34、AC35 | Responses WebSocket 逐轮（openai）；请求体上限设置（413、WebSocket 1009、运行时调高） |
 | AC36 | 官方 OpenAI（openai-go）和 Anthropic（anthropic-sdk-go）Go SDK 驱动网关：同协议、流式与非流式、工具调用往返、Responses WebSocket，账号开启转换后的跨协议（开启前 404） |
 | AC37 | 插件联网（CONTRACTS §113）：guard 的 webhook 告警在默认设置下送达 mock；mock 的主机进屏蔽列表后连接被拒、出口日志记 `denied` 和屏蔽原因；切到“屏蔽所有域名”而允许列表没有它时被拒，加进允许列表后送达。设置只管新建连接，用例先等 guard 到 mock 的空闲连接关闭；另一个用例把 anthropic 账号的上游主机（mock）加进屏蔽列表或不列进允许列表，经网关的请求不再到达 mock、客户端得到 5xx、anthropic 的出口日志记 `denied` 和原因，移出或列入后恢复；保存与触发都发到节点 1（另一节点要等广播）；结束时恢复默认 |
@@ -112,7 +112,7 @@ export E2E_LONG=1
 
 其他与生产不同、只为这套环境存在的安排：
 
-- 镜像版本默认 `0.1.999`（`E2E_VERSION`），必须满足全部内置插件的 `hostCompat`（目前最高的下限是 `codex` 与 `grok_build` 的 `>=0.1.321 <0.2.0`），否则节点拒绝安装内置插件。
+- 镜像版本默认 `0.2.999`（`E2E_VERSION`），必须满足全部内置插件的 `hostCompat`（插件协议 3 起全部是 `>=0.2.0 <0.3.0`），否则节点拒绝安装内置插件。
 - node-2 带 `SUB2API_TEST_NODE_PLATFORM`（默认 `linux-arm64`，`.env` 的 `E2E_NODE2_PLATFORM` 可改），对外报另一个平台（CONTRACTS §146）：心跳、安装前的平台预检、商店选包和各节点取包都按这个平台算，插件进程仍跑本机真实平台的二进制，内置包也按真实平台校验内容。这样一套单架构的栈就是混合平台集群，用于 AC03（双架构内置包和老的双架构商店包在两个节点照常可用，讨论串 #9）、AC05b（新版本缺 node-2 平台的包时更新被拒、商店标“不支持”）、AC17b（缺平台的商店版本安装被拒；两个平台都有包时各节点只取并加载本机平台的包；手动上传的单平台包被拒、双平台包能装）。按平台的商店版本由测试现场生成：派生 guard 插件分别打本机平台的单平台包和带两个平台的包（node-2 只报另一平台、实际跑本机二进制），用一次性容器写进市场卷的 `index-e2e-plat-*/`，再给官方商店加一个同名分支的频道（测试结束删掉频道和这个目录）。Docker 主机是 arm64 时把 `E2E_NODE2_PLATFORM` 设为 `linux-amd64`；两个节点报同一平台时这几个混合平台用例跳过。
 - 两个节点直接运行核心（没有网关外壳），核心的插件包目录 `plugins/blobs` 只服务一个节点；这里两个节点挂同一个卷 `pkgblobs`，上传的插件包两边都能取到。
 - 没有可配置地址的平台插件（bedrock、vertex、codex）以及默认连官方地址的 grok_build、typesafe 账号访问厂商主机。mock 在 `e2e` 网络上带这些主机名的别名（`compose.yml` 的 `aliases`），在 443 端口提供 TLS，证书按客户端请求的主机名（SNI）用自建 CA 现签（`MOCK_TLS_ADDR`、`MOCK_TLS_DIR`，mock-upstream 的 `tls.go`），所以主机名只列在 `aliases` 一处，CA 写在卷 `mocktls`，节点以 `SSL_CERT_DIR=/etc/ssl/certs:/e2e-tls` 信任它。所以这些插件以正式构建原样运行，请求只到 mock；内网是 `internal: true`，到不了真实厂商。

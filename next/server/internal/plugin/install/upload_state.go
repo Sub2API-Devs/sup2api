@@ -147,6 +147,9 @@ func (s *Service) reviewUpload(ctx context.Context, p *pkg.Package, st *uploadSt
 	if err := s.noteDatabase(ctx, r); err != nil {
 		return nil, err
 	}
+	if err := s.noteConverters(ctx, s.d.DB.Gorm, r, p.Manifest, st.upgradeOf); err != nil {
+		return nil, err
+	}
 	r.PackageSHA256, r.PackageSize, r.UpgradeFrom = p.SHA256, int64(len(p.Raw)), st.upgradeOf
 	return r, nil
 }

@@ -37,6 +37,27 @@ service PlatformService {
   // the client leaving, the upstream's timeouts on a relay, or the plugin's
   // process.
   rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+  // Execute for a route whose answer the plugin is responsible for
+  // (manifest answer "plugin"; capability platform.answer.v1): one stream
+  // per attempt. The plugin sends the final upstream request once; the host
+  // checks and sends it as RelayUpstream would, and feeds the upstream's
+  // answer back as it arrives, uninterpreted: it does not look at the
+  // content type, decode frames or read usage, and a non-2xx answer is fed
+  // back like any other. The plugin answers in the declared protocol of the
+  // endpoint. Auxiliary requests still go through HostService.ExecuteHTTP
+  // with the execution token of the open frame.
+  //
+  // AnswerHead is the commit point: before it nothing was written to the
+  // client and the plugin may end the attempt with AttemptFailed, on which
+  // the host moves to another account by the classification (and stops the
+  // upstream exchange: the plugin need not read it to the end). After it a
+  // failure can only be an in-stream error of the declared protocol, or the
+  // stream ending. A stream that ends before ExecDone is a failure of the
+  // plugin, not of the account.
+  //
+  // Timeouts are the host's alone, as for Execute; flow control is the
+  // stream's (neither side buffers the whole answer). Since protocol 3.
+  rpc ExecuteStream(stream ExecHostFrame) returns (stream ExecPluginFrame);
   // One scheduled observation of a host-managed asynchronous task. The
   // plugin queries the upstream once through HostService.ExecuteHTTP and
   // returns what it read; the host reschedules or settles in one
@@ -195,6 +216,150 @@ message ExecuteResponse {
     // publishes the submission response.
     TaskSubmission task = 4;
   }
+}
+
+// ExecHostFrame is what the host sends on an ExecuteStream.
+message ExecHostFrame {
+  oneof kind {
+    // First frame, once: the request of Execute (extract_usage and
+    // task_submission are never set: those forms wait in Execute).
+    ExecuteRequest open = 1;
+    // The upstream request passed the host's checks and was sent. A refused
+    // one ends the stream with INVALID_ARGUMENT instead.
+    UpstreamAccepted accepted = 2;
+    // The upstream's status and response headers.
+    UpstreamHead upstream_head = 3;
+    // The upstream's answer as read, at most 32 KiB a frame.
+    bytes upstream_data = 4;
+    // The answer was read to its end, or the transport failed.
+    UpstreamEnd upstream_end = 5;
+    // The client left, the host gave up, or the node is draining.
+    ExecCancel cancel = 6;
+  }
+}
+
+// ExecPluginFrame is what the plugin sends on an ExecuteStream.
+message ExecPluginFrame {
+  oneof kind {
+    // The final upstream request; exactly once per attempt.
+    UpstreamRequest upstream = 1;
+    // The commit point: from this frame on the answer is written to the
+    // client.
+    AnswerHead head = 2;
+    // Bytes of the answer in the declared protocol (SSE or JSON).
+    bytes data = 3;
+    // The attempt failed before the commit point.
+    AttemptFailed failed = 4;
+    // The last frame of the stream.
+    ExecDone done = 5;
+  }
+}
+
+message UpstreamAccepted {}
+
+message UpstreamHead {
+  int32 status = 1;
+  map<string, string> headers = 2; // lower-cased names
+}
+
+message UpstreamEnd {
+  // Non-empty: the exchange failed in transport (status 0 when no answer
+  // arrived). The plugin answers with AttemptFailed; without one the host
+  // applies its default classification.
+  string transport_error = 1;
+  int64 bytes_read = 2;
+}
+
+message ExecCancel {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_CLIENT_GONE = 1;
+    REASON_HOST_ABORT = 2;
+    REASON_DRAIN = 3;
+  }
+  Reason reason = 1;
+  // The host keeps feeding the upstream's answer and reading the plugin's
+  // (to bill the usage); nothing is written to the client any more. false:
+  // the stream's context is cancelled and the upstream exchange stopped.
+  bool keep_reading = 2;
+}
+
+message AnswerHead {
+  int32 status = 1;        // 2xx
+  // text/event-stream or application/json, as the endpoint declares.
+  string content_type = 2;
+  // Only the names the manifest lists (answerHeaders); lower-cased.
+  map<string, string> headers = 3;
+}
+
+message AttemptFailed {
+  // The effect on the account and whether another may be tried.
+  ClassifyErrorResponse classification = 1;
+  // What the client gets when no other account is left: the status, and an
+  // error body in the shape of the declared protocol.
+  int32 status = 2;
+  bytes body = 3;
+}
+
+message ExecDone {
+  string upstream_model = 1; // recorded in usage logs (optional)
+  bytes detail_json = 2;     // into the usage log's detail (optional)
+  oneof report {
+    // The host reads the usage from the answer the plugin wrote, by the
+    // declared rules.
+    HostUsage host_usage = 3;
+    // The usage the plugin read (endpoints of usageSource "plugin" only).
+    UsageReport usage = 4;
+  }
+}
+
+// UpstreamRequest is the final upstream request of one execution, as the
+// plugin built it. The host sends these bytes: it does not patch the body.
+message UpstreamRequest {
+  string method = 1;               // default "POST"
+  // Absolute URL: http(s), or for a websocket turn the URL of the
+  // handshake. The host rejects private/loopback/link-local targets
+  // (SSRF guard) unless the account goes through a proxy or its scope
+  // allows them. The host parses the URL again before sending: write the
+  // path the way it goes on the wire, every segment already percent-encoded.
+  string url = 2;
+  // Authoritative headers: written AFTER the operator's passthrough and
+  // override, so those cannot change them. Only for what must reach the
+  // upstream exactly as built: the credential header and the headers a
+  // signature covers (with a signature, the Content-Type it was computed
+  // with). Everything else belongs in default_headers, except in a plugin
+  // whose released versions sent every header above the operator's
+  // settings and keeps doing so.
+  map<string, string> headers = 3;
+  // Default headers: written BEFORE the operator's settings. A passed
+  // through client header only fills a name these leave unset; the
+  // account's header override and parameter override may replace or
+  // remove them.
+  //
+  // In both maps names are lower-case, and host, content-length,
+  // accept-encoding, connection and transfer-encoding are the transport's
+  // (host is the URL's): a request naming one, or a name or value HTTP
+  // cannot carry, is refused (sdk/protocol.CheckRelayHeaders, which the host
+  // and the SDK both apply). A name in both maps takes the authoritative
+  // value.
+  map<string, string> default_headers = 4;
+  // The final body bytes; for a websocket turn the message of this turn.
+  // The host does not bound it (the request body limit applies to the
+  // client's request in the gateway only).
+  bytes body = 5;
+  // Upstream model after the plugin's own mapping, recorded in usage logs
+  // (optional).
+  string upstream_model = 6;
+  // 7 was response_stream, a framing the host decoded for the plugin. An
+  // upstream that answers in anything but the declared protocol is the
+  // plugin's to turn into it (ExecuteStream, manifest answer "plugin").
+  reserved 7;
+  reserved "response_stream";
+  // Timeouts are the host's (the account's and the administrator's
+  // settings); proxy, TLS, redirects and retries are not the plugin's to
+  // choose either.
+  reserved 8;
+  reserved "options";
 }
 
 // HostUsage is the explicit "use the host's reading", so that it cannot be

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 // Image protocols an imagesResponses converter serves.
@@ -20,8 +22,9 @@ const (
 // the images of an edit) and a forced call of the tool carrying the image
 // parameters; the reply's generated images become the image API's reply.
 //
-// The top-level model of the Responses request is the account type's
-// adapted model (Options.AdaptModel), the chat model driving the tool; the
+// The top-level model of the Responses request is the model the account
+// type names for the conversion (Options.AdaptModel), the chat model
+// driving the tool; the
 // client's model goes into the tool (ModelPath), where the account's model
 // mapping writes too.
 //
@@ -39,8 +42,11 @@ type imagesResponses struct {
 func newImagesResponses(from string) *imagesResponses { return &imagesResponses{from: from} }
 
 func (c *imagesResponses) From() string { return c.from }
-func (c *imagesResponses) To() string   { return relay }
+func (c *imagesResponses) To() string   { return protocolResponses }
 func (c *imagesResponses) Grade() Grade { return GradeGood }
+
+// Requires implements OptionRequirer: the chat model driving the tool.
+func (c *imagesResponses) Requires() []string { return []string{manifest.ConversionOptionModel} }
 
 // ModelPath implements ModelLocator: the client's image model travels in
 // the tool.
@@ -52,10 +58,6 @@ func (c *imagesResponses) ModelPath() string { return "tools.0.model" }
 func (c *imagesResponses) ResponseModelPaths() (json, sse string) {
 	return "tools.0.model", "response.tools.0.model"
 }
-
-// terminal implements terminal: the image_generation tool is the relay's
-// own, so the pair is never composed with a hop to another platform.
-func (c *imagesResponses) terminal() {}
 
 // Losses implements LossReporter.
 func (c *imagesResponses) Losses() []Loss { return c.lost.sorted() }
@@ -82,7 +84,7 @@ var imagesInstructed = []string{"size", "quality", "background"}
 
 func (c *imagesResponses) Prepare(body []byte, opt Options) (Converter, []byte, error) {
 	if opt.AdaptModel == "" {
-		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's adapted endpoint", c.from, relay)
+		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's conversion options", c.from, protocolResponses)
 	}
 	p := &imagesResponses{from: c.from, prepared: true}
 	out, err := p.request(body, opt.AdaptModel)

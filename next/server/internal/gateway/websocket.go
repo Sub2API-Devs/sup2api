@@ -726,7 +726,8 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 // availability guard, then Execute. It returns the execution, whose egress
 // the handshake goes out by, and the relay with the address check accepted
 // for it (the handshake's, on the turn opening the connection), or, without
-// one, the result saying why.
+// one, the result saying why. It is always Execute, never ExecuteStream: a
+// turn's answer is the upstream's frames, relayed (call.answersByPlugin).
 func (s *wsSession) executeTurn(ctx context.Context, cl *call, ref *core.AccountRef, acc *core.Account, rt *typeRoute) (*execution, *pluginv1.UpstreamRequest, *url.URL, attemptResult) {
 	n := max(0, cl.rec.Attempts-1)
 	body, upModel, failure := cl.upstreamBody(ctx, acc, ref, rt, cl.body, n)

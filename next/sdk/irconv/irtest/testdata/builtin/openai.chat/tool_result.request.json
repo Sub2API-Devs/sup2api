@@ -1,0 +1,48 @@
+{
+  "messages": [
+    {
+      "content": "What is the weather in Paris?",
+      "role": "user"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"city\":\"Paris\"}",
+            "name": "get_weather"
+          },
+          "id": "call_1",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "content": "18 degrees, clear",
+      "role": "tool",
+      "tool_call_id": "call_1"
+    }
+  ],
+  "model": "client-model",
+  "tools": [
+    {
+      "function": {
+        "description": "The weather of a city.",
+        "name": "get_weather",
+        "parameters": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

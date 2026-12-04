@@ -1,0 +1,160 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "What is on the picture and in the report?"
+        },
+        {
+          "image": {
+            "format": "png",
+            "source": {
+              "bytes": "aGVsbG8="
+            }
+          }
+        },
+        {
+          "document": {
+            "format": "pdf",
+            "name": "Q3 report (final) pdf",
+            "source": {
+              "bytes": "aGVsbG8="
+            }
+          }
+        },
+        {
+          "document": {
+            "format": "pdf",
+            "name": "document-2",
+            "source": {
+              "bytes": "d29ybGQ="
+            }
+          }
+        },
+        {
+          "text": "plain notes"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "text": "Checking the weather."
+        },
+        {
+          "toolUse": {
+            "toolUseId": "tooluse_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Oslo"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "toolResult": {
+            "toolUseId": "tooluse_1",
+            "content": [
+              {
+                "text": "the service is down"
+              },
+              {
+                "image": {
+                  "format": "jpeg",
+                  "source": {
+                    "bytes": "aGVsbG8="
+                  }
+                }
+              }
+            ],
+            "status": "error"
+          }
+        },
+        {
+          "text": "Try again."
+        },
+        {
+          "cachePoint": {
+            "type": "default"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "text": "Oslo is"
+        }
+      ]
+    }
+  ],
+  "system": [
+    {
+      "text": "You are terse."
+    },
+    {
+      "cachePoint": {
+        "type": "default"
+      }
+    },
+    {
+      "text": "Answer in English."
+    }
+  ],
+  "inferenceConfig": {
+    "maxTokens": 512,
+    "temperature": 0.5,
+    "topP": 0.9,
+    "stopSequences": [
+      "END"
+    ]
+  },
+  "toolConfig": {
+    "tools": [
+      {
+        "toolSpec": {
+          "name": "get_weather",
+          "description": "The weather of a city.",
+          "inputSchema": {
+            "json": {
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "type": "object"
+            }
+          }
+        }
+      },
+      {
+        "toolSpec": {
+          "name": "noop",
+          "inputSchema": {
+            "json": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    ],
+    "toolChoice": {
+      "any": {}
+    }
+  },
+  "additionalModelRequestFields": {
+    "inferenceConfig": {
+      "topK": 40
+    }
+  }
+}

@@ -156,7 +156,7 @@ async function toggle(r: Row, v: boolean) {
       <SSectionTitle :title="t('sticky.rulesTitle')">
         <template #actions>
           <SButton :loading="loading" icon="refresh" @click="load">{{ t('common.refresh') }}</SButton>
-          <SButton v-if="canManage" variant="primary" icon="plus" @click="openCreate">{{ t('sticky.newRule') }}</SButton>
+          <SButton v-if="canManage" variant="primary" icon="plus" data-testid="sticky-rule-new" @click="openCreate">{{ t('sticky.newRule') }}</SButton>
         </template>
       </SSectionTitle>
       <SHint class="mb-3">{{ t('sticky.description') }}</SHint>

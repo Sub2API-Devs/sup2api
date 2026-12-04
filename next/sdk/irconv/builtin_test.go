@@ -1,0 +1,230 @@
+package irconv_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+)
+
+const recorded = "canon/testdata/recorded"
+
+func samples(t *testing.T, protocol, suffix string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(recorded, protocol, "*"+suffix))
+	require.NoError(t, err)
+	return files
+}
+
+func wireCtx(protocol string) *irconv.Context {
+	return &irconv.Context{Context: context.Background(), Protocol: protocol, PathParams: map[string]string{canon.ParamModel: "client-model"}}
+}
+
+// sameJSON compares two bodies as JSON values, numbers by value: the wire
+// format carries a number as its shortest decimal (0.50 as 0.5).
+func sameJSON(t *testing.T, want, got []byte, name string) {
+	t.Helper()
+	var a, b any
+	require.NoError(t, json.Unmarshal(want, &a), name)
+	require.NoError(t, json.Unmarshal(got, &b), name)
+	require.Equal(t, a, b, name)
+}
+
+// A built-in protocol's sides on the wire format build the request the
+// core builds in process: the recorded requests of every protocol, built
+// for every other.
+func TestBuiltinRequestsOverTheWire(t *testing.T) {
+	n := 0
+	for _, from := range irconv.Protocols() {
+		for _, to := range irconv.Protocols() {
+			if from.Name == to.Name || from.API != "" && from.API == to.API {
+				continue
+			}
+			for _, file := range samples(t, from.Name, ".request.json") {
+				body, err := os.ReadFile(file)
+				require.NoError(t, err)
+				name := from.Name + "~" + to.Name + " " + filepath.Base(file)
+
+				cin, _ := canon.Builtin(from.Name)
+				cout, _ := canon.Builtin(to.Name)
+				in, ok := irconv.BuiltinInbound(from.Name)
+				require.True(t, ok)
+				out, ok := irconv.BuiltinOutbound(to.Name)
+				require.True(t, ok)
+				var reject *irconv.Reject
+
+				req, _, wantErr := cin.Inbound.Parse(context.Background(), canon.ParseInput{Body: body, PathParams: wireCtx("").PathParams})
+				wreq, _, err := in.Parse(wireCtx(from.Name), body)
+				if wantErr != nil {
+					require.True(t, errors.As(err, &reject), "%s: %v, in process: %v", name, err, wantErr)
+					continue
+				}
+				require.NoError(t, err, name)
+				want, wantErr := cout.Outbound.Build(context.Background(), req, canon.BuildOptions{})
+				got, err := out.Build(wireCtx(to.Name), wreq, irconv.BuildOptions{})
+				if wantErr != nil {
+					require.True(t, errors.As(err, &reject), "%s: %v, in process: %v", name, err, wantErr)
+					continue
+				}
+				require.NoError(t, err, name)
+				sameJSON(t, want.Body, got.Body, name)
+				require.Len(t, got.Losses, len(want.Losses), name)
+				n++
+			}
+		}
+	}
+	require.NotZero(t, n, "no recorded requests")
+}
+
+// createdStamp is the creation time a writer stamps when the upstream gave
+// none (time.Now): chat's created, Responses' created_at. The two runs of a
+// reply may fall in different seconds.
+var createdStamp = regexp.MustCompile(`"created(_at)?":\d+`)
+
+func unstamped(b []byte) string {
+	return createdStamp.ReplaceAllString(string(b), `"created$1":0`)
+}
+
+// And they read and write the reply the core does: every recorded reply,
+// for a client of every other protocol.
+func TestBuiltinRepliesOverTheWire(t *testing.T) {
+	n := 0
+	for _, up := range irconv.Protocols() {
+		for _, client := range irconv.Protocols() {
+			if up.Name == client.Name || up.API != "" && up.API == client.API {
+				continue
+			}
+			for _, suffix := range []string{".response.json", ".stream.sse"} {
+				stream := suffix == ".stream.sse"
+				if strings.HasPrefix(up.Name, "gemini.") && stream != (up.Name == canon.ProtocolGeminiStream) ||
+					strings.HasPrefix(client.Name, "gemini.") && stream != (client.Name == canon.ProtocolGeminiStream) {
+					continue
+				}
+				for _, file := range samples(t, up.Name, suffix) {
+					body, err := os.ReadFile(file)
+					require.NoError(t, err)
+					name := client.Name + "~" + up.Name + " " + filepath.Base(file)
+					want, wantErr := inProcessReply(t, client.Name, up.Name, stream, body)
+					got, err := wireReply(t, client.Name, up.Name, stream, body)
+					require.Equal(t, wantErr == nil, err == nil, "%s: %v, in process: %v", name, err, wantErr)
+					require.Equal(t, unstamped(want), unstamped(got), name)
+					n++
+				}
+			}
+		}
+	}
+	require.NotZero(t, n, "no recorded replies")
+}
+
+// halves cuts a body in two, so a reader is fed more than once.
+func halves(body []byte) [][]byte {
+	return [][]byte{body[:len(body)/2], body[len(body)/2:]}
+}
+
+func inProcessReply(t *testing.T, client, up string, stream bool, body []byte) ([]byte, error) {
+	t.Helper()
+	cin, _ := canon.Builtin(client)
+	cout, _ := canon.Builtin(up)
+	r, err := cout.Outbound.NewReader(canon.ReadOpen{Stream: stream})
+	require.NoError(t, err)
+	w, err := cin.Inbound.NewWriter(canon.WriteOpen{Stream: stream, Request: &canon.Request{Model: "client-model"}})
+	require.NoError(t, err)
+	var out bytes.Buffer
+	for _, chunk := range halves(body) {
+		ds, err := r.Feed(chunk)
+		if err != nil {
+			return out.Bytes(), err
+		}
+		b, err := w.Write(ds)
+		out.Write(b)
+		if err != nil {
+			return out.Bytes(), err
+		}
+	}
+	ds, err := r.Close()
+	if err != nil {
+		return out.Bytes(), err
+	}
+	b, err := w.Write(ds)
+	out.Write(b)
+	if err != nil {
+		return out.Bytes(), err
+	}
+	b, err = w.Close()
+	out.Write(b)
+	return out.Bytes(), err
+}
+
+func wireReply(t *testing.T, client, up string, stream bool, body []byte) ([]byte, error) {
+	t.Helper()
+	in, _ := irconv.BuiltinInbound(client)
+	out, _ := irconv.BuiltinOutbound(up)
+	r, err := out.NewReader(wireCtx(up), irconv.ReadOpen{Stream: stream})
+	require.NoError(t, err)
+	parsed, _, err := in.Parse(wireCtx(client), clientRequest(client))
+	require.NoError(t, err)
+	w, err := in.NewWriter(wireCtx(client), irconv.WriteOpen{Stream: stream, Request: parsed})
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	for _, chunk := range halves(body) {
+		evs, err := r.Feed(chunk)
+		if err != nil {
+			return buf.Bytes(), err
+		}
+		b, err := w.Write(evs)
+		buf.Write(b)
+		if err != nil {
+			return buf.Bytes(), err
+		}
+	}
+	evs, err := r.Close()
+	if err != nil {
+		return buf.Bytes(), err
+	}
+	b, err := w.Write(evs)
+	buf.Write(b)
+	if err != nil {
+		return buf.Bytes(), err
+	}
+	b, err = w.Close()
+	buf.Write(b)
+	return buf.Bytes(), err
+}
+
+// clientRequest is a minimal request of a protocol naming the client's
+// model, for the writer of its reply.
+func clientRequest(protocol string) []byte {
+	switch canon.PlatformOf(protocol) {
+	case canon.PlatformAnthropic:
+		return []byte(`{"model":"client-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+	case canon.PlatformGemini:
+		return []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	}
+	if protocol == canon.ProtocolResponses {
+		return []byte(`{"model":"client-model","input":"hi"}`)
+	}
+	return []byte(`{"model":"client-model","messages":[{"role":"user","content":"hi"}]}`)
+}
+
+// A request that is not valid is a Reject, whoever converts it.
+func TestRejectsAnInvalidRequest(t *testing.T) {
+	in, _ := irconv.BuiltinInbound(canon.ProtocolChat)
+	_, _, err := in.Parse(wireCtx(canon.ProtocolChat), []byte(`{"messages":[]}`))
+	var reject *irconv.Reject
+	require.ErrorAs(t, err, &reject)
+
+	_, ok := irconv.BuiltinInbound("acme.chat")
+	require.False(t, ok)
+	_, ok = irconv.BuiltinOutbound("acme.chat")
+	require.False(t, ok)
+}

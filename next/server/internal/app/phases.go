@@ -183,7 +183,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 	b.inst = install.New(install.Deps{Mutations: mutations,
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
-		Store: b.mkt,
+		Store: b.mkt, Converters: b.convChoices,
 	}, installOptions(b.cfg, b.version))
 	if err := b.ensureMarket(); err != nil {
 		return err
@@ -254,9 +254,11 @@ func (b *boot) buildGateway() {
 		DB: b.db, Redis: b.rdb, Bus: b.cl.Bus, Node: b.cl.Registry, Registry: b.reg, Events: b.events,
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
-		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.converters,
+		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.convChoices,
 		Draining: b.gate.isDraining,
 	})
+	// The plugins' converters are given the time the gateway's settings say.
+	b.convChoices.UseCallTimeout(b.gw.ConverterCallTimeout)
 }
 
 // startRollout starts the rollout controller on rt, then delivery of
@@ -284,6 +286,9 @@ func (b *boot) startRollout(rt *grpcruntime.Runtime, mutations *cluster.PluginMu
 	// of the 90s teardown budget) before rollout stops the plugin instances.
 	b.ntf.Start(b.ctx)
 	b.stopper.add("notifications", b.ntf.Stop)
+	// After the notifications: a choice taken back at start is told.
+	b.convChoices.Start(b.ctx)
+	b.stopper.add("converter choices", b.convChoices.Stop)
 	return nil
 }
 

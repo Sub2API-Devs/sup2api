@@ -1,0 +1,53 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "output[0].content[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Hello!"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": " How can I"
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "text": " help you today?"
+    },
+    "seq": "5"
+  },
+  {
+    "blockStop": {},
+    "seq": "6"
+  },
+  {
+    "usage": {
+      "inputTokens": "14",
+      "outputTokens": "9"
+    },
+    "seq": "7"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "completed"
+    },
+    "seq": "8"
+  }
+]

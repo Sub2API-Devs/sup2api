@@ -30,6 +30,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/platforms"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
@@ -55,6 +57,8 @@ func (tokens) VerifySession(_ context.Context, tok string) (int64, string, error
 		return 4, "", nil
 	case "runner":
 		return 5, "", nil
+	case "installer":
+		return 6, "", nil
 	}
 	return 0, "", core.ErrUnauthenticated
 }
@@ -92,6 +96,8 @@ func (authz) userSet(uid int64) (core.PermissionSet, error) {
 		keys = []string{PermRead, PermManage}
 	case 5:
 		keys = []string{task.PermRun}
+	case 6: // installs and runs plugins, without plugin:grant:high
+		keys = []string{PermRead, PermInstall, PermManage}
 	}
 	return core.PermissionSetOf(append(keys, PermSelfUI)...), nil
 }
@@ -186,7 +192,14 @@ func (g gen) Plugin(k string) (core.PluginInfo, bool) {
 func (gen) Endpoints() []core.EndpointBinding            { return nil }
 func (gen) Platforms() []core.PlatformBinding            { return nil }
 func (gen) Platform(string) (core.PlatformBinding, bool) { return core.PlatformBinding{}, false }
-func (gen) PlatformForProtocol(string) (core.PlatformBinding, bool) {
+
+// The protocols of the built-in platforms are the core's.
+func (gen) PlatformForProtocol(protocol string) (core.PlatformBinding, bool) {
+	for _, p := range platforms.Builtin() {
+		if strings.HasPrefix(protocol, p.ID+".") {
+			return core.PlatformBinding{Platform: p, Builtin: true}, true
+		}
+	}
 	return core.PlatformBinding{}, false
 }
 func (gen) AccountTypes() []core.AccountTypeBinding { return nil }
@@ -216,6 +229,8 @@ type harness struct {
 	db     *store.DB
 	guard  *manifest.Manifest // the registry's copy; tests mutate it in place
 	api    *API
+	// conv keeps the converter choices; usage is what it counts accounts with.
+	conv *converters.Service
 	// validators are the settings checks of the registry's generation.
 	validators map[string]core.SettingsValidator
 }
@@ -287,20 +302,24 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 		t.Fatal(err)
 	}
 	cfg := config.PluginConfig{MaxPackageBytes: 10 << 20, MaxMemoryMB: 1024}
-	svc := install.New(install.Deps{DB: db, Trust: ts, Authz: authz{}, Permissions: noopPerms{},
-		Defaults: install.NewDefaultsApplier(noopPerms{}), Rollout: rollout{db}, Nodes: emptyLifecycleNodes{}, Packages: registrytest.Source()},
-		install.Options{HostVersion: testHostVersion, Plugins: cfg})
 	cipher, _ := secret.New(bytes.Repeat([]byte{7}, 32))
 	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
 	validators := map[string]core.SettingsValidator{}
 	reg := registry{gen{plugins: []core.PluginInfo{{Key: "guard", Version: "0.1.0", Manifest: m, Trust: "official", AssetBase: "/plugin-ui/guard/0.1.0-abc",
 		Conflicts: guardConflicts}}, settings: validators}}
-	a := New(Deps{DB: db, Install: svc, Rollout: rollout{db}, Nodes: nodes{}, Registry: reg, Authz: authz{}, Cipher: cipher, Plugins: cfg})
+	conv := converters.New(converters.Deps{DB: db, Registry: reg, Usage: protocolUsage{}})
+	svc := install.New(install.Deps{DB: db, Trust: ts, Authz: authz{}, Permissions: noopPerms{},
+		Defaults: install.NewDefaultsApplier(noopPerms{}), Rollout: rollout{db}, Nodes: emptyLifecycleNodes{}, Packages: registrytest.Source(),
+		Converters: conv},
+		install.Options{HostVersion: testHostVersion, Plugins: cfg})
+	a := New(Deps{DB: db, Install: svc, Rollout: rollout{db}, Nodes: nodes{}, Registry: reg, Authz: authz{}, Cipher: cipher, Plugins: cfg,
+		Converters: conv})
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	r := httpapi.NewRouter(engine, tokens{}, authz{})
 	a.RegisterRoutes(r)
-	return &harness{t: t, engine: engine, db: db, guard: m, api: a, validators: validators}, root
+	conv.RegisterRoutes(r)
+	return &harness{t: t, engine: engine, db: db, guard: m, api: a, conv: conv, validators: validators}, root
 }
 
 func data(out map[string]any) map[string]any {

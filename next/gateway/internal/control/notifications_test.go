@@ -3,6 +3,8 @@ package control
 import (
 	"context"
 	"errors"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +58,17 @@ func TestUpgradeWakeupsCoalesceAndIsolateClusters(t *testing.T) {
 
 func TestUpgradeWakeupsReconnectAfterRedisRestart(t *testing.T) {
 	r := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: r.Addr()})
+	// miniredis accepts connections on Restart before it registers its
+	// commands: a resubscribe that lands in between is refused as an
+	// unknown command, which go-redis never retries (a Redis error is no
+	// bad connection, and PING still answers). A real Redis has no such
+	// window, so the client dials only once the restart is over.
+	var restarting sync.RWMutex
+	client := redis.NewClient(&redis.Options{Addr: r.Addr(), Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		restarting.RLock()
+		defer restarting.RUnlock()
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}})
 	defer client.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -77,8 +89,11 @@ func TestUpgradeWakeupsReconnectAfterRedisRestart(t *testing.T) {
 	waitSubscribed()
 	s.NotifyUpgrade(ctx)
 	awaitWake(t, wakes)
+	restarting.Lock()
 	r.Close()
-	if err := r.Restart(); err != nil {
+	err := r.Restart()
+	restarting.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	waitSubscribed()

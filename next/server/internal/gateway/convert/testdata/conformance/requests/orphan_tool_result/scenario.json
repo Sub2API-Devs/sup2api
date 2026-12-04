@@ -1,0 +1,36 @@
+{
+  "note": "A tool result whose call is no longer in the history (the client trimmed the assistant turn down to its text).",
+  "contains": [
+    "Weather in Paris?",
+    "Let me check.",
+    "18C, cloudy",
+    "18C and cloudy.",
+    "And tomorrow?"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "other"
+      ]
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "openai.chat~openai.responses",
+      "check": "validate",
+      "rules": [
+        "responses_orphan_output"
+      ],
+      "reason": "The hand-written chat -> responses converter does not go through the IR, so the normalize rules do not reach it: it writes an orphan function_call_output as it is.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
+    },
+    {
+      "pair": "openai.chat~openai.responses",
+      "check": "losses",
+      "today": [],
+      "reason": "The hand-written chat -> responses converter sends the orphan result upstream unchanged, so no loss is reported.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
+    }
+  ]
+}

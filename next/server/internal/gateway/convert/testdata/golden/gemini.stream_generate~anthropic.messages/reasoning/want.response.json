@@ -18,7 +18,7 @@
     }
   ],
   "modelVersion": "claude-sonnet-4-5-20250929",
-  "responseId": "resp_msg_013Zva2CMHLNnXjNJJKqJ2EF",
+  "responseId": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
   "usageMetadata": {
     "candidatesTokenCount": 60,
     "promptTokenCount": 40,

@@ -1,39 +1,98 @@
-// Package convert holds the core's built-in protocol converters
-// (ARCHITECTURE 6.6). A converter lets a client endpoint speaking protocol P
-// be served by an account type whose upstream speaks protocol Q: the gateway
-// converts the request body P→Q before the account type's plugin builds the
-// upstream request, and converts the upstream response (JSON or SSE) Q→P on
-// the way back. Conversion never goes through a plugin.
+// Package convert is the core's side of protocol conversion (ARCHITECTURE
+// 6.6). A converter lets a client endpoint speaking protocol P be served by
+// an account type whose upstream speaks protocol Q: the gateway converts
+// the request body P→Q before the account type's plugin builds the upstream
+// request, and converts the upstream response (JSON or SSE) Q→P on the way
+// back.
 //
 // Converters never apply a policy: each client request member is mapped,
 // left out as a Loss of some category, or rejected with RequestError when
 // the request cannot be expressed at all; the gateway decides per account
 // whether the losses are acceptable (docs/CONVERT-MATRIX.md §2).
 //
-// A pair without a converter of its own is served through openai.responses
-// when both hops exist (compose.go).
+// A protocol converts through its two sides: its Inbound parses a client's
+// request into the IR and writes the reply from it, its Outbound builds an
+// upstream's request from the IR and reads the reply into it. The IR, the
+// interfaces of the sides and the built-in protocols are the SDK's
+// conversion library (sdk/irconv/canon), which plugins use too. What stays
+// here is what only the core has: the Registry of the sides by protocol
+// (a client protocol with an inbound side converts to any upstream
+// protocol with an outbound side, never through a third), the signature
+// encoding that holds the deployment's key (gts1, given to the sides as a
+// canon.SignatureCodec), and the transition converters of the pairs that
+// do not go through the IR yet.
 package convert
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"sync"
+	"net/http"
 
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
-// Event is one server-sent event. Name is the "event:" field ("" when the
-// event had none); Data is the joined "data:" lines without the trailing
-// newline.
-type Event struct {
-	Name string
-	Data []byte
-}
+// The IR, the built-in protocols and the interfaces of a protocol's two
+// sides are the SDK's (sdk/irconv/canon), which plugins build converters
+// with too; the names the gateway uses are these.
+type (
+	// Event is one server-sent event.
+	Event = canon.Event
+	// Loss is one member of a request or response a conversion left out
+	// or altered while keeping the result valid (CONVERT-MATRIX §2.2).
+	Loss = canon.Loss
+	// LossCategory classifies a Loss for the conversion loss policies
+	// (CONVERT-MATRIX §2.3).
+	LossCategory = canon.LossCategory
+	// MediaFetcher downloads a media URL for a build that must inline it.
+	MediaFetcher = canon.MediaFetcher
+	// RequestError rejects a request the conversion cannot express at all.
+	RequestError = canon.RequestError
+	// UpstreamError is an upstream's error as the IR holds it.
+	UpstreamError = canon.UpstreamError
+	// RetryableError is an upstream reply that failed before any content.
+	RetryableError = canon.RetryableError
+	// StreamError is a stream that ended with an error event.
+	StreamError = canon.StreamError
+
+	Inbound      = canon.Inbound
+	Outbound     = canon.Outbound
+	Reader       = canon.Reader
+	Writer       = canon.Writer
+	Request      = canon.Request
+	Built        = canon.Built
+	ParseInput   = canon.ParseInput
+	BuildOptions = canon.BuildOptions
+	ReadOpen     = canon.ReadOpen
+	WriteOpen    = canon.WriteOpen
+	WriteHead    = canon.WriteHead
+	// Delta is one event of a reply in the IR.
+	Delta = canon.Delta
+	// Verbatim is a Reader that keeps the reply its stream ends with.
+	Verbatim = canon.Verbatim
+	// Counted is what a request holds for an estimate of its tokens.
+	Counted = canon.Counted
+)
+
+const (
+	LossTool      = canon.LossTool
+	LossReasoning = canon.LossReasoning
+	LossImage     = canon.LossImage
+	LossOther     = canon.LossOther
+
+	DeltaBlockStart = canon.DeltaBlockStart
+	DeltaFinish     = canon.DeltaFinish
+	DeltaError      = canon.DeltaError
+)
+
+// ErrorAnswer reads the body of an upstream answer with an HTTP error
+// status as the error it is.
+func ErrorAnswer(status int, body []byte) *UpstreamError { return canon.ErrorAnswer(status, body) }
+
+// AppendSSE appends ev in wire format.
+func AppendSSE(dst []byte, ev Event) []byte { return canon.AppendSSE(dst, ev) }
+
+// MediaTypeByExtension is the media type a URL path's extension names.
+func MediaTypeByExtension(urlPath string) string { return canon.MediaTypeByExtension(urlPath) }
 
 // Grade is the quality of serving a client protocol with an upstream
 // protocol; lower is better. Converters report good, fair or discouraged;
@@ -44,7 +103,7 @@ const (
 	GradeNative      Grade = 0 // no conversion (routes only)
 	GradeGood        Grade = 1
 	GradeFair        Grade = 2
-	GradeDiscouraged Grade = 3 // a composition of two converters
+	GradeDiscouraged Grade = 3 // no built-in converter reports it
 	GradeLocal       Grade = 9 // count_tokens estimated by the core (routes only)
 )
 
@@ -68,58 +127,17 @@ func (g Grade) String() string {
 // converted reports whether a converter may report g.
 func (g Grade) converted() bool { return g >= GradeGood && g <= GradeDiscouraged }
 
-// LossCategory classifies a Loss for the conversion loss policies
-// (CONVERT-MATRIX §2.3): safe rejects tool losses, strict rejects any.
-type LossCategory string
-
-const (
-	// LossTool: the callable tool set, a forced tool choice or the tool
-	// call history seen upstream differs from the client's.
-	LossTool LossCategory = "tool"
-	// LossReasoning: reasoning configuration ignored, reasoning history
-	// dropped, or upstream signatures/encrypted reasoning not carried back.
-	LossReasoning LossCategory = "reasoning"
-	// LossImage: an input image (or its detail) dropped or replaced by text.
-	LossImage LossCategory = "image"
-	// LossOther: anything else (sampling, stop, metadata, cache marks,
-	// system message position, files, audio, response_format details, ...).
-	LossOther LossCategory = "other"
-)
-
-// Loss is one member of a request or response a conversion left out or
-// altered while keeping the result valid (CONVERT-MATRIX §2.2 class 2).
-type Loss struct {
-	Category LossCategory
-	// Path locates the member in this hop's input protocol: "tools[2]",
-	// "messages[3].content[1]" for a request, "response.content[2]" for a
-	// response.
-	Path string
-	// Hop is the conversion step the loss happened in (0 for a single hop).
-	Hop int
-}
-
-// losses collects the Loss entries of one conversion hop. The zero value is
-// ready to use.
+// losses collects the Loss entries of a transition converter. The zero
+// value is ready to use.
 type losses struct{ list []Loss }
 
 func (l *losses) add(category LossCategory, path string) {
 	l.list = append(l.list, Loss{Category: category, Path: path})
 }
 
-// sorted returns the entries ordered by hop, path and category, without
+// sorted returns the entries ordered by path and category, without
 // duplicates.
-func (l *losses) sorted() []Loss {
-	out := slices.Clone(l.list)
-	slices.SortFunc(out, func(a, b Loss) int {
-		return cmp.Or(cmp.Compare(a.Hop, b.Hop), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Category, b.Category))
-	})
-	return slices.Compact(out)
-}
-
-// MediaFetcher downloads an http(s) media URL for a conversion that must
-// inline it (to Gemini, CONVERT-MATRIX §9.2) and returns its MIME type and
-// base64 data. The gateway's implementation caches by URL within a request.
-type MediaFetcher func(ctx context.Context, url string) (mime, b64 string, err error)
+func (l *losses) sorted() []Loss { return canon.SortLosses(l.list) }
 
 // Options are the request facts a conversion needs beyond the body.
 type Options struct {
@@ -133,6 +151,16 @@ type Options struct {
 	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
+	// Headers are the client's request headers, and ClientEndpoint and
+	// UpstreamEndpoint the ids of the endpoint the request came to and of
+	// the one it goes to: what a plugin's converter is told (it sees the
+	// headers its manifest lists, passHeaders).
+	Headers                          http.Header
+	ClientEndpoint, UpstreamEndpoint string
+	// ConversionOptions are the options the account type sets for the
+	// client's protocol (manifest conversionOptions), for a plugin's
+	// outbound side.
+	ConversionOptions map[string]string
 	// Fetch downloads media URLs; with nil, media that needs a download is
 	// left out (a loss).
 	Fetch MediaFetcher
@@ -140,9 +168,10 @@ type Options struct {
 	// Anthropic without an output limit (the gateway's claude_max_tokens
 	// rule, CONVERT-MATRIX §9.4); 0 or nil uses the converter's fallback.
 	ClaudeDefaultMaxTokens func(model string) int
-	// AdaptModel is the model of the account type's adapted endpoint the
-	// request is served on (manifest.AdaptOptions.Model): the chat model an
-	// image request is generated with (CONTRACTS §121.3).
+	// AdaptModel is the model the account type names for the conversion of
+	// the client protocol (manifest.AccountType.ConversionOptions, option
+	// "model"): the chat model an image request is generated with
+	// (CONTRACTS §121.3).
 	AdaptModel string
 	// SignatureBinding is the gts1 binding (package gts1) of the Gemini
 	// account the request goes to, empty for any other upstream
@@ -156,7 +185,10 @@ type Options struct {
 }
 
 // Converter converts between a client protocol (From) and an upstream
-// protocol (To). Registry entries are stateless and safe for concurrent use;
+// protocol (To). It is what the gateway drives: the two sides of a pair as
+// one (pairConverter), or a transition converter that does not go through
+// the IR (Unit.Legacy). Registry entries are stateless and safe for
+// concurrent use;
 // Prepare returns a converter bound to one request, and per-stream state
 // lives in the StreamConverter returned by NewStream.
 type Converter interface {
@@ -191,18 +223,18 @@ type StreamConverter interface {
 	Flush() ([]Event, error)
 }
 
-// HeadReporter is implemented by a StreamConverter that can tell, while
-// the gateway holds the head of a stream to fail over (CONVERT-MATRIX
-// §9.5), whether the events it produced so far carry an answer and whether
-// the stream failed before one. Content is a block of any kind - text,
-// reasoning, a tool call, an image - or the reply's finish; the opening
-// event (message_start), usage and keepalives are not. Reasoning counts,
-// so a hold never delays the first thinking delta.
-type HeadReporter interface {
-	// Answered reports whether content has been produced.
-	Answered() bool
-	// Failed is the upstream error the stream ended with, nil when none.
-	Failed() *UpstreamError
+// Replier is implemented by a bound converter that goes through the IR:
+// Reply starts the Reader of the upstream's protocol and the Writer of the
+// client's for one reply, for the gateway to drive (the reply pipeline,
+// ARCHITECTURE 6.6). ctx is the context of the upstream exchange the reply
+// is of, not the client's: a plugin's side works under it, so a reply read
+// on after the client left is still converted, and what the two hold is
+// released when it ends. nil is the context of the request. status is the
+// HTTP status of an upstream error answer, else 0 (ReadOpen.Status). A
+// transition converter is none: its replies go through Response and
+// NewStream.
+type Replier interface {
+	Reply(ctx context.Context, stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists
@@ -213,10 +245,13 @@ type LossReporter interface {
 	Losses() []Loss
 }
 
-// HopReporter is implemented by a composed converter: the protocols it
-// passes through, client first.
-type HopReporter interface {
-	Hops() []string
+// OptionRequirer is implemented by a converter that cannot work without
+// some conversion options of the account type
+// (manifest.ConversionOptionNames): Requires names them. An account type
+// that does not set them for the client protocol is not served through the
+// converter (core.BestConvertTarget).
+type OptionRequirer interface {
+	Requires() []string
 }
 
 // ModelLocator is implemented by a converter whose upstream request carries
@@ -236,201 +271,21 @@ type ResponseModelLocator interface {
 	ResponseModelPaths() (json, sse string)
 }
 
-// terminal is implemented by a converter whose upstream request uses what
-// only its upstream protocol has (the Responses image_generation tool): it
-// is never the first hop of a composition.
-type terminal interface {
-	terminal()
-}
-
-// Losses returns the losses of a bound converter, nil when it reports none.
-func Losses(c Converter) []Loss {
+// Losses returns the losses of a bound converter, a Reader or a Writer, nil
+// when it reports none.
+func Losses(c any) []Loss {
 	if r, ok := c.(LossReporter); ok {
 		return r.Losses()
 	}
 	return nil
 }
 
-// Hops returns the protocols a converter passes through: [From, To] unless
-// it is a HopReporter.
-func Hops(c Converter) []string {
-	if h, ok := c.(HopReporter); ok {
-		return h.Hops()
-	}
-	return []string{c.From(), c.To()}
-}
+// Hops returns the protocols a converter passes through, client first:
+// its two, a conversion has no protocol in between.
+func Hops(c Converter) []string { return []string{c.From(), c.To()} }
 
-// PairInfo describes one protocol pair a Registry can convert.
-type PairInfo struct {
-	From, To string
-	Grade    Grade
-	Hops     []string
-}
-
-type pair struct{ from, to string }
-
-// Registry holds converters keyed by (client protocol, upstream protocol),
-// and the compositions of two of them through openai.responses for the
-// pairs without a converter of their own. The zero value and a nil
-// *Registry are empty registries. Registry implements
-// core.ProtocolConverters.
-type Registry struct {
-	mu       sync.RWMutex
-	m        map[pair]Converter
-	composed map[pair]Converter
-}
-
-var _ core.ProtocolConverters = (*Registry)(nil)
-
-// ErrDuplicate is returned when a pair is registered twice.
-var ErrDuplicate = errors.New("convert: converter already registered")
-
-// NewRegistry returns a registry holding cs. It panics on invalid or
-// duplicate converters (a programming error).
-func NewRegistry(cs ...Converter) *Registry {
-	r := &Registry{}
-	for _, c := range cs {
-		if err := r.Register(c); err != nil {
-			panic(err)
-		}
-	}
-	return r
-}
-
-// Default returns a new registry with the built-in converters
-// (builtins.go).
-func Default() *Registry { return NewRegistry(builtinConverters()...) }
-
-// Register adds c. From and To must be non-empty and different, and Grade
-// one a converter may report.
-func (r *Registry) Register(c Converter) error {
-	if c == nil {
-		return errors.New("convert: nil converter")
-	}
-	from, to := c.From(), c.To()
-	if from == "" || to == "" || from == to {
-		return fmt.Errorf("convert: invalid converter %q -> %q", from, to)
-	}
-	if g := c.Grade(); !g.converted() {
-		return fmt.Errorf("convert: converter %s -> %s has grade %s", from, to, g)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.m == nil {
-		r.m = map[pair]Converter{}
-	}
-	k := pair{from, to}
-	if _, ok := r.m[k]; ok {
-		return fmt.Errorf("%w: %s -> %s", ErrDuplicate, from, to)
-	}
-	r.m[k] = c
-	r.compose()
-	return nil
-}
-
-// Resolve returns the converter serving a clientProtocol endpoint with an
-// upstreamProtocol account: the registered one, else the composition
-// through openai.responses (CONVERT-MATRIX §4). Identical protocols need no
-// converter and report false.
-func (r *Registry) Resolve(clientProtocol, upstreamProtocol string) (Converter, bool) {
-	if r == nil || clientProtocol == upstreamProtocol {
-		return nil, false
-	}
-	k := pair{clientProtocol, upstreamProtocol}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if c, ok := r.m[k]; ok {
-		return c, true
-	}
-	c, ok := r.composed[k]
-	return c, ok
-}
-
-// CanConvert reports whether Resolve finds a converter.
-func (r *Registry) CanConvert(clientProtocol, upstreamProtocol string) bool {
-	_, ok := r.Resolve(clientProtocol, upstreamProtocol)
-	return ok
-}
-
-// Conversion implements core.ProtocolConverters.
-func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Conversion, bool) {
-	c, ok := r.Resolve(clientProtocol, upstreamProtocol)
-	if !ok {
-		return core.Conversion{}, false
-	}
-	return core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}, true
-}
-
-// Pairs lists the convertible pairs, compositions included, sorted by From
-// then To.
-func (r *Registry) Pairs() []PairInfo {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	out := make([]PairInfo, 0, len(r.m)+len(r.composed))
-	for _, m := range []map[pair]Converter{r.m, r.composed} {
-		for _, c := range m {
-			out = append(out, PairInfo{From: c.From(), To: c.To(), Grade: c.Grade(), Hops: Hops(c)})
-		}
-	}
-	r.mu.RUnlock()
-	slices.SortFunc(out, func(a, b PairInfo) int {
-		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
-	})
-	return out
-}
-
-// compose rebuilds the compositions: from -> relay -> to for every pair of
-// registered hops whose (from, to) has no converter of its own and spans
-// two platforms (gemini.generate and gemini.stream_generate are one API in
-// two stream modes, not a conversion). Called with r.mu held.
-func (r *Registry) compose() {
-	r.composed = map[pair]Converter{}
-	for k1, a := range r.m {
-		if _, last := a.(terminal); k1.to != relay || last {
-			continue
-		}
-		for k2, b := range r.m {
-			k := pair{k1.from, k2.to}
-			if k2.from != relay || platformOf(k.from) == platformOf(k.to) {
-				continue
-			}
-			if _, direct := r.m[k]; !direct {
-				r.composed[k] = &composed{a: a, b: b}
-			}
-		}
-	}
-}
-
-// platformOf is the platform of a protocol: the part before the first ".".
-func platformOf(protocol string) string {
-	p, _, _ := strings.Cut(protocol, ".")
-	return p
-}
-
-// AppendSSE appends ev in wire format ("event: ...", one "data:" line per
-// data line, blank line).
-func AppendSSE(dst []byte, ev Event) []byte {
-	if ev.Name != "" {
-		dst = append(dst, "event: "...)
-		dst = append(dst, ev.Name...)
-		dst = append(dst, '\n')
-	}
-	data := ev.Data
-	for {
-		i := bytes.IndexByte(data, '\n')
-		line := data
-		if i >= 0 {
-			line = data[:i]
-		}
-		dst = append(dst, "data: "...)
-		dst = append(dst, line...)
-		dst = append(dst, '\n')
-		if i < 0 {
-			break
-		}
-		data = data[i+1:]
-	}
-	return append(dst, '\n')
-}
+// The protocols the transition converters convert between.
+const (
+	protocolChat      = canon.ProtocolChat
+	protocolResponses = canon.ProtocolResponses
+)

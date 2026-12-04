@@ -42,3 +42,9 @@ func TestSQLRecordPage(t *testing.T) {
 		return recordPage(db, "failed", "", 20, 40, &[]model.Notification{})
 	})
 }
+
+func TestSQLRecordedDedupeKey(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+		return recordedDedupeKey(db, "core", "converter:acme", 86400, &model.Notification{})
+	})
+}

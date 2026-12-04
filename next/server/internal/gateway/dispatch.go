@@ -746,8 +746,18 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	// The cause names what cut the request (forward records it).
 	uctx, ucancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer ucancel(nil)
-	c.drain = c.watchClient(ctx, ucancel, !c.ep.TaskSubmit())
+	// The reply is converted until the attempt ends, or nobody is left to
+	// read it: a timeout that cuts the exchange leaves the conversion its
+	// stream, so the client's protocol still gets its error event.
+	rctx, rcancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer rcancel(nil)
+	c.drain = x.watchClient(ctx, func(cause error) {
+		ucancel(cause)
+		rcancel(cause)
+	})
 	defer c.drain.stop()
+	defer func(outer context.Context) { c.replying = outer }(c.replying)
+	c.replying = rctx
 	if w := x.waited; w != nil {
 		stop := context.AfterFunc(w.ctx, func() { ucancel(errExecutionAborted) })
 		defer stop()
@@ -787,9 +797,9 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		if ctx.Err() != nil {
 			return attemptResult{kind: attemptCanceled, err: canceledErr()}
 		}
-		msg := err.Error()
-		if cause := context.Cause(uctx); errors.Is(cause, errRelayTimeout) || errors.Is(cause, errHeaderTimeout) || errors.Is(cause, errExecutionAborted) {
-			msg = cause.Error()
+		msg := exchangeError(uctx, err)
+		if a := x.answering; a != nil {
+			return a.exchange(ctx, uctx, ucancel, nil, msg)
 		}
 		return c.classifyUpstream(ctx, x, 0, nil, nil, msg)
 	}
@@ -805,6 +815,10 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	c.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
 	c.g.recordBoundHeaders(ctx, rt, acc.ID, resp.Header)
 
+	if a := x.answering; a != nil {
+		// The plugin writes the answer, of an upstream error too.
+		return a.exchange(ctx, uctx, ucancel, resp, "")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, readErr := c.readUpstreamError(resp.Body)
 		if readErr != nil {
@@ -816,31 +830,44 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		}
 		return c.upstreamFailure(ctx, x, resp.StatusCode, resp.Header, body)
 	}
-	adaptResponseStream(resp, req.GetResponseStream())
+	return c.deliver(ctx, uctx, x, passthroughAnswer(resp))
+}
+
+// deliver takes an answer of the account type's protocol to the client, the
+// upstream's or the plugin's alike (the reply pipeline, answer.go): the
+// stages that may still end the attempt for another account, then forward.
+// xctx is the context of the exchange producing the answer.
+func (c *call) deliver(ctx, xctx context.Context, x *execution, ans *answer) attemptResult {
+	rt, uctx := x.rt, xctx
+	forced := c.forcesStream(rt)
 	if c.stream || forced {
-		sniffEventStream(resp)
+		ans.sniffEventStream()
 	}
 	if forced {
-		if res, failed := c.collectStreamOnly(ctx, uctx, x, resp); failed {
+		if res, failed := c.collectStreamOnly(ctx, uctx, x, ans); failed {
 			return res
 		}
 	}
-	if res, failed := c.holdStreamHead(ctx, uctx, x, resp); failed {
+	if res, failed := c.holdStreamHead(ctx, uctx, x, ans); failed {
 		return res
 	}
-	if res, failed := c.holdConvertedHead(ctx, uctx, x, resp); failed {
+	if res, failed := c.holdConvertedHead(ctx, uctx, x, ans); failed {
 		return res
 	}
 	if w := x.waited; w != nil {
-		return w.answer(ctx, resp)
+		return w.answer(ctx, ans)
 	}
-	return c.forward(ctx, rt, x.acct, resp, x.body, nil)
+	return c.forward(ctx, rt, x.acct, ans, x.body, nil)
 }
 
 // classifyUpstream decides what an upstream failure of x means: the
 // plugin's ClassifyError now, or for a relay that waits the plugin's
 // classification in Execute's return value (waitedRelay.fail).
 func (c *call) classifyUpstream(ctx context.Context, x *execution, status int, header http.Header, body []byte, transportErr string) attemptResult {
+	if err := x.answering.failure(); err != nil && status == 0 {
+		// The answer that broke was the plugin's, not the upstream's.
+		return x.pluginFailed(ctx, err)
+	}
 	if w := x.waited; w != nil {
 		return w.fail(status, header, body, transportErr)
 	}
@@ -868,7 +895,7 @@ func (c *call) upstreamFailure(ctx context.Context, x *execution, status int, he
 		c.recordTaskFailure(ctx, status, raw, "upstream rejected task submission")
 		res.kind = attemptReturn
 	}
-	c.preserveHTTPError(res.err, status, header, body, x.rt.conv != nil)
+	c.preserveHTTPError(res.err, status, header, body, x.rt)
 	return res
 }
 
