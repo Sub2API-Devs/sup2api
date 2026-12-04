@@ -28,6 +28,7 @@ export default {
     segments: '用户分组',
     roles: '角色与权限',
     plugins: '已安装插件',
+    protocols: '协议与转换',
     market: '插件市场',
     publishers: '发布者',
     nodes: '集群节点',
