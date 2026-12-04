@@ -350,7 +350,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 ### 4.3 插件转换器（2026-12-04，#25 T8）
 
-插件用 `ConverterService` 提供的转换器由 `convert.Remote` 包成 `Inbound` / `Outbound`，和内置协议一样登记进注册表；映射经 `irwire`，核心内置的两侧不走线格式。细节见 CONTRACTS §149，要点：
+插件用 `ConverterService` 提供的转换器由 `convert.Remote` 包成 `Inbound` / `Outbound`，和内置协议一样登记进注册表；映射经 `irwire`，核心内置的两侧不走线格式。细节见 CONTRACTS §150，要点：
 
 - 本节点生效的注册表由 `plugin/converters` 的 `Service.Registry()` 给出，插件 generation 或管理员选择变化时重新绑定；网关和账号模块取同一张。
 - 核心对插件交回的事件校验 IR 不变式，覆盖签名的签发方，把出现过工具调用的 STOP 改为 TOOL；gts1 令牌只由核心编码和解码，插件只负责放置（令牌随带来签名的事件到：IR v1 `client_token`；开流时已知的也在 `WriteOpen.client_tokens`）。
