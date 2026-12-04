@@ -48,7 +48,7 @@ func TestManifestShape(t *testing.T) {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
 	// Host permissions exec, net.direct, and upstream_transport require core >= 0.1.321.
-	if m.HostCompat != ">=0.1.321 <0.2.0" {
+	if m.HostCompat != ">=0.2.0 <0.3.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}

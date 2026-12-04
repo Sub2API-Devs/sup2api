@@ -6,12 +6,12 @@
     "en": "Serves HTTP /v1/responses and, through the core's conversion, /v1/chat/completions, /v1/images/generations and /v1/images/edits (the Responses image_generation tool; use the image model gpt-image-2) from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with the official Codex CLI (originator: codex_cli_rs, User-Agent: codex_cli_rs/0.173.0, version, x-codex-* headers, ResponsesApiRequest wire schema, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP transport); originator and User-Agent can also be overridden per account or in plugin settings.",
     "zh": "用你自己的 ChatGPT 订阅提供 HTTP /v1/responses，并经核心转换提供 /v1/chat/completions、/v1/images/generations 和 /v1/images/edits（Responses 的 image_generation 工具；生图模型写 gpt-image-2）；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex CLI（originator: codex_cli_rs、User-Agent: codex_cli_rs/0.173.0、version、x-codex-* 请求头、ResponsesApiRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
   },
-  "version": "0.3.12",
+  "version": "0.4.0",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.1.321 <0.2.0",
+  "hostCompat": ">=0.2.0 <0.3.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -60,6 +60,7 @@
       "platforms": [
         {
           "platform": "openai",
+          "answer": "passthrough",
           "endpoints": ["responses"],
           "adapted": {
             "chat_completions": {},
@@ -122,6 +123,7 @@
       "platforms": [
         {
           "platform": "openai",
+          "answer": "passthrough",
           "endpoints": ["responses"],
           "adapted": {
             "chat_completions": {},

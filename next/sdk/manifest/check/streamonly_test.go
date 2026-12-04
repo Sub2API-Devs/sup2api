@@ -49,7 +49,7 @@ func TestAccountStreamOnly(t *testing.T) {
 			if tc.platform == "mine" {
 				p = own
 			}
-			v.accountStreamOnly("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Endpoints: tc.endpoints, StreamOnly: tc.protos}, p)
+			v.accountStreamOnly("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Answer: manifest.AnswerPassthrough, Endpoints: tc.endpoints, StreamOnly: tc.protos}, p)
 			if tc.code == "" {
 				if len(v.errs) != 0 {
 					t.Fatalf("unexpected errors: %+v", v.errs)
@@ -64,7 +64,7 @@ func TestAccountStreamOnly(t *testing.T) {
 }
 
 func TestAccountPlatformStreamsOnly(t *testing.T) {
-	ap := manifest.AccountPlatform{Platform: "openai", StreamOnly: []string{"openai.responses"}}
+	ap := manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, StreamOnly: []string{"openai.responses"}}
 	if !ap.StreamsOnly("openai.responses") || ap.StreamsOnly("openai.chat") || (manifest.AccountPlatform{}).StreamsOnly("openai.responses") {
 		t.Fatal("StreamsOnly")
 	}
@@ -73,7 +73,7 @@ func TestAccountPlatformStreamsOnly(t *testing.T) {
 // accountPlatform runs the streamOnly check for every account type entry.
 func TestAccountPlatformChecksStreamOnly(t *testing.T) {
 	v := validator{}
-	v.accountPlatform("accountTypes[0].platforms[0]", manifest.AccountPlatform{Platform: "openai", StreamOnly: []string{"openai.responses_ws"}}, map[string]bool{}, nil)
+	v.accountPlatform("accountTypes[0].platforms[0]", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, StreamOnly: []string{"openai.responses_ws"}}, map[string]bool{}, nil)
 	if len(v.errs) != 1 || v.errs[0].Field != "accountTypes[0].platforms[0].streamOnly[0]" || v.errs[0].Code != "not_streamable" {
 		t.Fatalf("errors = %+v", v.errs)
 	}

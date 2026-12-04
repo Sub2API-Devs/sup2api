@@ -331,7 +331,7 @@ func TestPackAccountTypes(t *testing.T) {
   "accountTypes": [{"id": "relay_key", "label": {"en": "Relay key"},
     "form": {"mode": "native", "component": "RelayKeyForm"},
     "sensitiveFields": ["api_key"], "upstreamFields": ["base_url"],
-    "platforms": [{"platform": "anthropic", "passHeaders": ["anthropic-version"]}]}],
+    "platforms": [{"platform": "anthropic", "answer": "passthrough", "passHeaders": ["anthropic-version"]}]}],
   "hostPermissions": [{"id": "platform.register"}, {"id": "ui.native"}]
 }`
 	dir := t.TempDir()
@@ -361,7 +361,7 @@ func TestPackAccountTypes(t *testing.T) {
 		t.Fatalf("msg = %s", msg)
 	}
 
-	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(m, `[{"platform": "anthropic", "passHeaders": ["anthropic-version"]}]`, `[]`, 1))
+	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(m, `[{"platform": "anthropic", "answer": "passthrough", "passHeaders": ["anthropic-version"]}]`, `[]`, 1))
 	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", out); !strings.Contains(msg, "at least one platform") {
 		t.Fatalf("msg = %s", msg)
 	}
@@ -451,7 +451,7 @@ func TestPackPlatforms(t *testing.T) {
     "usage": {"semantics": "inclusive", "json": {"map": {"input_tokens": "usage.input"}}}}],
   "hostUICompat": "^4.0", "ui": {"native": {"entry": "ui/native/entry.js"}},
   "accountTypes": [{"id": "vkey", "label": {"en": "Key"}, "form": {"mode": "native", "component": "VideoKeyForm"},
-    "upstreamFields": [], "platforms": [{"platform": "myvideo", "usage": {"myvideo.gen": {"semantics": "inclusive"}}}]}],
+    "upstreamFields": [], "platforms": [{"platform": "myvideo", "answer": "passthrough", "usage": {"myvideo.gen": {"semantics": "inclusive"}}}]}],
   "hostPermissions": [{"id": "gateway.endpoint"}, {"id": "platform.register"}, {"id": "ui.native"}]
 }`
 	dir := t.TempDir()
@@ -547,7 +547,7 @@ func TestBuildRealPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := pluginv1.NewPluginServiceClient(raw.(*protocol.Client).Conn).GetInfo(context.Background(), &pluginv1.GetInfoRequest{})
-	if err != nil || info.GetPluginKey() != "anthropic" || info.GetVersion() != "0.4.1-test" {
+	if err != nil || info.GetPluginKey() != "anthropic" || info.GetVersion() != "0.5.1-test" {
 		t.Fatalf("GetInfo = %v %v", info, err)
 	}
 }
