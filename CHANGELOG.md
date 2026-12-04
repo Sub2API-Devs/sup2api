@@ -8,6 +8,31 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 文本协议转换缺陷修复（讨论串 #26 t18；CONVERT-MATRIX §9，CONTRACTS §26.5、§83.2）
+
+普查（`.project-files/thread25-full/defects.md`）列出的转换缺陷，主要是以前会被上游 400 的请求：
+
+- 请求侧：
+  - 到 chat 上游一律写 `max_completion_tokens`。
+  - 到 Anthropic 时 `temperature` 与 `top_p` 只留 `temperature`；结构化输出的对象都补 `additionalProperties: false`。
+  - 结构化输出：Anthropic 客户端的 schema 不满足 OpenAI strict 要求时以非 strict 发给 OpenAI；根不是对象的 schema 和 Gemini `text/x.enum` 不再转成结构化输出（记损失）。
+  - `json_object` 到 OpenAI 而对话里没有 "json" 时补一句固定提示。
+  - Gemini 的 `allowed_tools` auto 写 `VALIDATED`。
+  - 空白的文本部件和空消息在整形前去掉，Anthropic、Gemini 不再收到以 assistant 开头的对话。
+  - 工具名不符合目标协议规则时改名（定义、调用、`tool_choice` 一致），应答里换回原名。
+  - 助手消息里的图片到 Responses、Anthropic 丢掉；OpenAI 只收 png、jpeg、webp、gif。
+  - `web_search_options` 只发给 search 模型；chat 上游没有工具时不写 `tool_choice`。
+  - chat `input_audio` 与 Gemini 音频互转。
+  - 推理预算最多占输出上限的 3/4。
+- 应答侧：
+  - chat 上游的流式工具块不带 `index` 时按 id 区分并行调用。
+  - Responses 客户端不再收到空的 reasoning 项；Anthropic 客户端不再收到缺 `encrypted_index` 的引用（记损失）。
+  - 上游 200 却不是回答（空正文、Anthropic 错误对象、没有 status 也没有 output 的 Responses 正文）按上游错误处理。
+  - 流内错误事件的类型、状态用客户端协议的词，与 HTTP 错误一致：OpenAI 错误的 `code` 不再是数字状态，Gemini 客户端的过载是 503 `UNAVAILABLE`。
+- 网关：
+  - 非流式回答读到一半断开时换号重试，都失败时给客户端 502，不再是 404 页面。
+  - 应答形式跟客户端走：上游回了另一种形式（SSE / JSON）时收集或展开，用量照常读到。
+
 #### chat → responses 经 IR，手写转换器删除（讨论串 #26 P3b；CONTRACTS §83.2，CONVERT-MATRIX §9.9）
 
 - `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：

@@ -522,14 +522,14 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 模型 | `model` | `model` | `model` | 路径 `:model`（`Options.Model`；Gemini 上游请求体不带 model） |
 | 系统 | 开头连续 `system`/`developer` 消息 | `instructions`；input 里 `system`/`developer` 消息 | `system`（字符串或文本块） | `systemInstruction.parts[].text` |
 | 中途的系统消息 | 原位 | 原位（developer） | 并入 `system` 末尾，丢（other，位置） | 并入 `systemInstruction`，丢（other，位置） |
-| 输出上限 | `max_completion_tokens` / `max_tokens` | `max_output_tokens`（最小 16） | `max_tokens`（必填；客户端没给时见 9.4 末行与 D5） | `generationConfig.maxOutputTokens` |
+| 输出上限 | `max_completion_tokens` / `max_tokens`（写出一律 `max_completion_tokens`，推理模型不收 `max_tokens`；#26 t18 D1） | `max_output_tokens`（最小 16） | `max_tokens`（必填；客户端没给时见 9.4 末行与 D5） | `generationConfig.maxOutputTokens` |
 | 温度 | `temperature` 0–2 | 同 | 0–1：超出截到 1，丢（other）；开 thinking 时删除，丢（other） | `temperature` |
-| top_p / top_k | `top_p` / — | `top_p` / — | `top_p`（开 thinking 时删除，丢 other）/ `top_k` | `topP` / `topK` |
+| top_p / top_k | `top_p` / — | `top_p` / — | `top_p`（开 thinking 时删除，丢 other；与 `temperature` 同时给时只留 temperature，top_p 丢 other，D2）/ `top_k` | `topP` / `topK` |
 | 停止序列 | `stop`（≤4） | —（丢 other） | `stop_sequences` | `stopSequences`（≤5，超出丢 other） |
 | seed、罚分、logit_bias | 有 | —（丢 other） | —（丢 other） | `seed`、`presencePenalty`、`frequencyPenalty`；logit_bias 丢 other |
 | logprobs | `logprobs`/`top_logprobs` | `top_logprobs` | 丢 other | 丢 other（writer 不输出） |
 | n | `n` > 1 不可能 | — | — | `candidateCount` > 1 不可能 |
-| 结构化输出 | `response_format` | `text.format` | `output_config.format`（只有 json_schema；`json_object` 丢 other；`strict:false`/`description` 丢 other） | `responseMimeType: application/json` + `responseJsonSchema`；客户端 `responseSchema`（OpenAPI 子集）转 JSON Schema（类型名小写） |
+| 结构化输出 | `response_format` | `text.format` | `output_config.format`（只有 json_schema；`json_object` 丢 other；`strict:false`/`description` 丢 other；所有对象补 `additionalProperties: false`，原来允许额外属性的丢 other，D4） | `responseMimeType: application/json` + `responseJsonSchema`；客户端 `responseSchema`（OpenAPI 子集）转 JSON Schema（类型名小写） |
 | 冗长度 | `verbosity` | `text.verbosity` | 丢 other | 丢 other |
 | 推理 | 见 9.4 | | | |
 | 流式 | `stream` + `stream_options.include_usage` | `stream` | `stream` | 端点决定（§5.1） |
@@ -541,6 +541,8 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 安全 | — | — | — | `safetySettings` 丢 other；转到 Gemini 不加任何 safetySettings |
 | 其他未知成员 | 丢 other | 丢 other | 丢 other（`container`、`context_management` 等） | 丢 other；`responseModalities` 含 IMAGE/AUDIO 不可能 |
 
+结构化输出的其他规则（#26 t18）：根不是对象的 schema 到 OpenAI、Anthropic 丢 other，不写格式（D16）；Gemini 的 `text/x.enum` 是裸文本，读入时丢 other；非 OpenAI 客户端的 strict schema（Anthropic 的总是 strict）不满足 OpenAI strict 模式（每个对象 `additionalProperties: false`、`required` 列全所有属性）时写 `strict: false`，丢 other（D3）；`json_object` 到 chat、responses 上游而整个对话没有 "json" 字样时，补一条固定的 system（chat）/ developer（responses）消息 `Respond in JSON.`，不记损失（D5）。
+
 缓存参数（D7，参考 new-api）：`prompt_cache_key` 在 chat ↔ responses 间原样，`prompt_cache_retention` 在 responses → chat 原样；anthropic → chat 时消息文本块的 `cache_control` 原样写到对应 chat 文本部件的 `cache_control` 上（OpenRouter 一类 chat 上游认它，其他上游忽略），`system` 块上的 `cache_control` 丢 other；其余方向（chat/responses → anthropic、anthropic → responses、到/从 gemini）缓存参数与标记丢 other，`prompt_cache_breakpoint` 与 `cache_control` 不互转，也不自动插入断点。
 
 到 chat 上游的流式请求总是写 `stream_options.include_usage: true`（计费需要），chat reader 按客户端是否要求决定是否转出用量。到 responses 上游总是 `store: false`。
@@ -550,12 +552,13 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 内容 | chat | responses | anthropic | gemini |
 |---|---|---|---|---|
 | 文本 | `{type:text}` / 字符串 | `input_text` / `output_text` | `{type:text}`（空文本删除，不算损失） | `{text}`；user 文本里的 markdown 内联 data URL 图片 `![…](data:…)` 拆成文本 + `inlineData` 部件（new-api 同样只对 Gemini 这样做） |
-| 图片 base64 | `image_url.url` = data URL | `input_image.image_url` = data URL | `image.source{type:base64, media_type, data}` | `inlineData{mimeType, data}` |
+| 图片 base64 | `image_url.url` = data URL（OpenAI 只收 png/jpeg/webp/gif，其他丢 image，D15） | `input_image.image_url` = data URL（同左） | `image.source{type:base64, media_type, data}` | `inlineData{mimeType, data}` |
 | 图片 URL | `image_url.url` = http(s) | 同 | `source{type:url}` | 核心下载后 `inlineData`；`gs://` 与 Files API URI 写 `fileData`（D6，见下） |
 | 图片 file_id | — | `input_image.file_id` | 丢 image | 丢 image |
 | detail | `detail` | `detail` | 丢 image（非 auto 时） | 丢 image（非 auto 时） |
 | PDF | `file{file_data, filename}` | `input_file{file_data, filename}`；`file_url` | `document.source{base64, application/pdf}`；文本源 → 文本；url 源按 PDF 下载（D6） | `inlineData application/pdf`；`file_url` 下载后内联（D6）；`file_id` 丢 other |
-| 音频输入 | `input_audio{data, format}` | —（丢 other） | —（丢 other） | `inlineData audio/wav\|mp3` |
+| 音频输入 | `input_audio{data, format}`（IR 里是音频 data URL 的文件部件；写出只收 wav、mp3，其他丢 other） | —（丢 other，在检查空对话之前去掉） | —（丢 other，同左） | `inlineData audio/*`（读写都转，D17） |
+| 助手消息里的图片、文件 | 丢 image / other | 丢 image / other（D9） | 丢 image / other（D9） | model 部件 `inlineData` |
 | 助手拒绝 | `refusal` | `refusal` 部件 | 文本 | 文本 |
 | 引用 | `annotations[url_citation]` | `output_text.annotations` | `text.citations`（web_search_result_location 等，转 url_citation；其他丢 other） | `groundingMetadata` → url_citation（无法定位偏移时只给 url，丢 other） |
 | 工具结果里的图片 | 不支持：图片移到紧随其后的 user 消息，加说明文字，丢 other（位置） | `function_call_output.output` 数组里的 `input_image` | `tool_result.content` 里的 image 块 | `functionResponse.parts[].inlineData`（Gemini 3+，按上游模型判断；更早模型丢 image）；URL 同样下载 |
@@ -568,14 +571,16 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 |---|---|---|---|---|
 | 函数定义 | `tools[{type:function, function:{name, description, parameters, strict}}]` | `{type:function, name, description, parameters, strict}` | `{name, description, input_schema}`（无 parameters 时 `{type:object}`；`strict` 丢 other） | `functionDeclarations[{name, description, parametersJsonSchema}]`（直接放完整 JSON Schema；客户端 `parameters` 为 OpenAPI 子集时转 JSON Schema） |
 | custom（自由文本） | `{type:custom}` | `{type:custom}` | 函数 `{input_schema:{type:object, properties:{input:{type:string}}, required:[input]}}`，调用的 `input.input` 还原为 custom 输入；grammar 丢 other | 同 anthropic 的包装 |
-| 网页搜索 | `web_search_options` | `{type:web_search}` | `web_search_20250305`（`user_location` 映射，`search_context_size` 丢 other） | `{googleSearch:{}}`（参数丢 other） |
+| 网页搜索 | `web_search_options`（只在上游模型名含 `search` 时写，否则丢 tool，D12） | `{type:web_search}` | `web_search_20250305`（`user_location` 映射，`search_context_size` 丢 other） | `{googleSearch:{}}`（参数丢 other） |
 | 其他托管工具 | — | file_search、code_interpreter、computer、mcp、image_generation、shell 等：丢 tool | bash、text_editor、code_execution、computer、web_fetch、memory、`mcp_servers`：丢 tool | codeExecution、urlContext、fileSearch：丢 tool |
-| `tool_choice` auto/none/required | `auto`/`none`/`required` | 同 | `{type:auto}`/`{type:none}`/`{type:any}` | `functionCallingConfig.mode` AUTO/NONE/ANY |
+| `tool_choice` auto/none/required | `auto`/`none`/`required`（没有工具时不写：auto/none 不记损失，其他丢 tool，D13） | 同 | `{type:auto}`/`{type:none}`/`{type:any}` | `functionCallingConfig.mode` AUTO/NONE/ANY |
 | 指定工具 | `{type:function, function:{name}}` | `{type:function, name}` | `{type:tool, name}` | ANY + `allowedFunctionNames:[name]` |
-| allowed_tools | `{type:allowed_tools, allowed_tools:{mode, tools}}` | `{type:allowed_tools, mode, tools}` | 丢 tool（限制被放宽） | AUTO/ANY + `allowedFunctionNames`；Gemini 客户端 ANY 且多个名字 → chat/responses 的 allowed_tools(required)；VALIDATED → auto，丢 other |
+| allowed_tools | `{type:allowed_tools, allowed_tools:{mode, tools}}` | `{type:allowed_tools, mode, tools}` | 丢 tool（限制被放宽） | VALIDATED（auto）/ANY（required）+ `allowedFunctionNames`（Gemini 只在这两种模式下收名字，D6）；Gemini 客户端 ANY 且多个名字 → chat/responses 的 allowed_tools(required)；VALIDATED 带名字 → allowed_tools(auto)，不带名字 → auto，丢 other |
 | 调用 | assistant `tool_calls[{id, type:function, function:{name, arguments(字符串)}}]` | `function_call{call_id, name, arguments}` / `custom_tool_call{call_id, name, input}` | `tool_use{id, name, input(对象)}`；arguments 不是合法 JSON 对象 → `{}`，丢 tool | model 部件 `functionCall{id?, name, args}`；没有 id 时合成 `call_<sha1(轮次,序号)[:16]>` |
 | 结果 | `tool{tool_call_id, content}` | `function_call_output{call_id, output}` | user 消息里的 `tool_result{tool_use_id, content, is_error}`，紧跟对应调用；`is_error` 到 chat/responses 丢 other | user 部件 `functionResponse{id?, name, response}`：name 按 id 回查调用；输出是 JSON 对象时原样，否则 `{"output": 文本}`；`is_error` → `{"error": 文本}` |
 | 旧式 functions | `functions` / `function_call` | — | 同 tools | 同 tools |
+
+工具名（#26 t18 D8）：各协议收的名字不同：OpenAI `^[A-Za-z0-9_-]{1,64}$`，Anthropic 同样的字符、最长 128，Gemini 首字符是字母或 `_`、其后字母数字和 `_ . : -`、最长 64。不符的名字在 normalize 之后按目标协议改名（`canon/tool_names.go`）：非法字符换 `_`，改过字符或超长的名字截短后加 `_` 与原名 sha256 的前 8 位十六进制；定义、历史调用、`tool_choice` 一致，只取决于原名，字节稳定；应答里调用的名字换回客户端的（`Built` 带映射给 Reader），不记损失。
 
 工具 id：anthropic 要求 `^[A-Za-z0-9_-]+$`，不符的 id 确定性改写（非法字符换 `_`，后缀 8 位 sha1），同一请求内调用与结果一致；响应里的 id 原样。chat 的调用 id 最长 40 个字符、responses 最长 64 个，超过的由 normalize 的 `shortCallIDs` 换成短 id（§3.4）；重复的 id 由 `pairTools` 改名。Gemini model 轮次的 `thoughtSignature` 见 §3.2。
 
@@ -584,7 +589,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 方向 | 映射 |
 |---|---|
 | chat `reasoning_effort` ↔ responses `reasoning.effort` | 同值 |
-| effort → anthropic | `thinking:{type:enabled, budget_tokens}`：minimal/low 2048、medium 8192、high 24576、xhigh 32768；客户端给了输出上限时截到 `max_tokens-1`，结果 < 1024 则不开 thinking，丢 reasoning；`none` 不开 |
+| effort → anthropic | `thinking:{type:enabled, budget_tokens}`：minimal/low 2048、medium 8192、high 24576、xhigh 32768；客户端给了输出上限时截到它的 3/4，给回答留余量（#26 t18 D18），结果 < 1024 则不开 thinking，丢 reasoning；`none` 不开 |
 | anthropic → effort | `output_config.effort` 原值（`max` → `xhigh`）；否则 `budget_tokens` ≤ 2048 low、≤ 8192 medium、其余 high；`type:adaptive` → medium；`disabled` → 不写 |
 | effort → gemini | 按上游模型（账号映射后）的 `gemini-<主>.<次>` 版本：1.x、2.0 不支持 thinking，不写 `thinkingConfig`（要了推理记 reasoning 损失；effort `none` 是无操作，不记损失；disabled 也不写）；解析不出版本时，`gemini-pro-latest`、`gemini-flash-latest`、`gemini-flash-lite-latest` 按 3.x，Gemma 与自定义名按 2.5。2.5：`thinkingBudget` minimal 0（pro 128）、low 1024、medium 8192、high 24576、xhigh -1（动态）；客户端给了 Anthropic `budget_tokens` 时直接透传，夹到模型范围（Pro 128–32768、flash-lite 512–24576、其余 1–24576）；Anthropic `thinking.type: disabled` → 2.x `thinkingBudget` 0（Pro 128），3.x 按 `none` 取最低档，不设 `includeThoughts`；其他：`thinkingLevel` 同名（Gemini 不支持的档位就近取）；客户端要推理时 `includeThoughts: true` |
 | gemini → effort | `thinkingLevel` 原值；`thinkingBudget` 0 → 不写、-1 → medium、≤1024 low、≤8192 medium、其余 high |
@@ -625,7 +630,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 | 上游 | 事件 → Delta |
 |---|---|
-| chat | 首块 → Start；`delta.content` → Text（首次先 BlockStart text）；`delta.reasoning_content`/`delta.reasoning` → Reasoning；`delta.refusal` → 拒绝块；`delta.tool_calls[i]` 带 id/name → BlockStart tool，`function.arguments` → Args；`finish_reason` 记下；`choices:[]`+`usage` → Usage；`[DONE]`/流结束 → 关块 + Finish；`{"error":...}` → Error |
+| chat | 首块 → Start；`delta.content` → Text（首次先 BlockStart text）；`delta.reasoning_content`/`delta.reasoning` → Reasoning；`delta.refusal` → 拒绝块；`delta.tool_calls[i]` 带 id/name → BlockStart tool，`function.arguments` → Args（块不带 `index` 时：新的 id 是新调用，不带 id 的块接着上一个，D19）；`finish_reason` 记下；`choices:[]`+`usage` → Usage；`[DONE]`/流结束 → 关块 + Finish；`{"error":...}` → Error |
 | responses | `response.created` → Start；`output_item.added` reasoning/function_call/custom_tool_call → BlockStart；`content_part.added` output_text/refusal → BlockStart；`output_text.delta` → Text；`refusal.delta` → Text（拒绝块）；`reasoning_summary_text.delta`、`reasoning_text.delta` → Reasoning；`output_item.done`（reasoning，带 `encrypted_content`）→ ReasoningState + BlockStop；`function_call_arguments.delta`、`custom_tool_call_input.delta` → Args（done 只补后缀，同 §83.2）；`output_text.annotation.added` → Citation；`response.completed`/`incomplete` → Usage + Finish；`response.failed`/`error` → Error；服务端工具项 → Opaque；其余忽略 |
 | anthropic | `message_start` → Start + Usage；`content_block_start` text/thinking/tool_use → BlockStart（redacted_thinking → Reasoning 块 + ReasoningState，无文本；server_tool_use、*_tool_result → Opaque）；`text_delta` → Text；`thinking_delta` → Reasoning；`signature_delta` → ReasoningState；`input_json_delta` → Args；`citations_delta` → Citation；`content_block_stop` → BlockStop；`message_delta` → Usage + Finish；`error` → Error；`ping` 忽略 |
 | gemini | 每个 `data:` 是一个完整 GenerateContentResponse：首块 → Start（`responseId`、`modelVersion`）；`parts[]` 中 `thought:true` → Reasoning，`text` → Text，`functionCall` → BlockStart + 整段 Args + BlockStop（一次给全），`inlineData` image → Image 块，`executableCode`/`codeExecutionResult` → Opaque；部件上的 `thoughtSignature` → ReasoningState；`usageMetadata` → Usage（累计，取最后）；`finishReason` → Finish；`promptFeedback.blockReason` → Finish(Filter)；`{"error":...}` → Error |
@@ -635,11 +640,17 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 客户端 | 输出 |
 |---|---|
 | chat | 首个内容前一块 `delta:{role:"assistant", content:""}`；Text → `delta.content`；Reasoning → `delta.reasoning_content`（D4；非流式为 `message.reasoning_content`）；拒绝 → `delta.refusal`；tool BlockStart → `tool_calls[{index, id, type:function, function:{name, arguments:""}}]`（custom → `type:custom`）；Args → `tool_calls[{index, function:{arguments}}]`；Citation → `delta.annotations`；Finish → `delta:{}` + `finish_reason`；`include_usage` 时再发 `choices:[]` + `usage`（之前每块 `usage:null`）；`data: [DONE]`；Error → 一块 `{"error":{...}}` 后结束，不发 `[DONE]`；Image/Opaque/ReasoningState 丢（image/tool/reasoning） |
-| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；Image/Opaque/ReasoningState 丢 |
-| anthropic | Start → `message_start`（`id` 为上游 id，没有 `msg_` 前缀则加；usage 只有已知部分，未知为 0）；文本 → `content_block_start{type:text, text:""}` + `text_delta` + `content_block_stop`；推理 → `{type:thinking, thinking:""}` + `thinking_delta`（不发 `signature_delta`）；工具 → `{type:tool_use, id, name, input:{}}` + `input_json_delta{partial_json}`；custom 工具 Args 包成 `{"input": "..."}`；Citation → `citations_delta`；Finish → `message_delta{delta:{stop_reason, stop_sequence}, usage:{全部}}` + `message_stop`；Error → `event: error {type:error, error:{type, message}}`；Image/Opaque/ReasoningState 丢 |
+| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`；没有文本的推理块，如只有封存内容的 `redacted_thinking`，不写项，等第一段文本才发 `output_item.added`，D21）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；Image/Opaque/ReasoningState 丢 |
+| anthropic | Start → `message_start`（`id` 为上游 id，没有 `msg_` 前缀则加；usage 只有已知部分，未知为 0）；文本 → `content_block_start{type:text, text:""}` + `text_delta` + `content_block_stop`；推理 → `{type:thinking, thinking:""}` + `thinking_delta`（不发 `signature_delta`）；工具 → `{type:tool_use, id, name, input:{}}` + `input_json_delta{partial_json}`；custom 工具 Args 包成 `{"input": "..."}`；Citation 丢 other（`web_search_result_location` 要 Anthropic 自己搜索给的 `encrypted_index`，客户端下一轮会原样带回，D22）；Finish → `message_delta{delta:{stop_reason, stop_sequence}, usage:{全部}}` + `message_stop`；Error → `event: error {type:error, error:{type, message}}`；Image/Opaque/ReasoningState 丢 |
 | gemini | 每批增量 → 一块 `{candidates:[{content:{role:"model", parts}, index:0}], modelVersion, responseId}`；Text → `{text}`；Reasoning → `{text, thought:true}`；工具调用缓冲到 BlockStop 再发 `{functionCall:{id, name, args(对象)}}`；Finish → 最后一块带 `finishReason` 与 `usageMetadata`；Error → `data: {"error":{code, message, status}}`；JSON 数组流（无 `alt=sse`）由网关现有逻辑处理；Image 原样 `inlineData`；Opaque/ReasoningState 丢 |
 
 非流式：reader.JSON / writer.JSON 用同一套块与映射；chat writer 只出一个 choice。
+
+错误事件与错误体的类型用客户端协议的词（#26 t18 D28），与 HTTP 错误一样以 `canon.ErrorStatus` 为准（无状态码的 `invalid_request_error` 是 400，类型或 code 都不认识时 500）：OpenAI 客户端 `type` 是 OpenAI 的类型（别家的词按状态换算：400 `invalid_request_error`、401 `authentication_error`、402 `insufficient_quota`、403 `permission_error`、404 `not_found_error`、429 `rate_limit_error`、其余 `server_error`），`code` 只放上游的 code 词，不放数字状态；Responses 的 `response.failed` 的 `error.code` 是上游 code 词，否则 429 为 `rate_limit_exceeded`、其余同上；Anthropic 客户端别家的词按状态换算；Gemini 客户端 `code` 是错误类型代表的状态（过载为 503 `UNAVAILABLE`），可重试失败（切断、空回复）仍是 500 `INTERNAL`。
+
+上游 200 却不是回答时按上游错误处理（D26）：chat 空正文或没有 `choices`、Anthropic `{"type":"error"}`、Responses 既没有 `status` 也没有 `output`。
+
+应答形式跟客户端走（网关 `formfit.go`，D27）：客户端要非流式而上游回了 SSE，按上游协议收集成 JSON（同 streamOnly 的收集）；客户端要流式而上游回了 JSON，按上游协议展开成事件流（带用量），再走后续的扣留、转换和用量规则。注册表不认识的协议原样转发。
 
 ### 9.9 逐对要点
 

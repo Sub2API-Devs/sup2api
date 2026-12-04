@@ -1920,6 +1920,8 @@ message RankedAccount {
 
 > 设计稿原本写的反向条件是「声明了 stream、上游回 JSON」。**那是错的**：绝大多数端点两个都声明（`openai.chat`、`anthropic.messages`、`gemini.stream_generate` 全是 `{"stream":"sse","nonStream":"json"}`），上游回 JSON 完全合法，照字面实现会给几乎每个正常请求打标记，这一列上线当天就变成噪音。真正可达且真正不匹配的是「只承诺流式却回了 JSON」。
 
+**2026-12-04 更新（讨论串 #26 t18，CONVERT-MATRIX §9.8 末）**：上面的比对与标记不变，但应答形式改为跟客户端走（`gateway/formfit.go`，回答管线第 3 阶段，与 §83.1 的收集同一处）：客户端要非流式而上游回了 SSE，按上游协议收集成 JSON（§83.1 的收集器）；客户端要流式而上游回了 JSON，按上游协议的 Reader、Writer 展开成事件流（带用量）。之后的扣留、转换、用量规则都按客户端的形式走，用量不再因为形式不符读不到。注册表不能读写的协议、WebSocket、异步任务端点照旧原样转发。
+
 标记贯穿 `billing_detail` 的三个写入点（`insert` 的 pending 行、`insert` 的 free/不计费行、`settle`），`markFailed` 的 `||` 合并自动保留，重试后仍在。**比对用的是上游端点的声明**，不是客户端端点——转换路由上响应形态由上游端点承诺。
 
 **这个检查买到的保障比听起来小**：它只能抓「端点没声明这种形态」，抓不到「声明了 `response.stream` 但 `usage.sse` 是空的」——后者才是真正吞用量的形状，已排进校验层静态抓。
@@ -5702,7 +5704,8 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 | 托管工具（`tools[].type` 不是 function / custom）、`tool_choice` 或 `allowed_tools` 里的托管工具、未知类型的调用或内容部件、assistant 的 `audio`、`input_audio` 部件、找不到调用的旧式 `function` 消息 | 400 | 丢掉并记损失（tool / other），由账号的丢失策略决定是否拒绝；丢掉之后对话里什么都不剩时 400 `conversation: nothing of the conversation can be converted` |
 | 历史整形 | 原样发出（没回答的调用、找不到调用的结果、超过 64 字符的调用 id 都会被上游 400） | normalize 规则（CONVERT-MATRIX §3.4）：补合成结果、孤立结果转成 user 文本（记 other）、超长 id 换成短 id、重复 id 改名 |
 | 历史里调用的 `arguments` 是空串或不是合法 JSON | 原样 | 空串写 `{}`；不合法写 `{}` 并记 tool 损失（到 chat 上游同样处理） |
-| 没有工具的 `tool_choice` | 原样 | 丢掉并记 tool 损失 |
+| 没有工具的 `tool_choice` | 原样 | 不写；`auto`、`none` 不记损失，其他记 tool 损失（#26 t18 起，到 chat 上游同样） |
+| `json_object` 而整个对话没有 "json" 字样 | 原样（上游 400） | 补一条固定的 developer 消息 `Respond in JSON.`（#26 t18，到 chat 上游补 system 消息） |
 | `reasoning_effort` | 只写 `reasoning.effort` | 另写 `summary: "auto"`，chat 客户端能收到 `reasoning_content` |
 | system 消息里的图片 | 400 | 写进 developer input 消息 |
 | `web_search_options.user_location.type` 不是 `approximate` | 400 | 忽略位置 |
