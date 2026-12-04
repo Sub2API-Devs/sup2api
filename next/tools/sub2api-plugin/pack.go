@@ -375,9 +375,11 @@ func (pk *packed) checkShared(opts packOptions) error {
 	files, m := pk.files, pk.m
 	// The manifest is held to the rules the installing host applies
 	// (sdk/manifest/check), so a package that packs here also installs.
-	if invalid := validateManifest(m, files); len(invalid) > 0 {
+	invalid, warnings := checkManifest(m, files)
+	if len(invalid) > 0 {
 		return fmt.Errorf("invalid manifest: %s", strings.Join(invalid, "; "))
 	}
+	pk.warnings = append(pk.warnings, warnings...)
 	if m.UI != nil && m.UI.Native != nil {
 		if _, ok := files[m.UI.Native.Entry]; !ok {
 			if !opts.allowMissingUI {

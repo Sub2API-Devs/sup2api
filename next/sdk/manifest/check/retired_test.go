@@ -115,10 +115,18 @@ func TestOutdatedContract(t *testing.T) {
 		if msg, outdated := OutdatedPackage(m, files["manifest.json"], "0.1.310"); !outdated || msg != protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, "0.1.310") {
 			t.Errorf("%s: OutdatedPackage = %q, %v", tc.name, msg, outdated)
 		}
+		// The CLI lists the fields that gave the contract away.
+		if msg, fields := OutdatedFields(m, files["manifest.json"], "0.1.310"); msg == "" || !slices.ContainsFunc(fields, func(f FieldError) bool { return f.Field == tc.field }) ||
+			slices.ContainsFunc(fields, func(f FieldError) bool { return f.Code != CodeOutdatedContract }) {
+			t.Errorf("%s: OutdatedFields = %q, %+v", tc.name, msg, fields)
+		}
 	}
 	m := controlsManifest(nil)
 	if msg, outdated := OutdatedPackage(m, controlFiles(t, m, func(map[string]any) {})["manifest.json"], "0.1.310"); outdated || msg != "" {
 		t.Errorf("current manifest: OutdatedPackage = %q, %v", msg, outdated)
+	}
+	if msg, fields := OutdatedFields(m, controlFiles(t, m, func(map[string]any) {})["manifest.json"], "0.1.310"); msg != "" || fields != nil {
+		t.Errorf("current manifest: OutdatedFields = %q, %+v", msg, fields)
 	}
 	if _, outdated := OutdatedPackage(nil, nil, "0.1.310"); outdated {
 		t.Error("no manifest is outdated")
@@ -178,4 +186,11 @@ func TestForeignFacts(t *testing.T) {
 	if got := controlCodes(m); len(got) != 0 {
 		t.Fatalf("own platform: %v", got)
 	}
+}
+
+// outdatedContract reports whether err is a manifest validation error that
+// includes a CodeOutdatedContract problem.
+func outdatedContract(err error) bool {
+	fields, _ := Fields(err)
+	return slices.ContainsFunc(fields, func(f FieldError) bool { return f.Code == CodeOutdatedContract })
 }

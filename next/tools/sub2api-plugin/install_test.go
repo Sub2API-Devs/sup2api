@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeCore answers the three calls of install as the core does (CONTRACTS
+// §5.7, §80.2; design #25 §H.4): the review of the package, the step-up
+// verification and the install with consent. It keeps what it received.
+type fakeCore struct {
+	t *testing.T
+	// stepUp makes the install ask for a verification first.
+	stepUp bool
+	// warnings are the install's answer.
+	warnings []converterWarning
+
+	calls    []string          // "METHOD path" in order
+	consent  json.RawMessage   // multipart field "consent" of the install
+	verify   map[string]string // body of POST /me/verify
+	proof    string            // X-Verify-Proof of the install that passed
+	packages [][]byte          // multipart field "file" of every upload
+}
+
+const fakeReview = `{
+  "plugin_key": "_acme__codec", "version": "1.2.0", "trust": "verified", "signature_status": "valid", "package_sha256": "abc123",
+  "host_permissions": [{"id": "net", "risk": "high", "scope": {"hosts": ["api.acme.test"]}}, {"id": "events.subscribe", "risk": "low", "scope": null}],
+  "converters": [{"protocol": "openai.chat", "side": "inbound", "builtin": true, "current_provider": "core", "duplicate": true}],
+  "risks": [{"code": "converter", "level": "high", "message": "converts the answers clients receive"}],
+  "warnings": [{"code": "converter_duplicate", "message": "core keeps converting openai.chat; this converter is not in effect"}]
+}`
+
+func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	if r.Header.Get("Authorization") != "Bearer sak_test" {
+		f.fail(w, http.StatusUnauthorized, `{"code": "unauthenticated", "message": "invalid access key"}`)
+		return
+	}
+	switch r.URL.Path {
+	case "/api/v1/plugins/review-upload":
+		f.readPackage(r)
+		io.WriteString(w, `{"data": `+fakeReview+`}`)
+	case "/api/v1/me/verify":
+		if err := json.NewDecoder(r.Body).Decode(&f.verify); err != nil {
+			f.t.Error(err)
+		}
+		io.WriteString(w, `{"data": {"proof": "proof-1"}}`)
+	case "/api/v1/plugins/upload":
+		f.readPackage(r)
+		if f.stepUp && r.Header.Get("X-Verify-Proof") == "" {
+			f.fail(w, http.StatusForbidden, `{"code": "verification_required", "message": "verification required",
+				"details": {"scope": "plugin.grant", "context": "POST /api/v1/plugins/upload"}}`)
+			return
+		}
+		f.proof, f.consent = r.Header.Get("X-Verify-Proof"), json.RawMessage(r.FormValue("consent"))
+		warnings, _ := json.Marshal(append([]converterWarning{}, f.warnings...))
+		io.WriteString(w, `{"data": {"review": `+fakeReview+`, "consent": {"status": "approved"}, "warnings": `+string(warnings)+`}}`)
+	default:
+		f.fail(w, http.StatusNotFound, `{"code": "not_found", "message": "no such route"}`)
+	}
+}
+
+func (f *fakeCore) fail(w http.ResponseWriter, status int, body string) {
+	w.WriteHeader(status)
+	io.WriteString(w, `{"error": `+body+`}`)
+}
+
+func (f *fakeCore) readPackage(r *http.Request) {
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		f.t.Errorf("%s: multipart field file: %v", r.URL.Path, err)
+		return
+	}
+	b, _ := io.ReadAll(file)
+	f.packages = append(f.packages, b)
+}
+
+// install runs the command against core and returns its exit code, stdout
+// and stderr.
+func (f *fakeCore) install(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	f.t = t
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	pkg := filepath.Join(t.TempDir(), "codec-1.2.0-linux-amd64.s2plugin")
+	writeFile(t, pkg, "package bytes")
+	var out, errb bytes.Buffer
+	code := run(append([]string{"install", "--server", srv.URL + "/", pkg}, args...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+// consentOf decodes the consent the fake core received.
+func (f *fakeCore) consentOf(t *testing.T) map[string]any {
+	t.Helper()
+	var c map[string]any
+	if err := json.Unmarshal(f.consent, &c); err != nil {
+		t.Fatalf("consent %q: %v", f.consent, err)
+	}
+	return c
+}
+
+// Without --approve install only shows the core's review: what approving
+// grants, the converters the package declares and who converts now.
+func TestInstallReviewsWithoutApprove(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{}
+	code, out, errs := core.install(t)
+	if code != 0 || out != "" || strings.Join(core.calls, ", ") != "POST /api/v1/plugins/review-upload" {
+		t.Fatalf("exit %d, stdout %q, calls %v\n%s", code, out, core.calls, errs)
+	}
+	for _, want := range []string{
+		"_acme__codec 1.2.0 (trust verified, signature valid)",
+		"host permission net (high)",
+		"converter openai.chat:inbound (now provided by core; built-in: replacing it takes --confirm-builtin)",
+		"risk converter (high): converts the answers clients receive",
+		"warning: converter_duplicate: core keeps converting openai.chat",
+		"not installed: pass --approve",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errs)
+		}
+	}
+}
+
+// --approve installs with the consent of the console's "approve all": every
+// host permission as asked, on the package reviewed, and no converter answer.
+func TestInstallApproves(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{}
+	code, out, errs := core.install(t, "--approve")
+	if code != 0 || out != "_acme__codec 1.2.0\n" {
+		t.Fatalf("exit %d, stdout %q\n%s", code, out, errs)
+	}
+	if got := strings.Join(core.calls, ", "); got != "POST /api/v1/plugins/review-upload, POST /api/v1/plugins/upload" {
+		t.Fatalf("calls = %s", got)
+	}
+	if len(core.packages) != 2 || string(core.packages[0]) != "package bytes" || string(core.packages[1]) != "package bytes" {
+		t.Fatalf("packages = %q", core.packages)
+	}
+	want := `{"grants":[{"permission":"net","scope":{"hosts":["api.acme.test"]}},{"permission":"events.subscribe"}],"denied":[],"package_sha256":"abc123"}`
+	if string(core.consent) != want {
+		t.Fatalf("consent = %s\nwant      %s", core.consent, want)
+	}
+}
+
+// --replace-converter <protocol>:inbound is the consent's
+// converter_choices {"<protocol>/inbound": "replace"} (design #25 §H.4).
+// Without --confirm-builtin the consent does not confirm a built-in
+// protocol: the core keeps its own converter and says so, which install
+// prints.
+func TestInstallReplaceConverter(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{warnings: []converterWarning{{Code: "builtin_replace_unconfirmed", Message: "replacing the built-in converter of openai.chat was not confirmed"}}}
+	code, _, errs := core.install(t, "--approve", "--replace-converter", "openai.chat:inbound", "--replace-converter", "acme.talk:inbound")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	c := core.consentOf(t)
+	choices, _ := json.Marshal(c["converter_choices"])
+	if string(choices) != `{"acme.talk/inbound":"replace","openai.chat/inbound":"replace"}` {
+		t.Fatalf("converter_choices = %s", choices)
+	}
+	if _, confirmed := c["confirm_builtin"]; confirmed {
+		t.Fatalf("confirm_builtin sent without --confirm-builtin: %s", core.consent)
+	}
+	if !strings.Contains(errs, "warning: builtin_replace_unconfirmed: replacing the built-in converter of openai.chat was not confirmed") {
+		t.Fatalf("the core's warning is not printed:\n%s", errs)
+	}
+
+	for name, args := range map[string][]string{
+		"outbound side": {"--replace-converter", "openai.chat:outbound"},
+		"no side":       {"--replace-converter", "openai.chat"},
+		"no protocol":   {"--replace-converter", ":inbound"},
+		"api key form":  {"--replace-converter", "openai.chat/inbound"},
+	} {
+		core := &fakeCore{}
+		if code, _, errs := core.install(t, append([]string{"--approve"}, args...)...); code == 0 || !strings.Contains(errs, "want <protocol>:inbound") || len(core.calls) != 0 {
+			t.Errorf("%s: exit %d, calls %v\n%s", name, code, core.calls, errs)
+		}
+	}
+}
+
+// --confirm-builtin is the consent's confirm_builtin: true, the second
+// confirmation replacing a built-in protocol's converter takes. Alone it
+// confirms nothing and is refused before the core is called.
+func TestInstallConfirmBuiltin(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{}
+	code, _, errs := core.install(t, "--approve", "--replace-converter", "openai.chat:inbound", "--confirm-builtin")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	c := core.consentOf(t)
+	choices, _ := json.Marshal(c["converter_choices"])
+	if c["confirm_builtin"] != true || string(choices) != `{"openai.chat/inbound":"replace"}` {
+		t.Fatalf("consent = %s", core.consent)
+	}
+	if strings.Contains(errs, "warning:") {
+		t.Fatalf("warnings without any from the core:\n%s", errs)
+	}
+
+	core = &fakeCore{}
+	if code, _, errs := core.install(t, "--approve", "--confirm-builtin"); code == 0 || !strings.Contains(errs, "--confirm-builtin confirms a --replace-converter") || len(core.calls) != 0 {
+		t.Fatalf("--confirm-builtin alone: exit %d, calls %v\n%s", code, core.calls, errs)
+	}
+}
+
+// The install spends a step-up proof (CONTRACTS §80.2): the refusal is
+// answered with the two-factor code, or without one the password, and the
+// install sent again with the proof and the same consent.
+func TestInstallAnswersStepUp(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	for name, tc := range map[string]struct {
+		args     []string
+		password string
+		want     map[string]string
+	}{
+		"two-factor code": {args: []string{"--verify-code", "123456"}, password: "secret", want: map[string]string{"method": "totp", "code": "123456"}},
+		"password":        {password: "secret", want: map[string]string{"method": "password", "password": "secret"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(envPassword, tc.password)
+			core := &fakeCore{stepUp: true}
+			code, _, errs := core.install(t, append([]string{"--approve", "--replace-converter", "openai.chat:inbound", "--confirm-builtin"}, tc.args...)...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, errs)
+			}
+			want := "POST /api/v1/plugins/review-upload, POST /api/v1/plugins/upload, POST /api/v1/me/verify, POST /api/v1/plugins/upload"
+			if got := strings.Join(core.calls, ", "); got != want {
+				t.Fatalf("calls = %s", got)
+			}
+			tc.want["scope"], tc.want["context"] = "plugin.grant", "POST /api/v1/plugins/upload"
+			if got, _ := json.Marshal(core.verify); string(got) != string(mustJSON(t, tc.want)) {
+				t.Fatalf("verify = %s, want %s", got, mustJSON(t, tc.want))
+			}
+			if core.proof != "proof-1" || core.consentOf(t)["confirm_builtin"] != true {
+				t.Fatalf("proof %q, consent %s", core.proof, core.consent)
+			}
+		})
+	}
+
+	t.Setenv(envPassword, "")
+	core := &fakeCore{stepUp: true}
+	if code, _, errs := core.install(t, "--approve"); code == 0 || !strings.Contains(errs, "verification_required") || !strings.Contains(errs, "--verify-code") {
+		t.Fatalf("no answer to the verification: exit %d\n%s", code, errs)
+	}
+}
+
+// The core's refusals reach the operator as it words them, field errors
+// included; no access key is a usage error.
+func TestInstallErrors(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_other")
+	core := &fakeCore{}
+	if code, _, errs := core.install(t, "--approve"); code == 0 || !strings.Contains(errs, "unauthenticated: invalid access key") {
+		t.Fatalf("refused access key: exit %d\n%s", code, errs)
+	}
+	t.Setenv(envAccessKey, "")
+	core = &fakeCore{}
+	if code, _, errs := core.install(t); code == 0 || !strings.Contains(errs, envAccessKey+" is not set") || len(core.calls) != 0 {
+		t.Fatalf("no access key: exit %d, calls %v\n%s", code, core.calls, errs)
+	}
+	e := &apiError{Code: "invalid_argument", Message: "converter_choices do not match the converters the version declares"}
+	if err := json.Unmarshal([]byte(`{"fields": [{"field": "converter_choices.acme.talk/inbound", "code": "unknown", "message": "the version declares no such converter"}]}`), &e.Details); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Error(); got != "invalid_argument: converter_choices do not match the converters the version declares\n  converter_choices.acme.talk/inbound: the version declares no such converter" {
+		t.Fatalf("apiError = %q", got)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
