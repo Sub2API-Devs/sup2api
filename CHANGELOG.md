@@ -13,7 +13,6 @@
 - `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：
   - 以前 400 的托管工具、未知调用或部件、音频部件，现在丢掉并记损失，由账号的丢失策略决定；丢完后对话为空时仍是 400。
   - 历史按 normalize 规则整形：没回答的调用、找不到调用的结果、超长调用 id 不再被上游 400。
-  - `store: true` 改为写 `false` 并记损失。
   - 请求推理时另要 `summary: "auto"`，客户端能收到 `reasoning_content`。
   - 上游回答 `failed` / `cancelled` 是上游错误；流被切断时以错误块结束，不再静默结束。
 - 对其他转换对也生效：

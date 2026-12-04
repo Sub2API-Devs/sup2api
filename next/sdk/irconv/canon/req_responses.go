@@ -437,6 +437,10 @@ func buildResponsesRequest(c *Request, _ buildOpts, l *losses) (any, error) {
 	b := &responsesBuilder{c: c, l: l, input: []any{}, callKinds: map[string]string{}}
 	// The conversion keeps no state upstream (CONVERT-MATRIX §9.1).
 	out := jobject{"model": c.Model, "store": false}
+	if p, ok := c.take("store"); ok {
+		// A chat client's store: true has the same meaning upstream.
+		out["store"] = p.Value
+	}
 	if c.Stream {
 		out["stream"] = true
 	}
