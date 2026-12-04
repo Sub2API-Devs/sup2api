@@ -1,0 +1,2 @@
+{"model":"m","messages":[{"role":"user","content":"hi"},
+	{"role":"assistant","content":"a","reasoning_content":"thought"},{"role":"user","content":"more"}]}

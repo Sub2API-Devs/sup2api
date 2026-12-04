@@ -1,0 +1,2 @@
+{"model":"m","messages":[{"role":"user","content":"hi"}],"store":true,"response_format":{"type":"json_object"},
+	"tool_choice":"required","stream_options":{"include_obfuscation":false}}

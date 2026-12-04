@@ -1,0 +1,38 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "news",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false,
+  "tools": [
+    {
+      "name": "f",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "search_context_size": "high",
+      "type": "web_search",
+      "user_location": {
+        "city": "Paris",
+        "country": "FR",
+        "region": "IDF",
+        "timezone": "Europe/Paris",
+        "type": "approximate"
+      }
+    }
+  ]
+}
