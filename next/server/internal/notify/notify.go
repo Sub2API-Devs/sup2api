@@ -30,6 +30,7 @@ const (
 	MaxBodyBytes     = 64 << 10
 	MaxDedupeKey     = 200
 	MaxDedupeSeconds = 86400
+	MaxKindLen       = 40
 	// DefaultDedupeSeconds is the window of a dedupe key sent without one.
 	DefaultDedupeSeconds = 600
 )
@@ -96,7 +97,10 @@ type Service struct {
 	done   chan struct{}
 }
 
-var _ core.Notifier = (*Service)(nil)
+var (
+	_ core.Notifier             = (*Service)(nil)
+	_ core.NotificationRecorder = (*Service)(nil)
+)
 
 func New(db *store.DB, reg core.PluginRegistry, opts Options) *Service {
 	opts.defaults()
@@ -156,7 +160,7 @@ func (s *Service) Notify(ctx context.Context, source string, n core.Notification
 		// An empty dedupe key is the column's default, so GORM leaving the
 		// zero value out of the INSERT (default:(-)) stores the same ''.
 		row := model.Notification{Source: source, Channel: n.Channel, Recipients: store.Strings(n.Recipients), Subject: n.Subject,
-			Body: n.Body, Severity: &n.Severity, DedupeKey: n.DedupeKey, Provider: &provider}
+			Body: n.Body, Severity: &n.Severity, DedupeKey: n.DedupeKey, Provider: &provider, Kind: n.Kind}
 		if err := db.Create(&row).Error; err != nil {
 			return err
 		}
@@ -167,6 +171,57 @@ func (s *Service) Notify(ctx context.Context, source string, n core.Notification
 		s.poke()
 	}
 	return out, err
+}
+
+// ErrNoChannel is the last_error of a notification kept for the record
+// only (RecordNotification).
+const ErrNoChannel = "no notification channel is configured for this notification; it was recorded only"
+
+// RecordNotification implements core.NotificationRecorder: a row that was never
+// queued, failed from the start with ErrNoChannel, so the console's record
+// shows it and the worker never claims it.
+func (s *Service) RecordNotification(ctx context.Context, source string, n core.Notification) (core.NotifyResult, error) {
+	n.Channel, n.Recipients = "", nil
+	n, fe := normalize(n)
+	if len(fe) > 0 {
+		return core.NotifyResult{}, core.InvalidFields(fe...)
+	}
+	var out core.NotifyResult
+	err := s.db.Tx(ctx, func(tx *gorm.DB) error {
+		db := store.G(ctx, tx)
+		if err := store.XactLock(ctx, tx, "notify:"+source); err != nil {
+			return err
+		}
+		if n.DedupeKey != "" {
+			var held model.Notification
+			err := recordedDedupeKey(db, source, n.DedupeKey, n.DedupeSeconds, &held).Error
+			if err == nil {
+				out.ID, out.Deduplicated = held.ID, true
+				return nil
+			}
+			if !store.IsNoRows(err) {
+				return err
+			}
+		}
+		failed, reason := "failed", ErrNoChannel
+		row := model.Notification{Source: source, Recipients: store.Strings{}, Subject: n.Subject, Body: n.Body,
+			Severity: &n.Severity, DedupeKey: n.DedupeKey, Kind: n.Kind, Status: &failed, LastError: reason}
+		if err := db.Create(&row).Error; err != nil {
+			return err
+		}
+		out.ID = row.ID
+		return nil
+	})
+	return out, err
+}
+
+// recordedDedupeKey reads into dst the id of the newest record-only
+// notification (RecordNotification) of source holding key within the last
+// secs seconds.
+func recordedDedupeKey(db *gorm.DB, source, key string, secs int, dst *model.Notification) *gorm.DB {
+	return db.Select("id").Where(`source = ? AND dedupe_key = ? AND channel = ''
+		AND created_at > now() - make_interval(secs => ?)`, source, key, secs).
+		Order("id DESC").Take(dst)
 }
 
 // heldDedupeKey reads into dst the id of the newest notification of source
@@ -193,6 +248,7 @@ const (
 	CodeInvalidSeverity   = "invalid_severity"    // severity: not info, warning or critical
 	CodeDedupeKeyTooLong  = "dedupe_key_too_long" // dedupe_key: more than MaxDedupeKey bytes
 	CodeDedupeWindowRange = "dedupe_window_range" // dedupe_seconds: below 0 or above MaxDedupeSeconds
+	CodeKindTooLong       = "kind_too_long"       // kind: more than MaxKindLen bytes
 )
 
 // validate checks n and returns it normalized (trimmed recipients, default
@@ -227,6 +283,21 @@ func (s *Service) validate(n core.Notification) (core.Notification, string, erro
 			break
 		}
 	}
+	n, common := normalize(n)
+	fe = append(fe, common...)
+	if len(fe) > 0 {
+		return n, "", core.InvalidFields(fe...)
+	}
+	return n, b.Plugin.Key, nil
+}
+
+// normalize checks what does not depend on the channel and returns n with
+// its subject trimmed and the default severity and dedupe window.
+func normalize(n core.Notification) (core.Notification, []core.FieldError) {
+	var fe []core.FieldError
+	bad := func(field, code, msg string) {
+		fe = append(fe, core.FieldError{Field: field, Code: code, Message: msg})
+	}
 	n.Subject = strings.TrimSpace(n.Subject)
 	switch {
 	case n.Subject == "":
@@ -258,10 +329,10 @@ func (s *Service) validate(n core.Notification) (core.Notification, string, erro
 	if n.DedupeSeconds == 0 {
 		n.DedupeSeconds = DefaultDedupeSeconds
 	}
-	if len(fe) > 0 {
-		return n, "", core.InvalidFields(fe...)
+	if len(n.Kind) > MaxKindLen {
+		bad("kind", CodeKindTooLong, fmt.Sprintf("a kind of at most %d bytes", MaxKindLen))
 	}
-	return n, b.Plugin.Key, nil
+	return n, fe
 }
 
 // poke wakes the local worker after a new row.

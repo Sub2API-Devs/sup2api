@@ -64,6 +64,12 @@ type (
 	ReadOpen     = canon.ReadOpen
 	WriteOpen    = canon.WriteOpen
 	WriteHead    = canon.WriteHead
+	// Delta is one event of a reply in the IR.
+	Delta = canon.Delta
+	// Verbatim is a Reader that keeps the reply its stream ends with.
+	Verbatim = canon.Verbatim
+	// Counted is what a request holds for an estimate of its tokens.
+	Counted = canon.Counted
 )
 
 const (
@@ -71,7 +77,15 @@ const (
 	LossReasoning = canon.LossReasoning
 	LossImage     = canon.LossImage
 	LossOther     = canon.LossOther
+
+	DeltaBlockStart = canon.DeltaBlockStart
+	DeltaFinish     = canon.DeltaFinish
+	DeltaError      = canon.DeltaError
 )
+
+// ErrorAnswer reads the body of an upstream answer with an HTTP error
+// status as the error it is.
+func ErrorAnswer(status int, body []byte) *UpstreamError { return canon.ErrorAnswer(status, body) }
 
 // AppendSSE appends ev in wire format.
 func AppendSSE(dst []byte, ev Event) []byte { return canon.AppendSSE(dst, ev) }
@@ -197,18 +211,14 @@ type StreamConverter interface {
 	Flush() ([]Event, error)
 }
 
-// HeadReporter is implemented by a StreamConverter that can tell, while
-// the gateway holds the head of a stream to fail over (CONVERT-MATRIX
-// §9.5), whether the events it produced so far carry an answer and whether
-// the stream failed before one. Content is a block of any kind - text,
-// reasoning, a tool call, an image - or the reply's finish; the opening
-// event (message_start), usage and keepalives are not. Reasoning counts,
-// so a hold never delays the first thinking delta.
-type HeadReporter interface {
-	// Answered reports whether content has been produced.
-	Answered() bool
-	// Failed is the upstream error the stream ended with, nil when none.
-	Failed() *UpstreamError
+// Replier is implemented by a bound converter that goes through the IR:
+// Reply starts the Reader of the upstream's protocol and the Writer of the
+// client's for one reply, for the gateway to drive (the reply pipeline,
+// ARCHITECTURE 6.6). status is the HTTP status of an upstream error answer,
+// else 0 (ReadOpen.Status). A transition converter is none: its replies go
+// through Response and NewStream.
+type Replier interface {
+	Reply(stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists

@@ -329,6 +329,24 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由 T8 的 `client_tokens` 负责）。三态见 §9.10。
 - **测试的归属**：需要协议单元内部的测试（parser、builder、reader、writer、normalize、IR 快照）在 `canon`，用包内的测试驱动 `driver_test.go`（两侧拼成一对）和一个假的签名编码；黄金样例、一致性测试、gts1 往返和注册表测试留在核心，经注册表和真实的 gts1 跑同一套协议单元。录制样例在 `sdk/irconv/canon/testdata/recorded`，核心的黄金样例按相对路径引用。
 
+### 4.2 所有权与选择（2026-12-04，#25 T10）
+
+同一个协议的一侧可以有多个提供者（核心内置的、各插件带来的）。谁生效只由协议的所有者和管理员的选择决定，与安装顺序、节点加载顺序无关（`convert/choice.go`）：
+
+- 所有者：内置平台的协议归核心（`core`），插件平台的协议归声明该平台的插件。
+- 出站侧只用所有者的，不可替换。
+- 入站侧默认用所有者的。管理员可以把它交给另一个插件的转换器，选择存在 `protocol_converter_choices`（迁移 0129，主键 `(protocol, side)`，`side` 只能是 `inbound`）。没有记录就是所有者生效。
+- 有选择、但被选中的提供者此刻没有提供（插件在本节点还没加载，或已经停掉）：这一侧没有人生效，所有者**不会**顶上。否则先加载完的节点和后加载完的节点会用不同的解析器。
+- 没有选择、所有者又没有提供：这一侧没有人生效，其他插件带来的转换器不自动接管，状态是 `inactive` / `owner_gone`，由管理员手动启用。
+- `Select(Selection{Units, Owner, Choices})` 返回生效的 `Unit` 和每一侧的 `SideStatus`（所有者、被选者、生效者、全部候选及其 `state` / `reason`）；`Bind` 在它之上建注册表，出错时返回 error 而不是 panic。候选的状态是 `owner`、`replaced`、`inactive`，未生效原因是 `owner_kept`、`owner_gone`、`not_chosen`、`outbound_not_replaceable`、`duplicate`（同一提供者把同一侧给了两次，两份都不算）。
+
+选择的存取、回退、通知和审计在 `server/internal/plugin/converters`：
+
+- `Choose`：把某协议的入站侧交给某插件，或交还所有者（提供者写所有者即删除记录）。提供者必须存在、没有停用，并且它的清单（`plugin_versions.manifest` 的 `converters`）声明了这个协议的入站侧；替换核心协议要带二次确认，否则 409 `builtin_replace_unconfirmed`。写入后在 `plugin:events` 上广播 `{"type":"converters"}`，各节点重新读取。
+- `Reconcile`：被选中的插件已卸载（`plugin_uninstalled`）、已停用（`plugin_disabled`），或启用中的版本不再声明这一侧（`no_longer_declared`）时，删除选择记录，入站侧回到所有者。只看数据库里的期望状态，不看本节点正在运行什么，所以任何节点随时可以执行，一条选择只会被回退一次。已安装未启用、正在升级的插件保留选择。触发：`plugin:events` 上的任何消息，以及全集群任务 `core.converters.reconcile`（每分钟）。
+- 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
+- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）。`GET /notifications` 的记录带 `kind`。
+
 ## 5. 路由与调度
 
 ### 5.1 选目标端点（`planRoutes` / `addConvertedRoute`）
@@ -433,12 +451,12 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 1. **路由**：原生计数路由不变。账号类型没有原生计数端点、但能服务“同族生成端点”（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经 `Resolve`）时，加一条 `grade = local` 的路由。计数端点之间不做协议转换。
 2. **调度**：和普通请求一样挑账号（§5.2：priority 优先，同 priority 内原生先于 local），`tokenCounting()` 的现有豁免不变（不占并发、RPM/TPM、额度，不写粘性）。挑中的账号走原生路由 → 照旧转发到它的计数端点（失败处理不变）；挑中的账号走 local 路由 → 不发上游，本地估算并返回。即“选中的账号决定怎么计数”，与 new-api 一致（new-api 由选中渠道的设置决定转发或本地估算）。原生计数账号不可用（冷却、禁用）时自然会选到 local 路由的账号。
-3. **估算**（`gateway/count_local.go`，行为对照 new-api `service.CountRequestToken` 与 `dto.ClaudeRequest.GetTokenCountMeta`）：
-   - 文本按顺序收集、以换行拼接后用 `tokenizer.Count(o200k_base)` 计数：
-     - anthropic：`system` 文本；每条消息的 `role` 与文本块；`tool_use` 的 name 与 input 的 JSON；`tool_result` 的文本（字符串或文本块，图片块按媒体计）；工具定义的 name、description、input_schema 的 JSON；web_search 工具的 name 与 user_location 的 JSON。
-     - gemini（请求体为 `{contents, systemInstruction, tools}` 或 `{generateContentRequest: {...}}`，后者取内层）：`systemInstruction` 文本、每个 content 的 role 与 `text` 部件、`functionCall` 的 name 与 args JSON、`functionResponse` 的 JSON、`functionDeclarations` 的 JSON。
+3. **估算**（`gateway/count_local.go`，CONTRACTS §147.5；行为对照 new-api `service.CountRequestToken`）：
+   - 请求由生成协议的入站侧解析成 IR，再对 IR 计数（`convert.Request.Counted()`）。协议有入站侧就有本地估算，插件提供的入站侧也一样；没有入站侧时不规划 local 路由。
+   - 文本按顺序收集、以换行拼接后用 `tokenizer.Count(o200k_base)` 计数：system 文本；每条消息的角色（IR 的词：`user`、`assistant`、`tool` 等）和内容，其中工具调用数 name 与参数 JSON，工具结果数它的文本；工具定义的 name、description、schema 的 JSON，web_search 工具数名字（没有名字时数种类）与 user_location 的 JSON。
+   - gemini 的请求体可以是 `{contents, systemInstruction, tools}` 或 `{generateContentRequest: {...}}`（camelCase 或 snake_case），后者取内层。
    - 不加消息格式开销（new-api 只对 OpenAI 格式加）。
-   - 媒体按固定值（new-api 对非流式请求默认不下载、不测尺寸，按 1024×1024 计）：图片 anthropic 1373（resize 到 1568 内，28 像素块数 + 4）、gemini 1290（768 切块规则）；PDF/文件 4096；音频 256；视频 8192。
+   - 媒体按固定值（new-api 对非流式请求默认不下载、不测尺寸，按 1024×1024 计）：图片按客户端平台取 anthropic 1373（resize 到 1568 内，28 像素块数 + 4）、gemini 1290（768 切块规则）、openai 765，其他平台按 1373；PDF/文件 4096；音频 256；视频 8192。IR 装不下的媒体（音频、视频、Gemini 文件 URI）在解析时是损失，但仍按类型计数。
 4. **响应**：anthropic `{"input_tokens": N}`；gemini `{"totalTokens": N}`。不加任何额外响应头。
 5. **使用记录**：`account_id` 为挑中的账号、`upstream_protocol = "local"`、`conversion.grade = "local"`、成功、计费 free（端点本来就是 free）。
 
@@ -540,7 +558,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 写出时：IR Stop 但有调用块 → ToolUse；anthropic writer 的 Filter 写 `refusal`（无内容时补一句说明拦截原因的文字）；`stop_sequence` 在 chat/responses 客户端没有对应字段，不记。
 
-**可重试失败与换号**（Gemini 上游）：网关把经转换的 Gemini 回答扣到转换器写出第一个内容（任意块的开始或回复结束；推理算内容）为止，见 CONTRACTS §138.5。这之前出现的可重试失败、流内错误或空流按上游 HTTP 错误交给插件分类，故障策略换号重试；都失败时 Anthropic 客户端得到 502 `overloaded_error`（HTTP 错误回答，不是 SSE）。非流式回答先整体转换，`*RetryableError` 同样换号。已写出内容后失败：流式发错误事件（内容块之前 `overloaded_error`、之后 `api_error`），不发 `message_stop`，记失败，不换号。
+**可重试失败与换号**（所有经 IR 转换的路由，CONTRACTS §147.3；下文以 Gemini 上游为例）：网关把经转换的回答扣到 Reader 给出第一个内容（任意块的开始或回复结束；推理算内容）为止，见 CONTRACTS §138.5。这之前出现的可重试失败、流内错误或空流按上游 HTTP 错误交给插件分类，故障策略换号重试；都失败时 Anthropic 客户端得到 502 `overloaded_error`（HTTP 错误回答，不是 SSE）。非流式回答先整体转换，`*RetryableError` 同样换号。已写出内容后失败：流式发错误事件（内容块之前 `overloaded_error`、之后 `api_error`），不发 `message_stop`，记失败，不换号。
 
 ### 9.6 用量
 

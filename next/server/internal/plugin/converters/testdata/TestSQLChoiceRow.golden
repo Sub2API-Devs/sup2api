@@ -1,0 +1,6 @@
+-- sql
+SELECT "protocol_converter_choices"."protocol","protocol_converter_choices"."side","protocol_converter_choices"."provider_plugin_key","protocol_converter_choices"."owner","protocol_converter_choices"."chosen_by","protocol_converter_choices"."chosen_at" FROM "protocol_converter_choices" WHERE protocol = $1 AND side = $2 LIMIT $3
+-- vars
+$1 string "openai.chat"
+$2 string "inbound"
+$3 int 1
