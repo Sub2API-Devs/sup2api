@@ -210,6 +210,7 @@ var capabilityChecks = []struct {
 }{
 	{manifest.CapPlatformAdapter, implements[Platform]},
 	{manifest.CapPlatformMonitor, implements[TaskMonitor]},
+	{manifest.CapPlatformAnswer, implements[Answerer]},
 	{manifest.CapGatewayHook, implements[Hook]},
 	{manifest.CapGatewayObserve, implements[Observer]},
 	{manifest.CapAppJobs, implements[JobRunner]},
@@ -251,6 +252,9 @@ func newRuntime(p any, o options, dial HostDialer) (*runtime, error) {
 		return nil, errors.New("plugin is nil")
 	}
 	rt := &runtime{p: p, opts: o, dial: dial}
+	if implements[Answerer](p) && !implements[UpstreamBuilder](p) {
+		return nil, errors.New("an Answerer must implement UpstreamBuilder: the answer is of the request it builds")
+	}
 	if platform, ok := p.(Platform); ok {
 		execute, err := executorOf(platform)
 		if err != nil {
@@ -300,6 +304,9 @@ func (rt *runtime) parseManifest() (map[string]bool, error) {
 	if err := checkTaskManifest(rt.p, &m, declared); err != nil {
 		return nil, err
 	}
+	if declared[manifest.CapPlatformAnswer] && !implements[Answerer](rt.p) {
+		return nil, fmt.Errorf("%s requires Answerer", manifest.CapPlatformAnswer)
+	}
 	return declared, nil
 }
 
@@ -330,7 +337,7 @@ func (rt *runtime) resolveCapabilities(declared map[string]bool) error {
 		if declared != nil && !declared[c] {
 			continue
 		}
-		if c == manifest.CapPlatformMonitor && !platform {
+		if (c == manifest.CapPlatformMonitor || c == manifest.CapPlatformAnswer) && !platform {
 			return fmt.Errorf("%s requires Platform", c)
 		}
 		rt.capabilities = append(rt.capabilities, c)
