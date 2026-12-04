@@ -147,8 +147,10 @@ func (b *boot) buildIdentity() error {
 	// (conversion) and the account module (the protocols an account type
 	// can serve), ARCHITECTURE 6.6.
 	b.convChoices = converters.New(converters.Deps{DB: b.db, Registry: b.reg, Bus: b.cl.Bus, Notifier: b.ntf, Recorder: b.ntf, Holders: az})
-	if err := b.tasks.Register(b.convChoices.ReconcileTaskSpec()); err != nil {
-		return fmt.Errorf("converter choices task: %w", err)
+	for _, spec := range []core.TaskSpec{b.convChoices.ReconcileTaskSpec(), b.convChoices.HealthTaskSpec()} {
+		if err := b.tasks.Register(spec); err != nil {
+			return fmt.Errorf("converter task %s: %w", spec.Name, err)
+		}
 	}
 	b.settler.Authz = az
 	b.bill.Authz = az
