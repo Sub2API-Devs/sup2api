@@ -1,0 +1,15 @@
+{
+  "generateContentRequest": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Say hello."
+          }
+        ]
+      }
+    ],
+    "model": "models/upstream-model"
+  }
+}

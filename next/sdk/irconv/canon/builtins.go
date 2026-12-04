@@ -56,6 +56,15 @@ var builtinProtocols = map[string]*builtinProtocol{
 		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
+	// The token counting protocols (req_count.go, reply_count.go).
+	ProtocolAnthropicCount: {
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicCount,
+		reader: countReader(anthropicCountKey), writer: countWriter(anthropicCountKey), task: TaskCount,
+	},
+	ProtocolGeminiCount: {
+		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, build: buildGeminiCount,
+		reader: countReader(geminiCountKey), writer: countWriter(geminiCountKey), task: TaskCount,
+	},
 }
 
 func init() {
@@ -71,7 +80,7 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 	if err != nil {
 		return nil, nil, asRequestError(err)
 	}
-	c.Protocol = p.name
+	c.Protocol, c.Task = p.name, p.task
 	if p.endpoint {
 		c.Model, c.Stream = in.PathParams[ParamModel], p.stream
 	}
