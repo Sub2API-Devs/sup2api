@@ -144,8 +144,8 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 	if n != 18+2 || len(r.Pairs()) != n+2 { // conversations, counts, and the two image pairs
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
-	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&chatResponses{}) {
-		t.Errorf("chat -> responses is %T", c)
+	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&pairConverter{}) {
+		t.Errorf("chat -> responses is %T, want the IR pair", c)
 	}
 }
 

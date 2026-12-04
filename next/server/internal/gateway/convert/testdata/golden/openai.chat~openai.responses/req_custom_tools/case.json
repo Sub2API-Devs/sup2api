@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: the result of a call the conversation does not have becomes user text with an other loss (normalize pairTools); format type text, the default, is not written."
+}

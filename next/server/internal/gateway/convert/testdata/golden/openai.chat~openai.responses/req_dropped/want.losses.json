@@ -12,10 +12,7 @@
     "messages[0].name",
     "messages[1].content[0].cache_control",
     "messages[1].name",
-    "messages[2]",
     "messages[2].name",
-    "messages[2].refusal",
-    "messages[3].refusal",
     "modalities",
     "prediction",
     "presence_penalty",
@@ -23,11 +20,11 @@
     "seed",
     "stop",
     "stream_options.other",
+    "tools[0].cache_control",
+    "tools[0].function.extra",
     "top_logprobs"
   ],
   "tool": [
-    "function_call",
-    "tools[0].cache_control",
-    "tools[0].function.extra"
+    "function_call"
   ]
 }

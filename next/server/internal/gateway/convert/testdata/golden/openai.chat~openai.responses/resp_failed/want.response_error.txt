@@ -1,1 +1,1 @@
-unsupported_conversion: response.status: only completed or incomplete responses are converted
+upstream error 0 : upstream response failed

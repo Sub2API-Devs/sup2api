@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: the hand-written converter rejected an image in a system message; the IR writes it in a developer input message."
+}

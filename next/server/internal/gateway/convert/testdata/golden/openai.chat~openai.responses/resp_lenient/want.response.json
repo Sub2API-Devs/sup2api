@@ -35,7 +35,6 @@
           }
         ],
         "content": "Héllo world!",
-        "refusal": null,
         "role": "assistant",
         "tool_calls": [
           {
@@ -52,6 +51,7 @@
   ],
   "created": 0,
   "id": "r",
-  "model": "",
-  "object": "chat.completion"
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
 }

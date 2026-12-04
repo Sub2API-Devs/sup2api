@@ -3,5 +3,6 @@
     "model": "gpt-5",
     "stream": true
   },
-  "upstream": "recorded/openai.responses/error_midstream.stream.sse"
+  "upstream": "recorded/openai.responses/error_midstream.stream.sse",
+  "note": "P3b, hand-written converter -> IR: the error chunk carries type as well as code."
 }

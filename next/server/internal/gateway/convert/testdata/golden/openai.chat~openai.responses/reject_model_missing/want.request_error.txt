@@ -1,1 +1,1 @@
-unsupported_conversion: model: expected string
+unsupported_conversion: model: expected nonempty string
