@@ -56,8 +56,8 @@ export interface InboundOption {
 
 /**
  * The providers of the inbound side: the one in force, then the candidates,
- * then the owner when it is neither (switching to it drops the choice), each
- * once.
+ * then the owner when it is neither (shown, not selectable: it has no
+ * converter to switch to), each once.
  */
 export function inboundOptions(p: ProtocolInfo): InboundOption[] {
   const { active, candidates } = p.inbound
@@ -67,9 +67,10 @@ export function inboundOptions(p: ProtocolInfo): InboundOption[] {
     if (out.some((o) => o.provider === c.provider)) continue
     out.push({ provider: c.provider, version: c.version, state: 'inactive', reason: c.reason ?? '', selectable: !!c.can_activate })
   }
-  // The owner without a converter of its own can only take the side back from a choice.
+  // The owner giving no converter of the side is listed for the record only:
+  // the server switches a side to a provider that has a converter of it.
   if (p.owner && !out.some((o) => o.provider === p.owner)) {
-    out.push({ provider: p.owner, version: '', state: 'none', reason: '', selectable: p.inbound.choice.provider !== p.owner })
+    out.push({ provider: p.owner, version: '', state: 'none', reason: '', selectable: false })
   }
   return out
 }
