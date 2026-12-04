@@ -247,7 +247,7 @@ func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
 		{"gemini client, anthropic upstream", FormatGemini, FormatAnthropic, anthropic, 529, func(t *testing.T, j gjson.Result, _ http.Header) {
 			require.EqualValues(t, 529, j.Get("error.code").Int())
 			require.Equal(t, "Overloaded", j.Get("error.message").String())
-			require.Equal(t, "INTERNAL", j.Get("error.status").String())
+			require.Equal(t, "UNAVAILABLE", j.Get("error.status").String())
 		}},
 		{"anthropic client, openai upstream", FormatAnthropic, FormatOpenAI, openai, 404, func(t *testing.T, j gjson.Result, _ http.Header) {
 			require.Equal(t, "error", j.Get("type").String())

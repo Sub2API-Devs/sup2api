@@ -561,11 +561,20 @@ func TestReadStreamOnlyFraming(t *testing.T) {
 	if ans := collectResponses(t, "data: {\"type\":\"response.created\"}\n\n"); ans.broken == nil {
 		t.Fatalf("unfinished stream accepted: %+v", ans)
 	}
-	// A terminal event without a response object has no reply to take as
-	// it is: the protocol's writer writes the (empty) one the stream gave.
-	if ans := collectResponses(t, "event: response.completed\ndata: {}\n\n"); ans.broken != nil || ans.errBody != nil ||
-		gjson.GetBytes(ans.body, "object").String() != "response" || gjson.GetBytes(ans.body, "output.#").Int() != 0 {
+	// A terminal event without a response object, and no item before it:
+	// nothing to answer, a 502 the attempt fails with.
+	if ans := collectResponses(t, "event: response.completed\ndata: {}\n\n"); ans.status != http.StatusBadGateway ||
+		!strings.Contains(string(ans.errBody), "no response object") || ans.body != nil {
 		t.Fatalf("empty terminal: %+v %s", ans, ans.body)
+	}
+	// With items before it, the protocol's writer writes the reply.
+	in = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\n" +
+		"event: response.completed\ndata: {}\n\n"
+	if ans := collectResponses(t, in); ans.broken != nil || ans.errBody != nil ||
+		gjson.GetBytes(ans.body, "object").String() != "response" || gjson.GetBytes(ans.body, "output.0.content.0.text").String() != "hi" {
+		t.Fatalf("terminal without a response object after an item: %+v %s", ans, ans.body)
 	}
 }
 

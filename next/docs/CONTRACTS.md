@@ -10012,7 +10012,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 `collectStreamOnly` 用上游协议 Q 的出站侧 Reader 读流（`replyCollector`），得到 JSON 的办法有两种：
 
-1. Reader 实现 `convert.Verbatim`（`Reply() []byte`）时，直接用它保留的回复。内置的 Responses Reader 实现了它：终止事件的 `response` 对象原样返回，`output` 为空时用 `response.output_item.done` 的 `item` 按 `output_index` 补齐。原生客户端拿到的字节和上游发的一样，加密推理、条目 id、服务端工具条目都在。
+1. Reader 实现 `convert.Verbatim`（`Reply() []byte`）时，直接用它保留的回复。内置的 Responses Reader 实现了它：终止事件的 `response` 对象原样返回，`output` 为空时用 `response.output_item.done` 的 `item` 按 `output_index` 补齐。原生客户端拿到的字节和上游发的一样，加密推理、条目 id、服务端工具条目都在。终止事件没有 `response` 对象时：流里一个内容块都没有，按 502 `upstream terminal event carries no response object` 处理并换号（不回 200 空回复、不计费）；有内容块时由 Writer 写出回复。
 2. 否则由 Q 的入站侧 Writer 按 Reader 给出的事件写出非流式回复。任何有两侧的协议都能声明 `streamOnly`，不再限于 Responses 形状。
 
 错误事件仍按 §83.1 的规则识别（`streamErrorEvent` / `streamOnlyError`），把上游发来的原始错误对象交给插件的 `ClassifyError`（`resets_at` 等字段不丢）。只有 Reader 认得、事件名规则不认得的错误，按上游端点的 `errorFormat` 写成错误回答再交给插件。收集之后仍走普通非流式路径，用量按 Q 的 `usage.json` 规则从收集到的 JSON 读。
@@ -10022,7 +10022,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 范围：经 IR 的转换路由（`convert.Replier`），不论上游协议；任务提交端点不扣。过渡转换器没有 IR 事件，不在这里扣（它们读的 Responses 流由 §138 的 `holdStreamHead` 扣）。
 - 流式：用一个只读的探针 Reader 读回答的开头并留住字节，直到出现内容。出现内容后把字节放回，`forward` 用自己的 Reader 和 Writer 从头读。内容之前出现 `DeltaError`、或流在内容之前结束，就是这次尝试的上游错误回答。
 - 非流式：整个回答读完后先得到 IR 事件；有 `DeltaError`（不论是否可重试）就是上游错误回答，否则由 Writer 写出，结果留给 `forwardJSONConverted`，不转换第二次。
-- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游状态（没有或不在 400–599 时为 500）；正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
+- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由类型反推（`errorTypeStatus`）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
 - 行为变化：上游不是 Gemini 的转换路由（例如 OpenAI 客户端经 Anthropic 账号）以前在 200 之后才在流里报错，现在内容之前的错误事件或断流会换号；非流式回答里上游的非可重试错误以前回 502 `upstream response could not be converted`，现在按上游错误回答处理。
 
 ### 147.4 上游 HTTP 错误按客户端格式渲染（§14 的更新）
