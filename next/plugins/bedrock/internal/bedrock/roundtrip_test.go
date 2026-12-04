@@ -357,6 +357,8 @@ func claudeCodeBody(model string, stream bool) string {
 type executeCase struct {
 	name string
 	in   *pluginv1.ExecuteRequest
+	// answer is the upstream's answer of a case of the Converse branch.
+	answer pluginsdktest.Upstream
 }
 
 // executeCases are the plugin's standard inputs: every account type,
@@ -527,8 +529,8 @@ func TestExecuteLargeBody(t *testing.T) {
 	h := startPlugin(t, newTestPlugin(Endpoints{}))
 	body := largeBody(16 << 20)
 	for _, typ := range []string{TypeAPIKey, TypeSTS} {
-		up := execute(t, h, executeRequest(stored(typ, typeCreds[typ], settingsOf("us-west-2", "")), "claude-opus-4-7", true, string(body)))
-		want, err := invokeBody(body, "", "global.claude-opus-4-7")
+		up := execute(t, h, executeRequest(stored(typ, typeCreds[typ], settingsOf("us-west-2", "")), "anthropic.claude-opus-4-7", true, string(body)))
+		want, err := invokeBody(body, "", "global.anthropic.claude-opus-4-7")
 		if err != nil || !bytes.Equal(up.GetBody(), want) {
 			t.Fatalf("%s: relayed %d bytes, want %d (%v)", typ, len(up.GetBody()), len(want), err)
 		}
@@ -634,7 +636,7 @@ func TestFailureRoundTrip(t *testing.T) {
 	f := newFakeBedrock()
 	h := startPlugin(t, newTestPlugin(Endpoints{}))
 	acc := save(t, h, TypeAccessKey, akskCreds, settingsOf("us-west-2", ""))
-	a, ex := attempt(t, h, f, executeRequest(acc, testHaiku, false, `{"model":"claude-haiku-4-5","messages":[]}`))
+	a, ex := attempt(t, h, f, executeRequest(acc, testHaiku, false, `{"model":"`+testHaiku+`","messages":[]}`))
 	cls := refused(t, ex)
 	if e := gjson.GetBytes(ex.Failed.GetBody(), "error"); ex.Failed.GetStatus() != http.StatusBadRequest ||
 		e.Get("type").String() != "invalid_request_error" || e.Get("message").String() != "max_tokens: Field required" {

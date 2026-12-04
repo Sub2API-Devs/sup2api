@@ -61,7 +61,10 @@ func TestInvokeModelURLs(t *testing.T) {
 		{"ARN with a slash", "us-east-1", NoProfilePrefix, testARN, false, useast1 + "/model/" + arnSegment + "/invoke", testARN},
 		{"ARN, streamed", "us-east-1", NoProfilePrefix, testARN, true, useast1 + "/model/" + arnSegment + "/invoke-with-response-stream", testARN},
 		{"prefix setting keeps an ARN", "us-east-1", "us", testARN, false, useast1 + "/model/" + arnSegment + "/invoke", testARN},
-		{"id is one segment whatever it holds", "us-east-1", NoProfilePrefix, "my model/v1?x#y", false, useast1 + "/model/my%20model%2Fv1%3Fx%23y/invoke", "my model/v1?x#y"},
+		{"id is one segment whatever it holds", "us-east-1", NoProfilePrefix, "anthropic.my model/v1?x#y", false, useast1 + "/model/anthropic.my%20model%2Fv1%3Fx%23y/invoke", "anthropic.my model/v1?x#y"},
+		{"another vendor's model goes through Converse", "us-east-1", "us", "amazon.nova-pro-v1:0", false, useast1 + "/model/us.amazon.nova-pro-v1%3A0/converse", "us.amazon.nova-pro-v1:0"},
+		{"another vendor's model, streamed", "us-east-1", NoProfilePrefix, "meta.llama3-70b-instruct-v1:0", true,
+			useast1 + "/model/meta.llama3-70b-instruct-v1%3A0/converse-stream", "meta.llama3-70b-instruct-v1:0"},
 		{"surrounding space trimmed", "us-east-1", "apac", "  " + testHaiku + " ", false, useast1 + "/model/apac." + haikuSegment + "/invoke", "apac." + testHaiku},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

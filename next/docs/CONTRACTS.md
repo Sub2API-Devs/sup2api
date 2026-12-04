@@ -7752,7 +7752,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 - **openai**：账号设置 `organization`、`project` 非空时以 `OpenAI-Organization`、`OpenAI-Project` 发送并覆盖客户端带的（默认头，运营方的请求头覆盖仍可改）；留空时不写，客户端经 passHeaders 带来的头保持原样。写在 openai 插件的类型里（`standard.Set(..., standard.Field(...))`），不在 `openai` 预设里。WebSocket 握手同样带上。
 - **azure_openai**（`plugins/azure-openai/internal/azureopenai`）：两个类型都从 openai 预设出发；基础地址必填、无默认值，按填写的保存（2026-11-20 起；此前保存时去掉末尾的 `/openai/v1`、`/openai`），请求时末尾的 `/openai/v1` 或 `/openai` 当作版本段去掉一段再拼路由（§127；项目名恰好是 `openai` 的 Foundry 地址会因此少一段，与此前相同）；鉴权头 `api-key`，key 不限格式；不拉模型列表；没有 `openai.responses_ws`。类型自己的 `PassHeaders` 是 openai 平台的列表去掉 `openai-organization`、`openai-project`；保留预设的过滤字段 `service_tier`、`safety_identifier`（在运营方改写之后执行，§112.14）。经典类型的路径是 `/openai/deployments/<部署名>/…?api-version=<设置 api_version>`，部署名是映射后的模型，没有 `openai.responses`（这类账号的 `/v1/responses` 请求由核心转成 chat）。分类用 openai 预设的策略：404 `DeploymentNotFound` 原样回客户端，换号靠失败策略的重试规则（见上）。没有 `guardedSettings`，所以 own 级用户建这类账号需要 `account:relay`（§21.3.1）。
 - **vertex**：插件不联网，只描述上游请求和令牌请求。两个带密钥文件的类型声明 `"refresh": {}`；密钥文件由插件用 `encoding/json` 解析一次，检查和使用读同一份值；服务账号的断言用 `github.com/golang-jwt/jwt/v5` 以 RS256 签名（没有用 Google 的库：它没有只签断言、不发请求的公开接口，能单独签名的 `golang.org/x/oauth2/jws` 标着 Deprecated；见设计文档 16.10）。`token_uri` 只接受 `https://oauth2.googleapis.com/token`（请求由核心代发，粘贴的文件不能把它指到别处）：按解析后生效的值判断（键名不分大小写、重复的键取最后一个），这个值只检查，请求和断言的 `aud` 用常量。校验时归一化：项目取密钥文件里的、区域缺省 `global`；令牌缺失、不属于当前密钥（`token_for` 指纹不同）或读不出过期时间时去掉令牌并写 `expires_at: 1`，由 §48.3 第 5 条或下一轮扫描换第一枚令牌。没有可用令牌（没有或已过期）时 `BuildUpstream` 回 `FAILED_PRECONDITION`，换号、不惩罚。用户凭证类型的请求带 `x-goog-user-project`。令牌端点的回答：400 `invalid_grant` / `invalid_client`、401、403 是 `AUTH_REJECTED`，但 `invalid_grant` 的说明指向断言时间戳（节点时钟）时是 `TRANSIENT`。
-- **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。清单声明 `answer: "plugin"`，回答由插件的 `Answer` 写成 Anthropic 的 SSE 或 JSON（§151.6）。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
+- **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。清单声明 `answer: "plugin"`，回答由插件的 `Answer` 写成 Anthropic 的 SSE 或 JSON（§151.6）。不是 Claude 的模型改走 Converse（§152），对外仍是 `anthropic.messages`。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
 
 ## 110. 账号协议绑定、模型的协议限定、显式协议转换（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；设计与实现差异见 [DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)，升级手册见 `next/deploy/rollback/protocol-binding-release.md`）
 
@@ -10268,7 +10268,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 151.6 bedrock
 
-- 三个账号类型的清单都声明 `answer: "plugin"`，不升版本号。`Answer`（`plugins/bedrock/internal/bedrock/answer.go`）只有 InvokeModel 一支：
+- 三个账号类型的清单都声明 `answer: "plugin"`，不升版本号。`Answer`（`plugins/bedrock/internal/bedrock/answer.go`）按模型分两支，Converse 一支见 §152；InvokeModel 一支：
   - 流式（`application/vnd.amazon.eventstream`）：`awseventstream.NewChunkSSEReader` 解成 Anthropic SSE，经 `pluginsdk.HoldUntilContent` 写出。交回的 SSE 与此前核心解出的逐字节相同（`roundtrip_test.go`）。
   - 非流式：读完回答后一次提交、一次写出。
   - 上游非 2xx：按 `ClassifyError` 的规则分类，错误体用 `canon.ErrorBody` 渲染成 Anthropic 形状，随 `failed` 交回。
@@ -10289,3 +10289,77 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 ### 151.9 测试
 
 `gateway/answer_stream_test.go`（提交前失败换号、无分类的默认、提交后中断、客户端离开的两种策略、上游超时只切上游、空闲时限、背压、回答头清单、帧乱序、插件崩溃不冷却）、`gateway/answer_bedrock_test.go`、`gateway/plugin_time_limits_test.go`、`pluginanswer/session_test.go`、`plugin/grpcruntime/executestream_test.go`（真实插件进程）、`account/testanswer_test.go`；`plugins/bedrock/internal/bedrock/answer_test.go`、`roundtrip_test.go`；`sdk/irconv/canon/error_body_test.go`。E2E：`e2e/ac44_plugin_answer_test.go`（`answerlines` 测试插件 + mock 上游 `POST /lines`，脚本 `@error-first`、`@error-late`、`@cut`、`@hang-first`、`@hang-late`、`@flood`）。
+
+## 152. bedrock 插件：非 Claude 模型走 Converse（2026-12-04，讨论串 #25 总任务表 S8，设计 §PB.3；无迁移；清单只改 `description`，插件协议、Host API 不变）
+
+bedrock 的三个账号类型对平台仍只声明 `anthropic.messages`、`answer: "plugin"`。插件内部按**最终发给 Bedrock 的模型 id**（账号的模型映射和推理配置前缀都套用之后）选上游接口。
+
+### 152.1 模型路由
+
+`usesConverse(id)`（`internal/bedrock/model.go`），`BuildUpstream`、`BuildTestRequest` 和 `Answer` 都调它：
+
+| 顺序 | 条件 | 接口 |
+|---|---|---|
+| 1 | id 以 `arn:` 开头 | InvokeModel（从 ARN 看不出模型，保持原样） |
+| 2 | id 含 `anthropic.` | InvokeModel |
+| 3 | 其余 | Converse：`POST /model/{id}/converse`，流式 `/converse-stream` |
+
+- 清单的 19 个默认映射目标和所有 ARN 都判为 InvokeModel（`TestUsesConverse`）。
+- **行为变化**：不含 `anthropic.` 的非 ARN id 以前发给 InvokeModel（Bedrock 以 400/404 拒绝），现在发给 Converse。没有映射到 Bedrock id 的 Claude 名（如直接写 `claude-opus-4-7`）也属于这一类；这类 id 本来就不是合法的 Bedrock 模型 id。
+- `defaultModels`、`defaultModelMapping` 仍只有 Claude。其他模型由管理员在账号的模型列表和映射里添加（如 `nova-pro` → `amazon.nova-pro-v1:0`），并先按对外模型名配价格。
+
+### 152.2 请求：Messages → Converse
+
+`converseBody`（`converse_request.go`）：用 SDK 内置的 Anthropic 入站侧（`irconv.BuiltinInbound("anthropic.messages")`）把请求解析成 IR，再由插件写成 Converse 请求。
+
+| Messages | Converse |
+|---|---|
+| `system`、对话里的 system/developer 消息 | `system[{text}]` |
+| `messages` | `messages[{role, content}]`；`tool_result` 并入 user 消息；相邻同角色的消息合并；空白文本块不发 |
+| 图片、文档（base64） | `image{format, source.bytes}`（png、jpeg、gif、webp）、`document{format, name, source.bytes}`（pdf、txt、csv、html、md、doc、docx、xls、xlsx）。文档名只留字母、数字、空格、连字符和括号；没有名字时用 `document-N` |
+| `tool_use` / `tool_result` | `toolUse{toolUseId, name, input}` / `toolResult{toolUseId, content, status}`（`status: "error"` 只发给 Nova） |
+| `tools`（函数工具） | `toolConfig.tools[{toolSpec}]`；没有 schema 或 schema 为空时用 `{"type":"object"}` |
+| `tool_choice` any / tool | `toolChoice{any}` / `{tool{name}}`；auto 不写（默认）；none 时不发 `toolConfig` |
+| `max_tokens`、`temperature`、`top_p`、`stop_sequences` | `inferenceConfig` |
+| `top_k` | `additionalModelRequestFields`，按厂商：Nova `{inferenceConfig:{topK}}`、Mistral `{top_k}`、Cohere `{k}`；其他厂商不发 |
+| `thinking` | 只有 Nova 2（id 含 `nova-2-`）：`additionalModelRequestFields.reasoningConfig{type:"enabled", maxReasoningEffort}`，按 IR 的档位取 low/medium/high；high 时不发 temperature、topP、topK、maxTokens（Nova 2 不接受）。其他模型忽略 |
+| `cache_control` | 只有 Nova：在带标记的块后插 `{cachePoint:{type:"default"}}`（system 和 messages；工具上的标记不发）。不带 ttl |
+| `output_config.format`（json_schema） | `outputConfig.textFormat`（schema 以 JSON 字符串传） |
+| thinking 历史块 | 不回放 |
+| `metadata`、`anthropic-beta` 头及其他 Anthropic 专有字段 | 不发 |
+
+以下请求在发出之前就以 400 `invalid_request_error`（Anthropic 形状，`RETURN_TO_CLIENT`，不影响账号）返回，文字指出位置：
+
+- **URL 形式的图片和文档**。插件不抓取：让客户端指定核心去访问的地址是 SSRF 面。（file id 形式的文档在内置解析器里就被丢掉，不到这一步。）
+- Converse 没有对应格式的图片或文档类型。
+- 非函数工具（`web_search`、`bash` 等 Anthropic 服务端工具）。
+- 内置解析器认为不合法的 Messages 请求。
+
+### 152.3 回答：Converse → Messages
+
+`converseReply`（`converse_answer.go`）把 Converse 的回答变成 IR 事件，由同一个内置入站侧的 writer 写成 Anthropic SSE 或 JSON，所以交回的字节与核心自己的 Anthropic writer 同源。
+
+- 流式：`awseventstream.Decoder` 解帧，按 `:event-type` 读 `messageStart`、`contentBlockStart`、`contentBlockDelta`、`contentBlockStop`、`messageStop`、`metadata`。文本和推理块没有 start 事件，在第一个 delta 前补。`messageStop` 之后等 `metadata` 的用量再结束。
+- 非流式：`output.message.content` 按同一映射一次写出。客户端要流式而上游给了 JSON 时仍写成 SSE。
+- `stopReason`：`end_turn` → `end_turn`；`tool_use` → `tool_use`；`max_tokens` → `max_tokens`；`model_context_window_exceeded` 同名；`guardrail_intervened`、`content_filtered` → `refusal`；`stop_sequence`、`malformed_*` 和不认识的值 → `end_turn`（Converse 不给出命中的停止序列）。
+- 回答的 `model` 是请求里的模型名；`id` 是 `msg_` 加请求 id（Converse 的回答没有 id）。
+- 提交点与 InvokeModel 一支相同（`HoldUntilContent`）：第一个内容之前的异常帧不提交，按状态走 `ClassifyError` 的规则；之后的异常帧和传输中断以 Anthropic `error` 事件结束。没有 `messageStop` 就结束的流按中断处理。
+- 流内异常帧的状态：`throttlingException` 429、`validationException` 400、`internalServerException` 500、`modelStreamErrorException` 500、`serviceUnavailableException` 529；错误类型用 Anthropic 的词。
+- 上游非 2xx：与 InvokeModel 一支同一段代码。
+
+### 152.4 用量
+
+Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt caching”：`total input tokens = inputTokens + cacheReadInputTokens + cacheWriteInputTokens`），与 Anthropic 的口径相同。交回的 Anthropic `usage`：
+
+| Converse | Anthropic |
+|---|---|
+| `inputTokens` | `input_tokens` |
+| `cacheReadInputTokens` | `cache_read_input_tokens` |
+| `cacheWriteInputTokens` | `cache_creation_input_tokens`；`cacheDetails` 里 `ttl: "1h"` 的部分记 1 小时档，其余记 5 分钟档 |
+| `outputTokens` | `output_tokens`（含推理） |
+
+核心按 `anthropic.messages` 的规则从这份回答里读用量计费。
+
+### 152.5 测试
+
+`converse_test.go`：路由表、请求 golden（`testdata/converse/*.request.json` → `*.converse.json`，Nova、Nova 2 高档推理、Llama、Mistral）、回答 golden（`answer.stream.events` → `answer.stream.sse`，`answer.body.json` → `answer.body.messages.json`；`go test -update` 重写）、用量表、停止原因、异常帧与中断、拒绝的请求。`conformance_test.go` 对 Converse 的六个用例跑 `answer=plugin` 的检查。**没有用真实 AWS 账号验证过**，字段以 AWS 官方 API 文档为准。
