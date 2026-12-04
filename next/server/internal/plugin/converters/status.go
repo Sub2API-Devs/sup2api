@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
@@ -19,16 +20,21 @@ import (
 // (design #25 §H.3): decided by convert.Select, as Bind decides it on a
 // node, but from what the database says the plugins declare and from the
 // choices as stored. So every node answers the same, and a plugin that is
-// disabled or not loaded here is still listed.
+// disabled or not loaded here is still listed. Who owns a protocol and
+// whether a choice waits for its provider (convert.Choice.Standby) are
+// read from the database on a node as well (Refresh), never from what the
+// node runs.
 
-// pluginRow is a plugin with the converters its version in use declares.
+// pluginRow is a plugin with what its version in use declares: its
+// converters and its platforms.
 type pluginRow struct {
 	Key        string          `gorm:"column:key"`
 	Status     string          `gorm:"column:status"`
 	Version    string          `gorm:"column:version"`
 	Converters json.RawMessage `gorm:"column:converters"`
-	// platforms are the platforms the plugin declares, set on a plugin
-	// about to be installed only (statusWith).
+	Platforms  json.RawMessage `gorm:"column:platforms"`
+	// platforms are the ids of the platforms the plugin declares, set on
+	// a plugin about to be installed only (Offers).
 	platforms []string `gorm:"-"`
 }
 
@@ -46,14 +52,86 @@ func (p pluginRow) declaredConverters() []declared {
 	return list
 }
 
-// providerPlugins reads every plugin declaring converters in its version
-// in use (the active one, else the one being rolled out), by key.
-func providerPlugins(db *gorm.DB) *gorm.DB {
+// owned are the ids of the platforms the version declares: the plugin
+// owns their protocols.
+func (p pluginRow) owned() []string {
+	var declared []struct {
+		ID string `json:"id"`
+	}
+	if len(p.Platforms) > 0 {
+		_ = json.Unmarshal(p.Platforms, &declared)
+	}
+	out := p.platforms
+	for _, pl := range declared {
+		out = append(out, pl.ID)
+	}
+	return out
+}
+
+// pluginRows reads every installed plugin with what its version in use
+// declares (the active one, else the one being rolled out), by key.
+func pluginRows(db *gorm.DB) *gorm.DB {
 	return db.Table("plugins AS p").
-		Select("p.key, p.status, v.version, v.manifest -> 'converters' AS converters").
+		Select("p.key, p.status, v.version, v.manifest -> 'converters' AS converters, v.manifest -> 'platforms' AS platforms").
 		Joins("JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = COALESCE(p.active_version, p.desired_version)").
-		Where("jsonb_typeof(v.manifest -> 'converters') = 'array'").
 		Order("p.key")
+}
+
+// cluster is what the database says of the plugins: the one thing every
+// node decides from, whatever it runs itself.
+type cluster []pluginRow
+
+// readCluster reads the cluster through db.
+func readCluster(db *gorm.DB) (cluster, error) {
+	var rows cluster
+	return rows, pluginRows(db).Find(&rows).Error
+}
+
+// builtinPlatforms are the ids of the core's platforms.
+var builtinPlatforms = sync.OnceValue(func() map[string]bool {
+	out := map[string]bool{}
+	for _, p := range platforms.Builtin() {
+		out[p.ID] = true
+	}
+	return out
+})
+
+// owners maps the id of every platform a plugin declares to that plugin.
+// A protocol is its platform's ("<platform>.<name>"), so whoever declares
+// the platform owns it (design #25 §D.3). An installed plugin owns its
+// platforms whatever its status: one that is disabled gives no converter,
+// and still nobody takes its place unasked (rule 7). The first by key wins
+// a platform two declare, which installing refuses.
+func (c cluster) owners() map[string]string {
+	out := map[string]string{}
+	for _, p := range c {
+		for _, id := range p.owned() {
+			if _, taken := out[id]; !taken {
+				out[id] = p.Key
+			}
+		}
+	}
+	return out
+}
+
+// standby reports whether a choice of plugin key waits: the choice is in
+// effect only while the plugin is enabled (design #25 §D.3, T10b).
+func (c cluster) standby(key string) bool {
+	i := slices.IndexFunc(c, func(p pluginRow) bool { return p.Key == key })
+	return i < 0 || c[i].Status != statusEnabled
+}
+
+// ownerOf returns who owns a protocol: the core for a protocol of its
+// platforms, else the plugin owners gives its platform to.
+func ownerOf(owners map[string]string) func(protocol string) (string, bool) {
+	return func(protocol string) (string, bool) {
+		id := canon.PlatformOf(protocol)
+		if builtinPlatforms()[id] {
+			return convert.ProviderCore, true
+		}
+		o, ok := owners[id]
+		return o, ok
+	}
 }
 
 // unit is the declared converter of plugin p as convert.Select takes it.
@@ -96,23 +174,24 @@ func (s *Service) Status(ctx context.Context) ([]convert.SideStatus, error) {
 }
 
 // selection reads what convert.Select decides from: the core's units and
-// those the running plugins declare, the stored choices and the owners of
-// the current generation. off are the sides of the plugins that do not
-// run. extra, a plugin about to be installed, owns the protocols of its
-// platforms.
+// those the running plugins declare, the stored choices and the owners the
+// database tells. off are the sides of the plugins that do not run. extra,
+// a plugin about to be installed, owns the protocols of its platforms.
 func (s *Service) selection(ctx context.Context, extra *pluginRow) (sel convert.Selection, off []convert.Candidate, err error) {
-	var rows []pluginRow
-	if err := providerPlugins(store.G(ctx, s.d.DB.Gorm)).Find(&rows).Error; err != nil {
+	db := store.G(ctx, s.d.DB.Gorm)
+	rows, err := readCluster(db)
+	if err != nil {
 		return sel, nil, err
 	}
 	choices, err := s.List(ctx)
 	if err != nil {
 		return sel, nil, err
 	}
-	sel = convert.Selection{Units: convert.Builtin(), Owner: s.owner(extra)}
-	for _, c := range choices {
-		sel.Choices = append(sel.Choices, c.Choice)
+	all := rows
+	if extra != nil {
+		all = append(slices.Clone(rows), *extra)
 	}
+	sel = convert.Selection{Units: convert.Builtin(), Owner: ownerOf(all.owners()), Choices: rows.choices(choices)}
 	for _, p := range rows {
 		for _, d := range p.declaredConverters() {
 			reason := s.refused(p.Key)
@@ -124,6 +203,17 @@ func (s *Service) selection(ctx context.Context, extra *pluginRow) (sel convert.
 		}
 	}
 	return sel, off, nil
+}
+
+// choices are the stored choices as convert.Select takes them: one whose
+// provider is not enabled waits.
+func (c cluster) choices(stored []Choice) []convert.Choice {
+	out := make([]convert.Choice, len(stored))
+	for i, r := range stored {
+		out[i] = r.Choice
+		out[i].Standby = c.standby(r.Provider)
+	}
+	return out
 }
 
 // candidates are the sides d declares for a plugin whose converters are
@@ -150,23 +240,4 @@ func sideOf(sides *[]convert.SideStatus, protocol string, side convert.Side, own
 		i = len(*sides) - 1
 	}
 	return &(*sides)[i]
-}
-
-// owner returns who owns a protocol in the current generation; with
-// extra, a plugin about to be installed, the protocols of the platforms it
-// declares are its own.
-func (s *Service) owner(extra *pluginRow) func(protocol string) (string, bool) {
-	var g core.Generation
-	if s.d.Registry != nil {
-		g = s.d.Registry.Current()
-	}
-	return func(protocol string) (string, bool) {
-		if o, ok := ownerOf(g, protocol); ok {
-			return o, true
-		}
-		if extra != nil && slices.ContainsFunc(extra.platforms, func(id string) bool { return strings.HasPrefix(protocol, id+".") }) {
-			return extra.Key, true
-		}
-		return "", false
-	}
 }

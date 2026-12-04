@@ -1,6 +1,7 @@
 package converters
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -21,12 +22,15 @@ import (
 //     effect (NoteInactive);
 //   - converter_reverted: a side went back to its owner (Reconcile);
 //   - converter_unhealthy: a plugin's converter keeps failing
-//     (NoteUnhealthy), once a day for a converter.
+//     (NoteUnhealthy), once a day for a converter; or a node does not
+//     serve the converter of an enabled plugin an administrator chose, so
+//     the owner's stands in there (NoteAbsent), once a day for a protocol
+//     and node.
 //
 // They go to the users holding plugin:manage over every channel that takes
-// e-mail addresses; with no such channel or no such user they are kept for
-// the console's record only. A notification that cannot be sent never
-// fails what caused it.
+// e-mail addresses; with no such channel or no such user, or when they
+// cannot be queued, they are kept for the console's record only. A
+// notification that cannot be sent never fails what caused it.
 
 // A converter is unhealthy when, within an hour, it failed at least
 // UnhealthyFailures times and in at least UnhealthyRatio of its calls
@@ -113,16 +117,39 @@ func (s *Service) NoteUnhealthy(ctx context.Context, p convert.Provider, failure
 	return true
 }
 
+// NoteAbsent tells the administrators that this node does not serve the
+// inbound converter of protocol they chose of plugin, which is enabled:
+// the node has not loaded the plugin or its process died, and the owner's
+// converter stands in there meanwhile.
+func (s *Service) NoteAbsent(ctx context.Context, protocol, plugin string) {
+	node := cmp.Or(s.d.Node, "-")
+	s.announce(ctx, core.Notification{
+		Kind: core.NotificationKindConverterUnhealthy, Severity: core.SeverityWarning,
+		Subject: fmt.Sprintf("Converter of %s by plugin %s is not running on node %s / 节点 %s 上插件 %s 的 %s 转换器没有运行", protocol, plugin, node, node, plugin, protocol),
+		Body: fmt.Sprintf("Plugin %s was chosen to parse %s and is enabled, but node %s does not serve its converter (the plugin is not loaded there, or its process died). "+
+			"The protocol owner's converter is used on that node meanwhile.\n\n"+
+			"插件 %s 被选为 %s 的入站转换器并且已启用，但节点 %s 上没有它的转换器（插件没有加载，或进程已退出）。这个节点暂时改用协议所有者的转换器。\n",
+			plugin, protocol, node, plugin, protocol, node),
+		DedupeKey:     strings.Join([]string{core.NotificationKindConverterUnhealthy, "absent", node, protocol}, ":"),
+		DedupeSeconds: unhealthyEvery,
+	})
+}
+
 // announce sends n to the plugin administrators, or keeps it for the
-// record when nobody can be sent it. Best effort.
+// record when nobody can be sent it or it cannot be queued. Best effort.
 func (s *Service) announce(ctx context.Context, n core.Notification) {
 	ctx = context.WithoutCancel(ctx)
 	sent, err := s.send(ctx, n)
-	if err == nil && !sent && s.d.Recorder != nil {
-		_, err = s.d.Recorder.RecordNotification(ctx, core.NotificationSourceCore, n)
-	}
+	reason := ""
 	if err != nil {
 		slog.WarnContext(ctx, "converters: notification not sent", "kind", n.Kind, "err", err)
+		reason = "the notification could not be queued: " + err.Error()
+	}
+	if (sent && err == nil) || s.d.Recorder == nil {
+		return
+	}
+	if _, err := s.d.Recorder.RecordNotification(ctx, core.NotificationSourceCore, n, reason); err != nil {
+		slog.WarnContext(ctx, "converters: notification not recorded", "kind", n.Kind, "err", err)
 	}
 }
 

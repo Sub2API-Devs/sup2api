@@ -105,7 +105,11 @@ func (s *Service) Offers(ctx context.Context, plugin, version string, m *manifes
 	for _, p := range m.Platforms {
 		extra.platforms = append(extra.platforms, p.ID)
 	}
-	owner := s.owner(extra)
+	sel, _, err := s.selection(ctx, extra)
+	if err != nil {
+		return nil, err
+	}
+	owner := sel.Owner
 	out := []Offer{}
 	for _, c := range m.Converters {
 		for _, side := range declaredSides(c.Inbound, c.Outbound) {

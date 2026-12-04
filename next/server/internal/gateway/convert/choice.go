@@ -15,10 +15,12 @@ import (
 //
 //   - the outbound side is the owner's, always;
 //   - the inbound side is the owner's, unless a Choice hands it to another
-//     provider: then it is that provider's, and nobody's while that
-//     provider gives none (it is starting or has stopped). No other
-//     provider stands in, the owner included: a node that has not loaded
-//     the chosen plugin yet must not parse differently from one that has;
+//     provider: then it is that provider's while its plugin is enabled and
+//     gives the converter. While it is not enabled (Choice.Standby: just
+//     installed, being upgraded, failed to start) or gives none here (this
+//     node has not loaded it, or its process died) the owner stands in
+//     (SideStatus.Fallback): a side that converts comes before every node
+//     converting alike. No provider but the owner ever stands in;
 //   - with no choice and no converter of the owner the side is nobody's:
 //     what other plugins brought waits for an administrator.
 
@@ -29,6 +31,9 @@ type Choice struct {
 	Side     Side
 	// Provider is the key of the plugin whose converter is in effect.
 	Provider string
+	// Standby: the provider is not enabled in the database, so the choice
+	// waits and the owner provides meanwhile.
+	Standby bool
 }
 
 // CandidateState is what a provider's converter of a side is.
@@ -58,6 +63,20 @@ const (
 	ReasonOutboundNotReplaceable = "outbound_not_replaceable"
 	// ReasonDuplicate: the provider gave the side twice; neither counts.
 	ReasonDuplicate = "duplicate"
+	// ReasonChosenNotEnabled: an administrator chose this one, and it
+	// waits for its plugin to be enabled (Choice.Standby).
+	ReasonChosenNotEnabled = "chosen_not_enabled"
+)
+
+// Why the owner stands in for the chosen provider (SideStatus.Fallback).
+const (
+	// FallbackNotEnabled: the chosen plugin is not enabled in the database;
+	// the same on every node.
+	FallbackNotEnabled = "chosen_not_enabled"
+	// FallbackNotLoaded: the chosen plugin is enabled but gives no
+	// converter where the decision is made: a node that has not loaded it,
+	// or whose process of it died.
+	FallbackNotLoaded = "chosen_not_loaded"
 )
 
 // Candidate is one provider's converter of a side.
@@ -77,6 +96,10 @@ type SideStatus struct {
 	Chosen string
 	// Active is the provider in effect, "" when the side is nobody's.
 	Active string
+	// Fallback is why Chosen is not the one in effect (Fallback*), "" when
+	// it is or nobody is chosen. The owner provides then, if it gives a
+	// converter.
+	Fallback string
 	// Candidates are the converters given, by provider.
 	Candidates []Candidate
 }
@@ -128,10 +151,10 @@ func Select(sel Selection) ([]Unit, []SideStatus) {
 			given[k] = append(given[k], one)
 		}
 	}
-	chosen := map[key]string{}
+	chosen := map[key]Choice{}
 	for _, c := range sel.Choices {
 		if c.Side.Replaceable() {
-			chosen[key{c.Protocol, c.Side}] = c.Provider
+			chosen[key{c.Protocol, c.Side}] = c
 		}
 	}
 	keys := make([]key, 0, len(given))
@@ -150,10 +173,11 @@ func Select(sel Selection) ([]Unit, []SideStatus) {
 			owner, _ = sel.Owner(k.protocol)
 		}
 		st := SideStatus{Protocol: k.protocol, Side: k.side, Owner: owner}
-		if c := chosen[k]; c != owner {
-			st.Chosen = c
+		c := chosen[k]
+		if c.Provider != owner {
+			st.Chosen = c.Provider
 		}
-		active, ok := st.decide(given[k])
+		active, ok := st.decide(given[k], c.Standby)
 		if ok {
 			active.Owner = owner
 			units = append(units, active)
@@ -163,12 +187,19 @@ func Select(sel Selection) ([]Unit, []SideStatus) {
 	return append(units, legacy...), status
 }
 
-// decide fills Active and Candidates from the units given for the side and
-// returns the unit in effect.
-func (st *SideStatus) decide(given []Unit) (Unit, bool) {
+// decide fills Active, Fallback and Candidates from the units given for
+// the side and returns the unit in effect. standby: the choice waits for
+// its provider to be enabled.
+func (st *SideStatus) decide(given []Unit, standby bool) (Unit, bool) {
 	slices.SortStableFunc(given, func(a, b Unit) int { return cmp.Compare(a.Plugin, b.Plugin) })
 	want, state := st.Owner, StateOwner
-	if st.Chosen != "" {
+	switch {
+	case st.Chosen == "":
+	case standby:
+		st.Fallback = FallbackNotEnabled
+	case !givenOnce(given, st.Chosen):
+		st.Fallback = FallbackNotLoaded
+	default:
 		want, state = st.Chosen, StateReplaced
 	}
 	var active Unit
@@ -184,18 +215,32 @@ func (st *SideStatus) decide(given []Unit) (Unit, bool) {
 		case u.Plugin == want && want != "":
 			c.State, st.Active, active = state, u.Plugin, u
 		default:
-			c.Reason = st.inactive(given)
+			c.Reason = st.inactive(given, u.Plugin)
 		}
 		st.Candidates = append(st.Candidates, c)
 	}
 	return active, st.Active != ""
 }
 
-// inactive is why a converter that is not the wanted one is not in effect.
-func (st *SideStatus) inactive(given []Unit) string {
+// givenOnce reports whether plugin gave exactly one unit of given.
+func givenOnce(given []Unit, plugin string) bool {
+	n := 0
+	for _, u := range given {
+		if u.Plugin == plugin {
+			n++
+		}
+	}
+	return n == 1
+}
+
+// inactive is why the converter of plugin, which is not the wanted one, is
+// not in effect.
+func (st *SideStatus) inactive(given []Unit, plugin string) string {
 	switch {
 	case !st.Side.Replaceable():
 		return ReasonOutboundNotReplaceable
+	case st.Chosen == plugin:
+		return ReasonChosenNotEnabled
 	case st.Chosen != "":
 		return ReasonNotChosen
 	case st.Owner != "" && slices.ContainsFunc(given, func(u Unit) bool { return u.Plugin == st.Owner }):

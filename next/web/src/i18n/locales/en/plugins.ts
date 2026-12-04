@@ -597,6 +597,7 @@ export default {
       owner_kept: 'The existing converter was kept at install time',
       owner_gone: 'The owner is uninstalled; it can be turned on by hand',
       not_chosen: 'Not chosen as the provider of this side',
+      chosen_not_enabled: 'Chosen; in force once the plugin is enabled. The owner provides meanwhile',
       duplicate: 'Another candidate already provides this side',
       plugin_disabled: 'The plugin is disabled',
       outbound_not_replaceable: 'Only the owner provides the outbound side; it cannot be replaced',
