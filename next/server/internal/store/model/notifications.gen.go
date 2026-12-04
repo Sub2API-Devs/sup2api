@@ -25,6 +25,7 @@ type Notification struct {
 	CreatedAt     time.Time     `gorm:"column:created_at;default:(-);autoCreateTime:false"` // timestamp with time zone default now()
 	SentAt        *time.Time    `gorm:"column:sent_at"`                                     // timestamp with time zone
 	Provider      *string       `gorm:"column:provider"`                                    // character varying(64)
+	Kind          string        `gorm:"column:kind;default:(-)"`                            // character varying(40) default ''::character varying
 }
 
 // TableName implements gorm's schema.Tabler.
