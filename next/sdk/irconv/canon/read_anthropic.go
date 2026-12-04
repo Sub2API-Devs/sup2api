@@ -104,6 +104,10 @@ func newAnthropicReader(respOpts) eventReader {
 }
 
 func (r *anthropicReader) JSON(body []byte) (*Msg, error) {
+	if e, ok := errorPayload(body); ok {
+		// {"type": "error", "error": {...}} with a 200
+		return nil, &e
+	}
 	var m anthropicMessageJSON
 	if err := decodeUpstream(body, &m, "anthropic message"); err != nil {
 		return nil, err
