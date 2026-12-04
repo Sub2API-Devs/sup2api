@@ -385,3 +385,63 @@ func TestResponsesToChat(t *testing.T) {
 	})
 	expectLosses(t, lost, "other:reasoning.summary", "reasoning:input[6]", "other:input[5].output[1]")
 }
+
+// TestChatToResponses pins what the pair does since it went through the IR
+// (CONTRACTS §83.2): the system prompt, json_object, legacy functions and
+// the OpenAI members both APIs share.
+func TestChatToResponses(t *testing.T) {
+	msgs := `[{"role": "system", "content": "A"}, {"role": "developer", "content": [{"type": "text", "text": "B"}]},
+		{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, {"role": "system", "content": "C"}, {"role": "user", "content": "go"}]`
+	j, _, lost := mustConvert(t, pChat, pResponses, `{"model": "m", "stream": true, "messages": `+msgs+`,
+		"moderation": {"enabled": true}, "prompt_cache_options": {"mode": "explicit"},
+		"stream_options": {"include_usage": true, "include_obfuscation": false}}`, Options{})
+	expectJSON(t, j, map[string]string{
+		"instructions": "A\n\nB", "input.#": "4", "input.2.role": "developer", "input.2.content.0.text": "C",
+		"moderation.enabled": "true", "prompt_cache_options.mode": "explicit", "stream_options.include_obfuscation": "false",
+	})
+	expectLosses(t, lost)
+
+	// json_object: the upstream looks for "json" in the input messages only.
+	j, _, _ = mustConvert(t, pChat, pResponses, `{"model": "m", "response_format": {"type": "json_object"}, "messages": `+msgs+`}`, Options{})
+	expectJSON(t, j, map[string]string{"!instructions": "", "input.#": "6", "input.0.role": "developer", "input.0.content.0.text": "A", "input.1.role": "developer"})
+
+	// Legacy function calling answers with one call.
+	j, _, _ = mustConvert(t, pChat, pResponses, `{"model": "m", "functions": [{"name": "f"}], "messages": [{"role": "user", "content": "hi"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"parallel_tool_calls": "false"})
+}
+
+func TestToResponsesJSONObjectSystem(t *testing.T) {
+	j, _, _ := mustConvert(t, "gemini.generate", pResponses, `{"systemInstruction": {"parts": [{"text": "Reply in JSON."}]},
+		"generationConfig": {"responseMimeType": "application/json"}, "contents": [{"role": "user", "parts": [{"text": "Two colors."}]}]}`, Options{Model: "m"})
+	expectJSON(t, j, map[string]string{"!instructions": "", "input.0.role": "developer", "input.0.content.0.text": "Reply in JSON.", "text.format.type": "json_object"})
+}
+
+// TestNothingLeftToConvert: what cannot be converted is left out, and a
+// conversation with nothing left is no request (an upstream would answer
+// something else, or refuse it).
+func TestNothingLeftToConvert(t *testing.T) {
+	for _, to := range []string{pResponses, pAnthropic, "gemini.generate"} {
+		_, _, _, err := canonConvert(t, pChat, to, `{"model": "m", "messages": [{"role": "user", "content": [{"type": "video"}]}]}`, Options{})
+		var re *RequestError
+		if !errors.As(err, &re) || !strings.Contains(err.Error(), "nothing of the conversation") {
+			t.Errorf("chat -> %s: %v, want a RequestError", to, err)
+		}
+	}
+}
+
+// TestOpenAICallArguments: an OpenAI upstream takes the arguments of a call
+// as a JSON text: empty ones become {}, invalid ones {} with a tool loss.
+func TestOpenAICallArguments(t *testing.T) {
+	body := `{"model": "m", "tools": [{"type": "function", "function": {"name": "f"}}], "messages": [{"role": "user", "content": "x"},
+		{"role": "assistant", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "f", "arguments": "{\"a\":"}},
+			{"id": "b", "type": "function", "function": {"name": "f", "arguments": ""}}]},
+		{"role": "tool", "tool_call_id": "a", "content": "r"}, {"role": "tool", "tool_call_id": "b", "content": "r"}]}`
+	j, _, lost := mustConvert(t, pChat, pResponses, body, Options{})
+	expectJSON(t, j, map[string]string{"input.1.arguments": "{}", "input.2.arguments": "{}"})
+	expectLosses(t, lost, "tool:messages[1].tool_calls[0].arguments")
+
+	j, _, lost = mustConvert(t, pResponses, pChat, `{"model": "m", "tools": [{"type": "function", "name": "f"}], "input": [{"role": "user", "content": "x"},
+		{"type": "function_call", "call_id": "a", "name": "f", "arguments": ""}, {"type": "function_call_output", "call_id": "a", "output": "r"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"messages.1.tool_calls.0.function.arguments": "{}"})
+	expectLosses(t, lost)
+}

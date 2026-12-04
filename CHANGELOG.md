@@ -13,6 +13,21 @@
 - **插件契约（只加不改）**：IR 线格式升到 `1.1`，新增任务类型、嵌入选项与嵌入块、计数应答标记、生图选项、图片部件的角色、改写后的提示词。按旧 SDK（IR 1.0）构建的转换器插件照常工作：协商到 1.0 后看不到新字段，普通对话请求不产生新的损失。
 - **内部**：转换注册表按任务类型和能力配对（嵌入只配嵌入，生图入站侧只配能出图的出站侧）。现有的协议转换行为不变；嵌入、计数、生图转换器在后续块加入。
 
+#### chat → responses 经 IR，手写转换器删除（讨论串 #26 P3b；CONTRACTS §83.2，CONVERT-MATRIX §9.9）
+
+- `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：
+  - 以前 400 的托管工具、未知调用或部件、音频部件，现在丢掉并记损失，由账号的丢失策略决定；丢完后对话为空时仍是 400。
+  - 历史按 normalize 规则整形：没回答的调用、找不到调用的结果、超长调用 id 不再被上游 400。
+  - 请求推理时另要 `summary: "auto"`，客户端能收到 `reasoning_content`。
+  - 上游回答 `failed` / `cancelled` 是上游错误；流被切断时以错误块结束，不再静默结束。
+- 对其他转换对也生效：
+  - 到 `openai.responses` 的请求在 `json_object` 时把系统提示留在 input（developer 角色），Gemini、Anthropic 客户端的 JSON 模式不再被上游 400。
+  - 对话中间的 system 消息写成 developer 角色。
+  - `moderation`、`prompt_cache_options`、`stream_options.include_obfuscation` 在 chat 与 responses 之间原样带。
+  - Responses 上游回 `cancelled` 等非完成状态时报上游错误，不再当成空回答。
+  - 丢掉不能转换的部分后对话为空的请求一律 400。
+  - 到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不合法的写成 `{}` 并记 tool 损失。
+
 #### 修复：插件转换器在请求阶段失败时的回答；Responses 被切断的项（讨论串 #25 t257；CONTRACTS §150.4、§150.2）
 
 - 组内能接这次请求的账号都要经插件转换器、而转换器在解析或构造时失败（含超过 `converter_call_timeout_ms`）时，客户端收到 502 `converter_failed`。此前在调度收尾时被当成账号问题，回 503 `no_available_account`，Anthropic 客户端看到的是 529 `overloaded_error`，会白白重试。

@@ -5693,57 +5693,25 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ### 83.2 `openai.chat → openai.responses` 转换器
 
-`gateway/convert/openai_chat_responses.go`，在 `convert.Default()` 里注册，自己实现（protocol-codec 里的 `ChatCompletionsToResponses` 会静默丢字段、强制 `stream:true`、补 `include`，不复用）。
+**2026-12-04 更新（讨论串 #26 P3b）：手写转换器 `gateway/convert/openai_chat_responses.go` 已删除，这一对经 IR，由 chat 的入站侧和 responses 的出站侧组装（CONVERT-MATRIX §4），等级仍是 good。**字段映射、损失类别和拒绝条件与其他经 IR 的对一样，见 CONVERT-MATRIX §2.2、§9；系统提示、`json_object`、旧式 functions 的规则见 CONVERT-MATRIX §9.9。原来的宽松原则（有等价就转、丢了不改语义的记损失、改语义的 400、显式写成默认值的等于没写、类型错误 400）在 IR 里同样成立。
 
-**宽松原则**（2026-11-08 由严格改为宽松，用户要求 sup2api 作为兼容层兜住客户端差异；其他内置转换器仍是严格的）：
+旧实现的用例改成了 golden 样例（`testdata/golden/openai.chat~openai.responses/`，`reject_*`、`req_*`、`resp_*`、`stream_*`、`legacy_*`），与旧实现输出不同的样例在 `case.json` 的 `note` 里逐条写明。和旧实现相比的行为变化：
 
-1. 有确定等价的字段一律转换（下表）。
-2. 没有等价、但丢掉后请求语义仍正确的字段**静默丢弃**，不再 400；被丢弃的字段路径（如 `stop`、`messages[1].name`、`messages[0].content[2].image_url.detail`）记在转换结果里（见下文“可观察性”）。
-3. 无法保留其含义的字段返回 400 `unsupported_conversion`，错误信息带字段路径（如 `unsupported_conversion: n: only one completion has an equivalent`）。
-4. 显式写成 Chat 默认值的字段（`n: 1`、`logprobs: false`、罚分 0、`logit_bias: {}`、`top_logprobs: 0`、`stop: []`、`modalities: ["text"]`）等于没写，既不拒绝也不记为丢弃；任何字段写 `null` 等于没写。
-5. 字段类型错误（如 `temperature: "hot"`、`max_tokens: 0`）仍是 400：那是无效请求，不是客户端差异。
-
-**请求映射**
-
-| Chat Completions | Responses |
-|---|---|
-| `model`（必填） | `model` |
-| `stream` | `stream`（原值；上游只接受流式时由 83.1 改成 true） |
-| `stream_options.include_usage` | 不发往上游，决定流式转换是否在末块带 `usage` |
-| `stream_options.include_obfuscation` | `stream_options.include_obfuscation` |
-| `temperature`、`top_p`、`parallel_tool_calls`、`service_tier`、`user`、`safety_identifier`、`prompt_cache_key`、`prompt_cache_retention`、`prompt_cache_options`、`moderation`、`metadata` | 同名字段，原样（数字按原文，不经浮点） |
-| `store` | `store`；没写时写 `false`（Chat 默认不存储，Responses 默认存储） |
-| `max_completion_tokens` / `max_tokens` | `max_output_tokens`；两个都写且不同时以 `max_completion_tokens` 为准，`max_tokens` 记为丢弃 |
-| `reasoning_effort` | `reasoning.effort` |
-| `verbosity` | `text.verbosity` |
-| `response_format` `text` / `json_object` | `text.format: {type}` |
-| `response_format` `json_schema: {name, description?, schema?, strict?}` | `text.format: {type: "json_schema", name, description?, schema?, strict?}` |
-| `tools[]` `{type: "function", function: {name, description?, parameters?, strict?}}` | `{type: "function", name, description?, parameters, strict}`；`strict` 没写时写 `false`（Responses 函数工具默认 strict）；`parameters` 没写时写空对象 schema（Chat 的含义就是无参数） |
-| `tools[]` `{type: "custom", custom: {name, description?, format?}}` | `{type: "custom", name, description?, format?}`；`format` `{type: "text"}` 原样，`{type: "grammar", grammar: {definition, syntax}}` 展平为 `{type: "grammar", syntax, definition}` |
-| 旧式 `functions[]` `{name, description?, parameters?}` | 追加为函数工具（同上，`strict: false`）。只有 `functions` 没有 `tools` 时为“旧式模式”：没写 `parallel_tool_calls` 时写 `false`（旧式一条消息只有一个调用），响应用 `message.function_call`（见下） |
-| `web_search_options: {search_context_size?, user_location?: {type: "approximate", approximate: {city?, country?, region?, timezone?}}}` | `tools` 追加 `{type: "web_search", search_context_size?, user_location?: {type: "approximate", city?, country?, region?, timezone?}}` |
-| `tool_choice` `none` / `auto` / `required` | 同值 |
-| `tool_choice` `{type: "function", function: {name}}` / `{type: "custom", custom: {name}}` | `{type: "function", name}` / `{type: "custom", name}` |
-| `tool_choice` `{type: "allowed_tools", allowed_tools: {mode, tools: [{type: "function", function: {name}} \| {type: "custom", custom: {name}}]}}` | `{type: "allowed_tools", mode, tools: [{type: "function", name} \| {type: "custom", name}]}` |
-| 旧式 `function_call` `none` / `auto` / `{name}` | `tool_choice` 同值 / `{type: "function", name}`；同时写了 `tool_choice` 时以 `tool_choice` 为准，`function_call` 记为丢弃 |
-| `messages` 开头连续的 `system`、`developer` 消息 | `instructions`（各条文本按空行拼接）；`response_format.type` 为 `json_object` 时不进 `instructions`、也不写该字段，按原位置作为下一行的 developer message 保留（Responses 要求 input 消息里出现 “json” 字样才接受 `json_object`，只查 input 不查 `instructions`；Chat 允许写在 system 里） |
-| 之后出现的 `system`、`developer` 消息 | `input` 里 `role: "developer"` 的 message（`input_text` 部件；Sign in with ChatGPT 上游拒绝 system 角色的 input 项） |
-| `user` 消息：字符串或部件 `text`、`image_url {url, detail?}`、`file {file_id? / file_data?, filename?}` | message `role: user`：`input_text`、`input_image {image_url, detail}`（`detail` 没写时 `auto`，Chat 默认值；`auto`/`low`/`high`/`original` 以外的值按 `auto` 并记为丢弃）、`input_file`；部件上的 `prompt_cache_breakpoint` 原样保留 |
-| `assistant` 消息：文本内容（字符串或 `text`/`refusal` 部件）、非空 `refusal` | message `role: assistant`：`output_text` 部件、`refusal` 部件；空文本不输出 |
-| `assistant` 的 `tool_calls[]` `{id, type: "function", function: {name, arguments}}` / `{id, type: "custom", custom: {name, input}}` | `function_call {call_id, name, arguments}` / `custom_tool_call {call_id, name, input}`，排在文本之后 |
-| `assistant` 的旧式 `function_call {name, arguments}` | `function_call`，`call_id` 合成为 `call_legacy_<消息序号>` |
-| `tool` 消息 `{tool_call_id, content}` | `tool_call_id` 指向前面的 custom 调用时为 `custom_tool_call_output {call_id, output}`，否则 `function_call_output`；字符串原样，文本部件转成 `input_text` 数组 |
-| `function` 消息 `{name, content}`（旧式） | `function_call_output`，`call_id` 取前面最近一个同名、尚未回应的旧式 `function_call` |
-
-**静默丢弃**（记入 Dropped）：`stop`、`seed`、非 0 的 `presence_penalty`/`frequency_penalty`、非空 `logit_bias`、`logprobs: true`、非 0 `top_logprobs`、`prediction`、不只是 `["text"]` 且不含 audio 的 `modalities`、未知顶层字段；所有消息的 `name`（`function` 消息除外）；assistant 的空 `refusal`；既无文本也无工具调用的 assistant 消息（整条，路径 `messages[i]`）；开头并入 `instructions` 的 system/developer 部件上的 `prompt_cache_breakpoint`；非法的 `image_url.detail`（按 `auto`）；`stream_options`、工具定义、`tool_choice`、`response_format.json_schema`、消息、内容部件、`web_search_options` 等对象里的未知成员（如 Anthropic 风格的 `cache_control`）；同时有 `tool_choice` 时的 `function_call`；与 `max_completion_tokens` 不同的 `max_tokens`。
-
-**拒绝**（400）：`n` ≠ 1；`audio`；含 `audio` 的 `modalities`；`input_audio` 用户部件（Responses 的 input 内容只有 `input_text`/`input_image`/`input_file`，2026-11 的 OpenAPI 规范）及其他未知用户部件；`messages` 为空或缺失；缺 `model`；`function`/`custom` 以外的工具或 `tool_choice`/`allowed_tools` 条目；`response_format` 的其他类型；custom 工具 `format` 的其他类型；`user_location.type` 不是 `approximate`；`function_call` 为 `none`/`auto`/对象以外的值；未知角色；没有 `name` 或找不到对应旧式调用的 `function` 消息；`system`/`developer`/`tool` 消息里的非文本部件；assistant 的 `audio`（引用以前的音频回答）和 `function`/`custom` 以外的 `tool_calls`；`tool` 消息缺 `tool_call_id`；字段类型错误。
-
-**可观察性**：网关没有现成的“转换警告”通道（使用记录的 `metrics` 参与计费，不适合）。转换器的 `Prepare` 返回的绑定转换器实现 `convert.DropReporter`（`Dropped() []string`，排序、去重），辅助函数 `convert.Dropped(conv)`；网关在请求转换成功后（`dispatch.go`）有丢弃时记一条 debug 日志 `gateway: request conversion dropped fields`，带 `from`、`to`、`fields`。（2026-11-09 起由 §88 取代：丢弃改为带类别的 `convert.Loss`，记入使用记录 `conversion`，同名 debug 日志的 `fields` 为 `类别:路径`。）
-
-**响应（JSON）**：`object: "chat.completion"`，`id`、`model` 取 Responses 的，`created` 取 `created_at`，`service_tier` 原样；单个 choice：`message.content` 为所有 message 项 `output_text` 的拼接（没有时 `null`），`refusal` 部件拼成 `message.refusal`；`function_call` 项按顺序成为 `tool_calls[{id, type: "function", function}]`，`custom_tool_call` 项成为 `tool_calls[{id, type: "custom", custom: {name, input}}]`；旧式模式下唯一的 `function_call` 项成为 `message.function_call {name, arguments}`（多于一个或出现 custom 调用是转换失败）；所有文本部件上的 `url_citation` 注解合并成 `message.annotations`（`start_index`/`end_index` 加上该部件之前的文本字符数）。**忽略**（不输出、不报错）：`reasoning`、`web_search_call` 等服务端执行的工具项、未知输出项、未知的 message 部件（如 `output_audio`）、`url_citation` 以外的注解。**无法表示**而转换失败（502 `upstream_error`，§12“转换失败”）：需要客户端执行而 Chat 没有对应工具的调用（`computer_call`、`local_shell_call`、`shell_call`、`apply_patch_call`、`mcp_approval_request`）和 `image_generation_call`（图片就是答案）；`failed` 等 completed/incomplete 以外的状态。`finish_reason`：`completed` 有工具调用为 `tool_calls`（旧式模式为 `function_call`），否则 `stop`；`incomplete` 原因为 `content_filter` 时为 `content_filter`，`max_output_tokens`、其他或缺失的原因一律为 `length`（输出被截断，Chat 客户端据此判断）。`usage`：`input_tokens → prompt_tokens`、`output_tokens → completion_tokens`、`total_tokens`、`input_tokens_details.cached_tokens → prompt_tokens_details.cached_tokens`、`output_tokens_details.reasoning_tokens → completion_tokens_details.reasoning_tokens`。
-
-**响应（SSE）**：每个上游事件转成零或多个 `chat.completion.chunk`（`id`、`model`、`created` 取 `response.created`/终止事件里的 response）：首个内容前发一次 `delta: {role: "assistant", content: ""}`；`response.output_text.delta → delta.content`；`response.refusal.delta → delta.refusal`；`response.output_text.annotation.added` 的 `url_citation` → `delta.annotations: [{type: "url_citation", url_citation}]`（偏移加上该部件之前已发的文本字符数，其他注解忽略）；`output_item.added` 的 `function_call` / `custom_tool_call` 分配 tool 序号（从 0 起）并发 `tool_calls[{index, id, type: "function", function: {name, arguments}}]` / `tool_calls[{index, id, type: "custom", custom: {name, input}}]`；`function_call_arguments.delta → tool_calls[{index, function: {arguments}}]`，`custom_tool_call_input.delta → tool_calls[{index, custom: {input}}]`；`function_call_arguments.done`、`custom_tool_call_input.done`、`output_item.done` 只补发流式参数缺少的后缀（只发 done 的上游也能拿到完整参数；没有 added 只有 done 的调用在 done 时一次发出；不一致时转换失败）；旧式模式下改发 `delta.function_call {name, arguments}` / `{arguments}`，第二个调用是转换失败；`response.completed`/`incomplete` 发 `delta: {}` 加 `finish_reason`（同 JSON），`stream_options.include_usage` 时再发一块 `choices: []` 加 `usage`（之前每块带 `usage: null`），最后 `data: [DONE]`。推理、进度类、服务端工具（`response.web_search_call.*`）、未知输出项和其他家族的事件（如 `codex.rate_limits`）不输出；只有上面“无法表示”的输出项是转换失败。`response.failed` / `error` 发一块 `{"error": {...}}` 后结束，没有终止事件就结束时 Flush 报转换失败，客户端看到流被截断、没有 `[DONE]`。Chat 流式块的 `delta.annotations` 与 custom `tool_calls` 不在 OpenAPI 的 chunk schema 里，形状取自非流式消息的对应字段。
+| 方面 | 旧实现 | 现在 |
+|---|---|---|
+| 托管工具（`tools[].type` 不是 function / custom）、`tool_choice` 或 `allowed_tools` 里的托管工具、未知类型的调用或内容部件、assistant 的 `audio`、`input_audio` 部件、找不到调用的旧式 `function` 消息 | 400 | 丢掉并记损失（tool / other），由账号的丢失策略决定是否拒绝；丢掉之后对话里什么都不剩时 400 `conversation: nothing of the conversation can be converted` |
+| 历史整形 | 原样发出（没回答的调用、找不到调用的结果、超过 64 字符的调用 id 都会被上游 400） | normalize 规则（CONVERT-MATRIX §3.4）：补合成结果、孤立结果转成 user 文本（记 other）、超长 id 换成短 id、重复 id 改名 |
+| 历史里调用的 `arguments` 是空串或不是合法 JSON | 原样 | 空串写 `{}`；不合法写 `{}` 并记 tool 损失（到 chat 上游同样处理） |
+| 没有工具的 `tool_choice` | 原样 | 丢掉并记 tool 损失 |
+| `reasoning_effort` | 只写 `reasoning.effort` | 另写 `summary: "auto"`，chat 客户端能收到 `reasoning_content` |
+| system 消息里的图片 | 400 | 写进 developer input 消息 |
+| `web_search_options.user_location.type` 不是 `approximate` | 400 | 忽略位置 |
+| `stream_options.include_obfuscation` | 非流式请求也写 | 只在流式时写 |
+| 回答 `status` 为 `failed`、`cancelled` 或未完成 | 400 `unsupported_conversion` | 上游错误（`failed` 带上游的错误对象） |
+| 回答里没有 chat 对应物的输出项（`computer_call`、`image_generation_call` 等）、自定义调用缺 `input` | 转换失败 | 丢掉并记响应损失 / `input` 记为空串 |
+| 旧式 functions 模式下回答有第二个调用 | 转换失败 | 丢掉第二个并记 tool 响应损失（请求已写 `parallel_tool_calls: false`） |
+| 上游流被切断（没有 `response.completed`） | 客户端的流静默结束 | 以客户端协议的错误块结束（经 IR 的 writer） |
+| 回答外观 | `refusal: null`、全零的 `prompt_tokens_details` / `completion_tokens_details`、`service_tier` 原样；上游没给 `id`、`model` 时为空串 | 不写 `refusal: null` 和全零的明细，不带 `service_tier`；上游没给时 `id` 生成、`model` 取客户端模型；流内错误块带 `type` |
 
 ### 83.3 类型没有声明的协议一律经转换，由账号开放（2026-12-04，#25 改写；原“同平台转换的调度”与清单 `adapted` 退役）
 
@@ -5763,7 +5731,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ### 83.5 测试
 
-`sdk/manifest/check/streamonly_test.go`（各类合法/非法声明）；`server/internal/gateway/convert/openai_chat_responses_test.go`（请求映射、`json_object` 时开头 system/developer 留在 input、旧式 functions、custom 工具与 allowed_tools、web_search_options、共有参数与 cache breakpoint、各类丢弃及 Dropped 列表、各类拒绝、JSON 与 SSE 响应含 custom 调用、跨部件注解、被忽略与无法表示的输出项、未知 incomplete 原因为 length）；`server/internal/account/samplatform_test.go`（`/account-types` 的可服务端点）；`server/internal/gateway/streamonly_test.go`：Responses 非流式（上游收到 `stream:true`、JSON 正文、用量、记录 `stream=false`）、插件 patch 改回 false 被覆盖、`response.incomplete`、`output` 按 `output_index` 补齐、流式客户端不受影响、未声明 `streamOnly` 或声明了其他协议时不变、`response.failed`（502、插件分类、冷却）、带 `status` 的 `error` 事件（429）与扁平 `error` 事件、不带 status 的 `invalid_request_error`（400、只调用一个账号；账号类 code 与自动停用关键字仍换号）、无终止事件、经转换的 chat 非流式与流式、插件执行的请求的成功与错误事件、SSE 帧解析与错误正文形状。；同平台转换：非流式 chat 经流式上游合成 JSON 再转回 chat（记录 `openai.chat`/`openai.responses`、用量与计费）、流式 chat（含末块 usage、`[DONE]`）、未声明 `streamOnly` 时直接转换、无法转换的字段（`n: 2`）400 不发往上游、可丢弃字段（`stop`、`seed`、罚分、冲突的 `max_tokens`、消息 `name`、未知字段）在非流式与流式下都被丢弃且返回 200、原生优先与转换范围（不转到其他平台、无转换器不服务）。
+`sdk/manifest/check/streamonly_test.go`（各类合法/非法声明）；chat → responses 的用例已改成 golden 样例（83.2；以下是原 `openai_chat_responses_test.go` 覆盖的内容：请求映射、`json_object` 时开头 system/developer 留在 input、旧式 functions、custom 工具与 allowed_tools、web_search_options、共有参数与 cache breakpoint、各类丢弃及 Dropped 列表、各类拒绝、JSON 与 SSE 响应含 custom 调用、跨部件注解、被忽略与无法表示的输出项、未知 incomplete 原因为 length）；`server/internal/account/samplatform_test.go`（`/account-types` 的可服务端点）；`server/internal/gateway/streamonly_test.go`：Responses 非流式（上游收到 `stream:true`、JSON 正文、用量、记录 `stream=false`）、插件 patch 改回 false 被覆盖、`response.incomplete`、`output` 按 `output_index` 补齐、流式客户端不受影响、未声明 `streamOnly` 或声明了其他协议时不变、`response.failed`（502、插件分类、冷却）、带 `status` 的 `error` 事件（429）与扁平 `error` 事件、不带 status 的 `invalid_request_error`（400、只调用一个账号；账号类 code 与自动停用关键字仍换号）、无终止事件、经转换的 chat 非流式与流式、插件执行的请求的成功与错误事件、SSE 帧解析与错误正文形状。；同平台转换：非流式 chat 经流式上游合成 JSON 再转回 chat（记录 `openai.chat`/`openai.responses`、用量与计费）、流式 chat（含末块 usage、`[DONE]`）、未声明 `streamOnly` 时直接转换、无法转换的字段（`n: 2`）400 不发往上游、可丢弃字段（`stop`、`seed`、罚分、冲突的 `max_tokens`、消息 `name`、未知字段）在非流式与流式下都被丢弃且返回 200、原生优先与转换范围（不转到其他平台、无转换器不服务）。
 
 ### 83.6 WebSocket 每一轮经插件的 `Execute`（2026-11-08 起每轮经插件；转发 V2 改为每轮一次 `Execute`，§112.2）
 
@@ -5902,7 +5870,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 - `Converter`：`From`、`To`、`Grade`（good / fair / discouraged）、`Prepare(body, Options)` 返回绑定本请求的转换器与上游请求体、`Response`、`NewStream`。`Options`：`Ctx`、`Model`（客户端模型）、`Stream`、`Fetch`（媒体下载，网关提供）、`ClaudeDefaultMaxTokens`、`AdaptModel`（账号类型为这个客户端协议写的转换选项 `model`，§121.3）。可选接口 `ModelLocator`（客户端模型在上游请求体里的位置）与 `ResponseModelLocator`（上游应答里服务了它的模型的位置），§121.4。
 - 转换器不判断策略：每个请求成员要么映射，要么记一条 `Loss{Category, Path}`（类别 `tool`、`reasoning`、`image`、`other`，判定规则见 CONVERT-MATRIX §2.3），要么返回 `RequestError`（请求无法表达）。绑定的转换器实现 `LossReporter`：Prepare 后列请求侧损失，Response / 流 Flush 后追加响应侧损失（路径以 `response.` 开头）。
-- 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（`gemini.generate` 与 `gemini.stream_generate`）之间不算转换。还没迁到 IR 的转换器（chat → responses、生图两对，§121.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
+- 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（`gemini.generate` 与 `gemini.stream_generate`）之间不算转换。还没迁到 IR 的转换器（生图两对，§121.2；chat → responses 已在 #26 P3b 迁入 IR，§83.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
 - `core.ProtocolConverters.Conversion(client, upstream)` 返回 `core.Conversion{Rank, Grade, Hops, Inbound, Outbound, Legacy, Requires, LossyHints}`（取代 `CanConvert`）：两侧的提供者（§148）、是否由过渡转换器服务、转换器要求账号类型写的选项（可选接口 `convert.OptionRequirer`，§121.3）、两侧都由核心提供时的有损说明。
 
 ### 88.2 路由
