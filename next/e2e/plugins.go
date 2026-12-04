@@ -229,7 +229,13 @@ func (e *Env) Upgrade(admin *Session, key, version string) {
 // Uninstall removes a plugin (DELETE /plugins/:key?purge=).
 func (e *Env) Uninstall(admin *Session, key string, purge bool) {
 	e.T.Helper()
-	r := admin.API(e.T, http.MethodDelete, "/plugins/"+key, nil, Query("purge", fmt.Sprint(purge)))
+	// A rollout still running (the disable that revoking its publisher
+	// starts) answers 409 until it finishes.
+	var r *Resp
+	Eventually(e.T, 30*time.Second, time.Second, "uninstall "+key, func() bool {
+		r = admin.API(e.T, http.MethodDelete, "/plugins/"+key, nil, Query("purge", fmt.Sprint(purge)))
+		return r.Status != 409
+	})
 	if r.Status != 200 && r.Status != 204 {
 		e.T.Fatalf("uninstall: %s", r)
 	}
