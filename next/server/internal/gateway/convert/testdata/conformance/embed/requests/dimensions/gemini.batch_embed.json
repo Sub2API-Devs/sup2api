@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "model": "models/client-model",
+      "content": {
+        "parts": [
+          {
+            "text": "sized"
+          }
+        ]
+      },
+      "outputDimensionality": 256
+    }
+  ]
+}
