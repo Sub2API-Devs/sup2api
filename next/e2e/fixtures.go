@@ -126,7 +126,7 @@ func (e *Env) RunModel(admin *Session, suffix string) string {
 // prices win over plugin defaults.
 func (e *Env) RunModelOf(admin *Session, family, suffix string) string {
 	e.T.Helper()
-	model := fmt.Sprintf("%s-e2e-%s-%s", family, e.RunID, suffix)
+	model := e.runModel(family, suffix)
 	runPriceMu.Lock()
 	defer runPriceMu.Unlock()
 	if !runPriceDone[model] {
@@ -139,6 +139,11 @@ func (e *Env) RunModelOf(admin *Session, family, suffix string) string {
 		runPriceDone[model] = true
 	}
 	return model
+}
+
+// runModel is the model RunModelOf names, without its price.
+func (e *Env) runModel(family, suffix string) string {
+	return fmt.Sprintf("%s-e2e-%s-%s", family, e.RunID, suffix)
 }
 
 // ExpectedTokenCost computes the per-token cost (USD) for usage with price
