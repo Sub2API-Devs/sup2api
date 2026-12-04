@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
 // The conformance tests are the protocol-neutral baseline of the conversion
@@ -118,7 +120,7 @@ type confReply struct {
 func conformancePairs(reg *Registry) []PairInfo {
 	var out []PairInfo
 	for _, p := range reg.Pairs() {
-		if conformanceClients[p.From] != "" && readerFor(p.To) != nil {
+		if _, ok := canon.Builtin(p.To); ok && conformanceClients[p.From] != "" {
 			out = append(out, p)
 		}
 	}
@@ -212,7 +214,7 @@ func stringValues(body []byte) string {
 }
 
 func conformanceOptions(from, to string, stream bool) Options {
-	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[platformOf(to)], Stream: stream}
+	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)], Stream: stream}
 }
 
 // clientRequest loads the scenario's input for a client protocol and sets
@@ -224,7 +226,7 @@ func clientRequest(t *testing.T, scenario, from string, stream bool) ([]byte, bo
 	if err != nil {
 		return nil, false
 	}
-	if platformOf(from) == "gemini" || !stream {
+	if canon.PlatformOf(from) == "gemini" || !stream {
 		return raw, true
 	}
 	var body map[string]any
@@ -291,7 +293,7 @@ func TestConformanceRequests(t *testing.T) {
 	// protocols are one API and do not convert into each other.
 	for from := range conformanceClients {
 		for to := range conformanceClients {
-			if from == to || platformOf(from) == "gemini" && platformOf(to) == "gemini" {
+			if from == to || canon.PlatformOf(from) == "gemini" && canon.PlatformOf(to) == "gemini" {
 				continue
 			}
 			if !slices.ContainsFunc(pairs, func(p PairInfo) bool { return p.From == from && p.To == to }) {

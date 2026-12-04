@@ -3,7 +3,7 @@
 // (docs/CONVERT-MATRIX.md §10.1). It is run by hand against test accounts,
 // never in CI.
 //
-// Recording (default): for every testdata/recorded/<protocol>/<case>.request.json
+// Recording (default): for every <recorded>/<protocol>/<case>.request.json
 // it sends the request natively and writes <case>.response.json and
 // <case>.stream.sse, with ids, signatures and encrypted state replaced by
 // fixed fakes. error_midstream samples are hand-made and skipped.
@@ -35,7 +35,8 @@ import (
 )
 
 func main() {
-	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory")
+	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory (the golden samples)")
+	recorded := flag.String("recorded", "../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
 	protocol := flag.String("protocol", "", "record only this upstream protocol")
 	only := flag.String("case", "", "only this case")
 	live := flag.String("live", "", "check the golden samples of <from>~<to> against the real upstream")
@@ -60,7 +61,7 @@ func main() {
 			report(dir, run(context.Background(), func(ctx context.Context) error { return checkLive(ctx, *live, dir) }))
 		}
 	} else {
-		pattern := filepath.Join(*testdata, "recorded", or(*protocol, "*"), or(*only, "*")+".request.json")
+		pattern := filepath.Join(*recorded, or(*protocol, "*"), or(*only, "*")+".request.json")
 		for _, req := range cases(pattern, "") {
 			if strings.HasPrefix(filepath.Base(req), "error_midstream.") {
 				continue
