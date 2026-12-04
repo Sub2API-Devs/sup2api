@@ -10,7 +10,7 @@ import AccountProtocolMarks from './AccountProtocolMarks.vue'
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 
 /** `accountType` null: the type of the account is gone. */
-const render = (account: Pick<Account, 'protocols' | 'model_protocols'>, accountType: AccountType | null = openai) =>
+const render = (account: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'>, accountType: AccountType | null = openai) =>
   mount(AccountProtocolMarks, { props: { account, accountType: accountType ?? undefined }, global: { plugins: [i18n] } })
 type View = ReturnType<typeof render>
 /** [platform, hover text] of each mark. */
@@ -23,7 +23,7 @@ describe('account protocol marks', () => {
 
   it('marks the platform of an account left at the defaults, listing its protocols on hover', () => {
     const w = render({})
-    expect(marks(w)).toEqual([['openai', 'OpenAI：全部本平台协议（Chat Completions、Responses、Responses WebSocket、Embeddings）']])
+    expect(marks(w)).toEqual([['openai', 'OpenAI：全部声明协议（Chat Completions、Responses、Responses WebSocket、Embeddings）']])
     expect(w.find('[data-testid="account-platform-partial"]').exists()).toBe(false)
     expect(w.find('[data-testid="account-platform-converted"]').exists()).toBe(false)
   })
@@ -32,7 +32,7 @@ describe('account protocol marks', () => {
     const w = render({ protocols: ['openai.chat'] })
     expect(w.get('[data-testid="account-platform-partial"]').text()).toBe('部分 1/4')
     expect(marks(w)).toEqual([['openai', 'OpenAI：Chat Completions']])
-    expect(marks(render({ protocols: [], model_protocols: [{ models: ['a'], protocols: ['anthropic.messages'] }] }))[0]).toEqual(['openai', 'OpenAI：本平台协议均未开放'])
+    expect(marks(render({ protocols: [], model_protocols: [{ models: ['a'], protocols: ['anthropic.messages'] }] }))[0]).toEqual(['openai', 'OpenAI：声明协议均未开放'])
   })
 
   it('adds a marked platform for a conversion some models turn on, with the models on hover', () => {
@@ -45,8 +45,19 @@ describe('account protocol marks', () => {
     expect(w.findAll('[data-testid="account-platform-converted"]').map(m => m.text())).toEqual(['转', '转'])
   })
 
-  it('says which own protocol is adapted, and shows nothing for a type that is gone', () => {
-    expect(marks(render({}, codex))).toEqual([['openai', 'OpenAI：全部本平台协议（Responses、Chat Completions（适配））']])
+  it('marks an extra protocol as a conversion every model is served on, on the type\'s own platform too', () => {
+    const w = render({ extra_protocols: ['openai.chat', 'anthropic.messages'] }, codex)
+    expect(marks(w)).toEqual([
+      ['openai', 'OpenAI：全部声明协议（Responses）'],
+      ['openai', 'OpenAI Chat Completions（经转换）：全部模型'],
+      ['anthropic', 'Anthropic Messages（经转换）：全部模型']
+    ])
+    expect(w.findAll('[data-testid="account-platform-converted"]')).toHaveLength(2)
+    // Not ticked: only what the type declares.
+    expect(marks(render({}, codex))).toEqual([['openai', 'OpenAI：全部声明协议（Responses）']])
+  })
+
+  it('shows nothing for a type that is gone', () => {
     expect(render({}, null).find('[data-testid="account-platforms"]').exists()).toBe(false)
   })
 })

@@ -128,7 +128,8 @@ const serverProtocolErrors = computed(() => protocolsErrorTexts(errors.value, pr
 const serverExtraErrors = computed(() => extraProtocolsErrorTexts(errors.value))
 const declaredPlatforms = computed(() => (props.accountType?.platforms ?? []).map(p => p.id))
 /** The card of the model rules, shown when the extra protocols card points at it. */
-const rulesCard = ref<HTMLElement>()
+const rulesCard = ref<InstanceType<typeof ModelProtocolsCard>>()
+const showRules = () => (rulesCard.value?.$el as HTMLElement | undefined)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
 /** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
@@ -334,7 +335,7 @@ const { save } = useAccountSave({
             <SAlert tone="neutral" dense class="mt-3">{{ t('accounts.protocols.own.crossHint') }}</SAlert>
           </SCard>
           <SCard v-if="accountType" :title="t('accounts.protocols.extra.title')" :subtitle="t('accounts.protocols.extra.subtitle')" data-testid="extra-protocols-card">
-            <ExtraProtocolsField :editor="protocolEdit" :errors="serverExtraErrors" :platforms="declaredPlatforms" :disabled="saving" @show-rules="rulesCard?.scrollIntoView({ behavior: 'smooth', block: 'start' })" />
+            <ExtraProtocolsField :editor="protocolEdit" :errors="serverExtraErrors" :platforms="declaredPlatforms" :disabled="saving" @show-rules="showRules" />
           </SCard>
           <AccountModelsCard
             :editor="editorModels"
@@ -347,9 +348,7 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <div v-if="accountType" ref="rulesCard">
-            <ModelProtocolsCard :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
-          </div>
+          <ModelProtocolsCard v-if="accountType" ref="rulesCard" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
         </template>
 
         <!-- ============================================================ scheduling and limits -->

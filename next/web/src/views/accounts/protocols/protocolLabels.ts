@@ -15,7 +15,8 @@ const served = reactive(new Map<string, LText>())
 
 /** Keeps the labels of protocols a response carries (GET /account-types selectable_protocols, GET /protocols), for callers that only hold ids. */
 export function learnProtocolLabels(items: ReadonlyArray<{ protocol: string; label?: LText | null }> | undefined) {
-  for (const { protocol, label } of items ?? []) if (label) served.set(protocol, label)
+  // A label without a text names nothing: the console's own name stays.
+  for (const { protocol, label } of items ?? []) if (label && Object.values(label).some(Boolean)) served.set(protocol, label)
 }
 
 export function useProtocolLabels() {

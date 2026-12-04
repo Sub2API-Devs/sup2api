@@ -11,7 +11,7 @@ vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('
 enableAutoUnmount(afterEach)
 
 const MODELS = ['gpt-5.6', 'gpt-5.6-mini', 'claude-sonnet-4-5']
-const render = (saved: Pick<Account, 'protocols' | 'model_protocols'> | null = null, models = MODELS, accountType: AccountType = openai) =>
+const render = (saved: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null = null, models = MODELS, accountType: AccountType = openai) =>
   mountEditor(editor => h(ModelProtocolMatrix, { editor, models, mapping: { 'claude-sonnet-4-5': 'gpt-5.6' } }), { saved, models, accountType })
 const row = (w: VueWrapper, model: string) => w.get(`tr[data-model="${model}"]`)
 const cell = (r: Omit<DOMWrapper<Element>, 'exists'>, protocol: string) => r.get(`td[data-protocol="${protocol}"] input`)
@@ -27,9 +27,9 @@ describe('model protocol matrix', () => {
     const { w } = render({ protocols: ['openai.chat', 'openai.responses'] })
     expect(w.findAll('tbody tr').map(r => r.attributes('data-model'))).toEqual([...MODELS, '*'])
     expect(w.findAll('thead tr:last-child th[data-protocol]').map(th => th.attributes('data-protocol'))).toEqual(['openai.chat', 'openai.responses', 'anthropic.messages', 'gemini.generate'])
-    expect(w.get('[data-testid="protocol-matrix-own"]').text()).toBe('本平台（OpenAI）')
+    expect(w.get('[data-testid="protocol-matrix-own"]').text()).toBe('声明协议（OpenAI）')
     expect(w.get('[data-testid="protocol-matrix-own"]').attributes('colspan')).toBe('2')
-    expect(w.get('[data-testid="protocol-matrix-cross"]').text()).toBe('协议转换（默认不提供）')
+    expect(w.get('[data-testid="protocol-matrix-cross"]').text()).toBe('经转换')
     // A conversion column names its platform and grade; the other models read as such, a mapped model shows its target.
     expect(w.get('th[data-protocol="anthropic.messages"]').text()).toBe('MessagesAnthropic一般')
     expect(row(w, '*').get('th').text()).toBe('其余模型')
@@ -128,9 +128,17 @@ describe('model protocol matrix', () => {
     expect((cell(row(w, 'gpt-5.6'), 'gemini.generate').element as HTMLInputElement).indeterminate).toBe(true)
   })
 
-  it('heads a two-hop conversion with its grade', () => {
+  it('heads a conversion with its platform and grade, and says what it is sent as on hover', () => {
     const { w } = render(null, ['claude-opus-4-1'], claude)
-    expect(w.get('[data-testid="protocol-matrix-own"]').text()).toBe('本平台（Anthropic）')
-    expect(w.get('th[data-protocol="gemini.generate"]').text()).toBe('generateContentGemini不推荐')
+    expect(w.get('[data-testid="protocol-matrix-own"]').text()).toBe('声明协议（Anthropic）')
+    const head = w.get('th[data-protocol="gemini.generate"]')
+    expect(head.text()).toBe('generateContentGemini一般')
+    expect(head.get('[data-testid="conversion-grade"]').attributes('title')).toBe('gemini.generate → anthropic.messages')
+  })
+
+  it('shows a row without a rule on the extra protocols the account ticked too', () => {
+    const { w } = render({ extra_protocols: ['anthropic.messages'] })
+    expect(ticked(row(w, 'gpt-5.6'))).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings', 'anthropic.messages'])
+    expect(row(w, 'gpt-5.6').attributes('data-default')).toBe('true')
   })
 })
