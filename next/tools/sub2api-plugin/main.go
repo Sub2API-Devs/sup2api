@@ -1,7 +1,8 @@
 // Command sub2api-plugin is the developer tool for sub2api-next plugins:
 // key generation, cross-compilation, packaging, signing and verification,
 // the plugin store's registry and index (index, registry, released-check), a local core for
-// development (dev), and the migrations of a plugin's GORM models (db).
+// development (dev), the migrations of a plugin's GORM models (db), manifest
+// validation (validate) and installing a package on a core (install).
 package main
 
 import (
@@ -52,6 +53,19 @@ Usage:
                         (fail when a plugin's sources changed under a version the index registers with another
                          source_digest; an unreadable index only warns unless --strict)
   sub2api-plugin manifest --dir <plugin dir> [--overlay <dir>]   (print the effective manifest)
+  sub2api-plugin validate --dir <plugin dir> [--overlay <dir>]
+                        (hold the manifest and the files it references to the installing host's rules, without
+                         the build's outputs; warnings, such as a converter of a protocol the plugin does not own,
+                         are printed and do not fail it)
+  sub2api-plugin install --server <url> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin]
+                        [--verify-code <code>] <file.s2plugin>
+                        (have a core review the package and print the review; --approve installs it with consent
+                         to every host permission listed. The version is approved, not enabled. A converter the
+                         package declares of a protocol somebody else converts stays out of effect unless
+                         --replace-converter names it, and replacing a built-in protocol's also takes
+                         --confirm-builtin. SUB2API_ACCESS_KEY is the access key (plugin:install and the
+                         plugin:grant:* the permissions take); the step-up verification of the install is
+                         answered with --verify-code, or without a second factor the password in SUB2API_PASSWORD)
   sub2api-plugin dev    [--dir <plugin dir>] [--with <dir|file.s2plugin>]... [--addr 127.0.0.1:8080] [--core <sub2api>] [--reset] [--no-watch]
                         (run a local core with the plugin installed; rebuild on change)
   sub2api-plugin db diff  --dir <plugin dir> [--name <name>]   (write migrations/NNNN_<name>.sql from the GORM models)
@@ -78,6 +92,8 @@ var commands = map[string]func([]string, io.Writer, io.Writer) error{
 	"verify":         cmdVerify,
 	"index":          cmdIndex,
 	"manifest":       cmdManifest,
+	"validate":       cmdValidate,
+	"install":        cmdInstall,
 	"dev":            cmdDev,
 	"db":             cmdDB,
 	"registry":       cmdRegistry,
