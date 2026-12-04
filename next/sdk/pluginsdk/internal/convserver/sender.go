@@ -1,6 +1,7 @@
 package convserver
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -18,6 +19,8 @@ type Batching struct {
 	MaxBytes  int
 	MaxDelay  time.Duration
 }
+
+var errStopped = errors.New("convserver: the call is over")
 
 // sender sends the events of one reply in order, every event in a frame of
 // its own or batched. How they are batched means nothing to the host: the
@@ -64,6 +67,17 @@ func (s *sender) flush() error {
 	defer s.mu.Unlock()
 	s.flushHeld()
 	return s.err
+}
+
+// stop drops what is held and sends nothing more: the call is over, and a
+// frame must not leave after it (the timer's would).
+func (s *sender) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err == nil {
+		s.err = errStopped
+	}
+	s.flushHeld()
 }
 
 func (s *sender) hold(ev *irv1.Event) {

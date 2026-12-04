@@ -132,7 +132,7 @@ func TestRepliesThroughConverterService(t *testing.T) {
 func writeBoth(t *testing.T, conv *pluginsdktest.Converters, protocol string, stream bool, batches [][]*irv1.Event, name string) {
 	t.Helper()
 	in, _ := irconv.BuiltinInbound(protocol)
-	w, err := in.NewWriter(&irconv.Context{Protocol: protocol}, irconv.WriteOpen{Stream: stream})
+	w, err := in.NewWriter(&irconv.Context{Protocol: protocol}, irconv.WriteOpen{Stream: stream, ClientModel: "client-model"})
 	require.NoError(t, err, name)
 	var want []byte
 	for _, batch := range batches {
@@ -144,7 +144,7 @@ func writeBoth(t *testing.T, conv *pluginsdktest.Converters, protocol string, st
 	require.NoError(t, err, name)
 	want = append(want, b...)
 
-	got, err := conv.WriteResponse(convCtx(protocol), pluginsdktest.ClientReply{Stream: stream, Batches: batches})
+	got, err := conv.WriteResponse(convCtx(protocol), pluginsdktest.ClientReply{Stream: stream, ClientModel: "client-model", Batches: batches})
 	require.NoError(t, err, name)
 	require.Equal(t, string(want), string(got.Body), name)
 	require.Equal(t, int32(w.Head().Status), got.Head.GetStatus(), name)
@@ -196,4 +196,21 @@ func TestRequestsThroughConverterService(t *testing.T) {
 		}
 	}
 	require.Greater(t, n, 50)
+}
+
+// A built-in writer served to the host has no request, only the client's
+// model: a reply whose upstream named none names the client's.
+func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
+	conv := builtins(t)
+	events := [][]*irv1.Event{{
+		{Seq: 1, Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "r1"}}},
+		{Seq: 2, Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}},
+	}}
+	for _, p := range irconv.Protocols() {
+		for _, stream := range []bool{false, true} {
+			got, err := conv.WriteResponse(convCtx(p.Name), pluginsdktest.ClientReply{Stream: stream, ClientModel: "client-model", Batches: events})
+			require.NoError(t, err, p.Name)
+			require.Contains(t, string(got.Body), `"client-model"`, "%s stream=%t", p.Name, stream)
+		}
+	}
 }

@@ -94,3 +94,15 @@ func TestSenderError(t *testing.T) {
 	require.Error(t, s.flush())
 	require.Equal(t, []int{1}, f.lens)
 }
+
+// Once the call is over nothing leaves, not even what the delay held.
+func TestSenderStop(t *testing.T) {
+	var f frames
+	s := newSender(&Batching{MaxDelay: 5 * time.Millisecond}, f.send)
+	require.NoError(t, s.add(events(1, 2)))
+	s.stop()
+	time.Sleep(20 * time.Millisecond)
+	require.Empty(t, f.sent())
+	require.Error(t, s.add(events(3, 1)))
+	require.Empty(t, f.sent())
+}

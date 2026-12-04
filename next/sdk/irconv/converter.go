@@ -93,7 +93,8 @@ type WriteOpen struct {
 	// the reply). Nil writes a reply that depends on nothing: a converter
 	// served to the host (ConverterService) gets none, only ClientModel.
 	Request *irv1.Request
-	// ClientModel is the model the client named.
+	// ClientModel is the model the client named: the model the reply
+	// names. Empty leaves it to Request.
 	ClientModel string
 	// ClientTokens are the values the host computed for this reply, by the
 	// value they stand for (a tool call id, a signature): the writer puts
