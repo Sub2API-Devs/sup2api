@@ -71,8 +71,8 @@ type replyCollector struct {
 // newReplyCollector is the collector of a protocol; ok is false for a
 // protocol the registry does not read and write.
 func (g *Gateway) newReplyCollector(protocol string) (*replyCollector, bool) {
-	out, _, readable := g.conv.Outbound(protocol)
-	in, _, writable := g.conv.Inbound(protocol)
+	out, _, readable := g.conv.Registry().Outbound(protocol)
+	in, _, writable := g.conv.Registry().Inbound(protocol)
 	if !readable || !writable {
 		return nil, false
 	}

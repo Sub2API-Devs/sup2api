@@ -132,12 +132,18 @@ func (s *Service) Start(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	s.poke()
+	s.rebindCurrent()
 	go func() {
 		defer close(done)
+		health := time.NewTicker(healthEvery)
+		defer health.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-health.C:
+				s.checkHealth(ctx)
+				continue
 			case <-s.wake:
 			}
 			s.sync(ctx)

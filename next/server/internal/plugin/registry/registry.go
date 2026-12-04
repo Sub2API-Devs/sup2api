@@ -156,7 +156,7 @@ type generation struct {
 	channels  []core.NotificationChannelBinding
 	payments  []core.PaymentGatewayBinding
 	converts  []core.ConverterBinding // by plugin key
-	assets    sync.Map // key + "\x00" + path -> asset
+	assets    sync.Map                // key + "\x00" + path -> asset
 }
 
 func (g *generation) Observers() []core.ObservationBinding { return g.observers }

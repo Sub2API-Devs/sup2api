@@ -51,7 +51,9 @@ func (a *API) fillSummary(ctx context.Context, s *PluginSummary) error {
 	}
 	if a.d.Registry != nil {
 		if g := a.d.Registry.Current(); g != nil {
-			if info, ok := g.Plugin(s.Key); ok && len(info.Conflicts) > 0 {
+			info, _ := g.Plugin(s.Key)
+			s.SDKVersion = info.SDKVersion
+			if len(info.Conflicts) > 0 {
 				s.ResourceConflicts = info.Conflicts
 			}
 		}
