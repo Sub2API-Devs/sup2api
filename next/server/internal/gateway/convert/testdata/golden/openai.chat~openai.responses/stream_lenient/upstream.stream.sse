@@ -1,0 +1,48 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5","created_at":1700000000}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","id":"ws"}}
+
+event: response.web_search_call.searching
+data: {"type":"response.web_search_call.searching","output_index":0,"item_id":"ws"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws","status":"completed"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"type":"some_future_item"}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","output_index":2,"content_index":0,"part":{"type":"output_text","text":""}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":2,"content_index":0,"delta":"ab"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":2,"content_index":1,"delta":"cd"}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","output_index":2,"content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","start_index":0,"end_index":2,"url":"https://a","title":"A"}}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","output_index":2,"content_index":1,"annotation_index":1,"annotation":{"type":"file_citation","file_id":"f"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":3,"item":{"type":"custom_tool_call","call_id":"call_c","name":"shell","input":""}}
+
+event: response.custom_tool_call_input.delta
+data: {"type":"response.custom_tool_call_input.delta","output_index":3,"item_id":"ctc","delta":"ls "}
+
+event: response.custom_tool_call_input.done
+data: {"type":"response.custom_tool_call_input.done","output_index":3,"item_id":"ctc","input":"ls -la"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":3,"item":{"type":"custom_tool_call","call_id":"call_c","name":"shell","input":"ls -la"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":4,"item":{"type":"function_call","call_id":"call_f","name":"get","arguments":"{}"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed"}}
+

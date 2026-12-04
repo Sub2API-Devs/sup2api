@@ -1,0 +1,1 @@
+unsupported_conversion: response_format.type: expected text, json_object or json_schema
