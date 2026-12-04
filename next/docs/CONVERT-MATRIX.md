@@ -765,4 +765,6 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 
 **D3 的修订（2026-11-17，用户要求“协议转换默认不支持，需要显式开启”）**：跨平台协议转换改为默认关闭、在账号上按模型显式开启；“同 new-api”不再适用（new-api 仍是隐式转换）。同平台转换（chat ↔ Responses）不算协议转换，默认照常，可以在账号上关闭。账号类型、插件、分组层面仍然没有开关。存量账号不回填，升级后依赖转换的请求返回 404，直到在账号上配置。规则见 CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)；D1、D2、D4–D9 不变。
 
+**再修订（2026-12-04，讨论串 #25）**：不再区分同平台与跨平台。账号类型没有声明的协议一律是转换，默认关闭，在账号上开放：对全部模型用 `extra_protocols`，按模型用 `model_protocols`；同平台转换（chat ↔ Responses）不再默认照常。存量账号由迁移 0130 保持原样（CONTRACTS §83.3、§110）。
+
 与现有代码行为不同、发布说明里要写明的：转换“不可能”（`RequestError`）时不再立即 400，而是跳过该类型试其他类型，都不行才 400 且 attempts 为 0；`/account-types` 多出 Gemini/Anthropic/Responses 端点的转换项与等级；chat → anthropic 等原来被拒的请求改为有损成功；codex 的 chat 路径响应多出 `reasoning_content`；responses 客户端经 Anthropic 上游不再收到 `sup2api-anthropic-thinking-v1:` 推理信封。

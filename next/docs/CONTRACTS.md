@@ -550,7 +550,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 **core**：`EndpointBinding{Plugin, Platform, Endpoint}`；`PlatformBinding{Plugin, Builtin, Platform}`（去掉 `Client`）；`Generation.Platforms()`、`Platform(id)`、`PlatformForProtocol(protocol)`、`AccountTypesForPlatform(platformID)`（取代 `PlatformsForProtocol`、`AccountTypesForProtocol`）；`AccountTypeBinding.Supports(platformID)`（取代 `Protocol()`）。`Generation.Endpoints()` 包含内置平台和已启用插件平台的端点。
 
-**调度**：端点 → 平台 P、协议 X；候选账号类型 = `AccountTypesForPlatform(P)`（原生），加上支持其他平台 Q、且 Q 的某个协议 Y 满足 `CanConvert(X, Y)` 的类型（2026-11-08 起，支持 P 但端点子集不含该端点的类型可转换到 P 上子集内的协议，见 §83.3）；候选账号 = API Key 所属分组中这些类型的账号（§110 起还要过账号的协议绑定：转换到其他平台 Q 的账号只对开启了该协议的模型参与，本平台协议可以在账号上关闭）。passHeaders：账号类型对该平台的覆盖 → 平台默认。用量规则：账号类型 `usage[协议]` → 端点 `usage` → 平台 `usage`（需转换时按上游协议 Y 所属平台和端点取）。内置平台的默认粘性规则写入 `sticky_rules`，`source='builtin'`、`plugin_key` 为空，除名称外都可修改，改过的定义升级不覆盖、可恢复默认（§15.5）。
+**调度**：端点 → 平台 P、协议 X；候选账号类型 = `AccountTypesForPlatform(P)`（原生），加上支持其他平台 Q、且 Q 的某个协议 Y 满足 `CanConvert(X, Y)` 的类型（现行规则见 §83.3：类型声明了 X 就原生，否则在它各平台子集内的端点里找转换目标，不分是否同平台）；候选账号 = API Key 所属分组中这些类型的账号（§110 起还要过账号的协议绑定：经转换的账号只在账号开放了该协议时参与，声明协议可以在账号上关闭）。passHeaders：账号类型对该平台的覆盖 → 平台默认。用量规则：账号类型 `usage[协议]` → 端点 `usage` → 平台 `usage`（需转换时按上游协议 Y 所属平台和端点取）。内置平台的默认粘性规则写入 `sticky_rules`，`source='builtin'`、`plugin_key` 为空，除名称外都可修改，改过的定义升级不覆盖、可恢复默认（§15.5）。
 
 **REST 变更**
 
@@ -1004,7 +1004,7 @@ POST `/accounts/:id/test`（`account:test` / `account:own:test`）：
 
 ### 18.2 调度顺序（ARCHITECTURE 6.2 更新）
 
-候选账号 = 分组内 `active` 且 `schedulable` 的账号 ∩ 账号类型能服务该端点（原生或经转换） ∩ 账号在该入站协议下提供请求的模型（§110 起：跨平台转换默认关闭，按模型开启；本平台协议可按账号、按模型关闭） ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限（含模型列表，§68.2、§71.3）。粘性绑定的账号仍然优先；其余按 `priority` 降序（数值大的先用），同优先级按 `weight` 加权随机；逐个获取并发槽位，失败切换时跳过已试过的账号。
+候选账号 = 分组内 `active` 且 `schedulable` 的账号 ∩ 账号类型能服务该端点（原生或经转换） ∩ 账号在该入站协议下提供请求的模型（§110：转换默认关闭，在账号上对全部模型或按模型开放；声明协议可按账号、按模型关闭） ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限（含模型列表，§68.2、§71.3）。粘性绑定的账号仍然优先；其余按 `priority` 降序（数值大的先用），同优先级按 `weight` 加权随机；逐个获取并发槽位，失败切换时跳过已试过的账号。
 
 排序用的 `priority` / `weight` **可能已被插件为本次请求改写**（§24：粘性绑定不服务的挑选（未命中，或绑定账号失败后的切换）会先过一遍 `SchedulerService.RankAccounts`，`weight=0` 的账号本次不用）。候选集合的筛选、并发槽位、限流、冷却仍完全由核心把关，插件改不到。
 
@@ -1739,8 +1739,8 @@ message RankedAccount {
 |---|---|---|
 | `not_schedulable` | 账号在分组里，但当前不参与调度。只在 `no_account` 时读取（`AccountDirectory.Unschedulable`，失败路径上的一次查库） | `disabled` / `unschedulable` / `auto_disabled` / `cooldown`；请求期间退出调度而尚未读到状态时为 `left` |
 | `no_route` | 账号类型没有该端点的路由 | `插件/类型` |
-| `protocol_closed` | §110 起：入站协议是账号的本平台协议，但账号的 `protocols` 没有开放它 | 入站协议 |
-| `conversion_not_enabled` | §110 起：请求要经跨平台转换才能到这个账号，账号没有为该模型开启 | 模型名 |
+| `protocol_closed` | §110 起：入站协议是账号类型的声明协议，但账号的 `protocols` 没有开放它 | 入站协议 |
+| `conversion_not_enabled` | §110 起：请求要经转换才能到这个账号，账号的 `extra_protocols` 没有列入站协议，也没有条目为该模型开启 | 模型名 |
 | `model_protocol_closed` | §110 起：模型在账号的 `model_protocols` 里有条目，条目不含入站协议 | 模型名 |
 | `model_not_served` | 账号模型列表不含请求的模型 | 模型名 |
 | `referenced_model_not_served` | 请求引用了第二个模型（`fallbacks`、advisor 工具，§13 `modelReferences`），账号模型列表不含它 | 模型名 |
@@ -7986,7 +7986,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 2. **#25 这次升级（协议 3）：存量账号的行为不变**。迁移 `0130_adapted_to_extra_protocols.sql` 把原来经同平台适配开放的协议搬进 `extra_protocols`，使每个账号升级后服务的（模型，协议）组合与升级前相同：
    - 适配协议表写死在迁移里（迁移读不到插件）：codex 的 `codex_oauth`、`codex_device` 是 `openai.chat`、`openai.images`、`openai.images_edit`；azure-openai 的 `azure_deployment` 是 `openai.responses`。别的插件里用过 `adapted` 的类型迁移不认识，升级前用 `next/deploy/rollback/extra-protocols-precheck.sql` 列出来。
    - `protocols` 为 NULL 的账号：`extra_protocols` 取该类型全部适配协议。
-   - `protocols` 是数组的账号：其中的适配协议搬进 `extra_protocols` 并移出 `protocols`；不在数组里的适配协议从每个 `model_protocols` 条目里删掉（否则条目会把它重新打开）。条目因此没有协议时保留为空条目：它的模型原来不被服务，现在仍不被服务。预检脚本会列出这样的账号和模型。
+   - `protocols` 是数组的账号：其中的适配协议搬进 `extra_protocols` 并移出 `protocols`；不在数组里的适配协议从每个 `model_protocols` 条目里删掉（否则条目会把它重新打开）。条目因此没有协议时保留为空条目：它的模型原来不被服务，现在仍不被服务。预检脚本会列出这样的账号和模型；接口不接受空条目（110.6 的 `required`），所以之后保存这个账号的 `model_protocols` 之前要先给条目填上协议或删掉它（手册里有处理办法）。
    - 备份表 `accounts_protocols_backup_0130` 存着这些账号迁移前的 `protocols`、`model_protocols`，回滚脚本 `extra-protocols-rollback.sql` 用它；有备份行的账号不会被迁移第二次。
    - 迁移必须和协议 3 的核心一起上：旧核心按旧含义读 `protocols`、`model_protocols`。步骤见 `next/deploy/rollback/extra-protocols-release.md`。
 3. **模型列表接口不分协议**。`/v1/models` 和分组的模型列表仍按分组和账号的模型返回，客户端可能看到一个在当前协议下调不通（404）的模型。
@@ -8561,7 +8561,7 @@ ALTER TABLE usage_logs
 
 ### 118.5 哪些账号类型服务这两个端点（§110）
 
-新端点是 `openai` 平台的本平台协议。账号类型在 `openai` 平台上不写 `endpoints` 子集就服务该平台的全部端点，包括新加的；写了子集就只服务子集。
+新端点是 `openai` 平台的协议。账号类型在 `openai` 平台上不写 `endpoints` 子集就声明了该平台的全部端点，包括新加的；写了子集就只服务子集。
 
 | 账号类型 | 平台上的端点 | 生图 |
 |---|---|---|
@@ -10086,7 +10086,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 范围：经 IR 的转换路由（`convert.Replier`），不论上游协议；任务提交端点不扣。过渡转换器没有 IR 事件，不在这里扣（它们读的 Responses 流由 §138 的 `holdStreamHead` 扣）。
 - 流式：用一个只读的探针 Reader 读回答的开头并留住字节，直到出现内容。出现内容后把字节放回，`forward` 用自己的 Reader 和 Writer 从头读。内容之前出现 `DeltaError`、或流在内容之前结束，就是这次尝试的上游错误回答。
 - 非流式：整个回答读完后先得到 IR 事件；有 `DeltaError`（不论是否可重试）就是上游错误回答，否则由 Writer 写出，结果留给 `forwardJSONConverted`，不转换第二次。
-- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由类型反推（`errorTypeStatus`）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
+- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由 `canon.ErrorStatus` 一张表给出（§151.8）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号；错误码指向账号而不是请求时，即 `invalid_api_key`、`account_deactivated`、`invalid_organization`、`organization_deactivated`、`unsupported_country_region_territory`，是 502 并换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
 - 行为变化：上游不是 Gemini 的转换路由（例如 OpenAI 客户端经 Anthropic 账号）以前在 200 之后才在流里报错，现在内容之前的错误事件或断流会换号；非流式回答里上游的非可重试错误以前回 502 `upstream response could not be converted`，现在按上游错误回答处理。
 
 ### 147.4 上游 HTTP 错误按客户端格式渲染（§14 的更新）
@@ -10358,7 +10358,21 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 151.8 一并改动的错误状态与错误体
 
-- `canon.ErrorStatus` 是流内错误 → HTTP 状态的唯一一张表（网关的 `errorTypeStatus` 并入）：`Retryable` 502；错误自带状态时用它；账号类错误码（`canon.AccountErrorCode`：`invalid_api_key`、`account_deactivated` 等）502（换号）；`overloaded_error` 529；`rate_limit_error`、`rate_limit_exceeded`、`insufficient_quota`、`RESOURCE_EXHAUSTED` 429；`invalid_request_error`、`FAILED_PRECONDITION` 等 400；认不出的类型 500（此前部分路径是 502 或 503）。
+- `canon.ErrorStatus`（`sdk/irconv/canon/error_body.go`）是“没有可用状态码的上游错误 → HTTP 状态”的唯一一张表（网关原来的 `errorTypeStatus` 并入），流内错误事件、插件 `failed` 没给状态时都用它。按顺序：
+
+  | 条件 | 状态 |
+  |---|---|
+  | 可重试的失败（`Retryable`） | 502（换号） |
+  | 错误自带 400–599 的状态 | 用它 |
+  | 错误码指向账号（`canon.AccountErrorCode`：`invalid_api_key`、`account_deactivated`、`invalid_organization`、`organization_deactivated`、`unsupported_country_region_territory`） | 502（换号） |
+  | `overloaded_error` | 529 |
+  | `rate_limit_error`、`rate_limit_exceeded`、`insufficient_quota`、`RESOURCE_EXHAUSTED` | 429 |
+  | `invalid_request_error`、`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` | 400 |
+  | `authentication_error`、`invalid_api_key`（作类型）、`UNAUTHENTICATED` | 401 |
+  | `billing_error` 402；`permission_error`、`PERMISSION_DENIED` 403；`not_found_error`、`NOT_FOUND` 404；`request_too_large` 413 | 如左 |
+  | `api_error`、`server_error`、`INTERNAL` | 500 |
+  | `UNAVAILABLE` 503；`timeout_error`、`DEADLINE_EXCEEDED` 504 | 如左 |
+  | 认不出的类型 | 500（此前部分路径是 502 或 503） |
 - `UpstreamError.Code`（`canon`、`irconv`、线格式 `irwire`）：上游给的非数字错误码，写 OpenAI 形状的错误体时进 `error.code`。`irwire.ErrorClass` 给出线格式的错误类别。
 - 经转换的流中断时，日志 `gateway: response interrupted` 的 `reason` 写真实原因（`idle_timeout`、`relay_timeout`、`plugin`、`upstream`），客户端已离开或超时切断的流不再记成 “upstream stream ended unexpectedly”。
 - 只流式上游一个事件都没有就结束时，不再打空的 “upstream stream error event” 日志。
