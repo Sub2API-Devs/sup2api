@@ -74,7 +74,7 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 |---|---|
 | `13_answer_declared` | 清单里每个账号类型的每个平台条目都声明了 `answer`（`passthrough` 或 `plugin`）；另有 `pluginsdk.Answerer` 一项：有条目声明 `plugin` 时插件必须实现 `Answerer`，没有时不许实现 |
 | `14_answer_protocol` | 喂 `OK`：必须提交并正常结束；回答的 Content-Type 与请求形式相符（流式 `text/event-stream`，非流式 `application/json`）；字节能被声明协议的内置 reader 读成合法事件流，并以 finish 结束 |
-| `15_answer_usage` | 喂 `OK`：按清单的用量规则（账号类型的覆盖 → 端点的 → 平台的）能从插件写出的字节里读出非零的 token 数；`usageSource: "plugin"` 的端点改为检查插件返回了非零用量。规则读用量的端点不许返回用量 |
+| `15_answer_usage` | 喂 `OK`：按清单的用量规则（账号类型的覆盖 → 端点的 → 平台的）能从插件写出的字节里读出非零的 token 数，并且插件不返回用量（`AnswerDone.Usage` 留空：核心会忽略它并记告警，CONTRACTS §151.2）。`usageSource: "plugin"` 的端点核心不经 `Answer` 服务（§151.1），套件对它只检查返回了非零用量 |
 | `16_answer_upstream_error` | 喂 `Error`：不许提交；必须以 `Classified`/`ClassifiedWithAnswer` 失败并带分类；状态码不小于 400；错误体是 JSON，内置协议还要有 `error.message` |
 | `17_answer_error_first` | 喂 `ErrorFirst`：不许提交，必须带分类失败（这样核心还能换号）。流式回答用 `pluginsdk.HoldUntilContent` 就能做到 |
 | `18_answer_cut_upstream` | 喂 `OK` 的前一半，然后传输错误。已提交的流式回答必须以声明协议的错误事件收尾；非流式回答不许在上游读完之前提交；没提交的必须带分类失败 |
