@@ -13,13 +13,9 @@
   ],
   "model": "m",
   "store": true,
-  "stream_options": {
-    "include_obfuscation": false
-  },
   "text": {
     "format": {
       "type": "json_object"
     }
-  },
-  "tool_choice": "required"
+  }
 }

@@ -1,4 +1,4 @@
-data: {"choices":[{"delta":{"content":"","refusal":null,"role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
 
 data: {"choices":[{"delta":{"reasoning_content":"Pl"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
 

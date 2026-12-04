@@ -127,6 +127,24 @@ func TestGoldenCoverage(t *testing.T) {
 	}
 }
 
+// TestGoldenExclusiveWants checks that no sample expects both a rejection
+// and an upstream request: want.request_error.txt replaces want.request.json
+// and want.losses.json.
+func TestGoldenExclusiveWants(t *testing.T) {
+	dirs, _ := filepath.Glob(filepath.Join("testdata", "golden", "*~*", "*"))
+	for _, dir := range dirs {
+		has := func(f string) bool { return fileExists(filepath.Join(dir, f)) }
+		if !has("want.request_error.txt") {
+			continue
+		}
+		for _, f := range []string{"want.request.json", "want.losses.json"} {
+			if has(f) {
+				t.Errorf("%s: want.request_error.txt and %s both present", dir, f)
+			}
+		}
+	}
+}
+
 // caseProblems lists what a required sample lacks.
 func caseProblems(t *testing.T, dir, name, upstream string, lossy []LossCategory) []string {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {

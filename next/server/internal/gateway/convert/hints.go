@@ -25,7 +25,7 @@ var (
 )
 
 // lossyHints are the hints of the pair from -> to served by the core's
-// converters: a transition converter's own, else what crossing the two
+// converters: the pair's own, else what crossing the two
 // platforms costs.
 func lossyHints(from, to string) []core.LocalizedText {
 	switch {

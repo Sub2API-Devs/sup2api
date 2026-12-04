@@ -15,7 +15,7 @@
   "store": false,
   "tools": [
     {
-      "name": "g",
+      "name": "f",
       "parameters": {
         "properties": {},
         "type": "object"
@@ -24,7 +24,7 @@
       "type": "function"
     },
     {
-      "name": "f",
+      "name": "g",
       "parameters": {
         "properties": {},
         "type": "object"

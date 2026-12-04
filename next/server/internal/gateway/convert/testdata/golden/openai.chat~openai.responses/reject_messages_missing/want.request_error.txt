@@ -1,1 +1,1 @@
-unsupported_conversion: messages: expected array
+unsupported_conversion: messages: at least one message is required
