@@ -10125,3 +10125,41 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 ### 148.6 测试
 
 `plugin/api/converters_test.go`（预检、带选择安装、启用、协议页、切换的 dry_run / 409 / 400 / 404 / 403、矩阵、插件列表与详情、事件；批准时的选择在启用后生效且只生效一次）、`plugin/converters/converters_test.go`（`TestStatusAndOffers`、`TestApplyPending`）、`account/protocols_test.go`（`TestProtocolUsage`）、`account/account_test.go`（`TestTypeViewEndpoints`）。
+
+## 149. 打包工具：`validate`、`install` 与旧契约提示（2026-12-04，讨论串 #25 总任务表 S9b；无迁移；核心不变；`sdk/manifest/check` 只加导出函数）
+
+### 149.1 清单检查的一次运行
+
+- `check.Check(m, files, opt) (problems, warnings)`：规则只跑一次，同时给出拒绝清单的问题和不拒绝的告警。`Validate`、`Warnings` 是它的两个视图，行为不变。
+- `check.OutdatedFields(m, manifestJSON, hostVersion) (msg, fields)`：`OutdatedPackage` 的判定加上它依据的字段（码全是 `outdated_contract`）。当前契约的清单返回 `""` 和 `nil`。`OutdatedPackage` 改为基于它，核心的上传、安装、加载照旧只用统一提示。
+- 打包工具读到旧契约的清单时（`build`、`pack`、`sign` 等所有读清单的命令），先给统一提示（核心版本取 `protocol.FirstCoreVersion`），之后每行一个 `字段: 说明`。账号平台条目写了 `adapted` / `adaptOptions`、或缺 `answer`，都走这条路（§PA.1 的判定在 `retiredContractFields` 和 `answer` 规则里，T6a、T6b）。
+
+### 149.2 告警
+
+`check.Warnings` 的告警（`converter_duplicate`：转换器的协议不归本插件；`suggested_unserved`）由 `pack` 和 `validate` 以 `warning: 字段: 说明` 打到 stderr，不影响退出码。离线工具不知道宿主装了哪些转换器（`Convertible` 为 nil），所以 `suggested_unserved` 只会在核心安装时出现。
+
+### 149.3 `sub2api-plugin validate --dir <插件目录> [--overlay <目录>]`
+
+按安装宿主的规则检查清单和它引用的文件，不需要构建产物（`runtimes/`、`ui/native/dist`）：就是 `pack --shared-only` 写文件之前做的检查，不跑 `db check`。通过时 stdout 打印 `<key> <version> ok`。工具单测 `TestValidateEveryPlugin` 对 `next/plugins/*` 和 `next/e2e/testplugins/*` 逐个执行。
+
+### 149.4 `build` 的 `canon` 检查按目标平台
+
+`build` 对要构建的每个 `os/arch` 各跑一次 `go list -deps`（带该目标的 `GOOS`、`GOARCH`），插件自己模块里导入 `sdk/irconv/canon` 的包各给一条 warning，多个目标重复的只报一次。只在某个目标上编译的文件（`_windows.go`、构建标签）因此也查得到。包列表读不出来时不给告警，交给随后的构建报错。
+
+### 149.5 `sub2api-plugin install`
+
+```
+sub2api-plugin install --server <核心地址> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <码>] <file.s2plugin>
+```
+
+- 身份：环境变量 `SUB2API_ACCESS_KEY`（访问密钥，要有 `plugin:install` 和授出所需的 `plugin:grant:*`，§80）。密钥和密码不做成参数，免得出现在进程列表里。
+- 不带 `--approve`：只调 `POST /plugins/review-upload`，把审查结果打到 stderr（插件与版本、信任与签名、每个宿主权限及风险、声明的转换器各侧现在由谁提供、风险项、告警），什么都不写。
+- 带 `--approve`：再调 `POST /plugins/upload`，multipart 字段 `consent` 为 `{grants, denied: [], converter_choices?, confirm_builtin?, package_sha256}`（§5.7“先授权再安装”）：`grants` 是审查列出的全部宿主权限、范围照清单申请的，等同控制台的“全部批准”；`package_sha256` 取自审查。版本被批准，**不启用**：启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`，转换器选择存在版本上，届时生效（§148）。成功时 stdout 打印 `<插件 id> <version>`。
+- `--replace-converter <protocol>:inbound`（可重复）对应 `converter_choices["<protocol>/inbound"] = "replace"`；只有入站侧可以替换，别的写法在调用核心之前报错。不带时全部保留现有。
+- `--confirm-builtin` 对应 `confirm_builtin: true`，替换内置协议的转换器时需要；不带时核心保留内置的并在响应 `warnings` 里给 `builtin_replace_unconfirmed`，工具原样打印。单独给 `--confirm-builtin`（没有 `--replace-converter`）报错。
+- 二次验证（§80.2）：带 `consent` 的上传要 `plugin.grant` 的 proof。收到 403 `verification_required` 时，工具用 `--verify-code`（`method: "totp"`）或环境变量 `SUB2API_PASSWORD`（`method: "password"`，只在用户没有强因素时可用）调 `POST /me/verify`，带 `X-Verify-Proof` 重发一次；两者都没给时报错并说明。
+- 核心的错误原样给出：`code: message`，有 `details.fields` 时每行一个 `字段: 说明`。
+
+### 149.6 测试
+
+工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
