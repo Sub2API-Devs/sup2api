@@ -46,6 +46,18 @@ func (a *acks) ack() (all bool, err error) {
 	return a.came == a.asked, nil
 }
 
+// given is the error of a reply given up: the context it is converted
+// under ended. A step after that sends the plugin nothing, rather than
+// racing the stream's cancel, which gRPC applies asynchronously (a frame
+// sent meanwhile could still be answered). It is no failure of the
+// converter (remote.failed).
+func given(ctx context.Context) error {
+	if ctx.Err() == nil {
+		return nil
+	}
+	return context.Cause(ctx)
+}
+
 // remoteReader reads one reply with a plugin's outbound side.
 type remoteReader struct {
 	r    *remote
@@ -75,6 +87,9 @@ type remoteReader struct {
 func (rd *remoteReader) Feed(chunk []byte) ([]Delta, error) {
 	if rd.err != nil || rd.closed || rd.check.Ended() || len(chunk) == 0 {
 		return nil, rd.err
+	}
+	if err := given(rd.under()); err != nil {
+		return nil, rd.fail(err)
 	}
 	if err := rd.start(); err != nil {
 		return nil, rd.fail(err)
@@ -272,6 +287,9 @@ func (w *remoteWriter) Head() WriteHead {
 func (w *remoteWriter) Write(events []Delta) ([]byte, error) {
 	if w.err != nil || w.closed || len(events) == 0 {
 		return nil, w.err
+	}
+	if err := given(w.under()); err != nil {
+		return nil, w.fail(err)
 	}
 	events, tokens := w.tokened(events)
 	if err := w.start(tokens); err != nil {
