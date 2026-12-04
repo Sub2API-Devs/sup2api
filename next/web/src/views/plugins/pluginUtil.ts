@@ -194,7 +194,8 @@ export interface AccountTypeSummary {
   label: LText | undefined
   /** Supported platform ids (built-in, this plugin's or other plugins'). */
   platforms: string[]
-  platformDeclarations?: Array<{ platform: string; endpoints?: string[] }>
+  /** answerPlugin: the plugin writes the answers of some endpoint of the platform (manifest answer, answerByEndpoint). */
+  platformDeclarations?: Array<{ platform: string; endpoints?: string[]; answerPlugin?: boolean }>
 }
 
 /**
@@ -202,13 +203,17 @@ export interface AccountTypeSummary {
  * or manifest summary (CONTRACTS §13). Platforms may be ids or manifest
  * objects ({platform, endpoints, ...}).
  */
+/** Whether a manifest platform entry of an account type has the plugin write any answer (manifest.AccountPlatform.PluginAnswers). */
+const pluginAnswers = (p: unknown) => [pick(p, 'answer'), ...Object.values(pick<Record<string, string>>(p, 'answerByEndpoint', 'answer_by_endpoint') ?? {})].includes('plugin')
+
 export function accountTypesOf(o: unknown): AccountTypeSummary[] {
   return asArray<Record<string, any>>(pick(o, 'account_types', 'accountTypes')).map((a) => ({
     id: String(pick(a, 'id', 'type') ?? ''),
     label: pick<LText>(a, 'label'),
     platformDeclarations: asArray(pick(a, 'platform_declarations') ?? pick(a, 'platforms')).map((p) => ({
       platform: typeof p === 'string' ? p : String(pick(p, 'platform', 'id') ?? ''),
-      endpoints: typeof p === 'string' || pick(p, 'endpoints') == null ? undefined : asArray<string>(pick(p, 'endpoints'))
+      endpoints: typeof p === 'string' || pick(p, 'endpoints') == null ? undefined : asArray<string>(pick(p, 'endpoints')),
+      ...(pluginAnswers(p) && { answerPlugin: true })
     })),
     platforms: asArray(pick(a, 'platforms'))
       .map((p) => (typeof p === 'string' ? p : String(pick(p, 'platform', 'id') ?? '')))

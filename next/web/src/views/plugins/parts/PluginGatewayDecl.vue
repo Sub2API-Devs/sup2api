@@ -10,7 +10,7 @@ import type { AccountTypeSummary, PlatformSummary } from '../pluginUtil'
 // What a plugin declares for the gateway (CONTRACTS §13): its own new
 // platforms with their endpoints, and its account types with the platforms
 // each supports; a platform whose answers the plugin writes itself
-// (answerModes) is marked. Shared by the consent page and the plugin detail.
+// (its manifest entry, or the answerModes of a review) is marked. Shared by the consent page and the plugin detail.
 const props = defineProps<{
   platforms: PlatformSummary[]
   accountTypes: AccountTypeSummary[]
@@ -22,13 +22,13 @@ const catalog = usePlatforms()
 onMounted(() => catalog.load())
 
 function accountPlatforms(a: AccountTypeSummary) {
-  return (a.platformDeclarations ?? a.platforms.map(platform => ({ platform, endpoints: undefined }))).map(decl => {
+  return (a.platformDeclarations ?? a.platforms.map(platform => ({ platform, endpoints: undefined, answerPlugin: undefined }))).map(decl => {
     const p = props.platforms.find(p => p.id === decl.platform) ?? catalog.find(decl.platform)
     const endpoints = p?.endpoints ?? []
     return {
       id: decl.platform,
       label: p?.label ?? decl.platform,
-      answerPlugin: !!props.answerModes?.some(m => m.account_type === a.id && m.platform === decl.platform && m.answer === 'plugin'),
+      answerPlugin: !!decl.answerPlugin || !!props.answerModes?.some(m => m.account_type === a.id && m.platform === decl.platform && m.answer === 'plugin'),
       endpoints: decl.endpoints === undefined ? endpoints : endpoints.filter(e => e.id && decl.endpoints?.includes(e.id)),
       unresolved: (decl.endpoints ?? []).filter(id => !endpoints.some(e => e.id === id))
     }
