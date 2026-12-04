@@ -242,6 +242,11 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 		return core.Conversion{}, false
 	}
 	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}
+	if l, ok := c.(lossless); ok && l.Lossless() {
+		// A converter that loses nothing (the transport passthrough of a
+		// WebSocket turn) serves a type before any conversion of its grade.
+		out.Rank = 0
+	}
 	out.Inbound, out.Outbound, out.Legacy = r.ProvidersOf(c)
 	if req, ok := c.(OptionRequirer); ok {
 		out.Requires = req.Requires()

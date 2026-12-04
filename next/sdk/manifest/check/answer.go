@@ -170,7 +170,9 @@ func (v *validator) suggestedProtocols(f string, at manifest.AccountType, ownPla
 		case !known && v.opt.Tooling && protocolRe.MatchString(proto) && strings.Contains(proto, "."):
 		case !known:
 			v.add(sf, "suggested_protocol", "protocol %q does not exist", proto)
-		case nonConvertible(endpoints[0]) != "":
+		case !endpoints[0].WebSocket() && nonConvertible(endpoints[0]) != "":
+			// A WebSocket protocol is suggested like any other: its turns
+			// reach a type without a WebSocket upstream over HTTP.
 			v.add(sf, "suggested_protocol", "protocol %q is %s, which no conversion serves", proto, nonConvertible(endpoints[0]))
 		case v.opt.Convertible != nil && !slices.ContainsFunc(declared, func(to string) bool { return v.opt.Convertible(proto, to) }):
 			v.warn(sf, "suggested_unserved", "no installed converter connects protocol %q to a protocol of account type %q", proto, at.ID)
