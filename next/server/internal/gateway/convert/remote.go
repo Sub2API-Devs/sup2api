@@ -39,7 +39,7 @@ import (
 //     out of order (ConverterError). The gateway answers 502 and neither
 //     tries another account nor cools this one: the upstream did its part.
 //
-// A reply is converted under the context of its upstream exchange
+// A reply is converted under the context of its attempt
 // (Replier): the stream of a reader or a writer ends with it.
 //
 // Every call counts in the converter's Health; one that failed without the
@@ -101,7 +101,7 @@ func (r *remote) provider(side Side) Provider {
 
 // failed returns the ConverterError of a call of side that failed under
 // ctx, and counts it unless the converter had no part in it: the call was
-// given up (ctx ended: the client left, the exchange timed out), or the
+// given up (ctx ended: the client left, the attempt ended), or the
 // plugin's instance was not serving (an upgrade, a restart).
 func (r *remote) failed(ctx context.Context, side Side, step string, err error) error {
 	p := r.provider(side)
