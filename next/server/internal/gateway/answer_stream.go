@@ -1,6 +1,6 @@
 package gateway
 
-// The answer a plugin writes (ARCHITECTURE 6.6, CONTRACTS §149): an account
+// The answer a plugin writes (ARCHITECTURE 6.6, CONTRACTS §150): an account
 // type whose upstream does not answer in the protocol it declares (manifest
 // answer "plugin") is served through PlatformService.ExecuteStream, one
 // stream per attempt. The plugin sends the final upstream request; the core

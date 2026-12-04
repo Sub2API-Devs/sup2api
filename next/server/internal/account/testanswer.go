@@ -1,7 +1,7 @@
 package account
 
 // The test of an account whose plugin writes the answer (manifest answer
-// "plugin", CONTRACTS §149). Its upstream does not answer in the protocol
+// "plugin", CONTRACTS §150). Its upstream does not answer in the protocol
 // the type declares, so the core could not read the answer of a request the
 // plugin built for a test (BuildTestRequest); and a second way of answering,
 // for tests alone, would be one that never serves a client. The test

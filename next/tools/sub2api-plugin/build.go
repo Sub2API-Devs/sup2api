@@ -75,7 +75,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 			targets = append(append([]string{}, targets...), local)
 		}
 	}
-	for _, w := range unstableImports(absDir, *pkg, splitList(*tags)) {
+	for _, w := range unstableImports(absDir, *pkg, splitList(*tags), targets) {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	bins, err := buildRuntimes(absDir, outDir, m.Key, m.Version, targets, splitList(*tags), *pkg, stderr)
@@ -144,16 +144,32 @@ func (p listedPackage) module() string {
 }
 
 // unstableImports returns one warning per package of the plugin's own module
-// that imports canonPkg. The SDK's stable packages import it too, so only
-// the plugin's direct imports count. A package list that cannot be read
-// gives no warnings: the build that follows reports what is wrong.
-func unstableImports(dir, pkg string, tags []string) []string {
+// that imports canonPkg in the build for one of the os/arch targets: a file
+// only one target compiles counts. The SDK's stable packages import it too,
+// so only the plugin's direct imports count. A package list that cannot be
+// read gives no warnings: the build that follows reports what is wrong.
+func unstableImports(dir, pkg string, tags, targets []string) []string {
+	var warnings []string
+	for _, t := range targets {
+		goos, goarch, _ := strings.Cut(t, "/")
+		for _, p := range canonImporters(dir, pkg, tags, goos, goarch) {
+			warnings = append(warnings, p+" imports "+canonPkg+": the internal IR is not a stable API and changes with the core; use sdk/irconv and sdk/pluginsdk/converter")
+		}
+	}
+	slices.Sort(warnings)
+	return slices.Compact(warnings)
+}
+
+// canonImporters lists the packages of the module of the main package pkg
+// that import canonPkg when built for goos/goarch.
+func canonImporters(dir, pkg string, tags []string, goos, goarch string) []string {
 	args := []string{"list", "-deps", "-json=ImportPath,Imports,DepOnly,Module"}
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
 	cmd := exec.Command("go", append(args, pkg)...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -171,14 +187,13 @@ func unstableImports(dir, pkg string, tags []string) []string {
 		return nil
 	}
 	own := pkgs[main].module()
-	var warnings []string
+	var importers []string
 	for _, p := range pkgs {
-		if p.module() != own || !slices.ContainsFunc(p.Imports, isCanon) {
-			continue
+		if p.module() == own && slices.ContainsFunc(p.Imports, isCanon) {
+			importers = append(importers, p.ImportPath)
 		}
-		warnings = append(warnings, p.ImportPath+" imports "+canonPkg+": the internal IR is not a stable API and changes with the core; use sdk/irconv and sdk/pluginsdk/converter")
 	}
-	return warnings
+	return importers
 }
 
 func isCanon(importPath string) bool {
