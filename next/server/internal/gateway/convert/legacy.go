@@ -97,8 +97,6 @@ func jint(v any, path string, lo, hi int64) (int64, error) {
 	return i, nil
 }
 
-// keep removes the null members of o (null means "not set") and the
-
 func jpos(path string, i int) string { return fmt.Sprintf("%s[%d]", path, i) }
 
 func responseCreated(r jobject) int64 {

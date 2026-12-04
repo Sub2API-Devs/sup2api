@@ -1,3 +1,3 @@
 {
-  "note": "P3b, hand-written converter -> IR: the hand-written converter rejected this; the IR leaves it out as a loss (CONVERT-MATRIX §2.2) and the account's loss policy decides (the result answers no call: it becomes user text, normalize pairTools)."
+  "note": "P3b, hand-written converter -> IR: the function result answers no call and is left out as a loss (CONVERT-MATRIX §2.2); as nothing of the conversation is left the request is rejected with 400 (drop_function_message_no_call covers it dropped next to user text)."
 }
