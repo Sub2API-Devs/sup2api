@@ -67,7 +67,7 @@ func taskDraftEnv(t *testing.T, tasks core.AsyncTasks, noAccounts bool) (*env, *
 			Auth: manifest.EndpointAuth{Headers: []string{"x-api-key"}}, Response: manifest.EndpointResp{NonStream: "json"}, Billing: "free", ErrorFormat: "plain",
 			Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionQuery, Kind: "video", IDParam: "task_id", IDPaths: []string{"id", "data.id"}}}
 		pf := manifest.Platform{ID: "task-draft", Endpoints: []manifest.Endpoint{submit, query}}
-		info := e.addAccountType("task-draft", "apikey", pp, manifest.AccountPlatform{Platform: "task-draft"})
+		info := e.addAccountType("task-draft", "apikey", pp, manifest.AccountPlatform{Platform: "task-draft", Answer: manifest.AnswerPassthrough})
 		e.gen.addPlatform(info, pf, pp)
 		e.accounts.addTyped(testGroup, 9, 100, "task-account-9", "task-draft", "apikey")
 		e.accounts.addTyped(testGroup, 10, 99, "task-account-10", "task-draft", "apikey")

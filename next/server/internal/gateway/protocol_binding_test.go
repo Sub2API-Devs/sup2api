@@ -52,13 +52,13 @@ func typeOn(id string, platforms ...manifest.AccountPlatform) core.AccountTypeBi
 // are not, whatever they send upstream, and a count_tokens request answered
 // locally follows the same rule.
 func TestRouteCrossPlatform(t *testing.T) {
-	onOpenAI, onAnthropic := manifest.AccountPlatform{Platform: "openai"}, manifest.AccountPlatform{Platform: "anthropic"}
+	onOpenAI, onAnthropic := manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}
 	types := []core.AccountTypeBinding{
 		typeOn("openai", onOpenAI),
-		typeOn("codex", manifest.AccountPlatform{Platform: "openai", Endpoints: []string{"responses"},
+		typeOn("codex", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
 			Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}),
 		typeOn("claude", onAnthropic),
-		typeOn("messages", manifest.AccountPlatform{Platform: "anthropic", Endpoints: []string{"messages"}}),
+		typeOn("messages", manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"messages"}}),
 		typeOn("both", onOpenAI, onAnthropic),
 	}
 	for _, tc := range []struct {
@@ -345,7 +345,7 @@ func newBindingEnv(t *testing.T) *bindingEnv {
 	}
 	e := newEnv(t, func(e *env) {
 		e.conv = convert.Default()
-		e.addAccountType("openai", "apikey", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI})
+		e.addAccountType("openai", "apikey", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough})
 		e.accounts.addTyped(testGroup, 11, 99, "oai-11", "openai", "apikey")
 		e.accounts.groups[testGroup] = []int64{11}
 		for _, m := range []string{"gpt-4o", "gpt-5", "text-embedding-3-small", otherModel} {
@@ -871,7 +871,7 @@ func TestProtocolBindingWebSocket(t *testing.T) {
 func schedulingCandidates(t testing.TB, n int, converted bool, rules func() *core.ProtocolRules) (*call, []core.AccountRef) {
 	t.Helper()
 	c := plannedCall(t, "anthropic", messagesProtocol,
-		typeOn("claude", manifest.AccountPlatform{Platform: "anthropic"}), typeOn("openai", manifest.AccountPlatform{Platform: "openai"}))
+		typeOn("claude", manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}), typeOn("openai", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}))
 	c.model = testModel
 	c.body, _ = json.Marshal(body(testModel, false))
 	refs := make([]core.AccountRef, n)

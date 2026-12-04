@@ -74,6 +74,8 @@ func TestOutdatedContract(t *testing.T) {
 			raw: func(root map[string]any) {
 				at(at(root, "accountTypes", 0), "platforms", 0)["requestFields"] = []string{"model"}
 			}},
+		{name: "account platform without answer", field: "accountTypes[0].platforms[0].answer",
+			typed: func(m *manifest.Manifest) { m.AccountTypes[0].Platforms[0].Answer = "" }},
 		{name: "accounts.credentials", field: "hostPermissions[3].id",
 			typed: func(m *manifest.Manifest) {
 				m.HostPermissions = append(m.HostPermissions, manifest.HostPermission{ID: "accounts.credentials", Scope: map[string]any{"types": "own"}})
@@ -156,7 +158,7 @@ func TestForeignFacts(t *testing.T) {
 		{"declarative endpoint", []string{"plain"}, false},
 	} {
 		m := controlsManifest(nil)
-		m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "foreign", Endpoints: tc.endpoints}}
+		m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "foreign", Answer: manifest.AnswerPassthrough, Endpoints: tc.endpoints}}
 		err := Validate(m, map[string][]byte{}, ValidateOptions{Tooling: true, OtherPlatforms: other})
 		if got := hasCode(err, "accountTypes[0].platforms[0].platform", "foreign_facts"); got != tc.rejected {
 			t.Errorf("%s: rejected = %v, errors = %v", tc.name, got, err)
