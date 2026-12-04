@@ -31,6 +31,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/payment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/blobs"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/egress"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
@@ -90,6 +91,7 @@ type boot struct {
 	redeem        *redeem.Service
 
 	converters   *convert.Registry
+	convChoices  *converters.Service
 	limiter      *account.Limiter
 	packageSrc   *blobs.Source
 	marketClient *http.Client

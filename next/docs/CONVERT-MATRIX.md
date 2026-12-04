@@ -314,6 +314,24 @@ IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 - chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
 
+### 4.1 所有权与选择（2026-12-04，#25 T10）
+
+同一个协议的一侧可以有多个提供者（核心内置的、各插件带来的）。谁生效只由协议的所有者和管理员的选择决定，与安装顺序、节点加载顺序无关（`convert/choice.go`）：
+
+- 所有者：内置平台的协议归核心（`core`），插件平台的协议归声明该平台的插件。
+- 出站侧只用所有者的，不可替换。
+- 入站侧默认用所有者的。管理员可以把它交给另一个插件的转换器，选择存在 `protocol_converter_choices`（迁移 0129，主键 `(protocol, side)`，`side` 只能是 `inbound`）。没有记录就是所有者生效。
+- 有选择、但被选中的提供者此刻没有提供（插件在本节点还没加载，或已经停掉）：这一侧没有人生效，所有者**不会**顶上。否则先加载完的节点和后加载完的节点会用不同的解析器。
+- 没有选择、所有者又没有提供：这一侧没有人生效，其他插件带来的转换器不自动接管，状态是 `inactive` / `owner_gone`，由管理员手动启用。
+- `Select(Selection{Units, Owner, Choices})` 返回生效的 `Unit` 和每一侧的 `SideStatus`（所有者、被选者、生效者、全部候选及其 `state` / `reason`）；`Bind` 在它之上建注册表，出错时返回 error 而不是 panic。候选的状态是 `owner`、`replaced`、`inactive`，未生效原因是 `owner_kept`、`owner_gone`、`not_chosen`、`outbound_not_replaceable`、`duplicate`（同一提供者把同一侧给了两次，两份都不算）。
+
+选择的存取、回退、通知和审计在 `server/internal/plugin/converters`：
+
+- `Choose`：把某协议的入站侧交给某插件，或交还所有者（提供者写所有者即删除记录）。提供者必须存在、没有停用，并且它的清单（`plugin_versions.manifest` 的 `converters`）声明了这个协议的入站侧；替换核心协议要带二次确认，否则 409 `builtin_replace_unconfirmed`。写入后在 `plugin:events` 上广播 `{"type":"converters"}`，各节点重新读取。
+- `Reconcile`：被选中的插件已卸载（`plugin_uninstalled`）、已停用（`plugin_disabled`），或启用中的版本不再声明这一侧（`no_longer_declared`）时，删除选择记录，入站侧回到所有者。只看数据库里的期望状态，不看本节点正在运行什么，所以任何节点随时可以执行，一条选择只会被回退一次。已安装未启用、正在升级的插件保留选择。触发：`plugin:events` 上的任何消息，以及全集群任务 `core.converters.reconcile`（每分钟）。
+- 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
+- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）。`GET /notifications` 的记录带 `kind`。
+
 ## 5. 路由与调度
 
 ### 5.1 选目标端点（`planRoutes` / `addConvertedRoute`）
