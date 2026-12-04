@@ -158,7 +158,7 @@ export default {
     hintGroups: '继承账号分组：{groups}',
     hintDefault: '生效：{policy}（默认）',
     policies: { allow: '允许', safe: '安全', strict: '严格' },
-    grades: { native: '原生', good: '良好', fair: '一般', discouraged: '不推荐', local: '本地估算' },
+    grades: { native: '原生', good: '良好', fair: '一般', local: '本地估算' },
     gradeHints: { local: '由核心本地估算，不请求上游' },
     convertedGrade: '转换·{grade}',
     categories: { tool: '工具', reasoning: '推理', image: '图片', other: '其他' }
