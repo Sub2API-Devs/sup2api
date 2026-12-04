@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -26,6 +27,7 @@ import (
 //	gap            an event whose seq skips one (a broken reader)
 //	fail <message> the reader returns *converter.UpstreamError
 //	panic          the reader panics
+//	late           Close gives one more event
 //
 // The writer writes "<kind>\n" per event and answers an error event with
 // status 502 when nothing was written before it.
@@ -57,6 +59,7 @@ func (lines) NewReader(_ *converter.Context, open converter.ReadOpen) (converter
 }
 
 type lineReader struct {
+	late  bool
 	held  string
 	seq   uint64
 	block uint32
@@ -92,13 +95,20 @@ func (r *lineReader) Feed(chunk []byte) ([]*irv1.Event, error) {
 			out = append(out, r.event(&irv1.Event{Kind: &irv1.Event_Alive{Alive: &irv1.Alive{}}}))
 		case "fail":
 			return out, &converter.UpstreamError{Status: 529, Type: "overloaded", Message: arg, Retryable: true}
+		case "late":
+			r.late = true
 		case "panic":
 			panic("the reader panics")
 		}
 	}
 }
 
-func (r *lineReader) Close() ([]*irv1.Event, error) { return nil, nil }
+func (r *lineReader) Close() ([]*irv1.Event, error) {
+	if !r.late {
+		return nil, nil
+	}
+	return []*irv1.Event{r.event(&irv1.Event{Kind: &irv1.Event_Alive{Alive: &irv1.Alive{}}})}, nil
+}
 
 func (r *lineReader) Losses() []*irv1.Loss {
 	return []*irv1.Loss{{Category: irv1.Loss_CATEGORY_OTHER, Path: "response.read"}}
@@ -320,10 +330,11 @@ func TestReadResponse(t *testing.T) {
 
 	// A broken reader fails the call, where its author reads the rule.
 	for name, tc := range map[string]struct{ reply, want string }{
-		"a seq gap":             {"text a\ngap\nfinish\n", "event 5: seq follows 3"},
-		"no finish":             {"text a\n", "without a finish or an error"},
-		"an event after finish": {"finish\ntext a\n", "follows the event that ended the reply"},
-		"a panic":               {"panic\n", "plugin panic"},
+		"a seq gap":                      {"text a\ngap\nfinish\n", "event 5: seq follows 3"},
+		"no finish":                      {"text a\n", "without a finish or an error"},
+		"an event after finish":          {"finish\ntext a\n", "follows the event that ended the reply"},
+		"an event of Close after finish": {"late\nfinish\n", "event 2: it follows the event that ended the reply"},
+		"a panic":                        {"panic\n", "plugin panic"},
 	} {
 		_, err := conv.ReadResponse(linesCtx(), reply(tc.reply))
 		require.Equal(t, codes.Internal, status.Code(err), name)
@@ -400,4 +411,51 @@ func TestFrameOrder(t *testing.T) {
 	require.NoError(t, ws.Send(&pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Events{Events: &irv1.EventBatch{}}}))
 	_, err = ws.Recv()
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "events before open")
+}
+
+// With a delay events wait for more: they leave when the delay passed
+// while the reply is still open, and nothing leaves after a call that
+// failed.
+func TestReadResponseWithADelay(t *testing.T) {
+	h := pluginsdktest.Start(t, converter.Plugin{}, pluginsdktest.Options{
+		Manifest: linesManifest(true, true),
+		SDK: []pluginsdk.Option{
+			pluginsdk.WithConverter(linesProtocol, lines{}, lines{}),
+			pluginsdk.WithConverterBatching(0, 0, 20*time.Millisecond),
+		},
+	})
+	send := func(stream pluginv1.ConverterService_ReadResponseClient, data string) {
+		require.NoError(t, stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Data{Data: []byte(data)}}))
+	}
+	open := &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{Ctx: linesCtx(), Status: 200, Stream: true}}}
+
+	stream, err := h.Converter.ReadResponse(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(open))
+	send(stream, "text a\n")
+	send(stream, "text b\n")
+	// No end yet: the two reads leave together when the delay passed.
+	frame, err := stream.Recv()
+	require.NoError(t, err)
+	require.Len(t, frame.GetEvents().GetEvents(), 6)
+	send(stream, "finish\n")
+	require.NoError(t, stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_End{End: &pluginv1.ReadEnd{}}}))
+	frame, err = stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, "finish", kinds(frame.GetEvents().GetEvents()))
+	frame, err = stream.Recv()
+	require.NoError(t, err)
+	require.NotNil(t, frame.GetDone())
+
+	// A call that fails while events are held ends with its error: what
+	// was held does not leave, then or when the delay passes.
+	stream, err = h.Converter.ReadResponse(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(open))
+	send(stream, "text a\ngap\n")
+	_, err = stream.Recv()
+	require.Equal(t, codes.Internal, status.Code(err))
+	time.Sleep(50 * time.Millisecond)
+	_, err = stream.Recv()
+	require.Equal(t, codes.Internal, status.Code(err))
 }

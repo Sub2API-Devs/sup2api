@@ -152,6 +152,8 @@ type reading struct {
 	r     irconv.Reader
 	check irconv.EventChecker
 	out   *sender
+	// failed: the reader returned the reply's error; it is not called again.
+	failed bool
 }
 
 // feed reads the next bytes; what comes after the reply ended is not read.
@@ -162,10 +164,12 @@ func (rd *reading) feed(chunk []byte) error {
 	return rd.emit(rd.r.Feed(chunk))
 }
 
-// end closes the reader and sends what is held. A reply cut by a transport
-// failure that the reader did not end is ended with that error.
+// end closes the reader and sends what is held. A reader that ended the
+// reply in a Feed is closed all the same: events it still gives break the
+// invariants. A reply cut by a transport failure that the reader did not
+// end is ended with that error.
 func (rd *reading) end(transportError string) error {
-	if !rd.check.Ended() {
+	if !rd.failed {
 		if err := rd.emit(rd.r.Close()); err != nil {
 			return err
 		}
@@ -194,6 +198,7 @@ func (rd *reading) emit(events []*irv1.Event, err error) error {
 		return cerr
 	}
 	if ue != nil {
+		rd.failed = true
 		if rd.check.Ended() {
 			return fmt.Errorf("the reader failed after it ended the reply: %w", err)
 		}

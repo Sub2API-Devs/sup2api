@@ -217,12 +217,14 @@ type Converters struct {
 }
 
 // StartConverters serves p both ways; opts are those of Start. The batched
-// run takes the plugin's own batching when opts.SDK sets one.
+// run takes the plugin's own batching when opts.SDK sets one; the other
+// run sends event by event whatever opts.SDK says.
 func StartConverters(t testing.TB, p any, opts Options) *Converters {
 	t.Helper()
-	batched := opts
+	single, batched := opts, opts
+	single.SDK = append(opts.SDK[:len(opts.SDK):len(opts.SDK)], pluginsdk.WithConverterBatching(1, 0, 0))
 	batched.SDK = append([]pluginsdk.Option{pluginsdk.WithConverterBatching(8, 0, 0)}, opts.SDK...)
-	return &Converters{Harness: Start(t, p, opts), Batched: Start(t, p, batched)}
+	return &Converters{Harness: Start(t, p, single), Batched: Start(t, p, batched)}
 }
 
 // ReadResponse reads reply both ways: the events and the losses must be
