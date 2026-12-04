@@ -263,7 +263,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **线格式比设计附录 A 多的字段**（为了无损）：`Ext.src`、`CacheMark.raw_json`、`Part.signed_by` / `client_token`、`File.text` / `data_url`、`ToolResult.unanswering`、`ToolChoice.src` / `Format.src` / `Reasoning.src`、`BlockStart.signature` / `signed_by` / `raw_json` / `src`、`EventBatch`。工具调用的签名放在 `block_start` 上，因为 Anthropic writer 在块开始时就要用它拼调用 id。
 - **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
 - **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
-- **版本登记 `irwire/since.go`**：`Version` 现在是 `1.0`，`added` 表登记 1.0 之后加的每个字段和枚举值（现在为空）。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
+- **版本登记 `irwire/since.go`**：`Version` 现在是 `1.1`，`added` 表登记 1.0 之后加的每个字段和枚举值。1.1（讨论串 #26）加了任务类型 `Request.task`（`TASK_GENERATE` 是零值，普通对话请求线上不带）、嵌入选项 `Request.embed`、生图选项 `Request.output`、图片部件的 `Image.role`（零值 `ROLE_INPUT` 是普通输入图，`ROLE_MASK` 是蒙版）、嵌入块 `BlockStart.TYPE_EMBEDDING` 与 `BlockStart.embedding`、计数应答的 `Usage.count_only`、`ImageData.revised_prompt`。新枚举的默认含义都是零值，所以发给 1.0 插件的对话请求和回答不会多出损失。注册表按任务类型配对：入站侧只和同一任务、并提供它所需全部能力（`Unit.Needs` / `Offers`，目前只有 `image_output`，Gemini 出站侧提供）的出站侧配对；插件转换器的任务按协议的 `domain` 推断，不提供任何能力。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
 - 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
 
 ### 3.4 normalize 阶段（2026-12-03，#25 t76）
@@ -694,6 +694,30 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 **原生路由清洗**（`convert.StripGTS1`，客户端协议 `anthropic.messages` / `anthropic.count_tokens`、上游不是 Gemini，原生或转换都算；请求里没有 `gts1` 时不解析）：`tool_use.id` 与 `tool_result.tool_use_id` 还原；签名以 `gts1.` 开头的 thinking 块删除，删空的消息一并删除；有改动、`thinking.type` 是 `enabled`、请求停在工具结果上而最后一个 assistant 回合不以 thinking 块开头时，本次去掉 `thinking`（Anthropic 手动 thinking 在工具循环里要求回合以 thinking 块开头；Gemini 回合往往只签调用、没有 thinking 块）。已知限制：一点 gts1 值都没留下的 Gemini 回合认不出来，`thinking` 保留，Anthropic 可能拒绝。
 
 **转换缓存**：请求带 gts1 值时，转换结果按“上游模型 + binding（+ 不回放）”缓存；不带时仍按模型缓存，所有账号共用一份，回答侧的 binding 在每次尝试时换上（`convert.BindSignatures`）。
+
+### 9.11 嵌入（2026-12-04，#26 B2；`canon/req_embed.go`、`canon/reply_embed.go`）
+
+三个协议，任务 `TaskEmbed`，只和嵌入协议配对：`openai.embeddings`（两侧）、`gemini.embed`（只有入站侧）、`gemini.batch_embed`（两侧）。两个 Gemini 协议同属一个 API，彼此不配对。三对都是 fair：openai.embeddings→gemini.batch_embed、gemini.embed→openai.embeddings、gemini.batch_embed→openai.embeddings。
+
+- **IR**：每条输入对应一条 user 消息，消息里是这条输入的文本部件。选项放在 `Request.Embed`：`Dimensions`、`EncodingFormat`、`TaskType`、`Titles[i]`。回答里每条输入一个 `BlockEmbedding` 块，按输入顺序排列，向量在 `Block.Vector`（float32）。
+- **请求**：
+  - OpenAI 的 `input` 可以是字符串或字符串数组；token id 数组是 RequestError。
+  - `dimensions` ↔ `outputDimensionality`。
+  - `encoding_format` 只交给客户端写出器，取值 float 或 base64。
+  - `user` 发往 Gemini 时记 other 损失。
+  - 发往 Gemini 一律用 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。
+  - Gemini content 只接受 text 部件，否则是 RequestError。一条 content 有多段 text 时，发往 OpenAI 用 `\n` 连成一条输入。
+  - `taskType`、`title` 发往 OpenAI 时记 other 损失。
+  - 批量里各条的 `taskType` 以第一条为准，其他值记 other 损失；与路径模型不同的 `model` 也记 other 损失。
+  - 批量里各条的 `outputDimensionality` 必须相同（都不写也算相同）。只要有一条不同或缺省，就是 RequestError：OpenAI 一次请求只能有一个 `dimensions`。
+- **回答**：只有一个 JSON 体，不支持流式。
+  - OpenAI 的 `data[]` 按 `index` 排序；向量是数字数组，或小端 float32 的 base64。
+  - 写出的向量按 float32 最短十进制（`FormatFloat(v,'g',-1,32)`），NaN、Inf 写成 0。
+  - 向量条数必须等于客户端的输入条数（`gemini.embed` 恰好一条），否则是可重试的上游错误。
+  - 上游一条向量也没给，或者向量是 `null` 或格式不对，同样是可重试的上游错误。
+- **用量**：OpenAI 读 `usage.prompt_tokens`，Gemini 读 `usageMetadata.promptTokenCount`。
+  - 写给 OpenAI 客户端时，`prompt_tokens` 和 `total_tokens` 都填这个数；上游没给时为 0，不做本地估算。
+  - 写给 Gemini 客户端时，只在上游给了用量时才写 `usageMetadata`。
 
 ## 10. 测试
 

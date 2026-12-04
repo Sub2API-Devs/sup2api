@@ -1,0 +1,12 @@
+{
+  "note": "One input.",
+  "contains": [
+    "Embed this sentence."
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

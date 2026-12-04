@@ -1,0 +1,8 @@
+{
+  "model": "text-embedding-3-small",
+  "input": "a",
+  "user": "u1",
+  "extra": {
+    "x": 1
+  }
+}
