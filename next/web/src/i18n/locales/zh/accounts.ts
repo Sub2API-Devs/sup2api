@@ -229,15 +229,28 @@ export default {
       partial: '部分 {open}/{total}', converted: '转',
       own: '{platform}：{protocols}', ownAll: '{platform}：全部声明协议（{protocols}）', ownNone: '{platform}：声明协议均未开放',
       conversionAll: '{platform} {protocols}（经转换）：全部模型',
-      conversion: '{platform} {protocols}（经转换）：{n} 个模型 {models}'
+      conversion: '{platform} {protocols}（经转换）：{n} 个模型 {models}',
+      stale: '有已勾选的协议当前没有可用转换器：{protocols}'
+    },
+    extraState: {
+      stale: '无可用转换器',
+      staleList: '已勾选但当前没有可用的转换器：{protocols}。转换器恢复后会自动恢复开放。',
+      coveredList: '已勾选但被模型的协议限定盖住，目前不对任何模型开放：{protocols}'
     },
     served: {
       closed: '未开放',
-      models: '{n} 个模型：{models}', needsModel: '需在账号上为模型开启'
+      models: '{n} 个模型：{models}', needsModel: '需在账号上为模型开启',
+      source: { extra: '账号勾选', model_rule: '模型规则' },
+      providers: '转换器：{names}', inbound: '入站 {name}', outbound: '出站 {name}',
+      overridden: '{n} 个模型另有限定'
     },
     bulk: {
       own: '声明协议', rules: '模型的协议限定',
       replaceHint: '替换各账号现有的设置',
+      extra: '额外开放协议', extraModeLabel: '额外开放协议修改方式',
+      extraModeHint: { replace: '各账号的额外开放协议改为所选的（不选即一个都不开）', add: '在各账号原有的勾选上追加所选的', remove: '从各账号移除所选的协议，其余保留' },
+      extraNone: '此账号类型目前没有可以经转换开放的协议。',
+      extraRules: '所选账号里有 {n} 个另有模型的协议限定，它们的这些模型不受影响。',
       mixedTypes: '所选账号属于不同的账号类型（或类型的插件未启用）：协议随类型而定，只能对同一类型的账号批量修改'
     }
   },
