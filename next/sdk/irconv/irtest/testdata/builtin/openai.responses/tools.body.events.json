@@ -1,0 +1,68 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TOOL_CALL",
+      "callId": "call_unLAR8MvFNptuiZK6K6HCy5k",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "output[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "args": "{\"city\": \"Paris\"}"
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TOOL_CALL",
+      "callId": "call_Y8bM5OVq3uhHHh5KY9jjCNdc",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "output[1]"
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "args": "{\"city\": \"Tokyo\"}"
+    },
+    "seq": "6"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "7"
+  },
+  {
+    "usage": {
+      "inputTokens": "62",
+      "outputTokens": "46"
+    },
+    "seq": "8"
+  },
+  {
+    "finish": {
+      "reason": "REASON_TOOL",
+      "raw": "completed"
+    },
+    "seq": "9"
+  }
+]

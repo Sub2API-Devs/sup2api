@@ -32,9 +32,8 @@ type item struct {
 
 const design = "DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 "
 
-// checks in the order they run. 08_no_sockets runs last: it judges the
-// whole suite.
-var checks = []check{
+// relayChecks are the rules of a plugin's Execute.
+var relayChecks = []check{
 	{"01_one_relay", "every declared upstream protocol, in each form the core sends it (its endpoint's request.stream / request.streamPath), completes Execute with exactly one relay (" + design + "§14.1.1, §4.2, §4.7)", oneRelayItems},
 	{"02_form_and_report", "an ordinary endpoint relays without waiting and returns host_usage; a plugin-usage endpoint waits and returns usage; a task submission waits and returns task; returning nothing is not allowed (" + design + "§14.1.2, §4.2, §4.3)", perCase(checkForm)},
 	{"03_body", "the relayed body is valid JSON without duplicate keys, keeps the model reference (or the declared mapping) and a true stream flag (" + design + "§14.1.3, §4.5)", perCase(checkBody)},
@@ -46,8 +45,13 @@ var checks = []check{
 	{"10_large_body", "a large body (largeBodySize) completes with plugin-side allocation within 4x the body (" + design + "§14.1.10, §8.3, §10.1)", perCase(checkLargeBody)},
 	{"11_websocket", "a plugin declaring platform.websocket.v1 relays a turn once without waiting, with the handshake URL, handshake headers and the final message, and no response_stream (" + design + "§14.1.11, §4.8)", webSocketItems},
 	{"12_balance", "an account type declaring manifest balance reads it (pluginsdk.BalanceReader) with requests to hosts the core sends to, and an answer it cannot read (a transport error, an empty body) is an error result; a type declaring none answers UNIMPLEMENTED (DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE §3.1.7)", balanceItems},
-	{"08_no_sockets", "the plugin opens no socket: every exchange goes through Relay, RelayAndWait or Fetch (" + design + "§14.1.8, §5.1, §5.4)", noSocketItems},
 }
+
+// noSockets judges the whole suite, so it runs last.
+var noSockets = check{"08_no_sockets", "the plugin opens no socket: every exchange goes through Relay, RelayAndWait or Fetch (" + design + "§14.1.8, §5.1, §5.4)", noSocketItems}
+
+// checks in the order they run.
+var checks = slices.Concat(relayChecks, answerChecks, []check{noSockets})
 
 func (s *suite) check(t testing.TB, c check) {
 	for _, it := range c.items(s) {

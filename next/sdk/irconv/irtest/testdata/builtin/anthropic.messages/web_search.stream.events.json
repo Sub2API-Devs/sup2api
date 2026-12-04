@@ -1,0 +1,94 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "2100",
+      "outputTokens": "1"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_OPAQUE",
+      "rawJson": "eyJ0eXBlIjoic2VydmVyX3Rvb2xfdXNlIiwiaWQiOiJzcnZ0b29sdV8wMTRoSkg4MlF1bTdUZDZVVjhnRFhUaEIiLCJuYW1lIjoid2ViX3NlYXJjaCIsImlucHV0Ijp7fX0=",
+      "src": "content[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_OPAQUE",
+      "rawJson": "eyJ0eXBlIjoid2ViX3NlYXJjaF90b29sX3Jlc3VsdCIsInRvb2xfdXNlX2lkIjoic3J2dG9vbHVfMDE0aEpIODJRdW03VGQ2VVY4Z0RYVGhCIiwiY29udGVudCI6W3sidHlwZSI6IndlYl9zZWFyY2hfcmVzdWx0IiwidXJsIjoiaHR0cHM6Ly9leGFtcGxlLmNvbS9wYXJpcy13ZWF0aGVyIiwidGl0bGUiOiJQYXJpcyB3ZWF0aGVyIHRvZGF5IiwiZW5jcnlwdGVkX2NvbnRlbnQiOiJFcWdmQ2lvSUFSZ0JJaVEzWVRBd01qWTFNaTFtWmpNNUxUUTFOR1V0T0RneE5DMWtOak5qTlRrMVpXSTNZMk1TRE9tIiwicGFnZV9hZ2UiOiJOb3ZlbWJlciA5LCAyMDI2In1dfQ==",
+      "src": "content[1]"
+    },
+    "seq": "5"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "6"
+  },
+  {
+    "blockStart": {
+      "index": 2,
+      "type": "TYPE_TEXT",
+      "src": "content[2]"
+    },
+    "seq": "7"
+  },
+  {
+    "citation": {
+      "index": 2,
+      "url": "https://example.com/paris-weather",
+      "title": "Paris weather today"
+    },
+    "seq": "8"
+  },
+  {
+    "delta": {
+      "index": 2,
+      "text": "Paris is sunny,"
+    },
+    "seq": "9"
+  },
+  {
+    "delta": {
+      "index": 2,
+      "text": " 21 °C."
+    },
+    "seq": "10"
+  },
+  {
+    "blockStop": {
+      "index": 2
+    },
+    "seq": "11"
+  },
+  {
+    "usage": {
+      "inputTokens": "2100",
+      "outputTokens": "40"
+    },
+    "seq": "12"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "anthropic": "end_turn",
+      "raw": "end_turn"
+    },
+    "seq": "13"
+  }
+]
