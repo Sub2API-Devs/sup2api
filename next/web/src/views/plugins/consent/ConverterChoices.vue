@@ -7,14 +7,17 @@ import { useI18n } from 'vue-i18n'
 import { SAlert, SCard, SHint, SIcon, SRadioGroup } from '@sub2api/ui'
 import type { ConverterChoiceOption, ConverterWarning, ReviewConverter } from '@/api/types'
 import { asArray } from '../pluginUtil'
-import { CORE_PROVIDER, choiceKey, converterKind } from './converterChoices'
+import { useProviderNames } from '@/views/protocols/providerNames'
+import { choiceKey, converterKind } from './converterChoices'
 
 const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption>; warnings?: ConverterWarning[]; unsaved?: boolean }>()
 const emit = defineEmits<{ choose: [key: string, choice: ConverterChoiceOption] }>()
 const { t } = useI18n()
+const { providerName } = useProviderNames()
 
 const kindOf = (c: ReviewConverter) => converterKind(c, props.pluginKey)
-const currentOf = (c: ReviewConverter) => (c.current_provider === CORE_PROVIDER ? t('pluginInstall.converters.builtin') : c.current_provider)
+/** The provider holding the side now; '' when nobody does. */
+const currentOf = (c: ReviewConverter) => (c.current_provider ? providerName(c.current_provider) : '')
 const sideOf = (c: ReviewConverter) => t(`pluginInstall.converters.side.${c.side}`)
 const endpointsOf = (c: ReviewConverter) => asArray<string>(c.impact?.endpoints)
 const optionsOf = (c: ReviewConverter) => [

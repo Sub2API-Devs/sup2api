@@ -9,8 +9,6 @@ import type { ConverterChoiceOption, ConverterChoices, PluginReview, ReviewConve
 import { i18n, lt } from '@/i18n'
 import { asArray } from '../pluginUtil'
 
-export const CORE_PROVIDER = 'core'
-
 export const choiceKey = (c: Pick<ReviewConverter, 'protocol' | 'side'>) => `${c.protocol}/${c.side}`
 
 /**

@@ -11,6 +11,7 @@ import { mountPinned } from '@sub2api/ui/testing'
 
 vi.mock('@/composables/platforms', () => ({ usePlatforms: () => ({ load: vi.fn(), label: (id: string) => id }) }))
 // GET /plugins (the names of converter providers) lists none: a plugin shows by its id.
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ has: () => true }) }))
 vi.mock('@sub2api/host', async original => ({ ...(await original<object>()), api: { list: vi.fn(async () => ({ items: [] })) } }))
 enableAutoUnmount(afterEach)
 const row = {

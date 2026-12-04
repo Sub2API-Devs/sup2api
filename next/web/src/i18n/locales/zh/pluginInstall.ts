@@ -22,7 +22,6 @@ export default {
   converters: {
     title: '转换器',
     count: '这个插件提供 {n} 个协议转换器。',
-    builtin: '内置',
     duplicateInbound: '{protocol} 入站侧已经有转换器（{current}）',
     keep: '保留现有（{current}）— 新插件的转换器安装后不生效',
     replace: '替换为新插件的',

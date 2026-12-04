@@ -22,7 +22,6 @@ export default {
   converters: {
     title: 'Converters',
     count: 'This plugin provides {n} protocol converter. | This plugin provides {n} protocol converters.',
-    builtin: 'built-in',
     duplicateInbound: 'The inbound side of {protocol} already has a converter ({current})',
     keep: 'Keep the current one ({current}) — the plugin\'s converter is not in effect once installed',
     replace: 'Replace it with the plugin\'s',
