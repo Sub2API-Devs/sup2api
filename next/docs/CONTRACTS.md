@@ -10058,7 +10058,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 插件状态是 `enabled` 或 `upgrading` 时，它声明的转换器参加判定；其他状态的插件列为候选，状态 `inactive`、原因 `plugin_disabled`。
 - 只由核心的过渡转换器服务的协议（`openai.images`、`openai.images_edit`）列为核心提供的入站侧。
 - 有选择但被选插件在库里不是 `enabled`（例如升级中）时，生效的是所有者，被选插件的候选原因是 `chosen_not_enabled`；启用后选择自动生效，不用重新选（CONVERT-MATRIX §4.2）。
-- 候选未生效的原因：`owner_kept`、`owner_gone`、`not_chosen`、`chosen_not_enabled`、`outbound_not_replaceable`、`duplicate`、`plugin_disabled`（完整码表见 CONVERT-MATRIX §4.2）。`can_activate` 为真的条件：入站侧，且原因不是 `plugin_disabled`、`duplicate`。
+- 候选未生效的原因：`owner_kept`、`owner_gone`、`not_chosen`、`chosen_not_enabled`、`outbound_not_replaceable`、`duplicate`、`plugin_disabled`（完整码表见 CONVERT-MATRIX §4.2）。`can_activate` 为真的条件：入站侧，且原因不是 `plugin_disabled`、`duplicate`、`chosen_not_enabled`（已经被选中，不用再启用）。
 
 ### 148.2 协议与转换页
 
@@ -10111,6 +10111,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 选择存在版本记录上（`plugin_versions.converter_choices`、`confirm_builtin`、`converter_choices_by`，迁移 0131）。`enable`、`upgrade` 的体里带了就覆盖批准时存的。
 - **版本成为启用中插件的 `active_version` 之后才生效**：`converters.Service.ApplyPending` 把每个 `replace` 写成一条选择（审计 `converter.choose`，`action = choose`，操作人是作出选择的管理员），然后把 `converter_choices` 清成 NULL，所以只生效一次。启用失败或从未启用的版本什么都不替换。它和 `Reconcile` 一起跑：`plugin:events` 上的插件消息（一串合并成一轮），以及全集群任务 `core.converters.reconcile`（每分钟）。
 - **安装流程不直接调 `Choose`**：选择只在版本启用成功后由 `ApplyPending` 写入（T10b 的约定）。即使选择记录先于启用存在（例如升级期间），被选插件在库里不是 `enabled` 时也由所有者生效（CONVERT-MATRIX §4.2）。
+- **升级期间**：被选插件升级时库里状态是 `upgrading`，这段时间全集群该协议的入站侧由所有者生效，升级完成（回到 `enabled`）后自动切回被选插件，选择记录不变。这是有意的（可用性优先），升级审查页不另加提示；协议页上被选插件的候选原因是 `chosen_not_enabled`。
 - 替换核心协议而没带 `confirm_builtin` 的那一项按保留处理，`warnings` 里是 `builtin_replace_unconfirmed`，其余照常。
 - 版本声明了转换器时，生效后给持有 `plugin:manage` 的管理员发一条 `converter_inactive` 通知，列出该插件仍未生效的转换器（没有则不发）。
 - 响应：批准结果（`ConsentResult`）、带批准的安装结果（顶层也有一份）、`enable`、`upgrade` 的响应都带 `warnings[]`，是按当前选择预计的未生效项。`enable`、`upgrade` 的响应是 rollout 对象加 `warnings`。
@@ -10181,7 +10182,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 `converters.Service` 持有本节点生效的注册表（`Registry()`，实现 `convert.Source`），网关和账号模块都从它取，不再各自持有 `convert.Default()`。它在两种时候重新绑定：插件 generation 变化（`PluginRegistry.OnChange`）、本节点从数据库读到的内容变化（管理员选择、被选插件的状态、协议所有者）。
 
 - 输入：核心内置单元，加上当前 generation 里每个提供转换器的插件（`core.ConverterGeneration.ConverterProviders()`：清单声明了 `converters` 和能力 `platform.converter.v1`，且进程提供该服务）。
-- 被选中的插件在库里是 `enabled`、但本节点还没加载它的转换器或进程已退出时，这一侧在本节点暂时由所有者生效；持续 2 分钟后发 `converter_unhealthy` 通知，同一节点同一协议 24 小时一条（T10b，CONVERT-MATRIX §4.2）。
+- 被选中的插件在库里是 `enabled`、但本节点还没加载它的转换器或进程已退出时，这一侧在本节点暂时由所有者生效；持续 2 分钟后发 `converter_unhealthy` 通知，同一节点同一协议 24 小时一条（T10b，CONVERT-MATRIX §4.2）。被选插件在本节点重复提供这一侧（`chosen_duplicate_side`）或 IR 版本不兼容（`chosen_rejected`）时同样由所有者顶上，通知正文写明原因。
 - 绑定失败（例如同一侧重复）时保留上一张注册表，并记错误日志。
 - **IR 版本**：插件在 `GetInfo` 报告 SDK 支持的最高 IR 版本，核心取两者较小的小版本，写进每次调用的 `ConvertContext.ir_version`。主版本不同或插件没有报告时，这个插件的转换器在本节点不生效；`GET /protocols` 里它们是候选，状态 `inactive`、原因 `ir_version_mismatch`。交给较旧版本插件的 IR 先去掉更新的字段（`irwire.Strip`），逐项记损失。
 

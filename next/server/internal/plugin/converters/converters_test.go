@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -464,7 +465,7 @@ func TestBind(t *testing.T) {
 		if err := e.Refresh(ctx); err != nil {
 			t.Fatal(err)
 		}
-		r, status, err := e.Bind(units)
+		r, status, err := e.Bind(units, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -661,5 +662,96 @@ func TestApplyPending(t *testing.T) {
 	}
 	if changes, err := e.ApplyPending(ctx); err != nil || len(changes) != 0 || len(e.notices.sent) != 1 {
 		t.Fatalf("applied twice: %v %v", changes, err)
+	}
+}
+
+// Refreshes that overlap leave what was read last: the loop, the health
+// task and whoever changed the choices all refresh, and an earlier read
+// must not replace a later one.
+func TestRefreshKeepsTheLastRead(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.plugin(t, "alt", "1.0.0", "upgrading", "openai.chat")
+	e.exec(t, `INSERT INTO protocol_converter_choices (protocol, side, provider_plugin_key, owner, chosen_by) VALUES ('openai.chat', 'inbound', 'alt', 'core', 7)`)
+
+	// The first Refresh has read "upgrading" when the plugin is enabled
+	// and a second Refresh starts; the first is given the time to be
+	// overtaken before it keeps what it read.
+	second := make(chan error, 1)
+	var first atomic.Bool
+	e.afterRead = func() {
+		if first.Swap(true) {
+			return
+		}
+		e.exec(t, `UPDATE plugins SET status = 'enabled' WHERE key = 'alt'`)
+		go func() { second <- e.Refresh(ctx) }()
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := e.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	want := []convert.Choice{{Protocol: "openai.chat", Side: convert.SideInbound, Provider: "alt"}}
+	if got := e.Choices(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("held after the refreshes: %+v, want what the later one read: %+v", got, want)
+	}
+}
+
+// The candidate an administrator chose already, waiting for its plugin to
+// be enabled, is not offered to be switched on; nor is one of a plugin
+// that does not run or that gave the side twice.
+func TestActivatable(t *testing.T) {
+	for reason, want := range map[string]bool{
+		convert.ReasonOwnerKept:        true,
+		convert.ReasonOwnerGone:        true,
+		convert.ReasonNotChosen:        true,
+		convert.ReasonChosenNotEnabled: false,
+		convert.ReasonDuplicate:        false,
+		ReasonDisabled:                 false,
+	} {
+		c := convert.Candidate{State: convert.StateInactive, Reason: reason, Provider: convert.Provider{Side: convert.SideInbound, Plugin: "alt"}}
+		if got := activatable(c); got != want {
+			t.Errorf("activatable(%s) = %v", reason, got)
+		}
+		st := convert.SideStatus{Candidates: []convert.Candidate{c}}
+		if v := sideView(&st); len(v.Candidates) != 1 || v.Candidates[0].CanActivate != want {
+			t.Errorf("can_activate of %s: %+v", reason, v.Candidates)
+		}
+	}
+	out := convert.Candidate{Reason: convert.ReasonOutboundNotReplaceable, Provider: convert.Provider{Side: convert.SideOutbound}}
+	if activatable(out) {
+		t.Error("an outbound converter can be switched to")
+	}
+}
+
+// A burst of plugin:events makes one pass of reconciling, two when a
+// message lands after the pass began; the messages of this package make
+// none.
+func TestEventsSettle(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.settle = 150 * time.Millisecond
+	e.Start(ctx)
+	t.Cleanup(func() { e.Stop(ctx) })
+	eventually(t, func() bool { return e.reconciled.Load() == 1 }) // the pass of Start
+
+	for i := range 20 {
+		_ = e.bus.Publish(ctx, core.ChannelPluginEvents, fmt.Appendf(nil, `{"type":"rollout","plugin_key":"p%d"}`, i))
+	}
+	eventually(t, func() bool { return e.reconciled.Load() >= 2 })
+	time.Sleep(3 * e.settle)
+	if n := e.reconciled.Load() - 1; n < 1 || n > 2 {
+		t.Fatalf("20 messages made %d passes of reconciling, want 1 or 2", n)
+	}
+
+	before := e.reconciled.Load()
+	for range 5 {
+		_ = e.bus.Publish(ctx, core.ChannelPluginEvents, []byte(`{"type":"`+MessageType+`"}`))
+	}
+	time.Sleep(3 * e.settle)
+	if n := e.reconciled.Load(); n != before {
+		t.Fatalf("the messages of this package reconciled %d times", n-before)
 	}
 }

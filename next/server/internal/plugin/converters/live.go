@@ -21,8 +21,8 @@ import (
 // A plugin's converters take part once its process serves them; whether one
 // is in effect is decided as everywhere else (convert.Select). On a node
 // that does not serve the converter of an enabled plugin an administrator
-// chose (it has not loaded the plugin, or its process died), the owner
-// provides meanwhile, and the administrators are told once the node has
+// chose (it has not loaded the plugin, its process died, the plugin gave
+// the side twice, or speaks another IR), the owner provides meanwhile, and the administrators are told once the node has
 // been without it for absentGrace (checkAbsent).
 
 // ReasonIRVersion: the plugin's SDK speaks another major version of the IR
@@ -43,6 +43,8 @@ type live struct {
 // serve.
 type absence struct {
 	plugin string
+	// why is the convert.Fallback* of the side.
+	why string
 	// since is when the node was first bound without it, told when the
 	// administrators were last told.
 	since, told time.Time
@@ -80,7 +82,7 @@ func (s *Service) rebind(g core.Generation) {
 	defer s.bindMu.Unlock()
 	next := &live{refused: map[string]string{}}
 	units := s.remoteUnits(g, next.refused)
-	reg, sides, err := s.Bind(units)
+	reg, sides, err := s.Bind(units, next.refused)
 	if err != nil {
 		slog.Error("converters: bind the converters of the plugins", "err", err)
 		return
@@ -88,10 +90,10 @@ func (s *Service) rebind(g core.Generation) {
 	next.registry = reg
 	absent := map[string]absence{}
 	for _, st := range sides {
-		if st.Fallback == convert.FallbackNotLoaded {
+		if st.Fallback != "" && st.Fallback != convert.FallbackNotEnabled {
 			a := s.absent[st.Protocol]
-			if a.plugin != st.Chosen {
-				a = absence{plugin: st.Chosen, since: time.Now()}
+			if a.plugin != st.Chosen || a.why != st.Fallback {
+				a = absence{plugin: st.Chosen, why: st.Fallback, since: time.Now()}
 			}
 			absent[st.Protocol] = a
 		}
@@ -184,7 +186,7 @@ func (s *Service) checkAbsent(ctx context.Context, now time.Time) (n int) {
 	s.bindMu.Unlock()
 	slices.Sort(due)
 	for _, protocol := range due {
-		s.NoteAbsent(ctx, protocol, absent[protocol].plugin)
+		s.NoteAbsent(ctx, protocol, absent[protocol].plugin, absent[protocol].why)
 	}
 	return n
 }

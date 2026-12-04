@@ -194,6 +194,7 @@ func ownMessage(b []byte) bool {
 // reconciling when reconcile.
 func (s *Service) sync(ctx context.Context, reconcile bool) {
 	if reconcile {
+		s.reconciled.Add(1)
 		if _, err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "converters: reconcile the choices", "err", err)
 		}
