@@ -346,9 +346,31 @@ func TestAnswerRiskTakesGrantHigh(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("upload of the next version = %d %v", code, out)
 	}
-	if data(out)["consent_status"] == install.ConsentAwaiting {
-		if code, out = h.do("POST", "/plugins/codec/versions/0.2.0/consent", "installer", consent); code != 200 {
-			t.Fatalf("consent of the next version = %d %v", code, out)
-		}
+	if data(out)["consent_status"] != install.ConsentApproved {
+		t.Fatalf("the next version is not approved by the approval it replaces: %v", out)
+	}
+
+	// An upgrade of a plugin that converted nothing to a version that
+	// converts: the risk is new, and held like a first install's.
+	plain := pkgtest.Minimal("plain", "0.1.0", "sub2api")
+	if code, out = h.do("POST", "/plugins/upload", "admin", fileBody(t, pkgtest.Build(plain, root))); code != 200 {
+		t.Fatalf("upload of the plain version = %d %v", code, out)
+	}
+	if code, out = h.do("POST", "/plugins/plain/versions/0.1.0/consent", "admin", consent); code != 200 {
+		t.Fatalf("consent of the plain version = %d %v", code, out)
+	}
+	if code, out = h.do("POST", "/plugins/plain/enable", "installer", nil); code != 200 {
+		t.Fatalf("enable of the plain version = %d %v", code, out)
+	}
+	converting := codec("plain")
+	converting.Version = "0.2.0"
+	code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgtest.Build(converting, root)))
+	if code != 200 || data(out)["consent_status"] != install.ConsentAwaiting {
+		t.Fatalf("upload of the converting version = %d %v", code, out)
+	}
+	code, out = h.do("POST", "/plugins/plain/versions/0.2.0/consent", "installer", consent)
+	forbidden("consent of the converting upgrade", code, out)
+	if code, out = h.do("POST", "/plugins/plain/versions/0.2.0/consent", "admin", consent); code != 200 {
+		t.Fatalf("consent of an administrator to the converting upgrade = %d %v", code, out)
 	}
 }
