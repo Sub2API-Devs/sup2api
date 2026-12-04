@@ -437,7 +437,10 @@ func fairConversion(client, upstream string, ok bool) (core.Conversion, bool) {
 	if !ok {
 		return core.Conversion{}, false
 	}
-	return core.Conversion{Rank: 2, Grade: "fair", Hops: []string{client, upstream}}, true
+	return core.Conversion{Rank: 2, Grade: "fair", Hops: []string{client, upstream},
+		Inbound:    core.ConverterProvider{Provider: core.ConverterCore},
+		Outbound:   core.ConverterProvider{Provider: "acme", Version: "1.2.0", ThirdParty: true},
+		LossyHints: []core.LocalizedText{{"en": "no hosted tools", "zh": "不带托管工具"}}}, true
 }
 
 func ep(method, path, protocol, billing string) manifest.Endpoint {
@@ -535,8 +538,16 @@ func TestTypeViewEndpoints(t *testing.T) {
 	// What a conversion serves is what an account may open as an extra
 	// protocol; the plugin's suggestions are marked.
 	if len(v.SuggestedProtocols) != 0 || !reflect.DeepEqual(v.SelectableProtocols,
-		[]SelectableProtocol{{Protocol: "openai.chat", TargetProtocol: "anthropic.messages", Grade: "fair"}}) {
+		[]SelectableProtocol{{Protocol: "openai.chat", Label: manifest.LocalizedText{"en": "OpenAI Chat Completions", "zh": "OpenAI Chat Completions"},
+			Family: "openai", TargetProtocol: "anthropic.messages", Grade: "fair",
+			Inbound:  core.ConverterProvider{Provider: "core"},
+			Outbound: core.ConverterProvider{Provider: "acme", Version: "1.2.0", ThirdParty: true}, LossyHints: []string{"no hosted tools"}}}) {
 		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
+	// What the type speaks itself, an entry for each endpoint of its subset.
+	if want := []DeclaredProtocol{{Protocol: "anthropic.messages", Answer: manifest.AnswerPassthrough},
+		{Protocol: "anthropic.count_tokens", Answer: manifest.AnswerPassthrough}}; !reflect.DeepEqual(v.DeclaredProtocols, want) {
+		t.Fatalf("declared %+v", v.DeclaredProtocols)
 	}
 	suggesting := g.types[0]
 	suggesting.Type.SuggestedProtocols = []string{"openai.chat", "later.chat"}
