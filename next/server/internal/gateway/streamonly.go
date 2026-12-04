@@ -67,6 +67,9 @@ type replyCollector struct {
 	replyState
 	// blocks: the reader gave a block of the reply.
 	blocks bool
+	// written is what the writer gave so far: a writer of one body may
+	// write it with the finish, not at its close.
+	written []byte
 }
 
 // newReplyCollector is the collector of a protocol; ok is false for a
@@ -92,7 +95,8 @@ func (k *replyCollector) add(ds []convert.Delta, err error) error {
 	}
 	k.note(ds)
 	k.blocks = k.blocks || slices.ContainsFunc(ds, func(d convert.Delta) bool { return d.Op == convert.DeltaBlockStart })
-	_, err = k.w.Write(ds)
+	out, err := k.w.Write(ds)
+	k.written = append(k.written, out...)
 	return err
 }
 
@@ -113,7 +117,8 @@ func (k *replyCollector) body() ([]byte, error) {
 			return nil, errNoReply
 		}
 	}
-	return k.w.Close()
+	end, err := k.w.Close()
+	return append(k.written, end...), err
 }
 
 // readStreamOnly reads the SSE answer of a stream-only upstream into k. An

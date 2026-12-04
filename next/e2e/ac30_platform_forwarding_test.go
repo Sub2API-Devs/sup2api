@@ -86,8 +86,15 @@ func expectPath(t *testing.T, r MockRequest, host, path string) {
 
 // account is the account of the case on upstream key k.
 func (pc platformCase) account(e *Env, k string) AccountSpec {
-	return AccountSpec{PluginKey: pc.plugin, Type: pc.typ, Credentials: pc.creds(e, k)}
+	a := AccountSpec{PluginKey: pc.plugin, Type: pc.typ, Credentials: pc.creds(e, k)}
+	if pc.plugin == "bedrock" {
+		a.ModelMapping = bedrockMapping(e, pc.modelSuffix())
+	}
+	return a
 }
+
+// modelSuffix is the suffix of the case's run model (RunModelOf).
+func (pc platformCase) modelSuffix() string { return "fwd-" + strings.ReplaceAll(pc.name, "_", "-") }
 
 // platformCaseNamed returns the case of platformCases named name.
 func platformCaseNamed(t testing.TB, name string) platformCase {
@@ -217,7 +224,7 @@ func platformCases() []platformCase {
 				if stream {
 					action = "invoke-with-response-stream"
 				}
-				expectPath(t, r, "bedrock-runtime.us-east-1.amazonaws.com", "/model/"+model+"/"+action)
+				expectPath(t, r, "bedrock-runtime.us-east-1.amazonaws.com", "/model/"+bedrockClaudeID+"/"+action)
 				if r.Key() != k || !strings.HasPrefix(r.Header("authorization"), "AWS4-HMAC-SHA256") || r.Header("x-amz-date") == "" {
 					t.Fatalf("bedrock signature headers: %s", r.Headers.Raw)
 				}
@@ -262,7 +269,7 @@ func TestAC30_PlatformPluginsForwardThroughExecute(t *testing.T) {
 				e.EnsurePlugin(admin, pc.platformPlugin, "")
 			}
 			k := pc.keyPrefix + fmt.Sprintf("AKIAE2E%s%d%s", strings.ToUpper(e.RunID), nextSeq(), "MOCKKEY")
-			tn := e.singleAccount(admin, "grp-fwd-"+pc.name, pc.account(e, k), k, pc.family, "fwd-"+strings.ReplaceAll(pc.name, "_", "-"))
+			tn := e.singleAccount(admin, "grp-fwd-"+pc.name, pc.account(e, k), k, pc.family, pc.modelSuffix())
 			model, accountID := tn.Model, tn.Accounts[0].ID
 			for _, stream := range []bool{false, true} {
 				if stream && pc.nonStreamOnly {

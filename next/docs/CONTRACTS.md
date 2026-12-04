@@ -10277,7 +10277,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 **例外：探测流**。持有回答头时（§147.3，`convert_head.go`）探测用的 reader 挂在上游交换的 context 上，不挂在回答 context 上：它不给客户端写任何东西，探测结束就释放，不需要比上游交换活得久。上游超时切断交换时，回答体的读取报错，探测就此结束，不再调用探测 reader（也不调它的 `Close`），这次失败按流的失败处理，不算转换器失败。
 
-**被切断的流怎么结尾**：经转换的流式回答在第一个内容之后被切断（上游中途断开、流空闲超时）时，客户端的流以自己协议的错误事件结束，没有正常结尾的事件：Chat Completions 是 `data: {"error":…}`，不再跟 `[DONE]`；Responses 是 `response.failed`；Anthropic 是 `event: error`；Gemini 是一个 `{"error":…}` 元素，数组分帧（不带 `alt=sse`）时它是最后一个元素，之后数组闭合，响应体仍是合法 JSON。没有经过转换的 Gemini 数组流被切断时没有人写错误元素，数组保持不闭合，客户端据此发现截断。
+**被切断的流怎么结尾**：经转换的流式回答在第一个内容之后被切断（上游中途断开、流空闲超时）时，客户端的流以自己协议的错误事件结束，没有正常结尾的事件：Chat Completions 是 `data: {"error":…}`，不再跟 `[DONE]`；Responses 是 `response.failed`（`output` 里已结束的项是 `completed`，被切断、没有发过 `response.output_item.done` 的那一项是 `incomplete`；2026-12-04 t257 修正，此前也写成 `completed`）；Anthropic 是 `event: error`；Gemini 是一个 `{"error":…}` 元素，数组分帧（不带 `alt=sse`）时它是最后一个元素，之后数组闭合，响应体仍是合法 JSON。没有经过转换的 Gemini 数组流被切断时没有人写错误元素，数组保持不闭合，客户端据此发现截断。
 
 ### 150.3 只有核心能做的事
 
@@ -10292,7 +10292,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、超过调用时限（§150.2）、帧序不对、事件违反不变式、插件进程不在、出站侧返回了网关带不了的 `path_suffix` 或 `headers`。
 
 - 回答阶段失败：502，这次尝试到此为止，**不换号、不冷却账号**（上游已经应答并计费）。
-- 请求阶段失败（parse、build）：该路由不可用；所有路由都因此不可用时回 502 `converter_failed`，而不是 400 `unsupported_conversion`。
+- 请求阶段失败（parse、build，含超过调用时限）：该路由不可用；所有路由都因此不可用时回 502 `converter_failed`，而不是 400 `unsupported_conversion`。客户端按端点的错误格式收到这个 502 和码（Anthropic 格式是 `{"type":"error","error":{"type":"api_error","code":"converter_failed",…}}`），不会被改写成"无可用账号"（Anthropic 客户端看到的 529 `overloaded_error`），使用记录的错误类型是 `internal`。2026-12-04（t257）修正：此前 `dispatch` 收尾时把这个错误当成账号问题，客户端拿到的是 503 `no_available_account`（Anthropic 客户端 529）。
 - **不计失败的两种情况**（仍返回 `ConverterError`，这次转换不成）：调用所在的 context 已经结束（客户端走了、上游交换超时）；插件实例因排空或没在运行而没有接这次调用（错误链里有 `core.ErrPluginNotServing`，升级和重启时会出现）。插件进程在调用中途崩溃仍计失败。
 - 每次调用（一次 parse、一次 build、一条回答流）计入 `convert.Health`，按提供者、协议、侧分开，保留最近 1 小时，**只在本节点内存里**。`GET /protocols` 的 `health.failures_1h`、`p99_ms`（parse、build 的耗时）和 `converter_unhealthy` 警告来自应答节点自己的计数。
 - node 任务 `core.converters.health` 每分钟在每个节点检查一次本节点生效的插件转换器，满足 §148 的不健康条件时发 `converter_unhealthy` 通知（同一转换器 24 小时一条）。
@@ -10304,7 +10304,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 150.6 测试
 
-`gateway/convert_cut_test.go`（被切断的经转换的流：Responses、Gemini SSE、Gemini 数组分帧、Anthropic 四种客户端各以自己协议的错误事件结尾，上游断开与空闲超时两种切法；数组分帧写出错误元素后闭合）、`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
+`gateway/convert_cut_test.go`（被切断的经转换的流：Responses、Gemini SSE、Gemini 数组分帧、Anthropic 四种客户端各以自己协议的错误事件结尾，上游断开与空闲超时两种切法；数组分帧写出错误元素后闭合）、`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestRemoteConverterRequestFailureAnswer`（组内只有经插件转换器的账号，转换器崩溃或超时：502 `converter_failed`，不是 529）、`TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
 
 ## 151. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04，讨论串 #25 总任务表 T7 + S7；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
 

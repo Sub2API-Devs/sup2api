@@ -125,6 +125,31 @@ func TestRemoteConverterRequestFailure(t *testing.T) {
 	}
 }
 
+// Through the whole dispatch: when every account of the group converts
+// through a plugin's converter and it fails on the request, crashed or out
+// of converter_call_timeout_ms, the client gets 502 converter_failed in its
+// own format, not the "no available account" of account problems (an
+// Anthropic client's 529 overloaded, which it would retry in vain; t255).
+func TestRemoteConverterRequestFailureAnswer(t *testing.T) {
+	for name, tc := range map[string]*tardyConverter{"crashed": {build: -1}, "out of time": {build: 1500 * time.Millisecond}} {
+		t.Run(name, func(t *testing.T) {
+			tc.watchedConverter = &watchedConverter{gone: make(chan struct{})}
+			close(tc.watchedConverter.gone)
+			e, q, _ := remoteEnv(t, tc)
+			e.accounts.mu.Lock()
+			e.accounts.groups[testGroup] = []int64{6, 7} // only the converting accounts
+			e.accounts.mu.Unlock()
+			gw := noQueueSettings()
+			gw.ConverterCallTimeoutMs = 1000
+			e.setSettings(gw, StickySettings{})
+			r := e.messages(body(testModel, false))
+			require.Equal(t, 502, r.status, string(r.body))
+			require.Equal(t, "converter_failed", r.json().Get("error.code").String(), string(r.body))
+			require.Empty(t, q.bodies, "no upstream was called")
+		})
+	}
+}
+
 // watchedConverter is a plugin's ConverterService whose outbound side reads
 // any reply as one text block, and remembers the context and the frames of
 // every stream it was opened.

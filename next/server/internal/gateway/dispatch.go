@@ -179,10 +179,10 @@ func (c *call) dispatch(ctx context.Context) {
 		}
 	}
 	if last == nil || (last.RecordType != errTypeUpstream && last.RecordType != errTypeInvalidRequest && last.RecordType != errTypeModelAvailability &&
-		last.Status != http.StatusTooManyRequests) {
+		last.Status != http.StatusTooManyRequests && last.Code != codeConverterFailed) {
 		// Only upstream answers (and requests no upstream protocol can
-		// express) are worth relaying; plugin or account problems surface
-		// as "no available account".
+		// express, or a plugin's converter failed on) are worth relaying;
+		// plugin or account problems surface as "no available account".
 		last = fromCore(core.ErrNoAvailableAccount, errTypeNoAccount)
 	}
 	if lastAccount != 0 && c.rec.AccountID == nil {

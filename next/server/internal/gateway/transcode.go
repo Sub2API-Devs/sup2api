@@ -143,10 +143,7 @@ func (t *irReply) read(body []byte) ([]convert.Delta, error) {
 
 // finish writes the events read gave and ends the reply.
 func (t *irReply) finish(ds []convert.Delta) ([]byte, error) {
-	if _, err := t.w.Write(ds); err != nil {
-		return nil, err
-	}
-	return t.w.Close()
+	return convert.WriteAll(t.w, ds)
 }
 
 // close ends the reply when the answer ended: what the reader held, then

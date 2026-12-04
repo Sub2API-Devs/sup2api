@@ -2,6 +2,7 @@ package canon
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -258,5 +259,43 @@ func TestWriterInvalidArguments(t *testing.T) {
 		if !strings.Contains(string(out), `{}`) || fmt.Sprint(w.Losses()) != "[tool:response.s]" {
 			t.Errorf("%s: %s %v", client, out, w.Losses())
 		}
+	}
+}
+
+// A Responses stream that fails after a finished block and in the middle
+// of the next: in response.failed the finished item is completed and the
+// cut one incomplete, as the stream never said output_item.done for it
+// (t257).
+func TestResponsesFailedMarksTheCutItemIncomplete(t *testing.T) {
+	w := newResponsesWriter(respOpts{})
+	evs, err := w.Write([]Delta{
+		{Op: DeltaStart, Start: &Msg{ID: "r1", Model: "m"}},
+		{Op: DeltaBlockStart, Index: 0, Block: &Block{Kind: BlockText}},
+		{Op: DeltaText, Index: 0, Text: "done"},
+		{Op: DeltaBlockStop, Index: 0},
+		{Op: DeltaBlockStart, Index: 1, Block: &Block{Kind: BlockToolCall, ToolID: "call_1", ToolName: "f"}},
+		{Op: DeltaArgs, Index: 1, Text: `{"a":`},
+		{Op: DeltaError, Err: &UpstreamError{Type: "server_error", Message: "cut"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := evs[len(evs)-1]
+	if last.Name != "response.failed" {
+		t.Fatalf("last event %s", last.Name)
+	}
+	var doc struct {
+		Response struct {
+			Output []struct {
+				Type, Status string
+			}
+		}
+	}
+	if err := json.Unmarshal(last.Data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Response.Output
+	if len(got) != 2 || got[0].Status != "completed" || got[1].Type != "function_call" || got[1].Status != "incomplete" {
+		t.Fatalf("output %+v", got)
 	}
 }
