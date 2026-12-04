@@ -46,7 +46,7 @@ const testManifestJSON = `{
   "apiVersion": 1, "key": "anthropic", "version": "0.1.0", "publisher": "sub2api", "runtime": "grpc",
   "externalServices": ["127.0.0.1"],
   "accountTypes": [ { "id": "apikey", "label": { "en": "API key" }, "form": { "mode": "native", "component": "KeyForm" },
-    "platforms": [ { "platform": "anthropic" } ] } ]
+    "platforms": [ { "platform": "anthropic", "answer": "passthrough" } ] } ]
 }`
 
 // testUpstreamHost is the host of every httptest server: the test plugins

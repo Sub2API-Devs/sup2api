@@ -295,16 +295,16 @@ func TestAccountTypesManyToMany(t *testing.T) {
 	platform := registrytest.Manifest("anth", "1.0.0")
 	platform.AccountTypes = append(platform.AccountTypes, manifest.AccountType{
 		ID: "oauth", Label: manifest.LocalizedText{"en": "OAuth"}, Form: manifest.Form{Mode: "native", Component: "X"},
-		Platforms: []manifest.AccountPlatform{{Platform: "p_anth"}, {Platform: manifest.PlatformAnthropic}},
+		Platforms: []manifest.AccountPlatform{{Platform: "p_anth", Answer: manifest.AnswerPassthrough}, {Platform: manifest.PlatformAnthropic}},
 	})
 	// A relay plugin declaring only account types (no platform, no endpoints).
 	relay := registrytest.Manifest("relay", "1.0.0")
 	relay.Platforms = nil
 	relay.AccountTypes = []manifest.AccountType{
 		{ID: "zkey", Label: manifest.LocalizedText{"en": "Z"}, Form: manifest.Form{Mode: "native", Component: "Z"},
-			Platforms: []manifest.AccountPlatform{{Platform: "p_anth"}, {Platform: "p_anth"}}},
+			Platforms: []manifest.AccountPlatform{{Platform: "p_anth", Answer: manifest.AnswerPassthrough}, {Platform: "p_anth"}}},
 		{ID: "akey", Label: manifest.LocalizedText{"en": "A"}, Form: manifest.Form{Mode: "native", Component: "A"},
-			Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic}}},
+			Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic, Answer: manifest.AnswerPassthrough}}},
 	}
 	// Without platform.adapter.v1 the account types are not registered.
 	noAdapter := registrytest.Manifest("noadapter", "1.0.0")
@@ -648,7 +648,7 @@ func TestForeignFactsAccountTypeSkipped(t *testing.T) {
 	video := registrytest.Manifest("video", "1.0.0")
 	video.Platforms[0].Endpoints[0].UsageSource = manifest.UsageSourcePlugin
 	relay := registrytest.Manifest("relay", "1.0.0")
-	relay.AccountTypes[0].Platforms = append(relay.AccountTypes[0].Platforms, manifest.AccountPlatform{Platform: "p_video"})
+	relay.AccountTypes[0].Platforms = append(relay.AccountTypes[0].Platforms, manifest.AccountPlatform{Platform: "p_video", Answer: manifest.AnswerPassthrough})
 	g := registry.New().Publish([]registry.Extension{
 		ext{pkg: load(t, video)}, ext{pkg: load(t, relay)},
 	})
@@ -701,7 +701,7 @@ func (chatToResponses) Conversion(client, upstream string) (core.Conversion, boo
 func TestAdaptedNeedsConverter(t *testing.T) {
 	bound := func(reg *registry.Registry, adapted ...string) bool {
 		m := registrytest.Manifest("cx", "1.0.0")
-		ap := manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"responses"}, Adapted: map[string]manifest.AdaptOptions{}}
+		ap := manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}, Adapted: map[string]manifest.AdaptOptions{}}
 		for _, id := range adapted {
 			ap.Adapted[id] = manifest.AdaptOptions{}
 		}
@@ -762,7 +762,7 @@ const oldUIManifest = `{
   "hostPermissions": [{"id": "platform.register"}],
   "accountTypes": [{"id": "relay_key", "label": {"en": "Relay key"},
     "form": {"mode": "schema", "schema": "forms/relay_key.schema.json", "uiSchema": "forms/relay_key.ui.json"},
-    "platforms": [{"platform": "anthropic"}]}],
+    "platforms": [{"platform": "anthropic", "answer": "passthrough"}]}],
   "ui": {
     "pages": {
       "assets": {"type": "table", "title": {"en": "Assets"}, "source": "GET /assets",

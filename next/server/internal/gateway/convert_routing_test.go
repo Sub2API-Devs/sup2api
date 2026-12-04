@@ -47,7 +47,7 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 
 func xType(id string, endpoints []string, streamOnly ...string) core.AccountTypeBinding {
 	return core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "t"}, Client: &fakePlatform{},
-		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Endpoints: endpoints, StreamOnly: streamOnly}}}}
+		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Answer: manifest.AnswerPassthrough, Endpoints: endpoints, StreamOnly: streamOnly}}}}
 }
 
 func routeOf(c *call, id string) *typeRoute {
