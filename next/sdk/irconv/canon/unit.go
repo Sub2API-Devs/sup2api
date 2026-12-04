@@ -101,8 +101,22 @@ func (b *Built) SignedBy(binding string) *Built {
 type ReadOpen struct {
 	// Stream: the reply is an event stream, else one JSON body.
 	Stream bool
+	// Status is the HTTP status of an error answer (not 2xx), else 0: the
+	// body is then the protocol's error, whatever Stream says, and the
+	// reader gives it as one DeltaError with that status.
+	Status int
 	// Built is the request the reply answers.
 	Built *Built
+}
+
+// Verbatim is implemented by the Reader of a protocol whose event stream
+// ends with the reply as the protocol answers it without streaming (the
+// response object of a Responses terminal event). Collecting the stream of
+// an upstream that only streams (CONTRACTS §83) then loses nothing.
+type Verbatim interface {
+	// Reply is that reply once the stream gave it, nil before and when it
+	// ended without one.
+	Reply() []byte
 }
 
 // WriteOpen opens the reply to one client request.

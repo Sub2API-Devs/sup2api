@@ -28,10 +28,11 @@ type convertError struct{ err error }
 func (e *convertError) Error() string { return "response conversion failed: " + e.err.Error() }
 func (e *convertError) Unwrap() error { return e.err }
 
-// forward relays a successful upstream response. From here on bytes reach
-// the client, so the attempt is final whatever happens. On a converting
-// route the response is converted to the endpoint protocol; usage is always
-// read from the upstream response with the upstream protocol's rules.
+// forward relays a successful answer (answer.go: stages 1, 2, 4 and 6 of
+// the reply pipeline). From here on bytes reach the client, so the attempt
+// is final whatever happens. On a converting route the answer is converted
+// to the endpoint protocol; usage is always read from the answer itself
+// with the upstream protocol's rules.
 //
 // The declarative rules run here in every case. A relay that waits passes
 // a capture (newUsageCapture; nil when the endpoint's usage is the core's)
@@ -41,34 +42,31 @@ func (e *convertError) Unwrap() error { return e.err }
 // plugin reads its answer. upBody is the request as it went upstream; only
 // its declared usageRequestFields are read from it, at the end, and the
 // body itself is not kept.
-func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Account, resp *http.Response, upBody []byte, cap *usageCapture) attemptResult {
-	core.ApplyProviderHeaders(c.c.Writer.Header(), resp.Header)
+func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Account, ans *answer, upBody []byte, cap *usageCapture) attemptResult {
+	core.ApplyProviderHeaders(c.c.Writer.Header(), ans.Header)
 	u := newUsageAcc(rt.usage).WithLog("request_id", c.rid, "plugin", rt.binding.Plugin.Key,
 		"platform", rt.platform, "protocol", rt.upstream)
 	u.WithPrimaryModel(c.upstreamPrimaryModel)
 	u.WithAttemptAccounting(hasRequestedAttemptUsage(rt, upBody))
 	c.upstreamResponded = true
-	c.rec.StatusCode = resp.StatusCode
+	c.rec.StatusCode = ans.Status
 	c.rec.Success = true
 	c.rec.ErrorType = ""
 	c.rec.ErrorMessage = ""
 	var err error
-	sse := isSSE(resp.Header.Get("Content-Type"))
-	c.checkResponseShape(ctx, rt, resp, sse)
+	sse := ans.sse()
+	c.checkResponseShape(ctx, rt, ans, sse)
+	c.drain.arm()
 	switch {
 	case sse:
-		c.drain.arm()
-		err = c.forwardSSE(ctx, resp, u, rt.conv, cap)
+		err = c.forwardSSE(ctx, ans, u, rt.conv, cap)
 	case rt.conv != nil:
-		c.drain.arm()
-		err = c.forwardJSONConverted(resp, u, cap, rt.conv)
+		err = c.forwardJSONConverted(ans, u, cap, rt.conv)
 	default:
-		c.drain.arm()
-		err = c.forwardJSON(resp, u, cap)
+		err = c.forwardJSON(ans, u, cap)
 	}
 	switch {
-	case c.drain.served() && (err == nil || clientGone(ctx, err) ||
-		errors.Is(context.Cause(resp.Request.Context()), errStreamIdleTimeout)):
+	case c.drain.served() && (err == nil || clientGone(ctx, err) || errors.Is(ans.cause(), errStreamIdleTimeout)):
 		// The client had the final usage before it left, or before an
 		// upstream that kept the stream open went idle: whatever it missed
 		// after that, it was served.
@@ -135,7 +133,7 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 		// The client is still here: a timeout, or the executing plugin giving
 		// up, that canceled the upstream request names itself (dispatch.go
 		// cancels it with a cause).
-		if cause := context.Cause(resp.Request.Context()); errors.Is(cause, errRelayTimeout) || errors.Is(cause, errStreamIdleTimeout) || errors.Is(cause, errExecutionAborted) {
+		if cause := ans.cause(); errors.Is(cause, errRelayTimeout) || errors.Is(cause, errStreamIdleTimeout) || errors.Is(cause, errExecutionAborted) {
 			err = cause
 		}
 		c.rec.Success = false
@@ -152,7 +150,7 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 	if u.StreamError != "" {
 		c.recordStreamFailure(ctx, acct.GetId(), u.StreamError)
 	}
-	c.armUsageExtraction(rt, acct, resp, cap, upBody)
+	c.armUsageExtraction(rt, acct, ans, cap, upBody)
 	return attemptResult{kind: attemptDone}
 }
 
@@ -180,36 +178,6 @@ const (
 
 // maxSSESniff bounds how much of a mislabeled body sniffEventStream looks at.
 const maxSSESniff = 16
-
-// sniffEventStream relabels the answer to a streaming request as
-// text/event-stream when the upstream sent an event stream under another
-// Content-Type (Sign in with ChatGPT's Responses API streams with
-// application/json). Without it the stream would take the JSON path: held
-// back from the client until it ends, and no usage read from it. The bytes
-// looked at stay in the body; it only waits for bytes the stream sends anyway.
-func sniffEventStream(resp *http.Response) {
-	if isSSE(resp.Header.Get("Content-Type")) {
-		return
-	}
-	br := bufio.NewReader(resp.Body)
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{br, resp.Body}
-	for n := 1; n <= maxSSESniff; n++ {
-		b, err := br.Peek(n)
-		switch sseVerdict(b) {
-		case sseYes:
-			resp.Header.Set("Content-Type", "text/event-stream")
-			return
-		case sseNo:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
 
 // sseVerdict tells from the first bytes of a body whether it is an event
 // stream, is not, or cannot tell yet.
@@ -258,7 +226,7 @@ func sseVerdict(b []byte) int {
 // usage.sse rules) stays with the plugin author.
 //
 // Nothing here blocks the response or changes the amount billed.
-func (c *call) checkResponseShape(ctx context.Context, rt *typeRoute, resp *http.Response, sse bool) {
+func (c *call) checkResponseShape(ctx context.Context, rt *typeRoute, ans *answer, sse bool) {
 	if !rt.respDeclared || c.rec == nil {
 		return
 	}
@@ -275,7 +243,7 @@ func (c *call) checkResponseShape(ctx context.Context, rt *typeRoute, resp *http
 	slog.WarnContext(ctx, "gateway: upstream response shape not declared by the endpoint",
 		"request_id", c.rid, "plugin", rt.binding.Plugin.Key, "platform", rt.platform,
 		"protocol", rt.upstream, "endpoint", c.ep.Path, "mismatch", mismatch,
-		"content_type", resp.Header.Get("Content-Type"),
+		"content_type", ans.Header.Get("Content-Type"),
 		"declared_stream", rt.resp.Stream, "declared_non_stream", rt.resp.NonStream)
 }
 
@@ -283,18 +251,18 @@ func (c *call) checkResponseShape(ctx context.Context, rt *typeRoute, resp *http
 // the usage is read from the whole answer whatever its size. The answer is
 // held once, in buf, until the usage is read; the plugin's capture keeps a
 // reference to it.
-func (c *call) forwardJSON(resp *http.Response, u *usageAcc, cap *usageCapture) error {
+func (c *call) forwardJSON(ans *answer, u *usageAcc, cap *usageCapture) error {
 	w := c.relayWriter()
-	ct := resp.Header.Get("Content-Type")
+	ct := ans.Header.Get("Content-Type")
 	if ct == "" {
 		ct = "application/json"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(ans.Status)
 	var buf bytes.Buffer
 	chunk := make([]byte, 32<<10)
 	for {
-		n, rerr := resp.Body.Read(chunk)
+		n, rerr := ans.Body.Read(chunk)
 		if n > 0 {
 			if _, werr := w.Write(chunk[:n]); werr != nil {
 				return relayWriteError(werr)
@@ -320,8 +288,8 @@ func (c *call) forwardJSON(resp *http.Response, u *usageAcc, cap *usageCapture) 
 // forwardJSONConverted reads the whole upstream response, extracts usage
 // from it (upstream rules) and writes the converted body. Nothing is written
 // when reading or converting fails.
-func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usageCapture, conv convert.Converter) error {
-	raw, out, err := c.convertJSON(resp, conv)
+func (c *call) forwardJSONConverted(ans *answer, u *usageAcc, cap *usageCapture, conv convert.Converter) error {
+	raw, out, err := c.convertJSON(ans, conv)
 	if raw == nil && err != nil {
 		return err
 	}
@@ -332,7 +300,7 @@ func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usage
 	}
 	w := c.relayWriter()
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(ans.Status)
 	if _, err := w.Write(out); err != nil {
 		return relayWriteError(err)
 	}
@@ -340,14 +308,15 @@ func (c *call) forwardJSONConverted(resp *http.Response, u *usageAcc, cap *usage
 	return nil
 }
 
-// convertJSON reads and converts a JSON answer, or takes the one
-// holdConvertedJSON already did. raw is nil when reading failed (err).
-func (c *call) convertJSON(resp *http.Response, conv convert.Converter) (raw, out []byte, err error) {
+// convertJSON takes the JSON answer holdConvertedJSON converted through the
+// IR, or reads one that was not held (a transition converter's, a task
+// submission's) and converts it whole. raw is nil when reading failed (err).
+func (c *call) convertJSON(ans *answer, conv convert.Converter) (raw, out []byte, err error) {
 	if h := c.heldJSON; h != nil {
 		c.heldJSON = nil
 		return h.raw, h.out, h.err
 	}
-	if raw, err = io.ReadAll(resp.Body); err != nil {
+	if raw, err = io.ReadAll(ans.Body); err != nil {
 		return nil, nil, err
 	}
 	out, err = conv.Response(raw)
@@ -356,92 +325,19 @@ func (c *call) convertJSON(resp *http.Response, conv convert.Converter) (raw, ou
 
 // forwardSSE relays the event stream, flushing at every event boundary and
 // whenever the upstream has nothing buffered, and extracts usage from the
-// upstream events on the way. Without a converter lines pass through
-// verbatim; with one each upstream event goes through the stream converter
-// and its output events are written instead. When the client asked for a
-// JSON array stream (jsonArrayStream) the event data are written as the
-// elements of one JSON array instead of SSE.
-func (c *call) forwardSSE(ctx context.Context, resp *http.Response, u *usageAcc, conv convert.Converter, cap *usageCapture) error {
-	arr := c.jsonArrayStream()
-	w := c.relayWriter()
-	h := w.Header()
-	if arr {
-		h.Set("Content-Type", "application/json; charset=utf-8")
-	} else {
-		h.Set("Content-Type", "text/event-stream")
-		h.Set("Cache-Control", "no-cache")
+// upstream events on the way. How the stream becomes the client's is the
+// route's (streamRelay): verbatim, converted through the IR, or by a
+// transition converter; in which framing it is written is the client's
+// (streamOut).
+func (c *call) forwardSSE(ctx context.Context, ans *answer, u *usageAcc, conv convert.Converter, cap *usageCapture) error {
+	out := &streamOut{w: c.relayWriter(), arr: c.jsonArrayStream()}
+	relay, err := c.newStreamRelay(conv, out)
+	if err != nil {
+		return &convertError{err: err}
 	}
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(resp.StatusCode)
-	w.Flush()
+	out.open(ans.Status)
 
-	var sc convert.StreamConverter
-	if conv != nil {
-		sc = conv.NewStream()
-	}
-	passthrough := sc == nil && !arr
-	var out []byte
-	elements := 0
-	// A *convert.StreamError comes with events to write (the client
-	// protocol's error event among them): they are written, then it is
-	// returned, for forward to record the request failed.
-	var write func(evs []convert.Event) error
-	emit := func(evs []convert.Event, err error) error {
-		var streamErr *convert.StreamError
-		if err != nil && !errors.As(err, &streamErr) {
-			return &convertError{err: err}
-		}
-		if werr := write(evs); werr != nil {
-			return werr
-		}
-		if streamErr != nil {
-			return streamErr
-		}
-		return nil
-	}
-	write = func(evs []convert.Event) error {
-		out = out[:0]
-		for _, ev := range evs {
-			if !arr {
-				out = convert.AppendSSE(out, ev)
-				continue
-			}
-			d := bytes.TrimSpace(ev.Data)
-			if len(d) == 0 || string(d) == "[DONE]" {
-				continue
-			}
-			if elements == 0 {
-				out = append(out, '[')
-			} else {
-				out = append(out, ",\r\n"...)
-			}
-			elements++
-			out = append(out, d...)
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		if _, werr := w.Write(out); werr != nil {
-			return errClientGone
-		}
-		w.Flush()
-		return nil
-	}
-	closeArray := func() error {
-		if !arr {
-			return nil
-		}
-		end := "]"
-		if elements == 0 {
-			end = "[]"
-		}
-		if _, werr := w.Write([]byte(end)); werr != nil {
-			return errClientGone
-		}
-		return nil
-	}
-
-	br := bufio.NewReaderSize(resp.Body, 64<<10)
+	br := bufio.NewReaderSize(ans.Body, 64<<10)
 	var event string
 	var data []byte
 	dispatch := func() error {
@@ -449,24 +345,13 @@ func (c *call) forwardSSE(ctx context.Context, resp *http.Response, u *usageAcc,
 			return nil
 		}
 		c.observeStreamEvent(u, cap, event, data)
-		var err error
-		switch {
-		case sc != nil:
-			err = emit(sc.Event(convert.Event{Name: event, Data: data}))
-		case arr:
-			err = emit([]convert.Event{{Name: event, Data: data}}, nil)
-		}
+		err := relay.event(event, data)
 		event, data = "", data[:0]
 		return err
 	}
 	for {
 		line, rerr := readLine(br)
 		if len(line) > 0 {
-			if passthrough {
-				if _, werr := w.Write(line); werr != nil {
-					return errClientGone
-				}
-			}
 			t := bytes.TrimRight(line, "\r\n")
 			switch {
 			case len(t) == 0:
@@ -485,41 +370,251 @@ func (c *call) forwardSSE(ctx context.Context, resp *http.Response, u *usageAcc,
 				}
 				data = append(data, d...)
 			}
-			if passthrough && (len(t) == 0 || br.Buffered() == 0) {
-				w.Flush()
+			if err := relay.line(line, len(t) == 0 || br.Buffered() == 0); err != nil {
+				return err
 			}
 			// An event ends at its blank line, and has been flushed by now
-			// in every framing (emit flushes its own output).
+			// in every framing.
 			if len(t) == 0 && u.Final() {
 				c.drain.serve()
 			}
 		}
-		if rerr != nil {
-			derr := dispatch()
-			if sc != nil && derr == nil {
-				derr = emit(sc.Flush())
-			}
-			if streamErr := (*convert.StreamError)(nil); (derr == nil || errors.As(derr, &streamErr)) && rerr == io.EOF {
-				// An interrupted stream leaves the array open, so the
-				// client notices the truncation; one that ended on an
-				// error event is closed after it.
-				if cerr := closeArray(); cerr != nil {
-					derr = cerr
-				}
-			}
-			w.Flush()
-			if derr != nil {
-				return derr
-			}
-			if rerr == io.EOF {
-				return nil
-			}
-			if ctx.Err() != nil || c.drain.outputDropped() {
-				return errClientGone
-			}
-			return rerr
+		if rerr == nil {
+			continue
 		}
+		derr := dispatch()
+		if derr == nil {
+			derr = relay.end()
+		}
+		if streamErr := (*convert.StreamError)(nil); (derr == nil || errors.As(derr, &streamErr)) && rerr == io.EOF {
+			// An interrupted stream leaves the array open, so the client
+			// notices the truncation; one that ended on an error event is
+			// closed after it.
+			if cerr := out.close(); cerr != nil {
+				derr = cerr
+			}
+		}
+		out.w.Flush()
+		switch {
+		case derr != nil:
+			return derr
+		case rerr == io.EOF:
+			return nil
+		case ctx.Err() != nil || c.drain.outputDropped():
+			return errClientGone
+		}
+		return rerr
 	}
+}
+
+// streamOut writes a relayed stream to the client in the framing it asked
+// for: server-sent events, or for a streaming Gemini endpoint without
+// alt=sse the event data as the elements of one JSON array
+// (jsonArrayStream).
+type streamOut struct {
+	w        *clientWriter
+	arr      bool
+	elements int
+	buf      []byte
+}
+
+// open writes the head of the stream.
+func (o *streamOut) open(status int) {
+	h := o.w.Header()
+	if o.arr {
+		h.Set("Content-Type", "application/json; charset=utf-8")
+	} else {
+		h.Set("Content-Type", "text/event-stream")
+		h.Set("Cache-Control", "no-cache")
+	}
+	h.Set("X-Accel-Buffering", "no")
+	o.w.WriteHeader(status)
+	o.w.Flush()
+}
+
+// verbatim writes a line of an SSE stream as it came.
+func (o *streamOut) verbatim(line []byte, flush bool) error {
+	if _, err := o.w.Write(line); err != nil {
+		return errClientGone
+	}
+	if flush {
+		o.w.Flush()
+	}
+	return nil
+}
+
+// events writes events and flushes them.
+func (o *streamOut) events(evs []convert.Event) error {
+	o.buf = o.buf[:0]
+	for _, ev := range evs {
+		o.add(ev)
+	}
+	return o.write(o.buf)
+}
+
+// sse writes the bytes of an SSE stream, complete events, and flushes them.
+func (o *streamOut) sse(b []byte) error {
+	if !o.arr {
+		return o.write(b)
+	}
+	o.buf = o.buf[:0]
+	sseEvents(b, o.add)
+	return o.write(o.buf)
+}
+
+// add frames one event into buf.
+func (o *streamOut) add(ev convert.Event) {
+	if !o.arr {
+		o.buf = convert.AppendSSE(o.buf, ev)
+		return
+	}
+	d := bytes.TrimSpace(ev.Data)
+	if len(d) == 0 || string(d) == "[DONE]" {
+		return
+	}
+	if o.elements == 0 {
+		o.buf = append(o.buf, '[')
+	} else {
+		o.buf = append(o.buf, ",\r\n"...)
+	}
+	o.elements++
+	o.buf = append(o.buf, d...)
+}
+
+func (o *streamOut) write(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	if _, err := o.w.Write(b); err != nil {
+		return errClientGone
+	}
+	o.w.Flush()
+	return nil
+}
+
+// close ends the stream: the array is closed.
+func (o *streamOut) close() error {
+	if !o.arr {
+		return nil
+	}
+	end := "]"
+	if o.elements == 0 {
+		end = "[]"
+	}
+	if _, err := o.w.Write([]byte(end)); err != nil {
+		return errClientGone
+	}
+	return nil
+}
+
+// streamRelay is how an upstream event stream becomes the client's (stage
+// 4 of the reply pipeline). forwardSSE gives it the stream both ways, and a
+// relay takes the one it works on.
+type streamRelay interface {
+	// line takes every line as read; boundary reports the end of an event
+	// or an upstream with nothing more buffered.
+	line(raw []byte, boundary bool) error
+	// event takes every event, after its usage was read.
+	event(name string, data []byte) error
+	// end is called once the stream ended, normally or not. A
+	// *convert.StreamError says the client's stream ended with an error:
+	// it was written, and the request is to be recorded failed.
+	end() error
+}
+
+// newStreamRelay is the relay of a route converting with conv (nil: none).
+func (c *call) newStreamRelay(conv convert.Converter, out *streamOut) (streamRelay, error) {
+	switch conv := conv.(type) {
+	case nil:
+		if out.arr {
+			return arrayRelay{out}, nil
+		}
+		return verbatimRelay{out}, nil
+	case convert.Replier:
+		t, err := newIRReply(conv, true, 0)
+		return &irRelay{c: c, t: t, out: out}, err
+	}
+	return &legacyRelay{sc: conv.NewStream(), out: out}, nil
+}
+
+// verbatimRelay passes the stream through as it comes.
+type verbatimRelay struct{ out *streamOut }
+
+func (r verbatimRelay) line(raw []byte, boundary bool) error { return r.out.verbatim(raw, boundary) }
+func (verbatimRelay) event(string, []byte) error             { return nil }
+func (verbatimRelay) end() error                             { return nil }
+
+// arrayRelay writes the events of the endpoint's own protocol in the
+// client's array framing.
+type arrayRelay struct{ out *streamOut }
+
+func (arrayRelay) line([]byte, bool) error { return nil }
+func (r arrayRelay) event(name string, data []byte) error {
+	return r.out.events([]convert.Event{{Name: name, Data: data}})
+}
+func (arrayRelay) end() error { return nil }
+
+// irRelay converts the stream through the IR, from the bytes as they come.
+type irRelay struct {
+	c   *call
+	t   *irReply
+	out *streamOut
+}
+
+func (r *irRelay) line(raw []byte, _ bool) error {
+	b, err := r.t.feed(raw)
+	if err != nil {
+		return &convertError{err: err}
+	}
+	return r.out.sse(b)
+}
+
+func (*irRelay) event(string, []byte) error { return nil }
+
+func (r *irRelay) end() error {
+	b, err := r.t.close()
+	r.c.conversion.replyLost = r.t.losses()
+	if werr := r.out.sse(b); werr != nil {
+		return werr
+	}
+	if err != nil {
+		return &convertError{err: err}
+	}
+	if f := r.t.failure; f != nil {
+		return &convert.StreamError{UpstreamError: *f}
+	}
+	return nil
+}
+
+// legacyRelay converts the stream event by event with a transition
+// converter. A *convert.StreamError comes with events to write (the client
+// protocol's error event among them): they are written, then it is
+// returned.
+type legacyRelay struct {
+	sc  convert.StreamConverter
+	out *streamOut
+}
+
+func (*legacyRelay) line([]byte, bool) error { return nil }
+
+func (r *legacyRelay) event(name string, data []byte) error {
+	return r.write(r.sc.Event(convert.Event{Name: name, Data: data}))
+}
+
+func (r *legacyRelay) end() error { return r.write(r.sc.Flush()) }
+
+func (r *legacyRelay) write(evs []convert.Event, err error) error {
+	var streamErr *convert.StreamError
+	if err != nil && !errors.As(err, &streamErr) {
+		return &convertError{err: err}
+	}
+	if werr := r.out.events(evs); werr != nil {
+		return werr
+	}
+	if streamErr != nil {
+		return streamErr
+	}
+	return nil
 }
 
 // observeStreamEvent records one relayed event: the first-token time, the

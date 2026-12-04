@@ -1938,6 +1938,8 @@ message RankedAccount {
 
 **2026-10-19 更新（Core 0.1.168）：以下插件错误码规则只用于本系统生成的错误结构。收到真实上游 HTTP 错误时，最终响应的状态（插件给出 400–599 的 `client_status` 时用它，§139）、Content-Type 和正文原样传给客户端，不新增/替换 code，不因插件分类或协议转换重新包装 JSON；空正文、HTML、文本、非 UTF-8 和超长正文同样保留。分类仍用于重试及账号效果。Core 的 64 KiB 限制现在仅用于分类/诊断前缀，完整大错误体写私有临时文件，调用结束清理；读取不完整等本地转发失败才生成自己的错误。用量日志独立提取真实 message，不用调度原因替代它；数据库不接受的字节只在诊断中转义。**
 
+**2026-12-04 更新（讨论串 #25，§147.4）：下面的包装不再只对 Anthropic 客户端做。**经转换的路由上，只要上游端点的 `errorFormat` 和客户端端点的不同，上游 HTTP 错误就按客户端端点的格式渲染（OpenAI、Gemini 客户端同样）；两者相同（如 chat 与 Responses）时原样透传。`wrapAnthropicHTTPError` 已删除，改为 `renderUpstreamError`；Anthropic 的类型映射规则不变。
+
 **2026-12-02 更新（讨论串 #14，用户决定 D4）：Anthropic 客户端经协议转换的路由收到上游 HTTP 错误时，按 Anthropic 格式包装**（`gateway/upstream_error.go` 的 `wrapAnthropicHTTPError`）。触发条件是端点 `errorFormat` 为 `anthropic`，并且这次尝试的路由做了协议转换（例如上游是 Gemini）。不满足条件时（同协议路由，或其他错误格式）仍按上一段原样透传。包装规则：
 - 响应状态不变（上游状态；插件给了 `client_status` 时用插件的，§139）。正文为 `{"type":"error","error":{"type","message","code"}}`，Content-Type 为 `application/json`。
 - `error.type` 先看 Google 错误体里的 `error.status`：`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` → `invalid_request_error`；`UNAUTHENTICATED` → `authentication_error`；`PERMISSION_DENIED` → `permission_error`；`NOT_FOUND` → `not_found_error`；`RESOURCE_EXHAUSTED` → `rate_limit_error`；`INTERNAL`、`UNKNOWN`、`DEADLINE_EXCEEDED` → `api_error`；`UNAVAILABLE` → `overloaded_error`。没有 status 或 status 不在表里时按 HTTP 状态判断：400 `invalid_request_error`、401 `authentication_error`、402 `billing_error`、403 `permission_error`、404 `not_found_error`、413 `request_too_large`、429 `rate_limit_error`、503 和 529 `overloaded_error`，其他 5xx 为 `api_error`。
@@ -5670,6 +5672,8 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 - 插件交回的请求体是最终字节，核心不再强制第二次（§112.3）；保持 `true` 是插件的责任，由一致性套件第 3 条检查（交入时流式为真，交回时仍为真）。
 - `RequestMeta.stream` 仍是客户端视角（`false`），插件凭自己账号类型的声明就知道上游会流式。
 - 等待响应头的超时按流式取，响应体套用流式空闲超时（环境变量 `streaming_idle_timeout_seconds`，§74.3）。
+
+**2026-12-04 更新（讨论串 #25，§147.2）：收集改由上游协议的 Reader 完成，网关里手写的聚合已删除。**成功回答的结果不变（终止事件的 `response` 对象原样作为 JSON，空 `output` 按 `output_index` 补齐）；错误事件、流提前结束的处理不变。两处变化：终止事件里没有 `response` 对象时不再回 502，而是由协议的 Writer 按读到的事件写出回复；上游协议在转换注册表里没有两侧时按传输错误处理。
 
 **响应**：非 2xx 与以前完全相同（原样错误正文，§26.6 2026-10-19 规则）。2xx 且 `Content-Type: text/event-stream` 时，核心在写给客户端任何字节之前读完整个 SSE（复用网关的 SSE 行读取；只保留终止事件的 `response` 对象和沿途 `response.output_item.done` 的 `item`，不缓存整条流；保留的内容不限大小，转发 V2 收尾前超过 32 MiB 回 502）：
 
@@ -9565,6 +9569,8 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 ### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，讨论串 #14 / #21 用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
 
+**2026-12-04 更新（讨论串 #25，§147.3）：范围从“Gemini 上游”放宽到所有经 IR 转换的路由，判定改在 IR 事件上做；`convert.HeadReporter`、探针转换器、`*convert.RetryableError` 的判断都已删除。**本节其余规则（什么算内容、失败怎么交给插件分类、写出内容后的处理）不变，实现细节以 §147.3 为准。
+
 - 范围：经转换的路由（`rt.conv` 非空），上游协议以 `gemini.` 开头（`gemini.generate`、`gemini.stream_generate`），不论入站协议。转换器的流实现 `convert.HeadReporter`（`Answered()`、`Failed()`）才扣；pair 与组合转换器都实现，chat↔responses、images 等自有转换器不实现，不扣。
 - 流式：转发前用一个探针转换器（`NewStream()`，用完丢掉）逐个喂上游事件，读过的字节全部留住，直到探针写出**内容**：任意块（正文、推理、工具调用、图片）的开始或回复的结束。`message_start` 一类开头事件、用量、keepalive 不算内容。**推理算内容**（设计待决 U1 定 A），所以第一个 thinking 增量不会被拖慢；“只有推理就结束”的失败只能留在流里。写出内容后把留住的字节原样放回，`forward` 用自己的转换器从头转换，客户端看到的和不扣时逐字节一致。
 - 内容之前的失败按上游 HTTP 错误回答交给 `upstreamFailure`（插件 `ClassifyError`，故障策略决定重试、换号或返回）：
@@ -9979,3 +9985,67 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 **网关外壳**（`gateway/internal/control/store.go`）：节点间取包（`plugin-artifact`）的引用检查和外壳的包清理（`CollectPluginBlobs`）除 `package_sha256` 外，把 `plugin_versions.artifacts` 里每个平台的 sha256 也算作被引用（大小写不敏感；`artifacts` 不是 JSON 对象的行跳过）。库里没有这一列（0127 之前的核心）时只查 `package_sha256`，不报错。所以要先更新网关外壳，再上带 0127 的核心，否则别的平台的包会被拒绝传输、并在 1 小时宽限后被清理。
 
 **不做**：商店同步（`SyncArtifacts`；已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。
+
+## 147. 回答管线：一个入口、网关直接驱动转换两侧（2026-12-04，讨论串 #25 总任务表 T4；无迁移；插件协议、Host API、清单不变；`internal/core` 不变）
+
+一次尝试的回答进入核心后只有一种形状和一条路。实现集中在 `server/internal/gateway`：`answer.go`（`answer` 与管线说明）、`transcode.go`（`irReply`、`replyState`）、`forward.go`、`convert_head.go`、`streamonly.go`、`count_local.go`、`upstream_error.go`。
+
+### 147.1 `answer` 与六段
+
+`answer{Status, Header, Body, Source}` 是“账号类型声明协议 Q 的回答”：Q 的 SSE 或 JSON 字节。`Source` 为 `answerPassthrough`（上游发来的）或 `answerPlugin`（账号插件写的，`ExecuteStream` 接入后使用），只用于日志和审计，不改变管线。`dispatch.go` 在拿到 2xx 上游回答后用 `passthroughAnswer` 包成 `answer`，之后的函数都只认它，不再认 `*http.Response`。
+
+| 段 | 做什么 | 位置 |
+|---|---|---|
+| 1 形状 | 流式请求得到 SSE、非流式得到 JSON；记录与端点声明不符的形状 | `answer.sniffEventStream`、`checkResponseShape` |
+| 2 用量 | 按 Q 的清单规则从回答本身读用量，在任何转换之前 | `usageAcc`、`observeStreamEvent` |
+| 3 收集 | Q 只接受流式而客户端要 JSON 时，把流收集成 Q 的 JSON（§147.2） | `collectStreamOnly` |
+| 4 转换 | Q 的 Reader → IR 事件 → 客户端协议 P 的 Writer；过渡转换器仍是字节到字节 | `irReply`、`streamRelay` |
+| 5 扣首事件 | 第一个内容事件之前不写客户端，失败可换号（§147.3） | `holdConvertedHead` |
+| 6 写客户端 | P 的字节、客户端要的分帧（SSE 或 Gemini 的 JSON 数组）、断开策略 | `streamOut`、`disconnect.go` |
+
+第 3、5 段在 `forward` 之前执行，此时尝试还能换号；`forward` 执行其余各段，之后结果不可更改。
+
+**网关直接驱动两侧**：经 IR 的转换（绑定后的转换器实现 `convert.Replier`：`Reply(stream, status) (Reader, Writer, error)`）不再经 `Converter.Response` / `NewStream`。流式时网关把上游字节按读到的行喂给 `Reader.Feed`，把 `Writer.Write` 的字节直接写给客户端，中间没有“事件 → 字节 → 再分帧”的往返。过渡转换器（chat → Responses、两对生图）不经 IR，仍走 `Response` / `NewStream`（`legacyRelay`）。回复的损失由网关记在 `conversionState.replyLost`，并入使用记录的转换痕迹。
+
+**IR 事件上的判定**（`replyState`）：内容 = 任意块的开始（`DeltaBlockStart`，正文、推理、工具调用、图片）或回复结束（`DeltaFinish`）；`DeltaStart`、`DeltaUsage` 不是内容。失败 = `DeltaError`，或回答结束时既没有结束也没有错误（被截断，按可重试失败 `upstream stream ended unexpectedly` 处理）。回复结束之后的事件不计。
+
+`convert` 包的配合：`ReadOpen.Status`（非 2xx 的错误回答，Reader 把整个正文读成一个 `DeltaError`）；`Reader.Close` 在流尾最后一个事件后面没有空行、甚至没有换行时也会交出它；非流式回答里上游的错误或“没有可用回答”是 `DeltaError` 事件，不再是 `Close` 返回的 Go error；`convert.HeadReporter` 删除。
+
+### 147.2 只流式上游的收集（§83.1 的更新）
+
+`collectStreamOnly` 用上游协议 Q 的出站侧 Reader 读流（`replyCollector`），得到 JSON 的办法有两种：
+
+1. Reader 实现 `convert.Verbatim`（`Reply() []byte`）时，直接用它保留的回复。内置的 Responses Reader 实现了它：终止事件的 `response` 对象原样返回，`output` 为空时用 `response.output_item.done` 的 `item` 按 `output_index` 补齐。原生客户端拿到的字节和上游发的一样，加密推理、条目 id、服务端工具条目都在。终止事件没有 `response` 对象时：流里一个内容块都没有，按 502 `upstream terminal event carries no response object` 处理并换号（不回 200 空回复、不计费）；有内容块时由 Writer 写出回复。
+2. 否则由 Q 的入站侧 Writer 按 Reader 给出的事件写出非流式回复。任何有两侧的协议都能声明 `streamOnly`，不再限于 Responses 形状。
+
+错误事件仍按 §83.1 的规则识别（`streamErrorEvent` / `streamOnlyError`），把上游发来的原始错误对象交给插件的 `ClassifyError`（`resets_at` 等字段不丢）。只有 Reader 认得、事件名规则不认得的错误，按上游端点的 `errorFormat` 写成错误回答再交给插件。收集之后仍走普通非流式路径，用量按 Q 的 `usage.json` 规则从收集到的 JSON 读。
+
+### 147.3 所有转换路由都扣首事件（§138.5 的更新）
+
+- 范围：经 IR 的转换路由（`convert.Replier`），不论上游协议；任务提交端点不扣。过渡转换器没有 IR 事件，不在这里扣（它们读的 Responses 流由 §138 的 `holdStreamHead` 扣）。
+- 流式：用一个只读的探针 Reader 读回答的开头并留住字节，直到出现内容。出现内容后把字节放回，`forward` 用自己的 Reader 和 Writer 从头读。内容之前出现 `DeltaError`、或流在内容之前结束，就是这次尝试的上游错误回答。
+- 非流式：整个回答读完后先得到 IR 事件；有 `DeltaError`（不论是否可重试）就是上游错误回答，否则由 Writer 写出，结果留给 `forwardJSONConverted`，不转换第二次。
+- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由类型反推（`errorTypeStatus`）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
+- 行为变化：上游不是 Gemini 的转换路由（例如 OpenAI 客户端经 Anthropic 账号）以前在 200 之后才在流里报错，现在内容之前的错误事件或断流会换号；非流式回答里上游的非可重试错误以前回 502 `upstream response could not be converted`，现在按上游错误回答处理。
+
+### 147.4 上游 HTTP 错误按客户端格式渲染（§14 的更新）
+
+`preserveHTTPError(e, status, header, body, rt)`：
+
+- 原生路由，或经转换但上游端点的 `errorFormat` 与客户端端点相同（chat 与 Responses 共用 OpenAI 的错误体）：原样透传，上游给的每个字段都在。
+- 经转换且两者不同：用上游协议的 Reader 把错误体读成 IR 错误（`upstreamErrorOf`；过渡转换器没有 Reader 时用 `convert.ErrorAnswer`，它认得四个内置协议的错误对象、Google 的列表形式、`{"message"}`、`{"error":"..."}`，其余正文整体作为 message），再由 `renderUpstreamError` 填好 `gwError`，`writeError` 按客户端端点的 `errorFormat` 写出。核心自己产生的错误和上游错误因此用同一个渲染器。
+- 渲染规则：状态是上游的（插件给了 `client_status` 时用插件的，§139）；message 是上游自己的；`error.type`（OpenAI）与 `error.status`（Gemini）按状态取本格式的词；Anthropic 的 `error.type` 先看 Google 的 status 名、再看状态（§14 的表）；`code` 在插件没有给时取 Google 的 status 名；Google `RetryInfo` 的延迟在上游没给 `Retry-After` 时写进这个头（向上取整到秒）。
+- `typeRoute.errorFormat` 记上游端点的 `errorFormat`。
+
+### 147.5 count_tokens 本地估算在 IR 上数（CONVERT-MATRIX §8）
+
+`estimateTokens` 用生成协议（`core.CountTokensFamily`）的入站侧 `Parse` 请求，再对 IR 计数（`Request.Counted()`）：system、每条消息的角色和内容（文本、工具调用的名字和参数、工具结果的文本）、工具定义（名字、描述、schema）。角色用 IR 的词（`assistant`、`tool`）。媒体按固定值计，IR 装不下的媒体（音频、视频、Gemini 的文件 URI）解析时记为损失，但仍计数。图片按客户端平台取值：anthropic 1373、gemini 1290、openai 765。协议有入站侧就有本地估算；没有入站侧时不规划 local 路由。请求必须能被生成协议的解析器接受（例如 Anthropic 请求要有 `model`），否则回 400。估算值与此前的实现相比有小的出入（角色用词、Gemini `functionResponse` 只数结果文本）。
+
+### 147.6 IR 的两处补充
+
+- `Loss.Note`（`convert.Loss` 与 `sdk/irconv/canon.Loss`）：转换器对一条损失的说明，只进日志（`Loss.String()` 为 `类别:路径 (说明)`），不给客户端，损失策略也不看它。`irwire.DecodeLosses` 保留线格式的 `note`；线格式 `hop` 里的步骤名并在说明前面（`步骤: 说明`），进程内的损失没有 hop。
+- `UpstreamError.RetryAfter`（两处同名类型）：上游要求的等待时间，`irwire` 映射到线格式 `Error.retry_after_ms`。
+
+### 147.7 测试
+
+`gateway/converted_error_test.go`（OpenAI、Gemini 客户端经真实转换拿到本协议形状的错误体；Anthropic 上游在内容之前报错或断流时换号；`replyState`）、`upstream_error_test.go`（透传条件、三种格式的渲染）、`convert_head_test.go`、`streamonly_test.go`、`count_local_test.go`；`sdk/irconv/canon/reply_test.go`（流尾事件、错误回答、`ErrorAnswer`、`Verbatim`）、`sdk/irconv/canon/count_test.go`（T3 合入后这些实现都在 `sdk/irconv/canon`，`convert` 里是别名：`Verbatim`、`Counted`、`Delta`、`ErrorAnswer`）。

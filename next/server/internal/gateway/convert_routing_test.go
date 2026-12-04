@@ -39,7 +39,10 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 	}})
 	gen.accountTypes = types
 	anth := builtinPlatform(t, "anthropic")
-	c := &call{g: &Gateway{conv: convert.NewRegistry(convert.Legacy(convs...)...)}, gen: gen, ep: endpointOf(t, anth, protocol),
+	// The transition converters, and the sides of the endpoint platform's
+	// generation protocol (what a local count_tokens estimate parses with).
+	units := append(convert.Legacy(convs...), builtinSides(t, "anthropic.messages", ""))
+	c := &call{g: &Gateway{conv: convert.NewRegistry(units...)}, gen: gen, ep: endpointOf(t, anth, protocol),
 		platform: "anthropic", pf: anth, stream: stream}
 	c.planRoutes()
 	return c
