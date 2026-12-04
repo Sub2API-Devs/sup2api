@@ -1,0 +1,26 @@
+[
+  {
+    "start": {},
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Hel"
+    },
+    "seq": "3"
+  },
+  {
+    "error": {
+      "class": "CLASS_UPSTREAM",
+      "type": "upstream_error",
+      "message": "overloaded"
+    },
+    "seq": "4"
+  }
+]

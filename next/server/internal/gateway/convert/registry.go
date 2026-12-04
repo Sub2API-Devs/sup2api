@@ -220,6 +220,9 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 	}
 	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c),
 		Inbound: coreProvider, Outbound: coreProvider, Legacy: true}
+	if req, ok := c.(OptionRequirer); ok {
+		out.Requires = req.Requires()
+	}
 	if _, assembled := c.(*pairConverter); assembled {
 		out.Legacy = false
 		out.Inbound, out.Outbound = r.in[clientProtocol].ref(), r.out[upstreamProtocol].ref()

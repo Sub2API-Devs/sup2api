@@ -1,0 +1,17 @@
+{
+  "messages": [
+    {
+      "content": "You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. ",
+      "role": "system"
+    },
+    {
+      "content": "Say hello in one short sentence.",
+      "role": "user"
+    }
+  ],
+  "model": "gpt-4o",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
+}

@@ -3,7 +3,10 @@ package convert
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 // The image pairs are same-platform pairs of their own: an image client is
@@ -49,5 +52,21 @@ func TestImagesNeedAdaptModel(t *testing.T) {
 	}
 	if _, err := c.Response([]byte(`{}`)); !errors.Is(err, errUnprepared) {
 		t.Fatalf("unbound response: %v", err)
+	}
+}
+
+// The image converters require the model option, and the registry says so
+// to whoever decides which types they serve (core.BestConvertTarget); the
+// others require nothing.
+func TestImagesRequireTheModelOption(t *testing.T) {
+	r := Default()
+	for _, from := range []string{protocolImages, protocolImagesEdit} {
+		c, ok := r.Conversion(from, protocolResponses)
+		if !ok || !slices.Equal(c.Requires, []string{manifest.ConversionOptionModel}) {
+			t.Fatalf("%s: %+v %v", from, c, ok)
+		}
+	}
+	if c, ok := r.Conversion("openai.chat", protocolResponses); !ok || len(c.Requires) != 0 {
+		t.Fatalf("chat: %+v %v", c, ok)
 	}
 }

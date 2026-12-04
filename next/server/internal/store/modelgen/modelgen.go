@@ -41,11 +41,13 @@ type Config struct {
 
 // Default generates the core tables of the public schema. Plugin schemas
 // (plg_*) are outside it; the River queue tables belong to River and the
-// migration trackers to the migrator, so no code writes them through GORM.
+// migration trackers to the migrator, and a backup table of a data migration
+// (accounts_protocols_backup_0130) is read by its rollback script alone, so
+// no code writes them through GORM.
 var Default = Config{
 	Package: "model",
 	Schema:  "public",
-	Exclude: []string{"schema_migrations", "plugin_migrations", "river_*"},
+	Exclude: []string{"schema_migrations", "plugin_migrations", "river_*", "*_backup_[0-9][0-9][0-9][0-9]"},
 	Names: map[string]string{
 		"authz_meta": "AuthzMeta", // inflection would say "AuthzMetum"
 	},

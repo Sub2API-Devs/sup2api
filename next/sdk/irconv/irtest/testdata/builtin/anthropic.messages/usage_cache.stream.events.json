@@ -1,0 +1,54 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "1290",
+      "cacheReadTokens": "1024",
+      "cacheWrite5mTokens": "200",
+      "cacheWrite1hTokens": "52",
+      "outputTokens": "1"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "content[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": "Hello."
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "usage": {
+      "inputTokens": "1290",
+      "cacheReadTokens": "1024",
+      "cacheWrite5mTokens": "200",
+      "cacheWrite1hTokens": "52",
+      "outputTokens": "4"
+    },
+    "seq": "6"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "anthropic": "end_turn",
+      "raw": "end_turn"
+    },
+    "seq": "7"
+  }
+]
