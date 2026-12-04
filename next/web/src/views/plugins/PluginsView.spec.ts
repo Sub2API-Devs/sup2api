@@ -27,6 +27,12 @@ async function render() {
 }
 const row = (w: Awaited<ReturnType<typeof render>>, key: string) => w.findAll('tr').find(r => r.find(`[data-plugin-id="${key}"]`).exists())!
 
+const CONVERTERS = [
+  { protocol: 'openai.chat', side: 'inbound' as const, state: 'inactive' as const, reason: 'owner_kept' as const, owner: 'core', active_provider: 'core' },
+  { protocol: 'acme.talk', side: 'outbound' as const, state: 'inactive' as const, reason: 'brand_new_code' as never, owner: 'other', active_provider: 'other' },
+  { protocol: 'acme.lines', side: 'inbound' as const, state: 'owner' as const, reason: '' as const, owner: '_acme__codec', active_provider: '_acme__codec' }
+]
+
 describe('PluginsView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -93,5 +99,22 @@ describe('PluginsView', () => {
     expect(mocks.raw).not.toHaveBeenCalled()
     expect(w.find('[data-testid="plugins-market"]').exists()).toBe(false)
     expect(w.find('[data-testid="plugin-upgrade-badge"]').exists()).toBe(false)
+  })
+
+  it('counts the converters not in force, says why on hover and links to the converters tab', async () => {
+    mocks.firstPage.mockImplementation(
+      serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { converters: CONVERTERS, inactive_converters: 2, answer_modes: [{ account_type: 'acme_key', platform: 'acme', answer: 'plugin' }] })] })
+    )
+    const w = await render()
+    const codec = row(w, '_acme__codec')
+    const link = codec.get('[data-testid="plugin-inactive-converters"]')
+    expect(link.text()).toBe('2 项转换器未生效')
+    expect(JSON.parse(link.attributes('data-to')!)).toBe('/plugins/_acme__codec?tab=converters')
+    // One line per converter out of force; a reason the console does not know is shown as its code.
+    expect(link.attributes('title')).toBe('Chat Completions 入站：安装时选择了保留现有转换器\nacme.talk 出站：brand_new_code')
+    expect(codec.get('[data-testid="plugin-answers"]').text()).toBe('回答经插件')
+    // A plugin whose converters are all in force, or that has none, is not marked.
+    expect(row(w, 'codex').find('[data-testid="plugin-inactive-converters"]').exists()).toBe(false)
+    expect(row(w, 'codex').find('[data-testid="plugin-answers"]').exists()).toBe(false)
   })
 })
