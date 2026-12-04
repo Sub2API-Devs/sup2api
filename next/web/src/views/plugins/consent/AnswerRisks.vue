@@ -34,21 +34,24 @@ const DETAILS: Record<string, () => { list: string; hint: string }> = {
   converter: () => ({ list: t('pluginInstall.answer.protocols', { list: protocols.value.join(sep.value) }), hint: t('pluginInstall.answer.converterHint') })
 }
 const TITLES: Record<string, string> = { answer_plugin: 'pluginInstall.answer.plugin', converter: 'pluginInstall.answer.converter' }
+/** The card is as grave as the gravest risk it lists. */
+const level = computed(() => (['high', 'medium', 'low'] as const).find((l) => props.risks.some((r) => r.level === l)) ?? 'low')
+const TONES = { high: 'danger', medium: 'warning', low: 'success' } as const
 const titleOf = (r: ReviewRisk) => (TITLES[r.code] ? t(TITLES[r.code]) : r.message)
 </script>
 
 <template>
-  <SCard v-if="risks.length" class="mt-4 !border-danger-300 dark:!border-danger-800" data-testid="consent-answer-risks">
+  <SCard v-if="risks.length" :class="['mt-4', level === 'high' && '!border-danger-300 dark:!border-danger-800']" data-testid="consent-answer-risks">
     <template #title>
       <h3 class="flex items-center gap-2 text-sm font-semibold">
         {{ t('pluginInstall.answer.title') }}
-        <SBadge tone="danger">{{ t('plugins.risk.high') }}</SBadge>
+        <SBadge :tone="TONES[level]" data-testid="consent-answer-level">{{ t(`plugins.risk.${level}`) }}</SBadge>
       </h3>
     </template>
     <ul class="space-y-1.5">
       <li v-for="r in risks" :key="r.code" class="rounded-lg bg-danger-50 px-3 py-2 text-sm dark:bg-danger-900/20" :data-answer-risk="r.code">
         <div class="flex flex-wrap items-center gap-2">
-          <RiskDot risk="high" />
+          <RiskDot :risk="r.level" />
           <span class="font-medium">{{ titleOf(r) }}</span>
           <SBadge v-if="r.new" tone="danger">{{ t('plugins.consent.diffAdded') }}</SBadge>
         </div>

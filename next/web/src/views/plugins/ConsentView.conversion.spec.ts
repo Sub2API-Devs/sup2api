@@ -58,7 +58,7 @@ const converter = (over: Partial<ReviewConverter> = {}): ReviewConverter => ({
 /** A second inbound converter of openai.chat (the core's) and of other.chat (another plugin's), the owner of acme.chat, a shadowed outbound side. */
 const BUILTIN = converter()
 const FOREIGN = converter({ protocol: 'other.chat', owner: 'other/plugin', builtin: false, current_provider: 'other/plugin' })
-const OWN = converter({ protocol: 'acme.chat', owner: CODEC, builtin: false, current_provider: CODEC, duplicate: false, choices: ['keep'], impact: undefined })
+const OWN = converter({ protocol: 'acme.chat', owner: CODEC, builtin: false, current_provider: '', duplicate: false, choices: ['keep'], impact: undefined })
 const OUTBOUND = converter({ protocol: 'anthropic.messages', side: 'outbound', choices: ['keep'] })
 const risk = (code: string, isNew = true): ReviewRisk => ({ code, level: 'high', new: isNew, message: code })
 
@@ -264,7 +264,47 @@ describe('replacing a built-in converter', () => {
     await replace(w, 'openai.chat/inbound')
     await approve(w)
     expect(posted('/plugins/install-from-market')).toEqual([])
-    expect(posted(`${PLUGIN}/enable`)).toEqual([REPLACE_BUILTIN])
+    expect(posted(`${PLUGIN}/enable`)).toEqual([{ converter_choices: { 'openai.chat/inbound': 'replace', 'other.chat/inbound': 'keep' }, confirm_builtin: true }])
+  })
+
+  // The answers of the earlier consent stay on the version and stand when the rollout names none: what the page shows is said outright.
+  it('a version approved before says keep outright, over the answers its consent left', async () => {
+    const w = await shown(review({ consent_status: 'approved' }))
+    await approve(w)
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(posted(`${PLUGIN}/enable`)).toEqual([{ converter_choices: { 'openai.chat/inbound': 'keep', 'other.chat/inbound': 'keep' } }])
+  })
+})
+
+describe('sides with nothing to answer', () => {
+  const pending = converter({ protocol: 'new.chat', owner: '', builtin: false, current_provider: '', duplicate: false })
+  const waits = { code: 'converter_duplicate', protocol: 'new.chat', side: 'inbound', owner: '', provider: CODEC, state: 'inactive', message: '要在“协议与转换”页启用后才生效' }
+
+  it('a side nobody holds waits to be switched on, in the words of the review', async () => {
+    const w = await shown(review({ converters: [pending], warnings: [waits] as PluginReview['warnings'] }))
+    const row = w.get('[data-converter="new.chat/inbound"]')
+    expect(row.text()).toBe(waits.message)
+    expect(row.find('input').exists()).toBe(false)
+    expect(w.find('[data-testid="consent-warning"]').exists()).toBe(false)
+    await approve(w)
+    expect(posted(`${PLUGIN}/enable`)).toEqual([undefined])
+  })
+
+  it('and in the page\'s own when the review has none', async () => {
+    const w = await shown(review({ converters: [pending] }))
+    expect(w.get('[data-converter="new.chat/inbound"]').text()).toBe(tt('pluginInstall.converters.pending', { protocol: 'new.chat' }))
+  })
+
+  it('an outbound side nobody holds is still its owner\'s only', async () => {
+    const w = await shown(review({ converters: [converter({ protocol: 'new.chat', side: 'outbound', owner: '', builtin: false, current_provider: '', duplicate: false, choices: ['keep'] })] }))
+    expect(w.get('[data-converter="new.chat/outbound"]').text()).toBe(tt('pluginInstall.converters.ownerOnly', { protocol: 'new.chat' }))
+  })
+
+  it('the plugin\'s own protocol another provider converts now says who does', async () => {
+    const w = await shown(review({ converters: [converter({ protocol: 'acme.chat', owner: CODEC, builtin: false, current_provider: 'other/plugin', choices: ['keep'], impact: undefined })] }))
+    const row = w.get('[data-converter="acme.chat/inbound"]')
+    expect(row.text()).toBe(tt('pluginInstall.converters.ownReplaced', { protocol: 'acme.chat', side: tt('pluginInstall.converters.side.inbound'), current: 'other/plugin' }))
+    expect(row.find('input').exists()).toBe(false)
   })
 })
 
@@ -322,6 +362,14 @@ describe('answer risks', () => {
     const converts = card.get('[data-answer-risk="converter"]')
     expect(converts.text()).toContain(tt('pluginInstall.answer.protocols', { list: 'openai.chat、other.chat、acme.chat、anthropic.messages' }))
     expect(w.get('[data-testid="plugin-answer-plugin"]').text()).toBe(tt('plugins.answerPlugin'))
+  })
+
+  it('the badge and the dots read the level of the risks listed', async () => {
+    const high = await shown(answering())
+    expect(high.get('[data-testid="consent-answer-level"]').text()).toBe(tt('plugins.risk.high'))
+    const medium = await shown(answering({ risks: [{ ...risk('converter'), level: 'medium' }] }))
+    expect(medium.get('[data-testid="consent-answer-level"]').text()).toBe(tt('plugins.risk.medium'))
+    expect(medium.find('[data-testid="consent-answer-ack"]').exists()).toBe(false)
   })
 
   it('cannot be approved until acknowledged', async () => {
