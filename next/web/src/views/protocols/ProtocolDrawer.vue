@@ -43,14 +43,14 @@ const shown = computed<DrawerTab>(() => (tabs.value.some((x) => x.key === props.
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-fg-muted">
         <PlatformBadge v-if="protocol.platform" :id="protocol.platform" />
         <span data-testid="protocol-owner">
-          {{ t('protocols.owner.label') }}：
+          {{ t('protocols.owner.label') }}
           <SLink v-if="names.pluginPath(protocol.owner)" :to="names.pluginPath(protocol.owner)">{{ names.ownerName(protocol.owner) }}</SLink>
           <template v-else>{{ names.ownerName(protocol.owner) }}</template>
         </span>
-        <span v-if="protocol.domain">{{ t('protocols.owner.domain') }}：{{ protocol.domain }}</span>
+        <span v-if="protocol.domain">{{ t('protocols.owner.domain', { domain: protocol.domain }) }}</span>
       </div>
       <STabs :tabs="tabs" :model-value="shown" show-single @update:model-value="emit('update:tab', $event as DrawerTab)">
-        <ProtocolConverters v-if="shown === 'converters'" :protocol="protocol" :name="name" @changed="emit('changed')" />
+        <ProtocolConverters v-if="shown === 'converters'" :key="protocol.protocol" :protocol="protocol" :name="name" @changed="emit('changed')" />
         <ProtocolAccounts v-else-if="shown === 'accounts'" :protocol="protocol.protocol" />
         <ProtocolEvents v-else :protocol="protocol.protocol" />
       </STabs>
