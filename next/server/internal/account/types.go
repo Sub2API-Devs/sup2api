@@ -98,7 +98,10 @@ type SelectableProtocol struct {
 	Protocol string                 `json:"protocol"`
 	Label    manifest.LocalizedText `json:"label"`
 	// Family is the platform of the protocol.
-	Family         string                 `json:"family"`
+	Family string `json:"family"`
+	// Domain is what the protocol carries (core.ProtocolDomain: chat,
+	// images, embeddings, count_tokens, other); the form groups by it.
+	Domain         string                 `json:"domain"`
 	TargetProtocol string                 `json:"target_protocol"`
 	Grade          string                 `json:"grade"`
 	Inbound        core.ConverterProvider `json:"inbound"`
@@ -121,6 +124,7 @@ func selectableProtocols(ctx context.Context, g core.Generation, at manifest.Acc
 			continue
 		}
 		sp := SelectableProtocol{Protocol: tp.protocol, Label: manifest.LocalizedText(core.ProtocolLabel(g, tp.protocol)), Family: tp.platform,
+			Domain:         core.ProtocolDomainIn(g, tp.protocol),
 			TargetProtocol: tp.hops[len(tp.hops)-1], Grade: tp.grade, Inbound: tp.conv.Inbound, Outbound: tp.conv.Outbound,
 			LossyHints: []string{}, Suggested: slices.Contains(at.SuggestedProtocols, tp.protocol), Legacy: tp.conv.Legacy}
 		for _, h := range tp.conv.LossyHints {
