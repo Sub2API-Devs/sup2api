@@ -683,8 +683,11 @@ func (p *geminiParser) toolConfig(v any) error {
 	case "AUTO", "MODE_UNSPECIFIED":
 		ch.Mode = "auto"
 	case "VALIDATED":
+		// With allowedFunctionNames: allowed_tools in mode auto exactly.
 		ch.Mode = "auto"
-		p.l.add(LossOther, fp+".mode")
+		if len(names) == 0 {
+			p.l.add(LossOther, fp+".mode")
+		}
 	case "ANY":
 		ch.Mode = "required"
 	case "NONE":

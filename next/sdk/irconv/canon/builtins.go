@@ -19,9 +19,11 @@ type builtinProtocol struct {
 	// normalize are the rules a conversation is reshaped by before build
 	// (normalize.go).
 	normalize []normalizeRule
-	build     canonBuild
-	reader    func(respOpts) eventReader
-	writer    func(respOpts) eventWriter
+	// names are the tool names the protocol takes (tool_names.go).
+	names  toolNameRule
+	build  canonBuild
+	reader func(respOpts) eventReader
+	writer func(respOpts) eventWriter
 }
 
 // geminiRules are the normalize rules of both Gemini protocols.
@@ -34,23 +36,23 @@ const apiGemini = "gemini"
 // builtinProtocols are the protocols converted through the IR.
 var builtinProtocols = map[string]*builtinProtocol{
 	ProtocolChat: {
-		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), build: buildChatRequest,
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), names: openAIToolNames, build: buildChatRequest,
 		reader: newChatReader, writer: newChatWriter,
 	},
 	ProtocolResponses: {
-		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), build: buildResponsesRequest,
+		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), names: openAIToolNames, build: buildResponsesRequest,
 		reader: newResponsesReader, writer: newResponsesWriter,
 	},
 	ProtocolAnthropic: {
-		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicRequest,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), names: anthropicToolNames, build: buildAnthropicRequest,
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
 	ProtocolGemini: {
-		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, names: geminiToolNames, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 	ProtocolGeminiStream: {
-		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, names: geminiToolNames, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 }
@@ -91,6 +93,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 		// means something else upstream (or is refused there).
 		return nil, asRequestError(cfail("conversation", "nothing of the conversation can be converted"))
 	}
+	toolNames := renameTools(req, p.names)
 	out, err := p.build(req, buildOpts{BuildOptions: opt, Ctx: ctx}, &l)
 	if err != nil {
 		return nil, asRequestError(err)
@@ -100,7 +103,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	if err != nil {
 		return nil, err
 	}
-	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, binding: opt.SignatureBinding}, nil
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, toolNames: toolNames, binding: opt.SignatureBinding}, nil
 }
 
 // buildOpts are the options of a build as the builders take them.
@@ -118,7 +121,7 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 	return &replyReader{
 		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, status: open.Status,
 		signer: Signer{Family: PlatformOf(p.name), Binding: built.binding},
-		custom: newCustomStream(built.customTools),
+		custom: newCustomStream(built.customTools), toolNames: built.toolNames,
 	}, nil
 }
 
