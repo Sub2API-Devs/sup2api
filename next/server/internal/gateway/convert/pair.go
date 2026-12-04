@@ -97,10 +97,7 @@ func (p *pairConverter) Response(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer p.setRespLosses(r, w)
-	if _, err := w.Write(ds); err != nil {
-		return nil, err
-	}
-	return w.Close()
+	return WriteAll(w, ds)
 }
 
 // NewStream starts a new reader and writer.

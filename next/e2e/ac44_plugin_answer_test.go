@@ -211,6 +211,11 @@ func TestAC44_PluginWritesTheAnswer(t *testing.T) {
 
 	// Last: it kills the plugin.
 	t.Run("a plugin that crashes is not the account", func(t *testing.T) {
+		// Killing the plugin takes the containers: skip this case, not
+		// the parent test (RequireDocker skips e.T).
+		if e.DockerHost == "" {
+			t.Skip("E2E_DOCKER_HOST not set: the plugin's process cannot be killed")
+		}
 		script(t, MockRule{Text: "@hang-late"})
 		s := openChatStream(t, e.BaseURL, tn.APIKey, tn.Model)
 		defer s.close()
