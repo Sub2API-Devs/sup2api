@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -71,7 +72,7 @@ func (b *converseBuilder) request(req *irv1.Request) (*converseRequest, error) {
 		}
 		out.Messages = appendMessage(out.Messages, converseRole(m.GetRole()), blocks)
 	}
-	tools, err := converseToolConfig(req.GetTools(), req.GetToolChoice())
+	tools, err := converseToolConfig(req.GetTools(), req.GetToolChoice(), toolsCalled(out.Messages))
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +161,7 @@ func (b *converseBuilder) blocks(parts []*irv1.Part) ([]converseBlock, error) {
 			if err != nil {
 				return nil, err
 			}
-			result := &converseToolResult{ToolUseID: kind.ToolResult.GetCallId(), Content: withoutCachePoints(content)}
+			result := &converseToolResult{ToolUseID: kind.ToolResult.GetCallId(), Content: resultContent(content)}
 			if kind.ToolResult.GetIsError() && b.model.resultStatus {
 				result.Status = "error"
 			}
@@ -171,16 +172,38 @@ func (b *converseBuilder) blocks(parts []*irv1.Part) ([]converseBlock, error) {
 	return out, nil
 }
 
-// withoutCachePoints is the content of a tool result, which has no cache
-// point of its own; never nil, since the member is required.
-func withoutCachePoints(blocks []converseBlock) []converseBlock {
+// emptyResult stands for the content of a tool result that has none.
+const emptyResult = "(no content)"
+
+// resultContent is the content of a tool result, which has no cache point
+// of its own. The member is required and Converse takes no blank text, so
+// a result with nothing to say - none at all, or blank text alone - says
+// emptyResult.
+func resultContent(blocks []converseBlock) []converseBlock {
 	out := make([]converseBlock, 0, len(blocks))
 	for _, block := range blocks {
 		if block.CachePoint == nil {
 			out = append(out, block)
 		}
 	}
+	if len(out) == 0 {
+		out = append(out, textBlock(emptyResult))
+	}
 	return out
+}
+
+// toolsCalled are the names of the tools the conversation called, in
+// order, each once.
+func toolsCalled(msgs []converseMessage) []string {
+	var names []string
+	for _, m := range msgs {
+		for _, block := range m.Content {
+			if use := block.ToolUse; use != nil && !slices.Contains(names, use.Name) {
+				names = append(names, use.Name)
+			}
+		}
+	}
+	return names
 }
 
 // jsonObject is the arguments of a tool call as a JSON value: an object
@@ -249,14 +272,26 @@ func (b *converseBuilder) document(file *irv1.File, src string) (*converseDocume
 var emptySchema = json.RawMessage(`{"type":"object"}`)
 
 // converseToolConfig are the tools the model may call. Converse runs none
-// itself, so only function tools pass. A choice of "none" sends no tools at
-// all, the one way Converse has to say it; "auto" is its default and is
-// left unsaid, since not every model takes the member.
-func converseToolConfig(tools []*irv1.Tool, choice *irv1.ToolChoice) (*converseTools, error) {
-	if len(tools) == 0 || choice.GetMode() == irv1.ToolChoice_MODE_NONE {
+// itself, so only function tools pass. "auto" is its default and is left
+// unsaid, since not every model takes the member.
+//
+// A choice of "none" sends no tools at all, the one way Converse has to
+// say it - unless the conversation holds tool calls (called): Bedrock
+// refuses toolUse and toolResult blocks in a request that defines no
+// toolConfig. The tools are then sent without a choice, and the ones the
+// client no longer declares are declared by name, taking any input. Such a
+// request cannot tell the model to call none.
+func converseToolConfig(tools []*irv1.Tool, choice *irv1.ToolChoice, called []string) (*converseTools, error) {
+	none := choice.GetMode() == irv1.ToolChoice_MODE_NONE
+	if len(called) == 0 && (len(tools) == 0 || none) {
 		return nil, nil
 	}
 	out := &converseTools{}
+	for _, name := range called {
+		if !slices.ContainsFunc(tools, func(t *irv1.Tool) bool { return t.GetName() == name }) {
+			out.Tools = append(out.Tools, converseTool{ToolSpec: &converseToolSpec{Name: name, InputSchema: converseSchema{JSON: emptySchema}}})
+		}
+	}
 	for _, tool := range tools {
 		if tool.GetKind() != irv1.ToolKind_TOOL_KIND_FUNCTION {
 			return nil, rejected(fmt.Sprintf("%s: this model does not support the tool", tool.GetSrc()))
@@ -268,6 +303,10 @@ func converseToolConfig(tools []*irv1.Tool, choice *irv1.ToolChoice) (*converseT
 		out.Tools = append(out.Tools, converseTool{ToolSpec: &converseToolSpec{
 			Name: tool.GetName(), Description: tool.GetDescription(), InputSchema: converseSchema{JSON: schema},
 		}})
+	}
+	if len(tools) == 0 {
+		// Nothing the client offers now: there is no choice to make.
+		return out, nil
 	}
 	switch choice.GetMode() {
 	case irv1.ToolChoice_MODE_REQUIRED:
@@ -360,8 +399,8 @@ func (m converseModel) tune(out *converseRequest, req *irv1.Request) {
 		effort = novaEffort(req.GetReasoning())
 	}
 	high := effort == "high"
-	if k := req.GetSampling().TopK; k != nil && m.topK != nil && !high {
-		out.Additional = m.topK(*k)
+	if s := req.GetSampling(); s != nil && s.TopK != nil && m.topK != nil && !high {
+		out.Additional = m.topK(*s.TopK)
 	}
 	if effort == "" {
 		return
