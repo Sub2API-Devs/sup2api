@@ -146,7 +146,7 @@ func (b *boot) buildIdentity() error {
 	// It binds the converters in effect, one registry for the gateway
 	// (conversion) and the account module (the protocols an account type
 	// can serve), ARCHITECTURE 6.6.
-	b.convChoices = converters.New(converters.Deps{DB: b.db, Registry: b.reg, Bus: b.cl.Bus, Notifier: b.ntf, Recorder: b.ntf, Holders: az})
+	b.convChoices = converters.New(converters.Deps{DB: b.db, Registry: b.reg, Node: b.cfg.NodeID, Bus: b.cl.Bus, Notifier: b.ntf, Recorder: b.ntf, Holders: az})
 	for _, spec := range []core.TaskSpec{b.convChoices.ReconcileTaskSpec(), b.convChoices.HealthTaskSpec()} {
 		if err := b.tasks.Register(spec); err != nil {
 			return fmt.Errorf("converter task %s: %w", spec.Name, err)

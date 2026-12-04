@@ -45,6 +45,7 @@ export default {
     owner_kept: 'The existing converter was kept at install',
     owner_gone: 'The owner provides no converter; it can be enabled by hand',
     not_chosen: 'An administrator chose another provider',
+    chosen_not_enabled: 'Chosen; in force once the plugin is enabled. The owner provides meanwhile',
     duplicate: 'The plugin gives the converter of this side twice; neither counts',
     plugin_disabled: 'The plugin is disabled',
     outbound_not_replaceable: 'The outbound side is provided by the owner only and cannot be replaced',

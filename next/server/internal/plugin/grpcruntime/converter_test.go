@@ -43,7 +43,15 @@ func TestConverterAcrossProcess(t *testing.T) {
 	}
 
 	reg := registry.New()
-	svc := converters.New(converters.Deps{Registry: reg})
+	// Who owns the plugin's protocol is what the database says of its
+	// manifest, read before the node binds.
+	if _, err := e.db.SQL.ExecContext(context.Background(), `UPDATE plugins SET active_version = '1.0.0' WHERE key = $1`, e.key); err != nil {
+		t.Fatal(err)
+	}
+	svc := converters.New(converters.Deps{DB: e.db, Registry: reg})
+	if err := svc.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	g := reg.Publish([]registry.Extension{inst})
 	if info, _ := g.Plugin(e.key); info.SDKVersion != pluginsdk.SDKVersion {
 		t.Fatalf("the generation does not know the plugin's SDK version: %+v", info)
