@@ -1,6 +1,9 @@
 package convert
 
-import "github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+import (
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+)
 
 // Side is the side of a protocol a Provider provides.
 type Side string
@@ -11,7 +14,7 @@ const (
 )
 
 // ProviderCore is the owner and provider of what the core has built in.
-const ProviderCore = "core"
+const ProviderCore = core.ConverterCore
 
 // Provider says who provides one side of a protocol.
 type Provider struct {

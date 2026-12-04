@@ -9,21 +9,24 @@ import (
 
 // PluginVersion is a row of table plugin_versions.
 type PluginVersion struct {
-	PluginKey       string          `gorm:"column:plugin_key;primaryKey"`      // character varying(30)
-	Version         string          `gorm:"column:version;primaryKey"`         // character varying(50)
-	Manifest        json.RawMessage `gorm:"column:manifest"`                   // jsonb
-	ManifestHash    string          `gorm:"column:manifest_hash"`              // character varying(64)
-	PackageSha256   string          `gorm:"column:package_sha256"`             // character varying(64)
-	PackageSize     int64           `gorm:"column:package_size"`               // bigint
-	PublisherID     *int64          `gorm:"column:publisher_id"`               // bigint
-	KeyID           *string         `gorm:"column:key_id"`                     // character varying(100)
-	SignatureStatus string          `gorm:"column:signature_status"`           // character varying(20)
-	ConsentStatus   *string         `gorm:"column:consent_status;default:(-)"` // character varying(20) default 'awaiting_consent'::character varying
-	UploadedBy      *int64          `gorm:"column:uploaded_by"`                // bigint
-	UploadedAt      time.Time       `gorm:"column:uploaded_at;default:(-)"`    // timestamp with time zone default now()
-	PackageURL      string          `gorm:"column:package_url;default:(-)"`    // text default ''::text
-	TrustLevel      *string         `gorm:"column:trust_level"`                // character varying(20)
-	Artifacts       json.RawMessage `gorm:"column:artifacts"`                  // jsonb
+	PluginKey          string          `gorm:"column:plugin_key;primaryKey"`            // character varying(30)
+	Version            string          `gorm:"column:version;primaryKey"`               // character varying(50)
+	Manifest           json.RawMessage `gorm:"column:manifest"`                         // jsonb
+	ManifestHash       string          `gorm:"column:manifest_hash"`                    // character varying(64)
+	PackageSha256      string          `gorm:"column:package_sha256"`                   // character varying(64)
+	PackageSize        int64           `gorm:"column:package_size"`                     // bigint
+	PublisherID        *int64          `gorm:"column:publisher_id"`                     // bigint
+	KeyID              *string         `gorm:"column:key_id"`                           // character varying(100)
+	SignatureStatus    string          `gorm:"column:signature_status"`                 // character varying(20)
+	ConsentStatus      *string         `gorm:"column:consent_status;default:(-)"`       // character varying(20) default 'awaiting_consent'::character varying
+	UploadedBy         *int64          `gorm:"column:uploaded_by"`                      // bigint
+	UploadedAt         time.Time       `gorm:"column:uploaded_at;default:(-)"`          // timestamp with time zone default now()
+	PackageURL         string          `gorm:"column:package_url;default:(-)"`          // text default ''::text
+	TrustLevel         *string         `gorm:"column:trust_level"`                      // character varying(20)
+	Artifacts          json.RawMessage `gorm:"column:artifacts"`                        // jsonb
+	ConverterChoices   json.RawMessage `gorm:"column:converter_choices"`                // jsonb
+	ConfirmBuiltin     bool            `gorm:"column:confirm_builtin;default:(-)"`      // boolean default false
+	ConverterChoicesBy int64           `gorm:"column:converter_choices_by;default:(-)"` // bigint default 0
 }
 
 // TableName implements gorm's schema.Tabler.

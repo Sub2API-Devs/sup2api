@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
@@ -45,6 +46,10 @@ type typeProtocol struct {
 	via   string
 	grade string
 	hops  []string
+	// platform is the platform of the protocol; conv the conversion of a
+	// converted one.
+	platform string
+	conv     core.Conversion
 }
 
 // nativeOnlyProtocols are the protocols of the generation the gateway never
@@ -64,8 +69,8 @@ func nativeOnlyProtocols(g core.Generation) map[string]bool {
 
 // typeProtocols lists the inbound protocols the gateway routes to the
 // account type, each once: the native ones, then the converted ones of the
-// platforms the type declares, then the other converted ones, each in the
-// order of servedEndpoints. The protocol of a WebSocket or a task
+// platforms the type declares, then those of the other built-in platforms,
+// then those of plugins' platforms, each in the order of servedEndpoints. The protocol of a WebSocket or a task
 // submission endpoint is listed only when the type serves it natively.
 func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) []typeProtocol {
 	if g == nil {
@@ -74,16 +79,18 @@ func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.Proto
 	nativeOnly := nativeOnlyProtocols(g)
 	var out []typeProtocol
 	// place orders the list: 0 native, 1 converted on a platform the type
-	// declares, 2 converted on another.
+	// declares, 2 converted on another built-in platform, 3 on a plugin's.
 	place := map[string]int{}
 	for _, v := range servedEndpoints(g, b, conv) {
 		if nativeOnly[v.Protocol] && !v.Native || findProtocol(out, v.Protocol) != nil {
 			continue
 		}
-		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native, via: viaConverted, grade: v.Grade, hops: v.Via}
-		place[v.Protocol] = 2
+		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native, via: viaConverted, grade: v.Grade, hops: v.Via, platform: v.Platform, conv: v.conv}
+		place[v.Protocol] = 3
 		if _, declared := b.Supports(v.Platform); declared {
 			place[v.Protocol] = 1
+		} else if platforms.IsBuiltin(v.Platform) {
+			place[v.Protocol] = 2
 		}
 		if v.Native {
 			tp.via, place[v.Protocol] = viaNative, 0
@@ -346,6 +353,10 @@ type ServedProtocol struct {
 	// Stale marks a protocol of extra_protocols no conversion serves with
 	// the account's type now: it is kept, and served again once one does.
 	Stale bool `json:"stale"`
+	// InboundProvider and OutboundProvider are who provides the two sides
+	// of a converted protocol's conversion ("core" or a plugin's key).
+	InboundProvider  string `json:"inbound_provider,omitempty"`
+	OutboundProvider string `json:"outbound_provider,omitempty"`
 	// Grade and Hops are those of the type's endpoint (EndpointView): native,
 	// the conversion's grade or local; the protocols passed through.
 	Grade string   `json:"grade"`
@@ -368,7 +379,8 @@ func (b protocolBinding) servedProtocols(served []typeProtocol) []ServedProtocol
 		if !ok {
 			continue
 		}
-		sp := ServedProtocol{Protocol: tp.protocol, Via: tp.via, Grade: tp.grade, Hops: tp.hops, Models: models}
+		sp := ServedProtocol{Protocol: tp.protocol, Via: tp.via, Grade: tp.grade, Hops: tp.hops, Models: models,
+			InboundProvider: tp.conv.Inbound.Provider, OutboundProvider: tp.conv.Outbound.Provider}
 		if tp.cross {
 			sp.Source = sourceModelRule
 			if models == nil && !otherRule {
