@@ -37,6 +37,7 @@ func TestSQLCasbinRuleReads(t *testing.T) {
 		"members_of": func(db *gorm.DB) error {
 			return db.Raw(`SELECT m FROM roles r, LATERAL (`+MembersOfRole+`) rm(m) WHERE r.key = ?`, "admin").Scan(&dest).Error
 		},
+		"holders_of": func(db *gorm.DB) error { return HoldersOf(db, "plugin:manage").Scan(&dest).Error },
 		"scopes": func(db *gorm.DB) error {
 			_, err := Scopes(db, "plugin:demo:read")
 			return err

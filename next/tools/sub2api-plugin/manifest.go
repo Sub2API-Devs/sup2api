@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
@@ -91,16 +92,30 @@ func parseManifest(raw []byte) (*manifest.Manifest, error) {
 // outdatedContract refuses a manifest of an older plugin contract with the
 // one message the host gives it (check.OutdatedPackage); its fields would
 // otherwise fail the strict decode as unknown. The CLI has no core version
-// of its own: the message names the first core of the protocol.
+// of its own: the message names the first core of the protocol. After the
+// message come the fields that gave the contract away, one per line: an
+// author who only forgot a field of the current contract reads which.
 func outdatedContract(raw []byte) error {
 	var m manifest.Manifest
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
 	}
-	if msg, outdated := check.OutdatedPackage(&m, raw, protocol.FirstCoreVersion); outdated {
-		return errors.New(msg)
+	msg, outdated := check.OutdatedPackage(&m, raw, protocol.FirstCoreVersion)
+	if !outdated {
+		return nil
 	}
-	return nil
+	for _, line := range outdatedFields(&m, raw) {
+		msg += "\n  " + line
+	}
+	return errors.New(msg)
+}
+
+// outdatedFields returns the problems check.OutdatedPackage decided on
+// (check.CodeOutdatedContract) as "field: message" lines.
+func outdatedFields(m *manifest.Manifest, raw []byte) []string {
+	fields, _ := check.Fields(check.Validate(m, map[string][]byte{"manifest.json": raw}, check.ValidateOptions{Tooling: true}))
+	fields = slices.DeleteFunc(slices.Clone(fields), func(f check.FieldError) bool { return f.Code != check.CodeOutdatedContract })
+	return fieldLines(fields)
 }
 
 // applyMergePatch applies an RFC 7386 JSON merge patch and re-encodes the

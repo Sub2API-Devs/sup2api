@@ -65,6 +65,11 @@ type Request struct {
 	ReasoningOff string
 	Tools        []Tool
 	Choice       *Choice
+	// leftMedia are the media types of the parts the form cannot hold
+	// (audio, video, a file only the client's own upstream knows). They
+	// are losses of the parse, and still count for an estimate of the
+	// request's tokens (Counted).
+	leftMedia []string
 	// LastIsTurn says a conversation ending with an assistant message ends
 	// with a finished turn (OpenAI), not with the start of the reply for
 	// the model to continue (a prefill: Anthropic, Gemini). The parser

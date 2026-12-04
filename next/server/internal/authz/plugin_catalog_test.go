@@ -636,3 +636,30 @@ func TestCanGrantToRolesCritical(t *testing.T) {
 		}
 	}
 }
+
+// HolderEmails lists the active users whose roles hold a permission for
+// every row: the super admin and the admins hold plugin:manage, a plain
+// user, a disabled admin and a deleted one do not count.
+func TestHolderEmails(t *testing.T) {
+	db := testutil.DB(t)
+	s := newService(t, db, nil, nil)
+	ctx := context.Background()
+	addUser(t, s, "root@x.com", RoleSuperAdmin)
+	addUser(t, s, "admin@x.com", RoleAdmin)
+	addUser(t, s, "user@x.com", RoleUser)
+	disabled := addUser(t, s, "off@x.com", RoleAdmin)
+	deleted := addUser(t, s, "gone@x.com", RoleAdmin)
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE users SET status = 'disabled' WHERE id = $1`, disabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE users SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.HolderEmails(ctx, "plugin:manage")
+	if err != nil || !slices.Equal(got, []string{"admin@x.com", "root@x.com"}) {
+		t.Fatalf("holders of plugin:manage: %v %v", got, err)
+	}
+	if got, err := s.HolderEmails(ctx, "no:such"); err != nil || !slices.Equal(got, []string{"root@x.com"}) {
+		t.Fatalf("holders of an unknown permission: %v %v", got, err)
+	}
+}

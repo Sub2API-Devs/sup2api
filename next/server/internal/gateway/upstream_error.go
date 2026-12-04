@@ -10,9 +10,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
 // Keep only the classification prefix in memory. Larger HTTP error responses
@@ -59,14 +59,17 @@ func (c *call) closeErrorBodies() {
 // (replyStatus). The log message is independent of rendering; parsing it
 // cannot rewrite bytes.
 //
-// converted says the route speaks another protocol than the endpoint. An
-// Anthropic client then gets the upstream error in Anthropic's envelope
-// (wrapAnthropicHTTPError): the SDKs and Claude Code read error.type to decide
-// on retries and backoff, and cannot read another API's body. Every other
-// case passes the body through verbatim. Either way the attempt was already
-// classified on the upstream status and body, so wrapping changes no retry,
-// failover or account decision.
-func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *upstreamErrorBody, converted bool) {
+// On a route speaking the endpoint's own protocol, and on a converting route
+// whose upstream endpoint has the client endpoint's error format (OpenAI
+// chat and Responses share one), the body passes through verbatim: it is
+// already what the client reads, with every member the upstream gave. On a
+// converting route with another error format the client cannot read the
+// body - the SDKs read error.type or error.status to decide on retries and
+// backoff - so the error is read from it with the upstream protocol's
+// Reader and rendered in the endpoint's format (renderUpstreamError).
+// Either way the attempt was already classified on the upstream status and
+// body, so rendering changes no retry, failover or account decision.
+func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *upstreamErrorBody, rt *typeRoute) {
 	if e == nil || body == nil {
 		return
 	}
@@ -76,8 +79,8 @@ func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *up
 	if c.rec != nil {
 		c.rec.ErrorMessage = truncateUTF8(e.Message, 1000)
 	}
-	if converted && strings.EqualFold(c.format, FormatAnthropic) {
-		wrapAnthropicHTTPError(e, body.prefix)
+	if rt.rendersErrors(c.format) {
+		renderUpstreamError(e, c.format, upstreamErrorOf(rt.conv, status, body.prefix))
 		return
 	}
 	e.RawResponse = true
@@ -85,35 +88,61 @@ func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *up
 	e.ContentType = h.Get("Content-Type")
 }
 
-// wrapAnthropicHTTPError renders the upstream error raw (another protocol's
-// HTTP error body) as {"type":"error","error":{type,message,code}}. The
-// message is the upstream's own message, or the whole body (trimmed) when no
-// message can be read from it; the type follows the HTTP status, or Google's
-// status name when the body carries one; the code is Google's status name
-// unless the plugin named a code. A Google RetryInfo delay becomes
-// Retry-After when the upstream sent none.
-func wrapAnthropicHTTPError(e *gwError, raw []byte) {
-	g := readGoogleError(raw)
+// rendersErrors reports whether the upstream error answers of the route are
+// rendered in the client endpoint's error format instead of passed through.
+func (rt *typeRoute) rendersErrors(format string) bool {
+	return rt != nil && rt.conv != nil && !strings.EqualFold(rt.errorFormat, format)
+}
+
+// upstreamErrorOf reads the error of an upstream error answer: with the
+// Reader of the route's upstream protocol when the conversion goes through
+// the IR (a plugin's reader knows its protocol's error body), else as the
+// error bodies the core knows (convert.ErrorAnswer).
+func upstreamErrorOf(conv convert.Converter, status int, raw []byte) *convert.UpstreamError {
+	if rep, ok := conv.(convert.Replier); ok {
+		if t, err := newIRReply(rep, false, status); err == nil {
+			if _, err := t.read(raw); err == nil && t.failure != nil {
+				return t.failure
+			}
+		}
+	}
+	return convert.ErrorAnswer(status, raw)
+}
+
+// renderUpstreamError makes e the upstream error ue as a client of an
+// endpoint with error format format reads it: writeError renders the
+// envelope ({"type":"error","error":{...}}, {"error":{message,type,code}},
+// Google's {"error":{code,message,status}}) from e's status, type, code and
+// message, like every error the core answers itself. The message is the
+// upstream's own. The type follows the HTTP status in the format's words;
+// for an Anthropic client a Google status name outranks the status it came
+// with. The code is the upstream's Google status name unless the plugin
+// named a code. The delay the upstream asked for becomes Retry-After when
+// it sent no such header.
+func renderUpstreamError(e *gwError, format string, ue *convert.UpstreamError) {
 	e.Raw, e.RawFile, e.RawResponse, e.ContentType = nil, nil, false, ""
-	e.Type = anthropicType(e.Status)
-	if t, ok := anthropicTypeOfGoogleStatus[g.status]; ok {
-		e.Type = t
-	}
-	if g.status != "" && e.Code == codeUpstreamError {
-		e.Code = g.status
-	}
-	e.Message = g.message
-	if e.Message == "" {
-		e.Message = strings.ToValidUTF8(strings.TrimSpace(string(raw)), "\uFFFD")
-	}
+	e.Message = ue.Message
 	if e.Message == "" {
 		e.Message = "upstream returned HTTP " + itoa(int64(e.Status))
 	}
-	if g.retryAfter > 0 && e.Headers.Get("Retry-After") == "" {
+	google := ""
+	if googleStatusRe.MatchString(ue.Type) {
+		google = ue.Type
+	}
+	if google != "" && e.Code == codeUpstreamError {
+		e.Code = google
+	}
+	if strings.EqualFold(format, FormatAnthropic) {
+		e.Type = anthropicType(e.Status)
+		if t, ok := anthropicTypeOfGoogleStatus[google]; ok {
+			e.Type = t
+		}
+	}
+	if ue.RetryAfter > 0 && e.Headers.Get("Retry-After") == "" {
 		if e.Headers == nil {
 			e.Headers = http.Header{}
 		}
-		e.Headers.Set("Retry-After", strconv.FormatInt(g.retryAfter, 10))
+		e.Headers.Set("Retry-After", strconv.FormatInt(int64(math.Ceil(ue.RetryAfter.Seconds())), 10))
 	}
 }
 
@@ -136,57 +165,6 @@ var anthropicTypeOfGoogleStatus = map[string]string{
 // googleStatusRe is the shape of a google.rpc.Code name (INVALID_ARGUMENT),
 // the only status read from an error body; it is also a valid client code.
 var googleStatusRe = regexp.MustCompile(`^[A-Z][A-Z_]{0,63}$`)
-
-// googleError is what wrapAnthropicHTTPError reads from a Google API error
-// body: {"error":{"code","message","status","details":[...]}}, or a list of
-// them as streamGenerateContent sometimes answers.
-type googleError struct {
-	status     string
-	message    string // the error's own message, "" when the body has none
-	retryAfter int64  // seconds, from a RetryInfo detail; 0 when none
-}
-
-func readGoogleError(raw []byte) googleError {
-	var out googleError
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return out
-	}
-	if list, ok := v.([]any); ok && len(list) > 0 {
-		v = list[0]
-	}
-	switch t := v.(type) {
-	case string:
-		out.message = t
-	case map[string]any:
-		detail, _ := t["error"].(map[string]any)
-		if detail == nil {
-			// {"message"} or {"error":"..."}: no Google status or details
-			out.message, _ = t["message"].(string)
-			if out.message == "" {
-				out.message, _ = t["error"].(string)
-			}
-			return out
-		}
-		out.message, _ = detail["message"].(string)
-		if s, _ := detail["status"].(string); googleStatusRe.MatchString(s) {
-			out.status = s
-		}
-		details, _ := detail["details"].([]any)
-		for _, d := range details {
-			m, _ := d.(map[string]any)
-			if at, _ := m["@type"].(string); !strings.HasSuffix(at, "google.rpc.RetryInfo") {
-				continue
-			}
-			if s, _ := m["retryDelay"].(string); s != "" {
-				if d, err := time.ParseDuration(s); err == nil && d > 0 {
-					out.retryAfter = int64(math.Ceil(d.Seconds()))
-				}
-			}
-		}
-	}
-	return out
-}
 
 func upstreamErrorMessage(raw []byte) (message string) {
 	// PostgreSQL text rejects NUL/invalid UTF-8. Escape only the diagnostic

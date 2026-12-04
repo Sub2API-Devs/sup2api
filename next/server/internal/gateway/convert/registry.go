@@ -66,6 +66,9 @@ func Legacy(cs ...Converter) []Unit {
 // Default returns a new registry of the built-in units (builtinUnits).
 func Default() *Registry { return NewRegistry(builtinUnits()...) }
 
+// Builtin returns the built-in units: what the core gives a Selection.
+func Builtin() []Unit { return builtinUnits() }
+
 func newRegistry(units []Unit) (*Registry, error) {
 	r := &Registry{in: map[string]side[Inbound]{}, out: map[string]side[Outbound]{}, pairs: map[pair]Converter{}}
 	for _, u := range units {
@@ -115,8 +118,14 @@ func (r *Registry) addSides(u Unit) error {
 	if u.Protocol == "" || u.Inbound == nil && u.Outbound == nil {
 		return fmt.Errorf("convert: unit of protocol %q has no side", u.Protocol)
 	}
+	// A unit naming neither is the core's own. One a plugin provides keeps
+	// its owner as given: empty when nobody declares the protocol (Select).
+	owner := u.Owner
+	if owner == "" && u.Plugin == "" {
+		owner = ProviderCore
+	}
 	p := Provider{
-		Protocol: u.Protocol, Owner: cmp.Or(u.Owner, ProviderCore), Plugin: cmp.Or(u.Plugin, ProviderCore),
+		Protocol: u.Protocol, Owner: owner, Plugin: cmp.Or(u.Plugin, ProviderCore),
 		Version: u.Version, Grade: min(max(u.Grade, GradeGood), GradeFair),
 	}
 	api := cmp.Or(u.API, u.Protocol)

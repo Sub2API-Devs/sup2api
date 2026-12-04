@@ -3,6 +3,7 @@ package canon
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // The reply of a conversion goes through one internal representation (IR,
@@ -226,6 +227,9 @@ type UpstreamError struct {
 	// (an empty reply, a malformed tool call, a cut stream): another
 	// attempt may succeed. JSON conversions return it as *RetryableError.
 	Retryable bool
+	// RetryAfter is how long the upstream asked to wait before another
+	// request (a Google RetryInfo detail), 0 when it named none.
+	RetryAfter time.Duration
 }
 
 func (e *UpstreamError) Error() string {
