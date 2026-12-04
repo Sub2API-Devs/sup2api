@@ -10322,9 +10322,10 @@ bedrock 的三个账号类型对平台仍只声明 `anthropic.messages`、`answe
 | `system`、对话里的 system/developer 消息 | `system[{text}]` |
 | `messages` | `messages[{role, content}]`；`tool_result` 并入 user 消息；相邻同角色的消息合并；空白文本块不发 |
 | 图片、文档（base64） | `image{format, source.bytes}`（png、jpeg、gif、webp）、`document{format, name, source.bytes}`（pdf、txt、csv、html、md、doc、docx、xls、xlsx）。文档名只留字母、数字、空格、连字符和括号；没有名字时用 `document-N` |
-| `tool_use` / `tool_result` | `toolUse{toolUseId, name, input}` / `toolResult{toolUseId, content, status}`（`status: "error"` 只发给 Nova） |
+| `tool_use` / `tool_result` | `toolUse{toolUseId, name, input}` / `toolResult{toolUseId, content, status}`（`status: "error"` 只发给 Nova）。工具结果没有内容或只有空白文本时，`content` 是一个占位文本块 `(no content)`（Converse 要求这个成员，又不接受空白文本） |
 | `tools`（函数工具） | `toolConfig.tools[{toolSpec}]`；没有 schema 或 schema 为空时用 `{"type":"object"}` |
-| `tool_choice` any / tool | `toolChoice{any}` / `{tool{name}}`；auto 不写（默认）；none 时不发 `toolConfig` |
+| `tool_choice` any / tool | `toolChoice{any}` / `{tool{name}}`；auto 不写（默认）；none 时不发 `toolConfig`（例外见下） |
+| 对话历史里有 `tool_use`，而 `tool_choice` 是 none 或客户端没带 `tools` | 仍发 `toolConfig.tools`，不带 `toolChoice`：Bedrock 不接受带 `toolUse` / `toolResult` 块却没有 `toolConfig` 的请求。客户端声明的工具照发；历史里调用过、客户端没有声明的工具按名字补上，schema 用 `{"type":"object"}`。**这时 none 表达不了**：Converse 没有“不许调用工具”的写法，模型仍可能调用工具 |
 | `max_tokens`、`temperature`、`top_p`、`stop_sequences` | `inferenceConfig` |
 | `top_k` | `additionalModelRequestFields`，按厂商：Nova `{inferenceConfig:{topK}}`、Mistral `{top_k}`、Cohere `{k}`；其他厂商不发 |
 | `thinking` | 只有 Nova 2（id 含 `nova-2-`）：`additionalModelRequestFields.reasoningConfig{type:"enabled", maxReasoningEffort}`，按 IR 的档位取 low/medium/high；high 时不发 temperature、topP、topK、maxTokens（Nova 2 不接受）。其他模型忽略 |
@@ -10335,7 +10336,7 @@ bedrock 的三个账号类型对平台仍只声明 `anthropic.messages`、`answe
 
 以下请求在发出之前就以 400 `invalid_request_error`（Anthropic 形状，`RETURN_TO_CLIENT`，不影响账号）返回，文字指出位置：
 
-- **URL 形式的图片和文档**。插件不抓取：让客户端指定核心去访问的地址是 SSRF 面。（file id 形式的文档在内置解析器里就被丢掉，不到这一步。）
+- **URL 形式的图片和文档**。插件不抓取：让客户端指定核心去访问的地址是 SSRF 面。（file id 形式的图片和文档在内置解析器里就被丢弃并记为损失，不到这一步，也不返回 400：请求照常发出，只是不带这部分内容。）
 - Converse 没有对应格式的图片或文档类型。
 - 非函数工具（`web_search`、`bash` 等 Anthropic 服务端工具）。
 - 内置解析器认为不合法的 Messages 请求。
@@ -10367,7 +10368,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 ### 152.5 测试
 
-`converse_test.go`：路由表、请求 golden（`testdata/converse/*.request.json` → `*.converse.json`，Nova、Nova 2 高档推理、Llama、Mistral）、回答 golden（`answer.stream.events` → `answer.stream.sse`，`answer.body.json` → `answer.body.messages.json`；`go test -update` 重写）、用量表、停止原因、异常帧与中断、拒绝的请求。`conformance_test.go` 对 Converse 的六个用例跑 `answer=plugin` 的检查。**没有用真实 AWS 账号验证过**，字段以 AWS 官方 API 文档为准。
+`converse_test.go`：路由表、请求 golden（`testdata/converse/*.request.json` → `*.converse.json`，Nova、Nova 2 高档推理、Llama、Mistral，以及历史里有工具调用时 none 和没带 tools 两种、工具结果为空的占位文本）、回答 golden（`answer.stream.events` → `answer.stream.sse`，`answer.body.json` → `answer.body.messages.json`；`go test -update` 重写）、用量表、停止原因、异常帧与中断、拒绝的请求。`conformance_test.go` 对 Converse 的六个用例跑 `answer=plugin` 的检查。**没有用真实 AWS 账号验证过**，字段以 AWS 官方 API 文档为准。
 
 ## 153. 计费与审计收口：账单只读声明协议的回答；使用记录写明谁转换、谁写的回答（2026-12-04，讨论串 #25 总任务表 T13；无迁移，可滚动；改契约：`internal/core` 加 `core.AnswerTrace`、`UsageRecord.Answer`、`AnomalyAnswer`、`AnswerSource*`，`core.ConversionTrace` 加 `Inbound`、`Outbound`；使用记录接口加 `answer_source`；插件协议、Host API、清单不变）
 
