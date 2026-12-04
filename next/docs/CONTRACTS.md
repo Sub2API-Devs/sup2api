@@ -10182,7 +10182,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 `converters.Service` 持有本节点生效的注册表（`Registry()`，实现 `convert.Source`），网关和账号模块都从它取，不再各自持有 `convert.Default()`。它在两种时候重新绑定：插件 generation 变化（`PluginRegistry.OnChange`）、本节点从数据库读到的内容变化（管理员选择、被选插件的状态、协议所有者）。
 
 - 输入：核心内置单元，加上当前 generation 里每个提供转换器的插件（`core.ConverterGeneration.ConverterProviders()`：清单声明了 `converters` 和能力 `platform.converter.v1`，且进程提供该服务）。
-- 被选中的插件在库里是 `enabled`、但本节点还没加载它的转换器或进程已退出时，这一侧在本节点暂时由所有者生效；持续 2 分钟后发 `converter_unhealthy` 通知，同一节点同一协议 24 小时一条（T10b，CONVERT-MATRIX §4.2）。被选插件在本节点重复提供这一侧（`chosen_duplicate_side`）或 IR 版本不兼容（`chosen_rejected`）时同样由所有者顶上，通知正文写明原因。
+- 被选中的插件在库里是 `enabled`、但本节点还没加载它的转换器或进程已退出时，这一侧在本节点暂时由所有者生效；持续 2 分钟后发 `converter_unhealthy` 通知，同一节点、同一协议、同一原因 24 小时一条（T10b，CONVERT-MATRIX §4.2）。被选插件在本节点重复提供这一侧（`chosen_duplicate_side`）或 IR 版本不兼容（`chosen_rejected`）时同样由所有者顶上，通知正文写明原因。
 - 绑定失败（例如同一侧重复）时保留上一张注册表，并记错误日志。
 - **IR 版本**：插件在 `GetInfo` 报告 SDK 支持的最高 IR 版本，核心取两者较小的小版本，写进每次调用的 `ConvertContext.ir_version`。主版本不同或插件没有报告时，这个插件的转换器在本节点不生效；`GET /protocols` 里它们是候选，状态 `inactive`、原因 `ir_version_mismatch`。交给较旧版本插件的 IR 先去掉更新的字段（`irwire.Strip`），逐项记损失。
 

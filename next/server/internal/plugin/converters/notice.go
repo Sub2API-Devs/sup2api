@@ -25,7 +25,7 @@ import (
 //     (NoteUnhealthy), once a day for a converter; or a node does not
 //     convert with the converter of an enabled plugin an administrator
 //     chose, so the owner's stands in there (NoteAbsent), once a day for
-//     a protocol and node.
+//     a protocol, node and reason.
 //
 // They go to the users holding plugin:manage over every channel that takes
 // e-mail addresses; with no such channel or no such user, or when they
@@ -145,7 +145,9 @@ func (s *Service) NoteAbsent(ctx context.Context, protocol, plugin, why string) 
 			"The protocol owner's converter is used on that node meanwhile.\n\n"+
 			"插件 %s 被选为 %s 的入站转换器并且已启用，但节点 %s 上没有用它转换：%s（%s）。这个节点暂时改用协议所有者的转换器。\n",
 			plugin, protocol, node, text[0], why, plugin, protocol, node, text[1], why),
-		DedupeKey:     strings.Join([]string{core.NotificationKindConverterUnhealthy, "absent", node, protocol}, ":"),
+		// The reason is in the key: an absence for another reason is another
+		// notification, within the day of the first as well.
+		DedupeKey:     strings.Join([]string{core.NotificationKindConverterUnhealthy, "absent", node, protocol, why}, ":"),
 		DedupeSeconds: unhealthyEvery,
 	})
 }
