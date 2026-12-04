@@ -481,7 +481,7 @@ Anthropic 的 `cache_creation_input_tokens` 是总量（含 1 小时缓存）。
 - **`anthropic` 格式下没有可用账号按官方"过载"返回**（2026-10-10）：HTTP 529，`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded","code":"no_available_account"}}`，与官方 API 的过载一致，Claude Code 与 SDK 会退避重试（`gateway/errors.go` `clientError`）。使用记录的 `status_code` 为 529，`error_type` 仍为 `no_account`，`error_message` 保留核心原因（如 `no available account`）。其他格式（`openai`、`gemini`、`plain`）仍是 503；上游原样透传的错误体不受影响。
 - **只因模型列表接不了时是普通 503，不按过载返回**（2026-11-27，用户决定）：提供给本次请求的候选账号（至少一个）和暂时退出的账号（§110.5）合起来全部因配置不能服务，其中至少一个是因模型列表不含请求模型或它引用的模型（`model_not_served` / `referenced_model_not_served`），其余是协议绑定（§110.5 的三个原因）时，所有格式都返回 503，`code` 为 `no_available_account`，消息 `no account in this group serves this model`（`gateway/errors.go` `errModelNotServed`）；`anthropic` 格式的 `error.type` 为 `api_error`，不改写成 529。使用记录 `status_code` 503，`error_type` 为 `no_account`，`attempts` 为 0。配置不改不会恢复，按过载返回会让客户端白白退避重试（线上 11-27 分组 9 唯一可用账号不含 claude-haiku-5-5，249 条请求全回 529）。全部是协议绑定时仍是 §110.5 的 404；有候选因冷却、并发、限流、用量等原因没选上，或没有候选账号（全部禁用、冷却）时，仍按上一条返回 529/503。
 - **模型名不合法时返回 400**（2026-11-02）：从请求取到的模型名含空白或控制字符或不是合法 UTF-8 时，在选号前返回 400 `invalid_request_error`，使用记录 `error_type` 为 `invalid_request`。此前只靠插件的可用性检查拦截，返回 503（§44.7）。模型名不限长度（转发 V2 收尾起；此前超过 256 字节也返回 400，使用记录把模型名截到 200 字节；迁移 0108 把存模型名的列改成 `text`，见 §112.16）。
-- **分组里根本没有能服务该端点的账号时返回 404**（2026-10-11，用户决定）：没有任何已启用的账号类型声明该端点，或调用方分组里没有这些类型的账号（不论账号状态，已删除的除外；`AccountDirectory.GroupHasType`），返回 404 `not_found_error`「no account in this group serves this endpoint」，`code` 为 `not_found`。客户端不会重试 404。使用记录的 `error_type` 为 `no_account`，`status_code` 为 404。分组里有这种账号、只是全部被禁用、冷却或占满时，仍按上一条返回 529/503。例：一个只有不声明 `count_tokens` 的账号类型的分组，调计数接口会得到 404（CCGateway 2026-11-04 起声明）。§110 起另有一种 404：分组里有这类账号，但提供给本次请求的候选账号全部被账号的协议绑定过滤（没有账号在这个端点上提供这个模型，含跨平台转换没有开启），消息为 `no account in this group serves this model on this endpoint`，条件见 §110.5。
+- **分组里根本没有能服务该端点的账号时返回 404**（2026-10-11，用户决定）：没有任何已启用的账号类型声明该端点，或调用方分组里没有这些类型的账号（不论账号状态，已删除的除外；`AccountDirectory.GroupHasType`），返回 404 `not_found_error`「no account in this group serves this endpoint」，`code` 为 `not_found`。客户端不会重试 404。使用记录的 `error_type` 为 `no_account`，`status_code` 为 404。分组里有这种账号、只是全部被禁用、冷却或占满时，仍按上一条返回 529/503。例：一个只有不声明 `count_tokens` 的账号类型的分组，调计数接口会得到 404（CCGateway 2026-11-04 起声明）。§110 起另有一种 404：分组里有这类账号，但提供给本次请求的候选账号全部被账号的协议绑定过滤（没有账号在这个端点上提供这个模型，含经转换的协议没有在账号上开放），消息为 `no account in this group serves this model on this endpoint`，条件见 §110.5。
 
 **token 计数不占资源**（2026-11-04，用户决定）：`*.count_tokens` 不占 API Key 和账号的并发，不计 Key 和账号的 RPM、TPM，不扣额度也不查余额。计数失败可以换账号，但不改变账号状态：不冷却、不自动禁用、不观测额度，失败策略规则也不参与。仍要通过鉴权，已冷却或禁用的账号不会被选中，使用记录照常写一条不计费的记录。粘性会话：计数与粘性无关，按权重随机选账号，不读也不写绑定（2026-11-04，用户决定）。映射：参数错误 400 `invalid_request_error`（上游 4xx 原样透传，不冷却账号）、鉴权 401/403、真正的上游故障 5xx
 - `usage_logs.error_type` 取值另含 `model_not_allowed`、`price_not_configured`、`rate_limited`、`invalid_request`、`plugin_unavailable`、`blocked_by_hook`
@@ -511,7 +511,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 **数据库（0005）**：`accounts.platform` 删除（账号类型 = `plugin_key` + `type`）；`model_prices.platform` 删除，唯一约束改为：管理员价格每个模型一条，插件默认价格每个 `(plugin_key, 模型)` 一条（0007 起列名为 `model`）；`usage_logs` 新增 `account_type`、`upstream_protocol`。
 
-**调度**：端点协议 P → 候选账号类型 = 原生支持 P 的，加上支持 Q 且核心有 `P→Q` 转换器的（转换目标、等级与同一优先级内的先后见 §88）→ 分组内这些类型的账号（§110 起：其中的跨平台转换默认关闭，账号要在 `model_protocols` 里为模型开启才参与）。请求由账号类型所属插件构造；需转换时核心转换请求体和响应（含 SSE）。用量规则：账号类型为该协议声明的 `usage`，否则取声明该协议端点的平台的 `usage`；`passHeaders` 同理（请求体整个交给插件，§112）。错误格式始终是端点的 `errorFormat`。
+**调度**：端点协议 P → 候选账号类型 = 原生支持 P 的，加上支持 Q 且核心有 `P→Q` 转换器的（转换目标、等级与同一优先级内的先后见 §88）→ 分组内这些类型的账号（§110 起：经转换的协议默认不开，不分同平台与跨平台，账号要在 `extra_protocols` 或 `model_protocols` 里开放才参与）。请求由账号类型所属插件构造；需转换时核心转换请求体和响应（含 SSE）。用量规则：账号类型为该协议声明的 `usage`，否则取声明该协议端点的平台的 `usage`；`passHeaders` 同理（请求体整个交给插件，§112）。错误格式始终是端点的 `errorFormat`。
 
 **计费**：`Resolve(model)` 只按模型匹配：管理员价格优先，其次插件默认价格；按完整模型 ID 精确匹配（0007 起不支持通配符，见 §16），同一模型有多个插件默认价格时取最早安装的插件（插件默认价格已由 §17 取消，每个模型只有一条全局价）。§97 起，全局价之上还有账号分组给模型定的价格，`Resolve(ctx, PriceQuery{Model, GroupID})` 按“账号分组的模型价格 → 全局价”取先命中的一条，模型价格不要求有全局价；两者都没有时不能计费。费用 = 表达式结果 × 倍率。倍率只取一个（2026-11-23 起，迁移 0124）：用户分组 × 账号分组 × 模型 → 用户分组 × 账号分组 → 账号分组 × 模型 → 账号分组基本倍率，最具体的一层生效，不相乘（`core.RateLevels.Rate`，§97.1、§97.3）。
 
@@ -550,7 +550,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 **core**：`EndpointBinding{Plugin, Platform, Endpoint}`；`PlatformBinding{Plugin, Builtin, Platform}`（去掉 `Client`）；`Generation.Platforms()`、`Platform(id)`、`PlatformForProtocol(protocol)`、`AccountTypesForPlatform(platformID)`（取代 `PlatformsForProtocol`、`AccountTypesForProtocol`）；`AccountTypeBinding.Supports(platformID)`（取代 `Protocol()`）。`Generation.Endpoints()` 包含内置平台和已启用插件平台的端点。
 
-**调度**：端点 → 平台 P、协议 X；候选账号类型 = `AccountTypesForPlatform(P)`（原生），加上支持其他平台 Q、且 Q 的某个协议 Y 满足 `CanConvert(X, Y)` 的类型（2026-11-08 起，支持 P 但端点子集不含该端点的类型可转换到 P 上子集内的协议，见 §83.3）；候选账号 = API Key 所属分组中这些类型的账号（§110 起还要过账号的协议绑定：转换到其他平台 Q 的账号只对开启了该协议的模型参与，本平台协议可以在账号上关闭）。passHeaders：账号类型对该平台的覆盖 → 平台默认。用量规则：账号类型 `usage[协议]` → 端点 `usage` → 平台 `usage`（需转换时按上游协议 Y 所属平台和端点取）。内置平台的默认粘性规则写入 `sticky_rules`，`source='builtin'`、`plugin_key` 为空，除名称外都可修改，改过的定义升级不覆盖、可恢复默认（§15.5）。
+**调度**：端点 → 平台 P、协议 X；候选账号类型 = `AccountTypesForPlatform(P)`（原生），加上支持其他平台 Q、且 Q 的某个协议 Y 满足 `CanConvert(X, Y)` 的类型（现行规则见 §83.3：类型声明了 X 就原生，否则在它各平台子集内的端点里找转换目标，不分是否同平台）；候选账号 = API Key 所属分组中这些类型的账号（§110 起还要过账号的协议绑定：经转换的账号只在账号开放了该协议时参与，声明协议可以在账号上关闭）。passHeaders：账号类型对该平台的覆盖 → 平台默认。用量规则：账号类型 `usage[协议]` → 端点 `usage` → 平台 `usage`（需转换时按上游协议 Y 所属平台和端点取）。内置平台的默认粘性规则写入 `sticky_rules`，`source='builtin'`、`plugin_key` 为空，除名称外都可修改，改过的定义升级不覆盖、可恢复默认（§15.5）。
 
 **REST 变更**
 
@@ -1004,7 +1004,7 @@ POST `/accounts/:id/test`（`account:test` / `account:own:test`）：
 
 ### 18.2 调度顺序（ARCHITECTURE 6.2 更新）
 
-候选账号 = 分组内 `active` 且 `schedulable` 的账号 ∩ 账号类型能服务该端点（原生或经转换） ∩ 账号在该入站协议下提供请求的模型（§110 起：跨平台转换默认关闭，按模型开启；本平台协议可按账号、按模型关闭） ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限（含模型列表，§68.2、§71.3）。粘性绑定的账号仍然优先；其余按 `priority` 降序（数值大的先用），同优先级按 `weight` 加权随机；逐个获取并发槽位，失败切换时跳过已试过的账号。
+候选账号 = 分组内 `active` 且 `schedulable` 的账号 ∩ 账号类型能服务该端点（原生或经转换） ∩ 账号在该入站协议下提供请求的模型（§110：转换默认关闭，在账号上对全部模型或按模型开放；声明协议可按账号、按模型关闭） ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限（含模型列表，§68.2、§71.3）。粘性绑定的账号仍然优先；其余按 `priority` 降序（数值大的先用），同优先级按 `weight` 加权随机；逐个获取并发槽位，失败切换时跳过已试过的账号。
 
 排序用的 `priority` / `weight` **可能已被插件为本次请求改写**（§24：粘性绑定不服务的挑选（未命中，或绑定账号失败后的切换）会先过一遍 `SchedulerService.RankAccounts`，`weight=0` 的账号本次不用）。候选集合的筛选、并发槽位、限流、冷却仍完全由核心把关，插件改不到。
 
@@ -1564,7 +1564,7 @@ type ProxyResolver interface {
 
 账号页的扩展点（含今后再开的）按三条判据验收（2026-11-08 决定）：① **核心不被插件阻断**——核心的保存、删除、测试、列表加载等流程里没有同步等待插件返回值的点，插件请求失败只影响插件自己那块界面；② **插件不写核心数据**——插件只读写自己的接口，需要核心数据时由核心以 props 传入，或按公开接口只读；③ **插件输入进核心必有上限与钳制**——插件交给核心的数据（`setIds` 的 id 列表、声明里的文案与路由）由核心校验、截断或拒绝。
 
-控制台账号列表用它做批量操作：勾选在翻页后保留，改筛选条件清空；「选择全部 N 项」按当前筛选以每页 200 条拉取全部账号。批量编辑（优先级、权重、并发、TPM、RPM、分组〔替换／追加／移除〕、代理、允许自动禁用，只改勾选的字段；§110 起加“本平台协议”“模型的协议限定”两项，都是替换，只在所选账号属于同一账号类型时可用）、启用／停用、重置状态、删除、测试都对每个账号调用现有单条接口（`PATCH /accounts/:id`、`POST /accounts/:id/reset-status`、`DELETE /accounts/:id`、`POST /accounts/:id/test`），最多 4 个（测试 3 个）同时进行，可中途停止；权限、插件生命周期钩子、审计与单条操作完全相同，没有新增服务端接口。每项操作只作用于所选账号中适用的那部分（按钮显示数量）；与账号现值相同的字段不发送，没有变化的账号不发请求；类型固定了「自动禁用」的账号跳过该项；删除时「保留资源」只对声明了保留天数的类型生效。
+控制台账号列表用它做批量操作：勾选在翻页后保留，改筛选条件清空；「选择全部 N 项」按当前筛选以每页 200 条拉取全部账号。批量编辑（优先级、权重、并发、TPM、RPM、分组〔替换／追加／移除〕、代理、允许自动禁用，只改勾选的字段；§110 起加“声明协议”“额外开放协议”“模型的协议限定”三项：声明协议和模型的协议限定是替换，额外开放协议可选替换／追加／移除；只在所选账号属于同一账号类型时可用）、启用／停用、重置状态、删除、测试都对每个账号调用现有单条接口（`PATCH /accounts/:id`、`POST /accounts/:id/reset-status`、`DELETE /accounts/:id`、`POST /accounts/:id/test`），最多 4 个（测试 3 个）同时进行，可中途停止；权限、插件生命周期钩子、审计与单条操作完全相同，没有新增服务端接口。每项操作只作用于所选账号中适用的那部分（按钮显示数量）；与账号现值相同的字段不发送，没有变化的账号不发请求；类型固定了「自动禁用」的账号跳过该项；删除时「保留资源」只对声明了保留天数的类型生效。
 
 **UI 3.16 插件权限范围（0.1.290）。** 新导出 `useScrollClip(scroller, content): Ref<boolean>`：`scroller` 是 `overflow-x: auto` 的容器、`content` 是其中的表格（都是 `Ref<HTMLElement | undefined>`），内容被裁到右侧之外时为 `true`（随尺寸变化与滚动更新，挂载前为 `false`），用来在可横向滚动的表格右缘画渐隐或“还有列”的提示；核心的 `STable` 与权限矩阵用的就是它（`web/packages/ui/README.md`“插件权限的范围（UI SDK 3.16）”，`ui-contract.spec.ts` 锁定导出）。用到它的插件声明 `hostUICompat: "^3.16"`。
 
@@ -1739,8 +1739,8 @@ message RankedAccount {
 |---|---|---|
 | `not_schedulable` | 账号在分组里，但当前不参与调度。只在 `no_account` 时读取（`AccountDirectory.Unschedulable`，失败路径上的一次查库） | `disabled` / `unschedulable` / `auto_disabled` / `cooldown`；请求期间退出调度而尚未读到状态时为 `left` |
 | `no_route` | 账号类型没有该端点的路由 | `插件/类型` |
-| `protocol_closed` | §110 起：入站协议是账号的本平台协议，但账号的 `protocols` 没有开放它 | 入站协议 |
-| `conversion_not_enabled` | §110 起：请求要经跨平台转换才能到这个账号，账号没有为该模型开启 | 模型名 |
+| `protocol_closed` | §110 起：入站协议是账号类型的声明协议，但账号的 `protocols` 没有开放它 | 入站协议 |
+| `conversion_not_enabled` | §110 起：请求要经转换才能到这个账号，账号的 `extra_protocols` 没有列入站协议，也没有条目为该模型开启 | 模型名 |
 | `model_protocol_closed` | §110 起：模型在账号的 `model_protocols` 里有条目，条目不含入站协议 | 模型名 |
 | `model_not_served` | 账号模型列表不含请求的模型 | 模型名 |
 | `referenced_model_not_served` | 请求引用了第二个模型（`fallbacks`、advisor 工具，§13 `modelReferences`），账号模型列表不含它 | 模型名 |
@@ -5655,7 +5655,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ## 83. 上游只接受流式的账号类型 `streamOnly`、同平台 chat → Responses 转换（2026-11-08，codex 插件需要，设计见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 3、4 节）
 
-起因：ChatGPT 账号的两种上游（`chatgpt.com/backend-api/codex/responses`、Sign in with ChatGPT 的 `api.openai.com/v1/responses`）只接受 `stream:true`。核心此前按客户端的 `stream` 原样转发，非流式客户端（包括被转换成该协议的非流式请求）一律被上游拒绝。本节让账号类型声明这一事实，由核心在上游流式、对客户端非流式之间转换。只影响声明了 `streamOnly` 的账号类型，其他插件行为不变。codex 账号类型只声明 openai 的 `responses`、`responses_websocket` 端点，`/v1/chat/completions` 由核心转换成 Responses 服务，所以本节同时新增 `openai.chat → openai.responses` 转换器（83.2，2026-11-08 起为宽松转换）和同平台转换的调度规则（83.3），以及两者共用的 hostCompat 下限检查（83.4）。
+起因：ChatGPT 账号的两种上游（`chatgpt.com/backend-api/codex/responses`、Sign in with ChatGPT 的 `api.openai.com/v1/responses`）只接受 `stream:true`。核心此前按客户端的 `stream` 原样转发，非流式客户端（包括被转换成该协议的非流式请求）一律被上游拒绝。本节让账号类型声明这一事实，由核心在上游流式、对客户端非流式之间转换。只影响声明了 `streamOnly` 的账号类型，其他插件行为不变。codex 账号类型只声明 openai 的 `responses`、`responses_websocket` 端点，`/v1/chat/completions` 由核心转换成 Responses 服务，所以本节同时新增 `openai.chat → openai.responses` 转换器（83.2，2026-11-08 起为宽松转换）和经转换协议的调度规则（83.3，2026-12-04 改写：由账号开放），以及两者共用的 hostCompat 下限检查（83.4）。
 
 ### 83.1 `streamOnly`
 
@@ -5745,15 +5745,16 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 **响应（SSE）**：每个上游事件转成零或多个 `chat.completion.chunk`（`id`、`model`、`created` 取 `response.created`/终止事件里的 response）：首个内容前发一次 `delta: {role: "assistant", content: ""}`；`response.output_text.delta → delta.content`；`response.refusal.delta → delta.refusal`；`response.output_text.annotation.added` 的 `url_citation` → `delta.annotations: [{type: "url_citation", url_citation}]`（偏移加上该部件之前已发的文本字符数，其他注解忽略）；`output_item.added` 的 `function_call` / `custom_tool_call` 分配 tool 序号（从 0 起）并发 `tool_calls[{index, id, type: "function", function: {name, arguments}}]` / `tool_calls[{index, id, type: "custom", custom: {name, input}}]`；`function_call_arguments.delta → tool_calls[{index, function: {arguments}}]`，`custom_tool_call_input.delta → tool_calls[{index, custom: {input}}]`；`function_call_arguments.done`、`custom_tool_call_input.done`、`output_item.done` 只补发流式参数缺少的后缀（只发 done 的上游也能拿到完整参数；没有 added 只有 done 的调用在 done 时一次发出；不一致时转换失败）；旧式模式下改发 `delta.function_call {name, arguments}` / `{arguments}`，第二个调用是转换失败；`response.completed`/`incomplete` 发 `delta: {}` 加 `finish_reason`（同 JSON），`stream_options.include_usage` 时再发一块 `choices: []` 加 `usage`（之前每块带 `usage: null`），最后 `data: [DONE]`。推理、进度类、服务端工具（`response.web_search_call.*`）、未知输出项和其他家族的事件（如 `codex.rate_limits`）不输出；只有上面“无法表示”的输出项是转换失败。`response.failed` / `error` 发一块 `{"error": {...}}` 后结束，没有终止事件就结束时 Flush 报转换失败，客户端看到流被截断、没有 `[DONE]`。Chat 流式块的 `delta.annotations` 与 custom `tool_calls` 不在 OpenAPI 的 chunk schema 里，形状取自非流式消息的对应字段。
 
-### 83.3 同平台转换的调度
+### 83.3 类型没有声明的协议一律经转换，由账号开放（2026-12-04，#25 改写；原“同平台转换的调度”与清单 `adapted` 退役）
 
-§13 的调度原来只把端点协议转换到**其他平台**的协议，支持端点所属平台 P 的账号类型从不转换。现在：账号类型支持 P、但它在 P 上的 `endpoints` 子集不含客户端端点时，若类型在 `adapted` 里列出这个端点（§121.1，2026-11-19 起必须显式声明，此前对所有类型自动生效）且核心有“客户端协议 → P 上子集内某端点协议”的转换器，该类型经转换服务这个端点（`gateway/routing.go` `planRoutes` / `addConvertedRoute(…, samePlatform)`；账号模块 `servedEndpoints` 在 `/account-types` 里把它列为 `native: false`，与网关一致）。
+账号类型**声明**的协议是它在各平台 `endpoints` 子集里的端点所说的协议（`core.DeclaresProtocol`）。别的协议只有经转换才到得了它的账号，不分客户端端点与目标端点是否同平台：规则只有一条。
 
-- 原生优先：子集含该端点时照旧原生转发，不转换。
-- 这类类型只在 P 内转换，不会因此转到它的其他平台（原来不服务，现在也不经其他平台服务）；不支持 P 的类型的跨平台转换不变。
+- **目标端点**（`core.BestConvertTarget`，网关 `gateway/routing.go` `addConvertedRoute` 与账号模块 `typeProtocols` 用同一个函数）：在类型各平台子集内能接收转换的端点（proxy，不是 WebSocket、不是计数端点）里，取转换等级最好的，等级相同取先声明的（类型的 `platforms` 顺序、平台的 `endpoints` 顺序）。转换器要求的选项类型没写时不算目标（§121.3）。
+- **原生优先**：类型声明了客户端协议时原生转发，不转换。
+- **是否服务由账号决定**（§110）：类型没有声明的协议，账号在 `extra_protocols` 里列出、或在 `model_protocols` 的条目里为模型开启才服务；什么都没写就不服务。清单不能替账号开放：`suggestedProtocols` 只是控制台新建账号时的默认勾选（§121.1）。
 - WebSocket 与异步任务端点仍不转换（§35、§28）。
-- §110 起：同平台转换不算“协议转换”，默认仍对所有账号、所有模型生效，可以在账号的 `protocols` 里去掉对应的本平台协议关闭（§110.2）；不支持 P 的类型的跨平台转换默认关闭，要在账号上按模型开启。
-- 同平台转换器有 `openai.chat → openai.responses`、`openai.responses → openai.chat` 与生图两对（§121.2）：codex 账号类型（子集 `responses`、`responses_websocket`，`adapted` 列 `chat_completions`）因此服务 `/v1/chat/completions`，非流式 chat 经 83.1 走流式上游再合成 JSON、转回 chat JSON；azure-openai `azure_deployment`（子集 chat、embeddings，`adapted` 列 `responses`）服务 `/v1/responses`。
+- 清单的 `accountTypes[].platforms[].adapted`、`adaptOptions`（“同平台适配”，类型列出就对它的所有账号默认生效）在插件协议 3 删除，带这两个字段的包被拒（§112.10、§149.1）。升级时迁移 0130 把存量账号上原来经适配开放的协议搬进 `extra_protocols`，行为不变（§110.10 第 2 条）。
+- 例：codex 的两个账号类型声明 `openai.responses`，建议 `openai.chat`、`openai.images`、`openai.images_edit`；账号开放 `openai.chat` 后服务 `/v1/chat/completions`，非流式 chat 经 83.1 走流式上游再合成 JSON、转回 chat JSON。azure-openai `azure_deployment` 声明 chat、embeddings，建议 `openai.responses`。
 - 使用记录 `protocol = openai.chat`、`upstream_protocol = openai.responses`，用量规则取上游 `openai.responses` 端点的（`usage.json` / `usage.sse` 的 `response.completed` 规则，`inclusive`），计费照常。插件 `Execute` 的 `meta.protocol` 为 `openai.responses`、`meta.client_protocol` 为 `openai.chat`。
 
 ### 83.4 版本
@@ -5845,7 +5846,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 - 密钥与基础地址的规则见 §127（2026-11-20 起；此前保存时就去掉类型声明的路径后缀，密钥按各类型的格式检查）：`api_key` 只要求是非空字符串；基础地址经 `apikey.NormalizeBaseURL` 规范化后**按填写的保存**（去首尾空白、scheme 转小写、路径保留转义形式并去掉末尾的 `/`，不去任何后缀；去掉首尾空白后仍含空白字符（`unicode.IsSpace`）、`?`、`#`、userinfo，或不是绝对 http(s) 地址的拒绝），请求时 `Spec.FromAccount` 从存值末尾至多去掉一个类型声明的版本段（`Spec.Versions`）得到根，再接上路由的完整路径。
 - 原声明式引擎的 1498 条录制样例冻结在 `sdk/pluginsdk/standard/goldentest`，用 `standard` 写的插件逐条回放一致。
 - passHeaders：账号类型 `platforms[]` 没写这个字段时用平台的，写了就用自己的（空数组表示一个也不交，`manifest.AccountPlatform.ClientHeaders`，网关、一致性套件、黄金样例回放共用）。
-- 可服务的端点 = 账号类型 `platforms[].endpoints` 覆盖到的协议加核心能转换到它们的协议（§110 起：跨平台转换到的端点要在账号上按模型开启才提供）。
+- 可服务的端点 = 账号类型 `platforms[].endpoints` 覆盖到的协议加核心能转换到它们的协议（§110 起：经转换得到的端点要在账号上开放才提供，`extra_protocols` 或 `model_protocols`）。
 
 ### 86.5 请求构造顺序
 
@@ -5893,20 +5894,20 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 起因：四种文本协议（`openai.chat`、`openai.responses`、`anthropic.messages`、`gemini.generate`/`gemini.stream_generate`）两两互转，原生与转换由管理员用优先级控制，转换的损失由账号或分组的策略决定能否接受。§83.2 的 chat → Responses 转换器保留（丢弃改为带类别的损失）；原来 chat/Responses → Anthropic 的严格转换改为宽松（D1）。
 
-**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。同平台转换（§83.3）默认照常，可在账号上关闭。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
+**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。**2026-12-04 修订（#25）**：不再分同平台与跨平台。账号类型没有声明的协议一律经转换、默认不开，账号要在 `extra_protocols`（额外开放协议）或 `model_protocols` 里开放才参与（§83.3、§110）；“同平台转换默认照常”的旧规则已取消。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
 
 ### 88.1 转换器与注册表（`server/internal/gateway/convert`）
 
 - 包的分工（#25 T3，CONVERT-MATRIX §4.1）：内部 IR、五个内置协议的两侧和 `Inbound`/`Outbound`/`Reader`/`Writer` 接口在 SDK 的 `sdk/irconv/canon`，`convert` 里同名的类型是别名；给插件的同形接口（参数是线格式 `irv1`）在稳定面 `sdk/irconv`。`convert` 留下注册表、gts1（经 `canon.SignatureCodec` 注入协议两侧）和过渡转换器。`Outbound.Build` 不改动请求，一次解析可以构造多次。
 
-- `Converter`：`From`、`To`、`Grade`（good / fair / discouraged）、`Prepare(body, Options)` 返回绑定本请求的转换器与上游请求体、`Response`、`NewStream`。`Options`：`Ctx`、`Model`（客户端模型）、`Stream`、`Fetch`（媒体下载，网关提供）、`ClaudeDefaultMaxTokens`、`AdaptModel`（路由的适配选项，§121.3）。可选接口 `ModelLocator`（客户端模型在上游请求体里的位置）与 `ResponseModelLocator`（上游应答里服务了它的模型的位置），§121.4。
+- `Converter`：`From`、`To`、`Grade`（good / fair / discouraged）、`Prepare(body, Options)` 返回绑定本请求的转换器与上游请求体、`Response`、`NewStream`。`Options`：`Ctx`、`Model`（客户端模型）、`Stream`、`Fetch`（媒体下载，网关提供）、`ClaudeDefaultMaxTokens`、`AdaptModel`（账号类型为这个客户端协议写的转换选项 `model`，§121.3）。可选接口 `ModelLocator`（客户端模型在上游请求体里的位置）与 `ResponseModelLocator`（上游应答里服务了它的模型的位置），§121.4。
 - 转换器不判断策略：每个请求成员要么映射，要么记一条 `Loss{Category, Path}`（类别 `tool`、`reasoning`、`image`、`other`，判定规则见 CONVERT-MATRIX §2.3），要么返回 `RequestError`（请求无法表达）。绑定的转换器实现 `LossReporter`：Prepare 后列请求侧损失，Response / 流 Flush 后追加响应侧损失（路径以 `response.` 开头）。
 - 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（`gemini.generate` 与 `gemini.stream_generate`）之间不算转换。还没迁到 IR 的转换器（chat → responses、生图两对，§121.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
-- `core.ProtocolConverters.Conversion(client, upstream)` 返回 `core.Conversion{Rank, Grade, Hops}`（取代 `CanConvert`）。
+- `core.ProtocolConverters.Conversion(client, upstream)` 返回 `core.Conversion{Rank, Grade, Hops, Inbound, Outbound, Legacy, Requires, LossyHints}`（取代 `CanConvert`）：两侧的提供者（§148）、是否由过渡转换器服务、转换器要求账号类型写的选项（可选接口 `convert.OptionRequirer`，§121.3）、两侧都由核心提供时的有损说明。
 
 ### 88.2 路由
 
-- 原生路由不变。其他账号类型：`core.BestConvertTarget` 在类型子集内可接收转换的端点（proxy、非计数端点）中取 (等级, 跳数, 声明顺序) 最小者；声明顺序为类型的 `platforms` 顺序、平台的 `endpoints` 顺序（等级相同即原来的“第一个匹配”）。支持端点平台但子集不含该端点的类型只看同平台子集内的端点，且只在 `adapted` 列出该端点时（§83.3、§121.1）。
+- 原生路由不变（类型声明了客户端协议）。其他账号类型：`core.BestConvertTarget` 在类型子集内可接收转换的端点（proxy、非计数端点）中取 (等级, 声明顺序) 最小者；声明顺序为类型的 `platforms` 顺序、平台的 `endpoints` 顺序（等级相同即“第一个匹配”）。目标端点与客户端端点是否同平台不影响选路（§83.3）；转换器要求的选项类型没写时不算目标（§121.3）。账号是否接受由协议绑定决定（§110）。
 - 流式相容：客户端流式要求端点 `response.stream = "sse"`；非流式要求 `request.stream` 不为 true 且 `response.nonStream = "json"`，或类型对该协议声明了 `streamOnly`（§83.1）。所以 chat 流式到 Gemini 走 `gemini.stream_generate`，非流式走 `gemini.generate`。
 - 计数端点（`*.count_tokens`）从不转换。没有原生计数路由、但能服务同族生成协议（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经转换）的类型得到一条 `local` 路由：选中该类型的账号时不发上游，由核心本地估算（CONVERT-MATRIX §8；`gateway/count_local.go`），使用记录 `upstream_protocol = "local"`。
 - WebSocket、异步任务提交端点仍只走原生。
@@ -5927,7 +5928,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 - 迁移 `0093_conversion_loss_policy.sql`：`accounts.conversion_loss_policy`、`groups.conversion_loss_policy`（`allow|safe|strict`，NULL 继承）、`usage_logs.conversion`（jsonb，NULL = 原生且无拒绝）。均为可空无默认值的列。
 - `GET/POST/PATCH /accounts`、`/accounts/:id` 与 `/groups`、`/groups/:id`：`conversion_loss_policy`：`"allow"|"safe"|"strict"|null`；PATCH 缺省保持、null 清除；非法值 400 `invalid_argument`，`details.fields[{field: "conversion_loss_policy", code: "invalid"}]`。权限与该资源的其他字段相同。账号的策略经调度快照（`core.AccountRef`）、分组的经 API Key 认证（`core.GroupInfo`）到达网关，随既有缓存失效。
-- `GET /account-types`：`endpoints[]` 增加 `grade`（native / good / fair / discouraged / local）与 `via`（经过的协议，客户端在前；组合时三项；原生与 local 省略）；`native` 保留（等于 grade 为 native）。按 88.2 计算，不区分流式（同等级的兄弟端点由网关按请求选）。
+- `GET /account-types`：`endpoints[]` 增加 `grade`（native / good / fair / discouraged / local）与 `via`（经过的协议，客户端在前，恒为两项：转换不经第三个协议；原生与 local 省略）；`native` 保留（等于 grade 为 native）。按 88.2 计算，不区分流式（同等级的兄弟端点由网关按请求选）。
 - `GET/PUT /settings/gateway`：`claude_max_tokens`（2026-11-14 取代 `claude_default_max_tokens`，见 §84.1）；`media_download_max_mb`（1–1024，默认 64）——转换到 Gemini 时下载单个媒体文件的上限（D6）。
 - 到 Gemini 的媒体下载（`gateway/convert_media.go`）不走账号代理。核心进程环境里有 `HTTP_PROXY` / `HTTPS_PROXY`（或小写写法）、且目标不在 `NO_PROXY` / `no_proxy` 里时经这个环境代理下载，否则直连；取哪个代理按 Go `http.ProxyFromEnvironment` 的规则（`http://` 目标看 `HTTP_PROXY`，`https://` 看 `HTTPS_PROXY`；`localhost` 与回环地址从不经代理），进程内只读一次，在第一次下载时（2026-11-19，所有者：“图片直连下载（或者环境http代理）”）。SSRF 检查（`netguard`）：直连时照旧（URL 检查、对解析出的地址检查、拨号时检查）；经环境代理时与经账号代理同一条规则 `netguard.CheckHostVia(proxied)`（§43.4）：本机不解析目标，只拒绝字面私网地址与 `localhost`；到代理本身的连接不做私网检查（代理是运营方配的，同管理员保存的 `allow_private` 账号代理）。每跳重定向按该跳自己走直连还是代理重新检查。经环境代理时本机只能拦字面私网地址，域名（包括 `10.1`、`0x0a000001`、十进制整数这类非规范的 IPv4 写法）交给代理解析：**环境代理应当自行拒绝访问内网地址；这一层核心无法检查**。经环境代理的一跳出现网络错误时，给 API 客户的原因只写 `connection through the proxy failed`（底层错误含代理的地址），原始错误记在服务端日志 `gateway: media download through the environment's proxy failed`；直连的错误文字不变。核心里其他读这些变量的只有插件市场与插件包下载（默认 Transport）；账号代理客户端（直连与经账号代理）、`netguard` 的其他客户端、插件进程都不读（插件进程的环境是白名单，不含这些变量）。
 - 使用记录列表与详情：`conversion`（`/me/usage` 为 null，与 `upstream_protocol` 一致）；筛选 `conversion=native|converted|good|fair|discouraged|local|lossy`（`native` 含 NULL 与 grade native；`converted` 为三个转换等级；`lossy` 为有请求或响应侧损失），只对管理员视图。
@@ -5944,8 +5945,8 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 ```
 
 - 写入条件：最后一次尝试的路由是转换或 local，或有类型拒绝了请求。最后路由原生时 `grade` 为 `native`、无 `hops`；没有任何尝试（全部拒绝）时省略 `grade`。
-- `policy` 是最后服务账号的生效策略（local 路由不写）；`lost` / `response_lost` 按类别列路径，第二跳的路径前加 `1:`（Responses 请求里的路径）；路径合计最多 40 条（超出计入 `omitted`）、每条及 `rejected[].path`/`error` 截到 160 字节；`rejected` 最多 5 条，每个 (类型, 策略) 一条，转换失败记 `error`。
-- 用量与计费照旧按最后一跳（上游协议）的用量规则从上游响应读取，不受转换影响。
+- `policy` 是最后服务账号的生效策略（local 路由不写）；`lost` / `response_lost` 按类别列路径（两跳组合删除前，第二跳的路径带 `1:` 前缀，旧记录里还能见到）；路径合计最多 40 条（超出计入 `omitted`）、每条及 `rejected[].path`/`error` 截到 160 字节；`rejected` 最多 5 条，每个 (类型, 策略) 一条，转换失败记 `error`。
+- 用量与计费照旧按上游协议（账号类型的声明协议）的用量规则读取，不受转换影响（§153.1）。
 
 ### 88.7 版本与兼容
 
@@ -6247,7 +6248,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 ### 92.5 分组页
 
-- 列表、编辑窗口、详情都不再显示“可服务的平台”：核心对四种文本协议互转（§88），一个分组能接哪些协议不取决于它的账号属于哪个平台。`Group.platforms` 字段照常返回，控制台只用它给分组徽章着色和算接入地址。“有账号但不支持任何已启用平台”的警告随之取消。§110 起：一个分组能接哪些协议取决于成员账号开放的协议（跨平台转换要在账号上按模型开启），分组详情的“端点”一栏按 `GET /groups/:id` 的 `served_protocols` 显示（§110.9）；列表和编辑窗口仍不显示。
+- 列表、编辑窗口、详情都不再显示“可服务的平台”：核心对四种文本协议互转（§88），一个分组能接哪些协议不取决于它的账号属于哪个平台。`Group.platforms` 字段照常返回，控制台只用它给分组徽章着色和算接入地址。“有账号但不支持任何已启用平台”的警告随之取消。§110 起：一个分组能接哪些协议取决于成员账号开放的协议（经转换的协议要在账号上开放），分组详情的“端点”一栏按 `GET /groups/:id` 的 `served_protocols` 显示（§110.9）；列表和编辑窗口仍不显示。
 - 编辑窗口（2026-11-23 起，用户要求；`STabbedForm`，§23.6）有“基本信息”“模型名单”“价格”“用户分组倍率”“高级”五个标签页，各页的草稿点“新建 / 保存”时随 POST/PATCH `/groups` 一次提交（§97.6）。没有“账号”标签页：账号属于哪些账号分组在账号编辑里设（`group_ids`）。“价格”页是基本倍率和模型表（原价、模型价格、模型倍率、实付），实付按表单里的基本倍率和模型倍率算。“用户分组倍率”页只列有授权、有倍率或刚添加的用户分组和专享用户，每行下可展开设它在本账号分组的模型倍率（与用户分组编辑的“账号分组倍率”是同一份设置，97.7）。新建账号分组还没有账号，不提供任何模型：价格表起初是空的，可以先“添加模型”定价，与保存后 `GET /groups/:id/model-prices` 的结果一致（没有账号的账号分组只列有模型价格或模型倍率的模型）；“模型名单”页也没有可选的账号模型。没有 `group:manage` 时从列表的模型价格打开的只读窗口只显示价格表，没有标签页。
 - 没有账号的分组在“账号数”前显示警告图标（`ProblemIcon`，`data-testid="group-no-accounts"`），列表、手机卡片和详情都有。
 - 接入地址（`views/platforms/PlatformEndpointsPreview.vue`：分组详情、密钥页的手动配置说明、密钥编辑窗口里的分组说明）一律包含经协议转换可达的端点（`views/platforms/convertedEndpoints.ts`）：分组自己的平台里只要有一个文本协议端点（`anthropic.messages`、`openai.chat`、`openai.responses`、`gemini.generate`、`gemini.stream_generate`），就额外列出其它平台上这些协议以及两个 count_tokens 的端点，标“经协议转换”；embeddings、视频等不可转换的端点只列在自己平台下。这是按平台级端点做的近似，不看各账号类型声明的端点子集；这张协议清单与 `server/internal/convert` 的内置转换对一致，新增转换对时两处一起改。密钥编辑窗口里的分组说明（`KeyGroupDetails.vue`）是个小框：每个平台最多列 3 个端点，转换端点收在“经协议转换还可调用：<平台名>”的展开项里（`fold`），默认收起；另两处直接列出。
@@ -7691,7 +7692,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 ## 109. 云厂商上游：请求签名、响应流格式、保存后续期，Azure OpenAI / Vertex AI / Bedrock 插件（2026-11-17，用户要求；无迁移；签名在转发 V2 改由插件自己做，§112；设计与实现差异见 [DESIGN-2026-11-17-CLOUD-PROVIDERS.md](DESIGN-2026-11-17-CLOUD-PROVIDERS.md)，操作说明见 [PLUGIN-CLOUD-PROVIDERS.md](PLUGIN-CLOUD-PROVIDERS.md)）
 
-上游要对整个请求签名，或流式回答不是 SSE 时：签名由插件用 `sdk/reqsign` 自己做（插件拿到完整请求体，构造的就是最终请求，§112）；回答不是声明协议时由插件自己写回答（清单 `answer: "plugin"`，§151；此前由插件在 `UpstreamRequest.response_stream` 里说明格式、核心按名字解码，§151 起删除）。要不要签名取决于这一次请求的鉴权方式。
+上游要对整个请求签名，或回答不是声明协议时，两件事都在插件里做：签名用 `sdk/reqsign`（插件拿到完整请求体，构造的就是最终请求，§112）；回答由插件写成声明协议（清单 `answer: "plugin"`，§151），核心不解任何分帧。要不要签名取决于这一次请求的鉴权方式。
 
 ### 109.1 签名：`sdk/reqsign`，插件自己签
 
@@ -7710,17 +7711,20 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 - **保密**：`AWSCredentials` 带着密钥，不写日志。它的 `String`、`GoString`、`LogValue` 不输出密钥和会话令牌。
 - 账号测试的请求体是插件自己给的、核心原样发送，测试请求由插件在 `BuildTestRequest` 里同样调 `reqsign.SignAWSSigV4` 签。
 
-### 109.2 把非 SSE 的响应流转成 SSE：`awseventstream`（§151 起在插件里做；`response_stream` 字段已删除）
+### 109.2 云厂商的响应流格式：`sdk/awseventstream`，插件在 `Answer` 里解
 
-- 核心不解任何分帧。`UpstreamRequest.response_stream`（字段 7）、核心的 `adaptResponseStream`（`gateway/upstream_ext.go`）、`awseventstream.FormatChunk` 与 SDK 的 `Upstream.ResponseStream` 在 §151 删除，字段号保留。回答不是声明协议的账号类型声明 `answer: "plugin"`，在 `Answer` 里自己解（bedrock：§151.6）。
-- 适配器 `awseventstream.NewChunkSSEReader`：AWS event stream 分帧（`application/vnd.amazon.eventstream`）里的 chunk 事件，即 Bedrock InvokeModelWithResponseStream 的回答。
+核心不认识任何响应流格式：上游回答原样交给账号类型的插件，插件写出声明协议的回答（§151）。`sdk/awseventstream` 是给插件用的库，不是核心的一部分。（历史：2026-11-17 起插件在上游请求里写格式名、由核心按名字解码；这个字段和核心的解码在 §151 删除，字段号 7 保留。）
+
+- **`awseventstream.Decoder`**（`NewDecoder(r).Decode()`）：AWS event stream（`application/vnd.amazon.eventstream`）的通用帧解码器，给出 `Message{Headers, Payload}`，`Message.Header(name)` 取头；头名与消息类型有常量（`HeaderMessageType`、`HeaderEventType`、`HeaderExceptionType`、`HeaderErrorCode`、`HeaderErrorMessage`，`MessageTypeEvent` / `Exception` / `Error`）。`AppendMessage` 编码一条消息（测试用）。
+  - 消息由官方库解码（`github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream`）；帧头由 `awseventstream` 自己读，长度在读取和分配之前检查（官方解码器不限制长度）。
+  - 一条消息里头名不重复：带同名头的消息（不论值的类型）算帧损坏，所以消息类型不会有歧义（官方解码器对同名的头只留最后一个，AWS 不发同名的头）。
+  - 帧损坏（长度不合法、超过格式自己的上限 16 MiB、两处 CRC 任一不对、头块格式错、头名重复）或截断：`ErrCorrupt` 或读取错误，按上游流中断处理。格式允许的任何长度的消息整条读出，缓冲随到达的字节成倍增长，不按声明的长度预先分配；超过 256 KiB 的缓冲不留给下一条消息。
+- **`awseventstream.NewChunkSSEReader`**：把 chunk 事件流（Bedrock InvokeModelWithResponseStream 的回答，每个事件包着模型自己的一个流事件）读成 SSE。
   - `:message-type` 为 `event`、负载 `{"bytes":"<base64>"}`：输出 `event: <解码后 JSON 的 type>\ndata: <JSON>\n\n`，没有 `type` 就只有 `data:` 行。
-  - `exception` 或 `error` 消息：输出 `event: error`，`data: {"type":"error","error":{"type":<异常类型>,"message":<消息>}}`，然后流结束。这是 Anthropic 流错误的形状，用量规则把它记为上游流错误并交给故障策略。
-  - 其他消息、没有 `bytes` 的事件跳过。
-  - 消息由官方库解码（`github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream`）；帧头由 `awseventstream` 自己读，长度在读取和分配之前检查（官方解码器不限制长度）。一条消息里头名不重复：带同名头的消息（不论值的类型）算帧损坏，所以 `:message-type`、`:event-type`、`:exception-type` 各只有一个值（官方解码器对同名的头只留最后一个，AWS 不发同名的头）。
-  - 帧损坏（长度不合法、超过格式自己的上限 16 MiB、两处 CRC 任一不对、头块格式错、头名重复）或截断：读取出错，按上游流中断处理。格式允许的任何长度的消息整条读出，缓冲随到达的字节增长，不按声明的长度预先分配（转发 V2 收尾起；此前适配器在单条消息超过 4 MiB（`MaxChunkMessageSize`）时切断流）。
-  - 解码器的负载缓冲随收到的字节成倍增长，帧头声明的长度不预留内存；超过 256 KiB 的缓冲不留给下一条消息。
-  - 别的事件形状（如 ConverseStream）不在这个名字之内，要另起格式名、另写适配器；`awseventstream.Decoder` 只管分帧，可以共用。
+  - `exception` 或 `error` 消息：输出 `event: error`，`data: {"type":"error","error":{"type":<异常类型>,"message":<消息>}}`，然后流结束。这是 Anthropic 流错误的形状。
+  - 其他消息、没有 `bytes` 的事件跳过。每次 `Read` 最多给出一条消息的事件，消息一完整就给，不等缓冲填满。
+- 别的事件形状（Bedrock 的 ConverseStream）没有 `bytes`，不能用 `NewChunkSSEReader`：直接用 `Decoder` 另写（bedrock 的 Converse 一支，§152）。
+- bedrock 怎么用这两个、流里的异常帧怎么分类：§151.6。
 
 ### 109.3 WebSocket
 
@@ -7754,40 +7758,49 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 - **vertex**：插件不联网，只描述上游请求和令牌请求。两个带密钥文件的类型声明 `"refresh": {}`；密钥文件由插件用 `encoding/json` 解析一次，检查和使用读同一份值；服务账号的断言用 `github.com/golang-jwt/jwt/v5` 以 RS256 签名（没有用 Google 的库：它没有只签断言、不发请求的公开接口，能单独签名的 `golang.org/x/oauth2/jws` 标着 Deprecated；见设计文档 16.10）。`token_uri` 只接受 `https://oauth2.googleapis.com/token`（请求由核心代发，粘贴的文件不能把它指到别处）：按解析后生效的值判断（键名不分大小写、重复的键取最后一个），这个值只检查，请求和断言的 `aud` 用常量。校验时归一化：项目取密钥文件里的、区域缺省 `global`；令牌缺失、不属于当前密钥（`token_for` 指纹不同）或读不出过期时间时去掉令牌并写 `expires_at: 1`，由 §48.3 第 5 条或下一轮扫描换第一枚令牌。没有可用令牌（没有或已过期）时 `BuildUpstream` 回 `FAILED_PRECONDITION`，换号、不惩罚。用户凭证类型的请求带 `x-goog-user-project`。令牌端点的回答：400 `invalid_grant` / `invalid_client`、401、403 是 `AUTH_REJECTED`，但 `invalid_grant` 的说明指向断言时间戳（节点时钟）时是 `TRANSIENT`。
 - **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。清单声明 `answer: "plugin"`，回答由插件的 `Answer` 写成 Anthropic 的 SSE 或 JSON（§151.6）。不是 Claude 的模型改走 Converse（§152），对外仍是 `anthropic.messages`。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
 
-## 110. 账号协议绑定、模型的协议限定、显式协议转换（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；设计与实现差异见 [DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)，升级手册见 `next/deploy/rollback/protocol-binding-release.md`）
+## 110. 账号协议绑定：声明协议、额外开放协议、模型的协议限定（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；2026-12-04 讨论串 #25 改写：`extra_protocols`、模型条目优先、同平台适配退役，迁移 0128、0130；原设计见 [DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)，升级手册见 `next/deploy/rollback/protocol-binding-release.md`、`extra-protocols-release.md`）
 
-本节优先于前文中与之冲突的描述。§12、§13、§18.2、§83.3、§88 里“账号类型能服务（原生或经转换）就参与调度”的规则，自本节起还要过账号的协议绑定；CONVERT-MATRIX 的 D3（“所有账号类型自然接受转换，没有任何退出机制”）和风险第 11 条由本节修订。
+本节优先于前文中与之冲突的描述。§12、§13、§18.2、§88 里“账号类型能服务（原生或经转换）就参与调度”的规则，还要过账号的协议绑定；CONVERT-MATRIX 的 D3（“所有账号类型自然接受转换，没有任何退出机制”）和风险第 11 条由本节修订。
 
-默认行为：**客户用什么协议访问什么模型，就按这个协议转发**。账号只服务它的类型声明过的平台的协议；跨平台协议转换默认关闭，要在账号上为具体的模型开启。**这是行为变化**：本节之前，跨平台转换对所有账号、所有模型一律开启（110.10 第 1 条）。
+默认行为：**客户用什么协议访问什么模型，就按这个协议转发**。账号默认只服务它的类型声明的协议；类型没有声明的协议要经转换，默认关闭，由管理员在账号上开放。
+
+**#25 的变化（2026-12-04）**：此前按“入站端点的平台是不是类型声明过的平台”分本平台与跨平台，同平台的适配（清单 `adapted`）默认开放。现在只看类型有没有声明这个协议：没声明的一律是转换，一律要账号开放，同平台也不例外（§83.3）；账号多了 `extra_protocols`，对账号的所有模型开放一个转换协议，不必再逐个模型写条目。
 
 ### 110.1 定义
 
 | 名称 | 定义 | 例子 |
 |---|---|---|
-| 本平台协议 | 入站端点所属的平台是账号类型声明过的平台（`AccountTypeBinding.Supports`）。包括原生和同平台适配（§83.3，类型在 `adapted` 里列出的端点，§121.1）两种路由 | OpenAI 账号的 chat、responses；codex 账号的 chat、生图（适配到 responses） |
-| 跨平台协议转换（下称“转换”） | 入站端点所属的平台，账号类型没有声明 | OpenAI 账号服务 `anthropic.messages`、`gemini.generate`；Claude 账号服务 `openai.chat`；Bedrock 账号服务 `openai.chat` |
+| 声明协议（原生） | 账号类型在某个平台的 `endpoints` 子集里有端点说这个协议（`core.DeclaresProtocol`） | OpenAI 账号的 chat、responses；codex 账号的 `openai.responses` |
+| 额外开放协议（转换） | 类型没有声明、经协议转换才能服务的协议，不分是否同平台 | codex 账号服务 `openai.chat`、`openai.images`；OpenAI 账号服务 `anthropic.messages`；Claude 账号服务 `openai.chat` |
 
-- 只看账号类型的声明，与具体请求无关。网关在路由上记 `typeRoute.cross`（`gateway/routing.go`），只有一种算法：`crossPlatform`，即类型不声明入站端点的平台（`!AccountTypeBinding.Supports(入站平台)`），普通路由（`addRoute`）和 count_tokens 的本地估算路由（§88.2，`addLocalCountRoute`）都用它；账号模块校验和 `served_protocols` 用的 `typeProtocols` 也是同一个 `Supports`。选路逻辑本身没有改。
-- `Supports` 读的是注册表绑定后的账号类型。别的插件声明的平台上有“插件解析用量”或任务提交的端点时，跨插件规则（转发 V2 设计 4.3，清单检查 `foreign_facts`）让注册表不把类型绑到这个平台，并把它从绑定的 `Type.Platforms` 里去掉（`registry.withoutForeignFacts`，2026-11-18 合并两个分支时加）：这个平台对该类型既不是本平台，也没有原生路由；网关选路、`crossPlatform`、账号模块的 `typeProtocols` 和 `served_protocols` 读的是同一份平台列表。
-- 同时声明多个平台的类型（如 sub2api 声明 openai、anthropic、gemini），这些平台的协议都是本平台协议；只有打到它没有声明的平台的请求才算转换。
-- 同平台适配不算转换，默认照常工作，可以用 `protocols` 关掉。
+- 只看账号类型的声明，与具体请求无关。网关在路由上记 `typeRoute.cross`（`gateway/routing.go`）：普通路由（`addRoute`）有转换器就是 `cross`；count_tokens 的本地估算路由（§88.2，`addLocalCountRoute`）看类型是否声明了同族的生成协议。账号模块校验和 `served_protocols` 用的 `typeProtocols`（`account/protocols.go`）给出同样的结果。
+- 类型的平台列表读的是注册表绑定后的账号类型。别的插件声明的平台上有“插件解析用量”或任务提交的端点时，跨插件规则（转发 V2 设计 4.3，清单检查 `foreign_facts`）让注册表不把类型绑到这个平台，并把它从绑定的 `Type.Platforms` 里去掉（`registry.withoutForeignFacts`）：这个平台上没有该类型的声明协议。
+- 同时声明多个平台的类型（如 sub2api 声明 openai、anthropic、gemini），各平台子集里的协议都是声明协议。
+- WebSocket 与任务提交端点的协议只走原生，从不是额外开放协议。
 
 ### 110.2 字段与默认值
 
-迁移 `0106_account_protocols.sql`，两列都不回填：
+迁移 `0106_account_protocols.sql`（`protocols`、`model_protocols`）、`0128_account_extra_protocols.sql`（`extra_protocols`），都不回填：
 
 ```sql
-ALTER TABLE accounts ADD COLUMN IF NOT EXISTS protocols       text[];                      -- NULL = 本平台协议全部开放
-ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS protocols       text[];                      -- NULL = 声明协议全部开放
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb  NOT NULL DEFAULT '[]';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DEFAULT '{}'; -- 空 = 不开任何转换
 ```
 
-**`protocols`**：账号对哪些本平台协议提供服务。
+**`protocols`**：账号对哪些声明协议提供服务。
 
-- `null`（默认）：账号类型能服务的本平台协议全部开放，包括类型以后新增的。
-- 数组：只开放列出的协议；类型以后新增的端点不会自动开放。可以是空数组，表示本平台协议全部关闭，此时 `model_protocols` 里必须至少有一个转换协议（110.6）；要停用账号用“参与调度”开关。
-- 它只管本平台协议，不影响转换。
+- `null`（默认）：类型声明的协议全部开放，包括类型以后新增的。
+- 数组：只开放列出的协议；类型以后新增的端点不会自动开放。可以是空数组，表示声明协议全部关闭，此时必须有一个转换协议是开着的（110.6）；要停用账号用“参与调度”开关。
+- 它只管声明协议，不影响转换。
 
-**`model_protocols`**：`[{models: [模型…], protocols: [协议…]}]`，默认 `[]`。选中模型，指定它在哪些入站协议下提供；转换也在这里开。
+**`extra_protocols`**：账号额外开放的协议，即类型没有声明、经转换服务的协议。默认 `[]`。
+
+- 列出的协议对**没有被 `model_protocols` 条目覆盖的模型**开放。
+- **没有默认值**：接口创建账号时不带这个字段就是一个都不开。清单的 `suggestedProtocols`（§121.1）只是控制台新建账号表单的默认勾选，核心不替账号写入；控制台保存时一定带这个字段（没勾也带 `[]`）。
+- 只能列该类型现在经转换能服务的协议（`GET /account-types` 的 `selectable_protocols`）。已经存着、而现在没有转换器能服务的协议保留不动（转换器所在的插件可能只是暂时停用），标为 `stale`，不参与调度；转换器回来后自动恢复。
+
+**`model_protocols`**：`[{models: [模型…], protocols: [协议…]}]`，默认 `[]`。选中模型，指定它在哪些入站协议下提供。
 
 ```json
 [
@@ -7800,34 +7813,34 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 （一个 OpenAI 账号：`claude-sonnet-4-5` 是经模型映射指到 GPT 的名字，只在 Messages 协议下经转换提供；`gpt-5.6` 原生加 Messages 转换；向量模型只走 embeddings；其余模型只走 chat 和 responses。）
 
-- **被列到的模型**只在这一条列出的协议下提供。协议可以是本平台的，也可以是跨平台的；列了跨平台协议就是为这个模型开了转换。
-- **没被列到的模型**在账号开放的全部本平台协议下提供，**不做转换**。
-- `"*"`（`core.OtherModels`）是唯一的通配，表示“其余模型”，只能单独成一条、最多一条。
+- **模型条目优先**：被条目覆盖的模型（按名字列出，或落在 `"*"` 条目里）**只**在这一条列出的协议下提供。条目里的转换协议不需要出现在 `extra_protocols` 里；`extra_protocols` 里的协议不在条目里，对这个模型也不开放。
+- **没被任何条目覆盖的模型**在账号开放的声明协议和 `extra_protocols` 下提供。
+- `"*"`（`core.OtherModels`）是唯一的通配，表示“其余模型”，只能单独成一条、最多一条。有 `"*"` 条目时所有模型都被条目覆盖，`extra_protocols` 对任何模型都不起作用（控制台给提示）。
 - 模型按**映射前的客户端模型**精确匹配，协议按**入站协议**匹配（与 `models`、`model_limits`、计费一致）。一个模型只能出现在一条里。模型不要求在账号的 `models` 白名单里；白名单照旧生效（不在白名单的模型，列进来也不提供）。
-- 条目里的本平台协议实际生效的是它与 `protocols` 的交集；列了账号没开放的本平台协议不报错（控制台给警告）。条目里的跨平台协议不受 `protocols` 影响。
-- 丢失策略不变（§88.4）：模型开了转换之后，照旧按账号 > 分组 > allow 判定有损转换能否接受。
+- 条目里的声明协议实际生效的是它与 `protocols` 的交集；列了账号没开放的声明协议不报错（控制台给警告）。条目里的转换协议不受 `protocols` 影响。
+- 丢失策略不变（§88.4）：开了转换之后，照旧按账号 > 分组 > allow 判定有损转换能否接受。
 
-**count_tokens**：`anthropic.count_tokens`、`gemini.count_tokens` 不出现在这两个字段里，跟随同族的生成协议（`core.CountTokensFamily`：`anthropic.messages`、`gemini.generate`）。模型在生成协议下提供，计数就提供（原生转发或本地估算，§88.2）；生成协议关了，计数也关。
+**count_tokens**：`anthropic.count_tokens`、`gemini.count_tokens` 不出现在这三个字段里，跟随同族的生成协议（`core.CountTokensFamily`：`anthropic.messages`、`gemini.generate`）。模型在生成协议下提供，计数就提供（原生转发或本地估算，§88.2）；生成协议关了，计数也关。
 
 ### 110.3 判定规则与顺序
 
-两个字段在建分组调度快照和载入单个账号（`AccountDirectory.Load`）时编译成 `core.ProtocolRules`（`core/protocol_rules.go`，`NewProtocolRules(protocols, rules)`），挂在 `core.AccountRef.ProtocolRules` 上；两个字段都是默认值的账号为 nil。判定只有一处定义：
+三个字段在建分组调度快照和载入单个账号（`AccountDirectory.Load`）时编译成 `core.ProtocolRules`（`core/protocol_rules.go`，`NewProtocolRules(protocols, extra, rules)`），挂在 `core.AccountRef.ProtocolRules` 上；三个字段都是默认值的账号为 nil。判定只有一处定义：
 
 `(*ProtocolRules).Serves(model, protocol string, cross bool) (reason string, ok bool)`
 
 `(*ProtocolRules).ServesOthers(protocol string, cross bool)` 是同一判定对“没有被任何条目点名的模型”的问法（下面第 3 步直接取 `"*"` 条目），给 `served_protocols` 这类不针对具体模型的视图用；`Serves` 在模型没有被点名时就是调用它。
 
-`model` 是映射前的客户端模型，`protocol` 是入站协议，`cross` 是路由的 `cross`（110.1）。按顺序：
+`model` 是映射前的客户端模型，`protocol` 是入站协议，`cross` 是路由的 `cross`（110.1：请求要经转换才到这个账号）。按顺序：
 
 1. 没有配置（nil）：`cross` 时不提供（`conversion_not_enabled`），否则提供。
 2. 入站协议是 count_tokens 时，换成同族的生成协议再判断。
 3. 找模型的条目：先按模型名精确找，没有再用 `"*"` 条目。
 4. 模型有条目，而条目不含该协议 → `model_protocol_closed`。
-5. 模型没有条目，且 `cross` → `conversion_not_enabled`。
+5. 模型没有条目，`cross`，且 `extra_protocols` 不含该协议 → `conversion_not_enabled`。
 6. 不是 `cross`，`protocols` 非 null 且不含该协议 → `protocol_closed`。
 7. 其余情况提供。
 
-所以：有条目的模型，本平台协议要同时过第 4、6 步（条目列了、账号也开放了）；跨平台协议只过第 4 步。
+所以：有条目的模型，声明协议要同时过第 4、6 步（条目列了、账号也开放了），转换协议只过第 4 步；没有条目的模型，转换协议看 `extra_protocols`。
 
 ### 110.4 生效位置
 
@@ -7835,16 +7848,16 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 - **顺序**：路由（`no_route`）→ **协议绑定**（`protocolClosedReason`）→ 模型白名单（`model_not_served`）→ 引用模型（2026-11-21 前中间还有一步用量计量，已删，§120.4）。协议绑定对请求的主模型和每个引用模型（`fallbacks`、advisor 工具等，§13 `modelReferences`）各判断一次，第一个不提供的给出原因。它排在模型白名单之前：带白名单的 OpenAI 账号收到 `/v1/messages`，原因是 `conversion_not_enabled`，不是 `model_not_served`。
 - **被过滤的账号**只做了内存比较：不转换请求、不下载媒体、不做模型可用性预检、不参与粘性绑定、不取并发槽、不计尝试次数。调度记录里 `candidates` 计入它，`eligible` 不计入。
 - **粘性会话**：绑定的账号不再提供该协议或模型时，按“绑定账号已不在候选里”处理（§18.1），会话改绑到这次选中的账号。
-- **WebSocket**：首轮与 HTTP 相同；`openai.responses_ws` 是一个可以单独关闭的本平台协议。已建立的连接上，后续轮次换成该账号在这个协议下不提供的模型，返回现有的 400 `the account of this connection does not serve model …; open a new connection for it`，不是 404。
-- **不经调度的端点**：异步任务的查询端点（第一方插件里原来只有 0.1.304 删除的 `volcengine.video_query`）不选账号，协议绑定对它不生效；校验和 `served_protocols` 仍把它当普通本平台协议。
-- 优先级、等级排序（§88.3）、丢失策略、故障策略、均衡负载都不变。没有配置这两个字段、请求走本平台协议的账号，行为与本节之前相同。
+- **WebSocket**：首轮与 HTTP 相同；`openai.responses_ws` 是一个可以单独关闭的声明协议。已建立的连接上，后续轮次换成该账号在这个协议下不提供的模型，返回现有的 400 `the account of this connection does not serve model …; open a new connection for it`，不是 404。
+- **不经调度的端点**：异步任务的查询端点（第一方插件里原来只有 0.1.304 删除的 `volcengine.video_query`）不选账号，协议绑定对它不生效；校验和 `served_protocols` 仍把它当普通的声明协议。
+- 优先级、等级排序（§88.3）、丢失策略、故障策略、均衡负载都不变。没有配置这三个字段、请求走声明协议的账号，行为与本节之前相同。
 
 **调度跳过原因**（§24.6 的表同步增加这三项，`core/ports_usage_trace.go`）：
 
 | `reason` | 常量 | 含义 | `detail` |
 |---|---|---|---|
-| `protocol_closed` | `core.SchedProtocolClosed` | 入站协议是账号的本平台协议，但账号的 `protocols` 没有开放它 | 入站协议。count_tokens 请求填的是计数协议本身，实际被关的是它跟随的生成协议 |
-| `conversion_not_enabled` | `core.SchedConversionNotEnabled` | 请求要经跨平台转换才能到这个账号，而账号没有为该模型开启 | 模型名（主模型或引用模型） |
+| `protocol_closed` | `core.SchedProtocolClosed` | 入站协议是账号类型的声明协议，但账号的 `protocols` 没有开放它 | 入站协议。count_tokens 请求填的是计数协议本身，实际被关的是它跟随的生成协议 |
+| `conversion_not_enabled` | `core.SchedConversionNotEnabled` | 请求要经转换才能到这个账号（类型没有声明入站协议），而账号的 `extra_protocols` 没有列它，也没有条目为该模型开启 | 模型名（主模型或引用模型） |
 | `model_protocol_closed` | `core.SchedModelProtocolClosed` | 模型在 `model_protocols` 里有条目，条目不含入站协议 | 模型名 |
 
 这三项属于“配置不合格”：请求被别的账号服务时不单独写调度记录（§24.6“何时写”）。
@@ -7880,8 +7893,11 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 |---|---|---|
 | `protocols[i]` | `invalid` | 是 count_tokens 协议（它跟随生成协议，不单独列） |
 | `protocols[i]` | `unsupported` | 该账号类型不能服务这个协议 |
-| `protocols[i]` | `cross_platform` | 是其他平台的协议（转换要在 `model_protocols` 里按模型开） |
-| `protocols` | `no_protocol` | `protocols` 是空数组，且 `model_protocols` 里没有任何跨平台协议（账号没有开放任何协议） |
+| `protocols[i]` | `cross_platform` | 类型没有声明这个协议（要在 `extra_protocols` 里开，或在 `model_protocols` 里按模型开）。码名沿用旧称 |
+| `protocols` | `no_protocol` | `protocols` 是空数组，`extra_protocols` 为空，`model_protocols` 里也没有任何转换协议（账号没有开放任何协议） |
+| `extra_protocols[i]` | `invalid` | 是 count_tokens、WebSocket 或任务提交端点的协议（它们从不经转换提供） |
+| `extra_protocols[i]` | `native` | 是类型的声明协议（在 `protocols` 里设置） |
+| `extra_protocols[i]` | `unsupported` | 现在没有转换器能让该类型服务这个协议。账号上已经存着的这类协议不报错，原样保留（110.2 的 `stale`） |
 | `model_protocols` | `too_many` | 超过 50 条 |
 | `model_protocols[i].models` | `required` | 这一条没有模型 |
 | `model_protocols[i].models` | `invalid` | `"*"` 与其他模型写在同一条 |
@@ -7890,36 +7906,42 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 | `model_protocols[i].models[j]` | `duplicate` | 模型已在另一条里（含第二个 `"*"` 条目） |
 | `model_protocols[i].protocols` | `required` | 这一条没有协议 |
 | `model_protocols[i].protocols[j]` | `invalid` | 是 count_tokens 协议 |
-| `model_protocols[i].protocols[j]` | `unsupported` | 该账号类型不能服务这个协议（原生、同平台适配、经转换都不行）。WebSocket 与异步任务提交端点只走原生，所以跨平台或经适配的这类协议也是这个错误 |
+| `model_protocols[i].protocols[j]` | `unsupported` | 该账号类型不能服务这个协议（原生、经转换都不行）。WebSocket 与异步任务提交端点只走原生，所以类型没有声明的这类协议也是这个错误 |
 
 - `i`、`j` 是请求里数组的下标。保存前归一化：去掉首尾空白，丢弃空串和同一数组里的重复项。
-- `no_protocol` 在其他字段都没有错误时才判断。PATCH 只带两个字段之一时，另一个取库里的值（在锁定的行上判断）。校验只拦“本平台全关且没有转换”这一种；其他把自己配成不服务任何请求的组合不拦。
+- `no_protocol` 在其他字段都没有错误时才判断。PATCH 只带三个字段中的一部分时，其余取库里的值（在锁定的行上判断）。校验只拦“声明协议全关且没有开任何转换”这一种；其他把自己配成不服务任何请求的组合不拦。
 - 没有模型的条目报 `required`，不像 `model_limits` 那样静默丢弃。
-- 账号类型的插件未启用时，PATCH 带这两个字段返回 503 `plugin_unavailable`（不知道该类型能服务哪些协议，与改凭证时相同）；不带时照常保存其他字段。
-- 权限同账号其他字段（`account:create` / `account:update`）。审计的变更字段里记 `protocols`、`model_protocols`。
+- 账号类型的插件未启用时，PATCH 带这三个字段中的任何一个返回 503 `plugin_unavailable`（不知道该类型能服务哪些协议，与改凭证时相同）；不带时照常保存其他字段。
+- 权限同账号其他字段（`account:create` / `account:update`）。审计的变更字段里记 `protocols`、`extra_protocols`、`model_protocols`。
 
 ### 110.7 接口
 
 | 接口 | 字段 |
 |---|---|
-| `GET /accounts`、`GET /accounts/:id` | `protocols`: `string[] \| null`；`model_protocols`: `[{models, protocols}]`，从不为 null |
-| `POST /accounts`、`PATCH /accounts/:id` | 同上两个字段。各自**整体替换**；PATCH 不带时保持原值；`protocols: null` 存为 NULL（全部），`[]` 表示全关 |
+| `GET /accounts`、`GET /accounts/:id` | `protocols`: `string[] \| null`；`extra_protocols`: `string[]`，从不为 null；`model_protocols`: `[{models, protocols}]`，从不为 null |
+| `POST /accounts`、`PATCH /accounts/:id` | 同上三个字段。各自**整体替换**；PATCH 不带时保持原值；`protocols: null` 存为 NULL（全部），`[]` 表示全关。**POST 不带 `extra_protocols` 就是不开任何转换**，不套用清单的建议 |
 | `GET /accounts/:id`，以及 POST、PATCH 的返回 | 另带只读的 `served_protocols`；列表不带 |
 | `GET /groups/:id` | 另带只读的 `served_protocols`，从不为 null；分组列表和写接口的返回不带 |
 | `GET /me/groups` | 每行带只读的 `served_protocols`：`[{protocol}]`，与分组详情同一计算、同一顺序，但不带 `accounts`（普通用户不看分组里有几个账号）；从不为 null（2026-11-18） |
-| `GET /account-types` | 不变：`endpoints` 仍列出该类型原生、适配、经转换能服务的全部端点（§88.5），是“能配置什么”，不是“账号开放了什么” |
+| `GET /account-types` | `endpoints` 仍列出该类型原生、经转换能服务的全部端点（§88.5），是“能配置什么”，不是“账号开放了什么”。另有 `declared_protocols`、`selectable_protocols`、`suggested_protocols`（§148.3） |
 
 - **没有批量接口**。控制台的批量编辑对每个账号调 `PATCH /accounts/:id`（§23.3 账号列表的批量操作），只带变化的字段。
-- **没有按协议筛选账号的列表参数**。
+- **没有按协议筛选账号的列表参数**。谁开放了某个转换协议看 `GET /protocols/:protocol/accounts`（§148.2）。
 - 变更经现有的 `account:changed` 广播失效各节点的调度快照，保存后立即生效。
 
-**账号的 `served_protocols`**：`[{protocol, via, grade, hops?, models}]`，账号现在实际开放的协议，由两个字段和账号类型算出，与 `Serves` 的判定一致。
+**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样。三个都从不为 null。
 
-- `via`：`native`（类型的端点子集直接说这个协议）、`adapted`（同平台的另一个端点服务它）、`converted`（跨平台转换）。顺序是 native、adapted、converted，各自按类型端点的顺序。
+**账号的 `served_protocols`**：`[{protocol, via, source?, overridden_models, stale, inbound_provider?, outbound_provider?, grade, hops?, models}]`，账号现在实际开放的协议，由三个字段和账号类型算出，与 `Serves` 的判定一致。
+
+- `via`：`native`（类型声明了这个协议）或 `converted`（经转换）。顺序是声明协议在前，然后是类型所声明平台上的转换协议、其他内置平台的、插件平台的，各自按端点的顺序。
+- `source`（只有转换协议有）：`extra` 表示 `extra_protocols` 为没有条目的模型开放了它；`model_rule` 表示只有 `model_protocols` 的条目开放了它。
+- `overridden_models`：协议在 `extra_protocols` 里时，账号有多少个模型被条目挡在这个协议之外（账号没有模型列表时，“其余模型”数不出来，不计）。
+- `stale`：协议在 `extra_protocols` 里，但现在没有转换器能让该类型服务它。这样的项 `models` 为 `[]`，不参与调度。
+- `inbound_provider`、`outbound_provider`：转换两侧由谁提供（`core` 或插件 key，§148.3）。
 - `grade`、`hops`：类型端点的等级与经过的协议（同 `GET /account-types` 的 `grade`、`via`）。
-- `models`：`null` 表示“没有被 `model_protocols` 的条目点名的所有模型”在该协议下提供（账号有模型白名单时即白名单内没被点名的那些）；被点名的模型里不在该协议下提供的不在其内，这个结构不表达排除。账号有模型白名单、且白名单里的模型全部被条目点了名时，没有“其余模型”，不用 `null`。否则是在该协议下提供的模型，已按账号的 `models` 白名单过滤、排序。一个模型都不提供的协议不列出：例如白名单是 `["claude-sonnet-4-5"]`、该模型只限定到 `anthropic.messages` 的 OpenAI 账号，只列出 Messages 和它的 count_tokens，不列 OpenAI 的协议。
+- `models`：`null` 表示“没有被 `model_protocols` 的条目点名的所有模型”在该协议下提供（账号有模型白名单时即白名单内没被点名的那些）；被点名的模型里不在该协议下提供的不在其内，这个结构不表达排除。账号有模型白名单、且白名单里的模型全部被条目点了名时，没有“其余模型”，不用 `null`。否则是在该协议下提供的模型，已按账号的 `models` 白名单过滤、排序。一个模型都不提供的协议不列出（`stale` 的除外）。
 - 每个模型的判定都调用编译后的 `ProtocolRules`（被点名的模型用 `Serves`，其余模型用 `ServesOthers`），不另写一遍规则；`account/protocols_test.go` 的 `TestServedProtocolsMatchScheduling` 用随机配置逐模型对拍。
-- count_tokens 协议跟随生成协议列出：`grade` 为 `local`（本地估算）时，类型声明了该平台记 `adapted`，没声明记 `converted`。
+- count_tokens 协议跟随生成协议列出：本地估算的一项 `via` 为 `converted`、`grade` 为 `local`。
 - 账号类型未注册（插件未启用）时为 `[]`。
 
 **分组的 `served_protocols`**：`[{protocol, accounts}]`，组内账号开放的协议的并集，`accounts` 是对至少一个模型开放该协议的账号数，按端点声明的顺序。统计组内未删除的账号，不看状态和是否参与调度；类型未注册的账号不计。分组模块经 `core.GroupProtocols`（账号模块实现）取，不跨模块 import；在 `internal/app/phases_core.go` 里账号模块建好后赋给 `group.Service.Protocols`。`GroupServedProtocols(ctx, groupIDs)` 一次查询算出多个分组（返回按分组 id 的 map，每个问到的分组都有、列表不为 nil）：分组详情问一个，`GET /me/groups` 对整页问一次，不按行查询（2026-11-18 起；此前只接受一个分组）。
@@ -7928,10 +7950,10 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 分组快照缓存在每个节点的内存里（30 秒，账号变更经 `account:changed` 立即失效）；每个请求从快照取候选，对每个候选跑 `ineligibleReason`。本节不给这条路径加任何数据库或 Redis 访问：
 
-1. **解析只在建快照时做一次**。`readGroupSnap` 多读两列，`model_protocols` 为 `[]` 时在 SQL 里取成 NULL（`NULLIF(a.model_protocols, '[]'::jsonb)`），不传输、不解析。
+1. **解析只在建快照时做一次**。`readGroupSnap` 多读三列，`extra_protocols` 为空、`model_protocols` 为 `[]` 时在 SQL 里取成 NULL（`NULLIF`），不传输、不解析。
 2. **`AccountRef` 只多一个指针**。没有配置的账号为 nil；`ProtocolRules` 建好后不再改，快照内共享，请求按值拷贝 `AccountRef` 时只多 8 字节。
 3. **`Serves` 不分配内存，开销不随规则数增长**：nil 判断 → 一次 map 查找 → 在个位数的协议切片里比较。`core` 的 `TestProtocolRulesServesDoesNotAllocate` 和网关的 `TestIneligibleReasonBindingDoesNotAllocate` 断言为 0 次分配；后者同时断言有规则与无配置时 `ineligibleReason` 的分配数相等。
-4. **跨平台请求比以前便宜**：没开转换的账号在转换请求体、下载媒体之前就被过滤。
+4. **要转换的请求比以前便宜**：没开转换的账号在转换请求体、下载媒体之前就被过滤。
 5. **内存上限**：单账号最多 50 条 × 500 个模型；账号在多个分组时每个分组快照各持一份（与 `models`、`model_mapping` 相同）。
 6. 改 `readGroupSnap`、`ineligibleReason`、`Serves` 时重跑基准：`go test -run '^$' -bench ProtocolRulesServes -benchmem ./internal/core/`、`go test -run '^$' -bench IneligibleReason -benchmem ./internal/gateway/`（各 500 个候选一轮）。
 
@@ -7939,44 +7961,52 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 ### 110.9 控制台
 
-可点击的示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（实现与它的差异见设计文档“实现记录”）。只改了 `next/web/src`，`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。
+原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
 
-- **账号编辑器**：“模型配置”分区改名“协议与模型”，卡片顺序是 本平台协议 → 模型列表 → 模型映射 → 模型的协议限定。
-  - “本平台协议”：全部 / 指定两种模式（全部 = `null`）；指定后逐个勾选，适配的协议标“适配 → 目标”；提示其他平台的协议要在下面按模型开启。
-  - “模型的协议限定”：矩阵、列表、JSON 三种视图。矩阵的行是账号的模型加一行“其余模型”，列是账号开放的本平台协议加该类型经转换能到的协议；账号模型列表为空或窄屏时默认列表视图。没有单独指定的行按 110.3 的判定显示（浅色）：“其余模型”一行有指定时显示那一行的协议，行尾写“跟随其余模型”；否则显示默认（开放的本平台协议、不转换），行尾写“默认”。点任一格，这一行变成“已指定”，从它原来显示的协议开始改；可以多选几行一次指定。保存时勾选相同的模型合并成一条，没有单独指定的行不写。Gemini 的 `generate` 和 `stream_generate` 合成一列，一起勾选，存储仍是两个协议 id。
-  - 列表视图的每张卡在编辑期间保持各自的身份：两张卡的协议改成一样时不合并，只在保存的数据里合成一条；往卡里加减模型不重建卡片。JSON 视图里解析不了的文本保留给用户修改，期间“本平台协议”卡的改动不改写文本。
-  - 提示：`protocols` 里有类型已不服务的协议（“本平台协议”卡里显示成只能移除的警告项，保存会被拒）、条目里有账号没开放的本平台协议（警告，不生效）、类型不能服务的协议（警告，保存会被拒）、给“其余模型”开了转换（警告）、两跳转换（说明）。条目没有协议、账号没有开放任何协议时点保存不发请求，跳到这个分区显示错误。服务端的字段错误按 110.6 的路径定位到卡片。
-  - 导航摘要：`协议 开放数/总数 · 限定 n 个模型 · 转换 n 个`。“高级 › 请求转发”的丢失策略在账号没有任何模型开转换、也没有开放需要适配的协议时置灰，提示“未开启协议转换”。
-  - 账号类型已不存在（插件未启用）的账号不显示这两张卡，保存请求不带这两个字段。
-- **账号列表**：名称下方的平台图标按账号实际开放的协议显示；有模型开了转换的平台图标带“转”角标，本平台协议被限定时标“部分 开放数/总数”，悬停列出协议和模型。**没有“开放协议”筛选**（后端没有这个参数）。
-- **账号详情**：“可服务的端点”按 `served_protocols` 显示，转换项列出模型；类型能服务而账号没开放的置灰标“未开放”。
-- **新建账号的类型选择**：端点列表里跨平台的项标“需在账号上为模型开启”。
-- **批量编辑**：加“本平台协议”“模型的协议限定”两项，都是替换；只有所选账号属于同一个账号类型（且插件已启用）时可用。
-- **分组详情**：“端点”一栏改用 `served_protocols`，按平台列出端点和提供它的账号数；没有列出的端点请求返回 404。前端按“所有类型都能转换”推算转换端点的 `views/platforms/convertedEndpoints.ts` 已删除（§92.5 相应修订）。
-- **使用记录详情**：调度记录里三个新原因的文案是“账号未开放该协议”“模型未开启协议转换”“模型在该协议下不提供”，后面接 `detail`。
-- i18n zh/en；`web/src/api/types.ts` 加 `Account.protocols`、`model_protocols`、`served_protocols`，`Group.served_protocols`。
+- **账号编辑器**的“协议与模型”分区，卡片顺序是 声明协议 → 额外开放协议 → 模型列表 → 模型映射 → 模型的协议限定。
+  - “声明协议”（`protocols`）：全部 / 指定两种模式（全部 = `null`）；指定后逐个勾选。
+  - “额外开放协议”（`extra_protocols`）：列出 `selectable_protocols`，分“同平台 / 其他平台”，每行显示目标协议、转换等级、两侧转换器由谁提供（不是所有者的标“第三方”）、有损说明、是否是插件建议。新建账号按 `suggested` 预先勾选并提示“已按插件建议预先勾选 N 项”，用户改过勾选后提示消失；编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。已勾选但当前没有转换器的协议（`stale`）单独列出，可移除也可保留。模型规则盖住勾选时给提示（有“其余模型”规则时对所有模型都不起作用）。
+  - “模型的协议限定”（`model_protocols`）：矩阵、列表、JSON 三种视图。矩阵的行是账号的模型加一行“其余模型”，列是账号开放的声明协议加该类型经转换能到的协议；账号模型列表为空或窄屏时默认列表视图。没有单独指定的行按 110.3 的判定显示（浅色）：“其余模型”一行有指定时显示那一行的协议，行尾写“跟随其余模型”；否则显示默认（开放的声明协议加勾选的额外协议），行尾写“默认”。点任一格，这一行变成“已指定”，从它原来显示的协议开始改；可以多选几行一次指定。保存时勾选相同的模型合并成一条，没有单独指定的行不写。Gemini 的 `generate` 和 `stream_generate` 合成一列，一起勾选，存储仍是两个协议 id。JSON 视图编辑的是 `{protocols, extra_protocols, model_protocols}` 整个对象。
+  - 列表视图的每张卡在编辑期间保持各自的身份：两张卡的协议改成一样时不合并，只在保存的数据里合成一条；往卡里加减模型不重建卡片。JSON 视图里解析不了的文本保留给用户修改，期间其他卡的改动不改写文本。
+  - 提示：`protocols` 里有类型已不声明的协议（显示成只能移除的警告项，保存会被拒）、条目里有账号没开放的声明协议（警告，不生效）、类型不能服务的协议（警告，保存会被拒）、给“其余模型”开了转换（警告）。条目没有协议、账号没有开放任何协议时点保存不发请求，跳到这个分区显示错误。服务端的字段错误按 110.6 的路径定位到卡片。
+  - 导航摘要：`声明协议 开放数/总数 · 额外开放 n · 限定 n 个模型`。“高级 › 请求转发”的丢失策略在账号没有勾选额外开放协议、也没有模型开转换时置灰，提示“未开启协议转换”。
+  - 账号类型已不存在（插件未启用）的账号不显示这三张卡，保存请求不带这三个字段。
+- **账号列表**：名称下方的平台图标按账号实际开放的协议显示；开了转换的平台图标带“转”角标，声明协议被限定时标“部分 开放数/总数”，有 `stale` 的勾选时另有提示，悬停列出协议和模型。**没有“开放协议”筛选**（后端没有这个参数）。
+- **账号详情**：“可服务的端点”按 `served_protocols` 显示，转换项列出模型、来源（账号勾选 / 模型规则）、两侧转换器、被限定盖住的模型数；类型能服务而账号没开放的置灰标“未开放”；`stale` 的标“无可用转换器”。
+- **新建账号的类型选择**：端点列表里要经转换的项标“默认不提供，需在账号上勾选额外开放协议或为模型开启”。
+- **批量编辑**：“声明协议”“模型的协议限定”两项是替换；“额外开放协议”有替换、追加、移除三种方式（替换时账号上已失效的勾选一并清掉）。只有所选账号属于同一个账号类型（且插件已启用）时可用。都是对每个账号调 `PATCH`。
+- **分组详情**：“端点”一栏用 `served_protocols`，按平台列出端点和提供它的账号数；没有列出的端点请求返回 404。
+- **使用记录详情**：调度记录里三个原因的文案是“账号未开放该协议”“模型未开启协议转换”“模型在该协议下不提供”，后面接 `detail`。
+- **谁转换哪个协议**不在账号上设置：见“协议与转换”页（§148.2）。
+- i18n zh/en；`web/src/api/types.ts` 有 `Account.protocols`、`extra_protocols`、`model_protocols`、`served_protocols`，`Group.served_protocols`。
 
 ### 110.10 升级影响与已知限制
 
-1. **升级后存量的跨平台转换流量直接 404**（用户 2026-11-17 决定：不回填，存量默认 404）。字段升级后才存在，没法提前配好；从升级完成到在账号上配好之间，依赖转换的客户端收到 110.5 的 404。升级手册（`next/deploy/rollback/protocol-binding-release.md`）有一条只读查询，列出近 30 天实际发生过转换的账号、入站协议、模型和请求数，升级前导出，升级后照着配置。同平台适配（codex 账号接 chat 请求等）不受影响。
-2. **模型列表接口不分协议**。`/v1/models` 和分组的模型列表仍按分组和账号的模型返回，客户端可能看到一个在当前协议下调不通（404）的模型。
-3. **给“其余模型”开转换要谨慎**。账号模型列表为空（= 全部模型）时，Anthropic 客户端发来的 `claude-*` 模型名会原样（或经映射）发给 OpenAI 上游，上游报模型不存在，按故障策略可能冷却账号。转换只开给明确列出的、有映射的模型。
-4. **粘性会话**：升级后，已绑定到某账号的转换会话因该账号不再提供转换而改绑或 404（110.4）。
-5. ~~API Key 页的端点预览不看协议绑定~~（2026-11-18 已解决）：`GET /me/groups` 每行带 `served_protocols`（110.7），密钥页的手动配置说明和密钥编辑窗口里的分组说明改用它列端点，与分组详情同源（`PlatformEndpointsPreview` 改收 `served`，`usePlatforms().endpointsOf` 删除）。快速配置菜单和各客户端的配置片段仍按 `platforms` 选客户端。
-6. **冷却中的账号可能推迟 404**（110.5）：组内有冷却中或限时停用、且自己能服务这个请求（或因协议绑定以外的原因不能）的账号时，请求得到 503/529 而不是 404，客户端会重试；这类账号也被协议绑定过滤时仍是 404。
-7. **协议绑定对不经调度的端点不生效**（110.4，异步任务查询）。
-8. **控制台识别不了“只走原生”的端点**。`GET /account-types` 的 `endpoints` 没有标出 WebSocket、任务提交端点；控制台的候选列是从它推出来的，如果某个类型的 `endpoints` 里出现经转换或适配的这类端点，界面会列出来，保存时被服务端以 `unsupported` 拒绝。
-9. **不做**：分组级、全局级的转换开关；插件经通用配置项（§87）给这两个字段声明默认值或锁定；`/v1/models` 按入站协议过滤；协议 id 通配（`openai.*`）。
-10. 验收用例 `next/e2e/ac19_builtin_platforms_test.go` 已按本节改写：Anthropic 账号的分组请求 `/v1/chat/completions` 先断言 404，给账号的 `model_protocols` 为该模型开 `openai.chat` 后断言 200。e2e 不在 CI 里运行；这个用例随整套 e2e（49 个用例）在与转发 V2 合并后的代码上运行并通过。
+1. **2026-11-17 那次升级：存量的跨平台转换流量直接 404**（用户当时决定：不回填，存量默认 404）。升级手册 `next/deploy/rollback/protocol-binding-release.md` 有一条只读查询，列出近 30 天实际发生过转换的账号、入站协议、模型和请求数，升级前导出，升级后照着配置。
+2. **#25 这次升级（协议 3）：存量账号的行为不变**。迁移 `0130_adapted_to_extra_protocols.sql` 把原来经同平台适配开放的协议搬进 `extra_protocols`，使每个账号升级后服务的（模型，协议）组合与升级前相同：
+   - 适配协议表写死在迁移里（迁移读不到插件）：codex 的 `codex_oauth`、`codex_device` 是 `openai.chat`、`openai.images`、`openai.images_edit`；azure-openai 的 `azure_deployment` 是 `openai.responses`。别的插件里用过 `adapted` 的类型迁移不认识，升级前用 `next/deploy/rollback/extra-protocols-precheck.sql` 列出来。
+   - `protocols` 为 NULL 的账号：`extra_protocols` 取该类型全部适配协议。
+   - `protocols` 是数组的账号：其中的适配协议搬进 `extra_protocols` 并移出 `protocols`；不在数组里的适配协议从每个 `model_protocols` 条目里删掉（否则条目会把它重新打开）。条目因此没有协议时保留为空条目：它的模型原来不被服务，现在仍不被服务。预检脚本会列出这样的账号和模型；接口不接受空条目（110.6 的 `required`），所以之后保存这个账号的 `model_protocols` 之前要先给条目填上协议或删掉它（手册里有处理办法）。
+   - 备份表 `accounts_protocols_backup_0130` 存着这些账号迁移前的 `protocols`、`model_protocols`，回滚脚本 `extra-protocols-rollback.sql` 用它；有备份行的账号不会被迁移第二次。
+   - 迁移必须和协议 3 的核心一起上：旧核心按旧含义读 `protocols`、`model_protocols`。步骤见 `next/deploy/rollback/extra-protocols-release.md`。
+3. **模型列表接口不分协议**。`/v1/models` 和分组的模型列表仍按分组和账号的模型返回，客户端可能看到一个在当前协议下调不通（404）的模型。
+4. **给“其余模型”开转换要谨慎**（`extra_protocols`，或 `"*"` 条目里的转换协议）。账号模型列表为空（= 全部模型）时，Anthropic 客户端发来的 `claude-*` 模型名会原样（或经映射）发给 OpenAI 上游，上游报模型不存在，按故障策略可能冷却账号。跨平台的转换只开给明确列出的、有映射的模型更稳妥。
+5. **粘性会话**：已绑定到某账号的会话在该账号不再提供这个协议后改绑或 404（110.4）。
+6. `GET /me/groups` 每行带 `served_protocols`（110.7），密钥页的手动配置说明和密钥编辑窗口里的分组说明用它列端点，与分组详情同源。快速配置菜单和各客户端的配置片段仍按 `platforms` 选客户端。
+7. **冷却中的账号可能推迟 404**（110.5）：组内有冷却中或限时停用、且自己能服务这个请求（或因协议绑定以外的原因不能）的账号时，请求得到 503/529 而不是 404，客户端会重试；这类账号也被协议绑定过滤时仍是 404。
+8. **协议绑定对不经调度的端点不生效**（110.4，异步任务查询）。
+9. **不做**：分组级、全局级的转换开关；插件经通用配置项（§87）给这三个字段声明默认值或锁定（清单的 `suggestedProtocols` 只是控制台的默认勾选）；`/v1/models` 按入站协议过滤；协议 id 通配（`openai.*`）。
+10. 验收用例 `next/e2e/ac19_builtin_platforms_test.go`：Anthropic 账号的分组请求 `/v1/chat/completions` 先断言 404，给账号的 `model_protocols` 为该模型开 `openai.chat` 后断言 200。e2e 不在 CI 里运行。
 11. 控制台的开发 mock（`web/mock/protocols.ts`）按 110.3、110.6、110.7 实现判定、字段路径和错误码（插件未启用时 503），不校验模型 ID 是否完整。
 
 ### 110.11 测试
 
 - `core/protocol_rules_test.go`：`Serves` 的全部分支、nil 接收者、count_tokens 跟随、`ServesOthers`、不分配内存；基准 `BenchmarkProtocolRulesServes`。
-- `account/protocols_test.go`：类型能服务的协议、两个字段的归一化与每个错误码、`no_protocol`（含 PATCH 只带一个字段）、`served_protocols`（含白名单内模型全部被点名的情况，以及与 `Serves` 的随机对拍 `TestServedProtocolsMatchScheduling`）、接口读写往返（`TestAccountProtocolBinding`）、快照有配置与无配置（`TestGroupSnapshotProtocolRules`）、分组统计。`account/automatic_expiry_test.go` 的 `TestRestingAccounts`：暂时退出的账号。`group/served_protocols_test.go`：`GET /groups/:id`。
-- `gateway/protocol_binding_test.go`：路由的 `cross`、`ineligibleReason` 各原因与详情、404 的每个条件（含冷却的账号能服务与不能服务、永久停用、读取失败）、端到端（转换默认关闭、按模型开启、本平台协议、模型限定、其余模型、count_tokens 跟随、无配置账号不变、有原生账号时由它服务）、粘性会话、WebSocket 首轮与后续轮次、不分配内存；基准 `BenchmarkIneligibleReason`。
+- `account/protocols_test.go`：类型能服务的协议、三个字段的归一化与每个错误码、`no_protocol`（含 PATCH 只带一个字段）、`served_protocols`（含白名单内模型全部被点名的情况，以及与 `Serves` 的随机对拍 `TestServedProtocolsMatchScheduling`）、接口读写往返（`TestAccountProtocolBinding`）、快照有配置与无配置（`TestGroupSnapshotProtocolRules`）、分组统计、`TestProtocolUsage`。`account/automatic_expiry_test.go` 的 `TestRestingAccounts`：暂时退出的账号。`group/served_protocols_test.go`：`GET /groups/:id`。
+- `gateway/protocol_binding_test.go`：路由的 `cross`、`ineligibleReason` 各原因与详情、404 的每个条件（含冷却的账号能服务与不能服务、永久停用、读取失败）、端到端（转换默认关闭、按模型开启、声明协议、模型限定、其余模型、count_tokens 跟随、无配置账号不变、有原生账号时由它服务）、粘性会话、WebSocket 首轮与后续轮次、不分配内存；基准 `BenchmarkIneligibleReason`。
+- 迁移 0130：`migrations/adapted_protocols_db_test.go`。
 - 原有的网关测试里依赖默认转换的夹具改成显式开启（`env_test.go` 的 `serveOn`、`openAIClients`），断言没有改。
-- 控制台：`protocolBinding.spec.ts`、`useProtocolEdit.spec.ts`、两张卡与矩阵、列表视图的 spec，以及 `AccountEditor`、`AccountBulkDialogs`、`bulkEdit`、`editorErrors`、`GroupsView`、`UsageSchedulingTrace` 里的用例。
+- 控制台：`protocolBinding.spec.ts`、`extraProtocols.spec.ts`、`useProtocolEdit.spec.ts`、各卡与矩阵、列表视图的 spec，以及 `AccountEditor`、`AccountBulkDialogs`、`bulkEdit`、`editorErrors`、`GroupsView`、`UsageSchedulingTrace` 里的用例。
 
 ## 111. 请求体上限是网关设置，“平台调用超时”的新含义（2026-11-18，用户要求“系统设置-网关设置里面配置就行了，其他地方不要限制”；迁移 0107；设计见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md) 第 8 节）
 
@@ -8028,15 +8058,17 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 - **给平台插件设上限时**：平台插件持有完整请求体，一个 N 字节的请求在插件里的峰值约 3N 到 4N。每个同时处理的大请求按“3 × 请求体上限 + 64 MB”留量；默认请求体上限 128 MB 时约 450 MB 一个。网关设置里不再有内存警告。
 
 
-## 112. 平台插件转发 V2：一条请求路径、核心的 HTTP 客户端、事实只在返回值里（2026-11-18，用户要求；插件协议 2、Host API 10；迁移 0108（模型名的列，§112.16）、0109（§112.10 的拒绝原因），同批的请求体上限见 §111；设计见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md)，插件写法见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)）
+## 112. 平台插件转发 V2：一条请求路径、核心的 HTTP 客户端、事实只在返回值里（2026-11-18，用户要求；当时是插件协议 2、Host API 10，现为协议 3、Host API 11，协议 3 的变化见 112.18；迁移 0108（模型名的列，§112.16）、0109（§112.10 的拒绝原因），同批的请求体上限见 §111；设计见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md)，插件写法见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)）
 
 本节优先于前文中与之冲突的描述。项目在开发期，不做兼容：旧机制在同一次改动里删除，核心与全部第一方插件从同一个提交构建、一起发布，旧插件包被拒绝（§112.10）。
+
+**协议 3 之后怎么读本节**（2026-12-04，讨论串 #25）：对核心来说账号插件是黑盒，只约定它对外的协议。账号类型**声明**协议（端点子集）并写明回答归谁（`answer`）；协议之间的转换是核心和转换器的事，插件不参与，也不再能用清单替账号打开转换（`adapted` 删除，§83.3）。112.2–112.9 描述的 `Execute` 路径不变，是回答直通（`answer: "passthrough"`）的类型和等待形式的端点走的路；回答由插件写的类型走 `ExecuteStream`。汇总见 112.18。
 
 ### 112.1 删除了什么
 
 - **只有清单、没有进程的插件**（`runtime: "none"`）和**声明式上游**（清单 `accountTypes[].upstream`、引擎 `sdk/upstream`、预设 `sdk/platforms/upstream`、核心的 `plugin/declarative`、`core.DeclaredUpstream`、`StaticInstance` / `LoadStatic`）。每个插件都是 `runtime: "grpc"`。原来声明式的五个账号类型（openai、gemini、relay、azure_openai、anthropic 的 `apikey`）改成链接 `sdk/pluginsdk/standard` 的代码插件，账号类型 ID、表单、凭证字段不变，账号数据不迁移。
 - **“声明字段加补丁”的请求构造**：`PlatformService.BuildUpstreamRequest`（`BuildUpstreamRequestRequest`、`BuildUpstreamRequestResponse` 及其 `patches`、`base`）、清单 `requestFields`（平台级和账号类型级，含 `sdk/platforms/*.json` 里的）、`ResolveModelRequest.fields`、SDK 的 `SetPatch` / `DeletePatch`。`BodyPatch` 消息保留，只有网关钩子用（§20、§85）。
-- **核心替插件签名**：`RequestSigning`（`signing`）删除，插件用 `sdk/reqsign` 自己签（§112.6）。`response_stream` 当时保留在 `UpstreamRequest` 上，§151 删除。
+- **核心替插件签名**：`RequestSigning`（`signing`）删除，插件用 `sdk/reqsign` 自己签（§112.6）。核心按格式名替插件解响应流的字段当时保留，协议 3 删除（§109.2、§151）。
 - **上报回调与事后提取**：`HostService.ForwardUpstream`、`RecordUsage`、`ReserveAndWatch`、`ReportTaskProgress`、`ExecutionReceipt`；`PlatformService.ExtractUsage`、`ParseTaskSubmission` 作为核心调用的入口（核心不再在响应结束后调它们；`ExtractUsageRequest`、`UsageReport`、`TaskSubmission` 消息保留）；`Execute` 没有上报时核心按自己的读数补记的兜底，以及后台恢复按核心读数提交的扫描。
 - **旧的任务观察**：`PlatformService.Poll`（`platform.poll.v1`）和两阶段的 `BuildReconcileRequest` / `ParseReconcileResponse`（及其消息）。任务观察只有 `Monitor`（§112.9）。
 - **能力 ID** `platform.execute.v1`、`platform.poll.v1`。`platform.adapter.v1` 的含义是“实现 `Execute` 的平台插件”；`platform.monitor.v1`、`platform.tasks.v1`、`platform.websocket.v1` 不变。
@@ -8044,7 +8076,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 ### 112.2 `PlatformService.Execute`：唯一的请求路径
 
-每次尝试（一个账号一次，换号后从头构造）核心调账号类型所属插件的 `Execute`，WebSocket 会话每一轮消息调一次。核心在调用之前做完协议转换（`internal/gateway/convert`）、账号模型映射、引用模型映射、强制流式（§83）、`claude_max_tokens`（§84.1）和账号参数覆盖的请求体部分（§84），以及模型可用性预检。两处覆盖改动了请求体时（`gateway/dispatch.go` 的 `upstreamBody`），核心在结果上**再强制一次流式**（覆盖不能把只流式上游的 `stream` 改回假）。2026-11-21 起不再按用量规则检查请求体能否计量（原来的 `meterable` 已删，§120.4）：覆盖加了账号计不了的操作也照常发出，不换号。插件交回的请求体同样不检查（§112.5）。
+每次尝试（一个账号一次，换号后从头构造）核心调账号类型所属插件的 `Execute`，WebSocket 会话每一轮消息调一次。（协议 3：账号类型对该端点声明 `answer: "plugin"` 时，这次尝试改调 `ExecuteStream`，请求一侧的规则与本小节相同，112.18。）核心在调用之前做完协议转换（`internal/gateway/convert`）、账号模型映射、引用模型映射、强制流式（§83）、`claude_max_tokens`（§84.1）和账号参数覆盖的请求体部分（§84），以及模型可用性预检。两处覆盖改动了请求体时（`gateway/dispatch.go` 的 `upstreamBody`），核心在结果上**再强制一次流式**（覆盖不能把只流式上游的 `stream` 改回假）。2026-11-21 起不再按用量规则检查请求体能否计量（原来的 `meterable` 已删，§120.4）：覆盖加了账号计不了的操作也照常发出，不换号。插件交回的请求体同样不检查（§112.5）。
 
 `ExecuteRequest`（字段 1 `request` 删除并 `reserved`）：
 
@@ -8165,12 +8197,12 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 
 ### 112.10 旧契约的插件包
 
-- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 1 → 2（go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 9 → 10（`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
-- 清单检查报 `outdated_contract`（`check.CodeOutdatedContract`，包级判断是 `check.OutdatedPackage`）：`runtime: "none"`；声明 `platform.execute.v1` 或 `platform.poll.v1`；清单原文里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`（这几个字段已不在类型里，从包里的 `manifest.json` 原文读）；§124 起还有宿主授权 `accounts.credentials`、`accounts.read`。
+- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 现为 3（转发 V2 时 1 → 2，#25 时 2 → 3；go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 现为 11（`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
+- 清单检查报 `outdated_contract`（`check.CodeOutdatedContract`，包级判断是 `check.OutdatedPackage`）：`runtime: "none"`；声明 `platform.execute.v1` 或 `platform.poll.v1`；清单原文里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`（这几个字段已不在类型里，从包里的 `manifest.json` 原文读）；§124 起还有宿主授权 `accounts.credentials`、`accounts.read`。协议 3 起还有：账号平台条目写了 `adapted` 或 `adaptOptions`；账号平台条目没写 `answer`（`sdk/manifest/check/retired.go`、`answer.go`）。打包工具在统一提示之后逐行列出是哪些字段（§149.1）。
 - 判断只有一处：`check.OutdatedPackage(manifest, manifestJSON, hostVersion)` 只读清单，返回信息；运行时、上传安装和 CLI 各自包成自己的错误类型。
-- 上传、安装（`pkg.Validate`）和加载（`grpcruntime.Runtime.Load`：清单检查不过时不启动进程；握手协议不符；`GetInfo` 报的协议版本不符）都以同一条信息拒绝：`protocol.OutdatedContractMessage(key, version, hostVersion)`，即 `plugin <key>@<version> was built for an older plugin protocol and cannot be loaded by this core (<host>, plugin protocol 2); install a version built for core <first> or later`，`<first>` 是本插件协议的第一个核心版本 `protocol.FirstCoreVersion`（`0.1.304`；为它构建的插件能在之后同一协议的每个核心上加载，所以不要求为当前核心构建）；`errors.Is(err, grpcruntime.ErrOutdatedContract)` 为真。CLI 的测试要求每个平台插件的 `hostCompat` 下限等于它。
+- 上传、安装（`pkg.Validate`）和加载（`grpcruntime.Runtime.Load`：清单检查不过时不启动进程；握手协议不符；`GetInfo` 报的协议版本不符）都以同一条信息拒绝：`protocol.OutdatedContractMessage(key, version, hostVersion)`，即 `plugin <key>@<version> was built for an older plugin protocol and cannot be loaded by this core (<host>, plugin protocol 3); install a version built for core <first> or later`，`<first>` 是本插件协议的第一个核心版本 `protocol.FirstCoreVersion`（协议 3 是 `0.2.0`，协议 2 时是 `0.1.304`；为它构建的插件能在之后同一协议的每个核心上加载，所以不要求为当前核心构建）；`errors.Is(err, grpcruntime.ErrOutdatedContract)` 为真。CLI 的测试要求每个平台插件的 `hostCompat` 下限等于它。
 - 加载失败时节点在实例状态里记结构化的 `code: "outdated_contract"`（`errors.Is(err, grpcruntime.ErrOutdatedContract)` 时），`error` 仍是显示的文字；接口按 `code` 判断，不比较文字（此前比较文字，而 rollout 把错误截到 500 字符，包装或长版本号会让拒绝悄悄丢失）。`GET /plugins` 的每项带 `refusal`（`{code: "outdated_contract", version, host_version, protocol_version, first_core_version, message}`），有节点以这条信息拒绝加载时非空，`GET /plugins/:key` 同样带它。节点的实例状态只在实例条目还在时报告这个代码；发布结束时它随各节点的结果写进 `plugin_rollout_nodes.code`（迁移 0109），所以首次启用就被拒、发布在准备阶段失败、节点不再有这个实例之后，`refusal` 取自该插件最近一次发布里带这个代码的节点结果（`version` 为发布的目标版本，`host_version` 为应答的核心版本，`message` 为该节点的错误）；有节点正在报告时以节点报告为准。控制台的文字以“请安装为核心 {first} 及以上构建的版本”结尾。
-- 旧包装在新核心上没有降级服务，也没有“加载但不执行”。新包装在旧核心上由 `hostCompat`（第一方插件 `>=0.1.304`）拒绝。
+- 旧包装在新核心上没有降级服务，也没有“加载但不执行”。新包装在旧核心上由 `hostCompat`（第一方插件现为 `>=0.2.0 <0.3.0`）拒绝。
 
 ### 112.11 升级
 
@@ -8187,6 +8219,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 - 账号类型的地址字段只认 `upstreamFields`：原来声明了 `upstream` 的类型自动得到 `["base_url"]`，现在要在清单里写出（五个改写的插件都写了）。它决定账号的自定义上游判断（§21）和取回允许的账号地址（§112.6）。2026-11-20 起每个账号类型都必须写（没有运营方填的地址写 `[]`，§21.3），没写时清单检查报 `required`。这是普通的字段错误，不是旧插件协议的标志，所以不报 `outdated_contract`：旧标志都是只有旧契约才会写的东西，缺这个键的却也可能是按新 SDK 构建、只是忘了写的包，对它说“装一个为新核心构建的版本”没有用；带旧标志的旧包照旧先以 `outdated_contract` 被拒（`pkg.CheckContract` 在字段检查之前）。
 - `usageSource: "plugin"`、`usageStreamEvents`、`usageRequestFields`（`EstimateUsage` 的入参，预扣不变，§25.8）、`endpoint.task` 不变（`usageMaxBytes` 在转发 V2 收尾删除：没有插件声明过它，见下一条）：`extract_usage` 来自端点的 `PluginUsage()`，`task_submission` 来自 `TaskSubmit()`。
 - 端点的 `usageMaxBytes`（读用量的观察的字节预算，以及任务提交时的上限检查）删除：没有插件声明过它，核心按它截停的分支、清单检查（下限 1 KiB、任务提交不超过 256 KiB）和观察的 `ExtractUsageRequest.truncated`（字段 7，`reserved`）一起去掉，观察总是整份。旧清单里还写着它时：核心解码清单时忽略未知字段（`pkg.ParseManifest`），上传、安装、加载都照常，这个值不起作用（等于不设预算）；`sub2api-plugin` 严格解码（`DisallowUnknownFields`），`build`、`pack`、`sign`、`verify`、`index`、`dev` 报 `manifest.json: json: unknown field "usageMaxBytes"`。它不是旧插件协议的标志，所以不报 `outdated_contract`。
+- **协议 3 新增的清单字段**（细则见括号里的小节）：账号平台条目的 `answer`（必填，`passthrough` 或 `plugin`）、`answerByEndpoint`、`answerHeaders`（112.18、§151）；账号类型的 `suggestedProtocols`、`conversionOptions`（§121.1）；顶层的 `converters`（插件提供的协议转换器，CONVERT-MATRIX §4.2、§150）；能力 `platform.answer.v1`（写回答）、`platform.converter.v1`（提供转换器）。删除：账号平台条目的 `adapted`、`adaptOptions`。
 
 ### 112.13 SDK
 
@@ -8195,9 +8228,10 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 | `sdk/pluginsdk` | `Platform`（`ClassifyError` + `ValidateCredentials` + `BuildTestRequest`）加 `UpstreamBuilder`（`BuildUpstream`）：SDK 替它跑 `ExecuteDefault`；`Executor`（自己的 `Execute`）可选，实现了就用它，两者都没有时注册失败（转发 V2 收尾起；此前 `Platform` 必须实现 `Execute`，多数插件写一行转给 `ExecuteDefault`）；`UsageExtractor`、`TaskSubmissionParser`、`TaskMonitor` 是 `ExecuteDefault` 和 `Monitor` 在插件进程内调用的接口；`Relay`、`RelayAndWait`、`Fetch`（不限次数和大小，`FetchLimit`、`FetchResponseLimit` 已删除）；`ValidateUpstreamRequest`（与宿主同一套判断：URL 之外调用 `sdk/protocol.CheckRelayHeaders`）；`WithManifest`（清单原文，`pluginsdk.ManifestOf` 已删除）；`NewUpstream`（构造器，`Header*` 权威、`DefaultHeader*` 默认、`RemoveHeader` 不发某个头，§112.17）；`ReportHostUsage`、`ReportUsage`、`ReportTask`、`ReportClassification`、`Classified`；`RequestModel`、`RequestStream`（`meta.stream`，或请求体里的 `stream` 为真）。能力推断只给 `platform.adapter.v1`（`Platform`）和 `platform.monitor.v1`（`TaskMonitor`）。可选接口 `BalanceReader`（`BuildBalanceRequest` / `ParseBalanceResponse`，§52）照 `QuotaReader` 的方式按类型断言发现，没实现的回 `UNIMPLEMENTED` |
 | `sdk/pluginsdk/standard`、`providers/{openai,anthropic,gemini,typesafe}` | API Key 加基础地址一类账号类型的公共实现与厂商预设（`APIKey(id)`），取代声明式上游。路由可以有自己的鉴权（`Route.Auth`）和失败分类（`Route.Classify`，`ClassifyError` 按 `meta.protocol` 找路由，没有就用类型的）；`Merge(id, spec, parts...)` 把几份预设合成一个多平台类型（每条路由保留自己那份的鉴权、请求头和分类；模型列表、余额、默认测试取第一份；同一协议出现两次或某份有 `FilterFields` 时 panic）；`Type.Tests` 是按协议的测试请求，`BuildTestRequest` 取 `BuildTestRequestRequest.protocols` 里第一个有测试的协议，列表为空时用 `Test`，列表不空而都没有测试时回 `FailedPrecondition`（§122.3）；`Type.Balance`（`Requests` 是基础地址上的 GET，`BalanceRequest.Auth` 为 `&Auth{}` 时不带 Key，`Read` 读按顺序的回答）使 `Platform` 实现 `BalanceReader`，回答数与请求数不符时按 TRANSIENT 记，辅助函数 `BalanceFailure`、`Micros`（上游的十进制数换成百万分之一，不是换算）。`providers/typesafe` 是 TypeSafe 平台定义的唯一来源（`Platform()`，嵌入的 JSON）与它的预设、失败分类 |
 | `sdk/pluginsdk/jsonedit` | 唯一的请求体改写工具：按路径改，未动的字节原样保留，一批改写拷贝一次；同一成员上的改写按调用顺序生效（先 `Set` 后 `Delete` 就是删掉）；插件不写自己的 JSON 编辑器 |
-| `sdk/reqsign`、`sdk/awseventstream` | 插件自己签名；AWS event stream 的解码（bedrock 插件的 `Answer` 用，§151.6） |
+| `sdk/reqsign`、`sdk/awseventstream` | 插件自己签名；AWS event stream 的解码（bedrock 插件的 `Answer` 用，§109.2、§151.6） |
+| `sdk/irconv`、`sdk/irconv/irtest` | 协议 3：写转换器的稳定接口（`Inbound`、`Outbound`，`pluginsdk.WithConverter` 登记）与它的一致性测试（`RunInbound`、`RunOutbound`），§150 |
 | `sdk/pluginsdk/pluginsdktest` | 假宿主：`Harness.Execute` / `Harness.Monitor`、`FakeHost.Begin` / `BeginMonitor`、`Execution`、`RelayFunc`、`ExecuteHTTPFunc`、`Manifest`（来自 `pluginsdktest.Options{Manifest: manifestJSON}`，Harness 同时用它 `WithManifest` 启动插件；按 `manifest.UpstreamHostAllowed` 决定中继和取回能到的主机，§112.17）、`ExternalServices`（替换清单的）、`ExpireExecutions`、`Harness.Balance`（一次余额查询：先对每个请求按 `UpstreamHostAllowed` 判断，有一个不行就都不发、`PERMISSION_DENIED`；每个请求都交给测试的回答函数，不跟随重定向；回答按顺序交给 `ParseBalanceResponse`；单位照插件给的原样，可以为空，与核心相同）。和宿主一样不限中继和取回的请求体、不数取回、不截回答；`Monitor` 的终态要有这次调用里一次完整、成功的取回。仍与宿主不同的地方写在 `FakeHost` 的注释里 |
-| `sdk/pluginsdk/pluginsdktest/conformance` | 一致性套件，12 条检查，九个平台插件都在自己的测试里调 `conformance.Run`（`Plugin.Manifest` 必填；HTTP 协议的形式从端点定义读出；WebSocket 协议只在第 11 条；`Plugin.Platforms` 是别的插件声明、本插件类型服务的平台；`12_balance`：声明 `balance` 的类型必须读得出余额，无法读的回答给错误结果，没声明的回 `UNIMPLEMENTED`） |
+| `sdk/pluginsdk/pluginsdktest/conformance` | 一致性套件，20 条检查（`01`–`12` 是请求一侧与余额；`13_answer_declared` 检查每个账号平台条目都声明了 `answer`，`14`–`20` 只对 `answer: "plugin"` 的类型跑：回答是声明协议、用量读得出、上游非 2xx 与以错误开头的 2xx 在提交之前报失败、上游被切断、取消、任意切分结果相同），十二个平台插件都在自己的测试里调 `conformance.Run`（`Plugin.Manifest` 必填；HTTP 协议的形式从端点定义读出；WebSocket 协议只在第 11 条；`Plugin.Platforms` 是别的插件声明、本插件类型服务的平台；`12_balance`：声明 `balance` 的类型必须读得出余额，无法读的回答给错误结果，没声明的回 `UNIMPLEMENTED`） |
 | `sdk/pluginsdk/standard/goldentest` | 原声明式引擎的 1498 条录制样例，转换后冻结。`Select`、`Forwarded`、`Case.BaseURL` 让别的实现（例如 `Merge` 出的中转站类型）只回放它必须答得一样的用例 |
 
 插件和核心不用厂商的 SDK 客户端，只用 AWS 的 `aws/signer/v4`、`aws/protocol/eventstream` 和 Vertex 断言用的 `golang-jwt/jwt/v5`；OpenAI、Anthropic 的官方 SDK 只允许用作 e2e 测试的客户端（e2e 的 AC36 用 openai-go 和 anthropic-sdk-go 驱动网关）。
@@ -8303,6 +8337,32 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 **4. `SendAccountRequest` 的主机与大小。** 主机按上面的规则（此前只认 `externalServices`，账号自己的上游地址被拒，例如中转账号按自己的 `base_url` 解析的素材接口、正式账号的 `asset_base_url`）。请求体、URL、方法不限大小（此前 64 KiB、8 KiB、16 字节，超出 `INVALID_ARGUMENT`）；回答整份交还（此前截到 64 KiB 并置 `truncated`，素材列表一页就会超过，解析失败）。配额查询、凭证续期与它共用发送路径（`sendPluginCall`），回答同样不再截断：`ExecutionHTTPResponse.truncated`（5）、`ParseQuotaResponseRequest.truncated`（6）、`ParseRefreshResponseRequest.truncated`（6）核心都不再设置，随后从协议删除（`reserved`），连同从没有核心调用方的 `ParseBalanceResponseRequest.truncated`（6）；codex、vertex 对它的处理已删除。单次 30 秒（`refreshTimeout`）不变。
 
 **5. 空值的权威头表示删除。** 请求头分层（§112.4）里插件的权威头是最后一层；权威头的值为空表示“这个头不发”：核心删掉前面各层（插件的默认头、透传的客户端头、运营方的请求头覆盖和参数覆盖）设置的同名头，HTTP 与 WebSocket 握手相同（网关 `layerHeaders`）。默认头的空值照旧写成空值的头。proto 不变（`map<string,string>` 本来就能表达空串）。SDK：`Upstream.RemoveHeader(name)` 写入空值的权威头（`Header(name, "")` 仍然什么都不写）；名字要在一致性第 4 条声明的集合里。bedrock 用它：签名里没有会话令牌（Access Key、API Key 账号）时删除 `x-amz-security-token`，运营方经请求头覆盖加的会话令牌不会到达 AWS 让签名校验失败；账号测试请求没有运营方的层，空值的头直接不发。
+
+### 112.18 协议 3：回答归谁、`ExecuteStream`、计费读声明协议、两个时限（2026-12-04，讨论串 #25；汇总，细则在各自的小节）
+
+**插件是黑盒，契约只有它对外的协议。** 账号类型声明协议（各平台 `endpoints` 子集里端点的协议）。核心交给插件的请求体是声明协议的，插件发给上游什么、上游答什么，核心不解释；核心只要求**回答是声明协议**。客户端用的协议与声明协议不同时，转换在核心一侧由转换器做（内置的或别的插件提供的，§88、§150），账号插件看不到客户端协议的请求体，也不需要知道有没有转换。
+
+**回答归谁：`accountTypes[].platforms[].answer`**（必填，没有默认值；`answerByEndpoint` 可以按端点覆盖）。
+
+| `answer` | 含义 | 尝试走哪个调用 |
+|---|---|---|
+| `passthrough` | 上游的回答逐字节就是声明协议。核心自己发送、中继，回答不经插件 | `Execute` + `RelayUpstream`（112.2、112.3） |
+| `plugin` | 上游的回答不是声明协议（分帧不同、形状不同）。回答经插件，由插件写成声明协议 | `PlatformService.ExecuteStream`（§151）；能力 `platform.answer.v1` |
+
+- `answer: "plugin"` 的端点如果用量由插件解析（`usageSource: "plugin"`）或是任务提交端点，仍走 `Execute` 的等待形式（§151.1）。WebSocket 端点不能声明 `plugin`（清单检查 `answer_websocket`）。
+- 没写 `answer` 的清单按旧契约拒绝（112.10）。安装审查把“由插件写回答”列为高风险项，批准要 `plugin:grant:high`（§148.4）。
+- `ExecuteStream` 里请求仍由核心发出：请求头分层、SSRF、账号代理、上游超时、目标主机检查都与中继相同；插件拿到的是上游回答的字节，交回声明协议的字节。提交点是插件的 `head` 帧，之前可以报 `failed` 并带分类（§151.2）。
+
+**计费读声明协议的回答**（§153.1）：用量只有一个读取点，输入是声明协议的回答字节（直通时是上游的，插件写回答时是插件写出的），规则是该协议端点的清单用量规则。转换发生在这之后，客户端协议和转换器都不参与计费。插件写的回答里读不到用量时按未上报处理，不计费并记告警。
+
+**两个时限，默认都不限**（网关设置，`GET/PUT /settings/gateway`；0 为不限，否则 1000–3600000 毫秒；与 112.16 的原则一致：没有写死的时限，只有管理员设的）：
+
+| 键 | 管什么 | 到时 |
+|---|---|---|
+| `plugin_answer_idle_timeout_ms` | `ExecuteStream` 里核心等插件下一帧时，插件最长可以不发帧的时间（§151.5） | 提交前按插件失败换号、不冷却账号；提交后流中断 |
+| `converter_call_timeout_ms` | 插件转换器的一次调用：解析、构造各自整体，回答流里核心每次等插件（§150.2） | 按转换器失败处理，计入它的失败计数 |
+
+**版本**：插件线协议 3，Host API 11，第一个核心版本 `protocol.FirstCoreVersion` 是 `0.2.0`；第一方插件的 `hostCompat` 都是 `>=0.2.0 <0.3.0`，十二个平台插件都声明了 `answer`（bedrock 是 `plugin`，其余 `passthrough`）。迁移对照见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) 第 13 节。
 
 ## 113. 插件联网：管理员指定插件可访问、不可访问的域名（2026-11-18，所有者决定“默认放行，可以指定域名就行了”；无迁移；设计见 [DESIGN-2026-11-18-PLUGIN-NETWORK-ACCESS.md](DESIGN-2026-11-18-PLUGIN-NETWORK-ACCESS.md)）
 
@@ -8501,13 +8561,13 @@ ALTER TABLE usage_logs
 
 ### 118.5 哪些账号类型服务这两个端点（§110）
 
-新端点是 `openai` 平台的本平台协议。账号类型在 `openai` 平台上不写 `endpoints` 子集就服务该平台的全部端点，包括新加的；写了子集就只服务子集。
+新端点是 `openai` 平台的协议。账号类型在 `openai` 平台上不写 `endpoints` 子集就声明了该平台的全部端点，包括新加的；写了子集就只服务子集。
 
 | 账号类型 | 平台上的端点 | 生图 |
 |---|---|---|
 | openai `apikey` | 不写子集 | **服务**（预设有两条路由） |
-| codex `codex_oauth`、`codex_device` | `responses`、`responses_websocket`，`adapted` 列两个生图端点 | **经适配服务**：核心转成带 `image_generation` 工具的 Responses 请求，应答转回生图接口的形状（§121）。没有声明适配的同样子集的类型不是候选（`gateway/images_test.go` 的 `TestOpenAIImages`） |
-| azure-openai `azure_v1`（chat、responses、embeddings）、`azure_deployment`（chat、embeddings，`adapted` 只列 `responses`） | 写了子集 | 不服务；插件的路由表也没有这两个协议，`adapted` 也不列它们（§121.1） |
+| codex `codex_oauth`、`codex_device` | `responses`，建议开放两个生图协议并写了驱动模型 | **经转换服务**（账号开放了才服务，§110）：核心转成带 `image_generation` 工具的 Responses 请求，应答转回生图接口的形状（§121）。没写驱动模型的同样子集的类型不是候选（§121.3；`gateway/images_test.go` 的 `TestOpenAIImages`） |
+| azure-openai `azure_v1`（chat、responses、embeddings）、`azure_deployment`（chat、embeddings，建议 `openai.responses`） | 写了子集 | 不服务；插件的路由表没有这两个协议，类型也没有给生图转换写驱动模型（§121.3） |
 | relay、anthropic、gemini、vertex、bedrock 的类型 | 不在 `openai` 平台上 | 不受影响 |
 
 - 账号层面：`protocols` 为 `null`（默认）的 OpenAI API Key 账号升级后**自动**开放 `openai.images`、`openai.images_edit`；`protocols` “指定”过的账号不会自动开放（§110.2 的既定行为），要的话运营方在“协议与模型”里勾上。`model_protocols` 照常可以把生图模型限定到这两个协议。
@@ -8588,7 +8648,7 @@ ALTER TABLE usage_logs
 | sub2api `apikey` | `openai`、`anthropic`、`gemini`：全部 |
 | typesafe `apikey` | `typesafe`：`systemone` |
 
-- **同协议原样转发**，不做协议转换（跨平台转换按 §110 默认关闭）：请求体不改，OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`。每个协议用自己官方的鉴权头（路由级 `Auth`，§112.13）：OpenAI 系与 TypeSafe `Authorization: Bearer`，Anthropic `x-api-key`（没带 `anthropic-version` 时补默认值），Gemini 只用 `x-goog-api-key`。
+- **同协议原样转发**，不做协议转换（类型没有声明的协议由核心转换，按 §110 默认不开）：请求体不改，OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`。每个协议用自己官方的鉴权头（路由级 `Auth`，§112.13）：OpenAI 系与 TypeSafe `Authorization: Bearer`，Anthropic `x-api-key`（没带 `anthropic-version` 时补默认值），Gemini 只用 `x-goog-api-key`。
 - 新建账号 `protocols` 为 `null`，上表的协议全部开放；上游 Key 只开通了部分协议时由运营方在协议绑定里收窄（§110.4）。上游不支持某协议时按该协议预设的失败分类（D20）：400 / 404 原样返回、5xx 换号并冷却、401 / 403 停用账号。
 - 能力：newapi、sub2api 是 `platform.adapter.v1`、`platform.websocket.v1`；typesafe 只有 `platform.adapter.v1`。
 
@@ -8678,35 +8738,35 @@ ALTER TABLE usage_logs
 - 顶层用量本身为空的应答仍按“未上报”处理（§112），不因分项丢弃而变。
 - `AdditionalUsageRule.requiredBy` 随之删除（清单里写了也被忽略，`sdk/platforms/anthropic.json` 的 `compaction` 规则已去掉）；`AttemptUsageRule.requiredBy` 保留，用来决定是否按 fallback 链读应答。
 
-## 121. Codex 账号经适配服务 OpenAI 生图，同平台适配改为显式声明（2026-11-19，所有者要求“Codex 要兼容 OpenAI 的生图协议去转成 response 生图”；无迁移；清单加 `accountTypes[].platforms[].adapted`；插件协议仍是 2、Host API 仍是 10；设计见 [DESIGN-2026-11-18-CODEX-IMAGES.md](DESIGN-2026-11-18-CODEX-IMAGES.md) 第 3 节）
+## 121. Codex 账号经转换服务 OpenAI 生图；类型建议的协议与转换选项（2026-11-19，所有者要求“Codex 要兼容 OpenAI 的生图协议去转成 response 生图”；2026-12-04 讨论串 #25 改写：清单 `adapted` 退役，改为 `suggestedProtocols` / `conversionOptions`，转换器的所有权与替换；插件协议 3、Host API 11；原设计见 [DESIGN-2026-11-18-CODEX-IMAGES.md](DESIGN-2026-11-18-CODEX-IMAGES.md) 第 3 节）
 
 客户端调 `POST /v1/images/generations`、`/v1/images/edits`（§118），codex 账号经核心转换成带 `image_generation` 工具的 Responses 请求出图，应答再转回 Images API 的形状。
 
-### 121.1 清单：同平台适配只对 `adapted` 列出的端点（`manifest.AccountPlatform.Adapted`）
+### 121.1 清单：`suggestedProtocols` 与 `conversionOptions`（`manifest.AccountType`）
 
 ```json
-"platforms": [{
-  "platform": "openai",
-  "endpoints": ["responses", "responses_websocket"],
-  "adapted": {
-    "chat_completions":   {},
-    "images_generations": {"model": "gpt-6-luna"},
-    "images_edits":       {"model": "gpt-6-luna"}
+"accountTypes": [{
+  "id": "codex_oauth",
+  "suggestedProtocols": ["openai.chat", "openai.images", "openai.images_edit"],
+  "conversionOptions": {
+    "openai.images":      {"model": "gpt-6-luna"},
+    "openai.images_edit": {"model": "gpt-6-luna"}
   },
-  "streamOnly": ["openai.responses"]
+  "platforms": [{"platform": "openai", "answer": "passthrough", "endpoints": ["responses"], "streamOnly": ["openai.responses"]}]
 }]
 ```
 
-- 键是本平台的端点 id，值 `manifest.AdaptOptions`：`model` 是转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3），不需要时不写。
-- **同平台适配只对列出的端点生效**（§83.3 改写）：类型在平台 P 的子集不含客户端端点时，只有 `adapted` 列出这个端点，才经转换由子集内的端点服务。判断只在 `core.BestConvertTarget` 一处（目标端点与客户端端点同平台时要求 `AccountPlatform.Adapts`），网关 `planRoutes`、账号模块 `servedEndpoints` / `typeProtocols` / `served_protocols`、count_tokens 的本地估算都经它。没列出的端点不服务，不做隐式适配的兼容（第三方插件依赖过隐式适配的要补声明）。
-- 第一方插件补上的声明：codex `codex_device`、`codex_oauth` 列 `chat_completions`、`images_generations`、`images_edits`；azure-openai `azure_deployment`（子集 chat、embeddings）列 `responses`（`/v1/responses` 转成 chat，此前靠隐式适配）。其他第一方类型在自己的平台上不写子集或子集已含所需端点，不受影响。
-- 清单检查（`sdk/manifest/check` `accountAdapted`）：键必须是该平台的端点（`unknown_endpoint`）、不在 `endpoints` 子集里（`native`；不写子集即全部端点都在子集里）、不是 WebSocket 或任务端点（`not_convertible`）；`model` 写了就必须是完整模型 ID（`invalid`）。离线打包解析不了外部平台时只查 `model`，安装时再查。
-- 注册表（`plugin/registry` `unservedAdapted`）：绑定类型时再查核心确实有“该端点协议 → 同平台子集内某端点协议”的转换（同一个 `BestConvertTarget`）；没有就不绑定这个类型，记 ERROR `account type skipped, the core converts no adapted endpoint to its endpoints`。注册表经 `registry.WithConverters` 拿到与网关、账号模块同一个转换器注册表（`app/phases_core.go`）。
-- 跨平台转换不变（§110，按账号、按模型开）。
+- **`suggestedProtocols`**：类型声明的协议之外，建议新账号经转换开放的客户端协议（协议 id，不是端点 id，没有通配）。**只是建议**：控制台新建账号时按它预先勾选“额外开放协议”，管理员可以改；它不替任何账号开放协议，也不影响已有账号（§110.2）。接口创建账号不带 `extra_protocols` 时一个都不开。
+- **`conversionOptions`**：按客户端协议给转换器的选项，键必须在 `suggestedProtocols` 里；选项名目前只有 `model`（`manifest.ConversionOptionModel`）：转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3）。
+- **清单检查**（`sdk/manifest/check/answer.go` `suggestedProtocols`）：建议的协议重复、是类型自己声明的协议、不存在、是从不经转换的协议（WebSocket、任务、计数）时报 `suggested_protocol`；现在没有已安装的转换器能把它接到类型的声明协议上只是警告 `suggested_unserved`（提供转换器的插件可以后装）。`conversionOptions` 的键不在建议里、选项名未知、`model` 不是完整模型 ID 报 `conversion_options`。离线打包解析不了外部平台的协议时放行，安装时再查。
+- **被取代的写法**：协议 2 的 `accountTypes[].platforms[].adapted`（键是端点 id，值 `{model}`）和 `adaptOptions` 在协议 3 删除，带它们的包按旧契约拒绝（§112.10）。对应关系：`adapted` 的键换成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 换成 `conversionOptions[协议].model`。区别是它不再对类型的所有账号默认生效（§83.3）；存量账号由迁移 0130 保持原样（§110.10）。注册表里“声明了适配而核心没有对应转换就不绑定类型”的检查（`unservedAdapted`）一并删除：没有转换器时类型照常绑定，那个协议只是不可勾选。
+- 第一方插件：codex `codex_device`、`codex_oauth` 如上；azure-openai `azure_deployment`（声明 chat、embeddings）建议 `openai.responses`（`/v1/responses` 转成 chat）。
+
+**转换器归谁、能不能换**（规则在 CONVERT-MATRIX §4.2，接口在 §148）：每个协议的入站侧（解析客户端请求、写客户端回答）和出站侧（构造上游请求、读上游回答）各有一个所有者：内置平台的协议归核心，插件平台的协议归声明该平台的插件。别的插件可以在清单 `converters` 里为同一协议提供转换器，但只有管理员在“协议与转换”页或安装审查时明确选择，入站侧才换成它；出站侧不能替换。账号类型的清单不决定谁转换，只说建议开放哪些协议。本节的两对生图转换由核心的过渡转换器提供（`legacy`），不参与替换。
 
 ### 121.2 请求转换（`convert/openai_images_responses.go`）
 
-`openai.images → openai.responses`、`openai.images_edit → openai.responses` 两对，等级 good，独立实现（不经 IR），**不参与组合**（`compose` 跳过实现 `terminal` 的转换器：`image_generation` 工具只有 Responses 有，不会再转到 Anthropic、Gemini）。
+`openai.images → openai.responses`、`openai.images_edit → openai.responses` 两对，等级 good，独立实现（不经 IR），作为过渡单元 `Unit.Legacy` 登记，只服务自己这一对（`image_generation` 工具只有 Responses 有，不会再转到 Anthropic、Gemini）。
 
 | Images API | Responses | 说明 |
 |---|---|---|
@@ -8724,10 +8784,13 @@ ALTER TABLE usage_logs
 
 不写 `store`、`parallel_tool_calls`、`reasoning`：由插件和上游决定（codex 插件写 `store: false`）。
 
-### 121.3 驱动模型
+### 121.3 驱动模型：`conversionOptions[协议].model`，没写就不可勾选、不建路由
 
-- 顶层 `model` 是上游认的对话模型，来自账号类型 `adapted` 选项的 `model`（codex 为 `gpt-6-luna`，插件常量 `ImageChatModel`）。网关在路由上记 `typeRoute.adaptModel`（只在本平台路由上取），`prepareRoute` 在一次请求共享的 `convert.Options` 拷贝上填 `AdaptModel` 再 `Prepare`。
-- 声明了适配却没写 `model`：生图转换器 `Prepare` 返回非 `RequestError` 的错误，这个类型不服务这次请求（`refuseConversion` 记 WARN；全部候选都这样时 400 `unsupported_conversion`）。
+- 顶层 `model` 是上游认的对话模型，来自账号类型 `conversionOptions[客户端协议].model`（codex 为 `gpt-6-luna`，插件常量 `ImageChatModel`）。网关在转换路由上记 `typeRoute.adaptModel`（`addRoute`），`prepareRoute` 在一次请求共享的 `convert.Options` 拷贝上填 `AdaptModel` 再 `Prepare`。
+- **生图转换需要这个选项**：转换器实现 `convert.OptionRequirer`（`Requires()` 返回 `["model"]`），注册表把它写进 `core.Conversion.Requires`。类型没有为这个客户端协议写齐要求的选项时，`core.BestConvertTarget` 不把这对转换当作目标。后果在三处一致：
+  - `GET /account-types` 的 `selectable_protocols` 里没有这个协议，控制台不可勾选；保存 `extra_protocols` 带它报 `unsupported`；
+  - 网关不为这个类型建路由；
+  - 所以请求到不了这样的账号：组里没有别的账号能服务这个端点时是 **404 `not_found`**（§11、§110.5），不再是 400 `unsupported_conversion`。两个生图协议各看各的选项：只给 `openai.images_edit` 写了 `model` 的类型照常服务图片编辑。
 - 驱动模型不经分组白名单、账号模型列表、协议绑定，不映射，不参与计价，不需要价格。账号要换驱动模型时用参数覆盖（§84，条件 `tools.0.type == image_generation`，改 `model`），不另加界面。
 
 ### 121.4 模型：客户端模型在工具里
@@ -8775,25 +8838,25 @@ ALTER TABLE usage_logs
 
 ### 121.9 协议绑定与管理员要做什么
 
-- 声明了适配的端点对该类型是本平台协议（`via: adapted`），`protocols` 为 `null` 的 codex 账号升级后自动开放 `openai.images`、`openai.images_edit`（§110.2）；`/account-types` 的 `endpoints` 多出两项 `native: false`，控制台不用改。
+- 两个生图协议是 codex 类型没有声明的协议，要账号开放才服务（§110）：新建账号时控制台按建议预先勾选 `openai.chat`、`openai.images`、`openai.images_edit`；升级前就有的 codex 账号由迁移 0130 写好 `extra_protocols`，行为不变。
 - 实际调度还要过模型白名单与价格：给 codex 账号的模型列表加 `gpt-image-2`（codex 清单的 `defaultModels` 只加了这一个，新账号预填；列表为空的账号不用加）、给 `gpt-image-2` 录 §118.6 的表达式价格；建议在“模型的协议限定”里把 `gpt-image-2` 限定到两个生图协议。不要把 2.5、2.6 等名字加进 codex 账号（上游只有一个生图模型，别的名字只是别名）。
-- 不想让某个 codex 账号出图：在“本平台协议”里取消这两个协议。
-- 账号测试（§122）：`openai.images` 是 `via: adapted` 的协议，测试带了模型名时纳入（排在原生之后）；codex 插件按 `protocols` 组生图测试请求（§122.3）。
+- 不想让某个 codex 账号出图：在“额外开放协议”里取消这两个协议。
+- 账号测试（§122）：`openai.images` 是类型所声明平台上的转换协议，测试带了模型名时纳入（排在声明协议之后）；codex 插件按 `protocols` 组生图测试请求（§122.3）。
 
 ### 121.10 契约与版本
 
-- 改了 `sdk/manifest`（`AccountPlatform.Adapted`、`AdaptOptions`、`AccountPlatform.Adapts` 与检查），没有改 proto、Host API、迁移、`sdk/platforms`。
-- 插件线协议 `sdk/protocol.ProtocolVersion` 仍是 2：同平台适配从隐式改为显式是插件契约的不兼容变化（没声明 `adapted` 的 codex 包不再服务 chat），但它与协议 2 本身同属尚未发布的 0.1.304 批次，没有按协议 2 构建、已经发布的插件包会受影响；codex 仍是 0.2.0（同一批次，`hostCompat >=0.1.304 <0.2.0` 不变），azure-openai 仍是首发的 0.1.0。
+- 2026-11-19 首次实现时用的是清单 `adapted`（插件协议 2，没有单独发布过）。协议 3 改为 `sdk/manifest` 的 `AccountType.SuggestedProtocols`、`ConversionOptions`、`ConversionOptionModel`，`core.Conversion.Requires`，`convert.OptionRequirer`；`AccountPlatform.Adapted`、`AdaptOptions`、`Adapts` 删除。
+- 插件线协议 3、Host API 11（§112.18）；codex、azure-openai 的 `hostCompat` 是 `>=0.2.0 <0.3.0`。
 
 ### 121.11 测试
 
-- 转换器：黄金样例 `convert/testdata/golden/openai.images~openai.responses/*`、`openai.images_edit~openai.responses/*`（字段映射与 `instructions`、`n` 与 `response_format` 拒绝、损失、一张与两张图、有图同时有失败项、没有用量、partial、只有文字与生图项失败（都是空 `data`）、流中 `response.failed` 与 `error` 事件），覆盖测试登记这两对的样例表（`goldenImagesRequired`）；`TestImagesPairs`（不组合、模型位置）、`TestImagesNeedAdaptModel`。
-- 清单：`check/adapted_test.go`（`adapted` 每个错误码、`Adapts`）；注册表 `TestAdaptedNeedsConverter`。
-- 网关：`gateway/codex_images_test.go`（只流式的类型服务 generations、edits 的非流式与流式，上游请求体、记录的协议、模型、上游模型、token、价格与 hops；账号映射写进工具，上游模型取回显、没回显时落回映射名或空；回显模型有价格也不用于取价；只有文字时 200、空 `data` 或没有 `completed` 事件，记成功、照扣；没写驱动模型时不服务）；`TestSamePlatformConversionScope` 加“没声明适配不服务 chat”；账号模块 `TestServedEndpointsSamePlatformConversion`、`TestAccountTestProtocolsAdapted`。
-- codex 插件：清单测试钉住 `adapted` 与唯一的生图默认模型；`TestExecuteImagesReportNoModel`；`TestBuildTestRequestByProtocol`。azure-openai 清单测试钉住 `azure_deployment` 的 `adapted`。
-- e2e 与测试实例实测留给集成包。
+- 转换器：黄金样例 `convert/testdata/golden/openai.images~openai.responses/*`、`openai.images_edit~openai.responses/*`（字段映射与 `instructions`、`n` 与 `response_format` 拒绝、损失、一张与两张图、有图同时有失败项、没有用量、partial、只有文字与生图项失败（都是空 `data`）、流中 `response.failed` 与 `error` 事件），覆盖测试登记这两对的样例表（`goldenImagesRequired`）；`TestImagesPairs`（只服务自己这一对、模型位置）、`TestImagesNeedAdaptModel`。
+- 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedProtocols`、`conversionOptions` 的每个错误码）、`TestMissingAnswerIsAnOutdatedPackage`。
+- 网关：`gateway/codex_images_test.go`（只流式的类型服务 generations、edits 的非流式与流式，上游请求体、记录的协议、模型、上游模型、token、价格与 hops；账号映射写进工具，上游模型取回显、没回显时落回映射名或空；回显模型有价格也不用于取价；只有文字时 200、空 `data` 或没有 `completed` 事件，记成功、照扣；`TestCodexImagesWithoutAdaptModel`：没写驱动模型时 404、不发上游，另一个写了的协议照常）；`TestSamePlatformConversionScope`；账号模块 `TestServedEndpointsSamePlatformConversion`、`TestProtocolNeedingAnOption`（缺选项的协议不可勾选）。
+- codex 插件：清单测试钉住建议的协议、转换选项与唯一的生图默认模型；`TestExecuteImagesReportNoModel`；`TestBuildTestRequestByProtocol`。azure-openai 清单测试钉住 `azure_deployment` 的建议。
+- e2e：AC42（Codex 账号经核心转换服务 OpenAI 生图）。
 
-## 122. 账号测试按绑定的协议测（2026-11-19，所有者同意“测试模型的时候就能根据模型协议的绑定去调用对应的协议进行深度测试”；迁移 0115；清单加端点字段 `test`；插件协议仍是 2、Host API 仍是 10；设计见 [DESIGN-2026-11-18-CODEX-IMAGES.md](DESIGN-2026-11-18-CODEX-IMAGES.md) 3.11；同一设计里 Codex 账号经适配服务生图的部分见 §121）
+## 122. 账号测试按绑定的协议测（2026-11-19，所有者同意“测试模型的时候就能根据模型协议的绑定去调用对应的协议进行深度测试”；迁移 0115；清单加端点字段 `test`；当时是插件协议 2，协议 3 起候选协议按声明与转换区分、回答由插件写的类型走真实请求的路；设计见 [DESIGN-2026-11-18-CODEX-IMAGES.md](DESIGN-2026-11-18-CODEX-IMAGES.md) 3.11；同一设计里 Codex 账号经转换服务生图的部分见 §121）
 
 此前 `POST /accounts/:id/test` 已把账号对被测模型开放的协议交给插件（§15.9 的 `protocols`），但预设各只有一个测试请求：只绑了 Responses、Embeddings 或生图协议的模型被拿去测 chat，误报不可用。本节补齐测试请求，并规定哪些协议可以拿来测、按什么顺序。
 
@@ -8811,7 +8874,8 @@ ALTER TABLE usage_logs
 
 ### 122.2 核心：交给插件的协议（`server/internal/account/testreq.go`）
 
-- 候选协议照 §15.9：账号在本平台上原生（`via: native`）开放的协议，按类型 `platforms` 与平台端点的声明顺序，去掉 WebSocket 与计数协议；另外去掉 `test: never` 的协议，请求没带 `model` 时再去掉 `test: explicit` 的协议。同一协议有几个端点时，任一端点这样标就算。经适配（`via: adapted`，§121.1）的协议排在原生之后纳入，由插件自己组那个协议经转换后的请求（codex 的生图测试，122.3）；跨平台转换的协议不纳入：测试请求不经网关的转换层。
+- 候选协议取自账号的 `served_protocols`（§110.7），所以只有账号开放了的协议：先是声明协议（`via: native`），按类型 `platforms` 与平台端点的声明顺序；然后是**类型所声明平台上**的转换协议（例如 codex 账号开放的 `openai.chat`、`openai.images`），由插件自己组那个协议经转换后的请求（codex 的生图测试，122.3）。类型没有声明的平台上的转换协议不纳入：测试请求不经网关的转换层。去掉 WebSocket 与计数协议，去掉 `test: never` 的协议，请求没带 `model` 时再去掉 `test: explicit` 的协议；同一协议有几个端点时，任一端点这样标就算。
+- 列表第一个协议是声明协议、且类型对它声明 `answer: "plugin"` 时，测试不调 `BuildTestRequest`：核心写一个最小请求交给插件回答，走与真实请求相同的 `ExecuteStream`（§151.7，`account/testanswer.go`）。
 - 测某个模型（调用方给的，或下一条选出的，映射之前）时只留账号协议绑定里服务它的协议（`ProtocolRules.Serves`）；这个模型在 `model_protocols` 里有条目（按名字，否则“其他模型”的条目）时，按**条目里写的协议顺序**排（`ProtocolRules.ModelProtocols`），否则按上一条的顺序。所以要测一个生图模型，管理员把它限定到生图协议，带它的名字测（单独测试、测试所选、测试全部都带）时列表第一个就是 `openai.images`。带名字测一个**没有**在 `model_protocols` 里限定协议的生图模型时，会按端点顺序用排在前面的协议（通常是对话）去测；要测生图，必须先把它限定到生图协议。
 - 被测模型（调用方给的）没有剩下任何可测的协议时（例如只开了 `never` 的编辑图片，或绑的协议账号没有开放），核心**不调用插件、不发上游**，回 400 `no_testable_protocol`（“这个模型在这个账号上没有可测试的协议”，`details.model`），`last_test` 记为失败、`error_source` 为 `gateway`。不会退回插件的默认测试请求：拿对话请求测一个生图模型，成败都说明不了问题。
 - 没带 `model` 时的默认模型：候选模型照 §15.9（账号模型列表，没有列表时是映射里的请求模型按字典序），取第一个**去掉上面这些协议后仍有协议可测**的。例如列表第一个模型只开了生图协议，批量测试就跳过它测下一个。有候选模型而都没有可测协议时，同样回 400 `no_testable_protocol`（`details.model` 为空串）；只有模型列表与映射都为空时，才交空模型和全部候选协议，由插件选默认模型（§15.9）；这时候选协议也为空（账号只开放了 `explicit`、`never` 的协议），同样回 400 `no_testable_protocol`，不交给插件的默认测试。
@@ -8831,7 +8895,7 @@ ALTER TABLE usage_logs
 
 - 没有测试请求的协议（`openai.images_edit` 等）跳过，看下一个；列表不空而都没有测试请求时回 `FailedPrecondition`，**不退回** `Type.Test`；只有空列表（没有偏好）才用 `Type.Test`。
 - 合并多份预设的中转站类型（`standard.Merge`，newapi、sub2api 插件）收集各份的全部测试；azure-openai 只保留它有路由的协议的测试（它不服务 Responses 时不会用 Responses 的测试）。
-- 自己写 `BuildTestRequest` 的插件不受影响。codex 取 `protocols` 里第一个 `openai.responses`、`openai.chat`（经适配，测它转成的 Responses）或 `openai.images`（经适配）：前两者发流式 Responses `ping`；`openai.images` 按 §121.2 的形状组一个最小生图请求——顶层驱动模型 `ImageChatModel`（与清单 `adapted` 里写的同一个）、`tools: [{"type":"image_generation","model":m,"output_format":"png","quality":"low"}]`、强制工具、一条用户消息（Codex 后端要求 `input` 是数组），`usage_protocol` 报 `openai.responses`。列表为空时（没有偏好）发 `ping`；列表不空而没有这三个协议时回 `FailedPrecondition`，与 `standard` 库相同。
+- 自己写 `BuildTestRequest` 的插件不受影响。codex 取 `protocols` 里第一个 `openai.responses`、`openai.chat`（经转换，测它转成的 Responses）或 `openai.images`（经转换）：前两者发流式 Responses `ping`；`openai.images` 按 §121.2 的形状组一个最小生图请求——顶层驱动模型 `ImageChatModel`（与清单 `conversionOptions` 里写的同一个）、`tools: [{"type":"image_generation","model":m,"output_format":"png","quality":"low"}]`、强制工具、一条用户消息（Codex 后端要求 `input` 是数组），`usage_protocol` 报 `openai.responses`。列表为空时（没有偏好）发 `ping`；列表不空而没有这三个协议时回 `FailedPrecondition`，与 `standard` 库相同。
 
 ### 122.4 结果与最近一次测试
 
@@ -9549,7 +9613,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 ### 138.2 规则
 
-- 范围：上游协议是 `openai.responses` 的 HTTP 流式回答（客户端要流式；`streamAnswerEvents` 按上游协议登记，现在只有它），不论哪个插件、入站是 Responses 还是经适配的 Chat Completions。只流式上游的非流式请求（§83）、WebSocket 轮次（§35）不在此列。
+- 范围：上游协议是 `openai.responses` 的 HTTP 流式回答（客户端要流式；`streamAnswerEvents` 按上游协议登记，现在只有它），不论哪个插件、入站是 Responses 还是经转换的 Chat Completions。只流式上游的非流式请求（§83）、WebSocket 轮次（§35）不在此列。
 - 扣住到回答开始：`openai.responses` 的回答开始于第一个 `response.` 开头、又不是回答前事件（`response.created`、`response.in_progress`、`response.queued`、`response.metadata`）的事件，通常是 `response.output_item.added`；不标准的上游直接发 `response.output_text.delta` 或以 `response.done` 结束也照样放行。不以 `response.` 开头的事件（`keepalive`、上游自加的通知）、注释、空块都算回答前，一起扣住，所以上游以后加的通知不会让扣住提前结束。规则在 `streamHeads`（按上游协议登记的事件族加回答前事件）。读过的字节原样（逐字节）补在剩下的流前面交给 `forward`。最初的实现（核心 0.1.314）只扣 `response.created`、`response.in_progress`，真实上游在错误前还发 `keepalive`、`response.metadata`，于是照样提前提交，0.1.315 改成现在的判定；正常请求的客户端只是晚收到开头的几个事件。扣住期间客户端连响应头也收不到，有首字节超时的下游要留意。使用记录的 `first_token_ms` 与观察 `FirstStreamEvent` 在 `forward` 里记，回放是瞬间的，所以记的是回答开始的时间（以前是 `response.created`）。
 - 在这之前收到错误事件（`error`、无名的 `{"error":…}` 块，与 `usagerules.ErrorEvent` 同一个判定，或 `response.failed`）：按上游返回 HTTP **500** 处理，不看事件里的 `status`、`code`（所有者定：先一律 500，看日志再细分）。错误体是 `{"error": <事件的错误对象>}`，事件没有错误对象时（平铺的 Responses `error` 事件）取顶层的 `type`、`code`、`message`、`param`（与 §83 的 `streamOnlyError` 同一份转换），交给 `upstreamFailure`：插件 `ClassifyError`，故障策略决定重试、换号或返回；返回时客户端收到 500 和这个错误体，使用记录的错误信息照旧取错误体的 `message`。
 - 在这之前流断了或结束了（`upstream stream ended before any content`）：按传输错误处理（状态 0，插件分类，客户端默认 502），与 §83 只流式上游读不完时一样，故障策略可以重放（上游已收下请求，若其实还在生成会多耗一次额度）；客户端离开时按取消处理（扣住前已 `drain.arm()`，断开策略与转发时相同）。
@@ -10022,7 +10086,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 范围：经 IR 的转换路由（`convert.Replier`），不论上游协议；任务提交端点不扣。过渡转换器没有 IR 事件，不在这里扣（它们读的 Responses 流由 §138 的 `holdStreamHead` 扣）。
 - 流式：用一个只读的探针 Reader 读回答的开头并留住字节，直到出现内容。出现内容后把字节放回，`forward` 用自己的 Reader 和 Writer 从头读。内容之前出现 `DeltaError`、或流在内容之前结束，就是这次尝试的上游错误回答。
 - 非流式：整个回答读完后先得到 IR 事件；有 `DeltaError`（不论是否可重试）就是上游错误回答，否则由 Writer 写出，结果留给 `forwardJSONConverted`，不转换第二次。
-- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由类型反推（`errorTypeStatus`）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
+- 错误回答的状态和正文（`failedAnswer`）：可重试失败为 502，其余保留上游的状态和 `type`。流内错误事件不带状态码（Anthropic、OpenAI 都是这样）时，状态由 `canon.ErrorStatus` 一张表给出（§151.8）：`overloaded_error` 529、`rate_limit_error`/`rate_limit_exceeded`/`insufficient_quota` 429、`invalid_request_error` 400（按 2026-11-19 的决定不换号；错误码指向账号而不是请求时，即 `invalid_api_key`、`account_deactivated`、`invalid_organization`、`organization_deactivated`、`unsupported_country_region_territory`，是 502 并换号）、`authentication_error` 401、`permission_error` 403、`not_found_error` 404、`api_error`/`server_error` 500，Google 状态名同理；类型不认识时为 500。正文按**上游端点的 `errorFormat`** 写：Gemini `{"error":{code,message,status}}`（可重试为 `UNAVAILABLE`），Anthropic `{"type":"error","error":{type,message}}`（可重试为 `overloaded_error`），OpenAI `{"error":{message,type,code,param}}`。它经 `upstreamFailure` 交给插件分类，故障策略决定换号还是返回；返回给客户端时按 §147.4 渲染。
 - 行为变化：上游不是 Gemini 的转换路由（例如 OpenAI 客户端经 Anthropic 账号）以前在 200 之后才在流里报错，现在内容之前的错误事件或断流会换号；非流式回答里上游的非可重试错误以前回 502 `upstream response could not be converted`，现在按上游错误回答处理。
 
 ### 147.4 上游 HTTP 错误按客户端格式渲染（§14 的更新）
@@ -10166,12 +10230,13 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 - 审查有新增的高风险项时（判断同核心的 `newHighRisks`，§148.4），`--approve` 要同时带 `--ack-answer-risk`，否则在调用 `upload` 之前报错。带了以后由核心校验 `plugin:grant:high`：403 `answer_risk_forbidden` 原样打印，连同 `details.permission` 和 `details.risks`。
 - `--replace-converter <protocol>:inbound`（可重复）对应 `converter_choices["<protocol>/inbound"] = "replace"`；只有入站侧可以替换，别的写法在调用核心之前报错。不带时全部保留现有。
 - `--confirm-builtin` 对应 `confirm_builtin: true`，替换内置协议的转换器时需要；不带时核心保留内置的并在响应 `warnings` 里给 `builtin_replace_unconfirmed`，工具原样打印。单独给 `--confirm-builtin`（没有 `--replace-converter`）报错。
+- `--grant`、`--ack-answer-risk` 只说明“怎么批准”，不带 `--approve` 时报错（`<参数> says how to approve the install; without --approve nothing is installed`，两个都给时两个都列出），在调用核心之前；否则只审查的一次运行会让人以为权限已授出、风险已确认。
 - 二次验证（§80.2）：带 `consent` 的上传要 `plugin.grant` 的 proof。收到 403 `verification_required` 时，工具用 `--verify-code`（`method: "totp"`）或环境变量 `SUB2API_PASSWORD`（`method: "password"`，只在用户没有强因素时可用）调 `POST /me/verify`，带 `X-Verify-Proof` 重发一次；两者都没给时报错并说明。
-- 核心的错误原样给出：`code: message`，有 `details.permission`、`details.risks`、`details.fields` 时各占一行（`permission: …`、`risks: …`、`字段: 说明`）。
+- 核心的错误原样给出：`code: message`，有 `details.permission`、`details.risks`、`details.host_permissions`、`details.fields` 时各占一行（`permission: …`、`risks: …`、`host_permissions: …`、`字段: 说明`）。授出宿主权限缺少对应的 `plugin:grant:*` 时核心回 403 `permission_denied`，`details` 是 `{permission, host_permissions}`：缺的控制台权限，和要靠它授出的宿主权限。
 
 ### 149.6 测试
 
-工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误；撤销过的宿主权限默认不授出、`--grant` 授出、必需的被撤销时报错；缺 `--ack-answer-risk` 报错、核心 403 `answer_risk_forbidden` 原样打印）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
+工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误；撤销过的宿主权限默认不授出、`--grant` 授出、必需的被撤销时报错；缺 `--ack-answer-risk` 报错、核心 403 `answer_risk_forbidden` 原样打印；`--grant`、`--ack-answer-risk` 不带 `--approve` 报错且不调核心；`permission_denied` 打印 `host_permissions`）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
 
 ## 150. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
 
@@ -10297,7 +10362,21 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 151.8 一并改动的错误状态与错误体
 
-- `canon.ErrorStatus` 是流内错误 → HTTP 状态的唯一一张表（网关的 `errorTypeStatus` 并入）：`Retryable` 502；错误自带状态时用它；账号类错误码（`canon.AccountErrorCode`：`invalid_api_key`、`account_deactivated` 等）502（换号）；`overloaded_error` 529；`rate_limit_error`、`rate_limit_exceeded`、`insufficient_quota`、`RESOURCE_EXHAUSTED` 429；`invalid_request_error`、`FAILED_PRECONDITION` 等 400；认不出的类型 500（此前部分路径是 502 或 503）。
+- `canon.ErrorStatus`（`sdk/irconv/canon/error_body.go`）是“没有可用状态码的上游错误 → HTTP 状态”的唯一一张表（网关原来的 `errorTypeStatus` 并入），流内错误事件、插件 `failed` 没给状态时都用它。按顺序：
+
+  | 条件 | 状态 |
+  |---|---|
+  | 可重试的失败（`Retryable`） | 502（换号） |
+  | 错误自带 400–599 的状态 | 用它 |
+  | 错误码指向账号（`canon.AccountErrorCode`：`invalid_api_key`、`account_deactivated`、`invalid_organization`、`organization_deactivated`、`unsupported_country_region_territory`） | 502（换号） |
+  | `overloaded_error` | 529 |
+  | `rate_limit_error`、`rate_limit_exceeded`、`insufficient_quota`、`RESOURCE_EXHAUSTED` | 429 |
+  | `invalid_request_error`、`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` | 400 |
+  | `authentication_error`、`invalid_api_key`（作类型）、`UNAUTHENTICATED` | 401 |
+  | `billing_error` 402；`permission_error`、`PERMISSION_DENIED` 403；`not_found_error`、`NOT_FOUND` 404；`request_too_large` 413 | 如左 |
+  | `api_error`、`server_error`、`INTERNAL` | 500 |
+  | `UNAVAILABLE` 503；`timeout_error`、`DEADLINE_EXCEEDED` 504 | 如左 |
+  | 认不出的类型 | 500（此前部分路径是 502 或 503） |
 - `UpstreamError.Code`（`canon`、`irconv`、线格式 `irwire`）：上游给的非数字错误码，写 OpenAI 形状的错误体时进 `error.code`。`irwire.ErrorClass` 给出线格式的错误类别。
 - 经转换的流中断时，日志 `gateway: response interrupted` 的 `reason` 写真实原因（`idle_timeout`、`relay_timeout`、`plugin`、`upstream`），客户端已离开或超时切断的流不再记成 “upstream stream ended unexpectedly”。
 - 只流式上游一个事件都没有就结束时，不再打空的 “upstream stream error event” 日志。

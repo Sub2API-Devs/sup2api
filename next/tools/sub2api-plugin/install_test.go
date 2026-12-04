@@ -297,6 +297,31 @@ func TestInstallErrors(t *testing.T) {
 	if code, _, errs := core.install(t); code == 0 || !strings.Contains(errs, envAccessKey+" is not set") || len(core.calls) != 0 {
 		t.Fatalf("no access key: exit %d, calls %v\n%s", code, core.calls, errs)
 	}
+	// The flags that say how to approve are refused without --approve,
+	// before the core is asked anything.
+	t.Setenv(envAccessKey, "sak_test")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--grant", "kv"}, "--grant says how to approve the install"},
+		{[]string{"--ack-answer-risk"}, "--ack-answer-risk says how to approve the install"},
+		{[]string{"--ack-answer-risk", "--grant", "kv"}, "--grant and --ack-answer-risk say how to approve the install"},
+	} {
+		core = &fakeCore{}
+		if code, out, errs := core.install(t, c.args...); code == 0 || out != "" || !strings.Contains(errs, c.want) || len(core.calls) != 0 {
+			t.Fatalf("%v without --approve: exit %d, calls %v\n%s", c.args, code, core.calls, errs)
+		}
+	}
+	// A grant the operator may not give names the permission it takes and
+	// the host permissions it is for.
+	denied := &apiError{Code: "permission_denied", Message: "granting [net] requires plugin:grant:high"}
+	if err := json.Unmarshal([]byte(`{"permission": "plugin:grant:high", "host_permissions": ["net", "exec"]}`), &denied.Details); err != nil {
+		t.Fatal(err)
+	}
+	if got := denied.Error(); got != "permission_denied: granting [net] requires plugin:grant:high\n  permission: plugin:grant:high\n  host_permissions: net, exec" {
+		t.Fatalf("apiError = %q", got)
+	}
 	e := &apiError{Code: "invalid_argument", Message: "converter_choices do not match the converters the version declares"}
 	if err := json.Unmarshal([]byte(`{"fields": [{"field": "converter_choices.acme.talk/inbound", "code": "unknown", "message": "the version declares no such converter"}]}`), &e.Details); err != nil {
 		t.Fatal(err)

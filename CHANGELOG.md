@@ -8,6 +8,19 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 插件协议 3：账号插件只声明协议，转换由账号开放；文档按实现改写（讨论串 #25 T5、T6、T9、T12、T14；迁移 0128、0130；**停机升级**，核心与全部插件一起换；CONTRACTS §83.3、§110、§112.18、§121）
+
+这一条汇总协议 3 对运营方和插件作者可见的变化，各部分的细节在下面各节。
+
+- **插件线协议升到 3，Host API 11，第一个核心版本 0.2.0**。第一方插件全部重新构建（`hostCompat: ">=0.2.0 <0.3.0"`）；按协议 2 构建的包在上传、安装、加载时以统一提示被拒。第三方平台插件要用新 SDK 重新构建，迁移对照见 `next/docs/PLUGIN-DEVELOPMENT.md` 第 13 节。
+- **清单变化**：账号平台条目必须写 `answer`（`passthrough`：上游回答就是声明协议；`plugin`：插件把回答写成声明协议）。`adapted`、`adaptOptions` 删除，改为账号类型上的 `suggestedProtocols`（建议新账号开放的转换协议）和 `conversionOptions`（转换选项，目前只有 `model`）。插件可以在 `converters` 里提供协议转换器。
+- **行为变化：账号类型没有声明的协议一律要在账号上开放**，同平台也不例外。账号多了 `extra_protocols`（“额外开放协议”），对账号的所有模型开放一个转换协议；被“模型的协议限定”条目覆盖的模型只看条目。此前 codex 账号默认服务 `/v1/chat/completions` 和两个生图端点、Azure 经典部署账号默认服务 `/v1/responses`，现在都要账号勾选。
+- **存量账号不受影响**：迁移 0130 把这两类账号原来默认开放的协议写进 `extra_protocols`，每个账号升级后服务的模型和协议与升级前相同。升级前跑 `next/deploy/rollback/extra-protocols-precheck.sql`，按 `extra-protocols-release.md` 处理它列出的两类情况（被清空的模型条目、别的插件里用过 `adapted` 的类型）；回滚用 `extra-protocols-rollback.sql`。
+- **行为变化：经接口创建账号不带 `extra_protocols` 就不开任何转换**。清单的建议只在控制台新建账号时作为默认勾选；仓库外的批量建号工具要显式带这个字段。
+- **行为变化：没写驱动模型的类型收到生图请求，从 400 `unsupported_conversion` 改为 404 `not_found`**。生图转换（`openai.images`、`openai.images_edit` → Responses）需要账号类型在 `conversionOptions[协议].model` 里写驱动模型；没写时这个协议在账号上不可勾选、网关不建路由，组里没有别的账号能服务时按“没有账号服务这个端点”回 404。第一方的 codex 两个类型都写了，不受影响。
+- **打包工具 `sub2api-plugin install`**：`--grant`、`--ack-answer-risk` 不带 `--approve` 时报错（此前被静默忽略，只做审查）；核心以 `permission_denied` 拒绝授出宿主权限时，多打印一行 `host_permissions: …`，写明是哪些宿主权限缺对应的 `plugin:grant:*`。
+- **文档**：CONTRACTS §83.3、§109、§110、§112（新增 112.18 汇总）、§121、§122 按协议 3 改写；CONVERT-MATRIX §3（事件级接口改名 `eventReader` / `eventWriter`）、§5.1（选路不再区分同平台与跨平台）；`PLUGIN-CODEX.md` 新增第 35 节（0.4.0）；`AGENTS.md` 的“最近的大改动”补上 §147–§153。
+
 #### 修复：Gemini 数组分帧的流被切断时数组没有闭合（讨论串 #25；无迁移）
 
 - 经转换的流式回答在中途被切断（上游断开、流空闲超时）时，Gemini 客户端用数组分帧（`streamGenerateContent` 不带 `alt=sse`）收到的响应体，在错误元素之后现在会闭合数组，仍是合法 JSON。此前只在上游正常结束时闭合，被切断时错误元素之后缺 `]`。
