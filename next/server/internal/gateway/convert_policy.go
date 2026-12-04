@@ -162,7 +162,10 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
 		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
-			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, Headers: c.c.Request.Header, ClientEndpoint: c.ep.ID}
+			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, ClientEndpoint: c.ep.ID}
+		if c.c != nil && c.c.Request != nil {
+			c.conversion.opts.Headers = c.c.Request.Header
+		}
 	}
 	return *c.conversion.opts
 }
