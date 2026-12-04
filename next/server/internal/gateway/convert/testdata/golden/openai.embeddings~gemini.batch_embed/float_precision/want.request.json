@@ -1,0 +1,14 @@
+{
+  "requests": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "x"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    }
+  ]
+}

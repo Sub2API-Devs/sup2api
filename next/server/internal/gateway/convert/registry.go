@@ -23,12 +23,24 @@ type pair struct{ from, to string }
 type side[T any] struct {
 	impl T
 	Provider
-	api string
+	api  string
+	task canon.Task
+	// caps are what an inbound side needs, what an outbound side offers.
+	caps []string
+}
+
+// pairs reports whether an inbound side converts to an outbound side: the
+// same task, every capability the inbound side needs offered, and not two
+// protocols of one API.
+func pairs(in side[Inbound], out side[Outbound]) bool {
+	return in.api != out.api && in.task == out.task && !slices.ContainsFunc(in.caps, func(c string) bool { return !slices.Contains(out.caps, c) })
 }
 
 // Registry holds the two sides of every protocol that converts, and the
 // transition converters. A client protocol with an inbound side converts
-// to an upstream protocol with an outbound side, whoever provides either;
+// to an upstream protocol with an outbound side of the same task offering
+// what the inbound side needs (Unit.Task, Needs, Offers), whoever provides
+// either;
 // a transition converter serves its own pair in their place. A Registry
 // does not change once built. The zero value and a nil *Registry are empty
 // registries. Registry implements core.ProtocolConverters.
@@ -94,7 +106,7 @@ func newRegistry(units []Unit) (*Registry, error) {
 	for from, in := range r.in {
 		for to, out := range r.out {
 			k := pair{from, to}
-			if _, legacy := r.pairs[k]; legacy || in.api == out.api {
+			if _, legacy := r.pairs[k]; legacy || !pairs(in, out) {
 				continue
 			}
 			r.pairs[k] = &pairConverter{from: from, to: to, grade: pairGrade(in.Provider, out.Provider), in: in.impl, out: out.impl}
@@ -145,14 +157,14 @@ func (r *Registry) addSides(u Unit) error {
 			return fmt.Errorf("%w: %s inbound", ErrDuplicate, u.Protocol)
 		}
 		p.Side = SideInbound
-		r.in[u.Protocol] = side[Inbound]{u.Inbound, p, api}
+		r.in[u.Protocol] = side[Inbound]{u.Inbound, p, api, u.Task, u.Needs}
 	}
 	if u.Outbound != nil {
 		if _, ok := r.out[u.Protocol]; ok {
 			return fmt.Errorf("%w: %s outbound", ErrDuplicate, u.Protocol)
 		}
 		p.Side = SideOutbound
-		r.out[u.Protocol] = side[Outbound]{u.Outbound, p, api}
+		r.out[u.Protocol] = side[Outbound]{u.Outbound, p, api, u.Task, u.Offers}
 	}
 	return nil
 }

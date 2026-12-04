@@ -21,20 +21,25 @@ type ProtocolInfo struct {
 	// (gemini.generate and gemini.stream_generate are one API in two
 	// stream modes); protocols of one API are no conversion.
 	API string
+	// Task is what the protocol's requests ask for: a reply, embeddings, a
+	// count. Sides only convert within one task.
+	Task canon.Task
+	// InboundOnly: the protocol has no outbound side (gemini.embed: an
+	// embedding request to Gemini goes to batchEmbedContents).
+	InboundOnly bool
 }
 
 // Protocols lists the built-in protocols, by name.
 func Protocols() []ProtocolInfo {
 	var out []ProtocolInfo
 	for _, p := range canon.Builtins() {
-		out = append(out, ProtocolInfo{Name: p.Name, Family: canon.PlatformOf(p.Name), API: p.API})
+		out = append(out, ProtocolInfo{Name: p.Name, Family: canon.PlatformOf(p.Name), API: p.API, Task: p.Task, InboundOnly: p.Outbound == nil})
 	}
 	return out
 }
 
-// BuiltinInbound returns the inbound side of a built-in protocol:
-// "openai.chat", "openai.responses", "anthropic.messages",
-// "gemini.generate" or "gemini.stream_generate".
+// BuiltinInbound returns the inbound side of a built-in protocol
+// (Protocols).
 func BuiltinInbound(protocol string) (Inbound, bool) {
 	p, ok := canon.Builtin(protocol)
 	if !ok {
@@ -43,10 +48,11 @@ func BuiltinInbound(protocol string) (Inbound, bool) {
 	return inbound{p.Inbound}, true
 }
 
-// BuiltinOutbound returns the outbound side of a built-in protocol.
+// BuiltinOutbound returns the outbound side of a built-in protocol; false
+// for one that has none.
 func BuiltinOutbound(protocol string) (Outbound, bool) {
 	p, ok := canon.Builtin(protocol)
-	if !ok {
+	if !ok || p.Outbound == nil {
 		return nil, false
 	}
 	return outbound{p.Outbound}, true
