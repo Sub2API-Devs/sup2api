@@ -150,7 +150,7 @@ type ImageSpec struct {
 	N int64
 	// Size is "<width>x<height>" or a word (auto); AspectRatio a ratio
 	// ("16:9").
-	Size, AspectRatio string
+	Size, AspectRatio   string
 	Quality, Background string
 	// Format is the image's file format (png, jpeg, webp); Compression its
 	// compression level in percent.
