@@ -13,8 +13,9 @@
 - 账号开放 `openai.embeddings` 后，Gemini 账号可以接 `/v1/embeddings`；开放 `gemini.embed`、`gemini.batch_embed` 后，OpenAI 账号可以接 `:embedContent`、`:batchEmbedContents`。
 - 发往 Gemini 的嵌入请求一律走 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。`dimensions` 与 `outputDimensionality` 互转。`encoding_format: base64` 由网关按客户端要求写回。向量按 float32 最短十进制写出。
 - 一条 Gemini content 含多段文本时，转到 OpenAI 用换行连成一条输入，输入数和向量数一一对应。
-- 无法转换的请求回 400 `unsupported_conversion`，不会请求上游。包括 token id 数组形式的 `input` 和 Gemini 的非文本部件。
-- 有损字段记为 `other` 损失，按转换设置处理：OpenAI 的 `user`，Gemini 的 `taskType`、`title`，批量里与第一条不同的选项。
+- 无法转换的请求回 400 `unsupported_conversion`，不会请求上游。包括 token id 数组形式的 `input`、Gemini 的非文本部件，以及批量里各条 `outputDimensionality` 不一致（含部分缺省）的请求。
+- 上游回答的向量条数与输入条数不符，或向量格式不对（含 `null`），按可重试的上游错误处理。
+- 有损字段记为 `other` 损失，按转换设置处理：OpenAI 的 `user`，Gemini 的 `taskType`、`title`，批量里与第一条不同的 `taskType`。
 - 用量按上游协议读（OpenAI `usage.prompt_tokens`，Gemini `usageMetadata.promptTokenCount`）。上游没给时，OpenAI 客户端看到的 `prompt_tokens` 是 0。
 
 #### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段（讨论串 #26 A0；CONVERT-MATRIX §3）

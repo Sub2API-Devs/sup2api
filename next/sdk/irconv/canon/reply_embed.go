@@ -67,7 +67,7 @@ func readOpenAIEmbed(body []byte) (*Msg, error) {
 	for i, d := range r.Data {
 		v, err := decodeVector(d.Embedding)
 		if err != nil {
-			return nil, cfail(jpos("response.data", i)+".embedding", err.Error())
+			return nil, &UpstreamError{Message: fmt.Sprintf("upstream embedding %s: %v", jpos("data", i), err), Retryable: true}
 		}
 		m.Blocks = append(m.Blocks, Block{Kind: BlockEmbedding, Vector: v, Src: jpos("data", i)})
 	}
@@ -79,6 +79,10 @@ func readOpenAIEmbed(body []byte) (*Msg, error) {
 
 // decodeVector reads a list of numbers or base64 float32s.
 func decodeVector(raw json.RawMessage) ([]float32, error) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		// Missing or null: no vector at all, not an empty one.
+		return nil, errors.New("expected a list of numbers")
+	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		b, err := base64.StdEncoding.DecodeString(s)
@@ -92,7 +96,7 @@ func decodeVector(raw json.RawMessage) ([]float32, error) {
 		return v, nil
 	}
 	var v []float32
-	if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+	if json.Unmarshal(raw, &v) != nil || v == nil {
 		return nil, errors.New("expected a list of numbers")
 	}
 	return v, nil
@@ -125,6 +129,9 @@ func readGeminiBatchEmbed(body []byte) (*Msg, error) {
 	}
 	m := &Msg{Usage: r.Usage.usage()}
 	for i, e := range r.Embeddings {
+		if e.Values == nil {
+			return nil, &UpstreamError{Message: fmt.Sprintf("upstream embedding %s: expected a list of numbers", jpos("embeddings", i)), Retryable: true}
+		}
 		m.Blocks = append(m.Blocks, Block{Kind: BlockEmbedding, Vector: e.Values, Src: jpos("embeddings", i)})
 	}
 	return m, nil
@@ -155,6 +162,11 @@ func (w *embedWriter) JSON(m *Msg) ([]byte, error) {
 			continue
 		}
 		vectors = append(vectors, b.Vector)
+	}
+	if w.opts.inputs > 0 && len(vectors) != w.opts.inputs {
+		// The vectors answer the inputs by position: with one missing or
+		// one too many, none can be matched to its input.
+		return nil, &UpstreamError{Message: fmt.Sprintf("upstream answered %d embeddings for %d inputs", len(vectors), w.opts.inputs), Retryable: true}
 	}
 	return w.write(w, m, vectors)
 }

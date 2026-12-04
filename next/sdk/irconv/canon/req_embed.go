@@ -189,8 +189,9 @@ func parseGeminiEmbed(in ParseInput, l *losses) (*Request, error) {
 }
 
 // parseGeminiBatchEmbed reads a batchEmbedContents request: its requests,
-// one input each. The options of IR v1 are one for all inputs: those of the
-// first request that gives one, a later request's other value is lost.
+// one input each. The options of IR v1 are one for all inputs: taskType is
+// the first request's that gives one (a later other value is lost); every
+// request must ask for the same outputDimensionality.
 func parseGeminiBatchEmbed(in ParseInput, l *losses) (*Request, error) {
 	o, err := decodeJObject(in.Body, "request")
 	if err != nil {
@@ -264,17 +265,20 @@ func (r *geminiEmbedReq) read(o jobject, prefix string) error {
 			r.l.add(LossOther, prefix+"taskType")
 		}
 	}
+	var d int64
 	if v, ok := o["outputDimensionality"]; ok {
-		d, err := jint(v, prefix+"outputDimensionality", 1, 1<<31-1)
-		if err != nil {
+		if d, err = jint(v, prefix+"outputDimensionality", 1, 1<<31-1); err != nil {
 			return err
 		}
-		switch {
-		case e.Dimensions == 0:
-			e.Dimensions = d
-		case d != e.Dimensions:
-			r.l.add(LossOther, prefix+"outputDimensionality")
-		}
+	}
+	switch {
+	case n == 0:
+		e.Dimensions = d
+	case d != e.Dimensions:
+		// One request of the other protocols has one dimensions: vectors of
+		// different sizes (or of the default size beside a given one)
+		// cannot be asked for at once.
+		return cfail(prefix+"outputDimensionality", "every request must ask for the same outputDimensionality")
 	}
 	if v, ok := o["title"]; ok {
 		s, err := jstr(v, prefix+"title")
