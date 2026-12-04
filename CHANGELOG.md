@@ -33,7 +33,7 @@
 #### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
 
 - **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
-- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时以“全部批准”安装（版本被批准，不启用）。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
+- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时批准安装（版本被批准，不启用）。批准行为与控制台一致：被管理员撤销过的宿主权限默认不授出，要用 `--grant <id>` 显式授出；审查里有新增的高风险项（插件负责回答或带转换器）时要同时带 `--ack-answer-risk`，且访问密钥要有 `plugin:grant:high`。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
 - **旧契约提示**：账号平台条目写了 `adapted`、`adaptOptions` 或缺 `answer` 的清单，工具给统一的“需用新 SDK 重建”提示，并在其后列出具体字段。
 - `pack`、`validate` 打印清单检查的告警（如 `converter_duplicate`：转换器的协议不归本插件，要管理员选择后才生效），不因此失败。
 - `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。

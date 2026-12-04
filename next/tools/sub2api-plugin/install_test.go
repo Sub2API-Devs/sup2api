@@ -20,6 +20,10 @@ type fakeCore struct {
 	stepUp bool
 	// warnings are the install's answer.
 	warnings []converterWarning
+	// review replaces fakeReview.
+	review string
+	// refuse is the error body the install is answered with (403).
+	refuse string
 
 	calls    []string          // "METHOD path" in order
 	consent  json.RawMessage   // multipart field "consent" of the install
@@ -45,7 +49,7 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/v1/plugins/review-upload":
 		f.readPackage(r)
-		io.WriteString(w, `{"data": `+fakeReview+`}`)
+		io.WriteString(w, `{"data": `+f.reviewJSON()+`}`)
 	case "/api/v1/me/verify":
 		if err := json.NewDecoder(r.Body).Decode(&f.verify); err != nil {
 			f.t.Error(err)
@@ -59,12 +63,40 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.proof, f.consent = r.Header.Get("X-Verify-Proof"), json.RawMessage(r.FormValue("consent"))
+		if f.refuse != "" {
+			f.fail(w, http.StatusForbidden, f.refuse)
+			return
+		}
 		warnings, _ := json.Marshal(append([]converterWarning{}, f.warnings...))
-		io.WriteString(w, `{"data": {"review": `+fakeReview+`, "consent": {"status": "approved"}, "warnings": `+string(warnings)+`}}`)
+		io.WriteString(w, `{"data": {"review": `+f.reviewJSON()+`, "consent": {"status": "approved"}, "warnings": `+string(warnings)+`}}`)
 	default:
 		f.fail(w, http.StatusNotFound, `{"code": "not_found", "message": "no such route"}`)
 	}
 }
+
+func (f *fakeCore) reviewJSON() string {
+	if f.review != "" {
+		return f.review
+	}
+	return fakeReview
+}
+
+// revokedReview asks for a revoked optional permission (kv), a revoked
+// required one (net) and one never revoked.
+const revokedReview = `{
+  "plugin_key": "_acme__codec", "version": "1.2.0", "trust": "verified", "signature_status": "valid", "package_sha256": "abc123",
+  "host_permissions": [
+    {"id": "kv", "risk": "low", "scope": null, "optional": true, "revoked": true},
+    {"id": "net", "risk": "high", "scope": {"hosts": ["api.acme.test"]}, "optional": false, "revoked": true},
+    {"id": "events.subscribe", "risk": "low", "scope": null, "optional": false, "revoked": false}]
+}`
+
+// riskyReview brings a high risk the replaced version does not have.
+const riskyReview = `{
+  "plugin_key": "_acme__codec", "version": "1.2.0", "trust": "verified", "signature_status": "valid", "package_sha256": "abc123",
+  "host_permissions": [],
+  "risks": [{"code": "converter", "level": "high", "new": true, "message": "converts the answers clients receive"}]
+}`
 
 func (f *fakeCore) fail(w http.ResponseWriter, status int, body string) {
 	w.WriteHeader(status)
@@ -281,4 +313,83 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A host permission an administrator revoked is not granted by --approve,
+// as the console leaves it unticked: an optional one is denied, a required
+// one stops the install before the core is called. --grant names the ones
+// to grant again. The review marks them.
+func TestInstallRevokedHostPermissions(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{review: revokedReview}
+	if code, _, errs := core.install(t); code != 0 || !strings.Contains(errs, "host permission kv (low; revoked: granted again only with --grant kv)") ||
+		!strings.Contains(errs, "host permission events.subscribe (low)\n") {
+		t.Fatalf("review: exit %d\n%s", code, errs)
+	}
+
+	core = &fakeCore{review: revokedReview}
+	code, _, errs := core.install(t, "--approve", "--grant", "net")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	want := `{"grants":[{"permission":"net","scope":{"hosts":["api.acme.test"]}},{"permission":"events.subscribe"}],"denied":["kv"],"package_sha256":"abc123"}`
+	if string(core.consent) != want {
+		t.Fatalf("consent = %s\nwant      %s", core.consent, want)
+	}
+
+	core = &fakeCore{review: revokedReview}
+	if code, _, errs = core.install(t, "--approve", "--grant", "net", "--grant", "kv"); code != 0 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	c := core.consentOf(t)
+	if grants, _ := json.Marshal(c["grants"]); string(grants) != `[{"permission":"kv"},{"permission":"net","scope":{"hosts":["api.acme.test"]}},{"permission":"events.subscribe"}]` || len(c["denied"].([]any)) != 0 {
+		t.Fatalf("consent with --grant kv = %s", core.consent)
+	}
+
+	const reviewed = "POST /api/v1/plugins/review-upload"
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"required and revoked": {args: []string{"--grant", "kv"}, want: "host permission net is required and was revoked: grant it again with --grant net"},
+		"not asked for":        {args: []string{"--grant", "net", "--grant", "db.schema"}, want: "--grant db.schema: the version asks for no such host permission"},
+	} {
+		core := &fakeCore{review: revokedReview}
+		if code, out, errs := core.install(t, append([]string{"--approve"}, tc.args...)...); code == 0 || out != "" || !strings.Contains(errs, tc.want) || strings.Join(core.calls, ", ") != reviewed {
+			t.Errorf("%s: exit %d, stdout %q, calls %v\n%s", name, code, out, core.calls, errs)
+		}
+	}
+}
+
+// Approving a version that brings a high risk takes --ack-answer-risk:
+// without it install stops before the core is asked to install. With it
+// the core decides, and its refusal of an operator without
+// plugin:grant:high (403 answer_risk_forbidden) is printed as it words it,
+// with the permission and the risks of its details.
+func TestInstallAnswerRisk(t *testing.T) {
+	t.Setenv(envAccessKey, "sak_test")
+	core := &fakeCore{review: riskyReview}
+	if code, _, errs := core.install(t); code != 0 || !strings.Contains(errs, "risk converter (high, new: approving takes --ack-answer-risk): converts the answers clients receive") {
+		t.Fatalf("review: exit %d\n%s", code, errs)
+	}
+
+	core = &fakeCore{review: riskyReview}
+	code, out, errs := core.install(t, "--approve")
+	if code == 0 || out != "" || !strings.Contains(errs, "high risk (converter): approving it takes --ack-answer-risk") || strings.Join(core.calls, ", ") != "POST /api/v1/plugins/review-upload" {
+		t.Fatalf("no --ack-answer-risk: exit %d, stdout %q, calls %v\n%s", code, out, core.calls, errs)
+	}
+
+	core = &fakeCore{review: riskyReview}
+	if code, out, errs = core.install(t, "--approve", "--ack-answer-risk"); code != 0 || out != "_acme__codec 1.2.0\n" || string(core.consent) != `{"grants":[],"denied":[],"package_sha256":"abc123"}` {
+		t.Fatalf("--ack-answer-risk: exit %d, stdout %q, consent %s\n%s", code, out, core.consent, errs)
+	}
+
+	core = &fakeCore{review: riskyReview, refuse: `{"code": "answer_risk_forbidden",
+		"message": "approving a plugin that writes or converts the answers sent to clients requires plugin:grant:high",
+		"details": {"permission": "plugin:grant:high", "risks": ["converter"]}}`}
+	code, out, errs = core.install(t, "--approve", "--ack-answer-risk")
+	want := "answer_risk_forbidden: approving a plugin that writes or converts the answers sent to clients requires plugin:grant:high\n  permission: plugin:grant:high\n  risks: converter\n"
+	if code == 0 || out != "" || !strings.Contains(errs, want) || strings.Contains(errs, "approved _acme__codec") {
+		t.Fatalf("refused by the core: exit %d, stdout %q\n%s", code, out, errs)
+	}
 }
