@@ -19,6 +19,15 @@
 - **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。
 - **未做**：插件出站侧返回的 `path_suffix`、`headers` 网关还不能带给上游，返回了就按转换器失败处理。
 
+#### 控制台：账号表单的“额外开放协议”卡（讨论串 #25 F2；只改前端）
+
+- **“协议与模型”页签多了一张“额外开放协议”卡**：列出账号类型不直接支持、要经协议转换才能服务的协议（`selectable_protocols`），分“同平台 / 其他平台”，每行显示目标协议、转换等级、转换器由谁提供、有损说明。勾选保存到账号的 `extra_protocols`，对账号的所有模型生效。
+- **新建账号按插件建议预先勾选**，并提示“已按插件建议预先勾选 N 项”；编辑已有账号不套用建议值。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+- **原“本平台协议”卡改名“声明协议”**，只列账号类型声明的协议。原来算“适配”的协议（如 codex 的 Chat Completions）移到“额外开放协议”卡。
+- **提示**：已勾选但当前没有转换器的协议单独列出，可移除也可保留；模型规则盖住勾选时给出提示（有“其余模型”规则时对所有模型都不起作用）。
+- **控制台不再有 `adapted`**：协议列改由 `declared_protocols` 和 `selectable_protocols` 给出，不再从 `endpoints` 推；“两次转换”的提示删除。页签摘要改为“声明协议 1/1 · 额外开放 3 · 限定 2 个模型”。
+- 未做：批量编辑里的“额外开放协议”字段（设计 §UB.1.5）、账号详情端点列表的新字段展示（§UB.1.6 第二行）。
+
 #### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
 
 - **新接口**：`GET /protocols`、`GET /protocols/matrix`、`PUT /protocols/:protocol/converters/inbound`（带 `dry_run` 时只返回影响面；替换内置协议未带 `confirm_builtin` 回 409 `builtin_replace_unconfirmed`）、`GET /protocols/:protocol/accounts`、`GET /protocols/events`。控制台菜单的插件组多一项"协议与转换"（页面由前端任务提供）。
