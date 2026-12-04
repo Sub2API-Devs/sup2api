@@ -5,11 +5,11 @@
 // only when the version declares any.
 import { useI18n } from 'vue-i18n'
 import { SAlert, SCard, SHint, SIcon, SRadioGroup } from '@sub2api/ui'
-import type { ConverterChoiceOption, ReviewConverter } from '@/api/types'
+import type { ConverterChoiceOption, ConverterWarning, ReviewConverter } from '@/api/types'
 import { asArray } from '../pluginUtil'
 import { CORE_PROVIDER, choiceKey, converterKind } from './converterChoices'
 
-const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption> }>()
+const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption>; warnings?: ConverterWarning[] }>()
 const emit = defineEmits<{ choose: [key: string, choice: ConverterChoiceOption] }>()
 const { t } = useI18n()
 
@@ -21,6 +21,14 @@ const optionsOf = (c: ReviewConverter) => [
   { value: 'keep', label: t('pluginInstall.converters.keep', { current: currentOf(c) }) },
   { value: 'replace', label: t('pluginInstall.converters.replace') }
 ]
+/** A side nobody holds: the server's own words for it when the review has them. */
+const pendingOf = (c: ReviewConverter) =>
+  props.warnings?.find((w) => w.code === 'converter_duplicate' && w.protocol === c.protocol && w.side === c.side)?.message || t('pluginInstall.converters.pending', { protocol: c.protocol })
+const shadowedOf = (c: ReviewConverter) =>
+  c.current_provider ? t('pluginInstall.converters.duplicateOutbound', { protocol: c.protocol, current: currentOf(c) }) : t('pluginInstall.converters.ownerOnly', { protocol: c.protocol })
+/** The line of a side with nothing to answer. */
+const LINES = { own: 'pluginInstall.converters.own', in_use: 'pluginInstall.converters.inUse', replaced: 'pluginInstall.converters.ownReplaced' } as const
+const lineOf = (c: ReviewConverter) => t(LINES[kindOf(c) as keyof typeof LINES], { protocol: c.protocol, side: sideOf(c), current: currentOf(c) })
 const replacing = (c: ReviewConverter) => props.choices[choiceKey(c)] === 'replace'
 const choose = (c: ReviewConverter, v: unknown) => emit('choose', choiceKey(c), v === 'replace' ? 'replace' : 'keep')
 </script>
@@ -45,12 +53,11 @@ const choose = (c: ReviewConverter, v: unknown) => emit('choose', choiceKey(c), 
             {{ t('pluginInstall.converters.builtinNote') }}
           </p>
         </SAlert>
-        <SAlert v-else-if="kindOf(c) === 'shadowed'" tone="neutral" dense :data-converter="choiceKey(c)">
-          {{ t('pluginInstall.converters.duplicateOutbound', { protocol: c.protocol, current: currentOf(c) }) }}
-        </SAlert>
+        <SAlert v-else-if="kindOf(c) === 'pending'" tone="info" dense :data-converter="choiceKey(c)">{{ pendingOf(c) }}</SAlert>
+        <SAlert v-else-if="kindOf(c) === 'shadowed'" tone="neutral" dense :data-converter="choiceKey(c)">{{ shadowedOf(c) }}</SAlert>
         <p v-else class="flex items-center gap-1.5" :data-converter="choiceKey(c)">
-          <SIcon name="check" class="h-4 w-4 text-emerald-500" />
-          {{ t(kindOf(c) === 'in_use' ? 'pluginInstall.converters.inUse' : 'pluginInstall.converters.own', { protocol: c.protocol, side: sideOf(c) }) }}
+          <SIcon v-if="kindOf(c) !== 'replaced'" name="check" class="h-4 w-4 text-emerald-500" />
+          {{ lineOf(c) }}
         </p>
       </template>
     </div>

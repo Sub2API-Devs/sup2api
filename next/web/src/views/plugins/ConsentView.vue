@@ -273,6 +273,7 @@ onMounted(() => Promise.all([load(), origin.load()]))
         :converters="converters.converters.value"
         :plugin-key="review.plugin_key"
         :choices="converters.choices"
+        :warnings="review.warnings"
         @choose="(key, choice) => (converters.choices[key] = choice)"
       />
       <AnswerRisks v-model="answerAcknowledged" :review="review" :risks="answerRisks" :ask-ack="newAnswerRisk" />

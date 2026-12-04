@@ -13,13 +13,22 @@ export const CORE_PROVIDER = 'core'
 
 export const choiceKey = (c: Pick<ReviewConverter, 'protocol' | 'side'>) => `${c.protocol}/${c.side}`
 
-/** How the card shows a converter: a choice to make, a side that stays the owner's, the plugin's own, or one already in use. */
-export type ConverterKind = 'choose' | 'shadowed' | 'own' | 'in_use'
+/**
+ * How the card shows a converter, as the server will treat it:
+ * - choose: another provider holds the inbound side, keep it or replace it;
+ * - pending: nobody holds the inbound side, the plugin's waits to be switched on;
+ * - shadowed: an outbound side that is its owner's only;
+ * - own: the plugin's own protocol, in force once installed;
+ * - replaced: the plugin's own protocol, held by another provider now;
+ * - in_use: the plugin's converter holds the side already.
+ */
+export type ConverterKind = 'choose' | 'pending' | 'shadowed' | 'own' | 'replaced' | 'in_use'
 
 export function converterKind(c: ReviewConverter, pluginKey: string): ConverterKind {
-  if (!c.duplicate) return 'own'
   if (c.current_provider === pluginKey) return 'in_use'
-  return c.side === 'inbound' && c.choices.includes('replace') ? 'choose' : 'shadowed'
+  if (c.owner === pluginKey) return c.current_provider ? 'replaced' : 'own'
+  if (!c.choices.includes('replace')) return 'shadowed'
+  return c.current_provider ? 'choose' : 'pending'
 }
 
 /** The lines of the second confirmation: each replaced built-in converter with what it touches. */
@@ -43,6 +52,10 @@ export function useConverterChoices(review: Ref<PluginReview | null>) {
   const converters = computed(() => asArray<ReviewConverter>(review.value?.converters))
   const choosable = computed(() => converters.value.filter((c) => converterKind(c, review.value?.plugin_key ?? '') === 'choose'))
   const replaced = computed(() => choosable.value.filter((c) => choices[choiceKey(c)] === 'replace'))
+  // A version approved before keeps the answers of that consent, and an
+  // enable or an upgrade saying nothing lets them stand: there every
+  // answer shown is sent, a kept side too.
+  const sent = computed(() => (review.value?.consent_status === 'approved' ? choosable.value : replaced.value))
   const builtinReplaced = computed(() => replaced.value.filter((c) => c.builtin))
 
   // A review loaded again starts from its own defaults.
@@ -56,13 +69,14 @@ export function useConverterChoices(review: Ref<PluginReview | null>) {
   )
 
   /**
-   * What the consent carries. Replacing a built-in converter asks once
+   * What the consent carries (only the sides replaced; for a version
+   * approved before, every side asked about). Replacing a built-in converter asks once
    * more: null when the administrator backs out (nothing is sent, the
    * choices stay), confirm_builtin only once confirmed.
    */
   async function confirmed(): Promise<ConverterChoices | null> {
-    if (!replaced.value.length) return {}
-    const converter_choices = Object.fromEntries(replaced.value.map((c) => [choiceKey(c), 'replace' as const]))
+    if (!sent.value.length) return {}
+    const converter_choices = Object.fromEntries(sent.value.map((c) => [choiceKey(c), choices[choiceKey(c)]]))
     if (!builtinReplaced.value.length) return { converter_choices }
     const { t } = i18n.global
     const ok = await confirm({
