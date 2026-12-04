@@ -1,0 +1,1 @@
+unsupported_conversion: tool_choice.type: expected function, custom or allowed_tools

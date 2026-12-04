@@ -1,0 +1,1 @@
+unsupported_conversion: messages[0].audio: earlier audio responses have no Responses equivalent

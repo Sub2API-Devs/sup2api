@@ -1,0 +1,94 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "go",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "arguments": "{}",
+      "call_id": "call_f",
+      "name": "get",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_c",
+      "input": "ls -la",
+      "name": "shell",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_f",
+      "output": "fn result",
+      "type": "function_call_output"
+    },
+    {
+      "call_id": "call_c",
+      "output": "file list",
+      "type": "custom_tool_call_output"
+    },
+    {
+      "call_id": "call_unknown",
+      "output": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    }
+  ],
+  "model": "m",
+  "store": false,
+  "tool_choice": {
+    "mode": "required",
+    "tools": [
+      {
+        "name": "get",
+        "type": "function"
+      },
+      {
+        "name": "shell",
+        "type": "custom"
+      }
+    ],
+    "type": "allowed_tools"
+  },
+  "tools": [
+    {
+      "name": "get",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "description": "run a command",
+      "name": "shell",
+      "type": "custom"
+    },
+    {
+      "format": {
+        "type": "text"
+      },
+      "name": "text",
+      "type": "custom"
+    },
+    {
+      "format": {
+        "definition": "start: SELECT",
+        "syntax": "lark",
+        "type": "grammar"
+      },
+      "name": "sql",
+      "type": "custom"
+    }
+  ]
+}

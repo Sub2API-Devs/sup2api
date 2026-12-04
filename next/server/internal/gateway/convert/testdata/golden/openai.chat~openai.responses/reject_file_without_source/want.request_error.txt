@@ -1,0 +1,1 @@
+unsupported_conversion: messages[0].content[0].file: file_id or file_data is required

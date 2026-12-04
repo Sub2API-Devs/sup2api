@@ -1,0 +1,36 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false,
+  "tools": [
+    {
+      "name": "g",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "name": "f",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

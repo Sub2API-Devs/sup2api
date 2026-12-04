@@ -1,0 +1,14 @@
+data: {"choices":[{"delta":{"content":"","refusal":null,"role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning_content":"Pl"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning_content":"an."},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning_content":"\n\nAct."},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop","index":0,"logprobs":null}],"created":0,"id":"resp_1","model":"gpt-5","object":"chat.completion.chunk"}
+
+data: [DONE]
+
