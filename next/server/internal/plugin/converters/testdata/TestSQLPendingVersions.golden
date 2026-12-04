@@ -1,0 +1,4 @@
+-- sql
+SELECT v.plugin_key, v.version, v.converter_choices, v.confirm_builtin, v.converter_choices_by FROM plugin_versions AS v JOIN plugins p ON p.key = v.plugin_key AND p.active_version = v.version AND p.status = $1 WHERE v.converter_choices IS NOT NULL ORDER BY v.plugin_key FOR UPDATE OF "v"
+-- vars
+$1 string "enabled"

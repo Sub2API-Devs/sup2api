@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"sort"
@@ -50,6 +51,9 @@ type AccountTypeView struct {
 	Platforms []TypePlatformView `json:"platforms"`
 	// Endpoints lists the gateway endpoints this type can serve now.
 	Endpoints []EndpointView `json:"endpoints"`
+	// DeclaredProtocols are the protocols the type speaks itself, one entry
+	// for each endpoint of its subsets; never null.
+	DeclaredProtocols []DeclaredProtocol `json:"declared_protocols"`
 	// SelectableProtocols are the protocols an account of the type may list
 	// in extra_protocols now: those the type serves through a conversion.
 	// SuggestedProtocols are the ones its plugin suggests opening, which the
@@ -59,26 +63,70 @@ type AccountTypeView struct {
 	SuggestedProtocols  []string             `json:"suggested_protocols"`
 }
 
+// DeclaredProtocol is a protocol an account type declares: an endpoint of
+// its subset speaks it, and Answer says who is answerable for its answers
+// (manifest.AnswerPassthrough or manifest.AnswerPlugin).
+type DeclaredProtocol struct {
+	Protocol   string `json:"protocol"`
+	EndpointID string `json:"endpoint_id"`
+	Answer     string `json:"answer"`
+}
+
+// declaredProtocols lists the protocols type b declares on the platforms
+// of g, one entry for each endpoint of its subsets, in declaration order;
+// never nil.
+func declaredProtocols(g core.Generation, b core.AccountTypeBinding) []DeclaredProtocol {
+	out := []DeclaredProtocol{}
+	for _, ap := range b.Type.Platforms {
+		pb, ok := g.Platform(ap.Platform)
+		if !ok {
+			continue
+		}
+		for _, ep := range pb.Platform.Endpoints {
+			if ap.SupportsEndpoint(ep.ID) {
+				out = append(out, DeclaredProtocol{Protocol: ep.Protocol, EndpointID: ep.ID, Answer: ap.AnswerOf(ep.ID)})
+			}
+		}
+	}
+	return out
+}
+
 // SelectableProtocol is a protocol an account of a type may open as an
-// extra protocol: the protocol of the type the conversion targets and the
-// conversion's grade.
+// extra protocol (design #25 §H.2): the protocol of the type the
+// conversion targets, its grade and who provides its two sides.
 type SelectableProtocol struct {
-	Protocol       string `json:"protocol"`
-	TargetProtocol string `json:"target_protocol"`
-	Grade          string `json:"grade"`
+	Protocol string                 `json:"protocol"`
+	Label    manifest.LocalizedText `json:"label"`
+	// Family is the platform of the protocol.
+	Family         string                 `json:"family"`
+	TargetProtocol string                 `json:"target_protocol"`
+	Grade          string                 `json:"grade"`
+	Inbound        core.ConverterProvider `json:"inbound"`
+	Outbound       core.ConverterProvider `json:"outbound"`
+	// LossyHints say what the conversion cannot carry, as its converter
+	// states it, in the caller's language; never null.
+	LossyHints []string `json:"lossy_hints"`
 	// Suggested: the type's plugin suggests opening it.
 	Suggested bool `json:"suggested"`
+	// Legacy: a transition converter of the core serves the pair.
+	Legacy bool `json:"legacy"`
 }
 
 // selectableProtocols lists the protocols of served an account of type at
 // may open as extra protocols, in their order.
-func selectableProtocols(at manifest.AccountType, served []typeProtocol) []SelectableProtocol {
+func selectableProtocols(ctx context.Context, g core.Generation, at manifest.AccountType, served []typeProtocol) []SelectableProtocol {
 	out := []SelectableProtocol{}
 	for _, tp := range served {
-		if tp.selectable() {
-			out = append(out, SelectableProtocol{Protocol: tp.protocol, TargetProtocol: tp.hops[len(tp.hops)-1], Grade: tp.grade,
-				Suggested: slices.Contains(at.SuggestedProtocols, tp.protocol)})
+		if !tp.selectable() {
+			continue
 		}
+		sp := SelectableProtocol{Protocol: tp.protocol, Label: manifest.LocalizedText(core.ProtocolLabel(g, tp.protocol)), Family: tp.platform,
+			TargetProtocol: tp.hops[len(tp.hops)-1], Grade: tp.grade, Inbound: tp.conv.Inbound, Outbound: tp.conv.Outbound,
+			LossyHints: []string{}, Suggested: slices.Contains(at.SuggestedProtocols, tp.protocol), Legacy: tp.conv.Legacy}
+		for _, h := range tp.conv.LossyHints {
+			sp.LossyHints = append(sp.LossyHints, core.Text(ctx, h["en"], h["zh"]))
+		}
+		out = append(out, sp)
 	}
 	return out
 }
@@ -137,9 +185,11 @@ type EndpointView struct {
 	Native   bool     `json:"native"`
 	Grade    string   `json:"grade"`
 	Via      []string `json:"via,omitempty"`
+	// conv is the conversion of a converted endpoint.
+	conv core.Conversion
 }
 
-func typeView(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) AccountTypeView {
+func typeView(ctx context.Context, g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) AccountTypeView {
 	v := AccountTypeView{
 		PluginKey:           b.Plugin.Key,
 		PluginVersion:       b.Plugin.Version,
@@ -162,7 +212,8 @@ func typeView(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolCo
 		ExtensionsSchema:    b.Type.ExtensionsSchema,
 		Platforms:           typePlatforms(g, b),
 		Endpoints:           servedEndpoints(g, b, conv),
-		SelectableProtocols: selectableProtocols(b.Type, typeProtocols(g, b, conv)),
+		DeclaredProtocols:   declaredProtocols(g, b),
+		SelectableProtocols: selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, conv)),
 		SuggestedProtocols:  append([]string{}, b.Type.SuggestedProtocols...),
 	}
 	if b.Plugin.Manifest != nil {
@@ -225,7 +276,7 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 		case native && ap.SupportsEndpoint(e.Endpoint.ID):
 			v.Native, v.Grade = true, "native"
 		case converted:
-			v.Grade, v.Via = t.Grade, t.Hops
+			v.Grade, v.Via, v.conv = t.Grade, t.Hops, t.Conversion
 		case family != "" && core.ServesProtocol(g, b, conv, family):
 			v.Grade = "local"
 		default:
@@ -253,7 +304,7 @@ func (s *Service) listTypes(c *gin.Context) {
 	out := []AccountTypeView{}
 	if g := s.gen(); g != nil {
 		for _, b := range g.AccountTypes() {
-			out = append(out, typeView(g, b, s.d.Converters))
+			out = append(out, typeView(c.Request.Context(), g, b, s.d.Converters))
 		}
 	}
 	// The generation lists a plugin's types in manifest order; keep it

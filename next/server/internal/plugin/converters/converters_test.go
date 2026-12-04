@@ -473,3 +473,143 @@ func TestBind(t *testing.T) {
 		t.Fatal("the core's parser stands in for the chosen plugin's")
 	}
 }
+
+// find is the status of a side in sides.
+func find(t *testing.T, sides []convert.SideStatus, protocol string, side convert.Side) convert.SideStatus {
+	t.Helper()
+	st := findSide(sides, protocol, side)
+	if st == nil {
+		t.Fatalf("%s %s has no status", protocol, side)
+	}
+	return *st
+}
+
+// candidates renders the candidates of a side as "provider:state:reason".
+func candidates(st convert.SideStatus) string {
+	var out []string
+	for _, c := range st.Candidates {
+		out = append(out, fmt.Sprintf("%s:%s:%s", c.Plugin, c.State, c.Reason))
+	}
+	return strings.Join(out, " ")
+}
+
+// Who provides a side is decided from what the database says the plugins
+// declare: a plugin that does not run is a candidate that cannot be chosen,
+// and a version about to be installed is reviewed against it.
+func TestStatusAndOffers(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.plugin(t, "acme", "1.0.0", "enabled", "acme.chat")
+	e.plugin(t, "alt", "1.0.0", "enabled", "openai.chat", "acme.chat", "ghost.chat")
+	e.plugin(t, "off", "1.0.0", "disabled", "acme.chat")
+	e.plugin(t, "plain", "1.0.0", "enabled")
+
+	sides, err := e.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := find(t, sides, "acme.chat", convert.SideInbound); st.Owner != "acme" || st.Active != "acme" ||
+		candidates(st) != "acme:owner: alt:inactive:owner_kept off:inactive:plugin_disabled" {
+		t.Fatalf("acme.chat: %+v", st)
+	}
+	if st := find(t, sides, "openai.chat", convert.SideInbound); st.Active != convert.ProviderCore || candidates(st) != "alt:inactive:owner_kept core:owner:" {
+		t.Fatalf("openai.chat: %+v", st)
+	}
+	if st := find(t, sides, "ghost.chat", convert.SideInbound); st.Owner != "" || st.Active != "" || candidates(st) != "alt:inactive:owner_gone" {
+		t.Fatalf("ghost.chat: %+v", st)
+	}
+	// The image protocols only a transition converter serves are the core's.
+	if st := find(t, sides, "openai.images", convert.SideInbound); st.Active != convert.ProviderCore || candidates(st) != "core:owner:" {
+		t.Fatalf("openai.images: %+v", st)
+	}
+	if got := Inactive(sides, "alt"); len(got) != 3 {
+		t.Fatalf("inactive converters of alt: %+v", got)
+	}
+
+	// A new plugin declaring its own platform, a second converter of
+	// acme.chat and one of a protocol nobody converts.
+	m := &manifest.Manifest{Platforms: []manifest.Platform{{ID: "newp"}}, Converters: []manifest.Converter{
+		{Protocol: "newp.chat", Inbound: true, Outbound: true}, {Protocol: "acme.chat", Inbound: true}, {Protocol: "idle.chat", Inbound: true}}}
+	offers, err := e.Offers(ctx, "new", "1.0.0", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := &core.ConverterImpact{Endpoints: []string{}, AccountTypes: []core.ConverterImpactType{}}
+	want := []Offer{
+		{Protocol: "newp.chat", Side: convert.SideInbound, Owner: "new", DefaultChoice: ChoiceKeep, Choices: []string{ChoiceKeep}, own: true},
+		{Protocol: "newp.chat", Side: convert.SideOutbound, Owner: "new", DefaultChoice: ChoiceKeep, Choices: []string{ChoiceKeep}, own: true},
+		{Protocol: "acme.chat", Side: convert.SideInbound, Owner: "acme", CurrentProvider: "acme", Duplicate: true,
+			DefaultChoice: ChoiceKeep, Choices: []string{ChoiceKeep, ChoiceReplace}, Impact: empty},
+		{Protocol: "idle.chat", Side: convert.SideInbound, DefaultChoice: ChoiceKeep, Choices: []string{ChoiceKeep, ChoiceReplace}, Impact: empty},
+	}
+	if !reflect.DeepEqual(offers, want) {
+		t.Fatalf("offers: %+v", offers)
+	}
+	codes := func(c Choices) string {
+		var out []string
+		for _, w := range Warnings(ctx, "new", offers, c) {
+			out = append(out, w.Protocol+":"+w.Code+":"+string(w.State))
+		}
+		return strings.Join(out, " ")
+	}
+	if got := codes(Choices{}); got != "acme.chat:converter_duplicate:inactive idle.chat:converter_duplicate:inactive" {
+		t.Fatalf("warnings of keeping: %s", got)
+	}
+	replace := Choices{ConverterChoices: map[string]string{"acme.chat/inbound": ChoiceReplace, "idle.chat/inbound": ChoiceReplace}}
+	if got := codes(replace); got != "" {
+		t.Fatalf("warnings of replacing: %s", got)
+	}
+	if fe := CheckChoices(offers, replace); len(fe) != 0 {
+		t.Fatalf("answers refused: %+v", fe)
+	}
+	bad := Choices{ConverterChoices: map[string]string{"newp.chat/inbound": ChoiceReplace, "acme.chat/outbound": ChoiceKeep, "acme.chat/inbound": "both"}}
+	if fe := CheckChoices(offers, bad); len(fe) != 3 || fe[0].Code != "invalid" || fe[1].Code != "unknown" || fe[2].Code != "invalid" {
+		t.Fatalf("bad answers: %+v", fe)
+	}
+	if offers, err := e.Offers(ctx, "plain", "1.0.0", &manifest.Manifest{}); err != nil || offers == nil || len(offers) != 0 {
+		t.Fatalf("a version without converters: %+v %v", offers, err)
+	}
+}
+
+// The answers kept on a version are applied once it is the active version
+// of the enabled plugin, and the administrators are told of what stays out
+// of effect.
+func TestApplyPending(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.notices.channels, e.notices.admins = emailChannel(), []string{"root@x"}
+	e.plugin(t, "acme", "1.0.0", "enabled", "acme.chat")
+	e.plugin(t, "alt", "1.0.0", "enabling", "openai.chat", "acme.chat")
+	answers := Choices{ConverterChoices: map[string]string{"acme.chat/inbound": ChoiceReplace, "openai.chat/inbound": ChoiceReplace, "acme.chat/outbound": ChoiceReplace}}
+	if err := e.StoreChoices(ctx, e.db.Gorm, "alt", "1.0.0", answers, admin); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := e.StoredChoices(ctx, "alt", "1.0.0"); err != nil || !reflect.DeepEqual(kept, answers) {
+		t.Fatalf("kept: %+v %v", kept, err)
+	}
+	if changes, err := e.ApplyPending(ctx); err != nil || len(changes) != 0 || len(e.notices.sent) != 0 {
+		t.Fatalf("applied while the plugin does not run: %v %v", changes, err)
+	}
+	e.exec(t, `UPDATE plugins SET status = 'enabled' WHERE key = 'alt'`)
+	changes, err := e.ApplyPending(ctx)
+	want := []Change{{Protocol: "acme.chat", Side: convert.SideInbound, From: "acme", To: "alt", Action: ActionChoose}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("apply: %+v %v", changes, err)
+	}
+	// The core's converter was not confirmed: it stays, and that is told.
+	if e.providerOf(t, "acme.chat") != "alt" || e.providerOf(t, "openai.chat") != "" {
+		t.Fatal("the choices are not the answers")
+	}
+	if len(e.notices.sent) != 1 || e.notices.sent[0].Kind != core.NotificationKindConverterInactive || !strings.Contains(e.notices.sent[0].Body, "openai.chat") {
+		t.Fatalf("notices: %+v", e.notices.sent)
+	}
+	if audits := e.audits(t); len(audits) != 1 || *audits[0].Actor != admin {
+		t.Fatalf("audit: %+v", audits)
+	}
+	if kept, err := e.StoredChoices(ctx, "alt", "1.0.0"); err != nil || len(kept.ConverterChoices) != 0 {
+		t.Fatalf("answers still wait: %+v %v", kept, err)
+	}
+	if changes, err := e.ApplyPending(ctx); err != nil || len(changes) != 0 || len(e.notices.sent) != 1 {
+		t.Fatalf("applied twice: %v %v", changes, err)
+	}
+}

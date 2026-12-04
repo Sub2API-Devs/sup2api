@@ -8,7 +8,7 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §148）
+#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §149）
 
 - **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
 - **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
@@ -19,6 +19,17 @@
 - **OpenAI 形状的错误体带上游的错误码**：经转换的错误里，上游给的非数字错误码写进 `error.code`。
 - **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
 - **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
+
+#### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
+
+- **新接口**：`GET /protocols`、`GET /protocols/matrix`、`PUT /protocols/:protocol/converters/inbound`（带 `dry_run` 时只返回影响面；替换内置协议未带 `confirm_builtin` 回 409 `builtin_replace_unconfirmed`）、`GET /protocols/:protocol/accounts`、`GET /protocols/events`。控制台菜单的插件组多一项"协议与转换"（页面由前端任务提供）。
+- **插件预检与安装**：审查结果新增 `converters`、`answer_modes`、`risks`、`warnings`。批准、带批准的安装、启用、升级的请求可带 `converter_choices` 和 `confirm_builtin`；选择存在版本上（迁移 0131），**版本启用成功后才写入转换器选择**，并在有转换器未生效时发一条 `converter_inactive` 通知。
+- **行为变化**：非内置插件的升级如果新带来"插件写回答"或"提供转换器"这两类高风险项，不再自动沿用旧版本的批准，要管理员重新批准。
+- **行为变化**：`POST /plugins/:key/enable`、`/upgrade` 的响应在 rollout 字段之外多一个 `warnings` 数组。
+- **账号类型与账号**：`GET /account-types` 新增 `declared_protocols`，`selectable_protocols` 每项新增 `label`、`family`、`inbound`、`outbound`、`lossy_hints`、`legacy`，顺序改为"本平台 → 其他内置平台 → 插件平台"；账号的 `served_protocols` 每项新增 `inbound_provider`、`outbound_provider`。
+- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`（目前恒为空）、`advisories`（目前恒为空）。
+- 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
+
 
 #### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
 

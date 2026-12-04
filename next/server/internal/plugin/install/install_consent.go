@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -35,6 +36,9 @@ type InstallConsent struct {
 type InstallResult struct {
 	Review  *Review        `json:"review"`
 	Consent *ConsentResult `json:"consent"`
+	// Warnings are the converters of the version the consent's answers
+	// leave out of effect (ConsentResult.Warnings); never null.
+	Warnings []converters.Warning `json:"warnings"`
 }
 
 // InstallWithConsent records the package data as Upload does and approves
@@ -76,7 +80,7 @@ func (s *Service) consentUpload(ctx context.Context, r *Review, rec *uploadRecor
 		return nil, err
 	}
 	r.ConsentStatus = ConsentApproved
-	return &InstallResult{Review: r, Consent: res}, nil
+	return &InstallResult{Review: r, Consent: res, Warnings: res.Warnings}, nil
 }
 
 // undoUpload removes what the upload of key@version recorded (rec) when it

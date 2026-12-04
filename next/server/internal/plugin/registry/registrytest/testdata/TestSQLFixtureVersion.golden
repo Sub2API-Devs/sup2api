@@ -1,5 +1,5 @@
 -- sql
-INSERT INTO "plugin_versions" ("plugin_key","version","manifest","manifest_hash","package_sha256","package_size","publisher_id","key_id","signature_status","uploaded_by","trust_level","artifacts","consent_status") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,(NULL),$12) RETURNING "consent_status","uploaded_at","package_url"
+INSERT INTO "plugin_versions" ("plugin_key","version","manifest","manifest_hash","package_sha256","package_size","publisher_id","key_id","signature_status","uploaded_by","trust_level","artifacts","converter_choices","consent_status") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,(NULL),(NULL),$12) RETURNING "consent_status","uploaded_at","package_url","confirm_builtin","converter_choices_by"
 -- vars
 $1 string "demo"
 $2 string "1.2.0"
