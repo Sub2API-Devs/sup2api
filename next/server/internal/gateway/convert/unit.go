@@ -48,7 +48,8 @@ type Unit struct {
 	Grade                  Grade
 
 	// Legacy is a converter of one pair that does not go through the IR
-	// (the image pairs, CONTRACTS §121), kept until its pair does. It serves its pair in place of the two sides.
+	// (the image pairs, CONTRACTS §121), kept until its pair does. It
+	// serves its pair in place of the two sides.
 	// A unit with Legacy has nothing else.
 	Legacy Converter
 }
