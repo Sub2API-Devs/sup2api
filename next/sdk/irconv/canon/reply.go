@@ -1,180 +1,218 @@
 package canon
 
 import (
-	"encoding/json"
-	"fmt"
+	"bytes"
+	"strconv"
+	"strings"
 )
 
-// Msg is one complete model reply.
-type Msg struct {
-	ID, Model string
-	Created   int64 // Unix seconds, 0 when unknown
-	Blocks    []Block
-	Finish    Finish
-	Usage     Usage
+// replyReader is the Reader of a built-in protocol: it frames the bytes of
+// an upstream reply for the protocol's eventReader (the events of an SSE
+// stream, or the one JSON body), and gives the events as the build of the
+// request left them to be read (Built).
+type replyReader struct {
+	r      eventReader
+	stream bool
+	sse    sseFramer
+	body   []byte // of a JSON reply, until Close
+	signer Signer
+	custom customStream
 }
 
-// BlockKind is the kind of a reply Block.
-type BlockKind uint8
-
-const (
-	BlockText      BlockKind = iota // assistant text
-	BlockReasoning                  // reasoning text (summary or full)
-	BlockToolCall                   // a function or custom tool call
-	BlockRefusal                    // a refusal message
-	BlockImage                      // an output image (base64)
-	BlockOpaque                     // anything else, e.g. a server tool block
-)
-
-// Block is one content block of a reply. Only the fields of its Kind are
-// set.
-type Block struct {
-	Kind BlockKind
-	// Text is the text of a BlockText, BlockReasoning or BlockRefusal.
-	Text string
-	// ToolID, ToolName, ToolKind (ToolFunction or ToolCustom) and Args
-	// describe a BlockToolCall.
-	ToolID   string
-	ToolName string
-	ToolKind string
-	Args     string
-	// Annotations are the url citations of a BlockText.
-	Annotations []Citation
-	// MIME and Data (base64) hold a BlockImage.
-	MIME, Data string
-	// Raw is a BlockOpaque as the upstream sent it; a writer drops it and
-	// records the loss.
-	Raw json.RawMessage
-	// Signature is the upstream's own reasoning signature of the block, the
-	// latest one when several parts carried one, as the upstream sent it. A
-	// BlockToolCall has it from its DeltaBlockStart on.
-	Signature string
-	// SignedBy is who issued Signature: the upstream's platform and the
-	// gts1 binding of the account, empty when the account has none. The
-	// converter sets it on what a reader returns; readers leave it empty.
-	SignedBy Signer
-	// Sealed is reasoning the upstream sent in a form only it can read, as
-	// it sent it; SealedBy is the platform that sealed it.
-	Sealed   json.RawMessage
-	SealedBy string
-	// Src is where the block sits in the upstream reply, without the
-	// "response." prefix ("output[2]", "content[1]"); response loss paths
-	// name it.
-	Src string
+func (r *replyReader) Feed(chunk []byte) ([]Delta, error) {
+	if !r.stream {
+		r.body = append(r.body, chunk...)
+		return nil, nil
+	}
+	var out []Delta
+	err := r.sse.feed(chunk, func(ev Event) error {
+		ds, err := r.r.Event(ev)
+		out = append(out, ds...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.finish(out), nil
 }
 
-// Signer is who issued a reasoning signature (IR v1 signed_by): only an
-// upstream of the family reads it, and one issued under a binding only the
-// account of that binding.
-type Signer struct {
-	// Family is the platform of the issuing upstream (PlatformGemini, ...).
-	Family string
-	// Binding is the gts1 binding of the issuing account; empty for a
-	// signature that came back as the upstream wrote it, issuer unknown.
-	Binding string
+func (r *replyReader) Close() ([]Delta, error) {
+	if r.stream {
+		ds, err := r.r.End()
+		if err != nil {
+			return nil, err
+		}
+		return r.finish(ds), nil
+	}
+	m, err := r.r.JSON(r.body)
+	if err != nil {
+		return nil, err
+	}
+	return r.finish(msgDeltas(m)), nil
 }
 
-// Citation is a url citation in one shape for all protocols. Start and End
-// are character offsets into the block text, both 0 when the upstream gives
-// none.
-type Citation struct {
-	URL, Title string
-	Start, End int
+// finish names the account that issued the signatures in ds (Block.SignedBy:
+// the one the request went to) and turns the wrapped calls of the client's
+// custom tools back into custom calls.
+func (r *replyReader) finish(ds []Delta) []Delta {
+	for i := range ds {
+		switch d := &ds[i]; {
+		case d.Op == DeltaReasoningState:
+			d.SignedBy = r.signer
+		case d.Op == DeltaBlockStart && d.Block != nil:
+			d.Block.signBy(r.signer)
+		}
+	}
+	return r.custom.apply(ds)
 }
 
-// FinishReason is why the model stopped, in the four values every protocol
-// can say. A reply the upstream failed does not finish: it ends with
-// DeltaError.
-type FinishReason uint8
-
-const (
-	FinishStop    FinishReason = iota // natural end, stop sequence or pause
-	FinishToolUse                     // stopped to call tools
-	FinishLength                      // output or context limit
-	FinishFilter                      // content filter or refusal
-)
-
-// Finish is the end of a reply.
-type Finish struct {
-	Reason FinishReason
-	// Anthropic is the stop_reason of an Anthropic upstream, in its own
-	// word; empty for another upstream. An Anthropic writer writes it back.
-	Anthropic string
-	// Raw is the upstream's own reason, for logs and losses.
-	Raw string
-	// StopSequence is the matched stop sequence, if any.
-	StopSequence string
+// Losses implements LossReporter.
+func (r *replyReader) Losses() []Loss {
+	if lr, ok := r.r.(LossReporter); ok {
+		return lr.Losses()
+	}
+	return nil
 }
 
-// Usage is the token usage of a reply, in OpenAI terms: Input includes the
-// cached tokens and Output the reasoning tokens. Set reports whether the
-// upstream gave any.
-type Usage struct {
-	Set                                   bool
-	Input                                 int64
-	CacheRead, CacheWrite5m, CacheWrite1h int64
-	Output                                int64
-	Reasoning                             int64
+// msgDeltas returns a complete reply as the events of a stream of it.
+func msgDeltas(m *Msg) []Delta {
+	var r readerBase
+	r.start(m.ID, m.Model, m.Created)
+	for i, b := range m.Blocks {
+		r.emitBlock(strconv.Itoa(i), b)
+	}
+	usage, finish := m.Usage, m.Finish
+	r.emit(Delta{Op: DeltaUsage, Usage: &usage})
+	r.emit(Delta{Op: DeltaFinish, Finish: &finish})
+	return r.take()
 }
 
-// DeltaOp is the kind of a stream Delta.
-type DeltaOp uint8
-
-const (
-	DeltaStart          DeltaOp = iota // reply started: Start
-	DeltaBlockStart                    // block Index started: Block
-	DeltaText                          // text appended to block Index
-	DeltaReasoning                     // reasoning text appended to block Index
-	DeltaReasoningState                // block Index is signed: Text is the signature, SignedBy its issuer
-	DeltaSealed                        // block Index carries sealed reasoning: Sealed, SealedBy
-	DeltaArgs                          // tool arguments appended to block Index
-	DeltaCitation                      // citation added to block Index: Cite
-	DeltaBlockStop                     // block Index ended
-	DeltaUsage                         // cumulative usage so far: Usage
-	DeltaFinish                        // reply ended: Finish
-	DeltaError                         // upstream failed: Err
-)
-
-// Delta is one step of a streamed reply. Blocks are sequential: a reader
-// stops the open block before it starts the next, and DeltaText,
-// DeltaReasoning, DeltaArgs and DeltaCitation only name the open block;
-// DeltaReasoningState and DeltaSealed may name any started block.
-type Delta struct {
-	Op DeltaOp
-	// Index numbers blocks from 0 in order of appearance.
-	Index int
-	// Block of a DeltaBlockStart: Kind, and ToolID, ToolName and ToolKind
-	// for a tool call.
-	Block *Block
-	// Text is the increment of a DeltaText, DeltaReasoning or DeltaArgs, or
-	// the signature of a DeltaReasoningState.
-	Text string
-	// SignedBy of a DeltaReasoningState, Sealed and SealedBy of a
-	// DeltaSealed: as in Block.
-	SignedBy Signer
-	Sealed   json.RawMessage
-	SealedBy string
-	Cite     *Citation
-	// Usage is cumulative; a later value replaces an earlier one.
-	Usage  *Usage
-	Finish *Finish
-	Err    *UpstreamError
-	// Start of a DeltaStart: ID, Model and Created.
-	Start *Msg
+// replyWriter is the Writer of a built-in protocol: the SSE events of the
+// protocol's eventWriter as bytes, or the one JSON body of the reply the
+// events add up to.
+type replyWriter struct {
+	w      eventWriter
+	stream bool
+	held   []Delta // of a JSON reply, until Close
 }
 
-// UpstreamError is an error the upstream reported in place of or within a
-// reply.
-type UpstreamError struct {
-	Status  int // HTTP status or the protocol's error code, 0 when unknown
-	Type    string
-	Message string
-	// Retryable marks a reply the upstream ended without a usable answer
-	// (an empty reply, a malformed tool call, a cut stream): another
-	// attempt may succeed.
-	Retryable bool
+func (w *replyWriter) Head() WriteHead {
+	if w.stream {
+		return WriteHead{Status: 200, ContentType: "text/event-stream"}
+	}
+	return WriteHead{Status: 200, ContentType: "application/json"}
 }
 
-func (e *UpstreamError) Error() string {
-	return fmt.Sprintf("upstream error %d %s: %s", e.Status, e.Type, e.Message)
+func (w *replyWriter) Write(events []Delta) ([]byte, error) {
+	if !w.stream {
+		w.held = append(w.held, events...)
+		return nil, nil
+	}
+	evs, err := w.w.Write(events)
+	return appendEvents(nil, evs), err
+}
+
+func (w *replyWriter) Close() ([]byte, error) {
+	if w.stream {
+		evs, err := w.w.End()
+		return appendEvents(nil, evs), err
+	}
+	m, err := collect(w.held)
+	if err != nil {
+		return nil, err
+	}
+	return w.w.JSON(m)
+}
+
+// Losses implements LossReporter.
+func (w *replyWriter) Losses() []Loss { return w.w.Losses() }
+
+// Answered implements HeadReporter for a protocol that reports its
+// content; one that does not is taken as answered, so it is never held.
+func (w *replyWriter) Answered() bool {
+	a, ok := w.w.(answerer)
+	return !ok || a.answered()
+}
+
+// Failed implements HeadReporter.
+func (w *replyWriter) Failed() *UpstreamError {
+	if f, ok := w.w.(failer); ok {
+		return f.failed()
+	}
+	return nil
+}
+
+func appendEvents(dst []byte, evs []Event) []byte {
+	for _, ev := range evs {
+		dst = AppendSSE(dst, ev)
+	}
+	return dst
+}
+
+// sseFramer cuts a byte stream into server-sent events: "event:" and
+// "data:" fields (several data lines join with a newline), ended by a blank
+// line; other fields and comments are skipped.
+type sseFramer struct {
+	line []byte // the line a chunk ended within
+	ev   Event
+	has  bool
+}
+
+// feed gives emit every event chunk completes. An event's Data is only
+// valid during the call.
+func (f *sseFramer) feed(chunk []byte, emit func(Event) error) error {
+	for len(chunk) > 0 {
+		i := bytes.IndexByte(chunk, '\n')
+		if i < 0 {
+			f.line = append(f.line, chunk...)
+			return nil
+		}
+		line := chunk[:i]
+		if len(f.line) > 0 {
+			line = append(f.line, line...)
+		}
+		chunk = chunk[i+1:]
+		err := f.field(bytes.TrimSuffix(line, []byte("\r")), emit)
+		f.line = f.line[:0]
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *sseFramer) field(line []byte, emit func(Event) error) error {
+	if len(line) == 0 {
+		if !f.has {
+			return nil
+		}
+		err := emit(f.ev)
+		f.ev, f.has = Event{Data: f.ev.Data[:0]}, false
+		return err
+	}
+	name, value, _ := bytes.Cut(line, []byte(":"))
+	value = bytes.TrimPrefix(value, []byte(" "))
+	switch string(name) {
+	case "event":
+		f.ev.Name, f.has = strings.TrimSpace(string(value)), true
+	case "data":
+		if len(f.ev.Data) > 0 {
+			f.ev.Data = append(f.ev.Data, '\n')
+		}
+		f.ev.Data, f.has = append(f.ev.Data, value...), true
+	}
+	return nil
+}
+
+// ParseSSE returns the events of an event stream's bytes; one cut short at
+// the end is left out.
+func ParseSSE(b []byte) []Event {
+	var out []Event
+	var f sseFramer
+	_ = f.feed(b, func(ev Event) error {
+		ev.Data = bytes.Clone(ev.Data)
+		out = append(out, ev)
+		return nil
+	})
+	return out
 }
