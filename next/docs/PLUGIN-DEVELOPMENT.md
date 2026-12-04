@@ -602,14 +602,14 @@ func (Plugin) Answer(_ context.Context, in *pluginv1.ExecuteRequest, up *plugins
 }
 ```
 
-其余照旧：`ClassifyError`、`ValidateCredentials`、`BuildTestRequest`（账号测试也经 `ExecuteStream`，CONTRACTS §151.7）。
+其余照旧：`ClassifyError`、`ValidateCredentials`、`BuildTestRequest` 都仍要实现（`Platform` 接口的一部分）。但账号测试的首选协议是声明协议、且由插件回答时，核心自己构造一个最小的测试请求，经 `ExecuteStream` 交给插件服务，不调用 `BuildTestRequest`（CONTRACTS §151.7）；其它情况下的测试仍然调用它。
 
 `Answer` 拿到的东西：
 
 - `in` 是和 `BuildUpstream` 同一个请求；`in.GetMeta().GetStream()` 决定写流式还是非流式，`in.GetMeta().GetProtocol()` 是声明协议。
 - `up` 是上游回答，**原样、不解释**：核心不看它的 Content-Type、不解码、不读用量，非 2xx 的回答也照样交来。`up.Body` 读到 `io.EOF` 是上游结束；交换在响应头之后传输失败（含管理员配置的上游超时）时读到 `*pluginsdk.TransportError`。
 - `w` 是回答：`Commit(head)` 发回答头，是**提交点**，只能调一次；`Write` 写声明协议的字节，还没提交时第一次 `Write` 按默认头提交（状态 200，Content-Type 取请求的形式）；`Committed()` 说提交点过了没有。
-- 返回 `*AnswerDone`：`UpstreamModel`、`Detail` 记入使用记录，都可以不填。`Usage` 只给 `usageSource: "plugin"` 的端点；规则读用量的端点不要填（一致性第 15 条）。
+- 返回 `*AnswerDone`：`UpstreamModel`、`Detail` 记入使用记录，都可以不填。`Usage` 目前不要填：走 `ExecuteStream` 的端点用量都由核心从插件写出的字节里读，核心会忽略它并记一条告警（CONTRACTS §151.2，一致性第 15 条）；`usageSource: "plugin"` 的端点和任务提交端点不走 `Answer`，仍走 `Execute` 的等待形式（§151.1）。
 - `Answer` 里仍可调 `pluginsdk.Fetch`。`ctx` 在这次尝试结束时取消；客户端离开而核心为了读用量续读时不取消，插件照常读完，不需要区分。
 
 ### 11.4 提交点与 `HoldUntilContent`
@@ -690,7 +690,7 @@ func (a *answer) stream(protocol string, up io.Reader, w pluginsdk.AnswerWriter)
 ```
 
 - `suggestedProtocols`（账号类型上，协议 id，不支持通配）：控制台**新建**账号时预先勾选的协议，管理员可以改。它不作用于已有账号；经 API 创建账号而请求里不带 `extra_protocols` 时一个都不开，批量创建账号的脚本要显式带上这个字段。建议了一个当前没有转换器能服务的协议时，安装给告警 `suggested_unserved`，不拒绝。
-- `conversionOptions`（账号类型上，客户端协议 → 选项）：这个类型服务该协议的转换时用的选项。目前只有 `model`：客户端的模型不会发给上游时用的上游模型（生图协议经 Responses 的 `image_generation` 工具服务时，驱动工具的对话模型）。转换器要求的选项没写时，这个协议不可勾选。
+- `conversionOptions`（账号类型上，客户端协议 → 选项）：这个类型服务该协议的转换时用的选项。目前只有 `model`：客户端的模型不会发给上游时用的上游模型（生图协议经 Responses 的 `image_generation` 工具服务时，驱动工具的对话模型）。转换器要求的选项没写时，这个协议不可勾选。`conversionOptions` 的键必须同时出现在 `suggestedProtocols` 里，否则清单校验报 `conversion_options` 拒绝。
 
 协议 2 的 `adapted`、`adaptOptions`（账号平台条目上的"同平台适配"）已删除，对应关系：`adapted` 的键（端点 id）改成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 和 `adaptOptions` 改成 `conversionOptions[协议].model`。区别是它不再自动生效：以前写了 `adapted` 的类型每个账号都服务那个端点，现在只是新建账号时的默认勾选。
 
@@ -976,8 +976,8 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> <file.
 SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --approve <file.s2plugin>   # 批准并安装，不启用
 ```
 
-- `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`、`suggested_unserved`）打到 stderr，不影响退出码。
-- `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。
+- `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`）打到 stderr，不影响退出码。
+- `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。
 - `--ack-answer-risk`：审查里有**新增的高风险项**时，`--approve` 必须同时带它，否则工具在调用核心之前报错。风险项是 `answer_plugin`（有账号类型由插件写回答）和 `converter`（声明了转换器），被替换的版本没有的才算新增，首次安装都算。访问密钥还要有 `plugin:grant:high`，没有时核心回 403 `answer_risk_forbidden`。直通的账号插件升级到协议 3 没有这两项，不需要这个参数。
 - `--grant <宿主权限 id>`（可重复）：被管理员撤销过的宿主权限默认不再授出，可选的被放进拒绝列表，必需的让安装在调用核心之前报错；要重新授出就用它点名。不在审查列表里的 id 报错。没有被撤销过的权限不需要它，`--approve` 照清单申请的范围全部授出。
 - `--replace-converter <protocol>:inbound`（可重复）让插件的转换器接管该协议的入站侧；替换内置协议还要 `--confirm-builtin`。不带时全部保留现有的。
