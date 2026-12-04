@@ -32,6 +32,33 @@ import { now } from './router'
 /** Protocols the core converts between. */
 const TEXT = ['anthropic.messages', 'openai.chat', 'openai.responses', 'gemini.generate', 'gemini.stream_generate']
 
+/** What each built-in protocol carries (core/protocol_info.go); a plugin's is chat. */
+const DOMAINS: Record<string, string> = {
+  'openai.responses_ws': 'chat',
+  'openai.embeddings': 'embeddings',
+  'gemini.embed': 'embeddings',
+  'gemini.batch_embed': 'embeddings',
+  'openai.images': 'images',
+  'openai.images_edit': 'images',
+  'anthropic.count_tokens': 'count_tokens',
+  'gemini.count_tokens': 'count_tokens'
+}
+export const domainOf = (protocol: string) => DOMAINS[protocol] ?? 'chat'
+
+/** The core's converter sides beyond the text ones (#26): WebSocket Responses, embeddings and images; some have an inbound side only. */
+const CORE_SIDES: Record<Side, string[]> = {
+  inbound: [...TEXT, 'openai.responses_ws', 'openai.embeddings', 'gemini.embed', 'gemini.batch_embed', 'openai.images', 'openai.images_edit'],
+  outbound: [...TEXT, 'openai.embeddings', 'gemini.batch_embed']
+}
+/** Upstreams that answer with an image. */
+const IMAGE_OUTPUT = ['openai.responses', 'gemini.generate', 'gemini.stream_generate']
+/** A client protocol converts to an upstream one: the same task, an image request only to an upstream answering with images, never within one API. */
+export function pairs(client: string, upstream: string): boolean {
+  if (client === upstream || (client.startsWith('gemini.') && upstream.startsWith('gemini.') && domainOf(client) === domainOf(upstream))) return false
+  if (domainOf(client) === 'images') return IMAGE_OUTPUT.includes(upstream)
+  return domainOf(client) === domainOf(upstream) && domainOf(client) !== 'count_tokens'
+}
+
 /**
  * The endpoints of GET /account-types for a type supporting `supports`:
  * `subset` (protocols) narrows what it declares; the other text endpoints,
@@ -41,10 +68,11 @@ const TEXT = ['anthropic.messages', 'openai.chat', 'openai.responses', 'gemini.g
 export function typeEndpoints(supports: string[], subset?: string[]): TypeEndpoint[] {
   const all = activePlatforms().flatMap((p) => p.endpoints.map((e) => ({ method: e.method, path: e.path, protocol: e.protocol, platform: p.id })))
   const native = all.filter((e) => supports.includes(e.platform) && (!subset || subset.includes(e.protocol)))
-  const target = native.find((e) => TEXT.includes(e.protocol))?.protocol
   const out: TypeEndpoint[] = native.map((e) => ({ ...e, native: true, grade: 'native' }))
+  const declared = new Set(native.map((e) => e.protocol))
   for (const e of all) {
-    if (native.includes(e) || !target || !TEXT.includes(e.protocol)) continue
+    const target = native.find((n) => CORE_SIDES.outbound.includes(n.protocol) && pairs(e.protocol, n.protocol))?.protocol
+    if (declared.has(e.protocol) || !target || !CORE_SIDES.inbound.includes(e.protocol)) continue
     out.push({ ...e, native: false, grade: supports.includes(e.platform) ? 'good' : 'fair', via: [e.protocol, target] })
   }
   const served = new Set(out.map((e) => e.protocol))
@@ -228,14 +256,14 @@ const pluginProviders = (protocol: string, side: Side, enabledOnly = true): Prov
   [...converterPlugins].filter(([, c]) => c[side].includes(protocol) && (c.enabled || !enabledOnly)).map(([provider, c]) => ({ provider, version: c.version }))
 
 /** Everyone able to serve a side now: the core for the protocols it converts, and the enabled plugin converters. */
-const providers = (protocol: string, side: Side): Provider[] => [...(TEXT.includes(protocol) ? [{ provider: CORE, version: '' }] : []), ...pluginProviders(protocol, side)]
+const providers = (protocol: string, side: Side): Provider[] => [...(CORE_SIDES[side].includes(protocol) ? [{ provider: CORE, version: '' }] : []), ...pluginProviders(protocol, side)]
 
 /** The protocols with a converter on either side, in catalog order (built-in platforms first). */
 export function catalog(): CatalogEntry[] {
   const seen = new Set<string>()
   return activePlatforms()
     .flatMap((platform) => platform.endpoints.map((e) => ({ protocol: e.protocol, platform })))
-    .filter((e) => !seen.has(e.protocol) && !!seen.add(e.protocol) && (TEXT.includes(e.protocol) || pluginProviders(e.protocol, 'inbound', false).length + pluginProviders(e.protocol, 'outbound', false).length > 0))
+    .filter((e) => !seen.has(e.protocol) && !!seen.add(e.protocol) && (CORE_SIDES.inbound.includes(e.protocol) || pluginProviders(e.protocol, 'inbound', false).length + pluginProviders(e.protocol, 'outbound', false).length > 0))
 }
 export const catalogEntry = (protocol: string) => catalog().find((e) => e.protocol === protocol)
 const ownerOf = (e: CatalogEntry) => (e.platform.builtin ? CORE : (e.platform.plugin_key ?? CORE))
@@ -264,7 +292,11 @@ export function declaredProtocols(supports: string[], subset?: string[]): Declar
 
 /** suggested_protocols: the converting protocols of the type's platforms it does not declare. */
 export function suggestedProtocols(supports: string[], subset?: string[]): string[] {
-  return subset ? catalog().filter((e) => supports.includes(e.platform.id) && !subset.includes(e.protocol)).map((e) => e.protocol) : []
+  if (!subset) return []
+  const targets = catalog().filter((e) => subset.includes(e.protocol) && active(e, 'outbound'))
+  return catalog()
+    .filter((e) => supports.includes(e.platform.id) && !subset.includes(e.protocol) && targets.some((t) => pairs(e.protocol, t.protocol)))
+    .map((e) => e.protocol)
 }
 
 /**
@@ -275,26 +307,28 @@ export function suggestedProtocols(supports: string[], subset?: string[]): strin
  */
 export function selectableProtocols(supports: string[], subset?: string[]): SelectableProtocol[] {
   const declared = new Set(declaredProtocols(supports, subset).map((d) => d.protocol))
-  const target = catalog().find((e) => declared.has(e.protocol) && active(e, 'outbound'))
-  if (!target) return []
-  const outbound = providerOut(active(target, 'outbound')!)
+  const targetOf = (client: string) => catalog().find((e) => declared.has(e.protocol) && active(e, 'outbound') && pairs(client, e.protocol))
   const suggested = suggestedProtocols(supports, subset)
   const rank = (e: CatalogEntry) => (supports.includes(e.platform.id) ? 0 : e.platform.builtin ? 1 : 2)
   return catalog()
-    .filter((e) => !declared.has(e.protocol) && active(e, 'inbound'))
+    .filter((e) => !declared.has(e.protocol) && active(e, 'inbound') && targetOf(e.protocol))
     .sort((a, b) => rank(a) - rank(b))
-    .map((e) => ({
-      protocol: e.protocol,
-      label: protocolLabel(e.protocol),
-      family: e.platform.id,
-      target_protocol: target.protocol,
-      grade: rank(e) === 0 ? 'good' : 'fair',
-      inbound: providerOut(active(e, 'inbound')!),
-      outbound,
-      lossy_hints: lossyHints(e.protocol, target.protocol),
-      suggested: suggested.includes(e.protocol),
-      legacy: rank(e) === 0
-    }))
+    .map((e) => {
+      const target = targetOf(e.protocol)!
+      return {
+        protocol: e.protocol,
+        label: protocolLabel(e.protocol),
+        family: e.platform.id,
+        domain: domainOf(e.protocol),
+        target_protocol: target.protocol,
+        grade: rank(e) === 0 ? 'good' : 'fair',
+        inbound: providerOut(active(e, 'inbound')!),
+        outbound: providerOut(active(target, 'outbound')!),
+        lossy_hints: lossyHints(e.protocol, target.protocol),
+        suggested: suggested.includes(e.protocol),
+        legacy: rank(e) === 0
+      }
+    })
 }
 
 /** Why a provider of a side is not in force. */
@@ -334,7 +368,7 @@ export function protocolInfo(e: CatalogEntry, accounts: AccountCounts): Protocol
     label: protocolLabel(e.protocol),
     platform: e.platform.id,
     owner: ownerOf(e),
-    domain: 'chat',
+    domain: domainOf(e.protocol),
     inbound: { ...inbound, choice: choices.get(e.protocol) ?? { provider: ownerOf(e), chosen_by: null, chosen_at: null } },
     outbound: { ...sideOf(e, 'outbound'), replaceable: false },
     accounts,
@@ -348,16 +382,17 @@ export function protocolMatrix(): ProtocolMatrix {
   const all = catalog()
   const cells = all.flatMap((client) =>
     all
-      .filter((up) => up.protocol !== client.protocol && active(client, 'inbound') && active(up, 'outbound'))
+      .filter((up) => pairs(client.protocol, up.protocol) && active(client, 'inbound') && active(up, 'outbound'))
       .map((up) => ({
         client: client.protocol,
         upstream: up.protocol,
+        domain: domainOf(client.protocol),
         grade: client.platform.id === up.platform.id ? ('good' as const) : ('fair' as const),
         inbound_provider: active(client, 'inbound')!.provider,
         outbound_provider: active(up, 'outbound')!.provider
       }))
   )
-  return { protocols: all.map((e) => e.protocol), cells }
+  return { protocols: all.map((e) => e.protocol), domains: all.map((e) => ({ protocol: e.protocol, domain: domainOf(e.protocol) })), cells }
 }
 
 /** Why a protocol's inbound side cannot be switched to a provider; '' when it can. */
