@@ -229,19 +229,26 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 	if !ok {
 		return core.Conversion{}, false
 	}
-	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c),
-		Inbound: coreProvider, Outbound: coreProvider, Legacy: true}
+	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}
+	out.Inbound, out.Outbound, out.Legacy = r.ProvidersOf(c)
 	if req, ok := c.(OptionRequirer); ok {
 		out.Requires = req.Requires()
-	}
-	if _, assembled := c.(*pairConverter); assembled {
-		out.Legacy = false
-		out.Inbound, out.Outbound = r.in[clientProtocol].ref(), r.out[upstreamProtocol].ref()
 	}
 	if out.Inbound == coreProvider && out.Outbound == coreProvider {
 		out.LossyHints = lossyHints(clientProtocol, upstreamProtocol)
 	}
 	return out, true
+}
+
+// ProvidersOf are who provides the two sides of c, a converter the registry
+// resolved: the client protocol's inbound side and the upstream protocol's
+// outbound side. legacy: a transition converter of the core serves the pair
+// in place of the two sides.
+func (r *Registry) ProvidersOf(c Converter) (inbound, outbound core.ConverterProvider, legacy bool) {
+	if _, assembled := c.(*pairConverter); !assembled {
+		return coreProvider, coreProvider, true
+	}
+	return r.in[c.From()].ref(), r.out[c.To()].ref(), false
 }
 
 // coreProvider is the core providing a side of a protocol it owns.

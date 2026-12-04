@@ -10289,3 +10289,53 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 ### 151.9 测试
 
 `gateway/answer_stream_test.go`（提交前失败换号、无分类的默认、提交后中断、客户端离开的两种策略、上游超时只切上游、空闲时限、背压、回答头清单、帧乱序、插件崩溃不冷却）、`gateway/answer_bedrock_test.go`、`gateway/plugin_time_limits_test.go`、`pluginanswer/session_test.go`、`plugin/grpcruntime/executestream_test.go`（真实插件进程）、`account/testanswer_test.go`；`plugins/bedrock/internal/bedrock/answer_test.go`、`roundtrip_test.go`；`sdk/irconv/canon/error_body_test.go`。E2E：`e2e/ac44_plugin_answer_test.go`（`answerlines` 测试插件 + mock 上游 `POST /lines`，脚本 `@error-first`、`@error-late`、`@cut`、`@hang-first`、`@hang-late`、`@flood`）。
+
+## 152. 计费与审计收口：账单只读声明协议的回答；使用记录写明谁转换、谁写的回答（2026-12-04，讨论串 #25 总任务表 T13；无迁移，可滚动；改契约：`internal/core` 加 `core.AnswerTrace`、`UsageRecord.Answer`、`AnomalyAnswer`、`AnswerSource*`，`core.ConversionTrace` 加 `Inbound`、`Outbound`；使用记录接口加 `answer_source`；插件协议、Host API、清单不变）
+
+### 152.1 计费读哪里
+
+计费只有一个读取点：回答管线第 2 段（§147），输入是**账号类型声明协议的回答字节**，规则是该协议端点的清单用量规则（`usagerules.For`，§13 的覆盖链）。
+
+| 请求怎么被服务 | 核心读的数据 |
+| --- | --- |
+| 原生，回答直通 | 上游的回答 |
+| 转换，回答直通 | 上游的回答，在转换之前 |
+| 原生，插件负责回答（§151） | 插件写出的回答 |
+| 转换，插件负责回答 | 插件写出的回答，在转换之前 |
+
+- 四种方式下，同一个回答的 token、用量事实、计费语义、是否计费都相同（`gateway/billing_combos_test.go`）。客户端协议、转换器（内置或插件的）都不参与计费；转换后写给客户端的 usage 只是换算展示。
+- 插件负责回答时，核心不读、不解释上游的原始字节；插件在 `done.usage` 里报的数字被忽略（§151.2）。`usageSource: "plugin"` 的端点照旧走 `Execute` 的等待形式（§112.8），不在本节范围内。
+- **读不到用量**：插件写的回答成功结束、端点要计费、但声明协议的规则从中读不到用量时，这条请求按未上报处理（`usage_unreported`，不计费，§112.7），并多记一条告警日志 `gateway: the answer a plugin wrote holds no usage the declared protocol's rules can read`（插件、账号、账号类型、协议、是否流式、回答字节数）。要修的是插件写出的回答，不是用量规则。
+
+### 152.2 使用记录：谁转换的
+
+`usage_logs.conversion`（CONVERT-MATRIX §7）在最终路由是转换时多两个字段：
+
+```json
+{"v":1,"grade":"good","hops":["openai.chat","anthropic.messages"],
+ "inbound":{"provider":"core","version":"","third_party":false},
+ "outbound":{"provider":"qplug","version":"1.0.0","third_party":true}}
+```
+
+- `inbound` 是客户端协议的入站侧，`outbound` 是上游协议的出站侧，形状同 §148 的提供者（`core.ConverterProvider`）；取自规划这条路由时生效的注册表。核心的过渡转换器（CONVERT-MATRIX §0）两侧都记 `core`。
+- 原生、本地估算的路由，以及本节之前写的行没有这两个字段。客户端协议和上游协议仍看 `hops`（以及记录的 `protocol`、`upstream_protocol`），没有另加 `client`、`upstream`。
+
+### 152.3 使用记录：谁写的回答
+
+- 插件写了这条请求的回答时，`usage_logs.anomalies.answer`（常量 `core.AnomalyAnswer`）记一个 `core.AnswerTrace`，写法同 `attempts` 等（字符串里装 JSON）：
+
+  ```json
+  {"source":"plugin","upstream_status":200,"upstream_bytes":412,
+   "upstream_sha256":"9f86d0…0a08","answer_bytes":388}
+  ```
+
+  - `upstream_bytes`、`upstream_sha256`：核心读到并喂给插件的上游回答体的字节数和 SHA-256（十六进制）。**不存内容。** 上游交换在回答之前就失败时 `upstream_status` 为 0，没有摘要。
+  - `answer_bytes`：核心从插件读到的回答字节数。
+  - 用途是事后核对：出现争议时，用上游一侧的记录对摘要，判断插件有没有如实转写。核心不做实时比对或偏差检测。
+- 回答直通时什么都不存（上游的字节就是回答）。
+- 它是一条轨迹，不是异常：汇总里的 `anomalies` 计数不算它（同 `attempts`、`scheduling`、`availability`、`failure_policy`）。
+- 接口：`GET /usage`、`GET /usage/:id`、导出用的同一组列，每条记录多一个 `answer_source`：`plugin` 或 `passthrough`（没有 `anomalies.answer` 的行都是 `passthrough`，包括没有得到任何回答的请求和本节之前的行）。详情的 `anomalies.answer` 给出完整轨迹。自助视图（`/me/usage*`）不给 `answer_source`，也不给 `anomalies`，与 `upstream_protocol`、`conversion` 一样。
+
+### 152.4 测试
+
+`gateway/billing_combos_test.go`（四种方式 × 流式 / 非流式：账单与原生直通相同；转换路由记提供者；插件回答记轨迹，摘要与上游字节一致）、`gateway/remote_converter_test.go`（插件转换器的提供者进记录）、`usage/answer_source_test.go`（落库、列表与详情的 `answer_source`、汇总不计、自助视图不给）。
