@@ -3,7 +3,7 @@
 // mount around the editor state.
 import { defineComponent, type VNode } from 'vue'
 import { mountPinned } from '@sub2api/ui/testing'
-import type { Account, AccountType, AccountTypeEndpoint, ConversionGrade } from '@/api/types'
+import type { Account, AccountType, AccountTypeEndpoint, ConversionGrade, SelectableProtocol } from '@/api/types'
 import { i18n } from '@/i18n'
 import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 
@@ -16,6 +16,12 @@ export const ep = (protocol: string, native: boolean, grade: ConversionGrade = '
   grade,
   via
 })
+
+/** An entry of selectable_protocols served by the core's converters. */
+export const selectable = (protocol: string, target: string, grade: ConversionGrade = 'fair', over: Partial<SelectableProtocol> = {}): SelectableProtocol => {
+  const core = { provider: 'core', version: '', third_party: false }
+  return { protocol, label: { en: protocol }, family: protocol.split('.')[0], target_protocol: target, grade, inbound: core, outbound: core, lossy_hints: [], suggested: false, ...over }
+}
 
 export const type = (platforms: string[], endpoints: AccountTypeEndpoint[], over: Partial<AccountType> = {}) =>
   ({ plugin_key: platforms[0], type: 'apikey', form: { mode: 'native', component: 'ApiKeyForm' }, default_models: [], platforms: platforms.map(id => ({ id, label: { en: id }, builtin: true, available: true })), endpoints, ...over }) as unknown as AccountType
