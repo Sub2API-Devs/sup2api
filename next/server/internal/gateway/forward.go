@@ -531,7 +531,7 @@ func (c *call) newStreamRelay(conv convert.Converter, out *streamOut) (streamRel
 		}
 		return verbatimRelay{out}, nil
 	case convert.Replier:
-		t, err := newIRReply(conv, true, 0)
+		t, err := newIRReply(c.replyContext(), conv, true, 0)
 		return &irRelay{c: c, t: t, out: out}, err
 	}
 	return &legacyRelay{sc: conv.NewStream(), out: out}, nil
@@ -564,7 +564,7 @@ type irRelay struct {
 func (r *irRelay) line(raw []byte, _ bool) error {
 	b, err := r.t.feed(raw)
 	if err != nil {
-		return &convertError{err: err}
+		return r.failed(err)
 	}
 	return r.out.sse(b)
 }
@@ -578,12 +578,21 @@ func (r *irRelay) end() error {
 		return werr
 	}
 	if err != nil {
-		return &convertError{err: err}
+		return r.failed(err)
 	}
 	if f := r.t.failure; f != nil {
 		return &convert.StreamError{UpstreamError: *f}
 	}
 	return nil
+}
+
+// failed is the error a conversion ended the relay with: its own, or what
+// gave the upstream exchange up, which took the conversion with it.
+func (r *irRelay) failed(err error) error {
+	if cause := r.c.abandoned(); cause != nil {
+		return cause
+	}
+	return &convertError{err: err}
 }
 
 // legacyRelay converts the stream event by event with a transition

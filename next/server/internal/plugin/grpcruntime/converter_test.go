@@ -113,7 +113,7 @@ func TestConverterAcrossProcess(t *testing.T) {
 // and returns what the client is written.
 func reply(t *testing.T, bound convert.Converter, chunks ...string) string {
 	t.Helper()
-	r, w, err := bound.(convert.Replier).Reply(true, 0)
+	r, w, err := bound.(convert.Replier).Reply(t.Context(), true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

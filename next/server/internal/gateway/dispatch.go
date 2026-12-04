@@ -748,6 +748,8 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	defer ucancel(nil)
 	c.drain = c.watchClient(ctx, ucancel, !c.ep.TaskSubmit())
 	defer c.drain.stop()
+	c.exchange = uctx
+	defer func() { c.exchange = nil }()
 	if w := x.waited; w != nil {
 		stop := context.AfterFunc(w.ctx, func() { ucancel(errExecutionAborted) })
 		defer stop()
