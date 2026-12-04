@@ -151,7 +151,7 @@ describe('converter card', () => {
     const card = w.get('[data-testid="consent-converters"]')
     expect(card.text()).toContain(tt('pluginInstall.converters.count', { n: 4 }, 4))
     const builtin = card.get('[data-converter="openai.chat/inbound"]')
-    expect(builtin.text()).toContain(tt('pluginInstall.converters.duplicateInbound', { protocol: 'openai.chat', current: tt('pluginInstall.converters.builtin') }))
+    expect(builtin.text()).toContain(tt('pluginInstall.converters.duplicateInbound', { protocol: 'openai.chat', current: tt('protocols.provider.builtin') }))
     expect(builtin.text()).toContain(tt('pluginInstall.converters.replaceImpact', { endpoints: 1, accounts: 15 }))
     expect(builtin.text()).toContain('chat_completions')
     const radios = builtin.findAll('input[type="radio"]').map((r) => (r.element as HTMLInputElement).checked)
@@ -159,7 +159,7 @@ describe('converter card', () => {
     expect(card.get('[data-converter="other.chat/inbound"]').text()).toContain(tt('pluginInstall.converters.duplicateInbound', { protocol: 'other.chat', current: 'other/plugin' }))
     // An outbound side stays its owner's: nothing to choose.
     const outbound = card.get('[data-converter="anthropic.messages/outbound"]')
-    expect(outbound.text()).toContain(tt('pluginInstall.converters.duplicateOutbound', { protocol: 'anthropic.messages', current: tt('pluginInstall.converters.builtin') }))
+    expect(outbound.text()).toContain(tt('pluginInstall.converters.duplicateOutbound', { protocol: 'anthropic.messages', current: tt('protocols.provider.builtin') }))
     expect(outbound.find('input').exists()).toBe(false)
     expect(card.get('[data-converter="acme.chat/inbound"]').text()).toContain(tt('pluginInstall.converters.own', { protocol: 'acme.chat', side: tt('pluginInstall.converters.side.inbound') }))
     expect(w.get('[data-testid="provides-converters"]').text()).toContain('openai.chat（入站）、other.chat（入站）、acme.chat（入站）、anthropic.messages（出站）')

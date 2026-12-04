@@ -414,9 +414,8 @@ export interface PluginDetail {
   resources?: PluginResourcesInfo | null
   egress_policy?: string
   versions?: PluginVersion[]
-  /** The converters the current version declares, with whether each is in force, and how many are not. */
+  /** The converters the current version declares, with whether each is in force. */
   converters?: PluginConverter[]
-  inactive_converters?: number
   /** The account types whose answers the plugin writes itself. */
   answer_modes?: PluginAnswerMode[]
   /** The SDK version the plugin reports, and the known problems of that version. */

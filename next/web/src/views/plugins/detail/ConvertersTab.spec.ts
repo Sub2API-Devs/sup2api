@@ -7,6 +7,7 @@ import ConvertersTab from './ConvertersTab.vue'
 // GET /plugins names the plugins: owners and providers show by name, not by key.
 const api = vi.hoisted(() => ({ get: vi.fn(async () => []), list: vi.fn(async () => ({ items: [{ key: '_acme__codec', name: { en: 'Codec', zh: 'Codec' } }] })) }))
 vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ has: () => true }) }))
 vi.mock('vue-router', () => ({ RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }))
 enableAutoUnmount(afterEach)
 
