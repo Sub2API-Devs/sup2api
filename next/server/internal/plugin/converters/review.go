@@ -44,8 +44,10 @@ type Offer struct {
 	CurrentProvider string `json:"current_provider"`
 	// Duplicate: another provider provides the side now.
 	Duplicate bool `json:"duplicate"`
-	// DefaultChoice is what a consent saying nothing of the side means;
-	// Choices are the answers it takes.
+	// DefaultChoice is what saying nothing of the side means: the answer
+	// kept on the version when it has one the side takes (an enable or an
+	// upgrade naming no answers lets those stand), else ChoiceKeep.
+	// Choices are the answers the side takes.
 	DefaultChoice string   `json:"default_choice"`
 	Choices       []string `json:"choices"`
 	// Impact is what replacing the side's provider touches; nil for a
@@ -95,6 +97,10 @@ func (s *Service) Offers(ctx context.Context, plugin, version string, m *manifes
 	if err != nil {
 		return nil, err
 	}
+	kept, err := s.StoredChoices(ctx, plugin, version)
+	if err != nil {
+		return nil, err
+	}
 	extra := &pluginRow{Key: plugin, Version: version}
 	for _, p := range m.Platforms {
 		extra.platforms = append(extra.platforms, p.ID)
@@ -117,6 +123,9 @@ func (s *Service) Offers(ctx context.Context, plugin, version string, m *manifes
 					return nil, err
 				}
 				o.Impact = &impact
+			}
+			if kept.replaces(c.Protocol, side) && slices.Contains(o.Choices, ChoiceReplace) {
+				o.DefaultChoice = ChoiceReplace
 			}
 			out = append(out, o)
 		}

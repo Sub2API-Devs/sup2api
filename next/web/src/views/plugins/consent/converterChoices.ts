@@ -53,9 +53,11 @@ export function useConverterChoices(review: Ref<PluginReview | null>) {
   const choosable = computed(() => converters.value.filter((c) => converterKind(c, review.value?.plugin_key ?? '') === 'choose'))
   const replaced = computed(() => choosable.value.filter((c) => choices[choiceKey(c)] === 'replace'))
   // A version approved before keeps the answers of that consent, and an
-  // enable or an upgrade saying nothing lets them stand: there every
-  // answer shown is sent, a kept side too.
-  const sent = computed(() => (review.value?.consent_status === 'approved' ? choosable.value : replaced.value))
+  // enable or an upgrade saying nothing lets them stand: there every side
+  // that takes an answer is sent as the page shows it, a kept one too
+  // (and a side nobody holds, which the page says waits: keep).
+  const answerable = computed(() => converters.value.filter((c) => c.choices.includes('replace')))
+  const sent = computed(() => (review.value?.consent_status === 'approved' ? answerable.value : replaced.value))
   const builtinReplaced = computed(() => replaced.value.filter((c) => c.builtin))
 
   // A review loaded again starts from its own defaults.
@@ -76,7 +78,7 @@ export function useConverterChoices(review: Ref<PluginReview | null>) {
    */
   async function confirmed(): Promise<ConverterChoices | null> {
     if (!sent.value.length) return {}
-    const converter_choices = Object.fromEntries(sent.value.map((c) => [choiceKey(c), choices[choiceKey(c)]]))
+    const converter_choices = Object.fromEntries(sent.value.map((c) => [choiceKey(c), choices[choiceKey(c)] ?? ('keep' as const)]))
     if (!builtinReplaced.value.length) return { converter_choices }
     const { t } = i18n.global
     const ok = await confirm({
