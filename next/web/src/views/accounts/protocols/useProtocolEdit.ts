@@ -134,12 +134,13 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   /**
    * After the type of a new account changed to one offering the same
    * protocols: ticks left as the previous type suggested follow the new
-   * type's suggestion; ticks the user changed stay.
+   * type's suggestion; ticks the user changed stay, and are no longer
+   * said to be the plugin's suggestion.
    */
   function followSuggestion(previous: TypeProtocols) {
-    if (!sameProtocols(extra.value, suggestedExtras(previous))) return
-    resetExtraToSuggested()
-    prefilled.value = suggested.value.length
+    const untouched = sameProtocols(extra.value, suggestedExtras(previous))
+    if (untouched) resetExtraToSuggested()
+    prefilled.value = untouched ? suggested.value.length : 0
   }
 
   return {

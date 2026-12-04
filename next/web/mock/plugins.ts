@@ -936,7 +936,6 @@ function conversionSummary(p: MockPlugin): Any {
   const converters = pluginConverters(p.key)
   return {
     converters,
-    inactive_converters: converters.filter((c) => c.state === 'inactive').length,
     answer_modes: answerModes(p.manifest?.account_types),
     sdk_version: sdkOf(p),
     advisories: advisoriesOf(sdkOf(p))

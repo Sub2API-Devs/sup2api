@@ -63,7 +63,7 @@ describe('protocol editor state', () => {
     const changed = [...editor.extra.value]
     type.value = plain
     editor.followSuggestion(codex)
-    expect(editor.extra.value).toEqual(changed)
+    expect([editor.extra.value, editor.prefilled.value]).toEqual([changed, 0])
   })
 
   it('ticks, removes and restores the extra protocols', () => {

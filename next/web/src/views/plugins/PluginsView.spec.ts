@@ -103,7 +103,7 @@ describe('PluginsView', () => {
 
   it('counts the converters not in force, says why on hover and links to the converters tab', async () => {
     mocks.firstPage.mockImplementation(
-      serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { converters: CONVERTERS, inactive_converters: 2, answer_modes: [{ account_type: 'acme_key', platform: 'acme', answer: 'plugin' }] })] })
+      serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { converters: CONVERTERS, answer_modes: [{ account_type: 'acme_key', platform: 'acme', answer: 'plugin' }] })] })
     )
     const w = await render()
     const codec = row(w, '_acme__codec')
@@ -121,7 +121,7 @@ describe('PluginsView', () => {
   it('does not count the converters of a disabled plugin: its status says why they are out of force', async () => {
     // A converter chosen while the plugin was off waits for the same thing.
     const off = CONVERTERS.map((c, i) => ({ ...c, reason: i ? 'chosen_not_enabled' as const : 'plugin_disabled' as const }))
-    mocks.firstPage.mockImplementation(serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { status: 'disabled', converters: off, inactive_converters: 2 })] }))
+    mocks.firstPage.mockImplementation(serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { status: 'disabled', converters: off })] }))
     const w = await render()
     expect(row(w, '_acme__codec').find('[data-testid="plugin-inactive-converters"]').exists()).toBe(false)
   })
