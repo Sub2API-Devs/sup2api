@@ -10269,11 +10269,15 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 **调用时限**：网关设置 `converter_call_timeout_ms`（§151.5；0 为不限，默认）限定转换器的每次调用，由 `convert/limit.go` 生效：
 
 - `ParseRequest`、`BuildRequest` 两个一元调用，各自整体不超过这个时限；
-- `ReadResponse`、`WriteResponse` 两条回答流，核心每次等插件都不超过这个时限：送出一帧（`open`、`data`、`events`、`end`），以及等插件的下一帧（输出或 `ack`、`done`）。它不是整条回答的时限：每一帧都按时到的回答，转换多久都行。
+- `ReadResponse`、`WriteResponse` 两条回答流，核心每次等插件都不超过这个时限：送出一帧（`open`、`data`、`events`、`end`），以及等插件的下一帧（输出或 `ack`、`done`）。它不是整条回答的时限：每一帧都按时到的回答，转换多久都行。打开流这一步（`Client.ReadResponse` / `WriteResponse` 建立流）不计时，只计之后的每次收发。
 
 超时算转换器失败（`ConverterError`，原因是 `the converter did not answer within converter_call_timeout_ms`），调用或流随即取消，计入转换器的失败计数（§150.4 的健康统计），客户端收到的和转换器其它失败一样：请求侧失败时这个转换器服务的账号接不了这次请求，回答侧失败时 502、不换号。请求自己结束（客户端离开、尝试结束）造成的失败仍不计。时限在每次调用、每次等待时读当前设置（`RemoteConfig.CallTimeout`，核心里接的是 `Gateway.ConverterCallTimeout`，经 `converters.Service.UseCallTimeout`），改设置不用重启，进行中的回答流从下一次等待起按新值。内置转换器在进程内，不受它限制。
 
 **回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是这次尝试的回答 context（网关 `send` 里脱离客户端的那个，`call.replyContext`），不是客户端请求的，也不是上游交换自己的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束。上游超时（响应头、流空闲、总时限）只切上游交换，不切回答的转换：转换器的流还在，客户端协议的错误事件照常写出。流在一次尝试结束、或客户端断开且不续读（含服务关闭）时取消。账号插件写回答（§151）的尝试也是这个 context；它在发出上游请求之前给的 `failed`，错误体在插件调用的 context 下转换。解析和构造两个一元调用仍在请求的 context 下。
+
+**例外：探测流**。持有回答头时（§147.3，`convert_head.go`）探测用的 reader 挂在上游交换的 context 上，不挂在回答 context 上：它不给客户端写任何东西，探测结束就释放，不需要比上游交换活得久。上游超时切断交换时，回答体的读取报错，探测就此结束，不再调用探测 reader（也不调它的 `Close`），这次失败按流的失败处理，不算转换器失败。
+
+**被切断的流怎么结尾**：经转换的流式回答在第一个内容之后被切断（上游中途断开、流空闲超时）时，客户端的流以自己协议的错误事件结束，没有正常结尾的事件：Chat Completions 是 `data: {"error":…}`，不再跟 `[DONE]`；Responses 是 `response.failed`；Anthropic 是 `event: error`；Gemini 是一个 `{"error":…}` 元素，数组分帧（不带 `alt=sse`）时它是最后一个元素，之后数组闭合，响应体仍是合法 JSON。没有经过转换的 Gemini 数组流被切断时没有人写错误元素，数组保持不闭合，客户端据此发现截断。
 
 ### 150.3 只有核心能做的事
 
@@ -10300,7 +10304,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 150.6 测试
 
-`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
+`gateway/convert_cut_test.go`（被切断的经转换的流：Responses、Gemini SSE、Gemini 数组分帧、Anthropic 四种客户端各以自己协议的错误事件结尾，上游断开与空闲超时两种切法；数组分帧写出错误元素后闭合）、`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
 
 ## 151. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04，讨论串 #25 总任务表 T7 + S7；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
 

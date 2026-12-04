@@ -21,6 +21,12 @@
 - **打包工具 `sub2api-plugin install`**：`--grant`、`--ack-answer-risk` 不带 `--approve` 时报错（此前被静默忽略，只做审查）；核心以 `permission_denied` 拒绝授出宿主权限时，多打印一行 `host_permissions: …`，写明是哪些宿主权限缺对应的 `plugin:grant:*`。
 - **文档**：CONTRACTS §83.3、§109、§110、§112（新增 112.18 汇总）、§121、§122 按协议 3 改写；CONVERT-MATRIX §3（事件级接口改名 `eventReader` / `eventWriter`）、§5.1（选路不再区分同平台与跨平台）；`PLUGIN-CODEX.md` 新增第 35 节（0.4.0）；`AGENTS.md` 的“最近的大改动”补上 §147–§153。
 
+#### 修复：Gemini 数组分帧的流被切断时数组没有闭合（讨论串 #25；无迁移）
+
+- 经转换的流式回答在中途被切断（上游断开、流空闲超时）时，Gemini 客户端用数组分帧（`streamGenerateContent` 不带 `alt=sse`）收到的响应体，在错误元素之后现在会闭合数组，仍是合法 JSON。此前只在上游正常结束时闭合，被切断时错误元素之后缺 `]`。
+- 没有经过转换的 Gemini 数组流不变：被切断时没有错误元素，数组保持不闭合。
+- 补了测试：Responses、Gemini（SSE 与数组）、Anthropic 客户端的流被切断时，各以自己协议的错误事件结尾（CONTRACTS §150.2）。
+
 #### bedrock：非 Claude 模型走 Converse（讨论串 #25 S8；无迁移；CONTRACTS §152）
 
 - **bedrock 账号可以提供 Nova、Llama、Mistral、DeepSeek 等模型**，对外仍是 anthropic 平台的 messages 协议。最终模型 id 是 ARN 或含 `anthropic.` 的走 InvokeModel（与之前相同），其余走 Converse/ConverseStream，请求和回答由插件改写。

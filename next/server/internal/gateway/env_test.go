@@ -1004,8 +1004,10 @@ type upstreamRule struct {
 	// stream stops with content already out.
 	holdInContent chan struct{}
 	breakStream   bool // SSE: abort the connection after message_start
-	linger        bool // SSE: keep the stream open after message_stop until canceled
-	waitCancel    bool // block until the request is canceled
+	// breakInContent: SSE: abort the connection after the first text delta.
+	breakInContent bool
+	linger         bool // SSE: keep the stream open after message_stop until canceled
+	waitCancel     bool // block until the request is canceled
 	// body replaces the default error body of a status rule.
 	body    string
 	headers map[string]string
@@ -1134,11 +1136,16 @@ func (u *upstream) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if rule.holdInContent != nil {
+	if rule.holdInContent != nil || rule.breakInContent {
 		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
 			"content_block": map[string]any{"type": "text", "text": ""}})
 		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
 			"delta": map[string]any{"type": "text_delta", "text": "first"}})
+	}
+	if rule.breakInContent {
+		panic(http.ErrAbortHandler)
+	}
+	if rule.holdInContent != nil {
 		select {
 		case <-rule.holdInContent:
 		case <-r.Context().Done():
@@ -1195,9 +1202,18 @@ type env struct {
 // request left.
 func (e *env) clientGone() {
 	e.t.Helper()
+	deadline := time.After(5 * time.Second)
+	// The request may not have reached the server yet.
+	for e.request.Load() == nil {
+		select {
+		case <-deadline:
+			e.t.Fatal("the server did not receive the request")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	select {
 	case <-(*e.request.Load()).Done():
-	case <-time.After(5 * time.Second):
+	case <-deadline:
 		e.t.Fatal("the server did not notice that the client left")
 	}
 }
