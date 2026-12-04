@@ -19,9 +19,11 @@ export const inactiveConverters = (cs: Converters) => (cs ?? []).filter((c) => c
 
 /**
  * The converters that need a look: not in force for a reason other than the
- * plugin being disabled, which its status already says.
+ * plugin being disabled, which its status already says (a chosen converter
+ * waits for the same thing).
  */
-export const pendingConverters = (cs: Converters) => inactiveConverters(cs).filter((c) => c.reason !== 'plugin_disabled')
+const WAITING_ON_ENABLE = new Set(['plugin_disabled', 'chosen_not_enabled'])
+export const pendingConverters = (cs: Converters) => inactiveConverters(cs).filter((c) => !WAITING_ON_ENABLE.has(c.reason ?? ''))
 
 /** The converters serving in place of a protocol's owner: the side goes back to the owner once the plugin stops. */
 export const replacingConverters = (cs: Converters) => (cs ?? []).filter((c) => c.state === 'replaced')

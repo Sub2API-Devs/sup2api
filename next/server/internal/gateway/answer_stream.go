@@ -36,6 +36,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -62,6 +64,8 @@ type answerExchange struct {
 	// s is the stream, from the moment the plugin serves it; it is the body
 	// of the plugin's answer.
 	s *pluginanswer.Session
+	// written meters the plugin's answer as the pipeline reads it.
+	written *meter
 }
 
 // pluginAnswerError is the failure of the plugin writing an answer, never
@@ -189,7 +193,12 @@ const cancelFrameGrace = 100 * time.Millisecond
 // exchange takes over from send once the upstream answered (resp) or the
 // exchange failed in transport (resp nil): the answer is fed to the plugin
 // and the plugin's answer delivered. ucancel cuts the upstream exchange.
-func (a *answerExchange) exchange(ctx, uctx context.Context, ucancel context.CancelCauseFunc, resp *http.Response, transportErr string) attemptResult {
+func (a *answerExchange) exchange(ctx, uctx context.Context, ucancel context.CancelCauseFunc, resp *http.Response, transportErr string) (res attemptResult) {
+	var up *meter
+	if resp != nil {
+		up = &meter{ReadCloser: resp.Body, sum: sha256.New()}
+		resp.Body = up
+	}
 	fed := make(chan struct{})
 	go func() {
 		defer close(fed)
@@ -201,6 +210,7 @@ func (a *answerExchange) exchange(ctx, uctx context.Context, ucancel context.Can
 		ucancel(nil)
 		a.cancel(nil)
 		<-fed
+		a.trace(res, resp, up)
 	}()
 	f, err := a.s.Recv()
 	if err != nil {
@@ -245,7 +255,8 @@ func (a *answerExchange) answer(head *pluginv1.AnswerHead, resp *http.Response) 
 		h.Del(name)
 	}
 	h.Set("Content-Type", head.GetContentType())
-	ans := &answer{Status: int(head.GetStatus()), Header: h, Body: a.s, Source: answerPlugin, ctx: a.ctx}
+	a.written = &meter{ReadCloser: a.s}
+	ans := &answer{Status: int(head.GetStatus()), Header: h, Body: a.written, Source: answerPlugin, ctx: a.ctx}
 	for name, value := range head.GetHeaders() {
 		if !a.x.rt.answerHeaders[strings.ToLower(name)] {
 			continue
@@ -256,6 +267,24 @@ func (a *answerExchange) answer(head *pluginv1.AnswerHead, resp *http.Response) 
 		ans.Extra.Set(name, value)
 	}
 	return ans, nil
+}
+
+// trace records, on a request the plugin's answer served (res), that the
+// plugin wrote it and what the core read of the upstream's answer it was
+// written from (core.AnswerTrace): the size and digest of the body fed to
+// the plugin, next to the size of the plugin's answer. It runs once the
+// feed has ended, so the figures are final.
+func (a *answerExchange) trace(res attemptResult, resp *http.Response, up *meter) {
+	rec := a.x.c.rec
+	if res.kind != attemptDone || rec == nil || a.written == nil {
+		return
+	}
+	t := &core.AnswerTrace{Source: core.AnswerSourcePlugin, AnswerBytes: a.written.n}
+	if resp != nil {
+		t.UpstreamStatus, t.UpstreamBytes = resp.StatusCode, up.n
+		t.UpstreamSHA256 = hex.EncodeToString(up.sum.Sum(nil))
+	}
+	rec.Answer = t
 }
 
 // failure is why the plugin's answer broke, nil while it has not.
@@ -326,7 +355,16 @@ func (a *answerExchange) settle(ctx context.Context, res attemptResult) attemptR
 				"plugin", x.rt.binding.Plugin.Key, "account", x.acc.ID)
 		}
 	}
-	c.endUnreported(ctx, x.acc.ID, c.readingEmpty())
+	why := c.readingEmpty()
+	if why != nil {
+		// The usage billed is whatever the declared protocol's rules read
+		// from the plugin's bytes: an answer they read nothing from is the
+		// plugin's to fix, whatever the upstream reported.
+		slog.WarnContext(ctx, "gateway: the answer a plugin wrote holds no usage the declared protocol's rules can read",
+			"request_id", c.rid, "plugin", x.rt.binding.Plugin.Key, "account", x.acc.ID, "account_type", c.rec.AccountType,
+			"protocol", x.rt.upstream, "stream", c.stream, "answer_bytes", a.written.n)
+	}
+	c.endUnreported(ctx, x.acc.ID, why)
 	return res
 }
 

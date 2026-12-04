@@ -211,6 +211,12 @@ type ConversionTrace struct {
 	// Hops are the protocols passed through, client first; absent when the
 	// final route is native.
 	Hops []string `json:"hops,omitempty"`
+	// Inbound and Outbound are who provided the two sides of the
+	// conversion (Conversion.Inbound, Outbound) when the request was
+	// routed: the one to look at when a converted reply is wrong. Absent
+	// when the final route is native or local.
+	Inbound  *ConverterProvider `json:"inbound,omitempty"`
+	Outbound *ConverterProvider `json:"outbound,omitempty"`
 	// Policy is the effective loss policy of the serving account.
 	Policy string `json:"policy,omitempty"`
 	// Lost and ResponseLost list the request and response paths left out,

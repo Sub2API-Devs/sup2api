@@ -62,13 +62,13 @@ var (
 	// anomalousRow: one value in the column is a fact, not an anomaly:
 	// usage_extract "plugin" says the plugin answered, which on a
 	// plugin-metered platform is every request; "fallback" (the plugin did
-	// not answer) still counts. The failure policy, availability, scheduling
-	// and attempt traces describe how the request was routed, not the
-	// record: they never count.
+	// not answer) still counts. The failure policy, availability, scheduling,
+	// attempt and answer traces describe how the request was routed and
+	// served, not the record: they never count.
 	// jsonb_exists is jsonb's ? operator, which GORM would read as a
 	// placeholder.
-	anomalousRow = fmt.Sprintf(`((u.anomalies - '%[1]s' - 'failure_policy' - '%[2]s' - '%[4]s' - '%[5]s') <> '{}'::jsonb OR (jsonb_exists(u.anomalies, '%[1]s') AND u.anomalies->>'%[1]s' <> '%[3]s'))`,
-		core.AnomalyUsageExtract, core.AnomalyAvailability, core.UsageExtractPlugin, core.AnomalyScheduling, core.AnomalyAttempts)
+	anomalousRow = fmt.Sprintf(`((u.anomalies - '%[1]s' - 'failure_policy' - '%[2]s' - '%[4]s' - '%[5]s' - '%[6]s') <> '{}'::jsonb OR (jsonb_exists(u.anomalies, '%[1]s') AND u.anomalies->>'%[1]s' <> '%[3]s'))`,
+		core.AnomalyUsageExtract, core.AnomalyAvailability, core.UsageExtractPlugin, core.AnomalyScheduling, core.AnomalyAttempts, core.AnomalyAnswer)
 	timedRow      = `u.success AND u.latency_ms > 0`
 	firstTokenRow = `u.success AND u.first_token_ms > 0`
 

@@ -100,7 +100,7 @@ type ProtocolView struct {
 	Label    core.LocalizedText `json:"label"`
 	Platform string             `json:"platform"`
 	// Owner is "core" or the key of the plugin declaring the protocol's
-	// platform; "" when no running plugin declares it.
+	// platform; "" when no installed plugin declares it.
 	Owner    string                `json:"owner"`
 	Domain   string                `json:"domain"`
 	Inbound  SideView              `json:"inbound"`
@@ -160,7 +160,7 @@ func (s *Service) protocolViews(ctx context.Context) ([]ProtocolView, error) {
 		in, outb := findSide(sides, p, convert.SideInbound), findSide(sides, p, convert.SideOutbound)
 		v := ProtocolView{Protocol: p, Label: core.ProtocolLabel(g, p), Domain: core.ProtocolDomainOther,
 			Inbound: sideView(in), Outbound: sideView(outb), Accounts: accounts[p]}
-		v.Owner, _ = s.owner(nil)(p)
+		v.Owner = ownerIn(in, outb)
 		if g != nil {
 			if pb, ok := g.PlatformForProtocol(p); ok {
 				v.Platform = pb.Platform.ID
@@ -182,6 +182,16 @@ func (s *Service) protocolViews(ctx context.Context) ([]ProtocolView, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// ownerIn is the owner the statuses of a protocol's sides tell.
+func ownerIn(sides ...*convert.SideStatus) string {
+	for _, st := range sides {
+		if st != nil && st.Owner != "" {
+			return st.Owner
+		}
+	}
+	return ""
 }
 
 // protocolOrder puts protocols in the order of the page: those of g's
