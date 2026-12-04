@@ -5330,7 +5330,7 @@ node 任务：
 | `core.authz.version_poll` | 30s / 10s | |
 | `core.webui.asset_lease` | 30s / 30s | 登记时先跑一次，`/healthz` 等它 |
 | `core.account.quota_mirror` | 60s / 30s | 镜像预热成功后才登记；插件变更时触发 |
-| `core.converters.health`（#25 T8，§149.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
+| `core.converters.health`（#25 T8，§150.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
 
 不再使用的 Redis 锁：`account:lifecycle-status:sweep`、`account:preparations:sweep`、`audit:plugin-writes`、`events:retention`、`jobs:retention`、`notify:purge`。
 
@@ -10078,7 +10078,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - `active` 是 `{provider, version, state}`，`state` 为 `owner` 或 `replaced`；没有人生效时为 null。候选是 `{provider, version, state:"inactive", reason, can_activate}`。
 - `choice` 是 `{provider, chosen_by, chosen_at}`：有选择记录时 `chosen_by` 是操作人的邮箱；没有时 `provider` 为所有者，另两项为 null。
 - `label`：内置协议用 API 的名字（中英相同），插件协议用"平台名 + 协议 id 去掉平台前缀的部分"。
-- `health` 是应答节点最近 1 小时对生效的插件入站转换器的调用统计（§149.4），核心自己的转换器恒为 0；候选原因另有 `ir_version_mismatch`（§149.1）；`warnings` 的码：`no_inbound_converter`、`owner_gone`、`converter_unhealthy`、`stale_accounts`。
+- `health` 是应答节点最近 1 小时对生效的插件入站转换器的调用统计（§150.4），核心自己的转换器恒为 0；候选原因另有 `ir_version_mismatch`（§150.1）；`warnings` 的码：`no_inbound_converter`、`owner_gone`、`converter_unhealthy`、`stale_accounts`。
 
 `PUT …/converters/inbound`：
 - 协议没有入站侧的转换器 → 404。
@@ -10121,17 +10121,55 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 ### 148.5 插件列表与详情
 
-`GET /plugins`、`GET /plugins/:key` 每个插件新增：`converters[{protocol, side, state, reason, owner, active_provider}]`（当前版本声明的每一侧）、`inactive_converters`、`answer_modes`（同预检）、`sdk_version`、`advisories[]`。`sdk_version` 是应答节点上插件进程握手时报告的 SDK 版本（插件没在该节点运行时为空串，§149.5）；`advisories` 目前恒为空数组。
+`GET /plugins`、`GET /plugins/:key` 每个插件新增：`converters[{protocol, side, state, reason, owner, active_provider}]`（当前版本声明的每一侧）、`inactive_converters`、`answer_modes`（同预检）、`sdk_version`、`advisories[]`。`sdk_version` 是应答节点上插件进程握手时报告的 SDK 版本（插件没在该节点运行时为空串，§150.5）；`advisories` 目前恒为空数组。
 
 ### 148.6 测试
 
 `plugin/api/converters_test.go`（预检、带选择安装、启用、协议页、切换的 dry_run / 409 / 400 / 404 / 403、矩阵、插件列表与详情、事件；批准时的选择在启用后生效且只生效一次）、`plugin/converters/converters_test.go`（`TestStatusAndOffers`、`TestApplyPending`）、`account/protocols_test.go`（`TestProtocolUsage`）、`account/account_test.go`（`TestTypeViewEndpoints`）。
 
-## 149. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
+## 149. 打包工具：`validate`、`install` 与旧契约提示（2026-12-04，讨论串 #25 总任务表 S9b；无迁移；核心不变；`sdk/manifest/check` 只加导出函数）
+
+### 149.1 清单检查的一次运行
+
+- `check.Check(m, files, opt) (problems, warnings)`：规则只跑一次，同时给出拒绝清单的问题和不拒绝的告警。`Validate`、`Warnings` 是它的两个视图，行为不变。
+- `check.OutdatedFields(m, manifestJSON, hostVersion) (msg, fields)`：`OutdatedPackage` 的判定加上它依据的字段（码全是 `outdated_contract`）。当前契约的清单返回 `""` 和 `nil`。`OutdatedPackage` 改为基于它，核心的上传、安装、加载照旧只用统一提示。
+- 打包工具读到旧契约的清单时（`build`、`pack`、`sign` 等所有读清单的命令），先给统一提示（核心版本取 `protocol.FirstCoreVersion`），之后每行一个 `字段: 说明`。账号平台条目写了 `adapted` / `adaptOptions`、或缺 `answer`，都走这条路（§PA.1 的判定在 `retiredContractFields` 和 `answer` 规则里，T6a、T6b）。
+
+### 149.2 告警
+
+`check.Warnings` 的告警（`converter_duplicate`：转换器的协议不归本插件；`suggested_unserved`）由 `pack` 和 `validate` 以 `warning: 字段: 说明` 打到 stderr，不影响退出码。离线工具不知道宿主装了哪些转换器（`Convertible` 为 nil），所以 `suggested_unserved` 只会在核心安装时出现。
+
+### 149.3 `sub2api-plugin validate --dir <插件目录> [--overlay <目录>]`
+
+按安装宿主的规则检查清单和它引用的文件，不需要构建产物（`runtimes/`、`ui/native/dist`）：就是 `pack --shared-only` 写文件之前做的检查，不跑 `db check`。通过时 stdout 打印 `<key> <version> ok`。工具单测 `TestValidateEveryPlugin` 对 `next/plugins/*` 和 `next/e2e/testplugins/*` 逐个执行。
+
+### 149.4 `build` 的 `canon` 检查按目标平台
+
+`build` 对要构建的每个 `os/arch` 各跑一次 `go list -deps`（带该目标的 `GOOS`、`GOARCH`），插件自己模块里导入 `sdk/irconv/canon` 的包各给一条 warning，多个目标重复的只报一次。只在某个目标上编译的文件（`_windows.go`、构建标签）因此也查得到。包列表读不出来时不给告警，交给随后的构建报错。
+
+### 149.5 `sub2api-plugin install`
+
+```
+sub2api-plugin install --server <核心地址> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <码>] <file.s2plugin>
+```
+
+- 身份：环境变量 `SUB2API_ACCESS_KEY`（访问密钥，要有 `plugin:install` 和授出所需的 `plugin:grant:*`，§80）。密钥和密码不做成参数，免得出现在进程列表里。
+- 不带 `--approve`：只调 `POST /plugins/review-upload`，把审查结果打到 stderr（插件与版本、信任与签名、每个宿主权限及风险、声明的转换器各侧现在由谁提供、风险项、告警），什么都不写。
+- 带 `--approve`：再调 `POST /plugins/upload`，multipart 字段 `consent` 为 `{grants, denied: [], converter_choices?, confirm_builtin?, package_sha256}`（§5.7“先授权再安装”）：`grants` 是审查列出的全部宿主权限、范围照清单申请的，等同控制台的“全部批准”；`package_sha256` 取自审查。版本被批准，**不启用**：启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`，转换器选择存在版本上，届时生效（§148）。成功时 stdout 打印 `<插件 id> <version>`。
+- `--replace-converter <protocol>:inbound`（可重复）对应 `converter_choices["<protocol>/inbound"] = "replace"`；只有入站侧可以替换，别的写法在调用核心之前报错。不带时全部保留现有。
+- `--confirm-builtin` 对应 `confirm_builtin: true`，替换内置协议的转换器时需要；不带时核心保留内置的并在响应 `warnings` 里给 `builtin_replace_unconfirmed`，工具原样打印。单独给 `--confirm-builtin`（没有 `--replace-converter`）报错。
+- 二次验证（§80.2）：带 `consent` 的上传要 `plugin.grant` 的 proof。收到 403 `verification_required` 时，工具用 `--verify-code`（`method: "totp"`）或环境变量 `SUB2API_PASSWORD`（`method: "password"`，只在用户没有强因素时可用）调 `POST /me/verify`，带 `X-Verify-Proof` 重发一次；两者都没给时报错并说明。
+- 核心的错误原样给出：`code: message`，有 `details.fields` 时每行一个 `字段: 说明`。
+
+### 149.6 测试
+
+工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
+
+## 150. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
 
 插件在清单 `converters` 里声明、用 `ConverterService` 提供的"协议 ↔ IR"转换，由核心包成和内置协议同形的两侧，进同一张注册表。谁生效的规则见 CONVERT-MATRIX §4.2，接口见 §148；本节写核心怎么调用插件、怎么判定失败。实现：`server/internal/gateway/convert`（`remote.go`、`remote_reply.go`、`health.go`）、`server/internal/plugin/converters/live.go`、`server/internal/plugin/grpcruntime/converter.go`、`server/internal/plugin/registry`（`addConverters`）、`server/internal/core/ports_converter.go`。
 
-### 149.1 本节点生效的注册表
+### 150.1 本节点生效的注册表
 
 `converters.Service` 持有本节点生效的注册表（`Registry()`，实现 `convert.Source`），网关和账号模块都从它取，不再各自持有 `convert.Default()`。它在两种时候重新绑定：插件 generation 变化（`PluginRegistry.OnChange`）、本节点读到的管理员选择变化。
 
@@ -10140,14 +10178,14 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 绑定失败（例如同一侧重复）时保留上一张注册表，并记错误日志。
 - **IR 版本**：插件在 `GetInfo` 报告 SDK 支持的最高 IR 版本，核心取两者较小的小版本，写进每次调用的 `ConvertContext.ir_version`。主版本不同或插件没有报告时，这个插件的转换器在本节点不生效；`GET /protocols` 里它们是候选，状态 `inactive`、原因 `ir_version_mismatch`。交给较旧版本插件的 IR 先去掉更新的字段（`irwire.Strip`），逐项记损失。
 
-### 149.2 调用与帧序
+### 150.2 调用与帧序
 
 | 接口方法 | 插件调用 | 说明 |
 |---|---|---|
 | `Inbound.Parse` | `ParseRequest`（一元） | `reject_reason` 非空是客户端请求的问题（`RequestError`，400）。既没有请求也没有拒绝原因、调用失败、返回的 IR 解不出来，都是转换器失败 |
 | `Outbound.Build` | `BuildRequest`（一元） | gRPC `INVALID_ARGUMENT` 是"这个协议表达不了这个请求"（`RequestError`，只跳过该账号类型）；其他错误是转换器失败。`options` 是账号类型为客户端协议写的 `conversionOptions` |
 | `Reader` | `ReadResponse`（双向流） | 第一次 `Feed` 或 `Close` 时才开流，没喂过数据的 reader 不产生调用。持有回答头时探测用的 reader 有自己的一条流，探测结束即取消 |
-| `Writer` | `WriteResponse`（双向流） | 第一批事件到来时才开流，`client_tokens` 是这一批事件的令牌；之后的令牌随事件到（§149.3） |
+| `Writer` | `WriteResponse`（双向流） | 第一批事件到来时才开流，`client_tokens` 是这一批事件的令牌；之后的令牌随事件到（§150.3） |
 
 **确认帧（改契约）**：两条回答流里，插件每处理完一个输入帧（`ReadResponse` 的 `data`、`WriteResponse` 的 `events`），在它产生的输出之后回一个 `ack`（`ConvertAck`）；输入结束后回 `done`。核心因此能在 `Feed` / `Write` 返回时拿到这一帧对应的输出，不必等下一个事件，客户端收到的增量不滞后。SDK（`pluginsdk/internal/convserver`）已自动发送；开启了按时间批量（`WithBatching` 的 `maxDelay`）的插件，被扣住的事件在之后的帧或 `done` 之前发出。
 
@@ -10157,7 +10195,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 **回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是上游交换的 context（网关 `send` 里脱离客户端的那个），不是客户端请求的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束；上游交换结束（超时、客户端断开且不续读、一次尝试结束）时流随之取消。解析和构造两个一元调用仍在请求的 context 下。
 
-### 149.3 只有核心能做的事
+### 150.3 只有核心能做的事
 
 - **事件不变式**：插件 reader 交回的每个事件都过 `irconv.EventChecker`（`seq` 连续、块配对、终止事件唯一且在最后）。违反即转换器失败，不依赖插件用的 SDK 是否自查。
 - **签发方**：reader 交回的签名一律按本次请求的账号打 `signed_by`（家族取协议所属平台），插件填的值被覆盖。
@@ -10165,7 +10203,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - **交给出站侧的签名**：只保留本平台或清单 `signatureFamilies` 列出的家族、且 binding 为空或等于本账号的签名和封存推理；其余去掉并记 reasoning 损失。
 - **gts1**：入站侧解析出的请求由核心解码（`canon.Unsign`：工具调用 id 还原，`client_token` 里的签名放回对应的块）。写回答时令牌由核心算好交给插件 writer，插件只负责放到自己协议的位置。**令牌随带来签名的事件一起到**（IR v1 `BlockStart.client_token`、`Signature.client_token`）：工具调用块的令牌是客户端该拿到的调用 id（代替 `call_id`），其他块的令牌放在协议承载该块签名的位置；为空表示这个签名不经客户端携带。开流时那一批事件的令牌同时按"原值 → 令牌"放进 `WriteOpen.client_tokens`（非流式回答是一批，所以齐全）。插件 reader 填的 `client_token` 被核心清掉。
 
-### 149.4 失败与计数
+### 150.4 失败与计数
 
 转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、帧序不对、事件违反不变式、插件进程不在、出站侧返回了网关带不了的 `path_suffix` 或 `headers`。
 
@@ -10175,11 +10213,11 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 每次调用（一次 parse、一次 build、一条回答流）计入 `convert.Health`，按提供者、协议、侧分开，保留最近 1 小时，**只在本节点内存里**。`GET /protocols` 的 `health.failures_1h`、`p99_ms`（parse、build 的耗时）和 `converter_unhealthy` 警告来自应答节点自己的计数。
 - node 任务 `core.converters.health` 每分钟在每个节点检查一次本节点生效的插件转换器，满足 §148 的不健康条件时发 `converter_unhealthy` 通知（同一转换器 24 小时一条）。
 
-### 149.5 没做的
+### 150.5 没做的
 
 - 出站侧 `BuildRequestOut` 的 `path_suffix`、`headers`：上游请求由账号插件按请求体构造，网关没有地方把它们交过去。插件返回了其中任何一个时，这次构造按转换器失败处理（计入失败数，该路由不可用）。`upstream_stream` 不读，上游是否流式由请求决定。
 - `advisories`（SDK 版本的已知问题提示）仍是空数组：核心还没有"已修复问题"表。`sdk_version` 已有值，取应答节点上插件进程握手时报告的版本。
 
-### 149.6 测试
+### 150.6 测试
 
 `gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
