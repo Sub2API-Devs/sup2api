@@ -59,6 +59,7 @@ type options struct {
 	strict      StrictMode
 	poolSize    int32
 	logger      hclog.Logger
+	converters  converterOptions
 }
 
 // WithManifest supplies manifest.json (usually via go:embed); key, version
@@ -136,6 +137,7 @@ func Register(s grpc.ServiceRegistrar, p any, dial HostDialer, opts ...Option) e
 	pluginv1.RegisterPluginServiceServer(s, rt)
 	registerGatewayServices(s, p, rt)
 	registerAppServices(s, p, rt)
+	rt.opts.converters.register(s)
 	return nil
 }
 
@@ -235,6 +237,7 @@ type runtime struct {
 	opts         options
 	dial         HostDialer
 	key, version string
+	manifest     *manifest.Manifest // nil without WithManifest
 	capabilities []string
 
 	mu     sync.Mutex
@@ -257,6 +260,9 @@ func newRuntime(p any, o options, dial HostDialer) (*runtime, error) {
 	}
 	declared, err := rt.parseManifest()
 	if err != nil {
+		return nil, err
+	}
+	if err := o.converters.check(rt.manifest, declared); err != nil {
 		return nil, err
 	}
 	rt.resolveIdentity()
@@ -283,7 +289,7 @@ func (rt *runtime) parseManifest() (map[string]bool, error) {
 	if err := json.Unmarshal(o.manifestRaw, &m); err != nil {
 		return nil, fmt.Errorf("parse embedded manifest: %w", err)
 	}
-	rt.key, rt.version = m.Key, m.Version
+	rt.key, rt.version, rt.manifest = m.Key, m.Version, &m
 	declared = map[string]bool{}
 	for _, c := range m.Capabilities {
 		declared[c.ID] = true
@@ -329,6 +335,9 @@ func (rt *runtime) resolveCapabilities(declared map[string]bool) error {
 		}
 		rt.capabilities = append(rt.capabilities, c)
 	}
+	if len(rt.opts.converters.sides) > 0 {
+		rt.capabilities = append(rt.capabilities, manifest.CapPlatformConverter)
+	}
 	// Promises about Execute, not services of their own.
 	for _, c := range []string{manifest.CapPlatformTasks, manifest.CapPlatformWebSocket} {
 		if !declared[c] {
@@ -349,6 +358,7 @@ func (rt *runtime) GetInfo(context.Context, *pluginv1.GetInfoRequest) (*pluginv1
 		SdkVersion:      SDKVersion,
 		ProtocolVersion: protocol.ProtocolVersion,
 		Capabilities:    rt.capabilities,
+		IrVersion:       rt.opts.converters.irVersion(),
 	}, nil
 }
 
