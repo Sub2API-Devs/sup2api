@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
@@ -31,8 +32,9 @@ var exceptionStatus = map[string]int{
 	"serviceunavailable": http.StatusServiceUnavailable,
 }
 
-// Answer implements pluginsdk.Answerer: the answer of InvokeModel as an
-// answer of the messages protocol. A streamed answer is an AWS event
+// Answer implements pluginsdk.Answerer: the answer of InvokeModel, or of
+// Converse for a model reached through it (answerConverse), as an answer
+// of the messages protocol. Of InvokeModel: A streamed answer is an AWS event
 // stream of chunk events, decoded here into the model's own server-sent
 // events (awseventstream.ChunkSSEReader), byte for byte what the model
 // wrote; any other answer is the model's JSON as it is. A failure before
@@ -46,10 +48,42 @@ func (p *Plugin) Answer(ctx context.Context, in *pluginv1.ExecuteRequest, up *pl
 			return nil, err
 		}
 		return nil, p.failed(in, failure{status: up.Status, headers: firstValues(up.Header), body: body})
-	case in.GetMeta().GetStream() && eventStream(up.Header):
-		return p.answerStream(ctx, in, up.Body, w)
 	}
-	return p.answerBody(ctx, in, up.Body, w)
+	stream := in.GetMeta().GetStream() && eventStream(up.Header)
+	// The request was built for the same id, so target cannot fail here.
+	if _, id, err := target(in); err == nil && usesConverse(id) {
+		return p.answerConverse(ctx, in, up.Body, stream, w)
+	}
+	if stream {
+		return p.answerStream(ctx, in, awseventstream.NewChunkSSEReader(up.Body), w)
+	}
+	doc, err := p.readBody(ctx, in, up.Body)
+	if err != nil {
+		return nil, err
+	}
+	return answerDocument(doc, contentJSON, w)
+}
+
+// answerConverse writes the answer of Converse or ConverseStream as the
+// messages answer of the SDK's writer: a stream event by event, a body
+// once it is whole, in the form the client asked for.
+func (p *Plugin) answerConverse(ctx context.Context, in *pluginv1.ExecuteRequest, body io.Reader, stream bool, w pluginsdk.AnswerWriter) (*pluginsdk.AnswerDone, error) {
+	writer, err := messages.NewWriter(conversion(ctx, in), irconv.WriteOpen{Stream: in.GetMeta().GetStream(), ClientModel: pluginsdk.RequestModel(in)})
+	if err != nil {
+		return nil, err
+	}
+	if stream {
+		return p.answerStream(ctx, in, newConverseSSE(body, replyID(in), writer), w)
+	}
+	doc, err := p.readBody(ctx, in, body)
+	if err != nil {
+		return nil, err
+	}
+	out, head, err := converseBodyAnswer(doc, replyID(in), writer)
+	if err != nil {
+		return nil, p.failed(in, failure{transport: "the upstream's answer is not a Converse answer: " + err.Error()})
+	}
+	return answerDocument(out, head.ContentType, w)
 }
 
 // eventStream reports an answer in the AWS event stream framing.
@@ -60,10 +94,11 @@ func eventStream(h http.Header) bool {
 
 // answerStream writes a streamed answer. Nothing is committed before the
 // first content event (pluginsdk.HoldUntilContent): an answer that begins
-// with an exception, or is cut before it, fails the attempt instead.
-func (p *Plugin) answerStream(ctx context.Context, in *pluginv1.ExecuteRequest, body io.Reader, w pluginsdk.AnswerWriter) (*pluginsdk.AnswerDone, error) {
+// with an exception, or is cut before it, fails the attempt instead. sse
+// is the answer as the events of a messages stream.
+func (p *Plugin) answerStream(ctx context.Context, in *pluginv1.ExecuteRequest, sse io.Reader, w pluginsdk.AnswerWriter) (*pluginsdk.AnswerDone, error) {
 	hold := pluginsdk.HoldUntilContent(ProtocolMessages, w)
-	_, err := io.Copy(hold, awseventstream.NewChunkSSEReader(body))
+	_, err := io.Copy(hold, sse)
 	if e := hold.Err(); e != nil {
 		return nil, p.failed(in, exception(e))
 	}
@@ -81,21 +116,30 @@ func (p *Plugin) answerStream(ctx context.Context, in *pluginv1.ExecuteRequest, 
 	return &pluginsdk.AnswerDone{}, err
 }
 
-// answerBody writes an answer that is one body, once the upstream's is
-// whole: until then every failure is before the commit point.
-func (p *Plugin) answerBody(ctx context.Context, in *pluginv1.ExecuteRequest, body io.Reader, w pluginsdk.AnswerWriter) (*pluginsdk.AnswerDone, error) {
+// replyID is the id of the messages answer to an attempt through Converse.
+func replyID(in *pluginv1.ExecuteRequest) string {
+	return cmp.Or(in.GetMeta().GetRequestId(), "bedrock")
+}
+
+// readBody reads an answer that is one body to its end: until it is whole
+// every failure is before the commit point.
+func (p *Plugin) readBody(ctx context.Context, in *pluginv1.ExecuteRequest, body io.Reader) ([]byte, error) {
 	doc, err := io.ReadAll(body)
 	switch {
 	case err == nil:
+		return doc, nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
-	default:
-		return nil, p.failed(in, failure{transport: err.Error()})
 	}
-	if err := w.Commit(pluginsdk.AnswerHead{ContentType: contentJSON}); err != nil {
+	return nil, p.failed(in, failure{transport: err.Error()})
+}
+
+// answerDocument commits and writes an answer that is whole.
+func answerDocument(doc []byte, contentType string, w pluginsdk.AnswerWriter) (*pluginsdk.AnswerDone, error) {
+	if err := w.Commit(pluginsdk.AnswerHead{ContentType: contentType}); err != nil {
 		return nil, err
 	}
-	_, err = w.Write(doc)
+	_, err := w.Write(doc)
 	return &pluginsdk.AnswerDone{}, err
 }
 
@@ -117,7 +161,7 @@ type failure struct {
 func exception(e *pluginsdk.StreamError) failure {
 	body, _ := json.Marshal(map[string]string{"message": e.Message})
 	f := failure{status: e.Status, headers: map[string]string{errorTypeHeader: e.Type}, body: body, typ: e.Type}
-	if status, ok := exceptionStatus[strings.ToLower(strings.TrimSuffix(e.Type, "Exception"))]; ok {
+	if status, ok := exceptionStatus[exceptionKey(e.Type)]; ok {
 		f.status = status
 	}
 	return f

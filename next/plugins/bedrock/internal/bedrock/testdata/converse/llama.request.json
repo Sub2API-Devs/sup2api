@@ -1,0 +1,14 @@
+{
+  "model": "meta.llama3-70b-instruct-v1:0",
+  "max_tokens": 64,
+  "top_k": 40,
+  "thinking": {"type": "enabled", "budget_tokens": 2000},
+  "system": [{"type": "text", "text": "You are terse.", "cache_control": {"type": "ephemeral"}}],
+  "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+  "tool_choice": {"type": "tool", "name": "get_weather"},
+  "messages": [
+    {"role": "user", "content": "weather?"},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "tooluse_1", "name": "get_weather", "input": {}}]},
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tooluse_1", "is_error": true, "content": "down"}]}
+  ]
+}

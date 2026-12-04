@@ -1,0 +1,41 @@
+{
+  "model": "amazon.nova-pro-v1:0",
+  "max_tokens": 512,
+  "temperature": 0.5,
+  "top_p": 0.9,
+  "top_k": 40,
+  "stop_sequences": ["END"],
+  "stream": true,
+  "metadata": {"user_id": "u-1"},
+  "system": [
+    {"type": "text", "text": "You are terse.", "cache_control": {"type": "ephemeral"}},
+    {"type": "text", "text": "Answer in English."}
+  ],
+  "tools": [
+    {"name": "get_weather", "description": "The weather of a city.", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}},
+    {"name": "noop", "input_schema": {}}
+  ],
+  "tool_choice": {"type": "any"},
+  "messages": [
+    {"role": "user", "content": [
+      {"type": "text", "text": "What is on the picture and in the report?"},
+      {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="}},
+      {"type": "document", "title": "Q3 report (final).pdf", "source": {"type": "base64", "media_type": "application/pdf", "data": "aGVsbG8="}},
+      {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "d29ybGQ="}},
+      {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "plain notes"}}
+    ]},
+    {"role": "assistant", "content": [
+      {"type": "thinking", "thinking": "Let me look.", "signature": "c2ln"},
+      {"type": "text", "text": "Checking the weather."},
+      {"type": "tool_use", "id": "tooluse_1", "name": "get_weather", "input": {"city": "Oslo"}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "tooluse_1", "is_error": true, "content": [
+        {"type": "text", "text": "the service is down"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "aGVsbG8="}}
+      ]},
+      {"type": "text", "text": "Try again.", "cache_control": {"type": "ephemeral"}}
+    ]},
+    {"role": "assistant", "content": "Oslo is"}
+  ]
+}

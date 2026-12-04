@@ -1,5 +1,5 @@
 // Package bedrock implements the bedrock plugin: three account types that
-// reach Claude through the AWS Bedrock runtime
+// reach Claude, and other models, through the AWS Bedrock runtime
 // (docs/DESIGN-2026-11-17-CLOUD-PROVIDERS.md §9). They serve the messages
 // endpoint of the built-in anthropic platform with InvokeModel and
 // InvokeModelWithResponseStream: the model goes into the path, the body
@@ -7,6 +7,12 @@
 // answer comes back as an AWS event stream, which the plugin decodes into
 // the model's server-sent events (Answer): the types answer for the
 // endpoint themselves (manifest answer "plugin").
+//
+// A model that is not Claude is reached through Converse and
+// ConverseStream instead (usesConverse, converse.go): the plugin rewrites
+// the Messages request into Converse's and the answer back, so the types
+// still serve the messages protocol alone. A model named by an ARN stays
+// with InvokeModel, since an ARN does not say what it stands for.
 //
 // No type declares the openai platform: a request in an OpenAI protocol is
 // converted by the core into a Messages request and takes the same route.

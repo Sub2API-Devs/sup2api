@@ -1,0 +1,15 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "hi"
+        }
+      ]
+    }
+  ],
+  "additionalModelRequestFields": {
+    "top_k": 40
+  }
+}
