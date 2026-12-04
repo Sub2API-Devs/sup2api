@@ -258,12 +258,21 @@ func (w *responsesWriter) fail(e *UpstreamError) []Event {
 		// never said output_item.done for it): its item is incomplete.
 		responsesMarkIncomplete(o, itemID(&w.b.m, i, &w.b.m.Blocks[i]))
 	}
-	code := e.Type
-	if code == "" {
-		code = "server_error"
-	}
-	o["error"] = jmap{"code": code, "message": e.Message}
+	o["error"] = jmap{"code": responsesErrorCode(e), "message": e.Message}
 	return []Event{w.ev("response.failed", jmap{"response": o})}
+}
+
+// responsesErrorCode is the error code of a failed response: the
+// upstream's code word, else OpenAI's word for the error's status
+// (rate_limit_exceeded for a 429, as Responses says it).
+func responsesErrorCode(e *UpstreamError) string {
+	switch {
+	case e.Code != "":
+		return e.Code
+	case ErrorStatus(e) == 429:
+		return "rate_limit_exceeded"
+	}
+	return openAIErrorType(e)
 }
 
 // responsesMarkIncomplete gives the output item id of the response object o

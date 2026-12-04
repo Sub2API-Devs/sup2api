@@ -252,7 +252,8 @@ var anthropicCodeTypes = map[string]string{
 
 // anthropicErrorType is the Anthropic error type of an upstream error: an
 // Anthropic type as it is, else by HTTP status, else by RPC status name,
-// else api_error.
+// else by the status its type or code stands for (ErrorStatus), else
+// api_error.
 func anthropicErrorType(e *UpstreamError) string {
 	if anthropicErrorTypes[e.Type] {
 		return e.Type
@@ -261,6 +262,9 @@ func anthropicErrorType(e *UpstreamError) string {
 		return t
 	}
 	if t, ok := anthropicCodeTypes[strings.ToUpper(e.Type)]; ok {
+		return t
+	}
+	if t, ok := anthropicStatusTypes[ErrorStatus(e)]; ok {
 		return t
 	}
 	return "api_error"
