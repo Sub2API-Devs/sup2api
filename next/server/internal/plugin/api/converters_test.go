@@ -130,6 +130,10 @@ func TestConverterControlPlane(t *testing.T) {
 	if changes, err := h.conv.ApplyPending(ctx); err != nil || len(changes) != 0 {
 		t.Fatalf("unconfirmed answers were applied: %v %v", changes, err)
 	}
+	// Applied or not, the answers of a version are looked at once.
+	if kept, err := h.conv.StoredChoices(ctx, "codec", "0.1.0"); err != nil || len(kept.ConverterChoices) != 0 {
+		t.Fatalf("answers still wait: %+v %v", kept, err)
+	}
 
 	// The protocols page: the core keeps openai.chat, codec waits.
 	if code, _ = h.do("GET", "/protocols", "viewer", nil); code != http.StatusForbidden {
@@ -243,16 +247,17 @@ func TestConverterChoicesOfInstall(t *testing.T) {
 		t.Fatalf("review = %d %v", code, out)
 	}
 	req := install.ConsentRequest{Grants: []install.GrantInput{{Permission: "kv"}},
-		Choices: converters.Choices{ConverterChoices: map[string]string{"openai.chat/inbound": "replace"}, ConfirmBuiltin: true}}
+		Choices: converters.Choices{ConverterChoices: map[string]string{"openai.chat/inbound": "replace"}}}
 	code, out = h.do("POST", "/plugins/codec/versions/0.1.0/consent", "admin", req)
-	if warnings := as[[]converters.Warning](t, data(out)["warnings"]); code != 200 || len(warnings) != 1 || warnings[0].Side != "outbound" {
+	if warnings := as[[]converters.Warning](t, data(out)["warnings"]); code != 200 || len(warnings) != 2 || warnings[0].Code != converters.WarnBuiltinUnconfirmed {
 		t.Fatalf("consent = %d %v", code, out)
 	}
 	// Approved, not running: nothing is replaced yet.
 	if changes, err := h.conv.ApplyPending(ctx); err != nil || len(changes) != 0 || h.protocol("openai.chat").Inbound.Active.Provider != "core" {
 		t.Fatalf("answers applied before the version runs: %v %v", changes, err)
 	}
-	if code, out = h.do("POST", "/plugins/codec/enable", "admin", nil); code != 200 || len(as[[]converters.Warning](t, data(out)["warnings"])) != 1 {
+	// The consent did not confirm: the enable confirms the answers that wait.
+	if code, out = h.do("POST", "/plugins/codec/enable", "admin", map[string]any{"confirm_builtin": true}); code != 200 || len(as[[]converters.Warning](t, data(out)["warnings"])) != 1 {
 		t.Fatalf("enable = %d %v", code, out)
 	}
 	changes, err := h.conv.ApplyPending(ctx)

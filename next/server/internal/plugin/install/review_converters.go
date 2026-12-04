@@ -145,7 +145,7 @@ func (s *Service) keepConverterChoices(ctx context.Context, tx *gorm.DB, m *mani
 // leave out of effect of the converters it declares. Answers given in c
 // (an enable or an upgrade carrying them) are checked and kept on the
 // version first, over those of its consent; without any, those kept on
-// the version stand. Never nil.
+// the version stand, confirmed when c confirms. Never nil.
 func (s *Service) ConverterChoices(ctx context.Context, key, version string, c converters.Choices, actorID int64) ([]converters.Warning, error) {
 	if s.d.Converters == nil || version == "" {
 		return []converters.Warning{}, nil
@@ -154,17 +154,22 @@ func (s *Service) ConverterChoices(ctx context.Context, key, version string, c c
 	if err != nil {
 		return nil, err
 	}
-	if len(c.ConverterChoices) > 0 || c.ConfirmBuiltin {
+	if len(c.ConverterChoices) > 0 {
 		return s.keepConverterChoices(ctx, s.d.DB.Gorm, m, c, actorID)
 	}
 	if len(m.Converters) == 0 {
 		return []converters.Warning{}, nil
 	}
-	offers, err := s.d.Converters.Offers(ctx, key, version, m)
+	kept, err := s.d.Converters.StoredChoices(ctx, key, version)
 	if err != nil {
 		return nil, err
 	}
-	kept, err := s.d.Converters.StoredChoices(ctx, key, version)
+	// A confirmation alone confirms the answers that wait.
+	if c.ConfirmBuiltin && !kept.ConfirmBuiltin && len(kept.ConverterChoices) > 0 {
+		kept.ConfirmBuiltin = true
+		return s.keepConverterChoices(ctx, s.d.DB.Gorm, m, kept, actorID)
+	}
+	offers, err := s.d.Converters.Offers(ctx, key, version, m)
 	if err != nil {
 		return nil, err
 	}

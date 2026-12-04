@@ -227,6 +227,9 @@ func (s *Service) health(in *convert.SideStatus) HealthView {
 		return HealthView{}
 	}
 	i := slices.IndexFunc(in.Candidates, func(c convert.Candidate) bool { return c.Plugin == in.Active })
+	if i < 0 {
+		return HealthView{}
+	}
 	return s.d.Health.ConverterHealth(in.Candidates[i].Provider)
 }
 
