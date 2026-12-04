@@ -15,7 +15,7 @@ event: response.output_text.delta
 data: {"content_index":0,"delta":"Once upon","item_id":"msg_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG_0","logprobs":[],"output_index":0,"sequence_number":4,"type":"response.output_text.delta"}
 
 event: response.failed
-data: {"response":{"created_at":0,"error":{"code":"server_error","message":"The server had an error while processing your request."},"id":"resp_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG","incomplete_details":null,"model":"gpt-4o-2024-08-06","object":"response","output":[{"content":[{"annotations":[],"text":"Once upon","type":"output_text"}],"id":"msg_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG_0","role":"assistant","status":"completed","type":"message"}],"status":"failed","usage":null},"sequence_number":5,"type":"response.failed"}
+data: {"response":{"created_at":0,"error":{"code":"server_error","message":"The server had an error while processing your request."},"id":"resp_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG","incomplete_details":null,"model":"gpt-4o-2024-08-06","object":"response","output":[{"content":[{"annotations":[],"text":"Once upon","type":"output_text"}],"id":"msg_chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG_0","role":"assistant","status":"incomplete","type":"message"}],"status":"failed","usage":null},"sequence_number":5,"type":"response.failed"}
 
 --- error: stream ended with an error: upstream error 0 server_error: The server had an error while processing your request.
 --- losses: {}

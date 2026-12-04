@@ -43,6 +43,8 @@ func TestConvertedStreamCutEndsInTheClientProtocol(t *testing.T) {
 				assert.Equal(t, cutMessage, data.Get("response.error.message").String(), name)
 				assert.Equal(t, "server_error", data.Get("response.error.code").String(), name)
 				assert.Equal(t, "first", data.Get("response.output.0.content.0.text").String(), "%s: the failed response holds what was written", name)
+				assert.Equal(t, "incomplete", data.Get("response.output.0.status").String(), "%s: the cut message is no completed item", name)
+				assert.NotContains(t, out, "response.output_item.done", "%s: the cut item never ended", name)
 				assert.NotContains(t, out, "response.completed", name)
 			},
 		},
