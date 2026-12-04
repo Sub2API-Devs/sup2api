@@ -130,8 +130,8 @@ func (s *Service) HealthTaskSpec() core.TaskSpec {
 		Name:  HealthTask,
 		Title: core.LocalizedText{"en": "Check plugin converters", "zh": "检查插件转换器"},
 		Description: core.LocalizedText{
-			"en": "Looks at the failures of the plugin converters this node called in the last hour and notifies the plugin administrators about a converter that keeps failing, once a day for each.",
-			"zh": "查看本节点最近 1 小时调用插件转换器的失败情况，转换器持续失败时通知插件管理员，同一个转换器每天最多一次。",
+			"en": "Looks at the failures of the plugin converters this node called in the last hour and notifies the plugin administrators about a converter that keeps failing, or that an enabled plugin chosen for a protocol does not serve on this node, once a day for each.",
+			"zh": "查看本节点最近 1 小时调用插件转换器的失败情况；转换器持续失败，或被选中且已启用的插件在本节点没有提供转换器时，通知插件管理员，同一个转换器每天最多一次。",
 		},
 		Scope:   core.TaskNode,
 		Every:   healthEvery,
@@ -142,20 +142,27 @@ func (s *Service) HealthTaskSpec() core.TaskSpec {
 	}
 }
 
-// Start reads the choices and follows plugin:events: after any change of a
-// plugin or of the choices this node reconciles and reads them again.
-// Stop ends it.
+// Start reads the database and follows plugin:events: after a change of a
+// plugin this node reconciles and reads again, after a change of the
+// choices (MessageType, sent once they are written) it only reads. The
+// messages of a burst (a rollout sends several) make one pass. Stop ends
+// it.
 func (s *Service) Start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	s.mu.Lock()
 	s.cancel, s.done = cancel, done
 	if s.d.Bus != nil {
-		s.unsub = s.d.Bus.Subscribe(core.ChannelPluginEvents, func([]byte) { s.poke() })
+		s.unsub = s.d.Bus.Subscribe(core.ChannelPluginEvents, func(b []byte) { s.poke(!ownMessage(b)) })
 	}
 	s.mu.Unlock()
-	s.poke()
+	// The node binds under what the database says from the start; the
+	// loop's first pass reconciles.
+	if err := s.Refresh(ctx); err != nil {
+		slog.WarnContext(ctx, "converters: read the choices", "err", err)
+	}
 	s.rebindCurrent()
+	s.poke(true)
 	go func() {
 		defer close(done)
 		for {
@@ -164,25 +171,46 @@ func (s *Service) Start(ctx context.Context) {
 				return
 			case <-s.wake:
 			}
-			s.sync(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(s.settle):
+			}
+			s.sync(ctx, s.reconcile.Swap(false))
 		}
 	}()
 }
 
-// sync is one pass of the loop.
-func (s *Service) sync(ctx context.Context) {
-	if _, err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
-		slog.WarnContext(ctx, "converters: reconcile the choices", "err", err)
+// ownMessage reports a plugin:events message of this package: the choices
+// changed, and whoever changed them has reconciled.
+func ownMessage(b []byte) bool {
+	var m struct {
+		Type string `json:"type"`
 	}
-	if _, err := s.ApplyPending(ctx); err != nil && ctx.Err() == nil {
-		slog.WarnContext(ctx, "converters: apply the choices of installs", "err", err)
+	return json.Unmarshal(b, &m) == nil && m.Type == MessageType
+}
+
+// sync is one pass of the loop: it reads the database again, after
+// reconciling when reconcile.
+func (s *Service) sync(ctx context.Context, reconcile bool) {
+	if reconcile {
+		if _, err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "converters: reconcile the choices", "err", err)
+		}
+		if _, err := s.ApplyPending(ctx); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "converters: apply the choices of installs", "err", err)
+		}
 	}
 	if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "converters: read the choices", "err", err)
 	}
 }
 
-func (s *Service) poke() {
+// poke wakes the loop; reconcile asks its next pass to reconcile.
+func (s *Service) poke(reconcile bool) {
+	if reconcile {
+		s.reconcile.Store(true)
+	}
 	select {
 	case s.wake <- struct{}{}:
 	default:

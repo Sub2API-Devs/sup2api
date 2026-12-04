@@ -3,11 +3,14 @@
 // and §E.2), takes a choice back when its provider can no longer provide,
 // and tells the plugin administrators about converters that need them.
 //
-// Who is in effect is decided by convert.Select from the choices here: a
-// choice is a fact of the cluster's database, so every node decides the
-// same whatever it has loaded so far. Taking a choice back follows the
-// database as well (the plugin is gone, disabled, or its version in use no
-// longer declares the side), never what a node happens to run.
+// Who is in effect is decided by convert.Select from what the database
+// says: the choices, who owns each protocol, and whether the plugin of a
+// choice is enabled. A choice is in effect on a node while its plugin is
+// enabled and the node has loaded its converter; otherwise the owner
+// provides there, so a choice never leaves a protocol unconverted (T10b).
+// Taking a choice back follows the database as well (the plugin is gone,
+// disabled, or its version in use no longer declares the side), never what
+// a node happens to run.
 package converters
 
 import (
@@ -15,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -77,7 +81,7 @@ const lockKey = "protocol_converter_choices"
 type Choice struct {
 	convert.Choice
 	// Owner is the protocol's owner when the choice was made; "" when no
-	// running plugin declared the protocol then.
+	// installed plugin declared the protocol then.
 	Owner    string
 	ChosenBy int64
 	ChosenAt time.Time
@@ -99,8 +103,11 @@ func (c Change) target() string { return c.Protocol + "/" + string(c.Side) }
 // Deps are the collaborators of Service; all but DB may be nil.
 type Deps struct {
 	DB *store.DB
-	// Registry tells who owns a protocol.
+	// Registry tells when the plugins this node runs change, and orders
+	// and labels the protocols of the protocols page.
 	Registry core.PluginRegistry
+	// Node names this node in what it tells about itself.
+	Node string
 	// Bus tells the other nodes the choices changed.
 	Bus core.Bus
 	// Notifier, Recorder and Holders send the notifications (notice.go).
@@ -118,24 +125,48 @@ type Deps struct {
 type Service struct {
 	d Deps
 
-	choices atomic.Pointer[[]convert.Choice]
+	held atomic.Pointer[held]
 	// live is what this node converts with (live.go); bindMu serializes
-	// binding it, calls counts the calls of the plugins' converters.
+	// binding it and guards absent, calls counts the calls of the plugins'
+	// converters.
 	live   atomic.Pointer[live]
 	bindMu sync.Mutex
+	absent map[string]absence
 	calls  convert.Health
 
 	mu        sync.Mutex
 	listeners []func()
 	wake      chan struct{}
-	cancel    context.CancelFunc
-	done      chan struct{}
-	unsub     func()
+	// reconcile: the next pass of the loop reconciles, not only reads.
+	reconcile atomic.Bool
+	// settle is how long the loop waits after a message for the ones that
+	// follow it.
+	settle time.Duration
+	cancel context.CancelFunc
+	done   chan struct{}
+	unsub  func()
 }
 
+// held is what this node last read of the database (Refresh).
+type held struct {
+	// choices are sorted by protocol; one whose provider is not enabled
+	// has Standby.
+	choices []convert.Choice
+	// owners maps the platforms the plugins declare to their plugin.
+	owners map[string]string
+}
+
+func (h *held) equal(o *held) bool {
+	return slices.Equal(h.choices, o.choices) && maps.Equal(h.owners, o.owners)
+}
+
+// settleEvents is how long the loop waits after a plugin:events message
+// before it reconciles: a rollout sends several in a row.
+const settleEvents = 200 * time.Millisecond
+
 func New(d Deps) *Service {
-	s := &Service{d: d, wake: make(chan struct{}, 1)}
-	s.choices.Store(&[]convert.Choice{})
+	s := &Service{d: d, wake: make(chan struct{}, 1), settle: settleEvents}
+	s.held.Store(&held{})
 	s.live.Store(&live{registry: convert.Default()})
 	if s.d.Health == nil {
 		s.d.Health = s
@@ -153,9 +184,9 @@ func (s *Service) UseAccounts(u core.ProtocolUsage) { s.d.Usage = u }
 
 // Choices are the choices as this node last read them (Refresh), sorted by
 // protocol: what convert.Select takes.
-func (s *Service) Choices() []convert.Choice { return *s.choices.Load() }
+func (s *Service) Choices() []convert.Choice { return s.held.Load().choices }
 
-// OnChange calls fn after the choices this node holds changed.
+// OnChange calls fn after what this node holds of the database changed.
 func (s *Service) OnChange(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,30 +194,16 @@ func (s *Service) OnChange(fn func()) {
 }
 
 // Bind decides who provides each side of each protocol on this node: the
-// core's converters and those the plugins of g gave, under the choices.
-// The owner of a protocol is whoever declares its platform in g.
-func (s *Service) Bind(g core.Generation, plugins []convert.Unit) (*convert.Registry, []convert.SideStatus, error) {
+// core's converters and those its plugins gave, under the choices and the
+// owners this node last read (Refresh). Nothing of it follows the order
+// the node loaded its plugins in.
+func (s *Service) Bind(plugins []convert.Unit) (*convert.Registry, []convert.SideStatus, error) {
+	h := s.held.Load()
 	return convert.Bind(convert.Selection{
 		Units:   append(convert.Builtin(), plugins...),
-		Owner:   func(protocol string) (string, bool) { return ownerOf(g, protocol) },
-		Choices: s.Choices(),
+		Owner:   ownerOf(h.owners),
+		Choices: h.choices,
 	})
-}
-
-// ownerOf is the owner of a protocol in g: the core for a built-in
-// platform's, else the plugin declaring its platform.
-func ownerOf(g core.Generation, protocol string) (string, bool) {
-	if g == nil {
-		return "", false
-	}
-	pb, ok := g.PlatformForProtocol(protocol)
-	switch {
-	case !ok:
-		return "", false
-	case pb.Builtin:
-		return convert.ProviderCore, true
-	}
-	return pb.Plugin.Key, true
 }
 
 // List reads the choices, sorted by protocol.
@@ -208,21 +225,22 @@ func choiceRows(db *gorm.DB) *gorm.DB {
 	return db.Model(&model.ProtocolConverterChoice{}).Order("protocol, side")
 }
 
-// Refresh reads the choices again and tells the listeners when they
-// changed.
+// Refresh reads the choices, their providers' status and the owners again
+// and tells the listeners when any changed.
 func (s *Service) Refresh(ctx context.Context) error {
 	rows, err := s.List(ctx)
 	if err != nil {
 		return err
 	}
-	next := make([]convert.Choice, len(rows))
-	for i, r := range rows {
-		next[i] = r.Choice
+	plugins, err := readCluster(store.G(ctx, s.d.DB.Gorm))
+	if err != nil {
+		return err
 	}
-	if slices.Equal(next, s.Choices()) {
+	next := &held{choices: plugins.choices(rows), owners: plugins.owners()}
+	if next.equal(s.held.Load()) {
 		return nil
 	}
-	s.choices.Store(&next)
+	s.held.Store(next)
 	s.mu.Lock()
 	fns := slices.Clone(s.listeners)
 	s.mu.Unlock()
@@ -278,12 +296,16 @@ func (s *Service) choose(ctx context.Context, tx *gorm.DB, in ChooseInput) (*Cha
 	if in.Protocol == "" || in.Provider == "" {
 		return nil, core.ErrInvalidArgument.WithMessage("a protocol and a provider are required")
 	}
-	owner, _ := s.owner(nil)(in.Protocol)
+	db := store.G(ctx, tx)
+	plugins, err := readCluster(db)
+	if err != nil {
+		return nil, err
+	}
+	owner, _ := ownerOf(plugins.owners())(in.Protocol)
 	ch := &Change{Protocol: in.Protocol, Side: convert.SideInbound, To: in.Provider, Action: ActionSwitch}
 	if in.Installing {
 		ch.Action = ActionChoose
 	}
-	db := store.G(ctx, tx)
 	var cur model.ProtocolConverterChoice
 	if err := choiceRow(db, in.Protocol).Take(&cur).Error; err != nil && !store.IsNoRows(err) {
 		return nil, err

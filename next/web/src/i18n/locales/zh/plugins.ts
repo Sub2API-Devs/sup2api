@@ -597,6 +597,7 @@ export default {
       owner_kept: '安装时选择了保留现有转换器',
       owner_gone: '所有者已卸载，可以手动启用',
       not_chosen: '没有被选为这一侧的提供者',
+      chosen_not_enabled: '已被选中，插件启用后生效；在此之前由所有者提供',
       duplicate: '同一侧已经有另一个候选',
       plugin_disabled: '插件已停用',
       outbound_not_replaceable: '出站侧只由所有者提供，不能替换',
