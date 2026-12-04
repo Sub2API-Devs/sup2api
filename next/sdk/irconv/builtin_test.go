@@ -47,7 +47,8 @@ func TestBuiltinRequestsOverTheWire(t *testing.T) {
 	n := 0
 	for _, from := range irconv.Protocols() {
 		for _, to := range irconv.Protocols() {
-			if from.Name == to.Name || from.API != "" && from.API == to.API {
+			// The recorded samples are conversations.
+			if from.Name == to.Name || from.API != "" && from.API == to.API || from.Task != canon.TaskGenerate || to.Task != canon.TaskGenerate {
 				continue
 			}
 			for _, file := range samples(t, from.Name, ".request.json") {
@@ -101,7 +102,7 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 	n := 0
 	for _, up := range irconv.Protocols() {
 		for _, client := range irconv.Protocols() {
-			if up.Name == client.Name || up.API != "" && up.API == client.API {
+			if up.Name == client.Name || up.API != "" && up.API == client.API || up.Task != canon.TaskGenerate || client.Task != canon.TaskGenerate {
 				continue
 			}
 			for _, suffix := range []string{".response.json", ".stream.sse"} {

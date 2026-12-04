@@ -1,0 +1,14 @@
+{
+  "note": "Options of one side only: OpenAI's user, Gemini's taskType and title are lost to the other; encoding_format is the client writer's and no loss.",
+  "contains": [
+    "with options"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "other"
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -38,7 +39,7 @@ func TestConverterAcrossProcess(t *testing.T) {
 		m.Converters = []manifest.Converter{{Protocol: protocol, Inbound: true, Outbound: true, Grade: manifest.ConverterGradeGood}}
 	})
 	inst := e.load(t, e.runtime(t, nil))
-	if inst.SDKVersion() != pluginsdk.SDKVersion || inst.IRVersion() != "1.0" {
+	if inst.SDKVersion() != pluginsdk.SDKVersion || inst.IRVersion() != irwire.Version {
 		t.Fatalf("handshake: sdk %q, ir %q", inst.SDKVersion(), inst.IRVersion())
 	}
 
@@ -56,7 +57,7 @@ func TestConverterAcrossProcess(t *testing.T) {
 	if info, _ := g.Plugin(e.key); info.SDKVersion != pluginsdk.SDKVersion {
 		t.Fatalf("the generation does not know the plugin's SDK version: %+v", info)
 	}
-	if ps := g.(core.ConverterGeneration).ConverterProviders(); len(ps) != 1 || ps[0].Plugin.Key != e.key || ps[0].IRVersion != "1.0" {
+	if ps := g.(core.ConverterGeneration).ConverterProviders(); len(ps) != 1 || ps[0].Plugin.Key != e.key || ps[0].IRVersion != irwire.Version {
 		t.Fatalf("converter providers: %+v", ps)
 	}
 	c, ok := svc.Conversion(protocol, "anthropic.messages")

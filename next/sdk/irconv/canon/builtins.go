@@ -22,6 +22,13 @@ type builtinProtocol struct {
 	build     canonBuild
 	reader    func(respOpts) eventReader
 	writer    func(respOpts) eventWriter
+	// task, needs and offers are as in Protocol.
+	task          Task
+	needs, offers []string
+	// api is the protocol's API when it is not its own or Gemini's (an
+	// endpoint protocol's); inboundOnly: the protocol is never an upstream's.
+	api         string
+	inboundOnly bool
 }
 
 // geminiRules are the normalize rules of both Gemini protocols.
@@ -47,11 +54,23 @@ var builtinProtocols = map[string]*builtinProtocol{
 	},
 	ProtocolGemini: {
 		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
-		reader: newGeminiReader, writer: newGeminiWriter,
+		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 	ProtocolGeminiStream: {
 		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
-		reader: newGeminiReader, writer: newGeminiWriter,
+		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
+	},
+	// Embeddings (req_embed.go): a request to Gemini always goes to
+	// batchEmbedContents.
+	ProtocolEmbeddings: {
+		parse: parseOpenAIEmbed, build: buildOpenAIEmbed, reader: newOpenAIEmbedReader, writer: newOpenAIEmbedWriter, task: TaskEmbed,
+	},
+	ProtocolGeminiEmbed: {
+		parse: parseGeminiEmbed, endpoint: true, writer: newGeminiEmbedWriter, task: TaskEmbed, api: apiGeminiEmbed, inboundOnly: true,
+	},
+	ProtocolGeminiBatchEmbed: {
+		parse: parseGeminiBatchEmbed, endpoint: true, build: buildGeminiBatchEmbed, reader: newGeminiBatchEmbedReader, writer: newGeminiBatchEmbedWriter,
+		task: TaskEmbed, api: apiGeminiEmbed,
 	},
 }
 
@@ -127,6 +146,12 @@ func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
 	o := respOpts{signature: open.Signature}
 	if req := open.Request; req != nil {
 		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
+		if req.Embed != nil {
+			o.encoding = req.Embed.EncodingFormat
+		}
+		if req.Task == TaskEmbed {
+			o.inputs = len(req.Msgs)
+		}
 	}
 	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
 }
@@ -140,18 +165,20 @@ type Protocol struct {
 	API      string
 	Inbound  Inbound
 	Outbound Outbound
+	// Task is what the protocol's requests ask for: its inbound side only
+	// pairs with an outbound side of the same task.
+	Task Task
+	// Needs are the capabilities (CapImageOutput, ...) the inbound side
+	// needs of an outbound side; Offers those the outbound side offers. An
+	// inbound side pairs with an outbound side offering all it needs.
+	Needs, Offers []string
 }
 
 // Builtins returns the built-in protocols, by name.
 func Builtins() []Protocol {
 	out := make([]Protocol, 0, len(builtinProtocols))
 	for _, name := range slices.Sorted(maps.Keys(builtinProtocols)) {
-		p := builtinProtocols[name]
-		u := Protocol{Name: name, Inbound: p, Outbound: p}
-		if p.endpoint {
-			u.API = apiGemini
-		}
-		out = append(out, u)
+		out = append(out, builtinProtocols[name].protocol())
 	}
 	return out
 }
@@ -162,9 +189,16 @@ func Builtin(name string) (Protocol, bool) {
 	if !ok {
 		return Protocol{}, false
 	}
-	u := Protocol{Name: name, Inbound: p, Outbound: p}
-	if p.endpoint {
+	return p.protocol(), true
+}
+
+func (p *builtinProtocol) protocol() Protocol {
+	u := Protocol{Name: p.name, Inbound: p, Outbound: p, Task: p.task, Needs: p.needs, Offers: p.offers, API: p.api}
+	if p.endpoint && u.API == "" {
 		u.API = apiGemini
 	}
-	return u, true
+	if p.inboundOnly {
+		u.Outbound = nil
+	}
+	return u
 }

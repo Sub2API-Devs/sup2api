@@ -15,6 +15,7 @@ import (
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/converter"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
@@ -33,6 +34,19 @@ func builtins(t *testing.T) *pluginsdktest.Converters {
 		opts = append(opts, pluginsdk.WithConverter(p.Name, in, out))
 	}
 	return pluginsdktest.StartConverters(t, converter.Plugin{}, pluginsdktest.Options{SDK: opts})
+}
+
+// generate is the built-in protocols of conversations: the recorded
+// samples and the events above are conversations, which an embedding
+// protocol neither reads nor writes.
+func generate() []irconv.ProtocolInfo {
+	var out []irconv.ProtocolInfo
+	for _, p := range irconv.Protocols() {
+		if p.Task == canon.TaskGenerate {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func convCtx(protocol string) *pluginv1.ConvertContext {
@@ -101,7 +115,7 @@ func requireEvents(t *testing.T, want, got []*irv1.Event, name string) {
 func TestRepliesThroughConverterService(t *testing.T) {
 	conv := builtins(t)
 	n := 0
-	for _, from := range irconv.Protocols() {
+	for _, from := range generate() {
 		files, err := filepath.Glob(filepath.Join(recorded, from.Name, "*"))
 		require.NoError(t, err)
 		for _, file := range files {
@@ -119,7 +133,7 @@ func TestRepliesThroughConverterService(t *testing.T) {
 				require.NoError(t, err, name)
 				requireEvents(t, flat(want), got.Events, name)
 			}
-			for _, to := range irconv.Protocols() {
+			for _, to := range generate() {
 				writeBoth(t, conv, to.Name, stream, want, name+" as "+to.Name)
 			}
 			n++
@@ -177,7 +191,7 @@ func dated(batches [][]*irv1.Event) [][]*irv1.Event {
 func TestRequestsThroughConverterService(t *testing.T) {
 	conv := builtins(t)
 	n := 0
-	for _, from := range irconv.Protocols() {
+	for _, from := range generate() {
 		files, err := filepath.Glob(filepath.Join(recorded, from.Name, "*.request.json"))
 		require.NoError(t, err)
 		for _, file := range files {
@@ -197,7 +211,7 @@ func TestRequestsThroughConverterService(t *testing.T) {
 			require.True(t, proto.Equal(wantReq, parsed.GetRequest()), file)
 			require.Len(t, parsed.GetLosses(), len(wantLost), file)
 
-			for _, to := range irconv.Protocols() {
+			for _, to := range generate() {
 				out, _ := irconv.BuiltinOutbound(to.Name)
 				ctx := &irconv.Context{Protocol: to.Name, RequestID: "req-1", PathParams: convCtx("").GetPathParams()}
 				want, wantErr := out.Build(ctx, wantReq, irconv.BuildOptions{})
@@ -225,7 +239,7 @@ func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
 		{Seq: 1, Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "r1"}}},
 		{Seq: 2, Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}},
 	}}
-	for _, p := range irconv.Protocols() {
+	for _, p := range generate() {
 		for _, stream := range []bool{false, true} {
 			got, err := conv.WriteResponse(convCtx(p.Name), pluginsdktest.ClientReply{Stream: stream, ClientModel: "client-model", Batches: events})
 			require.NoError(t, err, p.Name)

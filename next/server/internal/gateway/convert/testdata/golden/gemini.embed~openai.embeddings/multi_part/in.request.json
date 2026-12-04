@@ -1,0 +1,14 @@
+{
+  "model": "models/gemini-embedding-001",
+  "content": {
+    "role": "user",
+    "parts": [
+      {
+        "text": "alpha"
+      },
+      {
+        "text": "beta"
+      }
+    ]
+  }
+}

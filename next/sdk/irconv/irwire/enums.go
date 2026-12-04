@@ -86,6 +86,18 @@ var (
 		canon.BlockRefusal:   irv1.BlockStart_TYPE_REFUSAL,
 		canon.BlockImage:     irv1.BlockStart_TYPE_IMAGE,
 		canon.BlockOpaque:    irv1.BlockStart_TYPE_OPAQUE,
+		canon.BlockEmbedding: irv1.BlockStart_TYPE_EMBEDDING,
+	})
+	// tasks and imageRoles pair their zero values too: the zero value of
+	// the wire means the in-process one.
+	tasks = pair(map[canon.Task]irv1.Task{
+		canon.TaskGenerate: irv1.Task_TASK_GENERATE,
+		canon.TaskEmbed:    irv1.Task_TASK_EMBED,
+		canon.TaskCount:    irv1.Task_TASK_COUNT,
+	})
+	imageRoles = pair(map[canon.ImageRole]irv1.Image_Role{
+		canon.ImageInput: irv1.Image_ROLE_INPUT,
+		canon.ImageMask:  irv1.Image_ROLE_MASK,
 	})
 	finishReasons = pair(map[canon.FinishReason]irv1.Finish_Reason{
 		canon.FinishStop:    irv1.Finish_REASON_STOP,

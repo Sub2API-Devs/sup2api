@@ -1,0 +1,14 @@
+{
+  "requests": [
+    {
+      "model": "models/client-model",
+      "content": {
+        "parts": [
+          {
+            "text": "Embed this sentence."
+          }
+        ]
+      }
+    }
+  ]
+}

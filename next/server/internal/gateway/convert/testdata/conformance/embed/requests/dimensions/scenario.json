@@ -1,0 +1,12 @@
+{
+  "note": "A vector size: dimensions and outputDimensionality are the same option.",
+  "contains": [
+    "sized"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}
