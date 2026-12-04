@@ -17,11 +17,13 @@ import TrustBadge from './parts/TrustBadge.vue'
 import PluginIdText from './parts/PluginIdText.vue'
 import PluginSourceBadge from './parts/PluginSourceBadge.vue'
 import { conflictLines, consoleSettingsPath, refusalText, shownStatus } from './pluginUtil'
+import { answersItself, convertersPath, useConverterText } from './converters'
 import { usePluginUpgrades } from './usePluginUpgrades'
 
 const { t } = useI18n()
 const router = useRouter()
 const auth = useAuthStore()
+const { inactiveLines } = useConverterText()
 
 const items = ref<PluginSummary[]>([])
 const loading = ref(false)
@@ -150,7 +152,10 @@ onMounted(() => Promise.all([load(), upgrades.load()]))
         <div class="flex items-center gap-3">
           <PluginAvatar :name="lt(row.name)" :plugin-key="row.key" :icon="row.icon" :asset-base="row.asset_base" />
           <div class="min-w-0">
-            <div class="truncate font-medium text-gray-900 dark:text-white">{{ lt(row.name) || row.display_id }}</div>
+            <div class="flex items-center gap-1.5">
+              <span class="truncate font-medium text-gray-900 dark:text-white">{{ lt(row.name) || row.display_id }}</span>
+              <SBadge v-if="answersItself(row)" tone="warning" data-testid="plugin-answers">{{ t('plugins.answerPlugin') }}</SBadge>
+            </div>
             <SHint size="xs" class="truncate"><PluginIdText :id="row.key" :display-id="row.display_id" /></SHint>
           </div>
         </div>
@@ -176,6 +181,9 @@ onMounted(() => Promise.all([load(), upgrades.load()]))
             {{ refusals[row.key] }}
           </SHint>
           <SHint v-if="row.status_reason" inline size="xs" tone="danger" class="max-w-[16rem] truncate" :title="row.status_reason">{{ row.status_reason }}</SHint>
+          <SLink v-if="row.inactive_converters" :to="convertersPath(row.key)" :title="inactiveLines(row.converters).join('\n')" data-testid="plugin-inactive-converters" @click.stop>
+            <SHint inline size="xs" tone="warning">{{ t('plugins.converters.short', { n: row.inactive_converters }, row.inactive_converters) }}</SHint>
+          </SLink>
         </div>
       </template>
       <template #cell-version="{ row }">
