@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -40,7 +42,10 @@ type conversionState struct {
 	// policy of its account.
 	served *typeRoute
 	policy string
-	gts1   gts1State
+	// replyLost are the losses of the reply the gateway converted through
+	// the IR itself (irReply); a transition converter reports its own.
+	replyLost []convert.Loss
+	gts1      gts1State
 }
 
 // preparedConversion is the request converted for one route and one
@@ -253,7 +258,7 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 	if !rt.local {
 		t.Policy = s.policy
 	}
-	for i, l := range convert.Losses(rt.conv) {
+	for i, l := range append(convert.Losses(rt.conv), sortedLosses(s.replyLost)...) {
 		if i >= maxTracePaths {
 			t.Omitted++
 			continue
@@ -271,10 +276,19 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 	return t
 }
 
+// sortedLosses are losses ordered by path and category, without duplicates.
+func sortedLosses(list []convert.Loss) []convert.Loss {
+	out := slices.Clone(list)
+	slices.SortFunc(out, func(a, b convert.Loss) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Category, b.Category))
+	})
+	return slices.Compact(out)
+}
+
 func lossStrings(losses []convert.Loss) []string {
 	out := make([]string, len(losses))
 	for i, l := range losses {
-		out[i] = string(l.Category) + ":" + l.Path
+		out[i] = l.String()
 	}
 	return out
 }

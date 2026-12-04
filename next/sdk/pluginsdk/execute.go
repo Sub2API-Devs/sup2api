@@ -97,10 +97,16 @@ func ReportClassification(c *pluginv1.ClassifyErrorResponse) *pluginv1.ExecuteRe
 // Classified is the error an UpstreamBuilder returns to end the execution
 // with a classification instead of a failure, e.g. after a Fetch the
 // upstream refused. Nothing was relayed, so the host may move on safely.
-func Classified(c *pluginv1.ClassifyErrorResponse) error { return &classifiedError{c} }
+func Classified(c *pluginv1.ClassifyErrorResponse) error {
+	return &classifiedError{classification: c}
+}
 
 type classifiedError struct {
 	classification *pluginv1.ClassifyErrorResponse
+	// status and body are what the client gets when no other account is
+	// left (ClassifiedWithAnswer); only an ExecuteStream carries them.
+	status int
+	body   []byte
 }
 
 func (e *classifiedError) Error() string {

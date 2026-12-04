@@ -587,7 +587,7 @@ func TestForwardCapturesOnlyForAWaitingRelay(t *testing.T) {
 		}
 		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(answer)), Request: httptest.NewRequest(http.MethodPost, "/", nil)}
-		if res := c.forward(context.Background(), rt, &pluginv1.Account{Id: 1}, resp, nil, capture); res.kind != attemptDone || w.Body.String() != answer {
+		if res := c.forward(context.Background(), rt, &pluginv1.Account{Id: 1}, passthroughAnswer(resp), nil, capture); res.kind != attemptDone || w.Body.String() != answer {
 			t.Fatalf("waits %v: forward %+v, client got %q", waits, res, w.Body.String())
 		}
 		switch {

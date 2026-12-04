@@ -1,0 +1,178 @@
+package converters
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+)
+
+// staleRow is a choice with what the database says of its provider.
+type staleRow struct {
+	Protocol   string          `gorm:"column:protocol"`
+	Side       string          `gorm:"column:side"`
+	Provider   string          `gorm:"column:provider_plugin_key"`
+	Owner      string          `gorm:"column:owner"`
+	Status     *string         `gorm:"column:status"` // nil: no such plugin
+	Converters json.RawMessage `gorm:"column:converters"`
+}
+
+// reason is why the choice cannot stand, "" when it can. A plugin that is
+// installed but not enabled yet, or in the middle of a rollout, keeps its
+// choice: it was chosen to provide once it runs.
+func (r staleRow) reason() string {
+	switch {
+	case r.Status == nil:
+		return ReasonUninstalled
+	case *r.Status == statusDisabled:
+		return ReasonDisabled
+	case *r.Status == statusEnabled && !declares(r.Converters, r.Protocol, convert.Side(r.Side)):
+		return ReasonUndeclared
+	}
+	return ""
+}
+
+// providers reads every choice with its provider's status and the
+// converters its active version declares, locking the choices.
+func providers(db *gorm.DB) *gorm.DB {
+	return db.Table("protocol_converter_choices AS c").
+		Select("c.protocol, c.side, c.provider_plugin_key, c.owner, p.status, v.manifest -> 'converters' AS converters").
+		Joins("LEFT JOIN plugins p ON p.key = c.provider_plugin_key").
+		Joins("LEFT JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = p.active_version").
+		Order("c.protocol, c.side").Clauses(store.ForUpdate().Of("c"))
+}
+
+// Reconcile takes back every choice whose provider can no longer provide:
+// its plugin is uninstalled or disabled, or the version it runs declares
+// no such converter (design #25 §D.3 rule 6). The side goes back to the
+// protocol's owner; each change is audited as the system's and the plugin
+// administrators are told. It reads the database only, so any node may
+// run it at any time, and a choice is taken back once.
+func (s *Service) Reconcile(ctx context.Context) ([]Change, error) {
+	var out []Change
+	err := s.d.DB.Tx(ctx, func(tx *gorm.DB) error {
+		out = out[:0]
+		if err := store.XactLock(ctx, tx, lockKey); err != nil {
+			return err
+		}
+		db := store.G(ctx, tx)
+		var rows []staleRow
+		if err := providers(db).Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			reason := r.reason()
+			if reason == "" {
+				continue
+			}
+			ch := Change{Protocol: r.Protocol, Side: convert.Side(r.Side), From: r.Provider, To: r.Owner, Action: ActionRevert, Reason: reason}
+			if err := db.Where("protocol = ? AND side = ?", r.Protocol, r.Side).Delete(&model.ProtocolConverterChoice{}).Error; err != nil {
+				return err
+			}
+			if err := audit.Audit(ctx, tx, 0, AuditRevert, AuditTarget, ch.target(), ch); err != nil {
+				return err
+			}
+			out = append(out, ch)
+		}
+		return nil
+	})
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	s.changed(ctx)
+	s.noteReverted(ctx, out)
+	return out, nil
+}
+
+// ReconcileTask is the cluster task that runs Reconcile.
+const ReconcileTask = "core.converters.reconcile"
+
+// ReconcileTaskSpec runs Reconcile every minute on one node: what catches
+// a change of a plugin no node heard of on the bus.
+func (s *Service) ReconcileTaskSpec() core.TaskSpec {
+	return core.TaskSpec{
+		Name:  ReconcileTask,
+		Title: core.LocalizedText{"en": "Revert converter choices", "zh": "回退失效的转换器选择"},
+		Description: core.LocalizedText{
+			"en": "Hands a protocol's inbound side back to its owner when the plugin chosen to convert it was uninstalled, disabled, or no longer declares the converter.",
+			"zh": "被选中的转换器插件已卸载、停用或不再提供该转换器时，把协议的入站转换交还给协议的所有者。",
+		},
+		Scope:   core.TaskCluster,
+		Every:   time.Minute,
+		Timeout: time.Minute,
+		Handler: func(ctx context.Context, _ core.TaskRun) (core.TaskResult, error) {
+			changes, err := s.Reconcile(ctx)
+			return core.TaskResult{Count: len(changes)}, err
+		},
+	}
+}
+
+// Start reads the choices and follows plugin:events: after any change of a
+// plugin or of the choices this node reconciles and reads them again.
+// Stop ends it.
+func (s *Service) Start(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.cancel, s.done = cancel, done
+	if s.d.Bus != nil {
+		s.unsub = s.d.Bus.Subscribe(core.ChannelPluginEvents, func([]byte) { s.poke() })
+	}
+	s.mu.Unlock()
+	s.poke()
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.wake:
+			}
+			s.sync(ctx)
+		}
+	}()
+}
+
+// sync is one pass of the loop.
+func (s *Service) sync(ctx context.Context) {
+	if _, err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "converters: reconcile the choices", "err", err)
+	}
+	if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "converters: read the choices", "err", err)
+	}
+}
+
+func (s *Service) poke() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Stop ends what Start began.
+func (s *Service) Stop(ctx context.Context) {
+	s.mu.Lock()
+	cancel, done, unsub := s.cancel, s.done, s.unsub
+	s.cancel, s.done, s.unsub = nil, nil, nil
+	s.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	if cancel == nil {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}

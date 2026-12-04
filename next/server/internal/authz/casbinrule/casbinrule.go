@@ -204,6 +204,14 @@ func MembersOf(db, roles *gorm.DB) *gorm.DB {
 	return db.Model(&model.CasbinRule{}).Select(userIDOfV0).Where("ptype = ? AND v1 IN (?)", ptypeRole, roles.Select(roleSubOfKey))
 }
 
+// HoldersOf selects the ids of the users holding the permission action for
+// every row: the members of the roles granted it so and of the superuser
+// roles; soft-deleted users included.
+func HoldersOf(db *gorm.DB, action string) *gorm.DB {
+	granted := db.Table(Table+` cr`).Select(crRoleKey).Where(grantRows+` AND cr.v1 = ? AND cr.v2 = '`+AllRows+`'`, action)
+	return MembersOf(db, db.Model(&model.Role{}).Where("superuser OR key IN (?)", granted))
+}
+
 // Scopes returns the distinct scopes (canonical suffixes, every row aside)
 // the permission action is granted at, sorted.
 func Scopes(db *gorm.DB, action string) ([]string, error) {

@@ -48,13 +48,6 @@ type (
 	StreamConverter = *pairStream
 )
 
-// HeadReporter is what the core asks a writer while it holds the head of
-// a stream.
-type HeadReporter interface {
-	Answered() bool
-	Failed() *UpstreamError
-}
-
 // Losses returns the losses c reports, nil when it reports none.
 func Losses(c any) []Loss {
 	if r, ok := c.(LossReporter); ok {
@@ -299,16 +292,9 @@ func (s *pairStream) Flush() ([]Event, error) {
 	return evs, nil
 }
 
-// Answered implements HeadReporter for a writer that reports its content;
-// one that does not is taken as answered, so it is never held.
-func (s *pairStream) Answered() bool {
-	h, ok := s.w.(HeadReporter)
-	return !ok || h.Answered()
-}
-
-// Failed implements HeadReporter.
+// Failed is the error the writer ended the stream with, nil when none.
 func (s *pairStream) Failed() *UpstreamError {
-	if h, ok := s.w.(HeadReporter); ok {
+	if h, ok := s.w.(interface{ Failed() *UpstreamError }); ok {
 		return h.Failed()
 	}
 	return nil

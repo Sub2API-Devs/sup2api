@@ -284,6 +284,9 @@ func (b *boot) startRollout(rt *grpcruntime.Runtime, mutations *cluster.PluginMu
 	// of the 90s teardown budget) before rollout stops the plugin instances.
 	b.ntf.Start(b.ctx)
 	b.stopper.add("notifications", b.ntf.Stop)
+	// After the notifications: a choice taken back at start is told.
+	b.convChoices.Start(b.ctx)
+	b.stopper.add("converter choices", b.convChoices.Stop)
 	return nil
 }
 

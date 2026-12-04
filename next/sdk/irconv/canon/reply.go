@@ -2,8 +2,14 @@ package canon
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 // replyReader is the Reader of a built-in protocol: it frames the bytes of
@@ -15,12 +21,13 @@ type replyReader struct {
 	stream bool
 	sse    sseFramer
 	body   []byte // of a JSON reply, until Close
+	status int    // of an error answer (ReadOpen.Status), else 0
 	signer Signer
 	custom customStream
 }
 
 func (r *replyReader) Feed(chunk []byte) ([]Delta, error) {
-	if !r.stream {
+	if !r.stream || r.status != 0 {
 		r.body = append(r.body, chunk...)
 		return nil, nil
 	}
@@ -37,18 +44,102 @@ func (r *replyReader) Feed(chunk []byte) ([]Delta, error) {
 }
 
 func (r *replyReader) Close() ([]Delta, error) {
-	if r.stream {
-		ds, err := r.r.End()
-		if err != nil {
-			return nil, err
-		}
-		return r.finish(ds), nil
+	switch {
+	case r.status != 0:
+		return []Delta{{Op: DeltaError, Err: ErrorAnswer(r.status, r.body)}}, nil
+	case r.stream:
+		return r.closeStream()
 	}
 	m, err := r.r.JSON(r.body)
+	if ue := (*UpstreamError)(nil); errors.As(err, &ue) {
+		// The upstream answered an error, or without a usable answer: an
+		// event of the reply like in a stream, not a failure to read it.
+		return []Delta{{Op: DeltaError, Err: ue}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return r.finish(msgDeltas(m)), nil
+}
+
+// closeStream gives the event the stream ended within (an upstream that
+// closed without the blank line after its last event), then the reader's
+// end.
+func (r *replyReader) closeStream() ([]Delta, error) {
+	var out []Delta
+	err := r.sse.end(func(ev Event) error {
+		ds, err := r.r.Event(ev)
+		out = ds
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	ds, err := r.r.End()
+	if err != nil {
+		return nil, err
+	}
+	return r.finish(append(out, ds...)), nil
+}
+
+// Reply implements Verbatim for a protocol whose reader keeps the reply.
+func (r *replyReader) Reply() []byte {
+	if v, ok := r.r.(Verbatim); ok && r.stream {
+		return v.Reply()
+	}
+	return nil
+}
+
+// ErrorAnswer reads the body of an upstream answer with an HTTP error
+// status as the error it is. It knows the error objects of the four
+// built-in protocols ({"error": {message, type, code}}, Google's {"error":
+// {code, message, status, details}} or a list of them, as
+// streamGenerateContent answers), a bare {"message"} or {"error": "..."},
+// and takes any other body as the message. Status is the answer's; Type is
+// the upstream's own word (an OpenAI or Anthropic error type, a Google
+// status name).
+func ErrorAnswer(status int, body []byte) *UpstreamError {
+	raw := bytes.TrimSpace(body)
+	var e UpstreamError
+	if v := gjson.ParseBytes(raw); gjson.ValidBytes(raw) {
+		if list := v.Array(); v.IsArray() && len(list) > 0 {
+			v = list[0]
+		}
+		switch detail := v.Get("error"); {
+		case v.Type == gjson.String:
+			e.Message = v.Str
+		case detail.IsObject():
+			var d upstreamErrorJSON
+			_ = json.Unmarshal([]byte(detail.Raw), &d)
+			e = UpstreamError{Type: cmp.Or(d.Type, d.Status), Message: d.Message, RetryAfter: googleRetryDelay(detail)}
+		case detail.Type == gjson.String:
+			e.Message = detail.Str
+		default:
+			e.Message = v.Get("message").Str
+		}
+	}
+	if e.Message == "" {
+		e.Message = strings.ToValidUTF8(string(raw), "\uFFFD")
+	}
+	if e.Message == "" {
+		e.Message = "upstream returned HTTP " + strconv.Itoa(status)
+	}
+	e.Status = status
+	return &e
+}
+
+// googleRetryDelay is the delay of the RetryInfo among a Google error's
+// details, 0 when it has none.
+func googleRetryDelay(detail gjson.Result) time.Duration {
+	for _, d := range detail.Get("details").Array() {
+		if !strings.HasSuffix(d.Get("@type").Str, "google.rpc.RetryInfo") {
+			continue
+		}
+		if delay, err := time.ParseDuration(d.Get("retryDelay").Str); err == nil && delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 // finish names the account that issued the signatures in ds (Block.SignedBy:
@@ -127,14 +218,7 @@ func (w *replyWriter) Close() ([]byte, error) {
 // Losses implements LossReporter.
 func (w *replyWriter) Losses() []Loss { return w.w.Losses() }
 
-// Answered implements HeadReporter for a protocol that reports its
-// content; one that does not is taken as answered, so it is never held.
-func (w *replyWriter) Answered() bool {
-	a, ok := w.w.(answerer)
-	return !ok || a.answered()
-}
-
-// Failed implements HeadReporter.
+// Failed is the error the reply ended with, nil when none.
 func (w *replyWriter) Failed() *UpstreamError {
 	if f, ok := w.w.(failer); ok {
 		return f.failed()
@@ -179,6 +263,19 @@ func (f *sseFramer) feed(chunk []byte, emit func(Event) error) error {
 		}
 	}
 	return nil
+}
+
+// end gives emit the event the stream ended within, if any: its last line
+// may lack the newline, and the event its blank line.
+func (f *sseFramer) end(emit func(Event) error) error {
+	if len(f.line) > 0 {
+		line := f.line
+		f.line = nil
+		if err := f.field(bytes.TrimSuffix(line, []byte("\r")), emit); err != nil {
+			return err
+		}
+	}
+	return f.field(nil, emit)
 }
 
 func (f *sseFramer) field(line []byte, emit func(Event) error) error {

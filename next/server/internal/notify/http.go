@@ -54,6 +54,9 @@ type Record struct {
 	NextAttemptAt time.Time  `json:"next_attempt_at"`
 	CreatedAt     time.Time  `json:"created_at"`
 	SentAt        *time.Time `json:"sent_at"`
+	// Kind is what a notification of the core is about (a
+	// core.NotificationKind* constant), "" for any other.
+	Kind string `json:"kind"`
 }
 
 // list is GET /notifications?status=&source=, newest first.
@@ -83,11 +86,11 @@ func (s *Service) list(c *gin.Context) {
 func recordOf(r model.Notification) Record {
 	return Record{ID: r.ID, Source: r.Source, Channel: r.Channel, Recipients: r.Recipients, Subject: r.Subject,
 		Body: r.Body, Severity: core.ValueOr(r.Severity, ""), Status: core.ValueOr(r.Status, ""), Attempts: r.Attempts, LastError: r.LastError,
-		NextAttemptAt: r.NextAttemptAt, CreatedAt: r.CreatedAt, SentAt: r.SentAt}
+		NextAttemptAt: r.NextAttemptAt, CreatedAt: r.CreatedAt, SentAt: r.SentAt, Kind: r.Kind}
 }
 
 // recordColumns are the columns of a Record.
-const recordColumns = "id, source, channel, recipients, subject, body, severity, status, attempts, last_error, next_attempt_at, created_at, sent_at"
+const recordColumns = "id, source, channel, recipients, subject, body, severity, status, attempts, last_error, next_attempt_at, created_at, sent_at, kind"
 
 // filterRecords keeps the rows of status and source; an empty value does
 // not filter.

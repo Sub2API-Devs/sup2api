@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1176,7 +1177,9 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e.gen.plugins = []core.PluginInfo{info}
 	e.gen.accountTypes = []core.AccountTypeBinding{{Plugin: info, Type: e.man.AccountTypes[0], Client: e.plat}}
 	e.reg = &fakeRegistry{cur: e.gen}
-	e.conv = convert.NewRegistry()
+	// No conversion by default: only the sides of the endpoint's own
+	// protocol, which a local count_tokens estimate parses with.
+	e.conv = convert.NewRegistry(builtinSides(t, "anthropic.messages", ""))
 
 	e.accounts = newFakeAccounts()
 	e.accounts.add(testGroup, 1, 99, "acc-1")
@@ -1343,3 +1346,17 @@ func (*fakePlatform) Monitor(context.Context, *pluginv1.PollRequest, core.Execut
 }
 
 func (g *fakeGen) SettingsValidator(string) (core.SettingsValidator, bool) { return nil, false }
+
+// builtinSides is the unit of the two built-in sides of protocol, under
+// the name as when it is not empty (a plugin's protocol with the shapes of
+// a built-in one).
+func builtinSides(t testing.TB, protocol, as string) convert.Unit {
+	t.Helper()
+	reg := convert.Default()
+	in, _, hasIn := reg.Inbound(protocol)
+	out, _, hasOut := reg.Outbound(protocol)
+	if !hasIn || !hasOut {
+		t.Fatalf("no built-in sides of %s", protocol)
+	}
+	return convert.Unit{Protocol: cmp.Or(as, protocol), Inbound: in, Outbound: out}
+}

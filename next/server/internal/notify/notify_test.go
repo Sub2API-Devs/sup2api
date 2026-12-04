@@ -572,3 +572,55 @@ func TestTruncateKeepsRunes(t *testing.T) {
 		t.Fatalf("truncate: %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
 }
+
+// A notification no channel can take is kept for the record only: failed
+// from the start, never claimed, shown with its kind, and folded into the
+// record of the same dedupe key.
+func TestRecordNotification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s, p, db := setup(t)
+	ctx := context.Background()
+	n := core.Notification{Subject: " converter reverted ", Body: "b", Severity: core.SeverityWarning,
+		Kind: core.NotificationKindConverterReverted, DedupeKey: "k", DedupeSeconds: 3600}
+	r, err := s.RecordNotification(ctx, core.NotificationSourceCore, n)
+	if err != nil || r.Deduplicated {
+		t.Fatalf("record: %+v %v", r, err)
+	}
+	if st, attempts, lastErr := status(t, db, r.ID); st != "failed" || attempts != 0 || lastErr != ErrNoChannel {
+		t.Fatalf("row: %s %d %q", st, attempts, lastErr)
+	}
+	if again, err := s.RecordNotification(ctx, core.NotificationSourceCore, n); err != nil || !again.Deduplicated || again.ID != r.ID {
+		t.Fatalf("second record: %+v %v", again, err)
+	}
+	if s.step(ctx) || len(p.got) != 0 {
+		t.Fatal("the worker claimed a record-only notification")
+	}
+	// The record does not hold the key of a notification that is sent.
+	sent := email("converter reverted")
+	sent.DedupeKey, sent.Kind = "k", core.NotificationKindConverterReverted
+	if q, err := s.Notify(ctx, core.NotificationSourceCore, sent); err != nil || q.Deduplicated {
+		t.Fatalf("notify after a record: %+v %v", q, err)
+	}
+	if _, err := s.RecordNotification(ctx, core.NotificationSourceCore, core.Notification{Subject: "x", Kind: strings.Repeat("k", MaxKindLen+1)}); err == nil {
+		t.Fatal("a kind longer than MaxKindLen was recorded")
+	}
+
+	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO users (id, email, password_hash) VALUES (1, 'a@x.com', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	s.RegisterRoutes(httpapi.NewRouter(engine, fakeTokens{}, fakeAuthz{}))
+	req := httptest.NewRequest("GET", "/api/v1/notifications?status=failed", nil)
+	req.Header.Set("Authorization", "Bearer u1")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	var out struct {
+		Data []Record `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Data) != 1 {
+		t.Fatalf("list: %v %s", err, w.Body)
+	}
+	if got := out.Data[0]; got.Kind != core.NotificationKindConverterReverted || got.Subject != "converter reverted" || got.Channel != "" || len(got.Recipients) != 0 {
+		t.Fatalf("record: %+v", got)
+	}
+}
