@@ -1,1 +1,1 @@
-unsupported_conversion: tools[0].custom.format.grammar.syntax: expected string
+unsupported_conversion: tools[0].custom.format.syntax: expected string

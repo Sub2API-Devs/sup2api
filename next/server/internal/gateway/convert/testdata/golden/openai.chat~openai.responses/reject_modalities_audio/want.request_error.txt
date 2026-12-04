@@ -1,1 +1,1 @@
-unsupported_conversion: modalities: audio output has no Responses equivalent
+unsupported_conversion: modalities: audio output cannot be converted

@@ -2,6 +2,7 @@ package canon
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -64,10 +65,12 @@ func (p *responsesParser) member(k string, v any) (err error) {
 		err = c.numberParam(k, k, v)
 	case "user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention":
 		err = c.stringParam(k, k, v)
-	case "metadata":
+	case "prompt_cache_options", "moderation", "metadata":
 		if _, err = jobj(v, k); err == nil {
 			c.param(k, k, v)
 		}
+	case "stream_options":
+		err = p.streamOptions(v)
 	case "parallel_tool_calls":
 		err = c.boolParam(k, k, v)
 	case "store":
@@ -96,10 +99,19 @@ func (p *responsesParser) member(k string, v any) (err error) {
 	case "tool_choice":
 		c.Choice, err = readToolChoice(v, k, p.l, false)
 	default:
-		// max_tool_calls, stream_options, members added later
+		// max_tool_calls, members added later
 		p.l.add(LossOther, k)
 	}
 	return err
+}
+
+func (p *responsesParser) streamOptions(v any) error {
+	o, err := jobj(v, "stream_options")
+	if err != nil {
+		return err
+	}
+	keepOther(o, "stream_options", p.l, "include_obfuscation")
+	return p.c.obfuscationParam(o)
 }
 
 func (p *responsesParser) reasoning(v any) error {
@@ -434,17 +446,44 @@ func buildResponsesRequest(c *Request, _ buildOpts, l *losses) (any, error) {
 			l.add(LossOther, c.MaxPath)
 		}
 	}
-	if len(c.System) > 0 {
-		b.dropCacheMarks(c.System)
-		out["instructions"] = texts(c.System, "\n\n")
-	}
 	b.params(out)
 	b.tools(out)
-	for _, m := range c.Msgs {
+	for _, m := range b.system(out) {
 		b.message(m)
 	}
 	out["input"] = b.input
 	return out, nil
+}
+
+// system writes the system prompt and returns the messages left for input.
+// The system prompt and the system and developer messages before the
+// conversation, text only, become instructions (joined by a blank line;
+// instructions have no cache marks). With text.format json_object they
+// stay input messages instead: the upstream looks for the word "json" in
+// the input messages only, not in instructions, while chat and the other
+// protocols accept it in the system prompt (decision of 2026-11-19).
+func (b *responsesBuilder) system(out jobject) []Message {
+	c, msgs := b.c, b.c.Msgs
+	if f := c.Format; f != nil && f.Type == "json_object" {
+		if len(c.System) > 0 {
+			b.message(Message{Role: RoleDeveloper, Parts: c.System})
+		}
+		return msgs
+	}
+	var instructions []string
+	if len(c.System) > 0 {
+		b.dropCacheMarks(c.System)
+		instructions = append(instructions, texts(c.System, "\n\n"))
+	}
+	for len(msgs) > 0 && msgs[0].isSystem() && !slices.ContainsFunc(msgs[0].Parts, func(p Part) bool { return p.Kind != PartText }) {
+		b.dropCacheMarks(msgs[0].Parts)
+		instructions = append(instructions, texts(msgs[0].Parts, ""))
+		msgs = msgs[1:]
+	}
+	if len(instructions) > 0 {
+		out["instructions"] = strings.Join(instructions, "\n\n")
+	}
+	return msgs
 }
 
 func (b *responsesBuilder) dropCacheMarks(parts []Part) {
@@ -458,6 +497,13 @@ func (b *responsesBuilder) dropCacheMarks(parts []Part) {
 func (b *responsesBuilder) params(out jobject) {
 	c := b.c
 	takeOpenAIParams(c, out, append(openAIShared, "top_logprobs")...)
+	if _, ok := out["parallel_tool_calls"]; !ok && c.Reply.LegacyFunctions {
+		// Legacy function calling answers with one call (as for Anthropic).
+		out["parallel_tool_calls"] = false
+	}
+	if p, ok := c.take("include_obfuscation"); ok && c.Stream {
+		out["stream_options"] = jobject{"include_obfuscation": p.Value}
+	}
 	text := jobject{}
 	if p, ok := c.take("verbosity"); ok {
 		text["verbosity"] = p.Value
@@ -545,10 +591,16 @@ func (b *responsesBuilder) message(m Message) {
 		b.callOutput(m.Parts[0])
 		return
 	}
+	role := m.Role
+	if m.isSystem() {
+		// A system message in the conversation is a developer message of
+		// Responses (developer is the newer name of the same role).
+		role = RoleDeveloper
+	}
 	var content []any
 	flush := func() {
 		if len(content) > 0 {
-			b.input = append(b.input, jobject{"type": "message", "role": m.Role, "content": content})
+			b.input = append(b.input, jobject{"type": "message", "role": role, "content": content})
 			content = nil
 		}
 	}

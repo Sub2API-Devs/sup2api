@@ -47,24 +47,25 @@
       "type": "function_call_output"
     },
     {
-      "call_id": "call_2",
-      "output": [
+      "content": [
         {
-          "text": "a",
-          "type": "input_text"
-        },
-        {
-          "text": "b",
+          "text": "Tool result for call call_2:\na\nb",
           "type": "input_text"
         }
       ],
-      "type": "function_call_output"
+      "role": "user",
+      "type": "message"
     },
     {
       "arguments": "{}",
       "call_id": "call_3",
       "name": "now",
       "type": "function_call"
+    },
+    {
+      "call_id": "call_3",
+      "output": "No result is available for this tool call: the turn was interrupted before it finished.",
+      "type": "function_call_output"
     },
     {
       "content": [
@@ -96,7 +97,8 @@
   "parallel_tool_calls": false,
   "prompt_cache_key": "k1",
   "reasoning": {
-    "effort": "high"
+    "effort": "high",
+    "summary": "auto"
   },
   "safety_identifier": "s1",
   "service_tier": "priority",

@@ -33,14 +33,14 @@
       "type": "custom_tool_call_output"
     },
     {
-      "call_id": "call_unknown",
-      "output": [
+      "content": [
         {
-          "text": "x",
+          "text": "Tool result for call call_unknown:\nx",
           "type": "input_text"
         }
       ],
-      "type": "function_call_output"
+      "role": "user",
+      "type": "message"
     }
   ],
   "model": "m",
@@ -75,9 +75,6 @@
       "type": "custom"
     },
     {
-      "format": {
-        "type": "text"
-      },
       "name": "text",
       "type": "custom"
     },

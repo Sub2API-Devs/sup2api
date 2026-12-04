@@ -1,1 +1,8 @@
-{}
+{
+  "other": [
+    "store"
+  ],
+  "tool": [
+    "tool_choice"
+  ]
+}
