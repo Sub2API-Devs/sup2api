@@ -24,6 +24,8 @@ const names = useProviderNames()
 const options = computed(() => inboundOptions(props.protocol))
 const current = computed(() => currentProvider(props.protocol))
 const selected = ref('')
+/** Some other provider can take the side. */
+const switchable = computed(() => options.value.some((o) => o.selectable && o.provider !== current.value))
 watch(current, (v) => (selected.value = v), { immediate: true })
 const busy = ref(false)
 
@@ -73,7 +75,8 @@ async function apply() {
           </div>
         </div>
       </div>
-      <div v-if="auth.has('plugin:manage') && options.length" class="flex justify-end">
+      <!-- Nothing to switch to: no button (most protocols have the core's converter alone). -->
+      <div v-if="auth.has('plugin:manage') && switchable" class="flex justify-end">
         <SButton variant="primary" :disabled="selected === current" :loading="busy" data-testid="inbound-switch" @click="apply">{{ t('protocols.drawer.switch') }}</SButton>
       </div>
     </section>

@@ -118,7 +118,7 @@ function close() {
     </div>
     <div v-else class="space-y-4 text-sm">
       <p>{{ t('plugins.uninstall.body') }}</p>
-      <SAlert v-if="revertText(converters)" tone="warning" data-testid="uninstall-revert">{{ revertText(converters) }}</SAlert>
+      <SAlert v-if="revertText(converters, 'uninstall')" tone="warning" data-testid="uninstall-revert">{{ revertText(converters, 'uninstall') }}</SAlert>
       <SAlert v-if="orphaned.length" tone="warning" data-testid="uninstall-orphaned">{{ t('plugins.converters.orphanOnUninstall', { list: orphanedText }) }}</SAlert>
       <SChoiceCards
         v-model="purgeChoice"

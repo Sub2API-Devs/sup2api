@@ -33,6 +33,7 @@ export default {
   },
   switch: {
     confirm: '把 {protocol} 的入站转换器从 {from} 切换为 {to}？切换后立即对全集群的新请求生效，并记入审计。',
+    confirmFirst: '由 {to} 提供 {protocol} 的入站转换器？启用后立即对全集群的新请求生效，并记入审计。',
     restore: '恢复由 {owner} 提供 {protocol} 的入站转换器？',
     builtinTitle: '替换内置转换器',
     builtinBody: '这个插件将读取并改写经转换的 {protocol} 请求与回答。\n受影响的端点：{endpoints}\n受影响的账号类型：{types}（共 {n} 个账号）',

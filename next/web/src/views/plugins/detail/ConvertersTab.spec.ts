@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
 import type { PluginDetail } from '../pluginUtil'
 import ConvertersTab from './ConvertersTab.vue'
 
-vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api: { get: vi.fn(async () => []) } }))
+// GET /plugins names the plugins: owners and providers show by name, not by key.
+const api = vi.hoisted(() => ({ get: vi.fn(async () => []), list: vi.fn(async () => ({ items: [{ key: '_acme__codec', name: { en: 'Codec', zh: 'Codec' } }] })) }))
+vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api }))
 vi.mock('vue-router', () => ({ RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }))
 enableAutoUnmount(afterEach)
 
@@ -31,12 +33,13 @@ const cells = (w: ReturnType<typeof render>, protocol: string) =>
     .map((c) => c.text())
 
 describe('plugin converters tab', () => {
-  it('lists each converter with its side, state, reason, owner and the provider in force', () => {
+  it('lists each converter with its side, state, reason, owner and the provider in force', async () => {
     i18n.global.locale.value = 'zh'
     const w = render()
-    expect(cells(w, 'acme.lines').slice(1)).toEqual(['入站', '生效中', '—', '_acme__codec', '_acme__codec'])
-    expect(cells(w, 'openai.chat').slice(1)).toEqual(['入站', '生效中（已替换 核心 的）', '—', '核心', '_acme__codec'])
-    expect(cells(w, 'anthropic.messages').slice(1)).toEqual(['入站', '未生效', '安装时选择了保留现有转换器', '核心', '核心'])
+    await flushPromises()
+    expect(cells(w, 'acme.lines').slice(1)).toEqual(['入站', '生效中', '—', 'Codec', 'Codec'])
+    expect(cells(w, 'openai.chat').slice(1)).toEqual(['入站', '生效中（已替换 核心 的）', '—', '核心', 'Codec'])
+    expect(cells(w, 'anthropic.messages').slice(1)).toEqual(['入站', '未生效', '安装时选择了保留现有转换器', '核心', '内置'])
     expect(cells(w, 'openai.responses').slice(1)).toEqual(['出站', '未生效', '出站侧只由所有者提供，不能替换', '核心', '无'])
     // A reason the console does not know is shown as its code.
     expect(cells(w, 'acme.talk')[3]).toBe('brand_new_code')

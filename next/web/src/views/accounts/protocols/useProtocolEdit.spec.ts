@@ -41,6 +41,29 @@ describe('protocol editor state', () => {
     editor.setSaved({})
     expect(editor.binding().extra_protocols).toEqual([])
     expect(editor.conversionUsed.value).toBe(false)
+    // A type whose plugin suggests nothing has no suggestion to go back to.
+    const plain = editorOf().editor
+    plain.setSaved({ extra_protocols: ['anthropic.messages'] })
+    expect(plain.extraDiffers.value).toBe(false)
+  })
+
+  it('follows the suggestion of a new type offering the same protocols, unless the ticks were changed', () => {
+    // The same columns as codex, with nothing suggested.
+    const plain: AccountType = { ...codex, suggested_protocols: [] }
+    const { editor, type } = editorOf([], false, codex)
+    editor.setSaved(null)
+    type.value = plain
+    editor.followSuggestion(codex)
+    expect([editor.extra.value, editor.prefilled.value]).toEqual([[], 0])
+    type.value = codex
+    editor.followSuggestion(plain)
+    expect([editor.extra.value, editor.prefilled.value]).toEqual([['openai.chat'], 1])
+    // Ticks the user changed stay when the type changes.
+    editor.toggleExtra(column(editor, 'anthropic.messages'))
+    const changed = [...editor.extra.value]
+    type.value = plain
+    editor.followSuggestion(codex)
+    expect(editor.extra.value).toEqual(changed)
   })
 
   it('ticks, removes and restores the extra protocols', () => {

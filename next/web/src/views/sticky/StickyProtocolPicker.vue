@@ -76,7 +76,7 @@ function addDraft() {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-1.5">
+  <div class="flex flex-wrap items-center gap-1.5" data-testid="sticky-protocols">
     <SChip
       v-for="p in model"
       :key="p"
@@ -98,7 +98,7 @@ function addDraft() {
       :model-value="null"
       :options="options"
       :placeholder="t('sticky.modal.protocolPick')"
-      class="w-auto"
+      class="w-auto max-w-full"
       size="sm"
       :aria-label="t('sticky.modal.protocolPick')"
       @update:model-value="add"
