@@ -11,6 +11,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
@@ -157,8 +158,8 @@ func TestConvertedHeadHeldForEveryUpstream(t *testing.T) {
 // kind or the finish; a failure before content is the head's.
 func TestReplyState(t *testing.T) {
 	fail := &convert.UpstreamError{Message: "boom"}
-	start, usage := convert.Delta{Op: convert.DeltaStart}, convert.Delta{Op: convert.DeltaUsage}
-	block := convert.Delta{Op: convert.DeltaBlockStart, Block: &convert.Block{Kind: convert.BlockReasoning}}
+	start, usage := convert.Delta{Op: canon.DeltaStart}, convert.Delta{Op: canon.DeltaUsage}
+	block := convert.Delta{Op: convert.DeltaBlockStart, Block: &canon.Block{Kind: canon.BlockReasoning}}
 	for name, tc := range map[string]struct {
 		events        []convert.Delta
 		cut           bool
