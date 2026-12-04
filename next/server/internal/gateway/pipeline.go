@@ -169,7 +169,10 @@ type call struct {
 	// billed as reported).
 	disconnect string
 	drain      *upstreamDrain
-	drained    bool
+	// exchange is the context of the current upstream exchange (send): its
+	// reply is converted under it, not under the client's (replyContext).
+	exchange context.Context
+	drained  bool
 	// heldJSON is the converted JSON answer holdConvertedJSON read, for
 	// forwardJSONConverted (convert_head.go).
 	heldJSON                 *heldJSON

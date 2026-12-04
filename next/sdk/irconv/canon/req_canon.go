@@ -618,6 +618,14 @@ func onlyText(parts []Part) bool {
 // signature the client sent back as the upstream wrote it is signed by the
 // client's platform, account unknown. A value of the codec that gives
 // nothing back (SigForeign) is a reasoning loss where it stood.
+// Unsign is unsign for a request parsed elsewhere than by a built-in
+// protocol (a plugin's converter): it returns the losses.
+func Unsign(c *Request, codec SignatureCodec) []Loss {
+	var l losses
+	unsign(c, codec, &l)
+	return l.list
+}
+
 func unsign(c *Request, codec SignatureCodec, l *losses) {
 	for _, m := range c.Msgs {
 		for i := range m.Parts {

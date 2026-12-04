@@ -69,7 +69,8 @@ func (d declared) unit(p pluginRow) convert.Unit {
 // converter, sorted by protocol with the inbound side first. A side only a
 // transition converter of the core serves (the image protocols) is listed
 // as the core's; the converters of plugins that do not run are candidates
-// with the reason ReasonDisabled.
+// with the reason ReasonDisabled, those this node cannot call with
+// ReasonIRVersion.
 func (s *Service) Status(ctx context.Context) ([]convert.SideStatus, error) {
 	sel, off, err := s.selection(ctx, nil)
 	if err != nil {
@@ -114,22 +115,25 @@ func (s *Service) selection(ctx context.Context, extra *pluginRow) (sel convert.
 	}
 	for _, p := range rows {
 		for _, d := range p.declaredConverters() {
-			if p.live() {
+			reason := s.refused(p.Key)
+			if p.live() && reason == "" {
 				sel.Units = append(sel.Units, d.unit(p))
 				continue
 			}
-			off = append(off, d.candidates(p)...)
+			off = append(off, d.candidates(p, cmp.Or(reason, ReasonDisabled))...)
 		}
 	}
 	return sel, off, nil
 }
 
-// candidates are the sides d declares for a plugin that does not run.
-func (d declared) candidates(p pluginRow) []convert.Candidate {
+// candidates are the sides d declares for a plugin whose converters are
+// not called: it does not run (ReasonDisabled), or this node cannot call
+// them (ReasonIRVersion).
+func (d declared) candidates(p pluginRow, reason string) []convert.Candidate {
 	var out []convert.Candidate
 	for side, given := range map[convert.Side]bool{convert.SideInbound: d.Inbound, convert.SideOutbound: d.Outbound} {
 		if given {
-			out = append(out, convert.Candidate{State: convert.StateInactive, Reason: ReasonDisabled,
+			out = append(out, convert.Candidate{State: convert.StateInactive, Reason: reason,
 				Provider: convert.Provider{Protocol: d.Protocol, Side: side, Plugin: p.Key, Version: p.Version}})
 		}
 	}
