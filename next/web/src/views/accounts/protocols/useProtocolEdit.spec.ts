@@ -41,6 +41,10 @@ describe('protocol editor state', () => {
     editor.setSaved({})
     expect(editor.binding().extra_protocols).toEqual([])
     expect(editor.conversionUsed.value).toBe(false)
+    // A type whose plugin suggests nothing has no suggestion to go back to.
+    const plain = editorOf().editor
+    plain.setSaved({ extra_protocols: ['anthropic.messages'] })
+    expect(plain.extraDiffers.value).toBe(false)
   })
 
   it('follows the suggestion of a new type offering the same protocols, unless the ticks were changed', () => {

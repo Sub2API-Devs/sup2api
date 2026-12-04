@@ -159,6 +159,12 @@ describe('ProtocolsView', () => {
     expect(w.get('[data-testid="inbound-switch"]').attributes('disabled')).toBeDefined()
   })
 
+  it('offers no switch where the owner is the only provider', async () => {
+    const w = await render({ protocol: 'openai.responses' })
+    expect(w.find('[data-testid="inbound-option-core"]').exists()).toBe(true)
+    expect(w.find('[data-testid="inbound-switch"]').exists()).toBe(false)
+  })
+
   it('reloads after 409 builtin_replace_unconfirmed, so the next confirmation is of what the server holds', async () => {
     const w = await render({ protocol: 'acme.chat' })
     await w.get(`[data-testid="inbound-option-${CODEC}"] input`).setValue(true)

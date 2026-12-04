@@ -6,7 +6,7 @@ import type { AccountServedProtocol, AccountTypeEndpoint } from '@/api/types'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
 import { usePlatforms } from '@/composables/platforms'
 import { isConvertedGrade } from '@/utils/conversion'
-import { displayPluginId } from '@/views/plugins/pluginId'
+import { useProviderNames } from '@/views/protocols/providerNames'
 import { COUNT_TOKENS_FAMILY } from './protocols/protocolBinding'
 import { useProtocolLabels } from './protocols/protocolLabels'
 
@@ -24,6 +24,7 @@ const { t } = useI18n()
 const catalog = usePlatforms()
 catalog.load()
 const labels = useProtocolLabels()
+const { providerName } = useProviderNames()
 
 const byPlatform = computed(() => {
   const out: Array<{ id: string; label: string; items: AccountTypeEndpoint[] }> = []
@@ -60,7 +61,7 @@ const CORE = 'core'
 function providersOf(e: AccountTypeEndpoint) {
   const s = entryOf(e)
   const sides = ([['inbound', s?.inbound_provider], ['outbound', s?.outbound_provider]] as const).filter(([, id]) => id && id !== CORE)
-  return sides.length ? t('accounts.protocols.served.providers', { names: sides.map(([side, id]) => t(`accounts.protocols.served.${side}`, { name: displayPluginId(id!) })).join(' · ') }) : null
+  return sides.length ? t('accounts.protocols.served.providers', { names: sides.map(([side, id]) => t(`accounts.protocols.served.${side}`, { name: providerName(id!) })).join(' · ') }) : null
 }
 </script>
 
