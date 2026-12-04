@@ -578,6 +578,33 @@ export default {
   refusal: {
     outdated_contract: "插件 {key}{'@'}{version} 是按旧的插件协议构建的，本核心（{host}，插件协议 {protocol}）不能加载它。请安装为核心 {first} 及以上构建的版本。"
   },
+  answerPlugin: '回答经插件',
+  sdkVersion: 'SDK 版本',
+  advisory: '已知问题',
+  converters: {
+    short: '{n} 项转换器未生效',
+    view: '查看',
+    tab: '转换器',
+    hint: '本插件声明的转换器，以及每一项现在是否生效。',
+    manage: '在“协议与转换”页管理',
+    core: '核心',
+    none: '无',
+    columns: { protocol: '协议', side: '侧', state: '状态', reason: '原因', owner: '所有者', active: '当前生效' },
+    side: { inbound: '入站', outbound: '出站' },
+    state: { owner: '生效中', replaced: '生效中（已替换 {owner} 的）', inactive: '未生效' },
+    reasons: {
+      owner_kept: '安装时选择了保留现有转换器',
+      owner_gone: '所有者已卸载，可以手动启用',
+      not_chosen: '没有被选为这一侧的提供者',
+      duplicate: '同一侧已经有另一个候选',
+      plugin_disabled: '插件已停用',
+      outbound_not_replaceable: '出站侧只由所有者提供，不能替换',
+      ir_version_mismatch: '转换器的 IR 版本与核心不兼容'
+    },
+    revertOnDisable: '停用后，以下协议的入站转换器会自动回退到所有者：{list}',
+    orphanOnUninstall: '卸载后这些协议没有转换器，已勾选它们的账号将不再经转换服务：{list}',
+    orphanItem: '{protocol}（{n} 个账号）'
+  },
   conflicts: {
     short: '{n} 项资源未分配',
     title: '资源未分配',

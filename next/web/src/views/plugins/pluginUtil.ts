@@ -1,7 +1,7 @@
 // Shared helpers and DTOs of the plugin pages (list, consent, detail,
 // rollout, market). Shapes not frozen by CONTRACTS.md are typed loosely and
 // read tolerantly (camelCase or snake_case).
-import type { DatabaseAccess, LText, PluginRefusal, PluginRoleGrant, PluginSummary, Trust, ResourceConflict } from '@/api/types'
+import type { DatabaseAccess, LText, PluginAdvisory, PluginAnswerMode, PluginConverter, PluginRefusal, PluginRoleGrant, PluginSummary, Trust, ResourceConflict } from '@/api/types'
 import type { Tone } from '@sub2api/ui'
 import { useOptionalT } from '@/composables/optionalText'
 
@@ -409,6 +409,14 @@ export interface PluginDetail {
   resources?: PluginResourcesInfo | null
   egress_policy?: string
   versions?: PluginVersion[]
+  /** The converters the current version declares, with whether each is in force, and how many are not. */
+  converters?: PluginConverter[]
+  inactive_converters?: number
+  /** The account types whose answers the plugin writes itself. */
+  answer_modes?: PluginAnswerMode[]
+  /** The SDK version the plugin reports, and the known problems of that version. */
+  sdk_version?: string
+  advisories?: PluginAdvisory[]
 }
 
 /**

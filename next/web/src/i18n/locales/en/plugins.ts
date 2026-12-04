@@ -578,6 +578,33 @@ export default {
   refusal: {
     outdated_contract: "Plugin {key}{'@'}{version} was built for an older plugin protocol and cannot be loaded by this core ({host}, plugin protocol {protocol}). Install a version built for core {first} or later."
   },
+  answerPlugin: 'Answers via plugin',
+  sdkVersion: 'SDK version',
+  advisory: 'Known problem',
+  converters: {
+    short: '{n} converter not in force | {n} converters not in force',
+    view: 'View',
+    tab: 'Converters',
+    hint: 'The converters this plugin declares, and whether each is in force now.',
+    manage: 'Manage on the Protocols and conversion page',
+    core: 'Core',
+    none: 'None',
+    columns: { protocol: 'Protocol', side: 'Side', state: 'State', reason: 'Reason', owner: 'Owner', active: 'In force now' },
+    side: { inbound: 'Inbound', outbound: 'Outbound' },
+    state: { owner: 'In force', replaced: 'In force (replaces that of {owner})', inactive: 'Not in force' },
+    reasons: {
+      owner_kept: 'The existing converter was kept at install time',
+      owner_gone: 'The owner is uninstalled; it can be turned on by hand',
+      not_chosen: 'Not chosen as the provider of this side',
+      duplicate: 'Another candidate already provides this side',
+      plugin_disabled: 'The plugin is disabled',
+      outbound_not_replaceable: 'Only the owner provides the outbound side; it cannot be replaced',
+      ir_version_mismatch: "The converter's IR version does not match the core's"
+    },
+    revertOnDisable: 'Once disabled, the inbound converters of these protocols go back to their owners: {list}',
+    orphanOnUninstall: 'Once uninstalled, these protocols have no converter, and the accounts that ticked them are no longer served through a conversion: {list}',
+    orphanItem: '{protocol} ({n} account) | {protocol} ({n} accounts)'
+  },
   conflicts: {
     short: '{n} resource(s) not granted',
     title: 'Resources not granted',
