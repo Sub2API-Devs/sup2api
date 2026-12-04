@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
@@ -62,7 +63,7 @@ func Legacy(cs ...Converter) []Unit {
 	return out
 }
 
-// Default returns a new registry of the built-in units (builtins.go).
+// Default returns a new registry of the built-in units (builtinUnits).
 func Default() *Registry { return NewRegistry(builtinUnits()...) }
 
 // Builtin returns the built-in units: what the core gives a Selection.
@@ -150,7 +151,7 @@ func (r *Registry) addSides(u Unit) error {
 // §5.2).
 func pairGrade(in, out Provider) Grade {
 	g := max(in.Grade, out.Grade)
-	if platformOf(in.Protocol) != platformOf(out.Protocol) {
+	if canon.PlatformOf(in.Protocol) != canon.PlatformOf(out.Protocol) {
 		g = max(g, GradeFair)
 	}
 	return g

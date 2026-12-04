@@ -215,10 +215,3 @@ func Bind(sel Selection) (*Registry, []SideStatus, error) {
 	}
 	return r, status, nil
 }
-
-// BuiltinOwner is the Selection.Owner of the core alone: it owns the
-// protocols it has built-in converters of.
-func BuiltinOwner(protocol string) (string, bool) {
-	_, ok := builtinProtocols[protocol]
-	return ProviderCore, ok
-}
