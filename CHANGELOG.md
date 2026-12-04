@@ -20,6 +20,12 @@
 - **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
 - **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
 
+#### 控制台：插件列表与详情显示转换器是否生效（讨论串 #25 F6；只改前端）
+
+- **插件列表**：状态列显示“N 项转换器未生效”，悬停逐行给出“协议 侧：原因”，点击进入插件详情的转换器页签；插件自己负责回答时，名称旁显示“回答经插件”。
+- **插件详情**：声明了转换器的插件多一个“转换器”页签（协议、侧、状态、原因、所有者、当前生效的提供者；只读，切换在“协议与转换”页做），有未生效的转换器时页面顶部给出提示；概览显示 SDK 版本和该版本的已知问题。
+- **停用与卸载**：插件替换了别人的入站转换器时，确认框写明哪些协议会回退到所有者；卸载协议的所有者、而且有账号开放了这些协议时，卸载弹窗列出协议和账号数。
+
 #### 批准“插件负责回答”的版本需要 plugin:grant:high（讨论串 #25 t149；无迁移；CONTRACTS §148.4）
 
 - **行为变化**：版本带来新的高风险回答项（插件自己写回答，或提供转换器）时，批准它的人要有 `plugin:grant:high`；没有则 403 `answer_risk_forbidden`。此前只要 `plugin:install` 就能批准。校验点是 consent 接口和带 consent 的安装（上传、商店）。
@@ -39,7 +45,7 @@
 #### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
 
 - **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
-- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时以“全部批准”安装（版本被批准，不启用）。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
+- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时批准安装（版本被批准，不启用）。批准行为与控制台一致：被管理员撤销过的宿主权限默认不授出，要用 `--grant <id>` 显式授出；审查里有新增的高风险项（插件负责回答或带转换器）时要同时带 `--ack-answer-risk`，且访问密钥要有 `plugin:grant:high`。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
 - **旧契约提示**：账号平台条目写了 `adapted`、`adaptOptions` 或缺 `answer` 的清单，工具给统一的“需用新 SDK 重建”提示，并在其后列出具体字段。
 - `pack`、`validate` 打印清单检查的告警（如 `converter_duplicate`：转换器的协议不归本插件，要管理员选择后才生效），不因此失败。
 - `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。

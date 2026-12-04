@@ -10153,20 +10153,22 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 ### 149.5 `sub2api-plugin install`
 
 ```
-sub2api-plugin install --server <核心地址> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <码>] <file.s2plugin>
+sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权限>]... [--ack-answer-risk] [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <码>] <file.s2plugin>
 ```
 
 - 身份：环境变量 `SUB2API_ACCESS_KEY`（访问密钥，要有 `plugin:install` 和授出所需的 `plugin:grant:*`，§80）。密钥和密码不做成参数，免得出现在进程列表里。
-- 不带 `--approve`：只调 `POST /plugins/review-upload`，把审查结果打到 stderr（插件与版本、信任与签名、每个宿主权限及风险、声明的转换器各侧现在由谁提供、风险项、告警），什么都不写。
-- 带 `--approve`：再调 `POST /plugins/upload`，multipart 字段 `consent` 为 `{grants, denied: [], converter_choices?, confirm_builtin?, package_sha256}`（§5.7“先授权再安装”）：`grants` 是审查列出的全部宿主权限、范围照清单申请的，等同控制台的“全部批准”；`package_sha256` 取自审查。版本被批准，**不启用**：启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`，转换器选择存在版本上，届时生效（§148）。成功时 stdout 打印 `<插件 id> <version>`。
+- 不带 `--approve`：只调 `POST /plugins/review-upload`，把审查结果打到 stderr（插件与版本、信任与签名、每个宿主权限及风险、声明的转换器各侧现在由谁提供、风险项、告警），什么都不写。被管理员撤销过的宿主权限（`revoked: true`）标 `revoked: granted again only with --grant <id>`；新增的高风险项（`risks[].new` 且 `level: "high"`）标 `new: approving takes --ack-answer-risk`。
+- 带 `--approve`：再调 `POST /plugins/upload`，multipart 字段 `consent` 为 `{grants, denied, converter_choices?, confirm_builtin?, package_sha256}`（§5.7“先授权再安装”）：`grants` 是审查列出的、没被撤销过的宿主权限，范围照清单申请的；`package_sha256` 取自审查。版本被批准，**不启用**：启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`，转换器选择存在版本上，届时生效（§148）。成功时 stdout 打印 `<插件 id> <version>`。
+- 撤销过的宿主权限与控制台一样默认不授出：可选的放进 `denied`；必需的在调用 `upload` 之前报错。`--grant <id>`（可重复）显式重新授出；`<id>` 不在审查的宿主权限里时报错。
+- 审查有新增的高风险项时（判断同核心的 `newHighRisks`，§148.4），`--approve` 要同时带 `--ack-answer-risk`，否则在调用 `upload` 之前报错。带了以后由核心校验 `plugin:grant:high`：403 `answer_risk_forbidden` 原样打印，连同 `details.permission` 和 `details.risks`。
 - `--replace-converter <protocol>:inbound`（可重复）对应 `converter_choices["<protocol>/inbound"] = "replace"`；只有入站侧可以替换，别的写法在调用核心之前报错。不带时全部保留现有。
 - `--confirm-builtin` 对应 `confirm_builtin: true`，替换内置协议的转换器时需要；不带时核心保留内置的并在响应 `warnings` 里给 `builtin_replace_unconfirmed`，工具原样打印。单独给 `--confirm-builtin`（没有 `--replace-converter`）报错。
 - 二次验证（§80.2）：带 `consent` 的上传要 `plugin.grant` 的 proof。收到 403 `verification_required` 时，工具用 `--verify-code`（`method: "totp"`）或环境变量 `SUB2API_PASSWORD`（`method: "password"`，只在用户没有强因素时可用）调 `POST /me/verify`，带 `X-Verify-Proof` 重发一次；两者都没给时报错并说明。
-- 核心的错误原样给出：`code: message`，有 `details.fields` 时每行一个 `字段: 说明`。
+- 核心的错误原样给出：`code: message`，有 `details.permission`、`details.risks`、`details.fields` 时各占一行（`permission: …`、`risks: …`、`字段: 说明`）。
 
 ### 149.6 测试
 
-工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
+工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误；撤销过的宿主权限默认不授出、`--grant` 授出、必需的被撤销时报错；缺 `--ack-answer-risk` 报错、核心 403 `answer_risk_forbidden` 原样打印）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
 
 ## 150. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
 
