@@ -70,7 +70,7 @@
 
 ## 2. 转换器接口
 
-### 2.1 类型（`convert/convert.go`）
+### 2.1 类型（`convert/convert.go`；`Loss`、`Event` 等是 `sdk/irconv/canon` 类型的别名）
 
 ```go
 type Grade int8 // 越小越好
@@ -161,7 +161,7 @@ type LossReporter interface{ Losses() []Loss }
 
 ## 3. 响应侧中间表示（IR）
 
-文件：`convert/ir.go`（类型）、`convert/read.go`（reader 共用部分）与 `convert/read_{chat,responses,anthropic,gemini}.go`、`convert/write.go`（writer 共用部分）与 `convert/write_{chat,responses,anthropic,gemini}.go`、`convert/pair.go`（通用对转换器）。
+文件（2026-12-03 #25 T3 起协议单元在 SDK 的 `next/sdk/irconv/canon`，下文没写目录的 `ir.go`、`req_*.go`、`read*.go`、`write*.go`、`normalize.go`、`builtins.go`、`unit.go`、`reply.go` 都指这里；包布局见 §4.1）：`canon/ir.go`（类型）、`canon/read.go`（reader 共用部分）与 `canon/read_{chat,responses,anthropic,gemini}.go`、`canon/write.go`（writer 共用部分）与 `canon/write_{chat,responses,anthropic,gemini}.go`；核心的 `convert/pair.go`（通用对转换器，过渡）。
 
 ### 3.1 类型
 
@@ -247,14 +247,14 @@ type Writer interface {
 - **请求侧丢弃别家推理**：客户端历史里的推理（chat `reasoning_content`、responses reasoning 项、anthropic thinking/redacted_thinking、gemini thought 部件与 `thoughtSignature`）到另一家上游时一律丢弃，记 `reasoning` 损失。解析器只负责读：这些都读进请求 IR 的 thinking 部件（文字、签名、封存原文）与部件上的 `signature`；丢弃发生在 build 之前的 `leaveOut`，损失记在客户端原路径。IR 因此保有客户端发来的全部推理历史，供将来能写回的 builder（同平台且签发方相同）和线格式使用。
 - **不做信封、不做原生清理**：sup2api 不生成任何 `sup2api-` 推理信封（现有 `sup2api-anthropic-thinking-v1:` 停止生成）；原生路由不扫描、不改写请求。对话从转换路由换到原生账号时，客户端带回的无签名 thinking 等由原生上游自行处理（可能 400），靠粘性会话把对话留在同一账号（new-api 靠渠道亲和）。例外：gts1 值（§9.10）在发往非 Gemini 上游前清洗掉。
 - **Anthropic 工具循环**：开了 thinking 且最后一条带 tool_use 的 assistant 消息里没有本家签名的 thinking 块（转换后必然没有）→ 本次不开 thinking，记 `reasoning` 损失（否则上游 400）。
-- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`canonPart.signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
+- **Gemini thoughtSignature**：转换得到的每个 model 轮次，第一个 `functionCall` 部件（没有就第一个文本部件）写 `thoughtSignature` 旁路值 `skip_thought_signature_validator`（Google 文档公开的值，AI Studio 与 Vertex 都接受；new-api 用的 `context_engineering_is_the_way_to_go` 只写在 AI Studio 文档里），不记损失。部件已带恢复出的签名（`Part.Signature`，由 gts1 往返恢复，§9.10）时写原签名，不写旁路值。
 
 ### 3.3 线格式 `sub2api.ir.v1` 与内部形式的映射（2026-12-03，#25 T1）
 
-IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，尚未实现）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
+IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，尚未实现）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
 
-- **内部形式的类型在 `sdk/irconv/canon` 另有一份导出的**，逐字段对应本包的类型（`canonReq`→`canon.Request`、`canonPart`→`canon.Part`，事件类型同名）。协议单元搬进 `canon` 之前两份并存，`convert/canon_mirror_test.go` 保证字段、常量一致：改了这里的 IR 类型，那边要同步改，并在 `irwire` 里补映射。`canon` 多出的字段是线格式带、而本包暂时用别的方式表达的：`Request.LastIsTurn`、`Message.UpstreamID`。
-- **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有五条规范形式：类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
+- **内部形式只有一份**，在 `sdk/irconv/canon`（#25 T3 把协议单元连同类型搬了过去，原来 `convert` 里未导出的 `canonReq`、`canonPart` 等现在就是 `canon.Request`、`canon.Part`，`canon_mirror_test.go` 已删）。改 IR 类型后要在 `irwire` 里补映射：`irwire` 的往返测试对每个导出字段要求有夹具值。未导出的字段（`Param.taken`、`Request.customTools`）是一次构造自己的记号，不过线。
+- **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有六条规范形式：客户端回复的选项（`Request.Reply`：chat 的 `stream_options.include_usage`、旧式 functions）线格式没有字段，走 `ext`（键 `reply.include_usage`、`reply.legacy_functions`，值 `true`，排在 ext 最后），解码时放回；类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
 - **线格式比设计附录 A 多的字段**（为了无损）：`Ext.src`、`CacheMark.raw_json`、`Part.signed_by` / `client_token`、`File.text` / `data_url`、`ToolResult.unanswering`、`ToolChoice.src` / `Format.src` / `Reasoning.src`、`BlockStart.signature` / `signed_by` / `raw_json` / `src`、`EventBatch`。工具调用的签名放在 `block_start` 上，因为 Anthropic writer 在块开始时就要用它拼调用 id。
 - **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
 - **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
@@ -263,7 +263,7 @@ IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内
 
 ### 3.4 normalize 阶段（2026-12-03，#25 t76）
 
-客户端发来的对话比上游肯收的松：没人回答的调用、调用已被裁掉的结果、拆在两条消息里的并行调用、以模型开头或结尾的对话。请求在 parse 之后、build 之前先整形：入站侧 `Parse` 是 parse → `unsign`（§9.10），出站侧 `Build` 是 `leaveOut`（§3.2）→ normalize → build（§4）。规则在 `convert/normalize.go`，每条是只看请求的函数 `func(c *canonReq, l *losses)`；每个协议作为**目标**时跑哪些规则登记在 `builtinProtocols` 的 `normalize` 里。
+客户端发来的对话比上游肯收的松：没人回答的调用、调用已被裁掉的结果、拆在两条消息里的并行调用、以模型开头或结尾的对话。请求在 parse 之后、build 之前先整形：顺序是 `Inbound.Parse`（parse → `unsign`，§9.10）→ `Outbound.Build`（`leaveOut`，§3.2 → normalize → build）。规则在 `canon/normalize.go`，每条是只看请求的函数 `func(c *Request, l *losses)`；每个协议作为**目标**时跑哪些规则登记在 `builtinProtocols` 的 `normalize` 里。
 
 | 规则 | 做什么 | chat | responses | anthropic | gemini |
 |---|---|---|---|---|---|
@@ -293,15 +293,15 @@ IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内
 
 ## 4. 协议的两侧与注册表（取代多跳组合）
 
-一个协议经它的两侧参与转换（`convert/unit.go`）：
+一个协议经它的两侧参与转换（`sdk/irconv/canon/unit.go`，核心的 `convert` 用别名引用）：
 
-- `Inbound`：协议作为客户端协议。`Parse(ctx, ParseInput)` 把客户端请求读成 `Request`（内部 IR，即 canonReq）并报告损失；`NewWriter(WriteOpen)` 返回把 IR 事件写成本协议回复字节的 `Writer`。
+- `Inbound`：协议作为客户端协议。`Parse(ctx, ParseInput)` 把客户端请求读成 `Request`（内部 IR）并报告损失；`NewWriter(WriteOpen)` 返回把 IR 事件写成本协议回复字节的 `Writer`。
 - `Outbound`：协议作为上游协议。`Build(ctx, req, BuildOptions)` 把 `Request` 写成上游请求（`Built`：请求体与损失）；`NewReader(ReadOpen)` 返回把上游回复字节读成 IR 事件的 `Reader`。
 - `Reader`：`Feed(chunk)`、`Close()`，字节可以在任意位置切开。`Writer`：`Head()`、`Write(events)`、`Close()`。流式和非流式是同一套：JSON 回复就是 `Feed` 整个体、`Close` 时给出全部事件，`Writer` 在 `Close` 时写出一个 JSON 体。`Write` 收的是 reader 一次 `Feed` 给出的一批事件，协议可以为一批只写一个块（Gemini）。
-- 一个 `Request` 只 `Build` 一次：构造会消耗它（取走参数、去掉内置 builder 写不回的内容）。
-- 回复还原请求时做过的事由各侧自己负责：writer 从 `WriteOpen.Request` 取客户端模型、是否要用量、旧式 functions；reader 从 `ReadOpen.Built` 取被包成函数的自定义工具和签发签名的账号（gts1 binding），在交出事件前还原。
+- `Build` 不改动传入的 `Request`：内置协议在一份副本上取参数、去掉 builder 写不回的内容、整形对话（`canon/clone.go`），所以一次解析可以为每个尝试的账号各构造一次（`TestBuildLeavesTheRequestWhole`）。
+- 回复还原请求时做过的事由各侧自己负责：writer 从 `WriteOpen.Request` 取客户端模型和 `Request.Reply`（是否要用量、旧式 functions）；reader 从 `ReadOpen.Built` 取被包成函数的自定义工具和签发签名的账号（gts1 binding），在交出事件前还原。
 
-内置的五个协议在 `convert/builtins.go` 的 `builtinProtocols` 里各登记一份 `builtinProtocol`（parser、builder、事件 reader、事件 writer），同时实现两侧。Gemini 客户端的模型来自路径参数（`ParamModel`），是否流式由协议决定。
+内置的五个协议在 `canon/builtins.go` 的 `builtinProtocols` 里各登记一份 `builtinProtocol`（parser、builder、事件 reader、事件 writer），同时实现两侧；`canon.Builtins()` 把它们交给核心的注册表。Gemini 客户端的模型来自路径参数（`ParamModel`），是否流式由协议决定。
 
 注册表（`convert/registry.go`）由若干 `Unit` 构建，建好后不再变：
 
@@ -314,7 +314,22 @@ IR 有两层。内部形式是本包的 `canonReq`、`Msg`/`Block`/`Delta`，内
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 - chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
 
-### 4.1 所有权与选择（2026-12-04，#25 T10）
+### 4.1 包布局：SDK 的转换库与核心留下的部分（2026-12-03，#25 T3）
+
+| 包 | 内容 | 稳定性 |
+|---|---|---|
+| `next/sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
+| `next/sdk/irconv/canon` | 内部 IR 与五个内置协议的两侧（上文各文件）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
+| `next/sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
+| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_chat_responses.go`、`openai_images_responses.go`，及它们用的 `legacy.go`） | 核心内部 |
+
+- **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
+- **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
+- **`Writer.Write` 收一批事件**（两套都是）：Gemini writer 为 reader 一次给出的一批事件只写一个块。逐个事件写得到相同内容、不同的分块。
+- **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由 T8 的 `client_tokens` 负责）。三态见 §9.10。
+- **测试的归属**：需要协议单元内部的测试（parser、builder、reader、writer、normalize、IR 快照）在 `canon`，用包内的测试驱动 `driver_test.go`（两侧拼成一对）和一个假的签名编码；黄金样例、一致性测试、gts1 往返和注册表测试留在核心，经注册表和真实的 gts1 跑同一套协议单元。录制样例在 `sdk/irconv/canon/testdata/recorded`，核心的黄金样例按相对路径引用。
+
+### 4.2 所有权与选择（2026-12-04，#25 T10）
 
 同一个协议的一侧可以有多个提供者（核心内置的、各插件带来的）。谁生效只由协议的所有者和管理员的选择决定，与安装顺序、节点加载顺序无关（`convert/choice.go`）：
 
@@ -604,6 +619,16 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 **签发方带家族**：事件侧 `Block.SignedBy` / `Delta.SignedBy` 也是 `Signer{Family, Binding}`，由转换器填上游平台和账号 binding。gts1 只装 Gemini 签名，`anthropicWriter` 只在 `Family` 是 gemini 且有 binding 时才编码，别家签的签名不会被当成 Gemini 签名包进去。
 
+**编码在接口后面**（2026-12-03，#25 T3）：协议两侧不认识 gts1 格式，只调 `canon.SignatureCodec`：`WrapThinking`、`WrapToolID`（writer 用）、`UnwrapThinking`、`UnwrapToolID`（parse 之后的 `unsign` 用）。核心的实现是 `convert.Signatures`（`gts1_codec.go`）：只装家族是 gemini 且有 binding 的签名。客户端带回的值有三种状态：
+
+| 状态 | 含义 | 处理 |
+|---|---|---|
+| `SigNone` | 不是本编码的值：客户端协议原生的签名或 id | 原样；签名的 `SignedBy` 是 `{客户端平台, ""}` |
+| `SigOwn` | 本编码、读得出 | 还原 id，签名放回部件，`SignedBy` 是 `{gemini, binding}`；是否回放由 builder 比较 binding 决定（binding 不同时不回放、不记损失，同上） |
+| `SigForeign` | 带本编码的标记但读不出（被截断、损坏；工具 id 含 `__gts1_`、签名以 `gts1.` 开头而解码失败） | 不回放，值原样留在 id 里（调用与结果仍然配对），在该部件的路径记 reasoning 损失 |
+
+和设计附录 IR.5 的差别：设计把"binding 不匹配"也算 `SigForeign`，但 binding 要到选定账号时才知道，而解析只做一次、要给每个尝试的账号各构造一次，所以编码器不绑定账号，binding 的比较留在 builder（沿用 t76 的做法）。
+
 **被拒重试**：Gemini 回 400 且错误信息说签名无效（`Corrupted thought signature.`、`Thought signature is not valid`、`...thought_signature` 字段无效；“缺少签名”不算）时，网关在同一账号上不回放任何签名重发一次（`gateway/gts1.go` `retryRejectedSignature`，走 §141.2 的 `recovering`，CONTRACTS §141.6），不分类、不冷却、不换号；第二次的结果就是这次尝试的结果。
 
 **原生路由清洗**（`convert.StripGTS1`，客户端协议 `anthropic.messages` / `anthropic.count_tokens`、上游不是 Gemini，原生或转换都算；请求里没有 `gts1` 时不解析）：`tool_use.id` 与 `tool_result.tool_use_id` 还原；签名以 `gts1.` 开头的 thinking 块删除，删空的消息一并删除；有改动、`thinking.type` 是 `enabled`、请求停在工具结果上而最后一个 assistant 回合不以 thinking 块开头时，本次去掉 `thinking`（Anthropic 手动 thinking 在工具循环里要求回合以 thinking 块开头；Gemini 回合往往只签调用、没有 thinking 块）。已知限制：一点 gts1 值都没留下的 Gemini 回合认不出来，`thinking` 保留，Anthropic 可能拒绝。
@@ -612,10 +637,10 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 ## 10. 测试
 
-### 10.1 黄金样例（`server/internal/gateway/convert/testdata`）
+### 10.1 黄金样例（`server/internal/gateway/convert/testdata`；录制样例在 `sdk/irconv/canon/testdata/recorded`）
 
 ```
-testdata/recorded/<protocol>/<case>.{request.json,response.json,stream.sse}   真实上游录制（原生），脱敏
+<sdk/irconv/canon>/testdata/recorded/<protocol>/<case>.{request.json,response.json,stream.sse}   真实上游录制（原生），脱敏
 testdata/golden/<from>~<to>/<case>/
     case.json            {options:{model, stream}, upstream:"recorded/gemini.stream_generate/tools.sse" 或路径列表（相对本目录或 testdata）,
                           media:{"<url>":"fixtures/x.png"}, claude_default_max_tokens:{"default":8192,"<model>":n}（夹具键沿用旧名，代表 claude_max_tokens 的 models）, note}

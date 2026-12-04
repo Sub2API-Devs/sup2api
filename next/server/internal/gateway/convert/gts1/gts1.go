@@ -80,6 +80,12 @@ func IsThinkingSignature(signature string) bool {
 	return strings.HasPrefix(signature, thinkingPrefix)
 }
 
+// IsToolID reports whether a tool call id carries the gts1 marker, valid
+// or not (cut short, damaged): DecodeToolID tells.
+func IsToolID(id string) bool {
+	return strings.Contains(id, toolIDMarker)
+}
+
 // EncodeToolID appends a signature to a tool call id. On an error the id is
 // returned unchanged.
 func EncodeToolID(id string, binding string, signature string) (string, error) {

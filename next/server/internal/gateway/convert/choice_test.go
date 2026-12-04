@@ -4,12 +4,14 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
 // choiceOwners: the core owns core.*, plugin "own" owns own.*, and nobody
 // declares gone.*.
 func choiceOwners(protocol string) (string, bool) {
-	switch platformOf(protocol) {
+	switch canon.PlatformOf(protocol) {
 	case "core":
 		return ProviderCore, true
 	case "own":
