@@ -133,7 +133,7 @@ func (s *Service) remoteUnits(g core.Generation, refused map[string]string) []co
 		}
 		for _, c := range b.Converters {
 			units = append(units, convert.Remote(convert.RemoteConfig{
-				Client: b.Client, Plugin: b.Plugin.Key, Version: b.Plugin.Version, Converter: c, IRVersion: version, Health: &s.calls,
+				Client: b.Client, Plugin: b.Plugin.Key, Version: b.Plugin.Version, Converter: c, IRVersion: version, Health: &s.calls, CallTimeout: s.callTimeout,
 			}))
 		}
 	}

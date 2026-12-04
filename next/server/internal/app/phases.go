@@ -257,6 +257,8 @@ func (b *boot) buildGateway() {
 		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.convChoices,
 		Draining: b.gate.isDraining,
 	})
+	// The plugins' converters are given the time the gateway's settings say.
+	b.convChoices.UseCallTimeout(b.gw.ConverterCallTimeout)
 }
 
 // startRollout starts the rollout controller on rt, then delivery of

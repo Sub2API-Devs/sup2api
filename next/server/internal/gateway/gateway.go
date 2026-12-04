@@ -157,6 +157,13 @@ func (g *Gateway) Conversion(clientProtocol, upstreamProtocol string) (core.Conv
 	return g.conv.Registry().Conversion(clientProtocol, upstreamProtocol)
 }
 
+// ConverterCallTimeout is the time the administrators give a plugin's
+// converter for one call (converter_call_timeout_ms) as it is set now, 0
+// for no limit: what convert.RemoteConfig.CallTimeout asks.
+func (g *Gateway) ConverterCallTimeout(ctx context.Context) time.Duration {
+	return g.settings.get(ctx).gateway.ConverterCallTimeout()
+}
+
 // New builds the gateway, subscribes to registry and bus notifications and
 // starts its background loop (hook stats flush).
 // Call Close on shutdown.
