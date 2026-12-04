@@ -141,7 +141,10 @@ func openAIError(e *UpstreamError) map[string]any {
 		typ = "upstream_error"
 	}
 	out := map[string]any{"message": e.Message, "type": typ, "code": nil}
-	if e.Status != 0 {
+	switch {
+	case e.Code != "":
+		out["code"] = e.Code
+	case e.Status != 0:
 		out["code"] = e.Status
 	}
 	return out

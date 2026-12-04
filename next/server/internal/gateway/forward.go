@@ -44,6 +44,9 @@ func (e *convertError) Unwrap() error { return e.err }
 // body itself is not kept.
 func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Account, ans *answer, upBody []byte, cap *usageCapture) attemptResult {
 	core.ApplyProviderHeaders(c.c.Writer.Header(), ans.Header)
+	for name, values := range ans.Extra {
+		c.c.Writer.Header()[name] = values
+	}
 	u := newUsageAcc(rt.usage).WithLog("request_id", c.rid, "plugin", rt.binding.Plugin.Key,
 		"platform", rt.platform, "protocol", rt.upstream)
 	u.WithPrimaryModel(c.upstreamPrimaryModel)
@@ -130,16 +133,13 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 		c.rec.StatusCode = statusClientClosed
 		c.rec.ErrorMessage = "client canceled"
 	default:
-		// The client is still here: a timeout, or the executing plugin giving
-		// up, that canceled the upstream request names itself (dispatch.go
-		// cancels it with a cause).
-		if cause := ans.cause(); errors.Is(cause, errRelayTimeout) || errors.Is(cause, errStreamIdleTimeout) || errors.Is(cause, errExecutionAborted) {
-			err = cause
-		}
+		// The client is still here: the answer was cut by a timeout, by the
+		// upstream, or by the plugin writing it.
+		cut := interruptionOf(ans, err)
 		c.rec.Success = false
-		c.rec.ErrorType = errTypeUpstream
-		c.rec.ErrorMessage = truncateUTF8("upstream stream interrupted: "+err.Error(), 1000)
-		slog.WarnContext(ctx, "gateway: upstream response interrupted", "request_id", c.rid, "err", err)
+		c.rec.ErrorType = cut.errorType
+		c.rec.ErrorMessage = truncateUTF8(cut.what+": "+cut.err.Error(), 1000)
+		slog.WarnContext(ctx, "gateway: response interrupted", "request_id", c.rid, "reason", cut.reason, "source", ans.Source.String(), "err", cut.err)
 	}
 	// The answer is written (or, for a relay that waits, held back until
 	// its facts commit: waited.go). The plugin reading the usage is handed
@@ -155,6 +155,38 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 }
 
 var errClientGone = errors.New("client connection closed")
+
+// interruption is why an answer the client was still reading ended early.
+type interruption struct {
+	// reason is the cause in a word, for the log: idle_timeout,
+	// relay_timeout, plugin, upstream.
+	reason string
+	// errorType and what are the record's error type and the head of its
+	// message.
+	errorType, what string
+	err             error
+}
+
+// interruptionOf names what cut ans when reading it failed with err: a
+// timeout that canceled the exchange names itself (its cause), a plugin
+// writing the answer is not the upstream, and anything else is the upstream
+// breaking the stream.
+func interruptionOf(ans *answer, err error) interruption {
+	cut := interruption{reason: "upstream", errorType: errTypeUpstream, what: "upstream stream interrupted", err: err}
+	var plugin *pluginAnswerError
+	switch cause := ans.cause(); {
+	case errors.Is(cause, errStreamIdleTimeout):
+		cut.reason, cut.err = "idle_timeout", cause
+	case errors.Is(cause, errRelayTimeout):
+		cut.reason, cut.err = "relay_timeout", cause
+	case errors.Is(cause, errExecutionAborted):
+		cut.reason, cut.err = "plugin", cause
+	case errors.As(err, &plugin):
+		cut.reason, cut.errorType, cut.what = "plugin", errTypePluginUnavailable, "plugin answer interrupted"
+		cut.err = plugin.Err
+	}
+	return cut
+}
 
 // clientGone reports whether err ended a relay because the client left.
 func clientGone(ctx context.Context, err error) bool {
@@ -395,15 +427,16 @@ func (c *call) forwardSSE(ctx context.Context, ans *answer, u *usageAcc, conv co
 			}
 		}
 		out.w.Flush()
-		switch {
-		case derr != nil:
-			return derr
-		case rerr == io.EOF:
-			return nil
-		case ctx.Err() != nil || c.drain.outputDropped():
-			return errClientGone
+		// A stream that was cut ends for what cut it - the client leaving, a
+		// timeout, the upstream or the plugin writing it - and not for the
+		// error event the relay closed the client's stream with.
+		if streamErr := (*convert.StreamError)(nil); rerr != io.EOF && (derr == nil || errors.As(derr, &streamErr)) {
+			if ctx.Err() != nil || c.drain.outputDropped() {
+				return errClientGone
+			}
+			return rerr
 		}
-		return rerr
+		return derr
 	}
 }
 

@@ -164,6 +164,8 @@ type server struct {
 	devicePolled map[string]bool
 	// tunnels is where CONNECT hands its connections (connect.go).
 	tunnels *tunnelListener
+	// flood is the progress of the last flood of POST /lines (lines.go).
+	flood linesProgress
 }
 
 func main() {
@@ -196,6 +198,7 @@ func (s *server) handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/messages", s.messages)
+	s.registerLines(mux)
 	mux.HandleFunc("POST /v1/messages/count_tokens", s.countTokens)
 	mux.HandleFunc("POST /v1/chat/completions", s.chatCompletions)
 	mux.HandleFunc("POST /v1/responses", s.responses)

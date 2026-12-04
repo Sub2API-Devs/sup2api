@@ -118,6 +118,9 @@ var claudeEvents = []string{
 	`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":9,"outputTokenCount":3,"invocationLatency":100,"firstByteLatency":10}}`,
 }
 
+// claudeAnswer is the same answer of a request that does not stream.
+const claudeAnswer = `{"id":"msg_bdrk_01","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`
+
 func (f *fakeBedrock) invoke(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	ok, signed := f.authorize(w, r, body)
@@ -160,23 +163,56 @@ func (f *fakeBedrock) invoke(w http.ResponseWriter, r *http.Request) {
 	f.record(r, r.PathValue("model"), signed, body)
 	if !strings.HasSuffix(r.URL.Path, "/invoke-with-response-stream") {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"msg_bdrk_01","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`)
+		_, _ = io.WriteString(w, claudeAnswer)
 		return
 	}
 	w.Header().Set("Content-Type", awseventstream.ContentType)
+	_, _ = w.Write(chunkFrames(claudeEvents...))
+}
+
+// chunkFrames are the chunk events of a streamed InvokeModel answer
+// carrying events, one message each.
+func chunkFrames(events ...string) []byte {
 	headers := []awseventstream.Header{
 		{Name: awseventstream.HeaderEventType, Value: "chunk"},
 		{Name: awseventstream.HeaderContentType, Value: "application/json"},
 		{Name: awseventstream.HeaderMessageType, Value: awseventstream.MessageTypeEvent},
 	}
-	for _, event := range claudeEvents {
+	var out []byte
+	for _, event := range events {
 		payload := mustJSON(map[string]string{"bytes": base64.StdEncoding.EncodeToString([]byte(event))})
-		frame, err := awseventstream.AppendMessage(nil, headers, []byte(payload))
-		if err != nil {
-			panic(err)
-		}
-		_, _ = w.Write(frame)
+		out = mustFrame(out, headers, payload)
 	}
+	return out
+}
+
+// exceptionFrame is an exception message of the event stream.
+func exceptionFrame(typ, message string) []byte {
+	return mustFrame(nil, []awseventstream.Header{
+		{Name: awseventstream.HeaderExceptionType, Value: typ},
+		{Name: awseventstream.HeaderContentType, Value: "application/json"},
+		{Name: awseventstream.HeaderMessageType, Value: awseventstream.MessageTypeException},
+	}, mustJSON(map[string]string{"message": message}))
+}
+
+func mustFrame(dst []byte, headers []awseventstream.Header, payload string) []byte {
+	out, err := awseventstream.AppendMessage(dst, headers, []byte(payload))
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// decodedByTheCore is what the core made of a streamed answer before the
+// plugin answered for it: the server-sent events ChunkSSEReader reads from
+// the frames. What the plugin hands back must be these bytes.
+func decodedByTheCore(t *testing.T, frames []byte) []byte {
+	t.Helper()
+	sse, err := io.ReadAll(awseventstream.NewChunkSSEReader(bytes.NewReader(frames)))
+	if err != nil {
+		t.Fatalf("decode the recorded frames: %v", err)
+	}
+	return sse
 }
 
 // ---------------------------------------------------------------- the core's part
@@ -189,12 +225,11 @@ type answer struct {
 	Body        []byte
 }
 
-// coreSend does the core's part of an attempt once Execute returned
+// coreSend does the core's part of sending the request the plugin built
 // (DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 §4.2 step 8, §4.5): parse the URL
 // again, write the plugin's default headers, then the operator's settings
-// (a value sets, "" removes), then the plugin's authoritative headers, send
-// the body as it is, and decode the answer's framing into SSE when the
-// plugin named one.
+// (a value sets, "" removes), then the plugin's authoritative headers, and
+// send the body as it is. The answer is the upstream's, uninterpreted.
 func coreSend(t *testing.T, f *fakeBedrock, up *pluginv1.UpstreamRequest, operator map[string]string) answer {
 	t.Helper()
 	req := httptest.NewRequest(up.GetMethod(), up.GetUrl(), bytes.NewReader(up.GetBody()))
@@ -218,15 +253,43 @@ func coreSend(t *testing.T, f *fakeBedrock, up *pluginv1.UpstreamRequest, operat
 		a.Headers[strings.ToLower(name)] = resp.Header.Get(name)
 	}
 	a.ContentType, _, _ = mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	var stream io.Reader = resp.Body
-	if up.GetResponseStream() == ResponseStream && resp.StatusCode/100 == 2 && a.ContentType == awseventstream.ContentType {
-		stream, a.ContentType = awseventstream.NewChunkSSEReader(resp.Body), "text/event-stream"
-	}
 	var err error
-	if a.Body, err = io.ReadAll(stream); err != nil {
+	if a.Body, err = io.ReadAll(resp.Body); err != nil {
 		t.Fatalf("read the answer: %v", err)
 	}
 	return a
+}
+
+// upstream is a as the host feeds it to the plugin, in small chunks.
+func (a answer) upstream() pluginsdktest.Upstream {
+	return pluginsdktest.Upstream{Status: int32(a.Status), Headers: a.Headers, Chunks: pluginsdktest.Chunked(a.Body, 97)}
+}
+
+// attempt is one attempt as the core makes it (ExecuteStream): the plugin
+// builds the request, the fake Bedrock answers it, and the plugin turns
+// that answer into the one of the messages protocol. It returns the
+// upstream's answer next to the plugin's.
+func attempt(t *testing.T, h *pluginsdktest.Harness, f *fakeBedrock, in *pluginv1.ExecuteRequest) (answer, *pluginsdktest.StreamExecution) {
+	t.Helper()
+	a := coreSend(t, f, execute(t, h, in), nil)
+	ex := h.ExecuteStream(context.Background(), in, a.upstream())
+	if ex.Err != nil {
+		t.Fatalf("ExecuteStream: %v", ex.Err)
+	}
+	return a, ex
+}
+
+// refused is the verdict of an attempt the plugin failed before the commit
+// point, whose answer for the client is an error of the messages protocol.
+func refused(t *testing.T, ex *pluginsdktest.StreamExecution) *pluginv1.ClassifyErrorResponse {
+	t.Helper()
+	if ex.Committed || ex.Failed.GetClassification() == nil {
+		t.Fatalf("committed %v, failed %v", ex.Committed, ex.Failed)
+	}
+	if body := ex.Failed.GetBody(); gjson.GetBytes(body, "type").String() != "error" || gjson.GetBytes(body, "error.message").String() == "" {
+		t.Fatalf("the client's error is not one of the messages protocol: %s", body)
+	}
+	return ex.Failed.GetClassification()
 }
 
 // sseEvents are the "event:" names of an SSE body, in order.
@@ -266,9 +329,8 @@ func save(t *testing.T, h *pluginsdktest.Harness, typ string, creds, settings ma
 	return stored(typ, normalized(t, resp.GetNormalizedCredentialsJson(), creds), normalized(t, resp.GetNormalizedSettingsJson(), settings))
 }
 
-// execute is one attempt as the core makes it: Execute, which must relay
-// exactly once without waiting and answer host_usage, and the relayed
-// request.
+// execute is the request the plugin builds for in, read through Execute:
+// it must relay exactly once without waiting and answer host_usage.
 func execute(t *testing.T, h *pluginsdktest.Harness, in *pluginv1.ExecuteRequest) *pluginv1.UpstreamRequest {
 	t.Helper()
 	ex := h.Execute(context.Background(), in)
@@ -277,18 +339,6 @@ func execute(t *testing.T, h *pluginsdktest.Harness, in *pluginv1.ExecuteRequest
 		t.Fatalf("relay waited: %v, response %v", relay.Wait, ex.Response)
 	}
 	return relay.Request
-}
-
-// classifyAnswer hands a failed answer to the plugin, as the core does.
-func classifyAnswer(t *testing.T, h *pluginsdktest.Harness, acc *pluginv1.Account, a answer) *pluginv1.ClassifyErrorResponse {
-	t.Helper()
-	cls, err := h.Platform.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
-		Meta: &pluginv1.RequestMeta{Protocol: ProtocolMessages}, Account: acc, Status: int32(a.Status), Headers: a.Headers, BodyPrefix: a.Body,
-	})
-	if err != nil {
-		t.Fatalf("ClassifyError: %v", err)
-	}
-	return cls
 }
 
 // accountTypes are the plugin's types in a fixed order.
@@ -328,27 +378,31 @@ func executeCases() []executeCase {
 	return out
 }
 
-// TestExecute runs every standard input through Execute and sends the
-// relayed request to the fake Bedrock: one relay without waiting, host
-// usage, and a request InvokeModel accepts, plain and streamed (the event
-// stream arrives as SSE).
+// TestExecute runs every standard input through an attempt against the
+// fake Bedrock: a request InvokeModel accepts, and its answer handed back
+// in the messages protocol. A streamed answer, an AWS event stream, comes
+// back as the server-sent events the core decoded from the same frames
+// before the plugin answered for it, byte for byte; a plain one as it is.
 func TestExecute(t *testing.T) {
 	f := newFakeBedrock()
 	h := startPlugin(t, newTestPlugin(Endpoints{}))
 	for _, c := range executeCases() {
 		t.Run(c.name, func(t *testing.T) {
-			up := execute(t, h, c.in)
-			a := coreSend(t, f, up, nil)
-			if a.Status != http.StatusOK {
-				t.Fatalf("answer: %d %s", a.Status, a.Body)
+			a, ex := attempt(t, h, f, c.in)
+			if a.Status != http.StatusOK || !ex.Committed || ex.Done.GetHostUsage() == nil || ex.Head.GetStatus() != http.StatusOK || len(ex.Head.GetHeaders()) != 0 {
+				t.Fatalf("answer: %d %s\nhanded back: committed %v, head %v, done %v", a.Status, a.Body, ex.Committed, ex.Head, ex.Done)
 			}
 			if c.in.GetMeta().GetStream() {
 				want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"}
-				if a.ContentType != "text/event-stream" || !slices.Equal(sseEvents(a.Body), want) || !bytes.Contains(a.Body, []byte(`"usage":{"output_tokens":3}`)) {
-					t.Fatalf("stream: %s\n%s", a.ContentType, a.Body)
+				if a.ContentType != awseventstream.ContentType || ex.Head.GetContentType() != "text/event-stream" || !slices.Equal(sseEvents(ex.Body), want) ||
+					!bytes.Contains(ex.Body, []byte(`"usage":{"output_tokens":3}`)) {
+					t.Fatalf("stream: %s -> %s\n%s", a.ContentType, ex.Head.GetContentType(), ex.Body)
 				}
-			} else if a.ContentType != "application/json" || gjson.GetBytes(a.Body, "usage.output_tokens").Int() != 3 {
-				t.Fatalf("invoke: %s %s", a.ContentType, a.Body)
+				if core := decodedByTheCore(t, a.Body); !bytes.Equal(ex.Body, core) {
+					t.Fatalf("the plugin handed back\n%s\nthe core decoded\n%s", ex.Body, core)
+				}
+			} else if ex.Head.GetContentType() != "application/json" || !bytes.Equal(ex.Body, a.Body) || gjson.GetBytes(ex.Body, "usage.output_tokens").Int() != 3 {
+				t.Fatalf("invoke: %s %s", ex.Head.GetContentType(), ex.Body)
 			}
 			// What InvokeModel received: the client's body for Bedrock.
 			served := f.requests()
@@ -558,12 +612,15 @@ func TestFailureRoundTrip(t *testing.T) {
 			f.expired = tc.expired
 			h := startPlugin(t, newTestPlugin(Endpoints{}))
 			acc := save(t, h, tc.typ, tc.creds, settingsOf("us-west-2", NoProfilePrefix))
-			a := coreSend(t, f, execute(t, h, executeRequest(acc, tc.model, true, claudeBody(tc.model, true))), nil)
-			// A refused request is not an event stream: it stays as it is.
+			a, ex := attempt(t, h, f, executeRequest(acc, tc.model, true, claudeBody(tc.model, true)))
+			// A refused request is not an event stream.
 			if a.Status != http.StatusForbidden || a.ContentType != "application/json" || !strings.HasPrefix(a.Headers["x-amzn-errortype"], tc.wantType+":") {
 				t.Fatalf("answer: %d %s %s %s", a.Status, a.ContentType, a.Headers["x-amzn-errortype"], a.Body)
 			}
-			cls := classifyAnswer(t, h, acc, a)
+			cls := refused(t, ex)
+			if ex.Failed.GetStatus() != http.StatusForbidden || gjson.GetBytes(ex.Failed.GetBody(), "error.type").String() != "permission_error" {
+				t.Fatalf("the client's error: %d %s", ex.Failed.GetStatus(), ex.Failed.GetBody())
+			}
 			if cls.GetAction() != failover || cls.GetAccountEffect() != tc.want || !strings.Contains(cls.GetReason(), "["+tc.wantType+"]") {
 				t.Fatalf("classified %s / %s: %s", cls.GetAction(), cls.GetAccountEffect(), cls.GetReason())
 			}
@@ -577,8 +634,12 @@ func TestFailureRoundTrip(t *testing.T) {
 	f := newFakeBedrock()
 	h := startPlugin(t, newTestPlugin(Endpoints{}))
 	acc := save(t, h, TypeAccessKey, akskCreds, settingsOf("us-west-2", ""))
-	a := coreSend(t, f, execute(t, h, executeRequest(acc, testHaiku, false, `{"model":"claude-haiku-4-5","messages":[]}`)), nil)
-	cls := classifyAnswer(t, h, acc, a)
+	a, ex := attempt(t, h, f, executeRequest(acc, testHaiku, false, `{"model":"claude-haiku-4-5","messages":[]}`))
+	cls := refused(t, ex)
+	if e := gjson.GetBytes(ex.Failed.GetBody(), "error"); ex.Failed.GetStatus() != http.StatusBadRequest ||
+		e.Get("type").String() != "invalid_request_error" || e.Get("message").String() != "max_tokens: Field required" {
+		t.Fatalf("the client's error: %d %s", ex.Failed.GetStatus(), ex.Failed.GetBody())
+	}
 	if a.Status != http.StatusBadRequest || cls.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT || cls.GetAccountEffect() != none ||
 		cls.GetClientErrorType() != "invalid_request_error" || cls.GetClientMessage() != "max_tokens: Field required" {
 		t.Fatalf("400: %d %+v", a.Status, cls)
@@ -593,8 +654,8 @@ func TestClockSkewRoundTrip(t *testing.T) {
 	p.now = func() time.Time { return testNow.Add(20 * time.Minute) }
 	h := startPlugin(t, p)
 	acc := save(t, h, TypeAccessKey, akskCreds, settingsOf("us-west-2", ""))
-	a := coreSend(t, f, execute(t, h, executeRequest(acc, testHaiku, false, claudeBody(testHaiku, false))), nil)
-	cls := classifyAnswer(t, h, acc, a)
+	a, ex := attempt(t, h, f, executeRequest(acc, testHaiku, false, claudeBody(testHaiku, false)))
+	cls := refused(t, ex)
 	if a.Status != http.StatusForbidden || cls.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER ||
 		cls.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED || !strings.Contains(cls.GetReason(), "clock") {
 		t.Fatalf("skewed clock: %d %s / %s: %s", a.Status, cls.GetAction(), cls.GetAccountEffect(), cls.GetReason())

@@ -49,6 +49,8 @@ func writeErrorFormat(w http.ResponseWriter, format string, status int) {
 		writeGeminiMockError(w, status)
 	case formatBedrock:
 		writeBedrockMockError(w, status)
+	case formatLines:
+		writeLinesMockError(w, status)
 	default:
 		writeMockError(w, status)
 	}

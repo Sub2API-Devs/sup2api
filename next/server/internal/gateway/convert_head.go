@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
 	"strings"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
@@ -160,8 +160,10 @@ func (c *call) failConverted(ctx context.Context, x *execution, ans *answer, f *
 // (Google's UNAVAILABLE, Anthropic's overloaded_error). An upstream error
 // keeps its type and its status; an error event that carries no status
 // (Anthropic's and OpenAI's never do) has the one its type stands for
-// (errorTypeStatus: overloaded_error a 529, rate_limit_error a 429,
-// invalid_request_error a 400), 500 when the type says nothing.
+// (canon.ErrorStatus: overloaded_error a 529, rate_limit_error a 429,
+// invalid_request_error a 400 unless its code blames the account, which is
+// a 502 for another account to answer), 500 when the type says nothing. An
+// OpenAI error keeps its code, which is what tells the two apart.
 func failedAnswer(format string, f *convert.UpstreamError) (int, []byte) {
 	status, typ := failedStatus(f), f.Type
 	if f.Retryable {
@@ -181,7 +183,11 @@ func failedAnswer(format string, f *convert.UpstreamError) (int, []byte) {
 		}
 		body = map[string]any{"type": "error", "error": map[string]any{"type": firstNonEmpty(typ, anthropicType(status)), "message": f.Message}}
 	case FormatOpenAI:
-		body = map[string]any{"error": map[string]any{"message": f.Message, "type": firstNonEmpty(typ, openaiType(status)), "code": nil, "param": nil}}
+		detail := map[string]any{"message": f.Message, "type": firstNonEmpty(typ, openaiType(status)), "code": nil, "param": nil}
+		if f.Code != "" {
+			detail["code"] = f.Code
+		}
+		body = map[string]any{"error": detail}
 	default:
 		body = map[string]any{"error": map[string]any{"message": f.Message}}
 	}
@@ -189,51 +195,9 @@ func failedAnswer(format string, f *convert.UpstreamError) (int, []byte) {
 	return status, raw
 }
 
-// failedStatus is the HTTP status of a failure: 502 for one to retry, its
-// own, else the one its type stands for, else 500.
-func failedStatus(f *convert.UpstreamError) int {
-	switch {
-	case f.Retryable:
-		return http.StatusBadGateway
-	case f.Status >= 400 && f.Status <= 599:
-		return f.Status
-	}
-	if status, ok := errorTypeStatus[f.Type]; ok {
-		return status
-	}
-	return http.StatusInternalServerError
-}
-
-// errorTypeStatus is the HTTP status an error type stands for, in the words
-// of the three error formats: the status the API answers such an error with
-// over HTTP, for the error events of a stream, which carry the type alone.
-var errorTypeStatus = map[string]int{
-	"invalid_request_error": http.StatusBadRequest,
-	"authentication_error":  http.StatusUnauthorized,
-	"invalid_api_key":       http.StatusUnauthorized,
-	"billing_error":         http.StatusPaymentRequired,
-	"permission_error":      http.StatusForbidden,
-	"not_found_error":       http.StatusNotFound,
-	"request_too_large":     http.StatusRequestEntityTooLarge,
-	"rate_limit_error":      http.StatusTooManyRequests,
-	"rate_limit_exceeded":   http.StatusTooManyRequests,
-	"insufficient_quota":    http.StatusTooManyRequests,
-	"api_error":             http.StatusInternalServerError,
-	"server_error":          http.StatusInternalServerError,
-	"timeout_error":         http.StatusGatewayTimeout,
-	"overloaded_error":      statusOverloaded,
-
-	"INVALID_ARGUMENT":    http.StatusBadRequest,
-	"FAILED_PRECONDITION": http.StatusBadRequest,
-	"OUT_OF_RANGE":        http.StatusBadRequest,
-	"UNAUTHENTICATED":     http.StatusUnauthorized,
-	"PERMISSION_DENIED":   http.StatusForbidden,
-	"NOT_FOUND":           http.StatusNotFound,
-	"RESOURCE_EXHAUSTED":  http.StatusTooManyRequests,
-	"INTERNAL":            http.StatusInternalServerError,
-	"UNAVAILABLE":         http.StatusServiceUnavailable,
-	"DEADLINE_EXCEEDED":   http.StatusGatewayTimeout,
-}
+// failedStatus is the HTTP status of a failure: the one rule every error
+// without a usable status goes by (canon.ErrorStatus).
+func failedStatus(f *convert.UpstreamError) int { return canon.ErrorStatus(f) }
 
 // failedGoogleStatus is the Google status name of a failure: UNAVAILABLE
 // for one to retry, else the upstream's own when it is one.

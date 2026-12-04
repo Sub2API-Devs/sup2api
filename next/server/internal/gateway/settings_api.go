@@ -79,6 +79,9 @@ type gatewaySettingsInput struct {
 	ClaudeMaxTokens    *ClaudeMaxTokensRule `json:"claude_max_tokens"`
 	MediaDownloadMaxMB *int                 `json:"media_download_max_mb"`
 	MaxRequestBodyMB   *int                 `json:"max_request_body_mb"`
+	// 0 is no limit, the default.
+	PluginAnswerIdleTimeoutMs *int `json:"plugin_answer_idle_timeout_ms"`
+	ConverterCallTimeoutMs    *int `json:"converter_call_timeout_ms"`
 }
 
 // validate checks the provided fields against the accepted ranges
@@ -106,6 +109,19 @@ func (in *gatewaySettingsInput) validate(ctx context.Context) []core.FieldError 
 	check("queue_fallback_wait_seconds", in.QueueFallbackWaitSecond, 0, maxQueueWaitSeconds)
 	check("media_download_max_mb", in.MediaDownloadMaxMB, minMediaDownloadMaxMB, maxMediaDownloadMaxMB)
 	check("max_request_body_mb", in.MaxRequestBodyMB, minMaxRequestBodyMB, maxMaxRequestBodyMB)
+	// A time limit is 0 (none) or within its range.
+	limit := func(field string, v *int) {
+		if v == nil || *v == 0 || (*v >= minPluginTimeLimitMs && *v <= maxPluginTimeLimitMs) {
+			return
+		}
+		msg := fmt.Sprintf("must be 0 (no limit) or between %d and %d", minPluginTimeLimitMs, maxPluginTimeLimitMs)
+		if zh {
+			msg = fmt.Sprintf("取值为 0（不限）或 %d 到 %d", minPluginTimeLimitMs, maxPluginTimeLimitMs)
+		}
+		fe = append(fe, core.FieldError{Field: field, Code: "out_of_range", Message: msg})
+	}
+	limit("plugin_answer_idle_timeout_ms", in.PluginAnswerIdleTimeoutMs)
+	limit("converter_call_timeout_ms", in.ConverterCallTimeoutMs)
 	if in.ClaudeMaxTokens != nil {
 		fe = append(fe, in.ClaudeMaxTokens.validate(zh)...)
 	}
@@ -145,6 +161,12 @@ func (in *gatewaySettingsInput) applyTo(v *GatewaySettings) {
 	}
 	if in.MaxRequestBodyMB != nil {
 		v.MaxRequestBodyMB = *in.MaxRequestBodyMB
+	}
+	if in.PluginAnswerIdleTimeoutMs != nil {
+		v.PluginAnswerIdleTimeoutMs = *in.PluginAnswerIdleTimeoutMs
+	}
+	if in.ConverterCallTimeoutMs != nil {
+		v.ConverterCallTimeoutMs = *in.ConverterCallTimeoutMs
 	}
 }
 

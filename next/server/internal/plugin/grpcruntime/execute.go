@@ -3,7 +3,9 @@ package grpcruntime
 import (
 	"context"
 	"errors"
+	"io"
 	"runtime/debug"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -187,3 +189,83 @@ func (a platformAdapter) Execute(ctx context.Context, in *pluginv1.ExecuteReques
 }
 
 var _ core.ExecutePlugin = platformAdapter{}
+
+// ExecuteStream runs PlatformService.ExecuteStream for one attempt
+// (core.AnswerPlugin). Like Execute it takes no call slot and has no
+// timeout: the stream spans a whole upstream exchange.
+func (a platformAdapter) ExecuteStream(ctx context.Context, in *pluginv1.ExecuteRequest, client core.ExecutionClient, drive func(core.AnswerStream)) error {
+	if in == nil {
+		return errors.New("ExecuteStream requires a request")
+	}
+	return a.i.call(ctx, classNoSlot, 0, func(ctx context.Context, p *proc) error {
+		sc := &callScope{client: client, account: in.GetAccount()}
+		_, err := withScope(ctx, p, sc, func(ctx context.Context, token string) (struct{}, error) {
+			stream, err := p.platform.ExecuteStream(ctx)
+			if err != nil {
+				return struct{}{}, err
+			}
+			req := shallowClone(in)
+			req.ExecutionToken = token
+			s := &answerStream{stream: stream, sc: sc}
+			if err := s.Send(&pluginv1.ExecHostFrame{Kind: &pluginv1.ExecHostFrame_Open{Open: req}}); err != nil {
+				return struct{}{}, s.ended(err)
+			}
+			drive(s)
+			return struct{}{}, nil
+		})
+		return err
+	})
+}
+
+var _ core.AnswerPlugin = platformAdapter{}
+
+// answerStream is the host's side of one ExecuteStream call.
+type answerStream struct {
+	stream pluginv1.PlatformService_ExecuteStreamClient
+	sc     *callScope
+	send   sync.Mutex // a gRPC stream takes one Send at a time
+}
+
+func (s *answerStream) Send(f *pluginv1.ExecHostFrame) error {
+	s.send.Lock()
+	defer s.send.Unlock()
+	return s.stream.Send(f)
+}
+
+// ended is why a Send failed: gRPC reports io.EOF there and keeps the
+// stream's status for Recv.
+func (s *answerStream) ended(err error) error {
+	if !errors.Is(err, io.EOF) {
+		return err
+	}
+	if _, rerr := s.stream.Recv(); rerr != nil && !errors.Is(rerr, io.EOF) {
+		return rerr
+	}
+	return err
+}
+
+// Recv is the plugin's next frame. Its upstream request is checked like a
+// relay's (RelayUpstream): a refused one ends the attempt, and the stream
+// with it once the driver returns.
+func (s *answerStream) Recv() (*pluginv1.ExecPluginFrame, error) {
+	f, err := s.stream.Recv()
+	if err != nil {
+		return nil, err
+	}
+	req := f.GetUpstream()
+	if f.GetKind() == nil {
+		return nil, status.Error(codes.InvalidArgument, "an ExecuteStream frame without a kind")
+	}
+	if _, ok := f.GetKind().(*pluginv1.ExecPluginFrame_Upstream); !ok {
+		return f, nil
+	}
+	if err := checkUpstreamRequest(req); err != nil {
+		return nil, err
+	}
+	if check := s.sc.client.Check; check != nil {
+		if err := check(s.sc.ctx, req); err != nil {
+			return nil, status.Error(codes.InvalidArgument, refusal(err))
+		}
+	}
+	return f, nil
+}

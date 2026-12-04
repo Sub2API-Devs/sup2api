@@ -63,7 +63,7 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 | `08_no_sockets` | 整个 `Run` 期间默认传输、默认解析器、假宿主的出口隧道都在拨号时失败并记下地址；这一项再把每个用例执行一次，然后要求一次拨号都没有 |
 | `09_cancellation` | 假宿主让第一次中继或取回阻塞到它的 context 结束；插件进入后取消 `Execute` 的 context，用插件侧 gRPC 服务端的拦截器看 `Execute` 在插件一侧何时返回，必须在 2 秒内（套件自己的界限，宿主不给插件在 `Execute` 里的工作计时） |
 | `10_large_body` | 在请求体里加顶层字段 `conformance_padding` 把它补到 8 MiB（只决定计量用多大的请求体，宿主不限制请求体）；`Execute` 要完成且恰好一次中继。用 `testing.AllocsPerRun` 驱动、`runtime.MemStats.TotalAlloc` 计量每次 `Execute` 的分配，减去同样输入下一个原样转交请求体的参照插件的分配，差值不超过请求体的 4 倍。`-race` 下跳过：竞态检测会改变分配，4 倍的界限在不带它的构建里测 |
-| `11_websocket` | 声明了 `platform.websocket.v1` 就必须有 WebSocket 用例（反之亦然，`declaration` 项）。每一轮：恰好一次中继、不等待、返回 `host_usage`；URL 是 ws(s) 或 http(s) 的绝对地址；至少一个握手头；消息是合法 JSON；没有 `response_stream` |
+| `11_websocket` | 声明了 `platform.websocket.v1` 就必须有 WebSocket 用例（反之亦然，`declaration` 项）。每一轮：恰好一次中继、不等待、返回 `host_usage`；URL 是 ws(s) 或 http(s) 的绝对地址；至少一个握手头；消息是合法 JSON |
 | `12_balance` | 每个声明了 `balance` 或有用例的账号类型一项（`balance: <类型>`），用这种类型第一个用例的账号查。声明了的：用 `Harness.Balance` 查两次，请求的主机要过清单的主机规则，回答一次全是传输错误、一次全是空的 200，两次都必须是错误结果（`error_type` 不为 0），不许 panic、不许当成余额；插件不实现 `BalanceReader`（回 `UNIMPLEMENTED`）失败；没有用例的账号可查也失败。没声明的：`BuildBalanceRequest` 必须回 `UNIMPLEMENTED`（否则读出来的余额核心从不显示） |
 
 ## 回答的八条检查（协议转换设计 #25 §PA.5）
