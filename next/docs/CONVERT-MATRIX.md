@@ -344,6 +344,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 - `Choose`：把某协议的入站侧交给某插件，或交还所有者（提供者写所有者即删除记录）。提供者必须存在、没有停用，并且它的清单（`plugin_versions.manifest` 的 `converters`）声明了这个协议的入站侧；替换核心协议要带二次确认，否则 409 `builtin_replace_unconfirmed`。写入后在 `plugin:events` 上广播 `{"type":"converters"}`，各节点重新读取。
 - `Reconcile`：被选中的插件已卸载（`plugin_uninstalled`）、已停用（`plugin_disabled`），或启用中的版本不再声明这一侧（`no_longer_declared`）时，删除选择记录，入站侧回到所有者。只看数据库里的期望状态，不看本节点正在运行什么，所以任何节点随时可以执行，一条选择只会被回退一次。已安装未启用、正在升级的插件保留选择。触发：`plugin:events` 上的任何消息，以及全集群任务 `core.converters.reconcile`（每分钟）。
+- `StoreChoices` / `ApplyPending`（#25 T11，CONTRACTS §148.4）：安装、升级时的选择先存在版本记录上（`plugin_versions.converter_choices`，迁移 0131），版本成为启用中插件的 `active_version` 后由 `ApplyPending` 写成选择，只生效一次；触发时机与 `Reconcile` 相同。`Status` 从数据库里各插件声明的转换器和选择算出每一侧的提供者，供控制面接口使用。
 - 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
 - 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）。`GET /notifications` 的记录带 `kind`。
 
