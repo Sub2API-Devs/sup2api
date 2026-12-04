@@ -40,7 +40,7 @@ func TestAC44_PluginConverter(t *testing.T) {
 		t.Fatalf("the review lists no converter of talk.say: %s", rev.Raw)
 	}
 	Eventually(t, 30*time.Second, time.Second, "the converter of talk.say is in effect", func() bool {
-		p := admin.OK(t, http.MethodGet, "/protocols", nil).Get(`#(protocol=="talk.say")`)
+		p := admin.OK(t, http.MethodGet, "/protocols", nil).Get(`protocols.#(protocol=="talk.say")`)
 		return p.Get("inbound.active.provider").String() == plugin && p.Get("outbound.active.provider").String() == plugin
 	})
 	if d, _ := e.Plugin(admin, plugin); d.Get("sdk_version").String() == "" {
@@ -91,7 +91,7 @@ func TestAC44_PluginConverter(t *testing.T) {
 	}
 
 	// 4. The converter was called and did not fail.
-	p := admin.OK(t, http.MethodGet, "/protocols", nil).Get(`#(protocol=="talk.say")`)
+	p := admin.OK(t, http.MethodGet, "/protocols", nil).Get(`protocols.#(protocol=="talk.say")`)
 	if p.Get("health.failures_1h").Int() != 0 || p.Get(`warnings.#(code=="converter_unhealthy")`).Exists() {
 		t.Fatalf("health of the converter: %s", p.Raw)
 	}

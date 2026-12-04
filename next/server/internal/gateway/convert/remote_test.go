@@ -325,6 +325,21 @@ func TestRemoteInboundThroughChat(t *testing.T) {
 	require.Positive(t, got.P99Ms)
 }
 
+// A client of the plugin's protocol asking for one body gets what the
+// plugin's writer wrote, with the events as with the close: a writer that
+// writes as the events come must not lose them for an empty close (t255).
+func TestRemoteInboundOneBody(t *testing.T) {
+	reg, _ := linesRegistry(t)
+	conv, ok := reg.Resolve(linesProtocol, canon.ProtocolChat)
+	require.True(t, ok)
+	bound, _, err := conv.Prepare([]byte("gpt-x\nhello"), Options{Ctx: t.Context(), Model: "gpt-x"})
+	require.NoError(t, err)
+	out, err := bound.Response([]byte(`{"id":"c1","object":"chat.completion","model":"gpt-x","choices":[{"index":0,` +
+		`"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, "model gpt-x\nsay Hello\nend\n", string(out))
+}
+
 // An account declaring the plugin's protocol serves a chat client: the
 // core's chat side parses and writes, the plugin builds and reads.
 func TestRemoteOutboundFromChat(t *testing.T) {
