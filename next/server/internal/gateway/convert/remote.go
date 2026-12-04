@@ -179,10 +179,11 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 	built, err := r.Client.BuildRequest(ctx, &pluginv1.BuildRequestIn{
 		Ctx: r.callContext(ctx, opt.EndpointID), Request: wire, NoSignatureReplay: opt.NoSignatureReplay, Options: opt.Options,
 	})
+	var refused *core.Error
 	switch {
-	case errors.Is(err, core.ErrInvalidArgument):
+	case errors.As(err, &refused) && refused.Code == core.ErrInvalidArgument.Code:
 		r.Health.note(r.provider(SideOutbound), false, time.Since(start))
-		return nil, &RequestError{Cause: errors.New(core.AsError(err).Message)}
+		return nil, &RequestError{Cause: errors.New(refused.Message)}
 	case err != nil:
 		return nil, r.failed(SideOutbound, "build", err)
 	}
