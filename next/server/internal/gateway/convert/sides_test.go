@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 type noSide struct{ name string }
@@ -142,5 +144,66 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&chatResponses{}) {
 		t.Errorf("chat -> responses is %T", c)
+	}
+}
+
+// A side pairs only with a side of its task, and an inbound side needing a
+// capability only with an outbound side offering it; a remote side's task
+// is its protocol's domain.
+func TestRegistryTasksAndCapabilities(t *testing.T) {
+	side := noSide{}
+	r := NewRegistry(
+		Unit{Protocol: "a.chat", Inbound: side, Outbound: side},
+		Unit{Protocol: "b.chat", Inbound: side, Outbound: side, Offers: []string{canon.CapImageOutput, "other"}},
+		Unit{Protocol: "a.embed", Inbound: side, Outbound: side, Task: canon.TaskEmbed},
+		Unit{Protocol: "b.embed", Inbound: side, Outbound: side, Task: canon.TaskEmbed},
+		Unit{Protocol: "b.count", Inbound: side, Outbound: side, Task: canon.TaskCount},
+		Unit{Protocol: "a.image", Inbound: side, Needs: []string{canon.CapImageOutput}},
+		Unit{Protocol: "c.image", Inbound: side, Needs: []string{canon.CapImageOutput, "more"}},
+	)
+	for _, tc := range []struct {
+		from, to string
+		ok       bool
+	}{
+		{"a.chat", "b.chat", true},
+		{"b.chat", "a.chat", true},
+		{"a.embed", "b.embed", true},
+		{"a.chat", "a.embed", false},
+		{"a.embed", "b.chat", false},
+		{"a.chat", "b.count", false},
+		{"b.count", "a.embed", false},
+		{"a.image", "b.chat", true},
+		{"a.image", "a.chat", false}, // offers no image output
+		{"a.image", "b.embed", false},
+		{"c.image", "b.chat", false}, // needs more than b.chat offers
+	} {
+		if got := r.CanConvert(tc.from, tc.to); got != tc.ok {
+			t.Errorf("%s -> %s: %v, want %v", tc.from, tc.to, got, tc.ok)
+		}
+	}
+
+	for protocol, want := range map[string]canon.Task{
+		"openai.embeddings": canon.TaskEmbed, "gemini.batch_embed": canon.TaskEmbed, "gemini.embed": canon.TaskEmbed,
+		"anthropic.count_tokens": canon.TaskCount, "gemini.count_tokens": canon.TaskCount,
+		"openai.chat": canon.TaskGenerate, "openai.images": canon.TaskGenerate, "acme.whatever": canon.TaskGenerate,
+	} {
+		u := Remote(RemoteConfig{Plugin: "p", Version: "1.0.0", Converter: manifest.Converter{Protocol: protocol, Inbound: true, Outbound: true}})
+		if u.Task != want || u.Needs != nil || u.Offers != nil {
+			t.Errorf("remote %s: task %s, needs %v, offers %v; want task %s", protocol, u.Task, u.Needs, u.Offers, want)
+		}
+	}
+}
+
+// The built-in protocols are all of a conversation; the Gemini ones offer
+// image output.
+func TestBuiltinUnitsTasks(t *testing.T) {
+	for _, u := range builtinUnits() {
+		if u.Legacy != nil {
+			continue
+		}
+		wantOffers := canon.PlatformOf(u.Protocol) == canon.PlatformGemini
+		if u.Task != canon.TaskGenerate || u.Needs != nil || slices.Contains(u.Offers, canon.CapImageOutput) != wantOffers {
+			t.Errorf("%s: task %s, needs %v, offers %v", u.Protocol, u.Task, u.Needs, u.Offers)
+		}
 	}
 }
