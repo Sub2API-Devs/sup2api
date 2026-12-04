@@ -69,6 +69,13 @@ func (c *call) holdConvertedHead(ctx, uctx context.Context, x *execution, ans *a
 	// A reader of its own reads the head; forward reads it again, with the
 	// rest, through the one it writes from.
 	// What the probe holds (a plugin's reader: a stream) goes with the hold.
+	// The probe is the one reader that hangs off the upstream exchange
+	// (uctx) and not off the attempt's reply (replyContext, CONTRACTS
+	// §150.2): it writes nothing for the client, so it need not outlive an
+	// exchange a timeout cut. Such a cut is a read error of the body, which
+	// ends the hold without another call of the probe (readConvertedHead
+	// does not close it then), and the failure is the stream's
+	// (failStream), not the converter's.
 	pctx, release := context.WithCancel(uctx)
 	defer release()
 	probe, _, err := conv.Reply(pctx, true, 0)
