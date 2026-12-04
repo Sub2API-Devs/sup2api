@@ -43,7 +43,7 @@ func imageAnswer(w http.ResponseWriter, path string, stream bool) {
 func TestOpenAIImages(t *testing.T) {
 	e, u, op, _ := apiEnv(t)
 	e.addAccountType("codex", "codex_oauth", apiPlatform(u),
-		manifest.AccountPlatform{Platform: "openai", Endpoints: []string{"responses", "responses_websocket"}})
+		manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses", "responses_websocket"}})
 	e.accounts.addTyped(testGroup, 31, 200, "codex-31", "codex", "codex_oauth")
 	e.pricer.rules["gpt-image-1.5"] = &core.PriceRule{ID: 12, Model: "gpt-image-1.5", Mode: "expression"}
 

@@ -303,7 +303,7 @@ func TestAccountTypeUsageOverride(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video", Usage: map[string]manifest.UsageRules{"video.gen": {}}}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough, Usage: map[string]manifest.UsageRules{"video.gen": {}}}},
 	}}
 	files := map[string][]byte{}
 	if err := Validate(m, files, ValidateOptions{Tooling: true}); err != nil {
@@ -354,7 +354,7 @@ func TestAccountTypeDefaultModels(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:                keyForm(m),
 		UpstreamFields:      []string{},
-		Platforms:           []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:           []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		DefaultModels:       []string{"video-2", "video-2-260101"},
 		DefaultModelMapping: map[string]string{"video-2": "video-2-260101"},
 	}}
@@ -414,7 +414,7 @@ func TestAccountTypeDefaultLimits(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		DefaultLimits: &manifest.AccountDefaultLimits{Priority: &prio, Weight: &weight, RPMLimit: &rpm, SPMLimit: &spm,
 			ModelLimits: []manifest.DefaultModelLimit{{Models: []string{"video-2", "video-3"}, MaxConcurrency: 2, SPMLimit: 1}}},
 	}}

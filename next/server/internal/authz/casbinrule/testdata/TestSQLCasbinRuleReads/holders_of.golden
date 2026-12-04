@@ -1,0 +1,5 @@
+-- sql
+SELECT substr(v0, 3)::bigint FROM "casbin_rule" WHERE ptype = $1 AND v1 IN (SELECT ('r:' || key) FROM "roles" WHERE superuser OR key IN (SELECT substr(cr.v0, 3) FROM casbin_rule cr WHERE cr.ptype = 'p' AND cr.v1 <> '*' AND cr.v1 = $2 AND cr.v2 = '*'))
+-- vars
+$1 string "g"
+$2 string "plugin:manage"

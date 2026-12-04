@@ -114,7 +114,7 @@ func codexImagesEnv(t *testing.T) (*env, *fakePlatform, *codexImageUpstream) {
 	e := newEnv(t, func(e *env) { e.conv = convert.Default() })
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/v1/responses" }}
 	adapted := manifest.AdaptOptions{Model: "gpt-6-luna"}
-	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI,
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough,
 		Endpoints: []string{"responses"}, StreamOnly: []string{"openai.responses"},
 		Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}, "images_generations": adapted, "images_edits": adapted}})
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")

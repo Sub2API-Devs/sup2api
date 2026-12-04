@@ -108,6 +108,7 @@ func (v *validator) accountTypes() {
 		for j, ap := range at.Platforms {
 			v.accountPlatform(fmt.Sprintf("%s.platforms[%d]", f, j), ap, seen, ownPlatforms)
 		}
+		v.suggestedProtocols(f, at, ownPlatforms)
 	}
 }
 
@@ -129,6 +130,7 @@ func (v *validator) accountPlatform(pf string, ap manifest.AccountPlatform, seen
 	v.foreignFacts(pf, ap, own)
 	v.accountStreamOnly(pf, ap, own)
 	v.accountAdapted(pf, ap, own)
+	v.accountAnswer(pf, ap, own)
 	v.accountBoundHeaders(pf, ap, own)
 	for _, proto := range sortedKeys(ap.Usage) {
 		uf := pf + ".usage." + proto

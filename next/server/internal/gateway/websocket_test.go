@@ -206,7 +206,7 @@ func newWSEnv(t *testing.T, caps ...string) *wsEnv {
 	e := &wsEnv{env: newEnv(t)}
 	e.wsUp = newWSUpstream(t)
 	m := &manifest.Manifest{Key: "openai", Version: "0.3.0", ExternalServices: []string{testUpstreamHost}, AccountTypes: []manifest.AccountType{{ID: "apikey",
-		Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformOpenAI}}}}}
+		Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough}}}}}
 	for _, c := range caps {
 		m.Capabilities = append(m.Capabilities, manifest.Capability{ID: c})
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/blobs"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/market"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry"
@@ -145,6 +146,12 @@ func (b *boot) buildIdentity() error {
 		return fmt.Errorf("authz tasks: %w", err)
 	}
 	b.az = az
+	// Who provides the inbound side of a protocol when it is not its owner
+	// (design #25 §D.3): the choices, taken back with their provider.
+	b.convChoices = converters.New(converters.Deps{DB: b.db, Registry: b.reg, Bus: b.cl.Bus, Notifier: b.ntf, Recorder: b.ntf, Holders: az})
+	if err := b.tasks.Register(b.convChoices.ReconcileTaskSpec()); err != nil {
+		return fmt.Errorf("converter choices task: %w", err)
+	}
 	b.settler.Authz = az
 	b.bill.Authz = az
 	b.bill.Users = az

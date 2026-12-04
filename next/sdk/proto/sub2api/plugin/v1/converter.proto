@@ -1,0 +1,150 @@
+syntax = "proto3";
+
+package sub2api.plugin.v1;
+
+import "sub2api/ir/v1/common.proto";
+import "sub2api/ir/v1/event.proto";
+import "sub2api/ir/v1/request.proto";
+
+option go_package = "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1;pluginv1";
+
+// ConverterService is implemented by plugins declaring capability
+// "platform.converter.v1": it converts between a protocol the plugin
+// declares a converter for (manifest converters) and the IR (sub2api.ir.v1).
+// The inbound side serves clients speaking the protocol (ParseRequest,
+// WriteResponse); the outbound side serves accounts declaring it
+// (BuildRequest, ReadResponse). A plugin provides either or both.
+//
+// A converter sees no account: the calls carry no execution token, so it
+// cannot use HostService.ExecuteHTTP or RelayUpstream, and it has no
+// network. It never sees a gts1 value's secret either: the host encodes and
+// decodes those (WriteOpen.client_tokens, Part.client_token).
+//
+// The two answer RPCs are streams that advance with the answer: neither
+// side holds a whole answer. An answer that is not streamed takes the same
+// RPC, its data in one frame and its events in one batch. An error answer of
+// the protocol is converted too: ReadResponse reads it as the one error
+// event, and WriteResponse renders an error event as the protocol's status
+// and error body (WriteHead). Since protocol 3.
+service ConverterService {
+  // Reads a client request of the protocol into the IR.
+  rpc ParseRequest(ParseRequestIn) returns (ParseRequestOut);
+  // Writes an answer in the IR as the protocol, for the client.
+  rpc WriteResponse(stream WriteResponseIn) returns (stream WriteResponseOut);
+  // Writes a request in the IR as the protocol, for the upstream.
+  rpc BuildRequest(BuildRequestIn) returns (BuildRequestOut);
+  // Reads an upstream answer of the protocol into the IR.
+  rpc ReadResponse(stream ReadResponseIn) returns (stream ReadResponseOut);
+}
+
+// ConvertContext is what every converter call knows about the request.
+message ConvertContext {
+  string protocol = 1;    // the converter's protocol, e.g. "acme.chat"
+  string endpoint_id = 2; // the endpoint of the protocol the request is on
+  string request_id = 3;
+  // Inbound side: the path parameters of the client's request.
+  map<string, string> path_params = 4;
+  // Inbound side: the client headers the manifest lists
+  // (converters[].passHeaders); lower-cased names.
+  map<string, string> headers = 5;
+  // The IR version of this conversion: the lower of the host's and the
+  // plugin's (GetInfoResponse.ir_version).
+  string ir_version = 6;
+}
+
+message ParseRequestIn {
+  ConvertContext ctx = 1;
+  bytes body = 2;
+}
+
+message ParseRequestOut {
+  sub2api.ir.v1.Request request = 1;
+  repeated sub2api.ir.v1.Loss losses = 2;
+  // Non-empty: the client's request is invalid. It is answered 400, rendered
+  // by this protocol's writer.
+  string reject_reason = 3;
+}
+
+message BuildRequestIn {
+  ConvertContext ctx = 1;
+  sub2api.ir.v1.Request request = 2;
+  // The retry after the upstream rejected a signature: replay none.
+  bool no_signature_replay = 3;
+  // Options of the account type for the client's protocol (manifest
+  // conversionOptions).
+  map<string, string> options = 4;
+}
+
+message BuildRequestOut {
+  bytes body = 1;
+  // Appended to the path of the account type's endpoint (a model in the
+  // path, a stream action).
+  string path_suffix = 2;
+  // Only the names the manifest lists (converters[].buildHeaders).
+  map<string, string> headers = 3;
+  repeated sub2api.ir.v1.Loss losses = 4;
+  // The upstream answers this request with a stream.
+  bool upstream_stream = 5;
+}
+
+message ReadResponseIn {
+  oneof kind {
+    ReadOpen open = 1; // first frame, once
+    bytes data = 2;    // the upstream's answer as it arrives
+    ReadEnd end = 3;   // the answer ended
+  }
+}
+
+message ReadOpen {
+  ConvertContext ctx = 1;
+  int32 status = 2;                // the upstream's status
+  map<string, string> headers = 3; // lower-cased names
+  bool stream = 4;                 // the answer is a stream
+}
+
+message ReadEnd {
+  // Non-empty: the answer was cut by a transport failure.
+  string transport_error = 1;
+}
+
+message ReadResponseOut {
+  oneof kind {
+    sub2api.ir.v1.EventBatch events = 1;
+    ConvertDone done = 2; // last frame
+  }
+}
+
+message WriteResponseIn {
+  oneof kind {
+    WriteOpen open = 1; // first frame, once
+    sub2api.ir.v1.EventBatch events = 2;
+  }
+}
+
+message WriteOpen {
+  ConvertContext ctx = 1;
+  bool stream = 2;         // the client asked for a stream
+  string client_model = 3; // the model the client named
+  // gts1 values the host computed for this answer, by the value they stand
+  // for (a tool call id, a signature): the writer puts the token where its
+  // protocol carries that value.
+  map<string, string> client_tokens = 4;
+}
+
+message WriteResponseOut {
+  oneof kind {
+    WriteHead head = 1; // before any data, once
+    bytes data = 2;     // bytes of the answer in the protocol
+    ConvertDone done = 3; // last frame
+  }
+}
+
+message WriteHead {
+  int32 status = 1;
+  string content_type = 2;
+  map<string, string> headers = 3;
+}
+
+message ConvertDone {
+  repeated sub2api.ir.v1.Loss losses = 1;
+}
