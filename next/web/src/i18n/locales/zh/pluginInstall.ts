@@ -43,6 +43,7 @@ export default {
     confirmEndpoints: '端点：{list}',
     confirmAccountType: '{label}：{accounts} 个账号',
     confirmOk: '替换并安装',
+    unsaved: '这个版本已经批准过：转换器的选择只随启用或升级提交，这次没有保存。',
     resultInactive: '{n} 项转换器未生效，可在“协议与转换”页切换',
     resultUnconfirmed: '内置转换器未替换：没有确认'
   },
@@ -55,6 +56,7 @@ export default {
     accountTypes: '账号类型：{list}',
     protocols: '提供转换器的协议：{list}',
     ack: '我了解这个插件负责回答内容和用量数据',
+    forbidden: '批准这个插件需要 {perm} 权限，你没有该权限。请联系拥有该权限的管理员。',
     ackRequired: '请先确认已了解这个插件负责回答内容和用量数据。'
   }
 }

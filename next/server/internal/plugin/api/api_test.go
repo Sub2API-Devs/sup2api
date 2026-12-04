@@ -57,6 +57,8 @@ func (tokens) VerifySession(_ context.Context, tok string) (int64, string, error
 		return 4, "", nil
 	case "runner":
 		return 5, "", nil
+	case "installer":
+		return 6, "", nil
 	}
 	return 0, "", core.ErrUnauthenticated
 }
@@ -94,6 +96,8 @@ func (authz) userSet(uid int64) (core.PermissionSet, error) {
 		keys = []string{PermRead, PermManage}
 	case 5:
 		keys = []string{task.PermRun}
+	case 6: // installs and runs plugins, without plugin:grant:high
+		keys = []string{PermRead, PermInstall, PermManage}
 	}
 	return core.PermissionSetOf(append(keys, PermSelfUI)...), nil
 }
