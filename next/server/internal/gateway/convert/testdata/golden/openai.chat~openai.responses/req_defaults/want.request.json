@@ -12,7 +12,7 @@
     }
   ],
   "model": "m",
-  "store": false,
+  "store": true,
   "text": {
     "format": {
       "type": "json_object"

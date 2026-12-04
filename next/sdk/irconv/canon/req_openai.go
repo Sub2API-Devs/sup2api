@@ -136,18 +136,19 @@ func readCustomTool(o jobject, path string, l *losses, nested bool, extra ...str
 	default:
 		return t, cfail(fp+".type", "expected text or grammar")
 	}
-	g := f
+	g, gp := f, fp
 	if nested {
 		keepOther(f, fp, l, "type", "grammar")
-		if g, err = jobj(f["grammar"], fp+".grammar"); err != nil {
+		gp = fp + ".grammar"
+		if g, err = jobj(f["grammar"], gp); err != nil {
 			return t, err
 		}
 	}
-	syntax, err := jnonempty(g["syntax"], fp+".syntax")
+	syntax, err := jnonempty(g["syntax"], gp+".syntax")
 	if err != nil {
 		return t, err
 	}
-	def, err := jstr(g["definition"], fp+".definition")
+	def, err := jstr(g["definition"], gp+".definition")
 	if err != nil {
 		return t, err
 	}
