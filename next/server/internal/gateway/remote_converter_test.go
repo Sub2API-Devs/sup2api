@@ -3,11 +3,14 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -58,7 +61,8 @@ func remoteEnv(t *testing.T, client core.ConverterPlugin) (*env, *qUpstream, *co
 	health := &convert.Health{}
 	e := newEnv(t, func(e *env) {
 		remote := convert.Remote(convert.RemoteConfig{Client: client, Plugin: "qplug", Version: "1.0.0", IRVersion: "1.0", Health: health,
-			Converter: manifest.Converter{Protocol: "q.chat", Outbound: true}})
+			CallTimeout: func(ctx context.Context) time.Duration { return e.gw.ConverterCallTimeout(ctx) },
+			Converter:   manifest.Converter{Protocol: "q.chat", Outbound: true}})
 		reg, _, err := convert.Bind(convert.Selection{
 			Units: []convert.Unit{builtinSides(t, "anthropic.messages", ""), remote},
 			Owner: func(protocol string) (string, bool) {
@@ -259,4 +263,120 @@ func TestRemoteConverterOutlivesTheClient(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the reply's stream was not released when the attempt ended")
 	}
+}
+
+// tardyConverter is watchedConverter that takes its time: build over a
+// request, read over the first frame of a reply's stream. Like a call of a plugin, a
+// wait ends with its context. One whose time is below zero fails there
+// instead.
+type tardyConverter struct {
+	*watchedConverter
+	build, read time.Duration
+}
+
+func tardy(ctx context.Context, d time.Duration) error {
+	if d < 0 {
+		return errors.New("the plugin crashed")
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *tardyConverter) BuildRequest(ctx context.Context, in *pluginv1.BuildRequestIn) (*pluginv1.BuildRequestOut, error) {
+	if err := tardy(ctx, c.build); err != nil {
+		return nil, err
+	}
+	return c.watchedConverter.BuildRequest(ctx, in)
+}
+
+func (c *tardyConverter) ReadResponse(ctx context.Context) (core.ConverterReadStream, error) {
+	s, err := c.watchedConverter.ReadResponse(ctx)
+	return &tardyStream{ConverterReadStream: s, ctx: ctx, wait: c.read}, err
+}
+
+type tardyStream struct {
+	core.ConverterReadStream
+	ctx  context.Context
+	wait time.Duration
+}
+
+func (s *tardyStream) Recv() (*pluginv1.ReadResponseOut, error) {
+	if err := tardy(s.ctx, s.wait); err != nil {
+		return nil, err
+	}
+	s.wait = 0
+	return s.ConverterReadStream.Recv()
+}
+
+// converter_call_timeout_ms (CONTRACTS §150.2): a plugin's converter that
+// takes longer than the administrators give it over a request, or over a
+// frame of a reply, failed as one that answers wrongly did: the client is
+// told the same and the failure counts against the converter. 0 is no
+// limit, and a change of the setting holds at once.
+func TestConverterCallTimeout(t *testing.T) {
+	const late = 1500 * time.Millisecond
+	outbound := convert.Provider{Protocol: "q.chat", Side: convert.SideOutbound, Plugin: "qplug", Version: "1.0.0"}
+	limit := func(e *env, ms int) {
+		gw := noQueueSettings()
+		gw.ConverterCallTimeoutMs = ms
+		e.setSettings(gw, StickySettings{})
+	}
+	answer := func(r result) string {
+		return fmt.Sprintf("%d %s", r.status, r.body)
+	}
+	working := func() *watchedConverter {
+		c := &watchedConverter{gone: make(chan struct{})}
+		close(c.gone)
+		return c
+	}
+
+	// What the client is told when a converter fails on the request (the
+	// accounts it converts for cannot take the request: the others do), and
+	// on the reply.
+	e, _, _ := remoteEnv(t, &tardyConverter{watchedConverter: working(), build: -1})
+	refused := e.messages(body(testModel, false))
+	e, _, crashed := remoteEnv(t, &tardyConverter{watchedConverter: working(), read: -1})
+	broken := e.messages(body(testModel, false))
+	failures := crashed.Stats(outbound).Failures
+	require.NotZero(t, failures)
+
+	t.Run("a request", func(t *testing.T) {
+		e, q, health := remoteEnv(t, &tardyConverter{watchedConverter: working(), build: late})
+		r := e.messages(body(testModel, false))
+		require.Equal(t, 200, r.status, string(r.body))
+		require.Len(t, q.bodies, 1, "no limit, the default: the converter is waited for")
+		require.Zero(t, health.Stats(outbound).Failures)
+
+		limit(e, 1000)
+		start := time.Now()
+		r = e.messages(body(testModel, false))
+		require.Equal(t, answer(refused), answer(r), string(r.body))
+		require.Less(t, time.Since(start), late, "the call ended with its limit")
+		require.Len(t, q.bodies, 1, "its accounts did not take the request")
+		require.NotZero(t, health.Stats(outbound).Failures, "the limit counts against the converter")
+
+		limit(e, 0)
+		r = e.messages(body(testModel, false))
+		require.Equal(t, 200, r.status, string(r.body))
+		require.Len(t, q.bodies, 2, "0 turns the limit off again")
+	})
+
+	t.Run("a reply", func(t *testing.T) {
+		e, q, health := remoteEnv(t, &tardyConverter{watchedConverter: working(), read: late})
+		limit(e, 1000)
+		r := e.messages(body(testModel, false))
+		require.Equal(t, answer(broken), answer(r), string(r.body))
+		require.Len(t, q.bodies, 1, "the upstream answered: no other account is tried")
+		require.Equal(t, failures, health.Stats(outbound).Failures, "the limit counts as the crash does")
+
+		limit(e, 0)
+		r = e.messages(body(testModel, false))
+		require.Equal(t, 200, r.status, "no limit: the frame is waited for: %s", r.body)
+		require.Len(t, q.bodies, 2)
+		require.Equal(t, failures, health.Stats(outbound).Failures)
+	})
 }

@@ -119,6 +119,10 @@ type Deps struct {
 	// Health reports how the plugins' converters do; nil is what this
 	// node counted itself (ConverterHealth).
 	Health Health
+	// CallTimeout is the time a plugin's converter is given for one call
+	// (the gateway's converter_call_timeout_ms), read at every call; nil
+	// is no limit.
+	CallTimeout func(context.Context) time.Duration
 }
 
 // Service owns protocol_converter_choices.
@@ -195,6 +199,19 @@ func New(d Deps) *Service {
 // UseAccounts sets who counts the accounts a change of converter touches
 // (Deps.Usage), for a module built after this one; before Start.
 func (s *Service) UseAccounts(u core.ProtocolUsage) { s.d.Usage = u }
+
+// UseCallTimeout sets the time a plugin's converter is given for one call
+// (Deps.CallTimeout), for a module built after this one; before Start.
+func (s *Service) UseCallTimeout(f func(context.Context) time.Duration) { s.d.CallTimeout = f }
+
+// callTimeout is Deps.CallTimeout as it is set when a converter is called:
+// the converters are bound before the gateway is built.
+func (s *Service) callTimeout(ctx context.Context) time.Duration {
+	if s.d.CallTimeout == nil {
+		return 0
+	}
+	return s.d.CallTimeout(ctx)
+}
 
 // Choices are the choices as this node last read them (Refresh), sorted by
 // protocol: what convert.Select takes.

@@ -42,6 +42,11 @@ import (
 // A reply is converted under the context of its attempt
 // (Replier): the stream of a reader or a writer ends with it.
 //
+// A call is given the time the administrators set (RemoteConfig.CallTimeout,
+// the gateway's converter_call_timeout_ms): a unary call as a whole, a
+// reply's stream each time it waits for the plugin (limit.go). A converter
+// that takes longer has failed as one that answers wrongly has.
+//
 // Every call counts in the converter's Health; one that failed without the
 // converter's doing (remote.failed) is no failure there.
 
@@ -56,6 +61,9 @@ type RemoteConfig struct {
 	IRVersion string
 	// Health counts the calls; nil counts nothing.
 	Health *Health
+	// CallTimeout is how long the converter may take over one call, read
+	// at every call: 0, as nil, is no limit.
+	CallTimeout func(context.Context) time.Duration
 }
 
 // Remote returns the unit of a plugin's converter: the sides its manifest
@@ -127,10 +135,12 @@ func (in remoteInbound) Parse(ctx context.Context, input ParseInput) (*Request, 
 	cc := r.callContext(ctx, input.EndpointID)
 	cc.PathParams, cc.Headers = input.PathParams, passedHeaders(input.Headers, r.Converter.PassHeaders)
 	start := time.Now()
-	out, err := r.Client.ParseRequest(ctx, &pluginv1.ParseRequestIn{Ctx: cc, Body: input.Body})
+	lctx, done := r.limited(ctx)
+	out, err := r.Client.ParseRequest(lctx, &pluginv1.ParseRequestIn{Ctx: cc, Body: input.Body})
+	done()
 	switch {
 	case err != nil:
-		return nil, nil, r.failed(ctx, SideInbound, "parse", err)
+		return nil, nil, r.failed(ctx, SideInbound, "parse", overdue(lctx, err))
 	case out.GetRejectReason() != "":
 		r.Health.note(r.provider(SideInbound), false, time.Since(start))
 		return nil, nil, &RequestError{Cause: errors.New(out.GetRejectReason())}
@@ -187,16 +197,18 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 	}
 	lost = append(lost, irwire.DecodeLosses(older)...)
 	start := time.Now()
-	built, err := r.Client.BuildRequest(ctx, &pluginv1.BuildRequestIn{
+	lctx, done := r.limited(ctx)
+	built, err := r.Client.BuildRequest(lctx, &pluginv1.BuildRequestIn{
 		Ctx: r.callContext(ctx, opt.EndpointID), Request: wire, NoSignatureReplay: opt.NoSignatureReplay, Options: opt.Options,
 	})
+	done()
 	var refused *core.Error
 	switch {
 	case errors.As(err, &refused) && refused.Code == core.ErrInvalidArgument.Code:
 		r.Health.note(r.provider(SideOutbound), false, time.Since(start))
 		return nil, &RequestError{Cause: errors.New(refused.Message)}
 	case err != nil:
-		return nil, r.failed(ctx, SideOutbound, "build", err)
+		return nil, r.failed(ctx, SideOutbound, "build", overdue(lctx, err))
 	}
 	r.Health.note(r.provider(SideOutbound), false, time.Since(start))
 	if built.GetPathSuffix() != "" || len(built.GetHeaders()) > 0 {
