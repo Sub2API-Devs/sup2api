@@ -9,8 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
 // The request side of the conversions to Gemini generateContent
@@ -86,8 +84,8 @@ type geminiBuilder struct {
 
 func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	b := &geminiBuilder{c: c, opt: opt, l: l, callNames: map[string]string{}}
-	b.replaySignatures()
-	if err := b.conversation(shapeGeminiHistory(c.msgs, l)); err != nil {
+	b.ownSignatures()
+	if err := b.conversation(); err != nil {
 		return nil, err
 	}
 	if len(b.contents) == 0 {
@@ -104,43 +102,21 @@ func buildGeminiRequest(c *canonReq, opt Options, l *losses) (any, error) {
 	return out, nil
 }
 
-// replaySignatures reads the gts1 values of an Anthropic client's history
-// (CONVERT-MATRIX §9.10): tool call and result ids get their original id
-// back, and a signature issued under the request's binding goes back on its
-// part. One of another account, or any on the retry after Gemini rejected
-// one (NoSignatureReplay), is dropped; signTurn then writes the bypass.
-func (b *geminiBuilder) replaySignatures() {
+// ownSignatures leaves on the parts only the signatures this request's
+// account issued (canonPart.signedBy, CONVERT-MATRIX §9.10): only that
+// account can read them. One of another account or family, or any on the
+// retry after Gemini rejected one (NoSignatureReplay), is dropped; signTurn
+// then writes the bypass.
+func (b *geminiBuilder) ownSignatures() {
+	own := Signer{Family: platformGemini, Binding: b.opt.SignatureBinding}
+	replay := !b.opt.NoSignatureReplay && own.Binding != ""
 	for _, m := range b.c.msgs {
 		for i := range m.parts {
-			b.replaySignature(&m.parts[i])
-		}
-	}
-}
-
-func (b *geminiBuilder) replaySignature(p *canonPart) {
-	switch p.kind {
-	case partToolCall:
-		if s, ok := gts1.DecodeToolID(p.call.id); ok {
-			p.call.id = s.ID
-			if p.signature == "" {
-				p.signature = b.replayed(s)
+			if p := &m.parts[i]; !replay || p.signedBy != own {
+				p.signature = ""
 			}
 		}
-	case partToolResult:
-		p.result.id = gts1.RestoreToolID(p.result.id)
 	}
-	if s, ok := gts1.DecodeThinkingSignature(p.gts1); ok && p.signature == "" {
-		p.signature = b.replayed(s)
-	}
-}
-
-// replayed is the signature a decoded gts1 value gives back upstream: only
-// the account that issued it can read it.
-func (b *geminiBuilder) replayed(s gts1.Signed) string {
-	if b.opt.NoSignatureReplay || b.opt.SignatureBinding == "" || s.Binding != b.opt.SignatureBinding {
-		return ""
-	}
-	return s.Signature
 }
 
 // system collects the system prompt and every system or developer message
@@ -194,12 +170,16 @@ func (b *geminiBuilder) model() string {
 	return b.c.model
 }
 
-// conversation writes the turns (shapeGeminiHistory) as contents: assistant
-// turns as role model, tool results as functionResponse parts of a user
-// turn. Every model turn without a restored signature is signed with the
-// bypass thoughtSignature.
-func (b *geminiBuilder) conversation(turns []canonMsg) error {
-	for _, m := range turns {
+// conversation writes the messages as contents, consecutive ones of a role
+// as one turn: assistant messages as role model, tool results as
+// functionResponse parts of a user turn (the normalize rules have paired
+// them with the calls of the model turn before). Every model turn without
+// a restored signature is signed with the bypass thoughtSignature.
+func (b *geminiBuilder) conversation() error {
+	for _, m := range b.c.msgs {
+		if m.isSystem() {
+			continue
+		}
 		var parts []jobject
 		for _, p := range m.parts {
 			ps, err := b.part(p, m.role)
@@ -464,9 +444,9 @@ func (b *geminiBuilder) markCustom(name string) {
 	b.c.resp.customTools[name] = true
 }
 
-// functionResponse writes a tool result, named by its call
-// (shapeGeminiHistory pairs every result left as a result with a call of
-// the model turn before; one of no call is a tool loss). Text that is a JSON object is the
+// functionResponse writes a tool result, named by its call (pairTools
+// pairs every result left as a result with a call of the model turn
+// before; one of no call is a tool loss). Text that is a JSON object is the
 // response as is, other text {"output": text}, an error {"error": text}.
 // Images and files go inline as response parts on Gemini 3 and later.
 func (b *geminiBuilder) functionResponse(p canonPart) (jobject, error) {
