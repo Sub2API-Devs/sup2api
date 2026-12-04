@@ -59,6 +59,17 @@ type Reader interface {
 	Close() ([]*irv1.Event, error)
 }
 
+// LossReporter is implemented by a Reader or a Writer that could not carry
+// all of a reply: after its Close it lists what was lost (paths starting
+// with "response.").
+type LossReporter interface {
+	Losses() []*irv1.Loss
+}
+
+// MediaFetcher downloads an http(s) media URL for a build that must inline
+// it and returns its MIME type and base64 data.
+type MediaFetcher func(ctx context.Context, url string) (mime, b64 string, err error)
+
 // Writer turns IR events into the bytes of a client reply. One Writer
 // writes one reply.
 type Writer interface {
@@ -79,8 +90,15 @@ type WriteOpen struct {
 	Stream bool
 	// Request is the client's request as the Inbound parsed it; the writer
 	// reads what the reply depends on (the client's model, the options of
-	// the reply). Nil writes a reply that depends on nothing.
+	// the reply). Nil writes a reply that depends on nothing: a converter
+	// served to the host (ConverterService) gets none, only ClientModel.
 	Request *irv1.Request
+	// ClientModel is the model the client named.
+	ClientModel string
+	// ClientTokens are the values the host computed for this reply, by the
+	// value they stand for (a tool call id, a signature): the writer puts
+	// the token where its protocol carries that value.
+	ClientTokens map[string]string
 }
 
 // BuildOptions are the facts of the account and the route a build needs.
@@ -88,14 +106,24 @@ type BuildOptions struct {
 	// NoSignatureReplay replays no reasoning signature: the retry after the
 	// upstream rejected one.
 	NoSignatureReplay bool
-	// Options are the conversion options of the account type.
+	// Options are the conversion options of the account type. The built-in
+	// protocols have none.
 	Options map[string]string
+	// Fetch downloads media URLs for a built-in build; with nil, media that
+	// needs a download is left out (a loss). A converter served to the host
+	// has no network and gets none.
+	Fetch MediaFetcher
+	// DefaultMaxTokens gives the output limit of a request built for
+	// Anthropic without one; nil or 0 uses the builder's fallback.
+	DefaultMaxTokens func(model string) int
 }
 
 // Built is an upstream request.
 type Built struct {
 	Body []byte
-	// PathSuffix is appended to the upstream endpoint's path.
+	// PathSuffix is appended to the upstream endpoint's path. The built-in
+	// protocols set neither it nor Headers: the path and the headers of
+	// their requests are the account plugin's.
 	PathSuffix string
 	// Headers are request headers the build sets.
 	Headers map[string]string
@@ -113,6 +141,10 @@ type Built struct {
 type ReadOpen struct {
 	// Stream: the reply is an event stream, else one body.
 	Stream bool
+	// Status and Headers (lower-cased names) are the upstream's, 0 and nil
+	// when the caller has none.
+	Status  int
+	Headers map[string]string
 	// Built is the request the reply answers, when the reader runs in the
 	// process that built it: a built-in reader then undoes what the build
 	// did to the request (a custom tool sent as a function comes back as

@@ -67,6 +67,8 @@ type Harness struct {
 	Notification pluginv1.NotificationServiceClient
 	// Payment serves payment.gateway.v1.
 	Payment pluginv1.PaymentGatewayServiceClient
+	// Converter serves platform.converter.v1 (converter.go).
+	Converter pluginv1.ConverterServiceClient
 }
 
 // Start serves p and completes the host handshake. Everything is torn down
@@ -176,6 +178,7 @@ func newHarness(t testing.TB, fh *FakeHost, conn *grpc.ClientConn) *Harness {
 
 		Notification: pluginv1.NewNotificationServiceClient(conn),
 		Payment:      pluginv1.NewPaymentGatewayServiceClient(conn),
+		Converter:    pluginv1.NewConverterServiceClient(conn),
 	}
 }
 
