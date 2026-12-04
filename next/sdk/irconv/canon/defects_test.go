@@ -366,3 +366,22 @@ func TestDefectD26NoReplyIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// D28: an error event in the stream speaks the client protocol's words, as
+// the same error answered over HTTP does.
+func TestDefectD28StreamErrorWords(t *testing.T) {
+	overloaded := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	out, _, _ := defectReply(t, pChat, pAnthropic, `{"model": "m", "stream": true, "messages": [{"role": "user", "content": "hi"}]}`, overloaded, true)
+	if !strings.Contains(out, `{"error":{"code":null,"message":"Overloaded","type":"server_error"}}`) {
+		t.Errorf("chat client:\n%s", out)
+	}
+	out, _, _ = defectReply(t, pGemini, pAnthropic, `{"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}`, overloaded, true)
+	if !strings.Contains(out, `"code":503`) || !strings.Contains(out, `"status":"UNAVAILABLE"`) {
+		t.Errorf("gemini client:\n%s", out)
+	}
+	limited := "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow\"}\n\n"
+	out, _, _ = defectReply(t, pAnthropic, pResponses, `{"model": "m", "max_tokens": 10, "stream": true, "messages": [{"role": "user", "content": "hi"}]}`, limited, true)
+	if !strings.Contains(out, `"type":"rate_limit_error"`) {
+		t.Errorf("anthropic client:\n%s", out)
+	}
+}
