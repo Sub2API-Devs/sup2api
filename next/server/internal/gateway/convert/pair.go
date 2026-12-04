@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -23,7 +24,7 @@ type pairConverter struct {
 	out      Outbound
 
 	// Set on the bound converter returned by Prepare.
-	ctx      context.Context // of the request: a plugin's side works under it
+	ctx      context.Context // of the request: a reply given no other is converted under it
 	req      *Request
 	built    *Built
 	reqLost  []Loss
@@ -69,21 +70,22 @@ func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []L
 }
 
 // Reply implements Replier.
-func (p *pairConverter) Reply(stream bool, status int) (Reader, Writer, error) {
+func (p *pairConverter) Reply(ctx context.Context, stream bool, status int) (Reader, Writer, error) {
 	if p.built == nil {
 		return nil, nil, errUnbound
 	}
-	r, err := p.out.NewReader(ReadOpen{Ctx: p.ctx, Stream: stream, Status: status, Built: p.built})
+	ctx = cmp.Or(ctx, p.ctx)
+	r, err := p.out.NewReader(ReadOpen{Ctx: ctx, Stream: stream, Status: status, Built: p.built})
 	if err != nil {
 		return nil, nil, err
 	}
-	w, err := p.in.NewWriter(WriteOpen{Ctx: p.ctx, Stream: stream, Request: p.req, Signature: Signatures})
+	w, err := p.in.NewWriter(WriteOpen{Ctx: ctx, Stream: stream, Request: p.req, Signature: Signatures})
 	return r, w, err
 }
 
 // Response reads the complete upstream body and writes the client's.
 func (p *pairConverter) Response(body []byte) ([]byte, error) {
-	r, w, err := p.Reply(false, 0)
+	r, w, err := p.Reply(nil, false, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +105,7 @@ func (p *pairConverter) Response(body []byte) ([]byte, error) {
 
 // NewStream starts a new reader and writer.
 func (p *pairConverter) NewStream() StreamConverter {
-	r, w, err := p.Reply(true, 0)
+	r, w, err := p.Reply(nil, true, 0)
 	return &pairStream{p: p, r: r, w: w, err: err}
 }
 

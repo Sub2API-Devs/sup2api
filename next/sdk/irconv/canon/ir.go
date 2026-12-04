@@ -73,6 +73,12 @@ type Block struct {
 	// the account has none. The converter sets it on what a reader returns;
 	// readers leave it empty.
 	SignedBy Signer
+	// GTS1 is the token the client is given for Signature, made by the core
+	// for a writer that cannot make it (a plugin's, IR v1 client_token): a
+	// tool call's is the id the client gets, any other block's stands where
+	// the signature would. The built-in writers make their own and do not
+	// read it; a reader leaves it empty.
+	GTS1 string
 	// Sealed is reasoning the upstream sent in a form only it can read, as
 	// it sent it: an Anthropic redacted_thinking block, a Responses
 	// reasoning item with encrypted_content. SealedBy is the platform that
@@ -206,6 +212,8 @@ type Delta struct {
 	// SignedBy of a DeltaReasoningState, Sealed and SealedBy of a
 	// DeltaSealed: as in Block.
 	SignedBy Signer
+	// GTS1 of a DeltaReasoningState: as in Block.
+	GTS1 string
 	Sealed   json.RawMessage
 	SealedBy string
 	Cite     *Citation

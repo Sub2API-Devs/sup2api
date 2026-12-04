@@ -243,7 +243,7 @@ func (c *call) collectStreamOnly(ctx, uctx context.Context, x *execution, ans *a
 		return attemptResult{}, false
 	}
 	c.drain.arm()
-	k, ok := c.g.newReplyCollector(ctx, x.rt.upstream)
+	k, ok := c.g.newReplyCollector(uctx, x.rt.upstream)
 	if !ok {
 		return c.failStream(ctx, uctx, x, ans, streamFailure{broken: fmt.Errorf("no converter reads and writes %s: its stream cannot be collected", x.rt.upstream)})
 	}

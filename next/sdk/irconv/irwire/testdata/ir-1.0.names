@@ -7,6 +7,7 @@ sub2api.ir.v1.BlockStart.TYPE_THINKING
 sub2api.ir.v1.BlockStart.TYPE_TOOL_CALL
 sub2api.ir.v1.BlockStart.TYPE_UNSPECIFIED
 sub2api.ir.v1.BlockStart.call_id
+sub2api.ir.v1.BlockStart.client_token
 sub2api.ir.v1.BlockStart.index
 sub2api.ir.v1.BlockStart.name
 sub2api.ir.v1.BlockStart.raw_json
@@ -209,6 +210,7 @@ sub2api.ir.v1.Search.query
 sub2api.ir.v1.Service.cache_key
 sub2api.ir.v1.Service.safety_identifier
 sub2api.ir.v1.Service.tier
+sub2api.ir.v1.Signature.client_token
 sub2api.ir.v1.Signature.index
 sub2api.ir.v1.Signature.signed_by
 sub2api.ir.v1.Signature.value

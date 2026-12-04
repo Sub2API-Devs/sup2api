@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -18,12 +18,33 @@ import (
 
 // The two reply streams of a plugin's converter (ConverterService
 // ReadResponse and WriteResponse) as a Reader and a Writer. A stream
-// advances with the reply: every input frame is answered with an ack once
-// the plugin handled it, so a Feed or a Write returns what its input gave.
+// advances with the reply: every data frame and every events frame is
+// answered with one ack once the plugin handled it, so a Feed or a Write
+// returns what its input gave. An ack no frame asked for, or a frame left
+// without one, is the converter's failure (acks).
+//
+// A stream lives under the context its reply was opened with (ReadOpen.Ctx,
+// WriteOpen.Ctx: the upstream exchange's): a reply read on after the client
+// left is converted to its end, and a reader or writer that is dropped
+// unfinished (the probe of a held answer) is released when that context
+// ends.
 
 // errCut is what a reply that ended before its end is told the plugin's
 // reader as: it ends such a reply with a retryable error event.
 const errCut = "upstream stream ended unexpectedly"
+
+// acks counts the frames of a stream that ask for an ack and the acks that
+// came. A step waits for the ack of its frame, so an ack too many shows as
+// one no frame asked for, by the end of the stream at the latest.
+type acks struct{ asked, came int }
+
+// ack takes one ack and reports whether every frame so far has its own.
+func (a *acks) ack() (all bool, err error) {
+	if a.came++; a.came > a.asked {
+		return false, errors.New("an ack no frame asked for")
+	}
+	return a.came == a.asked, nil
+}
 
 // remoteReader reads one reply with a plugin's outbound side.
 type remoteReader struct {
@@ -34,6 +55,7 @@ type remoteReader struct {
 	// the plugin nothing.
 	stream core.ConverterReadStream
 	cancel context.CancelFunc
+	acks   acks
 
 	check irconv.EventChecker
 	dec   irwire.Decoder
@@ -57,6 +79,7 @@ func (rd *remoteReader) Feed(chunk []byte) ([]Delta, error) {
 	if err := rd.start(); err != nil {
 		return nil, rd.fail(err)
 	}
+	rd.acks.asked++
 	if err := rd.stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Data{Data: chunk}}); err != nil {
 		return nil, rd.fail(rd.sendError(err))
 	}
@@ -94,7 +117,7 @@ func (rd *remoteReader) start() error {
 	if rd.stream != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(cmp.Or(rd.open.Ctx, context.Background()))
+	ctx, cancel := context.WithCancel(rd.under())
 	rd.cancel = cancel
 	stream, err := rd.r.Client.ReadResponse(ctx)
 	if err != nil {
@@ -104,6 +127,11 @@ func (rd *remoteReader) start() error {
 	return stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{
 		Ctx: rd.r.callContext(ctx, ""), Status: int32(cmp.Or(rd.open.Status, http.StatusOK)), Stream: rd.open.Stream,
 	}}})
+}
+
+// under is the context the reply is read under.
+func (rd *remoteReader) under() context.Context {
+	return cmp.Or(rd.open.Ctx, context.Background())
 }
 
 // sendError is the error of a send that failed: the stream's own error,
@@ -132,7 +160,11 @@ func (rd *remoteReader) until(last bool) ([]Delta, error) {
 			}
 			out = append(out, ds...)
 		case *pluginv1.ReadResponseOut_Ack:
-			if !last {
+			all, err := rd.acks.ack()
+			if err != nil {
+				return nil, rd.fail(err)
+			}
+			if all && !last {
 				return out, nil
 			}
 		case *pluginv1.ReadResponseOut_Done:
@@ -165,12 +197,15 @@ func (rd *remoteReader) events(events []*irv1.Event) ([]Delta, error) {
 	return ds, nil
 }
 
-// own makes d say what only the core may say: who issued a signature, and
-// that a reply with tool calls stopped for them.
+// own makes d say what only the core may say: who issued a signature, that
+// no token stands for it yet, and that a reply with tool calls stopped for
+// them.
 func (rd *remoteReader) own(d *Delta) {
+	d.GTS1 = ""
 	switch d.Op {
 	case canon.DeltaBlockStart:
 		rd.tools = rd.tools || d.Block.Kind == canon.BlockToolCall
+		d.Block.GTS1 = ""
 		if d.Block.Signature != "" {
 			d.Block.SignedBy = rd.by
 		}
@@ -195,7 +230,7 @@ func (rd *remoteReader) fail(err error) error {
 	if rd.cancel != nil {
 		rd.cancel()
 	}
-	rd.err = rd.r.failed(SideOutbound, "read", err)
+	rd.err = rd.r.failed(rd.under(), SideOutbound, "read", err)
 	return rd.err
 }
 
@@ -209,11 +244,11 @@ type remoteWriter struct {
 
 	stream core.ConverterWriteStream
 	cancel context.CancelFunc
+	acks   acks
 	enc    irwire.Encoder
 	head   *pluginv1.WriteHead
-	// tokens are the tokens of the reply (WriteOpen.client_tokens); blocks
-	// the kind and tool call id of each block so far.
-	tokens map[string]string
+	// blocks are the kind and tool call id of each block so far: what a
+	// signature that comes after its block's start is the signature of.
 	blocks map[int]writtenBlock
 	losses []Loss
 	err    error
@@ -242,10 +277,11 @@ func (w *remoteWriter) Write(events []Delta) ([]byte, error) {
 	if w.err != nil || w.closed || len(events) == 0 {
 		return nil, w.err
 	}
-	if err := w.start(events); err != nil {
+	events, tokens := w.tokened(events)
+	if err := w.start(tokens); err != nil {
 		return nil, w.fail(err)
 	}
-	w.unplaced(events)
+	w.acks.asked++
 	batch := &irv1.EventBatch{Events: w.enc.Encode(events)}
 	if err := w.stream.Send(&pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Events{Events: batch}}); err != nil {
 		return nil, w.fail(w.sendError(err))
@@ -274,83 +310,82 @@ func (w *remoteWriter) Close() ([]byte, error) {
 	return out, nil
 }
 
-// start opens the stream before the first events of the reply, with the
-// tokens those events need.
-func (w *remoteWriter) start(first []Delta) error {
+// under is the context the reply is written under.
+func (w *remoteWriter) under() context.Context {
+	return cmp.Or(w.open.Ctx, context.Background())
+}
+
+// start opens the stream before the first events of the reply, with their
+// tokens: a reply that is one body comes as one batch, so a writer of one
+// has all of its tokens when it opens.
+func (w *remoteWriter) start(tokens map[string]string) error {
 	if w.stream != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(cmp.Or(w.open.Ctx, context.Background()))
+	ctx, cancel := context.WithCancel(w.under())
 	w.cancel = cancel
 	stream, err := w.r.Client.WriteResponse(ctx)
 	if err != nil {
 		return err
 	}
-	w.stream, w.blocks = stream, map[int]writtenBlock{}
-	w.tokens = w.tokensOf(first)
-	open := &pluginv1.WriteOpen{Ctx: w.r.callContext(ctx, ""), Stream: w.open.Stream, ClientTokens: w.tokens}
+	w.stream = stream
+	open := &pluginv1.WriteOpen{Ctx: w.r.callContext(ctx, ""), Stream: w.open.Stream, ClientTokens: tokens}
 	if w.open.Request != nil {
 		open.ClientModel = w.open.Request.Model
 	}
 	return stream.Send(&pluginv1.WriteResponseIn{Kind: &pluginv1.WriteResponseIn_Open{Open: open}})
 }
 
-// signed lists, in order, the values of events the signature codec would
-// carry through the client: a signed tool call's id, a signed thinking
-// block's signature, each with the token that stands for it.
-func (w *remoteWriter) signed(events []Delta, each func(index int, value, token string)) {
+// tokened gives events as the plugin gets them: each one that brings a
+// signature carries the token the signature codec makes for it (IR v1
+// client_token), which the plugin's writer places where its protocol
+// carries the value. A signed tool call's token is the id the client gets,
+// a signed block's of another kind stands for its signature. tokens are
+// the same by the value each stands for (WriteOpen.client_tokens). The
+// plugin never sees how a token is made; events itself is left as it is.
+func (w *remoteWriter) tokened(events []Delta) (out []Delta, tokens map[string]string) {
 	codec := w.open.Signature
 	if codec == nil {
-		return
+		return events, nil
 	}
-	for _, d := range events {
+	if w.blocks == nil {
+		w.blocks = map[int]writtenBlock{}
+	}
+	out = events
+	for i, d := range events {
 		signature, by := "", canon.Signer{}
-		switch d.Op {
-		case canon.DeltaBlockStart:
+		switch {
+		case d.Op == canon.DeltaBlockStart && d.Block != nil:
 			w.blocks[d.Index] = writtenBlock{d.Block.Kind, d.Block.ToolID}
 			signature, by = d.Block.Signature, d.Block.SignedBy
-		case canon.DeltaReasoningState:
+		case d.Op == canon.DeltaReasoningState:
 			signature, by = d.Text, d.SignedBy
 		}
 		if signature == "" {
 			continue
 		}
-		if b := w.blocks[d.Index]; b.kind == canon.BlockToolCall {
-			if token := codec.WrapToolID(b.id, by, signature); b.id != "" && token != b.id {
-				each(d.Index, b.id, token)
-			}
+		value, token := signature, ""
+		if b := w.blocks[d.Index]; b.kind != canon.BlockToolCall {
+			token = codec.WrapThinking(by, signature)
+		} else if token = codec.WrapToolID(b.id, by, signature); token != b.id {
+			value = b.id
+		}
+		if token == "" || token == value {
 			continue
 		}
-		if token := codec.WrapThinking(by, signature); token != "" {
-			each(d.Index, signature, token)
-		}
-	}
-}
-
-// tokensOf are the tokens of the first events of a reply: what the plugin
-// is opened with. A reply that is one body comes as one batch, so these are
-// all of its tokens.
-func (w *remoteWriter) tokensOf(first []Delta) map[string]string {
-	var tokens map[string]string
-	w.signed(first, func(_ int, value, token string) {
 		if tokens == nil {
-			tokens = map[string]string{}
+			out, tokens = slices.Clone(events), map[string]string{}
 		}
 		tokens[value] = token
-	})
-	return tokens
-}
-
-// unplaced records the signatures of later events: the plugin was opened
-// before they came, so nothing carries them through the client. Each is a
-// reasoning loss.
-func (w *remoteWriter) unplaced(events []Delta) {
-	w.signed(events, func(index int, value, _ string) {
-		if _, placed := w.tokens[value]; !placed {
-			w.losses = append(w.losses, Loss{Category: LossReasoning, Path: fmt.Sprintf("response.blocks[%d]", index),
-				Note: "signature after the reply opened"})
+		if d.Op == canon.DeltaReasoningState {
+			out[i].GTS1 = token
+			continue
 		}
-	})
+		block := *d.Block
+		block.GTS1 = token
+		out[i].Block = &block
+	}
+	return out, tokens
 }
 
 func (w *remoteWriter) sendError(err error) error {
@@ -381,7 +416,11 @@ func (w *remoteWriter) until(last bool) ([]byte, error) {
 			}
 			out = append(out, k.Data...)
 		case *pluginv1.WriteResponseOut_Ack:
-			if !last {
+			all, err := w.acks.ack()
+			if err != nil {
+				return nil, w.fail(err)
+			}
+			if all && !last {
 				return out, nil
 			}
 		case *pluginv1.WriteResponseOut_Done:
@@ -404,7 +443,7 @@ func (w *remoteWriter) fail(err error) error {
 	if w.cancel != nil {
 		w.cancel()
 	}
-	w.err = w.r.failed(SideInbound, "write", err)
+	w.err = w.r.failed(w.under(), SideInbound, "write", err)
 	return w.err
 }
 

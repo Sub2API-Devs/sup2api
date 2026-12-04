@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -22,6 +23,11 @@ type ConverterPlugin interface {
 	ReadResponse(ctx context.Context) (ConverterReadStream, error)
 	WriteResponse(ctx context.Context) (ConverterWriteStream, error)
 }
+
+// ErrPluginNotServing is in the chain of the error of a call a plugin's
+// instance turned away because it is draining or not running (an upgrade, a
+// restart): the plugin did not fail the call, it never had it.
+var ErrPluginNotServing = errors.New("plugin not serving")
 
 // ConverterReadStream is the stream of one reply being read into the IR.
 type ConverterReadStream interface {

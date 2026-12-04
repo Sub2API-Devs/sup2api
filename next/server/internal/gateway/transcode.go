@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
@@ -68,6 +70,25 @@ func (s *replyState) headFailure() *convert.UpstreamError {
 	return s.failure
 }
 
+// replyContext is the context a reply is converted under: that of the
+// upstream exchange it is of, which outlives a client that left while the
+// answer is read to its end for billing (disconnect.go) and ends with the
+// attempt. A plugin's converter holds a stream for the reply under it.
+// Outside an exchange it is one that never ends.
+func (c *call) replyContext() context.Context {
+	return cmp.Or(c.exchange, context.Background())
+}
+
+// abandoned is the reason the upstream exchange was given up (a timeout,
+// the client's hang-up), nil while it goes on. A conversion that fails
+// after it did not fail: its stream went with the exchange.
+func (c *call) abandoned() error {
+	if c.exchange == nil || c.exchange.Err() == nil {
+		return nil
+	}
+	return context.Cause(c.exchange)
+}
+
 // irReply converts one reply through the IR.
 type irReply struct {
 	replyState
@@ -75,10 +96,11 @@ type irReply struct {
 	w convert.Writer
 }
 
-// newIRReply starts converting one reply of conv; status is the HTTP status
-// of an upstream error answer, else 0.
-func newIRReply(conv convert.Replier, stream bool, status int) (*irReply, error) {
-	r, w, err := conv.Reply(stream, status)
+// newIRReply starts converting one reply of conv under the context of its
+// upstream exchange; status is the HTTP status of an upstream error answer,
+// else 0.
+func newIRReply(ctx context.Context, conv convert.Replier, stream bool, status int) (*irReply, error) {
+	r, w, err := conv.Reply(ctx, stream, status)
 	if err != nil {
 		return nil, err
 	}

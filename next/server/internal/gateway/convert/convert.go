@@ -226,11 +226,15 @@ type StreamConverter interface {
 // Replier is implemented by a bound converter that goes through the IR:
 // Reply starts the Reader of the upstream's protocol and the Writer of the
 // client's for one reply, for the gateway to drive (the reply pipeline,
-// ARCHITECTURE 6.6). status is the HTTP status of an upstream error answer,
-// else 0 (ReadOpen.Status). A transition converter is none: its replies go
-// through Response and NewStream.
+// ARCHITECTURE 6.6). ctx is the context of the upstream exchange the reply
+// is of, not the client's: a plugin's side works under it, so a reply read
+// on after the client left is still converted, and what the two hold is
+// released when it ends. nil is the context of the request. status is the
+// HTTP status of an upstream error answer, else 0 (ReadOpen.Status). A
+// transition converter is none: its replies go through Response and
+// NewStream.
 type Replier interface {
-	Reply(stream bool, status int) (Reader, Writer, error)
+	Reply(ctx context.Context, stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists

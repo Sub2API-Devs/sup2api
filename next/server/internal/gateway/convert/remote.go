@@ -26,7 +26,9 @@ import (
 //   - the values of the signature codec (gts1): a plugin never sees how
 //     they are made. Its parse hands them on as it found them and the core
 //     reads them (canon.Unsign); for a reply the core makes them and the
-//     plugin's writer only places them (WriteOpen.client_tokens);
+//     plugin's writer only places them: each comes with the event that
+//     brings its signature (IR v1 client_token), those of the first events
+//     also when the reply opens (WriteOpen.client_tokens);
 //   - who issued a signature: what a plugin's reader gives is signed by the
 //     account the request went to, whatever the plugin said;
 //   - which signatures an outbound side is given: those of its own platform
@@ -37,7 +39,11 @@ import (
 //     out of order (ConverterError). The gateway answers 502 and neither
 //     tries another account nor cools this one: the upstream did its part.
 //
-// Every call counts in the converter's Health.
+// A reply is converted under the context of its upstream exchange
+// (Replier): the stream of a reader or a writer ends with it.
+//
+// Every call counts in the converter's Health; one that failed without the
+// converter's doing (remote.failed) is no failure there.
 
 // RemoteConfig is one converter a plugin's manifest declares.
 type RemoteConfig struct {
@@ -93,10 +99,15 @@ func (r *remote) provider(side Side) Provider {
 	return Provider{Protocol: r.Converter.Protocol, Side: side, Plugin: r.Plugin, Version: r.Version}
 }
 
-// failed counts a call of side that failed and returns its ConverterError.
-func (r *remote) failed(side Side, step string, err error) error {
+// failed returns the ConverterError of a call of side that failed under
+// ctx, and counts it unless the converter had no part in it: the call was
+// given up (ctx ended: the client left, the exchange timed out), or the
+// plugin's instance was not serving (an upgrade, a restart).
+func (r *remote) failed(ctx context.Context, side Side, step string, err error) error {
 	p := r.provider(side)
-	r.Health.note(p, true, 0)
+	if ctx.Err() == nil && !errors.Is(err, core.ErrPluginNotServing) {
+		r.Health.note(p, true, 0)
+	}
 	return &ConverterError{Provider: p, Step: step, Err: err}
 }
 
@@ -119,16 +130,16 @@ func (in remoteInbound) Parse(ctx context.Context, input ParseInput) (*Request, 
 	out, err := r.Client.ParseRequest(ctx, &pluginv1.ParseRequestIn{Ctx: cc, Body: input.Body})
 	switch {
 	case err != nil:
-		return nil, nil, r.failed(SideInbound, "parse", err)
+		return nil, nil, r.failed(ctx, SideInbound, "parse", err)
 	case out.GetRejectReason() != "":
 		r.Health.note(r.provider(SideInbound), false, time.Since(start))
 		return nil, nil, &RequestError{Cause: errors.New(out.GetRejectReason())}
 	case out.GetRequest() == nil:
-		return nil, nil, r.failed(SideInbound, "parse", errors.New("neither a request nor a reject reason"))
+		return nil, nil, r.failed(ctx, SideInbound, "parse", errors.New("neither a request nor a reject reason"))
 	}
 	req, env, err := irwire.DecodeRequest(out.GetRequest())
 	if err != nil {
-		return nil, nil, r.failed(SideInbound, "parse", err)
+		return nil, nil, r.failed(ctx, SideInbound, "parse", err)
 	}
 	r.Health.note(r.provider(SideInbound), false, time.Since(start))
 	// The request is of the converter's protocol, whatever it wrote.
@@ -185,13 +196,14 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 		r.Health.note(r.provider(SideOutbound), false, time.Since(start))
 		return nil, &RequestError{Cause: errors.New(refused.Message)}
 	case err != nil:
-		return nil, r.failed(SideOutbound, "build", err)
+		return nil, r.failed(ctx, SideOutbound, "build", err)
 	}
 	r.Health.note(r.provider(SideOutbound), false, time.Since(start))
 	if built.GetPathSuffix() != "" || len(built.GetHeaders()) > 0 {
 		// The account's plugin builds the upstream request from the body
 		// alone: there is nowhere to hand it a path suffix or headers yet.
-		return nil, fmt.Errorf("convert: the converter of %s by plugin %s sets a path suffix or headers, which the gateway does not carry", r.Converter.Protocol, r.Plugin)
+		// A converter that needs them cannot serve, whatever the request.
+		return nil, r.failed(ctx, SideOutbound, "build", errors.New("it sets a path suffix or headers, which the gateway does not carry"))
 	}
 	b := &Built{Body: built.GetBody(), Losses: canon.SortLosses(append(lost, irwire.DecodeLosses(built.GetLosses())...))}
 	return b.SignedBy(opt.SignatureBinding), nil
@@ -209,29 +221,33 @@ func (r *remote) withheld(w *irv1.Request, binding string) []Loss {
 		for _, p := range m.GetParts() {
 			by := p.GetSignedBy()
 			keep := reads(by.GetFamily()) && (by.GetBinding() == "" || by.GetBinding() == binding)
-			dropped := false
+			// unsigned: the signature went; unsealed: the sealed reasoning
+			// did, which says nothing of the signature.
+			unsigned, unsealed := false, false
 			switch k := p.GetKind().(type) {
 			case *irv1.Part_Text:
-				dropped = !keep && len(k.Text.GetSignature()) > 0
-				if dropped {
+				unsigned = !keep && len(k.Text.GetSignature()) > 0
+				if unsigned {
 					k.Text.Signature = nil
 				}
 			case *irv1.Part_ToolCall:
-				dropped = !keep && len(k.ToolCall.GetSignature()) > 0
-				if dropped {
+				unsigned = !keep && len(k.ToolCall.GetSignature()) > 0
+				if unsigned {
 					k.ToolCall.Signature = nil
 				}
 			case *irv1.Part_Thinking:
 				t := k.Thinking
 				if !keep && len(t.GetSignature()) > 0 {
-					t.Signature, dropped = nil, true
+					t.Signature, unsigned = nil, true
 				}
 				if len(t.GetSealed()) > 0 && !reads(t.GetSealedBy()) {
-					t.Sealed, t.SealedBy, dropped = nil, "", true
+					t.Sealed, t.SealedBy, unsealed = nil, "", true
 				}
 			}
-			if dropped {
+			if unsigned {
 				p.SignedBy = nil
+			}
+			if unsigned || unsealed {
 				lost = append(lost, Loss{Category: LossReasoning, Path: p.GetSrc()})
 			}
 		}
