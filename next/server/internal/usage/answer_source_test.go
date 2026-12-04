@@ -10,7 +10,7 @@ import (
 
 // A request whose answer the account type's plugin wrote says so
 // (answer_source) and keeps the trace of the upstream's answer in its
-// anomalies (CONTRACTS §152): a trace, not an anomaly for the summary,
+// anomalies (CONTRACTS §153): a trace, not an anomaly for the summary,
 // that an operator reads and the request's owner does not. It changes
 // nothing in what the record costs.
 func TestAnswerTraceAndSource(t *testing.T) {
