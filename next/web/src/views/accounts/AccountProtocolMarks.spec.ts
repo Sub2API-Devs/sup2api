@@ -60,4 +60,11 @@ describe('account protocol marks', () => {
   it('shows nothing for a type that is gone', () => {
     expect(render({}, null).find('[data-testid="account-platforms"]').exists()).toBe(false)
   })
+
+  it('warns of a ticked protocol no converter serves now', () => {
+    const w = render({ extra_protocols: ['openai.images'] })
+    expect(marks(w)).toHaveLength(1)
+    expect(w.get('[data-testid="account-protocols-stale"]').attributes('aria-label')).toBe('有已勾选的协议当前没有可用转换器：Images')
+    expect(render({ extra_protocols: ['anthropic.messages'] }).find('[data-testid="account-protocols-stale"]').exists()).toBe(false)
+  })
 })

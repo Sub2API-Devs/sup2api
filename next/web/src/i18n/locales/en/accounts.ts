@@ -230,15 +230,28 @@ export default {
       partial: 'Partial {open}/{total}', converted: 'C',
       own: '{platform}: {protocols}', ownAll: '{platform}: every declared protocol ({protocols})', ownNone: '{platform}: no declared protocol open',
       conversionAll: '{platform} {protocols} (converted): every model',
-      conversion: '{platform} {protocols} (converted): {n} model(s) {models}'
+      conversion: '{platform} {protocols} (converted): {n} model(s) {models}',
+      stale: 'Ticked protocols no converter serves now: {protocols}'
+    },
+    extraState: {
+      stale: 'No converter',
+      staleList: 'Ticked, but no converter serves them now: {protocols}. They open again once a converter is back.',
+      coveredList: 'Ticked, but the protocols per model keep every model off them: {protocols}'
     },
     served: {
       closed: 'Closed',
-      models: '{n} model(s): {models}', needsModel: 'Turned on per model on the account'
+      models: '{n} model(s): {models}', needsModel: 'Turned on per model on the account',
+      source: { extra: 'Ticked on the account', model_rule: 'Model rule' },
+      providers: 'Converter: {names}', inbound: 'inbound {name}', outbound: 'outbound {name}',
+      overridden: '{n} model(s) limited otherwise'
     },
     bulk: {
       own: 'Declared protocols', rules: 'Protocols per model',
       replaceHint: 'Replaces what each account has',
+      extra: 'Extra protocols', extraModeLabel: 'How to change the extra protocols',
+      extraModeHint: { replace: 'Each account gets exactly the chosen extra protocols (none opens none)', add: 'The chosen protocols are added to those each account has ticked', remove: 'The chosen protocols are removed from each account; others stay' },
+      extraNone: 'This account type has no protocol to open through a conversion for now.',
+      extraRules: '{n} of the selected accounts have protocols per model: the models of their entries are not affected.',
       mixedTypes: 'The selected accounts are of different account types (or of a type whose plugin is not enabled): protocols depend on the type, so only accounts of one type can be edited together'
     }
   },

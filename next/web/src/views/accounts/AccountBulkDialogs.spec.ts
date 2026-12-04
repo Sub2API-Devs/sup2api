@@ -5,11 +5,14 @@ import EntityMultiPicker from '@/components/EntityMultiPicker.vue'
 import EntityPicker from '@/components/EntityPicker.vue'
 import ProxyPicker from '@/components/ProxyPicker.vue'
 import { i18n } from '@/i18n'
+import { SSegmented } from '@sub2api/ui'
+import type { ListMode } from './bulkEdit'
 import AccountBulkEditDialog from './AccountBulkEditDialog.vue'
 import AccountBulkDeleteDialog from './AccountBulkDeleteDialog.vue'
 import ModelTagSelect from '@/components/models/ModelTagSelect.vue'
 import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
-import { openai } from './protocols/fixtures'
+import ExtraProtocolChoices from './protocols/ExtraProtocolChoices.vue'
+import { codex, ep, openai, selectable, type } from './protocols/fixtures'
 
 const mocks = vi.hoisted(() => ({ patch: vi.fn(), del: vi.fn(), toast: vi.fn() }))
 // The group and proxy pickers look entities up; nothing answers here.
@@ -178,6 +181,57 @@ describe('bulk account dialogs', () => {
     expect(mocks.toast).toHaveBeenCalledWith('已更新 1 个账号（1 个无需修改）', 'success')
   })
 
+  it('replaces, adds to or removes from each account its extra protocols, one whole list per changed account (§UB.1.5)', async () => {
+    mocks.patch.mockImplementation(async (path: string, body: object) => ({ id: Number(path.split('/')[2]), ...body }))
+    const responses = type(['openai'], [ep('openai.responses', true)], { selectable_protocols: [selectable('openai.chat', 'openai.responses', 'good', { label: { zh: 'Chat Completions' } }), selectable('anthropic.messages', 'openai.responses', 'fair', { label: { zh: 'Anthropic Messages' } })] })
+    const accounts = [acc(1, { extra_protocols: ['openai.chat'] }), acc(2, { extra_protocols: ['openai.chat', 'anthropic.messages'], model_protocols: [{ models: ['a'], protocols: ['openai.responses'] }] }), acc(3, { extra_protocols: ['gemini.generate'] })]
+    const w = mount(AccountBulkEditDialog, { props: { open: false, accounts, typeOf: () => responses }, global: { plugins: [i18n], stubs: { SModal } } })
+    await w.setProps({ open: true })
+    const field = w.get('[data-testid="bulk-field-extras"]')
+    const ticked = () => (field.get('input[type="checkbox"]').element as HTMLInputElement).checked
+    const rows = () => field.findAll('[data-testid="extra-choices"] li').map((li) => li.text())
+    const pick = async (ids: string[]) => {
+      field.getComponent(ExtraProtocolChoices).vm.$emit('update:modelValue', ids)
+      await flushPromises()
+    }
+    const mode = async (label: ListMode) => {
+      field.getComponent(SSegmented).vm.$emit('update:modelValue', label)
+      await flushPromises()
+    }
+    const apply = async () => {
+      mocks.patch.mockClear()
+      await w.get('[data-testid="bulk-edit-apply"]').trigger('click')
+      await flushPromises()
+      return mocks.patch.mock.calls.map((c) => [c[0], c[1]])
+    }
+    expect(ticked()).toBe(false)
+    expect(rows()).toEqual(['Chat Completions→ Responses良好', 'Anthropic Messages→ Responses一般'])
+    expect(field.get('[data-testid="bulk-extras-rules"]').text()).toBe('所选账号里有 1 个另有模型的协议限定，它们的这些模型不受影响。')
+
+    // Replace (the default): picking ticks the field; account 2 already has exactly these.
+    await pick(['openai.chat', 'anthropic.messages'])
+    expect(ticked()).toBe(true)
+    expect(await apply()).toEqual([['/accounts/1', { extra_protocols: ['openai.chat', 'anthropic.messages'] }], ['/accounts/3', { extra_protocols: ['openai.chat', 'anthropic.messages'] }]])
+    expect(mocks.toast).toHaveBeenLastCalledWith('已更新 2 个账号（1 个无需修改）', 'success')
+
+    // Add: each account keeps its own; the ones that have it get no request.
+    await mode('add')
+    await pick(['openai.chat'])
+    expect(await apply()).toEqual([['/accounts/3', { extra_protocols: ['gemini.generate', 'openai.chat'] }]])
+
+    // Remove: also offers what no converter serves now; only the accounts that have a picked one change.
+    await mode('remove')
+    expect(rows()).toEqual(['Chat Completions→ Responses良好', 'Anthropic Messages→ Responses一般', 'generateContent无可用转换器'])
+    await pick(['anthropic.messages', 'gemini.generate'])
+    expect(await apply()).toEqual([['/accounts/2', { extra_protocols: ['openai.chat'] }], ['/accounts/3', { extra_protocols: [] }]])
+
+    // A stale protocol picked for removal is not carried into another way of changing.
+    await mode('remove')
+    await pick(['gemini.generate'])
+    await mode('replace')
+    expect(await apply()).toEqual([['/accounts/1', { extra_protocols: [] }], ['/accounts/2', { extra_protocols: [] }], ['/accounts/3', { extra_protocols: [] }]])
+  })
+
   it('refuses a rule without protocols, and leaves "serves nothing" to the server unless both fields are ticked', async () => {
     const w = mount(AccountBulkEditDialog, { props: { open: false, accounts: [acc(1)], typeOf: () => openai }, global: { plugins: [i18n], stubs: { SModal } } })
     await w.setProps({ open: true })
@@ -246,6 +300,19 @@ describe('bulk account dialogs', () => {
     const ticked = (field: string) => (w.get(`[data-testid="bulk-field-${field}"] input[type="checkbox"]`).element as HTMLInputElement).checked
     expect([ticked('protocols'), ticked('model_protocols')]).toEqual([false, false])
     expect(w.get('[data-testid="bulk-edit-apply"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('starts without the extra protocols the plugin suggests for a new account: a rule added here defaults to the declared protocols', async () => {
+    const w = mount(AccountBulkEditDialog, { props: { open: false, accounts: [acc(1), acc(2)], typeOf: () => codex }, global: { plugins: [i18n], stubs: { SModal } } })
+    await w.setProps({ open: true })
+    const editor = w.getComponent(OwnProtocolsField).props('editor')
+    expect(codex.suggested_protocols).toEqual(['openai.chat'])
+    expect([editor.extra.value, editor.prefilled.value, editor.defaults.value]).toEqual([[], 0, ['openai.responses']])
+    w.get('[data-testid="bulk-field-model_protocols"] [data-testid="protocol-entry-add"]').getComponent(ModelTagSelect).vm.$emit('update:modelValue', ['gpt-5.6'])
+    await flushPromises()
+    expect(editor.binding().model_protocols).toEqual([{ models: ['gpt-5.6'], protocols: ['openai.responses'] }])
+    // Nothing is ticked in the extra protocols field either.
+    expect(w.get('[data-testid="bulk-field-extras"]').findAll('input[type="checkbox"]').filter((c) => (c.element as HTMLInputElement).checked)).toHaveLength(0)
   })
 
   it('deletes every selected account', async () => {
