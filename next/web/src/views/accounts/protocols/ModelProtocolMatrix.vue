@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // Matrix view of 模型的协议限定 (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1):
 // a row per model of the account (and per model that only has a rule), then
-// the other models; a column per own protocol the account opens and per
-// protocol the type reaches through a conversion. A row without a rule shows,
+// the other models; a column per declared protocol the account opens and per
+// protocol the type serves through a conversion. A row without a rule shows,
 // greyed, what the model is served on: the protocols of the other models'
-// row once that has a rule, else the default (the open own protocols, no
-// conversion). Ticking a cell makes the row explicit, from what it showed;
+// row once that has a rule, else the default (the open declared protocols
+// and the extra protocols the account ticked). Ticking a cell makes the row explicit, from what it showed;
 // "restore default" drops its rule. Selected rows take one protocol set at
 // once ("choose models, set their protocols").
 // The table scrolls sideways under its first columns, like PermissionMatrix.
@@ -107,9 +107,9 @@ const clipped = useScrollClip(scroller, table)
               >
                 <span class="block whitespace-nowrap">{{ labels.protocolName(c.key) }}</span>
                 <span v-if="c.via === 'converted'" class="mt-0.5 flex items-center justify-center gap-1 whitespace-nowrap text-xxs font-normal">
-                  {{ labels.platformLabel(c.platform) }}<ConversionGradeBadge :grade="c.grade" :via="c.hops" size="xs" />
+                  {{ labels.platformLabel(c.platform) }}<ConversionGradeBadge :grade="c.grade" :via="c.target ? [c.key, c.target] : undefined" size="xs" />
                 </span>
-                <span v-else class="mt-0.5 block text-xxs font-normal text-fg-subtle">{{ t(c.via === 'adapted' ? 'accounts.protocols.own.adaptedShort' : 'accounts.protocols.own.native') }}</span>
+                <span v-else class="mt-0.5 block text-xxs font-normal text-fg-subtle">{{ t('accounts.protocols.own.native') }}</span>
               </th>
               <th />
             </tr>

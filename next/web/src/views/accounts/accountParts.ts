@@ -78,7 +78,13 @@ function connectionPart(d: AccountSaveDeps, t: T): TabbedFormPart {
   })
 }
 
-/** The model list and mapping, and the protocols the account opens (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1). */
+/**
+ * The model list and mapping, and the protocols the account opens
+ * (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1). `extra_protocols` is always in
+ * the binding, a new account's too: an account created without the field
+ * opens none, so the ticks the form prefilled would be lost (design #25
+ * §UB.1.4).
+ */
 function modelsPart(d: AccountSaveDeps): TabbedFormPart {
   const { models, protocols } = d
   const protocolError = () => protocols.issues.value.some((i) => i.level === 'error')

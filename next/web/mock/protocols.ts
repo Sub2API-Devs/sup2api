@@ -1,16 +1,15 @@
 // Mock of the protocol binding (docs/DESIGN-2026-11-17-PROTOCOL-BINDING.md):
-// what an account type serves (native, adapted within a platform, converted
-// from another platform, count_tokens estimated locally), what an account and
-// a group serve with their `protocols` / `model_protocols`, and the field
-// errors of the two. The rules, the field paths and the error codes mirror
-// the core's (CONTRACTS §110.3, §110.6, §110.7); model ids are not checked
-// and the grades are made up.
+// what an account type serves (the protocols it declares, those a conversion
+// serves, count_tokens estimated locally), what an account and a group serve
+// with their `protocols` / `extra_protocols` / `model_protocols`, and the
+// field errors of the three. The rules, the field paths and the error codes
+// mirror the core's (CONTRACTS §110.3, §110.6, §110.7); model ids are not
+// checked and the grades are made up.
 //
-// The second half is the conversion model that replaces `adapted` (protocol
-// version 3): an account type declares the protocols it speaks, a converter
-// serves each side of a protocol (the core's, or a plugin's), and an account
-// opens protocols its type does not declare in `extra_protocols`. Both models
-// are answered until the console stops reading `adapted`. The routes are in
+// The second half is the conversion model (protocol version 3): an account
+// type declares the protocols it speaks, a converter serves each side of a
+// protocol (the core's, or a plugin's), and an account opens protocols its
+// type does not declare in `extra_protocols`. The routes are in
 // protocolsApi.ts.
 import type {
   AccountServedProtocol as Served,
@@ -26,20 +25,18 @@ import type {
   SelectableProtocol,
   ServedVia
 } from '../src/api/types'
-import { COUNT_TOKENS_FAMILY, REST, viaOf } from '../src/views/accounts/protocols/protocolBinding'
+import { COUNT_TOKENS_FAMILY, REST } from '../src/views/accounts/protocols/protocolBinding'
 import { activePlatforms, type MockPlatform } from './platforms'
 import { now } from './router'
 
 /** Protocols the core converts between. */
 const TEXT = ['anthropic.messages', 'openai.chat', 'openai.responses', 'gemini.generate', 'gemini.stream_generate']
-const platformOf = (protocol: string) => protocol.split('.')[0]
 
 /**
  * The endpoints of GET /account-types for a type supporting `supports`:
- * `subset` (protocols) narrows what it serves natively, the other text
- * endpoints of its platforms are adapted to the first one it has. Text
- * endpoints of other platforms are converted (Anthropic and Gemini reach each
- * other in two hops, through OpenAI chat), and their count_tokens estimated.
+ * `subset` (protocols) narrows what it declares; the other text endpoints,
+ * of its platforms and of the others, are converted to the first one it
+ * declares, and their count_tokens estimated.
  */
 export function typeEndpoints(supports: string[], subset?: string[]): TypeEndpoint[] {
   const all = activePlatforms().flatMap((p) => p.endpoints.map((e) => ({ method: e.method, path: e.path, protocol: e.protocol, platform: p.id })))
@@ -48,8 +45,7 @@ export function typeEndpoints(supports: string[], subset?: string[]): TypeEndpoi
   const out: TypeEndpoint[] = native.map((e) => ({ ...e, native: true, grade: 'native' }))
   for (const e of all) {
     if (native.includes(e) || !target || !TEXT.includes(e.protocol)) continue
-    const twoHop = !supports.includes(e.platform) && [platformOf(e.protocol), platformOf(target)].sort().join() === 'anthropic,gemini'
-    out.push({ ...e, native: false, grade: supports.includes(e.platform) ? 'good' : twoHop ? 'discouraged' : 'fair', via: twoHop ? [e.protocol, 'openai.chat', target] : [e.protocol, target] })
+    out.push({ ...e, native: false, grade: supports.includes(e.platform) ? 'good' : 'fair', via: [e.protocol, target] })
   }
   const served = new Set(out.map((e) => e.protocol))
   for (const e of all) if (!served.has(e.protocol) && served.has(COUNT_TOKENS_FAMILY[e.protocol])) out.push({ ...e, native: false, grade: 'local' })
@@ -65,13 +61,12 @@ interface Binding {
 }
 type TypeView = { platforms: Array<{ id: string }>; endpoints: TypeEndpoint[]; declared_protocols?: DeclaredProtocol[]; selectable_protocols?: SelectableProtocol[] }
 
-/** The protocols of a type, each once, with how the type serves it. */
+/** The protocols of a type, each once, with how the type serves it: it declares the protocol, or a conversion serves it. */
 function typeProtocols(at: TypeView): Array<TypeEndpoint & { how: ServedVia }> {
-  const declared = new Set(at.platforms.map((p) => p.id))
   const seen = new Set<string>()
   return at.endpoints
     .filter((e) => !seen.has(e.protocol) && !!seen.add(e.protocol))
-    .map((e) => ({ ...e, how: viaOf(e, declared) }))
+    .map((e) => ({ ...e, how: e.native ? 'native' : 'converted' }))
 }
 
 /** The protocols an account can be bound to: no count_tokens, no local estimate. */
@@ -141,11 +136,11 @@ export function protocolFieldErrors(b: Binding, at: TypeView, kept: string[] = [
   const cross = new Set(all.filter((e) => e.how === 'converted').map((e) => e.protocol))
   const out: FieldError[] = []
   const bad = (field: string, code: string, message: string) => out.push({ field, code, message })
-  /** Refuses a protocol an account cannot be bound to; ownOnly also one of another platform. */
+  /** Refuses a protocol an account cannot be bound to; ownOnly also one the type does not declare. */
   const check = (field: string, p: string, ownOnly: boolean) => {
     if (p in COUNT_TOKENS_FAMILY) bad(field, 'invalid', 'a count_tokens protocol is not listed: it follows the generation protocol of its family')
     else if (!all.some((e) => e.protocol === p)) bad(field, 'unsupported', 'the account type does not serve this protocol')
-    else if (ownOnly && cross.has(p)) bad(field, 'cross_platform', 'a protocol of another platform is enabled per model, in model_protocols')
+    else if (ownOnly && cross.has(p)) bad(field, 'cross_platform', 'the account type does not declare this protocol: open it in extra_protocols, or per model in model_protocols')
   }
   ;(b.protocols ?? []).forEach((p, i) => check(`protocols[${i}]`, p, true))
   ;(b.extra_protocols ?? []).forEach((p, i) => {
@@ -267,7 +262,7 @@ export function declaredProtocols(supports: string[], subset?: string[]): Declar
     .map((e) => ({ protocol: e.protocol, endpoint_id: endpointId(e.path), answer: 'passthrough' }))
 }
 
-/** suggested_protocols: what `adapted` used to open, the converting protocols of the type's platforms it does not declare. */
+/** suggested_protocols: the converting protocols of the type's platforms it does not declare. */
 export function suggestedProtocols(supports: string[], subset?: string[]): string[] {
   return subset ? catalog().filter((e) => supports.includes(e.platform.id) && !subset.includes(e.protocol)).map((e) => e.protocol) : []
 }

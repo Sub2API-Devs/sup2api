@@ -3,7 +3,8 @@
 // (add / remove) or replace them; the session cap applies with its window. An
 // account a change would leave as it is gets no request (null). The two
 // protocol fields (DESIGN-2026-11-17-PROTOCOL-BINDING §4) replace the
-// account's own.
+// account's own; the extra protocols of an account are not edited in bulk
+// here.
 import type { Account } from '@/api/types'
 import { sameModelProtocols, sameProtocols, type ProtocolBinding } from './protocols/protocolBinding'
 import { windowOf } from './spmWindow'
@@ -17,8 +18,10 @@ export type BulkFields = Record<NumberField, number | null> & {
   groupMode: GroupMode
   proxy_id: number | null
   auto_disable: boolean
-} & ProtocolBinding
-export type BulkFlags = Record<NumberField | 'groups' | 'proxy' | 'auto_disable' | keyof ProtocolBinding, boolean>
+} & BulkBinding
+/** The protocol fields a bulk edit replaces. */
+type BulkBinding = Pick<ProtocolBinding, 'protocols' | 'model_protocols'>
+export type BulkFlags = Record<NumberField | 'groups' | 'proxy' | 'auto_disable' | keyof BulkBinding, boolean>
 
 /** [min, max] the core accepts (account input validation). */
 export const BULK_LIMITS = {

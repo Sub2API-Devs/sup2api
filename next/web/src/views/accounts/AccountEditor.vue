@@ -44,7 +44,8 @@ import { useAccountSave } from './useAccountSave'
 import { useAutoDisablePolicy } from './useAutoDisablePolicy'
 import { useEditorSections } from './useEditorSections'
 import { useProxyChoice } from './useProxyChoice'
-import { pluginSection, protocolsErrorTexts, splitFieldErrors } from './editorErrors'
+import { extraProtocolsErrorTexts, pluginSection, protocolsErrorTexts, splitFieldErrors } from './editorErrors'
+import ExtraProtocolsField from './protocols/ExtraProtocolsField.vue'
 import ModelProtocolsCard from './protocols/ModelProtocolsCard.vue'
 import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
 import { sameProtocolColumns } from './protocols/protocolBinding'
@@ -115,7 +116,8 @@ const { models, mapping, prefilled, defaultModels, modelsTextMode, syncModelsTex
 const modelLimitOptions = computed(() => (models.value.length ? models.value : [...new Set([...defaultModels.value, ...modelOptions.value])]))
 const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
-// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the own protocols the account opens, the protocols of chosen models.
+// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1): the declared protocols the account opens,
+// the extra ones it opens through a conversion, the protocols of chosen models.
 const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
 const protocolLabels = useProtocolLabels()
 const ownProtocolsTitle = computed(() => {
@@ -123,7 +125,11 @@ const ownProtocolsTitle = computed(() => {
   return names ? t('accounts.protocols.own.titleOf', { platforms: names }) : t('accounts.protocols.own.title')
 })
 const serverProtocolErrors = computed(() => protocolsErrorTexts(errors.value, protocolEdit.protocols.value))
-/** Without a model converted or a protocol adapted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
+const serverExtraErrors = computed(() => extraProtocolsErrorTexts(errors.value))
+const declaredPlatforms = computed(() => (props.accountType?.platforms ?? []).map(p => p.id))
+/** The card of the model rules, shown when the extra protocols card points at it. */
+const rulesCard = ref<HTMLElement>()
+/** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
 const { tabs } = useEditorSections({
@@ -327,6 +333,9 @@ const { save } = useAccountSave({
             <OwnProtocolsField :editor="protocolEdit" :errors="serverProtocolErrors" :disabled="saving" />
             <SAlert tone="neutral" dense class="mt-3">{{ t('accounts.protocols.own.crossHint') }}</SAlert>
           </SCard>
+          <SCard v-if="accountType" :title="t('accounts.protocols.extra.title')" :subtitle="t('accounts.protocols.extra.subtitle')" data-testid="extra-protocols-card">
+            <ExtraProtocolsField :editor="protocolEdit" :errors="serverExtraErrors" :platforms="declaredPlatforms" :disabled="saving" @show-rules="rulesCard?.scrollIntoView({ behavior: 'smooth', block: 'start' })" />
+          </SCard>
           <AccountModelsCard
             :editor="editorModels"
             :editing="editing"
@@ -338,7 +347,9 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <ModelProtocolsCard v-if="accountType" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
+          <div v-if="accountType" ref="rulesCard">
+            <ModelProtocolsCard :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
+          </div>
         </template>
 
         <!-- ============================================================ scheduling and limits -->

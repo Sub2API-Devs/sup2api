@@ -29,7 +29,7 @@ export function useProtocolLabels() {
   /** Name of a column; a conversion is named with its platform ("Anthropic Messages"), which the server's label already has. */
   const columnName = (c: ProtocolColumn) => (c.via === 'converted' && !served.has(c.key) ? `${platforms.label(c.platform)} ${protocolName(c.key)}` : protocolName(c.key))
   /** The protocol a request on the column is sent upstream as. */
-  const targetName = (c: ProtocolColumn) => (c.hops?.length ? protocolName(c.hops[c.hops.length - 1]) : '')
+  const targetName = (c: ProtocolColumn) => (c.target ? protocolName(c.target) : '')
   /** A model id, or "other models" for the catch-all entry. */
   const modelName = (m: string) => (m === REST ? t('accounts.protocols.rules.rest') : m)
   /** Platforms named together ("Anthropic / OpenAI"); `label` names one the catalog lacks. */
