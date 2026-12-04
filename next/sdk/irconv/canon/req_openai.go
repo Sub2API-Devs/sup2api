@@ -346,3 +346,15 @@ func (c *Request) obfuscationParam(o jobject) error {
 	}
 	return err
 }
+
+// openAIImageTypes are the image media types OpenAI accepts.
+var openAIImageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
+
+// openAIImage reports an image URL OpenAI can take: an http(s) URL (the
+// upstream checks what it downloads) or a data URL of an accepted type.
+func openAIImage(url string) bool {
+	if mime, _, ok := parseDataURL(url); ok {
+		return openAIImageTypes[strings.ToLower(mime)]
+	}
+	return true
+}

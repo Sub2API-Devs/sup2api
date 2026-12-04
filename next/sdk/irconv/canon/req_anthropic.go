@@ -170,6 +170,11 @@ func (b *anthropicBuilder) blocks(m Message) []aBlock {
 	var out []aBlock
 	for _, p := range m.Parts {
 		b.dropCache(p)
+		if m.Role == RoleAssistant && (p.Kind == PartImage || p.Kind == PartFile) {
+			// An assistant message holds no image or document.
+			b.l.add(partLossCategory(p), p.Path)
+			continue
+		}
 		if o := b.block(p); o != nil {
 			out = append(out, aBlock{o: o, path: p.Path})
 		}
@@ -462,8 +467,9 @@ func (b *anthropicBuilder) thinking(msgs []aMsg, out jobject) bool {
 }
 
 // budget returns the thinking budget the client's reasoning effort asks
-// for, 0 for none. A budget that does not fit the client's output limit is
-// cut to it; below Anthropic's minimum thinking is off (a reasoning loss).
+// for, 0 for none. Thinking counts against the client's output limit: the
+// budget takes three quarters of it at most, leaving the rest for the
+// answer; below Anthropic's minimum thinking is off (a reasoning loss).
 func (b *anthropicBuilder) budget() int64 {
 	r := b.c.Reasoning
 	if r == nil || r.Effort == "none" {
@@ -471,7 +477,7 @@ func (b *anthropicBuilder) budget() int64 {
 	}
 	budget, ok := effortBudget[r.Effort]
 	if ok && b.c.MaxTokens > 0 {
-		budget = min(budget, b.c.MaxTokens-1)
+		budget = min(budget, b.c.MaxTokens*3/4)
 	}
 	if !ok || budget < claudeMinThinking {
 		b.l.add(LossReasoning, r.Path)
