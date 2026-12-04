@@ -23,9 +23,9 @@ import (
 //   - converter_reverted: a side went back to its owner (Reconcile);
 //   - converter_unhealthy: a plugin's converter keeps failing
 //     (NoteUnhealthy), once a day for a converter; or a node does not
-//     serve the converter of an enabled plugin an administrator chose, so
-//     the owner's stands in there (NoteAbsent), once a day for a protocol
-//     and node.
+//     convert with the converter of an enabled plugin an administrator
+//     chose, so the owner's stands in there (NoteAbsent), once a day for
+//     a protocol and node.
 //
 // They go to the users holding plugin:manage over every channel that takes
 // e-mail addresses; with no such channel or no such user, or when they
@@ -117,19 +117,34 @@ func (s *Service) NoteUnhealthy(ctx context.Context, p convert.Provider, failure
 	return true
 }
 
-// NoteAbsent tells the administrators that this node does not serve the
-// inbound converter of protocol they chose of plugin, which is enabled:
-// the node has not loaded the plugin or its process died, and the owner's
-// converter stands in there meanwhile.
-func (s *Service) NoteAbsent(ctx context.Context, protocol, plugin string) {
+// absentWhy says, in English and Chinese, why a node does not convert
+// with the converter chosen: by the convert.Fallback* of the side.
+var absentWhy = map[string][2]string{
+	convert.FallbackNotLoaded: {"the plugin is not loaded there, or its process died",
+		"插件没有加载，或进程已退出"},
+	convert.FallbackDuplicate: {"the plugin gives the inbound converter of this protocol twice, so neither counts",
+		"插件重复提供了这个协议的入站转换器，两份都不算"},
+	convert.FallbackRejected: {"the plugin speaks an IR version the core cannot call (" + ReasonIRVersion + ")",
+		"插件的 IR 版本与核心不兼容（" + ReasonIRVersion + "）"},
+}
+
+// NoteAbsent tells the administrators that this node does not convert
+// with the inbound converter of protocol they chose of plugin, which is
+// enabled, and that the owner's stands in there meanwhile. why is the
+// convert.Fallback* of the side.
+func (s *Service) NoteAbsent(ctx context.Context, protocol, plugin, why string) {
 	node := cmp.Or(s.d.Node, "-")
+	text, ok := absentWhy[why]
+	if !ok {
+		text = absentWhy[convert.FallbackNotLoaded]
+	}
 	s.announce(ctx, core.Notification{
 		Kind: core.NotificationKindConverterUnhealthy, Severity: core.SeverityWarning,
-		Subject: fmt.Sprintf("Converter of %s by plugin %s is not running on node %s / 节点 %s 上插件 %s 的 %s 转换器没有运行", protocol, plugin, node, node, plugin, protocol),
-		Body: fmt.Sprintf("Plugin %s was chosen to parse %s and is enabled, but node %s does not serve its converter (the plugin is not loaded there, or its process died). "+
+		Subject: fmt.Sprintf("Converter of %s by plugin %s is not in effect on node %s / 节点 %s 上插件 %s 的 %s 转换器没有生效", protocol, plugin, node, node, plugin, protocol),
+		Body: fmt.Sprintf("Plugin %s was chosen to parse %s and is enabled, but node %s does not convert with it: %s (%s). "+
 			"The protocol owner's converter is used on that node meanwhile.\n\n"+
-			"插件 %s 被选为 %s 的入站转换器并且已启用，但节点 %s 上没有它的转换器（插件没有加载，或进程已退出）。这个节点暂时改用协议所有者的转换器。\n",
-			plugin, protocol, node, plugin, protocol, node),
+			"插件 %s 被选为 %s 的入站转换器并且已启用，但节点 %s 上没有用它转换：%s（%s）。这个节点暂时改用协议所有者的转换器。\n",
+			plugin, protocol, node, text[0], why, plugin, protocol, node, text[1], why),
 		DedupeKey:     strings.Join([]string{core.NotificationKindConverterUnhealthy, "absent", node, protocol}, ":"),
 		DedupeSeconds: unhealthyEvery,
 	})

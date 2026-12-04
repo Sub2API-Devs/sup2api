@@ -191,7 +191,7 @@ func (s *Service) selection(ctx context.Context, extra *pluginRow) (sel convert.
 	if extra != nil {
 		all = append(slices.Clone(rows), *extra)
 	}
-	sel = convert.Selection{Units: convert.Builtin(), Owner: ownerOf(all.owners()), Choices: rows.choices(choices)}
+	sel = convert.Selection{Units: convert.Builtin(), Owner: ownerOf(all.owners()), Choices: rows.choices(choices), Rejected: s.live.Load().refused}
 	for _, p := range rows {
 		for _, d := range p.declaredConverters() {
 			reason := s.refused(p.Key)
