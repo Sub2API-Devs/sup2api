@@ -35,10 +35,14 @@ import (
 //	want.response_losses.json response losses of the reply and the stream together
 //
 // case.json "upstream" paths are relative to the case directory or to
-// testdata ("recorded/anthropic.messages/tools.stream.sse"). Upstream files
+// the SDK's testdata ("recorded/anthropic.messages/tools.stream.sse"). Upstream files
 // in the case directory are always used. go test -run TestGolden -update
 // rewrites the want.* files (normalized: hex ids of 32 or more digits and
 // created timestamps); review them before committing.
+
+// sdkTestdata holds the recorded upstream replies ("recorded/..."), next to
+// the protocol units that read them.
+const sdkTestdata = "../../../../sdk/irconv/canon/testdata"
 
 var update = flag.Bool("update", false, "rewrite the want files of golden samples and IR snapshots")
 
@@ -158,7 +162,7 @@ func (gc goldenSpec) upstreams(t *testing.T, dir string) []string {
 	for _, ref := range refs {
 		p := filepath.Join(dir, ref)
 		if _, err := os.Stat(p); err != nil {
-			p = filepath.Join("testdata", ref)
+			p = filepath.Join(sdkTestdata, ref)
 		}
 		out = append(out, p)
 	}
