@@ -1,0 +1,58 @@
+{
+  "apiVersion": 1,
+  "key": "talk",
+  "name": { "en": "Talk (e2e)", "zh": "Talk（e2e）" },
+  "description": {
+    "en": "Test plugin of the e2e suite: a plugin that is nothing but a converter. It declares the talk platform with one endpoint, POST /talk/v1/say, and converts its protocol to and from the IR, so that accounts of any protocol with a converter can serve it.",
+    "zh": "e2e 测试插件：纯转换器插件。声明 talk 平台和一个端点 POST /talk/v1/say，并提供该协议与 IR 之间的转换，任何有转换器的协议的账号都能服务它。"
+  },
+  "version": "1.0.0",
+  "publisher": "sub2api",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.2.0 <0.3.0",
+  "capabilities": [
+    { "id": "platform.converter.v1" }
+  ],
+  "platforms": [
+    {
+      "id": "talk",
+      "label": { "en": "Talk", "zh": "Talk" },
+      "usage": { "semantics": "inclusive" },
+      "endpoints": [
+        {
+          "id": "say",
+          "method": "POST",
+          "path": "/talk/v1/say",
+          "protocol": "talk.say",
+          "kind": "proxy",
+          "auth": { "headers": ["authorization"] },
+          "request": { "modelPath": "model", "streamPath": "stream" },
+          "response": { "stream": "sse", "nonStream": "json" },
+          "errorFormat": "openai",
+          "billing": "usage",
+          "usage": {
+            "semantics": "inclusive",
+            "sse": [{ "event": "", "map": { "input_tokens": "used.in", "output_tokens": "used.out" } }],
+            "json": { "map": { "model": "model", "input_tokens": "used.in", "output_tokens": "used.out" } }
+          },
+          "billingTypes": ["per_token", "per_request", "expression"]
+        }
+      ]
+    }
+  ],
+  "converters": [
+    { "protocol": "talk.say", "inbound": true, "outbound": true }
+  ],
+  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 32, "maxOpenFiles": 64 },
+  "hostPermissions": [
+    {
+      "id": "platform.register",
+      "reason": { "en": "Register the talk platform", "zh": "注册 talk 平台" }
+    },
+    {
+      "id": "gateway.endpoint",
+      "reason": { "en": "Serve the talk protocol at POST /talk/v1/say", "zh": "在 POST /talk/v1/say 上提供 talk 协议" }
+    }
+  ]
+}
