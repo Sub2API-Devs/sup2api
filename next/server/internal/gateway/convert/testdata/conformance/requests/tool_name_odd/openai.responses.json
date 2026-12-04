@@ -1,0 +1,81 @@
+{
+  "model": "client-model",
+  "input": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Weather in Paris, then the local time."
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_w1",
+      "name": "1st_weather",
+      "arguments": "{\"city\":\"Paris\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_w1",
+      "output": "18C, cloudy"
+    },
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "18C. Now the time."
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_t1",
+      "name": "get_time",
+      "arguments": "{\"tz\":\"Europe/Paris\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_t1",
+      "output": "14:05"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "1st_weather",
+      "description": "Current weather",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    },
+    {
+      "type": "function",
+      "name": "get_time",
+      "description": "Current time",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tz": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tz"
+        ]
+      }
+    }
+  ]
+}

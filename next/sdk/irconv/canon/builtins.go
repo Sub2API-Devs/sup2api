@@ -19,6 +19,9 @@ type builtinProtocol struct {
 	// normalize are the rules a conversation is reshaped by before build
 	// (normalize.go).
 	normalize []normalizeRule
+	// audio: the protocol takes audio input (chat input_audio, Gemini
+	// inline data).
+	audio bool
 	// names are the tool names the protocol takes (tool_names.go).
 	names  toolNameRule
 	build  canonBuild
@@ -36,7 +39,7 @@ const apiGemini = "gemini"
 // builtinProtocols are the protocols converted through the IR.
 var builtinProtocols = map[string]*builtinProtocol{
 	ProtocolChat: {
-		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), names: openAIToolNames, build: buildChatRequest,
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), names: openAIToolNames, audio: true, build: buildChatRequest,
 		reader: newChatReader, writer: newChatWriter,
 	},
 	ProtocolResponses: {
@@ -48,11 +51,11 @@ var builtinProtocols = map[string]*builtinProtocol{
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
 	ProtocolGemini: {
-		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, names: geminiToolNames, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 	ProtocolGeminiStream: {
-		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, names: geminiToolNames, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter,
 	},
 }
@@ -87,6 +90,9 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	var l losses
 	req = req.clone()
 	leaveOut(req, &l)
+	if !p.audio {
+		dropAudio(req, &l)
+	}
 	normalize(req, p.normalize, &l)
 	if !slices.ContainsFunc(req.Msgs, func(m Message) bool { return len(m.Parts) > 0 }) {
 		// Everything the client said was left out: an empty conversation
@@ -170,4 +176,22 @@ func Builtin(name string) (Protocol, bool) {
 		u.API = apiGemini
 	}
 	return u, true
+}
+
+// dropAudio takes the audio out of the messages, for a protocol without
+// audio input: before the conversation is checked for being empty.
+func dropAudio(c *Request, l *losses) {
+	for i := range c.Msgs {
+		m := &c.Msgs[i]
+		if !slices.ContainsFunc(m.Parts, audioFile) {
+			continue
+		}
+		m.Parts = slices.DeleteFunc(slices.Clone(m.Parts), func(p Part) bool {
+			if audioFile(p) {
+				l.add(LossOther, p.Path)
+				return true
+			}
+			return false
+		})
+	}
 }

@@ -130,7 +130,14 @@ func readConvertedHead(body io.Reader, probe convert.Reader) (head []byte, s rep
 func (c *call) holdConvertedJSON(ctx context.Context, x *execution, ans *answer, conv convert.Replier) (attemptResult, bool) {
 	raw, err := io.ReadAll(ans.Body)
 	if err != nil {
-		// forward reads the rest and meets the error again.
+		if ctx.Err() == nil {
+			// Cut before anything was written: no reply, the attempt's
+			// upstream failure, for another account to answer.
+			return c.failConverted(ctx, x, ans, &convert.UpstreamError{
+				Message: "upstream reply cut: " + err.Error(), Retryable: true}), true
+		}
+		// The client left: forward reads the rest and meets the error
+		// again.
 		ans.unread(bytes.NewReader(raw))
 		return attemptResult{}, false
 	}
