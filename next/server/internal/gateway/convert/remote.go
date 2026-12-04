@@ -208,9 +208,15 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 	r := out.r
 	wire := irwire.EncodeRequest(req, irwire.Envelope{Version: r.IRVersion, UpstreamModel: opt.UpstreamModel})
 	lost := r.withheld(wire, opt.SignatureBinding)
+	task := wire.GetTask()
 	older, err := irwire.Strip(wire, r.IRVersion)
 	if err != nil {
 		return nil, err
+	}
+	if task != wire.GetTask() {
+		// A plugin of an IR without the request's task (an embedding or a
+		// count for a 1.0 converter) would read it as a conversation.
+		return nil, &RequestError{Cause: fmt.Errorf("the converter of IR %s cannot express a %s request", r.IRVersion, task)}
 	}
 	lost = append(lost, irwire.DecodeLosses(older)...)
 	start := time.Now()
