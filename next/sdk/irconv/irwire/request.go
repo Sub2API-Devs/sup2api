@@ -51,7 +51,7 @@ func EncodeRequest(c *canon.Request, env Envelope) *irv1.Request {
 	}
 	// The params their fields could not hold come first, as the client gave
 	// them before any second value of the same name.
-	w.Ext = append(e.spilled, e.ext...)
+	w.Ext = append(append(e.spilled, e.ext...), e.reply(c.Reply)...)
 	return w
 }
 
@@ -104,7 +104,7 @@ func DecodeRequest(w *irv1.Request) (*canon.Request, Envelope, error) {
 		if err != nil {
 			return nil, env, err
 		}
-		if restoreEffort(c, x, v) {
+		if restoreEffort(c, x, v) || restoreReply(&c.Reply, x, v) {
 			continue
 		}
 		c.Ext = append(c.Ext, canon.Ext{Platform: x.GetFamily(), Param: canon.Param{Name: x.GetKey(), Path: orPath(x.GetSrc(), x.GetKey()), Value: v}})
@@ -331,6 +331,43 @@ func (e *reqEncoder) reasoning(c *canon.Request) *irv1.Reasoning {
 		}
 	}
 	return orNil(w)
+}
+
+// The keys of the Ext the options of the client's reply travel as (the wire
+// format has no field for them): each is there, as true, when the option is
+// set. They come last of the ext.
+const (
+	extIncludeUsage    = "reply.include_usage"
+	extLegacyFunctions = "reply.legacy_functions"
+)
+
+func (e *reqEncoder) reply(o canon.ReplyOptions) []*irv1.Ext {
+	var out []*irv1.Ext
+	for _, opt := range []struct {
+		key string
+		set bool
+	}{{extIncludeUsage, o.IncludeUsage}, {extLegacyFunctions, o.LegacyFunctions}} {
+		if opt.set {
+			out = append(out, e.asExt(canon.Param{Name: opt.key, Value: true}))
+		}
+	}
+	return out
+}
+
+// restoreReply puts a reply option back; false when x is not one.
+func restoreReply(o *canon.ReplyOptions, x *irv1.Ext, v any) bool {
+	if v != true {
+		return false
+	}
+	switch x.GetKey() {
+	case extIncludeUsage:
+		o.IncludeUsage = true
+	case extLegacyFunctions:
+		o.LegacyFunctions = true
+	default:
+		return false
+	}
+	return true
 }
 
 // extReasoningEffort is the key of the Ext an effort the enum does not name
