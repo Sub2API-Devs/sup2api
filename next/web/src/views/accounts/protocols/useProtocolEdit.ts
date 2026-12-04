@@ -1,40 +1,53 @@
 // State of the protocol cards of the account editor and of the bulk edit
-// (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the own protocols the account
-// opens (all / chosen), the protocols of chosen models, and the JSON view of
-// both. The rules and checks themselves are in protocolBinding.
+// (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1.3): the declared
+// protocols the account opens (all / chosen), the extra protocols it opens
+// through a conversion, the protocols of chosen models, and the JSON view of
+// the three. The rules and checks themselves are in protocolBinding.
 import { computed, ref, watch } from 'vue'
 import { useViewport } from '@sub2api/ui'
 import type { Account, AccountType } from '@/api/types'
 import {
   bindingIssues, bindingJSON, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, parseBinding, protocolColumns,
-  rulesByModel, toggleColumn, type BindingProblem, type ModelRules, type ProtocolBinding, type ProtocolColumn
+  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type BindingProblem, type ModelRules, type ProtocolBinding, type ProtocolColumn
 } from './protocolBinding'
+import { learnProtocolLabels } from './protocolLabels'
 
 export type ProtocolMode = 'all' | 'custom'
 export type RulesView = 'matrix' | 'list' | 'json'
 
 /**
- * @param accountType the type whose endpoints give the protocol columns
+ * @param accountType the type whose declared and selectable protocols give the columns
  * @param models the account's model list: the rows of the matrix
  */
 export function useProtocolEdit(accountType: () => AccountType | null | undefined, models: () => readonly string[] = () => []) {
   const viewport = useViewport()
   const columns = computed(() => protocolColumns(accountType()))
+  // The names the server gives the protocols a conversion serves (a plugin's protocol has no other).
+  watch(accountType, at => learnProtocolLabels(at?.selectable_protocols), { immediate: true })
 
   const mode = ref<ProtocolMode>('all')
   /** The own protocols ticked under "chosen"; kept while the mode is "all", null until it was ever chosen. */
   const chosen = ref<string[] | null>(null)
   const rules = ref<ModelRules>({})
+  /** The extra protocols ticked: for every model without a rule. */
+  const extra = ref<string[]>([])
+  /** How many of them a new account was given because the plugin suggests them; 0 for a saved account. */
+  const prefilled = ref(0)
 
   const protocols = computed(() => (mode.value === 'all' ? null : (chosen.value ?? [])))
-  const defaults = computed(() => defaultProtocols(columns.value, protocols.value))
+  const defaults = computed(() => defaultProtocols(columns.value, protocols.value, extra.value))
   /** Nothing is checked (or saved) for an account whose type is gone: its protocols are unknown. */
-  const issues = computed(() => (accountType() ? bindingIssues(protocols.value, rules.value, columns.value) : []))
-  const summary = computed(() => bindingSummary(protocols.value, rules.value, columns.value))
-  const conversionUsed = computed(() => conversionInUse(protocols.value, rules.value, columns.value))
+  const issues = computed(() => (accountType() ? bindingIssues(protocols.value, rules.value, columns.value, extra.value) : []))
+  const summary = computed(() => bindingSummary(protocols.value, rules.value, columns.value, extra.value))
+  const conversionUsed = computed(() => conversionInUse(rules.value, columns.value, extra.value))
+  const suggested = computed(() => suggestedExtras(accountType()))
+  /** Ticked, but no conversion serves them now. */
+  const staleExtra = computed(() => staleExtras(extra.value, columns.value))
+  /** Whether the ticks differ from what the plugin suggests (stale ones aside: resetting drops them). */
+  const extraDiffers = computed(() => !sameProtocols(extra.value, suggested.value))
 
-  /** The two account fields as they are saved. */
-  const binding = (): ProtocolBinding => ({ protocols: protocols.value && [...protocols.value], model_protocols: modelProtocolRules(rules.value, columns.value) })
+  /** The three account fields as they are saved. */
+  const binding = (): ProtocolBinding => ({ protocols: protocols.value && [...protocols.value], extra_protocols: [...extra.value], model_protocols: modelProtocolRules(rules.value, columns.value) })
 
   // ---------------------------------------------------------------- views of the model rules
 
@@ -47,6 +60,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   function apply(b: ProtocolBinding) {
     mode.value = b.protocols === null ? 'all' : 'custom'
     if (b.protocols !== null) chosen.value = [...b.protocols]
+    extra.value = [...b.extra_protocols]
     rules.value = rulesByModel(b.model_protocols)
   }
 
@@ -65,20 +79,26 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     view.value = next
   }
 
-  // The JSON view holds both fields: what the own-protocols card changes while it is open is written into its text
+  // The JSON view holds the three fields: what the protocol cards above it change while it is open is written into its text
   // (a text that parsed is rewritten in the saved form). A text that did not parse is kept for the user to correct,
   // and replaces the state once it does.
-  watch([protocols, rules], () => view.value === 'json' && !textProblem.value && (text.value = bindingJSON(binding())), { flush: 'sync' })
+  watch([protocols, extra, rules], () => view.value === 'json' && !textProblem.value && (text.value = bindingJSON(binding())), { flush: 'sync' })
 
   /** Commits the JSON view before a save; false when its text is invalid. */
   const commitPending = () => view.value !== 'json' || syncText()
 
   // ---------------------------------------------------------------- load and edit
 
-  /** Loads an account's fields (or the defaults of a new one). */
-  function setSaved(a?: Pick<Account, 'protocols' | 'model_protocols'> | null) {
+  /**
+   * Loads an account's fields, or the defaults of a new one: every declared
+   * protocol, and the extra ones the plugin suggests. The suggestion is the
+   * form's alone (an account created without the field opens none), and is
+   * never applied to a saved account.
+   */
+  function setSaved(a?: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null) {
     chosen.value = null
-    apply({ protocols: a?.protocols ?? null, model_protocols: a?.model_protocols ?? [] })
+    prefilled.value = a ? 0 : suggested.value.length
+    apply({ protocols: a?.protocols ?? null, extra_protocols: a ? (a.extra_protocols ?? []) : suggested.value, model_protocols: a?.model_protocols ?? [] })
     textProblem.value = null
     view.value = defaultView()
   }
@@ -98,9 +118,22 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     if (mode.value === 'custom') chosen.value = (chosen.value ?? []).filter(id => id !== protocol)
   }
 
+  function toggleExtra(c: ProtocolColumn) {
+    extra.value = toggleColumn(extra.value, c)
+  }
+
+  /** Drops a ticked id no conversion serves now (it has no row to untick). */
+  function removeExtra(protocol: string) {
+    extra.value = extra.value.filter(id => id !== protocol)
+  }
+
+  function resetExtraToSuggested() {
+    extra.value = [...suggested.value]
+  }
+
   return {
-    columns, mode, protocols, rules, defaults, issues, summary, conversionUsed, view, text, textProblem,
-    binding, setSaved, setMode, toggleOwn, removeOwn, setView, syncText, commitPending
+    columns, mode, protocols, extra, prefilled, staleExtra, extraDiffers, rules, defaults, issues, summary, conversionUsed, view, text, textProblem,
+    binding, setSaved, setMode, toggleOwn, removeOwn, toggleExtra, removeExtra, resetExtraToSuggested, setView, syncText, commitPending
   }
 }
 

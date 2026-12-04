@@ -170,32 +170,47 @@ export default {
       gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents' }
     },
     own: {
-      title: '本平台协议', titleOf: '本平台协议（{platforms}）', subtitle: '这个账号接哪些协议的请求',
+      title: '声明协议', titleOf: '声明协议（{platforms}）', subtitle: '账号类型直接支持的协议里，这个账号接哪些',
       all: '全部', custom: '指定', modeHint: '“全部”包括账号类型以后新增的协议；“指定”只开放勾选的协议',
-      native: '原生', adapted: '适配 → {target}', adaptedShort: '适配',
-      closed: '已指定：有 {n} 个本平台协议未开放。账号类型以后新增的协议也不会自动开放。',
-      crossHint: '其他平台的协议默认不提供。需要协议转换时，在下面“模型的协议限定”里选中模型、勾上对应的转换协议。',
-      none: '此账号类型当前没有可服务的本平台协议。',
-      unknown: '以下协议不是此账号类型的本平台协议，保存时会被拒绝，请移除：'
+      native: '原生',
+      closed: '已指定：有 {n} 个声明协议未开放。账号类型以后新增的协议也不会自动开放。',
+      crossHint: '账号类型不直接支持的协议默认不提供。要开放，在下面“额外开放协议”里勾选；只想对个别模型开放，用“模型的协议限定”。',
+      none: '此账号类型当前没有声明任何协议。',
+      unknown: '以下协议不是此账号类型声明的协议，保存时会被拒绝，请移除：'
+    },
+    extra: {
+      title: '额外开放协议', subtitle: '这个账号类型不直接支持、要经协议转换才能服务的协议。勾选后对账号的所有模型生效',
+      sameFamily: '同平台', otherFamily: '其他平台',
+      target: '→ {target}', suggested: '插件建议', thirdParty: '第三方',
+      prefilled: '已按插件建议预先勾选 {n} 项，可以修改',
+      builtin: '内置', converterBuiltin: '转换器：内置', converter: '转换器：', inbound: '入站', outbound: '出站',
+      lossy: '有损：{hint}', lossyMore: '还有 {n} 条',
+      resetSuggested: '恢复插件建议值',
+      none: '这个账号类型目前没有可以经转换开放的协议。安装提供转换器的插件后会出现在这里。',
+      stale: '已勾选但当前没有可用的转换器（转换器恢复后会自动生效）：',
+      overriddenAll: '“其余模型”规则已经限定了协议，这里的勾选对所有模型都不起作用。', showRules: '查看模型的协议限定',
+      overriddenSome: '有 {n} 个模型另有协议限定，它们不受这里的勾选影响。',
+      lossPolicyHint: '转换有损时怎么处理，在“高级 › 转换损失策略”里设置。',
+      errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     rules: {
       title: '模型的协议限定', subtitle: '选中模型，指定它在哪些协议下提供',
       views: { matrix: '矩阵', list: '列表', json: 'JSON' },
       model: '模型', rest: '其余模型', restHint: '没有单独列出的全部模型',
-      groupOwn: '本平台（{platforms}）', groupCross: '协议转换（默认不提供）',
+      groupOwn: '声明协议（{platforms}）', groupCross: '经转换',
       default: '默认', followsRest: '跟随其余模型', reset: '恢复默认', resetAll: '全部恢复默认',
       selectAll: '选择全部模型', selectModel: '选择 {model}', cell: '{model} · {protocol}',
       selected: '已选 {n} 个模型', assign: '指定协议：', apply: '应用到选中的模型', clearSelection: '取消选择',
       conversionChip: '{name} · 转换',
-      legendDefault: '浅色 = 默认：不限定，按客户的协议原样转发，不做协议转换', legendExplicit: '深色 = 已指定：只在勾选的协议下提供',
+      legendDefault: '浅色 = 默认：不限定，在账号开放的声明协议和勾选的额外协议下提供', legendExplicit: '深色 = 已指定：只在勾选的协议下提供',
       legendFollowsRest: '浅色 = 未单独指定：跟随“其余模型”一行，只在它勾选的协议下提供',
-      empty: '没有限定：所有模型在账号开放的本平台协议下提供，不做协议转换。',
+      empty: '没有限定：所有模型在账号开放的声明协议和勾选的额外协议下提供。',
       models: '模型', protocols: '提供的协议', removeEntry: '删除这一组（恢复默认）',
       add: '新增一组', addPlaceholder: '选择或输入模型，回车新建一组', addRest: '为“其余模型”指定协议',
-      jsonHint: '可直接编辑或粘贴。protocols 为 null 表示本平台协议全部开放；"*" 表示其余模型。Gemini 的流式和非流式是两个协议 id，界面上合成一列。',
+      jsonHint: '可直接编辑或粘贴。protocols 为 null 表示声明协议全部开放；extra_protocols 是额外开放的协议；"*" 表示其余模型。Gemini 的流式和非流式是两个协议 id，界面上合成一列。',
       jsonProblems: {
         json: 'JSON 格式错误',
-        shape: '需要一个对象：protocols 为 null 或协议数组，model_protocols 为数组，每项含非空的 models 数组和 protocols 数组',
+        shape: '需要一个对象：protocols 为 null 或协议数组，extra_protocols 为协议数组，model_protocols 为数组，每项含非空的 models 数组和 protocols 数组',
         star: '"*" 只能单独成一条',
         duplicate: '模型重复：{model}'
       },
@@ -206,24 +221,36 @@ export default {
       no_protocol: '账号没有开放任何协议。要停用账号请用“参与调度”开关。',
       closed_protocol: '{model} 指定了账号未开放的协议 {protocol}，这一项不生效。',
       unknown_protocol: '{model} 指定了此账号类型不能服务的协议 {protocol}，保存时会被拒绝。',
-      rest_conversion: '“其余模型”开了协议转换：所有没有单独列出的模型都会接受转换，上游不认识的模型名可能触发故障策略。建议只给有映射的模型开。',
-      two_hop: '{model} → {protocol}：要经过两次转换，质量较差。'
+      rest_conversion: '“其余模型”开了协议转换：所有没有单独列出的模型都会接受转换，上游不认识的模型名可能触发故障策略。建议只给有映射的模型开。'
     },
-    summary: { open: '协议 {open}/{total}', limited: '限定 {n} 个模型', converting: '转换 {n} 个', noConversion: '不转换' },
-    conversionOff: '未开启协议转换：没有模型开了转换，也没有开放需要适配的协议',
+    summary: { open: '声明协议 {open}/{total}', extra: '额外开放 {n}', limited: '限定 {n} 个模型' },
+    conversionOff: '未开启协议转换：没有勾选额外开放协议，也没有模型开了转换',
     marks: {
       partial: '部分 {open}/{total}', converted: '转',
-      own: '{platform}：{protocols}', ownAll: '{platform}：全部本平台协议（{protocols}）', ownNone: '{platform}：本平台协议均未开放',
-      adapted: '{name}（适配）',
-      conversion: '{platform} {protocols}（经转换）：{n} 个模型 {models}'
+      own: '{platform}：{protocols}', ownAll: '{platform}：全部声明协议（{protocols}）', ownNone: '{platform}：声明协议均未开放',
+      conversionAll: '{platform} {protocols}（经转换）：全部模型',
+      conversion: '{platform} {protocols}（经转换）：{n} 个模型 {models}',
+      stale: '有已勾选的协议当前没有可用转换器：{protocols}'
+    },
+    extraState: {
+      stale: '无可用转换器',
+      staleList: '已勾选但当前没有可用的转换器：{protocols}。转换器恢复后会自动恢复开放。',
+      coveredList: '已勾选但被模型的协议限定盖住，目前不对任何模型开放：{protocols}'
     },
     served: {
       closed: '未开放',
-      models: '{n} 个模型：{models}', needsModel: '需在账号上为模型开启'
+      models: '{n} 个模型：{models}', needsModel: '需在账号上为模型开启',
+      source: { extra: '账号勾选', model_rule: '模型规则' },
+      providers: '转换器：{names}', inbound: '入站 {name}', outbound: '出站 {name}',
+      overridden: '{n} 个模型另有限定'
     },
     bulk: {
-      own: '本平台协议', rules: '模型的协议限定',
+      own: '声明协议', rules: '模型的协议限定',
       replaceHint: '替换各账号现有的设置',
+      extra: '额外开放协议', extraModeLabel: '额外开放协议修改方式',
+      extraModeHint: { replace: '各账号的额外开放协议改为所选的（不选即一个都不开）', add: '在各账号原有的勾选上追加所选的', remove: '从各账号移除所选的协议，其余保留' },
+      extraNone: '此账号类型目前没有可以经转换开放的协议。',
+      extraRules: '所选账号里有 {n} 个另有模型的协议限定，它们的这些模型不受影响。',
       mixedTypes: '所选账号属于不同的账号类型（或类型的插件未启用）：协议随类型而定，只能对同一类型的账号批量修改'
     }
   },

@@ -66,8 +66,9 @@ type PluginSummary struct {
 	Converters         []PluginConverter          `json:"converters"`
 	InactiveConverters int                        `json:"inactive_converters"`
 	AnswerModes        []install.ReviewAnswerMode `json:"answer_modes"`
-	// SDKVersion is the SDK version the plugin's process reports, ""
-	// while the core does not keep it; Advisories the known problems of
+	// SDKVersion is the SDK version the plugin's process reported on the
+	// node answering, "" when it does not run there; Advisories the known
+	// problems of
 	// that version (none are listed yet). Never null.
 	SDKVersion string           `json:"sdk_version"`
 	Advisories []PluginAdvisory `json:"advisories"`

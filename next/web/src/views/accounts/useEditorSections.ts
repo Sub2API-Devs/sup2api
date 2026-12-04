@@ -38,15 +38,15 @@ export interface EditorSectionsDeps {
 /** Summary parts of the shown controls (falsy parts dropped). */
 const shownParts = (controls: ControlViews, parts: Array<[CommonControlName, string | number | false]>) => parts.filter(([n, v]) => v && controls[n].visible).map(([, v]) => v)
 
-/** "Protocols 4/4 · 2 models limited · 1 converted · 2 models · 1 mapping". */
+/** "Declared 1/1 · 3 extra · 2 models limited · 2 models · 1 mapping". */
 function modelsSummary(t: T, d: EditorSectionsDeps): string {
-  const { open, total, limited, converting } = d.protocols.summary.value
+  const { open, total, extra, limited } = d.protocols.summary.value
   const mappings = Object.keys(d.models.mapping.value).length
   const count = d.models.models.value.length
   const protocols = [
     t('accounts.protocols.summary.open', { open, total }),
-    ...(limited ? [t('accounts.protocols.summary.limited', { n: limited })] : []),
-    converting ? t('accounts.protocols.summary.converting', { n: converting }) : t('accounts.protocols.summary.noConversion')
+    ...(extra ? [t('accounts.protocols.summary.extra', { n: extra })] : []),
+    ...(limited ? [t('accounts.protocols.summary.limited', { n: limited })] : [])
   ]
   return [
     ...(d.accountType() ? protocols : []),
