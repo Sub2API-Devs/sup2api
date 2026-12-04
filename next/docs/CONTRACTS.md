@@ -5330,7 +5330,7 @@ node 任务：
 | `core.authz.version_poll` | 30s / 10s | |
 | `core.webui.asset_lease` | 30s / 30s | 登记时先跑一次，`/healthz` 等它 |
 | `core.account.quota_mirror` | 60s / 30s | 镜像预热成功后才登记；插件变更时触发 |
-| `core.converters.health`（#25 T8，§149.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
+| `core.converters.health`（#25 T8，§150.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
 
 不再使用的 Redis 锁：`account:lifecycle-status:sweep`、`account:preparations:sweep`、`audit:plugin-writes`、`events:retention`、`jobs:retention`、`notify:purge`。
 
@@ -10078,7 +10078,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - `active` 是 `{provider, version, state}`，`state` 为 `owner` 或 `replaced`；没有人生效时为 null。候选是 `{provider, version, state:"inactive", reason, can_activate}`。
 - `choice` 是 `{provider, chosen_by, chosen_at}`：有选择记录时 `chosen_by` 是操作人的邮箱；没有时 `provider` 为所有者，另两项为 null。
 - `label`：内置协议用 API 的名字（中英相同），插件协议用"平台名 + 协议 id 去掉平台前缀的部分"。
-- `health` 是应答节点最近 1 小时对生效的插件入站转换器的调用统计（§149.4），核心自己的转换器恒为 0；候选原因另有 `ir_version_mismatch`（§149.1）；`warnings` 的码：`no_inbound_converter`、`owner_gone`、`converter_unhealthy`、`stale_accounts`。
+- `health` 是应答节点最近 1 小时对生效的插件入站转换器的调用统计（§150.4），核心自己的转换器恒为 0；候选原因另有 `ir_version_mismatch`（§150.1）；`warnings` 的码：`no_inbound_converter`、`owner_gone`、`converter_unhealthy`、`stale_accounts`。
 
 `PUT …/converters/inbound`：
 - 协议没有入站侧的转换器 → 404。
@@ -10121,7 +10121,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 ### 148.5 插件列表与详情
 
-`GET /plugins`、`GET /plugins/:key` 每个插件新增：`converters[{protocol, side, state, reason, owner, active_provider}]`（当前版本声明的每一侧）、`inactive_converters`、`answer_modes`（同预检）、`sdk_version`、`advisories[]`。`sdk_version` 是应答节点上插件进程握手时报告的 SDK 版本（插件没在该节点运行时为空串，§149.5）；`advisories` 目前恒为空数组。
+`GET /plugins`、`GET /plugins/:key` 每个插件新增：`converters[{protocol, side, state, reason, owner, active_provider}]`（当前版本声明的每一侧）、`inactive_converters`、`answer_modes`（同预检）、`sdk_version`、`advisories[]`。`sdk_version` 是应答节点上插件进程握手时报告的 SDK 版本（插件没在该节点运行时为空串，§150.5）；`advisories` 目前恒为空数组。
 
 ### 148.6 测试
 
