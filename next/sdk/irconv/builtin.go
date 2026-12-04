@@ -76,6 +76,14 @@ func (in inbound) NewWriter(_ *Context, open WriteOpen) (Writer, error) {
 		}
 		o.Request = req
 	}
+	if open.ClientModel != "" {
+		// The model the reply names, also for a writer opened without the
+		// request (a converter served to the host).
+		if o.Request == nil {
+			o.Request = &canon.Request{}
+		}
+		o.Request.Model = open.ClientModel
+	}
 	w, err := in.side.NewWriter(o)
 	if err != nil {
 		return nil, err
@@ -93,6 +101,7 @@ func (out outbound) Build(ctx *Context, req *irv1.Request, opt BuildOptions) (*B
 	}
 	built, err := out.side.Build(ctx, c, canon.BuildOptions{
 		EndpointID: ctx.EndpointID, UpstreamModel: env.UpstreamModel, NoSignatureReplay: opt.NoSignatureReplay,
+		Fetch: canon.MediaFetcher(opt.Fetch), ClaudeDefaultMaxTokens: opt.DefaultMaxTokens,
 	})
 	if err != nil {
 		return nil, wireError(err)
@@ -127,6 +136,18 @@ func (r *reader) Close() ([]*irv1.Event, error) {
 	return r.enc.Encode(ds), wireError(err)
 }
 
+// Losses implements LossReporter.
+func (r *reader) Losses() []*irv1.Loss { return lossesOf(r.r) }
+
+// lossesOf is what a built-in reader or writer reports lost.
+func lossesOf(side any) []*irv1.Loss {
+	lr, ok := side.(canon.LossReporter)
+	if !ok {
+		return nil
+	}
+	return irwire.EncodeLosses(lr.Losses())
+}
+
 type writer struct {
 	w   canon.Writer
 	dec irwire.Decoder
@@ -150,6 +171,9 @@ func (w *writer) Close() ([]byte, error) {
 	out, err := w.w.Close()
 	return out, wireError(err)
 }
+
+// Losses implements LossReporter.
+func (w *writer) Losses() []*irv1.Loss { return lossesOf(w.w) }
 
 // wireError is an error of the built-in units as this package's: the
 // errors of canon are not part of the stable API.
