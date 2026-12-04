@@ -47,6 +47,32 @@ func (d *declared) platformOf(protocol string) *manifest.Platform {
 	return nil
 }
 
+// route is how an account of accountType serves protocol: the type's entry
+// for the protocol's platform, the endpoint speaking the protocol and its
+// platform; nils when the manifest has no such route.
+func (d *declared) route(accountType, protocol string) (*manifest.AccountPlatform, *manifest.Endpoint, *manifest.Platform) {
+	pf := d.platformOf(protocol)
+	if pf == nil {
+		return nil, nil, nil
+	}
+	for _, at := range d.m.AccountTypes {
+		if at.ID != accountType {
+			continue
+		}
+		for i, ap := range at.Platforms {
+			if ap.Platform != pf.ID {
+				continue
+			}
+			for j, e := range pf.Endpoints {
+				if e.Protocol == protocol && ap.SupportsEndpoint(e.ID) {
+					return &at.Platforms[i], &pf.Endpoints[j], pf
+				}
+			}
+		}
+	}
+	return nil, nil, nil
+}
+
 // clientHeaders are the client headers the core hands over with a request
 // of protocol on an account of accountType: the passHeaders of the type's
 // entry for the protocol's platform, else the platform's
