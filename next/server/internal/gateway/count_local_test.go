@@ -3,9 +3,14 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/tokenizer"
 )
@@ -78,11 +83,15 @@ func TestEstimateGeminiTokens(t *testing.T) {
 }
 
 func TestCountReply(t *testing.T) {
-	if got := string(countReply("anthropic.count_tokens", 12)); got != `{"input_tokens":12}` {
-		t.Errorf("anthropic %s", got)
-	}
-	if got := string(countReply("gemini.count_tokens", 12)); got != `{"totalTokens":12}` {
-		t.Errorf("gemini %s", got)
+	// The writer of the protocol's inbound side writes it, else the
+	// protocol's own shape.
+	for _, reg := range []*convert.Registry{convert.Default(), convert.NewRegistry()} {
+		if got := string(countReply(context.Background(), reg, "anthropic.count_tokens", 12)); got != `{"input_tokens":12}` {
+			t.Errorf("anthropic %s", got)
+		}
+		if got := string(countReply(context.Background(), reg, "gemini.count_tokens", 12)); got != `{"totalTokens":12}` {
+			t.Errorf("gemini %s", got)
+		}
 	}
 }
 
@@ -116,4 +125,85 @@ func TestLocalCountTokens(t *testing.T) {
 	if r.status != 400 {
 		t.Fatalf("invalid body: %d %s", r.status, r.body)
 	}
+}
+
+// countEnv is newEnv with the built-in converters and an account type of
+// newapi's shape: Anthropic's endpoints, Gemini generation without Gemini's
+// count endpoint.
+func countEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnv(t, func(e *env) {
+		e.conv = convert.Default()
+		at := &e.gen.accountTypes[0].Type
+		at.Platforms = append(slices.Clone(at.Platforms),
+			manifest.AccountPlatform{Platform: manifest.PlatformGemini, Answer: manifest.AnswerPassthrough, Endpoints: []string{"generate_content"}})
+	})
+}
+
+func geminiCount(e *env, body map[string]any) result {
+	e.t.Helper()
+	return e.do("/v1beta/models/"+testModel+":countTokens", body, map[string]string{"x-api-key": "", "x-goog-api-key": testKey})
+}
+
+var geminiCountBody = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello there"}}}}}
+
+// A Gemini count on a type declaring gemini.generate but no
+// gemini.count_tokens (newapi's shape) is served - not 404 - through the
+// conversion to the Anthropic count it declares: native, then converted,
+// then local (§8).
+func TestConvertedCountTokens(t *testing.T) {
+	e := countEnv(t)
+	r := geminiCount(e, geminiCountBody)
+	if r.status != 200 || string(r.body) != `{"totalTokens":42}` {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	rec := e.record()
+	if !rec.Success || rec.UpstreamProtocol != "anthropic.count_tokens" || rec.Conversion == nil || rec.Conversion.Grade != "fair" {
+		t.Fatalf("record %+v conversion %+v", rec, rec.Conversion)
+	}
+	up := e.up.last()
+	if up.path != "/v1/messages/count_tokens" || !gjson.GetBytes(up.body, "messages").IsArray() ||
+		gjson.GetBytes(up.body, "contents").Exists() || gjson.GetBytes(up.body, "max_tokens").Exists() ||
+		gjson.GetBytes(up.body, "model").String() != testModel {
+		t.Fatalf("upstream %s %s", up.path, up.body)
+	}
+}
+
+// The converted count falls back to the local estimate when the upstream
+// count fails or the account's loss policy refuses the conversion: the
+// client gets a count, not an error, and the record names the local route.
+func TestConvertedCountTokensFallsBack(t *testing.T) {
+	estimate := fmt.Sprintf(`{"totalTokens":%d}`, tokens(t, "user", "hello there"))
+	local := func(e *env, r result, sent int) {
+		t.Helper()
+		if r.status != 200 || string(r.body) != estimate {
+			t.Fatalf("%d %s, want %s", r.status, r.body, estimate)
+		}
+		rec := e.record()
+		if !rec.Success || rec.StatusCode != 200 || rec.UpstreamProtocol != upstreamLocal || rec.Attempts != 1 ||
+			rec.Conversion == nil || rec.Conversion.Grade != "local" {
+			t.Fatalf("record %+v conversion %+v", rec, rec.Conversion)
+		}
+		if n := len(e.up.keys()); n != sent {
+			t.Fatalf("%d upstream calls, want %d", n, sent)
+		}
+	}
+	t.Run("upstream failed", func(t *testing.T) {
+		e := countEnv(t)
+		for _, key := range []string{"acc-1", "acc-2", "acc-3"} {
+			e.up.set(key, &upstreamRule{status: 500})
+		}
+		local(e, geminiCount(e, geminiCountBody), 1)
+		// Answered by the upstream with an error status the plugin
+		// returns to the client, alike.
+		e.up.set("acc-1", &upstreamRule{status: 400})
+		local(e, geminiCount(e, geminiCountBody), 2)
+	})
+	t.Run("losses refused", func(t *testing.T) {
+		e := countEnv(t)
+		e.auth.keys[testKey].Group.ConversionLossPolicy = core.LossPolicyStrict
+		body := map[string]any{"contents": geminiCountBody["contents"],
+			"safetySettings": []any{map[string]any{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}}}
+		local(e, geminiCount(e, body), 0)
+	})
 }
