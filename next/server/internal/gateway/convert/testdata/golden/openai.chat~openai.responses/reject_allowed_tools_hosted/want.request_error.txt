@@ -1,0 +1,1 @@
+unsupported_conversion: tool_choice.allowed_tools.tools[0].type: only function and custom tools are converted

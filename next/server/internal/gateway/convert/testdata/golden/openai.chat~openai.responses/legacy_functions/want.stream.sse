@@ -1,0 +1,12 @@
+data: {"choices":[{"delta":{"content":"","refusal":null,"role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"","model":"","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"function_call":{"arguments":"","name":"get"}},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"","model":"","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"function_call":{"arguments":"{\"q\":"}},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"","model":"","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"function_call":{"arguments":"1}"}},"finish_reason":null,"index":0,"logprobs":null}],"created":0,"id":"","model":"","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{},"finish_reason":"function_call","index":0,"logprobs":null}],"created":0,"id":"","model":"","object":"chat.completion.chunk"}
+
+data: [DONE]
+

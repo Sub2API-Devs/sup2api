@@ -1,0 +1,1 @@
+unsupported_conversion: response.output[1]: legacy function calling returns one function call

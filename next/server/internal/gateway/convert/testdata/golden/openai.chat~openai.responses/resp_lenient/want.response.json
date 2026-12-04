@@ -1,0 +1,57 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "annotations": [
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "end_index": 5,
+              "start_index": 0,
+              "title": "A",
+              "url": "https://a"
+            }
+          },
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "end_index": 11,
+              "start_index": 6,
+              "title": "B",
+              "url": "https://b"
+            }
+          },
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "end_index": 12,
+              "start_index": 11,
+              "title": "C",
+              "url": "https://c"
+            }
+          }
+        ],
+        "content": "Héllo world!",
+        "refusal": null,
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "custom": {
+              "input": "ls",
+              "name": "shell"
+            },
+            "id": "call_c",
+            "type": "custom"
+          }
+        ]
+      }
+    }
+  ],
+  "created": 0,
+  "id": "r",
+  "model": "",
+  "object": "chat.completion"
+}
