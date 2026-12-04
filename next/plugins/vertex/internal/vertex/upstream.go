@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -133,8 +134,49 @@ func (p *Plugin) request(acc *pluginv1.Account, version, model, action string) (
 	return upstreamRequest{url: address, model: id, auth: auth}, err
 }
 
+// countWrappers are the members a Gemini API countTokens body wraps its
+// generation request in (camelCase or snake_case).
+var countWrappers = []string{"generateContentRequest", "generate_content_request"}
+
+// countMembers are the members of a generation request Vertex AI's
+// countTokens takes at its top level (camelCase or snake_case); the rest
+// (model, toolConfig, safetySettings, cachedContent, labels) it refuses.
+var countMembers = map[string]bool{
+	"contents": true, "systemInstruction": true, "system_instruction": true,
+	"tools": true, "generationConfig": true, "generation_config": true,
+}
+
+// countTokensBody is a Gemini API countTokens body as Vertex AI's
+// countTokens takes it. The Gemini API wraps a request carrying a system
+// instruction, tools or a generation config in generateContentRequest (the
+// core's conversions always do, naming the model); Vertex AI has those
+// members at the top level and no wrapper, so the wrapped request is
+// unwrapped to the members it takes, as they were written. A body without
+// the wrapper goes as it is.
+func countTokensBody(body []byte) []byte {
+	for _, k := range countWrappers {
+		inner := gjson.GetBytes(body, k)
+		if !inner.IsObject() {
+			continue
+		}
+		out := []byte{'{'}
+		inner.ForEach(func(key, value gjson.Result) bool {
+			if countMembers[key.Str] {
+				if len(out) > 1 {
+					out = append(out, ',')
+				}
+				out = append(append(append(out, key.Raw...), ':'), value.Raw...)
+			}
+			return true
+		})
+		return append(out, '}')
+	}
+	return body
+}
+
 // BuildUpstream implements pluginsdk.UpstreamBuilder. Vertex AI takes the
-// Gemini API's body as it is, so the body goes upstream byte for byte; the
+// Gemini API's body as it is, so the body goes upstream byte for byte (a
+// countTokens body wrapping its request is unwrapped, countTokensBody); the
 // model (after the account's mapping) goes into the path. Only the
 // credential is authoritative; the content type and the client headers the
 // core hands over (the gemini platform's passHeaders, already filtered) are
@@ -149,11 +191,15 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
+	body := in.GetBody()
+	if protocol == ProtocolCountTokens {
+		body = countTokensBody(body)
+	}
 	return pluginsdk.NewUpstream(http.MethodPost, req.url).
 		DefaultHeaderMap(in.GetInboundHeaders()).
 		DefaultHeader("content-type", contentType).
 		HeaderMap(req.auth).
-		Body(in.GetBody()).
+		Body(body).
 		Model(req.model).
 		Build()
 }

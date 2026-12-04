@@ -1,0 +1,19 @@
+[
+  {
+    "start": {},
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "10",
+      "countOnly": true
+    },
+    "seq": "2"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP"
+    },
+    "seq": "3"
+  }
+]

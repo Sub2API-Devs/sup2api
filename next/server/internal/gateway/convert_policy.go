@@ -79,6 +79,14 @@ func (c *call) usable(ctx context.Context, ref *core.AccountRef) bool {
 	if rt.conv == nil {
 		return true
 	}
+	// A count falls back to the local estimate (typeRoute.countFallback);
+	// the refusal is still recorded for the trace.
+	return c.convertsFor(ctx, rt, ref) || rt.countFallback
+}
+
+// convertsFor reports whether the request converts for a converting route
+// and the model ref maps it to, and ref's loss policy admits the losses.
+func (c *call) convertsFor(ctx context.Context, rt *typeRoute, ref *core.AccountRef) bool {
 	return c.prepareRoute(ctx, rt, ref) && c.admits(rt, c.lossPolicy(ref))
 }
 
@@ -90,7 +98,7 @@ func (c *call) routed(ref *core.AccountRef) bool {
 		return false
 	}
 	p := rt.conversions[c.conversionKey(ref.MapModel(c.model), c.signatureOptions(rt, ref))]
-	return p == nil || p.version != c.bodyVersion || p.err == nil
+	return p == nil || p.version != c.bodyVersion || p.err == nil || rt.countFallback
 }
 
 // lossPolicy is the effective conversion loss policy of ref in the
