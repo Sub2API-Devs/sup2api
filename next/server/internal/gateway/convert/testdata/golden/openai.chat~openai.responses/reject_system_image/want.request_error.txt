@@ -1,1 +1,0 @@
-unsupported_conversion: messages[0].content[0].type: only text parts are allowed here

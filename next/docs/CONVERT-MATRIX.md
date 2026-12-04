@@ -11,7 +11,7 @@
 
    | 客户端 \ 上游 | chat | responses | anthropic | gemini |
    |---|---|---|---|---|
-   | chat | — | good（已有） | fair（已有，重写） | fair |
+   | chat | — | good（2026-12-04 #26 P3b 起经 IR） | fair（已有，重写） | fair |
    | responses | good | — | fair（已有，重写） | fair |
    | anthropic | fair | fair | — | fair |
    | gemini | fair | fair | fair | — |
@@ -132,7 +132,7 @@ type LossReporter interface{ Losses() []Loss }
 
 1. **映射**：有确定等价，或映射到对方文档里最接近的取值（`budget_tokens` → effort 档位、角色改名、schema 格式互转、`developer` → `system`、URL 媒体下载后内联）。不算损失。
 2. **有损**：丢掉、位置改变、取值被截断或改写，但请求仍然合法、主要意图仍在。照常转换，记一条 `Loss`。
-3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话、JSON 无效、字段类型错误、无效的 data URL）。返回 `RequestError`。
+3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话（含丢掉不能转换的部分之后什么都不剩：`conversation: nothing of the conversation can be converted`，各目标协议在 build 之前统一检查）、JSON 无效、字段类型错误、无效的 data URL）。返回 `RequestError`。
 
 显式写成默认值的字段（`n: 1`、`logprobs: false`、罚分 0、`null`）等于没写，既不转换也不记录（沿用 §83.2 规则 4）。
 
@@ -294,7 +294,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - system / developer 消息规则一律不动，位置由 builder 决定（2026-11-19 的 json_object 决定不受影响）。
 - 到 Gemini 时，结果和同一回合的文本仍写在同一条 user 内容里（结果在前），没有拆成两个回合：拆开会出现两条相邻的 user 内容。
 - 各 builder 不再自己配对：Anthropic builder 的 `pairTools`（丢掉未回答的调用和孤立结果）和首条前插 `.`、chat builder 的"只有调用的 assistant 消息并入前一条"、`shapeGeminiHistory` 都已删除。Anthropic builder 仍合并相邻同角色消息并把结果排在前面，Gemini builder 仍把相邻同角色消息写成一个回合。
-- `openai.chat → openai.responses` 还是手写转换器（§0），不经 IR，这些规则到不了它；P3b 迁入 IR 后自动获得。
+- `openai.chat → openai.responses` 原来是手写转换器，2026-12-04（#26 P3b）起也经 IR，这些规则同样适用。
 
 ## 4. 协议的两侧与注册表（取代多跳组合）
 
@@ -314,7 +314,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - `Inbound(p)`、`Outbound(p)` 取生效的一侧；`Providers()` 列出全部。
 - 能否转换：客户端协议有入站侧、上游协议有出站侧，且二者不是同一个 API（`gemini.generate` ↔ `gemini.stream_generate` 用 `Unit.API` 标成同一个）。
 - 等级：两侧自报等级（夹在 good 与 fair 之间）的较差者；跨平台最好是 fair。`Hops()` 恒为 `[from, to]`。
-- 过渡转换器 `Unit{Legacy: c}`：还没迁到 IR 的成对转换器（`openai.chat → openai.responses` 的 `chatResponses`、两对生图转换，CONTRACTS §121）。它只服务自己那一对，并优先于两侧的组装；替换完成后删掉对应的 `Unit` 即可。
+- 过渡转换器 `Unit{Legacy: c}`：还没迁到 IR 的成对转换器（两对生图转换，CONTRACTS §121；`openai.chat → openai.responses` 的手写 `chatResponses` 已在 #26 P3b 删除）。它只服务自己那一对，并优先于两侧的组装；替换完成后删掉对应的 `Unit` 即可。
 - `Resolve(from, to)` 返回网关驱动的 `Converter`：过渡转换器，或把两侧合成一个的 `pairConverter`（`pair.go`，过渡用，网关改为直接驱动两侧后删除）。
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 - chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
@@ -326,7 +326,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 | `next/sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
 | `next/sdk/irconv/canon` | 内部 IR 与五个内置协议的两侧（上文各文件）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
 | `next/sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
-| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_chat_responses.go`、`openai_images_responses.go`，及它们用的 `legacy.go`） | 核心内部 |
+| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_images_responses.go`，及它用的 `legacy.go`） | 核心内部 |
 
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
 - **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
@@ -643,7 +643,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 ### 9.9 逐对要点
 
-- **chat → responses（good，已有）**：映射见 CONTRACTS §83.2，不变。已有丢弃路径的类别：`tools`、`functions`、`function_call`、`tool_choice`、`web_search_options` 下的 → tool；`image_url.detail` → image；其余 other。新增：assistant 消息上的 `reasoning_content` → 丢 reasoning（原来按未知成员记 other）；响应侧推理摘要输出为 `reasoning_content`。
+- **chat → responses（good，2026-12-04 #26 P3b 起经 IR）**：手写转换器（原 CONTRACTS §83.2）删除，这一对由 chat 的入站侧和 responses 的出站侧组装，映射即各节的表；与手写实现的差异见 CONTRACTS §83.2。responses builder 的系统提示：客户端的系统提示（`instructions`、`system`、`systemInstruction`）和对话开头只含文本的 system / developer 消息进 `instructions`（空行拼接，缓存标记丢 other）；对话中间的 system 消息写成 `role: developer` 的 input 消息；`text.format` 是 `json_object` 时一律留在 input（developer 角色），因为上游只在 input 消息里找 "json"（2026-11-19 决定，对所有客户端协议生效）。旧式 functions（没有 `tools`）没写 `parallel_tool_calls` 时写 `false`。`stream_options.include_obfuscation: false` 在 chat ↔ responses 之间原样带（只在流式时写），`moderation`、`prompt_cache_options` 两边同名透传。
 - **responses → chat（good）**：`instructions` → 第一条 system 消息；input 项：message → 同角色消息；连续的 `function_call`/`custom_tool_call` 合入前一条 assistant 消息的 `tool_calls`（没有就新建）；`function_call_output`/`custom_tool_call_output` → tool 消息（数组输出：文本拼接，图片按 9.2 移到 user 消息）；`reasoning` → 丢 reasoning；托管工具调用项 → 丢 tool；`item_reference` 不可能；`include` 丢 other。`text.format` → `response_format`，`reasoning.effort` → `reasoning_effort`。
 - **chat / responses → anthropic（fair，重写）**：消息必须 user/assistant 交替：同角色合并；第一条不是 user 时前面补一条 user（normalize `leadingUser`，§3.4，不记损失）；tool 结果合入同一 user 消息且排在其他内容前；调用与结果的配对、空 assistant 消息的删除见 §3.4。refusal → 文本。`max_tokens` 缺省按 9.4 末行。
 - **anthropic → chat（fair）**：`system` 文本块拼接为一条 system 消息（`cache_control` 丢 other）；消息文本块的 `cache_control` 原样带到 chat 部件（D7）；thinking/redacted_thinking → 丢 reasoning；`tool_result` → tool 消息；`search_result` 块 → 文本，丢 other；`server_tool_use`/`*_tool_result` 历史 → 丢 tool；`top_k` 丢 other。
@@ -704,7 +704,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 
 - 驱动 `golden_test.go`：遍历目录，跑 `Prepare` / `Response` / `NewStream`（逐事件喂），比对；`-update` 重写 `want.*`（人工审阅后提交）。规范化：32 位以上十六进制 id、`created`/`created_at` 等时间戳。媒体下载用 `case.json` 的 `media` 映射到本地文件的假 `MediaFetcher`，不联网。
 - 生图两对的必备样例是另一张表（`goldenImagesRequired`）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
-- 经 IR 的转换对（手写的 chat → responses 和生图两对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
+- 经 IR 的转换对（生图两对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
 - 每对必备样例（缺一项测试失败，由 `golden_coverage_test.go` 按清单检查）：`text_basic`、`image_input`（到 gemini 的对含 URL 图片下载）、`tools_call`（两个并行调用、参数分 ≥3 个增量）、`tool_roundtrip`（历史里有调用和结果）、`reasoning`（请求推理 + 响应推理文本 + 响应侧签名丢失记录 + 历史推理丢弃）、`finish_length`、`usage_cache`、`error_midstream`、`lossy`（每个类别至少一条）、`impossible`。到 anthropic 的对另有 `max_tokens_default`（含 thinking 时抬高）与 `thinking_tool_loop`；组合对另有 `compose_equals_chain`。
 - 录制工具 `next/server/cmd/convert-record`（Go；放在 server 模块里才能引用 `internal/` 包）：按 `recorded/<protocol>/<case>.request.json` 用测试环境账号（环境变量给 base_url/key）请求真实上游，写 `response.json`/`stream.sse`；脱敏 id、签名换成固定假值。手动运行，不进 CI。`-live <from>~<to>` 模式把转换后的请求发给真实上游，只断言 2xx 与流完整：发布前在测试环境跑一遍（尤其 anthropic 工具循环 + thinking、Gemini 3 functionCall 的旁路签名）。
 - strict 等价：`protocol-codec/strict/*_test.go` 里 strict 接受的输入（推理信封相关的除外）全部移植，新 chat/responses → anthropic 在 `strict` 策略下零损失、`want.request.json` 与 strict 输出语义等价（差异逐条写进样例的 `note`）。

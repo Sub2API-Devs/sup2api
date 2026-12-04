@@ -10,13 +10,13 @@
           "arguments": "{}",
           "name": "get"
         },
-        "refusal": null,
         "role": "assistant"
       }
     }
   ],
   "created": 0,
   "id": "r",
-  "model": "",
-  "object": "chat.completion"
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
 }

@@ -115,8 +115,9 @@ func (r *responsesReader) JSON(body []byte) (*Msg, error) {
 	if err := decodeUpstream(body, &o, "responses reply"); err != nil {
 		return nil, err
 	}
-	if o.Status == "failed" || o.Error != nil {
-		e := upstreamErrorJSON{Message: "upstream response failed"}
+	if o.Error != nil || o.Status != "" && o.Status != "completed" && o.Status != "incomplete" {
+		// failed, cancelled, or not done (queued, in_progress): no reply.
+		e := upstreamErrorJSON{Message: "upstream response " + o.Status}
 		if o.Error != nil {
 			e = *o.Error
 		}

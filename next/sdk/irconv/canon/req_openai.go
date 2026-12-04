@@ -310,4 +310,19 @@ func takeOpenAIParams(c *Request, out jobject, names ...string) {
 // openAIShared are the params with the same name and meaning in OpenAI chat
 // and responses.
 var openAIShared = []string{"temperature", "top_p", "parallel_tool_calls", "service_tier", "user",
-	"safety_identifier", "prompt_cache_key", "prompt_cache_retention", "metadata"}
+	"safety_identifier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options", "moderation", "metadata"}
+
+// obfuscationParam reads stream_options.include_obfuscation of an OpenAI
+// request: false is kept for an OpenAI upstream (the true default needs
+// nothing).
+func (c *Request) obfuscationParam(o jobject) error {
+	x, ok := o["include_obfuscation"]
+	if !ok {
+		return nil
+	}
+	b, err := jbool(x, "stream_options.include_obfuscation")
+	if err == nil && !b {
+		c.param("include_obfuscation", "stream_options.include_obfuscation", false)
+	}
+	return err
+}
