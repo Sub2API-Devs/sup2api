@@ -4,7 +4,9 @@
 // endpoint of the built-in anthropic platform with InvokeModel and
 // InvokeModelWithResponseStream: the model goes into the path, the body
 // loses "model" and "stream" and gains anthropic_version, and a streamed
-// answer comes back as an AWS event stream the core decodes into SSE.
+// answer comes back as an AWS event stream, which the plugin decodes into
+// the model's server-sent events (Answer): the types answer for the
+// endpoint themselves (manifest answer "plugin").
 //
 // No type declares the openai platform: a request in an OpenAI protocol is
 // converted by the core into a Messages request and takes the same route.
@@ -20,12 +22,13 @@
 //     Nothing renews them: once they expire the upstream refuses the account
 //     and an administrator replaces them.
 //
-// The plugin does no network I/O. Execute is given the whole request body,
-// builds the final InvokeModel request from it (invokeBody: the top-level
-// fields, the beta features, and what Claude Code adds deep inside the body
-// that Bedrock refuses) and relays it through the core's HTTP client
-// without waiting; the core sends it, decodes the event stream and reads
-// the usage.
+// The plugin does no network I/O. For every attempt it is given the whole
+// request body and builds the final InvokeModel request from it
+// (BuildUpstream, invokeBody: the top-level fields, the beta features, and
+// what Claude Code adds deep inside the body that Bedrock refuses); the
+// core sends it and hands the upstream's answer to Answer, which writes it
+// back in the messages protocol. The core reads the usage from what Answer
+// wrote.
 //
 // Never log an API key, a secret access key or a session token.
 package bedrock
@@ -34,7 +37,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
 )
 
@@ -58,10 +60,6 @@ const (
 	// AnthropicVersion is the anthropic_version InvokeModel requires in a
 	// Claude request body.
 	AnthropicVersion = "bedrock-2023-05-31"
-	// ResponseStream names the framing of a streamed InvokeModel answer
-	// (UpstreamRequest.response_stream).
-	ResponseStream = awseventstream.FormatChunk
-
 	// DefaultTestModel is the Bedrock model id BuildTestRequest invokes when
 	// no model is given: the global inference profile of Claude Haiku 4.5,
 	// which is the default mapping's Haiku 4.5 id behind "global.". Haiku 4.5
@@ -81,8 +79,8 @@ type Endpoints struct {
 	API string
 }
 
-// Plugin is the bedrock plugin. It implements pluginsdk.Platform and
-// pluginsdk.UpstreamBuilder. It lists
+// Plugin is the bedrock plugin. It implements pluginsdk.Platform,
+// pluginsdk.UpstreamBuilder and pluginsdk.Answerer. It lists
 // no models: the console keeps the manifest defaults.
 type Plugin struct {
 	ep  Endpoints

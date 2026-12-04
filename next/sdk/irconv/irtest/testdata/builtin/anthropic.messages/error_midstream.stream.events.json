@@ -28,6 +28,7 @@
   },
   {
     "error": {
+      "class": "CLASS_OVERLOADED",
       "type": "overloaded_error",
       "message": "Overloaded"
     },

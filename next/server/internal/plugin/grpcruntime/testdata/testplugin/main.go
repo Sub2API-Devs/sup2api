@@ -139,6 +139,72 @@ func (s *server) ValidateCredentials(_ context.Context, in *pluginv1.ValidateCre
 	return &pluginv1.ValidateCredentialsResponse{}, nil
 }
 
+// ExecuteStream writes the answer of an attempt (answer "plugin"): it sends
+// the upstream request whose URL is the body and hands the upstream's
+// answer on in upper case, so that the host can tell the plugin's answer
+// from the upstream's. meta.model picks a variation: "fetch" fetches the URL
+// first and puts the fetch's status in the answer's head, "relay" tries the
+// relay that only Execute may make and ends with its refusal, "exit" dies
+// once the upstream's answer ended, "failed" ends the attempt before the
+// commit point.
+func (s *server) ExecuteStream(stream pluginv1.PlatformService_ExecuteStreamServer) error {
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	in := first.GetOpen()
+	if in == nil {
+		return status.Error(codes.InvalidArgument, "the first frame is open")
+	}
+	ctx, mode, url := stream.Context(), in.GetMeta().GetModel(), string(in.GetBody())
+	head := &pluginv1.AnswerHead{Status: 200, ContentType: "application/json"}
+	switch mode {
+	case "fetch":
+		out, err := s.hostClient().ExecuteHTTP(ctx, &pluginv1.ExecutionHTTPRequest{ExecutionToken: in.GetExecutionToken(), Url: url})
+		if err != nil {
+			return err
+		}
+		head.Headers = map[string]string{"x-fetch-status": strconv.Itoa(int(out.GetStatus()))}
+	case "relay":
+		_, err := s.hostClient().RelayUpstream(ctx, &pluginv1.RelayUpstreamRequest{ExecutionToken: in.GetExecutionToken(),
+			Request: &pluginv1.UpstreamRequest{Url: url}})
+		return err
+	}
+	if err := stream.Send(&pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Upstream{Upstream: &pluginv1.UpstreamRequest{Url: url}}}); err != nil {
+		return err
+	}
+	for {
+		f, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		var out *pluginv1.ExecPluginFrame
+		switch k := f.GetKind().(type) {
+		case *pluginv1.ExecHostFrame_UpstreamHead:
+			if mode == "failed" {
+				return stream.Send(&pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Failed{Failed: &pluginv1.AttemptFailed{
+					Status: k.UpstreamHead.GetStatus(), Body: []byte("failed")}}})
+			}
+			out = &pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Head{Head: head}}
+		case *pluginv1.ExecHostFrame_UpstreamData:
+			out = &pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Data{Data: bytes.ToUpper(k.UpstreamData)}}
+		case *pluginv1.ExecHostFrame_UpstreamEnd:
+			if mode == "exit" {
+				os.Exit(3)
+			}
+			return stream.Send(&pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Done{Done: &pluginv1.ExecDone{
+				Report: &pluginv1.ExecDone_HostUsage{HostUsage: &pluginv1.HostUsage{}}}}})
+		case *pluginv1.ExecHostFrame_Cancel:
+			return status.Error(codes.Canceled, "the host gave the attempt up")
+		}
+		if out != nil {
+			if err := stream.Send(out); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // Execute runs the script in the body, or by default exercises HostService:
 // it increments a KV counter and relays, without waiting, a request whose
 // headers echo the counter, the configured greeting and the pid.

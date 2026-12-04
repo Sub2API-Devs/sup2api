@@ -223,6 +223,11 @@ type UpstreamError struct {
 	Status  int // HTTP status or the protocol's error code, 0 when unknown
 	Type    string
 	Message string
+	// Code is the upstream's error code when it is a word of its own
+	// (OpenAI's invalid_api_key, context_length_exceeded): it says what the
+	// type alone does not, whether the account or the request is at fault
+	// (AccountErrorCode).
+	Code string
 	// Retryable marks a reply the upstream ended without a usable answer
 	// (an empty reply, a malformed tool call, a cut stream): another
 	// attempt may succeed. JSON conversions return it as *RetryableError.

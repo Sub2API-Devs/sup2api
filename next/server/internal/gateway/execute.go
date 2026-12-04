@@ -61,6 +61,9 @@ type execution struct {
 	refused *gwError
 	// waited is the exchange of a relay that waits (waited.go).
 	waited *waitedRelay
+	// answering is the exchange of an attempt whose plugin writes the answer
+	// (answer_stream.go).
+	answering *answerExchange
 	// detach stops the client's departure from cancelling the Execute call
 	// of a relay that waits; it reports false when the client has already
 	// left (run).
@@ -100,6 +103,9 @@ func (c *call) execute(ctx context.Context, rt *typeRoute, acc *core.Account, bo
 			w.release()
 		}
 	}()
+	if c.answersByPlugin(rt) {
+		return x.executeStream(ctx, upModel, n)
+	}
 	res, err := x.run(ctx, upModel, n)
 	if w := x.waited; w != nil {
 		return w.settle(ctx, res, err)
@@ -119,11 +125,8 @@ func (c *call) execute(ctx context.Context, rt *typeRoute, acc *core.Account, bo
 // then ends with the plugin's return, the upstream exchange (the
 // administrator's upstream timeouts, the policy) or the plugin process.
 func (x *execution) run(ctx context.Context, upModel string, n int) (core.ExecutionResult, error) {
-	c, rt := x.c, x.rt
-	meta := c.metaFor(rt)
-	meta.Model = upModel
-	in := &pluginv1.ExecuteRequest{Meta: meta, Account: x.acct, Body: x.body, InboundHeaders: c.attemptHeaders(rt, x.acc.ID),
-		Attempt: int32(n), ExtractUsage: rt.pluginUsage && !x.turn, TaskSubmission: c.ep.TaskSubmit()}
+	in := x.request(upModel, n)
+	in.ExtractUsage, in.TaskSubmission = x.rt.pluginUsage && !x.turn, x.c.ep.TaskSubmit()
 	client := core.ExecutionClient{Check: x.check, Fetch: x.fetch}
 	if in.ExtractUsage || in.TaskSubmission {
 		client.Relay = x.relay
@@ -132,7 +135,16 @@ func (x *execution) run(ctx context.Context, upModel string, n int) (core.Execut
 		x.detach = context.AfterFunc(ctx, cancel)
 		ctx = detached
 	}
-	return rt.binding.Client.Execute(ctx, in, client)
+	return x.rt.binding.Client.Execute(ctx, in, client)
+}
+
+// request is what the plugin is handed for attempt n: the body as the core
+// rewrote it, going upstream with model upModel.
+func (x *execution) request(upModel string, n int) *pluginv1.ExecuteRequest {
+	c, rt := x.c, x.rt
+	meta := c.metaFor(rt)
+	meta.Model = upModel
+	return &pluginv1.ExecuteRequest{Meta: meta, Account: x.acct, Body: x.body, InboundHeaders: c.attemptHeaders(rt, x.acc.ID), Attempt: int32(n)}
 }
 
 // sendParked sends the relay the plugin confirmed with host_usage. A task
@@ -179,6 +191,18 @@ func (x *execution) unrelayed(ctx context.Context, res core.ExecutionResult, err
 		err = errors.New("Execute returned without a relay to send")
 	}
 	return x.pluginFailed(ctx, err)
+}
+
+// watchClient watches the client of the attempt for the upstream exchange
+// behind ucancel (disconnect.go). A task submission settles on its own and
+// is never read on; an answer the plugin writes ends with the plugin's call
+// (answerExchange.abort).
+func (x *execution) watchClient(ctx context.Context, ucancel context.CancelCauseFunc) *upstreamDrain {
+	keep := !x.c.ep.TaskSubmit()
+	if a := x.answering; a != nil {
+		return x.c.watchClient(ctx, a.abort(ucancel), keep, a.clientKept)
+	}
+	return x.c.watchClient(ctx, ucancel, keep, nil)
 }
 
 // pluginFailed fails over an attempt the plugin could not serve, without

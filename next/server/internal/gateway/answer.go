@@ -62,6 +62,9 @@ type answer struct {
 	// Body is an event stream or one JSON body.
 	Body   io.ReadCloser
 	Source answerSource
+	// Extra are the response headers the plugin set on an answer it wrote,
+	// of those its manifest lists (answerHeaders); nil otherwise.
+	Extra http.Header
 	// ctx is the context of the exchange that produces the answer: its
 	// cause says why a read of Body failed.
 	ctx context.Context

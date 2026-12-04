@@ -144,8 +144,10 @@ func (h *Harness) ExecuteStream(ctx context.Context, in *pluginv1.ExecuteRequest
 	if feeding {
 		<-fed
 	}
-	if e.Failed != nil {
-		e.Err = nil // the call ended as the host ends a failed attempt
+	if e.Failed != nil && status.Code(e.Err) == codes.Canceled {
+		// The call ended as the host ends a failed attempt: cancelled. Any
+		// other error stands - a frame after failed is the plugin's fault.
+		e.Err = nil
 	}
 	return e
 }

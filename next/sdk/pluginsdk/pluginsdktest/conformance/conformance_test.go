@@ -115,10 +115,10 @@ func (f *fake) headerViolations(u *pluginsdk.Upstream, credential string, in *pl
 		u.Header("authorization", credential).Header("x-conformance-extra", "1")
 	case "nonce":
 		u.Header("authorization", credential).DefaultHeader("x-conformance-nonce", strconv.FormatInt(f.nonce.Add(1), 10))
-	case "response stream on a turn":
+	case "no JSON on a turn":
 		u.Header("authorization", credential)
 		if in.GetMeta().GetEndpoint() == wsEndpoint {
-			u.ResponseStream("aws-eventstream-chunk")
+			u.Body([]byte("turn"))
 		}
 	default:
 		u.Header("authorization", credential)
@@ -321,7 +321,7 @@ func TestEveryRuleCatchesItsViolation(t *testing.T) {
 		{"dials", "08_no_sockets"},
 		{"ignores cancellation", "09_cancellation"},
 		{"copies the body", "10_large_body"},
-		{"response stream on a turn", "11_websocket"},
+		{"no JSON on a turn", "11_websocket"},
 		{"reads nothing as a balance", "12_balance"},
 		{"balance off the host rules", "12_balance"},
 		{"undeclared balance", "12_balance"},

@@ -600,7 +600,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 ### 14.4 接口收尾
 
 - **客户端请求 ID**：网关把客户端 `X-Request-Id`（截断到 128 字符）写入 `UsageRecord.ClientRequestID`；`usage_logs.client_request_id`；管理员使用记录列表/详情返回 `client_request_id`，支持 `?client_request_id=` 精确筛选（只比客户端请求 ID）。`?request_id=` 同时匹配我方请求 ID 和客户端请求 ID（`u.request_id = v OR u.client_request_id = v`，核心 0.1.277 起，§95.4；此前只比我方请求 ID）：使用记录列表、汇总、导出都经 `usage/api.go` 的 `parseFilter`，`/usage` 与 `/me/usage` 相同，自助视图仍限定本人。`client_request_id` 不唯一，一个值可以匹配多行；该列没有索引，所以 `request_id` 只在带 `from` 时才加上客户端请求 ID 那一半（按时间范围扫描，与其它无索引筛选相同）；不带 `from` 时只比我方请求 ID（走唯一索引）。控制台的时间范围总会带 `from`。
-- **`GET/PUT /settings/gateway`**（`settings:read` / `settings:manage`，网关负责）：`{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`，校验范围 1–10、100–30000、50–2000。发布失败策略后 `max_attempts` 由失败策略接管：写入与当前值不同时 409，相同（GET 的结果原样写回）照常保存（§58）。`max_request_body_mb`（请求体上限，1–1024，默认 128）与“平台调用超时”的含义见 §111。自动禁用设置是独立接口 `/settings/auto-disable`，见 §42.2。
+- **`GET/PUT /settings/gateway`**（`settings:read` / `settings:manage`，网关负责）：`{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`，校验范围 1–10、100–30000、50–2000。发布失败策略后 `max_attempts` 由失败策略接管：写入与当前值不同时 409，相同（GET 的结果原样写回）照常保存（§58）。`max_request_body_mb`（请求体上限，1–1024，默认 128）与“平台调用超时”的含义见 §111。`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（0 为不限，或 1000–3600000，默认 0）见 §148.5。自动禁用设置是独立接口 `/settings/auto-disable`，见 §42.2。
 - 前端此前提出的缺失接口说明见 §15（按后端现状整理）。
 
 ## 15. 接口细节补充（按 2026-09-25 代码现状）
@@ -5770,7 +5770,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 - **首轮**：选号时的那次 `Execute` 既用于握手（URL、头按 §112.4 分层但不套透传；建连失败交给插件分类并换号），它交回的消息也是首轮发往上游的消息；不为首轮再调用一次。
 - **后续轮次**：沿用首轮的账号、连接和建连时加载的账号对象，每轮调用一次 `Execute`，只用交回的消息（以及 `upstream_model`）；URL、方法、头一律忽略，返回的 URL 与握手不同也**不**重连。
 - **失败**：后续轮的 `Execute` 失败或没有中继时，本轮回一条错误事件、记为失败，不发往上游，连接保持，下一轮照常。
-- 不能给 `response_stream`，没有等待形式（WebSocket 端点不能声明 `usageSource: "plugin"`）。消息大小只受请求体上限约束（网关设置 `max_request_body_mb`，§111，作为单条消息上限）。
+- 没有等待形式（WebSocket 端点不能声明 `usageSource: "plugin"`）。消息大小只受请求体上限约束（网关设置 `max_request_body_mb`，§111，作为单条消息上限）。
 
 **codex 插件**：WebSocket 一轮的消息与 HTTP 请求体做同样的改写（`store=false`；字符串 `input` 转成一条 user 消息的数组；`role:"system"` 的 input 项改成 `role:"developer"`；缺 `instructions` 时补 `""`；删除上游不接受的字段；WebSocket 下不碰 stream 相关字段），在插件的 `BuildUpstream` 里用 `jsonedit` 一次改完（[PLUGIN-CODEX.md](PLUGIN-CODEX.md)）。
 
@@ -7602,7 +7602,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 | 分组 | 类型 | 字段 |
 | --- | --- | --- |
 | `billing` | `BillingSettings` | `min_balance`（十进制字符串，美元）、`big_cost_warning_usd`（十进制字符串）、`pre_consume_tokens`、`output_reserve_tokens`（§25.8）、`client_disconnect_policy`（`continue` / `precharge` / `free`，§25.8） |
-| `gateway` | `GatewaySettings` | `max_attempts`、`platform_call_timeout_ms`、`default_hook_timeout_ms`、`platform_hotpath_timeout_ms`、`queue_sticky_max_waiting`、`queue_sticky_wait_seconds`、`queue_fallback_max_waiting`、`queue_fallback_wait_seconds`（§78）、`media_download_max_mb`（§88）、`max_request_body_mb`（§111）、`claude_max_tokens{enabled, models}`（§84.1，`models` 含 `default`） |
+| `gateway` | `GatewaySettings` | `max_attempts`、`platform_call_timeout_ms`、`default_hook_timeout_ms`、`platform_hotpath_timeout_ms`、`queue_sticky_max_waiting`、`queue_sticky_wait_seconds`、`queue_fallback_max_waiting`、`queue_fallback_wait_seconds`（§78）、`media_download_max_mb`（§88）、`max_request_body_mb`（§111）、`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（§148.5）、`claude_max_tokens{enabled, models}`（§84.1，`models` 含 `default`） |
 | `scheduling` | `SchedulingSettings` | `metric`（`sessions` / `rpm` / `tpm` / `concurrency`）、`limit_load`、`model_limits`（§89） |
 | `sticky` | `StickySettings` | `enabled`（false 时核心既不绑定会话也不读绑定）、`default_ttl_seconds`、`keep_on_account_disabled`（§15.5） |
 | `auto_disable` | `AutoDisableSettings` | `enabled`、`status_codes`、`keywords`（§42.2）；发布了故障策略时由策略的账号规则决定，开关看 `failure_policy.account_enabled` |
@@ -7690,7 +7690,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 ## 109. 云厂商上游：请求签名、响应流格式、保存后续期，Azure OpenAI / Vertex AI / Bedrock 插件（2026-11-17，用户要求；无迁移；签名在转发 V2 改由插件自己做，§112；设计与实现差异见 [DESIGN-2026-11-17-CLOUD-PROVIDERS.md](DESIGN-2026-11-17-CLOUD-PROVIDERS.md)，操作说明见 [PLUGIN-CLOUD-PROVIDERS.md](PLUGIN-CLOUD-PROVIDERS.md)）
 
-上游要对整个请求签名，或流式回答不是 SSE 时：签名由插件用 `sdk/reqsign` 自己做（插件拿到完整请求体，构造的就是最终请求，§112）；响应流格式由插件在 `UpstreamRequest.response_stream` 里说明、核心按名字查表解码，不含厂商判断。清单没有新字段：要不要签名、响应是什么格式取决于这一次请求（鉴权方式、是不是流式）。
+上游要对整个请求签名，或流式回答不是 SSE 时：签名由插件用 `sdk/reqsign` 自己做（插件拿到完整请求体，构造的就是最终请求，§112）；回答不是声明协议时由插件自己写回答（清单 `answer: "plugin"`，§148；此前由插件在 `UpstreamRequest.response_stream` 里说明格式、核心按名字解码，§148 起删除）。要不要签名取决于这一次请求的鉴权方式。
 
 ### 109.1 签名：`sdk/reqsign`，插件自己签
 
@@ -7709,10 +7709,10 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 - **保密**：`AWSCredentials` 带着密钥，不写日志。它的 `String`、`GoString`、`LogValue` 不输出密钥和会话令牌。
 - 账号测试的请求体是插件自己给的、核心原样发送，测试请求由插件在 `BuildTestRequest` 里同样调 `reqsign.SignAWSSigV4` 签。
 
-### 109.2 `response_stream`（字段 7）：把非 SSE 的响应流转成 SSE
+### 109.2 把非 SSE 的响应流转成 SSE：`awseventstream`（§148 起在插件里做；`response_stream` 字段已删除）
 
-- 值是格式名，在 `gateway/upstream_ext.go` 的 `responseStreams` 查表。**名字指分帧加帧里事件的形状**，不只是分帧。
-- 现有 `aws-eventstream-chunk`（`awseventstream.FormatChunk`，适配器 `awseventstream.NewChunkSSEReader`）：AWS event stream 分帧（`application/vnd.amazon.eventstream`）里的 chunk 事件，即 Bedrock InvokeModelWithResponseStream 的回答。
+- 核心不解任何分帧。`UpstreamRequest.response_stream`（字段 7）、核心的 `adaptResponseStream`（`gateway/upstream_ext.go`）、`awseventstream.FormatChunk` 与 SDK 的 `Upstream.ResponseStream` 在 §148 删除，字段号保留。回答不是声明协议的账号类型声明 `answer: "plugin"`，在 `Answer` 里自己解（bedrock：§148.6）。
+- 适配器 `awseventstream.NewChunkSSEReader`：AWS event stream 分帧（`application/vnd.amazon.eventstream`）里的 chunk 事件，即 Bedrock InvokeModelWithResponseStream 的回答。
   - `:message-type` 为 `event`、负载 `{"bytes":"<base64>"}`：输出 `event: <解码后 JSON 的 type>\ndata: <JSON>\n\n`，没有 `type` 就只有 `data:` 行。
   - `exception` 或 `error` 消息：输出 `event: error`，`data: {"type":"error","error":{"type":<异常类型>,"message":<消息>}}`，然后流结束。这是 Anthropic 流错误的形状，用量规则把它记为上游流错误并交给故障策略。
   - 其他消息、没有 `bytes` 的事件跳过。
@@ -7720,13 +7720,10 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
   - 帧损坏（长度不合法、超过格式自己的上限 16 MiB、两处 CRC 任一不对、头块格式错、头名重复）或截断：读取出错，按上游流中断处理。格式允许的任何长度的消息整条读出，缓冲随到达的字节增长，不按声明的长度预先分配（转发 V2 收尾起；此前适配器在单条消息超过 4 MiB（`MaxChunkMessageSize`）时切断流）。
   - 解码器的负载缓冲随收到的字节成倍增长，帧头声明的长度不预留内存；超过 256 KiB 的缓冲不留给下一条消息。
   - 别的事件形状（如 ConverseStream）不在这个名字之内，要另起格式名、另写适配器；`awseventstream.Decoder` 只管分帧，可以共用。
-- **位置**（`adaptResponseStream`）：上游回答 2xx 之后、流的内容类型嗅探（§104）之前。回答的 `Content-Type` 正好是该格式的媒体类型时，把响应体换成适配器、`Content-Type` 改成 `text/event-stream`、去掉 `Content-Length`。此后的中继、用量规则、协议转换、首 token 计时、空闲超时、断开计费看到的都是普通 SSE。
-- 内容类型对不上（上游回了 JSON 或普通 SSE）时不处理，照原样走。非 2xx 的回答不适配，照常进错误分类。
-- **未知格式名**：中继时检查（§112.5），这次尝试按插件不可用换号，没有请求发出。
 
 ### 109.3 WebSocket
 
-WebSocket 轮次上给了 `response_stream` 的中继被拒绝（按插件不可用换号）；签名的插件没有 WebSocket 端点。
+签名的插件没有 WebSocket 端点。
 
 ### 109.4 保存后续期
 
@@ -7754,7 +7751,7 @@ WebSocket 轮次上给了 `response_stream` 的中继被拒绝（按插件不可
 - **openai**：账号设置 `organization`、`project` 非空时以 `OpenAI-Organization`、`OpenAI-Project` 发送并覆盖客户端带的（默认头，运营方的请求头覆盖仍可改）；留空时不写，客户端经 passHeaders 带来的头保持原样。写在 openai 插件的类型里（`standard.Set(..., standard.Field(...))`），不在 `openai` 预设里。WebSocket 握手同样带上。
 - **azure_openai**（`plugins/azure-openai/internal/azureopenai`）：两个类型都从 openai 预设出发；基础地址必填、无默认值，按填写的保存（2026-11-20 起；此前保存时去掉末尾的 `/openai/v1`、`/openai`），请求时末尾的 `/openai/v1` 或 `/openai` 当作版本段去掉一段再拼路由（§127；项目名恰好是 `openai` 的 Foundry 地址会因此少一段，与此前相同）；鉴权头 `api-key`，key 不限格式；不拉模型列表；没有 `openai.responses_ws`。类型自己的 `PassHeaders` 是 openai 平台的列表去掉 `openai-organization`、`openai-project`；保留预设的过滤字段 `service_tier`、`safety_identifier`（在运营方改写之后执行，§112.14）。经典类型的路径是 `/openai/deployments/<部署名>/…?api-version=<设置 api_version>`，部署名是映射后的模型，没有 `openai.responses`（这类账号的 `/v1/responses` 请求由核心转成 chat）。分类用 openai 预设的策略：404 `DeploymentNotFound` 原样回客户端，换号靠失败策略的重试规则（见上）。没有 `guardedSettings`，所以 own 级用户建这类账号需要 `account:relay`（§21.3.1）。
 - **vertex**：插件不联网，只描述上游请求和令牌请求。两个带密钥文件的类型声明 `"refresh": {}`；密钥文件由插件用 `encoding/json` 解析一次，检查和使用读同一份值；服务账号的断言用 `github.com/golang-jwt/jwt/v5` 以 RS256 签名（没有用 Google 的库：它没有只签断言、不发请求的公开接口，能单独签名的 `golang.org/x/oauth2/jws` 标着 Deprecated；见设计文档 16.10）。`token_uri` 只接受 `https://oauth2.googleapis.com/token`（请求由核心代发，粘贴的文件不能把它指到别处）：按解析后生效的值判断（键名不分大小写、重复的键取最后一个），这个值只检查，请求和断言的 `aud` 用常量。校验时归一化：项目取密钥文件里的、区域缺省 `global`；令牌缺失、不属于当前密钥（`token_for` 指纹不同）或读不出过期时间时去掉令牌并写 `expires_at: 1`，由 §48.3 第 5 条或下一轮扫描换第一枚令牌。没有可用令牌（没有或已过期）时 `BuildUpstream` 回 `FAILED_PRECONDITION`，换号、不惩罚。用户凭证类型的请求带 `x-goog-user-project`。令牌端点的回答：400 `invalid_grant` / `invalid_client`、401、403 是 `AUTH_REJECTED`，但 `invalid_grant` 的说明指向断言时间戳（节点时钟）时是 `TRANSIENT`。
-- **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。流式时 `response_stream: aws-eventstream-chunk`。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
+- **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。清单声明 `answer: "plugin"`，回答由插件的 `Answer` 写成 Anthropic 的 SSE 或 JSON（§148.6）。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
 
 ## 110. 账号协议绑定、模型的协议限定、显式协议转换（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；设计与实现差异见 [DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)，升级手册见 `next/deploy/rollback/protocol-binding-release.md`）
 
@@ -8038,7 +8035,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 - **只有清单、没有进程的插件**（`runtime: "none"`）和**声明式上游**（清单 `accountTypes[].upstream`、引擎 `sdk/upstream`、预设 `sdk/platforms/upstream`、核心的 `plugin/declarative`、`core.DeclaredUpstream`、`StaticInstance` / `LoadStatic`）。每个插件都是 `runtime: "grpc"`。原来声明式的五个账号类型（openai、gemini、relay、azure_openai、anthropic 的 `apikey`）改成链接 `sdk/pluginsdk/standard` 的代码插件，账号类型 ID、表单、凭证字段不变，账号数据不迁移。
 - **“声明字段加补丁”的请求构造**：`PlatformService.BuildUpstreamRequest`（`BuildUpstreamRequestRequest`、`BuildUpstreamRequestResponse` 及其 `patches`、`base`）、清单 `requestFields`（平台级和账号类型级，含 `sdk/platforms/*.json` 里的）、`ResolveModelRequest.fields`、SDK 的 `SetPatch` / `DeletePatch`。`BodyPatch` 消息保留，只有网关钩子用（§20、§85）。
-- **核心替插件签名**：`RequestSigning`（`signing`）删除，插件用 `sdk/reqsign` 自己签（§112.6）。`response_stream` 保留，在 `UpstreamRequest` 上。
+- **核心替插件签名**：`RequestSigning`（`signing`）删除，插件用 `sdk/reqsign` 自己签（§112.6）。`response_stream` 当时保留在 `UpstreamRequest` 上，§148 删除。
 - **上报回调与事后提取**：`HostService.ForwardUpstream`、`RecordUsage`、`ReserveAndWatch`、`ReportTaskProgress`、`ExecutionReceipt`；`PlatformService.ExtractUsage`、`ParseTaskSubmission` 作为核心调用的入口（核心不再在响应结束后调它们；`ExtractUsageRequest`、`UsageReport`、`TaskSubmission` 消息保留）；`Execute` 没有上报时核心按自己的读数补记的兜底，以及后台恢复按核心读数提交的扫描。
 - **旧的任务观察**：`PlatformService.Poll`（`platform.poll.v1`）和两阶段的 `BuildReconcileRequest` / `ParseReconcileResponse`（及其消息）。任务观察只有 `Monitor`（§112.9）。
 - **能力 ID** `platform.execute.v1`、`platform.poll.v1`。`platform.adapter.v1` 的含义是“实现 `Execute` 的平台插件”；`platform.monitor.v1`、`platform.tasks.v1`、`platform.websocket.v1` 不变。
@@ -8092,7 +8089,7 @@ message UpstreamRequest {
   map<string, string> default_headers = 4;  // 默认头
   bytes body = 5;                           // 最终字节；WebSocket 轮次是这一轮的消息
   string upstream_model = 6;                // 记入使用记录；类型声明了模型可用性时核对
-  string response_stream = 7;               // 如 "aws-eventstream-chunk"
+  reserved 7; reserved "response_stream"; // 原响应流格式名，§148 删除：回答不是声明协议时由插件回答
   reserved 8; reserved "options";          // 原 UpstreamOptions（只能收紧超时），转发 V2 收尾删除：超时只归核心
 }
 ```
@@ -8115,7 +8112,6 @@ message UpstreamRequest {
 运行时：令牌有效、请求非空、URL 非空、没有传输层的头名（请求体不检查大小）。网关（`gateway/relay_check.go`）：
 
 - 请求头的名和值能被传输层发送；方法合法。
-- `response_stream` 是核心认识的格式（现有 `aws-eventstream-chunk`，§109.2）；WebSocket 轮次上给了任何格式都拒绝。
 - 类型声明了模型可用性时，`upstream_model`（非空时）必须等于核心算的上游模型，不一致按模型可用性的失配处理。
 - URL 的主机必须是清单 `externalServices` 之一（含子域）或账号自己的上游地址的主机（`manifest.UpstreamHostAllowed`，§112.17），之后过 SSRF 规则（§43.4 的 `netguard.CheckHostVia`：直连检查解析出的地址；经代理时本机不解析，只拒绝字面的私网地址和 `localhost`；“允许私网”只看全局的 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM`（`AllowPrivateUpstream`），不按账号或它所在的范围放开，与 §43.4、§117 一致）。WebSocket 的握手必须是 GET，地址是 `ws(s)://` 或 `http(s)://`；之后的轮次不用 URL 和头。
 - **不检查请求体**：核心不再解析插件交回的字节，不比较模型引用、流式标志或可计量性。这些是插件的责任，由一致性套件第 3 条检查（模型引用与交入的一致、交入时流式为真交回仍为真、合法 JSON、没有重复键）。
@@ -8198,7 +8194,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 | `sdk/pluginsdk` | `Platform`（`ClassifyError` + `ValidateCredentials` + `BuildTestRequest`）加 `UpstreamBuilder`（`BuildUpstream`）：SDK 替它跑 `ExecuteDefault`；`Executor`（自己的 `Execute`）可选，实现了就用它，两者都没有时注册失败（转发 V2 收尾起；此前 `Platform` 必须实现 `Execute`，多数插件写一行转给 `ExecuteDefault`）；`UsageExtractor`、`TaskSubmissionParser`、`TaskMonitor` 是 `ExecuteDefault` 和 `Monitor` 在插件进程内调用的接口；`Relay`、`RelayAndWait`、`Fetch`（不限次数和大小，`FetchLimit`、`FetchResponseLimit` 已删除）；`ValidateUpstreamRequest`（与宿主同一套判断：URL 之外调用 `sdk/protocol.CheckRelayHeaders`）；`WithManifest`（清单原文，`pluginsdk.ManifestOf` 已删除）；`NewUpstream`（构造器，`Header*` 权威、`DefaultHeader*` 默认、`RemoveHeader` 不发某个头，§112.17）；`ReportHostUsage`、`ReportUsage`、`ReportTask`、`ReportClassification`、`Classified`；`RequestModel`、`RequestStream`（`meta.stream`，或请求体里的 `stream` 为真）。能力推断只给 `platform.adapter.v1`（`Platform`）和 `platform.monitor.v1`（`TaskMonitor`）。可选接口 `BalanceReader`（`BuildBalanceRequest` / `ParseBalanceResponse`，§52）照 `QuotaReader` 的方式按类型断言发现，没实现的回 `UNIMPLEMENTED` |
 | `sdk/pluginsdk/standard`、`providers/{openai,anthropic,gemini,typesafe}` | API Key 加基础地址一类账号类型的公共实现与厂商预设（`APIKey(id)`），取代声明式上游。路由可以有自己的鉴权（`Route.Auth`）和失败分类（`Route.Classify`，`ClassifyError` 按 `meta.protocol` 找路由，没有就用类型的）；`Merge(id, spec, parts...)` 把几份预设合成一个多平台类型（每条路由保留自己那份的鉴权、请求头和分类；模型列表、余额、默认测试取第一份；同一协议出现两次或某份有 `FilterFields` 时 panic）；`Type.Tests` 是按协议的测试请求，`BuildTestRequest` 取 `BuildTestRequestRequest.protocols` 里第一个有测试的协议，列表为空时用 `Test`，列表不空而都没有测试时回 `FailedPrecondition`（§122.3）；`Type.Balance`（`Requests` 是基础地址上的 GET，`BalanceRequest.Auth` 为 `&Auth{}` 时不带 Key，`Read` 读按顺序的回答）使 `Platform` 实现 `BalanceReader`，回答数与请求数不符时按 TRANSIENT 记，辅助函数 `BalanceFailure`、`Micros`（上游的十进制数换成百万分之一，不是换算）。`providers/typesafe` 是 TypeSafe 平台定义的唯一来源（`Platform()`，嵌入的 JSON）与它的预设、失败分类 |
 | `sdk/pluginsdk/jsonedit` | 唯一的请求体改写工具：按路径改，未动的字节原样保留，一批改写拷贝一次；同一成员上的改写按调用顺序生效（先 `Set` 后 `Delete` 就是删掉）；插件不写自己的 JSON 编辑器 |
-| `sdk/reqsign`、`sdk/awseventstream` | 插件自己签名；响应流格式的解码（核心中继时用） |
+| `sdk/reqsign`、`sdk/awseventstream` | 插件自己签名；AWS event stream 的解码（bedrock 插件的 `Answer` 用，§148.6） |
 | `sdk/pluginsdk/pluginsdktest` | 假宿主：`Harness.Execute` / `Harness.Monitor`、`FakeHost.Begin` / `BeginMonitor`、`Execution`、`RelayFunc`、`ExecuteHTTPFunc`、`Manifest`（来自 `pluginsdktest.Options{Manifest: manifestJSON}`，Harness 同时用它 `WithManifest` 启动插件；按 `manifest.UpstreamHostAllowed` 决定中继和取回能到的主机，§112.17）、`ExternalServices`（替换清单的）、`ExpireExecutions`、`Harness.Balance`（一次余额查询：先对每个请求按 `UpstreamHostAllowed` 判断，有一个不行就都不发、`PERMISSION_DENIED`；每个请求都交给测试的回答函数，不跟随重定向；回答按顺序交给 `ParseBalanceResponse`；单位照插件给的原样，可以为空，与核心相同）。和宿主一样不限中继和取回的请求体、不数取回、不截回答；`Monitor` 的终态要有这次调用里一次完整、成功的取回。仍与宿主不同的地方写在 `FakeHost` 的注释里 |
 | `sdk/pluginsdk/pluginsdktest/conformance` | 一致性套件，12 条检查，九个平台插件都在自己的测试里调 `conformance.Run`（`Plugin.Manifest` 必填；HTTP 协议的形式从端点定义读出；WebSocket 协议只在第 11 条；`Plugin.Platforms` 是别的插件声明、本插件类型服务的平台；`12_balance`：声明 `balance` 的类型必须读得出余额，无法读的回答给错误结果，没声明的回 `UNIMPLEMENTED`） |
 | `sdk/pluginsdk/standard/goldentest` | 原声明式引擎的 1498 条录制样例，转换后冻结。`Select`、`Forwarded`、`Case.BaseURL` 让别的实现（例如 `Merge` 出的中转站类型）只回放它必须答得一样的用例 |
@@ -9992,7 +9988,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 ### 147.1 `answer` 与六段
 
-`answer{Status, Header, Body, Source}` 是“账号类型声明协议 Q 的回答”：Q 的 SSE 或 JSON 字节。`Source` 为 `answerPassthrough`（上游发来的）或 `answerPlugin`（账号插件写的，`ExecuteStream` 接入后使用），只用于日志和审计，不改变管线。`dispatch.go` 在拿到 2xx 上游回答后用 `passthroughAnswer` 包成 `answer`，之后的函数都只认它，不再认 `*http.Response`。
+`answer{Status, Header, Body, Source}` 是“账号类型声明协议 Q 的回答”：Q 的 SSE 或 JSON 字节。`Source` 为 `answerPassthrough`（上游发来的）或 `answerPlugin`（账号插件写的，经 `ExecuteStream`，§148），只用于日志和审计，不改变管线。`dispatch.go` 在拿到 2xx 上游回答后用 `passthroughAnswer` 包成 `answer`，之后的函数都只认它，不再认 `*http.Response`。
 
 | 段 | 做什么 | 位置 |
 |---|---|---|
@@ -10049,3 +10045,66 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 ### 147.7 测试
 
 `gateway/converted_error_test.go`（OpenAI、Gemini 客户端经真实转换拿到本协议形状的错误体；Anthropic 上游在内容之前报错或断流时换号；`replyState`）、`upstream_error_test.go`（透传条件、三种格式的渲染）、`convert_head_test.go`、`streamonly_test.go`、`count_local_test.go`；`sdk/irconv/canon/reply_test.go`（流尾事件、错误回答、`ErrorAnswer`、`Verbatim`）、`sdk/irconv/canon/count_test.go`（T3 合入后这些实现都在 `sdk/irconv/canon`，`convert` 里是别名：`Verbatim`、`Counted`、`Delta`、`ErrorAnswer`）。
+
+## 148. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04，讨论串 #25 总任务表 T7 + S7；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
+
+账号类型的上游回答不是它声明的协议时（清单 `platforms[].answer: "plugin"`），一次尝试经 `PlatformService.ExecuteStream`：插件交出最终的上游请求，核心照中继的规则检查并发送，把上游的回答原样喂回插件（错误回答也喂），插件写出声明协议的回答，核心把它当作 `answer{Source: answerPlugin}` 送进回答管线（§147）。插件一侧的接口（`pluginsdk.Answerer`、`AnswerWriter`、`HoldUntilContent`）见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)。实现：`server/internal/gateway/answer_stream.go`（驱动）、`server/internal/pluginanswer`（一次调用的帧会话，网关和账号测试共用）、`server/internal/plugin/grpcruntime/execute.go`（`ExecuteStream`）、`server/internal/core/ports_execution.go`（`AnswerPlugin`、`AnswerStream`）。
+
+### 148.1 哪些尝试走 `ExecuteStream`
+
+- 路由的账号类型对该端点声明 `answer: "plugin"`，并且端点的用量由核心读（不是 `usageSource: "plugin"`）、不是任务提交端点。后两种仍走 `Execute` 的等待形式（§112.3）：它们的回答本来就由插件读完再给。
+- 运行时只提供带令牌作用域的帧流（`core.AnswerPlugin`，可选接口，从绑定的客户端断言；`core.PlatformPlugin` 不变），帧序由网关驱动。运行时不支持时这次尝试按插件失败处理。
+
+### 148.2 帧序与提交点
+
+1. 核心发 `open`；插件发 `upstream`（恰好一次）或 `failed`（构造不出请求）。`upstream` 帧在运行时过中继的检查（§112.5），被拒是 `INVALID_ARGUMENT`，按网关拒绝换号。
+2. 核心发送请求（请求头分层、SSRF、账号代理、三个上游超时都与中继相同），然后发 `upstream_head`、若干 `upstream_data`（每帧不超过 `pluginanswer.MaxFrame`）、`upstream_end`。传输失败时没有 `upstream_head`，只有带 `transport_error` 的 `upstream_end`。
+3. 插件发 `head`（**提交点**，状态必须是 2xx）、若干 `data`、`done`；或者在 `head` 之前发 `failed`。
+- **`failed`**：核心立即中止上游交换，按插件给的分类处理，与上游失败的分类同一条路（冷却、禁用、换号、401 恢复、签名被拒的重试）；没给分类时用上游状态的默认分类。没有账号可换时客户端拿到 `failed` 里的状态和错误体（声明协议的形状，之后按 §147.4 渲染成客户端协议）；没给状态时用上游的。
+- **提交之前**流断开、出错、帧乱序、空闲时限到：插件失败（`plugin_unavailable`），**不冷却账号**，换号。
+- **提交之后**：回答进管线。用量按声明协议的规则从插件写的字节里读；经转换的路由仍扣首事件，第一个内容之前的流内错误还能换号（§147.3）。流中途断开时客户端的流按中断结束，使用记录的错误类型是 `plugin_unavailable`。
+- `done` 里的 `upstream_model`、`detail_json` 记入使用记录；`done.usage` 被忽略并记一条告警（由插件报用量的端点不走这条路）。
+- 回答头：`Content-Type` 取 `head.content_type`；上游回答的头照常参与转发规则；`head.headers` 里只有清单 `answerHeaders` 列出的名字写给客户端。
+
+### 148.3 两个上下文与取消
+
+- **上游交换**只被管理员的上游超时（响应头、流空闲、总时限）取消。插件收到 `upstream_end{transport_error}`（写明是哪个超时），自己按声明协议收尾（提交前回 `failed`，提交后写协议的错误事件）。
+- **插件的调用**随尝试结束而结束。客户端离开时按断开策略（§83）：不续读时核心发 `cancel{CLIENT_GONE}`（最多等 100 ms 写出）并结束调用与上游交换；续读（为了读用量）时只发 `cancel{CLIENT_GONE, keep_reading: true}`，其他不变。服务关闭时原因是 `DRAIN`。
+- 客户端离开不算账号或插件的失败。
+
+### 148.4 背压
+
+核心不缓冲：管线读时才从插件取一帧；插件取走上一帧后才从上游读下一块。慢客户端经流的流量控制拖慢插件和上游，核心里没有随回答增长的缓冲。原生路由（客户端协议就是声明协议）上插件的字节直接写给客户端。
+
+### 148.5 两个时限（网关设置，`GET/PUT /settings/gateway`）
+
+| 键 | 含义 | 取值 |
+| --- | --- | --- |
+| `plugin_answer_idle_timeout_ms` | 核心在等插件下一帧时，插件最长可以不发帧的时间。只在核心等待时计时（核心自己读上游、客户端读得慢都不算）。到时：提交前按插件失败换号，提交后流中断 | 0（不限，默认）或 1000–3600000 |
+| `converter_call_timeout_ms` | 协议转换器一次调用的时限 | 同上。**本节只加了设置键**（`GatewaySettings.ConverterCallTimeout()`），转换器接入时生效 |
+
+超出范围的值 PUT 时 400。账号测试不套空闲时限。
+
+### 148.6 bedrock
+
+- 三个账号类型的清单都声明 `answer: "plugin"`，不升版本号。`Answer`（`plugins/bedrock/internal/bedrock/answer.go`）只有 InvokeModel 一支：
+  - 流式（`application/vnd.amazon.eventstream`）：`awseventstream.NewChunkSSEReader` 解成 Anthropic SSE，经 `pluginsdk.HoldUntilContent` 写出。交回的 SSE 与此前核心解出的逐字节相同（`roundtrip_test.go`）。
+  - 非流式：读完回答后一次提交、一次写出。
+  - 上游非 2xx：按 `ClassifyError` 的规则分类，错误体用 `canon.ErrorBody` 渲染成 Anthropic 形状，随 `failed` 交回。
+- **行为变化**：流里第一个内容之前的异常帧不再一律当作流错误，按 AWS 的异常类型给状态后分类：`throttlingException` 429、`validationException` 400、`modelTimeoutException` 408、`modelStreamErrorException` 424、`internalServerException` 500、`serviceUnavailableException` 503。
+- 提交之后上游传输中断：插件补一个 Anthropic `error` 事件再结束。
+
+### 148.7 账号测试
+
+首选协议是类型声明的协议、且由插件回答时，测试走请求的路（`account/testanswer.go`）：核心用该协议的内置出站侧（`irconv.BuiltinOutbound`）写一个最小请求（一句 `hi`、`max_tokens` 16、非流式），插件经 `ExecuteStream` 服务它，核心按声明协议读回答和用量。上游地址过测试的检查（`guardUpstream`），`Fetch` 走账号的出口。核心没有内置出站侧的协议报“没有测试请求”。与其他测试一样不冷却账号、不写使用记录。`BuildTestRequest` 在这条路上不调用。
+
+### 148.8 一并改动的错误状态与错误体
+
+- `canon.ErrorStatus` 是流内错误 → HTTP 状态的唯一一张表（网关的 `errorTypeStatus` 并入）：`Retryable` 502；错误自带状态时用它；账号类错误码（`canon.AccountErrorCode`：`invalid_api_key`、`account_deactivated` 等）502（换号）；`overloaded_error` 529；`rate_limit_error`、`rate_limit_exceeded`、`insufficient_quota`、`RESOURCE_EXHAUSTED` 429；`invalid_request_error`、`FAILED_PRECONDITION` 等 400；认不出的类型 500（此前部分路径是 502 或 503）。
+- `UpstreamError.Code`（`canon`、`irconv`、线格式 `irwire`）：上游给的非数字错误码，写 OpenAI 形状的错误体时进 `error.code`。`irwire.ErrorClass` 给出线格式的错误类别。
+- 经转换的流中断时，日志 `gateway: response interrupted` 的 `reason` 写真实原因（`idle_timeout`、`relay_timeout`、`plugin`、`upstream`），客户端已离开或超时切断的流不再记成 “upstream stream ended unexpectedly”。
+- 只流式上游一个事件都没有就结束时，不再打空的 “upstream stream error event” 日志。
+
+### 148.9 测试
+
+`gateway/answer_stream_test.go`（提交前失败换号、无分类的默认、提交后中断、客户端离开的两种策略、上游超时只切上游、空闲时限、背压、回答头清单、帧乱序、插件崩溃不冷却）、`gateway/answer_bedrock_test.go`、`gateway/plugin_time_limits_test.go`、`pluginanswer/session_test.go`、`plugin/grpcruntime/executestream_test.go`（真实插件进程）、`account/testanswer_test.go`；`plugins/bedrock/internal/bedrock/answer_test.go`、`roundtrip_test.go`；`sdk/irconv/canon/error_body_test.go`。E2E：`e2e/ac44_plugin_answer_test.go`（`answerlines` 测试插件 + mock 上游 `POST /lines`，脚本 `@error-first`、`@error-late`、`@cut`、`@hang-first`、`@hang-late`、`@flood`）。

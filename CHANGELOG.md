@@ -8,6 +8,18 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §148）
+
+- **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
+- **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
+- **插件协议**：`UpstreamRequest.response_stream`（字段 7）删除、字段号保留；SDK 的 `Upstream.ResponseStream`、`awseventstream.FormatChunk` 删除。自己写的插件用了它们的要改成实现 `pluginsdk.Answerer`（见 PLUGIN-DEVELOPMENT.md）。
+- **两个新的网关设置**（`/settings/gateway`，默认 0 即不限，可设 1000–3600000 毫秒）：`plugin_answer_idle_timeout_ms`（核心等插件下一帧的最长时间）；`converter_call_timeout_ms`（协议转换器一次调用的时限，本版只有设置键，转换器接入后生效）。
+- **回答由插件写的账号类型，账号测试走真实请求的路**：核心写一个最小请求（一句 `hi`、16 个输出 token、非流式）交给插件回答，不再调 `BuildTestRequest`。
+- **行为变化：流内错误的状态统一到一张表**（`canon.ErrorStatus`）：`overloaded_error` 一律 529；认不出类型的流内错误是 500（此前部分路径 502 或 503）；`rate_limit_exceeded`、`insufficient_quota` 是 429；`FAILED_PRECONDITION` 是 400。账号类错误码（`invalid_api_key`、`account_deactivated` 等）仍换号。
+- **OpenAI 形状的错误体带上游的错误码**：经转换的错误里，上游给的非数字错误码写进 `error.code`。
+- **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
+- **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
+
 #### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
 
 - **OpenAI、Gemini 客户端经转换拿到本协议形状的错误体**：经转换的路由上，上游端点的错误格式和客户端端点不同时，上游 HTTP 错误按客户端端点的格式渲染（此前只有 Anthropic 客户端这样做，其他客户端原样拿到别家的错误体）。两者相同（chat 与 Responses）时仍原样透传。

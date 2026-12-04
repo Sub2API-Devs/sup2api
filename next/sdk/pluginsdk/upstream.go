@@ -146,14 +146,6 @@ func (u *Upstream) Model(model string) *Upstream {
 	return u
 }
 
-// ResponseStream names the format of an answer that is neither SSE nor
-// JSON, e.g. awseventstream.FormatChunk; the host decodes it into
-// server-sent events. Not on a websocket turn.
-func (u *Upstream) ResponseStream(format string) *Upstream {
-	u.request.ResponseStream = format
-	return u
-}
-
 // Build returns the request, or what makes the host refuse it as an
 // INVALID_ARGUMENT error.
 func (u *Upstream) Build() (*pluginv1.UpstreamRequest, error) {

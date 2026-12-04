@@ -12,6 +12,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
 )
@@ -206,19 +207,12 @@ func streamOnlyError(name string, data []byte) (int, []byte) {
 	return status, out
 }
 
-// streamOnlyAccountCodes are error codes OpenAI sends with the type
-// invalid_request_error that blame the credential or the account, not the
-// request (over HTTP they come with a 401 or 403): such an event stays a 502
-// and the attempt moves to another account.
-var streamOnlyAccountCodes = map[string]bool{
-	"invalid_api_key": true, "account_deactivated": true, "invalid_organization": true,
-	"organization_deactivated": true, "unsupported_country_region_territory": true,
-}
-
 // streamOnlyRequestError reports whether an error event without a status
 // rejects the request itself: its type (error.type, response.error.type or
 // the event's own type) is invalid_request_error and its code does not name
-// the account. Upstreams answer such a request the same way on every account
+// the account (canon.AccountErrorCode: over HTTP such a code comes with a 401
+// or 403, so the event stays a 502 and the attempt moves to another
+// account). Upstreams answer such a request the same way on every account
 // (for example text.format json_object without the word "json" in the
 // input), so it goes back to the client as a 400 instead of failing over.
 func streamOnlyRequestError(data []byte, detail gjson.Result) bool {
@@ -226,7 +220,7 @@ func streamOnlyRequestError(data []byte, detail gjson.Result) bool {
 	if detail.IsObject() {
 		typ, code = detail.Get("type"), detail.Get("code")
 	}
-	return typ.Str == "invalid_request_error" && !streamOnlyAccountCodes[code.Str]
+	return typ.Str == "invalid_request_error" && !canon.AccountErrorCode(code.Str)
 }
 
 // collectStreamOnly reads the SSE answer of a stream-only upstream and either

@@ -17,6 +17,8 @@ import (
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 )
 
 // Side is the converter of one protocol: either side may be nil.
@@ -213,8 +215,9 @@ func (rd *reading) emit(events []*irv1.Event, err error) error {
 
 // errorEvent is the event of a reply's error.
 func errorEvent(seq uint64, e *irconv.UpstreamError) *irv1.Event {
+	class := irwire.ErrorClass(&canon.UpstreamError{Status: e.Status, Type: e.Type, Code: e.Code, Retryable: e.Retryable})
 	return &irv1.Event{Seq: seq, Kind: &irv1.Event_Error{Error: &irv1.Error{
-		Class: irv1.Error_CLASS_UPSTREAM, Status: int32(e.Status), Type: e.Type, Message: e.Message, Retryable: e.Retryable,
+		Class: class, Status: int32(e.Status), Type: e.Type, Code: e.Code, Message: e.Message, Retryable: e.Retryable,
 	}}}
 }
 
