@@ -33,6 +33,7 @@ export default {
   },
   switch: {
     confirm: 'Switch the inbound converter of {protocol} from {from} to {to}? It takes effect for new requests on every node at once and is audited.',
+    confirmFirst: 'Let {to} provide the inbound converter of {protocol}? It takes effect for new requests on every node at once and is audited.',
     restore: 'Let {owner} provide the inbound converter of {protocol} again?',
     builtinTitle: 'Replace the built-in converter',
     builtinBody: 'This plugin will read and rewrite the converted {protocol} requests and answers.\nEndpoints affected: {endpoints}\nAccount types affected: {types} ({n} accounts in all)',

@@ -44,7 +44,12 @@ export function builtinMessage(t: T, protocol: string, impact: ConverterImpact):
 async function confirmed(t: T, p: ProtocolInfo, to: string, kind: SwitchKind, names: SwitchNames): Promise<boolean> {
   const protocol = names.protocol
   if (kind === 'restore') return confirm({ message: t('protocols.switch.restore', { owner: names.provider(to), protocol }) })
-  if (kind === 'switch') return confirm({ message: t('protocols.switch.confirm', { protocol, from: names.provider(currentProvider(p)), to: names.provider(to) }) })
+  if (kind === 'switch') {
+    // Nobody provides the side now (its owner is gone and no choice stands): there is no "from" to name.
+    const from = currentProvider(p)
+    const message = from ? t('protocols.switch.confirm', { protocol, from: names.provider(from), to: names.provider(to) }) : t('protocols.switch.confirmFirst', { protocol, to: names.provider(to) })
+    return confirm({ message })
+  }
   const impact = await switchImpact(p.protocol, to)
   return confirm({ title: t('protocols.switch.builtinTitle'), message: builtinMessage(t, protocol, impact), danger: true, confirmText: t('protocols.switch.builtinConfirm') })
 }

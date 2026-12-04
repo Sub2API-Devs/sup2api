@@ -117,4 +117,11 @@ describe('PluginsView', () => {
     expect(row(w, 'codex').find('[data-testid="plugin-inactive-converters"]').exists()).toBe(false)
     expect(row(w, 'codex').find('[data-testid="plugin-answers"]').exists()).toBe(false)
   })
+
+  it('does not count the converters of a disabled plugin: its status says why they are out of force', async () => {
+    const off = CONVERTERS.map(c => ({ ...c, reason: 'plugin_disabled' as const }))
+    mocks.firstPage.mockImplementation(serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { status: 'disabled', converters: off, inactive_converters: 2 })] }))
+    const w = await render()
+    expect(row(w, '_acme__codec').find('[data-testid="plugin-inactive-converters"]').exists()).toBe(false)
+  })
 })

@@ -8,7 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import { SAlert, SBadge, SButton, SCheckbox, SEmpty, SHint, SInput, SLink, SPageHeader, SSegmented, SSelect, STable, toast, type TableColumn } from '@sub2api/ui'
+import { SAlert, SBadge, SButton, SCheckbox, SEmpty, SHint, SInput, SLink, SPageHeader, SSegmented, SSelect, STable, toast, useViewport, type TableColumn } from '@sub2api/ui'
 import type { ProtocolEvent, ProtocolInfo } from '@/api/types'
 import ProblemIcon from '@/components/ProblemIcon.vue'
 import PlatformBadge from '@/components/platform/PlatformBadge.vue'
@@ -22,6 +22,7 @@ import { REVERT_WINDOW_MS, activatable, drawerTab, inactiveCount, matches, needs
 import { useProviderNames } from './providerNames'
 
 const { t } = useI18n()
+const { compact } = useViewport()
 const tr = useOptionalT()
 const route = useRoute()
 const router = useRouter()
@@ -120,7 +121,7 @@ onMounted(() => Promise.all([load(), loadReverts()]))
   <div>
     <SPageHeader :title="t('protocols.title')" :description="t('protocols.description')" :filters-active-count="(platform ? 1 : 0) + (attention ? 1 : 0)">
       <template #actions>
-        <SSegmented v-model="view" :options="viewOptions" size="sm" :aria-label="t('protocols.views.label')" data-testid="protocols-view" />
+        <SSegmented v-if="!compact" v-model="view" :options="viewOptions" size="sm" :aria-label="t('protocols.views.label')" data-testid="protocols-view" />
         <SButton :loading="loading" icon="refresh" data-testid="protocols-refresh" @click="refresh">{{ t('common.refresh') }}</SButton>
       </template>
       <template v-if="view === 'list'" #filters>
@@ -131,6 +132,8 @@ onMounted(() => Promise.all([load(), loadReverts()]))
         <SCheckbox v-model="attention" :label="t('protocols.filters.attention')" data-testid="protocols-attention" />
       </template>
     </SPageHeader>
+    <!-- On a phone the view switch takes a row of its own: among the actions it left the Filters button no room. -->
+    <SSegmented v-if="compact" v-model="view" :options="viewOptions" size="sm" class="mb-3" :aria-label="t('protocols.views.label')" data-testid="protocols-view" />
 
     <SAlert v-if="banner.length" tone="warning" dismissible class="mb-4" data-testid="protocols-reverted" @dismiss="dismiss">
       {{ t('protocols.reverted.banner', { n: banner.length }) }}

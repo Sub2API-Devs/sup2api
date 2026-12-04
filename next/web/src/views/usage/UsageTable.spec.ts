@@ -105,7 +105,7 @@ describe('usage records layout', () => {
       // recorded before the fields: neither a converter line nor a badge
       { ...row, id: 3, upstream_protocol: 'openai.chat', conversion: { v: 1, grade: 'good', hops: ['anthropic.messages', 'openai.chat'] } }
     ] as UsageRow[] }, global })
-    const core = i18n.global.t('plugins.converters.core')
+    const core = i18n.global.t('protocols.provider.builtin')
     const titles = w.findAll('[data-testid="conversion-grade"]').map(g => g.attributes('title'))
     expect(titles).toEqual([`anthropic.messages → openai.chat\n入站 ${core} · 出站 acme-bridge 1.2.0`, 'anthropic.messages → openai.chat'])
     const rows = w.findAll('tbody tr')

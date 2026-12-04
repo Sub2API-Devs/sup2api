@@ -244,6 +244,7 @@ function switchAuth(at: AccountType | null, previous: AccountType | null | undef
   if (editorModels.sameDefaults(previous)) editorModels.applyDefaults(at)
   // What was ticked only carries over to a type offering the same protocols.
   if (!sameProtocolColumns(at, previous)) protocolEdit.setSaved(null)
+  else protocolEdit.followSuggestion(previous)
   const before = newAccountValues(previous, coreValues(), ownCaller())
   const untouched = (name: string) => name in basic && sameControlValue(basic[name as keyof typeof basic], before[name as CommonControlName])
   const follows = ([name]: [string, unknown]) => !accountControl(at, name as CommonControlName).configurable || untouched(name)
