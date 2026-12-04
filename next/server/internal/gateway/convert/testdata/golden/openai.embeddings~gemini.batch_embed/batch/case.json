@@ -1,0 +1,5 @@
+{
+  "options": {
+    "upstream_model": "gemini-embedding-001"
+  }
+}

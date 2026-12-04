@@ -111,15 +111,19 @@ func TestRegistryLegacy(t *testing.T) {
 	}
 }
 
-// Every two built-in protocols of a task are a pair, good within a
+// Every two built-in protocols of a conversation are a pair, good within a
 // platform and fair across two, never through a third protocol; the two
-// Gemini protocols are one API and no pair, and protocols of two tasks
-// none either. chat -> responses stays the handwritten converter.
+// Gemini protocols are one API and no pair. chat -> responses stays the
+// handwritten converter. The embedding protocols are TestEmbedPairs', the
+// count protocols TestCountPairs'.
 func TestBuiltinPairsAreAssembled(t *testing.T) {
 	r := Default()
 	n := 0
 	for _, in := range canon.Builtins() {
 		for _, out := range canon.Builtins() {
+			if in.Task != canon.TaskGenerate || out.Task != canon.TaskGenerate {
+				continue
+			}
 			from, to := in.Name, out.Name
 			c, ok := r.Resolve(from, to)
 			if canon.PlatformOf(from) == canon.PlatformGemini && canon.PlatformOf(to) == canon.PlatformGemini || in.Task != out.Task {
@@ -141,7 +145,7 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 			}
 		}
 	}
-	if n != 18+2 || len(r.Pairs()) != n+2 { // conversations, counts, and the two image pairs
+	if n != 18 || len(r.Pairs()) != n+2+3+2 { // and the two image pairs, the three embedding pairs, the two count pairs
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&pairConverter{}) {
@@ -196,11 +200,43 @@ func TestRegistryTasksAndCapabilities(t *testing.T) {
 	}
 }
 
-// The built-in protocols are of a conversation but for the token counts;
-// the Gemini conversation ones offer image output.
+// The token count protocols pair with each other only, fair both ways.
+func TestCountPairs(t *testing.T) {
+	var got []string
+	for _, p := range Default().Pairs() {
+		if strings.HasSuffix(p.From, ".count_tokens") || strings.HasSuffix(p.To, ".count_tokens") {
+			got = append(got, p.From+"~"+p.To+":"+p.Grade.String())
+		}
+	}
+	want := []string{"anthropic.count_tokens~gemini.count_tokens:fair", "gemini.count_tokens~anthropic.count_tokens:fair"}
+	if !slices.Equal(got, want) {
+		t.Errorf("count pairs %v, want %v", got, want)
+	}
+}
+
+// The embedding protocols pair with each other only: OpenAI with Gemini's
+// batch method both ways and gemini.embed's clients with OpenAI; Gemini's
+// two methods are one API.
+func TestEmbedPairs(t *testing.T) {
+	r := Default()
+	var got []string
+	for _, p := range r.Pairs() {
+		if strings.Contains(p.From, "embed") || strings.Contains(p.To, "embed") {
+			got = append(got, p.From+"~"+p.To+":"+p.Grade.String())
+		}
+	}
+	want := []string{"gemini.batch_embed~openai.embeddings:fair", "gemini.embed~openai.embeddings:fair", "openai.embeddings~gemini.batch_embed:fair"}
+	if !slices.Equal(got, want) {
+		t.Errorf("embedding pairs %v, want %v", got, want)
+	}
+}
+
+// The built-in protocols are of a conversation but for the token counts
+// (and the embeddings, TestEmbedPairs); the Gemini conversation ones offer image
+// output.
 func TestBuiltinUnitsTasks(t *testing.T) {
 	for _, u := range builtinUnits() {
-		if u.Legacy != nil {
+		if u.Legacy != nil || u.Task == canon.TaskEmbed {
 			continue
 		}
 		wantTask := canon.TaskGenerate

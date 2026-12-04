@@ -47,7 +47,8 @@ func TestBuiltinRequestsOverTheWire(t *testing.T) {
 	n := 0
 	for _, from := range irconv.Protocols() {
 		for _, to := range irconv.Protocols() {
-			if from.Name == to.Name || from.API != "" && from.API == to.API {
+			// The recorded samples are conversations.
+			if from.Name == to.Name || from.API != "" && from.API == to.API || from.Task != canon.TaskGenerate || to.Task != canon.TaskGenerate {
 				continue
 			}
 			for _, file := range samples(t, from.Name, ".request.json") {
@@ -101,7 +102,7 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 	n := 0
 	for _, up := range irconv.Protocols() {
 		for _, client := range irconv.Protocols() {
-			if up.Name == client.Name || up.API != "" && up.API == client.API || taskOf(up.Name) != taskOf(client.Name) {
+			if up.Name == client.Name || up.API != "" && up.API == client.API || up.Task != client.Task || up.Task == canon.TaskEmbed {
 				continue
 			}
 			for _, suffix := range []string{".response.json", ".stream.sse"} {
@@ -124,12 +125,6 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 		}
 	}
 	require.NotZero(t, n, "no recorded replies")
-}
-
-// taskOf is the task of a built-in protocol: only sides of one task pair.
-func taskOf(protocol string) canon.Task {
-	p, _ := canon.Builtin(protocol)
-	return p.Task
 }
 
 // halves cuts a body in two, so a reader is fed more than once.

@@ -684,6 +684,30 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 **转换缓存**：请求带 gts1 值时，转换结果按“上游模型 + binding（+ 不回放）”缓存；不带时仍按模型缓存，所有账号共用一份，回答侧的 binding 在每次尝试时换上（`convert.BindSignatures`）。
 
+### 9.11 嵌入（2026-12-04，#26 B2；`canon/req_embed.go`、`canon/reply_embed.go`）
+
+三个协议，任务 `TaskEmbed`，只和嵌入协议配对：`openai.embeddings`（两侧）、`gemini.embed`（只有入站侧）、`gemini.batch_embed`（两侧）。两个 Gemini 协议同属一个 API，彼此不配对。三对都是 fair：openai.embeddings→gemini.batch_embed、gemini.embed→openai.embeddings、gemini.batch_embed→openai.embeddings。
+
+- **IR**：每条输入对应一条 user 消息，消息里是这条输入的文本部件。选项放在 `Request.Embed`：`Dimensions`、`EncodingFormat`、`TaskType`、`Titles[i]`。回答里每条输入一个 `BlockEmbedding` 块，按输入顺序排列，向量在 `Block.Vector`（float32）。
+- **请求**：
+  - OpenAI 的 `input` 可以是字符串或字符串数组；token id 数组是 RequestError。
+  - `dimensions` ↔ `outputDimensionality`。
+  - `encoding_format` 只交给客户端写出器，取值 float 或 base64。
+  - `user` 发往 Gemini 时记 other 损失。
+  - 发往 Gemini 一律用 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。
+  - Gemini content 只接受 text 部件，否则是 RequestError。一条 content 有多段 text 时，发往 OpenAI 用 `\n` 连成一条输入。
+  - `taskType`、`title` 发往 OpenAI 时记 other 损失。
+  - 批量里各条的 `taskType` 以第一条为准，其他值记 other 损失；与路径模型不同的 `model` 也记 other 损失。
+  - 批量里各条的 `outputDimensionality` 必须相同（都不写也算相同）。只要有一条不同或缺省，就是 RequestError：OpenAI 一次请求只能有一个 `dimensions`。
+- **回答**：只有一个 JSON 体，不支持流式。
+  - OpenAI 的 `data[]` 按 `index` 排序；向量是数字数组，或小端 float32 的 base64。
+  - 写出的向量按 float32 最短十进制（`FormatFloat(v,'g',-1,32)`），NaN、Inf 写成 0。
+  - 向量条数必须等于客户端的输入条数（`gemini.embed` 恰好一条），否则是可重试的上游错误。
+  - 上游一条向量也没给，或者向量是 `null` 或格式不对，同样是可重试的上游错误。
+- **用量**：OpenAI 读 `usage.prompt_tokens`，Gemini 读 `usageMetadata.promptTokenCount`。
+  - 写给 OpenAI 客户端时，`prompt_tokens` 和 `total_tokens` 都填这个数；上游没给时为 0，不做本地估算。
+  - 写给 Gemini 客户端时，只在上游给了用量时才写 `usageMetadata`。
+
 ## 10. 测试
 
 ### 10.1 黄金样例（`server/internal/gateway/convert/testdata`；录制样例在 `sdk/irconv/canon/testdata/recorded`）

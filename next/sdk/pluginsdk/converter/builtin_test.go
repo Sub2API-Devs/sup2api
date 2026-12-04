@@ -36,6 +36,19 @@ func builtins(t *testing.T) *pluginsdktest.Converters {
 	return pluginsdktest.StartConverters(t, converter.Plugin{}, pluginsdktest.Options{SDK: opts})
 }
 
+// generate is the built-in protocols of conversations: the recorded
+// samples and the events above are conversations, which an embedding
+// protocol neither reads nor writes.
+func generate() []irconv.ProtocolInfo {
+	var out []irconv.ProtocolInfo
+	for _, p := range irconv.Protocols() {
+		if p.Task == canon.TaskGenerate {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func convCtx(protocol string) *pluginv1.ConvertContext {
 	return &pluginv1.ConvertContext{Protocol: protocol, RequestId: "req-1", PathParams: map[string]string{"model": "client-model"}}
 }
@@ -102,7 +115,7 @@ func requireEvents(t *testing.T, want, got []*irv1.Event, name string) {
 func TestRepliesThroughConverterService(t *testing.T) {
 	conv := builtins(t)
 	n := 0
-	for _, from := range irconv.Protocols() {
+	for _, from := range generate() {
 		files, err := filepath.Glob(filepath.Join(recorded, from.Name, "*"))
 		require.NoError(t, err)
 		for _, file := range files {
@@ -120,10 +133,7 @@ func TestRepliesThroughConverterService(t *testing.T) {
 				require.NoError(t, err, name)
 				requireEvents(t, flat(want), got.Events, name)
 			}
-			for _, to := range irconv.Protocols() {
-				if taskOf(to.Name) != taskOf(from.Name) {
-					continue // a reply of one task is not written as another's
-				}
+			for _, to := range generate() {
 				writeBoth(t, conv, to.Name, stream, want, name+" as "+to.Name)
 			}
 			n++
@@ -181,7 +191,7 @@ func dated(batches [][]*irv1.Event) [][]*irv1.Event {
 func TestRequestsThroughConverterService(t *testing.T) {
 	conv := builtins(t)
 	n := 0
-	for _, from := range irconv.Protocols() {
+	for _, from := range generate() {
 		files, err := filepath.Glob(filepath.Join(recorded, from.Name, "*.request.json"))
 		require.NoError(t, err)
 		for _, file := range files {
@@ -201,7 +211,7 @@ func TestRequestsThroughConverterService(t *testing.T) {
 			require.True(t, proto.Equal(wantReq, parsed.GetRequest()), file)
 			require.Len(t, parsed.GetLosses(), len(wantLost), file)
 
-			for _, to := range irconv.Protocols() {
+			for _, to := range generate() {
 				out, _ := irconv.BuiltinOutbound(to.Name)
 				ctx := &irconv.Context{Protocol: to.Name, RequestID: "req-1", PathParams: convCtx("").GetPathParams()}
 				want, wantErr := out.Build(ctx, wantReq, irconv.BuildOptions{})
@@ -230,20 +240,11 @@ func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
 		{Seq: 1, Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "r1"}}},
 		{Seq: 2, Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}},
 	}}
-	for _, p := range irconv.Protocols() {
-		if taskOf(p.Name) != canon.TaskGenerate {
-			continue
-		}
+	for _, p := range generate() {
 		for _, stream := range []bool{false, true} {
 			got, err := conv.WriteResponse(convCtx(p.Name), pluginsdktest.ClientReply{Stream: stream, ClientModel: "client-model", Batches: events})
 			require.NoError(t, err, p.Name)
 			require.Contains(t, string(got.Body), `"client-model"`, "%s stream=%t", p.Name, stream)
 		}
 	}
-}
-
-// taskOf is the task of a built-in protocol.
-func taskOf(protocol string) canon.Task {
-	p, _ := canon.Builtin(protocol)
-	return p.Task
 }

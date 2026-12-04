@@ -86,17 +86,36 @@ type confTask struct {
 	// clients are the protocols of the task and the input file of each.
 	clients map[string]string
 	// apart reports two protocols of the task that do not convert into
-	// each other (one API).
+	// each other (one API, an upstream without an outbound side).
 	apart func(from, to string) bool
+	// streams: the task's requests stream (each pair runs in both modes).
+	streams bool
+	// minInputs is how many protocols a scenario must be written in.
+	minInputs int
 }
 
 // conformanceTasks are the suites by task: a task with protocols that
 // convert adds its own.
 var conformanceTasks = []confTask{
-	{task: canon.TaskGenerate, dir: conformanceDir, clients: conformanceClients,
+	{task: canon.TaskGenerate, dir: conformanceDir, clients: conformanceClients, streams: true, minInputs: 3,
 		apart: func(from, to string) bool {
 			return canon.PlatformOf(from) == "gemini" && canon.PlatformOf(to) == "gemini"
 		}},
+	// gemini.embed is a client protocol only: an embedding request to
+	// Gemini goes to batchEmbedContents.
+	{task: canon.TaskEmbed, dir: filepath.Join(conformanceDir, "embed"), minInputs: 2,
+		clients: map[string]string{"openai.embeddings": "openai.embeddings", "gemini.embed": "gemini.embed", "gemini.batch_embed": "gemini.batch_embed"},
+		apart: func(from, to string) bool {
+			return to == "gemini.embed" || canon.PlatformOf(from) == "gemini" && canon.PlatformOf(to) == "gemini"
+		}},
+}
+
+// modes are the stream modes a pair of the task runs in.
+func (ct confTask) modes(from, to string) []bool {
+	if !ct.streams {
+		return []bool{false}
+	}
+	return streamModes(from, to)
 }
 
 // name is the prefix of the task's subtests: none for a conversation.
@@ -352,7 +371,7 @@ func (ct confTask) requests(t *testing.T, reg *Registry) {
 				t.Errorf("%s: not the input of a client protocol", f)
 			}
 		}
-		if least := min(3, len(inputs)); len(files) < least+1 {
+		if least := min(ct.minInputs, len(inputs)); len(files) < least+1 {
 			t.Errorf("%s: inputs for fewer than %d client protocols", name, least)
 		}
 		if len(sc.Contains) == 0 {
@@ -362,7 +381,7 @@ func (ct confTask) requests(t *testing.T, reg *Registry) {
 			return !fileExists(filepath.Join(dir, ct.clients[p.From]+".json"))
 		}), "validate", "losses", "contains")
 		for _, p := range pairs {
-			for _, stream := range streamModes(p.From, p.To) {
+			for _, stream := range ct.modes(p.From, p.To) {
 				in, ok := ct.clientRequest(t, name, p.From, stream)
 				if !ok {
 					continue
@@ -460,6 +479,8 @@ type replySem struct {
 	// Finish is stop, tool, length or filter.
 	Finish string     `json:"finish"`
 	Usage  replyUsage `json:"usage"`
+	// Vectors are the embeddings of an embedding reply, by input.
+	Vectors [][]float32 `json:"vectors"`
 }
 
 type replyCall struct {
@@ -491,6 +512,9 @@ func (want replySem) diff(got replySem) []string {
 	add("tool_calls", len(got.Calls) == len(want.Calls) && (len(want.Calls) == 0 || bytes.Equal(a, b)))
 	add("finish", got.Finish == want.Finish)
 	add("usage", got.Usage == want.Usage)
+	v, _ := json.Marshal(got.Vectors)
+	w, _ := json.Marshal(want.Vectors)
+	add("vectors", bytes.Equal(v, w))
 	return out
 }
 
@@ -513,7 +537,7 @@ func (ct confTask) replies(t *testing.T, reg *Registry) {
 		for _, p := range pairs {
 			t.Run(ct.name(fmt.Sprintf("%s/%s~%s", name, p.From, p.To)), func(t *testing.T) {
 				var differs []string
-				for _, stream := range streamModes(p.From, p.To) {
+				for _, stream := range ct.modes(p.From, p.To) {
 					mode, file := "json", ".response.json"
 					if stream {
 						mode, file = "stream", ".stream.sse"
@@ -620,6 +644,40 @@ func readClientJSON(protocol string, body []byte) (replySem, error) {
 			return s, err
 		}
 		s = acc.sem()
+	case "openai.embeddings":
+		var r struct {
+			Data []struct {
+				Embedding []float32 `json:"embedding"`
+			} `json:"data"`
+			Usage struct {
+				PromptTokens int64 `json:"prompt_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal(body, &r); err != nil {
+			return s, err
+		}
+		for _, d := range r.Data {
+			s.Vectors = append(s.Vectors, d.Embedding)
+		}
+		s.Usage.Input = r.Usage.PromptTokens
+	case "gemini.embed", "gemini.batch_embed":
+		var r struct {
+			Embedding  *struct{ Values []float32 }  `json:"embedding"`
+			Embeddings []struct{ Values []float32 } `json:"embeddings"`
+			Usage      struct {
+				PromptTokenCount int64 `json:"promptTokenCount"`
+			} `json:"usageMetadata"`
+		}
+		if err := json.Unmarshal(body, &r); err != nil {
+			return s, err
+		}
+		if r.Embedding != nil {
+			s.Vectors = append(s.Vectors, r.Embedding.Values)
+		}
+		for _, e := range r.Embeddings {
+			s.Vectors = append(s.Vectors, e.Values)
+		}
+		s.Usage.Input = r.Usage.PromptTokenCount
 	default:
 		return s, fmt.Errorf("no JSON reply for %s", protocol)
 	}
