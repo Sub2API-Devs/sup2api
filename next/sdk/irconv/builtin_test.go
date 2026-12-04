@@ -86,16 +86,17 @@ func TestBuiltinRequestsOverTheWire(t *testing.T) {
 	require.NotZero(t, n, "no recorded requests")
 }
 
-// And they read and write the reply the core does: every recorded reply,
-// for a client of every other protocol.
 // createdStamp is the creation time a writer stamps when the upstream gave
-// none (time.Now): the two runs of a reply may fall in different seconds.
-var createdStamp = regexp.MustCompile(`"created":\d+`)
+// none (time.Now): chat's created, Responses' created_at. The two runs of a
+// reply may fall in different seconds.
+var createdStamp = regexp.MustCompile(`"created(_at)?":\d+`)
 
 func unstamped(b []byte) string {
-	return createdStamp.ReplaceAllString(string(b), `"created":0`)
+	return createdStamp.ReplaceAllString(string(b), `"created$1":0`)
 }
 
+// And they read and write the reply the core does: every recorded reply,
+// for a client of every other protocol.
 func TestBuiltinRepliesOverTheWire(t *testing.T) {
 	n := 0
 	for _, up := range irconv.Protocols() {
