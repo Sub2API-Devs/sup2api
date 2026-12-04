@@ -112,6 +112,13 @@ func TestGoldenCoverage(t *testing.T) {
 	for _, p := range Default().Pairs() {
 		pair := p.From + "~" + p.To
 		known[pair] = true
+		if p.From == ProtocolResponsesWS {
+			// A WebSocket turn converts with the Responses inbound side
+			// (or passes through to HTTP Responses): the samples of
+			// openai.responses cover it; responses_ws_test.go checks what
+			// is its own.
+			continue
+		}
 		for name, up := range goldenSpecs(p) {
 			dir := filepath.Join("testdata", "golden", pair, name)
 			for _, problem := range caseProblems(t, dir, name, up, lossyCategories(p)) {

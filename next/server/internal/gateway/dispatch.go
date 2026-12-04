@@ -245,6 +245,9 @@ func (c *call) pick(ctx context.Context, cands []core.AccountRef, excluded map[i
 	if c.sticky != nil && c.sticky.refused {
 		return nil, nil, true
 	}
+	if ref, release := c.preferredAccount(ctx, cands, excluded, exhausted); ref != nil {
+		return c.finishPick(ctx, ref, release, cands, excluded)
+	}
 	// Plugins may rewrite the priority/weight of the candidates for this
 	// request (CONTRACTS §24); everything below still gates them. A plugin's
 	// weight 0 takes the account out of this request for good: the ranking is
