@@ -14,7 +14,7 @@ func extractAttemptFacts(rules map[string]manifest.UsageFact, body []byte) map[s
 		if rule.Path == "" {
 			continue
 		}
-		value := gjson.GetBytes(body, strings.TrimSpace(rule.Path))
+		value := term(body, strings.TrimSpace(rule.Path))
 		if strings.Contains(rule.Path, "+") {
 			if rule.Type != "number" {
 				continue
@@ -54,7 +54,7 @@ func attemptFactSum(body []byte, path string) (float64, bool) {
 	sum := float64(0)
 	found := false
 	for _, part := range strings.Split(path, "+") {
-		v := gjson.GetBytes(body, strings.TrimSpace(part))
+		v := term(body, strings.TrimSpace(part))
 		if !v.Exists() || v.Type == gjson.Null {
 			continue
 		}
