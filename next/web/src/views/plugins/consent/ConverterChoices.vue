@@ -1,0 +1,59 @@
+<script setup lang="ts">
+// The converters a reviewed version declares (design #25 §UB.3). A
+// duplicate inbound side asks: keep the current converter or replace it
+// with the plugin's; the rest only says what installing does. Rendered
+// only when the version declares any.
+import { useI18n } from 'vue-i18n'
+import { SAlert, SCard, SHint, SIcon, SRadioGroup } from '@sub2api/ui'
+import type { ConverterChoiceOption, ReviewConverter } from '@/api/types'
+import { asArray } from '../pluginUtil'
+import { CORE_PROVIDER, choiceKey, converterKind } from './converterChoices'
+
+const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption> }>()
+const emit = defineEmits<{ choose: [key: string, choice: ConverterChoiceOption] }>()
+const { t } = useI18n()
+
+const kindOf = (c: ReviewConverter) => converterKind(c, props.pluginKey)
+const currentOf = (c: ReviewConverter) => (c.current_provider === CORE_PROVIDER ? t('pluginInstall.converters.builtin') : c.current_provider)
+const sideOf = (c: ReviewConverter) => t(`pluginInstall.converters.side.${c.side}`)
+const endpointsOf = (c: ReviewConverter) => asArray<string>(c.impact?.endpoints)
+const optionsOf = (c: ReviewConverter) => [
+  { value: 'keep', label: t('pluginInstall.converters.keep', { current: currentOf(c) }) },
+  { value: 'replace', label: t('pluginInstall.converters.replace') }
+]
+const replacing = (c: ReviewConverter) => props.choices[choiceKey(c)] === 'replace'
+const choose = (c: ReviewConverter, v: unknown) => emit('choose', choiceKey(c), v === 'replace' ? 'replace' : 'keep')
+</script>
+
+<template>
+  <SCard v-if="converters.length" :title="t('pluginInstall.converters.title')" class="mt-4" data-testid="consent-converters">
+    <SHint class="mb-3">{{ t('pluginInstall.converters.count', { n: converters.length }, converters.length) }}</SHint>
+    <div class="space-y-2 text-sm">
+      <template v-for="c in converters" :key="choiceKey(c)">
+        <SAlert
+          v-if="kindOf(c) === 'choose'"
+          tone="warning"
+          :title="t('pluginInstall.converters.duplicateInbound', { protocol: c.protocol, current: currentOf(c) })"
+          :data-converter="choiceKey(c)"
+        >
+          <SRadioGroup :model-value="choices[choiceKey(c)]" :options="optionsOf(c)" :aria-label="c.protocol" class="mt-1" @update:model-value="(v) => choose(c, v)" />
+          <details class="mt-1 pl-6 text-xs" data-testid="converter-impact">
+            <summary class="cursor-pointer">{{ t('pluginInstall.converters.replaceImpact', { endpoints: endpointsOf(c).length, accounts: c.impact?.accounts ?? 0 }) }}</summary>
+            <code v-for="e in endpointsOf(c)" :key="e" class="mr-2 font-mono">{{ e }}</code>
+          </details>
+          <p v-if="c.builtin && replacing(c)" class="mt-1 pl-6 text-xs font-medium text-danger-600 dark:text-danger-400" data-testid="converter-builtin-note">
+            {{ t('pluginInstall.converters.builtinNote') }}
+          </p>
+        </SAlert>
+        <SAlert v-else-if="kindOf(c) === 'shadowed'" tone="neutral" dense :data-converter="choiceKey(c)">
+          {{ t('pluginInstall.converters.duplicateOutbound', { protocol: c.protocol, current: currentOf(c) }) }}
+        </SAlert>
+        <p v-else class="flex items-center gap-1.5" :data-converter="choiceKey(c)">
+          <SIcon name="check" class="h-4 w-4 text-emerald-500" />
+          {{ t(kindOf(c) === 'in_use' ? 'pluginInstall.converters.inUse' : 'pluginInstall.converters.own', { protocol: c.protocol, side: sideOf(c) }) }}
+        </p>
+      </template>
+    </div>
+    <SHint size="xs" class="mt-3">{{ t('pluginInstall.converters.later') }}</SHint>
+  </SCard>
+</template>

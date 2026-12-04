@@ -63,6 +63,7 @@ export default {
     unknown: 'Unknown'
   },
 
+  answerPlugin: 'Answers by the plugin',
   risk: {
     low: 'Low',
     medium: 'Medium',
@@ -166,6 +167,7 @@ export default {
   },
 
   consent: {
+    converterOf: '{protocol} ({side})',
     titleInstall: 'Install plugin',
     titleUpgrade: 'Upgrade plugin',
     notFound: 'Review information for this version is not available. Upload the package again or install it from the market.',

@@ -4,12 +4,19 @@ import { useI18n } from 'vue-i18n'
 import { SBadge, SHint } from '@sub2api/ui'
 import { lt } from '@/i18n'
 import { usePlatforms } from '@/composables/platforms'
+import type { PluginAnswerMode } from '@/api/types'
 import type { AccountTypeSummary, PlatformSummary } from '../pluginUtil'
 
 // What a plugin declares for the gateway (CONTRACTS §13): its own new
 // platforms with their endpoints, and its account types with the platforms
-// each supports. Shared by the consent page and the plugin detail.
-const props = defineProps<{ platforms: PlatformSummary[]; accountTypes: AccountTypeSummary[]; section?: 'platforms' | 'account_types' }>()
+// each supports; a platform whose answers the plugin writes itself
+// (answerModes) is marked. Shared by the consent page and the plugin detail.
+const props = defineProps<{
+  platforms: PlatformSummary[]
+  accountTypes: AccountTypeSummary[]
+  section?: 'platforms' | 'account_types'
+  answerModes?: PluginAnswerMode[]
+}>()
 const { t } = useI18n()
 const catalog = usePlatforms()
 onMounted(() => catalog.load())
@@ -21,6 +28,7 @@ function accountPlatforms(a: AccountTypeSummary) {
     return {
       id: decl.platform,
       label: p?.label ?? decl.platform,
+      answerPlugin: !!props.answerModes?.some(m => m.account_type === a.id && m.platform === decl.platform && m.answer === 'plugin'),
       endpoints: decl.endpoints === undefined ? endpoints : endpoints.filter(e => e.id && decl.endpoints?.includes(e.id)),
       unresolved: (decl.endpoints ?? []).filter(id => !endpoints.some(e => e.id === id))
     }
@@ -69,6 +77,7 @@ const showTypes = computed(() => props.section !== 'platforms' && props.accountT
           data-testid="plugin-account-platform"
         >
           <SBadge tone="purple">{{ lt(p.label) || p.id }}</SBadge>
+          <SBadge v-if="p.answerPlugin" tone="warning" class="ml-1.5" data-testid="plugin-answer-plugin">{{ t('plugins.answerPlugin') }}</SBadge>
           <ul class="mt-1 space-y-1">
             <li
               v-for="e in p.endpoints"
