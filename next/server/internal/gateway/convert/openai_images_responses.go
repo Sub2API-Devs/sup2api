@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 // Image protocols an imagesResponses converter serves.
@@ -42,6 +44,9 @@ func newImagesResponses(from string) *imagesResponses { return &imagesResponses{
 func (c *imagesResponses) From() string { return c.from }
 func (c *imagesResponses) To() string   { return protocolResponses }
 func (c *imagesResponses) Grade() Grade { return GradeGood }
+
+// Requires implements OptionRequirer: the chat model driving the tool.
+func (c *imagesResponses) Requires() []string { return []string{manifest.ConversionOptionModel} }
 
 // ModelPath implements ModelLocator: the client's image model travels in
 // the tool.

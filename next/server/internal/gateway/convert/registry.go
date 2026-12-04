@@ -218,7 +218,11 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 	if !ok {
 		return core.Conversion{}, false
 	}
-	return core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}, true
+	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}
+	if r, ok := c.(OptionRequirer); ok {
+		out.Requires = r.Requires()
+	}
+	return out, true
 }
 
 // Pairs lists the convertible pairs, sorted by From then To.
