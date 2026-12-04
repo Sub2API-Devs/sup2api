@@ -235,7 +235,7 @@ func TestRemoteConverterOutlivesTheClient(t *testing.T) {
 	}
 	hangUp()
 	// The gateway has noticed the client is gone before the reply goes on.
-	time.Sleep(200 * time.Millisecond)
+	e.clientGone()
 	close(conv.gone)
 
 	rec := e.record()

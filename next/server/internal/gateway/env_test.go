@@ -1187,6 +1187,19 @@ type env struct {
 	rdb       *redis.Client
 	man       *manifest.Manifest
 	conv      *convert.Registry
+	// request is the context of the last request the server took.
+	request atomic.Pointer[context.Context]
+}
+
+// clientGone waits until the server knows that the client of its last
+// request left.
+func (e *env) clientGone() {
+	e.t.Helper()
+	select {
+	case <-(*e.request.Load()).Done():
+	case <-time.After(5 * time.Second):
+		e.t.Fatal("the server did not notice that the client left")
+	}
 }
 
 type envOpt func(*env)
@@ -1238,7 +1251,10 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e.setSettings(noQueueSettings(), StickySettings{Enabled: false, DefaultTTLSeconds: 3600})
 
 	engine := gin.New()
-	engine.Use(httpapi.RequestContext(), httpapi.Recover(), e.gw.Middleware())
+	engine.Use(func(c *gin.Context) {
+		ctx := c.Request.Context()
+		e.request.Store(&ctx)
+	}, httpapi.RequestContext(), httpapi.Recover(), e.gw.Middleware())
 	engine.NoRoute(func(c *gin.Context) { c.JSON(404, gin.H{"error": "core 404"}) })
 	e.srv = httptest.NewServer(engine)
 	t.Cleanup(e.srv.Close)

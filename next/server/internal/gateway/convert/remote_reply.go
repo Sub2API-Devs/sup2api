@@ -24,7 +24,7 @@ import (
 // without one, is the converter's failure (acks).
 //
 // A stream lives under the context its reply was opened with (ReadOpen.Ctx,
-// WriteOpen.Ctx: the upstream exchange's): a reply read on after the client
+// WriteOpen.Ctx: the attempt's): a reply read on after the client
 // left is converted to its end, and a reader or writer that is dropped
 // unfinished (the probe of a held answer) is released when that context
 // ends.
