@@ -388,8 +388,12 @@ func (p *chatParser) part(o jobject, path string) (Part, bool, error) {
 		keepOther(o, path, p.l, "type", "file", "prompt_cache_breakpoint")
 		part.Kind = PartFile
 		err = p.file(o["file"], path+".file", &part)
+	case "input_audio":
+		keepOther(o, path, p.l, "type", "input_audio", "prompt_cache_breakpoint")
+		part.Kind = PartFile
+		err = p.audio(o["input_audio"], path+".input_audio", &part)
 	default:
-		// input_audio and part types added later
+		// part types added later
 		p.l.add(LossOther, path)
 		return part, false, nil
 	}
@@ -408,6 +412,29 @@ func (p *chatParser) image(v any, path string, part *Part) error {
 	if d, ok := img["detail"]; ok {
 		part.Detail = readImageDetail(d, path+".detail", p.l)
 	}
+	return nil
+}
+
+// audio reads input audio as a file part holding an audio data URL.
+func (p *chatParser) audio(v any, path string, part *Part) error {
+	a, err := jobj(v, path)
+	if err != nil {
+		return err
+	}
+	keepOther(a, path, p.l, "data", "format")
+	data, err := jnonempty(a["data"], path+".data")
+	if err != nil {
+		return err
+	}
+	format, err := jnonempty(a["format"], path+".format")
+	if err != nil {
+		return err
+	}
+	mt := "audio/" + strings.ToLower(format)
+	if format == "mp3" {
+		mt = "audio/mpeg"
+	}
+	part.Data = dataURL(mt, data)
 	return nil
 }
 
@@ -809,6 +836,9 @@ func (b *chatBuilder) part(p Part) jobject {
 		}
 		o = jobject{"type": "image_url", "image_url": img}
 	case PartFile:
+		if mt, data, ok := parseDataURL(p.Data); ok && strings.HasPrefix(mediaType(mt), "audio/") {
+			return b.audio(p, mediaType(mt), data)
+		}
 		if p.Data == "" && p.FileID == "" {
 			b.l.add(LossOther, p.Path) // a file URL
 			return nil
@@ -820,6 +850,22 @@ func (b *chatBuilder) part(p Part) jobject {
 		b.l.add(partLossCategory(p), p.Path)
 		return nil
 	}
+	b.cache(p, o)
+	return o
+}
+
+// chatAudioFormats are the input_audio formats of chat, by media type.
+var chatAudioFormats = map[string]string{"audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+	"audio/mpeg": "mp3", "audio/mp3": "mp3"}
+
+// audio writes audio data as input_audio; chat takes wav and mp3 only.
+func (b *chatBuilder) audio(p Part, mt, data string) jobject {
+	format, ok := chatAudioFormats[mt]
+	if !ok {
+		b.l.add(LossOther, p.Path)
+		return nil
+	}
+	o := jobject{"type": "input_audio", "input_audio": jobject{"data": data, "format": format}}
 	b.cache(p, o)
 	return o
 }

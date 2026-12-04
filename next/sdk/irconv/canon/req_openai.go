@@ -358,3 +358,10 @@ func openAIImage(url string) bool {
 	}
 	return true
 }
+
+// audioFile reports a file part holding audio (chat input_audio, Gemini
+// inline audio).
+func audioFile(p Part) bool {
+	mt, _, ok := parseDataURL(p.Data)
+	return p.Kind == PartFile && ok && strings.HasPrefix(mediaType(mt), "audio/")
+}
