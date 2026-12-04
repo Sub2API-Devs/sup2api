@@ -4,11 +4,11 @@
 // few dozen protocols), so searching and filtering happen here. A protocol's
 // detail is a drawer the address names (?protocol=<id>&tab=<tab>), so other
 // pages can link to it.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import { SAlert, SBadge, SButton, SCheckbox, SEmpty, SHint, SInput, SLink, SPageHeader, SSegmented, SSelect, STable, type TableColumn } from '@sub2api/ui'
+import { SAlert, SBadge, SButton, SCheckbox, SEmpty, SHint, SInput, SLink, SPageHeader, SSegmented, SSelect, STable, toast, type TableColumn } from '@sub2api/ui'
 import type { ProtocolEvent, ProtocolInfo } from '@/api/types'
 import ProblemIcon from '@/components/ProblemIcon.vue'
 import PlatformBadge from '@/components/platform/PlatformBadge.vue'
@@ -31,6 +31,8 @@ const names = useProviderNames()
 
 const items = ref<ProtocolInfo[]>([])
 const loading = ref(false)
+/** A load answered: what the address names can be looked up. */
+const loaded = ref(false)
 const failed = ref<unknown>(null)
 const q = ref('')
 const platform = ref<string | null>(null)
@@ -61,6 +63,7 @@ async function load() {
   try {
     items.value = (await api.get<{ protocols: ProtocolInfo[] }>('/protocols')).protocols ?? []
     learnProtocolLabels(items.value)
+    loaded.value = true
   } catch (e) {
     // The rows of the last load stay.
     failed.value = e
@@ -77,6 +80,16 @@ function show(protocol: string | undefined, to: DrawerTab = 'converters') {
   const rest = Object.fromEntries(Object.entries(route.query).filter(([k]) => k !== 'protocol' && k !== 'tab'))
   void router.replace({ query: protocol ? { ...rest, protocol, tab: to } : rest })
 }
+// An address naming a protocol the server does not list (it went with its plugin, say): told once, then dropped.
+watch(
+  [() => route.query.protocol, loaded],
+  ([protocol, ready]) => {
+    if (!ready || !protocol || selected.value) return
+    toast(t('protocols.drawer.notFound'), 'warning')
+    show(undefined)
+  },
+  { immediate: true }
+)
 
 // ---- the banner of the automatic reverts of the last days
 const SEEN_KEY = 's2a.protocols.revertSeen'

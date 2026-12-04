@@ -5,8 +5,9 @@ import { confirmState, settleConfirm } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import type { ProtocolEvent, ProtocolInfo } from '@/api/types'
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), perms: null as string[] | null, route: null as unknown as { query: Record<string, string> } }))
-vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api: { get: mocks.get, put: mocks.put } }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), toast: vi.fn(), get: vi.fn(), put: vi.fn(), perms: null as string[] | null, route: null as unknown as { query: Record<string, string> } }))
+vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api: { get: mocks.get, put: mocks.put, list: mocks.list } }))
+vi.mock('@sub2api/ui', async (original) => ({ ...(await original<object>()), toast: mocks.toast }))
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   mocks.route = reactive({ query: {} })
@@ -21,6 +22,7 @@ enableAutoUnmount(afterEach)
 
 import ProtocolsView from './ProtocolsView.vue'
 import { CODEC, acmeChat, chat, chatReplaced, protocol } from './fixtures'
+import { resetProviderNames } from './providerNames'
 
 const tt = (key: string, named: Record<string, unknown> = {}) => i18n.global.t(key, named)
 const revert = (id: number, p: string): ProtocolEvent => ({ id, at: new Date().toISOString(), action: 'revert', protocol: p, side: 'inbound', from: CODEC, to: 'core', actor: null, reason: 'no_longer_declared' })
@@ -54,6 +56,8 @@ describe('ProtocolsView', () => {
     vi.clearAllMocks()
     mocks.perms = null
     confirmState.current = null
+    resetProviderNames()
+    mocks.list.mockResolvedValue({ items: [{ key: 'acme', name: { en: 'Acme', zh: 'Acme 平台' } }], page: { total: 1 } })
     localStorage.clear()
     i18n.global.locale.value = 'zh'
     server = {
@@ -81,6 +85,7 @@ describe('ProtocolsView', () => {
     expect(responses.get('[data-testid="protocol-warnings"]').attributes('aria-label')).toBe(tt('protocols.warnings.stale_accounts'))
     // A plugin's protocol links to the plugin; nothing converts it outbound.
     expect(row(w, 'acme.chat').get('a[data-to]').attributes('data-to')).toBe('"/plugins/acme"')
+    expect(row(w, 'acme.chat').get('a[data-to]').text()).toBe('Acme 平台')
     expect(row(w, 'acme.chat').findAll('td')[3].text()).toBe('—')
   })
 
@@ -196,5 +201,30 @@ describe('ProtocolsView', () => {
     expect(mocks.get).toHaveBeenCalledWith('/protocols/matrix')
     expect(w.get('[data-testid="matrix-openai.chat-openai.responses"]').find('[data-testid="conversion-grade"]').exists()).toBe(true)
     expect(w.find('tr[data-protocol]').exists()).toBe(false)
+  })
+
+  it('tells of a protocol the address names but the server does not list, and drops it from the address', async () => {
+    const w = await render({ protocol: 'gone.chat', tab: 'events', keep: '1' })
+    expect(mocks.toast).toHaveBeenCalledWith(tt('protocols.drawer.notFound'), 'warning')
+    expect(mocks.route.query).toEqual({ keep: '1' })
+    expect(w.find('[data-testid="protocol-drawer"]').exists()).toBe(false)
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not ask for the plugin names again once refused, and shows their ids', async () => {
+    mocks.list.mockRejectedValue(new ApiError(403, { code: 'permission_denied', message: 'no' }))
+    let w = await render({ protocol: 'acme.chat' })
+    expect(row(w, 'acme.chat').get('a[data-to]').text()).toBe('acme')
+    w.unmount()
+    w = await render()
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    // Any other failure is tried again by the next caller.
+    resetProviderNames()
+    mocks.list.mockClear()
+    mocks.list.mockRejectedValue(new Error('network'))
+    w.unmount()
+    await render()
+    await render()
+    expect(mocks.list.mock.calls.length).toBeGreaterThan(1)
   })
 })

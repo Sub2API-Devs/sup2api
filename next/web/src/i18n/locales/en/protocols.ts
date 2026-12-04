@@ -5,7 +5,7 @@ export default {
   views: { label: 'View', list: 'Protocols', matrix: 'Conversion matrix' },
   filters: { search: 'Search protocols', platform: 'Platform', allPlatforms: 'All platforms', attention: 'Needs attention only' },
   columns: { protocol: 'Protocol', owner: 'Owner', inbound: 'Inbound converter', outbound: 'Outbound converter', accounts: 'Accounts opening it' },
-  owner: { core: 'Core', none: 'None (no running plugin declares it)', label: 'Owner', domain: 'Domain' },
+  owner: { core: 'Core', none: 'None (no running plugin declares it)', label: 'Owner:', domain: 'Domain: {domain}' },
   provider: { builtin: 'Built-in', ownerMark: 'owner' },
   state: { owner: 'In effect', replaced: 'Replaced', activeReplaced: 'In effect · replaced', inactive: 'Not in effect', none: 'No converter', activatable: 'No converter · can be enabled', notProvided: 'Provides no converter' },
   inactiveCount: '+{n} not in effect',

@@ -5,7 +5,7 @@ export default {
   views: { label: '视图', list: '协议列表', matrix: '转换矩阵' },
   filters: { search: '搜索协议', platform: '平台', allPlatforms: '全部平台', attention: '只看需要处理的' },
   columns: { protocol: '协议', owner: '所有者', inbound: '入站转换器', outbound: '出站转换器', accounts: '开放的账号' },
-  owner: { core: '核心', none: '无（没有运行中的插件声明它）', label: '所有者', domain: '领域' },
+  owner: { core: '核心', none: '无（没有运行中的插件声明它）', label: '所有者：', domain: '领域：{domain}' },
   provider: { builtin: '内置', ownerMark: '所有者' },
   state: { owner: '生效中', replaced: '已替换', activeReplaced: '生效中 · 已替换', inactive: '未生效', none: '无转换器', activatable: '无转换器 · 可启用', notProvided: '未提供转换器' },
   inactiveCount: '+{n} 个未生效',
