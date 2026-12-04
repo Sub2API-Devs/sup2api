@@ -171,32 +171,47 @@ export default {
       gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents' }
     },
     own: {
-      title: 'Own protocols', titleOf: 'Own protocols ({platforms})', subtitle: 'Which protocols this account takes requests on',
+      title: 'Declared protocols', titleOf: 'Declared protocols ({platforms})', subtitle: 'Which of the protocols its type supports directly this account takes requests on',
       all: 'All', custom: 'Chosen', modeHint: '"All" includes protocols the account type adds later; "Chosen" opens only the ticked ones',
-      native: 'Native', adapted: 'Adapted → {target}', adaptedShort: 'Adapted',
-      closed: 'Chosen: {n} own protocol(s) are closed. Protocols the account type adds later will not open by themselves either.',
-      crossHint: 'Protocols of other platforms are not served by default. To convert, choose models under "Protocols per model" below and tick the conversion.',
-      none: 'This account type serves no protocol of its own platforms right now.',
-      unknown: 'These are no own protocols of this account type, and saving will be refused; remove them:'
+      native: 'Native',
+      closed: 'Chosen: {n} declared protocol(s) are closed. Protocols the account type adds later will not open by themselves either.',
+      crossHint: 'Protocols the account type does not support directly are not served by default. To open one, tick it under "Extra protocols" below; to open it for some models only, use "Protocols per model".',
+      none: 'This account type declares no protocol right now.',
+      unknown: 'This account type does not declare these protocols, and saving will be refused; remove them:'
+    },
+    extra: {
+      title: 'Extra protocols', subtitle: 'Protocols this account type does not support directly and serves through a conversion. A ticked one applies to every model of the account',
+      sameFamily: 'Same platform', otherFamily: 'Other platforms',
+      target: '→ {target}', suggested: 'Suggested by the plugin', thirdParty: 'Third party',
+      prefilled: '{n} protocol(s) were ticked as the plugin suggests; change them as needed',
+      builtin: 'built in', converterBuiltin: 'Converter: built in', converter: 'Converter:', inbound: 'inbound', outbound: 'outbound',
+      lossy: 'Lossy: {hint}', lossyMore: '{n} more',
+      resetSuggested: 'Restore the plugin\'s suggestion',
+      none: 'No protocol can be opened through a conversion for this account type right now. They appear here once a plugin providing a converter is installed.',
+      stale: 'Ticked, but no converter serves them now (they work again when the converter is back):',
+      overriddenAll: 'The "Other models" rule already limits the protocols: the ticks here apply to no model.', showRules: 'See Protocols per model',
+      overriddenSome: '{n} model(s) have protocols of their own and are not affected by the ticks here.',
+      lossPolicyHint: 'What happens when a conversion is lossy is set under "Advanced › Conversion loss policy".',
+      errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     rules: {
       title: 'Protocols per model', subtitle: 'Choose models and the protocols they are served on',
       views: { matrix: 'Matrix', list: 'List', json: 'JSON' },
       model: 'Model', rest: 'Other models', restHint: 'every model not listed on its own',
-      groupOwn: 'Own platform ({platforms})', groupCross: 'Conversion (off by default)',
+      groupOwn: 'Declared ({platforms})', groupCross: 'Through conversion',
       default: 'Default', followsRest: 'Follows other models', reset: 'Restore default', resetAll: 'Restore all defaults',
       selectAll: 'Select all models', selectModel: 'Select {model}', cell: '{model} · {protocol}',
       selected: '{n} model(s) selected', assign: 'Protocols:', apply: 'Apply to the selected models', clearSelection: 'Clear selection',
       conversionChip: '{name} · conversion',
-      legendDefault: 'Light = default: not limited, forwarded on the protocol the client used, never converted', legendExplicit: 'Dark = set: served only on the ticked protocols',
+      legendDefault: 'Light = default: not limited, served on the declared protocols the account opens and the extra ones it ticked', legendExplicit: 'Dark = set: served only on the ticked protocols',
       legendFollowsRest: 'Light = not set on its own: follows the "Other models" row, served only on the protocols ticked there',
-      empty: 'Nothing limited: every model is served on the own protocols the account opens, without conversion.',
+      empty: 'Nothing limited: every model is served on the declared protocols the account opens and the extra ones it ticked.',
       models: 'Models', protocols: 'Served on', removeEntry: 'Remove this set (restore default)',
       add: 'New set', addPlaceholder: 'Pick or type a model, Enter starts a set', addRest: 'Set protocols for the other models',
-      jsonHint: 'Edit or paste. protocols null opens every own protocol; "*" stands for the other models. Gemini streaming and non-streaming are two protocol ids, shown as one column.',
+      jsonHint: 'Edit or paste. protocols null opens every declared protocol; extra_protocols are the extra ones; "*" stands for the other models. Gemini streaming and non-streaming are two protocol ids, shown as one column.',
       jsonProblems: {
         json: 'Invalid JSON',
-        shape: 'An object is needed: protocols is null or an array of protocols, model_protocols an array whose items hold a non-empty models array and a protocols array',
+        shape: 'An object is needed: protocols is null or an array of protocols, extra_protocols an array of protocols, model_protocols an array whose items hold a non-empty models array and a protocols array',
         star: '"*" must be an entry of its own',
         duplicate: 'Model listed twice: {model}'
       },
@@ -207,15 +222,14 @@ export default {
       no_protocol: 'The account opens no protocol. To take it out of service use the "Schedulable" switch.',
       closed_protocol: '{model} lists {protocol}, which the account does not open: it has no effect.',
       unknown_protocol: '{model} lists {protocol}, which this account type cannot serve: saving will be refused.',
-      rest_conversion: 'The other models are converted: every model not listed on its own accepts the conversion, and a model name the upstream does not know may trigger the failure policy. Convert only models that have a mapping.',
-      two_hop: '{model} → {protocol}: converted twice, with poorer results.'
+      rest_conversion: 'The other models are converted: every model not listed on its own accepts the conversion, and a model name the upstream does not know may trigger the failure policy. Convert only models that have a mapping.'
     },
-    summary: { open: 'Protocols {open}/{total}', limited: '{n} model(s) limited', converting: '{n} converted', noConversion: 'no conversion' },
-    conversionOff: 'No conversion in use: no model is converted and no adapted protocol is open',
+    summary: { open: 'Declared {open}/{total}', extra: '{n} extra', limited: '{n} model(s) limited' },
+    conversionOff: 'No conversion in use: no extra protocol is ticked and no model is converted',
     marks: {
       partial: 'Partial {open}/{total}', converted: 'C',
-      own: '{platform}: {protocols}', ownAll: '{platform}: every own protocol ({protocols})', ownNone: '{platform}: no own protocol open',
-      adapted: '{name} (adapted)',
+      own: '{platform}: {protocols}', ownAll: '{platform}: every declared protocol ({protocols})', ownNone: '{platform}: no declared protocol open',
+      conversionAll: '{platform} {protocols} (converted): every model',
       conversion: '{platform} {protocols} (converted): {n} model(s) {models}'
     },
     served: {
@@ -223,7 +237,7 @@ export default {
       models: '{n} model(s): {models}', needsModel: 'Turned on per model on the account'
     },
     bulk: {
-      own: 'Own protocols', rules: 'Protocols per model',
+      own: 'Declared protocols', rules: 'Protocols per model',
       replaceHint: 'Replaces what each account has',
       mixedTypes: 'The selected accounts are of different account types (or of a type whose plugin is not enabled): protocols depend on the type, so only accounts of one type can be edited together'
     }

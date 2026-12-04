@@ -29,8 +29,8 @@ const fieldOf = (fields: readonly string[]) => (k: string) => fields.some(p => k
  */
 export const SECTION_FIELDS = {
   connection: ['name', 'group_ids', 'proxy_id', 'proxy_url', 'settings', 'credentials'],
-  /** The model list, the mapping and the two protocol fields (DESIGN-2026-11-17-PROTOCOL-BINDING §4). */
-  models: ['models', 'model_mapping', 'protocols', 'model_protocols'],
+  /** The model list, the mapping and the three protocol fields (DESIGN-2026-11-17-PROTOCOL-BINDING §4; design #25 §UB.1.4). */
+  models: ['models', 'model_mapping', 'protocols', 'extra_protocols', 'model_protocols'],
   /** The scheduling section's controls and the session window (a model list's limits included). */
   scheduling: [...SCHEDULING_CONTROLS, 'spm_window_seconds'],
   /** Request forwarding: header passthrough (CONTRACTS §81), header override (§108), parameter override (§84), conversion loss policy (CONVERT-MATRIX §6.3), the account layer of the environment variables (`environment.<key>`). */
@@ -61,6 +61,20 @@ export function protocolsErrorTexts(errors: Record<string, string>, sent: readon
     else if (k === 'protocols') out.push(v)
   }
   return out
+}
+
+/** The codes of an item of `extra_protocols` the console words itself, with the protocol's name (design #25 §E.1). */
+export const EXTRA_PROTOCOL_CODES: readonly string[] = ['native', 'unsupported', 'invalid']
+
+/** The item of `extra_protocols` a field error is about; -1 for any other field. */
+export function extraProtocolIndex(field: string): number {
+  const item = /^extra_protocols\[(\d+)\]$/.exec(field)
+  return item ? Number(item[1]) : -1
+}
+
+/** The server's errors of `extra_protocols`, of the field and of its items (worded when the save failed: useAccountSave). */
+export function extraProtocolsErrorTexts(errors: Record<string, string>): string[] {
+  return Object.entries(errors).filter(([k]) => k === 'extra_protocols' || extraProtocolIndex(k) >= 0).map(([, v]) => v)
 }
 
 /** The server's errors of `model_protocols`: of the field itself, and of each saved entry (`model_protocols[i]...`) by its index. */

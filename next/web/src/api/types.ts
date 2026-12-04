@@ -568,8 +568,8 @@ export interface ModelProtocolRule {
   protocols: string[]
 }
 
-/** How an account serves a protocol: natively, adapted to another endpoint of the same platform, or converted to another platform. */
-export type ServedVia = 'native' | 'adapted' | 'converted'
+/** How an account serves a protocol: its type declares it, or a conversion serves it (design #25 §E.1). */
+export type ServedVia = 'native' | 'converted'
 
 /** Why an account serves a protocol it does not declare: ticked on the account, or named by a model rule. */
 export type ServedSource = 'extra' | 'model_rule'
@@ -579,7 +579,7 @@ export interface AccountServedProtocol {
   protocol: string
   via: ServedVia
   grade: ConversionGrade
-  /** Protocols passed through when adapted or converted, client first. */
+  /** Protocols passed through when converted, client first. */
   hops?: string[] | null
   /** The client models served on it; null = no model restriction. */
   models: string[] | null
