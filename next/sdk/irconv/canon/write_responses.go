@@ -11,7 +11,9 @@ type jmap = map[string]any
 // responsesWriter writes Responses replies (CONVERT-MATRIX §9.8): every
 // text or refusal block is a message item with one part, a reasoning block
 // a reasoning item with one summary part (never encrypted_content), a tool
-// block a function_call or custom_tool_call item. Item ids derive from the
+// block a function_call or custom_tool_call item, an image block an
+// image_generation_call item (the image an upstream answered with, as the
+// Responses image tool gives it). Item ids derive from the
 // response id and block index, so the stream and the final response agree.
 type responsesWriter struct {
 	writerBase
@@ -25,7 +27,7 @@ type responsesWriter struct {
 
 func newResponsesWriter(o respOpts) eventWriter {
 	w := &responsesWriter{out: map[int]int{}, quiet: map[int]bool{}}
-	w.init(w, writerCaps{citations: true}, o)
+	w.init(w, writerCaps{images: true, citations: true}, o)
 	return w
 }
 
@@ -36,7 +38,7 @@ func responseID(m *Msg) string {
 	return "resp_" + m.ID
 }
 
-var responsesItemPrefix = map[BlockKind]string{BlockText: "msg", BlockRefusal: "msg", BlockReasoning: "rs", BlockToolCall: "fc"}
+var responsesItemPrefix = map[BlockKind]string{BlockText: "msg", BlockRefusal: "msg", BlockReasoning: "rs", BlockToolCall: "fc", BlockImage: "ig"}
 
 func itemID(m *Msg, i int, b *Block) string {
 	return fmt.Sprintf("%s_%s_%d", responsesItemPrefix[b.Kind], strings.TrimPrefix(responseID(m), "resp_"), i)
@@ -69,6 +71,17 @@ func responsesItem(m *Msg, i int, b *Block, done bool) jmap {
 			summary = append(summary, jmap{"type": "summary_text", "text": b.Text})
 		}
 		it["type"], it["summary"] = "reasoning", summary
+	case BlockImage:
+		it["type"], it["status"] = "image_generation_call", status
+		if done {
+			it["result"] = b.Data
+			if f := mimeFormat(b.MIME); f != "" {
+				it["output_format"] = f
+			}
+			if b.Revised != "" {
+				it["revised_prompt"] = b.Revised
+			}
+		}
 	case BlockToolCall:
 		args := ""
 		if done {
@@ -184,6 +197,9 @@ func (w *responsesWriter) itemAdded(i int, b *Block) []Event {
 	case BlockReasoning:
 		out = append(out, w.ev("response.reasoning_summary_part.added",
 			w.at(i, b, jmap{"summary_index": 0, "part": jmap{"type": "summary_text", "text": ""}})))
+	case BlockImage:
+		out = append(out, w.ev("response.image_generation_call.in_progress", w.at(i, b, jmap{})),
+			w.ev("response.image_generation_call.generating", w.at(i, b, jmap{})))
 	}
 	return out
 }
@@ -234,6 +250,8 @@ func (w *responsesWriter) blockStop(i int, b *Block) []Event {
 			w.ev("response.reasoning_summary_text.done", w.at(i, b, jmap{"summary_index": 0, "text": b.Text})),
 			w.ev("response.reasoning_summary_part.done", w.at(i, b, jmap{"summary_index": 0,
 				"part": jmap{"type": "summary_text", "text": b.Text}})))
+	case b.Kind == BlockImage:
+		out = append(out, w.ev("response.image_generation_call.completed", w.at(i, b, jmap{})))
 	case b.ToolKind == ToolCustom:
 		out = append(out, w.ev("response.custom_tool_call_input.done", w.at(i, b, jmap{"input": b.Args})))
 	default:

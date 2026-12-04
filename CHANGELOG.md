@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 生图转 Gemini：OpenAI images / images edits → Gemini 出图模型（讨论串 #26 B4；CONVERT-MATRIX §9.12）
+
+- 账号开放 `openai.images`、`openai.images_edit` 后，Gemini 账号可以接 `/v1/images/generations`、`/v1/images/edits`（JSON 请求体；multipart 仍回 400）。请求写成 `responseModalities: ["IMAGE"]`，`size` 按 Google 文档换成 `imageConfig` 的 `aspectRatio` 和 `imageSize`（2K、4K）。
+- `n` ≠ 1、`response_format: url` 回 400 `unsupported_conversion`，不请求上游。Gemini 没有对应设置的选项记 image 损失：`quality`、透明背景、非 png 格式、压缩率、`partial_images`、遮罩、`file_id` 图片、比例不在列表里的 `size`。`user`、`moderation`、`style` 记 other 损失。
+- 回答写成 OpenAI 生图格式；流式在结束时每张图发一个完成事件，生成是 `image_generation.completed`，编辑是 `image_edit.completed`。出图模型思考时的草图（`thought: true` 的图片）不再当成回答。
+- Responses 客户端请求 Gemini 出图模型时，图片写成标准的 `image_generation_call` 输出项；chat、Anthropic 客户端仍丢弃图片并记损失。
+- 生图协议只和能出图的上游配对（Gemini、以及原有的 Responses 生图工具），不会配到 chat、Anthropic；插件转换器的生图协议入站侧也一样。
+
 #### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（讨论串 #26 B2；CONVERT-MATRIX §9.11）
 
 - 账号开放 `openai.embeddings` 后，Gemini 账号可以接 `/v1/embeddings`；开放 `gemini.embed`、`gemini.batch_embed` 后，OpenAI 账号可以接 `:embedContent`、`:batchEmbedContents`。

@@ -160,6 +160,9 @@ type ImageSpec struct {
 	Compression int64
 	// PartialImages is how many partial images to stream.
 	PartialImages int64
+	// paths are where the client gave the options, by the names of
+	// imagePath (req_images.go).
+	paths map[string]string
 }
 
 // Capabilities a side of a protocol needs of the other or offers it

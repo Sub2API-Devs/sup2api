@@ -69,7 +69,8 @@ type RemoteConfig struct {
 // Remote returns the unit of a plugin's converter: the sides its manifest
 // declares, at the grade it states, for the task its protocol is of
 // (protocolTask). It offers no capability: a manifest cannot declare one
-// yet.
+// yet. The inbound side of an image protocol needs image output
+// (protocolNeeds), as the built-in image protocols' do.
 func Remote(cfg RemoteConfig) Unit {
 	r := &remote{RemoteConfig: cfg, platform: canon.PlatformOf(cfg.Converter.Protocol)}
 	u := Unit{Protocol: cfg.Converter.Protocol, Plugin: cfg.Plugin, Version: cfg.Version, Grade: GradeFair, Task: protocolTask(cfg.Converter.Protocol)}
@@ -77,7 +78,7 @@ func Remote(cfg RemoteConfig) Unit {
 		u.Grade = GradeGood
 	}
 	if cfg.Converter.Inbound {
-		u.Inbound = remoteInbound{r}
+		u.Inbound, u.Needs = remoteInbound{r}, protocolNeeds(cfg.Converter.Protocol)
 	}
 	if cfg.Converter.Outbound {
 		u.Outbound = remoteOutbound{r}
@@ -98,6 +99,16 @@ func protocolTask(protocol string) canon.Task {
 		return canon.TaskCount
 	}
 	return canon.TaskGenerate
+}
+
+// protocolNeeds are the capabilities the inbound side of a protocol needs
+// of an outbound side, by its domain: an image request needs an upstream
+// that answers with images, not a chat or Anthropic one.
+func protocolNeeds(protocol string) []string {
+	if core.ProtocolDomain(protocol, manifest.Endpoint{}) == core.ProtocolDomainImages {
+		return []string{canon.CapImageOutput}
+	}
+	return nil
 }
 
 // ConverterError is the failure of a plugin's converter itself: a call that

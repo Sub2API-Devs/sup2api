@@ -1,0 +1,17 @@
+{
+  "created": 0,
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAE="
+    },
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAI="
+    }
+  ],
+  "output_format": "png",
+  "usage": {
+    "input_tokens": 9,
+    "output_tokens": 1290,
+    "total_tokens": 1299
+  }
+}

@@ -148,7 +148,7 @@ func (r *geminiReader) End() ([]Delta, error) {
 		r.fail(UpstreamError{Status: geminiRetryStatus, Message: "Gemini returned an empty reply (" + f.Raw + ")", Retryable: true})
 	case f.Reason == FinishFilter && !r.answered:
 		// A refusal with nothing to show says why.
-		r.add("text", Block{Kind: BlockText}, DeltaText, r.blockedText(f.Raw))
+		r.add("text", Block{Kind: BlockText, Src: r.blockedSrc()}, DeltaText, r.blockedText(f.Raw))
 		r.finish(*f)
 	default:
 		r.finish(*f)
@@ -226,6 +226,9 @@ func (r *geminiReader) part(raw json.RawMessage) error {
 		r.answered = true
 		r.emitBlock(fmt.Sprintf("f%d", n), Block{Kind: BlockToolCall, ToolID: id, ToolName: fc.Name, ToolKind: ToolFunction,
 			Args: compactJSON(fc.Args), Signature: p.ThoughtSignature, Src: src})
+	case p.InlineData != nil && p.Thought:
+		// An image model's thought image: a draft of the composition
+		// it refines, not the image it answers with.
 	case p.InlineData != nil:
 		r.answered = true
 		r.emitBlock(fmt.Sprintf("i%d", n), Block{Kind: BlockImage, MIME: p.InlineData.MimeType, Data: p.InlineData.Data,
@@ -237,6 +240,15 @@ func (r *geminiReader) part(raw json.RawMessage) error {
 			Signature: p.ThoughtSignature, Src: src})
 	}
 	return nil
+}
+
+// blockedSrc is where the upstream said why it refused: the text that
+// explains it stands for that.
+func (r *geminiReader) blockedSrc() string {
+	if r.promptBlocked {
+		return "promptFeedback.blockReason"
+	}
+	return "candidates[0].finishReason"
 }
 
 // blockedText explains a refusal without content.

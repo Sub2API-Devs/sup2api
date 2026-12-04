@@ -1,0 +1,10 @@
+{
+  "model": "gpt-image-2",
+  "prompt": "A small white dot",
+  "images": [
+    {
+      "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAE="
+    }
+  ],
+  "stream": true
+}

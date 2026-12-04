@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": true
+  },
+  "note": "the model answered with text only: the upstream succeeded, so the client gets no images (empty data, no completed event) and the text is a response loss"
+}
