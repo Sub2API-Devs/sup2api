@@ -10102,7 +10102,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 `Review`（`POST /plugins/review-upload`、`/plugins/review-from-market`、`GET /plugins/:key/versions/:version/review`，以及上传返回的审查）新增四个从不为 null 的字段：
 
-- `converters[]`：版本声明的每一侧一项，`{protocol, side, owner, builtin, current_provider, duplicate, default_choice:"keep", choices[], impact}`。插件自己是所有者的侧、出站侧只有 `keep`；其余入站侧是 `keep`、`replace`，并带 `impact`。
+- `converters[]`：版本声明的每一侧一项，`{protocol, side, owner, builtin, current_provider, duplicate, default_choice, choices[], impact}`。`default_choice` 是请求里不提这一侧时的结果：版本记录上已经存着这一侧能接受的 `replace` 时是 `replace`（已批准的版本，`enable`、`upgrade` 不带选择就沿用它），否则是 `keep`。插件自己是所有者的侧、出站侧只有 `keep`；其余入站侧是 `keep`、`replace`，并带 `impact`。
 - `answer_modes[{account_type, platform, answer}]`：某平台上有任何端点由插件写回答就是 `plugin`。
 - `risks[{code, level, new, message}]`：`answer_plugin`（有账号类型由插件写回答）、`converter`（声明了转换器），`level` 都是 `high`。`new` 表示被替换的版本没有这一项，首次安装全为 true。
 - `warnings[{code, protocol, side, owner, provider, state, message}]`：按"全部保留"算出的未生效项。
@@ -10117,6 +10117,13 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 响应：批准结果（`ConsentResult`）、带批准的安装结果（顶层也有一份）、`enable`、`upgrade` 的响应都带 `warnings[]`，是按当前选择预计的未生效项。`enable`、`upgrade` 的响应是 rollout 对象加 `warnings`。
 
 不带人工批准的升级（`carryOverConsent`）：非内置插件的新版本带来新的高风险项（`risks[].new` 且 `level = high`）时不再自动沿用旧批准，停在等待批准。
+
+**批准回答风险需要 `plugin:grant:high`**（讨论串 #25 t149，无迁移）：版本带来新的高风险项（同上判断，`install.checkAnswerRisks`）时，批准它的人要有 `plugin:grant:high`，否则 403 `answer_risk_forbidden`，`details = {permission: "plugin:grant:high", risks: [<code>…]}`。
+
+- 只在批准发生的地方校验：`POST …/consent`，以及带 `consent` 的 `/plugins/upload`、`/plugins/install-from-market`（被拒时上传照常撤销）。
+- **启用、升级沿用已有批准**，不再校验这项权限：`POST /plugins/:key/enable`、`/upgrade` 只要 `plugin:manage`，与宿主高风险权限的做法一致。
+- 被替换的版本已有的风险项（`new = false`）随那次批准已经确认，不再要求。内置插件由系统批准，不受影响。
+- 控制台：当前用户没有这项权限时，审查页的回答风险卡写明需要的权限，批准按钮禁用。
 
 ### 148.5 插件列表与详情
 

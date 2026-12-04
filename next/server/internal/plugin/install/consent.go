@@ -252,6 +252,9 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil); err != nil {
 		return nil, err
 	}
+	if err := s.checkAnswerRisks(ctx, tx, actorID, version, c); err != nil {
+		return nil, err
+	}
 	// What an earlier consent of a version never activated staged is
 	// superseded: its keys are new to this one, which plans their grants
 	// (tx holds the plugin row, so no other consent changes the catalog
