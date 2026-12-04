@@ -1,0 +1,20 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "client-model",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "The quick brown fox jumps over the lazy dog."
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "srcProtocol": "gemini.count_tokens",
+  "task": "TASK_COUNT"
+}

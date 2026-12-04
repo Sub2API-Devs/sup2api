@@ -101,7 +101,7 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 	n := 0
 	for _, up := range irconv.Protocols() {
 		for _, client := range irconv.Protocols() {
-			if up.Name == client.Name || up.API != "" && up.API == client.API {
+			if up.Name == client.Name || up.API != "" && up.API == client.API || taskOf(up.Name) != taskOf(client.Name) {
 				continue
 			}
 			for _, suffix := range []string{".response.json", ".stream.sse"} {
@@ -124,6 +124,12 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 		}
 	}
 	require.NotZero(t, n, "no recorded replies")
+}
+
+// taskOf is the task of a built-in protocol: only sides of one task pair.
+func taskOf(protocol string) canon.Task {
+	p, _ := canon.Builtin(protocol)
+	return p.Task
 }
 
 // halves cuts a body in two, so a reader is fed more than once.
