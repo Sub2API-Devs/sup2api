@@ -32,6 +32,9 @@
 //     fails the call with the event and the rule;
 //   - every event leaves in a frame of its own unless WithBatching is
 //     given; either way the host sees the same events;
+//   - every input frame of a reply is acknowledged once it is handled
+//     (ConvertAck), after what it gave: the host hands the client the bytes
+//     of an event without waiting for the next one;
 //   - a writer's head (Head) is read when its first bytes leave, so an
 //     error event that comes before any content decides the status;
 //   - what a Reader or Writer lost (LossReporter) is reported when the

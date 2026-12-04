@@ -8,6 +8,17 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 插件转换器接入网关（讨论串 #25 T8；无迁移；CONTRACTS §149）
+
+- **插件提供的转换器开始生效**：清单声明了 `converters` 和能力 `platform.converter.v1` 的插件，它的 `ConverterService` 被包成和内置协议同形的两侧，进入本节点的转换注册表。插件自己平台的协议默认生效；别人协议的入站侧要管理员选择（§148）。
+- **插件协议改动（协议 3 尚未发布）**：`ConverterService` 的两条回答流新增确认帧 `ConvertAck`，插件每处理完一个输入帧回一个。SDK 自动发送；按旧 SDK 构建的转换器插件要重新构建。
+- **转换器失败的处理**：插件转换器报错、帧序不对或事件违反 IR 不变式时回 502，不换号、不冷却账号。请求阶段（解析、构造）失败且没有别的账号可用时回 502 `converter_failed`。
+- **健康统计**：每个节点统计最近 1 小时本节点对插件转换器的调用与失败，`GET /protocols` 的 `health` 和 `converter_unhealthy` 警告、通知由此而来。数字只是应答节点自己的。
+- **`ir_version_mismatch`**：插件 SDK 的 IR 主版本与核心不同（或没有报告）时，它的转换器不生效，协议页给出这个原因。
+- **插件列表与详情的 `sdk_version` 有值了**：取应答节点上插件进程握手时报告的 SDK 版本；`advisories` 仍为空。
+- **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。
+- **未做**：插件出站侧返回的 `path_suffix`、`headers` 网关还不能带给上游，返回了就判该路由不可用；流式回答里开流之后才出现的签名没有 `client_tokens` 令牌，记 reasoning 损失。
+
 #### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
 
 - **新接口**：`GET /protocols`、`GET /protocols/matrix`、`PUT /protocols/:protocol/converters/inbound`（带 `dry_run` 时只返回影响面；替换内置协议未带 `confirm_builtin` 回 409 `builtin_replace_unconfirmed`）、`GET /protocols/:protocol/accounts`、`GET /protocols/events`。控制台菜单的插件组多一项"协议与转换"（页面由前端任务提供）。
@@ -15,7 +26,7 @@
 - **行为变化**：非内置插件的升级如果新带来"插件写回答"或"提供转换器"这两类高风险项，不再自动沿用旧版本的批准，要管理员重新批准。
 - **行为变化**：`POST /plugins/:key/enable`、`/upgrade` 的响应在 rollout 字段之外多一个 `warnings` 数组。
 - **账号类型与账号**：`GET /account-types` 新增 `declared_protocols`，`selectable_protocols` 每项新增 `label`、`family`、`inbound`、`outbound`、`lossy_hints`、`legacy`，顺序改为"本平台 → 其他内置平台 → 插件平台"；账号的 `served_protocols` 每项新增 `inbound_provider`、`outbound_provider`。
-- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`（目前恒为空）、`advisories`（目前恒为空）。
+- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`、`advisories`（目前恒为空）。
 - 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
 
 #### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
