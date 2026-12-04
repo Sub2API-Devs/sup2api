@@ -28,6 +28,7 @@ func fullRequest() *canon.Request {
 		Protocol:  "anthropic.messages",
 		Model:     "claude-sonnet-4-5",
 		Stream:    true,
+		Reply:     canon.ReplyOptions{IncludeUsage: true, LegacyFunctions: true},
 		MaxTokens: 4096,
 		MaxPath:   "sampling.max_tokens",
 		System: []canon.Part{
@@ -523,6 +524,9 @@ func types(t reflect.Type, all map[string]bool, seen map[reflect.Type]bool) {
 		}
 		seen[t] = true
 		for i := range t.NumField() {
+			if !t.Field(i).IsExported() { // a build's own notes: they do not travel
+				continue
+			}
 			all[t.Name()+"."+t.Field(i).Name] = true
 			types(t.Field(i).Type, all, seen)
 		}
