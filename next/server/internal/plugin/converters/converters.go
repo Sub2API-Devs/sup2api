@@ -172,7 +172,13 @@ func New(d Deps) *Service {
 		s.d.Health = s
 	}
 	if d.Registry != nil {
-		d.Registry.OnChange(s.rebind)
+		// The plugins of the node changed: bind with what it holds, and
+		// have the loop read the database, which may know more by now (a
+		// plugin just installed owns its protocols there).
+		d.Registry.OnChange(func(g core.Generation) {
+			s.rebind(g)
+			s.poke(false)
+		})
 		s.OnChange(s.rebindCurrent)
 	}
 	return s
