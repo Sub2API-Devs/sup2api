@@ -23,7 +23,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event/delivery"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/iam"
@@ -90,7 +89,6 @@ type boot struct {
 	pay           *payment.Service
 	redeem        *redeem.Service
 
-	converters   *convert.Registry
 	convChoices  *converters.Service
 	limiter      *account.Limiter
 	packageSrc   *blobs.Source

@@ -11,7 +11,7 @@ vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('
 enableAutoUnmount(afterEach)
 
 interface Options { models?: string[]; accountType?: AccountType; errors?: Record<string, string>; compact?: boolean }
-const render = (saved: Pick<Account, 'protocols' | 'model_protocols'> | null = null, { models = ['gpt-5.6', 'claude-sonnet-4-5'], accountType = openai, errors = {}, compact = false }: Options = {}) =>
+const render = (saved: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null = null, { models = ['gpt-5.6', 'claude-sonnet-4-5'], accountType = openai, errors = {}, compact = false }: Options = {}) =>
   mountEditor(editor => h(ModelProtocolsCard, { editor, models, options: models, errors }), { saved, models, accountType, compact })
 const view = (w: VueWrapper, label: string) => w.get('[data-testid="model-protocols-view"]').findAll('label').find(l => l.text() === label)!.get('input')
 const issues = (w: VueWrapper) => w.findAll('[data-issue]').map(i => [i.attributes('data-issue'), i.text()])
@@ -34,9 +34,9 @@ describe('model protocols card', () => {
     await view(w, 'JSON').setValue(true)
     const box = w.get('[data-testid="model-protocols-json"]')
     expect((box.element as HTMLTextAreaElement).value).toContain('{"models": ["claude-sonnet-4-5"], "protocols": ["anthropic.messages"]}')
-    await box.setValue('{"protocols": ["openai.chat"], "model_protocols": [{"models": ["*"], "protocols": ["openai.chat", "anthropic.messages"]}]}')
+    await box.setValue('{"protocols": ["openai.chat"], "extra_protocols": ["gemini.generate"], "model_protocols": [{"models": ["*"], "protocols": ["openai.chat", "anthropic.messages"]}]}')
     await box.trigger('blur')
-    expect(editor.binding()).toEqual({ protocols: ['openai.chat'], model_protocols: [{ models: ['*'], protocols: ['openai.chat', 'anthropic.messages'] }] })
+    expect(editor.binding()).toEqual({ protocols: ['openai.chat'], extra_protocols: ['gemini.generate'], model_protocols: [{ models: ['*'], protocols: ['openai.chat', 'anthropic.messages'] }] })
     await view(w, '矩阵').setValue(true)
     expect(w.findAll('tbody tr[data-default]').map(r => r.attributes('data-model'))).toEqual(['gpt-5.6', 'claude-sonnet-4-5'])
   })
@@ -72,9 +72,11 @@ describe('model protocols card', () => {
     expect(render().w.find('[data-testid="protocol-issues"]').exists()).toBe(false)
   })
 
-  it('notes a conversion through two converters', () => {
+  it('has nothing to say of a model that is converted', () => {
     const { w } = render({ model_protocols: [{ models: ['claude-opus-4-1'], protocols: ['anthropic.messages', 'gemini.generate', 'gemini.stream_generate'] }] }, { accountType: claude, models: ['claude-opus-4-1'] })
-    expect(issues(w)).toEqual([['two_hop', 'claude-opus-4-1 → Gemini generateContent：要经过两次转换，质量较差。']])
+    expect(w.find('[data-testid="protocol-issues"]').exists()).toBe(false)
+    // An account with an extra protocol serves something, whatever it closes.
+    expect(render({ protocols: [], extra_protocols: ['anthropic.messages'] }).w.find('[data-testid="protocol-issues"]').exists()).toBe(false)
   })
 
   it('words the server errors with the models of the entry they are about', async () => {

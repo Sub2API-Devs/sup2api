@@ -251,7 +251,7 @@ type Writer interface {
 
 ### 3.3 线格式 `sub2api.ir.v1` 与内部形式的映射（2026-12-03，#25 T1）
 
-IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，尚未实现）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
+IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，核心一侧见 §4.3）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
 
 - **内部形式只有一份**，在 `sdk/irconv/canon`（#25 T3 把协议单元连同类型搬了过去，原来 `convert` 里未导出的 `canonReq`、`canonPart` 等现在就是 `canon.Request`、`canon.Part`，`canon_mirror_test.go` 已删）。改 IR 类型后要在 `irwire` 里补映射：`irwire` 的往返测试对每个导出字段要求有夹具值。未导出的字段（`Param.taken`、`Request.customTools`）是一次构造自己的记号，不过线。
 - **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有六条规范形式：客户端回复的选项（`Request.Reply`：chat 的 `stream_options.include_usage`、旧式 functions）线格式没有字段，走 `ext`（键 `reply.include_usage`、`reply.legacy_functions`，值 `true`，排在 ext 最后），解码时放回；类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
@@ -326,7 +326,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
 - **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
 - **`Writer.Write` 收一批事件**（两套都是）：Gemini writer 为 reader 一次给出的一批事件只写一个块。逐个事件写得到相同内容、不同的分块。
-- **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由 T8 的 `client_tokens` 负责）。三态见 §9.10。
+- **签名编码不在 SDK 里**：协议两侧只通过 `canon.SignatureCodec` 接触它（`ParseInput.Signature`、`WriteOpen.Signature`），核心注入 gts1（`convert.Signatures`）；不注入时客户端带回的值原样对待，放不进客户端协议的签名记 reasoning 损失。经 `irconv` 的线格式接口调用内置协议时不注入（插件侧的令牌由核心算好随事件交给插件，§4.3）。三态见 §9.10。
 - **测试的归属**：需要协议单元内部的测试（parser、builder、reader、writer、normalize、IR 快照）在 `canon`，用包内的测试驱动 `driver_test.go`（两侧拼成一对）和一个假的签名编码；黄金样例、一致性测试、gts1 往返和注册表测试留在核心，经注册表和真实的 gts1 跑同一套协议单元。录制样例在 `sdk/irconv/canon/testdata/recorded`，核心的黄金样例按相对路径引用。
 
 ### 4.2 所有权与选择（2026-12-04，#25 T10）
@@ -347,6 +347,15 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - `StoreChoices` / `ApplyPending`（#25 T11，CONTRACTS §148.4）：安装、升级时的选择先存在版本记录上（`plugin_versions.converter_choices`，迁移 0131），版本成为启用中插件的 `active_version` 后由 `ApplyPending` 写成选择，只生效一次；触发时机与 `Reconcile` 相同。`Status` 从数据库里各插件声明的转换器和选择算出每一侧的提供者，供控制面接口使用。
 - 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
 - 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）。`GET /notifications` 的记录带 `kind`。
+
+### 4.3 插件转换器（2026-12-04，#25 T8）
+
+插件用 `ConverterService` 提供的转换器由 `convert.Remote` 包成 `Inbound` / `Outbound`，和内置协议一样登记进注册表；映射经 `irwire`，核心内置的两侧不走线格式。细节见 CONTRACTS §149，要点：
+
+- 本节点生效的注册表由 `plugin/converters` 的 `Service.Registry()` 给出，插件 generation 或管理员选择变化时重新绑定；网关和账号模块取同一张。
+- 核心对插件交回的事件校验 IR 不变式，覆盖签名的签发方，把出现过工具调用的 STOP 改为 TOOL；gts1 令牌只由核心编码和解码，插件只负责放置（令牌随带来签名的事件到：IR v1 `client_token`；开流时已知的也在 `WriteOpen.client_tokens`）。
+- 转换器自身失败（`ConverterError`）回 502，不换号、不冷却账号，并计入该转换器的健康统计。
+- 等级取清单 `converters[].grade`（默认 fair），跨平台最好是 fair（§5.2 不变）。
 
 ## 5. 路由与调度
 

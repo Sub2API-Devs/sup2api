@@ -78,7 +78,7 @@ func (e *Encoder) delta(out []*irv1.Event, d *canon.Delta) []*irv1.Event {
 	case canon.DeltaArgs:
 		return e.add(out, &irv1.Event{Kind: &irv1.Event_Delta{Delta: &irv1.Delta{Index: i, Content: &irv1.Delta_Args{Args: d.Text}}}})
 	case canon.DeltaReasoningState:
-		return e.add(out, &irv1.Event{Kind: &irv1.Event_Signature{Signature: &irv1.Signature{Index: i, Value: []byte(d.Text), SignedBy: encodeSigner(d.SignedBy)}}})
+		return e.add(out, &irv1.Event{Kind: &irv1.Event_Signature{Signature: &irv1.Signature{Index: i, Value: []byte(d.Text), SignedBy: encodeSigner(d.SignedBy), ClientToken: d.GTS1}}})
 	case canon.DeltaSealed:
 		return e.add(out, &irv1.Event{Kind: &irv1.Event_Sealed{Sealed: &irv1.Sealed{Index: i, Raw: d.Sealed, SealedBy: d.SealedBy}}})
 	case canon.DeltaCitation:
@@ -104,7 +104,7 @@ func (e *Encoder) block(out []*irv1.Event, i uint32, b *canon.Block) []*irv1.Eve
 		start.ToolKind = toolKinds.wire(b.ToolKind)
 	}
 	if b.Signature != "" {
-		start.Signature, start.SignedBy = []byte(b.Signature), encodeSigner(b.SignedBy)
+		start.Signature, start.SignedBy, start.ClientToken = []byte(b.Signature), encodeSigner(b.SignedBy), b.GTS1
 	}
 	out = e.add(out, &irv1.Event{Kind: &irv1.Event_BlockStart{BlockStart: start}})
 	switch {
@@ -230,7 +230,7 @@ func (d *Decoder) event(out []canon.Delta, ev *irv1.Event) ([]canon.Delta, error
 		}
 	case *irv1.Event_Signature:
 		s := k.Signature
-		out = append(out, canon.Delta{Op: canon.DeltaReasoningState, Index: int(s.GetIndex()), Text: string(s.GetValue()), SignedBy: decodeSigner(s.GetSignedBy())})
+		out = append(out, canon.Delta{Op: canon.DeltaReasoningState, Index: int(s.GetIndex()), Text: string(s.GetValue()), SignedBy: decodeSigner(s.GetSignedBy()), GTS1: s.GetClientToken()})
 	case *irv1.Event_Sealed:
 		out = append(out, canon.Delta{Op: canon.DeltaSealed, Index: int(k.Sealed.GetIndex()), Sealed: k.Sealed.GetRaw(), SealedBy: k.Sealed.GetSealedBy()})
 	case *irv1.Event_Citation:
@@ -264,7 +264,7 @@ func (d *Decoder) blockStart(out []canon.Delta, s *irv1.BlockStart) ([]canon.Del
 		kind = canon.BlockOpaque
 	}
 	b := &canon.Block{Kind: kind, ToolID: s.GetCallId(), ToolName: s.GetName(), Raw: s.GetRawJson(), Src: s.GetSrc(),
-		Signature: string(s.GetSignature()), SignedBy: decodeSigner(s.GetSignedBy())}
+		Signature: string(s.GetSignature()), SignedBy: decodeSigner(s.GetSignedBy()), GTS1: s.GetClientToken()}
 	if kind == canon.BlockToolCall {
 		if b.ToolKind, ok = toolKinds.canon(s.GetToolKind()); !ok || b.ToolKind == canon.ToolWebSearch {
 			return out, fmt.Errorf("irwire: block %d: a tool call is a function or a custom call", s.GetIndex())

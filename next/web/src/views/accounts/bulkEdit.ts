@@ -12,8 +12,6 @@ import { windowOf } from './spmWindow'
 /** How a picked list changes each account's own: it replaces it, is added to it or is taken out of it. */
 export type ListMode = 'replace' | 'add' | 'remove'
 export type GroupMode = ListMode
-/** The protocol fields that replace the account's own. */
-type ReplacedProtocols = Pick<ProtocolBinding, 'protocols' | 'model_protocols'>
 export type NumberField = 'priority' | 'weight' | 'max_concurrency' | 'rpm_limit' | 'tpm_limit' | 'spm_limit'
 export type BulkFields = Record<NumberField, number | null> & {
   /** Window of spm_limit, applied with it; null = the default. */
@@ -25,8 +23,10 @@ export type BulkFields = Record<NumberField, number | null> & {
   /** The protocols picked for extra_protocols, applied as `extrasMode` says. */
   extras: string[]
   extrasMode: ListMode
-} & ReplacedProtocols
-export type BulkFlags = Record<NumberField | 'groups' | 'proxy' | 'auto_disable' | 'extras' | keyof ReplacedProtocols, boolean>
+} & BulkBinding
+/** The protocol fields a bulk edit replaces. */
+type BulkBinding = Pick<ProtocolBinding, 'protocols' | 'model_protocols'>
+export type BulkFlags = Record<NumberField | 'groups' | 'proxy' | 'auto_disable' | 'extras' | keyof BulkBinding, boolean>
 
 /** [min, max] the core accepts (account input validation). */
 export const BULK_LIMITS = {

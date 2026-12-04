@@ -26,6 +26,7 @@ package convert
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
@@ -150,6 +151,16 @@ type Options struct {
 	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
+	// Headers are the client's request headers, and ClientEndpoint and
+	// UpstreamEndpoint the ids of the endpoint the request came to and of
+	// the one it goes to: what a plugin's converter is told (it sees the
+	// headers its manifest lists, passHeaders).
+	Headers                          http.Header
+	ClientEndpoint, UpstreamEndpoint string
+	// ConversionOptions are the options the account type sets for the
+	// client's protocol (manifest conversionOptions), for a plugin's
+	// outbound side.
+	ConversionOptions map[string]string
 	// Fetch downloads media URLs; with nil, media that needs a download is
 	// left out (a loss).
 	Fetch MediaFetcher
@@ -215,11 +226,15 @@ type StreamConverter interface {
 // Replier is implemented by a bound converter that goes through the IR:
 // Reply starts the Reader of the upstream's protocol and the Writer of the
 // client's for one reply, for the gateway to drive (the reply pipeline,
-// ARCHITECTURE 6.6). status is the HTTP status of an upstream error answer,
-// else 0 (ReadOpen.Status). A transition converter is none: its replies go
-// through Response and NewStream.
+// ARCHITECTURE 6.6). ctx is the context of the upstream exchange the reply
+// is of, not the client's: a plugin's side works under it, so a reply read
+// on after the client left is still converted, and what the two hold is
+// released when it ends. nil is the context of the request. status is the
+// HTTP status of an upstream error answer, else 0 (ReadOpen.Status). A
+// transition converter is none: its replies go through Response and
+// NewStream.
 type Replier interface {
-	Reply(stream bool, status int) (Reader, Writer, error)
+	Reply(ctx context.Context, stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter is implemented by a bound converter. After Prepare it lists

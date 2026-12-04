@@ -43,7 +43,7 @@ var imageTokens = map[string]int64{
 
 // countLocally answers a count_tokens request on a local route.
 func (c *call) countLocally(ctx context.Context) attemptResult {
-	n, err := estimateTokens(ctx, c.g.conv, c.ep.Protocol, c.body)
+	n, err := estimateTokens(ctx, c.g.conv.Registry(), c.ep.Protocol, c.body)
 	if err != nil {
 		return attemptResult{kind: attemptReturn, err: &gwError{Status: http.StatusBadRequest, Code: core.ErrInvalidArgument.Code,
 			Message: "request cannot be counted: " + err.Error(), RecordType: errTypeInvalidRequest}}
