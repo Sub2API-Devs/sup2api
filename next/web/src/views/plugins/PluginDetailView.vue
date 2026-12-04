@@ -14,7 +14,7 @@ import { consentPath } from './consent/paths'
 import RoleGrantsReview from './parts/RoleGrantsReview.vue'
 import { compareVersions, conflictLines, consoleSettings, isPendingConsent, nativeSettingsPath, refusalText, rolloutAfterConsent, shownStatus, tabOf, type PluginDetail, type PluginSettings } from './pluginUtil'
 import { displayPluginId } from './pluginId'
-import { useConverterText } from './converters'
+import { pendingConverters, useConverterText } from './converters'
 import TrustBadge from './parts/TrustBadge.vue'
 import PluginIdText from './parts/PluginIdText.vue'
 import OverviewTab from './detail/OverviewTab.vue'
@@ -81,7 +81,7 @@ const tabs = computed<TabItem[]>(() => {
     { key: 'jobs', label: t('plugins.detail.tabs.jobs'), badge: d?.jobs?.length },
     { key: 'events', label: t('plugins.detail.tabs.events') }
   ]
-  if (d?.converters?.length) list.push({ key: 'converters', label: t('plugins.converters.tab'), badge: d.inactive_converters || undefined })
+  if (d?.converters?.length) list.push({ key: 'converters', label: t('plugins.converters.tab'), badge: pendingConverters(d.converters).length || undefined })
   if (hasDatabase.value) list.push({ key: 'database', label: t('plugins.detail.tabs.database') })
   if (auth.has(['plugin:egress:read', 'plugin:manage'])) list.push({ key: 'egress', label: t('plugins.detail.tabs.egress') })
   list.push({ key: 'resources', label: t('plugins.detail.tabs.resources') })
@@ -145,7 +145,7 @@ async function startRollout(action: 'enable' | 'disable' | 'upgrade', version?: 
   if (action === 'disable') {
     const ok = await confirm({
       title: t('plugins.detail.disableTitle', { name: name.value }),
-      message: [t('plugins.detail.disableConfirm'), revertText(detail.value?.converters)].filter(Boolean).join('\n\n'),
+      message: [t('plugins.detail.disableConfirm'), revertText(detail.value?.converters, 'disable')].filter(Boolean).join('\n\n'),
       danger: true,
       confirmText: t('common.disable')
     })
@@ -231,8 +231,8 @@ onMounted(load)
       </SAlert>
 
       <!-- converters the plugin declares that are not in force (design #25 §UB.4.2) -->
-      <SAlert v-if="detail.inactive_converters && tab !== 'converters'" tone="warning" class="mb-4" data-testid="plugin-inactive-converters">
-        {{ t('plugins.converters.short', { n: detail.inactive_converters }, detail.inactive_converters) }}
+      <SAlert v-if="pendingConverters(detail.converters).length && tab !== 'converters'" tone="warning" class="mb-4" data-testid="plugin-inactive-converters">
+        {{ t('plugins.converters.short', { n: pendingConverters(detail.converters).length }, pendingConverters(detail.converters).length) }}
         <template #actions>
           <SButton size="sm" @click="switchTab('converters')">{{ t('plugins.converters.view') }}</SButton>
         </template>

@@ -17,7 +17,7 @@ import TrustBadge from './parts/TrustBadge.vue'
 import PluginIdText from './parts/PluginIdText.vue'
 import PluginSourceBadge from './parts/PluginSourceBadge.vue'
 import { conflictLines, consoleSettingsPath, refusalText, shownStatus } from './pluginUtil'
-import { answersItself, convertersPath, useConverterText } from './converters'
+import { answersItself, convertersPath, pendingConverters, useConverterText } from './converters'
 import { usePluginUpgrades } from './usePluginUpgrades'
 
 const { t } = useI18n()
@@ -181,8 +181,8 @@ onMounted(() => Promise.all([load(), upgrades.load()]))
             {{ refusals[row.key] }}
           </SHint>
           <SHint v-if="row.status_reason" inline size="xs" tone="danger" class="max-w-[16rem] truncate" :title="row.status_reason">{{ row.status_reason }}</SHint>
-          <SLink v-if="row.inactive_converters" :to="convertersPath(row.key)" :title="inactiveLines(row.converters).join('\n')" data-testid="plugin-inactive-converters" @click.stop>
-            <SHint inline size="xs" tone="warning">{{ t('plugins.converters.short', { n: row.inactive_converters }, row.inactive_converters) }}</SHint>
+          <SLink v-if="pendingConverters(row.converters).length" :to="convertersPath(row.key)" :title="inactiveLines(row.converters).join('\n')" data-testid="plugin-inactive-converters" @click.stop>
+            <SHint inline size="xs" tone="warning">{{ t('plugins.converters.short', { n: pendingConverters(row.converters).length }, pendingConverters(row.converters).length) }}</SHint>
           </SLink>
         </div>
       </template>

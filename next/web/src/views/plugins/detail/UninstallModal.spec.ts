@@ -42,7 +42,7 @@ describe('uninstall dialog', () => {
       { protocol: 'anthropic.messages', side: 'inbound', state: 'inactive', reason: 'owner_kept', owner: 'core', active_provider: 'core' }
     ])
     await flushPromises()
-    expect(w.get('[data-testid="uninstall-revert"]').text()).toBe('停用后，以下协议的入站转换器会自动回退到所有者：Chat Completions')
+    expect(w.get('[data-testid="uninstall-revert"]').text()).toBe('卸载后，以下协议的入站转换器会自动回退到所有者：Chat Completions')
     expect(w.find('[data-testid="uninstall-orphaned"]').exists()).toBe(false)
   })
 

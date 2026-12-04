@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
@@ -80,11 +80,17 @@ describe('extra protocols of an account', () => {
     expect(row(w, 'openai.images').find('[data-testid="extra-protocol-lossy"]').exists()).toBe(false)
   })
 
-  it('ticks for a new account what the plugin suggests and says so, and nothing for a saved one', () => {
+  it('ticks for a new account what the plugin suggests and says so, and nothing for a saved one', async () => {
     const fresh = render(null)
     expect(ticked(fresh.w)).toEqual(['openai.chat'])
     expect(fresh.w.get('[data-testid="extra-protocols-prefilled"]').text()).toBe('已按插件建议预先勾选 1 项，可以修改')
     expect(has(fresh.w, 'extra-protocols-reset')).toBe(false)
+    // Once the ticks differ from the suggestion the note no longer holds; resetting brings it back.
+    fresh.editor.toggleExtra(fresh.editor.columns.value.cross.find(c => c.key === 'openai.chat')!)
+    await nextTick()
+    expect(has(fresh.w, 'extra-protocols-prefilled')).toBe(false)
+    await fresh.w.get('[data-testid="extra-protocols-reset"]').trigger('click')
+    expect(has(fresh.w, 'extra-protocols-prefilled')).toBe(true)
     const saved = render({ extra_protocols: ['anthropic.messages'] })
     expect(ticked(saved.w)).toEqual(['anthropic.messages'])
     expect(has(saved.w, 'extra-protocols-prefilled')).toBe(false)
