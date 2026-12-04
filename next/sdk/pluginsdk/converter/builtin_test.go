@@ -15,6 +15,7 @@ import (
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/converter"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
@@ -120,6 +121,9 @@ func TestRepliesThroughConverterService(t *testing.T) {
 				requireEvents(t, flat(want), got.Events, name)
 			}
 			for _, to := range irconv.Protocols() {
+				if taskOf(to.Name) != taskOf(from.Name) {
+					continue // a reply of one task is not written as another's
+				}
 				writeBoth(t, conv, to.Name, stream, want, name+" as "+to.Name)
 			}
 			n++
@@ -218,7 +222,8 @@ func TestRequestsThroughConverterService(t *testing.T) {
 }
 
 // A built-in writer served to the host has no request, only the client's
-// model: a reply whose upstream named none names the client's.
+// model: a reply whose upstream named none names the client's (a count
+// reply names no model).
 func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
 	conv := builtins(t)
 	events := [][]*irv1.Event{{
@@ -226,10 +231,19 @@ func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
 		{Seq: 2, Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}},
 	}}
 	for _, p := range irconv.Protocols() {
+		if taskOf(p.Name) != canon.TaskGenerate {
+			continue
+		}
 		for _, stream := range []bool{false, true} {
 			got, err := conv.WriteResponse(convCtx(p.Name), pluginsdktest.ClientReply{Stream: stream, ClientModel: "client-model", Batches: events})
 			require.NoError(t, err, p.Name)
 			require.Contains(t, string(got.Body), `"client-model"`, "%s stream=%t", p.Name, stream)
 		}
 	}
+}
+
+// taskOf is the task of a built-in protocol.
+func taskOf(protocol string) canon.Task {
+	p, _ := canon.Builtin(protocol)
+	return p.Task
 }
