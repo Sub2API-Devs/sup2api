@@ -242,7 +242,7 @@ describe('bulk account dialogs', () => {
     expect(w.get('[data-testid="bulk-edit-apply"]').attributes('disabled')).toBeUndefined()
     await w.setProps({ open: false })
     await w.setProps({ open: true })
-    expect(editor.binding()).toEqual({ protocols: null, model_protocols: [] })
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
     const ticked = (field: string) => (w.get(`[data-testid="bulk-field-${field}"] input[type="checkbox"]`).element as HTMLInputElement).checked
     expect([ticked('protocols'), ticked('model_protocols')]).toEqual([false, false])
     expect(w.get('[data-testid="bulk-edit-apply"]').attributes('disabled')).toBeDefined()

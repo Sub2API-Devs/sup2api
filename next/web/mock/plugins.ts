@@ -978,7 +978,7 @@ function refusalOf(key: string, version: string): Any {
     host_version: HOST_VERSION,
     protocol_version: 2,
     first_core_version: FIRST_CORE_VERSION,
-    message: `plugin ${key}@${version} was built for an older plugin protocol and cannot be loaded by this core (${HOST_VERSION}, plugin protocol 2); install a version built for core ${FIRST_CORE_VERSION} or later`
+    message: `plugin ${key}@${version} was built for an older plugin protocol and cannot be loaded by this core (${HOST_VERSION}, plugin protocol 3); install a version built for core ${FIRST_CORE_VERSION} or later`
   }
 }
 
