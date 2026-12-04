@@ -38,6 +38,24 @@ describe('notification records (CONTRACTS §74.4)', () => {
   })
 })
 
+describe('converter notifications (design #25 §UB.5)', () => {
+  const record = (id: number, kind?: string) => ({ id, source: 'core', channel: 'email', recipients: ['ops@example.com'], subject: `subject ${id}`, body: '', severity: 'warning',
+    status: 'sent', attempts: 1, last_error: '', next_attempt_at: '', created_at: '2026-12-04T10:00:00Z', sent_at: null, ...(kind !== undefined && { kind }) })
+
+  it('marks a record with its kind; one without a kind shows the subject alone, an unknown kind its id', async () => {
+    const kinds = ['converter_inactive', 'converter_reverted', 'converter_unhealthy', 'later_kind', '', undefined]
+    api.list.mockResolvedValue({ items: kinds.map((k, i) => record(i + 1, k)), page: { total: kinds.length } })
+    const w = mount(NotificationsSettingsCard, { global: { plugins: [i18n] } })
+    await flushPromises()
+    const rows = w.get('[data-testid="notification-records"]').findAll('tbody tr')
+    expect(rows.map(r => (k => (k.exists() ? k.text() : null))(r.find('[data-testid="notification-kind"]')))).toEqual(['转换器未生效', '转换器已回退', '转换器异常', 'later_kind', null, null])
+    expect(rows[0].text()).toContain('subject 1')
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(rows[1].get('[data-testid="notification-kind"]').text()).toBe('Converter reverted')
+  })
+})
+
 describe('test send (CONTRACTS §74.4)', () => {
   const record: Omit<NotificationRecord, 'status' | 'last_error'> = { id: 5, source: 'core:test', channel: 'email', recipients: ['ops@example.com'], subject: 'test', body: '', severity: 'info',
     attempts: 1, next_attempt_at: '', created_at: '2026-11-17T10:47:00Z', sent_at: null }
