@@ -1,0 +1,95 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "output[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "thinking": "**Factoring 391*"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "thinking": "*\n\n391 = 17 x 23."
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "thinking": "\n\n**Answer**\n\nSo "
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "thinking": "it is not prime."
+    },
+    "seq": "6"
+  },
+  {
+    "sealed": {
+      "raw": "eyJpZCI6InJzXzY4MjBmMzgzZDdjMDgxOTE4NDY3MTFjNWRmODIzM2JjMGFjNWJhNTdhYWZjYmFjNyIsInR5cGUiOiJyZWFzb25pbmciLCJzdW1tYXJ5IjpbeyJ0eXBlIjoic3VtbWFyeV90ZXh0IiwidGV4dCI6IioqRmFjdG9yaW5nIDM5MSoqXG5cbjM5MSA9IDE3IHggMjMuIn0seyJ0eXBlIjoic3VtbWFyeV90ZXh0IiwidGV4dCI6IioqQW5zd2VyKipcblxuU28gaXQgaXMgbm90IHByaW1lLiJ9XSwiZW5jcnlwdGVkX2NvbnRlbnQiOiJnQUFBQUFCb0lQT0h1SjB5em1YN29ZYVhqbzJyOHgwWnVHU2lTTXFvTjZaa2RqalNDN01TSE5CRE81Qk1VSTFLcklBcjJFLXlFc2lnQmx3WEYwcmhncTZZIn0=",
+      "sealedBy": "openai"
+    },
+    "seq": "7"
+  },
+  {
+    "blockStop": {},
+    "seq": "8"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "output[1].content[0]"
+    },
+    "seq": "9"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391"
+    },
+    "seq": "10"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": " = 17 × 23."
+    },
+    "seq": "11"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "12"
+  },
+  {
+    "usage": {
+      "inputTokens": "12",
+      "outputTokens": "140",
+      "reasoningTokens": "128"
+    },
+    "seq": "13"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "completed"
+    },
+    "seq": "14"
+  }
+]

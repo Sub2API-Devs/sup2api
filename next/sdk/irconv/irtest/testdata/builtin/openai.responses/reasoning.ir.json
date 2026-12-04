@@ -1,0 +1,34 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "input",
+          "text": {
+            "text": "Is 391 prime?"
+          }
+        }
+      ],
+      "src": "input"
+    }
+  ],
+  "reasoning": {
+    "effort": "EFFORT_MEDIUM",
+    "summary": "SUMMARY_AUTO",
+    "src": "reasoning.effort"
+  },
+  "lastIsTurn": true,
+  "ext": [
+    {
+      "family": "openai",
+      "key": "include",
+      "raw": "WyJyZWFzb25pbmcuZW5jcnlwdGVkX2NvbnRlbnQiXQ==",
+      "src": "include"
+    }
+  ],
+  "srcProtocol": "openai.responses"
+}

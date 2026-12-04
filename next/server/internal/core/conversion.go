@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -87,6 +88,10 @@ type Conversion struct {
 	// LossyHints say what the conversion cannot carry, as its converter
 	// states it; what a request loses is still judged request by request.
 	LossyHints []LocalizedText
+	// Requires are the conversion options (manifest.ConversionOptionNames)
+	// the converter cannot work without: an account type that does not set
+	// them for the client protocol is not served through it.
+	Requires []string
 }
 
 // ConverterCore is the provider and owner of what the core has built in.
@@ -100,6 +105,12 @@ type ConverterProvider struct {
 	Version  string `json:"version"`
 	// ThirdParty: the provider is not the owner of the side's protocol.
 	ThirdParty bool `json:"third_party"`
+}
+
+// configured reports whether the options an account type sets for a client
+// protocol cover what the conversion requires.
+func (c Conversion) configured(options map[string]string) bool {
+	return !slices.ContainsFunc(c.Requires, func(name string) bool { return options[name] == "" })
 }
 
 // ConvertTarget is an endpoint of an account type that a converted request
@@ -119,7 +130,9 @@ type ConvertTarget struct {
 // order and endpoints in the platform's (CONVERT-MATRIX §5.1). The
 // platform of the target does not matter: the client endpoint's own or
 // another, whether the type's accounts serve the protocol is each account's
-// choice (ProtocolRules).
+// choice (ProtocolRules). A conversion whose required options the type does
+// not set for clientProtocol (Conversion.Requires) is no target: the
+// protocol is then neither selectable nor routed.
 func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverters, clientProtocol string,
 	accept func(manifest.AccountPlatform, manifest.Endpoint) bool) (best ConvertTarget, ok bool) {
 	if conv == nil {
@@ -135,7 +148,7 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 				continue
 			}
 			c, found := conv.Conversion(clientProtocol, ep.Protocol)
-			if found && (!ok || c.Rank < best.Rank) {
+			if found && c.configured(b.Type.ConversionOptions[clientProtocol]) && (!ok || c.Rank < best.Rank) {
 				best, ok = ConvertTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep, Conversion: c}, true
 			}
 		}

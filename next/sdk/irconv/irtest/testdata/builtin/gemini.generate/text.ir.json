@@ -1,0 +1,19 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "client-model",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "Say hello in one short sentence."
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "srcProtocol": "gemini.generate"
+}

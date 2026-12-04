@@ -1,0 +1,49 @@
+{
+  "irVersion": "1.0",
+  "model": "talk-1",
+  "clientModel": "talk-1",
+  "system": [
+    {
+      "text": {
+        "text": "Be brief."
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "text": {
+            "text": "My name is Ada."
+          }
+        }
+      ]
+    },
+    {
+      "role": "ROLE_ASSISTANT",
+      "parts": [
+        {
+          "text": {
+            "text": "Hello Ada."
+          }
+        }
+      ]
+    },
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "text": {
+            "text": "What is my name?"
+          }
+        }
+      ]
+    }
+  ],
+  "sampling": {
+    "maxTokens": "64"
+  },
+  "lastIsTurn": true,
+  "srcProtocol": "talk.say"
+}

@@ -150,6 +150,8 @@ docker compose exec node-a sub2api-gateway import -manifest https://releases.exa
 
 带迁移 0106（账号协议绑定，CONTRACTS §110）的核心版本升级后，跨平台协议转换默认关闭，依赖转换的客户端会收到 404，直到在账号上为模型开启。升级前先按 [../rollback/protocol-binding-release.md](../rollback/protocol-binding-release.md) 导出近 30 天实际发生过的转换，升级后照着配置。
 
+带迁移 0130（适配协议改为账号的额外开放协议，插件协议 3）的核心版本只能停机重新部署。停机前先按 [../rollback/extra-protocols-release.md](../rollback/extra-protocols-release.md) 跑预检并处理报告里列出的账号；换回旧核心时必须执行其中的回滚脚本。
+
 ### 停机重新部署（计划带不过去的版本）
 
 Host API 变了的核心版本（例如 0.1.304，见它在 CHANGELOG 里的升级须知）不能用计划升级：新核心要求的内置插件只在计划完成后才升级，主节点一直不就绪。改为停机重新部署（网关 0.1.139 起，CONTRACTS §34“停机重新部署”）：

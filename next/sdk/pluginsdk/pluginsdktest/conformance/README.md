@@ -42,11 +42,12 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 | `WebSocket` | 这是 WebSocket 端点的一轮 |
 | `UpstreamModel` | 插件声明的模型映射结果；空表示不变 |
 | `Observed` | 等待形式的上游回答，`PluginUsage`、`TaskSubmission` 必填，例如 `pluginsdktest.Observed(200, body)` |
+| `Answer` | 插件负责回答的端点（清单 `answer: "plugin"`）的用例必填：录制的上游回答，按上游自己的分帧。`OK` 是一段完整的 2xx 回答，`Error` 是一段非 2xx 回答，`ErrorFirst` 是 2xx 但一开始就是错误的回答（上游没有这种回答时留 nil，第 17 条跳过）。直通端点的用例不用给 |
 | `Failover` | 换号那次尝试用的账号。nil 时由 `Account` 推出：换 id，凭证 JSON 顶层的每个字符串值加后缀 `.failover`。凭证有结构、加后缀会坏时自己给 |
 
 客户端请求头不由用例给：套件像核心一样，按用例账号的类型在清单里找它对协议所属平台的那一项，取那一项的 `passHeaders`，没写就取平台的（`AccountPlatform.ClientHeaders`），每个头以 `conformance-client-<名字>` 的值交给插件。核心在调插件之前已经过滤，所以套件不再交白名单外的头。账号类型不在清单里、或者它不服务协议所属的平台，`Run` 在开始时就失败。
 
-## 十二条检查
+## 转发的十二条检查
 
 每条是一个子测试，子测试里每个用例一项。失败信息的格式是 `<用例>: <看到了什么，怎么改>`，下一行 `rule:` 写规则和设计里的章节。`08_no_sockets` 最后运行，因为它判断整个套件期间有没有拨号。
 
@@ -64,6 +65,21 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 | `10_large_body` | 在请求体里加顶层字段 `conformance_padding` 把它补到 8 MiB（只决定计量用多大的请求体，宿主不限制请求体）；`Execute` 要完成且恰好一次中继。用 `testing.AllocsPerRun` 驱动、`runtime.MemStats.TotalAlloc` 计量每次 `Execute` 的分配，减去同样输入下一个原样转交请求体的参照插件的分配，差值不超过请求体的 4 倍。`-race` 下跳过：竞态检测会改变分配，4 倍的界限在不带它的构建里测 |
 | `11_websocket` | 声明了 `platform.websocket.v1` 就必须有 WebSocket 用例（反之亦然，`declaration` 项）。每一轮：恰好一次中继、不等待、返回 `host_usage`；URL 是 ws(s) 或 http(s) 的绝对地址；至少一个握手头；消息是合法 JSON；没有 `response_stream` |
 | `12_balance` | 每个声明了 `balance` 或有用例的账号类型一项（`balance: <类型>`），用这种类型第一个用例的账号查。声明了的：用 `Harness.Balance` 查两次，请求的主机要过清单的主机规则，回答一次全是传输错误、一次全是空的 200，两次都必须是错误结果（`error_type` 不为 0），不许 panic、不许当成余额；插件不实现 `BalanceReader`（回 `UNIMPLEMENTED`）失败；没有用例的账号可查也失败。没声明的：`BuildBalanceRequest` 必须回 `UNIMPLEMENTED`（否则读出来的余额核心从不显示） |
+
+## 回答的八条检查（协议转换设计 #25 §PA.5）
+
+第 13 条对每个插件都跑。第 14 到 20 条只对"插件负责回答"的用例跑（账号类型在该端点的 `answer` 是 `plugin`），套件用 `Harness.ExecuteStream` 把 `Case.Answer` 里录制的上游回答喂给插件，判断插件写出的声明协议回答。声明协议是内置协议时，套件用该协议自己的 reader 读回答（`irtest.CheckStream`）；不是内置协议时读不了，相应的项只打日志。
+
+| 子测试 | 做法 |
+|---|---|
+| `13_answer_declared` | 清单里每个账号类型的每个平台条目都声明了 `answer`（`passthrough` 或 `plugin`）；另有 `pluginsdk.Answerer` 一项：有条目声明 `plugin` 时插件必须实现 `Answerer`，没有时不许实现 |
+| `14_answer_protocol` | 喂 `OK`：必须提交并正常结束；回答的 Content-Type 与请求形式相符（流式 `text/event-stream`，非流式 `application/json`）；字节能被声明协议的内置 reader 读成合法事件流，并以 finish 结束 |
+| `15_answer_usage` | 喂 `OK`：按清单的用量规则（账号类型的覆盖 → 端点的 → 平台的）能从插件写出的字节里读出非零的 token 数；`usageSource: "plugin"` 的端点改为检查插件返回了非零用量。规则读用量的端点不许返回用量 |
+| `16_answer_upstream_error` | 喂 `Error`：不许提交；必须以 `Classified`/`ClassifiedWithAnswer` 失败并带分类；状态码不小于 400；错误体是 JSON，内置协议还要有 `error.message` |
+| `17_answer_error_first` | 喂 `ErrorFirst`：不许提交，必须带分类失败（这样核心还能换号）。流式回答用 `pluginsdk.HoldUntilContent` 就能做到 |
+| `18_answer_cut_upstream` | 喂 `OK` 的前一半，然后传输错误。已提交的流式回答必须以声明协议的错误事件收尾；非流式回答不许在上游读完之前提交；没提交的必须带分类失败 |
+| `19_answer_cancellation` | 喂 `OK` 的前一半，然后发不带 `keep_reading` 的取消帧；用插件侧的拦截器看 `ExecuteStream` 在插件一侧何时返回，必须在 2 秒内 |
+| `20_answer_any_cut` | 同一段 `OK` 按整块、逐字节、随机三种切法各喂一次，插件写出的字节必须相同 |
 
 ## 例外
 

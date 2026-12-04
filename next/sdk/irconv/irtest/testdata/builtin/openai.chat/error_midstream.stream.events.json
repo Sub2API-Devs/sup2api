@@ -1,0 +1,30 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "choices[0].message.content"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Once upon"
+    },
+    "seq": "3"
+  },
+  {
+    "error": {
+      "type": "server_error",
+      "message": "The server had an error while processing your request."
+    },
+    "seq": "4"
+  }
+]

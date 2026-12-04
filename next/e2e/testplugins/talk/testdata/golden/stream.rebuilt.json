@@ -1,0 +1,10 @@
+{
+  "model": "talk-1",
+  "stream": true,
+  "turns": [
+    {
+      "say": "hi",
+      "who": "user"
+    }
+  ]
+}
