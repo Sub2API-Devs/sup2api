@@ -428,22 +428,38 @@ func TestEgressLogsWritten(t *testing.T) {
 	rawDNS(t, "svc.test.", dnsmessage.TypeA)
 
 	ctx := context.Background()
-	var sum []HostSummary
+	// The tcp row is written open when the dial succeeds and finished when
+	// the proxy sees the connection close, which may come after the dns and
+	// denied rows: wait for the rows asserted, not for a count of rows.
+	var rows []LogRecord
+	var tcpRow, dnsRow, deniedRow bool
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for {
 		_ = e.p.Flush(ctx)
-		sum, err = Summary(ctx, db.Gorm, "demo", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		rows, err = List(ctx, db.Gorm, "demo", time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 10)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var total int64
-		for _, s := range sum {
-			total += s.Connections
+		tcpRow, dnsRow, deniedRow = false, false, false
+		for _, r := range rows {
+			if r.NodeID != "node-1" {
+				t.Fatalf("node id %q", r.NodeID)
+			}
+			tcpRow = tcpRow || r.Network == "tcp" && r.Host == "svc.test" && r.Result == ResultOK && r.BytesOut == 5 && r.BytesIn == 5
+			dnsRow = dnsRow || r.Network == "dns" && r.Host == "svc.test" && r.Port == 53
+			deniedRow = deniedRow || r.Host == "blocked.test" && r.Result == ResultDenied
 		}
-		if total >= 3 {
+		if tcpRow && dnsRow && deniedRow || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if !tcpRow || !dnsRow || !deniedRow {
+		t.Fatalf("rows %+v", rows)
+	}
+	sum, err := Summary(ctx, db.Gorm, "demo", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
 	}
 	by := map[string]HostSummary{}
 	for _, s := range sum {
@@ -455,25 +471,6 @@ func TestEgressLogsWritten(t *testing.T) {
 	}
 	if by["blocked.test"].Denied != 1 {
 		t.Fatalf("blocked summary %+v", by["blocked.test"])
-	}
-	rows, err := List(ctx, db.Gorm, "demo", time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tcpRow, dnsRow bool
-	for _, r := range rows {
-		if r.NodeID != "node-1" {
-			t.Fatalf("node id %q", r.NodeID)
-		}
-		if r.Network == "tcp" && r.Host == "svc.test" && r.Result == ResultOK && r.BytesOut == 5 && r.BytesIn == 5 {
-			tcpRow = true
-		}
-		if r.Network == "dns" && r.Host == "svc.test" && r.Port == 53 {
-			dnsRow = true
-		}
-	}
-	if !tcpRow || !dnsRow {
-		t.Fatalf("rows %+v", rows)
 	}
 	for _, r := range rows {
 		if r.Result != ResultOpen && r.ClosedAt == nil {

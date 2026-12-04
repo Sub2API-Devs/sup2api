@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +123,70 @@ func TestPluginAnswerPluginFailureDoesNotBlameTheAccount(t *testing.T) {
 		assert.False(t, rec.Success, name)
 		assert.Empty(t, e.accounts.cooldowns, name)
 	}
+}
+
+// A head without a content type is a frame the plugin got wrong: its
+// failure before the commit point, never an answer with an empty one.
+func TestPluginAnswerHeadWithoutContentType(t *testing.T) {
+	e := newEnv(t, answeredByPlugin)
+	e.answering.answer = func(ctx context.Context, in *pluginv1.ExecuteRequest, up *fakeUpstreamAnswer, w *fakeAnswerWriter) error {
+		if in.GetAccount().GetId() != 1 {
+			return e.answering.passAnswer(ctx, in, up, w)
+		}
+		if err := w.commit("", nil); err != nil {
+			return err
+		}
+		_, err := io.Copy(w, up.body)
+		return err
+	}
+	r := e.messages(body(testModel, false))
+	require.Equal(t, 200, r.status, string(r.body))
+	assert.NotEmpty(t, r.header.Get("Content-Type"))
+	assert.EqualValues(t, 2, *e.record().AccountID, "the request moved to another account")
+	assert.Empty(t, e.accounts.cooldowns, "the plugin's failure is not the account's")
+}
+
+// A plugin that gives its verdict once the client has left: the attempt is
+// the client's cancellation, the request moves to no other account and the
+// account is not cooled.
+func TestPluginAnswerFailedAfterTheClientLeft(t *testing.T) {
+	e := newEnv(t, answeredByPlugin)
+	e.up.set("acc-1", &upstreamRule{status: 429})
+	answered := make(chan struct{})
+	e.answering.answer = func(ctx context.Context, in *pluginv1.ExecuteRequest, up *fakeUpstreamAnswer, w *fakeAnswerWriter) error {
+		close(answered)
+		<-ctx.Done()
+		return e.answering.passAnswer(context.WithoutCancel(ctx), in, up, w)
+	}
+	raw, _ := json.Marshal(body(testModel, false))
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.srv.URL+"/v1/messages", bytes.NewReader(raw))
+	req.Header.Set("x-api-key", testKey)
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-answered
+	hangUp()
+	<-left
+	rec := e.record()
+	assert.Equal(t, errTypeClientCanceled, rec.ErrorType)
+	assert.Equal(t, []string{"acc-1"}, e.up.keys(), "no other account was tried")
+	assert.Empty(t, e.accounts.cooldowns, "a client leaving says nothing about the account")
+}
+
+// The verdict itself is skipped for a client that left, whatever it says.
+func TestPluginAnswerFailedSkipsACanceledAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := &answerExchange{x: &execution{c: &call{}}}
+	res := a.failed(ctx, &pluginv1.AttemptFailed{Status: 429, Classification: &pluginv1.ClassifyErrorResponse{
+		Action: pluginv1.ClassifyErrorResponse_ACTION_FAILOVER, AccountEffect: pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN}}, nil, "")
+	assert.Equal(t, attemptCanceled, res.kind)
 }
 
 // After the commit point the client has part of an answer: a plugin that
