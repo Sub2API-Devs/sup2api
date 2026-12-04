@@ -93,18 +93,18 @@ type ConvertTarget struct {
 // accept admits that may receive a converted request at all (a proxy
 // endpoint that neither is a WebSocket nor counts tokens): the lowest rank,
 // then the first declared, platforms in the type's
-// order and endpoints in the platform's (CONVERT-MATRIX §5.1). An endpoint
-// of the client endpoint's own platform is a target only when the type
-// lists the client endpoint in adapted (CONTRACTS §83.3).
+// order and endpoints in the platform's (CONVERT-MATRIX §5.1). The
+// platform of the target does not matter: the client endpoint's own or
+// another, whether the type's accounts serve the protocol is each account's
+// choice (ProtocolRules).
 func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverters, clientProtocol string,
 	accept func(manifest.AccountPlatform, manifest.Endpoint) bool) (best ConvertTarget, ok bool) {
 	if conv == nil {
 		return best, false
 	}
-	client, _ := g.PlatformForProtocol(clientProtocol)
 	for _, ap := range b.Type.Platforms {
 		pb, found := g.Platform(ap.Platform)
-		if !found || ap.Platform == client.Platform.ID && !ap.Adapts(&pb.Platform, clientProtocol) {
+		if !found {
 			continue
 		}
 		for _, ep := range pb.Platform.Endpoints {
@@ -125,9 +125,10 @@ func convertible(ep manifest.Endpoint) bool {
 	return (ep.Kind == "" || ep.Kind == manifest.EndpointKindProxy) && !strings.HasSuffix(ep.Protocol, ".count_tokens")
 }
 
-// ServesProtocol reports whether an account type serves a protocol, natively
-// (an endpoint of its subset speaks it) or through a conversion.
-func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters, protocol string) bool {
+// DeclaresProtocol reports whether an account type declares a protocol: an
+// endpoint of its subset on an available platform speaks it. The other
+// protocols reach its accounts through a conversion only.
+func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool {
 	for _, ap := range b.Type.Platforms {
 		pb, found := g.Platform(ap.Platform)
 		if !found {
@@ -138,6 +139,15 @@ func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters,
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// ServesProtocol reports whether an account type serves a protocol, natively
+// (it declares it) or through a conversion.
+func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters, protocol string) bool {
+	if DeclaresProtocol(g, b, protocol) {
+		return true
 	}
 	_, ok := BestConvertTarget(g, b, conv, protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
 	return ok

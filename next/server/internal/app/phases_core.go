@@ -37,11 +37,10 @@ import (
 // phase instead of being kept on the boot.
 func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.events = event.NewPublisher(b.db)
-	// One converter registry for the gateway (conversion), the account
-	// module (endpoints an account type can serve) and the plugin registry
-	// (adapted endpoints need one), ARCHITECTURE 6.6.
+	// One converter registry for the gateway (conversion) and the account
+	// module (the protocols an account type can serve), ARCHITECTURE 6.6.
 	b.converters = convert.Default()
-	b.reg = registry.New(registry.WithConverters(b.converters))
+	b.reg = registry.New()
 	trust, err := b.trustStore()
 	if err != nil {
 		return nil, err

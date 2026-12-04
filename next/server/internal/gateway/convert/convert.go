@@ -139,9 +139,10 @@ type Options struct {
 	// Anthropic without an output limit (the gateway's claude_max_tokens
 	// rule, CONVERT-MATRIX §9.4); 0 or nil uses the converter's fallback.
 	ClaudeDefaultMaxTokens func(model string) int
-	// AdaptModel is the model of the account type's adapted endpoint the
-	// request is served on (manifest.AdaptOptions.Model): the chat model an
-	// image request is generated with (CONTRACTS §121.3).
+	// AdaptModel is the model the account type names for the conversion of
+	// the client protocol (manifest.AccountType.ConversionOptions, option
+	// "model"): the chat model an image request is generated with
+	// (CONTRACTS §121.3).
 	AdaptModel string
 	// SignatureBinding is the gts1 binding (package gts1) of the Gemini
 	// account the request goes to, empty for any other upstream

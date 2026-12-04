@@ -7,15 +7,18 @@ import (
 )
 
 func TestNewProtocolRulesWithoutBinding(t *testing.T) {
-	if r := NewProtocolRules(nil, nil); r != nil {
+	if r := NewProtocolRules(nil, nil, nil); r != nil {
 		t.Fatalf("no binding: %+v", r)
 	}
-	if r := NewProtocolRules(nil, []ModelProtocolRule{}); r != nil {
-		t.Fatalf("empty model_protocols: %+v", r)
+	if r := NewProtocolRules(nil, []string{}, []ModelProtocolRule{}); r != nil {
+		t.Fatalf("empty extra_protocols and model_protocols: %+v", r)
 	}
-	// An empty list is a binding: every protocol of the own platforms closed.
-	if r := NewProtocolRules([]string{}, nil); r == nil {
+	// An empty list is a binding: every declared protocol closed.
+	if r := NewProtocolRules([]string{}, nil, nil); r == nil {
 		t.Fatal("protocols [] compiled to no binding")
+	}
+	if r := NewProtocolRules(nil, []string{"openai.chat"}, nil); r == nil {
+		t.Fatal("extra_protocols compiled to no binding")
 	}
 }
 
@@ -31,6 +34,7 @@ func TestProtocolRulesServes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		protocols []string
+		extra     []string
 		rules     []ModelProtocolRule
 		model     string
 		protocol  string
@@ -70,9 +74,21 @@ func TestProtocolRulesServes(t *testing.T) {
 		{name: "other models, protocol not listed", rules: withOther, model: "gpt-4o", protocol: chat, want: SchedModelProtocolClosed},
 		{name: "a named rule wins over other models", rules: withOther, model: "claude-sonnet-4-5", protocol: responses, want: SchedModelProtocolClosed},
 		{name: "other models, protocol the account closed", protocols: bound, rules: withOther, model: "gpt-4o", protocol: responses, want: SchedProtocolClosed},
+
+		{name: "extra protocol", extra: []string{messages}, model: "m", protocol: messages, cross: true},
+		{name: "extra protocol, another conversion", extra: []string{messages}, model: "m", protocol: "gemini.generate", cross: true, want: SchedConversionNotEnabled},
+		{name: "extra protocol, its count_tokens", extra: []string{messages}, model: "m", protocol: "anthropic.count_tokens", cross: true},
+		{name: "extra protocol leaves the declared ones open", extra: []string{messages}, model: "m", protocol: chat},
+		{name: "extra protocol survives closed declared ones", protocols: []string{}, extra: []string{messages}, model: "m", protocol: messages, cross: true},
+		{name: "a declared protocol is not opened by extra", protocols: bound, extra: []string{responses}, model: "m", protocol: responses, want: SchedProtocolClosed},
+		{name: "extra protocol, unlisted model", extra: []string{messages}, rules: rules, model: "gpt-4o", protocol: messages, cross: true},
+		{name: "a rule comes before extra: protocol not listed", extra: []string{"gemini.generate"}, rules: rules, model: "gpt-5.6", protocol: "gemini.generate", cross: true, want: SchedModelProtocolClosed},
+		{name: "a rule comes before extra: protocol listed", extra: []string{"gemini.generate"}, rules: rules, model: "gpt-5.6", protocol: messages, cross: true},
+		{name: "the other models rule comes before extra", extra: []string{"gemini.generate"}, rules: withOther, model: "gpt-4o", protocol: "gemini.generate", cross: true, want: SchedModelProtocolClosed},
+		{name: "the other models rule opens without extra", extra: []string{"gemini.generate"}, rules: withOther, model: "gpt-4o", protocol: messages, cross: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			compiled := NewProtocolRules(tc.protocols, tc.rules)
+			compiled := NewProtocolRules(tc.protocols, tc.extra, tc.rules)
 			reason, ok := compiled.Serves(tc.model, tc.protocol, tc.cross)
 			if ok != (tc.want == "") || reason != tc.want {
 				t.Fatalf("Serves(%q, %q, cross=%v) = %q, %v; want %q", tc.model, tc.protocol, tc.cross, reason, ok, tc.want)
@@ -89,7 +105,8 @@ func TestProtocolRulesServes(t *testing.T) {
 }
 
 // benchRules is a binding of the largest shape the API accepts in practice:
-// 50 rules of 20 models each, and a restricted list of own protocols.
+// 50 rules of 20 models each, a restricted list of declared protocols and
+// extra protocols.
 func benchRules() *ProtocolRules {
 	rules := make([]ModelProtocolRule, 50)
 	for i := range rules {
@@ -99,7 +116,7 @@ func benchRules() *ProtocolRules {
 		}
 		rules[i] = ModelProtocolRule{Models: models, Protocols: []string{"openai.chat", "openai.responses", "anthropic.messages"}}
 	}
-	return NewProtocolRules([]string{"openai.chat", "openai.responses", "openai.embeddings"}, rules)
+	return NewProtocolRules([]string{"openai.chat", "openai.responses", "openai.embeddings"}, []string{"anthropic.messages", "gemini.generate"}, rules)
 }
 
 // benchCandidates are n accounts as a group snapshot hands them over, all
@@ -116,14 +133,14 @@ func benchCandidates(n int, rules *ProtocolRules) []AccountRef {
 // own entry, else the other models' entry, else none.
 func TestProtocolRulesModelProtocols(t *testing.T) {
 	rules := []ModelProtocolRule{{Models: []string{"m"}, Protocols: []string{"b.x", "a.y"}}}
-	if got := NewProtocolRules(nil, rules).ModelProtocols("m"); !slices.Equal(got, []string{"b.x", "a.y"}) {
+	if got := NewProtocolRules(nil, nil, rules).ModelProtocols("m"); !slices.Equal(got, []string{"b.x", "a.y"}) {
 		t.Errorf("named: %v", got)
 	}
-	if got := NewProtocolRules(nil, rules).ModelProtocols("n"); got != nil {
+	if got := NewProtocolRules(nil, nil, rules).ModelProtocols("n"); got != nil {
 		t.Errorf("no entry: %v", got)
 	}
 	rules = append(rules, ModelProtocolRule{Models: []string{OtherModels}, Protocols: []string{"c.z"}})
-	if got := NewProtocolRules(nil, rules).ModelProtocols("n"); !slices.Equal(got, []string{"c.z"}) {
+	if got := NewProtocolRules(nil, nil, rules).ModelProtocols("n"); !slices.Equal(got, []string{"c.z"}) {
 		t.Errorf("other models: %v", got)
 	}
 	if got := (*ProtocolRules)(nil).ModelProtocols("m"); got != nil {

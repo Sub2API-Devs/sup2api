@@ -10,10 +10,10 @@ import (
 )
 
 // typeRoute is how the current request reaches accounts of one account type
-// (ARCHITECTURE 6.6, CONTRACTS §13): natively (the type supports the
-// endpoint's platform), through a core protocol converter to a protocol of
-// a platform the type supports, or - for a count_tokens request - answered
-// by the core itself (local).
+// (ARCHITECTURE 6.6, CONTRACTS §13): natively (the type declares the
+// endpoint's protocol), through a protocol converter to a protocol the type
+// declares, or - for a count_tokens request - answered by the core itself
+// (local).
 type typeRoute struct {
 	binding core.AccountTypeBinding
 	// platform is the platform served upstream: the endpoint's platform
@@ -33,12 +33,11 @@ type typeRoute struct {
 	hops []string
 	// local answers a count_tokens request without an upstream (§8).
 	local bool
-	// cross is set when the account type does not declare the platform of
-	// the client endpoint: the request reaches its accounts through a
-	// cross-platform conversion, which an account enables per model
-	// (core.ProtocolRules). A type declaring the platform serves the
-	// endpoint as one of its own, natively or adapted to another endpoint of
-	// that platform.
+	// cross is set when the account type does not declare the protocol the
+	// request is judged by (the client endpoint's, or for a count_tokens
+	// request the generation protocol of its family): the request reaches
+	// its accounts through a conversion, which an account opens in its
+	// extra protocols or per model (core.ProtocolRules).
 	cross bool
 
 	// passHeaders are the client headers handed to the plugin, boundHeaders
@@ -75,9 +74,9 @@ type typeRoute struct {
 	// (empty when the model travels in the path); a converter placing the
 	// client's model elsewhere names its own (convert.ModelLocator).
 	modelPath string
-	// adaptModel is the model the account type declares for the adapted
-	// client endpoint (manifest.AdaptOptions.Model), handed to the
-	// converter (convert.Options.AdaptModel).
+	// adaptModel is the model the account type declares for the conversion
+	// of the client protocol (manifest.AccountType.ConversionOptions),
+	// handed to the converter (convert.Options.AdaptModel).
 	adaptModel string
 	// echoModel is set when the converter says where the upstream response
 	// names the model that ran (convert.ResponseModelLocator): that model is
@@ -112,11 +111,10 @@ type typeRoute struct {
 const upstreamLocal = "local"
 
 // planRoutes lists the account types able to serve the endpoint: those
-// supporting the endpoint's platform P (native), then those reaching it
-// through a core converter to a protocol of another platform they support.
-// A type supporting P is converted only when its endpoint subset on P
-// leaves the endpoint out and its adapted entry lists it, and then only to
-// another endpoint of P in the subset (CONTRACTS §83.3). A count_tokens request is never converted: the
+// declaring it (native), then those reaching it through a converter to a
+// protocol they declare, on the endpoint's platform or another. Whether an
+// account of a converted type serves the request is the account's choice
+// (core.ProtocolRules). A count_tokens request is never converted: the
 // types without a native route estimate it locally when they serve the
 // generation protocol of its family (CONVERT-MATRIX §8).
 func (c *call) planRoutes() {
@@ -168,10 +166,7 @@ func (c *call) planRoutes() {
 			// Token counting endpoints are never converted.
 			c.addLocalCountRoute(b)
 		default:
-			// Natively: the endpoint is outside the type's endpoint subset on
-			// P (CONTRACTS §83.3), so only another endpoint of P in the subset
-			// may serve it; the type's other platforms are not tried.
-			c.addConvertedRoute(b, x, native)
+			c.addConvertedRoute(b, x)
 		}
 	}
 }
@@ -189,18 +184,13 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 	c.routeKeys = keys
 }
 
-// addConvertedRoute adds the route of b to the endpoint of its platforms
-// the endpoint protocol x converts to best (core.BestConvertTarget), among
-// the type's other platforms or, with samePlatform, among the endpoints of
-// the endpoint's own platform in the type's subset. The target must answer
-// in the request's stream mode: an SSE endpoint for a stream; for a
-// non-stream request an endpoint answering JSON without being always
-// streaming, or one the type declares streamOnly (CONTRACTS §83.1).
-func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string, samePlatform bool) {
+// addConvertedRoute adds the route of b to the endpoint it declares that
+// the endpoint protocol x converts to best (core.BestConvertTarget). The
+// target must answer in the request's stream mode: an SSE endpoint for a
+// stream; for a non-stream request an endpoint answering JSON without being
+// always streaming, or one the type declares streamOnly (CONTRACTS §83.1).
+func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv, x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
-		if (ap.Platform == c.platform) != samePlatform {
-			return false
-		}
 		if c.stream {
 			return ep.Response.Stream == "sse"
 		}
@@ -222,21 +212,13 @@ func (c *call) addLocalCountRoute(b core.AccountTypeBinding) {
 	}
 	k := b.Key()
 	c.routes[k] = &typeRoute{binding: b, platform: c.platform, upstream: upstreamLocal, grade: convert.GradeLocal,
-		hops: []string{c.ep.Protocol}, local: true, cross: c.crossPlatform(b)}
+		hops: []string{c.ep.Protocol}, local: true, cross: !core.DeclaresProtocol(c.gen, b, family)}
 	c.routeKeys = append(c.routeKeys, k)
 }
 
-// crossPlatform reports whether account type b does not declare the platform
-// of the client endpoint: the one definition of a cross-platform route
-// (typeRoute.cross), the same the account module judges a protocol binding
-// by (CONTRACTS §110.1). Supports reads the platforms the registry bound,
-// without those the cross-plugin rule skips (registry.withoutForeignFacts).
-func (c *call) crossPlatform(b core.AccountTypeBinding) bool {
-	_, own := b.Supports(c.platform)
-	return !own
-}
-
-// addRoute records the route of b to upstream protocol y of platform q:
+// addRoute records the route of b to upstream protocol y of platform q,
+// native without a converter and else converted (typeRoute.cross, the same
+// the account module judges a protocol binding by, CONTRACTS §110.1):
 // pass headers come from the account type's entry for q, else the platform;
 // usage rules from the account type (per protocol), else the endpoint
 // speaking y, else the platform. q is the client endpoint's platform unless
@@ -252,7 +234,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 	if _, dup := c.routes[k]; dup {
 		return
 	}
-	rt := &typeRoute{binding: b, platform: q, upstream: y, conv: conv, grade: convert.GradeNative, cross: c.crossPlatform(b),
+	rt := &typeRoute{binding: b, platform: q, upstream: y, conv: conv, grade: convert.GradeNative, cross: conv != nil,
 		passHeaders:        ap.ClientHeaders(&pf),
 		boundHeaders:       ap.AccountBoundHeaders,
 		usage:              usagerules.For(ap, &ep, &pf, y),
@@ -274,9 +256,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 		if rl, ok := conv.(convert.ResponseModelLocator); ok {
 			rt.usage, rt.echoModel = withModelPaths(rt.usage, rl), true
 		}
-		if !rt.cross {
-			rt.adaptModel = ap.Adapted[c.ep.ID].Model
-		}
+		rt.adaptModel = b.Type.ConversionOptions[c.ep.Protocol][manifest.ConversionOptionModel]
 	}
 	c.routes[k] = rt
 	c.routeKeys = append(c.routeKeys, k)

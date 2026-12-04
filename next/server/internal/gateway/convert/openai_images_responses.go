@@ -20,8 +20,9 @@ const (
 // the images of an edit) and a forced call of the tool carrying the image
 // parameters; the reply's generated images become the image API's reply.
 //
-// The top-level model of the Responses request is the account type's
-// adapted model (Options.AdaptModel), the chat model driving the tool; the
+// The top-level model of the Responses request is the model the account
+// type names for the conversion (Options.AdaptModel), the chat model
+// driving the tool; the
 // client's model goes into the tool (ModelPath), where the account's model
 // mapping writes too.
 //
@@ -78,7 +79,7 @@ var imagesInstructed = []string{"size", "quality", "background"}
 
 func (c *imagesResponses) Prepare(body []byte, opt Options) (Converter, []byte, error) {
 	if opt.AdaptModel == "" {
-		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's adapted endpoint", c.from, protocolResponses)
+		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's conversion options", c.from, protocolResponses)
 	}
 	p := &imagesResponses{from: c.from, prepared: true}
 	out, err := p.request(body, opt.AdaptModel)
