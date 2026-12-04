@@ -746,10 +746,18 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	// The cause names what cut the request (forward records it).
 	uctx, ucancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer ucancel(nil)
-	c.drain = x.watchClient(ctx, ucancel)
+	// The reply is converted until the attempt ends, or nobody is left to
+	// read it: a timeout that cuts the exchange leaves the conversion its
+	// stream, so the client's protocol still gets its error event.
+	rctx, rcancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer rcancel(nil)
+	c.drain = x.watchClient(ctx, func(cause error) {
+		ucancel(cause)
+		rcancel(cause)
+	})
 	defer c.drain.stop()
-	c.exchange = uctx
-	defer func() { c.exchange = nil }()
+	defer func(outer context.Context) { c.replying = outer }(c.replying)
+	c.replying = rctx
 	if w := x.waited; w != nil {
 		stop := context.AfterFunc(w.ctx, func() { ucancel(errExecutionAborted) })
 		defer stop()

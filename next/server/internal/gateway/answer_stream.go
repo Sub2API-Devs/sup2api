@@ -100,6 +100,11 @@ func (x *execution) executeStream(ctx context.Context, upModel string, n int) at
 	a.unwatch = context.AfterFunc(ctx, func() { cancel(context.Canceled) })
 	defer a.unwatch()
 	x.answering = a
+	// What is converted outside the upstream exchange - the error body of a
+	// verdict given before the upstream request - is converted under the
+	// plugin's call; inside it, under the exchange's reply (send).
+	c.replying = sctx
+	defer func() { c.replying = nil }()
 	var res *attemptResult
 	err := plugin.ExecuteStream(sctx, x.request(upModel, n), core.ExecutionClient{Check: x.check, Fetch: x.fetch}, func(s core.AnswerStream) {
 		a.s = pluginanswer.New(sctx, cancel, s, c.gw.pluginAnswerIdle())

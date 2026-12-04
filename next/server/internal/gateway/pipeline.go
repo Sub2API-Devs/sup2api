@@ -169,9 +169,11 @@ type call struct {
 	// billed as reported).
 	disconnect string
 	drain      *upstreamDrain
-	// exchange is the context of the current upstream exchange (send): its
-	// reply is converted under it, not under the client's (replyContext).
-	exchange context.Context
+	// replying is the context the reply of the current upstream exchange
+	// is converted under (send, replyContext): not the client's, and not
+	// the exchange's own, which a timeout cuts while the reply still has
+	// an end to write.
+	replying context.Context
 	drained  bool
 	// heldJSON is the converted JSON answer holdConvertedJSON read, for
 	// forwardJSONConverted (convert_head.go).
