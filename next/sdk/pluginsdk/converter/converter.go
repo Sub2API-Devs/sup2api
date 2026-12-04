@@ -42,7 +42,8 @@
 //
 // A converter sees no account and has no network: BuildOptions.Fetch is
 // nil, ReadOpen.Built is nil (the reader runs apart from the build) and
-// WriteOpen.Request is nil (the writer gets ClientModel and ClientTokens).
+// WriteOpen.Request is nil (the writer gets ClientModel, and the tokens that
+// carry signatures through the client with the events that bring them).
 // The ext key "reasoning_effort" and the keys starting with "reply." of an
 // IR request belong to the built-in protocols: a converter neither writes
 // them when parsing nor reports them as unknown when building.

@@ -10127,7 +10127,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 `plugin/api/converters_test.go`（预检、带选择安装、启用、协议页、切换的 dry_run / 409 / 400 / 404 / 403、矩阵、插件列表与详情、事件；批准时的选择在启用后生效且只生效一次）、`plugin/converters/converters_test.go`（`TestStatusAndOffers`、`TestApplyPending`）、`account/protocols_test.go`（`TestProtocolUsage`）、`account/account_test.go`（`TestTypeViewEndpoints`）。
 
-## 149. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
+## 149. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
 
 插件在清单 `converters` 里声明、用 `ConverterService` 提供的"协议 ↔ IR"转换，由核心包成和内置协议同形的两侧，进同一张注册表。谁生效的规则见 CONVERT-MATRIX §4.2，接口见 §148；本节写核心怎么调用插件、怎么判定失败。实现：`server/internal/gateway/convert`（`remote.go`、`remote_reply.go`、`health.go`）、`server/internal/plugin/converters/live.go`、`server/internal/plugin/grpcruntime/converter.go`、`server/internal/plugin/registry`（`addConverters`）、`server/internal/core/ports_converter.go`。
 
@@ -10146,14 +10146,16 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 |---|---|---|
 | `Inbound.Parse` | `ParseRequest`（一元） | `reject_reason` 非空是客户端请求的问题（`RequestError`，400）。既没有请求也没有拒绝原因、调用失败、返回的 IR 解不出来，都是转换器失败 |
 | `Outbound.Build` | `BuildRequest`（一元） | gRPC `INVALID_ARGUMENT` 是"这个协议表达不了这个请求"（`RequestError`，只跳过该账号类型）；其他错误是转换器失败。`options` 是账号类型为客户端协议写的 `conversionOptions` |
-| `Reader` | `ReadResponse`（双向流） | 第一次 `Feed` 或 `Close` 时才开流；探测用的 reader 不产生调用 |
-| `Writer` | `WriteResponse`（双向流） | 第一批事件到来时才开流，`client_tokens` 由这一批事件算出 |
+| `Reader` | `ReadResponse`（双向流） | 第一次 `Feed` 或 `Close` 时才开流，没喂过数据的 reader 不产生调用。持有回答头时探测用的 reader 有自己的一条流，探测结束即取消 |
+| `Writer` | `WriteResponse`（双向流） | 第一批事件到来时才开流，`client_tokens` 是这一批事件的令牌；之后的令牌随事件到（§149.3） |
 
 **确认帧（改契约）**：两条回答流里，插件每处理完一个输入帧（`ReadResponse` 的 `data`、`WriteResponse` 的 `events`），在它产生的输出之后回一个 `ack`（`ConvertAck`）；输入结束后回 `done`。核心因此能在 `Feed` / `Write` 返回时拿到这一帧对应的输出，不必等下一个事件，客户端收到的增量不滞后。SDK（`pluginsdk/internal/convserver`）已自动发送；开启了按时间批量（`WithBatching` 的 `maxDelay`）的插件，被扣住的事件在之后的帧或 `done` 之前发出。
 
-核心校验的帧序：`ReadResponse` 是若干 `events`、每个 `data` 一个 `ack`、最后一个 `done`；`WriteResponse` 是一个 `head` 在任何 `data` 之前、每个 `events` 一个 `ack`、最后一个 `done`。上游回答没有读到结束就断了时，核心在 `ReadEnd.transport_error` 里说明，插件的 reader 以一个可重试的 `error` 事件收尾（SDK 自动补）。这算上游失败，不算转换器失败。
+核心校验的帧序：`ReadResponse` 是若干 `events`、每个 `data` 一个 `ack`、最后一个 `done`；`WriteResponse` 是一个 `head` 在任何 `data` 之前、每个 `events` 一个 `ack`、最后一个 `done`。`ack` 严格计数：没有对应输入帧的 `ack` 是转换器失败（多出来的 `ack` 最迟在流结束时被发现）。上游回答没有读到结束就断了时，核心在 `ReadEnd.transport_error` 里说明，插件的 reader 以一个可重试的 `error` 事件收尾（SDK 自动补）。这算上游失败，不算转换器失败。
 
-`ConvertContext` 里：`request_id` 是请求 ID，`endpoint_id` 入站侧是客户端端点、出站侧暂时为空，`headers` 只含清单 `converters[].passHeaders` 列出的客户端头。转换调用不占并发槽、不设时限（时限设置 `converter_call_timeout_ms` 归 T7）。
+`ConvertContext` 里：`request_id` 是请求 ID，`endpoint_id` 入站侧是客户端端点、出站侧暂时为空，`headers` 只含清单 `converters[].passHeaders` 列出的客户端头。转换调用不占并发槽、不设单独的时限（时限设置 `converter_call_timeout_ms` 归 T7）。
+
+**回答流挂在哪个 context 上**：`convert.Replier.Reply(ctx, …)` 的 `ctx` 是上游交换的 context（网关 `send` 里脱离客户端的那个），不是客户端请求的。客户端断开而断开策略是 `continue` 时，上游回答继续读完，转换器的流照常工作到结束；上游交换结束（超时、客户端断开且不续读、一次尝试结束）时流随之取消。解析和构造两个一元调用仍在请求的 context 下。
 
 ### 149.3 只有核心能做的事
 
@@ -10161,23 +10163,23 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - **签发方**：reader 交回的签名一律按本次请求的账号打 `signed_by`（家族取协议所属平台），插件填的值被覆盖。
 - **结束原因**：回答里出现过工具调用块而 `finish.reason` 是 STOP 时，核心改为 TOOL。
 - **交给出站侧的签名**：只保留本平台或清单 `signatureFamilies` 列出的家族、且 binding 为空或等于本账号的签名和封存推理；其余去掉并记 reasoning 损失。
-- **gts1**：入站侧解析出的请求由核心解码（`canon.Unsign`：工具调用 id 还原，`client_token` 里的签名放回对应的块）。写回答时核心把"原值 → 令牌"放进 `WriteOpen.client_tokens`，插件只负责放到自己协议的位置。令牌由开流时的那一批事件算出：非流式回答是一批，令牌齐全；流式回答里之后才到的签名没有令牌，记 reasoning 损失（`response.blocks[i]`）。
+- **gts1**：入站侧解析出的请求由核心解码（`canon.Unsign`：工具调用 id 还原，`client_token` 里的签名放回对应的块）。写回答时令牌由核心算好交给插件 writer，插件只负责放到自己协议的位置。**令牌随带来签名的事件一起到**（IR v1 `BlockStart.client_token`、`Signature.client_token`）：工具调用块的令牌是客户端该拿到的调用 id（代替 `call_id`），其他块的令牌放在协议承载该块签名的位置；为空表示这个签名不经客户端携带。开流时那一批事件的令牌同时按"原值 → 令牌"放进 `WriteOpen.client_tokens`（非流式回答是一批，所以齐全）。插件 reader 填的 `client_token` 被核心清掉。
 
 ### 149.4 失败与计数
 
-转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、帧序不对、事件违反不变式、插件进程不在。
+转换器自身的失败是 `*convert.ConverterError`（提供者、协议、哪一侧、哪一步）：调用报错、帧序不对、事件违反不变式、插件进程不在、出站侧返回了网关带不了的 `path_suffix` 或 `headers`。
 
 - 回答阶段失败：502，这次尝试到此为止，**不换号、不冷却账号**（上游已经应答并计费）。
 - 请求阶段失败（parse、build）：该路由不可用；所有路由都因此不可用时回 502 `converter_failed`，而不是 400 `unsupported_conversion`。
+- **不计失败的两种情况**（仍返回 `ConverterError`，这次转换不成）：调用所在的 context 已经结束（客户端走了、上游交换超时）；插件实例因排空或没在运行而没有接这次调用（错误链里有 `core.ErrPluginNotServing`，升级和重启时会出现）。插件进程在调用中途崩溃仍计失败。
 - 每次调用（一次 parse、一次 build、一条回答流）计入 `convert.Health`，按提供者、协议、侧分开，保留最近 1 小时，**只在本节点内存里**。`GET /protocols` 的 `health.failures_1h`、`p99_ms`（parse、build 的耗时）和 `converter_unhealthy` 警告来自应答节点自己的计数。
 - node 任务 `core.converters.health` 每分钟在每个节点检查一次本节点生效的插件转换器，满足 §148 的不健康条件时发 `converter_unhealthy` 通知（同一转换器 24 小时一条）。
 
 ### 149.5 没做的
 
-- 出站侧 `BuildRequestOut` 的 `path_suffix`、`headers`：上游请求由账号插件按请求体构造，网关没有地方把它们交过去。插件返回了其中任何一个时，这次构造报错、该路由不可用（不计为转换器失败）。`upstream_stream` 不读，上游是否流式由请求决定。
-- 流式回答里开流之后才到的签名没有令牌（见 149.3）。要支持需要在 IR 事件里加令牌字段。
+- 出站侧 `BuildRequestOut` 的 `path_suffix`、`headers`：上游请求由账号插件按请求体构造，网关没有地方把它们交过去。插件返回了其中任何一个时，这次构造按转换器失败处理（计入失败数，该路由不可用）。`upstream_stream` 不读，上游是否流式由请求决定。
 - `advisories`（SDK 版本的已知问题提示）仍是空数组：核心还没有"已修复问题"表。`sdk_version` 已有值，取应答节点上插件进程握手时报告的版本。
 
 ### 149.6 测试
 
-`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens`；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉进程后计一次失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
+`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
