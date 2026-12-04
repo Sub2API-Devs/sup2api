@@ -19,10 +19,10 @@ import (
 )
 
 // hostCompat is the range of cores the plugin installs on. Its lower bound
-// is the first core release with the forwarding V2 contract (Execute and
-// RelayUpstream with UpstreamRequest.response_stream,
-// docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md "core V"); an older core
-// speaks another plugin protocol version and refuses the package anyway.
+// is the first core release with plugin protocol 3, where an account type
+// answers for its endpoints itself (ExecuteStream, manifest answer
+// "plugin"); an older core speaks another plugin protocol version and
+// refuses the package anyway.
 const hostCompat = ">=0.2.0 <0.3.0"
 
 // TestManifestPassesCoreChecks runs manifest.json through the checks the
@@ -95,7 +95,7 @@ func TestManifestShape(t *testing.T) {
 	}
 	// An ordinary forwarding plugin: no platform, routes, jobs or database
 	// of its own; its UI is the account form.
-	if len(m.Capabilities) != 1 || m.Capabilities[0].ID != manifest.CapPlatformAdapter {
+	if len(m.Capabilities) != 2 || m.Capabilities[0].ID != manifest.CapPlatformAdapter || m.Capabilities[1].ID != manifest.CapPlatformAnswer {
 		t.Fatalf("capabilities = %+v", m.Capabilities)
 	}
 	if len(m.Platforms) != 0 || len(m.Routes) != 0 || m.Database != nil || len(m.UserPermissions) != 0 {
@@ -274,7 +274,7 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "bedrock" || h.Info.GetVersion() != bedrock.Version {
 		t.Fatalf("info = %v", h.Info)
 	}
-	if !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAdapter) {
+	if !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAdapter) || !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAnswer) {
 		t.Errorf("capabilities = %v", h.Info.GetCapabilities())
 	}
 }

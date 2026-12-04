@@ -20,7 +20,6 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
@@ -760,16 +759,16 @@ func TestWebSocketPluginRewritesEveryTurn(t *testing.T) {
 	}
 }
 
-// A later turn whose Execute fails, or whose relay is refused (a response
-// stream format on a WebSocket turn), fails on its own with an error event;
+// A later turn whose Execute fails, or whose relay is refused (a header
+// that is the transport's), fails on its own with an error event;
 // the connection serves the next turn, and only the turns that ran are
 // billed.
 func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	e := newWSEnv(t)
 	e.wsPlat.amend = func(_ int, in *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) error {
 		switch gjson.GetBytes(in.GetBody(), "input").String() {
-		case "response-stream":
-			out.ResponseStream = awseventstream.FormatChunk
+		case "bad-header":
+			out.Headers = map[string]string{"host": "elsewhere.example"}
 		case "plugin-down":
 			return errors.New("plugin crashed")
 		}
@@ -781,7 +780,7 @@ func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	if r := e.record(); !r.Success || !r.Billable {
 		t.Fatalf("first turn: %+v", r)
 	}
-	for _, input := range []string{"response-stream", "plugin-down"} {
+	for _, input := range []string{"bad-header", "plugin-down"} {
 		c.send(create(wsModel, input))
 		ev := c.until("error")
 		if ev[0].Get("status").Int() != http.StatusServiceUnavailable || ev[0].Get("error.code").String() != "plugin_unavailable" {
@@ -808,15 +807,14 @@ func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	}
 }
 
-// A relay opening the connection that the gateway refuses - a response
-// stream format, a method other than GET, an address of another scheme -
+// A relay opening the connection that the gateway refuses - a method other
+// than GET, an address of another scheme -
 // sends nothing: the turn fails over to the next account as the plugin's
 // failure, without blaming the account.
 func TestWebSocketRefusedHandshakeFailsOver(t *testing.T) {
 	for name, amend := range map[string]func(out *pluginv1.UpstreamRequest){
-		"response stream": func(out *pluginv1.UpstreamRequest) { out.ResponseStream = awseventstream.FormatChunk },
-		"method":          func(out *pluginv1.UpstreamRequest) { out.Method = "POST" },
-		"scheme":          func(out *pluginv1.UpstreamRequest) { out.Url = "ftp" + strings.TrimPrefix(out.Url, "ws") },
+		"method": func(out *pluginv1.UpstreamRequest) { out.Method = "POST" },
+		"scheme": func(out *pluginv1.UpstreamRequest) { out.Url = "ftp" + strings.TrimPrefix(out.Url, "ws") },
 		// A host the plugin did not declare and the account does not name
 		// (CONTRACTS §112.17): the same server under another name.
 		"undeclared host": func(out *pluginv1.UpstreamRequest) {

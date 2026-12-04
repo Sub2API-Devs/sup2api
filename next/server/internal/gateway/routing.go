@@ -75,6 +75,12 @@ type typeRoute struct {
 	// converting route whose client endpoint has another renders them in
 	// the client's (preserveHTTPError).
 	errorFormat string
+	// answer is who writes the answers of the upstream endpoint
+	// (manifest.AccountPlatform.AnswerOf): the upstream as it is, or the
+	// type's plugin (answer_stream.go), which may then set the response
+	// headers named in answerHeaders.
+	answer        string
+	answerHeaders map[string]bool
 	// modelPath is the body path of the model in the upstream protocol
 	// (empty when the model travels in the path); a converter placing the
 	// client's model elsewhere names its own (convert.ModelLocator).
@@ -254,6 +260,8 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 		resp:               ep.Response,
 		respDeclared:       ep.Protocol != "",
 		errorFormat:        ep.ErrorFormat,
+		answer:             ap.AnswerOf(ep.ID),
+		answerHeaders:      nameSet(ap.AnswerHeaders),
 		modelPath:          ep.Request.ModelPath,
 		streamPath:         ep.Request.StreamPath,
 		modelReferences:    ep.Request.ModelReferences}

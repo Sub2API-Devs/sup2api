@@ -184,7 +184,7 @@ func wireError(err error) error {
 	case errors.As(err, &re):
 		return &Reject{Reason: re.Error()}
 	case errors.As(err, &ue):
-		return &UpstreamError{Status: ue.Status, Type: ue.Type, Message: ue.Message, Retryable: ue.Retryable}
+		return &UpstreamError{Status: ue.Status, Type: ue.Type, Message: ue.Message, Code: ue.Code, Retryable: ue.Retryable}
 	}
 	return err
 }

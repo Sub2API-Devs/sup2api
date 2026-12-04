@@ -334,8 +334,10 @@ func (e upstreamErrorJSON) ir() UpstreamError {
 	code := string(bytes.Trim(e.Code, `"`))
 	if n, err := strconv.Atoi(code); err == nil {
 		out.Status = n
-	} else if out.Type == "" {
-		out.Type = code
+	} else if code != "null" {
+		if out.Code = code; out.Type == "" {
+			out.Type = code
+		}
 	}
 	if out.Message == "" {
 		out.Message = "upstream error"

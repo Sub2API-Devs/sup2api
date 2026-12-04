@@ -350,21 +350,11 @@ message UpstreamRequest {
   // Upstream model after the plugin's own mapping, recorded in usage logs
   // (optional).
   string upstream_model = 6;
-  // Optional: format of the response body when it is not SSE or JSON; the
-  // name covers the framing and the shape of the events in it.
-  // "aws-eventstream-chunk" (sdk/awseventstream.FormatChunk): when the
-  // upstream answers 2xx with the content type
-  // application/vnd.amazon.eventstream, the host decodes the frames into
-  // server-sent events and treats the answer as an ordinary
-  // text/event-stream from then on. It reads "chunk" events only, the ones
-  // of Bedrock's InvokeModelWithResponseStream: the payload
-  // {"bytes": base64} becomes one SSE event carrying the decoded bytes, and
-  // an exception or error frame becomes a final "error" event in the shape
-  // of an Anthropic stream error. Event streams of another shape (Bedrock's
-  // ConverseStream) are not covered by this name. An answer with another
-  // content type is left as it is. An unknown name, or any name on a
-  // websocket turn, is refused.
-  string response_stream = 7;
+  // 7 was response_stream, a framing the host decoded for the plugin. An
+  // upstream that answers in anything but the declared protocol is the
+  // plugin's to turn into it (ExecuteStream, manifest answer "plugin").
+  reserved 7;
+  reserved "response_stream";
   // Timeouts are the host's (the account's and the administrator's
   // settings); proxy, TLS, redirects and retries are not the plugin's to
   // choose either.

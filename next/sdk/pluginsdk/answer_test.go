@@ -201,7 +201,7 @@ func TestAnswerHoldsBackAnErrorFirst(t *testing.T) {
 	h := startAnswering(t, &answering{answer: held})
 	for name, chunks := range cuts(sseStart + sseError + sseText) {
 		e := h.ExecuteStream(context.Background(), streamRequest(true), pluginsdktest.Upstream{Status: 200, Chunks: chunks})
-		if e.Err != nil || e.Committed || e.Failed.GetStatus() != 503 || e.Failed.GetClassification().GetReason() != "overloaded_error" ||
+		if e.Err != nil || e.Committed || e.Failed.GetStatus() != 529 || e.Failed.GetClassification().GetReason() != "overloaded_error" ||
 			string(e.Failed.GetBody()) != `{"error":{"message":"busy","type":"overloaded_error"},"type":"error"}` {
 			t.Fatalf("%s: %v committed=%v failed=%v", name, e.Err, e.Committed, e.Failed)
 		}

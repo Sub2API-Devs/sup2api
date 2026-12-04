@@ -177,6 +177,9 @@ type UpstreamError struct {
 	Status  int
 	Type    string
 	Message string
+	// Code is the upstream's error code when it is a word of its own (an
+	// OpenAI error code).
+	Code string
 	// Retryable: the upstream ended the reply without a usable answer (an
 	// empty reply, a cut stream); another attempt may succeed.
 	Retryable bool

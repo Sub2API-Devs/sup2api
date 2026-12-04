@@ -21,6 +21,7 @@
   },
   {
     "error": {
+      "class": "CLASS_OVERLOADED",
       "status": 503,
       "type": "UNAVAILABLE",
       "message": "The model is overloaded. Please try again later."

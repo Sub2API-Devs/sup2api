@@ -3,6 +3,7 @@ package irwire
 import (
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -168,11 +169,44 @@ func encodeError(err *canon.UpstreamError) *irv1.Error {
 	if err == nil {
 		return &irv1.Error{}
 	}
-	out := &irv1.Error{Status: int32(err.Status), Type: err.Type, Message: err.Message, Retryable: err.Retryable}
+	out := &irv1.Error{Class: ErrorClass(err), Status: int32(err.Status), Type: err.Type, Code: err.Code, Message: err.Message, Retryable: err.Retryable}
 	if err.RetryAfter > 0 {
 		out.RetryAfterMs = proto.Int64(err.RetryAfter.Milliseconds())
 	}
 	return out
+}
+
+// errorClasses labels the HTTP status an error stands for.
+var errorClasses = map[int]irv1.Error_Class{
+	http.StatusBadRequest:            irv1.Error_CLASS_INVALID_REQUEST,
+	http.StatusUnauthorized:          irv1.Error_CLASS_AUTH,
+	http.StatusPaymentRequired:       irv1.Error_CLASS_AUTH,
+	http.StatusForbidden:             irv1.Error_CLASS_PERMISSION,
+	http.StatusNotFound:              irv1.Error_CLASS_NOT_FOUND,
+	http.StatusRequestTimeout:        irv1.Error_CLASS_TIMEOUT,
+	http.StatusRequestEntityTooLarge: irv1.Error_CLASS_REQUEST_TOO_LARGE,
+	http.StatusTooManyRequests:       irv1.Error_CLASS_RATE_LIMIT,
+	http.StatusServiceUnavailable:    irv1.Error_CLASS_OVERLOADED,
+	http.StatusGatewayTimeout:        irv1.Error_CLASS_TIMEOUT,
+	canon.StatusOverloaded:           irv1.Error_CLASS_OVERLOADED,
+}
+
+// ErrorClass is the label of an error (Error.class): what the status it
+// stands for says (canon.ErrorStatus). A reply that ended without a usable
+// answer - an empty one, a stream that was cut - and names no status is an
+// empty reply, not an error the upstream reported; an account's error code
+// is the credential's.
+func ErrorClass(err *canon.UpstreamError) irv1.Error_Class {
+	switch {
+	case err.Retryable && (err.Status < 400 || err.Status > 599):
+		return irv1.Error_CLASS_EMPTY_REPLY
+	case canon.AccountErrorCode(err.Code):
+		return irv1.Error_CLASS_AUTH
+	}
+	if class, ok := errorClasses[canon.ErrorStatus(err)]; ok {
+		return class
+	}
+	return irv1.Error_CLASS_UPSTREAM
 }
 
 // Decoder reads the wire events of one reply as deltas. The zero value is
@@ -249,7 +283,7 @@ func (d *Decoder) event(out []canon.Delta, ev *irv1.Event) ([]canon.Delta, error
 		out = append(out, canon.Delta{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: reason, Anthropic: f.GetAnthropic(), Raw: f.GetRaw(), StopSequence: f.GetStopSequence()}})
 	case *irv1.Event_Error:
 		e := k.Error
-		out = append(out, canon.Delta{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Message: e.GetMessage(),
+		out = append(out, canon.Delta{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Code: e.GetCode(), Message: e.GetMessage(),
 			Retryable: e.GetRetryable(), RetryAfter: time.Duration(max(e.GetRetryAfterMs(), 0)) * time.Millisecond}})
 	}
 	return out, nil

@@ -153,7 +153,7 @@ Vertex 上的 Gemini 模型名和 Gemini Developer API 相同（例如 `gemini-2
 
 ## 5. AWS Bedrock
 
-需要核心 0.1.304 或更高（插件的 `hostCompat` 是 `>=0.1.304 <0.2.0`）。SigV4 签名由插件自己做，二进制响应流由核心解码成 SSE（CONTRACTS §109）。
+需要核心 0.2.0 或更高（插件的 `hostCompat` 是 `>=0.2.0 <0.3.0`）。SigV4 签名由插件自己做；回答也由插件负责（清单 `answer: "plugin"`）：流式回答的二进制事件流（AWS event stream）由插件解成 Anthropic SSE 后交回核心，核心不解帧，用量从插件交回的回答里按 anthropic 的规则读取。
 
 只服务 anthropic 平台，只有一条路：
 

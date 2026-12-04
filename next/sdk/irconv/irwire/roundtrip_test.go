@@ -360,7 +360,7 @@ func TestRoundTripStream(t *testing.T) {
 	want := fullStream()
 	failed := []canon.Delta{
 		{Op: canon.DeltaStart, Start: &canon.Msg{}},
-		{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: 529, Type: "overloaded_error", Message: "Overloaded", Retryable: true, RetryAfter: 1500 * time.Millisecond}},
+		{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: 529, Type: "overloaded_error", Code: "server_is_overloaded", Message: "Overloaded", Retryable: true, RetryAfter: 1500 * time.Millisecond}},
 	}
 	// A streamed block starts without content and a start names no blocks:
 	// those fields belong to a complete reply (TestRoundTripMsg).
@@ -571,4 +571,26 @@ func TestRoundTripUnnamedEffortAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c.Reasoning, back.Reasoning)
 	require.Empty(t, back.Ext)
+}
+
+// The label of an error on the wire follows the status it stands for; a
+// reply that only ended without an answer is no upstream error, and an
+// account's code is the credential's whatever the type says.
+func TestErrorClass(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  canon.UpstreamError
+		want irv1.Error_Class
+	}{
+		"status":            {canon.UpstreamError{Status: 429}, irv1.Error_CLASS_RATE_LIMIT},
+		"type":              {canon.UpstreamError{Type: "invalid_request_error"}, irv1.Error_CLASS_INVALID_REQUEST},
+		"overloaded":        {canon.UpstreamError{Type: "overloaded_error"}, irv1.Error_CLASS_OVERLOADED},
+		"google":            {canon.UpstreamError{Type: "FAILED_PRECONDITION"}, irv1.Error_CLASS_INVALID_REQUEST},
+		"account code":      {canon.UpstreamError{Type: "invalid_request_error", Code: "account_deactivated"}, irv1.Error_CLASS_AUTH},
+		"cut stream":        {canon.UpstreamError{Message: "upstream stream ended unexpectedly", Retryable: true}, irv1.Error_CLASS_EMPTY_REPLY},
+		"retryable, status": {canon.UpstreamError{Status: 503, Retryable: true}, irv1.Error_CLASS_UPSTREAM},
+		"unknown":           {canon.UpstreamError{Type: "whatever"}, irv1.Error_CLASS_UPSTREAM},
+	} {
+		require.Equal(t, tc.want, ErrorClass(&tc.err), name)
+		require.Equal(t, tc.want, encodeError(&tc.err).GetClass(), name)
+	}
 }
