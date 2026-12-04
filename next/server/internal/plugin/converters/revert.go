@@ -119,6 +119,29 @@ func (s *Service) ReconcileTaskSpec() core.TaskSpec {
 	}
 }
 
+// HealthTask is the node task that runs the health check.
+const HealthTask = "core.converters.health"
+
+// HealthTaskSpec looks every minute, on every node, at how the plugin
+// converters in effect did there (the calls are counted per node) and
+// tells the administrators about one that keeps failing.
+func (s *Service) HealthTaskSpec() core.TaskSpec {
+	return core.TaskSpec{
+		Name:  HealthTask,
+		Title: core.LocalizedText{"en": "Check plugin converters", "zh": "检查插件转换器"},
+		Description: core.LocalizedText{
+			"en": "Looks at the failures of the plugin converters this node called in the last hour and notifies the plugin administrators about a converter that keeps failing, once a day for each.",
+			"zh": "查看本节点最近 1 小时调用插件转换器的失败情况，转换器持续失败时通知插件管理员，同一个转换器每天最多一次。",
+		},
+		Scope:   core.TaskNode,
+		Every:   healthEvery,
+		Timeout: 30 * time.Second,
+		Handler: func(ctx context.Context, _ core.TaskRun) (core.TaskResult, error) {
+			return core.TaskResult{Count: s.checkHealth(ctx)}, nil
+		},
+	}
+}
+
 // Start reads the choices and follows plugin:events: after any change of a
 // plugin or of the choices this node reconciles and reads them again.
 // Stop ends it.
@@ -135,15 +158,10 @@ func (s *Service) Start(ctx context.Context) {
 	s.rebindCurrent()
 	go func() {
 		defer close(done)
-		health := time.NewTicker(healthEvery)
-		defer health.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-health.C:
-				s.checkHealth(ctx)
-				continue
 			case <-s.wake:
 			}
 			s.sync(ctx)

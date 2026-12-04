@@ -5330,6 +5330,7 @@ node 任务：
 | `core.authz.version_poll` | 30s / 10s | |
 | `core.webui.asset_lease` | 30s / 30s | 登记时先跑一次，`/healthz` 等它 |
 | `core.account.quota_mirror` | 60s / 30s | 镜像预热成功后才登记；插件变更时触发 |
+| `core.converters.health`（#25 T8，§149.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
 
 不再使用的 Redis 锁：`account:lifecycle-status:sweep`、`account:preparations:sweep`、`audit:plugin-writes`、`events:retention`、`jobs:retention`、`notify:purge`。
 
@@ -10169,7 +10170,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 回答阶段失败：502，这次尝试到此为止，**不换号、不冷却账号**（上游已经应答并计费）。
 - 请求阶段失败（parse、build）：该路由不可用；所有路由都因此不可用时回 502 `converter_failed`，而不是 400 `unsupported_conversion`。
 - 每次调用（一次 parse、一次 build、一条回答流）计入 `convert.Health`，按提供者、协议、侧分开，保留最近 1 小时，**只在本节点内存里**。`GET /protocols` 的 `health.failures_1h`、`p99_ms`（parse、build 的耗时）和 `converter_unhealthy` 警告来自应答节点自己的计数。
-- 每个节点每分钟检查一次本节点生效的插件转换器，满足 §148 的不健康条件时发 `converter_unhealthy` 通知（同一转换器 24 小时一条）。
+- node 任务 `core.converters.health` 每分钟在每个节点检查一次本节点生效的插件转换器，满足 §148 的不健康条件时发 `converter_unhealthy` 通知（同一转换器 24 小时一条）。
 
 ### 149.5 没做的
 

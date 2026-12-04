@@ -70,17 +70,17 @@ type replyCollector struct {
 
 // newReplyCollector is the collector of a protocol; ok is false for a
 // protocol the registry does not read and write.
-func (g *Gateway) newReplyCollector(protocol string) (*replyCollector, bool) {
+func (g *Gateway) newReplyCollector(ctx context.Context, protocol string) (*replyCollector, bool) {
 	out, _, readable := g.conv.Registry().Outbound(protocol)
 	in, _, writable := g.conv.Registry().Inbound(protocol)
 	if !readable || !writable {
 		return nil, false
 	}
-	r, err := out.NewReader(convert.ReadOpen{Stream: true})
+	r, err := out.NewReader(convert.ReadOpen{Ctx: ctx, Stream: true})
 	if err != nil {
 		return nil, false
 	}
-	w, err := in.NewWriter(convert.WriteOpen{})
+	w, err := in.NewWriter(convert.WriteOpen{Ctx: ctx})
 	return &replyCollector{r: r, w: w}, err == nil
 }
 
@@ -243,7 +243,7 @@ func (c *call) collectStreamOnly(ctx, uctx context.Context, x *execution, ans *a
 		return attemptResult{}, false
 	}
 	c.drain.arm()
-	k, ok := c.g.newReplyCollector(x.rt.upstream)
+	k, ok := c.g.newReplyCollector(ctx, x.rt.upstream)
 	if !ok {
 		return c.failStream(ctx, uctx, x, ans, streamFailure{broken: fmt.Errorf("no converter reads and writes %s: its stream cannot be collected", x.rt.upstream)})
 	}

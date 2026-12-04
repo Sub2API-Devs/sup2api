@@ -13,7 +13,7 @@
 - **插件提供的转换器开始生效**：清单声明了 `converters` 和能力 `platform.converter.v1` 的插件，它的 `ConverterService` 被包成和内置协议同形的两侧，进入本节点的转换注册表。插件自己平台的协议默认生效；别人协议的入站侧要管理员选择（§148）。
 - **插件协议改动（协议 3 尚未发布）**：`ConverterService` 的两条回答流新增确认帧 `ConvertAck`，插件每处理完一个输入帧回一个。SDK 自动发送；按旧 SDK 构建的转换器插件要重新构建。
 - **转换器失败的处理**：插件转换器报错、帧序不对或事件违反 IR 不变式时回 502，不换号、不冷却账号。请求阶段（解析、构造）失败且没有别的账号可用时回 502 `converter_failed`。
-- **健康统计**：每个节点统计最近 1 小时本节点对插件转换器的调用与失败，`GET /protocols` 的 `health` 和 `converter_unhealthy` 警告、通知由此而来。数字只是应答节点自己的。
+- **健康统计**：每个节点统计最近 1 小时本节点对插件转换器的调用与失败，`GET /protocols` 的 `health` 和 `converter_unhealthy` 警告、通知由此而来。数字只是应答节点自己的。新增 node 任务 `core.converters.health`（每分钟）。
 - **`ir_version_mismatch`**：插件 SDK 的 IR 主版本与核心不同（或没有报告）时，它的转换器不生效，协议页给出这个原因。
 - **插件列表与详情的 `sdk_version` 有值了**：取应答节点上插件进程握手时报告的 SDK 版本；`advisories` 仍为空。
 - **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。

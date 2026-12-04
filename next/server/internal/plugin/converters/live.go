@@ -117,10 +117,14 @@ func (s *Service) ConverterHealth(p convert.Provider) HealthView {
 }
 
 // checkHealth tells the administrators about the plugin converters in
-// effect that keep failing on this node (NoteUnhealthy: once a day each).
-func (s *Service) checkHealth(ctx context.Context) {
+// effect that keep failing on this node (NoteUnhealthy: once a day each)
+// and returns how many do.
+func (s *Service) checkHealth(ctx context.Context) (unhealthy int) {
 	for _, p := range s.live.Load().active {
 		st := s.calls.Stats(p)
-		s.NoteUnhealthy(ctx, p, st.Failures, st.Calls)
+		if s.NoteUnhealthy(ctx, p, st.Failures, st.Calls) {
+			unhealthy++
+		}
 	}
+	return unhealthy
 }
