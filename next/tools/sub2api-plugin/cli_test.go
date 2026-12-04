@@ -394,19 +394,21 @@ func TestPackAccountTypes(t *testing.T) {
 // A manifest of an older plugin contract - runtime "none", a declared
 // upstream, request fields, an endpoint body limit, a removed capability or
 // a removed account grant - gets the host's one outdated-contract message
-// from every command that reads it, not a field or decode error.
+// from every command that reads it, not a field or decode error. The fields
+// that gave the contract away follow the message, one per line.
 func TestOutdatedContract(t *testing.T) {
 	want := protocol.OutdatedContractMessage("tester/demo", "0.1.0", protocol.FirstCoreVersion)
 	grpc := `"runtime": "grpc"`
-	for name, old := range map[string]string{
-		"runtime none":       strings.Replace(demoManifest, grpc, `"runtime": "none"`, 1),
-		"upstream":           strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "upstream": {"preset": "anthropic"}}], "database"`, 1),
-		"request fields":     strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "requestFields": ["model"]}], "database"`, 1),
-		"max body bytes":     strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "endpoints": [{"id": "e", "request": {"maxBodyBytes": 1}}]}], "database"`, 1),
-		"execute capability": strings.Replace(demoManifest, `{"id": "http.routes.v1"}`, `{"id": "platform.execute.v1"}`, 1),
-		"account grant":      strings.Replace(demoManifest, `{"id": "ui.native"}`, `{"id": "ui.native"}, {"id": "accounts.read"}`, 1),
+	for name, tc := range map[string]struct{ old, field string }{
+		"runtime none":       {strings.Replace(demoManifest, grpc, `"runtime": "none"`, 1), "runtime"},
+		"upstream":           {strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "upstream": {"preset": "anthropic"}}], "database"`, 1), "accountTypes[0].upstream"},
+		"request fields":     {strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "requestFields": ["model"]}], "database"`, 1), "platforms[0].requestFields"},
+		"max body bytes":     {strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "endpoints": [{"id": "e", "request": {"maxBodyBytes": 1}}]}], "database"`, 1), "platforms[0].endpoints[0].request.maxBodyBytes"},
+		"execute capability": {strings.Replace(demoManifest, `{"id": "http.routes.v1"}`, `{"id": "platform.execute.v1"}`, 1), "capabilities[0]"},
+		"account grant":      {strings.Replace(demoManifest, `{"id": "ui.native"}`, `{"id": "ui.native"}, {"id": "accounts.read"}`, 1), "hostPermissions[2].id"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			old, want := tc.old, want+"\n  "+tc.field+": "
 			dir := demoPlugin(t)
 			writeFile(t, filepath.Join(dir, "manifest.json"), old)
 			for _, args := range [][]string{
