@@ -46,6 +46,13 @@ type Unit struct {
 	// empty means the core's, and a zero grade GradeGood.
 	Owner, Plugin, Version string
 	Grade                  Grade
+	// Task is what the protocol's requests ask for (the zero value: a
+	// reply). Needs are the capabilities (canon.CapImageOutput, ...) its
+	// inbound side needs of an outbound side, Offers those its outbound
+	// side offers. An inbound side converts to an outbound side of the
+	// same task that offers all it needs (Registry).
+	Task          canon.Task
+	Needs, Offers []string
 
 	// Legacy is a converter of one pair that does not go through the IR
 	// (CONVERT-MATRIX §0: chat -> responses, the image pairs), kept until
@@ -64,7 +71,7 @@ func builtinUnits() []Unit {
 		{Legacy: newImagesResponses(protocolImages)}, {Legacy: newImagesResponses(protocolImagesEdit)},
 	}
 	for _, p := range canon.Builtins() {
-		out = append(out, Unit{Protocol: p.Name, API: p.API, Inbound: p.Inbound, Outbound: p.Outbound})
+		out = append(out, Unit{Protocol: p.Name, API: p.API, Inbound: p.Inbound, Outbound: p.Outbound, Task: p.Task, Needs: p.Needs, Offers: p.Offers})
 	}
 	return out
 }
