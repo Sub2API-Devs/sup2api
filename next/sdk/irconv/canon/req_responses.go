@@ -660,6 +660,13 @@ func (b *responsesBuilder) callOutput(p Part) {
 // part writes one content part, nil when it is left out. Assistant text
 // is output_text.
 func (b *responsesBuilder) part(p Part, assistant bool) jobject {
+	media := p.Kind == PartImage || p.Kind == PartFile
+	if media && assistant || p.Kind == PartImage && !openAIImage(p.URL) {
+		// An assistant message holds output text and refusals only, and
+		// OpenAI takes four image types.
+		b.l.add(partLossCategory(p), p.Path)
+		return nil
+	}
 	var o jobject
 	switch p.Kind {
 	case PartText:

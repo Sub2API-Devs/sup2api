@@ -799,7 +799,7 @@ func (b *chatBuilder) part(p Part) jobject {
 	case PartText, PartRefusal:
 		o = jobject{"type": "text", "text": p.Text}
 	case PartImage:
-		if p.URL == "" {
+		if p.URL == "" || !openAIImage(p.URL) {
 			b.l.add(LossImage, p.Path)
 			return nil
 		}
