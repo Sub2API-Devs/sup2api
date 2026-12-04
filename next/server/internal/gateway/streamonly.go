@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -62,6 +64,8 @@ type replyCollector struct {
 	r convert.Reader
 	w convert.Writer
 	replyState
+	// blocks: the reader gave a block of the reply.
+	blocks bool
 }
 
 // newReplyCollector is the collector of a protocol; ok is false for a
@@ -86,15 +90,26 @@ func (k *replyCollector) add(ds []convert.Delta, err error) error {
 		return err
 	}
 	k.note(ds)
+	k.blocks = k.blocks || slices.ContainsFunc(ds, func(d convert.Delta) bool { return d.Op == convert.DeltaBlockStart })
 	_, err = k.w.Write(ds)
 	return err
 }
 
-// body is the JSON reply, once the reply finished.
+// errNoReply is a reply whose upstream gives it whole at the end of the
+// stream (convert.Verbatim) and gave neither that nor a single block: there
+// is nothing to answer, and an empty 200 would be paid for.
+var errNoReply = errors.New("upstream terminal event carries no response object")
+
+// body is the JSON reply, once the reply finished: the upstream's own, else
+// the one the writer writes from the blocks the stream gave, errNoReply
+// when a Verbatim upstream gave neither.
 func (k *replyCollector) body() ([]byte, error) {
 	if v, ok := k.r.(convert.Verbatim); ok {
 		if body := v.Reply(); body != nil {
 			return body, nil
+		}
+		if !k.blocks {
+			return nil, errNoReply
 		}
 	}
 	return k.w.Close()
@@ -104,7 +119,8 @@ func (k *replyCollector) body() ([]byte, error) {
 // error event ends it as the failure the event names (an error only the
 // reader knows is answered in errorFormat, the upstream's); a stream that
 // ends before the reply finished, or cannot be read as the protocol, is
-// broken.
+// broken; a terminal event with neither a response object nor a block
+// before it is a 502 (errNoReply).
 func readStreamOnly(rd io.Reader, k *replyCollector, errorFormat string) streamOnlyAnswer {
 	r := newSSEReader(rd, 64<<10, false)
 	broken := func(err error) streamOnlyAnswer {
@@ -138,6 +154,10 @@ func readStreamOnly(rd io.Reader, k *replyCollector, errorFormat string) streamO
 		return streamOnlyAnswer{streamFailure: streamFailure{status: status, errBody: body}}
 	}
 	body, err := k.body()
+	if err == errNoReply {
+		errBody, _ := json.Marshal(map[string]any{"error": map[string]any{"message": err.Error()}})
+		return streamOnlyAnswer{streamFailure: streamFailure{status: http.StatusBadGateway, errBody: errBody}}
+	}
 	if err != nil {
 		return broken(err)
 	}

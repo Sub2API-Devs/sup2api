@@ -94,6 +94,27 @@ func failingAnthropic(t *testing.T, head string) (*httptest.Server, *atomic.Int3
 	return srv, calls
 }
 
+// An error event before any content that blames the request is the 400 the
+// upstream would have answered over HTTP, in the client's shape: the
+// request does not move to another account.
+func TestConvertedHeadRequestErrorStays(t *testing.T) {
+	srv, calls := failingAnthropic(t, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad tools\"}}\n\n")
+	e := newEnv(t, openAIClients, func(e *env) { e.plat.base = srv.URL })
+	path, in := openAIConversionInput("openai.responses", true)
+	r := e.post(path, in, bearer())
+	if r.status != 400 || gjson.GetBytes(r.body, "error.type").String() != "invalid_request_error" ||
+		gjson.GetBytes(r.body, "error.message").String() != "bad tools" {
+		t.Fatalf("answer %d %s", r.status, r.body)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls %d", calls.Load())
+	}
+	if cls := e.plat.classify; len(cls) != 1 || cls[0].GetStatus() != 400 ||
+		gjson.GetBytes(cls[0].GetBodyPrefix(), "error.type").String() != "invalid_request_error" {
+		t.Fatalf("classify %+v", cls)
+	}
+}
+
 // The head of a converted answer is held whatever the upstream's protocol:
 // an Anthropic upstream that answers 200 and then fails before any content -
 // an error event, or a stream that just stops - is an upstream error
@@ -104,7 +125,7 @@ func TestConvertedHeadHeldForEveryUpstream(t *testing.T) {
 		head   string
 		status int32
 	}{
-		"error event": {"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", 500},
+		"error event": {"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", 529},
 		"cut":         {"", 502},
 	} {
 		t.Run(name, func(t *testing.T) {

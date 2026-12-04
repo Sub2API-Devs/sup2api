@@ -235,6 +235,16 @@ func TestFailedAnswer(t *testing.T) {
 		{FormatOpenAI, convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"code":null,"message":"cut","param":null,"type":"server_error"}}`},
 		{FormatAnthropic, convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"message":"cut","type":"overloaded_error"},"type":"error"}`},
 		{FormatAnthropic, convert.UpstreamError{Status: 429, Message: "slow"}, 429, `{"error":{"message":"slow","type":"rate_limit_error"},"type":"error"}`},
+		// An error event carries its type and no status: the type is kept
+		// and names the status the plugin classifies.
+		{FormatAnthropic, convert.UpstreamError{Type: "overloaded_error", Message: "busy"}, 529, `{"error":{"message":"busy","type":"overloaded_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "rate_limit_error", Message: "slow"}, 429, `{"error":{"message":"slow","type":"rate_limit_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "invalid_request_error", Message: "bad"}, 400, `{"error":{"message":"bad","type":"invalid_request_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "odd_error", Message: "x"}, 500, `{"error":{"message":"x","type":"odd_error"},"type":"error"}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "rate_limit_exceeded", Message: "slow"}, 429, `{"error":{"code":null,"message":"slow","param":null,"type":"rate_limit_exceeded"}}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "invalid_request_error", Message: "bad"}, 400, `{"error":{"code":null,"message":"bad","param":null,"type":"invalid_request_error"}}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "server_error", Message: "x"}, 500, `{"error":{"code":null,"message":"x","param":null,"type":"server_error"}}`},
+		{FormatGemini, convert.UpstreamError{Type: "RESOURCE_EXHAUSTED", Message: "q"}, 429, `{"error":{"code":429,"message":"q","status":"RESOURCE_EXHAUSTED"}}`},
 		{"", convert.UpstreamError{Status: 404, Message: "gone"}, 404, `{"error":{"message":"gone"}}`},
 	} {
 		status, body := failedAnswer(c.format, &c.in)
