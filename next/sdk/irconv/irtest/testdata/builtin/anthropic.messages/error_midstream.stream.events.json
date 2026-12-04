@@ -1,0 +1,36 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "15",
+      "outputTokens": "1"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "content[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": "Once upon"
+    },
+    "seq": "4"
+  },
+  {
+    "error": {
+      "type": "overloaded_error",
+      "message": "Overloaded"
+    },
+    "seq": "5"
+  }
+]

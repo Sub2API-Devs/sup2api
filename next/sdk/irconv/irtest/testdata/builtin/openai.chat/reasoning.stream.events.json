@@ -1,0 +1,76 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "choices[0].message.reasoning_content"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "thinking": "391 = 17 x 23,"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "thinking": " so it is not prime."
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "choices[0].message.content"
+    },
+    "seq": "6"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391"
+    },
+    "seq": "7"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": " = 17 × 23."
+    },
+    "seq": "8"
+  },
+  {
+    "usage": {
+      "inputTokens": "12",
+      "outputTokens": "40",
+      "reasoningTokens": "24"
+    },
+    "seq": "9"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "10"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "stop"
+    },
+    "seq": "11"
+  }
+]
