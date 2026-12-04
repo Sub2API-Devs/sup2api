@@ -1,14 +1,16 @@
 // Display names of the providers and owners of converters: the core, or a
 // plugin by its name (its id while the name is not known). The names come
-// from GET /plugins, which the page's own permission (plugin:read) covers,
-// and are asked for when the first plugin is named: a view that names none
-// (a usage list without converters) sends nothing.
+// from GET /plugins (every page of it) and are asked for when the first
+// plugin is named: a view that names none (a usage list without converters)
+// sends nothing. The pages naming providers open without plugin:read too
+// (usage, accounts): there nothing is asked and the ids are shown.
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isApiError } from '@sub2api/host'
 import type { LText, PluginSummary } from '@/api/types'
-import { fetchFirstPage } from '@/composables/lookups'
+import { fetchAllPages } from '@/composables/lookups'
 import { lt } from '@/i18n'
+import { useAuthStore } from '@/stores/auth'
 import { displayPluginId } from '@/views/plugins/pluginId'
 import { CORE } from './protocols'
 
@@ -16,9 +18,17 @@ import { CORE } from './protocols'
 const plugins = ref(new Map<string, LText>())
 let pending: Promise<void> | null = null
 
-/** Loads the names once. A failed load is tried again by the next caller, a refused one (403) is not: the answer would be the same. */
+/** GET /plugins needs it. */
+const PLUGIN_READ = 'plugin:read'
+
+/**
+ * Loads the names once, for a caller that may read the plugins. A failed
+ * load is tried again by the next caller, a refused one (403) is not: the
+ * answer would be the same.
+ */
 function load() {
-  pending ??= fetchFirstPage<PluginSummary>('/plugins')
+  if (!useAuthStore().has(PLUGIN_READ)) return
+  pending ??= fetchAllPages<PluginSummary>('/plugins')
     .then((list) => {
       plugins.value = new Map(list.map((p) => [p.key, p.name]))
     })

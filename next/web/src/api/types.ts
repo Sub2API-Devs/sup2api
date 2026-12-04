@@ -1398,8 +1398,6 @@ export interface PluginSummary {
   asset_base?: string
   /** The converters the current version declares, with whether each is in force. */
   converters?: PluginConverter[]
-  /** How many of them are not in force. */
-  inactive_converters?: number
   /** The account types whose answers the plugin writes itself. */
   answer_modes?: PluginAnswerMode[]
   /** The SDK version the plugin reports. */

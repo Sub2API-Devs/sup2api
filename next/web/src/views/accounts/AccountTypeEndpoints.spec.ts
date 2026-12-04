@@ -6,6 +6,8 @@ import { claude, openai } from './protocols/fixtures'
 import AccountTypeEndpoints from './AccountTypeEndpoints.vue'
 
 // The platform list falls back to the built-in catalog.
+// Without plugin:read the plugins are not asked for: providers show by id.
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ has: () => false }) }))
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 
 const render = (props: Partial<InstanceType<typeof AccountTypeEndpoints>['$props']> = {}) => mount(AccountTypeEndpoints, { props: { endpoints: openai.endpoints, ...props }, global: { plugins: [i18n] } })
