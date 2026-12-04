@@ -3,6 +3,7 @@ package convert
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,6 +37,10 @@ func validateUpstream(protocol string, body []byte) []string {
 		validateAnthropic(v, req)
 	case "gemini.generate", "gemini.stream_generate":
 		validateGemini(v, req)
+	case "anthropic.count_tokens":
+		validateAnthropicCount(v, req)
+	case "gemini.count_tokens":
+		validateGeminiCount(v, req)
 	default:
 		v.addf("protocol", "no validator for %s", protocol)
 	}
@@ -670,6 +675,52 @@ var (
 	vGeminiName      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$`)
 	vGeminiPartKinds = []string{"text", "inlineData", "fileData", "functionCall", "functionResponse", "executableCode", "codeExecutionResult"}
 )
+
+// anthropicCountMembers are the members /v1/messages/count_tokens takes; it
+// refuses any other (max_tokens included).
+var anthropicCountMembers = []string{"model", "messages", "system", "tools", "tool_choice", "thinking", "mcp_servers"}
+
+// validateAnthropicCount checks a count_tokens request: only the members
+// the endpoint takes, and the messages rules of a messages request.
+func validateAnthropicCount(v *violations, req map[string]any) {
+	for k := range req {
+		if !slices.Contains(anthropicCountMembers, k) {
+			v.addf("count_member", "%q is not a member of count_tokens", k)
+		}
+	}
+	asMessages := map[string]any{"max_tokens": 1.0}
+	for _, k := range anthropicCountMembers {
+		if x, ok := req[k]; ok {
+			asMessages[k] = x
+		}
+	}
+	validateAnthropic(v, asMessages)
+}
+
+// validateGeminiCount checks a countTokens request: top-level contents, or
+// a generateContentRequest alone naming its model, which holds a valid
+// generation request.
+func validateGeminiCount(v *violations, req map[string]any) {
+	inner, wrapped := req["generateContentRequest"]
+	if !wrapped {
+		for k := range req {
+			if k != "contents" {
+				v.addf("count_member", "%q is not a member of countTokens without generateContentRequest", k)
+			}
+		}
+		validateGemini(v, req)
+		return
+	}
+	if len(req) != 1 {
+		v.addf("count_member", "generateContentRequest with other members")
+	}
+	gen := maps.Clone(vObj(inner))
+	if !strings.HasPrefix(vStr(gen["model"]), "models/") {
+		v.addf("model", "generateContentRequest.model %q is not a models/ name", vStr(gen["model"]))
+	}
+	delete(gen, "model")
+	validateGemini(v, gen)
+}
 
 func validateGemini(v *violations, req map[string]any) {
 	forbid(v, req, "messages", "input", "instructions", "max_tokens", "system", "stream", "model", "response_format",

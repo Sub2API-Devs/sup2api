@@ -109,21 +109,43 @@ func TestConvertedRouteStreamMode(t *testing.T) {
 	}
 }
 
-// A count_tokens request no route serves is estimated locally for the
-// types serving its family's generation protocol (§8); token counting
-// endpoints are never conversion targets.
-func TestLocalCountRoute(t *testing.T) {
+// A count_tokens request without a native route goes through a converter to
+// a count protocol the type declares, falling back to the local estimate
+// when its generation protocol has an inbound side; without a converter it
+// is estimated locally for the types serving its family's generation
+// protocol (§8).
+func TestCountRoutes(t *testing.T) {
 	const count = "anthropic.count_tokens"
-	types := []core.AccountTypeBinding{xType("gen", []string{"fair"}), xType("none", []string{"json"})}
+	types := []core.AccountTypeBinding{xType("gen", []string{"fair"}), xType("counts", []string{"json"}),
+		xType("both", []string{"fair", "json"}), xType("neither", []string{"good"})}
 	convs := []convert.Converter{conv("anthropic.messages", "x.fair", convert.GradeFair), conv(count, "x.json", convert.GradeFair)}
 
 	c := routingCall(t, false, count, types, convs...)
 	if rt := routeOf(c, "gen"); rt == nil || !rt.local || rt.conv != nil || rt.grade != convert.GradeLocal ||
-		rt.upstream != upstreamLocal || !slices.Equal(rt.hops, []string{count}) {
+		rt.upstream != upstreamLocal || !slices.Equal(rt.hops, []string{count}) || !rt.cross {
 		t.Fatalf("local route %+v", rt)
 	}
-	if routeOf(c, "none") != nil {
-		t.Fatal("token counting converted, or estimated for a type not serving messages")
+	for _, id := range []string{"counts", "both"} {
+		if rt := routeOf(c, id); rt == nil || rt.local || rt.conv == nil || rt.grade != convert.GradeFair || rt.upstream != "x.json" ||
+			!rt.countFallback || !rt.cross {
+			t.Fatalf("%s: converted route %+v", id, rt)
+		}
+	}
+	if routeOf(c, "neither") != nil {
+		t.Fatal("token counting served by a type serving neither a count protocol nor messages")
+	}
+	if rt := c.localFallback(routeOf(c, "both")); !rt.local || rt.grade != convert.GradeLocal || rt.upstream != upstreamLocal ||
+		!slices.Equal(rt.hops, []string{count}) || !rt.cross || rt.binding.Type.ID != "both" {
+		t.Fatalf("fallback route %+v", rt)
+	}
+
+	// Without the inbound side of messages there is no estimate to fall
+	// back to.
+	c = routingCall(t, false, count, types, convs...)
+	c.g.conv = convert.NewRegistry(convert.Legacy(convs...)...)
+	c.planRoutes()
+	if rt := routeOf(c, "counts"); rt == nil || rt.countFallback {
+		t.Fatalf("without an estimate: %+v", rt)
 	}
 }
 
