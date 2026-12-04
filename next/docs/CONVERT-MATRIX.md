@@ -418,12 +418,12 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 1. **路由**：原生计数路由不变。账号类型没有原生计数端点、但能服务“同族生成端点”（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经 `Resolve`）时，加一条 `grade = local` 的路由。计数端点之间不做协议转换。
 2. **调度**：和普通请求一样挑账号（§5.2：priority 优先，同 priority 内原生先于 local），`tokenCounting()` 的现有豁免不变（不占并发、RPM/TPM、额度，不写粘性）。挑中的账号走原生路由 → 照旧转发到它的计数端点（失败处理不变）；挑中的账号走 local 路由 → 不发上游，本地估算并返回。即“选中的账号决定怎么计数”，与 new-api 一致（new-api 由选中渠道的设置决定转发或本地估算）。原生计数账号不可用（冷却、禁用）时自然会选到 local 路由的账号。
-3. **估算**（`gateway/count_local.go`，行为对照 new-api `service.CountRequestToken` 与 `dto.ClaudeRequest.GetTokenCountMeta`）：
-   - 文本按顺序收集、以换行拼接后用 `tokenizer.Count(o200k_base)` 计数：
-     - anthropic：`system` 文本；每条消息的 `role` 与文本块；`tool_use` 的 name 与 input 的 JSON；`tool_result` 的文本（字符串或文本块，图片块按媒体计）；工具定义的 name、description、input_schema 的 JSON；web_search 工具的 name 与 user_location 的 JSON。
-     - gemini（请求体为 `{contents, systemInstruction, tools}` 或 `{generateContentRequest: {...}}`，后者取内层）：`systemInstruction` 文本、每个 content 的 role 与 `text` 部件、`functionCall` 的 name 与 args JSON、`functionResponse` 的 JSON、`functionDeclarations` 的 JSON。
+3. **估算**（`gateway/count_local.go`，CONTRACTS §147.5；行为对照 new-api `service.CountRequestToken`）：
+   - 请求由生成协议的入站侧解析成 IR，再对 IR 计数（`convert.Request.Counted()`）。协议有入站侧就有本地估算，插件提供的入站侧也一样；没有入站侧时不规划 local 路由。
+   - 文本按顺序收集、以换行拼接后用 `tokenizer.Count(o200k_base)` 计数：system 文本；每条消息的角色（IR 的词：`user`、`assistant`、`tool` 等）和内容，其中工具调用数 name 与参数 JSON，工具结果数它的文本；工具定义的 name、description、schema 的 JSON，web_search 工具数名字（没有名字时数种类）与 user_location 的 JSON。
+   - gemini 的请求体可以是 `{contents, systemInstruction, tools}` 或 `{generateContentRequest: {...}}`（camelCase 或 snake_case），后者取内层。
    - 不加消息格式开销（new-api 只对 OpenAI 格式加）。
-   - 媒体按固定值（new-api 对非流式请求默认不下载、不测尺寸，按 1024×1024 计）：图片 anthropic 1373（resize 到 1568 内，28 像素块数 + 4）、gemini 1290（768 切块规则）；PDF/文件 4096；音频 256；视频 8192。
+   - 媒体按固定值（new-api 对非流式请求默认不下载、不测尺寸，按 1024×1024 计）：图片按客户端平台取 anthropic 1373（resize 到 1568 内，28 像素块数 + 4）、gemini 1290（768 切块规则）、openai 765，其他平台按 1373；PDF/文件 4096；音频 256；视频 8192。IR 装不下的媒体（音频、视频、Gemini 文件 URI）在解析时是损失，但仍按类型计数。
 4. **响应**：anthropic `{"input_tokens": N}`；gemini `{"totalTokens": N}`。不加任何额外响应头。
 5. **使用记录**：`account_id` 为挑中的账号、`upstream_protocol = "local"`、`conversion.grade = "local"`、成功、计费 free（端点本来就是 free）。
 
@@ -525,7 +525,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 写出时：IR Stop 但有调用块 → ToolUse；anthropic writer 的 Filter 写 `refusal`（无内容时补一句说明拦截原因的文字）；`stop_sequence` 在 chat/responses 客户端没有对应字段，不记。
 
-**可重试失败与换号**（Gemini 上游）：网关把经转换的 Gemini 回答扣到转换器写出第一个内容（任意块的开始或回复结束；推理算内容）为止，见 CONTRACTS §138.5。这之前出现的可重试失败、流内错误或空流按上游 HTTP 错误交给插件分类，故障策略换号重试；都失败时 Anthropic 客户端得到 502 `overloaded_error`（HTTP 错误回答，不是 SSE）。非流式回答先整体转换，`*RetryableError` 同样换号。已写出内容后失败：流式发错误事件（内容块之前 `overloaded_error`、之后 `api_error`），不发 `message_stop`，记失败，不换号。
+**可重试失败与换号**（所有经 IR 转换的路由，CONTRACTS §147.3；下文以 Gemini 上游为例）：网关把经转换的回答扣到 Reader 给出第一个内容（任意块的开始或回复结束；推理算内容）为止，见 CONTRACTS §138.5。这之前出现的可重试失败、流内错误或空流按上游 HTTP 错误交给插件分类，故障策略换号重试；都失败时 Anthropic 客户端得到 502 `overloaded_error`（HTTP 错误回答，不是 SSE）。非流式回答先整体转换，`*RetryableError` 同样换号。已写出内容后失败：流式发错误事件（内容块之前 `overloaded_error`、之后 `api_error`），不发 `message_stop`，记失败，不换号。
 
 ### 9.6 用量
 
