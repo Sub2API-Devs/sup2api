@@ -2,6 +2,7 @@ package converters
 
 import (
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -34,4 +35,22 @@ func TestSQLProviderOf(t *testing.T) {
 
 func TestSQLProviders(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return providers(db).Find(&[]staleRow{}) })
+}
+
+func TestSQLProviderPlugins(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return providerPlugins(db).Find(&[]pluginRow{}) })
+}
+
+func TestSQLPendingVersions(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return pendingVersions(db).Find(&[]pendingRow{}) })
+}
+
+func TestSQLChosenBy(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return chosenBy(db).Find(&[]choiceRowView{}) })
+}
+
+func TestSQLEventRows(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+		return eventRows(db, "openai.chat", time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)).Find(&[]model.AuditLog{})
+	})
 }

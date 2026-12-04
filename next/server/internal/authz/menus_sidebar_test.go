@@ -162,7 +162,7 @@ func TestMenusOfAdmin(t *testing.T) {
 	}
 	for section, want := range map[string]string{
 		// Plugin management first, then the plugin menus by order.
-		"plugins":    "/plugins,/market,/publishers,/p/guard/info,/p/guard/dashboard",
+		"plugins":    "/plugins,/protocols,/market,/publishers,/p/guard/info,/p/guard/dashboard",
 		"mod:safety": "/p/mod/dashboard",
 		"security":   "/p/mod/audit",
 		// Site-wide usage sits in the console beside the caller's own.
@@ -186,7 +186,7 @@ func TestMenuLabels(t *testing.T) {
 	f := newSidebarFixture(t)
 	_, byKey := sectionsOf(f.menus(f.admin))
 	for _, tc := range []struct{ name, got, want string }{
-		{"plugin menu", byKey["plugins"].Items[4].Label.Get("zh"), "请求守卫"},
+		{"plugin menu", byKey["plugins"].Items[5].Label.Get("zh"), "请求守卫"},
 		{"plugin section", byKey["mod:safety"].Label.Get("zh"), "安全"},
 		{"security", byKey["security"].Label.Get("zh"), "安全"},
 		{"users", byKey["users"].Label.Get("zh"), "用户"},

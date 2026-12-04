@@ -215,3 +215,34 @@ func Bind(sel Selection) (*Registry, []SideStatus, error) {
 	}
 	return r, status, nil
 }
+
+// Declared returns the unit of the sides a plugin's manifest declares for a
+// protocol, for a Selection that decides from what the plugins declare
+// (the database) rather than from what a node runs. Its sides convert
+// nothing: the unit is for Select, never for a Registry that serves.
+func Declared(protocol, plugin, version string, grade Grade, inbound, outbound bool) Unit {
+	u := Unit{Protocol: protocol, Plugin: plugin, Version: version, Grade: grade}
+	if inbound {
+		u.Inbound = declaredInbound{}
+	}
+	if outbound {
+		u.Outbound = declaredOutbound{}
+	}
+	return u
+}
+
+type (
+	declaredInbound  struct{ Inbound }
+	declaredOutbound struct{ Outbound }
+)
+
+// LegacyPairs lists the pairs the core's transition converters serve.
+func LegacyPairs() []PairInfo {
+	var out []PairInfo
+	for _, u := range builtinUnits() {
+		if c := u.Legacy; c != nil {
+			out = append(out, PairInfo{From: c.From(), To: c.To(), Grade: c.Grade(), Hops: Hops(c)})
+		}
+	}
+	return out
+}
