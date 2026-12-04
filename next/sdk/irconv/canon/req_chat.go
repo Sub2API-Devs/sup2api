@@ -3,6 +3,7 @@ package canon
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ---------------------------------------------------------------- parse
@@ -586,6 +587,7 @@ const chatStopLimit = 4
 type chatBuilder struct {
 	c    *Request
 	l    *losses
+	opt  buildOpts
 	msgs []any
 	// moved are tool result parts chat tool messages cannot hold (images,
 	// files), waiting for the user message after the tool messages.
@@ -593,17 +595,13 @@ type chatBuilder struct {
 }
 
 // buildChatRequest writes a chat request. The output limit goes under
-// max_completion_tokens for an OpenAI client, and under max_tokens, which
-// more chat-compatible upstreams know, for any other.
-func buildChatRequest(c *Request, _ buildOpts, l *losses) (any, error) {
-	b := &chatBuilder{c: c, l: l}
+// max_completion_tokens whoever the client is: OpenAI's reasoning models
+// refuse max_tokens.
+func buildChatRequest(c *Request, opt buildOpts, l *losses) (any, error) {
+	b := &chatBuilder{c: c, l: l, opt: opt}
 	out := jobject{"model": c.Model}
 	if c.MaxTokens > 0 {
-		maxField := "max_tokens"
-		if c.Platform == PlatformOpenAI {
-			maxField = "max_completion_tokens"
-		}
-		out[maxField] = c.MaxTokens
+		out["max_completion_tokens"] = c.MaxTokens
 	}
 	obfuscation, hasObfuscation := c.take("include_obfuscation")
 	if c.Stream {
@@ -640,12 +638,11 @@ func (b *chatBuilder) params(out jobject) {
 	if c.Reasoning != nil {
 		out["reasoning_effort"] = c.Reasoning.Effort
 	}
-	if f := c.Format; f != nil {
-		rf := jobject{"type": f.Type}
-		if f.Type == "json_schema" {
-			js := writeSchemaFormat(f)
-			delete(js, "type")
-			rf["json_schema"] = js
+	if f := openAIFormat(c, b.l); f != nil {
+		rf := jobject{"type": f["type"]}
+		if f["type"] == FormatJSONSchema {
+			delete(f, "type")
+			rf["json_schema"] = f
 		}
 		out["response_format"] = rf
 	}
@@ -656,6 +653,12 @@ func (b *chatBuilder) tools(out jobject) {
 	for _, t := range b.c.Tools {
 		switch t.Kind {
 		case "web_search":
+			// Only the search models take web_search_options; any other
+			// refuses the request.
+			if !b.searchModel() {
+				b.l.add(LossTool, t.Path)
+				continue
+			}
 			out["web_search_options"] = b.webSearch(t)
 		case ToolCustom:
 			ct := jobject{"name": t.Name}
@@ -685,11 +688,26 @@ func (b *chatBuilder) tools(out jobject) {
 	if len(tools) > 0 {
 		out["tools"] = tools
 	}
-	if ch := b.c.Choice; ch != nil && (len(tools) > 0 || ch.Mode == "none" || ch.Mode == "auto") {
+	switch ch := b.c.Choice; {
+	case ch == nil:
+	case len(tools) > 0:
 		out["tool_choice"] = writeToolChoice(b.c, ch, true)
-	} else if ch != nil {
+	case ch.Mode == ChoiceNone || ch.Mode == ChoiceAuto:
+		// Chat refuses a tool_choice without tools; with none there is
+		// nothing to choose from either way.
+	default:
 		b.l.add(LossTool, ch.Path)
 	}
+}
+
+// searchModel reports whether the request goes upstream to one of
+// OpenAI's search models (gpt-4o-search-preview, ...).
+func (b *chatBuilder) searchModel() bool {
+	model := b.opt.UpstreamModel
+	if model == "" {
+		model = b.c.Model
+	}
+	return strings.Contains(strings.ToLower(model), "search")
 }
 
 // toolFields writes the description of t into o and offers each detail to
@@ -727,6 +745,9 @@ func (b *chatBuilder) messages() {
 	}
 	if sys := texts(b.c.System, "\n\n"); sys != "" {
 		b.emit(jobject{"role": RoleSystem, "content": sys})
+	}
+	if needsJSONWord(b.c) {
+		b.emit(jobject{"role": RoleSystem, "content": jsonWordNote})
 	}
 	for _, m := range b.c.Msgs {
 		switch m.Role {
