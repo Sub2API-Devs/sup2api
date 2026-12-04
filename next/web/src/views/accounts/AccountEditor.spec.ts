@@ -125,8 +125,8 @@ describe('account forwarding and proxy', () => {
   })
 
   it('loads, explains and saves the conversion loss policy (CONVERT-MATRIX §6.3)', async () => {
-    // A Codex account adapts chat to Responses: something may be lost, so the policy applies.
-    const w = render({ ...savedAccount(), group_ids: [1, 2] } as Account, false, { ...accountType, ...codex })
+    // A Codex account that opens chat converts it to Responses: something may be lost, so the policy applies.
+    const w = render({ ...savedAccount(), group_ids: [1, 2], extra_protocols: ['openai.chat'] } as Account, false, { ...accountType, ...codex })
     await flushPromises()
     const { groups } = useGroupsLookup()
     const hint = () => w.get('[data-testid="account-conversion-policy-hint"]').text()

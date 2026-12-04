@@ -69,6 +69,17 @@ func (s *sender) flush() error {
 	return s.err
 }
 
+// also sends another frame of the call's stream between two frames of
+// events: a stream takes one send at a time, and the timer sends too.
+func (s *sender) also(send func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err == nil {
+		s.err = send()
+	}
+	return s.err
+}
+
 // stop drops what is held and sends nothing more: the call is over, and a
 // frame must not leave after it (the timer's would).
 func (s *sender) stop() {

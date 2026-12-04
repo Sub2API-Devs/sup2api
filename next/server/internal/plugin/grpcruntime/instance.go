@@ -57,6 +57,8 @@ type Instance struct {
 	// reported are the capabilities the last handshake (GetInfo) reported:
 	// the services the process serves (served).
 	reported atomic.Pointer[map[string]bool]
+	// handshake is what else it reported (converter.go).
+	handshake atomic.Pointer[handshake]
 
 	mu        sync.Mutex
 	state     string
@@ -85,6 +87,7 @@ type proc struct {
 	migration         pluginv1.MigrationServiceClient
 	notifier          pluginv1.NotificationServiceClient
 	payment           pluginv1.PaymentGatewayServiceClient
+	converter         pluginv1.ConverterServiceClient
 	pid               int
 	runDir            string // private run directory (sockets, TMPDIR); removed with the process
 	stopWatch         func()
@@ -459,6 +462,7 @@ func (i *Instance) dispenseClients(p *proc) {
 	p.migration = pluginv1.NewMigrationServiceClient(conn)
 	p.notifier = pluginv1.NewNotificationServiceClient(conn)
 	p.payment = pluginv1.NewPaymentGatewayServiceClient(conn)
+	p.converter = pluginv1.NewConverterServiceClient(conn)
 }
 
 // verifyInfo checks GetInfo against the package identity and protocol.
@@ -484,6 +488,7 @@ func (i *Instance) verifyInfo(ctx context.Context, p *proc) error {
 		}
 	}
 	i.reported.Store(&reported)
+	i.handshake.Store(&handshake{sdkVersion: info.GetSdkVersion(), irVersion: info.GetIrVersion()})
 	return nil
 }
 

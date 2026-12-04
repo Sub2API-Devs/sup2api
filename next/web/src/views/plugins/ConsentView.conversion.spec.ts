@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   raw: vi.fn(),
   push: vi.fn(),
   confirm: vi.fn(),
+  /** The console permissions the caller lacks. */
+  lacks: new Set<string>(),
   route: { path: '', params: {} as Record<string, string>, query: {} as Record<string, string> }
 }))
 vi.mock('@sub2api/host', async (original) => ({
@@ -37,7 +39,7 @@ vi.mock('vue-router', () => ({
   onBeforeRouteLeave: () => undefined
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ has: () => true, hasDynamic: () => true, scopes: () => [{ all: true, own: false, group: 0, id: 0 }], me: { id: 1, roles: ['admin'], superuser: true }, permissionsEpoch: 0 })
+  useAuthStore: () => ({ has: (p: string) => !mocks.lacks.has(p), hasDynamic: (p: string) => !mocks.lacks.has(p), scopes: () => [{ all: true, own: false, group: 0, id: 0 }], me: { id: 1, roles: ['admin'], superuser: true }, permissionsEpoch: 0 })
 }))
 enableAutoUnmount(afterEach)
 
@@ -127,6 +129,7 @@ const toasts = () => toastState.items.map((x) => x.message)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.lacks.clear()
   toastState.items.splice(0)
   clearPendingUpload()
   i18n.global.locale.value = 'zh'
@@ -276,6 +279,39 @@ describe('replacing a built-in converter', () => {
   })
 })
 
+describe('a version approved before', () => {
+  it('starts from the answers kept on it, and sends them back unchanged', async () => {
+    const w = await shown(review({ consent_status: 'approved', converters: [converter({ default_choice: 'replace' }), FOREIGN] }))
+    const radios = w.findAll('[data-converter="openai.chat/inbound"] input[type="radio"]').map((r) => (r.element as HTMLInputElement).checked)
+    expect(radios).toEqual([false, true])
+    await approve(w)
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(posted(`${PLUGIN}/enable`)).toEqual([{ converter_choices: { 'openai.chat/inbound': 'replace', 'other.chat/inbound': 'keep' }, confirm_builtin: true }])
+  })
+
+  it('says keep for a side nobody holds, over a replace its consent left', async () => {
+    const pending = converter({ protocol: 'new.chat', owner: '', builtin: false, current_provider: '', duplicate: false, default_choice: 'replace' })
+    const w = await shown(review({ consent_status: 'approved', converters: [pending] }))
+    expect(w.get('[data-converter="new.chat/inbound"]').find('input').exists()).toBe(false)
+    await approve(w)
+    expect(posted(`${PLUGIN}/enable`)).toEqual([{ converter_choices: { 'new.chat/inbound': 'keep' } }])
+  })
+
+  it('says the choices are not saved to a caller who cannot start its rollout', async () => {
+    mocks.lacks.add('plugin:manage')
+    const w = await shown(review({ consent_status: 'approved' }))
+    expect(w.get('[data-testid="converter-unsaved"]').text()).toBe(tt('pluginInstall.converters.unsaved'))
+    await approve(w)
+    expect(mocks.post.mock.calls.filter(([p]) => String(p).startsWith(PLUGIN))).toEqual([])
+  })
+
+  it('and nothing of it to one who can, or on a version still to approve', async () => {
+    expect((await shown(review({ consent_status: 'approved' }))).find('[data-testid="converter-unsaved"]').exists()).toBe(false)
+    mocks.lacks.add('plugin:manage')
+    expect((await shown()).find('[data-testid="converter-unsaved"]').exists()).toBe(false)
+  })
+})
+
 describe('sides with nothing to answer', () => {
   const pending = converter({ protocol: 'new.chat', owner: '', builtin: false, current_provider: '', duplicate: false })
   const waits = { code: 'converter_duplicate', protocol: 'new.chat', side: 'inbound', owner: '', provider: CODEC, state: 'inactive', message: '要在“协议与转换”页启用后才生效' }
@@ -370,6 +406,32 @@ describe('answer risks', () => {
     const medium = await shown(answering({ risks: [{ ...risk('converter'), level: 'medium' }] }))
     expect(medium.get('[data-testid="consent-answer-level"]').text()).toBe(tt('plugins.risk.medium'))
     expect(medium.find('[data-testid="consent-answer-ack"]').exists()).toBe(false)
+  })
+
+  it('each risk is shown at its own level, an unknown one as the gravest', async () => {
+    const w = await shown(answering({ risks: [{ ...risk('answer_plugin'), level: 'medium' }, { ...risk('converter'), level: 'severe' }] }))
+    expect(w.get('[data-answer-risk="answer_plugin"]').attributes('data-level')).toBe('medium')
+    expect(w.get('[data-answer-risk="converter"]').attributes('data-level')).toBe('high')
+    expect(w.get('[data-testid="consent-answer-level"]').text()).toBe(tt('plugins.risk.high'))
+  })
+
+  it('cannot be approved without plugin:grant:high: the card and the bar say which permission', async () => {
+    mocks.lacks.add('plugin:grant:high')
+    const w = await shown(answering())
+    expect(approveButton(w).disabled).toBe(true)
+    expect(w.get('[data-testid="consent-answer-need-permission"]').text()).toBe(tt('plugins.consent.needPermission', { perm: 'plugin:grant:high' }))
+    expect(w.get('[data-testid="consent-answer-forbidden"]').text()).toBe(tt('pluginInstall.answer.forbidden', { perm: 'plugin:grant:high' }))
+    // Nothing to tick: the acknowledgement would not make it approvable.
+    expect(w.find('[data-testid="consent-answer-ack"]').exists()).toBe(false)
+    await approve(w)
+    expect(posted('/plugins/install-from-market')).toEqual([])
+  })
+
+  it('without the permission an upgrade that brings no new risk is still approved', async () => {
+    mocks.lacks.add('plugin:grant:high')
+    const w = await shown(answering({ risks: [risk('answer_plugin', false), risk('converter', false)] }))
+    expect(w.find('[data-testid="consent-answer-need-permission"]').exists()).toBe(false)
+    expect(approveButton(w).disabled).toBe(false)
   })
 
   it('cannot be approved until acknowledged', async () => {

@@ -11,7 +11,7 @@ import ModelProtocolList from './ModelProtocolList.vue'
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 enableAutoUnmount(afterEach)
 
-const render = (saved: Pick<Account, 'protocols' | 'model_protocols'> | null = null, errors?: Record<number, string[]>) =>
+const render = (saved: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null = null, errors?: Record<number, string[]>) =>
   mountEditor(editor => h(ModelProtocolList, { editor, options: ['gpt-5.6', 'gpt-5.6-mini'], errors }), { saved })
 const entries = (w: VueWrapper) => w.findAll('[data-testid="protocol-entry"]')
 /** The pressed protocols of an entry. */
@@ -26,7 +26,7 @@ describe('model protocol list', () => {
   it('says nothing is limited without a rule', () => {
     const { w } = render()
     expect(entries(w)).toHaveLength(0)
-    expect(w.get('[data-testid="protocol-list-empty"]').text()).toBe('没有限定：所有模型在账号开放的本平台协议下提供，不做协议转换。')
+    expect(w.get('[data-testid="protocol-list-empty"]').text()).toBe('没有限定：所有模型在账号开放的声明协议和勾选的额外协议下提供。')
   })
 
   it('shows a card per saved entry, its models and its protocols over every protocol of the type, and one for the other models', () => {

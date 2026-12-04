@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -36,6 +37,10 @@ const (
 	// unhealthyEvery is how often one converter is reported.
 	unhealthyEvery = 24 * 60 * 60
 )
+
+// healthEvery is how often a node looks at the health of the plugin
+// converters it calls.
+const healthEvery = time.Minute
 
 // Unhealthy reports whether a converter with failures out of calls in the
 // last hour is unhealthy.

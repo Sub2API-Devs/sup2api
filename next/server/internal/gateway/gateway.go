@@ -76,7 +76,7 @@ type Deps struct {
 	// nil means convert.Default(). Hand the same registry (or the Gateway,
 	// see Converters/Conversion) to the account module as
 	// core.ProtocolConverters.
-	Converters *convert.Registry
+	Converters convert.Source
 	// Health reports whether this node may serve (self-fencing, CONTRACTS
 	// §14.3); false answers every gateway endpoint with 503 unavailable.
 	// Optional: when nil and Node implements Healthy() bool (as
@@ -94,7 +94,7 @@ type Deps struct {
 type Gateway struct {
 	d Deps
 
-	conv *convert.Registry
+	conv convert.Source
 
 	table atomic.Pointer[routeTable]
 
@@ -150,11 +150,11 @@ var (
 )
 
 // Converters returns the gateway's converter registry.
-func (g *Gateway) Converters() *convert.Registry { return g.conv }
+func (g *Gateway) Converters() *convert.Registry { return g.conv.Registry() }
 
 // Conversion implements core.ProtocolConverters (for the account module).
 func (g *Gateway) Conversion(clientProtocol, upstreamProtocol string) (core.Conversion, bool) {
-	return g.conv.Conversion(clientProtocol, upstreamProtocol)
+	return g.conv.Registry().Conversion(clientProtocol, upstreamProtocol)
 }
 
 // New builds the gateway, subscribes to registry and bus notifications and
