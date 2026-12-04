@@ -132,7 +132,10 @@ export default {
     responseLost: 'Lost from the response',
     rejected: 'Account types refused',
     allRejected: 'All refused',
-    secondHop: 'Paths prefixed 1: belong to the second hop ({hops})',
+    providers: 'Inbound {inbound} · outbound {outbound}',
+    inbound: 'Inbound converter',
+    outbound: 'Outbound converter',
+    answerPluginHint: "The account type's plugin wrote the answer to the client and the usage it is billed on",
     lossy: 'Conversion lost content: {categories}',
     filters: { converted: 'Converted', lossy: 'With losses' }
   },

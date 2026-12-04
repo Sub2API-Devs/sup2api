@@ -242,6 +242,11 @@ func TestRemoteConverterOutlivesTheClient(t *testing.T) {
 	if rec.ErrorType != errTypeClientCanceled || !rec.Billable || rec.UsageExtract == core.UsageExtractPrecharge {
 		t.Fatalf("record of an answer read on: type %q billable %v extract %q (%s)", rec.ErrorType, rec.Billable, rec.UsageExtract, rec.ErrorMessage)
 	}
+	if cv := rec.Conversion; cv == nil || cv.Inbound == nil || cv.Outbound == nil ||
+		*cv.Inbound != (core.ConverterProvider{Provider: convert.ProviderCore}) ||
+		*cv.Outbound != (core.ConverterProvider{Provider: "qplug", Version: "1.0.0"}) {
+		t.Fatalf("the record names who converted: %+v", cv)
+	}
 	if !reply.endedLive.Load() {
 		t.Fatal("the converter's stream ended with the client instead of with the reply")
 	}

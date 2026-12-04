@@ -273,6 +273,9 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 		return t
 	}
 	t.Hops = rt.hops
+	if rt.inbound.Provider != "" {
+		t.Inbound, t.Outbound = &rt.inbound, &rt.outbound
+	}
 	if !rt.local {
 		t.Policy = s.policy
 	}

@@ -392,6 +392,7 @@ func TestPluginAnswerDoneIsRecorded(t *testing.T) {
 
 // An answer that holds no usage is unreported, as a relayed one.
 func TestPluginAnswerWithoutUsageIsUnreported(t *testing.T) {
+	logs := captureWarnings(t)
 	e := newEnv(t, answeredByPlugin)
 	e.answering.answer = func(_ context.Context, _ *pluginv1.ExecuteRequest, _ *fakeUpstreamAnswer, w *fakeAnswerWriter) error {
 		if err := w.commit("application/json", nil); err != nil {
@@ -405,6 +406,11 @@ func TestPluginAnswerWithoutUsageIsUnreported(t *testing.T) {
 	rec := e.record()
 	assert.Equal(t, core.UsageErrorUnreported, rec.ErrorType)
 	assert.False(t, rec.Billable)
+	// The operator is told whose answer it was: the plugin's to fix.
+	warned := logs.String()
+	assert.Contains(t, warned, "the answer a plugin wrote holds no usage the declared protocol's rules can read")
+	assert.Contains(t, warned, "protocol=anthropic.messages")
+	assert.Contains(t, warned, "answer_bytes=58")
 }
 
 // The answer of a route converting through the IR is cut for what cut it,

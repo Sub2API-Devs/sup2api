@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"hash"
 	"io"
 	"net/http"
 )
@@ -68,6 +69,22 @@ type answer struct {
 	// ctx is the context of the exchange that produces the answer: its
 	// cause says why a read of Body failed.
 	ctx context.Context
+}
+
+// meter counts the bytes read through it and, with sum, digests them.
+type meter struct {
+	io.ReadCloser
+	n   int64
+	sum hash.Hash
+}
+
+func (m *meter) Read(p []byte) (int, error) {
+	n, err := m.ReadCloser.Read(p)
+	m.n += int64(n)
+	if m.sum != nil {
+		m.sum.Write(p[:n])
+	}
+	return n, err
 }
 
 // passthroughAnswer is the answer an upstream sent.
