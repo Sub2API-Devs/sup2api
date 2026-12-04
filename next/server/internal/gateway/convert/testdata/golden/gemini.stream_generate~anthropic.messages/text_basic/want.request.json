@@ -22,6 +22,5 @@
       "type": "text"
     }
   ],
-  "temperature": 0.5,
-  "top_p": 0.9
+  "temperature": 0.5
 }

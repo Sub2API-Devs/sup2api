@@ -1,5 +1,5 @@
 {
-  "max_tokens": 1024,
+  "max_completion_tokens": 1024,
   "messages": [
     {
       "content": "Weather in Paris?",
