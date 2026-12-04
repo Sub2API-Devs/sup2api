@@ -84,6 +84,12 @@ message BlockStart {
   bytes raw_json = 9;
   // Where the block sits in the upstream's reply ("output[2]").
   string src = 10;
+  // The token the client is given for signature (a gts1 value), set by the
+  // core for a writer and opaque to it: a tool call's is the id the client
+  // gets in place of call_id, any other block's goes where the protocol
+  // carries the block's signature. Empty: the client gets no signature.
+  // What a reader put there is dropped.
+  string client_token = 11;
 }
 
 // Delta appends to the open block.
@@ -104,6 +110,8 @@ message Signature {
   bytes value = 2;
   // Set by the core; what a reader put there is replaced.
   Signer signed_by = 3;
+  // The token the client is given for value, as BlockStart.client_token.
+  string client_token = 4;
 }
 
 // Sealed is reasoning of a block in a form only its upstream can read.

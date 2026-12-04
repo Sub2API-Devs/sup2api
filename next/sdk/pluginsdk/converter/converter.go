@@ -32,6 +32,9 @@
 //     fails the call with the event and the rule;
 //   - every event leaves in a frame of its own unless WithBatching is
 //     given; either way the host sees the same events;
+//   - every input frame of a reply is acknowledged once it is handled
+//     (ConvertAck), after what it gave: the host hands the client the bytes
+//     of an event without waiting for the next one;
 //   - a writer's head (Head) is read when its first bytes leave, so an
 //     error event that comes before any content decides the status;
 //   - what a Reader or Writer lost (LossReporter) is reported when the
@@ -39,7 +42,8 @@
 //
 // A converter sees no account and has no network: BuildOptions.Fetch is
 // nil, ReadOpen.Built is nil (the reader runs apart from the build) and
-// WriteOpen.Request is nil (the writer gets ClientModel and ClientTokens).
+// WriteOpen.Request is nil (the writer gets ClientModel, and the tokens that
+// carry signatures through the client with the events that bring them).
 // The ext key "reasoning_effort" and the keys starting with "reply." of an
 // IR request belong to the built-in protocols: a converter neither writes
 // them when parsing nor reports them as unknown when building.

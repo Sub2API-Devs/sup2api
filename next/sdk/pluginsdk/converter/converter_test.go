@@ -429,21 +429,31 @@ func TestReadResponseWithADelay(t *testing.T) {
 	}
 	open := &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{Ctx: linesCtx(), Status: 200, Stream: true}}}
 
+	// next is the next frame that is not the ack of a data frame.
+	next := func(stream pluginv1.ConverterService_ReadResponseClient) (*pluginv1.ReadResponseOut, error) {
+		for {
+			frame, err := stream.Recv()
+			if err != nil || frame.GetAck() == nil {
+				return frame, err
+			}
+		}
+	}
+
 	stream, err := h.Converter.ReadResponse(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, stream.Send(open))
 	send(stream, "text a\n")
 	send(stream, "text b\n")
 	// No end yet: the two reads leave together when the delay passed.
-	frame, err := stream.Recv()
+	frame, err := next(stream)
 	require.NoError(t, err)
 	require.Len(t, frame.GetEvents().GetEvents(), 6)
 	send(stream, "finish\n")
 	require.NoError(t, stream.Send(&pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_End{End: &pluginv1.ReadEnd{}}}))
-	frame, err = stream.Recv()
+	frame, err = next(stream)
 	require.NoError(t, err)
 	require.Equal(t, "finish", kinds(frame.GetEvents().GetEvents()))
-	frame, err = stream.Recv()
+	frame, err = next(stream)
 	require.NoError(t, err)
 	require.NotNil(t, frame.GetDone())
 
