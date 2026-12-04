@@ -75,9 +75,32 @@ func TestEmbedRepliesThatCannotBeWritten(t *testing.T) {
 	require.True(t, errors.As(err, &ue) && ue.Retryable, "%v", err)
 	_, _, err = convertEmbed(t, ProtocolEmbeddings, ProtocolGeminiBatchEmbed, `{"model":"m","input":"x"}`, `{"embeddings":[]}`)
 	require.True(t, errors.As(err, &ue) && ue.Retryable, "%v", err)
-	_, _, err = convertEmbed(t, ProtocolGeminiEmbed, ProtocolEmbeddings, `{"content":{"parts":[{"text":"x"}]}}`,
-		`{"data":[{"index":0,"embedding":"not base64!"}]}`)
-	require.ErrorContains(t, err, "response.data[0].embedding")
+	// A vector that is not one, base64 or a list: retryable, as the
+	// upstream answered no embedding for the input.
+	for _, bad := range []string{`"not base64!"`, `null`, `{"a":1}`} {
+		_, _, err = convertEmbed(t, ProtocolGeminiEmbed, ProtocolEmbeddings, `{"content":{"parts":[{"text":"x"}]}}`,
+			`{"data":[{"index":0,"embedding":`+bad+`}]}`)
+		require.True(t, errors.As(err, &ue) && ue.Retryable, "%s: %v", bad, err)
+		require.ErrorContains(t, err, "data[0]")
+	}
+	_, _, err = convertEmbed(t, ProtocolEmbeddings, ProtocolGeminiBatchEmbed, `{"model":"m","input":"x"}`, `{"embeddings":[{"values":null}]}`)
+	require.True(t, errors.As(err, &ue) && ue.Retryable, "%v", err)
+
+	// As many vectors as inputs, or the reply cannot be matched to them.
+	for _, c := range []struct{ from, to, body, upstream string }{
+		{ProtocolEmbeddings, ProtocolGeminiBatchEmbed, `{"model":"m","input":["a","b"]}`, `{"embeddings":[{"values":[1]}]}`},
+		{ProtocolEmbeddings, ProtocolGeminiBatchEmbed, `{"model":"m","input":"a"}`, `{"embeddings":[{"values":[1]},{"values":[2]}]}`},
+		{ProtocolGeminiBatchEmbed, ProtocolEmbeddings, `{"requests":[{"content":{"parts":[{"text":"a"}]}},{"content":{"parts":[{"text":"b"}]}}]}`,
+			`{"data":[{"index":0,"embedding":[1]}]}`},
+	} {
+		_, _, err = convertEmbed(t, c.from, c.to, c.body, c.upstream)
+		require.True(t, errors.As(err, &ue) && ue.Retryable, "%s: %v", c.body, err)
+		require.ErrorContains(t, err, "embeddings for")
+	}
+	_, got, err := convertEmbed(t, ProtocolGeminiBatchEmbed, ProtocolEmbeddings, `{"requests":[{"content":{"parts":[{"text":"a"}]}},{"content":{"parts":[{"text":"b"}]}}]}`,
+		`{"data":[{"index":1,"embedding":[2]},{"index":0,"embedding":[1]}]}`)
+	require.NoError(t, err)
+	require.Equal(t, `{"embeddings":[{"values":[1]},{"values":[2]}]}`, string(got))
 }
 
 func TestEmbedRequestsThatCannotBeConverted(t *testing.T) {
@@ -100,6 +123,10 @@ func TestEmbedRequestsThatCannotBeConverted(t *testing.T) {
 		ProtocolGeminiBatchEmbed: {
 			`{"requests":[]}`:              "requests: at least one request",
 			`{"requests":[{"content":1}]}`: "requests[0].content: expected object",
+			// One dimensions for all the inputs, or none for all.
+			`{"requests":[{"content":{"parts":[{"text":"a"}]},"outputDimensionality":8},{"content":{"parts":[{"text":"b"}]},"outputDimensionality":16}]}`: "requests[1].outputDimensionality: every request",
+			`{"requests":[{"content":{"parts":[{"text":"a"}]},"outputDimensionality":8},{"content":{"parts":[{"text":"b"}]}}]}`:                           "requests[1].outputDimensionality: every request",
+			`{"requests":[{"content":{"parts":[{"text":"a"}]}},{"content":{"parts":[{"text":"b"}]},"outputDimensionality":8}]}`:                           "requests[1].outputDimensionality: every request",
 		},
 	} {
 		in, _ := Builtin(protocol)

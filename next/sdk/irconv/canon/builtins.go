@@ -144,6 +144,9 @@ func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
 		if req.Embed != nil {
 			o.encoding = req.Embed.EncodingFormat
 		}
+		if req.Task == TaskEmbed {
+			o.inputs = len(req.Msgs)
+		}
 	}
 	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
 }
