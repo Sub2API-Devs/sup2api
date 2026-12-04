@@ -3,6 +3,9 @@ package irwire
 import (
 	"encoding/base64"
 	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
@@ -165,7 +168,11 @@ func encodeError(err *canon.UpstreamError) *irv1.Error {
 	if err == nil {
 		return &irv1.Error{}
 	}
-	return &irv1.Error{Status: int32(err.Status), Type: err.Type, Message: err.Message, Retryable: err.Retryable}
+	out := &irv1.Error{Status: int32(err.Status), Type: err.Type, Message: err.Message, Retryable: err.Retryable}
+	if err.RetryAfter > 0 {
+		out.RetryAfterMs = proto.Int64(err.RetryAfter.Milliseconds())
+	}
+	return out
 }
 
 // Decoder reads the wire events of one reply as deltas. The zero value is
@@ -242,7 +249,8 @@ func (d *Decoder) event(out []canon.Delta, ev *irv1.Event) ([]canon.Delta, error
 		out = append(out, canon.Delta{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: reason, Anthropic: f.GetAnthropic(), Raw: f.GetRaw(), StopSequence: f.GetStopSequence()}})
 	case *irv1.Event_Error:
 		e := k.Error
-		out = append(out, canon.Delta{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Message: e.GetMessage(), Retryable: e.GetRetryable()}})
+		out = append(out, canon.Delta{Op: canon.DeltaError, Err: &canon.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Message: e.GetMessage(),
+			Retryable: e.GetRetryable(), RetryAfter: time.Duration(max(e.GetRetryAfterMs(), 0)) * time.Millisecond}})
 	}
 	return out, nil
 }

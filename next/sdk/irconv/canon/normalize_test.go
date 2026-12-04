@@ -227,7 +227,7 @@ func TestUnsign(t *testing.T) {
 	if parts[3].Call.ID != "toolu_2~sig1~cut" {
 		t.Errorf("an id that does not decode changed: %q", parts[3].Call.ID)
 	}
-	if got := fmt.Sprint(l.sorted()); got != "[{reasoning messages[1].content[4]}]" {
+	if got := fmt.Sprint(l.sorted()); got != "[reasoning:messages[1].content[4]]" {
 		t.Errorf("losses %s", got)
 	}
 

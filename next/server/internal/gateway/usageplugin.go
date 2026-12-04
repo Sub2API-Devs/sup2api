@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -91,15 +90,15 @@ type pendingExtract struct {
 // forwarding. upBody is the request body the plugin was handed (converted
 // when the route converts) - the document the usageRequestFields are read
 // from.
-func (c *call) armUsageExtraction(rt *typeRoute, acct *pluginv1.Account, resp *http.Response, cap *usageCapture, upBody []byte) {
+func (c *call) armUsageExtraction(rt *typeRoute, acct *pluginv1.Account, ans *answer, cap *usageCapture, upBody []byte) {
 	if cap == nil || c.rec == nil {
 		return
 	}
-	headers := execfetch.FirstHeaderValues(resp.Header)
+	headers := execfetch.FirstHeaderValues(ans.Header)
 	// The observation goes back to the plugin running Execute, the account
 	// type's: the account is the one it was handed (CONTRACTS §124).
 	c.usage = &pendingExtract{cap: cap, meta: c.metaFor(rt), account: acct,
-		headers: headers, status: resp.StatusCode, fields: usageRequestFields(rt.usageRequestFields, upBody)}
+		headers: headers, status: ans.Status, fields: usageRequestFields(rt.usageRequestFields, upBody)}
 }
 
 // usageRequestFields reads the declared request paths out of body for
