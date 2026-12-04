@@ -140,29 +140,71 @@ func TestSelectChoice(t *testing.T) {
 	}
 }
 
-// A chosen provider that gives no converter (its plugin is not loaded on
-// this node yet, or has stopped) leaves the side to nobody: the owner does
-// not stand in, so the provider in effect never depends on what a node has
-// loaded so far.
-func TestSelectChosenProviderAbsent(t *testing.T) {
-	var units []Unit
-	for _, u := range choiceUnits() {
-		if u.Plugin != "alt" {
-			units = append(units, u)
+// A choice is in effect only while its provider is enabled and gives the
+// converter. Otherwise the owner stands in, and the status says why: the
+// plugin is not enabled in the database (the same on every node), or it is
+// enabled but gives no converter here.
+func TestSelectChosenFallsBack(t *testing.T) {
+	without := func(plugin string) []Unit {
+		var units []Unit
+		for _, u := range choiceUnits() {
+			if u.Plugin != plugin {
+				units = append(units, u)
+			}
+		}
+		return units
+	}
+	for name, tc := range map[string]struct {
+		units    []Unit
+		choice   Choice
+		active   string
+		fallback string
+		// alt is the state and reason of alt's candidate, "" when it has none.
+		alt string
+	}{
+		"enabled and loaded":  {choiceUnits(), Choice{Provider: "alt"}, "alt", "", "replaced:"},
+		"not enabled":         {choiceUnits(), Choice{Provider: "alt", Standby: true}, ProviderCore, FallbackNotEnabled, "inactive:" + ReasonChosenNotEnabled},
+		"not enabled, absent": {without("alt"), Choice{Provider: "alt", Standby: true}, ProviderCore, FallbackNotEnabled, ""},
+		"enabled, not loaded": {without("alt"), Choice{Provider: "alt"}, ProviderCore, FallbackNotLoaded, ""},
+	} {
+		tc.choice.Protocol, tc.choice.Side = "core.chat", SideInbound
+		r, status, err := Bind(Selection{Units: tc.units, Owner: choiceOwners, Choices: []Choice{tc.choice}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := status[0]
+		if st.Protocol != "core.chat" || st.Side != SideInbound || st.Chosen != "alt" || st.Active != tc.active || st.Fallback != tc.fallback {
+			t.Errorf("%s: status %+v", name, st)
+		}
+		if _, p, ok := r.Inbound("core.chat"); !ok || p.Plugin != tc.active {
+			t.Errorf("%s: inbound core.chat is %+v %v, want %s's", name, p, ok, tc.active)
+		}
+		if _, p, ok := r.Outbound("core.chat"); !ok || p.Plugin != ProviderCore {
+			t.Errorf("%s: outbound core.chat is %+v %v", name, p, ok)
+		}
+		alt := ""
+		for _, c := range st.Candidates {
+			if c.Plugin == "alt" {
+				alt = string(c.State) + ":" + c.Reason
+			}
+		}
+		if alt != tc.alt {
+			t.Errorf("%s: alt's candidate is %q, want %q", name, alt, tc.alt)
+		}
+		// Another plugin's converter never stands in.
+		if c := candidate(t, status, "core.chat", SideInbound, "more"); c.State != StateInactive || c.Reason != ReasonNotChosen {
+			t.Errorf("%s: more: %s %q", name, c.State, c.Reason)
 		}
 	}
-	r, status, err := Bind(Selection{Units: units, Owner: choiceOwners, Choices: []Choice{{Protocol: "core.chat", Side: SideInbound, Provider: "alt"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := activeOf(status)["core.chat/inbound"]; got != "" {
-		t.Errorf("inbound core.chat is %q's, want nobody's", got)
-	}
-	if _, _, ok := r.Inbound("core.chat"); ok {
-		t.Error("the registry has an inbound side of core.chat")
-	}
-	if _, _, ok := r.Outbound("core.chat"); !ok {
-		t.Error("the outbound side of core.chat is gone")
+
+	// With no converter of the owner either, the side is nobody's: the
+	// provider chosen for gone.y is all there was.
+	_, status := Select(Selection{Units: choiceUnits(), Owner: choiceOwners,
+		Choices: []Choice{{Protocol: "gone.y", Side: SideInbound, Provider: "alt", Standby: true}}})
+	for _, st := range status {
+		if st.Protocol == "gone.y" && st.Side == SideInbound && (st.Active != "" || st.Fallback != FallbackNotEnabled) {
+			t.Errorf("gone.y: %+v", st)
+		}
 	}
 }
 

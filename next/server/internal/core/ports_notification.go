@@ -90,11 +90,12 @@ type Notifier interface {
 }
 
 // NotificationRecorder (owner: notify) keeps the notifications nobody can
-// be sent.
+// be sent, or that could not be queued.
 type NotificationRecorder interface {
-	// RecordNotification keeps a notification of source no channel can
-	// take, for the console's record only: nothing is delivered. n's
-	// channel and recipients are not read. A dedupe key folds it into a
-	// record of the same key within the window.
-	RecordNotification(ctx context.Context, source string, n Notification) (NotifyResult, error)
+	// RecordNotification keeps a notification of source that was not
+	// queued, for the console's record only: nothing is delivered. reason
+	// is why, "" when no channel can take it. n's channel and recipients
+	// are not read. A dedupe key folds it into a record of the same key
+	// within the window.
+	RecordNotification(ctx context.Context, source string, n Notification, reason string) (NotifyResult, error)
 }

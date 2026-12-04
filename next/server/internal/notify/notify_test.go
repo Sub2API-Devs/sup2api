@@ -582,14 +582,14 @@ func TestRecordNotification(t *testing.T) {
 	ctx := context.Background()
 	n := core.Notification{Subject: " converter reverted ", Body: "b", Severity: core.SeverityWarning,
 		Kind: core.NotificationKindConverterReverted, DedupeKey: "k", DedupeSeconds: 3600}
-	r, err := s.RecordNotification(ctx, core.NotificationSourceCore, n)
+	r, err := s.RecordNotification(ctx, core.NotificationSourceCore, n, "")
 	if err != nil || r.Deduplicated {
 		t.Fatalf("record: %+v %v", r, err)
 	}
 	if st, attempts, lastErr := status(t, db, r.ID); st != "failed" || attempts != 0 || lastErr != ErrNoChannel {
 		t.Fatalf("row: %s %d %q", st, attempts, lastErr)
 	}
-	if again, err := s.RecordNotification(ctx, core.NotificationSourceCore, n); err != nil || !again.Deduplicated || again.ID != r.ID {
+	if again, err := s.RecordNotification(ctx, core.NotificationSourceCore, n, ""); err != nil || !again.Deduplicated || again.ID != r.ID {
 		t.Fatalf("second record: %+v %v", again, err)
 	}
 	if s.step(ctx) || len(p.got) != 0 {
@@ -601,7 +601,7 @@ func TestRecordNotification(t *testing.T) {
 	if q, err := s.Notify(ctx, core.NotificationSourceCore, sent); err != nil || q.Deduplicated {
 		t.Fatalf("notify after a record: %+v %v", q, err)
 	}
-	if _, err := s.RecordNotification(ctx, core.NotificationSourceCore, core.Notification{Subject: "x", Kind: strings.Repeat("k", MaxKindLen+1)}); err == nil {
+	if _, err := s.RecordNotification(ctx, core.NotificationSourceCore, core.Notification{Subject: "x", Kind: strings.Repeat("k", MaxKindLen+1)}, ""); err == nil {
 		t.Fatal("a kind longer than MaxKindLen was recorded")
 	}
 
@@ -622,5 +622,14 @@ func TestRecordNotification(t *testing.T) {
 	}
 	if got := out.Data[0]; got.Kind != core.NotificationKindConverterReverted || got.Subject != "converter reverted" || got.Channel != "" || len(got.Recipients) != 0 {
 		t.Fatalf("record: %+v", got)
+	}
+
+	// One that could not be queued is kept with why.
+	why, err := s.RecordNotification(ctx, core.NotificationSourceCore, core.Notification{Subject: "not queued"}, "the queue refused it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _, lastErr := status(t, db, why.ID); st != "failed" || lastErr != "the queue refused it" {
+		t.Fatalf("row with a reason: %s %q", st, lastErr)
 	}
 }

@@ -31,6 +31,10 @@ type typeRoute struct {
 	grade convert.Grade
 	// hops are the protocols a converted route passes through, client first.
 	hops []string
+	// inbound and outbound are who provided the two sides of the route's
+	// conversion when it was planned, for the record (conversionTrace);
+	// zero when native or local.
+	inbound, outbound core.ConverterProvider
 	// local answers a count_tokens request without an upstream (§8).
 	local bool
 	// cross is set when the account type does not declare the protocol the
@@ -269,6 +273,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 	rt.attemptRules = append(attemptRulesOf(c.pf, c.ep), attemptRulesOf(pf, ep)...)
 	if conv != nil {
 		rt.grade, rt.hops = conv.Grade(), convert.Hops(conv)
+		rt.inbound, rt.outbound, _ = c.g.conv.Registry().ProvidersOf(conv)
 		if ml, ok := conv.(convert.ModelLocator); ok {
 			rt.modelPath = ml.ModelPath()
 		}

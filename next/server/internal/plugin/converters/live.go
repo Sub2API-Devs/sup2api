@@ -3,6 +3,9 @@ package converters
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -16,9 +19,11 @@ import (
 // gateway and the account module, which both ask here, always agree.
 //
 // A plugin's converters take part once its process serves them; whether one
-// is in effect is decided as everywhere else (convert.Select). A node that
-// has not loaded the plugin of a chosen converter yet has nobody on that
-// side until it has: it does not fall back to the owner's (choice.go).
+// is in effect is decided as everywhere else (convert.Select). On a node
+// that does not serve the converter of an enabled plugin an administrator
+// chose (it has not loaded the plugin, or its process died), the owner
+// provides meanwhile, and the administrators are told once the node has
+// been without it for absentGrace (checkAbsent).
 
 // ReasonIRVersion: the plugin's SDK speaks another major version of the IR
 // than the core, so its converters cannot be called (design #25 §I.1).
@@ -33,6 +38,20 @@ type live struct {
 	// active are the plugin converters in effect, for the health check.
 	active []convert.Provider
 }
+
+// absence is an enabled plugin's chosen converter this node does not
+// serve.
+type absence struct {
+	plugin string
+	// since is when the node was first bound without it, told when the
+	// administrators were last told.
+	since, told time.Time
+}
+
+// absentGrace is how long a node may be without a chosen converter before
+// the administrators are told: a node that starts, and a plugin that is
+// being enabled, load it within that.
+const absentGrace = 2 * time.Minute
 
 var (
 	_ convert.Source          = (*Service)(nil)
@@ -61,19 +80,28 @@ func (s *Service) rebind(g core.Generation) {
 	defer s.bindMu.Unlock()
 	next := &live{refused: map[string]string{}}
 	units := s.remoteUnits(g, next.refused)
-	reg, sides, err := s.Bind(g, units)
+	reg, sides, err := s.Bind(units)
 	if err != nil {
 		slog.Error("converters: bind the converters of the plugins", "err", err)
 		return
 	}
 	next.registry = reg
+	absent := map[string]absence{}
 	for _, st := range sides {
+		if st.Fallback == convert.FallbackNotLoaded {
+			a := s.absent[st.Protocol]
+			if a.plugin != st.Chosen {
+				a = absence{plugin: st.Chosen, since: time.Now()}
+			}
+			absent[st.Protocol] = a
+		}
 		for _, c := range st.Candidates {
 			if c.State != convert.StateInactive && c.Plugin != convert.ProviderCore {
 				next.active = append(next.active, c.Provider)
 			}
 		}
 	}
+	s.absent = absent
 	s.live.Store(next)
 }
 
@@ -116,15 +144,47 @@ func (s *Service) ConverterHealth(p convert.Provider) HealthView {
 	return HealthView{Failures: st.Failures, Calls: st.Calls, P99Ms: st.P99Ms}
 }
 
-// checkHealth tells the administrators about the plugin converters in
-// effect that keep failing on this node (NoteUnhealthy: once a day each)
-// and returns how many do.
+// checkHealth reads the database again (a node that missed a message on
+// the bus catches up here), tells the administrators about the plugin
+// converters in effect that keep failing on this node (NoteUnhealthy: once
+// a day each) and about the chosen converters this node is without
+// (checkAbsent), and returns how many of both there are.
 func (s *Service) checkHealth(ctx context.Context) (unhealthy int) {
+	if err := s.Refresh(ctx); err != nil {
+		slog.WarnContext(ctx, "converters: read the choices", "err", err)
+	}
 	for _, p := range s.live.Load().active {
 		st := s.calls.Stats(p)
 		if s.NoteUnhealthy(ctx, p, st.Failures, st.Calls) {
 			unhealthy++
 		}
 	}
-	return unhealthy
+	return unhealthy + s.checkAbsent(ctx, time.Now())
+}
+
+// checkAbsent tells the administrators about the converters of enabled
+// plugins an administrator chose that this node has been without for
+// absentGrace at now (NoteAbsent), once in unhealthyEvery for a protocol,
+// and returns how many there are.
+func (s *Service) checkAbsent(ctx context.Context, now time.Time) (n int) {
+	s.bindMu.Lock()
+	var due []string
+	for protocol, a := range s.absent {
+		if now.Sub(a.since) < absentGrace {
+			continue
+		}
+		n++
+		if a.told.IsZero() || now.Sub(a.told) >= unhealthyEvery*time.Second {
+			a.told = now
+			s.absent[protocol] = a
+			due = append(due, protocol)
+		}
+	}
+	absent := maps.Clone(s.absent)
+	s.bindMu.Unlock()
+	slices.Sort(due)
+	for _, protocol := range due {
+		s.NoteAbsent(ctx, protocol, absent[protocol].plugin)
+	}
+	return n
 }

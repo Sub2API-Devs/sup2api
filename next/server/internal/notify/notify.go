@@ -7,6 +7,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -178,9 +179,9 @@ func (s *Service) Notify(ctx context.Context, source string, n core.Notification
 const ErrNoChannel = "no notification channel is configured for this notification; it was recorded only"
 
 // RecordNotification implements core.NotificationRecorder: a row that was never
-// queued, failed from the start with ErrNoChannel, so the console's record
-// shows it and the worker never claims it.
-func (s *Service) RecordNotification(ctx context.Context, source string, n core.Notification) (core.NotifyResult, error) {
+// queued, failed from the start with reason (ErrNoChannel when ""), so the
+// console's record shows it and the worker never claims it.
+func (s *Service) RecordNotification(ctx context.Context, source string, n core.Notification, reason string) (core.NotifyResult, error) {
 	n.Channel, n.Recipients = "", nil
 	n, fe := normalize(n)
 	if len(fe) > 0 {
@@ -203,7 +204,7 @@ func (s *Service) RecordNotification(ctx context.Context, source string, n core.
 				return err
 			}
 		}
-		failed, reason := "failed", ErrNoChannel
+		failed, reason := "failed", cmp.Or(reason, ErrNoChannel)
 		row := model.Notification{Source: source, Recipients: store.Strings{}, Subject: n.Subject, Body: n.Body,
 			Severity: &n.Severity, DedupeKey: n.DedupeKey, Kind: n.Kind, Status: &failed, LastError: reason}
 		if err := db.Create(&row).Error; err != nil {

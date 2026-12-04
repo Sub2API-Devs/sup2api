@@ -37,8 +37,8 @@ func TestSQLProviders(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return providers(db).Find(&[]staleRow{}) })
 }
 
-func TestSQLProviderPlugins(t *testing.T) {
-	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return providerPlugins(db).Find(&[]pluginRow{}) })
+func TestSQLPluginRows(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return pluginRows(db).Find(&[]pluginRow{}) })
 }
 
 func TestSQLPendingVersions(t *testing.T) {

@@ -10053,11 +10053,12 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 ### 148.1 生效状态从数据库算
 
-`converters.Service.Status` 用 `convert.Select` 判定每个协议每一侧的提供者，输入是：核心内置的转换单元、各插件"使用中的版本"（`active_version`，没有则 `desired_version`）清单里的 `converters`、`protocol_converter_choices`，以及当前 generation 给出的协议所有者。所以每个节点的回答相同，与本节点加载了哪些插件无关。
+`converters.Service.Status` 用 `convert.Select` 判定每个协议每一侧的提供者，输入是：核心内置的转换单元、各插件"使用中的版本"（`active_version`，没有则 `desired_version`）清单里的 `converters`、`protocol_converter_choices`，以及协议所有者。所有者也从数据库判定（T10b）：内置平台的协议归核心，其余按平台前缀归清单里声明该平台的已安装插件。所以每个节点的回答相同，与本节点加载了哪些插件无关。
 
 - 插件状态是 `enabled` 或 `upgrading` 时，它声明的转换器参加判定；其他状态的插件列为候选，状态 `inactive`、原因 `plugin_disabled`。
 - 只由核心的过渡转换器服务的协议（`openai.images`、`openai.images_edit`）列为核心提供的入站侧。
-- 候选未生效的原因：`owner_kept`、`owner_gone`、`not_chosen`、`outbound_not_replaceable`、`duplicate`、`plugin_disabled`。`can_activate` 为真的条件：入站侧，且原因不是 `plugin_disabled`、`duplicate`。
+- 有选择但被选插件在库里不是 `enabled`（例如升级中）时，生效的是所有者，被选插件的候选原因是 `chosen_not_enabled`；启用后选择自动生效，不用重新选（CONVERT-MATRIX §4.2）。
+- 候选未生效的原因：`owner_kept`、`owner_gone`、`not_chosen`、`chosen_not_enabled`、`outbound_not_replaceable`、`duplicate`、`plugin_disabled`（完整码表见 CONVERT-MATRIX §4.2）。`can_activate` 为真的条件：入站侧，且原因不是 `plugin_disabled`、`duplicate`。
 
 ### 148.2 协议与转换页
 
@@ -10069,7 +10070,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 | `GET /protocols/:protocol/accounts` | `account:read`（按调用者的数据范围） | `{items, total}`，分页参数 `page`、`page_size` |
 | `GET /protocols/events` | `plugin:read` | `{items}`，最新的在前，最多 200 条；`protocol`、`since`（RFC 3339）过滤 |
 
-`GET /protocols` 的每一项：`protocol`、`label`、`platform`、`owner`（`core`、插件 key，或空串表示没有运行中的插件声明它）、`domain`（`chat`、`images`、`embeddings`、`count_tokens`、`other`）、`inbound{active, candidates[], choice}`、`outbound{active, candidates[], replaceable:false}`、`accounts{extra, model_rule, stale}`、`health{failures_1h, p99_ms}`、`warnings[{code, message}]`。
+`GET /protocols` 的每一项：`protocol`、`label`、`platform`、`owner`（`core`、插件 key，或空串表示没有已安装的插件声明它）、`domain`（`chat`、`images`、`embeddings`、`count_tokens`、`other`）、`inbound{active, candidates[], choice}`、`outbound{active, candidates[], replaceable:false}`、`accounts{extra, model_rule, stale}`、`health{failures_1h, p99_ms}`、`warnings[{code, message}]`。
 
 - `active` 是 `{provider, version, state}`，`state` 为 `owner` 或 `replaced`；没有人生效时为 null。候选是 `{provider, version, state:"inactive", reason, can_activate}`。
 - `choice` 是 `{provider, chosen_by, chosen_at}`：有选择记录时 `chosen_by` 是操作人的邮箱；没有时 `provider` 为所有者，另两项为 null。
@@ -10108,7 +10109,8 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 - 键不是版本声明的侧，或值不在该侧的 `choices` 里 → 400，字段 `converter_choices.<键>`，码 `unknown` 或 `invalid`。
 - 选择存在版本记录上（`plugin_versions.converter_choices`、`confirm_builtin`、`converter_choices_by`，迁移 0131）。`enable`、`upgrade` 的体里带了就覆盖批准时存的。
-- **版本成为启用中插件的 `active_version` 之后才生效**：`converters.Service.ApplyPending` 把每个 `replace` 写成一条选择（审计 `converter.choose`，`action = choose`，操作人是作出选择的管理员），然后把 `converter_choices` 清成 NULL，所以只生效一次。启用失败或从未启用的版本什么都不替换。它和 `Reconcile` 一起跑：`plugin:events` 上的任何消息，以及全集群任务 `core.converters.reconcile`（每分钟）。
+- **版本成为启用中插件的 `active_version` 之后才生效**：`converters.Service.ApplyPending` 把每个 `replace` 写成一条选择（审计 `converter.choose`，`action = choose`，操作人是作出选择的管理员），然后把 `converter_choices` 清成 NULL，所以只生效一次。启用失败或从未启用的版本什么都不替换。它和 `Reconcile` 一起跑：`plugin:events` 上的插件消息（一串合并成一轮），以及全集群任务 `core.converters.reconcile`（每分钟）。
+- **安装流程不直接调 `Choose`**：选择只在版本启用成功后由 `ApplyPending` 写入（T10b 的约定）。即使选择记录先于启用存在（例如升级期间），被选插件在库里不是 `enabled` 时也由所有者生效（CONVERT-MATRIX §4.2）。
 - 替换核心协议而没带 `confirm_builtin` 的那一项按保留处理，`warnings` 里是 `builtin_replace_unconfirmed`，其余照常。
 - 版本声明了转换器时，生效后给持有 `plugin:manage` 的管理员发一条 `converter_inactive` 通知，列出该插件仍未生效的转换器（没有则不发）。
 - 响应：批准结果（`ConsentResult`）、带批准的安装结果（顶层也有一份）、`enable`、`upgrade` 的响应都带 `warnings[]`，是按当前选择预计的未生效项。`enable`、`upgrade` 的响应是 rollout 对象加 `warnings`。
@@ -10176,10 +10178,10 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 ### 150.1 本节点生效的注册表
 
-`converters.Service` 持有本节点生效的注册表（`Registry()`，实现 `convert.Source`），网关和账号模块都从它取，不再各自持有 `convert.Default()`。它在两种时候重新绑定：插件 generation 变化（`PluginRegistry.OnChange`）、本节点读到的管理员选择变化。
+`converters.Service` 持有本节点生效的注册表（`Registry()`，实现 `convert.Source`），网关和账号模块都从它取，不再各自持有 `convert.Default()`。它在两种时候重新绑定：插件 generation 变化（`PluginRegistry.OnChange`）、本节点从数据库读到的内容变化（管理员选择、被选插件的状态、协议所有者）。
 
 - 输入：核心内置单元，加上当前 generation 里每个提供转换器的插件（`core.ConverterGeneration.ConverterProviders()`：清单声明了 `converters` 和能力 `platform.converter.v1`，且进程提供该服务）。
-- 被选中的插件在本节点还没加载时，这一侧在本节点没有人生效，不由所有者顶上（CONVERT-MATRIX §4.2）。
+- 被选中的插件在库里是 `enabled`、但本节点还没加载它的转换器或进程已退出时，这一侧在本节点暂时由所有者生效；持续 2 分钟后发 `converter_unhealthy` 通知，同一节点同一协议 24 小时一条（T10b，CONVERT-MATRIX §4.2）。
 - 绑定失败（例如同一侧重复）时保留上一张注册表，并记错误日志。
 - **IR 版本**：插件在 `GetInfo` 报告 SDK 支持的最高 IR 版本，核心取两者较小的小版本，写进每次调用的 `ConvertContext.ir_version`。主版本不同或插件没有报告时，这个插件的转换器在本节点不生效；`GET /protocols` 里它们是候选，状态 `inactive`、原因 `ir_version_mismatch`。交给较旧版本插件的 IR 先去掉更新的字段（`irwire.Strip`），逐项记损失。
 
@@ -10289,3 +10291,59 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 ### 151.9 测试
 
 `gateway/answer_stream_test.go`（提交前失败换号、无分类的默认、提交后中断、客户端离开的两种策略、上游超时只切上游、空闲时限、背压、回答头清单、帧乱序、插件崩溃不冷却）、`gateway/answer_bedrock_test.go`、`gateway/plugin_time_limits_test.go`、`pluginanswer/session_test.go`、`plugin/grpcruntime/executestream_test.go`（真实插件进程）、`account/testanswer_test.go`；`plugins/bedrock/internal/bedrock/answer_test.go`、`roundtrip_test.go`；`sdk/irconv/canon/error_body_test.go`。E2E：`e2e/ac44_plugin_answer_test.go`（`answerlines` 测试插件 + mock 上游 `POST /lines`，脚本 `@error-first`、`@error-late`、`@cut`、`@hang-first`、`@hang-late`、`@flood`）。
+
+## 153. 计费与审计收口：账单只读声明协议的回答；使用记录写明谁转换、谁写的回答（2026-12-04，讨论串 #25 总任务表 T13；无迁移，可滚动；改契约：`internal/core` 加 `core.AnswerTrace`、`UsageRecord.Answer`、`AnomalyAnswer`、`AnswerSource*`，`core.ConversionTrace` 加 `Inbound`、`Outbound`；使用记录接口加 `answer_source`；插件协议、Host API、清单不变）
+
+### 153.1 计费读哪里
+
+计费只有一个读取点：回答管线第 2 段（§147），输入是**账号类型声明协议的回答字节**，规则是该协议端点的清单用量规则（`usagerules.For`，§13 的覆盖链）。
+
+| 请求怎么被服务 | 核心读的数据 |
+| --- | --- |
+| 原生，回答直通 | 上游的回答 |
+| 转换，回答直通 | 上游的回答，在转换之前 |
+| 原生，插件负责回答（§151） | 插件写出的回答 |
+| 转换，插件负责回答 | 插件写出的回答，在转换之前 |
+
+- 四种方式下，同一个回答的 token、用量事实、计费语义、是否计费都相同（`gateway/billing_combos_test.go`）。客户端协议、转换器（内置或插件的）都不参与计费；转换后写给客户端的 usage 只是换算展示。
+- 插件负责回答时，核心不读、不解释上游的原始字节；插件在 `done.usage` 里报的数字被忽略（§151.2）。`usageSource: "plugin"` 的端点照旧走 `Execute` 的等待形式（§112.8），不在本节范围内。
+- **读不到用量**：插件写的回答成功结束、端点要计费、但声明协议的规则从中读不到用量时，这条请求按未上报处理（`usage_unreported`，不计费，§112.7），并多记一条告警日志 `gateway: the answer a plugin wrote holds no usage the declared protocol's rules can read`（插件、账号、账号类型、协议、是否流式、回答字节数）。要修的是插件写出的回答，不是用量规则。
+
+### 153.2 使用记录：谁转换的
+
+`usage_logs.conversion`（CONVERT-MATRIX §7）在最终路由是转换时多两个字段：
+
+```json
+{"v":1,"grade":"good","hops":["openai.chat","anthropic.messages"],
+ "inbound":{"provider":"core","version":"","third_party":false},
+ "outbound":{"provider":"qplug","version":"1.0.0","third_party":true}}
+```
+
+- `inbound` 是客户端协议的入站侧，`outbound` 是上游协议的出站侧，形状同 §148 的提供者（`core.ConverterProvider`）；取自规划这条路由时生效的注册表。核心的过渡转换器（CONVERT-MATRIX §0）两侧都记 `core`。
+- 原生、本地估算的路由，以及本节之前写的行没有这两个字段。客户端协议和上游协议仍看 `hops`（以及记录的 `protocol`、`upstream_protocol`），没有另加 `client`、`upstream`。
+
+### 153.3 使用记录：谁写的回答
+
+- 插件写了这条请求的回答时，`usage_logs.anomalies.answer`（常量 `core.AnomalyAnswer`）记一个 `core.AnswerTrace`，写法同 `attempts` 等（字符串里装 JSON）：
+
+  ```json
+  {"source":"plugin","upstream_status":200,"upstream_bytes":412,
+   "upstream_sha256":"9f86d0…0a08","answer_bytes":388}
+  ```
+
+  - `upstream_bytes`、`upstream_sha256`：核心读到并喂给插件的上游回答体的字节数和 SHA-256（十六进制）。**不存内容。** 上游交换在回答之前就失败时 `upstream_status` 为 0，没有摘要。
+  - `answer_bytes`：核心从插件读到的回答字节数。
+  - 用途是事后核对：出现争议时，用上游一侧的记录对摘要，判断插件有没有如实转写。核心不做实时比对或偏差检测。
+- 回答直通时什么都不存（上游的字节就是回答）。
+- 它是一条轨迹，不是异常：汇总里的 `anomalies` 计数不算它（同 `attempts`、`scheduling`、`availability`、`failure_policy`）。
+- 接口：`GET /usage`、`GET /usage/:id`、导出用的同一组列，每条记录多一个 `answer_source`：`plugin` 或 `passthrough`（没有 `anomalies.answer` 的行都是 `passthrough`，包括没有得到任何回答的请求和本节之前的行）。详情的 `anomalies.answer` 给出完整轨迹。自助视图（`/me/usage*`）不给 `answer_source`，也不给 `anomalies`，与 `upstream_protocol`、`conversion` 一样。
+
+### 153.4 旧行与滚动窗口
+
+- 本节之前的行、以及滚动升级期间旧核心写的行没有 `anomalies.answer`，转换的行没有 `conversion.inbound`、`outbound`：`answer_source` 一律是 `passthrough`，即使那条请求是插件回答的。
+- 旧核心不返回 `answer_source`（前端按可选字段处理）；它的详情把 `anomalies.answer` 当未知键原样返回，内容里没有账号。
+- 旧核心的 `anomalousRow` 不排除 `answer`：窗口内旧节点实时算的汇总、以及旧节点刷新的小时汇总，会把新节点写的“插件负责回答”的行算进 `anomalies`，异常数偏高。全部节点升级后，若要更正，把窗口内的小时标脏重算（§66.8，做法同 §98.6：`INSERT INTO usage_hourly_dirty (hour) SELECT generate_series(...)`，`:from` 取第一个新节点启动的时间，`:to` 取最后一个旧节点停止的时间）。金额和 token 不受影响。
+
+### 153.5 测试
+
+`gateway/billing_combos_test.go`（四种方式 × 流式 / 非流式：账单与原生直通相同；转换路由记提供者；插件回答记轨迹，摘要与上游字节一致）、`gateway/remote_converter_test.go`（插件转换器的提供者进记录）、`gateway/answer_stream_test.go` 的 `TestPluginAnswerWithoutUsageIsUnreported`（未上报并有告警日志）、`usage/answer_source_test.go`（落库、列表与详情的 `answer_source`、汇总不计、自助视图不给）。
