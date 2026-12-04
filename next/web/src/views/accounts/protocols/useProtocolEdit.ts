@@ -43,8 +43,8 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   const suggested = computed(() => suggestedExtras(accountType()))
   /** Ticked, but no conversion serves them now. */
   const staleExtra = computed(() => staleExtras(extra.value, columns.value))
-  /** Whether the ticks differ from what the plugin suggests (stale ones aside: resetting drops them). */
-  const extraDiffers = computed(() => !sameProtocols(extra.value, suggested.value))
+  /** Whether the ticks differ from what the plugin suggests (stale ones aside: resetting drops them); never for a type whose plugin suggests nothing. */
+  const extraDiffers = computed(() => suggested.value.length > 0 && !sameProtocols(extra.value, suggested.value))
 
   /** The three account fields as they are saved. */
   const binding = (): ProtocolBinding => ({ protocols: protocols.value && [...protocols.value], extra_protocols: [...extra.value], model_protocols: modelProtocolRules(rules.value, columns.value) })

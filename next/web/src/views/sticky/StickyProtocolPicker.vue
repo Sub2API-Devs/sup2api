@@ -98,7 +98,7 @@ function addDraft() {
       :model-value="null"
       :options="options"
       :placeholder="t('sticky.modal.protocolPick')"
-      class="w-auto"
+      class="w-auto max-w-full"
       size="sm"
       :aria-label="t('sticky.modal.protocolPick')"
       @update:model-value="add"
