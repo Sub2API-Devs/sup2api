@@ -128,9 +128,10 @@ func sideView(st *convert.SideStatus) SideView {
 }
 
 // activatable reports a candidate an administrator may switch its side
-// to: an inbound converter of a running plugin, given once.
+// to: an inbound converter of a running plugin, given once, that is not
+// the one chosen already (it waits for its plugin to be enabled).
 func activatable(c convert.Candidate) bool {
-	return c.Side.Replaceable() && c.Reason != ReasonDisabled && c.Reason != convert.ReasonDuplicate
+	return c.Side.Replaceable() && !slices.Contains([]string{ReasonDisabled, convert.ReasonDuplicate, convert.ReasonChosenNotEnabled}, c.Reason)
 }
 
 // protocolViews assembles GET /protocols: the protocols with a converter

@@ -197,6 +197,30 @@ func TestSelectChosenFallsBack(t *testing.T) {
 		}
 	}
 
+	// The chosen plugin is there but cannot provide: it gave the side twice,
+	// or its converters cannot be called. The owner stands in, and the
+	// status tells these from a plugin that is not loaded.
+	twice := append(choiceUnits(), Unit{Protocol: "core.chat", Inbound: noSide{}, Plugin: "alt", Version: "1.0.0"})
+	for name, tc := range map[string]struct {
+		sel      Selection
+		fallback string
+	}{
+		"twice":    {Selection{Units: twice}, FallbackDuplicate},
+		"rejected": {Selection{Units: without("alt"), Rejected: map[string]string{"alt": "ir"}}, FallbackRejected},
+		// Rejected says nothing of a plugin that provides.
+		"rejected, provides": {Selection{Units: choiceUnits(), Rejected: map[string]string{"alt": "ir"}}, ""},
+	} {
+		tc.sel.Owner, tc.sel.Choices = choiceOwners, []Choice{{Protocol: "core.chat", Side: SideInbound, Provider: "alt"}}
+		_, status := Select(tc.sel)
+		want := ProviderCore
+		if tc.fallback == "" {
+			want = "alt"
+		}
+		if st := status[0]; st.Fallback != tc.fallback || st.Active != want {
+			t.Errorf("%s: %+v", name, st)
+		}
+	}
+
 	// With no converter of the owner either, the side is nobody's: the
 	// provider chosen for gone.y is all there was.
 	_, status := Select(Selection{Units: choiceUnits(), Owner: choiceOwners,

@@ -126,6 +126,12 @@ type Service struct {
 	d Deps
 
 	held atomic.Pointer[held]
+	// refreshMu serializes Refresh, so what a later Refresh read is never
+	// replaced by what an earlier one did.
+	refreshMu sync.Mutex
+	// afterRead, of tests, runs between a Refresh reading the database and
+	// keeping what it read.
+	afterRead func()
 	// live is what this node converts with (live.go); bindMu serializes
 	// binding it and guards absent, calls counts the calls of the plugins'
 	// converters.
@@ -137,8 +143,10 @@ type Service struct {
 	mu        sync.Mutex
 	listeners []func()
 	wake      chan struct{}
-	// reconcile: the next pass of the loop reconciles, not only reads.
-	reconcile atomic.Bool
+	// reconcile: the next pass of the loop reconciles, not only reads;
+	// reconciled counts the passes that did.
+	reconcile  atomic.Bool
+	reconciled atomic.Int64
 	// settle is how long the loop waits after a message for the ones that
 	// follow it.
 	settle time.Duration
@@ -202,13 +210,15 @@ func (s *Service) OnChange(fn func()) {
 // Bind decides who provides each side of each protocol on this node: the
 // core's converters and those its plugins gave, under the choices and the
 // owners this node last read (Refresh). Nothing of it follows the order
-// the node loaded its plugins in.
-func (s *Service) Bind(plugins []convert.Unit) (*convert.Registry, []convert.SideStatus, error) {
+// the node loaded its plugins in. rejected are the plugins of the node
+// whose converters cannot be called (convert.Selection.Rejected).
+func (s *Service) Bind(plugins []convert.Unit, rejected map[string]string) (*convert.Registry, []convert.SideStatus, error) {
 	h := s.held.Load()
 	return convert.Bind(convert.Selection{
-		Units:   append(convert.Builtin(), plugins...),
-		Owner:   ownerOf(h.owners),
-		Choices: h.choices,
+		Units:    append(convert.Builtin(), plugins...),
+		Owner:    ownerOf(h.owners),
+		Choices:  h.choices,
+		Rejected: rejected,
 	})
 }
 
@@ -234,19 +244,10 @@ func choiceRows(db *gorm.DB) *gorm.DB {
 // Refresh reads the choices, their providers' status and the owners again
 // and tells the listeners when any changed.
 func (s *Service) Refresh(ctx context.Context) error {
-	rows, err := s.List(ctx)
-	if err != nil {
+	changed, err := s.read(ctx)
+	if err != nil || !changed {
 		return err
 	}
-	plugins, err := readCluster(store.G(ctx, s.d.DB.Gorm))
-	if err != nil {
-		return err
-	}
-	next := &held{choices: plugins.choices(rows), owners: plugins.owners()}
-	if next.equal(s.held.Load()) {
-		return nil
-	}
-	s.held.Store(next)
 	s.mu.Lock()
 	fns := slices.Clone(s.listeners)
 	s.mu.Unlock()
@@ -254,6 +255,31 @@ func (s *Service) Refresh(ctx context.Context) error {
 		fn()
 	}
 	return nil
+}
+
+// read reads the database into held and reports whether that changed it.
+// One read at a time: the loop, the health task and whoever changed the
+// choices all refresh, and what was read last is what stays.
+func (s *Service) read(ctx context.Context) (changed bool, err error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	rows, err := s.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	plugins, err := readCluster(store.G(ctx, s.d.DB.Gorm))
+	if err != nil {
+		return false, err
+	}
+	if s.afterRead != nil {
+		s.afterRead()
+	}
+	next := &held{choices: plugins.choices(rows), owners: plugins.owners()}
+	if next.equal(s.held.Load()) {
+		return false, nil
+	}
+	s.held.Store(next)
+	return true, nil
 }
 
 // ChooseInput is one choice of an administrator.
