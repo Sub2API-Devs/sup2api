@@ -118,6 +118,10 @@ func TestSelectChoice(t *testing.T) {
 	if _, p, ok := r.Inbound("core.chat"); !ok || p.Plugin != "alt" || p.Owner != ProviderCore || p.Version != "1.0.0" {
 		t.Errorf("inbound core.chat: %+v %v", p, ok)
 	}
+	// Nobody declares gone.*: the provider chosen for it has no owner.
+	if _, p, ok := r.Inbound("gone.y"); !ok || p.Plugin != "alt" || p.Owner != "" {
+		t.Errorf("inbound gone.y: %+v %v", p, ok)
+	}
 	if _, p, ok := r.Outbound("core.chat"); !ok || p.Plugin != ProviderCore {
 		t.Errorf("outbound core.chat: %+v %v", p, ok)
 	}
