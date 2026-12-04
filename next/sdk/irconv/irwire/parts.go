@@ -29,7 +29,7 @@ func (e *reqEncoder) part(p canon.Part) *irv1.Part {
 	case canon.PartRefusal:
 		w.Kind = &irv1.Part_Refusal{Refusal: &irv1.Refusal{Text: p.Text}}
 	case canon.PartImage:
-		img := &irv1.Image{Url: p.URL}
+		img := &irv1.Image{Url: p.URL, Role: imageRoles.wire(p.ImageRole)}
 		if mime, data, ok := splitDataURL(p.URL); ok {
 			img.Url, img.MediaType, img.Data = "", mime, data
 		}
@@ -94,6 +94,10 @@ func decodePart(w *irv1.Part, at string) (canon.Part, error) {
 		p.Kind, p.Text = canon.PartRefusal, k.Refusal.GetText()
 	case *irv1.Part_Image:
 		p.Kind, p.URL = canon.PartImage, k.Image.GetUrl()
+		var ok bool
+		if p.ImageRole, ok = imageRoles.canon(k.Image.GetRole()); !ok {
+			return p, fmt.Errorf("irwire: %s: an image of a role this version does not know", at)
+		}
 		if len(k.Image.GetData()) > 0 {
 			p.URL = joinDataURL(k.Image.GetMediaType(), k.Image.GetData())
 		}

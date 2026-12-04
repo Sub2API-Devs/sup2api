@@ -22,6 +22,9 @@ type builtinProtocol struct {
 	build     canonBuild
 	reader    func(respOpts) eventReader
 	writer    func(respOpts) eventWriter
+	// task, needs and offers are as in Protocol.
+	task          Task
+	needs, offers []string
 }
 
 // geminiRules are the normalize rules of both Gemini protocols.
@@ -47,11 +50,11 @@ var builtinProtocols = map[string]*builtinProtocol{
 	},
 	ProtocolGemini: {
 		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
-		reader: newGeminiReader, writer: newGeminiWriter,
+		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 	ProtocolGeminiStream: {
 		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
-		reader: newGeminiReader, writer: newGeminiWriter,
+		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 }
 
@@ -135,18 +138,20 @@ type Protocol struct {
 	API      string
 	Inbound  Inbound
 	Outbound Outbound
+	// Task is what the protocol's requests ask for: its inbound side only
+	// pairs with an outbound side of the same task.
+	Task Task
+	// Needs are the capabilities (CapImageOutput, ...) the inbound side
+	// needs of an outbound side; Offers those the outbound side offers. An
+	// inbound side pairs with an outbound side offering all it needs.
+	Needs, Offers []string
 }
 
 // Builtins returns the built-in protocols, by name.
 func Builtins() []Protocol {
 	out := make([]Protocol, 0, len(builtinProtocols))
 	for _, name := range slices.Sorted(maps.Keys(builtinProtocols)) {
-		p := builtinProtocols[name]
-		u := Protocol{Name: name, Inbound: p, Outbound: p}
-		if p.endpoint {
-			u.API = apiGemini
-		}
-		out = append(out, u)
+		out = append(out, builtinProtocols[name].protocol())
 	}
 	return out
 }
@@ -157,9 +162,13 @@ func Builtin(name string) (Protocol, bool) {
 	if !ok {
 		return Protocol{}, false
 	}
-	u := Protocol{Name: name, Inbound: p, Outbound: p}
+	return p.protocol(), true
+}
+
+func (p *builtinProtocol) protocol() Protocol {
+	u := Protocol{Name: p.name, Inbound: p, Outbound: p, Task: p.task, Needs: p.needs, Offers: p.offers}
 	if p.endpoint {
 		u.API = apiGemini
 	}
-	return u, true
+	return u
 }

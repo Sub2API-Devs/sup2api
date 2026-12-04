@@ -119,6 +119,30 @@ func fullRequest() *canon.Request {
 	}
 }
 
+// taskRequests are requests of the other tasks and of image output, with
+// every field fullRequest does not set.
+func taskRequests() []*canon.Request {
+	png := joinDataURL("image/png", []byte{0x89, 'P', 'N', 'G', 3})
+	return []*canon.Request{
+		{Platform: canon.PlatformOpenAI, Protocol: "openai.embeddings", Model: "text-embedding-3-small", Task: canon.TaskEmbed,
+			Embed: &canon.EmbedSpec{Dimensions: 256, TaskType: "RETRIEVAL_DOCUMENT", Titles: []string{"", "Cats"}, EncodingFormat: "base64"},
+			Msgs: []canon.Message{
+				{Role: canon.RoleUser, Path: "input[0]", Parts: []canon.Part{{Kind: canon.PartText, Path: "input[0]", Text: "dogs"}}},
+				{Role: canon.RoleUser, Path: "input[1]", Parts: []canon.Part{{Kind: canon.PartText, Path: "input[1]", Text: "cats"}}},
+			}},
+		{Platform: canon.PlatformAnthropic, Protocol: "anthropic.count_tokens", Model: "claude-sonnet-4-5", Task: canon.TaskCount,
+			Msgs: []canon.Message{{Role: canon.RoleUser, Path: "messages[0]", Parts: []canon.Part{{Kind: canon.PartText, Path: "messages[0].content", Text: "hi"}}}}},
+		{Platform: canon.PlatformOpenAI, Protocol: "openai.images_edit", Model: "gpt-image-1",
+			Output: &canon.OutputSpec{Modalities: []string{"image"}, Image: &canon.ImageSpec{N: 1, Size: "1024x1536", AspectRatio: "2:3",
+				Quality: "high", Background: "transparent", Format: "webp", Compression: 80, PartialImages: 2}},
+			Msgs: []canon.Message{{Role: canon.RoleUser, Path: "prompt", Parts: []canon.Part{
+				{Kind: canon.PartText, Path: "prompt", Text: "A cat in a hat."},
+				{Kind: canon.PartImage, Path: "images[0]", URL: png},
+				{Kind: canon.PartImage, Path: "mask", URL: png, ImageRole: canon.ImageMask},
+			}}}},
+	}
+}
+
 var fullEnvelope = Envelope{
 	Version:       "1.0",
 	UpstreamModel: "claude-sonnet-4-5-20250929",
@@ -142,7 +166,14 @@ func overWire[M proto.Message](t *testing.T, m M) M {
 
 func TestRoundTripRequest(t *testing.T) {
 	want := fullRequest()
-	requireEveryFieldSet(t, want)
+	requireEveryFieldSet(t, append([]*canon.Request{want}, taskRequests()...))
+
+	for _, c := range taskRequests() {
+		got, env, err := DecodeRequest(overWire(t, EncodeRequest(c, Envelope{Version: Version})))
+		require.NoError(t, err)
+		require.Equal(t, c, got, c.Protocol)
+		require.Equal(t, Envelope{Version: Version}, env)
+	}
 
 	w := overWire(t, EncodeRequest(want, fullEnvelope))
 	got, env, err := DecodeRequest(w)
@@ -339,13 +370,24 @@ func fullStream() []canon.Delta {
 		{Op: canon.DeltaBlockStart, Index: 4, Block: &canon.Block{Kind: canon.BlockRefusal}},
 		{Op: canon.DeltaText, Index: 4, Text: "No more."},
 		{Op: canon.DeltaBlockStop, Index: 4},
-		{Op: canon.DeltaBlockStart, Index: 5, Block: &canon.Block{Kind: canon.BlockImage, MIME: "image/png", Data: "iVBORwABAg==", Src: "content[5]"}},
+		{Op: canon.DeltaBlockStart, Index: 5, Block: &canon.Block{Kind: canon.BlockImage, MIME: "image/png", Data: "iVBORwABAg==", Revised: "A purring cat.", Src: "content[5]"}},
 		{Op: canon.DeltaBlockStop, Index: 5},
 		{Op: canon.DeltaBlockStart, Index: 6, Block: &canon.Block{Kind: canon.BlockOpaque, Raw: json.RawMessage(`{"type":"server_tool_use","id":"srv_1"}`), Src: "content[6]"}},
 		{Op: canon.DeltaBlockStop, Index: 6},
+		{Op: canon.DeltaBlockStart, Index: 7, Block: &canon.Block{Kind: canon.BlockEmbedding, Vector: []float32{0.25, -1.5, 3e-8}, Src: "data[0]"}},
+		{Op: canon.DeltaBlockStop, Index: 7},
 		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMy1sYXRl", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, GTS1: "gts1.token-3"},
 		{Op: canon.DeltaUsage, Usage: &canon.Usage{Set: true, Input: 120, CacheRead: 40, CacheWrite5m: 10, CacheWrite1h: 5, Output: 60, Reasoning: 20}},
 		{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: canon.FinishToolUse, Anthropic: "tool_use", Raw: "STOP", StopSequence: "END"}},
+	}
+}
+
+// counted is the reply to a count request.
+func counted() []canon.Delta {
+	return []canon.Delta{
+		{Op: canon.DeltaStart, Start: &canon.Msg{Model: "claude-sonnet-4-5"}},
+		{Op: canon.DeltaUsage, Usage: &canon.Usage{Set: true, Input: 42, CountOnly: true}},
+		{Op: canon.DeltaFinish, Finish: &canon.Finish{}},
 	}
 }
 
@@ -364,7 +406,8 @@ func TestRoundTripStream(t *testing.T) {
 	}
 	// A streamed block starts without content and a start names no blocks:
 	// those fields belong to a complete reply (TestRoundTripMsg).
-	requireEveryFieldSet(t, append(want, failed...), "Block.Text", "Block.Args", "Block.Annotations", "Block.Sealed", "Block.SealedBy", "Msg.Blocks", "Msg.Finish", "Msg.Usage")
+	requireEveryFieldSet(t, append(append(want, failed...), counted()...), "Block.Text", "Block.Args", "Block.Annotations", "Block.Sealed", "Block.SealedBy", "Msg.Blocks", "Msg.Finish", "Msg.Usage")
+	require.Equal(t, counted(), decodeAll(t, new(Encoder).Encode(counted())))
 
 	enc := &Encoder{}
 	evs := enc.Encode(want)
@@ -433,9 +476,11 @@ func fold(t *testing.T, ds []canon.Delta) *canon.Msg {
 
 func TestRoundTripMsg(t *testing.T) {
 	want := fold(t, fullStream())
-	requireEveryFieldSet(t, want)
+	count := fold(t, counted())
+	requireEveryFieldSet(t, []*canon.Msg{want, count})
 	evs := new(Encoder).Msg(want)
 	require.Equal(t, want, fold(t, decodeAll(t, evs)))
+	require.Equal(t, count, fold(t, decodeAll(t, new(Encoder).Msg(count))))
 	require.NotNil(t, evs[len(evs)-1].GetFinish())
 
 	// A reply without usage says nothing about usage.

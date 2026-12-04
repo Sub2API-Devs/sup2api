@@ -163,6 +163,59 @@ func TestStripTakesOutWhatAnOlderConverterDoesNotKnow(t *testing.T) {
 	require.Error(t, err)
 }
 
+// What 1.1 added is either set only by the requests and replies of a new
+// task or of image output, or a zero value meaning what 1.0 means: a
+// conversation request and its reply lose nothing on their way to a
+// converter of 1.0. The others lose what 1.0 cannot say, as losses.
+func TestStripTo10(t *testing.T) {
+	w := EncodeRequest(fullRequest(), fullEnvelope)
+	losses, err := Strip(w, "1.0")
+	require.NoError(t, err)
+	require.Empty(t, losses)
+	require.True(t, proto.Equal(EncodeRequest(fullRequest(), fullEnvelope), w))
+
+	evs := new(Encoder).Encode(fullStream())
+	var got []string
+	for _, ev := range evs {
+		ls, err := Strip(ev, "1.0")
+		require.NoError(t, err)
+		for _, l := range ls {
+			got = append(got, l.GetCategory().String()+" "+l.GetPath())
+		}
+	}
+	// Only the blocks a conversation does not have: an embedding, the
+	// prompt an image was drawn from.
+	require.Equal(t, []string{"CATEGORY_IMAGE image_data.revised_prompt", "CATEGORY_OTHER block_start.embedding", "CATEGORY_OTHER block_start.type"}, sortedCopy(got))
+	ls, err := Strip(new(Encoder).Encode(counted())[1], "1.0")
+	require.NoError(t, err)
+	require.Equal(t, "usage.count_only", ls[0].GetPath())
+
+	want := map[string][]string{
+		"openai.embeddings":      {"CATEGORY_OTHER embed", "CATEGORY_OTHER task"},
+		"anthropic.count_tokens": {"CATEGORY_OTHER task"},
+		"openai.images_edit":     {"CATEGORY_IMAGE messages[0].parts[2].image.role", "CATEGORY_IMAGE output"},
+	}
+	for _, c := range taskRequests() {
+		w := EncodeRequest(c, Envelope{})
+		ls, err := Strip(w, "1.0")
+		require.NoError(t, err)
+		var paths []string
+		for _, l := range ls {
+			paths = append(paths, l.GetCategory().String()+" "+l.GetPath())
+		}
+		require.Equal(t, want[c.Protocol], sortedCopy(paths), c.Protocol)
+		require.Nil(t, w.GetEmbed())
+		require.Nil(t, w.GetOutput())
+		require.Zero(t, w.GetTask())
+	}
+}
+
+func sortedCopy(list []string) []string {
+	out := slices.Clone(list)
+	slices.Sort(out)
+	return out
+}
+
 func TestStripLeavesTheCurrentVersionAlone(t *testing.T) {
 	w := EncodeRequest(fullRequest(), fullEnvelope)
 	losses, err := Strip(w, Version)

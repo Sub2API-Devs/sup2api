@@ -3,6 +3,7 @@ package canon
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -78,10 +79,93 @@ type Request struct {
 	// Reply is what the client's reply depends on in its request; the
 	// writer of the client's protocol reads it (WriteOpen.Request).
 	Reply ReplyOptions
+	// Task is what the request asks for: a reply (the zero value), the
+	// embeddings of its inputs, or the count of its tokens.
+	Task Task
+	// Embed are the options of an embedding request (TaskEmbed); its
+	// inputs are its user messages, one text part each.
+	Embed *EmbedSpec
+	// Output is the output the client asked for beyond text (an image
+	// request): nil asks for text.
+	Output *OutputSpec
 	// customTools is a build's note for the reader of its reply
 	// (Built): the custom tools that went upstream wrapped as functions.
 	customTools map[string]bool
 }
+
+// Task is what a Request asks for (IR v1.1 Request.task).
+type Task uint8
+
+const (
+	// TaskGenerate asks for a reply: a conversation, an image.
+	TaskGenerate Task = iota
+	// TaskEmbed asks for the embedding of each input.
+	TaskEmbed
+	// TaskCount asks how many input tokens the request would take; the
+	// reply is Usage.Input with CountOnly.
+	TaskCount
+)
+
+// String is generate, embed or count.
+func (t Task) String() string {
+	switch t {
+	case TaskGenerate:
+		return "generate"
+	case TaskEmbed:
+		return "embed"
+	case TaskCount:
+		return "count"
+	}
+	return fmt.Sprintf("task(%d)", uint8(t))
+}
+
+// EmbedSpec are the options of an embedding request, each zero when the
+// client gave none.
+type EmbedSpec struct {
+	// Dimensions is the size of the vectors asked for (OpenAI dimensions,
+	// Gemini outputDimensionality).
+	Dimensions int64
+	// TaskType is what the embeddings are for (Gemini taskType).
+	TaskType string
+	// Titles are the titles of the inputs, by input (Gemini title); empty
+	// for an input without one.
+	Titles []string
+	// EncodingFormat is how the client wants the vectors written (OpenAI
+	// float or base64): the client's writer applies it.
+	EncodingFormat string
+}
+
+// OutputSpec is the output a request asks for beyond text.
+type OutputSpec struct {
+	// Modalities are the kinds of output asked for ("text", "image").
+	Modalities []string
+	// Image are the options of the images asked for.
+	Image *ImageSpec
+}
+
+// ImageSpec are the options of a generated image, each zero when the client
+// gave none.
+type ImageSpec struct {
+	// N is how many images.
+	N int64
+	// Size is "<width>x<height>" or a word (auto); AspectRatio a ratio
+	// ("16:9").
+	Size, AspectRatio string
+	Quality, Background string
+	// Format is the image's file format (png, jpeg, webp); Compression its
+	// compression level in percent.
+	Format      string
+	Compression int64
+	// PartialImages is how many partial images to stream.
+	PartialImages int64
+}
+
+// Capabilities a side of a protocol needs of the other or offers it
+// (Protocol.Needs, Protocol.Offers).
+const (
+	// CapImageOutput: the side produces images in its replies.
+	CapImageOutput = "image_output"
+)
 
 // ReplyOptions are the members of a client request that shape its reply.
 type ReplyOptions struct {
@@ -292,7 +376,18 @@ type Part struct {
 	// client placed this part's signature in (CONVERT-MATRIX §9.10),
 	// as the client sent it; unsign reads it.
 	GTS1 string
+	// ImageRole is what an image part is to the request: an input (the
+	// zero value), or the mask of an image edit.
+	ImageRole ImageRole
 }
+
+// ImageRole is the role of an image part (IR v1.1 Image.role).
+type ImageRole uint8
+
+const (
+	ImageInput ImageRole = iota
+	ImageMask
+)
 
 // Call is a tool call: Args is JSON for a function, the free-form
 // input for a custom tool.
