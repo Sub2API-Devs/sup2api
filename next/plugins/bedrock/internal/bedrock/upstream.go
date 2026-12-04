@@ -108,10 +108,14 @@ func (p *Plugin) invoke(a account, id, path string, body []byte) (*pluginv1.Upst
 	return built, nil
 }
 
-// BuildTestRequest implements pluginsdk.Platform: a non-streaming
-// call of the Messages ping, InvokeModel's or Converse's by the model. The host sends it as described, so
-// the plugin signs it like a gateway request. Its usage is read with the
-// anthropic.messages rules.
+// BuildTestRequest implements pluginsdk.Platform: a non-streaming call of
+// the Messages ping, signed like a gateway request - InvokeModel's for a
+// Claude model, Converse's for any other (usesConverse;
+// TestConverseTestRequest). The host does not send it for these account
+// types: their answers are the plugin's (manifest answer "plugin"), so the
+// account test of the declared protocol goes through ExecuteStream like a
+// request (CONTRACTS §151.7), where the answer of either API is read. It
+// stays what the type's test request is for a host that asks for one.
 func (p *Plugin) BuildTestRequest(ctx context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	a, err := readAccount(in.GetAccount())
 	if err != nil {

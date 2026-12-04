@@ -1,0 +1,17 @@
+{
+  "model": "mistral.mistral-large-2407-v1:0",
+  "tools": [{"name": "get_weather", "description": "The weather of a city.", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+  "tool_choice": {"type": "none"},
+  "messages": [
+    {"role": "user", "content": "weather in Oslo?"},
+    {"role": "assistant", "content": [
+      {"type": "tool_use", "id": "tooluse_1", "name": "get_weather", "input": {"city": "Oslo"}},
+      {"type": "tool_use", "id": "tooluse_2", "name": "get_time", "input": {}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "tooluse_1", "content": "rain"},
+      {"type": "tool_result", "tool_use_id": "tooluse_2", "content": [{"type": "text", "text": "  \n"}]},
+      {"type": "text", "text": "Sum it up, call nothing."}
+    ]}
+  ]
+}
