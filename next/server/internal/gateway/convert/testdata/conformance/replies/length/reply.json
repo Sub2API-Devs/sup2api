@@ -1,0 +1,14 @@
+{
+  "note": "Text cut off by the output limit.",
+  "want": {
+    "text": "Once upon a time there",
+    "reasoning": "",
+    "tool_calls": [],
+    "finish": "length",
+    "usage": {
+      "input": 10,
+      "cache_read": 0,
+      "output": 16
+    }
+  }
+}

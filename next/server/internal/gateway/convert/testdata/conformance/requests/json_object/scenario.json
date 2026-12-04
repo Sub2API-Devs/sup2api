@@ -1,0 +1,30 @@
+{
+  "note": "JSON mode without a schema; the word JSON only appears in the system prompt. Anthropic has no such mode, so there is no Anthropic input.",
+  "contains": [
+    "Reply in JSON.",
+    "List two colors."
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    },
+    {
+      "pair": "*~anthropic.messages",
+      "want": [
+        "other"
+      ]
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "gemini.*~openai.responses",
+      "check": "validate",
+      "rules": [
+        "json_word"
+      ],
+      "reason": "buildResponsesRequest writes the system prompt to instructions; the upstream looks for the word json in the input messages only. Only the hand-written chat -> responses converter keeps it in input (project decision of 2026-11-19).",
+      "lifts": "P3b chat -> responses moves into the IR: buildResponsesRequest keeps system/developer in input for json_object (design #14 sup2api §7)"
+    }
+  ]
+}

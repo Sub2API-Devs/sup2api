@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"Paris is sunny and 21 °C today."}],"role":"model"},"finishReason":"STOP","index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Ws0QacGWJdiVz7IPuv6E8Qo","usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":10,"totalTokenCount":22}}

@@ -2,18 +2,22 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import { SButton, SChoiceCards, SField, SHint, SInput, SModal, SIcon, toast, type ChoiceOption } from '@sub2api/ui'
-import type { UninstallResult } from '@/api/types'
+import { SAlert, SButton, SChoiceCards, SField, SHint, SInput, SModal, SIcon, toast, type ChoiceOption } from '@sub2api/ui'
+import type { PluginConverter, ProtocolInfo, UninstallResult } from '@/api/types'
+import { useAuthStore } from '@/stores/auth'
+import { orphanedProtocols, useConverterText, type OrphanedProtocol } from '../converters'
 import { notifyError } from '@/utils/errors'
 import { tablePrefix } from '../pluginId'
 
 // DELETE /plugins/:key?purge=&purge_accounts= (CONTRACTS §5.7, §14.3).
 // Accounts of the plugin's account types are kept (orphaned) unless
 // purge_accounts is set; the response then reports accounts_deleted.
-/** displayId: the plugin's display_id, which the dialog asks to type; hasDatabase: the plugin declares a database, so purging drops its tables as well. */
-const props = defineProps<{ open: boolean; pluginKey: string; displayId: string; name: string; hasDatabase: boolean }>()
+/** displayId: the plugin's display_id, which the dialog asks to type; hasDatabase: the plugin declares a database, so purging drops its tables as well; converters: those the plugin declares, for what uninstalling it gives back to their owners. */
+const props = defineProps<{ open: boolean; pluginKey: string; displayId: string; name: string; hasDatabase: boolean; converters?: PluginConverter[] }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'done'): void }>()
 const { t } = useI18n()
+const auth = useAuthStore()
+const { protocolName, revertText } = useConverterText()
 
 /** Optional deletions picked in the dialog: 'purge' (the plugin's tables and KV data; kept without it) and / or 'accounts'. */
 const purgeChoice = ref<ChoiceOption['value'][]>([])
@@ -44,6 +48,24 @@ const purgeOptions = computed<ChoiceOption[]>(() => [
   }
 ])
 
+/** The protocols the plugin owns that accounts open through a conversion: uninstalling leaves them without a converter. */
+const orphaned = ref<OrphanedProtocol[]>([])
+const orphanedText = computed(() =>
+  orphaned.value.map((p) => t('plugins.converters.orphanItem', { protocol: protocolName(p.protocol, p.label), n: p.accounts }, p.accounts)).join(t('plugins.listSep'))
+)
+
+/** A warning the dialog can do without: a failed read only leaves it out. */
+async function loadOrphaned() {
+  orphaned.value = []
+  if (!auth.has('plugin:read')) return
+  try {
+    const r = await api.get<{ protocols: ProtocolInfo[] }>('/protocols')
+    orphaned.value = orphanedProtocols(r.protocols ?? [], props.pluginKey)
+  } catch {
+    orphaned.value = []
+  }
+}
+
 watch(
   () => props.open,
   (v) => {
@@ -51,8 +73,10 @@ watch(
       purgeChoice.value = []
       typed.value = ''
       result.value = null
+      void loadOrphaned()
     }
-  }
+  },
+  { immediate: true }
 )
 
 async function submit() {
@@ -94,6 +118,8 @@ function close() {
     </div>
     <div v-else class="space-y-4 text-sm">
       <p>{{ t('plugins.uninstall.body') }}</p>
+      <SAlert v-if="revertText(converters, 'uninstall')" tone="warning" data-testid="uninstall-revert">{{ revertText(converters, 'uninstall') }}</SAlert>
+      <SAlert v-if="orphaned.length" tone="warning" data-testid="uninstall-orphaned">{{ t('plugins.converters.orphanOnUninstall', { list: orphanedText }) }}</SAlert>
       <SChoiceCards
         v-model="purgeChoice"
         :options="purgeOptions"

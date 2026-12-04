@@ -35,10 +35,14 @@ import (
 //	want.response_losses.json response losses of the reply and the stream together
 //
 // case.json "upstream" paths are relative to the case directory or to
-// testdata ("recorded/anthropic.messages/tools.stream.sse"). Upstream files
+// the SDK's testdata ("recorded/anthropic.messages/tools.stream.sse"). Upstream files
 // in the case directory are always used. go test -run TestGolden -update
 // rewrites the want.* files (normalized: hex ids of 32 or more digits and
 // created timestamps); review them before committing.
+
+// sdkTestdata holds the recorded upstream replies ("recorded/..."), next to
+// the protocol units that read them.
+const sdkTestdata = "../../../../sdk/irconv/canon/testdata"
 
 var update = flag.Bool("update", false, "rewrite the want files of golden samples and IR snapshots")
 
@@ -109,47 +113,6 @@ func runGolden(t *testing.T, reg *Registry, conv Converter, dir string) {
 	if len(ups) > 0 {
 		checkJSON(t, dir, "want.response_losses.json", lossJSON(respLost, true))
 	}
-	if hops := Hops(conv); len(hops) == 3 {
-		checkChain(t, reg, hops, in, opt, out, bound, ups)
-	}
-}
-
-// checkChain asserts a composed converter behaves as its two hops run one
-// after the other (CONVERT-MATRIX §4).
-func checkChain(t *testing.T, reg *Registry, hops []string, in []byte, opt Options, out []byte, bound Converter, ups []string) {
-	t.Helper()
-	a, okA := reg.Resolve(hops[0], hops[1])
-	b, okB := reg.Resolve(hops[1], hops[2])
-	if !okA || !okB {
-		t.Fatalf("composition %v: a hop does not resolve", hops)
-	}
-	ba, mid, err := a.Prepare(in, opt)
-	if err != nil {
-		t.Fatalf("hop 0: %v", err)
-	}
-	bb, chained, err := b.Prepare(mid, opt)
-	if err != nil {
-		t.Fatalf("hop 1: %v", err)
-	}
-	if !bytes.Equal(normalizeJSON(chained), normalizeJSON(out)) {
-		t.Errorf("composed request differs from the chain:\n%s\nchain:\n%s", out, chained)
-	}
-	for _, up := range ups {
-		body := mustRead(t, up)
-		var got, want []byte
-		if strings.HasSuffix(up, ".sse") {
-			evs, _ := runEvents(bb.NewStream(), parseSSE(body))
-			want, _ = runStream(ba, evs)
-			got, _ = runStream(bound, parseSSE(body))
-		} else {
-			mid, _ := bb.Response(body)
-			want, _ = ba.Response(mid)
-			got, _ = bound.Response(body)
-		}
-		if !bytes.Equal(normalizeOutput(got), normalizeOutput(want)) {
-			t.Errorf("composed reply to %s differs from the chain:\n%s\nchain:\n%s", up, got, want)
-		}
-	}
 }
 
 func loadCase(t *testing.T, dir string) goldenSpec {
@@ -199,7 +162,7 @@ func (gc goldenSpec) upstreams(t *testing.T, dir string) []string {
 	for _, ref := range refs {
 		p := filepath.Join(dir, ref)
 		if _, err := os.Stat(p); err != nil {
-			p = filepath.Join("testdata", ref)
+			p = filepath.Join(sdkTestdata, ref)
 		}
 		out = append(out, p)
 	}
@@ -295,8 +258,7 @@ func parseSSE(b []byte) []Event {
 }
 
 // lossJSON renders losses by category, without empty categories; response
-// losses only (paths under "response.") or request losses only. A later
-// hop's paths are marked "<hop>:".
+// losses only (paths under "response.") or request losses only.
 func lossJSON(ls []Loss, response bool) []byte {
 	out := map[LossCategory][]string{}
 	for _, l := range ls {
@@ -304,9 +266,6 @@ func lossJSON(ls []Loss, response bool) []byte {
 			continue
 		}
 		p := l.Path
-		if l.Hop > 0 {
-			p = fmt.Sprintf("%d:%s", l.Hop, p)
-		}
 		if !slices.Contains(out[l.Category], p) {
 			out[l.Category] = append(out[l.Category], p)
 		}

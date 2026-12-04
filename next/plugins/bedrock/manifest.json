@@ -6,10 +6,10 @@
     "zh": "AWS Bedrock"
   },
   "description": {
-    "en": "Claude on Amazon Bedrock, through InvokeModel, for the built-in anthropic platform; requests in an OpenAI protocol are converted by the core. Accounts authorize with a Bedrock API key, a long-term access key or temporary credentials; the plugin signs requests of the latter two (SigV4). The plugin builds the final request and the core sends it: the plugin itself makes no network connection. Model prices are set by administrators in the core.",
-    "zh": "Amazon Bedrock 上的 Claude：为内置 anthropic 平台通过 InvokeModel 提供，OpenAI 协议的请求由核心转换后走同一条路。账号可用 Bedrock API Key、长期 Access Key 或临时凭证鉴权，后两种的请求由插件签名（SigV4）。插件构造最终请求、由核心发送，插件自身不发起任何网络连接。模型价格由管理员在核心中配置。"
+    "en": "Models on Amazon Bedrock for the built-in anthropic platform, all as its messages protocol: Claude through InvokeModel, other models (Amazon Nova, Meta Llama, Mistral, DeepSeek and others) through Converse; requests in an OpenAI protocol are converted by the core. A model named by an ARN always goes through InvokeModel. Accounts authorize with a Bedrock API key, a long-term access key or temporary credentials; the plugin signs requests of the latter two (SigV4). The plugin builds the final request and the core sends it; the plugin turns the upstream answer into the Anthropic format and hands it back to the core, which reads the usage from it. Through Converse, images and documents are taken as base64 content only, not by URL. The plugin itself makes no network connection. The default models are Claude; add other models to an account's model list and mapping. Model prices are set by administrators in the core: set one before enabling a model.",
+    "zh": "Amazon Bedrock 上的模型：为内置 anthropic 平台提供，对外都是 messages 协议。Claude 通过 InvokeModel，其他模型（Amazon Nova、Meta Llama、Mistral、DeepSeek 等）通过 Converse；OpenAI 协议的请求由核心转换后走同一条路。用 ARN 指定的模型一律走 InvokeModel。账号可用 Bedrock API Key、长期 Access Key 或临时凭证鉴权，后两种的请求由插件签名（SigV4）。插件构造最终请求、由核心发送；上游的回答由插件转成 Anthropic 格式后交回核心，核心从中读取用量。走 Converse 时图片和文档只接受 base64 内容，不接受 URL。插件自身不发起任何网络连接。默认模型只有 Claude，其他模型在账号的模型列表和模型映射里自行添加。模型价格由管理员在核心中配置，启用模型前先配好价格。"
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "sub2api",
   "icon": "assets/bedrock-color.svg",
   "runtime": "grpc",
@@ -18,11 +18,14 @@
       "binaries": "runtimes/{os}-{arch}/plugin"
     }
   },
-  "hostCompat": ">=0.1.304 <0.2.0",
+  "hostCompat": ">=0.2.0 <0.3.0",
   "hostUICompat": "^4.0",
   "capabilities": [
     {
       "id": "platform.adapter.v1"
+    },
+    {
+      "id": "platform.answer.v1"
     }
   ],
   "accountTypes": [
@@ -98,6 +101,7 @@
       "platforms": [
         {
           "platform": "anthropic",
+          "answer": "plugin",
           "endpoints": [
             "messages"
           ],
@@ -179,6 +183,7 @@
       "platforms": [
         {
           "platform": "anthropic",
+          "answer": "plugin",
           "endpoints": [
             "messages"
           ],
@@ -262,6 +267,7 @@
       "platforms": [
         {
           "platform": "anthropic",
+          "answer": "plugin",
           "endpoints": [
             "messages"
           ],

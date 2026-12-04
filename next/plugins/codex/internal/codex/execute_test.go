@@ -174,9 +174,8 @@ func TestExecuteHTTP(t *testing.T) {
 		`{"model":"gpt-6-sol","stream":true,"service_tier":"priority","reasoning":{"effort":"high"},"instructions":"be concise","input":"hello","previous_response_id":"resp_prev","temperature":0.2,"metadata":{"a":1},"tools":[{"type":"function","name":"f"}]}`)
 	in.Meta.ClientProtocol = "openai.chat"
 	r := relayed(t, h, in)
-	if r.GetMethod() != http.MethodPost || r.GetUrl() != "https://chatgpt.com/backend-api/codex/responses" || r.GetUpstreamModel() != "gpt-6-sol" ||
-		r.GetResponseStream() != "" {
-		t.Fatalf("request = %s %s %s %q", r.GetMethod(), r.GetUrl(), r.GetUpstreamModel(), r.GetResponseStream())
+	if r.GetMethod() != http.MethodPost || r.GetUrl() != "https://chatgpt.com/backend-api/codex/responses" || r.GetUpstreamModel() != "gpt-6-sol" {
+		t.Fatalf("request = %s %s %s", r.GetMethod(), r.GetUrl(), r.GetUpstreamModel())
 	}
 
 	hd := r.GetHeaders()

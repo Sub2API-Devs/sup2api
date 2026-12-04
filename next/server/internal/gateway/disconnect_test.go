@@ -430,7 +430,7 @@ func TestClientDisconnectExecutionAbortedIsNoHangUp(t *testing.T) {
 func TestClientDisconnectAfterResponsesCompletedIsServed(t *testing.T) {
 	for _, policy := range []string{core.DisconnectPrecharge, core.DisconnectContinue} {
 		t.Run(policy, func(t *testing.T) {
-			e, _, up := streamOnlyEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"responses"}})
+			e, _, up := streamOnlyEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}})
 			e.balance.disconnect, e.balance.outputReserve = policy, testOutputReserve
 			up.linger = make(chan struct{}, 1)
 

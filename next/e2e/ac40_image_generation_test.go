@@ -130,10 +130,10 @@ func TestAC40_ImageGeneration(t *testing.T) {
 		}
 	})
 
-	// A type with an endpoint subset on openai that neither lists the image
-	// endpoints nor adapts them (CONTRACTS §121.1) does not serve them: an
-	// Azure deployment (chat, embeddings, responses adapted). Codex accounts
-	// serve them through the core's conversion (AC42).
+	// A type with an endpoint subset on openai without the image endpoints,
+	// which no conversion reaches from its protocols either, does not serve
+	// them: an Azure deployment (chat, embeddings). Codex accounts serve
+	// them through the conversion to Responses (AC42).
 	t.Run("azure_deployment not served", func(t *testing.T) {
 		e := e.With(t)
 		tn, k := e.imageTenant(admin, "azure_deployment", AccountSpec{PluginKey: AzurePlugin, Type: AzureDeploymentType, Settings: map[string]any{"api_version": azureAPIVersion}})

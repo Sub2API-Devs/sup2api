@@ -141,7 +141,7 @@ func Platform(key, version, publisher string) *manifest.Manifest {
 			Form:            manifest.Form{Mode: "native", Component: "VideoKeyForm"},
 			SensitiveFields: []string{"api_key"},
 			UpstreamFields:  []string{},
-			Platforms:       []manifest.AccountPlatform{{Platform: key}},
+			Platforms:       []manifest.AccountPlatform{{Platform: key, Answer: manifest.AnswerPassthrough}},
 		}},
 		UI: &manifest.UI{Native: &manifest.NativeUI{Entry: "ui/native/entry.js"}},
 		HostPermissions: []manifest.HostPermission{
@@ -172,7 +172,7 @@ func Anthropic(key, version, publisher string) *manifest.Manifest {
 			Form:            manifest.Form{Mode: "native", Component: "AnthropicKeyForm"},
 			SensitiveFields: []string{"api_key"},
 			UpstreamFields:  []string{"base_url"},
-			Platforms:       []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic}},
+			Platforms:       []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic, Answer: manifest.AnswerPassthrough}},
 		}},
 		UI: &manifest.UI{Native: &manifest.NativeUI{Entry: "ui/native/entry.js"}},
 		HostPermissions: []manifest.HostPermission{

@@ -51,4 +51,38 @@ describe('plugin account platform hierarchy', () => {
     expect(wrapper.findAll('[data-testid="plugin-account-endpoint"]')).toHaveLength(0)
     expect(wrapper.text()).toContain('unknown')
   })
+  it('marks the platforms of an account type whose answers the plugin writes itself', () => {
+    const wrapper = mount(PluginGatewayDecl, {
+      props: {
+        platforms: [],
+        accountTypes: accountTypesOf({ accountTypes: [{ id: 'bedrock', platforms: ['anthropic'] }, { id: 'key', platforms: ['anthropic'] }] }),
+        answerModes: [
+          { account_type: 'bedrock', platform: 'anthropic', answer: 'plugin' },
+          { account_type: 'key', platform: 'anthropic', answer: 'passthrough' }
+        ]
+      },
+      global: { plugins: [i18n] }
+    })
+    const [bedrock, key] = wrapper.findAll('[data-testid="plugin-account-type"]')
+    expect(bedrock.get('[data-testid="plugin-answer-plugin"]').text()).toBe(i18n.global.t('plugins.answerPlugin'))
+    expect(key.find('[data-testid="plugin-answer-plugin"]').exists()).toBe(false)
+  })
+
+  it('reads the same from a manifest: the answer of a platform entry, or of one of its endpoints', () => {
+    const wrapper = mount(PluginGatewayDecl, {
+      props: {
+        platforms: [],
+        accountTypes: accountTypesOf({
+          accountTypes: [
+            { id: 'bedrock', platforms: [{ platform: 'anthropic', answer: 'plugin' }] },
+            { id: 'mixed', platforms: [{ platform: 'anthropic', answer: 'passthrough', answerByEndpoint: { messages: 'plugin' } }] },
+            { id: 'key', platforms: [{ platform: 'anthropic', answer: 'passthrough' }] }
+          ]
+        })
+      },
+      global: { plugins: [i18n] }
+    })
+    const marked = wrapper.findAll('[data-testid="plugin-account-type"]').map(a => a.find('[data-testid="plugin-answer-plugin"]').exists())
+    expect(marked).toEqual([true, true, false])
+  })
 })

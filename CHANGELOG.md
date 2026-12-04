@@ -8,6 +8,145 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 插件协议 3：账号插件只声明协议，转换由账号开放；文档按实现改写（讨论串 #25 T5、T6、T9、T12、T14；迁移 0128、0130；**停机升级**，核心与全部插件一起换；CONTRACTS §83.3、§110、§112.18、§121）
+
+这一条汇总协议 3 对运营方和插件作者可见的变化，各部分的细节在下面各节。
+
+- **插件线协议升到 3，Host API 11，第一个核心版本 0.2.0**。第一方插件全部重新构建（`hostCompat: ">=0.2.0 <0.3.0"`）；按协议 2 构建的包在上传、安装、加载时以统一提示被拒。第三方平台插件要用新 SDK 重新构建，迁移对照见 `next/docs/PLUGIN-DEVELOPMENT.md` 第 13 节。
+- **清单变化**：账号平台条目必须写 `answer`（`passthrough`：上游回答就是声明协议；`plugin`：插件把回答写成声明协议）。`adapted`、`adaptOptions` 删除，改为账号类型上的 `suggestedProtocols`（建议新账号开放的转换协议）和 `conversionOptions`（转换选项，目前只有 `model`）。插件可以在 `converters` 里提供协议转换器。
+- **行为变化：账号类型没有声明的协议一律要在账号上开放**，同平台也不例外。账号多了 `extra_protocols`（“额外开放协议”），对账号的所有模型开放一个转换协议；被“模型的协议限定”条目覆盖的模型只看条目。此前 codex 账号默认服务 `/v1/chat/completions` 和两个生图端点、Azure 经典部署账号默认服务 `/v1/responses`，现在都要账号勾选。
+- **存量账号不受影响**：迁移 0130 把这两类账号原来默认开放的协议写进 `extra_protocols`，每个账号升级后服务的模型和协议与升级前相同。升级前跑 `next/deploy/rollback/extra-protocols-precheck.sql`，按 `extra-protocols-release.md` 处理它列出的两类情况（被清空的模型条目、别的插件里用过 `adapted` 的类型）；回滚用 `extra-protocols-rollback.sql`。
+- **行为变化：经接口创建账号不带 `extra_protocols` 就不开任何转换**。清单的建议只在控制台新建账号时作为默认勾选；仓库外的批量建号工具要显式带这个字段。
+- **行为变化：没写驱动模型的类型收到生图请求，从 400 `unsupported_conversion` 改为 404 `not_found`**。生图转换（`openai.images`、`openai.images_edit` → Responses）需要账号类型在 `conversionOptions[协议].model` 里写驱动模型；没写时这个协议在账号上不可勾选、网关不建路由，组里没有别的账号能服务时按“没有账号服务这个端点”回 404。第一方的 codex 两个类型都写了，不受影响。
+- **打包工具 `sub2api-plugin install`**：`--grant`、`--ack-answer-risk` 不带 `--approve` 时报错（此前被静默忽略，只做审查）；核心以 `permission_denied` 拒绝授出宿主权限时，多打印一行 `host_permissions: …`，写明是哪些宿主权限缺对应的 `plugin:grant:*`。
+- **文档**：CONTRACTS §83.3、§109、§110、§112（新增 112.18 汇总）、§121、§122 按协议 3 改写；CONVERT-MATRIX §3（事件级接口改名 `eventReader` / `eventWriter`）、§5.1（选路不再区分同平台与跨平台）；`PLUGIN-CODEX.md` 新增第 35 节（0.4.0）；`AGENTS.md` 的“最近的大改动”补上 §147–§153。
+
+#### 修复：Gemini 数组分帧的流被切断时数组没有闭合（讨论串 #25；无迁移）
+
+- 经转换的流式回答在中途被切断（上游断开、流空闲超时）时，Gemini 客户端用数组分帧（`streamGenerateContent` 不带 `alt=sse`）收到的响应体，在错误元素之后现在会闭合数组，仍是合法 JSON。此前只在上游正常结束时闭合，被切断时错误元素之后缺 `]`。
+- 没有经过转换的 Gemini 数组流不变：被切断时没有错误元素，数组保持不闭合。
+- 补了测试：Responses、Gemini（SSE 与数组）、Anthropic 客户端的流被切断时，各以自己协议的错误事件结尾（CONTRACTS §150.2）。
+
+#### bedrock：非 Claude 模型走 Converse（讨论串 #25 S8；无迁移；CONTRACTS §152）
+
+- **bedrock 账号可以提供 Nova、Llama、Mistral、DeepSeek 等模型**，对外仍是 anthropic 平台的 messages 协议。最终模型 id 是 ARN 或含 `anthropic.` 的走 InvokeModel（与之前相同），其余走 Converse/ConverseStream，请求和回答由插件改写。
+- **使用方法**：默认模型表仍只有 Claude。在账号的模型列表和模型映射里加模型（如 `nova-pro` → `amazon.nova-pro-v1:0`），并**先按对外模型名配价格**。ARN 指向非 Claude 模型时仍走 InvokeModel、会被 Bedrock 拒绝，要用就写模型 id 或推理配置 id。
+- **限制**：走 Converse 时图片和文档只接受 base64，URL 形式直接返回 400；Anthropic 的服务端工具（web_search 等）返回 400；thinking 只对 Nova 2 生效；缓存标记只对 Nova 生效。Nova 2 高档推理（high）时不发客户端的 `max_tokens`（Nova 2 不接受），输出长度不受客户端限制，费用可能比预期高。对话历史里有工具调用时，`tool_choice: none`（或没带 `tools`）仍会把工具定义发给 Bedrock（Bedrock 要求），模型仍可能调用工具。
+- **行为变化**：不含 `anthropic.` 的非 ARN 模型 id（包括没映射成 Bedrock id 的 Claude 名）以前发给 InvokeModel 被拒，现在发给 Converse。
+- 未用真实 AWS 账号验证，发布前需要冒烟：Claude 一个模型（InvokeModel 流式与非流式）、Nova 与 Llama 各一个（Converse）。
+
+#### 计费与审计收口：使用记录写明谁转换、谁写的回答（讨论串 #25 T13；无迁移，可滚动；CONTRACTS §153）
+
+- **计费口径不变，并有测试固定**：账单只从账号类型声明协议的回答里读，在转换之前。原生或转换、上游直通或插件负责回答，四种方式下同一个回答的账单相同。
+- **使用记录多了 `answer_source`**（`GET /usage`、`GET /usage/:id`，自助视图不给）：`plugin` 表示回答由账号类型的插件写出，否则是 `passthrough`。
+- **插件负责回答的请求记下上游回答的字节数和 SHA-256**（`anomalies.answer`，不存内容），与插件回答的字节数并列，供事后核对插件是否如实转写。它不算异常，不进汇总的异常计数。
+- **转换的请求记下两侧转换器的提供者**：`conversion.inbound`、`conversion.outbound`（`{provider, version, third_party}`），便于定位是哪个转换器写坏了回答。
+- **告警**：插件写的回答里读不到用量时，除了按未上报处理（不计费），另记一条告警日志，写明插件、账号和回答字节数。
+- 未做：控制台使用记录的徽标（设计 §UB.9，属前端 F7）。
+
+#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §151）
+
+- **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
+- **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
+- **插件协议**：`UpstreamRequest.response_stream`（字段 7）删除、字段号保留；SDK 的 `Upstream.ResponseStream`、`awseventstream.FormatChunk` 删除。自己写的插件用了它们的要改成实现 `pluginsdk.Answerer`（见 PLUGIN-DEVELOPMENT.md）。
+- **两个新的网关设置**（`/settings/gateway`，默认 0 即不限，可设 1000–3600000 毫秒）：`plugin_answer_idle_timeout_ms`（核心等插件下一帧的最长时间）；`converter_call_timeout_ms`（插件转换器一次调用的时限：解析、构造请求各自整体，回答流里核心每次等插件的一帧；超时算转换器失败，计入它的失败计数，客户端收到的和转换器其它失败一样；改设置不用重启，CONTRACTS §150.2）。
+- **回答由插件写的账号类型，账号测试走真实请求的路**：核心写一个最小请求（一句 `hi`、16 个输出 token、非流式）交给插件回答，不再调 `BuildTestRequest`。
+- **行为变化：流内错误的状态统一到一张表**（`canon.ErrorStatus`）：`overloaded_error` 一律 529；认不出类型的流内错误是 500（此前部分路径 502 或 503）；`rate_limit_exceeded`、`insufficient_quota` 是 429；`FAILED_PRECONDITION` 是 400。账号类错误码（`invalid_api_key`、`account_deactivated` 等）仍换号。
+- **OpenAI 形状的错误体带上游的错误码**：经转换的错误里，上游给的非数字错误码写进 `error.code`。
+- **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
+- **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
+
+#### 控制台：插件列表与详情显示转换器是否生效（讨论串 #25 F6；只改前端）
+
+- **插件列表**：状态列显示“N 项转换器未生效”，悬停逐行给出“协议 侧：原因”，点击进入插件详情的转换器页签；插件自己负责回答时，名称旁显示“回答经插件”。
+- **插件详情**：声明了转换器的插件多一个“转换器”页签（协议、侧、状态、原因、所有者、当前生效的提供者；只读，切换在“协议与转换”页做），有未生效的转换器时页面顶部给出提示；概览显示 SDK 版本和该版本的已知问题。
+- **停用与卸载**：插件替换了别人的入站转换器时，确认框写明哪些协议会回退到所有者；卸载协议的所有者、而且有账号开放了这些协议时，卸载弹窗列出协议和账号数。
+
+#### 批准“插件负责回答”的版本需要 plugin:grant:high（讨论串 #25 t149；无迁移；CONTRACTS §148.4）
+
+- **行为变化**：版本带来新的高风险回答项（插件自己写回答，或提供转换器）时，批准它的人要有 `plugin:grant:high`；没有则 403 `answer_risk_forbidden`。此前只要 `plugin:install` 就能批准。校验点是 consent 接口和带 consent 的安装（上传、商店）。
+- 启用、升级沿用已有批准，不校验这项权限；内置插件不受影响；升级没有带来新风险项的不要求。
+- 控制台：没有这项权限时，审查页的回答风险卡写明需要的权限，批准按钮禁用。
+- 审查结果的 `converters[].default_choice` 回显版本上已存的选择（此前固定为 `keep`）。已批准的版本再次打开审查页时默认值就是上次的选择，不改直接批准不会把“替换”改回“保留”。
+- 控制台：已批准的版本里“现在没有提供者”的入站侧，启用或升级时显式带 `keep`，与页面文案一致；当前用户不能发起启用或升级时，提示转换器的选择这次不会保存；回答风险每一条的底色跟随它的级别，不认识的级别按高风险显示。
+
+#### 控制台：插件审查页的转换器选择与回答风险确认（讨论串 #25 F5；只改前端，无迁移）
+
+- **转换器卡**：版本声明了转换器时，审查页在"提供的内容"之后列出每一侧。入站侧已有转换器的，让管理员选"保留现有"（默认）或"替换为新插件的"，并写明受影响的端点数和账号数；出站侧重复的只提示不生效。替换内置转换器要在批准时再确认一次，对话框逐项列出协议、端点、账号类型和账号数，取消则留在页面、选择不变。
+- **回答风险卡**：插件自己写回答（`answer=plugin`）或提供转换器时显示，写明回答内容和用量数据由插件交回。新增的高风险项要单独勾选确认才能批准，这个确认与"新增高风险宿主权限"的确认各算各的；升级没有带来新的此类风险时只列出、不再要求确认。
+- **提交**：上传、商店、已登记版本三条来路都把 `converter_choices`（只含选了替换的项）和 `confirm_builtin`（二次确认过才带）放在 consent 体里；随后的启用或升级请求带同样两个字段。此前已批准过的版本不再提交 consent，选择只随启用或升级带上。
+- **结果提示**：有转换器未生效时提示"N 项转换器未生效"；内置转换器因未确认而没有替换时给警告。以启用或升级的响应为准，没有发起时以 consent 的响应为准。
+- "提供的内容"多一行"转换器"；账号类型下回答经插件的平台标"回答经插件"。
+
+#### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
+
+- **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
+- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时批准安装（版本被批准，不启用）。批准行为与控制台一致：被管理员撤销过的宿主权限默认不授出，要用 `--grant <id>` 显式授出；审查里有新增的高风险项（插件负责回答或带转换器）时要同时带 `--ack-answer-risk`，且访问密钥要有 `plugin:grant:high`。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
+- **旧契约提示**：账号平台条目写了 `adapted`、`adaptOptions` 或缺 `answer` 的清单，工具给统一的“需用新 SDK 重建”提示，并在其后列出具体字段。
+- `pack`、`validate` 打印清单检查的告警（如 `converter_duplicate`：转换器的协议不归本插件，要管理员选择后才生效），不因此失败。
+- `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。
+- `sdk/manifest/check` 新增 `Check`（一次运行同时给出问题与告警）、`OutdatedFields`（旧契约提示连同字段）。
+
+#### 插件转换器接入网关（讨论串 #25 T8；无迁移；CONTRACTS §150）
+
+- **插件提供的转换器开始生效**：清单声明了 `converters` 和能力 `platform.converter.v1` 的插件，它的 `ConverterService` 被包成和内置协议同形的两侧，进入本节点的转换注册表。插件自己平台的协议默认生效；别人协议的入站侧要管理员选择（§148）。
+- **插件协议改动（协议 3 尚未发布）**：`ConverterService` 的两条回答流新增确认帧 `ConvertAck`，插件每处理完一个输入帧回一个，核心严格计数。IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`：核心在签名出现的那个事件上算出 gts1 令牌交给插件 writer，流式回答里开流之后才到的签名也不丢。SDK 自动发送 ack；按旧 SDK 构建的转换器插件要重新构建。
+- **转换器失败的处理**：插件转换器报错、帧序不对或事件违反 IR 不变式时回 502，不换号、不冷却账号。请求阶段（解析、构造）失败且没有别的账号可用时回 502 `converter_failed`。回答的转换挂在这次尝试的 context 上：客户端断开后按 `continue` 策略续读时转换照常进行；上游超时只切上游交换，转换器的流不随之取消。
+- **行为变化：经转换的流式回答被截断时先写错误事件**：上游超时、流空闲超时或上游中途断开时，客户端先收到自己协议的错误事件（`upstream stream ended unexpectedly`）再结束，内置转换器与插件转换器相同；此前内置转换器让流直接停住，插件转换器的流随超时被取消。
+- **健康统计**：每个节点统计最近 1 小时本节点对插件转换器的调用与失败，`GET /protocols` 的 `health` 和 `converter_unhealthy` 警告、通知由此而来。数字只是应答节点自己的；context 已结束的调用、插件排空或重启期间没被接下的调用不计失败。新增 node 任务 `core.converters.health`（每分钟）。
+- **`ir_version_mismatch`**：插件 SDK 的 IR 主版本与核心不同（或没有报告）时，它的转换器不生效，协议页给出这个原因。
+- **插件列表与详情的 `sdk_version` 有值了**：取应答节点上插件进程握手时报告的 SDK 版本；`advisories` 仍为空。
+- **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。
+- **未做**：插件出站侧返回的 `path_suffix`、`headers` 网关还不能带给上游，返回了就按转换器失败处理。
+
+#### 控制台：协议转换界面的走查修复与手机布局（讨论串 #25 F8；只改前端）
+
+- **“协议与转换”页在手机上**：视图切换（协议列表 / 转换矩阵）单独占一行，不再盖住“筛选”按钮。协议抽屉里只有所有者一个提供者时，不再显示一个点不了的“切换为选中的提供者”按钮。所有者已不存在、当前没有提供者时，启用确认不再出现空的“从 … 切换”。
+- **安装审查页、插件设置页底部的操作条在手机上**：提示文字保持可读宽度，按钮换到下一行。
+- **插件的转换器**：所有者、当前生效的提供者显示插件名称而不是 key（插件详情、账号详情的端点列表、使用记录）；“未生效”原因与“协议与转换”页用同一套文案；卸载确认里的回退提示改成“卸载后…”；已停用插件的转换器（包括已选中、等插件启用的）不再计入“N 项转换器未生效”。
+- **账号表单**：“已按插件建议预先勾选”的提示在勾选与建议不同时隐藏；新建账号时切换认证方式，如果两种类型的协议相同而建议不同，没动过的勾选会换成新类型的建议；插件没有建议值的类型不再显示“恢复插件建议值”。批量编辑“替换为”的说明补上“已失效的勾选会一并清掉”；类型的端点列表里跨平台分组的小字改为“默认不提供，需在账号上勾选额外开放协议或为模型开启”。
+- **粘性规则**：协议下拉框不再伸出自己的栏位盖住“模型”输入框。
+- **审查遗留**：安装审查页的“现有转换器”显示插件名称（内置的显示“内置”）；没有 `plugin:read` 权限的页面不再为了取插件名称去请求 `GET /plugins`，直接显示插件 id；插件超过一页时名称也取全。新建账号切换认证方式时，如果勾选已被改过，“已按插件建议预先勾选 N 项”不再显示。类型定义和 mock 里删掉控制台已不读的 `inactive_converters`。
+- **手机布局测试**（`web/e2e/phone-layout.test.mjs`）覆盖协议页两种视图、协议抽屉三个页签、带转换器的审查页、插件转换器页签，以及账号编辑、批量编辑、粘性规则三个对话框。
+
+#### 控制台：通知类型徽标、两个时限、粘性规则的协议名、使用记录的转换器与回答来源（讨论串 #25 F7；只改前端）
+
+- **系统设置 › 通知**：投递记录的主题前显示通知类型徽标（转换器未生效、转换器已回退、转换器异常）；没有 `kind` 的记录照旧，控制台不认识的类型显示原始值。
+- **系统设置 › 网关**：新增“插件回答空闲时限”“转换调用时限”两个毫秒输入（`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`），0 表示不限，否则 1000–3600000；范围由后端校验，错误显示在对应字段下。
+- **粘性规则的协议**：选项和已选项显示协议名（与账号表单一致，如 “Chat Completions”），协议 id 在悬停提示里；通配和未知协议仍显示原文。插件平台的协议在插件启用后出现在对应平台分组下。
+- **使用记录**：转换等级徽标的悬停提示追加“入站 X · 出站 Y”（转换器的提供者与版本），详情的协议转换卡列出两侧转换器；`answer_source` 为 `plugin` 的记录加“回答经插件”徽标。这些字段由后端计费与审计收口（T13）提供，没有时不显示。
+- **清理**：转换等级不再有“不推荐”（内置转换器不产生，使用记录的转换筛选里也去掉）；使用详情里“带 1: 前缀的路径属于第 2 跳”的提示删除（两跳组合已删）。
+
+#### 控制台：账号表单的“额外开放协议”卡（讨论串 #25 F2；只改前端）
+
+- **“协议与模型”页签多了一张“额外开放协议”卡**：列出账号类型不直接支持、要经协议转换才能服务的协议（`selectable_protocols`），分“同平台 / 其他平台”，每行显示目标协议、转换等级、转换器由谁提供、有损说明。勾选保存到账号的 `extra_protocols`，对账号的所有模型生效。
+- **新建账号按插件建议预先勾选**，并提示“已按插件建议预先勾选 N 项”；编辑已有账号不套用建议值。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+- **原“本平台协议”卡改名“声明协议”**，只列账号类型声明的协议。原来算“适配”的协议（如 codex 的 Chat Completions）移到“额外开放协议”卡。
+- **提示**：已勾选但当前没有转换器的协议单独列出，可移除也可保留；模型规则盖住勾选时给出提示（有“其余模型”规则时对所有模型都不起作用）。
+- **控制台不再有 `adapted`**：协议列改由 `declared_protocols` 和 `selectable_protocols` 给出，不再从 `endpoints` 推；“两次转换”的提示删除。页签摘要改为“声明协议 1/1 · 额外开放 3 · 限定 2 个模型”。
+- 未做：批量编辑里的“额外开放协议”字段（设计 §UB.1.5）、账号详情端点列表的新字段展示（§UB.1.6 第二行）。
+
+#### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
+
+- **新接口**：`GET /protocols`、`GET /protocols/matrix`、`PUT /protocols/:protocol/converters/inbound`（带 `dry_run` 时只返回影响面；替换内置协议未带 `confirm_builtin` 回 409 `builtin_replace_unconfirmed`）、`GET /protocols/:protocol/accounts`、`GET /protocols/events`。控制台菜单的插件组多一项"协议与转换"（页面由前端任务提供）。
+- **插件预检与安装**：审查结果新增 `converters`、`answer_modes`、`risks`、`warnings`。批准、带批准的安装、启用、升级的请求可带 `converter_choices` 和 `confirm_builtin`；选择存在版本上（迁移 0131），**版本启用成功后才写入转换器选择**，并在有转换器未生效时发一条 `converter_inactive` 通知。
+- **行为变化**：非内置插件的升级如果新带来"插件写回答"或"提供转换器"这两类高风险项，不再自动沿用旧版本的批准，要管理员重新批准。
+- **行为变化**：`POST /plugins/:key/enable`、`/upgrade` 的响应在 rollout 字段之外多一个 `warnings` 数组。
+- **账号类型与账号**：`GET /account-types` 新增 `declared_protocols`，`selectable_protocols` 每项新增 `label`、`family`、`inbound`、`outbound`、`lossy_hints`、`legacy`，顺序改为"本平台 → 其他内置平台 → 插件平台"；账号的 `served_protocols` 每项新增 `inbound_provider`、`outbound_provider`。
+- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`、`advisories`（目前恒为空）。
+- 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
+
+#### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
+
+- **OpenAI、Gemini 客户端经转换拿到本协议形状的错误体**：经转换的路由上，上游端点的错误格式和客户端端点不同时，上游 HTTP 错误按客户端端点的格式渲染（此前只有 Anthropic 客户端这样做，其他客户端原样拿到别家的错误体）。两者相同（chat 与 Responses）时仍原样透传。
+- **所有经 IR 转换的路由都扣首事件**：以前只有 Gemini 上游。上游在 200 之后、第一个内容之前报错或断流时换号重试，客户端只看到成功的那次回答。流内错误事件不带状态码时，交给插件分类的状态由错误类型反推（`overloaded_error` 529、`rate_limit_error` 429、`invalid_request_error` 400 且不换号），类型原样保留。
+- **行为变化：扣首范围扩大后，响应头和首个事件要等到第一个内容块才发出**。经转换的流式请求在上游给出第一个内容块（文本、推理、工具调用、图片）或结束之前，客户端收不到响应头和任何事件，期间上游的 `ping` 不透传；首字节时间因此等于上游的首个内容时间。
+- **Gemini 客户端收到 529 时状态名为 `UNAVAILABLE`**（此前是 `INTERNAL`），与转换器写流内错误时一致。
+- **只流式上游的终止事件没有 `response` 对象**：流里一个内容块都没有时仍回 502 并换号；有内容块时由协议的 Writer 写出回复。
+- **只流式上游的收集改由协议的 Reader 完成**：网关里手写的 Responses 聚合已删除；原生客户端拿到的仍是上游终止事件里的 `response` 对象原样。任何有两侧的协议都可以声明 `streamOnly`。
+- **count_tokens 本地估算在 IR 上数**：协议有入站侧就有本地估算；估算值与此前有小的出入（角色用词、Gemini `functionResponse` 只数结果文本）。请求要能被生成协议的解析器接受（如 Anthropic 请求要有 `model`）。
+- **内部**：回答以 `answer` 进入管线（为插件负责回答做准备）；流式转换不再有“事件 → 字节 → 再分帧”的往返；流尾最后一个事件后面没有空行时不再丢失；`Loss.Note`、`UpstreamError.RetryAfter`。
+
 #### `grok_build` 0.1.2 与 `sub2api-grok-cli`：对齐 `codex` 的「核心 / 插件本体 / Rust CLI」职责隔离，新增懒过期对话池与会话 TTL 轮换（无迁移，可滚动）
 
 - **职责边界收口与随包 Rust CLI 懒过期池（`next/grok-cli/src/session_pool.rs`）**：核心保持零 Grok 专属代码；Go 插件本体移除进程级 `bootNonce` 会话生命周期状态，专注协议转换、固定每账号 `x-grok-agent-id` 与设置透传（内部头 `x-sub2api-grok-pool-size`、`x-sub2api-grok-pool-ttl-min`，默认 `4` 槽位 / `240` 分钟，可在设置页调整）；`sub2api-grok-cli` 发出前一律剥离内部配置头，并以 `mini-moka`（`time_to_idle` 惰性过期）维护每账号有界 `x-grok-conv-id` 对话槽位池及 `x-grok-session-id` 滑动空闲轮换。见 [PLUGIN-GROK-BUILD.md](next/docs/PLUGIN-GROK-BUILD.md)。

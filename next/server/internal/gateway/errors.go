@@ -307,7 +307,7 @@ func googleStatus(status int) string {
 		return "NOT_FOUND"
 	case http.StatusTooManyRequests:
 		return "RESOURCE_EXHAUSTED"
-	case http.StatusServiceUnavailable:
+	case http.StatusServiceUnavailable, statusOverloaded:
 		return "UNAVAILABLE"
 	case http.StatusGatewayTimeout:
 		return "DEADLINE_EXCEEDED"

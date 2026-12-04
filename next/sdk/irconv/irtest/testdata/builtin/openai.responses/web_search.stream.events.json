@@ -1,0 +1,73 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_OPAQUE",
+      "rawJson": "eyJ0eXBlIjoid2ViX3NlYXJjaF9jYWxsIiwiaWQiOiJ3c182N2M5ZmEwNTAyNzQ4MTkwYjdkZDM5MDczNjg5MmUxMDBiZTY0OWMxYTVmZjk2MDkiLCJzdGF0dXMiOiJjb21wbGV0ZWQiLCJhY3Rpb24iOnsidHlwZSI6InNlYXJjaCIsInF1ZXJ5IjoiUGFyaXMgd2VhdGhlciJ9fQ==",
+      "src": "output[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStop": {},
+    "seq": "3"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "output[1].content[0]"
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "Paris is sunny, 21 °C,"
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": " according to forecasts."
+    },
+    "seq": "6"
+  },
+  {
+    "citation": {
+      "index": 1,
+      "url": "https://example.com/paris-weather",
+      "title": "Paris weather today",
+      "end": "23"
+    },
+    "seq": "7"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "8"
+  },
+  {
+    "usage": {
+      "inputTokens": "320",
+      "outputTokens": "24"
+    },
+    "seq": "9"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "completed"
+    },
+    "seq": "10"
+  }
+]

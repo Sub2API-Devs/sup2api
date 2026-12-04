@@ -265,7 +265,7 @@ func TestAccountTypeOverrideCannotReachUsageSource(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms: []manifest.AccountPlatform{{Platform: "video", Usage: map[string]manifest.UsageRules{
+		Platforms: []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough, Usage: map[string]manifest.UsageRules{
 			// No source to write here, and the fact it declares needs no path
 			// because the endpoint it overrides is answered by the plugin.
 			"video.gen": {Facts: map[string]manifest.UsageFact{"images": {Type: "number"}}},

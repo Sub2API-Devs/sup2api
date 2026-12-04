@@ -331,7 +331,7 @@ func TestPackAccountTypes(t *testing.T) {
   "accountTypes": [{"id": "relay_key", "label": {"en": "Relay key"},
     "form": {"mode": "native", "component": "RelayKeyForm"},
     "sensitiveFields": ["api_key"], "upstreamFields": ["base_url"],
-    "platforms": [{"platform": "anthropic", "passHeaders": ["anthropic-version"]}]}],
+    "platforms": [{"platform": "anthropic", "answer": "passthrough", "passHeaders": ["anthropic-version"]}]}],
   "hostPermissions": [{"id": "platform.register"}, {"id": "ui.native"}]
 }`
 	dir := t.TempDir()
@@ -361,7 +361,7 @@ func TestPackAccountTypes(t *testing.T) {
 		t.Fatalf("msg = %s", msg)
 	}
 
-	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(m, `[{"platform": "anthropic", "passHeaders": ["anthropic-version"]}]`, `[]`, 1))
+	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(m, `[{"platform": "anthropic", "answer": "passthrough", "passHeaders": ["anthropic-version"]}]`, `[]`, 1))
 	if msg := runFail(t, "pack", "--dir", dir, "--out-dir", out); !strings.Contains(msg, "at least one platform") {
 		t.Fatalf("msg = %s", msg)
 	}
@@ -392,21 +392,27 @@ func TestPackAccountTypes(t *testing.T) {
 }
 
 // A manifest of an older plugin contract - runtime "none", a declared
-// upstream, request fields, an endpoint body limit, a removed capability or
-// a removed account grant - gets the host's one outdated-contract message
-// from every command that reads it, not a field or decode error.
+// upstream, request fields, an endpoint body limit, a removed capability, a
+// removed account grant, the adapted endpoints protocol 3 removed or an
+// account platform without the answer it requires - gets the host's one outdated-contract message
+// from every command that reads it, not a field or decode error. The fields
+// that gave the contract away follow the message, one per line.
 func TestOutdatedContract(t *testing.T) {
 	want := protocol.OutdatedContractMessage("tester/demo", "0.1.0", protocol.FirstCoreVersion)
 	grpc := `"runtime": "grpc"`
-	for name, old := range map[string]string{
-		"runtime none":       strings.Replace(demoManifest, grpc, `"runtime": "none"`, 1),
-		"upstream":           strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "upstream": {"preset": "anthropic"}}], "database"`, 1),
-		"request fields":     strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "requestFields": ["model"]}], "database"`, 1),
-		"max body bytes":     strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "endpoints": [{"id": "e", "request": {"maxBodyBytes": 1}}]}], "database"`, 1),
-		"execute capability": strings.Replace(demoManifest, `{"id": "http.routes.v1"}`, `{"id": "platform.execute.v1"}`, 1),
-		"account grant":      strings.Replace(demoManifest, `{"id": "ui.native"}`, `{"id": "ui.native"}, {"id": "accounts.read"}`, 1),
+	for name, tc := range map[string]struct{ old, field string }{
+		"runtime none":       {strings.Replace(demoManifest, grpc, `"runtime": "none"`, 1), "runtime"},
+		"upstream":           {strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "upstream": {"preset": "anthropic"}}], "database"`, 1), "accountTypes[0].upstream"},
+		"request fields":     {strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "requestFields": ["model"]}], "database"`, 1), "platforms[0].requestFields"},
+		"max body bytes":     {strings.Replace(demoManifest, `"database"`, `"platforms": [{"id": "p", "endpoints": [{"id": "e", "request": {"maxBodyBytes": 1}}]}], "database"`, 1), "platforms[0].endpoints[0].request.maxBodyBytes"},
+		"execute capability": {strings.Replace(demoManifest, `{"id": "http.routes.v1"}`, `{"id": "platform.execute.v1"}`, 1), "capabilities[0]"},
+		"adapted":            {strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "platforms": [{"platform": "openai", "answer": "passthrough", "adapted": {"chat_completions": {}}}]}], "database"`, 1), "accountTypes[0].platforms[0].adapted"},
+		"adapt options":      {strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "platforms": [{"platform": "openai", "answer": "passthrough", "adaptOptions": {"model": "gpt-5"}}]}], "database"`, 1), "accountTypes[0].platforms[0].adaptOptions"},
+		"no answer":          {strings.Replace(demoManifest, `"database"`, `"accountTypes": [{"id": "k", "platforms": [{"platform": "openai"}]}], "database"`, 1), "accountTypes[0].platforms[0].answer"},
+		"account grant":      {strings.Replace(demoManifest, `{"id": "ui.native"}`, `{"id": "ui.native"}, {"id": "accounts.read"}`, 1), "hostPermissions[2].id"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			old, want := tc.old, want+"\n  "+tc.field+": "
 			dir := demoPlugin(t)
 			writeFile(t, filepath.Join(dir, "manifest.json"), old)
 			for _, args := range [][]string{
@@ -449,7 +455,7 @@ func TestPackPlatforms(t *testing.T) {
     "usage": {"semantics": "inclusive", "json": {"map": {"input_tokens": "usage.input"}}}}],
   "hostUICompat": "^4.0", "ui": {"native": {"entry": "ui/native/entry.js"}},
   "accountTypes": [{"id": "vkey", "label": {"en": "Key"}, "form": {"mode": "native", "component": "VideoKeyForm"},
-    "upstreamFields": [], "platforms": [{"platform": "myvideo", "usage": {"myvideo.gen": {"semantics": "inclusive"}}}]}],
+    "upstreamFields": [], "platforms": [{"platform": "myvideo", "answer": "passthrough", "usage": {"myvideo.gen": {"semantics": "inclusive"}}}]}],
   "hostPermissions": [{"id": "gateway.endpoint"}, {"id": "platform.register"}, {"id": "ui.native"}]
 }`
 	dir := t.TempDir()
@@ -545,7 +551,7 @@ func TestBuildRealPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := pluginv1.NewPluginServiceClient(raw.(*protocol.Client).Conn).GetInfo(context.Background(), &pluginv1.GetInfoRequest{})
-	if err != nil || info.GetPluginKey() != "anthropic" || info.GetVersion() != "0.4.1-test" {
+	if err != nil || info.GetPluginKey() != "anthropic" || info.GetVersion() != "0.5.1-test" {
 		t.Fatalf("GetInfo = %v %v", info, err)
 	}
 }

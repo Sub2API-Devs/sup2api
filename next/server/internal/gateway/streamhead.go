@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -85,20 +84,17 @@ func errorEventFailure(name string, data []byte) streamFailure {
 // holdStreamHead reads the head of a streaming answer whose upstream
 // protocol is listed in streamHeads. failed reports an attempt that ended
 // there; otherwise the bytes read are put back in front of resp.Body.
-func (c *call) holdStreamHead(ctx, uctx context.Context, x *execution, resp *http.Response) (attemptResult, bool) {
+func (c *call) holdStreamHead(ctx, uctx context.Context, x *execution, ans *answer) (attemptResult, bool) {
 	head, held := streamHeads[x.rt.upstream]
-	if !held || !c.stream || !isSSE(resp.Header.Get("Content-Type")) {
+	if !held || !c.stream || !ans.sse() {
 		return attemptResult{}, false
 	}
 	c.drain.arm()
-	r := newSSEReader(resp.Body, headBufferSize, true)
-	if res, failed := c.failStream(ctx, uctx, x, resp, readStreamHead(r, head)); failed {
+	r := newSSEReader(ans.Body, headBufferSize, true)
+	if res, failed := c.failStream(ctx, uctx, x, ans, readStreamHead(r, head)); failed {
 		return res, true
 	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{r.rest(), resp.Body}
+	ans.unread(r.rest())
 	return attemptResult{}, false
 }
 
@@ -125,7 +121,7 @@ func readStreamHead(r *sseReader, head streamHead) streamFailure {
 // failStream turns f into the attempt's result; failed is false when f is no
 // failure. An error event is logged as sent and classified like an HTTP
 // error answer.
-func (c *call) failStream(ctx, uctx context.Context, x *execution, resp *http.Response, f streamFailure) (attemptResult, bool) {
+func (c *call) failStream(ctx, uctx context.Context, x *execution, ans *answer, f streamFailure) (attemptResult, bool) {
 	switch {
 	case f.broken != nil:
 		if ctx.Err() != nil {
@@ -138,8 +134,12 @@ func (c *call) failStream(ctx, uctx context.Context, x *execution, resp *http.Re
 		}
 		return c.classifyUpstream(ctx, x, 0, nil, nil, msg), true
 	case f.errBody != nil:
-		c.warnStreamError(ctx, x.rt, x.acc.ID, f.event, f.data)
-		return c.upstreamFailure(ctx, x, f.status, jsonHeader(resp.Header), &upstreamErrorBody{prefix: f.errBody}), true
+		// A failure the core made out itself (a reply without an answer)
+		// comes from no error event: there is none to log.
+		if f.event != "" || len(f.data) > 0 {
+			c.warnStreamError(ctx, x.rt, x.acc.ID, f.event, f.data)
+		}
+		return c.upstreamFailure(ctx, x, f.status, jsonHeader(ans.Header), &upstreamErrorBody{prefix: f.errBody}), true
 	}
 	return attemptResult{}, false
 }

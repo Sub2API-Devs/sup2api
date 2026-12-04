@@ -87,7 +87,7 @@ func usageEnvEP(t *testing.T, rules manifest.UsageRules, mut func(*manifest.Endp
 			mut(&ep)
 		}
 		pf := manifest.Platform{ID: "pu", Usage: rules, Endpoints: []manifest.Endpoint{ep}}
-		info := e.addAccountType("pu", "pu_key", pp, manifest.AccountPlatform{Platform: "pu"})
+		info := e.addAccountType("pu", "pu_key", pp, manifest.AccountPlatform{Platform: "pu", Answer: manifest.AnswerPassthrough})
 		e.gen.addPlatform(info, pf, pp)
 		e.accounts.addTyped(testGroup, 9, 100, "pu-9", "pu", "pu_key")
 		e.accounts.groups[testGroup] = []int64{9}
@@ -587,7 +587,7 @@ func TestForwardCapturesOnlyForAWaitingRelay(t *testing.T) {
 		}
 		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(answer)), Request: httptest.NewRequest(http.MethodPost, "/", nil)}
-		if res := c.forward(context.Background(), rt, &pluginv1.Account{Id: 1}, resp, nil, capture); res.kind != attemptDone || w.Body.String() != answer {
+		if res := c.forward(context.Background(), rt, &pluginv1.Account{Id: 1}, passthroughAnswer(resp), nil, capture); res.kind != attemptDone || w.Body.String() != answer {
 			t.Fatalf("waits %v: forward %+v, client got %q", waits, res, w.Body.String())
 		}
 		switch {

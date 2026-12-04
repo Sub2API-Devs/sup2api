@@ -1,0 +1,32 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "output[0].content[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Once upon"
+    },
+    "seq": "3"
+  },
+  {
+    "error": {
+      "class": "CLASS_UPSTREAM",
+      "code": "server_error",
+      "type": "server_error",
+      "message": "An error occurred while processing your request."
+    },
+    "seq": "4"
+  }
+]

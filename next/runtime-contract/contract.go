@@ -16,7 +16,9 @@ const TaskProtocolVersion = 1
 // this constant). Releases with different values cannot run side by side.
 // 10: the single Execute path replaced BuildUpstreamRequest and the usage
 // callbacks.
-const HostAPIVersion = 10
+// 11: plugin protocol 3 (PlatformService.ExecuteStream, ConverterService)
+// and HostService.ListConverterStatus.
+const HostAPIVersion = 11
 
 // Plugin package limits, applied by the core (unpack, upload, download), the
 // shell's package store and the pack tool alike: about four times the

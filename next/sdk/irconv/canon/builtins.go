@@ -1,0 +1,165 @@
+package canon
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+)
+
+// builtinProtocol is a built-in protocol, both sides of it: its requests
+// are parsed into and built from Request, its replies read into and
+// written from IR (CONVERT-MATRIX §3). It implements Inbound and Outbound.
+type builtinProtocol struct {
+	name  string
+	parse canonParse
+	// endpoint: the model and streaming of a client request come from
+	// the endpoint (the path's model, stream by protocol), not the body.
+	endpoint, stream bool
+	// normalize are the rules a conversation is reshaped by before build
+	// (normalize.go).
+	normalize []normalizeRule
+	build     canonBuild
+	reader    func(respOpts) eventReader
+	writer    func(respOpts) eventWriter
+}
+
+// geminiRules are the normalize rules of both Gemini protocols.
+var geminiRules = rules(toolRules, leadingUser, trailingUser)
+
+// apiGemini is the API of the two Gemini protocols: one API in two stream
+// modes, with the same bodies.
+const apiGemini = "gemini"
+
+// builtinProtocols are the protocols converted through the IR.
+var builtinProtocols = map[string]*builtinProtocol{
+	ProtocolChat: {
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), build: buildChatRequest,
+		reader: newChatReader, writer: newChatWriter,
+	},
+	ProtocolResponses: {
+		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), build: buildResponsesRequest,
+		reader: newResponsesReader, writer: newResponsesWriter,
+	},
+	ProtocolAnthropic: {
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicRequest,
+		reader: newAnthropicReader, writer: newAnthropicWriter,
+	},
+	ProtocolGemini: {
+		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
+		reader: newGeminiReader, writer: newGeminiWriter,
+	},
+	ProtocolGeminiStream: {
+		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
+		reader: newGeminiReader, writer: newGeminiWriter,
+	},
+}
+
+func init() {
+	for name, p := range builtinProtocols {
+		p.name = name
+	}
+}
+
+// Parse implements Inbound.
+func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []Loss, error) {
+	var l losses
+	c, err := p.parse(in, &l)
+	if err != nil {
+		return nil, nil, asRequestError(err)
+	}
+	c.Protocol = p.name
+	if p.endpoint {
+		c.Model, c.Stream = in.PathParams[ParamModel], p.stream
+	}
+	unsign(c, in.Signature, &l)
+	return c, l.sorted(), nil
+}
+
+// Build implements Outbound. Before the protocol's builder it takes out of
+// the request what no built-in builder writes (leaveOut) and reshapes the
+// conversation for the protocol (normalize), after it it takes what the
+// builder did not: all losses of the build, not of the parse, and all on a
+// copy, so the parsed request is whole for the next build.
+func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOptions) (*Built, error) {
+	var l losses
+	req = req.clone()
+	leaveOut(req, &l)
+	normalize(req, p.normalize, &l)
+	out, err := p.build(req, buildOpts{BuildOptions: opt, Ctx: ctx}, &l)
+	if err != nil {
+		return nil, asRequestError(err)
+	}
+	req.dropUntaken(&l)
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, binding: opt.SignatureBinding}, nil
+}
+
+// buildOpts are the options of a build as the builders take them.
+type buildOpts struct {
+	BuildOptions
+	Ctx context.Context
+}
+
+// NewReader implements Outbound.
+func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
+	built := open.Built
+	if built == nil {
+		built = &Built{}
+	}
+	return &replyReader{
+		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, status: open.Status,
+		signer: Signer{Family: PlatformOf(p.name), Binding: built.binding},
+		custom: newCustomStream(built.customTools),
+	}, nil
+}
+
+// NewWriter implements Inbound.
+func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
+	o := respOpts{signature: open.Signature}
+	if req := open.Request; req != nil {
+		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
+	}
+	return &replyWriter{w: p.writer(o), stream: open.Stream}, nil
+}
+
+// Protocol is a built-in protocol: its name and its two sides.
+type Protocol struct {
+	Name string
+	// API names what the protocol is a protocol of when several are
+	// (gemini.generate and gemini.stream_generate: one API in two stream
+	// modes, with the same bodies); empty: the protocol itself.
+	API      string
+	Inbound  Inbound
+	Outbound Outbound
+}
+
+// Builtins returns the built-in protocols, by name.
+func Builtins() []Protocol {
+	out := make([]Protocol, 0, len(builtinProtocols))
+	for _, name := range slices.Sorted(maps.Keys(builtinProtocols)) {
+		p := builtinProtocols[name]
+		u := Protocol{Name: name, Inbound: p, Outbound: p}
+		if p.endpoint {
+			u.API = apiGemini
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// Builtin returns the built-in protocol of a name.
+func Builtin(name string) (Protocol, bool) {
+	p, ok := builtinProtocols[name]
+	if !ok {
+		return Protocol{}, false
+	}
+	u := Protocol{Name: name, Inbound: p, Outbound: p}
+	if p.endpoint {
+		u.API = apiGemini
+	}
+	return u, true
+}

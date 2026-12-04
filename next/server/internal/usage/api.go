@@ -79,6 +79,11 @@ type Record struct {
 	// (shapeTrail); null for a request sent once and for a row from before
 	// the trail. Only a detail names the accounts.
 	AttemptTrail json.RawMessage `json:"attempt_trail"`
+	// AnswerSource is who produced the answer the request was served with:
+	// core.AnswerSourcePlugin when the account type's plugin wrote it
+	// (anomalies.answer, CONTRACTS §153), else core.AnswerSourcePassthrough.
+	// Hidden from self-service views like upstream_protocol.
+	AnswerSource string `json:"answer_source,omitempty"`
 	// StandardCost is the cost at the global price (standardCost). The
 	// export reads it.
 	StandardCost decimal.Decimal `json:"-"`
@@ -161,7 +166,8 @@ const recordColumns = `u.id, u.request_id, u.client_request_id, u.created_at, u.
 	u.error_type, u.error_message, u.attempts, u.input_tokens, u.output_tokens, u.cache_read_tokens,
 	u.cache_creation_tokens, u.cache_creation_1h_tokens, u.image_input_tokens, u.image_output_tokens, u.total_cost, u.rate_multiplier, u.billing_status,
 	u.billing_mode, u.matched_tier, u.latency_ms, u.first_token_ms, u.upload_ms, u.sticky_hit, u.client_ip, u.conversion,
-	CASE WHEN u.attempts > 1 THEN u.anomalies->>'` + core.AnomalyAttempts + `' END, ` + standardCost
+	CASE WHEN u.attempts > 1 THEN u.anomalies->>'` + core.AnomalyAttempts + `' END,
+	CASE WHEN jsonb_exists(u.anomalies, '` + core.AnomalyAnswer + `') THEN '` + core.AnswerSourcePlugin + `' ELSE '` + core.AnswerSourcePassthrough + `' END, ` + standardCost
 
 const recordJoins = `LEFT JOIN users us ON us.id = u.user_id
 	LEFT JOIN api_keys k ON k.id = u.api_key_id
@@ -176,7 +182,7 @@ func (r *Record) scanTargets() []any {
 		&r.ErrorMessage, &r.Attempts, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens,
 		&r.CacheCreationTokens, &r.CacheCreation1hTokens, &r.ImageInputTokens, &r.ImageOutputTokens, &r.TotalCost, &r.RateMultiplier, &r.BillingStatus,
 		&r.BillingMode, &r.MatchedTier, &r.LatencyMs, &r.FirstTokenMs, &r.UploadMs, &r.StickyHit, &r.ClientIP, (*store.Bytes)(&r.Conversion),
-		(*store.Bytes)(&r.AttemptTrail), &r.StandardCost}
+		(*store.Bytes)(&r.AttemptTrail), &r.AnswerSource, &r.StandardCost}
 }
 
 // recordQuery selects the records f keeps, newest first.
@@ -204,11 +210,11 @@ func scanRecords(q *gorm.DB) ([]Record, error) {
 }
 
 // hideUpstream removes upstream account details (account, account type,
-// upstream protocol and conversion, the account's model mapping) from
-// self-service views.
+// upstream protocol and conversion, who wrote the answer, the account's
+// model mapping) from self-service views.
 func (r *Record) hideUpstream() {
 	r.hideAccount()
-	r.AccountType, r.UpstreamProtocol, r.UpstreamModel, r.Conversion = "", "", "", nil
+	r.AccountType, r.UpstreamProtocol, r.UpstreamModel, r.Conversion, r.AnswerSource = "", "", "", nil, ""
 	// The error message is shown as recorded, 5xx included: self-service
 	// views hide fields, they never rewrite values (user rule, 2026-11-02;
 	// replaces SEC-L3's 5xx blanking).

@@ -76,6 +76,20 @@
 // Platform that implements UpstreamBuilder and no Executor; Serve refuses a
 // Platform with neither.
 //
+// A platform whose upstream does not answer in the declared protocol of the
+// endpoint is responsible for the answer itself (manifest answer "plugin",
+// capability platform.answer.v1, reported for a Platform that implements
+// Answerer). The host then calls PlatformService.ExecuteStream instead of
+// Execute: the SDK runs BuildUpstream, the host sends the request and feeds
+// the upstream's answer back uninterpreted, and Answer writes the answer in
+// the declared protocol to an AnswerWriter. The first Commit or Write is the
+// commit point; before it Classified or ClassifiedWithAnswer lets the host
+// move to another account. HoldUntilContent delays the commit point of a
+// streamed answer of a built-in protocol to its first content event, so an
+// upstream that answers 200 and then fails in its first event is still
+// failed before it. Which of the two calls the host makes follows from the
+// manifest, never from the code.
+//
 // A plugin sets no size limit: its gRPC server accepts messages up to gRPC's
 // maximum, and the gateway's request body limit is a system setting the
 // host enforces.

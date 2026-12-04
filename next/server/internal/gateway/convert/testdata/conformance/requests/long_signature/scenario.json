@@ -1,0 +1,32 @@
+{
+  "note": "A tool call in the history whose id is 125 characters and whose reasoning signature is 6000: what a client replays after an upstream that issues long ids, and what gts1-wrapped values look like.",
+  "contains": [
+    "Weather in Paris?",
+    "get_weather",
+    "Paris",
+    "18C, cloudy"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "reasoning"
+      ]
+    },
+    {
+      "pair": "openai.chat~*",
+      "want": []
+    }
+  ],
+  "known_gaps": [
+    {
+      "pair": "openai.chat~openai.responses",
+      "check": "validate",
+      "rules": [
+        "call_id_length"
+      ],
+      "reason": "The hand-written chat -> responses converter does not go through the IR, so the rule that shortens call ids (shortCallIDs) does not reach it.",
+      "lifts": "P3b chat -> responses moves into the IR and gets the normalize rules of the responses target"
+    }
+  ]
+}

@@ -93,7 +93,7 @@ func gemEnvAt(t *testing.T, base string) (*env, *fakePlatform) {
 	}}
 	e := newEnv(t, func(e *env) {
 		e.conv = convert.Default()
-		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini"})
+		e.addAccountType("gemini", "apikey", gp, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough})
 		e.accounts.addTyped(testGroup, 21, 99, "gem-21", "gemini", "apikey")
 		e.accounts.addTyped(testGroup, 22, 99, "gem-22", "gemini", "apikey")
 		e.accounts.groups[testGroup] = []int64{21, 22}
@@ -221,18 +221,35 @@ func TestConvertedHeadCutAndErrorEvent(t *testing.T) {
 
 func TestFailedAnswer(t *testing.T) {
 	for _, c := range []struct {
+		format string
 		in     convert.UpstreamError
 		status int
 		body   string
 	}{
-		{convert.UpstreamError{Status: 502, Message: "m", Retryable: true}, 502, `{"error":{"code":502,"message":"m","status":"UNAVAILABLE"}}`},
-		{convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"code":502,"message":"cut","status":"UNAVAILABLE"}}`},
-		{convert.UpstreamError{Status: 400, Type: "INVALID_ARGUMENT", Message: "bad"}, 400, `{"error":{"code":400,"message":"bad","status":"INVALID_ARGUMENT"}}`},
-		{convert.UpstreamError{Type: "api_error", Message: "x"}, 500, `{"error":{"code":500,"message":"x"}}`},
+		{FormatGemini, convert.UpstreamError{Status: 502, Message: "m", Retryable: true}, 502, `{"error":{"code":502,"message":"m","status":"UNAVAILABLE"}}`},
+		{FormatGemini, convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"code":502,"message":"cut","status":"UNAVAILABLE"}}`},
+		{FormatGemini, convert.UpstreamError{Status: 400, Type: "INVALID_ARGUMENT", Message: "bad"}, 400, `{"error":{"code":400,"message":"bad","status":"INVALID_ARGUMENT"}}`},
+		{FormatGemini, convert.UpstreamError{Type: "api_error", Message: "x"}, 500, `{"error":{"code":500,"message":"x"}}`},
+		// The other formats: the upstream's error answer in its own shape.
+		{FormatOpenAI, convert.UpstreamError{Status: 429, Type: "insufficient_quota", Message: "q"}, 429, `{"error":{"code":null,"message":"q","param":null,"type":"insufficient_quota"}}`},
+		{FormatOpenAI, convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"code":null,"message":"cut","param":null,"type":"server_error"}}`},
+		{FormatAnthropic, convert.UpstreamError{Message: "cut", Retryable: true}, 502, `{"error":{"message":"cut","type":"overloaded_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Status: 429, Message: "slow"}, 429, `{"error":{"message":"slow","type":"rate_limit_error"},"type":"error"}`},
+		// An error event carries its type and no status: the type is kept
+		// and names the status the plugin classifies.
+		{FormatAnthropic, convert.UpstreamError{Type: "overloaded_error", Message: "busy"}, 529, `{"error":{"message":"busy","type":"overloaded_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "rate_limit_error", Message: "slow"}, 429, `{"error":{"message":"slow","type":"rate_limit_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "invalid_request_error", Message: "bad"}, 400, `{"error":{"message":"bad","type":"invalid_request_error"},"type":"error"}`},
+		{FormatAnthropic, convert.UpstreamError{Type: "odd_error", Message: "x"}, 500, `{"error":{"message":"x","type":"odd_error"},"type":"error"}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "rate_limit_exceeded", Message: "slow"}, 429, `{"error":{"code":null,"message":"slow","param":null,"type":"rate_limit_exceeded"}}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "invalid_request_error", Message: "bad"}, 400, `{"error":{"code":null,"message":"bad","param":null,"type":"invalid_request_error"}}`},
+		{FormatOpenAI, convert.UpstreamError{Type: "server_error", Message: "x"}, 500, `{"error":{"code":null,"message":"x","param":null,"type":"server_error"}}`},
+		{FormatGemini, convert.UpstreamError{Type: "RESOURCE_EXHAUSTED", Message: "q"}, 429, `{"error":{"code":429,"message":"q","status":"RESOURCE_EXHAUSTED"}}`},
+		{"", convert.UpstreamError{Status: 404, Message: "gone"}, 404, `{"error":{"message":"gone"}}`},
 	} {
-		status, body := failedAnswer(&c.in)
+		status, body := failedAnswer(c.format, &c.in)
 		if status != c.status || string(body) != c.body {
-			t.Errorf("%+v: %d %s", c.in, status, body)
+			t.Errorf("%s %+v: %d %s", c.format, c.in, status, body)
 		}
 	}
 }
@@ -291,12 +308,21 @@ func TestConvertedJSONHoldReadsOnAfterHangUp(t *testing.T) {
 	}
 }
 
-// Only a converting route to Gemini is held, and never on a task
-// submission endpoint: its answer is the task, not content.
+// Every route converting through the IR is held, whatever its upstream; a
+// native route and a transition converter's are not, and no route is on a
+// task submission endpoint: its answer is the task, not content.
 func TestHoldsConvertedHead(t *testing.T) {
 	conv, ok := convert.Default().Resolve("anthropic.messages", "gemini.generate")
 	if !ok {
 		t.Fatal("no anthropic.messages -> gemini.generate converter")
+	}
+	chat, ok := convert.Default().Resolve("anthropic.messages", "openai.chat")
+	if !ok {
+		t.Fatal("no anthropic.messages -> openai.chat converter")
+	}
+	legacy, ok := convert.Default().Resolve("openai.chat", "openai.responses")
+	if !ok {
+		t.Fatal("no openai.chat -> openai.responses converter")
 	}
 	gem := &typeRoute{conv: conv, upstream: "gemini.generate"}
 	submit := manifest.Endpoint{Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionSubmit}}
@@ -306,11 +332,12 @@ func TestHoldsConvertedHead(t *testing.T) {
 		want bool
 	}{
 		"gemini":      {rt: gem, want: true},
+		"chat":        {rt: &typeRoute{conv: chat, upstream: "openai.chat"}, want: true},
 		"native":      {rt: &typeRoute{upstream: "gemini.generate"}},
-		"anthropic":   {rt: &typeRoute{conv: conv, upstream: "anthropic.messages"}},
+		"transition":  {rt: &typeRoute{conv: legacy, upstream: "openai.responses"}},
 		"task submit": {ep: submit, rt: gem},
 	} {
-		if got := (&call{ep: tc.ep}).holdsConvertedHead(tc.rt); got != tc.want {
+		if _, got := (&call{ep: tc.ep}).holdsConvertedHead(tc.rt); got != tc.want {
 			t.Errorf("%s: holds = %v, want %v", name, got, tc.want)
 		}
 	}

@@ -39,7 +39,10 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 	}})
 	gen.accountTypes = types
 	anth := builtinPlatform(t, "anthropic")
-	c := &call{g: &Gateway{conv: convert.NewRegistry(convs...)}, gen: gen, ep: endpointOf(t, anth, protocol),
+	// The transition converters, and the sides of the endpoint platform's
+	// generation protocol (what a local count_tokens estimate parses with).
+	units := append(convert.Legacy(convs...), builtinSides(t, "anthropic.messages", ""))
+	c := &call{g: &Gateway{conv: convert.NewRegistry(units...)}, gen: gen, ep: endpointOf(t, anth, protocol),
 		platform: "anthropic", pf: anth, stream: stream}
 	c.planRoutes()
 	return c
@@ -47,7 +50,7 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 
 func xType(id string, endpoints []string, streamOnly ...string) core.AccountTypeBinding {
 	return core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "t"}, Client: &fakePlatform{},
-		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Endpoints: endpoints, StreamOnly: streamOnly}}}}
+		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Answer: manifest.AnswerPassthrough, Endpoints: endpoints, StreamOnly: streamOnly}}}}
 }
 
 func routeOf(c *call, id string) *typeRoute {
@@ -55,8 +58,8 @@ func routeOf(c *call, id string) *typeRoute {
 }
 
 // The converted route goes to the endpoint the request converts to best:
-// lowest grade, then fewest hops, then declaration order (§5.1).
-func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
+// lowest grade, then declaration order (§5.1).
+func TestConvertedRouteByGradeAndOrder(t *testing.T) {
 	const x = "anthropic.messages"
 	c := routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
 		conv(x, "x.fair", convert.GradeFair), conv(x, "x.good", convert.GradeGood))
@@ -72,17 +75,11 @@ func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
 		t.Fatalf("declaration order: %+v", rt)
 	}
 
-	// A one-hop conversion beats a composition through openai.responses.
-	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
-		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood),
-		conv(x, "x.good", convert.GradeFair))
-	if rt := routeOf(c, "all"); rt == nil || rt.upstream != "x.good" || len(rt.hops) != 2 {
-		t.Fatalf("one hop over two: %+v", rt)
-	}
+	// A conversion never passes through a third protocol: two converters
+	// that meet at openai.responses do not serve the pair of their ends.
 	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("faironly", []string{"fair"})},
 		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood))
-	if rt := routeOf(c, "faironly"); rt == nil || rt.grade != convert.GradeDiscouraged ||
-		!slices.Equal(rt.hops, []string{x, "openai.responses", "x.fair"}) {
+	if rt := routeOf(c, "faironly"); rt != nil {
 		t.Fatalf("composition: %+v", rt)
 	}
 }

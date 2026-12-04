@@ -219,6 +219,14 @@ type PluginPermission struct {
 	Scope     manifest.PermissionScope
 }
 
+// PermissionHolders (owner: authz) lists who holds a permission, for the
+// core's notifications to the administrators of an area.
+type PermissionHolders interface {
+	// HolderEmails lists the e-mail addresses of the active users whose
+	// roles hold permission for every row (superusers included), sorted.
+	HolderEmails(ctx context.Context, permission string) ([]string, error)
+}
+
 // PermissionHolder is one grant of a permission
 // (PermissionCatalog.PermissionHolders): the role and the scope.
 type PermissionHolder struct {

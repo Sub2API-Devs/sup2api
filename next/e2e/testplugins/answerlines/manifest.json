@@ -1,0 +1,45 @@
+{
+  "apiVersion": 1,
+  "key": "answerlines",
+  "name": { "en": "Answer Lines (e2e)", "zh": "Answer Lines（e2e）" },
+  "description": {
+    "en": "Test plugin of the e2e suite: an account type whose upstream answers in lines of JSON, which the plugin turns into OpenAI Chat Completions answers (answer: plugin).",
+    "zh": "e2e 测试插件：上游按行返回 JSON，由插件转成 OpenAI Chat Completions 回答（answer: plugin）。"
+  },
+  "version": "1.0.0",
+  "publisher": "sub2api",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.2.0 <0.3.0",
+  "hostUICompat": "^4.0",
+  "capabilities": [
+    { "id": "platform.adapter.v1" },
+    { "id": "platform.answer.v1" }
+  ],
+  "accountTypes": [
+    {
+      "id": "lines",
+      "label": { "en": "Lines upstream", "zh": "按行上游" },
+      "form": { "mode": "native", "component": "LinesForm" },
+      "upstreamFields": ["base_url"],
+      "sensitiveFields": ["api_key"],
+      "settingsFields": ["base_url"],
+      "defaultModels": ["lines-1"],
+      "platforms": [
+        { "platform": "openai", "answer": "plugin", "endpoints": ["chat_completions"], "passHeaders": [] }
+      ]
+    }
+  ],
+  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 32, "maxOpenFiles": 64 },
+  "ui": { "native": { "entry": "ui/native/entry.js" } },
+  "hostPermissions": [
+    {
+      "id": "ui.native",
+      "reason": { "en": "The account form of the lines account type", "zh": "lines 账号类型的账号表单" }
+    },
+    {
+      "id": "platform.register",
+      "reason": { "en": "Register the lines account type of the openai platform", "zh": "注册 openai 平台的 lines 账号类型" }
+    }
+  ]
+}

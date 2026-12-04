@@ -1,0 +1,40 @@
+[
+  {
+    "start": {
+      "id": "Ws0QacGWJdiVz7IPuv6E8Qo",
+      "model": "gemini-2.5-flash"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "candidates[0].content.parts[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "The lighthouse stood alone on the"
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "usage": {
+      "inputTokens": "10",
+      "outputTokens": "8"
+    },
+    "seq": "5"
+  },
+  {
+    "finish": {
+      "reason": "REASON_LENGTH",
+      "raw": "MAX_TOKENS"
+    },
+    "seq": "6"
+  }
+]

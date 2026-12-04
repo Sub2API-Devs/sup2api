@@ -58,6 +58,15 @@ export const pluginPlatforms: Array<MockPlatform & { enabled: boolean }> = [
     endpoints: [ep('POST', '/v1/video/generations', 'myvideo.generate'), ep('GET', '/v1/video/generations/:id', 'myvideo.status', 'free')]
   },
   {
+    // The platform of a converter plugin: no account type declares it, accounts of other types open it through its converter (mock/protocols.ts).
+    id: 'acme',
+    label: { en: 'Acme', zh: 'Acme' },
+    builtin: false,
+    plugin_key: '_acme__codec',
+    enabled: true,
+    endpoints: [ep('POST', '/acme/v1/chat', 'acme.chat')]
+  },
+  {
     // foo_platform is awaiting consent: its platform does not exist yet.
     id: 'foo',
     label: { en: 'Foo', zh: 'Foo' },

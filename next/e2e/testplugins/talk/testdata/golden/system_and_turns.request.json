@@ -1,0 +1,18 @@
+{
+  "model": "upstream-model",
+  "system": "Answer in one sentence.",
+  "turns": [
+    {
+      "say": "My name is Ada.",
+      "who": "user"
+    },
+    {
+      "say": "Hello Ada.",
+      "who": "bot"
+    },
+    {
+      "say": "What is my name?",
+      "who": "user"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "model": "upstream-model",
+  "turns": [
+    {
+      "say": "Say hello.",
+      "who": "user"
+    }
+  ]
+}

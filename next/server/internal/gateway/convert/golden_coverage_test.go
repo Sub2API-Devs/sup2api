@@ -49,9 +49,18 @@ var goldenImagesRequired = []struct {
 // imagePair reports an image pair (imagesResponses).
 func imagePair(p PairInfo) bool { return p.From == protocolImages || p.From == protocolImagesEdit }
 
+// goldenNormalized are the samples of the normalize rules (normalize.go),
+// required of every pair that goes through the IR: the request side of a
+// conversation an upstream would reject as the client sent it.
+var goldenNormalized = []string{"req_orphan_result", "req_unanswered_call", "req_prefill"}
+
+// throughIR reports a converter assembled from the sides of two protocols,
+// not a hand-written one.
+func throughIR(c Converter) bool { _, ok := c.(*pairConverter); return ok }
+
 // goldenSpecs lists the required samples of a pair: pairs to Anthropic
-// also need max_tokens_default and thinking_tool_loop, compositions
-// compose_equals_chain.
+// also need max_tokens_default and thinking_tool_loop, pairs through the IR
+// the samples of the normalize rules.
 func goldenSpecs(p PairInfo) map[string]string {
 	out := map[string]string{}
 	required := goldenRequired
@@ -64,8 +73,10 @@ func goldenSpecs(p PairInfo) map[string]string {
 	if p.To == "anthropic.messages" {
 		out["max_tokens_default"], out["thinking_tool_loop"] = "", ""
 	}
-	if len(p.Hops) == 3 {
-		out["compose_equals_chain"] = "both"
+	if c, _ := Default().Resolve(p.From, p.To); throughIR(c) {
+		for _, name := range goldenNormalized {
+			out[name] = ""
+		}
 	}
 	return out
 }

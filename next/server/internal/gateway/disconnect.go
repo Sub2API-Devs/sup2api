@@ -66,6 +66,9 @@ func (c *call) loadDisconnectPolicy(ctx context.Context) string {
 type upstreamDrain struct {
 	cancel context.CancelCauseFunc
 	keep   bool // the answer may be read on after the client left
+	// kept, when set, is told that the client left an answer that is read
+	// on; it runs under mu and must not block.
+	kept   func()
 	unhook []func() bool
 
 	mu        sync.Mutex
@@ -79,8 +82,8 @@ type upstreamDrain struct {
 
 // watchClient ties the upstream exchange behind cancel to the client context
 // ctx. keep says whether this attempt may be read on after the client left.
-func (c *call) watchClient(ctx context.Context, cancel context.CancelCauseFunc, keep bool) *upstreamDrain {
-	d := &upstreamDrain{cancel: cancel, keep: keep && c.disconnectPolicy(ctx) == core.DisconnectContinue}
+func (c *call) watchClient(ctx context.Context, cancel context.CancelCauseFunc, keep bool, kept func()) *upstreamDrain {
+	d := &upstreamDrain{cancel: cancel, keep: keep && c.disconnectPolicy(ctx) == core.DisconnectContinue, kept: kept}
 	d.unhook = append(d.unhook, context.AfterFunc(ctx, d.clientLeft))
 	if d.keep {
 		d.unhook = append(d.unhook, context.AfterFunc(c.g.readsAbandoned, func() { cancel(errServerClosing) }))
@@ -105,6 +108,10 @@ func (d *upstreamDrain) leave() {
 	d.left = true
 	if !d.armed || d.delivered {
 		d.cancel(context.Canceled)
+		return
+	}
+	if d.kept != nil {
+		d.kept()
 	}
 }
 

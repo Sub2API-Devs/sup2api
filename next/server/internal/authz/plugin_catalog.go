@@ -532,6 +532,20 @@ func holderRows(db *gorm.DB, keys []string) *gorm.DB {
 		Joins("JOIN roles r ON r.key = g.role AND NOT r.superuser").Where("g.action = ANY(?)", store.Strings(keys)).Order("1, 2, 3")
 }
 
+// HolderEmails implements core.PermissionHolders: the e-mail addresses of
+// the active users whose roles hold permission for every row (superusers
+// included), sorted.
+func (s *Service) HolderEmails(ctx context.Context, permission string) ([]string, error) {
+	out := []string{}
+	err := holderEmails(store.G(ctx, s.db.Gorm), permission).Pluck("email", &out).Error
+	return out, err
+}
+
+// holderEmails are the users HolderEmails lists.
+func holderEmails(db *gorm.DB, permission string) *gorm.DB {
+	return db.Model(&model.User{}).Where("id IN (?) AND status = 'active' AND deleted_at IS NULL", casbinrule.HoldersOf(db, permission)).Order("email")
+}
+
 // SetPluginActive implements core.PermissionCatalog.
 func (s *Service) SetPluginActive(ctx context.Context, tx *gorm.DB, pluginKey string, active bool) error {
 	v, err := s.bumpPolicy(ctx, tx)
