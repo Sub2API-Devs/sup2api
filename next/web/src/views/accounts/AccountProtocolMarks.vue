@@ -1,46 +1,37 @@
 <script setup lang="ts">
 // The platforms an account serves, under its name in the list
 // (DESIGN-2026-11-17-PROTOCOL-BINDING §5.2): the platforms of its type by the
-// protocols the account opens ("partial n/m" when it closes some), then the
-// platforms reached through a conversion, marked: by an extra protocol the
-// account ticked (§UB.1.6) or for the models of a rule. Hovering a mark lists
-// the protocols, and the models of a conversion. A ticked protocol no
-// converter serves now shows as a warning beside the marks.
+// declared protocols the account opens ("partial n/m" when it closes some),
+// then the platforms reached through a conversion, marked: by an extra
+// protocol of the account (every model) or by the rule of some models.
+// Hovering a mark lists the protocols, and the models of a conversion. A
+// ticked protocol no converter serves now shows as a warning beside the marks.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account, AccountType } from '@/api/types'
 import PlatformIcon from '@/components/platform/PlatformIcon.vue'
 import ProblemIcon from '@/components/ProblemIcon.vue'
-import { accountMarks, staleExtras, type AccountMark } from './protocols/extraProtocols'
-import type { ProtocolColumn } from './protocols/protocolBinding'
+import { staleExtrasOf } from './protocols/extraProtocols'
+import { platformMarks, type PlatformMark } from './protocols/protocolBinding'
 import { useProtocolLabels } from './protocols/protocolLabels'
 
-const props = defineProps<{ account: Partial<Pick<Account, 'models' | 'protocols' | 'extra_protocols' | 'model_protocols'>>; accountType?: AccountType }>()
+const props = defineProps<{ account: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'>; accountType?: AccountType }>()
 const { t } = useI18n()
 const labels = useProtocolLabels()
 
-const marks = computed(() => (props.accountType ? accountMarks(props.account, props.accountType) : []))
-const stale = computed(() => (props.accountType ? staleExtras([props.account], props.accountType) : []))
-const partial = (m: AccountMark) => !m.converted && m.columns.length < m.total
+const marks = computed(() => (props.accountType ? platformMarks(props.account, props.accountType) : []))
+const stale = computed(() => (props.accountType ? staleExtrasOf([props.account], props.accountType) : []))
+const partial = (m: PlatformMark) => !m.converted && m.columns.length < m.total
 const sep = computed(() => t('common.listSeparator'))
-const ownName = (c: ProtocolColumn) => (c.via === 'adapted' ? t('accounts.protocols.marks.adapted', { name: labels.protocolName(c.key) }) : labels.protocolName(c.key))
+const names = (m: PlatformMark) => m.columns.map(c => labels.protocolName(c.key)).join(sep.value)
 
-/** A converted platform: the extra protocols open on it, then the protocols rules turn on with their models. */
-function conversionDetail(m: AccountMark, platform: string): string {
-  const extras = m.extras.map(s => t(`accounts.protocols.marks.${s.overridden ? 'extraMost' : 'extraAll'}`, { name: labels.protocolName(s.protocol, s.option?.label), n: s.overridden }))
-  const lines = [
-    extras.length && t('accounts.protocols.marks.extra', { platform, protocols: extras.join(sep.value) }),
-    m.columns.length && t('accounts.protocols.marks.conversion', { platform, protocols: m.columns.map(c => labels.protocolName(c.key)).join(sep.value), n: m.models.length, models: m.models.map(labels.modelName).join(sep.value) })
-  ]
-  return lines.filter(Boolean).join('\n')
-}
-
-function detail(m: AccountMark): string {
+function detail(m: PlatformMark): string {
   const platform = labels.platformLabel(m.platform)
-  if (m.converted) return conversionDetail(m, platform)
+  if (m.converted && m.all) return t('accounts.protocols.marks.conversionAll', { platform, protocols: names(m) })
+  if (m.converted) return t('accounts.protocols.marks.conversion', { platform, protocols: names(m), n: m.models.length, models: m.models.map(labels.modelName).join(sep.value) })
   if (!m.total) return platform
   if (!m.columns.length) return t('accounts.protocols.marks.ownNone', { platform })
-  return t(partial(m) ? 'accounts.protocols.marks.own' : 'accounts.protocols.marks.ownAll', { platform, protocols: m.columns.map(ownName).join(sep.value) })
+  return t(partial(m) ? 'accounts.protocols.marks.own' : 'accounts.protocols.marks.ownAll', { platform, protocols: names(m) })
 }
 </script>
 

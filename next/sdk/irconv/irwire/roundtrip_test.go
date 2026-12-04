@@ -322,14 +322,14 @@ func fullStream() []canon.Delta {
 		{Op: canon.DeltaBlockStart, Index: 0, Block: &canon.Block{Kind: canon.BlockReasoning, Src: "content[0]"}},
 		{Op: canon.DeltaReasoning, Index: 0, Text: "Thinking about "},
 		{Op: canon.DeltaReasoning, Index: 0, Text: "cats."},
-		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMQ==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}},
+		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMQ==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, GTS1: "gts1.token-1"},
 		{Op: canon.DeltaSealed, Index: 0, Sealed: json.RawMessage(`{"type":"reasoning","encrypted_content":"eA=="}`), SealedBy: canon.PlatformOpenAI},
 		{Op: canon.DeltaBlockStop, Index: 0},
 		{Op: canon.DeltaBlockStart, Index: 1, Block: &canon.Block{Kind: canon.BlockText, Src: "content[1]"}},
 		{Op: canon.DeltaText, Index: 1, Text: "Cats purr [1]."},
 		{Op: canon.DeltaCitation, Index: 1, Cite: &canon.Citation{URL: "https://example.com/cats", Title: "Cats", Start: 10, End: 13}},
 		{Op: canon.DeltaBlockStop, Index: 1},
-		{Op: canon.DeltaBlockStart, Index: 2, Block: &canon.Block{Kind: canon.BlockToolCall, ToolID: "call_1", ToolName: "get_weather", ToolKind: canon.ToolFunction, Signature: "c2lnMg==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, Src: "content[2]"}},
+		{Op: canon.DeltaBlockStart, Index: 2, Block: &canon.Block{Kind: canon.BlockToolCall, ToolID: "call_1", ToolName: "get_weather", ToolKind: canon.ToolFunction, Signature: "c2lnMg==", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, GTS1: "call_1.gts1.token-2", Src: "content[2]"}},
 		{Op: canon.DeltaArgs, Index: 2, Text: `{"city":`},
 		{Op: canon.DeltaArgs, Index: 2, Text: `"Paris"}`},
 		{Op: canon.DeltaBlockStop, Index: 2},
@@ -343,7 +343,7 @@ func fullStream() []canon.Delta {
 		{Op: canon.DeltaBlockStop, Index: 5},
 		{Op: canon.DeltaBlockStart, Index: 6, Block: &canon.Block{Kind: canon.BlockOpaque, Raw: json.RawMessage(`{"type":"server_tool_use","id":"srv_1"}`), Src: "content[6]"}},
 		{Op: canon.DeltaBlockStop, Index: 6},
-		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMy1sYXRl", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}},
+		{Op: canon.DeltaReasoningState, Index: 0, Text: "c2lnMy1sYXRl", SignedBy: canon.Signer{Family: "gemini", Binding: "acct-7"}, GTS1: "gts1.token-3"},
 		{Op: canon.DeltaUsage, Usage: &canon.Usage{Set: true, Input: 120, CacheRead: 40, CacheWrite5m: 10, CacheWrite1h: 5, Output: 60, Reasoning: 20}},
 		{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: canon.FinishToolUse, Anthropic: "tool_use", Raw: "STOP", StopSequence: "END"}},
 	}
@@ -387,6 +387,9 @@ func TestRoundTripStream(t *testing.T) {
 	// The signers are the upstream's family and the account's binding; an
 	// image's bytes travel as bytes.
 	require.True(t, proto.Equal(&irv1.Signer{Family: "gemini", Binding: "acct-7"}, evs[5].GetSignature().GetSignedBy()))
+	// The token the core made for a signature travels with it.
+	require.Equal(t, "gts1.token-1", evs[5].GetSignature().GetClientToken())
+	require.Equal(t, "call_1.gts1.token-2", evs[12].GetBlockStart().GetClientToken())
 	var image *irv1.ImageData
 	for _, ev := range evs {
 		if ev.GetImageData() != nil {
@@ -414,7 +417,7 @@ func fold(t *testing.T, ds []canon.Delta) *canon.Msg {
 		case canon.DeltaArgs:
 			m.Blocks[d.Index].Args += d.Text
 		case canon.DeltaReasoningState:
-			m.Blocks[d.Index].Signature, m.Blocks[d.Index].SignedBy = d.Text, d.SignedBy
+			m.Blocks[d.Index].Signature, m.Blocks[d.Index].SignedBy, m.Blocks[d.Index].GTS1 = d.Text, d.SignedBy, d.GTS1
 		case canon.DeltaSealed:
 			m.Blocks[d.Index].Sealed, m.Blocks[d.Index].SealedBy = d.Sealed, d.SealedBy
 		case canon.DeltaCitation:

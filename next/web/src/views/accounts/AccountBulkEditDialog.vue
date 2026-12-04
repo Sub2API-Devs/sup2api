@@ -28,7 +28,7 @@ import { todayQuery } from './accountUsage'
 import { buildBulkPatch, BULK_LIMITS, type BulkFields, type ListMode, type NumberField } from './bulkEdit'
 import { typeKey } from './accountTypes'
 import ExtraProtocolChoices from './protocols/ExtraProtocolChoices.vue'
-import { staleExtras } from './protocols/extraProtocols'
+import { staleExtrasOf } from './protocols/extraProtocols'
 import ModelProtocolList from './protocols/ModelProtocolList.vue'
 import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
 import ProtocolIssues from './protocols/ProtocolIssues.vue'
@@ -79,7 +79,7 @@ const protocolIssues = computed(() => {
   return bindingIssues(own, protocolEdit.rules.value, protocolEdit.columns.value).filter((i) => i.code !== 'no_protocol' || on.protocols)
 })
 /** Ticked protocols no conversion serves now: nothing can add them, so they are offered only to be removed. */
-const staleChoices = computed(() => (values.extrasMode === 'remove' ? staleExtras(props.accounts, sharedType.value) : []))
+const staleChoices = computed(() => (values.extrasMode === 'remove' ? staleExtrasOf(props.accounts, sharedType.value) : []))
 /** The picked protocols the current way of changing offers. */
 const pickedExtras = computed(() => {
   const offered = [...(sharedType.value?.selectable_protocols ?? []).map((s) => s.protocol), ...staleChoices.value]
@@ -92,7 +92,9 @@ const protocolsInvalid = computed(() => protocolIssues.value.some((i) => i.level
 watch(() => props.open, (open) => {
   if (!open) return
   Object.assign(values, initialValues())
-  protocolEdit.setSaved(null)
+  // As a saved account without the fields, not as a new one: the plugin's suggested extra protocols are the
+  // new-account form's alone, and would be the default of every rule added here.
+  protocolEdit.setSaved({})
   Object.keys(on).forEach((k) => (on[k as keyof typeof on] = false))
   failures.value = []
 })

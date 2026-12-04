@@ -124,10 +124,10 @@ describe('plugin detail view', () => {
   })
 
   it('names the first core of the plugin protocol when the nodes refuse the plugin', async () => {
-    const refusal = { code: 'outdated_contract', version: '0.1.0', host_version: '0.9.4', protocol_version: 2, first_core_version: '0.9.0', message: 'runtime text' }
+    const refusal = { code: 'outdated_contract', version: '0.1.0', host_version: '0.9.4', protocol_version: 3, first_core_version: '0.9.0', message: 'runtime text' }
     const { w } = await render('', { refusal })
     expect(w.get('[data-testid="plugin-refusal"]').text()).toBe(
-      'Plugin guard@0.1.0 was built for an older plugin protocol and cannot be loaded by this core (0.9.4, plugin protocol 2). Install a version built for core 0.9.0 or later.'
+      'Plugin guard@0.1.0 was built for an older plugin protocol and cannot be loaded by this core (0.9.4, plugin protocol 3). Install a version built for core 0.9.0 or later.'
     )
   })
 

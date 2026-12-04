@@ -73,7 +73,7 @@ export const codexAccountTypes = (['codex_device', 'codex_oauth'] as const).map(
     form: { mode: d.form?.mode || 'native', component: d.form?.component || 'CodexAuthForm' },
     sensitive_fields: d.sensitiveFields || ['access_token', 'refresh_token', 'id_token'],
     supports: ['openai'],
-    // Codex speaks Responses only: chat requests are adapted to it (CONTRACTS §83.3).
+    // Codex declares Responses only: chat requests are converted to it (CONTRACTS §83.3).
     subset: ['openai.responses']
   }
 })

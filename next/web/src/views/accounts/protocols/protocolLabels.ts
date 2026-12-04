@@ -15,7 +15,8 @@ const served = reactive(new Map<string, LText>())
 
 /** Keeps the labels of protocols a response carries (GET /account-types selectable_protocols, GET /protocols), for callers that only hold ids. */
 export function learnProtocolLabels(items: ReadonlyArray<{ protocol: string; label?: LText | null }> | undefined) {
-  for (const { protocol, label } of items ?? []) if (label) served.set(protocol, label)
+  // A label without a text names nothing: the console's own name stays.
+  for (const { protocol, label } of items ?? []) if (label && Object.values(label).some(Boolean)) served.set(protocol, label)
 }
 
 export function useProtocolLabels() {
@@ -29,7 +30,7 @@ export function useProtocolLabels() {
   /** Name of a column; a conversion is named with its platform ("Anthropic Messages"), which the server's label already has. */
   const columnName = (c: ProtocolColumn) => (c.via === 'converted' && !served.has(c.key) ? `${platforms.label(c.platform)} ${protocolName(c.key)}` : protocolName(c.key))
   /** The protocol a request on the column is sent upstream as. */
-  const targetName = (c: ProtocolColumn) => (c.hops?.length ? protocolName(c.hops[c.hops.length - 1]) : '')
+  const targetName = (c: ProtocolColumn) => (c.target ? protocolName(c.target) : '')
   /** A model id, or "other models" for the catch-all entry. */
   const modelName = (m: string) => (m === REST ? t('accounts.protocols.rules.rest') : m)
   /** Platforms named together ("Anthropic / OpenAI"); `label` names one the catalog lacks. */

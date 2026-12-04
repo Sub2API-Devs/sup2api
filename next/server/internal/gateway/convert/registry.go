@@ -40,6 +40,17 @@ type Registry struct {
 
 var _ core.ProtocolConverters = (*Registry)(nil)
 
+// Source gives the registry in effect: a *Registry itself, which never
+// changes, or whoever binds the plugins' converters and the administrators'
+// choices again as they change.
+type Source interface {
+	// Registry is never nil.
+	Registry() *Registry
+}
+
+// Registry implements Source: r itself.
+func (r *Registry) Registry() *Registry { return r }
+
 // ErrDuplicate is returned when a side of a protocol, or the transition
 // converter of a pair, is given twice.
 var ErrDuplicate = errors.New("convert: converter already registered")

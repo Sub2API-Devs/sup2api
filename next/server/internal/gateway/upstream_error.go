@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"math"
@@ -80,7 +81,7 @@ func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *up
 		c.rec.ErrorMessage = truncateUTF8(e.Message, 1000)
 	}
 	if rt.rendersErrors(c.format) {
-		renderUpstreamError(e, c.format, upstreamErrorOf(rt.conv, status, body.prefix))
+		renderUpstreamError(e, c.format, upstreamErrorOf(c.replyContext(), rt.conv, status, body.prefix))
 		return
 	}
 	e.RawResponse = true
@@ -98,9 +99,9 @@ func (rt *typeRoute) rendersErrors(format string) bool {
 // Reader of the route's upstream protocol when the conversion goes through
 // the IR (a plugin's reader knows its protocol's error body), else as the
 // error bodies the core knows (convert.ErrorAnswer).
-func upstreamErrorOf(conv convert.Converter, status int, raw []byte) *convert.UpstreamError {
+func upstreamErrorOf(ctx context.Context, conv convert.Converter, status int, raw []byte) *convert.UpstreamError {
 	if rep, ok := conv.(convert.Replier); ok {
-		if t, err := newIRReply(rep, false, status); err == nil {
+		if t, err := newIRReply(ctx, rep, false, status); err == nil {
 			if _, err := t.read(raw); err == nil && t.failure != nil {
 				return t.failure
 			}

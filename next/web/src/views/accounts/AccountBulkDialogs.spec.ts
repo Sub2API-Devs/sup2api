@@ -12,7 +12,7 @@ import AccountBulkDeleteDialog from './AccountBulkDeleteDialog.vue'
 import ModelTagSelect from '@/components/models/ModelTagSelect.vue'
 import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
 import ExtraProtocolChoices from './protocols/ExtraProtocolChoices.vue'
-import { ep, openai, selectable, type } from './protocols/fixtures'
+import { codex, ep, openai, selectable, type } from './protocols/fixtures'
 
 const mocks = vi.hoisted(() => ({ patch: vi.fn(), del: vi.fn(), toast: vi.fn() }))
 // The group and proxy pickers look entities up; nothing answers here.
@@ -296,10 +296,23 @@ describe('bulk account dialogs', () => {
     expect(w.get('[data-testid="bulk-edit-apply"]').attributes('disabled')).toBeUndefined()
     await w.setProps({ open: false })
     await w.setProps({ open: true })
-    expect(editor.binding()).toEqual({ protocols: null, model_protocols: [] })
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
     const ticked = (field: string) => (w.get(`[data-testid="bulk-field-${field}"] input[type="checkbox"]`).element as HTMLInputElement).checked
     expect([ticked('protocols'), ticked('model_protocols')]).toEqual([false, false])
     expect(w.get('[data-testid="bulk-edit-apply"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('starts without the extra protocols the plugin suggests for a new account: a rule added here defaults to the declared protocols', async () => {
+    const w = mount(AccountBulkEditDialog, { props: { open: false, accounts: [acc(1), acc(2)], typeOf: () => codex }, global: { plugins: [i18n], stubs: { SModal } } })
+    await w.setProps({ open: true })
+    const editor = w.getComponent(OwnProtocolsField).props('editor')
+    expect(codex.suggested_protocols).toEqual(['openai.chat'])
+    expect([editor.extra.value, editor.prefilled.value, editor.defaults.value]).toEqual([[], 0, ['openai.responses']])
+    w.get('[data-testid="bulk-field-model_protocols"] [data-testid="protocol-entry-add"]').getComponent(ModelTagSelect).vm.$emit('update:modelValue', ['gpt-5.6'])
+    await flushPromises()
+    expect(editor.binding().model_protocols).toEqual([{ models: ['gpt-5.6'], protocols: ['openai.responses'] }])
+    // Nothing is ticked in the extra protocols field either.
+    expect(w.get('[data-testid="bulk-field-extras"]').findAll('input[type="checkbox"]').filter((c) => (c.element as HTMLInputElement).checked)).toHaveLength(0)
   })
 
   it('deletes every selected account', async () => {
