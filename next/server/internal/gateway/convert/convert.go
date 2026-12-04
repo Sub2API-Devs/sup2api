@@ -280,6 +280,19 @@ func Losses(c any) []Loss {
 	return nil
 }
 
+// WriteAll writes the last events of a reply and ends it: what the Write
+// gave, then what the Close gave. A writer of one body may give it at
+// either step (a plugin's writes it with the finish), so neither is
+// dropped. Bytes Close returns with an error are kept, as Close asks.
+func WriteAll(w Writer, ds []Delta) ([]byte, error) {
+	out, err := w.Write(ds)
+	if err != nil {
+		return nil, err
+	}
+	end, err := w.Close()
+	return append(out, end...), err
+}
+
 // Hops returns the protocols a converter passes through, client first:
 // its two, a conversion has no protocol in between.
 func Hops(c Converter) []string { return []string{c.From(), c.To()} }

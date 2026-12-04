@@ -228,10 +228,26 @@ func (w *responsesWriter) finish(m *Msg) []Event {
 func (w *responsesWriter) fail(e *UpstreamError) []Event {
 	w.header(&w.b.m)
 	o := responsesObject(&w.b.m, "failed")
+	if i := w.b.open; i >= 0 {
+		// The block the failure cut is no completed item (the stream
+		// never said output_item.done for it): its item is incomplete.
+		responsesMarkIncomplete(o, itemID(&w.b.m, i, &w.b.m.Blocks[i]))
+	}
 	code := e.Type
 	if code == "" {
 		code = "server_error"
 	}
 	o["error"] = jmap{"code": code, "message": e.Message}
 	return []Event{w.ev("response.failed", jmap{"response": o})}
+}
+
+// responsesMarkIncomplete gives the output item id of the response object o
+// the status incomplete, when the item has a status (a reasoning item has
+// none).
+func responsesMarkIncomplete(o jmap, id string) {
+	for _, it := range o["output"].([]any) {
+		if item := it.(jmap); item["id"] == id && item["status"] != nil {
+			item["status"] = "incomplete"
+		}
+	}
 }
