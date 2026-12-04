@@ -26,6 +26,7 @@ package convert
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
@@ -150,6 +151,16 @@ type Options struct {
 	UpstreamModel string
 	// Stream reports whether the client asked for a stream.
 	Stream bool
+	// Headers are the client's request headers, and ClientEndpoint and
+	// UpstreamEndpoint the ids of the endpoint the request came to and of
+	// the one it goes to: what a plugin's converter is told (it sees the
+	// headers its manifest lists, passHeaders).
+	Headers                          http.Header
+	ClientEndpoint, UpstreamEndpoint string
+	// ConversionOptions are the options the account type sets for the
+	// client's protocol (manifest conversionOptions), for a plugin's
+	// outbound side.
+	ConversionOptions map[string]string
 	// Fetch downloads media URLs; with nil, media that needs a download is
 	// left out (a loss).
 	Fetch MediaFetcher

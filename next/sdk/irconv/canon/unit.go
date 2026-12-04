@@ -66,6 +66,10 @@ type BuildOptions struct {
 	// NoSignatureReplay replays no signature: the retry after Gemini
 	// rejected one. Replies still carry the new ones.
 	NoSignatureReplay bool
+	// Options are the conversion options the account type sets for the
+	// client's protocol (manifest conversionOptions). The built-in
+	// protocols read none; a plugin's converter is handed them.
+	Options map[string]string
 	// Fetch downloads media URLs; with nil, media that needs a download is
 	// left out (a loss).
 	Fetch MediaFetcher
@@ -86,6 +90,9 @@ type Built struct {
 	binding     string
 }
 
+// Binding is the signature binding of the account b was built for.
+func (b *Built) Binding() string { return b.binding }
+
 // SignedBy returns b as built for the account of another signature
 // binding: the reply's signatures are issued under it.
 func (b *Built) SignedBy(binding string) *Built {
@@ -99,6 +106,10 @@ func (b *Built) SignedBy(binding string) *Built {
 
 // ReadOpen opens the reply to one upstream request.
 type ReadOpen struct {
+	// Ctx is the context of the request the reply answers, for a reader
+	// that calls out (a plugin's converter): it ends the reader's work when
+	// it ends. The built-in readers do not look at it; nil is no context.
+	Ctx context.Context
 	// Stream: the reply is an event stream, else one JSON body.
 	Stream bool
 	// Status is the HTTP status of an error answer (not 2xx), else 0: the
@@ -121,6 +132,8 @@ type Verbatim interface {
 
 // WriteOpen opens the reply to one client request.
 type WriteOpen struct {
+	// Ctx is the context of the request, as in ReadOpen.
+	Ctx context.Context
 	// Stream: the client asked for an event stream, else one JSON body.
 	Stream bool
 	// Request is the client's request, as its Inbound parsed it.

@@ -23,6 +23,7 @@ type pairConverter struct {
 	out      Outbound
 
 	// Set on the bound converter returned by Prepare.
+	ctx      context.Context // of the request: a plugin's side works under it
 	req      *Request
 	built    *Built
 	reqLost  []Loss
@@ -41,7 +42,7 @@ func (p *pairConverter) Prepare(body []byte, opt Options) (Converter, []byte, er
 		return nil, nil, err
 	}
 	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
-		req: req, built: built, reqLost: lost}, built.Body, nil
+		ctx: opt.Ctx, req: req, built: built, reqLost: lost}, built.Body, nil
 }
 
 // request takes a client request through the two sides; the losses are
@@ -51,11 +52,13 @@ func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []L
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, parsed, err := p.in.Parse(ctx, ParseInput{Body: body, PathParams: map[string]string{canon.ParamModel: opt.Model}, Signature: Signatures})
+	req, parsed, err := p.in.Parse(ctx, ParseInput{Body: body, EndpointID: opt.ClientEndpoint, Headers: opt.Headers,
+		PathParams: map[string]string{canon.ParamModel: opt.Model}, Signature: Signatures})
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	built, err := p.out.Build(ctx, req, BuildOptions{
+		EndpointID: opt.UpstreamEndpoint, Options: opt.ConversionOptions,
 		UpstreamModel: opt.UpstreamModel, SignatureBinding: opt.SignatureBinding, NoSignatureReplay: opt.NoSignatureReplay,
 		Fetch: opt.Fetch, ClaudeDefaultMaxTokens: opt.ClaudeDefaultMaxTokens,
 	})
@@ -70,11 +73,11 @@ func (p *pairConverter) Reply(stream bool, status int) (Reader, Writer, error) {
 	if p.built == nil {
 		return nil, nil, errUnbound
 	}
-	r, err := p.out.NewReader(ReadOpen{Stream: stream, Status: status, Built: p.built})
+	r, err := p.out.NewReader(ReadOpen{Ctx: p.ctx, Stream: stream, Status: status, Built: p.built})
 	if err != nil {
 		return nil, nil, err
 	}
-	w, err := p.in.NewWriter(WriteOpen{Stream: stream, Request: p.req, Signature: Signatures})
+	w, err := p.in.NewWriter(WriteOpen{Ctx: p.ctx, Stream: stream, Request: p.req, Signature: Signatures})
 	return r, w, err
 }
 
