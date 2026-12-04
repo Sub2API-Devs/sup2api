@@ -9,7 +9,7 @@ import type { ConverterChoiceOption, ConverterWarning, ReviewConverter } from '@
 import { asArray } from '../pluginUtil'
 import { CORE_PROVIDER, choiceKey, converterKind } from './converterChoices'
 
-const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption>; warnings?: ConverterWarning[] }>()
+const props = defineProps<{ converters: ReviewConverter[]; pluginKey: string; choices: Record<string, ConverterChoiceOption>; warnings?: ConverterWarning[]; unsaved?: boolean }>()
 const emit = defineEmits<{ choose: [key: string, choice: ConverterChoiceOption] }>()
 const { t } = useI18n()
 
@@ -61,6 +61,7 @@ const choose = (c: ReviewConverter, v: unknown) => emit('choose', choiceKey(c), 
         </p>
       </template>
     </div>
+    <SAlert v-if="unsaved && converters.some((c) => kindOf(c) === 'choose')" tone="warning" dense class="mt-3" data-testid="converter-unsaved">{{ t('pluginInstall.converters.unsaved') }}</SAlert>
     <SHint size="xs" class="mt-3">{{ t('pluginInstall.converters.later') }}</SHint>
   </SCard>
 </template>

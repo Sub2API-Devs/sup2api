@@ -13,7 +13,8 @@ import { usePlatforms } from '@/composables/platforms'
 import { accountTypesOf, asArray } from '../pluginUtil'
 import RiskDot from '../parts/RiskDot.vue'
 
-const props = defineProps<{ review: PluginReview; risks: ReviewRisk[]; askAck: boolean; modelValue: boolean }>()
+/** lacksPermission: the console permission approving these risks takes and the caller lacks; '' when they have it. */
+const props = defineProps<{ review: PluginReview; risks: ReviewRisk[]; askAck: boolean; modelValue: boolean; lacksPermission?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [v: boolean] }>()
 const { t } = useI18n()
 const catalog = usePlatforms()
@@ -34,9 +35,18 @@ const DETAILS: Record<string, () => { list: string; hint: string }> = {
   converter: () => ({ list: t('pluginInstall.answer.protocols', { list: protocols.value.join(sep.value) }), hint: t('pluginInstall.answer.converterHint') })
 }
 const TITLES: Record<string, string> = { answer_plugin: 'pluginInstall.answer.plugin', converter: 'pluginInstall.answer.converter' }
+/** A level the console does not know is shown as the gravest. */
+const LEVELS = ['high', 'medium', 'low'] as const
+type Level = (typeof LEVELS)[number]
+const levelOf = (r: ReviewRisk): Level => LEVELS.find((l) => l === r.level) ?? 'high'
 /** The card is as grave as the gravest risk it lists. */
-const level = computed(() => (['high', 'medium', 'low'] as const).find((l) => props.risks.some((r) => r.level === l)) ?? 'low')
+const level = computed(() => LEVELS.find((l) => props.risks.some((r) => levelOf(r) === l)) ?? 'high')
 const TONES = { high: 'danger', medium: 'warning', low: 'success' } as const
+const GROUNDS: Record<Level, string> = {
+  high: 'bg-danger-50 dark:bg-danger-900/20',
+  medium: 'bg-warning-50 dark:bg-warning-900/20',
+  low: 'bg-gray-50 dark:bg-gray-800/40'
+}
 const titleOf = (r: ReviewRisk) => (TITLES[r.code] ? t(TITLES[r.code]) : r.message)
 </script>
 
@@ -49,9 +59,9 @@ const titleOf = (r: ReviewRisk) => (TITLES[r.code] ? t(TITLES[r.code]) : r.messa
       </h3>
     </template>
     <ul class="space-y-1.5">
-      <li v-for="r in risks" :key="r.code" class="rounded-lg bg-danger-50 px-3 py-2 text-sm dark:bg-danger-900/20" :data-answer-risk="r.code">
+      <li v-for="r in risks" :key="r.code" :class="['rounded-lg px-3 py-2 text-sm', GROUNDS[levelOf(r)]]" :data-answer-risk="r.code" :data-level="levelOf(r)">
         <div class="flex flex-wrap items-center gap-2">
-          <RiskDot :risk="r.level" />
+          <RiskDot :risk="levelOf(r)" />
           <span class="font-medium">{{ titleOf(r) }}</span>
           <SBadge v-if="r.new" tone="danger">{{ t('plugins.consent.diffAdded') }}</SBadge>
         </div>
@@ -59,6 +69,9 @@ const titleOf = (r: ReviewRisk) => (TITLES[r.code] ? t(TITLES[r.code]) : r.messa
         <SHint size="xs" class="pl-4">{{ DETAILS[r.code]?.().hint }}</SHint>
       </li>
     </ul>
+    <p v-if="lacksPermission" class="mt-3 text-xs text-warning-700 dark:text-warning-300" data-testid="consent-answer-need-permission">
+      {{ t('plugins.consent.needPermission', { perm: lacksPermission }) }}
+    </p>
     <SCheckbox
       v-if="askAck"
       class="mt-3"

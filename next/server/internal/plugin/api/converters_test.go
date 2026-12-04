@@ -252,6 +252,11 @@ func TestConverterChoicesOfInstall(t *testing.T) {
 	if warnings := as[[]converters.Warning](t, data(out)["warnings"]); code != 200 || len(warnings) != 2 || warnings[0].Code != converters.WarnBuiltinUnconfirmed {
 		t.Fatalf("consent = %d %v", code, out)
 	}
+	// The review of the approved version shows the answer kept on it as the side's default.
+	code, out = h.do("GET", "/plugins/codec/versions/0.1.0/review", "admin", nil)
+	if review := as[install.Review](t, data(out)); code != 200 || review.Converters[0].DefaultChoice != converters.ChoiceReplace || review.Converters[1].DefaultChoice != converters.ChoiceKeep {
+		t.Fatalf("review of the approved version = %d %+v", code, review.Converters)
+	}
 	// Approved, not running: nothing is replaced yet.
 	if changes, err := h.conv.ApplyPending(ctx); err != nil || len(changes) != 0 || h.protocol("openai.chat").Inbound.Active.Provider != "core" {
 		t.Fatalf("answers applied before the version runs: %v %v", changes, err)
@@ -283,5 +288,67 @@ func TestConverterChoicesOfInstall(t *testing.T) {
 	if code, out = h.do("POST", "/plugins/codec/upgrade", "admin", map[string]any{"version": "0.1.0", "converter_choices": map[string]string{"anthropic.messages/outbound": "keep"}}); code != 200 ||
 		data(out)["action"] != "upgrade" || data(out)["warnings"] == nil {
 		t.Fatalf("upgrade = %d %v", code, out)
+	}
+}
+
+// Approving a version that starts converting (or writing) answers takes
+// plugin:grant:high, on its consent and on an install carrying one (403
+// answer_risk_forbidden, the upload undone). Enabling the approved version
+// goes by that approval, and so does a later version with the same risks.
+func TestAnswerRiskTakesGrantHigh(t *testing.T) {
+	h, root := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.db.SQL.ExecContext(ctx, `INSERT INTO users (email, password_hash) VALUES ('nobody@x', 'x'), ('manager@x', 'x'), ('runner@x', 'x'), ('installer@x', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	forbidden := func(step string, code int, out map[string]any) {
+		t.Helper()
+		e, _ := out["error"].(map[string]any)
+		details, _ := e["details"].(map[string]any)
+		if code != http.StatusForbidden || e["code"] != "answer_risk_forbidden" || details["permission"] != install.PermGrantHigh ||
+			!reflect.DeepEqual(details["risks"], []any{install.RiskConverter}) {
+			t.Fatalf("%s = %d %v", step, code, out)
+		}
+	}
+	pkgBytes := pkgtest.Build(codec("codec"), root)
+	consent := install.ConsentRequest{Grants: []install.GrantInput{{Permission: "kv"}}}
+
+	// An install carrying the consent: refused, and nothing stays recorded.
+	carried, _ := json.Marshal(install.InstallConsent{PackageSHA256: pkg.SHA256Hex(pkgBytes), ConsentRequest: consent})
+	code, out := h.do("POST", "/plugins/upload", "installer", consentFileBody(t, pkgBytes, string(carried)))
+	forbidden("install with consent", code, out)
+	if p, v := h.pluginRows(); p != 0 || v != 0 {
+		t.Fatalf("the refused install left %d plugins, %d versions", p, v)
+	}
+
+	// The consent of a recorded version: refused, the version still waits.
+	if code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgBytes)); code != 200 {
+		t.Fatalf("upload = %d %v", code, out)
+	}
+	code, out = h.do("POST", "/plugins/codec/versions/0.1.0/consent", "installer", consent)
+	forbidden("consent", code, out)
+	if code, out = h.do("GET", "/plugins/codec/versions/0.1.0/review", "installer", nil); code != 200 || data(out)["consent_status"] != install.ConsentAwaiting {
+		t.Fatalf("review after the refused consent = %d %v", code, out)
+	}
+
+	// An operator with plugin:grant:high approves; enabling takes no more than plugin:manage.
+	if code, out = h.do("POST", "/plugins/codec/versions/0.1.0/consent", "admin", consent); code != 200 {
+		t.Fatalf("consent of an administrator = %d %v", code, out)
+	}
+	if code, out = h.do("POST", "/plugins/codec/enable", "installer", nil); code != 200 {
+		t.Fatalf("enable of the approved version = %d %v", code, out)
+	}
+
+	// The next version converts as the approved one does: no new risk, nothing more to hold.
+	next := codec("codec")
+	next.Version = "0.2.0"
+	code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgtest.Build(next, root)))
+	if code != 200 {
+		t.Fatalf("upload of the next version = %d %v", code, out)
+	}
+	if data(out)["consent_status"] == install.ConsentAwaiting {
+		if code, out = h.do("POST", "/plugins/codec/versions/0.2.0/consent", "installer", consent); code != 200 {
+			t.Fatalf("consent of the next version = %d %v", code, out)
+		}
 	}
 }

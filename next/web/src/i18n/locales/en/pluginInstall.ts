@@ -43,6 +43,7 @@ export default {
     confirmEndpoints: 'Endpoints: {list}',
     confirmAccountType: '{label}: {accounts} accounts',
     confirmOk: 'Replace and install',
+    unsaved: 'This version was approved before: converter choices travel only with its enable or upgrade, and were not saved this time.',
     resultInactive: '{n} converters are not in effect; switch on the “Protocols and conversion” page',
     resultUnconfirmed: 'The built-in converter was not replaced: not confirmed'
   },
@@ -55,6 +56,7 @@ export default {
     accountTypes: 'Account types: {list}',
     protocols: 'Protocols it converts: {list}',
     ack: 'I understand this plugin is responsible for answers and usage data',
+    forbidden: 'Approving this plugin takes the {perm} permission, which you do not have. Ask an administrator who has it.',
     ackRequired: 'Acknowledge first that this plugin is responsible for answers and usage data.'
   }
 }
