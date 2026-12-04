@@ -1,0 +1,63 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "prompt_cache_breakpoint": {
+            "mode": "explicit",
+            "ttl": "30m"
+          },
+          "text": "a",
+          "type": "input_text"
+        },
+        {
+          "detail": "original",
+          "image_url": "u",
+          "prompt_cache_breakpoint": {
+            "mode": "explicit"
+          },
+          "type": "input_image"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "text": "x",
+          "type": "output_text"
+        },
+        {
+          "refusal": "no",
+          "type": "refusal"
+        },
+        {
+          "refusal": "still no",
+          "type": "refusal"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "late",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "moderation": {
+    "enabled": true
+  },
+  "prompt_cache_options": {
+    "mode": "explicit"
+  },
+  "store": false
+}

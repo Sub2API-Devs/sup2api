@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: an empty assistant message and empty refusals are dropped without a loss; tool definition details are other losses (CONVERT-MATRIX §2.3)."
+}

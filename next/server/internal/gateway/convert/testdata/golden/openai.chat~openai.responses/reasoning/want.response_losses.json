@@ -1,5 +1,5 @@
 {
   "reasoning": [
-    "response.output[0].encrypted_content"
+    "response.output[0]"
   ]
 }

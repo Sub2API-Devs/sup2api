@@ -1,0 +1,1 @@
+{"status":"completed","output":[{"type":"function_call","call_id":"a","name":"get","arguments":"{}"},{"type":"function_call","call_id":"b","name":"now","arguments":"{}"}]}

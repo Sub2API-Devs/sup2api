@@ -1,0 +1,5 @@
+{"model":"m","prompt_cache_options":{"mode":"explicit"},"moderation":{"enabled":true},
+	"messages":[{"role":"user","content":[{"type":"text","text":"a","prompt_cache_breakpoint":{"mode":"explicit","ttl":"30m"}},
+		{"type":"image_url","image_url":{"url":"u","detail":"original"},"prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"assistant","content":[{"type":"text","text":"x"},{"type":"refusal","refusal":"no"}],"refusal":"still no"},
+		{"role":"developer","content":"late"}]}

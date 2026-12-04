@@ -7,7 +7,6 @@
       "message": {
         "content": "No. 391 = 17 × 23.",
         "reasoning_content": "**Factoring 391**\n\n391 = 17 x 23.\n\n**Answer**\n\nSo it is not prime.",
-        "refusal": null,
         "role": "assistant"
       }
     }
@@ -22,9 +21,6 @@
       "reasoning_tokens": 128
     },
     "prompt_tokens": 12,
-    "prompt_tokens_details": {
-      "cached_tokens": 0
-    },
     "total_tokens": 152
   }
 }

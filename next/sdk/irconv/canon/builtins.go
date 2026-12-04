@@ -86,6 +86,11 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	req = req.clone()
 	leaveOut(req, &l)
 	normalize(req, p.normalize, &l)
+	if !slices.ContainsFunc(req.Msgs, func(m Message) bool { return len(m.Parts) > 0 }) {
+		// Everything the client said was left out: an empty conversation
+		// means something else upstream (or is refused there).
+		return nil, asRequestError(cfail("conversation", "nothing of the conversation can be converted"))
+	}
 	out, err := p.build(req, buildOpts{BuildOptions: opt, Ctx: ctx}, &l)
 	if err != nil {
 		return nil, asRequestError(err)

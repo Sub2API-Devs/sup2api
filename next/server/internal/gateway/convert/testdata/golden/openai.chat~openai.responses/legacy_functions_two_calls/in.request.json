@@ -1,0 +1,9 @@
+{"model":"m",
+	"functions":[{"name":"get","description":"fetch","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},{"name":"now"}],
+	"function_call":{"name":"get"},
+	"messages":[
+		{"role":"user","content":"look"},
+		{"role":"assistant","content":null,"function_call":{"name":"get","arguments":"{\"q\":\"x\"}"}},
+		{"role":"function","name":"get","content":"result"},
+		{"role":"user","content":"more"}
+	]}
