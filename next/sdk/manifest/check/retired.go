@@ -11,7 +11,8 @@ import (
 // CodeOutdatedContract marks what only a package built for an older plugin
 // contract declares: runtime "none", the capabilities platform.execute.v1
 // and platform.poll.v1, the manifest fields the contract before the single
-// Execute path read (retiredContractFields) and the account host permissions
+// Execute path read and the adapted endpoints protocol 3 removed
+// (retiredContractFields), and the account host permissions
 // (retiredAccountPermissions). The host answers such a package with
 // protocol.OutdatedContractMessage instead of the field errors.
 const CodeOutdatedContract = "outdated_contract"
@@ -57,10 +58,12 @@ var retiredAccountPermissions = map[string]bool{
 	"accounts.read":        true,
 }
 
-// retiredContractFields rejects the manifest fields the single Execute path
-// removed, which would otherwise decode to nothing: the declared upstream of
-// an account type, the request fields of the build-and-patch calls and the
-// per-endpoint body limit (the gateway has one request body limit).
+// retiredContractFields rejects the manifest fields a newer contract
+// removed, which would otherwise decode to nothing. The single Execute path
+// removed the declared upstream of an account type, the request fields of
+// the build-and-patch calls and the per-endpoint body limit (the gateway has
+// one request body limit); protocol 3 removed the adapted endpoints of an
+// account type's platform.
 func (v *validator) retiredContractFields() {
 	var root rawObject
 	if json.Unmarshal(v.files["manifest.json"], &root) != nil {
@@ -72,6 +75,7 @@ func (v *validator) retiredContractFields() {
 		}
 	}
 	const wholeBody = "PlatformService.Execute receives the whole request body"
+	const adaptedGone = "the administrator opens the protocols an account serves through a conversion; suggest them in suggestedProtocols"
 	for i, p := range children(root, "platforms") {
 		f := fmt.Sprintf("platforms[%d]", i)
 		retired(p, f, "requestFields", wholeBody)
@@ -83,7 +87,10 @@ func (v *validator) retiredContractFields() {
 		f := fmt.Sprintf("accountTypes[%d]", i)
 		retired(at, f, "upstream", "the plugin builds its upstream requests in PlatformService.Execute")
 		for j, ap := range children(at, "platforms") {
-			retired(ap, fmt.Sprintf("%s.platforms[%d]", f, j), "requestFields", wholeBody)
+			pf := fmt.Sprintf("%s.platforms[%d]", f, j)
+			retired(ap, pf, "requestFields", wholeBody)
+			retired(ap, pf, "adapted", adaptedGone)
+			retired(ap, pf, "adaptOptions", adaptedGone)
 		}
 	}
 }

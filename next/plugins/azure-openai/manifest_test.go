@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +58,7 @@ func TestManifest(t *testing.T) {
 	notForwarded := []string{"openai-organization", "openai-project"}
 	fromPlatform := slices.DeleteFunc(slices.Clone(builtinPlatform("openai").PassHeaders), func(h string) bool { return slices.Contains(notForwarded, h) })
 	types := map[string]standard.Type{typeV1: azureopenai.V1(), typeDeployment: azureopenai.Deployment()}
-	adapted := map[string]map[string]manifest.AdaptOptions{typeDeployment: {"responses": {}}}
+	suggested := map[string][]string{typeDeployment: {"openai.responses"}}
 	for _, at := range m.AccountTypes {
 		if at.CreationGroup != "azure-openai" || at.AuthMethodLabel["en"] == "" || at.AuthMethodLabel["zh"] == "" {
 			t.Errorf("%s: creationGroup %q authMethodLabel %v", at.ID, at.CreationGroup, at.AuthMethodLabel)
@@ -68,9 +67,10 @@ func TestManifest(t *testing.T) {
 			t.Fatalf("%s: platforms = %+v, want openai %v", at.ID, at.Platforms, endpoints[at.ID])
 		}
 		// The classic deployment API has no Responses: /v1/responses reaches
-		// it converted to chat, which the type declares (CONTRACTS §83.3).
-		if !reflect.DeepEqual(at.Platforms[0].Adapted, adapted[at.ID]) {
-			t.Errorf("%s: adapted = %+v", at.ID, at.Platforms[0].Adapted)
+		// it converted to chat once an account opens it, which the type
+		// suggests (CONTRACTS §110).
+		if !slices.Equal(at.SuggestedProtocols, suggested[at.ID]) || len(at.ConversionOptions) != 0 {
+			t.Errorf("%s: suggestedProtocols = %v, conversionOptions = %v", at.ID, at.SuggestedProtocols, at.ConversionOptions)
 		}
 		if !slices.Equal(at.Platforms[0].PassHeaders, fromPlatform) {
 			t.Errorf("%s: passHeaders = %v, want the openai platform's without %v: %v", at.ID, at.Platforms[0].PassHeaders, notForwarded, fromPlatform)

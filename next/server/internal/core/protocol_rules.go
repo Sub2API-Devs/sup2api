@@ -10,9 +10,8 @@ import (
 const OtherModels = "*"
 
 // ModelProtocolRule is one entry of an account's model_protocols: its
-// (client) models are served on its inbound protocols only, whether those
-// belong to a platform the account type declares or are reached through a
-// cross-platform conversion. Models holds complete model ids, or OtherModels
+// (client) models are served on its inbound protocols only, whether the
+// account type declares those or they are reached through a conversion. Models holds complete model ids, or OtherModels
 // alone.
 type ModelProtocolRule struct {
 	Models    []string `json:"models"`
@@ -24,10 +23,13 @@ type ModelProtocolRule struct {
 // built once per snapshot, never changed afterwards and shared by every copy
 // of the AccountRef holding it; nil is an account without a binding.
 type ProtocolRules struct {
-	// own are the protocols of the account type's own platforms the account
+	// own are the protocols the account type declares that the account
 	// serves; all of them unless restricted.
 	own        []string
 	restricted bool
+	// extra are the protocols the type does not declare that the account
+	// serves through a conversion, for the models no rule covers.
+	extra []string
 	// models are the protocols of each model a rule lists; other those of
 	// the OtherModels rule, when listed has one.
 	models map[string][]string
@@ -35,13 +37,14 @@ type ProtocolRules struct {
 	listed bool
 }
 
-// NewProtocolRules compiles an account's protocols (nil = every protocol of
-// its type's own platforms) and model_protocols; nil when it has neither.
-func NewProtocolRules(protocols []string, rules []ModelProtocolRule) *ProtocolRules {
-	if protocols == nil && len(rules) == 0 {
+// NewProtocolRules compiles an account's protocols (nil = every protocol
+// its type declares), extra_protocols and model_protocols; nil when it has
+// none of them.
+func NewProtocolRules(protocols, extra []string, rules []ModelProtocolRule) *ProtocolRules {
+	if protocols == nil && len(extra) == 0 && len(rules) == 0 {
 		return nil
 	}
-	r := &ProtocolRules{own: protocols, restricted: protocols != nil}
+	r := &ProtocolRules{own: protocols, restricted: protocols != nil, extra: extra}
 	n := 0
 	for _, rule := range rules {
 		n += len(rule.Models)
@@ -63,13 +66,15 @@ func NewProtocolRules(protocols []string, rules []ModelProtocolRule) *ProtocolRu
 
 // Serves reports whether the account serves the (client) model on the
 // inbound protocol, else the reason the scheduler skips it for. cross says
-// the request reaches the account through a cross-platform conversion: its
-// type does not declare the platform of the protocol. In order:
+// the request reaches the account through a conversion: its type does not
+// declare the protocol. In order:
 //
 //   - a model a rule lists (by name, else under OtherModels) is served on
-//     the rule's protocols only (SchedModelProtocolClosed);
-//   - a model no rule lists is never converted (SchedConversionNotEnabled);
-//   - a protocol of the type's own platforms must be one the account serves
+//     the rule's protocols only (SchedModelProtocolClosed): a rule comes
+//     before the account's extra protocols, which do not reach its models;
+//   - a model no rule lists is converted on the account's extra protocols
+//     only (SchedConversionNotEnabled);
+//   - a protocol the type declares must be one the account serves
 //     (SchedProtocolClosed).
 //
 // A count_tokens protocol is judged as the generation protocol of its
@@ -119,7 +124,7 @@ func (r *ProtocolRules) serves(rule []string, listed bool, protocol string, cros
 	switch {
 	case listed && !slices.Contains(rule, protocol):
 		return SchedModelProtocolClosed, false
-	case !listed && cross:
+	case !listed && cross && !slices.Contains(r.extra, protocol):
 		return SchedConversionNotEnabled, false
 	case !cross && r.restricted && !slices.Contains(r.own, protocol):
 		return SchedProtocolClosed, false
