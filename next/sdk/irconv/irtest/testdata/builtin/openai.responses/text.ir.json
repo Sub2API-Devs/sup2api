@@ -1,0 +1,21 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "input",
+          "text": {
+            "text": "Say hello in one short sentence."
+          }
+        }
+      ],
+      "src": "input"
+    }
+  ],
+  "lastIsTurn": true,
+  "srcProtocol": "openai.responses"
+}

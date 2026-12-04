@@ -1,0 +1,63 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "choices[0].message.reasoning_content"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "thinking": "391 = 17 x 23, so it is not prime."
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "choices[0].message.content"
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391 = 17 × 23."
+    },
+    "seq": "6"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "7"
+  },
+  {
+    "usage": {
+      "inputTokens": "12",
+      "outputTokens": "40",
+      "reasoningTokens": "24"
+    },
+    "seq": "8"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "stop"
+    },
+    "seq": "9"
+  }
+]

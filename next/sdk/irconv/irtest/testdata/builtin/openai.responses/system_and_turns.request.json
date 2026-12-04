@@ -1,0 +1,38 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "My name is Ada.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "text": "Hello Ada.",
+          "type": "output_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "What is my name?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "instructions": "Answer in one sentence.",
+  "model": "client-model",
+  "store": false
+}

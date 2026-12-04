@@ -1,0 +1,1 @@
+{"id":"chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG","object":"chat.completion","created":1741569952,"model":"gpt-4o-2024-08-06","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":1290,"completion_tokens":3,"total_tokens":1293,"prompt_tokens_details":{"cached_tokens":1152}}}

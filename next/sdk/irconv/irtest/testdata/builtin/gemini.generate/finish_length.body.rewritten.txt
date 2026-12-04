@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"The lighthouse stood alone on the"}],"role":"model"},"finishReason":"MAX_TOKENS","index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Ws0QacGWJdiVz7IPuv6E8Qo","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":8,"totalTokenCount":18}}

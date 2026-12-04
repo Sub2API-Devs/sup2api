@@ -1,0 +1,42 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "choices[0].message.content"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Hello."
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "usage": {
+      "inputTokens": "1290",
+      "cacheReadTokens": "1152",
+      "outputTokens": "3"
+    },
+    "seq": "5"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "stop"
+    },
+    "seq": "6"
+  }
+]

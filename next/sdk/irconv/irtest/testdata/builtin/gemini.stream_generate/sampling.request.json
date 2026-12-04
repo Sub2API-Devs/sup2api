@@ -1,0 +1,19 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Count to three."
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 64,
+    "stopSequences": [
+      "four"
+    ],
+    "temperature": 0.5
+  }
+}

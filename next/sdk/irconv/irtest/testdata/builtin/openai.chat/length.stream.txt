@@ -1,0 +1,8 @@
+data: {"id":"reply_1","object":"chat.completion.chunk","created":1764547200,"model":"upstream-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null,"logprobs":null}]}
+
+data: {"id":"reply_1","object":"chat.completion.chunk","created":1764547200,"model":"upstream-model","choices":[{"index":0,"delta":{"content":"One, two"},"finish_reason":null,"logprobs":null}]}
+
+data: {"id":"reply_1","object":"chat.completion.chunk","created":1764547200,"model":"upstream-model","choices":[{"index":0,"delta":{},"finish_reason":"length","logprobs":null}]}
+
+data: [DONE]
+

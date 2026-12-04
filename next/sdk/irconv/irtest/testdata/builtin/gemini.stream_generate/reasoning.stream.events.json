@@ -1,0 +1,85 @@
+[
+  {
+    "start": {
+      "id": "Ws0QacGWJdiVz7IPuv6E8Qo",
+      "model": "gemini-2.5-flash"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "candidates[0].content.parts[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "thinking": "**Factoring**\n\n391 = 17 x 23,"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "thinking": " so it is not prime."
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "candidates[0].content.parts[2]"
+    },
+    "seq": "6"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391"
+    },
+    "seq": "7"
+  },
+  {
+    "signature": {
+      "index": 1,
+      "value": "Q2lRQjBlMktiN1ZZekYzZEhObmhoNFJiZTlQbktiM1k4UGIyelpvM1Q4eWhxZ1R5clNvS1hRSFI3WXB2UThtMVprMD0=",
+      "signedBy": {
+        "family": "gemini"
+      }
+    },
+    "seq": "8"
+  },
+  {
+    "usage": {
+      "inputTokens": "9",
+      "outputTokens": "132",
+      "reasoningTokens": "120"
+    },
+    "seq": "9"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": " = 17 × 23."
+    },
+    "seq": "10"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "11"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "STOP"
+    },
+    "seq": "12"
+  }
+]

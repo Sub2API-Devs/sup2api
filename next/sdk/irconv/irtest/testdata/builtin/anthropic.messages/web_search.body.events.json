@@ -1,0 +1,80 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_OPAQUE",
+      "rawJson": "ewogICAgICAidHlwZSI6ICJzZXJ2ZXJfdG9vbF91c2UiLAogICAgICAiaWQiOiAic3J2dG9vbHVfMDE0aEpIODJRdW03VGQ2VVY4Z0RYVGhCIiwKICAgICAgIm5hbWUiOiAid2ViX3NlYXJjaCIsCiAgICAgICJpbnB1dCI6IHsKICAgICAgICAicXVlcnkiOiAiUGFyaXMgd2VhdGhlciIKICAgICAgfQogICAgfQ==",
+      "src": "content[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStop": {},
+    "seq": "3"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_OPAQUE",
+      "rawJson": "ewogICAgICAidHlwZSI6ICJ3ZWJfc2VhcmNoX3Rvb2xfcmVzdWx0IiwKICAgICAgInRvb2xfdXNlX2lkIjogInNydnRvb2x1XzAxNGhKSDgyUXVtN1RkNlVWOGdEWFRoQiIsCiAgICAgICJjb250ZW50IjogWwogICAgICAgIHsKICAgICAgICAgICJ0eXBlIjogIndlYl9zZWFyY2hfcmVzdWx0IiwKICAgICAgICAgICJ1cmwiOiAiaHR0cHM6Ly9leGFtcGxlLmNvbS9wYXJpcy13ZWF0aGVyIiwKICAgICAgICAgICJ0aXRsZSI6ICJQYXJpcyB3ZWF0aGVyIHRvZGF5IiwKICAgICAgICAgICJlbmNyeXB0ZWRfY29udGVudCI6ICJFcWdmQ2lvSUFSZ0JJaVEzWVRBd01qWTFNaTFtWmpNNUxUUTFOR1V0T0RneE5DMWtOak5qTlRrMVpXSTNZMk1TRE9tIiwKICAgICAgICAgICJwYWdlX2FnZSI6ICJOb3ZlbWJlciA5LCAyMDI2IgogICAgICAgIH0KICAgICAgXQogICAgfQ==",
+      "src": "content[1]"
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "5"
+  },
+  {
+    "blockStart": {
+      "index": 2,
+      "type": "TYPE_TEXT",
+      "src": "content[2]"
+    },
+    "seq": "6"
+  },
+  {
+    "delta": {
+      "index": 2,
+      "text": "Paris is sunny, 21 °C."
+    },
+    "seq": "7"
+  },
+  {
+    "citation": {
+      "index": 2,
+      "url": "https://example.com/paris-weather",
+      "title": "Paris weather today"
+    },
+    "seq": "8"
+  },
+  {
+    "blockStop": {
+      "index": 2
+    },
+    "seq": "9"
+  },
+  {
+    "usage": {
+      "inputTokens": "2100",
+      "outputTokens": "40"
+    },
+    "seq": "10"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "anthropic": "end_turn",
+      "raw": "end_turn"
+    },
+    "seq": "11"
+  }
+]

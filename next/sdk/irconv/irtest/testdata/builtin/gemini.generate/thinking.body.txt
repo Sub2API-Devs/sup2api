@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"The user greets me.","thought":true},{"text":"Hello."}],"role":"model"},"finishReason":"STOP","index":0}],"modelVersion":"upstream-model","responseId":"reply_1","usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":7,"totalTokenCount":19}}
