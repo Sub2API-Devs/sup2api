@@ -1,0 +1,3 @@
+-- sql
+SELECT p.key, p.status, v.version, v.manifest -> 'converters' AS converters FROM plugins AS p JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = COALESCE(p.active_version, p.desired_version) WHERE jsonb_typeof(v.manifest -> 'converters') = 'array' ORDER BY p.key
+-- vars
