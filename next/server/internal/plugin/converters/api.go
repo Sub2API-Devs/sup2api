@@ -380,6 +380,10 @@ func (s *Service) putInbound(c *gin.Context) {
 		return
 	}
 	i := slices.IndexFunc(views, func(v ProtocolView) bool { return v.Protocol == protocol })
+	if i < 0 {
+		httpapi.Fail(c, core.ErrNotFound.WithMessage("no converter parses this protocol"))
+		return
+	}
 	httpapi.OK(c, views[i])
 }
 

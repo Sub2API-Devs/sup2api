@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -124,29 +125,39 @@ func (s *Service) ConverterImpact(ctx context.Context, protocol string) (core.Co
 		}
 	}
 	var rows []convertingRow
-	if err := convertingAccounts(store.G(ctx, s.d.DB.Gorm)).Order("a.plugin_key, a.type").Find(&rows).Error; err != nil {
+	if err := convertingAccounts(store.G(ctx, s.d.DB.Gorm)).Find(&rows).Error; err != nil {
 		return out, err
 	}
+	at := map[core.AccountTypeKey]int{}
 	for _, r := range rows {
 		if !slices.ContainsFunc(types.converted(r), func(sp ServedProtocol) bool { return sp.Protocol == protocol && !sp.Stale }) {
 			continue
 		}
 		out.Accounts++
-		if n := len(out.AccountTypes); n > 0 && out.AccountTypes[n-1].PluginKey == r.PluginKey && out.AccountTypes[n-1].Type == r.Type {
-			out.AccountTypes[n-1].Accounts++
-			continue
+		k := core.AccountTypeKey{PluginKey: r.PluginKey, Type: r.Type}
+		i, ok := at[k]
+		if !ok {
+			i, at[k] = len(out.AccountTypes), len(out.AccountTypes)
+			out.AccountTypes = append(out.AccountTypes, core.ConverterImpactType{PluginKey: r.PluginKey, Type: r.Type, Label: types.label(r.PluginKey, r.Type)})
 		}
-		out.AccountTypes = append(out.AccountTypes, core.ConverterImpactType{PluginKey: r.PluginKey, Type: r.Type, Label: types.label(r.PluginKey, r.Type), Accounts: 1})
+		out.AccountTypes[i].Accounts++
 	}
+	slices.SortFunc(out.AccountTypes, func(a, b core.ConverterImpactType) int {
+		return cmp.Or(cmp.Compare(a.PluginKey, b.PluginKey), cmp.Compare(a.Type, b.Type))
+	})
 	return out, nil
 }
 
 // label is the label of an account type, empty when it is not registered.
 func (c *typeCache) label(pluginKey, typ string) core.LocalizedText {
-	if bt, ok := c.g.AccountType(pluginKey, typ); ok {
-		return core.LocalizedText(bt.Type.Label)
+	if c.g == nil {
+		return core.LocalizedText{}
 	}
-	return core.LocalizedText{}
+	bt, ok := c.g.AccountType(pluginKey, typ)
+	if !ok {
+		return core.LocalizedText{}
+	}
+	return core.LocalizedText(bt.Type.Label)
 }
 
 // ProtocolAccount is an account of GET /protocols/:protocol/accounts.

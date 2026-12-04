@@ -755,6 +755,24 @@ func TestGroupServedProtocols(t *testing.T) {
 	require.Equal(t, "", list(group))
 }
 
+// The impact of a converter counts each account type once, whatever the
+// order of the accounts' ids.
+func TestConverterImpactTypes(t *testing.T) {
+	e := setup(t)
+	for i, a := range [][2]string{{"relay", "relay_key"}, {"anthropic", "apikey"}, {"relay", "relay_key"}, {"anthropic", "apikey"}} {
+		code, out := e.do("POST", "/accounts", map[string]any{"name": fmt.Sprintf("%s-%d", a[0], i), "plugin_key": a[0], "type": a[1],
+			"credentials": map[string]any{"api_key": "sk-good-key-123"}, "extra_protocols": []string{"openai.chat"}})
+		require.Equal(t, 201, code, fmt.Sprint(out))
+	}
+	impact, err := e.svc.ConverterImpact(context.Background(), "openai.chat")
+	require.NoError(t, err)
+	require.Equal(t, 4, impact.Accounts)
+	require.Equal(t, []core.ConverterImpactType{
+		{PluginKey: "anthropic", Type: "apikey", Label: core.LocalizedText{"en": "API Key", "zh": "API Key"}, Accounts: 2},
+		{PluginKey: "relay", Type: "relay_key", Label: core.LocalizedText{"en": "Relay key"}, Accounts: 2},
+	}, impact.AccountTypes)
+}
+
 // Who uses the conversions of a protocol: counted for the protocols page
 // (core.ProtocolUsage) and listed in the caller's scope.
 func TestProtocolUsage(t *testing.T) {
