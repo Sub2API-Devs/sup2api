@@ -303,7 +303,7 @@ func largeBody(size int) []byte {
 		`{"role":"assistant","content":[{"type":"tool_use","id":"toolu.x","name":"a","input":{}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu.x","content":"ok"}]}`
 	var b strings.Builder
-	b.WriteString(`{"model":"claude-opus-4-7","stream":true,"max_tokens":64,"metadata":{"user_id":"u"},"thinking":{"type":"enabled","budget_tokens":1024},` +
+	b.WriteString(`{"model":"anthropic.claude-opus-4-7","stream":true,"max_tokens":64,"metadata":{"user_id":"u"},"thinking":{"type":"enabled","budget_tokens":1024},` +
 		`"tools":[{"name":"a","input_schema":{},"custom":{"defer_loading":true}}],"messages":[`)
 	for b.Len() < size {
 		b.WriteString(turn)
