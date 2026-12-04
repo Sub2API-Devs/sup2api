@@ -21,6 +21,10 @@ const (
 	MockThoughtsTokens      = 30
 )
 
+// MockFloodBytes is the size of the answer of a /lines rule with the text
+// "@flood" (mock-upstream lines.go, linesFloodBytes).
+const MockFloodBytes = 32 << 20
+
 // MockRequest is one request recorded by mock-upstream.
 type MockRequest struct {
 	ID             int64

@@ -20,15 +20,11 @@ import (
 // model, stream flag and usage of the body they were handed). What stays is
 // what only the core can enforce at run time: a target host the plugin
 // declared or the account names (allowHost), the SSRF guard on the target,
-// headers the transport can carry, a response framing this core decodes,
-// and, for a type declaring model availability, the upstream model the
+// headers the transport can carry and, for a type declaring model availability, the upstream model the
 // plugin names.
 func (x *execution) validate(ctx context.Context, req *pluginv1.UpstreamRequest) (*url.URL, *gwError) {
 	c := x.c
 	if e := checkRelayHeaders(req); e != nil {
-		return nil, e
-	}
-	if e := x.checkResponseStream(req.GetResponseStream()); e != nil {
 		return nil, e
 	}
 	if m := req.GetUpstreamModel(); m != "" && x.rt.binding.Type.ModelAvailability {
@@ -105,21 +101,6 @@ func (x *execution) httpTarget(req *pluginv1.UpstreamRequest) (string, *gwError)
 		return "http://" + rest, nil
 	}
 	return "", relayRefused("the upstream websocket url must be ws(s):// or http(s)://")
-}
-
-// checkResponseStream accepts a response framing this core decodes, and
-// none on a WebSocket turn.
-func (x *execution) checkResponseStream(name string) *gwError {
-	switch {
-	case name == "":
-		return nil
-	case x.turn:
-		return relayRefused("response stream formats are not supported on WebSocket routes")
-	}
-	if _, ok := responseStreams[name]; !ok {
-		return relayRefused("unknown response stream format " + strconvQuote(name))
-	}
-	return nil
 }
 
 // checkRelayHeaders refuses a method or header that breaks the relay's rule

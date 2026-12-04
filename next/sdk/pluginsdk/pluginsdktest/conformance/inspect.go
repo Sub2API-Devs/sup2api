@@ -148,7 +148,6 @@ func differ(a, b *pluginv1.UpstreamRequest) string {
 		{"default_headers", a.GetDefaultHeaders(), b.GetDefaultHeaders()},
 		{"body", string(a.GetBody()), string(b.GetBody())},
 		{"upstream_model", a.GetUpstreamModel(), b.GetUpstreamModel()},
-		{"response_stream", a.GetResponseStream(), b.GetResponseStream()},
 	}
 	for _, f := range fields {
 		// fmt prints maps sorted, and a nil map like an empty one.

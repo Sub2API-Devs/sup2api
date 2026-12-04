@@ -134,7 +134,11 @@ func (c *call) failStream(ctx, uctx context.Context, x *execution, ans *answer, 
 		}
 		return c.classifyUpstream(ctx, x, 0, nil, nil, msg), true
 	case f.errBody != nil:
-		c.warnStreamError(ctx, x.rt, x.acc.ID, f.event, f.data)
+		// A failure the core made out itself (a reply without an answer)
+		// comes from no error event: there is none to log.
+		if f.event != "" || len(f.data) > 0 {
+			c.warnStreamError(ctx, x.rt, x.acc.ID, f.event, f.data)
+		}
 		return c.upstreamFailure(ctx, x, f.status, jsonHeader(ans.Header), &upstreamErrorBody{prefix: f.errBody}), true
 	}
 	return attemptResult{}, false

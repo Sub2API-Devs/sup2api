@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -85,6 +86,15 @@ func TestBuiltinRequestsOverTheWire(t *testing.T) {
 	require.NotZero(t, n, "no recorded requests")
 }
 
+// createdStamp is the creation time a writer stamps when the upstream gave
+// none (time.Now): chat's created, Responses' created_at. The two runs of a
+// reply may fall in different seconds.
+var createdStamp = regexp.MustCompile(`"created(_at)?":\d+`)
+
+func unstamped(b []byte) string {
+	return createdStamp.ReplaceAllString(string(b), `"created$1":0`)
+}
+
 // And they read and write the reply the core does: every recorded reply,
 // for a client of every other protocol.
 func TestBuiltinRepliesOverTheWire(t *testing.T) {
@@ -107,7 +117,7 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 					want, wantErr := inProcessReply(t, client.Name, up.Name, stream, body)
 					got, err := wireReply(t, client.Name, up.Name, stream, body)
 					require.Equal(t, wantErr == nil, err == nil, "%s: %v, in process: %v", name, err, wantErr)
-					require.Equal(t, string(want), string(got), name)
+					require.Equal(t, unstamped(want), unstamped(got), name)
 					n++
 				}
 			}

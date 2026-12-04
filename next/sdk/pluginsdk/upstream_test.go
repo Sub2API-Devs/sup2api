@@ -21,7 +21,7 @@ func TestUpstreamBuildsTheTwoHeaderKinds(t *testing.T) {
 		DefaultHeader("Anthropic-Version", "2023-06-01").
 		DefaultHeaders(http.Header{"Accept": {"a", "b"}}).
 		DefaultHeader("x-empty", "").
-		Body(body).Model("m-upstream").ResponseStream("aws-eventstream-chunk").
+		Body(body).Model("m-upstream").
 		Build()
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,6 @@ func TestUpstreamBuildsTheTwoHeaderKinds(t *testing.T) {
 		DefaultHeaders: map[string]string{"anthropic-version": "2023-06-01", "accept": "a, b"},
 		Body:           body,
 		UpstreamModel:  "m-upstream",
-		ResponseStream: "aws-eventstream-chunk",
 	}
 	if !proto.Equal(got, want) {
 		t.Fatalf("built %v\nwant  %v", got, want)

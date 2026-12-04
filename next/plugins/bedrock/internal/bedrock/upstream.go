@@ -78,9 +78,6 @@ func (p *Plugin) invoke(a account, id string, stream bool, body []byte) (*plugin
 	if auth.Get(sessionTokenHeader) == "" {
 		u.RemoveHeader(sessionTokenHeader)
 	}
-	if stream {
-		u.ResponseStream(ResponseStream)
-	}
 	built, err := u.Build()
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())

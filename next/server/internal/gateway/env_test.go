@@ -997,12 +997,15 @@ const (
 )
 
 type upstreamRule struct {
-	status      int
-	delay       time.Duration
-	hold        chan struct{} // SSE: wait after message_start
-	breakStream bool          // SSE: abort the connection after message_start
-	linger      bool          // SSE: keep the stream open after message_stop until canceled
-	waitCancel  bool          // block until the request is canceled
+	status int
+	delay  time.Duration
+	hold   chan struct{} // SSE: wait after message_start
+	// SSE: open a text block and wait after its first delta, so that the
+	// stream stops with content already out.
+	holdInContent chan struct{}
+	breakStream   bool // SSE: abort the connection after message_start
+	linger        bool // SSE: keep the stream open after message_stop until canceled
+	waitCancel    bool // block until the request is canceled
 	// body replaces the default error body of a status rule.
 	body    string
 	headers map[string]string
@@ -1131,6 +1134,18 @@ func (u *upstream) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if rule.holdInContent != nil {
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+			"content_block": map[string]any{"type": "text", "text": ""}})
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": "first"}})
+		select {
+		case <-rule.holdInContent:
+		case <-r.Context().Done():
+			u.canceled <- key
+			return
+		}
+	}
 	send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
 		"delta": map[string]any{"type": "text_delta", "text": "hello"}})
 	send("message_delta", map[string]any{"type": "message_delta", "usage": map[string]any{"output_tokens": upOutput}})
@@ -1151,6 +1166,9 @@ const (
 )
 
 type env struct {
+	// answering is the plugin writing the answers, in an environment whose
+	// account type declares answer "plugin" (answeredByPlugin).
+	answering *answering
 	envGlobal core.EnvironmentValues
 	t         *testing.T
 	gw        *Gateway

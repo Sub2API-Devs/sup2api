@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -31,10 +30,11 @@ const (
 	extOutput = 12
 )
 
-// extPlatform is a plugin that answers like a Bedrock plugin would: the
-// model in the path, a body without model and stream, its own credential
-// header (a plugin signs its requests itself) and, for a streaming client
-// request, the event stream framing in response_stream.
+// extPlatform is a plugin that builds its request like a Bedrock plugin
+// would: the model in the path, a body without model and stream, its own
+// credential header (a plugin signs its requests itself). Its upstream
+// streams in AWS event stream framing, so the plugin writes the answer
+// (extAnswer).
 type extPlatform struct {
 	*fakePlatform
 	// amend edits the built request; nil leaves it as the default below.
@@ -60,7 +60,7 @@ func (p *extPlatform) buildUpstream(ctx context.Context, in *pluginv1.ExecuteReq
 		Headers: map[string]string{"content-type": "application/json",
 			"authorization": "Bearer " + gjson.Get(in.GetAccount().GetCredentialsJson(), "access_key_id").String()}}
 	if stream {
-		action, out.ResponseStream = "invoke-with-response-stream", awseventstream.FormatChunk
+		action = "invoke-with-response-stream"
 	}
 	// The model id carries ":" as %3A on the wire, as Bedrock's do.
 	out.Url = p.base + "/model/anthropic." + in.GetMeta().GetModel() + "-v1%3A0/" + action
@@ -186,12 +186,26 @@ func newExtEnv(t *testing.T, opts ...envOpt) *extEnv {
 	t.Helper()
 	x := &extEnv{env: newEnv(t, opts...), up: newExtUpstream(t)}
 	x.plat = &extPlatform{fakePlatform: &fakePlatform{base: x.up.srv.URL}}
-	x.gen.accountTypes[0].Client = x.plat
+	x.answering = answeringOver(x.plat)
+	x.answering.answer = x.answering.extAnswer
+	x.gen.accountTypes[0].Client = x.answering
+	declarePluginAnswers(&x.gen.accountTypes[0])
 	for id := int64(1); id <= 3; id++ {
 		raw, _ := json.Marshal(map[string]string{"access_key_id": fmt.Sprintf("AK%d", id)})
 		editAccount(x.env, id, func(a *core.Account) { a.Credentials = raw })
 	}
 	return x
+}
+
+// extAnswer is the Answer of a Bedrock-style plugin: an AWS event stream of
+// chunk events becomes the Anthropic SSE they carry, and anything else is
+// the declared protocol already (passAnswer).
+func (p *answering) extAnswer(ctx context.Context, in *pluginv1.ExecuteRequest, up *fakeUpstreamAnswer, w *fakeAnswerWriter) error {
+	if up.status == 200 && up.headers["content-type"] == awseventstream.ContentType {
+		up.headers["content-type"] = "text/event-stream"
+		up.body = awseventstream.NewChunkSSEReader(up.body)
+	}
+	return p.passAnswer(ctx, in, up, w)
 }
 
 // editAccount changes the stored account id.
@@ -252,11 +266,6 @@ func TestRelayedBodyIsThePluginsBytes(t *testing.T) {
 	assert.Equal(t, "claude-mapped", rec.UpstreamModel)
 	assert.Equal(t, core.UsageTokens{Input: extInput, Output: extOutput}, rec.Tokens)
 
-	// An event stream the plugin did not announce stays binary.
-	x.plat.amend = func(_ *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) { out.ResponseStream = "" }
-	r = x.messages(body(testModel, true))
-	assert.False(t, isSSE(r.header.Get("Content-Type")), "%d %s", r.status, r.header.Get("Content-Type"))
-	assert.NotContains(t, string(r.body), "event: message_start")
 }
 
 // A request that fails over is executed again for the next account, with
@@ -489,68 +498,13 @@ func TestRelayToRefusedAddressSendsNothing(t *testing.T) {
 	})
 }
 
-// An unknown response_stream name is refused before anything is sent: the
-// attempt fails over as the plugin's failure, the account untouched.
-func TestUnknownResponseStreamSendsNothing(t *testing.T) {
-	x := newExtEnv(t)
-	// Account 1 (first by priority) gets the bad answer.
-	x.plat.amend = func(in *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) {
-		if in.GetAccount().GetId() == 1 {
-			out.ResponseStream = "smithy-v7"
-		}
-	}
-	r := x.messages(body(testModel, true))
-	require.Equal(t, 200, r.status, string(r.body))
-	calls := x.up.all()
-	require.Len(t, calls, 1, "the first attempt sent nothing")
-	assert.Equal(t, "AK2", calls[0].accessKey)
-	rec := x.record()
-	assert.EqualValues(t, 2, *rec.AccountID)
-	assert.Empty(t, x.accounts.disabled, "a plugin failure does not touch the account")
-	assert.Empty(t, x.accounts.cooldowns)
+// ---------------------------------------------------------------- the plugin's answer
 
-	// With no other account the client gets the plugin failure.
-	x.accounts.groups[testGroup] = []int64{1}
-	r = x.messages(body(testModel, true))
-	assert.GreaterOrEqual(t, r.status, 500, string(r.body))
-	assert.Len(t, x.up.all(), 1, "still nothing sent")
-	rec = x.record()
-	assert.False(t, rec.Success)
-	assert.Empty(t, x.accounts.cooldowns)
-}
-
-// checkResponseStream accepts no name and the known ones, and refuses an
-// unknown name and any name on a WebSocket turn, as the plugin's failure.
-func TestCheckResponseStream(t *testing.T) {
-	for name, tc := range map[string]struct {
-		format string
-		turn   bool
-		ok     bool
-	}{
-		"none":              {"", false, true},
-		"known":             {awseventstream.FormatChunk, false, true},
-		"unknown":           {"x", false, false},
-		"old name":          {"aws-eventstream", false, false},
-		"none on a turn":    {"", true, true},
-		"known on a turn":   {awseventstream.FormatChunk, true, false},
-		"unknown on a turn": {"x", true, false},
-	} {
-		e := (&execution{turn: tc.turn}).checkResponseStream(tc.format)
-		if tc.ok {
-			assert.Nil(t, e, name)
-			continue
-		}
-		require.NotNil(t, e, name)
-		assert.Equal(t, errTypePluginUnavailable, e.RecordType, name)
-	}
-}
-
-// ---------------------------------------------------------------- response stream
-
-// A Bedrock-style relay - a body without "stream", response_stream set - on
-// a streaming client request is relayed as SSE: whether the request streams
-// is the client's request, not the plugin's body. The answer is metered by
-// the platform's ordinary usage rules.
+// A Bedrock-style exchange - a body without "stream", an AWS event stream
+// back - on a streaming client request reaches the client as the SSE the
+// plugin wrote: whether the request streams is the client's request, not
+// the plugin's body. The answer is metered by the platform's ordinary usage
+// rules, read from the plugin's bytes.
 func TestEventStreamIsRelayedAsSSEAndBilled(t *testing.T) {
 	x := newExtEnv(t)
 	r := x.messages(body(testModel, true))
@@ -606,13 +560,10 @@ func TestEventStreamExceptionBecomesAnErrorEvent(t *testing.T) {
 	assert.Equal(t, int64(extInput), rec.Tokens.Input)
 }
 
-// Answers that are not in the named framing are left alone: a JSON answer
-// to a non-streaming request, and plain SSE.
-func TestResponseStreamOnlyAdaptsItsOwnContentType(t *testing.T) {
+// Answers that are the declared protocol already are written as they are:
+// a JSON answer to a non-streaming request, and plain SSE.
+func TestPluginAnswerOfTheDeclaredProtocol(t *testing.T) {
 	x := newExtEnv(t)
-	x.plat.amend = func(_ *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) {
-		out.ResponseStream = awseventstream.FormatChunk // also on the non-streaming request
-	}
 	r := x.messages(body(testModel, false))
 	require.Equal(t, 200, r.status, string(r.body))
 	assert.Equal(t, "hello", r.json().Get("content.0.text").String())
@@ -624,48 +575,3 @@ func TestResponseStreamOnlyAdaptsItsOwnContentType(t *testing.T) {
 	assert.True(t, strings.HasPrefix(string(r.body), "event: message_start\ndata: {"), string(r.body))
 	assert.Equal(t, core.UsageTokens{Input: extInput, Output: extOutput}, x.record().Tokens)
 }
-
-func TestAdaptResponseStream(t *testing.T) {
-	frames := extChunk(`{"type":"ping"}`)
-	for name, tc := range map[string]struct {
-		format, contentType string
-		adapted             bool
-	}{
-		"announced":               {awseventstream.FormatChunk, "application/vnd.amazon.eventstream", true},
-		"announced, with a param": {awseventstream.FormatChunk, "Application/VND.amazon.eventstream; charset=binary", true},
-		"not announced":           {"", "application/vnd.amazon.eventstream", false},
-		"announced, JSON answer":  {awseventstream.FormatChunk, "application/json", false},
-		"announced, SSE answer":   {awseventstream.FormatChunk, "text/event-stream", false},
-		"announced, no type":      {awseventstream.FormatChunk, "", false},
-		"unknown format":          {"x", "application/vnd.amazon.eventstream", false},
-	} {
-		closed := false
-		resp := &http.Response{Header: http.Header{"Content-Length": {"99"}}, ContentLength: 99,
-			Body: closeSpy{bytes.NewReader(frames), &closed}}
-		if tc.contentType != "" {
-			resp.Header.Set("Content-Type", tc.contentType)
-		}
-		adaptResponseStream(resp, tc.format)
-		got, err := io.ReadAll(resp.Body)
-		require.NoError(t, err, name)
-		require.NoError(t, resp.Body.Close(), name)
-		assert.True(t, closed, "%s: closing reaches the upstream body", name)
-		if !tc.adapted {
-			assert.Equal(t, frames, got, name)
-			assert.Equal(t, tc.contentType, resp.Header.Get("Content-Type"), name)
-			assert.Equal(t, "99", resp.Header.Get("Content-Length"), name)
-			continue
-		}
-		assert.Equal(t, "event: ping\ndata: {\"type\":\"ping\"}\n\n", string(got), name)
-		assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"), name)
-		assert.Empty(t, resp.Header.Get("Content-Length"), name)
-		assert.EqualValues(t, -1, resp.ContentLength, name)
-	}
-}
-
-type closeSpy struct {
-	io.Reader
-	closed *bool
-}
-
-func (c closeSpy) Close() error { *c.closed = true; return nil }

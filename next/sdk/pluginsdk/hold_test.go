@@ -35,6 +35,8 @@ func TestHoldThreeWaysOut(t *testing.T) {
 	}{
 		{"content", sseAnswer, len(sseAnswer), ""},
 		{"error first", sseStart + sseError + sseText, 0, "busy"},
+		// A keep-alive between the head and the error is no content either.
+		{"ping, then error", sseStart + "event: ping\ndata: {\"type\":\"ping\"}\n\n" + sseError + sseText, 0, "busy"},
 		{"no content", sseStart, 0, ""},
 		{"nothing", "", 0, ""},
 	} {
@@ -55,7 +57,7 @@ func TestHoldThreeWaysOut(t *testing.T) {
 			case before != tc.committed:
 				t.Errorf("%s/%s: %d bytes let through before Close, want %d", tc.name, cut, before, tc.committed)
 			case tc.err != "":
-				if e == nil || e.Message != tc.err || e.Type != "overloaded_error" || e.Status != 503 || w.Committed() {
+				if e == nil || e.Message != tc.err || e.Type != "overloaded_error" || e.Status != 529 || w.Committed() {
 					t.Errorf("%s/%s: err %+v, committed %v", tc.name, cut, e, w.Committed())
 				}
 			case e != nil || w.commits != 1 || string(w.body) != tc.answer:
@@ -82,8 +84,10 @@ func TestHoldKnowsTheBuiltinProtocols(t *testing.T) {
 			sse("response.created", `{"type":"response.created","response":{"id":"resp_1","model":"m","status":"in_progress"}}`) +
 				sse("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}`) +
 				sse("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi"}`),
+			// An error event carries no status: the one its type stands for,
+			// and its code as the client would have read it.
 			sse("error", `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`),
-			502, ""},
+			429, `{"error":{"code":"rate_limit_exceeded","message":"busy","type":"rate_limit_exceeded"}}`},
 		{"gemini.stream_generate",
 			data(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"modelVersion":"m"}`),
 			data(`{"error":{"code":429,"message":"busy","status":"RESOURCE_EXHAUSTED"}}`),

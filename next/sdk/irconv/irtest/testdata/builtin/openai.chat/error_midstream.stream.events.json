@@ -22,6 +22,7 @@
   },
   {
     "error": {
+      "class": "CLASS_UPSTREAM",
       "type": "server_error",
       "message": "The server had an error while processing your request."
     },

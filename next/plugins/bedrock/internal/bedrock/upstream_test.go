@@ -69,13 +69,6 @@ func TestInvokeModelURLs(t *testing.T) {
 			if up.GetMethod() != http.MethodPost || up.GetUrl() != tc.wantURL || up.GetUpstreamModel() != tc.wantModel {
 				t.Fatalf("request = %s %s (model %s)\nwant POST %s (model %s)", up.GetMethod(), up.GetUrl(), up.GetUpstreamModel(), tc.wantURL, tc.wantModel)
 			}
-			wantStream := ""
-			if tc.stream {
-				wantStream = "aws-eventstream-chunk"
-			}
-			if up.GetResponseStream() != wantStream {
-				t.Fatalf("response_stream = %q, want %q", up.GetResponseStream(), wantStream)
-			}
 			// The model is exactly one path segment: /model/<id>/<action>.
 			path := strings.TrimPrefix(up.GetUrl(), "https://")
 			if n := strings.Count(path[strings.Index(path, "/"):], "/"); n != 3 || strings.Contains(path, ":") {
@@ -94,8 +87,8 @@ func TestInvokeModelURLs(t *testing.T) {
 // flag an operator's param_override wrote into a non-stream body.
 func TestStreamFollowsMeta(t *testing.T) {
 	up := build(t, executeRequest(stored(TypeAPIKey, apiKeyCreds, settingsOf("us-east-1", NoProfilePrefix)), testHaiku, false, claudeBody(testHaiku, true)))
-	if up.GetUrl() != useast1+"/model/"+haikuSegment+"/invoke" || up.GetResponseStream() != "" {
-		t.Fatalf("a non-stream request with stream:true in its body = %s %q", up.GetUrl(), up.GetResponseStream())
+	if up.GetUrl() != useast1+"/model/"+haikuSegment+"/invoke" {
+		t.Fatalf("a non-stream request with stream:true in its body = %s", up.GetUrl())
 	}
 }
 

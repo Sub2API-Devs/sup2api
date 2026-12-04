@@ -492,9 +492,6 @@ func sseStream(t testing.TB) (stream []byte, want string) {
 }
 
 func TestChunkSSEReader(t *testing.T) {
-	if FormatChunk != "aws-eventstream-chunk" {
-		t.Fatalf("the format name is part of the plugin protocol: %q", FormatChunk)
-	}
 	// The largest message the format allows passes; other event shapes come
 	// out empty.
 	largest := mustAppend(t, nil, nil, make([]byte, maxMessageSize-minMessageSize))

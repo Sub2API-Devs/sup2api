@@ -2,7 +2,7 @@
 // (application/vnd.amazon.eventstream): Decoder and AppendMessage know the
 // framing only and fit any service using it. ChunkSSEReader is narrower: it
 // presents one kind of event stream, the "chunk" events of Bedrock's
-// InvokeModelWithResponseStream, as server-sent events (FormatChunk).
+// InvokeModelWithResponseStream, as server-sent events.
 //
 // Messages are decoded and encoded by the official library, aws-sdk-go-v2's
 // aws/protocol/eventstream: the checksum of a message, its headers and their

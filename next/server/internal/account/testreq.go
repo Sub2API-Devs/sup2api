@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -152,6 +153,13 @@ func (s *Service) test(c *gin.Context) {
 	acct := a.pluginAccount(plain, eg.Proxy)
 	// A test request is not served by a client endpoint, so Account.platform
 	// is empty; the declaring plugin builds a request for the account type.
+	if at, ok := s.answerTestOf(bt, protocols, tp.cross); ok {
+		// The plugin writes the answers of this protocol: the test is a
+		// request served through it (testanswer.go).
+		res := s.runAnswerTest(ctx, bt, at, acct, eg, model)
+		s.finishTest(c, a, res, requested, clientModel)
+		return
+	}
 	req, err := bt.Client.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{
 		Account:   acct,
 		Model:     model,
@@ -162,7 +170,12 @@ func (s *Service) test(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	res := s.runTest(ctx, bt, acct, eg, model, req)
+	s.finishTest(c, a, s.runTest(ctx, bt, acct, eg, model, req), requested, clientModel)
+}
+
+// finishTest records and answers the result of a test that ran.
+func (s *Service) finishTest(c *gin.Context, a *row, res TestResult, requested, clientModel string) {
+	ctx := c.Request.Context()
 	res.RequestedModel = requested
 	if res.OK {
 		// Without a model of its own the plugin chose one: the account has
@@ -382,10 +395,28 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 	}
 	defer resp.Body.Close()
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
-	res.OK = resp.StatusCode >= 200 && resp.StatusCode < 300
-	res.Status = resp.StatusCode
+	if res.answered(resp.StatusCode, resp.Header, snippet) {
+		res.Usage = s.testUsage(bt, tr.GetUsageProtocol(), snippet)
+		return res
+	}
+	reason, effect, local := s.classifyTest(ctx, bt, acct, res.Model, tr.GetUsageProtocol(), resp.StatusCode, resp.Header, snippet, "")
+	if local {
+		res.ErrorSource = "gateway"
+		res.Reason, res.Effect = reason, effect
+	}
+	return res
+}
+
+// answered fills res from the answer a test got - the status, the provider
+// headers of header, a prefix of the body - and reports whether the test
+// passed. A failed one carries the body as its message and the error code
+// the body names: the HTTP status is reported separately, and no code is
+// invented for a body without one.
+func (res *TestResult) answered(status int, header http.Header, snippet []byte) bool {
+	res.OK = status >= 200 && status < 300
+	res.Status = status
 	res.ResponseHeaders = map[string]string{}
-	for k, values := range core.ProviderHeaders(resp.Header) {
+	for k, values := range core.ProviderHeaders(header) {
 		if len(res.ResponseHeaders) >= 32 {
 			break
 		}
@@ -394,18 +425,12 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 		}
 	}
 	res.Body = truncate(strings.TrimSpace(string(snippet)), maxTestBodyOut)
+	res.ErrorCode, res.ErrorSource = "", ""
 	if res.OK {
-		res.ErrorCode, res.ErrorSource = "", ""
-		res.Usage = s.testUsage(bt, tr.GetUsageProtocol(), snippet)
-		return res
+		return true
 	}
-	res.Message = truncate(string(snippet), 1024)
-	if res.Message == "" {
-		res.Message = resp.Status
-	}
-	// HTTP status is already reported separately. Only use an error code
-	// actually supplied by the response; do not invent one for an empty body.
-	res.ErrorCode, res.ErrorSource = "", "response"
+	res.ErrorSource = "response"
+	res.Message = cmp.Or(truncate(string(snippet), 1024), http.StatusText(status), strconv.Itoa(status))
 	for _, path := range []string{"error.code", "error.type", "code"} {
 		code := gjson.GetBytes(snippet, path)
 		if (code.Type == gjson.String || code.Type == gjson.Number) && code.String() != "" {
@@ -413,12 +438,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 			break
 		}
 	}
-	reason, effect, local := s.classifyTest(ctx, bt, acct, res.Model, tr.GetUsageProtocol(), resp.StatusCode, resp.Header, snippet, "")
-	if local {
-		res.ErrorSource = "gateway"
-		res.Reason, res.Effect = reason, effect
-	}
-	return res
+	return false
 }
 
 // upstreamAddr renders the address a test reached without the query and
@@ -515,13 +535,20 @@ func (s *Service) classifyTest(ctx context.Context, bt core.AccountTypeBinding, 
 		slog.DebugContext(ctx, "account: test classification unavailable", "plugin", bt.Plugin.Key, "err", err)
 		return "", "", false
 	}
+	reason, effect = classifiedEffect(cls)
+	return reason, effect, cls.GetLocalFailure()
+}
+
+// classifiedEffect is the reason of a classification and the account effect
+// it would have in the gateway, for display.
+func classifiedEffect(cls *pluginv1.ClassifyErrorResponse) (reason, effect string) {
 	switch cls.GetAccountEffect() {
 	case pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN:
 		effect = "cooldown"
 	case pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE:
 		effect = "disable"
 	}
-	return truncate(cls.GetReason(), 512), effect, cls.GetLocalFailure()
+	return truncate(cls.GetReason(), 512), effect
 }
 
 func truncate(s string, n int) string { return x.TruncateEllipsis(s, n) }
