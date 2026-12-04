@@ -133,6 +133,8 @@ type EmbedSpec struct {
 	// EncodingFormat is how the client wants the vectors written (OpenAI
 	// float or base64): the client's writer applies it.
 	EncodingFormat string
+	// paths are where the client gave the options (req_embed.go).
+	paths embedPaths
 }
 
 // OutputSpec is the output a request asks for beyond text.

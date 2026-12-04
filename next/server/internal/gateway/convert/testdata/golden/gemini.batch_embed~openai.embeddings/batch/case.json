@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-embedding-001",
+    "upstream_model": "text-embedding-3-small"
+  },
+  "note": "the upstream's data out of order: the vectors go back in input order (index)"
+}

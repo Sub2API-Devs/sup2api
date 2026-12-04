@@ -1,0 +1,6 @@
+{
+  "options": {
+    "upstream_model": "gemini-embedding-001"
+  },
+  "note": "base64 is little-endian float32 bytes, written by the client's writer; the upstream gave no usage: 0 tokens"
+}

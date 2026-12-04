@@ -1,0 +1,7 @@
+{
+  "dimensions": 512,
+  "input": [
+    "a"
+  ],
+  "model": "gemini-embedding-001"
+}

@@ -1,0 +1,6 @@
+{
+  "options": {
+    "model": "gemini-embedding-001",
+    "upstream_model": "text-embedding-3-small"
+  }
+}

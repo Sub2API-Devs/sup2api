@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
@@ -110,14 +111,18 @@ func TestRegistryLegacy(t *testing.T) {
 	}
 }
 
-// Every two built-in protocols are a pair, good within a platform and fair
-// across two, never through a third protocol; the two Gemini protocols are
-// one API and no pair. chat -> responses stays the handwritten converter.
+// Every two built-in protocols of a conversation are a pair, good within a
+// platform and fair across two, never through a third protocol; the two
+// Gemini protocols are one API and no pair. chat -> responses stays the
+// handwritten converter. The embedding protocols are TestEmbedPairs'.
 func TestBuiltinPairsAreAssembled(t *testing.T) {
 	r := Default()
 	n := 0
 	for _, in := range canon.Builtins() {
 		for _, out := range canon.Builtins() {
+			if in.Task != canon.TaskGenerate || out.Task != canon.TaskGenerate {
+				continue
+			}
 			from, to := in.Name, out.Name
 			c, ok := r.Resolve(from, to)
 			if canon.PlatformOf(from) == canon.PlatformGemini && canon.PlatformOf(to) == canon.PlatformGemini {
@@ -139,7 +144,7 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 			}
 		}
 	}
-	if n != 18 || len(r.Pairs()) != n+2 { // and the two image pairs
+	if n != 18 || len(r.Pairs()) != n+2+3 { // and the two image pairs, the three embedding pairs
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&chatResponses{}) {
@@ -194,11 +199,28 @@ func TestRegistryTasksAndCapabilities(t *testing.T) {
 	}
 }
 
-// The built-in protocols are all of a conversation; the Gemini ones offer
-// image output.
+// The embedding protocols pair with each other only: OpenAI with Gemini's
+// batch method both ways and gemini.embed's clients with OpenAI; Gemini's
+// two methods are one API.
+func TestEmbedPairs(t *testing.T) {
+	r := Default()
+	var got []string
+	for _, p := range r.Pairs() {
+		if strings.Contains(p.From, "embed") || strings.Contains(p.To, "embed") {
+			got = append(got, p.From+"~"+p.To+":"+p.Grade.String())
+		}
+	}
+	want := []string{"gemini.batch_embed~openai.embeddings:fair", "gemini.embed~openai.embeddings:fair", "openai.embeddings~gemini.batch_embed:fair"}
+	if !slices.Equal(got, want) {
+		t.Errorf("embedding pairs %v, want %v", got, want)
+	}
+}
+
+// The built-in protocols of a conversation; the Gemini ones offer image
+// output.
 func TestBuiltinUnitsTasks(t *testing.T) {
 	for _, u := range builtinUnits() {
-		if u.Legacy != nil {
+		if u.Legacy != nil || u.Task == canon.TaskEmbed {
 			continue
 		}
 		wantOffers := canon.PlatformOf(u.Protocol) == canon.PlatformGemini
