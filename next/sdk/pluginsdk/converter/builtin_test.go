@@ -131,6 +131,7 @@ func TestRepliesThroughConverterService(t *testing.T) {
 // writeBoth writes a reply through ConverterService and in process.
 func writeBoth(t *testing.T, conv *pluginsdktest.Converters, protocol string, stream bool, batches [][]*irv1.Event, name string) {
 	t.Helper()
+	batches = dated(batches)
 	in, _ := irconv.BuiltinInbound(protocol)
 	w, err := in.NewWriter(&irconv.Context{Protocol: protocol}, irconv.WriteOpen{Stream: stream, ClientModel: "client-model"})
 	require.NoError(t, err, name)
@@ -149,6 +150,24 @@ func writeBoth(t *testing.T, conv *pluginsdktest.Converters, protocol string, st
 	require.Equal(t, string(want), string(got.Body), name)
 	require.Equal(t, int32(w.Head().Status), got.Head.GetStatus(), name)
 	require.Equal(t, w.Head().ContentType, got.Head.GetContentType(), name)
+}
+
+// dated gives a reply without a creation time (an Anthropic one) a fixed
+// one: a writer stamps such a reply with the clock, and the two writes
+// compared would differ whenever a second ticks between them.
+func dated(batches [][]*irv1.Event) [][]*irv1.Event {
+	out := make([][]*irv1.Event, len(batches))
+	for i, batch := range batches {
+		out[i] = make([]*irv1.Event, len(batch))
+		for j, ev := range batch {
+			if s := ev.GetStart(); s != nil && s.GetCreated() == 0 {
+				ev = proto.Clone(ev).(*irv1.Event)
+				ev.GetStart().Created = 1_764_800_000
+			}
+			out[i][j] = ev
+		}
+	}
+	return out
 }
 
 // The recorded requests of every built-in protocol, parsed and built
