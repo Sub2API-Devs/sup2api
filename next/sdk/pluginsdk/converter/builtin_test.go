@@ -232,7 +232,8 @@ func TestRequestsThroughConverterService(t *testing.T) {
 }
 
 // A built-in writer served to the host has no request, only the client's
-// model: a reply whose upstream named none names the client's.
+// model: a reply whose upstream named none names the client's (a count
+// reply names no model).
 func TestBuiltinWriterNamesTheClientModel(t *testing.T) {
 	conv := builtins(t)
 	events := [][]*irv1.Event{{

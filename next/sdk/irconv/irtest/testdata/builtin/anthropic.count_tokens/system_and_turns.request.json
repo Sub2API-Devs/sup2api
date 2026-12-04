@@ -1,0 +1,38 @@
+{
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "My name is Ada.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "text": "Hello Ada.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "text": "What is my name?",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "client-model",
+  "system": [
+    {
+      "text": "Answer in one sentence.",
+      "type": "text"
+    }
+  ]
+}

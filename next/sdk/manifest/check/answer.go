@@ -82,19 +82,23 @@ func answerHeaderProblem(name string, earlier []string) string {
 }
 
 // nonConvertible is why an endpoint's protocol is never served through a
-// conversion ("" when it may be): a WebSocket session, a host-managed task
-// and a token count are not answers a converter reads or writes.
+// conversion ("" when it may be): a WebSocket session and a host-managed
+// task are not answers a converter reads or writes. (A token count is: it
+// converts to another count, CONVERT-MATRIX §8.)
 func nonConvertible(e manifest.Endpoint) string {
 	switch {
 	case e.WebSocket():
 		return "a WebSocket protocol"
 	case e.Task != nil:
 		return "a task protocol"
-	case strings.HasSuffix(e.Protocol, ".count_tokens"):
-		return "a token counting protocol"
 	}
 	return ""
 }
+
+// countTokensProtocol reports a token counting protocol: converted, but
+// never suggested or selected by itself - it follows the generation protocol
+// of its family.
+func countTokensProtocol(protocol string) bool { return strings.HasSuffix(protocol, ".count_tokens") }
 
 // protocolOwner finds the endpoints speaking protocol and who declares
 // them: "" for this manifest, ownerCore for a built-in platform, else the
@@ -151,7 +155,8 @@ func (v *validator) declaredProtocols(at manifest.AccountType, ownPlatforms map[
 
 // suggestedProtocols validates accountTypes[].suggestedProtocols and
 // conversionOptions: each suggestion is, once, an existing protocol a
-// conversion may serve (nonConvertible) other than the type's own, and the
+// conversion may serve (nonConvertible) other than the type's own and not a
+// token counting protocol (countTokensProtocol), and the
 // options name a suggested protocol and known options. A protocol no
 // installed converter connects to the type's own is a warning: the plugin
 // providing the converter may be installed later. Offline packaging that
@@ -172,6 +177,8 @@ func (v *validator) suggestedProtocols(f string, at manifest.AccountType, ownPla
 			v.add(sf, "suggested_protocol", "protocol %q does not exist", proto)
 		case nonConvertible(endpoints[0]) != "":
 			v.add(sf, "suggested_protocol", "protocol %q is %s, which no conversion serves", proto, nonConvertible(endpoints[0]))
+		case countTokensProtocol(proto):
+			v.add(sf, "suggested_protocol", "protocol %q is a token counting protocol: it follows the generation protocol of its family and is not suggested by itself", proto)
 		case v.opt.Convertible != nil && !slices.ContainsFunc(declared, func(to string) bool { return v.opt.Convertible(proto, to) }):
 			v.warn(sf, "suggested_unserved", "no installed converter connects protocol %q to a protocol of account type %q", proto, at.ID)
 		}
