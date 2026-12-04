@@ -167,8 +167,8 @@ export default {
   protocols: {
     names: {
       openai: { chat: 'Chat Completions', responses: 'Responses', responses_ws: 'Responses WebSocket', embeddings: 'Embeddings', images: 'Images', images_edit: 'Image Edits' },
-      anthropic: { messages: 'Messages' },
-      gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents' }
+      anthropic: { messages: 'Messages', count_tokens: 'Count Tokens' },
+      gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
     },
     own: {
       title: 'Declared protocols', titleOf: 'Declared protocols ({platforms})', subtitle: 'Which of the protocols its type supports directly this account takes requests on',
