@@ -15,6 +15,8 @@ import { accountControl, withoutFixed } from './commonControls'
 import { accountParts } from './accountParts'
 import type { useModelEdit } from './useModelEdit'
 import type { ModelLimitCard } from './modelLimits'
+import { EXTRA_PROTOCOL_CODES, extraProtocolIndex } from './editorErrors'
+import { useProtocolLabels } from './protocols/protocolLabels'
 import type { ProtocolEditor } from './protocols/useProtocolEdit'
 import type { AutoDisablePolicy } from './useAutoDisablePolicy'
 import type { UsageLimitEditor } from './useUsageLimitEdit'
@@ -65,7 +67,7 @@ export interface AccountSaveDeps {
   credErrors: Ref<Record<string, string>>
   /** The model list / mapping editor (useModelEdit). */
   models: ModelEditor
-  /** The protocol cards (useProtocolEdit): `protocols` and `model_protocols`. */
+  /** The protocol cards (useProtocolEdit): `protocols`, `extra_protocols` and `model_protocols`. */
   protocols: ProtocolEditor
   autoDisable: AutoDisablePolicy
   /** The proxy_url to send instead of proxy_id ('' sends proxy_id). */
@@ -94,9 +96,22 @@ async function revealInvalidField(form: HTMLFormElement, current: Ref<string>): 
   return true
 }
 
-/** Words the field errors whose codes the console knows, before the parts take them. */
-function withFieldTexts(e: unknown): unknown {
-  if (isApiError(e)) Object.assign(e.fields, fieldErrors(e, undefined, SCOPE_FIELD_CODES))
+/** Names the protocol an item of `extra_protocols` is, for its error. */
+type ProtocolNamer = (id: string) => string
+
+/**
+ * Words the field errors whose codes the console knows, before the parts
+ * take them: an account out of the caller's groups, and an item of
+ * `extra_protocols` (`extra`: the ids that were sent), with its protocol's
+ * name.
+ */
+function withFieldTexts(e: unknown, t: T, extra: readonly string[], name: ProtocolNamer): unknown {
+  if (!isApiError(e)) return e
+  Object.assign(e.fields, fieldErrors(e, undefined, SCOPE_FIELD_CODES))
+  for (const [field, code] of Object.entries(e.fieldCodes ?? {})) {
+    const id = extra[extraProtocolIndex(field)]
+    if (id && EXTRA_PROTOCOL_CODES.includes(code)) e.fields[field] = t(`accounts.protocols.extra.errors.${code}`, { name: name(id) })
+  }
   return e
 }
 
@@ -110,14 +125,14 @@ interface Sent {
 }
 
 /** The merged body, completed and sent: auto_disable while the global switch is on, the type of a new account, without the fixed fields. */
-async function send(deps: AccountSaveDeps, body: Record<string, unknown>): Promise<Sent> {
+async function send(deps: AccountSaveDeps, t: T, name: ProtocolNamer, body: Record<string, unknown>): Promise<Sent> {
   await deps.autoDisable.load()
   if (deps.autoDisable.enabled.value === true) body.auto_disable = deps.basic.auto_disable
   // Fields the type fixes are left to the server (docs/COMMON-CONTROLS.md §1).
   const sent = withoutFixed(body, deps.accountType())
   // The account type is (plugin_key, type); accounts have no platform.
   const request = editing(deps) ? api.patch<Account>(`/accounts/${deps.account()!.id}`, sent) : api.post<Account>('/accounts', { ...sent, plugin_key: deps.accountType()!.plugin_key, type: deps.accountType()!.type })
-  return { account: await request.catch((e) => Promise.reject(withFieldTexts(e))), viaUrl: !!sent.proxy_url }
+  return { account: await request.catch((e) => Promise.reject(withFieldTexts(e, t, (sent.extra_protocols as string[] | undefined) ?? [], name))), viaUrl: !!sent.proxy_url }
 }
 
 /** After the account is saved: the toasts, the usage limit on its own endpoint, then `saved`. */
@@ -138,6 +153,7 @@ async function afterSave(deps: AccountSaveDeps, t: T, { account, viaUrl }: Sent)
 
 export function useAccountSave(deps: AccountSaveDeps) {
   const { t } = useI18n()
+  const labels = useProtocolLabels()
   for (const part of accountParts(deps, t)) deps.form.register(part)
 
   async function save(event: Event) {
@@ -146,7 +162,7 @@ export function useAccountSave(deps: AccountSaveDeps) {
     if (await revealInvalidField(event.currentTarget as HTMLFormElement, deps.form.current)) return
     let result: Sent | false
     try {
-      result = await deps.form.submit((body) => send(deps, body))
+      result = await deps.form.submit((body) => send(deps, t, labels.protocolName, body))
     } catch (e) {
       return notifyError(e)
     }

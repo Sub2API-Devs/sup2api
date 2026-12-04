@@ -36,7 +36,7 @@ func (p *pairConverter) WithSignatureBinding(binding string) Converter {
 		return p
 	}
 	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
-		req: p.req, built: p.built.SignedBy(binding), reqLost: p.reqLost}
+		ctx: p.ctx, req: p.req, built: p.built.SignedBy(binding), reqLost: p.reqLost}
 }
 
 // StripGTS1 removes the gts1 values (package gts1) from an Anthropic

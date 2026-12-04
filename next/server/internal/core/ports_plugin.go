@@ -133,6 +133,10 @@ type PluginInfo struct {
 	Trust              string // official | verified | community | unsigned
 	// AssetBase is the public URL prefix for package assets (PluginAssetBase).
 	AssetBase string
+	// SDKVersion is the SDK version the plugin's process reported on this
+	// node (GetInfoResponse.sdk_version), "" when the generation's source
+	// does not know it.
+	SDKVersion string
 	// Conflicts lists the exclusive resources this generation could not give
 	// the plugin (another plugin claimed them first, or the core holds them);
 	// the plugin runs without them and the console shows it as abnormal.

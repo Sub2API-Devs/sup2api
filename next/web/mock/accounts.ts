@@ -61,7 +61,7 @@ interface MockAccountType {
   auth_method_label?: { en: string; zh: string }
   /** Declared supported platforms (built-in or plugin platforms). */
   supports: string[]
-  /** Protocols of the supported platforms served natively (absent: all); the other text ones are adapted (mock/protocols.ts). */
+  /** Protocols of the supported platforms the type declares (absent: all); the other text ones are converted (mock/protocols.ts). */
   subset?: string[]
   default_models?: string[]
   default_model_mapping?: Record<string, string>
@@ -73,9 +73,9 @@ interface MockAccountType {
 
 // Account types (CONTRACTS §13): identified by (plugin_key, type); each
 // declares the platforms it supports. GET /account-types adds `platforms`
-// (with availability) and `endpoints` (native, adapted, converted: mock/protocols.ts),
-// and what replaces `adapted`: the protocols the type declares, those an
-// account of it may open through a conversion and the ones its plugin suggests.
+// (with availability) and `endpoints` (native and converted: mock/protocols.ts),
+// the protocols the type declares, those an account of it may open through a
+// conversion and the ones its plugin suggests.
 const accountTypeDecls: MockAccountType[] = [
   {
     plugin_key: 'anthropic',

@@ -109,7 +109,8 @@ type Deps struct {
 	Holders  core.PermissionHolders
 	// Usage counts the accounts a change of converter touches.
 	Usage core.ProtocolUsage
-	// Health reports how the plugins' converters do.
+	// Health reports how the plugins' converters do; nil is what this
+	// node counted itself (ConverterHealth).
 	Health Health
 }
 
@@ -118,6 +119,11 @@ type Service struct {
 	d Deps
 
 	choices atomic.Pointer[[]convert.Choice]
+	// live is what this node converts with (live.go); bindMu serializes
+	// binding it, calls counts the calls of the plugins' converters.
+	live   atomic.Pointer[live]
+	bindMu sync.Mutex
+	calls  convert.Health
 
 	mu        sync.Mutex
 	listeners []func()
@@ -130,6 +136,14 @@ type Service struct {
 func New(d Deps) *Service {
 	s := &Service{d: d, wake: make(chan struct{}, 1)}
 	s.choices.Store(&[]convert.Choice{})
+	s.live.Store(&live{registry: convert.Default()})
+	if s.d.Health == nil {
+		s.d.Health = s
+	}
+	if d.Registry != nil {
+		d.Registry.OnChange(s.rebind)
+		s.OnChange(s.rebindCurrent)
+	}
 	return s
 }
 
