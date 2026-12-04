@@ -424,10 +424,14 @@ func (c *call) forwardSSE(ctx context.Context, ans *answer, u *usageAcc, conv co
 		if derr == nil {
 			derr = relay.end()
 		}
-		if streamErr := (*convert.StreamError)(nil); (derr == nil || errors.As(derr, &streamErr)) && rerr == io.EOF {
-			// An interrupted stream leaves the array open, so the client
-			// notices the truncation; one that ended on an error event is
-			// closed after it.
+		// The relay ended the client's stream with an error event it wrote.
+		errorWritten := errors.As(derr, new(*convert.StreamError))
+		if errorWritten || derr == nil && rerr == io.EOF {
+			// A stream that ended, or that ended on an error event - a cut
+			// one a conversion closed with the client protocol's error
+			// included - is closed after it. An interrupted stream nothing
+			// said so in leaves the array open, so the client notices the
+			// truncation.
 			if cerr := out.close(); cerr != nil {
 				derr = cerr
 			}
@@ -436,7 +440,7 @@ func (c *call) forwardSSE(ctx context.Context, ans *answer, u *usageAcc, conv co
 		// A stream that was cut ends for what cut it - the client leaving, a
 		// timeout, the upstream or the plugin writing it - and not for the
 		// error event the relay closed the client's stream with.
-		if streamErr := (*convert.StreamError)(nil); rerr != io.EOF && (derr == nil || errors.As(derr, &streamErr)) {
+		if rerr != io.EOF && (derr == nil || errorWritten) {
 			if ctx.Err() != nil || c.drain.outputDropped() {
 				return errClientGone
 			}
