@@ -1,0 +1,9 @@
+{"id":"r","status":"completed","output":[
+	{"type":"web_search_call","id":"ws","status":"completed","action":{"type":"search","query":"q"}},
+	{"type":"some_future_item","id":"x"},
+	{"type":"message","role":"assistant","content":[
+		{"type":"output_text","text":"Héllo ","annotations":[{"type":"url_citation","start_index":0,"end_index":5,"url":"https://a","title":"A"}]},
+		{"type":"output_audio","data":"AA"},
+		{"type":"output_text","text":"world","annotations":[{"type":"file_citation","file_id":"f","index":0},{"type":"url_citation","start_index":0,"end_index":5,"url":"https://b","title":"B"}]}]},
+	{"type":"message","role":"assistant","content":[{"type":"output_text","text":"!","annotations":[{"type":"url_citation","start_index":0,"end_index":1,"url":"https://c","title":"C"}]}]},
+	{"type":"custom_tool_call","call_id":"call_c","name":"shell","input":"ls"}]}

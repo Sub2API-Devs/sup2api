@@ -1,0 +1,18 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": null,
+        "refusal": "no",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 0,
+  "id": "",
+  "model": "",
+  "object": "chat.completion"
+}

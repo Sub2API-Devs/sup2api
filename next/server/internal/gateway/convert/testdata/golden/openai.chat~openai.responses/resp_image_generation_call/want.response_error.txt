@@ -1,0 +1,1 @@
+unsupported_conversion: response.output[0].type: output item has no chat equivalent

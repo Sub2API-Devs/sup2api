@@ -1,0 +1,149 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "look",
+          "type": "input_text"
+        },
+        {
+          "detail": "auto",
+          "image_url": "https://x/i.png",
+          "type": "input_image"
+        },
+        {
+          "detail": "low",
+          "image_url": "data:image/png;base64,AA",
+          "type": "input_image"
+        },
+        {
+          "file_id": "file_1",
+          "type": "input_file"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "text": "calling",
+          "type": "output_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "arguments": "{\"q\":\"x\"}",
+      "call_id": "call_1",
+      "name": "get",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_1",
+      "output": "result",
+      "type": "function_call_output"
+    },
+    {
+      "call_id": "call_2",
+      "output": [
+        {
+          "text": "a",
+          "type": "input_text"
+        },
+        {
+          "text": "b",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    },
+    {
+      "arguments": "{}",
+      "call_id": "call_3",
+      "name": "now",
+      "type": "function_call"
+    },
+    {
+      "content": [
+        {
+          "text": "late note",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "thanks",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "instructions": "be brief\n\nuse tools",
+  "max_output_tokens": 300,
+  "metadata": {
+    "a": "b"
+  },
+  "model": "gpt-5",
+  "parallel_tool_calls": false,
+  "prompt_cache_key": "k1",
+  "reasoning": {
+    "effort": "high"
+  },
+  "safety_identifier": "s1",
+  "service_tier": "priority",
+  "store": false,
+  "stream": true,
+  "temperature": 0.5,
+  "text": {
+    "format": {
+      "description": "d",
+      "name": "out",
+      "schema": {
+        "type": "object"
+      },
+      "strict": true,
+      "type": "json_schema"
+    },
+    "verbosity": "low"
+  },
+  "tool_choice": {
+    "name": "get",
+    "type": "function"
+  },
+  "tools": [
+    {
+      "description": "fetch",
+      "name": "get",
+      "parameters": {
+        "properties": {
+          "q": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "name": "now",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": true,
+      "type": "function"
+    }
+  ],
+  "top_p": 0.9,
+  "user": "u1"
+}

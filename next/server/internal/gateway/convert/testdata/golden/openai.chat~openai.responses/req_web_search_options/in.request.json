@@ -1,0 +1,3 @@
+{"model":"m","tools":[{"type":"function","function":{"name":"f"}}],
+	"web_search_options":{"search_context_size":"high","user_location":{"type":"approximate","approximate":{"city":"Paris","country":"FR","region":"IDF","timezone":"Europe/Paris"}}},
+	"messages":[{"role":"user","content":"news"}]}

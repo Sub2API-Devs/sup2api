@@ -1,0 +1,8 @@
+{
+  "other": [
+    "response.output[1]"
+  ],
+  "tool": [
+    "response.output[0]"
+  ]
+}
