@@ -68,7 +68,7 @@ const (
 	// ImageChatModel is the chat model driving the image_generation tool of
 	// an image request.
 	ImageChatModel = "gpt-6-luna"
-	// Client protocols the core converts to Responses (manifest adapted).
+	// Client protocols converted to Responses (manifest suggestedProtocols).
 	ProtocolChat       = "openai.chat"
 	ProtocolImages     = "openai.images"
 	ProtocolImagesEdit = "openai.images_edit"

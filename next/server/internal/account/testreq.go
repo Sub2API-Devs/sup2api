@@ -173,21 +173,24 @@ func (s *Service) test(c *gin.Context) {
 	httpapi.OK(c, res)
 }
 
-// testProtocolSet is the protocols a test of an account may use: those of
-// its own platforms it serves natively, then those it serves adapted, in
+// testProtocolSet is the protocols a test of an account may use: those it
+// serves natively, then those of its type's platforms it serves through a
+// conversion, in
 // the order of its type's platforms and their endpoints, without WebSocket and token-counting ones,
 // those whose endpoint says test "never" and, unless the test is explicit
 // (the request names the model), those whose endpoint says "explicit"
 // (CONTRACTS §122).
 type testProtocolSet struct {
 	protocols []string
-	rules     *core.ProtocolRules
+	// cross are those of protocols the account's type does not declare.
+	cross map[string]bool
+	rules *core.ProtocolRules
 }
 
 // testProtocols is the set of account a; explicit when the request names
 // the model.
 func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
-	tp := testProtocolSet{rules: a.protocolBinding().compile()}
+	tp := testProtocolSet{rules: a.protocolBinding().compile(), cross: map[string]bool{}}
 	g := s.gen()
 	if g == nil {
 		return tp
@@ -198,9 +201,22 @@ func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
 		skip[ep.Protocol] = skip[ep.Protocol] || ep.WebSocket() || ep.Test == manifest.EndpointTestNever ||
 			(ep.Test == manifest.EndpointTestExplicit && !explicit)
 	}
+	bt, _ := s.accountType(a.PluginKey, a.Type)
 	for _, sp := range s.accountServedProtocols(a) {
-		if sp.Via != viaConverted && !skip[sp.Protocol] && core.CountTokensFamily(sp.Protocol) == "" {
+		if skip[sp.Protocol] || core.CountTokensFamily(sp.Protocol) != "" {
+			continue
+		}
+		if sp.Via == viaNative {
 			tp.protocols = append(tp.protocols, sp.Protocol)
+			continue
+		}
+		// A converted protocol of a platform the type declares is the
+		// plugin's to test too: it builds the test of a protocol itself,
+		// the test does not go through the conversion.
+		pb, _ := g.PlatformForProtocol(sp.Protocol)
+		if _, declared := bt.Supports(pb.Platform.ID); declared {
+			tp.protocols = append(tp.protocols, sp.Protocol)
+			tp.cross[sp.Protocol] = true
 		}
 	}
 	return tp
@@ -216,7 +232,7 @@ func (tp testProtocolSet) of(model string) []string {
 	}
 	var out []string
 	for _, p := range tp.protocols {
-		if _, serves := tp.rules.Serves(model, p, false); serves {
+		if _, serves := tp.rules.Serves(model, p, tp.cross[p]); serves {
 			out = append(out, p)
 		}
 	}

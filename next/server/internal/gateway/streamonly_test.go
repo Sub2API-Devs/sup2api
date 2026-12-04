@@ -164,6 +164,7 @@ func streamOnlyEnv(t *testing.T, sp manifest.AccountPlatform, opts ...envOpt) (*
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/v1/responses" }}
 	e.addAccountType("codexlike", "chatgpt", plat, sp)
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
+	e.accounts.open(10, "openai.chat")
 	return e, plat, up
 }
 
@@ -174,9 +175,12 @@ func responsesSides(e *env) {
 	e.conv = convert.NewRegistry(builtinSides(e.t, "openai.responses", ""))
 }
 
+// openAIStreamOnly is the openai entry of an account type serving the
+// Responses endpoint alone, streaming only, as the codex plugin's does; its
+// account (streamOnlyEnv) opens chat as an extra protocol.
 func openAIStreamOnly() manifest.AccountPlatform {
 	return manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
-		StreamOnly: []string{"openai.responses"}, Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}
+		StreamOnly: []string{"openai.responses"}}
 }
 
 func (e *env) responses(stream bool) result {
@@ -632,6 +636,7 @@ func TestStreamOnlyRequestErrorNoFailover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, plat, up := sameChatEnv(t, openAIStreamOnly())
 			e.accounts.addTyped(testGroup, 11, 90, "codex-11", "codexlike", "chatgpt")
+			e.accounts.open(11, "openai.chat")
 			e.accounts.groups[testGroup] = []int64{10, 11}
 			up.terminal, up.errEvent = "event", jsonWordEvent(tc.errType, tc.code, tc.msg)
 			// The second account answers normally.
@@ -868,13 +873,12 @@ func TestSamePlatformConversionScope(t *testing.T) {
 		t.Fatalf("embeddings only: %d %s", r.status, r.body)
 	}
 
-	// The subset without adapted: the converter exists, but the type does
-	// not declare the adaptation, so chat is not served (CONTRACTS §83.3).
-	sp := openAIStreamOnly()
-	sp.Adapted = nil
-	e4, plat, _ := sameChatEnv(t, sp)
+	// The converter exists, but the account does not open chat as an extra
+	// protocol: it is not served (CONTRACTS §110).
+	e4, plat, _ := sameChatEnv(t, openAIStreamOnly())
+	e4.accounts.open(10)
 	if r := e4.chat(false); r.status != 404 || plat.buildCount() != 0 {
-		t.Fatalf("not adapted: %d %s", r.status, r.body)
+		t.Fatalf("not opened: %d %s", r.status, r.body)
 	}
 }
 

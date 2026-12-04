@@ -11,7 +11,8 @@ import (
 )
 
 // codexImageChatModel is the chat model the codex account types name in
-// their adapted image endpoints (plugins/codex manifest, CONTRACTS §121.3):
+// the conversion options of the image protocols (plugins/codex manifest,
+// CONTRACTS §121.3):
 // the top-level model of the Responses request that drives the tool.
 const codexImageChatModel = "gpt-6-luna"
 
@@ -64,7 +65,8 @@ func TestAC42_CodexImages(t *testing.T) {
 	e.ensureExpressionPrice(admin, model, imageToolPrice)
 	rated := func(c *big.Rat) *big.Rat { return new(big.Rat).Mul(c, new(big.Rat).SetFloat64(imageRate)) }
 	tn, k := e.imageTenant(admin, "codex-images", AccountSpec{PluginKey: "codex", Type: "codex_oauth",
-		Extra: map[string]any{"proxy_url": e.MockInternalURL}})
+		ExtraProtocols: []string{"openai.images", "openai.images_edit"},
+		Extra:          map[string]any{"proxy_url": e.MockInternalURL}})
 	accountID := tn.Accounts[0].ID
 	editImage := []any{map[string]any{"image_url": "data:image/png;base64," + "iVBORw0KGgo="}}
 	body := func(prompt string, stream bool, edit bool) map[string]any {

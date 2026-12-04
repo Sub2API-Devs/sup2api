@@ -10,11 +10,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// Protocol binding of an account (DESIGN-2026-11-17-PROTOCOL-BINDING):
-// protocols lists the inbound protocols of the account type's own platforms
-// the account serves (null = all of them), model_protocols the protocols a
-// listed model is served on, which is also where a cross-platform conversion
-// is enabled. The scheduler judges both through core.ProtocolRules.
+// Protocol binding of an account (DESIGN-2026-11-17-PROTOCOL-BINDING,
+// CONTRACTS §110): protocols lists the inbound protocols its type declares
+// that the account serves (null = all of them), extra_protocols the ones the
+// type does not declare that it serves through a conversion, and
+// model_protocols the protocols a listed model is served on, which come
+// before the two. The scheduler judges them through core.ProtocolRules.
 
 // maxModelProtocols bounds the entries of an account's model_protocols.
 const maxModelProtocols = 50
@@ -22,58 +23,84 @@ const maxModelProtocols = 50
 // How an account type serves a protocol (ServedProtocol.Via), in the order
 // the protocols of a type are listed.
 const (
-	viaNative    = "native"    // an endpoint of its subset speaks it
-	viaAdapted   = "adapted"   // another endpoint of the same platform serves it
-	viaConverted = "converted" // a platform the type does not declare: converted
+	viaNative    = "native"    // the type declares it: an endpoint of its subset speaks it
+	viaConverted = "converted" // the type does not declare it: converted
 )
 
-var viaOrder = []string{viaNative, viaAdapted, viaConverted}
+// Why an account serves a protocol its type does not declare
+// (ServedProtocol.Source).
+const (
+	sourceExtra     = "extra"      // extra_protocols opens it
+	sourceModelRule = "model_rule" // only model_protocols entries do
+)
 
 // typeProtocol is how an account type serves one inbound protocol.
 type typeProtocol struct {
 	protocol string
-	// own: the account type declares the platform of the protocol. The
-	// other protocols reach it through a cross-platform conversion.
-	own   bool
+	// cross: the request reaches the type's accounts through a conversion,
+	// as the gateway's route says (typeRoute.cross): the type does not
+	// declare the protocol, or for a count_tokens protocol the generation
+	// protocol of its family.
+	cross bool
 	via   string
 	grade string
 	hops  []string
 }
 
+// nativeOnlyProtocols are the protocols of the generation the gateway never
+// converts: those of a WebSocket or a task submission endpoint.
+func nativeOnlyProtocols(g core.Generation) map[string]bool {
+	out := map[string]bool{}
+	if g == nil {
+		return out
+	}
+	for _, e := range g.Endpoints() {
+		if e.Endpoint.WebSocket() || e.Endpoint.TaskSubmit() {
+			out[e.Endpoint.Protocol] = true
+		}
+	}
+	return out
+}
+
 // typeProtocols lists the inbound protocols the gateway routes to the
-// account type, each once: the native ones, then the adapted, then the
-// converted, each in the order of servedEndpoints. The protocol of a
-// WebSocket or a task submission endpoint is listed only when the type
-// serves it natively: the gateway never converts those.
+// account type, each once: the native ones, then the converted ones of the
+// platforms the type declares, then the other converted ones, each in the
+// order of servedEndpoints. The protocol of a WebSocket or a task
+// submission endpoint is listed only when the type serves it natively.
 func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) []typeProtocol {
 	if g == nil {
 		return nil
 	}
-	nativeOnly := map[string]bool{}
-	for _, e := range g.Endpoints() {
-		if e.Endpoint.WebSocket() || e.Endpoint.TaskSubmit() {
-			nativeOnly[e.Endpoint.Protocol] = true
-		}
-	}
+	nativeOnly := nativeOnlyProtocols(g)
 	var out []typeProtocol
+	// place orders the list: 0 native, 1 converted on a platform the type
+	// declares, 2 converted on another.
+	place := map[string]int{}
 	for _, v := range servedEndpoints(g, b, conv) {
 		if nativeOnly[v.Protocol] && !v.Native || findProtocol(out, v.Protocol) != nil {
 			continue
 		}
-		_, own := b.Supports(v.Platform)
-		tp := typeProtocol{protocol: v.Protocol, own: own, via: viaConverted, grade: v.Grade, hops: v.Via}
-		switch {
-		case v.Native:
-			tp.via = viaNative
-		case own:
-			tp.via = viaAdapted
+		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native, via: viaConverted, grade: v.Grade, hops: v.Via}
+		place[v.Protocol] = 2
+		if _, declared := b.Supports(v.Platform); declared {
+			place[v.Protocol] = 1
+		}
+		if v.Native {
+			tp.via, place[v.Protocol] = viaNative, 0
+		} else if family := core.CountTokensFamily(v.Protocol); family != "" {
+			tp.cross = !core.DeclaresProtocol(g, b, family)
 		}
 		out = append(out, tp)
 	}
-	slices.SortStableFunc(out, func(a, b typeProtocol) int {
-		return slices.Index(viaOrder, a.via) - slices.Index(viaOrder, b.via)
-	})
+	slices.SortStableFunc(out, func(a, b typeProtocol) int { return place[a.protocol] - place[b.protocol] })
 	return out
+}
+
+// selectable reports a protocol an account of the type may list in
+// extra_protocols: one the type serves through a conversion, a count_tokens
+// protocol apart (it follows the generation protocol of its family).
+func (tp typeProtocol) selectable() bool {
+	return tp.via == viaConverted && core.CountTokensFamily(tp.protocol) == ""
 }
 
 // findProtocol is the entry of protocol in served, nil when the account
@@ -93,38 +120,61 @@ func parseModelProtocols(raw []byte) []core.ModelProtocolRule {
 func modelProtocolsJSON(in []core.ModelProtocolRule) string { return listJSON(in) }
 
 // protocolBinding is what decides the protocols an account serves: its
-// model list (empty = all models), protocols (nil = all of its type's own
-// platforms) and model_protocols.
+// model list (empty = all models), protocols (nil = all its type declares),
+// extra_protocols and model_protocols.
 type protocolBinding struct {
 	models    []string
 	protocols []string
+	extra     []string
 	rules     []core.ModelProtocolRule
 }
 
 func (a *row) protocolBinding() protocolBinding {
-	return protocolBinding{models: a.Models, protocols: a.Protocols, rules: parseModelProtocols(a.ModelProtocols)}
+	return protocolBinding{models: a.Models, protocols: a.Protocols, extra: a.ExtraProtocols, rules: parseModelProtocols(a.ModelProtocols)}
 }
 
 // compile is the binding as the scheduler judges it; nil when the account
-// has neither protocols nor model_protocols.
+// has none of protocols, extra_protocols and model_protocols.
 func (b protocolBinding) compile() *core.ProtocolRules {
-	return core.NewProtocolRules(b.protocols, b.rules)
+	return core.NewProtocolRules(b.protocols, b.extra, b.rules)
 }
 
-// setsProtocols reports a request carrying protocols or model_protocols.
-func (in *input) setsProtocols() bool { return in.Protocols.Set || in.ModelProtocols != nil }
+// setsProtocols reports a request carrying protocols, extra_protocols or
+// model_protocols.
+func (in *input) setsProtocols() bool {
+	return in.Protocols.Set || in.ExtraProtocols != nil || in.ModelProtocols != nil
+}
+
+// typeServing is what an account type serves, as the protocol binding of
+// its accounts is checked against: the protocols the gateway routes to it,
+// and those of the generation it never converts.
+type typeServing struct {
+	protocols  []typeProtocol
+	nativeOnly map[string]bool
+}
+
+func (s *Service) typeServing(b core.AccountTypeBinding) typeServing {
+	g := s.gen()
+	return typeServing{protocols: typeProtocols(g, b, s.d.Converters), nativeOnly: nativeOnlyProtocols(g)}
+}
 
 // checkProtocols validates and normalizes the protocol binding fields of the
-// request against the protocols served lists for the account type. cur is
-// the saved account an update leaves the absent field of, nil on create.
-func (in *input) checkProtocols(ctx context.Context, served []typeProtocol, cur *row) []core.FieldError {
+// request against what the account type serves. cur is the saved account an
+// update leaves the absent field of, nil on create.
+func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) []core.FieldError {
 	if !in.setsProtocols() {
 		return nil
 	}
+	served := ts.protocols
 	var fe []core.FieldError
 	var b protocolBinding
 	if cur != nil {
 		b = cur.protocolBinding()
+	}
+	if in.ExtraProtocols != nil {
+		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, b.extra)
+		fe = append(fe, errs...)
+		in.ExtraProtocols, b.extra = &extra, extra
 	}
 	if in.Protocols.Set {
 		if in.Protocols.Valid {
@@ -141,21 +191,21 @@ func (in *input) checkProtocols(ctx context.Context, served []typeProtocol, cur 
 	}
 	if len(fe) == 0 && b.servesNothing(served) {
 		fe = append(fe, core.FieldError{Field: "protocols", Code: "no_protocol", Message: t(ctx,
-			"the account serves no protocol: enable one of its own, or a conversion for a model (to stop the account, turn scheduling off)",
-			"账号没有开放任何协议：请开放一个本平台协议，或为模型开启协议转换（要停用账号请关闭调度）")})
+			"the account serves no protocol: open one its type declares, an extra protocol, or a conversion for a model (to stop the account, turn scheduling off)",
+			"账号没有开放任何协议：请开放一个原生协议、勾选一个额外开放协议，或为模型开启协议转换（要停用账号请关闭调度）")})
 	}
 	return fe
 }
 
-// servesNothing reports a binding that closes every protocol of the type's
-// own platforms without enabling a conversion for any model.
+// servesNothing reports a binding that closes every protocol the type
+// declares without opening one it does not, for the account or for a model.
 func (b protocolBinding) servesNothing(served []typeProtocol) bool {
-	if b.protocols == nil || len(b.protocols) > 0 {
+	if b.protocols == nil || len(b.protocols) > 0 || len(b.extra) > 0 {
 		return false
 	}
 	for _, r := range b.rules {
 		for _, p := range r.Protocols {
-			if tp := findProtocol(served, p); tp != nil && !tp.own {
+			if tp := findProtocol(served, p); tp != nil && tp.via != viaNative {
 				return false
 			}
 		}
@@ -166,8 +216,8 @@ func (b protocolBinding) servesNothing(served []typeProtocol) bool {
 // bindableProtocol returns the field error of a protocol an account cannot
 // be bound to, nil for one it can: a protocol the account type serves that
 // is not a count_tokens protocol (those follow the generation protocol of
-// their family) and, with ownOnly, belongs to a platform the type declares.
-func bindableProtocol(ctx context.Context, field, protocol string, served []typeProtocol, ownOnly bool) *core.FieldError {
+// their family) and, with declaredOnly, is one the type declares.
+func bindableProtocol(ctx context.Context, field, protocol string, served []typeProtocol, declaredOnly bool) *core.FieldError {
 	tp := findProtocol(served, protocol)
 	switch {
 	case core.CountTokensFamily(protocol) != "":
@@ -177,17 +227,17 @@ func bindableProtocol(ctx context.Context, field, protocol string, served []type
 	case tp == nil:
 		return &core.FieldError{Field: field, Code: "unsupported", Message: t(ctx,
 			"the account type does not serve this protocol", "该账号类型不能服务此协议")}
-	case ownOnly && !tp.own:
+	case declaredOnly && tp.via != viaNative:
 		return &core.FieldError{Field: field, Code: "cross_platform", Message: t(ctx,
-			"a protocol of another platform is enabled per model, in model_protocols",
-			"其他平台的协议要在“模型的协议限定”里按模型开启")}
+			"a protocol the account type does not declare is opened in extra_protocols, or per model in model_protocols",
+			"账号类型没有声明的协议要在“额外开放协议”里勾选，或在“模型的协议限定”里按模型开启")}
 	}
 	return nil
 }
 
 // normalizeProtocolList trims the protocols at field, drops blank and
-// repeated ones and checks each (bindableProtocol); never nil.
-func normalizeProtocolList(ctx context.Context, field string, in []string, served []typeProtocol, ownOnly bool) ([]string, []core.FieldError) {
+// repeated ones and checks each with check; never nil.
+func normalizeProtocolList(field string, in []string, check func(field, protocol string) *core.FieldError) ([]string, []core.FieldError) {
 	var fe []core.FieldError
 	out := make([]string, 0, len(in))
 	for i, p := range in {
@@ -195,7 +245,7 @@ func normalizeProtocolList(ctx context.Context, field string, in []string, serve
 		if p == "" || slices.Contains(out, p) {
 			continue
 		}
-		if e := bindableProtocol(ctx, field+"["+strconv.Itoa(i)+"]", p, served, ownOnly); e != nil {
+		if e := check(field+"["+strconv.Itoa(i)+"]", p); e != nil {
 			fe = append(fe, *e)
 			continue
 		}
@@ -204,16 +254,48 @@ func normalizeProtocolList(ctx context.Context, field string, in []string, serve
 	return out, fe
 }
 
-// normalizeProtocols checks an account's protocols: each one a protocol of
-// the type's own platforms the type serves, natively or adapted.
+// normalizeBindable is normalizeProtocolList checking with bindableProtocol.
+func normalizeBindable(ctx context.Context, field string, in []string, served []typeProtocol, declaredOnly bool) ([]string, []core.FieldError) {
+	return normalizeProtocolList(field, in, func(field, protocol string) *core.FieldError {
+		return bindableProtocol(ctx, field, protocol, served, declaredOnly)
+	})
+}
+
+// normalizeProtocols checks an account's protocols: each one a protocol the
+// type declares.
 func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol) ([]string, []core.FieldError) {
-	return normalizeProtocolList(ctx, "protocols", in, served, true)
+	return normalizeBindable(ctx, "protocols", in, served, true)
+}
+
+// normalizeExtraProtocols checks an account's extra_protocols: each one a
+// protocol the type serves through a conversion (typeProtocol.selectable).
+// One of saved, the account's saved extra protocols, is kept though no
+// conversion serves it now: its converter may be back later, and the
+// administrator changing another field is not made to drop it.
+func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, saved []string) ([]string, []core.FieldError) {
+	return normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
+		tp := findProtocol(ts.protocols, protocol)
+		switch {
+		case core.CountTokensFamily(protocol) != "" || ts.nativeOnly[protocol]:
+			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
+				"a count_tokens, WebSocket or task protocol is never served through a conversion",
+				"count_tokens、WebSocket 和任务协议不经转换提供")}
+		case tp != nil && tp.via == viaNative:
+			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
+				"the account type declares this protocol: it is opened in protocols",
+				"这是该账号类型的原生协议，在“开放协议”里设置")}
+		case tp == nil && !slices.Contains(saved, protocol):
+			return &core.FieldError{Field: field, Code: "unsupported", Message: t(ctx,
+				"no conversion serves this protocol with the account type", "当前没有转换器能让该账号类型服务此协议")}
+		}
+		return nil
+	})
 }
 
 // normalizeModelProtocols checks an account's model_protocols: at most
 // maxModelProtocols entries of at most maxModels models, a model in one
 // entry only, core.OtherModels alone in its entry, and in every entry at
-// least one protocol the type serves, natively, adapted or converted.
+// least one protocol the type serves, natively or converted.
 func normalizeModelProtocols(ctx context.Context, in []core.ModelProtocolRule, served []typeProtocol) ([]core.ModelProtocolRule, []core.FieldError) {
 	var fe []core.FieldError
 	add := func(field, code, en, zh string) {
@@ -235,7 +317,7 @@ func normalizeModelProtocols(ctx context.Context, in []core.ModelProtocolRule, s
 		case len(models) > maxModels:
 			add(field+".models", "too_many", "at most 500 models per entry", "每条最多 500 个模型")
 		}
-		protocols, errs := normalizeProtocolList(ctx, field+".protocols", r.Protocols, served, false)
+		protocols, errs := normalizeBindable(ctx, field+".protocols", r.Protocols, served, false)
 		fe = append(fe, errs...)
 		if len(protocols) == 0 && len(errs) == 0 {
 			add(field+".protocols", "required", "choose at least one protocol", "至少选择一个协议")
@@ -252,9 +334,18 @@ func normalizeModelProtocols(ctx context.Context, in []core.ModelProtocolRule, s
 // /accounts/:id): how its type serves the protocol and for which models.
 type ServedProtocol struct {
 	Protocol string `json:"protocol"`
-	// Via is native, adapted (another endpoint of the same platform serves
-	// it) or converted (a cross-platform conversion).
+	// Via is native (the type declares the protocol) or converted.
 	Via string `json:"via"`
+	// Source says, for a converted protocol, what opens it: "extra" when
+	// extra_protocols does for the models no model_protocols entry covers,
+	// "model_rule" when only entries do.
+	Source string `json:"source,omitempty"`
+	// OverriddenModels counts, for a protocol in extra_protocols, the
+	// models of the account an entry of model_protocols keeps off it.
+	OverriddenModels int `json:"overridden_models"`
+	// Stale marks a protocol of extra_protocols no conversion serves with
+	// the account's type now: it is kept, and served again once one does.
+	Stale bool `json:"stale"`
 	// Grade and Hops are those of the type's endpoint (EndpointView): native,
 	// the conversion's grade or local; the protocols passed through.
 	Grade string   `json:"grade"`
@@ -271,9 +362,62 @@ func (b protocolBinding) servedProtocols(served []typeProtocol) []ServedProtocol
 	out := []ServedProtocol{}
 	rules := b.compile()
 	named, others := b.boundModels()
+	otherRule := slices.ContainsFunc(b.rules, func(r core.ModelProtocolRule) bool { return slices.Contains(r.Models, core.OtherModels) })
 	for _, tp := range served {
-		if models, ok := modelsOn(rules, tp, named, others); ok {
-			out = append(out, ServedProtocol{Protocol: tp.protocol, Via: tp.via, Grade: tp.grade, Hops: tp.hops, Models: models})
+		models, ok := modelsOn(rules, tp, named, others)
+		if !ok {
+			continue
+		}
+		sp := ServedProtocol{Protocol: tp.protocol, Via: tp.via, Grade: tp.grade, Hops: tp.hops, Models: models}
+		if tp.cross {
+			sp.Source = sourceModelRule
+			if models == nil && !otherRule {
+				sp.Source = sourceExtra
+			}
+		}
+		if slices.Contains(b.extra, tp.protocol) {
+			sp.OverriddenModels = b.overridden(rules, tp, named)
+		}
+		out = append(out, sp)
+	}
+	return out
+}
+
+// overridden counts the models of the account an entry of model_protocols
+// keeps off a protocol of extra_protocols: those of named, and with a model
+// list also the unnamed ones when the OtherModels entry leaves it out
+// (without a list they cannot be counted).
+func (b protocolBinding) overridden(rules *core.ProtocolRules, tp typeProtocol, named []string) int {
+	n := 0
+	for _, m := range named {
+		if _, serves := rules.Serves(m, tp.protocol, tp.cross); !serves {
+			n++
+		}
+	}
+	if _, serves := rules.ServesOthers(tp.protocol, tp.cross); !serves {
+		n += len(b.models) - countIn(b.models, named)
+	}
+	return n
+}
+
+// countIn counts the values of list that are in set.
+func countIn(list, set []string) int {
+	n := 0
+	for _, v := range list {
+		if slices.Contains(set, v) {
+			n++
+		}
+	}
+	return n
+}
+
+// staleProtocols lists the extra protocols of the binding no conversion
+// serves with the account's type now, in their order.
+func (b protocolBinding) staleProtocols(served []typeProtocol) []ServedProtocol {
+	var out []ServedProtocol
+	for _, p := range b.extra {
+		if findProtocol(served, p) == nil {
+			out = append(out, ServedProtocol{Protocol: p, Via: viaConverted, Source: sourceExtra, Stale: true, Models: []string{}})
 		}
 	}
 	return out
@@ -305,11 +449,11 @@ func (b protocolBinding) boundModels() (named []string, others bool) {
 // boundModels), else those of named it serves on it; false when it serves
 // none.
 func modelsOn(rules *core.ProtocolRules, tp typeProtocol, named []string, others bool) (models []string, ok bool) {
-	if _, serves := rules.ServesOthers(tp.protocol, !tp.own); others && serves {
+	if _, serves := rules.ServesOthers(tp.protocol, tp.cross); others && serves {
 		return nil, true
 	}
 	for _, m := range named {
-		if _, serves := rules.Serves(m, tp.protocol, !tp.own); serves {
+		if _, serves := rules.Serves(m, tp.protocol, tp.cross); serves {
 			models = append(models, m)
 		}
 	}
@@ -323,6 +467,14 @@ var _ core.GroupProtocols = (*Service)(nil)
 func (s *Service) accountServedProtocols(a *row) []ServedProtocol {
 	bt, _ := s.accountType(a.PluginKey, a.Type)
 	return a.protocolBinding().servedProtocols(typeProtocols(s.gen(), bt, s.d.Converters))
+}
+
+// accountProtocolsView is accountServedProtocols for the account's page:
+// followed by the extra protocols nothing serves now (stale).
+func (s *Service) accountProtocolsView(a *row) []ServedProtocol {
+	bt, _ := s.accountType(a.PluginKey, a.Type)
+	b, served := a.protocolBinding(), typeProtocols(s.gen(), bt, s.d.Converters)
+	return append(b.servedProtocols(served), b.staleProtocols(served)...)
 }
 
 // GroupServedProtocols implements core.GroupProtocols: per group, the
@@ -343,10 +495,11 @@ func (s *Service) GroupServedProtocols(ctx context.Context, groupIDs []int64) (m
 		Type           string        `gorm:"column:type"`
 		Models         store.Strings `gorm:"column:models"`
 		Protocols      store.Strings `gorm:"column:protocols"`
+		ExtraProtocols store.Strings `gorm:"column:extra_protocols"`
 		ModelProtocols []byte        `gorm:"column:model_protocols"`
 	}
 	if err := store.G(ctx, s.d.DB.Gorm).Table("accounts a").
-		Select("ag.group_id, a.plugin_key, a.type, a.models, a.protocols, NULLIF(a.model_protocols, '[]'::jsonb) AS model_protocols").
+		Select("ag.group_id, a.plugin_key, a.type, a.models, a.protocols, a.extra_protocols, NULLIF(a.model_protocols, '[]'::jsonb) AS model_protocols").
 		Joins("JOIN account_groups ag ON ag.account_id = a.id").
 		Where("ag.group_id = ANY(?) AND a.deleted_at IS NULL", store.Int64s(groupIDs)).Scan(&members).Error; err != nil {
 		return nil, err
@@ -365,7 +518,7 @@ func (s *Service) GroupServedProtocols(ctx context.Context, groupIDs []int64) (m
 		if counts[m.GroupID] == nil {
 			counts[m.GroupID] = map[string]int{}
 		}
-		b := protocolBinding{models: m.Models, protocols: m.Protocols, rules: parseModelProtocols(m.ModelProtocols)}
+		b := protocolBinding{models: m.Models, protocols: m.Protocols, extra: m.ExtraProtocols, rules: parseModelProtocols(m.ModelProtocols)}
 		for _, sp := range b.servedProtocols(served) {
 			counts[m.GroupID][sp.Protocol]++
 		}
