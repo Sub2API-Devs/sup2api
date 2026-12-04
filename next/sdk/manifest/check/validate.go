@@ -305,8 +305,8 @@ var sections = []func(*validator){
 // Validate checks a manifest against the package contents and host facts.
 // All problems are reported together as a *ValidationError.
 func Validate(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) error {
-	if v := run(m, files, opt); len(v.errs) > 0 {
-		return &ValidationError{Fields: v.errs}
+	if problems, _ := Check(m, files, opt); len(problems) > 0 {
+		return &ValidationError{Fields: problems}
 	}
 	return nil
 }
@@ -317,7 +317,15 @@ func Validate(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions
 // (suggested_unserved). The field paths and codes are as stable as those of
 // the errors.
 func Warnings(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) []FieldError {
-	return run(m, files, opt).warns
+	_, warnings := Check(m, files, opt)
+	return warnings
+}
+
+// Check is Validate and Warnings in one run of the rules: the problems that
+// refuse the manifest and the warnings that do not.
+func Check(m *manifest.Manifest, files map[string][]byte, opt ValidateOptions) (problems, warnings []FieldError) {
+	v := run(m, files, opt)
+	return v.errs, v.warns
 }
 
 // run applies every section to the manifest.

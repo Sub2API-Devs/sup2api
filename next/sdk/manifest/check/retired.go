@@ -17,16 +17,26 @@ import (
 // protocol.OutdatedContractMessage instead of the field errors.
 const CodeOutdatedContract = "outdated_contract"
 
-// outdatedContract reports whether err is a manifest validation error that
-// includes a CodeOutdatedContract problem.
-func outdatedContract(err error) bool {
-	fields, _ := Fields(err)
-	for _, f := range fields {
+// OutdatedFields decides what OutdatedPackage does and also returns the
+// problems it decided on, the CodeOutdatedContract ones of the manifest:
+// the packaging CLI lists them below the message, so an author who only
+// forgot a field of the current contract (an account platform's answer)
+// reads which. msg is "" and fields nil for a manifest of the current
+// contract.
+func OutdatedFields(m *manifest.Manifest, manifestJSON []byte, hostVersion string) (msg string, fields []FieldError) {
+	if m == nil {
+		return "", nil
+	}
+	problems, _ := Check(m, map[string][]byte{"manifest.json": manifestJSON}, ValidateOptions{Tooling: true})
+	for _, f := range problems {
 		if f.Code == CodeOutdatedContract {
-			return true
+			fields = append(fields, f)
 		}
 	}
-	return false
+	if len(fields) == 0 {
+		return "", nil
+	}
+	return protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, hostVersion), fields
 }
 
 // OutdatedPackage decides whether the package of manifest m (manifestJSON
@@ -37,10 +47,8 @@ func outdatedContract(err error) bool {
 // load and the CLI wrap it in their own error; nothing but the manifest is
 // read (a binary of an older protocol shows at its handshake).
 func OutdatedPackage(m *manifest.Manifest, manifestJSON []byte, hostVersion string) (string, bool) {
-	if m == nil || !outdatedContract(Validate(m, map[string][]byte{"manifest.json": manifestJSON}, ValidateOptions{Tooling: true})) {
-		return "", false
-	}
-	return protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, hostVersion), true
+	msg, fields := OutdatedFields(m, manifestJSON, hostVersion)
+	return msg, len(fields) > 0
 }
 
 // What the single Execute path removed from the manifest.
