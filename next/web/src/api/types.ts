@@ -1547,7 +1547,7 @@ export type ConverterSide = 'inbound' | 'outbound'
 export type ConverterState = 'owner' | 'replaced' | 'inactive'
 
 /** Why a converter is not in force. */
-export type ConverterReason = 'owner_kept' | 'owner_gone' | 'not_chosen' | 'duplicate' | 'plugin_disabled' | 'outbound_not_replaceable' | 'ir_version_mismatch'
+export type ConverterReason = 'owner_kept' | 'owner_gone' | 'not_chosen' | 'chosen_not_enabled' | 'duplicate' | 'plugin_disabled' | 'outbound_not_replaceable' | 'ir_version_mismatch'
 
 /** The provider in force on one side of a protocol. */
 export interface ActiveConverter {

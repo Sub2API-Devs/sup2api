@@ -20,17 +20,11 @@ import (
 
 // ------------------------------------------------------------ fakes
 
-// fakeGen declares openai.chat as the core's and acme.chat as plugin
-// acme's; nobody declares any other protocol.
+// fakeGen is a generation of a node; who owns a protocol is not asked of
+// it.
 type fakeGen struct{ core.Generation }
 
-func (fakeGen) PlatformForProtocol(protocol string) (core.PlatformBinding, bool) {
-	switch protocol {
-	case "openai.chat":
-		return core.PlatformBinding{Builtin: true}, true
-	case "acme.chat":
-		return core.PlatformBinding{Plugin: core.PluginInfo{Key: "acme"}}, true
-	}
+func (fakeGen) PlatformForProtocol(string) (core.PlatformBinding, bool) {
 	return core.PlatformBinding{}, false
 }
 
@@ -72,11 +66,18 @@ type fakeNotices struct {
 	admins   []string
 	sent     []core.Notification
 	recorded []core.Notification
+	// reasons are why each of recorded was not queued.
+	reasons []string
+	// refuse fails Notify.
+	refuse error
 }
 
 func (f *fakeNotices) Notify(_ context.Context, source string, n core.Notification) (core.NotifyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.refuse != nil {
+		return core.NotifyResult{}, f.refuse
+	}
 	if source != core.NotificationSourceCore {
 		return core.NotifyResult{}, errors.New("not the core's")
 	}
@@ -86,10 +87,10 @@ func (f *fakeNotices) Notify(_ context.Context, source string, n core.Notificati
 
 func (f *fakeNotices) NotificationChannels() []core.NotificationChannelBinding { return f.channels }
 
-func (f *fakeNotices) RecordNotification(_ context.Context, _ string, n core.Notification) (core.NotifyResult, error) {
+func (f *fakeNotices) RecordNotification(_ context.Context, _ string, n core.Notification, reason string) (core.NotifyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.recorded = append(f.recorded, n)
+	f.recorded, f.reasons = append(f.recorded, n), append(f.reasons, reason)
 	return core.NotifyResult{ID: int64(len(f.recorded))}, nil
 }
 
@@ -119,7 +120,8 @@ type env struct {
 func setup(t *testing.T) *env {
 	t.Helper()
 	e := &env{db: testutil.DB(t), bus: &fakeBus{}, notices: &fakeNotices{}}
-	e.Service = New(Deps{DB: e.db, Registry: fakeRegistry{}, Bus: e.bus, Notifier: e.notices, Recorder: e.notices, Holders: e.notices})
+	e.Service = New(Deps{DB: e.db, Registry: fakeRegistry{}, Node: "node-a", Bus: e.bus, Notifier: e.notices, Recorder: e.notices, Holders: e.notices})
+	e.settle = time.Millisecond
 	return e
 }
 
@@ -131,14 +133,15 @@ func (e *env) exec(t *testing.T, sql string, args ...any) {
 }
 
 // plugin installs key at version with status, declaring inbound converters
-// of protocols.
+// of protocols. The plugin declares the platform named as itself, so it
+// owns "<key>.*".
 func (e *env) plugin(t *testing.T, key, version, status string, protocols ...string) {
 	t.Helper()
 	var convs []declared
 	for _, p := range protocols {
 		convs = append(convs, declared{Protocol: p, Inbound: true})
 	}
-	m, _ := json.Marshal(map[string]any{"converters": convs})
+	m, _ := json.Marshal(map[string]any{"converters": convs, "platforms": []map[string]string{{"id": key}}})
 	e.exec(t, `INSERT INTO plugins (key, name, status, active_version) VALUES ($1, '{}', $2, $3)
 		ON CONFLICT (key) DO UPDATE SET status = $2, active_version = $3`, key, status, version)
 	e.exec(t, `INSERT INTO plugin_versions (plugin_key, version, manifest, manifest_hash, package_sha256, package_size, signature_status, consent_status)
@@ -195,6 +198,7 @@ const admin = int64(7)
 func TestChoose(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
+	e.plugin(t, "acme", "1.0.0", "enabled", "acme.chat")
 	e.plugin(t, "alt", "1.0.0", "enabled", "openai.chat", "acme.chat")
 	e.plugin(t, "off", "1.0.0", "disabled", "acme.chat")
 	changed := 0
@@ -272,8 +276,8 @@ func TestReconcile(t *testing.T) {
 	ctx := context.Background()
 	e.notices.channels, e.notices.admins = emailChannel(), []string{"a@x.com", "b@x.com"}
 	for _, key := range []string{"gone", "off", "less", "kept", "new", "rolling"} {
-		e.plugin(t, key, "1.0.0", "enabled", key+".p")
-		if _, err := e.Choose(ctx, ChooseInput{Protocol: key + ".p", Provider: key, Actor: admin}); err != nil {
+		e.plugin(t, key, "1.0.0", "enabled", "p."+key)
+		if _, err := e.Choose(ctx, ChooseInput{Protocol: "p." + key, Provider: key, Actor: admin}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -290,9 +294,9 @@ func TestReconcile(t *testing.T) {
 
 	changes, err := e.Reconcile(ctx)
 	want := []Change{
-		{Protocol: "gone.p", Side: convert.SideInbound, From: "gone", Action: ActionRevert, Reason: ReasonUninstalled},
-		{Protocol: "less.p", Side: convert.SideInbound, From: "less", Action: ActionRevert, Reason: ReasonUndeclared},
-		{Protocol: "off.p", Side: convert.SideInbound, From: "off", Action: ActionRevert, Reason: ReasonDisabled},
+		{Protocol: "p.gone", Side: convert.SideInbound, From: "gone", Action: ActionRevert, Reason: ReasonUninstalled},
+		{Protocol: "p.less", Side: convert.SideInbound, From: "less", Action: ActionRevert, Reason: ReasonUndeclared},
+		{Protocol: "p.off", Side: convert.SideInbound, From: "off", Action: ActionRevert, Reason: ReasonDisabled},
 	}
 	if err != nil || !reflect.DeepEqual(changes, want) {
 		t.Fatalf("taken back: %+v %v", changes, err)
@@ -322,7 +326,7 @@ func TestReconcile(t *testing.T) {
 	}
 	n := e.notices.sent[0]
 	if n.Kind != core.NotificationKindConverterReverted || n.Channel != "email" || !reflect.DeepEqual(n.Recipients, e.notices.admins) ||
-		n.Severity != core.SeverityWarning || !strings.Contains(n.Body, "gone.p") || !strings.Contains(n.Body, ReasonDisabled) {
+		n.Severity != core.SeverityWarning || !strings.Contains(n.Body, "p.gone") || !strings.Contains(n.Body, ReasonDisabled) {
 		t.Fatalf("notification: %+v", n)
 	}
 
@@ -337,12 +341,14 @@ func TestReconcile(t *testing.T) {
 func TestFollowsPluginEvents(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
+	e.plugin(t, "acme", "1.0.0", "enabled", "acme.chat")
 	e.plugin(t, "alt", "1.0.0", "enabled", "acme.chat")
 	if _, err := e.Choose(ctx, ChooseInput{Protocol: "acme.chat", Provider: "alt", Actor: admin}); err != nil {
 		t.Fatal(err)
 	}
 	// Another node, started later, reads the choice.
 	other := New(Deps{DB: e.db, Registry: fakeRegistry{}, Bus: e.bus, Recorder: e.notices})
+	other.settle = time.Millisecond
 	e.Start(ctx)
 	other.Start(ctx)
 	t.Cleanup(func() { e.Stop(ctx); other.Stop(ctx) })
@@ -401,6 +407,14 @@ func TestNotices(t *testing.T) {
 	for i := range 25 {
 		e.notices.admins = append(e.notices.admins, fmt.Sprintf("a%02d@x.com", i))
 	}
+	// It cannot be queued: it is kept for the record all the same, with
+	// why.
+	e.notices.refuse = errors.New("rate limited")
+	e.NoteInactive(ctx, "alt", inactive)
+	if len(e.notices.recorded) != 3 || len(e.notices.sent) != 0 || !strings.Contains(e.notices.reasons[2], "rate limited") || e.notices.reasons[0] != "" {
+		t.Fatalf("not queued: %d recorded, reasons %q", len(e.notices.recorded), e.notices.reasons)
+	}
+	e.notices.refuse = nil
 	p := convert.Provider{Protocol: "openai.chat", Side: convert.SideInbound, Plugin: "alt", Version: "1.0.0"}
 	for _, tc := range []struct {
 		failures, calls int
@@ -432,8 +446,10 @@ func TestNotices(t *testing.T) {
 	}
 }
 
-// Bind decides from the choices this node holds, with the owners of the
-// generation.
+// Bind decides from what this node read of the database: the choices, who
+// owns each protocol and whether the chosen plugin is enabled (T10b). A
+// choice is in effect while its plugin is enabled and gives the converter
+// here; otherwise the owner provides.
 func TestBind(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -442,35 +458,50 @@ func TestBind(t *testing.T) {
 		t.Fatal(err)
 	}
 	in, _, _ := convert.Default().Inbound("openai.chat")
-	units := []convert.Unit{{Protocol: "openai.chat", Inbound: in, Plugin: "alt", Version: "1.0.0"}}
+	loaded := []convert.Unit{{Protocol: "openai.chat", Inbound: in, Plugin: "alt", Version: "1.0.0"}}
+	side := func(units []convert.Unit) convert.SideStatus {
+		t.Helper()
+		if err := e.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r, status, err := e.Bind(units)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := find(t, status, "openai.chat", convert.SideInbound)
+		if _, p, ok := r.Inbound("openai.chat"); !ok || p.Plugin != st.Active || p.Owner != convert.ProviderCore {
+			t.Fatalf("inbound openai.chat: %+v %v, status %+v", p, ok, st)
+		}
+		if _, p, ok := r.Outbound("openai.chat"); !ok || p.Plugin != convert.ProviderCore {
+			t.Fatalf("outbound openai.chat: %+v %v", p, ok)
+		}
+		return st
+	}
 
-	r, status, err := e.Bind(fakeGen{}, units)
-	if err != nil {
-		t.Fatal(err)
+	// Enabled and loaded here: the choice is in effect.
+	if st := side(loaded); st.Active != "alt" || st.Chosen != "alt" || st.Fallback != "" || len(st.Candidates) != 2 {
+		t.Fatalf("enabled and loaded: %+v", st)
 	}
-	if _, p, ok := r.Inbound("openai.chat"); !ok || p.Plugin != "alt" || p.Owner != convert.ProviderCore {
-		t.Fatalf("inbound openai.chat: %+v %v", p, ok)
+	// Enabled, but this node does not serve its converter: the owner
+	// provides here meanwhile.
+	if st := side(nil); st.Active != convert.ProviderCore || st.Chosen != "alt" || st.Fallback != convert.FallbackNotLoaded {
+		t.Fatalf("enabled, not loaded: %+v", st)
 	}
-	if _, p, ok := r.Outbound("openai.chat"); !ok || p.Plugin != convert.ProviderCore {
-		t.Fatalf("outbound openai.chat: %+v %v", p, ok)
-	}
-	var chat convert.SideStatus
-	for _, s := range status {
-		if s.Protocol == "openai.chat" && s.Side == convert.SideInbound {
-			chat = s
+	// Not enabled in the database (installed only, being upgraded, failed
+	// to start): the owner provides on every node, whether or not a node
+	// still runs the plugin.
+	for _, status := range []string{"installed", "upgrading", "enabling"} {
+		e.exec(t, `UPDATE plugins SET status = $1 WHERE key = 'alt'`, status)
+		for _, units := range [][]convert.Unit{loaded, nil} {
+			if st := side(units); st.Active != convert.ProviderCore || st.Chosen != "alt" || st.Fallback != convert.FallbackNotEnabled {
+				t.Fatalf("%s: %+v", status, st)
+			}
 		}
 	}
-	if chat.Active != "alt" || chat.Chosen != "alt" || chat.Owner != convert.ProviderCore || len(chat.Candidates) != 2 {
-		t.Fatalf("status: %+v", chat)
-	}
-	// Before the plugin is loaded on this node the side is nobody's, not
-	// the core's again.
-	r, _, err = e.Bind(fakeGen{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok := r.Inbound("openai.chat"); ok {
-		t.Fatal("the core's parser stands in for the chosen plugin's")
+	// Enabled again: the choice is back in effect, nobody chose anew.
+	e.exec(t, `UPDATE plugins SET status = 'enabled' WHERE key = 'alt'`)
+	if st := side(loaded); st.Active != "alt" || st.Fallback != "" {
+		t.Fatalf("enabled again: %+v", st)
 	}
 }
 
@@ -524,6 +555,25 @@ func TestStatusAndOffers(t *testing.T) {
 	}
 	if got := Inactive(sides, "alt"); len(got) != 3 {
 		t.Fatalf("inactive converters of alt: %+v", got)
+	}
+
+	// alt is chosen for acme.chat and then upgraded: the choice stays, the
+	// owner provides until the plugin is enabled again, on every node.
+	if _, err := e.Choose(ctx, ChooseInput{Protocol: "acme.chat", Provider: "alt", Actor: admin}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, `UPDATE plugins SET status = 'upgrading' WHERE key = 'alt'`)
+	waiting, err := e.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := find(t, waiting, "acme.chat", convert.SideInbound); st.Chosen != "alt" || st.Active != "acme" || st.Fallback != convert.FallbackNotEnabled ||
+		candidates(st) != "acme:owner: alt:inactive:chosen_not_enabled off:inactive:plugin_disabled" {
+		t.Fatalf("acme.chat while alt is upgraded: %+v", st)
+	}
+	e.exec(t, `UPDATE plugins SET status = 'enabled' WHERE key = 'alt'`)
+	if _, err := e.Choose(ctx, ChooseInput{Protocol: "acme.chat", Provider: "acme", Actor: admin}); err != nil {
+		t.Fatal(err)
 	}
 
 	// A new plugin declaring its own platform, a second converter of
