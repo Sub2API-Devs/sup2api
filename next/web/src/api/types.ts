@@ -274,11 +274,11 @@ export interface GroupServedProtocol {
 export type ConversionLossPolicy = 'allow' | 'safe' | 'strict'
 
 /** Route grade: native, a converted grade, or local (count_tokens estimated by the core without an upstream). */
-export type ConversionGrade = 'native' | 'good' | 'fair' | 'discouraged' | 'local'
+export type ConversionGrade = 'native' | 'good' | 'fair' | 'local'
 
 export type ConversionLossCategory = 'tool' | 'reasoning' | 'image' | 'other'
 
-/** Paths lost per category; a path prefixed "1:" belongs to the second hop. */
+/** Paths lost per category. */
 export type ConversionLosses = Partial<Record<ConversionLossCategory, string[]>>
 
 /** An account type refused for the request: by policy (policy, category, path) or not convertible (error). */
@@ -290,6 +290,12 @@ export interface ConversionRejection {
   error?: string
 }
 
+/** The converter of one side of a recorded conversion: "core" or a plugin id, with the plugin's version. */
+export type ConversionSide = Pick<ConverterProvider, 'provider'> & Partial<Pick<ConverterProvider, 'version'>>
+
+/** Who wrote the answer the client got: the upstream's own bytes, or the account type's plugin. */
+export type AnswerSource = 'passthrough' | 'plugin'
+
 /** usage_logs.conversion: how the request was converted, what was lost and which account types were refused. */
 export interface ConversionTrace {
   v: number
@@ -297,6 +303,9 @@ export interface ConversionTrace {
   grade?: ConversionGrade
   /** Protocols passed through, client first. */
   hops?: string[]
+  /** The converters that read the client's request and wrote the upstream one; absent on rows recorded before them. */
+  inbound?: ConversionSide | null
+  outbound?: ConversionSide | null
   /** Effective policy of the serving account. */
   policy?: ConversionLossPolicy
   lost?: ConversionLosses
@@ -1127,6 +1136,8 @@ export interface UsageLog {
   upstream_protocol?: string
   /** Conversion record (operators only); null when native and nothing was refused. */
   conversion?: ConversionTrace | null
+  /** Absent on rows recorded before it. */
+  answer_source?: AnswerSource | ''
   endpoint: string
   model: string
   upstream_model?: string

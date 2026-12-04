@@ -78,6 +78,7 @@ export default {
     attempts: 'try {n}',
     status: { pending: 'Pending', sending: 'Sending', sent: 'Sent', failed: 'Failed' },
     severity: { info: 'Info', warning: 'Warning', critical: 'Critical' },
+    kinds: { converter_inactive: 'Converter not in force', converter_reverted: 'Converter reverted', converter_unhealthy: 'Converter failing' },
     errors: {
       unknown_channel: 'No such notification channel; the plugin providing it may be disabled',
       recipients_count: 'Give 1-20 recipients',
@@ -110,6 +111,8 @@ export default {
       queue_fallback_wait_seconds: 'Longest wait when all accounts are full',
       max_request_body_mb: 'Request body limit',
       media_download_max_mb: 'Media download cap',
+      plugin_answer_idle_timeout_ms: 'Plugin answer idle limit',
+      converter_call_timeout_ms: 'Converter call limit',
       claude_max_tokens: 'Claude default max_tokens (built-in parameter override)'
     },
     hints: {
@@ -126,6 +129,9 @@ export default {
       max_request_body_mb:
         'Largest body of any gateway request (MB); a larger one gets 413, and one WebSocket message is bounded by it too. It is the only request size limit: endpoints, account groups and plugins cannot set another.',
       media_download_max_mb: 'Size cap of one http(s) image or other media file downloaded for a request converted to Gemini (MB).',
+      plugin_answer_idle_timeout_ms:
+        'A plugin that writes the answer and sends nothing for this long fails the attempt, and the request moves to another account. 0 is no limit: while a plugin hangs, the request keeps its account and key concurrency until the client leaves or the plugin process ends.',
+      converter_call_timeout_ms: 'The longest a plugin converter may take on one request. 0 is no limit.',
       claude_max_tokens:
         'On, a request to an Anthropic account without max_tokens gets it from the table below; one that sets it is left as is. Parameter overrides of the account run after it and may change it. Off, only a request converted to Anthropic gets {fallback}, as the protocol requires.'
     },
@@ -145,6 +151,7 @@ export default {
       }
     },
     range: 'Range {min}–{max}.',
+    limitRange: 'Enter 0, or {min}–{max}.',
     notInteger: 'Enter a whole number'
   },
   billing: {
