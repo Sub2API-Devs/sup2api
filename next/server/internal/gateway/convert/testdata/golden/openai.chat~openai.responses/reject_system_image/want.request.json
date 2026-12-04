@@ -1,0 +1,17 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "detail": "auto",
+          "image_url": "u",
+          "type": "input_image"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false
+}

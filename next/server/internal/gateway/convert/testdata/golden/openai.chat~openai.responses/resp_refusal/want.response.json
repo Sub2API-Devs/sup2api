@@ -12,7 +12,8 @@
     }
   ],
   "created": 0,
-  "id": "",
-  "model": "",
-  "object": "chat.completion"
+  "id": "<hex>",
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
 }

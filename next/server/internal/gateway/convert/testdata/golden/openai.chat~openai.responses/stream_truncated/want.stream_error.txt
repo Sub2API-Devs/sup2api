@@ -1,1 +1,1 @@
-unsupported_conversion: stream: upstream ended without response.completed
+convert: upstream stream ended before the reply finished

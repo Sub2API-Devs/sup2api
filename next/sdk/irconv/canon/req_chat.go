@@ -67,7 +67,7 @@ func (p *chatParser) member(k string, v any) (err error) {
 		}
 	case "user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention", "verbosity":
 		err = c.stringParam(k, k, v)
-	case "prompt_cache_options", "metadata":
+	case "prompt_cache_options", "moderation", "metadata":
 		if _, err = jobj(v, k); err == nil {
 			c.param(k, k, v)
 		}
@@ -137,11 +137,13 @@ func (p *chatParser) streamOptions(v any) error {
 	if err != nil {
 		return err
 	}
-	keepOther(o, "stream_options", p.l, "include_usage")
+	keepOther(o, "stream_options", p.l, "include_usage", "include_obfuscation")
 	if x, ok := o["include_usage"]; ok {
-		p.c.Reply.IncludeUsage, err = jbool(x, "stream_options.include_usage")
+		if p.c.Reply.IncludeUsage, err = jbool(x, "stream_options.include_usage"); err != nil {
+			return err
+		}
 	}
-	return err
+	return p.c.obfuscationParam(o)
 }
 
 func (p *chatParser) modalities(v any) error {
@@ -603,10 +605,15 @@ func buildChatRequest(c *Request, _ buildOpts, l *losses) (any, error) {
 		}
 		out[maxField] = c.MaxTokens
 	}
+	obfuscation, hasObfuscation := c.take("include_obfuscation")
 	if c.Stream {
 		// Billing needs the usage of a stream (CONVERT-MATRIX §9.1).
 		out["stream"] = true
-		out["stream_options"] = jobject{"include_usage": true}
+		so := jobject{"include_usage": true}
+		if hasObfuscation {
+			so["include_obfuscation"] = obfuscation.Value
+		}
+		out["stream_options"] = so
 	}
 	b.params(out)
 	b.tools(out)
@@ -819,7 +826,7 @@ func (b *chatBuilder) assistant(m Message) {
 		case PartRefusal:
 			refusal = append(refusal, p)
 		case PartToolCall:
-			calls = append(calls, chatToolCallObject(p.Call))
+			calls = append(calls, b.toolCall(p))
 		default:
 			b.l.add(partLossCategory(p), p.Path)
 		}
@@ -837,11 +844,12 @@ func (b *chatBuilder) assistant(m Message) {
 	b.emit(msg)
 }
 
-func chatToolCallObject(call *Call) jobject {
+func (b *chatBuilder) toolCall(p Part) jobject {
+	call := p.Call
 	if call.Kind == ToolCustom {
 		return jobject{"id": call.ID, "type": ToolCustom, ToolCustom: jobject{"name": call.Name, "input": call.Args}}
 	}
-	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": call.Args}}
+	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": openAIArgs(call.Args, p.Path, b.l)}}
 }
 
 // toolMessage writes a tool result. Chat tool messages hold text only:

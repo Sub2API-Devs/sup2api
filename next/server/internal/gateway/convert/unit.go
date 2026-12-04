@@ -55,19 +55,18 @@ type Unit struct {
 	Needs, Offers []string
 
 	// Legacy is a converter of one pair that does not go through the IR
-	// (CONVERT-MATRIX §0: chat -> responses, the image pairs), kept until
-	// its pair does. It serves its pair in place of the two sides.
+	// (the image pairs, CONTRACTS §121), kept until its pair does. It
+	// serves its pair in place of the two sides.
 	// A unit with Legacy has nothing else.
 	Legacy Converter
 }
 
 // builtinUnits returns the units of the default registry: the built-in
 // protocols of the SDK (canon.Builtins), and the transition converters of
-// the pairs that do not go through the IR yet: chat -> responses
-// (CONVERT-MATRIX §0) and the image pairs (CONTRACTS §121).
+// the pairs that do not go through the IR yet, the image pairs
+// (CONTRACTS §121).
 func builtinUnits() []Unit {
 	out := []Unit{
-		{Legacy: &chatResponses{}},
 		{Legacy: newImagesResponses(protocolImages)}, {Legacy: newImagesResponses(protocolImagesEdit)},
 	}
 	for _, p := range canon.Builtins() {
