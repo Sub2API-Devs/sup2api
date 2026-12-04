@@ -195,7 +195,7 @@ func TestNoteAbsent(t *testing.T) {
 		t.Fatalf("after the grace: %d absent, %d told", n, len(e.notices.recorded))
 	}
 	n := e.notices.recorded[0]
-	if n.Kind != core.NotificationKindConverterUnhealthy || n.DedupeKey != "converter_unhealthy:absent:node-a:openai.chat" || n.DedupeSeconds != unhealthyEvery ||
+	if n.Kind != core.NotificationKindConverterUnhealthy || n.DedupeKey != "converter_unhealthy:absent:node-a:openai.chat:chosen_not_loaded" || n.DedupeSeconds != unhealthyEvery ||
 		!strings.Contains(n.Body, "node-a") || !strings.Contains(n.Body, "alt") {
 		t.Fatalf("notification: %+v", n)
 	}
@@ -256,6 +256,11 @@ func TestNoteAbsentWhy(t *testing.T) {
 		}
 		if body := e.notices.recorded[i].Body; !strings.Contains(body, tc.text) || !strings.Contains(body, tc.why) {
 			t.Fatalf("%s: the notification does not say why: %s", tc.why, body)
+		}
+		// The notifier folds notifications of one key within the day: the
+		// reason must be in the key, or the second reason is never told.
+		if key := e.notices.recorded[i].DedupeKey; key != "converter_unhealthy:absent:node-a:openai.chat:"+tc.why {
+			t.Fatalf("%s: dedupe key %q", tc.why, key)
 		}
 	}
 }

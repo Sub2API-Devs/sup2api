@@ -373,7 +373,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - 节点持有的状态：`Refresh` 从数据库读选择、被选插件的状态和所有者，有变化就重新绑定注册表。`Refresh` 串行执行，后读到的结果不会被先读到的盖掉。启动时先读一次再绑定；`plugin:events` 的每一轮、节点任务 `core.converters.health`（每分钟）都会再读，漏掉总线消息的节点最多晚一分钟。
 - `StoreChoices` / `ApplyPending`（#25 T11，CONTRACTS §148.4）：安装、升级时的选择先存在版本记录上（`plugin_versions.converter_choices`，迁移 0131），版本成为启用中插件的 `active_version` 后由 `ApplyPending` 写成选择，只生效一次；触发时机与 `Reconcile` 相同。`Status` 从数据库里各插件声明的转换器和选择算出每一侧的提供者，供控制面接口使用。
 - 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
-- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条；或者被选中且已启用的插件在某个节点上连续 2 分钟没有生效（没加载、重复提供、IR 版本不兼容，正文写明原因码），同一节点同一协议 24 小时一条、原因变了重新计，去抖键 `converter_unhealthy:absent:<节点>:<协议>`）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）；入队失败（例如限速）时同样留一条记录，`last_error` 是失败原因。`GET /notifications` 的记录带 `kind`。
+- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条；或者被选中且已启用的插件在某个节点上连续 2 分钟没有生效（没加载、重复提供、IR 版本不兼容，正文写明原因码），同一节点、同一协议、同一原因 24 小时一条，原因变了另发一条，去抖键 `converter_unhealthy:absent:<节点>:<协议>:<原因码>`）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）；入队失败（例如限速）时同样留一条记录，`last_error` 是失败原因。`GET /notifications` 的记录带 `kind`。
 
 ### 4.3 插件转换器（2026-12-04，#25 T8）
 

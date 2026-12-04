@@ -166,7 +166,7 @@ func (s *Service) checkHealth(ctx context.Context) (unhealthy int) {
 
 // checkAbsent tells the administrators about the converters of enabled
 // plugins an administrator chose that this node has been without for
-// absentGrace at now (NoteAbsent), once in unhealthyEvery for a protocol,
+// absentGrace at now (NoteAbsent), once in unhealthyEvery for a protocol and reason,
 // and returns how many there are.
 func (s *Service) checkAbsent(ctx context.Context, now time.Time) (n int) {
 	s.bindMu.Lock()
