@@ -12,7 +12,7 @@
 
 - **bedrock 账号可以提供 Nova、Llama、Mistral、DeepSeek 等模型**，对外仍是 anthropic 平台的 messages 协议。最终模型 id 是 ARN 或含 `anthropic.` 的走 InvokeModel（与之前相同），其余走 Converse/ConverseStream，请求和回答由插件改写。
 - **使用方法**：默认模型表仍只有 Claude。在账号的模型列表和模型映射里加模型（如 `nova-pro` → `amazon.nova-pro-v1:0`），并**先按对外模型名配价格**。ARN 指向非 Claude 模型时仍走 InvokeModel、会被 Bedrock 拒绝，要用就写模型 id 或推理配置 id。
-- **限制**：走 Converse 时图片和文档只接受 base64，URL 形式直接返回 400；Anthropic 的服务端工具（web_search 等）返回 400；thinking 只对 Nova 2 生效；缓存标记只对 Nova 生效。
+- **限制**：走 Converse 时图片和文档只接受 base64，URL 形式直接返回 400；Anthropic 的服务端工具（web_search 等）返回 400；thinking 只对 Nova 2 生效；缓存标记只对 Nova 生效。Nova 2 高档推理（high）时不发客户端的 `max_tokens`（Nova 2 不接受），输出长度不受客户端限制，费用可能比预期高。对话历史里有工具调用时，`tool_choice: none`（或没带 `tools`）仍会把工具定义发给 Bedrock（Bedrock 要求），模型仍可能调用工具。
 - **行为变化**：不含 `anthropic.` 的非 ARN 模型 id（包括没映射成 Bedrock id 的 Claude 名）以前发给 InvokeModel 被拒，现在发给 Converse。
 - 未用真实 AWS 账号验证，发布前需要冒烟：Claude 一个模型（InvokeModel 流式与非流式）、Nova 与 Llama 各一个（Converse）。
 

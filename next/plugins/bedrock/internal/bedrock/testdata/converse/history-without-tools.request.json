@@ -1,0 +1,12 @@
+{
+  "model": "meta.llama3-70b-instruct-v1:0",
+  "max_tokens": 64,
+  "messages": [
+    {"role": "user", "content": "clear the cache"},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "tooluse_1", "name": "clear_cache", "input": {}}]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "tooluse_1"},
+      {"type": "text", "text": "Done?"}
+    ]}
+  ]
+}
