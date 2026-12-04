@@ -188,6 +188,68 @@ describe('request body limit and platform call timeout (forwarding v2 §8.1, §8
   })
 })
 
+describe('time limits of plugin answers and converters (design #25 §UB.8)', () => {
+  const LIMITS = ['plugin_answer_idle_timeout_ms', 'converter_call_timeout_ms'] as const
+  const field = (w: Awaited<ReturnType<typeof render>>, name: string) =>
+    w.findAllComponents(SSettingRow).find(r => r.find(`input[name="${name}"]`).exists())!
+  const value = (w: Awaited<ReturnType<typeof render>>, name: string) => (w.get(`input[name="${name}"]`).element as HTMLInputElement).value
+
+  it('shows 0 (no limit) when the server sends none, and says what 0 means with the range', async () => {
+    const w = await render()
+    for (const name of LIMITS) {
+      expect(value(w, name)).toBe('0')
+      const input = w.get(`input[name="${name}"]`)
+      expect(input.attributes('min')).toBe('0')
+      expect(input.attributes('max')).toBe('3600000')
+      const row = field(w, name).text()
+      expect(row).toContain('0 表示不限')
+      expect(row).toContain('填 0，或 1000–3600000。')
+      expect(row).toContain('ms')
+    }
+    expect(field(w, 'plugin_answer_idle_timeout_ms').text()).toContain('插件回答空闲时限')
+    expect(field(w, 'converter_call_timeout_ms').text()).toContain('转换调用时限')
+  })
+
+  it('reads the saved limits, saves a new one and saves 0 to lift it', async () => {
+    api.get.mockResolvedValue({ ...saved, plugin_answer_idle_timeout_ms: 60000, converter_call_timeout_ms: 5000 })
+    const w = await render()
+    expect(LIMITS.map(name => value(w, name))).toEqual(['60000', '5000'])
+    await w.get('input[name="plugin_answer_idle_timeout_ms"]').setValue('0')
+    await w.get('input[name="converter_call_timeout_ms"]').setValue('1000')
+    await save(w)
+    expect(api.put).toHaveBeenCalledWith('/settings/gateway', expect.objectContaining({ plugin_answer_idle_timeout_ms: 0, converter_call_timeout_ms: 1000 }))
+    expect(LIMITS.map(name => value(w, name))).toEqual(['0', '1000'])
+  })
+
+  it('refuses a fraction and shows the server range error beside the field', async () => {
+    const w = await render()
+    const input = w.get('input[name="converter_call_timeout_ms"]')
+    await input.setValue('1500.5')
+    await save(w)
+    expect(api.put).not.toHaveBeenCalled()
+    expect(field(w, 'converter_call_timeout_ms').text()).toContain('整数')
+
+    await input.setValue('500')
+    api.put.mockRejectedValueOnce(
+      new ApiError(400, {
+        code: 'invalid_argument',
+        message: 'invalid',
+        details: { fields: [{ field: 'converter_call_timeout_ms', code: 'out_of_range', message: '取值为 0（不限）或 1000 到 3600000' }] }
+      })
+    )
+    await save(w)
+    expect(field(w, 'converter_call_timeout_ms').text()).toContain('取值为 0（不限）或 1000 到 3600000')
+  })
+
+  it('names both limits in English', async () => {
+    i18n.global.locale.value = 'en'
+    const w = await render()
+    expect(field(w, 'plugin_answer_idle_timeout_ms').text()).toContain('Plugin answer idle limit')
+    expect(field(w, 'converter_call_timeout_ms').text()).toContain('0 is no limit')
+    expect(field(w, 'converter_call_timeout_ms').text()).toContain('Enter 0, or 1000–3600000.')
+  })
+})
+
 describe('claude_max_tokens rows', () => {
   it('keeps the server rows as they are and checks names, duplicates and values', () => {
     expect(maxTokensRows(null)).toEqual([])

@@ -23,7 +23,7 @@ export function baseUsageFilters(range: RangeKey, log = false) {
 }
 
 /** Values of the operators' conversion filter (CONVERT-MATRIX §6.2): by grade, any converted grade, or with losses. */
-export const CONVERSION_FILTERS = ['native', 'converted', 'good', 'fair', 'discouraged', 'local', 'lossy'] as const
+export const CONVERSION_FILTERS = ['native', 'converted', 'good', 'fair', 'local', 'lossy'] as const
 
 /** Label key of a conversion filter value: the grade's, or the filter's own. */
 export const conversionFilterLabel = (v: string) =>
