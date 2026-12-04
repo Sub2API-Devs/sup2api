@@ -134,7 +134,9 @@ func (s *Server) ReadResponse(stream pluginv1.ConverterService_ReadResponseServe
 		}
 		switch k := frame.GetKind().(type) {
 		case *pluginv1.ReadResponseIn_Data:
-			err = rd.feed(k.Data)
+			if err = rd.feed(k.Data); err == nil {
+				err = rd.out.also(func() error { return stream.Send(readAck) })
+			}
 		case *pluginv1.ReadResponseIn_End:
 			if err = rd.end(k.End.GetTransportError()); err == nil {
 				return stream.Send(&pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Done{Done: doneOf(r)}})
@@ -147,6 +149,12 @@ func (s *Server) ReadResponse(stream pluginv1.ConverterService_ReadResponseServe
 		}
 	}
 }
+
+// The acks of the two reply streams: the input frame before was handled.
+var (
+	readAck  = &pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Ack{Ack: &pluginv1.ConvertAck{}}}
+	writeAck = &pluginv1.WriteResponseOut{Kind: &pluginv1.WriteResponseOut_Ack{Ack: &pluginv1.ConvertAck{}}}
+)
 
 // reading is one reply being read: the reader, the invariants of what it
 // gave so far and the frames it leaves in.
@@ -257,6 +265,9 @@ func (s *Server) WriteResponse(stream pluginv1.ConverterService_WriteResponseSer
 		}
 		if err := wr.data(w.Write(batch.GetEvents())); err != nil {
 			return failure(cctx, "write", err)
+		}
+		if err := stream.Send(writeAck); err != nil {
+			return err
 		}
 	}
 	if err := wr.close(); err != nil {

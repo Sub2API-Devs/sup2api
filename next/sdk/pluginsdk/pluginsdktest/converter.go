@@ -20,7 +20,7 @@ import (
 
 // The fake host calls a plugin's converters (ConverterService) the way the
 // core does and checks what the core checks: the order of the frames of the
-// two reply streams and the invariants of the events read. Harness has the
+// two reply streams (an ack for every input frame) and the invariants of the events read. Harness has the
 // four calls; Converters also reads every reply with the plugin served
 // batched and fails a test whose events differ.
 
@@ -46,6 +46,8 @@ type ReadResult struct {
 	Events []*irv1.Event
 	Frames [][]*irv1.Event
 	Losses []*irv1.Loss
+	// Acks counts the data frames the plugin acknowledged: all of them.
+	Acks int
 }
 
 // ClientReply is a reply in the IR as the host hands it to an inbound
@@ -65,6 +67,8 @@ type WriteResult struct {
 	Body   []byte
 	Chunks [][]byte
 	Losses []*irv1.Loss
+	// Acks counts the events frames the plugin acknowledged: all of them.
+	Acks int
 }
 
 // ParseRequest calls the inbound side of ctx.Protocol with a client
@@ -111,11 +115,17 @@ func (h *Harness) ReadResponse(ctx *pluginv1.ConvertContext, reply UpstreamReply
 			events := k.Events.GetEvents()
 			out.Events, out.Frames = append(out.Events, events...), append(out.Frames, events)
 			return false, check.Check(events)
+		case *pluginv1.ReadResponseOut_Ack:
+			out.Acks++
+			return false, nil
 		case *pluginv1.ReadResponseOut_Done:
 			out.Losses = k.Done.GetLosses()
+			if out.Acks != len(reply.Chunks) {
+				return true, fmt.Errorf("%d acks for %d data frames", out.Acks, len(reply.Chunks))
+			}
 			return true, check.End()
 		}
-		return false, errors.New("a frame is events or done")
+		return false, errors.New("a frame is events, ack or done")
 	})
 	if err != nil {
 		return nil, err
@@ -157,14 +167,20 @@ func (h *Harness) WriteResponse(ctx *pluginv1.ConvertContext, reply ClientReply)
 			}
 			out.Body, out.Chunks = append(out.Body, k.Data...), append(out.Chunks, k.Data)
 			return false, nil
+		case *pluginv1.WriteResponseOut_Ack:
+			out.Acks++
+			return false, nil
 		case *pluginv1.WriteResponseOut_Done:
 			out.Losses = k.Done.GetLosses()
-			if out.Head == nil {
+			switch {
+			case out.Head == nil:
 				return true, errors.New("done without a head frame")
+			case out.Acks != len(reply.Batches):
+				return true, fmt.Errorf("%d acks for %d events frames", out.Acks, len(reply.Batches))
 			}
 			return true, nil
 		}
-		return false, errors.New("a frame is head, data or done")
+		return false, errors.New("a frame is head, data, ack or done")
 	})
 	if err != nil {
 		return nil, err

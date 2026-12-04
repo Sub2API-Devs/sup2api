@@ -96,9 +96,12 @@ type WriteOpen struct {
 	// ClientModel is the model the client named: the model the reply
 	// names. Empty leaves it to Request.
 	ClientModel string
-	// ClientTokens are the values the host computed for this reply, by the
-	// value they stand for (a tool call id, a signature): the writer puts
-	// the token where its protocol carries that value.
+	// ClientTokens are the values the host computed for the first events
+	// of this reply, by the value they stand for (a tool call id, a
+	// signature): the writer puts the token where its protocol carries
+	// that value. Every token also comes with the event that brings its
+	// signature (BlockStart.client_token, Signature.client_token), which
+	// is the only place for one of a streamed reply that comes later.
 	ClientTokens map[string]string
 }
 

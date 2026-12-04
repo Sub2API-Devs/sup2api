@@ -20,6 +20,14 @@
 - **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
 - **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
 
+#### 控制台：插件审查页的转换器选择与回答风险确认（讨论串 #25 F5；只改前端，无迁移）
+
+- **转换器卡**：版本声明了转换器时，审查页在"提供的内容"之后列出每一侧。入站侧已有转换器的，让管理员选"保留现有"（默认）或"替换为新插件的"，并写明受影响的端点数和账号数；出站侧重复的只提示不生效。替换内置转换器要在批准时再确认一次，对话框逐项列出协议、端点、账号类型和账号数，取消则留在页面、选择不变。
+- **回答风险卡**：插件自己写回答（`answer=plugin`）或提供转换器时显示，写明回答内容和用量数据由插件交回。新增的高风险项要单独勾选确认才能批准，这个确认与"新增高风险宿主权限"的确认各算各的；升级没有带来新的此类风险时只列出、不再要求确认。
+- **提交**：上传、商店、已登记版本三条来路都把 `converter_choices`（只含选了替换的项）和 `confirm_builtin`（二次确认过才带）放在 consent 体里；随后的启用或升级请求带同样两个字段。此前已批准过的版本不再提交 consent，选择只随启用或升级带上。
+- **结果提示**：有转换器未生效时提示"N 项转换器未生效"；内置转换器因未确认而没有替换时给警告。以启用或升级的响应为准，没有发起时以 consent 的响应为准。
+- "提供的内容"多一行"转换器"；账号类型下回答经插件的平台标"回答经插件"。
+
 #### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
 
 - **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
@@ -29,6 +37,25 @@
 - `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。
 - `sdk/manifest/check` 新增 `Check`（一次运行同时给出问题与告警）、`OutdatedFields`（旧契约提示连同字段）。
 
+#### 插件转换器接入网关（讨论串 #25 T8；无迁移；CONTRACTS §150）
+
+- **插件提供的转换器开始生效**：清单声明了 `converters` 和能力 `platform.converter.v1` 的插件，它的 `ConverterService` 被包成和内置协议同形的两侧，进入本节点的转换注册表。插件自己平台的协议默认生效；别人协议的入站侧要管理员选择（§148）。
+- **插件协议改动（协议 3 尚未发布）**：`ConverterService` 的两条回答流新增确认帧 `ConvertAck`，插件每处理完一个输入帧回一个，核心严格计数。IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`：核心在签名出现的那个事件上算出 gts1 令牌交给插件 writer，流式回答里开流之后才到的签名也不丢。SDK 自动发送 ack；按旧 SDK 构建的转换器插件要重新构建。
+- **转换器失败的处理**：插件转换器报错、帧序不对或事件违反 IR 不变式时回 502，不换号、不冷却账号。请求阶段（解析、构造）失败且没有别的账号可用时回 502 `converter_failed`。回答的转换挂在上游交换的 context 上：客户端断开后按 `continue` 策略续读时转换照常进行。
+- **健康统计**：每个节点统计最近 1 小时本节点对插件转换器的调用与失败，`GET /protocols` 的 `health` 和 `converter_unhealthy` 警告、通知由此而来。数字只是应答节点自己的；context 已结束的调用、插件排空或重启期间没被接下的调用不计失败。新增 node 任务 `core.converters.health`（每分钟）。
+- **`ir_version_mismatch`**：插件 SDK 的 IR 主版本与核心不同（或没有报告）时，它的转换器不生效，协议页给出这个原因。
+- **插件列表与详情的 `sdk_version` 有值了**：取应答节点上插件进程握手时报告的 SDK 版本；`advisories` 仍为空。
+- **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。
+- **未做**：插件出站侧返回的 `path_suffix`、`headers` 网关还不能带给上游，返回了就按转换器失败处理。
+
+#### 控制台：账号表单的“额外开放协议”卡（讨论串 #25 F2；只改前端）
+
+- **“协议与模型”页签多了一张“额外开放协议”卡**：列出账号类型不直接支持、要经协议转换才能服务的协议（`selectable_protocols`），分“同平台 / 其他平台”，每行显示目标协议、转换等级、转换器由谁提供、有损说明。勾选保存到账号的 `extra_protocols`，对账号的所有模型生效。
+- **新建账号按插件建议预先勾选**，并提示“已按插件建议预先勾选 N 项”；编辑已有账号不套用建议值。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+- **原“本平台协议”卡改名“声明协议”**，只列账号类型声明的协议。原来算“适配”的协议（如 codex 的 Chat Completions）移到“额外开放协议”卡。
+- **提示**：已勾选但当前没有转换器的协议单独列出，可移除也可保留；模型规则盖住勾选时给出提示（有“其余模型”规则时对所有模型都不起作用）。
+- **控制台不再有 `adapted`**：协议列改由 `declared_protocols` 和 `selectable_protocols` 给出，不再从 `endpoints` 推；“两次转换”的提示删除。页签摘要改为“声明协议 1/1 · 额外开放 3 · 限定 2 个模型”。
+- 未做：批量编辑里的“额外开放协议”字段（设计 §UB.1.5）、账号详情端点列表的新字段展示（§UB.1.6 第二行）。
 
 #### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
 
@@ -37,7 +64,7 @@
 - **行为变化**：非内置插件的升级如果新带来"插件写回答"或"提供转换器"这两类高风险项，不再自动沿用旧版本的批准，要管理员重新批准。
 - **行为变化**：`POST /plugins/:key/enable`、`/upgrade` 的响应在 rollout 字段之外多一个 `warnings` 数组。
 - **账号类型与账号**：`GET /account-types` 新增 `declared_protocols`，`selectable_protocols` 每项新增 `label`、`family`、`inbound`、`outbound`、`lossy_hints`、`legacy`，顺序改为"本平台 → 其他内置平台 → 插件平台"；账号的 `served_protocols` 每项新增 `inbound_provider`、`outbound_provider`。
-- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`（目前恒为空）、`advisories`（目前恒为空）。
+- **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`、`advisories`（目前恒为空）。
 - 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
 
 

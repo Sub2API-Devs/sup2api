@@ -68,7 +68,10 @@ func (c *call) holdConvertedHead(ctx, uctx context.Context, x *execution, ans *a
 	}
 	// A reader of its own reads the head; forward reads it again, with the
 	// rest, through the one it writes from.
-	probe, _, err := conv.Reply(true, 0)
+	// What the probe holds (a plugin's reader: a stream) goes with the hold.
+	pctx, release := context.WithCancel(uctx)
+	defer release()
+	probe, _, err := conv.Reply(pctx, true, 0)
 	if err != nil {
 		return attemptResult{}, false
 	}
@@ -126,7 +129,7 @@ func (c *call) holdConvertedJSON(ctx context.Context, x *execution, ans *answer,
 	}
 	held := &heldJSON{raw: raw}
 	c.heldJSON = held
-	t, err := newIRReply(conv, false, 0)
+	t, err := newIRReply(c.replyContext(), conv, false, 0)
 	if err != nil {
 		held.err = err
 		return attemptResult{}, false

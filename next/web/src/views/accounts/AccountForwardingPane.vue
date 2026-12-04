@@ -22,7 +22,7 @@ defineProps<{
   saving: boolean
   /** The account's models, for the parameter override's dry run. */
   models: string[]
-  /** Whether a model is converted or a protocol adapted: else nothing can be lost and the policy is greyed. */
+  /** Whether the account opens an extra protocol or converts a model: else nothing can be lost and the policy is greyed. */
   conversionUsed: boolean
 }>()
 // The editor's basics, one reactive object edited in place (given with :basic).

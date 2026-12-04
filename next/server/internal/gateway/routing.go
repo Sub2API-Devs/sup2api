@@ -201,7 +201,7 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 // stream; for a non-stream request an endpoint answering JSON without being
 // always streaming, or one the type declares streamOnly (CONTRACTS §83.1).
 func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
-	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv, x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
+	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv.Registry(), x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
 		if c.stream {
 			return ep.Response.Stream == "sse"
 		}
@@ -210,7 +210,7 @@ func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 	if !ok {
 		return
 	}
-	conv, _ := c.g.conv.Resolve(x, t.Endpoint.Protocol)
+	conv, _ := c.g.conv.Registry().Resolve(x, t.Endpoint.Protocol)
 	c.addRoute(b, t.Platform, t.Platform.Platform, t.Endpoint.Protocol, t.Endpoint, t.Definition, conv)
 }
 
@@ -220,10 +220,10 @@ func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 // (estimateTokens).
 func (c *call) addLocalCountRoute(b core.AccountTypeBinding) {
 	family := core.CountTokensFamily(c.ep.Protocol)
-	if family == "" || !core.ServesProtocol(c.gen, b, c.g.conv, family) {
+	if family == "" || !core.ServesProtocol(c.gen, b, c.g.conv.Registry(), family) {
 		return
 	}
-	if _, _, ok := c.g.conv.Inbound(family); !ok {
+	if _, _, ok := c.g.conv.Registry().Inbound(family); !ok {
 		return
 	}
 	k := b.Key()
