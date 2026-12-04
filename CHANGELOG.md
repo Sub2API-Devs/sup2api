@@ -8,7 +8,7 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §149）
+#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §150）
 
 - **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
 - **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
@@ -19,6 +19,16 @@
 - **OpenAI 形状的错误体带上游的错误码**：经转换的错误里，上游给的非数字错误码写进 `error.code`。
 - **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
 - **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
+
+#### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
+
+- **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
+- **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时以“全部批准”安装（版本被批准，不启用）。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
+- **旧契约提示**：账号平台条目写了 `adapted`、`adaptOptions` 或缺 `answer` 的清单，工具给统一的“需用新 SDK 重建”提示，并在其后列出具体字段。
+- `pack`、`validate` 打印清单检查的告警（如 `converter_duplicate`：转换器的协议不归本插件，要管理员选择后才生效），不因此失败。
+- `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。
+- `sdk/manifest/check` 新增 `Check`（一次运行同时给出问题与告警）、`OutdatedFields`（旧契约提示连同字段）。
+
 
 #### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
 
