@@ -191,14 +191,29 @@ func TestConverterControlPlane(t *testing.T) {
 	// The matrix and the plugin's own converters follow.
 	code, out = h.do("GET", "/protocols/matrix", "admin", nil)
 	cells := as[[]converters.MatrixCell](t, data(out)["cells"])
-	found := false
+	found, images := false, false
 	for _, c := range cells {
 		if c.Client == "openai.chat" && c.Upstream == "anthropic.messages" {
-			found = c.Grade == "fair" && c.InboundProvider == "codec" && c.OutboundProvider == "core"
+			found = c.Grade == "fair" && c.InboundProvider == "codec" && c.OutboundProvider == "core" && c.Domain == "chat"
+		}
+		if c.Client == "openai.images" {
+			images = c.Domain == "images"
 		}
 	}
-	if code != 200 || !found || len(as[[]string](t, data(out)["protocols"])) == 0 {
+	if code != 200 || !found || !images || len(as[[]string](t, data(out)["protocols"])) == 0 {
 		t.Fatalf("matrix = %d %v", code, out)
+	}
+	// Each protocol of the matrix comes with its domain, in the same order.
+	domains := as[[]converters.MatrixProtocol](t, data(out)["domains"])
+	protocols := as[[]string](t, data(out)["protocols"])
+	if len(domains) != len(protocols) {
+		t.Fatalf("domains %v for protocols %v", domains, protocols)
+	}
+	for i, d := range domains {
+		want := map[string]string{"openai.chat": "chat", "anthropic.messages": "chat", "openai.images": "images", "openai.responses": "chat"}[d.Protocol]
+		if d.Protocol != protocols[i] || d.Domain == "" || want != "" && d.Domain != want {
+			t.Fatalf("domains[%d] = %+v (protocol %s)", i, d, protocols[i])
+		}
 	}
 	wantConverters := []PluginConverter{
 		{Protocol: "anthropic.messages", Side: "outbound", State: "inactive", Reason: "outbound_not_replaceable", Owner: "core", ActiveProvider: "core"},
