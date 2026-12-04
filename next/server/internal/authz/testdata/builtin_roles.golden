@@ -5,7 +5,7 @@ super_admin rev=1 superuser=true assign_custom=false
   menu finance: /ledger
   menu topup: /topup/orders,/redeem-codes,/promo-codes
   menu users: /users,/segments,/roles
-  menu plugins: /plugins,/market,/publishers
+  menu plugins: /plugins,/protocols,/market,/publishers
   menu system: /nodes,/system/tasks,/system/upgrades,/system/audit,/settings
   menu me: /me/wallet,/me/topup-orders,/me/profile
 admin rev=1 superuser=false assign_custom=true
@@ -72,7 +72,7 @@ admin rev=1 superuser=false assign_custom=true
   menu finance: /ledger
   menu topup: /topup/orders,/promo-codes
   menu users: /users,/segments,/roles
-  menu plugins: /plugins,/market,/publishers
+  menu plugins: /plugins,/protocols,/market,/publishers
   menu system: /nodes,/system/tasks,/system/upgrades,/system/audit,/settings
   menu me: /me/wallet,/me/topup-orders,/me/profile
 operator rev=1 superuser=false assign_custom=false

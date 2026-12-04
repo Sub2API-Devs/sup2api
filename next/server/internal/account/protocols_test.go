@@ -138,7 +138,7 @@ func TestProtocolNeedingAnOption(t *testing.T) {
 	ctx := context.Background()
 	selectable := func(b core.AccountTypeBinding) []string {
 		out := []string{}
-		for _, sp := range selectableProtocols(b.Type, typeProtocols(g, b, imageConverters{})) {
+		for _, sp := range selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, imageConverters{})) {
 			out = append(out, sp.Protocol)
 		}
 		return out
@@ -432,7 +432,8 @@ func TestServedProtocols(t *testing.T) {
 		})
 	}
 	hops := (protocolBinding{extra: []string{chat}}).servedProtocols(served)[1]
-	require.Equal(t, ServedProtocol{Protocol: chat, Via: viaConverted, Source: sourceExtra, Grade: "fair", Hops: []string{chat, "openai.responses"}}, hops)
+	require.Equal(t, ServedProtocol{Protocol: chat, Via: viaConverted, Source: sourceExtra, Grade: "fair", Hops: []string{chat, "openai.responses"},
+		InboundProvider: "core", OutboundProvider: "acme"}, hops)
 
 	// An extra protocol nothing serves now is no served protocol; the
 	// account's page lists it as stale.
@@ -829,4 +830,84 @@ func TestGroupServedProtocols(t *testing.T) {
 	// An account whose plugin is not enabled serves nothing.
 	e.reg.set(&fakeGen{})
 	require.Equal(t, "", list(group))
+}
+
+// The impact of a converter counts each account type once, whatever the
+// order of the accounts' ids.
+func TestConverterImpactTypes(t *testing.T) {
+	e := setup(t)
+	for i, a := range [][2]string{{"relay", "relay_key"}, {"anthropic", "apikey"}, {"relay", "relay_key"}, {"anthropic", "apikey"}} {
+		code, out := e.do("POST", "/accounts", map[string]any{"name": fmt.Sprintf("%s-%d", a[0], i), "plugin_key": a[0], "type": a[1],
+			"credentials": map[string]any{"api_key": "sk-good-key-123"}, "extra_protocols": []string{"openai.chat"}})
+		require.Equal(t, 201, code, fmt.Sprint(out))
+	}
+	impact, err := e.svc.ConverterImpact(context.Background(), "openai.chat")
+	require.NoError(t, err)
+	require.Equal(t, 4, impact.Accounts)
+	require.Equal(t, []core.ConverterImpactType{
+		{PluginKey: "anthropic", Type: "apikey", Label: core.LocalizedText{"en": "API Key", "zh": "API Key"}, Accounts: 2},
+		{PluginKey: "relay", Type: "relay_key", Label: core.LocalizedText{"en": "Relay key"}, Accounts: 2},
+	}, impact.AccountTypes)
+}
+
+// Who uses the conversions of a protocol: counted for the protocols page
+// (core.ProtocolUsage) and listed in the caller's scope.
+func TestProtocolUsage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	create := func(name string, extra map[string]any) int64 {
+		body := map[string]any{"name": name, "plugin_key": "anthropic", "type": "apikey", "credentials": map[string]any{"api_key": "sk-good-key-123"}}
+		for k, v := range extra {
+			body[k] = v
+		}
+		code, out := e.do("POST", "/accounts", body)
+		require.Equal(t, 201, code, fmt.Sprint(out))
+		return int64(data(out)["id"].(float64))
+	}
+	plain := create("plain", nil)
+	ticked := create("ticked", map[string]any{"extra_protocols": []string{"openai.chat"}})
+	ruled := create("ruled", map[string]any{"model_protocols": []any{map[string]any{"models": []any{"gpt-5.6", "gpt-5.6-mini"}, "protocols": []any{"openai.chat"}}}})
+	// An extra protocol no conversion serves any more is stale.
+	_, err := e.db.SQL.ExecContext(ctx, `UPDATE accounts SET extra_protocols = '{gone.chat}' WHERE id = $1`, plain)
+	require.NoError(t, err)
+
+	counts, err := e.svc.ProtocolAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]core.ProtocolAccounts{"openai.chat": {Extra: 1, ModelRule: 1}, "gone.chat": {Stale: 1}}, counts)
+
+	impact, err := e.svc.ConverterImpact(ctx, "openai.chat")
+	require.NoError(t, err)
+	require.Equal(t, 2, impact.Accounts)
+	require.NotEmpty(t, impact.Endpoints)
+	require.Equal(t, []core.ConverterImpactType{{PluginKey: "anthropic", Type: "apikey", Label: core.LocalizedText{"en": "API Key", "zh": "API Key"}, Accounts: 2}}, impact.AccountTypes)
+	impact, err = e.svc.ConverterImpact(ctx, "gone.chat")
+	require.NoError(t, err)
+	require.Equal(t, core.ConverterImpact{Endpoints: []string{}, AccountTypes: []core.ConverterImpactType{}}, impact, "a stale protocol is served by nobody")
+
+	list := func(query string) (items []any, total float64) {
+		code, out := e.do("GET", "/protocols/"+query, nil)
+		require.Equal(t, 200, code, fmt.Sprint(out))
+		return data(out)["items"].([]any), data(out)["total"].(float64)
+	}
+	items, total := list("openai.chat/accounts")
+	require.EqualValues(t, 2, total)
+	require.Equal(t, map[string]any{"id": float64(ticked), "name": "ticked", "plugin_key": "anthropic", "type": "apikey",
+		"type_label": map[string]any{"en": "API Key", "zh": "API Key"}, "source": "extra", "models": nil, "stale": false}, items[0])
+	require.Equal(t, "model_rule", items[1].(map[string]any)["source"])
+	require.EqualValues(t, 2, items[1].(map[string]any)["models"])
+	require.EqualValues(t, ruled, items[1].(map[string]any)["id"])
+	items, total = list("openai.chat/accounts?page=2&page_size=1")
+	require.EqualValues(t, 2, total)
+	require.Len(t, items, 1)
+	items, _ = list("openai.chat/accounts?stale=true")
+	require.Empty(t, items)
+	items, total = list("gone.chat/accounts?stale=true")
+	require.EqualValues(t, 1, total)
+	require.Equal(t, true, items[0].(map[string]any)["stale"])
+	// The accounts whose type declares the protocol.
+	items, total = list("anthropic.messages/accounts?side=outbound")
+	require.EqualValues(t, 3, total)
+	require.Equal(t, "declared", items[0].(map[string]any)["source"])
+	_, total = list("openai.chat/accounts?side=outbound")
+	require.EqualValues(t, 0, total)
 }

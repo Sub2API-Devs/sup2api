@@ -397,12 +397,15 @@ func versionTrust(ver *pkg.Verification) *string {
 // unless a permission the version creates goes to a role in a way that needs
 // consent (RoleGrantsNeedConsent, checked again in the consent transaction),
 // which leaves the version awaiting consent like a first install, as does a
-// revoked host permission it asks for (only an operator restores one).
+// revoked host permission it asks for (only an operator restores one) and,
+// for a plugin that is not built in, a risk of level high the replaced
+// version does not have (Review.Risks: the plugin starts writing answers,
+// or brings converters).
 func (s *Service) carryOverConsent(ctx context.Context, r *Review, key, version string, actorID int64) error {
 	revoked := slices.ContainsFunc(r.HostPermissions, func(hp ReviewHostPerm) bool { return hp.Revoked })
 	mode := consentModeOf(ctx, true)
 	if r.UpgradeFrom == "" || r.ConsentStatus != ConsentAwaiting || r.Diff == nil || revoked ||
-		len(r.Diff.Added) != 0 || len(r.Diff.Widened) != 0 || (r.RoleGrantsNeedConsent && mode == modeAuto) {
+		len(r.Diff.Added) != 0 || len(r.Diff.Widened) != 0 || (mode == modeAuto && (r.RoleGrantsNeedConsent || r.newHighRisk())) {
 		return nil
 	}
 	_, err := s.consent(ctx, key, version, ConsentRequest{}, actorID, mode)

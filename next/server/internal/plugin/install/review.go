@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
@@ -87,6 +88,17 @@ type Review struct {
 	// (forwarding v2, D15; CONTRACTS §124).
 	RequestAccess core.LocalizedText `json:"request_access,omitempty"`
 	UploadedAt    time.Time          `json:"uploaded_at,omitzero"`
+	// Converters are the sides of protocols the version declares
+	// converters of, with who provides each now and what the
+	// administrator may answer (design #25 §H.4); Warnings what the
+	// default answers (keep everything) leave out of effect. AnswerModes
+	// say, per account type and platform, who is answerable for the
+	// answers; Risks what the version does to answers and conversions
+	// (review_converters.go). None is ever null.
+	Converters  []converters.Offer   `json:"converters"`
+	AnswerModes []ReviewAnswerMode   `json:"answer_modes"`
+	Risks       []ReviewRisk         `json:"risks"`
+	Warnings    []converters.Warning `json:"warnings"`
 }
 
 // requestAccessStatement is Review.RequestAccess.
@@ -832,6 +844,9 @@ func (s *Service) review(ctx context.Context, key, version string, actorID int64
 		return nil, err
 	}
 	s.noteDBSchema(r, p.Manifest)
+	if err := s.noteConverters(ctx, s.d.DB.Gorm, r, p.Manifest, upgradeFrom); err != nil {
+		return nil, err
+	}
 	if !migrations {
 		r.DatabaseMigrations = nil
 	} else if err := s.noteDatabase(ctx, r); err != nil {
