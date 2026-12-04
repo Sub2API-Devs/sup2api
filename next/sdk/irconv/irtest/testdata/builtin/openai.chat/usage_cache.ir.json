@@ -1,0 +1,40 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_SYSTEM",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. "
+          }
+        }
+      ],
+      "src": "messages[0]"
+    },
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[1].content",
+          "text": {
+            "text": "Say hello in one short sentence."
+          }
+        }
+      ],
+      "src": "messages[1]"
+    }
+  ],
+  "lastIsTurn": true,
+  "ext": [
+    {
+      "family": "openai",
+      "key": "reply.include_usage",
+      "raw": "dHJ1ZQ=="
+    }
+  ],
+  "srcProtocol": "openai.chat"
+}

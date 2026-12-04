@@ -98,13 +98,19 @@ func (w *writerBase) write(d Delta) ([]Event, error) {
 	case DeltaStart, DeltaUsage:
 		return nil, w.b.apply(d)
 	case DeltaError:
+		// What a batching sink holds of the events before the error is
+		// written first: the error ends the reply, it does not replace it.
+		var out []Event
+		if bt, ok := w.sink.(batcher); ok && w.started {
+			out = bt.flush()
+		}
 		w.done = true
 		e := d.Err
 		if e == nil {
 			e = &UpstreamError{Message: "upstream error"}
 		}
 		w.failure = e
-		return w.sink.fail(e), nil
+		return append(out, w.sink.fail(e)...), nil
 	}
 	out := w.start()
 	switch {

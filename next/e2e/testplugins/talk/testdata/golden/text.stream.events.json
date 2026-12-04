@@ -1,0 +1,42 @@
+[
+  {
+    "start": {},
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Hel"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": "lo."
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "usage": {
+      "inputTokens": "3",
+      "outputTokens": "2"
+    },
+    "seq": "6"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "stop"
+    },
+    "seq": "7"
+  }
+]

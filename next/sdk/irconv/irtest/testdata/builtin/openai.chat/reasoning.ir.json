@@ -1,0 +1,32 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "Is 391 prime?"
+          }
+        }
+      ],
+      "src": "messages[0]"
+    }
+  ],
+  "reasoning": {
+    "effort": "EFFORT_MEDIUM",
+    "src": "reasoning_effort"
+  },
+  "lastIsTurn": true,
+  "ext": [
+    {
+      "family": "openai",
+      "key": "reply.include_usage",
+      "raw": "dHJ1ZQ=="
+    }
+  ],
+  "srcProtocol": "openai.chat"
+}

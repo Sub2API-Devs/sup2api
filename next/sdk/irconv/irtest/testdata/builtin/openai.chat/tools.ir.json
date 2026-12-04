@@ -1,0 +1,37 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "What is the weather in Paris and Tokyo?"
+          }
+        }
+      ],
+      "src": "messages[0]"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_FUNCTION",
+      "name": "get_weather",
+      "description": "Current weather for a city",
+      "schemaJson": "eyJwcm9wZXJ0aWVzIjp7ImNpdHkiOnsidHlwZSI6InN0cmluZyJ9fSwicmVxdWlyZWQiOlsiY2l0eSJdLCJ0eXBlIjoib2JqZWN0In0=",
+      "src": "tools[0]"
+    }
+  ],
+  "lastIsTurn": true,
+  "ext": [
+    {
+      "family": "openai",
+      "key": "reply.include_usage",
+      "raw": "dHJ1ZQ=="
+    }
+  ],
+  "srcProtocol": "openai.chat"
+}

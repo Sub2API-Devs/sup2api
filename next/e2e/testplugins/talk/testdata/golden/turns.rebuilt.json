@@ -1,0 +1,19 @@
+{
+  "limit": 64,
+  "model": "talk-1",
+  "system": "Be brief.",
+  "turns": [
+    {
+      "say": "My name is Ada.",
+      "who": "user"
+    },
+    {
+      "say": "Hello Ada.",
+      "who": "bot"
+    },
+    {
+      "say": "What is my name?",
+      "who": "user"
+    }
+  ]
+}

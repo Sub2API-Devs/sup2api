@@ -1,0 +1,94 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TOOL_CALL",
+      "callId": "call_FthC9qRpsL5kBpwwyw6c7j4k",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "choices[0].message.tool_calls[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "args": "{\"ci"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "args": "ty\": \"Pa"
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "args": "ris\"}"
+    },
+    "seq": "5"
+  },
+  {
+    "blockStop": {},
+    "seq": "6"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TOOL_CALL",
+      "callId": "call_RpEDoB8O0FTL9JoKTuCVFOyR",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "choices[0].message.tool_calls[1]"
+    },
+    "seq": "7"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "args": "{\"ci"
+    },
+    "seq": "8"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "args": "ty\": \"To"
+    },
+    "seq": "9"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "args": "kyo\"}"
+    },
+    "seq": "10"
+  },
+  {
+    "usage": {
+      "inputTokens": "62",
+      "outputTokens": "46"
+    },
+    "seq": "11"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "12"
+  },
+  {
+    "finish": {
+      "reason": "REASON_TOOL",
+      "raw": "tool_calls"
+    },
+    "seq": "13"
+  }
+]

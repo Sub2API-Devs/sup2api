@@ -1,0 +1,30 @@
+{
+  "messages": [
+    {
+      "content": "What is the weather in Paris?",
+      "role": "user"
+    }
+  ],
+  "model": "client-model",
+  "tool_choice": "auto",
+  "tools": [
+    {
+      "function": {
+        "description": "The weather of a city.",
+        "name": "get_weather",
+        "parameters": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "irVersion": "1.0",
+  "clientModel": "client-model",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "What is the weather in Paris?"
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_WEB_SEARCH",
+      "src": "tools[0].googleSearch"
+    }
+  ],
+  "srcProtocol": "gemini.generate"
+}
