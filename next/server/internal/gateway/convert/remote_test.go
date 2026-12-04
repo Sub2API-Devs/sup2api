@@ -829,3 +829,17 @@ func TestHealthWindow(t *testing.T) {
 	require.Equal(t, HealthStats{}, h.Stats(Provider{Protocol: "p.q", Side: SideOutbound, Plugin: "x"}))
 	require.Equal(t, HealthStats{}, (*Health)(nil).Stats(p))
 }
+
+// A converter of IR 1.0 has no task: an embedding request built for it
+// would reach it as a conversation. It is refused as the request's fault,
+// and the plugin is never called.
+func TestRemoteOutboundRefusesATaskItsIRLacks(t *testing.T) {
+	unit, health := linesUnit(t)
+	req := &canon.Request{Task: canon.TaskEmbed, Model: "m", Embed: &canon.EmbedSpec{},
+		Msgs: []canon.Message{{Role: canon.RoleUser, Parts: []canon.Part{{Kind: canon.PartText, Text: "hi"}}}}}
+	_, err := unit.Outbound.Build(t.Context(), req, BuildOptions{})
+	var bad *RequestError
+	require.ErrorAs(t, err, &bad)
+	require.Contains(t, bad.Error(), "TASK_EMBED")
+	require.Zero(t, stats(health, SideOutbound).Calls)
+}
