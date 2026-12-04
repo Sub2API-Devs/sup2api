@@ -10240,9 +10240,11 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 1. 核心发 `open`；插件发 `upstream`（恰好一次）或 `failed`（构造不出请求）。`upstream` 帧在运行时过中继的检查（§112.5），被拒是 `INVALID_ARGUMENT`，按网关拒绝换号。
 2. 核心发送请求（请求头分层、SSRF、账号代理、三个上游超时都与中继相同），然后发 `upstream_head`、若干 `upstream_data`（每帧不超过 `pluginanswer.MaxFrame`）、`upstream_end`。传输失败时没有 `upstream_head`，只有带 `transport_error` 的 `upstream_end`。
-3. 插件发 `head`（**提交点**，状态必须是 2xx）、若干 `data`、`done`；或者在 `head` 之前发 `failed`。
-- **`failed`**：核心立即中止上游交换，按插件给的分类处理，与上游失败的分类同一条路（冷却、禁用、换号、401 恢复、签名被拒的重试）；没给分类时用上游状态的默认分类。没有账号可换时客户端拿到 `failed` 里的状态和错误体（声明协议的形状，之后按 §147.4 渲染成客户端协议）；没给状态时用上游的。
+3. 插件发 `head`（**提交点**，状态必须是 2xx，`content_type` 必须给；不合规按提交之前的帧错误算插件失败）、若干 `data`、`done`；或者在 `head` 之前发 `failed`。
+- **`failed`**：核心立即中止上游交换（先中止，再做 401 恢复和分类），按插件给的分类处理，与上游失败的分类同一条路（冷却、禁用、换号、401 恢复、签名被拒的重试）；没给分类时用上游状态的默认分类。没有账号可换时客户端拿到 `failed` 里的状态和错误体（声明协议的形状，之后按 §147.4 渲染成客户端协议）；没给状态时用上游的。
 - **提交之前**流断开、出错、帧乱序、空闲时限到：插件失败（`plugin_unavailable`），**不冷却账号**，换号。
+- **客户端已经离开**时，提交之前的 `failed` 和插件失败都不处理：尝试按客户端取消结束，不换号、不冷却账号。
+- **WebSocket 的每一轮不走 `ExecuteStream`**：轮次用 `Execute` 取中继，回答是上游的帧原样转发；清单检查不允许 WebSocket 端点声明 `answer: "plugin"`（`answer_websocket`）。
 - **提交之后**：回答进管线。用量按声明协议的规则从插件写的字节里读；经转换的路由仍扣首事件，第一个内容之前的流内错误还能换号（§147.3）。流中途断开时客户端的流按中断结束，使用记录的错误类型是 `plugin_unavailable`。
 - `done` 里的 `upstream_model`、`detail_json` 记入使用记录；`done.usage` 被忽略并记一条告警（由插件报用量的端点不走这条路）。
 - 回答头：`Content-Type` 取 `head.content_type`；上游回答的头照常参与转发规则；`head.headers` 里只有清单 `answerHeaders` 列出的名字写给客户端。
