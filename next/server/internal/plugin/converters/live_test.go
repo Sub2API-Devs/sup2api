@@ -195,7 +195,7 @@ func TestNoteAbsent(t *testing.T) {
 		t.Fatalf("after the grace: %d absent, %d told", n, len(e.notices.recorded))
 	}
 	n := e.notices.recorded[0]
-	if n.Kind != core.NotificationKindConverterUnhealthy || n.DedupeKey != "converter_unhealthy:absent:node-a:openai.chat" || n.DedupeSeconds != unhealthyEvery ||
+	if n.Kind != core.NotificationKindConverterUnhealthy || n.DedupeKey != "converter_unhealthy:absent:node-a:openai.chat:chosen_not_loaded" || n.DedupeSeconds != unhealthyEvery ||
 		!strings.Contains(n.Body, "node-a") || !strings.Contains(n.Body, "alt") {
 		t.Fatalf("notification: %+v", n)
 	}
@@ -221,6 +221,47 @@ func TestNoteAbsent(t *testing.T) {
 	e.rebind(convGen{})
 	if n := e.checkAbsent(ctx, late.Add(96*time.Hour)); n != 0 || len(e.notices.recorded) != 2 {
 		t.Fatalf("a disabled plugin is reported missing: %d absent", n)
+	}
+}
+
+// The owner also stands in when the chosen plugin runs here but cannot
+// provide: it gave the side twice, or speaks another IR. The
+// administrators are told which.
+func TestNoteAbsentWhy(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.plugin(t, "alt", "1.0.0", "enabled", "openai.chat")
+	if _, err := e.Choose(ctx, ChooseInput{Protocol: "openai.chat", Provider: "alt", ConfirmBuiltin: true}); err != nil {
+		t.Fatal(err)
+	}
+	twice := provider("alt", "1.0", "openai.chat")
+	twice.Converters = append(twice.Converters, twice.Converters...)
+	late := time.Now().Add(absentGrace + time.Minute)
+	for i, tc := range []struct {
+		g    convGen
+		why  string
+		text string
+	}{
+		{convGen{providers: []core.ConverterBinding{twice}}, convert.FallbackDuplicate, "twice"},
+		{convGen{providers: []core.ConverterBinding{provider("alt", "2.0", "openai.chat")}}, convert.FallbackRejected, ReasonIRVersion},
+		{convGen{}, convert.FallbackNotLoaded, "not loaded"},
+	} {
+		e.rebind(tc.g)
+		if got := inboundOf(e.Service, "openai.chat"); got != convert.ProviderCore {
+			t.Fatalf("%s: openai.chat inbound is %q, want the owner's", tc.why, got)
+		}
+		// Another reason is another absence: told again, a day apart or not.
+		if n := e.checkAbsent(ctx, late.Add(time.Duration(i)*time.Hour)); n != 1 || len(e.notices.recorded) != i+1 {
+			t.Fatalf("%s: %d absent, %d told", tc.why, n, len(e.notices.recorded))
+		}
+		if body := e.notices.recorded[i].Body; !strings.Contains(body, tc.text) || !strings.Contains(body, tc.why) {
+			t.Fatalf("%s: the notification does not say why: %s", tc.why, body)
+		}
+		// The notifier folds notifications of one key within the day: the
+		// reason must be in the key, or the second reason is never told.
+		if key := e.notices.recorded[i].DedupeKey; key != "converter_unhealthy:absent:node-a:openai.chat:"+tc.why {
+			t.Fatalf("%s: dedupe key %q", tc.why, key)
+		}
 	}
 }
 

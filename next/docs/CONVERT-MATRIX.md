@@ -339,6 +339,9 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - 有选择时，被选插件在数据库里的状态是 `enabled`、并且本节点已加载它的转换器，选择才生效。否则由所有者生效（T10b，可用性优先：管理员一选择，不能让全集群的这个协议都转换不了），`SideStatus.Fallback` 说明原因：
   - `chosen_not_enabled`：数据库里状态不是 `enabled`（已安装未启用、启用中、升级中、启用失败）。全集群一致，本节点即使还在运行这个插件也用所有者的。
   - `chosen_not_loaded`：数据库里是 `enabled`，但本节点没有加载它的转换器或进程已退出。只影响本节点，是暂时的；持续 2 分钟后发 `converter_unhealthy` 通知（见下）。
+  - `chosen_duplicate_side`：被选插件在本节点把这一侧给了两次，两份都不算。
+  - `chosen_rejected`：被选插件在本节点运行着，但它的转换器不能调用（IR 主版本不同，§150.1）。
+  - 后三种都是单节点的事，都发同一类通知，正文写明是哪一种。
   - 顶上的只会是所有者，其他插件的转换器不会。所有者也没有提供时这一侧没有人生效。
 - 没有选择、所有者又没有提供：这一侧没有人生效，其他插件带来的转换器不自动接管，状态是 `inactive` / `owner_gone`，由管理员手动启用。
 - `Select(Selection{Units, Owner, Choices})` 返回生效的 `Unit` 和每一侧的 `SideStatus`（所有者、被选者、生效者、全部候选及其 `state` / `reason`）；`Bind` 在它之上建注册表，出错时返回 error 而不是 panic。候选的状态是 `owner`、`replaced`、`inactive`。`Choice.Standby` 表示被选插件在库里不是 `enabled`，由 `plugin/converters` 读库后填写。
@@ -355,7 +358,10 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 | | `duplicate` | 同一提供者把同一侧给了两次，两份都不算 |
 | | `plugin_disabled` | 插件没有运行（控制面视图，§148.1） |
 | | `ir_version_mismatch` | 插件 SDK 的 IR 主版本与核心不同（§150.1） |
-| 所有者顶替原因（`SideStatus.Fallback`） | `chosen_not_enabled`、`chosen_not_loaded` | 见上 |
+| 所有者顶替原因（`SideStatus.Fallback`，不在 `GET /protocols` 里，只进通知正文） | `chosen_not_enabled` | 被选插件在库里不是 `enabled`，全集群一致 |
+| | `chosen_not_loaded` | 本节点没有加载它的转换器，或进程已退出 |
+| | `chosen_duplicate_side` | 被选插件把这一侧给了两次 |
+| | `chosen_rejected` | 被选插件的转换器在本节点不能调用（IR 版本） |
 | 自动回退原因（审计与事件的 `reason`） | `plugin_uninstalled` | 被选插件已卸载 |
 | | `plugin_disabled` | 被选插件已停用 |
 | | `no_longer_declared` | 启用中的版本不再声明这一侧 |
@@ -364,10 +370,10 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 - `Choose`：把某协议的入站侧交给某插件，或交还所有者（提供者写所有者即删除记录）。提供者必须存在、没有停用，并且它的清单（`plugin_versions.manifest` 的 `converters`）声明了这个协议的入站侧；替换核心协议要带二次确认，否则 409 `builtin_replace_unconfirmed`。写入后在 `plugin:events` 上广播 `{"type":"converters"}`，各节点重新读取（只读取，不再各自跑一遍 `Reconcile`）。
 - `Reconcile`：被选中的插件已卸载（`plugin_uninstalled`）、已停用（`plugin_disabled`），或启用中的版本不再声明这一侧（`no_longer_declared`）时，删除选择记录，入站侧回到所有者。只看数据库里的期望状态，不看本节点正在运行什么，所以任何节点随时可以执行，一条选择只会被回退一次。已安装未启用、正在升级的插件保留选择。触发：`plugin:events` 上除 `converters` 以外的消息（一串消息合并成一轮，收到后等 200ms 再跑），以及全集群任务 `core.converters.reconcile`（每分钟）。
-- 节点持有的状态：`Refresh` 从数据库读选择、被选插件的状态和所有者，有变化就重新绑定注册表。启动时先读一次再绑定；`plugin:events` 的每一轮、节点任务 `core.converters.health`（每分钟）都会再读，漏掉总线消息的节点最多晚一分钟。
+- 节点持有的状态：`Refresh` 从数据库读选择、被选插件的状态和所有者，有变化就重新绑定注册表。`Refresh` 串行执行，后读到的结果不会被先读到的盖掉。启动时先读一次再绑定；`plugin:events` 的每一轮、节点任务 `core.converters.health`（每分钟）都会再读，漏掉总线消息的节点最多晚一分钟。
 - `StoreChoices` / `ApplyPending`（#25 T11，CONTRACTS §148.4）：安装、升级时的选择先存在版本记录上（`plugin_versions.converter_choices`，迁移 0131），版本成为启用中插件的 `active_version` 后由 `ApplyPending` 写成选择，只生效一次；触发时机与 `Reconcile` 相同。`Status` 从数据库里各插件声明的转换器和选择算出每一侧的提供者，供控制面接口使用。
 - 审计：`converter.choose`（操作人是管理员，`detail.action` 为 `choose` 或 `switch`）与 `converter.revert`（操作人为空即系统，带 `reason`）；`target_type` 是 `protocol_converter`，`target_id` 是 `<协议>/<侧>`，`detail` 是 `{protocol, side, from, to, action, reason}`。
-- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条；或者被选中且已启用的插件在某个节点上连续 2 分钟没有提供转换器，同一节点同一协议 24 小时一条，去抖键 `converter_unhealthy:absent:<节点>:<协议>`）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）；入队失败（例如限速）时同样留一条记录，`last_error` 是失败原因。`GET /notifications` 的记录带 `kind`。
+- 通知：三类，`notifications.kind` 分别是 `converter_inactive`（安装后有转换器未生效）、`converter_reverted`（自动回退，一轮回退合成一条）、`converter_unhealthy`（插件转换器近 1 小时失败不少于 20 次且不低于调用数的 5%，同一转换器 24 小时一条；或者被选中且已启用的插件在某个节点上连续 2 分钟没有生效（没加载、重复提供、IR 版本不兼容，正文写明原因码），同一节点、同一协议、同一原因 24 小时一条，原因变了另发一条，去抖键 `converter_unhealthy:absent:<节点>:<协议>:<原因码>`）。收件人是持有 `plugin:manage` 的在用管理员，经每个收件人格式为 email 的渠道发送；没有这样的渠道或没有这样的管理员时只留记录（`status=failed`，`last_error` 说明没有渠道，不进投递队列）；入队失败（例如限速）时同样留一条记录，`last_error` 是失败原因。`GET /notifications` 的记录带 `kind`。
 
 ### 4.3 插件转换器（2026-12-04，#25 T8）
 

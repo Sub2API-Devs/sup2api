@@ -77,6 +77,12 @@ const (
 	// converter where the decision is made: a node that has not loaded it,
 	// or whose process of it died.
 	FallbackNotLoaded = "chosen_not_loaded"
+	// FallbackDuplicate: the chosen plugin gave the side twice, so neither
+	// counts (ReasonDuplicate).
+	FallbackDuplicate = "chosen_duplicate_side"
+	// FallbackRejected: the chosen plugin runs where the decision is made,
+	// but its converters cannot be called there (Selection.Rejected).
+	FallbackRejected = "chosen_rejected"
 )
 
 // Candidate is one provider's converter of a side.
@@ -118,6 +124,11 @@ type Selection struct {
 	Owner func(protocol string) (string, bool)
 	// Choices are the administrators' choices, in any order.
 	Choices []Choice
+	// Rejected are the plugins that run where the decision is made but
+	// whose converters cannot be called there, with why (their units are
+	// not among Units). It only tells a FallbackRejected from a
+	// FallbackNotLoaded.
+	Rejected map[string]string
 }
 
 // Select decides who provides each side of each protocol. It returns the
@@ -178,6 +189,9 @@ func Select(sel Selection) ([]Unit, []SideStatus) {
 			st.Chosen = c.Provider
 		}
 		active, ok := st.decide(given[k], c.Standby)
+		if _, rejected := sel.Rejected[st.Chosen]; rejected && st.Fallback == FallbackNotLoaded {
+			st.Fallback = FallbackRejected
+		}
 		if ok {
 			active.Owner = owner
 			units = append(units, active)
@@ -197,8 +211,10 @@ func (st *SideStatus) decide(given []Unit, standby bool) (Unit, bool) {
 	case st.Chosen == "":
 	case standby:
 		st.Fallback = FallbackNotEnabled
-	case !givenOnce(given, st.Chosen):
+	case givenBy(given, st.Chosen) == 0:
 		st.Fallback = FallbackNotLoaded
+	case givenBy(given, st.Chosen) > 1:
+		st.Fallback = FallbackDuplicate
 	default:
 		want, state = st.Chosen, StateReplaced
 	}
@@ -222,15 +238,14 @@ func (st *SideStatus) decide(given []Unit, standby bool) (Unit, bool) {
 	return active, st.Active != ""
 }
 
-// givenOnce reports whether plugin gave exactly one unit of given.
-func givenOnce(given []Unit, plugin string) bool {
-	n := 0
+// givenBy counts the units of given that plugin gave.
+func givenBy(given []Unit, plugin string) (n int) {
 	for _, u := range given {
 		if u.Plugin == plugin {
 			n++
 		}
 	}
-	return n == 1
+	return n
 }
 
 // inactive is why the converter of plugin, which is not the wanted one, is
