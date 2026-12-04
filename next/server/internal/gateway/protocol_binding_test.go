@@ -47,28 +47,30 @@ func typeOn(id string, platforms ...manifest.AccountPlatform) core.AccountTypeBi
 		Type: manifest.AccountType{ID: id, Platforms: platforms}}
 }
 
-// A route is cross-platform exactly when the account type does not declare
-// the platform of the client endpoint (design §2): native and adapted routes
-// are not, whatever they send upstream, and a count_tokens request answered
-// locally follows the same rule.
-func TestRouteCrossPlatform(t *testing.T) {
+// A route is cross exactly when the account type does not declare the
+// protocol of the client endpoint (CONTRACTS §110.1): every converted route
+// is, on the endpoint's own platform or another, and a count_tokens request
+// answered locally follows the generation protocol of its family.
+func TestRouteCross(t *testing.T) {
 	onOpenAI, onAnthropic := manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}
 	types := []core.AccountTypeBinding{
 		typeOn("openai", onOpenAI),
-		typeOn("codex", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
-			Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}),
+		typeOn("codex", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}),
 		typeOn("claude", onAnthropic),
 		typeOn("messages", manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"messages"}}),
 		typeOn("both", onOpenAI, onAnthropic),
+		typeOn("mixed", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"embeddings"}}, onAnthropic),
 	}
 	for _, tc := range []struct {
 		platform, protocol, typ, upstream string
 		cross                             bool
 	}{
 		{"openai", "openai.chat", "openai", "openai.chat", false},
-		{"openai", "openai.chat", "codex", "openai.responses", false}, // adapted within the platform
+		{"openai", "openai.chat", "codex", "openai.responses", true}, // converted within the platform
 		{"openai", "openai.chat", "claude", messagesProtocol, true},
 		{"openai", "openai.chat", "both", "openai.chat", false},
+		// Declaring the endpoint's platform does not keep the conversion on it.
+		{"openai", "openai.chat", "mixed", messagesProtocol, true},
 		{"anthropic", messagesProtocol, "claude", messagesProtocol, false},
 		{"anthropic", messagesProtocol, "openai", "openai.chat", true},
 		{"anthropic", messagesProtocol, "codex", "openai.responses", true},
@@ -111,7 +113,7 @@ func accountOf(id int64, key core.AccountTypeKey, rules *core.ProtocolRules) cor
 
 func TestIneligibleReasonProtocolBinding(t *testing.T) {
 	rules := func(protocols []string, r ...core.ModelProtocolRule) *core.ProtocolRules {
-		return core.NewProtocolRules(protocols, r)
+		return core.NewProtocolRules(protocols, nil, r)
 	}
 	const chat, responses, count = "openai.chat", "openai.responses", "anthropic.count_tokens"
 	for _, tc := range []struct {
@@ -222,8 +224,8 @@ func (a *readsAccounts) Unschedulable(ctx context.Context, group int64) ([]core.
 // answer it had.
 func TestNotServedOnlyWhenEveryAccountIsOut(t *testing.T) {
 	notConverted := accountOf(1, crossType, nil)
-	protocolClosed := accountOf(2, ownType, core.NewProtocolRules([]string{"openai.chat"}, nil))
-	modelClosed := accountOf(3, ownType, core.NewProtocolRules(nil, []core.ModelProtocolRule{protocolRule([]string{"openai.chat"}, "m")}))
+	protocolClosed := accountOf(2, ownType, core.NewProtocolRules([]string{"openai.chat"}, nil, nil))
+	modelClosed := accountOf(3, ownType, core.NewProtocolRules(nil, nil, []core.ModelProtocolRule{protocolRule([]string{"openai.chat"}, "m")}))
 	serving := accountOf(4, ownType, nil)
 	otherModels := accountOf(5, ownType, nil)
 	otherModels.Models = []string{"x"}
@@ -626,21 +628,21 @@ func TestProtocolBindingUnboundAccountsUnchanged(t *testing.T) {
 	e, plat, up := sameChatEnv(t, openAIStreamOnly())
 	r := e.chat(false)
 	if r.status != 200 || r.json().Get("choices.0.message.content").String() != "hello" {
-		t.Fatalf("adapted chat: %d %s", r.status, r.body)
+		t.Fatalf("converted chat: %d %s", r.status, r.body)
 	}
 	rec := e.record()
 	if !rec.Success || *rec.AccountID != 10 || rec.Protocol != "openai.chat" || rec.UpstreamProtocol != "openai.responses" || rec.Scheduling != nil {
-		t.Fatalf("adapted chat record %+v", rec)
+		t.Fatalf("converted chat record %+v", rec)
 	}
-	// The adaptation is one of the type's own protocols: the binding closes
-	// it like any other, and it is never a conversion to enable.
+	// Chat is not a protocol the type declares: the account serves it as
+	// an extra protocol only, whatever its declared protocols are.
 	e.accounts.bind(10, []string{"openai.responses"})
 	builds, sent := plat.buildCount(), len(up.bodies)
 	if r := e.chat(false); r.status != 404 || r.json().Get("error.message").String() != notServedMessage {
 		t.Fatalf("closed chat: %d %s", r.status, r.body)
 	}
 	rec = e.record()
-	if s := skipOf(rec.Scheduling, 10, core.SchedProtocolClosed); s == nil || s.Detail != "openai.chat" || rec.Attempts != 0 ||
+	if s := skipOf(rec.Scheduling, 10, core.SchedConversionNotEnabled); s == nil || s.Detail != testModel || rec.Attempts != 0 ||
 		plat.buildCount() != builds || len(up.bodies) != sent {
 		t.Fatalf("closed chat record %+v trace %+v", rec, rec.Scheduling)
 	}
@@ -898,7 +900,7 @@ func fiftyRules(model string, protocols ...string) func() *core.ProtocolRules {
 			rules[i] = protocolRule([]string{"openai.chat", "openai.responses"}, models...)
 		}
 		rules[len(rules)-1] = protocolRule(protocols, model)
-		return core.NewProtocolRules([]string{messagesProtocol, "openai.chat", "openai.responses"}, rules)
+		return core.NewProtocolRules([]string{messagesProtocol, "openai.chat", "openai.responses"}, nil, rules)
 	}
 }
 

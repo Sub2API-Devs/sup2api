@@ -2,6 +2,7 @@ package account
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"github.com/gin-gonic/gin"
@@ -49,6 +50,37 @@ type AccountTypeView struct {
 	Platforms []TypePlatformView `json:"platforms"`
 	// Endpoints lists the gateway endpoints this type can serve now.
 	Endpoints []EndpointView `json:"endpoints"`
+	// SelectableProtocols are the protocols an account of the type may list
+	// in extra_protocols now: those the type serves through a conversion.
+	// SuggestedProtocols are the ones its plugin suggests opening, which the
+	// console preselects for a new account (a create through the API opens
+	// only what it lists). Neither is ever null.
+	SelectableProtocols []SelectableProtocol `json:"selectable_protocols"`
+	SuggestedProtocols  []string             `json:"suggested_protocols"`
+}
+
+// SelectableProtocol is a protocol an account of a type may open as an
+// extra protocol: the protocol of the type the conversion targets and the
+// conversion's grade.
+type SelectableProtocol struct {
+	Protocol       string `json:"protocol"`
+	TargetProtocol string `json:"target_protocol"`
+	Grade          string `json:"grade"`
+	// Suggested: the type's plugin suggests opening it.
+	Suggested bool `json:"suggested"`
+}
+
+// selectableProtocols lists the protocols of served an account of type at
+// may open as extra protocols, in their order.
+func selectableProtocols(at manifest.AccountType, served []typeProtocol) []SelectableProtocol {
+	out := []SelectableProtocol{}
+	for _, tp := range served {
+		if tp.selectable() {
+			out = append(out, SelectableProtocol{Protocol: tp.protocol, TargetProtocol: tp.hops[len(tp.hops)-1], Grade: tp.grade,
+				Suggested: slices.Contains(at.SuggestedProtocols, tp.protocol)})
+		}
+	}
+	return out
 }
 
 // DefaultLimitsView is manifest.AccountDefaultLimits with the names of the
@@ -130,6 +162,8 @@ func typeView(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolCo
 		ExtensionsSchema:    b.Type.ExtensionsSchema,
 		Platforms:           typePlatforms(g, b),
 		Endpoints:           servedEndpoints(g, b, conv),
+		SelectableProtocols: selectableProtocols(b.Type, typeProtocols(g, b, conv)),
+		SuggestedProtocols:  append([]string{}, b.Type.SuggestedProtocols...),
 	}
 	if b.Plugin.Manifest != nil {
 		v.PluginName = b.Plugin.Manifest.Name
@@ -175,21 +209,18 @@ func typePlatforms(g core.Generation, b core.AccountTypeBinding) []TypePlatformV
 
 // servedEndpoints lists the endpoints the gateway routes to the account
 // type: those of its platforms in its endpoint subset (native); the others
-// it reaches through the best core conversion (core.BestConvertTarget) -
-// to another platform of the type, or, for an endpoint of a supported
-// platform left out of the subset, to an endpoint of that platform in the
-// subset (CONTRACTS §83.3); and the count_tokens endpoints it serves
-// neither way, estimated locally when it serves their family's generation
-// protocol (CONVERT-MATRIX §8). The stream mode is not known here; the
+// it reaches through the best conversion to an endpoint it declares
+// (core.BestConvertTarget), which an account serves only when it opens the
+// protocol; and the count_tokens endpoints it serves neither way,
+// estimated locally when it serves their family's generation protocol
+// (CONVERT-MATRIX §8). The stream mode is not known here; the
 // gateway may pick a sibling endpoint of the same grade per request.
 func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) []EndpointView {
 	out := []EndpointView{}
 	for _, e := range g.Endpoints() {
 		v := EndpointView{Method: e.Endpoint.Method, Path: e.Endpoint.Path, Protocol: e.Endpoint.Protocol, Platform: e.Platform}
 		ap, native := b.Supports(e.Platform)
-		t, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(p manifest.AccountPlatform, _ manifest.Endpoint) bool {
-			return (p.Platform == e.Platform) == native
-		})
+		t, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
 		switch family := core.CountTokensFamily(v.Protocol); {
 		case native && ap.SupportsEndpoint(e.Endpoint.ID):
 			v.Native, v.Grade = true, "native"

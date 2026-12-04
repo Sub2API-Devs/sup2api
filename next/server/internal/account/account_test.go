@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -531,10 +532,25 @@ func TestTypeViewEndpoints(t *testing.T) {
 	if got := endpointList(v.Endpoints); got != want {
 		t.Fatalf("endpoints:\n got %s\nwant %s", got, want)
 	}
+	// What a conversion serves is what an account may open as an extra
+	// protocol; the plugin's suggestions are marked.
+	if len(v.SuggestedProtocols) != 0 || !reflect.DeepEqual(v.SelectableProtocols,
+		[]SelectableProtocol{{Protocol: "openai.chat", TargetProtocol: "anthropic.messages", Grade: "fair"}}) {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
+	suggesting := g.types[0]
+	suggesting.Type.SuggestedProtocols = []string{"openai.chat", "later.chat"}
+	v = typeView(g, suggesting, fakeConverters{})
+	if !v.SelectableProtocols[0].Suggested || !slices.Equal(v.SuggestedProtocols, []string{"openai.chat", "later.chat"}) {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
 	// Without converters only the endpoints of supported platforms are
 	// listed; an unavailable platform has no label and serves nothing (even
 	// when a converter targets it).
 	v = typeView(g, g.types[1], nil)
+	if v.SelectableProtocols == nil || len(v.SelectableProtocols) != 0 || v.SuggestedProtocols == nil {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
 	if got := endpointList(v.Endpoints); got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic native" {
 		t.Fatalf("relay endpoints: %s", got)
 	}

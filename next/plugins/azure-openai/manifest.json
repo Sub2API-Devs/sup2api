@@ -55,12 +55,12 @@
       "authMethodLabel": { "en": "Deployments (classic)", "zh": "按部署（经典）" },
       "sensitiveFields": ["api_key"],
       "settingsFields": ["base_url", "api_version"],
+      "suggestedProtocols": ["openai.responses"],
       "platforms": [
         {
           "platform": "openai",
           "answer": "passthrough",
           "endpoints": ["chat_completions", "embeddings"],
-          "adapted": { "responses": {} },
           "passHeaders": ["openai-beta", "user-agent", "x-stainless-arch", "x-stainless-lang", "x-stainless-os", "x-stainless-package-version", "x-stainless-retry-count", "x-stainless-runtime", "x-stainless-runtime-version", "x-stainless-timeout"]
         }
       ]

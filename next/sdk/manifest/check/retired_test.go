@@ -74,6 +74,14 @@ func TestOutdatedContract(t *testing.T) {
 			raw: func(root map[string]any) {
 				at(at(root, "accountTypes", 0), "platforms", 0)["requestFields"] = []string{"model"}
 			}},
+		{name: "account platform adapted", field: "accountTypes[0].platforms[0].adapted",
+			raw: func(root map[string]any) {
+				at(at(root, "accountTypes", 0), "platforms", 0)["adapted"] = map[string]any{"chat_completions": map[string]any{}}
+			}},
+		{name: "account platform adaptOptions", field: "accountTypes[0].platforms[0].adaptOptions",
+			raw: func(root map[string]any) {
+				at(at(root, "accountTypes", 0), "platforms", 0)["adaptOptions"] = map[string]any{"model": "gpt-5"}
+			}},
 		{name: "account platform without answer", field: "accountTypes[0].platforms[0].answer",
 			typed: func(m *manifest.Manifest) { m.AccountTypes[0].Platforms[0].Answer = "" }},
 		{name: "accounts.credentials", field: "hostPermissions[3].id",

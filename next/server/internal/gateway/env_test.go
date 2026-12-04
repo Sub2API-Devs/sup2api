@@ -599,10 +599,20 @@ func (a *fakeAccounts) addTyped(group int64, id int64, priority int, key, plugin
 }
 
 // bind sets the protocol binding of account id as its console fields do:
-// protocols (nil = every protocol of its type's own platforms) and the
-// model_protocols rules (core.ProtocolRules).
+// protocols (nil = every protocol its type declares) and the
+// model_protocols rules (core.ProtocolRules), without extra protocols.
 func (a *fakeAccounts) bind(id int64, protocols []string, rules ...core.ModelProtocolRule) {
-	compiled := core.NewProtocolRules(protocols, rules)
+	a.setRules(id, core.NewProtocolRules(protocols, nil, rules))
+}
+
+// open sets the protocol binding of account id to the extra protocols
+// alone: the protocols its type does not declare that it serves through a
+// conversion.
+func (a *fakeAccounts) open(id int64, extra ...string) {
+	a.setRules(id, core.NewProtocolRules(nil, extra, nil))
+}
+
+func (a *fakeAccounts) setRules(id int64, compiled *core.ProtocolRules) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.accounts[id].ProtocolRules = compiled
