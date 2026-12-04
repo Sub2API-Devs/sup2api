@@ -213,6 +213,12 @@ const LABELS: Record<string, L> = {
   'openai.responses': { en: 'OpenAI Responses', zh: 'OpenAI Responses' },
   'gemini.generate': { en: 'Gemini generateContent', zh: 'Gemini generateContent' },
   'gemini.stream_generate': { en: 'Gemini streamGenerateContent', zh: 'Gemini streamGenerateContent' },
+  'openai.responses_ws': { en: 'OpenAI Responses (WebSocket)', zh: 'OpenAI Responses (WebSocket)' },
+  'openai.embeddings': { en: 'OpenAI Embeddings', zh: 'OpenAI Embeddings' },
+  'openai.images': { en: 'OpenAI Images', zh: 'OpenAI Images' },
+  'openai.images_edit': { en: 'OpenAI Images Edit', zh: 'OpenAI Images Edit' },
+  'gemini.embed': { en: 'Gemini embedContent', zh: 'Gemini embedContent' },
+  'gemini.batch_embed': { en: 'Gemini batchEmbedContents', zh: 'Gemini batchEmbedContents' },
   'acme.chat': { en: 'Acme Chat', zh: 'Acme 对话' }
 }
 /** The label of a protocol; one without a name of its own is labelled with its id. */
