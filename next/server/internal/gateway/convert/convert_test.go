@@ -67,7 +67,7 @@ func TestGradesAndLosses(t *testing.T) {
 	l.add(LossTool, "tools[1]")
 	l.add(LossOther, "top_k")
 	l.add(LossImage, "messages[0].content[1]")
-	want := []Loss{{LossImage, "messages[0].content[1]"}, {LossTool, "tools[1]"}, {LossOther, "top_k"}}
+	want := []Loss{{Category: LossImage, Path: "messages[0].content[1]"}, {Category: LossTool, Path: "tools[1]"}, {Category: LossOther, Path: "top_k"}}
 	if got := l.sorted(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("losses %v", got)
 	}

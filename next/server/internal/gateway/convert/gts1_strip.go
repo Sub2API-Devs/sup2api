@@ -32,13 +32,11 @@ func BindSignatures(c Converter, binding string) Converter {
 
 // WithSignatureBinding implements SignatureBinder for a bound pair.
 func (p *pairConverter) WithSignatureBinding(binding string) Converter {
-	if p.built == nil || p.built.binding == binding {
+	if p.built == nil || p.built.SignedBy(binding) == p.built {
 		return p
 	}
-	built := *p.built
-	built.binding = binding
 	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
-		req: p.req, built: &built, reqLost: p.reqLost}
+		req: p.req, built: p.built.SignedBy(binding), reqLost: p.reqLost}
 }
 
 // StripGTS1 removes the gts1 values (package gts1) from an Anthropic
