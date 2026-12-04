@@ -76,6 +76,14 @@ func (in inbound) NewWriter(_ *Context, open WriteOpen) (Writer, error) {
 		}
 		o.Request = req
 	}
+	if open.ClientModel != "" {
+		// The model the reply names, also for a writer opened without the
+		// request (a converter served to the host).
+		if o.Request == nil {
+			o.Request = &canon.Request{}
+		}
+		o.Request.Model = open.ClientModel
+	}
 	w, err := in.side.NewWriter(o)
 	if err != nil {
 		return nil, err

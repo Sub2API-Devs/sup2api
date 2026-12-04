@@ -124,6 +124,7 @@ func (s *Server) ReadResponse(stream pluginv1.ConverterService_ReadResponseServe
 	rd := &reading{r: r, out: newSender(s.batching, func(events []*irv1.Event) error {
 		return stream.Send(&pluginv1.ReadResponseOut{Kind: &pluginv1.ReadResponseOut_Events{Events: &irv1.EventBatch{Events: events}}})
 	})}
+	defer rd.out.stop()
 	for {
 		frame, err := stream.Recv()
 		if err != nil {
