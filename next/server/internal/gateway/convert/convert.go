@@ -230,6 +230,15 @@ type LossReporter interface {
 	Losses() []Loss
 }
 
+// OptionRequirer is implemented by a converter that cannot work without
+// some conversion options of the account type
+// (manifest.ConversionOptionNames): Requires names them. An account type
+// that does not set them for the client protocol is not served through the
+// converter (core.BestConvertTarget).
+type OptionRequirer interface {
+	Requires() []string
+}
+
 // ModelLocator is implemented by a converter whose upstream request carries
 // the client's model elsewhere than the upstream endpoint's model path:
 // ModelPath is its body path, where the gateway writes the account's

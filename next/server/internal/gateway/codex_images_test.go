@@ -260,19 +260,24 @@ func TestCodexImagesNoImage(t *testing.T) {
 	}
 }
 
-// An image protocol without the chat model of its conversion cannot be converted:
-// the type does not serve the request (a configuration error, logged), and
-// nothing goes upstream.
+// An image protocol without the chat model its converter requires is not
+// routed to the type (core.BestConvertTarget): no account serves the
+// endpoint, as the account's page says, and nothing goes upstream.
 func TestCodexImagesWithoutAdaptModel(t *testing.T) {
 	e, _, up := codexImagesEnv(t)
 	b := &e.gen.accountTypes[len(e.gen.accountTypes)-1]
-	b.Type.ConversionOptions = nil
+	b.Type.ConversionOptions = map[string]map[string]string{"openai.images_edit": {manifest.ConversionOptionModel: "gpt-6-luna"}}
 	path, body := imageRequest(false, false)
-	if r := e.post(path, body, bearer()); r.status != 400 || r.json().Get("error.code").String() != "unsupported_conversion" {
+	if r := e.post(path, body, bearer()); r.status != 404 || r.json().Get("error.code").String() != "not_found" {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	if up.calls() != 0 {
 		t.Fatal("the request went upstream")
+	}
+	// The other image protocol names its model and is still served.
+	path, body = imageRequest(true, false)
+	if r := e.post(path, body, bearer()); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
 	}
 	e.record()
 }

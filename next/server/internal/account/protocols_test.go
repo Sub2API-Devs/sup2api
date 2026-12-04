@@ -97,6 +97,72 @@ func TestTypeProtocols(t *testing.T) {
 	require.Empty(t, typeProtocols(nil, chatgpt, bindingConverters{}))
 }
 
+// imageConverters are bindingConverters and the image protocol converted to
+// responses by a converter that requires the model option, as the core's.
+type imageConverters struct{ bindingConverters }
+
+func (c imageConverters) Conversion(client, upstream string) (core.Conversion, bool) {
+	if client != "openai.images" {
+		return c.bindingConverters.Conversion(client, upstream)
+	}
+	conv, ok := fairConversion(client, upstream, upstream == "openai.responses")
+	conv.Requires = []string{manifest.ConversionOptionModel}
+	return conv, ok
+}
+
+// imageGen is protocolGen whose openai platform also has the images
+// endpoint, and chatgpt in two flavours: as it is (no conversion options,
+// as azure's types) and naming the model of the image conversion (as
+// codex's).
+func imageGen() (g *fakeGen, plain, withModel core.AccountTypeBinding) {
+	g, plain, _ = protocolGen()
+	for i := range g.plats {
+		if g.plats[i].Platform.ID == "openai" {
+			images := ep("POST", "/v1/images/generations", "openai.images", "usage")
+			images.ID = "images"
+			g.plats[i].Platform.Endpoints = append(g.plats[i].Platform.Endpoints, images)
+		}
+	}
+	withModel = plain
+	withModel.Type.ID = "chatgpt_images"
+	withModel.Type.ConversionOptions = map[string]map[string]string{"openai.images": {manifest.ConversionOptionModel: "gpt-6-luna"}}
+	return g, plain, withModel
+}
+
+// A protocol is selectable only when requests of it get through (design
+// §E.1): a type declaring responses without the model the image converter
+// requires neither lists the image protocol nor accepts it as a new extra
+// protocol; the type naming the model does both.
+func TestProtocolNeedingAnOption(t *testing.T) {
+	g, plain, withModel := imageGen()
+	ctx := context.Background()
+	selectable := func(b core.AccountTypeBinding) []string {
+		out := []string{}
+		for _, sp := range selectableProtocols(b.Type, typeProtocols(g, b, imageConverters{})) {
+			out = append(out, sp.Protocol)
+		}
+		return out
+	}
+	require.Equal(t, []string{"openai.chat", "anthropic.messages"}, selectable(plain))
+	require.Equal(t, []string{"openai.chat", "openai.images", "anthropic.messages"}, selectable(withModel))
+	require.False(t, core.ServesProtocol(g, plain, imageConverters{}, "openai.images"))
+	require.True(t, core.ServesProtocol(g, withModel, imageConverters{}, "openai.images"))
+
+	serving := func(b core.AccountTypeBinding) typeServing {
+		return typeServing{protocols: typeProtocols(g, b, imageConverters{}), nativeOnly: nativeOnlyProtocols(g)}
+	}
+	_, fe := normalizeExtraProtocols(ctx, []string{"openai.chat", "openai.images"}, serving(plain), nil)
+	require.Equal(t, []string{"extra_protocols[1]:unsupported"}, fieldErrors(fe))
+	_, fe = normalizeExtraProtocols(ctx, []string{"openai.chat", "openai.images"}, serving(withModel), nil)
+	require.Empty(t, fe)
+
+	// An account that opened it before stays as it is: not served, stale.
+	b := protocolBinding{extra: []string{"openai.images"}}
+	require.NotContains(t, servedList(b.servedProtocols(serving(plain).protocols)), "openai.images")
+	require.Equal(t, "openai.images converted[] extra stale", servedList(b.staleProtocols(serving(plain).protocols)))
+	require.Contains(t, servedList(b.servedProtocols(serving(withModel).protocols)), "openai.images")
+}
+
 // fieldErrors renders field errors as "field:code".
 func fieldErrors(fe []core.FieldError) []string {
 	out := []string{}
@@ -411,10 +477,11 @@ func requireServedAsScheduled(t *testing.T, b protocolBinding, served []typeProt
 // Random bindings: whatever the model list, protocols, extra protocols and rules, the view of
 // what the account serves is what the scheduler decides.
 func TestServedProtocolsMatchScheduling(t *testing.T) {
-	g, chatgpt, _ := protocolGen()
-	served := typeProtocols(g, chatgpt, bindingConverters{})
+	g, plain, withModel := imageGen()
 	models := []string{"a", "b", "c", "d"}
-	protocols := []string{"openai.responses", "openai.chat", "anthropic.messages"}
+	// The last protocol needs a conversion option: only withModel sets it,
+	// so plain neither shows nor schedules it whatever the account opens.
+	protocols := []string{"openai.responses", "openai.chat", "anthropic.messages", "openai.images"}
 	rnd := rand.New(rand.NewPCG(1, 2))
 	some := func(of []string) []string {
 		out := []string{}
@@ -425,18 +492,28 @@ func TestServedProtocolsMatchScheduling(t *testing.T) {
 		}
 		return out
 	}
-	for range 5000 {
-		b := protocolBinding{models: some(models)}
-		if rnd.IntN(2) == 0 {
-			b.protocols = some(protocols[:2])
+	for _, tc := range []struct {
+		b      core.AccountTypeBinding
+		images bool
+	}{{plain, false}, {withModel, true}} {
+		served := typeProtocols(g, tc.b, imageConverters{})
+		require.Equal(t, tc.images, findProtocol(served, "openai.images") != nil, tc.b.Type.ID)
+		for range 5000 {
+			b := protocolBinding{models: some(models)}
+			if rnd.IntN(2) == 0 {
+				b.protocols = some(protocols[:2])
+			}
+			if rnd.IntN(2) == 0 {
+				b.extra = some(protocols[1:])
+			}
+			for _, m := range some(append([]string{core.OtherModels}, models...)) {
+				b.rules = append(b.rules, core.ModelProtocolRule{Models: []string{m}, Protocols: some(protocols)})
+			}
+			requireServedAsScheduled(t, b, served, append([]string{"unlisted"}, models...))
+			for _, sp := range b.servedProtocols(served) {
+				require.NotNil(t, findProtocol(served, sp.Protocol), "%s shown though the type does not route it", sp.Protocol)
+			}
 		}
-		if rnd.IntN(2) == 0 {
-			b.extra = some(protocols[1:])
-		}
-		for _, m := range some(append([]string{core.OtherModels}, models...)) {
-			b.rules = append(b.rules, core.ModelProtocolRule{Models: []string{m}, Protocols: some(protocols)})
-		}
-		requireServedAsScheduled(t, b, served, append([]string{"unlisted"}, models...))
 	}
 }
 
