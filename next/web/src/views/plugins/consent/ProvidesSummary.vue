@@ -25,6 +25,8 @@ const listSep = computed(() => t('plugins.listSep'))
 
 const reviewPlatforms = computed(() => platformsOf(props.review))
 const reviewAccountTypes = computed(() => accountTypesOf(props.review))
+/** The converters the version declares, as "protocol (side)"; what installing them does is the converter card's. */
+const converterNames = computed(() => asArray(props.review.converters).map((c) => t('plugins.consent.converterOf', { protocol: c.protocol, side: t(`pluginInstall.converters.sideShort.${c.side}`) })))
 
 function fieldLabel(f: string): string {
   return tr(`plugins.fields.${hpKey(f)}`, undefined, f)
@@ -97,6 +99,7 @@ const hasProvides = computed(() => {
     asArray(r.gateway_endpoints).length > 0 ||
     reviewPlatforms.value.length > 0 ||
     reviewAccountTypes.value.length > 0 ||
+    converterNames.value.length > 0 ||
     asArray(r.hooks).length > 0 ||
     asArray(r.events).length > 0 ||
     asArray(r.jobs).length > 0 ||
@@ -129,8 +132,13 @@ const hasProvides = computed(() => {
       <li v-if="reviewAccountTypes.length">
         <div class="font-medium">{{ t('plugins.consent.accountTypes') }}</div>
         <div class="mt-1 pl-4" data-testid="review-account-types">
-          <PluginGatewayDecl :platforms="reviewPlatforms" :account-types="reviewAccountTypes" section="account_types" />
+          <PluginGatewayDecl :platforms="reviewPlatforms" :account-types="reviewAccountTypes" :answer-modes="review.answer_modes" section="account_types" />
         </div>
+      </li>
+
+      <li v-if="converterNames.length" data-testid="provides-converters">
+        <span class="font-medium">{{ t('pluginInstall.converters.title') }}{{ colon }}</span>
+        <span class="font-mono text-xs">{{ converterNames.join(listSep) }}</span>
       </li>
 
       <li v-if="review.hooks?.length">

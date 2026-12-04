@@ -104,6 +104,7 @@ const children: RouteRecordRaw[] = [
   },
 
   { path: 'plugins', component: () => import('@/views/plugins/PluginsView.vue'), meta: { perm: 'plugin:read', title: 'nav.items.plugins' } },
+  { path: 'protocols', component: () => import('@/views/protocols/ProtocolsView.vue'), meta: { perm: 'plugin:read', title: 'nav.items.protocols' } },
   // Installs reviewed before anything is registered (consent/consentSources.ts).
   { path: 'plugins/install/market', component: () => import('@/views/plugins/ConsentView.vue'), meta: { perm: 'plugin:install', title: 'nav.crumbs.pluginInstall', parent: '/market' } },
   { path: 'plugins/install/upload', component: () => import('@/views/plugins/ConsentView.vue'), meta: { perm: 'plugin:install', title: 'nav.crumbs.pluginInstall', parent: '/plugins' } },
