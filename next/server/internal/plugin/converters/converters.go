@@ -11,6 +11,7 @@
 package converters
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -106,6 +107,8 @@ type Deps struct {
 	Notifier core.Notifier
 	Recorder core.NotificationRecorder
 	Holders  core.PermissionHolders
+	// Usage counts the accounts a change of converter touches.
+	Usage core.ProtocolUsage
 }
 
 // Service owns protocol_converter_choices.
@@ -233,60 +236,59 @@ type ChooseInput struct {
 // change, nil when nothing changed. Only the inbound side can be chosen
 // (design #25 §D.3).
 func (s *Service) Choose(ctx context.Context, in ChooseInput) (*Change, error) {
-	if in.Protocol == "" || in.Provider == "" {
-		return nil, core.ErrInvalidArgument.WithMessage("a protocol and a provider are required")
-	}
-	var g core.Generation
-	if s.d.Registry != nil {
-		g = s.d.Registry.Current()
-	}
-	owner, _ := ownerOf(g, in.Protocol)
-	ch := &Change{Protocol: in.Protocol, Side: convert.SideInbound, To: in.Provider, Action: ActionSwitch}
-	if in.Installing {
-		ch.Action = ActionChoose
-	}
+	var ch *Change
 	err := s.d.DB.Tx(ctx, func(tx *gorm.DB) error {
 		if err := store.XactLock(ctx, tx, lockKey); err != nil {
 			return err
 		}
-		db := store.G(ctx, tx)
-		var cur model.ProtocolConverterChoice
-		err := choiceRow(db, in.Protocol).Take(&cur).Error
-		if err != nil && !store.IsNoRows(err) {
-			return err
-		}
-		ch.From = cur.ProviderPluginKey
-		if ch.From == "" {
-			ch.From = owner
-		}
-		if ch.From == ch.To {
-			ch = nil
-			return nil
-		}
-		if in.Provider == owner {
-			if err := choiceRow(db, in.Protocol).Delete(&model.ProtocolConverterChoice{}).Error; err != nil {
-				return err
-			}
-			return audit.Audit(ctx, tx, in.Actor, AuditChoose, AuditTarget, ch.target(), ch)
-		}
-		if err := s.checkProvider(db, in); err != nil {
-			return err
-		}
-		if owner == convert.ProviderCore && !in.ConfirmBuiltin {
-			return ErrBuiltinUnconfirmed
-		}
-		row := model.ProtocolConverterChoice{Protocol: in.Protocol, Side: string(convert.SideInbound),
-			ProviderPluginKey: in.Provider, Owner: owner, ChosenBy: in.Actor}
-		if err := upsertChoice(db, &row).Error; err != nil {
-			return err
-		}
-		return audit.Audit(ctx, tx, in.Actor, AuditChoose, AuditTarget, ch.target(), ch)
+		var err error
+		ch, err = s.choose(ctx, tx, in)
+		return err
 	})
 	if err != nil || ch == nil {
 		return nil, err
 	}
 	s.changed(ctx)
 	return ch, nil
+}
+
+// choose is Choose within tx, which holds lockKey; telling the nodes
+// (changed) is the caller's.
+func (s *Service) choose(ctx context.Context, tx *gorm.DB, in ChooseInput) (*Change, error) {
+	if in.Protocol == "" || in.Provider == "" {
+		return nil, core.ErrInvalidArgument.WithMessage("a protocol and a provider are required")
+	}
+	owner, _ := s.owner(nil)(in.Protocol)
+	ch := &Change{Protocol: in.Protocol, Side: convert.SideInbound, To: in.Provider, Action: ActionSwitch}
+	if in.Installing {
+		ch.Action = ActionChoose
+	}
+	db := store.G(ctx, tx)
+	var cur model.ProtocolConverterChoice
+	if err := choiceRow(db, in.Protocol).Take(&cur).Error; err != nil && !store.IsNoRows(err) {
+		return nil, err
+	}
+	if ch.From = cmp.Or(cur.ProviderPluginKey, owner); ch.From == ch.To {
+		return nil, nil
+	}
+	if in.Provider == owner {
+		if err := choiceRow(db, in.Protocol).Delete(&model.ProtocolConverterChoice{}).Error; err != nil {
+			return nil, err
+		}
+		return ch, audit.Audit(ctx, tx, in.Actor, AuditChoose, AuditTarget, ch.target(), ch)
+	}
+	if err := s.checkProvider(db, in); err != nil {
+		return nil, err
+	}
+	if owner == convert.ProviderCore && !in.ConfirmBuiltin {
+		return nil, ErrBuiltinUnconfirmed
+	}
+	row := model.ProtocolConverterChoice{Protocol: in.Protocol, Side: string(convert.SideInbound),
+		ProviderPluginKey: in.Provider, Owner: owner, ChosenBy: in.Actor}
+	if err := upsertChoice(db, &row).Error; err != nil {
+		return nil, err
+	}
+	return ch, audit.Audit(ctx, tx, in.Actor, AuditChoose, AuditTarget, ch.target(), ch)
 }
 
 // checkProvider fails unless in.Provider is a plugin that is not disabled
@@ -325,12 +327,13 @@ func upsertChoice(db *gorm.DB, row *model.ProtocolConverterChoice) *gorm.DB {
 	}).Create(row)
 }
 
-// statusDisabled and statusEnabled are plugins.status values (package
+// statusDisabled, statusEnabled and statusUpgrading are plugins.status values (package
 // install owns them; importing it here would be a cycle once it calls
 // Choose).
 const (
-	statusDisabled = "disabled"
-	statusEnabled  = "enabled"
+	statusDisabled  = "disabled"
+	statusEnabled   = "enabled"
+	statusUpgrading = "upgrading"
 )
 
 // providerRow is a plugin as a provider: its status and the converters its
@@ -368,6 +371,7 @@ type declared struct {
 	Protocol string `json:"protocol"`
 	Inbound  bool   `json:"inbound"`
 	Outbound bool   `json:"outbound"`
+	Grade    string `json:"grade"`
 }
 
 // changed tells this node and the others that the choices changed.

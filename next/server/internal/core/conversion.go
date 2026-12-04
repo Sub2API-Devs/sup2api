@@ -77,6 +77,29 @@ type Conversion struct {
 	// Hops are the two protocols, the client's first: a conversion passes
 	// through no other.
 	Hops []string
+	// Inbound and Outbound are who provides the two sides of the
+	// conversion: the client protocol's inbound side and the upstream
+	// protocol's outbound side.
+	Inbound, Outbound ConverterProvider
+	// Legacy: a transition converter of the core serves the pair in place
+	// of the two sides (CONVERT-MATRIX §0).
+	Legacy bool
+	// LossyHints say what the conversion cannot carry, as its converter
+	// states it; what a request loses is still judged request by request.
+	LossyHints []LocalizedText
+}
+
+// ConverterCore is the provider and owner of what the core has built in.
+const ConverterCore = "core"
+
+// ConverterProvider is who provides one side of a conversion: Provider is
+// ConverterCore or a plugin's key, Version the plugin's version ("" for
+// the core).
+type ConverterProvider struct {
+	Provider string `json:"provider"`
+	Version  string `json:"version"`
+	// ThirdParty: the provider is not the owner of the side's protocol.
+	ThirdParty bool `json:"third_party"`
 }
 
 // ConvertTarget is an endpoint of an account type that a converted request

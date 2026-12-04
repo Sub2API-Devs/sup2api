@@ -519,7 +519,7 @@ func platformList(ps []TypePlatformView) string {
 
 func TestTypeViewEndpoints(t *testing.T) {
 	g := testGen(&fakePlatform{})
-	v := typeView(g, g.types[0], fakeConverters{})
+	v := typeView(context.Background(), g, g.types[0], fakeConverters{})
 	if v.PluginKey != "anthropic" || v.Type != "apikey" || v.Trust != "official" || v.PluginName["en"] != "Anthropic" ||
 		v.AssetBase == "" {
 		t.Fatalf("view: %+v", v)
@@ -540,14 +540,14 @@ func TestTypeViewEndpoints(t *testing.T) {
 	}
 	suggesting := g.types[0]
 	suggesting.Type.SuggestedProtocols = []string{"openai.chat", "later.chat"}
-	v = typeView(g, suggesting, fakeConverters{})
+	v = typeView(context.Background(), g, suggesting, fakeConverters{})
 	if !v.SelectableProtocols[0].Suggested || !slices.Equal(v.SuggestedProtocols, []string{"openai.chat", "later.chat"}) {
 		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
 	}
 	// Without converters only the endpoints of supported platforms are
 	// listed; an unavailable platform has no label and serves nothing (even
 	// when a converter targets it).
-	v = typeView(g, g.types[1], nil)
+	v = typeView(context.Background(), g, g.types[1], nil)
 	if v.SelectableProtocols == nil || len(v.SelectableProtocols) != 0 || v.SuggestedProtocols == nil {
 		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
 	}
@@ -563,13 +563,13 @@ func TestTypeViewEndpoints(t *testing.T) {
 	if v.PluginName["en"] != "Relay" || len(v.SensitiveFields) != 1 {
 		t.Fatalf("relay view: %+v", v)
 	}
-	v = typeView(g, g.types[1], fakeConverters{})
+	v = typeView(context.Background(), g, g.types[1], fakeConverters{})
 	if got := endpointList(v.Endpoints); got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic native; "+
 		"POST /v1/chat/completions openai fair" {
 		t.Fatalf("relay endpoints with converters: %s", got)
 	}
 	// A plugin platform.
-	v = typeView(g, g.types[2], fakeConverters{})
+	v = typeView(context.Background(), g, g.types[2], fakeConverters{})
 	if got := endpointList(v.Endpoints); got != "POST /v1/video/generations aivideo native" {
 		t.Fatalf("video endpoints: %s", got)
 	}
@@ -578,11 +578,11 @@ func TestTypeViewEndpoints(t *testing.T) {
 	}
 	// No manifest name: falls back to the key; nil slices become [].
 	b := core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "x"}, Type: manifest.AccountType{ID: "t"}}
-	v = typeView(g, b, fakeConverters{})
+	v = typeView(context.Background(), g, b, fakeConverters{})
 	if v.PluginName["en"] != "x" || v.SensitiveFields == nil || v.Platforms == nil || v.Endpoints == nil || len(v.Endpoints) != 0 {
 		t.Fatalf("empty view: %+v", v)
 	}
-	raw, _ := json.Marshal(typeView(g, g.types[1], nil))
+	raw, _ := json.Marshal(typeView(context.Background(), g, g.types[1], nil))
 	if gjson.GetBytes(raw, "protocols").Exists() || gjson.GetBytes(raw, "platforms.1.label").Raw != "null" ||
 		gjson.GetBytes(raw, "platforms.0.label.en").String() != "Anthropic" || gjson.GetBytes(raw, "endpoints.0.platform").String() != "anthropic" {
 		t.Fatalf("json: %s", raw)
@@ -641,12 +641,12 @@ func TestTypeViewEndpointSubset(t *testing.T) {
 	}
 	b := g.types[0]
 	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"count_tokens"}}}
-	got := endpointList(typeView(g, b, fakeConverters{}).Endpoints)
+	got := endpointList(typeView(context.Background(), g, b, fakeConverters{}).Endpoints)
 	if got != "POST /v1/messages/count_tokens anthropic native" {
 		t.Fatalf("excluded native/conversion endpoints leaked: %s", got)
 	}
 	b.Type.Platforms[0].Endpoints = []string{"messages"}
-	got = endpointList(typeView(g, b, fakeConverters{}).Endpoints)
+	got = endpointList(typeView(context.Background(), g, b, fakeConverters{}).Endpoints)
 	// count_tokens left out of the subset is estimated locally (CONVERT-MATRIX §8).
 	if got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic local; POST /v1/chat/completions openai fair" {
 		t.Fatalf("selected endpoint and its conversion: %s", got)
@@ -1381,11 +1381,11 @@ func TestTypeViewAccountIcon(t *testing.T) {
 	g := testGen(&fakePlatform{})
 	b := g.types[0]
 	b.Plugin.Manifest.Icon = "assets/provider.svg"
-	if got := typeView(g, b, nil).Icon; got != "assets/provider.svg" {
+	if got := typeView(context.Background(), g, b, nil).Icon; got != "assets/provider.svg" {
 		t.Fatalf("fallback icon: %q", got)
 	}
 	b.Type.Icon = "assets/product.svg"
-	if got := typeView(g, b, nil).Icon; got != "assets/product.svg" {
+	if got := typeView(context.Background(), g, b, nil).Icon; got != "assets/product.svg" {
 		t.Fatalf("account icon: %q", got)
 	}
 }
@@ -1395,13 +1395,13 @@ func TestTypeViewAccountIcon(t *testing.T) {
 func TestTypeViewDefaultModels(t *testing.T) {
 	g := testGen(&fakePlatform{})
 	b := g.types[0]
-	raw, _ := json.Marshal(typeView(g, b, nil))
+	raw, _ := json.Marshal(typeView(context.Background(), g, b, nil))
 	if !strings.Contains(string(raw), `"default_models":[]`) || !strings.Contains(string(raw), `"default_model_mapping":{}`) {
 		t.Fatalf("empty defaults: %s", raw)
 	}
 	b.Type.DefaultModels = []string{"m-1", "m-2"}
 	b.Type.DefaultModelMapping = map[string]string{"m-1": "m-1-20260101"}
-	v := typeView(g, b, nil)
+	v := typeView(context.Background(), g, b, nil)
 	if !slices.Equal(v.DefaultModels, []string{"m-1", "m-2"}) || v.DefaultModelMapping["m-1"] != "m-1-20260101" {
 		t.Fatalf("defaults = %v %v", v.DefaultModels, v.DefaultModelMapping)
 	}

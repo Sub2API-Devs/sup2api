@@ -218,7 +218,24 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 	if !ok {
 		return core.Conversion{}, false
 	}
-	return core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c)}, true
+	out := core.Conversion{Rank: int(c.Grade()), Grade: c.Grade().String(), Hops: Hops(c),
+		Inbound: coreProvider, Outbound: coreProvider, Legacy: true}
+	if _, assembled := c.(*pairConverter); assembled {
+		out.Legacy = false
+		out.Inbound, out.Outbound = r.in[clientProtocol].ref(), r.out[upstreamProtocol].ref()
+	}
+	if out.Inbound == coreProvider && out.Outbound == coreProvider {
+		out.LossyHints = lossyHints(clientProtocol, upstreamProtocol)
+	}
+	return out, true
+}
+
+// coreProvider is the core providing a side of a protocol it owns.
+var coreProvider = core.ConverterProvider{Provider: ProviderCore}
+
+// ref is the side's provider as a core.Conversion names it.
+func (s side[T]) ref() core.ConverterProvider {
+	return core.ConverterProvider{Provider: s.Plugin, Version: s.Version, ThirdParty: s.Plugin != s.Owner}
 }
 
 // Pairs lists the convertible pairs, sorted by From then To.
