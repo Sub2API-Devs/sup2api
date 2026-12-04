@@ -100,9 +100,9 @@ services:
       context: ../..
       dockerfile: Dockerfile
       args:
-        # Must satisfy the hostCompat of every bundled plugin (>=0.1.304 <0.2.0
+        # Must satisfy the hostCompat of every bundled plugin (>=0.2.0 <0.3.0
         # today), or the nodes refuse to install them.
-        VERSION: ${E2E_VERSION:-0.1.999}
+        VERSION: ${E2E_VERSION:-0.2.999}
     hostname: node-1
     environment:
       <<: *node-env

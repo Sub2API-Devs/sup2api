@@ -19,7 +19,7 @@ import (
 
 const (
 	key     = "sub2api"
-	version = "0.1.2"
+	version = "0.2.0"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before
@@ -34,7 +34,7 @@ func TestManifest(t *testing.T) {
 	if m.Key != key || m.Version != version || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.Icon != "assets/sub2api-color.svg" {
 		t.Fatalf("identity = %s %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime, m.Icon)
 	}
-	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.1.304 <0.2.0" {
+	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.2.0 <0.3.0" {
 		t.Fatalf("entry/hostCompat = %+v %s", m.Entry, m.HostCompat)
 	}
 	// WebSocket: the openai preset's responses_ws route.
@@ -46,9 +46,9 @@ func TestManifest(t *testing.T) {
 	}
 	at := m.AccountTypes[0]
 	want := []manifest.AccountPlatform{
-		{Platform: "openai"},
-		{Platform: "anthropic"},
-		{Platform: "gemini"},
+		{Platform: "openai", Answer: manifest.AnswerPassthrough},
+		{Platform: "anthropic", Answer: manifest.AnswerPassthrough},
+		{Platform: "gemini", Answer: manifest.AnswerPassthrough},
 	}
 	if at.ID != sub2api.TypeAPIKey || !reflect.DeepEqual(at.Platforms, want) {
 		t.Fatalf("account type %s platforms = %+v, want %+v", at.ID, at.Platforms, want)

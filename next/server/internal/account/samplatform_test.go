@@ -35,7 +35,7 @@ func TestServedEndpointsSamePlatformConversion(t *testing.T) {
 		}
 	}
 	b := core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "codex"}, Type: manifest.AccountType{ID: "chatgpt",
-		Platforms: []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"},
+		Platforms: []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
 			Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}}}}
 	want := "POST /v1/responses openai native; POST /v1/chat/completions openai fair"
 	if got := endpointList(servedEndpoints(g, b, chatResponsesConverters{})); got != want {
@@ -47,7 +47,7 @@ func TestServedEndpointsSamePlatformConversion(t *testing.T) {
 	}
 	// Not declared in adapted: only the subset (CONTRACTS §83.3).
 	undeclared := b
-	undeclared.Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"}}}
+	undeclared.Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}
 	if got := endpointList(servedEndpoints(g, undeclared, chatResponsesConverters{})); got != "POST /v1/responses openai native" {
 		t.Fatalf("not adapted: %s", got)
 	}

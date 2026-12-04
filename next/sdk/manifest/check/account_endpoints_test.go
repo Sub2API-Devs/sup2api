@@ -24,7 +24,7 @@ func TestAccountEndpointSubset(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := validator{opt: ValidateOptions{OtherPlatforms: []PlatformOwner{{ID: "video", Endpoints: []manifest.Endpoint{{ID: "generate"}}}}}}
-			v.accountEndpoints("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Endpoints: tc.ids}, nil)
+			v.accountEndpoints("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Answer: manifest.AnswerPassthrough, Endpoints: tc.ids}, nil)
 			if tc.code == "" {
 				if len(v.errs) != 0 {
 					t.Fatalf("unexpected errors: %+v", v.errs)

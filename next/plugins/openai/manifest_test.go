@@ -21,7 +21,7 @@ import (
 
 const (
 	key      = "openai"
-	version  = "0.5.0"
+	version  = "0.6.0"
 	platform = "openai"
 )
 
@@ -34,7 +34,7 @@ func TestManifest(t *testing.T) {
 	if m.Key != key || m.Version != version || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
 		t.Fatalf("identity = %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime)
 	}
-	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.1.304 <0.2.0" {
+	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.2.0 <0.3.0" {
 		t.Fatalf("entry/hostCompat = %+v %s", m.Entry, m.HostCompat)
 	}
 	if caps := capabilityIDs(m); !slices.Equal(caps, []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket}) {
