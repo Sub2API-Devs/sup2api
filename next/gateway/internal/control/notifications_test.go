@@ -64,7 +64,9 @@ func TestUpgradeWakeupsReconnectAfterRedisRestart(t *testing.T) {
 	wakes := s.upgradeWakeups(ctx)
 	waitSubscribed := func() {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		// go-redis resubscribes on its own, after a failed dial with
+		// backoff: under -race on a loaded runner that takes seconds.
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			counts, err := client.PubSubNumSub(ctx, s.upgradeChannel()).Result()
 			if err == nil && counts[s.upgradeChannel()] > 0 {
