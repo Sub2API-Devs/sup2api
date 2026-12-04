@@ -728,3 +728,11 @@ func TestChatResponsesNumbersVerbatim(t *testing.T) {
 		t.Fatalf("temperature = %s", v["temperature"])
 	}
 }
+
+func lossStrings(ls []Loss) []string {
+	out := make([]string, len(ls))
+	for i, l := range ls {
+		out[i] = string(l.Category) + ":" + l.Path
+	}
+	return out
+}
