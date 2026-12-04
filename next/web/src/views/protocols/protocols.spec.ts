@@ -40,7 +40,7 @@ describe('protocols', () => {
       [CODEC, 'replaced', ''],
       ['core', 'inactive', 'not_chosen']
     ])
-    // The owner is gone: a candidate that cannot be activated is listed but not selectable; the owner has nothing to take back.
+    // The owner is gone: a candidate that cannot be activated is listed but not selectable, and neither is the owner.
     const gone = protocol('acme.chat', {
       owner: 'acme',
       inbound: { active: null, candidates: [candidate(CODEC, { reason: 'owner_gone' }), candidate('other', { reason: 'plugin_disabled', can_activate: false })], choice: { provider: 'acme', chosen_by: null, chosen_at: null } }
@@ -50,9 +50,9 @@ describe('protocols', () => {
       ['other', 'inactive', false],
       ['acme', 'none', false]
     ])
-    // A choice whose provider gives nothing now: the owner can take the side back.
+    // A choice whose provider gives nothing now: the owner, without a converter, cannot be switched to either.
     const waiting = protocol('acme.chat', { owner: 'acme', inbound: { active: null, candidates: [], choice: { provider: CODEC, chosen_by: 'a@b.c', chosen_at: '2026-12-01T00:00:00Z' } } })
-    expect(inboundOptions(waiting)).toEqual([{ provider: 'acme', version: '', state: 'none', reason: '', selectable: true }])
+    expect(inboundOptions(waiting)).toEqual([{ provider: 'acme', version: '', state: 'none', reason: '', selectable: false }])
     expect(currentProvider(waiting)).toBe(CODEC)
     // Nobody declares the protocol: no owner to list.
     expect(inboundOptions(protocol('x.y', { owner: '', inbound: { active: null, candidates: [], choice: { provider: '', chosen_by: null, chosen_at: null } } }))).toEqual([])
