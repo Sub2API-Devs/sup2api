@@ -5318,6 +5318,7 @@ cluster 任务：
 | `core.events.retention` | 1h / 5m |
 | `core.jobs.retention` | 1h / 5m |
 | `core.notify.purge` | 1h / 5m |
+| `core.converters.reconcile`（#25 T10，CONVERT-MATRIX §4.1） | 1m / 1m |
 | `core.egress.logs_prune`（原来每个节点都删） | 1h / 5m |
 
 node 任务：
