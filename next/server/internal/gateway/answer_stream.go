@@ -72,6 +72,11 @@ type pluginAnswerError = pluginanswer.Error
 // ExecuteStream: the type's plugin writes the answer of the endpoint, and
 // the request is neither of the forms that wait in Execute (an endpoint
 // whose usage the plugin reads, a task submission).
+//
+// A WebSocket turn never comes here: it asks the plugin for its relay with
+// Execute directly (wsSession.executeTurn) and relays the upstream's frames,
+// and a manifest may not declare answer "plugin" for a WebSocket endpoint
+// (sdk/manifest/check answer_websocket), so no route of one has it.
 func (c *call) answersByPlugin(rt *typeRoute) bool {
 	return rt.answer == manifest.AnswerPlugin && !rt.pluginUsage && !c.ep.TaskSubmit()
 }
@@ -214,6 +219,9 @@ func (a *answerExchange) exchange(ctx, uctx context.Context, ucancel context.Can
 		}
 		return a.settle(ctx, a.x.c.deliver(ctx, a.ctx, a.x, ans))
 	case *pluginv1.ExecPluginFrame_Failed:
+		// The exchange is over with the verdict: nothing of the upstream is
+		// read while the account's recovery or classification runs.
+		ucancel(nil)
 		return a.failed(ctx, k.Failed, resp, transportErr)
 	}
 	return a.broken(ctx, pluginanswer.OutOfOrder(f, "before the head of its answer"))
@@ -237,6 +245,10 @@ func (a *answerExchange) answer(head *pluginv1.AnswerHead, resp *http.Response) 
 	if s := head.GetStatus(); s < 200 || s > 299 {
 		return nil, &pluginAnswerError{Err: fmt.Errorf("the head of an answer has a 2xx status, not %d", s)}
 	}
+	contentType := head.GetContentType()
+	if contentType == "" {
+		return nil, &pluginAnswerError{Err: errors.New("the head of an answer names no content type")}
+	}
 	h := http.Header{}
 	if resp != nil {
 		h = resp.Header.Clone()
@@ -244,7 +256,7 @@ func (a *answerExchange) answer(head *pluginv1.AnswerHead, resp *http.Response) 
 	for _, name := range []string{"Content-Length", "Content-Encoding"} {
 		h.Del(name)
 	}
-	h.Set("Content-Type", head.GetContentType())
+	h.Set("Content-Type", contentType)
 	ans := &answer{Status: int(head.GetStatus()), Header: h, Body: a.s, Source: answerPlugin, ctx: a.ctx}
 	for name, value := range head.GetHeaders() {
 		if !a.x.rt.answerHeaders[strings.ToLower(name)] {
@@ -272,7 +284,9 @@ func (a *answerExchange) failure() error {
 // plugin's status and body, in the declared protocol - an upstream error
 // answer to everything after this point. Without a classification the
 // core's default for the upstream's status stands. resp is the upstream's
-// answer, nil when there was none.
+// answer, nil when there was none. A client that left gets none of it: the
+// verdict of an attempt nobody waits for moves no request and touches no
+// account.
 func (a *answerExchange) failed(ctx context.Context, f *pluginv1.AttemptFailed, resp *http.Response, transportErr string) attemptResult {
 	x, c := a.x, a.x.c
 	if ctx.Err() != nil {
