@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
+
+- **OpenAI、Gemini 客户端经转换拿到本协议形状的错误体**：经转换的路由上，上游端点的错误格式和客户端端点不同时，上游 HTTP 错误按客户端端点的格式渲染（此前只有 Anthropic 客户端这样做，其他客户端原样拿到别家的错误体）。两者相同（chat 与 Responses）时仍原样透传。
+- **所有经 IR 转换的路由都扣首事件**：以前只有 Gemini 上游。上游在 200 之后、第一个内容之前报错或断流时换号重试，客户端只看到成功的那次回答。
+- **只流式上游的收集改由协议的 Reader 完成**：网关里手写的 Responses 聚合已删除；原生客户端拿到的仍是上游终止事件里的 `response` 对象原样。任何有两侧的协议都可以声明 `streamOnly`。
+- **count_tokens 本地估算在 IR 上数**：协议有入站侧就有本地估算；估算值与此前有小的出入（角色用词、Gemini `functionResponse` 只数结果文本）。请求要能被生成协议的解析器接受（如 Anthropic 请求要有 `model`）。
+- **内部**：回答以 `answer` 进入管线（为插件负责回答做准备）；流式转换不再有“事件 → 字节 → 再分帧”的往返；流尾最后一个事件后面没有空行时不再丢失；`Loss.Note`、`UpstreamError.RetryAfter`。
+
 #### `grok_build` 0.1.2 与 `sub2api-grok-cli`：对齐 `codex` 的「核心 / 插件本体 / Rust CLI」职责隔离，新增懒过期对话池与会话 TTL 轮换（无迁移，可滚动）
 
 - **职责边界收口与随包 Rust CLI 懒过期池（`next/grok-cli/src/session_pool.rs`）**：核心保持零 Grok 专属代码；Go 插件本体移除进程级 `bootNonce` 会话生命周期状态，专注协议转换、固定每账号 `x-grok-agent-id` 与设置透传（内部头 `x-sub2api-grok-pool-size`、`x-sub2api-grok-pool-ttl-min`，默认 `4` 槽位 / `240` 分钟，可在设置页调整）；`sub2api-grok-cli` 发出前一律剥离内部配置头，并以 `mini-moka`（`time_to_idle` 惰性过期）维护每账号有界 `x-grok-conv-id` 对话槽位池及 `x-grok-session-id` 滑动空闲轮换。见 [PLUGIN-GROK-BUILD.md](next/docs/PLUGIN-GROK-BUILD.md)。
