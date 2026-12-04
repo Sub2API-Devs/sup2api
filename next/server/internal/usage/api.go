@@ -81,7 +81,7 @@ type Record struct {
 	AttemptTrail json.RawMessage `json:"attempt_trail"`
 	// AnswerSource is who produced the answer the request was served with:
 	// core.AnswerSourcePlugin when the account type's plugin wrote it
-	// (anomalies.answer, CONTRACTS §152), else core.AnswerSourcePassthrough.
+	// (anomalies.answer, CONTRACTS §153), else core.AnswerSourcePassthrough.
 	// Hidden from self-service views like upstream_protocol.
 	AnswerSource string `json:"answer_source,omitempty"`
 	// StandardCost is the cost at the global price (standardCost). The
