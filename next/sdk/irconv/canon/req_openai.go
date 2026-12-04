@@ -1,5 +1,10 @@
 package canon
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 // Request shapes OpenAI chat and OpenAI responses share up to nesting:
 // chat nests a tool definition under "function"/"custom" and a json_schema
 // format under "json_schema", responses keeps them flat. The readers take
@@ -311,6 +316,20 @@ func takeOpenAIParams(c *Request, out jobject, names ...string) {
 // and responses.
 var openAIShared = []string{"temperature", "top_p", "parallel_tool_calls", "service_tier", "user",
 	"safety_identifier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options", "moderation", "metadata"}
+
+// openAIArgs returns the arguments of a function call as an OpenAI
+// upstream takes them, a JSON text: empty arguments are {}, invalid ones
+// {} with a tool loss (as for Anthropic and Gemini).
+func openAIArgs(args, path string, l *losses) string {
+	switch {
+	case strings.TrimSpace(args) == "":
+		return "{}"
+	case !json.Valid([]byte(args)):
+		l.add(LossTool, path+".arguments")
+		return "{}"
+	}
+	return args
+}
 
 // obfuscationParam reads stream_options.include_obfuscation of an OpenAI
 // request: false is kept for an OpenAI upstream (the true default needs

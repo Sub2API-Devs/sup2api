@@ -607,7 +607,7 @@ func (b *responsesBuilder) message(m Message) {
 	for _, p := range m.Parts {
 		if p.Kind == PartToolCall {
 			flush()
-			b.input = append(b.input, b.call(p.Call))
+			b.input = append(b.input, b.call(p))
 			continue
 		}
 		if o := b.part(p, m.Role == RoleAssistant); o != nil {
@@ -617,12 +617,13 @@ func (b *responsesBuilder) message(m Message) {
 	flush()
 }
 
-func (b *responsesBuilder) call(call *Call) jobject {
+func (b *responsesBuilder) call(p Part) jobject {
+	call := p.Call
 	b.callKinds[call.ID] = call.Kind
 	if call.Kind == ToolCustom {
 		return jobject{"type": "custom_tool_call", "call_id": call.ID, "name": call.Name, "input": call.Args}
 	}
-	return jobject{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Args}
+	return jobject{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": openAIArgs(call.Args, p.Path, b.l)}
 }
 
 // callOutput writes a tool result; is_error is lost.
