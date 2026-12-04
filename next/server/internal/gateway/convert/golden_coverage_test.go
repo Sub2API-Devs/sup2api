@@ -2,10 +2,13 @@ package convert
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
 // goldenRequired are the samples every pair must have (CONVERT-MATRIX
@@ -46,6 +49,24 @@ var goldenImagesRequired = []struct {
 	{"impossible", ""},
 }
 
+// goldenEmbedRequired are the samples of the embedding pairs (req_embed.go):
+// every pair's, and those of the client protocols that say more.
+var (
+	goldenEmbedRequired = map[string]string{"text_basic": "any", "dimensions": "", "lossy": "", "impossible": ""}
+	goldenEmbedClient   = map[string]map[string]string{
+		// float_precision pins how a vector's numbers are written back.
+		"openai.embeddings":  {"batch": "any", "base64": "any", "float_precision": "any"},
+		"gemini.embed":       {"multi_part": "any", "float_precision": "any"},
+		"gemini.batch_embed": {"batch": "any"},
+	}
+)
+
+// embedPair reports a pair of the embedding task.
+func embedPair(p PairInfo) bool {
+	in, ok := canon.Builtin(p.From)
+	return ok && in.Task == canon.TaskEmbed
+}
+
 // imagePair reports an image pair (imagesResponses).
 func imagePair(p PairInfo) bool { return p.From == protocolImages || p.From == protocolImagesEdit }
 
@@ -63,6 +84,11 @@ func throughIR(c Converter) bool { _, ok := c.(*pairConverter); return ok }
 // the samples of the normalize rules.
 func goldenSpecs(p PairInfo) map[string]string {
 	out := map[string]string{}
+	if embedPair(p) {
+		maps.Copy(out, goldenEmbedRequired)
+		maps.Copy(out, goldenEmbedClient[p.From])
+		return out
+	}
 	required := goldenRequired
 	if imagePair(p) {
 		required = goldenImagesRequired
@@ -138,10 +164,10 @@ func caseProblems(t *testing.T, dir, name, upstream string, lossy []LossCategory
 }
 
 // lossyCategories are the loss categories the lossy sample of a pair must
-// show: every one, but only other for an image pair (an image request has
-// no tools, reasoning or input images to lose).
+// show: every one, but only other for an image or an embedding pair (their
+// requests have no tools, reasoning or input images to lose).
 func lossyCategories(p PairInfo) []LossCategory {
-	if imagePair(p) {
+	if imagePair(p) || embedPair(p) {
 		return []LossCategory{LossOther}
 	}
 	return []LossCategory{LossTool, LossReasoning, LossImage, LossOther}
