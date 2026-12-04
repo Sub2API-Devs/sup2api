@@ -509,14 +509,16 @@ func (b *anthropicBuilder) defaultMaxTokens() int64 {
 	return claudeDefaultMaxTokens
 }
 
-// sampling writes temperature (Anthropic takes 0-1), top_p, top_k and stop
-// sequences. Thinking takes no sampling parameters.
+// sampling writes temperature (Anthropic takes 0-1), top_p (without a
+// temperature only), top_k and stop sequences. Thinking takes no sampling
+// parameters.
 func (b *anthropicBuilder) sampling(out jobject, thinking bool) {
 	for _, name := range []string{"temperature", "top_p", "top_k"} {
 		p, ok := b.c.take(name)
 		switch {
 		case !ok:
-		case thinking:
+		case thinking, name == "top_p" && out["temperature"] != nil:
+			// Current Claude models take temperature or top_p, not both.
 			b.l.add(LossOther, p.Path)
 		case name == "temperature" && numberAbove(p.Value, 1):
 			b.l.add(LossOther, p.Path)
@@ -544,7 +546,7 @@ func (b *anthropicBuilder) format(out jobject) {
 	if f == nil || f.Type == "text" {
 		return
 	}
-	if f.Type != "json_schema" || f.Schema == nil {
+	if f.Type != "json_schema" || f.Schema == nil || !schemaRootObject(f.Schema) {
 		b.l.add(LossOther, f.Path)
 		return
 	}
@@ -554,7 +556,13 @@ func (b *anthropicBuilder) format(out jobject) {
 	if f.Strict == nil || !*f.Strict {
 		b.l.add(LossOther, f.Path+".strict")
 	}
-	out["output_config"] = jobject{"format": jobject{"type": "json_schema", "schema": f.Schema}}
+	// Anthropic wants every object closed; one that allowed additional
+	// properties no longer does.
+	schema, opened := closedSchema(f.Schema)
+	if opened {
+		b.l.add(LossOther, f.Path+".schema")
+	}
+	out["output_config"] = jobject{"format": jobject{"type": "json_schema", "schema": schema}}
 }
 
 // anthropicServiceTiers maps OpenAI service tiers to Anthropic ones.

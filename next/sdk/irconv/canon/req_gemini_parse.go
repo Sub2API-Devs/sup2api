@@ -539,6 +539,12 @@ func (p *geminiParser) responseFormat(o jobject, path string) error {
 			return err
 		}
 	}
+	if mt == "text/x.enum" {
+		// One of the schema's values as plain text: no JSON output
+		// format of another protocol says that.
+		p.l.add(LossOther, path+".responseMimeType")
+		return nil
+	}
 	for _, k := range []string{"responseJsonSchema", "responseSchema"} {
 		x, ok := o[k]
 		if !ok {

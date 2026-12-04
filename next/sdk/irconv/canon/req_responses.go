@@ -472,6 +472,9 @@ func (b *responsesBuilder) system(out jobject) []Message {
 		if len(c.System) > 0 {
 			b.message(Message{Role: RoleDeveloper, Parts: c.System})
 		}
+		if needsJSONWord(c) {
+			b.message(Message{Role: RoleDeveloper, Parts: []Part{{Kind: PartText, Text: jsonWordNote}}})
+		}
 		return msgs
 	}
 	var instructions []string
@@ -512,11 +515,8 @@ func (b *responsesBuilder) params(out jobject) {
 	if p, ok := c.take("verbosity"); ok {
 		text["verbosity"] = p.Value
 	}
-	if f := c.Format; f != nil {
-		text["format"] = jobject{"type": f.Type}
-		if f.Type == "json_schema" {
-			text["format"] = writeSchemaFormat(f)
-		}
+	if f := openAIFormat(c, b.l); f != nil {
+		text["format"] = f
 	}
 	if len(text) > 0 {
 		out["text"] = text
