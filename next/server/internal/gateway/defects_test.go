@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
 // Regression tests of the gateway defects of the survey of thread 26 (t2,
@@ -74,5 +79,89 @@ func TestDefectD24CutJSONEverywhere(t *testing.T) {
 	}
 	if rec := e.record(); rec.Success || rec.StatusCode != http.StatusBadGateway {
 		t.Fatalf("record success %v status %d", rec.Success, rec.StatusCode)
+	}
+}
+
+// wrongFormUpstream is a Gemini upstream answering every call in the form
+// the request did not ask for: SSE for generateContent, JSON for
+// streamGenerateContent.
+func wrongFormUpstream(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, gemWhole)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		sseData(w, "", gemText)
+		sseData(w, "", gemStop)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// D27: the answer takes the form the client asked for, whatever form the
+// upstream answered in, and its usage is read.
+func TestDefectD27AnswerFormFollowsClient(t *testing.T) {
+	srv := wrongFormUpstream(t)
+	t.Run("whole", func(t *testing.T) {
+		e, _ := gemEnvAt(t, srv.URL)
+		r := e.messages(gemBody(false))
+		if r.status != http.StatusOK || !strings.HasPrefix(r.header.Get("Content-Type"), "application/json") ||
+			r.json().Get("content.0.text").String() != "hello world" {
+			t.Fatalf("%d %s %s", r.status, r.header.Get("Content-Type"), r.body)
+		}
+		if rec := e.record(); !rec.Success || rec.Tokens.Input != 10 || rec.Tokens.Output != 2 {
+			t.Fatalf("record %+v", rec)
+		}
+	})
+	t.Run("stream", func(t *testing.T) {
+		e, _ := gemEnvAt(t, srv.URL)
+		r := e.messages(gemBody(true))
+		out := string(r.body)
+		if r.status != http.StatusOK || !strings.HasPrefix(r.header.Get("Content-Type"), "text/event-stream") ||
+			!strings.Contains(out, "event: message_start") || !strings.Contains(out, "hello world") || !strings.Contains(out, "event: message_stop") {
+			t.Fatalf("%d %s %s", r.status, r.header.Get("Content-Type"), out)
+		}
+		if rec := e.record(); !rec.Success || rec.Tokens.Input != 10 || rec.Tokens.Output != 2 {
+			t.Fatalf("record %+v", rec)
+		}
+	})
+}
+
+// D25: a Responses stream cut after its first content ends for a chat
+// client with the chat error chunk, not silently.
+func TestDefectD25CutResponsesStreamForChat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(typ, rest string) {
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q%s}\n\n", typ, typ, rest)
+		}
+		send("response.created", `,"response":{"id":"resp_1","model":"gpt-up","status":"in_progress"}`)
+		send("response.output_item.added", `,"output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}`)
+		send("response.output_text.delta", `,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"first"`)
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	e := newEnv(t, func(e *env) { e.conv = convert.Default() })
+	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return srv.URL + "/v1/responses" }}
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}})
+	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
+	e.accounts.groups[testGroup] = []int64{10}
+	e.accounts.serveOn(10, "openai.chat")
+	r := e.do("/v1/chat/completions", map[string]any{"model": testModel, "stream": true,
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		map[string]string{"authorization": "Bearer " + testKey, "x-api-key": ""})
+	out := string(r.body)
+	if r.status != http.StatusOK || !strings.Contains(out, `"first"`) || !strings.Contains(out, `data: {"error":`) || strings.Contains(out, "[DONE]") {
+		t.Fatalf("%d %s", r.status, out)
+	}
+	if rec := e.record(); rec.Success || rec.ErrorType != errTypeUpstream {
+		t.Fatalf("record success %v type %q", rec.Success, rec.ErrorType)
 	}
 }
