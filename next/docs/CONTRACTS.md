@@ -5320,7 +5320,7 @@ cluster 任务：
 | `core.events.retention` | 1h / 5m |
 | `core.jobs.retention` | 1h / 5m |
 | `core.notify.purge` | 1h / 5m |
-| `core.converters.reconcile`（#25 T10，CONVERT-MATRIX §4.2） | 1m / 1m |
+| `core.converters.reconcile`（#25 T10、T11，CONVERT-MATRIX §4.2、§148.4：回退失效的选择，写入安装时的选择） | 1m / 1m |
 | `core.egress.logs_prune`（原来每个节点都删） | 1h / 5m |
 
 node 任务：
@@ -10049,3 +10049,79 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 ### 147.7 测试
 
 `gateway/converted_error_test.go`（OpenAI、Gemini 客户端经真实转换拿到本协议形状的错误体；Anthropic 上游在内容之前报错或断流时换号；`replyState`）、`upstream_error_test.go`（透传条件、三种格式的渲染）、`convert_head_test.go`、`streamonly_test.go`、`count_local_test.go`；`sdk/irconv/canon/reply_test.go`（流尾事件、错误回答、`ErrorAnswer`、`Verbatim`）、`sdk/irconv/canon/count_test.go`（T3 合入后这些实现都在 `sdk/irconv/canon`，`convert` 里是别名：`Verbatim`、`Counted`、`Delta`、`ErrorAnswer`）。
+
+## 148. 协议转换的控制面接口（2026-12-04，讨论串 #25 总任务表 T11；迁移 0131，只加三列，可滚动；改契约：`internal/core` 加 `core.ProtocolUsage`、`core.ConverterProvider`、`core.Conversion` 的提供者字段、`core.ProtocolLabel` / `ProtocolDomain`；插件协议、Host API、清单不变）
+
+控制台用这些接口展示和切换"谁转换哪个协议"，并在安装、升级插件时让管理员决定是否替换现有的转换器。谁生效的规则见 CONVERT-MATRIX §4.2；本节只写接口。实现：`server/internal/plugin/converters`（`api.go`、`status.go`、`review.go`、`pending.go`）、`server/internal/account/protocol_usage.go`、`server/internal/plugin/install/review_converters.go`。
+
+### 148.1 生效状态从数据库算
+
+`converters.Service.Status` 用 `convert.Select` 判定每个协议每一侧的提供者，输入是：核心内置的转换单元、各插件"使用中的版本"（`active_version`，没有则 `desired_version`）清单里的 `converters`、`protocol_converter_choices`，以及当前 generation 给出的协议所有者。所以每个节点的回答相同，与本节点加载了哪些插件无关。
+
+- 插件状态是 `enabled` 或 `upgrading` 时，它声明的转换器参加判定；其他状态的插件列为候选，状态 `inactive`、原因 `plugin_disabled`。
+- 只由核心的过渡转换器服务的协议（`openai.images`、`openai.images_edit`）列为核心提供的入站侧。
+- 候选未生效的原因：`owner_kept`、`owner_gone`、`not_chosen`、`outbound_not_replaceable`、`duplicate`、`plugin_disabled`。`can_activate` 为真的条件：入站侧，且原因不是 `plugin_disabled`、`duplicate`。
+
+### 148.2 协议与转换页
+
+| 方法与路径 | 权限 | 说明 |
+|---|---|---|
+| `GET /protocols` | `plugin:read` | `{protocols: [...]}`，任一侧有转换器的协议，按 generation 的端点顺序 |
+| `GET /protocols/matrix` | `plugin:read` | `{protocols, cells: [{client, upstream, grade, inbound_provider, outbound_provider}]}`，按生效的转换器能转换的全部协议对 |
+| `PUT /protocols/:protocol/converters/inbound` | `plugin:manage` | 体 `{provider, confirm_builtin, dry_run}`。成功返回该协议在 `GET /protocols` 里的那一项 |
+| `GET /protocols/:protocol/accounts` | `account:read`（按调用者的数据范围） | `{items, total}`，分页参数 `page`、`page_size` |
+| `GET /protocols/events` | `plugin:read` | `{items}`，最新的在前，最多 200 条；`protocol`、`since`（RFC 3339）过滤 |
+
+`GET /protocols` 的每一项：`protocol`、`label`、`platform`、`owner`（`core`、插件 key，或空串表示没有运行中的插件声明它）、`domain`（`chat`、`images`、`embeddings`、`count_tokens`、`other`）、`inbound{active, candidates[], choice}`、`outbound{active, candidates[], replaceable:false}`、`accounts{extra, model_rule, stale}`、`health{failures_1h, p99_ms}`、`warnings[{code, message}]`。
+
+- `active` 是 `{provider, version, state}`，`state` 为 `owner` 或 `replaced`；没有人生效时为 null。候选是 `{provider, version, state:"inactive", reason, can_activate}`。
+- `choice` 是 `{provider, chosen_by, chosen_at}`：有选择记录时 `chosen_by` 是操作人的邮箱；没有时 `provider` 为所有者，另两项为 null。
+- `label`：内置协议用 API 的名字（中英相同），插件协议用"平台名 + 协议 id 去掉平台前缀的部分"。
+- `health` 目前恒为 0（插件转换器的失败计数随远程转换器一起做）；`warnings` 的码：`no_inbound_converter`、`owner_gone`、`converter_unhealthy`、`stale_accounts`。
+
+`PUT …/converters/inbound`：
+- 协议没有入站侧的转换器 → 404。
+- `dry_run: true` 只返回 `{impact: {endpoints, accounts, account_types[{plugin_key, type, label, accounts}]}}`，不改数据、不记审计。
+- `provider` 不是该协议入站侧的生效者或可启用的候选 → 400，字段 `provider`，码 `not_found`。
+- `provider` 等于所有者即删除选择记录。替换核心协议而没带 `confirm_builtin` → 409 `builtin_replace_unconfirmed`。
+
+`GET /protocols/:protocol/accounts`：`side=inbound`（缺省）列出把它当非声明协议开放的账号，`source` 为 `extra` 或 `model_rule`（此时 `models` 是模型数，否则为 null），`stale=true` 只要"已勾选但当前无转换器"的；`side=outbound` 列出账号类型声明了它的账号，`source` 为 `declared`。每项 `{id, name, plugin_key, type, type_label, source, models, stale}`。
+
+`GET /protocols/events` 的每项来自 `audit_logs`（`target_type = 'protocol_converter'`）：`{id, at, action, protocol, side, from, to, actor, reason}`，`action` 为 `choose`、`switch`、`revert`，`actor` 是操作人邮箱，系统回退时为 null。
+
+菜单：插件组"已安装插件"之后加 `protocols`（"协议与转换" / "Protocols & conversion"，路径 `/protocols`，所需接口 `GET /protocols`）。
+
+### 148.3 账号类型与账号
+
+`GET /account-types` 每个类型：
+- `declared_protocols[{protocol, endpoint_id, answer}]`：类型在各平台端点子集里的每个端点一项。
+- `selectable_protocols[]` 每项加 `label`、`family`（协议所属平台）、`inbound` / `outbound`（`{provider, version, third_party}`，`third_party` 表示提供者不是协议的所有者）、`lossy_hints`（按请求语言的字符串数组，从不为 null；只有两侧都由核心提供时才有）、`legacy`（由核心的过渡转换器服务）。顺序：类型所声明平台上的协议、其他内置平台的、插件平台的。
+- 账号的 `served_protocols[]` 每项加 `inbound_provider`、`outbound_provider`（原生协议没有这两项）。
+
+### 148.4 安装预检、批准与安装
+
+`Review`（`POST /plugins/review-upload`、`/plugins/review-from-market`、`GET /plugins/:key/versions/:version/review`，以及上传返回的审查）新增四个从不为 null 的字段：
+
+- `converters[]`：版本声明的每一侧一项，`{protocol, side, owner, builtin, current_provider, duplicate, default_choice:"keep", choices[], impact}`。插件自己是所有者的侧、出站侧只有 `keep`；其余入站侧是 `keep`、`replace`，并带 `impact`。
+- `answer_modes[{account_type, platform, answer}]`：某平台上有任何端点由插件写回答就是 `plugin`。
+- `risks[{code, level, new, message}]`：`answer_plugin`（有账号类型由插件写回答）、`converter`（声明了转换器），`level` 都是 `high`。`new` 表示被替换的版本没有这一项，首次安装全为 true。
+- `warnings[{code, protocol, side, owner, provider, state, message}]`：按"全部保留"算出的未生效项。
+
+批准与安装的请求（`POST …/consent` 的体、`/plugins/upload` 的 `consent` 字段、`/plugins/install-from-market` 的 `consent`、`POST /plugins/:key/enable` 与 `/upgrade` 的体）接受 `converter_choices`（`"<协议>/<侧>"` → `keep` | `replace`）和 `confirm_builtin`：
+
+- 键不是版本声明的侧，或值不在该侧的 `choices` 里 → 400，字段 `converter_choices.<键>`，码 `unknown` 或 `invalid`。
+- 选择存在版本记录上（`plugin_versions.converter_choices`、`confirm_builtin`、`converter_choices_by`，迁移 0131）。`enable`、`upgrade` 的体里带了就覆盖批准时存的。
+- **版本成为启用中插件的 `active_version` 之后才生效**：`converters.Service.ApplyPending` 把每个 `replace` 写成一条选择（审计 `converter.choose`，`action = choose`，操作人是作出选择的管理员），然后把 `converter_choices` 清成 NULL，所以只生效一次。启用失败或从未启用的版本什么都不替换。它和 `Reconcile` 一起跑：`plugin:events` 上的任何消息，以及全集群任务 `core.converters.reconcile`（每分钟）。
+- 替换核心协议而没带 `confirm_builtin` 的那一项按保留处理，`warnings` 里是 `builtin_replace_unconfirmed`，其余照常。
+- 版本声明了转换器时，生效后给持有 `plugin:manage` 的管理员发一条 `converter_inactive` 通知，列出该插件仍未生效的转换器（没有则不发）。
+- 响应：批准结果（`ConsentResult`）、带批准的安装结果（顶层也有一份）、`enable`、`upgrade` 的响应都带 `warnings[]`，是按当前选择预计的未生效项。`enable`、`upgrade` 的响应是 rollout 对象加 `warnings`。
+
+不带人工批准的升级（`carryOverConsent`）：非内置插件的新版本带来新的高风险项（`risks[].new` 且 `level = high`）时不再自动沿用旧批准，停在等待批准。
+
+### 148.5 插件列表与详情
+
+`GET /plugins`、`GET /plugins/:key` 每个插件新增：`converters[{protocol, side, state, reason, owner, active_provider}]`（当前版本声明的每一侧）、`inactive_converters`、`answer_modes`（同预检）、`sdk_version`、`advisories[]`。核心目前不保存插件进程上报的 SDK 版本，`sdk_version` 恒为空串、`advisories` 恒为空数组。
+
+### 148.6 测试
+
+`plugin/api/converters_test.go`（预检、带选择安装、启用、协议页、切换的 dry_run / 409 / 400 / 404 / 403、矩阵、插件列表与详情、事件；批准时的选择在启用后生效且只生效一次）、`plugin/converters/converters_test.go`（`TestStatusAndOffers`、`TestApplyPending`）、`account/protocols_test.go`（`TestProtocolUsage`）、`account/account_test.go`（`TestTypeViewEndpoints`）。
