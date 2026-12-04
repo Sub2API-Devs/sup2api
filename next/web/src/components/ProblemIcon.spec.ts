@@ -6,7 +6,19 @@ import ProblemIcon from './ProblemIcon.vue'
 enableAutoUnmount(afterEach)
 const render = (props: { text: string; tone?: 'warning' | 'danger' }) =>
   mount(ProblemIcon, { props, attrs: { 'data-testid': 'problem' }, attachTo: document.body })
-const tooltip = () => document.body.querySelector('[role="tooltip"]')
+// The tooltip is teleported to the body. It is looked up among the body's
+// children rather than with querySelector, whose cached answers happy-dom
+// does not always drop when the tooltip comes and goes.
+const tooltip = () => Array.from(document.body.children).find(el => el.getAttribute('role') === 'tooltip') ?? null
+// A keyboard focus shows the focus ring. happy-dom answers :focus-visible as
+// :focus, from a cache that does not always see the focus change: the test
+// gives the same answer straight from the active element.
+function keyboardFocusRing() {
+  const matches = Element.prototype.matches
+  vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+    return selector === ':focus-visible' ? document.activeElement === this : matches.call(this, selector)
+  })
+}
 
 describe('problem icon', () => {
   it('shows no text: the sentence is the accessible name of the icon', () => {
@@ -17,6 +29,7 @@ describe('problem icon', () => {
   })
 
   it('shows the sentence as a tooltip on keyboard focus, hidden again on blur', async () => {
+    keyboardFocusRing()
     const icon = render({ text: '分组已停用' }).get('[data-testid="problem"]')
     expect(icon.attributes('tabindex')).toBe('0')
     expect(tooltip()).toBeNull()
