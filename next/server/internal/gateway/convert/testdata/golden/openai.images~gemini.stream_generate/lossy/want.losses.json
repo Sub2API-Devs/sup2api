@@ -1,0 +1,14 @@
+{
+  "image": [
+    "background",
+    "output_compression",
+    "output_format",
+    "partial_images",
+    "quality"
+  ],
+  "other": [
+    "moderation",
+    "style",
+    "user"
+  ]
+}

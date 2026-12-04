@@ -96,7 +96,11 @@ func buildGeminiRequest(c *Request, opt buildOpts, l *losses) (any, error) {
 		out["systemInstruction"] = sys
 	}
 	b.tools(out)
-	if gc := b.generationConfig(); len(gc) > 0 {
+	gc, err := b.generationConfig()
+	if err != nil {
+		return nil, err
+	}
+	if len(gc) > 0 {
 		out["generationConfig"] = gc
 	}
 	return out, nil
@@ -247,6 +251,11 @@ func (b *geminiBuilder) part(p Part, role string) ([]jobject, error) {
 	case PartRefusal:
 		return textParts(p.Text), nil
 	case PartImage, PartFile:
+		if p.ImageRole == ImageMask {
+			// Gemini edits from the prompt: it takes no mask.
+			b.l.add(LossImage, p.Path)
+			return nil, nil
+		}
 		o, err := b.media(p)
 		return someParts(o), err
 	case PartToolCall:
@@ -491,8 +500,8 @@ func functionOutput(text string, isError bool) jobject {
 }
 
 // generationConfig writes the output limit, sampling, stop sequences, the
-// output format and thinking.
-func (b *geminiBuilder) generationConfig() jobject {
+// output format, the output modalities and thinking.
+func (b *geminiBuilder) generationConfig() (jobject, error) {
 	c := b.c
 	gc := jobject{}
 	if c.MaxTokens > 0 {
@@ -512,12 +521,15 @@ func (b *geminiBuilder) generationConfig() jobject {
 		gc["stopSequences"] = stops
 	}
 	b.format(gc)
+	if err := b.output(gc); err != nil {
+		return nil, err
+	}
 	// A client asking for reasoning or its summary sees the thoughts.
 	_, summary := c.take("reasoning_summary")
 	if t := geminiThinking(b.model(), c.Reasoning, c.ReasoningOff, summary || c.Reasoning != nil, b.l); t != nil {
 		gc["thinkingConfig"] = t
 	}
-	return gc
+	return gc, nil
 }
 
 // format writes JSON output; Gemini decoding with a schema is always

@@ -18,9 +18,10 @@ const recorded = "../canon/testdata/recorded"
 // and replies of the protocol.
 func TestBuiltinProtocols(t *testing.T) {
 	for _, p := range irconv.Protocols() {
-		if p.Task != canon.TaskGenerate {
-			// The kit's vectors are conversations; the embedding units
-			// have tests of their own (canon/embed_test.go).
+		if p.Task != canon.TaskGenerate || len(p.Needs) > 0 {
+			// The kit's vectors are conversations; the embedding and
+			// image units have tests of their own (canon/embed_test.go,
+			// canon/images_test.go).
 			continue
 		}
 		in, _ := irconv.BuiltinInbound(p.Name)

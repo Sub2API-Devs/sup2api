@@ -37,12 +37,12 @@ func builtins(t *testing.T) *pluginsdktest.Converters {
 }
 
 // generate is the built-in protocols of conversations: the recorded
-// samples and the events above are conversations, which an embedding
-// protocol neither reads nor writes.
+// samples and the events above are conversations, which an embedding or
+// image protocol neither reads nor writes.
 func generate() []irconv.ProtocolInfo {
 	var out []irconv.ProtocolInfo
 	for _, p := range irconv.Protocols() {
-		if p.Task == canon.TaskGenerate {
+		if p.Task == canon.TaskGenerate && len(p.Needs) == 0 {
 			out = append(out, p)
 		}
 	}

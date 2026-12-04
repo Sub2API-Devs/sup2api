@@ -27,13 +27,18 @@ type ProtocolInfo struct {
 	// InboundOnly: the protocol has no outbound side (gemini.embed: an
 	// embedding request to Gemini goes to batchEmbedContents).
 	InboundOnly bool
+	// Needs are the capabilities (canon.CapImageOutput) the inbound side
+	// needs of an outbound side, Offers those the outbound side offers:
+	// an image request only converts to an upstream answering images.
+	Needs, Offers []string
 }
 
 // Protocols lists the built-in protocols, by name.
 func Protocols() []ProtocolInfo {
 	var out []ProtocolInfo
 	for _, p := range canon.Builtins() {
-		out = append(out, ProtocolInfo{Name: p.Name, Family: canon.PlatformOf(p.Name), API: p.API, Task: p.Task, InboundOnly: p.Outbound == nil})
+		out = append(out, ProtocolInfo{Name: p.Name, Family: canon.PlatformOf(p.Name), API: p.API, Task: p.Task, InboundOnly: p.Outbound == nil,
+			Needs: p.Needs, Offers: p.Offers})
 	}
 	return out
 }

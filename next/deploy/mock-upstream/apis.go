@@ -520,6 +520,10 @@ func (s *server) gemini(w http.ResponseWriter, r *http.Request) {
 		geminiError(w, 400, "INVALID_ARGUMENT", "mock: contents is not specified")
 		return
 	}
+	if image, problem := geminiImageRequest(body); image && act != "countTokens" {
+		s.geminiImage(w, r, id, b, model, stream, problem)
+		return
+	}
 	s.setStatus(id, 200)
 	w.Header().Set("x-mock-request-id", strconv.FormatInt(id, 10))
 	if act == "countTokens" {
