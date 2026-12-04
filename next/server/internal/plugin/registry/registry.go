@@ -155,6 +155,7 @@ type generation struct {
 	observers []core.ObservationBinding
 	channels  []core.NotificationChannelBinding
 	payments  []core.PaymentGatewayBinding
+	converts  []core.ConverterBinding // by plugin key
 	assets    sync.Map // key + "\x00" + path -> asset
 }
 
@@ -309,6 +310,9 @@ func sortedExtensions(exts []Extension) []Extension {
 // abnormal (PluginInfo.Conflicts) instead of skipping the plugin.
 func (g *generation) registerPlugin(ext Extension, pkg *Package) {
 	info := Info(pkg)
+	if source, ok := ext.(interface{ SDKVersion() string }); ok {
+		info.SDKVersion = source.SDKVersion()
+	}
 	m := pkg.Manifest
 	grants := ext.Grants()
 	for permission := range grants {
@@ -328,6 +332,7 @@ func (g *generation) registerPlugin(ext Extension, pkg *Package) {
 	g.addObserver(ext, info, m, grants)
 	g.addJobsAndEvents(ext, info, m, grants)
 	g.addSettingsValidator(ext, info)
+	g.addConverters(ext, info, m)
 	conflicts = append(conflicts, g.addNotificationChannels(ext, info, m)...)
 	conflicts = append(conflicts, g.addPaymentGateways(ext, info, m, grants)...)
 	if len(conflicts) > 0 {
@@ -472,6 +477,33 @@ func (g *generation) addNotificationChannels(ext Extension, info core.PluginInfo
 	}
 	return conflicts
 }
+
+// ConverterSource is implemented by an Extension whose plugin may provide
+// protocol converters (ConverterService).
+type ConverterSource interface {
+	// Converter is nil when the plugin does not serve the service.
+	Converter() core.ConverterPlugin
+	// IRVersion is the highest IR version the plugin's SDK speaks.
+	IRVersion() string
+}
+
+// addConverters registers the converters m declares, of a plugin serving
+// ConverterService. Which of them is in effect is decided where the
+// administrators' choices are (plugin/converters).
+func (g *generation) addConverters(ext Extension, info core.PluginInfo, m *manifest.Manifest) {
+	source, ok := ext.(ConverterSource)
+	if !ok || len(m.Converters) == 0 || !hasCapability(m, manifest.CapPlatformConverter) {
+		return
+	}
+	client := source.Converter()
+	if client == nil {
+		return
+	}
+	g.converts = append(g.converts, core.ConverterBinding{Plugin: info, Converters: m.Converters, Client: client, IRVersion: source.IRVersion()})
+}
+
+// ConverterProviders implements core.ConverterGeneration.
+func (g *generation) ConverterProviders() []core.ConverterBinding { return g.converts }
 
 // addSettingsValidator registers the plugin's check of its settings: every
 // plugin process serves PluginService, so the extension offers it whether
