@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -62,9 +63,12 @@ type packageReview struct {
 	SignatureStatus string `json:"signature_status"`
 	PackageSHA256   string `json:"package_sha256"`
 	HostPermissions []struct {
-		ID    string         `json:"id"`
-		Risk  string         `json:"risk"`
-		Scope map[string]any `json:"scope"`
+		ID       string         `json:"id"`
+		Risk     string         `json:"risk"`
+		Scope    map[string]any `json:"scope"`
+		Optional bool           `json:"optional"`
+		// Revoked: an administrator revoked it; only --grant restores it.
+		Revoked bool `json:"revoked"`
 	} `json:"host_permissions"`
 	Converters []struct {
 		Protocol        string `json:"protocol"`
@@ -73,8 +77,10 @@ type packageReview struct {
 		CurrentProvider string `json:"current_provider"`
 	} `json:"converters"`
 	Risks []struct {
-		Code    string `json:"code"`
-		Level   string `json:"level"`
+		Code  string `json:"code"`
+		Level string `json:"level"`
+		// New: the version this one replaces does not have the risk.
+		New     bool   `json:"new"`
 		Message string `json:"message"`
 	} `json:"risks"`
 	Warnings []converterWarning `json:"warnings"`
@@ -95,8 +101,9 @@ type grant struct {
 }
 
 // installConsent is multipart field "consent" of POST /plugins/upload
-// (CONTRACTS §5.7): every host permission of the review, granted as asked,
-// the converter answers and the package the review was made on.
+// (CONTRACTS §5.7): the host permissions of the review granted as asked
+// (a revoked one only when --grant names it, as the console leaves it
+// unticked), the converter answers and the package the review was made on.
 type installConsent struct {
 	Grants []grant  `json:"grants"`
 	Denied []string `json:"denied"`
@@ -104,12 +111,49 @@ type installConsent struct {
 	PackageSHA256 string `json:"package_sha256"`
 }
 
-func (r *packageReview) consent(c converterChoices) installConsent {
-	out := installConsent{Grants: []grant{}, Denied: []string{}, converterChoices: c, PackageSHA256: r.PackageSHA256}
-	for _, p := range r.HostPermissions {
-		out.Grants = append(out.Grants, grant{Permission: p.ID, Scope: p.Scope})
+// riskHigh is the level of a risk whose approval is acknowledged apart.
+const riskHigh = "high"
+
+// newHighRisks are the codes of the risks of level high the replaced
+// version does not have: the core's rule for what approving takes
+// plugin:grant:high for (CONTRACTS §148.4).
+func (r *packageReview) newHighRisks() []string {
+	var out []string
+	for _, k := range r.Risks {
+		if k.New && k.Level == riskHigh {
+			out = append(out, k.Code)
+		}
 	}
 	return out
+}
+
+// consent is the approval of the review: restore names the revoked host
+// permissions to grant again (--grant), ackAnswerRisk acknowledges the new
+// high risks (--ack-answer-risk). What the core would refuse, or the
+// console would not let through, is an error here, before the install.
+func (r *packageReview) consent(c converterChoices, restore []string, ackAnswerRisk bool) (installConsent, error) {
+	out := installConsent{Grants: []grant{}, Denied: []string{}, converterChoices: c, PackageSHA256: r.PackageSHA256}
+	if risks := r.newHighRisks(); len(risks) > 0 && !ackAnswerRisk {
+		return out, fmt.Errorf("the version brings a high risk (%s): approving it takes --ack-answer-risk, and an access key with plugin:grant:high", strings.Join(risks, ", "))
+	}
+	asked := map[string]bool{}
+	for _, p := range r.HostPermissions {
+		asked[p.ID] = true
+		switch {
+		case !p.Revoked || slices.Contains(restore, p.ID):
+			out.Grants = append(out.Grants, grant{Permission: p.ID, Scope: p.Scope})
+		case p.Optional:
+			out.Denied = append(out.Denied, p.ID)
+		default:
+			return out, fmt.Errorf("host permission %s is required and was revoked: grant it again with --grant %s", p.ID, p.ID)
+		}
+	}
+	for _, id := range restore {
+		if !asked[id] {
+			return out, fmt.Errorf("--grant %s: the version asks for no such host permission", id)
+		}
+	}
+	return out, nil
 }
 
 // print writes what approving the package grants and what its converters
@@ -117,7 +161,11 @@ func (r *packageReview) consent(c converterChoices) installConsent {
 func (r *packageReview) print(w io.Writer) {
 	fmt.Fprintf(w, "%s %s (trust %s, signature %s)\n", r.PluginKey, r.Version, r.Trust, r.SignatureStatus)
 	for _, p := range r.HostPermissions {
-		fmt.Fprintf(w, "  host permission %s (%s)\n", p.ID, p.Risk)
+		note := ""
+		if p.Revoked {
+			note = "; revoked: granted again only with --grant " + p.ID
+		}
+		fmt.Fprintf(w, "  host permission %s (%s%s)\n", p.ID, p.Risk, note)
 	}
 	for _, c := range r.Converters {
 		provider, note := "nobody", ""
@@ -130,7 +178,11 @@ func (r *packageReview) print(w io.Writer) {
 		fmt.Fprintf(w, "  converter %s:%s (now provided by %s%s)\n", c.Protocol, c.Side, provider, note)
 	}
 	for _, k := range r.Risks {
-		fmt.Fprintf(w, "  risk %s (%s): %s\n", k.Code, k.Level, k.Message)
+		level := k.Level
+		if k.New && k.Level == riskHigh {
+			level += ", new: approving takes --ack-answer-risk"
+		}
+		fmt.Fprintf(w, "  risk %s (%s): %s\n", k.Code, level, k.Message)
 	}
 }
 
@@ -141,14 +193,19 @@ func printConverterWarnings(w io.Writer, warnings []converterWarning) {
 }
 
 // cmdInstall has a core review a package and, with --approve, installs it
-// with the operator's consent: every host permission the version asks for,
-// and the answers for its converters (--replace-converter,
-// --confirm-builtin). The version is approved, not enabled: enabling or
-// upgrading to it is a rollout of its own.
+// with the operator's consent, as the console's review page gives it: the
+// host permissions the version asks for (a revoked one only with --grant),
+// the answers for its converters (--replace-converter, --confirm-builtin)
+// and, for a new high risk, its acknowledgement (--ack-answer-risk). The
+// version is approved, not enabled: enabling or upgrading to it is a
+// rollout of its own.
 func cmdInstall(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("install", stderr)
 	server := fs.String("server", "", "base URL of the core, e.g. https://console.example.com")
-	approve := fs.Bool("approve", false, "install with consent to every host permission the review lists (without it: print the review only)")
+	approve := fs.Bool("approve", false, "install with consent to the host permissions the review lists, except the revoked ones (without it: print the review only)")
+	var restore multiFlag
+	fs.Var(&restore, "grant", "<host permission>: grant again a permission an administrator revoked; repeatable")
+	ackAnswerRisk := fs.Bool("ack-answer-risk", false, "acknowledge the new high risks of the review (the plugin writes or converts the answers clients receive); the access key needs plugin:grant:high")
 	var replace multiFlag
 	fs.Var(&replace, "replace-converter", "<protocol>:inbound: let the plugin's converter take over the inbound side of the protocol; repeatable")
 	confirmBuiltin := fs.Bool("confirm-builtin", false, "confirm replacing the converter of a built-in protocol (otherwise the core keeps its own and warns)")
@@ -158,7 +215,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 || *server == "" {
-		return errors.New("usage: install --server <url> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin] <file.s2plugin>")
+		return errors.New("usage: install --server <url> [--approve] [--grant <host permission>]... [--ack-answer-risk] [--replace-converter <protocol>:inbound]... [--confirm-builtin] <file.s2plugin>")
 	}
 	choices, err := parseConverterChoices(replace, *confirmBuiltin)
 	if err != nil {
@@ -184,7 +241,11 @@ func cmdInstall(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "not installed: pass --approve to install it with these host permissions")
 		return nil
 	}
-	consent, err := json.Marshal(review.consent(choices))
+	approval, err := review.consent(choices, restore, *ackAnswerRisk)
+	if err != nil {
+		return err
+	}
+	consent, err := json.Marshal(approval)
 	if err != nil {
 		return err
 	}
@@ -219,7 +280,11 @@ type apiError struct {
 	Details struct {
 		Scope   string `json:"scope"`
 		Context string `json:"context"`
-		Fields  []struct {
+		// Permission the caller lacks, and the risks it is needed for
+		// (answer_risk_forbidden).
+		Permission string   `json:"permission"`
+		Risks      []string `json:"risks"`
+		Fields     []struct {
 			Field   string `json:"field"`
 			Message string `json:"message"`
 		} `json:"fields"`
@@ -228,6 +293,12 @@ type apiError struct {
 
 func (e *apiError) Error() string {
 	msg := e.Code + ": " + e.Message
+	if e.Details.Permission != "" {
+		msg += "\n  permission: " + e.Details.Permission
+	}
+	if len(e.Details.Risks) > 0 {
+		msg += "\n  risks: " + strings.Join(e.Details.Risks, ", ")
+	}
 	for _, f := range e.Details.Fields {
 		msg += "\n  " + f.Field + ": " + f.Message
 	}
