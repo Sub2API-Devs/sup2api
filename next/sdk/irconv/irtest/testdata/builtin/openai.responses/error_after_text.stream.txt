@@ -14,5 +14,5 @@ event: response.output_text.delta
 data: {"content_index":0,"delta":"Hel","item_id":"msg_reply_1_0","logprobs":[],"output_index":0,"sequence_number":4,"type":"response.output_text.delta"}
 
 event: response.failed
-data: {"response":{"created_at":1764547200,"error":{"code":"overloaded_error","message":"the upstream is overloaded"},"id":"resp_reply_1","incomplete_details":null,"model":"upstream-model","object":"response","output":[{"content":[{"annotations":[],"text":"Hel","type":"output_text"}],"id":"msg_reply_1_0","role":"assistant","status":"incomplete","type":"message"}],"status":"failed","usage":null},"sequence_number":5,"type":"response.failed"}
+data: {"response":{"created_at":1764547200,"error":{"code":"server_error","message":"the upstream is overloaded"},"id":"resp_reply_1","incomplete_details":null,"model":"upstream-model","object":"response","output":[{"content":[{"annotations":[],"text":"Hel","type":"output_text"}],"id":"msg_reply_1_0","role":"assistant","status":"incomplete","type":"message"}],"status":"failed","usage":null},"sequence_number":5,"type":"response.failed"}
 
