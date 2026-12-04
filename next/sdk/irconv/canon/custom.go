@@ -24,6 +24,12 @@ type respOpts struct {
 	// signature carries the reply's signatures through the client
 	// (WriteOpen.Signature).
 	signature SignatureCodec
+	// encoding is how an embeddings client wants its vectors written
+	// (EmbedSpec.EncodingFormat).
+	encoding string
+	// inputs is how many inputs an embeddings client sent: the reply has a
+	// vector for each (0: not known, not checked).
+	inputs int
 }
 
 // customInput returns the input of a custom tool call that went upstream

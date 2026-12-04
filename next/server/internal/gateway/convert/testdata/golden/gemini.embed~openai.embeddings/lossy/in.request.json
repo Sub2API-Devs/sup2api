@@ -1,0 +1,12 @@
+{
+  "content": {
+    "parts": [
+      {
+        "text": "a"
+      }
+    ]
+  },
+  "taskType": "RETRIEVAL_DOCUMENT",
+  "title": "Doc",
+  "extra": true
+}

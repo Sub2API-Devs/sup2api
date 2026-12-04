@@ -1,0 +1,14 @@
+{
+  "note": "Three inputs, one vector each, in order; gemini.embed takes one content and has no input for it.",
+  "contains": [
+    "first",
+    "second",
+    "third"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

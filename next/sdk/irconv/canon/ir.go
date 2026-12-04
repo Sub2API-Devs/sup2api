@@ -32,6 +32,7 @@ const (
 	BlockRefusal                    // a refusal message
 	BlockImage                      // an output image (base64)
 	BlockOpaque                     // anything else, e.g. a server tool block
+	BlockEmbedding                  // the embedding vector of one input (Vector)
 )
 
 // Tool kinds of a BlockToolCall.
@@ -55,8 +56,13 @@ type Block struct {
 	Args     string
 	// Annotations are the url citations of a BlockText.
 	Annotations []Citation
-	// MIME and Data (base64) hold a BlockImage.
+	// MIME and Data (base64) hold a BlockImage; Revised is the prompt the
+	// upstream rewrote and drew it from, when it says.
 	MIME, Data string
+	Revised    string
+	// Vector is a BlockEmbedding: the embedding of the input whose number is
+	// the block's (blocks numbered in input order).
+	Vector []float32
 	// Raw is a BlockOpaque as the upstream sent it; a writer drops it and
 	// records the loss.
 	Raw json.RawMessage
@@ -174,6 +180,9 @@ type Usage struct {
 	CacheRead, CacheWrite5m, CacheWrite1h int64
 	Output                                int64
 	Reasoning                             int64
+	// CountOnly marks the answer of a count request (TaskCount): Input is
+	// what the request would take, no tokens were used.
+	CountOnly bool
 }
 
 // DeltaOp is the kind of a stream Delta.

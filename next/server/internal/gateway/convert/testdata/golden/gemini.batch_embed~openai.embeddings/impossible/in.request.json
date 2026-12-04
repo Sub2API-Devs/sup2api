@@ -1,0 +1,19 @@
+{
+  "requests": [
+    {
+      "model": "models/gemini-embedding-001",
+      "content": {
+        "parts": [
+          {
+            "text": "a"
+          },
+          {
+            "fileData": {
+              "fileUri": "gs://x"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

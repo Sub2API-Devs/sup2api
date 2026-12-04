@@ -8,6 +8,21 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+#### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（讨论串 #26 B2；CONVERT-MATRIX §9.11）
+
+- 账号开放 `openai.embeddings` 后，Gemini 账号可以接 `/v1/embeddings`；开放 `gemini.embed`、`gemini.batch_embed` 后，OpenAI 账号可以接 `:embedContent`、`:batchEmbedContents`。
+- 发往 Gemini 的嵌入请求一律走 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。`dimensions` 与 `outputDimensionality` 互转。`encoding_format: base64` 由网关按客户端要求写回。向量按 float32 最短十进制写出。
+- 一条 Gemini content 含多段文本时，转到 OpenAI 用换行连成一条输入，输入数和向量数一一对应。
+- 无法转换的请求回 400 `unsupported_conversion`，不会请求上游。包括 token id 数组形式的 `input`、Gemini 的非文本部件，以及批量里各条 `outputDimensionality` 不一致（含部分缺省）的请求。
+- 上游回答的向量条数与输入条数不符，或向量格式不对（含 `null`），按可重试的上游错误处理。
+- 有损字段记为 `other` 损失，按转换设置处理：OpenAI 的 `user`，Gemini 的 `taskType`、`title`，批量里与第一条不同的 `taskType`。
+- 用量按上游协议读（OpenAI `usage.prompt_tokens`，Gemini `usageMetadata.promptTokenCount`）。上游没给时，OpenAI 客户端看到的 `prompt_tokens` 是 0。
+
+#### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段（讨论串 #26 A0；CONVERT-MATRIX §3）
+
+- **插件契约（只加不改）**：IR 线格式升到 `1.1`，新增任务类型、嵌入选项与嵌入块、计数应答标记、生图选项、图片部件的角色、改写后的提示词。按旧 SDK（IR 1.0）构建的转换器插件照常工作：协商到 1.0 后看不到新字段，普通对话请求不产生新的损失。
+- **内部**：转换注册表按任务类型和能力配对（嵌入只配嵌入，生图入站侧只配能出图的出站侧）。现有的协议转换行为不变；嵌入、计数、生图转换器在后续块加入。
+
 #### 文本协议转换缺陷修复（讨论串 #26 t18；CONVERT-MATRIX §9，CONTRACTS §26.5、§83.2）
 
 普查（`.project-files/thread25-full/defects.md`）列出的转换缺陷，主要是以前会被上游 400 的请求：

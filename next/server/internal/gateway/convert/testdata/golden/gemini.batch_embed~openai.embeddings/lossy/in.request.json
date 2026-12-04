@@ -1,0 +1,28 @@
+{
+  "requests": [
+    {
+      "model": "models/gemini-embedding-001",
+      "content": {
+        "parts": [
+          {
+            "text": "a"
+          }
+        ]
+      },
+      "taskType": "RETRIEVAL_QUERY"
+    },
+    {
+      "model": "models/other",
+      "content": {
+        "parts": [
+          {
+            "text": "b"
+          }
+        ]
+      },
+      "taskType": "CLUSTERING",
+      "title": "B"
+    }
+  ],
+  "extra": 1
+}
