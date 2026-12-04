@@ -552,6 +552,8 @@ export interface SelectableProtocol {
   label: LText
   /** Platform of the protocol. */
   family: string
+  /** What the protocol carries (chat, images, embeddings, count_tokens, other); the form groups by it. */
+  domain?: string
   /** The declared protocol a request on it is sent upstream as. */
   target_protocol: string
   grade: ConversionGrade
@@ -1615,7 +1617,10 @@ export interface ProtocolInfo {
 /** GET /protocols/matrix: a cell per client protocol an upstream protocol can serve. */
 export interface ProtocolMatrix {
   protocols: string[]
-  cells: Array<{ client: string; upstream: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string }>
+  /** The domain of each of protocols, in the same order. */
+  domains?: Array<{ protocol: string; domain: string }>
+  /** domain: the client protocol's, what the page groups the matrix by. */
+  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string }>
 }
 
 /** An account of GET /protocols/:protocol/accounts: opening the protocol (inbound) or declaring it (outbound). */
