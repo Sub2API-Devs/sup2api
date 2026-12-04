@@ -63,6 +63,7 @@ export default {
     unknown: '未知'
   },
 
+  answerPlugin: '回答经插件',
   risk: {
     low: '低',
     medium: '中',
@@ -166,6 +167,7 @@ export default {
   },
 
   consent: {
+    converterOf: '{protocol}（{side}）',
     titleInstall: '安装插件',
     titleUpgrade: '升级插件',
     notFound: '没有找到该版本的审查信息。请重新上传插件包或从插件市场安装。',
@@ -578,7 +580,6 @@ export default {
   refusal: {
     outdated_contract: "插件 {key}{'@'}{version} 是按旧的插件协议构建的，本核心（{host}，插件协议 {protocol}）不能加载它。请安装为核心 {first} 及以上构建的版本。"
   },
-  answerPlugin: '回答经插件',
   sdkVersion: 'SDK 版本',
   advisory: '已知问题',
   converters: {

@@ -63,6 +63,7 @@ export default {
     unknown: 'Unknown'
   },
 
+  answerPlugin: 'Answers by the plugin',
   risk: {
     low: 'Low',
     medium: 'Medium',
@@ -166,6 +167,7 @@ export default {
   },
 
   consent: {
+    converterOf: '{protocol} ({side})',
     titleInstall: 'Install plugin',
     titleUpgrade: 'Upgrade plugin',
     notFound: 'Review information for this version is not available. Upload the package again or install it from the market.',
@@ -578,7 +580,6 @@ export default {
   refusal: {
     outdated_contract: "Plugin {key}{'@'}{version} was built for an older plugin protocol and cannot be loaded by this core ({host}, plugin protocol {protocol}). Install a version built for core {first} or later."
   },
-  answerPlugin: 'Answers via plugin',
   sdkVersion: 'SDK version',
   advisory: 'Known problem',
   converters: {
