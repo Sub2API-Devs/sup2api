@@ -159,7 +159,7 @@ export default {
     hintGroups: 'Inherited from account groups: {groups}',
     hintDefault: 'Effective: {policy} (default)',
     policies: { allow: 'Allow', safe: 'Safe', strict: 'Strict' },
-    grades: { native: 'native', good: 'good', fair: 'fair', discouraged: 'discouraged', local: 'local estimate' },
+    grades: { native: 'native', good: 'good', fair: 'fair', local: 'local estimate' },
     gradeHints: { local: 'Estimated by the core without an upstream request' },
     convertedGrade: 'Converted · {grade}',
     categories: { tool: 'Tools', reasoning: 'Reasoning', image: 'Images', other: 'Other' }
