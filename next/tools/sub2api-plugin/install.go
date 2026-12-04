@@ -55,6 +55,17 @@ func parseConverterChoices(replace []string, confirmBuiltin bool) (converterChoi
 	return c, nil
 }
 
+// approvalOnly refuses a flag that only says how to approve (given names
+// the ones passed) when --approve is not: a review alone would leave it
+// unsaid, and the operator believing the permission granted or the risk
+// acknowledged.
+func approvalOnly(approve bool, given ...string) error {
+	if approve || len(given) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s says how to approve the install; without --approve nothing is installed", given[0])
+}
+
 // packageReview is what install reads of the core's review of a package.
 type packageReview struct {
 	PluginKey       string `json:"plugin_key"`
@@ -221,6 +232,16 @@ func cmdInstall(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var approving []string
+	if len(restore) > 0 {
+		approving = append(approving, "--grant")
+	}
+	if *ackAnswerRisk {
+		approving = append(approving, "--ack-answer-risk")
+	}
+	if err := approvalOnly(*approve, approving...); err != nil {
+		return err
+	}
 	api := &coreAPI{base: strings.TrimRight(*server, "/") + "/api/v1", key: os.Getenv(envAccessKey), code: *verifyCode, password: os.Getenv(envPassword)}
 	if api.key == "" {
 		return errors.New(envAccessKey + " is not set: an access key with plugin:install")
@@ -280,11 +301,13 @@ type apiError struct {
 	Details struct {
 		Scope   string `json:"scope"`
 		Context string `json:"context"`
-		// Permission the caller lacks, and the risks it is needed for
-		// (answer_risk_forbidden).
-		Permission string   `json:"permission"`
-		Risks      []string `json:"risks"`
-		Fields     []struct {
+		// Permission the caller lacks, and what it is needed for: the
+		// risks (answer_risk_forbidden) or the host permissions to grant
+		// (permission_denied).
+		Permission      string   `json:"permission"`
+		Risks           []string `json:"risks"`
+		HostPermissions []string `json:"host_permissions"`
+		Fields          []struct {
 			Field   string `json:"field"`
 			Message string `json:"message"`
 		} `json:"fields"`
@@ -298,6 +321,9 @@ func (e *apiError) Error() string {
 	}
 	if len(e.Details.Risks) > 0 {
 		msg += "\n  risks: " + strings.Join(e.Details.Risks, ", ")
+	}
+	if len(e.Details.HostPermissions) > 0 {
+		msg += "\n  host_permissions: " + strings.Join(e.Details.HostPermissions, ", ")
 	}
 	for _, f := range e.Details.Fields {
 		msg += "\n  " + f.Field + ": " + f.Message
