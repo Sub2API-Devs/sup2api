@@ -300,10 +300,17 @@ func TestInstallErrors(t *testing.T) {
 	// The flags that say how to approve are refused without --approve,
 	// before the core is asked anything.
 	t.Setenv(envAccessKey, "sak_test")
-	for _, args := range [][]string{{"--grant", "kv"}, {"--ack-answer-risk"}} {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--grant", "kv"}, "--grant says how to approve the install"},
+		{[]string{"--ack-answer-risk"}, "--ack-answer-risk says how to approve the install"},
+		{[]string{"--ack-answer-risk", "--grant", "kv"}, "--grant and --ack-answer-risk say how to approve the install"},
+	} {
 		core = &fakeCore{}
-		if code, out, errs := core.install(t, args...); code == 0 || out != "" || !strings.Contains(errs, args[0]+" says how to approve the install") || len(core.calls) != 0 {
-			t.Fatalf("%v without --approve: exit %d, calls %v\n%s", args, code, core.calls, errs)
+		if code, out, errs := core.install(t, c.args...); code == 0 || out != "" || !strings.Contains(errs, c.want) || len(core.calls) != 0 {
+			t.Fatalf("%v without --approve: exit %d, calls %v\n%s", c.args, code, core.calls, errs)
 		}
 	}
 	// A grant the operator may not give names the permission it takes and

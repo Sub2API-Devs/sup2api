@@ -481,7 +481,7 @@ Anthropic 的 `cache_creation_input_tokens` 是总量（含 1 小时缓存）。
 - **`anthropic` 格式下没有可用账号按官方"过载"返回**（2026-10-10）：HTTP 529，`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded","code":"no_available_account"}}`，与官方 API 的过载一致，Claude Code 与 SDK 会退避重试（`gateway/errors.go` `clientError`）。使用记录的 `status_code` 为 529，`error_type` 仍为 `no_account`，`error_message` 保留核心原因（如 `no available account`）。其他格式（`openai`、`gemini`、`plain`）仍是 503；上游原样透传的错误体不受影响。
 - **只因模型列表接不了时是普通 503，不按过载返回**（2026-11-27，用户决定）：提供给本次请求的候选账号（至少一个）和暂时退出的账号（§110.5）合起来全部因配置不能服务，其中至少一个是因模型列表不含请求模型或它引用的模型（`model_not_served` / `referenced_model_not_served`），其余是协议绑定（§110.5 的三个原因）时，所有格式都返回 503，`code` 为 `no_available_account`，消息 `no account in this group serves this model`（`gateway/errors.go` `errModelNotServed`）；`anthropic` 格式的 `error.type` 为 `api_error`，不改写成 529。使用记录 `status_code` 503，`error_type` 为 `no_account`，`attempts` 为 0。配置不改不会恢复，按过载返回会让客户端白白退避重试（线上 11-27 分组 9 唯一可用账号不含 claude-haiku-5-5，249 条请求全回 529）。全部是协议绑定时仍是 §110.5 的 404；有候选因冷却、并发、限流、用量等原因没选上，或没有候选账号（全部禁用、冷却）时，仍按上一条返回 529/503。
 - **模型名不合法时返回 400**（2026-11-02）：从请求取到的模型名含空白或控制字符或不是合法 UTF-8 时，在选号前返回 400 `invalid_request_error`，使用记录 `error_type` 为 `invalid_request`。此前只靠插件的可用性检查拦截，返回 503（§44.7）。模型名不限长度（转发 V2 收尾起；此前超过 256 字节也返回 400，使用记录把模型名截到 200 字节；迁移 0108 把存模型名的列改成 `text`，见 §112.16）。
-- **分组里根本没有能服务该端点的账号时返回 404**（2026-10-11，用户决定）：没有任何已启用的账号类型声明该端点，或调用方分组里没有这些类型的账号（不论账号状态，已删除的除外；`AccountDirectory.GroupHasType`），返回 404 `not_found_error`「no account in this group serves this endpoint」，`code` 为 `not_found`。客户端不会重试 404。使用记录的 `error_type` 为 `no_account`，`status_code` 为 404。分组里有这种账号、只是全部被禁用、冷却或占满时，仍按上一条返回 529/503。例：一个只有不声明 `count_tokens` 的账号类型的分组，调计数接口会得到 404（CCGateway 2026-11-04 起声明）。§110 起另有一种 404：分组里有这类账号，但提供给本次请求的候选账号全部被账号的协议绑定过滤（没有账号在这个端点上提供这个模型，含跨平台转换没有开启），消息为 `no account in this group serves this model on this endpoint`，条件见 §110.5。
+- **分组里根本没有能服务该端点的账号时返回 404**（2026-10-11，用户决定）：没有任何已启用的账号类型声明该端点，或调用方分组里没有这些类型的账号（不论账号状态，已删除的除外；`AccountDirectory.GroupHasType`），返回 404 `not_found_error`「no account in this group serves this endpoint」，`code` 为 `not_found`。客户端不会重试 404。使用记录的 `error_type` 为 `no_account`，`status_code` 为 404。分组里有这种账号、只是全部被禁用、冷却或占满时，仍按上一条返回 529/503。例：一个只有不声明 `count_tokens` 的账号类型的分组，调计数接口会得到 404（CCGateway 2026-11-04 起声明）。§110 起另有一种 404：分组里有这类账号，但提供给本次请求的候选账号全部被账号的协议绑定过滤（没有账号在这个端点上提供这个模型，含经转换的协议没有在账号上开放），消息为 `no account in this group serves this model on this endpoint`，条件见 §110.5。
 
 **token 计数不占资源**（2026-11-04，用户决定）：`*.count_tokens` 不占 API Key 和账号的并发，不计 Key 和账号的 RPM、TPM，不扣额度也不查余额。计数失败可以换账号，但不改变账号状态：不冷却、不自动禁用、不观测额度，失败策略规则也不参与。仍要通过鉴权，已冷却或禁用的账号不会被选中，使用记录照常写一条不计费的记录。粘性会话：计数与粘性无关，按权重随机选账号，不读也不写绑定（2026-11-04，用户决定）。映射：参数错误 400 `invalid_request_error`（上游 4xx 原样透传，不冷却账号）、鉴权 401/403、真正的上游故障 5xx
 - `usage_logs.error_type` 取值另含 `model_not_allowed`、`price_not_configured`、`rate_limited`、`invalid_request`、`plugin_unavailable`、`blocked_by_hook`
@@ -511,7 +511,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 **数据库（0005）**：`accounts.platform` 删除（账号类型 = `plugin_key` + `type`）；`model_prices.platform` 删除，唯一约束改为：管理员价格每个模型一条，插件默认价格每个 `(plugin_key, 模型)` 一条（0007 起列名为 `model`）；`usage_logs` 新增 `account_type`、`upstream_protocol`。
 
-**调度**：端点协议 P → 候选账号类型 = 原生支持 P 的，加上支持 Q 且核心有 `P→Q` 转换器的（转换目标、等级与同一优先级内的先后见 §88）→ 分组内这些类型的账号（§110 起：其中的跨平台转换默认关闭，账号要在 `model_protocols` 里为模型开启才参与）。请求由账号类型所属插件构造；需转换时核心转换请求体和响应（含 SSE）。用量规则：账号类型为该协议声明的 `usage`，否则取声明该协议端点的平台的 `usage`；`passHeaders` 同理（请求体整个交给插件，§112）。错误格式始终是端点的 `errorFormat`。
+**调度**：端点协议 P → 候选账号类型 = 原生支持 P 的，加上支持 Q 且核心有 `P→Q` 转换器的（转换目标、等级与同一优先级内的先后见 §88）→ 分组内这些类型的账号（§110 起：经转换的协议默认不开，不分同平台与跨平台，账号要在 `extra_protocols` 或 `model_protocols` 里开放才参与）。请求由账号类型所属插件构造；需转换时核心转换请求体和响应（含 SSE）。用量规则：账号类型为该协议声明的 `usage`，否则取声明该协议端点的平台的 `usage`；`passHeaders` 同理（请求体整个交给插件，§112）。错误格式始终是端点的 `errorFormat`。
 
 **计费**：`Resolve(model)` 只按模型匹配：管理员价格优先，其次插件默认价格；按完整模型 ID 精确匹配（0007 起不支持通配符，见 §16），同一模型有多个插件默认价格时取最早安装的插件（插件默认价格已由 §17 取消，每个模型只有一条全局价）。§97 起，全局价之上还有账号分组给模型定的价格，`Resolve(ctx, PriceQuery{Model, GroupID})` 按“账号分组的模型价格 → 全局价”取先命中的一条，模型价格不要求有全局价；两者都没有时不能计费。费用 = 表达式结果 × 倍率。倍率只取一个（2026-11-23 起，迁移 0124）：用户分组 × 账号分组 × 模型 → 用户分组 × 账号分组 → 账号分组 × 模型 → 账号分组基本倍率，最具体的一层生效，不相乘（`core.RateLevels.Rate`，§97.1、§97.3）。
 
@@ -1564,7 +1564,7 @@ type ProxyResolver interface {
 
 账号页的扩展点（含今后再开的）按三条判据验收（2026-11-08 决定）：① **核心不被插件阻断**——核心的保存、删除、测试、列表加载等流程里没有同步等待插件返回值的点，插件请求失败只影响插件自己那块界面；② **插件不写核心数据**——插件只读写自己的接口，需要核心数据时由核心以 props 传入，或按公开接口只读；③ **插件输入进核心必有上限与钳制**——插件交给核心的数据（`setIds` 的 id 列表、声明里的文案与路由）由核心校验、截断或拒绝。
 
-控制台账号列表用它做批量操作：勾选在翻页后保留，改筛选条件清空；「选择全部 N 项」按当前筛选以每页 200 条拉取全部账号。批量编辑（优先级、权重、并发、TPM、RPM、分组〔替换／追加／移除〕、代理、允许自动禁用，只改勾选的字段；§110 起加“本平台协议”“模型的协议限定”两项，都是替换，只在所选账号属于同一账号类型时可用）、启用／停用、重置状态、删除、测试都对每个账号调用现有单条接口（`PATCH /accounts/:id`、`POST /accounts/:id/reset-status`、`DELETE /accounts/:id`、`POST /accounts/:id/test`），最多 4 个（测试 3 个）同时进行，可中途停止；权限、插件生命周期钩子、审计与单条操作完全相同，没有新增服务端接口。每项操作只作用于所选账号中适用的那部分（按钮显示数量）；与账号现值相同的字段不发送，没有变化的账号不发请求；类型固定了「自动禁用」的账号跳过该项；删除时「保留资源」只对声明了保留天数的类型生效。
+控制台账号列表用它做批量操作：勾选在翻页后保留，改筛选条件清空；「选择全部 N 项」按当前筛选以每页 200 条拉取全部账号。批量编辑（优先级、权重、并发、TPM、RPM、分组〔替换／追加／移除〕、代理、允许自动禁用，只改勾选的字段；§110 起加“声明协议”“额外开放协议”“模型的协议限定”三项：声明协议和模型的协议限定是替换，额外开放协议可选替换／追加／移除；只在所选账号属于同一账号类型时可用）、启用／停用、重置状态、删除、测试都对每个账号调用现有单条接口（`PATCH /accounts/:id`、`POST /accounts/:id/reset-status`、`DELETE /accounts/:id`、`POST /accounts/:id/test`），最多 4 个（测试 3 个）同时进行，可中途停止；权限、插件生命周期钩子、审计与单条操作完全相同，没有新增服务端接口。每项操作只作用于所选账号中适用的那部分（按钮显示数量）；与账号现值相同的字段不发送，没有变化的账号不发请求；类型固定了「自动禁用」的账号跳过该项；删除时「保留资源」只对声明了保留天数的类型生效。
 
 **UI 3.16 插件权限范围（0.1.290）。** 新导出 `useScrollClip(scroller, content): Ref<boolean>`：`scroller` 是 `overflow-x: auto` 的容器、`content` 是其中的表格（都是 `Ref<HTMLElement | undefined>`），内容被裁到右侧之外时为 `true`（随尺寸变化与滚动更新，挂载前为 `false`），用来在可横向滚动的表格右缘画渐隐或“还有列”的提示；核心的 `STable` 与权限矩阵用的就是它（`web/packages/ui/README.md`“插件权限的范围（UI SDK 3.16）”，`ui-contract.spec.ts` 锁定导出）。用到它的插件声明 `hostUICompat: "^3.16"`。
 
@@ -5655,7 +5655,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ## 83. 上游只接受流式的账号类型 `streamOnly`、同平台 chat → Responses 转换（2026-11-08，codex 插件需要，设计见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 3、4 节）
 
-起因：ChatGPT 账号的两种上游（`chatgpt.com/backend-api/codex/responses`、Sign in with ChatGPT 的 `api.openai.com/v1/responses`）只接受 `stream:true`。核心此前按客户端的 `stream` 原样转发，非流式客户端（包括被转换成该协议的非流式请求）一律被上游拒绝。本节让账号类型声明这一事实，由核心在上游流式、对客户端非流式之间转换。只影响声明了 `streamOnly` 的账号类型，其他插件行为不变。codex 账号类型只声明 openai 的 `responses`、`responses_websocket` 端点，`/v1/chat/completions` 由核心转换成 Responses 服务，所以本节同时新增 `openai.chat → openai.responses` 转换器（83.2，2026-11-08 起为宽松转换）和同平台转换的调度规则（83.3），以及两者共用的 hostCompat 下限检查（83.4）。
+起因：ChatGPT 账号的两种上游（`chatgpt.com/backend-api/codex/responses`、Sign in with ChatGPT 的 `api.openai.com/v1/responses`）只接受 `stream:true`。核心此前按客户端的 `stream` 原样转发，非流式客户端（包括被转换成该协议的非流式请求）一律被上游拒绝。本节让账号类型声明这一事实，由核心在上游流式、对客户端非流式之间转换。只影响声明了 `streamOnly` 的账号类型，其他插件行为不变。codex 账号类型只声明 openai 的 `responses`、`responses_websocket` 端点，`/v1/chat/completions` 由核心转换成 Responses 服务，所以本节同时新增 `openai.chat → openai.responses` 转换器（83.2，2026-11-08 起为宽松转换）和经转换协议的调度规则（83.3，2026-12-04 改写：由账号开放），以及两者共用的 hostCompat 下限检查（83.4）。
 
 ### 83.1 `streamOnly`
 
@@ -5846,7 +5846,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 - 密钥与基础地址的规则见 §127（2026-11-20 起；此前保存时就去掉类型声明的路径后缀，密钥按各类型的格式检查）：`api_key` 只要求是非空字符串；基础地址经 `apikey.NormalizeBaseURL` 规范化后**按填写的保存**（去首尾空白、scheme 转小写、路径保留转义形式并去掉末尾的 `/`，不去任何后缀；去掉首尾空白后仍含空白字符（`unicode.IsSpace`）、`?`、`#`、userinfo，或不是绝对 http(s) 地址的拒绝），请求时 `Spec.FromAccount` 从存值末尾至多去掉一个类型声明的版本段（`Spec.Versions`）得到根，再接上路由的完整路径。
 - 原声明式引擎的 1498 条录制样例冻结在 `sdk/pluginsdk/standard/goldentest`，用 `standard` 写的插件逐条回放一致。
 - passHeaders：账号类型 `platforms[]` 没写这个字段时用平台的，写了就用自己的（空数组表示一个也不交，`manifest.AccountPlatform.ClientHeaders`，网关、一致性套件、黄金样例回放共用）。
-- 可服务的端点 = 账号类型 `platforms[].endpoints` 覆盖到的协议加核心能转换到它们的协议（§110 起：跨平台转换到的端点要在账号上按模型开启才提供）。
+- 可服务的端点 = 账号类型 `platforms[].endpoints` 覆盖到的协议加核心能转换到它们的协议（§110 起：经转换得到的端点要在账号上开放才提供，`extra_protocols` 或 `model_protocols`）。
 
 ### 86.5 请求构造顺序
 
@@ -5894,7 +5894,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 起因：四种文本协议（`openai.chat`、`openai.responses`、`anthropic.messages`、`gemini.generate`/`gemini.stream_generate`）两两互转，原生与转换由管理员用优先级控制，转换的损失由账号或分组的策略决定能否接受。§83.2 的 chat → Responses 转换器保留（丢弃改为带类别的损失）；原来 chat/Responses → Anthropic 的严格转换改为宽松（D1）。
 
-**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。同平台转换（§83.3）默认照常，可在账号上关闭。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
+**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。**2026-12-04 修订（#25）**：不再分同平台与跨平台。账号类型没有声明的协议一律经转换、默认不开，账号要在 `extra_protocols`（额外开放协议）或 `model_protocols` 里开放才参与（§83.3、§110）；“同平台转换默认照常”的旧规则已取消。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
 
 ### 88.1 转换器与注册表（`server/internal/gateway/convert`）
 
@@ -6248,7 +6248,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 ### 92.5 分组页
 
-- 列表、编辑窗口、详情都不再显示“可服务的平台”：核心对四种文本协议互转（§88），一个分组能接哪些协议不取决于它的账号属于哪个平台。`Group.platforms` 字段照常返回，控制台只用它给分组徽章着色和算接入地址。“有账号但不支持任何已启用平台”的警告随之取消。§110 起：一个分组能接哪些协议取决于成员账号开放的协议（跨平台转换要在账号上按模型开启），分组详情的“端点”一栏按 `GET /groups/:id` 的 `served_protocols` 显示（§110.9）；列表和编辑窗口仍不显示。
+- 列表、编辑窗口、详情都不再显示“可服务的平台”：核心对四种文本协议互转（§88），一个分组能接哪些协议不取决于它的账号属于哪个平台。`Group.platforms` 字段照常返回，控制台只用它给分组徽章着色和算接入地址。“有账号但不支持任何已启用平台”的警告随之取消。§110 起：一个分组能接哪些协议取决于成员账号开放的协议（经转换的协议要在账号上开放），分组详情的“端点”一栏按 `GET /groups/:id` 的 `served_protocols` 显示（§110.9）；列表和编辑窗口仍不显示。
 - 编辑窗口（2026-11-23 起，用户要求；`STabbedForm`，§23.6）有“基本信息”“模型名单”“价格”“用户分组倍率”“高级”五个标签页，各页的草稿点“新建 / 保存”时随 POST/PATCH `/groups` 一次提交（§97.6）。没有“账号”标签页：账号属于哪些账号分组在账号编辑里设（`group_ids`）。“价格”页是基本倍率和模型表（原价、模型价格、模型倍率、实付），实付按表单里的基本倍率和模型倍率算。“用户分组倍率”页只列有授权、有倍率或刚添加的用户分组和专享用户，每行下可展开设它在本账号分组的模型倍率（与用户分组编辑的“账号分组倍率”是同一份设置，97.7）。新建账号分组还没有账号，不提供任何模型：价格表起初是空的，可以先“添加模型”定价，与保存后 `GET /groups/:id/model-prices` 的结果一致（没有账号的账号分组只列有模型价格或模型倍率的模型）；“模型名单”页也没有可选的账号模型。没有 `group:manage` 时从列表的模型价格打开的只读窗口只显示价格表，没有标签页。
 - 没有账号的分组在“账号数”前显示警告图标（`ProblemIcon`，`data-testid="group-no-accounts"`），列表、手机卡片和详情都有。
 - 接入地址（`views/platforms/PlatformEndpointsPreview.vue`：分组详情、密钥页的手动配置说明、密钥编辑窗口里的分组说明）一律包含经协议转换可达的端点（`views/platforms/convertedEndpoints.ts`）：分组自己的平台里只要有一个文本协议端点（`anthropic.messages`、`openai.chat`、`openai.responses`、`gemini.generate`、`gemini.stream_generate`），就额外列出其它平台上这些协议以及两个 count_tokens 的端点，标“经协议转换”；embeddings、视频等不可转换的端点只列在自己平台下。这是按平台级端点做的近似，不看各账号类型声明的端点子集；这张协议清单与 `server/internal/convert` 的内置转换对一致，新增转换对时两处一起改。密钥编辑窗口里的分组说明（`KeyGroupDetails.vue`）是个小框：每个平台最多列 3 个端点，转换端点收在“经协议转换还可调用：<平台名>”的展开项里（`fold`），默认收起；另两处直接列出。
@@ -8648,7 +8648,7 @@ ALTER TABLE usage_logs
 | sub2api `apikey` | `openai`、`anthropic`、`gemini`：全部 |
 | typesafe `apikey` | `typesafe`：`systemone` |
 
-- **同协议原样转发**，不做协议转换（跨平台转换按 §110 默认关闭）：请求体不改，OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`。每个协议用自己官方的鉴权头（路由级 `Auth`，§112.13）：OpenAI 系与 TypeSafe `Authorization: Bearer`，Anthropic `x-api-key`（没带 `anthropic-version` 时补默认值），Gemini 只用 `x-goog-api-key`。
+- **同协议原样转发**，不做协议转换（类型没有声明的协议由核心转换，按 §110 默认不开）：请求体不改，OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`。每个协议用自己官方的鉴权头（路由级 `Auth`，§112.13）：OpenAI 系与 TypeSafe `Authorization: Bearer`，Anthropic `x-api-key`（没带 `anthropic-version` 时补默认值），Gemini 只用 `x-goog-api-key`。
 - 新建账号 `protocols` 为 `null`，上表的协议全部开放；上游 Key 只开通了部分协议时由运营方在协议绑定里收窄（§110.4）。上游不支持某协议时按该协议预设的失败分类（D20）：400 / 404 原样返回、5xx 换号并冷却、401 / 403 停用账号。
 - 能力：newapi、sub2api 是 `platform.adapter.v1`、`platform.websocket.v1`；typesafe 只有 `platform.adapter.v1`。
 
@@ -10230,7 +10230,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 - 审查有新增的高风险项时（判断同核心的 `newHighRisks`，§148.4），`--approve` 要同时带 `--ack-answer-risk`，否则在调用 `upload` 之前报错。带了以后由核心校验 `plugin:grant:high`：403 `answer_risk_forbidden` 原样打印，连同 `details.permission` 和 `details.risks`。
 - `--replace-converter <protocol>:inbound`（可重复）对应 `converter_choices["<protocol>/inbound"] = "replace"`；只有入站侧可以替换，别的写法在调用核心之前报错。不带时全部保留现有。
 - `--confirm-builtin` 对应 `confirm_builtin: true`，替换内置协议的转换器时需要；不带时核心保留内置的并在响应 `warnings` 里给 `builtin_replace_unconfirmed`，工具原样打印。单独给 `--confirm-builtin`（没有 `--replace-converter`）报错。
-- `--grant`、`--ack-answer-risk` 只说明“怎么批准”，不带 `--approve` 时报错（`<参数> says how to approve the install; without --approve nothing is installed`），在调用核心之前；否则只审查的一次运行会让人以为权限已授出、风险已确认。
+- `--grant`、`--ack-answer-risk` 只说明“怎么批准”，不带 `--approve` 时报错（`<参数> says how to approve the install; without --approve nothing is installed`，两个都给时两个都列出），在调用核心之前；否则只审查的一次运行会让人以为权限已授出、风险已确认。
 - 二次验证（§80.2）：带 `consent` 的上传要 `plugin.grant` 的 proof。收到 403 `verification_required` 时，工具用 `--verify-code`（`method: "totp"`）或环境变量 `SUB2API_PASSWORD`（`method: "password"`，只在用户没有强因素时可用）调 `POST /me/verify`，带 `X-Verify-Proof` 重发一次；两者都没给时报错并说明。
 - 核心的错误原样给出：`code: message`，有 `details.permission`、`details.risks`、`details.host_permissions`、`details.fields` 时各占一行（`permission: …`、`risks: …`、`host_permissions: …`、`字段: 说明`）。授出宿主权限缺少对应的 `plugin:grant:*` 时核心回 403 `permission_denied`，`details` 是 `{permission, host_permissions}`：缺的控制台权限，和要靠它授出的宿主权限。
 

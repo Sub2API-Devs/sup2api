@@ -1,21 +1,21 @@
 # 云厂商账号怎么填：Azure OpenAI、Vertex AI、AWS Bedrock，以及 OpenAI 的组织 / 项目
 
-> 状态：2026-11-17 按分支 `feat/cloud-providers` 的代码写成，2026-11-18 按转发 V2（CONTRACTS §112）改写，**未发布**。三家都没有用真实云账号验证过，只对官方文档、黄金样例和模拟上游测试过；没验证的事项见 [DESIGN-2026-11-17-CLOUD-PROVIDERS.md](DESIGN-2026-11-17-CLOUD-PROVIDERS.md) 第 12 节。
+> 状态：2026-11-17 按分支 `feat/cloud-providers` 的代码写成，2026-11-18 按转发 V2（CONTRACTS §112）改写，2026-12-04 按插件协议 3 和账号的“额外开放协议”（讨论串 #25，CONTRACTS §110、§152）更新，**未发布**。三家都没有用真实云账号验证过，只对官方文档、黄金样例和模拟上游测试过；没验证的事项见 [DESIGN-2026-11-17-CLOUD-PROVIDERS.md](DESIGN-2026-11-17-CLOUD-PROVIDERS.md) 第 12 节。
 > 给管理员看的填表说明。设计、与设计的差异见上面的设计文档（第 16 节），契约见 CONTRACTS §109。
 
 ## 1. 总览
 
 | 上游 | 插件（键） | 版本 | 最低核心版本 | 服务的平台 | 来源 |
 |---|---|---|---|---|---|
-| OpenAI 组织 / 项目 | `openai` | 0.5.0 | 0.1.304 | openai | 内置 |
-| Azure OpenAI | `azure_openai` | 0.1.0 | 0.1.304 | openai | 市场，自己安装 |
-| Vertex AI（Gemini） | `vertex` | 0.1.0 | 0.1.304 | gemini | 市场，自己安装 |
-| AWS Bedrock | `bedrock` | 0.1.0 | 0.1.304 | anthropic | 市场，自己安装 |
+| OpenAI 组织 / 项目 | `openai` | 0.6.0 | 0.2.0 | openai | 内置 |
+| Azure OpenAI | `azure_openai` | 0.2.0 | 0.2.0 | openai | 市场，自己安装 |
+| Vertex AI（Gemini） | `vertex` | 0.2.0 | 0.2.0 | gemini | 市场，自己安装 |
+| AWS Bedrock | `bedrock` | 0.2.0 | 0.2.0 | anthropic | 市场，自己安装 |
 
-四个插件都是转发 V2 的代码插件（`hostCompat` `>=0.1.304 <0.2.0`），要和核心、其余第一方插件一起升级；按旧插件协议构建的包装不上新核心（CONTRACTS §112.10）。
+四个插件都是插件协议 3 的代码插件（`hostCompat` `>=0.2.0 <0.3.0`），要和核心、其余第一方插件一起升级；按旧插件协议构建的包装不上新核心（CONTRACTS §112.10）。
 
 - 三个新插件装好并启用后，在“新建账号”里各显示为一项，进去后用“鉴权方式”切换具体的账号类型。
-- 客户端用别的平台的协议访问时由核心转换（CONVERT-MATRIX），但带账号协议绑定（CONTRACTS §110）的核心上，**跨平台转换默认关闭**：要在账号编辑页“协议与模型 › 模型的协议限定”里为模型勾上对应的协议，否则这类请求返回 404。同一平台内的转换（如 Azure 经典类型把 `/v1/responses` 转成 chat）不用开。
+- 客户端用别的平台的协议访问时由核心转换（CONVERT-MATRIX），但**账号类型没有声明的协议默认不开**（CONTRACTS §110），不分是否同一平台：要在账号编辑页“协议与模型 › 额外开放协议”里勾上对应的协议（只想对个别模型开，用“模型的协议限定”），否则这类请求返回 404。例如 Azure 经典类型只声明了 chat，要接 `/v1/responses` 也得勾上。
 - 价格不随插件带来，按客户端请求的模型名在核心的模型价格里配置。
 - “模型映射”在三家都很重要：账号的模型映射把**客户端请求的模型名**（键）换成**发给上游的名字**（值），第 3–5 节分别说明值该填什么。
 
@@ -36,7 +36,7 @@
 
 ## 3. Azure OpenAI
 
-需要核心 0.1.304 或更高（插件的 `hostCompat` 是 `>=0.1.304 <0.2.0`）。
+需要核心 0.2.0 或更高（插件的 `hostCompat` 是 `>=0.2.0 <0.3.0`）。
 
 ### 3.1 选哪种类型
 
@@ -45,7 +45,7 @@
 | v1 接口（默认） | `azure_v1` | `<资源地址>/openai/v1/chat/completions`、`/responses`、`/embeddings` | Chat Completions、Responses、Embeddings | 资源支持 v1 接口时优先选它 |
 | 按部署（经典） | `azure_deployment` | `<资源地址>/openai/deployments/<部署名>/chat/completions?api-version=…`、`/embeddings?api-version=…` | Chat Completions、Embeddings | 只能用带 `api-version` 的旧接口时 |
 
-经典类型**没有 Responses 接口**：客户端发来的 `/v1/responses` 请求由核心转换成 Chat Completions 再发，Responses 独有的能力（内置工具、服务端会话状态等）用不了。两种类型都不支持 Responses 的 WebSocket 模式。
+经典类型**没有 Responses 接口**：账号在“额外开放协议”里勾上 Responses 后（新建账号时按插件建议预先勾上，可以去掉），客户端发来的 `/v1/responses` 请求由核心转换成 Chat Completions 再发，没勾就返回 404；Responses 独有的能力（内置工具、服务端会话状态等）用不了。两种类型都不支持 Responses 的 WebSocket 模式。
 
 ### 3.2 表单字段
 
@@ -155,14 +155,15 @@ Vertex 上的 Gemini 模型名和 Gemini Developer API 相同（例如 `gemini-2
 
 需要核心 0.2.0 或更高（插件的 `hostCompat` 是 `>=0.2.0 <0.3.0`）。SigV4 签名由插件自己做；回答也由插件负责（清单 `answer: "plugin"`）：流式回答的二进制事件流（AWS event stream）由插件解成 Anthropic SSE 后交回核心，核心不解帧，用量从插件交回的回答里按 anthropic 的规则读取。
 
-只服务 anthropic 平台，只有一条路：
+只服务 anthropic 平台，客户端接口只有 `/v1/messages`；插件按最终发给 Bedrock 的模型 ID 选上游接口（CONTRACTS §152）：
 
 | 平台 | 客户端接口 | Bedrock 上的接口 |
 |---|---|---|
-| anthropic | `/v1/messages` | InvokeModel（`/model/<模型 ID>/invoke`），流式是 InvokeModelWithResponseStream |
+| anthropic | `/v1/messages` | Claude（模型 ID 含 `anthropic.`）和所有 ARN：InvokeModel（`/model/<模型 ID>/invoke`），流式是 InvokeModelWithResponseStream |
+| anthropic | `/v1/messages` | 其余模型（Nova、Mistral 等）：Converse（`/model/<模型 ID>/converse`），流式是 `/converse-stream`；插件把 Messages 请求改写成 Converse 请求，回答改写回 Messages |
 
-- **没有 OpenAI 兼容的路由**：Bedrock 自己的 OpenAI 兼容接口（`/openai/v1`）没有接。客户端用 OpenAI 协议（`/v1/chat/completions`、`/v1/responses`）访问时，核心先把请求转换成 Messages 请求，再走上面这条 InvokeModel 路。这是跨平台转换：带账号协议绑定（CONTRACTS §110）的核心上默认关闭，要在 Bedrock 账号上为模型勾上 Chat Completions / Responses 才提供。
-- **这一版只支持 Claude**，Bedrock 上 Claude 以外的模型不支持。
+- **没有 OpenAI 兼容的路由**：Bedrock 自己的 OpenAI 兼容接口（`/openai/v1`）没有接。客户端用 OpenAI 协议（`/v1/chat/completions`、`/v1/responses`）访问时，核心先把请求转换成 Messages 请求，再走上面的路。这些协议账号类型没有声明，默认不开（CONTRACTS §110）：要在 Bedrock 账号的“额外开放协议”里勾上 Chat Completions / Responses 才提供。
+- **默认的模型列表和映射只有 Claude**。其他模型走 Converse，要管理员自己在账号的模型列表和映射里添加（如 `nova-pro` → `amazon.nova-pro-v1:0`），并先按对外模型名配价格。Converse 一支的限制：不抓取 URL 形式的图片和文档（返回 400）、不支持 Anthropic 的服务端工具、只有 Nova 2 支持推理档位、只有 Nova 支持缓存标记（CONTRACTS §152.2）；没有用真实 AWS 账号验证过。
 
 ### 5.1 选哪种类型
 
@@ -264,7 +265,7 @@ IAM 权限：Access Key、临时凭证对应的身份要能调用 `bedrock:Invok
   | 其他 400（如 `ValidationException`）、404、424 | 原样回给客户端 |
   | 流式响应中途的异常 | 客户端收到 `error` 事件，记为上游流错误 |
 
-- 不支持：Bedrock 的 OpenAI 兼容接口（`/openai/v1`）、Claude 以外的模型、Converse 接口、自定义端点（VPC 端点）、中国区和隔离分区、AssumeRole 自动续期、从上游拉模型列表。
+- 不支持：Bedrock 的 OpenAI 兼容接口（`/openai/v1`）、自定义端点（VPC 端点）、中国区和隔离分区、AssumeRole 自动续期、从上游拉模型列表。
 
 ## 6. 还没验证的事（上线前必读）
 

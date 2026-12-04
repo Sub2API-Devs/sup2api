@@ -63,7 +63,11 @@ func approvalOnly(approve bool, given ...string) error {
 	if approve || len(given) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s says how to approve the install; without --approve nothing is installed", given[0])
+	verb := "says"
+	if len(given) > 1 {
+		verb = "say"
+	}
+	return fmt.Errorf("%s %s how to approve the install; without --approve nothing is installed", strings.Join(given, " and "), verb)
 }
 
 // packageReview is what install reads of the core's review of a package.
