@@ -81,6 +81,12 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 		// request falls back to the estimate like any other hang-up.
 		c.drained = u.StreamError == ""
 		err = errClientGone
+	case err == nil && u.StreamError != "" && ctx.Err() != nil:
+		// The client left and nobody read on: the exchange was cut for it.
+		// A plugin writing the answer ends such a stream with the
+		// protocol's error event, where an upstream's ends in a read error;
+		// either way it ended for the client.
+		err = errClientGone
 	}
 	c.rec.Tokens = u.Tokens()
 	c.recordSegments(ctx, u)

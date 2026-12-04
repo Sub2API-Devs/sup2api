@@ -95,22 +95,26 @@ func (s *Service) Reconcile(ctx context.Context) ([]Change, error) {
 // ReconcileTask is the cluster task that runs Reconcile.
 const ReconcileTask = "core.converters.reconcile"
 
-// ReconcileTaskSpec runs Reconcile every minute on one node: what catches
-// a change of a plugin no node heard of on the bus.
+// ReconcileTaskSpec runs Reconcile and ApplyPending every minute on one
+// node: what catches a change of a plugin no node heard of on the bus.
 func (s *Service) ReconcileTaskSpec() core.TaskSpec {
 	return core.TaskSpec{
 		Name:  ReconcileTask,
-		Title: core.LocalizedText{"en": "Revert converter choices", "zh": "回退失效的转换器选择"},
+		Title: core.LocalizedText{"en": "Reconcile converter choices", "zh": "同步转换器选择"},
 		Description: core.LocalizedText{
-			"en": "Hands a protocol's inbound side back to its owner when the plugin chosen to convert it was uninstalled, disabled, or no longer declares the converter.",
-			"zh": "被选中的转换器插件已卸载、停用或不再提供该转换器时，把协议的入站转换交还给协议的所有者。",
+			"en": "Hands a protocol's inbound side back to its owner when the plugin chosen to convert it was uninstalled, disabled, or no longer declares the converter, and applies the converter choices made while installing a plugin once it runs.",
+			"zh": "被选中的转换器插件已卸载、停用或不再提供该转换器时，把协议的入站转换交还给协议的所有者；插件启用成功后，写入安装时选定的转换器。",
 		},
 		Scope:   core.TaskCluster,
 		Every:   time.Minute,
 		Timeout: time.Minute,
 		Handler: func(ctx context.Context, _ core.TaskRun) (core.TaskResult, error) {
-			changes, err := s.Reconcile(ctx)
-			return core.TaskResult{Count: len(changes)}, err
+			reverted, err := s.Reconcile(ctx)
+			if err != nil {
+				return core.TaskResult{}, err
+			}
+			chosen, err := s.ApplyPending(ctx)
+			return core.TaskResult{Count: len(reverted) + len(chosen)}, err
 		},
 	}
 }
@@ -145,6 +149,9 @@ func (s *Service) Start(ctx context.Context) {
 func (s *Service) sync(ctx context.Context) {
 	if _, err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "converters: reconcile the choices", "err", err)
+	}
+	if _, err := s.ApplyPending(ctx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "converters: apply the choices of installs", "err", err)
 	}
 	if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "converters: read the choices", "err", err)

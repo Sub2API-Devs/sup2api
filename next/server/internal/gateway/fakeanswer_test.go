@@ -137,8 +137,14 @@ func (p *answering) ExecuteStream(ctx context.Context, in *pluginv1.ExecuteReque
 	go func() {
 		defer close(s.done)
 		s.err = p.serve(ctx, cancel, in, s)
+		// A call that sent its last frame ran to its end, whatever the host
+		// did with the context once it had the frame.
+		var end error
+		if s.err != nil {
+			end = ctx.Err()
+		}
 		p.mu.Lock()
-		p.ends = append(p.ends, ctx.Err())
+		p.ends = append(p.ends, end)
 		p.mu.Unlock()
 	}()
 	drive(s)

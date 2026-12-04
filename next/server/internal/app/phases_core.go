@@ -210,6 +210,8 @@ func (b *boot) buildAccounts() error {
 		// A test warns about a model without a price (CONTRACTS §122.5).
 		Priced: b.bill,
 	})
+	// The protocols page counts the accounts a converter serves.
+	b.convChoices.UseAccounts(b.acc)
 	// The group page lists the protocols the accounts of a group serve.
 	b.grp.Protocols = b.acc
 	// Price sync sources (upstream API keys encrypted) and GET /key/prices for
