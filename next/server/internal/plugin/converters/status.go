@@ -71,39 +71,9 @@ func (d declared) unit(p pluginRow) convert.Unit {
 // as the core's; the converters of plugins that do not run are candidates
 // with the reason ReasonDisabled.
 func (s *Service) Status(ctx context.Context) ([]convert.SideStatus, error) {
-	return s.statusWith(ctx, nil)
-}
-
-// statusWith is Status as it would be with the plugin extra, which
-// replaces the stored plugin of its key: what installing or upgrading to a
-// version would give.
-func (s *Service) statusWith(ctx context.Context, extra *pluginRow) ([]convert.SideStatus, error) {
-	var rows []pluginRow
-	db := store.G(ctx, s.d.DB.Gorm)
-	if err := providerPlugins(db).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	if extra != nil {
-		rows = slices.DeleteFunc(rows, func(p pluginRow) bool { return p.Key == extra.Key })
-		rows = append(rows, *extra)
-	}
-	choices, err := s.List(ctx)
+	sel, off, err := s.selection(ctx, nil)
 	if err != nil {
 		return nil, err
-	}
-	sel := convert.Selection{Units: convert.Builtin(), Owner: s.owner(extra)}
-	for _, c := range choices {
-		sel.Choices = append(sel.Choices, c.Choice)
-	}
-	var off []convert.Candidate
-	for _, p := range rows {
-		for _, d := range p.declaredConverters() {
-			if p.live() {
-				sel.Units = append(sel.Units, d.unit(p))
-				continue
-			}
-			off = append(off, d.candidates(p)...)
-		}
 	}
 	_, sides := convert.Select(sel)
 	for _, lp := range convert.LegacyPairs() {
@@ -122,6 +92,36 @@ func (s *Service) statusWith(ctx context.Context, extra *pluginRow) ([]convert.S
 		return cmp.Or(cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Side, b.Side))
 	})
 	return sides, nil
+}
+
+// selection reads what convert.Select decides from: the core's units and
+// those the running plugins declare, the stored choices and the owners of
+// the current generation. off are the sides of the plugins that do not
+// run. extra, a plugin about to be installed, owns the protocols of its
+// platforms.
+func (s *Service) selection(ctx context.Context, extra *pluginRow) (sel convert.Selection, off []convert.Candidate, err error) {
+	var rows []pluginRow
+	if err := providerPlugins(store.G(ctx, s.d.DB.Gorm)).Find(&rows).Error; err != nil {
+		return sel, nil, err
+	}
+	choices, err := s.List(ctx)
+	if err != nil {
+		return sel, nil, err
+	}
+	sel = convert.Selection{Units: convert.Builtin(), Owner: s.owner(extra)}
+	for _, c := range choices {
+		sel.Choices = append(sel.Choices, c.Choice)
+	}
+	for _, p := range rows {
+		for _, d := range p.declaredConverters() {
+			if p.live() {
+				sel.Units = append(sel.Units, d.unit(p))
+				continue
+			}
+			off = append(off, d.candidates(p)...)
+		}
+	}
+	return sel, off, nil
 }
 
 // candidates are the sides d declares for a plugin that does not run.

@@ -19,6 +19,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/blobs"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -84,6 +85,10 @@ type Deps struct {
 	// Store tells whether the official store lists a publisher id, which a
 	// local publisher may not take; nil when there is no store.
 	Store StorePublishers
+	// Converters reviews the converters a version declares and keeps the
+	// administrator's answers for when it runs (design #25 §H.4); nil
+	// reviews none.
+	Converters *converters.Service
 }
 
 // Options are host facts.

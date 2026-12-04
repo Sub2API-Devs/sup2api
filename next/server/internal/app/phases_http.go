@@ -43,7 +43,9 @@ func (b *boot) registerRoutes(r *httpapi.Router) {
 	api.New(api.Deps{
 		DB: b.db, Install: b.inst, Market: b.mkt, Rollout: b.ctl, Nodes: b.cl.Registry, Registry: b.reg,
 		Authz: b.az, Cipher: b.cipher, Bus: b.cl.Bus, Jobs: b.jobs, HookStats: b.gw, Plugins: cfg.Plugins,
+		Converters: b.convChoices,
 	}).RegisterRoutes(r)
+	b.convChoices.RegisterRoutes(r)
 	writes := b.startPluginWrites()
 	pr := routes.New(b.reg, b.idm, b.az, routes.WithHealth(b.cl.Registry), routes.WithVersionAssets(b.pkgs), routes.WithAudit(writes),
 		routes.WithAccountAccess(b.acc))

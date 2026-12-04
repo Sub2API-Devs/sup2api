@@ -32,7 +32,20 @@ func (s *Service) StoreChoices(ctx context.Context, q *gorm.DB, plugin, version 
 		Updates(map[string]any{"converter_choices": c.stored(), "confirm_builtin": c.ConfirmBuiltin, "converter_choices_by": actor}).Error
 }
 
-// pendingRow is a version that runs with answers waiting.
+// StoredChoices reads the answers waiting on version of plugin; empty
+// when none wait.
+func (s *Service) StoredChoices(ctx context.Context, plugin, version string) (Choices, error) {
+	var r pendingRow
+	err := store.G(ctx, s.d.DB.Gorm).Model(&model.PluginVersion{}).
+		Select("plugin_key, version, converter_choices, confirm_builtin, converter_choices_by").
+		Where("plugin_key = ? AND version = ?", plugin, version).Take(&r).Error
+	if err != nil && !store.IsNoRows(err) {
+		return Choices{}, err
+	}
+	return r.answers(), nil
+}
+
+// pendingRow is a version with the answers waiting on it.
 type pendingRow struct {
 	PluginKey      string          `gorm:"column:plugin_key"`
 	Version        string          `gorm:"column:version"`
@@ -44,7 +57,9 @@ type pendingRow struct {
 // answers decodes the row's Choices.
 func (r pendingRow) answers() Choices {
 	c := Choices{ConfirmBuiltin: r.ConfirmBuiltin}
-	_ = json.Unmarshal(r.Choices, &c.ConverterChoices)
+	if len(r.Choices) > 0 {
+		_ = json.Unmarshal(r.Choices, &c.ConverterChoices)
+	}
 	return c
 }
 
