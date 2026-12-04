@@ -350,11 +350,12 @@ type providerRow struct {
 }
 
 // providerOf reads the providerRow of plugin key at version; "" is the
-// version in use, the one being rolled out before the active one.
+// version in use as the protocols page shows it (providerPlugins): the
+// active one, else the one being rolled out.
 func providerOf(db *gorm.DB, key, version string) *gorm.DB {
 	return db.Table("plugins AS p").
 		Select("p.status, v.manifest -> 'converters' AS converters").
-		Joins("LEFT JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = COALESCE(NULLIF(?, ''), p.desired_version, p.active_version)", version).
+		Joins("LEFT JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = COALESCE(NULLIF(?, ''), p.active_version, p.desired_version)", version).
 		Where("p.key = ?", key)
 }
 
