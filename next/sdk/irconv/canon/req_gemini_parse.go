@@ -248,8 +248,8 @@ func (p *geminiParser) part(o jobject, path string, turn, index int, model bool)
 	return Part{}, false, nil
 }
 
-// inlineData reads inline media: an image, or a PDF or text file, as a
-// data URL. Audio and video have no counterpart the targets write.
+// inlineData reads inline media: an image, or a PDF, text or audio file,
+// as a data URL. Video has no counterpart the targets write.
 func (p *geminiParser) inlineData(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "inlineData")
 	bp := path + ".inlineData"
@@ -271,7 +271,7 @@ func (p *geminiParser) inlineData(o jobject, path string) (Part, bool, error) {
 	switch {
 	case strings.HasPrefix(mt, "image/"):
 		return Part{Kind: PartImage, Path: path, URL: url}, true, nil
-	case mt == "application/pdf" || strings.HasPrefix(mt, "text/"):
+	case mt == "application/pdf" || strings.HasPrefix(mt, "text/") || strings.HasPrefix(mt, "audio/"):
 		return Part{Kind: PartFile, Path: path, Data: url}, true, nil
 	}
 	p.l.add(LossOther, path)

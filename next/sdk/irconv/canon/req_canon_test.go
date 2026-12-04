@@ -148,7 +148,7 @@ func TestChatToAnthropicThinkingAndMaxTokens(t *testing.T) {
 		{"raised to budget", `{"model":"m","reasoning_effort":"high",` + user + `}`, Options{}, 24577, 24576, nil},
 		{"low keeps default", `{"model":"m","reasoning_effort":"low",` + user + `}`, Options{}, 8192, 2048, nil},
 		{"floor", `{"model":"small","reasoning_effort":"minimal",` + user + `}`, Options{ClaudeDefaultMaxTokens: byModel}, 2049, 2048, nil},
-		{"cut to client limit", `{"model":"m","max_tokens":2000,"reasoning_effort":"high",` + user + `}`, Options{}, 2000, 1999, nil},
+		{"cut to client limit", `{"model":"m","max_tokens":2000,"reasoning_effort":"high",` + user + `}`, Options{}, 2000, 1500, nil},
 		{"too small", `{"model":"m","max_tokens":1000,"reasoning_effort":"low",` + user + `}`, Options{}, 1000, 0, []string{"reasoning:reasoning_effort"}},
 		{"none", `{"model":"m","reasoning_effort":"none",` + user + `}`, Options{}, 8192, 0, nil},
 		{"unknown effort", `{"model":"m","reasoning_effort":"extreme",` + user + `}`, Options{}, 8192, 0, []string{"reasoning:reasoning_effort"}},

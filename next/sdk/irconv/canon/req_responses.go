@@ -661,9 +661,9 @@ func (b *responsesBuilder) callOutput(p Part) {
 // is output_text.
 func (b *responsesBuilder) part(p Part, assistant bool) jobject {
 	media := p.Kind == PartImage || p.Kind == PartFile
-	if media && assistant || p.Kind == PartImage && !openAIImage(p.URL) {
-		// An assistant message holds output text and refusals only, and
-		// OpenAI takes four image types.
+	if media && assistant || p.Kind == PartImage && !openAIImage(p.URL) || audioFile(p) {
+		// An assistant message holds output text and refusals only,
+		// OpenAI takes four image types, and Responses takes no audio.
 		b.l.add(partLossCategory(p), p.Path)
 		return nil
 	}
