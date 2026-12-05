@@ -52,6 +52,9 @@ type wsLimits struct {
 	auth        time.Duration // re-authenticating the key before a turn
 	drainGrace  time.Duration // a turn in progress when draining starts
 	drainPoll   time.Duration
+	// held, for tests, is called when the session holds a message for the
+	// turn after a bridged one (see run), with the session's present.
+	held func(present context.Context)
 }
 
 func defaultWSLimits() wsLimits {
@@ -275,6 +278,9 @@ func (s *wsSession) run(ctx context.Context) {
 				// at once; the turn is still being recorded. The message
 				// waits for it (held), as it would on a native turn.
 				held = &m
+				if s.g.ws.held != nil {
+					s.g.ws.held(s.present)
+				}
 				continue
 			}
 			if !startTurn(m) {
@@ -315,6 +321,12 @@ func (s *wsSession) run(ctx context.Context) {
 			}
 			if m := held; m != nil {
 				held = nil
+				// A client gone while the message waited (its reader
+				// ended present) gets no turn: it would only be recorded
+				// as canceled.
+				if s.present.Err() != nil {
+					return
+				}
 				if !startTurn(*m) {
 					return
 				}
