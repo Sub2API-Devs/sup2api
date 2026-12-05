@@ -122,15 +122,17 @@ jobs:
       - name: e2e (compile only, never run)
         run: sh .github/next-ci/next-check-module.sh --no-test next/e2e
       # The E2E runner (deploy/e2e/compose.yml) compiles next/e2e with
-      # GOWORK=off and -mod=readonly: its own go.mod/go.sum must be complete
-      # without the workspace, or every test plugin package fails setup
-      # (missing go.sum entries) on the Docker host only.
-      - name: e2e as the runner builds it (GOWORK=off)
-        working-directory: next/e2e
+      # GOWORK=off and -mod=readonly, and the tests build plugins/guard there
+      # the same way (publishers.go buildGuardBinary): both go.mod/go.sum must
+      # be complete without the workspace, or the test plugin packages fail
+      # setup and every derived-guard case fails, on the Docker host only.
+      - name: e2e and guard as the runner builds them (GOWORK=off)
         env:
           GOWORK: "off"
           GOFLAGS: -buildvcs=false -mod=readonly
-        run: go vet ./...
+        run: |
+          (cd next/e2e && go vet ./...)
+          (cd next/plugins/guard && go build ./...)
       - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
 
