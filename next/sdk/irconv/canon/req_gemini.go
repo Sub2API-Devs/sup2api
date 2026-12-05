@@ -13,8 +13,8 @@ import (
 
 // The request side of the conversions to Gemini generateContent
 // (CONVERT-MATRIX §9, §9.9): OpenAI chat and responses clients through
-// Request. gemini.generate and gemini.stream_generate take the same body;
-// the endpoint decides streaming and the body carries no model.
+// Request. Both endpoints of gemini.generate take the same body; the
+// endpoint decides streaming (EndpointStream), the body carries no model.
 
 // thoughtSignatureBypass is the thoughtSignature Google documents for
 // model turns Gemini did not produce, on both the Gemini API and Vertex AI

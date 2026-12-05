@@ -1,3 +1,5 @@
 {
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
   "note": "P3b, hand-written converter -> IR: the hand-written converter rejected this; the IR leaves it out as a loss (CONVERT-MATRIX §2.2) and the account's loss policy decides."
 }

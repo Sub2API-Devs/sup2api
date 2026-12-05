@@ -132,7 +132,7 @@ func taskRequests() []*canon.Request {
 			}},
 		{Platform: canon.PlatformAnthropic, Protocol: "anthropic.count_tokens", Model: "claude-sonnet-4-5", Task: canon.TaskCount,
 			Msgs: []canon.Message{{Role: canon.RoleUser, Path: "messages[0]", Parts: []canon.Part{{Kind: canon.PartText, Path: "messages[0].content", Text: "hi"}}}}},
-		{Platform: canon.PlatformOpenAI, Protocol: "openai.images_edit", Model: "gpt-image-1",
+		{Platform: canon.PlatformOpenAI, Protocol: "openai.images", Model: "gpt-image-1",
 			Output: &canon.OutputSpec{Modalities: []string{"image"}, Image: &canon.ImageSpec{N: 1, Size: "1024x1536", AspectRatio: "2:3",
 				Quality: "high", Background: "transparent", Format: "webp", Compression: 80, PartialImages: 2}},
 			Msgs: []canon.Message{{Role: canon.RoleUser, Path: "prompt", Parts: []canon.Part{

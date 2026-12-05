@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
   "options": {
     "model": "gpt-5",
     "stream": true

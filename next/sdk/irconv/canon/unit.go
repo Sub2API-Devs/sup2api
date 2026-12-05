@@ -139,6 +139,9 @@ type WriteOpen struct {
 	Ctx context.Context
 	// Stream: the client asked for an event stream, else one JSON body.
 	Stream bool
+	// EndpointID is the client endpoint the request came to: a protocol of
+	// several endpoints answers each its own way (openai.images).
+	EndpointID string
 	// Request is the client's request, as its Inbound parsed it.
 	Request *Request
 	// Signature carries the reply's signatures through the client

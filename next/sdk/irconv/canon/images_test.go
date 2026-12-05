@@ -8,7 +8,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// The image protocols to Gemini (req_images.go, req_gemini_image.go,
+// The image protocol to Gemini (req_images.go, req_gemini_image.go,
 // write_images.go).
 
 const (
@@ -58,7 +58,7 @@ func TestImagesRequestToGemini(t *testing.T) {
 }
 
 func TestImagesEditRequestToGemini(t *testing.T) {
-	j, _, lost := mustConvert(t, ProtocolImagesEdit, pGemini, `{"prompt": "make it red",
+	j, _, lost := mustConvert(t, pImagesEdit, pGemini, `{"prompt": "make it red",
 		"images": [{"image_url": "data:image/png;base64,`+imgPNG+`"}, {"file_id": "file_1"}],
 		"mask": {"image_url": "data:image/png;base64,bWFzaw=="}}`, Options{})
 	expectJSON(t, j, map[string]string{"contents.0.parts.#": "2", "contents.0.parts.0.text": "make it red",
@@ -79,7 +79,7 @@ func TestImagesRequestsThatCannotConvert(t *testing.T) {
 	} {
 		from := ProtocolImages
 		if strings.Contains(body, "images") {
-			from = ProtocolImagesEdit
+			from = pImagesEdit
 		}
 		if _, _, _, err := canonConvert(t, from, pGemini, body, Options{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", body, err, want)
@@ -117,8 +117,8 @@ func TestImagesReplyFromGemini(t *testing.T) {
 	expectLosses(t, lossStrings(lost), "other:response.candidates[0].content.parts[1]")
 
 	sse := "data: " + gemImage + "\n\n"
-	for from, name := range map[string]string{ProtocolImages: "image_generation.completed", ProtocolImagesEdit: "image_edit.completed"} {
-		out, _, err := defectReply(t, from, "gemini.stream_generate", imgReq, sse, true)
+	for from, name := range map[string]string{ProtocolImages: "image_generation.completed", pImagesEdit: "image_edit.completed"} {
+		out, _, err := defectReply(t, from, pGemini, imgReq, sse, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestImagesReplyFromGemini(t *testing.T) {
 	if err != nil || gjson.Get(out, "data.#").Int() != 0 || !gjson.Get(out, "data").IsArray() {
 		t.Fatalf("%s %v", out, err)
 	}
-	out, _, _ = defectReply(t, ProtocolImages, "gemini.stream_generate", imgReq,
+	out, _, _ = defectReply(t, ProtocolImages, pGemini, imgReq,
 		`data: {"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}`+"\n\n", true)
 	evs := parseSSE([]byte(out))
 	// The error speaks the image API's words (D28, error_body.go).
@@ -167,8 +167,8 @@ func TestImagesStreamWithoutImage(t *testing.T) {
 		"safety": {`{"candidates":[{"finishReason":"IMAGE_SAFETY"}]}`, "moderation_blocked", "IMAGE_SAFETY"},
 		"talked": {`{"candidates":[{"content":{"role":"model","parts":[{"text":"I cannot draw that."}]},"finishReason":"STOP"}]}`, "", "STOP"},
 	} {
-		for from, prefix := range map[string]string{ProtocolImages: "image_generation.", ProtocolImagesEdit: "image_edit."} {
-			p, ok := assembled(from, "gemini.stream_generate")
+		for from, prefix := range map[string]string{ProtocolImages: "image_generation.", pImagesEdit: "image_edit."} {
+			p, ok := assembled(from, pGemini)
 			if !ok {
 				t.Fatal("no pair")
 			}
@@ -211,7 +211,7 @@ func TestGeminiImageForTextClients(t *testing.T) {
 	}
 	expectLosses(t, lossStrings(lost))
 
-	out, _, err = defectReply(t, pResponses, "gemini.stream_generate", defResponsesReq, "data: "+gemImage+"\n\n", true)
+	out, _, err = defectReply(t, pResponses, pGemini, defResponsesReq, "data: "+gemImage+"\n\n", true)
 	if err != nil {
 		t.Fatal(err)
 	}

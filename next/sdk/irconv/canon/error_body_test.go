@@ -28,7 +28,7 @@ func TestErrorBody(t *testing.T) {
 			`{"error":{"message":"slow","type":"rate_limit_error"},"type":"error"}`},
 		{ProtocolGemini, UpstreamError{Type: "rate_limit_error", Message: "slow"}, 429,
 			`{"error":{"code":429,"message":"slow","status":"RESOURCE_EXHAUSTED"}}`},
-		{ProtocolGeminiStream, UpstreamError{Type: "RESOURCE_EXHAUSTED", Message: "quota"}, 429,
+		{ProtocolGemini, UpstreamError{Type: "RESOURCE_EXHAUSTED", Message: "quota"}, 429,
 			`{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}`},
 		{ProtocolGemini, UpstreamError{Status: 503, Type: "overloaded_error", Message: "busy"}, 503,
 			`{"error":{"code":503,"message":"busy","status":"UNAVAILABLE"}}`},

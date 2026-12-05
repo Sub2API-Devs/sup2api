@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "messages",
   "options": {
     "model": "x",
     "stream": false

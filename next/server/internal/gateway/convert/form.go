@@ -1,28 +1,29 @@
 package convert
 
-import "github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+import "github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 
-// A form conversion (CONTRACTS §155) serves a protocol with the protocol of
-// the same API in the other stream mode (core.FormSibling): a
-// gemini.generate request with an account type declaring only
-// gemini.stream_generate, or the other way round. The two take the same
-// body and answer the same reply, so the request goes upstream as it is and
-// the reply comes back as it is, in the upstream's form; the gateway
+// A form conversion (CONTRACTS §155, §156) serves a client endpoint with
+// its form partner (manifest.Platform.FormPartner): the endpoint of the
+// same protocol taking the same request in the other stream mode, such as
+// gemini.generate's generateContent with an account type declaring only
+// streamGenerateContent, or the other way round. The two take the same
+// body and answer the same reply, so the request goes upstream as it is
+// and the reply comes back as it is, in the upstream's form; the gateway
 // reshapes it into the client's (gateway/formfit.go: an event stream
 // collected into the whole reply, a whole reply expanded into the stream),
 // as it reshapes the answer of an upstream answering in the other form
 // (defect D27). Nothing goes through the IR and nothing is lost.
 //
-// It is not a conversion between two protocols: the core provides it,
+// It is no conversion between two protocols: the core provides it,
 // neither side's provider matters, and the type's accounts serve it as
-// they serve the upstream protocol (core.Conversion.Form), with no extra
-// protocol to open.
+// they serve the protocol (core.Conversion.Form), with no extra protocol
+// to open.
 
-// formConverter is the form conversion of one pair of siblings.
-type formConverter struct{ from, to string }
+// formConverter is the form conversion of the endpoints of one protocol.
+type formConverter struct{ protocol string }
 
-func (f formConverter) From() string { return f.from }
-func (f formConverter) To() string   { return f.to }
+func (f formConverter) From() string { return f.protocol }
+func (f formConverter) To() string   { return f.protocol }
 func (formConverter) Grade() Grade   { return GradeGood }
 
 // Prepare implements Converter: the body as it is, once it is a JSON object.
@@ -57,24 +58,20 @@ func IsForm(c Converter) bool {
 	return ok && f.Form()
 }
 
-// addFormPairs adds the form conversion of every pair of siblings whose
-// client protocol has an inbound side and whose upstream protocol has both
-// sides: the gateway reshapes the upstream's reply with them (an event
-// stream read by its outbound side and written whole by its inbound side,
-// or the other way round). A transition converter of the pair, if any,
-// stays.
-func (r *Registry) addFormPairs() {
-	for from := range r.in {
-		to := core.FormSibling(from)
-		if to == "" {
-			continue
-		}
-		k := pair{from, to}
-		_, readable := r.out[to]
-		_, writable := r.in[to]
-		if _, taken := r.pairs[k]; taken || !readable || !writable {
-			continue
-		}
-		r.pairs[k] = formConverter{from: from, to: to}
+// Form returns the form conversion serving the client endpoint of platform
+// pf with the upstream endpoint: its form partner, of a protocol whose
+// replies the registry reads and writes (the gateway reshapes the
+// upstream's reply with the protocol's two sides). ok is false for any
+// other two endpoints.
+func (r *Registry) Form(pf *manifest.Platform, client, upstream manifest.Endpoint) (Converter, bool) {
+	partner, ok := pf.FormPartner(client)
+	if !ok || partner.ID != upstream.ID || r == nil {
+		return nil, false
 	}
+	_, _, readable := r.Outbound(client.Protocol)
+	_, _, writable := r.Inbound(client.Protocol)
+	if !readable || !writable {
+		return nil, false
+	}
+	return formConverter{protocol: client.Protocol}, true
 }

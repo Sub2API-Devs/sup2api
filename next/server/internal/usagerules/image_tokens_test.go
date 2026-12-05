@@ -159,12 +159,12 @@ func TestGeminiImageModelUsage(t *testing.T) {
 	body := `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"aGk="}}]},"finishReason":"STOP"}],` + usage + `}`
 	want := core.UsageTokens{Input: 265, Output: 1335, ImageInput: 258, ImageOutput: 1290}
 	for _, e := range gem.Endpoints {
-		if e.Protocol != "gemini.generate" && e.Protocol != "gemini.stream_generate" {
+		if e.Protocol != "gemini.generate" {
 			continue
 		}
 		rules := For(manifest.AccountPlatform{Platform: gem.ID}, &e, &gem, e.Protocol)
 		u := New(rules)
-		if e.Protocol == "gemini.generate" {
+		if !e.Request.Stream {
 			u.ApplyJSON([]byte(body))
 		} else {
 			u.ApplySSE("", []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"thinking","thought":true}]}}],"usageMetadata":{"promptTokenCount":265}}`))
@@ -179,5 +179,23 @@ func TestGeminiImageModelUsage(t *testing.T) {
 		`"promptTokensDetails":[{"modality":"TEXT","tokenCount":5}],"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":2}]}}`))
 	if got := u.Tokens(); got != (core.UsageTokens{Input: 5, Output: 2}) {
 		t.Errorf("text answer: %+v", got)
+	}
+}
+
+// An account type's override of openai.images serves both its endpoints:
+// each stream's completed event is read by the rule naming it.
+func TestImagesOverrideServesBothEndpoints(t *testing.T) {
+	rule := func(event string) manifest.SSEUsageMap {
+		return manifest.SSEUsageMap{Event: event, Map: map[string]string{manifest.UsageOutputTokens: "usage.output_tokens"}}
+	}
+	ap := manifest.AccountPlatform{Usage: map[string]manifest.UsageRules{"openai.images": {
+		SSE: []manifest.SSEUsageMap{rule("image_generation.completed"), rule("image_edit.completed")}}}}
+	for id, event := range map[string]string{"images_generations": "image_generation.completed", "images_edits": "image_edit.completed"} {
+		ep := manifest.Endpoint{ID: id, Protocol: "openai.images"}
+		u := New(For(ap, &ep, nil, ep.Protocol))
+		u.ApplySSE(event, []byte(`{"usage":{"output_tokens":7}}`))
+		if u.Tokens().Output != 7 {
+			t.Errorf("%s: %+v", id, u.Tokens())
+		}
 	}
 }

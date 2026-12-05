@@ -693,9 +693,9 @@ func TestRemoteClientTokens(t *testing.T) {
 // of the signatures was there when the reply opened.
 func TestRemoteStreamedSignaturesComeBack(t *testing.T) {
 	reg, _ := linesRegistry(t)
-	conv, ok := reg.Resolve(linesProtocol, "gemini.stream_generate")
+	conv, ok := reg.Resolve(linesProtocol, "gemini.generate")
 	require.True(t, ok)
-	opt := Options{Ctx: t.Context(), Model: "gemini-3-pro-preview", Stream: true, SignatureBinding: bindingA}
+	opt := Options{Ctx: t.Context(), Model: "gemini-3-pro-preview", Stream: true, UpstreamEndpoint: "stream_generate_content", SignatureBinding: bindingA}
 	bound, _, err := conv.Prepare([]byte("gemini-3-pro-preview\nhi"), opt)
 	require.NoError(t, err)
 

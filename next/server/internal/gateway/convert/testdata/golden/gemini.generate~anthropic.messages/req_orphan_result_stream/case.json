@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "stream_generate_content",
+  "upstream_endpoint": "messages",
+  "options": {
+    "model": "claude-sonnet-4-5",
+    "stream": false
+  },
+  "note": "A tool result whose call is not in the history becomes user content at its place (normalize: pairTools), an other loss."
+}

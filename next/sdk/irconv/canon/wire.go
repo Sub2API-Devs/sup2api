@@ -93,11 +93,10 @@ type MediaFetcher func(ctx context.Context, url string) (mime, b64 string, err e
 
 // The built-in protocols.
 const (
-	ProtocolChat         = "openai.chat"
-	ProtocolResponses    = "openai.responses"
-	ProtocolAnthropic    = "anthropic.messages"
-	ProtocolGemini       = "gemini.generate"
-	ProtocolGeminiStream = "gemini.stream_generate"
+	ProtocolChat      = "openai.chat"
+	ProtocolResponses = "openai.responses"
+	ProtocolAnthropic = "anthropic.messages"
+	ProtocolGemini    = "gemini.generate"
 	// The token counting protocols (TaskCount).
 	ProtocolAnthropicCount = "anthropic.count_tokens"
 	ProtocolGeminiCount    = "gemini.count_tokens"

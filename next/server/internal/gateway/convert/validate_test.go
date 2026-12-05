@@ -35,7 +35,7 @@ func validateUpstream(protocol string, body []byte) []string {
 		validateResponses(v, req)
 	case "anthropic.messages":
 		validateAnthropic(v, req)
-	case "gemini.generate", "gemini.stream_generate":
+	case "gemini.generate":
 		validateGemini(v, req)
 	case "anthropic.count_tokens":
 		validateAnthropicCount(v, req)
