@@ -195,6 +195,21 @@ export default {
       lossPolicyHint: '转换有损时怎么处理，在“高级 › 转换损失策略”里设置。',
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
+    scope: {
+      title: '协议绑定与转换', subtitle: '先选账号接哪些协议、给哪些模型；下面再按模型微调',
+      open: '开放的协议', bind: '协议绑定（原生）', convert: '协议转换',
+      bindHint: '账号类型直接支持', convertHint: '客户端协议 → 上游协议',
+      all: '全部模型', some: '指定模型', someN: '指定模型 · {n}',
+      native: '原生', converter: '转换器：',
+      perModel: '按模型调整', perModelHint: '只列已开放的协议。浅色 = 跟随上面的设置，深色 = 单独指定',
+      fold: '收起', unfold: '显示其余 {n} 个模型',
+      follows: '跟随', reset: '恢复', resetAll: '全部恢复',
+      search: '搜索模型', onlyExplicit: '只看单独指定 ({n})',
+      noModels: '账号不限模型：所有模型按上面的设置提供。要单独调整某个模型，在这里添加。',
+      addModel: '添加要单独调整的模型，回车确认',
+      noneOpen: '还没有开放任何协议。',
+      someEmpty: '{name} 设为“指定模型”，还没有模型勾选，保存后等于不开放'
+    },
     rules: {
       title: '模型的协议限定', subtitle: '选中模型，指定它在哪些协议下提供',
       views: { matrix: '矩阵', list: '列表', json: 'JSON' },

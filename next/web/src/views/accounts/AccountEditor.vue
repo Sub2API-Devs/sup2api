@@ -28,6 +28,7 @@ import type { HeaderOverride } from './headerOverride/model'
 import AccountCredentialsCard from './AccountCredentialsCard.vue'
 import AccountForwardingPane from './AccountForwardingPane.vue'
 import AccountModelsCard from './AccountModelsCard.vue'
+import ProtocolPlanCard from './protocols/ProtocolPlanCard.vue'
 import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
@@ -118,6 +119,8 @@ const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
 // Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1): the declared protocols the account opens,
 // the extra ones it opens through a conversion, the protocols of chosen models.
+// Prototype switch: ?proto=scope shows the merged protocol card instead of the three.
+const protoScope = new URLSearchParams(location.search).get('proto') === 'scope'
 const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
 const protocolLabels = useProtocolLabels()
 const ownProtocolsTitle = computed(() => {
@@ -331,11 +334,11 @@ const { save } = useAccountSave({
 
         <!-- ============================================================ models -->
         <template v-else-if="key === 'models'">
-          <SCard v-if="accountType" :title="ownProtocolsTitle" :subtitle="t('accounts.protocols.own.subtitle')" data-testid="own-protocols-card">
+          <SCard v-if="accountType && !protoScope" :title="ownProtocolsTitle" :subtitle="t('accounts.protocols.own.subtitle')" data-testid="own-protocols-card">
             <OwnProtocolsField :editor="protocolEdit" :errors="serverProtocolErrors" :disabled="saving" />
             <SAlert tone="neutral" dense class="mt-3">{{ t('accounts.protocols.own.crossHint') }}</SAlert>
           </SCard>
-          <SCard v-if="accountType" :title="t('accounts.protocols.extra.title')" :subtitle="t('accounts.protocols.extra.subtitle')" data-testid="extra-protocols-card">
+          <SCard v-if="accountType && !protoScope" :title="t('accounts.protocols.extra.title')" :subtitle="t('accounts.protocols.extra.subtitle')" data-testid="extra-protocols-card">
             <ExtraProtocolsField :editor="protocolEdit" :errors="serverExtraErrors" :platforms="declaredPlatforms" :disabled="saving" @show-rules="showRules" />
           </SCard>
           <AccountModelsCard
@@ -349,7 +352,8 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <ModelProtocolsCard v-if="accountType" ref="rulesCard" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
+          <ProtocolPlanCard v-if="accountType && protoScope" :editor="protocolEdit" :models="models" :mapping="mapping" :disabled="saving" />
+          <ModelProtocolsCard v-if="accountType && !protoScope" ref="rulesCard" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
         </template>
 
         <!-- ============================================================ scheduling and limits -->
