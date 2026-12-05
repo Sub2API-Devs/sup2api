@@ -41,8 +41,10 @@ describe('protocol binding in the mock', () => {
     // Codex declares Responses only: chat is converted to it, like the protocols of the other platforms.
     const codex = of('codex', 'codex_oauth')
     expect(codex.own.map(c => [c.key, c.via])).toEqual([['openai.responses', 'native']])
-    expect(codex.cross.find(c => c.key === 'openai.chat')).toMatchObject({ via: 'converted', grade: 'good', target: 'openai.responses', method: 'POST', path: '/v1/chat/completions' })
+    expect(codex.cross.find(c => c.key === 'openai.chat')).toMatchObject({ via: 'converted', grade: 'good', target: 'openai.responses', endpoints: ['POST /v1/chat/completions'] })
     expect(of('anthropic', 'apikey').cross.find(c => c.key === 'gemini.generate')?.target).toBe('anthropic.messages')
+    // One column opens every endpoint of its protocol.
+    expect(of('openai', 'apikey').own.find(c => c.key === 'openai.images')?.endpoints).toEqual(['POST /v1/images/edits', 'POST /v1/images/generations'])
     const local = types.find(t => t.plugin_key === 'openai' && t.type === 'apikey')!.endpoints.filter(e => e.grade === 'local').map(e => e.protocol)
     expect(local.sort()).toEqual(['anthropic.count_tokens', 'gemini.count_tokens'])
   })

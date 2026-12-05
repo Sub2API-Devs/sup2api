@@ -21,8 +21,8 @@ export interface ProtocolColumn {
   /** The protocol id. */
   key: string
   platform: string
-  method: string
-  path: string
+  /** "METHOD path" of every endpoint of the protocol the type serves, in the server's order: the column opens them all. */
+  endpoints: string[]
   via: ServedVia
   grade: ConversionGrade
   /** The declared protocol a request on a converted one is sent upstream as. */
@@ -45,15 +45,15 @@ export type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'decla
  * (selectable_protocols), each once and in the server's order, without
  * count_tokens. Whether a protocol is the type's own is a matter of the
  * protocol, not of its platform: Chat Completions is a conversion for a type
- * declaring Responses only. `endpoints` only gives a column its method and
- * path.
+ * declaring Responses only. `endpoints` only gives a column the endpoints
+ * it opens.
  */
 export function protocolColumns(at: TypeProtocols): ProtocolColumns {
   const seen = new Set<string>()
   const fresh = (protocol: string) => !!protocol && !(protocol in COUNT_TOKENS_FAMILY) && !seen.has(protocol) && !!seen.add(protocol)
   const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion'>): ProtocolColumn => {
-    const e = at?.endpoints?.find(x => x.protocol === protocol)
-    return { key: protocol, platform: e?.platform ?? platform, method: e?.method ?? '', path: e?.path ?? '', ...rest }
+    const served = (at?.endpoints ?? []).filter(x => x.protocol === protocol)
+    return { key: protocol, platform: served[0]?.platform ?? platform, endpoints: served.map(x => `${x.method} ${x.path}`), ...rest }
   }
   const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native' }))
   const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s }))

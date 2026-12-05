@@ -3,7 +3,7 @@ import { h } from 'vue'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { Account, AccountType } from '@/api/types'
 import { i18n } from '@/i18n'
-import { codex, mountEditor, openai, type } from './fixtures'
+import { codex, images, mountEditor, openai, type } from './fixtures'
 import OwnProtocolsField from './OwnProtocolsField.vue'
 
 // The platform list falls back to the built-in catalog.
@@ -67,6 +67,11 @@ describe('own protocols of an account', () => {
   it('lists only what the type declares: a protocol it converts is an extra one, whatever its platform', () => {
     const { w } = render(null, codex)
     expect(rows(w).map(r => r.text())).toEqual(['Responses原生POST /openai.responses'])
+  })
+
+  it('lists every endpoint a protocol opens on its row', () => {
+    const { w } = render(null, images)
+    expect(rows(w).map(r => r.findAll('[data-testid="own-protocol-endpoints"] code').map(c => c.text()))).toEqual([['POST /openai.images', 'POST /openai.images/edits']])
   })
 
   it('shows the server errors of the field, and says so when the type has no own protocol', () => {

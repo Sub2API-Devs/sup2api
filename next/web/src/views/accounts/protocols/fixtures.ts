@@ -66,6 +66,9 @@ export const claude = type(['anthropic'], [
   ep('gemini.generate', false, 'fair', ['gemini.generate', 'anthropic.messages'])
 ])
 
+/** An image type: one protocol on two endpoints, generations and edits. */
+export const images = type(['openai'], [ep('openai.images', true), { ...ep('openai.images', true), path: '/openai.images/edits' }])
+
 /** The saved protocol fields of an account; null for a new one. */
 export type Saved = Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null
 
