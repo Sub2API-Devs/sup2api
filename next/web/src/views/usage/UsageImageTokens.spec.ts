@@ -36,10 +36,10 @@ describe('image tokens', () => {
     vi.useRealTimers()
   })
 
-  it('names the two image protocols', () => {
-    for (const [locale, names] of Object.entries({ en: ['Images', 'Image Edits'], zh: ['Images', 'Image Edits'] })) {
-      i18n.global.locale.value = locale as 'en' | 'zh'
-      expect([i18n.global.t('accounts.protocols.names.openai.images'), i18n.global.t('accounts.protocols.names.openai.images_edit')]).toEqual(names)
+  it('names the image protocol', () => {
+    for (const locale of ['en', 'zh'] as const) {
+      i18n.global.locale.value = locale
+      expect(i18n.global.t('accounts.protocols.names.openai.images')).toBe('Images')
     }
   })
 })

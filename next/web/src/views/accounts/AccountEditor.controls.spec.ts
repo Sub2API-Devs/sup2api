@@ -252,7 +252,7 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
   })
 
   it('loads the binding of the account, sums it up in the navigation and saves the three fields', async () => {
-    const w = render({ ...bound(), extra_protocols: ['gemini.generate', 'gemini.stream_generate'] } as Account, false, openaiType)
+    const w = render({ ...bound(), extra_protocols: ['gemini.generate'] } as Account, false, openaiType)
     await flushPromises()
     expect(section(w).summary).toBe('出口 2/4 · 协议转换 1 · 限定 1 个模型 · 2 个模型')
     expect([ticked(w, 'openai.chat', 'gemini.generate'), ticked(w, 'openai.responses_ws', 'openai.responses_ws')]).toEqual([true, false])

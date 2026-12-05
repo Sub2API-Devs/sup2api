@@ -35,7 +35,7 @@ export const builtinPlatforms: MockPlatform[] = [
     endpoints: [
       ep('POST', '/v1/chat/completions', 'openai.chat'), ep('POST', '/v1/responses', 'openai.responses'), ep('POST', '/v1/embeddings', 'openai.embeddings'),
       ep('POST', '/v1/images/generations', 'openai.images'),
-      ep('POST', '/v1/images/edits', 'openai.images_edit'),
+      ep('POST', '/v1/images/edits', 'openai.images'),
       ep('GET', '/v1/responses', 'openai.responses_ws')
     ]
   },
@@ -46,7 +46,7 @@ export const builtinPlatforms: MockPlatform[] = [
     plugin_key: null,
     endpoints: [
       ep('POST', '/v1beta/models/:model:generateContent', 'gemini.generate'),
-      ep('POST', '/v1beta/models/:model:streamGenerateContent', 'gemini.stream_generate'),
+      ep('POST', '/v1beta/models/:model:streamGenerateContent', 'gemini.generate'),
       ep('POST', '/v1beta/models/:model:countTokens', 'gemini.count_tokens', 'free'),
       ep('POST', '/v1beta/models/:model:embedContent', 'gemini.embed'),
       ep('POST', '/v1beta/models/:model:batchEmbedContents', 'gemini.batch_embed')

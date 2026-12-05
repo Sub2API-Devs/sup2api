@@ -16,18 +16,10 @@ export const COUNT_TOKENS_FAMILY: Readonly<Record<string, string>> = {
   'gemini.count_tokens': 'gemini.generate'
 }
 
-/** Protocols shown and ticked as one; each id is still saved. */
-const MERGED: readonly (readonly string[])[] = [
-  ['gemini.generate', 'gemini.stream_generate'],
-  ['openai.images', 'openai.images_edit'],
-]
-
-/** One protocol the editor offers: a protocol id, or the ids ticked together. */
+/** One protocol the editor offers. */
 export interface ProtocolColumn {
-  /** The first protocol id. */
+  /** The protocol id. */
   key: string
-  /** The protocol ids saved for the column. */
-  ids: string[]
   platform: string
   method: string
   path: string
@@ -47,18 +39,6 @@ export interface ProtocolColumns {
 
 export type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'declared_protocols' | 'selectable_protocols' | 'suggested_protocols'> | null | undefined
 
-/** Folds the columns of a merged set into the first of them. */
-function merged(columns: ProtocolColumn[]): ProtocolColumn[] {
-  const out: ProtocolColumn[] = []
-  for (const c of columns) {
-    const set = MERGED.find(ids => ids.includes(c.key))
-    const first = set && out.find(x => set.includes(x.key))
-    if (first) first.ids.push(c.key)
-    else out.push(c)
-  }
-  return out
-}
-
 /**
  * The protocol columns of an account type: its own are the protocols it
  * declares (declared_protocols), the others those a conversion serves
@@ -73,41 +53,34 @@ export function protocolColumns(at: TypeProtocols): ProtocolColumns {
   const fresh = (protocol: string) => !!protocol && !(protocol in COUNT_TOKENS_FAMILY) && !seen.has(protocol) && !!seen.add(protocol)
   const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion'>): ProtocolColumn => {
     const e = at?.endpoints?.find(x => x.protocol === protocol)
-    return { key: protocol, ids: [protocol], platform: e?.platform ?? platform, method: e?.method ?? '', path: e?.path ?? '', ...rest }
+    return { key: protocol, platform: e?.platform ?? platform, method: e?.method ?? '', path: e?.path ?? '', ...rest }
   }
   const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native' }))
   const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s }))
-  return { own: merged(own), cross: merged(cross) }
+  return { own, cross }
 }
 
 export const allColumns = (c: ProtocolColumns) => [...c.own, ...c.cross]
-/** The own column a converted one is sent upstream as (its exit in the flow): the one holding its target; none when no own column does. */
-export const exitOf = (c: ProtocolColumns, converted: ProtocolColumn) => c.own.find(x => !!converted.target && x.ids.includes(converted.target))
-const idsOf = (columns: ProtocolColumn[]) => columns.flatMap(c => c.ids)
+/** The own column a converted one is sent upstream as (its exit in the flow): its target, when the type declares it. */
+export const exitOf = (c: ProtocolColumns, converted: ProtocolColumn) => c.own.find(x => x.key === converted.target)
+const idsOf = (columns: ProtocolColumn[]) => columns.map(c => c.key)
 
 /** Whether two account types offer the same protocols, own and converted. */
 export function sameProtocolColumns(a: TypeProtocols, b: TypeProtocols): boolean {
-  const key = (t: TypeProtocols) => allColumns(protocolColumns(t)).map(c => `${c.via}:${c.ids.join('+')}`).join(',')
+  const key = (t: TypeProtocols) => allColumns(protocolColumns(t)).map(c => `${c.via}:${c.key}`).join(',')
   return key(a) === key(b)
 }
 
-type ColumnState = 'on' | 'partial' | 'off'
+/** Whether the ids (null: every protocol) hold the column. */
+export const holds = (ids: readonly string[] | null, c: ProtocolColumn) => ids === null || ids.includes(c.key)
 
-/** Whether the ids hold the column: all of its ids, some (hand-written data) or none. */
-export function columnState(ids: readonly string[] | null, c: ProtocolColumn): ColumnState {
-  if (ids === null) return 'on'
-  const n = c.ids.filter(id => ids.includes(id)).length
-  return n === c.ids.length ? 'on' : n ? 'partial' : 'off'
-}
-
-/** The ids with the column switched: every id of a column that is fully on is removed, otherwise all are added. */
+/** The ids with the column switched. */
 export function toggleColumn(ids: readonly string[], c: ProtocolColumn): string[] {
-  if (columnState(ids, c) === 'on') return ids.filter(id => !c.ids.includes(id))
-  return [...ids, ...c.ids.filter(id => !ids.includes(id))]
+  return holds(ids, c) ? ids.filter(id => id !== c.key) : [...ids, c.key]
 }
 
-/** The own columns the account opens (in part counts). */
-export const openColumns = (c: ProtocolColumns, protocols: readonly string[] | null) => c.own.filter(x => columnState(protocols, x) !== 'off')
+/** The own columns the account opens. */
+export const openColumns = (c: ProtocolColumns, protocols: readonly string[] | null) => c.own.filter(x => holds(protocols, x))
 
 /** The own protocols every account opens, from their `protocols` (null or absent: all of them); null when every one opens all. */
 export function sharedOwnProtocols(lists: ReadonlyArray<readonly string[] | null | undefined>): string[] | null {
@@ -269,8 +242,8 @@ export interface BindingIssue {
 /** Errors first, notes last. */
 const LEVELS: BindingIssue['level'][] = ['error', 'warning', 'info']
 
-/** Columns holding any of the ids. */
-const columnsOf = (columns: ProtocolColumn[], ids: readonly string[]) => columns.filter(c => columnState(ids, c) !== 'off')
+/** The columns the ids hold. */
+const columnsOf = (columns: ProtocolColumn[], ids: readonly string[]) => columns.filter(c => holds(ids, c))
 
 /** Whether a rule turns a conversion on. */
 const converts = (c: ProtocolColumns, ids: readonly string[]) => columnsOf(c.cross, ids).length > 0
@@ -356,9 +329,9 @@ export function platformMarks(a: Pick<Account, 'protocols' | 'model_protocols' |
     .map(p => ({ platform: p.id, converted: false, columns: open.filter(x => x.platform === p.id), total: c.own.filter(x => x.platform === p.id).length, models: [], all: false }))
   const cross: PlatformMark[] = []
   for (const column of c.cross) {
-    const models = Object.keys(rules).filter(m => columnState(rules[m], column) !== 'off')
+    const models = Object.keys(rules).filter(m => holds(rules[m], column))
     // An extra protocol reaches the models without a rule; none is left once the other models have one.
-    const all = columnState(extra, column) !== 'off' && !(REST in rules)
+    const all = holds(extra, column) && !(REST in rules)
     if (!models.length && !all) continue
     let mark = cross.find(x => x.platform === column.platform)
     if (!mark) cross.push((mark = { platform: column.platform, converted: true, columns: [], total: 0, models: [], all: false }))

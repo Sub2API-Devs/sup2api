@@ -263,9 +263,9 @@ describe('ProtocolsView', () => {
     mocks.get.mockImplementation(async (path: string) => {
       if (path === '/protocols/matrix')
         return {
-          protocols: ['gemini.generate', 'gemini.stream_generate', 'openai.chat'],
+          protocols: ['gemini.generate', 'openai.chat'],
           cells: [
-            { client: 'gemini.generate', upstream: 'gemini.stream_generate', grade: 'good', inbound_provider: 'core', outbound_provider: 'core', kind: 'form' },
+            { client: 'gemini.generate', upstream: 'gemini.generate', grade: 'good', inbound_provider: 'core', outbound_provider: 'core', kind: 'form' },
             { client: 'openai.chat', upstream: 'gemini.generate', grade: 'fair', inbound_provider: 'core', outbound_provider: 'core' }
           ]
         }
@@ -275,7 +275,7 @@ describe('ProtocolsView', () => {
     const w = await render()
     w.findComponent({ name: 'SSegmented' }).vm.$emit('update:modelValue', 'matrix')
     await flushPromises()
-    expect(w.get('[data-testid="matrix-gemini.generate-gemini.stream_generate"] [data-testid="conversion-form"]').text()).toBe(tt('accounts.conversion.form'))
+    expect(w.get('[data-testid="matrix-gemini.generate-gemini.generate"] [data-testid="conversion-form"]').text()).toBe(tt('accounts.conversion.form'))
     expect(w.find('[data-testid="matrix-openai.chat-gemini.generate"] [data-testid="conversion-form"]').exists()).toBe(false)
   })
 
