@@ -148,6 +148,18 @@ func TestImagesReplyFromGemini(t *testing.T) {
 		"error.type": "rate_limit_error"})
 }
 
+// A thought (reasoning text with its signature) is one reasoning loss,
+// not also an other loss.
+func TestImagesReplyReasoningIsOneLoss(t *testing.T) {
+	up := `{"candidates":[{"content":{"role":"model","parts":[{"text":"planning","thought":true,"thoughtSignature":"c2ln"},` +
+		`{"inlineData":{"mimeType":"image/png","data":"` + imgPNG + `"}}]},"finishReason":"STOP"}]}`
+	_, lost, err := defectReply(t, ProtocolImages, pGemini, imgReq, up, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectLosses(t, lossStrings(lost), "reasoning:response.candidates[0].content.parts[0]")
+}
+
 // A stream the upstream finished without an image (a safety stop, a
 // model that only talked) is an error event, not an empty 200 stream.
 func TestImagesStreamWithoutImage(t *testing.T) {
