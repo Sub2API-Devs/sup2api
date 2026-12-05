@@ -67,11 +67,11 @@ var builtinProtocols = map[string]*builtinProtocol{
 	},
 	// The token counting protocols (req_count.go, reply_count.go).
 	ProtocolAnthropicCount: {
-		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicCount,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), names: anthropicToolNames, build: buildAnthropicCount,
 		reader: countReader(anthropicCountKey), writer: countWriter(anthropicCountKey), task: TaskCount,
 	},
 	ProtocolGeminiCount: {
-		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, build: buildGeminiCount,
+		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiCount,
 		reader: countReader(geminiCountKey), writer: countWriter(geminiCountKey), task: TaskCount,
 	},
 	// Embeddings (req_embed.go): a request to Gemini always goes to
