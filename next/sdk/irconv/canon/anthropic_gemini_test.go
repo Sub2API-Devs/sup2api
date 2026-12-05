@@ -18,7 +18,7 @@ func agBound(t *testing.T, to string) Converter {
 		t.Fatalf("no converter anthropic.messages -> %s", to)
 	}
 	body := `{"model":"gemini-2.5-flash","max_tokens":256,"messages":[{"role":"user","content":"hi"}]}`
-	bound, _, err := c.Prepare([]byte(body), Options{Model: "gemini-2.5-flash", Stream: to == "gemini.stream_generate"})
+	bound, _, err := c.Prepare([]byte(body), Options{Model: "gemini-2.5-flash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func agStream(t *testing.T, chunks ...string) (string, error) {
 	for _, c := range chunks {
 		sse.WriteString("data: " + c + "\n\n")
 	}
-	out, err := runStream(agBound(t, "gemini.stream_generate"), parseSSE([]byte(sse.String())))
+	out, err := runStream(agBound(t, "gemini.generate"), parseSSE([]byte(sse.String())))
 	if errors.As(err, new(*StreamError)) {
 		// the stream ended with an error event, written: agStreamErr tells
 		err = nil
@@ -47,7 +47,7 @@ func agStreamErr(t *testing.T, chunks ...string) error {
 	for _, c := range chunks {
 		sse.WriteString("data: " + c + "\n\n")
 	}
-	_, err := runStream(agBound(t, "gemini.stream_generate"), parseSSE([]byte(sse.String())))
+	_, err := runStream(agBound(t, "gemini.generate"), parseSSE([]byte(sse.String())))
 	return err
 }
 
@@ -83,9 +83,7 @@ func agErrorType(t *testing.T, out string) string {
 const agText = `{"candidates":[{"content":{"parts":[{"text":"Hi"}],"role":"model"},"index":0}],"responseId":"r1"}`
 
 func TestAnthropicGeminiIsDirect(t *testing.T) {
-	for _, to := range []string{"gemini.generate", "gemini.stream_generate"} {
-		agBound(t, to)
-	}
+	agBound(t, "gemini.generate")
 }
 
 // A mid-stream error keeps its HTTP code: the Anthropic type follows it,

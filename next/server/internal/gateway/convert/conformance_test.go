@@ -25,7 +25,7 @@ import (
 //
 // testdata/conformance/requests/<scenario>/ holds one conversation in each
 // client protocol (openai.chat.json, openai.responses.json,
-// anthropic.messages.json, gemini.json for both Gemini protocols; a protocol
+// anthropic.messages.json, gemini.json for gemini.generate; a protocol
 // that cannot express the scenario has no file) and scenario.json:
 //
 //	{"note": "...",
@@ -51,8 +51,8 @@ import (
 //
 // testdata/conformance/replies/<reply>/ holds one model reply as each
 // upstream protocol sends it (<protocol>.response.json and
-// <protocol>.stream.sse; gemini.response.json is gemini.generate's reply and
-// gemini.stream.sse gemini.stream_generate's) and reply.json with what the
+// <protocol>.stream.sse; gemini.response.json is gemini.generate's whole
+// reply and gemini.stream.sse its stream) and reply.json with what the
 // reply says ("want": text, reasoning, tool_calls, finish, usage).
 // TestConformanceReplies converts each of them for every client protocol
 // and asserts that the client reply says the same.
@@ -71,7 +71,7 @@ const conformanceDir = "testdata/conformance"
 // input file of each.
 var conformanceClients = map[string]string{
 	"openai.chat": "openai.chat", "openai.responses": "openai.responses", "anthropic.messages": "anthropic.messages",
-	"gemini.generate": "gemini", "gemini.stream_generate": "gemini",
+	"gemini.generate": "gemini",
 }
 
 // confTask is the conformance suite of one task (canon.Task): its scenarios
@@ -85,8 +85,9 @@ type confTask struct {
 	dir string
 	// clients are the protocols of the task and the input file of each.
 	clients map[string]string
-	// apart reports two protocols of the task that do not convert into
-	// each other (one API, an upstream without an outbound side).
+	// apart, when set, reports two protocols of the task that do not
+	// convert into each other (one API, an upstream without an outbound
+	// side).
 	apart func(from, to string) bool
 	// streams: the task's requests stream (each pair runs in both modes).
 	streams bool
@@ -97,10 +98,7 @@ type confTask struct {
 // conformanceTasks are the suites by task: a task with protocols that
 // convert adds its own.
 var conformanceTasks = []confTask{
-	{task: canon.TaskGenerate, dir: conformanceDir, clients: conformanceClients, streams: true, minInputs: 3,
-		apart: func(from, to string) bool {
-			return canon.PlatformOf(from) == "gemini" && canon.PlatformOf(to) == "gemini"
-		}},
+	{task: canon.TaskGenerate, dir: conformanceDir, clients: conformanceClients, streams: true, minInputs: 3},
 	// gemini.embed is a client protocol only: an embedding request to
 	// Gemini goes to batchEmbedContents.
 	{task: canon.TaskEmbed, dir: filepath.Join(conformanceDir, "embed"), minInputs: 2,
@@ -111,11 +109,11 @@ var conformanceTasks = []confTask{
 }
 
 // modes are the stream modes a pair of the task runs in.
-func (ct confTask) modes(from, to string) []bool {
+func (ct confTask) modes() []bool {
 	if !ct.streams {
 		return []bool{false}
 	}
-	return streamModes(from, to)
+	return []bool{false, true}
 }
 
 // name is the prefix of the task's subtests: none for a conversation.
@@ -175,21 +173,6 @@ func (ct confTask) pairs(reg *Registry) []PairInfo {
 	for _, p := range reg.Pairs() {
 		if to, ok := canon.Builtin(p.To); ok && to.Task == ct.task && ct.clients[p.From] != "" && ct.clients[p.To] != "" {
 			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// streamModes are the stream modes a pair is run in: a Gemini protocol on
-// either side fixes it, any other pair runs in both.
-func streamModes(from, to string) []bool {
-	var out []bool
-	for _, stream := range []bool{false, true} {
-		fixed := func(p string) bool {
-			return p == "gemini.generate" && stream || p == "gemini.stream_generate" && !stream
-		}
-		if !fixed(from) && !fixed(to) {
-			out = append(out, stream)
 		}
 	}
 	return out
@@ -267,7 +250,17 @@ func stringValues(body []byte) string {
 }
 
 func conformanceOptions(from, to string, stream bool) Options {
-	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)], Stream: stream}
+	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)], Stream: stream,
+		ClientEndpoint: confEndpoint(from, stream), UpstreamEndpoint: confEndpoint(to, stream)}
+}
+
+// confEndpoint is the endpoint of gemini.generate of a stream mode, none
+// of a protocol whose request says it.
+func confEndpoint(protocol string, stream bool) string {
+	if protocol != canon.ProtocolGemini {
+		return ""
+	}
+	return map[bool]string{false: "generate_content", true: "stream_generate_content"}[stream]
 }
 
 // clientRequest loads the scenario's input for a client protocol and sets
@@ -352,7 +345,7 @@ func (ct confTask) requests(t *testing.T, reg *Registry) {
 	// API.
 	for from := range ct.clients {
 		for to := range ct.clients {
-			if from == to || ct.apart(from, to) {
+			if from == to || ct.apart != nil && ct.apart(from, to) {
 				continue
 			}
 			if !slices.ContainsFunc(pairs, func(p PairInfo) bool { return p.From == from && p.To == to }) {
@@ -381,7 +374,7 @@ func (ct confTask) requests(t *testing.T, reg *Registry) {
 			return !fileExists(filepath.Join(dir, ct.clients[p.From]+".json"))
 		}), "validate", "losses", "contains")
 		for _, p := range pairs {
-			for _, stream := range ct.modes(p.From, p.To) {
+			for _, stream := range ct.modes() {
 				in, ok := ct.clientRequest(t, name, p.From, stream)
 				if !ok {
 					continue
@@ -418,7 +411,7 @@ func checkRequest(t *testing.T, reg *Registry, sc confScenario, p PairInfo, in [
 
 	// 1. The upstream request follows the rules of its protocol.
 	lines := validateUpstream(p.To, out)
-	if p.To != "gemini.generate" && p.To != "gemini.stream_generate" {
+	if p.To != canon.ProtocolGemini {
 		var body map[string]any
 		_ = json.Unmarshal(out, &body)
 		if (body["stream"] == true) != stream {
@@ -537,7 +530,7 @@ func (ct confTask) replies(t *testing.T, reg *Registry) {
 		for _, p := range pairs {
 			t.Run(ct.name(fmt.Sprintf("%s/%s~%s", name, p.From, p.To)), func(t *testing.T) {
 				var differs []string
-				for _, stream := range ct.modes(p.From, p.To) {
+				for _, stream := range ct.modes() {
 					mode, file := "json", ".response.json"
 					if stream {
 						mode, file = "stream", ".stream.sse"
@@ -825,7 +818,7 @@ func readClientStream(protocol string, evs []Event) (replySem, error) {
 			s.Calls = append(s.Calls, replyCall{names[i], argsValue(a)})
 		}
 		s.Usage = usage.sem()
-	case "gemini.stream_generate":
+	case "gemini.generate":
 		var acc geminiAcc
 		for _, ev := range evs {
 			if err := acc.add(ev.Data); err != nil {

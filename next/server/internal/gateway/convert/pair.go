@@ -25,6 +25,7 @@ type pairConverter struct {
 
 	// Set on the bound converter returned by Prepare.
 	ctx      context.Context // of the request: a reply given no other is converted under it
+	endpoint string          // the client's (Options.ClientEndpoint)
 	req      *Request
 	built    *Built
 	reqLost  []Loss
@@ -44,7 +45,7 @@ func (p *pairConverter) Prepare(body []byte, opt Options) (Converter, []byte, er
 		return nil, nil, err
 	}
 	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
-		ctx: opt.Ctx, req: req, built: built, reqLost: lost, estimate: opt.InputEstimate}, built.Body, nil
+		ctx: opt.Ctx, endpoint: opt.ClientEndpoint, req: req, built: built, reqLost: lost, estimate: opt.InputEstimate}, built.Body, nil
 }
 
 // request takes a client request through the two sides; the losses are
@@ -80,7 +81,7 @@ func (p *pairConverter) Reply(ctx context.Context, stream bool, status int) (Rea
 	if err != nil {
 		return nil, nil, err
 	}
-	open := WriteOpen{Ctx: ctx, Stream: stream, Request: p.req, Signature: Signatures}
+	open := WriteOpen{Ctx: ctx, Stream: stream, EndpointID: p.endpoint, Request: p.req, Signature: Signatures}
 	if stream && p.estimate != nil {
 		estimate, req := p.estimate, p.req
 		open.InputEstimate = func() int64 { return estimate(ctx, req) }

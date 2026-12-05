@@ -33,7 +33,7 @@ func TestBuildLeavesTheRequestWhole(t *testing.T) {
 			if err != nil {
 				t.Skip("the request is rejected")
 			}
-			req, _, err := p.in.Parse(opt.Ctx, ParseInput{Body: body, PathParams: map[string]string{canon.ParamModel: opt.Model}, Signature: Signatures})
+			req, _, err := p.in.Parse(opt.Ctx, ParseInput{Body: body, EndpointID: opt.ClientEndpoint, PathParams: map[string]string{canon.ParamModel: opt.Model}, Signature: Signatures})
 			if err != nil {
 				t.Fatal(err)
 			}

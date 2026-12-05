@@ -23,12 +23,12 @@ type imagesWriter struct {
 	prefix string
 }
 
-func newImagesWriter(o respOpts) eventWriter { return newImagesWriterOf(o, "image_generation.") }
-
-func newImagesEditWriter(o respOpts) eventWriter { return newImagesWriterOf(o, "image_edit.") }
-
-func newImagesWriterOf(o respOpts, prefix string) eventWriter {
-	w := &imagesWriter{prefix: prefix}
+// newImagesWriter writes the reply of the endpoint the request came to.
+func newImagesWriter(o respOpts) eventWriter {
+	w := &imagesWriter{prefix: "image_generation."}
+	if o.endpoint == EndpointImagesEdits {
+		w.prefix = "image_edit."
+	}
 	w.init(w, writerCaps{images: true}, o)
 	return w
 }

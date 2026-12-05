@@ -18,8 +18,8 @@ type ProtocolInfo struct {
 	// family.
 	Family string
 	// API names what the protocol is a protocol of when several are
-	// (gemini.generate and gemini.stream_generate are one API in two
-	// stream modes); protocols of one API are no conversion.
+	// (gemini.embed and gemini.batch_embed); protocols of one API are no
+	// conversion.
 	API string
 	// Task is what the protocol's requests ask for: a reply, embeddings, a
 	// count. Sides only convert within one task.
@@ -78,8 +78,8 @@ func (in inbound) Parse(ctx *Context, body []byte) (*irv1.Request, []*irv1.Loss,
 	return irwire.EncodeRequest(req, irwire.Envelope{Version: ctx.IRVersion}), irwire.EncodeLosses(lost), nil
 }
 
-func (in inbound) NewWriter(_ *Context, open WriteOpen) (Writer, error) {
-	o := canon.WriteOpen{Stream: open.Stream}
+func (in inbound) NewWriter(ctx *Context, open WriteOpen) (Writer, error) {
+	o := canon.WriteOpen{Stream: open.Stream, EndpointID: ctx.EndpointID}
 	if open.Request != nil {
 		req, _, err := irwire.DecodeRequest(open.Request)
 		if err != nil {
@@ -117,7 +117,8 @@ func (out outbound) Build(ctx *Context, req *irv1.Request, opt BuildOptions) (*B
 	if err != nil {
 		return nil, wireError(err)
 	}
-	return &Built{Body: built.Body, Losses: irwire.EncodeLosses(built.Losses), UpstreamStream: c.Stream, state: built}, nil
+	stream := canon.EndpointStream(ctx.Protocol, ctx.EndpointID, c.Stream)
+	return &Built{Body: built.Body, Losses: irwire.EncodeLosses(built.Losses), UpstreamStream: stream, state: built}, nil
 }
 
 func (out outbound) NewReader(_ *Context, open ReadOpen) (Reader, error) {

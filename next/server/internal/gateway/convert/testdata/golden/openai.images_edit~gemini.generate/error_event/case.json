@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": false
-  },
-  "note": "an error in the stream ends it with the image API's error event"
-}

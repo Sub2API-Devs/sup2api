@@ -26,13 +26,33 @@ func TestSanitize(t *testing.T) {
 
 func TestWithStream(t *testing.T) {
 	body := []byte(`{"model":"m","stream":true,"stream_options":{"include_usage":true}}`)
-	if got := string(withStream("openai.chat", body, false)); got != `{"model":"m","stream":false}` {
+	if got := string(withStream(recordEndpoints("openai.chat")[false], body, false)); got != `{"model":"m","stream":false}` {
 		t.Errorf("chat json %s", got)
 	}
-	if got := string(withStream("anthropic.messages", body, true)); got != `{"model":"m","stream":true}` {
+	if got := string(withStream(recordEndpoints("anthropic.messages")[true], body, true)); got != `{"model":"m","stream":true}` {
 		t.Errorf("anthropic stream %s", got)
 	}
-	if got := string(withStream("gemini.generate", body, true)); got != string(body) {
+	if got := string(withStream(recordEndpoints("gemini.generate")[true], body, true)); got != string(body) {
 		t.Errorf("gemini %s", got)
+	}
+}
+
+// A reply of each stream mode is recorded from the endpoint of the mode.
+func TestRecordEndpoints(t *testing.T) {
+	for protocol, want := range map[string][2]string{
+		"openai.chat":            {"chat_completions", "chat_completions"},
+		"gemini.generate":        {"generate_content", "stream_generate_content"},
+		"anthropic.count_tokens": {"count_tokens", ""},
+	} {
+		got := recordEndpoints(protocol)
+		if got[false].ID != want[0] || got[true].ID != want[1] {
+			t.Errorf("%s: %s, %s", protocol, got[false].ID, got[true].ID)
+		}
+	}
+	t.Setenv("CONVERT_RECORD_GEMINI_KEY", "k")
+	t.Setenv("CONVERT_RECORD_GEMINI_BASE_URL", "https://gemini.test")
+	u, err := upstreamFor(recordEndpoints("gemini.generate")[true], "m")
+	if err != nil || u.url != "https://gemini.test/v1beta/models/m:streamGenerateContent?alt=sse" {
+		t.Errorf("url %v %v", u, err)
 	}
 }

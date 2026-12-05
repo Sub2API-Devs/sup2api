@@ -32,7 +32,7 @@ func choiceUnits() []Unit {
 		{Protocol: "own.x", Inbound: side, Outbound: side, Plugin: "own"},
 		{Protocol: "own.x", Inbound: side, Plugin: "alt", Version: "1.0.0"},
 		{Protocol: "gone.y", Inbound: side, Outbound: side, Plugin: "alt", Version: "1.0.0"},
-		{Legacy: newImagesResponses(protocolImages)},
+		{Legacy: &imagesResponses{}},
 	}
 }
 

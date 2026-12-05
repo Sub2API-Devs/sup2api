@@ -1,0 +1,11 @@
+{
+  "client_endpoint": "stream_generate_content",
+  "upstream_endpoint": "messages",
+  "options": {
+    "model": "claude-sonnet-4-5",
+    "stream": true
+  },
+  "upstream": [
+    "recorded/anthropic.messages/error_midstream.stream.sse"
+  ]
+}

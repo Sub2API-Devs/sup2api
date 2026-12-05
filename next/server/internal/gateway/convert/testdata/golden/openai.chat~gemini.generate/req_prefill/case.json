@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "generate_content",
   "options": {
     "model": "gemini-2.5-flash",
     "stream": false

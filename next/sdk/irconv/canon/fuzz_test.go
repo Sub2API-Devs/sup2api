@@ -60,4 +60,4 @@ func fuzzReader(f *testing.F, dirs ...string) {
 func FuzzReadChat(f *testing.F)      { fuzzReader(f, "openai.chat") }
 func FuzzReadResponses(f *testing.F) { fuzzReader(f, "openai.responses") }
 func FuzzReadAnthropic(f *testing.F) { fuzzReader(f, "anthropic.messages") }
-func FuzzReadGemini(f *testing.F)    { fuzzReader(f, "gemini.stream_generate", "gemini.generate") }
+func FuzzReadGemini(f *testing.F)    { fuzzReader(f, "gemini.generate") }

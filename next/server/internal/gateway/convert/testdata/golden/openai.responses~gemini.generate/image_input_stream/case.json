@@ -1,0 +1,13 @@
+{
+  "client_endpoint": "responses",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": true
+  },
+  "media": {
+    "https://example.com/cat.png": "golden/openai.responses~gemini.generate/image_input_stream/cat.png",
+    "https://example.com/doc.pdf": "golden/openai.responses~gemini.generate/image_input_stream/doc.pdf"
+  },
+  "note": "URL image and file are downloaded and inlined; the markdown data URL image is split out."
+}

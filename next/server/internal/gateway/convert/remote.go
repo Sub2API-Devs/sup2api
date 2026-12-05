@@ -70,7 +70,7 @@ type RemoteConfig struct {
 // declares, at the grade it states, for the task its protocol is of
 // (protocolTask). It offers no capability: a manifest cannot declare one
 // yet. The inbound side of an image protocol needs image output
-// (protocolNeeds), as the built-in image protocols' do.
+// (protocolNeeds), as the built-in image protocol's does.
 func Remote(cfg RemoteConfig) Unit {
 	r := &remote{RemoteConfig: cfg, platform: canon.PlatformOf(cfg.Converter.Protocol)}
 	u := Unit{Protocol: cfg.Converter.Protocol, Plugin: cfg.Plugin, Version: cfg.Version, Grade: GradeFair, Task: protocolTask(cfg.Converter.Protocol)}

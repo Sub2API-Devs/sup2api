@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "stream_generate_content",
+  "upstream_endpoint": "messages",
+  "options": {
+    "model": "claude-sonnet-4-5",
+    "stream": true
+  },
+  "note": "One loss of each category: codeExecution (tool), thought part, gs:// image, safetySettings and topK (other)."
+}

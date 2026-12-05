@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "an image, then a safety stop: the image drawn is returned"
+}

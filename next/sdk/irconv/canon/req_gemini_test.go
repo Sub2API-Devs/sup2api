@@ -315,7 +315,7 @@ func TestGeminiToChatFunctionResponses(t *testing.T) {
 		{"role":"model","parts":[{"functionCall":{"id":"x1","name":"f","args":{"a":"<b>"}}},{"functionCall":{"name":"f","args":{}}}]},
 		{"role":"user","parts":[{"text":"before"},{"functionResponse":{"name":"f","response":{"error":"boom"}}},
 			{"functionResponse":{"id":"x1","name":"f","response":{"output":"ok"}}},{"functionResponse":{"name":"g","response":{}}}]}]}`
-	out, lost, err := convertWith(t, "gemini.stream_generate", pChat, body, Options{Model: "gpt-5", Stream: true})
+	out, lost, err := convertWith(t, pGeminiStream, pChat, body, Options{Model: "gpt-5", Stream: true})
 	if err != nil {
 		t.Fatal(err)
 	}

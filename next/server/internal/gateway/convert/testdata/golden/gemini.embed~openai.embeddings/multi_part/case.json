@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "embed_content",
+  "upstream_endpoint": "embeddings",
   "options": {
     "model": "gemini-embedding-001",
     "upstream_model": "text-embedding-3-small"

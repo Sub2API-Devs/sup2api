@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": true
-  },
-  "note": "an error after a thought image ends the stream with an error event; the draft is never sent"
-}

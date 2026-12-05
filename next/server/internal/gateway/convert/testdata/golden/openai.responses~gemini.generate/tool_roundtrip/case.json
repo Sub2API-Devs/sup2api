@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "responses",
+  "upstream_endpoint": "generate_content",
   "options": {
     "model": "gemini-3-flash-preview",
     "stream": false

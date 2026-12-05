@@ -1,3 +1,5 @@
 {
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
   "note": "P3b, hand-written converter -> IR: tool_choice without tools is a tool loss; include_obfuscation is not written for a request that does not stream; json_object with no json in the conversation gets a developer message saying it (t18 D5)."
 }

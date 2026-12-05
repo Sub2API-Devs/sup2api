@@ -1,9 +1,11 @@
 {
+  "client_endpoint": "messages",
+  "upstream_endpoint": "generate_content",
   "options": {
     "model": "gemini-2.5-flash",
     "stream": true
   },
   "upstream": [
-    "recorded/gemini.stream_generate/error_midstream.stream.sse"
+    "recorded/gemini.generate/error_midstream.stream.sse"
   ]
 }

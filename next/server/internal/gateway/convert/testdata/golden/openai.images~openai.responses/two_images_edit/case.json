@@ -1,0 +1,10 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "responses",
+  "options": {
+    "model": "gpt-image-2",
+    "stream": true,
+    "adapt_model": "gpt-6-luna"
+  },
+  "note": "the upstream generated two images: both are returned, the first image's metadata at the top"
+}

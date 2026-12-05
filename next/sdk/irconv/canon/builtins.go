@@ -14,8 +14,8 @@ type builtinProtocol struct {
 	name  string
 	parse canonParse
 	// endpoint: the model and streaming of a client request come from
-	// the endpoint (the path's model, stream by protocol), not the body.
-	endpoint, stream bool
+	// the endpoint (the path's model, EndpointStream), not the body.
+	endpoint bool
 	// normalize are the rules a conversation is reshaped by before build
 	// (normalize.go).
 	normalize []normalizeRule
@@ -30,18 +30,14 @@ type builtinProtocol struct {
 	// task, needs and offers are as in Protocol.
 	task          Task
 	needs, offers []string
-	// api is the protocol's API when it is not its own or Gemini's (an
-	// endpoint protocol's); inboundOnly: the protocol is never an upstream's.
+	// api is the protocol's API when it is not its own; inboundOnly: the
+	// protocol is never an upstream's.
 	api         string
 	inboundOnly bool
 }
 
-// geminiRules are the normalize rules of both Gemini protocols.
+// geminiRules are the normalize rules of the Gemini protocols.
 var geminiRules = rules(toolRules, leadingUser, trailingUser)
-
-// apiGemini is the API of the two Gemini protocols: one API in two stream
-// modes, with the same bodies.
-const apiGemini = "gemini"
 
 // builtinProtocols are the protocols converted through the IR.
 var builtinProtocols = map[string]*builtinProtocol{
@@ -59,10 +55,6 @@ var builtinProtocols = map[string]*builtinProtocol{
 	},
 	ProtocolGemini: {
 		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
-		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
-	},
-	ProtocolGeminiStream: {
-		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 	// The token counting protocols (req_count.go, reply_count.go).
@@ -90,9 +82,6 @@ var builtinProtocols = map[string]*builtinProtocol{
 	ProtocolImages: {
 		parse: parseImagesRequest, writer: newImagesWriter, needs: []string{CapImageOutput}, inboundOnly: true,
 	},
-	ProtocolImagesEdit: {
-		parse: parseImagesEditRequest, writer: newImagesEditWriter, needs: []string{CapImageOutput}, inboundOnly: true,
-	},
 }
 
 func init() {
@@ -110,7 +99,7 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 	}
 	c.Protocol, c.Task = p.name, p.task
 	if p.endpoint {
-		c.Model, c.Stream = in.PathParams[ParamModel], p.stream
+		c.Model, c.Stream = in.PathParams[ParamModel], EndpointStream(p.name, in.EndpointID, false)
 	}
 	unsign(c, in.Signature, &l)
 	return c, l.sorted(), nil
@@ -168,7 +157,7 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 
 // NewWriter implements Inbound.
 func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
-	o := respOpts{signature: open.Signature, inputEstimate: open.InputEstimate}
+	o := respOpts{signature: open.Signature, inputEstimate: open.InputEstimate, endpoint: open.EndpointID}
 	if req := open.Request; req != nil {
 		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
 		if req.Embed != nil {
@@ -185,8 +174,8 @@ func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
 type Protocol struct {
 	Name string
 	// API names what the protocol is a protocol of when several are
-	// (gemini.generate and gemini.stream_generate: one API in two stream
-	// modes, with the same bodies); empty: the protocol itself.
+	// (gemini.embed and gemini.batch_embed: one API, a request of one
+	// never goes upstream as the other); empty: the protocol itself.
 	API      string
 	Inbound  Inbound
 	Outbound Outbound
@@ -219,9 +208,6 @@ func Builtin(name string) (Protocol, bool) {
 
 func (p *builtinProtocol) protocol() Protocol {
 	u := Protocol{Name: p.name, Inbound: p, Outbound: p, Task: p.task, Needs: p.needs, Offers: p.offers, API: p.api}
-	if p.endpoint && u.API == "" {
-		u.API = apiGemini
-	}
 	if p.inboundOnly {
 		u.Outbound = nil
 	}

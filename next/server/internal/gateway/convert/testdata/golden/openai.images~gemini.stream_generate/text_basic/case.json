@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": true
-  },
-  "note": "a Gemini image model drafts a thought image, says a word and draws: the draft is filtered out, the word is a response loss, the image comes back as data (stream: one image_generation.completed event with the usage)"
-}
