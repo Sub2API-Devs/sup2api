@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
 // meta describes the request to plugins. Protocol is the endpoint protocol
@@ -113,6 +114,22 @@ func (c *call) metaFor(rt *typeRoute) *pluginv1.RequestMeta {
 	m.Protocol, m.UpstreamEndpoint, m.Environment = rt.upstream, rt.endpoint, c.env
 	if c.rec != nil && c.rec.AccountID != nil {
 		m.AccountId = *c.rec.AccountID
+	}
+	return m
+}
+
+// hookMeta is the request meta a hook sees: an attempt hook gets the account,
+// its environment layer and the endpoint the attempt goes upstream on
+// (upstream_endpoint, CONTRACTS §156). The protocol stays the client's, the
+// one hooks match on.
+func (c *call) hookMeta(ref *core.AccountRef) *pluginv1.RequestMeta {
+	m := c.meta()
+	if ref == nil {
+		return m
+	}
+	m.AccountId, m.Environment = ref.ID, c.environment(ref)
+	if rt := c.route(ref); rt != nil {
+		m.UpstreamEndpoint = rt.endpoint
 	}
 	return m
 }
