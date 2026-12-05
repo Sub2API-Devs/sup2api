@@ -135,6 +135,10 @@ func TestAnswerAndConverterRules(t *testing.T) {
 			"converters[3].protocol converter_protocol", "converters[3].grade converter_grade",
 			"converters[3].signatureFamilies[1] converter_signature_families", "converters[3].signatureFamilies[2] converter_signature_families"},
 			warns: []string{"converters[2].protocol converter_duplicate"}},
+		{name: "converters of token counting protocols", change: func(m *M, at *AT, ap *AP) {
+			m.Capabilities = append(m.Capabilities, converts)
+			m.Converters = []manifest.Converter{{Protocol: "anthropic.count_tokens", Inbound: true, Outbound: true}, {Protocol: "gemini.count_tokens", Outbound: true}}
+		}, warns: []string{"converters[0].protocol converter_duplicate", "converters[1].protocol converter_duplicate"}},
 		{name: "converter of a plugin not installed, offline", tooling: true, change: func(m *M, at *AT, ap *AP) {
 			m.Capabilities = append(m.Capabilities, converts)
 			m.Converters = []manifest.Converter{{Protocol: "later.chat", Inbound: true}}
