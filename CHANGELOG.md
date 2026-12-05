@@ -8,7 +8,7 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-- **账号编辑器的协议配置改成流程图**（CONTRACTS §110.9，设计见 `next/docs/DESIGN-2026-12-05-PROTOCOL-FLOW.md`）：原来的“声明协议 / 额外开放协议 / 模型的协议限定”三张卡合成一张“协议”卡，每个出口一块，入口经透传或通用协议连到出口，模型在出口上选（账号只有一个出口时不能指定模型，要限定请改模型列表）；手机竖排。JSON 视图改成按出口写（`{"openai.responses": {"models": "*", "from": [...]}}`），未知协议报错。`GET /account-types` 的 `declared_protocols` 新增 `domain`（chat、images、embeddings、count_tokens、other，同 `selectable_protocols[].domain`）。OpenAI 图片生成与图片编辑在界面上合成一项（存储仍是两个协议）。批量编辑仍用原来的三张卡。不涉及迁移，存储（`protocols`、`extra_protocols`、`model_protocols`）和后端判定不变。
+- **账号编辑器的协议配置改成流程图**（CONTRACTS §110.9，设计见 `next/docs/DESIGN-2026-12-05-PROTOCOL-FLOW.md`）：原来的“声明协议 / 额外开放协议 / 模型的协议限定”三张卡合成一张“协议”卡，每个出口一块，入口经透传或通用协议连到出口，模型在出口上选（账号只有一个出口时不能指定模型，要限定请改模型列表）；手机竖排。JSON 视图改成按出口写（`{"openai.responses": {"models": "*", "from": [...]}}`），未知协议报错。新建账号按插件建议预先勾选并在卡片顶部提示，勾选与建议不同时可一键恢复插件建议。OpenAI 图片生成与图片编辑在界面上合成一项（存储仍是两个协议）。批量编辑仍用原来的三张卡。不涉及迁移，存储（`protocols`、`extra_protocols`、`model_protocols`）和后端判定不变。
 - **D23**：经转换发给 Anthropic 客户端的流，`message_start` 的 `usage.input_tokens` 填核心的预估输入 token（原来是 0）；计费仍按最终用量。插件提供的远程转换器和 `answer: "plugin"` 的类型还没有接上预估，照旧是 0。
 - **D29**：Gemini `generateContent` ↔ `streamGenerateContent` 形式转换（CONTRACTS §155）：只声明其中一个端点的账号类型也服务另一个端点的客户端（原来 404），请求原样转发，回答由核心收集成 JSON 或展开成流，用量照读照计费；账号开了声明的协议就自动服务另一个，不进“额外开放协议”。**对外可见的记录变化**：使用记录的 `response_mismatch` 改按上游原来的回答形式判断——网关自己改过形式的回答不再记，上游回了不符声明的形式时（原来被网关改形式后漏记）现在会记上。
 

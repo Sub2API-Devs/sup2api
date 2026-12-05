@@ -1,78 +1,78 @@
-// The protocol card's state over the protocol editor: the scope
-// of each protocol and the models it serves, written back into the editor's
-// three fields.
-import { computed, ref } from 'vue'
-import type { ProtocolColumn } from './protocolBinding'
-import { listedModels, modelsServed, scopeOf as scopeIn, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
+// The protocol card's state over the protocol editor: the scope of each
+// protocol and the models it serves, written back into the editor's three
+// fields (protocolScope). An exit (own protocol) carries the entries
+// converted into it along (useExitScope).
+import { computed, ref, type Ref } from 'vue'
+import { exitOf, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { limitedOnlyExit, listedModels, modelsServed, scopeOf as scopeIn, withScope, withServedModels, type Scope } from './protocolScope'
 import type { ProtocolEditor } from './useProtocolEdit'
 
-/** @param models the account's model list */
-export function useProtocolScope(editor: ProtocolEditor, models: () => readonly string[]) {
-  const { columns, protocols, extra, rules } = editor
-  /** Protocols set to "chosen models" that no model uses yet: kept while the form is open. */
-  const opened = ref(new Set<string>())
-  const state = (): ScopeState => ({ protocols: protocols.value, extra: extra.value, rules: rules.value })
-  const listed = computed(() => listedModels(models(), state()))
-  const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, listed.value, opened.value)
-  const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
+/** One protocol's scope and models, as the exit operations read and set them. */
+interface ColumnScope {
+  columns: Readonly<Ref<ProtocolColumns>>
+  scopeOf: (c: ProtocolColumn) => Scope
+  isOn: (c: ProtocolColumn) => boolean
+  served: (c: ProtocolColumn) => string[]
+  /** Sets a scope; going to "chosen models", the column serves `keep` (by default the models it serves so far). */
+  setScope: (c: ProtocolColumn, scope: Scope, keep?: readonly string[]) => void
+  setModels: (c: ProtocolColumn, list: readonly string[]) => void
+  /** The only open exit when it serves chosen models only (protocolScope.limitedOnlyExit). */
+  limitedOnlyExit: () => ProtocolColumn | undefined
+}
 
-  const targetOf = (c: ProtocolColumn) => columns.value.own.find(n => !!c.target && n.ids.includes(c.target))
-  /** Everything converted into a native protocol. */
-  const into = (native: ProtocolColumn) => columns.value.cross.filter(c => targetOf(c) === native)
-  /** Conversions whose upstream protocol is no native protocol of the type. */
-  const orphans = computed(() => columns.value.cross.filter(c => !targetOf(c)))
-  /**
-   * Whether no other exit is open: limiting this one to chosen models would
-   * leave the other models no protocol at all (DESIGN-2026-12-05-PROTOCOL-FLOW §3.4).
-   */
-  const onlyExit = (exit: ProtocolColumn) => columns.value.own.every(n => n === exit || scopeOf(n) === 'off')
+/** What an exit does to the entries converted into it: they are closed with it and serve its models. */
+function useExitScope({ columns, scopeOf, isOn, served, setScope, setModels, limitedOnlyExit }: ColumnScope) {
+  /** Everything converted into an exit. */
+  const into = (exit: ProtocolColumn) => columns.value.cross.filter(c => exitOf(columns.value, c) === exit)
+  /** The exit and the ticked entries converted into it. */
+  const withTicked = (exit: ProtocolColumn) => [exit, ...into(exit).filter(isOn)]
+  /** Whether no other exit is open: limiting this one to chosen models would leave the other models no protocol at all. */
+  const onlyExit = (exit: ProtocolColumn) => columns.value.own.every(n => n === exit || !isOn(n))
 
-  function commit(next: ScopeState) {
-    editor.setOwn(next.protocols)
-    extra.value = next.extra
-    rules.value = next.rules
-  }
-  const setModels = (c: ProtocolColumn, list: readonly string[]) => commit(withServedModels(columns.value, state(), c, list, listed.value))
-
-  /** Sets a scope; going to "chosen models", the models served so far stay chosen; closing a native protocol closes what converts into it. */
-  function setScope(c: ProtocolColumn, scope: Scope) {
-    if (scope === 'off' && c.via === 'native') into(c).forEach(x => scopeOf(x) !== 'off' && setScope(x, 'off'))
-    const keep = served(c)
-    const next = new Set(opened.value)
-    if (scope === 'some') next.add(c.key)
-    else next.delete(c.key)
-    opened.value = next
-    commit(withScope(columns.value, state(), c, scope))
-    if (scope === 'some') setModels(c, keep)
-  }
-
-  /** The ticked protocols converted into an exit. */
-  const ticked = (exit: ProtocolColumn) => into(exit).filter(c => scopeOf(c) !== 'off')
-  /** Sets an exit's scope; what is converted into it follows. The only exit is not limited to chosen models. */
+  /** Sets an exit's scope; what is converted into it follows. The only exit is not limited to chosen models, nor left so by closing the others. */
   function setExit(exit: ProtocolColumn, scope: Scope) {
-    if (scope === 'off') return setScope(exit, 'off')
     if (scope === 'some' && onlyExit(exit) && scopeOf(exit) !== 'some') return
-    const followers = ticked(exit)
-    setScope(exit, scope)
-    followers.forEach(c => setScope(c, scope))
-    if (scope === 'some') followers.forEach(c => setModels(c, served(exit)))
-  }
-  /** The models of an exit, for it and what is converted into it. */
-  function setExitModels(exit: ProtocolColumn, list: readonly string[]) {
-    const followers = ticked(exit)
-    setModels(exit, list)
-    followers.forEach(c => setModels(c, list))
+    const keep = served(exit)
+    withTicked(exit).forEach(c => setScope(c, scope, keep))
+    const left = scope === 'off' && limitedOnlyExit()
+    if (left) setExit(left, 'all')
   }
   /** Ticks an entry converted into an exit: it serves the exit's models. */
   function tickEntry(c: ProtocolColumn, on: boolean) {
     if (!on) return setScope(c, 'off')
-    const exit = targetOf(c)
-    const some = !!exit && scopeOf(exit) === 'some'
-    setScope(c, some ? 'some' : 'all')
-    if (exit && some) setModels(c, served(exit))
+    const exit = exitOf(columns.value, c)
+    if (exit && scopeOf(exit) === 'some') setScope(c, 'some', served(exit))
+    else setScope(c, 'all')
   }
+  return {
+    into, onlyExit, setExit, tickEntry,
+    /** The models of an exit, for it and what is converted into it. */
+    setExitModels: (exit: ProtocolColumn, list: readonly string[]) => withTicked(exit).forEach(c => setModels(c, list))
+  }
+}
 
-  return { scopeOf, served, into, orphans, onlyExit, setExit, setExitModels, tickEntry }
+/** @param models the account's model list */
+export function useProtocolScope(editor: ProtocolEditor, models: () => readonly string[]) {
+  const { columns, state, setState } = editor
+  /** Protocols set to "chosen models" that no model uses yet: kept while the form is open. */
+  const opened = ref(new Set<string>())
+  const listed = computed(() => listedModels(models(), state()))
+  const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, listed.value, opened.value)
+  const isOn = (c: ProtocolColumn) => scopeOf(c) !== 'off'
+  const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
+  const setModels = (c: ProtocolColumn, list: readonly string[]) => setState(withServedModels(columns.value, state(), c, list, listed.value))
+  function setScope(c: ProtocolColumn, scope: Scope, keep: readonly string[] = served(c)) {
+    const next = new Set(opened.value)
+    if (scope === 'some') next.add(c.key)
+    else next.delete(c.key)
+    opened.value = next
+    setState(withScope(columns.value, state(), c, scope))
+    if (scope === 'some') setModels(c, keep)
+  }
+  const exits = useExitScope({ columns, scopeOf, isOn, served, setScope, setModels, limitedOnlyExit: () => limitedOnlyExit(columns.value, state(), listed.value) })
+  /** Conversions whose upstream protocol is no exit of the type. */
+  const orphans = computed(() => columns.value.cross.filter(c => !exitOf(columns.value, c)))
+  return { scopeOf, isOn, served, orphans, ...exits }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

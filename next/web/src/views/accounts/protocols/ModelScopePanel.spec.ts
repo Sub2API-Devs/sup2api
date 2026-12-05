@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { STagInput } from '@sub2api/ui'
+import { STagInput, STooltip } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import ModelScopePanel from './ModelScopePanel.vue'
 import type { Scope } from './protocolScope'
@@ -29,7 +29,7 @@ describe('the models of an exit', () => {
     const w = render({ scope: 'some', served: ['gpt-a'], mapping: { 'gpt-b': 'gpt-5' } })
     const chips = w.findAll('button')
     expect(chips.map(c => [c.text(), c.attributes('aria-pressed')])).toEqual([['gpt-a', 'true'], ['gpt-b', 'false']])
-    expect(w.find('[title="gpt-b → gpt-5"]').exists()).toBe(true)
+    expect(w.findAllComponents(STooltip).map(tip => tip.props('content'))).toEqual([undefined, 'gpt-b → gpt-5'])
     await chips[1].trigger('click')
     await chips[0].trigger('click')
     expect(w.emitted('models')).toEqual([[['gpt-a', 'gpt-b']], [[]]])

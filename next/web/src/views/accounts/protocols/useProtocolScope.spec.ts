@@ -75,6 +75,22 @@ describe('protocol card state', () => {
     expect(many.scope.onlyExit(many.col('openai.chat'))).toBe(true)
   })
 
+  it('gives the exit left the only one open every model again, with what is converted into it', () => {
+    const { editor, scope, col } = scopeOf(openai, { protocols: ['openai.chat', 'openai.responses'], extra_protocols: ['anthropic.messages'] })
+    const [chat, responses, anthropic] = ['openai.chat', 'openai.responses', 'anthropic.messages'].map(col)
+    scope.setExit(chat, 'some')
+    scope.setExitModels(chat, ['gpt-a'])
+    expect([scope.scopeOf(chat), scope.scopeOf(anthropic)]).toEqual(['some', 'some'])
+    scope.setExit(responses, 'off')
+    expect([scope.scopeOf(chat), scope.scopeOf(anthropic)]).toEqual(['all', 'all'])
+    expect(editor.binding()).toEqual({ protocols: ['openai.chat'], extra_protocols: ['anthropic.messages'], model_protocols: [] })
+  })
+
+  it('tells whether a protocol is on', () => {
+    const { scope, col } = scopeOf(codex, { protocols: null, extra_protocols: ['openai.chat'] })
+    expect(['openai.responses', 'openai.chat', 'anthropic.messages'].map(k => scope.isOn(col(k)))).toEqual([true, true, false])
+  })
+
   it('shows an only exit saved for chosen models as it is and lets it go back to all', () => {
     const { editor, scope, col } = scopeOf(codex, { protocols: null, extra_protocols: [], model_protocols: [{ models: ['gpt-a'], protocols: ['openai.responses'] }, { models: ['*'], protocols: ['openai.chat'] }] })
     const responses = col('openai.responses')

@@ -7,7 +7,7 @@
 // The "other models" entry (REST) is only written when an own protocol is
 // for chosen models: the account must open it and the other models must not
 // get it.
-import { columnState, defaultProtocols, REST, sameProtocols, toggleCell, toggleColumn, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { columnState, defaultProtocols, REST, sameProtocols, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 
 export type Scope = 'off' | 'some' | 'all'
 
@@ -21,7 +21,8 @@ export interface ScopeState {
 const own = (c: ProtocolColumn) => c.via === 'native'
 const holds = (ids: readonly string[] | null, c: ProtocolColumn) => columnState(ids, c) !== 'off'
 const without = (ids: readonly string[], c: ProtocolColumn) => ids.filter(id => !c.ids.includes(id))
-const withCol = (ids: readonly string[], c: ProtocolColumn) => toggleColumn(without(ids, c), c)
+const withCol = (ids: readonly string[], c: ProtocolColumn) => [...without(ids, c), ...c.ids]
+const NONE: ReadonlySet<string> = new Set()
 const mapRules = (rules: ModelRules, f: (ids: string[]) => string[]): ModelRules => Object.fromEntries(Object.entries(rules).map(([m, ids]) => [m, f(ids)]))
 
 /** What a model without a rule is served on: the REST rule, else the open own protocols and the extra ones. */
@@ -37,7 +38,7 @@ export function modelsServed(cols: ProtocolColumns, s: ScopeState, c: ProtocolCo
 }
 
 /** The scope of a protocol; `opened` keeps protocols set to "chosen models" that no model uses yet. */
-export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[], opened: ReadonlySet<string>): Scope {
+export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[], opened: ReadonlySet<string> = NONE): Scope {
   if (own(c) && !holds(s.protocols, c)) return 'off'
   const served = modelsServed(cols, s, c, listed)
   if (holds(baseProtocols(cols, s), c) && served.length === listed.length) return 'all'
@@ -80,14 +81,30 @@ export function withScope(cols: ProtocolColumns, s: ScopeState, c: ProtocolColum
   return pruned(cols, withRest(cols, next, scope === 'all' ? withCol(base, c) : without(base, c)))
 }
 
-/** The rules with a model's cell switched; a rule back at what the other models get is dropped. */
-export function withCell(cols: ProtocolColumns, s: ScopeState, model: string, c: ProtocolColumn): ScopeState {
-  return pruned(cols, { ...s, rules: toggleCell(s.rules, model, c, baseProtocols(cols, s)) })
+/**
+ * The rules with a model served on the column (every id of it) or not (none
+ * of it, also from a model holding part of a merged column); a model without
+ * a rule starts from what the other models get, and a rule back at that is
+ * dropped.
+ */
+export function withCell(cols: ProtocolColumns, s: ScopeState, model: string, c: ProtocolColumn, on: boolean): ScopeState {
+  const ids = s.rules[model] ?? baseProtocols(cols, s)
+  return pruned(cols, { ...s, rules: { ...s.rules, [model]: on ? withCol(ids, c) : without(ids, c) } })
 }
 
-/** The rules with exactly these of the listed models served on the column. */
+/** The rules with exactly these of the listed models served on the column: those served so far and not chosen lose it, the others chosen get it. */
 export function withServedModels(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, models: readonly string[], listed: readonly string[]): ScopeState {
   const has = modelsServed(cols, s, c, [...new Set([...listed, ...models])])
-  const flips = [...has.filter(m => !models.includes(m)), ...models.filter(m => !has.includes(m))]
-  return flips.reduce((next, m) => withCell(cols, next, m, c), s)
+  const off = has.filter(m => !models.includes(m)).reduce((next, m) => withCell(cols, next, m, c, false), s)
+  return models.filter(m => !has.includes(m)).reduce((next, m) => withCell(cols, next, m, c, true), off)
+}
+
+/**
+ * The only open exit (own protocol) when it serves chosen models only: the
+ * models not chosen are left no protocol at all, so it is not allowed
+ * (DESIGN-2026-12-05-PROTOCOL-FLOW §3.4).
+ */
+export function limitedOnlyExit(cols: ProtocolColumns, s: ScopeState, listed: readonly string[]): ProtocolColumn | undefined {
+  const open = cols.own.filter(c => scopeOf(cols, s, c, listed) !== 'off')
+  return open.length === 1 && scopeOf(cols, s, open[0], listed) === 'some' ? open[0] : undefined
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { protocolColumns, REST } from './protocolBinding'
-import { modelsServed, scopeOf, withCell, withScope, withServedModels, type ScopeState } from './protocolScope'
+import { limitedOnlyExit, modelsServed, scopeOf, withCell, withScope, withServedModels, type ScopeState } from './protocolScope'
 
 const listed = ['gpt', 'claude-x']
 import { ep, type } from './fixtures'
@@ -39,9 +39,9 @@ describe('protocol scope', () => {
   })
 
   it('drops a model rule that comes back to what the other models get', () => {
-    const on = withCell(cols, withScope(cols, start, anthropic, 'some'), 'claude-x', anthropic)
+    const on = withCell(cols, withScope(cols, start, anthropic, 'some'), 'claude-x', anthropic, true)
     expect(on.rules['claude-x']).toContain('anthropic.messages')
-    expect(withCell(cols, on, 'claude-x', anthropic).rules).toEqual({})
+    expect(withCell(cols, on, 'claude-x', anthropic, false).rules).toEqual({})
   })
 
   it('closing a protocol takes it out of every rule and of protocols', () => {
@@ -55,5 +55,21 @@ describe('protocol scope', () => {
     const s = withServedModels(cols, some, anthropic, ['a', 'b'], [])
     expect(modelsServed(cols, s, anthropic, ['a', 'b', 'c'])).toEqual(['a', 'b'])
     expect(withServedModels(cols, s, anthropic, ['b'], ['a', 'b']).rules).toEqual({ b: ['openai.chat', 'openai.responses', 'anthropic.messages'] })
+  })
+
+  it('takes a merged column out of a model holding only one of its ids, and gives it both', () => {
+    const images = protocolColumns(type(['openai'], [ep('openai.chat', true), ep('openai.images', true), ep('openai.images_edit', true)]))
+    const [, image] = images.own
+    const s: ScopeState = { protocols: null, extra: [], rules: { m: ['openai.chat', 'openai.images'], [REST]: ['openai.chat'] } }
+    expect(modelsServed(images, s, image, ['m'])).toEqual(['m'])
+    expect(withServedModels(images, s, image, [], ['m']).rules).toEqual({ [REST]: ['openai.chat'] })
+    expect(withCell(images, s, 'm', image, true).rules.m).toEqual(['openai.chat', 'openai.images', 'openai.images_edit'])
+  })
+
+  it('finds the only open exit when it is limited to chosen models', () => {
+    expect(limitedOnlyExit(cols, start, listed)).toBeUndefined()
+    const limited = withServedModels(cols, withScope(cols, start, responses, 'some'), responses, ['gpt'], listed)
+    expect(limitedOnlyExit(cols, limited, listed)).toBeUndefined()
+    expect(limitedOnlyExit(cols, withScope(cols, limited, chat, 'off'), listed)).toBe(responses)
   })
 })

@@ -61,19 +61,16 @@ describe('protocol editor state', () => {
     editor.followSuggestion(plain)
     expect([editor.extra.value, editor.prefilled.value]).toEqual([['openai.chat'], 1])
     // Ticks the user changed stay when the type changes.
-    editor.toggleExtra(column(editor, 'anthropic.messages'))
+    editor.extra.value = [...editor.extra.value, 'anthropic.messages']
     const changed = [...editor.extra.value]
     type.value = plain
     editor.followSuggestion(codex)
     expect([editor.extra.value, editor.prefilled.value]).toEqual([changed, 0])
   })
 
-  it('ticks, removes and restores the extra protocols', () => {
+  it('removes and restores the extra protocols', () => {
     const { editor } = editorOf([], false, codex)
     editor.setSaved({ extra_protocols: ['acme.chat'] })
-    editor.toggleExtra(column(editor, 'anthropic.messages'))
-    expect(editor.extra.value).toEqual(['acme.chat', 'anthropic.messages'])
-    editor.toggleExtra(column(editor, 'anthropic.messages'))
     editor.removeExtra('acme.chat')
     expect(editor.extra.value).toEqual([])
     editor.resetExtraToSuggested()
@@ -83,7 +80,7 @@ describe('protocol editor state', () => {
     editor.setMode('custom')
     editor.toggleOwn(column(editor, 'openai.responses'))
     expect(editor.issues.value).toEqual([])
-    editor.toggleExtra(column(editor, 'openai.chat'))
+    editor.removeExtra('openai.chat')
     expect(editor.issues.value.map(i => i.code)).toEqual(['no_protocol'])
   })
 
@@ -168,7 +165,7 @@ describe('protocol editor state', () => {
     expect(editor.commitPending()).toBe(true)
     expect(editor.binding().protocols).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws'])
     // So is a tick of an entry converted into an exit.
-    editor.toggleExtra(column(editor, 'anthropic.messages'))
+    editor.extra.value = ['anthropic.messages']
     expect(editor.text.value).toContain('"from": ["anthropic.messages"]')
     // A text that parses is rewritten in the flow's form.
     editor.text.value = '{"openai.chat":{"models":"*","from":["anthropic.messages"]},"openai.responses":{"models":"*"}}'
@@ -192,6 +189,17 @@ describe('protocol editor state', () => {
     expect(editor.syncText()).toBe(true)
     expect(editor.binding().protocols).toEqual(['openai.chat'])
     expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*"\n  }\n}')
+  })
+
+  it('gives the account\'s models, and reads and sets the three fields as one state', () => {
+    const { editor } = editorOf(['gpt-5.6'])
+    expect(editor.models.value).toEqual(['gpt-5.6'])
+    const s = { protocols: ['openai.chat'], extra: ['anthropic.messages'], rules: { 'gpt-5.6': ['openai.chat'] } }
+    editor.setState(s)
+    expect(editor.mode.value).toBe('custom')
+    expect(editor.state()).toEqual(s)
+    editor.setState({ ...s, protocols: null })
+    expect(editor.binding().protocols).toBeNull()
   })
 
   it('follows the account type: other columns, and nothing checked for a type that is gone', () => {
