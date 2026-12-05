@@ -196,11 +196,16 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
-      title: '协议', subtitle: '左边是客户端调用的协议，原样透传或经通用协议转换后，从右边的出口协议发上游；模型在出口上选',
+      title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
       views: { visual: '可视化', json: 'JSON' },
       converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
       merged: { openai_images: '生成 + 编辑' },
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
+      json: {
+        hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组，from 列出经通用协议转过来的入口；入口要单独指定模型时写 {"protocol": "…", "models": […]}。没写的出口即关闭。',
+        problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}' }
+      },
+      onlyExit: '这是账号唯一的出口，要限定模型请直接改上面的模型列表',
       served: '支持 · 内部转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'

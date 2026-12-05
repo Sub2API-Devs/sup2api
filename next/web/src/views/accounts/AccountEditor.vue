@@ -115,7 +115,7 @@ const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
 // Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the native protocols the account passes through,
 // the protocols converted into them, each for every model or chosen ones.
-const protocolEdit = useProtocolEdit(() => props.accountType)
+const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
 /** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
