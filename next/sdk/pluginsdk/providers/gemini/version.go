@@ -1,9 +1,7 @@
 package gemini
 
 import (
-	"slices"
 	"strings"
-	"sync"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -20,18 +18,10 @@ const (
 // platformID is the built-in gemini platform (sdk/platforms/gemini.json).
 const platformID = "gemini"
 
-// platform is the built-in gemini platform, decoded once: platforms.Endpoint
-// decodes every built-in platform on each call, too much for each request.
-var platform = sync.OnceValue(func() manifest.Platform {
-	all := platforms.Builtin()
-	return all[slices.IndexFunc(all, func(p manifest.Platform) bool { return p.ID == platformID })]
-})
-
 // endpoint is the gemini endpoint id names, the zero endpoint for "" and an
 // id the platform does not have.
 func endpoint(id string) manifest.Endpoint {
-	p := platform()
-	e, _ := p.Endpoint(id)
+	e, _ := platforms.Endpoint(platformID, id)
 	return e
 }
 
