@@ -35,7 +35,7 @@ const unknownOwn = computed(() => unknownOwnProtocols(protocols.value, columns.v
 const scope = useProtocolScope(props.editor, () => props.models)
 
 const views = computed(() => (['visual', 'json'] as RulesView[]).map(value => ({ value, label: t(`accounts.protocols.scope.views.${value}`) })))
-const textError = computed(() => (textProblem.value ? t(`accounts.protocols.rules.jsonProblems.${textProblem.value.problem}`, { model: textProblem.value.model ?? '' }) : ''))
+const textError = computed(() => { const p = textProblem.value; return p ? t(`accounts.protocols.scope.json.problems.${p.problem}`, { protocol: 'protocol' in p ? p.protocol : '' }) : '' })
 
 /** The server's errors of the three fields; an entry's is worded with its models. */
 const serverLines = computed(() => {
@@ -69,7 +69,7 @@ const serverLines = computed(() => {
     </div>
     <SField v-else :error="textError">
       <STextarea v-model="text" mono :rows="12" :disabled="disabled" data-testid="protocols-json" @blur="editor.syncText()" />
-      <template #hint>{{ t('accounts.protocols.rules.jsonHint') }}</template>
+      <template #hint>{{ t('accounts.protocols.scope.json.hint') }}</template>
     </SField>
     <div v-if="issues.length || serverLines.length" class="mt-3 space-y-1">
       <ProtocolIssues :issues="issues" />

@@ -6,16 +6,21 @@
 import { computed, ref, watch } from 'vue'
 import type { Account, AccountType } from '@/api/types'
 import {
-  bindingIssues, bindingJSON, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, parseBinding, protocolColumns,
-  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type BindingProblem, type ModelRules, type ProtocolBinding, type ProtocolColumn, type TypeProtocols
+  bindingIssues, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, protocolColumns,
+  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type ModelRules, type ProtocolBinding, type ProtocolColumn, type TypeProtocols
 } from './protocolBinding'
+import { flowText, fromFlow, isFlowProblem, parseFlow, toFlow, type FlowProblem } from './flowJSON'
+import type { ScopeState } from './protocolScope'
 import { learnProtocolLabels } from './protocolLabels'
 
 export type ProtocolMode = 'all' | 'custom'
 export type RulesView = 'visual' | 'json'
 
-/** @param accountType the type whose declared and selectable protocols give the columns */
-export function useProtocolEdit(accountType: () => AccountType | null | undefined) {
+/**
+ * @param accountType the type whose declared and selectable protocols give the columns
+ * @param models the account's model list, which the JSON view names models from
+ */
+export function useProtocolEdit(accountType: () => AccountType | null | undefined, models: () => readonly string[] = () => []) {
   const columns = computed(() => protocolColumns(accountType()))
   // The names the server gives the protocols a conversion serves (a plugin's protocol has no other).
   watch(accountType, at => learnProtocolLabels(at?.selectable_protocols), { immediate: true })
@@ -48,7 +53,9 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
 
   const view = ref<RulesView>('visual')
   const text = ref('')
-  const textProblem = ref<{ problem: BindingProblem; model?: string } | null>(null)
+  const textProblem = ref<FlowProblem | null>(null)
+  const state = (): ScopeState => ({ protocols: protocols.value, extra: extra.value, rules: rules.value })
+  const currentText = () => flowText(toFlow(columns.value, state(), models()))
 
   function apply(b: ProtocolBinding) {
     mode.value = b.protocols === null ? 'all' : 'custom'
@@ -57,25 +64,32 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     rules.value = rulesByModel(b.model_protocols)
   }
 
-  /** Parses the JSON view back into the state; false (and a problem) when it cannot. */
+  /** Parses the JSON view (flowJSON) back into the state; false (and a problem) when it cannot. */
   function syncText(): boolean {
-    const parsed = parseBinding(text.value)
-    textProblem.value = 'problem' in parsed ? parsed : null
-    if (!('problem' in parsed)) apply(parsed)
+    const doc = parseFlow(text.value)
+    const parsed = isFlowProblem(doc) ? doc : fromFlow(columns.value, doc, state(), models())
+    textProblem.value = isFlowProblem(parsed) ? parsed : null
+    if (!isFlowProblem(parsed)) setState(parsed)
     return !textProblem.value
+  }
+
+  function setState(s: ScopeState) {
+    setOwn(s.protocols)
+    extra.value = s.extra
+    rules.value = s.rules
   }
 
   /** Switches the view; the JSON view is left only once its text parses. */
   function setView(next: RulesView) {
     if (next === view.value || (view.value === 'json' && !syncText())) return
-    if (next === 'json') text.value = bindingJSON(binding())
+    if (next === 'json') text.value = currentText()
     view.value = next
   }
 
-  // The JSON view holds the three fields: what the protocol cards above it change while it is open is written into its text
+  // The JSON view holds the flow: what the protocol card changes while it is open is written into its text
   // (a text that parsed is rewritten in the saved form). A text that did not parse is kept for the user to correct,
   // and replaces the state once it does.
-  watch([protocols, extra, rules], () => view.value === 'json' && !textProblem.value && (text.value = bindingJSON(binding())), { flush: 'sync' })
+  watch([protocols, extra, rules], () => view.value === 'json' && !textProblem.value && (text.value = currentText()), { flush: 'sync' })
 
   /** Commits the JSON view before a save; false when its text is invalid. */
   const commitPending = () => view.value !== 'json' || syncText()
