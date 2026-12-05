@@ -22,7 +22,7 @@ import (
 )
 
 // The HTTP bridge of a Responses WebSocket session (websocket_bridge.go,
-// CONVERT-MATRIX §3.3): the turns of a session whose account types have no
+// CONVERT-MATRIX §3.5): the turns of a session whose account types have no
 // WebSocket upstream go over HTTP, one streaming request each.
 
 // The upstream kinds of the bridge tests: the account type of each serves
