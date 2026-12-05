@@ -2,6 +2,7 @@ package migrations_test
 
 import (
 	"cmp"
+	"database/sql"
 	"os"
 	"strconv"
 	"strings"
@@ -26,12 +27,13 @@ func seedEndpointAccounts(m *migrationDB) {
 		('plain', 'acme', 'key', '', '{openai.chat}', '{}', '[{"models":["m"],"protocols":["openai.chat"]}]', 'openai.chat')`)
 }
 
-// seedEndpointConfig names the merged ids in the failure policy, its
-// history, a sticky rule and the converter choices, made and waiting.
+// seedEndpointConfig names the merged ids in the failure policy (its retry
+// rules null), its history, a sticky rule and the converter choices, made
+// and waiting; the plugin acme declares the images endpoint of its type.
 func seedEndpointConfig(m *migrationDB) {
 	m.exec(`INSERT INTO settings (key, value) VALUES
-		('failure_policy', '{"revision":3,"retry_rules":[{"id":"r","match":{"models":[],"protocols":["gemini.stream_generate","gemini.generate"]}}],"account_rules":[{"id":"a","match":{"protocols":[]}}]}'),
-		('failure_policy_history', '{"policies":[{"account_rules":[{"id":"h","match":{"protocols":["openai.images_edit"]}}]}]}')
+		('failure_policy', '{"revision":3,"retry_rules":null,"account_rules":[{"id":"r","match":{"models":[],"protocols":["gemini.stream_generate","gemini.generate"]}},{"id":"b","match":{"protocols":["openai.images"]}}]}'),
+		('failure_policy_history', '{"policies":[{"retry_rules":[{"id":"h","match":{"protocols":["openai.images_edit"]}}]}]}')
 		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 		INSERT INTO sticky_rules (name, source, key_sources, match) VALUES
 		('s', 'admin', '[{"type":"header","name":"x"}]', '{"models":["m"],"protocols":["openai.images_edit","openai.chat"]}');
@@ -44,15 +46,19 @@ func seedEndpointConfig(m *migrationDB) {
 		 '{"openai.images_edit/inbound":"replace","openai.images/inbound":"keep","gemini.stream_generate/inbound":"replace"}')`)
 }
 
-// seedEndpointUsage writes usage of an old hour under both ids of one key,
-// under an old id alone, and an async task and receipt of an old id.
+// seedEndpointUsage writes usage logs naming an old id, a form conversion
+// among them; rollup rows of an old hour under both ids of one key (with
+// and without an account), under an old id alone, and under a new id
+// alone; and an async task and receipt of an old id.
 func seedEndpointUsage(m *migrationDB) {
 	m.exec(`INSERT INTO usage_logs (request_id, user_id, api_key_id, group_id, protocol, upstream_protocol, endpoint, status_code, success, conversion, created_at) VALUES
 		('u1', 1, 1, 1, 'gemini.stream_generate', 'anthropic.messages', '/e', 200, true, '{"grade":"good","hops":["gemini.stream_generate","anthropic.messages"]}', '2026-01-01 10:10Z'),
 		('u2', 1, 1, 1, 'anthropic.messages', 'openai.images_edit', '/e', 200, true, NULL, '2026-01-01 10:20Z'),
-		('u3', 1, 1, 1, 'openai.chat', 'openai.chat', '/e', 200, true, NULL, '2026-01-01 10:30Z');
-		INSERT INTO usage_hourly SELECT '2026-01-01 10:00Z', 1, 1, 1, NULL, 'm', 'm', p, 'gemini', r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r
-		  FROM (VALUES ('gemini.stream_generate', 2), ('gemini.generate', 3), ('openai.images_edit', 5), ('openai.chat', 7)) v(p, r);
+		('u3', 1, 1, 1, 'openai.chat', 'openai.chat', '/e', 200, true, NULL, '2026-01-01 10:30Z'),
+		('u4', 1, 1, 1, 'gemini.stream_generate', 'gemini.generate', '/e', 200, true, '{"grade":"good","kind":"form","hops":["gemini.stream_generate","gemini.generate"]}', '2026-01-01 10:40Z');
+		INSERT INTO usage_hourly SELECT '2026-01-01 10:00Z', 1, 1, 1, a, mo, mo, p, 'gemini', r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r
+		  FROM (VALUES ('gemini.stream_generate', NULL, 'm', 2), ('gemini.generate', NULL, 'm', 3), ('gemini.generate', NULL, 'other', 11),
+		               ('openai.images_edit', NULL, 'm', 5), ('openai.images_edit', 1, 'm', 13), ('openai.images', 1, 'm', 17), ('openai.chat', NULL, 'm', 7)) v(p, a, mo, r);
 		INSERT INTO task_submission_receipts (request_id, public_id, plugin_key, kind, user_id, api_key_id, group_id, account_id, model, protocol)
 		VALUES ('t1', 'p1', 'acme', 'video', 1, 1, 1, 1, 'm', 'openai.images_edit');
 		INSERT INTO async_tasks (public_id, plugin_key, kind, upstream_ref_id, user_id, api_key_id, group_id, account_id, model, protocol,
@@ -102,6 +108,19 @@ func TestMigration0132MergesAccountProtocols(t *testing.T) {
 	require.Equal(t, []string{"openai.chat"}, m.account("plain").Protocols)
 }
 
+// A type declaring one endpoint of a pair (acme's declares images
+// generations) loses the merged protocol from extra_protocols: its own now.
+func TestMigration0132DropsDeclaredExtraProtocols(t *testing.T) {
+	m := newMigrationDB(t, endpointsMigration)
+	seedEndpointAccounts(m)
+	seedEndpointConfig(m)
+	m.migrateFirst()
+
+	require.Empty(t, m.account("open").Extra)
+	require.Equal(t, []string{"gemini.generate"}, m.account("both").Extra)
+	require.Equal(t, []string{"openai.images", "openai.chat"}, m.account("both").Protocols)
+}
+
 // The failure policy, its history and sticky rules are renamed in place;
 // a converter choice of an old id gives way to the new id's own choice,
 // made or waiting on a version, and is renamed where there is none.
@@ -110,9 +129,9 @@ func TestMigration0132MergesConfiguration(t *testing.T) {
 	seedEndpointConfig(m)
 	m.migrateFirst()
 
-	require.Equal(t, `["gemini.generate"]`, m.read(`SELECT value #>> '{retry_rules,0,match,protocols}' FROM settings WHERE key = 'failure_policy'`))
-	require.Equal(t, "3", m.read(`SELECT value ->> 'revision' FROM settings WHERE key = 'failure_policy'`))
-	require.Equal(t, `["openai.images"]`, m.read(`SELECT value #>> '{policies,0,account_rules,0,match,protocols}' FROM settings WHERE key = 'failure_policy_history'`))
+	require.Equal(t, `["gemini.generate"]`, m.read(`SELECT value #>> '{account_rules,0,match,protocols}' FROM settings WHERE key = 'failure_policy'`))
+	require.Equal(t, "3 null", m.read(`SELECT concat_ws(' ', value ->> 'revision', value -> 'retry_rules') FROM settings WHERE key = 'failure_policy'`))
+	require.Equal(t, `["openai.images"]`, m.read(`SELECT value #>> '{policies,0,retry_rules,0,match,protocols}' FROM settings WHERE key = 'failure_policy_history'`))
 	require.Equal(t, `{"models": ["m"], "protocols": ["openai.images", "openai.chat"]}`, m.read(`SELECT match::text FROM sticky_rules WHERE name = 's'`))
 	require.Equal(t, "gemini.generate inbound moved, openai.images inbound kept",
 		m.rows(`SELECT protocol || ' ' || side || ' ' || provider_plugin_key FROM protocol_converter_choices`))
@@ -120,25 +139,40 @@ func TestMigration0132MergesConfiguration(t *testing.T) {
 		m.read(`SELECT converter_choices::text FROM plugin_versions WHERE plugin_key = 'acme'`))
 }
 
-// Usage records are rewritten, and rollup rows meeting on one key once
-// renamed are summed into one, without marking their hour for a recount.
-func TestMigration0132MergesUsage(t *testing.T) {
+// Usage records are rewritten: a list keeps a protocol once, but the hops
+// of a conversion are a path and keep both of a form conversion.
+func TestMigration0132RenamesUsageLogs(t *testing.T) {
+	m := newMigrationDB(t, endpointsMigration)
+	seedEndpointUsage(m)
+	m.migrateFirst()
+
+	require.Equal(t, `u1 gemini.generate anthropic.messages ["gemini.generate", "anthropic.messages"], `+
+		`u2 anthropic.messages openai.images -, u3 openai.chat openai.chat -, `+
+		`u4 gemini.generate gemini.generate ["gemini.generate", "gemini.generate"]`,
+		m.rows(`SELECT request_id || ' ' || protocol || ' ' || upstream_protocol || ' ' || coalesce((conversion -> 'hops')::text, '-') FROM usage_logs`))
+	require.Equal(t, "gemini.generate", m.read(`SELECT protocol FROM async_tasks`))
+	require.Equal(t, "openai.images", m.read(`SELECT protocol FROM task_submission_receipts`))
+}
+
+// Rollup rows meeting on one key once renamed are summed into one, a NULL
+// account apart from an account; a row of a new id on a key no old row
+// meets is not touched, and no hour is marked for a recount.
+func TestMigration0132MergesUsageHourly(t *testing.T) {
 	m := newMigrationDB(t, endpointsMigration)
 	seedEndpointUsage(m)
 	marks := m.read(`SELECT count(*)::text FROM usage_hourly_dirty`)
+	other := `SELECT xmin::text FROM usage_hourly WHERE model = 'other'`
+	untouched := m.read(other)
 	m.migrateFirst()
 
-	require.Equal(t, "u1 gemini.generate anthropic.messages [\"gemini.generate\", \"anthropic.messages\"], u2 anthropic.messages openai.images -, u3 openai.chat openai.chat -",
-		m.rows(`SELECT request_id || ' ' || protocol || ' ' || upstream_protocol || ' ' || coalesce((conversion -> 'hops')::text, '-') FROM usage_logs`))
-	require.Equal(t, "gemini.generate 5 5.00, openai.chat 7 7.00, openai.images 5 5.00",
-		m.rows(`SELECT protocol || ' ' || requests || ' ' || to_char(total_cost, 'FM0.00') FROM usage_hourly`))
+	require.Equal(t, "gemini.generate - m 5 5.00, gemini.generate - other 11 11.00, openai.chat - m 7 7.00, openai.images - m 5 5.00, openai.images 1 m 30 30.00",
+		m.rows(`SELECT concat_ws(' ', protocol, coalesce(account_id::text, '-'), model, requests, to_char(total_cost, 'FM990.00')) FROM usage_hourly`))
 	require.Equal(t, "5 5 5 5 5 5 5 5 5 5 5 5 5 5 5", m.read(`SELECT concat_ws(' ', success, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_tokens, standard_cost, prompt_rows, prompt_tokens, anomalous_rows, estimated_rows, estimated_cost,
-		latency_sum, latency_rows, first_token_sum, first_token_rows) FROM usage_hourly WHERE protocol = 'gemini.generate'`))
+		latency_sum, latency_rows, first_token_sum, first_token_rows) FROM usage_hourly WHERE protocol = 'gemini.generate' AND model = 'm'`))
+	require.Equal(t, untouched, m.read(other))
 	require.Equal(t, marks, m.read(`SELECT count(*)::text FROM usage_hourly_dirty`))
 	require.Equal(t, "true", m.read(`SELECT (tgenabled = 'O')::text FROM pg_trigger WHERE tgname = 'usage_hourly_mark_update'`))
-	require.Equal(t, "gemini.generate", m.read(`SELECT protocol FROM async_tasks`))
-	require.Equal(t, "openai.images", m.read(`SELECT protocol FROM task_submission_receipts`))
 }
 
 // A second run changes nothing, and no old id is left anywhere.
@@ -152,14 +186,17 @@ func TestMigration0132Idempotent(t *testing.T) {
 	require.Equal(t, state, endpointsState(m))
 }
 
-// readEndpointsPrecheck runs the precheck script: the old_ids counts by
-// subject, and every other line as "section subject account field models
-// has gains rows" with "-" for NULL.
+// readEndpointsPrecheck runs the precheck script in a read-only
+// transaction: the old_ids counts by subject, and every other line as
+// "section subject account field models has gains rows" with "-" for NULL.
 func readEndpointsPrecheck(m *migrationDB) (counts map[string]int64, lines []string) {
 	m.t.Helper()
 	script, err := os.ReadFile(endpointsPrecheck)
 	require.NoError(m.t, err)
-	rows, err := m.db.SQL.QueryContext(m.ctx, string(script))
+	tx, err := m.db.SQL.BeginTx(m.ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(m.t, err)
+	defer func() { require.NoError(m.t, tx.Rollback()) }()
+	rows, err := tx.QueryContext(m.ctx, string(script))
 	require.NoError(m.t, err)
 	defer rows.Close()
 	counts = map[string]int64{}
@@ -183,8 +220,9 @@ func readEndpointsPrecheck(m *migrationDB) (counts map[string]int64, lines []str
 }
 
 // The precheck counts what 0132 renames and lists what the merge opens:
-// a list holding one id of a pair, the converter choices it drops or
-// moves, and the types declaring one endpoint of a merged protocol.
+// an account or rule list holding one id of a pair, the converter choices
+// it drops or moves, and the types declaring one endpoint of a merged
+// protocol.
 func TestProtocolEndpointsPrecheck(t *testing.T) {
 	m := newMigrationDB(t, endpointsMigration)
 	seedEndpoints(m)
@@ -192,11 +230,13 @@ func TestProtocolEndpointsPrecheck(t *testing.T) {
 	require.Equal(t, map[string]int64{"accounts.protocols": 1, "accounts.extra_protocols": 2, "accounts.model_protocols": 1,
 		"accounts.last_test_protocol": 1, "settings.failure_policy": 1, "settings.failure_policy_history": 1, "sticky_rules.match": 1,
 		"protocol_converter_choices.protocol": 2, "plugin_versions.converter_choices": 1, "async_tasks.protocol": 1,
-		"task_submission_receipts.protocol": 1, "usage_hourly.protocol": 2, "usage_logs.protocol|upstream_protocol": 2}, counts)
+		"task_submission_receipts.protocol": 1, "usage_hourly.protocol": 3, "usage_logs.protocol|upstream_protocol": 3}, counts)
 	require.Equal(t, []string{
 		"converter_choice gemini.stream_generate/inbound - renamed - moved - 0",
 		"converter_choice openai.images_edit/inbound - dropped - old kept 0",
 		"one_endpoint_type acme/key - openai - images_generations images_edits 3",
+		"one_of_pair failure_policy - account_rules/b - openai.images openai.images_edit 0",
+		"one_of_pair sticky_rules - s - openai.images_edit openai.images 0",
 		"one_of_pair - both model_protocols[0] m1 gemini.stream_generate gemini.generate 0",
 		"one_of_pair - open extra_protocols - openai.images_edit openai.images 0",
 	}, lines)

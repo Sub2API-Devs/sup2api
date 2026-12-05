@@ -5,7 +5,10 @@
 -- of them stood. No alias is left: the owner agreed to rewrite the history.
 --
 --   accounts             protocols, extra_protocols (text[]), the protocols
---                        of each model_protocols entry, last_test_protocol
+--                        of each model_protocols entry, last_test_protocol;
+--                        extra_protocols then drops a merged protocol the
+--                        account's type declares now (one endpoint of a pair
+--                        before, by the manifest of its enabled version)
 --   settings             failure_policy and failure_policy_history: the
 --                        match.protocols of every retry and account rule
 --   sticky_rules         match.protocols
@@ -17,7 +20,8 @@
 --                        same way
 --   async_tasks, task_submission_receipts
 --                        protocol
---   usage_logs           protocol, upstream_protocol, conversion.hops
+--   usage_logs           protocol, upstream_protocol, conversion.hops (a
+--                        path: renamed, repeats kept)
 --   usage_hourly         protocol; rows that meet on one key are summed
 --
 -- Left as they are: audit_logs, notifications and the events outbox (what
@@ -28,8 +32,8 @@
 --
 -- One way: the protocol 3 core and plugins do not know the merged ids
 -- apart (deploy/rollback/protocol-endpoints-release.md). Safe to run
--- again: only rows naming an old id are written, and renaming them twice
--- changes nothing.
+-- again: only rows naming an old id, or an extra protocol their type
+-- declares, are written, and writing them twice changes nothing.
 
 SET LOCAL lock_timeout = '10s';
 
@@ -46,6 +50,11 @@ CREATE FUNCTION protocol_endpoints_named(j jsonb) RETURNS boolean LANGUAGE sql I
     SELECT j::text ~ '"(openai\.images_edit|gemini\.stream_generate)[/"]'
 $$;
 
+-- A JSON string renamed; other values stay as they are.
+CREATE FUNCTION protocol_endpoints_value(x jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN jsonb_typeof(x) = 'string' THEN to_jsonb(protocol_endpoints_id(x #>> '{}')) ELSE x END
+$$;
+
 -- A list of protocols renamed, each protocol once at its first place; NULL
 -- stays NULL.
 CREATE FUNCTION protocol_endpoints_list(a text[]) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
@@ -58,7 +67,7 @@ $$;
 CREATE FUNCTION protocol_endpoints_json(j jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN jsonb_typeof(j) = 'array' THEN (
         SELECT coalesce(jsonb_agg(e ORDER BY n), '[]') FROM (
-            SELECT CASE WHEN jsonb_typeof(x) = 'string' THEN to_jsonb(protocol_endpoints_id(x #>> '{}')) ELSE x END AS e, min(i) AS n
+            SELECT protocol_endpoints_value(x) AS e, min(i) AS n
               FROM jsonb_array_elements(j) WITH ORDINALITY y(x, i)
              GROUP BY 1) s)
     ELSE j END
@@ -75,6 +84,15 @@ CREATE FUNCTION protocol_endpoints_each(a jsonb, path text[]) RETURNS jsonb LANG
         SELECT coalesce(jsonb_agg(protocol_endpoints_at(e, path) ORDER BY i), '[]')
           FROM jsonb_array_elements(a) WITH ORDINALITY y(e, i))
     ELSE a END
+$$;
+
+-- A conversion with each hop renamed: hops is a path, a protocol may stand
+-- in it twice.
+CREATE FUNCTION protocol_endpoints_hops(c jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN jsonb_typeof(c -> 'hops') = 'array' THEN jsonb_set(c, '{hops}', (
+        SELECT coalesce(jsonb_agg(protocol_endpoints_value(x) ORDER BY i), '[]')
+          FROM jsonb_array_elements(c -> 'hops') WITH ORDINALITY y(x, i)))
+    ELSE c END
 $$;
 
 -- A failure policy with the match of every rule renamed.
@@ -110,6 +128,29 @@ UPDATE accounts
     OR protocol_endpoints_named(model_protocols)
     OR last_test_protocol IN ('openai.images_edit', 'gemini.stream_generate');
 
+-- A type declaring one endpoint of a pair could list the other protocol in
+-- extra_protocols, a conversion then. Merged, it is the type's own
+-- protocol, which extra_protocols does not hold: it leaves, by the
+-- endpoints the manifest of the plugin's enabled version lists
+-- (protocol-endpoints-precheck.sql, one_endpoint_type).
+WITH endpoint (platform, id, protocol) AS (
+    VALUES ('openai', 'images_generations', 'openai.images'), ('openai', 'images_edits', 'openai.images'),
+           ('gemini', 'generate_content', 'gemini.generate'), ('gemini', 'stream_generate_content', 'gemini.generate'),
+           ('gemini', 'generate_content_v1', 'gemini.generate'), ('gemini', 'stream_generate_content_v1', 'gemini.generate')
+), declared AS (
+    SELECT p.key AS plugin_key, t ->> 'id' AS type, array_agg(DISTINCT e.protocol) AS protocols
+      FROM plugins p
+      JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = coalesce(p.active_version, p.desired_version)
+     CROSS JOIN jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest -> 'accountTypes') = 'array' THEN v.manifest -> 'accountTypes' ELSE '[]' END) t
+     CROSS JOIN jsonb_array_elements(CASE WHEN jsonb_typeof(t -> 'platforms') = 'array' THEN t -> 'platforms' ELSE '[]' END) ap
+      JOIN endpoint e ON e.platform = ap ->> 'platform' AND jsonb_typeof(ap -> 'endpoints') = 'array' AND jsonb_exists(ap -> 'endpoints', e.id)
+     GROUP BY 1, 2
+)
+UPDATE accounts a
+   SET extra_protocols = ARRAY(SELECT p FROM unnest(a.extra_protocols) WITH ORDINALITY u(p, n) WHERE p <> ALL (d.protocols) ORDER BY n)
+  FROM declared d
+ WHERE a.plugin_key = d.plugin_key AND a.type = d.type AND a.extra_protocols && d.protocols;
+
 UPDATE settings SET value = protocol_endpoints_policy(value)
  WHERE key = 'failure_policy' AND protocol_endpoints_named(value);
 UPDATE settings
@@ -141,13 +182,14 @@ UPDATE task_submission_receipts SET protocol = protocol_endpoints_id(protocol)
 -- The rollup is merged below, so the rewrite of usage_logs does not mark its
 -- hours for a recount (usage_hourly_mark_update, 0092): one mark per row of
 -- history would make the statistics read those hours live until the rollup
--- caught up. The trigger is back on when this transaction commits.
+-- caught up. The trigger is re-enabled below in the same transaction; other
+-- sessions never see it off.
 ALTER TABLE usage_logs DISABLE TRIGGER usage_hourly_mark_update;
 
 UPDATE usage_logs
    SET protocol          = protocol_endpoints_id(protocol),
        upstream_protocol = protocol_endpoints_id(upstream_protocol),
-       conversion        = protocol_endpoints_at(conversion, '{hops}')
+       conversion        = protocol_endpoints_hops(conversion)
  WHERE protocol IN ('openai.images_edit', 'gemini.stream_generate')
     OR upstream_protocol IN ('openai.images_edit', 'gemini.stream_generate');
 
@@ -184,9 +226,11 @@ SELECT created_at, user_id, api_key_id, group_id, account_id, model, upstream_mo
 
 DROP FUNCTION protocol_endpoints_choices(jsonb);
 DROP FUNCTION protocol_endpoints_policy(jsonb);
+DROP FUNCTION protocol_endpoints_hops(jsonb);
 DROP FUNCTION protocol_endpoints_each(jsonb, text[]);
 DROP FUNCTION protocol_endpoints_at(jsonb, text[]);
 DROP FUNCTION protocol_endpoints_json(jsonb);
 DROP FUNCTION protocol_endpoints_list(text[]);
+DROP FUNCTION protocol_endpoints_value(jsonb);
 DROP FUNCTION protocol_endpoints_named(jsonb);
 DROP FUNCTION protocol_endpoints_id(text);
