@@ -16,6 +16,11 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
   const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, listed.value, opened.value)
   const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
 
+  /** The conversions into a native protocol: those whose upstream protocol is one of its ids. */
+  const sourcesOf = (native: ProtocolColumn) => columns.value.cross.filter(c => !!c.target && native.ids.includes(c.target))
+  /** Conversions whose upstream protocol is no native protocol of the type. */
+  const orphans = computed(() => columns.value.cross.filter(c => !columns.value.own.some(n => !!c.target && n.ids.includes(c.target))))
+
   function commit(next: ScopeState) {
     editor.setOwn(next.protocols)
     extra.value = next.extra
@@ -23,8 +28,9 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
   }
   const setModels = (c: ProtocolColumn, list: readonly string[]) => commit(withServedModels(columns.value, state(), c, list, listed.value))
 
-  /** Sets a scope; going to "chosen models", the models served so far stay chosen. */
+  /** Sets a scope; going to "chosen models", the models served so far stay chosen; closing a native protocol closes what converts into it. */
   function setScope(c: ProtocolColumn, scope: Scope) {
+    if (scope === 'off' && c.via === 'native') sourcesOf(c).forEach(x => scopeOf(x) !== 'off' && setScope(x, 'off'))
     const keep = served(c)
     const next = new Set(opened.value)
     if (scope === 'some') next.add(c.key)
@@ -34,7 +40,7 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     if (scope === 'some') setModels(c, keep)
   }
 
-  return { listed, scopeOf, served, setScope, setModels }
+  return { listed, scopeOf, served, sourcesOf, orphans, setScope, setModels }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

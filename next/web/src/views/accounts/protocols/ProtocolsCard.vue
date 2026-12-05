@@ -1,15 +1,16 @@
 <script setup lang="ts">
-// 协议 of the account editor (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): one
-// list of the protocols the account can take, the native ones (passed
-// through, ticked by default) first, then those a conversion serves; a
-// ticked one serves every model unless limited to chosen ones. JSON shows the three saved fields.
+// 协议 of the account editor (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): each
+// native protocol (passed through, ticked by default) with the protocols a
+// converter turns into it ticked under it; a ticked one serves every model
+// unless limited to chosen ones. A native protocol left unticked closes the
+// conversions into it. JSON shows the three saved fields.
 // The findings (protocolBinding.bindingIssues) and the server's errors of the
 // three fields show under it.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SCard, SField, SHint, SSegmented, STextarea } from '@sub2api/ui'
 import { extraProtocolsErrorTexts, protocolsErrorTexts, ruleErrors } from '../editorErrors'
-import { allColumns, modelProtocolRules, unknownOwnProtocols } from './protocolBinding'
+import { modelProtocolRules, unknownOwnProtocols } from './protocolBinding'
 import ProtocolIssues from './ProtocolIssues.vue'
 import ProtocolRow from './ProtocolRow.vue'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
@@ -51,7 +52,13 @@ const serverLines = computed(() => {
     </template>
     <div v-if="view === 'visual'" class="space-y-3">
       <ul class="divide-y divide-line rounded-xl border border-line">
-        <ProtocolRow v-for="c in allColumns(columns)" :key="c.key" :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
+        <li v-for="n in columns.own" :key="n.key" class="py-1" :data-native="n.key">
+          <ul>
+            <ProtocolRow :column="n" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
+            <ProtocolRow v-for="c in scope.sourcesOf(n)" :key="c.key" nested :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled || scope.scopeOf(n) === 'off'" />
+          </ul>
+        </li>
+        <ProtocolRow v-for="c in scope.orphans.value" :key="c.key" :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
       </ul>
       <SAlert v-if="unknownOwn.length" tone="warning" dense data-testid="protocols-unknown">
         <span class="flex flex-wrap items-center gap-1.5">{{ t('accounts.protocols.own.unknown') }}<UnknownProtocolChips :ids="unknownOwn" :disabled="disabled" @remove="editor.removeOwn" /></span>

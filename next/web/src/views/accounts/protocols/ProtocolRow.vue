@@ -13,7 +13,15 @@ import ConversionNotes from './ConversionNotes.vue'
 import type { Scope } from './protocolScope'
 import type { ProtocolScope } from './useProtocolScope'
 
-const props = defineProps<{ column: ProtocolColumn; scope: ProtocolScope; models: string[]; mapping?: Record<string, string>; disabled?: boolean }>()
+const props = defineProps<{
+  column: ProtocolColumn
+  scope: ProtocolScope
+  models: string[]
+  mapping?: Record<string, string>
+  disabled?: boolean
+  /** Shown under the native protocol it converts into: the target goes unsaid. */
+  nested?: boolean
+}>()
 const { t } = useI18n()
 const labels = useProtocolLabels()
 const open = ref(false)
@@ -33,12 +41,12 @@ function tick(pick: boolean) {
 </script>
 
 <template>
-  <li class="px-4 py-2.5" :class="on ? '' : 'bg-surface-2/50'" :data-protocol="c.key">
+  <li class="py-2" :class="nested ? 'pl-11 pr-4' : 'px-4'" :data-protocol="c.key">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(c)" class="min-w-[12rem] font-medium" :class="on ? '' : 'text-fg-muted'" @update:model-value="tick" />
+      <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(c)" class="min-w-[12rem]" :class="[nested ? '' : 'font-semibold', on ? '' : 'text-fg-muted']" @update:model-value="tick" />
       <span v-if="c.via === 'native'" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.passthrough') }}</span>
       <template v-else>
-        <span class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.convertTo', { target: labels.targetName(c) }) }}</span>
+        <span class="text-xs text-fg-subtle">{{ nested ? t('accounts.protocols.scope.converted') : t('accounts.protocols.scope.convertTo', { target: labels.targetName(c) }) }}</span>
         <ConversionGradeBadge :grade="c.grade" size="xs" />
         <SBadge v-if="c.conversion?.suggested" tone="info" size="xs">{{ t('accounts.protocols.extra.suggested') }}</SBadge>
         <SBadge v-if="thirdParty" tone="warning" size="xs">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>

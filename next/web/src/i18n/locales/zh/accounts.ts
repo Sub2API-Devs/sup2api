@@ -196,9 +196,9 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
-      title: '协议', subtitle: '勾选账号接受的协议；默认对所有模型开放，可以指定模型',
+      title: '协议', subtitle: '原生协议原样透传；勾选下面的协议，经转换器转成它再发上游。默认所有模型，可以指定',
       views: { visual: '可视化', json: 'JSON' },
-      passthrough: '原生 · 透传', convertTo: '转为 {target}',
+      converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
     },
