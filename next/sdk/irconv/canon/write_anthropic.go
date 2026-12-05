@@ -148,10 +148,19 @@ func (w *anthropicWriter) json(m *Msg) ([]byte, error) {
 		"content": content, "stop_reason": reason, "stop_sequence": seq, "usage": anthropicUsage(m.Usage)})
 }
 
+// start writes message_start with the usage known so far. An upstream
+// that tells its usage only at the end (chat, Gemini) has told none yet:
+// the input tokens are then the estimate of the request, if any (D23), so
+// that a client reading them here does not see 0. message_delta carries
+// the upstream's final usage all the same.
 func (w *anthropicWriter) start(m *Msg) []Event {
+	u := m.Usage
+	if !u.Set && w.opts.inputEstimate != nil {
+		u.Input = max(0, w.opts.inputEstimate())
+	}
 	return []Event{jsonEvent("message_start", jmap{"type": "message_start", "message": jmap{"id": anthropicID(m),
 		"type": "message", "role": "assistant", "model": m.Model, "content": []any{}, "stop_reason": nil,
-		"stop_sequence": nil, "usage": anthropicUsage(m.Usage)}})}
+		"stop_sequence": nil, "usage": anthropicUsage(u)}})}
 }
 
 func (w *anthropicWriter) blockStart(i int, b *Block) []Event {

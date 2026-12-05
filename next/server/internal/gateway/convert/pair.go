@@ -28,6 +28,7 @@ type pairConverter struct {
 	req      *Request
 	built    *Built
 	reqLost  []Loss
+	estimate func(context.Context, *Request) int64 // Options.InputEstimate
 	mu       sync.Mutex
 	respLost []Loss // of the latest response or stream
 }
@@ -43,7 +44,7 @@ func (p *pairConverter) Prepare(body []byte, opt Options) (Converter, []byte, er
 		return nil, nil, err
 	}
 	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
-		ctx: opt.Ctx, req: req, built: built, reqLost: lost}, built.Body, nil
+		ctx: opt.Ctx, req: req, built: built, reqLost: lost, estimate: opt.InputEstimate}, built.Body, nil
 }
 
 // request takes a client request through the two sides; the losses are
@@ -79,7 +80,12 @@ func (p *pairConverter) Reply(ctx context.Context, stream bool, status int) (Rea
 	if err != nil {
 		return nil, nil, err
 	}
-	w, err := p.in.NewWriter(WriteOpen{Ctx: ctx, Stream: stream, Request: p.req, Signature: Signatures})
+	open := WriteOpen{Ctx: ctx, Stream: stream, Request: p.req, Signature: Signatures}
+	if stream && p.estimate != nil {
+		estimate, req := p.estimate, p.req
+		open.InputEstimate = func() int64 { return estimate(ctx, req) }
+	}
+	w, err := p.in.NewWriter(open)
 	return r, w, err
 }
 

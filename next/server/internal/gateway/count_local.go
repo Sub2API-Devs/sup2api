@@ -87,6 +87,12 @@ func estimateTokens(ctx context.Context, reg *convert.Registry, protocol string,
 	if err != nil {
 		return 0, err
 	}
+	return estimateRequest(ctx, req)
+}
+
+// estimateRequest estimates the input tokens of a parsed request: its
+// text with the core tokenizer, its media as fixed amounts.
+func estimateRequest(ctx context.Context, req *convert.Request) (int64, error) {
 	n := req.Counted()
 	text := strings.Join(n.Text, "\n")
 	if len(text) > tokenizer.MaxTextBytes {
@@ -98,4 +104,19 @@ func estimateTokens(ctx context.Context, reg *convert.Registry, protocol string,
 		image = anthropicImageTokens
 	}
 	return count + int64(n.Images)*image + int64(n.Files)*fileTokens + int64(n.Audio)*audioTokens + int64(n.Video)*videoTokens, err
+}
+
+// streamInputEstimate is convert.Options.InputEstimate: the local estimate
+// of a converted request, shown in the opening event of a stream before
+// the upstream told its usage (D23); 0 when it fails. Only the client sees
+// it: usage is billed as read from the upstream's answer (forward).
+func streamInputEstimate(ctx context.Context, req *convert.Request) int64 {
+	if req == nil {
+		return 0
+	}
+	n, err := estimateRequest(ctx, req)
+	if err != nil {
+		return 0
+	}
+	return n
 }

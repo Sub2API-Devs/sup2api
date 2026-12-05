@@ -259,6 +259,26 @@ describe('ProtocolsView', () => {
     expect(w.find('tr[data-protocol]').exists()).toBe(false)
   })
 
+  it('marks a form conversion in the matrix (CONTRACTS §155)', async () => {
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path === '/protocols/matrix')
+        return {
+          protocols: ['gemini.generate', 'gemini.stream_generate', 'openai.chat'],
+          cells: [
+            { client: 'gemini.generate', upstream: 'gemini.stream_generate', grade: 'good', inbound_provider: 'core', outbound_provider: 'core', kind: 'form' },
+            { client: 'openai.chat', upstream: 'gemini.generate', grade: 'fair', inbound_provider: 'core', outbound_provider: 'core' }
+          ]
+        }
+      if (path === '/protocols') return { protocols: [chat()] }
+      return { items: [] }
+    })
+    const w = await render()
+    w.findComponent({ name: 'SSegmented' }).vm.$emit('update:modelValue', 'matrix')
+    await flushPromises()
+    expect(w.get('[data-testid="matrix-gemini.generate-gemini.stream_generate"] [data-testid="conversion-form"]').text()).toBe(tt('accounts.conversion.form'))
+    expect(w.find('[data-testid="matrix-openai.chat-gemini.generate"] [data-testid="conversion-form"]').exists()).toBe(false)
+  })
+
   it('tells of a protocol the address names but the server does not list, and drops it from the address', async () => {
     const w = await render({ protocol: 'gone.chat', tab: 'events', keep: '1' })
     expect(mocks.toast).toHaveBeenCalledWith(tt('protocols.drawer.notFound'), 'warning')
