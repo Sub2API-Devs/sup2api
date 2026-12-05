@@ -86,6 +86,13 @@ var builtinProtocols = map[string]*builtinProtocol{
 		parse: parseGeminiBatchEmbed, endpoint: true, build: buildGeminiBatchEmbed, reader: newGeminiBatchEmbedReader, writer: newGeminiBatchEmbedWriter,
 		task: TaskEmbed, api: apiGeminiEmbed,
 	},
+	// Images (req_images.go): served by an upstream answering images.
+	ProtocolImages: {
+		parse: parseImagesRequest, writer: newImagesWriter, needs: []string{CapImageOutput}, inboundOnly: true,
+	},
+	ProtocolImagesEdit: {
+		parse: parseImagesEditRequest, writer: newImagesEditWriter, needs: []string{CapImageOutput}, inboundOnly: true,
+	},
 }
 
 func init() {

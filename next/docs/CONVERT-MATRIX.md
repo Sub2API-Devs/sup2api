@@ -640,7 +640,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 客户端 | 输出 |
 |---|---|
 | chat | 首个内容前一块 `delta:{role:"assistant", content:""}`；Text → `delta.content`；Reasoning → `delta.reasoning_content`（D4；非流式为 `message.reasoning_content`）；拒绝 → `delta.refusal`；tool BlockStart → `tool_calls[{index, id, type:function, function:{name, arguments:""}}]`（custom → `type:custom`）；Args → `tool_calls[{index, function:{arguments}}]`；Citation → `delta.annotations`；Finish → `delta:{}` + `finish_reason`；`include_usage` 时再发 `choices:[]` + `usage`（之前每块 `usage:null`）；`data: [DONE]`；Error → 一块 `{"error":{...}}` 后结束，不发 `[DONE]`；Image/Opaque/ReasoningState 丢（image/tool/reasoning） |
-| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`；没有文本的推理块，如只有封存内容的 `redacted_thinking`，不写项，等第一段文本才发 `output_item.added`，D21）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；Image/Opaque/ReasoningState 丢 |
+| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`；没有文本的推理块，如只有封存内容的 `redacted_thinking`，不写项，等第一段文本才发 `output_item.added`，D21）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；图片块（Gemini 出图模型的回答）→ `output_item.added`(image_generation_call, in_progress) + `image_generation_call.in_progress` + `.generating` + `.completed` + `output_item.done`（`result` 为 base64，`output_format` 取自 MIME，#26 B4）；Opaque/ReasoningState 丢 |
 | anthropic | Start → `message_start`（`id` 为上游 id，没有 `msg_` 前缀则加；usage 只有已知部分，未知为 0）；文本 → `content_block_start{type:text, text:""}` + `text_delta` + `content_block_stop`；推理 → `{type:thinking, thinking:""}` + `thinking_delta`（不发 `signature_delta`）；工具 → `{type:tool_use, id, name, input:{}}` + `input_json_delta{partial_json}`；custom 工具 Args 包成 `{"input": "..."}`；Citation 丢 other（`web_search_result_location` 要 Anthropic 自己搜索给的 `encrypted_index`，客户端下一轮会原样带回，D22）；Finish → `message_delta{delta:{stop_reason, stop_sequence}, usage:{全部}}` + `message_stop`；Error → `event: error {type:error, error:{type, message}}`；Image/Opaque/ReasoningState 丢 |
 | gemini | 每批增量 → 一块 `{candidates:[{content:{role:"model", parts}, index:0}], modelVersion, responseId}`；Text → `{text}`；Reasoning → `{text, thought:true}`；工具调用缓冲到 BlockStop 再发 `{functionCall:{id, name, args(对象)}}`；Finish → 最后一块带 `finishReason` 与 `usageMetadata`；Error → `data: {"error":{code, message, status}}`；JSON 数组流（无 `alt=sse`）由网关现有逻辑处理；Image 原样 `inlineData`；Opaque/ReasoningState 丢 |
 
@@ -719,6 +719,25 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
   - 写给 OpenAI 客户端时，`prompt_tokens` 和 `total_tokens` 都填这个数；上游没给时为 0，不做本地估算。
   - 写给 Gemini 客户端时，只在上游给了用量时才写 `usageMetadata`。
 
+### 9.12 生图转 Gemini（2026-12-04，#26 B4；`canon/req_images.go`、`canon/req_gemini_image.go`、`canon/write_images.go`）
+
+`openai.images`、`openai.images_edit` 有内置入站侧（没有出站侧），需要 `image_output` 能力，只和提供它的出站侧配对，即 `gemini.generate`、`gemini.stream_generate`（fair，经 IR）。到 `openai.responses` 仍由 §9.9 的过渡转换器负责（good）；chat、anthropic 不提供这个能力，不会配对。插件转换器的协议 `domain` 是 `images` 时，入站侧同样默认需要 `image_output`（`convert/remote.go`）。
+
+- **请求**（只收 JSON 请求体，multipart 仍在网关入口 400，CONTRACTS §121）：
+  - 一条 user 消息：先是 `prompt` 文本，edits 再接 `images[]` 的图片部件（`image_url` 或 `file_id`），`mask` 是 `ImageRole = mask` 的图片部件。`Request.Output = {Modalities: ["image"], Image: ImageSpec}`。
+  - `n` ≠ 1、`response_format` 不是 `b64_json` → RequestError（400，不请求上游）。
+  - Gemini builder：`generationConfig.responseModalities: ["IMAGE"]`；`imageConfig` 只写 Google 文档列出的两个字段（ai.google.dev/api/generate-content `ImageConfig`）：`aspectRatio` 取 `1:1、1:4、4:1、1:8、8:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9`，`imageSize` 取 `2K`、`4K`（还有 `512`、`1K`，1K 是默认值）。
+  - `size` 映射：`auto` 不写；`<宽>x<高>` 约分后在上表里才写 `aspectRatio`，否则记 image 损失、按 Gemini 默认出图；最长边 ≤ 1536 不写 `imageSize`（用默认 1K，OpenAI 自己的尺寸都在这一档，所有 Gemini 出图模型都接受），≤ 2560 写 `2K`，更大写 `4K`。Gemini 每档的实际像素与请求不完全一致，不记损失。
+  - 记 image 损失：`quality`（`auto` 除外）、`background`（`auto`、`opaque` 除外）、`output_format`（`png` 除外）、`output_compression`（1–99）、`partial_images` > 0、`mask`（Gemini 编辑不收遮罩）、`file_id` 图片（Gemini 读不到 OpenAI 文件）。
+  - 记 other 损失：`user`、`moderation`、`style` 等 IR 没有字段的成员（作为参数交给 builder，没被取走就记损失）。
+  - 模型：客户端模型经账号模型映射换成 Gemini 出图模型，进路径参数。
+- **回答**：
+  - Gemini reader 丢掉 `thought: true` 的 `inlineData` 部件：出图模型思考时的草图，不是答案，也不算“有回答”。
+  - 写出器：`{created, data:[{b64_json, revised_prompt?}], output_format?, usage?}`，图片块按顺序进 `data`；`output_format` 取第一张图的 MIME（`image/png` → `png`）；`usage` 是 `{input_tokens, output_tokens, total_tokens}`，上游没给时不写。
+  - 文字、推理等其他块记 other 应答损失。没有图时 `data` 为空（同 §9.9）。Gemini 因安全原因拒绝且没有内容时，reader 补的说明文字记在 `response.candidates[0].finishReason`（提示词被拦时是 `response.promptFeedback.blockReason`）。
+  - 流式：Gemini 没有中间图，回答结束时每张图一个完成事件，最后一个带 `usage`。事件名按客户端协议：`openai.images` 是 `image_generation.completed`，`openai.images_edit` 是 `image_edit.completed`。上游错误写成 `event: error`、`{"type":"error","error":{message, type, code}}`；流被切断同样以错误事件结束（可重试）。
+- **文本客户端经 Gemini 出图模型**：Responses 客户端拿到标准的 `image_generation_call` 输出项（§9.8）；chat、anthropic 客户端仍丢弃图片并记 image 损失。
+
 ## 10. 测试
 
 ### 10.1 黄金样例（`server/internal/gateway/convert/testdata`；录制样例在 `sdk/irconv/canon/testdata/recorded`）
@@ -738,8 +757,8 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 ```
 
 - 驱动 `golden_test.go`：遍历目录，跑 `Prepare` / `Response` / `NewStream`（逐事件喂），比对；`-update` 重写 `want.*`（人工审阅后提交）。规范化：32 位以上十六进制 id、`created`/`created_at` 等时间戳。媒体下载用 `case.json` 的 `media` 映射到本地文件的假 `MediaFetcher`，不联网。
-- 生图两对的必备样例是另一张表（`goldenImagesRequired`）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
-- 经 IR 的转换对（生图两对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
+- 生图各对的必备样例是另一张表（`goldenImagesRequired`；到 Gemini 的四对没有 `partial_image`，§9.12）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
+- 经 IR 的对话转换对（生图各对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
 - 每对必备样例（缺一项测试失败，由 `golden_coverage_test.go` 按清单检查）：`text_basic`、`image_input`（到 gemini 的对含 URL 图片下载）、`tools_call`（两个并行调用、参数分 ≥3 个增量）、`tool_roundtrip`（历史里有调用和结果）、`reasoning`（请求推理 + 响应推理文本 + 响应侧签名丢失记录 + 历史推理丢弃）、`finish_length`、`usage_cache`、`error_midstream`、`lossy`（每个类别至少一条）、`impossible`。到 anthropic 的对另有 `max_tokens_default`（含 thinking 时抬高）与 `thinking_tool_loop`；组合对另有 `compose_equals_chain`。
 - 录制工具 `next/server/cmd/convert-record`（Go；放在 server 模块里才能引用 `internal/` 包）：按 `recorded/<protocol>/<case>.request.json` 用测试环境账号（环境变量给 base_url/key）请求真实上游，写 `response.json`/`stream.sse`；脱敏 id、签名换成固定假值。手动运行，不进 CI。`-live <from>~<to>` 模式把转换后的请求发给真实上游，只断言 2xx 与流完整：发布前在测试环境跑一遍（尤其 anthropic 工具循环 + thinking、Gemini 3 functionCall 的旁路签名）。
 - strict 等价：`protocol-codec/strict/*_test.go` 里 strict 接受的输入（推理信封相关的除外）全部移植，新 chat/responses → anthropic 在 `strict` 策略下零损失、`want.request.json` 与 strict 输出语义等价（差异逐条写进样例的 `note`）。

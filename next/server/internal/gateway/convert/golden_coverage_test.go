@@ -96,8 +96,8 @@ var goldenNormalized = []string{"req_orphan_result", "req_unanswered_call", "req
 func throughIR(c Converter) bool { _, ok := c.(*pairConverter); return ok }
 
 // goldenSpecs lists the required samples of a pair: pairs to Anthropic
-// also need max_tokens_default and thinking_tool_loop, pairs through the IR
-// the samples of the normalize rules.
+// also need max_tokens_default and thinking_tool_loop, conversation pairs
+// through the IR the samples of the normalize rules.
 func goldenSpecs(p PairInfo) map[string]string {
 	out := map[string]string{}
 	if embedPair(p) {
@@ -118,12 +118,16 @@ func goldenSpecs(p PairInfo) map[string]string {
 		return out
 	}
 	for _, c := range required {
+		// Only the Responses image tool streams partial images.
+		if c.name == "partial_image" && p.To != protocolResponses {
+			continue
+		}
 		out[c.name] = c.upstream
 	}
 	if p.To == "anthropic.messages" {
 		out["max_tokens_default"], out["thinking_tool_loop"] = "", ""
 	}
-	if c, _ := Default().Resolve(p.From, p.To); throughIR(c) {
+	if c, _ := Default().Resolve(p.From, p.To); throughIR(c) && !imagePair(p) {
 		for _, name := range goldenNormalized {
 			out[name] = ""
 		}

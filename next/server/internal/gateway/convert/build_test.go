@@ -99,7 +99,7 @@ func TestBuiltRequestsOfOddConversationsAreValid(t *testing.T) {
 	}
 	for name, msgs := range cases {
 		for _, p := range canon.Builtins() {
-			if p.Task != canon.TaskGenerate {
+			if p.Task != canon.TaskGenerate || p.Outbound == nil {
 				continue
 			}
 			req := &canon.Request{Model: "m", Platform: canon.PlatformOpenAI, Protocol: canon.ProtocolChat, LastIsTurn: true, Msgs: msgs,

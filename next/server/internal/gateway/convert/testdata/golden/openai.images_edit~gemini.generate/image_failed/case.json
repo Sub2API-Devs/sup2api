@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "Gemini refused the image (IMAGE_SAFETY) and drew nothing: the client gets no images; the refusal note is a response loss"
+}
