@@ -102,7 +102,9 @@ func countTokensProtocol(protocol string) bool { return strings.HasSuffix(protoc
 
 // formSibling is the protocol of the same API in the other stream mode, as
 // the core pairs them by a form conversion (core.FormSibling, CONTRACTS
-// §155); "" for any other protocol.
+// §155); "" for any other protocol. It is a copy of core.FormSibling
+// (next/server/internal/core/conversion.go), which the SDK cannot import: a
+// new pair of siblings is added to both at once.
 func formSibling(protocol string) string {
 	switch protocol {
 	case "gemini.generate":

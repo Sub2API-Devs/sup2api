@@ -214,6 +214,10 @@ func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters,
 // form conversion (Conversion.Form): judged by an account's protocol
 // binding as the sibling, the protocol the account serves. "" for any other
 // protocol.
+//
+// The manifest check keeps its own copy (sdk/manifest/check answer.go
+// formSibling: the SDK cannot import the core); a new pair of siblings is
+// added to both at once.
 func FormSibling(protocol string) string {
 	switch protocol {
 	case "gemini.generate":

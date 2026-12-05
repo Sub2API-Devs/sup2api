@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -91,4 +92,32 @@ func TestFormConversionProtocols(t *testing.T) {
 	require.Equal(t, "invalid", fe[0].Code)
 	_, fe = normalizeModelProtocols(ctx, []core.ModelProtocolRule{{Models: []string{"m"}, Protocols: []string{"gemini.generate"}}}, served)
 	require.Len(t, fe, 1)
+}
+
+// A form protocol the saved binding already lists (saved before the form
+// conversion existed) is dropped when the console sends it back; one the
+// request adds is refused (CONTRACTS §155.4).
+func TestSavedFormProtocolsAreDropped(t *testing.T) {
+	ctx := context.Background()
+	g, b := formGen()
+	ts := typeServing{protocols: typeProtocols(g, b, convert.Default()), nativeOnly: map[string]bool{}}
+	rules := []core.ModelProtocolRule{{Models: []string{"m"}, Protocols: []string{"gemini.generate", "gemini.stream_generate"}}}
+	cur := &row{Protocols: []string{"gemini.generate", "gemini.stream_generate"}, ExtraProtocols: []string{"gemini.generate"},
+		ModelProtocols: []byte(modelProtocolsJSON(rules))}
+
+	extra, sentRules := []string{"gemini.generate"}, slices.Clone(rules)
+	in := input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{"gemini.generate", "gemini.stream_generate"}},
+		ExtraProtocols: &extra, ModelProtocols: &sentRules}
+	require.Empty(t, in.checkProtocols(ctx, ts, cur))
+	require.Equal(t, []string{"gemini.stream_generate"}, in.Protocols.V)
+	require.Empty(t, *in.ExtraProtocols)
+	require.Equal(t, []string{"gemini.stream_generate"}, (*in.ModelProtocols)[0].Protocols)
+	require.Equal(t, []string{"gemini.generate", "gemini.stream_generate"}, rules[0].Protocols, "the caller's rules are not changed in place")
+
+	// Not saved before: refused.
+	fresh := []string{"gemini.generate"}
+	in = input{ExtraProtocols: &fresh}
+	fe := in.checkProtocols(ctx, ts, &row{})
+	require.Len(t, fe, 1)
+	require.Equal(t, "invalid", fe[0].Code)
 }

@@ -10632,6 +10632,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 155.4 控制面与控制台（`account/types.go`、`account/protocols.go`、`plugin/converters/api.go`、web）
 
 - `GET /protocols/matrix` 的格子、`GET /account-types` 的 `endpoints[]`、账号的 `served_protocols[]` 加 `kind`（`"form"`，其他情况不出现）。形式转换的协议**不在** `selectable_protocols` 里；写进 `extra_protocols`、`protocols`、`model_protocols` 都返回 `invalid`（“跟随那个协议提供，不单独列出”），与 count_tokens 一致。账号测试不单独测它（测兄弟协议即可）。
+- **已存的旧值**：账号的 `protocols`、`extra_protocols`、`model_protocols` 里可能有形式转换之前存下的形式兄弟协议（例如类型原来两个 Gemini 生成端点都声明，插件升级后只声明一个）。读的时候不处理、原样返回，它们不影响调度（形式路由按兄弟协议判断）。保存时，请求里的形式兄弟协议**如果已在这个账号原来的绑定里**（三个字段任一），就静默去掉、不报错（`input.dropSavedForm`，测试 `TestSavedFormProtocolsAreDropped`），控制台原样回传旧值不会让保存失败；原来没有、这次新写的才报 `invalid`。没有迁移。
 - 清单检查（`sdk/manifest/check`）：`suggestedProtocols` 写了类型已声明协议的形式兄弟时报 `suggested_protocol`（否则控制台会预勾一个服务端拒绝的协议）。
 - 控制台：转换矩阵、类型端点列表、使用记录的转换详情显示“形式转换”标记（`FormConversionBadge`），类型端点列表不再把它算作“需在账号上勾选”。
 
