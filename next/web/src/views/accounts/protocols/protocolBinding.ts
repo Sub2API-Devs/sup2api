@@ -17,7 +17,10 @@ export const COUNT_TOKENS_FAMILY: Readonly<Record<string, string>> = {
 }
 
 /** Protocols shown and ticked as one; each id is still saved. */
-const MERGED: readonly (readonly string[])[] = [['gemini.generate', 'gemini.stream_generate']]
+const MERGED: readonly (readonly string[])[] = [
+  ['gemini.generate', 'gemini.stream_generate'],
+  ['openai.images', 'openai.images_edit'],
+]
 
 /** One protocol the editor offers: a protocol id, or the ids ticked together. */
 export interface ProtocolColumn {

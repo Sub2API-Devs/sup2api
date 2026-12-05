@@ -199,6 +199,7 @@ export default {
       title: '协议', subtitle: '原生协议原样透传，不用选模型；转换协议勾上后经转换器转成原生协议再发上游，默认所有模型，可以指定',
       views: { visual: '可视化', json: 'JSON' },
       converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
+      merged: { openai_images: '生成 + 编辑' },
       served: '支持 · 内部转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
