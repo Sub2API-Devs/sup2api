@@ -38,10 +38,10 @@ const (
 // typeProtocol is how an account type serves one inbound protocol.
 type typeProtocol struct {
 	protocol string
-	// cross: the request reaches the type's accounts through a conversion,
-	// as the gateway's route says (typeRoute.cross): the type does not
-	// declare the protocol, or for a count_tokens protocol the generation
-	// protocol of its family.
+	// cross: the request reaches the type's accounts through a conversion
+	// each opens, as the gateway's route says (typeRoute.cross,
+	// core.CrossProtocol): the type does not declare the protocol, or for a
+	// count_tokens protocol the generation protocol of its family.
 	cross bool
 	via   string
 	grade string
@@ -87,12 +87,10 @@ func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.Proto
 		if nativeOnly[v.Protocol] && !v.Native || v.Kind == core.ConversionKindForm || findProtocol(out, v.Protocol) != nil {
 			continue
 		}
-		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native, via: viaConverted, grade: v.Grade, hops: v.Via, platform: v.Platform, conv: v.conv}
+		tp := typeProtocol{protocol: v.Protocol, cross: v.cross, via: viaConverted, grade: v.Grade, hops: v.Via, platform: v.Platform, conv: v.conv}
 		place[v.Protocol] = protocolPlace(b, v)
 		if v.Native {
 			tp.via = viaNative
-		} else if family := core.CountTokensFamily(v.Protocol); family != "" {
-			tp.cross = !core.DeclaresProtocol(g, b, family)
 		}
 		out = append(out, tp)
 	}
@@ -117,10 +115,11 @@ func protocolPlace(b core.AccountTypeBinding, v EndpointView) int {
 }
 
 // selectable reports a protocol an account of the type may list in
-// extra_protocols: one the type serves through a conversion, a count_tokens
-// protocol apart (it follows the generation protocol of its family).
+// extra_protocols: one the type serves through a conversion its accounts
+// open (cross), a count_tokens protocol apart (it follows the generation
+// protocol of its family).
 func (tp typeProtocol) selectable() bool {
-	return tp.via == viaConverted && core.CountTokensFamily(tp.protocol) == ""
+	return tp.cross && core.CountTokensFamily(tp.protocol) == ""
 }
 
 // findProtocol is the entry of protocol in served, nil when the account
@@ -297,7 +296,8 @@ func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol)
 }
 
 // normalizeExtraProtocols checks an account's extra_protocols: each one a
-// protocol the type serves through a conversion (typeProtocol.selectable).
+// protocol the type serves through a conversion its accounts open
+// (typeProtocol.selectable), never one it declares (opened in protocols).
 // One of saved, the account's saved extra protocols, is kept though no
 // conversion serves it now: its converter may be back later, and the
 // administrator changing another field is not made to drop it.
@@ -309,7 +309,7 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
 				"a count_tokens or task protocol is never served through a conversion",
 				"count_tokens 和任务协议不经转换提供")}
-		case tp != nil && tp.via == viaNative:
+		case tp != nil && !tp.cross:
 			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
 				"the account type declares this protocol: it is opened in protocols",
 				"这是该账号类型的原生协议，在“开放协议”里设置")}

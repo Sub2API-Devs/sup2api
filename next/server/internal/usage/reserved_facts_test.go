@@ -6,7 +6,14 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
+
+// AccountType is the plugin's one type, serving its platform.
+func (g *recGen) AccountType(plugin, id string) (core.AccountTypeBinding, bool) {
+	t := manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: g.pf.ID}}}
+	return core.AccountTypeBinding{Plugin: g.info, Type: t, Client: g.client}, plugin == g.info.Key
+}
 
 // reconcileService is a Service reconciling against gen.
 func reconcileService(gen *recGen) *Service {
@@ -37,15 +44,20 @@ func TestReconcilePreservesVideoSubmissionFacts(t *testing.T) {
 	}
 }
 
-// The facts of a reserved row are typed by the rules of the endpoint it
-// went upstream on, not by the first endpoint of its protocol (CONTRACTS
-// §156); a row whose endpoint the generation no longer has keeps the
-// estimate's metrics.
-func TestReconcileFactsFollowTheEndpoint(t *testing.T) {
+// vidEditGen is reconcileGen whose vid.gen protocol has a second endpoint,
+// edit, declaring a fact of its own.
+func vidEditGen() *recGen {
 	gen := reconcileGen(nil).(*recGen)
 	gen.pf.Endpoints = append(gen.pf.Endpoints, manifest.Endpoint{ID: "edit", Method: "POST", Path: "/vid/v1/edit", Protocol: "vid.gen",
 		Kind: "proxy", UsageSource: manifest.UsageSourcePlugin, Usage: &manifest.UsageRules{Facts: map[string]manifest.UsageFact{"edits": {Type: "number"}}}})
-	s := reconcileService(gen)
+	return gen
+}
+
+// The facts of a reserved row are typed by the rules of the endpoint it
+// went upstream on, not by the first endpoint of its protocol (CONTRACTS
+// §156).
+func TestReconcileFactsFollowTheEndpoint(t *testing.T) {
+	s := reconcileService(vidEditGen())
 	facts := map[string]string{"images": "2", "edits": "3"}
 	if m := s.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/edit", nil), facts); len(m) != 1 || m["edits"] != float64(3) {
 		t.Fatalf("edit endpoint: %v", m)
@@ -53,7 +65,27 @@ func TestReconcileFactsFollowTheEndpoint(t *testing.T) {
 	if m := s.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/gen", nil), facts); len(m) != 1 || m["images"] != float64(2) {
 		t.Fatalf("generation endpoint: %v", m)
 	}
-	if m := s.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/gone", nil), facts); m != nil {
+}
+
+// When the current generation cannot say which endpoint a row went
+// upstream on - its client endpoint or its account type is gone - the
+// facts are typed by the first endpoint of its upstream protocol, not
+// dropped; only a row whose protocol is gone too keeps the estimate's
+// metrics.
+func TestReconcileFactsFallBackToTheProtocol(t *testing.T) {
+	s := reconcileService(vidEditGen())
+	facts := map[string]string{"images": "2", "edits": "3"}
+	if m := s.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/gone", nil), facts); len(m) != 1 || m["images"] != float64(2) {
 		t.Fatalf("unknown endpoint: %v", m)
+	}
+	row := vidRow("/vid/v1/edit", nil)
+	row.p.PluginKey = "gone"
+	if m := s.reconciledFacts(&settleEntry{}, row, facts); len(m) != 1 || m["images"] != float64(2) {
+		t.Fatalf("unknown type: %v", m)
+	}
+	row = vidRow("/vid/v1/edit", nil)
+	row.p.UpstreamProtocol = "vid.gone"
+	if m := s.reconciledFacts(&settleEntry{}, row, facts); m != nil {
+		t.Fatalf("unknown protocol: %v", m)
 	}
 }

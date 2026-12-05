@@ -19,7 +19,7 @@ func TestTestUsageFollowsTheEndpoint(t *testing.T) {
 	}}
 	target := func(id string, ap manifest.AccountPlatform) core.EndpointTarget {
 		e, _ := def.Endpoint(id)
-		return core.EndpointTarget{Platform: ap, Definition: def, Endpoint: e}
+		return core.EndpointTarget{Platform: ap, Definition: &def, Endpoint: e}
 	}
 	body := []byte(testResponse)
 	if u := testUsage(target("first", manifest.AccountPlatform{}), body); u == nil || u.InputTokens != 5 || u.OutputTokens != 7 {

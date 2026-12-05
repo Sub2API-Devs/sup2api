@@ -17,7 +17,7 @@ import (
 // on.
 type EndpointTarget struct {
 	Platform   manifest.AccountPlatform // the type's entry for the endpoint's platform
-	Definition manifest.Platform
+	Definition *manifest.Platform       // the endpoint's platform; shared, read only
 	Endpoint   manifest.Endpoint
 	// Form: the endpoint is the form partner (manifest.Endpoint.FormOf) of
 	// one that answers the request's stream mode. It takes the same request
@@ -40,13 +40,16 @@ type ClientRequest struct {
 // and the gateway reshapes ep's answers (AnswersInForm). Two endpoints of a
 // protocol that are not form partners never stand in for each other:
 // image generations do not serve image edits, Gemini v1 does not serve
-// v1beta.
+// v1beta. Without a platform (def nil) b serves nothing.
 func ServesEndpoint(b AccountTypeBinding, def *manifest.Platform, ep manifest.Endpoint) (EndpointTarget, bool) {
+	if def == nil {
+		return EndpointTarget{}, false
+	}
 	ap, ok := b.Supports(def.ID)
 	if !ok {
 		return EndpointTarget{}, false
 	}
-	t := EndpointTarget{Platform: ap, Definition: *def, Endpoint: ep}
+	t := EndpointTarget{Platform: ap, Definition: def, Endpoint: ep}
 	if ap.SupportsEndpoint(ep.ID) {
 		return t, true
 	}
@@ -66,7 +69,8 @@ func ServesEndpoint(b AccountTypeBinding, def *manifest.Platform, ep manifest.En
 // conversion after the protocol conversion); of those, one of the client
 // endpoint's API version (first path segment) comes first when the two
 // protocols share a platform. A converted request from another platform so
-// goes to the first version the platform lists (Gemini v1beta).
+// goes to the first version the platform lists (Gemini v1beta). A request
+// without a platform (r.Platform nil) has no endpoint of its own protocol.
 func UpstreamEndpoint(g Generation, b AccountTypeBinding, r ClientRequest, upstream string) (EndpointTarget, bool) {
 	if upstream == r.Endpoint.Protocol {
 		return ServesEndpoint(b, r.Platform, r.Endpoint)
@@ -86,7 +90,7 @@ func UpstreamEndpoint(g Generation, b AccountTypeBinding, r ClientRequest, upstr
 		}
 		form, fits := r.Fits(ap, &pb.Platform, ep)
 		if score := r.score(&pb.Platform, ep, form, fits); score > top {
-			best, top = EndpointTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep, Form: form}, score
+			best, top = EndpointTarget{Platform: ap, Definition: &pb.Platform, Endpoint: ep, Form: form}, score
 		}
 	}
 	return best, top > 0
@@ -94,7 +98,7 @@ func UpstreamEndpoint(g Generation, b AccountTypeBinding, r ClientRequest, upstr
 
 // score orders the endpoints UpstreamEndpoint chooses from, 0 for one it
 // cannot use: answering r's stream mode over a form conversion, then the
-// client's API version.
+// client's API version when def is the client endpoint's platform.
 func (r ClientRequest) score(def *manifest.Platform, ep manifest.Endpoint, form, fits bool) int {
 	if !fits {
 		return 0
@@ -103,7 +107,7 @@ func (r ClientRequest) score(def *manifest.Platform, ep manifest.Endpoint, form,
 	if form {
 		score = 2
 	}
-	if strings.HasPrefix(r.Endpoint.Protocol, def.ID+".") && apiVersion(ep.Path) == apiVersion(r.Endpoint.Path) {
+	if r.Platform != nil && r.Platform.ID == def.ID && apiVersion(ep.Path) == apiVersion(r.Endpoint.Path) {
 		score++
 	}
 	return score
@@ -143,6 +147,7 @@ func AnswersInForm(ep manifest.Endpoint) bool { return !ep.WebSocket() && !ep.Ta
 
 // apiVersion is the API version of an endpoint path, its first segment
 // ("v1beta" of /v1beta/models/:model:generateContent).
+// same as manifest.APIVersion
 func apiVersion(path string) string {
 	seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	return seg

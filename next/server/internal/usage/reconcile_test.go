@@ -149,13 +149,7 @@ func (g *recGen) PlatformForProtocol(protocol string) (core.PlatformBinding, boo
 	}
 	return core.PlatformBinding{}, false
 }
-func (g *recGen) AccountTypes() []core.AccountTypeBinding { return nil }
-
-// AccountType is the plugin's one type, serving its platform.
-func (g *recGen) AccountType(plugin, id string) (core.AccountTypeBinding, bool) {
-	t := manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: g.pf.ID}}}
-	return core.AccountTypeBinding{Plugin: g.info, Type: t, Client: g.client}, plugin == g.info.Key
-}
+func (g *recGen) AccountTypes() []core.AccountTypeBinding                  { return nil }
 func (g *recGen) AccountTypesForPlatform(string) []core.AccountTypeBinding { return nil }
 func (g *recGen) Hooks(string) []core.HookBinding                          { return nil }
 func (g *recGen) Scheduler(string) (core.SchedulerPlugin, bool)            { return nil, false }

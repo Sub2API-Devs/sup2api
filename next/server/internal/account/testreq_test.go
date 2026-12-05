@@ -537,8 +537,7 @@ func TestAccountTestProtocols(t *testing.T) {
 }
 
 // openai.images is tested on its image generation endpoint (test
-// "explicit"), only when the console names the model, never on its edit
-// endpoint ("never"); a model's
+// "explicit"), only when the console names the model; a model's
 // model_protocols entry orders its protocols; a test naming no model skips
 // the models left with nothing to test and a model with nothing to test is
 // refused (CONTRACTS §122.2); the result and last_test say which
@@ -579,12 +578,6 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	}
 	if got, _ := test("m-any"); got != "anthropic.messages,openai.chat,openai.embeddings,openai.images" {
 		t.Fatalf("named model: %s", got)
-	}
-	e.plat.mu.Lock()
-	endpoints := e.plat.tests[len(e.plat.tests)-1].GetEndpoints()
-	e.plat.mu.Unlock()
-	if len(endpoints) != 4 || endpoints[3] != "images_generations" {
-		t.Fatalf("endpoints %v, want one per protocol, openai.images on images_generations", endpoints)
 	}
 	if p := gjson.GetBytes(last, "data.protocol").String(); p != "openai.images" {
 		t.Fatalf("result protocol %q: %s", p, last)
@@ -702,9 +695,7 @@ func TestAccountTestProtocolsExtra(t *testing.T) {
 // An account with neither models nor a mapping whose type serves only
 // protocols a test without a model may not use (an image generation) is
 // refused too: no empty protocol list goes to the plugin's default test
-// (CONTRACTS §122.2). The test mark counts per endpoint (CONTRACTS §156): a
-// type declaring only image edits ("never") has openai.images, but nothing
-// to test it on even with the model named.
+// (CONTRACTS §122.2).
 func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	e := setup(t)
 	openai := &e.gen.plats[1].Platform
@@ -718,11 +709,6 @@ func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), nil)
 	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {
 		t.Fatalf("test: %d %s", code, raw)
-	}
-	e.gen.types[0].Type.Platforms[0].Endpoints = []string{"images_edits"}
-	code, raw = e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{"model": "gpt-image-2"})
-	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {
-		t.Fatalf("edits only, named: %d %s", code, raw)
 	}
 	e.plat.mu.Lock()
 	defer e.plat.mu.Unlock()

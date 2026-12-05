@@ -193,8 +193,11 @@ type EndpointView struct {
 	// §155): the type declares the endpoint's form partner, which serves it
 	// in the other stream mode, with nothing to open.
 	Kind string `json:"kind,omitempty"`
-	// conv is the conversion of a converted endpoint.
-	conv core.Conversion
+	// conv is the conversion of a converted endpoint; cross is set when its
+	// accounts open it themselves (core.CrossProtocol, as the gateway's
+	// route judges it).
+	conv  core.Conversion
+	cross bool
 }
 
 func typeView(ctx context.Context, g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) AccountTypeView {
@@ -307,32 +310,18 @@ func endpointView(g core.Generation, b core.AccountTypeBinding, conv core.Protoc
 	ct, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(manifest.AccountPlatform, *manifest.Platform, manifest.Endpoint) bool { return true })
 	switch family := core.CountTokensFamily(v.Protocol); {
 	case native && t.Form:
-		v.Grade, v.Via, v.Kind = "good", []string{v.Protocol, v.Protocol}, core.ConversionKindForm
-	case native && servesNatively(b, e.Endpoint):
+		fc := core.FormConversion(v.Protocol)
+		v.Grade, v.Via, v.Kind = fc.Grade, fc.Hops, core.ConversionKindForm
+	case native && core.ServesNatively(b, e.Endpoint):
 		v.Native, v.Grade = true, "native"
 	case converted:
-		v.Grade, v.Via, v.conv = ct.Grade, ct.Hops, ct.Conversion
+		v.Grade, v.Via, v.conv, v.cross = ct.Grade, ct.Hops, ct.Conversion, core.CrossProtocol(g, b, e.Endpoint)
 	case family != "" && core.ServesProtocol(g, b, conv, family):
-		v.Grade = "local"
+		v.Grade, v.cross = "local", core.CrossProtocol(g, b, e.Endpoint)
 	default:
 		return v, false
 	}
 	return v, true
-}
-
-// servesNatively reports whether an account type declaring an endpoint
-// serves it as it is: a WebSocket endpoint only when the type's plugin
-// builds upstream WebSocket requests (platform.websocket.v1). Without it the
-// type is as if it did not declare the endpoint, whose turns reach it over
-// HTTP like any converted protocol (CONVERT-MATRIX §3.5).
-func servesNatively(b core.AccountTypeBinding, ep manifest.Endpoint) bool {
-	if !ep.WebSocket() {
-		return true
-	}
-	if b.Plugin.Manifest == nil {
-		return false
-	}
-	return slices.ContainsFunc(b.Plugin.Manifest.Capabilities, func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket })
 }
 
 func (s *Service) listTypes(c *gin.Context) {
