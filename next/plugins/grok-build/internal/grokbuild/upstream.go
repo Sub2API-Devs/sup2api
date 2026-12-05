@@ -121,7 +121,7 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 		return nil, err
 	}
 	proto := in.GetMeta().GetProtocol()
-	isStream := in.GetMeta().GetStream() || (len(in.GetBody()) > 0 && gjson.GetBytes(in.GetBody(), "stream").Bool())
+	isStream := pluginsdk.RequestStream(in)
 	r, err := upstreamRoute(in, isStream)
 	if err != nil {
 		return nil, err
@@ -152,7 +152,9 @@ type route struct {
 	method, path, accept, contentType, model string
 }
 
-// routePaths are the paths of the protocols whose path is fixed.
+// routePaths are the paths of the protocols whose path is fixed: a
+// protocol upstreamRoute has no case of its own for is served only when it
+// is here.
 var routePaths = map[string]string{
 	ProtocolResponses: "/responses", ProtocolChat: "/chat/completions",
 	ProtocolVideosGenerations: "/videos/generations", ProtocolVideosEdits: "/videos/edits", ProtocolVideosExtensions: "/videos/extensions",
@@ -170,7 +172,6 @@ func upstreamRoute(in *pluginv1.ExecuteRequest, stream bool) (route, error) {
 		r.accept = streamAccept(stream, "")
 	case ProtocolImages:
 		r.path, r.accept = openai.ImagesPath(in.GetMeta().GetUpstreamEndpoint()), streamAccept(stream, jsonType)
-	case ProtocolVideosGenerations, ProtocolVideosEdits, ProtocolVideosExtensions:
 	case ProtocolVideosStatus:
 		id := strings.TrimSpace(in.GetMeta().GetPathParams()["id"])
 		if id == "" {
@@ -183,7 +184,9 @@ func upstreamRoute(in *pluginv1.ExecuteRequest, stream bool) (route, error) {
 			r.accept = "application/json, audio/*"
 		}
 	default:
-		return route{}, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
+		if _, fixed := routePaths[proto]; !fixed {
+			return route{}, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
+		}
 	}
 	return r, nil
 }

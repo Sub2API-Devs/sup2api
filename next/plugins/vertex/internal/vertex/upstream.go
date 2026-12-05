@@ -14,18 +14,20 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
 )
 
 // action is the model method of protocol on the upstream endpoint: that of
 // the gemini endpoint (generateContent, or streamGenerateContent as
-// server-sent events, gemini.GenerateMethod), or countTokens; ok is false
-// for a protocol the plugin does not speak.
-func action(protocol, endpoint string) (method string, ok bool) {
+// server-sent events, gemini.GenerateMethod; stream for a request naming
+// no endpoint), or countTokens; ok is false for a protocol the plugin does
+// not speak.
+func action(protocol, endpoint string, stream bool) (method string, ok bool) {
 	switch protocol {
 	case ProtocolGenerate:
-		return gemini.GenerateMethod(endpoint), true
+		return gemini.GenerateMethod(endpoint, stream), true
 	case ProtocolCountTokens:
 		return "countTokens", true
 	}
@@ -58,12 +60,15 @@ func (p *Plugin) apiBase(t target) string {
 	return "https://" + t.Location + "-" + APIHost
 }
 
-// apiVersion is the Vertex AI version of the upstream endpoint (CONTRACTS
-// §134.2, §156): a Gemini v1beta endpoint goes to v1beta1, Vertex's beta; a
-// v1 endpoint, and a call without one (an account test naming no protocol),
-// to v1.
-func apiVersion(endpoint string) string {
-	if endpoint != "" && gemini.EndpointVersion(endpoint) == gemini.VersionV1Beta {
+// apiVersion is the Vertex AI version of a request (CONTRACTS §134.2): a
+// Gemini client's request (clientProtocol gemini.*) on a v1beta upstream
+// endpoint goes to v1beta1, Vertex's beta; everything else to v1: a Gemini
+// client's v1 request, a request converted from another protocol and the
+// account test (neither has a Gemini version of its own, whatever endpoint
+// the core picked), and a request naming no endpoint.
+func apiVersion(clientProtocol, endpoint string) string {
+	gem := strings.HasPrefix(clientProtocol, manifest.PlatformGemini+".")
+	if gem && endpoint != "" && gemini.EndpointVersion(endpoint) == gemini.VersionV1Beta {
 		return versionBeta
 	}
 	return versionStable
@@ -189,12 +194,13 @@ func countTokensBody(body []byte) []byte {
 // core hands over (the gemini platform's passHeaders, already filtered) are
 // defaults the operator may override.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	protocol, endpoint := in.GetMeta().GetProtocol(), in.GetMeta().GetUpstreamEndpoint()
-	method, ok := action(protocol, endpoint)
+	meta := in.GetMeta()
+	protocol, endpoint := meta.GetProtocol(), meta.GetUpstreamEndpoint()
+	method, ok := action(protocol, endpoint, pluginsdk.RequestStream(in))
 	if !ok {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
 	}
-	req, err := p.request(in.GetAccount(), apiVersion(endpoint), in.GetMeta().GetModel(), method)
+	req, err := p.request(in.GetAccount(), apiVersion(meta.GetClientProtocol(), endpoint), meta.GetModel(), method)
 	if err != nil {
 		return nil, err
 	}
@@ -213,14 +219,15 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 
 // BuildTestRequest implements pluginsdk.Platform: the smallest
 // gemini.generate call on the endpoint the core names for it (streamed on a
-// stream endpoint). Its usage is read with the gemini.generate rules.
+// stream endpoint), on Vertex's v1 like every request without a Gemini
+// client. Its usage is read with the gemini.generate rules.
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	model := strings.TrimSpace(in.GetModel())
 	if model == "" {
 		model = DefaultTestModel
 	}
 	endpoint := pluginsdk.TestEndpoint(in, ProtocolGenerate)
-	req, err := p.request(in.GetAccount(), apiVersion(endpoint), model, gemini.GenerateMethod(endpoint))
+	req, err := p.request(in.GetAccount(), apiVersion("", endpoint), model, gemini.GenerateMethod(endpoint, false))
 	if err != nil {
 		return nil, err
 	}

@@ -13,11 +13,12 @@ import (
 // of the names of its cases.
 type endpointSample struct{ suffix, id string }
 
-// sampledEndpoints are the endpoints of the protocols of several: every
-// one is sampled (CONTRACTS §156).
+// sampledEndpoints are the endpoints a protocol of several is sampled on
+// (CONTRACTS §156): gemini.generate's first of each stream mode (the v1
+// ones take the same requests and replies), both of openai.images.
 var sampledEndpoints = map[string][]endpointSample{
-	canon.ProtocolGemini: {{"", "generate_content"}, {"_stream", "stream_generate_content"}},
-	canon.ProtocolImages: {{"", "images_generations"}, {"_edit", canon.EndpointImagesEdits}},
+	canon.ProtocolGemini: {{"", canon.FirstEndpoint(canon.ProtocolGemini, false)}, {"_stream", canon.FirstEndpoint(canon.ProtocolGemini, true)}},
+	canon.ProtocolImages: {{"", platforms.EndpointImagesGenerations}, {"_edit", platforms.EndpointImagesEdits}},
 }
 
 // endpointsSampled are the endpoints a protocol is sampled on: its first
@@ -65,7 +66,8 @@ func variantOf(p PairInfo, name string) goldenVariant {
 	return best
 }
 
-// Every case names the endpoints of its variant.
+// Every case names the endpoints of its variant, and streams as its client
+// endpoint says (Gemini's stream endpoint streams, its other one does not).
 func TestGoldenEndpoints(t *testing.T) {
 	for _, p := range Default().Pairs() {
 		dirs, _ := filepath.Glob(filepath.Join("testdata", "golden", p.From+"~"+p.To, "*"))
@@ -73,6 +75,9 @@ func TestGoldenEndpoints(t *testing.T) {
 			gc, v := loadCase(t, dir), variantOf(p, filepath.Base(dir))
 			if gc.ClientEndpoint != v.client || gc.UpstreamEndpoint != v.upstream {
 				t.Errorf("%s: endpoints %s -> %s, want %s -> %s", dir, gc.ClientEndpoint, gc.UpstreamEndpoint, v.client, v.upstream)
+			}
+			if stream := gc.Options.Stream; canon.EndpointStream(p.From, gc.ClientEndpoint, stream) != stream {
+				t.Errorf("%s: options.stream %v on client endpoint %s", dir, stream, gc.ClientEndpoint)
 			}
 		}
 	}

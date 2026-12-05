@@ -1,6 +1,10 @@
 package openai
 
 import (
+	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
@@ -16,20 +20,16 @@ const (
 	ResponsesWebSocketBeta = "responses_websockets=2026-02-06" // openai-beta of the websocket handshake
 )
 
-// Endpoint ids of openai.images (sdk/platforms/openai.json): one protocol,
-// image generations and image edits (CONTRACTS §156).
-const (
-	EndpointImagesGenerations = "images_generations"
-	EndpointImagesEdits       = "images_edits"
-)
-
 // ImagesPath is the path of openai.images on the endpoint id below the
-// API's /v1: /images/edits on the edits endpoint, else /images/generations.
+// API's /v1, as the built-in endpoint has it: /images/edits on
+// platforms.EndpointImagesEdits, /images/generations on any other id (the
+// generations endpoint, or "" from a core that names none).
 func ImagesPath(endpoint string) string {
-	if endpoint == EndpointImagesEdits {
-		return "/images/edits"
+	e, ok := platforms.Endpoint(manifest.PlatformOpenAI, endpoint)
+	if !ok || e.Protocol != ProtocolImages {
+		e, _ = platforms.Endpoint(manifest.PlatformOpenAI, platforms.EndpointImagesGenerations)
 	}
-	return "/images/generations"
+	return strings.TrimPrefix(e.Path, "/v1")
 }
 
 // APIKey is an OpenAI API key account type: Bearer key on

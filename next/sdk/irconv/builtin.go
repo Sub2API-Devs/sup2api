@@ -117,6 +117,7 @@ func (out outbound) Build(ctx *Context, req *irv1.Request, opt BuildOptions) (*B
 	if err != nil {
 		return nil, wireError(err)
 	}
+	// The parsed request's stream when the endpoint says nothing.
 	stream := canon.EndpointStream(ctx.Protocol, ctx.EndpointID, c.Stream)
 	return &Built{Body: built.Body, Losses: irwire.EncodeLosses(built.Losses), UpstreamStream: stream, state: built}, nil
 }

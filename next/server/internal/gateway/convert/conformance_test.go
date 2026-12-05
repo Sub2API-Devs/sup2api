@@ -249,18 +249,11 @@ func stringValues(body []byte) string {
 	return b.String()
 }
 
+// conformanceOptions convert a request of the stream mode, each side on
+// its first built-in endpoint of the mode (canon.FirstEndpoint).
 func conformanceOptions(from, to string, stream bool) Options {
 	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)], Stream: stream,
-		ClientEndpoint: confEndpoint(from, stream), UpstreamEndpoint: confEndpoint(to, stream)}
-}
-
-// confEndpoint is the endpoint of gemini.generate of a stream mode, none
-// of a protocol whose request says it.
-func confEndpoint(protocol string, stream bool) string {
-	if protocol != canon.ProtocolGemini {
-		return ""
-	}
-	return map[bool]string{false: "generate_content", true: "stream_generate_content"}[stream]
+		ClientEndpoint: canon.FirstEndpoint(from, stream), UpstreamEndpoint: canon.FirstEndpoint(to, stream)}
 }
 
 // clientRequest loads the scenario's input for a client protocol and sets

@@ -23,46 +23,59 @@ func (v *validator) platforms() {
 	ids := map[string]bool{}
 	for i, p := range pfs {
 		f := fmt.Sprintf("platforms[%d]", i)
-		switch {
-		case !keyRe.MatchString(p.ID):
-			v.add(f+".id", "invalid_format", "platform id %q must match %s", p.ID, keyRe.String())
-		case platforms.IsBuiltin(p.ID):
-			v.add(f+".id", "builtin_platform", "platform id %q is a built-in platform", p.ID)
-		case ids[p.ID]:
-			v.add(f+".id", "duplicate", "platform %q declared twice", p.ID)
-		default:
-			for _, o := range v.opt.OtherPlatforms {
-				if o.PluginID != v.m.ID() && o.ID == p.ID {
-					v.add(f+".id", "platform_conflict", "platform %q is already declared by plugin %q", p.ID, manifest.DisplayID(o.PluginID))
-					break
-				}
-			}
-		}
+		v.platformID(f, p.ID, ids)
 		ids[p.ID] = true
-		if len(p.Endpoints) == 0 {
-			v.add(f+".endpoints", "required", "at least one endpoint is required")
-		}
-		epIDs := map[string]bool{}
-		for j, e := range p.Endpoints {
-			ef := fmt.Sprintf("%s.endpoints[%d]", f, j)
-			if !idRe.MatchString(e.ID) {
-				v.add(ef+".id", "invalid_format", "endpoint id %q is invalid", e.ID)
-			} else if epIDs[e.ID] {
-				v.add(ef+".id", "duplicate", "endpoint id %q declared twice", e.ID)
-			}
-			epIDs[e.ID] = true
-			if msg := p.FormOfProblem(e); msg != "" {
-				v.add(ef+".formOf", "invalid", "%s", msg)
-			}
-			if !v.endpoint(ef, p, e) {
-				continue
-			}
-			v.endpointConflicts(ef, e, &own)
-		}
+		v.platformEndpoints(f, p, &own)
 		v.usageRules(f+".usage", p.Usage, ownerPlatform, anyPluginUsage(p))
 		if len(p.StickyRules) > 0 {
 			v.add(f+".stickyRules", "sticky_not_for_plugins",
 				"a plugin may not declare sticky rules: the core and the administrator own sticky sessions")
+		}
+	}
+}
+
+// platformID validates the id of the platform at f: well formed, not a
+// built-in one, not declared before in the manifest (ids) or by another
+// plugin.
+func (v *validator) platformID(f, id string, ids map[string]bool) {
+	switch {
+	case !keyRe.MatchString(id):
+		v.add(f+".id", "invalid_format", "platform id %q must match %s", id, keyRe.String())
+	case platforms.IsBuiltin(id):
+		v.add(f+".id", "builtin_platform", "platform id %q is a built-in platform", id)
+	case ids[id]:
+		v.add(f+".id", "duplicate", "platform %q declared twice", id)
+	default:
+		for _, o := range v.opt.OtherPlatforms {
+			if o.PluginID != v.m.ID() && o.ID == id {
+				v.add(f+".id", "platform_conflict", "platform %q is already declared by plugin %q", id, manifest.DisplayID(o.PluginID))
+				return
+			}
+		}
+	}
+}
+
+// platformEndpoints validates the endpoints of the platform p at f: their
+// ids, formOf, each endpoint, and its conflicts with the endpoints declared
+// before (own) and elsewhere.
+func (v *validator) platformEndpoints(f string, p manifest.Platform, own *[]ownEndpoint) {
+	if len(p.Endpoints) == 0 {
+		v.add(f+".endpoints", "required", "at least one endpoint is required")
+	}
+	epIDs := map[string]bool{}
+	for j, e := range p.Endpoints {
+		ef := fmt.Sprintf("%s.endpoints[%d]", f, j)
+		if !idRe.MatchString(e.ID) {
+			v.add(ef+".id", "invalid_format", "endpoint id %q is invalid", e.ID)
+		} else if epIDs[e.ID] {
+			v.add(ef+".id", "duplicate", "endpoint id %q declared twice", e.ID)
+		}
+		epIDs[e.ID] = true
+		if msg := p.FormOfProblem(e); msg != "" {
+			v.add(ef+".formOf", "invalid", "%s", msg)
+		}
+		if v.endpoint(ef, p, e) {
+			v.endpointConflicts(ef, e, own)
 		}
 	}
 }

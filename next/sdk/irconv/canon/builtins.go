@@ -99,6 +99,8 @@ func (p *builtinProtocol) Parse(_ context.Context, in ParseInput) (*Request, []L
 	}
 	c.Protocol, c.Task = p.name, p.task
 	if p.endpoint {
+		// The body says nothing of streaming: without its endpoint the
+		// request is whole (EndpointStream).
 		c.Model, c.Stream = in.PathParams[ParamModel], EndpointStream(p.name, in.EndpointID, false)
 	}
 	unsign(c, in.Signature, &l)
@@ -133,7 +135,8 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	if err != nil {
 		return nil, err
 	}
-	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, toolNames: toolNames, binding: opt.SignatureBinding}, nil
+	return &Built{Body: body, Losses: l.sorted(), EndpointID: opt.EndpointID, customTools: req.customTools, toolNames: toolNames,
+		binding: opt.SignatureBinding}, nil
 }
 
 // buildOpts are the options of a build as the builders take them.

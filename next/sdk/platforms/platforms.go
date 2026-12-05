@@ -22,6 +22,13 @@ import (
 //go:embed *.json
 var files embed.FS
 
+// Endpoint ids of openai.images (openai.json): one protocol, image
+// generations and image edits (CONTRACTS §156).
+const (
+	EndpointImagesGenerations = "images_generations"
+	EndpointImagesEdits       = "images_edits"
+)
+
 // raw holds the embedded definitions ordered by platform id; builtin is the
 // decoded form, used for the read-only lookups in this package.
 var raw = mustLoadRaw()
