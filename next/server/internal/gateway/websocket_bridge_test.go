@@ -665,3 +665,32 @@ func TestWebSocketBridgeClientLeaves(t *testing.T) {
 		t.Fatalf("record: %+v", r)
 	}
 }
+
+// A client sends its next turn as soon as it has a turn's
+// response.completed, while the bridged turn is still being recorded: the
+// message waits for the record and starts the next turn, it is not refused
+// as one during a turn.
+func TestWebSocketBridgeNextTurnRightAfterCompleted(t *testing.T) {
+	b := newBridgeEnv(t)
+	b.addAccount(21, 50, upChat)
+	// An unbuffered settler holds the turn in its record until read.
+	b.settler.ch = make(chan *core.UsageRecord)
+	c := b.dial()
+
+	c.send(turn("hello", ""))
+	_, resp := c.completedTurn()
+	c.send(turn("again", resp.Get("id").String()))
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn 1 record: %+v", r)
+	}
+	if text, _ := c.completedTurn(); text != "hi from "+upChat {
+		t.Fatalf("turn 2: text %q", text)
+	}
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn 2 record: %+v", r)
+	}
+	reqs := b.bup.requests(upChat)
+	if len(reqs) != 2 || conversationLen(upChat, reqs[1]) != 3 {
+		t.Fatalf("upstream requests: %v", reqs)
+	}
+}
