@@ -7748,7 +7748,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 | 声明协议（原生） | 账号类型在某个平台的 `endpoints` 子集里有端点说这个协议（`core.DeclaresProtocol`） | OpenAI 账号的 chat、responses；codex 账号的 `openai.responses` |
 | 额外开放协议（转换） | 类型没有声明、经协议转换才能服务的协议，不分是否同平台 | codex 账号服务 `openai.chat`、`openai.images`；OpenAI 账号服务 `anthropic.messages`；Claude 账号服务 `openai.chat` |
 
-- 只看账号类型的声明，与具体请求无关。网关在路由上记 `typeRoute.cross`（`gateway/routing.go`）：普通路由（`addRoute`）有转换器就是 `cross`；count_tokens 的转换路由与本地估算路由（§88.2、§154.4，`crossesTo`、`addLocalCountRoute`）看类型是否声明了同族的生成协议。账号模块校验和 `served_protocols` 用的 `typeProtocols`（`account/protocols.go`）给出同样的结果。
+- 只看账号类型的声明，与具体请求无关。网关在路由上记 `typeRoute.cross`（`gateway/routing.go`）：`crossesTo` 对没有转换器的路由返回 false；有转换器时按 `core.CrossProtocol` 判断，不是一律 cross：类型没声明请求所属的协议（count_tokens 按同族的生成协议，本地估算路由 `addLocalCountRoute` 同样判断，§88.2、§154.4），或声明的是 WebSocket 端点而插件没有 `platform.websocket.v1` 能力（`core.ServesNatively`），才是 cross；类型声明了的协议的另一端点经转换服务时不算（§156.3）。账号模块校验和 `served_protocols` 用的 `typeProtocols`（`account/protocols.go`）、`GET /account-types` 的协议视图用同一个函数。
 - 类型的平台列表读的是注册表绑定后的账号类型。别的插件声明的平台上有“插件解析用量”或任务提交的端点时，跨插件规则（转发 V2 设计 4.3，清单检查 `foreign_facts`）让注册表不把类型绑到这个平台，并把它从绑定的 `Type.Platforms` 里去掉（`registry.withoutForeignFacts`）：这个平台上没有该类型的声明协议。
 - 同时声明多个平台的类型（如 sub2api 声明 openai、anthropic、gemini），各平台子集里的协议都是声明协议。
 - 任务提交端点的协议只走原生，从不是额外开放协议。WebSocket 协议（`openai.responses_ws`）2026-12-05 起可以是额外开放协议：类型的插件没有 `platform.websocket.v1` 能力时，即使类型声明了它也按没有声明处理，经 HTTP 桥服务（§154.3）。
@@ -9403,9 +9403,9 @@ Go 类型是 `expr.VisualConfig`、`TierConfig`、`TierCond`、`TokenPrices`、`
 
 ### 134.2 上游版本
 
-- `sdk/pluginsdk/providers/gemini`：`ClientVersion(meta)` 在 `meta.client_protocol` 是 `gemini.*` 时按 `meta.endpoint` 给出 `v1`（`/v1/…`）或 `v1beta`；`Version(meta)` 是上游版本：Gemini 客户端的请求保留它调用的版本，其余（别的协议转换来的请求、账号测试、模型拉取，这些没有客户端版本）用 `v1beta`，与以前相同。gemini 预设的路由（gemini、newapi、sub2api 三个插件共用）按它拼 `/<版本>/models/<模型>:<方法>`，请求体原样转发。插件协议 4 起 `ClientVersion` 删除，`Version(meta)` 取上游端点 `meta.upstream_endpoint` 的版本（`EndpointVersion`），结果相同：核心让 Gemini 客户端保持自己的版本，别的协议转换来的请求发到 v1beta 端点（§156.3）。
+- `sdk/pluginsdk/providers/gemini`：`ClientVersion(meta)` 在 `meta.client_protocol` 是 `gemini.*` 时按 `meta.endpoint` 给出 `v1`（`/v1/…`）或 `v1beta`；`Version(meta)` 是上游版本：Gemini 客户端的请求保留它调用的版本，其余（别的协议转换来的请求、账号测试、模型拉取，这些没有客户端版本）用 `v1beta`，与以前相同。gemini 预设的路由（gemini、newapi、sub2api 三个插件共用）按它拼 `/<版本>/models/<模型>:<方法>`，请求体原样转发。插件协议 4 起 `ClientVersion` 删除，`Version(meta)` 取上游端点 `meta.upstream_endpoint` 的版本（`EndpointVersion`），结果相同：核心让 Gemini 客户端保持自己的版本，别的协议转换来的请求发到 v1beta 端点（§156.3）。`Version(meta)` 保留为给外部插件的便利函数，SDK 自己的路由读 `r.Endpoint`。
 - newapi（0.1.2，`hostCompat >=0.1.312`）：New API（codingplus）在 `/v1beta/models/*path` 和 `/v1/models/*path` 都有 Gemini 中继，所以显式列出两个版本的 generate、stream、embed、batch_embed；两个版本的 count_tokens 都不列（New API 在 `/v1beta` 把 countTokens 答成 404，在 `/v1` 会当成 generateContent 转发）。New API 往 Google 用哪个版本由它自己的设置决定。
-- vertex（0.1.1，`hostCompat >=0.1.312`）：三个账号类型加 `_v1` 端点；Gemini 客户端的 `/v1beta` 请求发往 Vertex `v1beta1`，`/v1` 请求、转换来的请求和账号测试发往 `v1`（此前一律 `v1`）。vertex 0.3.0（插件协议 4）起按上游端点选：v1beta 端点走 `v1beta1`、v1 端点走 `v1`，所以转换来的请求和账号测试落在 v1beta 端点时改走 `v1beta1`（§156.4）。vertex 不服务 embed。
+- vertex（0.1.1，`hostCompat >=0.1.312`）：三个账号类型加 `_v1` 端点；Gemini 客户端的 `/v1beta` 请求发往 Vertex `v1beta1`，`/v1` 请求、转换来的请求和账号测试发往 `v1`（此前一律 `v1`）。vertex 0.3.0（插件协议 4）起流式方法取自上游端点，版本规则不变（§156.4）。vertex 不服务 embed。
 - gemini 0.4.1、sub2api 0.1.2：只是预设多了 embed 路由、版本跟随，`hostCompat` 不变。sub2api 不限定端点，`/v1` 与 embed 请求也原样发往上游站点；旧版 Sub2API 只有 `/v1beta/models/*`，接旧版站点时客户端请用 `/v1beta`（用 `/v1` 会得到上游 404），sub2api-next 0.1.312 起两个版本都有。
 - 控制台：端点兜底目录（`web/src/composables/platforms.ts`）与 `/me/platforms` 同序（v1beta 五个在前、v1 五个在后）；协议显示名补 `embedContent`、`batchEmbedContents`；gemini 插件表单的地址说明改为“版本跟随客户端”。
 
@@ -10517,7 +10517,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 ### 154.3 Responses WebSocket 桥（`gateway/websocket_bridge.go`、`convert/responses_ws.go`；行为全文见 CONVERT-MATRIX §3.5）
 
-- **谁算原生**：类型声明了 WebSocket 端点、插件却没有 `platform.websocket.v1` 能力时，对这个端点按“没有声明”处理（网关 `call.servesNatively`、账号模块 `account.servesNatively`）。这样的类型不再先被当成原生再被过滤，而是走桥，`openai.responses_ws` 在它的账号上可勾选。
+- **谁算原生**：类型声明了 WebSocket 端点、插件却没有 `platform.websocket.v1` 能力时，对这个端点按“没有声明”处理（`core.ServesNatively`，网关与账号模块共用）。这样的类型不再先被当成原生再被过滤，而是走桥，`openai.responses_ws` 在它的账号上可勾选。
 - **会话模式由第一轮决定**：有原生 WebSocket 路由的类型、且组内有它们的可用账号时走原生（§35，不变），否则有能经 HTTP 服务这一轮的类型时走桥；之后各轮不变。
 - **两条路径**：上游是 HTTP `openai.responses` 时传输直通，不经 IR，请求和事件原样，托管工具、`encrypted_content` 都不丢，没有损失（good）；上游是 chat / Anthropic / Gemini 时，`openai.responses_ws` 的入站侧就是 Responses 的入站侧，经 IR（等级同 `openai.responses` 到该协议）。`openai.responses_ws` 的 `API` 保持自身，否则只声明 HTTP Responses 的类型（codex、grok-build、azure-openai）没有目标。
 - **帧字段**：`response.create` 顶层的 `type`、`generate` 在任何转换之前去掉（`convert.WSFrameMembers`），不记损失，`strict` 下跨协议的轮次不会因此被拒。
@@ -10534,7 +10534,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 154.4 计数：原生 → 转换计数 → 本地估算（`gateway/routing.go`、`dispatch.go`、`count_local.go`，CONVERT-MATRIX §8、§9.13）
 
 - **路由顺序**：每个类型一条路由，取第一种能建的：原生计数端点；经转换到类型声明的另一个计数协议（`anthropic.count_tokens` ↔ `gemini.count_tokens`，fair）；能服务同族生成协议时的本地估算（`local`）。`core.convertible` 不再排除计数端点，能否配对由注册表按任务判断。
-- **`cross` 规则**：转换计数路由的 `cross` 看类型是否声明了同族生成协议（`call.crossesTo`：`!core.DeclaresProtocol(gen, b, family)`），不看有没有转换器，与 local 路由、账号模块 `typeProtocols` 一致。计数协议仍不单独开放，跟随同族生成协议（§110.2）。例：声明 `gemini.generate` 与 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（newapi），Gemini 计数请求经转换发往 Anthropic 计数端点，服务 Gemini 的账号都可用，不会 404。
+- **`cross` 规则**：转换计数路由的 `cross` 看类型是否声明了同族生成协议（`call.crossesTo` → `core.CrossProtocol`），不是有转换器就算，与 local 路由、账号模块 `typeProtocols` 一致。计数协议仍不单独开放，跟随同族生成协议（§110.2）。例：声明 `gemini.generate` 与 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（newapi），Gemini 计数请求经转换发往 Anthropic 计数端点，服务 Gemini 的账号都可用，不会 404。
 - **回退本地估算，不换号**（`typeRoute.countFallback`）：转换计数时请求转换不了、损失被丢失策略拒绝、或上游计数失败（尝试结果是换号或返回，且客户端还没收到字节），由同一个账号的本地估算作答，客户端得到估算值而不是错误。使用记录写本地估算的形状（`upstream_protocol = "local"`、`conversion.grade = "local"`），被拒的转换留在 `conversion.rejected`；日志 `gateway: count_tokens answered by the local estimate`。
 - 不变：计数不占并发、RPM / TPM、额度，计费 free，不写粘性；挑中的账号决定怎么计数；本地估算的口径（§147.5）。本地估算的回答也经客户端计数协议入站侧的 writer 写出，与转换计数共用一条应答路径。
 - **请求体**：到 Anthropic 只留 `model`、`messages`、`system`、`tools`、`tool_choice`、`thinking`；到 Gemini 一律写 `{"generateContentRequest": {..., "model": "models/<上游模型>"}}`。Vertex 不收这个外壳，由 vertex 插件解包（154.8）。
@@ -10617,7 +10617,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 155.2 网关：选路、判断与改形式（`gateway/routing.go`、`sched_trace.go`、`formfit.go`、`streamonly.go`）
 
 - **选路**：客户端端点没被类型声明、而它的 `formOf` 配对端点被声明时，`addNativeRoute` 经 `core.ServesEndpoint` 建到配对端点的路由，记 `form`（WebSocket、任务提交端点除外）。类型声明了客户端端点时照旧原生，不会走形式转换。协议转换之后的目标端点也可以是另一形式的（§156.3、§156.5）。
-- **不算 cross**：`crossesTo` 对没有转换器的路由返回 false；客户端与上游是同一个协议，账号协议绑定（`core.ProtocolRules.Serves`）按它判断。
+- **不算 cross**：`crossesTo` 对没有转换器的路由返回 false（有转换器时按 `core.CrossProtocol` 判断，不是一律 cross，§156.3）；客户端与上游是同一个协议，账号协议绑定（`core.ProtocolRules.Serves`）按它判断。
 - **改形式**：沿用 D27 的 `fitAnswerForm`（§26.5 末）。
   - 非流式客户端 → 流式上游：上游协议的 `replyCollector`（与 streamOnly 同一个）收成 JSON。对上游端点有 `formOf` 配对的（`typeRoute.chunked`），收集结果的 `usageMetadata` 换成流里最后一份的原文，按模态分项的 token（图片单价计费读它，§154.6）、上游自己的计数都不丢。
   - 流式客户端 → 非流式上游：`expandWhole`。对 `chunked` 的路由，整块 JSON 压成一行作为唯一的一个 SSE 事件原样输出，不经 IR；数组分帧客户端照旧由转发层改成数组。其他协议仍经 IR 展开。
@@ -10641,7 +10641,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 网关：`gateway/form_conversion_test.go`——只声明一个端点的类型，两个方向各跑非流式、SSE、数组分帧，用量与计费（含图片 token）正确、记录 `kind: form`、没有 `response_mismatch`；只配对 `formOf` 端点；按协议判断；加 `streamOnly` 的效果；协议转换后再改形式。`TestDefectD27AnswerFormFollowsClient` 照旧通过。
 - 账号：`account/form_protocols_test.go`。web：`AccountTypeEndpoints.spec.ts`。
 
-## 156. 一个协议多个端点（2026-12-05，所有者定：“一个协议有多个端点，正确处理为一个协议”；迁移 0132，单向；插件协议 3 → 4，第一个核心 0.3.0，Host API 不变（11）；改契约：清单端点加 `formOf`，`RequestMeta.upstream_endpoint`、`BuildTestRequestRequest.endpoints`，`internal/core` 加 `UpstreamEndpoint`、`ServesEndpoint`、`EndpointTarget`、`ClientRequest`、`AnswersInForm`，删 `FormSibling`、`Conversion.Form`、`Conversion.Kind`；设计见 [DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md](DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md)，发布手册 `next/deploy/rollback/protocol-endpoints-release.md`）
+## 156. 一个协议多个端点（2026-12-05，所有者定：“一个协议有多个端点，正确处理为一个协议”；迁移 0132，单向；插件协议 3 → 4，第一个核心 0.3.0，Host API 不变（11）；改契约：清单端点加 `formOf`，`RequestMeta.upstream_endpoint`、`BuildTestRequestRequest.endpoints`，`internal/core` 加 `UpstreamEndpoint`、`ServesEndpoint`、`EndpointTarget`、`ClientRequest`、`AnswersInForm`、`CrossProtocol`、`ServesNatively`、`FormConversion`，删 `FormSibling`、`Conversion.Form`、`Conversion.Kind`；设计见 [DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md](DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md)，发布手册 `next/deploy/rollback/protocol-endpoints-release.md`）
 
 本节优先于前文中与之冲突的描述（§118、§121、§122、§155 等已按本节改写）。
 
@@ -10655,23 +10655,28 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 - `platforms[].endpoints[].formOf`（`manifest.Endpoint.FormOf`）写同一协议里与本端点**请求相同、只差回答形式**的端点 id：一个整块回答，一个流式回答。核心可以用其中一个服务另一个（形式转换，156.5）。内置平台只有两个 Gemini 流式端点写了，各指向同版本的 generate 端点。
 - 没有 `formOf` 关系的同协议端点互不顶替：生图不服务改图，v1 不服务 v1beta。
-- 清单检查（`Platform.FormOfProblem`，报 `endpoints[i].formOf` `invalid`）：必须指向本平台的另一个端点；那个端点自己没写 `formOf`；协议相同；API 版本（路径第一段）相同；两个端点的 `request.stream` 一真一假。
+- 前提：整块回答本身就是流里的一个合法事件，流里每个事件形状相同、都是整块回答的一部分，用量也在回答体里（Gemini 的分块，每块带截至当时的 `usageMetadata`）。只有这样核心才能把一种形式原样改成另一种；不满足的端点不要写 `formOf`。
+- 清单检查（`Platform.FormOfProblem`，报 `endpoints[i].formOf` `invalid`）：必须指向本平台的另一个端点；那个端点自己没写 `formOf`；两个端点的 `formOf` 不能指向同一个端点；协议、`method`、`kind` 相同；API 版本（`manifest.PathAPIVersion`：路径第一段）相同；两个端点的 `request.stream` 一真一假。
 - `Platform.Endpoint(id)` 按 id 取端点，`Platform.FormPartner(e)` 双向找配对端点。`sdk/platforms.Endpoint(platformID, endpointID)` 查内置平台，读启动时解码好的定义：返回的端点是副本，但其中的切片、映射和指针是共享的，只读（要改用 `Builtin()` 的副本）。
 
 ### 156.3 核心决定上游端点（`internal/core/upstream_endpoint.go`）
 
-- `core.ServesEndpoint(binding, platform, endpoint)`：类型**不转换协议**时能否服务这个客户端端点。类型声明了这个端点就用它；否则类型声明了它的 `formOf` 配对端点、且回答要跟客户端形式（`AnswersInForm`：不是 WebSocket，不是任务提交）就用配对端点（`EndpointTarget.Form`）；都没有就不服务。网关的原生路由、账号类型的端点视图都用它；按协议的 `DeclaresProtocol` 只留给管理员配置与列表展示。
+- `core.ServesEndpoint(binding, platform, endpoint)`：类型**不转换协议**时能否服务这个客户端端点。类型声明了这个端点就用它；否则类型声明了它的 `formOf` 配对端点、且回答要跟客户端形式（`AnswersInForm`：不是 WebSocket，不是任务提交）就用配对端点（`EndpointTarget.Form`）；都没有就不服务；没有平台（`platform` 为 nil）时不服务。网关的原生路由、账号类型的端点视图都用它；按协议的 `DeclaresProtocol` 只留给管理员配置与列表展示。
 - `core.UpstreamEndpoint(gen, binding, ClientRequest{Platform, Endpoint, Stream}, upstream)`：请求发往哪个上游端点。
   - 上游协议就是客户端协议：同 `ServesEndpoint`。
-  - 协议转换：在上游协议的平台里，取类型声明的、可作转换目标（proxy 端点）的该协议端点打分，取最高分，同分取平台里排在前面的。直接回答请求的流式形式 4 分，要经配对端点形式转换的 2 分（`ClientRequest.Fits`）；两个协议同平台且 API 版本（路径第一段）与客户端端点相同的再加 1 分。所以别的平台转来的 Gemini 请求走平台列在前面的 v1beta，Gemini 客户端保持自己的版本。WebSocket 一轮按流式算。
-- 只声明生图端点的类型收到改图请求不算原生服务（`TestImageEditsNeedTheirEndpoint`）；账号开了“图片 → Responses”转换的类型（codex）仍经转换服务改图。
+  - 协议转换：在上游协议的平台里，取类型声明的、可作转换目标（proxy 端点）的该协议端点打分，取最高分，同分取平台里排在前面的。直接回答请求的流式形式 4 分，要经配对端点形式转换的 2 分（`ClientRequest.Fits`）；客户端端点所在平台就是上游协议的平台（平台 id 相同）、且 API 版本（`manifest.PathAPIVersion`）相同的再加 1 分。所以别的平台转来的 Gemini 请求走平台列在前面的 v1beta，Gemini 客户端保持自己的版本。WebSocket 一轮按流式算。
+  - 请求没有平台（`ClientRequest.Platform` 为 nil）：不服务客户端协议本身，转换时不加版本分。
+- `core.CrossProtocol(gen, binding, endpoint)`：经转换的路由是否 cross（只对开放了这个协议的账号可用，§110.1）。请求按协议判断（count_tokens 按同族的生成协议）：类型声明了这个协议就不算 cross；例外是 `core.ServesNatively`——类型声明了 WebSocket 端点、插件却没有 `platform.websocket.v1` 能力时仍算 cross。所以同一协议的另一个端点经转换服务时（声明了生图端点和 `openai.responses`、没声明改图端点、配了“图片 → Responses”转换的类型收到改图请求），按账号对这个协议的开关判断：开放了 `openai.images` 的账号服务改图，`extra_protocols` 里不能也不用写它（`TestConvertedEndpointOfADeclaredProtocol`）。codex 没声明 `openai.images`，仍要账号在 `extra_protocols` 里开放。网关的路由、`GET /account-types` 的协议视图、`extra_protocols` 的校验都用它。
+- 只声明生图端点的类型收到改图请求不算原生服务（`TestImageEditsNeedTheirEndpoint`），只能经转换服务。
+- 类型：`EndpointTarget{Platform, Definition *manifest.Platform, Endpoint, Form}`（`Definition` 是共享的平台定义，只读）；`ConvertTarget` 内嵌 `EndpointTarget`，再加 `Conversion`。
 - 选定的端点写进 `RequestMeta.upstream_endpoint`、`convert.Options.UpstreamEndpoint`（客户端端点在 `ClientEndpoint`），使用记录不另记端点。
 
 ### 156.4 插件契约（插件协议 4）
 
 - `RequestMeta.upstream_endpoint`（16）：请求发往上游的平台端点 id。一次尝试里对账号的每个调用都带（`Execute`、`ExecuteStream`、`Classify` 等，`gateway.attempt` 钩子的 meta 也带，由 `hookMeta` 从类型的路由取，`protocol` 仍是客户端的）；选账号之前的调用（`gateway.request` 钩子等）为空。插件按它选上游路径，不再从协议或客户端路径猜。
 - `BuildTestRequestRequest.endpoints`（4）与 `protocols` 一一对应：每个候选协议要测的端点（156.7）。SDK 用 `pluginsdk.TestEndpoint(in, protocol)` 取。
-- SDK：`standard.Request.Endpoint` 是上游端点（网关请求取 `meta.upstream_endpoint`，测试取 `endpoints[i]`）；`standard.Type.Routes` 仍按协议为键，一条路由服务协议的全部端点，路径函数读 `r.Endpoint`；`Test` 按协议匹配、按端点组请求。预设：gemini 一条 `gemini.generate` 路由，`EndpointVersion`（v1 或 v1beta）与 `GenerateMethod`（`generateContent` 或 `streamGenerateContent?alt=sse`）都取自上游端点，`Version(meta)` 不再看客户端协议；openai 的 `openai.images` 一条路由，`ImagesPath(endpoint)` 在 `images_edits` 上是 `/images/edits`，否则 `/images/generations`。`ProtocolStreamGenerate`、`ProtocolImagesEdit` 删除。
+- SDK：`standard.Request.Endpoint` 是上游端点（网关请求取 `meta.upstream_endpoint`，测试取 `endpoints[i]`）；`standard.Type.Routes` 仍按协议为键，一条路由服务协议的全部端点，路径函数读 `r.Endpoint`；`Test` 按协议匹配、按端点组请求。预设：gemini 一条 `gemini.generate` 路由，`EndpointVersion(endpoint)`（v1 或 v1beta）与 `GenerateMethod(endpoint, stream)`（`generateContent` 或 `streamGenerateContent?alt=sse`）都取自上游端点，端点为空或不认识时 `GenerateMethod` 按请求的流式选；`Version(meta)` 取 `meta.upstream_endpoint` 的版本，不再看客户端协议；openai 的 `openai.images` 一条路由，`ImagesPath(endpoint)` 取内置端点的路径（`images_edits` 是 `/images/edits`，其他 id 和空是 `/images/generations`）。生图端点 id 常量只在 `sdk/platforms`（`platforms.EndpointImagesGenerations`、`platforms.EndpointImagesEdits`）。`ProtocolStreamGenerate`、`ProtocolImagesEdit` 删除。
+- 转换层（`sdk/irconv/canon`）：`canon.ImagesEventPrefix(endpoint)` 是 `openai.images` 回答的流事件前缀（改图端点 `image_edit.`，其他 `image_generation.`），内置写回答与“图片 → Responses”转换器共用；`canon.FirstEndpoint(protocol, stream)` 是协议里某种流式形式的第一个内置端点（golden、irtest、一致性测试、`convert-record` 共用）；`canon.Built.EndpointID` 记请求构造时的上游端点，远程转换器读回答（`ReadResponse`）时 `ConvertContext.endpoint_id` 就是它（以前为空）。
 - 一致性套件：用例没写 `upstream_endpoint` 时像核心一样补上（类型声明的、该协议里与用例流式形式相符的第一个端点）；写了时用例名带端点。
 - 版本：`sdk/protocol.ProtocolVersion` 4，`FirstCoreVersion` `0.3.0`。协议 3 的包在握手和清单检查时以 §112.10 的同一条信息被拒（它们按协议选路，会把流式和改图请求发错路径）。16 个第一方插件都升了次版本，`hostCompat` 都是 `>=0.3.0 <0.4.0`：
 
@@ -10686,11 +10691,11 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 | grok_build | 0.3.0 | vertex | 0.3.0 |
 | guard | 0.5.0 | mailer | 0.3.0 |
 
-- 插件行为的变化：vertex 按上游端点选流式方法和版本，v1beta 端点走 Vertex 的 v1beta1、v1 端点走 v1，所以转换来的请求和账号测试落在 v1beta 端点时走 v1beta1（原来一律 v1）；grok_build 按端点选生图或改图路径；codex 的 `suggestedProtocols`、`conversionOptions` 只剩 `openai.chat`、`openai.images`；moderation 钩子匹配 6 个协议，`openai.images` 按客户端端点区分：改图审提示词和输入图片，生图只审提示词。
+- 插件行为的变化：vertex 按上游端点选流式方法（没有端点时按请求的流式）；版本规则不变（§134.2）：只有 Gemini 客户端的 v1beta 请求走 Vertex 的 v1beta1，v1 请求、转换来的请求、账号测试一律 v1，与核心选了哪个版本的端点无关；grok_build 按端点选生图或改图路径；codex 的 `suggestedProtocols`、`conversionOptions` 只剩 `openai.chat`、`openai.images`；moderation 钩子匹配 6 个协议，`openai.images` 按客户端端点区分：改图审提示词和输入图片，生图只审提示词。
 
 ### 156.5 形式转换按端点（取代 §155 的按协议做法）
 
-- 形式转换是网关在**同一协议内**按 `formOf` 走的原生路由（`ServesEndpoint` 给出 `Form`，`routing.go` `addRoute` 记 `form`、等级 good、两侧提供者 `core`），不经转换注册表：`convert/form.go`、`formConverter`、`Registry.Form`、`addFormPairs`、`core.FormSibling`、`Conversion.Form`、`Conversion.Kind` 都已删除。回答改形式仍由 `formfit.go` 做（155.2 的“改形式”各条不变，“有形式兄弟的协议”改为“上游端点有 `formOf` 配对”，`typeRoute.chunked`）。
+- 形式转换是网关在**同一协议内**按 `formOf` 走的原生路由（`ServesEndpoint` 给出 `Form`，`routing.go` 的 `addNativeRoute` 记 `form`；等级 good、`hops` `[协议, 协议]`、两侧提供者 `core` 由 `core.FormConversion(protocol)` 给出，网关与账号类型的端点视图共用），不经转换注册表：`convert/form.go`、`formConverter`、`Registry.Form`、`addFormPairs`、`core.FormSibling`、`Conversion.Form`、`Conversion.Kind` 都已删除。回答改形式仍由 `formfit.go` 做（155.2 的“改形式”各条不变，“有形式兄弟的协议”改为“上游端点有 `formOf` 配对”，`typeRoute.chunked`）。
 - 协议转换之后也可以再做形式转换：转换目标只有另一形式的端点时（156.3 的 2 分），回答由同一套 `fitAnswerForm` 改成客户端的形式（`TestConvertedFormConversion`）。
 - 不算 cross，账号的协议绑定按协议判断：客户端与上游是同一个协议，开了就两个端点都服务，关了一起关。
 - 控制面：`GET /protocols/matrix` 是协议对，没有形式格，`MatrixCell.kind` 删除；账号 `served_protocols[]` 不再有 `kind`（同一协议只列一次）。仍有 `kind: "form"` 的：使用记录的 `conversion`（`ConversionTrace.Kind`，`hops` 是 `[协议, 协议]`）和 `GET /account-types` 的 `endpoints[]`（`ConversionKindForm`，按端点）。
@@ -10699,8 +10704,8 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 156.6 用量规则按端点
 
 - `usagerules.For(ap, ep, pf, protocol)` 读上游端点的规则；账号类型对协议的覆盖（`AccountPlatform.usage[协议]`）作用于协议的全部端点，端点的流事件名不同时（`image_generation.completed`、`image_edit.completed`）覆盖要为每个写一条。
-- 对账（`usage/reserved_facts.go`）：预扣行的事实按它当时上游端点的规则定类型。行里存的是客户端端点路径、协议、流式和上游协议，核心用 `core.UpstreamEndpoint` 照网关的做法重新算出上游端点；当前代里已没有这个账号类型或端点的，保留预估的指标。
-- 账号测试（`testUsage`）读测试所用端点的规则。
+- 对账（`usage/reserved_facts.go`）：预扣行的事实按它当时上游端点的规则定类型。行里存的是客户端端点路径、协议、流式和上游协议，核心用 `core.UpstreamEndpoint` 照网关的做法重新算出上游端点；算不出时（当前代里已没有这个账号类型或客户端端点）退回上游协议所在平台上该协议的第一个端点的规则（类型还在就带它对这个平台的配置），只有上游协议也没有了才保留预估的指标。
+- 账号测试（`testUsage`）读测试所用端点的规则：插件回报的 `usage_protocol` 先去掉首尾空白；它不在候选里时，按 156.7 的规则为它现算端点（`testedEndpoint`）。
 
 ### 156.7 账号测试按端点（`account/testprotocols.go`，修订 §122）
 
@@ -10713,24 +10718,24 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 | 表 | 列 | 做法 |
 |---|---|---|
-| `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序 |
-| `settings` | `failure_policy`、`failure_policy_history` 里每条规则的 `match.protocols` | 同上 |
+| `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序；之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议（只声明了一对端点之一的类型，账号曾把另一个 id 当转换协议开放） |
+| `settings` | `failure_policy`、`failure_policy_history` 里每条规则的 `match.protocols` | 改名、去重保序 |
 | `sticky_rules` | `match.protocols` | 同上 |
 | `protocol_converter_choices` | 主键 `(protocol, side)` | 新 id 同一侧已有选择时删旧行，否则改名 |
 | `plugin_versions` | `converter_choices` 的键 `<协议>/<侧>` | 同上：新键已有就丢旧键 |
 | `async_tasks`、`task_submission_receipts` | `protocol` | 改名 |
-| `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 改名；期间关掉 `usage_hourly_mark_update` 触发器，同一事务里再打开 |
+| `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 改名；`hops` 是路径，只改名不去重（形式转换是 `["gemini.generate", "gemini.generate"]`）；期间关掉 `usage_hourly_mark_update` 触发器，同一事务里再打开 |
 | `usage_hourly` | `protocol` | 改名后同一个键（小时 + 各维度）上的行合并，计数列相加 |
 
 - 历史也改写，不留别名（所有者同意）。不改的：`audit_logs`、`notifications`、`events`、`plugin_versions.manifest`、`accounts_protocols_backup_0130`、插件自己的表。0130 的回滚脚本过了 0132 不能再用。
-- **只开了其中一个的账号会同时接另一个端点**：例如只开了 `openai.images` 的账号开始接改图。升级前用只读的 `next/deploy/rollback/protocol-endpoints-precheck.sql` 列出这些账号、要改名或丢弃的转换器选择、只声明一对端点之一的账号类型。
+- **只开了其中一个的账号会同时接另一个端点**：例如只开了 `openai.images` 的账号开始接改图。只写了一对 id 之一的故障策略规则和粘性规则同理，迁移后同时匹配另一端点的请求。升级前用 `next/deploy/rollback/protocol-endpoints-precheck.sql`（在只读事务里跑）列出这些账号和规则、要改名或丢弃的转换器选择、只声明一对端点之一的账号类型。
 
 ### 156.9 控制台
 
-账号编辑器的流程图不再把两对协议合成节点（`protocolBinding.ts` 的临时合并删除），一个协议一列；平台目录、mock、i18n 去掉旧 id；使用记录的协议筛选少两项；转换矩阵没有“形式转换”标记，类型端点列表与使用记录详情仍有。
+账号编辑器的流程图不再把两对协议合成节点（`protocolBinding.ts` 的临时合并删除），一个协议一列，列出它打开的全部端点（`ProtocolColumn.endpoints`）：自身协议字段全部列出，流程卡显示“N 个端点”、悬停列出，规则芯片在悬停提示里列出；平台目录、mock、i18n 去掉旧 id；使用记录的协议筛选少两项；转换矩阵没有“形式转换”标记，类型端点列表与使用记录详情仍有。
 
 ### 156.10 测试
 
-- SDK：`manifest/endpoint_form_test.go`（`FormOfProblem`、`FormPartner`）、`pluginsdk/request_test.go`（`TestEndpoint`）、`providers/gemini/version_test.go`、`providers/openai/openai_test.go`、`standard` 的 `merge_test.go`、`platform_test.go`、goldentest 的 `upstream_endpoint`、一致性套件的 `manifest_test.go`。
-- 核心：`core/upstream_endpoint_test.go`、`gateway/upstream_endpoint_test.go`（转换与插件拿到的端点、改图要自己的端点）、`gateway/form_conversion_test.go`（只配对 `formOf`、按协议判断、协议转换后再改形式）、`account/testprotocols_test.go`、`account/testusage_test.go`、`account/form_protocols_test.go`、`usage/reserved_facts_test.go`、`migrations/protocol_endpoints_db_test.go`（各表、`usage_hourly` 合并、幂等、预检）。
-- 转换：golden 按端点分用例（CONVERT-MATRIX §10.1，`TestGoldenEndpoints`）。插件：vertex、grok_build、codex、moderation、gemini、newapi、sub2api 的测试按端点。
+- SDK：`manifest/endpoint_form_test.go`（`FormOfProblem`、`FormPartner`、`TestPathAPIVersion`）、`pluginsdk/request_test.go`（`TestEndpoint`）、`providers/gemini/version_test.go`、`providers/openai/openai_test.go`、`standard` 的 `merge_test.go`、`platform_test.go`、goldentest 的 `upstream_endpoint`、一致性套件的 `manifest_test.go`。
+- 核心：`core/upstream_endpoint_test.go`（含 `TestCrossProtocol`、`TestUpstreamEndpointWithoutPlatform`）、`gateway/upstream_endpoint_test.go`（转换与插件拿到的端点、改图要自己的端点）、`gateway/cross_endpoint_test.go`（`TestConvertedEndpointOfADeclaredProtocol`：已声明协议的另一端点经转换不算 cross；`TestFormConversionRoute`）、`gateway/form_conversion_test.go`（只配对 `formOf`、按协议判断、协议转换后再改形式）、`account/testprotocols_test.go`、`account/testendpoint_test.go`（测试带的端点、`usage_protocol` 去空白、`testedEndpoint`）、`account/testusage_test.go`、`account/form_protocols_test.go`（含 `TestConvertedEndpointOfADeclaredProtocol`）、`usage/reserved_facts_test.go`（含 `TestReconcileFactsFallBackToTheProtocol`）、`migrations/protocol_endpoints_db_test.go`（各表、`TestMigration0132RenamesUsageLogs` 的 `hops` 不去重、`TestMigration0132MergesUsageHourly`、`TestMigration0132DropsDeclaredExtraProtocols`、幂等、预检）。
+- 转换：golden 按端点分用例（CONVERT-MATRIX §10.1，`TestGoldenEndpoints` 还检查 `options.stream` 与客户端端点相符）；`convert/remote_endpoint_test.go`（远程转换器的读回答拿到上游端点）。插件：vertex（`TestAPIVersion`）、grok_build、codex、moderation、gemini、newapi、sub2api 的测试按端点。

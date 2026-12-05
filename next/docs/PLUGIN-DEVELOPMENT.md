@@ -243,9 +243,9 @@ func (p *Plugin) Monitor(ctx context.Context, in *pluginv1.PollRequest) (*plugin
 
 - 协议是管理员配置、计费统计、转换器选择的单位；端点决定怎么解析请求、发到哪、怎么写回答。`openai.images` 有 `images_generations`、`images_edits` 两个端点，`gemini.generate` 有 `generate_content`、`stream_generate_content` 及各自的 `_v1`。
 - 请求发往哪个端点由核心决定，写进 `RequestMeta.upstream_endpoint`（平台端点 id）：类型声明了客户端端点就是它；没声明而声明了它的 `formOf` 配对端点时是配对端点（形式转换，回答由核心改形式）；转换来的请求是类型声明的、上游协议里与请求流式形式相符的端点，没有相符的取另一形式的再改形式，与客户端同平台时保持客户端的 API 版本，否则取平台列在前面的（Gemini 是 v1beta）。一次尝试里对账号的每个调用都带它，选账号之前的调用（`gateway.request` 钩子）没有。
-- 插件按 `upstream_endpoint` 选路径、方法、版本，不要从 `meta.protocol` 或客户端路径（`meta.endpoint`）猜。查内置平台的端点用 `sdk/platforms.Endpoint(platformID, endpointID)`（返回的切片、映射只读）；gemini 预设的 `EndpointVersion`、`GenerateMethod`，openai 预设的 `ImagesPath` 是现成的。
+- 插件按 `upstream_endpoint` 选路径、方法、版本，不要从 `meta.protocol` 或客户端路径（`meta.endpoint`）猜。查内置平台的端点用 `sdk/platforms.Endpoint(platformID, endpointID)`（返回的切片、映射只读）；gemini 预设的 `EndpointVersion(endpoint)`、`GenerateMethod(endpoint, stream)`（端点为空或不认识时按请求的流式选），openai 预设的 `ImagesPath(endpoint)` 是现成的；生图两个端点的 id 用 `platforms.EndpointImagesGenerations`、`platforms.EndpointImagesEdits`。
 - 账号测试：`BuildTestRequestRequest.endpoints[i]` 是 `protocols[i]` 要测的端点，用 `pluginsdk.TestEndpoint(in, protocol)` 取，按它组请求（只声明 Gemini 流式端点的类型测流式端点）。
-- 只声明生图端点的类型不会收到改图请求，反之亦然；清单里写了哪些端点就服务哪些。
+- 只声明生图端点的类型不会原样收到改图请求，反之亦然；清单里写了哪些端点就原生服务哪些。类型另有转换时（如声明了生图和 Responses、配了“图片 → Responses”转换），没声明的改图端点经转换服务，由开放了 `openai.images` 的账号服务（CONTRACTS §156.3）。
 
 ## 3. `standard` 库与厂商预设
 
