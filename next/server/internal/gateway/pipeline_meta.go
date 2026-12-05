@@ -106,10 +106,11 @@ func validMeta(in map[string]string) map[string]string {
 	return out
 }
 
-// metaFor is meta for an upstream attempt on rt.
+// metaFor is meta for an upstream attempt on rt: with its upstream protocol
+// and endpoint (CONTRACTS §156).
 func (c *call) metaFor(rt *typeRoute) *pluginv1.RequestMeta {
 	m := c.meta()
-	m.Protocol, m.Environment = rt.upstream, c.env
+	m.Protocol, m.UpstreamEndpoint, m.Environment = rt.upstream, rt.endpoint, c.env
 	if c.rec != nil && c.rec.AccountID != nil {
 		m.AccountId = *c.rec.AccountID
 	}

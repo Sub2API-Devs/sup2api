@@ -48,14 +48,14 @@ func TestConvertedStreamCutEndsInTheClientProtocol(t *testing.T) {
 				assert.NotContains(t, out, "response.completed", name)
 			},
 		},
-		"gemini.stream_generate, SSE": {
-			send: func(e *env) result { return e.crossRequest("gemini.stream_generate", true) },
+		"gemini.generate stream, SSE": {
+			send: func(e *env) result { return e.crossRequest("gemini.generate", true) },
 			ends: func(t *testing.T, name, out string) {
 				assert.True(t, strings.HasSuffix(out, "\n\ndata: "+geminiCut+"\n\n"), "%s: %s", name, out)
 				assert.NotContains(t, out, "finishReason", name)
 			},
 		},
-		"gemini.stream_generate, array": {
+		"gemini.generate stream, array": {
 			send: func(e *env) result {
 				return e.post("/v1beta/models/"+testModel+":streamGenerateContent", gen, map[string]string{"x-goog-api-key": testKey})
 			},

@@ -696,14 +696,12 @@ func (c *call) observeStreamEvent(u *usageAcc, cap *usageCapture, event string, 
 }
 
 // jsonArrayStream reports whether the client of a streaming Gemini endpoint
-// expects Google's default stream framing (one JSON array whose elements
-// arrive progressively) rather than SSE (?alt=sse). Upstream events are
-// re-framed accordingly.
+// (one that always streams, request.stream) expects Google's default stream
+// framing (one JSON array whose elements arrive progressively) rather than
+// SSE (?alt=sse). Upstream events are re-framed accordingly.
 func (c *call) jsonArrayStream() bool {
-	return c.ep.Protocol == protocolGeminiStream && !strings.EqualFold(c.c.Query("alt"), "sse")
+	return c.platform == manifest.PlatformGemini && c.ep.Request.Stream && !strings.EqualFold(c.c.Query("alt"), "sse")
 }
-
-const protocolGeminiStream = manifest.PlatformGemini + ".stream_generate"
 
 // readLine returns the next line including its '\n' (the last line may lack
 // it), of any length: one longer than br's buffer is gathered into a slice

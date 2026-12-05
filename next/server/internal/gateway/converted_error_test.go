@@ -23,20 +23,20 @@ import (
 // answered.
 func crossClients(e *env) {
 	e.conv = convert.Default()
-	e.accounts.serveOn(1, "anthropic.messages", "openai.chat", "openai.responses", "gemini.generate", "gemini.stream_generate")
+	e.accounts.serveOn(1, "anthropic.messages", "openai.chat", "openai.responses", "gemini.generate")
 	e.accounts.groups[testGroup] = []int64{1}
 }
 
 // crossRequest is a request of protocol to the fixture, as its client
-// sends it.
+// sends it: a streaming gemini.generate one to its stream endpoint.
 func (e *env) crossRequest(protocol string, stream bool) result {
 	e.t.Helper()
 	gen := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}}}
-	switch protocol {
-	case "gemini.generate":
-		return e.post("/v1beta/models/"+testModel+":generateContent", gen, map[string]string{"x-goog-api-key": testKey})
-	case "gemini.stream_generate":
+	switch {
+	case protocol == "gemini.generate" && stream:
 		return e.post("/v1beta/models/"+testModel+":streamGenerateContent?alt=sse", gen, map[string]string{"x-goog-api-key": testKey})
+	case protocol == "gemini.generate":
+		return e.post("/v1beta/models/"+testModel+":generateContent", gen, map[string]string{"x-goog-api-key": testKey})
 	}
 	path, in := openAIConversionInput(protocol, stream)
 	return e.post(path, in, bearer())
@@ -48,7 +48,7 @@ func (e *env) crossRequest(protocol string, stream bool) result {
 // envelope.
 func TestConvertedHTTPErrorInTheClientProtocol(t *testing.T) {
 	const overloaded = `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`
-	for _, protocol := range []string{"openai.chat", "openai.responses", "gemini.generate", "gemini.stream_generate"} {
+	for _, protocol := range []string{"openai.chat", "openai.responses", "gemini.generate"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%t", protocol, stream), func(t *testing.T) {
 				e := newEnv(t, crossClients)

@@ -133,10 +133,18 @@ func (u *apiUpstream) handle(w http.ResponseWriter, r *http.Request) {
 
 // apiPlatform is an account type plugin for the openai/gemini upstream:
 // OpenAI protocols map to their path, Gemini ones to
-// /v1beta/models/{meta.model}:{method} (streaming with alt=sse).
+// /v1beta/models/{meta.model}:{method} (streaming with alt=sse); the
+// endpoint the core sends a protocol upstream on picks among its paths
+// (RequestMeta.upstream_endpoint, CONTRACTS §156).
 func apiPlatform(u *apiUpstream) *fakePlatform {
 	return &fakePlatform{route: func(in *pluginv1.ExecuteRequest) string {
 		m := in.GetMeta()
+		switch m.GetUpstreamEndpoint() {
+		case "images_edits":
+			return u.srv.URL + "/v1/images/edits"
+		case "stream_generate_content":
+			return u.srv.URL + "/v1beta/models/" + m.GetModel() + ":streamGenerateContent?alt=sse"
+		}
 		switch m.GetProtocol() {
 		case "openai.chat":
 			return u.srv.URL + "/v1/chat/completions"
@@ -146,12 +154,8 @@ func apiPlatform(u *apiUpstream) *fakePlatform {
 			return u.srv.URL + "/v1/embeddings"
 		case "openai.images":
 			return u.srv.URL + "/v1/images/generations"
-		case "openai.images_edit":
-			return u.srv.URL + "/v1/images/edits"
 		case "gemini.generate":
 			return u.srv.URL + "/v1beta/models/" + m.GetModel() + ":generateContent"
-		case "gemini.stream_generate":
-			return u.srv.URL + "/v1beta/models/" + m.GetModel() + ":streamGenerateContent?alt=sse"
 		case "gemini.count_tokens":
 			return u.srv.URL + "/v1beta/models/" + m.GetModel() + ":countTokens"
 		case "gemini.embed":
@@ -355,7 +359,7 @@ func TestGeminiEndpoints(t *testing.T) {
 		t.Fatalf("upstream call %+v", c)
 	}
 	if b := gp.builds[0]; b.GetMeta().GetModel() != "gemini-2.5-pro" || b.GetMeta().GetStream() ||
-		b.GetMeta().GetProtocol() != "gemini.generate" || b.GetAccount().GetPlatform() != "gemini" {
+		b.GetMeta().GetProtocol() != "gemini.generate" || b.GetMeta().GetUpstreamEndpoint() != "generate_content" || b.GetAccount().GetPlatform() != "gemini" {
 		t.Fatalf("build %+v", b)
 	}
 	rec := e.record()
@@ -372,11 +376,11 @@ func TestGeminiEndpoints(t *testing.T) {
 		strings.Count(string(r.body), "data: ") != 2 {
 		t.Fatalf("stream sse: %d %s", r.status, r.body)
 	}
-	if b := gp.builds[1]; !b.GetMeta().GetStream() || b.GetMeta().GetProtocol() != "gemini.stream_generate" {
-		t.Fatalf("stream build %+v", b.GetMeta())
+	if m := gp.builds[1].GetMeta(); !m.GetStream() || m.GetProtocol() != "gemini.generate" || m.GetUpstreamEndpoint() != "stream_generate_content" {
+		t.Fatalf("stream build %+v", m)
 	}
 	rec = e.record()
-	if !rec.Stream || rec.Protocol != "gemini.stream_generate" || rec.Tokens != (core.UsageTokens{Input: 20, Output: 6, CacheRead: 4}) {
+	if !rec.Stream || rec.Protocol != "gemini.generate" || rec.Tokens != (core.UsageTokens{Input: 20, Output: 6, CacheRead: 4}) {
 		t.Fatalf("stream record %+v", rec)
 	}
 

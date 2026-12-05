@@ -77,9 +77,10 @@ type replyCollector struct {
 	usage   []byte
 }
 
-// newReplyCollector is the collector of a protocol; ok is false for a
-// protocol the registry does not read and write.
-func (g *Gateway) newReplyCollector(ctx context.Context, protocol string) (*replyCollector, bool) {
+// newReplyCollector is the collector of a protocol, of a chunked endpoint
+// (typeRoute.chunked) or not; ok is false for a protocol the registry does
+// not read and write.
+func (g *Gateway) newReplyCollector(ctx context.Context, protocol string, chunked bool) (*replyCollector, bool) {
 	out, _, readable := g.conv.Registry().Outbound(protocol)
 	in, _, writable := g.conv.Registry().Inbound(protocol)
 	if !readable || !writable {
@@ -90,7 +91,7 @@ func (g *Gateway) newReplyCollector(ctx context.Context, protocol string) (*repl
 		return nil, false
 	}
 	w, err := in.NewWriter(convert.WriteOpen{Ctx: ctx})
-	return &replyCollector{r: r, w: w, chunked: chunked(protocol)}, err == nil
+	return &replyCollector{r: r, w: w, chunked: chunked}, err == nil
 }
 
 // see notes the usage an event of a chunked protocol carries.
@@ -264,7 +265,7 @@ func (c *call) collectStreamOnly(ctx, uctx context.Context, x *execution, ans *a
 		return attemptResult{}, false
 	}
 	c.drain.arm()
-	k, ok := c.g.newReplyCollector(uctx, x.rt.upstream)
+	k, ok := c.g.newReplyCollector(uctx, x.rt.upstream, x.rt.chunked)
 	if !ok {
 		return c.failStream(ctx, uctx, x, ans, streamFailure{broken: fmt.Errorf("no converter reads and writes %s: its stream cannot be collected", x.rt.upstream)})
 	}

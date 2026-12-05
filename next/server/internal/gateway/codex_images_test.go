@@ -117,9 +117,9 @@ func codexImagesEnv(t *testing.T) (*env, *fakePlatform, *codexImageUpstream) {
 	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough,
 		Endpoints: []string{"responses"}, StreamOnly: []string{"openai.responses"}})
 	driver := map[string]string{manifest.ConversionOptionModel: "gpt-6-luna"}
-	e.gen.accountTypes[len(e.gen.accountTypes)-1].Type.ConversionOptions = map[string]map[string]string{"openai.images": driver, "openai.images_edit": driver}
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Type.ConversionOptions = map[string]map[string]string{"openai.images": driver}
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
-	e.accounts.open(10, "openai.chat", "openai.images", "openai.images_edit")
+	e.accounts.open(10, "openai.chat", "openai.images")
 	e.accounts.groups[testGroup] = []int64{10}
 	e.pricer.rules["gpt-image-2"] = &core.PriceRule{ID: 21, Model: "gpt-image-2", Mode: "expression", Expression: "p*5 + img_o*30 + c*30", ExprHash: "img"}
 	return e, plat, up
@@ -152,7 +152,7 @@ func TestCodexImages(t *testing.T) {
 			}
 			protocol, event := "openai.images", "image_generation.completed"
 			if edit {
-				protocol, event = "openai.images_edit", "image_edit.completed"
+				event = "image_edit.completed"
 			}
 			if stream {
 				if !strings.HasPrefix(r.header.Get("Content-Type"), "text/event-stream") || !strings.Contains(string(r.body), "event: "+event) ||
@@ -261,25 +261,21 @@ func TestCodexImagesNoImage(t *testing.T) {
 }
 
 // An image protocol without the chat model its converter requires is not
-// routed to the type (core.BestConvertTarget): no account serves the
-// endpoint, as the account's page says, and nothing goes upstream.
+// routed to the type (core.BestConvertTarget): no account serves either of
+// its endpoints, as the account's page says, and nothing goes upstream.
 func TestCodexImagesWithoutAdaptModel(t *testing.T) {
 	e, _, up := codexImagesEnv(t)
 	b := &e.gen.accountTypes[len(e.gen.accountTypes)-1]
-	b.Type.ConversionOptions = map[string]map[string]string{"openai.images_edit": {manifest.ConversionOptionModel: "gpt-6-luna"}}
-	path, body := imageRequest(false, false)
-	if r := e.post(path, body, bearer()); r.status != 404 || r.json().Get("error.code").String() != "not_found" {
-		t.Fatalf("%d %s", r.status, r.body)
+	b.Type.ConversionOptions = map[string]map[string]string{"openai.chat": {manifest.ConversionOptionModel: "gpt-6-luna"}}
+	for _, edit := range []bool{false, true} {
+		path, body := imageRequest(edit, false)
+		if r := e.post(path, body, bearer()); r.status != 404 || r.json().Get("error.code").String() != "not_found" {
+			t.Fatalf("%s: %d %s", path, r.status, r.body)
+		}
 	}
 	if up.calls() != 0 {
 		t.Fatal("the request went upstream")
 	}
-	// The other image protocol names its model and is still served.
-	path, body = imageRequest(true, false)
-	if r := e.post(path, body, bearer()); r.status != 200 {
-		t.Fatalf("%d %s", r.status, r.body)
-	}
-	e.record()
 }
 
 // modelPaths is a converter locating the response model.

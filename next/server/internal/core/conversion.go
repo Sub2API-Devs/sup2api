@@ -148,9 +148,11 @@ type ConvertTarget struct {
 // another, whether the type's accounts serve the protocol is each account's
 // choice (ProtocolRules). A conversion whose required options the type does
 // not set for clientProtocol (Conversion.Requires) is no target: the
-// protocol is then neither selectable nor routed.
+// protocol is then neither selectable nor routed. A protocol never converts
+// to itself: its endpoints serve each other only as form partners
+// (ServesEndpoint). accept is handed the endpoint's platform definition too.
 func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverters, clientProtocol string,
-	accept func(manifest.AccountPlatform, manifest.Endpoint) bool) (best ConvertTarget, ok bool) {
+	accept func(manifest.AccountPlatform, *manifest.Platform, manifest.Endpoint) bool) (best ConvertTarget, ok bool) {
 	if conv == nil {
 		return best, false
 	}
@@ -160,7 +162,7 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 			continue
 		}
 		for _, ep := range pb.Platform.Endpoints {
-			if !ap.SupportsEndpoint(ep.ID) || !convertible(ep) || !accept(ap, ep) {
+			if ep.Protocol == clientProtocol || !ap.SupportsEndpoint(ep.ID) || !convertible(ep) || !accept(ap, &pb.Platform, ep) {
 				continue
 			}
 			c, found := conv.Conversion(clientProtocol, ep.Protocol)
@@ -181,7 +183,9 @@ func convertible(ep manifest.Endpoint) bool {
 
 // DeclaresProtocol reports whether an account type declares a protocol: an
 // endpoint of its subset on an available platform speaks it. The other
-// protocols reach its accounts through a conversion only.
+// protocols reach its accounts through a conversion only. It is the unit an
+// administrator binds (CONTRACTS §110); whether the type serves one
+// endpoint of the protocol is ServesEndpoint's to say.
 func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool {
 	for _, ap := range b.Type.Platforms {
 		pb, found := g.Platform(ap.Platform)
@@ -203,7 +207,7 @@ func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters,
 	if DeclaresProtocol(g, b, protocol) {
 		return true
 	}
-	_, ok := BestConvertTarget(g, b, conv, protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
+	_, ok := BestConvertTarget(g, b, conv, protocol, func(manifest.AccountPlatform, *manifest.Platform, manifest.Endpoint) bool { return true })
 	return ok
 }
 
