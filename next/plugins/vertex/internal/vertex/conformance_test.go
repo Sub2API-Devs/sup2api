@@ -23,7 +23,7 @@ func TestConformance(t *testing.T) {
 	conformance.Run(t, conformance.Plugin{
 		Platform:    p,
 		Manifest:    m,
-		Protocols:   []string{ProtocolGenerate, ProtocolStreamGenerate, ProtocolCountTokens},
+		Protocols:   []string{ProtocolGenerate, ProtocolCountTokens},
 		Credentials: []string{"authorization", "x-goog-api-key"},
 		Authoritative: map[string]string{
 			"x-goog-user-project": "names the quota project of user credentials, which belong to no project; aiplatform answers 403 without it",

@@ -279,8 +279,7 @@ func (p *Plugin) buildResponsesPayloadForClient(
 }
 
 func upstreamModel(in *pluginv1.ExecuteRequest) string {
-	switch in.GetMeta().GetClientProtocol() {
-	case ProtocolImages, ProtocolImagesEdit:
+	if in.GetMeta().GetClientProtocol() == ProtocolImages {
 		return ""
 	}
 	return pluginsdk.RequestModel(in)

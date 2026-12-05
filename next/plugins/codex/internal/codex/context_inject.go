@@ -20,7 +20,7 @@ const (
 // are NOT skipped so partially-wrapped relays and older clients still receive
 // missing fast-lane and reasoning summary parameters.
 func shouldCompleteConversationalDefaults(root gjson.Result, inboundHeaders map[string]string, clientProtocol string) bool {
-	if clientProtocol == ProtocolImages || clientProtocol == ProtocolImagesEdit {
+	if clientProtocol == ProtocolImages {
 		return false
 	}
 	if isImageGenerationToolRequest(root) || !hasTurnInput(root.Get("input")) {

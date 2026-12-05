@@ -65,10 +65,10 @@ func TestManifest(t *testing.T) {
 	if fields, ok := check.Fields(check.Validate(&m, files, check.ValidateOptions{Tooling: true})); ok {
 		t.Fatalf("manifest check: %+v", fields)
 	}
-	// hostCompat: the core of SDK 0.2.0 and of risk and defaults, 0.1.290.
+	// hostCompat: the first core of plugin protocol 4, 0.3.0.
 	// UI 4.0: native pages only; the settings pages are written with
 	// useForm, SForm and SSecretInput (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
-	if m.Key != "moderation" || m.Version != "0.14.0" || m.HostCompat != ">=0.2.0 <0.3.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.15.0" || m.HostCompat != ">=0.3.0 <0.4.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}

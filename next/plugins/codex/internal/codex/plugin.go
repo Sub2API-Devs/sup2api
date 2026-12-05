@@ -31,7 +31,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.4.0"
+	Version = "0.5.0"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -69,9 +69,8 @@ const (
 	// an image request.
 	ImageChatModel = "gpt-6-luna"
 	// Client protocols converted to Responses (manifest suggestedProtocols).
-	ProtocolChat       = "openai.chat"
-	ProtocolImages     = "openai.images"
-	ProtocolImagesEdit = "openai.images_edit"
+	ProtocolChat   = "openai.chat"
+	ProtocolImages = "openai.images"
 )
 
 // UserAgent is the built-in User-Agent matching `codex-rs` `get_codex_user_agent()`.

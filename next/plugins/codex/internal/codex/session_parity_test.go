@@ -77,20 +77,18 @@ func TestEveryManifestModelCoveredInParityMatrix(t *testing.T) {
 	for _, at := range mf.AccountTypes {
 		for _, model := range at.DefaultModels {
 			if model == "gpt-image-2" {
-				// Verify `gpt-image-2` under both `openai.images` and `openai.images_edit`:
+				// Verify `gpt-image-2` under `openai.images` (generations and edits):
 				// must NOT enable RLite or inject synthetic Codex coding prompts.
 				p := newTestPlugin(testEndpoints("https://chatgpt.com"))
 				acc := credentials{AccessToken: "at-1", ChatGPTAccountID: "acct-1", InstallationID: "11111111-1111-4111-8111-111111111111"}
 				imgReq := []byte(`{"model":"gpt-6-luna","instructions":"1024x1024","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"draw a cat"}]}],"tools":[{"type":"image_generation","model":"gpt-image-2"}],"tool_choice":{"type":"image_generation"}}`)
-				for _, proto := range []string{ProtocolImages, ProtocolImagesEdit} {
-					hd, bd, err := p.buildResponsesPayloadForClient(acc, 10, 5, proto, map[string]string{"user-agent": "Go-http-client/2.0"}, imgReq, true)
-					if err != nil {
-						t.Fatalf("%s/%s: %v", at.ID, proto, err)
-					}
-					gd := gjson.ParseBytes(bd)
-					if hd["x-openai-internal-codex-responses-lite"] != "" || gd.Get("tools.0.model").Str != "gpt-image-2" || gd.Get("input.#").Int() != 2 {
-						t.Fatalf("%s/%s unexpected image payload: headers=%v body=%s", at.ID, proto, hd, bd)
-					}
+				hd, bd, err := p.buildResponsesPayloadForClient(acc, 10, 5, ProtocolImages, map[string]string{"user-agent": "Go-http-client/2.0"}, imgReq, true)
+				if err != nil {
+					t.Fatalf("%s: %v", at.ID, err)
+				}
+				gd := gjson.ParseBytes(bd)
+				if hd["x-openai-internal-codex-responses-lite"] != "" || gd.Get("tools.0.model").Str != "gpt-image-2" || gd.Get("input.#").Int() != 2 {
+					t.Fatalf("%s unexpected image payload: headers=%v body=%s", at.ID, hd, bd)
 				}
 				continue
 			}

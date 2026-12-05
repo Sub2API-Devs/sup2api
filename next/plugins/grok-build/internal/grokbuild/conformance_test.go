@@ -78,13 +78,13 @@ func TestConformance(t *testing.T) {
 		{
 			Name:    "device images edit non-stream",
 			Account: deviceAcc,
-			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImagesEdit, Model: "grok-imagine-image"},
+			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: "images_edits", Model: "grok-imagine-image"},
 			Body:    []byte(`{"model":"grok-imagine-image","prompt":"edit cat"}`),
 		},
 		{
 			Name:    "oauth images edit stream",
 			Account: oauthAcc,
-			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImagesEdit, Model: "grok-imagine-image", Stream: true},
+			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: "images_edits", Model: "grok-imagine-image", Stream: true},
 			Body:    []byte(`{"model":"grok-imagine-image","prompt":"edit cat","stream":true}`),
 		},
 		{
@@ -150,7 +150,6 @@ func TestConformance(t *testing.T) {
 			ProtocolResponses,
 			ProtocolChat,
 			ProtocolImages,
-			ProtocolImagesEdit,
 			ProtocolVideosGenerations,
 			ProtocolVideosEdits,
 			ProtocolVideosExtensions,
