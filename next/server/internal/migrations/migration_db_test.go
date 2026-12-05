@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"slices"
 	"testing"
-	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,48 +14,24 @@ import (
 )
 
 // migrationDB is a database through the core migration before id, to seed
-// and then run id (and those after it, through last when set) on.
+// and then run id and the migrations of fsys after it on.
 type migrationDB struct {
 	t    *testing.T
 	ctx  context.Context
 	db   *store.DB
 	id   string
-	last string
+	fsys fs.FS
 }
 
 func newMigrationDB(t *testing.T, id string) *migrationDB {
-	return &migrationDB{t: t, ctx: t.Context(), db: testutil.DBThrough(t, migrationBefore(t, id)), id: id}
+	return &migrationDB{t: t, ctx: t.Context(), db: testutil.DBThrough(t, migrationBefore(t, id)), id: id, fsys: migrations.FS}
 }
 
-// through makes m run no migration after last: the test of a migration
-// whose rows a later one rewrites.
-func (m *migrationDB) through(last string) *migrationDB {
-	m.last = last
+// upTo makes m run no migration after last: the test of a migration whose
+// rows a later one rewrites.
+func (m *migrationDB) upTo(last string) *migrationDB {
+	m.fsys = testutil.MigrationsThrough(m.t, last)
 	return m
-}
-
-// after drops the names after m.last, when set.
-func (m *migrationDB) after(names []string) []string {
-	if m.last == "" {
-		return names
-	}
-	return slices.DeleteFunc(names, func(n string) bool { return n > m.last })
-}
-
-// fsys is the migrations m runs.
-func (m *migrationDB) fsys() fs.FS {
-	if m.last == "" {
-		return migrations.FS
-	}
-	names, err := fs.Glob(migrations.FS, "*.sql")
-	require.NoError(m.t, err)
-	out := fstest.MapFS{}
-	for _, name := range m.after(names) {
-		body, err := fs.ReadFile(migrations.FS, name)
-		require.NoError(m.t, err)
-		out[name] = &fstest.MapFile{Data: body}
-	}
-	return out
 }
 
 // exec runs sql, which must succeed.
@@ -95,13 +70,16 @@ func (m *migrationDB) migrate() []string {
 // migrateErr runs the pending migrations and returns those it ran and the
 // error that stopped them.
 func (m *migrationDB) migrateErr() ([]string, error) {
-	return store.Migrate(m.ctx, m.db, m.fsys(), store.CoreTracker{}, store.MigrateOptions{LockKey: store.CoreMigrationLockKey})
+	return store.Migrate(m.ctx, m.db, m.fsys, store.CoreTracker{}, store.MigrateOptions{LockKey: store.CoreMigrationLockKey})
 }
 
 // migrateFirst runs the migrations from id on for the first time.
 func (m *migrationDB) migrateFirst() {
 	m.t.Helper()
-	require.Equal(m.t, m.after(migrationsAfter(m.t, migrationBefore(m.t, m.id))), m.migrate())
+	names, err := fs.Glob(m.fsys, "*.sql")
+	require.NoError(m.t, err)
+	require.Contains(m.t, names, m.id)
+	require.Equal(m.t, names[slices.Index(names, m.id):], m.migrate())
 }
 
 // rerun forgets id and runs it again, alone.

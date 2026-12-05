@@ -2,8 +2,9 @@
 // An entry of the protocol flow: a protocol clients call. The exit's own
 // protocol, passed through, is only named (the exit is ticked instead); a
 // converted one is ticked to open it, says its grade and, as a tooltip,
-// what it loses. A long name is cut short before the badges; on a phone
-// only the grade is shown.
+// what it loses. A protocol of several endpoints says how many it opens,
+// listing them as a tooltip. A long name is cut short before the badges;
+// on a phone only the grade and the endpoint count are shown.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SBadge, SCheckbox, STooltip } from '@sub2api/ui'
@@ -31,6 +32,7 @@ const lossy = computed(() => conversion.value?.lossy_hints?.join('\n') || undefi
       </label>
       <span class="ml-auto flex shrink-0 items-center gap-1 text-xs text-fg-subtle">
         <template v-if="passthrough">{{ t('accounts.protocols.card.flow.direct') }}</template>
+        <SBadge v-if="column.endpoints.length > 1" size="xs" :title="column.endpoints.join('\n')" data-testid="protocol-endpoints">{{ t('accounts.endpointCount', { n: column.endpoints.length }) }}</SBadge>
         <ConversionGradeBadge v-if="converted" :grade="column.grade" size="xs" />
         <SBadge v-if="converted && conversion?.suggested" tone="info" size="xs" class="max-sm:hidden">{{ t('accounts.protocols.extra.suggested') }}</SBadge>
         <SBadge v-if="thirdParty" tone="warning" size="xs" class="max-sm:hidden">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>
