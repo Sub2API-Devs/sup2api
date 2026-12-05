@@ -145,7 +145,10 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 			}
 		}
 	}
-	if n != 18 || len(r.Pairs()) != n+2+3+2 { // and the two image pairs, the three embedding pairs, the two count pairs
+	// and the two image pairs, the three embedding pairs, the two count
+	// pairs, and the WebSocket turns to the five conversation protocols
+	// but its own (responses_ws.go)
+	if n != 18 || len(r.Pairs()) != n+2+3+2+5 {
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&pairConverter{}) {

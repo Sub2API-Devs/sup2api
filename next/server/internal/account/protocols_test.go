@@ -17,10 +17,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
-// bindingConverters are the conversions of protocolGen: chat and messages
-// are converted to responses, and
-// (never routed: the gateway relays a WebSocket natively only) the
-// WebSocket protocol to responses.
+// bindingConverters are the conversions of protocolGen: chat, messages
+// and the WebSocket protocol (its turns over HTTP) are converted to
+// responses.
 type bindingConverters struct{}
 
 func (bindingConverters) Conversion(client, upstream string) (core.Conversion, bool) {
@@ -31,8 +30,9 @@ func (bindingConverters) Conversion(client, upstream string) (core.Conversion, b
 
 // protocolGen is testGen with the openai platform as the core declares it
 // (chat, embeddings, responses and the responses WebSocket), and two types
-// of a codex plugin: chatgpt serving only the responses endpoint of openai,
-// and full serving all of them.
+// of a codex plugin, which builds upstream WebSocket requests: chatgpt
+// serving only the responses endpoint of openai, and full serving all of
+// them.
 func protocolGen() (g *fakeGen, chatgpt, full core.AccountTypeBinding) {
 	g = testGen(&fakePlatform{})
 	for i := range g.plats {
@@ -51,7 +51,7 @@ func protocolGen() (g *fakeGen, chatgpt, full core.AccountTypeBinding) {
 		eps[3].Kind = manifest.EndpointKindWebSocket
 		g.plats[i].Platform.Endpoints = eps
 	}
-	codex := core.PluginInfo{Key: "codex"}
+	codex := core.PluginInfo{Key: "codex", Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}
 	chatgpt = core.AccountTypeBinding{Plugin: codex, Type: manifest.AccountType{ID: "chatgpt",
 		Platforms: []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}}}
 	full = core.AccountTypeBinding{Plugin: codex, Type: manifest.AccountType{ID: "full",
@@ -80,18 +80,26 @@ func TestTypeProtocols(t *testing.T) {
 	g, chatgpt, full := protocolGen()
 	// The subset type: responses natively, chat converted on its own
 	// platform, messages (and its count_tokens, estimated locally) on
-	// another. Embeddings convert to nothing; the WebSocket is never
-	// converted.
-	want := "+openai.responses native native; openai.chat converted fair; " +
+	// another. Embeddings convert to nothing; the WebSocket converts: its
+	// turns reach the type over HTTP.
+	want := "+openai.responses native native; openai.chat converted fair; openai.responses_ws converted fair; " +
 		"anthropic.messages converted fair; anthropic.count_tokens converted local"
 	require.Equal(t, want, protocolList(typeProtocols(g, chatgpt, bindingConverters{})))
 	served := typeProtocols(g, chatgpt, bindingConverters{})
 	require.Equal(t, []string{"openai.chat", "openai.responses"}, findProtocol(served, "openai.chat").hops)
-	require.Nil(t, findProtocol(served, "openai.responses_ws"))
+	require.Equal(t, []string{"openai.responses_ws", "openai.responses"}, findProtocol(served, "openai.responses_ws").hops)
 
 	want = "+openai.chat native native; +openai.embeddings native native; +openai.responses_ws native native; +openai.responses native native; " +
 		"anthropic.messages converted fair; anthropic.count_tokens converted local"
 	require.Equal(t, want, protocolList(typeProtocols(g, full, bindingConverters{})))
+	// A type declaring the WebSocket endpoint without a plugin building
+	// upstream WebSocket requests serves it as if it did not declare it:
+	// converted, its turns over HTTP.
+	plain := full
+	plain.Plugin = core.PluginInfo{Key: "plain"}
+	want = "+openai.chat native native; +openai.embeddings native native; +openai.responses native native; openai.responses_ws converted fair; " +
+		"anthropic.messages converted fair; anthropic.count_tokens converted local"
+	require.Equal(t, want, protocolList(typeProtocols(g, plain, bindingConverters{})))
 	// Without converters only the endpoints of the subset; no generation, none.
 	require.Equal(t, "+openai.responses native native", protocolList(typeProtocols(g, chatgpt, nil)))
 	require.Empty(t, typeProtocols(nil, chatgpt, bindingConverters{}))
@@ -143,8 +151,8 @@ func TestProtocolNeedingAnOption(t *testing.T) {
 		}
 		return out
 	}
-	require.Equal(t, []string{"openai.chat", "anthropic.messages"}, selectable(plain))
-	require.Equal(t, []string{"openai.chat", "openai.images", "anthropic.messages"}, selectable(withModel))
+	require.Equal(t, []string{"openai.chat", "openai.responses_ws", "anthropic.messages"}, selectable(plain))
+	require.Equal(t, []string{"openai.chat", "openai.images", "openai.responses_ws", "anthropic.messages"}, selectable(withModel))
 	require.False(t, core.ServesProtocol(g, plain, imageConverters{}, "openai.images"))
 	require.True(t, core.ServesProtocol(g, withModel, imageConverters{}, "openai.images"))
 
@@ -190,11 +198,11 @@ func TestNormalizeProtocols(t *testing.T) {
 		"anthropic.messages",     // the same on another platform
 		"anthropic.count_tokens", // follows its generation protocol
 		"openai.embeddings",      // the type does not serve it
-		"openai.responses_ws",    // nor a WebSocket it would have to convert
+		"openai.responses_ws",    // a WebSocket it converts: an extra protocol too
 		"nope.protocol",
 	}, served)
 	require.Equal(t, []string{"protocols[0]:cross_platform", "protocols[1]:cross_platform", "protocols[2]:invalid", "protocols[3]:unsupported",
-		"protocols[4]:unsupported", "protocols[5]:unsupported"}, fieldErrors(fe))
+		"protocols[4]:cross_platform", "protocols[5]:unsupported"}, fieldErrors(fe))
 }
 
 // An extra protocol is one the type serves through a conversion; one the
@@ -214,7 +222,7 @@ func TestNormalizeExtraProtocols(t *testing.T) {
 	in := []string{
 		"openai.responses",       // declared
 		"anthropic.count_tokens", // follows its generation protocol
-		"openai.responses_ws",    // a WebSocket is never converted
+		"gemini.count_tokens",    // follows its generation protocol too
 		"openai.embeddings",      // nothing converts it
 		"gemini.generate",        // nor this one
 		"nope.protocol",
@@ -260,7 +268,7 @@ func TestNormalizeModelProtocols(t *testing.T) {
 		rule(own),                                     // no model
 		rule(nil, "o3"),                               // no protocol
 		rule([]string{"anthropic.count_tokens"}, "a"), // follows messages
-		rule([]string{"openai.embeddings", "openai.responses_ws", "gemini.generate"}, "b"),
+		rule([]string{"openai.embeddings", "openai.responses_ws", "gemini.generate"}, "b"), // the WebSocket converts
 	}, served)
 	require.Equal(t, []string{
 		"model_protocols[0].models[1]:invalid", "model_protocols[0].models[2]:invalid",
@@ -270,7 +278,7 @@ func TestNormalizeModelProtocols(t *testing.T) {
 		"model_protocols[4].models:required",
 		"model_protocols[5].protocols:required",
 		"model_protocols[6].protocols[0]:invalid",
-		"model_protocols[7].protocols[0]:unsupported", "model_protocols[7].protocols[1]:unsupported", "model_protocols[7].protocols[2]:unsupported",
+		"model_protocols[7].protocols[0]:unsupported", "model_protocols[7].protocols[2]:unsupported",
 	}, fieldErrors(fe))
 
 	many := make([]core.ModelProtocolRule, maxModelProtocols+1)

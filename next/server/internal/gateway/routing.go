@@ -145,10 +145,12 @@ func (c *call) planRoutes() {
 		if !c.ep.WebSocket() {
 			return
 		}
-		// A WebSocket session is relayed as is: only account types whose
-		// plugin builds upstream WebSocket requests, and never converted.
+		// A WebSocket session is relayed as is to the account types whose
+		// plugin builds upstream WebSocket requests; any other type serving
+		// a protocol a turn converts to serves the turns over HTTP
+		// (websocket_bridge.go).
 		c.keepRoutes(func(rt *typeRoute) bool {
-			return rt.grade == convert.GradeNative && hasCapability(rt.binding.Plugin.Manifest, manifest.CapPlatformWebSocket)
+			return rt.conv != nil || rt.grade == convert.GradeNative && c.servesNatively(rt.binding)
 		})
 	}()
 	defer func() {
@@ -164,7 +166,7 @@ func (c *call) planRoutes() {
 	c.routeKeys = nil
 	if p != "" {
 		for _, b := range c.gen.AccountTypesForPlatform(p) {
-			if ap, ok := b.Supports(p); ok && b.Client != nil {
+			if ap, ok := b.Supports(p); ok && b.Client != nil && c.servesNatively(b) {
 				c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
 			}
 		}
@@ -177,7 +179,7 @@ func (c *call) planRoutes() {
 			continue
 		}
 		ap, native := b.Supports(p)
-		native = native && p != ""
+		native = native && p != "" && c.servesNatively(b)
 		if native {
 			// Native but not listed by AccountTypesForPlatform; still native.
 			c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
@@ -195,6 +197,15 @@ func (c *call) planRoutes() {
 			c.addConvertedRoute(b, x)
 		}
 	}
+}
+
+// servesNatively reports whether account type b serves the endpoint as it
+// is when it declares it: a WebSocket endpoint only when b's plugin builds
+// upstream WebSocket requests. Without that b is as if it did not declare
+// the endpoint, and serves its turns over HTTP through a conversion like
+// any other type (account.servesNatively).
+func (c *call) servesNatively(b core.AccountTypeBinding) bool {
+	return !c.ep.WebSocket() || hasCapability(b.Plugin.Manifest, manifest.CapPlatformWebSocket)
 }
 
 // keepRoutes drops the routes keep refuses.
@@ -217,7 +228,8 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 // always streaming, or one the type declares streamOnly (CONTRACTS §83.1).
 func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv.Registry(), x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
-		if c.stream {
+		// A WebSocket turn is served as a stream.
+		if c.stream || c.ep.WebSocket() {
 			return ep.Response.Stream == "sse"
 		}
 		return !ep.Request.Stream && ep.Response.NonStream == "json" || ap.StreamsOnly(ep.Protocol)

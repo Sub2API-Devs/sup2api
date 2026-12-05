@@ -273,7 +273,7 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 		ap, native := b.Supports(e.Platform)
 		t, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
 		switch family := core.CountTokensFamily(v.Protocol); {
-		case native && ap.SupportsEndpoint(e.Endpoint.ID):
+		case native && ap.SupportsEndpoint(e.Endpoint.ID) && servesNatively(b, e.Endpoint):
 			v.Native, v.Grade = true, "native"
 		case converted:
 			v.Grade, v.Via, v.conv = t.Grade, t.Hops, t.Conversion
@@ -298,6 +298,21 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 		return a.Method < b.Method
 	})
 	return out
+}
+
+// servesNatively reports whether an account type declaring an endpoint
+// serves it as it is: a WebSocket endpoint only when the type's plugin
+// builds upstream WebSocket requests (platform.websocket.v1). Without it the
+// type is as if it did not declare the endpoint, whose turns reach it over
+// HTTP like any converted protocol (CONVERT-MATRIX §3.3).
+func servesNatively(b core.AccountTypeBinding, ep manifest.Endpoint) bool {
+	if !ep.WebSocket() {
+		return true
+	}
+	if b.Plugin.Manifest == nil {
+		return false
+	}
+	return slices.ContainsFunc(b.Plugin.Manifest.Capabilities, func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket })
 }
 
 func (s *Service) listTypes(c *gin.Context) {
