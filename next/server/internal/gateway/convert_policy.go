@@ -286,6 +286,9 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 		return t
 	}
 	t.Hops = rt.hops
+	if rt.form {
+		t.Kind = core.ConversionKindForm
+	}
 	if rt.inbound.Provider != "" {
 		t.Inbound, t.Outbound = &rt.inbound, &rt.outbound
 	}

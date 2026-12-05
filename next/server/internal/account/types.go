@@ -189,6 +189,10 @@ type EndpointView struct {
 	Native   bool     `json:"native"`
 	Grade    string   `json:"grade"`
 	Via      []string `json:"via,omitempty"`
+	// Kind is "form" for a form conversion (core.Conversion.Form, CONTRACTS
+	// §155): the endpoint's protocol in the other stream mode of one the
+	// type declares, served as that one is, with nothing to open.
+	Kind string `json:"kind,omitempty"`
 	// conv is the conversion of a converted endpoint.
 	conv core.Conversion
 }
@@ -280,7 +284,7 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 		case native && ap.SupportsEndpoint(e.Endpoint.ID) && servesNatively(b, e.Endpoint):
 			v.Native, v.Grade = true, "native"
 		case converted:
-			v.Grade, v.Via, v.conv = t.Grade, t.Hops, t.Conversion
+			v.Grade, v.Via, v.Kind, v.conv = t.Grade, t.Hops, t.Conversion.Kind(), t.Conversion
 		case family != "" && core.ServesProtocol(g, b, conv, family):
 			v.Grade = "local"
 		default:

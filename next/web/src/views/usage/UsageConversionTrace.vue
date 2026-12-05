@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SBadge, SCard, SCode, SDescItem, SDescriptions, SDisclosure } from '@sub2api/ui'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
+import FormConversionBadge from '@/components/FormConversionBadge.vue'
 import { useOptionalT } from '@/composables/optionalText'
 import { hopsText, lossEntries, lostCategories, sideText } from '@/utils/conversion'
 import { useConverterText } from '@/views/plugins/converters'
@@ -37,6 +38,7 @@ const category = (c: string) => tr(`accounts.conversion.categories.${c}`, undefi
   <SCard v-if="trace" variant="flat" data-testid="usage-conversion">
     <SDisclosure variant="section" :label="t('usage.conversion.title')" :default-open="!trace.grade || lostCategories(trace).length > 0">
       <template #actions>
+        <FormConversionBadge v-if="trace.kind === 'form'" size="xs" />
         <ConversionGradeBadge v-if="trace.grade" :grade="trace.grade" :via="trace.hops" size="xs" />
         <SBadge v-else size="xs" tone="danger" data-testid="conversion-all-rejected">{{ t('usage.conversion.allRejected') }}</SBadge>
       </template>

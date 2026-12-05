@@ -91,6 +91,23 @@ type Conversion struct {
 	// the converter cannot work without: an account type that does not set
 	// them for the client protocol is not served through it.
 	Requires []string
+	// Form: the two protocols are one API in two stream modes
+	// (FormSibling) and the conversion only changes the form of the reply,
+	// losing nothing (CONTRACTS §155). It is no cross conversion: the type's
+	// accounts serve it as they serve the upstream protocol.
+	Form bool
+}
+
+// Kind of a conversion as the console and the usage record name it
+// (Conversion.Form).
+const ConversionKindForm = "form"
+
+// Kind is ConversionKindForm for a form conversion, "" for any other.
+func (c Conversion) Kind() string {
+	if c.Form {
+		return ConversionKindForm
+	}
+	return ""
 }
 
 // ConverterCore is the provider and owner of what the core has built in.
@@ -190,6 +207,27 @@ func ServesProtocol(g Generation, b AccountTypeBinding, conv ProtocolConverters,
 	return ok
 }
 
+// FormSibling is the protocol of the same API in the other stream mode
+// (CONTRACTS §155): gemini.generate and gemini.stream_generate take the same
+// body and answer the same reply, one whole and one as a stream. A
+// request of one served by an account type declaring only the other is a
+// form conversion (Conversion.Form): judged by an account's protocol
+// binding as the sibling, the protocol the account serves. "" for any other
+// protocol.
+//
+// The manifest check keeps its own copy (sdk/manifest/check answer.go
+// formSibling: the SDK cannot import the core); a new pair of siblings is
+// added to both at once.
+func FormSibling(protocol string) string {
+	switch protocol {
+	case "gemini.generate":
+		return "gemini.stream_generate"
+	case "gemini.stream_generate":
+		return "gemini.generate"
+	}
+	return ""
+}
+
 // CountTokensFamily is the generation protocol whose servers can estimate a
 // count_tokens protocol locally (CONVERT-MATRIX §8), "" for any other
 // protocol.
@@ -209,6 +247,10 @@ func CountTokensFamily(protocol string) string {
 type ConversionTrace struct {
 	V     int    `json:"v"`
 	Grade string `json:"grade"`
+	// Kind is ConversionKindForm when the final route is a form conversion
+	// (Conversion.Form, CONTRACTS §155): the reply only changed form,
+	// nothing was converted between protocols. Absent otherwise.
+	Kind string `json:"kind,omitempty"`
 	// Hops are the protocols passed through, client first; absent when the
 	// final route is native.
 	Hops []string `json:"hops,omitempty"`

@@ -69,7 +69,14 @@ type answer struct {
 	// ctx is the context of the exchange that produces the answer: its
 	// cause says why a read of Body failed.
 	ctx context.Context
+	// reshaped: the gateway turned the answer into the other form
+	// (setJSON, setSSE): the upstream answered in the form sse() is not.
+	reshaped bool
 }
+
+// upstreamSSE reports whether the upstream answered with an event stream,
+// whatever form the gateway reshaped the answer into since.
+func (a *answer) upstreamSSE() bool { return a.sse() != a.reshaped }
 
 // meter counts the bytes read through it and, with sum, digests them.
 type meter struct {
@@ -113,6 +120,7 @@ func (a *answer) unread(head io.Reader) {
 // setJSON makes body the answer: the JSON reply a stream was collected
 // into.
 func (a *answer) setJSON(body []byte) {
+	a.reshaped = !a.reshaped
 	a.Header = jsonHeader(a.Header)
 	a.Body = struct {
 		io.Reader
@@ -122,6 +130,7 @@ func (a *answer) setJSON(body []byte) {
 
 // setSSE makes stream, an event stream, the answer's body.
 func (a *answer) setSSE(stream []byte) {
+	a.reshaped = !a.reshaped
 	a.Header = a.Header.Clone()
 	a.Header.Set("Content-Type", "text/event-stream")
 	a.Header.Del("Content-Length")

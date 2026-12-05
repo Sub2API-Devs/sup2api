@@ -61,6 +61,19 @@ describe('endpoints of an account type', () => {
     expect(lines(w, 'anthropic')).toEqual(['POST /anthropic.messagesanthropic.messages1 个模型：a', 'POST /anthropic.count_tokensanthropic.count_tokens'])
   })
 
+  it('marks a form conversion, which needs nothing opened on the account (CONTRACTS §155)', () => {
+    const endpoints = [
+      { method: 'POST', path: '/v1beta/models/:model:streamGenerateContent', protocol: 'gemini.stream_generate', platform: 'gemini', native: true, grade: 'native' as const },
+      { method: 'POST', path: '/v1beta/models/:model:generateContent', protocol: 'gemini.generate', platform: 'gemini', native: false, grade: 'good' as const, via: ['gemini.generate', 'gemini.stream_generate'], kind: 'form' as const }
+    ]
+    const w = render({ endpoints, platforms: ['gemini'] })
+    const items = group(w, 'gemini').findAll('li')
+    expect(items[1].get('[data-testid="conversion-form"]').text()).toBe('形式转换')
+    expect(items[1].find('[data-testid="conversion-grade"]').exists()).toBe(false)
+    expect(items[0].find('[data-testid="conversion-form"]').exists()).toBe(false)
+    expect(w.find('[data-testid="type-endpoints-needs-model"]').exists()).toBe(false)
+  })
+
   it('warns when the type serves no endpoint now', () => {
     expect(render({ endpoints: [] }).text()).toBe('当前没有已启用的端点')
   })
