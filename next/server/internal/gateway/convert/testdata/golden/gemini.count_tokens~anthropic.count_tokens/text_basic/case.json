@@ -1,0 +1,8 @@
+{
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": false,
+    "upstream_model": "claude-sonnet-4-5"
+  },
+  "upstream": "recorded/anthropic.count_tokens/text.response.json"
+}

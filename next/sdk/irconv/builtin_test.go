@@ -102,7 +102,7 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 	n := 0
 	for _, up := range irconv.Protocols() {
 		for _, client := range irconv.Protocols() {
-			if up.Name == client.Name || up.API != "" && up.API == client.API || up.Task != canon.TaskGenerate || client.Task != canon.TaskGenerate {
+			if up.Name == client.Name || up.API != "" && up.API == client.API || up.Task != client.Task || up.Task == canon.TaskEmbed {
 				continue
 			}
 			for _, suffix := range []string{".response.json", ".stream.sse"} {
