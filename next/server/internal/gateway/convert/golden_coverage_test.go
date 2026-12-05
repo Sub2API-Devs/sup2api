@@ -2,10 +2,13 @@ package convert
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 )
 
 // goldenRequired are the samples every pair must have (CONVERT-MATRIX
@@ -46,6 +49,40 @@ var goldenImagesRequired = []struct {
 	{"impossible", ""},
 }
 
+// goldenCountRequired are the samples of the token count pairs: a count
+// has no reply to stream, no reasoning, finish or usage of its own.
+var goldenCountRequired = []struct {
+	name     string
+	upstream string
+}{
+	{"text_basic", "any"},
+	{"tools", "any"},
+	{"image_input", ""},
+	{"lossy", ""},
+	{"impossible", ""},
+}
+
+// countPair reports a token count pair.
+func countPair(p PairInfo) bool { return strings.HasSuffix(p.From, ".count_tokens") }
+
+// goldenEmbedRequired are the samples of the embedding pairs (req_embed.go):
+// every pair's, and those of the client protocols that say more.
+var (
+	goldenEmbedRequired = map[string]string{"text_basic": "any", "dimensions": "", "lossy": "", "impossible": ""}
+	goldenEmbedClient   = map[string]map[string]string{
+		// float_precision pins how a vector's numbers are written back.
+		"openai.embeddings":  {"batch": "any", "base64": "any", "float_precision": "any"},
+		"gemini.embed":       {"multi_part": "any", "float_precision": "any"},
+		"gemini.batch_embed": {"batch": "any"},
+	}
+)
+
+// embedPair reports a pair of the embedding task.
+func embedPair(p PairInfo) bool {
+	in, ok := canon.Builtin(p.From)
+	return ok && in.Task == canon.TaskEmbed
+}
+
 // imagePair reports an image pair (imagesResponses).
 func imagePair(p PairInfo) bool { return p.From == protocolImages || p.From == protocolImagesEdit }
 
@@ -59,21 +96,38 @@ var goldenNormalized = []string{"req_orphan_result", "req_unanswered_call", "req
 func throughIR(c Converter) bool { _, ok := c.(*pairConverter); return ok }
 
 // goldenSpecs lists the required samples of a pair: pairs to Anthropic
-// also need max_tokens_default and thinking_tool_loop, pairs through the IR
-// the samples of the normalize rules.
+// also need max_tokens_default and thinking_tool_loop, conversation pairs
+// through the IR the samples of the normalize rules.
 func goldenSpecs(p PairInfo) map[string]string {
 	out := map[string]string{}
+	if embedPair(p) {
+		maps.Copy(out, goldenEmbedRequired)
+		maps.Copy(out, goldenEmbedClient[p.From])
+		return out
+	}
 	required := goldenRequired
 	if imagePair(p) {
 		required = goldenImagesRequired
 	}
+	if countPair(p) {
+		// The normalize rules are those of the generation protocols,
+		// sampled with them.
+		for _, c := range goldenCountRequired {
+			out[c.name] = c.upstream
+		}
+		return out
+	}
 	for _, c := range required {
+		// Only the Responses image tool streams partial images.
+		if c.name == "partial_image" && p.To != protocolResponses {
+			continue
+		}
 		out[c.name] = c.upstream
 	}
 	if p.To == "anthropic.messages" {
 		out["max_tokens_default"], out["thinking_tool_loop"] = "", ""
 	}
-	if c, _ := Default().Resolve(p.From, p.To); throughIR(c) {
+	if c, _ := Default().Resolve(p.From, p.To); throughIR(c) && !imagePair(p) {
 		for _, name := range goldenNormalized {
 			out[name] = ""
 		}
@@ -86,6 +140,13 @@ func TestGoldenCoverage(t *testing.T) {
 	for _, p := range Default().Pairs() {
 		pair := p.From + "~" + p.To
 		known[pair] = true
+		if p.From == ProtocolResponsesWS {
+			// A WebSocket turn converts with the Responses inbound side
+			// (or passes through to HTTP Responses): the samples of
+			// openai.responses cover it; responses_ws_test.go checks what
+			// is its own.
+			continue
+		}
 		for name, up := range goldenSpecs(p) {
 			dir := filepath.Join("testdata", "golden", pair, name)
 			for _, problem := range caseProblems(t, dir, name, up, lossyCategories(p)) {
@@ -97,6 +158,24 @@ func TestGoldenCoverage(t *testing.T) {
 	for _, dir := range dirs {
 		if !known[filepath.Base(dir)] {
 			t.Errorf("%s: no such converter pair", dir)
+		}
+	}
+}
+
+// TestGoldenExclusiveWants checks that no sample expects both a rejection
+// and an upstream request: want.request_error.txt replaces want.request.json
+// and want.losses.json.
+func TestGoldenExclusiveWants(t *testing.T) {
+	dirs, _ := filepath.Glob(filepath.Join("testdata", "golden", "*~*", "*"))
+	for _, dir := range dirs {
+		has := func(f string) bool { return fileExists(filepath.Join(dir, f)) }
+		if !has("want.request_error.txt") {
+			continue
+		}
+		for _, f := range []string{"want.request.json", "want.losses.json"} {
+			if has(f) {
+				t.Errorf("%s: want.request_error.txt and %s both present", dir, f)
+			}
 		}
 	}
 }
@@ -138,10 +217,11 @@ func caseProblems(t *testing.T, dir, name, upstream string, lossy []LossCategory
 }
 
 // lossyCategories are the loss categories the lossy sample of a pair must
-// show: every one, but only other for an image pair (an image request has
-// no tools, reasoning or input images to lose).
+// show: every one, but only other for an image an embedding or a count pair (their
+// requests have no tools, reasoning or input images to lose; what a count
+// request can lose of them is sampled by its generation pair).
 func lossyCategories(p PairInfo) []LossCategory {
-	if imagePair(p) {
+	if imagePair(p) || embedPair(p) || countPair(p) {
 		return []LossCategory{LossOther}
 	}
 	return []LossCategory{LossTool, LossReasoning, LossImage, LossOther}

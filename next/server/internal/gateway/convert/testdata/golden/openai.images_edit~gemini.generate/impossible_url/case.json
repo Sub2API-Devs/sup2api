@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "the images come back as data: response_format url is refused"
+}

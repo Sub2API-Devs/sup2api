@@ -1,10 +1,13 @@
 package canon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/tidwall/gjson"
 )
 
 // Chat Completions wire shapes, shared by the chat reader and writer.
@@ -107,6 +110,12 @@ type chatReader struct {
 	id         string
 	textLen    int // characters of content so far
 	textBase   int // textLen when the open text block started
+	// Tool calls without an index (Gemini's OpenAI-compatible endpoint):
+	// callIdx are their indexes by id, nextCall the next free index,
+	// lastCall the index a chunk without an id continues.
+	callIdx  map[string]int
+	nextCall int
+	lastCall int
 }
 
 func newChatReader(respOpts) eventReader { return &chatReader{} }
@@ -133,6 +142,14 @@ func (r *chatReader) End() ([]Delta, error) {
 }
 
 func (r *chatReader) JSON(body []byte) (*Msg, error) {
+	if e, ok := errorPayload(body); ok {
+		return nil, &e
+	}
+	if empty := len(bytes.TrimSpace(body)) == 0; empty || gjson.ValidBytes(body) && !gjson.GetBytes(body, "choices").Exists() {
+		// An empty body, or one that is no completion: no reply, not
+		// an empty one.
+		return nil, &UpstreamError{Message: "upstream reply has no choices", Retryable: true}
+	}
 	ds, err := r.Event(Event{Data: body})
 	if err != nil {
 		return nil, err
@@ -232,6 +249,33 @@ func (r *chatReader) text(s string) {
 	r.textLen += utf8.RuneCountInString(s)
 }
 
+// callIndex returns the index of a tool call chunk. Without one, a new id
+// starts a new call and a chunk without an id continues the last one; the
+// position in the chunk only tells calls apart when nothing else does.
+func (r *chatReader) callIndex(pos int, tc chatToolCallJSON) int {
+	if tc.Index != nil {
+		r.nextCall = max(r.nextCall, *tc.Index+1)
+		return *tc.Index
+	}
+	if tc.ID == "" {
+		if r.callIdx == nil {
+			return pos
+		}
+		return r.lastCall
+	}
+	if r.callIdx == nil {
+		r.callIdx = map[string]int{}
+	}
+	idx, seen := r.callIdx[tc.ID]
+	if !seen {
+		idx = r.nextCall
+		r.nextCall++
+		r.callIdx[tc.ID] = idx
+	}
+	r.lastCall = idx
+	return idx
+}
+
 // citation adds a url citation to the text block; chat offsets count from
 // the start of the content, IR offsets from the start of the block.
 func (r *chatReader) citation(a chatAnnotationJSON) {
@@ -249,10 +293,7 @@ func (r *chatReader) citation(a chatAnnotationJSON) {
 }
 
 func (r *chatReader) toolCall(pos int, tc chatToolCallJSON) error {
-	idx := pos
-	if tc.Index != nil {
-		idx = *tc.Index
-	}
+	idx := r.callIndex(pos, tc)
 	key := "tool:" + strconv.Itoa(idx)
 	if _, started := r.block(key); started && r.open != key {
 		return fmt.Errorf("convert: chat tool call %d continued after a later block started", idx)

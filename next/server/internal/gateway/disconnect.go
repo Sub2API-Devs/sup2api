@@ -64,6 +64,10 @@ func (c *call) loadDisconnectPolicy(ctx context.Context) string {
 //
 // A nil *upstreamDrain is valid and never keeps anything alive.
 type upstreamDrain struct {
+	// client is the client context: a write checks it too, since the
+	// AfterFunc that records the client leaving runs in its own goroutine,
+	// after the context has ended.
+	client context.Context
 	cancel context.CancelCauseFunc
 	keep   bool // the answer may be read on after the client left
 	// kept, when set, is told that the client left an answer that is read
@@ -83,7 +87,7 @@ type upstreamDrain struct {
 // watchClient ties the upstream exchange behind cancel to the client context
 // ctx. keep says whether this attempt may be read on after the client left.
 func (c *call) watchClient(ctx context.Context, cancel context.CancelCauseFunc, keep bool, kept func()) *upstreamDrain {
-	d := &upstreamDrain{cancel: cancel, keep: keep && c.disconnectPolicy(ctx) == core.DisconnectContinue, kept: kept}
+	d := &upstreamDrain{client: ctx, cancel: cancel, keep: keep && c.disconnectPolicy(ctx) == core.DisconnectContinue, kept: kept}
 	d.unhook = append(d.unhook, context.AfterFunc(ctx, d.clientLeft))
 	if d.keep {
 		d.unhook = append(d.unhook, context.AfterFunc(c.g.readsAbandoned, func() { cancel(errServerClosing) }))
@@ -171,6 +175,11 @@ func (d *upstreamDrain) dropOutput() bool {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if !d.left && d.client != nil && d.client.Err() != nil {
+		// Gone, though clientLeft has not run yet: what is written now
+		// reaches nobody either way.
+		d.leave()
+	}
 	d.missed = d.missed || d.left
 	d.dropped = d.dropped || d.keep && d.armed && d.left
 	return d.dropped

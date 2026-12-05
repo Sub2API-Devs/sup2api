@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"ZHJhZnQtaW1hZ2U="},"thought":true}]},"index":0}],"modelVersion":"gemini-3-pro-image","responseId":"gem-img-1"}
+
+data: {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}
+

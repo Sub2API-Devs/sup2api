@@ -1,0 +1,1 @@
+unsupported_conversion: requests[0].content.parts[1]: only text parts can be converted

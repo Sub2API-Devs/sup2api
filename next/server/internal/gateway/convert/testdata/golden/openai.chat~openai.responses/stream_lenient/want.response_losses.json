@@ -1,0 +1,8 @@
+{
+  "other": [
+    "response.output[2].content[1].annotations"
+  ],
+  "tool": [
+    "response.output[0]"
+  ]
+}

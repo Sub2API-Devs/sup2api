@@ -1,0 +1,67 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "look",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "arguments": "{\"q\":\"x\"}",
+      "call_id": "call_legacy_1",
+      "name": "get",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_legacy_1",
+      "output": "result",
+      "type": "function_call_output"
+    },
+    {
+      "content": [
+        {
+          "text": "more",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "parallel_tool_calls": false,
+  "store": false,
+  "tool_choice": {
+    "name": "get",
+    "type": "function"
+  },
+  "tools": [
+    {
+      "description": "fetch",
+      "name": "get",
+      "parameters": {
+        "properties": {
+          "q": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "name": "now",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

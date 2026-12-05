@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "the model answered with text only: the upstream succeeded, so a JSON client gets empty data and a stream client an error event (400, the finish reason in the message); the text is a response loss"
+}

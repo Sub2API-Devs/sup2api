@@ -65,6 +65,9 @@ message BlockStart {
     // Anything else, in raw_json (a server tool block); a writer drops it
     // and records the loss.
     TYPE_OPAQUE = 7;
+    // The embedding of one input, in embedding (1.1); blocks are numbered
+    // in input order.
+    TYPE_EMBEDDING = 8;
   }
   // Blocks are numbered from 0 in order of appearance.
   uint32 index = 1;
@@ -90,6 +93,8 @@ message BlockStart {
   // carries the block's signature. Empty: the client gets no signature.
   // What a reader put there is dropped.
   string client_token = 11;
+  // The vector of an embedding block (1.1).
+  repeated float embedding = 12;
 }
 
 // Delta appends to the open block.
@@ -152,6 +157,8 @@ message ImageData {
   string media_type = 2;
   bytes data = 3;
   bool final = 4;
+  // The prompt the upstream rewrote and drew the image from (1.1).
+  string revised_prompt = 5;
 }
 
 message BlockStop {
@@ -174,6 +181,9 @@ message Usage {
   int64 reasoning_tokens = 6;
   // "estimated" of a draft that was never released.
   reserved 7;
+  // The answer of a count request (1.1): input_tokens is what the request
+  // would take, no tokens were used.
+  bool count_only = 8;
 }
 
 // Facts are what the upstream says about how it served the request.

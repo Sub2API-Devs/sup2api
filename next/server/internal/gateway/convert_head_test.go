@@ -320,9 +320,9 @@ func TestHoldsConvertedHead(t *testing.T) {
 	if !ok {
 		t.Fatal("no anthropic.messages -> openai.chat converter")
 	}
-	legacy, ok := convert.Default().Resolve("openai.chat", "openai.responses")
+	legacy, ok := convert.Default().Resolve("openai.images", "openai.responses")
 	if !ok {
-		t.Fatal("no openai.chat -> openai.responses converter")
+		t.Fatal("no openai.images -> openai.responses converter")
 	}
 	gem := &typeRoute{conv: conv, upstream: "gemini.generate"}
 	submit := manifest.Endpoint{Task: &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionSubmit}}

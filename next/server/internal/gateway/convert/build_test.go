@@ -99,6 +99,9 @@ func TestBuiltRequestsOfOddConversationsAreValid(t *testing.T) {
 	}
 	for name, msgs := range cases {
 		for _, p := range canon.Builtins() {
+			if p.Task != canon.TaskGenerate || p.Outbound == nil {
+				continue
+			}
 			req := &canon.Request{Model: "m", Platform: canon.PlatformOpenAI, Protocol: canon.ProtocolChat, LastIsTurn: true, Msgs: msgs,
 				Tools: []canon.Tool{{Path: "tools[0]", Kind: canon.ToolFunction, Name: "f", Schema: map[string]any{"type": "object"}}}}
 			built, err := p.Outbound.Build(context.Background(), req, BuildOptions{UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(p.Name)]})

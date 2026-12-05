@@ -87,7 +87,10 @@ type Built struct {
 
 	// What the reader of the reply undoes or continues (ReadOpen.Built).
 	customTools map[string]bool
-	binding     string
+	// toolNames are the client's tool names by the upstream's, for the
+	// tools renamed for the upstream (tool_names.go).
+	toolNames map[string]string
+	binding   string
 }
 
 // Binding is the signature binding of the account b was built for.

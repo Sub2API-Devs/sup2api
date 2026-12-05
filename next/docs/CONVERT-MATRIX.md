@@ -11,7 +11,7 @@
 
    | 客户端 \ 上游 | chat | responses | anthropic | gemini |
    |---|---|---|---|---|
-   | chat | — | good（已有） | fair（已有，重写） | fair |
+   | chat | — | good（2026-12-04 #26 P3b 起经 IR） | fair（已有，重写） | fair |
    | responses | good | — | fair（已有，重写） | fair |
    | anthropic | fair | fair | — | fair |
    | gemini | fair | fair | fair | — |
@@ -21,14 +21,65 @@
 3. 调度：优先级（priority）优先；同一优先级内原生优先，再按等级（good → fair → discouraged）。原生与转换的先后由管理员用优先级控制。等级和实际步骤记入使用记录。
 4. 丢失策略（账号或分组上选）：`allow`（默认，丢掉并记录）、`safe`（会丢工具定义或工具调用时拒绝）、`strict`（任何有损都拒绝）。拒绝 = 跳过该账号，不计失败切换次数。优先级：账号 > 分组 > 默认 allow。
 5. 每对覆盖：请求、非流式响应、SSE；文本、图片、工具定义与调用、推理内容、结束原因、用量。用量按上游协议规则读，计费不受转换影响。
-6. count_tokens：上游没有对应端点时由核心 tokenizer 本地估算，不占限流和额度。
-7. 不做：WebSocket 仍只走原生；异步任务端点不转换；Anthropic prompt 缓存标记不与 OpenAI 的缓存参数互转。
+6. count_tokens：上游没有对应端点时由核心 tokenizer 本地估算，不占限流和额度。（2026-12-05 #26 B3 起：Anthropic 与 Gemini 的计数端点互转，顺序是原生 → 转换计数 → 本地估算，见 §8。）
+7. 不做：WebSocket 上游仍只走原生；异步任务端点不转换；Anthropic prompt 缓存标记不与 OpenAI 的缓存参数互转。（2026-12-05 #26 B1 起：Responses WebSocket 客户端可由没有 WebSocket 上游的类型经 HTTP 逐轮服务，§3.5；WebSocket 上游仍只走原生。异步任务端点、缓存标记不变。）
 8. relaykit（AGPL）只参考行为，不拷代码；sup2api 保持 LGPL-3.0。
 9. 2026-11-09 用户对第 13 节各项的答复（§13“已定决策”）：严格转换改宽松；优先级优先；所有账号类型都接受转换、没有退出机制；chat 客户端输出 `reasoning_content`；D5–D9 参考 new-api。
 
 > **补充（2026-11-19，CONTRACTS §121）**：另有两对同平台的生图转换 `openai.images → openai.responses`、`openai.images_edit → openai.responses`（good，独立实现，不经 IR，过渡单元，只服务自己这一对），把生图接口的请求转成带 `image_generation` 工具的 Responses 请求、把应答转回生图接口的形状（9.9）。
 >
 > **补充（2026-12-04，#25）**：类型没有声明的协议一律经转换、由账号开放，不再区分同平台与跨平台；清单的同平台适配声明退役，改为 `suggestedProtocols` / `conversionOptions`（5.1，CONTRACTS §83.3、§110、§121.1）。
+
+### 0.1 覆盖矩阵与等级（2026-12-05，讨论串 #26，CONTRACTS §154）
+
+内置平台声明的协议共 13 个：openai 6 个（`chat`、`responses`、`responses_ws`、`embeddings`、`images`、`images_edit`），anthropic 2 个（`messages`、`count_tokens`），gemini 5 个（`generate`、`stream_generate`、`count_tokens`、`embed`、`batch_embed`）。行 = 客户端协议，列 = 上游协议；“原生”是类型声明了客户端协议，不经转换。转换只在同一任务类型之内（`Unit.Task`：对话 generate、嵌入 embed、计数 count，§4），所以下面按任务分表，跨表的格子（如 chat → embeddings）一律不适用。第一方插件自己声明的协议（`typesafe.systemone`、`grok_media.*` 的视频任务与语音）没有转换器，只原生直通。
+
+**文本对话**
+
+| 客户端 \ 上游 | openai.chat | openai.responses | anthropic.messages | gemini.generate / stream_generate |
+|---|---|---|---|---|
+| openai.chat | 原生 | good（#26 P3b 起经 IR） | fair | fair |
+| openai.responses | good | 原生 | fair | fair |
+| anthropic.messages | fair | fair | 原生 | fair |
+| gemini.generate / stream_generate | fair | fair | fair | 原生（同一 API 的两种流模式，不算转换） |
+| openai.responses_ws | good（经 IR） | good（传输直通，不经 IR，§3.5） | fair（经 IR） | fair（经 IR） |
+
+- 12 个 HTTP 方向都经 IR 直连（§4）。`gemini.* → openai.responses` 的 `json_object` 缺口随 P3b 解除。
+- `openai.responses_ws` 只做客户端一侧，由没有 WebSocket 上游的类型经 HTTP 逐轮服务（§3.5）。**不做**：任何协议 → `openai.responses_ws` 上游，以及 HTTP 客户端 → WebSocket 上游。声明 WebSocket 的账号类型都同时声明 HTTP 的 `openai.responses`，没有只能走 WebSocket 的上游；WebSocket 客户端 → WebSocket 上游仍是原生直通。
+
+**嵌入**（§9.11）
+
+| 客户端 \ 上游 | openai.embeddings | gemini.batch_embed | gemini.embed |
+|---|---|---|---|
+| openai.embeddings | 原生 | fair | 不作目标 |
+| gemini.embed | fair | 不转换（同一 API） | 原生 |
+| gemini.batch_embed | fair | 原生 | 不转换（同一 API） |
+
+- `gemini.embed` 只有入站侧：OpenAI 的 `input` 可以是数组，发往 Gemini 一律用 `batchEmbedContents`，避免多条输入选到单条端点。
+- Anthropic 没有嵌入接口：不适用。
+
+**计数**（§8、§9.13）
+
+| 客户端 \ 上游 | anthropic.count_tokens | gemini.count_tokens | 没有可转换的计数端点 |
+|---|---|---|---|
+| anthropic.count_tokens | 原生 | fair | local（本地估算） |
+| gemini.count_tokens | fair | 原生 | local |
+
+- OpenAI 平台没有声明计数端点：OpenAI 账号服务计数请求仍是本地估算。
+- 计数协议不单独开放，跟随同族生成协议（`anthropic.messages`、`gemini.generate`，CONTRACTS §110.2）。
+
+**生图**（§9.9 末、§9.12）
+
+| 客户端 \ 上游 | openai.responses | gemini.generate / stream_generate | openai.chat | anthropic.messages |
+|---|---|---|---|---|
+| openai.images | good（过渡转换器，CONTRACTS §121） | fair（经 IR，Gemini 出图模型） | 不适用 | 不适用 |
+| openai.images_edit | good（过渡转换器） | fair | 不适用 | 不适用 |
+
+- 生图入站侧需要 `image_output` 能力，只和提供它的出站侧配对（Gemini 两个生成协议），chat、Anthropic 没有标准的图片输出，不出现在可勾选列表里。
+- **不做**：Gemini 出图请求 → `openai.images` 上游（生图接口只有一句提示词和参考图，装不下多轮历史、系统指令和工具；以后要做，目标应是 Responses 的 `image_generation` 工具）；对话协议客户端 → `openai.images` / `images_edit` 上游（理由相同）。
+- **不适用**：`openai.images` ↔ `openai.images_edit`（语义不同，声明其一的类型都声明另一个）；Anthropic 没有生图接口。
+- 文本客户端经 Gemini 出图模型：Responses 客户端拿到 `image_generation_call` 输出项；chat、Anthropic 客户端丢弃图片并记 image 损失（没有标准写法，不用 Markdown data URL 这类非标准做法）。
+- 生图只收 JSON 请求体，multipart 在网关入口回 400；`n` ≠ 1 回 400，不拆成多次上游请求。
 
 > **修订（2026-11-17，用户要求）**：第 9 条里的“所有账号类型都接受转换、没有退出机制”（D3）不再成立。跨平台协议转换默认关闭，要在账号上为具体的模型开启（账号字段 `model_protocols`）；账号还可以用 `protocols` 关掉本平台协议。没开转换的账号在转换之前就被调度过滤，候选账号全部如此时请求返回 404。转换器、等级、调度顺序、丢失策略（第 1–8 条）都不变；同平台转换（chat ↔ Responses）不算协议转换，默认照常。规则见 CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)。本文以下各节保留当时的决定，受影响处另加修订说明。
 
@@ -41,6 +92,8 @@
 - 现有两个严格转换（chat/responses → anthropic）重写为宽松转换；`protocol-codec`（含 `strict`）在本期末删除。现状（2026-11-16）：`a853227ff` 已删掉 `protocol-codec/strict` 和 `convert/openai_anthropic.go`，`server/go.mod` 不再引用 `protocol-codec`，`next/` 里也没有别的模块 import 它；模块本身和 `go.work` 里的条目仍保留，因为根目录旧版 `backend/` 经 `replace` import 它的根包和 `modelpolicy`（`backend/internal/pkg/apicompat`、`claude`、`openai`），根目录 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 也复制它，`backend-ci.yml` 每次推送都会构建。要删它，得先让旧代码不再依赖它（需要用户决定是否动旧代码）。
 
 ## 1. 现状
+
+> 本节是第 3 期开工时（2026-11-09）的现状，存档不改。之后的变化：手写的 chat → responses 已删除（#26 P3b），WebSocket 客户端可经 HTTP 逐轮转换（#26 B1，§3.5），计数端点可互转（#26 B3，§8）。
 
 ### 1.1 代码
 
@@ -132,7 +185,7 @@ type LossReporter interface{ Losses() []Loss }
 
 1. **映射**：有确定等价，或映射到对方文档里最接近的取值（`budget_tokens` → effort 档位、角色改名、schema 格式互转、`developer` → `system`、URL 媒体下载后内联）。不算损失。
 2. **有损**：丢掉、位置改变、取值被截断或改写，但请求仍然合法、主要意图仍在。照常转换，记一条 `Loss`。
-3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话、JSON 无效、字段类型错误、无效的 data URL）。返回 `RequestError`。
+3. **不可能**：丢掉后请求意义全变或上游必然拒绝（`n > 1`、`previous_response_id`、`background: true`、Gemini `cachedContent`、要求图片/音频输出、空对话（含丢掉不能转换的部分之后什么都不剩：`conversation: nothing of the conversation can be converted`，各目标协议在 build 之前统一检查）、JSON 无效、字段类型错误、无效的 data URL）。返回 `RequestError`。
 
 显式写成默认值的字段（`n: 1`、`logprobs: false`、罚分 0、`null`）等于没写，既不转换也不记录（沿用 §83.2 规则 4）。
 
@@ -244,6 +297,20 @@ type eventWriter interface {
 
 增量顺序（reader 保证，writer 依赖）：`Start` 最先且只有一次；块按出现顺序从 0 编号，同一时刻最多一个打开的块，开始新块前先发上一块的 `BlockStop`；`Usage` 可出现在任何位置（累计值）；`Finish` 或 `Error` 之后不再有增量。reader 也可以实现 `LossReporter`，报告 IR 装不下的内容（无法映射的结束原因、没有 url 的引用）。
 
+**IR 1.1 新增**（2026-12-04，讨论串 #26 A0；线格式与版本见 §3.3，配对见 §4）：IR 不只装对话，还装嵌入、计数和生图。新增的都是只加不改的字段，零值就是原来的含义：
+
+| 位置 | 内部形式（`canon`） | 线格式（`ir/v1`） | 用途 |
+|---|---|---|---|
+| 请求 | `Request.Task`：`TaskGenerate`（零值）、`TaskEmbed`、`TaskCount` | `Request.task`，`TASK_GENERATE = 0` | 任务类型。普通对话请求线上不带这个字段 |
+| 请求 | `Request.Embed *EmbedSpec{Dimensions, TaskType, Titles, EncodingFormat}` | `Request.embed` | 嵌入选项；每条输入是一条 user 消息里的文本部件（§9.11） |
+| 请求 | `Request.Output *OutputSpec{Modalities, Image *ImageSpec{N, Size, AspectRatio, Quality, Background, Format, Compression, PartialImages}}` | `Request.output` | 生图选项；提示词是 user 文本（§9.12） |
+| 请求部件 | `Part.ImageRole`：`ImageInput`（零值）、`ImageMask` | `Image.role`，`ROLE_INPUT = 0` | 生图编辑的蒙版 |
+| 回答块 | `BlockEmbedding`，`Block.Vector []float32` | `BlockStart.TYPE_EMBEDDING`、`BlockStart.embedding` | 一条输入一个块，块序号 = 输入序号 |
+| 回答块 | `Block.Revised` | `ImageData.revised_prompt` | 图片块上改写后的提示词 |
+| 用量 | `Usage.CountOnly` | `Usage.count_only` | 计数回答：`Input` 是计数结果，不是真实用量，不计费 |
+
+计数请求就是一个 `Task = TaskCount` 的对话请求，没有别的字段（§9.13）。Responses WebSocket 的逐轮转换不需要新字段：每条 `response.create` 就是一个 Responses 请求（§3.5）。
+
 `convert/pair.go`：`pairConverter{from, to, grade, in Inbound, out Outbound}` 把客户端协议的入站侧和上游协议的出站侧合成网关路由持有的 `Converter`。`Prepare` = `in.Parse` → `out.Build`，绑定请求；网关自己驱动回答的两侧（`Replier.Reply` 给出 `out.NewReader`、`in.NewWriter`，§4.3、CONTRACTS §147），`Response`、`NewStream` 是给不自己驱动的调用方的同一条串接。每个协议只写一遍两侧，不按对写状态机。
 
 ### 3.2 推理跨协议（参考 new-api，D8）
@@ -263,7 +330,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **线格式比设计附录 A 多的字段**（为了无损）：`Ext.src`、`CacheMark.raw_json`、`Part.signed_by` / `client_token`、`File.text` / `data_url`、`ToolResult.unanswering`、`ToolChoice.src` / `Format.src` / `Reasoning.src`、`BlockStart.signature` / `signed_by` / `raw_json` / `src`、`EventBatch`。工具调用的签名放在 `block_start` 上，因为 Anthropic writer 在块开始时就要用它拼调用 id。
 - **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
 - **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
-- **版本登记 `irwire/since.go`**：`Version` 现在是 `1.0`，`added` 表登记 1.0 之后加的每个字段和枚举值（现在为空）。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
+- **版本登记 `irwire/since.go`**：`Version` 现在是 `1.1`，`added` 表登记 1.0 之后加的每个字段和枚举值。1.1（讨论串 #26）加了任务类型 `Request.task`（`TASK_GENERATE` 是零值，普通对话请求线上不带）、嵌入选项 `Request.embed`、生图选项 `Request.output`、图片部件的 `Image.role`（零值 `ROLE_INPUT` 是普通输入图，`ROLE_MASK` 是蒙版）、嵌入块 `BlockStart.TYPE_EMBEDDING` 与 `BlockStart.embedding`、计数应答的 `Usage.count_only`、`ImageData.revised_prompt`。新枚举的默认含义都是零值，所以发给 1.0 插件的对话请求和回答不会多出损失。注册表按任务类型配对（§4）。协商到 1.0 的插件转换器看不到任务类型：嵌入、计数请求发给它的出站侧时，`Build` 在调用插件之前返回 `RequestError`（`convert/remote.go` `remoteOutbound.Build`），否则会被当成对话构造；对话请求照常发。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
 - 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
 
 ### 3.4 normalize 阶段（2026-12-03，#25 t76）
@@ -294,7 +361,53 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - system / developer 消息规则一律不动，位置由 builder 决定（2026-11-19 的 json_object 决定不受影响）。
 - 到 Gemini 时，结果和同一回合的文本仍写在同一条 user 内容里（结果在前），没有拆成两个回合：拆开会出现两条相邻的 user 内容。
 - 各 builder 不再自己配对：Anthropic builder 的 `pairTools`（丢掉未回答的调用和孤立结果）和首条前插 `.`、chat builder 的"只有调用的 assistant 消息并入前一条"、`shapeGeminiHistory` 都已删除。Anthropic builder 仍合并相邻同角色消息并把结果排在前面，Gemini builder 仍把相邻同角色消息写成一个回合。
-- `openai.chat → openai.responses` 还是手写转换器（§0），不经 IR，这些规则到不了它；P3b 迁入 IR 后自动获得。
+- `openai.chat → openai.responses` 原来是手写转换器，2026-12-04（#26 P3b）起也经 IR，这些规则同样适用。
+- 按任务（#26）：计数协议作为目标时跑同族生成协议的规则（`anthropic.count_tokens` 同 `anthropic.messages`，`gemini.count_tokens` 同 Gemini），计数结果因此与把同一段对话发给生成端点时一致。嵌入协议没有登记规则；生图请求只有一条 user 消息，到 Gemini 时跑的规则对它不起作用。`openai.responses_ws` 经 IR 时就是 Responses 的入站侧，规则由上游协议决定；直通到 HTTP Responses 时不经 IR，不整形（§3.5）。
+
+### 3.5 Responses WebSocket 逐轮转换：HTTP 桥（2026-12-04，讨论串 #26 B1；`gateway/websocket_bridge.go`、`convert/responses_ws.go`）
+
+`openai.responses_ws`（`/v1/responses` 的 WebSocket 模式，CONTRACTS §35）以前只有原生路由：账号类型的插件要有 `platform.websocket.v1` 能力，自己建上游 WebSocket。现在没有这种上游的类型也能服务它：会话的每条 `response.create` 当成一次流式 HTTP 请求，回答的每个 SSE 事件作为一条 WebSocket 文本消息发回。
+
+**谁算原生**：类型声明了 WebSocket 端点、而插件没有 `platform.websocket.v1` 能力时，对这个端点按“没有声明”处理（网关 `call.servesNatively`、账号模块 `servesNatively`）：不建原生路由，走桥，在账号上可勾选。以前这类类型（例如声明了 openai 全部端点的 API Key 类型）先被当成原生 WebSocket，随后被过滤掉，也不可勾选。
+
+**会话的模式由第一轮决定**（`decideMode`），之后不变：
+
+- 第一轮规划路由后，有原生 WebSocket 路由的类型、且组内有它们的可用账号（`candidateEligible`）→ 原生，和以前一样，后续轮次都走上游 WebSocket（`websocket.go`）；
+- 否则有能经 HTTP 服务这一轮的类型 → 桥；
+- 两者都没有 → 原生，这一轮照旧失败（404 等）。
+
+**两条路径**（注册表里 `openai.responses_ws` 的两个单元，`responsesWSUnits`）：
+
+| 上游协议 | 怎么转 | 等级 | 损失 |
+|---|---|---|---|
+| `openai.responses`（HTTP） | **传输直通，不经 IR**（`wsPassthrough`，过渡单元的位置，优先于两侧组装）。请求是去掉帧字段、展开历史后的这一轮原样；回答的事件原样转发。托管工具（shell、mcp、file_search 等）、`encrypted_content`、IR 没有位置的成员都不丢 | good；`Lossless()`，同一优先级内排在任何同等级转换之前 | 无 |
+| `openai.chat`、`anthropic.messages`、`gemini.generate` / `stream_generate` | **经 IR**：`openai.responses_ws` 的入站侧就是 Responses 的入站侧（parser + writer），先去掉帧字段再解析（`wsInbound`）；上游侧是普通的出站侧 | 同 `openai.responses` 到该协议（chat good，其余 fair） | 同 Responses 客户端（§9） |
+
+- `openai.responses_ws` 的 `API` 保持自身：标成 `openai.responses` 会被当成同一 API 而不配对，只声明 HTTP Responses 的类型（codex、grok-build、azure-openai 等）就没有目标。
+- **帧字段**：`response.create` 顶层的 `type`、`generate` 是传输层的（`convert.WSFrameMembers`），桥在交给任何转换之前先去掉，入站侧解析前也再去一次。否则 Responses 解析器会把它们记成 other 损失，`strict` 策略下所有跨协议的轮次都会被拒。
+- 每一轮和 HTTP 请求走同一条路（`serveRequest`）：限额、挑选、转换、扣首事件、换号、用量读取、计费、使用记录都相同，只是路由只留走桥的那些（`keepRoute`），而且按流式处理。
+
+**连接内的历史与 `previous_response_id`**：HTTP 上游不保存连接状态，所以由会话保存。
+
+- 会话记住“上一轮完成的回答”：那一轮的完整输入（已展开的历史 + 本轮 `input`），加上回答的输出项，以及回答的 id（`wsBridge.history`、`lastID`）。输出项取自 `response.completed` 或 `response.incomplete` 事件的 `response.output`，去掉各项的 `id`（不保存状态的上游不认识这些 id），加密推理、调用 id 等其余成员保留。直通路径存的是原始 JSON，经 IR 的路径存的是客户端发来的项和 writer 写出的项。
+- `input` 是字符串时记成一条 user 消息项；不是字符串、数组或 null 时这一轮回 400 `invalid_argument`。
+- 本轮带了 `previous_response_id`：等于本连接上一轮的回答 id 时，去掉这个字段，把保存的历史拼在本轮 `input` 前面；**不相等（包括本连接还没有完成过任何一轮）时，回错误事件 400 `previous_response_not_found`**（`invalid_request_error`），这一轮记为请求错误，连接保持打开。桥只续接本连接的上一轮，不认其他连接或 HTTP 请求的回答 id。
+- 回答没有完成（失败、被截断、客户端离开）的轮次不改变历史，下一轮仍可以续接再上一轮。
+- **413**：展开历史后的请求体超过请求体上限（网关设置 `max_request_body_mb`，`call.bodyLimit`）时，这一轮回错误事件 413 `request_too_large`，消息提示不带 `previous_response_id` 重新开始；不发上游，连接保持。
+
+**预热轮**：`generate: false` 的一轮在本地应答，不发上游、不计费、不写使用记录。允许没有 `input` 或 `input` 为空。核心生成一个 `resp_` 开头的 id，发 `response.created`、`response.completed` 两个事件（`output` 为空、`usage` 为 null）。这个 id 和本轮的输入**记入历史**，下一轮用它作 `previous_response_id` 能对上。
+
+**截断时补错误**：直通路径的上游流在终止事件（`response.completed`、`response.incomplete`、`response.failed`、`error`）之前结束时，桥自己发一条错误事件 502 `upstream_error`（“upstream stream ended unexpectedly”），客户端不会一直等。这一轮的使用记录改成失败（502）。经 IR 的路径由 writer 写客户端协议的错误事件（CONTRACTS §147.1），结果相同。上游的非流式错误回答（如 4xx JSON）转成一条错误事件，状态、`type`、`code`、`message` 取自上游。
+
+**轮次中的 409**：一轮还没结束（包括桥上的一轮正在等上游）时客户端又发 `response.create`，回错误事件 409 `response_in_progress`，丢掉这条消息，正在进行的一轮不受影响。桥上的一轮在单独的 goroutine 里跑，会话循环照常读客户端消息、回 ping、观察排空。
+
+**账号与换号**：每一轮先试上一轮成功服务它的账号（`preferAccount`，保住上游的提示缓存）：它没被排除、没被限流、路由可用并拿得到并发槽时直接用；否则交给正常的挑选。因为状态在核心，后续轮次可以换到任何能服务的账号，不必断开连接。轮内失败按 HTTP 的故障策略换号。
+
+**结束与排空**：客户端离开时，正在进行的一轮被取消并记录（同 HTTP 的客户端断开）。节点排空时，等正在进行的一轮结束后以 `wsCloseRestart` 关闭连接；超过排空宽限仍未结束的一轮被取消。
+
+**使用记录**：每轮一条，`protocol = openai.responses_ws`、`upstream_protocol` 是实际上游协议，`conversion.hops = ["openai.responses_ws", <上游协议>]`，等级如上表。
+
+**不做**：任何协议 → `openai.responses_ws` 上游；HTTP 客户端 → WebSocket 上游（§0.1）。
 
 ## 4. 协议的两侧与注册表（取代多跳组合）
 
@@ -306,15 +419,23 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - `Build` 不改动传入的 `Request`：内置协议在一份副本上取参数、去掉 builder 写不回的内容、整形对话（`canon/clone.go`），所以一次解析可以为每个尝试的账号各构造一次（`TestBuildLeavesTheRequestWhole`）。
 - 回复还原请求时做过的事由各侧自己负责：writer 从 `WriteOpen.Request` 取客户端模型和 `Request.Reply`（是否要用量、旧式 functions）；reader 从 `ReadOpen.Built` 取被包成函数的自定义工具和签发签名的账号（gts1 binding），在交出事件前还原。
 
-内置的五个协议在 `canon/builtins.go` 的 `builtinProtocols` 里各登记一份 `builtinProtocol`（parser、builder、事件 reader、事件 writer），同时实现两侧；`canon.Builtins()` 把它们交给核心的注册表。Gemini 客户端的模型来自路径参数（`ParamModel`），是否流式由协议决定。
+内置协议在 `canon/builtins.go` 的 `builtinProtocols` 里各登记一份 `builtinProtocol`（parser、builder、事件 reader、事件 writer，以及任务、能力、API）。2026-12-05 共 12 个：五个对话协议（chat、responses、anthropic、gemini 两个）两侧都有；两个计数协议两侧都有；嵌入 `openai.embeddings`、`gemini.batch_embed` 两侧都有，`gemini.embed` 只有入站侧；生图 `openai.images`、`openai.images_edit` 只有入站侧（`inboundOnly`）。`openai.responses_ws` 不在 SDK 里，由核心的 `convert/responses_ws.go` 登记（§3.5）。`canon.Builtins()` 把它们交给核心的注册表。Gemini 客户端的模型来自路径参数（`ParamModel`），是否流式由协议决定。
 
 注册表（`convert/registry.go`）由若干 `Unit` 构建，建好后不再变：
 
-- `Unit{Protocol, Inbound, Outbound, API, Owner, Plugin, Version, Grade}` 登记一个协议的一侧或两侧；`Provider` 记录每一侧由谁提供（内置为 `core`）。
+- `Unit{Protocol, Inbound, Outbound, API, Task, Needs, Offers, Owner, Plugin, Version, Grade}` 登记一个协议的一侧或两侧；`Provider` 记录每一侧由谁提供（内置为 `core`）。
 - `Inbound(p)`、`Outbound(p)` 取生效的一侧；`Providers()` 列出全部。
-- 能否转换：客户端协议有入站侧、上游协议有出站侧，且二者不是同一个 API（`gemini.generate` ↔ `gemini.stream_generate` 用 `Unit.API` 标成同一个）。
+- 能否转换（#26 A0 起按任务配对）：客户端协议有入站侧、上游协议有出站侧，且
+  - 两侧的任务相同（`Unit.Task`：`TaskGenerate` 零值、`TaskEmbed`、`TaskCount`），所以嵌入只配嵌入，计数只配计数，对话协议不会转到嵌入或计数端点；
+  - 出站侧提供入站侧需要的全部能力（`Unit.Needs` ⊆ `Unit.Offers`）。能力目前只有 `image_output`（`canon.CapImageOutput`）：生图入站侧需要，Gemini 两个生成协议的出站侧提供，chat、Anthropic、Responses 的出站侧不提供；
+  - 二者不是同一个 API（`gemini.generate` ↔ `gemini.stream_generate`、`gemini.embed` ↔ `gemini.batch_embed` 用 `Unit.API` 标成同一个）。
+- 插件转换器的任务和能力（`convert/remote.go`）：任务按协议的 `domain` 推断（`embeddings` → embed，`count_tokens` → count，其余和插件平台的协议 → generate），所以插件替换内置的嵌入、计数侧时配对不变；`domain` 是 `images` 的入站侧需要 `image_output`；清单还不能声明能力，插件的出站侧不提供任何能力。**限制**：插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧永远不会成为生图的目标（要支持得在清单 `converters[]` 加能力声明）。
 - 等级：两侧自报等级（夹在 good 与 fair 之间）的较差者；跨平台最好是 fair。`Hops()` 恒为 `[from, to]`。
-- 过渡转换器 `Unit{Legacy: c}`：还没迁到 IR 的成对转换器（`openai.chat → openai.responses` 的 `chatResponses`、两对生图转换，CONTRACTS §121）。它只服务自己那一对，并优先于两侧的组装；替换完成后删掉对应的 `Unit` 即可。
+- 过渡转换器 `Unit{Legacy: c}`：不经 IR、只服务自己那一对的成对转换器，优先于两侧的组装。2026-12-05 有三个：
+  - `openai.images → openai.responses`、`openai.images_edit → openai.responses`（good，CONTRACTS §121）：生图请求转成带 `image_generation` 工具的 Responses 请求。生图到 Gemini 走 IR（§9.12），这两对仍用过渡转换器；
+  - `openai.responses_ws → openai.responses`（good，`wsPassthrough`，§3.5）：WebSocket 一轮经 HTTP Responses 的传输直通。它实现 `Lossless()`，在同一优先级内排在任何同等级的转换之前（`Registry.Conversion` 的 `Rank = 0`），不是待迁移的过渡实现。
+  - `openai.chat → openai.responses` 的手写 `chatResponses` 已在 #26 P3b 删除，这一对由两侧组装。
+  - 过渡转换器替换完成后删掉对应的 `Unit` 即可。
 - `Resolve(from, to)` 返回网关驱动的 `Converter`：过渡转换器，或把两侧合成一个的 `pairConverter`（`pair.go`，过渡用，网关改为直接驱动两侧后删除）。
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 - chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
@@ -326,7 +447,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 | `next/sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
 | `next/sdk/irconv/canon` | 内部 IR 与五个内置协议的两侧（上文各文件）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
 | `next/sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
-| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_chat_responses.go`、`openai_images_responses.go`，及它们用的 `legacy.go`） | 核心内部 |
+| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_images_responses.go`，及它用的 `legacy.go`） | 核心内部 |
 
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
 - **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
@@ -402,15 +523,15 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 对每个启用的账号类型 b（客户端端点协议 X）。每个类型最多一条路由；类型是否参与转换没有插件或分组层面的开关，退出机制在账号层（见下）。
 
 1. 原生：b 声明了 X（b 在某个平台的 `endpoints` 子集里有端点说 X，`core.DeclaresProtocol`）→ grade native。
-2. 否则收集候选端点 e：b 各平台子集内的端点，跳过 WebSocket、非 proxy 端点、计数端点。e 与客户端端点是否同平台不影响（2026-12-04，#25：清单 `adapted` 退役，同平台与跨平台是同一条规则，CONTRACTS §83.3）。判断在 `core.BestConvertTarget` 一处，账号模块的可服务端点与协议用同一个函数。
+2. 否则收集候选端点 e：b 各平台子集内的 proxy 端点（WebSocket、任务提交等非 proxy 端点不是目标；计数端点 2026-12-05 #26 B3 起可以是目标，能否配对由注册表按任务判断，§4）。e 与客户端端点是否同平台不影响（2026-12-04，#25：清单 `adapted` 退役，同平台与跨平台是同一条规则，CONTRACTS §83.3）。判断在 `core.BestConvertTarget` 一处，账号模块的可服务端点与协议用同一个函数。
 3. 对每个 e：`conv, ok := Resolve(X, e.Protocol)`；转换器要求选项（`convert.OptionRequirer`，目前只有生图转换要 `model`）而 b 没有在 `conversionOptions[X]` 里写齐时，e 不算候选（CONTRACTS §121.3）。要求流式相容：
    - 客户端流式：`e.Response.Stream == "sse"`；
    - 客户端非流式：`e.Request.Stream != true` 且 `e.Response.NonStream == "json"`，或 b 对 `e.Protocol` 声明了 streamOnly（§83.1 照旧）。
    所以 chat 流式请求到 Gemini 选 `gemini.stream_generate`，非流式选 `gemini.generate`；Gemini 流式客户端到 chat 上游带 `stream: true`。
 4. 在候选里取 (grade, 声明顺序) 最小者；声明顺序 = b 的 `platforms` 顺序，其次平台的 `endpoints` 顺序。完全确定，等级相同时就是“first match”。
 5. `typeRoute` 记 `grade Grade`、`hops []string`（恒为 `[X, e.Protocol]`）、`cross`（有转换器）；`rt.upstream` 是上游协议（使用记录 `upstream_protocol`、用量规则、`meta.protocol` 都按它）。转换路由另取：转换器的 `ModelLocator.ModelPath()`（有就代替上游端点的 `modelPath`，CONTRACTS §121.4）、`ResponseModelLocator.ResponseModelPaths()`（有就把用量规则读 `model` 的路径换成它，读到的模型覆盖账号映射记为 `upstream_model`）、b 的 `conversionOptions[X].model`（`adaptModel`，交给 `Options.AdaptModel`，CONTRACTS §121.3）、两侧转换器的提供者（`inbound`、`outbound`，记入使用记录，CONTRACTS §153.2）。
-6. WebSocket、异步任务提交端点的过滤不变（只要原生）。
-7. count_tokens 端点另见 §8。
+6. 异步任务提交端点只要原生。WebSocket 客户端端点（`openai.responses_ws`）：插件有 `platform.websocket.v1` 能力、声明了它的类型是原生路由；其他类型按上面的步骤找 HTTP 目标，由桥逐轮服务（§3.5，#26 B1 起）。WebSocket 端点不作为转换目标。
+7. count_tokens 端点另见 §8：原生 → 转换计数 → 本地估算，路由的 `cross` 按类型是否声明同族生成协议判断。
 
 **账号层的退出机制**（CONTRACTS §110）：`cross` 的路由只对账号开放了协议 X 的模型可用，即 X 在账号的 `extra_protocols` 里（对没有条目的模型），或在 `model_protocols` 覆盖该模型的条目里；原生路由可以被账号的 `protocols`、`model_protocols` 关闭。判断在 `ineligibleReason` 里，早于转换和 §5.2 的挑选。D3（“所有账号类型都接受转换、没有退出机制”）由它修订。
 
@@ -498,8 +619,14 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 适用：客户端端点 `anthropic.count_tokens`、`gemini.count_tokens`。
 
-1. **路由**：原生计数路由不变。账号类型没有原生计数端点、但能服务“同族生成端点”（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经 `Resolve`）时，加一条 `grade = local` 的路由。计数端点之间不做协议转换。
-2. **调度**：和普通请求一样挑账号（§5.2：priority 优先，同 priority 内原生先于 local），`tokenCounting()` 的现有豁免不变（不占并发、RPM/TPM、额度，不写粘性）。挑中的账号走原生路由 → 照旧转发到它的计数端点（失败处理不变）；挑中的账号走 local 路由 → 不发上游，本地估算并返回。即“选中的账号决定怎么计数”，与 new-api 一致（new-api 由选中渠道的设置决定转发或本地估算）。原生计数账号不可用（冷却、禁用）时自然会选到 local 路由的账号。
+1. **路由**（2026-12-05 #26 B3 改写；`gateway/routing.go`）：每个账号类型最多一条路由，按顺序取第一种能建的：
+   1. **原生**：类型声明了客户端的计数协议，转发到它的计数端点（不变）。
+   2. **转换计数**：类型声明了另一个计数协议，且注册表能把客户端计数协议转过去（`anthropic.count_tokens` ↔ `gemini.count_tokens`，任务都是 count，§4），建一条转换路由（fair），转发到那个计数端点（§9.13）。
+   3. **本地估算**：都没有，但类型能服务同族生成协议（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经转换）时，加一条 `grade = local` 的路由，不发上游。
+   - 计数协议不单独开放，跟随同族生成协议（CONTRACTS §110.2）。所以转换计数路由的 `cross` 不按“有没有转换器”判断，而是看类型是否声明了同族生成协议（`call.crossesTo`，与 local 路由、账号模块 `typeProtocols` 一致）：例如声明了 `gemini.generate` 和 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（如 newapi），Gemini 计数请求经转换发到 Anthropic 计数端点，对所有服务 Gemini 的账号都可用；否则会被判成“没开放”回 404，local 路由也不会再建。
+   - 以前计数端点之间不转换，这样的类型直接得到 local 路由。
+2. **调度**：和普通请求一样挑账号（§5.2：priority 优先，同 priority 内原生 → 转换（fair）→ local），`tokenCounting()` 的现有豁免不变（不占并发、RPM/TPM、额度，不写粘性），转换计数同样豁免。挑中的账号走原生路由 → 照旧转发到它的计数端点（失败处理不变）；走转换路由 → 转换后转发，回答转回客户端的形状（见下条的回退）；走 local 路由 → 不发上游，本地估算并返回。即“选中的账号决定怎么计数”，与 new-api 一致（new-api 由选中渠道的设置决定转发或本地估算）。原生计数账号不可用（冷却、禁用）时自然会选到转换或 local 路由的账号。
+   - **转换计数失败时回退到本地估算，不换号、不报错**（`typeRoute.countFallback`、`call.countFallback`）：请求转换不了（`RequestError`）、损失被账号的丢失策略拒绝、或上游计数失败（尝试结果是换号或返回，且客户端还没收到任何字节）时，由同一个账号的本地估算作答。所以“原生 → 转换计数 → 本地估算”对客户端总有结果。日志 `gateway: count_tokens answered by the local estimate` 记原因（`request conversion refused`、`upstream count failed`）。只有客户端计数协议的同族生成协议有入站侧时才设回退（内置协议都有）。
 3. **估算**（`gateway/count_local.go`，CONTRACTS §147.5；行为对照 new-api `service.CountRequestToken`）：
    - 请求由生成协议的入站侧解析成 IR，再对 IR 计数（`convert.Request.Counted()`）。协议有入站侧就有本地估算，插件提供的入站侧也一样；没有入站侧时不规划 local 路由。
    - 文本按顺序收集、以换行拼接后用 `tokenizer.Count(o200k_base)` 计数：system 文本；每条消息的角色（IR 的词：`user`、`assistant`、`tool` 等）和内容，其中工具调用数 name 与参数 JSON，工具结果数它的文本；工具定义的 name、description、schema 的 JSON，web_search 工具数名字（没有名字时数种类）与 user_location 的 JSON。
@@ -507,7 +634,8 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
    - 不加消息格式开销（new-api 只对 OpenAI 格式加）。
    - 媒体按固定值（new-api 对非流式请求默认不下载、不测尺寸，按 1024×1024 计）：图片按客户端平台取 anthropic 1373（resize 到 1568 内，28 像素块数 + 4）、gemini 1290（768 切块规则）、openai 765，其他平台按 1373；PDF/文件 4096；音频 256；视频 8192。IR 装不下的媒体（音频、视频、Gemini 文件 URI）在解析时是损失，但仍按类型计数。
 4. **响应**：anthropic `{"input_tokens": N}`；gemini `{"totalTokens": N}`。不加任何额外响应头。
-5. **使用记录**：`account_id` 为挑中的账号、`upstream_protocol = "local"`、`conversion.grade = "local"`、成功、计费 free（端点本来就是 free）。
+5. **使用记录**：本地估算（含转换计数回退的）`account_id` 为挑中的账号、`upstream_protocol = "local"`、`conversion.grade = "local"`、成功、计费 free（端点本来就是 free）；回退前被拒绝的转换仍记在 `conversion.rejected`。转换计数 `upstream_protocol` 是上游的计数协议、`conversion.grade = "fair"`、`hops = [客户端计数协议, 上游计数协议]`，同样计费 free。
+6. **回答写法**：本地估算的回答也经客户端计数协议入站侧的 writer 写出（`countReply` → `convert.CountReply(n)`，`Usage{Input: n, CountOnly: true}`），与转换计数的回答走同一条路；协议没有入站侧或写失败时用协议自己的形状。
 
 与 new-api 的差别：new-api 选中非 Anthropic 渠道时回 404、不估算，Gemini `:countTokens` 一律 404；sup2api 按已批准的设计对没有计数端点的类型本地估算，并保留原生 Gemini 计数。new-api 的“Claude 渠道可设为本地估算或转发到指定渠道”（`claude_count_tokens_mode`）本期不做。
 
@@ -522,14 +650,14 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 模型 | `model` | `model` | `model` | 路径 `:model`（`Options.Model`；Gemini 上游请求体不带 model） |
 | 系统 | 开头连续 `system`/`developer` 消息 | `instructions`；input 里 `system`/`developer` 消息 | `system`（字符串或文本块） | `systemInstruction.parts[].text` |
 | 中途的系统消息 | 原位 | 原位（developer） | 并入 `system` 末尾，丢（other，位置） | 并入 `systemInstruction`，丢（other，位置） |
-| 输出上限 | `max_completion_tokens` / `max_tokens` | `max_output_tokens`（最小 16） | `max_tokens`（必填；客户端没给时见 9.4 末行与 D5） | `generationConfig.maxOutputTokens` |
+| 输出上限 | `max_completion_tokens` / `max_tokens`（写出一律 `max_completion_tokens`，推理模型不收 `max_tokens`；#26 t18 D1） | `max_output_tokens`（最小 16） | `max_tokens`（必填；客户端没给时见 9.4 末行与 D5） | `generationConfig.maxOutputTokens` |
 | 温度 | `temperature` 0–2 | 同 | 0–1：超出截到 1，丢（other）；开 thinking 时删除，丢（other） | `temperature` |
-| top_p / top_k | `top_p` / — | `top_p` / — | `top_p`（开 thinking 时删除，丢 other）/ `top_k` | `topP` / `topK` |
+| top_p / top_k | `top_p` / — | `top_p` / — | `top_p`（开 thinking 时删除，丢 other；与 `temperature` 同时给时只留 temperature，top_p 丢 other，D2）/ `top_k` | `topP` / `topK` |
 | 停止序列 | `stop`（≤4） | —（丢 other） | `stop_sequences` | `stopSequences`（≤5，超出丢 other） |
 | seed、罚分、logit_bias | 有 | —（丢 other） | —（丢 other） | `seed`、`presencePenalty`、`frequencyPenalty`；logit_bias 丢 other |
 | logprobs | `logprobs`/`top_logprobs` | `top_logprobs` | 丢 other | 丢 other（writer 不输出） |
 | n | `n` > 1 不可能 | — | — | `candidateCount` > 1 不可能 |
-| 结构化输出 | `response_format` | `text.format` | `output_config.format`（只有 json_schema；`json_object` 丢 other；`strict:false`/`description` 丢 other） | `responseMimeType: application/json` + `responseJsonSchema`；客户端 `responseSchema`（OpenAPI 子集）转 JSON Schema（类型名小写） |
+| 结构化输出 | `response_format` | `text.format` | `output_config.format`（只有 json_schema；`json_object` 丢 other；`strict:false`/`description` 丢 other；所有对象补 `additionalProperties: false`，原来允许额外属性的丢 other，D4） | `responseMimeType: application/json` + `responseJsonSchema`；客户端 `responseSchema`（OpenAPI 子集）转 JSON Schema（类型名小写） |
 | 冗长度 | `verbosity` | `text.verbosity` | 丢 other | 丢 other |
 | 推理 | 见 9.4 | | | |
 | 流式 | `stream` + `stream_options.include_usage` | `stream` | `stream` | 端点决定（§5.1） |
@@ -541,6 +669,8 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 安全 | — | — | — | `safetySettings` 丢 other；转到 Gemini 不加任何 safetySettings |
 | 其他未知成员 | 丢 other | 丢 other | 丢 other（`container`、`context_management` 等） | 丢 other；`responseModalities` 含 IMAGE/AUDIO 不可能 |
 
+结构化输出的其他规则（#26 t18）：根不是对象的 schema 到 OpenAI、Anthropic 丢 other，不写格式（D16）；Gemini 的 `text/x.enum` 是裸文本，读入时丢 other；非 OpenAI 客户端的 strict schema（Anthropic 的总是 strict）不满足 OpenAI strict 模式（每个对象 `additionalProperties: false`、`required` 列全所有属性）时写 `strict: false`，丢 other（D3）；`json_object` 到 chat、responses 上游而整个对话没有 "json" 字样时，补一条固定的 system（chat）/ developer（responses）消息 `Respond in JSON.`，不记损失（D5）。
+
 缓存参数（D7，参考 new-api）：`prompt_cache_key` 在 chat ↔ responses 间原样，`prompt_cache_retention` 在 responses → chat 原样；anthropic → chat 时消息文本块的 `cache_control` 原样写到对应 chat 文本部件的 `cache_control` 上（OpenRouter 一类 chat 上游认它，其他上游忽略），`system` 块上的 `cache_control` 丢 other；其余方向（chat/responses → anthropic、anthropic → responses、到/从 gemini）缓存参数与标记丢 other，`prompt_cache_breakpoint` 与 `cache_control` 不互转，也不自动插入断点。
 
 到 chat 上游的流式请求总是写 `stream_options.include_usage: true`（计费需要），chat reader 按客户端是否要求决定是否转出用量。到 responses 上游总是 `store: false`。
@@ -550,12 +680,13 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 内容 | chat | responses | anthropic | gemini |
 |---|---|---|---|---|
 | 文本 | `{type:text}` / 字符串 | `input_text` / `output_text` | `{type:text}`（空文本删除，不算损失） | `{text}`；user 文本里的 markdown 内联 data URL 图片 `![…](data:…)` 拆成文本 + `inlineData` 部件（new-api 同样只对 Gemini 这样做） |
-| 图片 base64 | `image_url.url` = data URL | `input_image.image_url` = data URL | `image.source{type:base64, media_type, data}` | `inlineData{mimeType, data}` |
+| 图片 base64 | `image_url.url` = data URL（OpenAI 只收 png/jpeg/webp/gif，其他丢 image，D15） | `input_image.image_url` = data URL（同左） | `image.source{type:base64, media_type, data}` | `inlineData{mimeType, data}` |
 | 图片 URL | `image_url.url` = http(s) | 同 | `source{type:url}` | 核心下载后 `inlineData`；`gs://` 与 Files API URI 写 `fileData`（D6，见下） |
 | 图片 file_id | — | `input_image.file_id` | 丢 image | 丢 image |
 | detail | `detail` | `detail` | 丢 image（非 auto 时） | 丢 image（非 auto 时） |
 | PDF | `file{file_data, filename}` | `input_file{file_data, filename}`；`file_url` | `document.source{base64, application/pdf}`；文本源 → 文本；url 源按 PDF 下载（D6） | `inlineData application/pdf`；`file_url` 下载后内联（D6）；`file_id` 丢 other |
-| 音频输入 | `input_audio{data, format}` | —（丢 other） | —（丢 other） | `inlineData audio/wav\|mp3` |
+| 音频输入 | `input_audio{data, format}`（IR 里是音频 data URL 的文件部件；写出只收 wav、mp3，其他丢 other） | —（丢 other，在检查空对话之前去掉） | —（丢 other，同左） | `inlineData audio/*`（读写都转，D17） |
+| 助手消息里的图片、文件 | 丢 image / other | 丢 image / other（D9） | 丢 image / other（D9） | model 部件 `inlineData` |
 | 助手拒绝 | `refusal` | `refusal` 部件 | 文本 | 文本 |
 | 引用 | `annotations[url_citation]` | `output_text.annotations` | `text.citations`（web_search_result_location 等，转 url_citation；其他丢 other） | `groundingMetadata` → url_citation（无法定位偏移时只给 url，丢 other） |
 | 工具结果里的图片 | 不支持：图片移到紧随其后的 user 消息，加说明文字，丢 other（位置） | `function_call_output.output` 数组里的 `input_image` | `tool_result.content` 里的 image 块 | `functionResponse.parts[].inlineData`（Gemini 3+，按上游模型判断；更早模型丢 image）；URL 同样下载 |
@@ -568,14 +699,16 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 |---|---|---|---|---|
 | 函数定义 | `tools[{type:function, function:{name, description, parameters, strict}}]` | `{type:function, name, description, parameters, strict}` | `{name, description, input_schema}`（无 parameters 时 `{type:object}`；`strict` 丢 other） | `functionDeclarations[{name, description, parametersJsonSchema}]`（直接放完整 JSON Schema；客户端 `parameters` 为 OpenAPI 子集时转 JSON Schema） |
 | custom（自由文本） | `{type:custom}` | `{type:custom}` | 函数 `{input_schema:{type:object, properties:{input:{type:string}}, required:[input]}}`，调用的 `input.input` 还原为 custom 输入；grammar 丢 other | 同 anthropic 的包装 |
-| 网页搜索 | `web_search_options` | `{type:web_search}` | `web_search_20250305`（`user_location` 映射，`search_context_size` 丢 other） | `{googleSearch:{}}`（参数丢 other） |
+| 网页搜索 | `web_search_options`（只在上游模型名含 `search` 时写，否则丢 tool，D12） | `{type:web_search}` | `web_search_20250305`（`user_location` 映射，`search_context_size` 丢 other） | `{googleSearch:{}}`（参数丢 other） |
 | 其他托管工具 | — | file_search、code_interpreter、computer、mcp、image_generation、shell 等：丢 tool | bash、text_editor、code_execution、computer、web_fetch、memory、`mcp_servers`：丢 tool | codeExecution、urlContext、fileSearch：丢 tool |
-| `tool_choice` auto/none/required | `auto`/`none`/`required` | 同 | `{type:auto}`/`{type:none}`/`{type:any}` | `functionCallingConfig.mode` AUTO/NONE/ANY |
+| `tool_choice` auto/none/required | `auto`/`none`/`required`（没有工具时不写：auto/none 不记损失，其他丢 tool，D13） | 同 | `{type:auto}`/`{type:none}`/`{type:any}` | `functionCallingConfig.mode` AUTO/NONE/ANY |
 | 指定工具 | `{type:function, function:{name}}` | `{type:function, name}` | `{type:tool, name}` | ANY + `allowedFunctionNames:[name]` |
-| allowed_tools | `{type:allowed_tools, allowed_tools:{mode, tools}}` | `{type:allowed_tools, mode, tools}` | 丢 tool（限制被放宽） | AUTO/ANY + `allowedFunctionNames`；Gemini 客户端 ANY 且多个名字 → chat/responses 的 allowed_tools(required)；VALIDATED → auto，丢 other |
+| allowed_tools | `{type:allowed_tools, allowed_tools:{mode, tools}}` | `{type:allowed_tools, mode, tools}` | 丢 tool（限制被放宽） | VALIDATED（auto）/ANY（required）+ `allowedFunctionNames`（Gemini 只在这两种模式下收名字，D6）；Gemini 客户端 ANY 且多个名字 → chat/responses 的 allowed_tools(required)；VALIDATED 带名字 → allowed_tools(auto)，不带名字 → auto，丢 other |
 | 调用 | assistant `tool_calls[{id, type:function, function:{name, arguments(字符串)}}]` | `function_call{call_id, name, arguments}` / `custom_tool_call{call_id, name, input}` | `tool_use{id, name, input(对象)}`；arguments 不是合法 JSON 对象 → `{}`，丢 tool | model 部件 `functionCall{id?, name, args}`；没有 id 时合成 `call_<sha1(轮次,序号)[:16]>` |
 | 结果 | `tool{tool_call_id, content}` | `function_call_output{call_id, output}` | user 消息里的 `tool_result{tool_use_id, content, is_error}`，紧跟对应调用；`is_error` 到 chat/responses 丢 other | user 部件 `functionResponse{id?, name, response}`：name 按 id 回查调用；输出是 JSON 对象时原样，否则 `{"output": 文本}`；`is_error` → `{"error": 文本}` |
 | 旧式 functions | `functions` / `function_call` | — | 同 tools | 同 tools |
+
+工具名（#26 t18 D8）：各协议收的名字不同：OpenAI `^[A-Za-z0-9_-]{1,64}$`，Anthropic 同样的字符、最长 128，Gemini 首字符是字母或 `_`、其后字母数字和 `_ . : -`、最长 64。不符的名字在 normalize 之后按目标协议改名（`canon/tool_names.go`）：非法字符换 `_`，改过字符或超长的名字截短后加 `_` 与原名 sha256 的前 8 位十六进制；定义、历史调用、`tool_choice` 一致，只取决于原名，字节稳定；应答里调用的名字换回客户端的（`Built` 带映射给 Reader），不记损失。
 
 工具 id：anthropic 要求 `^[A-Za-z0-9_-]+$`，不符的 id 确定性改写（非法字符换 `_`，后缀 8 位 sha1），同一请求内调用与结果一致；响应里的 id 原样。chat 的调用 id 最长 40 个字符、responses 最长 64 个，超过的由 normalize 的 `shortCallIDs` 换成短 id（§3.4）；重复的 id 由 `pairTools` 改名。Gemini model 轮次的 `thoughtSignature` 见 §3.2。
 
@@ -584,7 +717,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 方向 | 映射 |
 |---|---|
 | chat `reasoning_effort` ↔ responses `reasoning.effort` | 同值 |
-| effort → anthropic | `thinking:{type:enabled, budget_tokens}`：minimal/low 2048、medium 8192、high 24576、xhigh 32768；客户端给了输出上限时截到 `max_tokens-1`，结果 < 1024 则不开 thinking，丢 reasoning；`none` 不开 |
+| effort → anthropic | `thinking:{type:enabled, budget_tokens}`：minimal/low 2048、medium 8192、high 24576、xhigh 32768；客户端给了输出上限时截到它的 3/4，给回答留余量（#26 t18 D18），结果 < 1024 则不开 thinking，丢 reasoning；`none` 不开 |
 | anthropic → effort | `output_config.effort` 原值（`max` → `xhigh`）；否则 `budget_tokens` ≤ 2048 low、≤ 8192 medium、其余 high；`type:adaptive` → medium；`disabled` → 不写 |
 | effort → gemini | 按上游模型（账号映射后）的 `gemini-<主>.<次>` 版本：1.x、2.0 不支持 thinking，不写 `thinkingConfig`（要了推理记 reasoning 损失；effort `none` 是无操作，不记损失；disabled 也不写）；解析不出版本时，`gemini-pro-latest`、`gemini-flash-latest`、`gemini-flash-lite-latest` 按 3.x，Gemma 与自定义名按 2.5。2.5：`thinkingBudget` minimal 0（pro 128）、low 1024、medium 8192、high 24576、xhigh -1（动态）；客户端给了 Anthropic `budget_tokens` 时直接透传，夹到模型范围（Pro 128–32768、flash-lite 512–24576、其余 1–24576）；Anthropic `thinking.type: disabled` → 2.x `thinkingBudget` 0（Pro 128），3.x 按 `none` 取最低档，不设 `includeThoughts`；其他：`thinkingLevel` 同名（Gemini 不支持的档位就近取）；客户端要推理时 `includeThoughts: true` |
 | gemini → effort | `thinkingLevel` 原值；`thinkingBudget` 0 → 不写、-1 → medium、≤1024 low、≤8192 medium、其余 high |
@@ -625,7 +758,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 | 上游 | 事件 → Delta |
 |---|---|
-| chat | 首块 → Start；`delta.content` → Text（首次先 BlockStart text）；`delta.reasoning_content`/`delta.reasoning` → Reasoning；`delta.refusal` → 拒绝块；`delta.tool_calls[i]` 带 id/name → BlockStart tool，`function.arguments` → Args；`finish_reason` 记下；`choices:[]`+`usage` → Usage；`[DONE]`/流结束 → 关块 + Finish；`{"error":...}` → Error |
+| chat | 首块 → Start；`delta.content` → Text（首次先 BlockStart text）；`delta.reasoning_content`/`delta.reasoning` → Reasoning；`delta.refusal` → 拒绝块；`delta.tool_calls[i]` 带 id/name → BlockStart tool，`function.arguments` → Args（块不带 `index` 时：新的 id 是新调用，不带 id 的块接着上一个，D19）；`finish_reason` 记下；`choices:[]`+`usage` → Usage；`[DONE]`/流结束 → 关块 + Finish；`{"error":...}` → Error |
 | responses | `response.created` → Start；`output_item.added` reasoning/function_call/custom_tool_call → BlockStart；`content_part.added` output_text/refusal → BlockStart；`output_text.delta` → Text；`refusal.delta` → Text（拒绝块）；`reasoning_summary_text.delta`、`reasoning_text.delta` → Reasoning；`output_item.done`（reasoning，带 `encrypted_content`）→ ReasoningState + BlockStop；`function_call_arguments.delta`、`custom_tool_call_input.delta` → Args（done 只补后缀，同 §83.2）；`output_text.annotation.added` → Citation；`response.completed`/`incomplete` → Usage + Finish；`response.failed`/`error` → Error；服务端工具项 → Opaque；其余忽略 |
 | anthropic | `message_start` → Start + Usage；`content_block_start` text/thinking/tool_use → BlockStart（redacted_thinking → Reasoning 块 + ReasoningState，无文本；server_tool_use、*_tool_result → Opaque）；`text_delta` → Text；`thinking_delta` → Reasoning；`signature_delta` → ReasoningState；`input_json_delta` → Args；`citations_delta` → Citation；`content_block_stop` → BlockStop；`message_delta` → Usage + Finish；`error` → Error；`ping` 忽略 |
 | gemini | 每个 `data:` 是一个完整 GenerateContentResponse：首块 → Start（`responseId`、`modelVersion`）；`parts[]` 中 `thought:true` → Reasoning，`text` → Text，`functionCall` → BlockStart + 整段 Args + BlockStop（一次给全），`inlineData` image → Image 块，`executableCode`/`codeExecutionResult` → Opaque；部件上的 `thoughtSignature` → ReasoningState；`usageMetadata` → Usage（累计，取最后）；`finishReason` → Finish；`promptFeedback.blockReason` → Finish(Filter)；`{"error":...}` → Error |
@@ -635,15 +768,21 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 客户端 | 输出 |
 |---|---|
 | chat | 首个内容前一块 `delta:{role:"assistant", content:""}`；Text → `delta.content`；Reasoning → `delta.reasoning_content`（D4；非流式为 `message.reasoning_content`）；拒绝 → `delta.refusal`；tool BlockStart → `tool_calls[{index, id, type:function, function:{name, arguments:""}}]`（custom → `type:custom`）；Args → `tool_calls[{index, function:{arguments}}]`；Citation → `delta.annotations`；Finish → `delta:{}` + `finish_reason`；`include_usage` 时再发 `choices:[]` + `usage`（之前每块 `usage:null`）；`data: [DONE]`；Error → 一块 `{"error":{...}}` 后结束，不发 `[DONE]`；Image/Opaque/ReasoningState 丢（image/tool/reasoning） |
-| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；Image/Opaque/ReasoningState 丢 |
-| anthropic | Start → `message_start`（`id` 为上游 id，没有 `msg_` 前缀则加；usage 只有已知部分，未知为 0）；文本 → `content_block_start{type:text, text:""}` + `text_delta` + `content_block_stop`；推理 → `{type:thinking, thinking:""}` + `thinking_delta`（不发 `signature_delta`）；工具 → `{type:tool_use, id, name, input:{}}` + `input_json_delta{partial_json}`；custom 工具 Args 包成 `{"input": "..."}`；Citation → `citations_delta`；Finish → `message_delta{delta:{stop_reason, stop_sequence}, usage:{全部}}` + `message_stop`；Error → `event: error {type:error, error:{type, message}}`；Image/Opaque/ReasoningState 丢 |
+| responses | Start → `response.created` + `response.in_progress`；文本块 → `output_item.added`(message) + `content_part.added`(output_text) + `output_text.delta`… + `output_text.done` + `content_part.done` + `output_item.done`；推理块 → `output_item.added`(reasoning) + `reasoning_summary_part.added` + `reasoning_summary_text.delta`… + done 系列（不带 `encrypted_content`；没有文本的推理块，如只有封存内容的 `redacted_thinking`，不写项，等第一段文本才发 `output_item.added`，D21）；工具块 → `output_item.added`(function_call/custom_tool_call, arguments "") + `function_call_arguments.delta`… + `.done` + `output_item.done`；拒绝 → `refusal.delta/done`；Citation → `output_text.annotation.added`；Finish → `response.completed`（Length/Filter 为 `response.incomplete` + `incomplete_details`），带完整 `output` 与 `usage`；Error → `response.failed`；每个事件带递增 `sequence_number`、`output_index`、`item_id`、`content_index`；图片块（Gemini 出图模型的回答）→ `output_item.added`(image_generation_call, in_progress) + `image_generation_call.in_progress` + `.generating` + `.completed` + `output_item.done`（`result` 为 base64，`output_format` 取自 MIME，#26 B4）；Opaque/ReasoningState 丢 |
+| anthropic | Start → `message_start`（`id` 为上游 id，没有 `msg_` 前缀则加；usage 只有已知部分，未知为 0）；文本 → `content_block_start{type:text, text:""}` + `text_delta` + `content_block_stop`；推理 → `{type:thinking, thinking:""}` + `thinking_delta`（不发 `signature_delta`）；工具 → `{type:tool_use, id, name, input:{}}` + `input_json_delta{partial_json}`；custom 工具 Args 包成 `{"input": "..."}`；Citation 丢 other（`web_search_result_location` 要 Anthropic 自己搜索给的 `encrypted_index`，客户端下一轮会原样带回，D22）；Finish → `message_delta{delta:{stop_reason, stop_sequence}, usage:{全部}}` + `message_stop`；Error → `event: error {type:error, error:{type, message}}`；Image/Opaque/ReasoningState 丢 |
 | gemini | 每批增量 → 一块 `{candidates:[{content:{role:"model", parts}, index:0}], modelVersion, responseId}`；Text → `{text}`；Reasoning → `{text, thought:true}`；工具调用缓冲到 BlockStop 再发 `{functionCall:{id, name, args(对象)}}`；Finish → 最后一块带 `finishReason` 与 `usageMetadata`；Error → `data: {"error":{code, message, status}}`；JSON 数组流（无 `alt=sse`）由网关现有逻辑处理；Image 原样 `inlineData`；Opaque/ReasoningState 丢 |
 
 非流式：reader.JSON / writer.JSON 用同一套块与映射；chat writer 只出一个 choice。
 
+错误事件与错误体的类型用客户端协议的词（#26 t18 D28），与 HTTP 错误一样以 `canon.ErrorStatus` 为准（无状态码的 `invalid_request_error` 是 400，类型或 code 都不认识时 500）：OpenAI 客户端 `type` 是 OpenAI 的类型（别家的词按状态换算：400 `invalid_request_error`、401 `authentication_error`、402 `insufficient_quota`、403 `permission_error`、404 `not_found_error`、429 `rate_limit_error`、其余 `server_error`），`code` 只放上游的 code 词，不放数字状态；Responses 的 `response.failed` 的 `error.code` 是上游 code 词，否则 429 为 `rate_limit_exceeded`、其余同上；Anthropic 客户端别家的词按状态换算；Gemini 客户端 `code` 是错误类型代表的状态（过载为 503 `UNAVAILABLE`），可重试失败（切断、空回复）仍是 500 `INTERNAL`。
+
+上游 200 却不是回答时按上游错误处理（D26）：chat 空正文或没有 `choices`、Anthropic `{"type":"error"}`、Responses 既没有 `status` 也没有 `output`。
+
+应答形式跟客户端走（网关 `formfit.go`，D27）：客户端要非流式而上游回了 SSE，按上游协议收集成 JSON（同 streamOnly 的收集）；客户端要流式而上游回了 JSON，按上游协议展开成事件流（带用量），再走后续的扣留、转换和用量规则。注册表不认识的协议原样转发。
+
 ### 9.9 逐对要点
 
-- **chat → responses（good，已有）**：映射见 CONTRACTS §83.2，不变。已有丢弃路径的类别：`tools`、`functions`、`function_call`、`tool_choice`、`web_search_options` 下的 → tool；`image_url.detail` → image；其余 other。新增：assistant 消息上的 `reasoning_content` → 丢 reasoning（原来按未知成员记 other）；响应侧推理摘要输出为 `reasoning_content`。
+- **chat → responses（good，2026-12-04 #26 P3b 起经 IR）**：手写转换器（原 CONTRACTS §83.2）删除，这一对由 chat 的入站侧和 responses 的出站侧组装，映射即各节的表；与手写实现的差异见 CONTRACTS §83.2。responses builder 的系统提示：客户端的系统提示（`instructions`、`system`、`systemInstruction`）和对话开头只含文本的 system / developer 消息进 `instructions`（空行拼接，缓存标记丢 other）；对话中间的 system 消息写成 `role: developer` 的 input 消息；`text.format` 是 `json_object` 时一律留在 input（developer 角色），因为上游只在 input 消息里找 "json"（2026-11-19 决定，对所有客户端协议生效）。chat 客户端的 `store: true` 原样带给上游（其余情况仍写 `false`，§9.1）。旧式 functions（没有 `tools`）没写 `parallel_tool_calls` 时写 `false`。`stream_options.include_obfuscation: false` 在 chat ↔ responses 之间原样带（只在流式时写），`moderation`、`prompt_cache_options` 两边同名透传。到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不是合法 JSON 的写成 `{}` 并记 tool 损失。
 - **responses → chat（good）**：`instructions` → 第一条 system 消息；input 项：message → 同角色消息；连续的 `function_call`/`custom_tool_call` 合入前一条 assistant 消息的 `tool_calls`（没有就新建）；`function_call_output`/`custom_tool_call_output` → tool 消息（数组输出：文本拼接，图片按 9.2 移到 user 消息）；`reasoning` → 丢 reasoning；托管工具调用项 → 丢 tool；`item_reference` 不可能；`include` 丢 other。`text.format` → `response_format`，`reasoning.effort` → `reasoning_effort`。
 - **chat / responses → anthropic（fair，重写）**：消息必须 user/assistant 交替：同角色合并；第一条不是 user 时前面补一条 user（normalize `leadingUser`，§3.4，不记损失）；tool 结果合入同一 user 消息且排在其他内容前；调用与结果的配对、空 assistant 消息的删除见 §3.4。refusal → 文本。`max_tokens` 缺省按 9.4 末行。
 - **anthropic → chat（fair）**：`system` 文本块拼接为一条 system 消息（`cache_control` 丢 other）；消息文本块的 `cache_control` 原样带到 chat 部件（D7）；thinking/redacted_thinking → 丢 reasoning；`tool_result` → tool 消息；`search_result` 块 → 文本，丢 other；`server_tool_use`/`*_tool_result` 历史 → 丢 tool；`top_k` 丢 other。
@@ -684,6 +823,85 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 
 **转换缓存**：请求带 gts1 值时，转换结果按“上游模型 + binding（+ 不回放）”缓存；不带时仍按模型缓存，所有账号共用一份，回答侧的 binding 在每次尝试时换上（`convert.BindSignatures`）。
 
+### 9.11 嵌入（2026-12-04，#26 B2；`canon/req_embed.go`、`canon/reply_embed.go`）
+
+三个协议，任务 `TaskEmbed`，只和嵌入协议配对：`openai.embeddings`（两侧）、`gemini.embed`（只有入站侧）、`gemini.batch_embed`（两侧）。两个 Gemini 协议同属一个 API，彼此不配对。三对都是 fair：openai.embeddings→gemini.batch_embed、gemini.embed→openai.embeddings、gemini.batch_embed→openai.embeddings。
+
+- **IR**：每条输入对应一条 user 消息，消息里是这条输入的文本部件。选项放在 `Request.Embed`：`Dimensions`、`EncodingFormat`、`TaskType`、`Titles[i]`。回答里每条输入一个 `BlockEmbedding` 块，按输入顺序排列，向量在 `Block.Vector`（float32）。
+- **请求**：
+  - OpenAI 的 `input` 可以是字符串或字符串数组；token id 数组是 RequestError。
+  - `dimensions` ↔ `outputDimensionality`。
+  - `encoding_format` 只交给客户端写出器，取值 float 或 base64。
+  - `user` 发往 Gemini 时记 other 损失。
+  - 发往 Gemini 一律用 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。
+  - Gemini content 只接受 text 部件，否则是 RequestError。一条 content 有多段 text 时，发往 OpenAI 用 `\n` 连成一条输入。
+  - `taskType`、`title` 发往 OpenAI 时记 other 损失。
+  - 批量里各条的 `taskType` 以第一条为准，其他值记 other 损失；与路径模型不同的 `model` 也记 other 损失。
+  - 批量里各条的 `outputDimensionality` 必须相同（都不写也算相同）。只要有一条不同或缺省，就是 RequestError：OpenAI 一次请求只能有一个 `dimensions`。
+- **回答**：只有一个 JSON 体，不支持流式。
+  - OpenAI 的 `data[]` 按 `index` 排序；向量是数字数组，或小端 float32 的 base64。
+  - 写出的向量按 float32 最短十进制（`FormatFloat(v,'g',-1,32)`），NaN、Inf 写成 0。
+  - 向量条数必须等于客户端的输入条数（`gemini.embed` 恰好一条），否则是可重试的上游错误。
+  - 上游一条向量也没给，或者向量是 `null` 或格式不对，同样是可重试的上游错误。
+- **用量**：OpenAI 读 `usage.prompt_tokens`，Gemini 读 `usageMetadata.promptTokenCount`。
+  - 写给 OpenAI 客户端时，`prompt_tokens` 和 `total_tokens` 都填这个数；上游没给时为 0，不做本地估算。
+  - 写给 Gemini 客户端时，只在上游给了用量时才写 `usageMetadata`。
+
+### 9.12 生图转 Gemini（2026-12-04，#26 B4；`canon/req_images.go`、`canon/req_gemini_image.go`、`canon/write_images.go`）
+
+`openai.images`、`openai.images_edit` 有内置入站侧（没有出站侧），需要 `image_output` 能力，只和提供它的出站侧配对，即 `gemini.generate`、`gemini.stream_generate`（fair，经 IR）。到 `openai.responses` 仍由 §9.9 的过渡转换器负责（good）；chat、anthropic 不提供这个能力，不会配对。插件转换器的协议 `domain` 是 `images` 时，入站侧同样默认需要 `image_output`（`convert/remote.go`）。清单还不能声明能力，插件的出站侧不提供 `image_output`，所以插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧不会成为生图目标（§4）。
+
+- **请求**（只收 JSON 请求体，multipart 仍在网关入口 400，CONTRACTS §121）：
+  - 一条 user 消息：先是 `prompt` 文本，edits 再接 `images[]` 的图片部件（`image_url` 或 `file_id`），`mask` 是 `ImageRole = mask` 的图片部件。`Request.Output = {Modalities: ["image"], Image: ImageSpec}`。
+  - `n` ≠ 1、`response_format` 不是 `b64_json` → RequestError（400，不请求上游）。
+  - Gemini builder：`generationConfig.responseModalities: ["IMAGE"]`；`imageConfig` 只写 Google 文档列出的两个字段（ai.google.dev/api/generate-content `ImageConfig`）：`aspectRatio` 取 `1:1、1:4、4:1、1:8、8:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9`，`imageSize` 取 `2K`、`4K`（还有 `512`、`1K`，1K 是默认值）。
+  - `size` 映射：`auto` 不写；`<宽>x<高>` 约分后在上表里才写 `aspectRatio`，否则记 image 损失、按 Gemini 默认出图；最长边 ≤ 1536 不写 `imageSize`（用默认 1K，OpenAI 自己的尺寸都在这一档，所有 Gemini 出图模型都接受），≤ 2560 写 `2K`，更大写 `4K`。Gemini 每档的实际像素与请求不完全一致，不记损失。
+  - 记 image 损失：`quality`（`auto` 除外）、`background`（`auto`、`opaque` 除外）、`output_format`（`png` 除外）、`output_compression`（1–99）、`partial_images` > 0、`mask`（Gemini 编辑不收遮罩）、`file_id` 图片（Gemini 读不到 OpenAI 文件）。
+  - 记 other 损失：`user`、`moderation`、`style` 等 IR 没有字段的成员（作为参数交给 builder，没被取走就记损失）。
+  - 模型：客户端模型经账号模型映射换成 Gemini 出图模型，进路径参数。
+- **回答**：
+  - Gemini reader 丢掉 `thought: true` 的 `inlineData` 部件：出图模型思考时的草图，不是答案，也不算“有回答”。
+  - 写出器：`{created, data:[{b64_json, revised_prompt?}], output_format?, usage?}`，图片块按顺序进 `data`；`output_format` 取第一张图的 MIME（`image/png` → `png`）；`usage` 是 `{input_tokens, output_tokens, total_tokens}`，上游没给时不写。
+  - 文字等其他块记 other 应答损失；推理块记 reasoning 损失（与签名丢失是同一条，不重复记）。没有图时 `data` 为空（同 §9.9）。Gemini 因安全原因拒绝且没有内容时，reader 补的说明文字记在 `response.candidates[0].finishReason`（提示词被拦时是 `response.promptFeedback.blockReason`）。
+  - 流式：Gemini 没有中间图，回答结束时每张图一个完成事件，最后一个带 `usage`。事件名按客户端协议：`openai.images` 是 `image_generation.completed`，`openai.images_edit` 是 `image_edit.completed`。上游错误写成 `event: error`、`{"type":"error","error":{message, type, code}}`；流被切断同样以错误事件结束（可重试）。上游正常结束却没有图（被安全策略拦下、只回了文字）时也写一个错误事件，不留下 200 的空流：`invalid_request_error`、按 400 计、不可重试，内容过滤时 `code` 为 `moderation_blocked`，`message` 带上游的结束原因。
+- **文本客户端经 Gemini 出图模型**：Responses 客户端拿到标准的 `image_generation_call` 输出项（§9.8）；chat、anthropic 客户端仍丢弃图片并记 image 损失。
+- **计费**（#26 C1，CONTRACTS §154.6）：用量照旧按上游 Gemini 端点的规则读（§7）。`gemini.json` 顶层 `usage` 新增 `image_input_tokens`、`image_output_tokens`，读 `usageMetadata.promptTokensDetails` / `candidatesTokensDetails` 里 `modality` 为 `IMAGE` 的 `tokenCount` 之和（用量路径的筛选求和写法），所以图片按图片 token 单价计价；原生 Gemini 出图请求、带图片输入的 Gemini 请求也一样（计费口径变化）。
+
+### 9.13 计数（2026-12-04，#26 B3；`canon/req_count.go`、`canon/reply_count.go`）
+
+两个协议，任务 `TaskCount`，只和计数协议配对：`anthropic.count_tokens` ↔ `gemini.count_tokens`（两个方向都是 fair）。计数请求就是同族生成协议的请求，只问它要占多少输入 token，所以两侧用生成协议的 parser 和 builder，normalize 规则和工具名规则也与生成协议相同（§3.4）；回答是一个 JSON 体，读成 `Usage{Input, CountOnly: true}`。
+
+- **请求**：
+  - 解析：Anthropic 计数请求按 `anthropic.messages` 解析。Gemini 计数请求体可以是顶层的 `{contents, ...}`，也可以把生成请求包在 `generateContentRequest`（或 `generate_content_request`）里，后者取内层（`canon.GeminiCountedRequest`，本地估算也用它）。
+  - 构造前先去掉不影响计数的内容（`countOnly`，不算损失）：输出上限、流式、采样参数、服务选项、输出格式、推理摘要和平台自己的扩展成员。
+  - 到 Anthropic：按 `anthropic.messages` 构造，只留计数端点接受的成员 `model`、`messages`、`system`、`tools`、`tool_choice`、`thinking`（`max_tokens`、`stream` 等端点会拒绝）。
+  - 到 Gemini：一律写成 `{"generateContentRequest": {..., "model": "models/<上游模型>"}}`。只有这个外壳能带系统指令、工具和生成配置，内层的 `model` 是必填的，取映射后的上游模型（没有时取客户端模型），已带 `models/` 前缀的不重复加。
+  - Vertex 的 `:countTokens` 不收这个外壳，只收顶层的 `contents`、`systemInstruction`、`tools`、`generationConfig`。vertex 插件 0.2.1 对 `gemini.count_tokens` 解包（`countTokensBody`）：取内层的这几个成员（camelCase 或 snake_case，原样），其余（`model`、`toolConfig`、`safetySettings`、`cachedContent`、`labels`）丢掉；不带外壳的请求体原样转发。
+  - 其余映射（消息、系统提示、工具、图片）与 §9.1–§9.4 相同，有损的照常记损失、由丢失策略判断，被拒时回退本地估算（§8）。
+- **回答**：
+  - 读：Anthropic 读 `input_tokens`，Gemini 读 `totalTokens`（Gemini 省略零值，没有这个成员按 0）。不是 JSON 对象、成员不是数字是上游错误；带 `error` 对象的按上游错误回答处理。
+  - 写：Anthropic `{"input_tokens": N}`，Gemini `{"totalTokens": N}`，负数写 0；不写其他成员（Gemini 的 `cachedContentTokenCount`、`promptTokensDetails` 等不带过去）。
+  - 不支持流式：计数协议的 reader、writer 收到流式事件报错。
+- **计费**：计数端点 `billing: free`；`Usage.CountOnly` 标明这个 `Input` 是计数结果，不是真实用量。
+
+### 9.14 Responses WebSocket 的一轮（2026-12-04，#26 B1；行为见 §3.5）
+
+| WebSocket 客户端发的 | 发往 HTTP 上游的 | 说明 |
+|---|---|---|
+| 消息 `{"type": "response.create", ...}` 的顶层 `type` | 去掉 | 传输层成员（`convert.WSFrameMembers`），不记损失 |
+| `generate` | 去掉；`false` 时这一轮在本地应答（预热轮） | 同上 |
+| `previous_response_id` 等于本连接上一轮的回答 id | 去掉；`input` = 保存的历史 + 本轮 `input` | 历史项去掉 `id`，其余成员原样 |
+| `previous_response_id` 是别的 id | 不发上游 | 错误事件 400 `previous_response_not_found` |
+| `input` 是字符串 | 发出时原样；历史里记成 `{"type":"message","role":"user","content":[{"type":"input_text","text":...}]}` | |
+| 其余成员 | 直通路径原样；经 IR 时同 Responses 客户端（§9） | |
+| — | `stream: true` | 每一轮都按流式请求 |
+
+| HTTP 上游回的 | WebSocket 客户端收到的 |
+|---|---|
+| 流式回答的每个 SSE 事件 | 事件 `data` 一条文本消息（直通路径是上游的原事件；经 IR 是 Responses writer 写出的事件）；`[DONE]` 和空事件不发 |
+| 流在终止事件之前结束 | 补一条错误事件 502 `upstream_error` |
+| 错误回答（非 2xx 的 JSON） | 一条错误事件，状态、`type`、`code`、`message` 取自上游 |
+
 ## 10. 测试
 
 ### 10.1 黄金样例（`server/internal/gateway/convert/testdata`；录制样例在 `sdk/irconv/canon/testdata/recorded`）
@@ -703,8 +921,8 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 ```
 
 - 驱动 `golden_test.go`：遍历目录，跑 `Prepare` / `Response` / `NewStream`（逐事件喂），比对；`-update` 重写 `want.*`（人工审阅后提交）。规范化：32 位以上十六进制 id、`created`/`created_at` 等时间戳。媒体下载用 `case.json` 的 `media` 映射到本地文件的假 `MediaFetcher`，不联网。
-- 生图两对的必备样例是另一张表（`goldenImagesRequired`）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
-- 经 IR 的转换对（手写的 chat → responses 和生图两对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
+- 生图各对的必备样例是另一张表（`goldenImagesRequired`；到 Gemini 的四对没有 `partial_image`，§9.12）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
+- 经 IR 的对话转换对（生图各对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。
 - 每对必备样例（缺一项测试失败，由 `golden_coverage_test.go` 按清单检查）：`text_basic`、`image_input`（到 gemini 的对含 URL 图片下载）、`tools_call`（两个并行调用、参数分 ≥3 个增量）、`tool_roundtrip`（历史里有调用和结果）、`reasoning`（请求推理 + 响应推理文本 + 响应侧签名丢失记录 + 历史推理丢弃）、`finish_length`、`usage_cache`、`error_midstream`、`lossy`（每个类别至少一条）、`impossible`。到 anthropic 的对另有 `max_tokens_default`（含 thinking 时抬高）与 `thinking_tool_loop`；组合对另有 `compose_equals_chain`。
 - 录制工具 `next/server/cmd/convert-record`（Go；放在 server 模块里才能引用 `internal/` 包）：按 `recorded/<protocol>/<case>.request.json` 用测试环境账号（环境变量给 base_url/key）请求真实上游，写 `response.json`/`stream.sse`；脱敏 id、签名换成固定假值。手动运行，不进 CI。`-live <from>~<to>` 模式把转换后的请求发给真实上游，只断言 2xx 与流完整：发布前在测试环境跑一遍（尤其 anthropic 工具循环 + thinking、Gemini 3 functionCall 的旁路签名）。
 - strict 等价：`protocol-codec/strict/*_test.go` 里 strict 接受的输入（推理信封相关的除外）全部移植，新 chat/responses → anthropic 在 `strict` 策略下零损失、`want.request.json` 与 strict 输出语义等价（差异逐条写进样例的 `note`）。
@@ -712,12 +930,15 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 
 ### 10.2 网关测试
 
-- 路由（`gateway/convert_routing_test.go`）：等级选择与确定性（同类型多个可转端点）、流式相容（chat 流式选 stream_generate）、§83.3 同平台规则不变、WebSocket/任务不转换、所有类型都参与转换。
+- 路由（`gateway/convert_routing_test.go`）：等级选择与确定性（同类型多个可转端点）、流式相容（chat 流式选 stream_generate）、§83.3 同平台规则不变、任务不转换、所有类型都参与转换。
 - 调度（同上）：priority 优先、同 priority 内原生先于转换先于 local、同 (priority, 等级) 内权重不变、粘性不变。
 - 策略（`gateway/convert_policy_test.go`）：allow/safe/strict × 有无 tool/other 损失；账号 > 分组 > 默认；被拒绝不占槽、`attempts` 不增、不切换计数；全部被拒绝 400 `unsupported_conversion` 且 attempts 0；`RequestError` 跳过类型后原生账号成功；只考察到的类型才转换。
 - 媒体（`gateway/convert_media_test.go`）：下载成功内联、超限、超时、SSRF 拒绝、同请求缓存；到 Gemini 的转换下载失败或 MIME 不支持时丢块补占位文本（D6）。
 - 使用记录：`conversion` 字段各情形（原生 NULL、转换、rejected、截断）。
 - count_tokens（`gateway/count_local_test.go`）：挑中原生账号转发、挑中 local 账号估算（不占限流额度、记录形状、无额外响应头）、priority 决定、gemini 两种请求体、估算数值（文本、工具、各类媒体常数）。
+- count_tokens 转换（#26 B3，`count_local_test.go`、`convert_routing_test.go`、`protocol_binding_test.go`）：原生 / 转换 / local 的先后；newapi 形状的类型（有 `gemini.generate`、无 `gemini.count_tokens`）不回 404；转换被拒或上游失败时回退本地估算；黄金样例 `anthropic.count_tokens~gemini.count_tokens`、`gemini.count_tokens~anthropic.count_tokens`；vertex 解包（`plugins/vertex/internal/vertex/upstream_test.go`）。
+- Responses WebSocket 桥（#26 B1，`gateway/websocket_bridge_test.go`）：四种上游逐轮服务、`previous_response_id` 命中与不命中、预热轮（无 `input`、id 入历史）、直通路径托管工具与 `encrypted_content` 不丢、`strict` 策略下跨协议不因帧字段被拒、无 WebSocket 能力的 openai 类型走桥、原生优先、轮内失败、换号、流被截断补错误事件、409 `response_in_progress`、历史超限 413、客户端离开。
+- 嵌入与生图（#26 B2、B4）：`gateway/gemini_embed_test.go` 等的两个方向，`gateway/gemini_images_test.go`（Gemini 出图模型的使用记录图片 token）；注册表配对 `convert/sides_test.go`（`TestBuiltinPairsAreAssembled`）。
 - 设置：`claude_max_tokens`（2026-11-14 前为 `claude_default_max_tokens`）、`media_download_max_mb` 读写与校验；账号/分组字段读写与校验、`/account-types` 的 grade/via、使用记录筛选；迁移测试。
 - `go test -race` 全量（容器内）；web 单测与截图（账号编辑器、分组表单、网关设置、使用记录详情）。
 

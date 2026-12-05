@@ -1,0 +1,15 @@
+{
+  "model": "gpt-image-2",
+  "prompt": "Make the dot red",
+  "images": [
+    {
+      "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAE="
+    }
+  ],
+  "mask": {
+    "image_url": "data:image/png;base64,bWFzaw=="
+  },
+  "size": "3840x2160",
+  "n": 1,
+  "stream": true
+}

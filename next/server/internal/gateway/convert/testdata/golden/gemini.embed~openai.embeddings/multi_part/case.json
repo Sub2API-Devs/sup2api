@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-embedding-001",
+    "upstream_model": "text-embedding-3-small"
+  },
+  "note": "the text parts of the one content are one input, joined by a newline"
+}

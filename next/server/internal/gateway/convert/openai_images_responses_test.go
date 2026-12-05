@@ -9,9 +9,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
-// The image pairs are same-platform pairs of their own: an image client is
-// served by no other protocol, and they place the client's model in the
-// tool (CONTRACTS §121).
+// The image pairs to Responses are same-platform pairs of their own: they
+// place the client's model in the tool (CONTRACTS §121). The other image
+// pairs are TestImagePairs'.
 func TestImagesPairs(t *testing.T) {
 	reg := Default()
 	for _, from := range []string{protocolImages, protocolImagesEdit} {
@@ -21,11 +21,6 @@ func TestImagesPairs(t *testing.T) {
 		}
 		if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
 			t.Fatalf("%s: model path", from)
-		}
-		for _, p := range reg.Pairs() {
-			if p.From == from && p.To != protocolResponses {
-				t.Errorf("%s converts to %s", from, p.To)
-			}
 		}
 	}
 }

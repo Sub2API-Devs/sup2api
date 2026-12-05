@@ -120,6 +120,17 @@ func (a *answer) setJSON(body []byte) {
 	}{bytes.NewReader(body), a.Body}
 }
 
+// setSSE makes stream, an event stream, the answer's body.
+func (a *answer) setSSE(stream []byte) {
+	a.Header = a.Header.Clone()
+	a.Header.Set("Content-Type", "text/event-stream")
+	a.Header.Del("Content-Length")
+	a.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(stream), a.Body}
+}
+
 // sniffEventStream relabels the answer to a streaming request as
 // text/event-stream when the upstream sent an event stream under another
 // Content-Type (Sign in with ChatGPT's Responses API streams with

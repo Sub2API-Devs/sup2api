@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: an unknown user_location type is ignored (no location is sent) instead of rejected."
+}

@@ -53,14 +53,16 @@ type typeProtocol struct {
 }
 
 // nativeOnlyProtocols are the protocols of the generation the gateway never
-// converts: those of a WebSocket or a task submission endpoint.
+// converts: those of a task submission endpoint. A WebSocket protocol
+// converts: a turn of a type without a WebSocket upstream is served over
+// HTTP (CONVERT-MATRIX §3.5).
 func nativeOnlyProtocols(g core.Generation) map[string]bool {
 	out := map[string]bool{}
 	if g == nil {
 		return out
 	}
 	for _, e := range g.Endpoints() {
-		if e.Endpoint.WebSocket() || e.Endpoint.TaskSubmit() {
+		if e.Endpoint.TaskSubmit() {
 			out[e.Endpoint.Protocol] = true
 		}
 	}
@@ -70,7 +72,7 @@ func nativeOnlyProtocols(g core.Generation) map[string]bool {
 // typeProtocols lists the inbound protocols the gateway routes to the
 // account type, each once: the native ones, then the converted ones of the
 // platforms the type declares, then those of the other built-in platforms,
-// then those of plugins' platforms, each in the order of servedEndpoints. The protocol of a WebSocket or a task
+// then those of plugins' platforms, each in the order of servedEndpoints. The protocol of a task
 // submission endpoint is listed only when the type serves it natively.
 func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) []typeProtocol {
 	if g == nil {
@@ -285,8 +287,8 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 		switch {
 		case core.CountTokensFamily(protocol) != "" || ts.nativeOnly[protocol]:
 			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
-				"a count_tokens, WebSocket or task protocol is never served through a conversion",
-				"count_tokens、WebSocket 和任务协议不经转换提供")}
+				"a count_tokens or task protocol is never served through a conversion",
+				"count_tokens 和任务协议不经转换提供")}
 		case tp != nil && tp.via == viaNative:
 			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
 				"the account type declares this protocol: it is opened in protocols",

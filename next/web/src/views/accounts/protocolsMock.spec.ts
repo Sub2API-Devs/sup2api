@@ -24,8 +24,21 @@ describe('protocol binding in the mock', () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
     const of = (plugin: string, type: string) => protocolColumns(types.find(t => t.plugin_key === plugin && t.type === type))
     const openai = of('openai', 'apikey')
-    expect(openai.own.map(c => [c.key, c.via])).toEqual([['openai.chat', 'native'], ['openai.responses', 'native'], ['openai.embeddings', 'native']])
-    expect(openai.cross.map(c => [c.ids, c.grade])).toEqual([[['anthropic.messages'], 'fair'], [['gemini.generate', 'gemini.stream_generate'], 'fair'], [['acme.chat'], 'fair']])
+    expect(openai.own.map(c => [c.key, c.via])).toEqual([
+      ['openai.chat', 'native'],
+      ['openai.responses', 'native'],
+      ['openai.embeddings', 'native'],
+      ['openai.images', 'native'],
+      ['openai.images_edit', 'native'],
+      ['openai.responses_ws', 'native']
+    ])
+    expect(openai.cross.map(c => [c.ids, c.grade])).toEqual([
+      [['anthropic.messages'], 'fair'],
+      [['gemini.generate', 'gemini.stream_generate'], 'fair'],
+      [['gemini.embed'], 'fair'],
+      [['gemini.batch_embed'], 'fair'],
+      [['acme.chat'], 'fair']
+    ])
     // Codex declares Responses only: chat is converted to it, like the protocols of the other platforms.
     const codex = of('codex', 'codex_oauth')
     expect(codex.own.map(c => [c.key, c.via])).toEqual([['openai.responses', 'native']])
@@ -46,7 +59,10 @@ describe('protocol binding in the mock', () => {
     expect(await served(19)).toEqual([
       ['openai.chat', 'native', null],
       ['openai.embeddings', 'native', null],
+      ['openai.images_edit', 'native', null],
+      ['openai.images', 'native', null],
       ['openai.responses', 'native', null],
+      ['openai.responses_ws', 'native', null],
       ['anthropic.messages', 'converted', ['claude-sonnet-4-5']],
       // count_tokens follows Messages.
       ['anthropic.count_tokens', 'converted', ['claude-sonnet-4-5']]

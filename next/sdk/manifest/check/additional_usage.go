@@ -28,7 +28,7 @@ func (v *validator) additionalUsageRules(field string, rules []manifest.Addition
 			if path == "" && (key == "jsonPath" || key == "ssePath") {
 				continue
 			}
-			v.usagePath(f+"."+key, path)
+			v.plainUsagePath(f+"."+key, path)
 			if strings.Contains(path, "+") {
 				v.add(f+"."+key, "invalid", "additional usage paths do not sum arrays or identities")
 			}
@@ -46,6 +46,8 @@ func (v *validator) additionalUsageRules(field string, rules []manifest.Addition
 		for key, path := range r.Map {
 			if key == manifest.UsageModel || strings.Contains(path, "+") {
 				v.add(f+".map."+key, "invalid", "use modelPath; token counters must be individual exact integer paths")
+			} else if _, ok := manifest.ParseUsageFilterSum(strings.TrimSpace(path)); ok {
+				v.add(f+".map."+key, "invalid_path", "additional usage paths are read by gjson as they are; the filter-sum form is for usage maps only")
 			}
 		}
 		for _, key := range []string{manifest.UsageInputTokens, manifest.UsageOutputTokens} {
@@ -63,5 +65,20 @@ func (v *validator) additionalUsageRules(field string, rules []manifest.Addition
 			}
 			selectors[key] = true
 		}
+	}
+}
+
+// plainUsagePath checks a path of an additional usage rule. usagerules reads
+// those with gjson as they are, so unlike usagePath it does not admit the
+// filter-sum form of manifest.UsageFilterSum: gjson would read that as an
+// array, not one counter.
+func (v *validator) plainUsagePath(field, spec string) {
+	switch spec = strings.TrimSpace(spec); {
+	case spec == "":
+		v.add(field, "required", "a gjson path is required")
+	case strings.Contains(spec, "+"):
+		// The caller rejects sums.
+	case !validPlainPath(spec):
+		v.add(field, "invalid_path", "%q is not a gjson path that reads one value", spec)
 	}
 }

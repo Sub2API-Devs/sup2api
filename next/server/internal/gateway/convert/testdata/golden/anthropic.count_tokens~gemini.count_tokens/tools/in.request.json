@@ -1,0 +1,17 @@
+{
+  "model": "claude-sonnet-4-5",
+  "system": "You are a weather assistant.",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Get the current weather in a given location",
+      "input_schema": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}
+    }
+  ],
+  "tool_choice": {"type": "auto"},
+  "messages": [
+    {"role": "user", "content": "What is the weather like in Paris?"},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"location": "Paris"}}]},
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": "18 degrees, clear"}]}
+  ]
+}

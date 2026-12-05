@@ -1,13 +1,19 @@
 package convert
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"slices"
-	"strings"
+	"strconv"
+	"time"
 )
 
-// What the transition converters (chat -> responses, the image pairs) share
-// with the protocol units that moved to the SDK (sdk/irconv/canon), kept
-// here until the pairs go through the IR.
+// What the transition converters of the image pairs (CONTRACTS §121) use
+// to read and write JSON without the IR, kept here until the pairs go
+// through it.
 
 // members returns the member names of o in sorted order, removing null
 // members (null means "not set").
@@ -24,22 +30,80 @@ func members(o jobject) []string {
 	return names
 }
 
-// dropUnknown removes the null members of o and the members not listed,
-// reporting each removed non-null member's path to drop.
-func dropUnknown(o jobject, path string, drop func(path string), names ...string) {
-	for _, k := range members(o) {
-		if !slices.Contains(names, k) {
-			delete(o, k)
-			drop(path + "." + k)
-		}
-	}
+// errUnprepared fails a response conversion on the registry entry.
+var errUnprepared = errors.New("convert: response requires a prepared request")
+
+type jobject = map[string]any
+
+// conversionError names the offending request or response path.
+type conversionError struct{ path, reason string }
+
+func (e *conversionError) Error() string {
+	return "unsupported_conversion: " + e.path + ": " + e.reason
 }
 
-// responsesItemLoss is the loss category of a Responses item of a type
-// that is left out.
-func responsesItemLoss(typ string) LossCategory {
-	if strings.HasSuffix(typ, "_call") || strings.HasSuffix(typ, "_output") || strings.HasPrefix(typ, "mcp_") {
-		return LossTool
+func cfail(path, reason string) error { return &conversionError{path, reason} }
+
+func decodeJObject(raw []byte, path string) (jobject, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, cfail(path, "invalid JSON")
 	}
-	return LossOther
+	if dec.Decode(new(any)) != io.EOF {
+		return nil, cfail(path, "multiple JSON values")
+	}
+	o, ok := v.(map[string]any)
+	if !ok || o == nil {
+		return nil, cfail(path, "expected object")
+	}
+	return o, nil
+}
+
+func jobj(v any, path string) (jobject, error) {
+	o, ok := v.(map[string]any)
+	if !ok || o == nil {
+		return nil, cfail(path, "expected object")
+	}
+	return o, nil
+}
+
+func jlist(v any, path string) ([]any, error) {
+	a, ok := v.([]any)
+	if !ok {
+		return nil, cfail(path, "expected array")
+	}
+	return a, nil
+}
+
+func jstr(v any, path string) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", cfail(path, "expected string")
+	}
+	return s, nil
+}
+
+func jint(v any, path string, lo, hi int64) (int64, error) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, cfail(path, "expected integer")
+	}
+	i, err := strconv.ParseInt(string(n), 10, 64)
+	if err != nil || i < lo || i > hi {
+		return 0, cfail(path, "integer out of range")
+	}
+	return i, nil
+}
+
+func jpos(path string, i int) string { return fmt.Sprintf("%s[%d]", path, i) }
+
+func responseCreated(r jobject) int64 {
+	if n, ok := r["created_at"].(json.Number); ok {
+		if i, err := n.Int64(); err == nil {
+			return i
+		}
+	}
+	return time.Now().Unix()
 }

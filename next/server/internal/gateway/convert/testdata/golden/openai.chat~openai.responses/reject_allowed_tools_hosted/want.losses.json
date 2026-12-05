@@ -1,0 +1,6 @@
+{
+  "tool": [
+    "tool_choice.allowed_tools",
+    "tool_choice.allowed_tools.tools[0]"
+  ]
+}

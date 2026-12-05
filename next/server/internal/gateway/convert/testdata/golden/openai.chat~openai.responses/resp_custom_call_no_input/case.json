@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: a custom call without input gets empty input instead of failing the reply."
+}

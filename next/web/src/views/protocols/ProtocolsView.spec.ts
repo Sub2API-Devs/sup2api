@@ -86,7 +86,30 @@ describe('ProtocolsView', () => {
     // A plugin's protocol links to the plugin; nothing converts it outbound.
     expect(row(w, 'acme.chat').get('a[data-to]').attributes('data-to')).toBe('"/plugins/acme"')
     expect(row(w, 'acme.chat').get('a[data-to]').text()).toBe('Acme 平台')
-    expect(row(w, 'acme.chat').findAll('td')[3].text()).toBe('—')
+    expect(row(w, 'acme.chat').findAll('td')[3].text()).toBe(tt('protocols.state.notProvided'))
+    expect(row(w, 'acme.chat').get('[data-testid="protocol-domain"]').text()).toBe(tt('protocols.domains.chat'))
+  })
+
+  it('lists by domain, filters by it, and says an inbound-only protocol has no outbound converter', async () => {
+    const inboundOnly = { active: null, candidates: [], replaceable: false }
+    server.protocols = [
+      protocol('openai.embeddings', { domain: 'embeddings' }),
+      protocol('openai.images', { domain: 'images', outbound: inboundOnly }),
+      chat(),
+      protocol('gemini.embed', { domain: 'embeddings', outbound: inboundOnly }),
+      protocol('anthropic.messages')
+    ]
+    const w = await render()
+    expect(rowIds(w)).toEqual(['openai.chat', 'anthropic.messages', 'openai.images', 'openai.embeddings', 'gemini.embed'])
+    expect(row(w, 'openai.images').get('[data-testid="protocol-domain"]').text()).toBe(tt('protocols.domains.images'))
+    expect(row(w, 'gemini.embed').get('[data-testid="protocol-outbound-none"]').text()).toBe(tt('protocols.state.notProvided'))
+    expect(row(w, 'openai.embeddings').find('[data-testid="protocol-outbound-none"]').exists()).toBe(false)
+    const select = w.findAllComponents({ name: 'SSelect' }).find((c) => c.attributes('data-testid') === 'protocols-domain')!
+    expect((select.props('options') as Array<{ value: string }>).map((o) => o.value)).toEqual(['chat', 'images', 'embeddings'])
+    select.vm.$emit('update:modelValue', 'embeddings')
+    await flushPromises()
+    expect(rowIds(w)).toEqual(['openai.embeddings', 'gemini.embed'])
+    expect(calls('/protocols')).toBe(1)
   })
 
   it('filters by search and by "needs attention" here, without asking the server again', async () => {
@@ -200,12 +223,39 @@ describe('ProtocolsView', () => {
     expect(mocks.get.mock.calls.some((c) => String(c[0]).endsWith('/accounts'))).toBe(false)
   })
 
+  it('splits the conversion matrix by the domain of the client protocols', async () => {
+    const cell = (client: string, upstream: string, domain?: string) => ({ client, upstream, domain, grade: 'fair', inbound_provider: 'core', outbound_provider: 'core' })
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path === '/protocols/matrix')
+        return {
+          protocols: ['openai.chat', 'openai.responses', 'openai.images', 'openai.embeddings', 'gemini.generate', 'gemini.batch_embed', 'gemini.embed'],
+          domains: [{ protocol: 'gemini.embed', domain: 'embeddings' }],
+          cells: [cell('openai.embeddings', 'gemini.batch_embed', 'embeddings'), cell('openai.chat', 'gemini.generate', 'chat'), cell('openai.images', 'gemini.generate', 'images'), cell('openai.images', 'openai.responses', 'images'), cell('gemini.embed', 'openai.embeddings')]
+        }
+      if (path === '/protocols') return { protocols: [chat()] }
+      return { items: [] }
+    })
+    const w = await render()
+    w.findComponent({ name: 'SSegmented' }).vm.$emit('update:modelValue', 'matrix')
+    await flushPromises()
+    const sections = w.findAll('[data-testid="conversion-matrix"] section[data-domain]')
+    expect(sections.map((s) => s.attributes('data-domain'))).toEqual(['chat', 'images', 'embeddings'])
+    expect(w.findAll('[data-testid="matrix-domain"]').map((h) => h.text())).toEqual(['chat', 'images', 'embeddings'].map((d) => tt(`protocols.domains.${d}`)))
+    // Each table has the upstreams of its own clients only.
+    expect(sections[1].findAll('thead th').length).toBe(3)
+    expect(sections[1].find('[data-testid="matrix-openai.images-openai.responses"]').exists()).toBe(true)
+    expect(sections[2].findAll('tbody tr').length).toBe(2)
+    expect(sections[2].find('[data-testid="matrix-gemini.embed-openai.embeddings"] [data-testid="conversion-grade"]').exists()).toBe(true)
+  })
+
   it('shows the conversion matrix, read only', async () => {
     const w = await render()
     w.findComponent({ name: 'SSegmented' }).vm.$emit('update:modelValue', 'matrix')
     await flushPromises()
     expect(mocks.get).toHaveBeenCalledWith('/protocols/matrix')
     expect(w.get('[data-testid="matrix-openai.chat-openai.responses"]').find('[data-testid="conversion-grade"]').exists()).toBe(true)
+    // One domain: no titles.
+    expect(w.find('[data-testid="matrix-domain"]').exists()).toBe(false)
     expect(w.find('tr[data-protocol]').exists()).toBe(false)
   })
 

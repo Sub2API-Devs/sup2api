@@ -99,6 +99,11 @@ func TestAnswerAndConverterRules(t *testing.T) {
 			at.SuggestedProtocols = []string{"openai.chat", "openai.chat", "openai.responses", "openai.responses_ws", "anthropic.count_tokens", "Not A Protocol"}
 		}, errs: []string{at0 + ".suggestedProtocols[1] suggested_protocol", at0 + ".suggestedProtocols[2] suggested_protocol", at0 + ".suggestedProtocols[3] suggested_protocol",
 			at0 + ".suggestedProtocols[4] suggested_protocol", at0 + ".suggestedProtocols[5] suggested_protocol"}},
+		{name: "suggested WebSocket protocol", change: func(m *M, at *AT, ap *AP) {
+			// Its turns reach a type without the WebSocket endpoint over HTTP.
+			ap.Endpoints = []string{"responses"}
+			at.SuggestedProtocols = []string{"openai.responses_ws"}
+		}},
 		{name: "suggested protocol of another plugin", change: func(m *M, at *AT, ap *AP) { at.SuggestedProtocols = []string{"acme.chat"} },
 			warns: []string{at0 + ".suggestedProtocols[0] suggested_unserved"}},
 		{name: "suggested protocol of a plugin not installed, offline", tooling: true,
@@ -135,6 +140,10 @@ func TestAnswerAndConverterRules(t *testing.T) {
 			"converters[3].protocol converter_protocol", "converters[3].grade converter_grade",
 			"converters[3].signatureFamilies[1] converter_signature_families", "converters[3].signatureFamilies[2] converter_signature_families"},
 			warns: []string{"converters[2].protocol converter_duplicate"}},
+		{name: "converters of token counting protocols", change: func(m *M, at *AT, ap *AP) {
+			m.Capabilities = append(m.Capabilities, converts)
+			m.Converters = []manifest.Converter{{Protocol: "anthropic.count_tokens", Inbound: true, Outbound: true}, {Protocol: "gemini.count_tokens", Outbound: true}}
+		}, warns: []string{"converters[0].protocol converter_duplicate", "converters[1].protocol converter_duplicate"}},
 		{name: "converter of a plugin not installed, offline", tooling: true, change: func(m *M, at *AT, ap *AP) {
 			m.Capabilities = append(m.Capabilities, converts)
 			m.Converters = []manifest.Converter{{Protocol: "later.chat", Inbound: true}}
