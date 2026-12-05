@@ -681,7 +681,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.2.0", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.0", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()

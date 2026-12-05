@@ -99,7 +99,7 @@ plugins() {
     pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest")
     "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-$p.log"
   done
-  # R2 alone bundles a newer dynweight (the 0.8.1-test overlay, which adds a
+  # R2 alone bundles a newer dynweight (the 0.9.1-test overlay, which adds a
   # migration), so updating the core must update it.
   mkdir -p "$checks/builtin-next"
   "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" --platforms "$platforms" >> "$out/plugin-build-dynweight.log"
@@ -116,9 +116,9 @@ plugins() {
 realcore() {
   set -e
   checks=/src/checks
-  # Both versions must satisfy the bundled plugins' hostCompat (>=0.2.0
-  # <0.3.0), or the cores refuse them.
-  CGO_ENABLED=0 go build -ldflags '-X main.Version=0.2.900' -o "$checks/core-r1" ./server/cmd/sub2api
+  # Both versions must satisfy the bundled plugins' hostCompat (>=0.3.0
+  # <0.4.0), or the cores refuse them.
+  CGO_ENABLED=0 go build -ldflags '-X main.Version=0.3.900' -o "$checks/core-r1" ./server/cmd/sub2api
   # R2 is built from a separate copy with one test-only SQL migration. It is
   # never added to the application's migration inventory.
   target="$checks/target-next"
@@ -130,7 +130,7 @@ CREATE TABLE managed_upgrade_probe (id integer PRIMARY KEY, migrated_at timestam
 SELECT pg_sleep(4);
 INSERT INTO managed_upgrade_probe(id) VALUES (1);
 SQL
-  (cd "$target" && CGO_ENABLED=0 go build -ldflags '-X main.Version=0.2.901' -o "$checks/core-r2" ./server/cmd/sub2api)
+  (cd "$target" && CGO_ENABLED=0 go build -ldflags '-X main.Version=0.3.901' -o "$checks/core-r2" ./server/cmd/sub2api)
   "$checks/core-r1" schema-contract > "$out/schema-r1.txt"
   "$checks/core-r2" schema-contract > "$out/schema-r2.txt"
   sha256sum "$checks/core-r1" "$checks/core-r2" "$checks"/builtin/*.s2plugin "$checks"/upload/*.s2plugin "$checks"/market/*.s2plugin > "$out/artifact-digests.txt"

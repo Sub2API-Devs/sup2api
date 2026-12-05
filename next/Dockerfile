@@ -2,7 +2,7 @@
 # =============================================================================
 # sub2api-next image. Build context: next/
 #
-#   docker build -f next/Dockerfile next/ --build-arg VERSION=0.2.0
+#   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.0
 #
 # Stages:
 #   codex-cli, grok-cli - build the Rust CLI transport helpers bundled into
@@ -78,7 +78,7 @@ RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
 FROM ${GO_IMAGE} AS build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=0.2.0-dev
+ARG VERSION=0.3.0-dev
 ARG GOPROXY=
 ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
@@ -96,7 +96,7 @@ RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.2.0-dev
+ARG VERSION=0.3.0-dev
 LABEL org.opencontainers.image.title="sub2api-next" \
       org.opencontainers.image.version="${VERSION}"
 
