@@ -16,10 +16,17 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
   const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, listed.value, opened.value)
   const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
 
-  /** The conversions into a native protocol: those whose upstream protocol is one of its ids. */
-  const sourcesOf = (native: ProtocolColumn) => columns.value.cross.filter(c => !!c.target && native.ids.includes(c.target))
+  const targetOf = (c: ProtocolColumn) => columns.value.own.find(n => !!c.target && n.ids.includes(c.target))
+  /** A conversion carrying something else than its upstream protocol (images through Responses): the account gains a capability. */
+  const extends_ = (c: ProtocolColumn) => { const n = targetOf(c); return !!n && !!c.domain && !!n.domain && c.domain !== n.domain }
+  /** Everything converted into a native protocol. */
+  const into = (native: ProtocolColumn) => columns.value.cross.filter(c => targetOf(c) === native)
+  /** The conversions listed under a native protocol: those of its own kind. */
+  const sourcesOf = (native: ProtocolColumn) => into(native).filter(c => !extends_(c))
+  /** Capabilities served through a native protocol, listed beside the native ones. */
+  const capabilities = computed(() => columns.value.cross.filter(extends_))
   /** Conversions whose upstream protocol is no native protocol of the type. */
-  const orphans = computed(() => columns.value.cross.filter(c => !columns.value.own.some(n => !!c.target && n.ids.includes(c.target))))
+  const orphans = computed(() => columns.value.cross.filter(c => !targetOf(c)))
 
   function commit(next: ScopeState) {
     editor.setOwn(next.protocols)
@@ -30,7 +37,7 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
 
   /** Sets a scope; going to "chosen models", the models served so far stay chosen; closing a native protocol closes what converts into it. */
   function setScope(c: ProtocolColumn, scope: Scope) {
-    if (scope === 'off' && c.via === 'native') sourcesOf(c).forEach(x => scopeOf(x) !== 'off' && setScope(x, 'off'))
+    if (scope === 'off' && c.via === 'native') into(c).forEach(x => scopeOf(x) !== 'off' && setScope(x, 'off'))
     const keep = served(c)
     const next = new Set(opened.value)
     if (scope === 'some') next.add(c.key)
@@ -40,7 +47,7 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     if (scope === 'some') setModels(c, keep)
   }
 
-  return { listed, scopeOf, served, sourcesOf, orphans, setScope, setModels }
+  return { listed, scopeOf, served, targetOf, sourcesOf, capabilities, orphans, setScope, setModels }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

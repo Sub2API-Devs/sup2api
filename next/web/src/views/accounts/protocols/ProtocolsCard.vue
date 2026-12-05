@@ -58,6 +58,9 @@ const serverLines = computed(() => {
             <ProtocolRow v-for="c in scope.sourcesOf(n)" :key="c.key" nested :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled || scope.scopeOf(n) === 'off'" />
           </ul>
         </li>
+        <li v-for="c in scope.capabilities.value" :key="c.key" class="py-1" :data-capability="c.key">
+          <ul><ProtocolRow :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled || scope.scopeOf(scope.targetOf(c)!) === 'off'" /></ul>
+        </li>
         <ProtocolRow v-for="c in scope.orphans.value" :key="c.key" :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
       </ul>
       <SAlert v-if="unknownOwn.length" tone="warning" dense data-testid="protocols-unknown">

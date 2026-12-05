@@ -70,6 +70,8 @@ type DeclaredProtocol struct {
 	Protocol   string `json:"protocol"`
 	EndpointID string `json:"endpoint_id"`
 	Answer     string `json:"answer"`
+	// Domain is what the protocol carries (core.ProtocolDomain).
+	Domain string `json:"domain"`
 }
 
 // declaredProtocols lists the protocols type b declares on the platforms
@@ -84,7 +86,7 @@ func declaredProtocols(g core.Generation, b core.AccountTypeBinding) []DeclaredP
 		}
 		for _, ep := range pb.Platform.Endpoints {
 			if ap.SupportsEndpoint(ep.ID) {
-				out = append(out, DeclaredProtocol{Protocol: ep.Protocol, EndpointID: ep.ID, Answer: ap.AnswerOf(ep.ID)})
+				out = append(out, DeclaredProtocol{Protocol: ep.Protocol, EndpointID: ep.ID, Answer: ap.AnswerOf(ep.ID), Domain: core.ProtocolDomain(ep.Protocol, ep)})
 			}
 		}
 	}
