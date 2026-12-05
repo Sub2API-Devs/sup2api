@@ -385,3 +385,113 @@ func TestDefectD28StreamErrorWords(t *testing.T) {
 		t.Errorf("anthropic client:\n%s", out)
 	}
 }
+
+// d23Stream converts a streamed upstream reply for an Anthropic client
+// through the built-in sides, the writer given estimate, and returns the
+// message_start and message_delta usages the client reads.
+func d23Stream(t *testing.T, upstream, sse string, estimate func() int64) (start, final gjson.Result) {
+	t.Helper()
+	up, ok := Builtin(upstream)
+	if !ok {
+		t.Fatalf("no protocol %s", upstream)
+	}
+	client, _ := Builtin(pAnthropic)
+	req, _, err := client.Inbound.Parse(t.Context(), ParseInput{Body: []byte(defAnthropicReq)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := up.Outbound.Build(t.Context(), req, BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := up.Outbound.NewReader(ReadOpen{Ctx: t.Context(), Stream: true, Built: built})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := client.Inbound.NewWriter(WriteOpen{Ctx: t.Context(), Stream: true, Request: req, InputEstimate: estimate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	ds, err := r.Feed([]byte(sse))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := w.Write(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, b...)
+	if ds, err = r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = w.Write(ds); err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, b...)
+	if b, err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, b...)
+	for _, line := range strings.Split(string(out), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		switch e := gjson.Parse(data); e.Get("type").String() {
+		case "message_start":
+			start = e.Get("message.usage")
+		case "message_delta":
+			final = e.Get("usage")
+		}
+	}
+	if !start.Exists() || !final.Exists() {
+		t.Fatalf("no message_start or message_delta usage:\n%s", out)
+	}
+	return start, final
+}
+
+// D23: a chat or Gemini upstream tells its usage only at the end of the
+// stream, so an Anthropic client's message_start had input_tokens 0. It
+// now has the estimate the writer is given; message_delta keeps the
+// upstream's final usage, and a usage the upstream told before the first
+// event wins over the estimate.
+func TestDefectD23MessageStartEstimate(t *testing.T) {
+	chatSSE := "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n" +
+		"data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":2}}\n\n" +
+		"data: [DONE]\n\n"
+	geminiLate := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}\n\n" +
+		"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":2}}\n\n"
+	geminiEarly := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":1}}\n\n" +
+		"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":2}}\n\n"
+	calls := 0
+	estimate := func() int64 { calls++; return 7 }
+	for _, c := range []struct {
+		name, upstream, sse string
+		estimate            func() int64
+		start               int64
+	}{
+		{"chat, no estimate", pChat, chatSSE, nil, 0},
+		{"chat", pChat, chatSSE, estimate, 7},
+		{"chat, estimate failed", pChat, chatSSE, func() int64 { return 0 }, 0},
+		{"gemini, usage at the end", "gemini.stream_generate", geminiLate, estimate, 7},
+		{"gemini, usage from the start", "gemini.stream_generate", geminiEarly, func() int64 { t.Error("estimated a known usage"); return 7 }, 11},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start, final := d23Stream(t, c.upstream, c.sse, c.estimate)
+			if got := start.Get("input_tokens").Int(); got != c.start {
+				t.Errorf("message_start input_tokens %d, want %d: %s", got, c.start, start.Raw)
+			}
+			if got := final.Get("input_tokens").Int(); got != 11 {
+				t.Errorf("message_delta input_tokens %d, want the upstream's 11: %s", got, final.Raw)
+			}
+			if got := final.Get("output_tokens").Int(); got != 2 {
+				t.Errorf("message_delta output_tokens %d, want 2: %s", got, final.Raw)
+			}
+		})
+	}
+	if calls != 2 {
+		t.Errorf("estimate called %d times, want once per stream (2)", calls)
+	}
+}

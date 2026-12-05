@@ -144,6 +144,13 @@ type WriteOpen struct {
 	// Signature carries the reply's signatures through the client
 	// (SignatureCodec); nil carries none.
 	Signature SignatureCodec
+	// InputEstimate estimates the input tokens of Request, for a stream
+	// whose protocol states them in its opening event before the upstream
+	// has told its usage (Anthropic's message_start, D23). It is called at
+	// most once, only then; nil or a result of 0 or less leaves 0. The
+	// estimate is shown to the client only: the final usage of the reply
+	// (message_delta) is the upstream's, and what the gateway bills.
+	InputEstimate func() int64
 }
 
 // Reader turns the bytes of an upstream reply into IR events (Delta). It
