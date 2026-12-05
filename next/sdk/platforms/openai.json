@@ -271,7 +271,7 @@
       "id": "images_edits",
       "method": "POST",
       "path": "/v1/images/edits",
-      "protocol": "openai.images_edit",
+      "protocol": "openai.images",
       "kind": "proxy",
       "test": "never",
       "auth": {

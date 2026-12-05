@@ -39,7 +39,8 @@
       "id": "stream_generate_content",
       "method": "POST",
       "path": "/v1beta/models/:model:streamGenerateContent",
-      "protocol": "gemini.stream_generate",
+      "protocol": "gemini.generate",
+      "formOf": "generate_content",
       "kind": "proxy",
       "auth": {
         "headers": [
@@ -196,7 +197,8 @@
       "id": "stream_generate_content_v1",
       "method": "POST",
       "path": "/v1/models/:model:streamGenerateContent",
-      "protocol": "gemini.stream_generate",
+      "protocol": "gemini.generate",
+      "formOf": "generate_content_v1",
       "kind": "proxy",
       "auth": {
         "headers": [

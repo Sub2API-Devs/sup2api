@@ -76,6 +76,7 @@ type HostServiceClient interface {
 	//     a failed one. Only for executions whose
 	//     ExecuteRequest sets extract_usage or task_submission; otherwise
 	//     FAILED_PRECONDITION.
+	//
 	// A request the host refuses is INVALID_ARGUMENT and counts as not relayed.
 	RelayUpstream(ctx context.Context, in *RelayUpstreamRequest, opts ...grpc.CallOption) (*RelayUpstreamResponse, error)
 	// log (always granted)
@@ -693,6 +694,7 @@ type HostServiceServer interface {
 	//     a failed one. Only for executions whose
 	//     ExecuteRequest sets extract_usage or task_submission; otherwise
 	//     FAILED_PRECONDITION.
+	//
 	// A request the host refuses is INVALID_ARGUMENT and counts as not relayed.
 	RelayUpstream(context.Context, *RelayUpstreamRequest) (*RelayUpstreamResponse, error)
 	// log (always granted)

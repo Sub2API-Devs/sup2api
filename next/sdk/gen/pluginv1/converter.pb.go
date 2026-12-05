@@ -397,6 +397,7 @@ type ReadResponseIn struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
+	//
 	//	*ReadResponseIn_Open
 	//	*ReadResponseIn_Data
 	//	*ReadResponseIn_End
@@ -610,6 +611,7 @@ type ReadResponseOut struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
+	//
 	//	*ReadResponseOut_Events
 	//	*ReadResponseOut_Done
 	//	*ReadResponseOut_Ack
@@ -704,6 +706,7 @@ type WriteResponseIn struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
+	//
 	//	*WriteResponseIn_Open
 	//	*WriteResponseIn_Events
 	Kind isWriteResponseIn_Kind `protobuf_oneof:"kind"`
@@ -861,6 +864,7 @@ type WriteResponseOut struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
+	//
 	//	*WriteResponseOut_Head
 	//	*WriteResponseOut_Data
 	//	*WriteResponseOut_Done

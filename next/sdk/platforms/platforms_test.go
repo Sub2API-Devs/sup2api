@@ -97,8 +97,8 @@ func TestBuiltinEndpointsDoNotConflict(t *testing.T) {
 func TestProtocols(t *testing.T) {
 	want := map[string][]string{
 		"anthropic": {"anthropic.messages", "anthropic.count_tokens"},
-		"openai":    {"openai.chat", "openai.responses", "openai.responses_ws", "openai.embeddings", "openai.images", "openai.images_edit"},
-		"gemini":    {"gemini.generate", "gemini.stream_generate", "gemini.count_tokens", "gemini.embed", "gemini.batch_embed"},
+		"openai":    {"openai.chat", "openai.responses", "openai.responses_ws", "openai.embeddings", "openai.images"},
+		"gemini":    {"gemini.generate", "gemini.count_tokens", "gemini.embed", "gemini.batch_embed"},
 	}
 	for _, p := range Builtin() {
 		if got := p.Protocols(); !slices.Equal(got, want[p.ID]) {
@@ -107,14 +107,14 @@ func TestProtocols(t *testing.T) {
 	}
 }
 
-// Only the image endpoints restrict the account test: a generation costs an
+// Only the two image endpoints restrict the account test: a generation costs an
 // image (explicit), an edit needs an input image (never).
 func TestEndpointTests(t *testing.T) {
-	want := map[string]string{"openai.images": manifest.EndpointTestExplicit, "openai.images_edit": manifest.EndpointTestNever}
+	want := map[string]string{"images_generations": manifest.EndpointTestExplicit, "images_edits": manifest.EndpointTestNever}
 	for _, p := range Builtin() {
 		for _, e := range p.Endpoints {
-			if e.Test != want[e.Protocol] {
-				t.Errorf("%s: test %q, want %q", e.Protocol, e.Test, want[e.Protocol])
+			if e.Test != want[e.ID] {
+				t.Errorf("%s: test %q, want %q", e.ID, e.Test, want[e.ID])
 			}
 		}
 	}
@@ -201,5 +201,30 @@ func TestGeminiImageTokenRules(t *testing.T) {
 	}
 	if gen != 4 {
 		t.Fatalf("%d generation endpoints, want 4 (v1beta and v1)", gen)
+	}
+}
+
+// The Gemini stream endpoints are the other form of the generate endpoint of
+// their version (CONTRACTS §156), and every formOf is valid.
+func TestFormOf(t *testing.T) {
+	want := map[string]string{"stream_generate_content": "generate_content", "stream_generate_content_v1": "generate_content_v1"}
+	for _, p := range Builtin() {
+		for _, e := range p.Endpoints {
+			if e.FormOf != want[e.ID] || p.FormOfProblem(e) != "" {
+				t.Errorf("%s: formOf %q (%s), want %q", e.ID, e.FormOf, p.FormOfProblem(e), want[e.ID])
+			}
+			if o, ok := p.FormPartner(e); ok != (want[e.ID] != "" || slices.Contains([]string{"generate_content", "generate_content_v1"}, e.ID)) || (ok && o.Protocol != e.Protocol) {
+				t.Errorf("%s: form partner %q, %v", e.ID, o.ID, ok)
+			}
+		}
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	if e, ok := Endpoint(manifest.PlatformGemini, "stream_generate_content_v1"); !ok || e.Path != "/v1/models/:model:streamGenerateContent" {
+		t.Fatalf("got %+v %v", e, ok)
+	}
+	if _, ok := Endpoint(manifest.PlatformGemini, "images_edits"); ok {
+		t.Fatal("found an openai endpoint on gemini")
 	}
 }
