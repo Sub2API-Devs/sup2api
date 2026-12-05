@@ -296,11 +296,16 @@ export type ConversionSide = Pick<ConverterProvider, 'provider'> & Partial<Pick<
 /** Who wrote the answer the client got: the upstream's own bytes, or the account type's plugin. */
 export type AnswerSource = 'passthrough' | 'plugin'
 
+/** Kind of a conversion: "form" is one API in its other stream mode (Gemini generate ↔ stream_generate), lossless and the core's (CONTRACTS §155). */
+export type ConversionKind = 'form'
+
 /** usage_logs.conversion: how the request was converted, what was lost and which account types were refused. */
 export interface ConversionTrace {
   v: number
   /** Absent when no account served (all refused). */
   grade?: ConversionGrade
+  /** "form": the reply only changed stream form within one API, nothing was converted between protocols (CONTRACTS §155). */
+  kind?: ConversionKind
   /** Protocols passed through, client first. */
   hops?: string[]
   /** The converters that read the client's request and wrote the upstream one; absent on rows recorded before them. */
@@ -477,6 +482,8 @@ export interface AccountTypeEndpoint {
   grade: ConversionGrade
   /** Protocols passed through when converted, client first (three for a two-hop composition). */
   via?: string[]
+  /** "form": served as the sibling protocol the type declares, nothing to open (CONTRACTS §155). */
+  kind?: ConversionKind
 }
 
 /** A platform an account type declares support for. */
@@ -603,6 +610,8 @@ export interface AccountServedProtocol {
   outbound_provider?: string
   /** Ticked on the account, but no converter serves it now. */
   stale?: boolean
+  /** "form": served as its sibling, the last hop (CONTRACTS §155). */
+  kind?: ConversionKind
 }
 
 /** Caps of a list of client models on one account; its models share one set of counters, 0 = unlimited (CONTRACTS §68, §71). */
@@ -1620,7 +1629,7 @@ export interface ProtocolMatrix {
   /** The domain of each of protocols, in the same order. */
   domains?: Array<{ protocol: string; domain: string }>
   /** domain: the client protocol's, what the page groups the matrix by. */
-  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string }>
+  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string; kind?: ConversionKind }>
 }
 
 /** An account of GET /protocols/:protocol/accounts: opening the protocol (inbound) or declaring it (outbound). */

@@ -41,7 +41,7 @@
 | openai.chat | 原生 | good（#26 P3b 起经 IR） | fair | fair |
 | openai.responses | good | 原生 | fair | fair |
 | anthropic.messages | fair | fair | 原生 | fair |
-| gemini.generate / stream_generate | fair | fair | fair | 原生（同一 API 的两种流模式，不算转换） |
+| gemini.generate / stream_generate | fair | fair | fair | 原生；只声明其中一个端点的类型由**形式转换**服务另一个（good，无损，不算协议转换，§9.15） |
 | openai.responses_ws | good（经 IR） | good（传输直通，不经 IR，§3.5） | fair（经 IR） | fair（经 IR） |
 
 - 12 个 HTTP 方向都经 IR 直连（§4）。`gemini.* → openai.responses` 的 `json_object` 缺口随 P3b 解除。
@@ -429,6 +429,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
   - 两侧的任务相同（`Unit.Task`：`TaskGenerate` 零值、`TaskEmbed`、`TaskCount`），所以嵌入只配嵌入，计数只配计数，对话协议不会转到嵌入或计数端点；
   - 出站侧提供入站侧需要的全部能力（`Unit.Needs` ⊆ `Unit.Offers`）。能力目前只有 `image_output`（`canon.CapImageOutput`）：生图入站侧需要，Gemini 两个生成协议的出站侧提供，chat、Anthropic、Responses 的出站侧不提供；
   - 二者不是同一个 API（`gemini.generate` ↔ `gemini.stream_generate`、`gemini.embed` ↔ `gemini.batch_embed` 用 `Unit.API` 标成同一个）。
+- 形式转换（2026-12-05，D29，§9.15、CONTRACTS §155）：同一 API 的两种流模式（`core.FormSibling`，目前只有 `gemini.generate` ↔ `gemini.stream_generate`）之间不经 IR，由 `convert/form.go` 的 `formConverter` 服务：请求和回答都原样通过，回答的形式由网关改成客户端的（`formfit.go`）。注册表在客户端协议有入站侧、上游协议两侧都有时登记这一对（`addFormPairs`，网关要用上游协议的两侧改形式）；同一对有过渡转换器时让给它。`gemini.embed` ↔ `gemini.batch_embed` 请求体不同，不是形式兄弟，仍不配对。
 - 插件转换器的任务和能力（`convert/remote.go`）：任务按协议的 `domain` 推断（`embeddings` → embed，`count_tokens` → count，其余和插件平台的协议 → generate），所以插件替换内置的嵌入、计数侧时配对不变；`domain` 是 `images` 的入站侧需要 `image_output`；清单还不能声明能力，插件的出站侧不提供任何能力。**限制**：插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧永远不会成为生图的目标（要支持得在清单 `converters[]` 加能力声明）。
 - 等级：两侧自报等级（夹在 good 与 fair 之间）的较差者；跨平台最好是 fair。`Hops()` 恒为 `[from, to]`。
 - 过渡转换器 `Unit{Legacy: c}`：不经 IR、只服务自己那一对的成对转换器，优先于两侧的组装。2026-12-05 有三个：
@@ -901,6 +902,21 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 | 流式回答的每个 SSE 事件 | 事件 `data` 一条文本消息（直通路径是上游的原事件；经 IR 是 Responses writer 写出的事件）；`[DONE]` 和空事件不发 |
 | 流在终止事件之前结束 | 补一条错误事件 502 `upstream_error` |
 | 错误回答（非 2xx 的 JSON） | 一条错误事件，状态、`type`、`code`、`message` 取自上游 |
+
+### 9.15 Gemini 流式与非流式的形式转换（2026-12-05，D29；`convert/form.go`、`gateway/formfit.go`、CONTRACTS §155）
+
+`gemini.generate` 和 `gemini.stream_generate` 是同一个 API 的两种流模式：请求体相同，回答是同一份回复，一个整块返回、一个分块流式返回，每块形状和整块相同，用量（`usageMetadata`）在最后带用量的那块。只声明其中一个端点的账号类型，经形式转换服务另一个端点的客户端。
+
+| 客户端 | 上游（类型只声明） | 请求 | 回答 |
+|---|---|---|---|
+| `generateContent`（非流式） | `streamGenerateContent`（上游按 `?alt=sse` 回 SSE） | 请求体原样，发到流式端点 | 网关用上游协议的收集器（与 streamOnly 同一个 `replyCollector`，经 IR）收成一份 JSON；`usageMetadata` 换成流里最后一份的原文，按模态分项的图片 token 不丢 |
+| `streamGenerateContent`（`?alt=sse` 或默认的 JSON 数组分帧） | `generateContent` | 请求体原样，发到非流式端点 | 整块 JSON 压成一行，作为流里唯一的一个事件（不经 IR，原样）；数组分帧照旧由转发层把事件改成数组元素 |
+
+- 路由：`addConvertedRoute` 选目标时，形式兄弟的端点不论回答形式都可选（网关会改形式）；路由记 `form`，不算 cross（`crossesTo`）。账号的协议绑定按兄弟协议判断（`judgedProtocol`：路由的上游协议），所以账号开了声明的那个协议就自动服务另一个，关了就一起关；不需要也不能在“额外开放协议”里勾。
+- 加了 `streamOnly` 的流式端点：`gemini.stream_generate` 的端点没有 `streamPath`（流式由路径决定），`rt.streamOnly` 不生效，行为与不加相同——非流式客户端经形式转换到流式端点，回答被收集；流式客户端仍是原生。
+- 用量与计费：按上游端点的规则（gemini 顶层 `usage` 的 json 与 sse 两份规则相同）读改过形式的回答；记录 `stream` 跟客户端，`upstream_protocol` 是上游协议，`conversion` 带 `kind: "form"`、等级 good、两侧提供者都是 `core`（不是第三方），没有丢失；`answer_source` 不受影响。上游回答形式本身不符声明时，`response_mismatch` 按上游原来的形式判断（`answer.upstreamSSE`）。
+- D27 的形式改写也受益：Gemini 上游回错形式时，收集保留原 `usageMetadata`，展开改为单事件原样输出。
+- 测试：`gateway/form_conversion_test.go`（两个方向各跑 SSE、数组分帧与非流式，含图片 token 计费、修前 404、按兄弟协议判断、streamOnly），`convert/form_test.go`，`account/form_protocols_test.go`。
 
 ## 10. 测试
 

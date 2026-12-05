@@ -10511,7 +10511,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 内置协议的任务：`anthropic.count_tokens`、`gemini.count_tokens` 是 count；`openai.embeddings`、`gemini.embed`、`gemini.batch_embed` 是 embed（两个 Gemini 嵌入协议同一个 API）；其余是对话。只有入站侧的：`gemini.embed`、`openai.images`、`openai.images_edit`。
 - **插件转换器**：任务按协议的 `domain`（`core.ProtocolDomain`）推断：`embeddings` → embed、`count_tokens` → count，其余和插件平台的协议 → 对话；所以插件替换内置的嵌入、计数侧时配对不变。`domain` 是 `images` 的入站侧需要 `image_output`。清单还不能声明能力，**插件的出站侧不提供任何能力**：插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧不会成为生图目标。要放开得在清单 `converters[]` 加能力字段（以后的事，加时走插件协议的版本规则）。
 - 过渡单元（`Unit.Legacy`，不经 IR，优先于两侧组装）现有三个：`openai.images → openai.responses`、`openai.images_edit → openai.responses`（§121），`openai.responses_ws → openai.responses`（传输直通，154.3）。直通单元实现 `Lossless()`，`Registry.Conversion` 给它 `Rank = 0`，在同一优先级内排在任何同等级的转换之前。
-- 内置的配对共 34 对（`GET /protocols/matrix` 的格子）：对话 18 对、生图 6 对（到 Responses 的过渡 2 对 + 到 Gemini 4 对）、嵌入 3 对、计数 2 对、`openai.responses_ws` 到 5 个协议；`convert/sides_test.go` `TestBuiltinPairsAreAssembled` 按 `n+2+4+3+2+5` 检查。
+- 内置的配对共 34 对（`GET /protocols/matrix` 的格子）：对话 18 对、生图 6 对（到 Responses 的过渡 2 对 + 到 Gemini 4 对）、嵌入 3 对、计数 2 对、`openai.responses_ws` 到 5 个协议；`convert/sides_test.go` `TestBuiltinPairsAreAssembled` 按 `n+2+4+3+2+5` 检查。（2026-12-05 起另有 Gemini 两个生成协议之间的 2 对形式转换，共 36 对，见 §155。）
 
 ### 154.3 Responses WebSocket 桥（`gateway/websocket_bridge.go`、`convert/responses_ws.go`；行为全文见 CONVERT-MATRIX §3.5）
 
@@ -10601,3 +10601,43 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 账号：`account/protocols_test.go`、`account/selectable_domains_test.go`（Gemini 类型的可勾选列表含嵌入、生图、`responses_ws` 与文本协议并带 `domain`；计数协议、类型声明的协议不可勾选）。
 - 用量：`usagerules` 的筛选求和、`manifest/check/usage_test.go`（`ValidUsagePath` 放行、配额事件与 `usageRequestFields` 拒绝）、`sdk/platforms` 的 Gemini 图片 token。
 - 清单：`manifest/check/answer_test.go`。插件：`plugins/vertex/internal/vertex/upstream_test.go`。控制面：`plugin/api/converters_test.go`、`core/protocol_info_test.go`。web：vitest 与截图（`.project-files/thread26/c1-screens/`）。
+
+## 155. Gemini 生成协议的形式转换：`generate` ↔ `stream_generate`（2026-12-05，讨论串 #25 阶段 7，缺陷 D29；无迁移，可滚动；改契约：`GET /protocols/matrix` 的格子、`GET /account-types` 的 `endpoints[]`、账号 `served_protocols[]`、使用记录 `conversion` 各加可选字段 `kind`；`internal/core` 加 `core.FormSibling`、`Conversion.Form`、`Conversion.Kind()`、`ConversionKindForm`、`ConversionTrace.Kind`；清单检查拒绝把已声明协议的形式兄弟写进 `suggestedProtocols`；插件协议、Host API、IR 不变）
+
+`gemini.generate` 与 `gemini.stream_generate` 是同一个 API 的两种流模式（`Unit.API` 相同）：请求体相同，回答是同一份回复，一个整块、一个分块流式。此前二者互不转换，只声明其中一个端点的账号类型，另一个端点的客户端全部 404（D29；现有 gemini、vertex、newapi 类型都两个都声明，没有受影响）。现在由**形式转换**互相服务。行为与测试细节见 CONVERT-MATRIX §9.15。
+
+### 155.1 形式转换是什么（`convert/form.go`、`core.FormSibling`）
+
+- `core.FormSibling(p)` 给出同一 API 另一种流模式的协议，目前只有 `gemini.generate` ↔ `gemini.stream_generate`；`gemini.embed` ↔ `gemini.batch_embed` 请求体不同，不是兄弟，仍不配对。
+- 注册表（`Registry.addFormPairs`）在客户端协议有入站侧、上游协议两侧都有时登记这一对的 `formConverter`；同一对有过渡单元时让给它。`formConverter` 不经 IR：请求原样（只检查是 JSON 对象），回答原样（`Response`、`NewStream` 都是直通），没有损失（`Losses` 空），实现 `Lossless()`，所以 `Rank = 0`，等级 good。
+- `Registry.Conversion` 给它 `Form = true`；`ProvidersOf` 报两侧都是 `core`、`Legacy = false`（不是过渡转换器，也不是第三方转换）。两侧的插件替换不影响它，但网关改形式时用的是上游协议生效的两侧（155.2）。
+- **口径（组长 2026-12-05 定）**：形式转换不是协议之间的转换，照 count_tokens 跟随同族生成协议的先例处理——账号开了声明的那个协议就自动服务另一个，不进“额外开放协议”。
+
+### 155.2 网关：选路、判断与改形式（`gateway/routing.go`、`sched_trace.go`、`formfit.go`、`streamonly.go`）
+
+- **选路**：`addConvertedRoute` 选目标时，客户端协议的形式兄弟端点不论回答形式都可选（WebSocket 除外）；路由记 `form`。类型声明了客户端协议时照旧原生，不会走形式转换。
+- **不算 cross**：`crossesTo` 对形式转换返回 false；账号协议绑定（`core.ProtocolRules.Serves`）用 `judgedProtocol` 判断——形式路由按上游协议（类型声明的兄弟）判断，`protocols` 限定、`model_protocols` 都按兄弟协议算。`protocol_closed` 的明细写兄弟协议。
+- **改形式**：沿用 D27 的 `fitAnswerForm`（§26.5 末）。
+  - 非流式客户端 → 流式上游：上游协议的 `replyCollector`（与 streamOnly 同一个）收成 JSON。**新增**：对有形式兄弟的协议（`formfit.go` `chunked`），收集结果的 `usageMetadata` 换成流里最后一份的原文，按模态分项的 token（图片单价计费读它，§154.6）、上游自己的计数都不丢。
+  - 流式客户端 → 非流式上游：`expandWhole`。**新增**：对有形式兄弟的协议，整块 JSON 压成一行作为唯一的一个 SSE 事件原样输出，不经 IR；数组分帧客户端照旧由转发层改成数组。其他协议仍经 IR 展开。
+  - 这两条也作用于 D27 的情形（Gemini 上游回了不符请求的形式）。
+- **`streamOnly`**：Gemini 流式端点没有 `request.streamPath`，`typeRoute.streamOnly` 本来就不生效；写了 `streamOnly: ["gemini.stream_generate"]` 的类型与不写相同（测试 `TestFormConversionStreamOnly`）。
+- **上游回答形式检查**：`checkResponseShape` 改按上游原来的形式判断（`answer.reshaped` / `upstreamSSE`），网关自己改过的形式不再被记成 `response_mismatch`；上游真的回了不符声明的形式时照记（D27 的情形现在会记上）。
+
+### 155.3 用量、计费与记录
+
+- 用量照旧按上游端点的规则读改过形式的回答（gemini 顶层 `usage` 的 `json` 与 `sse` 两份映射相同）；`answer_source`、计费路径不变，形式转换不会让账单只读声明协议回答的规则（§153.1）产生例外——读的就是上游协议的回答。
+- 使用记录：`protocol` 是客户端协议，`upstream_protocol` 是上游协议，`stream` 跟客户端；`conversion` 为 `{grade: "good", kind: "form", hops: [客户端, 上游], inbound/outbound: {provider: "core", third_party: false}}`，没有 `lost` / `response_lost`。
+
+### 155.4 控制面与控制台（`account/types.go`、`account/protocols.go`、`plugin/converters/api.go`、web）
+
+- `GET /protocols/matrix` 的格子、`GET /account-types` 的 `endpoints[]`、账号的 `served_protocols[]` 加 `kind`（`"form"`，其他情况不出现）。形式转换的协议**不在** `selectable_protocols` 里；写进 `extra_protocols`、`protocols`、`model_protocols` 都返回 `invalid`（“跟随那个协议提供，不单独列出”），与 count_tokens 一致。账号测试不单独测它（测兄弟协议即可）。
+- **已存的旧值**：账号的 `protocols`、`extra_protocols`、`model_protocols` 里可能有形式转换之前存下的形式兄弟协议（例如类型原来两个 Gemini 生成端点都声明，插件升级后只声明一个）。读的时候不处理、原样返回，它们不影响调度（形式路由按兄弟协议判断）。保存时，请求里的形式兄弟协议**如果已在这个账号原来的绑定里**（三个字段任一），就静默去掉、不报错（`input.dropSavedForm`，测试 `TestSavedFormProtocolsAreDropped`），控制台原样回传旧值不会让保存失败；原来没有、这次新写的才报 `invalid`。没有迁移。
+- 清单检查（`sdk/manifest/check`）：`suggestedProtocols` 写了类型已声明协议的形式兄弟时报 `suggested_protocol`（否则控制台会预勾一个服务端拒绝的协议）。
+- 控制台：转换矩阵、类型端点列表、使用记录的转换详情显示“形式转换”标记（`FormConversionBadge`），类型端点列表不再把它算作“需在账号上勾选”。
+
+### 155.5 测试
+
+- 网关：`gateway/form_conversion_test.go`——只声明一个端点的类型，两个方向各跑非流式、SSE、数组分帧，用量与计费（含图片 token）正确、记录 `kind: form`、没有 `response_mismatch`；修前（不带形式转换的注册表）404；按兄弟协议判断；加 `streamOnly` 的效果。`TestDefectD27AnswerFormFollowsClient` 照旧通过。
+- 注册表：`convert/form_test.go`、`convert/sides_test.go`（`n+2+4+3+2+5+2`）、`convert/golden_coverage_test.go`（形式转换没有 golden，跳过）。
+- 账号：`account/form_protocols_test.go`。清单：`manifest/check/answer_test.go`。web：`ProtocolsView.spec.ts`、`AccountTypeEndpoints.spec.ts`。

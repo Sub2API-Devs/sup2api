@@ -8,6 +8,29 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+- **D23**：经转换发给 Anthropic 客户端的流，`message_start` 的 `usage.input_tokens` 填核心的预估输入 token（原来是 0）；计费仍按最终用量。插件提供的远程转换器和 `answer: "plugin"` 的类型还没有接上预估，照旧是 0。
+- **D29**：Gemini `generateContent` ↔ `streamGenerateContent` 形式转换（CONTRACTS §155）：只声明其中一个端点的账号类型也服务另一个端点的客户端（原来 404），请求原样转发，回答由核心收集成 JSON 或展开成流，用量照读照计费；账号开了声明的协议就自动服务另一个，不进“额外开放协议”。**对外可见的记录变化**：使用记录的 `response_mismatch` 改按上游原来的回答形式判断——网关自己改过形式的回答不再记，上游回了不符声明的形式时（原来被网关改形式后漏记）现在会记上。
+
+## 2026-12-05
+
+### 网关 0.1.141 + 核心 0.2.0：插件协议 3 / Host API 11、统一协议转换 IR 架构（#25）、协议转换全覆盖（#26）（`354bdd67b`；迁移 0127–0131，单向；server 集群两节点停机重新部署；ec2pool 单节点随后停机重新部署）
+
+- **构建**：都在 server 本机，从 develop `354bdd67bba16094c94fd06710813b8c1fb980ae`（PR #21 合并提交，含 PR #20）构建。
+  - 网关：`stage/own-gateway-0.1.141/`，`deploy/gateway/Dockerfile`，`--build-arg VERSION=0.1.141`，镜像 `sha256:23c9e1f1cf985e171700b970b433002d7adfd4f45dbe60e13f2fd04684a35217`，`sub2api-gateway` `d1756782c569b6490f9b127976d4ffb425e55b4c6ccb7a0e395c82617a85d324`。相比 0.1.139：Host API 10 → 11，store 统计插件包引用时认 `artifacts`（插件按平台分包）。镜像包 gzip `6c7c1f5e…0185` 传到 clicodeplus，两台镜像 id 相同。
+  - 核心：`stage/own-0.2.0/`（照 own-0.1.324：`LIVE_SCHEMA` `f8252885…5531`，`SCHEMA` `d226de011586f491b47171b732c08c25321050e13ed522ef53f1c246c973b87f`，最后迁移 `0131_plugin_version_converter_choices.sql`；断言改为 Host API 11、maintenance、`codex-0.4.0`、`grok_build-0.2.0`），176 秒。不设 `PLATFORMS`：纯 Go 插件 linux/amd64 + linux/arm64；Rust 传输桥和核心 bundle 只打 amd64。清单 `3192e1cf5592d14eed2a843543366cc87ab9cabc460d7b79238ea95bbe39971b`（amd64 bundle `be2e6e6e…3749`），strategy maintenance，插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` 与线上一致）。
+  - 内置插件：anthropic **0.5.0**、openai **0.6.0**、gemini **0.5.0**、moderation **0.14.0**、codex **0.4.0**、grok_build **0.2.0**、mailer **0.2.0**、dynweight **0.8.0**、newapi / sub2api / typesafe **0.2.0**（`hostCompat >=0.2.0 <0.3.0`，hostPermissions 与上一版完全相同）。
+- **停机前**：商店插件 azure_openai 0.1.0 停用（商店里还没有协议 3 版本，新核心会拒绝加载）；0130 预检 0 行；没有在途计划；new-api 渠道 392 本来就是停用状态（status=2），这次没有改动。
+- **备份**（停机后、redeploy 前）：`~/sup2api-managed/backups/core-0.2.0-pre/before-0.2.0-20261205T064305Z.dump`，`pg_dump -Fc -Z 6`，357,729,118 字节，0600，83 秒，`pg_restore --list` 886 项，sha256 `741029ca943f866f3e705e69811842d69dc1d2e046c7988341f068917b4d63ef`。
+- **停机重新部署**（UTC 06:42–06:47，北京时间 14:42–14:47）：06:42:51.6 两台同时 `docker compose stop`；备份；两台 `.env` 备份为 `.env.bak-gw139`，并改为 `GATEWAY_IMAGE=sup2api-gateway:0.1.141`；06:44:48 `redeploy -manifest https://releases/sup2api/3192e1cf….json`（revision 607→608）；06:44:52 sup2api-1 以 `serve -bootstrap` 启动，迁移 0127–0131 于 06:44:54 应用，06:45:15.6 就绪；06:45:27.7 启动 sup2api-ccp，06:45:56.6 就绪；06:46:31.9 去掉 override 重建 sup2api-1，06:46:39.7 就绪。**停服**：api.prophey.ai 与 sup2api-1 本机 `/readyz` 从 06:42:52.6 到 06:45:16.6，约 144 秒，其中备份 84 秒。
+- **核验**：两节点核心 0.2.0、网关 0.1.141；8 个启用插件 active、restarts 0；`schema_migrations` 131 条；两节点日志 ERROR 0，没有 `manifest validation failed`。临时密钥（分组 9，claude-haiku-5-5，已删）：`/v1/messages` 非流式和流式都是 200、billed（anthropic@0.5.0）；`/v1/chat/completions`、`/v1/responses` 在账号未勾选额外协议时回 404（预期）。临时给账号 127 勾选 `openai.chat`、`openai.responses`、`gemini.generate`、`gemini.stream_generate`（测完恢复）后，chat、responses、Gemini generateContent / streamGenerateContent 的非流式和流式都转到 Anthropic 账号，结果 200、billed；公网入口和 sup2api-1 直连各测一轮。key 141（分组 19，原生 Gemini）升级前 24 小时成功率 88.93%（失败为上游 400/502），升级后 6/6；key 118 升级前后都是 0 流量。
+- **升级须知**：
+  - 0.2.0 起跨平台协议转换由账号的“额外开放协议”（`extra_protocols`）决定，未勾选的账号不做转换，客户端收到 404。迁移 0130 把 codex / azure_deployment 原来的 adapted 协议搬了过来（server 上没有这类账号）。
+  - 插件协议 2 的包（例如商店插件 azure_openai 0.1.0）不能在 0.2.0 上加载，要等商店发布协议 3 的版本再装回。
+- **回退**：0127–0131 单向，内置插件也已升级，不能用反向计划回退，也不能只换回网关。首选修复前进。必须回到 0.1.324 时：两台 stop → 用上面的备份整库恢复（丢失之后的使用记录）→ `.env` 换回 `.env.bak-gw139` → `redeploy -digest 364abe1b4daaa6a9631d8c801db0771734f2456f2be454fcf1d290a0ac53f2d9` → 主节点 `serve -bootstrap` → ccp。
+- **ec2pool**（随后，UTC 07:18，北京时间 15:18）：升级到网关 0.1.141 + 核心 0.2.0，同一提交 `354bdd67b`，revision 44 → 45，迁移 0128–0131 已执行（共 131 条）。primary-first 计划因插件 hostCompat 被拦，照 server 停机重新部署：停服 45.5 秒（07:18:16.9–07:19:02.4 UTC），去掉 override 重建时又中断 4.7 秒，停机打断的在途请求记为 499。备份 `/opt/sup2api-gw/backups/sup2api-pre-0.2.0-20261205T071822Z.dump`（83,312,180 字节，sha256 `f5acce57c58d1af73e4449198e1e4153c6010cee01f76f5774285a369840de90`）。6 个启用插件 active、restarts 0，日志 ERROR 0；74 个 codex 账号已由 0130 勾上 `openai.chat`、`openai.images`、`openai.images_edit`，没有 `anthropic.messages`，所以 `/v1/messages` 回 404（升级前也从未成功）。升级前后 15 分钟成功率 99.36% → 99.89%。回退用这个备份整库恢复、`.env.bak-gw140`、`redeploy -digest a18d1d3535e65adaef61ad2513b1b548de0b03c876c64d86e14ce46fb4dfde19`。记录：`.project-files/thread25/deploy-ec2pool-0.2.0.md`，现场文件在 ec2pool `/opt/sup2api-gw/rel020/`。
+
+本次发布包含的改动：
+
 #### 协议转换全覆盖（讨论串 #26；CONVERT-MATRIX §0.1，CONTRACTS §154）
 
 内置平台的 13 个协议之间，凡是有意义的转换都做了。覆盖矩阵、等级和“不做 / 不适用”的理由见 CONVERT-MATRIX §0.1。下面各条按块列出；都无迁移，核心可滚动。

@@ -223,6 +223,10 @@ func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
 			tp.protocols = append(tp.protocols, sp.Protocol)
 			continue
 		}
+		if sp.Kind == core.ConversionKindForm {
+			// Served as its sibling, which the test covers.
+			continue
+		}
 		// A converted protocol of a platform the type declares is the
 		// plugin's to test too: it builds the test of a protocol itself,
 		// the test does not go through the conversion.
