@@ -7,7 +7,7 @@
 // model are what a model without a rule gets, and REST is only written when
 // an own protocol is open for chosen models (the account must open it, and
 // the other models must not get it).
-import { allColumns, columnState, defaultProtocols, REST, sameProtocols, toggleCell, toggleColumn, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { columnState, defaultProtocols, REST, sameProtocols, toggleCell, toggleColumn, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 
 export type Scope = 'off' | 'some' | 'all'
 
@@ -34,8 +34,6 @@ export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn,
   return Object.entries(s.rules).some(([m, ids]) => m !== REST && holds(ids, c)) ? 'some' : 'off'
 }
 
-/** The columns the model matrix shows: every protocol not closed, own ones first. */
-export const shownColumns = (cols: ProtocolColumns, s: ScopeState, opened: ReadonlySet<string>) => allColumns(cols).filter(c => scopeOf(cols, s, c, opened) !== 'off')
 
 /** `protocols` with an own column opened or closed; all own ones open is saved as null. */
 function ownWith(cols: ProtocolColumns, protocols: string[] | null, c: ProtocolColumn, open: boolean): string[] | null {
@@ -68,12 +66,19 @@ export function withScope(cols: ProtocolColumns, s: ScopeState, c: ProtocolColum
   return pruned(cols, withRest(cols, next, scope === 'all' ? withCol(base, c) : without(base, c)))
 }
 
-/** How many of the models are served on the column. */
-export function servedCount(models: readonly string[], s: ScopeState, base: readonly string[], c: ProtocolColumn): number {
-  return models.filter(m => holds(s.rules[m] ?? base, c)).length
-}
-
 /** The rules with a model's cell switched; a rule back at what the other models get is dropped. */
 export function withCell(cols: ProtocolColumns, s: ScopeState, model: string, c: ProtocolColumn): ScopeState {
   return pruned(cols, { ...s, rules: toggleCell(s.rules, model, c, baseProtocols(cols, s)) })
+}
+
+/** The models with a rule serving the column (REST aside). */
+export function modelsServed(s: ScopeState, c: ProtocolColumn): string[] {
+  return Object.entries(s.rules).filter(([m, ids]) => m !== REST && holds(ids, c)).map(([m]) => m)
+}
+
+/** The rules with exactly these models served on a column open for chosen models. */
+export function withServedModels(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, models: readonly string[]): ScopeState {
+  const has = modelsServed(s, c)
+  const flips = [...has.filter(m => !models.includes(m)), ...models.filter(m => !has.includes(m))]
+  return flips.reduce((next, m) => withCell(cols, next, m, c), s)
 }

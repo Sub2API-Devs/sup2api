@@ -1,21 +1,20 @@
-// The merged protocol card's state over the protocol editor (prototype): the
-// scope of each protocol, the columns of the model matrix, and the edits,
-// written back into the editor's three fields.
+// The protocol card's state over the protocol editor (prototype): the scope
+// of each protocol and the models a conversion is open for, written back
+// into the editor's three fields.
 import { computed, ref } from 'vue'
-import { withoutModels, type ProtocolColumn } from './protocolBinding'
-import { baseProtocols, scopeOf as scopeIn, servedCount, shownColumns, withCell, withScope, type Scope, type ScopeState } from './protocolScope'
+import type { ProtocolColumn } from './protocolBinding'
+import { modelsServed, scopeOf as scopeIn, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
 import type { ProtocolEditor } from './useProtocolEdit'
 
-export function useProtocolScope(editor: ProtocolEditor, models: () => readonly string[]) {
+export function useProtocolScope(editor: ProtocolEditor) {
   const { columns, protocols, extra, rules } = editor
-  /** Conversions set to "chosen models" that no model uses yet: kept open while the form is. */
+  /** Conversions set to "chosen models" that no model uses yet: kept while the form is open. */
   const opened = ref(new Set<string>())
   const state = (): ScopeState => ({ protocols: protocols.value, extra: extra.value, rules: rules.value })
-  const base = computed(() => baseProtocols(columns.value, state()))
-  const shown = computed(() => shownColumns(columns.value, state(), opened.value))
-
   const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, opened.value)
-  const served = (c: ProtocolColumn) => servedCount(models(), state(), base.value, c)
+  /** The conversions open, in the server's order, and those that can still be added. */
+  const conversions = computed(() => columns.value.cross.filter(c => scopeOf(c) !== 'off'))
+  const addable = computed(() => columns.value.cross.filter(c => scopeOf(c) === 'off'))
 
   function commit(next: ScopeState) {
     editor.setOwn(next.protocols)
@@ -29,10 +28,10 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     opened.value = keep
     commit(withScope(columns.value, state(), c, scope))
   }
-  const toggle = (model: string, c: ProtocolColumn) => commit(withCell(columns.value, state(), model, c))
-  const reset = (list: readonly string[]) => (rules.value = withoutModels(rules.value, list))
+  const models = (c: ProtocolColumn) => modelsServed(state(), c)
+  const setModels = (c: ProtocolColumn, list: readonly string[]) => commit(withServedModels(columns.value, state(), c, list))
 
-  return { base, shown, scopeOf, served, setScope, toggle, reset }
+  return { scopeOf, conversions, addable, setScope, models, setModels }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

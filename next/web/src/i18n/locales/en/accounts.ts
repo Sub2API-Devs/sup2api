@@ -197,19 +197,14 @@ export default {
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     scope: {
-      title: 'Protocol binding and conversion', subtitle: 'Choose the protocols the account takes and for which models; fine-tune per model below',
-      open: 'Open protocols', bind: 'Protocol binding (native)', convert: 'Protocol conversion',
-      bindHint: 'Supported by the account type', convertHint: 'Client protocol → upstream protocol',
-      all: 'All models', some: 'Chosen models', someN: 'Chosen models · {n}',
-      native: 'Native', converter: 'Converter: ',
-      perModel: 'Per model', perModelHint: 'Only open protocols are listed. Light = follows the settings above, dark = set for the model',
-      fold: 'Fold', unfold: 'Show {n} more models',
-      follows: 'Follows', reset: 'Reset', resetAll: 'Reset all',
-      search: 'Search models', onlyExplicit: 'Only models set apart ({n})',
-      noModels: 'The account serves any model: every model follows the settings above. Add a model here to set it apart.',
-      addModel: 'Add a model to set apart, press Enter',
-      noneOpen: 'No protocol is open yet.',
-      someEmpty: '{name} is set to chosen models but no model is ticked: saved, it stays closed'
+      title: 'Protocol binding and conversion',
+      bind: 'Native protocols', bindHint: 'All open by default, passed through as they are',
+      convert: 'Protocol conversion', convertHint: 'Requests on another protocol are converted to the upstream one',
+      all: 'All models', some: 'Chosen models', nModels: '{n} models',
+      add: 'Add conversion', remove: 'Remove', enable: 'Turn on', converter: 'Converter: ',
+      empty: 'No conversion: clients reach the account on its native protocols only.',
+      suggest: 'The plugin suggests: {names}',
+      addModel: 'Type a model, press Enter'
     },
     rules: {
       title: 'Protocols per model', subtitle: 'Choose models and the protocols they are served on',
