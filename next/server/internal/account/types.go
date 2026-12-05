@@ -308,7 +308,7 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 // serves it as it is: a WebSocket endpoint only when the type's plugin
 // builds upstream WebSocket requests (platform.websocket.v1). Without it the
 // type is as if it did not declare the endpoint, whose turns reach it over
-// HTTP like any converted protocol (CONVERT-MATRIX §3.3).
+// HTTP like any converted protocol (CONVERT-MATRIX §3.5).
 func servesNatively(b core.AccountTypeBinding, ep manifest.Endpoint) bool {
 	if !ep.WebSocket() {
 		return true
