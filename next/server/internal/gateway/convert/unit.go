@@ -64,7 +64,8 @@ type Unit struct {
 // builtinUnits returns the units of the default registry: the built-in
 // protocols of the SDK (canon.Builtins), and the transition converters of
 // the pairs that do not go through the IR yet, the image pairs
-// (CONTRACTS §121).
+// (CONTRACTS §121), and the Responses WebSocket turns served over HTTP
+// (responsesWSUnits).
 func builtinUnits() []Unit {
 	out := []Unit{
 		{Legacy: newImagesResponses(protocolImages)}, {Legacy: newImagesResponses(protocolImagesEdit)},
@@ -72,5 +73,5 @@ func builtinUnits() []Unit {
 	for _, p := range canon.Builtins() {
 		out = append(out, Unit{Protocol: p.Name, API: p.API, Inbound: p.Inbound, Outbound: p.Outbound, Task: p.Task, Needs: p.Needs, Offers: p.Offers})
 	}
-	return out
+	return append(out, responsesWSUnits()...)
 }
