@@ -1,4 +1,4 @@
-// The protocol card's state over the protocol editor (prototype): the scope
+// The protocol card's state over the protocol editor: the scope
 // of each protocol and the models it serves, written back into the editor's
 // three fields.
 import { computed, ref } from 'vue'
@@ -15,8 +15,6 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
   const listed = computed(() => listedModels(models(), state()))
   const scopeOf = (c: ProtocolColumn): Scope => scopeIn(columns.value, state(), c, listed.value, opened.value)
   const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
-  /** The conversions into a native protocol: those whose upstream protocol is one of its ids. */
-  const sourcesOf = (native: ProtocolColumn) => columns.value.cross.filter(c => !!c.target && native.ids.includes(c.target))
 
   function commit(next: ScopeState) {
     editor.setOwn(next.protocols)
@@ -36,7 +34,7 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     if (scope === 'some') setModels(c, keep)
   }
 
-  return { listed, scopeOf, served, sourcesOf, setScope, setModels }
+  return { listed, scopeOf, served, setScope, setModels }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

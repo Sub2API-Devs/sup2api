@@ -1,0 +1,59 @@
+<script setup lang="ts">
+// One protocol of the protocol card: ticked, the account takes requests on
+// it, passed through when it is native, converted to the upstream protocol
+// otherwise; the button on the right says which models it serves (all by
+// default) and folds out a panel to choose them.
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { SBadge, SButton, SCheckbox, SChip, SSegmented, STagInput } from '@sub2api/ui'
+import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
+import type { ProtocolColumn } from './protocolBinding'
+import { useProtocolLabels } from './protocolLabels'
+import ConversionNotes from './ConversionNotes.vue'
+import type { Scope } from './protocolScope'
+import type { ProtocolScope } from './useProtocolScope'
+
+const props = defineProps<{ column: ProtocolColumn; scope: ProtocolScope; models: string[]; mapping?: Record<string, string>; disabled?: boolean }>()
+const { t } = useI18n()
+const labels = useProtocolLabels()
+const open = ref(false)
+
+const c = computed(() => props.column)
+const current = computed(() => props.scope.scopeOf(c.value))
+const on = computed(() => current.value !== 'off')
+const served = computed(() => props.scope.served(c.value))
+const summary = computed(() => (current.value === 'some' ? t('accounts.protocols.scope.nModels', { n: served.value.length }) : t('accounts.protocols.scope.all')))
+const scopes = computed(() => (['all', 'some'] as Scope[]).map(value => ({ value, label: t(`accounts.protocols.scope.${value}`) })))
+const thirdParty = computed(() => !!(c.value.conversion?.inbound.third_party || c.value.conversion?.outbound.third_party))
+const toggle = (m: string, pick: boolean) => props.scope.setModels(c.value, pick ? [...served.value, m] : served.value.filter(x => x !== m))
+function tick(pick: boolean) {
+  props.scope.setScope(c.value, pick ? 'all' : 'off')
+  if (!pick) open.value = false
+}
+</script>
+
+<template>
+  <li class="px-4 py-2.5" :class="on ? '' : 'bg-surface-2/50'" :data-protocol="c.key">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(c)" class="min-w-[12rem] font-medium" :class="on ? '' : 'text-fg-muted'" @update:model-value="tick" />
+      <span v-if="c.via === 'native'" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.passthrough') }}</span>
+      <template v-else>
+        <span class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.convertTo', { target: labels.targetName(c) }) }}</span>
+        <ConversionGradeBadge :grade="c.grade" size="xs" />
+        <SBadge v-if="c.conversion?.suggested" tone="info" size="xs">{{ t('accounts.protocols.extra.suggested') }}</SBadge>
+        <SBadge v-if="thirdParty" tone="warning" size="xs">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>
+      </template>
+      <SButton v-if="on" size="xs" class="ml-auto" :variant="current === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
+    </div>
+    <ConversionNotes v-if="on && c.conversion" :conversion="c.conversion" class="mt-1 pl-7" />
+    <div v-if="on && open" class="ml-7 mt-2 space-y-2 rounded-lg bg-surface-2 p-3" data-testid="protocol-models-panel">
+      <SSegmented size="sm" :options="scopes" :model-value="current" :disabled="disabled" @update:model-value="scope.setScope(c, $event as Scope)" />
+      <template v-if="current === 'some'">
+        <div v-if="models.length" class="flex flex-wrap gap-1.5">
+          <SChip v-for="m in models" :key="m" size="xs" :pressed="served.includes(m)" :disabled="disabled" :title="mapping?.[m] ? `${m} → ${mapping[m]}` : m" @update:pressed="toggle(m, $event)">{{ m }}</SChip>
+        </div>
+        <STagInput v-else :model-value="served" size="sm" :disabled="disabled" :placeholder="t('accounts.protocols.scope.addModel')" @update:model-value="scope.setModels(c, $event)" />
+      </template>
+    </div>
+  </li>
+</template>

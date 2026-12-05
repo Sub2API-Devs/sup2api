@@ -80,7 +80,7 @@ export function mountEditor(
   let editor!: ProtocolEditor
   const Host = defineComponent({
     setup() {
-      editor = useProtocolEdit(() => accountType, () => models)
+      editor = useProtocolEdit(() => accountType)
       editor.setSaved(saved)
       return () => render(editor)
     }

@@ -9,7 +9,7 @@ import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 function editorOf(models: string[] = [], compact = false, at: AccountType | null = openai) {
   const type = ref<AccountType | null>(at)
   let editor!: ProtocolEditor
-  mountPinned(defineComponent({ setup() { editor = useProtocolEdit(() => type.value, () => models); return () => null } }), {}, { compact })
+  mountPinned(defineComponent({ setup() { editor = useProtocolEdit(() => type.value); return () => null } }), {}, { compact })
   return { editor, type }
 }
 const column = (editor: ProtocolEditor, key: string) => [...editor.columns.value.own, ...editor.columns.value.cross].find(c => c.key === key)!
@@ -118,16 +118,12 @@ describe('protocol editor state', () => {
     expect(editor.issues.value.map(i => i.code)).toEqual(['no_protocol'])
   })
 
-  it('opens the matrix for an account with a model list on a wide screen, the list otherwise', () => {
-    expect(editorOf(['gpt-5.6']).editor.view.value).toBe('matrix')
-    expect(editorOf([]).editor.view.value).toBe('list')
-    expect(editorOf(['gpt-5.6'], true).editor.view.value).toBe('list')
-    // Loading an account picks the view again.
-    const models: string[] = []
-    const { editor } = editorOf(models)
-    models.push('gpt-5.6')
+  it('opens on the visual view, and again when an account is loaded', () => {
+    const { editor } = editorOf(['gpt-5.6'])
+    expect(editor.view.value).toBe('visual')
+    editor.setView('json')
     editor.setSaved({})
-    expect(editor.view.value).toBe('matrix')
+    expect(editor.view.value).toBe('visual')
   })
 
   it('edits the three fields as JSON and leaves the JSON view only once the text parses', () => {
@@ -140,15 +136,15 @@ describe('protocol editor state', () => {
     expect(editor.extra.value).toEqual(['gemini.generate'])
     expect(editor.rules.value).toEqual({ 'gpt-5.6': ['anthropic.messages'] })
     editor.text.value = '{"model_protocols": [{"models": ["a"], "protocols": []}, {"models": ["a"], "protocols": []}]}'
-    editor.setView('matrix')
+    editor.setView('visual')
     expect(editor.view.value).toBe('json')
     expect(editor.textProblem.value).toEqual({ problem: 'duplicate', model: 'a' })
     expect(editor.commitPending()).toBe(false)
     // The state keeps the last text that parsed.
     expect(editor.rules.value).toEqual({ 'gpt-5.6': ['anthropic.messages'] })
     editor.text.value = '{}'
-    editor.setView('matrix')
-    expect(editor.view.value).toBe('matrix')
+    editor.setView('visual')
+    expect(editor.view.value).toBe('visual')
     expect(editor.textProblem.value).toBeNull()
     expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
     expect(editor.commitPending()).toBe(true)

@@ -4,7 +4,6 @@
 // through a conversion, the protocols of chosen models, and the JSON view of
 // the three. The rules and checks themselves are in protocolBinding.
 import { computed, ref, watch } from 'vue'
-import { useViewport } from '@sub2api/ui'
 import type { Account, AccountType } from '@/api/types'
 import {
   bindingIssues, bindingJSON, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, parseBinding, protocolColumns,
@@ -13,14 +12,10 @@ import {
 import { learnProtocolLabels } from './protocolLabels'
 
 export type ProtocolMode = 'all' | 'custom'
-export type RulesView = 'matrix' | 'list' | 'json'
+export type RulesView = 'visual' | 'json'
 
-/**
- * @param accountType the type whose declared and selectable protocols give the columns
- * @param models the account's model list: the rows of the matrix
- */
-export function useProtocolEdit(accountType: () => AccountType | null | undefined, models: () => readonly string[] = () => []) {
-  const viewport = useViewport()
+/** @param accountType the type whose declared and selectable protocols give the columns */
+export function useProtocolEdit(accountType: () => AccountType | null | undefined) {
   const columns = computed(() => protocolColumns(accountType()))
   // The names the server gives the protocols a conversion serves (a plugin's protocol has no other).
   watch(accountType, at => learnProtocolLabels(at?.selectable_protocols), { immediate: true })
@@ -51,9 +46,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
 
   // ---------------------------------------------------------------- views of the model rules
 
-  /** The matrix needs rows and room: an account serving every model, or a phone, starts on the list. */
-  const defaultView = (): RulesView => (models().length && !viewport.compact.value ? 'matrix' : 'list')
-  const view = ref<RulesView>(defaultView())
+  const view = ref<RulesView>('visual')
   const text = ref('')
   const textProblem = ref<{ problem: BindingProblem; model?: string } | null>(null)
 
@@ -100,7 +93,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     prefilled.value = a ? 0 : suggested.value.length
     apply({ protocols: a?.protocols ?? null, extra_protocols: a ? (a.extra_protocols ?? []) : suggested.value, model_protocols: a?.model_protocols ?? [] })
     textProblem.value = null
-    view.value = defaultView()
+    view.value = 'visual'
   }
 
   /** "All" keeps what was ticked; "chosen" starts from every own protocol. */

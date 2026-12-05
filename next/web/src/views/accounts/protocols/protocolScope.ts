@@ -1,4 +1,4 @@
-// Scope of each protocol of an account (prototype of the protocol card): a
+// Scope of each protocol of an account, as the protocol card shows it: a
 // protocol is closed, open for chosen models, or open for every model. It is
 // a view of the three saved fields, which keep their form: `protocols` (own
 // protocols open; null = all), `extra_protocols` (conversions for every

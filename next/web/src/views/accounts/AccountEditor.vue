@@ -14,7 +14,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import { SAlert, SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
+import { SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
 import type { Account, AccountType, ConversionLossPolicy, EnvironmentValues } from '@/api/types'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import { slotKey } from '@/components/plugin/slots'
@@ -28,7 +28,7 @@ import type { HeaderOverride } from './headerOverride/model'
 import AccountCredentialsCard from './AccountCredentialsCard.vue'
 import AccountForwardingPane from './AccountForwardingPane.vue'
 import AccountModelsCard from './AccountModelsCard.vue'
-import ProtocolPlanCard from './protocols/ProtocolPlanCard.vue'
+import ProtocolsCard from './protocols/ProtocolsCard.vue'
 import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
@@ -45,12 +45,8 @@ import { useAccountSave } from './useAccountSave'
 import { useAutoDisablePolicy } from './useAutoDisablePolicy'
 import { useEditorSections } from './useEditorSections'
 import { useProxyChoice } from './useProxyChoice'
-import { extraProtocolsErrorTexts, pluginSection, protocolsErrorTexts, splitFieldErrors } from './editorErrors'
-import ExtraProtocolsField from './protocols/ExtraProtocolsField.vue'
-import ModelProtocolsCard from './protocols/ModelProtocolsCard.vue'
-import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
+import { pluginSection, splitFieldErrors } from './editorErrors'
 import { sameProtocolColumns } from './protocols/protocolBinding'
-import { useProtocolLabels } from './protocols/protocolLabels'
 import { useProtocolEdit } from './protocols/useProtocolEdit'
 
 const props = defineProps<{ accountType: AccountType | null; accountTypeOptions?: AccountType[]; account?: Account | null }>()
@@ -117,22 +113,9 @@ const { models, mapping, prefilled, defaultModels, modelsTextMode, syncModelsTex
 const modelLimitOptions = computed(() => (models.value.length ? models.value : [...new Set([...defaultModels.value, ...modelOptions.value])]))
 const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
-// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1): the declared protocols the account opens,
-// the extra ones it opens through a conversion, the protocols of chosen models.
-// Prototype switch: ?proto=scope shows the merged protocol card instead of the three.
-const protoScope = new URLSearchParams(location.search).get('proto') === 'scope'
-const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
-const protocolLabels = useProtocolLabels()
-const ownProtocolsTitle = computed(() => {
-  const names = protocolLabels.platformsName(props.accountType?.platforms ?? [])
-  return names ? t('accounts.protocols.own.titleOf', { platforms: names }) : t('accounts.protocols.own.title')
-})
-const serverProtocolErrors = computed(() => protocolsErrorTexts(errors.value, protocolEdit.protocols.value))
-const serverExtraErrors = computed(() => extraProtocolsErrorTexts(errors.value))
-const declaredPlatforms = computed(() => (props.accountType?.platforms ?? []).map(p => p.id))
-/** The card of the model rules, shown when the extra protocols card points at it. */
-const rulesCard = ref<InstanceType<typeof ModelProtocolsCard>>()
-const showRules = () => (rulesCard.value?.$el as HTMLElement | undefined)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the native protocols the account passes through,
+// the protocols converted into them, each for every model or chosen ones.
+const protocolEdit = useProtocolEdit(() => props.accountType)
 /** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
@@ -334,13 +317,6 @@ const { save } = useAccountSave({
 
         <!-- ============================================================ models -->
         <template v-else-if="key === 'models'">
-          <SCard v-if="accountType && !protoScope" :title="ownProtocolsTitle" :subtitle="t('accounts.protocols.own.subtitle')" data-testid="own-protocols-card">
-            <OwnProtocolsField :editor="protocolEdit" :errors="serverProtocolErrors" :disabled="saving" />
-            <SAlert tone="neutral" dense class="mt-3">{{ t('accounts.protocols.own.crossHint') }}</SAlert>
-          </SCard>
-          <SCard v-if="accountType && !protoScope" :title="t('accounts.protocols.extra.title')" :subtitle="t('accounts.protocols.extra.subtitle')" data-testid="extra-protocols-card">
-            <ExtraProtocolsField :editor="protocolEdit" :errors="serverExtraErrors" :platforms="declaredPlatforms" :disabled="saving" @show-rules="showRules" />
-          </SCard>
           <AccountModelsCard
             :editor="editorModels"
             :editing="editing"
@@ -352,8 +328,7 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <ProtocolPlanCard v-if="accountType && protoScope" :editor="protocolEdit" :models="models" :mapping="mapping" :disabled="saving" />
-          <ModelProtocolsCard v-if="accountType && !protoScope" ref="rulesCard" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
+          <ProtocolsCard v-if="accountType" :editor="protocolEdit" :models="models" :mapping="mapping" :errors="errors" :disabled="saving" />
         </template>
 
         <!-- ============================================================ scheduling and limits -->
