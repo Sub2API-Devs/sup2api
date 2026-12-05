@@ -10558,7 +10558,8 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 校验：`ValidUsagePath` 只额外放行这一种写法。**配额事件**（`quota.events[].windows`，§142）和 **`usageRequestFields`** 的路径直接交给 gjson 读，仍用普通路径的检查（`validPlainPath`、`ValidUsageRequestPath`），不接受这种写法。
 - 同包的尝试事实（`attempt_facts`）读路径也用同一个 `term`。
 - **Gemini 映射**：`sdk/platforms/gemini.json` 顶层 `usage` 的 `json` 和 `sse` 都加 `image_input_tokens`（`usageMetadata.promptTokensDetails.#(modality=="IMAGE")#.tokenCount`）和 `image_output_tokens`（`usageMetadata.candidatesTokensDetails.#(modality=="IMAGE")#.tokenCount`），覆盖 v1beta 与 v1 的四个生成端点。按 §118.2，它们是 `input_tokens` / `output_tokens` 的一部分，不另外相加。
-- **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，图片部分从此可以按图片 token 计价（此前图片 token 读不到，全按普通输入、输出 token）：模型的价格表达式写了 `img` / `img_o` 时按图片价，没写的仍按文字价（§118.3）。经转换到 Gemini 的请求同样按上游 Gemini 端点的规则读。
+- **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，图片部分从此可以按图片 token 计价（此前图片 token 读不到，全按普通输入、输出 token）：模型的价格表达式写了 `img` / `img_o` 时按图片价，没写的仍按文字价（§118.3）。经转换到 Gemini 的请求同样按上游 Gemini 端点的规则读。图片 token 是输入、输出 token 的子集，计价时分出来按图片价算，不会重复计费。
+- **已知口径（不处理）**：Gemini 带缓存的图片输入，如果模型的价格表达式同时用到 `cr`（缓存读）和 `img`（图片输入），缓存命中的那部分图片 token 既在 `cr` 里、又在 `img` 里，会被扣两次。Gemini 的 `cacheTokensDetails` 按模态分项，要拆开得再读一项并改计价公式，本期不做，作为已知口径记录。
 
 ### 154.7 清单检查放开项（`sdk/manifest/check/answer.go`）
 

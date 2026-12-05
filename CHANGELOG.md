@@ -61,7 +61,8 @@
 
 - 用量规则的路径多一种受控写法 `数组.#(键=="值")#.字段`：把数组里键等于值的元素的字段求和，可以作为 `+` 求和的一项。只支持这一种；配额事件和 `usageRequestFields` 不支持。
 - `gemini.json` 的用量规则加 `image_input_tokens`、`image_output_tokens`（`usageMetadata` 里 `modality` 为 `IMAGE` 的 token），覆盖 v1beta 与 v1 的四个生成端点。
-- **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，以及经转换到 Gemini 的生图请求，图片部分从此按图片 token 计价（价格表达式写了 `img` / `img_o` 时；没写的仍按文字价）。此前图片 token 读不到，全按普通输入、输出 token。
+- **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，以及经转换到 Gemini 的生图请求，图片部分从此按图片 token 计价（价格表达式写了 `img` / `img_o` 时；没写的仍按文字价）。读的是 `usageMetadata.promptTokensDetails` / `candidatesTokensDetails` 里 `modality` 为 `IMAGE` 的部分。图片 token 是输入、输出 token 的子集，计价时从输入、输出里分出来按图片价算，不会重复计费。此前图片 token 读不到，全按普通输入、输出 token。
+- 已知口径：带缓存的 Gemini 图片输入，如果价格同时用到 `cr` 和 `img`，缓存命中的图片份额会被扣两次，目前不处理（CONTRACTS §154.6）。
 
 #### 控制台与接口：协议按类型分组（讨论串 #26 C1；CONTRACTS §154.9）
 
