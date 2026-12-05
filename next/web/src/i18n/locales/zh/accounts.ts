@@ -186,6 +186,7 @@ export default {
     },
     card: {
       title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
+      models: '出口服务的模型',
       views: { visual: '可视化', json: 'JSON' },
       merged: { openai_images: '生成 + 编辑' },
       prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',

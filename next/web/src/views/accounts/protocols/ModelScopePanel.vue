@@ -28,7 +28,7 @@ const toggle = (m: string, pick: boolean) => emit('models', pick ? [...props.ser
 
 <template>
   <div class="space-y-2 rounded-lg bg-surface-2 p-3" data-testid="protocol-models-panel">
-    <SSegmented size="sm" :options="scopes" :model-value="scope" :disabled="disabled" @update:model-value="emit('scope', $event as Scope)" />
+    <SSegmented size="sm" :aria-label="t('accounts.protocols.card.models')" :options="scopes" :model-value="scope" :disabled="disabled" @update:model-value="emit('scope', $event as Scope)" />
     <SHint v-if="onlyExit" size="xs" data-testid="protocol-only-exit">{{ t('accounts.protocols.card.onlyExit') }}</SHint>
     <template v-if="scope === 'some'">
       <div v-if="models.length" class="flex flex-wrap gap-1.5">

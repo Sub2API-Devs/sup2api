@@ -50,7 +50,7 @@ const links = computed(() => {
         <li v-if="converted.length" class="max-sm:mt-1 max-sm:border-l-2 max-sm:border-line max-sm:pl-2 sm:contents">
           <ul class="flex flex-col gap-2 sm:contents">
             <li v-for="c in converted" :key="c.key" class="flex items-center">
-              <FlowEntry :column="c" :on="scope.isOn(c)" :disabled="disabled || !exitOn" @tick="scope.tickEntry(c, $event)" />
+              <FlowEntry :column="c" :on="scope.isOn(c)" :disabled="disabled || (!exitOn && !scope.isOn(c))" @tick="scope.tickEntry(c, $event)" />
             </li>
           </ul>
         </li>

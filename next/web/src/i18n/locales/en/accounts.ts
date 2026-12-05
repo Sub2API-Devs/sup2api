@@ -187,6 +187,7 @@ export default {
     },
     card: {
       title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit',
+      models: 'Models of the exit',
       views: { visual: 'Visual', json: 'JSON' },
       merged: { openai_images: 'generations + edits' },
       prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',

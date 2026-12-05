@@ -89,6 +89,14 @@ describe('the protocol flow of an exit', () => {
     expect(editor.binding().protocols).toBeNull()
   })
 
+  it('lets an entry still open into a closed exit (old data) be unticked', async () => {
+    const { w, editor } = render(openai, { protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'], extra_protocols: ['anthropic.messages'] })
+    expect(entry(w, 'openai.chat', 'anthropic.messages').attributes('disabled')).toBeUndefined()
+    await entry(w, 'openai.chat', 'anthropic.messages').setValue(false)
+    expect(editor.binding().extra_protocols).toEqual([])
+    expect(entry(w, 'openai.chat', 'anthropic.messages').attributes('disabled')).toBeDefined()
+  })
+
   it('limits an exit to chosen models, the entries ticked into it following', async () => {
     const { w, editor } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
     const panel = await openModels(w, 'openai.chat')
