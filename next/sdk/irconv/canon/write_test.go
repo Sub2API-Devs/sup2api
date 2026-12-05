@@ -140,13 +140,11 @@ func carried(m *Msg, client string, stream bool) *Msg {
 			continue
 		}
 		b.Signature, b.Sealed, b.Src, b.Raw = "", nil, "", nil
-		switch {
-		case fam == "gemini":
+		if fam == "gemini" || fam == "anthropic.messages" {
 			b.Annotations = nil
-		case fam == "anthropic.messages":
-			for i := range b.Annotations {
-				b.Annotations[i].Start, b.Annotations[i].End = 0, 0
-			}
+		}
+		if fam == "openai.responses" && b.Kind == BlockReasoning && b.Text == "" {
+			continue // no item for reasoning without text
 		}
 		if wraps && b.Kind == BlockRefusal {
 			b.Kind = BlockText

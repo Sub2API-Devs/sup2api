@@ -472,6 +472,9 @@ func (b *responsesBuilder) system(out jobject) []Message {
 		if len(c.System) > 0 {
 			b.message(Message{Role: RoleDeveloper, Parts: c.System})
 		}
+		if needsJSONWord(c) {
+			b.message(Message{Role: RoleDeveloper, Parts: []Part{{Kind: PartText, Text: jsonWordNote}}})
+		}
 		return msgs
 	}
 	var instructions []string
@@ -512,11 +515,8 @@ func (b *responsesBuilder) params(out jobject) {
 	if p, ok := c.take("verbosity"); ok {
 		text["verbosity"] = p.Value
 	}
-	if f := c.Format; f != nil {
-		text["format"] = jobject{"type": f.Type}
-		if f.Type == "json_schema" {
-			text["format"] = writeSchemaFormat(f)
-		}
+	if f := openAIFormat(c, b.l); f != nil {
+		text["format"] = f
 	}
 	if len(text) > 0 {
 		out["text"] = text
@@ -660,6 +660,13 @@ func (b *responsesBuilder) callOutput(p Part) {
 // part writes one content part, nil when it is left out. Assistant text
 // is output_text.
 func (b *responsesBuilder) part(p Part, assistant bool) jobject {
+	media := p.Kind == PartImage || p.Kind == PartFile
+	if media && assistant || p.Kind == PartImage && !openAIImage(p.URL) || audioFile(p) {
+		// An assistant message holds output text and refusals only,
+		// OpenAI takes four image types, and Responses takes no audio.
+		b.l.add(partLossCategory(p), p.Path)
+		return nil
+	}
 	var o jobject
 	switch p.Kind {
 	case PartText:

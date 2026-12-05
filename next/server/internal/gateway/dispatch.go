@@ -872,8 +872,15 @@ func (c *call) deliver(ctx, xctx context.Context, x *execution, ans *answer) att
 	if c.stream || forced {
 		ans.sniffEventStream()
 	}
-	if forced {
+	switch {
+	case forced:
 		if res, failed := c.collectStreamOnly(ctx, uctx, x, ans); failed {
+			return res
+		}
+	case c.answersInForm():
+		// The answer takes the form the client asked for, whatever form
+		// the upstream answered in (formfit.go).
+		if res, failed := c.fitAnswerForm(ctx, uctx, x, ans); failed {
 			return res
 		}
 	}
