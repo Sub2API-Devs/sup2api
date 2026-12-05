@@ -58,7 +58,9 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 	c.rec.ErrorMessage = ""
 	var err error
 	sse := ans.sse()
-	c.checkResponseShape(ctx, rt, ans, sse)
+	// The shape checked is the upstream's, before the gateway gave the
+	// answer the client's form (formfit.go).
+	c.checkResponseShape(ctx, rt, ans, ans.upstreamSSE())
 	c.drain.arm()
 	switch {
 	case sse:

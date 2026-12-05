@@ -147,6 +147,11 @@ func TestGoldenCoverage(t *testing.T) {
 			// is its own.
 			continue
 		}
+		if c, _ := Default().Resolve(p.From, p.To); IsForm(c) {
+			// A form conversion passes the request and the reply as they
+			// are (form_test.go); the gateway reshapes the reply.
+			continue
+		}
 		for name, up := range goldenSpecs(p) {
 			dir := filepath.Join("testdata", "golden", pair, name)
 			for _, problem := range caseProblems(t, dir, name, up, lossyCategories(p)) {

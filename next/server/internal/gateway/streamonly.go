@@ -70,6 +70,11 @@ type replyCollector struct {
 	// written is what the writer gave so far: a writer of one body may
 	// write it with the finish, not at its close.
 	written []byte
+	// usage is the last usage object an event of a chunked protocol
+	// carried (chunkUsagePath, formfit.go): the reply's usage as the
+	// upstream counted it, which body puts in place of the writer's.
+	chunked bool
+	usage   []byte
 }
 
 // newReplyCollector is the collector of a protocol; ok is false for a
@@ -85,7 +90,17 @@ func (g *Gateway) newReplyCollector(ctx context.Context, protocol string) (*repl
 		return nil, false
 	}
 	w, err := in.NewWriter(convert.WriteOpen{Ctx: ctx})
-	return &replyCollector{r: r, w: w}, err == nil
+	return &replyCollector{r: r, w: w, chunked: chunked(protocol)}, err == nil
+}
+
+// see notes the usage an event of a chunked protocol carries.
+func (k *replyCollector) see(data []byte) {
+	if !k.chunked {
+		return
+	}
+	if u := gjson.GetBytes(data, chunkUsagePath); u.IsObject() {
+		k.usage = append(k.usage[:0], u.Raw...)
+	}
 }
 
 // add takes the events a step of the reader gave.
@@ -118,7 +133,13 @@ func (k *replyCollector) body() ([]byte, error) {
 		}
 	}
 	end, err := k.w.Close()
-	return append(k.written, end...), err
+	body := append(k.written, end...)
+	if err == nil && k.usage != nil {
+		if out, serr := sjson.SetRawBytes(body, chunkUsagePath, k.usage); serr == nil {
+			body = out
+		}
+	}
+	return body, err
 }
 
 // readStreamOnly reads the SSE answer of a stream-only upstream into k. An
@@ -150,6 +171,7 @@ func readStreamOnly(rd io.Reader, k *replyCollector, errorFormat string) streamO
 		if name := usagerules.EventName(event, data); streamErrorEvent(name, data) {
 			return streamOnlyAnswer{streamFailure: errorEventFailure(name, data)}
 		}
+		k.see(data)
 		frame = convert.AppendSSE(frame[:0], convert.Event{Name: event, Data: data})
 		if err := k.add(k.r.Feed(frame)); err != nil {
 			return broken(err)
