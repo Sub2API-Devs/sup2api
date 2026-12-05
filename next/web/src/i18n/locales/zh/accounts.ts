@@ -196,10 +196,11 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
-      title: '协议', subtitle: '原生协议原样透传，不用选模型；转换协议勾上后经转换器转成原生协议再发上游，默认所有模型，可以指定',
+      title: '协议', subtitle: '左边是客户端调用的协议，原样透传或经通用协议转换后，从右边的出口协议发上游；模型在出口上选',
       views: { visual: '可视化', json: 'JSON' },
       converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
       merged: { openai_images: '生成 + 编辑' },
+      flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       served: '支持 · 内部转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'

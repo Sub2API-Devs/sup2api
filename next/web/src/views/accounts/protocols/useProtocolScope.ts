@@ -47,7 +47,32 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     if (scope === 'some') setModels(c, keep)
   }
 
-  return { listed, scopeOf, served, targetOf, sourcesOf, capabilities, orphans, setScope, setModels }
+  /** The ticked protocols converted into an exit. */
+  const ticked = (exit: ProtocolColumn) => into(exit).filter(c => scopeOf(c) !== 'off')
+  /** Sets an exit's scope; what is converted into it follows. */
+  function setExit(exit: ProtocolColumn, scope: Scope) {
+    if (scope === 'off') return setScope(exit, 'off')
+    const followers = ticked(exit)
+    setScope(exit, scope)
+    followers.forEach(c => setScope(c, scope))
+    if (scope === 'some') followers.forEach(c => setModels(c, served(exit)))
+  }
+  /** The models of an exit, for it and what is converted into it. */
+  function setExitModels(exit: ProtocolColumn, list: readonly string[]) {
+    const followers = ticked(exit)
+    setModels(exit, list)
+    followers.forEach(c => setModels(c, list))
+  }
+  /** Ticks an entry converted into an exit: it serves the exit's models. */
+  function tickEntry(c: ProtocolColumn, on: boolean) {
+    if (!on) return setScope(c, 'off')
+    const exit = targetOf(c)
+    const some = !!exit && scopeOf(exit) === 'some'
+    setScope(c, some ? 'some' : 'all')
+    if (exit && some) setModels(c, served(exit))
+  }
+
+  return { listed, scopeOf, served, targetOf, into, sourcesOf, capabilities, orphans, setScope, setModels, setExit, setExitModels, tickEntry }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

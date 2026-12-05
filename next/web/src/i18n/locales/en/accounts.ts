@@ -197,10 +197,11 @@ export default {
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     scope: {
-      title: 'Protocols', subtitle: 'Tick the protocols the account takes; each serves every model unless you choose some',
+      title: 'Protocols', subtitle: 'Protocols clients call on the left, passed through or converted by the common protocol, go upstream as the exit protocol on the right; models are chosen on the exit',
       views: { visual: 'Visual', json: 'JSON' },
       converted: 'Converted', passthrough: 'Native · passthrough', convertTo: 'Converted to {target}',
       merged: { openai_images: 'generations + edits' },
+      flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       served: 'Supported · sent as {target}',
       all: 'All models', some: 'Chosen models', nModels: '{n} models',
       addModel: 'Type a model, press Enter'
