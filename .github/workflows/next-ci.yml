@@ -121,6 +121,16 @@ jobs:
       # here even though the tests cannot run without a deployment.
       - name: e2e (compile only, never run)
         run: sh .github/next-ci/next-check-module.sh --no-test next/e2e
+      # The E2E runner (deploy/e2e/compose.yml) compiles next/e2e with
+      # GOWORK=off and -mod=readonly: its own go.mod/go.sum must be complete
+      # without the workspace, or every test plugin package fails setup
+      # (missing go.sum entries) on the Docker host only.
+      - name: e2e as the runner builds it (GOWORK=off)
+        working-directory: next/e2e
+        env:
+          GOWORK: "off"
+          GOFLAGS: -buildvcs=false -mod=readonly
+        run: go vet ./...
       - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
 
