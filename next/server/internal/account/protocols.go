@@ -195,6 +195,7 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 	if cur != nil {
 		b = cur.protocolBinding()
 	}
+	in.dropSavedForm(served, b)
 	if in.ExtraProtocols != nil {
 		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, b.extra)
 		fe = append(fe, errs...)
@@ -267,6 +268,44 @@ func formFieldError(ctx context.Context, field string) *core.FieldError {
 	return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
 		"this protocol is the other stream mode of one the account type declares: it is served as that one is, and is not listed",
 		"这个协议是该账号类型已声明协议的另一种流式形式，跟随那个协议提供，不单独列出")}
+}
+
+// dropSavedForm takes out of the request's binding fields the protocols a
+// form conversion serves (typeProtocol.form) that the saved binding b
+// already lists: values saved before the conversion existed (a type that
+// declared both Gemini generation endpoints and now declares one) that the
+// console sends back as they are. They never mattered to the scheduler (a
+// form route is judged as its sibling) and are dropped instead of failing
+// the save; one the request adds is still refused (formFieldError,
+// CONTRACTS §155.4).
+func (in *input) dropSavedForm(served []typeProtocol, b protocolBinding) {
+	saved := map[string]bool{}
+	for _, p := range append(slices.Clone(b.protocols), b.extra...) {
+		saved[p] = true
+	}
+	for _, r := range b.rules {
+		for _, p := range r.Protocols {
+			saved[p] = true
+		}
+	}
+	stale := func(p string) bool {
+		tp := findProtocol(served, strings.TrimSpace(p))
+		return tp != nil && tp.form && saved[strings.TrimSpace(p)]
+	}
+	if in.ExtraProtocols != nil {
+		extra := slices.DeleteFunc(slices.Clone(*in.ExtraProtocols), stale)
+		in.ExtraProtocols = &extra
+	}
+	if in.Protocols.Set && in.Protocols.Valid {
+		in.Protocols.V = slices.DeleteFunc(slices.Clone(in.Protocols.V), stale)
+	}
+	if in.ModelProtocols != nil {
+		rules := slices.Clone(*in.ModelProtocols)
+		for i := range rules {
+			rules[i].Protocols = slices.DeleteFunc(slices.Clone(rules[i].Protocols), stale)
+		}
+		in.ModelProtocols = &rules
+	}
 }
 
 // normalizeProtocolList trims the protocols at field, drops blank and
