@@ -631,7 +631,9 @@ func (b *geminiBuilder) toolConfig(decls []jobject) jobject {
 			return jobject{"mode": "ANY", "allowedFunctionNames": []string{ch.Name}}
 		}
 	case "allowed":
-		mode := "AUTO"
+		// Gemini takes allowedFunctionNames with ANY or VALIDATED only:
+		// VALIDATED lets the model answer in text or call one of them.
+		mode := "VALIDATED"
 		if ch.AllowedMode == "required" {
 			mode = "ANY"
 		}

@@ -61,15 +61,36 @@ func normalize(c *Request, rules []normalizeRule, l *losses) {
 	}
 }
 
-// dropEmptyTurns takes out the assistant messages that say nothing (no
-// part, or empty text only): what a client keeps of a turn that was cut
-// before the model wrote anything. Nothing is lost with them.
-func dropEmptyTurns(c *Request, _ *losses) {
+// dropEmptyTurns takes out the text parts of user and assistant messages
+// that say nothing (empty or whitespace: Anthropic refuses them), then the
+// messages left without a part: what a client keeps of a turn that was cut
+// before the model wrote anything, or an empty first message. Nothing is
+// lost with them but a cache mark. Run before leadingUser, so a
+// conversation that then opens with the model gets its user turn.
+func dropEmptyTurns(c *Request, l *losses) {
+	for i := range c.Msgs {
+		m := &c.Msgs[i]
+		if (m.Role != RoleUser && m.Role != RoleAssistant) || !slices.ContainsFunc(m.Parts, blankText) {
+			continue
+		}
+		parts := make([]Part, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			if !blankText(p) {
+				parts = append(parts, p)
+			} else if p.Cache != nil {
+				l.add(LossOther, p.Cache.Path)
+			}
+		}
+		m.Parts = parts
+	}
 	c.Msgs = slices.DeleteFunc(c.Msgs, func(m Message) bool {
-		return m.Role == RoleAssistant && !slices.ContainsFunc(m.Parts, func(p Part) bool {
-			return p.Kind != PartText || p.Text != ""
-		})
+		return (m.Role == RoleUser || m.Role == RoleAssistant) && len(m.Parts) == 0
 	})
+}
+
+// blankText reports a text part that says nothing.
+func blankText(p Part) bool {
+	return p.Kind == PartText && strings.TrimSpace(p.Text) == ""
 }
 
 // pairTools pairs tool calls with results. The calls of an assistant turn
