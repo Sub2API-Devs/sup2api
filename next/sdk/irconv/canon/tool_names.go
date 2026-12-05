@@ -78,8 +78,12 @@ func (r toolNameRule) fit(name string) string {
 }
 
 // renameTools renames the tools of c the rule does not take and returns
-// the client's names by upstream name (nil when nothing was renamed).
+// the client's names by upstream name (nil when nothing was renamed). A
+// protocol without a rule (one without tools) renames nothing.
 func renameTools(c *Request, r toolNameRule) map[string]string {
+	if r.char == nil {
+		return nil
+	}
 	var names []string
 	for _, t := range c.Tools {
 		if t.Kind != "web_search" {
