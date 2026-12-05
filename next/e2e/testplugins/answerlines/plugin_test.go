@@ -24,7 +24,7 @@ func TestManifest(t *testing.T) {
 		"ui/native/entry.js": []byte("export function register() {}"),
 		"runtimes/" + manifest.PlatformKey(runtime.GOOS, runtime.GOARCH) + "/plugin": []byte("binary"),
 	}
-	if err := check.Validate(&m, files, check.ValidateOptions{HostVersion: "0.2.0"}); err != nil {
+	if err := check.Validate(&m, files, check.ValidateOptions{HostVersion: "0.3.0"}); err != nil {
 		t.Fatal(err)
 	}
 }
