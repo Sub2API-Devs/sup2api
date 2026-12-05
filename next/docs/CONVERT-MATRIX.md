@@ -734,8 +734,8 @@ Gemini 3 校验历史里函数调用的 `thoughtSignature`，Claude 客户端却
 - **回答**：
   - Gemini reader 丢掉 `thought: true` 的 `inlineData` 部件：出图模型思考时的草图，不是答案，也不算“有回答”。
   - 写出器：`{created, data:[{b64_json, revised_prompt?}], output_format?, usage?}`，图片块按顺序进 `data`；`output_format` 取第一张图的 MIME（`image/png` → `png`）；`usage` 是 `{input_tokens, output_tokens, total_tokens}`，上游没给时不写。
-  - 文字、推理等其他块记 other 应答损失。没有图时 `data` 为空（同 §9.9）。Gemini 因安全原因拒绝且没有内容时，reader 补的说明文字记在 `response.candidates[0].finishReason`（提示词被拦时是 `response.promptFeedback.blockReason`）。
-  - 流式：Gemini 没有中间图，回答结束时每张图一个完成事件，最后一个带 `usage`。事件名按客户端协议：`openai.images` 是 `image_generation.completed`，`openai.images_edit` 是 `image_edit.completed`。上游错误写成 `event: error`、`{"type":"error","error":{message, type, code}}`；流被切断同样以错误事件结束（可重试）。
+  - 文字等其他块记 other 应答损失；推理块记 reasoning 损失（与签名丢失是同一条，不重复记）。没有图时 `data` 为空（同 §9.9）。Gemini 因安全原因拒绝且没有内容时，reader 补的说明文字记在 `response.candidates[0].finishReason`（提示词被拦时是 `response.promptFeedback.blockReason`）。
+  - 流式：Gemini 没有中间图，回答结束时每张图一个完成事件，最后一个带 `usage`。事件名按客户端协议：`openai.images` 是 `image_generation.completed`，`openai.images_edit` 是 `image_edit.completed`。上游错误写成 `event: error`、`{"type":"error","error":{message, type, code}}`；流被切断同样以错误事件结束（可重试）。上游正常结束却没有图（被安全策略拦下、只回了文字）时也写一个错误事件，不留下 200 的空流：`invalid_request_error`、按 400 计、不可重试，内容过滤时 `code` 为 `moderation_blocked`，`message` 带上游的结束原因。
 - **文本客户端经 Gemini 出图模型**：Responses 客户端拿到标准的 `image_generation_call` 输出项（§9.8）；chat、anthropic 客户端仍丢弃图片并记 image 损失。
 
 ## 10. 测试
