@@ -55,7 +55,7 @@ type typeProtocol struct {
 // nativeOnlyProtocols are the protocols of the generation the gateway never
 // converts: those of a task submission endpoint. A WebSocket protocol
 // converts: a turn of a type without a WebSocket upstream is served over
-// HTTP (CONVERT-MATRIX §3.3).
+// HTTP (CONVERT-MATRIX §3.5).
 func nativeOnlyProtocols(g core.Generation) map[string]bool {
 	out := map[string]bool{}
 	if g == nil {
