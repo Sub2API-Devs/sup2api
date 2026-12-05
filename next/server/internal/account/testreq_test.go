@@ -536,8 +536,9 @@ func TestAccountTestProtocols(t *testing.T) {
 	}
 }
 
-// An image generation (endpoint test "explicit") is only offered when the
-// console names the model, an edit ("never") not at all; a model's
+// openai.images is tested on its image generation endpoint (test
+// "explicit"), only when the console names the model, never on its edit
+// endpoint ("never"); a model's
 // model_protocols entry orders its protocols; a test naming no model skips
 // the models left with nothing to test and a model with nothing to test is
 // refused (CONTRACTS §122.2); the result and last_test say which
@@ -547,11 +548,11 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	at := &e.gen.types[0]
 	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "openai"}}
 	openai := &e.gen.plats[1].Platform
+	edits := ep("POST", "/v1/images/edits", "openai.images", "usage")
+	edits.ID, edits.Test = "images_edits", manifest.EndpointTestNever
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
-	images.Test = manifest.EndpointTestExplicit
-	edits := ep("POST", "/v1/images/edits", "openai.images_edit", "usage")
-	edits.Test = manifest.EndpointTestNever
-	openai.Endpoints = append(openai.Endpoints, images, edits)
+	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
+	openai.Endpoints = append(openai.Endpoints, edits, images)
 	e.plat.usageProtocol = "openai.images"
 	id := e.mkAccount("sk-wrong-key-1")
 	var last []byte
@@ -579,6 +580,12 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	if got, _ := test("m-any"); got != "anthropic.messages,openai.chat,openai.embeddings,openai.images" {
 		t.Fatalf("named model: %s", got)
 	}
+	e.plat.mu.Lock()
+	endpoints := e.plat.tests[len(e.plat.tests)-1].GetEndpoints()
+	e.plat.mu.Unlock()
+	if len(endpoints) != 4 || endpoints[3] != "images_generations" {
+		t.Fatalf("endpoints %v, want one per protocol, openai.images on images_generations", endpoints)
+	}
 	if p := gjson.GetBytes(last, "data.protocol").String(); p != "openai.images" {
 		t.Fatalf("result protocol %q: %s", p, last)
 	}
@@ -587,7 +594,7 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 		t.Fatalf("last_test protocol %q: %s", p, detail)
 	}
 	patch(map[string]any{"models": []string{"m-img", "m-order", "m-chat"}, "model_protocols": []map[string]any{
-		{"models": []string{"m-img"}, "protocols": []string{"openai.images", "openai.images_edit"}},
+		{"models": []string{"m-img"}, "protocols": []string{"openai.images"}},
 		{"models": []string{"m-order"}, "protocols": []string{"openai.embeddings", "anthropic.messages", "openai.chat"}},
 	}})
 	if got, _ := test("m-img"); got != "openai.images" {
@@ -600,9 +607,9 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	if got, model := test(""); model != "m-order" || got != "openai.embeddings,anthropic.messages,openai.chat" {
 		t.Fatalf("default model %q: %s", model, got)
 	}
-	// A model with no protocol to test (an edit only; an image generation
-	// when the model is not named) is refused, never tested with the
-	// plugin's default request: nothing reaches the plugin.
+	// A model with no protocol to test (an image generation when the model
+	// is not named) is refused, never tested with the plugin's default
+	// request: nothing reaches the plugin.
 	refused := func(what string, body map[string]any) {
 		t.Helper()
 		e.plat.mu.Lock()
@@ -624,11 +631,9 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 			t.Fatalf("%s: last test %s", what, last)
 		}
 	}
-	patch(map[string]any{"models": []string{"m-img", "m-edit"}, "model_protocols": []map[string]any{
+	patch(map[string]any{"models": []string{"m-img"}, "model_protocols": []map[string]any{
 		{"models": []string{"m-img"}, "protocols": []string{"openai.images"}},
-		{"models": []string{"m-edit"}, "protocols": []string{"openai.images_edit"}},
 	}})
-	refused("an edit only, named", map[string]any{"model": "m-edit"})
 	refused("every model image only, none named", nil)
 }
 
@@ -695,15 +700,17 @@ func TestAccountTestProtocolsExtra(t *testing.T) {
 }
 
 // An account with neither models nor a mapping whose type serves only
-// protocols a test without a model may not use (an image generation, an
-// edit) is refused too: no empty protocol list goes to the plugin's
-// default test (CONTRACTS §122.2).
+// protocols a test without a model may not use (an image generation) is
+// refused too: no empty protocol list goes to the plugin's default test
+// (CONTRACTS §122.2). The test mark counts per endpoint (CONTRACTS §156): a
+// type declaring only image edits ("never") has openai.images, but nothing
+// to test it on even with the model named.
 func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	e := setup(t)
 	openai := &e.gen.plats[1].Platform
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
-	edits := ep("POST", "/v1/images/edits", "openai.images_edit", "usage")
+	edits := ep("POST", "/v1/images/edits", "openai.images", "usage")
 	edits.ID, edits.Test = "images_edits", manifest.EndpointTestNever
 	openai.Endpoints = append(openai.Endpoints, images, edits)
 	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"images_generations", "images_edits"}}}
@@ -711,6 +718,11 @@ func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), nil)
 	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {
 		t.Fatalf("test: %d %s", code, raw)
+	}
+	e.gen.types[0].Type.Platforms[0].Endpoints = []string{"images_edits"}
+	code, raw = e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{"model": "gpt-image-2"})
+	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {
+		t.Fatalf("edits only, named: %d %s", code, raw)
 	}
 	e.plat.mu.Lock()
 	defer e.plat.mu.Unlock()

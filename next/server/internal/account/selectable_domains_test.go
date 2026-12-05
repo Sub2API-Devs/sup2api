@@ -12,25 +12,24 @@ import (
 
 // taskConverters convert as the core's registry pairs since #26: within a
 // task (chat, embeddings), an image request to an upstream answering with
-// images, never within one API (the two Gemini generation protocols, the
-// two Gemini embedding ones). Count protocols are never converted here:
+// images, never within one API (the two Gemini embedding protocols). Count protocols are never converted here:
 // they follow their generation protocol (estimated locally otherwise).
 type taskConverters struct{}
 
 var taskDomain = map[string]string{
 	"openai.chat": "chat", "openai.responses": "chat", "openai.responses_ws": "chat", "anthropic.messages": "chat",
-	"gemini.generate": "chat", "gemini.stream_generate": "chat",
+	"gemini.generate":   "chat",
 	"openai.embeddings": "embeddings", "gemini.embed": "embeddings", "gemini.batch_embed": "embeddings",
-	"openai.images": "images", "openai.images_edit": "images",
+	"openai.images": "images",
 }
 
 func (taskConverters) Conversion(client, upstream string) (core.Conversion, bool) {
-	inboundOnly := upstream == "openai.images" || upstream == "openai.images_edit" || upstream == "gemini.embed" || upstream == "openai.responses_ws"
+	inboundOnly := upstream == "openai.images" || upstream == "gemini.embed" || upstream == "openai.responses_ws"
 	sameAPI := client == upstream || (client[:7] == "gemini." && upstream[:7] == "gemini." && taskDomain[client] == taskDomain[upstream])
 	ok := !inboundOnly && !sameAPI && taskDomain[client] != "" && taskDomain[upstream] != ""
 	switch taskDomain[client] {
 	case "images":
-		ok = ok && (upstream == "openai.responses" || upstream == "gemini.generate" || upstream == "gemini.stream_generate")
+		ok = ok && (upstream == "openai.responses" || upstream == "gemini.generate")
 	default:
 		ok = ok && taskDomain[client] == taskDomain[upstream]
 	}
@@ -58,14 +57,14 @@ func taskGen() (g *fakeGen, gem core.AccountTypeBinding) {
 				named("responses", "POST", "/v1/responses", "openai.responses", "usage"),
 				ws,
 				named("images_generations", "POST", "/v1/images/generations", "openai.images", "usage"),
-				named("images_edits", "POST", "/v1/images/edits", "openai.images_edit", "usage"),
+				named("images_edits", "POST", "/v1/images/edits", "openai.images", "usage"),
 			}
 		}
 	}
 	g.plats = append(g.plats, core.PlatformBinding{Builtin: true, Platform: manifest.Platform{ID: "gemini", Label: manifest.LocalizedText{"en": "Gemini"},
 		Endpoints: []manifest.Endpoint{
 			named("generate_content", "POST", "/v1beta/models/:model:generateContent", "gemini.generate", "usage"),
-			named("stream_generate_content", "POST", "/v1beta/models/:model:streamGenerateContent", "gemini.stream_generate", "usage"),
+			named("stream_generate_content", "POST", "/v1beta/models/:model:streamGenerateContent", "gemini.generate", "usage"),
 			named("count_tokens", "POST", "/v1beta/models/:model:countTokens", "gemini.count_tokens", "free"),
 			named("embed_content", "POST", "/v1beta/models/:model:embedContent", "gemini.embed", "usage"),
 			named("batch_embed_contents", "POST", "/v1beta/models/:model:batchEmbedContents", "gemini.batch_embed", "usage"),
@@ -96,7 +95,6 @@ func TestSelectableProtocolsByTask(t *testing.T) {
 		"anthropic.messages":  {"chat", "gemini.generate"},
 		"openai.embeddings":   {"embeddings", "gemini.batch_embed"},
 		"openai.images":       {"images", "gemini.generate"},
-		"openai.images_edit":  {"images", "gemini.generate"},
 	}, got)
 
 	// What the account accepts as extra protocols is the same list.

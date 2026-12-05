@@ -525,7 +525,7 @@ func (p *fakePlatform) buildCalls() []*pluginv1.ExecuteRequest {
 // collectResponses reads a Responses stream as collectStreamOnly does.
 func collectResponses(t *testing.T, in string) streamOnlyAnswer {
 	t.Helper()
-	k, ok := (&Gateway{conv: convert.Default()}).newReplyCollector(t.Context(), "openai.responses")
+	k, ok := (&Gateway{conv: convert.Default()}).newReplyCollector(t.Context(), "openai.responses", false)
 	if !ok {
 		t.Fatal("no collector for openai.responses")
 	}

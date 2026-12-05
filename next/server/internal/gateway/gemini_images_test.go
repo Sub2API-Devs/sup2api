@@ -44,7 +44,7 @@ func geminiImageAnswer(w http.ResponseWriter, path string) {
 // asking for an image, the answer comes back as the image API's without the
 // model's draft, and the record bills the Gemini answer.
 func TestImagesToGemini(t *testing.T) {
-	e, u := embedConvEnv(t, "gemini", "openai.images", "openai.images_edit")
+	e, u := embedConvEnv(t, "gemini", "openai.images")
 	e.pricer.rules[gemImageModel] = &core.PriceRule{ID: 13, Model: gemImageModel, Mode: "visual"}
 	for _, c := range []struct {
 		path, protocol, event string
@@ -53,7 +53,7 @@ func TestImagesToGemini(t *testing.T) {
 	}{
 		{"/v1/images/generations", "openai.images", "image_generation.completed",
 			map[string]any{"model": gemImageModel, "prompt": "a red fox", "size": "1536x1024"}, 1},
-		{"/v1/images/edits", "openai.images_edit", "image_edit.completed", map[string]any{"model": gemImageModel, "prompt": "add a hat",
+		{"/v1/images/edits", "openai.images", "image_edit.completed", map[string]any{"model": gemImageModel, "prompt": "add a hat",
 			"images": []any{map[string]any{"image_url": "data:image/png;base64,iVBORw0KGgo="}}}, 2},
 	} {
 		r := e.post(c.path, c.body, bearer())

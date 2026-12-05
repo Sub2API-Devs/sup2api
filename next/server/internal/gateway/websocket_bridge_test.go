@@ -37,7 +37,7 @@ const (
 
 var bridgeProtocols = map[string]string{
 	upResponses: "openai.responses", upChat: "openai.chat", upAnthropic: "anthropic.messages",
-	upGemini: "gemini.stream_generate", upNoWS: "openai.responses",
+	upGemini: "gemini.generate", upNoWS: "openai.responses",
 }
 
 // bridgeUpstream answers the HTTP request of every kind with a stream of

@@ -144,7 +144,7 @@ func (c *call) prepareRoute(ctx context.Context, rt *typeRoute, ref *core.Accoun
 func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, sig signatureOptions) *preparedConversion {
 	p := &preparedConversion{version: c.bodyVersion}
 	opt := c.convertOptions(ctx)
-	opt.AdaptModel, opt.UpstreamModel = rt.adaptModel, model
+	opt.AdaptModel, opt.UpstreamModel, opt.UpstreamEndpoint = rt.adaptModel, model, rt.endpoint
 	opt.ConversionOptions = rt.binding.Type.ConversionOptions[c.ep.Protocol]
 	opt.SignatureBinding, opt.NoSignatureReplay = sig.binding, sig.noReplay
 	bound, body, err := rt.unbound.Prepare(c.bodyFor(ctx, rt), opt)

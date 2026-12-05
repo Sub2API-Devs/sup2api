@@ -618,7 +618,7 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 // codexWireExtraProtocols are the protocols the test's codex accounts open
 // beyond Responses: it sends chat and image requests, and a create through
 // the API opens none by itself.
-var codexWireExtraProtocols = []string{"openai.chat", "openai.images", "openai.images_edit"}
+var codexWireExtraProtocols = []string{"openai.chat", "openai.images"}
 
 // TestCodexEndToEndWireAlignment boots a complete standalone Core node with
 // PostgreSQL, Redis, the real compiled codex plugin and its bundled Rust

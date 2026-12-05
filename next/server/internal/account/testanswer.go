@@ -48,26 +48,18 @@ type answerTest struct {
 
 // answerTestOf reports whether a test offered protocols, most preferred
 // first, goes through ExecuteStream, and how: the first of them is one the
-// type declares, and its answers are the plugin's. cross are the protocols
-// the type does not declare.
-func (s *Service) answerTestOf(bt core.AccountTypeBinding, protocols []string, cross map[string]bool) (answerTest, bool) {
-	g := s.gen()
-	if g == nil || len(protocols) == 0 || cross[protocols[0]] {
+// type declares, and the plugin writes the answers of the endpoint tp tests
+// it on.
+func answerTestOf(bt core.AccountTypeBinding, tp testProtocolSet, protocols []string) (answerTest, bool) {
+	if len(protocols) == 0 || tp.cross[protocols[0]] {
 		return answerTest{}, false
 	}
-	protocol := protocols[0]
-	pb, ok := g.PlatformForProtocol(protocol)
-	if !ok {
-		return answerTest{}, false
-	}
-	ap, declared := bt.Supports(pb.Platform.ID)
+	t := tp.endpoints[protocols[0]]
 	plugin, serves := bt.Client.(core.AnswerPlugin)
-	for _, ep := range pb.Platform.Endpoints {
-		if ep.Protocol == protocol && declared && serves && ap.SupportsEndpoint(ep.ID) && ap.AnswerOf(ep.ID) == manifest.AnswerPlugin {
-			return answerTest{plugin: plugin, platform: pb.Platform.ID, protocol: protocol, endpoint: ep}, true
-		}
+	if !serves || t.Platform.AnswerOf(t.Endpoint.ID) != manifest.AnswerPlugin {
+		return answerTest{}, false
 	}
-	return answerTest{}, false
+	return answerTest{plugin: plugin, platform: t.Definition.ID, protocol: protocols[0], endpoint: t.Endpoint}, true
 }
 
 // testRequestBody is a minimal request of protocol for model: one short
@@ -105,7 +97,7 @@ func (s *Service) runAnswerTest(ctx context.Context, bt core.AccountTypeBinding,
 	acct.Platform = t.platform
 	in := &pluginv1.ExecuteRequest{Account: acct, Body: body, Meta: &pluginv1.RequestMeta{
 		RequestId: "test-" + uuid.NewString(), Protocol: t.protocol, ClientProtocol: t.protocol, Model: model,
-		Endpoint: t.endpoint.Path, AccountId: acct.GetId()}}
+		Endpoint: t.endpoint.Path, UpstreamEndpoint: t.endpoint.ID, AccountId: acct.GetId()}}
 	sctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	x := &answerTestRun{s: s, bt: bt, eg: eg, res: &res, cancel: cancel}

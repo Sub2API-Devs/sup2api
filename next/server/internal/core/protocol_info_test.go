@@ -30,7 +30,7 @@ func TestProtocolDomainIn(t *testing.T) {
 	}}}}
 	for protocol, want := range map[string]string{
 		"openai.embeddings": ProtocolDomainEmbeddings, "gemini.embed": ProtocolDomainEmbeddings,
-		"openai.images_edit": ProtocolDomainImages, "openai.responses_ws": ProtocolDomainChat,
+		"openai.images": ProtocolDomainImages, "openai.responses_ws": ProtocolDomainChat,
 		"gemini.count_tokens": ProtocolDomainCountTokens, "acme.chat": ProtocolDomainChat,
 		"acme.video": ProtocolDomainOther, "nobody.chat": ProtocolDomainOther,
 	} {

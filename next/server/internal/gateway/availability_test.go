@@ -296,7 +296,7 @@ func TestAvailabilityMappedModelsAndBatch(t *testing.T) {
 		a.ModelMapping = map[string]string{testModel: "up-primary", "client-extra": "up-extra"}
 	})
 	refs, _ := e.accounts.Candidates(context.Background(), testGroup, []core.AccountTypeKey{{PluginKey: "anthropic", Type: "apikey"}})
-	cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel, modelRefs: []modelReference{{model: "client-extra"}, {model: "client-extra"}}}
+	cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", pf: builtinPlatform(t, "anthropic"), ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel, modelRefs: []modelReference{{model: "client-extra"}, {model: "client-extra"}}}
 	cl.planRoutes()
 	out, failure := cl.filterAvailability(context.Background(), refs)
 	if failure != nil || len(out) != 3 || len(p.calls) != 1 || len(s.reads) != 1 {
@@ -341,7 +341,7 @@ func TestAvailabilityBatchesByOwnerAndOptionalAccountSource(t *testing.T) {
 	e.accounts.addTyped(testGroup, 4, 98, "second-key", "second", "apikey")
 	e.gw.d.Quota = nil
 	e.gw.d.Accounts = &availabilityAccounts{fakeAccounts: e.accounts, availabilitySource: source}
-	cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
+	cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", pf: builtinPlatform(t, "anthropic"), ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
 	cl.planRoutes()
 	refs, _ := e.accounts.Candidates(context.Background(), testGroup, cl.routeKeys)
 	out, failure := cl.filterAvailability(context.Background(), refs)
@@ -463,7 +463,7 @@ func TestAvailabilityBoundedBatches(t *testing.T) {
 			e := newEnv(t)
 			p, source := enableAvailability(e, 0)
 			e.gw.availabilityPluginTimeout = 200 * time.Millisecond
-			cl := &call{g: e.gw, gen: e.gen, rec: &core.UsageRecord{}, platform: "anthropic", ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel, modelRefs: []modelReference{{model: "client-extra"}, {model: "client-other"}}}
+			cl := &call{g: e.gw, gen: e.gen, rec: &core.UsageRecord{}, platform: "anthropic", pf: builtinPlatform(t, "anthropic"), ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel, modelRefs: []modelReference{{model: "client-extra"}, {model: "client-other"}}}
 			cl.planRoutes()
 			refs := make([]core.AccountRef, 140)
 			for i := range refs {
@@ -653,7 +653,7 @@ func TestAvailabilityFeedbackUsesAdmissionGeneration(t *testing.T) {
 				in.Candidates[0].Quota.Generation = 999
 				return &pluginv1.CheckModelAvailabilityResponse{Results: []*pluginv1.ModelAvailability{{AccountId: 1, Model: testModel, State: pluginv1.ModelAvailability_AVAILABLE}}}, nil
 			}
-			cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
+			cl := &call{g: e.gw, gen: e.gen, platform: "anthropic", pf: builtinPlatform(t, "anthropic"), ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
 			cl.planRoutes()
 			ref := core.AccountRef{ID: 1, PluginKey: "anthropic", Type: "apikey"}
 			if _, failure := cl.filterAvailability(context.Background(), []core.AccountRef{ref}); failure != nil {

@@ -52,7 +52,7 @@ func TestProtocolRulesServes(t *testing.T) {
 		{name: "count_tokens follows its generation protocol", protocols: []string{messages}, model: "m", protocol: "anthropic.count_tokens"},
 		{name: "count_tokens of a closed generation protocol", protocols: []string{chat}, model: "m", protocol: "anthropic.count_tokens", want: SchedProtocolClosed},
 		{name: "gemini count_tokens follows generate", protocols: []string{"gemini.generate"}, model: "m", protocol: "gemini.count_tokens"},
-		{name: "gemini stream_generate is its own protocol", protocols: []string{"gemini.generate"}, model: "m", protocol: "gemini.stream_generate", want: SchedProtocolClosed},
+		{name: "gemini embed is its own protocol", protocols: []string{"gemini.generate"}, model: "m", protocol: "gemini.embed", want: SchedProtocolClosed},
 
 		{name: "listed model, conversion enabled", rules: rules, model: "claude-sonnet-4-5", protocol: messages, cross: true},
 		{name: "listed model, own protocol not listed", rules: rules, model: "claude-sonnet-4-5", protocol: chat, want: SchedModelProtocolClosed},
@@ -60,7 +60,7 @@ func TestProtocolRulesServes(t *testing.T) {
 		{name: "second model of a rule", rules: rules, model: "gpt-5.6-mini", protocol: messages, cross: true},
 		{name: "listed model, another conversion", rules: rules, model: "gpt-5.6", protocol: "gemini.generate", cross: true, want: SchedModelProtocolClosed},
 		{name: "listed model, converted count_tokens", rules: rules, model: "gpt-5.6", protocol: "anthropic.count_tokens", cross: true},
-		{name: "listed model, stream_generate not listed", rules: rules, model: "gemini-3", protocol: "gemini.stream_generate", cross: true, want: SchedModelProtocolClosed},
+		{name: "listed model, embed not listed", rules: rules, model: "gemini-3", protocol: "gemini.embed", cross: true, want: SchedModelProtocolClosed},
 		{name: "unlisted model, own protocol", rules: rules, model: "gpt-4o", protocol: chat},
 		{name: "unlisted model, conversion", rules: rules, model: "gpt-4o", protocol: messages, cross: true, want: SchedConversionNotEnabled},
 

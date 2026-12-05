@@ -86,7 +86,7 @@ func gemHeadEnv(t *testing.T, script ...[]string) (*env, *gemScript, *fakePlatfo
 func gemEnvAt(t *testing.T, base string) (*env, *fakePlatform) {
 	gp := &fakePlatform{route: func(in *pluginv1.ExecuteRequest) string {
 		m := in.GetMeta()
-		if m.GetProtocol() == "gemini.stream_generate" {
+		if m.GetUpstreamEndpoint() == "stream_generate_content" {
 			return base + "/v1beta/models/" + m.GetModel() + ":streamGenerateContent?alt=sse"
 		}
 		return base + "/v1beta/models/" + m.GetModel() + ":generateContent"

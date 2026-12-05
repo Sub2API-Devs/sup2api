@@ -189,9 +189,9 @@ type EndpointView struct {
 	Native   bool     `json:"native"`
 	Grade    string   `json:"grade"`
 	Via      []string `json:"via,omitempty"`
-	// Kind is "form" for a form conversion (core.Conversion.Form, CONTRACTS
-	// §155): the endpoint's protocol in the other stream mode of one the
-	// type declares, served as that one is, with nothing to open.
+	// Kind is "form" for a form conversion (core.ServesEndpoint, CONTRACTS
+	// §155): the type declares the endpoint's form partner, which serves it
+	// in the other stream mode, with nothing to open.
 	Kind string `json:"kind,omitempty"`
 	// conv is the conversion of a converted endpoint.
 	conv core.Conversion
@@ -267,30 +267,13 @@ func typePlatforms(g core.Generation, b core.AccountTypeBinding) []TypePlatformV
 }
 
 // servedEndpoints lists the endpoints the gateway routes to the account
-// type: those of its platforms in its endpoint subset (native); the others
-// it reaches through the best conversion to an endpoint it declares
-// (core.BestConvertTarget), which an account serves only when it opens the
-// protocol; and the count_tokens endpoints it serves neither way,
-// estimated locally when it serves their family's generation protocol
-// (CONVERT-MATRIX §8). The stream mode is not known here; the
-// gateway may pick a sibling endpoint of the same grade per request.
+// type (endpointView): native first, then by platform, path and method.
 func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) []EndpointView {
 	out := []EndpointView{}
 	for _, e := range g.Endpoints() {
-		v := EndpointView{Method: e.Endpoint.Method, Path: e.Endpoint.Path, Protocol: e.Endpoint.Protocol, Platform: e.Platform}
-		ap, native := b.Supports(e.Platform)
-		t, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(manifest.AccountPlatform, manifest.Endpoint) bool { return true })
-		switch family := core.CountTokensFamily(v.Protocol); {
-		case native && ap.SupportsEndpoint(e.Endpoint.ID) && servesNatively(b, e.Endpoint):
-			v.Native, v.Grade = true, "native"
-		case converted:
-			v.Grade, v.Via, v.Kind, v.conv = t.Grade, t.Hops, t.Conversion.Kind(), t.Conversion
-		case family != "" && core.ServesProtocol(g, b, conv, family):
-			v.Grade = "local"
-		default:
-			continue
+		if v, ok := endpointView(g, b, conv, e); ok {
+			out = append(out, v)
 		}
-		out = append(out, v)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -306,6 +289,35 @@ func servedEndpoints(g core.Generation, b core.AccountTypeBinding, conv core.Pro
 		return a.Method < b.Method
 	})
 	return out
+}
+
+// endpointView is how the gateway routes endpoint e to the account type:
+// natively when the type declares it (core.ServesEndpoint), through a form
+// conversion when it declares its form partner (kind form, CONTRACTS
+// §155); else through the best conversion to an endpoint it declares
+// (core.BestConvertTarget), which an account serves only when it opens the
+// protocol; else for a count_tokens endpoint estimated locally when the
+// type serves its family's generation protocol (CONVERT-MATRIX §8). false
+// when the type does not serve e. The stream mode is not known here; the
+// gateway picks the upstream endpoint of a converted request per request.
+func endpointView(g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters, e core.EndpointBinding) (EndpointView, bool) {
+	v := EndpointView{Method: e.Endpoint.Method, Path: e.Endpoint.Path, Protocol: e.Endpoint.Protocol, Platform: e.Platform}
+	pb, _ := g.Platform(e.Platform)
+	t, native := core.ServesEndpoint(b, &pb.Platform, e.Endpoint)
+	ct, converted := core.BestConvertTarget(g, b, conv, v.Protocol, func(manifest.AccountPlatform, *manifest.Platform, manifest.Endpoint) bool { return true })
+	switch family := core.CountTokensFamily(v.Protocol); {
+	case native && t.Form:
+		v.Grade, v.Via, v.Kind = "good", []string{v.Protocol, v.Protocol}, core.ConversionKindForm
+	case native && servesNatively(b, e.Endpoint):
+		v.Native, v.Grade = true, "native"
+	case converted:
+		v.Grade, v.Via, v.Kind, v.conv = ct.Grade, ct.Hops, ct.Conversion.Kind(), ct.Conversion
+	case family != "" && core.ServesProtocol(g, b, conv, family):
+		v.Grade = "local"
+	default:
+		return v, false
+	}
+	return v, true
 }
 
 // servesNatively reports whether an account type declaring an endpoint
