@@ -543,6 +543,8 @@ export interface DeclaredProtocol {
   protocol: string
   endpoint_id: string
   answer: AnswerMode
+  /** What the protocol carries (chat, images, embeddings, …). */
+  domain?: string
 }
 
 /** The provider of one side of a conversion: "core" or a plugin id. */

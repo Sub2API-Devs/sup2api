@@ -22,6 +22,7 @@ const props = defineProps<{
   /** Shown under the native protocol it converts into: the target goes unsaid. */
   nested?: boolean
 }>()
+/** Native protocols and capabilities serve every model the upstream takes; the models are chosen only for a conversion or a limit already saved. */
 const { t } = useI18n()
 const labels = useProtocolLabels()
 const open = ref(false)
@@ -32,6 +33,8 @@ const on = computed(() => current.value !== 'off')
 const served = computed(() => props.scope.served(c.value))
 const summary = computed(() => (current.value === 'some' ? t('accounts.protocols.scope.nModels', { n: served.value.length }) : t('accounts.protocols.scope.all')))
 const scopes = computed(() => (['all', 'some'] as Scope[]).map(value => ({ value, label: t(`accounts.protocols.scope.${value}`) })))
+const capability = computed(() => !!props.scope.targetOf(c.value) && !props.nested && c.value.via !== 'native')
+const pickable = computed(() => on.value && ((c.value.via !== 'native' && !capability.value) || current.value === 'some'))
 const thirdParty = computed(() => !!(c.value.conversion?.inbound.third_party || c.value.conversion?.outbound.third_party))
 const toggle = (m: string, pick: boolean) => props.scope.setModels(c.value, pick ? [...served.value, m] : served.value.filter(x => x !== m))
 function tick(pick: boolean) {
@@ -45,16 +48,17 @@ function tick(pick: boolean) {
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(c)" class="min-w-[12rem]" :class="[nested ? '' : 'font-semibold', on ? '' : 'text-fg-muted']" @update:model-value="tick" />
       <span v-if="c.via === 'native'" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.passthrough') }}</span>
+      <span v-else-if="capability" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.served', { target: labels.targetName(c) }) }}</span>
       <template v-else>
         <span class="text-xs text-fg-subtle">{{ nested ? t('accounts.protocols.scope.converted') : t('accounts.protocols.scope.convertTo', { target: labels.targetName(c) }) }}</span>
         <ConversionGradeBadge :grade="c.grade" size="xs" />
         <SBadge v-if="c.conversion?.suggested" tone="info" size="xs">{{ t('accounts.protocols.extra.suggested') }}</SBadge>
         <SBadge v-if="thirdParty" tone="warning" size="xs">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>
       </template>
-      <SButton v-if="on" size="xs" class="ml-auto" :variant="current === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
+      <SButton v-if="pickable" size="xs" class="ml-auto" :variant="current === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
     </div>
-    <ConversionNotes v-if="on && c.conversion" :conversion="c.conversion" class="mt-1 pl-7" />
-    <div v-if="on && open" class="ml-7 mt-2 space-y-2 rounded-lg bg-surface-2 p-3" data-testid="protocol-models-panel">
+    <ConversionNotes v-if="on && c.conversion && !capability" :conversion="c.conversion" class="mt-1 pl-7" />
+    <div v-if="pickable && open" class="ml-7 mt-2 space-y-2 rounded-lg bg-surface-2 p-3" data-testid="protocol-models-panel">
       <SSegmented size="sm" :options="scopes" :model-value="current" :disabled="disabled" @update:model-value="scope.setScope(c, $event as Scope)" />
       <template v-if="current === 'some'">
         <div v-if="models.length" class="flex flex-wrap gap-1.5">

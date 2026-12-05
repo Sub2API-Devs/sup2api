@@ -196,9 +196,10 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
-      title: '协议', subtitle: '原生协议原样透传；勾选下面的协议，经转换器转成它再发上游。默认所有模型，可以指定',
+      title: '协议', subtitle: '原生协议原样透传，不用选模型；转换协议勾上后经转换器转成原生协议再发上游，默认所有模型，可以指定',
       views: { visual: '可视化', json: 'JSON' },
       converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
+      served: '支持 · 内部转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
     },

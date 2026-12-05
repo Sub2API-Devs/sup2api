@@ -34,6 +34,8 @@ export interface ProtocolColumn {
   target?: string
   /** A converted one as the server lists it: who converts, what is lost, whether the plugin suggests it. */
   conversion?: SelectableProtocol
+  /** What the protocol carries (chat, images, …), as the server gives it. */
+  domain?: string
 }
 
 /** The protocols of an account type: those it declares, and those it serves through a conversion. */
@@ -68,12 +70,12 @@ function merged(columns: ProtocolColumn[]): ProtocolColumn[] {
 export function protocolColumns(at: TypeProtocols): ProtocolColumns {
   const seen = new Set<string>()
   const fresh = (protocol: string) => !!protocol && !(protocol in COUNT_TOKENS_FAMILY) && !seen.has(protocol) && !!seen.add(protocol)
-  const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion'>): ProtocolColumn => {
+  const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion' | 'domain'>): ProtocolColumn => {
     const e = at?.endpoints?.find(x => x.protocol === protocol)
     return { key: protocol, ids: [protocol], platform: e?.platform ?? platform, method: e?.method ?? '', path: e?.path ?? '', ...rest }
   }
-  const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native' }))
-  const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s }))
+  const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native', domain: d.domain }))
+  const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s, domain: s.domain }))
   return { own: merged(own), cross: merged(cross) }
 }
 

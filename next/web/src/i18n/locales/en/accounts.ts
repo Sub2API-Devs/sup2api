@@ -200,6 +200,7 @@ export default {
       title: 'Protocols', subtitle: 'Tick the protocols the account takes; each serves every model unless you choose some',
       views: { visual: 'Visual', json: 'JSON' },
       converted: 'Converted', passthrough: 'Native · passthrough', convertTo: 'Converted to {target}',
+      served: 'Supported · sent as {target}',
       all: 'All models', some: 'Chosen models', nModels: '{n} models',
       addModel: 'Type a model, press Enter'
     },

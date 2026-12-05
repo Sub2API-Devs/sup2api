@@ -545,8 +545,8 @@ func TestTypeViewEndpoints(t *testing.T) {
 		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
 	}
 	// What the type speaks itself, an entry for each endpoint of its subset.
-	if want := []DeclaredProtocol{{Protocol: "anthropic.messages", Answer: manifest.AnswerPassthrough},
-		{Protocol: "anthropic.count_tokens", Answer: manifest.AnswerPassthrough}}; !reflect.DeepEqual(v.DeclaredProtocols, want) {
+	if want := []DeclaredProtocol{{Protocol: "anthropic.messages", Answer: manifest.AnswerPassthrough, Domain: "chat"},
+		{Protocol: "anthropic.count_tokens", Answer: manifest.AnswerPassthrough, Domain: "count_tokens"}}; !reflect.DeepEqual(v.DeclaredProtocols, want) {
 		t.Fatalf("declared %+v", v.DeclaredProtocols)
 	}
 	suggesting := g.types[0]
