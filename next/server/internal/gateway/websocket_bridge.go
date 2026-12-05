@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
@@ -98,6 +99,9 @@ func (s *wsSession) decideMode(ctx context.Context, cl *call) wsMode {
 type bridgeRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// answered is set before the turn's last event goes to the client: a
+	// message coming after it is the next turn, not one during this one.
+	answered atomic.Bool
 }
 
 // startBridging runs the bridged turn cl on a goroutine of its own, under
@@ -109,7 +113,7 @@ func (s *wsSession) startBridging(cl *call) {
 	go func() {
 		defer close(r.done)
 		defer cancel()
-		s.bridgeTurn(ctx, cl)
+		s.bridgeTurn(ctx, r, cl)
 	}()
 }
 
@@ -129,8 +133,8 @@ func bridgedRoute(rt *typeRoute) bool { return rt.conv != nil }
 // bridgeTurn serves one turn of a bridged session, from the message to the
 // record, before the session reads the next message. cl is the turn's call,
 // its model checked.
-func (s *wsSession) bridgeTurn(ctx context.Context, cl *call) {
-	w := newWSEventWriter(s, ctx)
+func (s *wsSession) bridgeTurn(ctx context.Context, r *bridgeRun, cl *call) {
+	w := newWSEventWriter(s, ctx, r)
 	gc := cl.c.Copy()
 	gc.Writer = w
 	cl.c = gc
@@ -144,7 +148,7 @@ func (s *wsSession) bridgeTurn(ctx context.Context, cl *call) {
 	if !generate {
 		// A warm-up turn is answered here, never sent upstream, and costs
 		// nothing; its id is one the next turn may continue.
-		id := s.warmUp(ctx, cl.model)
+		id := s.warmUp(ctx, r, cl.model)
 		if id != "" {
 			s.bridge.history, s.bridge.lastID = items, id
 		}
@@ -264,7 +268,7 @@ func outputItems(output gjson.Result) []json.RawMessage {
 
 // warmUp answers a warm-up turn (generate: false) with a response that has
 // no output, and returns its id; "" when the client could not be written.
-func (s *wsSession) warmUp(ctx context.Context, model string) string {
+func (s *wsSession) warmUp(ctx context.Context, r *bridgeRun, model string) string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	id := "resp_" + hex.EncodeToString(b[:])
@@ -273,6 +277,7 @@ func (s *wsSession) warmUp(ctx context.Context, model string) string {
 	for i, typ := range []string{"response.created", "response.completed"} {
 		if typ == "response.completed" {
 			resp["status"] = "completed"
+			r.answered.Store(true)
 		}
 		msg, _ := json.Marshal(map[string]any{"type": typ, "sequence_number": i, "response": resp})
 		if s.write(ctx, websocket.MessageText, msg) != nil {
@@ -290,6 +295,7 @@ func (s *wsSession) warmUp(ctx context.Context, model string) string {
 type wsEventWriter struct {
 	s      *wsSession
 	ctx    context.Context
+	run    *bridgeRun
 	header http.Header
 	status int
 	size   int
@@ -304,8 +310,8 @@ type wsEventWriter struct {
 	ended, cut bool
 }
 
-func newWSEventWriter(s *wsSession, ctx context.Context) *wsEventWriter {
-	return &wsEventWriter{s: s, ctx: ctx, header: http.Header{}}
+func newWSEventWriter(s *wsSession, ctx context.Context, run *bridgeRun) *wsEventWriter {
+	return &wsEventWriter{s: s, ctx: ctx, run: run, header: http.Header{}}
 }
 
 func (w *wsEventWriter) Header() http.Header { return w.header }
@@ -397,7 +403,10 @@ func (w *wsEventWriter) event(ev []byte) error {
 	case "response.completed", "response.incomplete":
 		w.completed = gjson.GetBytes(data, "response")
 	}
-	w.ended = w.ended || terminalEvents[typ]
+	if terminalEvents[typ] {
+		w.ended = true
+		w.run.answered.Store(true)
+	}
 	return w.s.write(w.ctx, websocket.MessageText, data)
 }
 
@@ -412,6 +421,8 @@ func (w *wsEventWriter) finish() {
 	if w.failed != nil {
 		return
 	}
+	// Whatever finish sends is the turn's last message.
+	w.run.answered.Store(true)
 	if w.stream {
 		if len(bytes.TrimSpace(w.pending)) > 0 {
 			_ = w.event(w.pending)
