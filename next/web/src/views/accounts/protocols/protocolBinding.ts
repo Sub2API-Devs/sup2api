@@ -281,49 +281,6 @@ export function sameModelProtocols(a: readonly ModelProtocolRule[] | null | unde
   return models.length === Object.keys(y).length && models.every(m => m in y && sameProtocols(x[m], y[m]))
 }
 
-export type BindingProblem = 'json' | 'shape' | 'star' | 'duplicate'
-
-const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string' && x !== '')
-
-/** The entries of a parsed `model_protocols`, or what is wrong with it (and the model, for a duplicate). */
-function parseRules(v: unknown): ModelProtocolRule[] | { problem: BindingProblem; model?: string } {
-  if (!Array.isArray(v)) return { problem: 'shape' }
-  const seen = new Set<string>()
-  const out: ModelProtocolRule[] = []
-  for (const r of v) {
-    if (!r || typeof r !== 'object' || !isStrings(r.models) || !isStrings(r.protocols) || !r.models.length) return { problem: 'shape' }
-    if (r.models.includes(REST) && r.models.length > 1) return { problem: 'star' }
-    for (const m of r.models) {
-      if (seen.has(m)) return { problem: 'duplicate', model: m }
-      seen.add(m)
-    }
-    out.push({ models: [...r.models], protocols: [...r.protocols] })
-  }
-  return out
-}
-
-/** Parses the JSON view: `{"protocols": null | [...], "extra_protocols": [...], "model_protocols": [{models, protocols}]}`; an absent field is its default. */
-export function parseBinding(text: string): ProtocolBinding | { problem: BindingProblem; model?: string } {
-  let v: unknown
-  try {
-    v = text.trim() ? JSON.parse(text) : {}
-  } catch {
-    return { problem: 'json' }
-  }
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return { problem: 'shape' }
-  const { protocols = null, extra_protocols = [], model_protocols = [] } = v as Record<string, unknown>
-  if ((protocols !== null && !isStrings(protocols)) || !isStrings(extra_protocols)) return { problem: 'shape' }
-  const rules = parseRules(model_protocols)
-  return Array.isArray(rules) ? { protocols: protocols === null ? null : [...protocols], extra_protocols: [...extra_protocols], model_protocols: rules } : rules
-}
-
-/** The JSON view's text: one entry per line. */
-export function bindingJSON(b: ProtocolBinding): string {
-  const spaced = (v: unknown) => JSON.stringify(v).replace(/","/g, '", "').replace(/":/g, '": ').replace(/\],"/g, '], "')
-  const rules = b.model_protocols.length ? `[\n${b.model_protocols.map(r => `    ${spaced(r)}`).join(',\n')}\n  ]` : '[]'
-  return `{\n  "protocols": ${spaced(b.protocols)},\n  "extra_protocols": ${spaced(b.extra_protocols)},\n  "model_protocols": ${rules}\n}`
-}
-
 // ---------------------------------------------------------------- checks and summaries
 
 type IssueCode = 'empty_rule' | 'no_protocol' | 'closed_protocol' | 'unknown_protocol' | 'rest_conversion'

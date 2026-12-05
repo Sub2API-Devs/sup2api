@@ -32,7 +32,7 @@
 //   protocols page in both views with its header controls clear of each
 //   other, a protocol's drawer on each tab, the review of a version with
 //   converters, a plugin's converters tab, and the dialogs only a click opens
-//   (an account's extra protocols, the bulk edit of accounts, a sticky rule).
+//   (an account's protocol card, the bulk edit of accounts, a sticky rule).
 //   The gateway time limits, the notification records and the usage rows are
 //   pages of the menu and of system settings, checked with the others.
 import { createRequire } from 'node:module'
@@ -395,12 +395,12 @@ for (const name of DEVICES) {
       }
     })
 
-    test("an account's extra protocols, the bulk edit and a sticky rule fit the screen", async t => {
+    test("an account's protocol card, the bulk edit and a sticky rule fit the screen", async t => {
       await t.test('the account editor, protocols and models', async () => {
         await page.goto(`${BASE}/accounts`)
         await page.locator('[data-testid="account-edit"]').first().click()
         await page.locator('[role="dialog"] [role="tab"][data-key="models"]').click()
-        await page.locator('[data-testid="extra-protocols"]').waitFor()
+        await page.locator('[role="dialog"] [data-testid="protocols-card"] [data-testid="protocol-flow"]').first().waitFor()
         await assertFits('the account editor')
       })
       await t.test('the bulk edit of accounts', async () => {

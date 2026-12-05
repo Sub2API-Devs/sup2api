@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// 协议 of the account editor (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): each
-// native protocol (passed through, ticked by default) with the protocols a
-// converter turns into it ticked under it; a ticked one serves every model
-// unless limited to chosen ones. A native protocol left unticked closes the
-// conversions into it. JSON shows the three saved fields.
+// 协议 of the account editor (DESIGN-2026-12-05-PROTOCOL-FLOW §2): a flow per
+// exit (a native protocol, passed through and ticked by default) with the
+// protocols converted into it; the models are chosen on the exit. A
+// conversion into no exit of the type is listed below, only to tick or
+// untick. JSON shows the flow by exit (flowJSON).
 // The findings (protocolBinding.bindingIssues) and the server's errors of the
 // three fields show under it.
 import { computed } from 'vue'
@@ -13,8 +13,8 @@ import { extraProtocolsErrorTexts, protocolsErrorTexts, ruleErrors } from '../ed
 import { modelProtocolRules, unknownOwnProtocols } from './protocolBinding'
 import ProtocolIssues from './ProtocolIssues.vue'
 import { FLOW_COLUMNS } from './flowLayout'
+import FlowEntry from './FlowEntry.vue'
 import ProtocolFlow from './ProtocolFlow.vue'
-import ProtocolRow from './ProtocolRow.vue'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 import type { ProtocolEditor, RulesView } from './useProtocolEdit'
 import { useProtocolScope } from './useProtocolScope'
@@ -35,6 +35,8 @@ const unknownOwn = computed(() => unknownOwnProtocols(protocols.value, columns.v
 const scope = useProtocolScope(props.editor, () => props.models)
 
 const views = computed(() => (['visual', 'json'] as RulesView[]).map(value => ({ value, label: t(`accounts.protocols.scope.views.${value}`) })))
+/** The entry form the JSON hint shows, passed in: braces in a message are placeholders. */
+const JSON_ENTRY = { entry: '{"protocol": "…", "models": […]}' }
 const textError = computed(() => { const p = textProblem.value; return p ? t(`accounts.protocols.scope.json.problems.${p.problem}`, { protocol: 'protocol' in p ? p.protocol : '' }) : '' })
 
 /** The server's errors of the three fields; an entry's is worded with its models. */
@@ -57,9 +59,9 @@ const serverLines = computed(() => {
         <span>{{ t('accounts.protocols.scope.flow.entries') }}</span><span /><span class="text-center">{{ t('accounts.protocols.scope.flow.hub') }}</span><span /><span>{{ t('accounts.protocols.scope.flow.exits') }}</span>
       </div>
       <ProtocolFlow v-for="n in columns.own" :key="n.key" :exit="n" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
-      <ul v-if="scope.orphans.value.length" class="rounded-xl border border-line">
-        <ProtocolRow v-for="c in scope.orphans.value" :key="c.key" :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
-      </ul>
+      <div v-if="scope.orphans.value.length" class="space-y-2 rounded-xl border border-line p-3 sm:max-w-[24rem]" data-testid="protocol-orphans">
+        <FlowEntry v-for="c in scope.orphans.value" :key="c.key" :column="c" :on="scope.scopeOf(c) !== 'off'" :disabled="disabled" @tick="scope.tickEntry(c, $event)" />
+      </div>
       <SAlert v-if="unknownOwn.length" tone="warning" dense data-testid="protocols-unknown">
         <span class="flex flex-wrap items-center gap-1.5">{{ t('accounts.protocols.own.unknown') }}<UnknownProtocolChips :ids="unknownOwn" :disabled="disabled" @remove="editor.removeOwn" /></span>
       </SAlert>
@@ -69,7 +71,7 @@ const serverLines = computed(() => {
     </div>
     <SField v-else :error="textError">
       <STextarea v-model="text" mono :rows="12" :disabled="disabled" data-testid="protocols-json" @blur="editor.syncText()" />
-      <template #hint>{{ t('accounts.protocols.scope.json.hint') }}</template>
+      <template #hint>{{ t('accounts.protocols.scope.json.hint', JSON_ENTRY) }}</template>
     </SField>
     <div v-if="issues.length || serverLines.length" class="mt-3 space-y-1">
       <ProtocolIssues :issues="issues" />

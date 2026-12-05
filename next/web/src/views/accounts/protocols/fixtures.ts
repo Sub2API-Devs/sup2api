@@ -68,6 +68,9 @@ export const claude = type(['anthropic'], [
   ep('gemini.stream_generate', false, 'fair', ['gemini.stream_generate', 'anthropic.messages'])
 ])
 
+/** The saved protocol fields of an account; null for a new one. */
+export type Saved = Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null
+
 /**
  * Mounts what `render` draws around an editor state (useProtocolEdit) loaded
  * with `saved`, on a wide screen unless `compact`; returns the wrapper and
@@ -75,12 +78,12 @@ export const claude = type(['anthropic'], [
  */
 export function mountEditor(
   render: (editor: ProtocolEditor) => VNode,
-  { accountType = openai, models = [], saved = null, compact = false, plugins = [] }: { accountType?: AccountType | null; models?: string[]; plugins?: Plugin[]; saved?: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null; compact?: boolean } = {}
+  { accountType = openai, models = [], saved = null, compact = false, plugins = [] }: { accountType?: AccountType | null; models?: string[]; plugins?: Plugin[]; saved?: Saved; compact?: boolean } = {}
 ) {
   let editor!: ProtocolEditor
   const Host = defineComponent({
     setup() {
-      editor = useProtocolEdit(() => accountType)
+      editor = useProtocolEdit(() => accountType, () => models)
       editor.setSaved(saved)
       return () => render(editor)
     }

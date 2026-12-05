@@ -31,7 +31,7 @@ describe('endpoints of an account type', () => {
   it('says a platform the type does not declare is turned on per model on the account (type picker)', () => {
     const w = render({ compact: true, platforms: ['openai'] })
     expect(group(w, 'openai').find('[data-testid="type-endpoints-needs-model"]').exists()).toBe(false)
-    expect(group(w, 'anthropic').get('[data-testid="type-endpoints-needs-model"]').text()).toBe('· 默认不提供，需在账号上勾选“额外开放协议”或为模型开启')
+    expect(group(w, 'anthropic').get('[data-testid="type-endpoints-needs-model"]').text()).toBe('· 默认不提供，需在账号的协议卡里勾选')
     expect(group(w, 'gemini').find('[data-testid="type-endpoints-needs-model"]').exists()).toBe(true)
   })
 

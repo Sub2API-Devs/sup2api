@@ -7904,7 +7904,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 - **没有按协议筛选账号的列表参数**。谁开放了某个转换协议看 `GET /protocols/:protocol/accounts`（§148.2）。
 - 变更经现有的 `account:changed` 广播失效各节点的调度快照，保存后立即生效。
 
-**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样。三个都从不为 null。
+**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer, domain}]` 是类型的声明协议（`answer` 见 §112.18；`domain`（2026-12-05）与 `selectable_protocols[].domain` 同义，取值 chat、images、embeddings、count_tokens、other，由 `core.ProtocolDomain` 算出）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样。三个都从不为 null。
 
 **账号的 `served_protocols`**：`[{protocol, via, source?, overridden_models, stale, inbound_provider?, outbound_provider?, grade, hops?, models}]`，账号现在实际开放的协议，由三个字段和账号类型算出，与 `Serves` 的判定一致。
 
@@ -7936,16 +7936,19 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 
 ### 110.9 控制台
 
-原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
+原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡，账号编辑器部分已过时）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
 
-- **账号编辑器**的“协议与模型”分区，卡片顺序是 声明协议 → 额外开放协议 → 模型列表 → 模型映射 → 模型的协议限定。
-  - “声明协议”（`protocols`）：全部 / 指定两种模式（全部 = `null`）；指定后逐个勾选。
-  - “额外开放协议”（`extra_protocols`）：列出 `selectable_protocols`，分“同平台 / 其他平台”，每行显示目标协议、转换等级、两侧转换器由谁提供（不是所有者的标“第三方”）、有损说明、是否是插件建议。新建账号按 `suggested` 预先勾选并提示“已按插件建议预先勾选 N 项”，用户改过勾选后提示消失；编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。已勾选但当前没有转换器的协议（`stale`）单独列出，可移除也可保留。模型规则盖住勾选时给提示（有“其余模型”规则时对所有模型都不起作用）。
-  - “模型的协议限定”（`model_protocols`）：矩阵、列表、JSON 三种视图。矩阵的行是账号的模型加一行“其余模型”，列是账号开放的声明协议加该类型经转换能到的协议；账号模型列表为空或窄屏时默认列表视图。没有单独指定的行按 110.3 的判定显示（浅色）：“其余模型”一行有指定时显示那一行的协议，行尾写“跟随其余模型”；否则显示默认（开放的声明协议加勾选的额外协议），行尾写“默认”。点任一格，这一行变成“已指定”，从它原来显示的协议开始改；可以多选几行一次指定。保存时勾选相同的模型合并成一条，没有单独指定的行不写。Gemini 的 `generate` 和 `stream_generate` 合成一列，一起勾选，存储仍是两个协议 id。JSON 视图编辑的是 `{protocols, extra_protocols, model_protocols}` 整个对象。
-  - 列表视图的每张卡在编辑期间保持各自的身份：两张卡的协议改成一样时不合并，只在保存的数据里合成一条；往卡里加减模型不重建卡片。JSON 视图里解析不了的文本保留给用户修改，期间其他卡的改动不改写文本。
-  - 提示：`protocols` 里有类型已不声明的协议（显示成只能移除的警告项，保存会被拒）、条目里有账号没开放的声明协议（警告，不生效）、类型不能服务的协议（警告，保存会被拒）、给“其余模型”开了转换（警告）。条目没有协议、账号没有开放任何协议时点保存不发请求，跳到这个分区显示错误。服务端的字段错误按 110.6 的路径定位到卡片。
+- **账号编辑器**的“协议与模型”分区（2026-12-05 账号编辑器改为流程图，设计见 [DESIGN-2026-12-05-PROTOCOL-FLOW.md](DESIGN-2026-12-05-PROTOCOL-FLOW.md)；存储与 110.2–110.6 的判定不变，仍是 `protocols`、`extra_protocols`、`model_protocols` 三个字段），卡片顺序是 模型列表 → 模型映射 → 协议（一张卡，右上角切换“可视化 / JSON”）。
+  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线经“透传”连到出口；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明在悬停提示里；勾上 = 开放（实线），没勾 = 灰色虚线。新建账号按 `suggested` 预先勾选并提示“已按插件建议预先勾选 N 项”，用户改过勾选后提示消失；编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+  - 模型在出口上选：出口节点有模型按钮（“所有模型 ▾” / “N 个模型 ▾”），点开是“所有模型 / 指定模型”面板，指定时用账号模型列表的标签选（列表为空时手输）。出口勾选关掉，连到它的入口一起关；出口指定模型时，出口和所有已勾选的、连到它的入口一起改成这组模型（原生出口写 `"*"` 条目，入口写进 `model_protocols`）；入口勾上后跟随出口的模型。与默认相同的模型条目自动清掉。入口的模型和出口不同的旧数据照实显示，出口按钮显示出口自己的模型数。
+  - **唯一出口不能指定模型**：账号只有一个出口时，指定模型会让其余模型一个协议都没有（`"*"` 条目协议为空，后端报 `required`），“指定模型”不可选并提示改账号的模型列表；旧数据已经是“指定模型”的照常显示，可以改回所有模型。
+  - 合并节点：Gemini `generate` + `stream_generate`、OpenAI `images` + `images_edit`（标“生成 + 编辑”）在界面上各合成一个节点，一起勾选，存储仍是两个协议 id（核心没有合并这两对协议）。
+  - 手机（< sm）竖排：入口节点逐个排列 → 一行“↓ 通用协议 ↓”（只有透传时写“↓ 透传 ↓”）→ 出口节点（名称和模型按钮），不画连线。
+  - JSON 视图按出口写，和图一一对应，保存时换算成三字段：`{"<出口协议>": {"models": "*" | ["模型", …], "from": [入口, …]}}`。键是出口协议（合并节点用第一个 id），没写的出口即关闭；`models` 是 `"*"` 或模型数组；`from` 是经通用协议转过来的入口，可省略；入口要用和出口不同的模型时写成 `{"protocol": "anthropic.messages", "models": ["claude-sonnet-4-5"]}`。例如 `{"openai.responses": {"models": "*", "from": ["openai.chat", "anthropic.messages"]}}`。键或入口不认识时报“不认识的协议：x”，结构不对报格式错误；解析不了的文本保留给用户修改，期间可视化的改动不改写文本。三字段里界面不显示的 id（类型已不声明的原生协议、没有转换器的 stale 勾选）在 JSON 往返时原样保留，由可视化里的警告项移除。
+  - 提示：`protocols` 里有类型已不声明的协议（显示成只能移除的警告项，保存会被拒）、已勾选但当前没有转换器的协议（`stale`，警告项，可移除）、`bindingIssues` 的检查结果（条目里有账号没开放的声明协议、类型不能服务的协议、给“其余模型”开了转换等）显示在卡片底部。条目没有协议、账号没有开放任何协议时点保存不发请求，跳到这个分区显示错误。服务端的字段错误按 110.6 的路径显示在卡片底部。
   - 导航摘要：`声明协议 开放数/总数 · 额外开放 n · 限定 n 个模型`。“高级 › 请求转发”的丢失策略在账号没有勾选额外开放协议、也没有模型开转换时置灰，提示“未开启协议转换”。
-  - 账号类型已不存在（插件未启用）的账号不显示这三张卡，保存请求不带这三个字段。
+  - 账号类型已不存在（插件未启用）的账号不显示协议卡，保存请求不带这三个字段。
+  - 批量编辑不受影响，仍用原来的三张卡组件（声明协议、额外开放协议、模型的协议限定）。
 - **账号列表**：名称下方的平台图标按账号实际开放的协议显示；开了转换的平台图标带“转”角标，声明协议被限定时标“部分 开放数/总数”，有 `stale` 的勾选时另有提示，悬停列出协议和模型。**没有“开放协议”筛选**（后端没有这个参数）。
 - **账号详情**：“可服务的端点”按 `served_protocols` 显示，转换项列出模型、来源（账号勾选 / 模型规则）、两侧转换器、被限定盖住的模型数；类型能服务而账号没开放的置灰标“未开放”；`stale` 的标“无可用转换器”。
 - **新建账号的类型选择**：端点列表里要经转换的项标“默认不提供，需在账号上勾选额外开放协议或为模型开启”。
@@ -10133,7 +10136,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 ### 148.3 账号类型与账号
 
 `GET /account-types` 每个类型：
-- `declared_protocols[{protocol, endpoint_id, answer}]`：类型在各平台端点子集里的每个端点一项。
+- `declared_protocols[{protocol, endpoint_id, answer, domain}]`：类型在各平台端点子集里的每个端点一项；`domain`（2026-12-05）同 `selectable_protocols[].domain`，由 `core.ProtocolDomain` 算出。
 - `selectable_protocols[]` 每项加 `label`、`family`（协议所属平台）、`domain`（2026-12-05，§154.9）、`inbound` / `outbound`（`{provider, version, third_party}`，`third_party` 表示提供者不是协议的所有者）、`lossy_hints`（按请求语言的字符串数组，从不为 null；只有两侧都由核心提供时才有）、`legacy`（由核心的过渡转换器服务）。顺序：类型所声明平台上的协议、其他内置平台的、插件平台的。
 - 账号的 `served_protocols[]` 每项加 `inbound_provider`、`outbound_provider`（原生协议没有这两项）。
 
