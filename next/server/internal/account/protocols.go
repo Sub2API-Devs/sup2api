@@ -43,6 +43,10 @@ type typeProtocol struct {
 	// declare the protocol, or for a count_tokens protocol the generation
 	// protocol of its family.
 	cross bool
+	// form: a form conversion serves it (core.Conversion.Form, CONTRACTS
+	// §155); it is no cross protocol and is judged as its sibling, the
+	// upstream protocol (judged).
+	form  bool
 	via   string
 	grade string
 	hops  []string
@@ -87,7 +91,7 @@ func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.Proto
 		if nativeOnly[v.Protocol] && !v.Native || findProtocol(out, v.Protocol) != nil {
 			continue
 		}
-		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native, via: viaConverted, grade: v.Grade, hops: v.Via, platform: v.Platform, conv: v.conv}
+		tp := typeProtocol{protocol: v.Protocol, cross: !v.Native && !v.conv.Form, form: v.conv.Form, via: viaConverted, grade: v.Grade, hops: v.Via, platform: v.Platform, conv: v.conv}
 		place[v.Protocol] = 3
 		if _, declared := b.Supports(v.Platform); declared {
 			place[v.Protocol] = 1
@@ -107,9 +111,20 @@ func typeProtocols(g core.Generation, b core.AccountTypeBinding, conv core.Proto
 
 // selectable reports a protocol an account of the type may list in
 // extra_protocols: one the type serves through a conversion, a count_tokens
-// protocol apart (it follows the generation protocol of its family).
+// protocol apart (it follows the generation protocol of its family), and a
+// form conversion's (it follows its sibling, CONTRACTS §155).
 func (tp typeProtocol) selectable() bool {
-	return tp.via == viaConverted && core.CountTokensFamily(tp.protocol) == ""
+	return tp.via == viaConverted && !tp.form && core.CountTokensFamily(tp.protocol) == ""
+}
+
+// judged is the protocol an account's rules judge tp by: its own, or for a
+// form conversion the sibling the type declares (as the gateway judges the
+// route, CONTRACTS §155).
+func (tp typeProtocol) judged() string {
+	if tp.form {
+		return tp.hops[len(tp.hops)-1]
+	}
+	return tp.protocol
 }
 
 // findProtocol is the entry of protocol in served, nil when the account
@@ -180,6 +195,7 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 	if cur != nil {
 		b = cur.protocolBinding()
 	}
+	in.dropSavedForm(served, b)
 	if in.ExtraProtocols != nil {
 		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, b.extra)
 		fe = append(fe, errs...)
@@ -236,12 +252,60 @@ func bindableProtocol(ctx context.Context, field, protocol string, served []type
 	case tp == nil:
 		return &core.FieldError{Field: field, Code: "unsupported", Message: t(ctx,
 			"the account type does not serve this protocol", "该账号类型不能服务此协议")}
+	case tp.form:
+		return formFieldError(ctx, field)
 	case declaredOnly && tp.via != viaNative:
 		return &core.FieldError{Field: field, Code: "cross_platform", Message: t(ctx,
 			"a protocol the account type does not declare is opened in extra_protocols, or per model in model_protocols",
 			"账号类型没有声明的协议要在“额外开放协议”里勾选，或在“模型的协议限定”里按模型开启")}
 	}
 	return nil
+}
+
+// formFieldError is the error of a binding field listing a protocol a form
+// conversion serves: it follows its sibling (CONTRACTS §155).
+func formFieldError(ctx context.Context, field string) *core.FieldError {
+	return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
+		"this protocol is the other stream mode of one the account type declares: it is served as that one is, and is not listed",
+		"这个协议是该账号类型已声明协议的另一种流式形式，跟随那个协议提供，不单独列出")}
+}
+
+// dropSavedForm takes out of the request's binding fields the protocols a
+// form conversion serves (typeProtocol.form) that the saved binding b
+// already lists: values saved before the conversion existed (a type that
+// declared both Gemini generation endpoints and now declares one) that the
+// console sends back as they are. They never mattered to the scheduler (a
+// form route is judged as its sibling) and are dropped instead of failing
+// the save; one the request adds is still refused (formFieldError,
+// CONTRACTS §155.4).
+func (in *input) dropSavedForm(served []typeProtocol, b protocolBinding) {
+	saved := map[string]bool{}
+	for _, p := range append(slices.Clone(b.protocols), b.extra...) {
+		saved[p] = true
+	}
+	for _, r := range b.rules {
+		for _, p := range r.Protocols {
+			saved[p] = true
+		}
+	}
+	stale := func(p string) bool {
+		tp := findProtocol(served, strings.TrimSpace(p))
+		return tp != nil && tp.form && saved[strings.TrimSpace(p)]
+	}
+	if in.ExtraProtocols != nil {
+		extra := slices.DeleteFunc(slices.Clone(*in.ExtraProtocols), stale)
+		in.ExtraProtocols = &extra
+	}
+	if in.Protocols.Set && in.Protocols.Valid {
+		in.Protocols.V = slices.DeleteFunc(slices.Clone(in.Protocols.V), stale)
+	}
+	if in.ModelProtocols != nil {
+		rules := slices.Clone(*in.ModelProtocols)
+		for i := range rules {
+			rules[i].Protocols = slices.DeleteFunc(slices.Clone(rules[i].Protocols), stale)
+		}
+		in.ModelProtocols = &rules
+	}
 }
 
 // normalizeProtocolList trims the protocols at field, drops blank and
@@ -289,6 +353,8 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
 				"a count_tokens or task protocol is never served through a conversion",
 				"count_tokens 和任务协议不经转换提供")}
+		case tp != nil && tp.form:
+			return formFieldError(ctx, field)
 		case tp != nil && tp.via == viaNative:
 			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
 				"the account type declares this protocol: it is opened in protocols",
@@ -363,6 +429,9 @@ type ServedProtocol struct {
 	// the conversion's grade or local; the protocols passed through.
 	Grade string   `json:"grade"`
 	Hops  []string `json:"hops,omitempty"`
+	// Kind is "form" for a protocol a form conversion serves (CONTRACTS
+	// §155): the account serves it as it serves the sibling, its last hop.
+	Kind string `json:"kind,omitempty"`
 	// Models are the models served on the protocol, sorted; null = every
 	// model model_protocols does not bind to other protocols.
 	Models []string `json:"models"`
@@ -381,7 +450,7 @@ func (b protocolBinding) servedProtocols(served []typeProtocol) []ServedProtocol
 		if !ok {
 			continue
 		}
-		sp := ServedProtocol{Protocol: tp.protocol, Via: tp.via, Grade: tp.grade, Hops: tp.hops, Models: models,
+		sp := ServedProtocol{Protocol: tp.protocol, Via: tp.via, Kind: tp.conv.Kind(), Grade: tp.grade, Hops: tp.hops, Models: models,
 			InboundProvider: tp.conv.Inbound.Provider, OutboundProvider: tp.conv.Outbound.Provider}
 		if tp.cross {
 			sp.Source = sourceModelRule
@@ -404,11 +473,11 @@ func (b protocolBinding) servedProtocols(served []typeProtocol) []ServedProtocol
 func (b protocolBinding) overridden(rules *core.ProtocolRules, tp typeProtocol, named []string) int {
 	n := 0
 	for _, m := range named {
-		if _, serves := rules.Serves(m, tp.protocol, tp.cross); !serves {
+		if _, serves := rules.Serves(m, tp.judged(), tp.cross); !serves {
 			n++
 		}
 	}
-	if _, serves := rules.ServesOthers(tp.protocol, tp.cross); !serves {
+	if _, serves := rules.ServesOthers(tp.judged(), tp.cross); !serves {
 		n += len(b.models) - countIn(b.models, named)
 	}
 	return n
@@ -463,11 +532,11 @@ func (b protocolBinding) boundModels() (named []string, others bool) {
 // boundModels), else those of named it serves on it; false when it serves
 // none.
 func modelsOn(rules *core.ProtocolRules, tp typeProtocol, named []string, others bool) (models []string, ok bool) {
-	if _, serves := rules.ServesOthers(tp.protocol, tp.cross); others && serves {
+	if _, serves := rules.ServesOthers(tp.judged(), tp.cross); others && serves {
 		return nil, true
 	}
 	for _, m := range named {
-		if _, serves := rules.Serves(m, tp.protocol, tp.cross); serves {
+		if _, serves := rules.Serves(m, tp.judged(), tp.cross); serves {
 			models = append(models, m)
 		}
 	}

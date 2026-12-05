@@ -152,6 +152,8 @@ export default {
     placeholder: '*, regex:^x-claude-code- or a header name'
   },
   conversion: {
+    form: 'Form conversion',
+    formHint: 'The same API in its other stream mode (e.g. Gemini generateContent ↔ streamGenerateContent): done by the core, lossless, no conversion between protocols; served wherever the account serves the sibling protocol',
     title: 'Conversion loss policy',
     hint: 'What happens when a request converted to another upstream protocol would lose content. Allow: serve it and record the losses; Safe: skip this account when a tool definition, tool choice or tool call would be lost; Strict: skip it on any loss. A skipped account does not count as a failover attempt',
     inherit: 'Inherit from account groups',

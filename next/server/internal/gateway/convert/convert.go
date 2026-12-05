@@ -182,6 +182,11 @@ type Options struct {
 	// NoSignatureReplay replays no signature: the retry after Gemini
 	// rejected one. Replies still carry the new ones.
 	NoSignatureReplay bool
+	// InputEstimate estimates the input tokens of the parsed request, for
+	// a converted stream that states them before the upstream has told its
+	// usage (WriteOpen.InputEstimate, D23); 0 when it cannot. nil
+	// estimates nothing. It is never billed.
+	InputEstimate func(ctx context.Context, req *Request) int64
 }
 
 // Converter converts between a client protocol (From) and an upstream

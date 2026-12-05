@@ -40,7 +40,8 @@ type Unit struct {
 	Outbound Outbound
 	// API names what the protocol is a protocol of, when several are
 	// (gemini.generate and gemini.stream_generate: one API in two stream
-	// modes); protocols of one API are no conversion. Empty: the protocol.
+	// modes); protocols of one API do not convert through the IR, only by a
+	// form conversion (form.go). Empty: the protocol.
 	API string
 	// Owner, Plugin, Version and Grade fill the Provider of both sides;
 	// empty means the core's, and a zero grade GradeGood.

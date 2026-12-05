@@ -50,6 +50,12 @@ type typeRoute struct {
 	// its accounts through a conversion, which an account opens in its
 	// extra protocols or per model (core.ProtocolRules).
 	cross bool
+	// form is set on the route of a form conversion (convert.IsForm,
+	// CONTRACTS §155): the upstream protocol is the client's in the other
+	// stream mode, the request goes as it is and the reply is reshaped into
+	// the client's form (formfit.go). It is no cross route: an account
+	// serves it as it serves the upstream protocol (judgedProtocol).
+	form bool
 
 	// passHeaders are the client headers handed to the plugin, boundHeaders
 	// those of them an attempt on another account leaves out (CONTRACTS
@@ -226,8 +232,14 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 // target must answer in the request's stream mode: an SSE endpoint for a
 // stream; for a non-stream request an endpoint answering JSON without being
 // always streaming, or one the type declares streamOnly (CONTRACTS §83.1).
+// The target of a form conversion answers in either mode (CONTRACTS §155).
 func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv.Registry(), x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
+		// The form conversion's upstream answers in the other form, which
+		// the gateway reshapes into the client's (formfit.go).
+		if core.FormSibling(x) == ep.Protocol && !c.ep.WebSocket() {
+			return true
+		}
 		// A WebSocket turn is served as a stream.
 		if c.stream || c.ep.WebSocket() {
 			return ep.Response.Stream == "sse"
@@ -295,7 +307,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 	rt.streamOnly = ap.StreamsOnly(y) && ep.Kind == manifest.EndpointKindProxy && ep.Response.Stream == "sse" && ep.Request.StreamPath != ""
 	rt.attemptRules = append(attemptRulesOf(c.pf, c.ep), attemptRulesOf(pf, ep)...)
 	if conv != nil {
-		rt.grade, rt.hops = conv.Grade(), convert.Hops(conv)
+		rt.grade, rt.hops, rt.form = conv.Grade(), convert.Hops(conv), convert.IsForm(conv)
 		rt.inbound, rt.outbound, _ = c.g.conv.Registry().ProvidersOf(conv)
 		if ml, ok := conv.(convert.ModelLocator); ok {
 			rt.modelPath = ml.ModelPath()
@@ -318,14 +330,28 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 // route and the account module judge it (core.ProtocolRules) - so that a
 // type declaring gemini.generate but no gemini.count_tokens serves a
 // converted Gemini count to every account serving Gemini.
+//
+// A form conversion is not cross (CONTRACTS §155): the type declares the
+// sibling, which the account's binding judges it by (judgedProtocol).
 func (c *call) crossesTo(b core.AccountTypeBinding, conv convert.Converter) bool {
-	if conv == nil {
+	if conv == nil || convert.IsForm(conv) {
 		return false
 	}
 	if family := core.CountTokensFamily(c.ep.Protocol); family != "" {
 		return !core.DeclaresProtocol(c.gen, b, family)
 	}
 	return true
+}
+
+// judgedProtocol is the protocol an account's binding judges the request
+// over rt by (core.ProtocolRules.Serves): the client endpoint's, or for a
+// form conversion its sibling, the upstream protocol the type declares and
+// the account opens or closes (CONTRACTS §155).
+func (c *call) judgedProtocol(rt *typeRoute) string {
+	if rt.form {
+		return rt.upstream
+	}
+	return c.ep.Protocol
 }
 
 // localFallback is the local route a converted count_tokens route falls

@@ -170,7 +170,8 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
 		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
-			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, ClientEndpoint: c.ep.ID}
+			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, ClientEndpoint: c.ep.ID,
+			InputEstimate: streamInputEstimate}
 		if c.c != nil && c.c.Request != nil {
 			c.conversion.opts.Headers = c.c.Request.Header
 		}
@@ -285,6 +286,9 @@ func (c *call) conversionTrace() *core.ConversionTrace {
 		return t
 	}
 	t.Hops = rt.hops
+	if rt.form {
+		t.Kind = core.ConversionKindForm
+	}
 	if rt.inbound.Provider != "" {
 		t.Inbound, t.Outbound = &rt.inbound, &rt.outbound
 	}

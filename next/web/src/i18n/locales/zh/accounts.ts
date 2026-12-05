@@ -151,6 +151,8 @@ export default {
     placeholder: '*、regex:^x-claude-code- 或请求头名称'
   },
   conversion: {
+    form: '形式转换',
+    formHint: '同一 API 的流式与非流式互转（如 Gemini generateContent ↔ streamGenerateContent）：由核心完成、无损，不是协议之间的转换；账号开放了对应的那个协议就自动提供',
     title: '协议转换丢失策略',
     hint: '请求要转换成上游的另一种协议时，内容丢失怎么处理。允许：照常服务并记录丢失；安全：工具定义、工具选择或工具调用会丢失时不用此账号；严格：有任何丢失都不用此账号。不用的账号直接跳过，不计失败切换',
     inherit: '继承账号分组',

@@ -132,17 +132,17 @@ func (c *call) ineligibleReason(ref *core.AccountRef) (reason, detail string, ok
 // request out: the client endpoint's protocol, reached over rt, is not one
 // the account serves the request's model, or a model it references, on.
 func (c *call) protocolClosedReason(ref *core.AccountRef, rt *typeRoute) (reason, detail string, ok bool) {
-	model := c.model
-	reason, ok = ref.ProtocolRules.Serves(model, c.ep.Protocol, rt.cross)
+	model, protocol := c.model, c.judgedProtocol(rt)
+	reason, ok = ref.ProtocolRules.Serves(model, protocol, rt.cross)
 	for i := 0; ok && i < len(c.modelRefs); i++ {
 		model = c.modelRefs[i].model
-		reason, ok = ref.ProtocolRules.Serves(model, c.ep.Protocol, rt.cross)
+		reason, ok = ref.ProtocolRules.Serves(model, protocol, rt.cross)
 	}
 	switch {
 	case ok:
 		return "", "", true
 	case reason == core.SchedProtocolClosed:
-		return reason, c.ep.Protocol, false
+		return reason, protocol, false
 	}
 	return reason, model, false
 }
