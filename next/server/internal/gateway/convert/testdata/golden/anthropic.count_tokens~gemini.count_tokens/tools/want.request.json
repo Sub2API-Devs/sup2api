@@ -1,0 +1,77 @@
+{
+  "generateContentRequest": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "What is the weather like in Paris?"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "parts": [
+          {
+            "functionCall": {
+              "args": {
+                "location": "Paris"
+              },
+              "id": "toolu_01",
+              "name": "get_weather"
+            },
+            "thoughtSignature": "skip_thought_signature_validator"
+          }
+        ],
+        "role": "model"
+      },
+      {
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "toolu_01",
+              "name": "get_weather",
+              "response": {
+                "output": "18 degrees, clear"
+              }
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "models/gemini-2.5-flash",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are a weather assistant."
+        }
+      ]
+    },
+    "toolConfig": {
+      "functionCallingConfig": {
+        "mode": "AUTO"
+      }
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "description": "Get the current weather in a given location",
+            "name": "get_weather",
+            "parametersJsonSchema": {
+              "properties": {
+                "location": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

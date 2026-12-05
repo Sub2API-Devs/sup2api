@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
@@ -125,7 +124,7 @@ type ConvertTarget struct {
 // BestConvertTarget returns the endpoint of b's available platforms that
 // clientProtocol converts to best, among the endpoints of the type's subset
 // accept admits that may receive a converted request at all (a proxy
-// endpoint that neither is a WebSocket nor counts tokens): the lowest rank,
+// endpoint; the converter's task decides what it takes): the lowest rank,
 // then the first declared, platforms in the type's
 // order and endpoints in the platform's (CONVERT-MATRIX §5.1). The
 // platform of the target does not matter: the client endpoint's own or
@@ -156,9 +155,11 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 	return best, ok
 }
 
-// convertible reports an endpoint that may receive a converted request.
+// convertible reports an endpoint that may receive a converted request: a
+// proxy endpoint. Which requests convert to its protocol is the registry's
+// to say (a count_tokens protocol pairs only with another, by task).
 func convertible(ep manifest.Endpoint) bool {
-	return (ep.Kind == "" || ep.Kind == manifest.EndpointKindProxy) && !strings.HasSuffix(ep.Protocol, ".count_tokens")
+	return ep.Kind == "" || ep.Kind == manifest.EndpointKindProxy
 }
 
 // DeclaresProtocol reports whether an account type declares a protocol: an

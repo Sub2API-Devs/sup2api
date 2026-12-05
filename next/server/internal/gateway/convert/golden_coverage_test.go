@@ -49,6 +49,22 @@ var goldenImagesRequired = []struct {
 	{"impossible", ""},
 }
 
+// goldenCountRequired are the samples of the token count pairs: a count
+// has no reply to stream, no reasoning, finish or usage of its own.
+var goldenCountRequired = []struct {
+	name     string
+	upstream string
+}{
+	{"text_basic", "any"},
+	{"tools", "any"},
+	{"image_input", ""},
+	{"lossy", ""},
+	{"impossible", ""},
+}
+
+// countPair reports a token count pair.
+func countPair(p PairInfo) bool { return strings.HasSuffix(p.From, ".count_tokens") }
+
 // goldenEmbedRequired are the samples of the embedding pairs (req_embed.go):
 // every pair's, and those of the client protocols that say more.
 var (
@@ -92,6 +108,14 @@ func goldenSpecs(p PairInfo) map[string]string {
 	required := goldenRequired
 	if imagePair(p) {
 		required = goldenImagesRequired
+	}
+	if countPair(p) {
+		// The normalize rules are those of the generation protocols,
+		// sampled with them.
+		for _, c := range goldenCountRequired {
+			out[c.name] = c.upstream
+		}
+		return out
 	}
 	for _, c := range required {
 		out[c.name] = c.upstream
@@ -182,10 +206,11 @@ func caseProblems(t *testing.T, dir, name, upstream string, lossy []LossCategory
 }
 
 // lossyCategories are the loss categories the lossy sample of a pair must
-// show: every one, but only other for an image or an embedding pair (their
-// requests have no tools, reasoning or input images to lose).
+// show: every one, but only other for an image an embedding or a count pair (their
+// requests have no tools, reasoning or input images to lose; what a count
+// request can lose of them is sampled by its generation pair).
 func lossyCategories(p PairInfo) []LossCategory {
-	if imagePair(p) || embedPair(p) {
+	if imagePair(p) || embedPair(p) || countPair(p) {
 		return []LossCategory{LossOther}
 	}
 	return []LossCategory{LossTool, LossReasoning, LossImage, LossOther}
