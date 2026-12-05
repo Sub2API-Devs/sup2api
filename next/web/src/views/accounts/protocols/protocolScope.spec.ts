@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { protocolColumns, REST } from './protocolBinding'
-import { scopeOf, shownColumns, withCell, withScope, type ScopeState } from './protocolScope'
+import { modelsServed, scopeOf, withCell, withScope, withServedModels, type ScopeState } from './protocolScope'
 import { ep, type } from './fixtures'
 
 const cols = protocolColumns(type(['openai'], [ep('openai.chat', true), ep('openai.responses', true), ep('anthropic.messages', false, 'fair', ['openai.chat'])]))
@@ -14,7 +14,6 @@ describe('protocol scope', () => {
     const s: ScopeState = { protocols: null, extra: [], rules: { 'claude-x': ['openai.chat', 'openai.responses', 'anthropic.messages'] } }
     expect([chat, responses, anthropic].map(c => scopeOf(cols, s, c, none))).toEqual(['all', 'all', 'some'])
     expect(scopeOf(cols, start, anthropic, none)).toBe('off')
-    expect(shownColumns(cols, start, none).map(c => c.key)).toEqual(['openai.chat', 'openai.responses'])
   })
 
   it('opens a conversion for every model in extra_protocols', () => {
@@ -40,5 +39,12 @@ describe('protocol scope', () => {
     const s = withScope(cols, { protocols: null, extra: [], rules: { m: ['openai.chat'] } }, chat, 'off')
     expect(s.protocols).toEqual(['openai.responses'])
     expect(s.rules).toEqual({})
+  })
+
+  it('serves a conversion to exactly the chosen models', () => {
+    const some = withScope(cols, start, anthropic, 'some')
+    const s = withServedModels(cols, some, anthropic, ['a', 'b'])
+    expect(modelsServed(s, anthropic).sort()).toEqual(['a', 'b'])
+    expect(withServedModels(cols, s, anthropic, ['b']).rules).toEqual({ b: ['openai.chat', 'openai.responses', 'anthropic.messages'] })
   })
 })
