@@ -68,7 +68,7 @@ func perAnswered(fn func(*suite, testing.TB, *Case)) func(*suite) []item {
 
 // answered reports whether the plugin answers for the endpoint of c.
 func (s *suite) answered(c *Case) bool {
-	ap, ep, _ := s.declared.route(c.Account.GetType(), c.Meta.GetProtocol())
+	ap, ep, _ := s.declared.route(c.Account.GetType(), c.Meta.GetProtocol(), c.Meta.GetUpstreamEndpoint())
 	return ap != nil && ep != nil && ap.AnswerOf(ep.ID) == manifest.AnswerPlugin
 }
 
@@ -167,7 +167,7 @@ func checkAnswerProtocol(s *suite, t testing.TB, c *Case) {
 // the host does not serve through Answer today (it takes the waited Execute).
 func checkAnswerUsage(s *suite, t testing.TB, c *Case) {
 	ex := s.answeredOK(t, c)
-	ap, ep, pf := s.declared.route(c.Account.GetType(), c.Meta.GetProtocol())
+	ap, ep, pf := s.declared.route(c.Account.GetType(), c.Meta.GetProtocol(), c.Meta.GetUpstreamEndpoint())
 	if ep.PluginUsage() {
 		if u := ex.Done.GetUsage().GetTokens(); u.GetInputTokens()+u.GetOutputTokens() == 0 {
 			t.Errorf("an endpoint of usageSource \"plugin\" returned no usage (%v)", ex.Done.GetUsage())

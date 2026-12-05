@@ -23,10 +23,10 @@ import (
 // own process that reads only its own accounts.
 func TestManifest(t *testing.T) {
 	m := load(t)
-	if m.Key != "relay" || m.Version != "0.5.0" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
+	if m.Key != "relay" || m.Version != "0.6.0" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
 		t.Fatalf("identity = %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime)
 	}
-	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.2.0 <0.3.0" {
+	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.3.0 <0.4.0" {
 		t.Fatalf("entry/hostCompat = %+v %s", m.Entry, m.HostCompat)
 	}
 	if len(m.Capabilities) != 1 || m.Capabilities[0].ID != manifest.CapPlatformAdapter {

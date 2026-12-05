@@ -84,13 +84,13 @@ func TestMergeShape(t *testing.T) {
 		tests = append(tests, x.Protocol)
 	}
 	slices.Sort(tests)
-	if want := []string{anthropic.ProtocolMessages, gemini.ProtocolGenerate, gemini.ProtocolStreamGenerate, openai.ProtocolChat,
+	if want := []string{anthropic.ProtocolMessages, gemini.ProtocolGenerate, openai.ProtocolChat,
 		openai.ProtocolEmbeddings, openai.ProtocolImages, openai.ProtocolResponses, typesafe.ProtocolSystemOne}; !slices.Equal(tests, want) {
 		t.Errorf("tests %v, want %v", tests, want)
 	}
-	// openai: chat, responses, responses_ws, embeddings, images, images_edit;
-	// gemini: generate, stream_generate, count_tokens, embed, batch_embed.
-	if got, want := slices.Sorted(maps.Keys(m.Routes)), 6+2+5+1; len(got) != want {
+	// openai: chat, responses, responses_ws, embeddings, images;
+	// gemini: generate, count_tokens, embed, batch_embed.
+	if got, want := slices.Sorted(maps.Keys(m.Routes)), 5+2+4+1; len(got) != want {
 		t.Errorf("routes %v", got)
 	}
 	// A merged type merges again: its routes keep their auth and tests are
@@ -187,59 +187,74 @@ func TestRouteAuthAndClassify(t *testing.T) {
 	}
 }
 
+// testCase is a console test and what goes to the upstream: method,
+// address, credential header and body (CONTRACTS §122); endpoints are the
+// core's, one per protocol (CONTRACTS §156).
+type testCase struct {
+	protocols, endpoints         []string
+	model, want, url, auth, body string
+}
+
+// Bodies and credential headers of the tests.
+const (
+	chatPing = `{"max_tokens":1,"messages":[{"content":"ping","role":"user"}],"model":"gpt-4o-mini"}`
+	genPing  = `{"contents":[{"parts":[{"text":"ping"}],"role":"user"}],"generationConfig":{"maxOutputTokens":1}}`
+	site     = "https://relay.example.com"
+	bearer   = "authorization"
+	googKey  = "x-goog-api-key"
+)
+
+// testCases pin every test of every preset.
+var testCases = []testCase{
+	{nil, nil, "", openai.ProtocolChat, site + "/v1/chat/completions", bearer, chatPing},
+	{[]string{openai.ProtocolChat, anthropic.ProtocolMessages}, nil, "", openai.ProtocolChat, site + "/v1/chat/completions", bearer, chatPing},
+	{[]string{openai.ProtocolResponses, openai.ProtocolChat}, nil, "", openai.ProtocolResponses, site + "/v1/responses", bearer,
+		`{"input":"ping","max_output_tokens":16,"model":"gpt-4o-mini"}`},
+	{[]string{openai.ProtocolEmbeddings}, nil, "", openai.ProtocolEmbeddings, site + "/v1/embeddings", bearer,
+		`{"input":"ping","model":"text-embedding-3-small"}`},
+	{[]string{openai.ProtocolImages}, []string{openai.EndpointImagesGenerations}, "gpt-image-2", openai.ProtocolImages, site + "/v1/images/generations", bearer,
+		`{"model":"gpt-image-2","n":1,"prompt":"a small white dot","quality":"low","size":"1024x1024"}`},
+	{[]string{anthropic.ProtocolMessages}, nil, "", anthropic.ProtocolMessages, site + "/v1/messages", "x-api-key",
+		`{"max_tokens":1,"messages":[{"content":"ping","role":"user"}],"model":"claude-haiku-4-5"}`},
+	{[]string{gemini.ProtocolCountTokens, gemini.ProtocolGenerate}, []string{"count_tokens", "generate_content"}, "models/g-2", gemini.ProtocolGenerate,
+		site + "/v1beta/models/g-2:generateContent", googKey, genPing},
+	{[]string{gemini.ProtocolGenerate}, []string{"stream_generate_content"}, "", gemini.ProtocolGenerate,
+		site + "/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse", googKey, genPing},
+	{[]string{gemini.ProtocolGenerate}, []string{"stream_generate_content_v1"}, "", gemini.ProtocolGenerate,
+		site + "/v1/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse", googKey, genPing},
+	{[]string{typesafe.ProtocolSystemOne}, nil, "", typesafe.ProtocolSystemOne, site + "/v1/systemone", bearer, typesafe.PingBody("jev-latest")},
+}
+
 // The console's test follows the protocols the core lists: the first one
-// with a test, else Test; usage_protocol says which. Every test of every
-// preset is pinned here, with what goes to the upstream: method, address,
-// credential header and body (CONTRACTS §122).
+// with a test, else Test, on the endpoint the core names for it;
+// usage_protocol says which.
 func TestTestsByProtocol(t *testing.T) {
 	p := standard.New(relaySite())
-	const (
-		bearer = "authorization"
-		chat   = `{"max_tokens":1,"messages":[{"content":"ping","role":"user"}],"model":"gpt-4o-mini"}`
-		gen    = `{"contents":[{"parts":[{"text":"ping"}],"role":"user"}],"generationConfig":{"maxOutputTokens":1}}`
-	)
-	for _, c := range []struct {
-		protocols []string
-		model     string
-		want      string
-		url       string
-		header    string
-		body      string
-	}{
-		{nil, "", openai.ProtocolChat, "https://relay.example.com/v1/chat/completions", bearer, chat},
-		{[]string{openai.ProtocolChat, anthropic.ProtocolMessages}, "", openai.ProtocolChat, "https://relay.example.com/v1/chat/completions", bearer, chat},
-		{[]string{openai.ProtocolResponses, openai.ProtocolChat}, "", openai.ProtocolResponses, "https://relay.example.com/v1/responses", bearer,
-			`{"input":"ping","max_output_tokens":16,"model":"gpt-4o-mini"}`},
-		{[]string{openai.ProtocolEmbeddings}, "", openai.ProtocolEmbeddings, "https://relay.example.com/v1/embeddings", bearer,
-			`{"input":"ping","model":"text-embedding-3-small"}`},
-		{[]string{openai.ProtocolImages}, "gpt-image-2", openai.ProtocolImages, "https://relay.example.com/v1/images/generations", bearer,
-			`{"model":"gpt-image-2","n":1,"prompt":"a small white dot","quality":"low","size":"1024x1024"}`},
-		{[]string{anthropic.ProtocolMessages}, "", anthropic.ProtocolMessages, "https://relay.example.com/v1/messages", "x-api-key",
-			`{"max_tokens":1,"messages":[{"content":"ping","role":"user"}],"model":"claude-haiku-4-5"}`},
-		{[]string{gemini.ProtocolGenerate, gemini.ProtocolStreamGenerate}, "models/g-2", gemini.ProtocolGenerate, "https://relay.example.com/v1beta/models/g-2:generateContent", "x-goog-api-key", gen},
-		{[]string{gemini.ProtocolStreamGenerate}, "", gemini.ProtocolStreamGenerate,
-			"https://relay.example.com/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse", "x-goog-api-key", gen},
-		{[]string{typesafe.ProtocolSystemOne}, "", typesafe.ProtocolSystemOne, "https://relay.example.com/v1/systemone", bearer, typesafe.PingBody("jev-latest")},
-	} {
-		out, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: relayAccount, Model: c.model, Protocols: c.protocols})
+	for _, c := range testCases {
+		out, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: relayAccount, Model: c.model,
+			Protocols: c.protocols, Endpoints: c.endpoints})
 		if err != nil {
 			t.Fatal(err)
 		}
 		key := "site-key-0123"
-		if c.header == bearer {
+		if c.auth == bearer {
 			key = "Bearer " + key
 		}
-		if out.UsageProtocol != c.want || out.Method != http.MethodPost || out.Url != c.url || out.Headers[c.header] != key ||
+		if out.UsageProtocol != c.want || out.Method != http.MethodPost || out.Url != c.url || out.Headers[c.auth] != key ||
 			out.Headers["content-type"] != "application/json" || out.BodyJson != c.body || out.Model == "" {
-			t.Errorf("%v: %s %s %s %v %s model %q", c.protocols, out.UsageProtocol, out.Method, out.Url, out.Headers, out.BodyJson, out.Model)
+			t.Errorf("%v %v: %s %s %s %v %s model %q", c.protocols, c.endpoints, out.UsageProtocol, out.Method, out.Url, out.Headers, out.BodyJson, out.Model)
 		}
 	}
-	// Protocols none of which has a test (an edit) fail: never the default
-	// test instead (CONTRACTS §122.3).
+	// Protocols none of which has a test fail: never the default test
+	// instead (CONTRACTS §122.3).
 	if _, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: relayAccount,
-		Protocols: []string{openai.ProtocolImagesEdit}}); status.Code(err) != codes.FailedPrecondition {
-		t.Errorf("an edit only: %v", err)
+		Protocols: []string{gemini.ProtocolCountTokens}, Endpoints: []string{"count_tokens"}}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("no test: %v", err)
 	}
+}
+
+// Check refuses tests it cannot build.
+func TestTestsCheck(t *testing.T) {
 	for name, edit := range map[string]func(*standard.Type){
 		"tests without Test":      func(t *standard.Type) { t.Test = nil },
 		"a protocol tested twice": func(t *standard.Type) { t.Tests = append(t.Tests, t.Tests[0]) },

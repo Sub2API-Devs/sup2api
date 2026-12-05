@@ -17,7 +17,7 @@ import (
 // skeleton is a minimal package declaring the platform and a type on it.
 const skeleton = `{
   "apiVersion": 1, "key": "typesafe_check", "name": {"en": "TypeSafe"}, "version": "0.1.0", "publisher": "test",
-  "icon": "text:T", "runtime": "grpc", "entry": {"grpc": {"binaries": "runtimes/{os}-{arch}/plugin"}}, "hostCompat": ">=0.2.0 <0.3.0",
+  "icon": "text:T", "runtime": "grpc", "entry": {"grpc": {"binaries": "runtimes/{os}-{arch}/plugin"}}, "hostCompat": ">=0.3.0 <0.4.0",
   "hostUICompat": "^4.0", "ui": {"native": {"entry": "ui/native/entry.js"}},
   "capabilities": [{"id": "platform.adapter.v1"}],
   "externalServices": ["api.typesafe.ai"],

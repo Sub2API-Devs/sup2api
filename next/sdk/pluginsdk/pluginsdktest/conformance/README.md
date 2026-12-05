@@ -34,9 +34,9 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 
 | 字段 | 含义 |
 |---|---|
-| `Name` | 失败信息和例外里用的名字；默认 `<协议> stream` / `<协议> non-stream`，WebSocket 轮次再加 ` websocket` |
+| `Name` | 失败信息和例外里用的名字；默认 `<协议> stream` / `<协议> non-stream`，`Meta` 写了上游端点时是 `<协议> <端点> stream` / `<协议> <端点> non-stream`，WebSocket 轮次再加 ` websocket` |
 | `Account` | 样例账号：类型、`credentials_json`、`settings_json`。每种类型第一个用例的账号也是第 12 条查余额的账号 |
-| `Meta` | 请求元信息：协议、模型、流式、端点等 |
+| `Meta` | 请求元信息：协议、模型、流式、端点等。没写上游端点（`upstream_endpoint`）时套件像核心那样补上：账号类型声明的、这个协议里与用例流式形式相符的第一个端点，没有相符的取第一个（CONTRACTS §156） |
 | `Body` | 核心交给插件的请求体（上游协议，改写已完成）；WebSocket 轮次是这一轮的消息 |
 | `Endpoint` | `Ordinary`（默认，不等待 + `host_usage`）、`PluginUsage`（`usageSource: "plugin"`，置 `extract_usage`）、`TaskSubmission`（任务提交，置 `task_submission`） |
 | `WebSocket` | 这是 WebSocket 端点的一轮 |
