@@ -665,3 +665,75 @@ func TestWebSocketBridgeClientLeaves(t *testing.T) {
 		t.Fatalf("record: %+v", r)
 	}
 }
+
+// A client sends its next turn as soon as it has a turn's
+// response.completed, while the bridged turn is still being recorded: the
+// message waits for the record and starts the next turn, it is not refused
+// as one during a turn.
+func TestWebSocketBridgeNextTurnRightAfterCompleted(t *testing.T) {
+	b := newBridgeEnv(t)
+	b.addAccount(21, 50, upChat)
+	// An unbuffered settler holds the turn in its record until read.
+	b.settler.ch = make(chan *core.UsageRecord)
+	// The second message reaches the session loop before turn 1 is
+	// recorded, every time.
+	held := make(chan struct{}, 1)
+	b.gw.ws.held = func(context.Context) { held <- struct{}{} }
+	c := b.dial()
+
+	c.send(turn("hello", ""))
+	_, resp := c.completedTurn()
+	c.send(turn("again", resp.Get("id").String()))
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next turn's message was not held")
+	}
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn 1 record: %+v", r)
+	}
+	if text, _ := c.completedTurn(); text != "hi from "+upChat {
+		t.Fatalf("turn 2: text %q", text)
+	}
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn 2 record: %+v", r)
+	}
+	reqs := b.bup.requests(upChat)
+	if len(reqs) != 2 || conversationLen(upChat, reqs[1]) != 3 {
+		t.Fatalf("upstream requests: %v", reqs)
+	}
+}
+
+// A client gone while its next turn's message waits for the bridged turn's
+// record gets no turn: only the bridged turn is recorded, not a canceled one.
+func TestWebSocketBridgeHeldTurnClientGone(t *testing.T) {
+	b := newBridgeEnv(t)
+	b.addAccount(21, 50, upChat)
+	b.settler.ch = make(chan *core.UsageRecord)
+	held := make(chan context.Context, 1)
+	b.gw.ws.held = func(present context.Context) { held <- present }
+	c := b.dial()
+
+	c.send(turn("hello", ""))
+	_, resp := c.completedTurn()
+	c.send(turn("again", resp.Get("id").String()))
+	var present context.Context
+	select {
+	case present = <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next turn's message was not held")
+	}
+	_ = c.conn.CloseNow()
+	select {
+	case <-present.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session did not see the client leave")
+	}
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn 1 record: %+v", r)
+	}
+	b.noRecord()
+	if n := len(b.bup.requests(upChat)); n != 1 {
+		t.Fatalf("%d upstream requests", n)
+	}
+}
