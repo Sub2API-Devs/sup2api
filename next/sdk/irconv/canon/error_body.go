@@ -26,7 +26,35 @@ func ErrorStatus(e *UpstreamError) int {
 	if status, ok := errorTypeStatus[e.Type]; ok {
 		return status
 	}
+	if status, ok := errorTypeStatus[e.Code]; ok {
+		return status
+	}
 	return http.StatusInternalServerError
+}
+
+// openAIErrorTypes are the error types OpenAI answers with.
+var openAIErrorTypes = map[string]bool{
+	"invalid_request_error": true, "authentication_error": true, "permission_error": true, "not_found_error": true,
+	"rate_limit_error": true, "insufficient_quota": true, "server_error": true,
+}
+
+// openAIStatusTypes are the OpenAI error types of HTTP statuses.
+var openAIStatusTypes = map[int]string{
+	400: "invalid_request_error", 401: "authentication_error", 402: "insufficient_quota", 403: "permission_error",
+	404: "not_found_error", 413: "invalid_request_error", 429: "rate_limit_error",
+}
+
+// openAIErrorType is the OpenAI error type of an upstream error: an OpenAI
+// type as it is, else the type of its status (ErrorStatus), as an error
+// answered over HTTP gets it.
+func openAIErrorType(e *UpstreamError) string {
+	if openAIErrorTypes[e.Type] {
+		return e.Type
+	}
+	if t, ok := openAIStatusTypes[ErrorStatus(e)]; ok {
+		return t
+	}
+	return "server_error"
 }
 
 // StatusOverloaded is the status Anthropic answers an overloaded_error

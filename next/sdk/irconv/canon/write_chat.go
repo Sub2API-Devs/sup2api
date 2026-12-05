@@ -134,18 +134,12 @@ func (w *chatWriter) fail(e *UpstreamError) []Event {
 	return []Event{jsonEvent("", map[string]any{"error": openAIError(e)})}
 }
 
-// openAIError is the OpenAI error object of an upstream error.
+// openAIError is the OpenAI error object of an upstream error, in OpenAI's
+// words (openAIErrorType); code is the upstream's error code word, if any.
 func openAIError(e *UpstreamError) map[string]any {
-	typ := e.Type
-	if typ == "" {
-		typ = "upstream_error"
-	}
-	out := map[string]any{"message": e.Message, "type": typ, "code": nil}
-	switch {
-	case e.Code != "":
+	out := map[string]any{"message": e.Message, "type": openAIErrorType(e), "code": nil}
+	if e.Code != "" {
 		out["code"] = e.Code
-	case e.Status != 0:
-		out["code"] = e.Status
 	}
 	return out
 }

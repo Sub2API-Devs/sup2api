@@ -24,6 +24,8 @@ type replyReader struct {
 	status int    // of an error answer (ReadOpen.Status), else 0
 	signer Signer
 	custom customStream
+	// toolNames give renamed tools the client's names back.
+	toolNames map[string]string
 }
 
 func (r *replyReader) Feed(chunk []byte) ([]Delta, error) {
@@ -154,7 +156,9 @@ func (r *replyReader) finish(ds []Delta) []Delta {
 			d.Block.signBy(r.signer)
 		}
 	}
-	return r.custom.apply(ds)
+	ds = r.custom.apply(ds)
+	clientToolNames(ds, r.toolNames)
+	return ds
 }
 
 // Losses implements LossReporter.

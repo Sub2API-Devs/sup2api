@@ -146,6 +146,13 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 		c.rec.ErrorType = cut.errorType
 		c.rec.ErrorMessage = truncateUTF8(cut.what+": "+cut.err.Error(), 1000)
 		slog.WarnContext(ctx, "gateway: response interrupted", "request_id", c.rid, "reason", cut.reason, "source", ans.Source.String(), "err", cut.err)
+		if !c.c.Writer.Written() {
+			// Nothing reached the client: an answer, not the router's
+			// 404 for a handler that wrote none.
+			c.rec.StatusCode = http.StatusBadGateway
+			writeError(c.c, c.format, &gwError{Status: http.StatusBadGateway, Code: "upstream_error",
+				Message: "upstream response interrupted"})
+		}
 	}
 	// The answer is written (or, for a relay that waits, held back until
 	// its facts commit: waited.go). The plugin reading the usage is handed

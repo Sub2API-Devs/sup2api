@@ -145,8 +145,17 @@ func (w *geminiWriter) finish(m *Msg) []Event {
 
 func (w *geminiWriter) fail(e *UpstreamError) []Event {
 	code := e.Status
-	if code == 0 {
+	switch {
+	case code != 0:
+	case e.Retryable:
+		// A cut stream or a reply without an answer (CONVERT-MATRIX §9.5).
 		code = 500
+	default:
+		// The status the error's type stands for, as over HTTP (Google
+		// says 503 for an overload).
+		if code = ErrorStatus(e); code == StatusOverloaded {
+			code = 503
+		}
 	}
 	status := e.Type
 	if status == "" || strings.ToUpper(status) != status {

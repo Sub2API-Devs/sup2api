@@ -1,2 +1,2 @@
-data: {"error":{"code":529,"message":"the upstream is overloaded","type":"overloaded_error"}}
+data: {"error":{"code":null,"message":"the upstream is overloaded","type":"server_error"}}
 
