@@ -3,9 +3,11 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
@@ -53,10 +55,24 @@ func readsAndWrites(reg *convert.Registry, protocol string) bool {
 	return readable && writable
 }
 
+// A protocol with a form sibling (core.FormSibling: the two Gemini
+// protocols, CONTRACTS §155) answers one reply whole or as a stream whose
+// every event is a piece of that reply in the same shape, the usage so far
+// at chunkUsagePath. Its whole reply is then a stream of one event, and the
+// usage of a stream is that of its last event carrying it: the gateway
+// reshapes such a reply without losing what the IR has no place for (the
+// usage by modality the image tokens are billed by, CONTRACTS §154.6;
+// grounding, safety ratings).
+const chunkUsagePath = "usageMetadata"
+
+// chunked reports a protocol whose whole reply is one event of its stream.
+func chunked(protocol string) bool { return core.FormSibling(protocol) != "" }
+
 // expandWhole turns the JSON answer to a streaming request into the event
 // stream of its protocol: the stream an upstream answering the reply at
 // once would have sent, with its usage. err is a read error of the body;
-// an answer the protocol cannot read as a reply is left as it is.
+// an answer the protocol cannot read as a reply is left as it is. The
+// whole reply of a chunked protocol is its one event, as it is.
 func expandWhole(ctx context.Context, reg *convert.Registry, protocol string, ans *answer) error {
 	out, _, readable := reg.Outbound(protocol)
 	in, _, writable := reg.Inbound(protocol)
@@ -68,6 +84,14 @@ func expandWhole(ctx context.Context, reg *convert.Registry, protocol string, an
 		return err
 	}
 	keep := func() error { ans.unread(bytes.NewReader(raw)); return nil }
+	if chunked(protocol) {
+		var one bytes.Buffer
+		if json.Compact(&one, raw) != nil || !bytes.HasPrefix(one.Bytes(), []byte("{")) {
+			return keep()
+		}
+		ans.setSSE(convert.AppendSSE(nil, convert.Event{Data: one.Bytes()}))
+		return nil
+	}
 	r, err := out.NewReader(convert.ReadOpen{Ctx: ctx})
 	if err != nil {
 		return keep()

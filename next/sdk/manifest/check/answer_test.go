@@ -99,6 +99,11 @@ func TestAnswerAndConverterRules(t *testing.T) {
 			at.SuggestedProtocols = []string{"openai.chat", "openai.chat", "openai.responses", "openai.responses_ws", "anthropic.count_tokens", "Not A Protocol"}
 		}, errs: []string{at0 + ".suggestedProtocols[1] suggested_protocol", at0 + ".suggestedProtocols[2] suggested_protocol", at0 + ".suggestedProtocols[3] suggested_protocol",
 			at0 + ".suggestedProtocols[4] suggested_protocol", at0 + ".suggestedProtocols[5] suggested_protocol"}},
+		{name: "suggested form sibling of a declared protocol", change: func(m *M, at *AT, ap *AP) {
+			// Served by the form conversion with the declared one (CONTRACTS §155).
+			at.Platforms = append(at.Platforms, manifest.AccountPlatform{Platform: "gemini", Endpoints: []string{"stream_generate_content"}, Answer: manifest.AnswerPassthrough})
+			at.SuggestedProtocols = []string{"gemini.generate"}
+		}, errs: []string{at0 + ".suggestedProtocols[0] suggested_protocol"}},
 		{name: "suggested WebSocket protocol", change: func(m *M, at *AT, ap *AP) {
 			// Its turns reach a type without the WebSocket endpoint over HTTP.
 			ap.Endpoints = []string{"responses"}

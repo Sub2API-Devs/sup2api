@@ -113,7 +113,8 @@ func TestRegistryLegacy(t *testing.T) {
 
 // Every two built-in protocols of a conversation are a pair, good within a
 // platform and fair across two, never through a third protocol; the two
-// Gemini protocols are one API and no pair. chat -> responses stays the
+// Gemini protocols are one API and pair only by the form conversion
+// (form.go, TestFormPairs). chat -> responses stays the
 // handwritten converter. The embedding protocols are TestEmbedPairs', the
 // count protocols TestCountPairs', the image ones TestImagePairs'.
 func TestBuiltinPairsAreAssembled(t *testing.T) {
@@ -127,8 +128,8 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 			from, to := in.Name, out.Name
 			c, ok := r.Resolve(from, to)
 			if canon.PlatformOf(from) == canon.PlatformGemini && canon.PlatformOf(to) == canon.PlatformGemini || in.Task != out.Task {
-				if ok {
-					t.Errorf("%s -> %s is a pair", from, to)
+				if from != to && (!ok || !IsForm(c)) {
+					t.Errorf("%s -> %s: %T, want the form conversion", from, to, c)
 				}
 				continue
 			}
@@ -147,8 +148,8 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 	}
 	// and the six image pairs, the three embedding pairs, the two count
 	// pairs, and the WebSocket turns to the five conversation protocols
-	// but its own (responses_ws.go)
-	if n != 18 || len(r.Pairs()) != n+2+4+3+2+5 {
+	// but its own (responses_ws.go), and the two Gemini form conversions
+	if n != 18 || len(r.Pairs()) != n+2+4+3+2+5+2 {
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&pairConverter{}) {

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { SBadge, SHint } from '@sub2api/ui'
 import type { AccountServedProtocol, AccountTypeEndpoint } from '@/api/types'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
+import FormConversionBadge from '@/components/FormConversionBadge.vue'
 import { usePlatforms } from '@/composables/platforms'
 import { isConvertedGrade } from '@/utils/conversion'
 import { useProviderNames } from '@/views/protocols/providerNames'
@@ -40,8 +41,8 @@ const byPlatform = computed(() => {
   return out
 })
 
-/** A platform reached through conversion only: its endpoints need a model to turn them on. */
-const needsModel = (g: { id: string; items: AccountTypeEndpoint[] }) => !!props.platforms && !props.platforms.includes(g.id) && g.items.some((e) => e.grade !== 'local')
+/** A platform reached through conversion only: its endpoints need a model to turn them on (a form conversion follows its sibling, CONTRACTS §155). */
+const needsModel = (g: { id: string; items: AccountTypeEndpoint[] }) => !!props.platforms && !props.platforms.includes(g.id) && g.items.some((e) => e.grade !== 'local' && e.kind !== 'form')
 
 const servedEntry = (protocol: string) => props.served?.find((s) => s.protocol === protocol)
 /** What the account serves of an endpoint; a count_tokens endpoint follows its generation protocol (§3.3). */
@@ -77,7 +78,8 @@ function providersOf(e: AccountTypeEndpoint) {
           <SHint v-if="!compact" inline size="xs" class="font-mono">{{ e.protocol }}</SHint>
           <SBadge v-if="closed(e)" tone="gray" size="xs" data-testid="endpoint-closed">{{ t('accounts.protocols.served.closed') }}</SBadge>
           <template v-else>
-            <ConversionGradeBadge v-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
+            <FormConversionBadge v-if="e.kind === 'form'" size="xs" />
+            <ConversionGradeBadge v-else-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
             <SBadge v-if="entryOf(e)?.source" tone="info" size="xs" data-testid="endpoint-source">{{ t(`accounts.protocols.served.source.${entryOf(e)!.source}`) }}</SBadge>
             <SHint v-if="modelsOf(e)" inline size="xs" :title="modelsOf(e)!.all" data-testid="endpoint-models">{{ modelsOf(e)!.text }}</SHint>
             <SHint v-if="entryOf(e)?.overridden_models" inline size="xs" data-testid="endpoint-overridden">{{ t('accounts.protocols.served.overridden', { n: entryOf(e)!.overridden_models }) }}</SHint>

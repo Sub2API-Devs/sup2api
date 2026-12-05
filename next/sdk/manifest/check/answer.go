@@ -100,6 +100,19 @@ func nonConvertible(e manifest.Endpoint) string {
 // of its family.
 func countTokensProtocol(protocol string) bool { return strings.HasSuffix(protocol, ".count_tokens") }
 
+// formSibling is the protocol of the same API in the other stream mode, as
+// the core pairs them by a form conversion (core.FormSibling, CONTRACTS
+// §155); "" for any other protocol.
+func formSibling(protocol string) string {
+	switch protocol {
+	case "gemini.generate":
+		return "gemini.stream_generate"
+	case "gemini.stream_generate":
+		return "gemini.generate"
+	}
+	return ""
+}
+
 // protocolOwner finds the endpoints speaking protocol and who declares
 // them: "" for this manifest, ownerCore for a built-in platform, else the
 // plugin id of another installed plugin. ok is false when nobody the
@@ -181,6 +194,8 @@ func (v *validator) suggestedProtocols(f string, at manifest.AccountType, ownPla
 			v.add(sf, "suggested_protocol", "protocol %q is %s, which no conversion serves", proto, nonConvertible(endpoints[0]))
 		case countTokensProtocol(proto):
 			v.add(sf, "suggested_protocol", "protocol %q is a token counting protocol: it follows the generation protocol of its family and is not suggested by itself", proto)
+		case slices.Contains(declared, formSibling(proto)):
+			v.add(sf, "suggested_protocol", "protocol %q is the other stream mode of %q, which the account type declares: it is served as that one is and is not suggested by itself", proto, formSibling(proto))
 		case v.opt.Convertible != nil && !slices.ContainsFunc(declared, func(to string) bool { return v.opt.Convertible(proto, to) }):
 			v.warn(sf, "suggested_unserved", "no installed converter connects protocol %q to a protocol of account type %q", proto, at.ID)
 		}
