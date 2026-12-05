@@ -12,6 +12,8 @@ import { SAlert, SCard, SField, SHint, SSegmented, STextarea } from '@sub2api/ui
 import { extraProtocolsErrorTexts, protocolsErrorTexts, ruleErrors } from '../editorErrors'
 import { modelProtocolRules, unknownOwnProtocols } from './protocolBinding'
 import ProtocolIssues from './ProtocolIssues.vue'
+import { FLOW_COLUMNS } from './flowLayout'
+import ProtocolFlow from './ProtocolFlow.vue'
 import ProtocolRow from './ProtocolRow.vue'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 import type { ProtocolEditor, RulesView } from './useProtocolEdit'
@@ -51,16 +53,11 @@ const serverLines = computed(() => {
       <SSegmented size="sm" :options="views" :model-value="view" :aria-label="t('accounts.protocols.scope.title')" data-testid="protocols-view" @update:model-value="editor.setView($event as RulesView)" />
     </template>
     <div v-if="view === 'visual'" class="space-y-3">
-      <ul class="divide-y divide-line rounded-xl border border-line">
-        <li v-for="n in columns.own" :key="n.key" class="py-1" :data-native="n.key">
-          <ul>
-            <ProtocolRow :column="n" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
-            <ProtocolRow v-for="c in scope.sourcesOf(n)" :key="c.key" nested :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled || scope.scopeOf(n) === 'off'" />
-          </ul>
-        </li>
-        <li v-for="c in scope.capabilities.value" :key="c.key" class="py-1" :data-capability="c.key">
-          <ul><ProtocolRow :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled || scope.scopeOf(scope.targetOf(c)!) === 'off'" /></ul>
-        </li>
+      <div class="hidden border border-transparent px-3 text-xs font-medium text-fg-subtle sm:grid" :style="{ gridTemplateColumns: FLOW_COLUMNS }" data-testid="protocol-flow-head">
+        <span>{{ t('accounts.protocols.scope.flow.entries') }}</span><span /><span class="text-center">{{ t('accounts.protocols.scope.flow.hub') }}</span><span /><span>{{ t('accounts.protocols.scope.flow.exits') }}</span>
+      </div>
+      <ProtocolFlow v-for="n in columns.own" :key="n.key" :exit="n" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
+      <ul v-if="scope.orphans.value.length" class="rounded-xl border border-line">
         <ProtocolRow v-for="c in scope.orphans.value" :key="c.key" :column="c" :scope="scope" :models="models" :mapping="mapping" :disabled="disabled" />
       </ul>
       <SAlert v-if="unknownOwn.length" tone="warning" dense data-testid="protocols-unknown">
