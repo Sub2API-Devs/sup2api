@@ -311,7 +311,7 @@ func endpointView(g core.Generation, b core.AccountTypeBinding, conv core.Protoc
 	case native && servesNatively(b, e.Endpoint):
 		v.Native, v.Grade = true, "native"
 	case converted:
-		v.Grade, v.Via, v.Kind, v.conv = ct.Grade, ct.Hops, ct.Conversion.Kind(), ct.Conversion
+		v.Grade, v.Via, v.conv = ct.Grade, ct.Hops, ct.Conversion
 	case family != "" && core.ServesProtocol(g, b, conv, family):
 		v.Grade = "local"
 	default:

@@ -304,7 +304,7 @@ export interface ConversionTrace {
   v: number
   /** Absent when no account served (all refused). */
   grade?: ConversionGrade
-  /** "form": the reply only changed stream form within one API, nothing was converted between protocols (CONTRACTS §155). */
+  /** "form": the endpoint was served by its form partner, the reply only changed stream form, nothing was converted between protocols (CONTRACTS §156). */
   kind?: ConversionKind
   /** Protocols passed through, client first. */
   hops?: string[]
@@ -482,7 +482,7 @@ export interface AccountTypeEndpoint {
   grade: ConversionGrade
   /** Protocols passed through when converted, client first (three for a two-hop composition). */
   via?: string[]
-  /** "form": served as the sibling protocol the type declares, nothing to open (CONTRACTS §155). */
+  /** "form": served by its form partner, the endpoint of the other stream mode the type declares, nothing to open (CONTRACTS §156). */
   kind?: ConversionKind
 }
 
@@ -610,8 +610,6 @@ export interface AccountServedProtocol {
   outbound_provider?: string
   /** Ticked on the account, but no converter serves it now. */
   stale?: boolean
-  /** "form": served as its sibling, the last hop (CONTRACTS §155). */
-  kind?: ConversionKind
 }
 
 /** Caps of a list of client models on one account; its models share one set of counters, 0 = unlimited (CONTRACTS §68, §71). */
@@ -1629,7 +1627,7 @@ export interface ProtocolMatrix {
   /** The domain of each of protocols, in the same order. */
   domains?: Array<{ protocol: string; domain: string }>
   /** domain: the client protocol's, what the page groups the matrix by. */
-  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string; kind?: ConversionKind }>
+  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string }>
 }
 
 /** An account of GET /protocols/:protocol/accounts: opening the protocol (inbound) or declaring it (outbound). */

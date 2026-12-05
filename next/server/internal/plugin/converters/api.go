@@ -304,10 +304,6 @@ type MatrixCell struct {
 	Grade            string `json:"grade"`
 	InboundProvider  string `json:"inbound_provider"`
 	OutboundProvider string `json:"outbound_provider"`
-	// Kind is "form" for a form conversion (core.Conversion.Form, CONTRACTS
-	// §155): one API in its other stream mode, the core's, lossless, no
-	// conversion between protocols. Absent for any other.
-	Kind string `json:"kind,omitempty"`
 }
 
 // MatrixProtocol is one protocol of GET /protocols/matrix with its domain.
@@ -338,9 +334,7 @@ func (s *Service) matrix(c *gin.Context) {
 	cells := []MatrixCell{}
 	protocols := sideProtocols(sides)
 	for _, p := range reg.Pairs() {
-		conv, _ := reg.Conversion(p.From, p.To)
-		cells = append(cells, MatrixCell{Client: p.From, Upstream: p.To, Domain: core.ProtocolDomainIn(g, p.From), Grade: conv.Grade,
-			InboundProvider: conv.Inbound.Provider, OutboundProvider: conv.Outbound.Provider, Kind: conv.Kind()})
+		cells = append(cells, matrixCell(reg, g, p))
 		protocols = append(protocols, p.From, p.To)
 	}
 	ordered := protocolOrder(g, protocols)
@@ -349,6 +343,13 @@ func (s *Service) matrix(c *gin.Context) {
 		domains[i] = MatrixProtocol{Protocol: p, Domain: core.ProtocolDomainIn(g, p)}
 	}
 	httpapi.OK(c, gin.H{"protocols": ordered, "domains": domains, "cells": cells})
+}
+
+// matrixCell is the cell of pair p of reg.
+func matrixCell(reg *convert.Registry, g core.Generation, p convert.PairInfo) MatrixCell {
+	conv, _ := reg.Conversion(p.From, p.To)
+	return MatrixCell{Client: p.From, Upstream: p.To, Domain: core.ProtocolDomainIn(g, p.From), Grade: conv.Grade,
+		InboundProvider: conv.Inbound.Provider, OutboundProvider: conv.Outbound.Provider}
 }
 
 // putInbound serves PUT /protocols/:protocol/converters/inbound: body

@@ -19,6 +19,15 @@ import (
 // client would get a body of the form it did not ask for, and the usage
 // rules of the other form would read nothing from it. A protocol the
 // registry does not read and write is relayed as it came.
+//
+// The same reshaping serves a form conversion (CONTRACTS §155, §156): a
+// client endpoint served by its form partner (core.ServesEndpoint,
+// EndpointTarget.Form; routing.go addRoute), the endpoint of the same
+// protocol taking the same request in the other stream mode. The request
+// goes upstream as it is and the reply comes back in the upstream's form;
+// nothing goes through the IR and nothing is lost. It is no conversion
+// between two protocols: the core provides it, and the type's accounts
+// serve it as they serve the protocol, with no extra protocol to open.
 
 // answersInForm reports whether the answers of the endpoint are replies
 // the gateway reshapes to the client's form: not a WebSocket's, not a task

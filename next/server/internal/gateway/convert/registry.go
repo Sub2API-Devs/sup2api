@@ -220,7 +220,8 @@ func (r *Registry) Providers() []Provider {
 // Resolve returns the converter serving a clientProtocol endpoint with an
 // upstreamProtocol account: the pair's transition converter, else the two
 // sides as one. Identical protocols need no converter and report false
-// (two endpoints of one protocol may need a form conversion, Form).
+// (two endpoints of one protocol may need a form conversion, which the
+// gateway routes natively, gateway/formfit.go).
 func (r *Registry) Resolve(clientProtocol, upstreamProtocol string) (Converter, bool) {
 	if r == nil {
 		return nil, false
@@ -248,7 +249,6 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 		out.Rank = 0
 	}
 	out.Inbound, out.Outbound, out.Legacy = r.ProvidersOf(c)
-	out.Form = IsForm(c)
 	if req, ok := c.(OptionRequirer); ok {
 		out.Requires = req.Requires()
 	}
@@ -261,12 +261,8 @@ func (r *Registry) Conversion(clientProtocol, upstreamProtocol string) (core.Con
 // ProvidersOf are who provides the two sides of c, a converter the registry
 // resolved: the client protocol's inbound side and the upstream protocol's
 // outbound side. legacy: a transition converter of the core serves the pair
-// in place of the two sides. A form conversion is the core's, and no
-// transition converter (CONTRACTS §155).
+// in place of the two sides.
 func (r *Registry) ProvidersOf(c Converter) (inbound, outbound core.ConverterProvider, legacy bool) {
-	if IsForm(c) {
-		return coreProvider, coreProvider, false
-	}
 	if _, assembled := c.(*pairConverter); !assembled {
 		return coreProvider, coreProvider, true
 	}
