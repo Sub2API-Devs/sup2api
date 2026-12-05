@@ -74,8 +74,14 @@ func pathTokens(doc []byte, path string) int64 {
 		}
 		return 0
 	}
+	arr := gjson.GetBytes(doc, fs.Array)
+	if !arr.IsArray() {
+		// usagerules.term: a missing or non-array array provides nothing.
+		// gjson's ForEach would otherwise walk an object's values.
+		return 0
+	}
 	var sum float64
-	gjson.GetBytes(doc, fs.Array).ForEach(func(_, el gjson.Result) bool {
+	arr.ForEach(func(_, el gjson.Result) bool {
 		if k := el.Get(fs.Key); k.Exists() && k.String() == fs.Value {
 			if v := el.Get(fs.Field); v.Exists() && v.Type != gjson.Null {
 				sum += v.Float()
