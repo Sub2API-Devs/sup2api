@@ -38,7 +38,7 @@ function useOwnProtocols(columns: Readonly<Ref<ProtocolColumns>>) {
     mode, protocols, setOwn,
     /** "All" keeps what was ticked; "chosen" starts from every own protocol. */
     setMode: (next: ProtocolMode) => {
-      if (next === 'custom') chosen.value ??= columns.value.own.flatMap(c => c.ids)
+      if (next === 'custom') chosen.value ??= columns.value.own.map(c => c.key)
       mode.value = next
     },
     toggleOwn: (c: ProtocolColumn) => editChosen(ids => toggleColumn(ids, c)),

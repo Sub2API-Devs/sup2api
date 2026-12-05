@@ -9,7 +9,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SBadge, SCheckbox, SHint, SSegmented } from '@sub2api/ui'
-import { columnState, openColumns, unknownOwnProtocols } from './protocolBinding'
+import { holds, openColumns, unknownOwnProtocols } from './protocolBinding'
 import { useProtocolLabels } from './protocolLabels'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 import type { ProtocolEditor, ProtocolMode } from './useProtocolEdit'
@@ -40,8 +40,7 @@ const unknown = computed(() => unknownOwnProtocols(protocols.value, columns.valu
     <ul v-else class="divide-y divide-line rounded-xl border border-line">
       <li v-for="c in columns.own" :key="c.key" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2" :data-protocol="c.key">
         <SCheckbox
-          :model-value="columnState(protocols, c) === 'on'"
-          :indeterminate="columnState(protocols, c) === 'partial'"
+          :model-value="holds(protocols, c)"
           :disabled="fixed"
           :label="labels.columnName(c)"
           class="min-w-[11rem] font-medium"

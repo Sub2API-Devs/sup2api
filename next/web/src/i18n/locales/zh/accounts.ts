@@ -167,9 +167,9 @@ export default {
   },
   protocols: {
     names: {
-      openai: { chat: 'Chat Completions', responses: 'Responses', responses_ws: 'Responses WebSocket', embeddings: 'Embeddings', images: 'Images', images_edit: 'Image Edits' },
+      openai: { chat: 'Chat Completions', responses: 'Responses', responses_ws: 'Responses WebSocket', embeddings: 'Embeddings', images: 'Images' },
       anthropic: { messages: 'Messages', count_tokens: 'Count Tokens' },
-      gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
+      gemini: { generate: 'generateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
     },
     own: {
       title: '声明协议',
@@ -188,7 +188,6 @@ export default {
       title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
       models: '出口服务的模型',
       views: { visual: '可视化', json: 'JSON' },
-      merged: { openai_images: '生成 + 编辑' },
       prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       json: {

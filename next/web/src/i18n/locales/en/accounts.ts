@@ -168,9 +168,9 @@ export default {
   },
   protocols: {
     names: {
-      openai: { chat: 'Chat Completions', responses: 'Responses', responses_ws: 'Responses WebSocket', embeddings: 'Embeddings', images: 'Images', images_edit: 'Image Edits' },
+      openai: { chat: 'Chat Completions', responses: 'Responses', responses_ws: 'Responses WebSocket', embeddings: 'Embeddings', images: 'Images' },
       anthropic: { messages: 'Messages', count_tokens: 'Count Tokens' },
-      gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
+      gemini: { generate: 'generateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
     },
     own: {
       title: 'Declared protocols',
@@ -189,7 +189,6 @@ export default {
       title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit',
       models: 'Models of the exit',
       views: { visual: 'Visual', json: 'JSON' },
-      merged: { openai_images: 'generations + edits' },
       prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       json: {

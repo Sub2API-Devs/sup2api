@@ -51,7 +51,7 @@ describe('endpoints of an account type', () => {
     // count_tokens follows the generation protocol of its family: open with Messages, closed with Gemini.
     expect(lines(w, 'anthropic')).toEqual(['POST /anthropic.count_tokensanthropic.count_tokens本地估算4 个模型：a、b、c …', 'POST /anthropic.messagesanthropic.messages一般4 个模型：a、b、c …'])
     expect(group(w, 'anthropic').get('[data-testid="endpoint-models"]').attributes('title')).toBe('a、b、c、其余模型')
-    expect(group(w, 'gemini').findAll('[data-closed]')).toHaveLength(3)
+    expect(group(w, 'gemini').findAll('[data-closed]')).toHaveLength(2)
     expect(group(w, 'openai').findAll('[data-testid="endpoint-closed"]')).toHaveLength(2)
   })
 
@@ -63,8 +63,8 @@ describe('endpoints of an account type', () => {
 
   it('marks a form conversion, which needs nothing opened on the account (CONTRACTS §155)', () => {
     const endpoints = [
-      { method: 'POST', path: '/v1beta/models/:model:streamGenerateContent', protocol: 'gemini.stream_generate', platform: 'gemini', native: true, grade: 'native' as const },
-      { method: 'POST', path: '/v1beta/models/:model:generateContent', protocol: 'gemini.generate', platform: 'gemini', native: false, grade: 'good' as const, via: ['gemini.generate', 'gemini.stream_generate'], kind: 'form' as const }
+      { method: 'POST', path: '/v1beta/models/:model:streamGenerateContent', protocol: 'gemini.generate', platform: 'gemini', native: true, grade: 'native' as const },
+      { method: 'POST', path: '/v1beta/models/:model:generateContent', protocol: 'gemini.generate', platform: 'gemini', native: false, grade: 'good' as const, via: ['gemini.generate', 'gemini.generate'], kind: 'form' as const }
     ]
     const w = render({ endpoints, platforms: ['gemini'] })
     const items = group(w, 'gemini').findAll('li')
@@ -87,6 +87,6 @@ describe('endpoints of an account type', () => {
     const w = render({ platforms: ['openai'], served })
     expect(lines(w, 'openai')[0]).toBe('POST /openai.chatopenai.chat')
     expect(lines(w, 'anthropic')[1]).toBe('POST /anthropic.messagesanthropic.messages一般账号勾选2 个模型另有限定转换器：入站 acme-codec')
-    expect(lines(w, 'gemini').slice(1)).toEqual(['POST /gemini.generategemini.generate一般模型规则1 个模型：a', 'POST /gemini.stream_generategemini.stream_generate未开放'])
+    expect(lines(w, 'gemini').slice(1)).toEqual(['POST /gemini.generategemini.generate一般模型规则1 个模型：a'])
   })
 })

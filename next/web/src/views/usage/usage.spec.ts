@@ -5,7 +5,7 @@ describe('accountPlatform', () => {
   it.each([
     ['anthropic.messages', 'anthropic'],
     ['openai.responses_ws', 'openai'],
-    ['gemini.stream_generate', 'gemini'],
+    ['gemini.generate', 'gemini'],
     ['typesafe.systemone', 'typesafe'],
     // a protocol name may itself contain dots; the platform is what precedes the first
     ['acme.v2.chat', 'acme']
