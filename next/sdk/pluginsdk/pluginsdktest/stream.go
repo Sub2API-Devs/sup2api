@@ -82,7 +82,7 @@ func (h *Harness) ExecuteStream(ctx context.Context, in *pluginv1.ExecuteRequest
 		return e
 	}
 	if err := stream.Send(&pluginv1.ExecHostFrame{Kind: &pluginv1.ExecHostFrame_Open{Open: in}}); err != nil {
-		e.Err = err
+		e.Err = sendEnded(stream, err)
 		return e
 	}
 	fed := make(chan struct{})
@@ -150,6 +150,24 @@ func (h *Harness) ExecuteStream(ctx context.Context, in *pluginv1.ExecuteRequest
 		e.Err = nil
 	}
 	return e
+}
+
+// sendEnded is why a Send failed. A plugin may end the call before reading
+// the open frame (a platform without Answerer returns Unimplemented at
+// once); gRPC then reports io.EOF from Send and keeps the call's status for
+// Recv, as the host's answerStream.ended reads it.
+func sendEnded(stream pluginv1.PlatformService_ExecuteStreamClient, err error) error {
+	if !errors.Is(err, io.EOF) {
+		return err
+	}
+	for {
+		if _, rerr := stream.Recv(); rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return status.Error(codes.Internal, "the plugin ended the stream before the open frame was sent")
+			}
+			return rerr
+		}
+	}
 }
 
 // admitUpstream applies the host's checks of the upstream request of an
