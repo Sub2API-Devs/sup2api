@@ -30,6 +30,8 @@ type respOpts struct {
 	// inputs is how many inputs an embeddings client sent: the reply has a
 	// vector for each (0: not known, not checked).
 	inputs int
+	// inputEstimate is WriteOpen.InputEstimate.
+	inputEstimate func() int64
 }
 
 // customInput returns the input of a custom tool call that went upstream

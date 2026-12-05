@@ -168,7 +168,7 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 
 // NewWriter implements Inbound.
 func (p *builtinProtocol) NewWriter(open WriteOpen) (Writer, error) {
-	o := respOpts{signature: open.Signature}
+	o := respOpts{signature: open.Signature, inputEstimate: open.InputEstimate}
 	if req := open.Request; req != nil {
 		o.model, o.includeUsage, o.legacyFunctions = req.Model, req.Reply.IncludeUsage, req.Reply.LegacyFunctions
 		if req.Embed != nil {
