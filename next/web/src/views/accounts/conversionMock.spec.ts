@@ -26,10 +26,14 @@ describe('account types in the mock', () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
     const codex = types.find(t => t.plugin_key === 'codex' && t.type === 'codex_oauth')!
     expect(codex.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough' }])
-    expect(codex.suggested_protocols).toEqual(['openai.chat'])
+    // The plugin suggests what converts to Responses of its own platform.
+    expect(codex.suggested_protocols).toEqual(['openai.chat', 'openai.images', 'openai.images_edit', 'openai.responses_ws'])
     // Same family first, then the other families, then plugin protocols.
     expect(codex.selectable_protocols!.map(s => [s.protocol, s.family, s.grade, s.suggested])).toEqual([
       ['openai.chat', 'openai', 'good', true],
+      ['openai.images', 'openai', 'good', true],
+      ['openai.images_edit', 'openai', 'good', true],
+      ['openai.responses_ws', 'openai', 'good', true],
       ['anthropic.messages', 'anthropic', 'fair', false],
       ['gemini.generate', 'gemini', 'fair', false],
       ['gemini.stream_generate', 'gemini', 'fair', false],
@@ -130,7 +134,11 @@ describe('the protocols page in the mock', () => {
   it('answers the matrix of client and upstream protocols', async () => {
     const m = (await data('GET', '/protocols/matrix')) as ProtocolMatrix
     expect(m.protocols).toContain('acme.chat')
-    expect(m.cells.find(c => c.client === 'openai.chat' && c.upstream === 'openai.responses')).toEqual({ client: 'openai.chat', upstream: 'openai.responses', grade: 'good', inbound_provider: 'core', outbound_provider: 'core' })
+    expect(m.cells.find(c => c.client === 'openai.chat' && c.upstream === 'openai.responses')).toEqual({ client: 'openai.chat', upstream: 'openai.responses', domain: 'chat', grade: 'good', inbound_provider: 'core', outbound_provider: 'core' })
+    // Conversions stay within a domain; an image request goes to an upstream answering with images.
+    const domain = new Map(m.domains!.map(d => [d.protocol, d.domain]))
+    expect(m.domains!.map(d => d.protocol)).toEqual(m.protocols)
+    for (const c of m.cells) expect(c.domain === 'images' ? ['openai.responses', 'gemini.generate', 'gemini.stream_generate'] : [c.domain]).toContain(c.domain === 'images' ? c.upstream : domain.get(c.upstream))
     // acme.chat has no outbound converter: nothing is converted to it.
     expect(m.cells.some(c => c.upstream === 'acme.chat')).toBe(false)
     expect(m.cells.find(c => c.client === 'acme.chat' && c.upstream === 'anthropic.messages')?.inbound_provider).toBe(CODEC)

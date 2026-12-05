@@ -209,13 +209,14 @@ func (v *validator) usageRequestFields(f string, e manifest.Endpoint) {
 // Request observations may project one property from an array. This carries
 // content types without handing over large images, URLs or prompt bodies.
 // Values remain subject to the host's existing per-field and total byte caps.
-// Token/fact extraction rules still require the scalar ValidUsagePath syntax.
+// Token/fact extraction rules use ValidUsagePath instead (plain paths and
+// the filter-sum form, which the host evaluates itself, not gjson).
 func ValidUsageRequestPath(p string) bool {
-	if ValidUsagePath(p) {
+	if validPlainPath(p) {
 		return true
 	}
 	array, property, ok := strings.Cut(p, ".#.")
-	return ok && ValidUsagePath(array) && ValidUsagePath(property) && !strings.Contains(property, "#") && !strings.Contains(array, "#")
+	return ok && validPlainPath(array) && validPlainPath(property) && !strings.Contains(property, "#") && !strings.Contains(array, "#")
 }
 
 // usageMap validates one "usage field -> path" map of usage.json or usage.sse.
@@ -330,7 +331,22 @@ const usagePathProbe = `"sub2api probe"`
 // element count "a.#". It rejects gjson's reader-only operators - queries
 // "#(...)", modifiers "@ugly", pipes "a|b", wildcards "a.*" and multipaths
 // "{a,b}" - none of which yields the one number or string the host stores.
+//
+// The one query it admits is the filter-sum form of manifest.UsageFilterSum
+// ("arr.#(key==\"VALUE\")#.field": sum field over the elements whose key
+// equals VALUE), which usagerules.Path evaluates itself; its array and field
+// parts must be plain paths. Readers that hand a path to gjson unchanged
+// (quota events, usageRequestFields) use validPlainPath instead.
 func ValidUsagePath(p string) bool {
+	if fs, ok := manifest.ParseUsageFilterSum(p); ok {
+		return validPlainPath(fs.Array) && validPlainPath(fs.Field) && !strings.HasSuffix(fs.Array, ".#") && !strings.HasSuffix(fs.Field, ".#")
+	}
+	return validPlainPath(p)
+}
+
+// validPlainPath is ValidUsagePath without the filter-sum form: a key/index
+// path or "a.#", read by gjson as it is.
+func validPlainPath(p string) bool {
 	// "a.#" is the element count of the array a: a number the host can use,
 	// but not a place sjson can write to, so the array itself is checked.
 	if rest, ok := strings.CutSuffix(p, ".#"); ok {

@@ -8,6 +8,7 @@ import { SDrawer, SLink, STabs, type TabItem } from '@sub2api/ui'
 import type { ProtocolInfo } from '@/api/types'
 import PlatformBadge from '@/components/platform/PlatformBadge.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useDomainName } from '@/views/accounts/protocols/protocolDomains'
 import { useProtocolLabels } from '@/views/accounts/protocols/protocolLabels'
 import ProtocolAccounts from './ProtocolAccounts.vue'
 import ProtocolConverters from './ProtocolConverters.vue'
@@ -21,6 +22,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const { protocolName } = useProtocolLabels()
 const names = useProviderNames()
+const domainName = useDomainName()
 
 const name = computed(() => (props.protocol ? protocolName(props.protocol.protocol, props.protocol.label) : ''))
 const tabs = computed<TabItem[]>(() => {
@@ -47,7 +49,7 @@ const shown = computed<DrawerTab>(() => (tabs.value.some((x) => x.key === props.
           <SLink v-if="names.pluginPath(protocol.owner)" :to="names.pluginPath(protocol.owner)">{{ names.ownerName(protocol.owner) }}</SLink>
           <template v-else>{{ names.ownerName(protocol.owner) }}</template>
         </span>
-        <span v-if="protocol.domain">{{ t('protocols.owner.domain', { domain: protocol.domain }) }}</span>
+        <span v-if="protocol.domain">{{ t('protocols.owner.domain', { domain: domainName(protocol.domain) }) }}</span>
       </div>
       <STabs :tabs="tabs" :model-value="shown" show-single @update:model-value="emit('update:tab', $event as DrawerTab)">
         <ProtocolConverters v-if="shown === 'converters'" :key="protocol.protocol" :protocol="protocol" :name="name" @changed="emit('changed')" />

@@ -48,6 +48,26 @@ describe('extra protocols of an account', () => {
     expect(render({}, type(['gemini'], [ep('gemini.generate', true), ep('openai.chat', false, 'fair', ['openai.chat', 'gemini.generate'])])).w.findAll('section').map(s => s.attributes('data-group'))).toEqual(['otherFamily'])
   })
 
+  it('goes by domain when the conversions carry more than one, then by platform', () => {
+    const gem = type(['gemini'], [ep('gemini.generate', true)], {
+      selectable_protocols: [
+        selectable('openai.embeddings', 'gemini.batch_embed', 'fair', { domain: 'embeddings' }),
+        selectable('openai.chat', 'gemini.generate', 'fair', { domain: 'chat' }),
+        selectable('openai.images', 'gemini.generate', 'fair', { domain: 'images' }),
+        selectable('gemini.embed', 'gemini.batch_embed', 'fair', { family: 'gemini', domain: 'embeddings' }),
+        selectable('openai.responses_ws', 'gemini.generate', 'fair', { domain: 'chat' })
+      ]
+    })
+    const { w } = render({}, gem)
+    expect(w.findAll('[data-domain]').map(d => [d.attributes('data-domain'), d.find('[data-testid="extra-protocols-domain"]').text(), d.findAll('section').map(s => [s.attributes('data-group'), s.findAll('li[data-protocol]').map(r => r.attributes('data-protocol'))])])).toEqual([
+      ['chat', '对话', [['otherFamily', ['openai.chat', 'openai.responses_ws']]]],
+      ['images', '生图', [['otherFamily', ['openai.images']]]],
+      ['embeddings', '嵌入', [['sameFamily', ['gemini.embed']], ['otherFamily', ['openai.embeddings']]]]
+    ])
+    // One domain: no domain titles (the wide type's conversions say none).
+    expect(has(render({}).w, 'extra-protocols-domain')).toBe(false)
+  })
+
   it('says of each what it is sent as, how well, who suggests it and who converts it', () => {
     const { w } = render({})
     const chat = row(w, 'openai.chat')
