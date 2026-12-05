@@ -333,7 +333,9 @@
           "model": "modelVersion",
           "input_tokens": "usageMetadata.promptTokenCount",
           "output_tokens": "usageMetadata.candidatesTokenCount+usageMetadata.thoughtsTokenCount",
-          "cache_read_tokens": "usageMetadata.cachedContentTokenCount"
+          "cache_read_tokens": "usageMetadata.cachedContentTokenCount",
+          "image_input_tokens": "usageMetadata.promptTokensDetails.#(modality==\"IMAGE\")#.tokenCount",
+          "image_output_tokens": "usageMetadata.candidatesTokensDetails.#(modality==\"IMAGE\")#.tokenCount"
         }
       }
     ],
@@ -342,7 +344,9 @@
         "model": "modelVersion",
         "input_tokens": "usageMetadata.promptTokenCount",
         "output_tokens": "usageMetadata.candidatesTokenCount+usageMetadata.thoughtsTokenCount",
-        "cache_read_tokens": "usageMetadata.cachedContentTokenCount"
+        "cache_read_tokens": "usageMetadata.cachedContentTokenCount",
+        "image_input_tokens": "usageMetadata.promptTokensDetails.#(modality==\"IMAGE\")#.tokenCount",
+        "image_output_tokens": "usageMetadata.candidatesTokensDetails.#(modality==\"IMAGE\")#.tokenCount"
       }
     },
     "facts": {

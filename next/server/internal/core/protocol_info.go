@@ -74,6 +74,26 @@ func ProtocolDomain(protocol string, ep manifest.Endpoint) string {
 	return ProtocolDomainOther
 }
 
+// ProtocolDomainIn is the domain of a protocol as ProtocolDomain says it:
+// a built-in one as listed, a plugin's by its endpoint in g; "other" when g
+// has no platform of the protocol.
+func ProtocolDomainIn(g Generation, protocol string) string {
+	if p, ok := builtinProtocols[protocol]; ok {
+		return p.domain
+	}
+	if g == nil {
+		return ProtocolDomainOther
+	}
+	if pb, ok := g.PlatformForProtocol(protocol); ok {
+		for _, ep := range pb.Platform.Endpoints {
+			if ep.Protocol == protocol {
+				return ProtocolDomain(protocol, ep)
+			}
+		}
+	}
+	return ProtocolDomainOther
+}
+
 // ProtocolAccounts counts the accounts opening a protocol their type does
 // not declare (design #25 §H.3): Extra with extra_protocols, ModelRule
 // with model_protocols entries only, Stale having it in extra_protocols
