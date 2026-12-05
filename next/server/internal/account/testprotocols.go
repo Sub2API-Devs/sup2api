@@ -65,10 +65,23 @@ func testEndpoint(g core.Generation, bt core.AccountTypeBinding, protocol string
 	}
 	for _, ep := range pb.Platform.Endpoints {
 		if ep.Protocol == protocol && (cross || ap.SupportsEndpoint(ep.ID)) && testable(ep, explicit) {
-			return core.EndpointTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep}, true
+			return core.EndpointTarget{Platform: ap, Definition: &pb.Platform, Endpoint: ep}, true
 		}
 	}
 	return core.EndpointTarget{}, false
+}
+
+// testedEndpoint is the endpoint the test of protocol, as the plugin named
+// it (its usage_protocol), went to: the one tp offered the protocol on,
+// else, for one tp did not offer, the one testEndpoint finds for it on bt
+// (explicit: the plugin already chose to test it); zero for none.
+func (s *Service) testedEndpoint(bt core.AccountTypeBinding, tp testProtocolSet, protocol string) core.EndpointTarget {
+	g := s.gen()
+	if t, ok := tp.endpoints[protocol]; ok || protocol == "" || g == nil {
+		return t
+	}
+	t, _ := testEndpoint(g, bt, protocol, !core.DeclaresProtocol(g, bt, protocol), true)
+	return t
 }
 
 // testable reports an endpoint a test may use: not a WebSocket one, not

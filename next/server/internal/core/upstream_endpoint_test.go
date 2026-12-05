@@ -98,3 +98,45 @@ func TestServesEndpoint(t *testing.T) {
 		t.Fatalf("generations: %+v %v", got.Endpoint.ID, ok)
 	}
 }
+
+// Without a platform nothing is served as it is, and a converted request
+// gets no API version preference: a Gemini v1 client converted elsewhere
+// goes to the first version the platform lists.
+func TestUpstreamEndpointWithoutPlatform(t *testing.T) {
+	r := clientRequest(t, "gemini", "embed_content_v1", false)
+	if _, ok := ServesEndpoint(endpointType("gemini"), nil, r.Endpoint); ok {
+		t.Fatal("served without a platform")
+	}
+	r.Platform = nil
+	if _, ok := UpstreamEndpoint(builtinGen{}, endpointType("gemini"), r, "gemini.embed"); ok {
+		t.Fatal("served natively without a platform")
+	}
+	if got, ok := UpstreamEndpoint(builtinGen{}, endpointType("gemini"), r, "gemini.batch_embed"); !ok || got.Endpoint.ID != "batch_embed_contents" {
+		t.Fatalf("converted without a platform: %q %v", got.Endpoint.ID, ok)
+	}
+}
+
+// A converted request is cross when the type does not declare the protocol
+// it is judged by, or does not serve its endpoint as it is (CrossProtocol):
+// image edits converted for a type declaring image generations are not.
+func TestCrossProtocol(t *testing.T) {
+	ws := AccountTypeBinding{Plugin: PluginInfo{Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}, Type: endpointType("openai").Type}
+	for name, tc := range map[string]struct {
+		b                AccountTypeBinding
+		platform, client string
+		want             bool
+	}{
+		"edits of a declared protocol":      {b: endpointType("openai", "images_generations", "responses"), platform: "openai", client: "images_edits"},
+		"edits of an undeclared protocol":   {b: endpointType("openai", "responses"), platform: "openai", client: "images_edits", want: true},
+		"count of a declared generation":    {b: endpointType("anthropic", "messages"), platform: "anthropic", client: "count_tokens"},
+		"count of an undeclared generation": {b: endpointType("openai"), platform: "anthropic", client: "count_tokens", want: true},
+		"WebSocket without its capability":  {b: endpointType("openai"), platform: "openai", client: "responses_websocket", want: true},
+		"WebSocket with its capability":     {b: ws, platform: "openai", client: "responses_websocket"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := CrossProtocol(builtinGen{}, tc.b, clientRequest(t, tc.platform, tc.client, false).Endpoint); got != tc.want {
+				t.Fatalf("cross %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

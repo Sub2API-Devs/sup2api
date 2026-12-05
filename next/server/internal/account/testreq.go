@@ -117,7 +117,7 @@ func (s *Service) test(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.testAccount(c, a, bt, plain, requested)
+	accountTest{s: s, c: c, a: a, bt: bt, plain: plain}.run(requested)
 }
 
 // requestedTestModel is the model the body of a test request names, ""
@@ -132,79 +132,6 @@ func requestedTestModel(c *gin.Context) (string, error) {
 		}
 	}
 	return strings.TrimSpace(in.Model), nil
-}
-
-// testAccount tests account a of type bt, with credentials plain, on the
-// requested model ("" for none): the model and the protocols it is offered
-// on with their endpoints (testProtocolSet), refused when there is none.
-func (s *Service) testAccount(c *gin.Context, a *row, bt core.AccountTypeBinding, plain []byte, requested string) {
-	ctx := c.Request.Context()
-	// Naming the model is what makes a test explicit (CONTRACTS §122).
-	tp := s.testProtocols(a, requested != "")
-	model, testable := tp.testModel(requested, a.testModels())
-	if !testable {
-		err := errNoTestableProtocol.WithMessage(t(ctx, "this model has no protocol to test on this account",
-			"这个模型在这个账号上没有可测试的协议")).WithDetails(map[string]any{"model": model})
-		s.recordTest(ctx, a.ID, TestResult{Model: model, Message: err.Message, ErrorCode: err.Code, ErrorSource: "gateway"})
-		httpapi.Fail(c, err)
-		return
-	}
-	clientModel := model
-	if model != "" {
-		// The account's model mapping applies to test calls too (CONTRACTS §18).
-		ref := core.AccountRef{ModelMapping: a.mapping()}
-		model = ref.MapModel(model)
-	}
-	s.sendTest(c, a, bt, plain, tp, testModels{requested: requested, client: clientModel, upstream: model})
-}
-
-// testModels are the models of a test: the one requested ("" for none),
-// the client model tested and the upstream model the account maps it to.
-type testModels struct{ requested, client, upstream string }
-
-// sendTest sends the test of models through the egress of a's row, on the
-// first of the protocols tp offers for the client model when its answers
-// are the plugin's (testanswer.go), else as the plugin builds it on them.
-func (s *Service) sendTest(c *gin.Context, a *row, bt core.AccountTypeBinding, plain []byte, tp testProtocolSet, m testModels) {
-	ctx := c.Request.Context()
-	// The test goes out through the row's proxy; without it nothing is
-	// built or sent.
-	eg, err := s.rowEgress(ctx, a)
-	if err != nil {
-		res := TestResult{Model: m.upstream, RequestedModel: m.requested, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "gateway"}
-		s.recordTest(ctx, a.ID, res)
-		httpapi.OK(c, res)
-		return
-	}
-	acct := a.pluginAccount(plain, eg.Proxy)
-	protocols := tp.of(m.client)
-	if at, ok := answerTestOf(bt, tp, protocols); ok {
-		s.finishTest(c, a, s.runAnswerTest(ctx, bt, at, acct, eg, m.upstream), m.requested, m.client)
-		return
-	}
-	// A test request is not served by a client endpoint, so Account.platform
-	// is empty; the declaring plugin builds a request for the account type.
-	req, err := bt.Client.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{
-		Account: acct, Model: m.upstream, Protocols: protocols, Endpoints: tp.endpointsOf(protocols)})
-	if err != nil {
-		s.recordTest(ctx, a.ID, TestResult{Model: m.upstream, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "plugin"})
-		httpapi.Fail(c, err)
-		return
-	}
-	s.finishTest(c, a, s.runTest(ctx, bt, acct, eg, m.upstream, req, tp), m.requested, m.client)
-}
-
-// finishTest records and answers the result of a test that ran.
-func (s *Service) finishTest(c *gin.Context, a *row, res TestResult, requested, clientModel string) {
-	ctx := c.Request.Context()
-	res.RequestedModel = requested
-	if res.OK {
-		// Without a model of its own the plugin chose one: the account has
-		// no model list then, nor a mapping a client name would go through.
-		res.Warnings = s.priceWarnings(ctx, a.ID, cmp.Or(clientModel, res.Model))
-	}
-	s.recordTest(ctx, a.ID, res)
-	httpapi.OK(c, res)
 }
 
 // LastTest is the last console test of an account (CONTRACTS §50), shown
@@ -281,7 +208,8 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 	if req == nil {
 		return res
 	}
-	meta := &pluginv1.RequestMeta{Model: res.Model, Protocol: tr.GetUsageProtocol(), UpstreamEndpoint: tp.endpoints[res.Protocol].Endpoint.ID}
+	target := s.testedEndpoint(bt, tp, res.Protocol)
+	meta := &pluginv1.RequestMeta{Model: res.Model, Protocol: res.Protocol, UpstreamEndpoint: target.Endpoint.ID}
 	start := time.Now()
 	resp, err := s.guardedClient(bt.Plugin.Key, eg, false).Do(req)
 	res.LatencyMs = time.Since(start).Milliseconds()
@@ -293,7 +221,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 	defer resp.Body.Close()
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
 	if res.answered(resp.StatusCode, resp.Header, snippet) {
-		res.Usage = testUsage(tp.endpoints[res.Protocol], snippet)
+		res.Usage = testUsage(target, snippet)
 		return res
 	}
 	if reason, effect, local := s.classifyTest(ctx, bt, acct, meta, resp.StatusCode, resp.Header, snippet, ""); local {
@@ -412,14 +340,14 @@ func transportError(addr string, err error) string {
 // usage rules of the endpoint t it was tested on (CONTRACTS §156), resolved
 // exactly like the gateway resolves a route's (usagerules.For). Only
 // non-streaming JSON responses are covered: anything unknown or unparsable,
-// or a protocol the plugin named that was not offered (no endpoint), yields
-// nil, which never fails the test.
+// or no endpoint (testedEndpoint found none), yields nil, which never fails
+// the test.
 func testUsage(t core.EndpointTarget, body []byte) *TestUsage {
 	protocol := t.Endpoint.Protocol
 	if protocol == "" || len(body) == 0 {
 		return nil
 	}
-	acc := usagerules.New(usagerules.For(t.Platform, &t.Endpoint, &t.Definition, protocol))
+	acc := usagerules.New(usagerules.For(t.Platform, &t.Endpoint, t.Definition, protocol))
 	if !acc.HasJSON() {
 		return nil
 	}

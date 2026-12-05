@@ -87,3 +87,28 @@ func TestEndpointsWithoutFormPartner(t *testing.T) {
 	require.Contains(t, paths, "/v1/images/generations")
 	require.NotContains(t, paths, "/v1/images/edits")
 }
+
+// An endpoint of a protocol the type declares that the type reaches only
+// through a conversion (image edits, for a type declaring image generations
+// and Responses) is not cross, as the gateway's route judges it
+// (core.CrossProtocol): the protocol is the type's own, opened in
+// protocols, never in extra_protocols.
+func TestConvertedEndpointOfADeclaredProtocol(t *testing.T) {
+	g, _, b := imageGen()
+	edits := ep("POST", "/v1/images/edits", "openai.images", "usage")
+	edits.ID = "images_edits"
+	g.plats[1].Platform.Endpoints = append(g.plats[1].Platform.Endpoints, edits)
+	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"images", "responses"}}}
+
+	v, ok := endpointView(g, b, imageConverters{}, core.EndpointBinding{Platform: "openai", Endpoint: edits})
+	require.True(t, ok)
+	require.False(t, v.Native)
+	require.False(t, v.cross)
+	tp := findProtocol(typeProtocols(g, b, imageConverters{}), "openai.images")
+	require.NotNil(t, tp)
+	require.Equal(t, viaNative, tp.via)
+	require.False(t, tp.cross || tp.selectable())
+	ts := typeServing{protocols: typeProtocols(g, b, imageConverters{}), nativeOnly: nativeOnlyProtocols(g)}
+	_, fe := normalizeExtraProtocols(context.Background(), []string{"openai.images"}, ts, nil)
+	require.Equal(t, []string{"extra_protocols[0]:native"}, fieldErrors(fe))
+}

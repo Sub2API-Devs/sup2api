@@ -118,12 +118,20 @@ func (c Conversion) configured(options map[string]string) bool {
 	return !slices.ContainsFunc(c.Requires, func(name string) bool { return options[name] == "" })
 }
 
+// FormConversion is a form conversion of protocol (EndpointTarget.Form,
+// CONTRACTS §156.5) as a conversion is described to the usage record and
+// the console: grade good, hops [protocol, protocol], both sides the
+// core's; its kind is ConversionKindForm. Rank is the gateway's good grade
+// (convert.GradeGood).
+func FormConversion(protocol string) Conversion {
+	side := ConverterProvider{Provider: ConverterCore}
+	return Conversion{Rank: 1, Grade: "good", Hops: []string{protocol, protocol}, Inbound: side, Outbound: side}
+}
+
 // ConvertTarget is an endpoint of an account type that a converted request
-// goes to.
+// goes to, with the conversion.
 type ConvertTarget struct {
-	Platform   manifest.AccountPlatform // the type's entry for the endpoint's platform
-	Definition manifest.Platform
-	Endpoint   manifest.Endpoint
+	EndpointTarget
 	Conversion
 }
 
@@ -156,7 +164,7 @@ func BestConvertTarget(g Generation, b AccountTypeBinding, conv ProtocolConverte
 			}
 			c, found := conv.Conversion(clientProtocol, ep.Protocol)
 			if found && c.configured(b.Type.ConversionOptions[clientProtocol]) && (!ok || c.Rank < best.Rank) {
-				best, ok = ConvertTarget{Platform: ap, Definition: pb.Platform, Endpoint: ep, Conversion: c}, true
+				best, ok = ConvertTarget{EndpointTarget{Platform: ap, Definition: &pb.Platform, Endpoint: ep}, c}, true
 			}
 		}
 	}
@@ -188,6 +196,38 @@ func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool 
 		}
 	}
 	return false
+}
+
+// ServesNatively reports whether account type b, declaring endpoint ep,
+// serves it as it is: a WebSocket endpoint only when b's plugin builds
+// upstream WebSocket requests (platform.websocket.v1). Without that b is as
+// if it did not declare ep, and serves its turns over HTTP through a
+// conversion like any other type (CONVERT-MATRIX §3.5).
+func ServesNatively(b AccountTypeBinding, ep manifest.Endpoint) bool {
+	if !ep.WebSocket() {
+		return true
+	}
+	return b.Plugin.Manifest != nil && slices.ContainsFunc(b.Plugin.Manifest.Capabilities,
+		func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket })
+}
+
+// CrossProtocol reports whether a converted request to client endpoint ep
+// is cross for account type b: it reaches b's accounts only where each
+// opens it (ProtocolRules.Serves, CONTRACTS §110.1), because b does not
+// declare the protocol it is judged by - ep's, for a count_tokens endpoint
+// the generation protocol of its family - or does not serve ep as it is
+// (ServesNatively). An endpoint of a protocol b declares that b reaches
+// only through a conversion (image edits converted to Responses for a type
+// declaring image generations alone) is not cross: the account's binding
+// of the protocol decides it, as for every endpoint of the protocol
+// (CONTRACTS §156.1). The gateway's routes and the account module's
+// protocol views and checks all judge by it.
+func CrossProtocol(g Generation, b AccountTypeBinding, ep manifest.Endpoint) bool {
+	judged := ep.Protocol
+	if family := CountTokensFamily(judged); family != "" {
+		judged = family
+	}
+	return !ServesNatively(b, ep) || !DeclaresProtocol(g, b, judged)
 }
 
 // ServesProtocol reports whether an account type serves a protocol, natively
