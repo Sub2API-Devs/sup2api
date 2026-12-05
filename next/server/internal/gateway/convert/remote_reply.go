@@ -73,6 +73,9 @@ type remoteReader struct {
 	dec   irwire.Decoder
 	// by signs what the reader gives: the account the request went to.
 	by canon.Signer
+	// endpoint is the upstream endpoint the request was built for
+	// (Built.EndpointID), told the plugin when the stream opens.
+	endpoint string
 	// tools: a tool call block came, so a reply that stops stopped to call
 	// tools, whatever the plugin's word (IR v1, the finish invariant).
 	tools  bool
@@ -139,7 +142,7 @@ func (rd *remoteReader) start() error {
 	}
 	rd.stream = stream
 	return sent(&rd.limit, stream.Send, &pluginv1.ReadResponseIn{Kind: &pluginv1.ReadResponseIn_Open{Open: &pluginv1.ReadOpen{
-		Ctx: rd.r.callContext(ctx, ""), Status: int32(cmp.Or(rd.open.Status, http.StatusOK)), Stream: rd.open.Stream,
+		Ctx: rd.r.callContext(ctx, rd.endpoint), Status: int32(cmp.Or(rd.open.Status, http.StatusOK)), Stream: rd.open.Stream,
 	}}})
 }
 

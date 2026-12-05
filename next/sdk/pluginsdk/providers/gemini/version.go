@@ -15,19 +15,18 @@ const (
 	VersionV1Beta = "v1beta"
 )
 
-// platformID is the built-in gemini platform (sdk/platforms/gemini.json).
-const platformID = "gemini"
-
 // endpoint is the gemini endpoint id names, the zero endpoint for "" and an
 // id the platform does not have.
 func endpoint(id string) manifest.Endpoint {
-	e, _ := platforms.Endpoint(platformID, id)
+	e, _ := platforms.Endpoint(manifest.PlatformGemini, id)
 	return e
 }
 
 // Version is the Gemini API version a request goes upstream on: that of
 // its upstream endpoint (meta.upstream_endpoint, EndpointVersion). The core
-// keeps a Gemini client's version and sends any other on v1beta.
+// keeps a Gemini client's version and sends any other on v1beta. The SDK's
+// own routes read r.Endpoint instead; this is a convenience for plugins
+// that build their request from the meta themselves.
 func Version(meta *pluginv1.RequestMeta) string {
 	return EndpointVersion(meta.GetUpstreamEndpoint())
 }
@@ -42,16 +41,24 @@ func EndpointVersion(id string) string {
 	return VersionV1Beta
 }
 
-// Streams reports whether the gemini endpoint id answers as a stream (its
-// request.stream: streamGenerateContent).
-func Streams(id string) bool { return endpoint(id).Request.Stream }
+// streams reports whether a request to the gemini endpoint id answers as a
+// stream: the endpoint's request.stream (streamGenerateContent), or stream
+// (what the request says, pluginsdk.RequestStream) when there is no
+// endpoint to say it ("" from a core that names none, an unknown id).
+func streams(id string, stream bool) bool {
+	e, ok := platforms.Endpoint(manifest.PlatformGemini, id)
+	if !ok {
+		return stream
+	}
+	return e.Request.Stream
+}
 
 // GenerateMethod is the model method of gemini.generate on the gemini
-// endpoint id: streamGenerateContent as server-sent events, the only
-// stream format the core relays, on a stream endpoint, else
-// generateContent.
-func GenerateMethod(id string) string {
-	if Streams(id) {
+// endpoint id, stream the request's own stream mode for an id that says
+// none (streams): streamGenerateContent as server-sent events, the only
+// stream format the core relays, for a stream, else generateContent.
+func GenerateMethod(id string, stream bool) string {
+	if streams(id, stream) {
 		return "streamGenerateContent?alt=sse"
 	}
 	return "generateContent"

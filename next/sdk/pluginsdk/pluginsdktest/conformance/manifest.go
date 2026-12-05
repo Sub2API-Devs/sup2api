@@ -47,9 +47,9 @@ func (d *declared) platformOf(protocol string) *manifest.Platform {
 	return nil
 }
 
-// served is how an account serves an endpoint: the type's entry for the
-// endpoint's platform, the endpoint and its platform.
-type served struct {
+// servedEndpoint is how an account serves an endpoint: the type's entry
+// for the endpoint's platform, the endpoint and its platform.
+type servedEndpoint struct {
 	ap *manifest.AccountPlatform
 	ep *manifest.Endpoint
 	pf *manifest.Platform
@@ -57,12 +57,12 @@ type served struct {
 
 // served are the endpoints of protocol an account of accountType declares,
 // in the platform's order.
-func (d *declared) served(accountType, protocol string) []served {
+func (d *declared) served(accountType, protocol string) []servedEndpoint {
 	pf := d.platformOf(protocol)
 	if pf == nil {
 		return nil
 	}
-	var out []served
+	var out []servedEndpoint
 	for _, at := range d.m.AccountTypes {
 		i := slices.IndexFunc(at.Platforms, func(ap manifest.AccountPlatform) bool { return ap.Platform == pf.ID })
 		if at.ID != accountType || i < 0 {
@@ -70,7 +70,7 @@ func (d *declared) served(accountType, protocol string) []served {
 		}
 		for j, e := range pf.Endpoints {
 			if e.Protocol == protocol && at.Platforms[i].SupportsEndpoint(e.ID) {
-				out = append(out, served{&at.Platforms[i], &pf.Endpoints[j], pf})
+				out = append(out, servedEndpoint{ap: &at.Platforms[i], ep: &pf.Endpoints[j], pf: pf})
 			}
 		}
 	}
@@ -82,7 +82,7 @@ func (d *declared) served(accountType, protocol string) []served {
 // the endpoint and its platform; nils when the manifest has no such route.
 func (d *declared) route(accountType, protocol, endpoint string) (*manifest.AccountPlatform, *manifest.Endpoint, *manifest.Platform) {
 	all := d.served(accountType, protocol)
-	if i := slices.IndexFunc(all, func(r served) bool { return endpoint == "" || r.ep.ID == endpoint }); i >= 0 {
+	if i := slices.IndexFunc(all, func(r servedEndpoint) bool { return endpoint == "" || r.ep.ID == endpoint }); i >= 0 {
 		return all[i].ap, all[i].ep, all[i].pf
 	}
 	return nil, nil, nil
@@ -94,7 +94,7 @@ func (d *declared) route(accountType, protocol, endpoint string) (*manifest.Acco
 // declares that takes the form, else its first; "" for none.
 func (d *declared) upstreamEndpoint(accountType, protocol string, stream bool) string {
 	all := d.served(accountType, protocol)
-	if i := slices.IndexFunc(all, func(r served) bool { return endpointForms(*r.ep).has(stream) }); i >= 0 {
+	if i := slices.IndexFunc(all, func(r servedEndpoint) bool { return endpointForms(*r.ep).has(stream) }); i >= 0 {
 		return all[i].ep.ID
 	}
 	if len(all) > 0 {
@@ -162,7 +162,8 @@ func endpointForms(e manifest.Endpoint) requestForms {
 
 // or are the forms of f and g.
 func (f requestForms) or(g requestForms) requestForms {
-	return requestForms{f.known || g.known, f.stream || g.stream, f.nonStream || g.nonStream, f.websocket || g.websocket}
+	return requestForms{known: f.known || g.known, stream: f.stream || g.stream, nonStream: f.nonStream || g.nonStream,
+		websocket: f.websocket || g.websocket}
 }
 
 // has reports whether the core sends an HTTP request of the form.

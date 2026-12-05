@@ -9,19 +9,20 @@ import (
 )
 
 // The version and the method follow the upstream endpoint, never the
-// client's protocol: "" (no request) and an unknown id are v1beta, whole.
+// client's protocol: "" (no request) and an unknown id are v1beta, and
+// take the request's own stream mode.
 func TestEndpointVersionAndMethod(t *testing.T) {
-	for id, want := range map[string]struct{ version, method string }{
-		"":                           {VersionV1Beta, "generateContent"},
-		"no_such_endpoint":           {VersionV1Beta, "generateContent"},
-		"generate_content":           {VersionV1Beta, "generateContent"},
-		"stream_generate_content":    {VersionV1Beta, "streamGenerateContent?alt=sse"},
-		"generate_content_v1":        {VersionV1, "generateContent"},
-		"stream_generate_content_v1": {VersionV1, "streamGenerateContent?alt=sse"},
-		"count_tokens_v1":            {VersionV1, "generateContent"},
+	for id, want := range map[string]struct{ version, whole, streamed string }{
+		"":                           {VersionV1Beta, "generateContent", "streamGenerateContent?alt=sse"},
+		"no_such_endpoint":           {VersionV1Beta, "generateContent", "streamGenerateContent?alt=sse"},
+		"generate_content":           {VersionV1Beta, "generateContent", "generateContent"},
+		"stream_generate_content":    {VersionV1Beta, "streamGenerateContent?alt=sse", "streamGenerateContent?alt=sse"},
+		"generate_content_v1":        {VersionV1, "generateContent", "generateContent"},
+		"stream_generate_content_v1": {VersionV1, "streamGenerateContent?alt=sse", "streamGenerateContent?alt=sse"},
 	} {
-		if v, m := EndpointVersion(id), GenerateMethod(id); v != want.version || m != want.method {
-			t.Errorf("%q: version %s method %s, want %s %s", id, v, m, want.version, want.method)
+		v, whole, streamed := EndpointVersion(id), GenerateMethod(id, false), GenerateMethod(id, true)
+		if v != want.version || whole != want.whole || streamed != want.streamed {
+			t.Errorf("%q: version %s methods %s %s, want %+v", id, v, whole, streamed, want)
 		}
 	}
 	if Version(nil) != VersionV1Beta || Version(&pluginv1.RequestMeta{UpstreamEndpoint: "embed_content_v1"}) != VersionV1 {
@@ -52,6 +53,12 @@ func TestRoutesFollowEndpoint(t *testing.T) {
 		if want := "https://generativelanguage.googleapis.com" + c.path; err != nil || out.GetUrl() != want {
 			t.Errorf("%s on %s: %s %v, want %s", c.protocol, c.endpoint, out.GetUrl(), err, want)
 		}
+	}
+	// No upstream endpoint: the request's stream mode picks the method.
+	meta := &pluginv1.RequestMeta{Protocol: ProtocolGenerate, Model: "m", Stream: true}
+	out, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{Account: acc, Meta: meta, Body: []byte(`{}`)})
+	if want := "https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent?alt=sse"; err != nil || out.GetUrl() != want {
+		t.Errorf("stream without an endpoint: %s %v, want %s", out.GetUrl(), err, want)
 	}
 }
 

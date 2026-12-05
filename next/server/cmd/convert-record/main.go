@@ -137,21 +137,14 @@ func record(ctx context.Context, reqPath string) error {
 }
 
 // recordEndpoints are the built-in endpoints a protocol's replies are
-// recorded from, by stream mode: the first of each mode (request.stream),
-// or for a protocol whose request says whether it streams its first, in
-// both modes.
+// recorded from, by stream mode: the first taking the mode
+// (canon.FirstEndpoint), for a protocol whose request says whether it
+// streams its first, in both modes.
 func recordEndpoints(protocol string) map[bool]manifest.Endpoint {
 	out := map[bool]manifest.Endpoint{}
-	for _, pf := range platforms.Builtin() {
-		for _, ep := range pf.Endpoints {
-			if ep.Protocol != protocol {
-				continue
-			}
-			for _, stream := range []bool{false, true} {
-				if _, ok := out[stream]; !ok && canon.EndpointStream(protocol, ep.ID, stream) == stream {
-					out[stream] = ep
-				}
-			}
+	for _, stream := range []bool{false, true} {
+		if ep, ok := platforms.Endpoint(canon.PlatformOf(protocol), canon.FirstEndpoint(protocol, stream)); ok {
+			out[stream] = ep
 		}
 	}
 	return out
@@ -202,17 +195,9 @@ func checkLive(ctx context.Context, pair, dir string) error {
 	if !ok {
 		return fmt.Errorf("no converter %s", pair)
 	}
-	in, err := os.ReadFile(filepath.Join(dir, "in.request.json"))
+	in, spec, ep, err := loadLive(dir, to)
 	if err != nil {
 		return err
-	}
-	spec, err := loadSpec(dir)
-	if err != nil {
-		return err
-	}
-	ep, ok := platforms.Endpoint(canon.PlatformOf(to), spec.UpstreamEndpoint)
-	if !ok {
-		return fmt.Errorf("no upstream endpoint %q of %s", spec.UpstreamEndpoint, to)
 	}
 	model := or(spec.Options.Model, modelOf(in, ""))
 	bound, out, err := conv.Prepare(in, spec.options(ctx, model))
@@ -228,6 +213,25 @@ func checkLive(ctx context.Context, pair, dir string) error {
 		return err
 	}
 	return convertReply(bound, reply, canon.EndpointStream(to, ep.ID, spec.Options.Stream))
+}
+
+// loadLive reads what the live check of a golden sample of a pair to the
+// upstream protocol to needs: the client request, case.json and the
+// upstream endpoint it names.
+func loadLive(dir, to string) ([]byte, goldenSpec, manifest.Endpoint, error) {
+	in, err := os.ReadFile(filepath.Join(dir, "in.request.json"))
+	if err != nil {
+		return nil, goldenSpec{}, manifest.Endpoint{}, err
+	}
+	spec, err := loadSpec(dir)
+	if err != nil {
+		return nil, spec, manifest.Endpoint{}, err
+	}
+	ep, ok := platforms.Endpoint(canon.PlatformOf(to), spec.UpstreamEndpoint)
+	if !ok {
+		return nil, spec, ep, fmt.Errorf("no upstream endpoint %q of %s", spec.UpstreamEndpoint, to)
+	}
+	return in, spec, ep, nil
 }
 
 // loadSpec reads a golden sample's case.json, empty when it has none.
