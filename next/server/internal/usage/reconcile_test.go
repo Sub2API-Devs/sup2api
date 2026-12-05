@@ -150,8 +150,11 @@ func (g *recGen) PlatformForProtocol(protocol string) (core.PlatformBinding, boo
 	return core.PlatformBinding{}, false
 }
 func (g *recGen) AccountTypes() []core.AccountTypeBinding { return nil }
-func (g *recGen) AccountType(string, string) (core.AccountTypeBinding, bool) {
-	return core.AccountTypeBinding{}, false
+
+// AccountType is the plugin's one type, serving its platform.
+func (g *recGen) AccountType(plugin, id string) (core.AccountTypeBinding, bool) {
+	t := manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: g.pf.ID}}}
+	return core.AccountTypeBinding{Plugin: g.info, Type: t, Client: g.client}, plugin == g.info.Key
 }
 func (g *recGen) AccountTypesForPlatform(string) []core.AccountTypeBinding { return nil }
 func (g *recGen) Hooks(string) []core.HookBinding                          { return nil }
@@ -291,7 +294,7 @@ func reconcileGen(p core.PlatformPlugin) core.Generation {
 func (f *fixture) reserved(id, refID string, tokens core.UsageTokens) *core.UsageRecord {
 	rec := f.record(id, true)
 	rec.PluginKey, rec.Platform, rec.Protocol = "vid", "vid", "vid.gen"
-	rec.UpstreamProtocol, rec.AccountType = "vid.gen", "vid_key"
+	rec.UpstreamProtocol, rec.AccountType, rec.Endpoint = "vid.gen", "vid_key", "/vid/v1/gen"
 	rec.Tokens = tokens
 	acct := int64(7)
 	rec.AccountID = &acct
