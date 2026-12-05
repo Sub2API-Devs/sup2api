@@ -26,7 +26,7 @@ const NONE: ReadonlySet<string> = new Set()
 const mapRules = (rules: ModelRules, f: (ids: string[]) => string[]): ModelRules => Object.fromEntries(Object.entries(rules).map(([m, ids]) => [m, f(ids)]))
 
 /** What a model without a rule is served on: the REST rule, else the open own protocols and the extra ones. */
-export const baseProtocols = (cols: ProtocolColumns, s: ScopeState): string[] => s.rules[REST] ?? defaultProtocols(cols, s.protocols, s.extra)
+const baseProtocols = (cols: ProtocolColumns, s: ScopeState): string[] => s.rules[REST] ?? defaultProtocols(cols, s.protocols, s.extra)
 
 /** The models the card names: the account's, then those that only have a rule. */
 export const listedModels = (models: readonly string[], s: ScopeState) => [...new Set([...models, ...Object.keys(s.rules).filter(m => m !== REST)])]

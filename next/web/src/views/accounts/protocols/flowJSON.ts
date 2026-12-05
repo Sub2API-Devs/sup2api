@@ -12,10 +12,10 @@ import { limitedOnlyExit, listedModels, modelsServed, scopeOf, withScope, withSe
 
 /** Every model. */
 const ALL = '*'
-export type FlowModels = typeof ALL | string[]
+type FlowModels = typeof ALL | string[]
 /** An entry converted into an exit: its key when it serves the exit's models, else with its own. */
-export type FlowSource = string | { protocol: string; models: FlowModels }
-export interface FlowExit {
+type FlowSource = string | { protocol: string; models: FlowModels }
+export interface FlowExitEntry {
   /**
    * The models served ([] when the exit is open but serves none of the
    * listed models); absent for a closed exit some entry is still converted
@@ -24,7 +24,7 @@ export interface FlowExit {
   models?: FlowModels
   from?: FlowSource[]
 }
-export type FlowDoc = Record<string, FlowExit>
+export type FlowDoc = Record<string, FlowExitEntry>
 export type FlowProblem = { problem: 'json' | 'shape' | 'onlyExit' } | { problem: 'unknown'; protocol: string }
 
 /** Whether a parse gave a problem: an exit's value is an object, never a string. */
@@ -45,7 +45,7 @@ function modelsIn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, liste
 }
 
 /** The exit an entry is listed under; one the flow lacks is a closed own exit (no models) or a target no own column has (every model). */
-function exitIn(cols: ProtocolColumns, doc: FlowDoc, c: ProtocolColumn): FlowExit {
+function exitIn(cols: ProtocolColumns, doc: FlowDoc, c: ProtocolColumn): FlowExitEntry {
   const key = exitKey(cols, c)
   return (doc[key] ??= isOwnKey(cols, key) ? {} : { models: ALL })
 }
@@ -71,14 +71,17 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 /** No field but these: a misspelt one would otherwise be dropped unseen. */
 const only = (v: Record<string, unknown>, keys: readonly string[]) => Object.keys(v).every(k => keys.includes(k))
 /** Model names; "*" stands for every model on its own, never inside a list. */
-const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string' && x !== '' && x !== ALL)
+/** Model names: non-empty, none twice, never "*" (which stands alone). */
+const isNames = (v: unknown): v is string[] => Array.isArray(v) && new Set(v).size === v.length && v.every(x => typeof x === 'string' && x !== '' && x !== ALL)
 const isModels = (v: unknown): v is FlowModels => v === ALL || isNames(v)
+/** An entry's own models: an empty list would say nothing but close it, which leaving it out says. */
+const isEntryModels = (v: unknown): v is FlowModels => v === ALL || (isNames(v) && v.length > 0)
 const isSource = (v: unknown): v is FlowSource =>
-  (typeof v === 'string' && v !== '') || (isObject(v) && only(v, ['protocol', 'models']) && typeof v.protocol === 'string' && isModels(v.models))
+  (typeof v === 'string' && v !== '') || (isObject(v) && only(v, ['protocol', 'models']) && typeof v.protocol === 'string' && isEntryModels(v.models))
 const isSources = (v: unknown): v is FlowSource[] => Array.isArray(v) && v.every(isSource)
 /** A closed exit lists the entries still converted into it, each with its models: there are none of the exit's to follow. */
 const isClosedFrom = (v: unknown) => isSources(v) && v.length > 0 && v.every(isObject)
-const isExit = (v: unknown): v is FlowExit =>
+const isExit = (v: unknown): v is FlowExitEntry =>
   isObject(v) && only(v, ['models', 'from']) && (v.from === undefined || isSources(v.from)) && (isModels(v.models) || (v.models === undefined && isClosedFrom(v.from)))
 
 /** Reads the JSON view's text; an empty text closes every exit. */
@@ -117,8 +120,8 @@ function setColumn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, m: F
 /**
  * The saved fields the flow stands for: `was` with the columns whose models
  * the flow changes set as it says; `models` is the account's model list. The
- * flow may not leave the only open exit serving chosen models, unless it
- * already did and the text keeps it as it was (old data, shown as it is).
+ * flow may not leave the only open exit serving chosen models unless it
+ * already did (old data, whose models can still be edited, as on the card).
  */
 export function fromFlow(cols: ProtocolColumns, doc: FlowDoc, was: ScopeState, models: readonly string[]): ScopeState | FlowProblem {
   const want = wanted(cols, doc)
@@ -127,8 +130,7 @@ export function fromFlow(cols: ProtocolColumns, doc: FlowDoc, was: ScopeState, m
   const changed = allColumns(cols).filter(c => differ(want.get(c.key), modelsIn(cols, was, c, listed)))
   const s = changed.reduce((acc, c) => setColumn(cols, acc, c, want.get(c.key), models), was)
   const limited = limitedOnlyExit(cols, s, listedModels(models, s))
-  const kept = limited && !changed.includes(limited) && limitedOnlyExit(cols, was, listed) === limited
-  return limited && !kept ? { problem: 'onlyExit' } : s
+  return limited && limitedOnlyExit(cols, was, listed) !== limited ? { problem: 'onlyExit' } : s
 }
 
 /** Lines are kept under this width where a value may share one. */

@@ -128,11 +128,12 @@ describe('flow JSON: several exits (OpenAI)', () => {
     // Closing the other exits leaves it so too.
     const limited = stateOf(openai, { 'openai.chat': { models: '*' }, 'openai.images': { models: ['gpt-image-2'] } }, OPEN, models)
     expect(fromFlow(openai, { 'openai.images': { models: ['gpt-image-2'] } }, limited, models)).toEqual({ problem: 'onlyExit' })
-    // Old data already so is kept while the text leaves the exit as it was.
+    // Old data already so is kept, and its models can still be edited, as on the card.
     const old: ScopeState = { protocols: null, extra: [], rules: { 'gpt-5.6': ['openai.responses'], [REST]: ['openai.chat'] } }
     expect(toFlow(codex, old, models)).toEqual({ 'openai.responses': { models: ['gpt-5.6'], from: [{ protocol: 'openai.chat', models: ['gpt-image-2'] }] } })
     const more: FlowDoc = { 'openai.responses': { models: ['gpt-5.6'], from: [{ protocol: 'openai.chat', models: ['gpt-image-2'] }, 'anthropic.messages'] } }
     expect(norm(stateOf(codex, more, old, models)).rules).toEqual({ 'gpt-5.6': ['anthropic.messages', 'openai.responses'], [REST]: ['openai.chat'] })
+    expect(fromFlow(codex, { 'openai.responses': { models: ['gpt-5.6', 'gpt-image-2'] } }, old, models)).not.toHaveProperty('problem')
   })
 
   it('gives an exit chosen models through a rule of the other models ("*")', () => {
@@ -187,7 +188,10 @@ describe('flow JSON: what it refuses', () => {
       '{"openai.chat": {"models": "*", "from": [1]}}', '{"openai.chat": {"models": "*", "from": [""]}}',
       '{"openai.chat": {"models": "*", "from": [{"protocol": "anthropic.messages"}]}}',
       '{"openai.chat": {"models": "*", "from": [{"protocol": "anthropic.messages", "models": "*", "via": "x"}]}}',
-      '{"openai.chat": {"models": "*", "form": ["anthropic.messages"]}}'
+      '{"openai.chat": {"models": "*", "form": ["anthropic.messages"]}}',
+      // A model twice, and an entry of no models (leaving it out closes it).
+      '{"openai.chat": {"models": ["a", "a"]}}',
+      '{"openai.chat": {"models": "*", "from": [{"protocol": "anthropic.messages", "models": []}]}}'
     ]) expect(parseFlow(text), text).toEqual({ problem: 'shape' })
   })
 

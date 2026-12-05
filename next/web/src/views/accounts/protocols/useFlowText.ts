@@ -10,7 +10,7 @@ import type { ScopeState } from './protocolScope'
 export type ProtocolView = 'visual' | 'json'
 
 /** What the JSON view reads and writes. */
-export interface FlowTextSource {
+interface FlowTextSource {
   columns: Readonly<Ref<ProtocolColumns>>
   /** The account's model list, which the flow names models from. */
   models: () => readonly string[]
