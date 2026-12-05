@@ -423,16 +423,6 @@ func (c *call) runPoint(ctx context.Context, point string, ref *core.AccountRef)
 	return nil
 }
 
-// hookMeta is the request meta a hook sees: an attempt hook gets the account
-// and its environment layer.
-func (c *call) hookMeta(ref *core.AccountRef) *pluginv1.RequestMeta {
-	m := c.meta()
-	if ref != nil {
-		m.AccountId, m.Environment = ref.ID, c.environment(ref)
-	}
-	return m
-}
-
 // skipAttemptHooks remembers that a plugin's gateway.request hook settled
 // the request for every attempt.
 func (c *call) skipAttemptHooks(plugin string) {
