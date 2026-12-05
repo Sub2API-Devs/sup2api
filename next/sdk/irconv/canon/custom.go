@@ -32,6 +32,8 @@ type respOpts struct {
 	inputs int
 	// inputEstimate is WriteOpen.InputEstimate.
 	inputEstimate func() int64
+	// endpoint is WriteOpen.EndpointID.
+	endpoint string
 }
 
 // customInput returns the input of a custom tool call that went upstream

@@ -9,19 +9,16 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
-// The image pairs to Responses are same-platform pairs of their own: they
+// The image pair to Responses is a same-platform pair of its own: they
 // place the client's model in the tool (CONTRACTS §121). The other image
 // pairs are TestImagePairs'.
 func TestImagesPairs(t *testing.T) {
-	reg := Default()
-	for _, from := range []string{protocolImages, protocolImagesEdit} {
-		c, ok := reg.Resolve(from, protocolResponses)
-		if !ok || c.Grade() != GradeGood {
-			t.Fatalf("%s -> %s: %v", from, protocolResponses, ok)
-		}
-		if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
-			t.Fatalf("%s: model path", from)
-		}
+	c, ok := Default().Resolve(protocolImages, protocolResponses)
+	if !ok || c.Grade() != GradeGood {
+		t.Fatalf("%s -> %s: %v", protocolImages, protocolResponses, ok)
+	}
+	if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
+		t.Fatal("model path")
 	}
 }
 
@@ -55,11 +52,8 @@ func TestImagesNeedAdaptModel(t *testing.T) {
 // others require nothing.
 func TestImagesRequireTheModelOption(t *testing.T) {
 	r := Default()
-	for _, from := range []string{protocolImages, protocolImagesEdit} {
-		c, ok := r.Conversion(from, protocolResponses)
-		if !ok || !slices.Equal(c.Requires, []string{manifest.ConversionOptionModel}) {
-			t.Fatalf("%s: %+v %v", from, c, ok)
-		}
+	if c, ok := r.Conversion(protocolImages, protocolResponses); !ok || !slices.Equal(c.Requires, []string{manifest.ConversionOptionModel}) {
+		t.Fatalf("images: %+v %v", c, ok)
 	}
 	if c, ok := r.Conversion("openai.chat", protocolResponses); !ok || len(c.Requires) != 0 {
 		t.Fatalf("chat: %+v %v", c, ok)

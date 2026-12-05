@@ -15,6 +15,10 @@ import (
 type InboundCases struct {
 	// Protocol is the protocol the side is called as.
 	Protocol string
+	// EndpointID is the client endpoint requests come to and replies are
+	// written for (one of a protocol's several, gemini.generate's stream
+	// endpoint).
+	EndpointID string
 	// PathParams and Headers are those of the client endpoint, for every
 	// request (the model of a protocol that names it in the path).
 	PathParams, Headers map[string]string
@@ -68,7 +72,7 @@ type Upstream struct {
 // rules. Each is a subtest of t.
 func RunInbound(t *testing.T, in irconv.Inbound, c InboundCases) {
 	t.Helper()
-	k := kit{protocol: c.Protocol, pathParams: c.PathParams, headers: c.Headers, golden: c.Golden, in: in, out: c.Peer}
+	k := kit{protocol: c.Protocol, endpoint: c.EndpointID, pathParams: c.PathParams, headers: c.Headers, golden: c.Golden, in: in, out: c.Peer}
 	for _, s := range c.Requests {
 		t.Run("parse/"+s.Name, func(t *testing.T) { k.parse(t, s) })
 	}

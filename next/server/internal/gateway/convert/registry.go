@@ -112,7 +112,6 @@ func newRegistry(units []Unit) (*Registry, error) {
 			r.pairs[k] = &pairConverter{from: from, to: to, grade: pairGrade(in.Provider, out.Provider), in: in.impl, out: out.impl}
 		}
 	}
-	r.addFormPairs()
 	return r, nil
 }
 
@@ -220,8 +219,8 @@ func (r *Registry) Providers() []Provider {
 
 // Resolve returns the converter serving a clientProtocol endpoint with an
 // upstreamProtocol account: the pair's transition converter, else the two
-// sides as one, else the form conversion of two protocols of one API
-// (formConverter). Identical protocols need no converter and report false.
+// sides as one. Identical protocols need no converter and report false
+// (two endpoints of one protocol may need a form conversion, Form).
 func (r *Registry) Resolve(clientProtocol, upstreamProtocol string) (Converter, bool) {
 	if r == nil {
 		return nil, false

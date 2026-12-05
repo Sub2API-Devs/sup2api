@@ -9,7 +9,8 @@ import (
 )
 
 // The conversion library depends on the standard library, gjson, sjson,
-// protobuf and the generated code of this module, nothing else (doc.go):
+// protobuf, the generated code of this module and the built-in platforms,
+// nothing else (doc.go):
 // a plugin that links it links nothing of the plugin SDK or of AWS, and
 // sdk/pluginsdk can depend on it. A new dependency is a decision, made
 // here.
@@ -18,6 +19,8 @@ func TestDependencies(t *testing.T) {
 	allowed := []string{
 		module + "irconv",
 		module + "gen/",
+		module + "platforms", // the endpoints of a protocol (canon/endpoint.go)
+		module + "manifest",  // what platforms are made of
 		"google.golang.org/protobuf/",
 		"github.com/tidwall/", // gjson, sjson and what they are made of
 	}

@@ -1,10 +1,12 @@
 {
+  "client_endpoint": "responses",
+  "upstream_endpoint": "generate_content",
   "options": {
     "model": "gemini-2.5-flash",
     "stream": false
   },
   "upstream": [
     "recorded/gemini.generate/usage_cache.response.json",
-    "recorded/gemini.stream_generate/usage_cache.stream.sse"
+    "recorded/gemini.generate/usage_cache.stream.sse"
   ]
 }

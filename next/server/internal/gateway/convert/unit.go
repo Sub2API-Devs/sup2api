@@ -39,9 +39,8 @@ type Unit struct {
 	Inbound  Inbound
 	Outbound Outbound
 	// API names what the protocol is a protocol of, when several are
-	// (gemini.generate and gemini.stream_generate: one API in two stream
-	// modes); protocols of one API do not convert through the IR, only by a
-	// form conversion (form.go). Empty: the protocol.
+	// (gemini.embed and gemini.batch_embed); protocols of one API do not
+	// convert. Empty: the protocol.
 	API string
 	// Owner, Plugin, Version and Grade fill the Provider of both sides;
 	// empty means the core's, and a zero grade GradeGood.
@@ -64,13 +63,11 @@ type Unit struct {
 
 // builtinUnits returns the units of the default registry: the built-in
 // protocols of the SDK (canon.Builtins), and the transition converters of
-// the pairs that do not go through the IR yet, the image pairs
+// the pairs that do not go through the IR yet, the image pair
 // (CONTRACTS §121), and the Responses WebSocket turns served over HTTP
 // (responsesWSUnits).
 func builtinUnits() []Unit {
-	out := []Unit{
-		{Legacy: newImagesResponses(protocolImages)}, {Legacy: newImagesResponses(protocolImagesEdit)},
-	}
+	out := []Unit{{Legacy: &imagesResponses{}}}
 	for _, p := range canon.Builtins() {
 		out = append(out, Unit{Protocol: p.Name, API: p.API, Inbound: p.Inbound, Outbound: p.Outbound, Task: p.Task, Needs: p.Needs, Offers: p.Offers})
 	}

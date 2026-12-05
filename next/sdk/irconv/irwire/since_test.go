@@ -193,7 +193,7 @@ func TestStripTo10(t *testing.T) {
 	want := map[string][]string{
 		"openai.embeddings":      {"CATEGORY_OTHER embed", "CATEGORY_OTHER task"},
 		"anthropic.count_tokens": {"CATEGORY_OTHER task"},
-		"openai.images_edit":     {"CATEGORY_IMAGE messages[0].parts[2].image.role", "CATEGORY_IMAGE output"},
+		"openai.images":          {"CATEGORY_IMAGE messages[0].parts[2].image.role", "CATEGORY_IMAGE output"},
 	}
 	for _, c := range taskRequests() {
 		w := EncodeRequest(c, Envelope{})

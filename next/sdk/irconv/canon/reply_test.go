@@ -21,7 +21,7 @@ func TestReplyReaderStreamEndsWithinAnEvent(t *testing.T) {
 	const head = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}\n\n"
 	const last = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}]}"
 	for name, tail := range map[string]string{"whole": last + "\n\n", "no blank line": last + "\n", "no line end": last, "crlf": last + "\r\n"} {
-		r := builtinReader(t, ProtocolGeminiStream, ReadOpen{Stream: true})
+		r := builtinReader(t, ProtocolGemini, ReadOpen{Stream: true})
 		ds, err := r.Feed([]byte(head + tail))
 		if err != nil {
 			t.Fatal(name, err)

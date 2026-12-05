@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": true
-  },
-  "note": "what Gemini has no setting for: quality, a transparent background, webp, compression and partial images are image losses; user, moderation and style other losses"
-}

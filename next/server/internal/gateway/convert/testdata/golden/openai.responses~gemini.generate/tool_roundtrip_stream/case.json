@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "responses",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-3-flash-preview",
+    "stream": true
+  },
+  "note": "Consecutive call items share one model turn, their outputs one user turn; Gemini 3 thinkingLevel."
+}

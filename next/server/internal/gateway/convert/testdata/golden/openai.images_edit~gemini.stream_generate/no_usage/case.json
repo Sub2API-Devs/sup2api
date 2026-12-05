@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": true
-  },
-  "note": "a reply without usageMetadata: the client reply has no usage"
-}

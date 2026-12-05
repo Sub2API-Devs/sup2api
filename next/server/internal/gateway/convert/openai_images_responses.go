@@ -7,16 +7,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
-// Image protocols an imagesResponses converter serves.
-const (
-	protocolImages     = "openai.images"
-	protocolImagesEdit = "openai.images_edit"
-)
+// protocolImages is the protocol an imagesResponses converter serves.
+const protocolImages = canon.ProtocolImages
 
-// imagesResponses serves an openai.images or openai.images_edit client with
+// imagesResponses serves an openai.images client, of either endpoint, with
 // an openai.responses upstream through its image_generation tool
 // (CONTRACTS §121): the request becomes one user message (the prompt, then
 // the images of an edit) and a forced call of the tool carrying the image
@@ -31,7 +29,8 @@ const (
 // The registry entry is stateless; Prepare returns a per-request copy that
 // remembers the losses.
 type imagesResponses struct {
-	from     string
+	// edit: the client came to the edits endpoint (canon.EndpointImagesEdits).
+	edit     bool
 	prepared bool
 	lost     losses
 	// reqLosses is how many entries of lost the request has; the rest are
@@ -39,9 +38,7 @@ type imagesResponses struct {
 	reqLosses int
 }
 
-func newImagesResponses(from string) *imagesResponses { return &imagesResponses{from: from} }
-
-func (c *imagesResponses) From() string { return c.from }
+func (c *imagesResponses) From() string { return protocolImages }
 func (c *imagesResponses) To() string   { return protocolResponses }
 func (c *imagesResponses) Grade() Grade { return GradeGood }
 
@@ -62,12 +59,9 @@ func (c *imagesResponses) ResponseModelPaths() (json, sse string) {
 // Losses implements LossReporter.
 func (c *imagesResponses) Losses() []Loss { return c.lost.sorted() }
 
-// edit reports the edits endpoint.
-func (c *imagesResponses) edit() bool { return c.from == protocolImagesEdit }
-
 // eventPrefix is the prefix of the client's stream events.
 func (c *imagesResponses) eventPrefix() string {
-	if c.edit() {
+	if c.edit {
 		return "image_edit."
 	}
 	return "image_generation."
@@ -84,9 +78,9 @@ var imagesInstructed = []string{"size", "quality", "background"}
 
 func (c *imagesResponses) Prepare(body []byte, opt Options) (Converter, []byte, error) {
 	if opt.AdaptModel == "" {
-		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's conversion options", c.from, protocolResponses)
+		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's conversion options", protocolImages, protocolResponses)
 	}
-	p := &imagesResponses{from: c.from, prepared: true}
+	p := &imagesResponses{edit: opt.ClientEndpoint == canon.EndpointImagesEdits, prepared: true}
 	out, err := p.request(body, opt.AdaptModel)
 	if err != nil {
 		return nil, nil, &RequestError{Cause: err}
@@ -114,7 +108,7 @@ func (c *imagesResponses) request(raw []byte, model string) ([]byte, error) {
 	}
 	content := []any{jobject{"type": "input_text", "text": prompt}}
 	tool := jobject{"type": "image_generation", "action": "generate"}
-	if c.edit() {
+	if c.edit {
 		tool["action"] = "edit"
 		if content, err = c.editImages(in, content); err != nil {
 			return nil, err

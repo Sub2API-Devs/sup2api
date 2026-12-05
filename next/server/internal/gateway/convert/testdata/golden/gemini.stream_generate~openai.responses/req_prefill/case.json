@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gpt-5",
-    "stream": false
-  },
-  "note": "A conversation ending with an assistant message: to Gemini a user turn closes it (normalize: trailingUser); the other targets take it as it is."
-}

@@ -1,7 +1,0 @@
-{
-  "options": {
-    "model": "gemini-3-pro-image",
-    "stream": true
-  },
-  "note": "the model drew two images: both are returned in order, the last completed event carries the usage"
-}

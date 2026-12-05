@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": true
+  },
+  "note": "Gemini refused the image (IMAGE_SAFETY) and drew nothing: a JSON client gets empty data and a stream client an error event (400 moderation_blocked); the refusal note is a response loss"
+}

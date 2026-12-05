@@ -84,7 +84,7 @@ func embedPair(p PairInfo) bool {
 }
 
 // imagePair reports an image pair (imagesResponses).
-func imagePair(p PairInfo) bool { return p.From == protocolImages || p.From == protocolImagesEdit }
+func imagePair(p PairInfo) bool { return p.From == protocolImages }
 
 // goldenNormalized are the samples of the normalize rules (normalize.go),
 // required of every pair that goes through the IR: the request side of a
@@ -147,15 +147,12 @@ func TestGoldenCoverage(t *testing.T) {
 			// is its own.
 			continue
 		}
-		if c, _ := Default().Resolve(p.From, p.To); IsForm(c) {
-			// A form conversion passes the request and the reply as they
-			// are (form_test.go); the gateway reshapes the reply.
-			continue
-		}
-		for name, up := range goldenSpecs(p) {
-			dir := filepath.Join("testdata", "golden", pair, name)
-			for _, problem := range caseProblems(t, dir, name, up, lossyCategories(p)) {
-				t.Errorf("%s/%s: %s", pair, name, problem)
+		for _, v := range goldenVariants(p) {
+			for name, up := range goldenSpecs(p) {
+				dir := filepath.Join("testdata", "golden", pair, name+v.suffix)
+				for _, problem := range caseProblems(t, dir, name, up, lossyCategories(p)) {
+					t.Errorf("%s/%s%s: %s", pair, name, v.suffix, problem)
+				}
 			}
 		}
 	}
