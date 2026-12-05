@@ -3,7 +3,7 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { STooltip } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import FlowEntry from './FlowEntry.vue'
-import { codex } from './fixtures'
+import { codex, images } from './fixtures'
 import { protocolColumns, type ProtocolColumn } from './protocolBinding'
 
 // The platform list falls back to the built-in catalog.
@@ -44,6 +44,13 @@ describe('an entry of the protocol flow', () => {
     expect(third.text()).toContain('第三方')
     expect(third.getComponent(STooltip).props('content')).toBe('no logprobs\nno n')
     expect(w.getComponent(STooltip).props('content')).toBeUndefined()
+  })
+
+  it('says how many endpoints a protocol of several opens, listing them as a tooltip', () => {
+    const badge = render(protocolColumns(images).own[0], true, false, true).get('[data-testid="protocol-endpoints"]')
+    expect(badge.text()).toBe('2 个端点')
+    expect(badge.attributes('title')).toBe('POST /openai.images\nPOST /openai.images/edits')
+    expect(render(codexCols.own[0], true, false, true).find('[data-testid="protocol-endpoints"]').exists()).toBe(false)
   })
 
   it('emits the tick, not while disabled', async () => {

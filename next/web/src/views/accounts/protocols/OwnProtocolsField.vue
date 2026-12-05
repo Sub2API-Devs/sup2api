@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 声明协议 (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1.1):
-// which of the protocols the account type declares the account serves. "All"
-// ticks every row and greys them (saved as null); "chosen" lets each one be
-// unticked, and says how many stay closed. A chosen id the type does not
-// declare (its endpoint is gone, or it is an extra protocol) has no row: it
-// shows as a warning chip that can only be removed, since the server refuses
-// it. Used by the account editor and the bulk edit.
+// which of the protocols the account type declares the account serves, each
+// row listing every endpoint it opens. "All" ticks every row and greys them
+// (saved as null); "chosen" lets each one be unticked, and says how many
+// stay closed. A chosen id the type does not declare (its endpoint is gone,
+// or it is an extra protocol) has no row: it shows as a warning chip that
+// can only be removed, since the server refuses it. Used by the account
+// editor and the bulk edit.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SBadge, SCheckbox, SHint, SSegmented } from '@sub2api/ui'
@@ -47,7 +48,9 @@ const unknown = computed(() => unknownOwnProtocols(protocols.value, columns.valu
           @update:model-value="editor.toggleOwn(c)"
         />
         <SBadge tone="success">{{ t('accounts.protocols.own.native') }}</SBadge>
-        <code class="min-w-0 truncate font-mono text-xs text-fg-subtle">{{ c.method }} {{ c.path }}</code>
+        <span class="flex min-w-0 flex-col" data-testid="own-protocol-endpoints">
+          <code v-for="e in c.endpoints" :key="e" class="truncate font-mono text-xs text-fg-subtle">{{ e }}</code>
+        </span>
       </li>
     </ul>
     <SAlert v-if="unknown.length" tone="warning" dense data-testid="own-protocols-unknown">

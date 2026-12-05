@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A form conversion (CONTRACTS §155): one API in its other stream mode,
-// lossless and the core's, not a conversion between protocols.
+// A form conversion (CONTRACTS §156.5): an endpoint served by its form
+// partner, the endpoint of the same protocol answering in the other stream
+// form; lossless and the core's, not a conversion between protocols.
 import { useI18n } from 'vue-i18n'
 import { SBadge } from '@sub2api/ui'
 

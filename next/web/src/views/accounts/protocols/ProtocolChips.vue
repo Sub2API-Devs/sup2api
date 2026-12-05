@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The protocols of a set of models as toggle chips: one per protocol the
-// account type offers, own ones first, conversions marked. An id no column
-// has (its endpoint is gone) stays as a warning chip that can only be removed.
+// account type offers, own ones first, conversions marked, every endpoint it
+// opens listed as its tooltip. An id no column has (its endpoint is gone)
+// stays as a warning chip that can only be removed.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SChip } from '@sub2api/ui'
@@ -30,7 +31,7 @@ const label = (c: ProtocolColumn) => (c.via === 'converted' ? t('accounts.protoc
       :pressed="holds(ids, c)"
       :tone="c.via === 'converted' ? 'warning' : 'neutral'"
       :disabled="disabled"
-      :title="`${c.method} ${c.path}`"
+      :title="c.endpoints.join('\n')"
       :data-protocol="c.key"
       @update:pressed="emit('toggle', c)"
     >{{ label(c) }}</SChip>
