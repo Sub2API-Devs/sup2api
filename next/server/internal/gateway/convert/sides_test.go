@@ -115,13 +115,13 @@ func TestRegistryLegacy(t *testing.T) {
 // platform and fair across two, never through a third protocol; the two
 // Gemini protocols are one API and no pair. chat -> responses stays the
 // handwritten converter. The embedding protocols are TestEmbedPairs', the
-// count protocols TestCountPairs'.
+// count protocols TestCountPairs', the image ones TestImagePairs'.
 func TestBuiltinPairsAreAssembled(t *testing.T) {
 	r := Default()
 	n := 0
 	for _, in := range canon.Builtins() {
 		for _, out := range canon.Builtins() {
-			if in.Task != canon.TaskGenerate || out.Task != canon.TaskGenerate {
+			if in.Task != canon.TaskGenerate || out.Task != canon.TaskGenerate || len(in.Needs) > 0 || out.Outbound == nil {
 				continue
 			}
 			from, to := in.Name, out.Name
@@ -145,10 +145,10 @@ func TestBuiltinPairsAreAssembled(t *testing.T) {
 			}
 		}
 	}
-	// and the two image pairs, the three embedding pairs, the two count
+	// and the six image pairs, the three embedding pairs, the two count
 	// pairs, and the WebSocket turns to the five conversation protocols
 	// but its own (responses_ws.go)
-	if n != 18 || len(r.Pairs()) != n+2+3+2+5 {
+	if n != 18 || len(r.Pairs()) != n+2+4+3+2+5 {
 		t.Errorf("%d conversation pairs of %d", n, len(r.Pairs()))
 	}
 	if c, _ := r.Resolve(protocolChat, protocolResponses); reflect.TypeOf(c) != reflect.TypeOf(&pairConverter{}) {
@@ -197,9 +197,19 @@ func TestRegistryTasksAndCapabilities(t *testing.T) {
 		"openai.chat": canon.TaskGenerate, "openai.images": canon.TaskGenerate, "acme.whatever": canon.TaskGenerate,
 	} {
 		u := Remote(RemoteConfig{Plugin: "p", Version: "1.0.0", Converter: manifest.Converter{Protocol: protocol, Inbound: true, Outbound: true}})
-		if u.Task != want || u.Needs != nil || u.Offers != nil {
-			t.Errorf("remote %s: task %s, needs %v, offers %v; want task %s", protocol, u.Task, u.Needs, u.Offers, want)
+		var needs []string
+		if protocol == "openai.images" {
+			// An image client's side needs an upstream answering images,
+			// as the built-in one does.
+			needs = []string{canon.CapImageOutput}
 		}
+		if u.Task != want || !slices.Equal(u.Needs, needs) || u.Offers != nil {
+			t.Errorf("remote %s: task %s, needs %v, offers %v; want task %s, needs %v", protocol, u.Task, u.Needs, u.Offers, want, needs)
+		}
+	}
+	// Only an inbound side needs anything.
+	if u := Remote(RemoteConfig{Plugin: "p", Version: "1.0.0", Converter: manifest.Converter{Protocol: "openai.images_edit", Outbound: true}}); u.Needs != nil {
+		t.Errorf("outbound-only remote images_edit needs %v", u.Needs)
 	}
 }
 
@@ -236,7 +246,7 @@ func TestEmbedPairs(t *testing.T) {
 
 // The built-in protocols are of a conversation but for the token counts
 // (and the embeddings, TestEmbedPairs); the Gemini conversation ones offer image
-// output.
+// output, the image ones need it.
 func TestBuiltinUnitsTasks(t *testing.T) {
 	for _, u := range builtinUnits() {
 		if u.Legacy != nil || u.Task == canon.TaskEmbed {
@@ -247,8 +257,41 @@ func TestBuiltinUnitsTasks(t *testing.T) {
 			wantTask = canon.TaskCount
 		}
 		wantOffers := canon.PlatformOf(u.Protocol) == canon.PlatformGemini && wantTask == canon.TaskGenerate
-		if u.Task != wantTask || u.Needs != nil || slices.Contains(u.Offers, canon.CapImageOutput) != wantOffers {
+		var wantNeeds []string
+		if imagePair(PairInfo{From: u.Protocol}) {
+			wantNeeds = []string{canon.CapImageOutput}
+		}
+		if u.Task != wantTask || !slices.Equal(u.Needs, wantNeeds) || slices.Contains(u.Offers, canon.CapImageOutput) != wantOffers {
 			t.Errorf("%s: task %s, needs %v, offers %v", u.Protocol, u.Task, u.Needs, u.Offers)
 		}
+	}
+}
+
+// The image protocols convert to the Gemini protocols through the IR and
+// to Responses through the transition converter, and to nothing else: no
+// other upstream answers with images.
+func TestImagePairs(t *testing.T) {
+	r := Default()
+	var got []string
+	for _, from := range []string{protocolImages, protocolImagesEdit} {
+		for _, p := range r.Pairs() {
+			if p.From != from {
+				continue
+			}
+			c, _ := r.Resolve(p.From, p.To)
+			kind := "legacy"
+			if throughIR(c) {
+				kind = "ir"
+			}
+			got = append(got, p.From+">"+p.To+":"+kind+":"+c.Grade().String())
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"openai.images>gemini.generate:ir:fair", "openai.images>gemini.stream_generate:ir:fair", "openai.images>openai.responses:legacy:good",
+		"openai.images_edit>gemini.generate:ir:fair", "openai.images_edit>gemini.stream_generate:ir:fair", "openai.images_edit>openai.responses:legacy:good",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("image pairs %v, want %v", got, want)
 	}
 }

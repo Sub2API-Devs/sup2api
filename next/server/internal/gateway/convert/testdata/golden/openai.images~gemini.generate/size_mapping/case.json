@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "a 16:9 size over 2560 pixels asks for the 4K image size"
+}

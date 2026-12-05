@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": true
+  },
+  "note": "Gemini draws one image per request: n > 1 is refused"
+}

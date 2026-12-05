@@ -1,0 +1,10 @@
+{
+  "model": "gpt-image-2",
+  "prompt": "A small white dot on a black background",
+  "size": "1536x1024",
+  "quality": "auto",
+  "background": "opaque",
+  "output_format": "png",
+  "n": 1,
+  "response_format": "url"
+}

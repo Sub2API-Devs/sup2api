@@ -17,6 +17,8 @@
 //	POST /v1/systemone              TypeSafe System One noul answers, same MOD-HIT rule (moderation_api.go)
 //	POST /{v1,v1beta}/models/{m}:generateContent   Gemini, usageMetadata incl. thoughtsTokenCount
 //	POST /{v1,v1beta}/models/{m}:streamGenerateContent  ?alt=sse -> SSE, otherwise a JSON array
+//	                                with responseModalities IMAGE: a Gemini image model's answer, a thought
+//	                                image, a sentence and the image (gemini_image.go)
 //	POST /{v1,v1beta}/models/{m}:countTokens       {"totalTokens": N}
 //	POST /{v1,v1beta}/models/{m}:embedContent      {"embedding":{"values"}}, usageMetadata.promptTokenCount
 //	POST /{v1,v1beta}/models/{m}:batchEmbedContents  {"embeddings":[{"values"}]}, one per request, the same usage

@@ -107,6 +107,8 @@ func (u *apiUpstream) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/embeddings":
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"embedding":[0.1]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":5,"total_tokens":5}}`))
+	case strings.Contains(r.URL.Path, "/models/"+gemImageModel+":"):
+		geminiImageAnswer(w, r.URL.Path)
 	case strings.HasSuffix(r.URL.Path, ":generateContent"):
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(gemChunk2))
