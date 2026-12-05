@@ -118,6 +118,12 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
     if (mode.value === 'custom') chosen.value = (chosen.value ?? []).filter(id => id !== protocol)
   }
 
+  /** Sets the own protocols open: null for every one (and those the type adds later). */
+  function setOwn(ids: string[] | null) {
+    mode.value = ids === null ? 'all' : 'custom'
+    if (ids !== null) chosen.value = [...ids]
+  }
+
   function toggleExtra(c: ProtocolColumn) {
     extra.value = toggleColumn(extra.value, c)
   }
@@ -145,7 +151,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
 
   return {
     columns, mode, protocols, extra, prefilled, staleExtra, extraDiffers, rules, defaults, issues, summary, conversionUsed, view, text, textProblem,
-    binding, setSaved, setMode, toggleOwn, removeOwn, toggleExtra, removeExtra, resetExtraToSuggested, followSuggestion, setView, syncText, commitPending
+    binding, setSaved, setMode, setOwn, toggleOwn, removeOwn, toggleExtra, removeExtra, resetExtraToSuggested, followSuggestion, setView, syncText, commitPending
   }
 }
 
