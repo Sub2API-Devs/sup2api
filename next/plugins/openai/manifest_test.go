@@ -121,7 +121,7 @@ var httpProtocols = []string{preset.ProtocolChat, preset.ProtocolResponses, pres
 
 // httpEndpoints are the HTTP endpoints of the conformance cases: every
 // endpoint of httpProtocols, the two of openai.images apart.
-var httpEndpoints = []string{"chat_completions", "responses", "embeddings", preset.EndpointImagesGenerations, preset.EndpointImagesEdits}
+var httpEndpoints = []string{"chat_completions", "responses", "embeddings", platforms.EndpointImagesGenerations, platforms.EndpointImagesEdits}
 
 const wsTurn = "openai.responses_ws turn"
 

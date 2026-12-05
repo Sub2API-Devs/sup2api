@@ -3,6 +3,8 @@ package canon
 import (
 	"context"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 )
 
 // Client endpoints of protocols of several, as the tests name a client
@@ -10,7 +12,7 @@ import (
 // comes to.
 const (
 	pGeminiStream = ProtocolGemini + "@stream_generate_content"
-	pImagesEdit   = ProtocolImages + "@" + EndpointImagesEdits
+	pImagesEdit   = ProtocolImages + "@" + platforms.EndpointImagesEdits
 )
 
 // The stream of a gemini.generate request is its endpoint's; a protocol

@@ -35,9 +35,9 @@ func APIKey(id string) standard.Type {
 		Headers: []standard.Header{standard.Set("content-type", standard.Fixed("application/json"))},
 		Routes: map[string]standard.Route{
 			ProtocolGenerate:    modelRoute(GenerateMethod),
-			ProtocolCountTokens: modelRoute(method("countTokens")),
-			ProtocolEmbed:       modelRoute(method("embedContent")),
-			ProtocolBatchEmbed:  modelRoute(method("batchEmbedContents")),
+			ProtocolCountTokens: modelRoute(fixed("countTokens")),
+			ProtocolEmbed:       modelRoute(fixed("embedContent")),
+			ProtocolBatchEmbed:  modelRoute(fixed("batchEmbedContents")),
 		},
 		DefaultProtocol: ProtocolGenerate,
 		Classify:        Policy,
@@ -50,19 +50,19 @@ func APIKey(id string) standard.Type {
 // path).
 func generatePing(string) string { return GenerateContentPingBody(1) }
 
-// method is a model method the same on every endpoint of its protocol.
-func method(name string) func(endpoint string) string {
-	return func(string) string { return name }
+// fixed is a model method the same on every endpoint of its protocol.
+func fixed(name string) func(endpoint string, stream bool) string {
+	return func(string, bool) string { return name }
 }
 
 // modelRoute is a method of a model, /<version>/models/<model>:<method>:
-// the version and the method are those of the upstream endpoint
-// (EndpointVersion, method), the model the request's meta.model without a
-// "models/" prefix, required.
-func modelRoute(method func(endpoint string) string) standard.Route {
+// the version is that of the upstream endpoint (EndpointVersion), the
+// method methodOf the endpoint and the request's stream mode, the model the
+// request's meta.model without a "models/" prefix, required.
+func modelRoute(methodOf func(endpoint string, stream bool) string) standard.Route {
 	return standard.Route{
 		Path: func(r *standard.Request) string {
-			return "/" + EndpointVersion(r.Endpoint) + "/models/" + url.PathEscape(r.Model) + ":" + method(r.Endpoint)
+			return "/" + EndpointVersion(r.Endpoint) + "/models/" + url.PathEscape(r.Model) + ":" + methodOf(r.Endpoint, r.Stream)
 		},
 		Model: standard.Model{FromMeta: true, TrimPrefix: "models/", Required: true, Missing: "model is required (path /v1beta/models/{model}:...)"},
 	}

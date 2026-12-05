@@ -6,6 +6,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/newapi/internal/newapi"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
@@ -47,8 +48,8 @@ func conformanceCases() []conformance.Case {
 	both(openai.ProtocolChat, "chat_completions", "gpt-4o-mini", `"messages":[{"role":"user","content":"hi"}]`)
 	both(openai.ProtocolResponses, "responses", "gpt-4o-mini", `"input":"hi"`)
 	add(openai.ProtocolEmbeddings, "embeddings", "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false)
-	both(openai.ProtocolImages, openai.EndpointImagesGenerations, "gpt-image-1.5", `"prompt":"a cat"`)
-	both(openai.ProtocolImages, openai.EndpointImagesEdits, "gpt-image-1.5", `"prompt":"a hat","images":[{"image_url":"https://example.com/cat.png"}]`)
+	both(openai.ProtocolImages, platforms.EndpointImagesGenerations, "gpt-image-1.5", `"prompt":"a cat"`)
+	both(openai.ProtocolImages, platforms.EndpointImagesEdits, "gpt-image-1.5", `"prompt":"a hat","images":[{"image_url":"https://example.com/cat.png"}]`)
 	both(anthropic.ProtocolMessages, "messages", "claude-sonnet-4-6", `"max_tokens":16,"messages":[{"role":"user","content":"Hi"}]`)
 	add(anthropic.ProtocolCountTokens, "count_tokens", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Hi"}]}`, false)
 	contents := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`

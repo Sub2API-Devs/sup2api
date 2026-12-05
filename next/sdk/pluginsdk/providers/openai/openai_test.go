@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
 )
 
@@ -33,9 +34,9 @@ func TestImagesFollowEndpoint(t *testing.T) {
 	p := standard.New(APIKey("apikey"))
 	acc := &pluginv1.Account{Id: 1, Type: "apikey", CredentialsJson: `{"api_key":"sk-0123456789"}`}
 	for endpoint, path := range map[string]string{
-		EndpointImagesGenerations: "/v1/images/generations",
-		EndpointImagesEdits:       "/v1/images/edits",
-		"":                        "/v1/images/generations",
+		platforms.EndpointImagesGenerations: "/v1/images/generations",
+		platforms.EndpointImagesEdits:       "/v1/images/edits",
+		"":                                  "/v1/images/generations",
 	} {
 		meta := &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: endpoint, Model: "gpt-image-2"}
 		out, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{Account: acc, Meta: meta, Body: []byte(`{}`)})
@@ -44,7 +45,7 @@ func TestImagesFollowEndpoint(t *testing.T) {
 		}
 	}
 	out, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: acc,
-		Protocols: []string{ProtocolImages}, Endpoints: []string{EndpointImagesGenerations}})
+		Protocols: []string{ProtocolImages}, Endpoints: []string{platforms.EndpointImagesGenerations}})
 	if err != nil || out.GetUrl() != "https://api.openai.com/v1/images/generations" || out.GetUsageProtocol() != ProtocolImages {
 		t.Errorf("image test: %s %s %v", out.GetUrl(), out.GetUsageProtocol(), err)
 	}

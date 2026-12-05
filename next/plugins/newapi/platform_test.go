@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/newapi/internal/newapi"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
@@ -79,9 +80,9 @@ var requestCases = []requestCase{
 		"/v1/responses", "", bearer, jsonType},
 	{openai.ProtocolEmbeddings, "embeddings", "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false,
 		"/v1/embeddings", "", bearer, jsonType},
-	{openai.ProtocolImages, openai.EndpointImagesGenerations, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a cat","stream":true}`, true,
+	{openai.ProtocolImages, platforms.EndpointImagesGenerations, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a cat","stream":true}`, true,
 		"/v1/images/generations", "", bearer, jsonType},
-	{openai.ProtocolImages, openai.EndpointImagesEdits, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a hat","images":[{"image_url":"https://example.com/c.png"}]}`, false,
+	{openai.ProtocolImages, platforms.EndpointImagesEdits, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a hat","images":[{"image_url":"https://example.com/c.png"}]}`, false,
 		"/v1/images/edits", "", bearer, jsonType},
 	{anthropic.ProtocolMessages, "messages", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[]}`, false,
 		"/v1/messages", "", map[string]string{"x-api-key": apiKey},

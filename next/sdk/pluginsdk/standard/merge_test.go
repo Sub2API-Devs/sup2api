@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
@@ -45,7 +46,7 @@ func TestMergeRoutes(t *testing.T) {
 	}{
 		openai.ProtocolChat:           {"https://relay.example.com/v1/chat/completions", map[string]string{"authorization": "Bearer site-key-0123"}, map[string]string{"content-type": "application/json"}},
 		anthropic.ProtocolMessages:    {"https://relay.example.com/v1/messages", map[string]string{"x-api-key": "site-key-0123"}, map[string]string{"content-type": "application/json", "anthropic-version": anthropic.DefaultAPIVersion}},
-		gemini.ProtocolGenerate:       {"https://relay.example.com/v1beta/models/g-1:generateContent", map[string]string{"x-goog-api-key": "site-key-0123"}, map[string]string{"content-type": "application/json"}},
+		gemini.ProtocolGenerate:       {"https://relay.example.com/v1beta/models/g-1:streamGenerateContent?alt=sse", map[string]string{"x-goog-api-key": "site-key-0123"}, map[string]string{"content-type": "application/json"}},
 		typesafe.ProtocolSystemOne:    {"https://relay.example.com/v1/systemone", map[string]string{"authorization": "Bearer site-key-0123"}, map[string]string{"content-type": "application/json"}},
 		openai.ProtocolResponsesWS:    {"wss://relay.example.com/v1/responses", map[string]string{"authorization": "Bearer site-key-0123"}, map[string]string{"openai-beta": openai.ResponsesWebSocketBeta}},
 		anthropic.ProtocolCountTokens: {"https://relay.example.com/v1/messages/count_tokens", map[string]string{"x-api-key": "site-key-0123"}, map[string]string{"content-type": "application/json", "anthropic-version": anthropic.DefaultAPIVersion}},
@@ -212,7 +213,7 @@ var testCases = []testCase{
 		`{"input":"ping","max_output_tokens":16,"model":"gpt-4o-mini"}`},
 	{[]string{openai.ProtocolEmbeddings}, nil, "", openai.ProtocolEmbeddings, site + "/v1/embeddings", bearer,
 		`{"input":"ping","model":"text-embedding-3-small"}`},
-	{[]string{openai.ProtocolImages}, []string{openai.EndpointImagesGenerations}, "gpt-image-2", openai.ProtocolImages, site + "/v1/images/generations", bearer,
+	{[]string{openai.ProtocolImages}, []string{platforms.EndpointImagesGenerations}, "gpt-image-2", openai.ProtocolImages, site + "/v1/images/generations", bearer,
 		`{"model":"gpt-image-2","n":1,"prompt":"a small white dot","quality":"low","size":"1024x1024"}`},
 	{[]string{anthropic.ProtocolMessages}, nil, "", anthropic.ProtocolMessages, site + "/v1/messages", "x-api-key",
 		`{"max_tokens":1,"messages":[{"content":"ping","role":"user"}],"model":"claude-haiku-4-5"}`},

@@ -377,7 +377,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -406,7 +406,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://generativelanguage.googleapis.com/v1beta/models/golden-model:generateContent",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -436,7 +436,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -466,7 +466,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -496,7 +496,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "http://upstream.example.com:8080/prefix/v1beta/models/golden-model:generateContent",
+        "url": "http://upstream.example.com:8080/prefix/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -530,7 +530,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -570,7 +570,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -606,7 +606,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -643,7 +643,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -677,7 +677,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -710,7 +710,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3182,7 +3182,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3210,7 +3210,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://generativelanguage.googleapis.com/v1beta/models/golden-model:generateContent",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3239,7 +3239,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3268,7 +3268,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3297,7 +3297,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "http://upstream.example.com:8080/prefix/v1beta/models/golden-model:generateContent",
+        "url": "http://upstream.example.com:8080/prefix/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3330,7 +3330,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3369,7 +3369,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3404,7 +3404,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3440,7 +3440,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3473,7 +3473,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },
@@ -3505,7 +3505,7 @@
       },
       "want": {
         "method": "POST",
-        "url": "https://upstream.example.com/v1beta/models/golden-model:generateContent",
+        "url": "https://upstream.example.com/v1beta/models/golden-model:streamGenerateContent?alt=sse",
         "headers": {
           "x-goog-api-key": "sk-golden-key-0123456789"
         },

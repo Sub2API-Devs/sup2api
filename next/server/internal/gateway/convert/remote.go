@@ -217,19 +217,10 @@ type remoteOutbound struct{ r *remote }
 // the converter's.
 func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOptions) (*Built, error) {
 	r := out.r
-	wire := irwire.EncodeRequest(req, irwire.Envelope{Version: r.IRVersion, UpstreamModel: opt.UpstreamModel})
-	lost := r.withheld(wire, opt.SignatureBinding)
-	task := wire.GetTask()
-	older, err := irwire.Strip(wire, r.IRVersion)
+	wire, lost, err := r.wireRequest(req, opt)
 	if err != nil {
 		return nil, err
 	}
-	if task != wire.GetTask() {
-		// A plugin of an IR without the request's task (an embedding or a
-		// count for a 1.0 converter) would read it as a conversation.
-		return nil, &RequestError{Cause: fmt.Errorf("the converter of IR %s cannot express a %s request", r.IRVersion, task)}
-	}
-	lost = append(lost, irwire.DecodeLosses(older)...)
 	start := time.Now()
 	lctx, done := r.limited(ctx)
 	built, err := r.Client.BuildRequest(lctx, &pluginv1.BuildRequestIn{
@@ -251,8 +242,28 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 		// A converter that needs them cannot serve, whatever the request.
 		return nil, r.failed(ctx, SideOutbound, "build", errors.New("it sets a path suffix or headers, which the gateway does not carry"))
 	}
-	b := &Built{Body: built.GetBody(), Losses: canon.SortLosses(append(lost, irwire.DecodeLosses(built.GetLosses())...))}
+	b := &Built{Body: built.GetBody(), Losses: canon.SortLosses(append(lost, irwire.DecodeLosses(built.GetLosses())...)), EndpointID: opt.EndpointID}
 	return b.SignedBy(opt.SignatureBinding), nil
+}
+
+// wireRequest is req as the plugin's IR carries it, with what that left
+// out: the reasoning state its upstream cannot read (withheld) and what its
+// IR version has no field for. A request of a task the IR does not have is
+// the request's fault.
+func (r *remote) wireRequest(req *Request, opt BuildOptions) (*irv1.Request, []Loss, error) {
+	wire := irwire.EncodeRequest(req, irwire.Envelope{Version: r.IRVersion, UpstreamModel: opt.UpstreamModel})
+	lost := r.withheld(wire, opt.SignatureBinding)
+	task := wire.GetTask()
+	older, err := irwire.Strip(wire, r.IRVersion)
+	if err != nil {
+		return nil, nil, err
+	}
+	if task != wire.GetTask() {
+		// A plugin of an IR without the request's task (an embedding or a
+		// count for a 1.0 converter) would read it as a conversation.
+		return nil, nil, &RequestError{Cause: fmt.Errorf("the converter of IR %s cannot express a %s request", r.IRVersion, task)}
+	}
+	return wire, append(lost, irwire.DecodeLosses(older)...), nil
 }
 
 // withheld takes out of a request for the plugin the reasoning state its
@@ -305,7 +316,7 @@ func (r *remote) withheld(w *irv1.Request, binding string) []Loss {
 func (out remoteOutbound) NewReader(open ReadOpen) (Reader, error) {
 	rd := &remoteReader{r: out.r, open: open, by: canon.Signer{Family: out.r.platform}}
 	if open.Built != nil {
-		rd.by.Binding = open.Built.Binding()
+		rd.by.Binding, rd.endpoint = open.Built.Binding(), open.Built.EndpointID
 	}
 	return rd, nil
 }
