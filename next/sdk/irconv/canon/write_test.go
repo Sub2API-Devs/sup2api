@@ -49,6 +49,9 @@ func convertSample(t *testing.T, s sample, client string, o respOpts) ([]byte, [
 // (-update rewrites them).
 func TestWriterSnapshots(t *testing.T) {
 	for _, s := range recordedSamples(t) {
+		if builtinProtocols[s.protocol].task != TaskGenerate {
+			continue // count_test.go
+		}
 		var b bytes.Buffer
 		for _, client := range clientProtocols {
 			if family(client) == family(s.protocol) {
@@ -78,6 +81,9 @@ func TestWriterSnapshots(t *testing.T) {
 // can carry.
 func TestWriterRoundTrip(t *testing.T) {
 	for _, s := range recordedSamples(t) {
+		if builtinProtocols[s.protocol].task != TaskGenerate {
+			continue // count_test.go
+		}
 		orig, _, origErr := readSample(t, s)
 		for _, client := range clientProtocols {
 			if family(client) == family(s.protocol) {

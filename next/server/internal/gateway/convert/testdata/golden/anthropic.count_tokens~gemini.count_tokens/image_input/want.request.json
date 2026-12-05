@@ -1,0 +1,21 @@
+{
+  "generateContentRequest": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "inlineData": {
+              "data": "iVBORw0KGgo=",
+              "mimeType": "image/png"
+            }
+          },
+          {
+            "text": "What is in this image?"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "models/gemini-2.5-flash"
+  }
+}

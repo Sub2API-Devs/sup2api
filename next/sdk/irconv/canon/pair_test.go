@@ -115,13 +115,14 @@ data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"outpu
 }
 
 func TestReaderWriterTables(t *testing.T) {
-	for _, p := range []string{"openai.chat", "openai.responses", "anthropic.messages", "gemini.generate", "gemini.stream_generate"} {
+	for _, p := range []string{"openai.chat", "openai.responses", "anthropic.messages", "gemini.generate", "gemini.stream_generate",
+		"anthropic.count_tokens", "gemini.count_tokens"} {
 		if readerFor(p) == nil || writerFor(p) == nil {
 			t.Errorf("%s: missing reader or writer", p)
 		}
 	}
-	if readerFor("anthropic.count_tokens") != nil {
-		t.Error("count_tokens has no reader")
+	if readerFor("openai.images") != nil {
+		t.Error("openai.images has a reader")
 	}
 }
 

@@ -98,6 +98,9 @@ const (
 	ProtocolAnthropic    = "anthropic.messages"
 	ProtocolGemini       = "gemini.generate"
 	ProtocolGeminiStream = "gemini.stream_generate"
+	// The token counting protocols (TaskCount).
+	ProtocolAnthropicCount = "anthropic.count_tokens"
+	ProtocolGeminiCount    = "gemini.count_tokens"
 )
 
 // The platforms of the built-in protocols: the family of a request's ext

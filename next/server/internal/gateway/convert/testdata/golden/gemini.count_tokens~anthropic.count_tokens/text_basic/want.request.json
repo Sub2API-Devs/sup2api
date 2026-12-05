@@ -1,0 +1,14 @@
+{
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "The quick brown fox jumps over the lazy dog.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-flash"
+}
