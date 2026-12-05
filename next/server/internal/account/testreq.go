@@ -21,7 +21,6 @@ import (
 	"gorm.io/gorm"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
@@ -294,7 +293,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 	defer resp.Body.Close()
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
 	if res.answered(resp.StatusCode, resp.Header, snippet) {
-		res.Usage = s.testUsage(bt, tr.GetUsageProtocol(), snippet)
+		res.Usage = testUsage(tp.endpoints[res.Protocol], snippet)
 		return res
 	}
 	if reason, effect, local := s.classifyTest(ctx, bt, acct, meta, resp.StatusCode, resp.Header, snippet, ""); local {
@@ -409,35 +408,18 @@ func transportError(addr string, err error) string {
 	return prefix + err.Error()
 }
 
-// testUsage reads the token counts of a successful test response. The plugin
-// names the protocol whose usage rules describe its test response; the rules
-// are resolved exactly like the gateway resolves them for a forwarded
-// request (usagerules.For). Only non-streaming JSON responses are covered:
-// anything unknown or unparsable yields nil, which never fails the test.
-func (s *Service) testUsage(bt core.AccountTypeBinding, protocol string, body []byte) *TestUsage {
-	protocol = strings.TrimSpace(protocol)
+// testUsage reads the token counts of a successful test response by the
+// usage rules of the endpoint t it was tested on (CONTRACTS §156), resolved
+// exactly like the gateway resolves a route's (usagerules.For). Only
+// non-streaming JSON responses are covered: anything unknown or unparsable,
+// or a protocol the plugin named that was not offered (no endpoint), yields
+// nil, which never fails the test.
+func testUsage(t core.EndpointTarget, body []byte) *TestUsage {
+	protocol := t.Endpoint.Protocol
 	if protocol == "" || len(body) == 0 {
 		return nil
 	}
-	g := s.gen()
-	if g == nil {
-		return nil
-	}
-	pb, ok := g.PlatformForProtocol(protocol)
-	if !ok {
-		return nil
-	}
-	// A zero AccountPlatform (the type does not serve this platform) simply
-	// has no override, leaving the endpoint and platform rules.
-	ap, _ := bt.Supports(pb.Platform.ID)
-	var ep *manifest.Endpoint
-	for i := range pb.Platform.Endpoints {
-		if pb.Platform.Endpoints[i].Protocol == protocol {
-			ep = &pb.Platform.Endpoints[i]
-			break
-		}
-	}
-	acc := usagerules.New(usagerules.For(ap, ep, &pb.Platform, protocol))
+	acc := usagerules.New(usagerules.For(t.Platform, &t.Endpoint, &t.Definition, protocol))
 	if !acc.HasJSON() {
 		return nil
 	}

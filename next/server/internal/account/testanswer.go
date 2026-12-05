@@ -41,9 +41,9 @@ const testMaxTokens = 16
 // writes.
 type answerTest struct {
 	plugin   core.AnswerPlugin
-	platform string
 	protocol string
-	endpoint manifest.Endpoint
+	// target is the endpoint the protocol is tested on.
+	target core.EndpointTarget
 }
 
 // answerTestOf reports whether a test offered protocols, most preferred
@@ -59,7 +59,7 @@ func answerTestOf(bt core.AccountTypeBinding, tp testProtocolSet, protocols []st
 	if !serves || t.Platform.AnswerOf(t.Endpoint.ID) != manifest.AnswerPlugin {
 		return answerTest{}, false
 	}
-	return answerTest{plugin: plugin, platform: t.Definition.ID, protocol: protocols[0], endpoint: t.Endpoint}, true
+	return answerTest{plugin: plugin, protocol: protocols[0], target: t}, true
 }
 
 // testRequestBody is a minimal request of protocol for model: one short
@@ -94,10 +94,10 @@ func (s *Service) runAnswerTest(ctx context.Context, bt core.AccountTypeBinding,
 	// A request is served on a platform: the plugin sees the account as it
 	// does for a client's.
 	acct = proto.Clone(acct).(*pluginv1.Account)
-	acct.Platform = t.platform
+	acct.Platform = t.target.Definition.ID
 	in := &pluginv1.ExecuteRequest{Account: acct, Body: body, Meta: &pluginv1.RequestMeta{
 		RequestId: "test-" + uuid.NewString(), Protocol: t.protocol, ClientProtocol: t.protocol, Model: model,
-		Endpoint: t.endpoint.Path, UpstreamEndpoint: t.endpoint.ID, AccountId: acct.GetId()}}
+		Endpoint: t.target.Endpoint.Path, UpstreamEndpoint: t.target.Endpoint.ID, AccountId: acct.GetId()}}
 	sctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	x := &answerTestRun{s: s, bt: bt, eg: eg, res: &res, cancel: cancel}
@@ -110,7 +110,7 @@ func (s *Service) runAnswerTest(ctx context.Context, bt core.AccountTypeBinding,
 		x.pluginFailed(err)
 	}
 	if res.OK {
-		res.Usage = s.testUsage(bt, t.protocol, x.answer)
+		res.Usage = testUsage(t.target, x.answer)
 	}
 	return res
 }
