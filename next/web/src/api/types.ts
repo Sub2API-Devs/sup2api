@@ -296,7 +296,7 @@ export type ConversionSide = Pick<ConverterProvider, 'provider'> & Partial<Pick<
 /** Who wrote the answer the client got: the upstream's own bytes, or the account type's plugin. */
 export type AnswerSource = 'passthrough' | 'plugin'
 
-/** Kind of a conversion: "form" is one API in its other stream mode (Gemini generate ↔ stream_generate), lossless and the core's (CONTRACTS §155). */
+/** Kind of a conversion: "form" is one API in its other stream mode (Gemini generateContent ↔ streamGenerateContent), lossless and the core's (CONTRACTS §155). */
 export type ConversionKind = 'form'
 
 /** usage_logs.conversion: how the request was converted, what was lost and which account types were refused. */

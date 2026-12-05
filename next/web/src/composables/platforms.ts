@@ -27,7 +27,7 @@ export const BUILTIN_PLATFORMS: Platform[] = [
       ep('responses', 'POST', '/v1/responses', 'openai.responses'),
       ep('embeddings', 'POST', '/v1/embeddings', 'openai.embeddings'),
       ep('images_generations', 'POST', '/v1/images/generations', 'openai.images'),
-      ep('images_edits', 'POST', '/v1/images/edits', 'openai.images_edit')
+      ep('images_edits', 'POST', '/v1/images/edits', 'openai.images')
     ]
   },
   {
@@ -40,7 +40,7 @@ export const BUILTIN_PLATFORMS: Platform[] = [
       const path = (method: string) => `/${version}/models/:model:${method}`
       return [
         ep(id('generate_content'), 'POST', path('generateContent'), 'gemini.generate'),
-        ep(id('stream_generate_content'), 'POST', path('streamGenerateContent'), 'gemini.stream_generate'),
+        ep(id('stream_generate_content'), 'POST', path('streamGenerateContent'), 'gemini.generate'),
         ep(id('count_tokens'), 'POST', path('countTokens'), 'gemini.count_tokens', 'free'),
         ep(id('embed_content'), 'POST', path('embedContent'), 'gemini.embed'),
         ep(id('batch_embed_contents'), 'POST', path('batchEmbedContents'), 'gemini.batch_embed')

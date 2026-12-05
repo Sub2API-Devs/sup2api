@@ -13,17 +13,12 @@ import { useProtocolLabels } from './protocolLabels'
 
 const props = defineProps<{ column: ProtocolColumn; on: boolean; disabled?: boolean; passthrough?: boolean }>()
 const emit = defineEmits<{ tick: [boolean] }>()
-const { t, te } = useI18n()
+const { t } = useI18n()
 const labels = useProtocolLabels()
 const converted = computed(() => props.column.via !== 'native')
 const conversion = computed(() => props.column.conversion)
 const thirdParty = computed(() => !!(conversion.value?.inbound.third_party || conversion.value?.outbound.third_party))
 const lossy = computed(() => conversion.value?.lossy_hints?.join('\n') || undefined)
-/** What a node ticking several protocols covers ("generation + edits"), when the console names it. */
-const mergedNote = computed(() => {
-  const k = `accounts.protocols.card.merged.${props.column.key.replace('.', '_')}`
-  return props.column.ids.length > 1 && te(k) ? t(k) : ''
-})
 </script>
 
 <template>
@@ -34,7 +29,6 @@ const mergedNote = computed(() => {
         <SCheckbox bare :model-value="on" :disabled="disabled" @update:model-value="emit('tick', $event)" />
         <span class="truncate">{{ labels.columnName(column) }}</span>
       </label>
-      <span v-if="mergedNote" class="shrink-0 text-xs text-fg-subtle">{{ mergedNote }}</span>
       <span class="ml-auto flex shrink-0 items-center gap-1 text-xs text-fg-subtle">
         <template v-if="passthrough">{{ t('accounts.protocols.card.flow.direct') }}</template>
         <ConversionGradeBadge v-if="converted" :grade="column.grade" size="xs" />

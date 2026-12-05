@@ -7,7 +7,7 @@
 // The "other models" entry (REST) is only written when an own protocol is
 // for chosen models: the account must open it and the other models must not
 // get it.
-import { columnState, defaultProtocols, REST, sameProtocols, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { defaultProtocols, holds, REST, sameProtocols, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 
 export type Scope = 'off' | 'some' | 'all'
 
@@ -19,9 +19,8 @@ export interface ScopeState {
 }
 
 const own = (c: ProtocolColumn) => c.via === 'native'
-const holds = (ids: readonly string[] | null, c: ProtocolColumn) => columnState(ids, c) !== 'off'
-const without = (ids: readonly string[], c: ProtocolColumn) => ids.filter(id => !c.ids.includes(id))
-const withCol = (ids: readonly string[], c: ProtocolColumn) => [...without(ids, c), ...c.ids]
+const without = (ids: readonly string[], c: ProtocolColumn) => ids.filter(id => id !== c.key)
+const withCol = (ids: readonly string[], c: ProtocolColumn) => [...without(ids, c), c.key]
 const NONE: ReadonlySet<string> = new Set()
 const mapRules = (rules: ModelRules, f: (ids: string[]) => string[]): ModelRules => Object.fromEntries(Object.entries(rules).map(([m, ids]) => [m, f(ids)]))
 
@@ -47,9 +46,9 @@ export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn,
 
 /** `protocols` with an own column opened or closed; all own ones open is saved as null. */
 function ownWith(cols: ProtocolColumns, protocols: string[] | null, c: ProtocolColumn, open: boolean): string[] | null {
-  const ids = protocols ?? cols.own.flatMap(x => x.ids)
+  const ids = protocols ?? cols.own.map(x => x.key)
   const next = open ? withCol(ids, c) : without(ids, c)
-  return cols.own.every(x => columnState(next, x) === 'on') ? null : next
+  return cols.own.every(x => holds(next, x)) ? null : next
 }
 
 /** The rules with REST set from the protocols open for every model, or dropped when it says no more than the default. */
@@ -82,9 +81,8 @@ export function withScope(cols: ProtocolColumns, s: ScopeState, c: ProtocolColum
 }
 
 /**
- * The rules with a model served on the column (every id of it) or not (none
- * of it, also from a model holding part of a merged column); a model without
- * a rule starts from what the other models get, and a rule back at that is
+ * The rules with a model served on the column or not; a model without a
+ * rule starts from what the other models get, and a rule back at that is
  * dropped.
  */
 export function withCell(cols: ProtocolColumns, s: ScopeState, model: string, c: ProtocolColumn, on: boolean): ScopeState {
