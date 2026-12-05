@@ -44,6 +44,7 @@ type PlatformServiceClient interface {
 	//   - extract_usage or task_submission: relay and wait, read the
 	//     observation and return usage or task (host_usage when the usage
 	//     cannot be read; classification for an upstream error).
+	//
 	// The host does not time the plugin's own work in this call: it ends with
 	// the client leaving, the upstream's timeouts on a relay, or the plugin's
 	// process.
@@ -370,6 +371,7 @@ type PlatformServiceServer interface {
 	//   - extract_usage or task_submission: relay and wait, read the
 	//     observation and return usage or task (host_usage when the usage
 	//     cannot be read; classification for an upstream error).
+	//
 	// The host does not time the plugin's own work in this call: it ends with
 	// the client leaving, the upstream's timeouts on a relay, or the plugin's
 	// process.

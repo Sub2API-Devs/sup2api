@@ -251,6 +251,7 @@ type Event struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
+	//
 	//	*Event_Start
 	//	*Event_BlockStart
 	//	*Event_Delta
@@ -780,6 +781,7 @@ type Delta struct {
 
 	Index uint32 `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
 	// Types that are assignable to Content:
+	//
 	//	*Delta_Text
 	//	*Delta_Thinking
 	//	*Delta_Args

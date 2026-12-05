@@ -473,6 +473,12 @@ message BuildTestRequestRequest {
   // BuildTestRequestResponse.usage_protocol; the host classifies a failed
   // test with it as meta.protocol.
   repeated string protocols = 3;
+  // The platform endpoint id each protocol is tested on, endpoints[i] for
+  // protocols[i] (CONTRACTS §156): the first endpoint of that protocol the
+  // account type declares and the test may use. Build the request for that
+  // endpoint (path and stream mode), as RequestMeta.upstream_endpoint does
+  // for a gateway request.
+  repeated string endpoints = 4;
 }
 
 message BuildTestRequestResponse {

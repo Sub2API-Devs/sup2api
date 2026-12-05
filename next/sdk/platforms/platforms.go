@@ -80,3 +80,15 @@ func IsBuiltin(id string) bool {
 	}
 	return false
 }
+
+// Endpoint returns the endpoint of a built-in platform by its id, e.g. the
+// endpoint a request goes upstream on (RequestMeta.upstream_endpoint,
+// CONTRACTS §156). The result shares nothing with the definitions.
+func Endpoint(platformID, endpointID string) (manifest.Endpoint, bool) {
+	for _, p := range Builtin() {
+		if p.ID == platformID {
+			return p.Endpoint(endpointID)
+		}
+	}
+	return manifest.Endpoint{}, false
+}

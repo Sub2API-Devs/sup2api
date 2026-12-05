@@ -206,7 +206,14 @@ type Endpoint struct {
 	// (a segment may be ":param" or ":param:suffix" for a literal suffix).
 	Path string `json:"path"`
 	// Protocol id, "<platform id>.<name>", e.g. "anthropic.messages".
-	Protocol    string          `json:"protocol"`
+	Protocol string `json:"protocol"`
+	// FormOf names the endpoint of the same protocol this one is the other
+	// stream mode of (CONTRACTS §156): the same request, answered as a stream
+	// here and whole there, or the reverse. The core serves either with an
+	// account type declaring only the other (a form conversion). Endpoints of
+	// one protocol without it never stand in for each other (image
+	// generations and edits, Gemini v1 and v1beta).
+	FormOf      string          `json:"formOf,omitempty"`
 	Kind        string          `json:"kind"` // EndpointKindProxy or EndpointKindWebSocket ("custom" reserved)
 	Auth        EndpointAuth    `json:"auth"`
 	Request     EndpointRequest `json:"request"`

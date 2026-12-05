@@ -1057,6 +1057,7 @@ type Part struct {
 	Src   string     `protobuf:"bytes,1,opt,name=src,proto3" json:"src,omitempty"`
 	Cache *CacheMark `protobuf:"bytes,2,opt,name=cache,proto3" json:"cache,omitempty"`
 	// Types that are assignable to Kind:
+	//
 	//	*Part_Text
 	//	*Part_Refusal
 	//	*Part_Image

@@ -51,6 +51,9 @@ func (v *validator) platforms() {
 				v.add(ef+".id", "duplicate", "endpoint id %q declared twice", e.ID)
 			}
 			epIDs[e.ID] = true
+			if msg := p.FormOfProblem(e); msg != "" {
+				v.add(ef+".formOf", "invalid", "%s", msg)
+			}
 			if !v.endpoint(ef, p, e) {
 				continue
 			}
