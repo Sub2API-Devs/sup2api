@@ -196,13 +196,11 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
-      title: '协议绑定与转换',
-      bind: '原生协议', bindHint: '默认全部开放，原样透传',
-      convert: '协议转换', convertHint: '客户端用别的协议访问时，转成上游协议',
-      all: '全部模型', some: '指定模型', nModels: '{n} 个模型',
-      add: '添加转换', remove: '移除', enable: '一键开启', converter: '转换器：',
-      empty: '未开启协议转换，客户端只能用原生协议访问。',
-      suggest: '插件建议开启：{names}',
+      title: '协议绑定与转换', subtitle: '原生协议原样透传；其他协议的请求转成下面的原生协议再发上游',
+      passthrough: '原生 · 透传',
+      all: '全部模型', some: '指定模型', off: '关闭', nModels: '{n} 个模型',
+      addSource: '+ 添加转换来源', remove: '移除', enable: '一键开启', converter: '转换器：',
+      suggest: '插件建议：{names}',
       addModel: '输入模型名，回车添加'
     },
     rules: {

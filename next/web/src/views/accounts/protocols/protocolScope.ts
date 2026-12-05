@@ -1,12 +1,12 @@
-// Scope of each protocol of an account (prototype of the merged protocol
-// card): a protocol is closed, open for chosen models, or open for every
-// model. It is a view of the three saved fields, which keep their form:
-// `protocols` (own protocols open; null = all), `extra_protocols`
-// (conversions for every model) and `model_protocols`. The "other models"
-// entry (REST) is no row of its own any more: the protocols open for every
-// model are what a model without a rule gets, and REST is only written when
-// an own protocol is open for chosen models (the account must open it, and
-// the other models must not get it).
+// Scope of each protocol of an account (prototype of the protocol card): a
+// protocol is closed, open for chosen models, or open for every model. It is
+// a view of the three saved fields, which keep their form: `protocols` (own
+// protocols open; null = all), `extra_protocols` (conversions for every
+// model) and `model_protocols`. "Every model" means what a model without a
+// rule gets holds the protocol and no rule of a listed model leaves it out.
+// The "other models" entry (REST) is only written when an own protocol is
+// for chosen models: the account must open it and the other models must not
+// get it.
 import { columnState, defaultProtocols, REST, sameProtocols, toggleCell, toggleColumn, type ModelRules, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 
 export type Scope = 'off' | 'some' | 'all'
@@ -22,18 +22,27 @@ const own = (c: ProtocolColumn) => c.via === 'native'
 const holds = (ids: readonly string[] | null, c: ProtocolColumn) => columnState(ids, c) !== 'off'
 const without = (ids: readonly string[], c: ProtocolColumn) => ids.filter(id => !c.ids.includes(id))
 const withCol = (ids: readonly string[], c: ProtocolColumn) => toggleColumn(without(ids, c), c)
+const mapRules = (rules: ModelRules, f: (ids: string[]) => string[]): ModelRules => Object.fromEntries(Object.entries(rules).map(([m, ids]) => [m, f(ids)]))
 
 /** What a model without a rule is served on: the REST rule, else the open own protocols and the extra ones. */
 export const baseProtocols = (cols: ProtocolColumns, s: ScopeState): string[] => s.rules[REST] ?? defaultProtocols(cols, s.protocols, s.extra)
 
-/** The scope of a protocol; `opened` keeps conversions set to "chosen models" that no model uses yet. */
-export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, opened: ReadonlySet<string>): Scope {
-  if (own(c) && !holds(s.protocols, c)) return 'off'
-  if (holds(baseProtocols(cols, s), c)) return 'all'
-  if (own(c) || opened.has(c.key)) return 'some'
-  return Object.entries(s.rules).some(([m, ids]) => m !== REST && holds(ids, c)) ? 'some' : 'off'
+/** The models the card names: the account's, then those that only have a rule. */
+export const listedModels = (models: readonly string[], s: ScopeState) => [...new Set([...models, ...Object.keys(s.rules).filter(m => m !== REST)])]
+
+/** The listed models served on the column. */
+export function modelsServed(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[]): string[] {
+  const base = baseProtocols(cols, s)
+  return listed.filter(m => holds(s.rules[m] ?? base, c))
 }
 
+/** The scope of a protocol; `opened` keeps protocols set to "chosen models" that no model uses yet. */
+export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[], opened: ReadonlySet<string>): Scope {
+  if (own(c) && !holds(s.protocols, c)) return 'off'
+  const served = modelsServed(cols, s, c, listed)
+  if (holds(baseProtocols(cols, s), c) && served.length === listed.length) return 'all'
+  return own(c) || opened.has(c.key) || served.length ? 'some' : 'off'
+}
 
 /** `protocols` with an own column opened or closed; all own ones open is saved as null. */
 function ownWith(cols: ProtocolColumns, protocols: string[] | null, c: ProtocolColumn, open: boolean): string[] | null {
@@ -55,14 +64,19 @@ function pruned(cols: ProtocolColumns, s: ScopeState): ScopeState {
   return { ...s, rules: Object.fromEntries(Object.entries(s.rules).filter(([m, ids]) => m === REST || !sameProtocols(ids, base))) }
 }
 
-/** The saved fields with a protocol set to a scope. */
+/** The model rules for a scope: every model gets an open-for-all protocol; closing takes it out of all, and a rule left empty goes. */
+function scopedRules(rules: ModelRules, c: ProtocolColumn, scope: Scope): ModelRules {
+  if (scope === 'all') return mapRules(rules, ids => withCol(ids, c))
+  if (scope === 'some') return rules
+  return Object.fromEntries(Object.entries(mapRules(rules, ids => without(ids, c))).filter(([, ids]) => ids.length))
+}
+
+/** The saved fields with a protocol set to a scope; models keep what they had until they are chosen. */
 export function withScope(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, scope: Scope): ScopeState {
   const base = baseProtocols(cols, s)
   const protocols = own(c) ? ownWith(cols, s.protocols, c, scope !== 'off') : s.protocols
   const extra = own(c) || scope !== 'all' ? without(s.extra, c) : withCol(s.extra, c)
-  // Closing takes the protocol out of every rule; a rule left with nothing goes back to what the other models get.
-  const rules = scope === 'off' ? Object.fromEntries(Object.entries(s.rules).map(([m, ids]) => [m, without(ids, c)]).filter(([, ids]) => ids.length)) : s.rules
-  const next = { protocols, extra, rules }
+  const next = { protocols, extra, rules: scopedRules(s.rules, c, scope) }
   return pruned(cols, withRest(cols, next, scope === 'all' ? withCol(base, c) : without(base, c)))
 }
 
@@ -71,14 +85,9 @@ export function withCell(cols: ProtocolColumns, s: ScopeState, model: string, c:
   return pruned(cols, { ...s, rules: toggleCell(s.rules, model, c, baseProtocols(cols, s)) })
 }
 
-/** The models with a rule serving the column (REST aside). */
-export function modelsServed(s: ScopeState, c: ProtocolColumn): string[] {
-  return Object.entries(s.rules).filter(([m, ids]) => m !== REST && holds(ids, c)).map(([m]) => m)
-}
-
-/** The rules with exactly these models served on a column open for chosen models. */
-export function withServedModels(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, models: readonly string[]): ScopeState {
-  const has = modelsServed(s, c)
+/** The rules with exactly these of the listed models served on the column. */
+export function withServedModels(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, models: readonly string[], listed: readonly string[]): ScopeState {
+  const has = modelsServed(cols, s, c, [...new Set([...listed, ...models])])
   const flips = [...has.filter(m => !models.includes(m)), ...models.filter(m => !has.includes(m))]
   return flips.reduce((next, m) => withCell(cols, next, m, c), s)
 }

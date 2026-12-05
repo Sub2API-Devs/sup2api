@@ -197,12 +197,10 @@ export default {
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     scope: {
-      title: 'Protocol binding and conversion',
-      bind: 'Native protocols', bindHint: 'All open by default, passed through as they are',
-      convert: 'Protocol conversion', convertHint: 'Requests on another protocol are converted to the upstream one',
-      all: 'All models', some: 'Chosen models', nModels: '{n} models',
-      add: 'Add conversion', remove: 'Remove', enable: 'Turn on', converter: 'Converter: ',
-      empty: 'No conversion: clients reach the account on its native protocols only.',
+      title: 'Protocol binding and conversion', subtitle: 'Native protocols pass through; requests on other protocols are converted into a native one',
+      passthrough: 'Native · passthrough',
+      all: 'All models', some: 'Chosen models', off: 'Closed', nModels: '{n} models',
+      addSource: '+ Add a source', remove: 'Remove', enable: 'Turn on', converter: 'Converter: ',
       suggest: 'The plugin suggests: {names}',
       addModel: 'Type a model, press Enter'
     },
