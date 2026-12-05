@@ -22,7 +22,7 @@
 4. 丢失策略（账号或分组上选）：`allow`（默认，丢掉并记录）、`safe`（会丢工具定义或工具调用时拒绝）、`strict`（任何有损都拒绝）。拒绝 = 跳过该账号，不计失败切换次数。优先级：账号 > 分组 > 默认 allow。
 5. 每对覆盖：请求、非流式响应、SSE；文本、图片、工具定义与调用、推理内容、结束原因、用量。用量按上游协议规则读，计费不受转换影响。
 6. count_tokens：上游没有对应端点时由核心 tokenizer 本地估算，不占限流和额度。（2026-12-05 #26 B3 起：Anthropic 与 Gemini 的计数端点互转，顺序是原生 → 转换计数 → 本地估算，见 §8。）
-7. 不做：WebSocket 仍只走原生；异步任务端点不转换；Anthropic prompt 缓存标记不与 OpenAI 的缓存参数互转。（2026-12-05 #26 B1 起：Responses WebSocket 客户端可由没有 WebSocket 上游的类型经 HTTP 逐轮服务，§3.5；WebSocket 上游仍只走原生。异步任务端点、缓存标记不变。）
+7. 不做：WebSocket 上游仍只走原生；异步任务端点不转换；Anthropic prompt 缓存标记不与 OpenAI 的缓存参数互转。（2026-12-05 #26 B1 起：Responses WebSocket 客户端可由没有 WebSocket 上游的类型经 HTTP 逐轮服务，§3.5；WebSocket 上游仍只走原生。异步任务端点、缓存标记不变。）
 8. relaykit（AGPL）只参考行为，不拷代码；sup2api 保持 LGPL-3.0。
 9. 2026-11-09 用户对第 13 节各项的答复（§13“已定决策”）：严格转换改宽松；优先级优先；所有账号类型都接受转换、没有退出机制；chat 客户端输出 `reasoning_content`；D5–D9 参考 new-api。
 
