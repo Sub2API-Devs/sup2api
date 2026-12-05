@@ -249,7 +249,7 @@ func loadSpec(dir string) (goldenSpec, error) {
 
 // options are the conversion options of a golden sample.
 func (spec goldenSpec) options(ctx context.Context, model string) convert.Options {
-	return convert.Options{Ctx: ctx, Model: model, Stream: spec.Options.Stream,
+	return convert.Options{Ctx: ctx, Model: model,
 		ClientEndpoint: spec.ClientEndpoint, UpstreamEndpoint: spec.UpstreamEndpoint,
 		Fetch: fetchMedia, ClaudeDefaultMaxTokens: func(string) int { return 8192 }}
 }

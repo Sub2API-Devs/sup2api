@@ -14,7 +14,7 @@ func TestRemoteReaderKnowsEndpoint(t *testing.T) {
 	reg, _ := linesRegistry(t)
 	conv, ok := reg.Resolve(canon.ProtocolChat, linesProtocol)
 	require.True(t, ok)
-	opt := Options{Ctx: t.Context(), Model: "gpt-x", Stream: true, UpstreamEndpoint: "-lines"}
+	opt := Options{Ctx: t.Context(), Model: "gpt-x", UpstreamEndpoint: "-lines"}
 	bound, _, err := conv.Prepare([]byte(`{"model":"gpt-x","stream":true,"messages":[{"role":"user","content":"hi"}]}`), opt)
 	require.NoError(t, err)
 	r, _, err := bound.(Replier).Reply(t.Context(), true, 0)

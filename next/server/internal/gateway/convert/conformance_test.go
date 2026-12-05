@@ -252,7 +252,7 @@ func stringValues(body []byte) string {
 // conformanceOptions convert a request of the stream mode, each side on
 // its first built-in endpoint of the mode (canon.FirstEndpoint).
 func conformanceOptions(from, to string, stream bool) Options {
-	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)], Stream: stream,
+	return Options{Ctx: context.Background(), Model: "client-model", UpstreamModel: conformanceUpstreamModel[canon.PlatformOf(to)],
 		ClientEndpoint: canon.FirstEndpoint(from, stream), UpstreamEndpoint: canon.FirstEndpoint(to, stream)}
 }
 

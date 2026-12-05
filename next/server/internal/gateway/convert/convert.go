@@ -149,8 +149,6 @@ type Options struct {
 	// depends on the upstream model's generation (Gemini thinkingConfig,
 	// media in function responses) read it; empty means Model.
 	UpstreamModel string
-	// Stream reports whether the client asked for a stream.
-	Stream bool
 	// Headers are the client's request headers, and ClientEndpoint and
 	// UpstreamEndpoint the ids of the endpoint the request came to and of
 	// the one it goes to: what a plugin's converter is told (it sees the

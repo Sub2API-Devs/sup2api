@@ -116,7 +116,7 @@ func TestGTS1RoundTripJSON(t *testing.T) {
 }
 
 // gtsStream asks a stream of the account of bindingA.
-var gtsStream = Options{SignatureBinding: bindingA, Stream: true, UpstreamEndpoint: "stream_generate_content"}
+var gtsStream = Options{SignatureBinding: bindingA, UpstreamEndpoint: "stream_generate_content"}
 
 func TestGTS1RoundTripStream(t *testing.T) {
 	bound, _ := gtsPrepare(t, gtsFirst, gtsStream)

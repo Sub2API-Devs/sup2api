@@ -464,7 +464,7 @@ func TestWebSocketBridgeStrictPolicyAcrossProtocols(t *testing.T) {
 	// The inbound side drops them too, for whoever converts a frame as it is.
 	conv, _ := convert.Default().Resolve(convert.ProtocolResponsesWS, "openai.chat")
 	frame := []byte(`{"type":"response.create","generate":true,"model":"m","input":"hi"}`)
-	bound, _, err := conv.Prepare(frame, convert.Options{Model: "m", Stream: true})
+	bound, _, err := conv.Prepare(frame, convert.Options{Model: "m"})
 	if err != nil || len(convert.Losses(bound)) != 0 {
 		t.Fatalf("frame converted with %v, losses %v", err, convert.Losses(bound))
 	}

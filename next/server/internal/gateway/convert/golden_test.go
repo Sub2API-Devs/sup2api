@@ -131,7 +131,7 @@ func loadCase(t *testing.T, dir string) goldenSpec {
 }
 
 func (gc goldenSpec) options() Options {
-	return Options{Ctx: context.Background(), Model: gc.Options.Model, Stream: gc.Options.Stream,
+	return Options{Ctx: context.Background(), Model: gc.Options.Model,
 		ClientEndpoint: gc.ClientEndpoint, UpstreamEndpoint: gc.UpstreamEndpoint,
 		Fetch: fixtureFetcher(gc.Media), ClaudeDefaultMaxTokens: gc.maxTokens, AdaptModel: gc.Options.AdaptModel,
 		UpstreamModel: gc.Options.UpstreamModel}
