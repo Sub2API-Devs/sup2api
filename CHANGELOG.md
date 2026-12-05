@@ -8,9 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-- **账号编辑器的协议配置改成流程图**（CONTRACTS §110.9，设计见 `next/docs/DESIGN-2026-12-05-PROTOCOL-FLOW.md`）：原来的“声明协议 / 额外开放协议 / 模型的协议限定”三张卡合成一张“协议”卡，每个出口一块，入口经透传或通用协议连到出口，模型在出口上选（账号只有一个出口时不能指定模型，要限定请改模型列表）；手机竖排。JSON 视图改成按出口写（`{"openai.responses": {"models": "*", "from": [...]}}`），未知协议报错。新建账号按插件建议预先勾选并在卡片顶部提示，勾选与建议不同时可一键恢复插件建议。OpenAI 图片生成与图片编辑在界面上合成一项（存储仍是两个协议）。批量编辑仍用原来的三张卡。不涉及迁移，存储（`protocols`、`extra_protocols`、`model_protocols`）和后端判定不变。
+- **一个协议多个端点：插件协议 4、核心 0.3.0、迁移 0132**（CONTRACTS §156，设计 `next/docs/DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md`，发布手册 `next/deploy/rollback/protocol-endpoints-release.md`）：
+  - 协议从 13 个并成 11 个：`openai.images_edit` 并入 `openai.images`，`gemini.stream_generate` 并入 `gemini.generate`。协议是账号配置、计费统计、转换器选择的单位，端点（生图 / 改图，`generateContent` / `streamGenerateContent`）只决定怎么解析、发到哪、怎么回答；接口路径不变。
+  - **全部插件要同版**：插件协议 3 → 4，核心按 `RequestMeta.upstream_endpoint` 告诉插件发往哪个端点，协议 3 的包在新核心上加载不了。16 个第一方插件都升了次版本（anthropic 0.6.0、azure_openai 0.3.0、bedrock 0.3.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、guard 0.5.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、relay 0.6.0、sub2api 0.3.0、typesafe 0.3.0、vertex 0.3.0），`hostCompat >=0.3.0 <0.4.0`。商店里没有协议 4 版本的第三方插件升级前先停用。
+  - **迁移 0132 单向，要停机重新部署**：库里所有存协议 id 的地方改成新 id（账号、故障策略、粘性规则、转换器选择、异步任务）；**历史使用记录也改写**（`usage_logs` 的协议、上游协议、转换路径，`usage_hourly` 合并相加），不留别名，统计合计不变。没有回滚脚本，回退只能整库恢复。升级前跑只读预检 `next/deploy/rollback/protocol-endpoints-precheck.sql`。
+  - **只开了其中一个的账号会同时接另一个端点**：例如只开了 `openai.images` 的账号开始接改图，只开了 `gemini.generate` 的开始接流式请求。预检的 `one_of_pair` 列出这些账号，不想要的升级后关掉这个协议。
+  - 其他可见变化：账号测试按端点选（`openai.images` 只测生图）；vertex 转换来的请求与账号测试落在 v1beta 端点时走 Vertex 的 `v1beta1`（原来 `v1`）；审核插件对生图请求只审提示词，改图审提示词和输入图片；使用记录的协议筛选少了两项；转换矩阵没有“形式转换”格。
+- **账号编辑器的协议配置改成流程图**（CONTRACTS §110.9，设计见 `next/docs/DESIGN-2026-12-05-PROTOCOL-FLOW.md`）：原来的“声明协议 / 额外开放协议 / 模型的协议限定”三张卡合成一张“协议”卡，每个出口一块，入口经透传或通用协议连到出口，模型在出口上选（账号只有一个出口时不能指定模型，要限定请改模型列表）；手机竖排。JSON 视图改成按出口写（`{"openai.responses": {"models": "*", "from": [...]}}`），未知协议报错。新建账号按插件建议预先勾选并在卡片顶部提示，勾选与建议不同时可一键恢复插件建议。批量编辑仍用原来的三张卡。流程图本身不涉及迁移，存储（`protocols`、`extra_protocols`、`model_protocols`）和后端判定不变；生图与改图、Gemini 非流式与流式现在各是一个协议（上一条），一个节点。
 - **D23**：经转换发给 Anthropic 客户端的流，`message_start` 的 `usage.input_tokens` 填核心的预估输入 token（原来是 0）；计费仍按最终用量。插件提供的远程转换器和 `answer: "plugin"` 的类型还没有接上预估，照旧是 0。
-- **D29**：Gemini `generateContent` ↔ `streamGenerateContent` 形式转换（CONTRACTS §155）：只声明其中一个端点的账号类型也服务另一个端点的客户端（原来 404），请求原样转发，回答由核心收集成 JSON 或展开成流，用量照读照计费；账号开了声明的协议就自动服务另一个，不进“额外开放协议”。**对外可见的记录变化**：使用记录的 `response_mismatch` 改按上游原来的回答形式判断——网关自己改过形式的回答不再记，上游回了不符声明的形式时（原来被网关改形式后漏记）现在会记上。
+- **D29**：Gemini `generateContent` ↔ `streamGenerateContent` 形式转换（CONTRACTS §155，按端点的做法见 §156.5）：只声明其中一个端点的账号类型也服务另一个端点的客户端（原来 404），请求原样转发，回答由核心收集成 JSON 或展开成流，用量照读照计费；账号开了声明的协议就自动服务另一个，不进“额外开放协议”。**对外可见的记录变化**：使用记录的 `response_mismatch` 改按上游原来的回答形式判断——网关自己改过形式的回答不再记，上游回了不符声明的形式时（原来被网关改形式后漏记）现在会记上。
 
 ## 2026-12-05
 

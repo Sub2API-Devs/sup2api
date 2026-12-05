@@ -344,7 +344,7 @@
 
 ### 21.2 请求与上报的模型
 
-核心把生图请求转成 Responses（顶层 `model` 是驱动模型，客户端模型在 `tools[0].model`，CONTRACTS §121.2）后交给插件，`BuildUpstream` 照常改写（`store: false`、补 `instructions`、删不支持字段）。`meta.client_protocol` 是 `openai.images` 或 `openai.images_edit` 时插件不上报上游模型（`upstreamModel` 返回空串）：请求体顶层的 `model` 是驱动模型，上报了会覆盖核心从应答读到的回显生图模型（`gpt-image-2-codex`）；使用记录的上游模型按所有者“上游返回什么就是什么”记回显（CONTRACTS §121.4）。
+核心把生图请求转成 Responses（顶层 `model` 是驱动模型，客户端模型在 `tools[0].model`，CONTRACTS §121.2）后交给插件，`BuildUpstream` 照常改写（`store: false`、补 `instructions`、删不支持字段）。`meta.client_protocol` 是 `openai.images`（生图与改图）时插件不上报上游模型（`upstreamModel` 返回空串）：请求体顶层的 `model` 是驱动模型，上报了会覆盖核心从应答读到的回显生图模型（`gpt-image-2-codex`）；使用记录的上游模型按所有者“上游返回什么就是什么”记回显（CONTRACTS §121.4）。
 
 ### 21.3 账号测试（CONTRACTS §122.3）
 
@@ -465,7 +465,7 @@
   1. 入站 `Originator` 或 `User-Agent` 命中官方家族（`codex_cli_rs`、`codex-tui`、`codex_vscode`、`codex_vscode_copilot`、`codex_app`、`codex_chatgpt_desktop`、`codex_atlas`、`codex_exec`、`codex_sdk_ts`、`Codex ` 家族前缀如 `Codex Desktop`，以及 `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` 场景下的 UA 尾部括号组 `(name; version)`）；
   2. 请求体带有 `ResponsesApiRequest` 专属对象 `client_metadata`；
   3. 入站带有合法 JSON 对象 `x-codex-turn-metadata`、带 `:<window_number>` 后缀的 `x-codex-window-id`、合法 UUID `x-codex-parent-thread-id`、`x-openai-memgen-request: true` 或 `x-openai-internal-codex-responses-lite: true`。
-- 生图端点（`meta.client_protocol` 为 `openai.images` / `openai.images_edit` 或 `tool_choice.type == "image_generation"`）、空白 `input` / 仅含 `compaction_trigger` 的非对话输入，以及控制台账号测试 `BuildTestRequest` 均不注入。
+- 生图端点（`meta.client_protocol` 为 `openai.images`（0.5.0 起生图、改图同一个协议，CONTRACTS §156）或 `tool_choice.type == "image_generation"`）、空白 `input` / 仅含 `compaction_trigger` 的非对话输入，以及控制台账号测试 `BuildTestRequest` 均不注入。
 - 代理剥头兜底按块去重：若中间网关剥去了客户端头，但 `instructions` 或 `input` 中已含 `"You are Codex"` / `"running in the Codex CLI"` / `"<permissions instructions>"` 或 `"<environment_context>"`，对应块同样自动跳过不重复添加。
 
 ### 27.2 官方首段身份句 + `<environment_context>` 双块注入与前缀缓存稳定性
@@ -618,14 +618,13 @@
 - **同平台适配声明删除**，换成账号类型上的两个字段：
 
   ```json
-  "suggestedProtocols": ["openai.chat", "openai.images", "openai.images_edit"],
+  "suggestedProtocols": ["openai.chat", "openai.images"],
   "conversionOptions": {
-    "openai.images":      { "model": "gpt-6-luna" },
-    "openai.images_edit": { "model": "gpt-6-luna" }
+    "openai.images": { "model": "gpt-6-luna" }
   }
   ```
 
-  `suggestedProtocols` 只是建议：控制台新建 codex 账号时在“额外开放协议”里预先勾选这三项，管理员可以改；经接口创建账号时不带 `extra_protocols` 就一个都不开。`conversionOptions` 的 `model` 是生图转换的驱动模型（与插件常量 `ImageChatModel` 同值）；没写的话这个生图协议在账号上不可勾选，请求到不了 codex 账号（CONTRACTS §121.3）。
-- **存量账号不用动**：升级时核心的迁移 0130 把原来默认开放的 `openai.chat`、`openai.images`、`openai.images_edit` 写进每个 codex 账号的 `extra_protocols`（账号原来用“本平台协议”关掉的照样不开），服务的协议与升级前相同（CONTRACTS §110.10）。
+  （0.4.0 还分 `openai.images_edit`；0.5.0 随插件协议 4 并入 `openai.images`，CONTRACTS §156。）`suggestedProtocols` 只是建议：控制台新建 codex 账号时在“额外开放协议”里预先勾选这两项，管理员可以改；经接口创建账号时不带 `extra_protocols` 就一个都不开。`conversionOptions` 的 `model` 是生图转换的驱动模型（与插件常量 `ImageChatModel` 同值）；没写的话这个生图协议在账号上不可勾选，请求到不了 codex 账号（CONTRACTS §121.3）。
+- **存量账号不用动**：升级时核心的迁移 0130 把原来默认开放的 `openai.chat`、`openai.images`、`openai.images_edit` 写进每个 codex 账号的 `extra_protocols`（账号原来用“本平台协议”关掉的照样不开），服务的协议与升级前相同（CONTRACTS §110.10）；之后迁移 0132 把 `openai.images_edit` 并入 `openai.images`。
 - **不想让某个账号接 chat 或出图**：在账号的“额外开放协议”里取消对应的勾选（此前是在“本平台协议”里取消）。
 - 请求与上报的模型（21.2）、账号测试（21.3）不变：`BuildTestRequest` 仍按核心给的 `protocols` 取第一个 `openai.responses`、`openai.chat`、`openai.images`。

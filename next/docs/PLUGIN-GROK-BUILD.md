@@ -20,7 +20,7 @@
   - `POST /v1/responses`（`openai.responses`）
   - `POST /v1/chat/completions`（`openai.chat`）
   - `POST /v1/images/generations`（`openai.images`，流式时自动附加 `Accept: text/event-stream`）
-  - `POST /v1/images/edits`（`openai.images_edit`，流式时自动附加 `Accept: text/event-stream`）
+  - `POST /v1/images/edits`（也是 `openai.images`，0.3.0 起按核心给的上游端点 `meta.upstream_endpoint` 区分生图与改图，CONTRACTS §156；流式时自动附加 `Accept: text/event-stream`）
 - **插件自有 `grok_media` 平台**：
   - `POST /grok/v1/videos/generations` → `/v1/videos/generations`
   - `POST /grok/v1/videos/edits` → `/v1/videos/edits`

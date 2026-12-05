@@ -2,13 +2,13 @@
 
 本文写给开发平台插件（声明账号类型、为网关请求服务的插件）的人：一次网关请求怎样经过插件、插件怎么写和怎么测，以及控制台“系统设置”和账号编辑器里的每一项设置在插件的请求上由谁生效、插件要配合什么。规则本身以 [CONTRACTS.md](CONTRACTS.md) 为准（转发的契约在 §112），本文只做说明、索引和对照；两者不一致时以 CONTRACTS 为准，并把本文改对。插件的打包、签名、权限、迁移、界面写法见 CONTRACTS §2、§23.4、§26、§36 和 [ARCHITECTURE.md](ARCHITECTURE.md) §5；设计的来龙去脉见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md)。
 
-插件协议 3（核心 0.2.0 起）把协议转换从账号插件里拿了出去：**账号插件只管它声明的原生协议，转换由独立的"协议 ↔ IR"转换器做，账号对外多开放哪些协议由管理员在账号上勾选**。由此有两种插件骨架：黑盒账号插件（第 11 节）和转换器插件（第 12 节）；从旧协议升级的步骤在第 13 节。第 1 到第 10 节讲的转发规则对两种骨架里的账号插件都适用。
+插件协议 3（核心 0.2.0 起）把协议转换从账号插件里拿了出去：**账号插件只管它声明的原生协议，转换由独立的"协议 ↔ IR"转换器做，账号对外多开放哪些协议由管理员在账号上勾选**。由此有两种插件骨架：黑盒账号插件（第 11 节）和转换器插件（第 12 节）；从旧协议升级的步骤在第 13 节。插件协议 4（核心 0.3.0 起，CONTRACTS §156）让一个协议有多个端点（`openai.images` 的生图与改图，`gemini.generate` 的非流式、流式和两个 API 版本），由核心选定上游端点、写在 `meta.upstream_endpoint` 里，插件按它选上游路径（2.10 节）。第 1 到第 10 节讲的转发规则对两种骨架里的账号插件都适用。
 
 **总规则（2026-11-17 用户定）：每个平台插件都必须遵守全部系统设置，用户在控制台改的设置对任何插件的账号都要生效。** 新增系统设置或插件能力时，要同时核对 HTTP 与 WebSocket 两种传输并更新第 5 节的表。
 
 ## 1. 一条请求路径
 
-每个平台插件都是有进程的代码插件（`runtime: "grpc"`），都服务 `PlatformService.Execute`（多数只写 `BuildUpstream`，由 SDK 跑 `ExecuteDefault`，2.1）。没有只有清单、没有进程的插件，也没有第二条请求路径：核心里不替插件构造上游请求。按旧契约构建的插件包（插件协议 1 或 2、`runtime: "none"`、清单里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`、账号平台条目的 `adapted` / `adaptOptions`、账号平台条目缺 `answer`，或声明了 `platform.execute.v1`、`platform.poll.v1`）在上传、安装和加载时以同一条信息被拒绝（CONTRACTS §112.10、§149.1），升级办法见第 13 节。
+每个平台插件都是有进程的代码插件（`runtime: "grpc"`），都服务 `PlatformService.Execute`（多数只写 `BuildUpstream`，由 SDK 跑 `ExecuteDefault`，2.1）。没有只有清单、没有进程的插件，也没有第二条请求路径：核心里不替插件构造上游请求。按旧契约构建的插件包（插件协议 1、2 或 3、`runtime: "none"`、清单里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`、账号平台条目的 `adapted` / `adaptOptions`、账号平台条目缺 `answer`，或声明了 `platform.execute.v1`、`platform.poll.v1`）在上传、安装和加载时以同一条信息被拒绝（CONTRACTS §112.10、§149.1），升级办法见第 13 节。
 
 一次尝试（一个账号一次，换号后从头再来）：
 
@@ -239,11 +239,19 @@ func (p *Plugin) Monitor(ctx context.Context, in *pluginv1.PollRequest) (*plugin
 - 不在插件里实现限流、并发、粘性、价格、断开计费、自动禁用这类核心统一处理的逻辑；要让账号禁用到某个时刻，实现 `ClassifyError`。
 - 不另设请求体大小上限，不另设插件设置让运营方重填系统设置（用第 6 节的接口读）。
 
+### 2.10 一个协议多个端点：按 `upstream_endpoint` 选路径（插件协议 4，CONTRACTS §156）
+
+- 协议是管理员配置、计费统计、转换器选择的单位；端点决定怎么解析请求、发到哪、怎么写回答。`openai.images` 有 `images_generations`、`images_edits` 两个端点，`gemini.generate` 有 `generate_content`、`stream_generate_content` 及各自的 `_v1`。
+- 请求发往哪个端点由核心决定，写进 `RequestMeta.upstream_endpoint`（平台端点 id）：类型声明了客户端端点就是它；没声明而声明了它的 `formOf` 配对端点时是配对端点（形式转换，回答由核心改形式）；转换来的请求是类型声明的、上游协议里与请求流式形式相符的端点，没有相符的取另一形式的再改形式，与客户端同平台时保持客户端的 API 版本，否则取平台列在前面的（Gemini 是 v1beta）。一次尝试里对账号的每个调用都带它，选账号之前的调用（`gateway.request` 钩子）没有。
+- 插件按 `upstream_endpoint` 选路径、方法、版本，不要从 `meta.protocol` 或客户端路径（`meta.endpoint`）猜。查内置平台的端点用 `sdk/platforms.Endpoint(platformID, endpointID)`（返回的切片、映射只读）；gemini 预设的 `EndpointVersion`、`GenerateMethod`，openai 预设的 `ImagesPath` 是现成的。
+- 账号测试：`BuildTestRequestRequest.endpoints[i]` 是 `protocols[i]` 要测的端点，用 `pluginsdk.TestEndpoint(in, protocol)` 取，按它组请求（只声明 Gemini 流式端点的类型测流式端点）。
+- 只声明生图端点的类型不会收到改图请求，反之亦然；清单里写了哪些端点就服务哪些。
+
 ## 3. `standard` 库与厂商预设
 
-“账号 = API Key + 基础地址，请求 = 基础地址上按上游协议选的路由，Key 在请求头里”这一类账号类型，用 `sdk/pluginsdk/standard` 实现全部平台接口：openai、gemini、relay、azure_openai 四个插件和 anthropic 的 `apikey` 类型都是这样写的。它是链接进插件自己进程的 Go 库，不是运行器，也没有清单字段：插件用 Go 写一个 `standard.Type`（通常从 `sdk/pluginsdk/providers/{openai,anthropic,gemini}` 的预设 `APIKey(id)` 出发再改几处），交给 `standard.New`，得到的 `*standard.Platform` 实现 `Platform`、`UpstreamBuilder`、`ModelLister`、`BalanceReader`，SDK 用 `ExecuteDefault` 跑它的 `Execute`。接口、构造步骤和完整例子见 [`sdk/pluginsdk/standard/README.md`](../sdk/pluginsdk/standard/README.md)。
+“账号 = API Key + 基础地址，请求 = 基础地址上按上游协议选的路由，Key 在请求头里”这一类账号类型，用 `sdk/pluginsdk/standard` 实现全部平台接口：openai、gemini、relay、azure_openai 四个插件和 anthropic 的 `apikey` 类型都是这样写的。它是链接进插件自己进程的 Go 库，不是运行器，也没有清单字段：插件用 Go 写一个 `standard.Type`（通常从 `sdk/pluginsdk/providers/{openai,anthropic,gemini}` 的预设 `APIKey(id)` 出发再改几处），交给 `standard.New`，得到的 `*standard.Platform` 实现 `Platform`、`UpstreamBuilder`、`ModelLister`、`BalanceReader`，SDK 用 `ExecuteDefault` 跑它的 `Execute`。接口、构造步骤和完整例子见 [`sdk/pluginsdk/standard/README.md`](../sdk/pluginsdk/standard/README.md)。路由按协议为键，一条路由服务协议的全部端点，路径函数读 `Request.Endpoint`（网关请求取 `meta.upstream_endpoint`，测试取 `endpoints[i]`）选具体路径（2.10 节）。
 
-一个上游同时说几家协议（中转站：New API、Sub2API）时，用 `standard.Merge(id, spec, openai.APIKey(""), anthropic.APIKey(""), gemini.APIKey(""), …)` 把几份预设合成一个类型：每条路由保留自己那份预设的鉴权头（OpenAI `Authorization: Bearer`、Anthropic `x-api-key` 加默认 `anthropic-version`、Gemini `x-goog-api-key`）、请求头和失败分类（路由级的 `Route.Auth`、`Route.Classify`）；`spec` 换掉各预设的凭证规则（中转站的地址必填、没有默认）。账号测试按核心给的协议顺序选（`Type.Tests`，合并时收集各份的测试）：运营方用协议绑定只开 Messages 的账号就测 Messages。预设按协议带了最小的测试请求（CONTRACTS §122.3：openai 的 chat、Responses、Embeddings、生图，gemini 的 generate 与流式 generate）；只改路由的类型要同时去掉没有路由的协议的测试（azure-openai 的做法）。核心交给插件的协议已去掉清单端点 `test: never` 的协议，没点名模型时也去掉 `test: explicit` 的（生成一张图要花钱）；自己写 `BuildTestRequest` 的插件同样取 `protocols` 里第一个它会测的协议，在 `usage_protocol` 报实际用的，控制台会显示它；列表不空而一个都不会测时返回 `FailedPrecondition`，不要退回别的协议的测试（`standard` 就这样做），空列表才表示没有偏好。账号余额写 `Type.Balance`：基础地址上的一个或几个 GET（`BalanceRequest.Auth: &standard.Auth{}` 的请求不带 Key），`Read` 把按顺序的回答读成结果，`standard.BalanceFailure`（传输错误、429、5xx、其它非 2xx → TRANSIENT，401/403 → AUTH_REJECTED）和 `standard.Micros`（把上游答的十进制数换成 `amount_micros` 的百万分之一整数，同一个数换个写法）帮着读；**余额是上游的数字本身，单位（`currency` 字段）是上游给的原文、没给就留空，不做任何单位或汇率换算**（CONTRACTS §52）；清单里同时写 `"balance": {}`。TypeSafe 的平台定义与预设在 `sdk/pluginsdk/providers/typesafe`（`Platform()` 是平台的唯一来源，`APIKey(id)` 是预设）。
+一个上游同时说几家协议（中转站：New API、Sub2API）时，用 `standard.Merge(id, spec, openai.APIKey(""), anthropic.APIKey(""), gemini.APIKey(""), …)` 把几份预设合成一个类型：每条路由保留自己那份预设的鉴权头（OpenAI `Authorization: Bearer`、Anthropic `x-api-key` 加默认 `anthropic-version`、Gemini `x-goog-api-key`）、请求头和失败分类（路由级的 `Route.Auth`、`Route.Classify`）；`spec` 换掉各预设的凭证规则（中转站的地址必填、没有默认）。账号测试按核心给的协议顺序选（`Type.Tests`，合并时收集各份的测试）：运营方用协议绑定只开 Messages 的账号就测 Messages。预设按协议带了最小的测试请求（CONTRACTS §122.3：openai 的 chat、Responses、Embeddings、生图，gemini 的 generate，流式与否取决于核心给的测试端点）；只改路由的类型要同时去掉没有路由的协议的测试（azure-openai 的做法）。核心交给插件的协议已去掉清单端点 `test: never` 的协议，没点名模型时也去掉 `test: explicit` 的（生成一张图要花钱）；自己写 `BuildTestRequest` 的插件同样取 `protocols` 里第一个它会测的协议，在 `usage_protocol` 报实际用的，控制台会显示它；列表不空而一个都不会测时返回 `FailedPrecondition`，不要退回别的协议的测试（`standard` 就这样做），空列表才表示没有偏好。账号余额写 `Type.Balance`：基础地址上的一个或几个 GET（`BalanceRequest.Auth: &standard.Auth{}` 的请求不带 Key），`Read` 把按顺序的回答读成结果，`standard.BalanceFailure`（传输错误、429、5xx、其它非 2xx → TRANSIENT，401/403 → AUTH_REJECTED）和 `standard.Micros`（把上游答的十进制数换成 `amount_micros` 的百万分之一整数，同一个数换个写法）帮着读；**余额是上游的数字本身，单位（`currency` 字段）是上游给的原文、没给就留空，不做任何单位或汇率换算**（CONTRACTS §52）；清单里同时写 `"balance": {}`。TypeSafe 的平台定义与预设在 `sdk/pluginsdk/providers/typesafe`（`Platform()` 是平台的唯一来源，`APIKey(id)` 是预设）。
 
 旧的清单 `upstream` 声明（已删除）的每一项在库里的对应：
 
@@ -331,7 +339,7 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 | 协议转换、账号参数覆盖（请求体）、Claude 默认 max_tokens 内置覆盖、强制流式 | 核心统一，在交给插件**之前**执行；插件拿到的是改写完的请求体 | 一致 / 每轮 | `upstreamBody`、`rewriteBody`；CONTRACTS §84、§84.1、§88。插件在其后的改写（过滤字段、厂商清洗）可以改掉覆盖的结果，见第 3 节的顺序变化 |
 | 账号参数覆盖（请求头）、请求头覆盖 `header_override`、请求头透传 | 核心统一；**插件配合**：按 2.3 把头分成权威头和默认头 | 默认头可被覆盖设值或删除，透传只补没有的；权威头不受影响，空值的权威头删掉同名头 / 握手按同样的层次套默认头、`header_override` 与 `param_override` 的请求头部分、权威头（空值删除），透传不生效（有意如此，`websocket.go` `dial`）；请求头覆盖是参数覆盖的初始请求头状态，和第一轮消息的改写一起执行：改写失败（或已存的请求头覆盖编译不过）时这次尝试结束、不握手，`return_error` 按它的设置回给客户端或换号，其余换号，都不罚账号 | `upstreamRequest`；CONTRACTS §84、§86.5、§108 |
 | 上游只接受流式（`streamOnly`） | **插件配合**：在账号类型路由上声明；核心在交给插件前把流式写进请求体（端点的 `request.streamPath`），插件交回时保持。只对靠请求体字段决定流式的端点生效；Gemini 的 `streamGenerateContent` 由路径决定流式、没有 `streamPath`，写了也不改变行为——只声明这个端点就够了，非流式的 `generateContent` 客户端由核心的形式转换服务（下一行） | 一致 / 不适用 | `streamonly.go`，CONTRACTS §83 |
-| 同一 API 的另一种流模式（形式转换） | 核心统一，插件不用做什么：Gemini 类型只声明 `generate_content` 或 `stream_generate_content` 其中一个端点时，另一个端点的请求原样发到声明的那个端点，回答由核心收集成 JSON 或展开成 SSE / 数组分帧，用量照读照计费；账号开了声明的协议就自动服务另一个，不进“额外开放协议”。插件只会收到声明端点的协议（`meta.protocol`），`meta.client_protocol` 是客户端的 | 一致 / 不适用 | `convert/form.go`、`formfit.go`，CONTRACTS §155 |
+| 同一请求的另一种回答形式（形式转换） | 核心统一，插件不用做什么：Gemini 类型只声明 `generate_content` 或 `stream_generate_content` 其中一个端点时（两者清单 `formOf` 配对，同属 `gemini.generate`），另一个端点的请求原样发到声明的那个端点，`meta.upstream_endpoint` 是声明的端点，回答由核心收集成 JSON 或展开成 SSE / 数组分帧，用量照读照计费；账号开了 `gemini.generate` 就两个端点都服务 | 一致 / 不适用 | `core.ServesEndpoint`、`formfit.go`，CONTRACTS §155、§156.5 |
 | 流开头扣住（上游协议 `openai.responses` 的流式回答） | 核心统一，插件不用做什么：扣住到回答开始（第一个 `response.` 开头、又不是 `created` / `in_progress` / `queued` / `metadata` 的事件；`keepalive` 等其他事件一起扣住）再转发，之前的 `error` / `response.failed` 按 HTTP 500 交给插件的 `ClassifyError` 和故障策略 | 只管 HTTP / WebSocket 轮次不扣（照旧在轮次里结束），流内错误事件同样记 WARN | `streamhead.go`，CONTRACTS §138 |
 | 请求体上限（网关设置 `max_request_body_mb`，默认 128 MB） | 核心统一，是唯一的请求大小上限，只管网关读客户端的请求；插件和清单都不能另设，核心与插件之间也不由它推出任何上限 | 一致 / 作为单条消息上限 | `bodyLimit`、`readBody`；CONTRACTS §111 |
 | 平台调用超时（网关设置 `platform_call_timeout_ms`） | 核心统一，只管不等待形式的 `ClassifyError` 和读断开策略；`Execute` 不计时 | 一致 / 每轮的 `Execute` 同样不计时 | `gateway/settings.go` `platformTimeout`；CONTRACTS §111.4 |
@@ -445,7 +453,7 @@ if !sticky.Enabled { ... }
 
 ## 7. 现有平台插件
 
-全部十二个平台插件都是 gRPC 代码插件，按插件协议 3 构建，清单 `hostCompat` 是 `>=0.2.0 <0.3.0`。除 bedrock 外每个账号平台条目都是 `answer: "passthrough"`。
+全部十二个平台插件都是 gRPC 代码插件，按插件协议 4 构建，清单 `hostCompat` 是 `>=0.3.0 <0.4.0`（CONTRACTS §156.4）。除 bedrock 外每个账号平台条目都是 `answer: "passthrough"`。
 
 | 插件 | 怎么构造请求 | 插件配合的部分 |
 |---|---|---|
@@ -454,7 +462,7 @@ if !sticky.Enabled { ... }
 | azure_openai（目录 `plugins/azure-openai`，市场） | `standard` 库，两个类型（v1 与按部署） | 同上；错误分类用 openai 预设的策略 |
 | vertex（市场） | 自己的 `BuildUpstream`；把核心交来的 `user-agent`、`x-goog-api-client` 作为默认头转发；`externalServices` 是 `googleapis.com`（全局与各区域的 Vertex AI 主机都在它下面；不取回） | `ClassifyError`；凭证续期 `BuildRefreshRequest` / `ParseRefreshResponse`（CONTRACTS §48），第一枚令牌靠保存后续期（§48.3 第 5 条）；服务账号断言用 `golang-jwt/jwt/v5` 签名，密钥文件由插件自己解析（§109.6） |
 | bedrock（市场；只声明 anthropic 平台的 messages；其他协议的客户端要管理员在账号的"额外开放协议"里勾选，由核心转换成 Messages 后走同一条路，11.5 节） | 自己的 `BuildUpstream`：把 Messages 请求装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider` 总是删除，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`，AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`（不看请求体的 `stream`，运营方参数覆盖加的 `stream:true` 不会把非流式请求变成流式）；清单声明 `answer: "plugin"`，自己的 `Answer` 把流式回答的 AWS event stream 解成 Anthropic SSE（2.5 节）；`externalServices` 是 `amazonaws.com`（各区域的运行时主机） | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
-| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL TLS 指纹、零错误回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`；只声明 `responses`，`suggestedProtocols` 建议开放 chat 与生图（`openai.chat`、`openai.images`、`openai.images_edit`），生图的对话模型写在 `conversionOptions`（11.5 节）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，由核心跨轮归属校验并默认拒绝），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
+| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL TLS 指纹、零错误回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`；只声明 `responses`，`suggestedProtocols` 建议开放 chat 与生图（`openai.chat`、`openai.images`，生图与改图同一个协议），生图的对话模型写在 `conversionOptions`（11.5 节）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，由核心跨轮归属校验并默认拒绝），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
 | grok-build（目录 `plugins/grok-build`，清单键 `grok_build`） | 自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-grok-cli` 注册本地 Unix socket 传输桥（纯 `rustls` HTTP/2、`cli-chat-proxy.grok.com` >=64 KiB JSON Zstd 压缩，以及每账号惰性过期的 `x-grok-conv-id` 对话槽位池与 `x-grok-session-id` 滑动轮换） | `ClassifyError`（403 区分账号封禁与内容安全/ZDR 拒绝，426 冷却换号，429 区分消费上限耗尽与 `Retry-After` 限流）、`ModelResolver`、凭证续期、OAuth PKCE / 设备码 / Web SSO 一次性转换与 `/billing/probe` 额度探针；`openai` 平台 `passHeaders: []`，按目标主机精确区分 `cli-chat-proxy.grok.com` 专属认证头与全端点 `x-grok-*` 头（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §144） |
 
 ## 8. 新插件自查
@@ -464,7 +472,7 @@ if !sticky.Enabled { ... }
 - 用量规则：流式规则把输出数映射在指名的终止事件上；非流式规则映射响应体。规则表达不了时声明 `usageSource: "plugin"` 并实现 `UsageExtractor`。
 - 账号类型只声明上游**原生**说的协议（平台条目的 `endpoints`）。其余协议的客户端默认不调度到它的账号：管理员在账号的"额外开放协议"（`extra_protocols`）里勾选后，由转换器接到声明协议上；也可以按模型用协议限定开启（CONTRACTS §110）。上游本身兼容多种协议的类型把这些平台都声明出来（sub2api 声明了 openai、anthropic、gemini）。
 - 每个账号平台条目都写 `answer`：上游回答逐字节就是声明协议时写 `passthrough`，否则写 `plugin` 并实现 `pluginsdk.Answerer`（11.2 节）。没写的清单按旧契约被拒。
-- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它只是建议，不作用于已有账号，经 API 创建账号而不带 `extra_protocols` 时一个都不开。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。Gemini 的两个生成端点是例外：只写其中一个（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`）时，另一个由核心的形式转换跟着服务，不需要也不能写进 `suggestedProtocols`（CONTRACTS §155）。生图协议经 Responses 的 `image_generation` 工具服务时，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`（codex 的写法）；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
+- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它只是建议，不作用于已有账号，经 API 创建账号而不带 `extra_protocols` 时一个都不开。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。一个协议的端点按端点声明：只写其中一部分（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`，只能生图的上游写 `"endpoints": ["images_generations"]`）时，类型只服务写了的端点；有 `formOf` 配对的（Gemini 的非流式与流式）由核心的形式转换跟着服务另一个（CONTRACTS §155、§156）。这个协议已是声明协议，不能再写进 `suggestedProtocols`。生图协议经 Responses 的 `image_generation` 工具服务时，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`（codex 的写法）；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
 - 上游同时说几家协议时用 `standard.Merge`，每个协议保留它官方的鉴权头和失败分类；有余额接口的写 `Type.Balance` 并在清单写 `balance`。
 - 主请求和辅助请求（`Fetch`）的主机：写死的写进清单 `externalServices`，运营方填的地址字段写进 `upstreamFields`（账号自己的上游地址不用另写；每个账号类型都要写这个键，没有就写 `[]`）；不设 `Host` 头。
 - 测试里调一致性套件；用 `standard` 写的插件另跑黄金样例；提供转换器的插件对每一侧跑 `irtest`（第 4 节）。打包前跑 `sub2api-plugin validate --dir <插件目录>`。
@@ -686,10 +694,9 @@ func (a *answer) stream(protocol string, up io.Reader, w pluginsdk.AnswerWriter)
 插件能做的只有两件事：
 
 ```json
-"suggestedProtocols": ["openai.chat", "openai.images", "openai.images_edit"],
+"suggestedProtocols": ["openai.chat", "openai.images"],
 "conversionOptions": {
-  "openai.images": { "model": "gpt-6-luna" },
-  "openai.images_edit": { "model": "gpt-6-luna" }
+  "openai.images": { "model": "gpt-6-luna" }
 }
 ```
 
@@ -936,7 +943,7 @@ out, ok := irconv.BuiltinOutbound("openai.responses")   // Build + NewReader
 irconv.Protocols()                                       // the built-in protocols
 ```
 
-内置协议是 `openai.chat`、`openai.responses`、`anthropic.messages`、`gemini.generate`、`gemini.stream_generate`。两类插件会用到它们：
+内置的对话协议是 `openai.chat`、`openai.responses`、`anthropic.messages`、`gemini.generate`（`irconv.Protocols()` 还列出计数、嵌入和生图协议）。`gemini.generate` 是否流式、`openai.images` 是生图还是改图由端点决定：两侧从 `irconv.Context.EndpointID` 读（入站侧是客户端端点，出站侧是上游端点）。两类插件会用到它们：
 
 - **方言转换器**：自己的协议和某个内置协议只差几个字段时，包一层内置的那一侧，改动差异的部分。
 - **在自己进程里改写声明协议的账号插件**（bedrock 的 Converse）：用声明协议的内置入站侧把请求解析成 IR，自己从 IR 写出上游的请求；回答读成 IR 事件后，用同一个入站侧的 writer 写回声明协议。这仍是黑盒账号插件（`answer: "plugin"`），对核心只暴露声明协议。
@@ -945,14 +952,16 @@ irconv.Protocols()                                       // the built-in protoco
 
 测试见第 4 节的 `irtest`。
 
-## 13. 从旧协议升级到插件协议 3
+## 13. 从旧协议升级到插件协议 3（再到 4）
+
+本节一到五是协议 2 → 3 的步骤（当时的版本号照写），协议 3 → 4 的步骤在最后的“六”。
 
 协议 3 的第一个核心版本是 0.2.0。按旧协议构建的包在上传、安装、加载时被同一条信息拒绝（`… was built for an older plugin protocol …; install a version built for core 0.2.0 or later`）；协议 3 的包也装不到旧核心上。没有兼容期，所以每个插件都要用新 SDK 重建并发新版本。
 
 **一、换 SDK，改清单**
 
 1. 把 `sdk` 依赖升到协议 3 的版本，重新编译。
-2. `hostCompat` 改成 `>=0.2.0 <0.3.0`，同时升插件自己的版本号（已发布版本的清单不能改；第一方插件统一升了一个次版本，如 codex 0.3.12 → 0.4.0）。
+2. `hostCompat` 改成当前插件协议的范围（现为协议 4 的 `>=0.3.0 <0.4.0`；协议 3 时是 `>=0.2.0 <0.3.0`），同时升插件自己的版本号（已发布版本的清单不能改；第一方插件统一升了一个次版本，如 codex 0.3.12 → 0.4.0）。
 3. 每个 `accountTypes[].platforms[]` 条目加 `answer`。原来回答由核心中继的写 `"answer": "passthrough"`，代码不用动。
 4. 删掉账号平台条目的 `adapted`、`adaptOptions`，换成账号类型上的 `suggestedProtocols` 和 `conversionOptions`（对应关系见 11.5 节）。
 
@@ -994,3 +1003,13 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --appr
 - 升级时核心把旧 `adapted` 开放的协议迁移成存量账号的 `extra_protocols`，存量账号的行为不变。
 - 新账号不同：经 API 创建而不带 `extra_protocols` 的账号一个额外协议都不开。批量创建 codex 这类账号的脚本要显式带上（例如 `"extra_protocols": ["openai.chat"]`），否则新账号不再服务 chat 客户端。控制台表单按 `suggestedProtocols` 预先勾选，不受影响。
 - 插件的发布说明里写明：这是不兼容旧核心的版本；有 `answer: "plugin"` 或转换器的，安装审查会出现高风险项，批准的人需要 `plugin:grant:high`。
+
+**六、从插件协议 3 升级到 4（核心 0.3.0 起，CONTRACTS §156）**
+
+协议 4 的包装不到协议 3 的核心上，协议 3 的包在协议 4 的核心上以同一条信息被拒（`… install a version built for core 0.3.0 or later`），全部插件要同版：
+
+1. `sdk` 依赖升到协议 4 的版本，重新编译；`hostCompat` 改成 `>=0.3.0 <0.4.0`，升插件版本号（第一方插件统一升了一个次版本，如 codex 0.4.0 → 0.5.0）。
+2. 清单里删掉协议 id `openai.images_edit`、`gemini.stream_generate`（`suggestedProtocols`、`conversionOptions`、钩子的 `match.protocols`、`converters[]` 等处），改用 `openai.images`、`gemini.generate`；旧 id 按未知协议报错。端点 id 不变，`platforms[].endpoints` 不用改。
+3. 按协议选路径的代码改为按 `meta.upstream_endpoint` 选（2.10 节）：同一协议的生图与改图、非流式与流式、v1 与 v1beta 都靠它区分。用 `standard` 库的在路径函数里读 `Request.Endpoint`；自己写 `BuildTestRequest` 的用 `pluginsdk.TestEndpoint` 取测试端点。审核类插件区分生图与改图时看客户端端点（`meta.endpoint`）。
+4. 一致性套件的用例没写 `upstream_endpoint` 时由套件按核心的规则补上；按端点分支的插件给每个端点各写一条用例。
+
