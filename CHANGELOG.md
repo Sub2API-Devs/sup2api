@@ -8,15 +8,46 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-#### 生图转 Gemini：OpenAI images / images edits → Gemini 出图模型（讨论串 #26 B4；CONVERT-MATRIX §9.12）
+#### 协议转换全覆盖（讨论串 #26；CONVERT-MATRIX §0.1，CONTRACTS §154）
+
+内置平台的 13 个协议之间，凡是有意义的转换都做了。覆盖矩阵、等级和“不做 / 不适用”的理由见 CONVERT-MATRIX §0.1。下面各条按块列出；都无迁移，核心可滚动。
+
+#### Responses WebSocket 经 HTTP 逐轮服务（讨论串 #26 B1；CONVERT-MATRIX §3.5，CONTRACTS §154.3）
+
+- 没有 WebSocket 上游的账号类型（包括声明了 `openai.responses_ws`、插件却没有 `platform.websocket.v1` 能力的类型）现在能服务 Responses WebSocket 客户端：账号开放 `openai.responses_ws` 后，每条 `response.create` 当成一次流式 HTTP 请求，回答的每个事件作为一条 WebSocket 消息发回。上游可以是 HTTP Responses（传输直通，不经 IR，托管工具和加密推理都不丢，good）、chat（good）、Anthropic、Gemini（fair）。
+- 会话的模式由第一轮决定：组内有可用的原生 WebSocket 账号时仍走原生，否则走 HTTP。
+- 连接内的历史由核心保存：`previous_response_id` 等于本连接上一轮的回答 id 时展开成输入前缀；对不上时回错误事件 400 `previous_response_not_found`，连接保持。展开后超过请求体上限时回 413 `request_too_large`。
+- 预热轮（`generate: false`）在本地应答，不发上游、不计费，它的 id 下一轮可以续接。
+- 上游流在终止事件之前断开时补一条错误事件 502 `upstream_error`；一轮未结束时再发消息回 409 `response_in_progress`（同原生会话）。
+- 每一轮和 HTTP 请求一样调度、换号、计费、写使用记录（每轮一条，`protocol = openai.responses_ws`）；先试上一轮的账号，不可用时可以换号，不必断开。
+- 帧成员 `type`、`generate` 在转换前去掉，`strict` 丢失策略下不会因此拒绝。
+- 清单检查：`suggestedProtocols` 可以写 `openai.responses_ws`；账号的 `extra_protocols` 可以勾选它。
+
+#### 计数互转：Anthropic ↔ Gemini count_tokens，失败时回退本地估算；vertex 0.2.1（讨论串 #26 B3；CONVERT-MATRIX §8、§9.13，CONTRACTS §154.4、§154.8）
+
+- 计数请求的顺序改成 **原生 → 转换计数 → 本地估算**：账号类型没有客户端的计数端点、但声明了另一个计数端点时，请求转换后发过去（fair），例如 Gemini `:countTokens` 由 Anthropic 账号的 `/v1/messages/count_tokens` 回答。
+- 转换计数失败时直接用本地估算作答，**不换号、不报错**：请求转换不了、损失被丢失策略拒绝、上游计数失败都算。使用记录写本地估算。
+- 计数协议仍不单独开放，跟随同族生成协议。声明了 `gemini.generate`、没声明 `gemini.count_tokens` 的类型（如 newapi）照常服务 Gemini 计数，不会 404。
+- 发往 Gemini 的计数请求一律包在 `generateContentRequest` 里并带 `model`；发往 Anthropic 的只带计数端点接受的成员。
+- **vertex 0.2.1**：Vertex AI 的 `:countTokens` 不收 `generateContentRequest` 外壳，插件对 `gemini.count_tokens` 解包成顶层的 `contents`、`systemInstruction`、`tools`、`generationConfig`；不带外壳的请求原样转发。`hostCompat` 不变。
+- 清单检查：插件可以在 `converters[]` 里提供计数协议的转换器；`suggestedProtocols` 仍不能写计数协议。
+
+#### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段；注册表按任务配对（讨论串 #26 A0；CONVERT-MATRIX §3.1、§3.3、§4，CONTRACTS §154.1、§154.2）
+
+- **插件契约（只加不改）**：IR 线格式升到 `1.1`，新增任务类型、嵌入选项与嵌入块、计数应答标记、生图选项、图片部件的角色、改写后的提示词。按旧 SDK（IR 1.0）构建的转换器插件照常工作：协商到 1.0 后看不到新字段，普通对话请求不产生新的损失。嵌入、计数请求不会交给 1.0 的插件出站侧（这个类型对这次请求不可用），不会被当成对话发出去。
+- **配对**：转换注册表按任务类型和能力配对：嵌入只配嵌入，计数只配计数，生图入站侧只配能出图的出站侧（目前是 Gemini）。插件转换器的任务按协议的 `domain` 推断。现有的对话转换行为不变。
+
+#### 生图转 Gemini：OpenAI images / images edits → Gemini 出图模型（讨论串 #26 B4；CONVERT-MATRIX §9.12，CONTRACTS §154.5）
 
 - 账号开放 `openai.images`、`openai.images_edit` 后，Gemini 账号可以接 `/v1/images/generations`、`/v1/images/edits`（JSON 请求体；multipart 仍回 400）。请求写成 `responseModalities: ["IMAGE"]`，`size` 按 Google 文档换成 `imageConfig` 的 `aspectRatio` 和 `imageSize`（2K、4K）。
 - `n` ≠ 1、`response_format: url` 回 400 `unsupported_conversion`，不请求上游。Gemini 没有对应设置的选项记 image 损失：`quality`、透明背景、非 png 格式、压缩率、`partial_images`、遮罩、`file_id` 图片、比例不在列表里的 `size`。`user`、`moderation`、`style` 记 other 损失。
 - 回答写成 OpenAI 生图格式；流式在结束时每张图发一个完成事件，生成是 `image_generation.completed`，编辑是 `image_edit.completed`。出图模型思考时的草图（`thought: true` 的图片）不再当成回答。
 - Responses 客户端请求 Gemini 出图模型时，图片写成标准的 `image_generation_call` 输出项；chat、Anthropic 客户端仍丢弃图片并记损失。
 - 生图协议只和能出图的上游配对（Gemini、以及原有的 Responses 生图工具），不会配到 chat、Anthropic；插件转换器的生图协议入站侧也一样。
+- **插件的限制**：清单还不能声明能力，插件转换器的出站侧不提供“出图”能力。所以插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧不会成为生图的目标；要支持得等清单 `converters[]` 能声明能力（CONTRACTS §154.2）。
+- 计费见下面“用量路径的筛选求和；Gemini 图片 token”一条。
 
-#### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（讨论串 #26 B2；CONVERT-MATRIX §9.11）
+#### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（讨论串 #26 B2；CONVERT-MATRIX §9.11，CONTRACTS §154.5）
 
 - 账号开放 `openai.embeddings` 后，Gemini 账号可以接 `/v1/embeddings`；开放 `gemini.embed`、`gemini.batch_embed` 后，OpenAI 账号可以接 `:embedContent`、`:batchEmbedContents`。
 - 发往 Gemini 的嵌入请求一律走 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。`dimensions` 与 `outputDimensionality` 互转。`encoding_format: base64` 由网关按客户端要求写回。向量按 float32 最短十进制写出。
@@ -26,10 +57,37 @@
 - 有损字段记为 `other` 损失，按转换设置处理：OpenAI 的 `user`，Gemini 的 `taskType`、`title`，批量里与第一条不同的 `taskType`。
 - 用量按上游协议读（OpenAI `usage.prompt_tokens`，Gemini `usageMetadata.promptTokenCount`）。上游没给时，OpenAI 客户端看到的 `prompt_tokens` 是 0。
 
-#### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段（讨论串 #26 A0；CONVERT-MATRIX §3）
+#### 用量路径的筛选求和；Gemini 图片 token 计价（讨论串 #26 C1；CONTRACTS §154.6）
 
-- **插件契约（只加不改）**：IR 线格式升到 `1.1`，新增任务类型、嵌入选项与嵌入块、计数应答标记、生图选项、图片部件的角色、改写后的提示词。按旧 SDK（IR 1.0）构建的转换器插件照常工作：协商到 1.0 后看不到新字段，普通对话请求不产生新的损失。
-- **内部**：转换注册表按任务类型和能力配对（嵌入只配嵌入，生图入站侧只配能出图的出站侧）。现有的协议转换行为不变；嵌入、计数、生图转换器在后续块加入。
+- 用量规则的路径多一种受控写法 `数组.#(键=="值")#.字段`：把数组里键等于值的元素的字段求和，可以作为 `+` 求和的一项。只支持这一种；配额事件和 `usageRequestFields` 不支持。
+- `gemini.json` 的用量规则加 `image_input_tokens`、`image_output_tokens`（`usageMetadata` 里 `modality` 为 `IMAGE` 的 token），覆盖 v1beta 与 v1 的四个生成端点。
+- **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，以及经转换到 Gemini 的生图请求，图片部分从此按图片 token 计价（价格表达式写了 `img` / `img_o` 时；没写的仍按文字价）。读的是 `usageMetadata.promptTokensDetails` / `candidatesTokensDetails` 里 `modality` 为 `IMAGE` 的部分。图片 token 是输入、输出 token 的子集，计价时从输入、输出里分出来按图片价算，不会重复计费。此前图片 token 读不到，全按普通输入、输出 token。
+- 已知口径：带缓存的 Gemini 图片输入，如果价格同时用到 `cr` 和 `img`，缓存命中的图片份额会被扣两次，目前不处理（CONTRACTS §154.6）。
+
+#### 控制台与接口：协议按类型分组（讨论串 #26 C1；CONTRACTS §154.9）
+
+- “协议与转换”页按类型（对话、生图、嵌入、计数、其他）排序和筛选，矩阵按客户端协议的类型分表；只有入站侧的协议，出站列显示“未提供转换器”。
+- 账号表单的“额外开放协议”和批量编辑：可勾选项有多种类型时按类型分小节。可勾选列表自动多出嵌入、生图、`openai.responses_ws` 等新协议。
+- 接口：`GET /protocols/matrix` 的格子加 `domain`、另返回 `domains`；`GET /account-types` 的 `selectable_protocols[]` 加 `domain`。
+
+#### 安全：next/web 的 vue-i18n 升到 11.4.25（GHSA-9qc3-h48f-7h96）
+
+- `next/web` 的 `vue-i18n` 与 `@intlify/*` 从 11.4.12 升到 11.4.25。旧版前端 `frontend/` 已单独升级（`95a6aa560`）。
+
+#### chat → responses 经 IR，手写转换器删除（讨论串 #26 P3b；CONTRACTS §83.2，CONVERT-MATRIX §9.9）
+
+- `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：
+  - 以前 400 的托管工具、未知调用或部件、音频部件，现在丢掉并记损失，由账号的丢失策略决定；丢完后对话为空时仍是 400。
+  - 历史按 normalize 规则整形：没回答的调用、找不到调用的结果、超长调用 id 不再被上游 400。
+  - 请求推理时另要 `summary: "auto"`，客户端能收到 `reasoning_content`。
+  - 上游回答 `failed` / `cancelled` 是上游错误；流被切断时以错误块结束，不再静默结束。
+- 对其他转换对也生效：
+  - 到 `openai.responses` 的请求在 `json_object` 时把系统提示留在 input（developer 角色），Gemini、Anthropic 客户端的 JSON 模式不再被上游 400。
+  - 对话中间的 system 消息写成 developer 角色。
+  - `moderation`、`prompt_cache_options`、`stream_options.include_obfuscation` 在 chat 与 responses 之间原样带。
+  - Responses 上游回 `cancelled` 等非完成状态时报上游错误，不再当成空回答。
+  - 丢掉不能转换的部分后对话为空的请求一律 400。
+  - 到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不合法的写成 `{}` 并记 tool 损失。
 
 #### 文本协议转换缺陷修复（讨论串 #26 t18；CONVERT-MATRIX §9，CONTRACTS §26.5、§83.2）
 
@@ -55,21 +113,6 @@
 - 网关：
   - 非流式回答读到一半断开时换号重试，都失败时给客户端 502，不再是 404 页面。
   - 应答形式跟客户端走：上游回了另一种形式（SSE / JSON）时收集或展开，用量照常读到。
-
-#### chat → responses 经 IR，手写转换器删除（讨论串 #26 P3b；CONTRACTS §83.2，CONVERT-MATRIX §9.9）
-
-- `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：
-  - 以前 400 的托管工具、未知调用或部件、音频部件，现在丢掉并记损失，由账号的丢失策略决定；丢完后对话为空时仍是 400。
-  - 历史按 normalize 规则整形：没回答的调用、找不到调用的结果、超长调用 id 不再被上游 400。
-  - 请求推理时另要 `summary: "auto"`，客户端能收到 `reasoning_content`。
-  - 上游回答 `failed` / `cancelled` 是上游错误；流被切断时以错误块结束，不再静默结束。
-- 对其他转换对也生效：
-  - 到 `openai.responses` 的请求在 `json_object` 时把系统提示留在 input（developer 角色），Gemini、Anthropic 客户端的 JSON 模式不再被上游 400。
-  - 对话中间的 system 消息写成 developer 角色。
-  - `moderation`、`prompt_cache_options`、`stream_options.include_obfuscation` 在 chat 与 responses 之间原样带。
-  - Responses 上游回 `cancelled` 等非完成状态时报上游错误，不再当成空回答。
-  - 丢掉不能转换的部分后对话为空的请求一律 400。
-  - 到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不合法的写成 `{}` 并记 tool 损失。
 
 #### 修复：插件转换器在请求阶段失败时的回答；Responses 被切断的项（讨论串 #25 t257；CONTRACTS §150.4、§150.2）
 

@@ -16,13 +16,14 @@ import (
 //
 // The protocol keeps its own API: marked as openai.responses it would make
 // no conversion to that protocol, and the account types declaring only the
-// HTTP Responses endpoint (codex, azure-openai) would have no target.
+// HTTP Responses endpoint (codex, grok-build, azure-openai) would have no
+// target.
 const ProtocolResponsesWS = "openai.responses_ws"
 
 // WSFrameMembers are the members of a response.create frame that belong to
 // the transport, not to the request: the bridge drops them before any
 // conversion, and so does the inbound side, so that a frame a strict loss
-// policy sees never loses them (CONVERT-MATRIX §3.3).
+// policy sees never loses them (CONVERT-MATRIX §3.5).
 var WSFrameMembers = []string{"type", "generate"}
 
 // StripWSFrame removes the frame members of a response.create message.

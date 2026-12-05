@@ -20,7 +20,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
-// The HTTP bridge of a Responses WebSocket session (CONVERT-MATRIX §3.3).
+// The HTTP bridge of a Responses WebSocket session (CONVERT-MATRIX §3.5).
 // A session whose first turn finds no account type with a WebSocket
 // upstream able to take it, but types serving the turn over HTTP, is
 // bridged: every response.create is one streaming request of the
