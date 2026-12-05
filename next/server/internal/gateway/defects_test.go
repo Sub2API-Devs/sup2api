@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/tidwall/gjson"
 )
 
 // Regression tests of the gateway defects of the survey of thread 26 (t2,
@@ -163,5 +165,50 @@ func TestDefectD25CutResponsesStreamForChat(t *testing.T) {
 	}
 	if rec := e.record(); rec.Success || rec.ErrorType != errTypeUpstream {
 		t.Fatalf("record success %v type %q", rec.Success, rec.ErrorType)
+	}
+}
+
+// D23: a Gemini upstream that tells its usage only in its last chunk gives
+// an Anthropic client a message_start with the local estimate of the
+// request (the count_tokens one) instead of 0. message_delta has the
+// upstream's usage, and the request is billed by it, never the estimate.
+func TestDefectD23MessageStartEstimate(t *testing.T) {
+	late := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"index":0}],"responseId":"r1"}`
+	e, _, _ := gemHeadEnv(t, []string{late, gemStop})
+	b := gemBody(true)
+	b["messages"] = []any{map[string]any{"role": "user", "content": strings.Repeat("count these words please ", 20)}}
+	r := e.messages(b)
+	if r.status != http.StatusOK {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	var start, final string
+	for _, line := range strings.Split(string(r.body), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		switch {
+		case !ok:
+		case strings.Contains(data, `"type":"message_start"`):
+			start = data
+		case strings.Contains(data, `"type":"message_delta"`):
+			final = data
+		}
+	}
+	raw, _ := json.Marshal(b)
+	in, _, _ := e.conv.Inbound("anthropic.messages")
+	req, _, err := in.Parse(t.Context(), convert.ParseInput{Body: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := estimateRequest(t.Context(), req)
+	if err != nil || want <= 10 {
+		t.Fatalf("estimate %d %v: the test needs one apart from the upstream's 10", want, err)
+	}
+	if got := gjson.Get(start, "message.usage.input_tokens").Int(); got != want {
+		t.Errorf("message_start input_tokens %d, want the estimate %d: %s", got, want, start)
+	}
+	if got := gjson.Get(final, "usage.input_tokens").Int(); got != 10 {
+		t.Errorf("message_delta input_tokens %d, want the upstream's 10: %s", got, final)
+	}
+	if rec := e.record(); !rec.Success || rec.Tokens.Input != 10 || rec.Tokens.Output != 2 {
+		t.Fatalf("billed %+v, want the upstream's usage (10 in, 2 out)", rec.Tokens)
 	}
 }
