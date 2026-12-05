@@ -4,7 +4,7 @@ import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { Account } from '@/api/types'
 import ModelTagSelect from '@/components/models/ModelTagSelect.vue'
 import { i18n } from '@/i18n'
-import { mountEditor } from './fixtures'
+import { images, mountEditor } from './fixtures'
 import ModelProtocolList from './ModelProtocolList.vue'
 
 // The platform list falls back to the built-in catalog.
@@ -39,6 +39,11 @@ describe('model protocol list', () => {
     expect(entries(w)[1].text()).toContain('其余模型')
     expect(entries(w)[1].findComponent(ModelTagSelect).exists()).toBe(false)
     expect(w.find('[data-testid="protocol-entry-add-rest"]').exists()).toBe(false)
+  })
+
+  it('lists every endpoint a chip opens as its tooltip', () => {
+    const { w } = mountEditor(editor => h(ModelProtocolList, { editor, options: [] }), { accountType: images, saved: { model_protocols: [{ models: ['a'], protocols: ['openai.images'] }] } })
+    expect(entries(w)[0].get('[data-protocol="openai.images"]').attributes('title')).toBe('POST /openai.images\nPOST /openai.images/edits')
   })
 
   it('toggles a protocol for every model of the card; cards ticked alike stay apart and are saved as one entry', async () => {

@@ -22,9 +22,14 @@ describe('protocol columns of an account type', () => {
     expect(c.own.map(x => [x.key, x.via])).toEqual([['openai.responses', 'native']])
     expect(c.cross.map(x => [x.key, x.via, x.grade, x.target])).toEqual([['openai.chat', 'converted', 'good', 'openai.responses'], ['anthropic.messages', 'converted', 'fair', 'openai.responses']])
     expect(c.cross[0].conversion).toMatchObject({ protocol: 'openai.chat', suggested: true, inbound: { provider: 'core' } })
-    // The endpoints only give a column its method and path; a type listing none still has its columns.
-    expect(c.own[0]).toMatchObject({ method: 'POST', path: '/openai.responses', platform: 'openai' })
-    expect(protocolColumns({ ...codex, endpoints: [] }).cross.map(x => [x.key, x.platform, x.path])).toEqual([['openai.chat', 'openai', ''], ['anthropic.messages', 'anthropic', '']])
+    // The endpoints only give a column the endpoints it opens; a type listing none still has its columns.
+    expect(c.own[0]).toMatchObject({ endpoints: ['POST /openai.responses'], platform: 'openai' })
+    expect(protocolColumns({ ...codex, endpoints: [] }).cross.map(x => [x.key, x.platform, x.endpoints])).toEqual([['openai.chat', 'openai', []], ['anthropic.messages', 'anthropic', []]])
+  })
+
+  it('keeps every endpoint of a protocol on its one column: ticking it opens them all', () => {
+    const images = type(['openai'], [ep('openai.images', true), { ...ep('openai.images', true), path: '/openai.images/edits' }])
+    expect(protocolColumns(images).own.map(c => [c.key, c.endpoints])).toEqual([['openai.images', ['POST /openai.images', 'POST /openai.images/edits']]])
   })
 
   it('finds the own column a conversion is sent upstream as', () => {
