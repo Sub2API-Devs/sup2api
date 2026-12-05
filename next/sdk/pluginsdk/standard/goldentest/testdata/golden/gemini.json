@@ -936,7 +936,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -946,7 +946,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"field-model\"}"
@@ -965,7 +966,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=absent stream=false inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=absent stream=false inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -974,7 +975,8 @@
           "credentials_json": "{\"api_key\":\"sk-golden-key-0123456789\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"field-model\"}"
@@ -993,7 +995,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=v1 stream=false inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=v1 stream=false inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1003,7 +1005,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com/v1\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"field-model\"}"
@@ -1022,7 +1025,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=v1beta stream=false inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=v1beta stream=false inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1032,7 +1035,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com/v1beta\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"field-model\"}"
@@ -1051,7 +1055,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=http port prefix v1 slash stream=false inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=http port prefix v1 slash stream=false inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1061,7 +1065,8 @@
           "settings_json": "{\"base_url\":\"http://upstream.example.com:8080/prefix/v1/\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"field-model\"}"
@@ -1080,7 +1085,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=forwarded model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=forwarded model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1090,7 +1095,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1115,7 +1121,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=forwarded+unlisted model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=forwarded+unlisted model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1125,7 +1131,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1154,7 +1161,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=padded model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=padded model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1164,7 +1171,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1189,7 +1197,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=blank model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=blank model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1199,7 +1207,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1223,7 +1232,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=mixed case model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=mixed case model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1233,7 +1242,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1256,7 +1266,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=anthropic-version model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=anthropic-version model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1266,7 +1276,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "client_headers": {
@@ -1288,7 +1299,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1298,7 +1309,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1318,7 +1330,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=absent stream=true inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=absent stream=true inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1327,7 +1339,8 @@
           "credentials_json": "{\"api_key\":\"sk-golden-key-0123456789\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1347,7 +1360,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=v1 stream=true inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=v1 stream=true inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1357,7 +1370,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com/v1\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1377,7 +1391,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=v1beta stream=true inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=v1beta stream=true inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1387,7 +1401,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com/v1beta\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1407,7 +1422,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=http port prefix v1 slash stream=true inbound=none model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=http port prefix v1 slash stream=true inbound=none model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1417,7 +1432,8 @@
           "settings_json": "{\"base_url\":\"http://upstream.example.com:8080/prefix/v1/\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1437,7 +1453,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=forwarded model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=forwarded model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1447,7 +1463,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1473,7 +1490,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=forwarded+unlisted model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=forwarded+unlisted model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1483,7 +1500,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1513,7 +1531,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=padded model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=padded model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1523,7 +1541,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1549,7 +1568,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=blank model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=blank model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1559,7 +1578,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1584,7 +1604,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=mixed case model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=mixed case model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1594,7 +1614,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1618,7 +1639,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=true inbound=anthropic-version model=meta+field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=true inbound=anthropic-version model=meta+field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1628,7 +1649,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model",
           "stream": true
         },
@@ -1651,7 +1673,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=meta",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=meta",
       "kind": "execute",
       "input": {
         "account": {
@@ -1661,7 +1683,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{}"
@@ -1680,7 +1703,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1690,7 +1713,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate"
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content"
         },
         "body": "{\"model\":\"field-model\"}"
       },
@@ -1700,7 +1724,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=none",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=none",
       "kind": "execute",
       "input": {
         "account": {
@@ -1710,7 +1734,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate"
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content"
         },
         "body": "{}"
       },
@@ -1720,7 +1745,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=models/ prefix",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=models/ prefix",
       "kind": "execute",
       "input": {
         "account": {
@@ -1730,7 +1755,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "models/golden-model"
         },
         "body": "{}"
@@ -1749,7 +1775,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=padded models/ prefix",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=padded models/ prefix",
       "kind": "execute",
       "input": {
         "account": {
@@ -1759,7 +1785,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "  models/golden-model  "
         },
         "body": "{}"
@@ -1778,7 +1805,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=field models/ prefix",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=field models/ prefix",
       "kind": "execute",
       "input": {
         "account": {
@@ -1788,7 +1815,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"models/field-model\"}"
@@ -1807,7 +1835,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=non-string field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=non-string field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1817,7 +1845,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":123}"
@@ -1836,7 +1865,7 @@
       }
     },
     {
-      "name": "build protocol=\"gemini.stream_generate\" account=base_url=custom stream=false inbound=none model=empty field",
+      "name": "build protocol=\"gemini.generate\" endpoint=\"stream_generate_content\" account=base_url=custom stream=false inbound=none model=empty field",
       "kind": "execute",
       "input": {
         "account": {
@@ -1846,7 +1875,8 @@
           "settings_json": "{\"base_url\":\"https://upstream.example.com\"}"
         },
         "meta": {
-          "protocol": "gemini.stream_generate",
+          "protocol": "gemini.generate",
+          "upstream_endpoint": "stream_generate_content",
           "model": "golden-model"
         },
         "body": "{\"model\":\"\"}"

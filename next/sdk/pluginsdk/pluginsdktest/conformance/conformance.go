@@ -82,13 +82,18 @@ const (
 // Case is one sample request of the plugin.
 type Case struct {
 	// Name names the case in failures and exceptions; default
-	// "<protocol> stream|non-stream" (" websocket" for a turn).
+	// "<protocol> stream|non-stream", "<protocol> <upstream endpoint>
+	// stream|non-stream" when Meta names the endpoint (" websocket" for a
+	// turn).
 	Name string
 	// Account is a sample account of the type, with credentials and
 	// settings JSON. The first case's account of each type is also the one
 	// rule 12 queries the balance of.
 	Account *pluginv1.Account
-	// Meta is the request meta: protocol, model, stream, endpoint ...
+	// Meta is the request meta: protocol, model, stream, endpoint ... Without
+	// an upstream_endpoint the suite names the one the core would: the
+	// first endpoint of the protocol the account type declares in the
+	// case's stream form.
 	Meta *pluginv1.RequestMeta
 	// Body is the request body as the host hands it over (upstream
 	// protocol, rewrites done); for a WebSocket turn the message.
@@ -199,6 +204,7 @@ func newSuite(p Plugin, cases []Case) (*suite, error) {
 		}
 		names[c.Name] = true
 		errs = append(errs, checkCase(&c), s.passHeaders(&c))
+		s.upstreamEndpoint(&c)
 		if s.answered(&c) && (c.Answer == nil || c.Answer.OK.Status/100 != 2 || len(c.Answer.OK.Chunks) == 0 || c.Answer.Error.Status < 300) {
 			errs = append(errs, fmt.Errorf("case %q: the plugin answers for its endpoint (manifest answer \"plugin\"): it needs Answer with OK, a 2xx upstream answer with its bytes, and Error, a non-2xx one", c.Name))
 		}
@@ -247,10 +253,11 @@ func checkCase(c *Case) error {
 }
 
 func defaultName(c *Case) string {
-	name := c.Meta.GetProtocol() + " non-stream"
-	if c.Meta.GetStream() {
-		name = c.Meta.GetProtocol() + " stream"
+	name := c.Meta.GetProtocol()
+	if e := c.Meta.GetUpstreamEndpoint(); e != "" {
+		name += " " + e
 	}
+	name += formName(c.Meta.GetStream())
 	if c.WebSocket {
 		name += " websocket"
 	}
@@ -295,6 +302,16 @@ func (s *suite) passHeaders(c *Case) error {
 		c.inbound[name] = "conformance-client-" + name
 	}
 	return nil
+}
+
+// upstreamEndpoint names the upstream endpoint of c as the core does, unless
+// the case names one (RequestMeta.upstream_endpoint, CONTRACTS §156).
+func (s *suite) upstreamEndpoint(c *Case) {
+	if c.Meta == nil || c.Meta.GetUpstreamEndpoint() != "" {
+		return
+	}
+	c.Meta = proto.Clone(c.Meta).(*pluginv1.RequestMeta)
+	c.Meta.UpstreamEndpoint = s.declared.upstreamEndpoint(c.Account.GetType(), c.Meta.GetProtocol(), c.Meta.GetStream())
 }
 
 // request is the ExecuteRequest of c as the host builds it.

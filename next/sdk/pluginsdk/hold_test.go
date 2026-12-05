@@ -89,7 +89,7 @@ func TestHoldKnowsTheBuiltinProtocols(t *testing.T) {
 			// type of that status.
 			sse("error", `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`),
 			429, `{"error":{"code":"rate_limit_exceeded","message":"busy","type":"rate_limit_error"}}`},
-		{"gemini.stream_generate",
+		{"gemini.generate",
 			data(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"modelVersion":"m"}`),
 			data(`{"error":{"code":429,"message":"busy","status":"RESOURCE_EXHAUSTED"}}`),
 			429, `{"error":{"code":429,"message":"busy","status":"RESOURCE_EXHAUSTED"}}`},
