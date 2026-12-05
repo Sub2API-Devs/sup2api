@@ -1,6 +1,8 @@
 package pluginsdk
 
 import (
+	"slices"
+
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -22,4 +24,16 @@ func RequestModel(in *pluginv1.ExecuteRequest) string {
 // into the body. A body's false does not undo meta.stream.
 func RequestStream(in *pluginv1.ExecuteRequest) bool {
 	return in.GetMeta().GetStream() || gjson.GetBytes(in.GetBody(), "stream").Type == gjson.True
+}
+
+// TestEndpoint is the platform endpoint the core names for protocol in an
+// account test, the one to build the request for (path and stream mode):
+// endpoints[i] of protocols[i] (CONTRACTS §156); "" when the core does not
+// list protocol.
+func TestEndpoint(in *pluginv1.BuildTestRequestRequest, protocol string) string {
+	i := slices.Index(in.GetProtocols(), protocol)
+	if i < 0 || i >= len(in.GetEndpoints()) {
+		return ""
+	}
+	return in.GetEndpoints()[i]
 }

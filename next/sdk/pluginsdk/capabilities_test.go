@@ -62,8 +62,8 @@ func TestDeclaredPromisesAreReported(t *testing.T) {
 		t.Fatalf("reported %v, want %v", rt.capabilities, all)
 	}
 	info, _ := rt.GetInfo(t.Context(), nil)
-	if info.GetProtocolVersion() != 3 || protocol.Handshake.ProtocolVersion != 3 {
-		t.Fatalf("plugin protocol %d, handshake %d, want 3", info.GetProtocolVersion(), protocol.Handshake.ProtocolVersion)
+	if info.GetProtocolVersion() != 4 || protocol.Handshake.ProtocolVersion != 4 {
+		t.Fatalf("plugin protocol %d, handshake %d, want 4", info.GetProtocolVersion(), protocol.Handshake.ProtocolVersion)
 	}
 	// Undeclared, an implemented capability is not reported.
 	rt, err = newRuntime(monitorTestPlatform{}, options{manifestRaw: manifestWith(manifest.CapPlatformAdapter)}, nil)
