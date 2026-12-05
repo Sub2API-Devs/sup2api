@@ -18,12 +18,18 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
 )
 
-// actions are the model methods of the upstream protocols. Streams are asked
-// for as server-sent events, the only stream format the core relays.
-var actions = map[string]string{
-	ProtocolGenerate:       "generateContent",
-	ProtocolStreamGenerate: "streamGenerateContent?alt=sse",
-	ProtocolCountTokens:    "countTokens",
+// action is the model method of protocol on the upstream endpoint: that of
+// the gemini endpoint (generateContent, or streamGenerateContent as
+// server-sent events, gemini.GenerateMethod), or countTokens; ok is false
+// for a protocol the plugin does not speak.
+func action(protocol, endpoint string) (method string, ok bool) {
+	switch protocol {
+	case ProtocolGenerate:
+		return gemini.GenerateMethod(endpoint), true
+	case ProtocolCountTokens:
+		return "countTokens", true
+	}
+	return "", false
 }
 
 const (
@@ -52,11 +58,12 @@ func (p *Plugin) apiBase(t target) string {
 	return "https://" + t.Location + "-" + APIHost
 }
 
-// apiVersion is the Vertex AI version a request goes on (CONTRACTS §134.2):
-// a Gemini client's /v1beta call goes to v1beta1, Vertex's beta; everything
-// else (a /v1 call, a converted request, the account test) to v1.
-func apiVersion(meta *pluginv1.RequestMeta) string {
-	if v, ok := gemini.ClientVersion(meta); ok && v == gemini.VersionV1Beta {
+// apiVersion is the Vertex AI version of the upstream endpoint (CONTRACTS
+// §134.2, §156): a Gemini v1beta endpoint goes to v1beta1, Vertex's beta; a
+// v1 endpoint, and a call without one (an account test naming no protocol),
+// to v1.
+func apiVersion(endpoint string) string {
+	if endpoint != "" && gemini.EndpointVersion(endpoint) == gemini.VersionV1Beta {
 		return versionBeta
 	}
 	return versionStable
@@ -182,12 +189,12 @@ func countTokensBody(body []byte) []byte {
 // core hands over (the gemini platform's passHeaders, already filtered) are
 // defaults the operator may override.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	protocol := in.GetMeta().GetProtocol()
-	action, ok := actions[protocol]
+	protocol, endpoint := in.GetMeta().GetProtocol(), in.GetMeta().GetUpstreamEndpoint()
+	method, ok := action(protocol, endpoint)
 	if !ok {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
 	}
-	req, err := p.request(in.GetAccount(), apiVersion(in.GetMeta()), in.GetMeta().GetModel(), action)
+	req, err := p.request(in.GetAccount(), apiVersion(endpoint), in.GetMeta().GetModel(), method)
 	if err != nil {
 		return nil, err
 	}
@@ -205,13 +212,15 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 }
 
 // BuildTestRequest implements pluginsdk.Platform: the smallest
-// generateContent call. Its usage is read with the gemini.generate rules.
+// gemini.generate call on the endpoint the core names for it (streamed on a
+// stream endpoint). Its usage is read with the gemini.generate rules.
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	model := strings.TrimSpace(in.GetModel())
 	if model == "" {
 		model = DefaultTestModel
 	}
-	req, err := p.request(in.GetAccount(), versionStable, model, actions[ProtocolGenerate])
+	endpoint := pluginsdk.TestEndpoint(in, ProtocolGenerate)
+	req, err := p.request(in.GetAccount(), apiVersion(endpoint), model, gemini.GenerateMethod(endpoint))
 	if err != nil {
 		return nil, err
 	}

@@ -21,8 +21,8 @@ func renderPieces(pieces []piece) []string {
 // scopeCases are a request of every protocol the extractor reads, holding
 // each kind of content it has, with the pieces each scope keeps.
 var scopeCases = []struct {
-	protocol, body    string
-	input, tools, all []string
+	protocol, endpoint, body string
+	input, tools, all        []string
 }{
 	{protocol: "anthropic.messages", body: `{"system":"SYS","tools":[{"name":"t","description":"TOOLDEF"}],"messages":[
 		{"role":"user","content":[{"type":"text","text":"U1"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},
@@ -62,7 +62,7 @@ var scopeCases = []struct {
 		input: []string{"system:SYS", "user:U1", "user:image", "document:DOC"},
 		tools: []string{"system:SYS", "user:U1", "user:image", "document:DOC", "tool:RES"},
 		all:   []string{"system:SYS", "user:U1", "user:image", "document:DOC", "assistant:A1", "assistant:USE", "tool:RES", "tools:t TOOLDEF"}},
-	{protocol: "gemini.stream_generate", body: `{"system_instruction":"SYS","contents":[{"parts":[{"text":"U1"}]},
+	{protocol: "gemini.generate", body: `{"system_instruction":"SYS","contents":[{"parts":[{"text":"U1"}]},
 		{"role":"model","parts":[{"executableCode":{"code":"CODE"}}]},{"role":"user","parts":[{"codeExecutionResult":{"output":"OUT"}}]}]}`,
 		input: []string{"system:SYS", "user:U1"},
 		tools: []string{"system:SYS", "user:U1", "tool:OUT"},
@@ -70,7 +70,7 @@ var scopeCases = []struct {
 	{protocol: "openai.images", body: `{"model":"gpt-image-2","prompt":"P","size":"1024x1024"}`,
 		input: []string{"user:P"}, tools: []string{"user:P"}, all: []string{"user:P"}},
 	// A JSON edit: an image by data URL or URL is read, a file_id is not.
-	{protocol: "openai.images_edit", body: `{"model":"gpt-image-2","prompt":"P","images":[{"image_url":"data:image/png;base64,AAAA"},
+	{protocol: "openai.images", endpoint: "/v1/images/edits", body: `{"model":"gpt-image-2","prompt":"P","images":[{"image_url":"data:image/png;base64,AAAA"},
 		{"image_url":"https://x/y.png"},{"file_id":"file-1"}],"mask":{"image_url":"data:image/png;base64,MASK"}}`,
 		input: []string{"user:P", "user:image", "user:image"},
 		tools: []string{"user:P", "user:image", "user:image"},
@@ -85,7 +85,7 @@ var scopeCases = []struct {
 func TestScopeFilterMatrix(t *testing.T) {
 	for _, tc := range scopeCases {
 		for scope, want := range map[string][]string{ScopeInput: tc.input, ScopeTools: tc.tools, ScopeAll: tc.all} {
-			pieces, ok := extractPieces(tc.protocol, hookFields(tc.body))
+			pieces, ok := extractPieces(tc.protocol, tc.endpoint, hookFields(tc.body))
 			if !ok {
 				t.Fatalf("%s not moderated", tc.protocol)
 			}

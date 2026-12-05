@@ -35,7 +35,7 @@ var endpoints = map[string][]string{
 // of its own accounts, which the plugin needs to build their requests.
 func TestManifest(t *testing.T) {
 	m := load(t)
-	if m.Key != "azure_openai" || m.Version != "0.2.0" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.HostCompat != ">=0.2.0 <0.3.0" {
+	if m.Key != "azure_openai" || m.Version != "0.3.0" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.HostCompat != ">=0.3.0 <0.4.0" {
 		t.Fatalf("identity = %s %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime, m.HostCompat)
 	}
 	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries != "runtimes/{os}-{arch}/plugin" {

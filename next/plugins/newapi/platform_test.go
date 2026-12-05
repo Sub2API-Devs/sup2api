@@ -48,12 +48,57 @@ func TestGolden(t *testing.T) {
 	for plugin, protocols := range map[string][]string{
 		"openai":    {openai.ProtocolChat, openai.ProtocolResponses, openai.ProtocolResponsesWS, openai.ProtocolEmbeddings},
 		"anthropic": {anthropic.ProtocolMessages, anthropic.ProtocolCountTokens},
-		"gemini":    {gemini.ProtocolGenerate, gemini.ProtocolStreamGenerate},
+		"gemini":    {gemini.ProtocolGenerate},
 	} {
 		t.Run(plugin, func(t *testing.T) {
 			standardtest.Run(t, plugin, "manifest.json", platform, goldentest.Select(goldentest.Forwarded(newapi.TypeAPIKey, protocols...)), goldentest.Select(keepsV1beta))
 		})
 	}
+}
+
+// requestCase is a request on an upstream endpoint and what the site gets.
+type requestCase struct {
+	protocol, endpoint, model, body string
+	stream                          bool
+	url, sent                       string
+	headers, defaults               map[string]string
+}
+
+var (
+	bearer   = map[string]string{"authorization": "Bearer " + apiKey}
+	jsonType = map[string]string{"content-type": "application/json"}
+)
+
+// requestCases are the requests TestRequest pins.
+var requestCases = []requestCase{
+	{openai.ProtocolChat, "chat_completions", "gpt-4o-mini", `{"model":"gpt-4o-mini","messages":[]}`, false,
+		"/v1/chat/completions", "", bearer, jsonType},
+	{openai.ProtocolChat, "chat_completions", "gpt-4o-mini", `{"model":"gpt-4o-mini","messages":[],"stream":true}`, true,
+		"/v1/chat/completions", `{"model":"gpt-4o-mini","messages":[],"stream":true,"stream_options":{"include_usage":true}}`, bearer, jsonType},
+	{openai.ProtocolResponses, "responses", "gpt-4o-mini", `{"model":"gpt-4o-mini","input":"hi","stream":true}`, true,
+		"/v1/responses", "", bearer, jsonType},
+	{openai.ProtocolEmbeddings, "embeddings", "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false,
+		"/v1/embeddings", "", bearer, jsonType},
+	{openai.ProtocolImages, openai.EndpointImagesGenerations, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a cat","stream":true}`, true,
+		"/v1/images/generations", "", bearer, jsonType},
+	{openai.ProtocolImages, openai.EndpointImagesEdits, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a hat","images":[{"image_url":"https://example.com/c.png"}]}`, false,
+		"/v1/images/edits", "", bearer, jsonType},
+	{anthropic.ProtocolMessages, "messages", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[]}`, false,
+		"/v1/messages", "", map[string]string{"x-api-key": apiKey},
+		map[string]string{"anthropic-version": anthropic.DefaultAPIVersion, "content-type": "application/json"}},
+	{anthropic.ProtocolCountTokens, "count_tokens", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","messages":[]}`, false,
+		"/v1/messages/count_tokens", "", map[string]string{"x-api-key": apiKey},
+		map[string]string{"anthropic-version": anthropic.DefaultAPIVersion, "content-type": "application/json"}},
+	{gemini.ProtocolGenerate, "generate_content", "gemini-2.5-flash", `{"contents":[]}`, false,
+		"/v1beta/models/gemini-2.5-flash:generateContent", "", map[string]string{"x-goog-api-key": apiKey}, jsonType},
+	{gemini.ProtocolGenerate, "stream_generate_content", "gemini-2.5-flash", `{"contents":[]}`, true,
+		"/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "", map[string]string{"x-goog-api-key": apiKey}, jsonType},
+	{gemini.ProtocolEmbed, "embed_content", "gemini-embedding-001", `{"content":{"parts":[{"text":"hi"}]}}`, false,
+		"/v1beta/models/gemini-embedding-001:embedContent", "", map[string]string{"x-goog-api-key": apiKey}, jsonType},
+	{gemini.ProtocolBatchEmbed, "batch_embed_contents", "gemini-embedding-001", `{"requests":[{"content":{"parts":[{"text":"hi"}]}}]}`, false,
+		"/v1beta/models/gemini-embedding-001:batchEmbedContents", "", map[string]string{"x-goog-api-key": apiKey}, jsonType},
+	{typesafe.ProtocolSystemOne, "systemone", "jev-latest", `{"model":"jev-latest","state":"hi","questions":{}}`, false,
+		"/v1/systemone", "", bearer, jsonType},
 }
 
 // TestRequest pins each protocol's request on the site: the official
@@ -63,50 +108,14 @@ func TestGolden(t *testing.T) {
 // neither is doubled, a site under a /v1 of its own is reached at
 // .../v1/v1, and an escaped "/" goes out as it was written.
 func TestRequest(t *testing.T) {
-	bearer := map[string]string{"authorization": "Bearer " + apiKey}
-	json := map[string]string{"content-type": "application/json"}
-	for _, c := range []struct {
-		protocol, model, body string
-		stream                bool
-		url, sent             string
-		headers, defaults     map[string]string
-	}{
-		{openai.ProtocolChat, "gpt-4o-mini", `{"model":"gpt-4o-mini","messages":[]}`, false,
-			"/v1/chat/completions", "", bearer, json},
-		{openai.ProtocolChat, "gpt-4o-mini", `{"model":"gpt-4o-mini","messages":[],"stream":true}`, true,
-			"/v1/chat/completions", `{"model":"gpt-4o-mini","messages":[],"stream":true,"stream_options":{"include_usage":true}}`, bearer, json},
-		{openai.ProtocolResponses, "gpt-4o-mini", `{"model":"gpt-4o-mini","input":"hi","stream":true}`, true,
-			"/v1/responses", "", bearer, json},
-		{openai.ProtocolEmbeddings, "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false,
-			"/v1/embeddings", "", bearer, json},
-		{openai.ProtocolImages, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a cat","stream":true}`, true,
-			"/v1/images/generations", "", bearer, json},
-		{openai.ProtocolImagesEdit, "gpt-image-1.5", `{"model":"gpt-image-1.5","prompt":"a hat","images":[{"image_url":"https://example.com/c.png"}]}`, false,
-			"/v1/images/edits", "", bearer, json},
-		{anthropic.ProtocolMessages, "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[]}`, false,
-			"/v1/messages", "", map[string]string{"x-api-key": apiKey},
-			map[string]string{"anthropic-version": anthropic.DefaultAPIVersion, "content-type": "application/json"}},
-		{anthropic.ProtocolCountTokens, "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","messages":[]}`, false,
-			"/v1/messages/count_tokens", "", map[string]string{"x-api-key": apiKey},
-			map[string]string{"anthropic-version": anthropic.DefaultAPIVersion, "content-type": "application/json"}},
-		{gemini.ProtocolGenerate, "gemini-2.5-flash", `{"contents":[]}`, false,
-			"/v1beta/models/gemini-2.5-flash:generateContent", "", map[string]string{"x-goog-api-key": apiKey}, json},
-		{gemini.ProtocolStreamGenerate, "gemini-2.5-flash", `{"contents":[]}`, true,
-			"/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "", map[string]string{"x-goog-api-key": apiKey}, json},
-		{gemini.ProtocolEmbed, "gemini-embedding-001", `{"content":{"parts":[{"text":"hi"}]}}`, false,
-			"/v1beta/models/gemini-embedding-001:embedContent", "", map[string]string{"x-goog-api-key": apiKey}, json},
-		{gemini.ProtocolBatchEmbed, "gemini-embedding-001", `{"requests":[{"content":{"parts":[{"text":"hi"}]}}]}`, false,
-			"/v1beta/models/gemini-embedding-001:batchEmbedContents", "", map[string]string{"x-goog-api-key": apiKey}, json},
-		{typesafe.ProtocolSystemOne, "jev-latest", `{"model":"jev-latest","state":"hi","questions":{}}`, false,
-			"/v1/systemone", "", bearer, json},
-	} {
+	for _, c := range requestCases {
 		for base, root := range map[string]string{
 			site: site, site + "/": site, site + "/v1": site, site + "/v1beta": site,
 			site + "/v1/v1": site + "/v1", site + "/v1beta/v1beta": site + "/v1beta", site + "/p/a%2Fb": site + "/p/a%2Fb",
 		} {
 			out, err := platform.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 				Account: account(`{"base_url":"` + base + `"}`),
-				Meta:    &pluginv1.RequestMeta{Protocol: c.protocol, Model: c.model, Stream: c.stream},
+				Meta:    &pluginv1.RequestMeta{Protocol: c.protocol, UpstreamEndpoint: c.endpoint, Model: c.model, Stream: c.stream},
 				Body:    []byte(c.body),
 			})
 			sent := c.sent
@@ -115,7 +124,7 @@ func TestRequest(t *testing.T) {
 			}
 			if err != nil || out.Method != "POST" || out.Url != root+c.url || string(out.Body) != sent ||
 				!reflect.DeepEqual(out.Headers, c.headers) || !reflect.DeepEqual(out.DefaultHeaders, c.defaults) {
-				t.Errorf("%s on %s: %v %s %s %s headers %v default %v", c.protocol, base, err, out.GetMethod(), out.GetUrl(), out.GetBody(), out.GetHeaders(), out.GetDefaultHeaders())
+				t.Errorf("%s on %s: %v %s %s %s headers %v default %v", c.endpoint, base, err, out.GetMethod(), out.GetUrl(), out.GetBody(), out.GetHeaders(), out.GetDefaultHeaders())
 			}
 		}
 	}
