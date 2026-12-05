@@ -29,9 +29,10 @@ describe('protocol binding in the mock', () => {
       ['openai.responses', 'native'],
       ['openai.embeddings', 'native'],
       ['openai.images', 'native'],
-      ['openai.images_edit', 'native'],
       ['openai.responses_ws', 'native']
     ])
+    // Generations and edits are ticked together, each id still saved.
+    expect(openai.own.find(c => c.key === 'openai.images')!.ids).toEqual(['openai.images', 'openai.images_edit'])
     expect(openai.cross.map(c => [c.ids, c.grade])).toEqual([
       [['anthropic.messages'], 'fair'],
       [['gemini.generate', 'gemini.stream_generate'], 'fair'],

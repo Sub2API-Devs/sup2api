@@ -23,7 +23,7 @@ const props = defineProps<{
   nested?: boolean
 }>()
 /** Native protocols and capabilities serve every model the upstream takes; the models are chosen only for a conversion or a limit already saved. */
-const { t } = useI18n()
+const { t, te } = useI18n()
 const labels = useProtocolLabels()
 const open = ref(false)
 
@@ -35,6 +35,8 @@ const summary = computed(() => (current.value === 'some' ? t('accounts.protocols
 const scopes = computed(() => (['all', 'some'] as Scope[]).map(value => ({ value, label: t(`accounts.protocols.scope.${value}`) })))
 const capability = computed(() => !!props.scope.targetOf(c.value) && !props.nested && c.value.via !== 'native')
 const pickable = computed(() => on.value && ((c.value.via !== 'native' && !capability.value) || current.value === 'some'))
+/** What a row ticking several protocols covers ("generation + edits"), when the console names it. */
+const mergedNote = computed(() => { const k = `accounts.protocols.scope.merged.${c.value.key.replace('.', '_')}`; return c.value.ids.length > 1 && te(k) ? t(k) : '' })
 const thirdParty = computed(() => !!(c.value.conversion?.inbound.third_party || c.value.conversion?.outbound.third_party))
 const toggle = (m: string, pick: boolean) => props.scope.setModels(c.value, pick ? [...served.value, m] : served.value.filter(x => x !== m))
 function tick(pick: boolean) {
@@ -47,6 +49,7 @@ function tick(pick: boolean) {
   <li class="py-2" :class="nested ? 'pl-11 pr-4' : 'px-4'" :data-protocol="c.key">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(c)" class="min-w-[12rem]" :class="[nested ? '' : 'font-semibold', on ? '' : 'text-fg-muted']" @update:model-value="tick" />
+      <span v-if="mergedNote" class="text-xs text-fg-muted">{{ mergedNote }}</span>
       <span v-if="c.via === 'native'" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.passthrough') }}</span>
       <span v-else-if="capability" class="text-xs text-fg-subtle">{{ t('accounts.protocols.scope.served', { target: labels.targetName(c) }) }}</span>
       <template v-else>
