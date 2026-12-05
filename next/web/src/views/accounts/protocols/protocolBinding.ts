@@ -37,8 +37,6 @@ export interface ProtocolColumn {
   target?: string
   /** A converted one as the server lists it: who converts, what is lost, whether the plugin suggests it. */
   conversion?: SelectableProtocol
-  /** What the protocol carries (chat, images, …), as the server gives it. */
-  domain?: string
 }
 
 /** The protocols of an account type: those it declares, and those it serves through a conversion. */
@@ -73,16 +71,18 @@ function merged(columns: ProtocolColumn[]): ProtocolColumn[] {
 export function protocolColumns(at: TypeProtocols): ProtocolColumns {
   const seen = new Set<string>()
   const fresh = (protocol: string) => !!protocol && !(protocol in COUNT_TOKENS_FAMILY) && !seen.has(protocol) && !!seen.add(protocol)
-  const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion' | 'domain'>): ProtocolColumn => {
+  const column = (protocol: string, platform: string, rest: Pick<ProtocolColumn, 'via' | 'grade' | 'target' | 'conversion'>): ProtocolColumn => {
     const e = at?.endpoints?.find(x => x.protocol === protocol)
     return { key: protocol, ids: [protocol], platform: e?.platform ?? platform, method: e?.method ?? '', path: e?.path ?? '', ...rest }
   }
-  const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native', domain: d.domain }))
-  const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s, domain: s.domain }))
+  const own = (at?.declared_protocols ?? []).filter(d => fresh(d.protocol)).map(d => column(d.protocol, d.protocol.split('.')[0], { via: 'native', grade: 'native' }))
+  const cross = (at?.selectable_protocols ?? []).filter(s => fresh(s.protocol)).map(s => column(s.protocol, s.family, { via: 'converted', grade: s.grade, target: s.target_protocol, conversion: s }))
   return { own: merged(own), cross: merged(cross) }
 }
 
 export const allColumns = (c: ProtocolColumns) => [...c.own, ...c.cross]
+/** The own column a converted one is sent upstream as (its exit in the flow): the one holding its target; none when no own column does. */
+export const exitOf = (c: ProtocolColumns, converted: ProtocolColumn) => c.own.find(x => !!converted.target && x.ids.includes(converted.target))
 const idsOf = (columns: ProtocolColumn[]) => columns.flatMap(c => c.ids)
 
 /** Whether two account types offer the same protocols, own and converted. */
@@ -139,15 +139,6 @@ export function staleExtras(extra: readonly string[], c: ProtocolColumns): strin
   return extra.filter(id => !cross.includes(id))
 }
 
-/**
- * What the model rules leave of the extra protocols, which only reach a
- * model without a rule: 'all' when the other models have a rule (no model is
- * left without one), else the number of models with a rule.
- */
-export function extraOverride(rules: ModelRules): 'all' | number {
-  return REST in rules ? 'all' : Object.keys(rules).length
-}
-
 // ---------------------------------------------------------------- rules: model -> protocols
 
 /** The protocols of each model with a rule (REST for the other models); a model without an entry is served by default. */
@@ -189,31 +180,9 @@ export function modelProtocolRules(rules: ModelRules, c: ProtocolColumns): Model
   return out
 }
 
-/** Rows of the matrix: the account's models, then the models that only have a rule (REST excluded: it is the fixed last row). */
-export function matrixModels(models: readonly string[], rules: ModelRules): string[] {
-  return [...new Set([...models, ...Object.keys(rules).filter(m => m !== REST)])]
-}
-
-/**
- * The protocols a model is served on, as the server judges it (CONTRACTS
- * §110.3): those of its own rule, else of the rule of the other models, else
- * the default.
- */
-export const protocolsOf = (rules: ModelRules, model: string, defaults: readonly string[]): readonly string[] => rules[model] ?? rules[REST] ?? defaults
-
-/** The rules with a cell switched; a row without a rule first takes the protocols it is served on. */
-export function toggleCell(rules: ModelRules, model: string, c: ProtocolColumn, defaults: readonly string[]): ModelRules {
-  return { ...rules, [model]: toggleColumn(protocolsOf(rules, model, defaults), c) }
-}
-
 /** The rules without these models (back to the default). */
 export function withoutModels(rules: ModelRules, models: readonly string[]): ModelRules {
   return Object.fromEntries(Object.entries(rules).filter(([m]) => !models.includes(m)))
-}
-
-/** The rules with these models set to the protocols. */
-export function withModels(rules: ModelRules, models: readonly string[], protocols: readonly string[]): ModelRules {
-  return { ...rules, ...Object.fromEntries(models.map(m => [m, [...protocols]])) }
 }
 
 // ---------------------------------------------------------------- cards of the list view

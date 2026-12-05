@@ -293,7 +293,7 @@ export function declaredProtocols(supports: string[], subset?: string[]): Declar
     .filter((p) => supports.includes(p.id))
     .flatMap((p) => p.endpoints)
     .filter((e) => !subset || subset.includes(e.protocol))
-    .map((e) => ({ protocol: e.protocol, endpoint_id: endpointId(e.path), answer: 'passthrough', domain: domainOf(e.protocol) }))
+    .map((e) => ({ protocol: e.protocol, endpoint_id: endpointId(e.path), answer: 'passthrough' }))
 }
 
 /** suggested_protocols: the converting protocols of the type's platforms it does not declare. */

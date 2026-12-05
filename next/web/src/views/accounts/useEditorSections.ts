@@ -38,7 +38,7 @@ export interface EditorSectionsDeps {
 /** Summary parts of the shown controls (falsy parts dropped). */
 const shownParts = (controls: ControlViews, parts: Array<[CommonControlName, string | number | false]>) => parts.filter(([n, v]) => v && controls[n].visible).map(([, v]) => v)
 
-/** "Declared 1/1 · 3 extra · 2 models limited · 2 models · 1 mapping". */
+/** E.g. "Exits 1/1 · 3 converted · 2 model(s) limited · 2 models · 1 mappings"; the protocol parts only for a known type. */
 function modelsSummary(t: T, d: EditorSectionsDeps): string {
   const { open, total, extra, limited } = d.protocols.summary.value
   const mappings = Object.keys(d.models.mapping.value).length

@@ -11,7 +11,7 @@ vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('
 enableAutoUnmount(afterEach)
 
 const render = (accountType: AccountType, saved: Saved = { protocols: null, extra_protocols: [] }, errors: Record<string, string> = {}) =>
-  mountEditor(editor => h(ProtocolsCard, { editor, models: ['gpt-a'], errors }), { accountType, saved })
+  mountEditor(editor => h(ProtocolsCard, { editor, errors }), { accountType, saved, models: ['gpt-a'] })
 const toJSON = async (w: VueWrapper) => {
   await w.get('[data-testid="protocols-view"]').findAll('input[type="radio"]')[1].setValue()
   return w.get('[data-testid="protocols-json"]')
@@ -29,6 +29,21 @@ describe('the protocol card', () => {
     expect(w.findAll('[data-testid="protocol-flow"]').map(f => f.attributes('data-exit'))).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings'])
     expect(w.get('[data-testid="protocol-flow-head"]').text()).toBe('入口 · 客户端调用通用协议出口 · 发往上游')
     expect(w.find('[data-testid="protocol-orphans"]').exists()).toBe(false)
+  })
+
+  it('says a new account ticked what the plugin suggests, and puts changed ticks back to the suggestion', async () => {
+    const { w, editor } = render(codex, null)
+    expect(w.get('[data-testid="protocols-prefilled"]').text()).toBe('已按插件建议预先勾选 1 项，可以修改')
+    expect(w.find('[data-testid="protocols-reset-suggested"]').exists()).toBe(false)
+    await w.get('[data-protocol="openai.chat"] input').setValue(false)
+    await w.get('[data-protocol="anthropic.messages"] input').setValue(true)
+    await w.get('[data-testid="protocols-reset-suggested"]').trigger('click')
+    expect(editor.binding().extra_protocols).toEqual(['openai.chat'])
+    expect(w.find('[data-testid="protocols-reset-suggested"]').exists()).toBe(false)
+    // A saved account was given nothing: no hint; ticks unlike the suggestion can still go back to it.
+    const saved = render(codex)
+    expect(saved.w.find('[data-testid="protocols-prefilled"]').exists()).toBe(false)
+    expect(saved.w.find('[data-testid="protocols-reset-suggested"]').exists()).toBe(true)
   })
 
   it('lists a conversion into no exit apart, only to tick or untick', async () => {
@@ -76,6 +91,15 @@ describe('the protocol card', () => {
     expect(editor.view.value).toBe('json')
     await w.get('[data-testid="protocols-view"]').findAll('input[type="radio"]')[0].setValue()
     expect(editor.view.value).toBe('json')
+  })
+
+  it('does not take chosen models for the only exit from the JSON view, and says why', async () => {
+    const { w, editor } = render(codex)
+    const json = await toJSON(w)
+    await json.setValue('{"openai.responses": {"models": ["gpt-a"]}}')
+    await json.trigger('blur')
+    expect(w.text()).toContain('只剩一个出口时不能指定模型，请改账号的模型列表')
+    expect(editor.binding().model_protocols).toEqual([])
   })
 
   it('shows the server errors of the three fields under the card', () => {

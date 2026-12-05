@@ -172,11 +172,10 @@ export default {
       gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
     },
     own: {
-      title: '声明协议', titleOf: '声明协议（{platforms}）', subtitle: '账号类型直接支持的协议里，这个账号接哪些',
+      title: '声明协议',
       all: '全部', custom: '指定', modeHint: '“全部”包括账号类型以后新增的协议；“指定”只开放勾选的协议',
       native: '原生',
       closed: '已指定：有 {n} 个声明协议未开放。账号类型以后新增的协议也不会自动开放。',
-      crossHint: '账号类型不直接支持的协议默认不提供。要开放，在下面“额外开放协议”里勾选；只想对个别模型开放，用“模型的协议限定”。',
       none: '此账号类型当前没有声明任何协议。',
       unknown: '以下协议不是此账号类型声明的协议，保存时会被拒绝，请移除：'
     },
@@ -185,30 +184,23 @@ export default {
       stale: '已勾选但当前没有可用的转换器（转换器恢复后会自动生效）：',
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
-    scope: {
+    card: {
       title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
       views: { visual: '可视化', json: 'JSON' },
       merged: { openai_images: '生成 + 编辑' },
+      prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       json: {
         hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组，from 列出经通用协议转过来的入口；入口要单独指定模型时写 {entry}。没写的出口即关闭。',
-        problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}' }
+        problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}', onlyExit: '只剩一个出口时不能指定模型，请改账号的模型列表' }
       },
       onlyExit: '这是账号唯一的出口，要限定模型请直接改上面的模型列表',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
     },
     rules: {
-      title: '模型的协议限定', subtitle: '选中模型，指定它在哪些协议下提供',
-      views: { matrix: '矩阵', list: '列表', json: 'JSON' },
-      model: '模型', rest: '其余模型', restHint: '没有单独列出的全部模型',
-      groupOwn: '声明协议（{platforms}）', groupCross: '经转换',
-      default: '默认', followsRest: '跟随其余模型', reset: '恢复默认', resetAll: '全部恢复默认',
-      selectAll: '选择全部模型', selectModel: '选择 {model}', cell: '{model} · {protocol}',
-      selected: '已选 {n} 个模型', assign: '指定协议：', apply: '应用到选中的模型', clearSelection: '取消选择',
+      rest: '其余模型', restHint: '没有单独列出的全部模型',
       conversionChip: '{name} · 转换',
-      legendDefault: '浅色 = 默认：不限定，在账号开放的声明协议和勾选的额外协议下提供', legendExplicit: '深色 = 已指定：只在勾选的协议下提供',
-      legendFollowsRest: '浅色 = 未单独指定：跟随“其余模型”一行，只在它勾选的协议下提供',
       empty: '没有限定：所有模型在账号开放的声明协议和勾选的额外协议下提供。',
       models: '模型', protocols: '提供的协议', removeEntry: '删除这一组（恢复默认）',
       add: '新增一组', addPlaceholder: '选择或输入模型，回车新建一组', addRest: '为“其余模型”指定协议',

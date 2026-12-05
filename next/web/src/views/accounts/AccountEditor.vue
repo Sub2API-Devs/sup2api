@@ -2,8 +2,8 @@
 // Step 2 of "new account" and the edit form (wireframe A.4, CONTRACTS §18.4),
 // a tabbed form with the sections on the side (STabbedForm layout "side"):
 // connection (basic info, proxy, plugin credentials) / protocols and models
-// (own protocols, model list, mapping, protocols per model:
-// DESIGN-2026-11-17-PROTOCOL-BINDING §5.1) / scheduling and limits / advanced,
+// (model list, mapping, the protocol card:
+// DESIGN-2026-12-05-PROTOCOL-FLOW) / scheduling and limits / advanced,
 // then the plugin sections declared for the type (account.editor.section).
 // Every section keeps its edits until Save sends them in one request
 // (useAccountSave); a section with a problem is marked and opened. A new
@@ -113,7 +113,7 @@ const { models, mapping, prefilled, defaultModels, modelsTextMode, syncModelsTex
 const modelLimitOptions = computed(() => (models.value.length ? models.value : [...new Set([...defaultModels.value, ...modelOptions.value])]))
 const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
-// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the native protocols the account passes through,
+// The protocol card (DESIGN-2026-12-05-PROTOCOL-FLOW): the native protocols the account passes through,
 // the protocols converted into them, each for every model or chosen ones.
 const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
 /** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
@@ -328,7 +328,7 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <ProtocolsCard v-if="accountType" :editor="protocolEdit" :models="models" :mapping="mapping" :errors="errors" :disabled="saving" />
+          <ProtocolsCard v-if="accountType" :editor="protocolEdit" :mapping="mapping" :errors="errors" :disabled="saving" />
         </template>
 
         <!-- ============================================================ scheduling and limits -->

@@ -1,16 +1,17 @@
 <script setup lang="ts">
 // The models a protocol serves: all of them, or the chosen ones (chips of
-// the account's model list, or typed when it has none). The account's only
+// the account's model list, a model's mapping as the chip's tooltip, or
+// typed when the list is empty). The account's only
 // exit cannot be limited to chosen models; one saved so can go back to all.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SChip, SHint, SSegmented, STagInput } from '@sub2api/ui'
+import { SChip, SHint, SSegmented, STagInput, STooltip } from '@sub2api/ui'
 import type { Scope } from './protocolScope'
 
 const props = defineProps<{
   scope: Scope
   served: readonly string[]
-  models: string[]
+  models: readonly string[]
   mapping?: Record<string, string>
   disabled?: boolean
   /** The account's only exit (useProtocolScope.onlyExit). */
@@ -19,19 +20,23 @@ const props = defineProps<{
 const emit = defineEmits<{ scope: [Scope]; models: [string[]] }>()
 const { t } = useI18n()
 const locked = (value: Scope) => value === 'some' && props.onlyExit && props.scope !== 'some'
-const scopes = computed(() => (['all', 'some'] as Scope[]).map(value => ({ value, label: t(`accounts.protocols.scope.${value}`), disabled: locked(value) })))
+const scopes = computed(() => (['all', 'some'] as Scope[]).map(value => ({ value, label: t(`accounts.protocols.card.${value}`), disabled: locked(value) })))
+/** Where a model is mapped to, shown on its chip. */
+const mapped = (m: string) => (props.mapping?.[m] ? `${m} → ${props.mapping[m]}` : undefined)
 const toggle = (m: string, pick: boolean) => emit('models', pick ? [...props.served, m] : props.served.filter(x => x !== m))
 </script>
 
 <template>
   <div class="space-y-2 rounded-lg bg-surface-2 p-3" data-testid="protocol-models-panel">
     <SSegmented size="sm" :options="scopes" :model-value="scope" :disabled="disabled" @update:model-value="emit('scope', $event as Scope)" />
-    <SHint v-if="onlyExit" size="xs" data-testid="protocol-only-exit">{{ t('accounts.protocols.scope.onlyExit') }}</SHint>
+    <SHint v-if="onlyExit" size="xs" data-testid="protocol-only-exit">{{ t('accounts.protocols.card.onlyExit') }}</SHint>
     <template v-if="scope === 'some'">
       <div v-if="models.length" class="flex flex-wrap gap-1.5">
-        <SChip v-for="m in models" :key="m" size="xs" :pressed="served.includes(m)" :disabled="disabled" :title="mapping?.[m] ? `${m} → ${mapping[m]}` : m" @update:pressed="toggle(m, $event)">{{ m }}</SChip>
+        <STooltip v-for="m in models" :key="m" :content="mapped(m)">
+          <SChip size="xs" :pressed="served.includes(m)" :disabled="disabled" @update:pressed="toggle(m, $event)">{{ m }}</SChip>
+        </STooltip>
       </div>
-      <STagInput v-else :model-value="[...served]" size="sm" :disabled="disabled" :placeholder="t('accounts.protocols.scope.addModel')" @update:model-value="emit('models', $event)" />
+      <STagInput v-else :model-value="[...served]" size="sm" :disabled="disabled" :placeholder="t('accounts.protocols.card.addModel')" @update:model-value="emit('models', $event)" />
     </template>
   </div>
 </template>

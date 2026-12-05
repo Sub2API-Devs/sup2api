@@ -3,7 +3,7 @@
 // mount around the editor state. A type is written as its endpoints: the
 // native ones are the protocols it declares, the others (local estimates
 // aside) those a conversion serves.
-import { defineComponent, type Plugin, type VNode } from 'vue'
+import { defineComponent, type VNode } from 'vue'
 import { mountPinned } from '@sub2api/ui/testing'
 import type { Account, AccountType, AccountTypeEndpoint, ConversionGrade, ConverterProvider, SelectableProtocol } from '@/api/types'
 import { i18n } from '@/i18n'
@@ -72,13 +72,13 @@ export const claude = type(['anthropic'], [
 export type Saved = Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null
 
 /**
- * Mounts what `render` draws around an editor state (useProtocolEdit) loaded
- * with `saved`, on a wide screen unless `compact`; returns the wrapper and
- * the state. `plugins` are installed besides the i18n (a router, a store).
+ * Mounts what `render` draws around an editor state (useProtocolEdit) of an
+ * account with `models`, loaded with `saved`, on a wide screen; returns the
+ * wrapper and the state.
  */
 export function mountEditor(
   render: (editor: ProtocolEditor) => VNode,
-  { accountType = openai, models = [], saved = null, compact = false, plugins = [] }: { accountType?: AccountType | null; models?: string[]; plugins?: Plugin[]; saved?: Saved; compact?: boolean } = {}
+  { accountType = openai, models = [], saved = null }: { accountType?: AccountType | null; models?: string[]; saved?: Saved } = {}
 ) {
   let editor!: ProtocolEditor
   const Host = defineComponent({
@@ -88,6 +88,6 @@ export function mountEditor(
       return () => render(editor)
     }
   })
-  const w = mountPinned(Host, { global: { plugins: [i18n, ...plugins] } }, { compact })
+  const w = mountPinned(Host, { global: { plugins: [i18n] } }, { compact: false })
   return { w, editor }
 }

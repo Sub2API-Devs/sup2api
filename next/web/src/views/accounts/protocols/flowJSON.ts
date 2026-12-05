@@ -3,10 +3,12 @@
 // account opens) with the models it serves and the entries converted into it
 // through the common protocol. An entry served for other models than its
 // exit's names them. A merged column is named by its first id. It is a view
-// of the three saved fields (protocolScope), which keep their form; ids no
-// column shows pass through unchanged. Pure.
-import { allColumns, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
-import { baseProtocols, listedModels, modelsServed, scopeOf, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
+// of the three saved fields (protocolScope), which keep their form: reading
+// it back changes only the columns whose models the text changed, so what
+// the flow cannot say (ids no column shows, rules of models off the list)
+// stays as it was. Pure.
+import { allColumns, exitOf, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { limitedOnlyExit, listedModels, modelsServed, scopeOf, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
 
 /** Every model. */
 const ALL = '*'
@@ -14,33 +16,38 @@ export type FlowModels = typeof ALL | string[]
 /** An entry converted into an exit: its key when it serves the exit's models, else with its own. */
 export type FlowSource = string | { protocol: string; models: FlowModels }
 export interface FlowExit {
-  /** The models served; none for a closed exit some entry is still converted into. */
-  models: FlowModels
+  /**
+   * The models served ([] when the exit is open but serves none of the
+   * listed models); absent for a closed exit some entry is still converted
+   * into, whose entries then each name their models.
+   */
+  models?: FlowModels
   from?: FlowSource[]
 }
 export type FlowDoc = Record<string, FlowExit>
-export type FlowProblem = { problem: 'json' | 'shape' } | { problem: 'unknown'; protocol: string }
+export type FlowProblem = { problem: 'json' | 'shape' | 'onlyExit' } | { problem: 'unknown'; protocol: string }
 
 /** Whether a parse gave a problem: an exit's value is an object, never a string. */
 export const isFlowProblem = (v: object): v is FlowProblem => typeof (v as { problem?: unknown }).problem === 'string'
 
-const NONE: ReadonlySet<string> = new Set()
 const isOwnKey = (cols: ProtocolColumns, key: string) => cols.own.some(c => c.key === key)
-/** The exit a column is converted into: the key of the own column holding its target, else the target as the server gives it. */
-const exitKey = (cols: ProtocolColumns, c: ProtocolColumn) => cols.own.find(n => !!c.target && n.ids.includes(c.target))?.key ?? c.target ?? ''
-const sameModels = (a: FlowModels, b: FlowModels) => (a === ALL || b === ALL ? a === b : a.length === b.length && a.every(x => b.includes(x)))
+/** The exit a column is converted into: the key of its own column, else the target as the server gives it. */
+const exitKey = (cols: ProtocolColumns, c: ProtocolColumn) => exitOf(cols, c)?.key ?? c.target ?? ''
+/** Whether two columns' models differ; undefined is closed. */
+const differ = (a: FlowModels | undefined, b: FlowModels | undefined) =>
+  a === undefined || b === undefined || a === ALL || b === ALL ? a !== b : a.length !== b.length || a.some(x => !b.includes(x))
 
-/** What a column serves in the flow: every model, the listed ones it serves, or nothing (null). */
-function modelsIn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[]): FlowModels | null {
-  const scope = scopeOf(cols, s, c, listed, NONE)
-  if (scope === 'off') return null
+/** What a column serves in the flow: every model, the listed ones it serves, or nothing (undefined). */
+function modelsIn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[]): FlowModels | undefined {
+  const scope = scopeOf(cols, s, c, listed)
+  if (scope === 'off') return undefined
   return scope === 'all' ? ALL : modelsServed(cols, s, c, listed)
 }
 
-/** The exit an entry is listed under; one the flow lacks is a closed own exit (no model) or a target no own column has. */
-function exitOf(cols: ProtocolColumns, doc: FlowDoc, c: ProtocolColumn): FlowExit {
+/** The exit an entry is listed under; one the flow lacks is a closed own exit (no models) or a target no own column has (every model). */
+function exitIn(cols: ProtocolColumns, doc: FlowDoc, c: ProtocolColumn): FlowExit {
   const key = exitKey(cols, c)
-  return (doc[key] ??= { models: isOwnKey(cols, key) ? [] : ALL })
+  return (doc[key] ??= isOwnKey(cols, key) ? {} : { models: ALL })
 }
 
 /** The flow form of the saved fields; `models` is the account's model list. */
@@ -54,8 +61,8 @@ export function toFlow(cols: ProtocolColumns, s: ScopeState, models: readonly st
   for (const c of cols.cross) {
     const m = modelsIn(cols, s, c, listed)
     if (!m) continue
-    const exit = exitOf(cols, doc, c)
-    ;(exit.from ??= []).push(sameModels(m, exit.models) ? c.key : { protocol: c.key, models: m })
+    const exit = exitIn(cols, doc, c)
+    ;(exit.from ??= []).push(exit.models && !differ(m, exit.models) ? c.key : { protocol: c.key, models: m })
   }
   return doc
 }
@@ -68,8 +75,11 @@ const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => 
 const isModels = (v: unknown): v is FlowModels => v === ALL || isNames(v)
 const isSource = (v: unknown): v is FlowSource =>
   (typeof v === 'string' && v !== '') || (isObject(v) && only(v, ['protocol', 'models']) && typeof v.protocol === 'string' && isModels(v.models))
+const isSources = (v: unknown): v is FlowSource[] => Array.isArray(v) && v.every(isSource)
+/** A closed exit lists the entries still converted into it, each with its models: there are none of the exit's to follow. */
+const isClosedFrom = (v: unknown) => isSources(v) && v.length > 0 && v.every(isObject)
 const isExit = (v: unknown): v is FlowExit =>
-  isObject(v) && only(v, ['models', 'from']) && isModels(v.models) && (v.from === undefined || (Array.isArray(v.from) && v.from.every(isSource)))
+  isObject(v) && only(v, ['models', 'from']) && (v.from === undefined || isSources(v.from)) && (isModels(v.models) || (v.models === undefined && isClosedFrom(v.from)))
 
 /** Reads the JSON view's text; an empty text closes every exit. */
 export function parseFlow(text: string): FlowDoc | FlowProblem {
@@ -87,47 +97,38 @@ function wanted(cols: ProtocolColumns, doc: FlowDoc): Map<string, FlowModels> | 
   const out = new Map<string, FlowModels>()
   for (const [key, exit] of Object.entries(doc)) {
     if (!isOwnKey(cols, key) && !cols.cross.some(c => exitKey(cols, c) === key)) return { problem: 'unknown', protocol: key }
-    if (isOwnKey(cols, key)) out.set(key, exit.models)
+    if (isOwnKey(cols, key) && exit.models) out.set(key, exit.models)
     for (const src of exit.from ?? []) {
-      const name = typeof src === 'string' ? src : src.protocol
+      const [name, models] = typeof src === 'string' ? [src, exit.models] : [src.protocol, src.models]
       if (!cols.cross.some(c => c.key === name && exitKey(cols, c) === key)) return { problem: 'unknown', protocol: name }
-      out.set(name, typeof src === 'string' ? exit.models : src.models)
+      if (models) out.set(name, models)
     }
   }
   return out
 }
 
-/** One column set as the flow says: absent or serving no model is closed. */
+/** One column set as the flow says: absent is closed. */
 function setColumn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, m: FlowModels | undefined, models: readonly string[]): ScopeState {
-  const scope: Scope = m === ALL ? 'all' : m?.length ? 'some' : 'off'
+  const scope: Scope = m === undefined ? 'off' : m === ALL ? 'all' : 'some'
   const next = withScope(cols, s, c, scope)
-  return scope === 'some' ? withServedModels(cols, next, c, m as string[], listedModels(models, next)) : next
+  return Array.isArray(m) ? withServedModels(cols, next, c, m, listedModels(models, next)) : next
 }
 
 /**
- * The fields with the ids no column shows put back as `was` had them: an own
- * protocol the type no longer declares, an extra one no conversion serves, a
- * rule's unknown protocol. The card lists them to be removed; a model whose
- * rule had one keeps a rule, of what it is now served on and those ids.
+ * The saved fields the flow stands for: `was` with the columns whose models
+ * the flow changes set as it says; `models` is the account's model list. The
+ * flow may not leave the only open exit serving chosen models, unless it
+ * already did and the text keeps it as it was (old data, shown as it is).
  */
-function withHidden(cols: ProtocolColumns, s: ScopeState, was: ScopeState): ScopeState {
-  const shown = new Set(allColumns(cols).flatMap(c => c.ids))
-  const hidden = (ids: readonly string[]) => ids.filter(id => !shown.has(id))
-  const lost = hidden(was.protocols ?? [])
-  const protocols = lost.length ? [...(s.protocols ?? cols.own.flatMap(c => c.ids)), ...lost] : s.protocols
-  const base = baseProtocols(cols, s)
-  const kept = Object.entries(was.rules).filter(([, ids]) => hidden(ids).length)
-  const rules = { ...s.rules, ...Object.fromEntries(kept.map(([m, ids]) => [m, [...(s.rules[m] ?? base), ...hidden(ids)]])) }
-  return { protocols, extra: [...s.extra, ...hidden(was.extra)], rules }
-}
-
-/** The saved fields the flow stands for; `was` gives the ids no column shows, `models` is the account's model list. */
 export function fromFlow(cols: ProtocolColumns, doc: FlowDoc, was: ScopeState, models: readonly string[]): ScopeState | FlowProblem {
   const want = wanted(cols, doc)
   if (!(want instanceof Map)) return want
-  const open: ScopeState = { protocols: null, extra: [], rules: {} }
-  const s = allColumns(cols).reduce((acc, c) => setColumn(cols, acc, c, want.get(c.key), models), open)
-  return withHidden(cols, s, was)
+  const listed = listedModels(models, was)
+  const changed = allColumns(cols).filter(c => differ(want.get(c.key), modelsIn(cols, was, c, listed)))
+  const s = changed.reduce((acc, c) => setColumn(cols, acc, c, want.get(c.key), models), was)
+  const limited = limitedOnlyExit(cols, s, listedModels(models, s))
+  const kept = limited && !changed.includes(limited) && limitedOnlyExit(cols, was, listed) === limited
+  return limited && !kept ? { problem: 'onlyExit' } : s
 }
 
 /** Lines are kept under this width where a value may share one. */

@@ -209,7 +209,7 @@ describe('account field permissions', () => {
 
 describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
   // The protocol card is drawn for real: its flows, entries, model panel and JSON view.
-  const deep = { ProtocolsCard: false, ProtocolFlow: false, FlowEntry: false, ModelScopePanel: false, UnknownProtocolChips: false, ProtocolIssues: false, SBadge: false, SCheckbox: false, SChip: false, SButton: false, STextarea: false }
+  const deep = { ProtocolsCard: false, ProtocolFlow: false, FlowEntry: false, FlowExit: false, ModelScopePanel: false, STooltip: false, UnknownProtocolChips: false, ProtocolIssues: false, SBadge: false, SCheckbox: false, SChip: false, SButton: false, STextarea: false }
   let stubs: typeof config.global.stubs
   beforeEach(() => {
     vi.clearAllMocks()
@@ -229,13 +229,14 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
   const section = (w: ReturnType<typeof render>) => sections(w).find(s => s.key === 'models')!
   const editorOf = (w: ReturnType<typeof render>) => w.getComponent(ProtocolsCard).props('editor')
   const policy = (w: ReturnType<typeof render>) => w.get('[data-testid="account-conversion-policy-select"]')
-  /** Ticks or unticks an entry of an exit's flow (the exit itself is its first entry). */
+  /** The checkbox of an entry converted into an exit, or of the exit itself (its own protocol). */
+  const box = (w: ReturnType<typeof render>, exit: string, protocol: string) =>
+    w.get(`[data-testid="protocol-flow"][data-exit="${exit}"] ${protocol === exit ? '[data-testid="protocol-exit"]' : `[data-protocol="${protocol}"]`} input`)
   async function tick(w: ReturnType<typeof render>, exit: string, protocol: string, on: boolean) {
-    await w.get(`[data-testid="protocol-flow"][data-exit="${exit}"] [data-protocol="${protocol}"] input`).setValue(on)
+    await box(w, exit, protocol).setValue(on)
     await flushPromises()
   }
-  const ticked = (w: ReturnType<typeof render>, exit: string, protocol: string) =>
-    (w.get(`[data-testid="protocol-flow"][data-exit="${exit}"] [data-protocol="${protocol}"] input`).element as HTMLInputElement).checked
+  const ticked = (w: ReturnType<typeof render>, exit: string, protocol: string) => (box(w, exit, protocol).element as HTMLInputElement).checked
   const submit = async (w: ReturnType<typeof render>) => { await w.get('form').trigger('submit'); await flushPromises() }
 
   it('names the section "protocols and models" and puts the protocol card, a flow per exit, after the models card', async () => {
@@ -245,10 +246,9 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
     const cards = [...w.get('[data-tab="models"]').element.children].map(c => c.getAttribute('data-testid') || c.tagName.toLowerCase())
     expect(cards).toEqual(['div', 'protocols-card'])
     expect(w.findAll('[data-testid="protocol-flow"]').map(f => f.attributes('data-exit'))).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings'])
-    // The card works on the editor's state, with the model list and the mapping.
-    const card = w.getComponent(ProtocolsCard)
+    // The card works on the editor's state, which has the model list, and on the mapping.
     expect(editorOf(w).columns.value.own).toHaveLength(4)
-    expect([card.props('models'), card.props('mapping')]).toEqual([['gpt-5.6', 'claude-sonnet-4-5'], {}])
+    expect([editorOf(w).models.value, w.getComponent(ProtocolsCard).props('mapping')]).toEqual([['gpt-5.6', 'claude-sonnet-4-5'], {}])
   })
 
   it('loads the binding of the account, sums it up in the navigation and saves the three fields', async () => {
@@ -283,6 +283,7 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
     await flushPromises()
     expect(ticked(w, 'openai.responses', 'openai.chat')).toBe(true)
     expect(w.get('[data-testid="protocol-flow"] [data-protocol="openai.chat"]').text()).toContain('插件建议')
+    expect(w.get('[data-testid="protocols-prefilled"]').text()).toBe('已按插件建议预先勾选 1 项，可以修改')
     expect(section(w).summary).toBe('出口 1/1 · 协议转换 1 · 全部模型')
     await w.get('input').setValue('new')
     await submit(w)
@@ -296,6 +297,7 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
     await flushPromises()
     expect(ticked(saved, 'openai.responses', 'openai.chat')).toBe(false)
     expect(editorOf(saved).prefilled.value).toBe(0)
+    expect(saved.find('[data-testid="protocols-prefilled"]').exists()).toBe(false)
   })
 
   it('leaves the protocols of an account whose type is gone out of the request', async () => {

@@ -173,11 +173,10 @@ export default {
       gemini: { generate: 'generateContent', stream_generate: 'streamGenerateContent', embed: 'embedContent', batch_embed: 'batchEmbedContents', count_tokens: 'countTokens' }
     },
     own: {
-      title: 'Declared protocols', titleOf: 'Declared protocols ({platforms})', subtitle: 'Which of the protocols its type supports directly this account takes requests on',
+      title: 'Declared protocols',
       all: 'All', custom: 'Chosen', modeHint: '"All" includes protocols the account type adds later; "Chosen" opens only the ticked ones',
       native: 'Native',
       closed: 'Chosen: {n} declared protocol(s) are closed. Protocols the account type adds later will not open by themselves either.',
-      crossHint: 'Protocols the account type does not support directly are not served by default. To open one, tick it under "Extra protocols" below; to open it for some models only, use "Protocols per model".',
       none: 'This account type declares no protocol right now.',
       unknown: 'This account type does not declare these protocols, and saving will be refused; remove them:'
     },
@@ -186,30 +185,23 @@ export default {
       stale: 'Ticked, but no converter serves them now (they work again when the converter is back):',
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
-    scope: {
+    card: {
       title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit',
       views: { visual: 'Visual', json: 'JSON' },
       merged: { openai_images: 'generations + edits' },
+      prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       json: {
         hint: 'Written by exit: each key is an exit protocol, models is "*" (all models) or a list, from lists the entries converted into it by the common protocol; an entry for other models is written {entry}. An exit left out is closed.',
-        problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from list', unknown: 'Unknown protocol: {protocol}' }
+        problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from list', unknown: 'Unknown protocol: {protocol}', onlyExit: 'With a single exit left its models cannot be chosen: change the account\'s model list instead' }
       },
       onlyExit: 'This is the account\'s only exit: limit its models in the model list above',
       all: 'All models', some: 'Chosen models', nModels: '{n} models',
       addModel: 'Type a model, press Enter'
     },
     rules: {
-      title: 'Protocols per model', subtitle: 'Choose models and the protocols they are served on',
-      views: { matrix: 'Matrix', list: 'List', json: 'JSON' },
-      model: 'Model', rest: 'Other models', restHint: 'every model not listed on its own',
-      groupOwn: 'Declared ({platforms})', groupCross: 'Through conversion',
-      default: 'Default', followsRest: 'Follows other models', reset: 'Restore default', resetAll: 'Restore all defaults',
-      selectAll: 'Select all models', selectModel: 'Select {model}', cell: '{model} · {protocol}',
-      selected: '{n} model(s) selected', assign: 'Protocols:', apply: 'Apply to the selected models', clearSelection: 'Clear selection',
+      rest: 'Other models', restHint: 'every model not listed on its own',
       conversionChip: '{name} · conversion',
-      legendDefault: 'Light = default: not limited, served on the declared protocols the account opens and the extra ones it ticked', legendExplicit: 'Dark = set: served only on the ticked protocols',
-      legendFollowsRest: 'Light = not set on its own: follows the "Other models" row, served only on the protocols ticked there',
       empty: 'Nothing limited: every model is served on the declared protocols the account opens and the extra ones it ticked.',
       models: 'Models', protocols: 'Served on', removeEntry: 'Remove this set (restore default)',
       add: 'New set', addPlaceholder: 'Pick or type a model, Enter starts a set', addRest: 'Set protocols for the other models',

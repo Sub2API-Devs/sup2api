@@ -4,6 +4,7 @@ import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { AccountType } from '@/api/types'
 import { i18n } from '@/i18n'
 import { codex, mountEditor, openai, type Saved } from './fixtures'
+import FlowLinks from './FlowLinks.vue'
 import ProtocolFlow from './ProtocolFlow.vue'
 import { useProtocolScope, type ProtocolScope } from './useProtocolScope'
 
@@ -22,10 +23,12 @@ function render(accountType: AccountType, saved: Saved = { protocols: null, extr
   }, { accountType, saved })
 }
 const flow = (w: VueWrapper, exit: string) => w.get(`[data-testid="protocol-flow"][data-exit="${exit}"]`)
-/** The entry's checkbox on the wide layout (the first of the two drawn). */
+/** The checkbox of an entry converted into an exit. */
 const entry = (w: VueWrapper, exit: string, protocol: string) => flow(w, exit).get(`[data-protocol="${protocol}"] input`)
-/** The ticked entries of a flow, on the wide layout. */
-const ticked = (w: VueWrapper, exit: string) => flow(w, exit).get('ul').findAll('[data-protocol]').filter(e => (e.get('input').element as HTMLInputElement).checked).map(e => e.attributes('data-protocol'))
+/** The checkbox of the exit itself. */
+const exitBox = (w: VueWrapper, exit: string) => flow(w, exit).get('[data-testid="protocol-exit"] input')
+/** The ticked entries of a flow. */
+const ticked = (w: VueWrapper, exit: string) => flow(w, exit).findAll('[data-protocol] input').filter(i => (i.element as HTMLInputElement).checked).map(i => i.element.closest('[data-protocol]')!.getAttribute('data-protocol'))
 async function openModels(w: VueWrapper, exit: string) {
   await flow(w, exit).get('[data-testid="protocol-models"]').trigger('click')
   return flow(w, exit).get('[data-testid="protocol-models-panel"]')
@@ -39,13 +42,33 @@ describe('the protocol flow of an exit', () => {
   it('lists the exit passed through, then what converts into it through the common protocol', () => {
     const { w } = render(codex, null)
     const f = flow(w, 'openai.responses')
-    expect(f.get('ul').findAll('[data-protocol]').map(e => e.attributes('data-protocol'))).toEqual(['openai.responses', 'openai.chat', 'anthropic.messages'])
+    expect(f.get('[data-testid="protocol-entries"]').findAll('[data-protocol]').map(e => e.attributes('data-protocol'))).toEqual(['openai.responses', 'openai.chat', 'anthropic.messages'])
     expect(f.find('[data-testid="protocol-hub"]').exists()).toBe(true)
+    // A link per entry into the common protocol, the one passed through beside it; two out of it into the exit.
+    expect(f.findAllComponents(FlowLinks).map((l: VueWrapper) => l.findAll('path').length)).toEqual([3, 2])
     // A new account opens what the plugin suggests.
-    expect(ticked(w, 'openai.responses')).toEqual(['openai.responses', 'openai.chat'])
-    expect(f.get('[data-testid="protocol-models"]').text()).toBe('所有模型 ▾')
+    expect([(exitBox(w, 'openai.responses').element as HTMLInputElement).checked, ticked(w, 'openai.responses')]).toEqual([true, ['openai.chat']])
+    expect(f.get('[data-testid="protocol-models"]').text()).toBe('所有模型')
     // An exit nothing converts into has no common protocol.
     expect(flow(render(openai).w, 'openai.responses').find('[data-testid="protocol-hub"]').exists()).toBe(false)
+  })
+
+  it('ticks the exit on its node only: the entry passed through is only named', () => {
+    const { w } = render(codex)
+    const direct = flow(w, 'openai.responses').get('[data-protocol="openai.responses"]')
+    expect(direct.find('input').exists()).toBe(false)
+    expect(direct.text()).toBe('Responses透传')
+    expect(flow(w, 'openai.responses').get('[data-testid="protocol-exit"]').text()).toContain('Responses')
+  })
+
+  it('says whether the models of the exit are shown, and which panel shows them', async () => {
+    const { w } = render(codex)
+    const button = flow(w, 'openai.responses').get('[data-testid="protocol-models"]')
+    expect([button.attributes('aria-expanded'), button.attributes('aria-controls')]).toEqual(['false', undefined])
+    expect(button.get('svg').attributes('aria-hidden')).toBe('true')
+    const panel = await openModels(w, 'openai.responses')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(button.attributes('aria-controls')).toBe(panel.attributes('id'))
   })
 
   it('ticks an entry into extra_protocols and unticks it', async () => {
@@ -58,11 +81,11 @@ describe('the protocol flow of an exit', () => {
 
   it('unticking an exit closes it and what converts into it, whose ticks are greyed', async () => {
     const { w, editor } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
-    await entry(w, 'openai.chat', 'openai.chat').setValue(false)
+    await exitBox(w, 'openai.chat').setValue(false)
     expect(editor.binding()).toEqual({ protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'], extra_protocols: [], model_protocols: [] })
     expect(entry(w, 'openai.chat', 'anthropic.messages').attributes('disabled')).toBeDefined()
     expect(flow(w, 'openai.chat').find('[data-testid="protocol-models"]').exists()).toBe(false)
-    await entry(w, 'openai.chat', 'openai.chat').setValue(true)
+    await exitBox(w, 'openai.chat').setValue(true)
     expect(editor.binding().protocols).toBeNull()
   })
 
@@ -71,7 +94,7 @@ describe('the protocol flow of an exit', () => {
     const panel = await openModels(w, 'openai.chat')
     await panel.findAll('input[type="radio"]')[1].setValue()
     await panel.findAll('button').find(b => b.text() === 'gpt-b')!.trigger('click')
-    expect(flow(w, 'openai.chat').get('[data-testid="protocol-models"]').text()).toBe('1 个模型 ▾')
+    expect(flow(w, 'openai.chat').get('[data-testid="protocol-models"]').text()).toBe('1 个模型')
     expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [
       { models: ['gpt-a'], protocols: ['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings', 'anthropic.messages'] },
       { models: ['*'], protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'] }
@@ -88,6 +111,12 @@ describe('the protocol flow of an exit', () => {
     expect(panel.findAll('input[type="radio"]')[1].attributes('disabled')).toBeDefined()
     expect(panel.find('[data-testid="protocol-only-exit"]').exists()).toBe(true)
     expect(editor.binding().model_protocols).toEqual([])
+    // An exit left the only one open goes back to every model.
+    const limited = render(openai, { protocols: ['openai.chat', 'openai.responses'], extra_protocols: [], model_protocols: [{ models: ['gpt-a'], protocols: ['openai.chat', 'openai.responses'] }, { models: ['*'], protocols: ['openai.responses'] }] })
+    expect(flow(limited.w, 'openai.chat').get('[data-testid="protocol-models"]').text()).toBe('1 个模型')
+    await exitBox(limited.w, 'openai.responses').setValue(false)
+    expect(flow(limited.w, 'openai.chat').get('[data-testid="protocol-models"]').text()).toBe('所有模型')
+    expect(limited.editor.binding()).toEqual({ protocols: ['openai.chat'], extra_protocols: [], model_protocols: [] })
     // Another exit open: it may be limited.
     const many = render(openai)
     expect((await openModels(many.w, 'openai.chat')).find('[data-testid="protocol-only-exit"]').exists()).toBe(false)

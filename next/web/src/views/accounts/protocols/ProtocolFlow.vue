@@ -1,92 +1,72 @@
 <script setup lang="ts">
 // One exit of the protocol card as a flow: the protocols clients call on the
-// left, passed straight through when it is the exit's own, else converted by
-// the common protocol in the middle, into the exit on the right, where its
-// models are chosen. On a narrow screen the flow runs top to bottom.
-import { computed, ref } from 'vue'
+// left, the exit's own passed straight through, the others converted by the
+// common protocol in the middle, into the exit on the right, where its models
+// are chosen. On a phone the same nodes run top to bottom without links: the
+// entry passed through, the converted ones grouped, "↓ common protocol", the exit.
+import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SButton, SCheckbox } from '@sub2api/ui'
+import { SIcon } from '@sub2api/ui'
 import FlowEntry from './FlowEntry.vue'
-import { FLOW_COLUMNS } from './flowLayout'
+import FlowExit from './FlowExit.vue'
+import FlowLinks from './FlowLinks.vue'
+import { FLOW_COLUMNS, FLOW_ROW, flowGeometry, type FlowLink } from './flowLayout'
 import ModelScopePanel from './ModelScopePanel.vue'
 import type { ProtocolColumn } from './protocolBinding'
-import { useProtocolLabels } from './protocolLabels'
 import type { ProtocolScope } from './useProtocolScope'
 
 const props = defineProps<{
   exit: ProtocolColumn
   scope: ProtocolScope
-  models: string[]
+  models: readonly string[]
   mapping?: Record<string, string>
   disabled?: boolean
 }>()
 const { t } = useI18n()
-const labels = useProtocolLabels()
 const open = ref(false)
+const panel = useId()
 
-const ROW = 44
-const GAP = 40
 const converted = computed(() => props.scope.into(props.exit))
-const height = computed(() => Math.max(ROW * (1 + converted.value.length), 76))
-const hubY = computed(() => ROW + (converted.value.length * ROW) / 2)
-const exitY = computed(() => height.value / 2)
-const exitScope = computed(() => props.scope.scopeOf(props.exit))
-const exitOn = computed(() => exitScope.value !== 'off')
-const isOn = (c: ProtocolColumn) => props.scope.scopeOf(c) !== 'off'
-const summary = computed(() => (exitScope.value === 'some' ? t('accounts.protocols.scope.nModels', { n: props.scope.served(props.exit).length }) : t('accounts.protocols.scope.all')))
-const curve = (y0: number, y1: number) => `M0 ${y0} C${GAP / 2} ${y0} ${GAP / 2} ${y1} ${GAP} ${y1}`
-const line = (on: boolean) => (on ? 'text-primary-500' : 'text-line')
-function tickExit(on: boolean) {
-  props.scope.setExit(props.exit, on ? 'all' : 'off')
-  if (!on) open.value = false
-}
+const at = computed(() => flowGeometry(converted.value.length))
+const exitOn = computed(() => props.scope.isOn(props.exit))
+/** The entries are rows of one height on a wide screen, across from their links. */
+const rows = { gridAutoRows: `${FLOW_ROW}px` }
+
+/** The links into the common protocol (the one passed through runs beside it), and those out of it into the exit. */
+const links = computed(() => {
+  const { direct, hub, exit, entry } = at.value
+  const on = exitOn.value
+  const entries = converted.value.map((c, i): FlowLink => ({ key: c.key, from: entry(i), to: hub, on: on && props.scope.isOn(c), dashed: !props.scope.isOn(c) }))
+  const fromHub: FlowLink[] = entries.length ? [{ key: 'hub', from: hub, to: exit, on: on && converted.value.some(c => props.scope.isOn(c)) }] : []
+  return { in: [{ key: 'direct', from: direct, to: direct, on }, ...entries], out: [{ key: 'direct', from: direct, to: exit, on }, ...fromHub] }
+})
 </script>
 
 <template>
   <section class="rounded-xl border border-line p-3" :data-exit="exit.key" data-testid="protocol-flow">
-    <div class="hidden sm:grid" :style="{ gridTemplateColumns: FLOW_COLUMNS, height: `${height}px` }">
-      <ul>
-        <li class="flex items-center" :style="{ height: `${ROW}px` }"><FlowEntry :column="exit" :on="exitOn" :disabled="disabled" @tick="tickExit" /></li>
-        <li v-for="c in converted" :key="c.key" class="flex items-center" :style="{ height: `${ROW}px` }">
-          <FlowEntry :column="c" :on="isOn(c)" :disabled="disabled || !exitOn" @tick="scope.tickEntry(c, $event)" />
+    <div class="flex flex-col gap-2 sm:grid sm:gap-0" :style="{ gridTemplateColumns: FLOW_COLUMNS }">
+      <ul class="flex flex-col gap-2 sm:grid sm:gap-0" :style="rows" data-testid="protocol-entries">
+        <li class="flex items-center"><FlowEntry :column="exit" :on="exitOn" passthrough /></li>
+        <li v-if="converted.length" class="max-sm:mt-1 max-sm:border-l-2 max-sm:border-line max-sm:pl-2 sm:contents">
+          <ul class="flex flex-col gap-2 sm:contents">
+            <li v-for="c in converted" :key="c.key" class="flex items-center">
+              <FlowEntry :column="c" :on="scope.isOn(c)" :disabled="disabled || !exitOn" @tick="scope.tickEntry(c, $event)" />
+            </li>
+          </ul>
         </li>
       </ul>
-      <svg :viewBox="`0 0 ${GAP} ${height}`" preserveAspectRatio="none" width="100%" :height="height" fill="none" aria-hidden="true">
-        <path :d="curve(ROW / 2, ROW / 2)" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" :class="line(exitOn)" />
-        <path v-for="(c, i) in converted" :key="c.key" :d="curve(ROW * (i + 1.5), hubY)" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" :stroke-dasharray="isOn(c) ? undefined : '4 3'" :class="line(isOn(c) && exitOn)" />
-      </svg>
-      <div class="relative">
-        <div class="absolute inset-x-0 border-t-[1.5px]" :class="exitOn ? 'border-primary-500' : 'border-line'" :style="{ top: `${ROW / 2}px` }" />
-        <span class="absolute inset-x-0 -translate-y-full text-center text-xxs text-fg-subtle" :style="{ top: `${ROW / 2 - 2}px` }">{{ t('accounts.protocols.scope.flow.direct') }}</span>
-        <div v-if="converted.length" class="absolute inset-x-0 -translate-y-1/2 rounded-full bg-primary-50 px-2 py-1.5 text-center text-xs font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300" :style="{ top: `${hubY}px` }" data-testid="protocol-hub">
-          {{ t('accounts.protocols.scope.flow.hub') }}
-        </div>
+      <FlowLinks :links="links.in" :height="at.height" />
+      <div class="relative" :class="{ 'max-sm:hidden': !converted.length }">
+        <div class="absolute inset-x-0 border-t-[1.5px] max-sm:hidden" :class="exitOn ? 'border-primary-500' : 'border-line'" :style="{ top: `${at.direct}px` }" />
+        <p v-if="converted.length" class="flex items-center gap-1 pl-2 text-xs text-fg-subtle sm:absolute sm:inset-x-0 sm:-translate-y-1/2 sm:justify-center sm:rounded-full sm:bg-primary-50 sm:px-2 sm:py-1.5 sm:font-medium sm:text-primary-700 sm:dark:bg-primary-900/40 sm:dark:text-primary-300" :style="{ top: `${at.hub}px` }" data-testid="protocol-hub">
+          <SIcon name="chevron-down" class="h-3.5 w-3.5 sm:hidden" />{{ t('accounts.protocols.card.flow.hub') }}
+        </p>
       </div>
-      <svg :viewBox="`0 0 ${GAP} ${height}`" preserveAspectRatio="none" width="100%" :height="height" fill="none" aria-hidden="true">
-        <path :d="curve(ROW / 2, exitY)" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" :class="line(exitOn)" />
-        <path v-if="converted.length" :d="curve(hubY, exitY)" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" :class="line(exitOn && converted.some(isOn))" />
-      </svg>
-      <div class="relative">
-        <div class="absolute inset-x-0 -translate-y-1/2" :style="{ top: `${exitY}px` }">
-          <div class="rounded-xl border-2 px-3 py-2" :class="exitOn ? 'border-primary-500' : 'border-dashed border-line text-fg-muted'">
-            <SCheckbox :model-value="exitOn" :disabled="disabled" :label="labels.columnName(exit)" class="font-semibold" @update:model-value="tickExit" />
-            <div class="mt-1 flex items-center justify-between gap-2 pl-7 text-xs text-fg-subtle">
-              <span>{{ t('accounts.protocols.scope.flow.exit') }}</span>
-              <SButton v-if="exitOn" size="xs" :variant="exitScope === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
-            </div>
-          </div>
-        </div>
+      <FlowLinks :links="links.out" :height="at.height" />
+      <div class="sm:flex sm:items-center">
+        <FlowExit v-model:open="open" class="w-full" :exit="exit" :scope="scope" :panel="panel" :disabled="disabled" />
       </div>
     </div>
-    <div class="space-y-2 sm:hidden">
-      <FlowEntry :column="exit" :on="exitOn" :disabled="disabled" @tick="tickExit" />
-      <FlowEntry v-for="c in converted" :key="c.key" :column="c" :on="isOn(c)" :disabled="disabled || !exitOn" @tick="scope.tickEntry(c, $event)" />
-      <p class="text-center text-xs text-fg-subtle">↓ {{ converted.length ? t('accounts.protocols.scope.flow.hub') : t('accounts.protocols.scope.flow.direct') }} ↓</p>
-      <div class="flex items-center justify-between gap-2 rounded-xl border-2 px-3 py-2" :class="exitOn ? 'border-primary-500' : 'border-dashed border-line text-fg-muted'">
-        <span class="min-w-0 truncate font-semibold">{{ t('accounts.protocols.scope.flow.exit') }} · {{ labels.columnName(exit) }}</span>
-        <SButton v-if="exitOn" size="xs" class="shrink-0" :variant="exitScope === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
-      </div>
-    </div>
-    <ModelScopePanel v-if="exitOn && open" class="mt-3" :scope="exitScope" :served="scope.served(exit)" :models="models" :mapping="mapping" :disabled="disabled" :only-exit="scope.onlyExit(exit)" @scope="scope.setExit(exit, $event)" @models="scope.setExitModels(exit, $event)" />
+    <ModelScopePanel v-if="exitOn && open" :id="panel" class="mt-3" :scope="scope.scopeOf(exit)" :served="scope.served(exit)" :models="models" :mapping="mapping" :disabled="disabled" :only-exit="scope.onlyExit(exit)" @scope="scope.setExit(exit, $event)" @models="scope.setExitModels(exit, $event)" />
   </section>
 </template>

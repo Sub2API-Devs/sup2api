@@ -25,7 +25,7 @@ describe('account types in the mock', () => {
   it('lists what a type declares, what its plugin suggests and what an account may open', async () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
     const codex = types.find(t => t.plugin_key === 'codex' && t.type === 'codex_oauth')!
-    expect(codex.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough', domain: 'chat' }])
+    expect(codex.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough' }])
     // The plugin suggests what converts to Responses of its own platform.
     expect(codex.suggested_protocols).toEqual(['openai.chat', 'openai.images', 'openai.images_edit', 'openai.responses_ws'])
     // Same family first, then the other families, then plugin protocols.
