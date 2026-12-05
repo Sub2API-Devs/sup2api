@@ -52,6 +52,9 @@ type wsLimits struct {
 	auth        time.Duration // re-authenticating the key before a turn
 	drainGrace  time.Duration // a turn in progress when draining starts
 	drainPoll   time.Duration
+	// held, for tests, is called when the session holds a message for the
+	// turn after a bridged one (see run), with the session's present.
+	held func(present context.Context)
 }
 
 func defaultWSLimits() wsLimits {
@@ -211,7 +214,46 @@ func (s *wsSession) run(ctx context.Context) {
 	end := func(code websocket.StatusCode, reason string) {
 		_ = s.client.Close(code, reason)
 	}
+	// held is a message that came once a bridged turn had answered and
+	// before it was recorded; it starts its turn when the run is done, and
+	// no other message is read meanwhile.
+	var held *wsMessage
+	// startTurn starts the turn of a message from the client, or refuses
+	// it; false ends the session.
+	startTurn := func(m wsMessage) bool {
+		if turn != nil || s.bridging != nil {
+			s.sendError(sctx, &gwError{Status: http.StatusConflict, Code: "response_in_progress", Type: "invalid_request_error",
+				Message: "a response is already in progress on this connection; wait for it to finish"})
+			return true
+		}
+		if s.g.draining() {
+			end(wsCloseRestart, "node is draining; reconnect")
+			return false
+		}
+		// The message is checked first: one that cannot start a turn
+		// costs no key lookup.
+		e, code := wsMessageError(m.data), websocket.StatusCode(0)
+		if e == nil {
+			e, code = s.refresh(sctx)
+		}
+		if e != nil {
+			s.sendError(sctx, e)
+			if code == 0 {
+				return true
+			}
+			end(code, truncateUTF8(e.Message, 120))
+			return false
+		}
+		if turn = s.begin(sctx, m); turn != nil {
+			upstreamIdle.Reset(turn.cl.streamIdle())
+		}
+		return true
+	}
 	for {
+		inCh := in
+		if held != nil {
+			inCh = nil
+		}
 		var upIn chan wsMessage
 		var lease, bridged <-chan struct{}
 		if s.bridging != nil {
@@ -224,38 +266,25 @@ func (s *wsSession) run(ctx context.Context) {
 			upIn = s.upIn
 		}
 		select {
-		case m := <-in:
+		case m := <-inCh:
 			if m.err != nil {
 				if turn != nil {
 					s.finish(sctx, turn, wsOutcome{status: statusClientClosed, errType: errTypeClientCanceled, msg: "client canceled"})
 				}
 				return
 			}
-			if turn != nil || s.bridging != nil {
-				s.sendError(sctx, &gwError{Status: http.StatusConflict, Code: "response_in_progress", Type: "invalid_request_error",
-					Message: "a response is already in progress on this connection; wait for it to finish"})
+			if turn == nil && s.bridging != nil && s.bridging.answered.Load() {
+				// The client has the bridged turn's last event and goes on
+				// at once; the turn is still being recorded. The message
+				// waits for it (held), as it would on a native turn.
+				held = &m
+				if s.g.ws.held != nil {
+					s.g.ws.held(s.present)
+				}
 				continue
 			}
-			if s.g.draining() {
-				end(wsCloseRestart, "node is draining; reconnect")
+			if !startTurn(m) {
 				return
-			}
-			// The message is checked first: one that cannot start a turn
-			// costs no key lookup.
-			e, code := wsMessageError(m.data), websocket.StatusCode(0)
-			if e == nil {
-				e, code = s.refresh(sctx)
-			}
-			if e != nil {
-				s.sendError(sctx, e)
-				if code == 0 {
-					continue
-				}
-				end(code, truncateUTF8(e.Message, 120))
-				return
-			}
-			if turn = s.begin(sctx, m); turn != nil {
-				upstreamIdle.Reset(turn.cl.streamIdle())
 			}
 		case m := <-upIn:
 			if m.err != nil {
@@ -289,6 +318,18 @@ func (s *wsSession) run(ctx context.Context) {
 			if !drainDeadline.IsZero() {
 				end(wsCloseRestart, "node is draining; reconnect")
 				return
+			}
+			if m := held; m != nil {
+				held = nil
+				// A client gone while the message waited (its reader
+				// ended present) gets no turn: it would only be recorded
+				// as canceled.
+				if s.present.Err() != nil {
+					return
+				}
+				if !startTurn(*m) {
+					return
+				}
 			}
 		case <-lease:
 			s.finish(sctx, turn, wsOutcome{status: http.StatusServiceUnavailable, errType: errTypeInternal, msg: "account lease lost"})
