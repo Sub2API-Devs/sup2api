@@ -21,6 +21,12 @@ const (
 	adaptedRollback = "../../../deploy/rollback/extra-protocols-rollback.sql"
 )
 
+// newAdaptedDB stops before 0132, which renames the protocols these tests
+// seed (openai.images_edit).
+func newAdaptedDB(t *testing.T) *migrationDB {
+	return newMigrationDB(t, adaptedMigration).through(migrationBefore(t, endpointsMigration))
+}
+
 // adaptedType is an account type as the cores on both sides of 0130 see it:
 // the protocols it declares, and those it adapted before (protocols of its
 // own platform then, protocols it does not declare now).
@@ -183,7 +189,7 @@ func accountsState(m *migrationDB) string {
 // account serves the same (model, protocol) pairs after it as before, and a
 // rerun judges no account twice.
 func TestMigration0130KeepsWhatAccountsServe(t *testing.T) {
-	m := newMigrationDB(t, adaptedMigration)
+	m := newAdaptedDB(t)
 	seedAdaptedAccounts(m)
 	// The counterexample of the review: chat is closed by protocols, and the
 	// rule of gpt-5 lists it. Before, gpt-5 was not served on chat.
@@ -253,7 +259,7 @@ func TestMigration0130KeepsWhatAccountsServe(t *testing.T) {
 // The rollback script brings every account back to what it was when 0130
 // ran, whatever was saved since, and lets the next upgrade move them again.
 func TestMigration0130Rollback(t *testing.T) {
-	m := newMigrationDB(t, adaptedMigration)
+	m := newAdaptedDB(t)
 	seedAdaptedAccounts(m)
 	before := accountsState(m)
 	rollback, err := os.ReadFile(adaptedRollback)
@@ -311,7 +317,7 @@ func readPrecheck(m *migrationDB) (out []precheckRow) {
 // what each account gets, the entries it leaves empty, and the types of
 // other plugins it cannot know.
 func TestExtraProtocolsPrecheckForetellsMigration0130(t *testing.T) {
-	m := newMigrationDB(t, adaptedMigration)
+	m := newAdaptedDB(t)
 	seedAdaptedAccounts(m)
 	m.exec(`INSERT INTO plugins (key, name, status, active_version) VALUES ('acme', '{}', 'enabled', '1.0.0'), ('codex', '{}', 'enabled', '0.9.0'), ('plain', '{}', 'enabled', '1.0.0');
 		INSERT INTO plugin_versions (plugin_key, version, manifest, manifest_hash, package_sha256, package_size, signature_status) VALUES
