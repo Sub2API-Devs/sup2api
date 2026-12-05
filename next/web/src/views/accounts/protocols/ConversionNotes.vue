@@ -22,7 +22,7 @@ const hints = computed(() => props.conversion.lossy_hints)
 <template>
   <div v-if="sides.length || hints.length" class="space-y-0.5 text-xs" data-testid="conversion-notes">
     <p v-if="sides.length" class="text-fg-subtle">
-      {{ t('accounts.protocols.scope.converter') }}
+      {{ t('accounts.protocols.extra.converter') }}
       <span v-for="(s, i) in sides" :key="s.side"><template v-if="i"> · </template>{{ t(`accounts.protocols.extra.${s.side}`) }} <SLink :to="`/plugins/${encodeURIComponent(s.provider.provider)}`">{{ pluginName(s.provider) }}</SLink></span>
     </p>
     <div v-if="hints.length" class="text-warning-600 dark:text-warning-400">
