@@ -64,9 +64,6 @@ data: {"delta":{"text":"Paris is sunny","type":"text_delta"},"index":0,"type":"c
 event: content_block_delta
 data: {"delta":{"text":" and 21 °C today.","type":"text_delta"},"index":0,"type":"content_block_delta"}
 
-event: content_block_delta
-data: {"delta":{"citation":{"cited_text":"Paris is sunny and 21 °C","title":"example.com","type":"web_search_result_location","url":"https://example.com/paris-weather"},"type":"citations_delta"},"index":0,"type":"content_block_delta"}
-
 event: content_block_stop
 data: {"index":0,"type":"content_block_stop"}
 
@@ -76,5 +73,5 @@ data: {"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_d
 event: message_stop
 data: {"type":"message_stop"}
 
---- losses: {}
+--- losses: {"other":["response.candidates[0].content.parts[0].annotations"]}
 

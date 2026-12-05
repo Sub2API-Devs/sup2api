@@ -7,5 +7,5 @@
     "recorded/openai.responses/reasoning.response.json",
     "recorded/openai.responses/reasoning.stream.sse"
   ],
-  "note": "History reasoning is dropped (reasoning loss)."
+  "note": "History reasoning is dropped (reasoning loss). P3b, hand-written converter -> IR: reasoning asks for summary auto, so the chat client gets reasoning_content (defect D11); the response loss is on the reasoning item; the chat writer leaves out refusal: null and zero usage details, and writes the client model and a generated id when the upstream gives none."
 }

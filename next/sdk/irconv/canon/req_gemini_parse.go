@@ -248,8 +248,8 @@ func (p *geminiParser) part(o jobject, path string, turn, index int, model bool)
 	return Part{}, false, nil
 }
 
-// inlineData reads inline media: an image, or a PDF or text file, as a
-// data URL. Audio and video have no counterpart the targets write.
+// inlineData reads inline media: an image, or a PDF, text or audio file,
+// as a data URL. Video has no counterpart the targets write.
 func (p *geminiParser) inlineData(o jobject, path string) (Part, bool, error) {
 	keepOther(o, path, p.l, "inlineData")
 	bp := path + ".inlineData"
@@ -271,7 +271,7 @@ func (p *geminiParser) inlineData(o jobject, path string) (Part, bool, error) {
 	switch {
 	case strings.HasPrefix(mt, "image/"):
 		return Part{Kind: PartImage, Path: path, URL: url}, true, nil
-	case mt == "application/pdf" || strings.HasPrefix(mt, "text/"):
+	case mt == "application/pdf" || strings.HasPrefix(mt, "text/") || strings.HasPrefix(mt, "audio/"):
 		return Part{Kind: PartFile, Path: path, Data: url}, true, nil
 	}
 	p.l.add(LossOther, path)
@@ -539,6 +539,12 @@ func (p *geminiParser) responseFormat(o jobject, path string) error {
 			return err
 		}
 	}
+	if mt == "text/x.enum" {
+		// One of the schema's values as plain text: no JSON output
+		// format of another protocol says that.
+		p.l.add(LossOther, path+".responseMimeType")
+		return nil
+	}
 	for _, k := range []string{"responseJsonSchema", "responseSchema"} {
 		x, ok := o[k]
 		if !ok {
@@ -677,8 +683,11 @@ func (p *geminiParser) toolConfig(v any) error {
 	case "AUTO", "MODE_UNSPECIFIED":
 		ch.Mode = "auto"
 	case "VALIDATED":
+		// With allowedFunctionNames: allowed_tools in mode auto exactly.
 		ch.Mode = "auto"
-		p.l.add(LossOther, fp+".mode")
+		if len(names) == 0 {
+			p.l.add(LossOther, fp+".mode")
+		}
 	case "ANY":
 		ch.Mode = "required"
 	case "NONE":

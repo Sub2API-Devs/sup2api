@@ -159,18 +159,12 @@ func (s *Service) protocolViews(ctx context.Context) ([]ProtocolView, error) {
 	out := []ProtocolView{}
 	for _, p := range protocolOrder(g, sideProtocols(sides)) {
 		in, outb := findSide(sides, p, convert.SideInbound), findSide(sides, p, convert.SideOutbound)
-		v := ProtocolView{Protocol: p, Label: core.ProtocolLabel(g, p), Domain: core.ProtocolDomainOther,
+		v := ProtocolView{Protocol: p, Label: core.ProtocolLabel(g, p), Domain: core.ProtocolDomainIn(g, p),
 			Inbound: sideView(in), Outbound: sideView(outb), Accounts: accounts[p]}
 		v.Owner = ownerIn(in, outb)
 		if g != nil {
 			if pb, ok := g.PlatformForProtocol(p); ok {
 				v.Platform = pb.Platform.ID
-				for _, ep := range pb.Platform.Endpoints {
-					if ep.Protocol == p {
-						v.Domain = core.ProtocolDomain(p, ep)
-						break
-					}
-				}
 			}
 		}
 		choice, chosen := choices[p]
@@ -300,18 +294,27 @@ func (s *Service) listProtocols(c *gin.Context) {
 	httpapi.OK(c, gin.H{"protocols": views})
 }
 
-// MatrixCell is one conversion of GET /protocols/matrix.
+// MatrixCell is one conversion of GET /protocols/matrix. Domain is the
+// client protocol's (core.ProtocolDomain: chat, images, embeddings,
+// count_tokens, other), what the page groups the matrix by.
 type MatrixCell struct {
 	Client           string `json:"client"`
 	Upstream         string `json:"upstream"`
+	Domain           string `json:"domain"`
 	Grade            string `json:"grade"`
 	InboundProvider  string `json:"inbound_provider"`
 	OutboundProvider string `json:"outbound_provider"`
 }
 
+// MatrixProtocol is one protocol of GET /protocols/matrix with its domain.
+type MatrixProtocol struct {
+	Protocol string `json:"protocol"`
+	Domain   string `json:"domain"`
+}
+
 // matrix serves GET /protocols/matrix: every pair that converts under the
-// converters in effect, {protocols, cells}, the cells by client then
-// upstream protocol.
+// converters in effect, {protocols, domains, cells}, the cells by client
+// then upstream protocol; domains gives each of protocols its domain.
 func (s *Service) matrix(c *gin.Context) {
 	ctx := c.Request.Context()
 	sel, _, err := s.selection(ctx, nil)
@@ -332,11 +335,16 @@ func (s *Service) matrix(c *gin.Context) {
 	protocols := sideProtocols(sides)
 	for _, p := range reg.Pairs() {
 		conv, _ := reg.Conversion(p.From, p.To)
-		cells = append(cells, MatrixCell{Client: p.From, Upstream: p.To, Grade: conv.Grade,
+		cells = append(cells, MatrixCell{Client: p.From, Upstream: p.To, Domain: core.ProtocolDomainIn(g, p.From), Grade: conv.Grade,
 			InboundProvider: conv.Inbound.Provider, OutboundProvider: conv.Outbound.Provider})
 		protocols = append(protocols, p.From, p.To)
 	}
-	httpapi.OK(c, gin.H{"protocols": protocolOrder(g, protocols), "cells": cells})
+	ordered := protocolOrder(g, protocols)
+	domains := make([]MatrixProtocol, len(ordered))
+	for i, p := range ordered {
+		domains[i] = MatrixProtocol{Protocol: p, Domain: core.ProtocolDomainIn(g, p)}
+	}
+	httpapi.OK(c, gin.H{"protocols": ordered, "domains": domains, "cells": cells})
 }
 
 // putInbound serves PUT /protocols/:protocol/converters/inbound: body

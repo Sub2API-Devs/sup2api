@@ -84,14 +84,6 @@
 {
   "content": [
     {
-      "citations": [
-        {
-          "cited_text": "Paris is sunny and 21 °C",
-          "title": "example.com",
-          "type": "web_search_result_location",
-          "url": "https://example.com/paris-weather"
-        }
-      ],
       "text": "Paris is sunny and 21 °C today.",
       "type": "text"
     }
@@ -109,5 +101,5 @@
     "output_tokens": 10
   }
 }
---- losses: {}
+--- losses: {"other":["response.candidates[0].content.parts[0].annotations"]}
 

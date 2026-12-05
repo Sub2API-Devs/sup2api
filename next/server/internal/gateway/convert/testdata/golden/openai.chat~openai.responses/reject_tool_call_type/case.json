@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: the unknown call is left out, and as nothing of the conversation is left the request is rejected (a different message)."
+}

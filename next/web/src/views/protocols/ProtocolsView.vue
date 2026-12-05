@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // Protocols and conversion (design #25 §UB.2): who converts each protocol
 // and which accounts open it. GET /protocols gives everything at once (a
-// few dozen protocols), so searching and filtering happen here. A protocol's
+// few dozen protocols), so searching and filtering happen here. The list
+// goes by what a protocol carries (its domain: chat, images, embeddings,
+// count_tokens, other), then in the server's order. A protocol's
 // detail is a drawer the address names (?protocol=<id>&tab=<tab>), so other
 // pages can link to it.
 import { computed, onMounted, ref, watch } from 'vue'
@@ -15,6 +17,7 @@ import PlatformBadge from '@/components/platform/PlatformBadge.vue'
 import { useOptionalT } from '@/composables/optionalText'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
+import { byDomain, useDomainName } from '@/views/accounts/protocols/protocolDomains'
 import { learnProtocolLabels, useProtocolLabels } from '@/views/accounts/protocols/protocolLabels'
 import ConversionMatrix from './ConversionMatrix.vue'
 import ProtocolDrawer from './ProtocolDrawer.vue'
@@ -29,6 +32,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const { protocolName, platformLabel } = useProtocolLabels()
 const names = useProviderNames()
+const domainName = useDomainName()
 
 const items = ref<ProtocolInfo[]>([])
 const loading = ref(false)
@@ -37,12 +41,19 @@ const loaded = ref(false)
 const failed = ref<unknown>(null)
 const q = ref('')
 const platform = ref<string | null>(null)
+const domain = ref<string | null>(null)
 const attention = ref(false)
 const view = ref<'list' | 'matrix'>('list')
 const matrix = ref<InstanceType<typeof ConversionMatrix>>()
 
 const nameOf = (p: ProtocolInfo) => protocolName(p.protocol, p.label)
-const rows = computed(() => items.value.filter((p) => matches(p, nameOf(p), q.value, platform.value) && (!attention.value || needsAttention(p))))
+const rows = computed(() =>
+  byDomain(
+    items.value.filter((p) => matches(p, nameOf(p), q.value, platform.value) && (!domain.value || p.domain === domain.value) && (!attention.value || needsAttention(p))),
+    (p) => p.domain
+  ).flatMap((g) => g.items)
+)
+const domainOptions = computed(() => byDomain(items.value, (p) => p.domain).map((g) => ({ value: g.domain, label: domainName(g.domain) })))
 const platformOptions = computed(() => [...new Set(items.value.map((p) => p.platform).filter(Boolean))].map((id) => ({ value: id, label: platformLabel(id) })))
 const viewOptions = computed(() => [
   { value: 'list', label: t('protocols.views.list') },
@@ -119,7 +130,7 @@ onMounted(() => Promise.all([load(), loadReverts()]))
 
 <template>
   <div>
-    <SPageHeader :title="t('protocols.title')" :description="t('protocols.description')" :filters-active-count="(platform ? 1 : 0) + (attention ? 1 : 0)">
+    <SPageHeader :title="t('protocols.title')" :description="t('protocols.description')" :filters-active-count="(platform ? 1 : 0) + (domain ? 1 : 0) + (attention ? 1 : 0)">
       <template #actions>
         <SSegmented v-if="!compact" v-model="view" :options="viewOptions" size="sm" :aria-label="t('protocols.views.label')" data-testid="protocols-view" />
         <SButton :loading="loading" icon="refresh" data-testid="protocols-refresh" @click="refresh">{{ t('common.refresh') }}</SButton>
@@ -128,6 +139,9 @@ onMounted(() => Promise.all([load(), loadReverts()]))
         <SInput v-model="q" class="w-64" :placeholder="t('protocols.filters.search')" :aria-label="t('protocols.filters.search')" data-testid="protocols-search" />
         <div class="w-48">
           <SSelect v-model="platform" :options="platformOptions" :placeholder="t('protocols.filters.allPlatforms')" :aria-label="t('protocols.filters.platform')" />
+        </div>
+        <div class="w-40">
+          <SSelect v-model="domain" :options="domainOptions" :placeholder="t('protocols.filters.allDomains')" :aria-label="t('protocols.filters.domain')" data-testid="protocols-domain" />
         </div>
         <SCheckbox v-model="attention" :label="t('protocols.filters.attention')" data-testid="protocols-attention" />
       </template>
@@ -152,6 +166,7 @@ onMounted(() => Promise.all([load(), loadReverts()]))
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-medium">{{ nameOf(row) }}</span>
               <PlatformBadge v-if="row.platform" :id="row.platform" />
+              <SBadge size="xs" data-testid="protocol-domain">{{ domainName(row.domain) }}</SBadge>
             </div>
             <div class="font-mono text-xs text-fg-subtle">{{ row.protocol }}</div>
           </div>
@@ -174,7 +189,9 @@ onMounted(() => Promise.all([load(), loadReverts()]))
       </template>
       <template #cell-outbound="{ row }">
         <div class="flex flex-col items-start gap-0.5">
-          <span>{{ row.outbound.active ? names.versioned(row.outbound.active) : '—' }}</span>
+          <span v-if="row.outbound.active">{{ names.versioned(row.outbound.active) }}</span>
+          <!-- Only an inbound side (openai.images, gemini.embed): requests of it are never sent upstream as it. -->
+          <SHint v-else inline size="xs" data-testid="protocol-outbound-none">{{ t('protocols.state.notProvided') }}</SHint>
           <SHint v-if="row.outbound.candidates.length" size="xs">{{ t('protocols.outboundInactive', { n: row.outbound.candidates.length }) }}</SHint>
         </div>
       </template>

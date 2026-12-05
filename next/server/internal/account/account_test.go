@@ -539,7 +539,7 @@ func TestTypeViewEndpoints(t *testing.T) {
 	// protocol; the plugin's suggestions are marked.
 	if len(v.SuggestedProtocols) != 0 || !reflect.DeepEqual(v.SelectableProtocols,
 		[]SelectableProtocol{{Protocol: "openai.chat", Label: manifest.LocalizedText{"en": "OpenAI Chat Completions", "zh": "OpenAI Chat Completions"},
-			Family: "openai", TargetProtocol: "anthropic.messages", Grade: "fair",
+			Family: "openai", Domain: "chat", TargetProtocol: "anthropic.messages", Grade: "fair",
 			Inbound:  core.ConverterProvider{Provider: "core"},
 			Outbound: core.ConverterProvider{Provider: "acme", Version: "1.2.0", ThirdParty: true}, LossyHints: []string{"no hosted tools"}}}) {
 		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)

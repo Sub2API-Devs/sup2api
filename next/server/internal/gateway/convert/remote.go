@@ -67,20 +67,48 @@ type RemoteConfig struct {
 }
 
 // Remote returns the unit of a plugin's converter: the sides its manifest
-// declares, at the grade it states.
+// declares, at the grade it states, for the task its protocol is of
+// (protocolTask). It offers no capability: a manifest cannot declare one
+// yet. The inbound side of an image protocol needs image output
+// (protocolNeeds), as the built-in image protocols' do.
 func Remote(cfg RemoteConfig) Unit {
 	r := &remote{RemoteConfig: cfg, platform: canon.PlatformOf(cfg.Converter.Protocol)}
-	u := Unit{Protocol: cfg.Converter.Protocol, Plugin: cfg.Plugin, Version: cfg.Version, Grade: GradeFair}
+	u := Unit{Protocol: cfg.Converter.Protocol, Plugin: cfg.Plugin, Version: cfg.Version, Grade: GradeFair, Task: protocolTask(cfg.Converter.Protocol)}
 	if cfg.Converter.Grade == manifest.ConverterGradeGood {
 		u.Grade = GradeGood
 	}
 	if cfg.Converter.Inbound {
-		u.Inbound = remoteInbound{r}
+		u.Inbound, u.Needs = remoteInbound{r}, protocolNeeds(cfg.Converter.Protocol)
 	}
 	if cfg.Converter.Outbound {
 		u.Outbound = remoteOutbound{r}
 	}
 	return u
+}
+
+// protocolTask is the task of a protocol by its domain
+// (core.ProtocolDomain): a converter of an embeddings or count_tokens
+// protocol embeds or counts, one of any other protocol, or of a plugin's
+// protocol, replies. A plugin replacing a built-in side of embeddings or
+// counts so pairs as the side it replaces.
+func protocolTask(protocol string) canon.Task {
+	switch core.ProtocolDomain(protocol, manifest.Endpoint{}) {
+	case core.ProtocolDomainEmbeddings:
+		return canon.TaskEmbed
+	case core.ProtocolDomainCountTokens:
+		return canon.TaskCount
+	}
+	return canon.TaskGenerate
+}
+
+// protocolNeeds are the capabilities the inbound side of a protocol needs
+// of an outbound side, by its domain: an image request needs an upstream
+// that answers with images, not a chat or Anthropic one.
+func protocolNeeds(protocol string) []string {
+	if core.ProtocolDomain(protocol, manifest.Endpoint{}) == core.ProtocolDomainImages {
+		return []string{canon.CapImageOutput}
+	}
+	return nil
 }
 
 // ConverterError is the failure of a plugin's converter itself: a call that
@@ -191,9 +219,15 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 	r := out.r
 	wire := irwire.EncodeRequest(req, irwire.Envelope{Version: r.IRVersion, UpstreamModel: opt.UpstreamModel})
 	lost := r.withheld(wire, opt.SignatureBinding)
+	task := wire.GetTask()
 	older, err := irwire.Strip(wire, r.IRVersion)
 	if err != nil {
 		return nil, err
+	}
+	if task != wire.GetTask() {
+		// A plugin of an IR without the request's task (an embedding or a
+		// count for a 1.0 converter) would read it as a conversation.
+		return nil, &RequestError{Cause: fmt.Errorf("the converter of IR %s cannot express a %s request", r.IRVersion, task)}
 	}
 	lost = append(lost, irwire.DecodeLosses(older)...)
 	start := time.Now()

@@ -231,3 +231,15 @@ func TestReaderTruncatedStream(t *testing.T) {
 		}
 	}
 }
+
+// TestResponsesReaderNotDone: a reply that did not finish is an upstream
+// error, not an empty answer.
+func TestResponsesReaderNotDone(t *testing.T) {
+	for _, status := range []string{"failed", "cancelled", "queued", "in_progress"} {
+		_, err := readerFor("openai.responses")(respOpts{}).JSON([]byte(`{"id": "r", "status": "` + status + `", "output": []}`))
+		var ue *UpstreamError
+		if !errors.As(err, &ue) || !strings.Contains(ue.Message, status) {
+			t.Errorf("%s: %v, want an upstream error", status, err)
+		}
+	}
+}

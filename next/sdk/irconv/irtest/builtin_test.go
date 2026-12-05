@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irtest"
 )
 
@@ -17,12 +18,25 @@ const recorded = "../canon/testdata/recorded"
 // and replies of the protocol.
 func TestBuiltinProtocols(t *testing.T) {
 	for _, p := range irconv.Protocols() {
+		if p.Task != canon.TaskGenerate || len(p.Needs) > 0 {
+			// The kit's vectors are conversations; the embedding and
+			// image units have tests of their own (canon/embed_test.go,
+			// canon/images_test.go).
+			continue
+		}
 		in, _ := irconv.BuiltinInbound(p.Name)
 		out, _ := irconv.BuiltinOutbound(p.Name)
-		// The two Gemini protocols are one API in one form each.
+		// The two Gemini protocols are one API in one form each; a count
+		// reply is one body.
 		gemini := strings.HasPrefix(p.Name, "gemini.")
-		streams := !gemini || p.Name == "gemini.stream_generate"
-		bodies := !gemini || p.Name == "gemini.generate"
+		count := strings.HasSuffix(p.Name, ".count_tokens")
+		streams := !count && (!gemini || p.Name == "gemini.stream_generate")
+		bodies := !gemini || count || p.Name == "gemini.generate"
+		var builds []irtest.Request
+		var writes []irtest.Reply
+		if count {
+			builds, writes = irtest.CountRequests(), irtest.CountReplies()
+		}
 		params := map[string]string{"model": "client-model"}
 		dir := filepath.Join(recorded, p.Name)
 		golden := filepath.Join("testdata", "builtin", p.Name)
@@ -33,6 +47,7 @@ func TestBuiltinProtocols(t *testing.T) {
 				Protocol: p.Name, PathParams: params, Peer: out, Golden: golden,
 				Requests: requests,
 				Invalid:  append(invalid, irtest.Sample{Name: "not_json", Body: []byte(`{"messages":`)}),
+				Replies:  writes,
 				NoStream: !streams, NoBody: !bodies,
 			})
 		})
@@ -44,7 +59,8 @@ func TestBuiltinProtocols(t *testing.T) {
 			if bodies {
 				replies = append(replies, upstreams(t, dir, ".response.json", false)...)
 			}
-			irtest.RunOutbound(t, out, irtest.OutboundCases{Protocol: p.Name, PathParams: params, Peer: in, Golden: golden, Replies: replies})
+			irtest.RunOutbound(t, out, irtest.OutboundCases{Protocol: p.Name, PathParams: params, Peer: in, Golden: golden,
+				Requests: builds, Replies: replies})
 		})
 	}
 }

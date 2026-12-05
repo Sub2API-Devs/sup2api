@@ -100,7 +100,7 @@ func (e *Encoder) delta(out []*irv1.Event, d *canon.Delta) []*irv1.Event {
 // streamed block starts empty but for a tool call's signature and an image;
 // a block of a complete reply holds everything.
 func (e *Encoder) block(out []*irv1.Event, i uint32, b *canon.Block) []*irv1.Event {
-	start := &irv1.BlockStart{Index: i, Type: blockKinds.wire(b.Kind), CallId: b.ToolID, Name: b.ToolName, RawJson: b.Raw, Src: b.Src}
+	start := &irv1.BlockStart{Index: i, Type: blockKinds.wire(b.Kind), CallId: b.ToolID, Name: b.ToolName, RawJson: b.Raw, Src: b.Src, Embedding: b.Vector}
 	if b.Kind == canon.BlockToolCall {
 		start.ToolKind = toolKinds.wire(b.ToolKind)
 	}
@@ -110,7 +110,7 @@ func (e *Encoder) block(out []*irv1.Event, i uint32, b *canon.Block) []*irv1.Eve
 	out = e.add(out, &irv1.Event{Kind: &irv1.Event_BlockStart{BlockStart: start}})
 	switch {
 	case b.Kind == canon.BlockImage:
-		out = e.add(out, &irv1.Event{Kind: &irv1.Event_ImageData{ImageData: &irv1.ImageData{Index: i, MediaType: b.MIME, Data: imageBytes(b.Data), Final: true}}})
+		out = e.add(out, &irv1.Event{Kind: &irv1.Event_ImageData{ImageData: &irv1.ImageData{Index: i, MediaType: b.MIME, Data: imageBytes(b.Data), Final: true, RevisedPrompt: b.Revised}}})
 	case b.Text != "" && b.Kind == canon.BlockReasoning:
 		out = e.add(out, &irv1.Event{Kind: &irv1.Event_Delta{Delta: &irv1.Delta{Index: i, Content: &irv1.Delta_Thinking{Thinking: b.Text}}}})
 	case b.Text != "":
@@ -151,11 +151,11 @@ func encodeUsage(u *canon.Usage) *irv1.Usage {
 	if u == nil {
 		return &irv1.Usage{}
 	}
-	return &irv1.Usage{InputTokens: u.Input, CacheReadTokens: u.CacheRead, CacheWrite_5MTokens: u.CacheWrite5m, CacheWrite_1HTokens: u.CacheWrite1h, OutputTokens: u.Output, ReasoningTokens: u.Reasoning}
+	return &irv1.Usage{InputTokens: u.Input, CacheReadTokens: u.CacheRead, CacheWrite_5MTokens: u.CacheWrite5m, CacheWrite_1HTokens: u.CacheWrite1h, OutputTokens: u.Output, ReasoningTokens: u.Reasoning, CountOnly: u.CountOnly}
 }
 
 func decodeUsage(w *irv1.Usage) *canon.Usage {
-	return &canon.Usage{Set: true, Input: w.GetInputTokens(), CacheRead: w.GetCacheReadTokens(), CacheWrite5m: w.GetCacheWrite_5MTokens(), CacheWrite1h: w.GetCacheWrite_1HTokens(), Output: w.GetOutputTokens(), Reasoning: w.GetReasoningTokens()}
+	return &canon.Usage{Set: true, Input: w.GetInputTokens(), CacheRead: w.GetCacheReadTokens(), CacheWrite5m: w.GetCacheWrite_5MTokens(), CacheWrite1h: w.GetCacheWrite_1HTokens(), Output: w.GetOutputTokens(), Reasoning: w.GetReasoningTokens(), CountOnly: w.GetCountOnly()}
 }
 
 func encodeFinish(f *canon.Finish) *irv1.Finish {
@@ -298,7 +298,7 @@ func (d *Decoder) blockStart(out []canon.Delta, s *irv1.BlockStart) ([]canon.Del
 		kind = canon.BlockOpaque
 	}
 	b := &canon.Block{Kind: kind, ToolID: s.GetCallId(), ToolName: s.GetName(), Raw: s.GetRawJson(), Src: s.GetSrc(),
-		Signature: string(s.GetSignature()), SignedBy: decodeSigner(s.GetSignedBy()), GTS1: s.GetClientToken()}
+		Signature: string(s.GetSignature()), SignedBy: decodeSigner(s.GetSignedBy()), GTS1: s.GetClientToken(), Vector: s.GetEmbedding()}
 	if kind == canon.BlockToolCall {
 		if b.ToolKind, ok = toolKinds.canon(s.GetToolKind()); !ok || b.ToolKind == canon.ToolWebSearch {
 			return out, fmt.Errorf("irwire: block %d: a tool call is a function or a custom call", s.GetIndex())
@@ -320,6 +320,9 @@ func (d *Decoder) imageData(out []canon.Delta, img *irv1.ImageData) ([]canon.Del
 	}
 	if img.GetMediaType() != "" {
 		d.image.Block.MIME = img.GetMediaType()
+	}
+	if img.GetRevisedPrompt() != "" {
+		d.image.Block.Revised = img.GetRevisedPrompt()
 	}
 	d.raw = append(d.raw, img.GetData()...)
 	if img.GetFinal() {

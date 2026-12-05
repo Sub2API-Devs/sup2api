@@ -101,7 +101,7 @@ func TestChatToAnthropicMapping(t *testing.T) {
 			{"role": "user", "content": "thanks"}
 		]}`, Options{})
 	expectJSON(t, j, map[string]string{
-		"model": "claude-x", "max_tokens": "300", "temperature": "1", "top_p": "0.9", "stop_sequences.0": "END",
+		"model": "claude-x", "max_tokens": "300", "temperature": "1", "!top_p": "", "stop_sequences.0": "END",
 		"metadata.user_id": "u1", "service_tier": "standard_only", "stream": "true",
 		"output_config.format.type": "json_schema", "output_config.format.schema.type": "object",
 		"system.#": "3", "system.0.text": "be brief", "system.1.text": "use tools", "system.2.text": "late",
@@ -124,7 +124,7 @@ func TestChatToAnthropicMapping(t *testing.T) {
 	if !ro.includeUsage || !ro.customTools["shell"] || ro.model != "claude-x" {
 		t.Errorf("respOpts = %+v", ro)
 	}
-	expectLosses(t, lost, "other:temperature", "other:seed", "other:prompt_cache_key", "image:messages[2].content[2].image_url.detail",
+	expectLosses(t, lost, "other:temperature", "other:top_p", "other:seed", "other:prompt_cache_key", "image:messages[2].content[2].image_url.detail",
 		"other:messages[6]", "other:tools[0].function.strict", "other:tools[2].custom.format", "other:web_search_options.search_context_size")
 }
 
@@ -148,7 +148,7 @@ func TestChatToAnthropicThinkingAndMaxTokens(t *testing.T) {
 		{"raised to budget", `{"model":"m","reasoning_effort":"high",` + user + `}`, Options{}, 24577, 24576, nil},
 		{"low keeps default", `{"model":"m","reasoning_effort":"low",` + user + `}`, Options{}, 8192, 2048, nil},
 		{"floor", `{"model":"small","reasoning_effort":"minimal",` + user + `}`, Options{ClaudeDefaultMaxTokens: byModel}, 2049, 2048, nil},
-		{"cut to client limit", `{"model":"m","max_tokens":2000,"reasoning_effort":"high",` + user + `}`, Options{}, 2000, 1999, nil},
+		{"cut to client limit", `{"model":"m","max_tokens":2000,"reasoning_effort":"high",` + user + `}`, Options{}, 2000, 1500, nil},
 		{"too small", `{"model":"m","max_tokens":1000,"reasoning_effort":"low",` + user + `}`, Options{}, 1000, 0, []string{"reasoning:reasoning_effort"}},
 		{"none", `{"model":"m","reasoning_effort":"none",` + user + `}`, Options{}, 8192, 0, nil},
 		{"unknown effort", `{"model":"m","reasoning_effort":"extreme",` + user + `}`, Options{}, 8192, 0, []string{"reasoning:reasoning_effort"}},
@@ -311,9 +311,9 @@ func TestAnthropicToChat(t *testing.T) {
 			{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
 				"content": [{"type": "text", "text": "bad"}, {"type": "image", "source": {"type": "url", "url": "https://x/p.png"}}]},
 				{"type": "text", "text": "and?"}]}
-		]}`, Options{})
+		]}`, Options{UpstreamModel: "gpt-4o-search-preview"})
 	expectJSON(t, j, map[string]string{
-		"max_tokens": "100", "stream": "true", "stream_options.include_usage": "true", "stop.#": "4", "user": "u",
+		"max_completion_tokens": "100", "stream": "true", "stream_options.include_usage": "true", "stop.#": "4", "user": "u",
 		"reasoning_effort": "high", "tools.#": "1", "tools.0.function.name": "f", "web_search_options.user_location.approximate.city": "Oslo",
 		"tool_choice": "required", "parallel_tool_calls": "false",
 		"messages.#": "6", "messages.0.role": "system", "messages.0.content": "s1\n\ns2",
@@ -346,12 +346,13 @@ func TestAnthropicToResponses(t *testing.T) {
 		]}`, Options{})
 	expectJSON(t, j, map[string]string{
 		"store": "false", "max_output_tokens": "16", "instructions": "sys", "service_tier": "default",
-		"reasoning.effort": "xhigh", "reasoning.summary": "auto", "text.format.type": "json_schema", "text.format.strict": "true",
+		"reasoning.effort": "xhigh", "reasoning.summary": "auto", "text.format.type": "json_schema", "text.format.strict": "false",
 		"input.#": "3", "input.0.content.0.type": "input_file", "input.0.content.0.file_data": "data:application/pdf;base64,JV",
 		"input.0.content.0.filename": "f.pdf", "input.1.type": "function_call", "input.1.arguments": "{}",
 		"input.2.type": "function_call_output", "input.2.output": "fine",
 	})
-	expectLosses(t, lost, "other:max_tokens", "other:stop_sequences", "reasoning:messages[1].content[0]")
+	// (the schema leaves the object open: OpenAI's strict mode refuses it)
+	expectLosses(t, lost, "other:max_tokens", "other:output_config.format.strict", "other:stop_sequences", "reasoning:messages[1].content[0]")
 }
 
 func TestResponsesToChat(t *testing.T) {
@@ -371,7 +372,7 @@ func TestResponsesToChat(t *testing.T) {
 			{"type": "custom_tool_call_output", "call_id": "c2", "output": [{"type": "input_text", "text": "r2"}, {"type": "input_image", "image_url": "https://i"}]},
 			{"type": "reasoning", "summary": []},
 			{"role": "developer", "content": "late"}
-		]}`, Options{})
+		]}`, Options{UpstreamModel: "gpt-4o-search-preview"})
 	expectJSON(t, j, map[string]string{
 		"max_completion_tokens": "50", "prompt_cache_key": "k", "prompt_cache_retention": "24h", "reasoning_effort": "low",
 		"logprobs": "true", "top_logprobs": "2", "stream_options.include_usage": "true",
@@ -384,4 +385,66 @@ func TestResponsesToChat(t *testing.T) {
 		"messages.5.content.1.image_url.url": "https://i", "messages.6.role": "developer",
 	})
 	expectLosses(t, lost, "other:reasoning.summary", "reasoning:input[6]", "other:input[5].output[1]")
+}
+
+// TestChatToResponses pins what the pair does since it went through the IR
+// (CONTRACTS §83.2): the system prompt, json_object, legacy functions and
+// the OpenAI members both APIs share.
+func TestChatToResponses(t *testing.T) {
+	msgs := `[{"role": "system", "content": "A"}, {"role": "developer", "content": [{"type": "text", "text": "B"}]},
+		{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, {"role": "system", "content": "C"}, {"role": "user", "content": "go"}]`
+	j, _, lost := mustConvert(t, pChat, pResponses, `{"model": "m", "stream": true, "messages": `+msgs+`,
+		"moderation": {"enabled": true}, "prompt_cache_options": {"mode": "explicit"},
+		"stream_options": {"include_usage": true, "include_obfuscation": false}}`, Options{})
+	expectJSON(t, j, map[string]string{
+		"instructions": "A\n\nB", "input.#": "4", "input.2.role": "developer", "input.2.content.0.text": "C",
+		"moderation.enabled": "true", "prompt_cache_options.mode": "explicit", "stream_options.include_obfuscation": "false",
+	})
+	expectLosses(t, lost)
+
+	// json_object: the upstream looks for "json" in the input messages only.
+	j, _, _ = mustConvert(t, pChat, pResponses, `{"model": "m", "response_format": {"type": "json_object"}, "messages": `+msgs+`}`, Options{})
+	// Nothing says json: a developer message does (CONVERT-MATRIX §9).
+	expectJSON(t, j, map[string]string{"!instructions": "", "input.#": "7", "input.0.role": "developer", "input.0.content.0.text": jsonWordNote,
+		"input.1.role": "developer", "input.1.content.0.text": "A", "input.2.role": "developer"})
+
+	// Legacy function calling answers with one call.
+	j, _, _ = mustConvert(t, pChat, pResponses, `{"model": "m", "functions": [{"name": "f"}], "messages": [{"role": "user", "content": "hi"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"parallel_tool_calls": "false"})
+}
+
+func TestToResponsesJSONObjectSystem(t *testing.T) {
+	j, _, _ := mustConvert(t, "gemini.generate", pResponses, `{"systemInstruction": {"parts": [{"text": "Reply in JSON."}]},
+		"generationConfig": {"responseMimeType": "application/json"}, "contents": [{"role": "user", "parts": [{"text": "Two colors."}]}]}`, Options{Model: "m"})
+	expectJSON(t, j, map[string]string{"!instructions": "", "input.0.role": "developer", "input.0.content.0.text": "Reply in JSON.", "text.format.type": "json_object"})
+}
+
+// TestNothingLeftToConvert: what cannot be converted is left out, and a
+// conversation with nothing left is no request (an upstream would answer
+// something else, or refuse it).
+func TestNothingLeftToConvert(t *testing.T) {
+	for _, to := range []string{pResponses, pAnthropic, "gemini.generate"} {
+		_, _, _, err := canonConvert(t, pChat, to, `{"model": "m", "messages": [{"role": "user", "content": [{"type": "video"}]}]}`, Options{})
+		var re *RequestError
+		if !errors.As(err, &re) || !strings.Contains(err.Error(), "nothing of the conversation") {
+			t.Errorf("chat -> %s: %v, want a RequestError", to, err)
+		}
+	}
+}
+
+// TestOpenAICallArguments: an OpenAI upstream takes the arguments of a call
+// as a JSON text: empty ones become {}, invalid ones {} with a tool loss.
+func TestOpenAICallArguments(t *testing.T) {
+	body := `{"model": "m", "tools": [{"type": "function", "function": {"name": "f"}}], "messages": [{"role": "user", "content": "x"},
+		{"role": "assistant", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "f", "arguments": "{\"a\":"}},
+			{"id": "b", "type": "function", "function": {"name": "f", "arguments": ""}}]},
+		{"role": "tool", "tool_call_id": "a", "content": "r"}, {"role": "tool", "tool_call_id": "b", "content": "r"}]}`
+	j, _, lost := mustConvert(t, pChat, pResponses, body, Options{})
+	expectJSON(t, j, map[string]string{"input.1.arguments": "{}", "input.2.arguments": "{}"})
+	expectLosses(t, lost, "tool:messages[1].tool_calls[0].arguments")
+
+	j, _, lost = mustConvert(t, pResponses, pChat, `{"model": "m", "tools": [{"type": "function", "name": "f"}], "input": [{"role": "user", "content": "x"},
+		{"type": "function_call", "call_id": "a", "name": "f", "arguments": ""}, {"type": "function_call_output", "call_id": "a", "output": "r"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"messages.1.tool_calls.0.function.arguments": "{}"})
+	expectLosses(t, lost)
 }

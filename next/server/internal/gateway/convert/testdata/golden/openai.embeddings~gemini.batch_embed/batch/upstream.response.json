@@ -1,0 +1,22 @@
+{
+  "embeddings": [
+    {
+      "values": [
+        0.1
+      ]
+    },
+    {
+      "values": [
+        0.2
+      ]
+    },
+    {
+      "values": [
+        0.3
+      ]
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 3
+  }
+}

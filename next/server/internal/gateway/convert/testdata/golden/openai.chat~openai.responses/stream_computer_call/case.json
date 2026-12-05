@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: the stream fails because it ends before the reply finished (the hand-written converter failed on the item)."
+}

@@ -50,7 +50,8 @@ func typeOn(id string, platforms ...manifest.AccountPlatform) core.AccountTypeBi
 // A route is cross exactly when the account type does not declare the
 // protocol of the client endpoint (CONTRACTS §110.1): every converted route
 // is, on the endpoint's own platform or another, and a count_tokens request
-// answered locally follows the generation protocol of its family.
+// answered locally or converted follows the generation protocol of its
+// family.
 func TestRouteCross(t *testing.T) {
 	onOpenAI, onAnthropic := manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}
 	types := []core.AccountTypeBinding{
@@ -60,6 +61,11 @@ func TestRouteCross(t *testing.T) {
 		typeOn("messages", manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"messages"}}),
 		typeOn("both", onOpenAI, onAnthropic),
 		typeOn("mixed", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"embeddings"}}, onAnthropic),
+		typeOn("gemini", manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough}),
+		// newapi's shape: Gemini generation without its count endpoint,
+		// Anthropic's count endpoint.
+		typeOn("newapi", manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough, Endpoints: []string{"generate_content"}},
+			manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"messages", "count_tokens"}}),
 	}
 	for _, tc := range []struct {
 		platform, protocol, typ, upstream string
@@ -79,6 +85,13 @@ func TestRouteCross(t *testing.T) {
 		{"anthropic", "anthropic.count_tokens", "messages", upstreamLocal, false},
 		{"anthropic", "anthropic.count_tokens", "openai", upstreamLocal, true},
 		{"anthropic", "anthropic.count_tokens", "both", "anthropic.count_tokens", false},
+		// A converted count is cross when the type does not declare the
+		// generation protocol of the count's family.
+		{"anthropic", "anthropic.count_tokens", "gemini", "gemini.count_tokens", true},
+		{"gemini", "gemini.count_tokens", "claude", "anthropic.count_tokens", true},
+		{"gemini", "gemini.count_tokens", "newapi", "anthropic.count_tokens", false},
+		{"gemini", "gemini.count_tokens", "openai", upstreamLocal, true},
+		{"anthropic", "anthropic.count_tokens", "newapi", "anthropic.count_tokens", false},
 	} {
 		c := plannedCall(t, tc.platform, tc.protocol, types...)
 		rt := c.routes[core.AccountTypeKey{PluginKey: "t", Type: tc.typ}]

@@ -15,8 +15,8 @@ import (
 // only adds to the one before it.
 const (
 	Major   = 1
-	Minor   = 0
-	Version = "1.0"
+	Minor   = 1
+	Version = "1.1"
 )
 
 // addition is what a minor version added, with the loss it is when a
@@ -34,7 +34,38 @@ type addition struct {
 // with the minor version that carries it (and raising Minor and Version):
 // TestEveryNameIsRegistered fails otherwise. That is what keeps an older
 // plugin converter from dropping content without a loss being recorded.
-var added = map[protoreflect.FullName]addition{}
+var added = map[protoreflect.FullName]addition{
+	// 1.1: task types (embeddings, token counts) and image output. The zero
+	// values (TASK_GENERATE, Image.ROLE_INPUT) mean what 1.0 means: a
+	// conversation request carries none of these and loses nothing.
+	"sub2api.ir.v1.Request.task":              {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.TASK_GENERATE":             {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.TASK_EMBED":                {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.TASK_COUNT":                {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.Request.embed":             {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.EmbedSpec.dimensions":      {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.EmbedSpec.task_type":       {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.EmbedSpec.titles":          {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.EmbedSpec.encoding_format": {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.BlockStart.TYPE_EMBEDDING": {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.BlockStart.embedding":      {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.Usage.count_only":          {1, irv1.Loss_CATEGORY_OTHER},
+	"sub2api.ir.v1.Request.output":            {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.OutputSpec.modalities":     {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.OutputSpec.image":          {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.n":               {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.size":            {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.aspect_ratio":    {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.quality":         {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.background":      {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.format":          {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.compression":     {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageSpec.partial_images":  {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.Image.role":                {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.Image.ROLE_INPUT":          {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.Image.ROLE_MASK":           {1, irv1.Loss_CATEGORY_IMAGE},
+	"sub2api.ir.v1.ImageData.revised_prompt":  {1, irv1.Loss_CATEGORY_IMAGE},
+}
 
 // Since is the minor version a field or enum value came with.
 func Since(name protoreflect.FullName) int { return added[name].minor }

@@ -35,7 +35,8 @@ func (v *validator) quotaEvents(f string, events []manifest.QuotaEvent) {
 
 // quotaEventWindows validates the windows of one quota event: each is named
 // by a window length path and reads at least one value, every path reads one
-// value (ValidUsagePath, as the usage rules' paths) and the unit is known.
+// value (a plain path: the gateway reads it with gjson as it is, so the
+// usage rules' filter-sum form is not admitted) and the unit is known.
 func (v *validator) quotaEventWindows(ef string, windows []manifest.QuotaEventWindow) {
 	switch {
 	case len(windows) == 0:
@@ -52,7 +53,7 @@ func (v *validator) quotaEventWindows(ef string, windows []manifest.QuotaEventWi
 			v.add(wf, "required", "at least one of utilization and reset is required")
 		}
 		for name, path := range map[string]string{"windowMinutes": w.WindowMinutes, "utilization": w.Utilization, "reset": w.Reset} {
-			if path != "" && !ValidUsagePath(path) {
+			if path != "" && !validPlainPath(path) {
 				v.add(wf+"."+name, "invalid_path", "%q is not a gjson path that reads one value", path)
 			}
 		}

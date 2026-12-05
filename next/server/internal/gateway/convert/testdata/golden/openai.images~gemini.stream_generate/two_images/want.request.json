@@ -1,0 +1,20 @@
+{
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "A small white dot on a black background"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "generationConfig": {
+    "imageConfig": {
+      "aspectRatio": "3:2"
+    },
+    "responseModalities": [
+      "IMAGE"
+    ]
+  }
+}

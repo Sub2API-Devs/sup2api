@@ -2,6 +2,7 @@ package platforms
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,5 +156,50 @@ func segmentsOverlap(a, b string) bool {
 		return len(b) > len(xa) && strings.HasSuffix(b, xa)
 	default:
 		return len(a) > len(xb) && strings.HasSuffix(a, xb)
+	}
+}
+
+// Gemini reports image tokens per modality (usageMetadata.promptTokensDetails
+// and candidatesTokensDetails, arrays of {modality, tokenCount}); the
+// platform-wide rules read the IMAGE share with the filter-sum form, so the
+// four generation endpoints (v1beta and v1, JSON and stream), which declare no
+// rules of their own, bill an image model's output as image tokens.
+func TestGeminiImageTokenRules(t *testing.T) {
+	var gem manifest.Platform
+	for _, p := range Builtin() {
+		if p.ID == manifest.PlatformGemini {
+			gem = p
+		}
+	}
+	want := map[string]manifest.UsageFilterSum{
+		manifest.UsageImageInputTokens:  {Array: "usageMetadata.promptTokensDetails", Key: "modality", Value: "IMAGE", Field: "tokenCount"},
+		manifest.UsageImageOutputTokens: {Array: "usageMetadata.candidatesTokensDetails", Key: "modality", Value: "IMAGE", Field: "tokenCount"},
+	}
+	maps := map[string]map[string]string{"json": gem.Usage.JSON.Map}
+	for i, s := range gem.Usage.SSE {
+		maps["sse"+strconv.Itoa(i)] = s.Map
+	}
+	if len(maps) < 2 {
+		t.Fatalf("gemini usage has no SSE rules: %+v", gem.Usage)
+	}
+	for name, m := range maps {
+		for field, w := range want {
+			got, ok := manifest.ParseUsageFilterSum(m[field])
+			if !ok || got != w {
+				t.Errorf("%s %s = %q (%+v), want %+v", name, field, m[field], got, w)
+			}
+		}
+	}
+	gen := 0
+	for _, e := range gem.Endpoints {
+		if e.Protocol == "gemini.generate" || e.Protocol == "gemini.stream_generate" {
+			gen++
+			if e.Usage != nil {
+				t.Errorf("%s declares its own usage rules; the image token mapping is platform-wide", e.ID)
+			}
+		}
+	}
+	if gen != 4 {
+		t.Fatalf("%d generation endpoints, want 4 (v1beta and v1)", gen)
 	}
 }

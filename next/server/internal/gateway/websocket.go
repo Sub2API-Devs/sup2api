@@ -52,6 +52,9 @@ type wsLimits struct {
 	auth        time.Duration // re-authenticating the key before a turn
 	drainGrace  time.Duration // a turn in progress when draining starts
 	drainPoll   time.Duration
+	// held, for tests, is called when the session holds a message for the
+	// turn after a bridged one (see run), with the session's present.
+	held func(present context.Context)
 }
 
 func defaultWSLimits() wsLimits {
@@ -150,6 +153,14 @@ type wsSession struct {
 	// upgrade request's account-bound headers stay its, even when a later
 	// turn reconnects on another (attemptHeaders, CONTRACTS §141.4).
 	owner int64
+	// mode is how the session serves its turns, decided by the first; a
+	// bridged session's turns go over HTTP (websocket_bridge.go).
+	mode   wsMode
+	bridge wsBridge
+	// bridging is the bridged turn in progress (websocket_bridge.go), nil
+	// when none: it runs on a goroutine of its own, so the session loop goes
+	// on reading the client, answering its pings and watching the drain.
+	bridging *bridgeRun
 }
 
 type wsMessage struct {
@@ -188,6 +199,10 @@ func (s *wsSession) run(ctx context.Context) {
 			turn.release()
 		}
 	}()
+	// A bridged turn still running when the session ends is cut (its
+	// client is gone or the node drained) and waited for, so it is
+	// recorded before the session's connection closes.
+	defer s.stopBridging()
 	poll := time.NewTicker(s.g.ws.drainPoll)
 	defer poll.Stop()
 	var drainDeadline time.Time
@@ -199,9 +214,51 @@ func (s *wsSession) run(ctx context.Context) {
 	end := func(code websocket.StatusCode, reason string) {
 		_ = s.client.Close(code, reason)
 	}
+	// held is a message that came once a bridged turn had answered and
+	// before it was recorded; it starts its turn when the run is done, and
+	// no other message is read meanwhile.
+	var held *wsMessage
+	// startTurn starts the turn of a message from the client, or refuses
+	// it; false ends the session.
+	startTurn := func(m wsMessage) bool {
+		if turn != nil || s.bridging != nil {
+			s.sendError(sctx, &gwError{Status: http.StatusConflict, Code: "response_in_progress", Type: "invalid_request_error",
+				Message: "a response is already in progress on this connection; wait for it to finish"})
+			return true
+		}
+		if s.g.draining() {
+			end(wsCloseRestart, "node is draining; reconnect")
+			return false
+		}
+		// The message is checked first: one that cannot start a turn
+		// costs no key lookup.
+		e, code := wsMessageError(m.data), websocket.StatusCode(0)
+		if e == nil {
+			e, code = s.refresh(sctx)
+		}
+		if e != nil {
+			s.sendError(sctx, e)
+			if code == 0 {
+				return true
+			}
+			end(code, truncateUTF8(e.Message, 120))
+			return false
+		}
+		if turn = s.begin(sctx, m); turn != nil {
+			upstreamIdle.Reset(turn.cl.streamIdle())
+		}
+		return true
+	}
 	for {
+		inCh := in
+		if held != nil {
+			inCh = nil
+		}
 		var upIn chan wsMessage
-		var lease <-chan struct{}
+		var lease, bridged <-chan struct{}
+		if s.bridging != nil {
+			bridged = s.bridging.done
+		}
 		if turn != nil {
 			upIn = s.upIn
 			lease = turn.lease.Done()
@@ -209,38 +266,25 @@ func (s *wsSession) run(ctx context.Context) {
 			upIn = s.upIn
 		}
 		select {
-		case m := <-in:
+		case m := <-inCh:
 			if m.err != nil {
 				if turn != nil {
 					s.finish(sctx, turn, wsOutcome{status: statusClientClosed, errType: errTypeClientCanceled, msg: "client canceled"})
 				}
 				return
 			}
-			if turn != nil {
-				s.sendError(sctx, &gwError{Status: http.StatusConflict, Code: "response_in_progress", Type: "invalid_request_error",
-					Message: "a response is already in progress on this connection; wait for it to finish"})
+			if turn == nil && s.bridging != nil && s.bridging.answered.Load() {
+				// The client has the bridged turn's last event and goes on
+				// at once; the turn is still being recorded. The message
+				// waits for it (held), as it would on a native turn.
+				held = &m
+				if s.g.ws.held != nil {
+					s.g.ws.held(s.present)
+				}
 				continue
 			}
-			if s.g.draining() {
-				end(wsCloseRestart, "node is draining; reconnect")
+			if !startTurn(m) {
 				return
-			}
-			// The message is checked first: one that cannot start a turn
-			// costs no key lookup.
-			e, code := wsMessageError(m.data), websocket.StatusCode(0)
-			if e == nil {
-				e, code = s.refresh(sctx)
-			}
-			if e != nil {
-				s.sendError(sctx, e)
-				if code == 0 {
-					continue
-				}
-				end(code, truncateUTF8(e.Message, 120))
-				return
-			}
-			if turn = s.begin(sctx, m); turn != nil {
-				upstreamIdle.Reset(turn.cl.streamIdle())
 			}
 		case m := <-upIn:
 			if m.err != nil {
@@ -269,6 +313,24 @@ func (s *wsSession) run(ctx context.Context) {
 					return
 				}
 			}
+		case <-bridged:
+			s.bridging = nil
+			if !drainDeadline.IsZero() {
+				end(wsCloseRestart, "node is draining; reconnect")
+				return
+			}
+			if m := held; m != nil {
+				held = nil
+				// A client gone while the message waited (its reader
+				// ended present) gets no turn: it would only be recorded
+				// as canceled.
+				if s.present.Err() != nil {
+					return
+				}
+				if !startTurn(*m) {
+					return
+				}
+			}
 		case <-lease:
 			s.finish(sctx, turn, wsOutcome{status: http.StatusServiceUnavailable, errType: errTypeInternal, msg: "account lease lost"})
 			end(websocket.StatusTryAgainLater, "account lease lost; reconnect")
@@ -284,12 +346,16 @@ func (s *wsSession) run(ctx context.Context) {
 			if !s.g.draining() && ctx.Err() == nil {
 				continue
 			}
-			if turn == nil {
+			if turn == nil && s.bridging == nil {
 				end(wsCloseRestart, "node is draining; reconnect")
 				return
 			}
 			if drainDeadline.IsZero() {
 				drainDeadline = time.Now().Add(s.g.ws.drainGrace)
+			} else if time.Now().After(drainDeadline) && s.bridging != nil {
+				s.stopBridging()
+				end(wsCloseRestart, "node is draining; reconnect")
+				return
 			} else if time.Now().After(drainDeadline) {
 				s.finish(sctx, turn, wsOutcome{status: http.StatusServiceUnavailable, errType: errTypeInternal, msg: "node drained before the response finished"})
 				end(wsCloseRestart, "node is draining; reconnect")
@@ -472,6 +538,13 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	if e := cl.checkModel(ctx); e != nil {
 		return reject(cl, e)
 	}
+	if s.mode == wsUndecided {
+		s.mode = s.decideMode(ctx, cl)
+	}
+	if s.mode == wsBridged {
+		s.startBridging(cl)
+		return nil
+	}
 	p := cl.principal
 	// Each turn is one request of the API key (CONTRACTS §60), capped
 	// before the hooks run, as on HTTP.
@@ -557,6 +630,8 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 // WebSocket, failing over on handshake errors the plugin classifies so.
 func (s *wsSession) connect(ctx context.Context, cl *call) (func(), *gwError) {
 	cl.planRoutes()
+	// The types serving the turns over HTTP are the bridge's (decideMode).
+	cl.keepRoutes(func(rt *typeRoute) bool { return !bridgedRoute(rt) })
 	if len(cl.routeKeys) == 0 {
 		return nil, errEndpointNotServed
 	}

@@ -1,5 +1,10 @@
 package canon
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 // Request shapes OpenAI chat and OpenAI responses share up to nesting:
 // chat nests a tool definition under "function"/"custom" and a json_schema
 // format under "json_schema", responses keeps them flat. The readers take
@@ -131,18 +136,19 @@ func readCustomTool(o jobject, path string, l *losses, nested bool, extra ...str
 	default:
 		return t, cfail(fp+".type", "expected text or grammar")
 	}
-	g := f
+	g, gp := f, fp
 	if nested {
 		keepOther(f, fp, l, "type", "grammar")
-		if g, err = jobj(f["grammar"], fp+".grammar"); err != nil {
+		gp = fp + ".grammar"
+		if g, err = jobj(f["grammar"], gp); err != nil {
 			return t, err
 		}
 	}
-	syntax, err := jnonempty(g["syntax"], fp+".syntax")
+	syntax, err := jnonempty(g["syntax"], gp+".syntax")
 	if err != nil {
 		return t, err
 	}
-	def, err := jstr(g["definition"], fp+".definition")
+	def, err := jstr(g["definition"], gp+".definition")
 	if err != nil {
 		return t, err
 	}
@@ -310,4 +316,52 @@ func takeOpenAIParams(c *Request, out jobject, names ...string) {
 // openAIShared are the params with the same name and meaning in OpenAI chat
 // and responses.
 var openAIShared = []string{"temperature", "top_p", "parallel_tool_calls", "service_tier", "user",
-	"safety_identifier", "prompt_cache_key", "prompt_cache_retention", "metadata"}
+	"safety_identifier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options", "moderation", "metadata"}
+
+// openAIArgs returns the arguments of a function call as an OpenAI
+// upstream takes them, a JSON text: empty arguments are {}, invalid ones
+// {} with a tool loss (as for Anthropic and Gemini).
+func openAIArgs(args, path string, l *losses) string {
+	switch {
+	case strings.TrimSpace(args) == "":
+		return "{}"
+	case !json.Valid([]byte(args)):
+		l.add(LossTool, path+".arguments")
+		return "{}"
+	}
+	return args
+}
+
+// obfuscationParam reads stream_options.include_obfuscation of an OpenAI
+// request: false is kept for an OpenAI upstream (the true default needs
+// nothing).
+func (c *Request) obfuscationParam(o jobject) error {
+	x, ok := o["include_obfuscation"]
+	if !ok {
+		return nil
+	}
+	b, err := jbool(x, "stream_options.include_obfuscation")
+	if err == nil && !b {
+		c.param("include_obfuscation", "stream_options.include_obfuscation", false)
+	}
+	return err
+}
+
+// openAIImageTypes are the image media types OpenAI accepts.
+var openAIImageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
+
+// openAIImage reports an image URL OpenAI can take: an http(s) URL (the
+// upstream checks what it downloads) or a data URL of an accepted type.
+func openAIImage(url string) bool {
+	if mime, _, ok := parseDataURL(url); ok {
+		return openAIImageTypes[strings.ToLower(mime)]
+	}
+	return true
+}
+
+// audioFile reports a file part holding audio (chat input_audio, Gemini
+// inline audio).
+func audioFile(p Part) bool {
+	mt, _, ok := parseDataURL(p.Data)
+	return p.Kind == PartFile && ok && strings.HasPrefix(mediaType(mt), "audio/")
+}

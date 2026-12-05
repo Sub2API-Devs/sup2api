@@ -1,0 +1,6 @@
+event: image_edit.completed
+data: {"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAE=","created_at":0,"output_format":"png","type":"image_edit.completed"}
+
+event: image_edit.completed
+data: {"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAI=","created_at":0,"output_format":"png","type":"image_edit.completed","usage":{"input_tokens":9,"output_tokens":1290,"total_tokens":1299}}
+

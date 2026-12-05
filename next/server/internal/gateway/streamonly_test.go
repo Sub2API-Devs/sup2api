@@ -782,7 +782,8 @@ func TestSamePlatformChatWithoutStreamOnly(t *testing.T) {
 	if r.status != 200 || r.json().Get("choices.0.message.content").String() != "hello" {
 		t.Fatalf("response: %d %s", r.status, r.body)
 	}
-	if gjson.GetBytes(up.last(), "stream").Type != gjson.False {
+	if gjson.GetBytes(up.last(), "stream").Bool() {
+		// (not streaming is the Responses default: stream is left out)
 		t.Fatalf("upstream body %s", up.last())
 	}
 	if rec := e.record(); rec.Stream || rec.UpstreamProtocol != "openai.responses" || rec.Tokens.Output != soOutput {

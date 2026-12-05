@@ -11,17 +11,23 @@ type jmap = map[string]any
 // responsesWriter writes Responses replies (CONVERT-MATRIX §9.8): every
 // text or refusal block is a message item with one part, a reasoning block
 // a reasoning item with one summary part (never encrypted_content), a tool
-// block a function_call or custom_tool_call item. Item ids derive from the
+// block a function_call or custom_tool_call item, an image block an
+// image_generation_call item (the image an upstream answered with, as the
+// Responses image tool gives it). Item ids derive from the
 // response id and block index, so the stream and the final response agree.
 type responsesWriter struct {
 	writerBase
 	seq int
 	out map[int]int // output_index per written block
+	// quiet are the reasoning blocks without text so far: their item is
+	// written with the first text, and not at all without any (sealed
+	// reasoning a client could not read, CONVERT-MATRIX §9.8).
+	quiet map[int]bool
 }
 
 func newResponsesWriter(o respOpts) eventWriter {
-	w := &responsesWriter{out: map[int]int{}}
-	w.init(w, writerCaps{citations: true}, o)
+	w := &responsesWriter{out: map[int]int{}, quiet: map[int]bool{}}
+	w.init(w, writerCaps{images: true, citations: true}, o)
 	return w
 }
 
@@ -32,7 +38,7 @@ func responseID(m *Msg) string {
 	return "resp_" + m.ID
 }
 
-var responsesItemPrefix = map[BlockKind]string{BlockText: "msg", BlockRefusal: "msg", BlockReasoning: "rs", BlockToolCall: "fc"}
+var responsesItemPrefix = map[BlockKind]string{BlockText: "msg", BlockRefusal: "msg", BlockReasoning: "rs", BlockToolCall: "fc", BlockImage: "ig"}
 
 func itemID(m *Msg, i int, b *Block) string {
 	return fmt.Sprintf("%s_%s_%d", responsesItemPrefix[b.Kind], strings.TrimPrefix(responseID(m), "resp_"), i)
@@ -40,6 +46,10 @@ func itemID(m *Msg, i int, b *Block) string {
 
 // written reports whether a block becomes an output item.
 func responsesWritten(b *Block) bool { _, ok := responsesItemPrefix[b.Kind]; return ok }
+
+// responsesEmpty reports a reasoning block with nothing for the client: no
+// item is written for it.
+func responsesEmpty(b *Block) bool { return b.Kind == BlockReasoning && b.Text == "" }
 
 // item is the output item of block i: empty and in progress unless done.
 func responsesItem(m *Msg, i int, b *Block, done bool) jmap {
@@ -61,6 +71,17 @@ func responsesItem(m *Msg, i int, b *Block, done bool) jmap {
 			summary = append(summary, jmap{"type": "summary_text", "text": b.Text})
 		}
 		it["type"], it["summary"] = "reasoning", summary
+	case BlockImage:
+		it["type"], it["status"] = "image_generation_call", status
+		if done {
+			it["result"] = b.Data
+			if f := mimeFormat(b.MIME); f != "" {
+				it["output_format"] = f
+			}
+			if b.Revised != "" {
+				it["revised_prompt"] = b.Revised
+			}
+		}
 	case BlockToolCall:
 		args := ""
 		if done {
@@ -102,7 +123,7 @@ func responsesAnnotation(c Citation) jmap {
 func responsesObject(m *Msg, status string) jmap {
 	output := []any{}
 	for i := range m.Blocks {
-		if b := &m.Blocks[i]; responsesWritten(b) {
+		if b := &m.Blocks[i]; responsesWritten(b) && !responsesEmpty(b) {
 			output = append(output, responsesItem(m, i, b, true))
 		}
 	}
@@ -159,6 +180,15 @@ func (w *responsesWriter) blockStart(i int, b *Block) []Event {
 	if !responsesWritten(b) {
 		return nil
 	}
+	if responsesEmpty(b) {
+		w.quiet[i] = true
+		return nil
+	}
+	return w.itemAdded(i, b)
+}
+
+// itemAdded starts the output item of block i.
+func (w *responsesWriter) itemAdded(i int, b *Block) []Event {
 	w.out[i] = len(w.out)
 	out := []Event{w.ev("response.output_item.added", jmap{"output_index": w.out[i], "item": responsesItem(&w.b.m, i, b, false)})}
 	switch b.Kind {
@@ -167,6 +197,9 @@ func (w *responsesWriter) blockStart(i int, b *Block) []Event {
 	case BlockReasoning:
 		out = append(out, w.ev("response.reasoning_summary_part.added",
 			w.at(i, b, jmap{"summary_index": 0, "part": jmap{"type": "summary_text", "text": ""}})))
+	case BlockImage:
+		out = append(out, w.ev("response.image_generation_call.in_progress", w.at(i, b, jmap{})),
+			w.ev("response.image_generation_call.generating", w.at(i, b, jmap{})))
 	}
 	return out
 }
@@ -176,6 +209,13 @@ func (w *responsesWriter) content(d Delta, b *Block) []Event {
 		return nil
 	}
 	i := d.Index
+	if w.quiet[i] {
+		if responsesEmpty(b) {
+			return nil
+		}
+		delete(w.quiet, i)
+		return append(w.itemAdded(i, b), w.content(d, b)...)
+	}
 	switch {
 	case d.Op == DeltaCitation:
 		return []Event{w.ev("response.output_text.annotation.added", w.at(i, b, jmap{"content_index": 0,
@@ -195,7 +235,8 @@ func (w *responsesWriter) content(d Delta, b *Block) []Event {
 }
 
 func (w *responsesWriter) blockStop(i int, b *Block) []Event {
-	if !responsesWritten(b) {
+	if !responsesWritten(b) || w.quiet[i] {
+		delete(w.quiet, i)
 		return nil
 	}
 	var out []Event
@@ -209,6 +250,8 @@ func (w *responsesWriter) blockStop(i int, b *Block) []Event {
 			w.ev("response.reasoning_summary_text.done", w.at(i, b, jmap{"summary_index": 0, "text": b.Text})),
 			w.ev("response.reasoning_summary_part.done", w.at(i, b, jmap{"summary_index": 0,
 				"part": jmap{"type": "summary_text", "text": b.Text}})))
+	case b.Kind == BlockImage:
+		out = append(out, w.ev("response.image_generation_call.completed", w.at(i, b, jmap{})))
 	case b.ToolKind == ToolCustom:
 		out = append(out, w.ev("response.custom_tool_call_input.done", w.at(i, b, jmap{"input": b.Args})))
 	default:
@@ -233,12 +276,21 @@ func (w *responsesWriter) fail(e *UpstreamError) []Event {
 		// never said output_item.done for it): its item is incomplete.
 		responsesMarkIncomplete(o, itemID(&w.b.m, i, &w.b.m.Blocks[i]))
 	}
-	code := e.Type
-	if code == "" {
-		code = "server_error"
-	}
-	o["error"] = jmap{"code": code, "message": e.Message}
+	o["error"] = jmap{"code": responsesErrorCode(e), "message": e.Message}
 	return []Event{w.ev("response.failed", jmap{"response": o})}
+}
+
+// responsesErrorCode is the error code of a failed response: the
+// upstream's code word, else OpenAI's word for the error's status
+// (rate_limit_exceeded for a 429, as Responses says it).
+func responsesErrorCode(e *UpstreamError) string {
+	switch {
+	case e.Code != "":
+		return e.Code
+	case ErrorStatus(e) == 429:
+		return "rate_limit_exceeded"
+	}
+	return openAIErrorType(e)
 }
 
 // responsesMarkIncomplete gives the output item id of the response object o

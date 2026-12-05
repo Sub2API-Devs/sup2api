@@ -3,6 +3,7 @@ package canon
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ---------------------------------------------------------------- parse
@@ -67,7 +68,7 @@ func (p *chatParser) member(k string, v any) (err error) {
 		}
 	case "user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention", "verbosity":
 		err = c.stringParam(k, k, v)
-	case "prompt_cache_options", "metadata":
+	case "prompt_cache_options", "moderation", "metadata":
 		if _, err = jobj(v, k); err == nil {
 			c.param(k, k, v)
 		}
@@ -137,11 +138,13 @@ func (p *chatParser) streamOptions(v any) error {
 	if err != nil {
 		return err
 	}
-	keepOther(o, "stream_options", p.l, "include_usage")
+	keepOther(o, "stream_options", p.l, "include_usage", "include_obfuscation")
 	if x, ok := o["include_usage"]; ok {
-		p.c.Reply.IncludeUsage, err = jbool(x, "stream_options.include_usage")
+		if p.c.Reply.IncludeUsage, err = jbool(x, "stream_options.include_usage"); err != nil {
+			return err
+		}
 	}
-	return err
+	return p.c.obfuscationParam(o)
 }
 
 func (p *chatParser) modalities(v any) error {
@@ -385,8 +388,12 @@ func (p *chatParser) part(o jobject, path string) (Part, bool, error) {
 		keepOther(o, path, p.l, "type", "file", "prompt_cache_breakpoint")
 		part.Kind = PartFile
 		err = p.file(o["file"], path+".file", &part)
+	case "input_audio":
+		keepOther(o, path, p.l, "type", "input_audio", "prompt_cache_breakpoint")
+		part.Kind = PartFile
+		err = p.audio(o["input_audio"], path+".input_audio", &part)
 	default:
-		// input_audio and part types added later
+		// part types added later
 		p.l.add(LossOther, path)
 		return part, false, nil
 	}
@@ -405,6 +412,29 @@ func (p *chatParser) image(v any, path string, part *Part) error {
 	if d, ok := img["detail"]; ok {
 		part.Detail = readImageDetail(d, path+".detail", p.l)
 	}
+	return nil
+}
+
+// audio reads input audio as a file part holding an audio data URL.
+func (p *chatParser) audio(v any, path string, part *Part) error {
+	a, err := jobj(v, path)
+	if err != nil {
+		return err
+	}
+	keepOther(a, path, p.l, "data", "format")
+	data, err := jnonempty(a["data"], path+".data")
+	if err != nil {
+		return err
+	}
+	format, err := jnonempty(a["format"], path+".format")
+	if err != nil {
+		return err
+	}
+	mt := "audio/" + strings.ToLower(format)
+	if format == "mp3" {
+		mt = "audio/mpeg"
+	}
+	part.Data = dataURL(mt, data)
 	return nil
 }
 
@@ -584,6 +614,7 @@ const chatStopLimit = 4
 type chatBuilder struct {
 	c    *Request
 	l    *losses
+	opt  buildOpts
 	msgs []any
 	// moved are tool result parts chat tool messages cannot hold (images,
 	// files), waiting for the user message after the tool messages.
@@ -591,22 +622,23 @@ type chatBuilder struct {
 }
 
 // buildChatRequest writes a chat request. The output limit goes under
-// max_completion_tokens for an OpenAI client, and under max_tokens, which
-// more chat-compatible upstreams know, for any other.
-func buildChatRequest(c *Request, _ buildOpts, l *losses) (any, error) {
-	b := &chatBuilder{c: c, l: l}
+// max_completion_tokens whoever the client is: OpenAI's reasoning models
+// refuse max_tokens.
+func buildChatRequest(c *Request, opt buildOpts, l *losses) (any, error) {
+	b := &chatBuilder{c: c, l: l, opt: opt}
 	out := jobject{"model": c.Model}
 	if c.MaxTokens > 0 {
-		maxField := "max_tokens"
-		if c.Platform == PlatformOpenAI {
-			maxField = "max_completion_tokens"
-		}
-		out[maxField] = c.MaxTokens
+		out["max_completion_tokens"] = c.MaxTokens
 	}
+	obfuscation, hasObfuscation := c.take("include_obfuscation")
 	if c.Stream {
 		// Billing needs the usage of a stream (CONVERT-MATRIX §9.1).
 		out["stream"] = true
-		out["stream_options"] = jobject{"include_usage": true}
+		so := jobject{"include_usage": true}
+		if hasObfuscation {
+			so["include_obfuscation"] = obfuscation.Value
+		}
+		out["stream_options"] = so
 	}
 	b.params(out)
 	b.tools(out)
@@ -633,12 +665,11 @@ func (b *chatBuilder) params(out jobject) {
 	if c.Reasoning != nil {
 		out["reasoning_effort"] = c.Reasoning.Effort
 	}
-	if f := c.Format; f != nil {
-		rf := jobject{"type": f.Type}
-		if f.Type == "json_schema" {
-			js := writeSchemaFormat(f)
-			delete(js, "type")
-			rf["json_schema"] = js
+	if f := openAIFormat(c, b.l); f != nil {
+		rf := jobject{"type": f["type"]}
+		if f["type"] == FormatJSONSchema {
+			delete(f, "type")
+			rf["json_schema"] = f
 		}
 		out["response_format"] = rf
 	}
@@ -649,6 +680,12 @@ func (b *chatBuilder) tools(out jobject) {
 	for _, t := range b.c.Tools {
 		switch t.Kind {
 		case "web_search":
+			// Only the search models take web_search_options; any other
+			// refuses the request.
+			if !b.searchModel() {
+				b.l.add(LossTool, t.Path)
+				continue
+			}
 			out["web_search_options"] = b.webSearch(t)
 		case ToolCustom:
 			ct := jobject{"name": t.Name}
@@ -678,11 +715,26 @@ func (b *chatBuilder) tools(out jobject) {
 	if len(tools) > 0 {
 		out["tools"] = tools
 	}
-	if ch := b.c.Choice; ch != nil && (len(tools) > 0 || ch.Mode == "none" || ch.Mode == "auto") {
+	switch ch := b.c.Choice; {
+	case ch == nil:
+	case len(tools) > 0:
 		out["tool_choice"] = writeToolChoice(b.c, ch, true)
-	} else if ch != nil {
+	case ch.Mode == ChoiceNone || ch.Mode == ChoiceAuto:
+		// Chat refuses a tool_choice without tools; with none there is
+		// nothing to choose from either way.
+	default:
 		b.l.add(LossTool, ch.Path)
 	}
+}
+
+// searchModel reports whether the request goes upstream to one of
+// OpenAI's search models (gpt-4o-search-preview, ...).
+func (b *chatBuilder) searchModel() bool {
+	model := b.opt.UpstreamModel
+	if model == "" {
+		model = b.c.Model
+	}
+	return strings.Contains(strings.ToLower(model), "search")
 }
 
 // toolFields writes the description of t into o and offers each detail to
@@ -720,6 +772,9 @@ func (b *chatBuilder) messages() {
 	}
 	if sys := texts(b.c.System, "\n\n"); sys != "" {
 		b.emit(jobject{"role": RoleSystem, "content": sys})
+	}
+	if needsJSONWord(b.c) {
+		b.emit(jobject{"role": RoleSystem, "content": jsonWordNote})
 	}
 	for _, m := range b.c.Msgs {
 		switch m.Role {
@@ -771,7 +826,7 @@ func (b *chatBuilder) part(p Part) jobject {
 	case PartText, PartRefusal:
 		o = jobject{"type": "text", "text": p.Text}
 	case PartImage:
-		if p.URL == "" {
+		if p.URL == "" || !openAIImage(p.URL) {
 			b.l.add(LossImage, p.Path)
 			return nil
 		}
@@ -781,6 +836,9 @@ func (b *chatBuilder) part(p Part) jobject {
 		}
 		o = jobject{"type": "image_url", "image_url": img}
 	case PartFile:
+		if mt, data, ok := parseDataURL(p.Data); ok && strings.HasPrefix(mediaType(mt), "audio/") {
+			return b.audio(p, mediaType(mt), data)
+		}
 		if p.Data == "" && p.FileID == "" {
 			b.l.add(LossOther, p.Path) // a file URL
 			return nil
@@ -792,6 +850,22 @@ func (b *chatBuilder) part(p Part) jobject {
 		b.l.add(partLossCategory(p), p.Path)
 		return nil
 	}
+	b.cache(p, o)
+	return o
+}
+
+// chatAudioFormats are the input_audio formats of chat, by media type.
+var chatAudioFormats = map[string]string{"audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+	"audio/mpeg": "mp3", "audio/mp3": "mp3"}
+
+// audio writes audio data as input_audio; chat takes wav and mp3 only.
+func (b *chatBuilder) audio(p Part, mt, data string) jobject {
+	format, ok := chatAudioFormats[mt]
+	if !ok {
+		b.l.add(LossOther, p.Path)
+		return nil
+	}
+	o := jobject{"type": "input_audio", "input_audio": jobject{"data": data, "format": format}}
 	b.cache(p, o)
 	return o
 }
@@ -819,7 +893,7 @@ func (b *chatBuilder) assistant(m Message) {
 		case PartRefusal:
 			refusal = append(refusal, p)
 		case PartToolCall:
-			calls = append(calls, chatToolCallObject(p.Call))
+			calls = append(calls, b.toolCall(p))
 		default:
 			b.l.add(partLossCategory(p), p.Path)
 		}
@@ -837,11 +911,12 @@ func (b *chatBuilder) assistant(m Message) {
 	b.emit(msg)
 }
 
-func chatToolCallObject(call *Call) jobject {
+func (b *chatBuilder) toolCall(p Part) jobject {
+	call := p.Call
 	if call.Kind == ToolCustom {
 		return jobject{"id": call.ID, "type": ToolCustom, ToolCustom: jobject{"name": call.Name, "input": call.Args}}
 	}
-	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": call.Args}}
+	return jobject{"id": call.ID, "type": ToolFunction, ToolFunction: jobject{"name": call.Name, "arguments": openAIArgs(call.Args, p.Path, b.l)}}
 }
 
 // toolMessage writes a tool result. Chat tool messages hold text only:

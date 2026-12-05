@@ -1,0 +1,3 @@
+{
+  "note": "P3b, hand-written converter -> IR: the chat writer leaves out refusal: null and zero usage details, and writes the client model and a generated id when the upstream gives none."
+}

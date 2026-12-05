@@ -1,0 +1,8 @@
+{
+  "model": "text-embedding-3-small",
+  "input": [
+    "first",
+    "second",
+    "third"
+  ]
+}

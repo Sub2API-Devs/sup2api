@@ -288,3 +288,39 @@ func TestBuildTestRequest(t *testing.T) {
 		t.Fatalf("test with an expired token: %v", err)
 	}
 }
+
+// A countTokens body wrapping its request in generateContentRequest (the
+// core's conversions always do) reaches Vertex AI unwrapped, with only the
+// members its countTokens takes, as they were written; a body without the
+// wrapper goes as it is.
+func TestCountTokensBody(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"wrapped", `{"generateContentRequest":{"model":"models/gemini-2.5-flash","contents":[{"role":"user","parts":[{"text":"Hi é"}]}],` +
+			`"systemInstruction":{"parts":[{"text":"S"}]},"tools":[{"functionDeclarations":[{"name":"f"}]}],"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}},` +
+			`"generationConfig":{"temperature":0.2},"safetySettings":[]}}`,
+			`{"contents":[{"role":"user","parts":[{"text":"Hi é"}]}],"systemInstruction":{"parts":[{"text":"S"}]},` +
+				`"tools":[{"functionDeclarations":[{"name":"f"}]}],"generationConfig":{"temperature":0.2}}`},
+		{"snake_case", `{"generate_content_request":{"model":"models/m","contents":[],"system_instruction":{"parts":[]},"generation_config":{}}}`,
+			`{"contents":[],"system_instruction":{"parts":[]},"generation_config":{}}`},
+		{"top-level", geminiBody, geminiBody},
+		{"not JSON", `{"contents":`, `{"contents":`},
+	} {
+		if got := string(countTokensBody([]byte(tc.body))); got != tc.want {
+			t.Errorf("%s: got  %s\nwant %s", tc.name, got, tc.want)
+		}
+	}
+	// Execute relays the unwrapped body for gemini.count_tokens only.
+	noDial(t)
+	h := startPlugin(t, newTestPlugin(Endpoints{}))
+	wrapped := `{"generateContentRequest":{"model":"models/gemini-2.5-flash","contents":[{"parts":[{"text":"Hi"}]}]}}`
+	for protocol, want := range map[string]string{
+		ProtocolCountTokens: `{"contents":[{"parts":[{"text":"Hi"}]}]}`,
+		ProtocolGenerate:    wrapped,
+	} {
+		in := executeRequest(saAccount(fullTarget), protocol, "gemini-2.5-flash")
+		in.Body = []byte(wrapped)
+		if got := string(relayed(t, h, in).GetBody()); got != want {
+			t.Errorf("%s: relayed %s, want %s", protocol, got, want)
+		}
+	}
+}

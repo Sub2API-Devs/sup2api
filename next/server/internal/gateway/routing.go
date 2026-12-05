@@ -37,6 +37,13 @@ type typeRoute struct {
 	inbound, outbound core.ConverterProvider
 	// local answers a count_tokens request without an upstream (§8).
 	local bool
+	// countFallback is set on the converted route of a count_tokens
+	// request whose generation protocol has an inbound side: when the
+	// request does not convert, its losses are refused or the upstream
+	// count fails, the route answers with the local estimate instead
+	// (localFallback), so a type serves the count whatever happens to the
+	// conversion.
+	countFallback bool
 	// cross is set when the account type does not declare the protocol the
 	// request is judged by (the client endpoint's, or for a count_tokens
 	// request the generation protocol of its family): the request reaches
@@ -129,18 +136,21 @@ const upstreamLocal = "local"
 // declaring it (native), then those reaching it through a converter to a
 // protocol they declare, on the endpoint's platform or another. Whether an
 // account of a converted type serves the request is the account's choice
-// (core.ProtocolRules). A count_tokens request is never converted: the
-// types without a native route estimate it locally when they serve the
-// generation protocol of its family (CONVERT-MATRIX §8).
+// (core.ProtocolRules). A count_tokens request goes native, else to a
+// count protocol the type declares through a converter (falling back to the
+// local estimate, typeRoute.countFallback), else is estimated locally when
+// the type serves the generation protocol of its family (CONVERT-MATRIX §8).
 func (c *call) planRoutes() {
 	defer func() {
 		if !c.ep.WebSocket() {
 			return
 		}
-		// A WebSocket session is relayed as is: only account types whose
-		// plugin builds upstream WebSocket requests, and never converted.
+		// A WebSocket session is relayed as is to the account types whose
+		// plugin builds upstream WebSocket requests; any other type serving
+		// a protocol a turn converts to serves the turns over HTTP
+		// (websocket_bridge.go).
 		c.keepRoutes(func(rt *typeRoute) bool {
-			return rt.grade == convert.GradeNative && hasCapability(rt.binding.Plugin.Manifest, manifest.CapPlatformWebSocket)
+			return rt.conv != nil || rt.grade == convert.GradeNative && c.servesNatively(rt.binding)
 		})
 	}()
 	defer func() {
@@ -156,7 +166,7 @@ func (c *call) planRoutes() {
 	c.routeKeys = nil
 	if p != "" {
 		for _, b := range c.gen.AccountTypesForPlatform(p) {
-			if ap, ok := b.Supports(p); ok && b.Client != nil {
+			if ap, ok := b.Supports(p); ok && b.Client != nil && c.servesNatively(b) {
 				c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
 			}
 		}
@@ -169,7 +179,7 @@ func (c *call) planRoutes() {
 			continue
 		}
 		ap, native := b.Supports(p)
-		native = native && p != ""
+		native = native && p != "" && c.servesNatively(b)
 		if native {
 			// Native but not listed by AccountTypesForPlatform; still native.
 			c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
@@ -178,12 +188,24 @@ func (c *call) planRoutes() {
 		switch {
 		case added:
 		case c.tokenCounting():
-			// Token counting endpoints are never converted.
-			c.addLocalCountRoute(b)
+			// Native, then converted, then local (§8).
+			c.addConvertedRoute(b, x)
+			if _, added = c.routes[b.Key()]; !added {
+				c.addLocalCountRoute(b)
+			}
 		default:
 			c.addConvertedRoute(b, x)
 		}
 	}
+}
+
+// servesNatively reports whether account type b serves the endpoint as it
+// is when it declares it: a WebSocket endpoint only when b's plugin builds
+// upstream WebSocket requests. Without that b is as if it did not declare
+// the endpoint, and serves its turns over HTTP through a conversion like
+// any other type (account.servesNatively).
+func (c *call) servesNatively(b core.AccountTypeBinding) bool {
+	return !c.ep.WebSocket() || hasCapability(b.Plugin.Manifest, manifest.CapPlatformWebSocket)
 }
 
 // keepRoutes drops the routes keep refuses.
@@ -206,7 +228,8 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 // always streaming, or one the type declares streamOnly (CONTRACTS §83.1).
 func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string) {
 	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv.Registry(), x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
-		if c.stream {
+		// A WebSocket turn is served as a stream.
+		if c.stream || c.ep.WebSocket() {
 			return ep.Response.Stream == "sse"
 		}
 		return !ep.Request.Stream && ep.Response.NonStream == "json" || ap.StreamsOnly(ep.Protocol)
@@ -254,7 +277,7 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 	if _, dup := c.routes[k]; dup {
 		return
 	}
-	rt := &typeRoute{binding: b, platform: q, upstream: y, conv: conv, grade: convert.GradeNative, cross: conv != nil,
+	rt := &typeRoute{binding: b, platform: q, upstream: y, conv: conv, grade: convert.GradeNative, cross: c.crossesTo(b, conv),
 		passHeaders:        ap.ClientHeaders(&pf),
 		boundHeaders:       ap.AccountBoundHeaders,
 		usage:              usagerules.For(ap, &ep, &pf, y),
@@ -281,9 +304,35 @@ func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, 
 			rt.usage, rt.echoModel = withModelPaths(rt.usage, rl), true
 		}
 		rt.adaptModel = b.Type.ConversionOptions[c.ep.Protocol][manifest.ConversionOptionModel]
+		if family := core.CountTokensFamily(c.ep.Protocol); family != "" {
+			_, _, rt.countFallback = c.g.conv.Registry().Inbound(family)
+		}
 	}
 	c.routes[k] = rt
 	c.routeKeys = append(c.routeKeys, k)
+}
+
+// crossesTo reports whether the route of b through conv (nil: native) is
+// cross (typeRoute.cross): converted, and for a count_tokens request the
+// type not declaring the generation protocol of its family - as the local
+// route and the account module judge it (core.ProtocolRules) - so that a
+// type declaring gemini.generate but no gemini.count_tokens serves a
+// converted Gemini count to every account serving Gemini.
+func (c *call) crossesTo(b core.AccountTypeBinding, conv convert.Converter) bool {
+	if conv == nil {
+		return false
+	}
+	if family := core.CountTokensFamily(c.ep.Protocol); family != "" {
+		return !core.DeclaresProtocol(c.gen, b, family)
+	}
+	return true
+}
+
+// localFallback is the local route a converted count_tokens route falls
+// back to (typeRoute.countFallback).
+func (c *call) localFallback(rt *typeRoute) *typeRoute {
+	return &typeRoute{binding: rt.binding, platform: c.platform, upstream: upstreamLocal, grade: convert.GradeLocal,
+		hops: []string{c.ep.Protocol}, local: true, cross: rt.cross}
 }
 
 // withModelPaths is rules reading the model at the converter's paths; the

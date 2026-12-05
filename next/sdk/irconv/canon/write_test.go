@@ -49,6 +49,9 @@ func convertSample(t *testing.T, s sample, client string, o respOpts) ([]byte, [
 // (-update rewrites them).
 func TestWriterSnapshots(t *testing.T) {
 	for _, s := range recordedSamples(t) {
+		if builtinProtocols[s.protocol].task != TaskGenerate {
+			continue // count_test.go
+		}
 		var b bytes.Buffer
 		for _, client := range clientProtocols {
 			if family(client) == family(s.protocol) {
@@ -78,6 +81,9 @@ func TestWriterSnapshots(t *testing.T) {
 // can carry.
 func TestWriterRoundTrip(t *testing.T) {
 	for _, s := range recordedSamples(t) {
+		if builtinProtocols[s.protocol].task != TaskGenerate {
+			continue // count_test.go
+		}
 		orig, _, origErr := readSample(t, s)
 		for _, client := range clientProtocols {
 			if family(client) == family(s.protocol) {
@@ -134,13 +140,11 @@ func carried(m *Msg, client string, stream bool) *Msg {
 			continue
 		}
 		b.Signature, b.Sealed, b.Src, b.Raw = "", nil, "", nil
-		switch {
-		case fam == "gemini":
+		if fam == "gemini" || fam == "anthropic.messages" {
 			b.Annotations = nil
-		case fam == "anthropic.messages":
-			for i := range b.Annotations {
-				b.Annotations[i].Start, b.Annotations[i].End = 0, 0
-			}
+		}
+		if fam == "openai.responses" && b.Kind == BlockReasoning && b.Text == "" {
+			continue // no item for reasoning without text
 		}
 		if wraps && b.Kind == BlockRefusal {
 			b.Kind = BlockText

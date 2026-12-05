@@ -1,0 +1,7 @@
+{
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": true
+  },
+  "note": "the prompt alone: no imageConfig, the image modality only"
+}

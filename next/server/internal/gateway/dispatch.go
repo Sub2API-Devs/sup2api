@@ -245,6 +245,9 @@ func (c *call) pick(ctx context.Context, cands []core.AccountRef, excluded map[i
 	if c.sticky != nil && c.sticky.refused {
 		return nil, nil, true
 	}
+	if ref, release := c.preferredAccount(ctx, cands, excluded, exhausted); ref != nil {
+		return c.finishPick(ctx, ref, release, cands, excluded)
+	}
 	// Plugins may rewrite the priority/weight of the candidates for this
 	// request (CONTRACTS §24); everything below still gates them. A plugin's
 	// weight 0 takes the account out of this request for good: the ranking is
@@ -577,7 +580,10 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	// the body is final by then, so this only reads that result.
 	upBody := c.bodyFor(ctx, rt)
 	if rt.conv != nil {
-		if !c.prepareRoute(ctx, rt, ref) {
+		switch {
+		case rt.countFallback && !c.convertsFor(ctx, rt, ref):
+			return c.countFallback(ctx, rt, ref, "request conversion refused")
+		case !c.prepareRoute(ctx, rt, ref):
 			return unavailable("request conversion failed", rt.prepared.err)
 		}
 		upBody = rt.body
@@ -589,7 +595,30 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	if failure := c.guardAvailability(ctx, ref); failure != nil {
 		return attemptResult{kind: attemptFailover, err: failure}
 	}
-	return c.execute(ctx, rt, acc, upBody, upModel, n)
+	res := c.execute(ctx, rt, acc, upBody, upModel, n)
+	if rt.countFallback && (res.kind == attemptFailover || res.kind == attemptReturn) && !c.responseWritten() {
+		return c.countFallback(ctx, rt, ref, "upstream count failed")
+	}
+	return res
+}
+
+// countFallback answers a count_tokens request on a converted route with
+// the local estimate (typeRoute.countFallback): the request did not
+// convert, its losses were refused, or the upstream count failed. The
+// client gets the estimate, not an error; the record names the local route.
+func (c *call) countFallback(ctx context.Context, rt *typeRoute, ref *core.AccountRef, why string) attemptResult {
+	slog.InfoContext(ctx, "gateway: count_tokens answered by the local estimate", "from", c.ep.Protocol, "to", rt.upstream,
+		"account", ref.ID, "reason", why, "detail", c.rec.ErrorMessage)
+	local := c.localFallback(rt)
+	c.serveRoute(local, ref)
+	c.rec.UpstreamProtocol = upstreamLocal
+	return c.countLocally(ctx)
+}
+
+// responseWritten reports whether anything of the response reached the
+// client's writer.
+func (c *call) responseWritten() bool {
+	return c.c != nil && c.c.Writer.Written()
 }
 
 // upstreamBody is body as the plugin receives it for attempt n on ref
@@ -843,8 +872,15 @@ func (c *call) deliver(ctx, xctx context.Context, x *execution, ans *answer) att
 	if c.stream || forced {
 		ans.sniffEventStream()
 	}
-	if forced {
+	switch {
+	case forced:
 		if res, failed := c.collectStreamOnly(ctx, uctx, x, ans); failed {
+			return res
+		}
+	case c.answersInForm():
+		// The answer takes the form the client asked for, whatever form
+		// the upstream answered in (formfit.go).
+		if res, failed := c.fitAnswerForm(ctx, uctx, x, ans); failed {
 			return res
 		}
 	}

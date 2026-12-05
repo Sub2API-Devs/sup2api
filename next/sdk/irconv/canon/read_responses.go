@@ -115,13 +115,18 @@ func (r *responsesReader) JSON(body []byte) (*Msg, error) {
 	if err := decodeUpstream(body, &o, "responses reply"); err != nil {
 		return nil, err
 	}
-	if o.Status == "failed" || o.Error != nil {
-		e := upstreamErrorJSON{Message: "upstream response failed"}
+	if o.Error != nil || o.Status != "" && o.Status != "completed" && o.Status != "incomplete" {
+		// failed, cancelled, or not done (queued, in_progress): no reply.
+		e := upstreamErrorJSON{Message: "upstream response " + o.Status}
 		if o.Error != nil {
 			e = *o.Error
 		}
 		ue := e.ir()
 		return nil, &ue
+	}
+	if o.Status == "" && len(o.Output) == 0 {
+		// Neither a status nor output: no response object.
+		return nil, &UpstreamError{Message: "upstream reply is no response", Retryable: true}
 	}
 	blocks, err := r.blocks(o.Output)
 	if err != nil {

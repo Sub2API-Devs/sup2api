@@ -36,6 +36,9 @@ func EncodeRequest(c *canon.Request, env Envelope) *irv1.Request {
 		LastIsTurn:  c.LastIsTurn,
 		SrcProtocol: c.Protocol,
 		Losses:      EncodeLosses(env.Losses),
+		Task:        tasks.wire(c.Task),
+		Embed:       encodeEmbed(c.Embed),
+		Output:      encodeOutput(c.Output),
 	}
 	for _, m := range c.Msgs {
 		w.Messages = append(w.Messages, &irv1.Message{Role: roles.wire(m.Role), Parts: e.parts(m.Parts), UpstreamId: m.UpstreamID, Src: m.Path})
@@ -67,6 +70,11 @@ func DecodeRequest(w *irv1.Request) (*canon.Request, Envelope, error) {
 		LastIsTurn: w.GetLastIsTurn(),
 	}
 	env := Envelope{Version: w.GetIrVersion(), UpstreamModel: w.GetModel(), Losses: DecodeLosses(w.GetLosses())}
+	task, ok := tasks.canon(w.GetTask())
+	if !ok {
+		return nil, env, fmt.Errorf("irwire: request has a task this version does not know")
+	}
+	c.Task, c.Embed, c.Output = task, decodeEmbed(w.GetEmbed()), decodeOutput(w.GetOutput())
 	var err error
 	if c.System, err = decodeParts(w.GetSystem(), "system"); err != nil {
 		return nil, env, err
@@ -446,4 +454,52 @@ func decodeChoice(w *irv1.ToolChoice) (*canon.Choice, error) {
 	}
 	allowed, _ := choiceModes.canon(w.GetAllowedMode())
 	return &canon.Choice{Path: orPath(w.GetSrc(), "tool_choice"), Mode: mode, Name: w.GetName(), Allowed: w.GetAllowed(), AllowedMode: allowed}, nil
+}
+
+// ---------------------------------------------------------------- task options
+
+// positive is a pointer to n, nil for 0 (not given).
+func positive(n int64) *int64 {
+	if n == 0 {
+		return nil
+	}
+	return &n
+}
+
+func encodeEmbed(e *canon.EmbedSpec) *irv1.EmbedSpec {
+	if e == nil {
+		return nil
+	}
+	return &irv1.EmbedSpec{Dimensions: positive(e.Dimensions), TaskType: e.TaskType, Titles: e.Titles, EncodingFormat: e.EncodingFormat}
+}
+
+func decodeEmbed(w *irv1.EmbedSpec) *canon.EmbedSpec {
+	if w == nil {
+		return nil
+	}
+	return &canon.EmbedSpec{Dimensions: w.GetDimensions(), TaskType: w.GetTaskType(), Titles: w.GetTitles(), EncodingFormat: w.GetEncodingFormat()}
+}
+
+func encodeOutput(o *canon.OutputSpec) *irv1.OutputSpec {
+	if o == nil {
+		return nil
+	}
+	w := &irv1.OutputSpec{Modalities: o.Modalities}
+	if img := o.Image; img != nil {
+		w.Image = &irv1.ImageSpec{N: positive(img.N), Size: img.Size, AspectRatio: img.AspectRatio, Quality: img.Quality,
+			Background: img.Background, Format: img.Format, Compression: positive(img.Compression), PartialImages: positive(img.PartialImages)}
+	}
+	return w
+}
+
+func decodeOutput(w *irv1.OutputSpec) *canon.OutputSpec {
+	if w == nil {
+		return nil
+	}
+	o := &canon.OutputSpec{Modalities: w.GetModalities()}
+	if img := w.GetImage(); img != nil {
+		o.Image = &canon.ImageSpec{N: img.GetN(), Size: img.GetSize(), AspectRatio: img.GetAspectRatio(), Quality: img.GetQuality(),
+			Background: img.GetBackground(), Format: img.GetFormat(), Compression: img.GetCompression(), PartialImages: img.GetPartialImages()}
+	}
+	return o
 }

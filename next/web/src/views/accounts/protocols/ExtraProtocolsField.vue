@@ -7,7 +7,9 @@
 // suggests, and says so; "restore" goes back to them. A ticked id no
 // conversion serves now has no row: it is listed below, removable, and works
 // again when its converter is back. The ticks only reach models without a
-// rule, which the card says once a rule exists.
+// rule, which the card says once a rule exists. The rows go by what the
+// protocol carries (chat, images, embeddings, ...), a titled section each
+// when there is more than one, then by platform.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SBadge, SCheckbox, SDisclosure, SHint, SLink } from '@sub2api/ui'
@@ -16,6 +18,7 @@ import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
 import { lt } from '@/i18n'
 import { usePluginStore } from '@/stores/plugins'
 import { columnState, extraOverride, type ProtocolColumn } from './protocolBinding'
+import { byDomain, useDomainName } from './protocolDomains'
 import { useProtocolLabels } from './protocolLabels'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 import type { ProtocolEditor } from './useProtocolEdit'
@@ -31,16 +34,20 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'show-rules'): void }>()
 const { t } = useI18n()
 const labels = useProtocolLabels()
+const domainName = useDomainName()
 const plugins = usePluginStore()
 const { columns, extra, prefilled, staleExtra, extraDiffers, rules } = props.editor
 
-/** The conversions in the server's order, under "same platform" then "other platforms"; a group without rows is left out. */
-const groups = computed(() => {
+/** The conversions by domain, then under "same platform" and "other platforms", in the server's order; a group without rows is left out. */
+const domains = computed(() => {
   const same = (c: ProtocolColumn) => !!props.platforms?.includes(c.platform)
-  return [
-    { key: 'sameFamily', rows: columns.value.cross.filter(same) },
-    { key: 'otherFamily', rows: columns.value.cross.filter(c => !same(c)) }
-  ].filter(g => g.rows.length)
+  return byDomain(columns.value.cross, c => c.conversion?.domain).map(d => ({
+    domain: d.domain,
+    groups: [
+      { key: 'sameFamily', rows: d.items.filter(same) },
+      { key: 'otherFamily', rows: d.items.filter(c => !same(c)) }
+    ].filter(g => g.rows.length)
+  }))
 })
 const overridden = computed(() => (extra.value.length ? extraOverride(rules.value) : 0))
 
@@ -60,7 +67,9 @@ const sides = (c: ProtocolColumn) => (['inbound', 'outbound'] as const).map(side
       <SLink v-if="extraDiffers" as="button" class="ms-auto text-xs" :disabled="disabled" data-testid="extra-protocols-reset" @click="editor.resetExtraToSuggested()">{{ t('accounts.protocols.extra.resetSuggested') }}</SLink>
     </div>
     <SHint v-if="!columns.cross.length" size="xs" data-testid="extra-protocols-none">{{ t('accounts.protocols.extra.none') }}</SHint>
-    <section v-for="g in groups" :key="g.key" :data-group="g.key">
+    <div v-for="d in domains" :key="d.domain" class="space-y-2" :data-domain="d.domain">
+    <h3 v-if="domains.length > 1" class="text-xs font-semibold text-fg" data-testid="extra-protocols-domain">{{ domainName(d.domain) }}</h3>
+    <section v-for="g in d.groups" :key="g.key" :data-group="g.key">
       <h4 class="mb-1 text-xxs font-semibold uppercase tracking-wide text-fg-muted">{{ t(`accounts.protocols.extra.${g.key}`) }}</h4>
       <ul class="divide-y divide-line rounded-xl border border-line">
         <li v-for="c in g.rows" :key="c.key" class="space-y-1 px-3 py-2" :data-protocol="c.key">
@@ -100,6 +109,7 @@ const sides = (c: ProtocolColumn) => (['inbound', 'outbound'] as const).map(side
         </li>
       </ul>
     </section>
+    </div>
     <SAlert v-if="staleExtra.length" tone="warning" dense data-testid="extra-protocols-stale">
       <span class="flex flex-wrap items-center gap-1.5">
         {{ t('accounts.protocols.extra.stale') }}

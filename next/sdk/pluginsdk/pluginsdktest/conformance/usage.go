@@ -56,10 +56,38 @@ func mappedTokens(m map[string]string, doc []byte) int64 {
 			continue
 		}
 		for _, path := range strings.Split(paths, "+") {
-			if r := gjson.GetBytes(doc, strings.TrimSpace(path)); r.Type == gjson.Number {
-				total += r.Int()
-			}
+			total += pathTokens(doc, strings.TrimSpace(path))
 		}
 	}
 	return total
+}
+
+// pathTokens is the number one term of a usage path reads from doc. The
+// filter-sum form of manifest.UsageFilterSum is summed the way the host's
+// usagerules sums it (over the elements whose key equals the value, a
+// missing field counting nothing); any other path is gjson's.
+func pathTokens(doc []byte, path string) int64 {
+	fs, ok := manifest.ParseUsageFilterSum(path)
+	if !ok {
+		if r := gjson.GetBytes(doc, path); r.Type == gjson.Number {
+			return r.Int()
+		}
+		return 0
+	}
+	arr := gjson.GetBytes(doc, fs.Array)
+	if !arr.IsArray() {
+		// usagerules.term: a missing or non-array array provides nothing.
+		// gjson's ForEach would otherwise walk an object's values.
+		return 0
+	}
+	var sum float64
+	arr.ForEach(func(_, el gjson.Result) bool {
+		if k := el.Get(fs.Key); k.Exists() && k.String() == fs.Value {
+			if v := el.Get(fs.Field); v.Exists() && v.Type != gjson.Null {
+				sum += v.Float()
+			}
+		}
+		return true
+	})
+	return int64(sum)
 }
