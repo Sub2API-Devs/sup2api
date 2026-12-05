@@ -15,15 +15,16 @@ func TestConformance(t *testing.T) {
 	conformance.Run(t, conformance.Plugin{
 		Platform: gemini.New(),
 		Manifest: manifestJSON,
-		Protocols: []string{providers.ProtocolGenerate, providers.ProtocolStreamGenerate, providers.ProtocolCountTokens,
-			providers.ProtocolEmbed, providers.ProtocolBatchEmbed},
+		Protocols: []string{providers.ProtocolGenerate, providers.ProtocolCountTokens, providers.ProtocolEmbed,
+			providers.ProtocolBatchEmbed},
 		Credentials: []string{"x-goog-api-key"},
 	}, conformanceCases()...)
 }
 
-// conformanceCases are the request of each protocol in the one form the
-// core sends it in (generateContent and countTokens never stream,
-// streamGenerateContent always does), with the endpoint the core maps to it.
+// conformanceCases are the request of each protocol in each form the core
+// sends it in (gemini.generate whole on generateContent and streamed on
+// streamGenerateContent, the others whole), with the client's endpoint and
+// the upstream endpoint the core names for it (the same: no conversion).
 func conformanceCases() []conformance.Case {
 	// The streaming case runs on a custom base URL (a pasted /v1beta not
 	// doubled), the others on the default one.
@@ -33,19 +34,20 @@ func conformanceCases() []conformance.Case {
 	batch := `{"requests":[{"model":"models/gemini-embedding-001","content":{"parts":[{"text":"hi"}]}}]}`
 	var out []conformance.Case
 	for _, p := range []struct {
-		protocol, endpoint, model, body string
-		stream                          bool
+		protocol, endpoint, upstream, model, body string
+		stream                                    bool
 	}{
-		{providers.ProtocolGenerate, "/v1beta/models/:model:generateContent", "gemini-2.5-flash", contents, false},
-		{providers.ProtocolStreamGenerate, "/v1/models/:model:streamGenerateContent", "gemini-2.5-flash", contents, true},
-		{providers.ProtocolCountTokens, "/v1beta/models/:model:countTokens", "gemini-2.5-flash", contents, false},
-		{providers.ProtocolEmbed, "/v1/models/:model:embedContent", "gemini-embedding-001", embed, false},
-		{providers.ProtocolBatchEmbed, "/v1beta/models/:model:batchEmbedContents", "gemini-embedding-001", batch, false},
+		{providers.ProtocolGenerate, "/v1beta/models/:model:generateContent", "generate_content", "gemini-2.5-flash", contents, false},
+		{providers.ProtocolGenerate, "/v1/models/:model:streamGenerateContent", "stream_generate_content_v1", "gemini-2.5-flash", contents, true},
+		{providers.ProtocolCountTokens, "/v1beta/models/:model:countTokens", "count_tokens", "gemini-2.5-flash", contents, false},
+		{providers.ProtocolEmbed, "/v1/models/:model:embedContent", "embed_content_v1", "gemini-embedding-001", embed, false},
+		{providers.ProtocolBatchEmbed, "/v1beta/models/:model:batchEmbedContents", "batch_embed_contents", "gemini-embedding-001", batch, false},
 	} {
 		out = append(out, conformance.Case{
 			Account: &pluginv1.Account{Id: 1, Type: gemini.TypeAPIKey, CredentialsJson: `{"api_key":"AIza-conformance-key-0123"}`, SettingsJson: settings[p.stream]},
-			Meta:    &pluginv1.RequestMeta{Protocol: p.protocol, ClientProtocol: p.protocol, Endpoint: p.endpoint, Model: p.model, Stream: p.stream},
-			Body:    []byte(p.body),
+			Meta: &pluginv1.RequestMeta{Protocol: p.protocol, ClientProtocol: p.protocol, Endpoint: p.endpoint, UpstreamEndpoint: p.upstream,
+				Model: p.model, Stream: p.stream},
+			Body: []byte(p.body),
 		})
 	}
 	return out

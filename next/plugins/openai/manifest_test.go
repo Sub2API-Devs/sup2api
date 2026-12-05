@@ -7,12 +7,14 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/openai/internal/openai"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
@@ -21,7 +23,7 @@ import (
 
 const (
 	key      = "openai"
-	version  = "0.6.0"
+	version  = "0.7.0"
 	platform = "openai"
 )
 
@@ -34,7 +36,7 @@ func TestManifest(t *testing.T) {
 	if m.Key != key || m.Version != version || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
 		t.Fatalf("identity = %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime)
 	}
-	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.2.0 <0.3.0" {
+	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.3.0 <0.4.0" {
 		t.Fatalf("entry/hostCompat = %+v %s", m.Entry, m.HostCompat)
 	}
 	if caps := capabilityIDs(m); !slices.Equal(caps, []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket}) {
@@ -115,7 +117,11 @@ func TestConformance(t *testing.T) {
 	}, conformanceCases()...)
 }
 
-var httpProtocols = []string{preset.ProtocolChat, preset.ProtocolResponses, preset.ProtocolEmbeddings, preset.ProtocolImages, preset.ProtocolImagesEdit}
+var httpProtocols = []string{preset.ProtocolChat, preset.ProtocolResponses, preset.ProtocolEmbeddings, preset.ProtocolImages}
+
+// httpEndpoints are the HTTP endpoints of the conformance cases: every
+// endpoint of httpProtocols, the two of openai.images apart.
+var httpEndpoints = []string{"chat_completions", "responses", "embeddings", preset.EndpointImagesGenerations, preset.EndpointImagesEdits}
 
 const wsTurn = "openai.responses_ws turn"
 
@@ -123,21 +129,19 @@ func conformanceCases() []conformance.Case {
 	account := &pluginv1.Account{Id: 1, Type: "apikey", CredentialsJson: `{"api_key":"sk-conformance-0123456789"}`,
 		SettingsJson: `{"organization":"org-acct","project":"proj_acct"}`}
 	var cases []conformance.Case
-	for _, protocol := range httpProtocols {
+	for _, endpoint := range httpEndpoints {
+		e, _ := platforms.Endpoint("openai", endpoint)
 		for _, stream := range []bool{false, true} {
-			if stream && protocol == preset.ProtocolEmbeddings {
-				continue // embeddings never stream (no streamPath)
+			if stream && e.Request.StreamPath == "" {
+				continue // embeddings never stream
 			}
 			model, field := "gpt-4o-mini", "input"
-			if protocol == preset.ProtocolImages || protocol == preset.ProtocolImagesEdit {
+			if e.Protocol == preset.ProtocolImages {
 				model, field = "gpt-image-1.5", "prompt"
 			}
-			body := `{"model":"` + model + `","` + field + `":"hi"}`
-			if stream {
-				body = `{"model":"` + model + `","` + field + `":"hi","stream":true}`
-			}
+			body := `{"model":"` + model + `","` + field + `":"hi","stream":` + strconv.FormatBool(stream) + `}`
 			cases = append(cases, conformance.Case{Account: account, Body: []byte(body),
-				Meta: &pluginv1.RequestMeta{Protocol: protocol, Model: model, Stream: stream}})
+				Meta: &pluginv1.RequestMeta{Protocol: e.Protocol, UpstreamEndpoint: endpoint, Model: model, Stream: stream}})
 		}
 	}
 	return append(cases, conformance.Case{Name: wsTurn, Account: account, WebSocket: true,

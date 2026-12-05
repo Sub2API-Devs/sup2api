@@ -20,6 +20,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
 )
 
 func accountCredentials(acc *pluginv1.Account) (credentials, error) {
@@ -115,101 +116,94 @@ func joinBasePath(base, rel string) string {
 
 // BuildUpstream implements pluginsdk.UpstreamBuilder.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	acc := in.GetAccount()
-	c, err := accountCredentials(acc)
+	c, err := accountCredentials(in.GetAccount())
 	if err != nil {
 		return nil, err
 	}
-	base := p.resolveBaseURL(c)
 	proto := in.GetMeta().GetProtocol()
-
-	rawBody := in.GetBody()
-	isStream := in.GetMeta().GetStream() || (len(rawBody) > 0 && gjson.GetBytes(rawBody, "stream").Bool())
-	model := pluginsdk.RequestModel(in)
-
-	method := http.MethodPost
-	relPath := ""
-	accept := "application/json"
-	contentType := "application/json"
-
-	switch proto {
-	case ProtocolResponses:
-		relPath = "/responses"
-		if isStream {
-			accept = "text/event-stream"
-		} else {
-			accept = ""
-		}
-	case ProtocolChat:
-		relPath = "/chat/completions"
-		if isStream {
-			accept = "text/event-stream"
-		} else {
-			accept = ""
-		}
-	case ProtocolImages:
-		relPath = "/images/generations"
-		if isStream {
-			accept = "text/event-stream"
-		}
-	case ProtocolImagesEdit:
-		relPath = "/images/edits"
-		if isStream {
-			accept = "text/event-stream"
-		}
-	case ProtocolVideosGenerations:
-		relPath = "/videos/generations"
-	case ProtocolVideosEdits:
-		relPath = "/videos/edits"
-	case ProtocolVideosExtensions:
-		relPath = "/videos/extensions"
-	case ProtocolVideosStatus:
-		method = http.MethodGet
-		id := strings.TrimSpace(in.GetMeta().GetPathParams()["id"])
-		if id == "" {
-			return nil, status.Error(codes.InvalidArgument, "video id is required")
-		}
-		relPath = "/videos/" + url.PathEscape(id)
-		contentType = ""
-	case ProtocolAudioTTS:
-		relPath = "/tts"
-		accept = "application/json, audio/*"
-		if len(rawBody) > 0 {
-			if bodyModel := strings.TrimSpace(gjson.GetBytes(rawBody, "model").String()); bodyModel != "" && (model == "" || model == "grok-voice") {
-				model = bodyModel
-			}
-		}
-	case ProtocolAudioSTT:
-		relPath = "/stt"
-		if len(rawBody) > 0 {
-			if bodyModel := strings.TrimSpace(gjson.GetBytes(rawBody, "model").String()); bodyModel != "" && (model == "" || model == "grok-voice") {
-				model = bodyModel
-			}
-		}
-	default:
-		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
-	}
-
-	targetURL := joinBasePath(base, relPath)
-	cliProxy := p.isCLIProxyTarget(targetURL)
-	bodyToSend, err := rewriteGrokBody(proto, rawBody, isStream, cliProxy)
+	isStream := in.GetMeta().GetStream() || (len(in.GetBody()) > 0 && gjson.GetBytes(in.GetBody(), "stream").Bool())
+	r, err := upstreamRoute(in, isStream)
 	if err != nil {
 		return nil, err
 	}
-
-	headers := p.buildHeaders(c, targetURL, accept, contentType)
-	if proto == ProtocolResponses || proto == ProtocolChat {
-		p.stampSamplingHeaders(headers, c, acc.GetId(), in.GetMeta().GetApiKeyId(), bodyToSend, model, cliProxy)
+	targetURL := joinBasePath(p.resolveBaseURL(c), r.path)
+	cliProxy := p.isCLIProxyTarget(targetURL)
+	bodyToSend, err := rewriteGrokBody(proto, in.GetBody(), isStream, cliProxy)
+	if err != nil {
+		return nil, err
 	}
-
-	u := pluginsdk.NewUpstream(method, targetURL).HeaderMap(headers)
-	if method != http.MethodGet {
+	headers := p.buildHeaders(c, targetURL, r.accept, r.contentType)
+	if proto == ProtocolResponses || proto == ProtocolChat {
+		p.stampSamplingHeaders(headers, c, in.GetAccount().GetId(), in.GetMeta().GetApiKeyId(), bodyToSend, r.model, cliProxy)
+	}
+	u := pluginsdk.NewUpstream(r.method, targetURL).HeaderMap(headers)
+	if r.method != http.MethodGet {
 		u = u.Body(bodyToSend)
 	}
-	if model != "" {
-		u = u.Model(model)
+	if r.model != "" {
+		u = u.Model(r.model)
 	}
 	return u.Build()
+}
+
+// route is where a request goes upstream: method, path below the base URL,
+// accept and content type, and the model it reports.
+type route struct {
+	method, path, accept, contentType, model string
+}
+
+// routePaths are the paths of the protocols whose path is fixed.
+var routePaths = map[string]string{
+	ProtocolResponses: "/responses", ProtocolChat: "/chat/completions",
+	ProtocolVideosGenerations: "/videos/generations", ProtocolVideosEdits: "/videos/edits", ProtocolVideosExtensions: "/videos/extensions",
+	ProtocolAudioTTS: "/tts", ProtocolAudioSTT: "/stt",
+}
+
+// upstreamRoute is the route of in: by its protocol, and for openai.images
+// by its upstream endpoint (generations or edits, CONTRACTS §156).
+func upstreamRoute(in *pluginv1.ExecuteRequest, stream bool) (route, error) {
+	const jsonType = "application/json"
+	proto := in.GetMeta().GetProtocol()
+	r := route{method: http.MethodPost, path: routePaths[proto], accept: jsonType, contentType: jsonType, model: pluginsdk.RequestModel(in)}
+	switch proto {
+	case ProtocolResponses, ProtocolChat:
+		r.accept = streamAccept(stream, "")
+	case ProtocolImages:
+		r.path, r.accept = openai.ImagesPath(in.GetMeta().GetUpstreamEndpoint()), streamAccept(stream, jsonType)
+	case ProtocolVideosGenerations, ProtocolVideosEdits, ProtocolVideosExtensions:
+	case ProtocolVideosStatus:
+		id := strings.TrimSpace(in.GetMeta().GetPathParams()["id"])
+		if id == "" {
+			return route{}, status.Error(codes.InvalidArgument, "video id is required")
+		}
+		r.method, r.path, r.contentType = http.MethodGet, "/videos/"+url.PathEscape(id), ""
+	case ProtocolAudioTTS, ProtocolAudioSTT:
+		r.model = audioModel(in.GetBody(), r.model)
+		if proto == ProtocolAudioTTS {
+			r.accept = "application/json, audio/*"
+		}
+	default:
+		return route{}, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
+	}
+	return r, nil
+}
+
+// streamAccept is the accept header of an answer: an event stream, else
+// whole.
+func streamAccept(stream bool, whole string) string {
+	if stream {
+		return "text/event-stream"
+	}
+	return whole
+}
+
+// audioModel is the model of an audio request: the body's, when the
+// request names none or the default grok-voice.
+func audioModel(body []byte, model string) string {
+	if m := strings.TrimSpace(gjson.GetBytes(body, "model").String()); m != "" && (model == "" || model == "grok-voice") {
+		return m
+	}
+	return model
 }
 
 func rewriteGrokBody(proto string, raw []byte, isStream, cliProxy bool) ([]byte, error) {

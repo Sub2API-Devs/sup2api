@@ -196,41 +196,37 @@ func TestBuildUpstreamAllProtocolsAndAcceptHeaders(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		acc        *pluginv1.Account
-		proto      string
-		stream     bool
-		body       string
-		params     map[string]string
-		wantURL    string
-		wantMeth   string
-		wantCLI    bool
-		wantAccept string
+		name            string
+		acc             *pluginv1.Account
+		proto, endpoint string
+		stream          bool
+		body            string
+		params          map[string]string
+		wantURL         string
+		wantMeth        string
+		wantCLI         bool
+		wantAccept      string
 	}{
-		{"responses oauth", oauthAcc, ProtocolResponses, true, `{"model":"grok-4.6","stream":true}`, nil, DefaultCLIBaseURL + "/responses", http.MethodPost, true, "text/event-stream"},
-		{"chat direct", directAcc, ProtocolChat, false, `{"model":"grok-4.6"}`, nil, "https://api.x.ai/v1/chat/completions", http.MethodPost, false, ""},
-		{"images gen non-stream", oauthAcc, ProtocolImages, false, `{"model":"grok-imagine-image"}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "application/json"},
-		{"images gen stream", oauthAcc, ProtocolImages, true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "text/event-stream"},
-		{"images edit non-stream", directAcc, ProtocolImagesEdit, false, `{"model":"grok-imagine-image"}`, nil, "https://api.x.ai/v1/images/edits", http.MethodPost, false, "application/json"},
-		{"images edit stream", oauthAcc, ProtocolImagesEdit, true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/edits", http.MethodPost, true, "text/event-stream"},
-		{"videos gen", oauthAcc, ProtocolVideosGenerations, false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/generations", http.MethodPost, true, "application/json"},
-		{"videos edits", oauthAcc, ProtocolVideosEdits, false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/edits", http.MethodPost, true, "application/json"},
-		{"videos extensions", directAcc, ProtocolVideosExtensions, false, `{"model":"grok-imagine-video"}`, nil, "https://api.x.ai/v1/videos/extensions", http.MethodPost, false, "application/json"},
-		{"videos status", oauthAcc, ProtocolVideosStatus, false, `{}`, map[string]string{"id": "vid_1"}, DefaultCLIBaseURL + "/videos/vid_1", http.MethodGet, true, "application/json"},
-		{"audio tts without model", oauthAcc, ProtocolAudioTTS, false, `{"input":"hello","voice":"ara"}`, nil, DefaultCLIBaseURL + "/tts", http.MethodPost, true, "application/json, audio/*"},
-		{"audio stt", oauthAcc, ProtocolAudioSTT, false, `{"audio":"base64"}`, nil, DefaultCLIBaseURL + "/stt", http.MethodPost, true, "application/json"},
+		{"responses oauth", oauthAcc, ProtocolResponses, "", true, `{"model":"grok-4.6","stream":true}`, nil, DefaultCLIBaseURL + "/responses", http.MethodPost, true, "text/event-stream"},
+		{"chat direct", directAcc, ProtocolChat, "", false, `{"model":"grok-4.6"}`, nil, "https://api.x.ai/v1/chat/completions", http.MethodPost, false, ""},
+		{"images gen non-stream", oauthAcc, ProtocolImages, "images_generations", false, `{"model":"grok-imagine-image"}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "application/json"},
+		{"images gen stream", oauthAcc, ProtocolImages, "images_generations", true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "text/event-stream"},
+		{"images edit non-stream", directAcc, ProtocolImages, "images_edits", false, `{"model":"grok-imagine-image"}`, nil, "https://api.x.ai/v1/images/edits", http.MethodPost, false, "application/json"},
+		{"images edit stream", oauthAcc, ProtocolImages, "images_edits", true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/edits", http.MethodPost, true, "text/event-stream"},
+		{"videos gen", oauthAcc, ProtocolVideosGenerations, "", false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/generations", http.MethodPost, true, "application/json"},
+		{"videos edits", oauthAcc, ProtocolVideosEdits, "", false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/edits", http.MethodPost, true, "application/json"},
+		{"videos extensions", directAcc, ProtocolVideosExtensions, "", false, `{"model":"grok-imagine-video"}`, nil, "https://api.x.ai/v1/videos/extensions", http.MethodPost, false, "application/json"},
+		{"videos status", oauthAcc, ProtocolVideosStatus, "", false, `{}`, map[string]string{"id": "vid_1"}, DefaultCLIBaseURL + "/videos/vid_1", http.MethodGet, true, "application/json"},
+		{"audio tts without model", oauthAcc, ProtocolAudioTTS, "", false, `{"input":"hello","voice":"ara"}`, nil, DefaultCLIBaseURL + "/tts", http.MethodPost, true, "application/json, audio/*"},
+		{"audio stt", oauthAcc, ProtocolAudioSTT, "", false, `{"audio":"base64"}`, nil, DefaultCLIBaseURL + "/stt", http.MethodPost, true, "application/json"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			up, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 				Account: tc.acc,
-				Meta: &pluginv1.RequestMeta{
-					Protocol:   tc.proto,
-					Stream:     tc.stream,
-					Model:      "grok-voice",
-					PathParams: tc.params,
-				},
+				Meta: &pluginv1.RequestMeta{Protocol: tc.proto, UpstreamEndpoint: tc.endpoint, Stream: tc.stream,
+					Model: "grok-voice", PathParams: tc.params},
 				Body: []byte(tc.body),
 			})
 			if err != nil {

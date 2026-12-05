@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	Version = "0.2.0"
+	Version = "0.3.0"
 
 	OfficialCLIVersion     = "1.0.45"
 	OfficialClientID       = "b1a00492-073a-47ea-816f-4c329264a828"
@@ -57,7 +57,6 @@ const (
 	ProtocolResponses         = "openai.responses"
 	ProtocolChat              = "openai.chat"
 	ProtocolImages            = "openai.images"
-	ProtocolImagesEdit        = "openai.images_edit"
 	ProtocolVideosGenerations = "grok_media.videos_generations"
 	ProtocolVideosEdits       = "grok_media.videos_edits"
 	ProtocolVideosExtensions  = "grok_media.videos_extensions"

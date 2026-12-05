@@ -249,9 +249,9 @@ func TestExecuteImagesReportNoModel(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
 	const body = `{"model":"gpt-6-luna","instructions":"1024x1024","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"a dot"}]}],` +
 		`"tools":[{"type":"image_generation","model":"gpt-image-2","action":"generate"}],"tool_choice":{"type":"image_generation"},"stream":true}`
-	for _, client := range []string{ProtocolImages, ProtocolImagesEdit} {
+	for _, client := range []string{"/v1/images/generations", "/v1/images/edits"} {
 		in := execRequest(TypeDevice, ProtocolResponses, body)
-		in.Meta.ClientProtocol = client
+		in.Meta.ClientProtocol, in.Meta.Endpoint = ProtocolImages, client
 		r := relayed(t, h, in)
 		if r.GetUpstreamModel() != "" {
 			t.Errorf("%s: upstream model = %q", client, r.GetUpstreamModel())
