@@ -2,6 +2,7 @@ package canon
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 )
 
@@ -49,16 +50,20 @@ func imagesUsageJSON(u Usage) jmap {
 }
 
 // images lists the image blocks of m, recording every other block as a
-// response loss.
+// response loss: reasoning as a reasoning loss (the one writerBase
+// records for its state, so a signed thought is one loss, not two), the
+// rest as other. writerBase records an opaque block.
 func (w *imagesWriter) images(m *Msg) []*Block {
 	var out []*Block
 	for i := range m.Blocks {
 		b := &m.Blocks[i]
-		if b.Kind == BlockImage {
+		switch b.Kind {
+		case BlockImage:
 			out = append(out, b)
-			continue
-		}
-		if b.Kind != BlockOpaque { // writerBase recorded it
+		case BlockOpaque:
+		case BlockReasoning:
+			w.lost.add(LossReasoning, w.src(i, b))
+		default:
 			w.lost.add(LossOther, w.src(i, b))
 		}
 	}
@@ -97,9 +102,16 @@ func (w *imagesWriter) fail(e *UpstreamError) []Event {
 	return []Event{jsonEvent("error", jmap{"type": "error", "error": openAIError(e)})}
 }
 
-// finish writes one completed event per image of the finished reply.
+// finish writes one completed event per image of the finished reply. A
+// reply that finished without an image (a safety stop, a model that only
+// talked) is an error event: the stream has no other way to say no image
+// is coming, and an empty stream reads as a success.
 func (w *imagesWriter) finish(m *Msg) []Event {
 	images := w.images(m)
+	if len(images) == 0 {
+		w.failure = noImage(m)
+		return w.fail(w.failure)
+	}
 	out := make([]Event, len(images))
 	name := w.prefix + "completed"
 	for i, b := range images {
@@ -113,6 +125,21 @@ func (w *imagesWriter) finish(m *Msg) []Event {
 		out[i] = jsonEvent(name, o)
 	}
 	return out
+}
+
+// noImage is the error of a finished reply without an image: the
+// request's, as the image API answers a prompt it will not draw (400,
+// moderation_blocked for a content filter). Not retryable: the upstream
+// answered, and would answer the same request the same way.
+func noImage(m *Msg) *UpstreamError {
+	e := &UpstreamError{Status: http.StatusBadRequest, Type: "invalid_request_error", Message: "the model finished without an image"}
+	if m.Finish.Reason == FinishFilter {
+		e.Code = "moderation_blocked"
+	}
+	if m.Finish.Raw != "" {
+		e.Message += " (finish reason " + m.Finish.Raw + ")"
+	}
+	return e
 }
 
 // streamCut is the error of a stream that ended before the reply

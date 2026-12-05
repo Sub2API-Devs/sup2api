@@ -1,0 +1,3 @@
+event: error
+data: {"error":{"code":null,"message":"the model finished without an image (finish reason STOP)","type":"invalid_request_error"},"type":"error"}
+
