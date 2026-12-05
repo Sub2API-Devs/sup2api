@@ -73,6 +73,9 @@ func TestImagesToGemini(t *testing.T) {
 		assert.Equal(t, "gemini.generate", rec.UpstreamProtocol)
 		assert.Equal(t, int64(9), rec.Tokens.Input)
 		assert.Equal(t, int64(1290), rec.Tokens.Output)
+		// The Gemini rules read the IMAGE share of candidatesTokensDetails (#26 C1).
+		assert.Equal(t, int64(1290), rec.Tokens.ImageOutput)
+		assert.Equal(t, int64(0), rec.Tokens.ImageInput)
 
 		c.body["stream"] = true
 		r = e.post(c.path, c.body, bearer())
@@ -87,6 +90,7 @@ func TestImagesToGemini(t *testing.T) {
 		rec = e.record()
 		assert.True(t, rec.Success && rec.Stream && rec.Billable, "%+v", rec)
 		assert.Equal(t, int64(1290), rec.Tokens.Output)
+		assert.Equal(t, int64(1290), rec.Tokens.ImageOutput)
 	}
 
 	// Gemini draws one image a request: n > 1 is the client's error, and
