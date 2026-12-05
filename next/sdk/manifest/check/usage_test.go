@@ -392,6 +392,32 @@ func TestValidUsagePathFilterSum(t *testing.T) {
 	if err := Validate(m, map[string][]byte{}, ValidateOptions{Tooling: true}); err == nil || codes(err)["platforms[0].usage.json.map.image_output_tokens"] != "invalid_path" {
 		t.Fatalf("a first-match query accepted: %v", err)
 	}
+
+	// Additional usage rules hand their paths to gjson unchanged, so the
+	// form is no path of theirs: gjson would read it as an array.
+	ap := validPlatform()
+	rule := manifest.AdditionalUsageRule{Name: "advisor", JSONPath: "usage.iterations", TypePath: "type", TypeValue: "advisor_message",
+		ModelPath: "model", Semantics: "exclusive", Map: map[string]string{"input_tokens": "input_tokens", "output_tokens": "output_tokens"}}
+	ap.Usage.Additional = []manifest.AdditionalUsageRule{rule}
+	if got := platformCodes(ap); len(got) > 0 {
+		t.Fatalf("plain additional usage rule rejected: %v", got)
+	}
+	for field, mutate := range map[string]func(*manifest.AdditionalUsageRule){
+		"jsonPath":  func(r *manifest.AdditionalUsageRule) { r.JSONPath = fs },
+		"ssePath":   func(r *manifest.AdditionalUsageRule) { r.SSEPath = fs },
+		"typePath":  func(r *manifest.AdditionalUsageRule) { r.TypePath = fs },
+		"modelPath": func(r *manifest.AdditionalUsageRule) { r.ModelPath = fs },
+		"map.output_tokens": func(r *manifest.AdditionalUsageRule) {
+			r.Map = map[string]string{"input_tokens": "input_tokens", "output_tokens": fs}
+		},
+	} {
+		r := rule
+		mutate(&r)
+		ap.Usage.Additional = []manifest.AdditionalUsageRule{r}
+		if got := platformCodes(ap)["usage.additional[0]."+field]; got != "invalid_path" {
+			t.Errorf("filter-sum %s of an additional usage rule: code %q, want invalid_path (%v)", field, got, platformCodes(ap))
+		}
+	}
 }
 
 // Default models and mapping of an account type (CONTRACTS §41) follow the
