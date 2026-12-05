@@ -1,8 +1,6 @@
 package core
 
 import (
-	"strings"
-
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
@@ -107,7 +105,7 @@ func (r ClientRequest) score(def *manifest.Platform, ep manifest.Endpoint, form,
 	if form {
 		score = 2
 	}
-	if r.Platform != nil && r.Platform.ID == def.ID && apiVersion(ep.Path) == apiVersion(r.Endpoint.Path) {
+	if r.Platform != nil && r.Platform.ID == def.ID && manifest.PathAPIVersion(ep.Path) == manifest.PathAPIVersion(r.Endpoint.Path) {
 		score++
 	}
 	return score
@@ -144,11 +142,3 @@ func answersMode(ap manifest.AccountPlatform, ep manifest.Endpoint, stream bool)
 // not a WebSocket turn's, not a task submission's (whose answer is the
 // task).
 func AnswersInForm(ep manifest.Endpoint) bool { return !ep.WebSocket() && !ep.TaskSubmit() }
-
-// apiVersion is the API version of an endpoint path, its first segment
-// ("v1beta" of /v1beta/models/:model:generateContent).
-// same as manifest.APIVersion
-func apiVersion(path string) string {
-	seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
-	return seg
-}

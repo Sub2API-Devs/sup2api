@@ -278,7 +278,7 @@ func TestRemoteInboundThroughChat(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, core.ConverterProvider{Provider: "lines", Version: "1.0.0"}, c.Inbound)
 
-	opt := Options{Ctx: t.Context(), Model: "gpt-x", Stream: true, Headers: http.Header{"X-Suffix": {"!"}, "X-Other": {"no"}}}
+	opt := Options{Ctx: t.Context(), Model: "gpt-x", Headers: http.Header{"X-Suffix": {"!"}, "X-Other": {"no"}}}
 	bound, body, err := conv.Prepare([]byte("gpt-x\nhello"), opt)
 	require.NoError(t, err)
 	require.Equal(t, "gpt-x", gjson.GetBytes(body, "model").String())
@@ -346,7 +346,7 @@ func TestRemoteOutboundFromChat(t *testing.T) {
 	reg, health := linesRegistry(t)
 	conv, ok := reg.Resolve(canon.ProtocolChat, linesProtocol)
 	require.True(t, ok)
-	opt := Options{Ctx: t.Context(), Model: "gpt-x", UpstreamModel: "up-1", Stream: true, ConversionOptions: map[string]string{"suffix": "+"}}
+	opt := Options{Ctx: t.Context(), Model: "gpt-x", UpstreamModel: "up-1", ConversionOptions: map[string]string{"suffix": "+"}}
 	bound, body, err := conv.Prepare([]byte(`{"model":"gpt-x","stream":true,"messages":[{"role":"user","content":"hi"}]}`), opt)
 	require.NoError(t, err)
 	require.Equal(t, "up-1+\nhi", string(body), "the upstream model and the account type's options reached the plugin")
@@ -606,7 +606,7 @@ func TestRemoteReplyOutlivesTheClient(t *testing.T) {
 	require.True(t, ok)
 	client, hangUp := context.WithCancel(t.Context())
 	bound, _, err := conv.Prepare([]byte(`{"model":"gpt-x","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
-		Options{Ctx: client, Model: "gpt-x", UpstreamModel: "up-1", Stream: true})
+		Options{Ctx: client, Model: "gpt-x", UpstreamModel: "up-1"})
 	require.NoError(t, err)
 
 	exchange, giveUp := context.WithCancel(context.WithoutCancel(client))
@@ -695,7 +695,7 @@ func TestRemoteStreamedSignaturesComeBack(t *testing.T) {
 	reg, _ := linesRegistry(t)
 	conv, ok := reg.Resolve(linesProtocol, "gemini.generate")
 	require.True(t, ok)
-	opt := Options{Ctx: t.Context(), Model: "gemini-3-pro-preview", Stream: true, UpstreamEndpoint: "stream_generate_content", SignatureBinding: bindingA}
+	opt := Options{Ctx: t.Context(), Model: "gemini-3-pro-preview", UpstreamEndpoint: "stream_generate_content", SignatureBinding: bindingA}
 	bound, _, err := conv.Prepare([]byte("gemini-3-pro-preview\nhi"), opt)
 	require.NoError(t, err)
 

@@ -169,7 +169,7 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 // (AdaptModel, UpstreamModel).
 func (c *call) convertOptions(ctx context.Context) convert.Options {
 	if c.conversion.opts == nil {
-		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Stream: c.stream, Fetch: c.mediaFetcher(),
+		c.conversion.opts = &convert.Options{Ctx: ctx, Model: c.model, Fetch: c.mediaFetcher(),
 			ClaudeDefaultMaxTokens: c.gw.ClaudeMaxTokens.maxTokens, ClientEndpoint: c.ep.ID,
 			InputEstimate: streamInputEstimate}
 		if c.c != nil && c.c.Request != nil {

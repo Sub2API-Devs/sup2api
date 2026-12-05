@@ -70,7 +70,7 @@ func TestConverterAcrossProcess(t *testing.T) {
 	// the plugin parses and writes.
 	conv, _ := svc.Registry().Resolve(protocol, "anthropic.messages")
 	bound, body, err := conv.Prepare([]byte(`{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
-		convert.Options{Ctx: ctx, Model: "m1", UpstreamModel: "claude-x", Stream: true})
+		convert.Options{Ctx: ctx, Model: "m1", UpstreamModel: "claude-x"})
 	if err != nil || gjson.GetBytes(body, "messages.0.content").String() != "hi" && gjson.GetBytes(body, "messages.0.content.0.text").String() != "hi" {
 		t.Fatalf("request to anthropic: %s %v", body, err)
 	}
@@ -89,7 +89,7 @@ func TestConverterAcrossProcess(t *testing.T) {
 	// the plugin builds and reads.
 	conv, _ = svc.Registry().Resolve("anthropic.messages", protocol)
 	bound, body, err = conv.Prepare([]byte(`{"model":"m1","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
-		convert.Options{Ctx: ctx, Model: "m1", UpstreamModel: "up-1", Stream: true})
+		convert.Options{Ctx: ctx, Model: "m1", UpstreamModel: "up-1"})
 	if err != nil || gjson.GetBytes(body, "messages.0.content").String() != "hi" || !gjson.GetBytes(body, "stream").Bool() {
 		t.Fatalf("request the plugin built: %s %v", body, err)
 	}
