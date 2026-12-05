@@ -41,7 +41,7 @@ const byPlatform = computed(() => {
   return out
 })
 
-/** A platform reached through conversion only: its endpoints need a model to turn them on (a form conversion follows its sibling, CONTRACTS §155). */
+/** A platform reached through conversion only: its endpoints need a model to turn them on (a form conversion follows its form partner, CONTRACTS §156). */
 const needsModel = (g: { id: string; items: AccountTypeEndpoint[] }) => !!props.platforms && !props.platforms.includes(g.id) && g.items.some((e) => e.grade !== 'local' && e.kind !== 'form')
 
 const servedEntry = (protocol: string) => props.served?.find((s) => s.protocol === protocol)

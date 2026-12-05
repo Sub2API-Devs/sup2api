@@ -192,7 +192,7 @@ func TestGeminiImageTokenRules(t *testing.T) {
 	}
 	gen := 0
 	for _, e := range gem.Endpoints {
-		if e.Protocol == "gemini.generate" || e.Protocol == "gemini.stream_generate" {
+		if e.Protocol == "gemini.generate" {
 			gen++
 			if e.Usage != nil {
 				t.Errorf("%s declares its own usage rules; the image token mapping is platform-wide", e.ID)

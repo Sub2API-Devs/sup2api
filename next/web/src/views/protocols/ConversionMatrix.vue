@@ -12,7 +12,6 @@ import { api } from '@sub2api/host'
 import { SEmpty, SSpinner, useViewport } from '@sub2api/ui'
 import type { ProtocolMatrix } from '@/api/types'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
-import FormConversionBadge from '@/components/FormConversionBadge.vue'
 import { notifyError } from '@/utils/errors'
 import { byDomain, useDomainName } from '@/views/accounts/protocols/protocolDomains'
 import { useProtocolLabels } from '@/views/accounts/protocols/protocolLabels'
@@ -70,10 +69,7 @@ defineExpose({ reload: load })
           <ul class="mt-2 flex flex-col gap-1.5">
             <li v-for="c in rowsOf(client)" :key="c.upstream" class="flex items-center justify-between gap-2 text-sm">
               <span class="min-w-0 truncate" :title="sides(c)">→ {{ protocolName(c.upstream) }}</span>
-              <span class="flex shrink-0 items-center gap-1">
-                <FormConversionBadge v-if="c.kind === 'form'" size="xs" />
-                <ConversionGradeBadge :grade="c.grade" size="xs" />
-              </span>
+              <ConversionGradeBadge class="shrink-0" :grade="c.grade" size="xs" />
             </li>
           </ul>
         </li>
@@ -95,8 +91,8 @@ defineExpose({ reload: load })
                 <div class="font-mono text-xs text-fg-subtle">{{ client }}</div>
               </th>
               <td v-for="u in sec.upstreams" :key="u" class="px-3 py-2 text-center" :data-testid="`matrix-${client}-${u}`">
-                <span v-if="cell(client, u)" class="inline-flex items-center gap-1" :title="sides(cell(client, u)!)"
-                  ><FormConversionBadge v-if="cell(client, u)!.kind === 'form'" size="xs" /><ConversionGradeBadge :grade="cell(client, u)!.grade" size="xs"
+                <span v-if="cell(client, u)" class="inline-flex items-center" :title="sides(cell(client, u)!)"
+                  ><ConversionGradeBadge :grade="cell(client, u)!.grade" size="xs"
                 /></span>
               </td>
             </tr>

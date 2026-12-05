@@ -113,9 +113,10 @@ func TestRegistryLegacy(t *testing.T) {
 
 // Every two built-in protocols of a conversation are a pair, good within a
 // platform and fair across two, never through a third protocol (the two
-// endpoints of gemini.generate serve each other by the form conversion,
-// TestForm). The embedding protocols are TestEmbedPairs', the
-// count protocols TestCountPairs', the image ones TestImagePairs'.
+// endpoints of gemini.generate serve each other by the form conversion the
+// gateway routes, gateway/form_conversion_test.go). The embedding protocols
+// are TestEmbedPairs', the count protocols TestCountPairs', the image ones
+// TestImagePairs'.
 func TestBuiltinPairsAreAssembled(t *testing.T) {
 	r := Default()
 	n := 0
