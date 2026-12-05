@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
@@ -41,7 +40,8 @@ var imageTokens = map[string]int64{
 	manifest.PlatformOpenAI:    openAIImageTokens,
 }
 
-// countLocally answers a count_tokens request on a local route.
+// countLocally answers a count_tokens request on a local route, or on a
+// converted route falling back to the estimate (typeRoute.countFallback).
 func (c *call) countLocally(ctx context.Context) attemptResult {
 	n, err := estimateTokens(ctx, c.g.conv.Registry(), c.ep.Protocol, c.body)
 	if err != nil {
@@ -52,14 +52,24 @@ func (c *call) countLocally(ctx context.Context) attemptResult {
 	w := c.c.Writer
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(countReply(c.ep.Protocol, n)); err != nil {
+	if _, err := w.Write(countReply(ctx, c.g.conv.Registry(), c.ep.Protocol, n)); err != nil {
 		c.rec.Success, c.rec.ErrorType, c.rec.StatusCode = false, errTypeClientCanceled, statusClientClosed
 	}
 	return attemptResult{kind: attemptDone}
 }
 
-// countReply is the client protocol's count_tokens reply.
-func countReply(protocol string, n int64) []byte {
+// countReply is the client protocol's count_tokens reply of n tokens: as
+// the writer of its inbound side writes it, the one a converted count's
+// reply goes through; the protocol's own shape when there is none, or it
+// fails.
+func countReply(ctx context.Context, reg *convert.Registry, protocol string, n int64) []byte {
+	if in, _, ok := reg.Inbound(protocol); ok {
+		if w, err := in.NewWriter(convert.WriteOpen{Ctx: ctx}); err == nil {
+			if body, err := convert.WriteAll(w, convert.CountReply(n)); err == nil && len(body) > 0 {
+				return body
+			}
+		}
+	}
 	if protocol == "gemini.count_tokens" {
 		return fmt.Appendf(nil, `{"totalTokens":%d}`, n)
 	}
@@ -73,7 +83,7 @@ func estimateTokens(ctx context.Context, reg *convert.Registry, protocol string,
 	if !ok {
 		return 0, fmt.Errorf("no local estimate for %s", protocol)
 	}
-	req, _, err := in.Parse(ctx, convert.ParseInput{Body: countedRequest(body)})
+	req, _, err := in.Parse(ctx, convert.ParseInput{Body: canon.GeminiCountedRequest(body)})
 	if err != nil {
 		return 0, err
 	}
@@ -88,16 +98,4 @@ func estimateTokens(ctx context.Context, reg *convert.Registry, protocol string,
 		image = anthropicImageTokens
 	}
 	return count + int64(n.Images)*image + int64(n.Files)*fileTokens + int64(n.Audio)*audioTokens + int64(n.Video)*videoTokens, err
-}
-
-// countedRequest is the generation request a count_tokens body counts: the
-// body itself, or the request Gemini's countTokens wraps in
-// generateContentRequest (camelCase or snake_case).
-func countedRequest(body []byte) []byte {
-	for _, k := range []string{"generateContentRequest", "generate_content_request"} {
-		if inner := gjson.GetBytes(body, k); inner.IsObject() {
-			return []byte(inner.Raw)
-		}
-	}
-	return body
 }

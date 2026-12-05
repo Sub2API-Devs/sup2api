@@ -110,6 +110,44 @@ func Replies() []Reply {
 	}
 }
 
+// CountRequests are the requests every outbound side of a token counting
+// protocol (TASK_COUNT) is asked to build: those of Requests a count asks
+// anything of, as count requests. (Sampling and the output limit do not
+// change a count: a count side leaves them out without a loss.)
+func CountRequests() []Request {
+	var out []Request
+	for _, r := range Requests() {
+		if r.Name == "sampling" {
+			continue
+		}
+		r.Request.Task = irv1.Task_TASK_COUNT
+		out = append(out, r)
+	}
+	return out
+}
+
+// CountReplies are the replies every inbound side of a token counting
+// protocol is asked to write: a count, and an upstream error.
+func CountReplies() []Reply {
+	count := []*irv1.Event{
+		{Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "reply_1", Model: "upstream-model", Created: 1764547200}}},
+		{Kind: &irv1.Event_Usage{Usage: &irv1.Usage{InputTokens: 12, CountOnly: true}}},
+		{Kind: &irv1.Event_Finish{Finish: &irv1.Finish{Reason: irv1.Finish_REASON_STOP}}},
+	}
+	failed := []*irv1.Event{
+		{Kind: &irv1.Event_Start{Start: &irv1.Start{Id: "reply_1", Model: "upstream-model", Created: 1764547200}}},
+		{Kind: &irv1.Event_Error{Error: &irv1.Error{Class: irv1.Error_CLASS_INVALID_REQUEST, Status: 400,
+			Type: "invalid_request_error", Message: "the request is too large to count"}}},
+	}
+	out := []Reply{{Name: "count", Events: count}, {Name: "error", Events: failed}}
+	for _, r := range out {
+		for i, ev := range r.Events {
+			ev.Seq = uint64(i + 1)
+		}
+	}
+	return out
+}
+
 func textPart(text string) *irv1.Part {
 	return &irv1.Part{Kind: &irv1.Part_Text{Text: &irv1.Text{Text: text}}}
 }

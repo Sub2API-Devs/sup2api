@@ -293,6 +293,16 @@ func WriteAll(w Writer, ds []Delta) ([]byte, error) {
 	return append(out, end...), err
 }
 
+// CountReply is the reply of a count_tokens request in the IR: n input
+// tokens, counted only (Usage.CountOnly).
+func CountReply(n int64) []Delta {
+	return []Delta{
+		{Op: canon.DeltaStart, Start: &canon.Msg{}},
+		{Op: canon.DeltaUsage, Usage: &canon.Usage{Set: true, Input: n, CountOnly: true}},
+		{Op: canon.DeltaFinish, Finish: &canon.Finish{Reason: canon.FinishStop}},
+	}
+}
+
 // Hops returns the protocols a converter passes through, client first:
 // its two, a conversion has no protocol in between.
 func Hops(c Converter) []string { return []string{c.From(), c.To()} }
