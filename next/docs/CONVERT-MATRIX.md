@@ -369,7 +369,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 `openai.responses_ws`（`/v1/responses` 的 WebSocket 模式，CONTRACTS §35）以前只有原生路由：账号类型的插件要有 `platform.websocket.v1` 能力，自己建上游 WebSocket。现在没有这种上游的类型也能服务它：会话的每条 `response.create` 当成一次流式 HTTP 请求，回答的每个 SSE 事件作为一条 WebSocket 文本消息发回。
 
-**谁算原生**：类型声明了 WebSocket 端点、而插件没有 `platform.websocket.v1` 能力时，对这个端点按“没有声明”处理（网关 `call.servesNatively`、账号模块 `servesNatively`）：不建原生路由，走桥，在账号上可勾选。以前这类类型（例如声明了 openai 全部端点的 API Key 类型）先被当成原生 WebSocket，随后被过滤掉，也不可勾选。
+**谁算原生**：类型声明了 WebSocket 端点、而插件没有 `platform.websocket.v1` 能力时，对这个端点按“没有声明”处理（`core.ServesNatively`，网关与账号模块共用）：不建原生路由，走桥，在账号上可勾选。以前这类类型（例如声明了 openai 全部端点的 API Key 类型）先被当成原生 WebSocket，随后被过滤掉，也不可勾选。
 
 **会话的模式由第一轮决定**（`decideMode`），之后不变：
 
@@ -531,9 +531,9 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
    - 客户端非流式：`e.Request.Stream != true` 且 `e.Response.NonStream == "json"`，或 b 对 `e.Protocol` 声明了 streamOnly（§83.1 照旧）。
    不相容的端点，其 `formOf` 配对端点相容时也可选（协议转换后再改形式，§9.15）。目标协议定下后，`core.UpstreamEndpoint` 在 b 声明的该协议端点里选上游端点：流式形式直接相符 4 分、经配对端点改形式 2 分，与客户端同平台且 API 版本（路径第一段）相同再加 1 分，取最高、同分取平台列在前面的。所以 chat 流式请求到 Gemini 走 `stream_generate_content`，非流式走 `generate_content`，都在 v1beta；Gemini 客户端保持自己的 v1 或 v1beta；Gemini 流式客户端到 chat 上游带 `stream: true`。选定的端点写进 `RequestMeta.upstream_endpoint` 与 `convert.Options.UpstreamEndpoint`。
 4. 在候选里取 (grade, 声明顺序) 最小者；声明顺序 = b 的 `platforms` 顺序，其次平台的 `endpoints` 顺序。完全确定，等级相同时就是“first match”。
-5. `typeRoute` 记 `grade Grade`、`hops []string`（恒为 `[X, e.Protocol]`）、`cross`（有转换器）；`rt.upstream` 是上游协议（使用记录 `upstream_protocol`、用量规则、`meta.protocol` 都按它）。转换路由另取：转换器的 `ModelLocator.ModelPath()`（有就代替上游端点的 `modelPath`，CONTRACTS §121.4）、`ResponseModelLocator.ResponseModelPaths()`（有就把用量规则读 `model` 的路径换成它，读到的模型覆盖账号映射记为 `upstream_model`）、b 的 `conversionOptions[X].model`（`adaptModel`，交给 `Options.AdaptModel`，CONTRACTS §121.3）、两侧转换器的提供者（`inbound`、`outbound`，记入使用记录，CONTRACTS §153.2）。
+5. `typeRoute` 记 `grade Grade`、`hops []string`（恒为 `[X, e.Protocol]`）、`cross`（有转换器时按 `core.CrossProtocol`：类型没声明 X，或 X 是它不能原生服务的 WebSocket 端点；类型声明了 X、只是这个端点经转换服务时不算，CONTRACTS §156.3）；`rt.upstream` 是上游协议（使用记录 `upstream_protocol`、用量规则、`meta.protocol` 都按它）。转换路由另取：转换器的 `ModelLocator.ModelPath()`（有就代替上游端点的 `modelPath`，CONTRACTS §121.4）、`ResponseModelLocator.ResponseModelPaths()`（有就把用量规则读 `model` 的路径换成它，读到的模型覆盖账号映射记为 `upstream_model`）、b 的 `conversionOptions[X].model`（`adaptModel`，交给 `Options.AdaptModel`，CONTRACTS §121.3）、两侧转换器的提供者（`inbound`、`outbound`，记入使用记录，CONTRACTS §153.2）。
 6. 异步任务提交端点只要原生。WebSocket 客户端端点（`openai.responses_ws`）：插件有 `platform.websocket.v1` 能力、声明了它的类型是原生路由；其他类型按上面的步骤找 HTTP 目标，由桥逐轮服务（§3.5，#26 B1 起）。WebSocket 端点不作为转换目标。
-7. count_tokens 端点另见 §8：原生 → 转换计数 → 本地估算，路由的 `cross` 按类型是否声明同族生成协议判断。
+7. count_tokens 端点另见 §8：原生 → 转换计数 → 本地估算，路由的 `cross` 按类型是否声明同族生成协议判断（同样是 `core.CrossProtocol`）。
 
 **账号层的退出机制**（CONTRACTS §110）：`cross` 的路由只对账号开放了协议 X 的模型可用，即 X 在账号的 `extra_protocols` 里（对没有条目的模型），或在 `model_protocols` 覆盖该模型的条目里；原生路由可以被账号的 `protocols`、`model_protocols` 关闭。判断在 `ineligibleReason` 里，早于转换和 §5.2 的挑选。D3（“所有账号类型都接受转换、没有退出机制”）由它修订。
 
@@ -626,7 +626,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
    1. **原生**：类型声明了客户端的计数协议，转发到它的计数端点（不变）。
    2. **转换计数**：类型声明了另一个计数协议，且注册表能把客户端计数协议转过去（`anthropic.count_tokens` ↔ `gemini.count_tokens`，任务都是 count，§4），建一条转换路由（fair），转发到那个计数端点（§9.13）。
    3. **本地估算**：都没有，但类型能服务同族生成协议（`anthropic.count_tokens` → `anthropic.messages`，`gemini.count_tokens` → `gemini.generate`，原生或经转换）时，加一条 `grade = local` 的路由，不发上游。
-   - 计数协议不单独开放，跟随同族生成协议（CONTRACTS §110.2）。所以转换计数路由的 `cross` 不按“有没有转换器”判断，而是看类型是否声明了同族生成协议（`call.crossesTo`，与 local 路由、账号模块 `typeProtocols` 一致）：例如声明了 `gemini.generate` 和 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（如 newapi），Gemini 计数请求经转换发到 Anthropic 计数端点，对所有服务 Gemini 的账号都可用；否则会被判成“没开放”回 404，local 路由也不会再建。
+   - 计数协议不单独开放，跟随同族生成协议（CONTRACTS §110.2）。所以转换计数路由的 `cross` 不按“有没有转换器”判断，而是看类型是否声明了同族生成协议（`call.crossesTo` → `core.CrossProtocol`，与 local 路由、账号模块 `typeProtocols` 一致）：例如声明了 `gemini.generate` 和 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（如 newapi），Gemini 计数请求经转换发到 Anthropic 计数端点，对所有服务 Gemini 的账号都可用；否则会被判成“没开放”回 404，local 路由也不会再建。
    - 以前计数端点之间不转换，这样的类型直接得到 local 路由。
 2. **调度**：和普通请求一样挑账号（§5.2：priority 优先，同 priority 内原生 → 转换（fair）→ local），`tokenCounting()` 的现有豁免不变（不占并发、RPM/TPM、额度，不写粘性），转换计数同样豁免。挑中的账号走原生路由 → 照旧转发到它的计数端点（失败处理不变）；走转换路由 → 转换后转发，回答转回客户端的形状（见下条的回退）；走 local 路由 → 不发上游，本地估算并返回。即“选中的账号决定怎么计数”，与 new-api 一致（new-api 由选中渠道的设置决定转发或本地估算）。原生计数账号不可用（冷却、禁用）时自然会选到转换或 local 路由的账号。
    - **转换计数失败时回退到本地估算，不换号、不报错**（`typeRoute.countFallback`、`call.countFallback`）：请求转换不了（`RequestError`）、损失被账号的丢失策略拒绝、或上游计数失败（尝试结果是换号或返回，且客户端还没收到任何字节）时，由同一个账号的本地估算作答。所以“原生 → 转换计数 → 本地估算”对客户端总有结果。日志 `gateway: count_tokens answered by the local estimate` 记原因（`request conversion refused`、`upstream count failed`）。只有客户端计数协议的同族生成协议有入站侧时才设回退（内置协议都有）。
@@ -939,7 +939,7 @@ testdata/golden/<from>~<to>/<case>[_edit][_stream]/
 testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快照（read_test.go），-update 重写
 ```
 
-- 目录按协议对（`<from>~<to>`），用例按端点（2026-12-05 起，CONTRACTS §156）：有几个端点的协议每个端点都要采样（`golden_variants_test.go` 的 `sampledEndpoints`：`gemini.generate` 的 `generate_content` 无后缀、`stream_generate_content` 后缀 `_stream`；`openai.images` 的 `images_generations` 无后缀、`images_edits` 后缀 `_edit`），一对的每种组合是一个变体，客户端后缀在前（`<用例>_edit_stream`）；其他协议只采第一个内置端点。`case.json` 的 `client_endpoint`、`upstream_endpoint` 写这个变体的两个端点，驱动按它们填 `Options.ClientEndpoint`、`UpstreamEndpoint`，`TestGoldenEndpoints` 检查每个用例写的与名字的后缀一致。原来 `*~gemini.stream_generate/<用例>`、`gemini.stream_generate~*`、`openai.images_edit~*` 的目录并进新协议的目录，用例名加后缀（合并前后都是 441 个用例）。
+- 目录按协议对（`<from>~<to>`），用例按端点（2026-12-05 起，CONTRACTS §156）：有几个端点的协议每个端点都要采样（`golden_variants_test.go` 的 `sampledEndpoints`：`gemini.generate` 的 `generate_content` 无后缀、`stream_generate_content` 后缀 `_stream`；`openai.images` 的 `images_generations` 无后缀、`images_edits` 后缀 `_edit`），一对的每种组合是一个变体，客户端后缀在前（`<用例>_edit_stream`）；其他协议只采第一个内置端点。`case.json` 的 `client_endpoint`、`upstream_endpoint` 写这个变体的两个端点，驱动按它们填 `Options.ClientEndpoint`、`UpstreamEndpoint`，`TestGoldenEndpoints` 检查每个用例写的与名字的后缀一致、`options.stream` 与客户端端点相符（Gemini 流式端点的用例流式）。`sampledEndpoints` 的端点 id 取自 `canon.FirstEndpoint`（Gemini 每种流式形式的第一个内置端点）和 `platforms.EndpointImagesGenerations`、`platforms.EndpointImagesEdits`。原来 `*~gemini.stream_generate/<用例>`、`gemini.stream_generate~*`、`openai.images_edit~*` 的目录并进新协议的目录，用例名加后缀（合并前后都是 441 个用例）。
 - 驱动 `golden_test.go`：遍历目录，跑 `Prepare` / `Response` / `NewStream`（逐事件喂），比对；`-update` 重写 `want.*`（人工审阅后提交）。规范化：32 位以上十六进制 id、`created`/`created_at` 等时间戳。媒体下载用 `case.json` 的 `media` 映射到本地文件的假 `MediaFetcher`，不联网。
 - 生图各对的必备样例是另一张表（`goldenImagesRequired`，每个端点变体都要有；到 Gemini 的各变体没有 `partial_image`，§9.12）：`text_basic`、`no_instructions`、`two_images`、`partial_image`、`no_image`、`image_failed`、`image_and_failed`、`no_usage`、`error_midstream`、`error_event`、`lossy`（只要求 other）、`impossible`；`case.json` 的 `options.adapt_model` 给驱动模型。
 - 经 IR 的对话转换对（生图各对除外）还必须有 normalize 规则的三个请求样例（§3.4，`goldenNormalized`）：`req_orphan_result`、`req_unanswered_call`、`req_prefill`，输入取自一致性测试的同名场景。

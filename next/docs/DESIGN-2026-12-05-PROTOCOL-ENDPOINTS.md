@@ -22,13 +22,13 @@
 
 这个值写进 `RequestMeta.upstream_endpoint`（Execute、ExecuteStream、Classify 等所有带账号的调用，`gateway.attempt` 钩子也带）和 `convert.Options.UpstreamEndpoint`（现在漏赋值，`convert_policy.go`）。
 
-路由改成端点级：新增“类型服务这个端点”= 声明了它或声明了它的 `FormPartner`。网关路由一律用它；按协议的 `DeclaresProtocol` 只留给管理员配置与列表展示。删掉 `core.FormSibling`；形式转换是网关在同一协议内按 `formOf` 走的原生路由（`core.ServesEndpoint`、`routing.go` 的 `addRoute`、`formfit.go`），**不经转换注册表**：`convert/form.go`、`formConverter`、`Registry.Form`、`Conversion.Form` / `Kind` 删除，`/protocols/matrix` 没有形式格（`MatrixCell.kind` 删除）；使用记录 trace 与账号类型端点视图仍记 `kind: form`。`addConvertedRoute` 与 `forward.go` 按端点与上游端点的回答形式判断。只声明生图端点的类型收到改图请求不算原生服务；账号开了“图片 → Responses”转换的（codex）仍经转换服务。
+路由改成端点级：新增“类型服务这个端点”= 声明了它或声明了它的 `FormPartner`。网关路由一律用它；按协议的 `DeclaresProtocol` 只留给管理员配置与列表展示。删掉 `core.FormSibling`；形式转换是网关在同一协议内按 `formOf` 走的原生路由（`core.ServesEndpoint`、`routing.go` 的 `addNativeRoute`、`formfit.go`），**不经转换注册表**：`convert/form.go`、`formConverter`、`Registry.Form`、`Conversion.Form` / `Kind` 删除，`/protocols/matrix` 没有形式格（`MatrixCell.kind` 删除）；使用记录 trace 与账号类型端点视图仍记 `kind: form`。`addConvertedRoute` 与 `forward.go` 按端点与上游端点的回答形式判断。只声明生图端点的类型收到改图请求不算原生服务，有“图片 → Responses”转换的仍经转换服务；是否 cross 由 `core.CrossProtocol` 按协议判断：类型声明了 `openai.images` 的不算，由开放了它的账号服务，codex 没声明，要账号在 `extra_protocols` 里开放。
 
 账号测试（`account/testreq.go`，CONTRACTS §122）：`test` 标记按端点算，不再“同一协议任一端点这样标就算”。候选协议取类型声明的、可测的第一个端点，写进 `endpoints[i]`；`openai.images` 测 `images_generations`（explicit），`images_edits`（never）永不选；Gemini 类型只声明流式端点时测流式端点。
 
 ## 3. 转换层（T2）
 
-- `sdk/irconv/canon`：删 `ProtocolGeminiStream`；`gemini.generate` 的流式由端点决定（解析时看 `ParseInput.EndpointID` 对应端点的 `request.stream`，构造时看上游端点或 `Options.Stream`）。`openai.images` 一条，解析按端点选生图或改图（`req_images.go`），写回答按端点选事件前缀（`image_generation.` / `image_edit.`）。
+- `sdk/irconv/canon`：删 `ProtocolGeminiStream`；`gemini.generate` 的流式由端点决定（解析时看 `ParseInput.EndpointID` 对应端点的 `request.stream`，构造时看上游端点 `BuildOptions.EndpointID`，没有端点时看请求自己的 `Stream`）。`openai.images` 一条，解析按端点选生图或改图（`req_images.go`），写回答按端点选事件前缀（`image_generation.` / `image_edit.`）。
 - `server/internal/gateway/convert`：两个图片 Legacy 合成一个；`openai_images_responses.go` 的改图判断按客户端端点；`hints.go`、`canon/wire.go` 跟着改；`form.go` 最终删除（形式转换不经注册表，见 §2）。
 - 用量规则（`server/internal/usagerules`）按协议的、对生图改图会套错的改为按端点。
 - golden：`*~gemini.stream_generate/<用例>` 并进 `*~gemini.generate/<用例>_stream`，`case.json` 加 `client_endpoint`、`upstream_endpoint`；`sdk/irconv/irtest/testdata/builtin/gemini.stream_generate` 同样并入；`server/cmd/convert-record` 按端点录制。
@@ -36,17 +36,17 @@
 ## 4. 插件（T3）
 
 - `sdk/pluginsdk/standard`：`Request` 加 `Endpoint`（上游端点 id，取 `meta.upstream_endpoint`，测试时取 `endpoints[i]`）；`Route` 仍按协议为键，路径函数读 `r.Endpoint`；`Test` 按协议匹配。
-- `providers/gemini`：一个 `gemini.generate` 路由，按端点（流式端点 → `:streamGenerateContent?alt=sse`）选方法；`Version(meta)` 改从上游端点路径前缀取，不再看客户端协议猜（行为相同：转换来的走 v1beta）；只留一个测试（端点决定流式）。删 `ProtocolStreamGenerate`。
-- `providers/openai`：`openai.images` 路由按端点选 `/v1/images/generations` 或 `/v1/images/edits`；删 `ProtocolImagesEdit`。
-- vertex（按端点选流式路径）、codex（`plugin.go`、`upstream.go`、`context_inject.go`，清单 `suggestedProtocols` / `conversionOptions` 两条合一）、grok_build（改图路由按端点）、moderation（`extract.go` 去掉旧 id，改图正文按端点）。
+- `providers/gemini`：一个 `gemini.generate` 路由，按端点（流式端点 → `:streamGenerateContent?alt=sse`）选方法（`GenerateMethod(endpoint, stream)`，没有端点时按请求的流式）；`Version(meta)` 改从上游端点路径前缀取，不再看客户端协议猜（行为相同：转换来的走 v1beta）；只留一个测试（端点决定流式）。删 `ProtocolStreamGenerate`。
+- `providers/openai`：`openai.images` 路由按端点选 `/v1/images/generations` 或 `/v1/images/edits`（`ImagesPath` 取内置端点的路径，端点 id 常量在 `sdk/platforms`）；删 `ProtocolImagesEdit`。
+- vertex（按端点选流式方法，版本规则照 CONTRACTS §134.2 不变）、codex（`plugin.go`、`upstream.go`、`context_inject.go`，清单 `suggestedProtocols` / `conversionOptions` 两条合一）、grok_build（改图路由按端点）、moderation（`extract.go` 去掉旧 id，改图正文按端点）。
 - 16 个插件全部升 minor、`hostCompat` 改 `>=0.3.0 <0.4.0`，测试里写死的 hostCompat 跟着改。
 
 ## 5. 迁移 0132（T4）
 
-- 旧 id 换新 id、数组去重保序：`accounts.protocols`、`extra_protocols`、`model_protocols`（规则里的协议数组）、`last_test_protocol`；`settings` 的 `failure_policy`、`failure_policy_history` 与粘性规则里的协议列表；`async_tasks.protocol`、`task_submission_receipts.protocol`。
+- 旧 id 换新 id、数组去重保序：`accounts.protocols`、`extra_protocols`、`model_protocols`（规则里的协议数组）、`last_test_protocol`；`settings` 的 `failure_policy`、`failure_policy_history` 与粘性规则里的协议列表；`async_tasks.protocol`、`task_submission_receipts.protocol`。之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议。
 - `protocol_converter_choices`（主键 protocol, side）冲突时保留新 id 那行、删旧行；`plugin_versions.converter_choices`（jsonb 列，不是单独的表）的 `<协议>/<侧>` 键同样处理。
-- 历史改写（所有者同意按建议改写，不留别名）：`usage_hourly` 按键（小时 + 各维度，没有主键约束）合并累加，`usage_logs` 直接改写 `protocol`、`upstream_protocol`、`conversion.hops`（期间关掉 `usage_hourly_mark_update` 触发器）。
-- 只读预检 SQL（`deploy/rollback/protocol-endpoints-precheck.sql`）：各表旧 id 行数；只开了两者之一的账号（合并后会同时接另一个端点）；改名或丢弃的转换器选择；只声明一对端点之一的账号类型。发布手册 `protocol-endpoints-release.md`。
+- 历史改写（所有者同意按建议改写，不留别名）：`usage_hourly` 按键（小时 + 各维度，没有主键约束）合并累加，`usage_logs` 直接改写 `protocol`、`upstream_protocol`、`conversion.hops`（`hops` 是路径，只改名不去重；期间关掉 `usage_hourly_mark_update` 触发器）。
+- 只读预检 SQL（`deploy/rollback/protocol-endpoints-precheck.sql`）：各表旧 id 行数；只开了两者之一的账号，以及只写了其中一个的故障策略规则和粘性规则（合并后会同时接 / 匹配另一个端点）；改名或丢弃的转换器选择；只声明一对端点之一的账号类型。发布手册 `protocol-endpoints-release.md`。
 
 ## 6. 控制台（T5）
 
