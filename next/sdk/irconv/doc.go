@@ -24,7 +24,8 @@
 // only grows. sdk/irconv/canon, the in-process form the core's converters
 // work on, is not: a plugin that imports it breaks with any SDK release.
 //
-// The package depends on the standard library, gjson, sjson, protobuf and
-// the generated code of this module (sdk/gen), nothing else: not on
-// sdk/pluginsdk, so that pluginsdk can depend on it.
+// The package depends on the standard library, gjson, sjson, protobuf, the
+// generated code of this module (sdk/gen) and the built-in platforms
+// (sdk/platforms, with sdk/manifest: the endpoints of a protocol), nothing
+// else: not on sdk/pluginsdk, so that pluginsdk can depend on it.
 package irconv

@@ -62,18 +62,16 @@ type testRegistry struct{}
 func Default() testRegistry { return testRegistry{} }
 
 // Resolve returns the pair of two built-in protocols, none for two of one
-// API.
+// API. from may name the client endpoint (pGeminiStream).
 func (testRegistry) Resolve(from, to string) (Converter, bool) {
+	from, endpoint, _ := strings.Cut(from, "@")
 	in, ok1 := Builtin(from)
 	out, ok2 := Builtin(to)
 	if !ok1 || !ok2 || cmp.Or(in.API, in.Name) == cmp.Or(out.API, out.Name) {
 		return nil, false
 	}
-	grade := GradeFair
-	if PlatformOf(from) == PlatformOf(to) {
-		grade = GradeGood
-	}
-	return &pairConverter{from: from, to: to, grade: grade, in: in.Inbound, out: out.Outbound}, true
+	grade := map[bool]Grade{false: GradeFair, true: GradeGood}[PlatformOf(from) == PlatformOf(to)]
+	return &pairConverter{from: from, to: to, endpoint: endpoint, grade: grade, in: in.Inbound, out: out.Outbound}, true
 }
 
 func assembled(from, to string) (*pairConverter, bool) { return Default().Resolve(from, to) }
@@ -136,10 +134,10 @@ var errUnbound = errors.New("convert: response requires a prepared request")
 // the Outbound of its upstream protocol, as the Converter the gateway
 // drives (the transition until the gateway drives the sides itself).
 type pairConverter struct {
-	from, to string
-	grade    Grade
-	in       Inbound
-	out      Outbound
+	from, to, endpoint string // endpoint: the client's
+	grade              Grade
+	in                 Inbound
+	out                Outbound
 
 	// Set on the bound converter returned by Prepare.
 	req      *Request
@@ -159,7 +157,7 @@ func (p *pairConverter) Prepare(body []byte, opt Options) (Converter, []byte, er
 	if err != nil {
 		return nil, nil, err
 	}
-	return &pairConverter{from: p.from, to: p.to, grade: p.grade, in: p.in, out: p.out,
+	return &pairConverter{from: p.from, to: p.to, endpoint: p.endpoint, grade: p.grade, in: p.in, out: p.out,
 		req: req, built: built, reqLost: lost}, built.Body, nil
 }
 
@@ -170,7 +168,7 @@ func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []L
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, parsed, err := p.in.Parse(ctx, ParseInput{Body: body, PathParams: map[string]string{ParamModel: opt.Model}, Signature: testSignatures})
+	req, parsed, err := p.in.Parse(ctx, ParseInput{Body: body, EndpointID: p.endpoint, PathParams: map[string]string{ParamModel: opt.Model}, Signature: testSignatures})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -193,7 +191,7 @@ func (p *pairConverter) open(stream bool) (Reader, Writer, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	w, err := p.in.NewWriter(WriteOpen{Stream: stream, Request: p.req, Signature: testSignatures})
+	w, err := p.in.NewWriter(WriteOpen{Stream: stream, EndpointID: p.endpoint, Request: p.req, Signature: testSignatures})
 	return r, w, err
 }
 

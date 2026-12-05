@@ -342,7 +342,7 @@ func (w *remoteWriter) start(tokens map[string]string) error {
 		return err
 	}
 	w.stream = stream
-	open := &pluginv1.WriteOpen{Ctx: w.r.callContext(ctx, ""), Stream: w.open.Stream, ClientTokens: tokens}
+	open := &pluginv1.WriteOpen{Ctx: w.r.callContext(ctx, w.open.EndpointID), Stream: w.open.Stream, ClientTokens: tokens}
 	if w.open.Request != nil {
 		open.ClientModel = w.open.Request.Model
 	}

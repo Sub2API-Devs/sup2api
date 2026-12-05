@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-3-flash-preview",
+    "stream": true
+  },
+  "note": "Gemini 3: thinkingLevel; the image of a tool result goes inline into functionResponse.parts; model turns carry the bypass thoughtSignature."
+}

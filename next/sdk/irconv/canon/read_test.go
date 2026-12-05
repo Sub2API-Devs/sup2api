@@ -114,7 +114,7 @@ func TestReadersAgree(t *testing.T) {
 			t.Errorf("%s: %v", s.path, err)
 			continue
 		}
-		key := strings.TrimSuffix(strings.TrimSuffix(s.protocol, ".generate"), ".stream_generate") + "/" + s.name
+		key := s.protocol + "/" + s.name
 		got := essence(m)
 		if prev, ok := byCase[key]; ok && prev != got {
 			t.Errorf("%s: JSON and stream disagree:\n%s\nvs\n%s", key, prev, got)
@@ -152,11 +152,11 @@ func TestReaderContent(t *testing.T) {
 		{"anthropic.messages/web_search.stream.sse",
 			"opaque\nopaque\ntext \"Paris is sunny, 21 °C.\" [https://example.com/paris-weather \"Paris weather today\" 0-0]\n" +
 				"finish 0 \"end_turn\" \"\"\nusage true in=2100 cr=0 cw=0/0 out=40 rs=0\n"},
-		{"gemini.stream_generate/tools.stream.sse",
+		{"gemini.generate/tools.stream.sse",
 			"tool* function get_weather " + synthCallID("Ws0QacGWJdiVz7IPuv6E8Qo", 0) + " {\"city\":\"Paris\"}\n" +
 				"tool function get_weather " + synthCallID("Ws0QacGWJdiVz7IPuv6E8Qo", 1) + " {\"city\":\"Tokyo\"}\n" +
 				"finish 1 \"STOP\" \"\"\nusage true in=60 cr=0 cw=0/0 out=110 rs=80\n"},
-		{"gemini.stream_generate/reasoning.stream.sse",
+		{"gemini.generate/reasoning.stream.sse",
 			"reasoning \"**Factoring**\\n\\n391 = 17 x 23, so it is not prime.\"\ntext* \"No. 391 = 17 × 23.\"\n" +
 				"finish 0 \"STOP\" \"\"\nusage true in=9 cr=0 cw=0/0 out=132 rs=120\n"},
 		{"gemini.generate/web_search.response.json",

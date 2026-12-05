@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": true
+  },
+  "note": "Gemini takes no image/gif: the image is left out (a loss) and the turn gets a placeholder text."
+}

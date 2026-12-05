@@ -31,7 +31,7 @@ func lossyHints(from, to string) []core.LocalizedText {
 	switch {
 	case from == protocolChat && to == protocolResponses:
 		return []core.LocalizedText{hintChatSampling}
-	case from == protocolImages || from == protocolImagesEdit:
+	case from == protocolImages:
 		return []core.LocalizedText{hintImages}
 	}
 	fp, tp := canon.PlatformOf(from), canon.PlatformOf(to)

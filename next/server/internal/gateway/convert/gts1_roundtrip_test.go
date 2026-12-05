@@ -36,10 +36,10 @@ const gemSignedReply = `{"candidates":[{"content":{"role":"model","parts":` + ge
 	`"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":4,"totalTokenCount":7},"responseId":"r1"}`
 
 // gtsPrepare converts an Anthropic request to Gemini under opt.
-func gtsPrepare(t *testing.T, to, body string, opt Options) (Converter, gjson.Result) {
+func gtsPrepare(t *testing.T, body string, opt Options) (Converter, gjson.Result) {
 	t.Helper()
-	c, _ := Default().Resolve("anthropic.messages", to)
-	opt.Model, opt.Stream = "gemini-3-pro-preview", to == "gemini.stream_generate"
+	c, _ := Default().Resolve("anthropic.messages", "gemini.generate")
+	opt.Model = "gemini-3-pro-preview"
 	bound, out, err := c.Prepare([]byte(body), opt)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func modelParts(t *testing.T, req gjson.Result) gjson.Result {
 }
 
 func TestGTS1RoundTripJSON(t *testing.T) {
-	bound, _ := gtsPrepare(t, "gemini.generate", gtsFirst, Options{SignatureBinding: bindingA})
+	bound, _ := gtsPrepare(t, gtsFirst, Options{SignatureBinding: bindingA})
 	out, err := bound.Response([]byte(gemSignedReply))
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestGTS1RoundTripJSON(t *testing.T) {
 		}
 	}
 
-	_, req := gtsPrepare(t, "gemini.generate", gtsNext(t, content.Raw), Options{SignatureBinding: bindingA})
+	_, req := gtsPrepare(t, gtsNext(t, content.Raw), Options{SignatureBinding: bindingA})
 	parts := modelParts(t, req)
 	if parts.Get("#").Int() != 2 || parts.Get("0.text").String() != "calling" || parts.Get("0.thoughtSignature").String() != sigText ||
 		parts.Get("1.functionCall.id").String() != "c1" || parts.Get("1.thoughtSignature").String() != sigCall {
@@ -115,8 +115,11 @@ func TestGTS1RoundTripJSON(t *testing.T) {
 	}
 }
 
+// gtsStream asks a stream of the account of bindingA.
+var gtsStream = Options{SignatureBinding: bindingA, Stream: true, UpstreamEndpoint: "stream_generate_content"}
+
 func TestGTS1RoundTripStream(t *testing.T) {
-	bound, _ := gtsPrepare(t, "gemini.stream_generate", gtsFirst, Options{SignatureBinding: bindingA})
+	bound, _ := gtsPrepare(t, gtsFirst, gtsStream)
 	chunk := func(parts, finish string) string {
 		return `{"candidates":[{"content":{"role":"model","parts":` + parts + `}` + finish + `,"index":0}],"responseId":"r1"}`
 	}
@@ -159,7 +162,7 @@ func TestGTS1RoundTripStream(t *testing.T) {
 		gjson.GetBytes(content, "2.signature").String() != gts1.EncodeThinkingSignature(bindingA, sigText) {
 		t.Fatalf("signatures not carried: %s", content)
 	}
-	_, req := gtsPrepare(t, "gemini.stream_generate", gtsNext(t, string(content)), Options{SignatureBinding: bindingA})
+	_, req := gtsPrepare(t, gtsNext(t, string(content)), gtsStream)
 	parts := modelParts(t, req)
 	if parts.Get("0.thoughtSignature").String() != sigText || parts.Get("1.thoughtSignature").String() != sigCall ||
 		parts.Get("1.functionCall.id").String() != "c1" {
@@ -171,7 +174,7 @@ func TestGTS1RoundTripStream(t *testing.T) {
 // account, or the retry after a rejection, gets the bypass. The ids are
 // restored either way.
 func TestGTS1ReplayOnlyUnderItsBinding(t *testing.T) {
-	bound, _ := gtsPrepare(t, "gemini.generate", gtsFirst, Options{SignatureBinding: bindingA})
+	bound, _ := gtsPrepare(t, gtsFirst, Options{SignatureBinding: bindingA})
 	out, err := bound.Response([]byte(gemSignedReply))
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +185,7 @@ func TestGTS1ReplayOnlyUnderItsBinding(t *testing.T) {
 		"no binding":    {},
 		"retry":         {SignatureBinding: bindingA, NoSignatureReplay: true},
 	} {
-		_, req := gtsPrepare(t, "gemini.generate", next, opt)
+		_, req := gtsPrepare(t, next, opt)
 		parts := modelParts(t, req)
 		if strings.Contains(req.Raw, sigCall) || strings.Contains(req.Raw, sigText) || strings.Contains(req.Raw, "gts1") {
 			t.Errorf("%s: replayed %s", name, req.Raw)
@@ -199,7 +202,7 @@ func TestGTS1TooLongNotEncoded(t *testing.T) {
 	long := base64.StdEncoding.EncodeToString(make([]byte, 1600))
 	reply := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}},` +
 		`"thoughtSignature":"` + long + `"}]},"finishReason":"STOP","index":0}],"responseId":"r1"}`
-	bound, _ := gtsPrepare(t, "gemini.generate", gtsFirst, Options{SignatureBinding: bindingA})
+	bound, _ := gtsPrepare(t, gtsFirst, Options{SignatureBinding: bindingA})
 	out, err := bound.Response([]byte(reply))
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +222,7 @@ func TestGTS1TooLongNotEncoded(t *testing.T) {
 // Without a binding (any upstream but Gemini) nothing changes: no gts1
 // value in the reply.
 func TestGTS1NoBindingNoValues(t *testing.T) {
-	bound, _ := gtsPrepare(t, "gemini.generate", gtsFirst, Options{})
+	bound, _ := gtsPrepare(t, gtsFirst, Options{})
 	out, err := bound.Response([]byte(gemSignedReply))
 	if err != nil {
 		t.Fatal(err)

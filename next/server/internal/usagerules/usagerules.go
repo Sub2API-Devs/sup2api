@@ -19,9 +19,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
-// For resolves the rules describing responses of protocol: the account type's
-// override for that protocol, else the endpoint speaking it, else the
-// platform's defaults (ARCHITECTURE 6.6). ep may be nil (no endpoint known).
+// For resolves the rules describing the responses of endpoint ep of protocol:
+// the account type's override for the protocol, else the endpoint's own,
+// else the platform's defaults (ARCHITECTURE 6.6). ep may be nil (no
+// endpoint known). An override serves every endpoint of its protocol: where
+// their streams name their events apart (openai.images: image_generation.
+// and image_edit.completed), it lists a rule for each (CONTRACTS §156).
 func For(ap manifest.AccountPlatform, ep *manifest.Endpoint, pf *manifest.Platform, protocol string) manifest.UsageRules {
 	if u, ok := ap.Usage[protocol]; ok {
 		return u

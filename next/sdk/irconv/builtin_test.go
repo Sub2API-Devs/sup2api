@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -107,10 +106,6 @@ func TestBuiltinRepliesOverTheWire(t *testing.T) {
 			}
 			for _, suffix := range []string{".response.json", ".stream.sse"} {
 				stream := suffix == ".stream.sse"
-				if strings.HasPrefix(up.Name, "gemini.") && stream != (up.Name == canon.ProtocolGeminiStream) ||
-					strings.HasPrefix(client.Name, "gemini.") && stream != (client.Name == canon.ProtocolGeminiStream) {
-					continue
-				}
 				for _, file := range samples(t, up.Name, suffix) {
 					body, err := os.ReadFile(file)
 					require.NoError(t, err)

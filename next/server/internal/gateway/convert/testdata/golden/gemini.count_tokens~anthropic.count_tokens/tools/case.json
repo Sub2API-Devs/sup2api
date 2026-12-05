@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "count_tokens",
+  "upstream_endpoint": "count_tokens",
   "options": {
     "model": "gemini-2.5-flash",
     "stream": false,

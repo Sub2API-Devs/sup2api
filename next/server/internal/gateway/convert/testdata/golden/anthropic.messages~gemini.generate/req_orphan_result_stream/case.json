@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "messages",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": false
+  },
+  "note": "A tool result whose call is not in the history becomes user content at its place (normalize: pairTools), an other loss."
+}

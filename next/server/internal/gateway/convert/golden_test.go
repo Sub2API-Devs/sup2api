@@ -19,9 +19,11 @@ import (
 )
 
 // The golden samples (CONVERT-MATRIX §10.1) live in
-// testdata/golden/<from>~<to>/<case>/:
+// testdata/golden/<from>~<to>/<case>/, a case of a protocol's endpoint other
+// than its first named with the endpoint's suffix (goldenVariants):
 //
-//	case.json                 {"options": {"model", "stream", "adapt_model", "upstream_model"}, "upstream": path or [paths],
+//	case.json                 {"client_endpoint", "upstream_endpoint",
+//	                           "options": {"model", "stream", "adapt_model", "upstream_model"}, "upstream": path or [paths],
 //	                           "media": {"<url>": "fixtures/x.png"},
 //	                           "claude_default_max_tokens": {"default": 8192, "<model>": n}, "note"}
 //	in.request.json           client request
@@ -47,7 +49,9 @@ const sdkTestdata = "../../../../sdk/irconv/canon/testdata"
 var update = flag.Bool("update", false, "rewrite the want files of golden samples and IR snapshots")
 
 type goldenSpec struct {
-	Options struct {
+	ClientEndpoint   string `json:"client_endpoint"`
+	UpstreamEndpoint string `json:"upstream_endpoint"`
+	Options          struct {
 		Model         string `json:"model"`
 		Stream        bool   `json:"stream"`
 		AdaptModel    string `json:"adapt_model"`
@@ -128,6 +132,7 @@ func loadCase(t *testing.T, dir string) goldenSpec {
 
 func (gc goldenSpec) options() Options {
 	return Options{Ctx: context.Background(), Model: gc.Options.Model, Stream: gc.Options.Stream,
+		ClientEndpoint: gc.ClientEndpoint, UpstreamEndpoint: gc.UpstreamEndpoint,
 		Fetch: fixtureFetcher(gc.Media), ClaudeDefaultMaxTokens: gc.maxTokens, AdaptModel: gc.Options.AdaptModel,
 		UpstreamModel: gc.Options.UpstreamModel}
 }

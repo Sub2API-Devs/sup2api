@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "images_generations",
+  "upstream_endpoint": "generate_content",
   "options": {
     "model": "gemini-3-pro-image",
     "stream": false

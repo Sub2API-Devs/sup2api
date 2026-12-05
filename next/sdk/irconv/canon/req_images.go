@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// The image protocols (CONVERT-MATRIX §9.12): OpenAI images generations and
-// edits, inbound only. A request is one user message, the prompt then the
-// images of an edit (the mask an image part of role ImageMask), with
+// The image protocol (CONVERT-MATRIX §9.12): OpenAI images, inbound only,
+// with an endpoint for generations and one for edits (EndpointImagesEdits).
+// A request is one user message, the prompt then the images of an edit (the mask an image part of role ImageMask), with
 // Output asking for an image. Only JSON bodies are read (a multipart body
 // is refused at the gateway's door, CONTRACTS §121); an upstream answering
 // images (Gemini, CapImageOutput) serves them.
@@ -19,11 +19,8 @@ import (
 //     has no field for (user, moderation, style, ...) go as params, lost
 //     to a builder that does not take them.
 
-// Protocols of the image task.
-const (
-	ProtocolImages     = "openai.images"
-	ProtocolImagesEdit = "openai.images_edit"
-)
+// ProtocolImages is the protocol of the image task.
+const ProtocolImages = "openai.images"
 
 // Names of the image options (ImageSpec), for the paths of their losses.
 const (
@@ -45,12 +42,10 @@ func (s *ImageSpec) imagePath(name string) string {
 	return "output.image." + name
 }
 
+// parseImagesRequest reads a request of the endpoint it came to: the
+// images and mask only of an edit.
 func parseImagesRequest(in ParseInput, l *losses) (*Request, error) {
-	return parseOpenAIImages(in, false, l)
-}
-
-func parseImagesEditRequest(in ParseInput, l *losses) (*Request, error) {
-	return parseOpenAIImages(in, true, l)
+	return parseOpenAIImages(in, in.EndpointID == EndpointImagesEdits, l)
 }
 
 func parseOpenAIImages(in ParseInput, edit bool, l *losses) (*Request, error) {

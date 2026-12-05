@@ -475,8 +475,8 @@ func TestDefectD23MessageStartEstimate(t *testing.T) {
 		{"chat, no estimate", pChat, chatSSE, nil, 0},
 		{"chat", pChat, chatSSE, estimate, 7},
 		{"chat, estimate failed", pChat, chatSSE, func() int64 { return 0 }, 0},
-		{"gemini, usage at the end", "gemini.stream_generate", geminiLate, estimate, 7},
-		{"gemini, usage from the start", "gemini.stream_generate", geminiEarly, func() int64 { t.Error("estimated a known usage"); return 7 }, 11},
+		{"gemini, usage at the end", "gemini.generate", geminiLate, estimate, 7},
+		{"gemini, usage from the start", "gemini.generate", geminiEarly, func() int64 { t.Error("estimated a known usage"); return 7 }, 11},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			start, final := d23Stream(t, c.upstream, c.sse, c.estimate)

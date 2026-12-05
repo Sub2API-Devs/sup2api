@@ -1,0 +1,4 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses"
+}
