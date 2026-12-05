@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccountType } from '@/api/types'
 import { claude, codex, ep, openai, type } from './fixtures'
 import {
-  bindingIssues, bindingSummary, columnState, conversionInUse, defaultProtocols, exitOf, modelProtocolRules, openColumns,
+  bindingIssues, bindingSummary, conversionInUse, defaultProtocols, exitOf, holds, modelProtocolRules, openColumns,
   cardRules, platformMarks, protocolColumns, REST, ruleCards, rulesByModel, sameModelProtocols, sameProtocolColumns, sameProtocols, toggleColumn,
   sharedOwnProtocols, staleExtras, suggestedExtras, unknownOwnProtocols, withCardModels, withNewCard, withoutModels, type ModelRules
 } from './protocolBinding'
@@ -17,14 +17,6 @@ describe('protocol columns of an account type', () => {
     expect(protocolColumns(claude).own.map(c => c.key)).toEqual(['anthropic.messages'])
   })
 
-  it('shows the two Gemini generation protocols as one column that keeps both ids', () => {
-    expect(column('gemini.generate').ids).toEqual(['gemini.generate', 'gemini.stream_generate'])
-    const gemini = type(['gemini'], [ep('gemini.generate', true), ep('gemini.stream_generate', true), ep('gemini.count_tokens', true)])
-    expect(protocolColumns(gemini).own.map(c => c.ids)).toEqual([['gemini.generate', 'gemini.stream_generate']])
-    // Only one of them served: a column of one id.
-    expect(protocolColumns(type(['gemini'], [ep('gemini.stream_generate', true)])).own.map(c => c.ids)).toEqual([['gemini.stream_generate']])
-  })
-
   it('goes by the protocol, not by its platform: a protocol the type does not declare is a conversion, with its target', () => {
     const c = protocolColumns(codex)
     expect(c.own.map(x => [x.key, x.via])).toEqual([['openai.responses', 'native']])
@@ -35,8 +27,8 @@ describe('protocol columns of an account type', () => {
     expect(protocolColumns({ ...codex, endpoints: [] }).cross.map(x => [x.key, x.platform, x.path])).toEqual([['openai.chat', 'openai', ''], ['anthropic.messages', 'anthropic', '']])
   })
 
-  it('finds the own column a conversion is sent upstream as, the merged one by any of its ids', () => {
-    const gemini = protocolColumns(type(['gemini'], [ep('gemini.generate', true), ep('gemini.stream_generate', true), ep('openai.chat', false, 'fair', ['openai.chat', 'gemini.stream_generate'])]))
+  it('finds the own column a conversion is sent upstream as', () => {
+    const gemini = protocolColumns(type(['gemini'], [ep('gemini.generate', true), ep('openai.chat', false, 'fair', ['openai.chat', 'gemini.generate'])]))
     expect(exitOf(gemini, gemini.cross[0])).toBe(gemini.own[0])
     expect(exitOf(columns, column('anthropic.messages'))).toBe(column('openai.chat'))
     expect(exitOf(columns, { ...column('anthropic.messages'), target: 'openai.gone' })).toBeUndefined()
@@ -78,13 +70,13 @@ describe('own protocols of an account', () => {
     expect(staleExtras([], columns)).toEqual([])
   })
 
-  it('ticks the ids of a column together, a half-ticked one first becoming whole', () => {
+  it('ticks a column on and off, null holding every one', () => {
     const gemini = column('gemini.generate')
-    expect(columnState([], gemini)).toBe('off')
-    expect(columnState(['gemini.generate'], gemini)).toBe('partial')
-    expect(toggleColumn(['openai.chat', 'gemini.generate'], gemini)).toEqual(['openai.chat', 'gemini.generate', 'gemini.stream_generate'])
-    expect(columnState(['gemini.stream_generate', 'gemini.generate'], gemini)).toBe('on')
-    expect(toggleColumn(['openai.chat', 'gemini.generate', 'gemini.stream_generate'], gemini)).toEqual(['openai.chat'])
+    expect(holds([], gemini)).toBe(false)
+    expect(holds(null, gemini)).toBe(true)
+    expect(toggleColumn(['openai.chat'], gemini)).toEqual(['openai.chat', 'gemini.generate'])
+    expect(holds(['openai.chat', 'gemini.generate'], gemini)).toBe(true)
+    expect(toggleColumn(['openai.chat', 'gemini.generate'], gemini)).toEqual(['openai.chat'])
   })
 })
 
@@ -127,9 +119,9 @@ describe('rules: the protocols of chosen models', () => {
     expect(modelProtocolRules({}, columns)).toEqual([])
   })
 
-  it('writes both ids of the Gemini column and keeps an id no column has, last', () => {
-    const rules = { a: ['zz.gone', 'gemini.stream_generate', 'openai.chat', 'gemini.generate'] }
-    expect(modelProtocolRules(rules, columns)).toEqual([{ models: ['a'], protocols: ['openai.chat', 'gemini.generate', 'gemini.stream_generate', 'zz.gone'] }])
+  it('keeps an id no column has, last', () => {
+    const rules = { a: ['zz.gone', 'gemini.generate', 'openai.chat'] }
+    expect(modelProtocolRules(rules, columns)).toEqual([{ models: ['a'], protocols: ['openai.chat', 'gemini.generate', 'zz.gone'] }])
   })
 
   it('drops the rules of models, back to the default', () => {
@@ -209,8 +201,8 @@ describe('checks of the binding', () => {
 
   it('puts errors first, and has nothing to say of a conversion as such', () => {
     const c = protocolColumns(claude)
-    expect(codes(null, { [REST]: ['gemini.generate', 'gemini.stream_generate'], b: [] }, c)).toEqual([['error', 'empty_rule', 'b'], ['warning', 'rest_conversion', '*']])
-    expect(codes(null, { a: ['gemini.generate', 'gemini.stream_generate'] }, c)).toEqual([])
+    expect(codes(null, { [REST]: ['gemini.generate'], b: [] }, c)).toEqual([['error', 'empty_rule', 'b'], ['warning', 'rest_conversion', '*']])
+    expect(codes(null, { a: ['gemini.generate'] }, c)).toEqual([])
     expect(codes(null, { a: ['openai.chat'] }, c)).toEqual([])
   })
 })
@@ -220,8 +212,8 @@ describe('summaries of the binding', () => {
     expect(bindingSummary(null, {}, columns)).toEqual({ open: 4, total: 4, extra: 0, limited: 0 })
     const rules = { 'claude-sonnet-4-5': ['anthropic.messages'], 'text-embedding-3-large': ['openai.embeddings'] }
     expect(bindingSummary(['openai.chat', 'openai.embeddings'], rules, columns)).toEqual({ open: 2, total: 4, extra: 0, limited: 2 })
-    // The two Gemini ids are one protocol; a tick no conversion serves now still counts.
-    expect(bindingSummary(null, {}, columns, ['gemini.generate', 'gemini.stream_generate', 'acme.chat'])).toEqual({ open: 4, total: 4, extra: 2, limited: 0 })
+    // A tick no conversion serves now still counts.
+    expect(bindingSummary(null, {}, columns, ['gemini.generate', 'acme.chat'])).toEqual({ open: 4, total: 4, extra: 2, limited: 0 })
   })
 
   it('says whether a request can be converted at all: an extra protocol, or a model with a conversion', () => {
@@ -268,7 +260,7 @@ describe('the platforms an account serves (account list)', () => {
   })
 
   it('adds the platforms some model is converted for, with those models', () => {
-    const a = { model_protocols: [{ models: ['claude-sonnet-4-5', 'gpt-5.6'], protocols: ['openai.chat', 'anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat', 'gemini.generate', 'gemini.stream_generate'] }, { models: ['m'], protocols: ['openai.chat'] }] }
+    const a = { model_protocols: [{ models: ['claude-sonnet-4-5', 'gpt-5.6'], protocols: ['openai.chat', 'anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat', 'gemini.generate'] }, { models: ['m'], protocols: ['openai.chat'] }] }
     expect(marks(a).slice(1)).toEqual([
       ['anthropic', true, ['anthropic.messages'], 0, ['claude-sonnet-4-5', 'gpt-5.6']],
       ['gemini', true, ['gemini.generate'], 0, ['*']]

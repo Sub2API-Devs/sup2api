@@ -18,7 +18,7 @@ function scopeOf(accountType: AccountType, saved: Saved = null, models = ['gpt-a
 
 describe('protocol card state', () => {
   it('closing an exit closes what is converted into it, opening it serves every model', () => {
-    const { editor, scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate', 'gemini.stream_generate'] })
+    const { editor, scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate'] })
     scope.setExit(col('openai.chat'), 'off')
     expect(editor.binding()).toEqual({ protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'], extra_protocols: [], model_protocols: [] })
     expect(scope.scopeOf(col('anthropic.messages'))).toBe('off')

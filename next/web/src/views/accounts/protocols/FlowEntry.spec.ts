@@ -3,7 +3,7 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { STooltip } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import FlowEntry from './FlowEntry.vue'
-import { codex, ep, type } from './fixtures'
+import { codex } from './fixtures'
 import { protocolColumns, type ProtocolColumn } from './protocolBinding'
 
 // The platform list falls back to the built-in catalog.
@@ -44,12 +44,6 @@ describe('an entry of the protocol flow', () => {
     expect(third.text()).toContain('第三方')
     expect(third.getComponent(STooltip).props('content')).toBe('no logprobs\nno n')
     expect(w.getComponent(STooltip).props('content')).toBeUndefined()
-  })
-
-  it('says what a merged node covers', () => {
-    const images = protocolColumns(type(['openai'], [ep('openai.responses', true), ep('openai.images', false, 'good', ['openai.responses']), ep('openai.images_edit', false, 'good', ['openai.responses'])])).cross[0]
-    expect(images.ids).toEqual(['openai.images', 'openai.images_edit'])
-    expect(render(images).text()).toContain('生成 + 编辑')
   })
 
   it('emits the tick, not while disabled', async () => {

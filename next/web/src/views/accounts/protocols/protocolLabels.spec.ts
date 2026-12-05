@@ -25,7 +25,7 @@ describe('useProtocolLabels', () => {
 
   it('remembers the labels a response carried for callers holding only ids', () => {
     const { protocolName, columnName } = labels()
-    const column = { key: 'zed.talk', ids: ['zed.talk'], platform: 'zed', via: 'converted' } as ProtocolColumn
+    const column = { key: 'zed.talk', platform: 'zed', via: 'converted' } as ProtocolColumn
     expect(columnName(column)).toBe('zed zed.talk')
     learnProtocolLabels([{ protocol: 'zed.talk', label: 'Zed Talk' }, { protocol: 'zed.none', label: null }])
     expect(protocolName('zed.talk')).toBe('Zed Talk')

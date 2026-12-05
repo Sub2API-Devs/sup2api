@@ -2,11 +2,10 @@
 // written as the flow draws it: one entry per exit (an own protocol the
 // account opens) with the models it serves and the entries converted into it
 // through the common protocol. An entry served for other models than its
-// exit's names them. A merged column is named by its first id. It is a view
-// of the three saved fields (protocolScope), which keep their form: reading
-// it back changes only the columns whose models the text changed, so what
-// the flow cannot say (ids no column shows, rules of models off the list)
-// stays as it was. Pure.
+// exit's names them. It is a view of the three saved fields (protocolScope),
+// which keep their form: reading it back changes only the columns whose
+// models the text changed, so what the flow cannot say (ids no column shows,
+// rules of models off the list) stays as it was. Pure.
 import { allColumns, exitOf, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 import { limitedOnlyExit, listedModels, modelsServed, scopeOf, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
 

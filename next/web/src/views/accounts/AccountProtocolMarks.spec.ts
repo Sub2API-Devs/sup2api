@@ -36,7 +36,7 @@ describe('account protocol marks', () => {
   })
 
   it('adds a marked platform for a conversion some models turn on, with the models on hover', () => {
-    const w = render({ model_protocols: [{ models: ['claude-sonnet-4-5'], protocols: ['anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat', 'gemini.generate', 'gemini.stream_generate'] }] })
+    const w = render({ model_protocols: [{ models: ['claude-sonnet-4-5'], protocols: ['anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat', 'gemini.generate'] }] })
     expect(marks(w).slice(1)).toEqual([
       ['anthropic', 'Anthropic Messages（经转换）：1 个模型 claude-sonnet-4-5'],
       ['gemini', 'Gemini generateContent（经转换）：1 个模型 其余模型']

@@ -30,7 +30,7 @@ import { activePlatforms, type MockPlatform } from './platforms'
 import { now } from './router'
 
 /** Protocols the core converts between. */
-const TEXT = ['anthropic.messages', 'openai.chat', 'openai.responses', 'gemini.generate', 'gemini.stream_generate']
+const TEXT = ['anthropic.messages', 'openai.chat', 'openai.responses', 'gemini.generate']
 
 /** What each built-in protocol carries (core/protocol_info.go); a plugin's is chat. */
 const DOMAINS: Record<string, string> = {
@@ -39,7 +39,6 @@ const DOMAINS: Record<string, string> = {
   'gemini.embed': 'embeddings',
   'gemini.batch_embed': 'embeddings',
   'openai.images': 'images',
-  'openai.images_edit': 'images',
   'anthropic.count_tokens': 'count_tokens',
   'gemini.count_tokens': 'count_tokens'
 }
@@ -47,11 +46,11 @@ export const domainOf = (protocol: string) => DOMAINS[protocol] ?? 'chat'
 
 /** The core's converter sides beyond the text ones (#26): WebSocket Responses, embeddings and images; some have an inbound side only. */
 const CORE_SIDES: Record<Side, string[]> = {
-  inbound: [...TEXT, 'openai.responses_ws', 'openai.embeddings', 'gemini.embed', 'gemini.batch_embed', 'openai.images', 'openai.images_edit'],
+  inbound: [...TEXT, 'openai.responses_ws', 'openai.embeddings', 'gemini.embed', 'gemini.batch_embed', 'openai.images'],
   outbound: [...TEXT, 'openai.embeddings', 'gemini.batch_embed']
 }
 /** Upstreams that answer with an image. */
-const IMAGE_OUTPUT = ['openai.responses', 'gemini.generate', 'gemini.stream_generate']
+const IMAGE_OUTPUT = ['openai.responses', 'gemini.generate']
 /** A client protocol converts to an upstream one: the same task, an image request only to an upstream answering with images, never within one API. */
 export function pairs(client: string, upstream: string): boolean {
   if (client === upstream || (client.startsWith('gemini.') && upstream.startsWith('gemini.') && domainOf(client) === domainOf(upstream))) return false
@@ -212,11 +211,9 @@ const LABELS: Record<string, L> = {
   'openai.chat': { en: 'OpenAI Chat Completions', zh: 'OpenAI Chat Completions' },
   'openai.responses': { en: 'OpenAI Responses', zh: 'OpenAI Responses' },
   'gemini.generate': { en: 'Gemini generateContent', zh: 'Gemini generateContent' },
-  'gemini.stream_generate': { en: 'Gemini streamGenerateContent', zh: 'Gemini streamGenerateContent' },
   'openai.responses_ws': { en: 'OpenAI Responses (WebSocket)', zh: 'OpenAI Responses (WebSocket)' },
   'openai.embeddings': { en: 'OpenAI Embeddings', zh: 'OpenAI Embeddings' },
   'openai.images': { en: 'OpenAI Images', zh: 'OpenAI Images' },
-  'openai.images_edit': { en: 'OpenAI Images Edit', zh: 'OpenAI Images Edit' },
   'gemini.embed': { en: 'Gemini embedContent', zh: 'Gemini embedContent' },
   'gemini.batch_embed': { en: 'Gemini batchEmbedContents', zh: 'Gemini batchEmbedContents' },
   'acme.chat': { en: 'Acme Chat', zh: 'Acme 对话' }

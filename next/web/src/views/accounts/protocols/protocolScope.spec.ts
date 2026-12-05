@@ -57,15 +57,6 @@ describe('protocol scope', () => {
     expect(withServedModels(cols, s, anthropic, ['b'], ['a', 'b']).rules).toEqual({ b: ['openai.chat', 'openai.responses', 'anthropic.messages'] })
   })
 
-  it('takes a merged column out of a model holding only one of its ids, and gives it both', () => {
-    const images = protocolColumns(type(['openai'], [ep('openai.chat', true), ep('openai.images', true), ep('openai.images_edit', true)]))
-    const [, image] = images.own
-    const s: ScopeState = { protocols: null, extra: [], rules: { m: ['openai.chat', 'openai.images'], [REST]: ['openai.chat'] } }
-    expect(modelsServed(images, s, image, ['m'])).toEqual(['m'])
-    expect(withServedModels(images, s, image, [], ['m']).rules).toEqual({ [REST]: ['openai.chat'] })
-    expect(withCell(images, s, 'm', image, true).rules.m).toEqual(['openai.chat', 'openai.images', 'openai.images_edit'])
-  })
-
   it('finds the only open exit when it is limited to chosen models', () => {
     expect(limitedOnlyExit(cols, start, listed)).toBeUndefined()
     const limited = withServedModels(cols, withScope(cols, start, responses, 'some'), responses, ['gpt'], listed)

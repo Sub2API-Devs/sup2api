@@ -139,7 +139,7 @@ describe('protocol editor state', () => {
     expect(editor.syncText()).toBe(true)
     expect(editor.mode.value).toBe('custom')
     expect(editor.protocols.value).toEqual(['openai.chat'])
-    expect(editor.extra.value).toEqual(['gemini.generate', 'gemini.stream_generate'])
+    expect(editor.extra.value).toEqual(['gemini.generate'])
     const parsed = editor.binding()
     editor.text.value = '{"openai.nope": {"models": "*"}}'
     editor.setView('visual')

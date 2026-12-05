@@ -46,9 +46,9 @@ describe('model protocol list', () => {
     await chip(w, 0, 'anthropic.messages').trigger('click')
     expect(editor.binding().model_protocols).toEqual([{ models: ['a', 'b', 'c'], protocols: ['openai.chat', 'anthropic.messages'] }])
     expect(entries(w)).toHaveLength(2)
-    // The Gemini chip presses both protocols, of this card only.
+    // A chip presses its protocol on this card only.
     await chip(w, 0, 'gemini.generate').trigger('click')
-    expect(editor.rules.value.a).toEqual(['openai.chat', 'anthropic.messages', 'gemini.generate', 'gemini.stream_generate'])
+    expect(editor.rules.value.a).toEqual(['openai.chat', 'anthropic.messages', 'gemini.generate'])
     expect(editor.rules.value.c).toEqual(['openai.chat', 'anthropic.messages'])
   })
 
