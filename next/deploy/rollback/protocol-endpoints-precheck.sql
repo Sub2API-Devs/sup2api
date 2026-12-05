@@ -3,10 +3,12 @@
 -- ENDPOINTS §5) will change, to read before the upgrade to the plugin
 -- protocol 4 core (protocol-endpoints-release.md).
 --
--- Read-only: one SELECT, on the database of the old core. After the
--- upgrade only the old_ids lines mean something: all 0.
+-- Read-only: one SELECT, on the database of the old core, run in a
+-- read-only transaction. After the upgrade only the old_ids lines mean
+-- something: all 0.
 --
---   psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 --csv \
+--   PGOPTIONS='-c default_transaction_read_only=on' \
+--     psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 --csv \
 --     -f protocol-endpoints-precheck.sql > protocol-endpoints-precheck.csv
 --
 -- It counts usage_logs with a full scan: run it on a replica, or when the
@@ -24,7 +26,11 @@
 --                      the merged protocol is served on the endpoints of
 --                      both: the account starts serving gains too. TO
 --                      LOOK AT: close the protocol on the account after
---                      the upgrade if gains is not wanted.
+--                      the upgrade if gains is not wanted. Also a rule
+--                      whose match.protocols lists has but not gains:
+--                      subject failure_policy (field retry_rules/<id> or
+--                      account_rules/<id>) or sticky_rules (field its
+--                      name); it then matches requests on gains too.
 --   converter_choice   a converter choice (protocol_converter_choices) of an
 --                      old id; subject is "<protocol>/<side>", has its
 --                      provider. field: renamed (the provider now takes
@@ -36,11 +42,10 @@
 --                      the endpoint has but not gains, the other
 --                      endpoint of a merged protocol; rows are its accounts
 --                      (not deleted). The merged protocol is a declared one
---                      of the type after the upgrade: an account of it that
---                      opened the other id in extra_protocols has the
---                      declared protocol there and cannot be saved until
---                      it is taken out. The plugin needs a protocol 4
---                      version anyway.
+--                      of the type after the upgrade: the migration takes
+--                      it out of the extra_protocols of the type's
+--                      accounts. The plugin needs a protocol 4 version
+--                      anyway.
 
 WITH merged (old, new) AS (
     VALUES ('openai.images_edit', 'openai.images'), ('gemini.stream_generate', 'gemini.generate')
@@ -79,6 +84,13 @@ WITH merged (old, new) AS (
                      jsonb_array_elements(CASE WHEN jsonb_typeof(l.model_protocols) = 'array' THEN l.model_protocols ELSE '[]' END)
                          WITH ORDINALITY y(e, i)
                WHERE jsonb_typeof(e -> 'protocols') = 'array'
+), rules (subject, field, protocols) AS (
+    SELECT 'failure_policy', kind || '/' || (r ->> 'id'), ARRAY(SELECT jsonb_array_elements_text(r #> '{match,protocols}'))
+      FROM settings s, unnest(ARRAY['retry_rules', 'account_rules']) kind,
+           jsonb_array_elements(CASE WHEN jsonb_typeof(s.value -> kind) = 'array' THEN s.value -> kind ELSE '[]' END) r
+     WHERE s.key = 'failure_policy' AND jsonb_typeof(r #> '{match,protocols}') = 'array'
+    UNION ALL SELECT 'sticky_rules', name, ARRAY(SELECT jsonb_array_elements_text(match -> 'protocols'))
+                FROM sticky_rules WHERE jsonb_typeof(match -> 'protocols') = 'array'
 ), declared AS (
     SELECT p.key || '/' || (t ->> 'id') AS type, p.key AS plugin_key, t ->> 'id' AS type_id,
            ap ->> 'platform' AS platform, ap -> 'endpoints' AS endpoints
@@ -99,6 +111,10 @@ UNION ALL
 SELECT 'one_of_pair', NULL, l.id, a.name, a.status, l.field, l.models, pair.a, pair.b, NULL
   FROM lists l JOIN live a ON a.id = l.id, pair
  WHERE pair.a = ANY (l.protocols) AND NOT pair.b = ANY (l.protocols)
+UNION ALL
+SELECT 'one_of_pair', r.subject, NULL, NULL, NULL, r.field, NULL, pair.a, pair.b, NULL
+  FROM rules r, pair
+ WHERE pair.a = ANY (r.protocols) AND NOT pair.b = ANY (r.protocols)
 UNION ALL
 SELECT 'converter_choice', o.protocol || '/' || o.side, NULL, NULL, NULL,
        CASE WHEN n.protocol IS NULL THEN 'renamed' ELSE 'dropped' END, NULL, o.provider_plugin_key, n.provider_plugin_key, NULL

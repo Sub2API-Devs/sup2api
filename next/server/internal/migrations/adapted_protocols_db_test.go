@@ -21,10 +21,11 @@ const (
 	adaptedRollback = "../../../deploy/rollback/extra-protocols-rollback.sql"
 )
 
-// newAdaptedDB stops before 0132, which renames the protocols these tests
-// seed (openai.images_edit).
+// newAdaptedDB stops before 0132: 0130 itself writes openai.images_edit
+// (codex adapted it), which 0132 renames, and the rollback and rerun
+// tests compare what 0130 alone writes.
 func newAdaptedDB(t *testing.T) *migrationDB {
-	return newMigrationDB(t, adaptedMigration).through(migrationBefore(t, endpointsMigration))
+	return newMigrationDB(t, adaptedMigration).upTo(migrationBefore(t, endpointsMigration))
 }
 
 // adaptedType is an account type as the cores on both sides of 0130 see it:
