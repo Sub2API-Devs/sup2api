@@ -2,7 +2,8 @@
 // (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1.3): the declared
 // protocols the account opens (all / chosen), the extra protocols it opens
 // through a conversion, the protocols of chosen models, and the JSON view of
-// the three. The rules and checks themselves are in protocolBinding.
+// the three, written by exit (flowJSON). The rules and checks themselves are
+// in protocolBinding.
 import { computed, ref, watch } from 'vue'
 import type { Account, AccountType } from '@/api/types'
 import {
@@ -49,7 +50,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   /** The three account fields as they are saved. */
   const binding = (): ProtocolBinding => ({ protocols: protocols.value && [...protocols.value], extra_protocols: [...extra.value], model_protocols: modelProtocolRules(rules.value, columns.value) })
 
-  // ---------------------------------------------------------------- views of the model rules
+  // ---------------------------------------------------------------- views of the protocols
 
   const view = ref<RulesView>('visual')
   const text = ref('')
@@ -57,15 +58,16 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   const state = (): ScopeState => ({ protocols: protocols.value, extra: extra.value, rules: rules.value })
   const currentText = () => flowText(toFlow(columns.value, state(), models()))
 
-  function apply(b: ProtocolBinding) {
-    mode.value = b.protocols === null ? 'all' : 'custom'
-    if (b.protocols !== null) chosen.value = [...b.protocols]
-    extra.value = [...b.extra_protocols]
-    rules.value = rulesByModel(b.model_protocols)
-  }
-
-  /** Parses the JSON view (flowJSON) back into the state; false (and a problem) when it cannot. */
+  /**
+   * Parses the JSON view (flowJSON) back into the state; false (and a
+   * problem) when it cannot. A text left as it was shown changes nothing:
+   * the state is not rewritten in the flow's terms only for being viewed.
+   */
   function syncText(): boolean {
+    if (text.value === currentText()) {
+      textProblem.value = null
+      return true
+    }
     const doc = parseFlow(text.value)
     const parsed = isFlowProblem(doc) ? doc : fromFlow(columns.value, doc, state(), models())
     textProblem.value = isFlowProblem(parsed) ? parsed : null
@@ -87,7 +89,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   }
 
   // The JSON view holds the flow: what the protocol card changes while it is open is written into its text
-  // (a text that parsed is rewritten in the saved form). A text that did not parse is kept for the user to correct,
+  // (a text that parsed is rewritten in the flow's form). A text that did not parse is kept for the user to correct,
   // and replaces the state once it does.
   watch([protocols, extra, rules], () => view.value === 'json' && !textProblem.value && (text.value = currentText()), { flush: 'sync' })
 
@@ -105,7 +107,7 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   function setSaved(a?: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null) {
     chosen.value = null
     prefilled.value = a ? 0 : suggested.value.length
-    apply({ protocols: a?.protocols ?? null, extra_protocols: a ? (a.extra_protocols ?? []) : suggested.value, model_protocols: a?.model_protocols ?? [] })
+    setState({ protocols: a?.protocols ?? null, extra: a ? [...(a.extra_protocols ?? [])] : [...suggested.value], rules: rulesByModel(a?.model_protocols) })
     textProblem.value = null
     view.value = 'visual'
   }

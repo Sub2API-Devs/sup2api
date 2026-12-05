@@ -5,13 +5,15 @@ import type { AccountType } from '@/api/types'
 import { codex, openai } from './fixtures'
 import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 
-/** The editor state inside a component, on a wide screen unless `compact`. */
+/** The editor state inside a component for an account with `models`, on a wide screen unless `compact`. */
 function editorOf(models: string[] = [], compact = false, at: AccountType | null = openai) {
   const type = ref<AccountType | null>(at)
   let editor!: ProtocolEditor
-  mountPinned(defineComponent({ setup() { editor = useProtocolEdit(() => type.value); return () => null } }), {}, { compact })
+  mountPinned(defineComponent({ setup() { editor = useProtocolEdit(() => type.value, () => models); return () => null } }), {}, { compact })
   return { editor, type }
 }
+/** The own protocols of the OpenAI fixture, the exits of its flow. */
+const OWN = ['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings']
 const column = (editor: ProtocolEditor, key: string) => [...editor.columns.value.own, ...editor.columns.value.cross].find(c => c.key === key)!
 
 describe('protocol editor state', () => {
@@ -124,25 +126,32 @@ describe('protocol editor state', () => {
     editor.setView('json')
     editor.setSaved({})
     expect(editor.view.value).toBe('visual')
+    // Viewing the JSON without editing it leaves the fields as they were, even ones the flow would write otherwise.
+    const saved = { protocols: null, extra_protocols: [], model_protocols: [{ models: ['x'], protocols: ['openai.chat'] }] }
+    editor.setSaved(saved)
+    editor.setView('json')
+    editor.setView('visual')
+    expect(editor.binding()).toEqual(saved)
   })
 
-  it('edits the three fields as JSON and leaves the JSON view only once the text parses', () => {
+  it('edits the protocols as JSON by exit and leaves the JSON view only once the text parses', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
-    expect(editor.text.value).toBe('{\n  "protocols": null,\n  "extra_protocols": [],\n  "model_protocols": []\n}')
-    editor.text.value = '{"protocols": ["openai.chat"], "extra_protocols": ["gemini.generate"], "model_protocols": [{"models": ["gpt-5.6"], "protocols": ["anthropic.messages"]}]}'
+    expect(editor.text.value).toBe(`{\n${OWN.map(k => `  "${k}": {\n    "models": "*"\n  }`).join(',\n')}\n}`)
+    editor.text.value = '{"openai.chat": {"models": "*", "from": ["gemini.generate", {"protocol": "anthropic.messages", "models": ["gpt-5.6"]}]}}'
     expect(editor.syncText()).toBe(true)
     expect(editor.mode.value).toBe('custom')
-    expect(editor.extra.value).toEqual(['gemini.generate'])
-    expect(editor.rules.value).toEqual({ 'gpt-5.6': ['anthropic.messages'] })
-    editor.text.value = '{"model_protocols": [{"models": ["a"], "protocols": []}, {"models": ["a"], "protocols": []}]}'
+    expect(editor.protocols.value).toEqual(['openai.chat'])
+    expect(editor.extra.value).toEqual(['gemini.generate', 'gemini.stream_generate'])
+    const parsed = editor.binding()
+    editor.text.value = '{"openai.nope": {"models": "*"}}'
     editor.setView('visual')
     expect(editor.view.value).toBe('json')
-    expect(editor.textProblem.value).toEqual({ problem: 'duplicate', model: 'a' })
+    expect(editor.textProblem.value).toEqual({ problem: 'unknown', protocol: 'openai.nope' })
     expect(editor.commitPending()).toBe(false)
     // The state keeps the last text that parsed.
-    expect(editor.rules.value).toEqual({ 'gpt-5.6': ['anthropic.messages'] })
-    editor.text.value = '{}'
+    expect(editor.binding()).toEqual(parsed)
+    editor.text.value = JSON.stringify(Object.fromEntries(OWN.map(k => [k, { models: '*' }])))
     editor.setView('visual')
     expect(editor.view.value).toBe('visual')
     expect(editor.textProblem.value).toBeNull()
@@ -150,27 +159,27 @@ describe('protocol editor state', () => {
     expect(editor.commitPending()).toBe(true)
   })
 
-  it('writes a change of the own protocols into the open JSON view, so its text does not undo it', () => {
+  it('writes a change of the card into the open JSON view, so its text does not undo it', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
     editor.setMode('custom')
     editor.toggleOwn(column(editor, 'openai.embeddings'))
-    expect(editor.text.value).toContain('"protocols": ["openai.chat", "openai.responses", "openai.responses_ws"]')
+    expect(editor.text.value).not.toContain('"openai.embeddings"')
     expect(editor.commitPending()).toBe(true)
     expect(editor.binding().protocols).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws'])
-    // So is a tick of an extra protocol.
+    // So is a tick of an entry converted into an exit.
     editor.toggleExtra(column(editor, 'anthropic.messages'))
-    expect(editor.text.value).toContain('"extra_protocols": ["anthropic.messages"]')
-    // A text that parses is rewritten in the saved form: entries ticked alike on one line.
-    editor.text.value = '{"model_protocols":[{"models":["a"],"protocols":["openai.chat"]},{"models":["b"],"protocols":["openai.chat"]}]}'
+    expect(editor.text.value).toContain('"from": ["anthropic.messages"]')
+    // A text that parses is rewritten in the flow's form.
+    editor.text.value = '{"openai.chat":{"models":"*","from":["anthropic.messages"]},"openai.responses":{"models":"*"}}'
     expect(editor.syncText()).toBe(true)
-    expect(editor.text.value).toContain('{"models": ["a", "b"], "protocols": ["openai.chat"]}')
+    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*",\n    "from": ["anthropic.messages"]\n  },\n  "openai.responses": {\n    "models": "*"\n  }\n}')
   })
 
-  it('keeps a JSON text that does not parse while the own protocols change, until it is corrected', () => {
+  it('keeps a JSON text that does not parse while the card changes, until it is corrected', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
-    const broken = '{"protocols": null, "model_protocols": [],}'
+    const broken = '{"openai.chat": {"models": "*"},}'
     editor.text.value = broken
     expect(editor.syncText()).toBe(false)
     editor.setMode('custom')
@@ -178,11 +187,11 @@ describe('protocol editor state', () => {
     expect(editor.text.value).toBe(broken)
     expect(editor.textProblem.value).toEqual({ problem: 'json' })
     expect(editor.commitPending()).toBe(false)
-    // Corrected, the text is the state again and is rewritten in the saved form.
-    editor.text.value = '{"protocols": ["openai.chat"]}'
+    // Corrected, the text is the state again and is rewritten in the flow's form.
+    editor.text.value = '{"openai.chat": {"models": "*"}}'
     expect(editor.syncText()).toBe(true)
     expect(editor.binding().protocols).toEqual(['openai.chat'])
-    expect(editor.text.value).toBe('{\n  "protocols": ["openai.chat"],\n  "extra_protocols": [],\n  "model_protocols": []\n}')
+    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*"\n  }\n}')
   })
 
   it('follows the account type: other columns, and nothing checked for a type that is gone', () => {

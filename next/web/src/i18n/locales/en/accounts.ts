@@ -182,32 +182,20 @@ export default {
       unknown: 'This account type does not declare these protocols, and saving will be refused; remove them:'
     },
     extra: {
-      title: 'Extra protocols', subtitle: 'Protocols this account type does not support directly and serves through a conversion. A ticked one applies to every model of the account',
-      sameFamily: 'Same platform', otherFamily: 'Other platforms',
-      target: '→ {target}', suggested: 'Suggested by the plugin', thirdParty: 'Third party',
-      prefilled: '{n} protocol(s) were ticked as the plugin suggests; change them as needed',
-      builtin: 'built in', converterBuiltin: 'Converter: built in', converter: 'Converter:', inbound: 'inbound', outbound: 'outbound',
-      lossy: 'Lossy: {hint}', lossyMore: '{n} more',
-      resetSuggested: 'Restore the plugin\'s suggestion',
-      none: 'No protocol can be opened through a conversion for this account type right now. They appear here once a plugin providing a converter is installed.',
+      suggested: 'Suggested by the plugin', thirdParty: 'Third party',
       stale: 'Ticked, but no converter serves them now (they work again when the converter is back):',
-      overriddenAll: 'The "Other models" rule already limits the protocols: the ticks here apply to no model.', showRules: 'See Protocols per model',
-      overriddenSome: '{n} model(s) have protocols of their own and are not affected by the ticks here.',
-      lossPolicyHint: 'What happens when a conversion is lossy is set under "Advanced › Conversion loss policy".',
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     scope: {
       title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit',
       views: { visual: 'Visual', json: 'JSON' },
-      converted: 'Converted', passthrough: 'Native · passthrough', convertTo: 'Converted to {target}',
       merged: { openai_images: 'generations + edits' },
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       json: {
-        hint: 'Written by exit: each key is an exit protocol, models is "*" (all models) or a list, from lists the entries converted into it by the common protocol; an entry for other models is written {"protocol": "…", "models": […]}. An exit left out is closed.',
+        hint: 'Written by exit: each key is an exit protocol, models is "*" (all models) or a list, from lists the entries converted into it by the common protocol; an entry for other models is written {entry}. An exit left out is closed.',
         problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from list', unknown: 'Unknown protocol: {protocol}' }
       },
       onlyExit: 'This is the account\'s only exit: limit its models in the model list above',
-      served: 'Supported · sent as {target}',
       all: 'All models', some: 'Chosen models', nModels: '{n} models',
       addModel: 'Type a model, press Enter'
     },
@@ -225,13 +213,6 @@ export default {
       empty: 'Nothing limited: every model is served on the declared protocols the account opens and the extra ones it ticked.',
       models: 'Models', protocols: 'Served on', removeEntry: 'Remove this set (restore default)',
       add: 'New set', addPlaceholder: 'Pick or type a model, Enter starts a set', addRest: 'Set protocols for the other models',
-      jsonHint: 'Edit or paste. protocols null opens every declared protocol; extra_protocols are the extra ones; "*" stands for the other models. Gemini streaming and non-streaming are two protocol ids, shown as one column.',
-      jsonProblems: {
-        json: 'Invalid JSON',
-        shape: 'An object is needed: protocols is null or an array of protocols, extra_protocols an array of protocols, model_protocols an array whose items hold a non-empty models array and a protocols array',
-        star: '"*" must be an entry of its own',
-        duplicate: 'Model listed twice: {model}'
-      },
       entryError: 'Entry {n} ({models}): {message}'
     },
     issues: {
@@ -241,8 +222,8 @@ export default {
       unknown_protocol: '{model} lists {protocol}, which this account type cannot serve: saving will be refused.',
       rest_conversion: 'The other models are converted: every model not listed on its own accepts the conversion, and a model name the upstream does not know may trigger the failure policy. Convert only models that have a mapping.'
     },
-    summary: { open: 'Declared {open}/{total}', extra: '{n} extra', limited: '{n} model(s) limited' },
-    conversionOff: 'No conversion in use: no extra protocol is ticked and no model is converted',
+    summary: { open: 'Exits {open}/{total}', extra: '{n} converted', limited: '{n} model(s) limited' },
+    conversionOff: 'No conversion in use: no entry converted by the common protocol is ticked on the protocol card',
     marks: {
       partial: 'Partial {open}/{total}', converted: 'C',
       own: '{platform}: {protocols}', ownAll: '{platform}: every declared protocol ({protocols})', ownNone: '{platform}: no declared protocol open',
@@ -257,7 +238,7 @@ export default {
     },
     served: {
       closed: 'Closed',
-      models: '{n} model(s): {models}', needsModel: 'Not served by default: tick it under “Extra protocols” on the account, or turn it on per model',
+      models: '{n} model(s): {models}', needsModel: 'Not served by default: tick it on the account\'s protocol card',
       source: { extra: 'Ticked on the account', model_rule: 'Model rule' },
       providers: 'Converter: {names}', inbound: 'inbound {name}', outbound: 'outbound {name}',
       overridden: '{n} model(s) limited otherwise'

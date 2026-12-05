@@ -17,16 +17,15 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
   const served = (c: ProtocolColumn) => modelsServed(columns.value, state(), c, listed.value)
 
   const targetOf = (c: ProtocolColumn) => columns.value.own.find(n => !!c.target && n.ids.includes(c.target))
-  /** A conversion carrying something else than its upstream protocol (images through Responses): the account gains a capability. */
-  const extends_ = (c: ProtocolColumn) => { const n = targetOf(c); return !!n && !!c.domain && !!n.domain && c.domain !== n.domain }
   /** Everything converted into a native protocol. */
   const into = (native: ProtocolColumn) => columns.value.cross.filter(c => targetOf(c) === native)
-  /** The conversions listed under a native protocol: those of its own kind. */
-  const sourcesOf = (native: ProtocolColumn) => into(native).filter(c => !extends_(c))
-  /** Capabilities served through a native protocol, listed beside the native ones. */
-  const capabilities = computed(() => columns.value.cross.filter(extends_))
   /** Conversions whose upstream protocol is no native protocol of the type. */
   const orphans = computed(() => columns.value.cross.filter(c => !targetOf(c)))
+  /**
+   * Whether no other exit is open: limiting this one to chosen models would
+   * leave the other models no protocol at all (DESIGN-2026-12-05-PROTOCOL-FLOW §3.4).
+   */
+  const onlyExit = (exit: ProtocolColumn) => columns.value.own.every(n => n === exit || scopeOf(n) === 'off')
 
   function commit(next: ScopeState) {
     editor.setOwn(next.protocols)
@@ -49,9 +48,10 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
 
   /** The ticked protocols converted into an exit. */
   const ticked = (exit: ProtocolColumn) => into(exit).filter(c => scopeOf(c) !== 'off')
-  /** Sets an exit's scope; what is converted into it follows. */
+  /** Sets an exit's scope; what is converted into it follows. The only exit is not limited to chosen models. */
   function setExit(exit: ProtocolColumn, scope: Scope) {
     if (scope === 'off') return setScope(exit, 'off')
+    if (scope === 'some' && onlyExit(exit) && scopeOf(exit) !== 'some') return
     const followers = ticked(exit)
     setScope(exit, scope)
     followers.forEach(c => setScope(c, scope))
@@ -72,7 +72,7 @@ export function useProtocolScope(editor: ProtocolEditor, models: () => readonly 
     if (exit && some) setModels(c, served(exit))
   }
 
-  return { listed, scopeOf, served, targetOf, into, sourcesOf, capabilities, orphans, setScope, setModels, setExit, setExitModels, tickEntry }
+  return { scopeOf, served, into, orphans, onlyExit, setExit, setExitModels, tickEntry }
 }
 
 export type ProtocolScope = ReturnType<typeof useProtocolScope>

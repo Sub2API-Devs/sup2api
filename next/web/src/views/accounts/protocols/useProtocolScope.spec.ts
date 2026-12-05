@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { h } from 'vue'
+import { enableAutoUnmount } from '@vue/test-utils'
+import type { AccountType } from '@/api/types'
+import { codex, ep, mountEditor, openai, type, type Saved } from './fixtures'
+import { useProtocolScope } from './useProtocolScope'
+
+enableAutoUnmount(afterEach)
+
+
+/** The card's state over an editor loaded with `saved`, and a column by key. */
+function scopeOf(accountType: AccountType, saved: Saved = null, models = ['gpt-a', 'gpt-b']) {
+  const { editor } = mountEditor(() => h('div'), { accountType, saved })
+  const scope = useProtocolScope(editor, () => models)
+  const col = (key: string) => [...editor.columns.value.own, ...editor.columns.value.cross].find(c => c.key === key)!
+  return { editor, scope, col }
+}
+
+describe('protocol card state', () => {
+  it('closing an exit closes what is converted into it, opening it serves every model', () => {
+    const { editor, scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate', 'gemini.stream_generate'] })
+    scope.setExit(col('openai.chat'), 'off')
+    expect(editor.binding()).toEqual({ protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'], extra_protocols: [], model_protocols: [] })
+    expect(scope.scopeOf(col('anthropic.messages'))).toBe('off')
+    scope.setExit(col('openai.chat'), 'all')
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
+  })
+
+  it('limits an exit and the entries ticked into it to the same models, and back to all', () => {
+    const { editor, scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
+    const chat = col('openai.chat')
+    scope.setExit(chat, 'some')
+    scope.setExitModels(chat, ['gpt-a'])
+    expect(scope.served(chat)).toEqual(['gpt-a'])
+    expect(scope.scopeOf(col('anthropic.messages'))).toBe('some')
+    expect(scope.served(col('anthropic.messages'))).toEqual(['gpt-a'])
+    // An entry left unticked does not follow.
+    expect(scope.scopeOf(col('gemini.generate'))).toBe('off')
+    // The other models ("*") lose both; extra_protocols no longer holds the entry.
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [
+      { models: ['gpt-a'], protocols: ['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings', 'anthropic.messages'] },
+      { models: ['*'], protocols: ['openai.responses', 'openai.responses_ws', 'openai.embeddings'] }
+    ] })
+    scope.setExit(chat, 'all')
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['anthropic.messages'], model_protocols: [] })
+  })
+
+  it('ticks an entry for the models of its exit, and unticks it from both fields', () => {
+    const { editor, scope, col } = scopeOf(openai)
+    const anthropic = col('anthropic.messages')
+    scope.tickEntry(anthropic, true)
+    expect(editor.binding().extra_protocols).toEqual(['anthropic.messages'])
+    scope.tickEntry(anthropic, false)
+    scope.setExit(col('openai.chat'), 'some')
+    scope.setExitModels(col('openai.chat'), ['gpt-b'])
+    scope.tickEntry(anthropic, true)
+    expect(editor.binding().extra_protocols).toEqual([])
+    expect(scope.served(anthropic)).toEqual(['gpt-b'])
+    scope.tickEntry(anthropic, false)
+    expect(scope.scopeOf(anthropic)).toBe('off')
+    expect(editor.binding().model_protocols.flatMap(r => r.protocols)).not.toContain('anthropic.messages')
+  })
+
+  it('does not limit the only open exit to chosen models', () => {
+    const { editor, scope, col } = scopeOf(codex)
+    const responses = col('openai.responses')
+    expect(scope.onlyExit(responses)).toBe(true)
+    scope.setExit(responses, 'some')
+    expect(scope.scopeOf(responses)).toBe('all')
+    expect(editor.binding().model_protocols).toEqual([])
+    // With several exits, it is the only one once the others are closed.
+    const many = scopeOf(openai)
+    expect(many.scope.onlyExit(many.col('openai.chat'))).toBe(false)
+    for (const key of ['openai.responses', 'openai.responses_ws', 'openai.embeddings']) many.scope.setExit(many.col(key), 'off')
+    expect(many.scope.onlyExit(many.col('openai.chat'))).toBe(true)
+  })
+
+  it('shows an only exit saved for chosen models as it is and lets it go back to all', () => {
+    const { editor, scope, col } = scopeOf(codex, { protocols: null, extra_protocols: [], model_protocols: [{ models: ['gpt-a'], protocols: ['openai.responses'] }, { models: ['*'], protocols: ['openai.chat'] }] })
+    const responses = col('openai.responses')
+    expect(scope.scopeOf(responses)).toBe('some')
+    expect(scope.served(responses)).toEqual(['gpt-a'])
+    scope.setExit(responses, 'all')
+    expect(scope.scopeOf(responses)).toBe('all')
+    expect(editor.binding().model_protocols.some(r => r.models.includes('*') && !r.protocols.includes('openai.responses'))).toBe(false)
+  })
+
+  it('lists a conversion into no exit of the type apart, ticked for every model', () => {
+    const odd = type(['openai'], [ep('openai.responses', true), ep('openai.chat', false, 'good', ['openai.chat', 'openai.responses']), ep('acme.chat', false, 'fair', ['acme.chat', 'openai.images'])])
+    const { editor, scope, col } = scopeOf(odd)
+    expect(scope.orphans.value.map(c => c.key)).toEqual(['acme.chat'])
+    expect(scope.into(col('openai.responses')).map(c => c.key)).toEqual(['openai.chat'])
+    scope.tickEntry(col('acme.chat'), true)
+    expect(editor.binding().extra_protocols).toEqual(['acme.chat'])
+  })
+})

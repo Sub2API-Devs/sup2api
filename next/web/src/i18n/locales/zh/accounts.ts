@@ -181,32 +181,20 @@ export default {
       unknown: '以下协议不是此账号类型声明的协议，保存时会被拒绝，请移除：'
     },
     extra: {
-      title: '额外开放协议', subtitle: '这个账号类型不直接支持、要经协议转换才能服务的协议。勾选后对账号的所有模型生效',
-      sameFamily: '同平台', otherFamily: '其他平台',
-      target: '→ {target}', suggested: '插件建议', thirdParty: '第三方',
-      prefilled: '已按插件建议预先勾选 {n} 项，可以修改',
-      builtin: '内置', converterBuiltin: '转换器：内置', converter: '转换器：', inbound: '入站', outbound: '出站',
-      lossy: '有损：{hint}', lossyMore: '还有 {n} 条',
-      resetSuggested: '恢复插件建议值',
-      none: '这个账号类型目前没有可以经转换开放的协议。安装提供转换器的插件后会出现在这里。',
+      suggested: '插件建议', thirdParty: '第三方',
       stale: '已勾选但当前没有可用的转换器（转换器恢复后会自动生效）：',
-      overriddenAll: '“其余模型”规则已经限定了协议，这里的勾选对所有模型都不起作用。', showRules: '查看模型的协议限定',
-      overriddenSome: '有 {n} 个模型另有协议限定，它们不受这里的勾选影响。',
-      lossPolicyHint: '转换有损时怎么处理，在“高级 › 转换损失策略”里设置。',
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     scope: {
       title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
       views: { visual: '可视化', json: 'JSON' },
-      converted: '经转换', passthrough: '原生 · 透传', convertTo: '转为 {target}',
       merged: { openai_images: '生成 + 编辑' },
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       json: {
-        hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组，from 列出经通用协议转过来的入口；入口要单独指定模型时写 {"protocol": "…", "models": […]}。没写的出口即关闭。',
+        hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组，from 列出经通用协议转过来的入口；入口要单独指定模型时写 {entry}。没写的出口即关闭。',
         problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}' }
       },
       onlyExit: '这是账号唯一的出口，要限定模型请直接改上面的模型列表',
-      served: '支持 · 内部转为 {target}',
       all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
     },
@@ -224,13 +212,6 @@ export default {
       empty: '没有限定：所有模型在账号开放的声明协议和勾选的额外协议下提供。',
       models: '模型', protocols: '提供的协议', removeEntry: '删除这一组（恢复默认）',
       add: '新增一组', addPlaceholder: '选择或输入模型，回车新建一组', addRest: '为“其余模型”指定协议',
-      jsonHint: '可直接编辑或粘贴。protocols 为 null 表示声明协议全部开放；extra_protocols 是额外开放的协议；"*" 表示其余模型。Gemini 的流式和非流式是两个协议 id，界面上合成一列。',
-      jsonProblems: {
-        json: 'JSON 格式错误',
-        shape: '需要一个对象：protocols 为 null 或协议数组，extra_protocols 为协议数组，model_protocols 为数组，每项含非空的 models 数组和 protocols 数组',
-        star: '"*" 只能单独成一条',
-        duplicate: '模型重复：{model}'
-      },
       entryError: '第 {n} 条（{models}）：{message}'
     },
     issues: {
@@ -240,8 +221,8 @@ export default {
       unknown_protocol: '{model} 指定了此账号类型不能服务的协议 {protocol}，保存时会被拒绝。',
       rest_conversion: '“其余模型”开了协议转换：所有没有单独列出的模型都会接受转换，上游不认识的模型名可能触发故障策略。建议只给有映射的模型开。'
     },
-    summary: { open: '声明协议 {open}/{total}', extra: '额外开放 {n}', limited: '限定 {n} 个模型' },
-    conversionOff: '未开启协议转换：没有勾选额外开放协议，也没有模型开了转换',
+    summary: { open: '出口 {open}/{total}', extra: '协议转换 {n}', limited: '限定 {n} 个模型' },
+    conversionOff: '未开启协议转换：协议卡里没有勾选经通用协议转换的入口',
     marks: {
       partial: '部分 {open}/{total}', converted: '转',
       own: '{platform}：{protocols}', ownAll: '{platform}：全部声明协议（{protocols}）', ownNone: '{platform}：声明协议均未开放',
@@ -256,7 +237,7 @@ export default {
     },
     served: {
       closed: '未开放',
-      models: '{n} 个模型：{models}', needsModel: '默认不提供，需在账号上勾选“额外开放协议”或为模型开启',
+      models: '{n} 个模型：{models}', needsModel: '默认不提供，需在账号的协议卡里勾选',
       source: { extra: '账号勾选', model_rule: '模型规则' },
       providers: '转换器：{names}', inbound: '入站 {name}', outbound: '出站 {name}',
       overridden: '{n} 个模型另有限定'

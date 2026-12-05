@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccountType } from '@/api/types'
 import { claude, codex, ep, openai, type } from './fixtures'
 import {
-  bindingIssues, bindingJSON, bindingSummary, columnState, conversionInUse, defaultProtocols, matrixModels, modelProtocolRules, openColumns, parseBinding,
+  bindingIssues, bindingSummary, columnState, conversionInUse, defaultProtocols, matrixModels, modelProtocolRules, openColumns,
   cardRules, platformMarks, protocolColumns, protocolsOf, REST, ruleCards, rulesByModel, sameModelProtocols, sameProtocolColumns, sameProtocols, toggleCell, toggleColumn,
   extraOverride, sharedOwnProtocols, staleExtras, suggestedExtras, unknownOwnProtocols, withCardModels, withModels, withNewCard, withoutModels, type ModelRules
 } from './protocolBinding'
@@ -258,31 +258,6 @@ describe('summaries of the binding', () => {
     const c = protocolColumns(codex)
     expect(conversionInUse({}, c)).toBe(false)
     expect(conversionInUse({}, c, ['openai.chat'])).toBe(true)
-  })
-})
-
-describe('the JSON view', () => {
-  it('prints the three fields, one entry a line, and reads them back', () => {
-    const binding = { protocols: ['openai.chat'], extra_protocols: ['anthropic.messages'], model_protocols: [{ models: ['a', 'b'], protocols: ['openai.chat', 'anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat'] }] }
-    const text = bindingJSON(binding)
-    expect(text).toBe(
-      '{\n  "protocols": ["openai.chat"],\n  "extra_protocols": ["anthropic.messages"],\n  "model_protocols": [\n    {"models": ["a", "b"], "protocols": ["openai.chat", "anthropic.messages"]},\n    {"models": ["*"], "protocols": ["openai.chat"]}\n  ]\n}'
-    )
-    expect(parseBinding(text)).toEqual(binding)
-    expect(bindingJSON({ protocols: null, extra_protocols: [], model_protocols: [] })).toBe('{\n  "protocols": null,\n  "extra_protocols": [],\n  "model_protocols": []\n}')
-    // An absent field is its default; an empty box is every default.
-    expect(parseBinding('{"model_protocols": []}')).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
-    expect(parseBinding('  ')).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
-  })
-
-  it('says what is wrong with a text it cannot take', () => {
-    expect(parseBinding('{')).toEqual({ problem: 'json' })
-    expect(parseBinding('[]')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"protocols": "openai.chat"}')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"extra_protocols": null}')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"model_protocols": [{"models": [], "protocols": ["openai.chat"]}]}')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"model_protocols": [{"models": ["*", "a"], "protocols": ["openai.chat"]}]}')).toEqual({ problem: 'star' })
-    expect(parseBinding('{"model_protocols": [{"models": ["a"], "protocols": ["openai.chat"]}, {"models": ["b", "a"], "protocols": []}]}')).toEqual({ problem: 'duplicate', model: 'a' })
   })
 })
 

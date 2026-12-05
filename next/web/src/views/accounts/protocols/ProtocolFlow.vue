@@ -83,10 +83,10 @@ function tickExit(on: boolean) {
       <FlowEntry v-for="c in converted" :key="c.key" :column="c" :on="isOn(c)" :disabled="disabled || !exitOn" @tick="scope.tickEntry(c, $event)" />
       <p class="text-center text-xs text-fg-subtle">↓ {{ converted.length ? t('accounts.protocols.scope.flow.hub') : t('accounts.protocols.scope.flow.direct') }} ↓</p>
       <div class="flex items-center justify-between gap-2 rounded-xl border-2 px-3 py-2" :class="exitOn ? 'border-primary-500' : 'border-dashed border-line text-fg-muted'">
-        <span class="font-semibold">{{ t('accounts.protocols.scope.flow.exit') }} · {{ labels.columnName(exit) }}</span>
-        <SButton v-if="exitOn" size="xs" :variant="exitScope === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" @click="open = !open">{{ summary }} ▾</SButton>
+        <span class="min-w-0 truncate font-semibold">{{ t('accounts.protocols.scope.flow.exit') }} · {{ labels.columnName(exit) }}</span>
+        <SButton v-if="exitOn" size="xs" class="shrink-0" :variant="exitScope === 'all' ? 'ghost' : 'secondary'" :disabled="disabled" data-testid="protocol-models" @click="open = !open">{{ summary }} ▾</SButton>
       </div>
     </div>
-    <ModelScopePanel v-if="exitOn && open" class="mt-3" :scope="exitScope" :served="scope.served(exit)" :models="models" :mapping="mapping" :disabled="disabled" @scope="scope.setExit(exit, $event)" @models="scope.setExitModels(exit, $event)" />
+    <ModelScopePanel v-if="exitOn && open" class="mt-3" :scope="exitScope" :served="scope.served(exit)" :models="models" :mapping="mapping" :disabled="disabled" :only-exit="scope.onlyExit(exit)" @scope="scope.setExit(exit, $event)" @models="scope.setExitModels(exit, $event)" />
   </section>
 </template>

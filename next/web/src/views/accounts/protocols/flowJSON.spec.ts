@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest'
+import { ep, type } from './fixtures'
+import { flowText, fromFlow, isFlowProblem, parseFlow, toFlow, type FlowDoc } from './flowJSON'
+import { protocolColumns, REST, type ProtocolColumns } from './protocolBinding'
+import type { ScopeState } from './protocolScope'
+
+const via = (protocol: string, exit: string, grade: 'good' | 'fair' = 'fair') => ep(protocol, false, grade, [protocol, exit])
+/** A Codex-like type: one exit, Responses; chat, images (generate + edit), Anthropic and Gemini converted into it. */
+const codex = protocolColumns(type(['openai'], [
+  ep('openai.responses', true),
+  via('openai.chat', 'openai.responses', 'good'),
+  via('openai.images', 'openai.responses', 'good'),
+  via('openai.images_edit', 'openai.responses', 'good'),
+  via('anthropic.messages', 'openai.responses'),
+  via('gemini.generate', 'openai.responses'),
+  via('gemini.stream_generate', 'openai.responses')
+]))
+/** An OpenAI-like type: three exits (images merged), Anthropic and Gemini converted into chat. */
+const openai = protocolColumns(type(['openai'], [
+  ep('openai.chat', true),
+  ep('openai.responses', true),
+  ep('openai.images', true),
+  ep('openai.images_edit', true),
+  via('anthropic.messages', 'openai.chat'),
+  via('gemini.generate', 'openai.chat'),
+  via('gemini.stream_generate', 'openai.chat')
+]))
+
+const OPEN: ScopeState = { protocols: null, extra: [], rules: {} }
+const sorted = (ids: readonly string[]) => [...ids].sort()
+/** The fields with every list sorted: two states saying the same compare equal. */
+const norm = (s: ScopeState) => ({
+  protocols: s.protocols && sorted(s.protocols),
+  extra: sorted(s.extra),
+  rules: Object.fromEntries(Object.entries(s.rules).map(([m, ids]) => [m, sorted(ids)]))
+})
+
+/** The state a flow document stands for; throws on a problem. */
+function stateOf(cols: ProtocolColumns, doc: FlowDoc, was: ScopeState = OPEN, models: string[] = []): ScopeState {
+  const s = fromFlow(cols, doc, was, models)
+  if (isFlowProblem(s)) throw new Error(`problem: ${JSON.stringify(s)}`)
+  return s
+}
+
+/** The state after a trip through the JSON view's text. */
+function roundTrip(cols: ProtocolColumns, s: ScopeState, models: string[] = []): ScopeState {
+  const doc = parseFlow(flowText(toFlow(cols, s, models)))
+  if (isFlowProblem(doc)) throw new Error(`problem: ${JSON.stringify(doc)}`)
+  return stateOf(cols, doc, s, models)
+}
+
+describe('flow JSON: one exit (Codex)', () => {
+  const all: ScopeState = { protocols: null, extra: ['openai.chat', 'openai.images', 'openai.images_edit', 'anthropic.messages', 'gemini.generate', 'gemini.stream_generate'], rules: {} }
+
+  it('lists the entries converted into the exit, merged ones by their first id', () => {
+    expect(toFlow(codex, all, [])).toEqual({ 'openai.responses': { models: '*', from: ['openai.chat', 'openai.images', 'anthropic.messages', 'gemini.generate'] } })
+    expect(flowText(toFlow(codex, all, []))).toBe(
+      '{\n  "openai.responses": {\n    "models": "*",\n    "from": ["openai.chat", "openai.images", "anthropic.messages", "gemini.generate"]\n  }\n}'
+    )
+    expect(norm(roundTrip(codex, all))).toEqual(norm(all))
+  })
+
+  it('reads the design example back into the saved fields, merged entries as both ids', () => {
+    const doc = parseFlow('{"openai.responses": {"models": "*", "from": ["openai.chat", "openai.images", "anthropic.messages", "gemini.generate"]}}')
+    expect(norm(stateOf(codex, doc as FlowDoc))).toEqual(norm(all))
+  })
+
+  it('leaves `from` out when nothing is converted into the exit', () => {
+    expect(toFlow(codex, OPEN, ['gpt-5.6'])).toEqual({ 'openai.responses': { models: '*' } })
+    expect(stateOf(codex, { 'openai.responses': { models: '*' } })).toEqual(OPEN)
+  })
+
+  it('names the models of an entry served for other models than its exit', () => {
+    const s: ScopeState = { protocols: null, extra: [], rules: { 'claude-x': ['openai.responses', 'anthropic.messages'] } }
+    const doc = toFlow(codex, s, ['gpt-5.6', 'claude-x'])
+    expect(doc).toEqual({ 'openai.responses': { models: '*', from: [{ protocol: 'anthropic.messages', models: ['claude-x'] }] } })
+    expect(flowText(doc)).toContain('"from": [{"protocol": "anthropic.messages", "models": ["claude-x"]}]')
+    expect(norm(roundTrip(codex, s, ['gpt-5.6', 'claude-x']))).toEqual(norm(s))
+  })
+
+  it('writes a closed exit an entry is still converted into as serving no model', () => {
+    const s: ScopeState = { protocols: [], extra: ['openai.chat'], rules: {} }
+    expect(toFlow(codex, s, [])).toEqual({ 'openai.responses': { models: [], from: [{ protocol: 'openai.chat', models: '*' }] } })
+    expect(norm(roundTrip(codex, s))).toEqual(norm(s))
+  })
+})
+
+describe('flow JSON: several exits (OpenAI)', () => {
+  it('writes one entry per open exit; an exit left out is closed', () => {
+    const s: ScopeState = { protocols: ['openai.chat', 'openai.images', 'openai.images_edit'], extra: ['anthropic.messages'], rules: {} }
+    expect(toFlow(openai, s, [])).toEqual({ 'openai.chat': { models: '*', from: ['anthropic.messages'] }, 'openai.images': { models: '*' } })
+    expect(norm(roundTrip(openai, s))).toEqual(norm(s))
+    expect(norm(stateOf(openai, { 'openai.responses': { models: '*' } }))).toEqual({ protocols: ['openai.responses'], extra: [], rules: {} })
+    // Every exit open is saved as null; nothing written closes everything.
+    expect(stateOf(openai, { 'openai.chat': { models: '*' }, 'openai.responses': { models: '*' }, 'openai.images': { models: '*' } }).protocols).toBeNull()
+    expect(stateOf(openai, {})).toEqual({ protocols: [], extra: [], rules: {} })
+  })
+
+  it('gives an exit chosen models through a rule of the other models ("*")', () => {
+    const doc: FlowDoc = { 'openai.chat': { models: '*' }, 'openai.responses': { models: '*' }, 'openai.images': { models: ['gpt-image-2'] } }
+    const models = ['gpt-5.6', 'gpt-image-2']
+    const s = stateOf(openai, doc, OPEN, models)
+    expect(s.protocols).toBeNull()
+    expect(norm(s).rules).toEqual({
+      [REST]: ['openai.chat', 'openai.responses'],
+      'gpt-image-2': ['openai.chat', 'openai.images', 'openai.images_edit', 'openai.responses']
+    })
+    expect(toFlow(openai, s, models)).toEqual(doc)
+    expect(flowText(doc)).toContain('"openai.images": {\n    "models": ["gpt-image-2"]\n  }')
+    expect(norm(roundTrip(openai, s, models))).toEqual(norm(s))
+  })
+
+  it('lets an entry serve every model while its exit serves chosen ones', () => {
+    const doc: FlowDoc = { 'openai.chat': { models: ['a'], from: [{ protocol: 'anthropic.messages', models: '*' }, 'gemini.generate'] }, 'openai.responses': { models: '*' } }
+    const s = stateOf(openai, doc, OPEN, ['a', 'b'])
+    expect(toFlow(openai, s, ['a', 'b'])).toEqual(doc)
+    expect(norm(roundTrip(openai, s, ['a', 'b']))).toEqual(norm(s))
+  })
+})
+
+describe('flow JSON: ids no column shows', () => {
+  it('keeps own protocols the type no longer declares, stale extra ones and unknown ones of a rule', () => {
+    const s: ScopeState = { protocols: ['openai.responses', 'legacy.chat'], extra: ['openai.chat', 'acme.chat'], rules: { m1: ['openai.responses', 'openai.chat', 'gone.proto'] } }
+    expect(toFlow(codex, s, ['m1'])).toEqual({ 'openai.responses': { models: '*', from: ['openai.chat'] } })
+    expect(norm(roundTrip(codex, s, ['m1']))).toEqual(norm(s))
+    // Through an edit of the flow too: the entry goes, the hidden ids stay.
+    const edited = stateOf(codex, { 'openai.responses': { models: '*' } }, s, ['m1'])
+    expect(norm(edited)).toEqual({ protocols: ['legacy.chat', 'openai.responses'], extra: ['acme.chat'], rules: { m1: ['gone.proto', 'openai.responses'] } })
+  })
+
+  it('lists an entry whose target is no exit under that target', () => {
+    const odd = protocolColumns(type(['openai'], [ep('openai.responses', true), via('openai.chat', 'openai.gone')]))
+    const s: ScopeState = { protocols: null, extra: ['openai.chat'], rules: {} }
+    expect(toFlow(odd, s, [])).toEqual({ 'openai.responses': { models: '*' }, 'openai.gone': { models: '*', from: ['openai.chat'] } })
+    expect(norm(roundTrip(odd, s))).toEqual(norm(s))
+  })
+})
+
+describe('flow JSON: what it refuses', () => {
+  it('says a text is no JSON, or not shaped as exits', () => {
+    expect(parseFlow('{')).toEqual({ problem: 'json' })
+    expect(parseFlow('  ')).toEqual({})
+    for (const text of [
+      '[]', 'null', '{"openai.chat": 1}', '{"openai.chat": {}}', '{"openai.chat": {"models": "all"}}',
+      '{"openai.chat": {"models": ["*"]}}', '{"openai.chat": {"models": [""]}}', '{"openai.chat": {"models": "*", "from": "anthropic.messages"}}',
+      '{"openai.chat": {"models": "*", "from": [1]}}', '{"openai.chat": {"models": "*", "from": [""]}}',
+      '{"openai.chat": {"models": "*", "from": [{"protocol": "anthropic.messages"}]}}',
+      '{"openai.chat": {"models": "*", "from": [{"protocol": "anthropic.messages", "models": "*", "via": "x"}]}}',
+      '{"openai.chat": {"models": "*", "form": ["anthropic.messages"]}}'
+    ]) expect(parseFlow(text), text).toEqual({ problem: 'shape' })
+  })
+
+  it('names a key or an entry it does not know', () => {
+    const unknown = (doc: FlowDoc) => fromFlow(openai, doc, OPEN, [])
+    expect(unknown({ 'openai.nope': { models: '*' } })).toEqual({ problem: 'unknown', protocol: 'openai.nope' })
+    // A merged column is named by its first id only.
+    expect(unknown({ 'openai.images_edit': { models: '*' } })).toEqual({ problem: 'unknown', protocol: 'openai.images_edit' })
+    expect(unknown({ 'openai.chat': { models: '*', from: ['gemini.stream_generate'] } })).toEqual({ problem: 'unknown', protocol: 'gemini.stream_generate' })
+    expect(unknown({ 'openai.chat': { models: '*', from: ['acme.chat'] } })).toEqual({ problem: 'unknown', protocol: 'acme.chat' })
+    // An exit is no entry, and an entry belongs under the exit it is converted into.
+    expect(unknown({ 'openai.chat': { models: '*', from: ['openai.responses'] } })).toEqual({ problem: 'unknown', protocol: 'openai.responses' })
+    expect(unknown({ 'openai.responses': { models: '*', from: ['anthropic.messages'] } })).toEqual({ problem: 'unknown', protocol: 'anthropic.messages' })
+  })
+})
+
+describe('flow JSON: text', () => {
+  it('lays out the document and its exits, and keeps a short list or entry on one line', () => {
+    expect(flowText({})).toBe('{}')
+    expect(flowText({ 'openai.chat': { models: ['a', 'b'], from: ['anthropic.messages', { protocol: 'gemini.generate', models: '*' }] } })).toBe(
+      '{\n  "openai.chat": {\n    "models": ["a", "b"],\n    "from": ["anthropic.messages", {"protocol": "gemini.generate", "models": "*"}]\n  }\n}'
+    )
+  })
+
+  it('puts a list that does not fit one item a line', () => {
+    const models = Array.from({ length: 8 }, (_, i) => `a-rather-long-model-name-${i}`)
+    const text = flowText({ 'openai.chat': { models } })
+    expect(text).toBe(`{\n  "openai.chat": {\n    "models": [\n${models.map(m => `      "${m}"`).join(',\n')}\n    ]\n  }\n}`)
+    expect(parseFlow(text)).toEqual({ 'openai.chat': { models } })
+  })
+
+  it('escapes what JSON escapes', () => {
+    const doc: FlowDoc = { 'openai.chat': { models: ['say "hi", ok: yes'] } }
+    expect(parseFlow(flowText(doc))).toEqual(doc)
+  })
+})
