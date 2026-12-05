@@ -168,12 +168,12 @@ func New() *standard.Platform { return standard.New(gemini.APIKey("apikey")) }
 
 `main.go` 与 openai 的相同，只换 import；测试是 `standardtest.Run(t, "gemini", "../../manifest.json", New())`。
 
-预设怎么把模型写进路径，可以照着写别的“模型在路径里”的路由。版本和方法都取自上游端点（`Request.Endpoint`）：`gemini.EndpointVersion` 按端点路径前缀给 `v1` 或 `v1beta`，`gemini.GenerateMethod` 对流式端点（端点的 `request.stream`）给 `streamGenerateContent?alt=sse`，否则 `generateContent`：
+预设怎么把模型写进路径，可以照着写别的“模型在路径里”的路由。版本和方法都取自上游端点（`Request.Endpoint`）：`gemini.EndpointVersion` 按端点路径前缀给 `v1` 或 `v1beta`，`gemini.GenerateMethod(endpoint, stream)` 对流式端点（端点的 `request.stream`）给 `streamGenerateContent?alt=sse`，否则 `generateContent`；没有端点（空或不认识的 id）时按请求自己的流式（`r.Stream`）选：
 
 ```go
 standard.Route{
 	Path: func(r *standard.Request) string {
-		return "/" + gemini.EndpointVersion(r.Endpoint) + "/models/" + url.PathEscape(r.Model) + ":" + gemini.GenerateMethod(r.Endpoint)
+		return "/" + gemini.EndpointVersion(r.Endpoint) + "/models/" + url.PathEscape(r.Model) + ":" + gemini.GenerateMethod(r.Endpoint, r.Stream)
 	},
 	Model: standard.Model{FromMeta: true, TrimPrefix: "models/", Required: true, Missing: "model is required (path /v1beta/models/{model}:...)"},
 }

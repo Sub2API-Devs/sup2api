@@ -207,14 +207,18 @@ func TestGeminiImageTokenRules(t *testing.T) {
 // The Gemini stream endpoints are the other form of the generate endpoint of
 // their version (CONTRACTS §156), and every formOf is valid.
 func TestFormOf(t *testing.T) {
-	want := map[string]string{"stream_generate_content": "generate_content", "stream_generate_content_v1": "generate_content_v1"}
+	formOf := map[string]string{"stream_generate_content": "generate_content", "stream_generate_content_v1": "generate_content_v1"}
+	partner := map[string]string{
+		"generate_content": "stream_generate_content", "stream_generate_content": "generate_content",
+		"generate_content_v1": "stream_generate_content_v1", "stream_generate_content_v1": "generate_content_v1",
+	}
 	for _, p := range Builtin() {
 		for _, e := range p.Endpoints {
-			if e.FormOf != want[e.ID] || p.FormOfProblem(e) != "" {
-				t.Errorf("%s: formOf %q (%s), want %q", e.ID, e.FormOf, p.FormOfProblem(e), want[e.ID])
+			if e.FormOf != formOf[e.ID] || p.FormOfProblem(e) != "" {
+				t.Errorf("%s: formOf %q (%s), want %q", e.ID, e.FormOf, p.FormOfProblem(e), formOf[e.ID])
 			}
-			if o, ok := p.FormPartner(e); ok != (want[e.ID] != "" || slices.Contains([]string{"generate_content", "generate_content_v1"}, e.ID)) || (ok && o.Protocol != e.Protocol) {
-				t.Errorf("%s: form partner %q, %v", e.ID, o.ID, ok)
+			if o, _ := p.FormPartner(e); o.ID != partner[e.ID] {
+				t.Errorf("%s: form partner %q, want %q", e.ID, o.ID, partner[e.ID])
 			}
 		}
 	}

@@ -27,14 +27,16 @@ const (
 	countTokensV1 = "count_tokens_v1"
 )
 
-// executeRequest is one attempt of a gateway request for acc on the gemini
-// endpoint (its protocol and stream mode). It carries a client header the
-// gemini platform passes, which reaches the upstream as a default header.
+// executeRequest is one attempt of a Gemini client's gateway request for
+// acc on the gemini endpoint (its protocol and stream mode). It carries a
+// client header the gemini platform passes, which reaches the upstream as a
+// default header.
 func executeRequest(acc *pluginv1.Account, endpoint, model string) *pluginv1.ExecuteRequest {
 	e, _ := platforms.Endpoint(PlatformID, endpoint)
+	meta := &pluginv1.RequestMeta{Protocol: e.Protocol, ClientProtocol: e.Protocol, UpstreamEndpoint: endpoint, Model: model, Stream: e.Request.Stream}
 	return &pluginv1.ExecuteRequest{
 		Account:        acc,
-		Meta:           &pluginv1.RequestMeta{Protocol: e.Protocol, UpstreamEndpoint: endpoint, Model: model, Stream: e.Request.Stream},
+		Meta:           meta,
 		Body:           []byte(geminiBody),
 		InboundHeaders: map[string]string{"user-agent": "client/1.0"},
 	}
@@ -151,13 +153,35 @@ func executeCases() []executeCase {
 		// A token left in an API key account is not sent.
 		executeCase{"api key with a stray token", executeRequest(stored(TypeAPIKey, map[string]any{fieldAPIKey: testAPIKey, fieldAccessToken: "ya29.stray"}, fullTarget), generateV1, model),
 			regionalBase + model + ":generateContent", model, keyAuth},
-		// The upstream endpoint's version: a v1beta one goes to Vertex's
-		// v1beta1 (CONTRACTS §134.2, §156).
+		// A Gemini client's v1beta request goes to Vertex's v1beta1
+		// (CONTRACTS §134.2).
 		executeCase{"v1beta endpoint", executeRequest(saAccount(fullTarget), "generate_content", model),
 			regionalBetaBase + model + ":generateContent", model, tokenAuth},
 		executeCase{"v1beta stream endpoint", executeRequest(apiKeyAccount(fullTarget), "stream_generate_content", model),
 			regionalBetaBase + model + ":streamGenerateContent?alt=sse", model, keyAuth},
 	)
+}
+
+// Only a Gemini client's request on a v1beta endpoint goes to v1beta1; a
+// converted request goes to v1 whatever endpoint the core picked, and so
+// do the account test and a request naming no endpoint (CONTRACTS
+// §134.2). A request naming no endpoint streams as it asks.
+func TestAPIVersion(t *testing.T) {
+	for _, c := range []struct{ client, endpoint, want string }{
+		{ProtocolGenerate, "stream_generate_content", versionBeta},
+		{ProtocolCountTokens, "count_tokens", versionBeta},
+		{ProtocolGenerate, streamV1, versionStable},
+		{"openai.chat", "stream_generate_content", versionStable},
+		{"", "generate_content", versionStable},
+		{ProtocolGenerate, "", versionStable},
+	} {
+		if got := apiVersion(c.client, c.endpoint); got != c.want {
+			t.Errorf("%s on %q: %s, want %s", c.client, c.endpoint, got, c.want)
+		}
+	}
+	if m, _ := action(ProtocolGenerate, "", true); m != "streamGenerateContent?alt=sse" {
+		t.Errorf("stream without an endpoint: %s", m)
+	}
 }
 
 // relayed runs one Execute in the harness and returns the request it
@@ -290,13 +314,13 @@ func TestBuildTestRequest(t *testing.T) {
 	}
 }
 
-// The account test goes to the gemini.generate endpoint the core names:
-// its version (v1beta on Vertex's v1beta1) and stream mode.
+// The account test goes to the gemini.generate endpoint the core names, in
+// its stream mode, always on Vertex's v1 (CONTRACTS §134.2).
 func TestBuildTestRequestEndpoint(t *testing.T) {
 	p := newTestPlugin(Endpoints{})
 	for endpoint, want := range map[string]string{
-		"generate_content":        regionalBetaBase + "gemini-2.5-flash:generateContent",
-		"stream_generate_content": regionalBetaBase + "gemini-2.5-flash:streamGenerateContent?alt=sse",
+		"generate_content":        regionalBase + "gemini-2.5-flash:generateContent",
+		"stream_generate_content": regionalBase + "gemini-2.5-flash:streamGenerateContent?alt=sse",
 		streamV1:                  regionalBase + "gemini-2.5-flash:streamGenerateContent?alt=sse",
 	} {
 		resp, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: saAccount(fullTarget),

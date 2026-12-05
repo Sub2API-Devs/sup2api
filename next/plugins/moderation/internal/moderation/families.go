@@ -3,8 +3,8 @@ package moderation
 import (
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
 )
 
 // Protocol families: which fields carry the client's content (CONTRACTS
@@ -41,7 +41,7 @@ var ModeratedProtocols = []string{
 // of an image edit, the endpoint of openai.images whose body has input
 // images (CONTRACTS §156).
 var imageEditsPath = func() string {
-	e, _ := platforms.Endpoint("openai", openai.EndpointImagesEdits)
+	e, _ := platforms.Endpoint(manifest.PlatformOpenAI, platforms.EndpointImagesEdits)
 	return e.Path
 }()
 

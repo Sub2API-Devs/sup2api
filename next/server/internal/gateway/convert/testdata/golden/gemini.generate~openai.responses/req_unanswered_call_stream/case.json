@@ -3,7 +3,7 @@
   "upstream_endpoint": "responses",
   "options": {
     "model": "gpt-5",
-    "stream": false
+    "stream": true
   },
   "note": "A tool call the client never answered gets a result saying so (normalize: pairTools); nothing is lost."
 }

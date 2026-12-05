@@ -84,6 +84,10 @@ type Built struct {
 	Body []byte
 	// Losses are what the build left out of the request.
 	Losses []Loss
+	// EndpointID is the upstream endpoint the request was built for
+	// (BuildOptions.EndpointID): a reader of the reply that calls out (a
+	// plugin's converter) tells it what it reads.
+	EndpointID string
 
 	// What the reader of the reply undoes or continues (ReadOpen.Built).
 	customTools map[string]bool

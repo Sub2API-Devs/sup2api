@@ -27,9 +27,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
 )
 
-// A plugin's converter behind the two sides (remote.go), against a
-// converter the SDK serves (the lines protocol below) and against a plugin
-// that does not keep the contract (scripted streams).
+// A plugin's converter behind the two sides (remote.go), against a converter the SDK
+// serves (the lines protocol below) and against a plugin that breaks the contract (scripted streams).
 
 // linesProtocol is a protocol of text lines made for these tests. A
 // request is "<model>\n<text>"; a reply is the lines "say <text>",
@@ -143,14 +142,15 @@ func (lines) Build(_ *converter.Context, req *irv1.Request, opt converter.BuildO
 	return &converter.Built{Body: []byte(req.GetModel() + opt.Options["suffix"] + "\n" + strings.Join(text, " ")), UpstreamStream: true}, nil
 }
 
-func (lines) NewReader(_ *converter.Context, open converter.ReadOpen) (converter.Reader, error) {
-	return &linesReader{status: open.Status}, nil
+func (lines) NewReader(ctx *converter.Context, open converter.ReadOpen) (converter.Reader, error) {
+	return &linesReader{status: open.Status, id: "r1" + ctx.EndpointID}, nil
 }
 
 // linesReader reads the lines of a reply; "gap" skips a seq, which breaks
-// the invariants of a reply.
+// the invariants of a reply. Its id is r1 and the endpoint it was told.
 type linesReader struct {
 	status  int
+	id      string
 	seq     uint64
 	started bool
 	buf     string
@@ -190,7 +190,7 @@ func (r *linesReader) Feed(chunk []byte) ([]*irv1.Event, error) {
 		case "say":
 			if !r.started {
 				r.started = true
-				out = append(out, r.ev(&irv1.Start{Id: "r1", Model: "up"}), r.ev(&irv1.BlockStart{Type: irv1.BlockStart_TYPE_TEXT}))
+				out = append(out, r.ev(&irv1.Start{Id: r.id, Model: "up"}), r.ev(&irv1.BlockStart{Type: irv1.BlockStart_TYPE_TEXT}))
 			}
 			out = append(out, r.ev(&irv1.Delta{Content: &irv1.Delta_Text{Text: arg}}))
 		case "end":

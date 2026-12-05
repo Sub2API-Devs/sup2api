@@ -9,6 +9,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 )
 
 // protocolImages is the protocol an imagesResponses converter serves.
@@ -29,8 +30,11 @@ const protocolImages = canon.ProtocolImages
 // The registry entry is stateless; Prepare returns a per-request copy that
 // remembers the losses.
 type imagesResponses struct {
-	// edit: the client came to the edits endpoint (canon.EndpointImagesEdits).
+	// edit: the client came to the edits endpoint
+	// (platforms.EndpointImagesEdits); prefix is the prefix of its stream
+	// events (canon.ImagesEventPrefix).
 	edit     bool
+	prefix   string
 	prepared bool
 	lost     losses
 	// reqLosses is how many entries of lost the request has; the rest are
@@ -59,14 +63,6 @@ func (c *imagesResponses) ResponseModelPaths() (json, sse string) {
 // Losses implements LossReporter.
 func (c *imagesResponses) Losses() []Loss { return c.lost.sorted() }
 
-// eventPrefix is the prefix of the client's stream events.
-func (c *imagesResponses) eventPrefix() string {
-	if c.edit {
-		return "image_edit."
-	}
-	return "image_generation."
-}
-
 // imagesDropped are the request members without a place in the Responses
 // request: left out and recorded.
 var imagesDropped = []string{"user", "safety_identifier", "style"}
@@ -80,7 +76,7 @@ func (c *imagesResponses) Prepare(body []byte, opt Options) (Converter, []byte, 
 	if opt.AdaptModel == "" {
 		return nil, nil, fmt.Errorf("convert: %s -> %s needs the model of the account type's conversion options", protocolImages, protocolResponses)
 	}
-	p := &imagesResponses{edit: opt.ClientEndpoint == canon.EndpointImagesEdits, prepared: true}
+	p := &imagesResponses{edit: opt.ClientEndpoint == platforms.EndpointImagesEdits, prefix: canon.ImagesEventPrefix(opt.ClientEndpoint), prepared: true}
 	out, err := p.request(body, opt.AdaptModel)
 	if err != nil {
 		return nil, nil, &RequestError{Cause: err}
@@ -350,7 +346,7 @@ func (s *imagesStream) event(name string, o jobject) Event {
 func (s *imagesStream) partial(o jobject) []Event {
 	out := jobject{"b64_json": o["partial_image_b64"], "created_at": s.created}
 	copyMembers(out, o, append([]string{"partial_image_index"}, imageMeta...))
-	return []Event{s.event(s.p.eventPrefix()+"partial_image", out)}
+	return []Event{s.event(s.p.prefix+"partial_image", out)}
 }
 
 // itemDone keeps a finished output item.
@@ -394,7 +390,7 @@ func (s *imagesStream) complete(v any) ([]Event, error) {
 		if i == len(images)-1 {
 			imagesUsage(o, r)
 		}
-		out[i] = s.event(s.p.eventPrefix()+"completed", o)
+		out[i] = s.event(s.p.prefix+"completed", o)
 	}
 	return out, nil
 }

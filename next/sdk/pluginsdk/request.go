@@ -29,7 +29,9 @@ func RequestStream(in *pluginv1.ExecuteRequest) bool {
 // TestEndpoint is the platform endpoint the core names for protocol in an
 // account test, the one to build the request for (path and stream mode):
 // endpoints[i] of protocols[i] (CONTRACTS §156); "" when the core does not
-// list protocol.
+// list protocol. The core sends the two lists equally long; lists of
+// different lengths are the host's error, and a protocol without its
+// endpoint gets "" as well.
 func TestEndpoint(in *pluginv1.BuildTestRequestRequest, protocol string) string {
 	i := slices.Index(in.GetProtocols(), protocol)
 	if i < 0 || i >= len(in.GetEndpoints()) {

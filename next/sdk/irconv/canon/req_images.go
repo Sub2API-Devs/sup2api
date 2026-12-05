@@ -3,14 +3,17 @@ package canon
 import (
 	"strconv"
 	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 )
 
 // The image protocol (CONVERT-MATRIX §9.12): OpenAI images, inbound only,
-// with an endpoint for generations and one for edits (EndpointImagesEdits).
-// A request is one user message, the prompt then the images of an edit (the mask an image part of role ImageMask), with
-// Output asking for an image. Only JSON bodies are read (a multipart body
-// is refused at the gateway's door, CONTRACTS §121); an upstream answering
-// images (Gemini, CapImageOutput) serves them.
+// with an endpoint for generations and one for edits
+// (platforms.EndpointImagesEdits). A request is one user message, the
+// prompt then the images of an edit (the mask an image part of role
+// ImageMask), with Output asking for an image. Only JSON bodies are read
+// (a multipart body is refused at the gateway's door, CONTRACTS §121); an
+// upstream answering images (Gemini, CapImageOutput) serves them.
 //
 //   - n other than 1 and response_format other than b64_json cannot be
 //     converted (RequestError), as through the Responses image tool.
@@ -45,7 +48,7 @@ func (s *ImageSpec) imagePath(name string) string {
 // parseImagesRequest reads a request of the endpoint it came to: the
 // images and mask only of an edit.
 func parseImagesRequest(in ParseInput, l *losses) (*Request, error) {
-	return parseOpenAIImages(in, in.EndpointID == EndpointImagesEdits, l)
+	return parseOpenAIImages(in, in.EndpointID == platforms.EndpointImagesEdits, l)
 }
 
 func parseOpenAIImages(in ParseInput, edit bool, l *losses) (*Request, error) {

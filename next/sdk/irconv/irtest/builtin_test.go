@@ -43,7 +43,8 @@ type endpoint struct {
 func endpointsOf(p irconv.ProtocolInfo) []endpoint {
 	switch {
 	case p.Name == canon.ProtocolGemini:
-		return []endpoint{{id: "generate_content", bodies: true}, {id: "stream_generate_content", suffix: "_stream", streams: true}}
+		return []endpoint{{id: canon.FirstEndpoint(p.Name, false), bodies: true},
+			{id: canon.FirstEndpoint(p.Name, true), suffix: "_stream", streams: true}}
 	case p.Task == canon.TaskCount:
 		return []endpoint{{bodies: true}}
 	}
@@ -67,13 +68,13 @@ func runBuiltin(t *testing.T, p irconv.ProtocolInfo, e endpoint) {
 			Protocol: p.Name, EndpointID: e.id, PathParams: params, Peer: out, Golden: golden,
 			Requests: requests,
 			Invalid:  append(invalid, irtest.Sample{Name: "not_json", Body: []byte(`{"messages":`)}),
-			Replies:  renamed(writes, e.suffix),
+			Replies:  renamed(writes, e.suffix, func(r *irtest.Reply) *string { return &r.Name }),
 			NoStream: !e.streams, NoBody: !e.bodies,
 		})
 	})
 	t.Run("outbound", func(t *testing.T) {
 		irtest.RunOutbound(t, out, irtest.OutboundCases{Protocol: p.Name, EndpointID: e.id, PathParams: params, Peer: in, Golden: golden,
-			Requests: renamedRequests(builds, e.suffix), Replies: e.replies(t, dir)})
+			Requests: renamed(builds, e.suffix, func(r *irtest.Request) *string { return &r.Name }), Replies: e.replies(t, dir)})
 	})
 }
 
@@ -113,20 +114,12 @@ func named(samples []irtest.Sample, trim, suffix string) []irtest.Sample {
 	return samples
 }
 
-// renamed adds suffix to the names of replies.
-func renamed(replies []irtest.Reply, suffix string) []irtest.Reply {
-	for i := range replies {
-		replies[i].Name += suffix
+// renamed adds suffix to the names of samples (replies or requests).
+func renamed[S ~[]T, T any](samples S, suffix string, name func(*T) *string) S {
+	for i := range samples {
+		*name(&samples[i]) += suffix
 	}
-	return replies
-}
-
-// renamedRequests adds suffix to the names of requests.
-func renamedRequests(requests []irtest.Request, suffix string) []irtest.Request {
-	for i := range requests {
-		requests[i].Name += suffix
-	}
-	return requests
+	return samples
 }
 
 // upstreams are the recorded replies of dir with the file suffix ext, named

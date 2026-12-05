@@ -32,7 +32,7 @@ func TestCheck(t *testing.T) {
 
 // endpoints are the openai platform's endpoints, one or more per route.
 var endpoints = []string{"chat_completions", "responses", "responses_websocket", "embeddings",
-	openai.EndpointImagesGenerations, openai.EndpointImagesEdits}
+	platforms.EndpointImagesGenerations, platforms.EndpointImagesEdits}
 
 // clientHeaders are what a client of the two OpenAI SDK headers sends.
 var clientHeaders = map[string]string{"openai-organization": "org-client", "openai-project": "proj_client", "user-agent": "cli/1"}
@@ -108,8 +108,8 @@ func TestImages(t *testing.T) {
 	const generation = `{"model":"gpt-image-1.5","prompt":"a red fox","size":"1024x1024","stream":%s}`
 	const edit = `{"model":"gpt-image-1.5","prompt":"add a hat","images":[{"image_url":"data:image/png;base64,iVBORw0KGgo="}],"stream":%s}`
 	for endpoint, c := range map[string]struct{ path, body string }{
-		openai.EndpointImagesGenerations: {"/v1/images/generations", generation},
-		openai.EndpointImagesEdits:       {"/v1/images/edits", edit},
+		platforms.EndpointImagesGenerations: {"/v1/images/generations", generation},
+		platforms.EndpointImagesEdits:       {"/v1/images/edits", edit},
 	} {
 		for _, stream := range []string{"false", "true"} {
 			body := fmt.Sprintf(c.body, stream)
