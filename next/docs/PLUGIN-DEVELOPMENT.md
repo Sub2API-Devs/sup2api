@@ -321,6 +321,9 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 
 流式用量规则的写法会影响断开判定：**输出 token 数要映射在一个指名的终止事件上**（例如 Anthropic 的 `message_delta`、Responses 的 `response.completed`），核心据此判断“最终用量已经送达客户端”（`usagerules.Acc.Final`）。映射在任意事件（`"event": ""`）上的规则不会被当成终止，只能以读到流结束为准。
 
+
+用量规则的路径（`usage.json` / `usage.sse` 的映射值、`facts`）是读出一个值的 gjson 点路径，可以用 `a + b` 求和。按类别分项的数组用量另有**一种**受控写法（CONTRACTS §154.6）：`<数组路径>.#(<键>=="<值>")#.<字段路径>`，把数组里 `<键>` 等于 `<值>` 的元素的 `<字段路径>` 求和，例如 Gemini 的图片输出 token `usageMetadata.candidatesTokensDetails.#(modality=="IMAGE")#.tokenCount`。`<键>` 是单个标识符，`<值>` 只能含字母、数字、`_ - . :` 和空格，数组和字段都是普通路径；可以作为 `+` 求和的一项。这个写法由核心自己计算，gjson 查询语言的其余部分都不接受；配额事件（`quota.events[].windows`）和 `usageRequestFields` 不支持它。
+
 ### 5.2 网关设置与账号的请求改写
 
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |

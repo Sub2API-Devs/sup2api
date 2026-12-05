@@ -27,8 +27,8 @@
 
 - **核心（内置 openai 平台）** 声明端点 `GET /v1/responses`，`kind: "websocket"`，协议 `openai.responses_ws`。核心负责鉴权、按轮的模型白名单、钩子、价格与余额、账号调度与粘性、并发与限额、建立上游连接（账号代理、SSRF 检查）、双向转发、按声明式规则读取用量、写使用记录与扣费、节点排空。
 - **openai 插件**（0.3.0 起）声明能力 `platform.websocket.v1`，表示它的 `Execute` 能为本平台 WebSocket 协议的每一轮给出握手和这一轮的消息（转发 V2，CONTRACTS §83.6、§112）。对 `openai.responses_ws` 给出 `GET ws(s)://<base_url>/v1/responses`、鉴权头（权威头）和 `OpenAI-Beta`（默认头）；建连失败时照常由 `ClassifyError` 分类。插件不参与逐条事件转发，也不读用量：Responses 的事件与 SSE 的 `data` 完全相同，内置平台已有的 `response.completed` / `response.incomplete` 规则直接适用。
-- 只有声明了 `platform.websocket.v1` 的插件的账号类型才会被调度到 WebSocket 端点。旧版本插件或其他平台插件的账号不受影响，也不会收到它们不认识的协议。
-- WebSocket 端点只走原生路由，不做协议转换。
+- 只有声明了 `platform.websocket.v1` 的插件的账号类型才会被调度到上游 WebSocket（原生路由）。旧版本插件或其他平台插件的账号不会收到它们不认识的 WebSocket 消息。
+- ~~WebSocket 端点只走原生路由，不做协议转换。~~ **2026-12-05 更新（讨论串 #26）**：没有这种上游的账号类型（包括声明了这个端点、插件却没有 `platform.websocket.v1` 的类型）经 **HTTP 桥**服务：每条 `response.create` 当成一次流式 HTTP 请求，可转换到 chat、Anthropic、Gemini，到 HTTP Responses 是传输直通；连接内的历史由核心保存。会话第一轮有可用的原生账号时仍走原生。见 CONVERT-MATRIX §3.5、CONTRACTS §154.3。
 
 ## 3. 清单约定（SDK）
 
