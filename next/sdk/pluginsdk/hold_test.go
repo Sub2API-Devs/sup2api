@@ -79,15 +79,16 @@ func TestHoldKnowsTheBuiltinProtocols(t *testing.T) {
 		{"openai.chat",
 			data(`{"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}`),
 			data(`{"error":{"message":"busy","type":"server_error","code":503}}`),
-			503, `{"error":{"code":503,"message":"busy","type":"server_error"}}`},
+			503, `{"error":{"code":null,"message":"busy","type":"server_error"}}`},
 		{"openai.responses",
 			sse("response.created", `{"type":"response.created","response":{"id":"resp_1","model":"m","status":"in_progress"}}`) +
 				sse("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}`) +
 				sse("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi"}`),
 			// An error event carries no status: the one its type stands for,
-			// and its code as the client would have read it.
+			// its code as the client would have read it, and the OpenAI
+			// type of that status.
 			sse("error", `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`),
-			429, `{"error":{"code":"rate_limit_exceeded","message":"busy","type":"rate_limit_exceeded"}}`},
+			429, `{"error":{"code":"rate_limit_exceeded","message":"busy","type":"rate_limit_error"}}`},
 		{"gemini.stream_generate",
 			data(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"modelVersion":"m"}`),
 			data(`{"error":{"code":429,"message":"busy","status":"RESOURCE_EXHAUSTED"}}`),

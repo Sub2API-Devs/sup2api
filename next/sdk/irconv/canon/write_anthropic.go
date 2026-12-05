@@ -22,7 +22,10 @@ var (
 
 func newAnthropicWriter(o respOpts) eventWriter {
 	w := &anthropicWriter{idx: map[int]int{}}
-	w.init(w, writerCaps{citations: true}, o)
+	// No citations: a web_search_result_location needs the encrypted_index
+	// only Anthropic's own search issues, and a client sends it back on
+	// the next turn (CONVERT-MATRIX §9.8).
+	w.init(w, writerCaps{}, o)
 	return w
 }
 
@@ -64,16 +67,6 @@ func anthropicStop(f Finish) (reason string, seq any) {
 		return "stop_sequence", f.StopSequence
 	}
 	return "end_turn", nil
-}
-
-// anthropicCitation is a url citation; cited_text is the cited range of
-// the block text, when the upstream gave one.
-func anthropicCitation(c Citation, text string) jmap {
-	cited := ""
-	if r := []rune(text); c.Start < c.End && c.End <= len(r) {
-		cited = string(r[c.Start:c.End])
-	}
-	return jmap{"type": "web_search_result_location", "url": c.URL, "title": c.Title, "cited_text": cited}
 }
 
 // thinkingSignature is the value a block's signature travels in as a
@@ -137,15 +130,7 @@ func (w *anthropicWriter) contentBlock(i int, b *Block, done bool) jmap {
 		}
 		return jmap{"type": "tool_use", "id": w.toolID(b), "name": b.ToolName, "input": input}
 	}
-	out := jmap{"type": "text", "text": text}
-	if done && len(b.Annotations) > 0 {
-		cs := make([]any, 0, len(b.Annotations))
-		for _, c := range b.Annotations {
-			cs = append(cs, anthropicCitation(c, b.Text))
-		}
-		out["citations"] = cs
-	}
-	return out
+	return jmap{"type": "text", "text": text}
 }
 
 func (w *anthropicWriter) json(m *Msg) ([]byte, error) {
@@ -187,8 +172,6 @@ func (w *anthropicWriter) content(d Delta, b *Block) []Event {
 	switch {
 	case !anthropicWritten(b):
 		return nil
-	case d.Op == DeltaCitation:
-		return w.delta(d.Index, jmap{"type": "citations_delta", "citation": anthropicCitation(*d.Cite, b.Text)})
 	case d.Op == DeltaArgs && b.ToolKind == ToolCustom:
 		return nil // sent whole at the block stop
 	case d.Op == DeltaArgs:
@@ -269,7 +252,8 @@ var anthropicCodeTypes = map[string]string{
 
 // anthropicErrorType is the Anthropic error type of an upstream error: an
 // Anthropic type as it is, else by HTTP status, else by RPC status name,
-// else api_error.
+// else by the status its type or code stands for (ErrorStatus), else
+// api_error.
 func anthropicErrorType(e *UpstreamError) string {
 	if anthropicErrorTypes[e.Type] {
 		return e.Type
@@ -278,6 +262,9 @@ func anthropicErrorType(e *UpstreamError) string {
 		return t
 	}
 	if t, ok := anthropicCodeTypes[strings.ToUpper(e.Type)]; ok {
+		return t
+	}
+	if t, ok := anthropicStatusTypes[ErrorStatus(e)]; ok {
 		return t
 	}
 	return "api_error"

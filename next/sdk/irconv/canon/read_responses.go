@@ -124,6 +124,10 @@ func (r *responsesReader) JSON(body []byte) (*Msg, error) {
 		ue := e.ir()
 		return nil, &ue
 	}
+	if o.Status == "" && len(o.Output) == 0 {
+		// Neither a status nor output: no response object.
+		return nil, &UpstreamError{Message: "upstream reply is no response", Retryable: true}
+	}
 	blocks, err := r.blocks(o.Output)
 	if err != nil {
 		return nil, err

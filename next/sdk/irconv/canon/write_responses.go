@@ -17,10 +17,14 @@ type responsesWriter struct {
 	writerBase
 	seq int
 	out map[int]int // output_index per written block
+	// quiet are the reasoning blocks without text so far: their item is
+	// written with the first text, and not at all without any (sealed
+	// reasoning a client could not read, CONVERT-MATRIX §9.8).
+	quiet map[int]bool
 }
 
 func newResponsesWriter(o respOpts) eventWriter {
-	w := &responsesWriter{out: map[int]int{}}
+	w := &responsesWriter{out: map[int]int{}, quiet: map[int]bool{}}
 	w.init(w, writerCaps{citations: true}, o)
 	return w
 }
@@ -40,6 +44,10 @@ func itemID(m *Msg, i int, b *Block) string {
 
 // written reports whether a block becomes an output item.
 func responsesWritten(b *Block) bool { _, ok := responsesItemPrefix[b.Kind]; return ok }
+
+// responsesEmpty reports a reasoning block with nothing for the client: no
+// item is written for it.
+func responsesEmpty(b *Block) bool { return b.Kind == BlockReasoning && b.Text == "" }
 
 // item is the output item of block i: empty and in progress unless done.
 func responsesItem(m *Msg, i int, b *Block, done bool) jmap {
@@ -102,7 +110,7 @@ func responsesAnnotation(c Citation) jmap {
 func responsesObject(m *Msg, status string) jmap {
 	output := []any{}
 	for i := range m.Blocks {
-		if b := &m.Blocks[i]; responsesWritten(b) {
+		if b := &m.Blocks[i]; responsesWritten(b) && !responsesEmpty(b) {
 			output = append(output, responsesItem(m, i, b, true))
 		}
 	}
@@ -159,6 +167,15 @@ func (w *responsesWriter) blockStart(i int, b *Block) []Event {
 	if !responsesWritten(b) {
 		return nil
 	}
+	if responsesEmpty(b) {
+		w.quiet[i] = true
+		return nil
+	}
+	return w.itemAdded(i, b)
+}
+
+// itemAdded starts the output item of block i.
+func (w *responsesWriter) itemAdded(i int, b *Block) []Event {
 	w.out[i] = len(w.out)
 	out := []Event{w.ev("response.output_item.added", jmap{"output_index": w.out[i], "item": responsesItem(&w.b.m, i, b, false)})}
 	switch b.Kind {
@@ -176,6 +193,13 @@ func (w *responsesWriter) content(d Delta, b *Block) []Event {
 		return nil
 	}
 	i := d.Index
+	if w.quiet[i] {
+		if responsesEmpty(b) {
+			return nil
+		}
+		delete(w.quiet, i)
+		return append(w.itemAdded(i, b), w.content(d, b)...)
+	}
 	switch {
 	case d.Op == DeltaCitation:
 		return []Event{w.ev("response.output_text.annotation.added", w.at(i, b, jmap{"content_index": 0,
@@ -195,7 +219,8 @@ func (w *responsesWriter) content(d Delta, b *Block) []Event {
 }
 
 func (w *responsesWriter) blockStop(i int, b *Block) []Event {
-	if !responsesWritten(b) {
+	if !responsesWritten(b) || w.quiet[i] {
+		delete(w.quiet, i)
 		return nil
 	}
 	var out []Event
@@ -233,12 +258,21 @@ func (w *responsesWriter) fail(e *UpstreamError) []Event {
 		// never said output_item.done for it): its item is incomplete.
 		responsesMarkIncomplete(o, itemID(&w.b.m, i, &w.b.m.Blocks[i]))
 	}
-	code := e.Type
-	if code == "" {
-		code = "server_error"
-	}
-	o["error"] = jmap{"code": code, "message": e.Message}
+	o["error"] = jmap{"code": responsesErrorCode(e), "message": e.Message}
 	return []Event{w.ev("response.failed", jmap{"response": o})}
+}
+
+// responsesErrorCode is the error code of a failed response: the
+// upstream's code word, else OpenAI's word for the error's status
+// (rate_limit_exceeded for a 429, as Responses says it).
+func responsesErrorCode(e *UpstreamError) string {
+	switch {
+	case e.Code != "":
+		return e.Code
+	case ErrorStatus(e) == 429:
+		return "rate_limit_exceeded"
+	}
+	return openAIErrorType(e)
 }
 
 // responsesMarkIncomplete gives the output item id of the response object o

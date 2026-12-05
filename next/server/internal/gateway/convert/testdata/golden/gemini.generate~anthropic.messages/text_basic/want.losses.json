@@ -1,6 +1,7 @@
 {
   "other": [
     "generationConfig.presencePenalty",
-    "generationConfig.seed"
+    "generationConfig.seed",
+    "generationConfig.topP"
   ]
 }

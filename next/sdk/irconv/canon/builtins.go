@@ -19,9 +19,14 @@ type builtinProtocol struct {
 	// normalize are the rules a conversation is reshaped by before build
 	// (normalize.go).
 	normalize []normalizeRule
-	build     canonBuild
-	reader    func(respOpts) eventReader
-	writer    func(respOpts) eventWriter
+	// audio: the protocol takes audio input (chat input_audio, Gemini
+	// inline data).
+	audio bool
+	// names are the tool names the protocol takes (tool_names.go).
+	names  toolNameRule
+	build  canonBuild
+	reader func(respOpts) eventReader
+	writer func(respOpts) eventWriter
 	// task, needs and offers are as in Protocol.
 	task          Task
 	needs, offers []string
@@ -41,32 +46,32 @@ const apiGemini = "gemini"
 // builtinProtocols are the protocols converted through the IR.
 var builtinProtocols = map[string]*builtinProtocol{
 	ProtocolChat: {
-		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), build: buildChatRequest,
+		parse: parseChatRequest, normalize: rules(toolRules, shortCallIDs(chatCallIDLimit)), names: openAIToolNames, audio: true, build: buildChatRequest,
 		reader: newChatReader, writer: newChatWriter,
 	},
 	ProtocolResponses: {
-		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), build: buildResponsesRequest,
+		parse: parseResponsesRequest, normalize: rules(toolRules, shortCallIDs(responsesCallIDLimit)), names: openAIToolNames, build: buildResponsesRequest,
 		reader: newResponsesReader, writer: newResponsesWriter,
 	},
 	ProtocolAnthropic: {
-		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicRequest,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), names: anthropicToolNames, build: buildAnthropicRequest,
 		reader: newAnthropicReader, writer: newAnthropicWriter,
 	},
 	ProtocolGemini: {
-		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 	ProtocolGeminiStream: {
-		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, build: buildGeminiRequest,
+		parse: parseGeminiRequest, endpoint: true, stream: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiRequest,
 		reader: newGeminiReader, writer: newGeminiWriter, offers: []string{CapImageOutput},
 	},
 	// The token counting protocols (req_count.go, reply_count.go).
 	ProtocolAnthropicCount: {
-		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), build: buildAnthropicCount,
+		parse: parseAnthropicRequest, normalize: rules(toolRules, leadingUser), names: anthropicToolNames, build: buildAnthropicCount,
 		reader: countReader(anthropicCountKey), writer: countWriter(anthropicCountKey), task: TaskCount,
 	},
 	ProtocolGeminiCount: {
-		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, build: buildGeminiCount,
+		parse: parseGeminiCount, endpoint: true, normalize: geminiRules, names: geminiToolNames, audio: true, build: buildGeminiCount,
 		reader: countReader(geminiCountKey), writer: countWriter(geminiCountKey), task: TaskCount,
 	},
 	// Embeddings (req_embed.go): a request to Gemini always goes to
@@ -113,12 +118,16 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	var l losses
 	req = req.clone()
 	leaveOut(req, &l)
+	if !p.audio {
+		dropAudio(req, &l)
+	}
 	normalize(req, p.normalize, &l)
 	if !slices.ContainsFunc(req.Msgs, func(m Message) bool { return len(m.Parts) > 0 }) {
 		// Everything the client said was left out: an empty conversation
 		// means something else upstream (or is refused there).
 		return nil, asRequestError(cfail("conversation", "nothing of the conversation can be converted"))
 	}
+	toolNames := renameTools(req, p.names)
 	out, err := p.build(req, buildOpts{BuildOptions: opt, Ctx: ctx}, &l)
 	if err != nil {
 		return nil, asRequestError(err)
@@ -128,7 +137,7 @@ func (p *builtinProtocol) Build(ctx context.Context, req *Request, opt BuildOpti
 	if err != nil {
 		return nil, err
 	}
-	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, binding: opt.SignatureBinding}, nil
+	return &Built{Body: body, Losses: l.sorted(), customTools: req.customTools, toolNames: toolNames, binding: opt.SignatureBinding}, nil
 }
 
 // buildOpts are the options of a build as the builders take them.
@@ -146,7 +155,7 @@ func (p *builtinProtocol) NewReader(open ReadOpen) (Reader, error) {
 	return &replyReader{
 		r: p.reader(respOpts{customTools: built.customTools}), stream: open.Stream, status: open.Status,
 		signer: Signer{Family: PlatformOf(p.name), Binding: built.binding},
-		custom: newCustomStream(built.customTools),
+		custom: newCustomStream(built.customTools), toolNames: built.toolNames,
 	}, nil
 }
 
@@ -210,4 +219,22 @@ func (p *builtinProtocol) protocol() Protocol {
 		u.Outbound = nil
 	}
 	return u
+}
+
+// dropAudio takes the audio out of the messages, for a protocol without
+// audio input: before the conversation is checked for being empty.
+func dropAudio(c *Request, l *losses) {
+	for i := range c.Msgs {
+		m := &c.Msgs[i]
+		if !slices.ContainsFunc(m.Parts, audioFile) {
+			continue
+		}
+		m.Parts = slices.DeleteFunc(slices.Clone(m.Parts), func(p Part) bool {
+			if audioFile(p) {
+				l.add(LossOther, p.Path)
+				return true
+			}
+			return false
+		})
+	}
 }
