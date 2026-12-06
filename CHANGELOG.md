@@ -18,6 +18,7 @@
 - **传给辅助进程的请求头**：名字一律小写，核心不排序（顺序不表达意图）；codex 的最终顺序由辅助进程按官方客户端决定，grok_build 照旧按给定顺序发出。
 - **辅助进程的本机拒绝不冷却账号**：辅助进程因自己的连接上限回 503 `local capacity: …`、或传输桥此刻不支持 WebSocket 升级时，网关换号，不冷却、不停用账号，失败策略也不跑账号规则，健康统计不计（CONTRACTS §157.9）。
 - **关掉原生 WebSocket 后的在途会话**：上游连接结束后，账号类型已不再原生服务 WebSocket 时，下一轮以 1012 关闭客户端连接让它重连选路，不再让这一轮按“没有可用账号”失败（CONTRACTS §157.5）。
+- **codex 对齐基线改为官方正式版 rust-v0.174.0**（以前是 main 的 4a7cc49，即 0.176.0-alpha.25）：`version`、默认 User-Agent 改为 0.174.0；HTTP 与 WebSocket 握手都不再发 `x-codex-installation-id` 头（0.174.0 只放在 `client_metadata`），握手头顺序随之变成 `originator` 后紧跟 `openai-beta`；辅助进程 `sub2api-codex-cli` 0.174.0 把 zstd-sys 钉回 2.1.2+zstd.1.5.7。黄金样本按 0.174.0 重采（共享目录 thread27/golden-0.174.0）。
 - 开发版本号改为 `0.3.2-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-06

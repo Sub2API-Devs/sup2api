@@ -658,11 +658,11 @@
 
 ### 36.4 HTTP 一侧的指纹补齐（设计 D12 中属于插件的部分）
 
-- **`x-codex-installation-id` 头**：HTTP 与 WebSocket 都发，值是账号自己的 installation id（与 `client_metadata` 同值），条件同官方 `add_responses_installation_id`：带了鉴权、目标是官方 OpenAI 地址（`https`、443 端口、无用户信息，主机是 `chatgpt.com`、`chat.openai.com`、`chatgpt-staging.com` 或前两者的子域，`isOfficialOpenAIURL`）。测试用的本地上游不发。
+- **不发 `x-codex-installation-id` 头**（2026-12-06 改，基线换成正式版 rust-v0.174.0）：这个头是 0.174.0 之后才加的（`add_responses_installation_id`），0.174.0 只把 installation id 放在 `client_metadata` 里。HTTP 与 WebSocket 握手都不带。
 - **`reasoning` 缺省写 `null`**：官方 `reasoning: Option<Reasoning>` 没有 `skip_serializing_if`，HTTP 与 WebSocket 都总是带这个键。
 - **turn metadata 的键序**：按官方 `CodexTurnMetadataPayload` 的字段声明顺序输出，其余键（`model`、`reasoning_effort`、`codex_version`，官方在扁平化的 `BTreeMap` 里）排在后面并按字节序；值为 null 的键不写。此前是 Go map 的字母序。
 - **`client_metadata` 的键序**：官方是 `HashMap`（每个 map 随机顺序）。插件的构建必须是确定的（一致性套件：同样的输入、固定时钟得到同样的请求），所以插件按官方插入顺序写出（不再是字母序），由辅助进程在发出前用 Rust `HashMap` 重新序列化，HTTP 与 WebSocket 相同。
-- 请求头顺序、zstd 编码器、自定义 CA 时的 TLS provider 属于核心与辅助进程（CONTRACTS §157.4 起核心按字节序给头列表，顺序由辅助进程决定）。
+- 请求头顺序、zstd 编码器、自定义 CA 时的 TLS provider 属于核心与辅助进程（CONTRACTS §157.4：核心给的头列表不表达顺序，codex 的顺序由辅助进程按官方插入顺序决定）。
 
 ### 36.5 插件设置
 

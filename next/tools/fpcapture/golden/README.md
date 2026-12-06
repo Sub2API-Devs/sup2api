@@ -5,7 +5,7 @@
 ## 依赖
 
 - Linux，能用 `unshare -rmn`（非特权用户命名空间）、`mount --bind`、`timeout`、`curl`、`base64`。
-- 官方二进制：GitHub Release `openai/codex` 的 `codex-x86_64-unknown-linux-musl.tar.gz`，版本尽量对应设计的基线提交。2026-12-06 用的是 `rust-v0.176.0-alpha.25`（= 4a7cc49 加一个只改版本号的提交）。
+- 官方二进制：GitHub Release `openai/codex` 的 `codex-x86_64-unknown-linux-musl.tar.gz`，版本对应设计的基线。现在的基线是正式版 `rust-v0.174.0`（2026-12-06 重采）；之前用的是 `rust-v0.176.0-alpha.25`（= main 的 4a7cc49 加一个只改版本号的提交），那批样本保留作对照。
 - 本仓库的两个二进制：
   ```sh
   cd next/tools/fpcapture && go build -o /tmp/fpcapture .
@@ -41,4 +41,19 @@ fpcapture compare -only /backend-api/codex/responses golden.json candidate.json
 
 `-only` 把范围限定在 responses 端点。官方的辅助请求（plugins、mcp、models）本身有不确定的差异，不适合比对。
 
-采到的样本、关键指纹和发现：项目共享目录 `thread27/golden/README.md`。
+## 候选（我们这一侧）
+
+`candidate.sh` 用同样的命名空间和 fpcapture 采我们这一侧：codex 插件真实生成的请求经核心的传输桥（`clitransport`）交给辅助进程 `sub2api-codex-cli` 发出。目前支持 `ws-direct`（预热加一轮）和 `http-direct`。
+
+```sh
+cd next/plugins/codex && FPCAPTURE_CANDIDATE_DIR=/tmp/relays go test -run TestDumpFingerprintCandidate ./internal/codex
+cd next/server && go test -c -o /tmp/driver ./internal/clitransport
+cd next/codex-cli && cargo build --release --locked
+export HELPER_BIN=$PWD/next/codex-cli/target/release/sub2api-codex-cli FPCAPTURE_BIN=/tmp/fpcapture MOCK_BIN=/tmp/mock-upstream RELAY_DIR=/tmp/relays DRIVER_BIN=/tmp/driver
+sh next/tools/fpcapture/golden/candidate.sh ws-direct /tmp/cand
+fpcapture compare -only /backend-api/codex/responses golden/originator-codex_cli_rs/ws-direct.json /tmp/cand/ws-direct.json
+```
+
+插件默认的 originator 是 `codex_cli_rs`，所以和 golden 里 `originator-codex_cli_rs/` 那组比；默认组是 `codex exec`（`codex_exec`）。`http-direct` 的 golden 先有一次被 426 拒绝的 WS 握手，候选没有，这一项差异是场景本身造成的。
+
+采到的样本、关键指纹和发现：项目共享目录 `thread27/golden-0.174.0/README.md`（旧基线在 `thread27/golden/`）。
