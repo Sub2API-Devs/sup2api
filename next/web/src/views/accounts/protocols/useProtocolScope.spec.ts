@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import { enableAutoUnmount } from '@vue/test-utils'
 import type { AccountType } from '@/api/types'
 import { codex, codexImages, ep, mountEditor, openai, type, type Saved } from './fixtures'
@@ -197,7 +197,7 @@ describe('protocol card state', () => {
     expect([scope.scopeOf(images), scope.served(images)]).toEqual(['some', ['gpt-image-2']])
   })
 
-  it('keeps one models panel open on the card, shut when its protocol is closed', () => {
+  it('keeps one models panel open on the card, shut when its protocol is closed', async () => {
     const { scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
     const [chat, responses, anthropic] = ['openai.chat', 'openai.responses', 'anthropic.messages'].map(col)
     const open = () => [chat, responses, anthropic].filter(scope.panelOpen).map(c => c.key)
@@ -214,6 +214,7 @@ describe('protocol card state', () => {
     scope.setExit(chat, 'some')
     scope.setExitModels(chat, ['gpt-b'])
     expect(scope.isOn(anthropic)).toBe(false)
+    await nextTick()
     scope.tickEntry(anthropic, true)
     expect(open()).toEqual([])
   })

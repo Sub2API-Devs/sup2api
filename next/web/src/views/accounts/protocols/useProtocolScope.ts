@@ -87,9 +87,11 @@ type EntryScope = ReturnType<typeof useEntryScope>
 function useModelPanel(isOn: (c: ProtocolColumn) => boolean) {
   const open = shallowRef<ProtocolColumn>()
   const panelKey = (c?: ProtocolColumn) => c && `${c.via === 'native' ? 'exit' : 'entry'}:${c.key}`
+  // Before the render, not on each write: a state set field by field (the
+  // JSON view read back) is judged once it is whole.
   watch(() => open.value && !isOn(open.value), shut => {
     if (shut) open.value = undefined
-  }, { flush: 'sync' })
+  })
   return {
     /** Whether a column's panel is the one open. */
     panelOpen: (c: ProtocolColumn) => panelKey(open.value) === panelKey(c),
