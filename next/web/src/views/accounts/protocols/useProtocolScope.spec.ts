@@ -182,4 +182,39 @@ describe('protocol card state', () => {
     expect(editor.binding()).toEqual(saved)
     expect(scope.served(images)).toEqual(['gpt-image-2'])
   })
+
+  it('sets an entry to its own models with an empty model list only once a model is chosen', () => {
+    const { editor, scope, col } = scopeOf(codexImages, { protocols: null, extra_protocols: ['openai.chat', 'openai.images'] }, [])
+    const images = col('openai.images')
+    const saved = editor.binding()
+    scope.pinEntry(images)
+    // Nothing to start from: the fields stay as they are, the panel goes to choosing.
+    expect([editor.binding(), scope.isOn(images), scope.follows(images)]).toEqual([saved, true, false])
+    scope.setEntryModels(images, ['gpt-image-2'])
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
+      { models: ['gpt-image-2'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
+    ] })
+    expect([scope.scopeOf(images), scope.served(images)]).toEqual(['some', ['gpt-image-2']])
+  })
+
+  it('keeps one models panel open on the card, shut when its protocol is closed', () => {
+    const { scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
+    const [chat, responses, anthropic] = ['openai.chat', 'openai.responses', 'anthropic.messages'].map(col)
+    const open = () => [chat, responses, anthropic].filter(scope.panelOpen).map(c => c.key)
+    scope.setPanelOpen(chat, true)
+    scope.setPanelOpen(responses, true)
+    expect(open()).toEqual(['openai.responses'])
+    scope.setPanelOpen(anthropic, true)
+    expect(open()).toEqual(['anthropic.messages'])
+    // Shutting another panel leaves the open one.
+    scope.setPanelOpen(responses, false)
+    expect(open()).toEqual(['anthropic.messages'])
+    // Closed with its exit (no model of its own left), the entry's panel does not open again when it is ticked.
+    scope.setEntryModels(anthropic, ['gpt-a'])
+    scope.setExit(chat, 'some')
+    scope.setExitModels(chat, ['gpt-b'])
+    expect(scope.isOn(anthropic)).toBe(false)
+    scope.tickEntry(anthropic, true)
+    expect(open()).toEqual([])
+  })
 })

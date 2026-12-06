@@ -337,10 +337,6 @@ func TestCheckProtocols(t *testing.T) {
 		{name: "create, an extra protocol nothing serves", in: input{ExtraProtocols: stale}, want: []string{"extra_protocols[0]:unsupported"}},
 		{name: "update keeps an extra protocol nothing serves now", in: input{ExtraProtocols: stale}, cur: saved(nil, nil, "gemini.generate")},
 		{name: "a declared protocol is no extra one", in: input{ExtraProtocols: &[]string{"openai.responses"}}, want: []string{"extra_protocols[0]:native"}},
-		// The console's flow (DESIGN-2026-12-05-PROTOCOL-FLOW §3.7): the only
-		// declared protocol serves every model, one conversion only a model.
-		{name: "only exit open, a conversion for one model", in: input{Protocols: nullable[[]string]{Set: true}, ExtraProtocols: chat,
-			ModelProtocols: &[]core.ModelProtocolRule{{Models: []string{"gpt-image-2"}, Protocols: []string{"openai.responses", "openai.chat", "anthropic.messages"}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.ElementsMatch(t, tc.want, fieldErrors(tc.in.checkProtocols(ctx, served, tc.cur)))

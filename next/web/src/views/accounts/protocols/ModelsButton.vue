@@ -1,16 +1,17 @@
 <script setup lang="ts">
 // The button of a flow node saying which models it serves, "All models" or
-// "N models", that opens their panel (`panel`, the panel's id).
+// "N models", that opens their panel (`panel`, the panel's id): one panel
+// open on the whole card at a time (useProtocolScope.panelOpen).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SButton } from '@sub2api/ui'
-import type { Scope } from './protocolScope'
+import type { ProtocolColumn } from './protocolBinding'
+import type { ProtocolScope } from './useProtocolScope'
 
-const props = defineProps<{ scope: Scope; count: number; panel: string; disabled?: boolean }>()
-/** Whether the panel of its models is open. */
-const open = defineModel<boolean>('open', { required: true })
+const props = defineProps<{ column: ProtocolColumn; scope: ProtocolScope; panel: string; disabled?: boolean }>()
 const { t } = useI18n()
-const limited = computed(() => props.scope === 'some')
+const open = computed(() => props.scope.panelOpen(props.column))
+const limited = computed(() => props.scope.scopeOf(props.column) === 'some')
 </script>
 
 <template>
@@ -22,8 +23,8 @@ const limited = computed(() => props.scope === 'some')
     :aria-expanded="open"
     :aria-controls="open ? panel : undefined"
     data-testid="protocol-models"
-    @click="open = !open"
+    @click="scope.setPanelOpen(column, !open)"
   >
-    {{ limited ? t('accounts.protocols.card.nModels', count) : t('accounts.protocols.card.all') }}
+    {{ limited ? t('accounts.protocols.card.nModels', scope.served(column).length) : t('accounts.protocols.card.all') }}
   </SButton>
 </template>

@@ -11,16 +11,10 @@ import { useProtocolLabels } from './protocolLabels'
 import type { ProtocolScope } from './useProtocolScope'
 
 const props = defineProps<{ exit: ProtocolColumn; scope: ProtocolScope; panel: string; disabled?: boolean }>()
-/** Whether the panel of its models is open. */
-const open = defineModel<boolean>('open', { required: true })
 const { t } = useI18n()
 const labels = useProtocolLabels()
 const on = computed(() => props.scope.isOn(props.exit))
-
-function tick(next: boolean) {
-  props.scope.setExit(props.exit, next ? 'all' : 'off')
-  if (!next) open.value = false
-}
+const tick = (next: boolean) => props.scope.setExit(props.exit, next ? 'all' : 'off')
 </script>
 
 <template>
@@ -28,7 +22,7 @@ function tick(next: boolean) {
     <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(exit)" class="font-semibold" @update:model-value="tick" />
     <div class="mt-1 flex items-center justify-between gap-2 pl-7 text-xs text-fg-subtle">
       <span>{{ t('accounts.protocols.card.flow.exit') }}</span>
-      <ModelsButton v-if="on" v-model:open="open" :scope="scope.scopeOf(exit)" :count="scope.served(exit).length" :panel="panel" :disabled="disabled" />
+      <ModelsButton v-if="on" :column="exit" :scope="scope" :panel="panel" :disabled="disabled" />
     </div>
   </div>
 </template>

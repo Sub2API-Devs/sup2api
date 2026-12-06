@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { AccountType } from '@/api/types'
 import { i18n } from '@/i18n'
 import { codex, codexImages, mountEditor, openai, type Saved } from './fixtures'
+import { flowGeometry, type FlowLink } from './flowLayout'
 import FlowLinks from './FlowLinks.vue'
 import ProtocolFlow from './ProtocolFlow.vue'
 import { useProtocolScope, type ProtocolScope } from './useProtocolScope'
@@ -11,6 +12,7 @@ import { useProtocolScope, type ProtocolScope } from './useProtocolScope'
 // The platform list falls back to the built-in catalog.
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
 
 const MODELS = ['gpt-a', 'gpt-b']
 
@@ -37,6 +39,10 @@ async function openModels(w: VueWrapper, exit: string, protocol?: string) {
   await button.trigger('click')
   return w.get(`[id="${button.attributes('aria-controls')}"]`)
 }
+/** The models panels shown on the card, by the protocol whose button opened them. */
+const openPanels = (w: VueWrapper) => w.findAll('[data-testid="protocol-models"][aria-expanded="true"]').map(b => b.element.closest('[data-protocol], [data-exit]')!.getAttribute('data-protocol') ?? 'exit')
+/** Where the link of an entry into the common protocol starts. */
+const linkFrom = (w: VueWrapper, exit: string, protocol: string) => flow(w, exit).findAllComponents(FlowLinks)[0].props('links').find((l: FlowLink) => l.key === protocol)!.from
 
 describe('the protocol flow of an exit', () => {
   beforeEach(() => {
@@ -168,5 +174,62 @@ describe('the protocol flow of an exit', () => {
     // Following the exit again.
     await panel.findAll('input[type="radio"]')[0].setValue()
     expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat', 'openai.images'], model_protocols: [] })
+  })
+
+  it('opens one models panel on the whole card: opening another, across exits or from an entry, shuts it', async () => {
+    const { w } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
+    await openModels(w, 'openai.chat')
+    await openModels(w, 'openai.responses')
+    expect(w.findAll('[data-testid="protocol-models-panel"]')).toHaveLength(1)
+    expect(modelsButton(w, 'openai.chat').attributes('aria-expanded')).toBe('false')
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    expect([openPanels(w), w.findAll('[data-testid="protocol-models-panel"]').length]).toEqual([['anthropic.messages'], 1])
+    await openModels(w, 'openai.chat')
+    expect([openPanels(w), w.findAll('[data-testid="protocol-models-panel"]').length]).toEqual([['exit'], 1])
+  })
+
+  it('shuts an entry\'s panel when its exit closes it, not to pop open when ticked again', async () => {
+    const { w } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    await exitBox(w, 'openai.chat').setValue(false)
+    await exitBox(w, 'openai.chat').setValue(true)
+    await entry(w, 'openai.chat', 'anthropic.messages').setValue(true)
+    expect(modelsButton(w, 'openai.chat', 'anthropic.messages').attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-testid="protocol-models-panel"]').exists()).toBe(false)
+  })
+
+  it('moves the links of the entries below an open panel down by its height', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120)
+    const { w } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate'] })
+    expect(linkFrom(w, 'openai.chat', 'gemini.generate')).toBe(flowGeometry(2).entry(1))
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    await nextTick()
+    const at = flowGeometry(2, { entry: 0, height: 120 })
+    expect([linkFrom(w, 'openai.chat', 'anthropic.messages'), linkFrom(w, 'openai.chat', 'gemini.generate')]).toEqual([at.entry(0), at.entry(1)])
+    expect(at.entry(1)).toBe(flowGeometry(2).entry(1) + 120)
+  })
+
+  it('shows in an entry\'s panel the models it serves out of the choices (old data), to be taken off', async () => {
+    const { w, editor } = render(codexImages, { protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
+      { models: ['legacy'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
+    ] }, ['gpt-a'])
+    const panel = await openModels(w, 'openai.responses', 'openai.images')
+    const chip = (m: string) => panel.findAll('button').find(b => b.text() === m)!
+    expect(['gpt-a', 'legacy'].map(m => chip(m).attributes('aria-pressed'))).toEqual(['false', 'true'])
+    await chip('gpt-a').trigger('click')
+    await chip('legacy').trigger('click')
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
+      { models: ['gpt-a'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
+    ] })
+  })
+
+  it('counts the models in English as 1 model or 2 models', async () => {
+    i18n.global.locale.value = 'en'
+    const { w } = render(codexImages, { protocols: null, extra_protocols: ['openai.chat', 'openai.images'] }, ['gpt-5.5', 'gpt-image-2'])
+    const panel = await openModels(w, 'openai.responses', 'openai.images')
+    await panel.findAll('input[type="radio"]')[1].setValue()
+    expect(modelsButton(w, 'openai.responses', 'openai.images').text()).toBe('2 models')
+    await panel.findAll('button').find(b => b.text() === 'gpt-5.5')!.trigger('click')
+    expect(modelsButton(w, 'openai.responses', 'openai.images').text()).toBe('1 model')
   })
 })
