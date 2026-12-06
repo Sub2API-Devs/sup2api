@@ -1,3 +1,4 @@
+mod accounts_check;
 mod auth;
 mod cookies;
 mod env_info;
@@ -10,6 +11,8 @@ mod tls;
 mod turn_state;
 mod wham;
 mod wire;
+mod ws_relay;
+mod ws_upstream;
 mod zstd_frame;
 
 use std::io::{Read, Write};
@@ -43,7 +46,7 @@ use crate::wham::{
 use crate::wire::DEFAULT_RESPONSES_MODEL;
 
 const TOP_HELP: &str = "\
-sub2api-codex-cli — Official OpenAI Codex CLI (0.173.0) compatible HTTP client & transport
+sub2api-codex-cli — Official OpenAI Codex CLI (0.174.0) compatible HTTP client & transport
 
 USAGE:
   sub2api-codex-cli <subcommand> [options]
@@ -55,13 +58,13 @@ SUBCOMMANDS:
   login           Authorize ChatGPT account (browser PKCE or --device-auth) and save locally
   status          Show saved local account status, installation_id, and User-Agent
   logout          Remove saved local credentials (optionally --revoke upstream)
-  test            Run official Codex 0.173.0 account test ('ping') with saved/passed credentials
+  test            Run official Codex 0.174.0 account test ('ping') with saved/passed credentials
   quota           Query account quota / rate-limit usage windows (alias: usage)
   reset-credits   List or consume rate-limit reset cards (aliases: resets, reset-cards)
-  responses       Send a direct /responses request over HTTP/2 zstd
+  responses       Send a direct /responses request over HTTP/1.1 zstd
   gateway         Start local HTTP API gateway (/v1/responses, /v1/chat/completions, /v1/quota, /v1/reset-credits)
   serve           Run internal loopback transport bridge for sub2api Core
-  request         Execute a raw HTTP/2 request with Codex TLS/zstd transport
+  request         Execute a raw HTTP/1.1 request with Codex TLS/zstd transport
 
 COMMON ACCOUNT OPTIONS (supported by login, status, logout, test, quota, reset-credits, responses, gateway):
   --auth-file <PATH>          Explicit credentials JSON path (default: ~/.sub2api-codex/auth.json; reads ~/.codex/auth.json if present)
@@ -150,7 +153,7 @@ OPTIONS:
   -h, --help            Show this help message";
 
 const HELP_TEST: &str = "\
-sub2api-codex-cli test — Run official Codex 0.173.0 account liveness test ('ping')
+sub2api-codex-cli test — Run official Codex 0.174.0 account liveness test ('ping')
 
 USAGE:
   sub2api-codex-cli test [--model <SLUG>] [--json] [account options]
@@ -217,7 +220,7 @@ EXAMPLES:
   sub2api-codex-cli reset-credits use --credit-id rc_123456 --json";
 
 const HELP_RESPONSES: &str = "\
-sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request over HTTP/2 zstd
+sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request over HTTP/1.1 zstd
 
 USAGE:
   sub2api-codex-cli responses [options] [PROMPT]
@@ -261,7 +264,10 @@ OPTIONS:
   -h, --help                  Show this help message";
 
 const HELP_SERVE: &str = "\
-sub2api-codex-cli serve — Internal loopback HTTP/2 transport bridge for sub2api Core
+sub2api-codex-cli serve — Internal loopback transport bridge for sub2api Core
+
+Endpoints: POST /http (one upstream HTTP request), GET /ws (upgrade to an
+upstream Responses WebSocket dialed with the official Codex fingerprint).
 
 USAGE:
   sub2api-codex-cli serve [--unix <socket_path> | --bind <addr>]
@@ -272,7 +278,7 @@ OPTIONS:
   -h, --help            Show this help message";
 
 const HELP_REQUEST: &str = "\
-sub2api-codex-cli request — Execute a raw HTTP/2 request through the Codex TLS/zstd transport pool
+sub2api-codex-cli request — Execute a raw HTTP/1.1 request through the Codex TLS/zstd transport pool
 
 USAGE:
   sub2api-codex-cli request --url <URL> [options]
@@ -933,7 +939,7 @@ async fn run_serve_cmd(args: &[String]) -> Result<(), String> {
     server::run_serve(target).await
 }
 
-/// One-shot raw HTTP/2 request invocation:
+/// One-shot raw HTTP/1.1 request invocation:
 ///   sub2api-codex-cli request --url <URL> [--method POST] [--header K:V]... [--proxy URL] [--compress-zstd] [--follow-redirects] [--allow-private] [--data BODY | --stdin]
 async fn run_request_cmd(args: &[String]) -> Result<(), String> {
     if has_help_flag(args) {
@@ -1070,6 +1076,9 @@ mod tests {
         }
         let serve_help = help_text_for(Some("serve")).unwrap();
         assert!(serve_help.contains("[--unix <socket_path> | --bind <addr>]"));
+        // The Responses WebSocket lives on the bridge (`serve`, GET /ws) only;
+        // the standalone `responses` command and local gateway stay HTTP.
+        assert!(serve_help.contains("GET /ws"));
         assert!(!help_text_for(Some("responses")).unwrap().contains("--ws"));
         assert!(!help_text_for(Some("gateway"))
             .unwrap()

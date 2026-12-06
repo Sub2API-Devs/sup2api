@@ -262,7 +262,7 @@ pub async fn run_account_test(
     }
 }
 
-/// Executes a one-shot `/responses` request directly using local credentials over HTTP/2 zstd.
+/// Executes a one-shot `/responses` request directly using local credentials over HTTP/1.1 zstd.
 pub async fn run_direct_responses(
     session: &AuthSession,
     base_url: Option<&str>,
@@ -1092,7 +1092,8 @@ mod tests {
         let cc_json: Value = cc.json().await.unwrap();
         assert_eq!(cc_json["choices"][0]["message"]["content"], "gateway-ok");
 
-        // Verify GET /v1/responses returns 404 (no WebSocket mode)
+        // The standalone local gateway has no WebSocket mode: the native
+        // Responses WebSocket is a bridge (`serve`, GET /ws) feature.
         let get_ws = cli
             .get(format!("http://{gw_addr}/v1/responses"))
             .header("Authorization", "Bearer local-secret")

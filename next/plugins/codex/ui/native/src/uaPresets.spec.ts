@@ -7,6 +7,7 @@ import {
   DEFAULT_ORIGINATOR,
   findOSPreset,
   formatPresetUserAgent,
+  osInfoVersion,
   parsePresetUserAgent,
   pickRandomPresetUserAgent,
   syncPresetOriginator,
@@ -26,7 +27,9 @@ describe('uaPresets', () => {
           expect(shell.token).not.toBe('unknown')
           const ua = formatPresetUserAgent(group.id, ver.id, shell.token)
           expect(HEADER_VALUE.test(ua)).toBe(true)
-          expect(ua).toBe(`${DEFAULT_ORIGINATOR}/${CODEX_CLI_VERSION} (${group.osType} ${ver.version}; ${ver.arch}) ${shell.token}`)
+          expect(ua).toBe(
+            `${DEFAULT_ORIGINATOR}/${CODEX_CLI_VERSION} (${group.osType} ${osInfoVersion(ver.version)}; ${ver.arch}) ${shell.token} (${DEFAULT_ORIGINATOR}; ${CODEX_CLI_VERSION})`
+          )
           expect(parsePresetUserAgent(ua)).toEqual({
             mode: group.id,
             osId: group.id,
@@ -45,31 +48,44 @@ describe('uaPresets', () => {
     expect(parsePresetUserAgent('')).toEqual({ mode: 'default' })
     expect(parsePresetUserAgent('   ')).toEqual({ mode: 'default' })
     expect(parsePresetUserAgent('my-custom-agent/2.0')).toEqual({ mode: 'custom' })
-    expect(parsePresetUserAgent('codex_cli_rs/0.173.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'custom' })
+    expect(parsePresetUserAgent('codex_cli_rs/0.174.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'custom' })
     expect(parsePresetUserAgent('codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) Apple_Terminal/455')).toEqual({
       mode: 'macos',
       osId: 'macos',
       versionId: 'macos-15.5-arm64',
       shellToken: 'Apple_Terminal/455'
     })
-    expect(parsePresetUserAgent('codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215')).toEqual({
+    expect(parsePresetUserAgent('codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215')).toEqual({
       mode: 'windows',
       osId: 'windows',
       versionId: 'win-10.0.26100-x86_64',
       shellToken: 'Tabby/1.0.215',
       customShell: true
     })
-    expect(syncPresetOriginator('codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215', 'codex_exec')).toBe(
-      'codex_exec/0.173.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215'
+    expect(syncPresetOriginator('codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215', 'codex_exec')).toBe(
+      'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)'
     )
+    // The TUI form (os_info versions, client suffix) parses back to its preset.
+    expect(parsePresetUserAgent('codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)')).toEqual({
+      mode: 'debian',
+      osId: 'debian',
+      versionId: 'debian-13-x86_64',
+      shellToken: 'xterm-256color'
+    })
+    expect(parsePresetUserAgent('codex_cli_rs/0.173.0 (Arch Linux rolling; x86_64) kitty')).toEqual({
+      mode: 'arch',
+      osId: 'arch',
+      versionId: 'arch-rolling-x86_64',
+      shellToken: 'kitty'
+    })
   })
 
   it('preserves a shared terminal across OS switches and falls back when OS-exclusive', () => {
     const shared = buildUserAgentForOS('windows', 'vscode/1.105.1', 'codex_exec')
-    expect(shared).toBe('codex_exec/0.173.0 (Windows 10.0.26100; x86_64) vscode/1.105.1')
+    expect(shared).toBe('codex_exec/0.174.0 (Windows 10.0.26100; x86_64) vscode/1.105.1 (codex_exec; 0.174.0)')
 
     const fallback = buildUserAgentForOS('macos', 'WindowsTerminal')
-    expect(fallback).toBe('codex_cli_rs/0.173.0 (Mac OS 15.5; arm64) Apple_Terminal/455')
+    expect(fallback).toBe('codex-tui/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.174.0)')
   })
 
   it('supports custom originators containing spaces or slashes when parsing presets', () => {
@@ -80,6 +96,21 @@ describe('uaPresets', () => {
       versionId: 'macos-15.5-arm64',
       shellToken: 'Apple_Terminal/455'
     })
+  })
+
+  it('prints OS versions as os_info 3.14.0 does', () => {
+    for (const [raw, want] of [
+      ['13', '13.0.0'],
+      ['24.04', '24.4.0'],
+      ['15.4.1', '15.4.1'],
+      ['10.0.26100', '10.0.26100'],
+      ['1.2.3.4', '1.2.3.4'],
+      ['Unknown', 'Unknown'],
+      ['', 'Unknown'],
+      ['+7', '7.0.0']
+    ] as const) {
+      expect(osInfoVersion(raw)).toBe(want)
+    }
   })
 
   it('picks a valid built-in preset different from the current User-Agent', () => {

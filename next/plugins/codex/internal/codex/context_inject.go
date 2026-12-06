@@ -55,11 +55,13 @@ func explicitResponsesLiteDisabled(root gjson.Result, inboundHeaders map[string]
 	if strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false") {
 		return true
 	}
-	cmLite := root.Get("client_metadata.x-openai-internal-codex-responses-lite")
-	if cmLite.Type == gjson.False {
-		return true
+	for _, key := range []string{"x-openai-internal-codex-responses-lite", wsResponsesLiteKey} {
+		cmLite := root.Get("client_metadata." + gjson.Escape(key))
+		if cmLite.Type == gjson.False || cmLite.Type == gjson.String && strings.EqualFold(strings.TrimSpace(cmLite.Str), "false") {
+			return true
+		}
 	}
-	return cmLite.Type == gjson.String && strings.EqualFold(strings.TrimSpace(cmLite.Str), "false")
+	return false
 }
 
 func isImageGenerationToolRequest(root gjson.Result) bool {

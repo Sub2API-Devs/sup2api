@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -33,4 +34,21 @@ func (v *validator) webSocketEndpoint(f string, e manifest.Endpoint) {
 	if e.Task != nil {
 		v.add(f+".task", "unsupported", "a websocket endpoint cannot be an async task endpoint")
 	}
+	seen := make(map[string]bool, len(e.ControlMessages))
+	for i, m := range e.ControlMessages {
+		g := fmt.Sprintf("%s.controlMessages[%d]", f, i)
+		switch {
+		case strings.TrimSpace(m) == "" || m != strings.TrimSpace(m):
+			v.add(g, "invalid", "a control message type must be a non-empty word without surrounding spaces")
+		case m == turnMessage:
+			v.add(g, "invalid", "%q starts a turn; it cannot be a control message", turnMessage)
+		case seen[m]:
+			v.add(g, "duplicate", "control message %q is listed twice", m)
+		}
+		seen[m] = true
+	}
 }
+
+// turnMessage is the message type that starts a turn on a websocket
+// endpoint; the host accepts no other as one.
+const turnMessage = "response.create"

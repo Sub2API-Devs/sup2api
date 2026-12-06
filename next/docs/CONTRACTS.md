@@ -9950,7 +9950,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 - **移除 Codex WebSocket 支持**：为保持核心与插件架构简洁低耦合，`codex` 0.3.x 与 `sub2api-codex-cli` 移除 WebSocket（`platform.websocket.v1`、`responses_websocket`、`quota.events`）及核心 `gateway.WebSocketDialer`，统一提供 HTTP `/v1/responses`（流式与 `streamOnly: ["openai.responses"]` 非流式合成）及经核心转换的 `/v1/chat/completions`、`/v1/images/generations`、`/v1/images/edits`（核心内置的通用标准 OpenAI WebSocket 能力对 `openai` 插件保留不变，§142 的通用机制亦保留）。
 - **传输特征（`next/codex-cli`，随 `codex-0.3.1.s2plugin` 的 `runtimes/<os>-<arch>/sub2api-codex-cli` 分发）**：
-  - 使用与官方 `codex-rs` 0.173.0 一致的 `reqwest 0.12.28`（严格固定系统原生 `native-tls` 指纹——Linux 下启用 `native-tls-vendored` 从源码编译并静态链接 OpenSSL，二进制不动态链接 `libssl`/`libcrypto`，网关与运行镜像无需额外库；未启用 `native-tls-alpn`，与官方 `codex-rs` 相同默认协商 HTTPS/1.1；**绝不在 TLS 握手失败时自动回退 `rustls`**，仅在显式配置自定义 CA `CODEX_CA_CERTIFICATE` 优先于 `SSL_CERT_FILE` / `SSL_CERT_DIR` 时使用 `rustls` 并按 `custom_ca_hash` 复用连接池；连接期防 DNS 重绑定 `GuardedDnsResolver`、`Accept-Encoding: gzip, zstd`、90 秒空闲池、现有 `Cookie` 与缓存的 Cloudflare/`__oailb` Cookie 自动合并）。
+  - 使用与官方 `codex-rs` 0.174.0 一致的 `reqwest 0.12.28`（严格固定系统原生 `native-tls` 指纹——Linux 下启用 `native-tls-vendored` 从源码编译并静态链接 OpenSSL，二进制不动态链接 `libssl`/`libcrypto`，网关与运行镜像无需额外库；未启用 `native-tls-alpn`，与官方 `codex-rs` 相同默认协商 HTTPS/1.1；**绝不在 TLS 握手失败时自动回退 `rustls`**，仅在显式配置自定义 CA `CODEX_CA_CERTIFICATE` 优先于 `SSL_CERT_FILE` / `SSL_CERT_DIR` 时使用 `rustls` 并按 `custom_ca_hash` 复用连接池；连接期防 DNS 重绑定 `GuardedDnsResolver`、`Accept-Encoding: gzip, zstd`、90 秒空闲池、现有 `Cookie` 与缓存的 Cloudflare/`__oailb` Cookie 自动合并）。
   - `serve` 支持 `--unix <socket_path>`（生产默认，输出 `{"network":"unix","addr":"...","version":"..."}`）与 `--bind <ip:port>`（输出 `"network":"tcp"`），stdin 关闭自动退出，子进程环境按最小白名单隔离。
   - 账号、代理与身份多维隔离：已绑定账号（`AccountID > 0`）传递 `cookie_scope: "account:<id>"`，未绑定账号（`AccountID <= 0`）标记 `ephemeral: true`；`resolve_account_scope` 将基础域、出站代理指纹与稳定上游身份（`installation_id` / `chatgpt-account-id`，故意不含随刷新轮换的 `authorization`）拼合为 `{base}|proxy:{proxy_fp}|id:{id_fp}` 并按域名分桶，保证同一账号同代理刷新令牌保留热 Cookie，切换代理或换绑身份立即使用干净连接池与 Cookie 桶。
   - 请求体压缩、响应头回传、同轮 `x-codex-turn-state` 自动回放与 `reasoning.encrypted_content` 推理签名自动回填：插件通过 `ZstdCompressionRule` 声明 `/backend-api/codex/responses` 非空 POST 请求体按流式 Zstandard level 3 压缩并设置 `Content-Encoding: zstd`；核心 `core.ProviderHeaders` 放行上游响应头 `x-codex-turn-state` 回传给下游客户端（并记入 §141.4 `boundHeaderTracker`）。`sub2api-codex-cli` 在处理请求前透明解码 `zstd`/`gzip` 请求体执行两类签名治理后按原编码重压发出：
@@ -9959,9 +9959,9 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
   - 独立 CLI 模式：`sub2api-codex-cli` 同时支持脱离核心直接运行（`help [subcommand]`、`version`、`login` 本地 `127.0.0.1:1455` 浏览器 PKCE——对齐 `codex-rs` 0.172.0 `login/src/server.rs`，`redirect_uri: http://127.0.0.1:<端口>/auth/callback`——与 `--device-auth`、`status`、`logout`、`test`、`quota`/`usage`、`reset-credits list|use`、`responses` HTTP 直连、`gateway` 本地 HTTP `/v1/responses`、`/v1/chat/completions`、`/v1/quota` 与 `/v1/reset-credits` 转发网关）。
 - **`codex` 0.3.1 清单、预生成 `installation_id`、跨账号反关联加固与 0.2.1–0.2.5 特性保留**：
   - 清单声明 `hostCompat: ">=0.1.321 <0.2.0"`、`externalServices: ["auth.openai.com", "chatgpt.com"]` 与极高风险宿主权限 `exec`（`runtimes/{os}-{arch}/sub2api-codex-cli`）及 `net.direct`（无 `scope`；由 `plugin:grant:critical` 批准）。内置插件升级在滚动计划完成后才开始（§37）。
-  - 默认 `originator: codex_cli_rs`、`version: 0.173.0`、`user-agent: codex_cli_rs/0.173.0 (<OS>; <arch>) <terminal>`（采集宿主机真实系统版本、CPU 架构与终端标识，无 `TERM` 环境变量时回退宿主系统内置默认终端、不输出 `unknown`，无硬件指纹；`CodexAuthForm` 与 `CodexSettings` 内置按操作系统的默认终端、常见终端/Shell 预设与自定义终端输入，出站 `x-codex-turn-metadata.sandbox` 自动对齐生效 `User-Agent` 的操作系统）。
+  - 默认 `originator: codex_cli_rs`、`version: 0.174.0`、`user-agent: codex_cli_rs/0.174.0 (<OS>; <arch>) <terminal>`（2026-12-06 起默认改为官方交互 TUI 的 `codex-tui`，User-Agent 带 `(codex-tui; 0.174.0)` 后缀、系统段按 os_info，见 PLUGIN-CODEX §36.4；采集宿主机真实系统版本、CPU 架构与终端标识，无 `TERM` 环境变量时回退宿主系统内置默认终端、不输出 `unknown`，无硬件指纹；`CodexAuthForm` 与 `CodexSettings` 内置按操作系统的默认终端、常见终端/Shell 预设与自定义终端输入，出站 `x-codex-turn-metadata.sandbox` 自动对齐生效 `User-Agent` 的操作系统）。
   - 账号专属 `installation_id`（新建表单预生成）与旧账号首次刷新固化：新建账号打开 `CodexAuthForm` 时前端立即预生成 UUID v4 填入 `installation_id`（支持手动修改或点击“重新生成”），设备码轮询（`/auth/device/poll`）、浏览器换码（`/auth/codex/exchange`）与 `ValidateCredentials` 原样保留合法 UUID v4（仅在直接 API 调用未传时才兜底生成），重新授权与刷新保留原值；0.3.0 之前（如 0.2.5）已授权、尚未存储 `installation_id` 的旧账号，转发时使用由账号 ID 确定性派生的 `installation_id`，并在首次刷新令牌成功时（`ParseRefreshResponse`）将该派生 `installation_id` 写入凭证补丁落库，保证升级前后上游看到的 `installation_id` 不变。
-  - 发送 `0.173.0` HTTP 权威头集合（`session-id`、`thread-id`、`x-client-request-id`、`x-codex-window-id`、`x-codex-turn-metadata`、`x-codex-beta-features: remote_compaction_v2`、`x-codex-routing-hint`、`x-codex-exclude`、`x-codex-exclude-stream-fields`、`accept: text/event-stream`、`content-type: application/json` 及条件头 `x-openai-subagent`、`x-openai-memgen-request`（含 `memory_consolidation` 子代理）、`x-codex-parent-thread-id`、`x-codex-turn-state`、`x-openai-internal-codex-responses-lite`），并执行跨账号零关联剥离：
+  - 发送 `0.174.0` HTTP 权威头集合（`session-id`、`thread-id`、`x-client-request-id`、`x-codex-window-id`、`x-codex-turn-metadata`、`x-codex-beta-features: remote_compaction_v2`、`x-codex-routing-hint`、`x-codex-exclude`、`x-codex-exclude-stream-fields`、`accept: text/event-stream`、`content-type: application/json` 及条件头 `x-openai-subagent`、`x-openai-memgen-request`（含 `memory_consolidation` 子代理）、`x-codex-parent-thread-id`、`x-codex-turn-state`、`x-openai-internal-codex-responses-lite`），并执行跨账号零关联剥离：
     1. `x-codex-turn-state` **严格只从经核心 §141.4 归属校验的 `inbound_headers` 读取**，绝不从请求体 `client_metadata["x-codex-turn-state"]` 提升为请求头，同时从出站 `client_metadata` 中彻底删除；
     2. 不声明、不透传客户端 `traceparent` 与 `tracestate`（防止 128 位 OTel trace-id 跨故障转移账号直接串联）；
     3. 出站 `x-codex-turn-metadata` 剥离携带客户端本机路径、Git 远端与提交哈希的 `workspaces` 及一切未知客户端键（与非 Git 目录运行的官方 `codex-rs` 一致，入站携带 `codex_version` 时统一归一化为 `0.173.0`），外层 `client_metadata` 严格按官方 `0.173.0` 已知白名单输出（不含 `mcp_attribution` 等已废弃或未知扩展键）；`x-openai-internal-codex-responses-lite` 兼容入站头与 `client_metadata` 读取后从请求体剥离。
@@ -10740,3 +10740,106 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - SDK：`manifest/endpoint_form_test.go`（`FormOfProblem`、`FormPartner`、`TestPathAPIVersion`）、`pluginsdk/request_test.go`（`TestEndpoint`）、`providers/gemini/version_test.go`、`providers/openai/openai_test.go`、`standard` 的 `merge_test.go`、`platform_test.go`、goldentest 的 `upstream_endpoint`、一致性套件的 `manifest_test.go`。
 - 核心：`core/upstream_endpoint_test.go`（含 `TestCrossProtocol`、`TestUpstreamEndpointWithoutPlatform`）、`gateway/upstream_endpoint_test.go`（转换与插件拿到的端点、改图要自己的端点）、`gateway/cross_endpoint_test.go`（`TestConvertedEndpointOfADeclaredProtocol`：已声明协议的另一端点经转换不算 cross；`TestFormConversionRoute`）、`gateway/form_conversion_test.go`（只配对 `formOf`、按协议判断、协议转换后再改形式）、`account/testprotocols_test.go`、`account/testendpoint_test.go`（测试带的端点、`usage_protocol` 去空白、`testedEndpoint`）、`account/testusage_test.go`、`account/form_protocols_test.go`（含 `TestConvertedEndpointOfADeclaredProtocol`）、`usage/reserved_facts_test.go`（含 `TestReconcileFactsFallBackToTheProtocol`）、`migrations/protocol_endpoints_db_test.go`（各表、`TestMigration0132RenamesUsageLogs` 的 `hops` 不去重、`TestMigration0132MergesUsageHourly`、`TestMigration0132DropsDeclaredExtraProtocols`、幂等、预检）。
 - 转换：golden 按端点分用例（CONVERT-MATRIX §10.1，`TestGoldenEndpoints` 还检查 `options.stream` 与客户端端点相符）；`convert/remote_endpoint_test.go`（远程转换器的读回答拿到上游端点）。插件：vertex（`TestAPIVersion`）、grok_build、codex、moderation、gemini、newapi、sub2api 的测试按端点。
+
+## 157. 传输桥的 WebSocket 升级 `/ws`、原生 WS 的运行时判断、轮中控制消息（2026-12-06，讨论串 #27；核心 0.3.2；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`plugin.proto` 的 `UpstreamTransport` 加 `websocket = 5`、`ConfigureResponse` 加 `optional bool upstream_websocket = 2`，SDK `clibridge.Config.WebSocket` / `WithWebSocket()` / `Bridge.SetWebSocket()`，清单端点加 `controlMessages`，`internal/core` 加 `core.UpstreamWebSocketer`、`core.UpstreamTransportHandle`、`UpstreamTransportRegistry.UpstreamWebSocket`，`RegisterUpstreamTransport` 改为返回句柄；设计见 `.project-files` 的 thread27/codex-ws-design.md v5）
+
+§143 的传输桥只有请求-响应（`POST /http`）。本节给它加 WebSocket 升级，使声明了 `platform.websocket.v1` 又经传输桥出站的插件（codex）由随包辅助进程拨出上游 WebSocket：握手字节、TLS、帧层都由辅助进程按官方客户端实现，核心只经本机一跳交换消息。核心里没有厂商代码。
+
+### 157.1 能力位
+
+- `UpstreamTransport.websocket = 5`（`bool`）：辅助进程实现了下面的 `GET /ws`，InitHost 时上报的初值。SDK：`clibridge.Config{WebSocket: true}`，或 `cfg.WithWebSocket()`（返回打开它的副本）；`Start` 把它原样写进上报的 `UpstreamTransport`。辅助进程与插件同包发布，没有单独的版本协商。
+- **运行时开关 `ConfigureResponse.upstream_websocket`**（`optional bool`）：插件设置在 InitHost 之后才经 `Configure` 下发，运行时改设置也只触发 `Configure`，所以“原生 WebSocket”这类开关在这里生效。规则：核心每次**接受**的 `Configure`（启动时的和改设置触发的都算；被拒的不算）之后刷新这个插件进程所注册传输桥的位：填了就以它为准，没填就回到 InitHost 时 `UpstreamTransport.websocket` 的值。
+  - SDK：插件在 `Configurer.Configure` 里调 `(*clibridge.Bridge).SetWebSocket(on bool)`；SDK 运行时在每次接受的 `Configure` 回答里自动带上插件 `UpstreamTransport()` 当时的 `websocket` 位（任何实现 `pluginsdk.UpstreamTransportProvider` 的插件都一样）。没有传输桥的插件不带这个字段。
+  - 核心：`RegisterUpstreamTransport` 返回 `core.UpstreamTransportHandle`（`SetWebSocket`、`Unregister`），`grpcruntime` 在 `configure` 成功后调 `SetWebSocket`。
+- 核心按插件 id 记住当前生效的端点（§143.1 的栈顶）是否带这个位（初值来自 InitHost，之后按上一条刷新）。
+- 没有带这个位的传输桥收到 WebSocket 升级请求时，`RoundTrip` 直接报错（`does not serve websocket upgrades`），不会改走直连，也不会发给 `/http`。
+
+### 157.2 `GET http://plugin-bridge/ws`
+
+核心发给辅助进程的本机请求（HTTP/1.1 升级，不带请求体）：
+
+| 头 | 内容 |
+|---|---|
+| `X-Sub2api-Bridge-Token` | 同 `/http` |
+| `X-Sub2api-Bridge-Meta` | base64url（无填充）的 JSON，字段与 `/http` 的 `httpRequestSpec` 相同：`method` 固定 `"GET"`；`url` 是上游地址，scheme 为 `wss://`（明文上游为 `ws://`）；`headers` 见 157.4；`proxy`、`allow_private`、`allow_private_proxy`、`cookie_scope`、`ephemeral` 同 `/http`；`follow_redirects`、`compress_zstd` 恒为 `false`；`from_bridge` 恒为 `true` |
+| `Connection: Upgrade`、`Upgrade: websocket`、`Sec-WebSocket-Version: 13`、`Sec-WebSocket-Key` | 本机这一跳的握手。**不带 `Sec-WebSocket-Extensions` 和 `Sec-WebSocket-Protocol`**：本机这一跳不压缩、不协商子协议，辅助进程也不得在 101 里给出扩展 |
+
+辅助进程自己和上游握手：上游握手的 `Sec-WebSocket-Key`、`Sec-WebSocket-Extensions`、`Host`、cookie 以及头的顺序和是否出现，都由辅助进程按它对齐的官方客户端决定；`headers` 只提供值。它的回答有三种：
+
+1. **上游接受（101）**：辅助进程对核心回 `101 Switching Protocols`，带本机一跳的 `Connection: Upgrade`、`Upgrade: websocket`、`Sec-WebSocket-Accept`（按核心给的 `Sec-WebSocket-Key` 计算），以及 `X-Sub2api-Bridge-Resp`：base64url JSON `{"status":101,"version":"HTTP/1.1","headers":[[名,值],…]}`，`headers` 是上游 101 的响应头（`set-cookie` 可省略，辅助进程自己存进 cookie 库）。核心把它当作上游握手的响应头：配额观测（`observeQuota`）、账号绑定头（§141.4）都读它；其中的 `connection`、`upgrade`、`sec-websocket-*` 被丢掉，换成本机一跳的。之后这条本机连接就是上游连接的替身（157.3）。
+2. **上游拒绝（上游回了非 101）**：辅助进程回一个普通 HTTP 响应（状态码建议就用上游的），带 `X-Sub2api-Bridge-Resp`（`status` 是上游状态码，`headers` 是上游响应头），响应体是上游的响应体。核心以 `status`、`headers` 为准（不看本机状态码），`gzip`/`zstd` 编码的响应体按 `/http` 的规则解开，交给网关当作握手被拒：配额观测、`ClassifyError` 决定是否换号，与直连拨号被拒相同。
+3. **本机错误（上游没有回答：拨号、代理、TLS、SSRF 拒绝、参数错误等）**：任意状态码（建议 502），带 `X-Sub2api-Bridge-Error: <说明>`，不带 `X-Sub2api-Bridge-Resp`。核心把它当作连接失败（`ClassifyError` 的 `transport_error`）。
+   - **本机容量不足**是本机错误的一种：辅助进程因为自己的上限拒绝建连，没有碰上游。codex 辅助进程有两个这样的上限：全局并发中继 1024 条，以及每账号上游连接数（插件设置 `ws_max_connections`，握手内部头 `x-sub2api-codex-ws-max-conns`）。这时回 `503`，`X-Sub2api-Bridge-Error` 的说明**必须以 `local capacity: ` 开头**（含冒号后的空格），例如 `local capacity: websocket connection limit for this account reached (8)`。核心按这个前缀判定为本地失败：只换号，不冷却账号。别的本机错误不得使用这个前缀。
+
+Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的同一组间隔（50、150、300 毫秒）重试本机连接；本机请求的头和 Meta 不变。
+
+### 157.3 101 之后的本机连接
+
+- 本机连接上的每条文本/二进制消息与上游连接上的消息一一对应，方向各自保持顺序。辅助进程可以按 §6.5 的规则改写核心发出的消息（会话池映射、turn_state、重新盖章等，codex 专用，见 PLUGIN-CODEX），上游发来的消息原样交给核心。
+- 控制帧各跳各管：核心对本机连接每 30 秒 ping，辅助进程自己回 pong，不转发到上游；上游的 ping 由辅助进程回答，不转给核心。
+- 上游关闭连接（收到 Close 帧）时，辅助进程用**相同的 close code 和 reason** 关闭本机连接；上游连接没有 Close 就断开时，辅助进程直接断开本机连接。核心关闭或断开本机连接时，辅助进程结束对应的上游连接。
+- 本机一跳没有消息大小上限（核心 `SetReadLimit(-1)`），超过上游上限的消息由辅助进程按它对齐的客户端处理（codex：本地回 `websocket_message_too_large` 错误事件）。
+
+### 157.4 头列表 `headers` 的格式（`/http` 与 `/ws` 相同）
+
+- `[[名, 值], …]`：名一律小写；同名的多个值相邻、保持原先顺序。**核心不排序**：名按请求头（Go `http.Header`）遍历出的顺序给出，每次请求可能不同。
+- 插件给核心的头（`UpstreamRequest.headers` / `default_headers`）是 proto `map`，插件写的顺序在线上就已经没有了；所以列表的顺序**不表达任何意图**。codex 的辅助进程按官方客户端决定最终的顺序和大小写，不沿用列表顺序；grok_build 的辅助进程按列表顺序发出（与本节之前相同；它用 `http::HeaderName` 解析头名，本来就一律小写发出）。
+- 不在列表里的：`content-length`、`transfer-encoding`（`/http`），以及 `/ws` 的 `host`、`connection`、`upgrade`、`sec-websocket-*`（这些由辅助进程生成）。`/http` 的 `content-encoding: zstd`（§143 的声明式压缩）追加在列表末尾。
+
+### 157.5 原生 WebSocket 的运行时判断
+
+- `core.ServesNatively(b, ep)` 对 WebSocket 端点的判断从“清单有 `platform.websocket.v1`”改为“有这个能力**并且**此刻能拨出上游 WebSocket”：`b.Client` 实现了 `core.UpstreamWebSocketer` 时问它的 `UpstreamWebSocket()`。`grpcruntime` 的平台适配器实现它：插件没有、也不要求传输桥时为真（核心直连拨号，openai、sub2api、newapi 等照旧）；有或要求传输桥时，只有当前生效的端点带 `websocket` 位才为真。
+- 判断为否时，这个账号类型的 WS 端点按 §154.3 经 HTTP 桥服务。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由和 `GET /account-types` 端点的 `via` 按同一判断随时变化。
+- **“声明”是静态的**：类型是否声明这个协议只看清单（`core.DeclaresProtocol`，加上插件有 `platform.websocket.v1`，`core.BuildsNatively`），与此刻能否拨号无关。所以 `core.CrossProtocol` 对它为否：
+  - 保存账号时 `protocols` 照常可以含 WS（不报 `cross_platform`），`extra_protocols` 里新加它照旧报 `native`；
+  - 调度按账号的 `protocols` 判断（为 `null` 或列了它就放行，没列就是 `SchedProtocolClosed`），不要求勾选转换，不会报 `SchedConversionNotEnabled`。
+  - 结果：开关关掉、插件或辅助进程重启期间，原本原生开放 WS 的账号自动回落到 HTTP 桥，新会话不会因为没有账号而失败。插件清单本身不声明 `platform.websocket.v1` 的类型仍按转换处理（要勾选）。
+- **开关切换时的在途会话**：判断只影响之后的选路，从下一个新会话起生效。
+  - 已经开始的会话不受影响：选路在首轮决定一次（§154.3）；原生会话已经打开的上游连接（本机连接早已 101）照常用到它结束，关掉开关不会断开它。HTTP 桥会话也照旧走 HTTP。
+  - 例外：原生会话的上游连接结束后（60 分钟上限、401、上游断开），下一轮开始前先看会话所用的账号类型此刻是否还 `ServesNatively`。不再是（开关已关、辅助进程重启中）时，核心不重新连接、也不让这一轮失败，而是以 `1012`（Service Restart，`wsCloseRestart`）关闭客户端连接；客户端重连后的新会话按新判断选路（例如走 HTTP 桥）。会话不会中途改走 HTTP 桥，也不会因为找不到能拨号的账号而冷却任何账号。
+  - 兜底：判断和拨号之间开关恰好被关掉时，传输桥拒绝升级的错误（`does not serve websocket upgrades`）包着 `core.ErrUpstreamTransportLocal`，按 157.9 换号、不冷却。这一轮没有账号能拨号时失败（503）；会话还没打开过上游连接（首轮握手都没成功），所以下一轮重新选路（`wsSession.begin`：原生模式但 `s.rt` 为空时重新 `decideMode`），按新判断走 HTTP 桥，不会一直卡在原生模式。
+
+### 157.6 轮中控制消息 `controlMessages`
+
+- 平台清单的 WebSocket 端点可以声明 `controlMessages`：客户端在原生会话里可以发、但不是一轮的消息类型（`type` 的值）。清单检查：只能出现在 `kind: "websocket"` 的端点上；每项非空、不重复，不能是 `response.create`。内置 openai 平台的 `responses_websocket` 声明 `["response.interrupt", "response.cancel"]`（官方 Codex 按 Esc 时发 `response.interrupt`）。
+- 原生会话（不是 HTTP 桥）有打开的上游连接时，客户端发来的这类消息（合法 JSON 对象、`type` 在列表里）**原样**写进上游连接：不过钩子、不计费、不记使用记录，一轮进行中也照写（不再回 409 `response_in_progress`）。上游对它的回答（如 `response.interrupt.accepted`）和别的事件一样转给客户端，一轮照常以终止事件结束。
+- 没有上游连接、或是 HTTP 桥会话时，行为不变（不是 `response.create` 的消息回 400；轮中回 409）。
+
+### 157.7 401 后丢弃上游连接
+
+原生会话一轮里收到带 `status: 401` 的 `error` 事件时，这一轮照常结束、记录、交给 `ClassifyError`，然后丢掉上游连接（`dropUpstream`）；下一轮像首轮一样重新连接（凭证续期后重试，§141.2），不再在旧令牌的连接上继续发。
+
+### 157.8 账号协议规则放宽两处（老账号不迁移数据）
+
+插件新声明了原生协议（如 codex 声明 `openai.responses_ws`）后，以前经转换开放这个协议的账号（协议在 `extra_protocols` 里）：
+
+- **规则一（保存账号，`account/protocols.go` 的 `normalizeExtraProtocols` 与 `settleDeclaredExtras`）**：`extra_protocols` 里“类型现在自己声明”的协议，如果在账号**已保存的** `extra_protocols` 里，就不报 `native` 错误（新提交的这类条目照旧报错）。请求带了协议字段（`protocols`、`extra_protocols`、`model_protocols` 之一；控制台保存账号时三个都带）时，这类条目的去向按保存后的 `protocols` 定：
+  - 保存后 `protocols` 为 `null`（全部原生开放）：留在 `extra_protocols`，请求没带也由服务端补上（控制台不显示它）。
+  - 已保存的 `protocols` 是显式列表、保存后仍是显式列表：**迁进 `protocols`**（请求里的 `protocols` 再加上它），从 `extra_protocols` 去掉。迁移后控制台“开放协议”里显示为已勾，管理员可以取消；之后不再自动补回。
+  - 已保存的 `protocols` 为 `null`、这次改成显式列表：管理员是在“全部开放”的界面上选的，以所选为准，这类条目从 `extra_protocols` 去掉。
+- **规则二（调度，`core.ProtocolRules.serves`）**：判断类型声明的协议时，`protocols` 是显式列表、没有它，但 `extra_protocols` 列了它，也算开放。迁移后的账号不再有这种条目，所以它只服务**还没按规则一保存过**的老数据。
+- 四种老账号的最终行为（以 `openai.responses_ws` 为例）：
+
+| | 账号配置 | 保存前 | 保存一次之后 |
+|---|---|---|---|
+| M1 | `protocols` 为 `null`，extra 含 WS | 原生开放 | 不变：仍原生开放，extra 里的 WS 保留 |
+| M2 | `protocols` 显式、不含 WS，extra 含 WS | 原生开放（规则二），控制台显示未勾 | WS 迁进 `protocols`，显示已勾；取消勾选后关闭 |
+| M3 | `protocols` 为 `null`，extra 不含 WS | 原生开放 | 不变 |
+| M4 | `protocols` 显式、不含 WS，extra 不含 WS | 关闭 | 不变 |
+
+- 效果：不写迁移；规则一的改动随管理员保存账号写入，审计记下改了的字段。插件回退到不声明这个协议的版本时，没保存过的 M1、M2 账号原样回到经转换服务；M2 保存过之后 WS 在 `protocols` 里，回退后不再经转换开放（要经转换，就在“额外开放协议”里重新勾选）。157.5 判断为否（开关关掉、重启中）不算回退：声明是静态的，M1–M3 照旧开放 WS，经 HTTP 桥服务。
+
+### 157.9 传输桥的本机拒绝：换号、不冷却
+
+- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。
+- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
+- codex 插件的 `ClassifyError` 另外认得传输错误里的 `local capacity: `（没有这项处理的核心会把它交给插件）：`ACTION_FAILOVER`、不设账号效果、`local_failure`。它还把 WebSocket 会话错误 `previous_response_not_found`、`websocket_connection_limit_reached`、`websocket_message_too_large` 标成 `local_failure`：不命中管理员的状态码停用规则（§42.1），也不计入健康统计。
+
+### 157.10 codex 辅助进程的账号检查 `wham/accounts/check`（2026-12-06，讨论串 #27；只涉及 codex 插件与 `sub2api-codex-cli`，核心不变）
+
+- 官方 Codex（rust-v0.174.0）的后台 app server 启动后、第一次请求模型之前，会发一次 `GET /backend-api/wham/accounts/check`（`backend-client` 的 `get_accounts_check`），HTTP 和 WebSocket 两种传输都会发。这时还没有客户端初始化 app server，所以 User-Agent 是进程默认的 `codex_cli_rs/{版本} ({系统}; {架构}) {终端}`，不带客户端后缀，也不带 `originator` 头（golden-0.174.0/codex-tui/ws-direct）。
+- **开启方式**：插件在 responses 请求（HTTP POST 与 WebSocket 握手）上带只给辅助进程看的头 `x-sub2api-codex-wham-ua`，值就是这条检查要用的 User-Agent。辅助进程读到后把它删掉，不发上游；没有这个头就不发检查。和 `x-sub2api-codex-pool-*` 一样，这个头在核心看来是普通的插件头（§157.4）。
+- **时机**：在新建上游 WebSocket 之前，或发出 `/backend-api/codex/responses` POST 之前。按“账号＋出口”记录（键同 Cookie 作用域：账号身份加代理指纹），到期才发；发完后下一次到期时间取 30–60 分钟之间的随机值。同一时刻多条连接只有一条去发；同一账号和出口的其他请求在它发出期间到达时，等它完成（同样最多 5 秒）再放行，所以检查总是先于模型请求到达上游，和官方顺序一致。记录最多 4096 条，超过时先丢已过期的，再按最近最少使用淘汰。
+- **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同；原请求是账号测试这类一次性请求（`ephemeral`）时，检查也是一次性的，回应里的 Cookie 不写进账号的 Cookie 存储。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
+- **结果**：最多等 5 秒（官方 `exec_bootstrap_get` 的上限），之后照常建连或发请求。回应内容不用；失败或超时不影响原请求，也不改账号状态。
+- **代理**：账号配的是 `socks5(h)://` 代理时，辅助进程的 HTTP（包括这条检查）走真正的 SOCKS5；官方 HTTP 客户端没开 socks 特性，会对 socks 端口发 HTTP CONNECT。两种走法到上游是同一条 TLS 连接，上游看不到差别。这是已知差异（用户决定，讨论串 #27），比对时用 `fpcapture compare -socks-http-proxy` 忽略。
