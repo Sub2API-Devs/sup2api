@@ -91,6 +91,7 @@ var authoritativeHeaders = map[string]string{
 	"x-sub2api-codex-turn-ttl-min":           keptAbove + "; internal Rust CLI root_turn_id pool idle TTL in minutes (stripped before upstream)",
 	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
 	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
+	"x-sub2api-codex-wham-ua":                keptAbove + "; internal Rust CLI accounts check User-Agent, opting into the check (stripped before upstream)",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {

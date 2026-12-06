@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -117,6 +118,23 @@ func formatCodexUserAgent(originator, osLabel, arch, term string) string {
 		" (" + originator + "; " + OfficialVersion + ")"
 	return sanitizeUserAgentASCII(candidate)
 }
+
+// appServerUserAgent is the User-Agent the official TUI's background app
+// server sends before any client initialized it, as on its start-up
+// accounts check (golden-0.174.0/codex-tui/ws-direct): the process default
+// originator codex_cli_rs and no client suffix, with ua's version, OS and
+// terminal. A User-Agent not in the official shape is kept as it is.
+func appServerUserAgent(ua string) string {
+	m := officialUserAgentRE.FindStringSubmatch(strings.TrimSpace(ua))
+	if m == nil {
+		return ua
+	}
+	return LegacyOriginator + "/" + m[1] + " (" + m[2] + ") " + m[3]
+}
+
+// officialUserAgentRE splits "{originator}/{version} ({os}; {arch}) {terminal}"
+// with an optional " ({client}; {version})" suffix.
+var officialUserAgentRE = regexp.MustCompile(`^[^/\s]+/([^\s(/]+) \(([^()]*)\) ([^\s()]+)(?: \([^()]*\))?$`)
 
 // isLegacyDefaultUserAgent reports whether ua is, character for character,
 // the plugin's former default User-Agent on this host (osinfo_legacy.go).

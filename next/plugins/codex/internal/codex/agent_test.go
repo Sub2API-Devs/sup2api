@@ -60,6 +60,15 @@ func TestDefaultAgentIsTheTUI(t *testing.T) {
 		"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)" {
 		t.Fatalf("formatCodexUserAgent = %q", got)
 	}
+	for in, want := range map[string]string{
+		"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)": "codex_cli_rs/0.174.0 (Debian 13.0.0; x86_64) xterm-256color",
+		"codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
+	} {
+		if got := appServerUserAgent(in); got != want {
+			t.Errorf("appServerUserAgent(%q) = %q, want %q", in, got, want)
+		}
+	}
 	if isLegacyDefaultUserAgent(UserAgent) || !isLegacyDefaultUserAgent(legacyUAForTest()) {
 		t.Fatal("legacy default detection")
 	}

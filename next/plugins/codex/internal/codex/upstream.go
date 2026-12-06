@@ -113,6 +113,9 @@ const (
 	// wsMaxConnsHeader caps the account's concurrent upstream WebSocket
 	// connections (setting ws_max_connections); only on handshakes.
 	wsMaxConnsHeader = "x-sub2api-codex-ws-max-conns"
+	// whamUAHeader opts the request into the helper's accounts check
+	// (CONTRACTS §157.10) and names the User-Agent it is sent with.
+	whamUAHeader = "x-sub2api-codex-wham-ua"
 )
 
 // fedRAMPHeader marks the request of a FedRAMP ChatGPT account, as the Codex
@@ -148,6 +151,7 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	setValidHeader(h, "x-openai-subagent", info.subagent)
 	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
 	setValidHeader(h, "x-codex-turn-state", info.turnState)
+	setValidHeader(h, whamUAHeader, appServerUserAgent(h["user-agent"]))
 	if info.poolSize >= 0 {
 		h[poolSizeHeader] = strconv.Itoa(info.poolSize)
 		h[poolTTLHeader] = strconv.Itoa(info.poolTTLMinutes)
