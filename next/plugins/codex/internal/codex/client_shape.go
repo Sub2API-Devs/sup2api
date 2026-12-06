@@ -1225,6 +1225,17 @@ func marshalClientMetadata(cm map[string]string) []byte {
 	return buf.Bytes()
 }
 
+// explicitResponsesLite reports whether the downstream client set
+// responses-lite to value ("true" or "false"): in the header, in
+// client_metadata under the header's name, or under the WebSocket key the
+// Codex CLI sends it as (wsResponsesLiteKey; design §3.2: a value the
+// client gave is respected).
+func explicitResponsesLite(extra, inboundHeaders map[string]string, value string) bool {
+	return strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), value) ||
+		strings.EqualFold(strings.TrimSpace(extra[wsResponsesLiteKey]), value) ||
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), value)
+}
+
 // mergedMetadata holds the header and body metadata produced by merging any
 // client-supplied `client_metadata` (and inner `x-codex-turn-metadata`) with
 // the account's salted turn identity and timestamps.
@@ -1304,11 +1315,8 @@ func mergeClientMetadata(
 	// cross-turn `accountBoundHeaders` tracker validates against `account.id` and
 	// strips on any other account (never from `body.client_metadata`).
 	turnState := inboundHeader(inboundHeaders, "x-codex-turn-state")
-	explicitLiteOff := strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "false") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false")
-	responsesLite := !explicitLiteOff && (inferredLite ||
-		strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "true") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true"))
+	explicitLiteOff := explicitResponsesLite(extra, inboundHeaders, "false")
+	responsesLite := !explicitLiteOff && (inferredLite || explicitResponsesLite(extra, inboundHeaders, "true"))
 	memgenRequest := ids.SessionPrefix == "memory_consolidation" ||
 		strings.EqualFold(subagent, "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
