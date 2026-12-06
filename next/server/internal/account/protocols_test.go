@@ -230,12 +230,15 @@ func TestNormalizeExtraProtocols(t *testing.T) {
 	_, fe = normalizeExtraProtocols(ctx, in, ts, nil)
 	require.Equal(t, []string{"extra_protocols[0]:native", "extra_protocols[1]:invalid", "extra_protocols[2]:invalid",
 		"extra_protocols[3]:unsupported", "extra_protocols[4]:unsupported", "extra_protocols[5]:unsupported"}, fieldErrors(fe))
-	// Only what the request adds must be served now.
-	got, fe = normalizeExtraProtocols(ctx, in[3:], ts, []string{"gemini.generate", "openai.embeddings", "openai.responses"})
-	require.Equal(t, []string{"extra_protocols[2]:unsupported"}, fieldErrors(fe))
-	require.Equal(t, []string{"openai.embeddings", "gemini.generate"}, got)
+	// Only what the request adds must be served now; a saved protocol the
+	// type has come to declare is not refused (rule one, CONTRACTS §157.8;
+	// settleDeclaredExtras decides where it goes).
+	got, fe = normalizeExtraProtocols(ctx, append([]string{"openai.responses"}, in[3:]...), ts, []string{"gemini.generate", "openai.embeddings", "openai.responses"})
+	require.Equal(t, []string{"extra_protocols[3]:unsupported"}, fieldErrors(fe))
+	require.Equal(t, []string{"openai.responses", "openai.embeddings", "gemini.generate"}, got)
 	_, fe = normalizeExtraProtocols(ctx, in[:3], ts, in[:3])
-	require.Len(t, fe, 3, "a saved value does not excuse a protocol that can never be an extra one")
+	require.Equal(t, []string{"extra_protocols[1]:invalid", "extra_protocols[2]:invalid"}, fieldErrors(fe),
+		"a saved value does not excuse a protocol that can never be an extra one")
 }
 
 func TestNormalizeModelProtocols(t *testing.T) {
@@ -918,4 +921,40 @@ func TestProtocolUsage(t *testing.T) {
 	require.Equal(t, "declared", items[0].(map[string]any)["source"])
 	_, total = list("openai.chat/accounts?side=outbound")
 	require.EqualValues(t, 0, total)
+}
+
+// Rule one through the API (CONTRACTS §157.8): an account whose explicit
+// protocols leave out a protocol its type has come to declare, opened in
+// extra_protocols before (M2), serves it (rule two); the first save of its
+// binding moves it into protocols, shown ticked, and unticking it then
+// closes it.
+func TestAccountRuleOneMovesDeclaredExtras(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	id := e.mkAccount("sk-good-key-123")
+	path := fmt.Sprintf("/accounts/%d", id)
+	_, err := e.db.SQL.ExecContext(ctx, `UPDATE accounts SET protocols = '{}', extra_protocols = '{anthropic.messages,openai.chat}' WHERE id = $1`, id)
+	require.NoError(t, err)
+	opened := func() bool {
+		t.Helper()
+		acc, err := e.svc.Load(ctx, id)
+		require.NoError(t, err)
+		_, ok := acc.ProtocolRules.Serves("claude-sonnet-4-5", "anthropic.messages", false)
+		return ok
+	}
+	e.svc.invalidateNode(id)
+	require.True(t, opened(), "rule two opens it before any save")
+
+	// The console saves its binding as it shows it: protocols without it.
+	code, out := e.do("PATCH", path, map[string]any{"protocols": []string{}, "extra_protocols": []string{"openai.chat"}, "model_protocols": []any{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{"anthropic.messages"}, data(out)["protocols"], "moved into protocols: ticked")
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	require.True(t, opened())
+
+	code, out = e.do("PATCH", path, map[string]any{"protocols": []string{}, "extra_protocols": []string{"openai.chat"}, "model_protocols": []any{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{}, data(out)["protocols"])
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	require.False(t, opened(), "unticked: closed, nothing carries it back")
 }

@@ -3,6 +3,7 @@ package grpcruntime
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry"
 )
 
@@ -28,6 +30,7 @@ type fakeUpstreamRegistry struct {
 	mu         sync.Mutex
 	required   map[string]bool
 	registered int
+	last       *fakeTransportHandle
 }
 
 func (f *fakeUpstreamRegistry) SetRequired(pluginKey string, required bool) {
@@ -43,12 +46,23 @@ func (f *fakeUpstreamRegistry) SetRequired(pluginKey string, required bool) {
 	}
 }
 
-func (f *fakeUpstreamRegistry) RegisterUpstreamTransport(_ string, _ *pluginv1.UpstreamTransport) (func(), error) {
+func (f *fakeUpstreamRegistry) RegisterUpstreamTransport(_ string, _ *pluginv1.UpstreamTransport) (core.UpstreamTransportHandle, error) {
 	f.mu.Lock()
 	f.registered++
+	f.last = &fakeTransportHandle{}
 	f.mu.Unlock()
-	return func() {}, nil
+	return f.last, nil
 }
+
+// fakeTransportHandle records the websocket bit the runtime sets.
+type fakeTransportHandle struct {
+	sets []bool
+}
+
+func (h *fakeTransportHandle) SetWebSocket(on bool) { h.sets = append(h.sets, on) }
+func (h *fakeTransportHandle) Unregister()          {}
+
+func (f *fakeUpstreamRegistry) UpstreamWebSocket(string) bool { return true }
 
 type fakeNodeInfo struct{}
 
@@ -142,4 +156,47 @@ func TestRequiresDirectBridgeAndFailClosedHandshake(t *testing.T) {
 	if !reg.required["codex"] {
 		t.Fatal("expected SetRequired(codex, true) to stay set when no non-bridge replacement is running")
 	}
+}
+
+// fakeConfigureClient answers Configure with resp.
+type fakeConfigureClient struct {
+	fakePluginInitClient
+	resp *pluginv1.ConfigureResponse
+}
+
+func (f *fakeConfigureClient) Configure(context.Context, *pluginv1.ConfigureRequest, ...grpc.CallOption) (*pluginv1.ConfigureResponse, error) {
+	return f.resp, nil
+}
+
+// Every accepted Configure sets the bridge's websocket bit: its
+// upstream_websocket when set, else InitHost's; a rejected one leaves it
+// (CONTRACTS §157.1).
+func TestConfigureRefreshesTheTransportWebSocket(t *testing.T) {
+	reg := &fakeUpstreamRegistry{}
+	rt := &Runtime{o: Options{UpstreamTransports: reg, Node: fakeNodeInfo{}}, log: slog.Default()}
+	pkg := &registry.Package{Key: "codex", Version: "1.0.0", Manifest: &manifest.Manifest{Key: "codex"}}
+	st := &settings{grants: registry.Grants{"exec": []byte(`{}`), "net.direct": []byte(`{}`)}}
+	inst := newInstance(rt, pkg, "/bin/fake", "sum", st)
+	client := &fakeConfigureClient{fakePluginInitClient: fakePluginInitClient{resp: &pluginv1.InitHostResponse{Ready: true,
+		UpstreamTransport: &pluginv1.UpstreamTransport{Network: "tcp", Address: "127.0.0.1:12345", Token: "tok", Websocket: true}}}}
+	p := &proc{plugin: client}
+	if err := inst.serveHostBroker(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	off, on := false, true
+	for _, resp := range []*pluginv1.ConfigureResponse{
+		{UpstreamWebsocket: &off},
+		{UpstreamWebsocket: &on},
+		{UpstreamWebsocket: &off},
+		{}, // unset: back to InitHost's true
+		{Errors: []*pluginv1.FieldError{{Field: "x", Message: "bad"}}, UpstreamWebsocket: &off},
+	} {
+		client.resp = resp
+		_ = inst.configure(context.Background(), p, st)
+	}
+	if got, want := reg.last.sets, []bool{false, true, false, true}; !slices.Equal(got, want) {
+		t.Fatalf("websocket bits set %v, want %v", got, want)
+	}
+	// A process without a bridge has nothing to switch.
+	(&proc{}).applyUpstreamWebSocket(&pluginv1.ConfigureResponse{UpstreamWebsocket: &on})
 }
