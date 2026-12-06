@@ -254,6 +254,15 @@ describe('flow JSON: text', () => {
     expect(parseFlow(text)).toEqual({ 'openai.chat': { models } })
   })
 
+  it('counts the comma after a value in its line\'s width', () => {
+    // `    "models": ["m…m"]` is 100 columns: it fits as the last field, not with a comma after it.
+    const models = ['m'.repeat(82)]
+    expect(flowText({ 'openai.chat': { models } }).split('\n')[2]).toHaveLength(100)
+    const lines = flowText({ 'openai.chat': { models, from: { 'anthropic.messages': models } } }).split('\n')
+    expect(lines.slice(2, 5)).toEqual(['    "models": [', `      "${models[0]}"`, '    ],'])
+    expect(lines.every(l => l.length <= 100)).toBe(true)
+  })
+
   it('escapes what JSON escapes', () => {
     const doc: FlowDoc = { 'openai.chat': { models: ['say "hi", ok: yes'] } }
     expect(parseFlow(flowText(doc))).toEqual(doc)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, shallowRef, type Ref } from 'vue'
+import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { usePanelHeight } from './usePanelHeight'
 
@@ -17,18 +17,19 @@ describe('the height of an open panel', () => {
       return observer
     }))
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120)
-    const box = shallowRef<HTMLElement[] | null>(null)
+    const box = ref<HTMLElement[]>([])
     const got: { height?: Ref<number> } = {}
     const w = mount(defineComponent({ setup: () => { got.height = usePanelHeight(box); return () => h('div') } }))
     const height = () => got.height!.value
     const panel = document.createElement('div')
-    box.value = [panel]
+    // Vue changes a v-for ref list in place.
+    box.value.push(panel)
     await nextTick()
     expect([observer.observe.mock.calls, height()]).toEqual([[[panel]], 120])
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(80)
     resized()
     expect(height()).toBe(80)
-    box.value = []
+    box.value.splice(0)
     await nextTick()
     expect([observer.unobserve.mock.calls, height()]).toEqual([[[panel]], 0])
     w.unmount()

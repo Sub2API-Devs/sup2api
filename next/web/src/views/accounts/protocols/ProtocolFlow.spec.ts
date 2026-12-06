@@ -209,6 +209,49 @@ describe('the protocol flow of an exit', () => {
     expect(at.entry(1)).toBe(flowGeometry(2).entry(1) + 120)
   })
 
+  it('follows the entry panel open: shut, the links go back; another opened, they move by its height', async () => {
+    // The panel under Gemini is 80 high, the one under Anthropic 120.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement?.querySelector('[data-protocol="gemini.generate"]') ? 80 : 120
+    })
+    const { w } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate'] })
+    const links = () => [linkFrom(w, 'openai.chat', 'anthropic.messages'), linkFrom(w, 'openai.chat', 'gemini.generate')]
+    const shut = flowGeometry(2)
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    await nextTick()
+    expect(links()).toEqual([shut.entry(0), shut.entry(1) + 120])
+    await modelsButton(w, 'openai.chat', 'anthropic.messages').trigger('click')
+    await nextTick()
+    expect(links()).toEqual([shut.entry(0), shut.entry(1)])
+    await openModels(w, 'openai.chat', 'gemini.generate')
+    await nextTick()
+    const at = flowGeometry(2, { entry: 1, height: 80 })
+    expect(links()).toEqual([at.entry(0), at.entry(1)])
+  })
+
+  it('says "chosen models" on an entry set to its own with an empty model list, the fields as they are until one is typed', async () => {
+    const { w, editor } = render(codexImages, { protocols: null, extra_protocols: ['openai.chat', 'openai.images'] }, [])
+    const saved = editor.binding()
+    const panel = await openModels(w, 'openai.responses', 'openai.images')
+    await panel.findAll('input[type="radio"]')[1].setValue()
+    expect([modelsButton(w, 'openai.responses', 'openai.images').text(), editor.binding()]).toEqual(['指定模型', saved])
+    await panel.findAll('input[type="radio"]')[0].setValue()
+    expect(modelsButton(w, 'openai.responses', 'openai.images').text()).toBe('所有模型')
+  })
+
+  it('shuts an entry\'s panel when the JSON view closes it, not to pop open when ticked again', async () => {
+    const { w, editor } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] })
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    editor.setView('json')
+    editor.text.value = editor.text.value.replace(/,?\s*"from": \{"anthropic\.messages": \["\*"\]\}/, '')
+    editor.setView('visual')
+    await nextTick()
+    expect(editor.binding().extra_protocols).toEqual([])
+    await entry(w, 'openai.chat', 'anthropic.messages').setValue(true)
+    expect(modelsButton(w, 'openai.chat', 'anthropic.messages').attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-testid="protocol-models-panel"]').exists()).toBe(false)
+  })
+
   it('shows in an entry\'s panel the models it serves out of the choices (old data), to be taken off', async () => {
     const { w, editor } = render(codexImages, { protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
       { models: ['legacy'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
