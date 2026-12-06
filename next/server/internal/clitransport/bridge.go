@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -183,7 +184,7 @@ type Endpoint struct {
 	token                string
 	zstd                 *compiledZstd
 	allowPrivateUpstream bool
-	websocket            bool
+	websocket            atomic.Bool // UpstreamTransport.websocket, then ConfigureResponse.upstream_websocket
 	client               *http.Client
 }
 
@@ -231,16 +232,17 @@ func NewEndpoint(opts EndpointOptions) (*Endpoint, error) {
 		DisableCompression:    true,
 		ExpectContinueTimeout: 0,
 	}
-	return &Endpoint{
+	ep := &Endpoint{
 		pluginKey:            opts.PluginKey,
 		network:              network,
 		addr:                 addr,
 		token:                token,
 		zstd:                 zc,
 		allowPrivateUpstream: opts.AllowPrivateUpstream,
-		websocket:            ut.GetWebsocket(),
 		client:               execfetch.NoRedirects(&http.Client{Transport: tr}),
-	}, nil
+	}
+	ep.websocket.Store(ut.GetWebsocket())
+	return ep, nil
 }
 
 // Close releases idle bridge connections held by ep.
