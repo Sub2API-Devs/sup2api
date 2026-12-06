@@ -1,10 +1,10 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.4.0（未发布，清单 `hostCompat: ">=0.2.0 <0.3.0"`，插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26–28 节和第 35 节为准。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26–28 节和第 35 节为准。
 
 ## 1. 目标与边界
 
-- 新增内置并默认启用的插件 `codex`，让运营者用**自己的** ChatGPT 订阅为**自己的**应用提供 OpenAI 兼容 HTTP 接口：`/v1/chat/completions`、`/v1/responses`；0.2.0 起另有 `/v1/images/generations`、`/v1/images/edits`（第 21 节；0.3.0 起不再提供 WebSocket `/v1/responses`）。
+- 新增内置并默认启用的插件 `codex`，让运营者用**自己的** ChatGPT 订阅为**自己的**应用提供 OpenAI 兼容 HTTP 接口：`/v1/chat/completions`、`/v1/responses`；0.2.0 起另有 `/v1/images/generations`、`/v1/images/edits`（第 21 节；0.3.0 起不再提供 WebSocket `/v1/responses`，0.6.0 起经随包辅助进程重新提供，第 36 节）。
 - 两种建号方式（同一 `creationGroup: "codex"` 下的两个账号类型）：
   1. `codex_device`：Codex 设备码登录（与 Codex CLI `--device-auth`、OpenCode 等第三方工具相同的公开流程）。
   2. `codex_oauth`：Sign in with Codex，Codex CLI 自己的浏览器登录（授权码 + PKCE，2026-11-17 新增，见第 14 节）。
@@ -628,3 +628,44 @@
 - **存量账号不用动**：升级时核心的迁移 0130 把原来默认开放的 `openai.chat`、`openai.images`、`openai.images_edit` 写进每个 codex 账号的 `extra_protocols`（账号原来用“本平台协议”关掉的照样不开），服务的协议与升级前相同（CONTRACTS §110.10）；之后迁移 0132 把 `openai.images_edit` 并入 `openai.images`。
 - **不想让某个账号接 chat 或出图**：在账号的“额外开放协议”里取消对应的勾选（此前是在“本平台协议”里取消）。
 - 请求与上报的模型（21.2）、账号测试（21.3）不变：`BuildTestRequest` 仍按核心给的 `protocols` 取第一个 `openai.responses`、`openai.chat`、`openai.images`。
+
+## 36. 0.6.0：原生 Responses WebSocket（完整 Codex 指纹）与 HTTP 指纹补齐（2026-12-06，讨论串 #27；需核心 ≥0.3.2，`hostCompat: ">=0.3.2 <0.4.0"`；无迁移，可滚动；设计见 `.project-files` 的 thread27/codex-ws-design.md v5，核心契约见 CONTRACTS §157）
+
+0.3.0 移除的 WebSocket 换一种做法回来：上游 WebSocket 由随包 `sub2api-codex-cli` 拨出并自己实现帧层（握手字节、TLS、permessage-deflate、分片、ping/pong/Close 都按官方 `codex-rs`），核心经传输桥的 `/ws` 升级与它交换消息（CONTRACTS §157），核心没有厂商代码。插件只负责**值**：握手头的值和每轮 `response.create` 消息；握手头的顺序和是否出现、`client_metadata` 的最终键序、`x-codex-turn-state`、`previous_response_id` 的本连接校验、发送时刻盖章都由辅助进程做。
+
+### 36.1 清单
+
+- 能力加 `platform.websocket.v1`；两个账号类型的 `endpoints` 都是 `["responses", "responses_websocket"]`。
+- `quota.events` 补回 `codex.rate_limits`（CONTRACTS §142.1 的写法）：WebSocket 流内的额度事件与响应头同一套窗口。
+- `passHeaders` 加 `x-client-request-id`、`x-codex-routing-hint`：只读进来以免客户端原值外泄，两者都由插件重新生成（前者是盐化后的 thread id，后者按映射后的模型）。
+- 原生 WebSocket 是否生效由核心按运行时判断（CONTRACTS §157.5）：辅助进程报了 `websocket` 位、插件设置“原生 WebSocket”开着才算原生；否则这个协议按以前的方式经 HTTP 桥服务（只有勾选了转换的账号）。插件 `Init` 时用 `clibridge.Config.WithWebSocket()` 声明辅助进程支持 `/ws`（InitHost 上报的初值）；设置开关在 `Configure` 之后才知道：每次 `Configure` 都调 `(*clibridge.Bridge).SetWebSocket(Plugin.UpstreamWebSocket())`（辅助进程支持 && 开关开），SDK 在这次 Configure 的回答里带上 `upstream_websocket`，核心随即刷新判断（CONTRACTS §157.1、§157.5）。切换只影响新会话。
+
+### 36.2 `BuildUpstream` 的 WebSocket 分支（`upstream.go`）
+
+- 协议 `openai.responses_ws`：`GET wss://chatgpt.com/backend-api/codex/responses`。
+- **握手头的值**（`wsHandshakeHeaders`，官方 `build_websocket_headers` + `connect_websocket`）：HTTP 请求的头去掉 `accept`、`content-type`（没有请求体）、`x-codex-turn-state`（握手不发，轮内由辅助进程放进 `client_metadata`）、`x-openai-internal-codex-responses-lite`（WebSocket 上是 `client_metadata` 的键），加上 `openai-beta: responses_websockets=2026-02-06`。其余与 HTTP 同一套函数：`authorization`、`chatgpt-account-id`、FedRAMP、`originator`/`user-agent`（账号 > 设置 > 默认）、`version` 与 `x-codex-*` 常量、盐化的 `session-id`/`thread-id`/`x-client-request-id`/`x-codex-window-id`/`x-codex-parent-thread-id`、清洗后的有界 `x-codex-turn-metadata`、`x-openai-subagent`、`x-openai-memgen-request`、`x-codex-routing-hint`，以及 `x-codex-installation-id`（36.4）。会话池的内部头照旧，另加 `x-sub2api-codex-ws-max-conns`（36.5）。核心只在建连的那一轮用这些头。
+- **消息**（`codexBodyMode(..., ws=true)`）：和 HTTP 完全相同的规范化、盐化与条目 ID 映射（同盐、同映射，同一个下游会话从 WebSocket 回退到 HTTP 时上游看到的标识连贯）；所有下游（包括官方 CLI）都跑这一套。区别只有：保留 `previous_response_id`（必须是非空字符串）和 `generate`（必须是布尔），补 `"type":"response.create"`，按官方 `ResponseCreateWsRequest` 的字段顺序输出：`type, model, stream, service_tier, previous_response_id, input, tools, tool_choice, parallel_tool_calls, reasoning, store, stream_options, include, prompt_cache_key, prompt_cache_options, text, generate, client_metadata, access_programs, request_country`（`model_profile.go` 的 `wsFieldOrder`）。
+- **`client_metadata`**：基础键与 HTTP 相同（盐化标识、账号的 installation id、完整版 turn metadata、`guardian_credits_requested` 等，未知键、`x-codex-turn-state`、`ws_request_header_traceparent/tracestate` 一律丢掉）；WebSocket 另加 `ws_request_header_x_openai_internal_codex_responses_lite: "true"`（判定同 HTTP 的 responses-lite）和 `x-codex-ws-stream-request-start-ms`（插件时钟，辅助进程写上游前重新盖章）。`x-codex-turn-state` 由辅助进程按连接权威处理。
+- HTTP 请求体里的 `type` 字段从此删除（`ResponsesApiRequest` 没有它）。
+
+### 36.3 `ClassifyError`
+
+`previous_response_not_found`、`websocket_connection_limit_reached`（60 分钟连接上限）、`websocket_message_too_large`（辅助进程按握手响应头 `x-codex-websocket-max-message-bytes` 在本地拒绝）不论状态码一律原样回给客户端、不冷却、不换号：这是连接的事，官方 CLI 会新建连接全量重发或回退 HTTP。
+
+### 36.4 HTTP 一侧的指纹补齐（设计 D12 中属于插件的部分）
+
+- **`x-codex-installation-id` 头**：HTTP 与 WebSocket 都发，值是账号自己的 installation id（与 `client_metadata` 同值），条件同官方 `add_responses_installation_id`：带了鉴权、目标是官方 OpenAI 地址（`https`、443 端口、无用户信息，主机是 `chatgpt.com`、`chat.openai.com`、`chatgpt-staging.com` 或前两者的子域，`isOfficialOpenAIURL`）。测试用的本地上游不发。
+- **`reasoning` 缺省写 `null`**：官方 `reasoning: Option<Reasoning>` 没有 `skip_serializing_if`，HTTP 与 WebSocket 都总是带这个键。
+- **turn metadata 的键序**：按官方 `CodexTurnMetadataPayload` 的字段声明顺序输出，其余键（`model`、`reasoning_effort`、`codex_version`，官方在扁平化的 `BTreeMap` 里）排在后面并按字节序；值为 null 的键不写。此前是 Go map 的字母序。
+- **`client_metadata` 的键序**：官方是 `HashMap`（每个 map 随机顺序）。插件的构建必须是确定的（一致性套件：同样的输入、固定时钟得到同样的请求），所以插件按官方插入顺序写出（不再是字母序），由辅助进程在发出前用 Rust `HashMap` 重新序列化，HTTP 与 WebSocket 相同。
+- 请求头顺序、zstd 编码器、自定义 CA 时的 TLS provider 属于核心与辅助进程（CONTRACTS §157.4 起核心按字节序给头列表，顺序由辅助进程决定）。
+
+### 36.5 插件设置
+
+- `native_websocket`（布尔，默认 `true`）：关掉后插件不向核心声明原生 WebSocket，核心回到 HTTP 桥。
+- `ws_max_connections`（整数 1–1024，默认 8）：每个账号同时连到上游的 WebSocket 连接数上限，由辅助进程执行；插件在每次握手的内部头 `x-sub2api-codex-ws-max-conns` 里给出（与会话池的 `x-sub2api-codex-pool-*` 一样，辅助进程读取后剥掉，不发上游）。
+- 两项都在设置页（`CodexSettings`）里，`ValidateSettings` 同样校验。
+
+### 36.6 测试
+
+`internal/codex/ws_test.go`（握手头的值与 `ws_max_connections`、消息字段顺序与保留字段、WebSocket 的 `client_metadata` 键与键序、与 HTTP 同盐同映射、installation id 头的目标条件、原生开关）、`classify_test.go`（三个 WebSocket 错误码）、`conformance_test.go`（每个输入另作一个 WebSocket 轮，规则 11）、`execute_test.go`（HTTP 的 installation id 头）、`manifest_test.go`、`ui/native/src/CodexSettings.spec.ts`。

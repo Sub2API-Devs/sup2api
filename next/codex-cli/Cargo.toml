@@ -3,7 +3,7 @@ name = "sub2api-codex-cli"
 version = "0.173.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Official-aligned Codex TLS, HTTP/2, zstd transport and standalone CLI for sub2api-next"
+description = "Official-aligned Codex TLS, HTTP/1.1, zstd and Responses WebSocket transport and standalone CLI for sub2api-next"
 
 [[bin]]
 name = "sub2api-codex-cli"
@@ -32,20 +32,46 @@ reqwest = { version = "0.12.28", default-features = true, features = [
     "stream",
 ] }
 ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = [
+# The Responses WebSocket and the custom-CA HTTP path use rustls with the
+# aws-lc-rs provider, exactly as codex-rs 4a7cc49 (`Cargo.toml` rustls 0.23.46,
+# `utils/rustls-provider`). aws-lc-sys builds from source with a C compiler and
+# links statically. The feature set is the one the official `codex` binary
+# unifies to: `tls12` (reqwest, sqlx), `logging` (rama) and
+# `prefer-post-quantum` (codex-ollama / codex-lmstudio, linked through
+# codex-utils-oss), which puts X25519MLKEM768 first in the key shares.
+rustls = { version = "=0.23.46", default-features = false, features = [
+    "aws_lc_rs",
     "logging",
-    "ring",
+    "prefer-post-quantum",
     "std",
     "tls12",
 ] }
+rustls-native-certs = "0.8.3"
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26.4"
+# Same crates, features and fork commits as codex-rs 4a7cc49 (`Cargo.toml`
+# tokio-tungstenite / tungstenite and `[patch.crates-io]`): the handshake bytes,
+# permessage-deflate negotiation and per-fragment compression come from the
+# forks, so the upstream sees the official frame layer.
+tokio-tungstenite = { version = "=0.28.0", features = [
+    "proxy",
+    "rustls-tls-native-roots",
+] }
+tungstenite = { version = "=0.27.0", features = ["deflate", "proxy"] }
 url = "2"
 zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
 
 [profile.release]
 lto = "thin"
 codegen-units = 4
 strip = "symbols"
+
+[patch.crates-io]
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }

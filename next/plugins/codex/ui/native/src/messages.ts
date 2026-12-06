@@ -53,7 +53,11 @@ const zh = {
     turnPoolSize: '每账号根轮次槽位数',
     turnPoolSizeHint: '由随包 Rust CLI 对每个账号维护的懒过期 root_turn_id 槽位数量（默认 5 对应上游 10 分钟 5 个根轮次限额，0 表示禁用收敛；范围 0-64）。所有请求会保持 turn_id 与 root_turn_id 不同，并在超出槽位数时复用活跃槽位。',
     turnTtlMinutes: '根轮次空闲 TTL（分钟）',
-    turnTtlMinutesHint: 'Rust 根轮次槽位的滑动空闲过期时间（默认 10 分钟，范围 1-1440 分钟）。有空槽位或槽位空闲超时过期后，新请求自动生成新的 UUIDv7 root_turn_id。'
+    turnTtlMinutesHint: 'Rust 根轮次槽位的滑动空闲过期时间（默认 10 分钟，范围 1-1440 分钟）。有空槽位或槽位空闲超时过期后，新请求自动生成新的 UUIDv7 root_turn_id。',
+    nativeWebSocket: '原生 WebSocket',
+    nativeWebSocketHint: '开启（默认）时，WebSocket /v1/responses 由随包 Rust CLI 直接连到 ChatGPT 的 WebSocket，握手、帧与消息都对齐官方 Codex CLI。关闭后改由核心的 HTTP 桥服务（只有勾选了 WebSocket 转换的账号能接）。需要核心 0.3.2 起。',
+    wsMaxConnections: '每账号 WebSocket 连接上限',
+    wsMaxConnectionsHint: '每个账号同时连到上游的 WebSocket 连接数上限（默认 8，范围 1-1024），由随包 Rust CLI 执行。'
   },
   done: {
     title: '已授权',
@@ -209,7 +213,11 @@ const en: Messages = {
     turnPoolSize: 'Root-turn slots per account',
     turnPoolSizeHint: 'Maximum lazy-expiring root_turn_id slots per account maintained by the bundled Rust CLI (default 5 matching upstream 10-minute turn rate limit, 0 disables pooling; range 0-64). Excess turns reuse active slots while keeping turn_id distinct from root_turn_id.',
     turnTtlMinutes: 'Root-turn idle TTL (minutes)',
-    turnTtlMinutesHint: 'Sliding idle expiration TTL for Rust root_turn_id pool slots (default 10 minutes, range 1-1440). Once a slot is free or expires after idle, a fresh UUIDv7 root_turn_id is minted.'
+    turnTtlMinutesHint: 'Sliding idle expiration TTL for Rust root_turn_id pool slots (default 10 minutes, range 1-1440). Once a slot is free or expires after idle, a fresh UUIDv7 root_turn_id is minted.',
+    nativeWebSocket: 'Native WebSocket',
+    nativeWebSocketHint: 'On (the default), WebSocket /v1/responses goes straight to the ChatGPT WebSocket through the bundled Rust CLI, with the handshake, frames and messages of the official Codex CLI. Off, the core serves it through its HTTP bridge (only accounts that opened the WebSocket conversion). Needs core 0.3.2 or later.',
+    wsMaxConnections: 'WebSocket connections per account',
+    wsMaxConnectionsHint: 'The most upstream WebSocket connections one account keeps open at once (default 8, range 1-1024), enforced by the bundled Rust CLI.'
   },
   done: {
     title: 'Authorized',

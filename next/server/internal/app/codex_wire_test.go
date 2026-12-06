@@ -554,7 +554,7 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("X-Codex-Exclude-Stream-Fields"); got != "delta.sequence_number,reasoning.added.encrypted_content" {
 		t.Fatalf("%s: x-codex-exclude-stream-fields=%q", what, got)
 	}
-	for _, forbidden := range []string{"Session_id", "Conversation_id", "X-Codex-Installation-Id"} {
+	for _, forbidden := range []string{"Session_id", "Conversation_id"} {
 		if got := h.Get(forbidden); got != "" {
 			t.Fatalf("%s: unexpected forbidden header %s=%q", what, forbidden, got)
 		}
@@ -562,8 +562,8 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
 	}
-	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
+	if got := h.Get("Accept-Encoding"); got != "zstd,gzip" {
+		t.Fatalf("%s: accept-encoding=%q, want 'zstd,gzip'", what, got)
 	}
 }
 
@@ -681,7 +681,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.0", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.2", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -894,6 +894,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if testBody.Get("model").String() != "gpt-6-luna" || testBody.Get("input.0.content.0.text").String() != "ping" ||
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
+	}
+	// codex 0.6.0: the official add_responses_installation_id header, same
+	// value as client_metadata (the mock upstream is chatgpt.com).
+	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != savedInstID {
+		t.Fatalf("account test: x-codex-installation-id header=%q, want %q", got, savedInstID)
 	}
 
 	gwPost := func(path string, payload map[string]any) (int, http.Header, []byte) {

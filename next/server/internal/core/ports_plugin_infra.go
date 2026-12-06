@@ -220,11 +220,24 @@ type EgressProvider interface {
 	ServerFor(pluginKey string, policy func() EgressPolicy) pluginv1.EgressServiceServer
 }
 
+// UpstreamTransportHandle is one registered transport bridge: the runtime
+// switches its websocket bit after every accepted Configure
+// (ConfigureResponse.upstream_websocket, CONTRACTS §157.1) and removes it
+// when the process ends.
+type UpstreamTransportHandle interface {
+	SetWebSocket(on bool)
+	Unregister()
+}
+
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.
 type UpstreamTransportRegistry interface {
 	SetRequired(pluginKey string, required bool)
-	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (unregister func(), err error)
+	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (UpstreamTransportHandle, error)
+	// UpstreamWebSocket reports whether pluginKey's outbound WebSocket
+	// handshakes can go out now: always without a bridge, else only when
+	// its active bridge serves the upgrade (CONTRACTS §157.5).
+	UpstreamWebSocket(pluginKey string) bool
 }
 
 // PluginAccountPurger (owner: account) deletes the accounts of a plugin's

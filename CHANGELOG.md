@@ -8,7 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-（暂无。）
+### 核心 0.3.2（开发中，讨论串 #27）：传输桥的 WebSocket 升级、原生 WS 运行时判断、轮中控制消息（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **传输桥 `GET /ws`**（CONTRACTS §157）：经随包辅助进程出站的插件（codex）可以由辅助进程拨出上游 WebSocket，握手和帧层由辅助进程按官方客户端实现；`UpstreamTransport` 新增能力位 `websocket`，SDK `clibridge.Config.WithWebSocket()`；插件设置里的开关经 `Configure` 生效（`ConfigureResponse.upstream_websocket`，SDK `Bridge.SetWebSocket`），切换只影响新会话。
+- **原生 WS 按运行时判断**：声明了 `platform.websocket.v1` 的插件，只有传输桥此刻支持 `/ws` 才算原生；辅助进程不支持、插件开关关掉或重启期间，自动回到 HTTP 桥（只服务勾选了转换的账号）。账号列表的“转”标记跟着变。
+- **轮中控制消息**：openai 平台的 Responses WebSocket 声明 `controlMessages`（`response.interrupt`、`response.cancel`），原生会话在一轮进行中也原样转给上游，官方 Codex 按 Esc 中断不再被 409 拒绝。
+- **401 后重连**：原生会话里上游回 401 错误事件后丢掉上游连接，下一轮用续期后的凭证重新连接。
+- **老账号**：以前经转换开放、现在类型原生声明的协议（如 codex 的 `openai.responses_ws`）保留在 `extra_protocols` 里继续开放，编辑账号不报错、不丢失。
+- **传给辅助进程的请求头顺序固定**：以前按 Go map 随机排列，现在名字小写、按字典序排列；最终顺序由辅助进程按官方客户端决定。
+- 开发版本号改为 `0.3.2-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-06
 

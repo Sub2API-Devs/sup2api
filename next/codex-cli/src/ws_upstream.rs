@@ -1,0 +1,1281 @@
+//! Upstream Responses WebSocket dialer aligned with codex-rs 4a7cc49
+//! (`websocket-client/src/lib.rs`, `websocket-client/src/dialer.rs`,
+//! `codex-api/src/endpoint/responses_websocket.rs` `connect_websocket`).
+//!
+//! Every connection builds a fresh rustls `ClientConfig` (aws-lc-rs, native
+//! roots plus the custom CA, no ALPN), so no session ticket links two accounts.
+//! The handshake headers are rebuilt in the official insertion order and handed
+//! to the same tungstenite fork, which writes the five transport headers first
+//! and the rest in `HeaderMap` order (after its `swap_remove`s).
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::stream::FuturesUnordered;
+use futures_util::StreamExt;
+use http::{header, HeaderMap, HeaderName, HeaderValue};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::time::{sleep_until, Instant};
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::extensions::compression::deflate::DeflateConfig;
+use tokio_tungstenite::tungstenite::extensions::ExtensionsConfig;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::proxy::ProxyConfig;
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::{client_async_tls_with_config, Connector, MaybeTlsStream, WebSocketStream};
+use url::Url;
+
+use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
+use crate::http_client::{
+    normalize_proxy_url, response_headers_vec, HttpRequestSpec, HttpResponseMeta,
+};
+use crate::session_pool::SessionPoolConfig;
+use crate::tls::{
+    cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
+    validate_url_policy,
+};
+
+/// `websocket-client/src/dialer.rs` `HAPPY_EYEBALLS_DELAY`.
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
+/// `model-provider-info` default websocket connect timeout.
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER: &str =
+    "x-codex-websocket-max-message-bytes";
+pub(crate) const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
+/// Internal handshake header carrying the plugin's per-account connection cap.
+pub(crate) const WS_MAX_CONNS_HEADER: &str = "x-sub2api-codex-ws-max-conns";
+/// Upper bound of `ws_max_connections` (plugin setting range 1–1024).
+const MAX_WS_CONNS_PER_ACCOUNT: usize = 1024;
+
+/// Counts open upstream WebSockets per account; a slot is held from before
+/// the dial until the relay ends.
+#[derive(Default)]
+pub(crate) struct AccountConns {
+    open: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+}
+
+pub(crate) struct AccountSlot {
+    conns: Arc<AccountConns>,
+    key: String,
+}
+
+impl AccountConns {
+    /// Takes a slot for `key` unless `limit` slots are already held.
+    pub(crate) fn acquire(
+        self: &Arc<Self>,
+        key: &str,
+        limit: Option<usize>,
+    ) -> Option<AccountSlot> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let n = open.entry(key.to_string()).or_insert(0);
+        if limit.is_some_and(|l| *n >= l) {
+            if *n == 0 {
+                open.remove(key);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(AccountSlot {
+            conns: Arc::clone(self),
+            key: key.to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(&self, key: &str) -> usize {
+        self.open
+            .lock()
+            .unwrap()
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for AccountSlot {
+    fn drop(&mut self) {
+        let mut open = self.conns.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = open.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Async network I/O under the WebSocket (direct TCP, proxy tunnel or TLS to an
+/// HTTPS proxy).
+pub(crate) trait AsyncIo: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T> AsyncIo for T where T: AsyncRead + AsyncWrite + Send + Unpin {}
+
+pub(crate) type UpstreamSocket = WebSocketStream<MaybeTlsStream<Box<dyn AsyncIo>>>;
+
+/// Insertion order of the official Responses WebSocket handshake headers.
+///
+/// Groups, as codex-rs builds them:
+/// 1. provider headers (`model-provider-info/src/lib.rs:604-621`, workspace
+///    routing, `with_default_stream_exclusions`);
+/// 2. `build_websocket_headers` + `connect_websocket` extras
+///    (`core/src/client.rs:1609-1641,1723-1760`): unknown headers keep their
+///    relative order at the end of this group;
+/// 3. `default_headers()` filled only when vacant
+///    (`login/src/auth/default_client.rs:493-506`);
+/// 4. auth (`model-provider/src/bearer_auth_provider.rs:35-50`);
+/// 5. `cookie` from the cookie store (`websocket-client/src/lib.rs:221-226`).
+pub(crate) const WS_HEADER_ORDER: &[&str] = &[
+    // 1
+    "version",
+    "openai-organization",
+    "openai-project",
+    "x-openai-account-routing-override",
+    "x-codex-exclude-stream-fields",
+    // 2
+    "x-codex-exclude",
+    "x-codex-beta-features",
+    "x-client-request-id",
+    "session-id",
+    "thread-id",
+    "x-codex-window-id",
+    "x-codex-turn-metadata",
+    "x-codex-parent-thread-id",
+    "x-openai-subagent",
+    "x-openai-memgen-request",
+    "x-codex-routing-hint",
+    "x-oai-attestation",
+    "openai-beta",
+    "x-responsesapi-include-timing-metrics",
+    "x-codex-guardian",
+    "x-codex-installation-id",
+    "traceparent",
+    "tracestate",
+    // 3
+    "originator",
+    "user-agent",
+    "x-openai-internal-codex-residency",
+    // 4
+    "authorization",
+    "chatgpt-account-id",
+    "x-openai-fedramp",
+];
+/// Unknown headers go right after this entry (end of group 2).
+const WS_UNKNOWN_AFTER: &str = "tracestate";
+
+/// Headers the WebSocket transport owns or the official handshake never sends.
+fn is_dropped_ws_header(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "connection"
+            | "upgrade"
+            | "content-length"
+            | "transfer-encoding"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+            | "proxy-connection"
+            | "proxy-authorization"
+            | "cookie"
+            | X_CODEX_TURN_STATE_HEADER
+    ) || name.starts_with("sec-websocket-")
+        || name.starts_with("x-sub2api-")
+}
+
+/// Orders `headers` by `order`; names missing from `order` keep their relative
+/// order right after `unknown_after`. Values of one name stay in input order.
+pub(crate) fn order_headers(
+    headers: &HeaderMap,
+    order: &[&str],
+    unknown_after: &str,
+) -> Vec<(HeaderName, HeaderValue)> {
+    let unknown_rank = order
+        .iter()
+        .position(|n| *n == unknown_after)
+        .map_or(order.len(), |i| i + 1);
+    let mut ranked: Vec<(usize, usize, HeaderName, HeaderValue)> = headers
+        .iter()
+        .enumerate()
+        .map(|(seq, (name, value))| {
+            let rank =
+                order
+                    .iter()
+                    .position(|n| *n == name.as_str())
+                    .map_or(unknown_rank * 2 + 1, |i| {
+                        if i < unknown_rank {
+                            i * 2
+                        } else {
+                            i * 2 + 2
+                        }
+                    });
+            (rank, seq, name.clone(), value.clone())
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, seq, _, _)| (*rank, *seq));
+    ranked.into_iter().map(|(_, _, n, v)| (n, v)).collect()
+}
+
+/// Builds the handshake headers in the official insertion order, cookie last.
+pub(crate) fn build_handshake_headers(
+    headers: &HeaderMap,
+    cookie: Option<HeaderValue>,
+) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len() + 1);
+    for (name, value) in order_headers(headers, WS_HEADER_ORDER, WS_UNKNOWN_AFTER) {
+        if is_dropped_ws_header(name.as_str()) {
+            continue;
+        }
+        out.append(name, value);
+    }
+    if let Some(cookie) = cookie {
+        out.insert(header::COOKIE, cookie);
+    }
+    out
+}
+
+/// `responses_websocket.rs` `websocket_config`: defaults plus
+/// `DeflateConfig::default()`.
+pub(crate) fn websocket_config() -> WebSocketConfig {
+    let mut extensions = ExtensionsConfig::default();
+    extensions.permessage_deflate = Some(DeflateConfig::default());
+    let mut config = WebSocketConfig::default();
+    config.extensions = extensions;
+    config
+}
+
+/// `http-client/src/custom_ca.rs` `build_rustls_client_config`: native roots
+/// plus the custom CA, no client auth, every other field at its default (no
+/// ALPN, SNI on, no early data). Built per connection.
+pub(crate) fn build_rustls_client_config() -> Arc<ClientConfig> {
+    ensure_rustls_crypto_provider();
+    let mut roots = RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    let _ = roots.add_parsable_certificates(native.certs);
+    for der in cached_custom_ca().ders.iter() {
+        let _ = roots.add(der.clone());
+    }
+    Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
+/// Pieces of a `/ws` bridge request the relay needs after the handshake.
+pub(crate) struct PreparedUpstream {
+    pub url: Url,
+    pub scope: String,
+    pub proxy: Option<String>,
+    /// Plugin headers after the pool config was taken out and before pooling.
+    pub logical_headers: HeaderMap,
+    pub pool_cfg: SessionPoolConfig,
+    /// Per-account cap on concurrent upstream WebSockets (plugin setting
+    /// `ws_max_connections`, internal handshake header, never sent upstream).
+    pub max_conns: Option<usize>,
+    /// The account the cap counts against: the core's cookie scope when given.
+    pub account_key: String,
+}
+
+pub(crate) fn prepare(spec: &HttpRequestSpec) -> Result<PreparedUpstream, String> {
+    let url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
+    if !matches!(url.scheme(), "wss" | "ws") {
+        return Err(format!("unsupported WebSocket scheme {}", url.scheme()));
+    }
+    if url.scheme() == "ws" && !spec.allow_private {
+        return Err("plain ws:// upstreams are only allowed for private test targets".into());
+    }
+    validate_url_policy(&url, spec.allow_private, false)?;
+    let proxy = match spec
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(normalize_proxy_url(
+            raw,
+            spec.allow_private,
+            spec.allow_private_proxy,
+        )?),
+        None => None,
+    };
+    let scope = resolve_account_scope(
+        spec.cookie_scope.as_deref(),
+        proxy.as_deref(),
+        &spec.headers,
+    );
+    let mut logical_headers = HeaderMap::with_capacity(spec.headers.len());
+    for (name, value) in &spec.headers {
+        let hn = HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
+        let hv = HeaderValue::from_str(value)
+            .map_err(|e| format!("invalid header value for {name:?}: {e}"))?;
+        logical_headers.append(hn, hv);
+    }
+    let pool_cfg = SessionPoolConfig::take_from_headers(&mut logical_headers);
+    let max_conns = logical_headers
+        .remove(WS_MAX_CONNS_HEADER)
+        .and_then(|v| v.to_str().ok().and_then(|s| s.trim().parse::<usize>().ok()))
+        .filter(|n| *n > 0)
+        .map(|n| n.min(MAX_WS_CONNS_PER_ACCOUNT));
+    let account_key = spec
+        .cookie_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| scope.clone(), str::to_string);
+    Ok(PreparedUpstream {
+        url,
+        scope,
+        proxy,
+        logical_headers,
+        pool_cfg,
+        max_conns,
+        account_key,
+    })
+}
+
+/// The URL the cookie store keys on (`wss` is stored as `https`).
+pub(crate) fn cookie_url(url: &Url) -> Url {
+    let mut u = url.clone();
+    let scheme = match url.scheme() {
+        "wss" => "https",
+        "ws" => "http",
+        other => other,
+    };
+    let _ = u.set_scheme(scheme);
+    u
+}
+
+pub(crate) enum ConnectOutcome {
+    Connected {
+        socket: Box<UpstreamSocket>,
+        meta: HttpResponseMeta,
+        headers: HeaderMap,
+    },
+    Rejected {
+        meta: HttpResponseMeta,
+        body: Vec<u8>,
+    },
+}
+
+/// Dials the upstream with `handshake_headers` (already pooled) and stores the
+/// upgrade response cookies (accepted and rejected) in the account jar.
+pub(crate) async fn connect(
+    prepared: &PreparedUpstream,
+    handshake_headers: &HeaderMap,
+    spec: &HttpRequestSpec,
+    cookies: &ChatGptCookieStore,
+) -> Result<ConnectOutcome, String> {
+    let jar_url = cookie_url(&prepared.url);
+    let existing_cookie = handshake_headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let existing_cookie = (!existing_cookie.is_empty()).then_some(existing_cookie);
+    let cookie = if spec.ephemeral {
+        existing_cookie
+            .as_deref()
+            .and_then(|s| HeaderValue::from_str(s).ok())
+    } else {
+        cookies.merged_cookie_header_for_url(&prepared.scope, &jar_url, existing_cookie.as_deref())
+    };
+    let headers = build_handshake_headers(handshake_headers, cookie);
+
+    let mut request = prepared
+        .url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("build websocket request: {e}"))?;
+    request.headers_mut().extend(headers);
+
+    let dial = dial(
+        request,
+        prepared.proxy.as_deref(),
+        spec.allow_private,
+        spec.allow_private_proxy,
+    );
+    let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, dial).await {
+        Ok(r) => r,
+        Err(_) => return Err("connect failed: websocket handshake timed out".to_string()),
+    };
+    match result {
+        Ok((socket, response)) => {
+            if !spec.ephemeral {
+                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
+            }
+            let meta = HttpResponseMeta {
+                status: response.status().as_u16(),
+                version: format!("{:?}", response.version()),
+                headers: response_headers_vec(response.headers()),
+            };
+            Ok(ConnectOutcome::Connected {
+                socket: Box::new(socket),
+                meta,
+                headers: response.headers().clone(),
+            })
+        }
+        Err(WsError::Http(response)) => {
+            if !spec.ephemeral {
+                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
+            }
+            let meta = HttpResponseMeta {
+                status: response.status().as_u16(),
+                version: format!("{:?}", response.version()),
+                headers: response_headers_vec(response.headers()),
+            };
+            let body = response.into_body().unwrap_or_default();
+            Ok(ConnectOutcome::Rejected { meta, body })
+        }
+        Err(err) => Err(format_ws_error(&err)),
+    }
+}
+
+/// Prefixes transport failures before the upgrade was written with
+/// `"connect failed: "` (the core's pre-write classification, like HTTP).
+fn format_ws_error(err: &WsError) -> String {
+    match err {
+        WsError::Io(_) | WsError::Tls(_) | WsError::Url(_) => format!("connect failed: {err}"),
+        other => format!("websocket handshake failed: {other}"),
+    }
+}
+
+/// `websocket-client/src/dialer.rs` `connect` for an explicit route: direct
+/// (happy eyeballs, no TCP_NODELAY) or through an http / https / socks5(h)
+/// proxy (tunnel via the fork's `connect_via_proxy`), then rustls and the
+/// upgrade on the same stream.
+async fn dial(
+    request: http::Request<()>,
+    proxy: Option<&str>,
+    allow_private: bool,
+    allow_private_proxy: bool,
+) -> Result<
+    (
+        UpstreamSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+> {
+    let host = request
+        .uri()
+        .host()
+        .ok_or(WsError::Url(
+            tokio_tungstenite::tungstenite::error::UrlError::NoHostName,
+        ))?
+        .to_string();
+    let port = request
+        .uri()
+        .port_u16()
+        .or_else(|| match request.uri().scheme_str() {
+            Some("ws") => Some(80),
+            Some("wss") => Some(443),
+            _ => None,
+        })
+        .ok_or(WsError::Url(
+            tokio_tungstenite::tungstenite::error::UrlError::UnsupportedUrlScheme,
+        ))?;
+    let tls_config = build_rustls_client_config();
+
+    let stream: Box<dyn AsyncIo> = match proxy {
+        None => {
+            let addrs = resolve_guarded(&host, port, allow_private).await?;
+            Box::new(connect_happy_eyeballs(addrs, TcpStream::connect).await?)
+        }
+        Some(raw) => {
+            let endpoint = ProxyEndpoint::parse(raw)?;
+            let addrs = resolve_guarded(
+                &endpoint.config.host,
+                endpoint.config.port,
+                allow_private || allow_private_proxy,
+            )
+            .await?;
+            let tcp = connect_happy_eyeballs(addrs, TcpStream::connect).await?;
+            let stream: Box<dyn AsyncIo> = if endpoint.tls {
+                let server_name =
+                    ServerName::try_from(endpoint.config.host.clone()).map_err(|_| {
+                        WsError::Tls(
+                            tokio_tungstenite::tungstenite::error::TlsError::InvalidDnsName,
+                        )
+                    })?;
+                let tls = TlsConnector::from(Arc::clone(&tls_config))
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(WsError::Io)?;
+                Box::new(tls)
+            } else {
+                Box::new(tcp)
+            };
+            tokio_tungstenite::proxy::connect_via_proxy(
+                stream,
+                &endpoint.config,
+                host.trim_start_matches('[').trim_end_matches(']'),
+                port,
+            )
+            .await?
+        }
+    };
+
+    client_async_tls_with_config(
+        request,
+        stream,
+        Some(websocket_config()),
+        Some(Connector::Rustls(tls_config)),
+    )
+    .await
+}
+
+/// `dialer.rs` `ProxyEndpoint`: an `https://` proxy is reached over TLS and
+/// then spoken to like an `http://` one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ProxyEndpoint {
+    pub config: ProxyConfig,
+    pub tls: bool,
+}
+
+impl ProxyEndpoint {
+    pub(crate) fn parse(raw: &str) -> Result<Self, WsError> {
+        let invalid = || {
+            WsError::Url(
+                tokio_tungstenite::tungstenite::error::UrlError::InvalidProxyConfig(
+                    "<redacted>".to_string(),
+                ),
+            )
+        };
+        let mut parsed = Url::parse(raw).map_err(|_| invalid())?;
+        let tls = parsed.scheme() == "https";
+        if tls {
+            let port = parsed.port_or_known_default().ok_or_else(invalid)?;
+            parsed.set_scheme("http").map_err(|_| invalid())?;
+            parsed.set_port(Some(port)).map_err(|_| invalid())?;
+        }
+        let config = ProxyConfig::parse(parsed.as_str()).map_err(|_| invalid())?;
+        Ok(Self { config, tls })
+    }
+}
+
+/// Resolves `host` locally (`tokio::net::lookup_host`, like the official
+/// dialer) and refuses non-public addresses unless allowed.
+async fn resolve_guarded(
+    host: &str,
+    port: u16,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, WsError> {
+    let clean = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    let denied = || {
+        WsError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private or non-public upstream address is not allowed",
+        ))
+    };
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        if !allow_private && !is_public_ip(ip) {
+            return Err(denied());
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    if !allow_private && is_blocked_hostname(&clean.to_ascii_lowercase()) {
+        return Err(denied());
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((clean, port))
+        .await
+        .map_err(WsError::Io)?
+        .collect();
+    if !allow_private && addrs.iter().any(|sa| !is_public_ip(sa.ip())) {
+        return Err(denied());
+    }
+    Ok(addrs)
+}
+
+/// `dialer.rs` `connect_happy_eyeballs`: first address immediately, then the
+/// next one (alternating families) every 250 ms or right after a failure.
+pub(crate) async fn connect_happy_eyeballs<T, F, Fut>(
+    addresses: Vec<SocketAddr>,
+    mut connect: F,
+) -> io::Result<T>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let mut addresses = addresses.into_iter();
+    let Some(first_address) = addresses.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        ));
+    };
+
+    let first_is_ipv4 = first_address.is_ipv4();
+    let mut preferred = VecDeque::new();
+    let mut alternate = VecDeque::new();
+    for address in addresses {
+        if address.is_ipv4() == first_is_ipv4 {
+            preferred.push_back(address);
+        } else {
+            alternate.push_back(address);
+        }
+    }
+    let mut addresses = VecDeque::new();
+    while !preferred.is_empty() || !alternate.is_empty() {
+        if let Some(address) = alternate.pop_front() {
+            addresses.push_back(address);
+        }
+        if let Some(address) = preferred.pop_front() {
+            addresses.push_back(address);
+        }
+    }
+
+    let mut attempts = FuturesUnordered::new();
+    attempts.push(connect(first_address));
+    let mut next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
+    let mut last_error = None;
+
+    loop {
+        if addresses.is_empty() {
+            match attempts.next().await {
+                Some(Ok(stream)) => return Ok(stream),
+                Some(Err(error)) => {
+                    if attempts.is_empty() {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+                None => {
+                    return Err(last_error.unwrap_or_else(|| {
+                        io::Error::other("connection attempts ended without an error")
+                    }));
+                }
+            }
+            continue;
+        }
+
+        tokio::select! {
+            result = attempts.next() => {
+                match result {
+                    Some(Ok(stream)) => return Ok(stream),
+                    Some(Err(error)) => {
+                        last_error = Some(error);
+                        if let Some(address) = addresses.pop_front() {
+                            attempts.push(connect(address));
+                        }
+                        next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
+                    }
+                    None => {
+                        if let Some(address) = addresses.pop_front() {
+                            attempts.push(connect(address));
+                        }
+                        next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
+                    }
+                }
+            }
+            _ = sleep_until(next_attempt_at) => {
+                if let Some(address) = addresses.pop_front() {
+                    attempts.push(connect(address));
+                }
+                next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
+            }
+        }
+    }
+}
+
+/// Reads `x-codex-websocket-max-message-bytes` from the 101 response.
+pub(crate) fn max_message_bytes(headers: &HeaderMap) -> Option<usize> {
+    headers
+        .get(X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+}
+
+/// Reads `x-codex-turn-state` from the 101 response.
+pub(crate) fn handshake_turn_state(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(X_CODEX_TURN_STATE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A typical ChatGPT CLI handshake header set, deliberately shuffled (the
+    /// core hands them over in arbitrary order).
+    fn typical_headers(with_cookie: bool) -> Vec<(String, String)> {
+        let mut h: Vec<(&str, &str)> = vec![
+            ("x-codex-installation-id", "inst-1"),
+            ("openai-beta", "responses_websockets=2026-02-06"),
+            ("authorization", "Bearer tok"),
+            ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
+            (
+                "user-agent",
+                "codex_cli_rs/0.173.0 (Linux 6.1; x86_64) xterm",
+            ),
+            ("x-codex-routing-hint", "model=gpt-6"),
+            ("thread-id", "th"),
+            ("chatgpt-account-id", "acct"),
+            ("x-codex-exclude", "tools,usage.attribution"),
+            ("session-id", "se"),
+            ("originator", "codex_cli_rs"),
+            ("x-codex-beta-features", "remote_compaction_v2"),
+            ("version", "0.173.0"),
+            ("x-client-request-id", "th"),
+            ("x-codex-window-id", "th:0"),
+            (
+                "x-codex-exclude-stream-fields",
+                "delta.sequence_number,reasoning.added.encrypted_content",
+            ),
+            // Dropped: transport-owned, internal or never sent at handshake.
+            ("x-codex-turn-state", "stale"),
+            ("sec-websocket-protocol", "x"),
+            ("host", "evil"),
+            ("x-sub2api-codex-pool-size", "0"),
+            ("x-sub2api-codex-ws-max-conns", "8"),
+        ];
+        if with_cookie {
+            h.insert(3, ("cookie", "__cf_bm=abc"));
+        }
+        h.into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn spec_for(
+        url: &str,
+        headers: Vec<(String, String)>,
+        proxy: Option<String>,
+    ) -> HttpRequestSpec {
+        HttpRequestSpec {
+            method: "GET".into(),
+            url: url.into(),
+            headers,
+            proxy,
+            follow_redirects: false,
+            allow_private: true,
+            allow_private_proxy: true,
+            compress_zstd: false,
+            cookie_scope: Some("account:1".into()),
+            ephemeral: false,
+            from_bridge: true,
+        }
+    }
+
+    async fn read_head<S: AsyncRead + Unpin>(s: &mut S) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            if s.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            buf.push(byte[0]);
+        }
+        buf
+    }
+
+    /// Serves one connection: records the upgrade request and answers 426 with
+    /// a body (a rejected upgrade).
+    async fn capture_server() -> (SocketAddr, tokio::task::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let head = read_head(&mut s).await;
+            s.write_all(
+                b"HTTP/1.1 426 Upgrade Required\r\nx-test: 1\r\nContent-Length: 4\r\n\r\nnope",
+            )
+            .await
+            .unwrap();
+            let _ = s.shutdown().await;
+            String::from_utf8(head).unwrap()
+        });
+        (addr, h)
+    }
+
+    async fn wire_names(with_cookie: bool) -> (Vec<String>, String) {
+        let (addr, server) = capture_server().await;
+        let spec = spec_for(
+            &format!("ws://{addr}/backend-api/codex/responses"),
+            typical_headers(with_cookie),
+            None,
+        );
+        let prepared = prepare(&spec).unwrap();
+        let store = ChatGptCookieStore::new();
+        let outcome = connect(&prepared, &prepared.logical_headers, &spec, &store)
+            .await
+            .unwrap();
+        match outcome {
+            ConnectOutcome::Rejected { meta, body } => {
+                assert_eq!(meta.status, 426);
+                assert_eq!(body, b"nope");
+                assert!(meta.headers.iter().any(|(k, v)| k == "x-test" && v == "1"));
+            }
+            ConnectOutcome::Connected { .. } => panic!("expected a rejected upgrade"),
+        }
+        let head = server.await.unwrap();
+        let mut lines = head.split("\r\n");
+        let request_line = lines.next().unwrap().to_string();
+        let names = lines
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split(':').next().unwrap().to_string())
+            .collect();
+        (names, format!("{request_line}\n{head}"))
+    }
+
+    /// Design §2.2 "典型场景线上顺序": tungstenite writes the five transport
+    /// headers first, its `swap_remove`s move the last five inserted headers
+    /// (reversed) to the front, and `sec-websocket-extensions` goes last.
+    #[tokio::test]
+    async fn handshake_wire_order_matches_the_official_client() {
+        let (names, raw) = wire_names(true).await;
+        assert!(
+            raw.starts_with("GET /backend-api/codex/responses HTTP/1.1\n"),
+            "{raw}"
+        );
+        assert_eq!(
+            names,
+            [
+                "Host",
+                "Connection",
+                "Upgrade",
+                "Sec-WebSocket-Version",
+                "Sec-WebSocket-Key",
+                "cookie",
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "version",
+                "x-codex-exclude-stream-fields",
+                "x-codex-exclude",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "openai-beta",
+                "x-codex-installation-id",
+                "sec-websocket-extensions",
+            ]
+        );
+        assert!(raw.contains(
+            "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        ));
+        assert!(raw.contains(
+            "\r\nsec-websocket-extensions: permessage-deflate; client_max_window_bits\r\n"
+        ));
+        assert!(raw.contains("\r\ncookie: __cf_bm=abc\r\n"));
+        assert!(!raw.contains("x-codex-turn-state") && !raw.contains("evil"));
+        assert!(
+            !raw.contains("x-sub2api")
+                && !raw.to_ascii_lowercase().contains("sec-websocket-protocol")
+        );
+        assert!(!raw.to_ascii_lowercase().contains("user-agent: tungstenite"));
+    }
+
+    #[tokio::test]
+    async fn handshake_wire_order_without_cookie() {
+        let (names, _) = wire_names(false).await;
+        assert_eq!(
+            &names[5..11],
+            [
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "x-codex-installation-id",
+                "version",
+            ]
+        );
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("sec-websocket-extensions")
+        );
+    }
+
+    #[test]
+    fn insertion_order_table_matches_design() {
+        let mut map = HeaderMap::new();
+        for (k, v) in typical_headers(false) {
+            map.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(&v).unwrap(),
+            );
+        }
+        map.append("x-unknown-a", HeaderValue::from_static("1"));
+        map.append("x-openai-fedramp", HeaderValue::from_static("true"));
+        map.append("x-unknown-b", HeaderValue::from_static("2"));
+        let built = build_handshake_headers(&map, Some(HeaderValue::from_static("c=1")));
+        let names: Vec<&str> = built.keys().map(HeaderName::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "version",
+                "x-codex-exclude-stream-fields",
+                "x-codex-exclude",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "openai-beta",
+                "x-codex-installation-id",
+                "x-unknown-a",
+                "x-unknown-b",
+                "originator",
+                "user-agent",
+                "authorization",
+                "chatgpt-account-id",
+                "x-openai-fedramp",
+                "cookie",
+            ]
+        );
+    }
+
+    #[test]
+    fn cookie_jar_is_shared_with_http_and_keyed_by_https_url() {
+        let url = Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
+        let jar_url = cookie_url(&url);
+        assert_eq!(jar_url.scheme(), "https");
+        assert!(ChatGptCookieStore::is_trusted_chatgpt_url(&jar_url));
+        let store = ChatGptCookieStore::new();
+        let mut h = HeaderMap::new();
+        h.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("__cf_bm=v1; Path=/; Secure"),
+        );
+        h.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("tracking=x; Path=/"),
+        );
+        store.record_header_map("scope-a", &jar_url, &h);
+        // The same jar an HTTP request to chatgpt.com reads.
+        let https = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let got = store
+            .merged_cookie_header_for_url("scope-a", &https, None)
+            .unwrap();
+        assert_eq!(got, "__cf_bm=v1");
+        assert!(store
+            .merged_cookie_header_for_url("scope-b", &https, None)
+            .is_none());
+    }
+
+    #[test]
+    fn proxy_endpoint_parsing_follows_the_official_dialer() {
+        let p = ProxyEndpoint::parse("https://u:p@proxy.example").unwrap();
+        assert!(p.tls);
+        assert_eq!(p.config.port, 443);
+        assert_eq!(p.config.host, "proxy.example");
+        let p = ProxyEndpoint::parse("http://proxy.example:3128").unwrap();
+        assert!(!p.tls);
+        assert_eq!(p.config.authority(), "proxy.example:3128");
+        assert!(ProxyEndpoint::parse("socks5h://127.0.0.1:1080").is_ok());
+        assert!(ProxyEndpoint::parse("ftp://x").is_err());
+    }
+
+    #[tokio::test]
+    async fn http_connect_proxy_sends_no_user_agent() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let connect = read_head(&mut s).await;
+            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            let upgrade = read_head(&mut s).await;
+            s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            (
+                String::from_utf8(connect).unwrap(),
+                String::from_utf8(upgrade).unwrap(),
+            )
+        });
+        let spec = spec_for(
+            "ws://upstream.test:8443/backend-api/codex/responses",
+            vec![("authorization".into(), "Bearer t".into())],
+            Some(format!("http://user:pass@{proxy_addr}")),
+        );
+        let prepared = prepare(&spec).unwrap();
+        let out = connect(
+            &prepared,
+            &prepared.logical_headers,
+            &spec,
+            &ChatGptCookieStore::new(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 403));
+        let (connect_req, upgrade) = server.await.unwrap();
+        assert_eq!(
+            connect_req,
+            "CONNECT upstream.test:8443 HTTP/1.1\r\nHost: upstream.test:8443\r\nProxy-Connection: Keep-Alive\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"
+        );
+        assert!(upgrade.starts_with(
+            "GET /backend-api/codex/responses HTTP/1.1\r\nHost: upstream.test:8443\r\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn socks5_proxy_resolves_the_target_remotely() {
+        for scheme in ["socks5", "socks5h"] {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = l.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut greet = [0u8; 3];
+                s.read_exact(&mut greet).await.unwrap();
+                s.write_all(&[5, 0]).await.unwrap();
+                let mut head = [0u8; 5];
+                s.read_exact(&mut head).await.unwrap();
+                let mut rest = vec![0u8; head[4] as usize + 2];
+                s.read_exact(&mut rest).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                let upgrade = read_head(&mut s).await;
+                s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                (greet, head, rest, String::from_utf8(upgrade).unwrap())
+            });
+            let spec = spec_for(
+                "ws://chatgpt.invalid/backend-api/codex/responses",
+                vec![],
+                Some(format!("{scheme}://{proxy_addr}")),
+            );
+            let prepared = prepare(&spec).unwrap();
+            let out = connect(
+                &prepared,
+                &prepared.logical_headers,
+                &spec,
+                &ChatGptCookieStore::new(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 401));
+            let (greet, head, rest, upgrade) = server.await.unwrap();
+            assert_eq!(greet, [5, 1, 0], "no-auth offer only");
+            // CONNECT with ATYP 3 (domain): the proxy resolves chatgpt.invalid.
+            assert_eq!(head, [5, 1, 0, 3, "chatgpt.invalid".len() as u8]);
+            assert_eq!(&rest[..rest.len() - 2], b"chatgpt.invalid");
+            assert_eq!(&rest[rest.len() - 2..], &80u16.to_be_bytes());
+            assert!(upgrade.contains("Host: chatgpt.invalid\r\n"));
+        }
+    }
+
+    #[tokio::test]
+    async fn private_targets_are_refused_without_allow_private() {
+        let mut spec = spec_for(
+            "wss://127.0.0.1:1/backend-api/codex/responses",
+            vec![],
+            None,
+        );
+        spec.allow_private = false;
+        assert!(prepare(&spec).is_err());
+        let mut spec = spec_for("ws://example.com/x", vec![], None);
+        spec.allow_private = false;
+        assert!(
+            prepare(&spec).is_err(),
+            "plain ws:// only for private test targets"
+        );
+        let spec = spec_for("https://example.com/x", vec![], None);
+        assert!(prepare(&spec).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn happy_eyeballs_staggers_attempts_by_250ms() {
+        let a: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let b: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let start = Instant::now();
+        let got = connect_happy_eyeballs(vec![a, b], |addr| async move {
+            if addr == a {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Err(io::Error::other("slow"))
+            } else {
+                Ok((addr, Instant::now()))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got.0, b);
+        assert_eq!(got.1 - start, HAPPY_EYEBALLS_DELAY);
+
+        // A failure starts the next attempt at once.
+        let start = Instant::now();
+        let got = connect_happy_eyeballs(vec![a, b], |addr| async move {
+            if addr == a {
+                Err(io::Error::other("refused"))
+            } else {
+                Ok(Instant::now())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got - start, Duration::ZERO);
+    }
+
+    #[test]
+    fn websocket_config_offers_default_deflate() {
+        let c = websocket_config();
+        assert_eq!(c.max_message_size, Some(64 << 20));
+        assert_eq!(c.max_frame_size, Some(16 << 20));
+        assert!(c.extensions.permessage_deflate.is_some());
+    }
+
+    #[test]
+    fn every_connection_gets_a_fresh_aws_lc_rs_config_without_alpn() {
+        let a = build_rustls_client_config();
+        let b = build_rustls_client_config();
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(a.alpn_protocols.is_empty());
+        assert!(a.enable_sni);
+        assert!(!a.enable_early_data);
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let aws = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider
+                .cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>(),
+            aws.cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            provider
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>(),
+            aws.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
+        );
+        // prefer-post-quantum, as in the official binary.
+        assert_eq!(
+            provider
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>(),
+            [
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::NamedGroup::X25519,
+                rustls::NamedGroup::secp256r1,
+                rustls::NamedGroup::secp384r1,
+            ]
+        );
+        assert!(rustls::DEFAULT_VERSIONS.contains(&&rustls::version::TLS12));
+    }
+
+    /// The crates whose versions shape bytes on the wire stay on the versions of
+    /// codex-rs 4a7cc49's Cargo.lock (design §2, R1). Move them together with
+    /// the official baseline.
+    #[test]
+    fn fingerprint_dependencies_match_the_official_lockfile() {
+        let lock = include_str!("../Cargo.lock");
+        let pins = [
+            ("rustls", "0.23.46", None),
+            ("aws-lc-rs", "1.18.1", None),
+            ("aws-lc-sys", "0.45.0", None),
+            ("tokio-rustls", "0.26.4", None),
+            ("http", "1.4.0", None),
+            ("flate2", "1.1.8", None),
+            ("zlib-rs", "0.5.5", None),
+            ("zstd", "0.13.3", None),
+            ("zstd-safe", "7.2.4", None),
+            ("zstd-sys", "2.2.0+zstd.1.6.0", None),
+            ("reqwest", "0.12.28", None),
+            ("hyper", "1.11.1", None),
+            (
+                "tungstenite",
+                "0.27.0",
+                Some("git+https://github.com/openai-oss-forks/tungstenite-rs?rev=e19950ef7828cb311e6d51a6bedcebf0192e055c#e19950ef7828cb311e6d51a6bedcebf0192e055c"),
+            ),
+            (
+                "tokio-tungstenite",
+                "0.28.0",
+                Some("git+https://github.com/openai-oss-forks/tokio-tungstenite?rev=7a920470d62138955446b64220c7609e46ad770e#7a920470d62138955446b64220c7609e46ad770e"),
+            ),
+        ];
+        for (name, version, source) in pins {
+            let entries: Vec<&str> = lock
+                .split("[[package]]")
+                .filter(|p| p.contains(&format!("\nname = \"{name}\"\n")))
+                .collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "{name} must resolve to exactly one version"
+            );
+            assert!(
+                entries[0].contains(&format!("\nversion = \"{version}\"\n")),
+                "{name} must stay at {version}"
+            );
+            if let Some(src) = source {
+                assert!(
+                    entries[0].contains(&format!("source = \"{src}\"")),
+                    "{name} fork commit"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn per_account_connection_cap() {
+        let conns = Arc::new(AccountConns::default());
+        let a = conns.acquire("account:1", Some(2)).unwrap();
+        let b = conns.acquire("account:1", Some(2)).unwrap();
+        assert!(conns.acquire("account:1", Some(2)).is_none());
+        assert!(conns.acquire("account:2", Some(2)).is_some());
+        drop(a);
+        let c = conns.acquire("account:1", Some(2)).unwrap();
+        assert_eq!(conns.open("account:1"), 2);
+        drop((b, c));
+        assert_eq!(conns.open("account:1"), 0);
+        let many: Vec<_> = (0..50).map(|_| conns.acquire("x", None).unwrap()).collect();
+        assert_eq!(conns.open("x"), 50);
+        drop(many);
+    }
+
+    #[test]
+    fn max_conns_header_is_read_and_removed() {
+        let mut spec = spec_for(
+            "wss://chatgpt.com/backend-api/codex/responses",
+            vec![
+                ("x-sub2api-codex-ws-max-conns".into(), " 3 ".into()),
+                ("authorization".into(), "Bearer t".into()),
+            ],
+            None,
+        );
+        let p = prepare(&spec).unwrap();
+        assert_eq!(p.max_conns, Some(3));
+        assert_eq!(p.account_key, "account:1");
+        assert!(!p.logical_headers.contains_key(WS_MAX_CONNS_HEADER));
+        spec.headers[0].1 = "999999".into();
+        assert_eq!(prepare(&spec).unwrap().max_conns, Some(1024));
+        spec.headers[0].1 = "0".into();
+        assert_eq!(prepare(&spec).unwrap().max_conns, None);
+        spec.headers.remove(0);
+        assert_eq!(prepare(&spec).unwrap().max_conns, None);
+    }
+}

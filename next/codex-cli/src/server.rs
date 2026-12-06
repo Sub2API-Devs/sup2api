@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http::{HeaderValue, Method, Request, Response, StatusCode};
+use http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
@@ -20,6 +20,8 @@ use tokio::task::JoinSet;
 
 use crate::cookies::ChatGptCookieStore;
 use crate::http_client::{response_headers_vec, CodexHttpPool, HttpRequestSpec, HttpResponseMeta};
+use crate::{ws_relay, ws_upstream};
+use tungstenite::handshake::derive_accept_key;
 
 pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_CODEX_BRIDGE_TOKEN";
 pub const HEADER_BRIDGE_TOKEN: &str = "x-sub2api-bridge-token";
@@ -27,8 +29,10 @@ pub const HEADER_BRIDGE_META: &str = "x-sub2api-bridge-meta";
 pub const HEADER_BRIDGE_RESP: &str = "x-sub2api-bridge-resp";
 pub const HEADER_BRIDGE_ERROR: &str = "x-sub2api-bridge-error";
 pub const DEFAULT_SERVE_BIND: &str = "127.0.0.1:0";
+/// Concurrent `/ws` relays one bridge process serves (design §6.5).
+pub const MAX_WS_RELAYS: usize = 1024;
 
-type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+pub(crate) type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServeListenTarget {
@@ -77,6 +81,19 @@ pub fn parse_serve_args(args: &[String]) -> Result<ServeListenTarget, String> {
 pub(crate) struct BridgeState {
     pub(crate) token: String,
     pub(crate) pool: CodexHttpPool,
+    pub(crate) ws_permits: Arc<tokio::sync::Semaphore>,
+    pub(crate) ws_accounts: Arc<ws_upstream::AccountConns>,
+}
+
+impl BridgeState {
+    pub(crate) fn new(token: String, pool: CodexHttpPool) -> Self {
+        Self {
+            token,
+            pool,
+            ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
+            ws_accounts: Arc::new(ws_upstream::AccountConns::default()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -156,7 +173,7 @@ where
             async move { Ok::<_, Infallible>(handle_request(st, req).await) }
         });
         let _ = ServerBuilder::new(TokioExecutor::new())
-            .serve_connection(io, svc)
+            .serve_connection_with_upgrades(io, svc)
             .await;
     });
 }
@@ -222,10 +239,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
     }
 
     let cookies = Arc::new(ChatGptCookieStore::new());
-    let state = Arc::new(BridgeState {
-        token,
-        pool: CodexHttpPool::new(cookies),
-    });
+    let state = Arc::new(BridgeState::new(token, CodexHttpPool::new(cookies)));
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,
@@ -358,7 +372,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
+pub(crate) fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
     Full::new(bytes.into())
         .map_err(|never| match never {})
         .boxed()
@@ -379,7 +393,7 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
     out
 }
 
-fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
+pub(crate) fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     let clean = sanitize_bridge_error_ascii(msg);
     let mut resp = Response::new(full_body(clean.clone()));
     *resp.status_mut() = status;
@@ -389,7 +403,9 @@ fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     resp
 }
 
-fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Result<T, String> {
+pub(crate) fn decode_meta<T: serde::de::DeserializeOwned>(
+    req: &Request<Incoming>,
+) -> Result<T, String> {
     let raw = req
         .headers()
         .get(HEADER_BRIDGE_META)
@@ -401,7 +417,7 @@ fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Resul
     serde_json::from_slice(&bytes).map_err(|e| format!("decode bridge meta json: {e}"))
 }
 
-fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
+pub(crate) fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
     let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
     let b64 = URL_SAFE_NO_PAD.encode(json);
     HeaderValue::from_str(&b64).map_err(|e| e.to_string())
@@ -423,6 +439,7 @@ pub(crate) async fn handle_request(
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/healthz") => Response::new(full_body("ok")),
         (&Method::POST, "/http") => handle_http_proxy(&state, req).await,
+        (&Method::GET, "/ws") => handle_ws_proxy(state, req).await,
         _ => error_response(StatusCode::NOT_FOUND, "unknown bridge endpoint"),
     }
 }
@@ -431,6 +448,146 @@ async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Respo
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
         Err((status, msg)) => error_response(status, &msg),
+    }
+}
+
+/// `GET /ws`: dials the upstream Responses WebSocket with the official
+/// fingerprint, then upgrades the core's loopback connection (no compression on
+/// this hop) and relays (`ws_relay`). The upstream 101 headers go back in
+/// `X-Sub2api-Bridge-Resp`; a rejected upgrade comes back as a plain response
+/// with the upstream status, headers and body.
+async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) -> Response<BoxBody> {
+    let spec: HttpRequestSpec = match decode_meta(&req) {
+        Ok(s) => s,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    let upgrade_requested = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let Some(accept_key) = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_KEY)
+        .map(|k| derive_accept_key(k.as_bytes()))
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key");
+    };
+    if !upgrade_requested {
+        return error_response(StatusCode::BAD_REQUEST, "missing Upgrade: websocket");
+    }
+    let Ok(permit) = state.ws_permits.clone().try_acquire_owned() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many concurrent websocket relays",
+        );
+    };
+
+    let prepared = match ws_upstream::prepare(&spec) {
+        Ok(p) => p,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    // Per-account cap (plugin `ws_max_connections`): a local error, so the
+    // core treats it like a failed dial and may pick another account.
+    let Some(account_slot) = state
+        .ws_accounts
+        .acquire(&prepared.account_key, prepared.max_conns)
+    else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "websocket connection limit for this account reached ({})",
+                prepared.max_conns.unwrap_or_default()
+            ),
+        );
+    };
+    // Pool the handshake identity headers once per connection (design D5).
+    let mut handshake_headers = prepared.logical_headers.clone();
+    if prepared.pool_cfg.pool_size > 0 || prepared.pool_cfg.turn_pool_size > 0 {
+        let _ = state.pool.session_pool().rewrite_outbound_request(
+            &prepared.scope,
+            &prepared.pool_cfg,
+            &mut handshake_headers,
+            None,
+        );
+    }
+
+    let outcome = match ws_upstream::connect(
+        &prepared,
+        &handshake_headers,
+        &spec,
+        state.pool.cookies(),
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => return error_response(StatusCode::BAD_GATEWAY, &e),
+    };
+    match outcome {
+        ws_upstream::ConnectOutcome::Rejected { meta, body } => {
+            let mut resp = Response::new(full_body(body));
+            *resp.status_mut() =
+                StatusCode::from_u16(meta.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            for (k, v) in &meta.headers {
+                if let (Ok(hn), Ok(hv)) = (
+                    http::HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    if hn != header::CONTENT_LENGTH {
+                        resp.headers_mut().append(hn, hv);
+                    }
+                }
+            }
+            if let Ok(hv) = encode_resp_meta(&meta) {
+                resp.headers_mut().insert(HEADER_BRIDGE_RESP, hv);
+            }
+            resp
+        }
+        ws_upstream::ConnectOutcome::Connected {
+            socket,
+            meta,
+            headers,
+        } => {
+            let meta_hv = match encode_resp_meta(&meta) {
+                Ok(hv) => hv,
+                Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let conn = ws_relay::ConnState::new(
+                prepared.scope,
+                prepared.pool_cfg,
+                prepared.logical_headers,
+                state.pool.session_pool().clone(),
+                ws_upstream::max_message_bytes(&headers),
+                ws_upstream::handshake_turn_state(&headers),
+            );
+            let on_upgrade = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _account_slot = account_slot;
+                let Ok(upgraded) = on_upgrade.await else {
+                    return;
+                };
+                // The loopback hop never negotiates permessage-deflate.
+                let local = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                    TokioIo::new(upgraded),
+                    tungstenite::protocol::Role::Server,
+                    None,
+                )
+                .await;
+                ws_relay::run(local, socket, conn).await;
+            });
+
+            let mut resp = Response::new(full_body(Bytes::new()));
+            *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+            let h = resp.headers_mut();
+            h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            h.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+            if let Ok(hv) = HeaderValue::from_str(&accept_key) {
+                h.insert(header::SEC_WEBSOCKET_ACCEPT, hv);
+            }
+            h.insert(HEADER_BRIDGE_RESP, meta_hv);
+            resp
+        }
     }
 }
 
@@ -493,7 +650,7 @@ async fn proxy_http_inner(
 
 #[cfg(test)]
 mod tests {
-    use http::header;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     use super::*;
 
@@ -584,12 +741,17 @@ mod tests {
     }
 
     async fn spawn_test_bridge(token: &str) -> std::net::SocketAddr {
+        spawn_test_bridge_with(BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        ))
+        .await
+    }
+
+    async fn spawn_test_bridge_with(state: BridgeState) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = Arc::new(BridgeState {
-            token: token.to_string(),
-            pool: CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
-        });
+        let state = Arc::new(state);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let st = state.clone();
@@ -600,7 +762,7 @@ mod tests {
                         async move { Ok::<_, Infallible>(handle_request(st, req).await) }
                     });
                     let _ = ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(io, svc)
+                        .serve_connection_with_upgrades(io, svc)
                         .await;
                 });
             }
@@ -637,7 +799,7 @@ mod tests {
                             .to_string();
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         assert_eq!(ce, "zstd");
-                        assert_eq!(ae, "gzip, zstd");
+                        assert_eq!(ae, "zstd,gzip");
                         assert_eq!(&body[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
                         let mut r =
                             Response::new(full_body("data: {\"type\":\"response.completed\"}\n\n"));
@@ -723,14 +885,30 @@ mod tests {
         let sse = resp.text().await.unwrap();
         assert!(sse.contains("response.completed"));
 
-        // 3. Verify /ws is removed (404 Not Found)
+        // 3. /ws exists now: a plain GET without the upgrade handshake is a
+        // bad request, a wrong token is still unauthorized.
         let ws_resp = client
             .get(format!("http://{bridge_addr}/ws"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(HEADER_BRIDGE_META, URL_SAFE_NO_PAD.encode(b"{\"method\":\"GET\",\"url\":\"wss://chatgpt.com/backend-api/codex/responses\"}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ws_resp.status(), StatusCode::BAD_REQUEST);
+        assert!(ws_resp.headers().contains_key(HEADER_BRIDGE_ERROR));
+        let ws_unauth = client
+            .get(format!("http://{bridge_addr}/ws"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ws_unauth.status(), StatusCode::UNAUTHORIZED);
+        let unknown = client
+            .post(format!("http://{bridge_addr}/nope"))
             .header(HEADER_BRIDGE_TOKEN, token)
             .send()
             .await
             .unwrap();
-        assert_eq!(ws_resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -1272,5 +1450,438 @@ mod tests {
         assert!(hv.contains("\\u{1f680}"));
         assert!(hv.contains("(os error 10061)"));
         assert!(!hv.contains('\r') && !hv.contains('\n'));
+    }
+
+    /// Splits recorded client→server WebSocket bytes into frame headers:
+    /// `(fin, rsv1, opcode, masked, payload_len)`.
+    fn parse_client_frames(mut b: &[u8]) -> Vec<(bool, bool, u8, bool, usize)> {
+        let mut out = Vec::new();
+        while b.len() >= 2 {
+            let (b0, b1) = (b[0], b[1]);
+            let mut i = 2;
+            let mut len = (b1 & 0x7f) as usize;
+            if len == 126 {
+                len = u16::from_be_bytes([b[2], b[3]]) as usize;
+                i = 4;
+            } else if len == 127 {
+                len = u64::from_be_bytes(b[2..10].try_into().unwrap()) as usize;
+                i = 10;
+            }
+            let masked = b1 & 0x80 != 0;
+            if masked {
+                i += 4;
+            }
+            if b.len() < i + len {
+                break;
+            }
+            out.push((b0 & 0x80 != 0, b0 & 0x40 != 0, b0 & 0x0f, masked, len));
+            b = &b[i + len..];
+        }
+        out
+    }
+
+    /// Forwards one TCP connection to `target`, recording what the bridge sends.
+    async fn spawn_tap(
+        target: std::net::SocketAddr,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::AsyncWriteExt;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (client, _) = l.accept().await.unwrap();
+            let server = tokio::net::TcpStream::connect(target).await.unwrap();
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            let down = tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                let _ = cw.shutdown().await;
+            });
+            let mut seen = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match cr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        seen.extend_from_slice(&buf[..n]);
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = sw.shutdown().await;
+            down.abort();
+            seen
+        });
+        (addr, h)
+    }
+
+    #[tokio::test]
+    async fn ws_bridge_relays_with_the_official_frame_layer() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            Request as WsReq, Response as WsResp,
+        };
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::Message;
+
+        // Mock upstream: deflate enabled, 101 carries turn state + size limit.
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let upstream = tokio::spawn(async move {
+            let (tcp, _) = up.accept().await.unwrap();
+            #[allow(clippy::result_large_err)]
+            let cb = |req: &WsReq, mut resp: WsResp| {
+                assert_eq!(req.uri().path(), "/backend-api/codex/responses");
+                let h = resp.headers_mut();
+                h.insert("x-codex-turn-state", HeaderValue::from_static("ts-hs"));
+                h.insert(
+                    "x-codex-websocket-max-message-bytes",
+                    HeaderValue::from_static("4000000"),
+                );
+                h.insert("x-models-etag", HeaderValue::from_static("etag-1"));
+                Ok(resp)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async_with_config(
+                tcp,
+                cb,
+                Some(crate::ws_upstream::websocket_config()),
+            )
+            .await
+            .unwrap();
+            let mut pongs = 0;
+            let mut texts = Vec::new();
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Message::Text(t) => {
+                        let t = t.to_string();
+                        texts.push(t.clone());
+                        let _ = seen_tx.send(t.clone());
+                        if texts.len() == 1 {
+                            for ev in [
+                                r#"{"type":"response.created","response":{"id":"resp_1"}}"#,
+                                r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-later"}}"#,
+                                r#"{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1}}}"#,
+                            ] {
+                                ws.send(Message::text(ev)).await.unwrap();
+                            }
+                            ws.send(Message::Ping(b"hb".to_vec().into())).await.unwrap();
+                        }
+                        if t.contains("response.interrupt") {
+                            break;
+                        }
+                    }
+                    Message::Pong(p) => {
+                        assert_eq!(&p[..], b"hb");
+                        pongs += 1;
+                    }
+                    Message::Ping(_) => panic!("the client must never ping"),
+                    Message::Close(_) => panic!("the client must never send Close"),
+                    _ => {}
+                }
+            }
+            ws.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::from(4000),
+                reason: "bye".into(),
+            })))
+            .await
+            .unwrap();
+            // The bridge drops the socket without answering the Close.
+            while let Some(Ok(m)) = ws.next().await {
+                assert!(
+                    !matches!(m, Message::Close(_)),
+                    "close must not be answered"
+                );
+            }
+            (texts, pongs)
+        });
+        let (tap_addr, tap) = spawn_tap(up_addr).await;
+
+        let token = "test-secret-bridge-token-0123456789";
+        let bridge_addr = spawn_test_bridge(token).await;
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: format!("ws://{tap_addr}/backend-api/codex/responses"),
+            headers: vec![
+                ("authorization".into(), "Bearer tok".into()),
+                ("thread-id".into(), "th-1".into()),
+                (
+                    "openai-beta".into(),
+                    "responses_websockets=2026-02-06".into(),
+                ),
+                ("x-sub2api-codex-pool-size".into(), "0".into()),
+                ("x-sub2api-codex-turn-pool-size".into(), "0".into()),
+            ],
+            allow_private: true,
+            cookie_scope: Some("account:9".into()),
+            from_bridge: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{bridge_addr}/ws")
+            .into_client_request()
+            .unwrap();
+        let h = req.headers_mut();
+        h.insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        h.insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        // The core may offer compression; the loopback hop must not take it.
+        h.insert(
+            "sec-websocket-extensions",
+            HeaderValue::from_static("permessage-deflate; client_max_window_bits"),
+        );
+        let (mut core, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert!(resp.headers().get("sec-websocket-extensions").is_none());
+        let meta: HttpResponseMeta = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(resp.headers().get(HEADER_BRIDGE_RESP).unwrap().as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta.status, 101);
+        assert!(meta
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-codex-turn-state" && v == "ts-hs"));
+        assert!(meta
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-models-etag" && v == "etag-1"));
+
+        let create = |turn: &str, extra: &str| {
+            format!(
+                r#"{{"type":"response.create","model":"gpt-6","stream":true,{extra}"input":[],"client_metadata":{{"turn_id":"{turn}","x-codex-turn-state":"from-core"}}}}"#
+            )
+        };
+        // Turn 1: the handshake turn state is carried; the core's is dropped.
+        core.send(Message::text(create("t1", ""))).await.unwrap();
+        let first: serde_json::Value =
+            serde_json::from_str(&seen_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(first["client_metadata"]["x-codex-turn-state"], "ts-hs");
+        assert!(first["client_metadata"]["x-codex-ws-stream-request-start-ms"].is_string());
+        let mut events = Vec::new();
+        while events.len() < 3 {
+            if let Message::Text(t) = core.next().await.unwrap().unwrap() {
+                events.push(t.to_string());
+            }
+        }
+        assert_eq!(
+            events[2],
+            r#"{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1}}}"#
+        );
+
+        // Same turn, incremental and larger than one fragment.
+        let big = format!(r#""instructions_pad":"{}","#, "a".repeat(2_500_000));
+        core.send(Message::text(create(
+            "t1",
+            &format!(r#""previous_response_id":"resp_1",{big}"#),
+        )))
+        .await
+        .unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&seen_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(second["previous_response_id"], "resp_1");
+        assert_eq!(second["client_metadata"]["x-codex-turn-state"], "ts-hs");
+
+        // A response id this connection never produced is answered locally.
+        core.send(Message::text(create(
+            "t2",
+            r#""previous_response_id":"resp_elsewhere","#,
+        )))
+        .await
+        .unwrap();
+        let reply = loop {
+            if let Message::Text(t) = core.next().await.unwrap().unwrap() {
+                break t.to_string();
+            }
+        };
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["status"], 400);
+        assert_eq!(reply["error"]["code"], "previous_response_not_found");
+
+        // Control messages pass through byte for byte.
+        let interrupt = r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#;
+        core.send(Message::text(interrupt)).await.unwrap();
+        assert_eq!(seen_rx.recv().await.unwrap(), interrupt);
+
+        // The upstream close code reaches the core.
+        let close = loop {
+            match core.next().await {
+                Some(Ok(Message::Close(f))) => break f,
+                Some(Ok(_)) => continue,
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        };
+        let close = close.unwrap();
+        assert_eq!(u16::from(close.code), 4000);
+        assert_eq!(close.reason.as_str(), "bye");
+
+        let (texts, pongs) = upstream.await.unwrap();
+        assert_eq!(
+            texts.len(),
+            3,
+            "the foreign previous_response_id never went upstream"
+        );
+        assert_eq!(pongs, 1);
+
+        let raw = tap.await.unwrap();
+        let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = String::from_utf8_lossy(&raw[..head_end]);
+        assert!(head
+            .contains("sec-websocket-extensions: permessage-deflate; client_max_window_bits\r\n"));
+        let frames = parse_client_frames(&raw[head_end..]);
+        assert!(frames.iter().all(|f| f.3), "client frames are masked");
+        let shape: Vec<(bool, bool, u8)> = frames.iter().map(|f| (f.0, f.1, f.2)).collect();
+        assert_eq!(
+            shape,
+            vec![
+                (true, true, 0x1),   // turn 1, compressed
+                (true, false, 0xA),  // automatic pong
+                (false, true, 0x1),  // 1 MiB fragment, RSV1 on the first frame
+                (false, false, 0x0), // continuation
+                (true, false, 0x0),  // last continuation
+                (true, true, 0x1),   // interrupt
+            ]
+        );
+        assert!(frames[2].4 < 1024 * 1024, "every fragment is deflated");
+    }
+
+    #[tokio::test]
+    async fn ws_relays_are_capped() {
+        assert_eq!(MAX_WS_RELAYS, 1024);
+        let token = "test-secret-bridge-token-0123456789";
+        let mut state = BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        );
+        state.ws_permits = Arc::new(tokio::sync::Semaphore::new(0));
+        let addr = spawn_test_bridge_with(state).await;
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: "ws://127.0.0.1:9/backend-api/codex/responses".into(),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(resp.headers().contains_key(HEADER_BRIDGE_ERROR));
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_local_errors_carry_the_bridge_error_header() {
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        // Nothing listens on the upstream port: a local error, not a rejection.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = closed.local_addr().unwrap();
+        drop(closed);
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: format!("ws://{dead}/backend-api/codex/responses"),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(e.starts_with("connect failed: "), "{e}");
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 502, got {:?}", other.map(|(_, r)| r.status())),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_per_account_cap_rejects_locally_and_frees_on_close() {
+        use futures_util::StreamExt;
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = up.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                        while let Some(Ok(_)) = ws.next().await {}
+                    }
+                });
+            }
+        });
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        let dial = || {
+            let spec = HttpRequestSpec {
+                method: "GET".into(),
+                url: format!("ws://{up_addr}/backend-api/codex/responses"),
+                headers: vec![("x-sub2api-codex-ws-max-conns".into(), "1".into())],
+                allow_private: true,
+                cookie_scope: Some("account:42".into()),
+                ..HttpRequestSpec::default()
+            };
+            let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+            req.headers_mut()
+                .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+            req.headers_mut().insert(
+                HEADER_BRIDGE_META,
+                HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                    .unwrap(),
+            );
+            tokio_tungstenite::connect_async(req)
+        };
+        let (first, _) = dial().await.unwrap();
+        match dial().await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(e.contains("connection limit for this account"), "{e}");
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+        drop(first);
+        // The slot is released when the relay ends.
+        let mut ok = false;
+        for _ in 0..50 {
+            if dial().await.is_ok() {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ok, "slot not released after the first relay closed");
     }
 }
