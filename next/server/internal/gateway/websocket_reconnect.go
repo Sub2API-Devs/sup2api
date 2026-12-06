@@ -87,7 +87,7 @@ func (s *wsSession) nativeRouteGone() bool {
 func localTransportFailure(ctx context.Context, cl *call, ref *core.AccountRef, err error) attemptResult {
 	slog.WarnContext(ctx, "gateway: websocket handshake refused by the transport bridge", "request_id", cl.rid, "account", ref.ID, "err", err)
 	e := pluginUnavailable(core.ErrPluginUnavailable.WithCause(err))
-	e.LocalFailure = true
+	e.LocalFailure, e.LocalTransport = true, true
 	cl.rec.ErrorMessage = truncateUTF8(err.Error(), 1000)
 	return attemptResult{kind: attemptFailover, err: e}
 }
