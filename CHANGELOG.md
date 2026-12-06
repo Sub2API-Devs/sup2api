@@ -26,6 +26,7 @@
 - **codex 账号检查**：辅助进程在新建上游 WebSocket 或发 Responses POST 前，按账号＋出口每 30–60 分钟（随机）发一次官方的 `GET /backend-api/wham/accounts/check`，失败不影响请求（CONTRACTS §157.10）。
 - **codex HTTP 连接**：每个 Responses POST 和账号检查都用新连接（官方每次请求新建客户端）；读到终止事件就结束并丢弃连接（官方不读剩余字节，也不发 TLS close_notify）。
 - **指纹比对**：官方交互 TUI 全场景黄金样本（共享目录 thread27/golden-0.174.0/codex-tui），`fpcapture` 的 `capture.sh MODE=tui`、`candidate-all.sh` 全场景回放比对；`compare -socks-http-proxy` 忽略 socks 代理这一跳的已知差异（上游看不到）。
+- **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。
 - 开发版本号改为 `0.3.2-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-06
