@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-02 起）：网关托管，单节点，网关 0.1.140、核心 0.1.325（都是本机构建）
+## 现状（2026-12-06 起）：网关托管，单节点，网关 0.1.141、核心 0.3.0（都是本机构建）
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,16 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-06 核心 0.3.0（迁移 0132，单向，停机重新部署，本机构建；一个协议多个端点、插件协议 4）
+
+- 用户授权：用户先切走流量，再停机升级；按规则不备份。完整发布说明见 CHANGELOG 2026-12-06 一节，现场文件 `rel030/`（`RUNBOOK.md` 有逐步命令）。
+- 发布前：网关 0.1.141、核心 0.2.0，revision 45；只装 11 个内置插件。源码 `src030`（develop `bc4ee7f5`），产物 `stage/own-0.3.0/`，清单 `0c4d01f4…2db4`，maintenance。
+- 窗口（UTC 06:59:28.8–07:00:13.2，停服 44.5 秒，正常启动再断 4.2 秒）：停 node-a → 等心跳过期 → `redeploy -digest 0c4d01f4…` → `serve -bootstrap`（0132）→ 去掉 override。primary-first 会被旧插件 hostCompat 拦下，插件协议升级只能这样做。
+- 核验：revision 46，迁移 132 条，旧 id 0，统计 diff 为空，6 个启用插件新版本 active，ERROR 0；responses、chat 冒烟 200 billed。
+- 回退：0132 单向、无本次备份，只能修复前进。
+
+> 0.2.0（2026-12-05，revision 45）的记录见 CHANGELOG 2026-12-05 一节与 `rel020/`。
 
 ## 2026-12-02 网关 0.1.140 + 核心 0.1.325（迁移 0127，primary-first，本机构建；PR #10 插件分平台、codex 0.3.2）
 

@@ -8,6 +8,24 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+（暂无。server 集群仍待升到核心 0.3.0，见 2026-12-06 一节。）
+
+## 2026-12-06
+
+### 核心 0.3.0：一个协议多个端点（插件协议 4、迁移 0132）、账号编辑器协议流程图、D23、D29（`bc4ee7f5`；迁移 0132，单向；只发到 ec2pool 单节点，停机重新部署；网关仍 0.1.141；server 集群未更新，仍是网关 0.1.141 + 核心 0.2.0）
+
+- **构建**：在 ec2pool 本机从 develop `bc4ee7f5aa5cc13e44d0be792dc7183dc80dd326` 构建（源码 `/opt/sup2api-gw/src030`，`stage/own-0.3.0/`，build/pack 脚本照 0.2.0）。
+  - 清单 `0c4d01f432fdb7a80be82fc3b193fbe440c634e040f05c5837ed8eca3fd12db4`（amd64 bundle `512766c20a948455e455baa6b0e5660061ae85c0a374c51e96f0b49e6eb90394`），strategy maintenance，host_api 11，插件密钥 `sup2api-ec2pool-2026`；schema `d226de01…` → `b22857ce…`；核心 `sub2api` `f20ed35a8ee88e6c56d5b82ea73c225f5c7fab4effed7c4c707107d18c64f8f7`。
+  - 内置插件：anthropic 0.6.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、sub2api 0.3.0、typesafe 0.3.0（包哈希见 `own-0.3.0/pack.out`）。商店插件 azure_openai 0.3.0、bedrock 0.3.0、guard 0.5.0、relay 0.6.0、vertex 0.3.0 也用 ec2pool 密钥签好放在 `own-0.3.0/market-signed/`，只供本机，官方商店重发要用 ovh 的 `sup2api-plugins-2026` 另签。16 个包都按生产模式离线校验通过。
+  - 网关不换：0.2.0 以来 gateway、runtime-contract 没有改动，Host API 仍 11。
+- **预检**（只读事务，`rel030/protocol-endpoints-precheck.csv`）：旧 id 只在 75 个账号的 `extra_protocols`（74 个未删，都是 `openai.chat`、`openai.images`、`openai.images_edit`）；`usage_logs`、`usage_hourly` 0 行；`one_of_pair`、`one_endpoint_type` 0 行；转换器选择不变。ec2pool 只装了 11 个内置插件，没有商店插件。
+- **停机重新部署**（UTC 06:59–07:00，北京时间 14:59–15:00）：用户先把流量切走，06:58:05 后无请求、在途 0。06:59:06 import 清单，只读预演被 6 个旧版插件的 hostCompat 拦下（预期）；记统计基线；06:59:28.8 停 node-a → 等心跳过期 → 06:59:51 `redeploy -digest 0c4d01f4…` → 06:59:52 `serve -bootstrap`（执行 0132）→ 07:00:13.2 `/readyz` 200 → 07:00:24 去掉 override 正常启动。**停服 44.5 秒**，正常启动又断 4.2 秒。用户选择按规则不备份数据库。
+- **核验**：revision 45 → 46，`schema_migrations` 132 条；重跑预检旧 id 全部为 0；统计基线前后 diff 为空（50 行）；74 个账号的 `extra_protocols` 变为 `openai.chat`、`openai.images`；6 个启用插件 anthropic、codex、gemini、grok_build、moderation、openai 为新版本、active、restarts 0，5 个只装未启用的也已是新版本；正常启动后 ERROR 0、panic 0（bootstrap 阶段 18 条 ERROR 是 6 个旧版插件各 3 次 incompatible with host 0.3.0，新版接上后消失，与 0.2.0 相同）。临时密钥冒烟：`/v1/responses`、`/v1/chat/completions` 非流式与流式 200、billed（codex@0.5.0）；`/v1/messages` 404（分组没有 Anthropic 协议账号，升级前即如此）；生图、改图未测（花额度）。密钥已删。
+- **发布手册实际差异**：ec2pool 的 psql 在容器里，手册统计比对用 `psql -o` 写文件和 SQL 里读文件的写法不能直接用，改为把结果输出到宿主机（`rel030/baseline.sh`、`psql-ro.sh` 强制只读事务）。
+- **回退**：0132 单向，本次没有备份，只能修复前进或用数据库已有的自动备份恢复；不能直接 redeploy 回 0.2.0。现场文件 ec2pool `/opt/sup2api-gw/rel030/`（`RUNBOOK.md`、`win.out`、`verify.out`、`smoke.out`、`bootstrap.log`、预检前后 csv）。
+
+本次发布包含的改动：
+
 - **一个协议多个端点：插件协议 4、核心 0.3.0、迁移 0132**（CONTRACTS §156，设计 `next/docs/DESIGN-2026-12-05-PROTOCOL-ENDPOINTS.md`，发布手册 `next/deploy/rollback/protocol-endpoints-release.md`）：
   - 协议从 13 个并成 11 个：`openai.images_edit` 并入 `openai.images`，`gemini.stream_generate` 并入 `gemini.generate`。协议是账号配置、计费统计、转换器选择的单位，端点（生图 / 改图，`generateContent` / `streamGenerateContent`）只决定怎么解析、发到哪、怎么回答；接口路径不变。
   - **全部插件要同版**：插件协议 3 → 4，核心按 `RequestMeta.upstream_endpoint` 告诉插件发往哪个端点，协议 3 的包在新核心上加载不了。16 个第一方插件都升了次版本（anthropic 0.6.0、azure_openai 0.3.0、bedrock 0.3.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、guard 0.5.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、relay 0.6.0、sub2api 0.3.0、typesafe 0.3.0、vertex 0.3.0），`hostCompat >=0.3.0 <0.4.0`。商店里没有协议 4 版本的第三方插件升级前先停用。
