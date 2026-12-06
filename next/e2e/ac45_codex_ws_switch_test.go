@@ -90,6 +90,42 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 		})
 	})
 
+	t.Run("switched off: explicit protocols without WS refused", func(t *testing.T) {
+		e := e.With(t)
+		e.codexSettings(t, admin, map[string]any{"native_websocket": false})
+		e.waitCodexNative(t, admin, false)
+		k := fmt.Sprintf("at-ws-codex-closed-%s-%d", e.RunID, nextSeq())
+		spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k),
+			Extra: map[string]any{"protocols": []string{"openai.responses"}}}
+		tn := e.singleAccount(admin, "codex-ws-closed", spec, k, "gpt", "codex-ws-closed")
+		if got := admin.OK(t, http.MethodGet, fmt.Sprintf("/accounts/%d", tn.Accounts[0].ID), nil).Get("protocols").Raw; got != `["openai.responses"]` {
+			t.Fatalf("account protocols = %s, want the explicit list", got)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		mark := m.Mark(t)
+		conn, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.BaseURL, "http")+"/v1/responses",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + tn.APIKey}}})
+		if err == nil {
+			defer conn.CloseNow()
+			ev := wsTurn(ctx, t, conn, map[string]any{"type": "response.create", "model": tn.Model, "input": "closed " + e.Name("p")})
+			if last := ev[len(ev)-1]; last.Get("type").String() != "error" {
+				t.Fatalf("an account closed to the WebSocket served the turn: %v", ev)
+			}
+		} else if resp == nil || resp.StatusCode < 400 {
+			t.Fatalf("websocket handshake: %v", err)
+		}
+		// The same account still serves HTTP Responses.
+		if calls := mockCallsOf(t, m, mark, k); len(calls) != 0 {
+			t.Fatalf("an account closed to the WebSocket reached the upstream: %+v", calls)
+		}
+		g := e.Gateway(t, e.BaseURL, "/v1/responses", "", map[string]any{"model": tn.Model, "input": "http " + e.Name("p")},
+			map[string]string{"Authorization": "Bearer " + tn.APIKey})
+		if g.Status != http.StatusOK {
+			t.Fatalf("HTTP Responses on the explicit list: HTTP %d %s", g.Status, g.Body)
+		}
+	})
+
 	for _, c := range []struct {
 		name string
 		rule map[string]any
