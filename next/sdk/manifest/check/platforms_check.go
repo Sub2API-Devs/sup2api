@@ -151,6 +151,9 @@ func (v *validator) endpoint(f string, p manifest.Platform, e manifest.Endpoint)
 		if e.Response.Stream == manifest.ResponseWebSocket {
 			v.add(f+".response.stream", "invalid", "response.stream %q is only for kind %q", manifest.ResponseWebSocket, manifest.EndpointKindWebSocket)
 		}
+		if len(e.ControlMessages) > 0 {
+			v.add(f+".controlMessages", "unsupported", "controlMessages are only for kind %q", manifest.EndpointKindWebSocket)
+		}
 	case manifest.EndpointKindWebSocket:
 		v.webSocketEndpoint(f, e)
 	default:

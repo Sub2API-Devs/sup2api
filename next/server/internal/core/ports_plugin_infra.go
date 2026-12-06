@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"time"
 
@@ -220,11 +221,38 @@ type EgressProvider interface {
 	ServerFor(pluginKey string, policy func() EgressPolicy) pluginv1.EgressServiceServer
 }
 
+// UpstreamTransportHandle is one registered transport bridge: the runtime
+// switches its websocket bit after every accepted Configure
+// (ConfigureResponse.upstream_websocket, CONTRACTS §157.1) and removes it
+// when the process ends.
+type UpstreamTransportHandle interface {
+	SetWebSocket(on bool)
+	Unregister()
+}
+
+// ErrUpstreamTransportLocal is wrapped by the failures of a transport bridge
+// that never reached the upstream and are not the account's: the helper's
+// local capacity is full (its X-Sub2api-Bridge-Error starts with
+// BridgeLocalCapacityPrefix) or the bridge does not serve WebSocket
+// upgrades at this moment (CONTRACTS §157.9). The gateway fails such
+// an attempt over to another account without classifying it: no cooldown,
+// no failure-policy account rule, left out of the account's health.
+var ErrUpstreamTransportLocal = errors.New("upstream transport: local failure")
+
+// BridgeLocalCapacityPrefix starts the X-Sub2api-Bridge-Error of a helper
+// refusing an upstream connection because its own connection limits (per
+// account, or in all) are reached (CONTRACTS §157.2).
+const BridgeLocalCapacityPrefix = "local capacity: "
+
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.
 type UpstreamTransportRegistry interface {
 	SetRequired(pluginKey string, required bool)
-	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (unregister func(), err error)
+	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (UpstreamTransportHandle, error)
+	// UpstreamWebSocket reports whether pluginKey's outbound WebSocket
+	// handshakes can go out now: always without a bridge, else only when
+	// its active bridge serves the upgrade (CONTRACTS §157.5).
+	UpstreamWebSocket(pluginKey string) bool
 }
 
 // PluginAccountPurger (owner: account) deletes the accounts of a plugin's

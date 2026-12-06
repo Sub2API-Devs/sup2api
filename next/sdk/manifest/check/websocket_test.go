@@ -22,6 +22,11 @@ func TestWebSocketEndpointRules(t *testing.T) {
 	if got := platformCodes(webSocketPlatform()); len(got) > 0 {
 		t.Fatalf("valid websocket endpoint rejected: %v", got)
 	}
+	ctl := webSocketPlatform()
+	ctl.Endpoints[0].ControlMessages = []string{"response.interrupt", "response.cancel"}
+	if got := platformCodes(ctl); len(got) > 0 {
+		t.Fatalf("valid control messages rejected: %v", got)
+	}
 	const f = "endpoints[0]"
 	for name, tc := range map[string]struct {
 		mutate func(*manifest.Endpoint)
@@ -38,7 +43,19 @@ func TestWebSocketEndpointRules(t *testing.T) {
 		"task": {func(e *manifest.Endpoint) {
 			e.Task = &manifest.AsyncTaskEndpoint{Action: manifest.TaskActionSubmit, Kind: "live", IDPaths: []string{"id"}}
 		}, f + ".task"},
-		"unknown kind": {func(e *manifest.Endpoint) { e.Kind = "stream" }, f + ".kind"},
+		"unknown kind":    {func(e *manifest.Endpoint) { e.Kind = "stream" }, f + ".kind"},
+		"empty control":   {func(e *manifest.Endpoint) { e.ControlMessages = []string{""} }, f + ".controlMessages[0]"},
+		"spaced control":  {func(e *manifest.Endpoint) { e.ControlMessages = []string{" response.cancel"} }, f + ".controlMessages[0]"},
+		"turn as control": {func(e *manifest.Endpoint) { e.ControlMessages = []string{"response.create"} }, f + ".controlMessages[0]"},
+		"duplicate control": {func(e *manifest.Endpoint) {
+			e.ControlMessages = []string{"response.cancel", "response.cancel"}
+		}, f + ".controlMessages[1]"},
+		"control on proxy": {func(e *manifest.Endpoint) {
+			e.Kind = manifest.EndpointKindProxy
+			e.Method = "POST"
+			e.Response.Stream = "sse"
+			e.ControlMessages = []string{"response.cancel"}
+		}, f + ".controlMessages"},
 		"ws stream on proxy": {func(e *manifest.Endpoint) {
 			e.Kind = manifest.EndpointKindProxy
 			e.Method = "POST"
