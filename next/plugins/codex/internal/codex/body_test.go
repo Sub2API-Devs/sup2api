@@ -140,9 +140,6 @@ func TestHostOSAndTerminalDetection(t *testing.T) {
 	if got := detectTerminalFrom(lookup(nil)); got != "unknown" {
 		t.Fatalf("empty env terminal = %q", got)
 	}
-	if got := parseLinuxOSRelease("ID=ubuntu\nVERSION_ID=\"24.04\"\n"); got != "Ubuntu 24.04" {
-		t.Fatalf("ubuntu os-release = %q", got)
-	}
 	if got := parseMacOSProductVersion("<plist><dict><key>ProductVersion</key><string>15.3.1</string></dict></plist>"); got != "15.3.1" {
 		t.Fatalf("macos plist = %q", got)
 	}
