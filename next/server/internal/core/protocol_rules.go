@@ -75,7 +75,8 @@ func NewProtocolRules(protocols, extra []string, rules []ModelProtocolRule) *Pro
 //   - a model no rule lists is converted on the account's extra protocols
 //     only (SchedConversionNotEnabled);
 //   - a protocol the type declares must be one the account serves
-//     (SchedProtocolClosed).
+//     (SchedProtocolClosed), in its protocols or, opened as a conversion
+//     before the type declared it, its extra protocols.
 //
 // A count_tokens protocol is judged as the generation protocol of its
 // family. Serves does not allocate.
@@ -126,7 +127,10 @@ func (r *ProtocolRules) serves(rule []string, listed bool, protocol string, cros
 		return SchedModelProtocolClosed, false
 	case !listed && cross && !slices.Contains(r.extra, protocol):
 		return SchedConversionNotEnabled, false
-	case !cross && r.restricted && !slices.Contains(r.own, protocol):
+	case !cross && r.restricted && !slices.Contains(r.own, protocol) && !slices.Contains(r.extra, protocol):
+		// A protocol the type declares that the account's extra protocols
+		// list is open too: it was opened as a conversion before the type
+		// declared it (CONTRACTS §157.8).
 		return SchedProtocolClosed, false
 	}
 	return "", true

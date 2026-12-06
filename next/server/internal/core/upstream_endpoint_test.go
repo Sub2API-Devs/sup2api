@@ -117,8 +117,10 @@ func TestUpstreamEndpointWithoutPlatform(t *testing.T) {
 }
 
 // A converted request is cross when the type does not declare the protocol
-// it is judged by, or does not serve its endpoint as it is (CrossProtocol):
-// image edits converted for a type declaring image generations are not.
+// it is judged by, or its manifest does not build its endpoint as it is
+// (CrossProtocol): image edits converted for a type declaring image
+// generations are not, nor a WebSocket its plugin cannot dial at the moment
+// (CONTRACTS §157.5: the accounts opening it fall back to the HTTP bridge).
 func TestCrossProtocol(t *testing.T) {
 	ws := AccountTypeBinding{Plugin: PluginInfo{Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}, Type: endpointType("openai").Type}
 	for name, tc := range map[string]struct {
@@ -132,11 +134,60 @@ func TestCrossProtocol(t *testing.T) {
 		"count of an undeclared generation": {b: endpointType("openai"), platform: "anthropic", client: "count_tokens", want: true},
 		"WebSocket without its capability":  {b: endpointType("openai"), platform: "openai", client: "responses_websocket", want: true},
 		"WebSocket with its capability":     {b: ws, platform: "openai", client: "responses_websocket"},
+		"WebSocket while it can dial":       {b: wsClient(ws, true), platform: "openai", client: "responses_websocket"},
+		"WebSocket while it cannot dial":    {b: wsClient(ws, false), platform: "openai", client: "responses_websocket"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := CrossProtocol(builtinGen{}, tc.b, clientRequest(t, tc.platform, tc.client, false).Endpoint); got != tc.want {
 				t.Fatalf("cross %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// fakeWSPlatform is a PlatformPlugin reporting whether it can dial
+// WebSocket upstreams now (UpstreamWebSocketer).
+type fakeWSPlatform struct {
+	PlatformPlugin
+	can bool
+}
+
+func (f fakeWSPlatform) UpstreamWebSocket() bool { return f.can }
+
+// switchableWS can change its answer between two judgements.
+type switchableWS struct {
+	PlatformPlugin
+	can bool
+}
+
+func (f *switchableWS) UpstreamWebSocket() bool { return f.can }
+
+func wsClient(b AccountTypeBinding, can bool) AccountTypeBinding {
+	b.Client = fakeWSPlatform{can: can}
+	return b
+}
+
+func TestServesNativelyAtRunTime(t *testing.T) {
+	ws := AccountTypeBinding{Plugin: PluginInfo{Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}}
+	wsEp := clientRequest(t, "openai", "responses_websocket", false).Endpoint
+	httpEp := clientRequest(t, "openai", "responses", false).Endpoint
+	switchable := &switchableWS{}
+	b := ws
+	b.Client = switchable
+	if ServesNatively(b, wsEp) {
+		t.Fatal("a bridge without the websocket bit serves natively")
+	}
+	switchable.can = true
+	if !ServesNatively(b, wsEp) {
+		t.Fatal("judged once: the bridge gained the websocket bit since")
+	}
+	if !ServesNatively(ws, wsEp) {
+		t.Fatal("a client without UpstreamWebSocketer dials directly")
+	}
+	if !ServesNatively(wsClient(AccountTypeBinding{}, false), httpEp) {
+		t.Fatal("HTTP endpoints are always native")
+	}
+	if ServesNatively(wsClient(AccountTypeBinding{Plugin: PluginInfo{Manifest: &manifest.Manifest{}}}, true), wsEp) {
+		t.Fatal("no platform.websocket.v1, no native WebSocket")
 	}
 }

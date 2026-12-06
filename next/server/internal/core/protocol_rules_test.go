@@ -76,11 +76,14 @@ func TestProtocolRulesServes(t *testing.T) {
 		{name: "other models, protocol the account closed", protocols: bound, rules: withOther, model: "gpt-4o", protocol: responses, want: SchedProtocolClosed},
 
 		{name: "extra protocol", extra: []string{messages}, model: "m", protocol: messages, cross: true},
+		// Rule two (CONTRACTS §157.8): a protocol opened as a conversion
+		// before the type declared it stays open on a restricted account.
+		{name: "declared protocol kept in extra", protocols: bound, extra: []string{"openai.responses_ws"}, model: "m", protocol: "openai.responses_ws"},
+		{name: "declared protocol in neither list", protocols: bound, extra: []string{messages}, model: "m", protocol: "openai.responses_ws", want: SchedProtocolClosed},
 		{name: "extra protocol, another conversion", extra: []string{messages}, model: "m", protocol: "gemini.generate", cross: true, want: SchedConversionNotEnabled},
 		{name: "extra protocol, its count_tokens", extra: []string{messages}, model: "m", protocol: "anthropic.count_tokens", cross: true},
 		{name: "extra protocol leaves the declared ones open", extra: []string{messages}, model: "m", protocol: chat},
 		{name: "extra protocol survives closed declared ones", protocols: []string{}, extra: []string{messages}, model: "m", protocol: messages, cross: true},
-		{name: "a declared protocol is not opened by extra", protocols: bound, extra: []string{responses}, model: "m", protocol: responses, want: SchedProtocolClosed},
 		{name: "extra protocol, unlisted model", extra: []string{messages}, rules: rules, model: "gpt-4o", protocol: messages, cross: true},
 		{name: "a rule comes before extra: protocol not listed", extra: []string{"gemini.generate"}, rules: rules, model: "gpt-5.6", protocol: "gemini.generate", cross: true, want: SchedModelProtocolClosed},
 		{name: "a rule comes before extra: protocol listed", extra: []string{"gemini.generate"}, rules: rules, model: "gpt-5.6", protocol: messages, cross: true},

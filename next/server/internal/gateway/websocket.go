@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -230,6 +231,10 @@ func (s *wsSession) run(ctx context.Context) {
 			end(wsCloseRestart, "node is draining; reconnect")
 			return false
 		}
+		if s.nativeRouteGone() {
+			end(wsCloseRestart, "native websocket no longer served; reconnect")
+			return false
+		}
 		// The message is checked first: one that cannot start a turn
 		// costs no key lookup.
 		e, code := wsMessageError(m.data), websocket.StatusCode(0)
@@ -283,6 +288,9 @@ func (s *wsSession) run(ctx context.Context) {
 				}
 				continue
 			}
+			if s.control(sctx, m) {
+				continue
+			}
 			if !startTurn(m) {
 				return
 			}
@@ -308,6 +316,12 @@ func (s *wsSession) run(ctx context.Context) {
 				s.finish(sctx, turn, out)
 				turn = nil
 				upstreamIdle.Stop()
+				if out.status == http.StatusUnauthorized {
+					// The connection was opened with credentials the
+					// upstream no longer takes: the next turn connects
+					// again, after they are renewed (CONTRACTS §157.7).
+					s.dropUpstream()
+				}
 				if !drainDeadline.IsZero() {
 					end(wsCloseRestart, "node is draining; reconnect")
 					return
@@ -502,6 +516,27 @@ func (s *wsSession) newCall(body []byte) *call {
 	return cl
 }
 
+// control writes a client message that is one of the endpoint's control
+// messages (manifest controlMessages: response.interrupt, ...) to the
+// session's upstream connection as it is, during a turn too, and reports
+// that it did (CONTRACTS §157.6). It takes none on a bridged session or one
+// without an upstream connection: those go on as any other message. A
+// failed write is left to the connection's reader to report.
+func (s *wsSession) control(ctx context.Context, m wsMessage) bool {
+	allowed := s.base.ep.ControlMessages
+	if len(allowed) == 0 || s.mode != wsNative || !utf8.Valid(m.data) || !gjson.ValidBytes(m.data) {
+		return false
+	}
+	msg := gjson.ParseBytes(m.data)
+	if !msg.IsObject() || !slices.Contains(allowed, msg.Get("type").String()) || !s.upstreamOpen() {
+		return false
+	}
+	if err := s.up.Write(ctx, m.typ, m.data); err != nil {
+		slog.InfoContext(ctx, "gateway: websocket control message not written upstream", "request_id", s.id, "err", err)
+	}
+	return true
+}
+
 // wsMessageError answers why a client message cannot start a turn: it is not
 // a JSON object within the shape limits, or not a response.create.
 func wsMessageError(data []byte) *gwError {
@@ -538,7 +573,13 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	if e := cl.checkModel(ctx); e != nil {
 		return reject(cl, e)
 	}
-	if s.mode == wsUndecided {
+	// A native session that never opened an upstream connection (s.rt is
+	// set by the first handshake) has nothing to keep: its routes are judged
+	// again. So one whose first handshakes the transport bridge refused
+	// locally, its native switch turned off or its helper restarting between
+	// the decision and the dial (§157.5, §157.9), goes to the HTTP bridge
+	// instead of staying native with no account able to dial.
+	if s.mode == wsUndecided || s.mode == wsNative && s.rt == nil {
 		s.mode = s.decideMode(ctx, cl)
 	}
 	if s.mode == wsBridged {
@@ -786,6 +827,11 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 				raw, _ = io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 			}
 			return cl.classify(ctx, rt, pacct, resp.StatusCode, resp.Header, raw, "")
+		}
+		if errors.Is(err, core.ErrUpstreamTransportLocal) {
+			// The transport bridge's own limits or switch, not the
+			// account: another account, nothing cooled down (§157.9).
+			return localTransportFailure(ctx, cl, ref, err)
 		}
 		return cl.classify(ctx, rt, pacct, 0, nil, nil, err.Error())
 	}
