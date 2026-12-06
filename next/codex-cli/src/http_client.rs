@@ -34,9 +34,9 @@ const MAX_POOLED_CLIENTS: usize = 512;
 pub(crate) const OFFICIAL_ACCEPT_ENCODING: &str = "zstd,gzip";
 
 /// Insertion order of an official `POST /backend-api/codex/responses` request
-/// (codex-rs 4a7cc49): provider headers; `build_responses_options` extras
-/// (`core/src/client.rs:1792-1824`) then routing hint, turn headers,
-/// installation id and trace (`client.rs:2221-2275`); session headers
+/// (codex-rs rust-v0.174.0): provider headers; `build_responses_options`
+/// extras then routing hint, turn headers and trace (`core/src/client.rs`;
+/// 0.174.0 sends no `x-codex-installation-id` header); session headers
 /// (`codex-api/src/endpoint/responses.rs:104-111`); `accept` from
 /// `stream_encoded`; `content-encoding` and `content-type` from
 /// `prepare_encoded_json`; auth; reqwest default headers filled when vacant;
@@ -59,7 +59,6 @@ pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
     "x-openai-internal-codex-responses-lite",
     "x-codex-routing-hint",
     "x-codex-guardian",
-    "x-codex-installation-id",
     "traceparent",
     "tracestate",
     "x-client-request-id",
@@ -977,11 +976,10 @@ mod tests {
     fn codex_http_headers_follow_the_official_insertion_order() {
         let shuffled = [
             ("cookie", "__cf_bm=1"),
-            ("user-agent", "codex_cli_rs/0.173.0"),
+            ("user-agent", "codex_cli_rs/0.174.0"),
             ("thread-id", "th"),
             ("authorization", "Bearer t"),
             ("content-type", "application/json"),
-            ("x-codex-installation-id", "inst"),
             ("accept-encoding", "zstd,gzip"),
             ("x-codex-turn-state", "ts"),
             ("originator", "codex_cli_rs"),
@@ -989,7 +987,7 @@ mod tests {
             ("x-custom", "1"),
             ("accept", "text/event-stream"),
             ("content-encoding", "zstd"),
-            ("version", "0.173.0"),
+            ("version", "0.174.0"),
             ("chatgpt-account-id", "acct"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
@@ -1016,7 +1014,6 @@ mod tests {
                 "x-codex-window-id",
                 "x-codex-turn-metadata",
                 "x-codex-routing-hint",
-                "x-codex-installation-id",
                 "x-client-request-id",
                 "session-id",
                 "thread-id",
@@ -1111,7 +1108,7 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept-encoding".to_string(), "gzip, zstd".to_string()),
             ("thread-id".to_string(), "th".to_string()),
-            ("version".to_string(), "0.173.0".to_string()),
+            ("version".to_string(), "0.174.0".to_string()),
         ];
         let (names, head, body) = capture_one_request(headers, foreign, false).await;
         assert_eq!(body, official);

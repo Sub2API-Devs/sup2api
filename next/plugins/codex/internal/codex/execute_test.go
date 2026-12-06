@@ -58,7 +58,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.173.0 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.174.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).
@@ -89,7 +89,6 @@ var authoritativeHeaders = map[string]string{
 	"x-sub2api-codex-pool-ttl-min":           keptAbove + "; internal Rust CLI session pool idle TTL in minutes (stripped before upstream)",
 	"x-sub2api-codex-turn-pool-size":         keptAbove + "; internal Rust CLI root_turn_id pool size setting (stripped before upstream)",
 	"x-sub2api-codex-turn-ttl-min":           keptAbove + "; internal Rust CLI root_turn_id pool idle TTL in minutes (stripped before upstream)",
-	"x-codex-installation-id":                keptAbove + "; the account's own installation id, sent to official OpenAI destinations",
 	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
 	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
 }
@@ -146,8 +145,8 @@ func TestExecuteCases(t *testing.T) {
 		if len(r.GetDefaultHeaders()) != 0 {
 			t.Errorf("%s: default headers %v; every header stays authoritative", tc.name, r.GetDefaultHeaders())
 		}
-		if got, want := r.GetHeaders()["x-codex-installation-id"], gjson.GetBytes(body, "client_metadata.x-codex-installation-id").Str; got == "" || got != want {
-			t.Errorf("%s: x-codex-installation-id header %q, want the client_metadata value %q", tc.name, got, want)
+		if got, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
+			t.Errorf("%s: x-codex-installation-id header %q; 0.174.0 sends it in client_metadata only", tc.name, got)
 		}
 		for name, value := range r.GetHeaders() {
 			if _, ok := authoritativeHeaders[name]; !ok {

@@ -9,7 +9,7 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.173.0): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.174.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
@@ -106,9 +106,6 @@ type Plugin struct {
 	fixedNowUnixNano atomic.Int64
 	log              *slog.Logger
 	settings         atomic.Pointer[Settings]
-	// officialDestination: the /responses URL is an official OpenAI
-	// destination, so requests carry x-codex-installation-id like the CLI.
-	officialDestination bool
 	// helperWS overrides helperWebSocket in tests (nil: ask the bridge).
 	helperWS func() bool
 }
@@ -141,7 +138,6 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		now:   time.Now,
 		log:   slog.New(slog.DiscardHandler),
 	}
-	p.officialDestination = isOfficialOpenAIURL(p.responsesURL())
 	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(defaultSettings())
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)

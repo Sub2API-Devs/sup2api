@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,11 +115,6 @@ const (
 	wsMaxConnsHeader = "x-sub2api-codex-ws-max-conns"
 )
 
-// installationIDHeader is sent, like the Codex CLI, on HTTP and WebSocket
-// /responses requests to an official OpenAI destination with auth attached
-// (codex-rs core/src/client.rs add_responses_installation_id).
-const installationIDHeader = "x-codex-installation-id"
-
 // fedRAMPHeader marks the request of a FedRAMP ChatGPT account, as the Codex
 // CLI does (codex-rs model-provider/src/bearer_auth_provider.rs).
 const fedRAMPHeader = "x-openai-fedramp"
@@ -132,7 +126,7 @@ func setValidHeader(h map[string]string, key, val string) {
 }
 
 // responsesHeaders constructs the full header map of an official `codex-rs`
-// `0.173.0` HTTP POST `/backend-api/codex/responses` request.
+// `0.174.0` HTTP POST `/backend-api/codex/responses` request.
 func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
 	headerSessionID := ids.HeaderSessionID
 	if headerSessionID == "" {
@@ -168,9 +162,6 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	if info.responsesLite {
 		h["x-openai-internal-codex-responses-lite"] = "true"
 	}
-	if p.officialDestination {
-		setValidHeader(h, installationIDHeader, ids.InstallationID)
-	}
 	return h
 }
 
@@ -189,25 +180,6 @@ func (p *Plugin) wsHandshakeHeaders(c credentials, ids turnIdentity, info bodyIn
 	h["openai-beta"] = WebSocketBeta
 	h[wsMaxConnsHeader] = strconv.Itoa(p.settings.Load().wsMaxConnections())
 	return h
-}
-
-// isOfficialOpenAIURL is codex-rs http-client is_openai_api_url for the
-// ChatGPT hosts the plugin talks to: https on port 443, no user info, a
-// ChatGPT host (chatgpt_hosts.rs is_allowed_chatgpt_host).
-func isOfficialOpenAIURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
-		return false
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return false
-	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	switch host {
-	case "chatgpt.com", "chat.openai.com", "chatgpt-staging.com":
-		return true
-	}
-	return strings.HasSuffix(host, ".chatgpt.com") || strings.HasSuffix(host, ".chatgpt-staging.com")
 }
 
 func (p *Plugin) responsesURL() string { return p.ep.ChatGPT + "/backend-api/codex/responses" }
@@ -414,7 +386,7 @@ func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
 }
 
 // codexBody rewrites a Responses JSON payload into the exact official
-// `codex-rs` `0.173.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
+// `codex-rs` `0.174.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
 func codexBody(body []byte) ([]byte, error) {
 	ids := deriveTurnIdentity(0, 0, body)
 	out, _, err := codexBodyWithIdentity(body, ids)

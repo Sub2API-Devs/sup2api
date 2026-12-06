@@ -18,11 +18,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.173.0):
+// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.174.0):
 //
 //   - login/src/auth/default_client.rs: DEFAULT_ORIGINATOR = "codex_cli_rs",
 //     User-Agent "{originator}/{version} ({os_type} {os_version}; {arch}) {term}"
-//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.173.0")
+//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.174.0")
 //   - core/src/client.rs & codex-api/src/requests/headers.rs: session-id,
 //     thread-id, x-client-request-id, x-codex-window-id, x-codex-turn-metadata,
 //     x-codex-beta-features, x-codex-routing-hint, x-codex-exclude,
@@ -33,8 +33,8 @@ import (
 const (
 	// OfficialOriginator is `DEFAULT_ORIGINATOR` in `codex-rs`.
 	OfficialOriginator = "codex_cli_rs"
-	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.173.0`).
-	OfficialVersion = "0.173.0"
+	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.174.0`).
+	OfficialVersion = "0.174.0"
 	// OfficialBetaFeatures is the default `x-codex-beta-features` header value.
 	OfficialBetaFeatures = "remote_compaction_v2"
 	// OfficialExclude and OfficialExcludeStreamFields match `build_responses_headers`

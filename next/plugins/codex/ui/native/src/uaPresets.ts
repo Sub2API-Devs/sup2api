@@ -1,5 +1,5 @@
-// Built-in official Codex CLI (`codex-rs` 0.173.0) User-Agent presets:
-// `{originator}/0.173.0 ({os_type} {os_version}; {arch}) {terminal_token}`
+// Built-in official Codex CLI (`codex-rs` 0.174.0) User-Agent presets:
+// `{originator}/0.174.0 ({os_type} {os_version}; {arch}) {terminal_token}`
 //
 // Every OS type, version string, architecture token, and built-in terminal/shell
 // token matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`)
@@ -9,7 +9,7 @@
 // the selected OS and version.
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.173.0'
+export const CODEX_CLI_VERSION = '0.174.0'
 const LEGACY_PRESET_VERSIONS = new Set(['0.172.0'])
 export const DEFAULT_ORIGINATOR = 'codex_cli_rs'
 export const CUSTOM_SHELL_VALUE = '__custom__'

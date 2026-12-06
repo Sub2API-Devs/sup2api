@@ -57,7 +57,7 @@ var wsInbound = map[string]string{
 	"x-codex-window-id":    "019bfe9b-0000-7000-8000-000000000001:0",
 	"x-codex-routing-hint": "model=client-model",
 	"x-codex-turn-state":   "ts-handshake",
-	"user-agent":           "codex_cli_rs/0.173.0 (client)",
+	"user-agent":           "codex_cli_rs/0.174.0 (client)",
 }
 
 func wsRequest(body string) *pluginv1.ExecuteRequest {
@@ -89,7 +89,6 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 		"x-codex-exclude":               OfficialExclude,
 		"x-codex-exclude-stream-fields": OfficialExcludeStreamFields,
 		"x-codex-routing-hint":          "model=gpt-6-sol",
-		"x-codex-installation-id":       cm.Get("x-codex-installation-id").Str,
 		"thread-id":                     cm.Get("thread_id").Str,
 		"x-client-request-id":           cm.Get("thread_id").Str,
 		"session-id":                    cm.Get("session_id").Str,
@@ -101,7 +100,7 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 			t.Errorf("handshake %s = %q, want %q", k, hd[k], v)
 		}
 	}
-	if hd["x-codex-installation-id"] == "client-install" || hd["thread-id"] == wsInbound["thread-id"] {
+	if hd["thread-id"] == wsInbound["thread-id"] {
 		t.Errorf("client identities leaked into the handshake: %v", hd)
 	}
 	if !strings.Contains(hd["x-codex-turn-metadata"], `"turn_id"`) {
@@ -276,29 +275,19 @@ func TestWebSocketSaltingMatchesHTTP(t *testing.T) {
 	}
 }
 
-// x-codex-installation-id is a header only towards an official OpenAI
-// destination, like the CLI (add_responses_installation_id).
-func TestInstallationIDHeaderDestination(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"https://chatgpt.com/backend-api/codex/responses":      true,
-		"https://chatgpt.com:443/backend-api/codex/responses":  true,
-		"https://ab.chatgpt.com/backend-api/codex/responses":   true,
-		"https://chat.openai.com/backend-api/codex/responses":  true,
-		"http://chatgpt.com/backend-api/codex/responses":       false,
-		"https://chatgpt.com:8443/backend-api/codex/responses": false,
-		"https://u:p@chatgpt.com/backend-api/codex/responses":  false,
-		"https://evilchatgpt.com/backend-api/codex/responses":  false,
-		"http://127.0.0.1:1234/backend-api/codex/responses":    false,
-	} {
-		if got := isOfficialOpenAIURL(raw); got != want {
-			t.Errorf("isOfficialOpenAIURL(%s) = %v, want %v", raw, got, want)
-		}
-	}
-	h := startExecuting(t, testEndpoints("http://127.0.0.1:9"))
+// Codex 0.174.0 sends the installation id in client_metadata only, never
+// as a header (the x-codex-installation-id header came after it): neither
+// HTTP nor the WebSocket handshake carries one.
+func TestNoInstallationIDHeader(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
 	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
 		in := execRequest(TypeDevice, protocol, `{"model":"gpt-6-sol","input":"hi"}`)
-		if v, ok := relayed(t, h, in).GetHeaders()[installationIDHeader]; ok {
-			t.Errorf("%s to a test server: x-codex-installation-id = %q", protocol, v)
+		r := relayed(t, h, in)
+		if v, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
+			t.Errorf("%s: x-codex-installation-id header = %q", protocol, v)
+		}
+		if gjson.GetBytes(r.GetBody(), "client_metadata."+gjson.Escape("x-codex-installation-id")).Str == "" {
+			t.Errorf("%s: client_metadata lacks the installation id: %s", protocol, r.GetBody())
 		}
 	}
 }
