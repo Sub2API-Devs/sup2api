@@ -134,21 +134,21 @@ describe('protocol editor state', () => {
   it('edits the protocols as JSON by exit and leaves the JSON view only once the text parses', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
-    expect(editor.text.value).toBe(`{\n${OWN.map(k => `  "${k}": {\n    "models": "*"\n  }`).join(',\n')}\n}`)
-    editor.text.value = '{"openai.chat": {"models": "*", "from": {"gemini.generate": "*", "anthropic.messages": ["gpt-5.6"]}}}'
+    expect(editor.text.value).toBe(`{\n${OWN.map(k => `  "${k}": {\n    "models": ["*"]\n  }`).join(',\n')}\n}`)
+    editor.text.value = '{"openai.chat": {"models": ["*"], "from": {"gemini.generate": ["*"], "anthropic.messages": ["gpt-5.6"]}}}'
     expect(editor.syncText()).toBe(true)
     expect(editor.mode.value).toBe('custom')
     expect(editor.protocols.value).toEqual(['openai.chat'])
     expect(editor.extra.value).toEqual(['gemini.generate'])
     const parsed = editor.binding()
-    editor.text.value = '{"openai.nope": {"models": "*"}}'
+    editor.text.value = '{"openai.nope": {"models": ["*"]}}'
     editor.setView('visual')
     expect(editor.view.value).toBe('json')
     expect(editor.textProblem.value).toEqual({ problem: 'unknown', protocol: 'openai.nope' })
     expect(editor.commitPending()).toBe(false)
     // The state keeps the last text that parsed.
     expect(editor.binding()).toEqual(parsed)
-    editor.text.value = JSON.stringify(Object.fromEntries(OWN.map(k => [k, { models: '*' }])))
+    editor.text.value = JSON.stringify(Object.fromEntries(OWN.map(k => [k, { models: ['*'] }])))
     editor.setView('visual')
     expect(editor.view.value).toBe('visual')
     expect(editor.textProblem.value).toBeNull()
@@ -166,17 +166,17 @@ describe('protocol editor state', () => {
     expect(editor.binding().protocols).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws'])
     // So is a tick of an entry converted into an exit.
     editor.extra.value = ['anthropic.messages']
-    expect(editor.text.value).toContain('"from": {"anthropic.messages": "*"}')
+    expect(editor.text.value).toContain('"from": {"anthropic.messages": ["*"]}')
     // A text that parses is rewritten in the flow's form.
-    editor.text.value = '{"openai.chat":{"models":"*","from":{"anthropic.messages":"*"}},"openai.responses":{"models":"*"}}'
+    editor.text.value = '{"openai.chat":{"models":["*"],"from":{"anthropic.messages":["*"]}},"openai.responses":{"models":["*"]}}'
     expect(editor.syncText()).toBe(true)
-    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*",\n    "from": {"anthropic.messages": "*"}\n  },\n  "openai.responses": {\n    "models": "*"\n  }\n}')
+    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": ["*"],\n    "from": {"anthropic.messages": ["*"]}\n  },\n  "openai.responses": {\n    "models": ["*"]\n  }\n}')
   })
 
   it('keeps a JSON text that does not parse while the card changes, until it is corrected', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
-    const broken = '{"openai.chat": {"models": "*"},}'
+    const broken = '{"openai.chat": {"models": ["*"]},}'
     editor.text.value = broken
     expect(editor.syncText()).toBe(false)
     editor.setMode('custom')
@@ -185,10 +185,10 @@ describe('protocol editor state', () => {
     expect(editor.textProblem.value).toEqual({ problem: 'json' })
     expect(editor.commitPending()).toBe(false)
     // Corrected, the text is the state again and is rewritten in the flow's form.
-    editor.text.value = '{"openai.chat": {"models": "*"}}'
+    editor.text.value = '{"openai.chat": {"models": ["*"]}}'
     expect(editor.syncText()).toBe(true)
     expect(editor.binding().protocols).toEqual(['openai.chat'])
-    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*"\n  }\n}')
+    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": ["*"]\n  }\n}')
   })
 
   it('gives the account\'s models, and reads and sets the three fields as one state', () => {

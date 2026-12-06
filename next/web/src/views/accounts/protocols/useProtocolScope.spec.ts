@@ -175,7 +175,7 @@ describe('protocol card state', () => {
     scope.setEntryModels(images, ['gpt-image-2'])
     const saved = editor.binding()
     editor.setView('json')
-    expect(editor.text.value).toContain('"from": {"openai.chat": "*", "openai.images": ["gpt-image-2"]}')
+    expect(editor.text.value).toContain('"from": {"openai.chat": ["*"], "openai.images": ["gpt-image-2"]}')
     // Read from scratch, the text stands for the same fields.
     expect(fromFlow(editor.columns.value, parseFlow(editor.text.value) as FlowDoc, { protocols: null, extra: [], rules: {} }, models)).toEqual(editor.state())
     editor.setView('visual')

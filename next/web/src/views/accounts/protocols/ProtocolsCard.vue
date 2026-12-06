@@ -42,7 +42,7 @@ const scope = useProtocolScope(props.editor, () => models.value)
 
 const views = computed(() => (['visual', 'json'] as ProtocolView[]).map(value => ({ value, label: t(`accounts.protocols.card.views.${value}`) })))
 /** The entries the JSON hint shows, passed in: braces in a message are placeholders. */
-const JSON_FROM = { from: '{"openai.chat": "*", "openai.images": ["gpt-image-2"]}' }
+const JSON_FROM = { from: '{"openai.chat": ["*"], "openai.images": ["gpt-image-2"]}' }
 const textError = computed(() => { const p = textProblem.value; return p ? t(`accounts.protocols.card.json.problems.${p.problem}`, { protocol: 'protocol' in p ? p.protocol : '' }) : '' })
 
 /** The server's errors of the three fields; an entry's is worded with its models. */

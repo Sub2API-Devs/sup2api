@@ -342,7 +342,7 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
     await submit(w)
     expect(mocks.patch).not.toHaveBeenCalled()
     expect(nav(w).props('modelValue')).toBe('models')
-    await json.setValue('{"openai.chat": {"models": "*"}}')
+    await json.setValue('{"openai.chat": {"models": ["*"]}}')
     await submit(w)
     expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ protocols: ['openai.chat'], extra_protocols: [], model_protocols: [] }))
   })
