@@ -7,7 +7,9 @@
 //! starts, before its first model request on either transport, so this helper
 //! sends one before a new upstream WebSocket or a Responses POST at most once
 //! per account and egress every 30–60 minutes (a fresh random interval each
-//! time). It goes out on the native-tls HTTP client like the official one,
+//! time). Requests of the account and egress arriving while it is out wait
+//! for it (up to its 5 s bound), so it reaches the upstream before their
+//! model requests, as the official one does. It goes out on the native-tls HTTP client like the official one,
 //! with the official headers (`user-agent`, `authorization`,
 //! `chatgpt-account-id`, `accept: */*`, `accept-encoding: zstd,gzip`, then
 //! `host`); the plugin opts in by naming the User-Agent in
@@ -21,6 +23,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use tokio::sync::watch;
 use url::Url;
 
 use crate::cookies::resolve_account_scope;
@@ -38,7 +41,25 @@ const MAX_TRACKED: usize = 4096;
 /// When each account and egress is next due.
 #[derive(Default)]
 pub struct AccountsCheck {
-    next_due: Mutex<HashMap<String, Instant>>,
+    entries: Mutex<HashMap<String, Entry>>,
+}
+
+struct Entry {
+    due: Instant,
+    /// Last asked about: the least recently used is dropped at the cap.
+    used: Instant,
+    /// The check out now: closed (its sender dropped) once it is done.
+    inflight: Option<watch::Receiver<()>>,
+}
+
+/// What a request does about its account's check.
+pub enum Claim {
+    /// Send it; drop the sender once done to release the waiters.
+    Send(watch::Sender<()>),
+    /// Another request is sending it: wait for that.
+    Wait(watch::Receiver<()>),
+    /// Not due.
+    Skip,
 }
 
 /// Removes the bridge-only header from `headers`, returning its value.
@@ -118,28 +139,66 @@ pub fn check_spec(spec: &HttpRequestSpec, user_agent: &str) -> Option<HttpReques
         allow_private_proxy: spec.allow_private_proxy,
         compress_zstd: false,
         cookie_scope: spec.cookie_scope.clone(),
-        ephemeral: false,
+        // An account test's request (ephemeral) leaves the account's cookie
+        // jar alone, and so does its check.
+        ephemeral: spec.ephemeral,
         from_bridge: true,
     })
 }
 
 impl AccountsCheck {
     /// Claims the check for `key` when it is due: records the next due time
-    /// and returns true, so concurrent connections send it once.
-    pub fn claim(&self, key: &str, now: Instant) -> bool {
-        let mut due = self.next_due.lock().unwrap_or_else(|e| e.into_inner());
-        if due.get(key).is_some_and(|t| now < *t) {
-            return false;
+    /// and returns Send, so concurrent connections send it once; those
+    /// arriving while it is out get Wait. At most MAX_TRACKED keys are kept:
+    /// the expired ones go first, then the least recently used.
+    pub fn claim(&self, key: &str, now: Instant) -> Claim {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = entries.get_mut(key) {
+            e.used = now;
+            if let Some(rx) = &e.inflight {
+                if rx.has_changed().is_ok() {
+                    return Claim::Wait(rx.clone());
+                }
+                e.inflight = None;
+            }
+            if now < e.due {
+                return Claim::Skip;
+            }
+        } else if entries.len() >= MAX_TRACKED {
+            entries.retain(|_, e| now < e.due || e.inflight.is_some());
+            while entries.len() >= MAX_TRACKED {
+                let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                entries.remove(&oldest);
+            }
         }
-        if due.len() >= MAX_TRACKED {
-            due.retain(|_, t| now < *t);
+        let (tx, rx) = watch::channel(());
+        entries.insert(
+            key.to_string(),
+            Entry {
+                due: now + random_interval(),
+                used: now,
+                inflight: Some(rx),
+            },
+        );
+        Claim::Send(tx)
+    }
+
+    fn done(&self, key: &str) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = entries.get_mut(key) {
+            e.inflight = None;
         }
-        due.insert(key.to_string(), now + random_interval());
-        true
     }
 
     /// When `spec`'s account and egress are due, sends the check (bounded,
-    /// result ignored). `user_agent` is what take_wham_ua took from it.
+    /// result ignored); while another request is sending it, waits for that
+    /// within the same bound. `user_agent` is what take_wham_ua took from it.
     pub async fn before_upstream(
         &self,
         pool: &CodexHttpPool,
@@ -154,15 +213,23 @@ impl AccountsCheck {
             spec.proxy.as_deref(),
             &spec.headers,
         );
-        if !self.claim(&key, Instant::now()) {
-            return;
-        }
-        let run = async {
-            if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
-                let _ = resp.bytes().await;
+        match self.claim(&key, Instant::now()) {
+            Claim::Skip => {}
+            Claim::Wait(mut rx) => {
+                // Returns once the sender is dropped (the check is done).
+                let _ = tokio::time::timeout(CHECK_TIMEOUT, rx.changed()).await;
             }
-        };
-        let _ = tokio::time::timeout(CHECK_TIMEOUT, run).await;
+            Claim::Send(tx) => {
+                let run = async {
+                    if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
+                        let _ = resp.bytes().await;
+                    }
+                };
+                let _ = tokio::time::timeout(CHECK_TIMEOUT, run).await;
+                self.done(&key);
+                drop(tx);
+            }
+        }
     }
 }
 
@@ -219,17 +286,78 @@ mod tests {
         assert!(check_spec(&no_auth, "ua").is_none());
     }
 
+    fn sends(c: Claim) -> bool {
+        matches!(c, Claim::Send(_))
+    }
+
     #[test]
     fn claim_is_once_per_interval_and_key() {
         let c = AccountsCheck::default();
         let t0 = Instant::now();
-        assert!(c.claim("a", t0));
-        assert!(!c.claim("a", t0 + Duration::from_secs(29 * 60)));
-        assert!(c.claim("b", t0));
-        assert!(c.claim("a", t0 + MAX_INTERVAL));
+        assert!(sends(c.claim("a", t0)));
+        c.done("a");
+        assert!(matches!(
+            c.claim("a", t0 + Duration::from_secs(29 * 60)),
+            Claim::Skip
+        ));
+        assert!(sends(c.claim("b", t0)));
+        assert!(sends(c.claim("a", t0 + MAX_INTERVAL)));
         for _ in 0..100 {
             let i = random_interval();
             assert!(i >= MIN_INTERVAL && i < MAX_INTERVAL);
         }
+    }
+
+    #[tokio::test]
+    async fn requests_wait_for_the_check_in_flight() {
+        let c = AccountsCheck::default();
+        let t0 = Instant::now();
+        let Claim::Send(tx) = c.claim("a", t0) else {
+            panic!("first request sends");
+        };
+        let Claim::Wait(mut rx) = c.claim("a", t0) else {
+            panic!("a concurrent request waits");
+        };
+        let waiter = tokio::spawn(async move { rx.changed().await.is_err() });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        c.done("a");
+        drop(tx);
+        assert!(waiter.await.unwrap(), "released when the check is done");
+        assert!(matches!(c.claim("a", t0), Claim::Skip));
+
+        // A sender gone without done (its task cancelled) releases too.
+        let Claim::Send(tx) = c.claim("b", t0) else {
+            panic!()
+        };
+        drop(tx);
+        assert!(matches!(c.claim("b", t0), Claim::Skip));
+    }
+
+    #[test]
+    fn tracked_keys_are_capped_least_recently_used_first() {
+        let c = AccountsCheck::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_TRACKED {
+            let at = t0 + Duration::from_millis(i as u64);
+            assert!(sends(c.claim(&format!("k{i}"), at)));
+            c.done(&format!("k{i}"));
+        }
+        // k0 is asked about again: k1 is now the least recently used.
+        let late = t0 + Duration::from_secs(10);
+        assert!(matches!(c.claim("k0", late), Claim::Skip));
+        assert!(sends(c.claim("new", late)));
+        let entries = c.entries.lock().unwrap();
+        assert_eq!(entries.len(), MAX_TRACKED);
+        assert!(entries.contains_key("k0") && entries.contains_key("new"));
+        assert!(!entries.contains_key("k1"));
+    }
+
+    #[test]
+    fn an_account_test_check_leaves_the_cookie_jar_alone() {
+        let mut s = spec("https://chatgpt.com/backend-api/codex/responses");
+        assert!(!check_spec(&s, "ua").unwrap().ephemeral);
+        s.ephemeral = true;
+        assert!(check_spec(&s, "ua").unwrap().ephemeral);
     }
 }

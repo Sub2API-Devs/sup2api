@@ -10839,7 +10839,7 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 - 官方 Codex（rust-v0.174.0）的后台 app server 启动后、第一次请求模型之前，会发一次 `GET /backend-api/wham/accounts/check`（`backend-client` 的 `get_accounts_check`），HTTP 和 WebSocket 两种传输都会发。这时还没有客户端初始化 app server，所以 User-Agent 是进程默认的 `codex_cli_rs/{版本} ({系统}; {架构}) {终端}`，不带客户端后缀，也不带 `originator` 头（golden-0.174.0/codex-tui/ws-direct）。
 - **开启方式**：插件在 responses 请求（HTTP POST 与 WebSocket 握手）上带只给辅助进程看的头 `x-sub2api-codex-wham-ua`，值就是这条检查要用的 User-Agent。辅助进程读到后把它删掉，不发上游；没有这个头就不发检查。和 `x-sub2api-codex-pool-*` 一样，这个头在核心看来是普通的插件头（§157.4）。
-- **时机**：在新建上游 WebSocket 之前，或发出 `/backend-api/codex/responses` POST 之前。按“账号＋出口”记录（键同 Cookie 作用域：账号身份加代理指纹），到期才发；发完后下一次到期时间取 30–60 分钟之间的随机值。同一时刻多条连接只有一条去发。
-- **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
+- **时机**：在新建上游 WebSocket 之前，或发出 `/backend-api/codex/responses` POST 之前。按“账号＋出口”记录（键同 Cookie 作用域：账号身份加代理指纹），到期才发；发完后下一次到期时间取 30–60 分钟之间的随机值。同一时刻多条连接只有一条去发；同一账号和出口的其他请求在它发出期间到达时，等它完成（同样最多 5 秒）再放行，所以检查总是先于模型请求到达上游，和官方顺序一致。记录最多 4096 条，超过时先丢已过期的，再按最近最少使用淘汰。
+- **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同；原请求是账号测试这类一次性请求（`ephemeral`）时，检查也是一次性的，回应里的 Cookie 不写进账号的 Cookie 存储。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
 - **结果**：最多等 5 秒（官方 `exec_bootstrap_get` 的上限），之后照常建连或发请求。回应内容不用；失败或超时不影响原请求，也不改账号状态。
 - **代理**：账号配的是 `socks5(h)://` 代理时，辅助进程的 HTTP（包括这条检查）走真正的 SOCKS5；官方 HTTP 客户端没开 socks 特性，会对 socks 端口发 HTTP CONNECT。两种走法到上游是同一条 TLS 连接，上游看不到差别。这是已知差异（用户决定，讨论串 #27），比对时用 `fpcapture compare -socks-http-proxy` 忽略。
