@@ -143,17 +143,17 @@ func (lines) Build(_ *converter.Context, req *irv1.Request, opt converter.BuildO
 }
 
 func (lines) NewReader(ctx *converter.Context, open converter.ReadOpen) (converter.Reader, error) {
-	return &linesReader{status: open.Status, id: "r1" + ctx.EndpointID}, nil
+	return &linesReader{status: open.Status, endpoint: ctx.EndpointID}, nil
 }
 
 // linesReader reads the lines of a reply; "gap" skips a seq, which breaks
-// the invariants of a reply. Its id is r1 and the endpoint it was told.
+// the invariants of a reply. Its model is the endpoint it was told, or up.
 type linesReader struct {
-	status  int
-	id      string
-	seq     uint64
-	started bool
-	buf     string
+	status   int
+	endpoint string
+	seq      uint64
+	started  bool
+	buf      string
 }
 
 func (r *linesReader) ev(kind any) *irv1.Event {
@@ -190,7 +190,7 @@ func (r *linesReader) Feed(chunk []byte) ([]*irv1.Event, error) {
 		case "say":
 			if !r.started {
 				r.started = true
-				out = append(out, r.ev(&irv1.Start{Id: r.id, Model: "up"}), r.ev(&irv1.BlockStart{Type: irv1.BlockStart_TYPE_TEXT}))
+				out = append(out, r.ev(&irv1.Start{Id: "r1", Model: cmp.Or(r.endpoint, "up")}), r.ev(&irv1.BlockStart{Type: irv1.BlockStart_TYPE_TEXT}))
 			}
 			out = append(out, r.ev(&irv1.Delta{Content: &irv1.Delta_Text{Text: arg}}))
 		case "end":

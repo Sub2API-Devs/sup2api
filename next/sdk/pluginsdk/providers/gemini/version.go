@@ -1,8 +1,6 @@
 package gemini
 
 import (
-	"strings"
-
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
@@ -15,11 +13,10 @@ const (
 	VersionV1Beta = "v1beta"
 )
 
-// endpoint is the gemini endpoint id names, the zero endpoint for "" and an
-// id the platform does not have.
-func endpoint(id string) manifest.Endpoint {
-	e, _ := platforms.Endpoint(manifest.PlatformGemini, id)
-	return e
+// endpoint is the gemini endpoint id names; false (and the zero endpoint)
+// for "" and an id the platform does not have.
+func endpoint(id string) (manifest.Endpoint, bool) {
+	return platforms.Endpoint(manifest.PlatformGemini, id)
 }
 
 // Version is the Gemini API version a request goes upstream on: that of
@@ -35,7 +32,7 @@ func Version(meta *pluginv1.RequestMeta) string {
 // (CONTRACTS §156): v1 for an endpoint under /v1/, else v1beta (also for ""
 // and an id the platform does not have).
 func EndpointVersion(id string) string {
-	if strings.HasPrefix(endpoint(id).Path, "/"+VersionV1+"/") {
+	if e, _ := endpoint(id); manifest.PathAPIVersion(e.Path) == VersionV1 {
 		return VersionV1
 	}
 	return VersionV1Beta
@@ -46,11 +43,10 @@ func EndpointVersion(id string) string {
 // (what the request says, pluginsdk.RequestStream) when there is no
 // endpoint to say it ("" from a core that names none, an unknown id).
 func streams(id string, stream bool) bool {
-	e, ok := platforms.Endpoint(manifest.PlatformGemini, id)
-	if !ok {
-		return stream
+	if e, ok := endpoint(id); ok {
+		return e.Request.Stream
 	}
-	return e.Request.Stream
+	return stream
 }
 
 // GenerateMethod is the model method of gemini.generate on the gemini
