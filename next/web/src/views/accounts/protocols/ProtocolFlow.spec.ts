@@ -252,6 +252,17 @@ describe('the protocol flow of an exit', () => {
     expect(w.find('[data-testid="protocol-models-panel"]').exists()).toBe(false)
   })
 
+  it('keeps an entry\'s panel open when the JSON view only changes its models', async () => {
+    const { w, editor } = render(openai, { protocols: null, extra_protocols: ['anthropic.messages'] }, ['m1', 'm2'])
+    await openModels(w, 'openai.chat', 'anthropic.messages')
+    editor.setView('json')
+    editor.text.value = editor.text.value.replace('"anthropic.messages": ["*"]', '"anthropic.messages": ["m1"]')
+    editor.setView('visual')
+    await nextTick()
+    expect(modelsButton(w, 'openai.chat', 'anthropic.messages').attributes('aria-expanded')).toBe('true')
+    expect(w.find('[data-testid="protocol-models-panel"]').exists()).toBe(true)
+  })
+
   it('shows in an entry\'s panel the models it serves out of the choices (old data), to be taken off', async () => {
     const { w, editor } = render(codexImages, { protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
       { models: ['legacy'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
