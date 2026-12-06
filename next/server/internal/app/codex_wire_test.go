@@ -520,13 +520,14 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Chatgpt-Account-Id"); got != "acct-wire-1" {
 		t.Fatalf("%s: chatgpt-account-id=%q", what, got)
 	}
-	if got := h.Get("Originator"); got != "codex_cli_rs" {
+	// The plugin's default identity is the official interactive TUI's.
+	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
 	if got := h.Get("Version"); got != "0.174.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex_cli_rs/0.174.0 (") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.174.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.174.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
@@ -838,7 +839,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex_cli_rs" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex_cli_rs/0.174.0 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.174.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
