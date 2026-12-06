@@ -98,6 +98,11 @@ message Grant {
 
 message ConfigureResponse {
   repeated FieldError errors = 1;  // non-empty = configuration rejected
+  // Whether the plugin's transport bridge serves the WebSocket upgrade now
+  // (CONTRACTS §157.1): set, it replaces UpstreamTransport.websocket from
+  // InitHost until the next Configure; unset, InitHost's value stands. Read
+  // only from an accepted configuration.
+  optional bool upstream_websocket = 2;
 }
 
 message HealthRequest {}

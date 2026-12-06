@@ -20,7 +20,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
@@ -90,7 +93,7 @@ type Bridge struct {
 	binPath   string
 	token     string
 	sockPath  string
-	transport *pluginv1.UpstreamTransport
+	transport atomic.Pointer[pluginv1.UpstreamTransport]
 
 	stopCtx    context.Context
 	stopCancel context.CancelFunc
@@ -164,13 +167,13 @@ func Start(ctx context.Context, cfg Config) (*Bridge, error) {
 			netKind = "tcp"
 		}
 	}
-	b.transport = &pluginv1.UpstreamTransport{
+	b.transport.Store(&pluginv1.UpstreamTransport{
 		Network:   netKind,
 		Address:   banner.Addr,
 		Token:     b.token,
 		Zstd:      cfg.Zstd,
 		Websocket: cfg.WebSocket,
-	}
+	})
 	if b.sockPath != "" {
 		b.respawnWG.Add(1)
 		go func() {
@@ -186,7 +189,25 @@ func (b *Bridge) UpstreamTransport() *pluginv1.UpstreamTransport {
 	if b == nil {
 		return nil
 	}
-	return b.transport
+	return b.transport.Load()
+}
+
+// SetWebSocket switches whether the host sends the plugin's WebSocket
+// handshakes to the helper's GET /ws (CONTRACTS §157.1), for a setting the
+// administrator can change at run time: call it from Configurer.Configure,
+// and the SDK reports the value in that Configure's response
+// (ConfigureResponse.upstream_websocket). It starts as Config.WebSocket.
+func (b *Bridge) SetWebSocket(on bool) {
+	if b == nil {
+		return
+	}
+	cur := b.transport.Load()
+	if cur == nil || cur.GetWebsocket() == on {
+		return
+	}
+	next := proto.Clone(cur).(*pluginv1.UpstreamTransport)
+	next.Websocket = on
+	b.transport.Store(next)
 }
 
 // Health reports whether the supervised helper process is alive. On TCP
@@ -245,8 +266,8 @@ func (b *Bridge) Close() error {
 	b.mu.Unlock()
 	terminateProc(cmd2, stdin2, done2)
 
-	if b.transport != nil && b.transport.GetNetwork() == "unix" {
-		_ = os.Remove(b.transport.GetAddress())
+	if ut := b.transport.Load(); ut != nil && ut.GetNetwork() == "unix" {
+		_ = os.Remove(ut.GetAddress())
 	}
 	return nil
 }

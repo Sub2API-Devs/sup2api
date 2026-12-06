@@ -47,7 +47,7 @@ var (
 // refusal (its status, headers and body, decoded); or an error when the
 // upstream never answered (X-Sub2api-Bridge-Error).
 func (rt *RoundTripper) roundTripWebSocket(req *http.Request) (*http.Response, error) {
-	if !rt.ep.websocket {
+	if !rt.ep.websocket.Load() {
 		return nil, fmt.Errorf("%s transport: the upstream transport bridge does not serve websocket upgrades", rt.ep.pluginKey)
 	}
 	target := *req.URL
