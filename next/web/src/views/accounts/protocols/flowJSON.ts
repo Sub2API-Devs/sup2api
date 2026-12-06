@@ -3,23 +3,25 @@
 // account opens) with the models it serves and the entries converted into it
 // through the common protocol, each with the models it serves: the same as
 // its exit's follows the exit (protocolScope.sameModels), others are its own.
-// It is a view of the three saved fields (protocolScope), which keep their
-// form: reading it back changes only the columns whose models the text
-// changed, so what the flow cannot say (ids no column shows, rules of models
-// off the list) stays as it was. Pure.
+// Models are always a list in the text, ["*"] for every model; the document
+// holds them as the flow does (ALL), the text's form only at its edges
+// (parseFlow, flowText). It is a view of the three saved fields
+// (protocolScope), which keep their form: reading it back changes only the
+// columns whose models the text changed, so what the flow cannot say (ids no
+// column shows, rules of models off the list) stays as it was. Pure.
 import { allColumns, exitOf, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 import { ALL, flowModels, limitedOnlyExit, listedModels, sameModels, withScope, withServedModels, type FlowModels, type Scope, type ScopeState } from './protocolScope'
 
-export interface FlowExitEntry {
+export interface FlowExitEntry<M = FlowModels> {
   /**
    * The models served ([] when the exit is open but serves none of the
    * listed models); absent for a closed exit some entry is still converted into.
    */
-  models?: FlowModels
-  /** Each open entry converted into the exit, by key, with the models it serves ("*" or a non-empty list). */
-  from?: Record<string, FlowModels>
+  models?: M
+  /** Each open entry converted into the exit, by key, with the models it serves (never none). */
+  from?: Record<string, M>
 }
-export type FlowDoc = Record<string, FlowExitEntry>
+export type FlowDoc<M = FlowModels> = Record<string, FlowExitEntry<M>>
 export type FlowProblem = { problem: 'json' | 'shape' | 'onlyExit' } | { problem: 'unknown'; protocol: string }
 
 /** Whether a parse gave a problem: an exit's value is an object, never a string. */
@@ -53,16 +55,23 @@ export function toFlow(cols: ProtocolColumns, s: ScopeState, models: readonly st
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 /** No field but these: a misspelt one would otherwise be dropped unseen. */
 const only = (v: Record<string, unknown>, keys: readonly string[]) => Object.keys(v).every(k => keys.includes(k))
-/** Model names: non-empty, none twice, never "*" (which stands alone). */
-const isNames = (v: unknown): v is string[] => Array.isArray(v) && new Set(v).size === v.length && v.every(x => typeof x === 'string' && x !== '' && x !== ALL)
-const isModels = (v: unknown): v is FlowModels => v === ALL || isNames(v)
+/** The text's every model: "*" stands alone. */
+const isAllList = (v: readonly unknown[]) => v.length === 1 && v[0] === ALL
+/** Models as the text writes them: ["*"], or names, non-empty, none twice, never "*". */
+const isModels = (v: unknown): v is string[] =>
+  Array.isArray(v) && (isAllList(v) || (new Set(v).size === v.length && v.every(x => typeof x === 'string' && x !== '' && x !== ALL)))
 /** An entry's own models: an empty list would say nothing but close it, which leaving it out says. */
-const isEntryModels = (v: unknown): v is FlowModels => v === ALL || (isNames(v) && v.length > 0)
-const isSources = (v: unknown): v is Record<string, FlowModels> => isObject(v) && Object.entries(v).every(([k, m]) => k !== '' && isEntryModels(m))
+const isEntryModels = (v: unknown): v is string[] => isModels(v) && v.length > 0
+const isSources = (v: unknown): v is Record<string, string[]> => isObject(v) && Object.entries(v).every(([k, m]) => k !== '' && isEntryModels(m))
 /** A closed exit is written only for the entries still converted into it. */
 const isClosedFrom = (v: unknown) => isSources(v) && Object.keys(v).length > 0
-const isExit = (v: unknown): v is FlowExitEntry =>
+const isExit = (v: unknown): v is FlowExitEntry<string[]> =>
   isObject(v) && only(v, ['models', 'from']) && (v.from === undefined || isSources(v.from)) && (isModels(v.models) || (v.models === undefined && isClosedFrom(v.from)))
+
+const mapValues = <A, B>(o: Record<string, A>, f: (a: A) => B): Record<string, B> => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)]))
+/** The document with every models value (each exit's and each entry's) mapped by `f`: between the flow's form and the text's. */
+const mapModels = <A, B>(doc: FlowDoc<A>, f: (m: A) => B): FlowDoc<B> =>
+  mapValues(doc, ({ models, from }) => ({ ...(models !== undefined && { models: f(models) }), ...(from && { from: mapValues(from, f) }) }))
 
 /** Reads the JSON view's text; an empty text closes every exit. */
 export function parseFlow(text: string): FlowDoc | FlowProblem {
@@ -72,7 +81,8 @@ export function parseFlow(text: string): FlowDoc | FlowProblem {
   } catch {
     return { problem: 'json' }
   }
-  return isObject(v) && Object.values(v).every(isExit) ? (v as FlowDoc) : { problem: 'shape' }
+  if (!isObject(v) || !Object.values(v).every(isExit)) return { problem: 'shape' }
+  return mapModels(v as FlowDoc<string[]>, m => (isAllList(m) ? ALL : m))
 }
 
 /** Every column the flow opens, by key, with the models it serves; an entry must be one converted into the exit it is listed under. */
@@ -136,4 +146,4 @@ function laid(v: unknown, head: string, pad: string, depth: number): string {
 }
 
 /** The JSON view's text: the document and each exit laid out, a list or the entries on one line while it fits. */
-export const flowText = (doc: FlowDoc) => laid(doc, '', '', 0)
+export const flowText = (doc: FlowDoc) => laid(mapModels(doc, m => (m === ALL ? [ALL] : m)), '', '', 0)

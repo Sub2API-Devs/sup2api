@@ -74,10 +74,10 @@ describe('the protocol card', () => {
     const { w, editor } = render(codex, { protocols: null, extra_protocols: ['openai.chat'] })
     const json = await toJSON(w)
     expect(w.find('[data-testid="protocol-flow"]').exists()).toBe(false)
-    expect(JSON.parse((json.element as HTMLTextAreaElement).value)).toEqual({ 'openai.responses': { models: '*', from: { 'openai.chat': '*' } } })
+    expect(JSON.parse((json.element as HTMLTextAreaElement).value)).toEqual({ 'openai.responses': { models: ['*'], from: { 'openai.chat': ['*'] } } })
     // The hint shows the entries as written.
-    expect(w.text()).toContain('{"openai.chat": "*", "openai.images": ["gpt-image-2"]}')
-    await json.setValue('{"openai.responses": {"models": "*", "from": {"anthropic.messages": "*"}}}')
+    expect(w.text()).toContain('{"openai.chat": ["*"], "openai.images": ["gpt-image-2"]}')
+    await json.setValue('{"openai.responses": {"models": ["*"], "from": {"anthropic.messages": ["*"]}}}')
     await json.trigger('blur')
     expect(editor.binding().extra_protocols).toEqual(['anthropic.messages'])
   })
@@ -85,7 +85,7 @@ describe('the protocol card', () => {
   it('keeps a JSON text it cannot read, saying why', async () => {
     const { w, editor } = render(codex)
     const json = await toJSON(w)
-    await json.setValue('{"acme.chat": {"models": "*"}}')
+    await json.setValue('{"acme.chat": {"models": ["*"]}}')
     await json.trigger('blur')
     expect(w.text()).toContain('不认识的协议：acme.chat')
     expect(editor.view.value).toBe('json')
