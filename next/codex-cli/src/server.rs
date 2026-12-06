@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::cookies::ChatGptCookieStore;
 use crate::http_client::{response_headers_vec, CodexHttpPool, HttpRequestSpec, HttpResponseMeta};
-use crate::{ws_relay, ws_upstream};
+use crate::{accounts_check, ws_relay, ws_upstream};
 use tungstenite::handshake::derive_accept_key;
 
 pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_CODEX_BRIDGE_TOKEN";
@@ -83,6 +83,7 @@ pub(crate) struct BridgeState {
     pub(crate) pool: CodexHttpPool,
     pub(crate) ws_permits: Arc<tokio::sync::Semaphore>,
     pub(crate) ws_accounts: Arc<ws_upstream::AccountConns>,
+    pub(crate) accounts_check: Arc<accounts_check::AccountsCheck>,
 }
 
 impl BridgeState {
@@ -92,6 +93,7 @@ impl BridgeState {
             pool,
             ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
             ws_accounts: Arc::new(ws_upstream::AccountConns::default()),
+            accounts_check: Arc::new(accounts_check::AccountsCheck::default()),
         }
     }
 }
@@ -457,10 +459,11 @@ async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Respo
 /// `X-Sub2api-Bridge-Resp`; a rejected upgrade comes back as a plain response
 /// with the upstream status, headers and body.
 async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) -> Response<BoxBody> {
-    let spec: HttpRequestSpec = match decode_meta(&req) {
+    let mut spec: HttpRequestSpec = match decode_meta(&req) {
         Ok(s) => s,
         Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
     };
+    let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
     let upgrade_requested = req
         .headers()
         .get(header::UPGRADE)
@@ -511,6 +514,13 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
             None,
         );
     }
+
+    // The official app server's accounts check before its first model
+    // request (accounts_check.rs): due accounts send it before dialing.
+    state
+        .accounts_check
+        .before_upstream(&state.pool, &spec, wham_ua.as_deref())
+        .await;
 
     let outcome = match ws_upstream::connect(
         &prepared,
@@ -613,7 +623,17 @@ async fn proxy_http_inner(
     state: &BridgeState,
     req: Request<Incoming>,
 ) -> Result<Response<BoxBody>, (StatusCode, String)> {
-    let spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
+    if spec.method.trim().eq_ignore_ascii_case("POST")
+        && url::Url::parse(&spec.url)
+            .is_ok_and(|u| crate::turn_state::is_codex_responses_endpoint(&u))
+    {
+        state
+            .accounts_check
+            .before_upstream(&state.pool, &spec, wham_ua.as_deref())
+            .await;
+    }
     let collected = req
         .into_body()
         .collect()
