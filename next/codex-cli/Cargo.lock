@@ -1579,6 +1579,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "tungstenite",
  "url",
  "zstd",
