@@ -230,12 +230,15 @@ func TestNormalizeExtraProtocols(t *testing.T) {
 	_, fe = normalizeExtraProtocols(ctx, in, ts, nil)
 	require.Equal(t, []string{"extra_protocols[0]:native", "extra_protocols[1]:invalid", "extra_protocols[2]:invalid",
 		"extra_protocols[3]:unsupported", "extra_protocols[4]:unsupported", "extra_protocols[5]:unsupported"}, fieldErrors(fe))
-	// Only what the request adds must be served now.
+	// Only what the request adds must be served now; a saved protocol the
+	// type has come to declare is carried over though the request leaves
+	// it out (rule one, CONTRACTS §157.8).
 	got, fe = normalizeExtraProtocols(ctx, in[3:], ts, []string{"gemini.generate", "openai.embeddings", "openai.responses"})
 	require.Equal(t, []string{"extra_protocols[2]:unsupported"}, fieldErrors(fe))
-	require.Equal(t, []string{"openai.embeddings", "gemini.generate"}, got)
+	require.Equal(t, []string{"openai.embeddings", "gemini.generate", "openai.responses"}, got)
 	_, fe = normalizeExtraProtocols(ctx, in[:3], ts, in[:3])
-	require.Len(t, fe, 3, "a saved value does not excuse a protocol that can never be an extra one")
+	require.Equal(t, []string{"extra_protocols[1]:invalid", "extra_protocols[2]:invalid"}, fieldErrors(fe),
+		"a saved value does not excuse a protocol that can never be an extra one")
 }
 
 func TestNormalizeModelProtocols(t *testing.T) {
