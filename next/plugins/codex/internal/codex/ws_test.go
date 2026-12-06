@@ -1,0 +1,314 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tidwall/gjson"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+)
+
+// wsTurn is body as a WebSocket client sends it: a response.create message.
+func wsTurn(body []byte) []byte {
+	out, err := json.Marshal(json.RawMessage(`{"type":"response.create",` + strings.TrimPrefix(string(body), "{")))
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// topLevelKeys are the keys of a JSON object in wire order.
+func topLevelKeys(t *testing.T, raw []byte) []string {
+	t.Helper()
+	var keys []string
+	gjson.ParseBytes(raw).ForEach(func(k, _ gjson.Result) bool {
+		keys = append(keys, k.Str)
+		return true
+	})
+	return keys
+}
+
+// codexCLITurn is a turn of the official Codex CLI over WebSocket: the
+// client_metadata keys of a root thread, a continuation and a warmup.
+const codexCLITurn = `{"type":"response.create","model":"gpt-6-sol","stream":true,"previous_response_id":"resp_prev1",` +
+	`"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}],` +
+	`"tool_choice":"auto","parallel_tool_calls":false,"reasoning":{"effort":"medium","summary":"auto"},"store":false,` +
+	`"include":["reasoning.encrypted_content"],"prompt_cache_key":"019bfe9b-0000-7000-8000-000000000001","generate":false,` +
+	`"instructions":"be brief","temperature":0.3,` +
+	`"client_metadata":{"x-codex-installation-id":"client-install","session_id":"019bfe9b-0000-7000-8000-000000000001",` +
+	`"thread_id":"019bfe9b-0000-7000-8000-000000000001","turn_id":"019bfe9b-0000-7000-8000-0000000000aa",` +
+	`"x-codex-window-id":"019bfe9b-0000-7000-8000-000000000001:0","x-codex-turn-state":"ts-from-client",` +
+	`"ws_request_header_traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",` +
+	`"x-codex-ws-stream-request-start-ms":"1700000000000","unknown_key":"x"}}`
+
+// wsInbound are the handshake headers of the official Codex CLI the core
+// passes to the plugin (manifest passHeaders).
+var wsInbound = map[string]string{
+	"session-id":           "019bfe9b-0000-7000-8000-000000000001",
+	"thread-id":            "019bfe9b-0000-7000-8000-000000000001",
+	"x-client-request-id":  "019bfe9b-0000-7000-8000-000000000001",
+	"x-codex-window-id":    "019bfe9b-0000-7000-8000-000000000001:0",
+	"x-codex-routing-hint": "model=client-model",
+	"x-codex-turn-state":   "ts-handshake",
+	"user-agent":           "codex_cli_rs/0.173.0 (client)",
+}
+
+func wsRequest(body string) *pluginv1.ExecuteRequest {
+	in := execRequest(TypeDevice, ProtocolResponsesWS, body)
+	in.Meta.Stream = false
+	in.InboundHeaders = maps.Clone(wsInbound)
+	return in
+}
+
+// The handshake: GET wss://…/backend-api/codex/responses with the official
+// WebSocket header values (codex-ws-design §2.3, §3.1); the helper orders them.
+func TestWebSocketHandshakeHeaders(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	r := relayed(t, h, wsRequest(codexCLITurn))
+	if r.GetMethod() != http.MethodGet || r.GetUrl() != "wss://chatgpt.com/backend-api/codex/responses" {
+		t.Fatalf("handshake = %s %s", r.GetMethod(), r.GetUrl())
+	}
+	hd := r.GetHeaders()
+	body := gjson.ParseBytes(r.GetBody())
+	cm := body.Get("client_metadata")
+	want := map[string]string{
+		"authorization":                 "Bearer at-device",
+		"chatgpt-account-id":            "acct-1",
+		"originator":                    OfficialOriginator,
+		"user-agent":                    UserAgent,
+		"version":                       OfficialVersion,
+		"openai-beta":                   WebSocketBeta,
+		"x-codex-beta-features":         OfficialBetaFeatures,
+		"x-codex-exclude":               OfficialExclude,
+		"x-codex-exclude-stream-fields": OfficialExcludeStreamFields,
+		"x-codex-routing-hint":          "model=gpt-6-sol",
+		"x-codex-installation-id":       cm.Get("x-codex-installation-id").Str,
+		"thread-id":                     cm.Get("thread_id").Str,
+		"x-client-request-id":           cm.Get("thread_id").Str,
+		"session-id":                    cm.Get("session_id").Str,
+		"x-codex-window-id":             cm.Get("x-codex-window-id").Str,
+		wsMaxConnsHeader:                "8",
+	}
+	for k, v := range want {
+		if hd[k] != v || v == "" {
+			t.Errorf("handshake %s = %q, want %q", k, hd[k], v)
+		}
+	}
+	if hd["x-codex-installation-id"] == "client-install" || hd["thread-id"] == wsInbound["thread-id"] {
+		t.Errorf("client identities leaked into the handshake: %v", hd)
+	}
+	if !strings.Contains(hd["x-codex-turn-metadata"], `"turn_id"`) {
+		t.Errorf("x-codex-turn-metadata = %q", hd["x-codex-turn-metadata"])
+	}
+	// No body framing, no turn state (the helper's), no responses-lite
+	// header (a client_metadata key on WebSocket): present only as cleared
+	// passHeaders.
+	for _, k := range []string{"accept", "content-type", "x-openai-internal-codex-responses-lite", "x-codex-turn-state"} {
+		if hd[k] != "" {
+			t.Errorf("handshake carries %s = %q", k, hd[k])
+		}
+	}
+	for _, k := range []string{"accept", "content-type"} {
+		if _, ok := hd[k]; ok {
+			t.Errorf("handshake declares %s", k)
+		}
+	}
+
+	// The per-account connection cap follows the setting.
+	h.Configure(map[string]any{"ws_max_connections": 3}, nil)
+	if got := relayed(t, h, wsRequest(codexCLITurn)).GetHeaders()[wsMaxConnsHeader]; got != "3" {
+		t.Errorf("%s = %q after the setting, want 3", wsMaxConnsHeader, got)
+	}
+}
+
+// The message: `ResponseCreateWsRequest` in its field order, type first, with
+// previous_response_id and generate kept and no instructions.
+func TestWebSocketMessageShape(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	r := relayed(t, h, wsRequest(codexCLITurn))
+	raw := r.GetBody()
+	keys := topLevelKeys(t, raw)
+	wantOrder := []string{"type", "model", "stream", "previous_response_id", "input", "tool_choice", "parallel_tool_calls",
+		"reasoning", "store", "include", "prompt_cache_key", "text", "generate", "client_metadata"}
+	if !slices.Equal(keys, wantOrder) {
+		t.Fatalf("keys = %v\nwant   %v\n%s", keys, wantOrder, raw)
+	}
+	b := gjson.ParseBytes(raw)
+	if b.Get("type").Str != "response.create" || b.Get("previous_response_id").Str != "resp_prev1" ||
+		b.Get("generate").Raw != "false" || b.Get("stream").Raw != "true" || b.Get("store").Raw != "false" {
+		t.Fatalf("message = %s", raw)
+	}
+	if b.Get("input.0.role").Str != "developer" || b.Get("input.0.content.0.text").Str != "be brief" {
+		t.Fatalf("instructions must become the leading developer message: %s", raw)
+	}
+
+	// A minimal message from another client gets the same shape: type
+	// added, defaults filled, reasoning null like serde, unsupported fields
+	// and invalid previous_response_id / generate dropped.
+	r = relayed(t, h, wsRequest(`{"model":"gpt-6-sol","input":"hi","previous_response_id":7,"generate":"no","max_output_tokens":5}`))
+	b = gjson.ParseBytes(r.GetBody())
+	if b.Get("type").Str != "response.create" || b.Get("previous_response_id").Exists() || b.Get("generate").Exists() ||
+		b.Get("max_output_tokens").Exists() || b.Get("tool_choice").Str != "auto" || !b.Get("client_metadata.thread_id").Exists() {
+		t.Fatalf("message = %s", r.GetBody())
+	}
+	if ks := topLevelKeys(t, r.GetBody()); ks[0] != "type" || ks[1] != "model" {
+		t.Fatalf("keys = %v", ks)
+	}
+}
+
+// client_metadata on WebSocket: the account's salted identities, the
+// WebSocket keys (responses-lite, send time), no client turn state, trace
+// or unknown keys; written in the CLI's insertion order, not sorted (the
+// helper re-serializes it with a Rust HashMap).
+func TestWebSocketClientMetadata(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	body := strings.Replace(codexCLITurn, `"reasoning":{"effort":"medium","summary":"auto"}`, `"reasoning":{"effort":"medium","summary":"auto","context":"all_turns"}`, 1)
+	r := relayed(t, h, wsRequest(body))
+	cm := gjson.GetBytes(r.GetBody(), "client_metadata")
+	for _, k := range []string{"x-codex-installation-id", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata", "guardian_credits_requested"} {
+		if cm.Get(gjson.Escape(k)).Str == "" {
+			t.Errorf("client_metadata lacks %s: %s", k, cm.Raw)
+		}
+	}
+	if cm.Get(gjson.Escape(wsResponsesLiteKey)).Str != "true" {
+		t.Errorf("responses-lite key missing: %s", cm.Raw)
+	}
+	if got := cm.Get(gjson.Escape(wsStreamRequestStartKey)).Str; got != "1800000000000" {
+		t.Errorf("%s = %q, want the plugin's clock", wsStreamRequestStartKey, got)
+	}
+	for _, k := range []string{"x-codex-turn-state", "ws_request_header_traceparent", "unknown_key"} {
+		if cm.Get(gjson.Escape(k)).Exists() {
+			t.Errorf("client_metadata keeps %s: %s", k, cm.Raw)
+		}
+	}
+	if cm.Get(gjson.Escape("x-codex-installation-id")).Str == "client-install" || cm.Get("thread_id").Str == "019bfe9b-0000-7000-8000-000000000001" {
+		t.Errorf("client identities kept: %s", cm.Raw)
+	}
+	// The full turn metadata (tool_namespaces_info allowed) in the official
+	// field order, installation id first.
+	if tm := cm.Get(gjson.Escape("x-codex-turn-metadata")).Str; !strings.HasPrefix(tm, `{"installation_id":`) {
+		t.Errorf("turn metadata order: %s", tm)
+	}
+	keys := topLevelKeys(t, []byte(cm.Raw))
+	if slices.IsSorted(keys) {
+		t.Errorf("client_metadata keys are sorted: %v", keys)
+	}
+	if keys[0] != "x-codex-installation-id" || keys[len(keys)-1] != wsStreamRequestStartKey {
+		t.Errorf("client_metadata keys = %v, want the CLI's insertion order", keys)
+	}
+
+	// HTTP carries neither WebSocket key; responses-lite stays a header.
+	in := execRequest(TypeDevice, ProtocolResponses, body)
+	hr := relayed(t, h, in)
+	hcm := gjson.GetBytes(hr.GetBody(), "client_metadata")
+	if hcm.Get(gjson.Escape(wsResponsesLiteKey)).Exists() || hcm.Get(gjson.Escape(wsStreamRequestStartKey)).Exists() ||
+		hr.GetHeaders()["x-openai-internal-codex-responses-lite"] != "true" {
+		t.Errorf("HTTP client_metadata = %s headers = %v", hcm.Raw, hr.GetHeaders())
+	}
+}
+
+// The same client turn over HTTP and WebSocket gets the same salted
+// identities, item ids and header values (design D3: one salt, one mapping),
+// so a session falling back from WebSocket to HTTP stays coherent upstream.
+func TestWebSocketSaltingMatchesHTTP(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	ws := relayed(t, h, wsRequest(codexCLITurn))
+	httpIn := execRequest(TypeDevice, ProtocolResponses, codexCLITurn)
+	httpIn.InboundHeaders = maps.Clone(wsInbound)
+	hr := relayed(t, h, httpIn)
+	wb, hb := gjson.ParseBytes(ws.GetBody()), gjson.ParseBytes(hr.GetBody())
+	for _, k := range []string{"x-codex-installation-id", "session_id", "thread_id", "turn_id", "x-codex-window-id", "root_turn_id", "x-codex-turn-metadata"} {
+		key := "client_metadata." + gjson.Escape(k)
+		if wb.Get(key).Str != hb.Get(key).Str {
+			t.Errorf("%s: ws %q, http %q", k, wb.Get(key).Str, hb.Get(key).Str)
+		}
+	}
+	for _, k := range []string{"prompt_cache_key", "input.0.id", "input.1.id"} {
+		if wb.Get(k).Str == "" || wb.Get(k).Str != hb.Get(k).Str {
+			t.Errorf("%s: ws %q, http %q", k, wb.Get(k).Str, hb.Get(k).Str)
+		}
+	}
+	for _, k := range []string{"session-id", "thread-id", "x-client-request-id", "x-codex-window-id", "x-codex-turn-metadata", "x-codex-installation-id", "user-agent", "originator"} {
+		if ws.GetHeaders()[k] != hr.GetHeaders()[k] {
+			t.Errorf("header %s: ws %q, http %q", k, ws.GetHeaders()[k], hr.GetHeaders()[k])
+		}
+	}
+	// The HTTP message keeps its own shape: no type, no
+	// previous_response_id / generate.
+	if hb.Get("type").Exists() || hb.Get("previous_response_id").Exists() || hb.Get("generate").Exists() {
+		t.Errorf("HTTP body = %s", hr.GetBody())
+	}
+}
+
+// x-codex-installation-id is a header only towards an official OpenAI
+// destination, like the CLI (add_responses_installation_id).
+func TestInstallationIDHeaderDestination(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://chatgpt.com/backend-api/codex/responses":      true,
+		"https://chatgpt.com:443/backend-api/codex/responses":  true,
+		"https://ab.chatgpt.com/backend-api/codex/responses":   true,
+		"https://chat.openai.com/backend-api/codex/responses":  true,
+		"http://chatgpt.com/backend-api/codex/responses":       false,
+		"https://chatgpt.com:8443/backend-api/codex/responses": false,
+		"https://u:p@chatgpt.com/backend-api/codex/responses":  false,
+		"https://evilchatgpt.com/backend-api/codex/responses":  false,
+		"http://127.0.0.1:1234/backend-api/codex/responses":    false,
+	} {
+		if got := isOfficialOpenAIURL(raw); got != want {
+			t.Errorf("isOfficialOpenAIURL(%s) = %v, want %v", raw, got, want)
+		}
+	}
+	h := startExecuting(t, testEndpoints("http://127.0.0.1:9"))
+	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
+		in := execRequest(TypeDevice, protocol, `{"model":"gpt-6-sol","input":"hi"}`)
+		if v, ok := relayed(t, h, in).GetHeaders()[installationIDHeader]; ok {
+			t.Errorf("%s to a test server: x-codex-installation-id = %q", protocol, v)
+		}
+	}
+}
+
+// The "native WebSocket" switch (default on) and the helper decide the
+// capability reported after Configure; the settings are checked.
+func TestNativeWebSocketSetting(t *testing.T) {
+	p := newTestPlugin(DefaultEndpoints)
+	if p.UpstreamWebSocket() {
+		t.Fatal("no helper: no native WebSocket")
+	}
+	p.helperWS = func() bool { return true }
+	if !p.UpstreamWebSocket() {
+		t.Fatal("default settings: native WebSocket on")
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		cfg     string
+		ws      bool
+		maxConn int
+	}{
+		{`{}`, true, defaultWSMaxConnections},
+		{`{"native_websocket":false}`, false, defaultWSMaxConnections},
+		{`{"native_websocket":true,"ws_max_connections":16}`, true, 16},
+	} {
+		if err := p.Configure(ctx, pluginsdk.Config{JSON: json.RawMessage(tc.cfg)}); err != nil {
+			t.Fatalf("%s: %v", tc.cfg, err)
+		}
+		if p.UpstreamWebSocket() != tc.ws || p.settings.Load().wsMaxConnections() != tc.maxConn {
+			t.Errorf("%s: ws = %v, max = %d", tc.cfg, p.UpstreamWebSocket(), p.settings.Load().wsMaxConnections())
+		}
+	}
+	for _, bad := range []string{`{"native_websocket":"yes"}`, `{"ws_max_connections":0}`, `{"ws_max_connections":1025}`} {
+		if _, err := p.ValidateSettings(ctx, pluginsdk.Config{JSON: json.RawMessage(bad)}); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	p.helperWS = func() bool { return false }
+	if err := p.Configure(ctx, pluginsdk.Config{JSON: json.RawMessage(`{"native_websocket":true}`)}); err != nil || p.UpstreamWebSocket() {
+		t.Errorf("helper without WebSocket: ws = %v (%v)", p.UpstreamWebSocket(), err)
+	}
+}

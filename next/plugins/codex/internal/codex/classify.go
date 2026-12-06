@@ -42,6 +42,10 @@ var policy = classify.Policy{
 	ErrorType: errorType,
 	Detail:    classify.DetailCodeMessage,
 	Rules: []classify.Rule{
+		// WebSocket session errors (wsSessionCodes) are the connection's,
+		// not the account's: back to the client, which starts a new
+		// connection (or falls back to HTTP) and sends the whole request.
+		{When: classify.CodeIn(wsSessionCodes...), Return: true, Reason: "upstream WebSocket session error (%d)"},
 		// A CDN / WAF page is not the account's fault.
 		classify.EdgeBlock(),
 		// A refused access token: usually expired; the core renews it.
@@ -54,6 +58,17 @@ var policy = classify.Policy{
 		classify.ServerErrors(serverErrorCooldown),
 	},
 }
+
+// wsSessionCodes are the WebSocket errors the Codex CLI recovers from on a
+// new connection (codex-rs codex-api/src/endpoint/responses_websocket.rs):
+// previous_response_not_found (the continuation is not on this connection;
+// sub2api-codex-cli also answers it locally for a response id of another
+// connection) and websocket_connection_limit_reached (the 60-minute
+// connection limit) are retried with a full request, and
+// websocket_message_too_large (sub2api-codex-cli refusing a message above
+// the handshake's x-codex-websocket-max-message-bytes) makes the client fall
+// back to HTTP. None of them cools the account down.
+var wsSessionCodes = []string{"previous_response_not_found", "websocket_connection_limit_reached", "websocket_message_too_large"}
 
 // usageLimitRule takes an account out until the latest reset of its used-up
 // usage windows; the request moves to another account.
