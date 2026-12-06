@@ -27,14 +27,16 @@ use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::extensions::compression::deflate::DeflateConfig;
 use tokio_tungstenite::tungstenite::extensions::ExtensionsConfig;
-use tokio_tungstenite::tungstenite::proxy::ProxyConfig;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::proxy::ProxyConfig;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::{client_async_tls_with_config, Connector, MaybeTlsStream, WebSocketStream};
 use url::Url;
 
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
-use crate::http_client::{normalize_proxy_url, response_headers_vec, HttpRequestSpec, HttpResponseMeta};
+use crate::http_client::{
+    normalize_proxy_url, response_headers_vec, HttpRequestSpec, HttpResponseMeta,
+};
 use crate::session_pool::SessionPoolConfig;
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
@@ -141,16 +143,17 @@ pub(crate) fn order_headers(
         .iter()
         .enumerate()
         .map(|(seq, (name, value))| {
-            let rank = order
-                .iter()
-                .position(|n| *n == name.as_str())
-                .map_or(unknown_rank * 2 + 1, |i| {
-                    if i < unknown_rank {
-                        i * 2
-                    } else {
-                        i * 2 + 2
-                    }
-                });
+            let rank =
+                order
+                    .iter()
+                    .position(|n| *n == name.as_str())
+                    .map_or(unknown_rank * 2 + 1, |i| {
+                        if i < unknown_rank {
+                            i * 2
+                        } else {
+                            i * 2 + 2
+                        }
+                    });
             (rank, seq, name.clone(), value.clone())
         })
         .collect();
@@ -273,7 +276,7 @@ pub(crate) fn cookie_url(url: &Url) -> Url {
 
 pub(crate) enum ConnectOutcome {
     Connected {
-        socket: UpstreamSocket,
+        socket: Box<UpstreamSocket>,
         meta: HttpResponseMeta,
         headers: HeaderMap,
     },
@@ -338,7 +341,7 @@ pub(crate) async fn connect(
                 headers: response_headers_vec(response.headers()),
             };
             Ok(ConnectOutcome::Connected {
-                socket,
+                socket: Box::new(socket),
                 meta,
                 headers: response.headers().clone(),
             })
@@ -377,8 +380,13 @@ async fn dial(
     proxy: Option<&str>,
     allow_private: bool,
     allow_private_proxy: bool,
-) -> Result<(UpstreamSocket, tokio_tungstenite::tungstenite::handshake::client::Response), WsError>
-{
+) -> Result<
+    (
+        UpstreamSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+> {
     let host = request
         .uri()
         .host()
@@ -414,9 +422,11 @@ async fn dial(
             .await?;
             let tcp = connect_happy_eyeballs(addrs, TcpStream::connect).await?;
             let stream: Box<dyn AsyncIo> = if endpoint.tls {
-                let server_name = ServerName::try_from(endpoint.config.host.clone())
-                    .map_err(|_| {
-                        WsError::Tls(tokio_tungstenite::tungstenite::error::TlsError::InvalidDnsName)
+                let server_name =
+                    ServerName::try_from(endpoint.config.host.clone()).map_err(|_| {
+                        WsError::Tls(
+                            tokio_tungstenite::tungstenite::error::TlsError::InvalidDnsName,
+                        )
                     })?;
                 let tls = TlsConnector::from(Arc::clone(&tls_config))
                     .connect(server_name, tcp)
@@ -476,7 +486,11 @@ impl ProxyEndpoint {
 
 /// Resolves `host` locally (`tokio::net::lookup_host`, like the official
 /// dialer) and refuses non-public addresses unless allowed.
-async fn resolve_guarded(host: &str, port: u16, allow_private: bool) -> Result<Vec<SocketAddr>, WsError> {
+async fn resolve_guarded(
+    host: &str,
+    port: u16,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, WsError> {
     let clean = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -613,4 +627,467 @@ pub(crate) fn handshake_turn_state(headers: &HeaderMap) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A typical ChatGPT CLI handshake header set, deliberately shuffled (the
+    /// core hands them over in arbitrary order).
+    fn typical_headers(with_cookie: bool) -> Vec<(String, String)> {
+        let mut h: Vec<(&str, &str)> = vec![
+            ("x-codex-installation-id", "inst-1"),
+            ("openai-beta", "responses_websockets=2026-02-06"),
+            ("authorization", "Bearer tok"),
+            ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
+            (
+                "user-agent",
+                "codex_cli_rs/0.173.0 (Linux 6.1; x86_64) xterm",
+            ),
+            ("x-codex-routing-hint", "model=gpt-6"),
+            ("thread-id", "th"),
+            ("chatgpt-account-id", "acct"),
+            ("x-codex-exclude", "tools,usage.attribution"),
+            ("session-id", "se"),
+            ("originator", "codex_cli_rs"),
+            ("x-codex-beta-features", "remote_compaction_v2"),
+            ("version", "0.173.0"),
+            ("x-client-request-id", "th"),
+            ("x-codex-window-id", "th:0"),
+            (
+                "x-codex-exclude-stream-fields",
+                "delta.sequence_number,reasoning.added.encrypted_content",
+            ),
+            // Dropped: transport-owned, internal or never sent at handshake.
+            ("x-codex-turn-state", "stale"),
+            ("sec-websocket-protocol", "x"),
+            ("host", "evil"),
+            ("x-sub2api-codex-pool-size", "0"),
+        ];
+        if with_cookie {
+            h.insert(3, ("cookie", "__cf_bm=abc"));
+        }
+        h.into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn spec_for(
+        url: &str,
+        headers: Vec<(String, String)>,
+        proxy: Option<String>,
+    ) -> HttpRequestSpec {
+        HttpRequestSpec {
+            method: "GET".into(),
+            url: url.into(),
+            headers,
+            proxy,
+            follow_redirects: false,
+            allow_private: true,
+            allow_private_proxy: true,
+            compress_zstd: false,
+            cookie_scope: Some("account:1".into()),
+            ephemeral: false,
+            from_bridge: true,
+        }
+    }
+
+    async fn read_head<S: AsyncRead + Unpin>(s: &mut S) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            if s.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            buf.push(byte[0]);
+        }
+        buf
+    }
+
+    /// Serves one connection: records the upgrade request and answers 426 with
+    /// a body (a rejected upgrade).
+    async fn capture_server() -> (SocketAddr, tokio::task::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let head = read_head(&mut s).await;
+            s.write_all(
+                b"HTTP/1.1 426 Upgrade Required\r\nx-test: 1\r\nContent-Length: 4\r\n\r\nnope",
+            )
+            .await
+            .unwrap();
+            let _ = s.shutdown().await;
+            String::from_utf8(head).unwrap()
+        });
+        (addr, h)
+    }
+
+    async fn wire_names(with_cookie: bool) -> (Vec<String>, String) {
+        let (addr, server) = capture_server().await;
+        let spec = spec_for(
+            &format!("ws://{addr}/backend-api/codex/responses"),
+            typical_headers(with_cookie),
+            None,
+        );
+        let prepared = prepare(&spec).unwrap();
+        let store = ChatGptCookieStore::new();
+        let outcome = connect(&prepared, &prepared.logical_headers, &spec, &store)
+            .await
+            .unwrap();
+        match outcome {
+            ConnectOutcome::Rejected { meta, body } => {
+                assert_eq!(meta.status, 426);
+                assert_eq!(body, b"nope");
+                assert!(meta.headers.iter().any(|(k, v)| k == "x-test" && v == "1"));
+            }
+            ConnectOutcome::Connected { .. } => panic!("expected a rejected upgrade"),
+        }
+        let head = server.await.unwrap();
+        let mut lines = head.split("\r\n");
+        let request_line = lines.next().unwrap().to_string();
+        let names = lines
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split(':').next().unwrap().to_string())
+            .collect();
+        (names, format!("{request_line}\n{head}"))
+    }
+
+    /// Design §2.2 "典型场景线上顺序": tungstenite writes the five transport
+    /// headers first, its `swap_remove`s move the last five inserted headers
+    /// (reversed) to the front, and `sec-websocket-extensions` goes last.
+    #[tokio::test]
+    async fn handshake_wire_order_matches_the_official_client() {
+        let (names, raw) = wire_names(true).await;
+        assert!(
+            raw.starts_with("GET /backend-api/codex/responses HTTP/1.1\n"),
+            "{raw}"
+        );
+        assert_eq!(
+            names,
+            [
+                "Host",
+                "Connection",
+                "Upgrade",
+                "Sec-WebSocket-Version",
+                "Sec-WebSocket-Key",
+                "cookie",
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "version",
+                "x-codex-exclude-stream-fields",
+                "x-codex-exclude",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "openai-beta",
+                "x-codex-installation-id",
+                "sec-websocket-extensions",
+            ]
+        );
+        assert!(raw.contains(
+            "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        ));
+        assert!(raw.contains(
+            "\r\nsec-websocket-extensions: permessage-deflate; client_max_window_bits\r\n"
+        ));
+        assert!(raw.contains("\r\ncookie: __cf_bm=abc\r\n"));
+        assert!(!raw.contains("x-codex-turn-state") && !raw.contains("evil"));
+        assert!(
+            !raw.contains("x-sub2api")
+                && !raw.to_ascii_lowercase().contains("sec-websocket-protocol")
+        );
+        assert!(!raw.to_ascii_lowercase().contains("user-agent: tungstenite"));
+    }
+
+    #[tokio::test]
+    async fn handshake_wire_order_without_cookie() {
+        let (names, _) = wire_names(false).await;
+        assert_eq!(
+            &names[5..11],
+            [
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "x-codex-installation-id",
+                "version",
+            ]
+        );
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("sec-websocket-extensions")
+        );
+    }
+
+    #[test]
+    fn insertion_order_table_matches_design() {
+        let mut map = HeaderMap::new();
+        for (k, v) in typical_headers(false) {
+            map.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(&v).unwrap(),
+            );
+        }
+        map.append("x-unknown-a", HeaderValue::from_static("1"));
+        map.append("x-openai-fedramp", HeaderValue::from_static("true"));
+        map.append("x-unknown-b", HeaderValue::from_static("2"));
+        let built = build_handshake_headers(&map, Some(HeaderValue::from_static("c=1")));
+        let names: Vec<&str> = built.keys().map(HeaderName::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "version",
+                "x-codex-exclude-stream-fields",
+                "x-codex-exclude",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "openai-beta",
+                "x-codex-installation-id",
+                "x-unknown-a",
+                "x-unknown-b",
+                "originator",
+                "user-agent",
+                "authorization",
+                "chatgpt-account-id",
+                "x-openai-fedramp",
+                "cookie",
+            ]
+        );
+    }
+
+    #[test]
+    fn cookie_jar_is_shared_with_http_and_keyed_by_https_url() {
+        let url = Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
+        let jar_url = cookie_url(&url);
+        assert_eq!(jar_url.scheme(), "https");
+        assert!(ChatGptCookieStore::is_trusted_chatgpt_url(&jar_url));
+        let store = ChatGptCookieStore::new();
+        let mut h = HeaderMap::new();
+        h.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("__cf_bm=v1; Path=/; Secure"),
+        );
+        h.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("tracking=x; Path=/"),
+        );
+        store.record_header_map("scope-a", &jar_url, &h);
+        // The same jar an HTTP request to chatgpt.com reads.
+        let https = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let got = store
+            .merged_cookie_header_for_url("scope-a", &https, None)
+            .unwrap();
+        assert_eq!(got, "__cf_bm=v1");
+        assert!(store
+            .merged_cookie_header_for_url("scope-b", &https, None)
+            .is_none());
+    }
+
+    #[test]
+    fn proxy_endpoint_parsing_follows_the_official_dialer() {
+        let p = ProxyEndpoint::parse("https://u:p@proxy.example").unwrap();
+        assert!(p.tls);
+        assert_eq!(p.config.port, 443);
+        assert_eq!(p.config.host, "proxy.example");
+        let p = ProxyEndpoint::parse("http://proxy.example:3128").unwrap();
+        assert!(!p.tls);
+        assert_eq!(p.config.authority(), "proxy.example:3128");
+        assert!(ProxyEndpoint::parse("socks5h://127.0.0.1:1080").is_ok());
+        assert!(ProxyEndpoint::parse("ftp://x").is_err());
+    }
+
+    #[tokio::test]
+    async fn http_connect_proxy_sends_no_user_agent() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let connect = read_head(&mut s).await;
+            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            let upgrade = read_head(&mut s).await;
+            s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            (
+                String::from_utf8(connect).unwrap(),
+                String::from_utf8(upgrade).unwrap(),
+            )
+        });
+        let spec = spec_for(
+            "ws://upstream.test:8443/backend-api/codex/responses",
+            vec![("authorization".into(), "Bearer t".into())],
+            Some(format!("http://user:pass@{proxy_addr}")),
+        );
+        let prepared = prepare(&spec).unwrap();
+        let out = connect(
+            &prepared,
+            &prepared.logical_headers,
+            &spec,
+            &ChatGptCookieStore::new(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 403));
+        let (connect_req, upgrade) = server.await.unwrap();
+        assert_eq!(
+            connect_req,
+            "CONNECT upstream.test:8443 HTTP/1.1\r\nHost: upstream.test:8443\r\nProxy-Connection: Keep-Alive\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"
+        );
+        assert!(upgrade.starts_with(
+            "GET /backend-api/codex/responses HTTP/1.1\r\nHost: upstream.test:8443\r\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn socks5_proxy_resolves_the_target_remotely() {
+        for scheme in ["socks5", "socks5h"] {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = l.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut greet = [0u8; 3];
+                s.read_exact(&mut greet).await.unwrap();
+                s.write_all(&[5, 0]).await.unwrap();
+                let mut head = [0u8; 5];
+                s.read_exact(&mut head).await.unwrap();
+                let mut rest = vec![0u8; head[4] as usize + 2];
+                s.read_exact(&mut rest).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                let upgrade = read_head(&mut s).await;
+                s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                (greet, head, rest, String::from_utf8(upgrade).unwrap())
+            });
+            let spec = spec_for(
+                "ws://chatgpt.invalid/backend-api/codex/responses",
+                vec![],
+                Some(format!("{scheme}://{proxy_addr}")),
+            );
+            let prepared = prepare(&spec).unwrap();
+            let out = connect(
+                &prepared,
+                &prepared.logical_headers,
+                &spec,
+                &ChatGptCookieStore::new(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 401));
+            let (greet, head, rest, upgrade) = server.await.unwrap();
+            assert_eq!(greet, [5, 1, 0], "no-auth offer only");
+            // CONNECT with ATYP 3 (domain): the proxy resolves chatgpt.invalid.
+            assert_eq!(head, [5, 1, 0, 3, "chatgpt.invalid".len() as u8]);
+            assert_eq!(&rest[..rest.len() - 2], b"chatgpt.invalid");
+            assert_eq!(&rest[rest.len() - 2..], &80u16.to_be_bytes());
+            assert!(upgrade.contains("Host: chatgpt.invalid\r\n"));
+        }
+    }
+
+    #[tokio::test]
+    async fn private_targets_are_refused_without_allow_private() {
+        let mut spec = spec_for(
+            "wss://127.0.0.1:1/backend-api/codex/responses",
+            vec![],
+            None,
+        );
+        spec.allow_private = false;
+        assert!(prepare(&spec).is_err());
+        let mut spec = spec_for("ws://example.com/x", vec![], None);
+        spec.allow_private = false;
+        assert!(
+            prepare(&spec).is_err(),
+            "plain ws:// only for private test targets"
+        );
+        let spec = spec_for("https://example.com/x", vec![], None);
+        assert!(prepare(&spec).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn happy_eyeballs_staggers_attempts_by_250ms() {
+        let a: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let b: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let start = Instant::now();
+        let got = connect_happy_eyeballs(vec![a, b], |addr| async move {
+            if addr == a {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Err(io::Error::other("slow"))
+            } else {
+                Ok((addr, Instant::now()))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got.0, b);
+        assert_eq!(got.1 - start, HAPPY_EYEBALLS_DELAY);
+
+        // A failure starts the next attempt at once.
+        let start = Instant::now();
+        let got = connect_happy_eyeballs(vec![a, b], |addr| async move {
+            if addr == a {
+                Err(io::Error::other("refused"))
+            } else {
+                Ok(Instant::now())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got - start, Duration::ZERO);
+    }
+
+    #[test]
+    fn websocket_config_offers_default_deflate() {
+        let c = websocket_config();
+        assert_eq!(c.max_message_size, Some(64 << 20));
+        assert_eq!(c.max_frame_size, Some(16 << 20));
+        assert!(c.extensions.permessage_deflate.is_some());
+    }
+
+    #[test]
+    fn every_connection_gets_a_fresh_aws_lc_rs_config_without_alpn() {
+        let a = build_rustls_client_config();
+        let b = build_rustls_client_config();
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(a.alpn_protocols.is_empty());
+        assert!(a.enable_sni);
+        assert!(!a.enable_early_data);
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let aws = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider
+                .cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>(),
+            aws.cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            provider
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>(),
+            aws.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
+        );
+    }
 }

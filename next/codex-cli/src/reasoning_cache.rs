@@ -368,7 +368,7 @@ fn assistant_message_hash(item: &Value) -> Option<String> {
 
 enum StreamDecoder {
     Identity,
-    Gzip(GzDecoder<Vec<u8>>),
+    Gzip(Box<GzDecoder<Vec<u8>>>),
     Zstd(zstd::stream::write::Decoder<'static, Vec<u8>>),
 }
 
@@ -378,7 +378,7 @@ impl StreamDecoder {
             .map(|s| s.trim().to_ascii_lowercase())
             .as_deref()
         {
-            Some("gzip") => Self::Gzip(GzDecoder::new(Vec::new())),
+            Some("gzip") => Self::Gzip(Box::new(GzDecoder::new(Vec::new()))),
             Some("zstd") => zstd::stream::write::Decoder::new(Vec::new())
                 .map(Self::Zstd)
                 .unwrap_or(Self::Identity),

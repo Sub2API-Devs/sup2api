@@ -348,7 +348,10 @@ fn set_client_metadata(body: &mut Map<String, Value>, metadata: HashMap<String, 
     let mut pending = Some(value);
     for (k, v) in std::mem::take(body) {
         if pending.is_some() && AFTER_CLIENT_METADATA.contains(&k.as_str()) {
-            rebuilt.insert("client_metadata".to_string(), pending.take().unwrap_or_default());
+            rebuilt.insert(
+                "client_metadata".to_string(),
+                pending.take().unwrap_or_default(),
+            );
         }
         rebuilt.insert(k, v);
     }
@@ -415,7 +418,11 @@ impl<S> UpstreamPump<S>
 where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
-    pub(crate) fn new(socket: S, to_local: mpsc::UnboundedSender<Message>, state: ConnState) -> Self {
+    pub(crate) fn new(
+        socket: S,
+        to_local: mpsc::UnboundedSender<Message>,
+        state: ConnState,
+    ) -> Self {
         Self {
             socket,
             to_local,
@@ -553,7 +560,11 @@ where
 /// Close frame (and without a TLS close_notify), as codex-rs does.
 pub(crate) async fn run<L, U>(local: L, upstream: U, state: ConnState)
 where
-    L: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin + Send + 'static,
+    L: Stream<Item = Result<Message, WsError>>
+        + Sink<Message, Error = WsError>
+        + Unpin
+        + Send
+        + 'static,
     U: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
     let (mut local_tx, mut local_rx) = local.split();
@@ -634,7 +645,8 @@ mod tests {
 
     #[test]
     fn request_frames_splits_at_one_mib_and_keeps_extensions_per_fragment() {
-        let small: Vec<Message> = request_frames(Utf8Bytes::from("x".repeat(FRAGMENT_SIZE))).collect();
+        let small: Vec<Message> =
+            request_frames(Utf8Bytes::from("x".repeat(FRAGMENT_SIZE))).collect();
         assert_eq!(small.len(), 1);
         assert!(matches!(&small[0], Message::Text(t) if t.len() == FRAGMENT_SIZE));
 
@@ -681,9 +693,14 @@ mod tests {
         let mut st = state(None, None);
         let first = sent(st.prepare_outbound(&create("t1", "")));
         let cm = first["client_metadata"].as_object().unwrap();
-        assert!(cm.get(TURN_STATE_KEY).is_none(), "core value must be dropped");
+        assert!(
+            cm.get(TURN_STATE_KEY).is_none(),
+            "core value must be dropped"
+        );
 
-        st.observe_upstream(r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["ts-1"]}}"#);
+        st.observe_upstream(
+            r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["ts-1"]}}"#,
+        );
         let second = sent(st.prepare_outbound(&create("t1", "")));
         assert_eq!(second["client_metadata"][TURN_STATE_KEY], "ts-1");
 
@@ -724,7 +741,15 @@ mod tests {
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["type", "model", "stream", "input", "store", "client_metadata", "access_programs"]
+            [
+                "type",
+                "model",
+                "stream",
+                "input",
+                "store",
+                "client_metadata",
+                "access_programs"
+            ]
         );
     }
 
@@ -738,7 +763,10 @@ mod tests {
         for _ in 0..32 {
             let m = rebuild_client_metadata(Some(&incoming), Some("ts"), 42);
             assert_eq!(m.get(TURN_STATE_KEY).map(String::as_str), Some("ts"));
-            assert_eq!(m.get(STREAM_REQUEST_START_MS_KEY).map(String::as_str), Some("42"));
+            assert_eq!(
+                m.get(STREAM_REQUEST_START_MS_KEY).map(String::as_str),
+                Some("42")
+            );
             assert_eq!(m.get("n").map(String::as_str), Some("5"));
             assert!(!m.contains_key("z"));
             let mut body = Map::new();
@@ -764,7 +792,14 @@ mod tests {
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["type", "model", "generate", "client_metadata", "access_programs", "request_country"]
+            [
+                "type",
+                "model",
+                "generate",
+                "client_metadata",
+                "access_programs",
+                "request_country"
+            ]
         );
     }
 
@@ -812,14 +847,18 @@ mod tests {
         assert_eq!(v["status"], 413);
         assert_eq!(v["error"]["code"], "websocket_message_too_large");
         // Non-create messages are limited too, but otherwise byte-identical.
-        let interrupt = r#"{"type":"response.interrupt","response_id":"r","mode":"discard_partial_items"}"#;
+        let interrupt =
+            r#"{"type":"response.interrupt","response_id":"r","mode":"discard_partial_items"}"#;
         assert!(matches!(st.prepare_outbound(interrupt), Outbound::Reply(_)));
         let mut open = state(None, None);
         assert_eq!(
             open.prepare_outbound(interrupt),
             Outbound::Send(interrupt.to_string())
         );
-        assert_eq!(open.prepare_outbound("not json"), Outbound::Send("not json".into()));
+        assert_eq!(
+            open.prepare_outbound("not json"),
+            Outbound::Send("not json".into())
+        );
     }
 
     #[test]
@@ -870,7 +909,9 @@ mod tests {
         let mut st = state(None, None);
         st.observe_upstream(r#"{"type":"response.output_text.delta","delta":"resp_x"}"#);
         assert!(st.response_ids.is_empty());
-        st.observe_upstream(r#"{"type":"response.completed","response":{"id":"resp_1","usage":{}}}"#);
+        st.observe_upstream(
+            r#"{"type":"response.completed","response":{"id":"resp_1","usage":{}}}"#,
+        );
         assert!(st.response_ids.contains("resp_1"));
         for i in 0..(MAX_TRACKED_RESPONSE_IDS + 10) {
             st.remember_response_id(&format!("r{i}"));

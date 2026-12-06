@@ -82,7 +82,8 @@ pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
 /// headers outside the table keep their relative order after `thread-id`.
 pub(crate) fn order_codex_http_headers(headers: HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(headers.len());
-    for (name, value) in crate::ws_upstream::order_headers(&headers, HTTP_HEADER_ORDER, "thread-id") {
+    for (name, value) in crate::ws_upstream::order_headers(&headers, HTTP_HEADER_ORDER, "thread-id")
+    {
         out.append(name, value);
     }
     out
@@ -959,5 +960,165 @@ mod tests {
             err.matches(": ").count() >= 2,
             "expected causal chain in error, got: {err}"
         );
+    }
+
+    #[test]
+    fn codex_http_headers_follow_the_official_insertion_order() {
+        let shuffled = [
+            ("cookie", "__cf_bm=1"),
+            ("user-agent", "codex_cli_rs/0.173.0"),
+            ("thread-id", "th"),
+            ("authorization", "Bearer t"),
+            ("content-type", "application/json"),
+            ("x-codex-installation-id", "inst"),
+            ("accept-encoding", "zstd,gzip"),
+            ("x-codex-turn-state", "ts"),
+            ("originator", "codex_cli_rs"),
+            ("session-id", "se"),
+            ("x-custom", "1"),
+            ("accept", "text/event-stream"),
+            ("content-encoding", "zstd"),
+            ("version", "0.173.0"),
+            ("chatgpt-account-id", "acct"),
+            ("x-client-request-id", "th"),
+            ("x-codex-window-id", "th:0"),
+            ("x-codex-turn-metadata", "{}"),
+            ("x-codex-exclude", "tools,usage.attribution"),
+            ("x-codex-beta-features", "remote_compaction_v2"),
+            ("x-codex-routing-hint", "model=gpt-6"),
+            ("x-codex-exclude-stream-fields", "delta.sequence_number"),
+        ];
+        let mut map = HeaderMap::new();
+        for (k, v) in shuffled {
+            map.append(HeaderName::from_static(k), HeaderValue::from_static(v));
+        }
+        let ordered = order_codex_http_headers(map);
+        let names: Vec<&str> = ordered.keys().map(HeaderName::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "version",
+                "x-codex-exclude-stream-fields",
+                "x-codex-exclude",
+                "x-codex-beta-features",
+                "x-codex-turn-state",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "x-codex-installation-id",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-custom",
+                "accept",
+                "content-encoding",
+                "content-type",
+                "authorization",
+                "chatgpt-account-id",
+                "originator",
+                "user-agent",
+                "accept-encoding",
+                "cookie",
+            ]
+        );
+    }
+
+    /// The request the upstream receives: header names in wire order, the
+    /// `accept-encoding` and `content-encoding` values and the body bytes.
+    async fn capture_one_request(
+        spec_headers: Vec<(String, String)>,
+        body: Vec<u8>,
+        compress_zstd: bool,
+    ) -> (Vec<String>, String, Vec<u8>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let head_end = loop {
+                let n = s.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break p + 4;
+                }
+            };
+            let head = String::from_utf8(buf[..head_end].to_vec()).unwrap();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            while buf.len() < head_end + len {
+                let n = s.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            (head, buf[head_end..head_end + len].to_vec())
+        });
+        let spec = HttpRequestSpec {
+            method: "POST".into(),
+            url: format!("http://{addr}/backend-api/codex/responses"),
+            headers: spec_headers,
+            allow_private: true,
+            compress_zstd,
+            from_bridge: true,
+            ..HttpRequestSpec::default()
+        };
+        let pool = CodexHttpPool::new(Arc::new(ChatGptCookieStore::new()));
+        let resp = pool.execute(&spec, Bytes::from(body)).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let (head, body) = server.await.unwrap();
+        let names = head
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split(':').next().unwrap().to_string())
+            .collect();
+        (names, head, body)
+    }
+
+    #[tokio::test]
+    async fn core_compressed_body_is_recompressed_like_codex_rs() {
+        let plain = br#"{"model":"gpt-6","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello hello hello hello"}]}]}"#.to_vec();
+        // Another encoder (level 19 with a checksum) stands in for the core's.
+        let mut enc = zstd::stream::Encoder::new(Vec::new(), 19).unwrap();
+        enc.include_checksum(true).unwrap();
+        std::io::Write::write_all(&mut enc, &plain).unwrap();
+        let foreign = enc.finish().unwrap();
+        let official = zstd::stream::encode_all(Cursor::new(&plain), 3).unwrap();
+        assert_ne!(foreign, official);
+
+        let headers = vec![
+            ("authorization".to_string(), "Bearer t".to_string()),
+            ("content-encoding".to_string(), "zstd".to_string()),
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept-encoding".to_string(), "gzip, zstd".to_string()),
+            ("thread-id".to_string(), "th".to_string()),
+            ("version".to_string(), "0.173.0".to_string()),
+        ];
+        let (names, head, body) = capture_one_request(headers, foreign, false).await;
+        assert_eq!(body, official);
+        assert!(
+            head.contains("\r\naccept-encoding: zstd,gzip\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("\r\ncontent-encoding: zstd\r\n"));
+        let pos = |n: &str| names.iter().position(|x| x == n).unwrap();
+        assert!(pos("version") < pos("thread-id"));
+        assert!(pos("thread-id") < pos("content-encoding"));
+        assert!(pos("content-encoding") < pos("content-type"));
+        assert!(pos("content-type") < pos("authorization"));
+        assert!(pos("authorization") < pos("accept-encoding"));
+
+        // A plain body with compress_zstd is compressed here the same way.
+        let headers = vec![("thread-id".to_string(), "th".to_string())];
+        let (_, _, body) = capture_one_request(headers, plain.clone(), true).await;
+        assert_eq!(body, official);
     }
 }
