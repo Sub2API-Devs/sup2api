@@ -205,7 +205,9 @@ func (rt *routerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		if req != nil && req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("clitransport: upstream transport bridge for plugin %s is unavailable (fail-closed)", rt.pluginKey)
+		// Nothing reached the upstream: the plugin is restarting or its
+		// bridge is gone, not the account's fault (CONTRACTS §157.9).
+		return nil, fmt.Errorf("clitransport: upstream transport bridge for plugin %s is unavailable (fail-closed): %w", rt.pluginKey, core.ErrUpstreamTransportLocal)
 	}
 	return (&RoundTripper{
 		ep:                ep,
