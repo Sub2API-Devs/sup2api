@@ -652,6 +652,10 @@
 
 `previous_response_not_found`、`websocket_connection_limit_reached`（60 分钟连接上限）、`websocket_message_too_large`（辅助进程按握手响应头 `x-codex-websocket-max-message-bytes` 在本地拒绝）不论状态码一律原样回给客户端、不冷却、不换号：这是连接的事，官方 CLI 会新建连接全量重发或回退 HTTP。
 
+这三种还标成 `local_failure`：不命中管理员的状态码停用规则（如 400、413），也不计入健康统计。辅助进程因自己的连接上限拒绝打开上游 WebSocket（传输错误里带 `local capacity: `，CONTRACTS §157.9）时，`ClassifyError` 在走规则之前就回 `ACTION_FAILOVER`、不设账号效果、`local_failure`：只换号，不冷却（带 §157.9 处理的核心根本不会问插件）。
+
+下游显式给的 responses-lite（入站头 `x-openai-internal-codex-responses-lite`、`client_metadata` 里同名的键，或 WebSocket 的 `ws_request_header_x_openai_internal_codex_responses_lite`）一律尊重：`"true"` 打开、`"false"` 关掉（设计 §3.2）。
+
 ### 36.4 HTTP 一侧的指纹补齐（设计 D12 中属于插件的部分）
 
 - **`x-codex-installation-id` 头**：HTTP 与 WebSocket 都发，值是账号自己的 installation id（与 `client_metadata` 同值），条件同官方 `add_responses_installation_id`：带了鉴权、目标是官方 OpenAI 地址（`https`、443 端口、无用户信息，主机是 `chatgpt.com`、`chat.openai.com`、`chatgpt-staging.com` 或前两者的子域，`isOfficialOpenAIURL`）。测试用的本地上游不发。
