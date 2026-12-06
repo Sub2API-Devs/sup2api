@@ -28,6 +28,66 @@ use crate::turn_state::{
 
 const MAX_POOLED_CLIENTS: usize = 512;
 
+/// What codex-rs' reqwest sends: tower-http `Decompression` with the `gzip`
+/// and `zstd` features (`AcceptEncoding::to_header_value`), added only when the
+/// request has no `accept-encoding`.
+pub(crate) const OFFICIAL_ACCEPT_ENCODING: &str = "zstd,gzip";
+
+/// Insertion order of an official `POST /backend-api/codex/responses` request
+/// (codex-rs 4a7cc49): provider headers; `build_responses_options` extras
+/// (`core/src/client.rs:1792-1824`) then routing hint, turn headers,
+/// installation id and trace (`client.rs:2221-2275`); session headers
+/// (`codex-api/src/endpoint/responses.rs:104-111`); `accept` from
+/// `stream_encoded`; `content-encoding` and `content-type` from
+/// `prepare_encoded_json`; auth; reqwest default headers filled when vacant;
+/// `accept-encoding` (tower-http) and `cookie` (cookie layer), in that order.
+pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
+    "version",
+    "openai-organization",
+    "openai-project",
+    "x-openai-account-routing-override",
+    "x-codex-exclude-stream-fields",
+    "x-codex-exclude",
+    "x-codex-beta-features",
+    "x-codex-turn-state",
+    "x-codex-window-id",
+    "x-codex-turn-metadata",
+    "x-codex-parent-thread-id",
+    "x-openai-subagent",
+    "x-openai-memgen-request",
+    "x-oai-attestation",
+    "x-openai-internal-codex-responses-lite",
+    "x-codex-routing-hint",
+    "x-codex-guardian",
+    "x-codex-installation-id",
+    "traceparent",
+    "tracestate",
+    "x-client-request-id",
+    "session-id",
+    "thread-id",
+    "accept",
+    "content-encoding",
+    "content-type",
+    "authorization",
+    "chatgpt-account-id",
+    "x-openai-fedramp",
+    "originator",
+    "user-agent",
+    "x-openai-internal-codex-residency",
+    "accept-encoding",
+    "cookie",
+];
+
+/// Rebuilds a codex Responses request's headers in the official order;
+/// headers outside the table keep their relative order after `thread-id`.
+pub(crate) fn order_codex_http_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in crate::ws_upstream::order_headers(&headers, HTTP_HEADER_ORDER, "thread-id") {
+        out.append(name, value);
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TlsBackend {
     NativeDefault,
@@ -242,6 +302,16 @@ impl CodexHttpPool {
         }
     }
 
+    pub(crate) fn cookies(&self) -> &ChatGptCookieStore {
+        &self.cookies
+    }
+
+    /// The account session pool shared by HTTP and the Responses WebSocket
+    /// (design D5: one mapping for both transports).
+    pub(crate) fn session_pool(&self) -> &Arc<SessionPool> {
+        &self.session_pool
+    }
+
     pub fn maybe_stream_observer(
         &self,
         spec: &HttpRequestSpec,
@@ -427,7 +497,7 @@ impl CodexHttpPool {
 
         if !has_accept_encoding {
             let ae = if spec.from_bridge {
-                HeaderValue::from_static("gzip, zstd")
+                HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING)
             } else {
                 HeaderValue::from_static("gzip")
             };
@@ -502,6 +572,20 @@ impl CodexHttpPool {
             }
         }
 
+        // A body the core compressed with its own encoder is recompressed here
+        // with the zstd crate at level 3 (codex-rs `http-client/src/request.rs`
+        // `prepare_encoded_json`), so the upstream sees the official zstd frame.
+        if is_codex_post
+            && rewritten_plain_json.is_none()
+            && incoming_encoding
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
+        {
+            if let Some(ref plain) = decoded_plain {
+                rewritten_plain_json = Some(plain.to_vec());
+            }
+        }
+
         if is_codex_post && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0) {
             let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
             if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
@@ -553,6 +637,16 @@ impl CodexHttpPool {
             &custom_ca.certs,
             cache_client,
         )?;
+
+        if is_codex_post {
+            if spec.from_bridge {
+                header_map.insert(
+                    header::ACCEPT_ENCODING,
+                    HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING),
+                );
+            }
+            header_map = order_codex_http_headers(header_map);
+        }
 
         let resp = client
             .request(method, parsed_url)

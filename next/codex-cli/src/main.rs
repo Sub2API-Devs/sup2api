@@ -10,6 +10,8 @@ mod tls;
 mod turn_state;
 mod wham;
 mod wire;
+mod ws_relay;
+mod ws_upstream;
 mod zstd_frame;
 
 use std::io::{Read, Write};

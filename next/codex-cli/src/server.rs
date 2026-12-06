@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http::{HeaderValue, Method, Request, Response, StatusCode};
+use http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
@@ -20,6 +20,8 @@ use tokio::task::JoinSet;
 
 use crate::cookies::ChatGptCookieStore;
 use crate::http_client::{response_headers_vec, CodexHttpPool, HttpRequestSpec, HttpResponseMeta};
+use crate::{ws_relay, ws_upstream};
+use tungstenite::handshake::derive_accept_key;
 
 pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_CODEX_BRIDGE_TOKEN";
 pub const HEADER_BRIDGE_TOKEN: &str = "x-sub2api-bridge-token";
@@ -27,8 +29,10 @@ pub const HEADER_BRIDGE_META: &str = "x-sub2api-bridge-meta";
 pub const HEADER_BRIDGE_RESP: &str = "x-sub2api-bridge-resp";
 pub const HEADER_BRIDGE_ERROR: &str = "x-sub2api-bridge-error";
 pub const DEFAULT_SERVE_BIND: &str = "127.0.0.1:0";
+/// Concurrent `/ws` relays one bridge process serves (design §6.5).
+pub const MAX_WS_RELAYS: usize = 1024;
 
-type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+pub(crate) type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServeListenTarget {
@@ -77,6 +81,17 @@ pub fn parse_serve_args(args: &[String]) -> Result<ServeListenTarget, String> {
 pub(crate) struct BridgeState {
     pub(crate) token: String,
     pub(crate) pool: CodexHttpPool,
+    pub(crate) ws_permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl BridgeState {
+    pub(crate) fn new(token: String, pool: CodexHttpPool) -> Self {
+        Self {
+            token,
+            pool,
+            ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -156,7 +171,7 @@ where
             async move { Ok::<_, Infallible>(handle_request(st, req).await) }
         });
         let _ = ServerBuilder::new(TokioExecutor::new())
-            .serve_connection(io, svc)
+            .serve_connection_with_upgrades(io, svc)
             .await;
     });
 }
@@ -222,10 +237,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
     }
 
     let cookies = Arc::new(ChatGptCookieStore::new());
-    let state = Arc::new(BridgeState {
-        token,
-        pool: CodexHttpPool::new(cookies),
-    });
+    let state = Arc::new(BridgeState::new(token, CodexHttpPool::new(cookies)));
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,
@@ -358,7 +370,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
+pub(crate) fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
     Full::new(bytes.into())
         .map_err(|never| match never {})
         .boxed()
@@ -379,7 +391,7 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
     out
 }
 
-fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
+pub(crate) fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     let clean = sanitize_bridge_error_ascii(msg);
     let mut resp = Response::new(full_body(clean.clone()));
     *resp.status_mut() = status;
@@ -389,7 +401,7 @@ fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     resp
 }
 
-fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Result<T, String> {
+pub(crate) fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Result<T, String> {
     let raw = req
         .headers()
         .get(HEADER_BRIDGE_META)
@@ -401,7 +413,7 @@ fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Resul
     serde_json::from_slice(&bytes).map_err(|e| format!("decode bridge meta json: {e}"))
 }
 
-fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
+pub(crate) fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
     let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
     let b64 = URL_SAFE_NO_PAD.encode(json);
     HeaderValue::from_str(&b64).map_err(|e| e.to_string())
@@ -423,6 +435,7 @@ pub(crate) async fn handle_request(
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/healthz") => Response::new(full_body("ok")),
         (&Method::POST, "/http") => handle_http_proxy(&state, req).await,
+        (&Method::GET, "/ws") => handle_ws_proxy(state, req).await,
         _ => error_response(StatusCode::NOT_FOUND, "unknown bridge endpoint"),
     }
 }
@@ -431,6 +444,125 @@ async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Respo
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
         Err((status, msg)) => error_response(status, &msg),
+    }
+}
+
+/// `GET /ws`: dials the upstream Responses WebSocket with the official
+/// fingerprint, then upgrades the core's loopback connection (no compression on
+/// this hop) and relays (`ws_relay`). The upstream 101 headers go back in
+/// `X-Sub2api-Bridge-Resp`; a rejected upgrade comes back as a plain response
+/// with the upstream status, headers and body.
+async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) -> Response<BoxBody> {
+    let spec: HttpRequestSpec = match decode_meta(&req) {
+        Ok(s) => s,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    let upgrade_requested = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let Some(accept_key) = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_KEY)
+        .map(|k| derive_accept_key(k.as_bytes()))
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key");
+    };
+    if !upgrade_requested {
+        return error_response(StatusCode::BAD_REQUEST, "missing Upgrade: websocket");
+    }
+    let Ok(permit) = state.ws_permits.clone().try_acquire_owned() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many concurrent websocket relays",
+        );
+    };
+
+    let prepared = match ws_upstream::prepare(&spec) {
+        Ok(p) => p,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    // Pool the handshake identity headers once per connection (design D5).
+    let mut handshake_headers = prepared.logical_headers.clone();
+    if prepared.pool_cfg.pool_size > 0 || prepared.pool_cfg.turn_pool_size > 0 {
+        let _ = state.pool.session_pool().rewrite_outbound_request(
+            &prepared.scope,
+            &prepared.pool_cfg,
+            &mut handshake_headers,
+            None,
+        );
+    }
+
+    let outcome =
+        match ws_upstream::connect(&prepared, &handshake_headers, &spec, state.pool.cookies()).await
+        {
+            Ok(o) => o,
+            Err(e) => return error_response(StatusCode::BAD_GATEWAY, &e),
+        };
+    match outcome {
+        ws_upstream::ConnectOutcome::Rejected { meta, body } => {
+            let mut resp = Response::new(full_body(body));
+            *resp.status_mut() = StatusCode::from_u16(meta.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            for (k, v) in &meta.headers {
+                if let (Ok(hn), Ok(hv)) = (
+                    http::HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    if hn != header::CONTENT_LENGTH {
+                        resp.headers_mut().append(hn, hv);
+                    }
+                }
+            }
+            if let Ok(hv) = encode_resp_meta(&meta) {
+                resp.headers_mut().insert(HEADER_BRIDGE_RESP, hv);
+            }
+            resp
+        }
+        ws_upstream::ConnectOutcome::Connected {
+            socket,
+            meta,
+            headers,
+        } => {
+            let meta_hv = match encode_resp_meta(&meta) {
+                Ok(hv) => hv,
+                Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let conn = ws_relay::ConnState::new(
+                prepared.scope,
+                prepared.pool_cfg,
+                prepared.logical_headers,
+                state.pool.session_pool().clone(),
+                ws_upstream::max_message_bytes(&headers),
+                ws_upstream::handshake_turn_state(&headers),
+            );
+            let on_upgrade = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let _permit = permit;
+                let Ok(upgraded) = on_upgrade.await else {
+                    return;
+                };
+                // The loopback hop never negotiates permessage-deflate.
+                let local = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                    TokioIo::new(upgraded),
+                    tungstenite::protocol::Role::Server,
+                    None,
+                )
+                .await;
+                ws_relay::run(local, socket, conn).await;
+            });
+
+            let mut resp = Response::new(full_body(Bytes::new()));
+            *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+            let h = resp.headers_mut();
+            h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            h.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+            if let Ok(hv) = HeaderValue::from_str(&accept_key) {
+                h.insert(header::SEC_WEBSOCKET_ACCEPT, hv);
+            }
+            h.insert(HEADER_BRIDGE_RESP, meta_hv);
+            resp
+        }
     }
 }
 
@@ -586,10 +718,10 @@ mod tests {
     async fn spawn_test_bridge(token: &str) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = Arc::new(BridgeState {
-            token: token.to_string(),
-            pool: CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
-        });
+        let state = Arc::new(BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        ));
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let st = state.clone();
@@ -600,7 +732,7 @@ mod tests {
                         async move { Ok::<_, Infallible>(handle_request(st, req).await) }
                     });
                     let _ = ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(io, svc)
+                        .serve_connection_with_upgrades(io, svc)
                         .await;
                 });
             }
