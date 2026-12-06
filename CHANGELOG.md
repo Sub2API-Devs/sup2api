@@ -9,6 +9,8 @@
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
 - 控制台账号列表：名称下方每个账号只显示一个图标（插件图标，插件没有图标时用平台图标），去掉协议转换的“转”角标、转换平台的第二个图标、“部分 n/m”标记和失效协议提示。
+- **codex 0.6.1：原生 WebSocket 经 socks5 代理不再 502**（讨论串 #30）：辅助进程 `sub2api-codex-cli` 建代理隧道时，SOCKS5 的问候、用户名密码、CONNECT 各自一次写出。以前问候被拆成两个 TCP 段，只读一次问候的代理（如 Decodo）直接断开，WS 请求报 `connect failed: IO error: early eof`，客户端收到 502 “upstream request failed”。HTTP 路径和对上游的 TLS、WS 指纹不变。辅助进程在上游 HTTP / WebSocket 连接失败时往 stderr 打一行（去掉 URL 里的用户名密码）。`hostCompat` 仍是 `>=0.3.2 <0.4.0`。
+- **使用记录写明传输错误**：账号挂了失败策略时，没有拿到上游状态码的失败（传输错误）把错误原文写进使用记录的错误信息，不再只有 “upstream request failed”；URL 里的用户名密码（如代理地址）脱敏。客户端看到的信息不变。开发版本号改为 `0.3.3-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ### 核心 0.3.2（开发中，讨论串 #27）：传输桥的 WebSocket 升级、原生 WS 运行时判断、轮中控制消息（无迁移，可滚动；插件协议 4、Host API 11 不变）
 

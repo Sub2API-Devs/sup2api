@@ -515,7 +515,7 @@ async fn dial(
             } else {
                 Box::new(tcp)
             };
-            tokio_tungstenite::proxy::connect_via_proxy(
+            tunnel(
                 stream,
                 &endpoint.config,
                 host.trim_start_matches('[').trim_end_matches(']'),
@@ -532,6 +532,37 @@ async fn dial(
         Some(Connector::Rustls(tls_config)),
     )
     .await
+}
+
+/// Opens the proxy tunnel with the fork's `connect_via_proxy`, each proxy
+/// message going out in a single write.
+///
+/// The fork writes the SOCKS5 greeting as two `write_all`s (`[05, n]`, then
+/// the methods) on an unbuffered stream, i.e. two TCP segments, and proxies
+/// that read the greeting once (Decodo) drop the connection ("early eof").
+/// Every message the fork sends (greeting, username/password, CONNECT, the
+/// HTTP CONNECT request) is complete before its `flush`, so a `BufWriter`
+/// turns each into one write; the buffer is empty again when the tunnel is
+/// up and the raw stream goes on to TLS and the upgrade. Only the hop to the
+/// proxy changes: the upstream still sees the official TLS and frame layer.
+pub(crate) async fn tunnel<S>(
+    stream: S,
+    config: &ProxyConfig,
+    host: &str,
+    port: u16,
+) -> Result<S, WsError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let buffered = tokio_tungstenite::proxy::connect_via_proxy(
+        tokio::io::BufWriter::new(stream),
+        config,
+        host,
+        port,
+    )
+    .await?;
+    debug_assert!(buffered.buffer().is_empty());
+    Ok(buffered.into_inner())
 }
 
 /// `dialer.rs` `ProxyEndpoint`: an `https://` proxy is reached over TLS and
@@ -1074,6 +1105,278 @@ mod tests {
             assert_eq!(head, [5, 1, 0, 3, "chatgpt.invalid".len() as u8]);
             assert_eq!(&rest[..rest.len() - 2], b"chatgpt.invalid");
             assert_eq!(&rest[rest.len() - 2..], &80u16.to_be_bytes());
+            assert!(upgrade.contains("Host: chatgpt.invalid\r\n"));
+        }
+    }
+
+    /// What a strict proxy (Decodo) does with one received segment: it must be
+    /// one complete message of the current step, or the proxy hangs up.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ProxyStep {
+        Greeting,
+        Auth,
+        Connect,
+        Open,
+    }
+
+    type Creds = Option<(&'static str, &'static str)>;
+
+    struct StrictProxy {
+        creds: Creds,
+        step: ProxyStep,
+        target: Option<Vec<u8>>,
+    }
+
+    impl StrictProxy {
+        fn new(creds: Creds) -> Self {
+            Self {
+                creds,
+                step: ProxyStep::Greeting,
+                target: None,
+            }
+        }
+
+        /// The reply to `seg`, or `None` to close the connection. An HTTP
+        /// CONNECT request is accepted as one complete head as well.
+        fn on_segment(&mut self, seg: &[u8]) -> Option<Vec<u8>> {
+            match self.step {
+                ProxyStep::Greeting if seg.starts_with(b"CONNECT ") => {
+                    if !seg.ends_with(b"\r\n\r\n") {
+                        return None;
+                    }
+                    self.target = Some(seg.to_vec());
+                    self.step = ProxyStep::Open;
+                    Some(b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec())
+                }
+                ProxyStep::Greeting => {
+                    if seg.len() < 2 || seg[0] != 5 || seg.len() != 2 + seg[1] as usize {
+                        return None;
+                    }
+                    let methods = &seg[2..];
+                    if self.creds.is_some() {
+                        if !methods.contains(&2) {
+                            return Some(vec![5, 0xff]);
+                        }
+                        self.step = ProxyStep::Auth;
+                        Some(vec![5, 2])
+                    } else {
+                        self.step = ProxyStep::Connect;
+                        Some(vec![5, 0])
+                    }
+                }
+                ProxyStep::Auth => {
+                    let (user, pass) = self.creds.unwrap();
+                    let ul = *seg.get(1)? as usize;
+                    let pl = *seg.get(2 + ul)? as usize;
+                    if seg[0] != 1 || seg.len() != 3 + ul + pl {
+                        return None;
+                    }
+                    let ok =
+                        &seg[2..2 + ul] == user.as_bytes() && &seg[3 + ul..] == pass.as_bytes();
+                    self.step = ProxyStep::Connect;
+                    Some(vec![1, if ok { 0 } else { 1 }])
+                }
+                ProxyStep::Connect => {
+                    if seg.len() < 5 || seg[..3] != [5, 1, 0] {
+                        return None;
+                    }
+                    let want = match seg[3] {
+                        1 => 4 + 4 + 2,
+                        4 => 4 + 16 + 2,
+                        3 => 5 + seg[4] as usize + 2,
+                        _ => return None,
+                    };
+                    if seg.len() != want {
+                        return None;
+                    }
+                    self.target = Some(seg[3..].to_vec());
+                    self.step = ProxyStep::Open;
+                    Some(vec![5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                }
+                ProxyStep::Open => Some(Vec::new()),
+            }
+        }
+    }
+
+    /// An in-memory connection to a [`StrictProxy`]: every client write is
+    /// one segment, so a message split across writes reaches it in pieces.
+    struct SegmentedConn {
+        proxy: StrictProxy,
+        inbox: Vec<u8>,
+        closed: bool,
+        segments: Vec<Vec<u8>>,
+    }
+
+    impl SegmentedConn {
+        fn new(creds: Creds) -> Self {
+            Self {
+                proxy: StrictProxy::new(creds),
+                inbox: Vec::new(),
+                closed: false,
+                segments: Vec::new(),
+            }
+        }
+    }
+
+    impl AsyncWrite for SegmentedConn {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let this = &mut *self;
+            this.segments.push(buf.to_vec());
+            if !this.closed {
+                match this.proxy.on_segment(buf) {
+                    Some(reply) => this.inbox.extend_from_slice(&reply),
+                    None => this.closed = true,
+                }
+            }
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncRead for SegmentedConn {
+        /// Never pending: the client only reads after a complete message,
+        /// and an empty inbox is the proxy's EOF.
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            let n = buf.remaining().min(self.inbox.len());
+            buf.put_slice(&self.inbox[..n]);
+            self.inbox.drain(..n);
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The Decodo case: a proxy that takes every SOCKS5 message (greeting,
+    /// username/password, CONNECT) from exactly one segment.
+    #[tokio::test]
+    async fn every_proxy_message_is_a_single_write() {
+        fn domain(host: &str) -> Vec<u8> {
+            let mut v = vec![3, host.len() as u8];
+            v.extend_from_slice(host.as_bytes());
+            v
+        }
+        let ipv6 = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap();
+        let cases: [(&str, Creds, &str, Vec<u8>); 6] = [
+            ("socks5://proxy.test:7000", None, "chatgpt.com", domain("chatgpt.com")),
+            (
+                "socks5h://user-a:p%40ss@proxy.test:7000",
+                Some(("user-a", "p@ss")),
+                "chatgpt.com",
+                domain("chatgpt.com"),
+            ),
+            (
+                "socks5://user-a:secret@proxy.test:7000",
+                Some(("user-a", "secret")),
+                "chatgpt.com",
+                domain("chatgpt.com"),
+            ),
+            (
+                "socks5://u:p@proxy.test:7000",
+                Some(("u", "p")),
+                "203.0.113.7",
+                vec![1, 203, 0, 113, 7],
+            ),
+            (
+                "socks5h://proxy.test:7000",
+                None,
+                "2001:db8::1",
+                [&[4u8][..], &ipv6.octets()].concat(),
+            ),
+            (
+                "http://u:p@proxy.test:3128",
+                None,
+                "chatgpt.com",
+                b"CONNECT chatgpt.com:443 HTTP/1.1\r\nHost: chatgpt.com:443\r\nProxy-Connection: Keep-Alive\r\nProxy-Authorization: Basic dTpw\r\n\r\n".to_vec(),
+            ),
+        ];
+        for (proxy, creds, host, mut want_target) in cases {
+            let config = ProxyEndpoint::parse(proxy).unwrap().config;
+            let conn = tunnel(SegmentedConn::new(creds), &config, host, 443)
+                .await
+                .unwrap_or_else(|e| panic!("{proxy} -> {host}: {e}"));
+            if !proxy.starts_with("http") {
+                want_target.extend_from_slice(&443u16.to_be_bytes());
+            }
+            assert_eq!(conn.proxy.target, Some(want_target), "{proxy} -> {host}");
+            let messages = if proxy.starts_with("http") {
+                1
+            } else if creds.is_some() {
+                3
+            } else {
+                2
+            };
+            assert_eq!(
+                conn.segments.len(),
+                messages,
+                "{proxy}: {:?}",
+                conn.segments
+            );
+        }
+    }
+
+    /// The same strict proxy over real TCP, through `connect`: one `read` per
+    /// message, and a short read closes the connection.
+    #[tokio::test]
+    async fn strict_socks5_proxy_with_auth_over_tcp() {
+        for scheme in ["socks5", "socks5h"] {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = l.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut proxy = StrictProxy::new(Some(("user", "pa:ss")));
+                let mut buf = vec![0u8; 1024];
+                while proxy.step != ProxyStep::Open {
+                    let n = s.read(&mut buf).await.unwrap();
+                    match proxy.on_segment(&buf[..n]) {
+                        Some(reply) => s.write_all(&reply).await.unwrap(),
+                        None => return None,
+                    }
+                }
+                let upgrade = read_head(&mut s).await;
+                s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                Some((proxy.target.unwrap(), String::from_utf8(upgrade).unwrap()))
+            });
+            let spec = spec_for(
+                "ws://chatgpt.invalid/backend-api/codex/responses",
+                vec![],
+                Some(format!("{scheme}://user:pa%3Ass@{proxy_addr}")),
+            );
+            let prepared = prepare(&spec).unwrap();
+            let out = connect(
+                &prepared,
+                &prepared.logical_headers,
+                &spec,
+                &ChatGptCookieStore::new(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{scheme}: {e}"));
+            assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 401));
+            let (target, upgrade) = server.await.unwrap().expect("proxy hung up");
+            let mut want = vec![3, "chatgpt.invalid".len() as u8];
+            want.extend_from_slice(b"chatgpt.invalid");
+            want.extend_from_slice(&80u16.to_be_bytes());
+            assert_eq!(target, want);
             assert!(upgrade.contains("Host: chatgpt.invalid\r\n"));
         }
     }

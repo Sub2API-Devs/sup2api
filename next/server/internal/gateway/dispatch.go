@@ -1049,7 +1049,7 @@ func (c *call) applyClassification(ctx context.Context, rt *typeRoute, acct *plu
 			e.Message = "upstream returned HTTP " + itoa(int64(status))
 		}
 	}
-	c.rec.ErrorMessage = truncateUTF8(firstNonEmpty(reason, transportErr, e.Message), 1000)
+	c.rec.ErrorMessage = truncateUTF8(firstNonEmpty(reason, redactURLUserinfo(transportErr), e.Message), 1000)
 	if !failover && cls.GetAction() == pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT {
 		return attemptResult{kind: attemptReturn, err: e}
 	}
