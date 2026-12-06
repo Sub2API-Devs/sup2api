@@ -58,6 +58,13 @@ export const codex = type(['openai'], [
   ep('anthropic.messages', false, 'fair', ['anthropic.messages', 'openai.responses'])
 ], { suggested_protocols: ['openai.chat'] })
 
+/** A Codex type that also converts OpenAI Images into Responses, as chatgpt-codex does. */
+export const codexImages = type(['openai'], [
+  ep('openai.responses', true),
+  ep('openai.chat', false, 'good', ['openai.chat', 'openai.responses']),
+  ep('openai.images', false, 'good', ['openai.images', 'openai.responses'])
+], { suggested_protocols: ['openai.chat'] })
+
 /** A Claude type. */
 export const claude = type(['anthropic'], [
   ep('anthropic.messages', true),

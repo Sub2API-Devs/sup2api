@@ -7,11 +7,8 @@
 // models the text changed, so what the flow cannot say (ids no column shows,
 // rules of models off the list) stays as it was. Pure.
 import { allColumns, exitOf, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
-import { limitedOnlyExit, listedModels, modelsServed, scopeOf, withScope, withServedModels, type Scope, type ScopeState } from './protocolScope'
+import { ALL, flowModels, limitedOnlyExit, listedModels, sameModels, withScope, withServedModels, type FlowModels, type Scope, type ScopeState } from './protocolScope'
 
-/** Every model. */
-const ALL = '*'
-type FlowModels = typeof ALL | string[]
 /** An entry converted into an exit: its key when it serves the exit's models, else with its own. */
 type FlowSource = string | { protocol: string; models: FlowModels }
 export interface FlowExitEntry {
@@ -32,16 +29,6 @@ export const isFlowProblem = (v: object): v is FlowProblem => typeof (v as { pro
 const isOwnKey = (cols: ProtocolColumns, key: string) => cols.own.some(c => c.key === key)
 /** The exit a column is converted into: the key of its own column, else the target as the server gives it. */
 const exitKey = (cols: ProtocolColumns, c: ProtocolColumn) => exitOf(cols, c)?.key ?? c.target ?? ''
-/** Whether two columns' models differ; undefined is closed. */
-const differ = (a: FlowModels | undefined, b: FlowModels | undefined) =>
-  a === undefined || b === undefined || a === ALL || b === ALL ? a !== b : a.length !== b.length || a.some(x => !b.includes(x))
-
-/** What a column serves in the flow: every model, the listed ones it serves, or nothing (undefined). */
-function modelsIn(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[]): FlowModels | undefined {
-  const scope = scopeOf(cols, s, c, listed)
-  if (scope === 'off') return undefined
-  return scope === 'all' ? ALL : modelsServed(cols, s, c, listed)
-}
 
 /** The exit an entry is listed under; one the flow lacks is a closed own exit (no models) or a target no own column has (every model). */
 function exitIn(cols: ProtocolColumns, doc: FlowDoc, c: ProtocolColumn): FlowExitEntry {
@@ -54,14 +41,14 @@ export function toFlow(cols: ProtocolColumns, s: ScopeState, models: readonly st
   const listed = listedModels(models, s)
   const doc: FlowDoc = {}
   for (const exit of cols.own) {
-    const m = modelsIn(cols, s, exit, listed)
+    const m = flowModels(cols, s, exit, listed)
     if (m) doc[exit.key] = { models: m }
   }
   for (const c of cols.cross) {
-    const m = modelsIn(cols, s, c, listed)
+    const m = flowModels(cols, s, c, listed)
     if (!m) continue
     const exit = exitIn(cols, doc, c)
-    ;(exit.from ??= []).push(exit.models && !differ(m, exit.models) ? c.key : { protocol: c.key, models: m })
+    ;(exit.from ??= []).push(exit.models && sameModels(m, exit.models) ? c.key : { protocol: c.key, models: m })
   }
   return doc
 }
@@ -69,7 +56,6 @@ export function toFlow(cols: ProtocolColumns, s: ScopeState, models: readonly st
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 /** No field but these: a misspelt one would otherwise be dropped unseen. */
 const only = (v: Record<string, unknown>, keys: readonly string[]) => Object.keys(v).every(k => keys.includes(k))
-/** Model names; "*" stands for every model on its own, never inside a list. */
 /** Model names: non-empty, none twice, never "*" (which stands alone). */
 const isNames = (v: unknown): v is string[] => Array.isArray(v) && new Set(v).size === v.length && v.every(x => typeof x === 'string' && x !== '' && x !== ALL)
 const isModels = (v: unknown): v is FlowModels => v === ALL || isNames(v)
@@ -126,7 +112,7 @@ export function fromFlow(cols: ProtocolColumns, doc: FlowDoc, was: ScopeState, m
   const want = wanted(cols, doc)
   if (!(want instanceof Map)) return want
   const listed = listedModels(models, was)
-  const changed = allColumns(cols).filter(c => differ(want.get(c.key), modelsIn(cols, was, c, listed)))
+  const changed = allColumns(cols).filter(c => !sameModels(want.get(c.key), flowModels(cols, was, c, listed)))
   const s = changed.reduce((acc, c) => setColumn(cols, acc, c, want.get(c.key), models), was)
   const limited = limitedOnlyExit(cols, s, listedModels(models, s))
   return limited && limitedOnlyExit(cols, was, listed) !== limited ? { problem: 'onlyExit' } : s

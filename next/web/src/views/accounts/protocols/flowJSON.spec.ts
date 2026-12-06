@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ep, type } from './fixtures'
 import { flowText, fromFlow, isFlowProblem, parseFlow, toFlow, type FlowDoc } from './flowJSON'
 import { protocolColumns, REST, type ProtocolColumns } from './protocolBinding'
-import type { ScopeState } from './protocolScope'
+import { withScope, withServedModels, type ScopeState } from './protocolScope'
 
 const via = (protocol: string, exit: string, grade: 'good' | 'fair' = 'fair') => ep(protocol, false, grade, [protocol, exit])
 /** A Codex-like type: one exit, Responses; chat, images, Anthropic and Gemini converted into it. */
@@ -72,6 +72,17 @@ describe('flow JSON: one exit (Codex)', () => {
     expect(doc).toEqual({ 'openai.responses': { models: '*', from: [{ protocol: 'anthropic.messages', models: ['claude-x'] }] } })
     expect(flowText(doc)).toContain('"from": [{"protocol": "anthropic.messages", "models": ["claude-x"]}]')
     expect(norm(roundTrip(codex, s, ['gpt-5.6', 'claude-x']))).toEqual(norm(s))
+  })
+
+  it('writes an entry the card gives only gpt-image-2 as an object, and reads the text back to the same fields', () => {
+    const models = ['gpt-5.5', 'gpt-image-2']
+    const images = codex.cross[1]
+    const chat: ScopeState = { protocols: null, extra: ['openai.chat'], rules: {} }
+    const s = withServedModels(codex, withScope(codex, chat, images, 'some'), images, ['gpt-image-2'], models)
+    const text = flowText(toFlow(codex, s, models))
+    expect(text).toBe('{\n  "openai.responses": {\n    "models": "*",\n    "from": ["openai.chat", {"protocol": "openai.images", "models": ["gpt-image-2"]}]\n  }\n}')
+    expect(norm(stateOf(codex, parseFlow(text) as FlowDoc, OPEN, models))).toEqual(norm(s))
+    expect(norm(s)).toEqual({ protocols: null, extra: ['openai.chat'], rules: { 'gpt-image-2': ['openai.chat', 'openai.images', 'openai.responses'] } })
   })
 
   it('writes a closed exit an entry is still converted into without models, the entry with its own', () => {

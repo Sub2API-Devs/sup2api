@@ -4,7 +4,8 @@
 // serves that opens their panel (`panel`, the panel's id).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SButton, SCheckbox } from '@sub2api/ui'
+import { SCheckbox } from '@sub2api/ui'
+import ModelsButton from './ModelsButton.vue'
 import type { ProtocolColumn } from './protocolBinding'
 import { useProtocolLabels } from './protocolLabels'
 import type { ProtocolScope } from './useProtocolScope'
@@ -15,8 +16,6 @@ const open = defineModel<boolean>('open', { required: true })
 const { t } = useI18n()
 const labels = useProtocolLabels()
 const on = computed(() => props.scope.isOn(props.exit))
-const limited = computed(() => props.scope.scopeOf(props.exit) === 'some')
-const summary = computed(() => (limited.value ? t('accounts.protocols.card.nModels', { n: props.scope.served(props.exit).length }) : t('accounts.protocols.card.all')))
 
 function tick(next: boolean) {
   props.scope.setExit(props.exit, next ? 'all' : 'off')
@@ -29,19 +28,7 @@ function tick(next: boolean) {
     <SCheckbox :model-value="on" :disabled="disabled" :label="labels.columnName(exit)" class="font-semibold" @update:model-value="tick" />
     <div class="mt-1 flex items-center justify-between gap-2 pl-7 text-xs text-fg-subtle">
       <span>{{ t('accounts.protocols.card.flow.exit') }}</span>
-      <SButton
-        v-if="on"
-        size="xs"
-        :variant="limited ? 'secondary' : 'ghost'"
-        icon-right="chevron-down"
-        :disabled="disabled"
-        :aria-expanded="open"
-        :aria-controls="open ? panel : undefined"
-        data-testid="protocol-models"
-        @click="open = !open"
-      >
-        {{ summary }}
-      </SButton>
+      <ModelsButton v-if="on" v-model:open="open" :scope="scope.scopeOf(exit)" :count="scope.served(exit).length" :panel="panel" :disabled="disabled" />
     </div>
   </div>
 </template>

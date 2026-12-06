@@ -2,15 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { h } from 'vue'
 import { enableAutoUnmount } from '@vue/test-utils'
 import type { AccountType } from '@/api/types'
-import { codex, ep, mountEditor, openai, type, type Saved } from './fixtures'
+import { codex, codexImages, ep, mountEditor, openai, type, type Saved } from './fixtures'
+import { fromFlow, parseFlow, type FlowDoc } from './flowJSON'
 import { useProtocolScope } from './useProtocolScope'
 
 enableAutoUnmount(afterEach)
 
-
 /** The card's state over an editor loaded with `saved`, and a column by key. */
 function scopeOf(accountType: AccountType, saved: Saved = null, models = ['gpt-a', 'gpt-b']) {
-  const { editor } = mountEditor(() => h('div'), { accountType, saved })
+  const { editor } = mountEditor(() => h('div'), { accountType, saved, models })
   const scope = useProtocolScope(editor, () => models)
   const col = (key: string) => [...editor.columns.value.own, ...editor.columns.value.cross].find(c => c.key === key)!
   return { editor, scope, col }
@@ -108,5 +108,78 @@ describe('protocol card state', () => {
     expect(scope.into(col('openai.responses')).map(c => c.key)).toEqual(['openai.chat'])
     scope.tickEntry(col('acme.chat'), true)
     expect(editor.binding().extra_protocols).toEqual(['acme.chat'])
+  })
+
+  it('limits a converted entry to models of its own, other entries and the exit left as they are', () => {
+    const { editor, scope, col } = scopeOf(codexImages, { protocols: null, extra_protocols: ['openai.chat', 'openai.images'] }, ['gpt-5.5', 'gpt-image-2'])
+    const [responses, chat, images] = ['openai.responses', 'openai.chat', 'openai.images'].map(col)
+    expect(scope.follows(images)).toBe(true)
+    expect(scope.entryChoices(images)).toEqual(['gpt-5.5', 'gpt-image-2'])
+    scope.pinEntry(images)
+    // Set to its own models, it no longer follows though they are still the exit's.
+    expect(scope.follows(images)).toBe(false)
+    scope.setEntryModels(images, ['gpt-image-2'])
+    expect([scope.scopeOf(responses), scope.scopeOf(chat), scope.scopeOf(images)]).toEqual(['all', 'all', 'some'])
+    // The only exit still serves every model, so the entry may be limited.
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [
+      { models: ['gpt-image-2'], protocols: ['openai.responses', 'openai.chat', 'openai.images'] }
+    ] })
+    scope.tickEntry(images, true)
+    expect(scope.follows(images)).toBe(true)
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat', 'openai.images'], model_protocols: [] })
+  })
+
+  it('closes an entry whose own models are all taken off', () => {
+    const { editor, scope, col } = scopeOf(codexImages, { protocols: null, extra_protocols: ['openai.images'] }, ['gpt-5.5', 'gpt-image-2'])
+    const images = col('openai.images')
+    scope.setEntryModels(images, ['gpt-image-2'])
+    scope.setEntryModels(images, [])
+    expect(scope.isOn(images)).toBe(false)
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
+  })
+
+  it('moves the entries with their exit: following ones take its models, others keep what of theirs it still serves', () => {
+    const { scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['anthropic.messages', 'gemini.generate'] }, ['gpt-a', 'gpt-b', 'gpt-c'])
+    const [chat, anthropic, gemini] = ['openai.chat', 'anthropic.messages', 'gemini.generate'].map(col)
+    scope.setEntryModels(gemini, ['gpt-a', 'gpt-b'])
+    scope.setExit(chat, 'some')
+    expect([scope.served(anthropic), scope.served(gemini)]).toEqual([['gpt-a', 'gpt-b', 'gpt-c'], ['gpt-a', 'gpt-b']])
+    expect(scope.entryChoices(gemini)).toEqual(['gpt-a', 'gpt-b', 'gpt-c'])
+    scope.setExitModels(chat, ['gpt-b', 'gpt-c'])
+    expect([scope.served(anthropic), scope.served(gemini)]).toEqual([['gpt-b', 'gpt-c'], ['gpt-b']])
+    expect(scope.entryChoices(gemini)).toEqual(['gpt-b', 'gpt-c'])
+    // Nothing of its own left: the entry is closed, the following one goes on.
+    scope.setExitModels(chat, ['gpt-c'])
+    expect([scope.served(anthropic), scope.isOn(gemini)]).toEqual([['gpt-c'], false])
+    scope.setExit(chat, 'all')
+    expect(scope.scopeOf(anthropic)).toBe('all')
+  })
+
+  it('keeps an entry\'s own models when its exit goes back to every model', () => {
+    const { scope, col } = scopeOf(openai, { protocols: null, extra_protocols: ['gemini.generate'] })
+    const [chat, gemini] = ['openai.chat', 'gemini.generate'].map(col)
+    scope.setExit(chat, 'some')
+    scope.setExitModels(chat, ['gpt-a', 'gpt-b'])
+    scope.setEntryModels(gemini, ['gpt-a'])
+    scope.setExit(chat, 'all')
+    expect([scope.scopeOf(gemini), scope.served(gemini)]).toEqual(['some', ['gpt-a']])
+    expect(scope.follows(gemini)).toBe(false)
+  })
+
+  it('writes an entry given only gpt-image-2 into the JSON text and reads it back the same', () => {
+    const models = ['gpt-5.5', 'gpt-image-2']
+    const { editor, scope, col } = scopeOf(codexImages, { protocols: null, extra_protocols: ['openai.chat'] }, models)
+    const images = col('openai.images')
+    scope.tickEntry(images, true)
+    scope.pinEntry(images)
+    scope.setEntryModels(images, ['gpt-image-2'])
+    const saved = editor.binding()
+    editor.setView('json')
+    expect(editor.text.value).toContain('"from": ["openai.chat", {"protocol": "openai.images", "models": ["gpt-image-2"]}]')
+    // Read from scratch, the text stands for the same fields.
+    expect(fromFlow(editor.columns.value, parseFlow(editor.text.value) as FlowDoc, { protocols: null, extra: [], rules: {} }, models)).toEqual(editor.state())
+    editor.setView('visual')
+    expect(editor.binding()).toEqual(saved)
+    expect(scope.served(images)).toEqual(['gpt-image-2'])
   })
 })

@@ -6,7 +6,9 @@
 // a focusable badge (a note, so the name is read), listing them in the same
 // tooltip and in its accessible name; a tap focuses it, which shows the
 // tooltip. A long name is cut short before the badges;
-// on a phone only the grade and the endpoint count are shown.
+// on a phone only the grade and the endpoint count are shown. The default
+// slot goes on the right (the models button of a ticked converted entry),
+// on a line of its own on a phone.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SBadge, SCheckbox, STooltip } from '@sub2api/ui'
@@ -27,8 +29,8 @@ const tip = computed(() => [conversion.value?.lossy_hints?.join('\n'), endpoints
 </script>
 
 <template>
-  <div class="flex h-9 w-full min-w-0 items-center rounded-lg border px-2.5 text-sm" :class="on ? 'border-primary-500/60 bg-surface' : 'border-dashed border-line text-fg-muted'" :data-protocol="column.key">
-    <STooltip :content="tip" class="w-full min-w-0 items-center gap-2">
+  <div class="flex min-h-9 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 text-sm max-sm:py-1.5 sm:h-9 sm:flex-nowrap" :class="on ? 'border-primary-500/60 bg-surface' : 'border-dashed border-line text-fg-muted'" :data-protocol="column.key">
+    <STooltip :content="tip" class="min-w-0 flex-1 items-center gap-2">
       <span v-if="passthrough" class="truncate">{{ labels.columnName(column) }}</span>
       <label v-else class="flex min-w-0 items-center gap-2" :class="disabled ? 'cursor-not-allowed' : 'cursor-pointer'">
         <SCheckbox bare :model-value="on" :disabled="disabled" @update:model-value="emit('tick', $event)" />
@@ -42,5 +44,6 @@ const tip = computed(() => [conversion.value?.lossy_hints?.join('\n'), endpoints
         <SBadge v-if="thirdParty" tone="warning" size="xs" class="max-sm:hidden">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>
       </span>
     </STooltip>
+    <div v-if="$slots.default" class="flex shrink-0 justify-end max-sm:basis-full"><slot /></div>
   </div>
 </template>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { protocolColumns, REST } from './protocolBinding'
-import { limitedOnlyExit, modelsServed, scopeOf, withCell, withScope, withServedModels, type ScopeState } from './protocolScope'
+import { entryAfterExit, flowModels, limitedOnlyExit, modelsServed, sameModels, scopeOf, withCell, withScope, withServedModels, type ScopeState } from './protocolScope'
 
 const listed = ['gpt', 'claude-x']
 import { ep, type } from './fixtures'
@@ -62,5 +62,32 @@ describe('protocol scope', () => {
     const limited = withServedModels(cols, withScope(cols, start, responses, 'some'), responses, ['gpt'], listed)
     expect(limitedOnlyExit(cols, limited, listed)).toBeUndefined()
     expect(limitedOnlyExit(cols, withScope(cols, limited, chat, 'off'), listed)).toBe(responses)
+  })
+
+  it('says what a column serves in the flow: every model, the listed ones, or nothing', () => {
+    const s: ScopeState = { protocols: null, extra: [], rules: { 'claude-x': ['openai.chat', 'openai.responses', 'anthropic.messages'] } }
+    expect([chat, anthropic].map(c => flowModels(cols, s, c, listed))).toEqual(['*', ['claude-x']])
+    expect(flowModels(cols, start, anthropic, listed)).toBeUndefined()
+    // Opened for chosen models that no model uses yet, it serves none.
+    expect(flowModels(cols, start, anthropic, listed, new Set(['anthropic.messages']))).toEqual([])
+  })
+
+  it('compares the models of two columns, in any order', () => {
+    expect(sameModels(['a', 'b'], ['b', 'a'])).toBe(true)
+    expect(sameModels('*', '*')).toBe(true)
+    expect(sameModels(undefined, undefined)).toBe(true)
+    expect(sameModels(['a'], ['a', 'b'])).toBe(false)
+    expect(sameModels('*', ['a'])).toBe(false)
+    expect(sameModels(undefined, [])).toBe(false)
+  })
+
+  it('moves an entry with its exit: following it, or keeping what of its own the exit still serves', () => {
+    expect(entryAfterExit(['a'], true, ['b', 'c'])).toEqual(['b', 'c'])
+    expect(entryAfterExit('*', true, [])).toEqual([])
+    expect(entryAfterExit(['a', 'b'], false, ['b', 'c'])).toEqual(['b'])
+    expect(entryAfterExit(['a'], false, '*')).toEqual(['a'])
+    expect(entryAfterExit('*', false, ['c'])).toEqual(['c'])
+    // Nothing of its own left: it is closed.
+    expect(entryAfterExit(['a'], false, ['c'])).toBeUndefined()
   })
 })
