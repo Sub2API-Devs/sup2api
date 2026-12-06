@@ -199,16 +199,19 @@ func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
 }
 
 // helperWebSocket reports whether the running helper relays native
-// WebSocket (the bridge's transport declares it).
+// WebSocket.
 func (p *Plugin) helperWebSocket() bool {
 	if p.helperWS != nil {
 		return p.helperWS()
 	}
-	return p.bridge.UpstreamTransport().GetWebsocket()
+	// The bundled helper always serves /ws (started WithWebSocket); the
+	// transport's bit itself follows the setting (SetWebSocket).
+	return p.bridge != nil
 }
 
 // UpstreamWebSocket is the native WebSocket capability reported to the core
-// after each Configure: the helper supports it and the "native WebSocket"
+// after each Configure (Configure sets it on the bridge, whose transport the
+// SDK reports as ConfigureResponse.upstream_websocket, CONTRACTS §157.1): the helper supports it and the "native WebSocket"
 // setting (default on) allows it. Off, the core falls back to its HTTP
 // bridge for WebSocket clients.
 func (p *Plugin) UpstreamWebSocket() bool {

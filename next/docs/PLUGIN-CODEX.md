@@ -638,7 +638,7 @@
 - 能力加 `platform.websocket.v1`；两个账号类型的 `endpoints` 都是 `["responses", "responses_websocket"]`。
 - `quota.events` 补回 `codex.rate_limits`（CONTRACTS §142.1 的写法）：WebSocket 流内的额度事件与响应头同一套窗口。
 - `passHeaders` 加 `x-client-request-id`、`x-codex-routing-hint`：只读进来以免客户端原值外泄，两者都由插件重新生成（前者是盐化后的 thread id，后者按映射后的模型）。
-- 原生 WebSocket 是否生效由核心按运行时判断（CONTRACTS §157.5）：辅助进程报了 `websocket` 位、插件设置“原生 WebSocket”开着才算原生；否则这个协议按以前的方式经 HTTP 桥服务（只有勾选了转换的账号）。插件 `Init` 时用 `clibridge.Config.WithWebSocket()` 声明辅助进程支持 `/ws`；设置开关在 `Configure` 之后才知道，`Plugin.UpstreamWebSocket()`（辅助进程支持 && 开关开）就是 `Configure` 之后上报给核心的值。
+- 原生 WebSocket 是否生效由核心按运行时判断（CONTRACTS §157.5）：辅助进程报了 `websocket` 位、插件设置“原生 WebSocket”开着才算原生；否则这个协议按以前的方式经 HTTP 桥服务（只有勾选了转换的账号）。插件 `Init` 时用 `clibridge.Config.WithWebSocket()` 声明辅助进程支持 `/ws`（InitHost 上报的初值）；设置开关在 `Configure` 之后才知道：每次 `Configure` 都调 `(*clibridge.Bridge).SetWebSocket(Plugin.UpstreamWebSocket())`（辅助进程支持 && 开关开），SDK 在这次 Configure 的回答里带上 `upstream_websocket`，核心随即刷新判断（CONTRACTS §157.1、§157.5）。切换只影响新会话。
 
 ### 36.2 `BuildUpstream` 的 WebSocket 分支（`upstream.go`）
 

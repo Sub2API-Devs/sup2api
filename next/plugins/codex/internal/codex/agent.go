@@ -130,6 +130,9 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 		return err
 	}
 	p.settings.Store(s)
+	// The "native WebSocket" switch: the transport's websocket bit the SDK
+	// reports after this Configure (CONTRACTS §157.1, §157.5).
+	p.bridge.SetWebSocket(p.UpstreamWebSocket())
 	return nil
 }
 
