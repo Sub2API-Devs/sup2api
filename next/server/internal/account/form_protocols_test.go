@@ -66,6 +66,87 @@ func TestFormConversionProtocol(t *testing.T) {
 	_, fe = normalizeExtraProtocols(ctx, []string{"gemini.generate"}, ts, nil)
 	require.Len(t, fe, 1)
 	require.Equal(t, "native", fe[0].Code)
+
+	// Rule one (CONTRACTS §157.8): saved before the type declared it, it
+	// is not refused; the request's own removals apply.
+	saved := []string{"gemini.generate", "anthropic.messages"}
+	out, fe := normalizeExtraProtocols(ctx, []string{"gemini.generate", "anthropic.messages"}, ts, saved)
+	require.Empty(t, fe)
+	require.Equal(t, saved, out)
+	out, fe = normalizeExtraProtocols(ctx, []string{}, ts, saved)
+	require.Empty(t, fe)
+	require.Equal(t, []string{}, out)
+}
+
+// Rule one on save (CONTRACTS §157.8), for a type that has come to declare
+// gemini.generate, which accounts opened as a conversion before:
+//   - M1 (protocols nil, the protocol in extra): kept in extra, carried over
+//     by a request leaving it out (the console does not show it);
+//   - M2 (protocols an explicit list without it, the protocol in extra): it
+//     moves into protocols on the first save, where the console shows it
+//     ticked, and is closed once the administrator unticks it;
+//   - M3 (protocols nil, not in extra) and M4 (explicit, not in extra): as
+//     requested; a new extra entry of it is still refused.
+func TestRuleOneOnSave(t *testing.T) {
+	ctx := context.Background()
+	g, b := formGen()
+	ts := typeServing{protocols: typeProtocols(g, b, convert.Default()), nativeOnly: map[string]bool{}}
+	const declared, converted = "gemini.generate", "anthropic.messages"
+	save := func(cur *row, in input) (input, []core.FieldError) {
+		t.Helper()
+		fe := in.checkProtocols(ctx, ts, cur)
+		return in, fe
+	}
+	extra := func(v ...string) *[]string { return &v }
+	opens := func(protocols, extra []string, protocol string) bool {
+		_, ok := core.NewProtocolRules(protocols, extra, nil).Serves("m", protocol, false)
+		return ok
+	}
+
+	// M1: the console sends its binding without the protocol.
+	m1 := &row{ExtraProtocols: []string{declared, converted}}
+	in, fe := save(m1, input{Protocols: nullable[[]string]{Set: true}, ExtraProtocols: extra(converted)})
+	require.Empty(t, fe)
+	require.Nil(t, in.Protocols.V)
+	require.Equal(t, []string{converted, declared}, *in.ExtraProtocols, "M1 carries it over")
+
+	// M2: opened in fact (rule two) but not shown; the first save moves it
+	// into protocols, with or without protocols in the request.
+	m2 := &row{Protocols: []string{}, ExtraProtocols: []string{declared, converted}}
+	require.True(t, opens(m2.Protocols, m2.ExtraProtocols, declared), "rule two opens it before any save")
+	in, fe = save(m2, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
+	require.Empty(t, fe)
+	require.True(t, in.Protocols.Set && in.Protocols.Valid)
+	require.Equal(t, []string{declared}, in.Protocols.V, "moved into protocols: shown ticked")
+	require.Equal(t, []string{converted}, *in.ExtraProtocols)
+	in, fe = save(m2, input{ExtraProtocols: extra(declared, converted)})
+	require.Empty(t, fe)
+	require.Equal(t, []string{declared}, in.Protocols.V)
+	require.Equal(t, []string{converted}, *in.ExtraProtocols)
+	// Saved so, unticking it closes it: nothing carries it back.
+	migrated := &row{Protocols: in.Protocols.V, ExtraProtocols: *in.ExtraProtocols}
+	in, fe = save(migrated, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
+	require.Empty(t, fe)
+	require.Equal(t, []string{}, in.Protocols.V)
+	require.Equal(t, []string{converted}, *in.ExtraProtocols)
+	require.False(t, opens(in.Protocols.V, *in.ExtraProtocols, declared), "closed after unticking")
+
+	// M1 switching to chosen protocols: the administrator saw every own
+	// protocol open, so the choice stands and the extra entry goes.
+	in, fe = save(m1, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(declared, converted)})
+	require.Empty(t, fe)
+	require.Equal(t, []string{}, in.Protocols.V)
+	require.Equal(t, []string{converted}, *in.ExtraProtocols)
+
+	// M3, M4: as requested; a new extra entry of the protocol is refused.
+	for _, cur := range []*row{{ExtraProtocols: []string{converted}}, {Protocols: []string{}, ExtraProtocols: []string{converted}}} {
+		in, fe = save(cur, input{ExtraProtocols: extra(converted)})
+		require.Empty(t, fe)
+		require.False(t, in.Protocols.Set)
+		require.Equal(t, []string{converted}, *in.ExtraProtocols)
+		_, fe = save(cur, input{ExtraProtocols: extra(declared, converted)})
+		require.Equal(t, []string{"extra_protocols[0]:native"}, fieldErrors(fe))
+	}
 }
 
 // Two endpoints of one protocol that are not form partners never stand in

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -17,11 +19,16 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.173.0):
+// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.174.0):
 //
 //   - login/src/auth/default_client.rs: DEFAULT_ORIGINATOR = "codex_cli_rs",
 //     User-Agent "{originator}/{version} ({os_type} {os_version}; {arch}) {term}"
-//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.173.0")
+//     plus " ({suffix})" once a client initialized the app server
+//   - tui/src/app_server_connection.rs, app-server initialize_processor.rs:
+//     the TUI initializes its app server as client "codex-tui", which sets
+//     the process originator to "codex-tui" and the User-Agent suffix to
+//     "codex-tui; {version}" (the default this plugin emulates)
+//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.174.0")
 //   - core/src/client.rs & codex-api/src/requests/headers.rs: session-id,
 //     thread-id, x-client-request-id, x-codex-window-id, x-codex-turn-metadata,
 //     x-codex-beta-features, x-codex-routing-hint, x-codex-exclude,
@@ -30,10 +37,15 @@ import (
 //     ASCII-escaped x-codex-turn-metadata JSON (<= 8096 bytes).
 
 const (
-	// OfficialOriginator is `DEFAULT_ORIGINATOR` in `codex-rs`.
-	OfficialOriginator = "codex_cli_rs"
-	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.173.0`).
-	OfficialVersion = "0.173.0"
+	// OfficialOriginator is the originator of the official interactive TUI
+	// (its app-server client name), the plugin's default identity.
+	OfficialOriginator = "codex-tui"
+	// LegacyOriginator is `DEFAULT_ORIGINATOR` in `codex-rs`, the plugin's
+	// default before it emulated the TUI; a stored value equal to it is read
+	// as unset (legacyDefaultAgent).
+	LegacyOriginator = "codex_cli_rs"
+	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.174.0`).
+	OfficialVersion = "0.174.0"
 	// OfficialBetaFeatures is the default `x-codex-beta-features` header value.
 	OfficialBetaFeatures = "remote_compaction_v2"
 	// OfficialExclude and OfficialExcludeStreamFields match `build_responses_headers`
@@ -49,7 +61,10 @@ var linuxDistroPrefixes = []string{
 	"linux", "ubuntu", "debian", "arch", "fedora", "alpine", "rocky", "alma",
 	"redhat", "red hat", "centos", "nixos", "opensuse", "suse", "manjaro",
 	"mint", "pop", "kali", "gentoo", "endeavouros", "cachyos", "zorin",
-	"elementary", "raspbian", "wolfi", "void",
+	"elementary", "raspbian", "wolfi", "void", "alpaquita", "alt linux",
+	"amazon linux", "aosc", "artix", "bluefin", "garuda", "instantos",
+	"mabox", "mariner", "nobara", "uos", "opencloudos", "euleros", "oracle linux",
+	"pikaos", "solus", "ultramarine",
 }
 
 var knownTurnMetadataKeys = map[string]bool{
@@ -80,6 +95,7 @@ var knownTurnMetadataKeys = map[string]bool{
 	"sandbox_mode":                   true,
 	"codex_version":                  true,
 	"tool_namespaces_info":           true,
+	"workspace_kind":                 true,
 }
 
 // defaultUserAgent formats `{originator}/{version} ({os_type} {os_version}; {arch}) {terminal}`
@@ -91,8 +107,39 @@ func defaultUserAgent() string {
 	if term == "unknown" {
 		term = defaultPresetTerminalForGOOS(runtime.GOOS)
 	}
-	candidate := OfficialOriginator + "/" + OfficialVersion + " (" + osLabel + "; " + officialArch() + ") " + term
+	return formatCodexUserAgent(OfficialOriginator, osLabel, officialArch(), term)
+}
+
+// formatCodexUserAgent is get_codex_user_agent() for a process whose app
+// server was initialized by client originator (the TUI: "codex-tui"):
+// "{originator}/{version} ({os}; {arch}) {terminal} ({originator}; {version})".
+func formatCodexUserAgent(originator, osLabel, arch, term string) string {
+	candidate := originator + "/" + OfficialVersion + " (" + osLabel + "; " + arch + ") " + term +
+		" (" + originator + "; " + OfficialVersion + ")"
 	return sanitizeUserAgentASCII(candidate)
+}
+
+// appServerUserAgent is the User-Agent the official TUI's background app
+// server sends before any client initialized it, as on its start-up
+// accounts check (golden-0.174.0/codex-tui/ws-direct): the process default
+// originator codex_cli_rs and no client suffix, with ua's version, OS and
+// terminal. A User-Agent not in the official shape is kept as it is.
+func appServerUserAgent(ua string) string {
+	m := officialUserAgentRE.FindStringSubmatch(strings.TrimSpace(ua))
+	if m == nil {
+		return ua
+	}
+	return LegacyOriginator + "/" + m[1] + " (" + m[2] + ") " + m[3]
+}
+
+// officialUserAgentRE splits "{originator}/{version} ({os}; {arch}) {terminal}"
+// with an optional " ({client}; {version})" suffix.
+var officialUserAgentRE = regexp.MustCompile(`^[^/\s]+/([^\s(/]+) \(([^()]*)\) ([^\s()]+)(?: \([^()]*\))?$`)
+
+// isLegacyDefaultUserAgent reports whether ua is, character for character,
+// the plugin's former default User-Agent on this host (osinfo_legacy.go).
+func isLegacyDefaultUserAgent(ua string) bool {
+	return legacyDefaultUserAgents[strings.TrimSpace(ua)]
 }
 
 func defaultPresetTerminalForGOOS(goos string) string {
@@ -229,62 +276,6 @@ func sanitizeUserAgentASCII(candidate string) string {
 		return OfficialOriginator + "/" + OfficialVersion
 	}
 	return res
-}
-
-func parseLinuxOSRelease(content string) string {
-	var id, name, versionID string
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		val := strings.TrimSpace(strings.Trim(strings.TrimSpace(v), `"'`))
-		switch strings.TrimSpace(k) {
-		case "ID":
-			id = strings.ToLower(val)
-		case "NAME":
-			name = val
-		case "VERSION_ID":
-			versionID = val
-		}
-	}
-	var distro string
-	switch {
-	case id == "ubuntu":
-		distro = "Ubuntu"
-	case id == "debian":
-		distro = "Debian"
-	case id == "alpine":
-		distro = "Alpine Linux"
-	case id == "arch":
-		distro = "Arch Linux"
-	case id == "fedora":
-		distro = "Fedora"
-	case id == "centos":
-		distro = "CentOS"
-	case id == "rhel":
-		distro = "Red Hat Enterprise Linux"
-	case id == "rocky":
-		distro = "Rocky Linux"
-	case id == "almalinux":
-		distro = "AlmaLinux"
-	case id == "nixos":
-		distro = "NixOS"
-	case strings.HasPrefix(id, "opensuse"):
-		distro = "openSUSE"
-	case name != "":
-		distro = strings.TrimSpace(strings.TrimSuffix(name, " GNU/Linux"))
-	default:
-		return ""
-	}
-	if versionID == "" {
-		versionID = "rolling"
-	}
-	return distro + " " + versionID
 }
 
 func parseMacOSProductVersion(plist string) string {
@@ -1157,6 +1148,84 @@ func marshalJSONNoEscape(v any) []byte {
 	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 }
 
+// WebSocket-only client_metadata keys (codex-rs core/src/client.rs,
+// codex-api/src/common.rs).
+const (
+	wsResponsesLiteKey      = "ws_request_header_x_openai_internal_codex_responses_lite"
+	wsStreamRequestStartKey = "x-codex-ws-stream-request-start-ms"
+)
+
+// clientMetadataInsertOrder is the order the Codex CLI inserts the
+// client_metadata keys (codex-rs core/src/responses_metadata.rs
+// client_metadata, then build_ws_client_metadata, set_guardian_metadata and
+// stamp_ws_stream_request_start_ms).
+var clientMetadataInsertOrder = []string{
+	"x-codex-installation-id",
+	"session_id",
+	"thread_id",
+	"x-codex-window-id",
+	"turn_id",
+	"x-openai-subagent",
+	"x-codex-parent-thread-id",
+	"parent_turn_id",
+	"root_turn_id",
+	"x-codex-turn-metadata",
+	wsResponsesLiteKey,
+	"guardian_credits_requested",
+	wsStreamRequestStartKey,
+}
+
+// marshalClientMetadata encodes client_metadata in the CLI's insertion order
+// (other keys after, sorted), not Go's sorted map order. On the wire the CLI's
+// `HashMap<String, String>` has a random order (a fresh RandomState per
+// map); a plugin build must be deterministic (conformance: the same input
+// builds the same request), so sub2api-codex-cli re-serializes it with a
+// Rust HashMap right before sending (HTTP and WebSocket).
+func marshalClientMetadata(cm map[string]string) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	write := func(k string) {
+		v, ok := cm[k]
+		if !ok {
+			return
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(marshalJSONNoEscape(k))
+		buf.WriteByte(':')
+		buf.Write(marshalJSONNoEscape(v))
+	}
+	for _, k := range clientMetadataInsertOrder {
+		write(k)
+	}
+	rest := make([]string, 0, len(cm))
+	for k := range cm {
+		if !slices.Contains(clientMetadataInsertOrder, k) {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	for _, k := range rest {
+		write(k)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
+}
+
+// explicitResponsesLite reports whether the downstream client set
+// responses-lite to value ("true" or "false"): in the header, in
+// client_metadata under the header's name, or under the WebSocket key the
+// Codex CLI sends it as (wsResponsesLiteKey; design §3.2: a value the
+// client gave is respected).
+func explicitResponsesLite(extra, inboundHeaders map[string]string, value string) bool {
+	return strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), value) ||
+		strings.EqualFold(strings.TrimSpace(extra[wsResponsesLiteKey]), value) ||
+		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), value)
+}
+
 // mergedMetadata holds the header and body metadata produced by merging any
 // client-supplied `client_metadata` (and inner `x-codex-turn-metadata`) with
 // the account's salted turn identity and timestamps.
@@ -1177,6 +1246,7 @@ func mergeClientMetadata(
 	model, reasoningEffort string,
 	inferredLite bool,
 	nowMs int64,
+	ws, prewarm bool,
 ) mergedMetadata {
 	extra := make(map[string]string)
 	var rawTurnMeta string
@@ -1215,7 +1285,11 @@ func mergeClientMetadata(
 		}
 	}
 	effRootTurn := ids.SaltedRootTurn
-	if isMemKind && ids.SaltedParentTurn == "" {
+	if (isMemKind && ids.SaltedParentTurn == "") || prewarm {
+		// A prewarm (WebSocket generate:false) is sent before the turn
+		// starts, so the official client has no root turn yet (golden
+		// codex-tui/ws-direct: no root_turn_id in its client_metadata or
+		// turn metadata).
 		effRootTurn = ""
 	}
 
@@ -1229,17 +1303,15 @@ func mergeClientMetadata(
 		model,
 		reasoningEffort,
 		nowMs,
+		prewarm,
 	)
 
 	// Read `x-codex-turn-state` strictly from `inboundHeaders`, which the core's
 	// cross-turn `accountBoundHeaders` tracker validates against `account.id` and
 	// strips on any other account (never from `body.client_metadata`).
 	turnState := inboundHeader(inboundHeaders, "x-codex-turn-state")
-	explicitLiteOff := strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "false") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false")
-	responsesLite := !explicitLiteOff && (inferredLite ||
-		strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), "true") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true"))
+	explicitLiteOff := explicitResponsesLite(extra, inboundHeaders, "false")
+	responsesLite := !explicitLiteOff && (inferredLite || explicitResponsesLite(extra, inboundHeaders, "true"))
 	memgenRequest := ids.SessionPrefix == "memory_consolidation" ||
 		strings.EqualFold(subagent, "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
@@ -1249,11 +1321,17 @@ func mergeClientMetadata(
 	// keys (`responses_metadata.rs:361-398`); never forward arbitrary client keys
 	// or header-only tokens (`x-codex-turn-state`, `x-openai-internal-codex-responses-lite`,
 	// `x-openai-memgen-request`, `traceparent`, `tracestate`, `ws_request_header_*`).
+	turnID := ids.TurnID
+	if prewarm {
+		// The prewarm runs before any turn: codex-rs sends an empty turn_id
+		// (golden codex-tui/ws-direct).
+		turnID = ""
+	}
 	cm := map[string]string{
 		"x-codex-installation-id": ids.InstallationID,
 		"session_id":              ids.SessionID,
 		"thread_id":               ids.ThreadID,
-		"turn_id":                 ids.TurnID,
+		"turn_id":                 turnID,
 		"x-codex-window-id":       ids.WindowID,
 		"x-codex-turn-metadata":   bodyTurnMeta,
 	}
@@ -1274,10 +1352,23 @@ func mergeClientMetadata(
 	if effRootTurn != "" {
 		cm["root_turn_id"] = effRootTurn
 	}
+	if ws {
+		// WebSocket only (codex-rs core/src/client.rs build_ws_client_metadata
+		// and stamp_ws_stream_request_start_ms): responses-lite rides in
+		// client_metadata instead of a header, and the send time is stamped
+		// last (the helper stamps it again right before writing upstream).
+		// x-codex-turn-state is the helper's, per upstream connection.
+		if responsesLite {
+			cm[wsResponsesLiteKey] = "true"
+		}
+		if nowMs > 0 {
+			cm[wsStreamRequestStartKey] = strconv.FormatInt(nowMs, 10)
+		}
+	}
 
 	return mergedMetadata{
 		HeaderTurnMeta: headerTurnMeta,
-		ClientMetaJSON: marshalJSONNoEscape(cm),
+		ClientMetaJSON: marshalClientMetadata(cm),
 		Subagent:       subagent,
 		ParentThreadID: ids.SaltedParentThread,
 		TurnState:      turnState,
@@ -1292,6 +1383,7 @@ func mergeTurnMetadataMap(
 	saltedParentThread, saltedParentTurn, saltedRootTurn string,
 	subagent, model, reasoningEffort string,
 	nowMs int64,
+	prewarm bool,
 ) (headerJSON, bodyJSON string) {
 	if m == nil {
 		m = make(map[string]any, 16)
@@ -1307,6 +1399,17 @@ func mergeTurnMetadataMap(
 
 	reqKind, _ := m["request_kind"].(string)
 	reqKind = strings.TrimSpace(reqKind)
+	if prewarm {
+		// codex-rs CodexResponsesRequestKind::Prewarm: the WebSocket
+		// generate:false request at session start. Its metadata is the
+		// session's before any turn: no root turn, trigger, start time or
+		// workspace kind (those are set when the turn starts).
+		reqKind = "prewarm"
+		m["request_kind"] = reqKind
+		for _, k := range []string{"root_turn_id", "turn_trigger", "turn_started_at_unix_ms", "workspace_kind"} {
+			delete(m, k)
+		}
+	}
 	if reqKind == "" {
 		reqKind = "turn"
 		m["request_kind"] = reqKind
@@ -1340,6 +1443,9 @@ func mergeTurnMetadataMap(
 		}
 	}
 	m["turn_id"] = ids.TurnID
+	if prewarm {
+		m["turn_id"] = ""
+	}
 
 	// Per `turn_metadata.rs:498-500`, `parent_thread_id` clears `forked_from_thread_id`.
 	if saltedParentThread != "" {
@@ -1356,7 +1462,7 @@ func mergeTurnMetadataMap(
 	}
 
 	// Honor valid client `turn_started_at_unix_ms` when present; stamp current clock otherwise.
-	if !hasValidTurnStartMs(m["turn_started_at_unix_ms"]) {
+	if !prewarm && !hasValidTurnStartMs(m["turn_started_at_unix_ms"]) {
 		delete(m, "turn_started_at_unix_ms")
 		if nowMs > 0 {
 			m["turn_started_at_unix_ms"] = nowMs
@@ -1368,7 +1474,9 @@ func mergeTurnMetadataMap(
 	m["sandbox"] = finalSandbox
 
 	isTurnKind := strings.EqualFold(reqKind, "turn")
-	if isTurnKind {
+	// A prewarm carries the same session fields as a turn (golden
+	// codex-tui/ws-direct), only not the turn-scoped ones.
+	if isTurnKind || prewarm {
 		if sm, ok := m["sandbox_mode"].(string); !ok || strings.TrimSpace(sm) == "" {
 			if finalSandbox == "none" {
 				m["sandbox_mode"] = "danger-full-access"
@@ -1386,12 +1494,26 @@ func mergeTurnMetadataMap(
 				m["thread_source"] = "user"
 			}
 		}
-		if tt, ok := m["turn_trigger"].(string); !ok || strings.TrimSpace(tt) == "" {
-			if strings.EqualFold(subagent, "memory_consolidation") {
+		// turn_trigger: the TUI sets "user" on composer prompts and a child
+		// thread inherits its parent's (codex-rs tui/src/app_server_session.rs,
+		// core/src/thread_spawn.rs); helper threads (thread_source a feature
+		// such as "thread_title", or guardian_review) send none.
+		ts, _ := m["thread_source"].(string)
+		if tt, ok := m["turn_trigger"].(string); !prewarm && (!ok || strings.TrimSpace(tt) == "") {
+			switch {
+			case strings.EqualFold(subagent, "memory_consolidation"):
 				m["turn_trigger"] = "memory_consolidation"
-			} else {
+			case ts == "user" || ts == "subagent":
 				m["turn_trigger"] = "user"
 			}
+		}
+		// workspace_kind: the app server adds it for codex-tui composer
+		// prompts only (app-server turn_processor.rs: client codex-tui and
+		// a client_user_message_id), "projectless" unless the thread was
+		// assigned a project.
+		if _, ok := m["workspace_kind"]; !ok && !prewarm && ts == "user" && m["turn_trigger"] == "user" &&
+			subagent == "" && saltedParentThread == "" {
+			m["workspace_kind"] = "projectless"
 		}
 		if _, ok := m["analytics_enabled"]; !ok {
 			m["analytics_enabled"] = true
@@ -1447,7 +1569,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		cp[k] = v
 	}
 	encode := func() string {
-		return toASCIIJSON(marshalJSONNoEscape(cp))
+		return toASCIIJSON(marshalTurnMetadata(cp))
 	}
 	ascii := encode()
 	if len(ascii) <= maxTurnMetadataBytes {
@@ -1489,7 +1611,90 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 			minimal[key] = v
 		}
 	}
-	return toASCIIJSON(marshalJSONNoEscape(minimal))
+	return toASCIIJSON(marshalTurnMetadata(minimal))
+}
+
+// turnMetadataFieldOrder is the declaration order of codex-rs
+// `CodexTurnMetadataPayload` (core/src/responses_metadata.rs), which serde
+// serializes in order; its flattened `extra` (a BTreeMap, so sorted) comes
+// after, which is where the remaining known keys (`model`,
+// `reasoning_effort`, `codex_version`) go.
+var turnMetadataFieldOrder = []string{
+	"guardian_recorded_items",
+	"installation_id",
+	"session_id",
+	"thread_id",
+	"agent_name",
+	"turn_id",
+	"window_id",
+	"window_number",
+	"context_window_id",
+	"request_kind",
+	"history_initialization",
+	"forked_from_thread_id",
+	"forked_from_ordinal_exclusive",
+	"parent_thread_id",
+	"parent_turn_id",
+	"root_turn_id",
+	"subagent_kind",
+	"thread_source",
+	"turn_trigger",
+	"sandbox",
+	"sandbox_mode",
+	"auto_review_enabled",
+	"node_repl_auto_review_required",
+	"node_repl_disabled",
+	"workspaces",
+	"tool_namespaces_info",
+	"turn_started_at_unix_ms",
+	"history_ingest_requested",
+	"analytics_enabled",
+	"compaction",
+}
+
+var turnMetadataFieldRank = func() map[string]bool {
+	m := make(map[string]bool, len(turnMetadataFieldOrder))
+	for _, k := range turnMetadataFieldOrder {
+		m[k] = true
+	}
+	return m
+}()
+
+// marshalTurnMetadata encodes x-codex-turn-metadata in the official field
+// order (turnMetadataFieldOrder, then the other keys sorted). Null values are
+// left out like serde's skip_serializing_if = "Option::is_none".
+func marshalTurnMetadata(m map[string]any) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	write := func(k string) {
+		v, ok := m[k]
+		if !ok || v == nil {
+			return
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(marshalJSONNoEscape(k))
+		buf.WriteByte(':')
+		buf.Write(marshalJSONNoEscape(v))
+	}
+	for _, k := range turnMetadataFieldOrder {
+		write(k)
+	}
+	extra := make([]string, 0, len(m))
+	for k := range m {
+		if !turnMetadataFieldRank[k] {
+			extra = append(extra, k)
+		}
+	}
+	slices.Sort(extra)
+	for _, k := range extra {
+		write(k)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
 }
 
 // routingHint formats `x-codex-routing-hint` matching

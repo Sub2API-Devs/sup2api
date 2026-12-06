@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
@@ -37,10 +38,32 @@ func (a agent) setHeaders(h map[string]string) map[string]string {
 // an authorization, the form's values).
 func (p *Plugin) agent(c credentials) agent {
 	s := p.settings.Load()
+	ua := cmp.Or(explicitUserAgent(c.UserAgent), explicitUserAgent(s.UserAgent), UserAgent)
 	return agent{
-		UserAgent:  cmp.Or(c.UserAgent, s.UserAgent, UserAgent),
-		Originator: cmp.Or(c.Originator, s.Originator, Originator),
+		UserAgent:  ua,
+		Originator: cmp.Or(explicitOriginator(c.Originator, ua), explicitOriginator(s.Originator, ua), Originator),
 	}
+}
+
+// explicitUserAgent and explicitOriginator read a stored value; one equal to
+// the plugin's former default (before it emulated the official TUI: the
+// codex_cli_rs User-Agent this host generated, originator codex_cli_rs)
+// counts as unset and follows the current default. The originator stays
+// codex_cli_rs when the User-Agent in use still names it (an operator's
+// codex_cli_rs preset), so the two never disagree. Read time only: the stored
+// value is left as it is (CONTRACTS §36.4).
+func explicitUserAgent(v string) string {
+	if isLegacyDefaultUserAgent(v) {
+		return ""
+	}
+	return v
+}
+
+func explicitOriginator(v, userAgent string) string {
+	if strings.TrimSpace(v) == LegacyOriginator && !strings.HasPrefix(userAgent, LegacyOriginator+"/") {
+		return ""
+	}
+	return v
 }
 
 const (
@@ -53,11 +76,19 @@ const (
 	defaultTurnPoolSize   = 5
 	defaultTurnTTLMinutes = 10
 	minTurnTTLMinutes     = 1
+
+	// defaultWSMaxConnections is the default cap on one account's concurrent
+	// upstream WebSocket connections (design D9), enforced by
+	// sub2api-codex-cli; maxWSMaxConnections matches its default overall
+	// connection cap.
+	defaultWSMaxConnections = 8
+	maxWSMaxConnections     = 1024
 )
 
 // Settings are the plugin settings: the client headers of the accounts that
-// set none ("" for the built-in official Codex CLI values) and per-account
-// session and root-turn pool convergence parameters.
+// set none ("" for the built-in official Codex CLI values), per-account
+// session and root-turn pool convergence parameters, and the native
+// Responses WebSocket switch with its per-account upstream connection cap.
 type Settings struct {
 	UserAgent         string `json:"user_agent"`
 	Originator        string `json:"originator"`
@@ -65,6 +96,13 @@ type Settings struct {
 	SessionTTLMinutes int    `json:"session_ttl_minutes"`
 	TurnPoolSize      int    `json:"turn_pool_size"`
 	TurnTTLMinutes    int    `json:"turn_ttl_minutes"`
+	// NativeWebSocket (default on) declares native Responses WebSocket to
+	// the core when the helper supports it; off, the core serves WebSocket
+	// clients through its HTTP bridge as before 0.6.0.
+	NativeWebSocket bool `json:"native_websocket"`
+	// WSMaxConnections caps one account's concurrent upstream WebSocket
+	// connections (sent to the helper on each handshake).
+	WSMaxConnections int `json:"ws_max_connections"`
 }
 
 func defaultSettings() *Settings {
@@ -73,7 +111,18 @@ func defaultSettings() *Settings {
 		SessionTTLMinutes: defaultSessionTTLMinutes,
 		TurnPoolSize:      defaultTurnPoolSize,
 		TurnTTLMinutes:    defaultTurnTTLMinutes,
+		NativeWebSocket:   true,
+		WSMaxConnections:  defaultWSMaxConnections,
 	}
+}
+
+func (s *Settings) nativeWebSocket() bool { return s == nil || s.NativeWebSocket }
+
+func (s *Settings) wsMaxConnections() int {
+	if s == nil || s.WSMaxConnections < 1 {
+		return defaultWSMaxConnections
+	}
+	return s.WSMaxConnections
 }
 
 func resolveTTLMinutes(raw, minMinutes, fallback int) int {
@@ -104,6 +153,9 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 		return err
 	}
 	p.settings.Store(s)
+	// The "native WebSocket" switch: the transport's websocket bit the SDK
+	// reports after this Configure (CONTRACTS §157.1, §157.5).
+	p.bridge.SetWebSocket(p.UpstreamWebSocket())
 	return nil
 }
 
@@ -125,6 +177,8 @@ var settingsRules = fieldcheck.Fields{
 	"session_ttl_minutes": fieldcheck.Integer().Range(minSessionTTLMinutes, maxSessionTTLMinutes),
 	"turn_pool_size":      fieldcheck.Integer().Range(0, maxSessionPoolSize),
 	"turn_ttl_minutes":    fieldcheck.Integer().Range(minTurnTTLMinutes, maxSessionTTLMinutes),
+	"native_websocket":    fieldcheck.Bool(),
+	"ws_max_connections":  fieldcheck.Integer().Range(1, maxWSMaxConnections),
 }
 
 // checkSettings decodes, trims and checks the settings: the one check of

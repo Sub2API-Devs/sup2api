@@ -58,7 +58,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.172.0 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.174.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).
@@ -89,6 +89,9 @@ var authoritativeHeaders = map[string]string{
 	"x-sub2api-codex-pool-ttl-min":           keptAbove + "; internal Rust CLI session pool idle TTL in minutes (stripped before upstream)",
 	"x-sub2api-codex-turn-pool-size":         keptAbove + "; internal Rust CLI root_turn_id pool size setting (stripped before upstream)",
 	"x-sub2api-codex-turn-ttl-min":           keptAbove + "; internal Rust CLI root_turn_id pool idle TTL in minutes (stripped before upstream)",
+	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
+	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
+	"x-sub2api-codex-wham-ua":                keptAbove + "; internal Rust CLI accounts check User-Agent, opting into the check (stripped before upstream)",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {
@@ -143,8 +146,8 @@ func TestExecuteCases(t *testing.T) {
 		if len(r.GetDefaultHeaders()) != 0 {
 			t.Errorf("%s: default headers %v; every header stays authoritative", tc.name, r.GetDefaultHeaders())
 		}
-		if _, hasInstallHdr := r.GetHeaders()["x-codex-installation-id"]; hasInstallHdr {
-			t.Errorf("%s: x-codex-installation-id must not be sent as a header", tc.name)
+		if got, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
+			t.Errorf("%s: x-codex-installation-id header %q; 0.174.0 sends it in client_metadata only", tc.name, got)
 		}
 		for name, value := range r.GetHeaders() {
 			if _, ok := authoritativeHeaders[name]; !ok {
@@ -370,7 +373,8 @@ func TestExecuteErrors(t *testing.T) {
 		code     codes.Code
 	}{
 		{"chat protocol", "openai.chat", account(TypeDevice, deviceCreds), `{}`, codes.InvalidArgument},
-		{"websocket protocol", "openai.responses_ws", account(TypeDevice, deviceCreds), `{}`, codes.InvalidArgument},
+		{"websocket bad credentials", ProtocolResponsesWS, account(TypeDevice, `{`), `{}`, codes.InvalidArgument},
+		{"websocket array body", ProtocolResponsesWS, account(TypeDevice, deviceCreds), `[1]`, codes.InvalidArgument},
 		{"embeddings", "openai.embeddings", account(TypeOAuth, deviceCreds), `{}`, codes.InvalidArgument},
 		{"foreign type", ProtocolResponses, account("apikey", deviceCreds), `{}`, codes.FailedPrecondition},
 		{"no token", ProtocolResponses, account(TypeDevice, `{"refresh_token":"x"}`), `{}`, codes.FailedPrecondition},

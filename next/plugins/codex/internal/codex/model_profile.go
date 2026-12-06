@@ -468,10 +468,24 @@ func applyModelDefaults(
 	return effectiveEffort, summaryVal != ""
 }
 
-// officialTopLevelFieldOrder matches the declaration order of `ResponsesApiRequest`
-// (`codex-rs/codex-api/src/common.rs:407-440`), keeping routing fields (`model`,
-// `stream`, `service_tier`) ahead of potentially multi-megabyte `input`.
-var officialTopLevelFieldOrder = [...]string{
+// fieldOrder is the declaration order of an official request struct, which
+// serde serializes in order; routing fields (`model`, `stream`,
+// `service_tier`) stay ahead of a potentially multi-megabyte `input`.
+type fieldOrder struct {
+	keys []string
+	rank map[string]int
+}
+
+func newFieldOrder(keys ...string) fieldOrder {
+	m := make(map[string]int, len(keys))
+	for i, k := range keys {
+		m[k] = i
+	}
+	return fieldOrder{keys: keys, rank: m}
+}
+
+// httpFieldOrder is `ResponsesApiRequest` (`codex-rs/codex-api/src/common.rs`).
+var httpFieldOrder = newFieldOrder(
 	"model",
 	"stream",
 	"service_tier",
@@ -489,32 +503,58 @@ var officialTopLevelFieldOrder = [...]string{
 	"client_metadata",
 	"access_programs",
 	"request_country",
-}
+)
 
-var officialFieldRank = func() map[string]int {
-	m := make(map[string]int, len(officialTopLevelFieldOrder))
-	for i, k := range officialTopLevelFieldOrder {
-		m[k] = i
-	}
-	return m
-}()
+// wsFieldOrder is `ResponsesWsRequest::ResponseCreate` (`#[serde(tag =
+// "type")]`, so `type` comes first) around `ResponseCreateWsRequest`
+// (`codex-rs/codex-api/src/common.rs`): no `instructions`, plus
+// `previous_response_id` and `generate`.
+var wsFieldOrder = newFieldOrder(
+	"type",
+	"model",
+	"stream",
+	"service_tier",
+	"previous_response_id",
+	"input",
+	"tools",
+	"tool_choice",
+	"parallel_tool_calls",
+	"reasoning",
+	"store",
+	"stream_options",
+	"include",
+	"prompt_cache_key",
+	"prompt_cache_options",
+	"text",
+	"generate",
+	"client_metadata",
+	"access_programs",
+	"request_country",
+)
 
 type rawJSONField struct {
 	key string
 	val []byte
 }
 
-// orderResponsesTopLevelFields reorders top-level JSON object members to match
-// `ResponsesApiRequest` without re-parsing or re-allocating nested `input` items.
-// When `inputOverride` is non-nil, it is spliced in as the `"input"` value directly
-// so callers do not have to copy a multi-megabyte `input` twice through `jsonedit.Doc`.
+// orderResponsesTopLevelFields orders a payload as `ResponsesApiRequest`.
 func orderResponsesTopLevelFields(src, inputOverride []byte) []byte {
+	return httpFieldOrder.apply(src, inputOverride)
+}
+
+// apply reorders top-level JSON object members to match the struct without
+// re-parsing or re-allocating nested `input` items. When `inputOverride` is
+// non-nil, it is spliced in as the `"input"` value directly so callers do not
+// have to copy a multi-megabyte `input` twice through `jsonedit.Doc`. Like
+// serde (`reasoning: Option<Reasoning>` without skip_serializing_if), a
+// missing `reasoning` is written as `null`.
+func (o *fieldOrder) apply(src, inputOverride []byte) []byte {
 	parsed := parseBytesReadOnly(src)
 	if !parsed.IsObject() {
 		return src
 	}
 
-	var known [len(officialTopLevelFieldOrder)][]byte
+	known := make([][]byte, len(o.keys))
 	var extra []rawJSONField
 	alreadyOrdered := len(inputOverride) == 0
 	prevRank := -1
@@ -525,7 +565,7 @@ func orderResponsesTopLevelFields(src, inputOverride []byte) []byte {
 		if key == "input" && len(inputOverride) > 0 {
 			valSlice = inputOverride
 		}
-		if rank, ok := officialFieldRank[key]; ok {
+		if rank, ok := o.rank[key]; ok {
 			if len(extra) > 0 || rank < prevRank {
 				alreadyOrdered = false
 			}
@@ -537,7 +577,11 @@ func orderResponsesTopLevelFields(src, inputOverride []byte) []byte {
 		return true
 	})
 	if len(inputOverride) > 0 {
-		known[officialFieldRank["input"]] = inputOverride
+		known[o.rank["input"]] = inputOverride
+	}
+	if r := o.rank["reasoning"]; len(known[r]) == 0 {
+		known[r] = []byte("null")
+		alreadyOrdered = false
 	}
 
 	if alreadyOrdered {
@@ -557,7 +601,7 @@ func orderResponsesTopLevelFields(src, inputOverride []byte) []byte {
 		out = append(out, val...)
 	}
 
-	for i, key := range officialTopLevelFieldOrder {
+	for i, key := range o.keys {
 		if val := known[i]; len(val) > 0 {
 			appendField(key, val)
 		}

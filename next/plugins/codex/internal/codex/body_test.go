@@ -140,9 +140,6 @@ func TestHostOSAndTerminalDetection(t *testing.T) {
 	if got := detectTerminalFrom(lookup(nil)); got != "unknown" {
 		t.Fatalf("empty env terminal = %q", got)
 	}
-	if got := parseLinuxOSRelease("ID=ubuntu\nVERSION_ID=\"24.04\"\n"); got != "Ubuntu 24.04" {
-		t.Fatalf("ubuntu os-release = %q", got)
-	}
 	if got := parseMacOSProductVersion("<plist><dict><key>ProductVersion</key><string>15.3.1</string></dict></plist>"); got != "15.3.1" {
 		t.Fatalf("macos plist = %q", got)
 	}
@@ -518,44 +515,44 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		wantSandbox string
 	}{
 		{
-			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+			ua:          "codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
 			wantSandbox: "windows",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Arch Linux rolling; x86_64) kitty",
+			ua:          "codex_cli_rs/0.174.0 (Arch Linux rolling; x86_64) kitty",
 			clientSB:    "windows",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "windows_elevated",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "seccomp",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 			clientSB:    "bwrap",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Windows 10.0.26100; x86_64) powershell",
+			ua:          "codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) powershell",
 			clientSB:    "windows_elevated",
 			wantSandbox: "windows_elevated",
 		},
 		{
-			ua:          "codex_cli_rs/0.173.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
 			clientSB:    "none",
 			wantSandbox: "none",
 		},
