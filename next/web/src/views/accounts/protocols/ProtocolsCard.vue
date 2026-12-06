@@ -41,8 +41,8 @@ const leftovers = computed(() => [
 const scope = useProtocolScope(props.editor, () => models.value)
 
 const views = computed(() => (['visual', 'json'] as ProtocolView[]).map(value => ({ value, label: t(`accounts.protocols.card.views.${value}`) })))
-/** The entry form the JSON hint shows, passed in: braces in a message are placeholders. */
-const JSON_ENTRY = { entry: '{"protocol": "…", "models": […]}' }
+/** The entries the JSON hint shows, passed in: braces in a message are placeholders. */
+const JSON_FROM = { from: '{"openai.chat": "*", "openai.images": ["gpt-image-2"]}' }
 const textError = computed(() => { const p = textProblem.value; return p ? t(`accounts.protocols.card.json.problems.${p.problem}`, { protocol: 'protocol' in p ? p.protocol : '' }) : '' })
 
 /** The server's errors of the three fields; an entry's is worded with its models. */
@@ -76,7 +76,7 @@ const serverLines = computed(() => {
         <span class="flex flex-wrap items-center gap-1.5">{{ w.text }}<UnknownProtocolChips :ids="w.ids" :disabled="disabled" @remove="w.remove" /></span>
       </SAlert>
     </div>
-    <SField v-else :error="textError" :hint="t('accounts.protocols.card.json.hint', JSON_ENTRY)">
+    <SField v-else :error="textError" :hint="t('accounts.protocols.card.json.hint', JSON_FROM)">
       <STextarea v-model="text" mono :rows="12" :disabled="disabled" data-testid="protocols-json" @blur="editor.syncText()" />
     </SField>
     <div v-if="issues.length || serverLines.length" class="mt-3 space-y-1">

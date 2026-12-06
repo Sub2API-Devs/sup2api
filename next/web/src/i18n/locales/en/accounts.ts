@@ -192,8 +192,8 @@ export default {
       prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       json: {
-        hint: 'Written by exit: each key is an exit protocol, models is "*" (all models) or a list, from lists the entries converted into it by the common protocol; an entry for other models is written {entry}. An exit left out is closed.',
-        problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from list', unknown: 'Unknown protocol: {protocol}', onlyExit: 'With a single exit left its models cannot be chosen: change the account\'s model list instead' }
+        hint: 'Written by exit: each key is an exit protocol, models is "*" (all models) or a list; from maps each entry converted into it by the common protocol to its models, written as models is, e.g. {from}; an entry of its exit\'s models follows the exit. An exit or entry left out is closed.',
+        problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from (entry → models)', unknown: 'Unknown protocol: {protocol}', onlyExit: 'With a single exit left its models cannot be chosen: change the account\'s model list instead' }
       },
       onlyExit: 'This is the account\'s only exit: limit its models in the model list above',
       all: 'All models', follow: 'Same as the exit', some: 'Chosen models', nModels: '{n} model | {n} models',

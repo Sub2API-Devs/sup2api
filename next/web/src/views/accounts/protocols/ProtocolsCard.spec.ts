@@ -74,10 +74,10 @@ describe('the protocol card', () => {
     const { w, editor } = render(codex, { protocols: null, extra_protocols: ['openai.chat'] })
     const json = await toJSON(w)
     expect(w.find('[data-testid="protocol-flow"]').exists()).toBe(false)
-    expect(JSON.parse((json.element as HTMLTextAreaElement).value)).toEqual({ 'openai.responses': { models: '*', from: ['openai.chat'] } })
-    // The hint shows an entry with its own models as written.
-    expect(w.text()).toContain('{"protocol": "…", "models": […]}')
-    await json.setValue('{"openai.responses": {"models": "*", "from": ["anthropic.messages"]}}')
+    expect(JSON.parse((json.element as HTMLTextAreaElement).value)).toEqual({ 'openai.responses': { models: '*', from: { 'openai.chat': '*' } } })
+    // The hint shows the entries as written.
+    expect(w.text()).toContain('{"openai.chat": "*", "openai.images": ["gpt-image-2"]}')
+    await json.setValue('{"openai.responses": {"models": "*", "from": {"anthropic.messages": "*"}}}')
     await json.trigger('blur')
     expect(editor.binding().extra_protocols).toEqual(['anthropic.messages'])
   })
