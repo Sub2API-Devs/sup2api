@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-06 起）：网关托管，单节点，网关 0.1.141、核心 0.3.0（都是本机构建）
+## 现状（2026-12-06 起）：网关托管，单节点，网关 0.1.141、核心 0.3.1（都是本机构建）
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,11 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-06 核心 0.3.1（无迁移，primary-first，本机构建；协议卡入口选模型、JSON 统一结构）
+
+- 用户原话“更新上去”。develop `3208c16d2`，`stage/own-0.3.1/`，清单 `c5772050…b6c6d`；内置插件包复用 0.3.0 的（哈希一致）。新 bundle 拷进 `publish/sup2api/` 后是 0600，执行前改为 0644。
+- 预检 primary-first-v1，停服约 4 秒（17:31:51–17:31:55 北京），revision 48；核验与冒烟通过，见 CHANGELOG 与 `rel031/`。
 
 ## 2026-12-06 核心 0.3.0（迁移 0132，单向，停机重新部署，本机构建；一个协议多个端点、插件协议 4）
 
