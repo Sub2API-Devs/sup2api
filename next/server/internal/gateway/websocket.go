@@ -573,7 +573,13 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	if e := cl.checkModel(ctx); e != nil {
 		return reject(cl, e)
 	}
-	if s.mode == wsUndecided {
+	// A native session that never opened an upstream connection (s.rt is
+	// set by the first handshake) has nothing to keep: its routes are judged
+	// again. So one whose first handshakes the transport bridge refused
+	// locally, its native switch turned off or its helper restarting between
+	// the decision and the dial (§157.5, §157.9), goes to the HTTP bridge
+	// instead of staying native with no account able to dial.
+	if s.mode == wsUndecided || s.mode == wsNative && s.rt == nil {
 		s.mode = s.decideMode(ctx, cl)
 	}
 	if s.mode == wsBridged {
