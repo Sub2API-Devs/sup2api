@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -1157,6 +1158,73 @@ func marshalJSONNoEscape(v any) []byte {
 	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 }
 
+// WebSocket-only client_metadata keys (codex-rs core/src/client.rs,
+// codex-api/src/common.rs).
+const (
+	wsResponsesLiteKey      = "ws_request_header_x_openai_internal_codex_responses_lite"
+	wsStreamRequestStartKey = "x-codex-ws-stream-request-start-ms"
+)
+
+// clientMetadataInsertOrder is the order the Codex CLI inserts the
+// client_metadata keys (codex-rs core/src/responses_metadata.rs
+// client_metadata, then build_ws_client_metadata, set_guardian_metadata and
+// stamp_ws_stream_request_start_ms).
+var clientMetadataInsertOrder = []string{
+	"x-codex-installation-id",
+	"session_id",
+	"thread_id",
+	"x-codex-window-id",
+	"turn_id",
+	"x-openai-subagent",
+	"x-codex-parent-thread-id",
+	"parent_turn_id",
+	"root_turn_id",
+	"x-codex-turn-metadata",
+	wsResponsesLiteKey,
+	"guardian_credits_requested",
+	wsStreamRequestStartKey,
+}
+
+// marshalClientMetadata encodes client_metadata in the CLI's insertion order
+// (other keys after, sorted), not Go's sorted map order. On the wire the CLI's
+// `HashMap<String, String>` has a random order (a fresh RandomState per
+// map); a plugin build must be deterministic (conformance: the same input
+// builds the same request), so sub2api-codex-cli re-serializes it with a
+// Rust HashMap right before sending (HTTP and WebSocket).
+func marshalClientMetadata(cm map[string]string) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	write := func(k string) {
+		v, ok := cm[k]
+		if !ok {
+			return
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(marshalJSONNoEscape(k))
+		buf.WriteByte(':')
+		buf.Write(marshalJSONNoEscape(v))
+	}
+	for _, k := range clientMetadataInsertOrder {
+		write(k)
+	}
+	rest := make([]string, 0, len(cm))
+	for k := range cm {
+		if !slices.Contains(clientMetadataInsertOrder, k) {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	for _, k := range rest {
+		write(k)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
+}
+
 // mergedMetadata holds the header and body metadata produced by merging any
 // client-supplied `client_metadata` (and inner `x-codex-turn-metadata`) with
 // the account's salted turn identity and timestamps.
@@ -1177,6 +1245,7 @@ func mergeClientMetadata(
 	model, reasoningEffort string,
 	inferredLite bool,
 	nowMs int64,
+	ws bool,
 ) mergedMetadata {
 	extra := make(map[string]string)
 	var rawTurnMeta string
@@ -1274,10 +1343,23 @@ func mergeClientMetadata(
 	if effRootTurn != "" {
 		cm["root_turn_id"] = effRootTurn
 	}
+	if ws {
+		// WebSocket only (codex-rs core/src/client.rs build_ws_client_metadata
+		// and stamp_ws_stream_request_start_ms): responses-lite rides in
+		// client_metadata instead of a header, and the send time is stamped
+		// last (the helper stamps it again right before writing upstream).
+		// x-codex-turn-state is the helper's, per upstream connection.
+		if responsesLite {
+			cm[wsResponsesLiteKey] = "true"
+		}
+		if nowMs > 0 {
+			cm[wsStreamRequestStartKey] = strconv.FormatInt(nowMs, 10)
+		}
+	}
 
 	return mergedMetadata{
 		HeaderTurnMeta: headerTurnMeta,
-		ClientMetaJSON: marshalJSONNoEscape(cm),
+		ClientMetaJSON: marshalClientMetadata(cm),
 		Subagent:       subagent,
 		ParentThreadID: ids.SaltedParentThread,
 		TurnState:      turnState,
@@ -1447,7 +1529,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		cp[k] = v
 	}
 	encode := func() string {
-		return toASCIIJSON(marshalJSONNoEscape(cp))
+		return toASCIIJSON(marshalTurnMetadata(cp))
 	}
 	ascii := encode()
 	if len(ascii) <= maxTurnMetadataBytes {
@@ -1489,7 +1571,90 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 			minimal[key] = v
 		}
 	}
-	return toASCIIJSON(marshalJSONNoEscape(minimal))
+	return toASCIIJSON(marshalTurnMetadata(minimal))
+}
+
+// turnMetadataFieldOrder is the declaration order of codex-rs
+// `CodexTurnMetadataPayload` (core/src/responses_metadata.rs), which serde
+// serializes in order; its flattened `extra` (a BTreeMap, so sorted) comes
+// after, which is where the remaining known keys (`model`,
+// `reasoning_effort`, `codex_version`) go.
+var turnMetadataFieldOrder = []string{
+	"guardian_recorded_items",
+	"installation_id",
+	"session_id",
+	"thread_id",
+	"agent_name",
+	"turn_id",
+	"window_id",
+	"window_number",
+	"context_window_id",
+	"request_kind",
+	"history_initialization",
+	"forked_from_thread_id",
+	"forked_from_ordinal_exclusive",
+	"parent_thread_id",
+	"parent_turn_id",
+	"root_turn_id",
+	"subagent_kind",
+	"thread_source",
+	"turn_trigger",
+	"sandbox",
+	"sandbox_mode",
+	"auto_review_enabled",
+	"node_repl_auto_review_required",
+	"node_repl_disabled",
+	"workspaces",
+	"tool_namespaces_info",
+	"turn_started_at_unix_ms",
+	"history_ingest_requested",
+	"analytics_enabled",
+	"compaction",
+}
+
+var turnMetadataFieldRank = func() map[string]bool {
+	m := make(map[string]bool, len(turnMetadataFieldOrder))
+	for _, k := range turnMetadataFieldOrder {
+		m[k] = true
+	}
+	return m
+}()
+
+// marshalTurnMetadata encodes x-codex-turn-metadata in the official field
+// order (turnMetadataFieldOrder, then the other keys sorted). Null values are
+// left out like serde's skip_serializing_if = "Option::is_none".
+func marshalTurnMetadata(m map[string]any) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	write := func(k string) {
+		v, ok := m[k]
+		if !ok || v == nil {
+			return
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(marshalJSONNoEscape(k))
+		buf.WriteByte(':')
+		buf.Write(marshalJSONNoEscape(v))
+	}
+	for _, k := range turnMetadataFieldOrder {
+		write(k)
+	}
+	extra := make([]string, 0, len(m))
+	for k := range m {
+		if !turnMetadataFieldRank[k] {
+			extra = append(extra, k)
+		}
+	}
+	slices.Sort(extra)
+	for _, k := range extra {
+		write(k)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
 }
 
 // routingHint formats `x-codex-routing-hint` matching

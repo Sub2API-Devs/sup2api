@@ -2,7 +2,8 @@ import type { Rules } from '@sub2api/ui'
 
 // The plugin settings (Go: codex.Settings, checked again by parseSettings,
 // which is final): the client headers of the accounts that set none, ""
-// for the built-in ones.
+// for the built-in ones; the session pools; native Responses WebSocket and its
+// per-account upstream connection cap.
 export interface CodexSettingsValue extends Record<string, unknown> {
   user_agent?: string
   originator?: string
@@ -10,6 +11,8 @@ export interface CodexSettingsValue extends Record<string, unknown> {
   session_ttl_minutes?: number
   turn_pool_size?: number
   turn_ttl_minutes?: number
+  native_websocket?: boolean
+  ws_max_connections?: number
 }
 
 export const SETTINGS_DEFAULTS: CodexSettingsValue = {
@@ -18,7 +21,9 @@ export const SETTINGS_DEFAULTS: CodexSettingsValue = {
   session_pool_size: 4,
   session_ttl_minutes: 240,
   turn_pool_size: 5,
-  turn_ttl_minutes: 10
+  turn_ttl_minutes: 10,
+  native_websocket: true,
+  ws_max_connections: 8
 }
 
 /** A header value: no control character but tab (Go: paramoverride.ValidHeaderValue). */
@@ -33,5 +38,7 @@ export const SETTINGS_RULES: Rules<CodexSettingsValue> = {
   session_pool_size: { type: 'integer', min: 0, max: 64 },
   session_ttl_minutes: { type: 'integer', min: 5, max: 1440 },
   turn_pool_size: { type: 'integer', min: 0, max: 64 },
-  turn_ttl_minutes: { type: 'integer', min: 1, max: 1440 }
+  turn_ttl_minutes: { type: 'integer', min: 1, max: 1440 },
+  native_websocket: { type: 'boolean' },
+  ws_max_connections: { type: 'integer', min: 1, max: 1024 }
 }

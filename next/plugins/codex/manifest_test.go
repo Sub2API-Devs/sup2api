@@ -47,8 +47,9 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Plugin protocol 4 needs core >= 0.3.0 (exec, net.direct and upstream_transport since 0.1.321).
-	if m.HostCompat != ">=0.3.0 <0.4.0" {
+	// Plugin protocol 4; native Responses WebSocket through the helper's
+	// /ws bridge needs core >= 0.3.2 (codex-ws-design §6.2).
+	if m.HostCompat != ">=0.3.2 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -73,7 +74,7 @@ func TestManifestShape(t *testing.T) {
 	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" {
 		t.Fatalf("ui.settings = %+v", st)
 	}
-	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapHTTPRoutes}
+	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes}
 	var caps []string
 	for _, c := range m.Capabilities {
 		caps = append(caps, c.ID)
@@ -106,12 +107,13 @@ func TestManifestShape(t *testing.T) {
 		if len(at.DefaultModels) == 0 || !slices.Equal(at.DefaultModels, m.AccountTypes[0].DefaultModels) {
 			t.Errorf("%s default models = %v, want the same non-empty list for both types", at.ID, at.DefaultModels)
 		}
-		// Usage windows come from the x-codex-* headers of every HTTP answer,
-		// named by window length (docs/PLUGIN-CODEX.md §13, §26): no usage query
-		// and no WebSocket quota events.
+		// Usage windows come from the x-codex-* headers of every HTTP answer
+		// and WebSocket handshake, and from the WebSocket codex.rate_limits
+		// events (CONTRACTS §142.1), named by window length
+		// (docs/PLUGIN-CODEX.md §13, §26, §36): no usage query.
 		q := at.Quota
 		if q == nil || q.Query || q.AutoRefresh || !reflect.DeepEqual(q.Headers, codexQuotaHeaders) ||
-			len(q.Events) != 0 || at.ModelAvailability {
+			!reflect.DeepEqual(q.Events, codexQuotaEvents) || at.ModelAvailability {
 			t.Fatalf("%s quota = %+v modelAvailability = %v", at.ID, q, at.ModelAvailability)
 		}
 		if len(q.Windows) != 2 || q.Windows[0].Key != "5h" || q.Windows[1].Key != "7d" {
@@ -129,7 +131,7 @@ func TestManifestShape(t *testing.T) {
 		// PassHeaders lists the official Codex inbound headers the plugin salts,
 		// validates, or explicitly clears via Upstream.RemoveHeader; x-codex-turn-state
 		// is account-bound so failover drops it on another account (CONTRACTS §141.4).
-		if ap.Platform != codex.PlatformID || !slices.Equal(ap.Endpoints, []string{"responses"}) ||
+		if ap.Platform != codex.PlatformID || !slices.Equal(ap.Endpoints, []string{"responses", "responses_websocket"}) ||
 			!slices.Equal(ap.StreamOnly, []string{codex.ProtocolResponses}) || !slices.Equal(ap.PassHeaders, codex.PassHeaders) ||
 			!slices.Equal(ap.AccountBoundHeaders, []string{"x-codex-turn-state"}) {
 			t.Errorf("%s platform = %+v", at.ID, ap)
@@ -256,6 +258,13 @@ var codexQuotaHeaders = []manifest.QuotaHeader{
 	{WindowMinutes: "x-codex-secondary-window-minutes", Utilization: "x-codex-secondary-used-percent", UtilizationUnit: "percent", Reset: "x-codex-secondary-reset-at"},
 }
 
+// codexQuotaEvents read the same windows from the WebSocket
+// codex.rate_limits event (CONTRACTS §142.1).
+var codexQuotaEvents = []manifest.QuotaEvent{{Type: "codex.rate_limits", Windows: []manifest.QuotaEventWindow{
+	{WindowMinutes: "rate_limits.primary.window_minutes", Utilization: "rate_limits.primary.used_percent", UtilizationUnit: "percent", Reset: "rate_limits.primary.reset_at"},
+	{WindowMinutes: "rate_limits.secondary.window_minutes", Utilization: "rate_limits.secondary.used_percent", UtilizationUnit: "percent", Reset: "rate_limits.secondary.reset_at"},
+}}}
+
 // TestManifestServes runs the plugin with its embedded manifest.
 func TestManifestServes(t *testing.T) {
 	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
@@ -268,7 +277,7 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "codex" {
 		t.Fatalf("info = %v", h.Info)
 	}
-	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapHTTPRoutes} {
+	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes} {
 		if !slices.Contains(h.Info.GetCapabilities(), c) {
 			t.Errorf("capability %s missing from %v", c, h.Info.GetCapabilities())
 		}
