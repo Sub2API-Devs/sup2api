@@ -8,11 +8,67 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-- 控制台账号列表：名称下方每个账号只显示一个图标（插件图标，插件没有图标时用平台图标），去掉协议转换的“转”角标、转换平台的第二个图标、“部分 n/m”标记和失效协议提示。
-- **codex 0.6.1：原生 WebSocket 经 socks5 代理不再 502**（讨论串 #30）：辅助进程 `sub2api-codex-cli` 建代理隧道时，SOCKS5 的问候、用户名密码、CONNECT 各自一次写出。以前问候被拆成两个 TCP 段，只读一次问候的代理（如 Decodo）直接断开，WS 请求报 `connect failed: IO error: early eof`，客户端收到 502 “upstream request failed”。HTTP 路径和对上游的 TLS、WS 指纹不变。辅助进程在上游 HTTP / WebSocket 连接失败时往 stderr 打一行（去掉 URL 里的用户名密码）。`hostCompat` 仍是 `>=0.3.2 <0.4.0`。
-- **使用记录写明传输错误**：账号挂了失败策略时，没有拿到上游状态码的失败（传输错误）把错误原文写进使用记录的错误信息，不再只有 “upstream request failed”；URL 里的用户名密码（如代理地址）脱敏。客户端看到的信息不变。开发版本号改为 `0.3.3-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+目前没有。
 
-### 核心 0.3.2（开发中，讨论串 #27）：传输桥的 WebSocket 升级、原生 WS 运行时判断、轮中控制消息（无迁移，可滚动；插件协议 4、Host API 11 不变）
+## 2026-12-07
+
+### 核心 0.3.3 上 server 集群：从 0.3.2 升级，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
+
+- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.3/`（worktree `~/sup2api/release-0.3.3`，HEAD `918400798`），插件密钥 `sup2api-plugins-2026`。BUILD-OK 用时 131 秒，schema 前后都是 `b22857ce…`。清单 `8b2ca818e1ac7a1ddea7e2283a2c554d5dffb5952a4ffdaede10f00bef36c0f4`（release_id core-v0.3.3，strategy rolling，Host API 11，只打 linux/amd64；bundle `0a7b3c9b10167ffbee6e259ff1bcd74b7abea5ef262161fbff47d55283822e62`）。核心 `sub2api` `6933175417c710a362cf3ef06293f3321e82be13ee7d4d60c346256def01ba5a`，与 ec2pool 的 0.3.3 构建逐字节相同。`codex-0.6.1.s2plugin` `4917272eb331db3b32f45d7ca74e8f728103ec8073d3328516cb2f59214c8c88`；其余 10 个内置包与 0.3.2 bundle 逐个相同。连同 5 个商店包共 16 个包，离线生产模式校验全部通过。
+- **窗口**（北京时间）：04:18:05 import，预检 rolling-v1，blockers 为空，expected_revision 611。04:18:13.5 创建计划：sup2api-ccp 在 04:18:20–04:18:57 完成 yield → stop → start → admit → resume，sup2api-1 在 04:18:58–04:19:07 完成，04:19:08 completed。`127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测一次，全程 200，**中断 0 秒**。revision 611 → 613。04:19:19.9–04:19:26 内置升级把 codex 从 0.6.0 升到 0.6.1。没有迁移，按规则没有备份数据库。
+- **核验**：两节点核心 0.3.3，8 个启用插件 active（codex 0.6.1），restarts 0。日志 ERROR 0、panic 0。“失败策略”升级后和观察结束时导出的内容都与升级前逐字节一致。
+- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages` 非流式与流式（anthropic@0.6.0）、分组 19 `generateContent` 与 `streamGenerateContent`（gemini@0.6.0），经公网（落到 ccp）和本机 3130（落到 sup2api-1）各发一次，8 个请求都返回 200 并已计费。集群没有 codex 账号，所以没有做 codex 和 WS 冒烟。
+- **原生 WebSocket**：04:20:25 把 codex 插件的 `native_websocket` 打开。改前改后对比，只有这一项从 false 变成 true，现在保持 true。集群没有 codex 账号，这个开关目前不影响流量。
+- **流量**（04:19:08–04:41:58 观察）：46 次请求（含 8 次冒烟），成功率 100%。5xx、429、overloaded、401、499 都是 0，没有 billing pending 或 failed，也没有自动禁用。基线一小时里的失败都是客户端参数导致的 400 “Penalty is not enabled for this model”。
+- **回退**：没有迁移，数据库不用回退。
+  - 原生 WS 出问题：关掉 codex 插件的 `native_websocket`（管理台“原生 WebSocket”开关，或现场脚本 `codexws.py off`），会话回到 HTTP 桥。
+  - 核心回到 0.3.2：用 0.3.2 清单 `0929dd14a9b5941db0d14fd45752a8acd0e294d970a3f9aec469500ee2dd8ca6`，只读预检结果是 rolling-v1、blockers 为空，因为 codex 0.6.1 的 `hostCompat` 是 `>=0.3.2 <0.4.0`。执行前要重新预检，revision 会变。插件只升不降，回退后 codex 仍是 0.6.1；如果也要回到 0.6.0，要先手动降级（`POST /api/v1/plugins/codex/upgrade {"version":"0.6.0"}`，没有实测）。
+  - 回到 0.3.1：要先把 codex 降到 0.5.0，见下面 0.3.2 那节。
+- 现场文件在 server `~/rel033/`，副本在共享目录 `thread30/server-033/`，记录见 `thread30/deploy-server-0.3.3.md`。
+
+### 核心 0.3.3 上 ec2pool：socks5 代理下的原生 WebSocket 修好，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；primary-first；网关仍 0.1.141）
+
+- **构建**：ec2pool 本机 `stage/own-0.3.3/`（worktree `src033`，HEAD `918400798`），插件密钥 `sup2api-ec2pool-2026`。BUILD-OK 用时 218 秒，schema 不变（`b22857ce…`）。清单 `bf0b648145c966f8d2559cf536b02d36984412cd9766d1bce62a7950e9af244c`（release_id core-v0.3.3，strategy rolling，Host API 11；只有 amd64 bundle `03d7b35c1bb272d0f1359bb27f466ae247af94c1dfac371e1cd28e889bf1966f`）。核心 `sub2api` `6933175417c710a362cf3ef06293f3321e82be13ee7d4d60c346256def01ba5a`。`codex-0.6.1.s2plugin` `8e327e8fb49c9921e5d3be378e54ae447473c8c8a489a5f0ab4ef8568fd21677`，用本机密钥签名，只能在这台机器上用。`sub2api-codex-cli`（amd64）`16cca72a9e09556f0fb954f0fccfdcb6d89033fb0b649a250cfc7e6288b02646`，静态 TLS 检查通过。除 codex 外 10 个内置包与 0.3.2 逐个相同；16 个包离线生产模式校验全部通过。
+- **窗口**（北京时间）：03:41:02 先做 pg_dump（`/opt/sup2api-gw/backups/sup2api-pre-0.3.3-20261206T194102Z.dump`，123MB）。03:46:27 import，03:46:30 预检 primary-first-v1，blockers 为空，expected_revision 50。03:46:37.4 创建计划时在途请求为 0。`/readyz` 在 03:46:42.7 变成 503，03:46:46.7 恢复，**中断约 4.0 秒**（本机和公网结果一致）。03:46:53–03:46:57 codex 0.6.0 → 0.6.1。
+- **核验**：核心 0.3.3，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级后和观察结束时导出的内容都与升级前逐字节一致。
+- **冒烟**（临时 key 已删除）：`/v1/responses` 和 `/v1/chat/completions` 的非流式与流式都返回 200 并已计费（codex@0.6.1）。`/v1/messages` 返回 404 no_account，与以前相同。03:48:15 打开 `native_websocket`，改前改后只有这一项变化。之后做了 5 轮原生 WS 冒烟，账号都是 codex_device，都经 Decodo 的 socks5 代理：握手都是 101，9 个 turn 里 8 个拿到完整的 `response.completed`，protocol 和 upstream_protocol 都是 `openai.responses_ws`（原生，没有转换），已计费。另 1 个 turn 是上游返回 “Our servers are currently overloaded”（记为 502 upstream_error，不计费）。这不是传输错误，账号没有被冷却或禁用，错误原文已写进使用记录。**0.3.2 时 socks5 问候被拆段导致的 502 没有再出现。**
+- **流量**（03:48:15–04:12:24 观察）：这段时间没有真实客户端请求。唯一的调用方 key 1 最后一次请求在 03:07:43，早于这次发布，所以还没有真实客户端走原生 WS 的数据。账号状态没有变化，没有自动禁用。
+- **回退**：没有迁移，数据库不用回退；需要整库恢复时用上面的 pg_dump。
+  - 原生 WS 出问题：关掉 `native_websocket`（`/opt/sup2api-gw/rel033/codexws.py off` 或管理台开关），会话回到 HTTP 桥。0.3.2 期间已验证 HTTP 桥可用。
+  - 核心回到 0.3.2：codex 0.6.1 的 `hostCompat` 允许 0.3.2，理论上可以走 primary-first（这次没有做回退预检）。插件只升不降，回退后 codex 仍是 0.6.1。
+  - 回到 0.3.1：不可行。
+- 现场文件在 ec2pool `/opt/sup2api-gw/rel033/`，副本在共享目录 `thread30/ec2pool-033/`，记录见 `thread30/deploy-ec2pool-0.3.3.md`。
+
+本次发布包含的改动（讨论串 #30，PR #27）：
+
+- **codex 0.6.1：原生 WebSocket 经 socks5 代理不再 502**（讨论串 #30）：辅助进程 `sub2api-codex-cli` 建代理隧道时，SOCKS5 的问候、用户名密码、CONNECT 各自一次写出。以前问候被拆成两个 TCP 段，只读一次问候的代理（如 Decodo）直接断开，WS 请求报 `connect failed: IO error: early eof`，客户端收到 502 “upstream request failed”。HTTP 路径和对上游的 TLS、WS 指纹不变。辅助进程在上游 HTTP / WebSocket 连接失败时往 stderr 打一行（去掉 URL 里的用户名密码）。`hostCompat` 仍是 `>=0.3.2 <0.4.0`。
+- **使用记录写明传输错误**：账号挂了失败策略时，没有拿到上游状态码的失败（传输错误）把错误原文写进使用记录的错误信息，不再只有 “upstream request failed”；URL 里的用户名密码（如代理地址）脱敏。客户端看到的信息不变。
+
+### 核心 0.3.2 上 server 集群：从 0.3.1 升级，codex 0.6.0，之后关闭原生 WebSocket（`197b003ba`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
+
+- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.2/`，插件密钥 `sup2api-plugins-2026`，schema 前后都是 `b22857ce…`。清单 `0929dd14a9b5941db0d14fd45752a8acd0e294d970a3f9aec469500ee2dd8ca6`（release_id core-v0.3.2，strategy rolling，Host API 11，只打 linux/amd64；bundle `92a8a8e336dfda96df17a591e9e4e545c525c639541c7b36b8adb113ed7b2780`）。核心 `sub2api` `1ade0095d40cd94bde3fb645285f353641f82d80a50ab8c5ebad391280434a4c`，与 ec2pool 的 0.3.2 构建逐字节相同。`codex-0.6.0.s2plugin` `36170c4ab75aa012307de35ac1aea71d6b67d1d3dfe8ce7b2fefc937d0b1c857`。16 个包离线生产模式校验全部通过。另外准备了回退到 0.3.1 用的清单 `024c173f975946e088819824d6a3a14f69712f27b3f7ee9b0e98fec5d6787113`，它的 bundle 与线上 0.3.1 逐字节相同。
+- **窗口**（北京时间）：03:07:52 import，预检 rolling-v1，blockers 为空，expected_revision 609。03:08:01.6 创建计划：sup2api-ccp 在 03:08:11–03:08:45 完成，sup2api-1 在 03:08:47.8–03:08:56 完成，03:08:57.8 completed。`127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 全程 200，**中断 0 秒**。revision 609 → 611。03:09:08–03:09:21 codex 0.5.0 → 0.6.0。没有迁移，按规则没有备份数据库。协调者“暂停 server、等 WS 修复”的指令在计划完成之后才到（约 03:11），所以没能暂停；随后协调者认可了这次升级。
+- **核验**：两节点核心 0.3.2，8 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前后导出的内容逐字节一致。
+- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages`、分组 19 `generateContent` 与 `streamGenerateContent`，两节点各发一次，都返回 200 并已计费。集群没有 codex 账号，没有测 codex 和 WS。
+- **原生 WebSocket**：为与 ec2pool 一致，03:12:14 关闭了 codex 插件的 `native_websocket`。原来没有设置过，按默认值 true 生效；改前改后只有这一项变化。到 0.3.3 时又打开了（见上）。
+- **流量**（03:08:57–03:31:06 观察）：78 次请求（含 8 次冒烟）。26 次失败都是客户端参数导致的 400 “Penalty is not enabled for this model”，与基线是同一个问题；把它去掉后，升级前后成功率都是 100%。5xx、429、overloaded、401、499 都是 0，没有自动禁用。
+- **回退**：没有迁移，数据库不用回退。插件只升不降，codex 0.6.0 的 `hostCompat` 是 `>=0.3.2`，所以不能直接做回到 0.3.1 的反向计划。要先把 codex 切回 0.5.0（`POST /api/v1/plugins/codex/upgrade {"version":"0.5.0"}`，没有实测），再 import 回退清单 `024c173f…`，预检通过后执行。步骤见共享目录 `thread30/server/RUNBOOK-0.3.2.md` §6。
+- 现场文件在 server `~/rel032/`，副本在共享目录 `thread30/server/`，记录见 `thread30/deploy-server-0.3.2.md`。
+
+### 核心 0.3.2 上 ec2pool：codex 原生 Responses WebSocket、token_revoked 自动禁用、账号列表一个图标（`197b003ba`；无迁移；primary-first；网关仍 0.1.141；原生 WS 冒烟 502，已关掉开关）
+
+- **构建**：ec2pool 本机 `stage/own-0.3.2/`（worktree `src032`，HEAD `197b003ba`），插件密钥 `sup2api-ec2pool-2026`，整个构建用时 220 秒。Rust 桥只编 amd64，aws-lc-sys 用镜像自带的 C 工具链编译。清单 `3256b2af7d66997f4543bed7fcd4fd487e6a898cf3fc673148b4944c87910206`（release_id core-v0.3.2，strategy rolling，Host API 11；只有 amd64 bundle `19e3842565295d726a6af16a8f4c9b7ad8b5c61b737265c6a9b4ad872ecbeb76`）。核心 `sub2api` `1ade0095d40cd94bde3fb645285f353641f82d80a50ab8c5ebad391280434a4c`。`codex-0.6.0.s2plugin` `52ba1a2d401b55233c3ffe62b99e06364f4924f37ecb1db12df56eacecdfaff1`。`sub2api-codex-cli`（amd64）`1eee06ccc610c260455da8b757e2d3fe50bea6cf8338f711f9fa26bc87b52988`，静态 TLS 检查通过。除 codex 外 10 个内置包与 0.3.1 逐个相同。
+- **窗口**（北京时间）：02:47:24 先做 pg_dump（`/opt/sup2api-gw/backups/sup2api-pre-0.3.2-20261206T184724Z.dump`，122MB）。02:53:24 import，预检 primary-first-v1，blockers 为空，expected_revision 48。02:53:33.8 创建计划，`/readyz` 在 02:53:37.6 变成 503，02:53:41.8 恢复，**中断约 4.2 秒**。02:53:48–02:53:50 codex 0.5.0 → 0.6.0。这次是带真实流量（约 2400 次/小时）发布的：计划 stop 时有 **17 个在途流式请求被切断**，记为 499；插件从 0.5.0 换到 0.6.0 时，另有 **3 个流**以 200 加 `unexpected EOF` 中断。
+- **核验**：核心 0.3.2，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前后导出的内容逐字节一致。
+- **冒烟**（临时 key 已删除）：HTTP 的 `/v1/responses` 和 `/v1/chat/completions` 非流式与流式都返回 200 并已计费（codex@0.6.0）。**原生 WS 冒烟失败**：握手 101 后收到 502 “upstream request failed”，使用记录的 protocol 和 upstream_protocol 都是 `openai.responses_ws`，失败来源是 transport，账号没有被冷却或禁用。02:55:29 关掉 `native_websocket`，HTTP 复测正常。03:00 补测了经 HTTP 桥的 WS：101 后拿到完整的 `response.completed`，转换路径 `openai.responses_ws → openai.responses`，已计费。
+- **WS 502 根因**（共享目录 `thread30/ws-502-diagnosis.md`）：`sub2api-codex-cli` 拨 WS 时，SOCKS5 问候被拆成两个 TCP 段发出（`[05 02]` 和 `[00 02]`）。Decodo 代理只读一次问候，收到不完整的问候就断开连接。ec2pool 的 61 个 active 账号全部走这类 socks5 代理。HTTP 路径的问候一次写完，所以不受影响。0.3.3 已修复。
+- **流量**（02:53:42–03:19:19 观察，排除冒烟）：646 次请求，成功率 99.38%；关掉 WS 之后 534 次，成功率 99.81%。失败就是切换窗口里那 3 个流加 1 个 499。5xx、429、overloaded、401 都是 0，没有自动禁用。另有 5 次上游 overloaded，都由换号重试成功。
+- **回退**：没有迁移，数据库不用回退；需要整库恢复时用上面的 pg_dump。
+  - WS 问题：关掉 `native_websocket`，会话回到 HTTP 桥（当时已关）。
+  - 核心回到 0.3.1：不能走 primary-first。只读预检被 `plugin codex@0.6.0 is incompatible with core 0.3.1` 拦下，因为插件只升不降。真要回退，只能停机重新部署并手动把 codex 降回 0.5.0，没有现成流程，不建议；修复版本往前走（后来就是 0.3.3）。
+- 现场文件在 ec2pool `/opt/sup2api-gw/rel032/`，副本在共享目录 `thread30/ec2pool/`，记录见 `thread30/deploy-ec2pool-0.3.2.md`。
+
+本次发布包含的改动（讨论串 #27 PR #24、#28 PR #26、#29 PR #25；插件协议 4、Host API 11 不变）：
 
 - **传输桥 `GET /ws`**（CONTRACTS §157）：经随包辅助进程出站的插件（codex）可以由辅助进程拨出上游 WebSocket，握手和帧层由辅助进程按官方客户端实现；`UpstreamTransport` 新增能力位 `websocket`，SDK `clibridge.Config.WithWebSocket()`；插件设置里的开关经 `Configure` 生效（`ConfigureResponse.upstream_websocket`，SDK `Bridge.SetWebSocket`），切换只影响新会话。
 - **原生 WS 按运行时判断**：声明了 `platform.websocket.v1` 的插件，只有传输桥此刻支持 `/ws` 才算原生；辅助进程不支持、插件开关关掉或重启期间，自动回到 HTTP 桥（只服务勾选了转换的账号）。
@@ -28,8 +84,8 @@
 - **codex 账号检查**：辅助进程在新建上游 WebSocket 或发 Responses POST 前，按账号＋出口每 30–60 分钟（随机）发一次官方的 `GET /backend-api/wham/accounts/check`，失败不影响请求（CONTRACTS §157.10）。
 - **codex HTTP 连接**：每个 Responses POST 和账号检查都用新连接（官方每次请求新建客户端）；读到终止事件就结束并丢弃连接（官方不读剩余字节，也不发 TLS close_notify）。
 - **指纹比对**：官方交互 TUI 全场景黄金样本（共享目录 thread27/golden-0.174.0/codex-tui），`fpcapture` 的 `capture.sh MODE=tui`、`candidate-all.sh` 全场景回放比对；`compare -socks-http-proxy` 忽略 socks 代理这一跳的已知差异（上游看不到）。
-- **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。
-- 开发版本号改为 `0.3.2-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+- **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。server 集群与 ec2pool 的“失败策略”里 `login-invalid` 已含这两个关键词（发布前后导出逐字节一致）。
+- 控制台账号列表：名称下方每个账号只显示一个图标（插件图标，插件没有图标时用平台图标），去掉协议转换的“转”角标、转换平台的第二个图标、“部分 n/m”标记和失效协议提示。
 
 ## 2026-12-06
 
