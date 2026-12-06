@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
@@ -357,5 +358,40 @@ func TestHTTPBridgeSendsSortedHeaders(t *testing.T) {
 	want := [][2]string{{"authorization", "Bearer x"}, {"content-encoding", "zstd"}, {"content-type", "application/json"}, {"version", "0.173.0"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("headers = %v, want %v", got, want)
+	}
+}
+
+// routerPlatform is a platform client answering UpstreamWebSocket from the
+// router, as grpcruntime's adapter does.
+type routerPlatform struct {
+	core.PlatformPlugin
+	r   *Router
+	key string
+}
+
+func (p routerPlatform) UpstreamWebSocket() bool { return p.r.UpstreamWebSocket(p.key) }
+
+// The plugin's "native WebSocket" setting switched on, off and on again
+// through Configure (the handle's SetWebSocket) changes ServesNatively at
+// once (CONTRACTS §157.1, §157.5).
+func TestWebSocketSettingSwitchesServesNatively(t *testing.T) {
+	r := NewRouter(false)
+	t.Cleanup(func() { _ = r.Close() })
+	h, err := r.RegisterUpstreamTransport("codex", &pluginv1.UpstreamTransport{Network: "tcp", Address: "127.0.0.1:1", Token: "t", Websocket: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "codex", Manifest: &manifest.Manifest{
+		Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}, Client: routerPlatform{r: r, key: "codex"}}
+	ep := manifest.Endpoint{Kind: manifest.EndpointKindWebSocket}
+	for i, on := range []bool{true, false, true} {
+		h.SetWebSocket(on)
+		if got := core.ServesNatively(b, ep); got != on {
+			t.Fatalf("step %d: ServesNatively = %v, want %v", i, got, on)
+		}
+	}
+	h.Unregister()
+	if !core.ServesNatively(b, ep) {
+		t.Fatal("no bridge left: the core dials directly")
 	}
 }

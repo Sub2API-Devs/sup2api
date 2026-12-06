@@ -55,13 +55,29 @@ func (r *Router) SetRequired(pluginKey string, required bool) {
 }
 
 // RegisterUpstreamTransport implements core.UpstreamTransportRegistry.
-func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (func(), error) {
+func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (core.UpstreamTransportHandle, error) {
 	ep, err := r.Register(pluginKey, ut)
 	if err != nil {
 		return nil, err
 	}
-	return func() { r.Unregister(pluginKey, ep) }, nil
+	return transportHandle{r: r, key: pluginKey, ep: ep}, nil
 }
+
+// transportHandle is one endpoint as its plugin process holds it; a nil ep
+// (the router was closed) does nothing.
+type transportHandle struct {
+	r   *Router
+	key string
+	ep  *Endpoint
+}
+
+func (h transportHandle) SetWebSocket(on bool) {
+	if h.ep != nil {
+		h.ep.websocket.Store(on)
+	}
+}
+
+func (h transportHandle) Unregister() { h.r.Unregister(h.key, h.ep) }
 
 // Register appends a transport endpoint for pluginKey without closing any
 // earlier still-serving endpoint of another instance generation. The newest
@@ -138,7 +154,7 @@ func (r *Router) UpstreamWebSocket(pluginKey string) bool {
 		return true
 	}
 	ep := r.currentEndpoint(pluginKey)
-	return ep != nil && ep.websocket
+	return ep != nil && ep.websocket.Load()
 }
 
 // WrapEgress implements core.PluginEgress.

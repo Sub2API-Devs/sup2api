@@ -74,24 +74,29 @@ type Instance struct {
 
 // proc is one OS process of an instance; replaced on restart.
 type proc struct {
-	client            *plugin.Client
-	conn              *grpc.ClientConn
-	broker            *plugin.GRPCBroker
-	plugin            pluginv1.PluginServiceClient
-	platform          pluginv1.PlatformServiceClient
-	hook              pluginv1.HookServiceClient
-	app               pluginv1.AppServiceClient
-	observer          pluginv1.ObservationServiceClient
-	http              pluginv1.HTTPServiceClient
-	sched             pluginv1.SchedulerServiceClient
-	migration         pluginv1.MigrationServiceClient
-	notifier          pluginv1.NotificationServiceClient
-	payment           pluginv1.PaymentGatewayServiceClient
-	converter         pluginv1.ConverterServiceClient
-	pid               int
-	runDir            string // private run directory (sockets, TMPDIR); removed with the process
-	stopWatch         func()
-	stopTransport     func()
+	client        *plugin.Client
+	conn          *grpc.ClientConn
+	broker        *plugin.GRPCBroker
+	plugin        pluginv1.PluginServiceClient
+	platform      pluginv1.PlatformServiceClient
+	hook          pluginv1.HookServiceClient
+	app           pluginv1.AppServiceClient
+	observer      pluginv1.ObservationServiceClient
+	http          pluginv1.HTTPServiceClient
+	sched         pluginv1.SchedulerServiceClient
+	migration     pluginv1.MigrationServiceClient
+	notifier      pluginv1.NotificationServiceClient
+	payment       pluginv1.PaymentGatewayServiceClient
+	converter     pluginv1.ConverterServiceClient
+	pid           int
+	runDir        string // private run directory (sockets, TMPDIR); removed with the process
+	stopWatch     func()
+	stopTransport func()
+	// transport is the bridge registered at InitHost, nil without one;
+	// transportWS its websocket bit as InitHost reported it, which a
+	// Configure leaving upstream_websocket unset goes back to.
+	transport         core.UpstreamTransportHandle
+	transportWS       bool
 	stopTransportOnce sync.Once
 	limits            specLimits               // resource limits the process was started with
 	failures          int                      // consecutive health failures
@@ -569,11 +574,12 @@ func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTrans
 	if i.rt.o.UpstreamTransports == nil {
 		return nil
 	}
-	stopFn, err := i.rt.o.UpstreamTransports.RegisterUpstreamTransport(i.pkg.Key, ut)
+	h, err := i.rt.o.UpstreamTransports.RegisterUpstreamTransport(i.pkg.Key, ut)
 	if err != nil {
 		return fmt.Errorf("InitHost: register upstream_transport: %w", err)
 	}
-	p.stopTransport = stopFn
+	p.transport, p.transportWS = h, ut.GetWebsocket()
+	p.stopTransport = h.Unregister
 	return nil
 }
 
@@ -642,8 +648,24 @@ func (i *Instance) configure(ctx context.Context, p *proc, st *settings) error {
 	if errs := resp.GetErrors(); len(errs) > 0 {
 		return fmt.Errorf("Configure rejected: %s: %s", errs[0].GetField(), errs[0].GetMessage())
 	}
+	p.applyUpstreamWebSocket(resp)
 	p.configured.Store(st)
 	return nil
+}
+
+// applyUpstreamWebSocket refreshes the websocket bit of the process's
+// transport bridge from an accepted Configure: upstream_websocket when set,
+// else what InitHost reported (CONTRACTS §157.1). core.ServesNatively reads
+// it from the next judgement on.
+func (p *proc) applyUpstreamWebSocket(resp *pluginv1.ConfigureResponse) {
+	if p.transport == nil {
+		return
+	}
+	on := p.transportWS
+	if resp.UpstreamWebsocket != nil {
+		on = resp.GetUpstreamWebsocket()
+	}
+	p.transport.SetWebSocket(on)
 }
 
 func (i *Instance) egressPolicy() core.EgressPolicy {

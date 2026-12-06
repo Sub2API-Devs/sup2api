@@ -1514,3 +1514,32 @@ func TestWebSocketNativeOnlyWhileTheBridgeCanDial(t *testing.T) {
 		t.Fatalf("native turn once the bridge serves websocket: %+v", r)
 	}
 }
+
+// Switching native WebSocket off leaves a session already on an upstream
+// connection alone; only new sessions are routed by the new judgement
+// (CONTRACTS §157.5).
+func TestWebSocketSwitchOffSparesOpenSessions(t *testing.T) {
+	e := newWSEnv(t)
+	gated := &gatedWSPlatform{wsPlatform: e.wsPlat}
+	gated.can.Store(true)
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Client = gated
+	c := e.mustDial()
+	c.send(create(wsModel, "first"))
+	c.until("response.completed")
+	e.record()
+	gated.can.Store(false)
+	c.send(create(wsModel, "second"))
+	c.until("response.completed")
+	if r := e.record(); !r.Success {
+		t.Fatalf("turn of an open session after the switch: %+v", r)
+	}
+	c2 := e.mustDial()
+	c2.send(create(wsModel, "new"))
+	if ev := c2.until("error"); ev[0].Get("status").Int() != 404 {
+		t.Fatalf("a new session after the switch: %v", ev)
+	}
+	e.record()
+	if keys, _ := e.wsUp.snapshot(); len(keys) != 1 {
+		t.Fatalf("upstream connections: %v", keys)
+	}
+}
