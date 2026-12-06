@@ -286,7 +286,15 @@ impl ConnState {
             continuation = true;
         }
 
-        let turn_key = turn_key(&original, text.as_bytes());
+        // An incremental request whose new input has no user message is a
+        // tool follow-up of the turn it continues (as the official client
+        // sends it): its turn key would be one the plugin made up for a
+        // client without turn ids, which must not start a new turn.
+        let turn_key = if continuation && scan_responses_turn(text.as_bytes()).is_none() {
+            None
+        } else {
+            turn_key(&original, text.as_bytes())
+        };
         let prewarm = original.get("generate") == Some(&Value::Bool(false));
 
         let mut body = original;
@@ -891,6 +899,25 @@ mod tests {
         let mut hs = state(None, Some("from-101"));
         let v = sent(hs.prepare_outbound(&create("t9", "")));
         assert_eq!(v["client_metadata"][TURN_STATE_KEY], "from-101");
+    }
+
+    #[test]
+    fn tool_follow_up_keeps_turn_state_despite_a_new_turn_id() {
+        let mut st = state(None, Some("ts-101"));
+        let first = sent(st.prepare_outbound(&create("t1", "")));
+        assert_eq!(first["client_metadata"][TURN_STATE_KEY], "ts-101");
+        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
+
+        // A client without turn ids: the core made up another turn id for
+        // the tool output that continues resp_1.
+        let follow_up = r#"{"type":"response.create","model":"gpt-6","stream":true,"previous_response_id":"resp_1","input":[{"type":"function_call_output","call_id":"c1","output":"ok"}],"client_metadata":{"turn_id":"t-other"}}"#;
+        let v = sent(st.prepare_outbound(follow_up));
+        assert_eq!(v["client_metadata"][TURN_STATE_KEY], "ts-101");
+
+        // A continuation that brings a user message is the next user turn.
+        let next = create("t-next", r#""previous_response_id":"resp_1","#);
+        let v = sent(st.prepare_outbound(&next));
+        assert!(v["client_metadata"].get(TURN_STATE_KEY).is_none());
     }
 
     #[test]
