@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"time"
 
@@ -228,6 +229,20 @@ type UpstreamTransportHandle interface {
 	SetWebSocket(on bool)
 	Unregister()
 }
+
+// ErrUpstreamTransportLocal is wrapped by the failures of a transport bridge
+// that never reached the upstream and are not the account's: the helper's
+// local capacity is full (its X-Sub2api-Bridge-Error starts with
+// BridgeLocalCapacityPrefix) or the bridge does not serve WebSocket
+// upgrades at this moment (CONTRACTS §157.2, §157.5). The gateway fails such
+// an attempt over to another account without classifying it: no cooldown,
+// no failure-policy account rule, left out of the account's health.
+var ErrUpstreamTransportLocal = errors.New("upstream transport: local failure")
+
+// BridgeLocalCapacityPrefix starts the X-Sub2api-Bridge-Error of a helper
+// refusing an upstream connection because its own connection limits (per
+// account, or in all) are reached (CONTRACTS §157.2).
+const BridgeLocalCapacityPrefix = "local capacity: "
 
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.
