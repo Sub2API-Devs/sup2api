@@ -91,7 +91,7 @@ func (rt *RoundTripper) roundTripWebSocket(req *http.Request) (*http.Response, e
 		bErr := errors.New(errText)
 		if strings.HasPrefix(errText, core.BridgeLocalCapacityPrefix) {
 			// The helper's own connection limits, not the upstream nor the
-			// account: nothing was sent (CONTRACTS §157.2).
+			// account: nothing was sent (CONTRACTS §157.9).
 			return fail(fmt.Errorf("%w: %s", core.ErrUpstreamTransportLocal, errText))
 		}
 		if !isPreWriteBridgeError(errText) {
