@@ -339,8 +339,45 @@ func TestFailurePolicyWaitAndUnsafeTransport(t *testing.T) {
 		e.setFailurePolicy(p)
 		require.Equal(t, 502, e.messages(body(testModel, false)).status)
 		require.Equal(t, int32(1), calls.Load())
-		require.Contains(t, e.record().FailurePolicy, "outcome_uncertain")
+		rec := e.record()
+		require.Contains(t, rec.FailurePolicy, "outcome_uncertain")
+		// The record keeps the transport error, not only the client's message.
+		require.NotEmpty(t, rec.ErrorMessage)
+		require.NotEqual(t, "upstream request failed", rec.ErrorMessage)
 	})
+}
+
+func TestFailurePolicyRecordsRedactedTransportError(t *testing.T) {
+	e := newEnv(t)
+	p := testFailurePolicy()
+	w := httptest.NewRecorder()
+	gc, _ := gin.CreateTestContext(w)
+	gc.Request = httptest.NewRequest("POST", "/", nil)
+	c := &call{g: e.gw, c: gc, failurePolicy: &p, rec: &core.UsageRecord{}}
+	transport := "connect failed: IO error: early eof (proxy socks5h://user:s3cret@proxy.example:7000, again socks5://u2:p@ss@h:1)"
+	res := c.classifyFailure(t.Context(), 1, 0, nil, nil, transport, false)
+	require.Equal(t, "upstream request failed", res.err.Message, "the client still sees the generic message")
+	require.Equal(t, "connect failed: IO error: early eof (proxy socks5h://***@proxy.example:7000, again socks5://***@h:1)", c.rec.ErrorMessage)
+
+	c.rec = &core.UsageRecord{}
+	c.classifyFailure(t.Context(), 1, 0, nil, nil, "", false)
+	require.Equal(t, "upstream request failed", c.rec.ErrorMessage)
+
+	c.rec = &core.UsageRecord{}
+	c.classifyFailure(t.Context(), 1, 503, nil, []byte("busy"), "", false)
+	require.Empty(t, c.rec.ErrorMessage, "HTTP failures keep their own recording path")
+}
+
+func TestRedactURLUserinfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "",
+		"dial tcp 1.2.3.4:1080: connection reset": "dial tcp 1.2.3.4:1080: connection reset",
+		"proxy http://a:b@h:3128 refused":         "proxy http://***@h:3128 refused",
+		"Post \"https://chatgpt.com/x\": EOF":     "Post \"https://chatgpt.com/x\": EOF",
+		"mail user@example.com":                   "mail user@example.com",
+	} {
+		require.Equal(t, want, redactURLUserinfo(in), in)
+	}
 }
 
 func TestFailurePolicyCommittedAndHardReturn(t *testing.T) {
