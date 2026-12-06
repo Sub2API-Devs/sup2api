@@ -625,10 +625,10 @@ async fn proxy_http_inner(
 ) -> Result<Response<BoxBody>, (StatusCode, String)> {
     let mut spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
-    if spec.method.trim().eq_ignore_ascii_case("POST")
+    let is_codex_post = spec.method.trim().eq_ignore_ascii_case("POST")
         && url::Url::parse(&spec.url)
-            .is_ok_and(|u| crate::turn_state::is_codex_responses_endpoint(&u))
-    {
+            .is_ok_and(|u| crate::turn_state::is_codex_responses_endpoint(&u));
+    if is_codex_post {
         state
             .accounts_check
             .before_upstream(&state.pool, &spec, wham_ua.as_deref())
@@ -645,7 +645,11 @@ async fn proxy_http_inner(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
 
-    let mut observer = StreamObserverGuard(state.pool.maybe_stream_observer(&spec, &upstream_resp));
+    let observer = StreamObserverGuard(state.pool.maybe_stream_observer(&spec, &upstream_resp));
+    // codex-rs stops reading a Responses stream at its terminal event and
+    // drops it (codex-api sse/responses.rs `process_sse`), so the connection
+    // ends without reading the rest and without a TLS close_notify.
+    let scanner = (spec.from_bridge && is_codex_post).then(SseTerminal::default);
 
     let meta = HttpResponseMeta {
         status: upstream_resp.status().as_u16(),
@@ -654,13 +658,38 @@ async fn proxy_http_inner(
     };
     let meta_hv = encode_resp_meta(&meta).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let stream = upstream_resp.bytes_stream().map(move |item| match item {
-        Ok(chunk) => {
-            observer.observe(&chunk);
-            Ok(Frame::data(chunk))
-        }
-        Err(err) => Err(std::io::Error::other(err)),
-    });
+    let stream = futures_util::stream::unfold(
+        (
+            Box::pin(upstream_resp.bytes_stream()),
+            observer,
+            scanner,
+            false,
+        ),
+        |(mut upstream, mut observer, mut scanner, done)| async move {
+            if done {
+                return None;
+            }
+            match upstream.next().await {
+                None => None,
+                Some(Err(err)) => Some((
+                    Err(std::io::Error::other(err)),
+                    (upstream, observer, scanner, true),
+                )),
+                Some(Ok(chunk)) => {
+                    let end = scanner.as_mut().and_then(|s| s.feed(&chunk));
+                    let chunk = match end {
+                        Some(n) => chunk.slice(..n),
+                        None => chunk,
+                    };
+                    observer.observe(&chunk);
+                    Some((
+                        Ok(Frame::data(chunk)),
+                        (upstream, observer, scanner, end.is_some()),
+                    ))
+                }
+            }
+        },
+    );
 
     let mut resp = Response::new(BodyExt::boxed(StreamBody::new(stream)));
     *resp.status_mut() = StatusCode::OK;
@@ -668,11 +697,107 @@ async fn proxy_http_inner(
     Ok(resp)
 }
 
+/// Finds the end of a Responses SSE stream's terminal event
+/// (`response.completed`, `response.incomplete` or `response.failed`): the
+/// events codex-rs stops reading at.
+#[derive(Default)]
+pub(crate) struct SseTerminal {
+    pending: Vec<u8>,
+    off: bool,
+}
+
+/// Events larger than this are not scanned (the stream is then read to its end).
+const MAX_SSE_EVENT: usize = 32 << 20;
+
+impl SseTerminal {
+    /// Feeds one chunk; returns how many of its bytes run through the end of
+    /// the terminal event, once that event is complete.
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Option<usize> {
+        if self.off {
+            return None;
+        }
+        let base = self.pending.len();
+        self.pending.extend_from_slice(chunk);
+        let mut start = 0;
+        loop {
+            let rest = &self.pending[start..];
+            let Some((pos, sep)) = find_event_end(rest) else {
+                break;
+            };
+            let event = &rest[..pos];
+            let end = start + pos + sep;
+            if is_terminal_event(event) {
+                self.pending.clear();
+                self.off = true;
+                return Some(end - base);
+            }
+            start = end;
+        }
+        self.pending.drain(..start);
+        if self.pending.len() > MAX_SSE_EVENT {
+            self.pending = Vec::new();
+            self.off = true;
+        }
+        None
+    }
+}
+
+fn find_event_end(b: &[u8]) -> Option<(usize, usize)> {
+    let lf = b.windows(2).position(|w| w == b"\n\n");
+    let crlf = b.windows(4).position(|w| w == b"\r\n\r\n");
+    match (lf, crlf) {
+        (Some(a), Some(c)) if c < a => Some((c, 4)),
+        (Some(a), _) => Some((a, 2)),
+        (None, Some(c)) => Some((c, 4)),
+        (None, None) => None,
+    }
+}
+
+fn is_terminal_event(event: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(event);
+    let mut data = String::new();
+    for line in text.lines() {
+        if let Some(d) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(d.strip_prefix(' ').unwrap_or(d));
+        }
+    }
+    let kind = serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+    matches!(
+        kind.as_deref(),
+        Some("response.completed" | "response.incomplete" | "response.failed")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     use super::*;
+
+    #[test]
+    fn sse_terminal_ends_after_the_terminal_event() {
+        let mut t = SseTerminal::default();
+        let a = b"event: response.created\ndata: {\"type\":\"response.created\"}\n\nevent: response.completed\ndata: {\"type\":";
+        assert_eq!(t.feed(a), None);
+        let b = b"\"response.completed\",\"response\":{}}\n\ntrailing";
+        assert_eq!(t.feed(b), Some(b.len() - "trailing".len()));
+        assert_eq!(t.feed(b"more"), None);
+
+        let mut t = SseTerminal::default();
+        let c = b"data: {\"type\":\"response.failed\"}\r\n\r\n";
+        assert_eq!(t.feed(c), Some(c.len()));
+
+        let mut t = SseTerminal::default();
+        assert_eq!(
+            t.feed(b"data: {\"type\":\"response.output_text.delta\"}\n\n"),
+            None
+        );
+    }
 
     fn vec_args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()

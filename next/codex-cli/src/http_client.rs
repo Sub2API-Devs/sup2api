@@ -634,7 +634,14 @@ impl CodexHttpPool {
 
         let custom_ca = cached_custom_ca();
         let tls = Self::select_tls_backend(!custom_ca.is_empty());
-        let cache_client = !spec.ephemeral;
+        // codex-rs builds a new reqwest client for every Responses request
+        // (model-provider request_setup.rs `http_transport`, per attempt) and
+        // for the accounts check: a new connection each time, never a pooled
+        // one. Other requests keep the cached client.
+        let fresh_connection = is_codex_post
+            || (spec.from_bridge
+                && parsed_url.path() == crate::accounts_check::ACCOUNTS_CHECK_PATH);
+        let cache_client = !spec.ephemeral && !fresh_connection;
         let client = self.get_or_build_client(
             PoolKey {
                 scope: scope.clone(),
