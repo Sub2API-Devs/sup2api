@@ -20,16 +20,27 @@ const (
 	ResponsesWebSocketBeta = "responses_websockets=2026-02-06" // openai-beta of the websocket handshake
 )
 
+// The paths of openai.images below the API's /v1, as the built-in
+// generations and edits endpoints have them.
+var (
+	imagesGenerationsPath = imagesPath(platforms.EndpointImagesGenerations)
+	imagesEditsPath       = imagesPath(platforms.EndpointImagesEdits)
+)
+
+func imagesPath(id string) string {
+	e, _ := platforms.Endpoint(manifest.PlatformOpenAI, id)
+	return strings.TrimPrefix(e.Path, "/v1")
+}
+
 // ImagesPath is the path of openai.images on the endpoint id below the
 // API's /v1, as the built-in endpoint has it: /images/edits on
 // platforms.EndpointImagesEdits, /images/generations on any other id (the
 // generations endpoint, or "" from a core that names none).
 func ImagesPath(endpoint string) string {
-	e, ok := platforms.Endpoint(manifest.PlatformOpenAI, endpoint)
-	if !ok || e.Protocol != ProtocolImages {
-		e, _ = platforms.Endpoint(manifest.PlatformOpenAI, platforms.EndpointImagesGenerations)
+	if endpoint == platforms.EndpointImagesEdits {
+		return imagesEditsPath
 	}
-	return strings.TrimPrefix(e.Path, "/v1")
+	return imagesGenerationsPath
 }
 
 // APIKey is an OpenAI API key account type: Bearer key on

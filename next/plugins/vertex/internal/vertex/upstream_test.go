@@ -159,7 +159,17 @@ func executeCases() []executeCase {
 			regionalBetaBase + model + ":generateContent", model, tokenAuth},
 		executeCase{"v1beta stream endpoint", executeRequest(apiKeyAccount(fullTarget), "stream_generate_content", model),
 			regionalBetaBase + model + ":streamGenerateContent?alt=sse", model, keyAuth},
+		// A converted request goes to v1 on the same endpoint: the version
+		// follows the client's protocol, not the upstream one.
+		executeCase{"converted on a v1beta stream endpoint", fromClient(executeRequest(apiKeyAccount(fullTarget), "stream_generate_content", model), "openai.chat"),
+			regionalBase + model + ":streamGenerateContent?alt=sse", model, keyAuth},
 	)
+}
+
+// fromClient is in as a request that a client sent on protocol, converted.
+func fromClient(in *pluginv1.ExecuteRequest, protocol string) *pluginv1.ExecuteRequest {
+	in.Meta.ClientProtocol = protocol
+	return in
 }
 
 // Only a Gemini client's request on a v1beta endpoint goes to v1beta1; a

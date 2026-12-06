@@ -10,7 +10,7 @@ import { protocolColumns, type ProtocolColumn } from './protocolBinding'
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 enableAutoUnmount(afterEach)
 
-const render = (column: ProtocolColumn, on = false, disabled = false, passthrough = false) => mount(FlowEntry, { props: { column, on, disabled, passthrough }, global: { plugins: [i18n] } })
+const render = (column: ProtocolColumn, on = false, disabled = false, passthrough = false) => mount(FlowEntry, { props: { column, on, disabled, passthrough }, global: { plugins: [i18n] }, attachTo: document.body })
 const codexCols = protocolColumns(codex)
 
 describe('an entry of the protocol flow', () => {
@@ -46,10 +46,18 @@ describe('an entry of the protocol flow', () => {
     expect(w.getComponent(STooltip).props('content')).toBeUndefined()
   })
 
-  it('says how many endpoints a protocol of several opens, listing them as a tooltip', () => {
-    const badge = render(protocolColumns(images).own[0], true, false, true).get('[data-testid="protocol-endpoints"]')
+  it('says how many endpoints a protocol of several opens on a focusable badge, listing them as its tooltip and name', async () => {
+    const list = '2 个端点\nPOST /openai.images\nPOST /openai.images/edits'
+    const w = render(protocolColumns(images).own[0], true, false, true)
+    const badge = w.get<HTMLElement>('[data-testid="protocol-endpoints"]')
     expect(badge.text()).toBe('2 个端点')
-    expect(badge.attributes('title')).toBe('POST /openai.images\nPOST /openai.images/edits')
+    expect(badge.attributes()).toMatchObject({ tabindex: '0', 'aria-label': list })
+    expect(badge.attributes('title')).toBeUndefined()
+    badge.element.focus()
+    await w.vm.$nextTick()
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(list)
+    const lossy = { ...protocolColumns(images).own[0], conversion: { ...codexCols.cross[0].conversion!, lossy_hints: ['no mask'] } }
+    expect(render(lossy).getComponent(STooltip).props('content')).toBe(`no mask\n\n${list}`)
     expect(render(codexCols.own[0], true, false, true).find('[data-testid="protocol-endpoints"]').exists()).toBe(false)
   })
 
