@@ -1,0 +1,3 @@
+event: error
+data: {"error":{"code":"moderation_blocked","message":"the model finished without an image (finish reason IMAGE_SAFETY)","type":"invalid_request_error"},"type":"error"}
+

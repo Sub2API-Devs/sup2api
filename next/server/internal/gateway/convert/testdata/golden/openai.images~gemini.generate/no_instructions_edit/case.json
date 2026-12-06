@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "the prompt alone: no imageConfig, the image modality only"
+}

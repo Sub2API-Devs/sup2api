@@ -45,7 +45,7 @@ func TestAccountBoundHeaders(t *testing.T) {
 			if tc.platform == "mine" {
 				p = own
 			}
-			v.accountBoundHeaders("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, PassHeaders: tc.pass, AccountBoundHeaders: tc.bound}, p)
+			v.accountBoundHeaders("platforms[0]", manifest.AccountPlatform{Platform: tc.platform, Answer: manifest.AnswerPassthrough, PassHeaders: tc.pass, AccountBoundHeaders: tc.bound}, p)
 			if (tc.code == "" && len(v.errs) != 0) || (tc.code != "" && (len(v.errs) != 1 || v.errs[0].Code != tc.code)) {
 				t.Fatalf("errors = %+v, want %q", v.errs, tc.code)
 			}
@@ -57,7 +57,7 @@ func TestAccountBoundHeaders(t *testing.T) {
 // entry, and OthersFromManifests carries another plugin's passHeaders to it.
 func TestAccountPlatformChecksAccountBoundHeaders(t *testing.T) {
 	v := validator{}
-	v.accountPlatform("accountTypes[0].platforms[0]", manifest.AccountPlatform{Platform: "openai", AccountBoundHeaders: []string{"x-nope"}}, map[string]bool{}, nil)
+	v.accountPlatform("accountTypes[0].platforms[0]", manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, AccountBoundHeaders: []string{"x-nope"}}, map[string]bool{}, nil)
 	if len(v.errs) != 1 || v.errs[0].Field != "accountTypes[0].platforms[0].accountBoundHeaders[0]" || v.errs[0].Code != "not_passed" {
 		t.Fatalf("errors = %+v", v.errs)
 	}

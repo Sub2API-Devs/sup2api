@@ -1,0 +1,19 @@
+{
+  "irVersion": "1.0",
+  "model": "talk-1",
+  "clientModel": "talk-1",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "text": {
+            "text": "hi"
+          }
+        }
+      ]
+    }
+  ],
+  "lastIsTurn": true,
+  "srcProtocol": "talk.say"
+}

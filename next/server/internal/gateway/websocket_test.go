@@ -20,7 +20,6 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
@@ -98,7 +97,27 @@ func (u *wsUpstream) handle(w http.ResponseWriter, r *http.Request) {
 		u.mu.Unlock()
 		model := gjson.GetBytes(data, "model").String()
 		id := fmt.Sprintf("resp_%d", n)
+		if typ := gjson.GetBytes(data, "type").String(); typ != "response.create" { // a control message between turns
+			send(map[string]any{"type": typ + ".failed"})
+			continue
+		}
 		switch gjson.GetBytes(data, "input").String() {
+		case "interruptible": // waits for a control message, answers it and ends the turn
+			send(map[string]any{"type": "response.created", "response": map[string]any{"id": id, "model": model}})
+			_, ctl, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			u.mu.Lock()
+			u.messages = append(u.messages, string(ctl))
+			u.mu.Unlock()
+			send(map[string]any{"type": gjson.GetBytes(ctl, "type").String() + ".accepted"})
+			send(map[string]any{"type": "response.incomplete", "response": map[string]any{"id": id, "model": model, "status": "incomplete",
+				"usage": map[string]any{"input_tokens": wsInput, "output_tokens": 1}}})
+			continue
+		case "unauthorized":
+			send(map[string]any{"type": "error", "status": 401, "error": map[string]any{"type": "invalid_request_error", "code": "token_expired", "message": "expired"}})
+			continue
 		case "drop":
 			return
 		case "rate-limit":
@@ -206,7 +225,7 @@ func newWSEnv(t *testing.T, caps ...string) *wsEnv {
 	e := &wsEnv{env: newEnv(t)}
 	e.wsUp = newWSUpstream(t)
 	m := &manifest.Manifest{Key: "openai", Version: "0.3.0", ExternalServices: []string{testUpstreamHost}, AccountTypes: []manifest.AccountType{{ID: "apikey",
-		Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformOpenAI}}}}}
+		Platforms: []manifest.AccountPlatform{{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough}}}}}
 	for _, c := range caps {
 		m.Capabilities = append(m.Capabilities, manifest.Capability{ID: c})
 	}
@@ -760,16 +779,16 @@ func TestWebSocketPluginRewritesEveryTurn(t *testing.T) {
 	}
 }
 
-// A later turn whose Execute fails, or whose relay is refused (a response
-// stream format on a WebSocket turn), fails on its own with an error event;
+// A later turn whose Execute fails, or whose relay is refused (a header
+// that is the transport's), fails on its own with an error event;
 // the connection serves the next turn, and only the turns that ran are
 // billed.
 func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	e := newWSEnv(t)
 	e.wsPlat.amend = func(_ int, in *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) error {
 		switch gjson.GetBytes(in.GetBody(), "input").String() {
-		case "response-stream":
-			out.ResponseStream = awseventstream.FormatChunk
+		case "bad-header":
+			out.Headers = map[string]string{"host": "elsewhere.example"}
 		case "plugin-down":
 			return errors.New("plugin crashed")
 		}
@@ -781,7 +800,7 @@ func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	if r := e.record(); !r.Success || !r.Billable {
 		t.Fatalf("first turn: %+v", r)
 	}
-	for _, input := range []string{"response-stream", "plugin-down"} {
+	for _, input := range []string{"bad-header", "plugin-down"} {
 		c.send(create(wsModel, input))
 		ev := c.until("error")
 		if ev[0].Get("status").Int() != http.StatusServiceUnavailable || ev[0].Get("error.code").String() != "plugin_unavailable" {
@@ -808,15 +827,14 @@ func TestWebSocketTurnFailureKeepsTheConnection(t *testing.T) {
 	}
 }
 
-// A relay opening the connection that the gateway refuses - a response
-// stream format, a method other than GET, an address of another scheme -
+// A relay opening the connection that the gateway refuses - a method other
+// than GET, an address of another scheme -
 // sends nothing: the turn fails over to the next account as the plugin's
 // failure, without blaming the account.
 func TestWebSocketRefusedHandshakeFailsOver(t *testing.T) {
 	for name, amend := range map[string]func(out *pluginv1.UpstreamRequest){
-		"response stream": func(out *pluginv1.UpstreamRequest) { out.ResponseStream = awseventstream.FormatChunk },
-		"method":          func(out *pluginv1.UpstreamRequest) { out.Method = "POST" },
-		"scheme":          func(out *pluginv1.UpstreamRequest) { out.Url = "ftp" + strings.TrimPrefix(out.Url, "ws") },
+		"method": func(out *pluginv1.UpstreamRequest) { out.Method = "POST" },
+		"scheme": func(out *pluginv1.UpstreamRequest) { out.Url = "ftp" + strings.TrimPrefix(out.Url, "ws") },
 		// A host the plugin did not declare and the account does not name
 		// (CONTRACTS §112.17): the same server under another name.
 		"undeclared host": func(out *pluginv1.UpstreamRequest) {
@@ -1389,5 +1407,139 @@ func TestWebSocketHandshakeFailoverReleasesTheBinding(t *testing.T) {
 	}
 	if rec := turn(); *rec.AccountID != 12 || rec.Attempts != 1 || !rec.StickyHit {
 		t.Fatalf("after the failover: account %d attempts %d sticky hit %v", *rec.AccountID, rec.Attempts, rec.StickyHit)
+	}
+}
+
+// A control message of the endpoint (response.interrupt) goes to the
+// upstream as it is during a turn, which then ends as the upstream says;
+// between turns it goes upstream too. Another message during a turn is
+// still refused, and before any upstream connection a control message is
+// an unsupported message as before (CONTRACTS §157.6).
+func TestWebSocketControlMessagesGoUpstream(t *testing.T) {
+	e := newWSEnv(t)
+	c := e.mustDial()
+	interrupt := map[string]any{"type": "response.interrupt", "response_id": "resp_1", "mode": "discard_partial_items"}
+	c.send(interrupt)
+	if ev := c.until("error"); ev[0].Get("status").Int() != http.StatusBadRequest {
+		t.Fatalf("control message without an upstream connection: %v", ev)
+	}
+
+	c.send(create(wsModel, "interruptible"))
+	c.until("response.created")
+	c.send(map[string]any{"type": "response.append", "model": wsModel})
+	if ev := c.until("error"); ev[0].Get("error.code").String() != "response_in_progress" {
+		t.Fatalf("a message that is not a control message during a turn: %v", ev)
+	}
+	c.send(interrupt)
+	evs := c.until("response.incomplete")
+	if evs[0].Get("type").String() != "response.interrupt.accepted" {
+		t.Fatalf("control message answer: %v", evs)
+	}
+	if r := e.record(); !r.Success || r.Tokens.Output != 1 {
+		t.Fatalf("interrupted turn: %+v", r)
+	}
+
+	c.send(map[string]any{"type": "response.cancel", "response_id": "resp_1"})
+	if ev := c.until("response.cancel.failed"); len(ev) != 1 {
+		t.Fatalf("control message between turns: %v", ev)
+	}
+	c.send(create(wsModel, "after"))
+	c.until("response.completed")
+	e.record()
+
+	keys, msgs := e.wsUp.snapshot()
+	want, _ := json.Marshal(interrupt)
+	if len(keys) != 1 || len(msgs) != 4 || msgs[1] != string(want) || gjson.Get(msgs[2], "type").String() != "response.cancel" {
+		t.Fatalf("upstream connections %v, messages %v", keys, msgs)
+	}
+}
+
+// An error event with status 401 ends the turn and drops the upstream
+// connection: the next turn connects again (CONTRACTS §157.7).
+func TestWebSocketUnauthorizedDropsTheUpstream(t *testing.T) {
+	e := newWSEnv(t)
+	c := e.mustDial()
+	c.send(create(wsModel, "first"))
+	c.until("response.completed")
+	e.record()
+	c.send(create(wsModel, "unauthorized"))
+	if ev := c.until("error"); ev[0].Get("status").Int() != http.StatusUnauthorized {
+		t.Fatalf("401 event: %v", ev)
+	}
+	if r := e.record(); r.Success {
+		t.Fatalf("401 turn: %+v", r)
+	}
+	waitFor(t, func() bool { return e.wsUp.open.Load() == 0 })
+	c.send(create(wsModel, "again"))
+	c.until("response.completed")
+	e.record()
+	e.wsUp.mu.Lock()
+	dialed := len(e.wsUp.dialed)
+	e.wsUp.mu.Unlock()
+	if dialed != 2 {
+		t.Fatalf("handshakes after a 401: %d", dialed)
+	}
+}
+
+// gatedWSPlatform is wsPlatform behind a transport bridge that may not
+// serve the WebSocket upgrade (core.UpstreamWebSocketer).
+type gatedWSPlatform struct {
+	*wsPlatform
+	can atomic.Bool
+}
+
+func (p *gatedWSPlatform) UpstreamWebSocket() bool { return p.can.Load() }
+
+// A type declaring platform.websocket.v1 whose bridge cannot dial a
+// WebSocket now is as if it did not declare the endpoint; it is native
+// again as soon as it can, without a new generation (CONTRACTS §157.5).
+func TestWebSocketNativeOnlyWhileTheBridgeCanDial(t *testing.T) {
+	e := newWSEnv(t)
+	gated := &gatedWSPlatform{wsPlatform: e.wsPlat}
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Client = gated
+	c := e.mustDial()
+	c.send(create(wsModel, "hi"))
+	if ev := c.until("error"); ev[0].Get("status").Int() != 404 {
+		t.Fatalf("a bridge without websocket served natively: %v", ev)
+	}
+	e.record()
+	if len(e.wsPlat.builds) != 0 {
+		t.Fatal("the plugin was asked for a handshake its bridge cannot dial")
+	}
+	gated.can.Store(true)
+	c2 := e.mustDial()
+	c2.send(create(wsModel, "hi"))
+	c2.until("response.completed")
+	if r := e.record(); !r.Success {
+		t.Fatalf("native turn once the bridge serves websocket: %+v", r)
+	}
+}
+
+// Switching native WebSocket off leaves a session already on an upstream
+// connection alone; only new sessions are routed by the new judgement
+// (CONTRACTS §157.5).
+func TestWebSocketSwitchOffSparesOpenSessions(t *testing.T) {
+	e := newWSEnv(t)
+	gated := &gatedWSPlatform{wsPlatform: e.wsPlat}
+	gated.can.Store(true)
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Client = gated
+	c := e.mustDial()
+	c.send(create(wsModel, "first"))
+	c.until("response.completed")
+	e.record()
+	gated.can.Store(false)
+	c.send(create(wsModel, "second"))
+	c.until("response.completed")
+	if r := e.record(); !r.Success {
+		t.Fatalf("turn of an open session after the switch: %+v", r)
+	}
+	c2 := e.mustDial()
+	c2.send(create(wsModel, "new"))
+	if ev := c2.until("error"); ev[0].Get("status").Int() != 404 {
+		t.Fatalf("a new session after the switch: %v", ev)
+	}
+	e.record()
+	if keys, _ := e.wsUp.snapshot(); len(keys) != 1 {
+		t.Fatalf("upstream connections: %v", keys)
 	}
 }

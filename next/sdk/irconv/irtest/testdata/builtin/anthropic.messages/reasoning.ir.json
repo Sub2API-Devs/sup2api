@@ -1,0 +1,28 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "claude-sonnet-4-5",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "Is 391 prime?"
+          }
+        }
+      ],
+      "src": "messages[0]"
+    }
+  ],
+  "sampling": {
+    "maxTokens": "4096"
+  },
+  "reasoning": {
+    "effort": "EFFORT_LOW",
+    "budgetTokens": "2048",
+    "src": "thinking"
+  },
+  "srcProtocol": "anthropic.messages"
+}

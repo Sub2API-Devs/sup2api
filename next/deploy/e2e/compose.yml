@@ -100,9 +100,9 @@ services:
       context: ../..
       dockerfile: Dockerfile
       args:
-        # Must satisfy the hostCompat of every bundled plugin (>=0.1.304 <0.2.0
+        # Must satisfy the hostCompat of every bundled plugin (>=0.3.0 <0.4.0
         # today), or the nodes refuse to install them.
-        VERSION: ${E2E_VERSION:-0.1.999}
+        VERSION: ${E2E_VERSION:-0.3.999}
     hostname: node-1
     environment:
       <<: *node-env
@@ -121,6 +121,13 @@ services:
     environment:
       <<: *node-env
       NODE_ID: node-2
+      # node-2 reports another platform than it runs (CONTRACTS §146): a
+      # cluster of mixed platforms for the platform check and the packages by
+      # platform (AC03, AC05b, AC17b). Its plugin processes still run the
+      # binaries of the real platform. On an arm64 Docker host set
+      # E2E_NODE2_PLATFORM=linux-amd64; the same platform as node-1 skips the
+      # mixed-platform tests.
+      SUB2API_TEST_NODE_PLATFORM: ${E2E_NODE2_PLATFORM:-linux-arm64}
     volumes:
       - node2data:/var/lib/sub2api
       - mocktls:/e2e-tls:ro

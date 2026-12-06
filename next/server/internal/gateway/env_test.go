@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,7 +47,7 @@ const testManifestJSON = `{
   "apiVersion": 1, "key": "anthropic", "version": "0.1.0", "publisher": "sub2api", "runtime": "grpc",
   "externalServices": ["127.0.0.1"],
   "accountTypes": [ { "id": "apikey", "label": { "en": "API key" }, "form": { "mode": "native", "component": "KeyForm" },
-    "platforms": [ { "platform": "anthropic" } ] } ]
+    "platforms": [ { "platform": "anthropic", "answer": "passthrough" } ] } ]
 }`
 
 // testUpstreamHost is the host of every httptest server: the test plugins
@@ -599,10 +600,20 @@ func (a *fakeAccounts) addTyped(group int64, id int64, priority int, key, plugin
 }
 
 // bind sets the protocol binding of account id as its console fields do:
-// protocols (nil = every protocol of its type's own platforms) and the
-// model_protocols rules (core.ProtocolRules).
+// protocols (nil = every protocol its type declares) and the
+// model_protocols rules (core.ProtocolRules), without extra protocols.
 func (a *fakeAccounts) bind(id int64, protocols []string, rules ...core.ModelProtocolRule) {
-	compiled := core.NewProtocolRules(protocols, rules)
+	a.setRules(id, core.NewProtocolRules(protocols, nil, rules))
+}
+
+// open sets the protocol binding of account id to the extra protocols
+// alone: the protocols its type does not declare that it serves through a
+// conversion.
+func (a *fakeAccounts) open(id int64, extra ...string) {
+	a.setRules(id, core.NewProtocolRules(nil, extra, nil))
+}
+
+func (a *fakeAccounts) setRules(id int64, compiled *core.ProtocolRules) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.accounts[id].ProtocolRules = compiled
@@ -986,12 +997,17 @@ const (
 )
 
 type upstreamRule struct {
-	status      int
-	delay       time.Duration
-	hold        chan struct{} // SSE: wait after message_start
-	breakStream bool          // SSE: abort the connection after message_start
-	linger      bool          // SSE: keep the stream open after message_stop until canceled
-	waitCancel  bool          // block until the request is canceled
+	status int
+	delay  time.Duration
+	hold   chan struct{} // SSE: wait after message_start
+	// SSE: open a text block and wait after its first delta, so that the
+	// stream stops with content already out.
+	holdInContent chan struct{}
+	breakStream   bool // SSE: abort the connection after message_start
+	// breakInContent: SSE: abort the connection after the first text delta.
+	breakInContent bool
+	linger         bool // SSE: keep the stream open after message_stop until canceled
+	waitCancel     bool // block until the request is canceled
 	// body replaces the default error body of a status rule.
 	body    string
 	headers map[string]string
@@ -1120,6 +1136,23 @@ func (u *upstream) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if rule.holdInContent != nil || rule.breakInContent {
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+			"content_block": map[string]any{"type": "text", "text": ""}})
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": "first"}})
+	}
+	if rule.breakInContent {
+		panic(http.ErrAbortHandler)
+	}
+	if rule.holdInContent != nil {
+		select {
+		case <-rule.holdInContent:
+		case <-r.Context().Done():
+			u.canceled <- key
+			return
+		}
+	}
 	send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
 		"delta": map[string]any{"type": "text_delta", "text": "hello"}})
 	send("message_delta", map[string]any{"type": "message_delta", "usage": map[string]any{"output_tokens": upOutput}})
@@ -1140,6 +1173,9 @@ const (
 )
 
 type env struct {
+	// answering is the plugin writing the answers, in an environment whose
+	// account type declares answer "plugin" (answeredByPlugin).
+	answering *answering
 	envGlobal core.EnvironmentValues
 	t         *testing.T
 	gw        *Gateway
@@ -1158,6 +1194,28 @@ type env struct {
 	rdb       *redis.Client
 	man       *manifest.Manifest
 	conv      *convert.Registry
+	// request is the context of the last request the server took.
+	request atomic.Pointer[context.Context]
+}
+
+// clientGone waits until the server knows that the client of its last
+// request left.
+func (e *env) clientGone() {
+	e.t.Helper()
+	deadline := time.After(5 * time.Second)
+	// The request may not have reached the server yet.
+	for e.request.Load() == nil {
+		select {
+		case <-deadline:
+			e.t.Fatal("the server did not receive the request")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case <-(*e.request.Load()).Done():
+	case <-deadline:
+		e.t.Fatal("the server did not notice that the client left")
+	}
 }
 
 type envOpt func(*env)
@@ -1176,7 +1234,9 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e.gen.plugins = []core.PluginInfo{info}
 	e.gen.accountTypes = []core.AccountTypeBinding{{Plugin: info, Type: e.man.AccountTypes[0], Client: e.plat}}
 	e.reg = &fakeRegistry{cur: e.gen}
-	e.conv = convert.NewRegistry()
+	// No conversion by default: only the sides of the endpoint's own
+	// protocol, which a local count_tokens estimate parses with.
+	e.conv = convert.NewRegistry(builtinSides(t, "anthropic.messages", ""))
 
 	e.accounts = newFakeAccounts()
 	e.accounts.add(testGroup, 1, 99, "acc-1")
@@ -1207,7 +1267,10 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e.setSettings(noQueueSettings(), StickySettings{Enabled: false, DefaultTTLSeconds: 3600})
 
 	engine := gin.New()
-	engine.Use(httpapi.RequestContext(), httpapi.Recover(), e.gw.Middleware())
+	engine.Use(func(c *gin.Context) {
+		ctx := c.Request.Context()
+		e.request.Store(&ctx)
+	}, httpapi.RequestContext(), httpapi.Recover(), e.gw.Middleware())
 	engine.NoRoute(func(c *gin.Context) { c.JSON(404, gin.H{"error": "core 404"}) })
 	e.srv = httptest.NewServer(engine)
 	t.Cleanup(e.srv.Close)
@@ -1343,3 +1406,17 @@ func (*fakePlatform) Monitor(context.Context, *pluginv1.PollRequest, core.Execut
 }
 
 func (g *fakeGen) SettingsValidator(string) (core.SettingsValidator, bool) { return nil, false }
+
+// builtinSides is the unit of the two built-in sides of protocol, under
+// the name as when it is not empty (a plugin's protocol with the shapes of
+// a built-in one).
+func builtinSides(t testing.TB, protocol, as string) convert.Unit {
+	t.Helper()
+	reg := convert.Default()
+	in, _, hasIn := reg.Inbound(protocol)
+	out, _, hasOut := reg.Outbound(protocol)
+	if !hasIn || !hasOut {
+		t.Fatalf("no built-in sides of %s", protocol)
+	}
+	return convert.Unit{Protocol: cmp.Or(as, protocol), Inbound: in, Outbound: out}
+}

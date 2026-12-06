@@ -12,6 +12,7 @@ import (
 	"time"
 
 	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
@@ -54,6 +55,15 @@ type Config struct {
 	BootstrapAdminPassword string // SUB2API_BOOTSTRAP_ADMIN_PASSWORD
 
 	Plugins PluginConfig
+
+	// NodeOS and NodeArch are the platform this node reports and picks
+	// plugin packages for (heartbeat, platform check, store download,
+	// package load; CONTRACTS §146): runtime.GOOS/GOARCH unless
+	// SUB2API_TEST_NODE_PLATFORM ("linux-arm64") disguises the node. Test
+	// only (the e2e stack's mixed-platform cluster): plugin processes still
+	// run the binary of the real platform, and the image's built-in packages
+	// are validated for it.
+	NodeOS, NodeArch string
 
 	// AllowPrivateUpstream disables the SSRF guard for upstream URLs built by
 	// platform plugins (SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM). Test only.
@@ -140,6 +150,15 @@ type PluginConfig struct {
 	EgressAllowPrivate bool
 }
 
+// NodePlatform is the platform key of NodeOS/NodeArch ("linux-arm64"), ""
+// when the node is not disguised (runtime.GOOS/GOARCH).
+func (c *Config) NodePlatform() string {
+	if c.NodeOS == "" {
+		return ""
+	}
+	return manifest.PlatformKey(c.NodeOS, c.NodeArch)
+}
+
 // Load reads the environment. goos is runtime.GOOS (passed in for tests).
 func Load(goos string) (*Config, error) {
 	c := &Config{
@@ -167,6 +186,12 @@ func Load(goos string) (*Config, error) {
 	if c.NodeID == "" {
 		h, _ := os.Hostname()
 		c.NodeID = h
+	}
+	if p := os.Getenv("SUB2API_TEST_NODE_PLATFORM"); p != "" {
+		var ok bool
+		if c.NodeOS, c.NodeArch, ok = manifest.SplitPlatform(p); !ok {
+			return nil, fmt.Errorf("SUB2API_TEST_NODE_PLATFORM %q is not <os>-<arch>", p)
+		}
 	}
 	if c.ShutdownDelay, err = durationEnv("SUB2API_SHUTDOWN_DELAY", 3*time.Second); err != nil {
 		return nil, err

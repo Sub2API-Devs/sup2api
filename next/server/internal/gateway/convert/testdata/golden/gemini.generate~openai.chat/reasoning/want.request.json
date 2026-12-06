@@ -1,5 +1,5 @@
 {
-  "max_tokens": 32000,
+  "max_completion_tokens": 32000,
   "messages": [
     {
       "content": "Is 9973 prime?",

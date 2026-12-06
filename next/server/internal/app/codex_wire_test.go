@@ -520,13 +520,14 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Chatgpt-Account-Id"); got != "acct-wire-1" {
 		t.Fatalf("%s: chatgpt-account-id=%q", what, got)
 	}
-	if got := h.Get("Originator"); got != "codex_cli_rs" {
+	// The plugin's default identity is the official interactive TUI's.
+	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
-	if got := h.Get("Version"); got != "0.172.0" {
+	if got := h.Get("Version"); got != "0.174.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex_cli_rs/0.172.0 (") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.174.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.174.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
@@ -554,7 +555,7 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("X-Codex-Exclude-Stream-Fields"); got != "delta.sequence_number,reasoning.added.encrypted_content" {
 		t.Fatalf("%s: x-codex-exclude-stream-fields=%q", what, got)
 	}
-	for _, forbidden := range []string{"Session_id", "Conversation_id", "X-Codex-Installation-Id"} {
+	for _, forbidden := range []string{"Session_id", "Conversation_id"} {
 		if got := h.Get(forbidden); got != "" {
 			t.Fatalf("%s: unexpected forbidden header %s=%q", what, forbidden, got)
 		}
@@ -562,8 +563,8 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
 	}
-	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
+	if got := h.Get("Accept-Encoding"); got != "zstd,gzip" {
+		t.Fatalf("%s: accept-encoding=%q, want 'zstd,gzip'", what, got)
 	}
 }
 
@@ -614,6 +615,11 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 	}
 	return j
 }
+
+// codexWireExtraProtocols are the protocols the test's codex accounts open
+// beyond Responses: it sends chat and image requests, and a create through
+// the API opens none by itself.
+var codexWireExtraProtocols = []string{"openai.chat", "openai.images"}
 
 // TestCodexEndToEndWireAlignment boots a complete standalone Core node with
 // PostgreSQL, Redis, the real compiled codex plugin and its bundled Rust
@@ -674,8 +680,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.1.321", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- Run(ctx, cfg, "0.3.2", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -689,14 +696,17 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	baseURL := "http://" + coreAddr
 	httpCli := &http.Client{Timeout: 30 * time.Second}
 
-	deadline := time.Now().Add(30 * time.Second)
+	// The builtin bundle converges in one install round and a 5s pause
+	// when idle; a CI runner testing every package at once can take many
+	// times that.
+	deadline := time.Now().Add(120 * time.Second)
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for core /healthz 200 (builtin codex convergence)")
+			t.Fatalf("timed out waiting for core /healthz 200 (builtin codex convergence); core log:\n%s", coreLog)
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("core exited early: %v", err)
+			t.Fatalf("core exited early: %v; core log:\n%s", err, coreLog)
 		default:
 		}
 		resp, err := httpCli.Get(baseURL + "/healthz")
@@ -829,7 +839,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex_cli_rs" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex_cli_rs/0.172.0 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.174.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -844,7 +854,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	accountID := mustOK(http.MethodPost, "/accounts", map[string]any{
 		"name": "codex-wire-acct", "plugin_key": "codex", "type": "codex_device",
 		"group_ids": []int64{groupID}, "proxy_id": proxyID, "priority": 10, "max_concurrency": 10,
-		"schedulable": true, "credentials": credMap,
+		"schedulable": true, "credentials": credMap, "extra_protocols": codexWireExtraProtocols,
 	}).Get("id").Int()
 
 	for _, mName := range []string{"gpt-6-sol", "gpt-6-luna"} {
@@ -885,6 +895,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if testBody.Get("model").String() != "gpt-6-luna" || testBody.Get("input.0.content.0.text").String() != "ping" ||
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
+	}
+	// Codex 0.174.0 sends the installation id in client_metadata only, no
+	// x-codex-installation-id header.
+	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != "" {
+		t.Fatalf("account test: x-codex-installation-id header=%q, want none", got)
 	}
 
 	gwPost := func(path string, payload map[string]any) (int, http.Header, []byte) {
@@ -949,13 +964,24 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if respCall1.Headers.Get("Session-Id") != respCall2.Headers.Get("Session-Id") {
 		t.Fatalf("session-id drifted across turns: %q vs %q", respCall1.Headers.Get("Session-Id"), respCall2.Headers.Get("Session-Id"))
 	}
+	// codex 0.3.6+ preserves caller developer/user messages as-is without
+	// injecting synthetic identity or <environment_context> blocks.
 	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body)
 	if jb1.Get("service_tier").String() != "priority" || jb1.Get("stream_options").Exists() ||
+		jb1.Get("input.#").Int() != 2 ||
 		jb1.Get("input.0.role").String() != "developer" || jb1.Get("input.0.content.0.text").String() != "Follow strict format." ||
-		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" {
+		!strings.HasPrefix(jb1.Get("input.0.id").String(), "msg_") ||
+		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" ||
+		!strings.HasPrefix(jb1.Get("input.1.id").String(), "msg_input_") ||
+		strings.Contains(string(respCall1.Body), "<environment_context>") || strings.Contains(string(respCall1.Body), "You are Codex") {
 		t.Fatalf("responses stream body rewrite mismatch: %s", respCall1.Body)
 	}
-	_ = assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	jb2 := assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	if jb2.Get("input.#").Int() != 1 || jb2.Get("input.0.role").String() != "user" ||
+		jb2.Get("input.0.content.0.text").String() != "hello non-stream" ||
+		strings.Contains(string(respCall2.Body), "<environment_context>") || strings.Contains(string(respCall2.Body), "You are Codex") {
+		t.Fatalf("responses non-stream body rewrite mismatch: %s", respCall2.Body)
+	}
 
 	// 4. Client HTTP POST /v1/chat/completions (adapted to Codex Responses).
 	ccCode, _, ccBody := gwPost("/v1/chat/completions", map[string]any{
@@ -1035,7 +1061,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	account2ID := mustOK(http.MethodPost, "/accounts", map[string]any{
 		"name": "codex-wire-acct-2", "plugin_key": "codex", "type": "codex_oauth",
 		"group_ids": []int64{group2ID}, "proxy_id": proxyID, "priority": 10, "max_concurrency": 10,
-		"schedulable": true,
+		"schedulable": true, "extra_protocols": codexWireExtraProtocols,
 		"credentials": map[string]any{
 			"access_token":       "at-wire-acct2",
 			"refresh_token":      "rt-wire-acct2",
@@ -1084,4 +1110,49 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if gotInst := gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-installation-id").String(); gotInst != acct2InstID {
 		t.Fatalf("Account 2 installation_id=%q, want saved %q", gotInst, acct2InstID)
 	}
+
+	// 8. An official Codex client (codex_cli_rs User-Agent and Originator)
+	// gets no synthetic identity or <environment_context> block.
+	offRaw, _ := json.Marshal(map[string]any{"model": "gpt-6-sol", "input": "hello official", "stream": false})
+	offReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(offRaw))
+	offReq.Header.Set("Authorization", "Bearer "+apiKey)
+	offReq.Header.Set("Content-Type", "application/json")
+	offReq.Header.Set("User-Agent", "codex_cli_rs/0.172.0 (Ubuntu 24.4.0; x86_64) xterm-256color")
+	offReq.Header.Set("Originator", "codex_cli_rs")
+	offResp, err := httpCli.Do(offReq)
+	if err != nil {
+		t.Fatalf("official client /v1/responses: %v", err)
+	}
+	offBody, _ := io.ReadAll(offResp.Body)
+	offResp.Body.Close()
+	if offResp.StatusCode != 200 {
+		t.Fatalf("official client /v1/responses: %d %s", offResp.StatusCode, offBody)
+	}
+	up.mu.Lock()
+	offWire := up.httpCalls[len(up.httpCalls)-1]
+	up.mu.Unlock()
+	offJB := assertCodex0172Body(t, "official client", offWire.Body)
+	if offJB.Get("input.#").Int() != 1 || offJB.Get("input.0.role").String() != "user" ||
+		offJB.Get("input.0.content.0.text").String() != "hello official" ||
+		strings.Contains(string(offWire.Body), "<environment_context>") || strings.Contains(string(offWire.Body), "You are Codex") {
+		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
+	}
+}
+
+// lockedBuffer collects the log of a core running in the background.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

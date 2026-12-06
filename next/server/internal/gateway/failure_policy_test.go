@@ -339,8 +339,45 @@ func TestFailurePolicyWaitAndUnsafeTransport(t *testing.T) {
 		e.setFailurePolicy(p)
 		require.Equal(t, 502, e.messages(body(testModel, false)).status)
 		require.Equal(t, int32(1), calls.Load())
-		require.Contains(t, e.record().FailurePolicy, "outcome_uncertain")
+		rec := e.record()
+		require.Contains(t, rec.FailurePolicy, "outcome_uncertain")
+		// The record keeps the transport error, not only the client's message.
+		require.NotEmpty(t, rec.ErrorMessage)
+		require.NotEqual(t, "upstream request failed", rec.ErrorMessage)
 	})
+}
+
+func TestFailurePolicyRecordsRedactedTransportError(t *testing.T) {
+	e := newEnv(t)
+	p := testFailurePolicy()
+	w := httptest.NewRecorder()
+	gc, _ := gin.CreateTestContext(w)
+	gc.Request = httptest.NewRequest("POST", "/", nil)
+	c := &call{g: e.gw, c: gc, failurePolicy: &p, rec: &core.UsageRecord{}}
+	transport := "connect failed: IO error: early eof (proxy socks5h://user:s3cret@proxy.example:7000, again socks5://u2:p@ss@h:1)"
+	res := c.classifyFailure(t.Context(), 1, 0, nil, nil, transport, false)
+	require.Equal(t, "upstream request failed", res.err.Message, "the client still sees the generic message")
+	require.Equal(t, "connect failed: IO error: early eof (proxy socks5h://***@proxy.example:7000, again socks5://***@h:1)", c.rec.ErrorMessage)
+
+	c.rec = &core.UsageRecord{}
+	c.classifyFailure(t.Context(), 1, 0, nil, nil, "", false)
+	require.Equal(t, "upstream request failed", c.rec.ErrorMessage)
+
+	c.rec = &core.UsageRecord{}
+	c.classifyFailure(t.Context(), 1, 503, nil, []byte("busy"), "", false)
+	require.Empty(t, c.rec.ErrorMessage, "HTTP failures keep their own recording path")
+}
+
+func TestRedactURLUserinfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "",
+		"dial tcp 1.2.3.4:1080: connection reset": "dial tcp 1.2.3.4:1080: connection reset",
+		"proxy http://a:b@h:3128 refused":         "proxy http://***@h:3128 refused",
+		"Post \"https://chatgpt.com/x\": EOF":     "Post \"https://chatgpt.com/x\": EOF",
+		"mail user@example.com":                   "mail user@example.com",
+	} {
+		require.Equal(t, want, redactURLUserinfo(in), in)
+	}
 }
 
 func TestFailurePolicyCommittedAndHardReturn(t *testing.T) {
@@ -521,6 +558,34 @@ func TestDefaultRetryRulesOnlyRetryUsefulRateLimits(t *testing.T) {
 				require.Equal(t, failureReturn, d.Action)
 			} else {
 				require.Equal(t, failureRetry, d.Action)
+			}
+		})
+	}
+}
+
+// OpenAI/Codex answers a revoked OAuth token with 401 token_revoked; the
+// default login rule disables the account on it, and only on 401.
+func TestDefaultLoginRuleDisablesRevokedOpenAIToken(t *testing.T) {
+	p := migrationDraft(defaultGatewaySettings(), AutoDisableSettings{Enabled: true})
+	require.Empty(t, p.validate(t.Context()))
+	full := `{"error":{"message":"Encountered invalidated oauth token for user, failing request","type":null,"code":"token_revoked","param":null},"status":401}`
+	for _, tc := range []struct {
+		name, text string
+		status     int
+		rule       string
+	}{
+		{"full body", full, 401, "login-invalid"},
+		{"code only", `{"error":{"code":"token_revoked"}}`, 401, "login-invalid"},
+		{"message only", `{"error":{"message":"Encountered invalidated oauth token for user, failing request"}}`, 401, "login-invalid"},
+		{"not 401", full, 400, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := p.decide(FailureFacts{Source: "upstream", Status: tc.status, Text: tc.text})
+			require.Equal(t, tc.rule, d.AccountRule)
+			if tc.rule == "" {
+				require.Equal(t, "none", d.AccountAction)
+			} else {
+				require.Equal(t, "disable", d.AccountAction)
 			}
 		})
 	}

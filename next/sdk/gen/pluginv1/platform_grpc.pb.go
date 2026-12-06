@@ -44,10 +44,32 @@ type PlatformServiceClient interface {
 	//   - extract_usage or task_submission: relay and wait, read the
 	//     observation and return usage or task (host_usage when the usage
 	//     cannot be read; classification for an upstream error).
+	//
 	// The host does not time the plugin's own work in this call: it ends with
 	// the client leaving, the upstream's timeouts on a relay, or the plugin's
 	// process.
 	Execute(ctx context.Context, in *ExecuteRequest, opts ...grpc.CallOption) (*ExecuteResponse, error)
+	// Execute for a route whose answer the plugin is responsible for
+	// (manifest answer "plugin"; capability platform.answer.v1): one stream
+	// per attempt. The plugin sends the final upstream request once; the host
+	// checks and sends it as RelayUpstream would, and feeds the upstream's
+	// answer back as it arrives, uninterpreted: it does not look at the
+	// content type, decode frames or read usage, and a non-2xx answer is fed
+	// back like any other. The plugin answers in the declared protocol of the
+	// endpoint. Auxiliary requests still go through HostService.ExecuteHTTP
+	// with the execution token of the open frame.
+	//
+	// AnswerHead is the commit point: before it nothing was written to the
+	// client and the plugin may end the attempt with AttemptFailed, on which
+	// the host moves to another account by the classification (and stops the
+	// upstream exchange: the plugin need not read it to the end). After it a
+	// failure can only be an in-stream error of the declared protocol, or the
+	// stream ending. A stream that ends before ExecDone is a failure of the
+	// plugin, not of the account.
+	//
+	// Timeouts are the host's alone, as for Execute; flow control is the
+	// stream's (neither side buffers the whole answer). Since protocol 3.
+	ExecuteStream(ctx context.Context, opts ...grpc.CallOption) (PlatformService_ExecuteStreamClient, error)
 	// One scheduled observation of a host-managed asynchronous task. The
 	// plugin queries the upstream once through HostService.ExecuteHTTP and
 	// returns what it read; the host reschedules or settles in one
@@ -173,6 +195,37 @@ func (c *platformServiceClient) Execute(ctx context.Context, in *ExecuteRequest,
 		return nil, err
 	}
 	return out, nil
+}
+
+func (c *platformServiceClient) ExecuteStream(ctx context.Context, opts ...grpc.CallOption) (PlatformService_ExecuteStreamClient, error) {
+	stream, err := c.cc.NewStream(ctx, &PlatformService_ServiceDesc.Streams[0], "/sub2api.plugin.v1.PlatformService/ExecuteStream", opts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &platformServiceExecuteStreamClient{stream}
+	return x, nil
+}
+
+type PlatformService_ExecuteStreamClient interface {
+	Send(*ExecHostFrame) error
+	Recv() (*ExecPluginFrame, error)
+	grpc.ClientStream
+}
+
+type platformServiceExecuteStreamClient struct {
+	grpc.ClientStream
+}
+
+func (x *platformServiceExecuteStreamClient) Send(m *ExecHostFrame) error {
+	return x.ClientStream.SendMsg(m)
+}
+
+func (x *platformServiceExecuteStreamClient) Recv() (*ExecPluginFrame, error) {
+	m := new(ExecPluginFrame)
+	if err := x.ClientStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func (c *platformServiceClient) Monitor(ctx context.Context, in *PollRequest, opts ...grpc.CallOption) (*MonitorResponse, error) {
@@ -318,10 +371,32 @@ type PlatformServiceServer interface {
 	//   - extract_usage or task_submission: relay and wait, read the
 	//     observation and return usage or task (host_usage when the usage
 	//     cannot be read; classification for an upstream error).
+	//
 	// The host does not time the plugin's own work in this call: it ends with
 	// the client leaving, the upstream's timeouts on a relay, or the plugin's
 	// process.
 	Execute(context.Context, *ExecuteRequest) (*ExecuteResponse, error)
+	// Execute for a route whose answer the plugin is responsible for
+	// (manifest answer "plugin"; capability platform.answer.v1): one stream
+	// per attempt. The plugin sends the final upstream request once; the host
+	// checks and sends it as RelayUpstream would, and feeds the upstream's
+	// answer back as it arrives, uninterpreted: it does not look at the
+	// content type, decode frames or read usage, and a non-2xx answer is fed
+	// back like any other. The plugin answers in the declared protocol of the
+	// endpoint. Auxiliary requests still go through HostService.ExecuteHTTP
+	// with the execution token of the open frame.
+	//
+	// AnswerHead is the commit point: before it nothing was written to the
+	// client and the plugin may end the attempt with AttemptFailed, on which
+	// the host moves to another account by the classification (and stops the
+	// upstream exchange: the plugin need not read it to the end). After it a
+	// failure can only be an in-stream error of the declared protocol, or the
+	// stream ending. A stream that ends before ExecDone is a failure of the
+	// plugin, not of the account.
+	//
+	// Timeouts are the host's alone, as for Execute; flow control is the
+	// stream's (neither side buffers the whole answer). Since protocol 3.
+	ExecuteStream(PlatformService_ExecuteStreamServer) error
 	// One scheduled observation of a host-managed asynchronous task. The
 	// plugin queries the upstream once through HostService.ExecuteHTTP and
 	// returns what it read; the host reschedules or settles in one
@@ -434,6 +509,9 @@ func (UnimplementedPlatformServiceServer) EstimateUsage(context.Context, *Estima
 func (UnimplementedPlatformServiceServer) Execute(context.Context, *ExecuteRequest) (*ExecuteResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Execute not implemented")
 }
+func (UnimplementedPlatformServiceServer) ExecuteStream(PlatformService_ExecuteStreamServer) error {
+	return status.Errorf(codes.Unimplemented, "method ExecuteStream not implemented")
+}
 func (UnimplementedPlatformServiceServer) Monitor(context.Context, *PollRequest) (*MonitorResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Monitor not implemented")
 }
@@ -520,6 +598,32 @@ func _PlatformService_Execute_Handler(srv interface{}, ctx context.Context, dec 
 		return srv.(PlatformServiceServer).Execute(ctx, req.(*ExecuteRequest))
 	}
 	return interceptor(ctx, in, info, handler)
+}
+
+func _PlatformService_ExecuteStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(PlatformServiceServer).ExecuteStream(&platformServiceExecuteStreamServer{stream})
+}
+
+type PlatformService_ExecuteStreamServer interface {
+	Send(*ExecPluginFrame) error
+	Recv() (*ExecHostFrame, error)
+	grpc.ServerStream
+}
+
+type platformServiceExecuteStreamServer struct {
+	grpc.ServerStream
+}
+
+func (x *platformServiceExecuteStreamServer) Send(m *ExecPluginFrame) error {
+	return x.ServerStream.SendMsg(m)
+}
+
+func (x *platformServiceExecuteStreamServer) Recv() (*ExecHostFrame, error) {
+	m := new(ExecHostFrame)
+	if err := x.ServerStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func _PlatformService_Monitor_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -824,6 +928,13 @@ var PlatformService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _PlatformService_ParseBalanceResponse_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "ExecuteStream",
+			Handler:       _PlatformService_ExecuteStream_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "sub2api/plugin/v1/platform.proto",
 }

@@ -4,8 +4,10 @@ import { useI18n } from 'vue-i18n'
 import { SBadge, SHint } from '@sub2api/ui'
 import type { AccountServedProtocol, AccountTypeEndpoint } from '@/api/types'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
+import FormConversionBadge from '@/components/FormConversionBadge.vue'
 import { usePlatforms } from '@/composables/platforms'
 import { isConvertedGrade } from '@/utils/conversion'
+import { useProviderNames } from '@/views/protocols/providerNames'
 import { COUNT_TOKENS_FAMILY } from './protocols/protocolBinding'
 import { useProtocolLabels } from './protocols/protocolLabels'
 
@@ -15,12 +17,15 @@ import { useProtocolLabels } from './protocols/protocolLabels'
 // reached through conversion, which an account turns on per model
 // (DESIGN-2026-11-17-PROTOCOL-BINDING §5.2). With `served` (an account's
 // served_protocols) the endpoints the account does not open are greyed, and
-// one served for some models only lists them.
+// one served for some models only lists them; a converted one says what
+// opens it (ticked on the account, or a model rule), who converts it when
+// that is not the core, and how many models a rule keeps off it (§UB.1.6).
 const props = defineProps<{ endpoints: AccountTypeEndpoint[]; compact?: boolean; platforms?: string[]; served?: AccountServedProtocol[] }>()
 const { t } = useI18n()
 const catalog = usePlatforms()
 catalog.load()
 const labels = useProtocolLabels()
+const { providerName } = useProviderNames()
 
 const byPlatform = computed(() => {
   const out: Array<{ id: string; label: string; items: AccountTypeEndpoint[] }> = []
@@ -36,8 +41,8 @@ const byPlatform = computed(() => {
   return out
 })
 
-/** A platform reached through conversion only: its endpoints need a model to turn them on. */
-const needsModel = (g: { id: string; items: AccountTypeEndpoint[] }) => !!props.platforms && !props.platforms.includes(g.id) && g.items.some((e) => e.grade !== 'local')
+/** A platform reached through conversion only: its endpoints need a model to turn them on (a form conversion follows its form partner, CONTRACTS §156). */
+const needsModel = (g: { id: string; items: AccountTypeEndpoint[] }) => !!props.platforms && !props.platforms.includes(g.id) && g.items.some((e) => e.grade !== 'local' && e.kind !== 'form')
 
 const servedEntry = (protocol: string) => props.served?.find((s) => s.protocol === protocol)
 /** What the account serves of an endpoint; a count_tokens endpoint follows its generation protocol (§3.3). */
@@ -50,6 +55,14 @@ function modelsOf(e: AccountTypeEndpoint) {
   const names = models.map(labels.modelName)
   const sep = t('common.listSeparator')
   return { text: t('accounts.protocols.served.models', { n: names.length, models: names.slice(0, 3).join(sep) + (names.length > 3 ? ' …' : '') }), all: names.join(sep) }
+}
+
+const CORE = 'core'
+/** The sides of an endpoint's conversion a plugin provides, named; null when the core does both. */
+function providersOf(e: AccountTypeEndpoint) {
+  const s = entryOf(e)
+  const sides = ([['inbound', s?.inbound_provider], ['outbound', s?.outbound_provider]] as const).filter(([, id]) => id && id !== CORE)
+  return sides.length ? t('accounts.protocols.served.providers', { names: sides.map(([side, id]) => t(`accounts.protocols.served.${side}`, { name: providerName(id!) })).join(' · ') }) : null
 }
 </script>
 
@@ -65,8 +78,12 @@ function modelsOf(e: AccountTypeEndpoint) {
           <SHint v-if="!compact" inline size="xs" class="font-mono">{{ e.protocol }}</SHint>
           <SBadge v-if="closed(e)" tone="gray" size="xs" data-testid="endpoint-closed">{{ t('accounts.protocols.served.closed') }}</SBadge>
           <template v-else>
-            <ConversionGradeBadge v-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
+            <FormConversionBadge v-if="e.kind === 'form'" size="xs" />
+            <ConversionGradeBadge v-else-if="isConvertedGrade(e.grade)" :grade="e.grade" :via="e.via" />
+            <SBadge v-if="entryOf(e)?.source" tone="info" size="xs" data-testid="endpoint-source">{{ t(`accounts.protocols.served.source.${entryOf(e)!.source}`) }}</SBadge>
             <SHint v-if="modelsOf(e)" inline size="xs" :title="modelsOf(e)!.all" data-testid="endpoint-models">{{ modelsOf(e)!.text }}</SHint>
+            <SHint v-if="entryOf(e)?.overridden_models" inline size="xs" data-testid="endpoint-overridden">{{ t('accounts.protocols.served.overridden', { n: entryOf(e)!.overridden_models }) }}</SHint>
+            <SHint v-if="providersOf(e)" inline size="xs" data-testid="endpoint-providers">{{ providersOf(e) }}</SHint>
           </template>
         </li>
       </ul>

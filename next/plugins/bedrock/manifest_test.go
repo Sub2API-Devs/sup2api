@@ -19,11 +19,12 @@ import (
 )
 
 // hostCompat is the range of cores the plugin installs on. Its lower bound
-// is the first core release with the forwarding V2 contract (Execute and
-// RelayUpstream with UpstreamRequest.response_stream,
-// docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md "core V"); an older core
-// speaks another plugin protocol version and refuses the package anyway.
-const hostCompat = ">=0.1.304 <0.2.0"
+// is the first core release with plugin protocol 4, where a request names
+// its upstream endpoint (RequestMeta.upstream_endpoint) and an account type
+// answers for its endpoints itself (ExecuteStream, manifest answer
+// "plugin"); an older core speaks another plugin protocol version and
+// refuses the package anyway.
+const hostCompat = ">=0.3.0 <0.4.0"
 
 // TestManifestPassesCoreChecks runs manifest.json through the checks the
 // server runs before it installs a plugin (Tooling: the runtime binaries are
@@ -39,12 +40,12 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	}
 }
 
-// The plugin refuses cores before the forwarding V2 contract.
+// The plugin refuses cores before plugin protocol 4.
 func TestHostCompat(t *testing.T) {
 	for version, want := range map[string]bool{
-		"0.1.290": false, "0.1.302": false, "0.1.303": false,
-		"0.1.304": true, "0.1.304-rc.1": true, "0.1.999": true,
-		"0.2.0": false,
+		"0.2.0": false, "0.2.999": false,
+		"0.3.0": true, "0.3.0-rc.1": true, "0.3.999": true,
+		"0.4.0": false,
 	} {
 		if got, err := check.HostCompatible(hostCompat, version); err != nil || got != want {
 			t.Errorf("core %s: compatible = %v (%v), want %v", version, got, err, want)
@@ -95,7 +96,7 @@ func TestManifestShape(t *testing.T) {
 	}
 	// An ordinary forwarding plugin: no platform, routes, jobs or database
 	// of its own; its UI is the account form.
-	if len(m.Capabilities) != 1 || m.Capabilities[0].ID != manifest.CapPlatformAdapter {
+	if len(m.Capabilities) != 2 || m.Capabilities[0].ID != manifest.CapPlatformAdapter || m.Capabilities[1].ID != manifest.CapPlatformAnswer {
 		t.Fatalf("capabilities = %+v", m.Capabilities)
 	}
 	if len(m.Platforms) != 0 || len(m.Routes) != 0 || m.Database != nil || len(m.UserPermissions) != 0 {
@@ -274,7 +275,7 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "bedrock" || h.Info.GetVersion() != bedrock.Version {
 		t.Fatalf("info = %v", h.Info)
 	}
-	if !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAdapter) {
+	if !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAdapter) || !slices.Contains(h.Info.GetCapabilities(), manifest.CapPlatformAnswer) {
 		t.Errorf("capabilities = %v", h.Info.GetCapabilities())
 	}
 }

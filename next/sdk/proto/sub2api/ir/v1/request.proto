@@ -1,0 +1,356 @@
+syntax = "proto3";
+
+package sub2api.ir.v1;
+
+import "sub2api/ir/v1/common.proto";
+
+option go_package = "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1;irv1";
+
+// Request is a client request in the protocol-neutral form.
+message Request {
+  // "1.<minor>": the version negotiated for the converter it is handed to.
+  string ir_version = 1;
+  // The model the request goes upstream with (after the account's mapping).
+  string model = 2;
+  // The model as the client named it.
+  string client_model = 3;
+  // The client asked for a stream.
+  bool stream = 4;
+  // The system prompt outside the conversation (Anthropic system, Responses
+  // instructions): text parts only. System and developer messages inside
+  // the conversation stay in messages.
+  repeated Part system = 5;
+  repeated Message messages = 6;
+  repeated Tool tools = 7;
+  ToolChoice tool_choice = 8;
+  Sampling sampling = 9;
+  Reasoning reasoning = 10;
+  Format format = 11;
+  // A conversation ending with an assistant message: true when the client
+  // means it as a finished turn (OpenAI), false when it is the start of the
+  // reply for the model to continue (a prefill: Anthropic, Gemini).
+  bool last_is_turn = 12;
+  Service service = 13;
+  repeated Ext ext = 14;
+  // The client's protocol ("anthropic.messages").
+  string src_protocol = 15;
+  // The losses the parse recorded (read-only for a build; it reports its own
+  // in its result).
+  repeated Loss losses = 16;
+  // What the request asks for (1.1). The zero value is a reply, so a
+  // conversation request does not carry the field.
+  Task task = 17;
+  // The options of an embedding request (1.1); its inputs are its user
+  // messages, one text part each.
+  EmbedSpec embed = 18;
+  // The output asked for beyond text (1.1): an image request.
+  OutputSpec output = 19;
+}
+
+// Task is what a request asks for.
+enum Task {
+  // A reply: a conversation, an image. The zero value means what a request
+  // of 1.0 means, so an older converter is handed it without a loss.
+  // buf:lint:ignore ENUM_ZERO_VALUE_SUFFIX
+  TASK_GENERATE = 0;
+  // The embedding of each input; the reply has one embedding block per
+  // input, in input order.
+  TASK_EMBED = 1;
+  // How many input tokens the request would take; the reply is a usage
+  // with count_only.
+  TASK_COUNT = 2;
+}
+
+// EmbedSpec are the options of an embedding request, each unset when the
+// client gave none.
+message EmbedSpec {
+  // The size of the vectors asked for.
+  optional int64 dimensions = 1;
+  // What the embeddings are for (Gemini taskType).
+  string task_type = 2;
+  // The title of each input, by input; empty for one without.
+  repeated string titles = 3;
+  // How the client wants the vectors written (float, base64): the client's
+  // writer applies it.
+  string encoding_format = 4;
+}
+
+// OutputSpec is the output a request asks for beyond text.
+message OutputSpec {
+  // The kinds of output asked for ("text", "image").
+  repeated string modalities = 1;
+  ImageSpec image = 2;
+}
+
+// ImageSpec are the options of a generated image, each unset when the client
+// gave none.
+message ImageSpec {
+  optional int64 n = 1;
+  // "<width>x<height>" or a word (auto).
+  string size = 2;
+  // A ratio ("16:9").
+  string aspect_ratio = 3;
+  string quality = 4;
+  string background = 5;
+  // The file format: png | jpeg | webp.
+  string format = 6;
+  // The compression level, in percent.
+  optional int64 compression = 7;
+  // How many partial images to stream.
+  optional int64 partial_images = 8;
+}
+
+message Message {
+  enum Role {
+    ROLE_UNSPECIFIED = 0;
+    ROLE_SYSTEM = 1;
+    ROLE_DEVELOPER = 2;
+    ROLE_USER = 3;
+    ROLE_ASSISTANT = 4;
+    // Holds exactly one tool_result part.
+    ROLE_TOOL = 5;
+  }
+  Role role = 1;
+  repeated Part parts = 2;
+  // The upstream's id of the message (a Responses item id); opaque, only
+  // for an upstream of the same family.
+  string upstream_id = 3;
+  string src = 4;
+}
+
+// Part is one content part of a message.
+message Part {
+  string src = 1;
+  CacheMark cache = 2;
+  oneof kind {
+    Text text = 3;
+    Refusal refusal = 4;
+    Image image = 5;
+    File file = 6;
+    ToolCall tool_call = 7;
+    ToolResult tool_result = 8;
+    Thinking thinking = 9;
+  }
+  // Who issued the part's signature (text, tool_call, thinking).
+  Signer signed_by = 10;
+  // The token the client placed the part's signature in, as it sent it (a
+  // gts1 value): opaque to a converter, decoded by the core.
+  string client_token = 11;
+}
+
+message Text {
+  string text = 1;
+  // An upstream reasoning signature of the text (a Gemini text part's
+  // thoughtSignature), as issued.
+  optional bytes signature = 2;
+}
+
+message Refusal {
+  string text = 1;
+}
+
+message Image {
+  // An http(s) or data URL; or data with its media type.
+  string url = 1;
+  bytes data = 2;
+  string media_type = 3;
+  // A detail other than auto, as the client named it.
+  string detail = 4;
+  // What the image is to the request (1.1).
+  enum Role {
+    // An input image: the zero value, as every image of 1.0 is.
+    // buf:lint:ignore ENUM_ZERO_VALUE_SUFFIX
+    ROLE_INPUT = 0;
+    // The mask of an image edit.
+    ROLE_MASK = 1;
+  }
+  Role role = 5;
+}
+
+message File {
+  // One of: a URL, data with its media type, a file id, a text source.
+  string url = 1;
+  bytes data = 2;
+  string media_type = 3;
+  string file_id = 4;
+  string filename = 5;
+  // The media type the client declared for a URL source; a build labelling
+  // the media falls back to it when the content does not say.
+  string declared_type = 6;
+  string text = 7;
+  // The content as a data URL, when it is not plain base64 (data and
+  // media_type are then empty).
+  string data_url = 8;
+}
+
+enum ToolKind {
+  TOOL_KIND_UNSPECIFIED = 0;
+  // args is JSON.
+  TOOL_KIND_FUNCTION = 1;
+  // args is the free-form input.
+  TOOL_KIND_CUSTOM = 2;
+  // A tool definition only: web search run by the upstream.
+  TOOL_KIND_WEB_SEARCH = 3;
+}
+
+message ToolCall {
+  string call_id = 1;
+  string name = 2;
+  ToolKind kind = 3;
+  string args = 4;
+  optional bytes signature = 5;
+}
+
+message ToolResult {
+  string call_id = 1;
+  bool is_error = 2;
+  // text, image and file parts.
+  repeated Part parts = 3;
+  // The result answers no call of the conversation (a Gemini
+  // functionResponse pairs with calls by name and order): it has no call id
+  // to stand on.
+  bool unanswering = 4;
+}
+
+// Thinking is reasoning history: the text the model showed, its signature,
+// or reasoning only its upstream can read, any of them alone.
+message Thinking {
+  string text = 1;
+  optional bytes signature = 2;
+  // Sealed reasoning as the client sent it back (an Anthropic
+  // redacted_thinking block, a Responses reasoning item): JSON.
+  bytes sealed = 3;
+  // The family that sealed it.
+  string sealed_by = 4;
+}
+
+message Tool {
+  ToolKind kind = 1;
+  // Required for a function and a custom tool.
+  string name = 2;
+  string description = 3;
+  // A function's parameters: the JSON Schema as the client gave it.
+  bytes schema_json = 4;
+  optional bool strict = 5;
+  CacheMark cache = 6;
+  // Custom tools only.
+  CustomFormat custom_format = 7;
+  // Web search only.
+  WebSearch web_search = 8;
+  string src = 9;
+  // The other members of the definition, by family.
+  repeated Ext ext = 10;
+}
+
+// CustomFormat is the input format of a custom tool.
+message CustomFormat {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_TEXT = 1;
+    TYPE_GRAMMAR = 2;
+  }
+  Type type = 1;
+  // A grammar's syntax: lark | regex.
+  string syntax = 2;
+  string definition = 3;
+}
+
+message WebSearch {
+  // low | medium | high.
+  string context_size = 1;
+  repeated string allowed_domains = 2;
+  repeated string blocked_domains = 3;
+  optional int32 max_uses = 4;
+  UserLocation user_location = 5;
+}
+
+message UserLocation {
+  string city = 1;
+  string country = 2;
+  string region = 3;
+  string timezone = 4;
+}
+
+message ToolChoice {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MODE_AUTO = 1;
+    MODE_NONE = 2;
+    MODE_REQUIRED = 3;
+    // The tool called name.
+    MODE_TOOL = 4;
+    // One of allowed, under allowed_mode (MODE_AUTO or MODE_REQUIRED).
+    MODE_ALLOWED = 5;
+  }
+  Mode mode = 1;
+  string name = 2;
+  repeated string allowed = 3;
+  Mode allowed_mode = 4;
+  string src = 5;
+}
+
+// Sampling are the common sampling parameters, each set when the client
+// gave it. A value its field cannot hold (a fractional top_k) travels in
+// Request.ext under the parameter's name instead.
+message Sampling {
+  optional int64 max_tokens = 1;
+  optional double temperature = 2;
+  optional double top_p = 3;
+  optional int64 top_k = 4;
+  repeated string stop = 5;
+  optional int64 seed = 6;
+  optional double presence_penalty = 7;
+  optional double frequency_penalty = 8;
+  optional bool parallel_tool_calls = 9;
+}
+
+message Reasoning {
+  enum Effort {
+    EFFORT_UNSPECIFIED = 0;
+    EFFORT_NONE = 1;
+    EFFORT_MINIMAL = 2;
+    EFFORT_LOW = 3;
+    EFFORT_MEDIUM = 4;
+    EFFORT_HIGH = 5;
+    EFFORT_XHIGH = 6;
+    EFFORT_MAX = 7;
+  }
+  // The summary of its reasoning the client asked to see; any value but
+  // unspecified means the client wants to see reasoning.
+  enum Summary {
+    SUMMARY_UNSPECIFIED = 0;
+    SUMMARY_AUTO = 1;
+    SUMMARY_CONCISE = 2;
+    SUMMARY_DETAILED = 3;
+  }
+  Effort effort = 1;
+  // The client's thinking budget in tokens, when it gave one instead of an
+  // effort.
+  optional int64 budget_tokens = 2;
+  Summary summary = 3;
+  // The client explicitly turned reasoning off.
+  optional bool off = 4;
+  string src = 5;
+}
+
+// Format is the requested output format.
+message Format {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_TEXT = 1;
+    TYPE_JSON_OBJECT = 2;
+    TYPE_JSON_SCHEMA = 3;
+  }
+  Type type = 1;
+  string name = 2;
+  string description = 3;
+  bytes schema_json = 4;
+  optional bool strict = 5;
+  string src = 6;
+}
+
+message Service {
+  string tier = 1;
+  string cache_key = 2;
+  string safety_identifier = 3;
+}

@@ -463,6 +463,7 @@ const MENU_PERMS: Record<string, string | string[]> = {
   '/segments': 'segment:read',
   '/roles': 'role:read',
   '/plugins': 'plugin:read',
+  '/protocols': 'plugin:read',
   '/market': 'plugin:market:read',
   '/publishers': 'publisher:read',
   '/nodes': 'node:read',
@@ -559,6 +560,7 @@ const MENUS = [
     label: L('Plugins', '插件'),
     items: [
       { id: 'plugins', label: L('Installed plugins', '已安装插件'), icon: 'plugin', path: '/plugins' },
+      { id: 'protocols', label: L('Protocols & conversion', '协议与转换'), icon: 'code', path: '/protocols' },
       { id: 'market', label: L('Plugin market', '插件市场'), icon: 'market', path: '/market' },
       { id: 'publishers', label: L('Publishers', '发布者'), icon: 'publisher', path: '/publishers' }
     ]

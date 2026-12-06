@@ -1,0 +1,11 @@
+-- sql
+INSERT INTO "protocol_converter_choices" ("protocol","side","provider_plugin_key","owner","chosen_by") VALUES ($1,$2,$3,$4,$5) ON CONFLICT ("protocol","side") DO UPDATE SET "provider_plugin_key"=$6,"owner"=$7,"chosen_by"=$8,"chosen_at"=now() RETURNING "chosen_at"
+-- vars
+$1 string "openai.chat"
+$2 string "inbound"
+$3 string "acme"
+$4 string "core"
+$5 int64 7
+$6 string "acme"
+$7 string "core"
+$8 int64 7

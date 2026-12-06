@@ -1,0 +1,76 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "claude-sonnet-4-5",
+  "system": [
+    {
+      "src": "system",
+      "text": {
+        "text": "You are a weather assistant."
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "What is the weather like in Paris?"
+          }
+        }
+      ],
+      "src": "messages[0]"
+    },
+    {
+      "role": "ROLE_ASSISTANT",
+      "parts": [
+        {
+          "src": "messages[1].content[0]",
+          "toolCall": {
+            "callId": "toolu_01",
+            "name": "get_weather",
+            "kind": "TOOL_KIND_FUNCTION",
+            "args": "{\"location\":\"Paris\"}"
+          }
+        }
+      ],
+      "src": "messages[1]"
+    },
+    {
+      "role": "ROLE_TOOL",
+      "parts": [
+        {
+          "src": "messages[2].content[0]",
+          "toolResult": {
+            "callId": "toolu_01",
+            "parts": [
+              {
+                "src": "messages[2].content[0].content",
+                "text": {
+                  "text": "18 degrees, clear"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "src": "messages[2].content[0]"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_FUNCTION",
+      "name": "get_weather",
+      "description": "Get the current weather in a given location",
+      "schemaJson": "eyJwcm9wZXJ0aWVzIjp7ImxvY2F0aW9uIjp7InR5cGUiOiJzdHJpbmcifX0sInJlcXVpcmVkIjpbImxvY2F0aW9uIl0sInR5cGUiOiJvYmplY3QifQ==",
+      "src": "tools[0]"
+    }
+  ],
+  "toolChoice": {
+    "mode": "MODE_AUTO",
+    "src": "tool_choice"
+  },
+  "srcProtocol": "anthropic.count_tokens",
+  "task": "TASK_COUNT"
+}

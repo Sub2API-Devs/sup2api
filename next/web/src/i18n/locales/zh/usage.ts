@@ -131,8 +131,11 @@ export default {
     responseLost: '响应侧丢失',
     rejected: '被拒绝的账号类型',
     allRejected: '全部拒绝',
-    secondHop: '带 1: 前缀的路径属于第 2 跳（{hops}）',
     lossy: '转换有丢失：{categories}',
+    providers: '入站 {inbound} · 出站 {outbound}',
+    inbound: '入站转换器',
+    outbound: '出站转换器',
+    answerPluginHint: '给客户端的回答和计费用量由账号类型的插件生成',
     filters: { converted: '已转换', lossy: '有丢失' }
   },
   converted: '已转换',

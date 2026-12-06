@@ -1,0 +1,2 @@
+{"model":"m","n":1,"logprobs":false,"top_logprobs":0,"presence_penalty":0,
+	"frequency_penalty":0.0,"logit_bias":{},"stop":[],"modalities":["text"],"seed":null,"messages":[{"role":"user","content":"hi"}]}

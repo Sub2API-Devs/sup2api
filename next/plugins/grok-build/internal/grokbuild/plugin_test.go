@@ -138,6 +138,43 @@ func TestValidateCredentialsAndSettingsJson(t *testing.T) {
 	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"client_version":"1.0.46","client_identifier":"grok-shell"}`)}); err != nil {
 		t.Fatalf("unexpected ValidateSettings error: %v", err)
 	}
+	for _, bad := range []string{
+		`{"session_pool_size":-1}`,
+		`{"session_pool_size":65}`,
+		`{"session_pool_size":1.5}`,
+		`{"session_ttl_minutes":4}`,
+		`{"session_ttl_minutes":1441}`,
+	} {
+		if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(bad)}); err == nil {
+			t.Fatalf("expected invalid pool settings %s to be rejected", bad)
+		}
+	}
+	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":0,"session_ttl_minutes":5}`)}); err != nil {
+		t.Fatalf("unexpected ValidateSettings error on valid min pool: %v", err)
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":8,"session_ttl_minutes":120}`)}); err != nil {
+		t.Fatalf("Configure custom pool settings: %v", err)
+	}
+	if sz, ttl := p.settings.Load().sessionPoolValues(); sz != 8 || ttl != 120 {
+		t.Fatalf("custom sessionPoolValues = (%d, %d), want (8, 120)", sz, ttl)
+	}
+	upPool, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Account: &pluginv1.Account{Id: 10, Type: TypeOAuth, CredentialsJson: `{"access_token":"at-10"}`},
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"},
+		Body:    []byte(`{"model":"grok-4.6","input":"hi"}`),
+	})
+	if err != nil {
+		t.Fatalf("BuildUpstream custom pool: %v", err)
+	}
+	if upPool.GetHeaders()["x-sub2api-grok-pool-size"] != "8" || upPool.GetHeaders()["x-sub2api-grok-pool-ttl-min"] != "120" {
+		t.Fatalf("missing bridge pool headers: %v", upPool.GetHeaders())
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"session_pool_size":0}`)}); err != nil {
+		t.Fatalf("Configure disabled pool: %v", err)
+	}
+	if sz, ttl := p.settings.Load().sessionPoolValues(); sz != 0 || ttl != 240 {
+		t.Fatalf("disabled sessionPoolValues = (%d, %d), want (0, 240)", sz, ttl)
+	}
 }
 
 func TestBuildUpstreamAllProtocolsAndAcceptHeaders(t *testing.T) {
@@ -159,41 +196,37 @@ func TestBuildUpstreamAllProtocolsAndAcceptHeaders(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		acc        *pluginv1.Account
-		proto      string
-		stream     bool
-		body       string
-		params     map[string]string
-		wantURL    string
-		wantMeth   string
-		wantCLI    bool
-		wantAccept string
+		name            string
+		acc             *pluginv1.Account
+		proto, endpoint string
+		stream          bool
+		body            string
+		params          map[string]string
+		wantURL         string
+		wantMeth        string
+		wantCLI         bool
+		wantAccept      string
 	}{
-		{"responses oauth", oauthAcc, ProtocolResponses, true, `{"model":"grok-4.6","stream":true}`, nil, DefaultCLIBaseURL + "/responses", http.MethodPost, true, "text/event-stream"},
-		{"chat direct", directAcc, ProtocolChat, false, `{"model":"grok-4.6"}`, nil, "https://api.x.ai/v1/chat/completions", http.MethodPost, false, ""},
-		{"images gen non-stream", oauthAcc, ProtocolImages, false, `{"model":"grok-imagine-image"}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "application/json"},
-		{"images gen stream", oauthAcc, ProtocolImages, true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "text/event-stream"},
-		{"images edit non-stream", directAcc, ProtocolImagesEdit, false, `{"model":"grok-imagine-image"}`, nil, "https://api.x.ai/v1/images/edits", http.MethodPost, false, "application/json"},
-		{"images edit stream", oauthAcc, ProtocolImagesEdit, true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/edits", http.MethodPost, true, "text/event-stream"},
-		{"videos gen", oauthAcc, ProtocolVideosGenerations, false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/generations", http.MethodPost, true, "application/json"},
-		{"videos edits", oauthAcc, ProtocolVideosEdits, false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/edits", http.MethodPost, true, "application/json"},
-		{"videos extensions", directAcc, ProtocolVideosExtensions, false, `{"model":"grok-imagine-video"}`, nil, "https://api.x.ai/v1/videos/extensions", http.MethodPost, false, "application/json"},
-		{"videos status", oauthAcc, ProtocolVideosStatus, false, `{}`, map[string]string{"id": "vid_1"}, DefaultCLIBaseURL + "/videos/vid_1", http.MethodGet, true, "application/json"},
-		{"audio tts without model", oauthAcc, ProtocolAudioTTS, false, `{"input":"hello","voice":"ara"}`, nil, DefaultCLIBaseURL + "/tts", http.MethodPost, true, "application/json, audio/*"},
-		{"audio stt", oauthAcc, ProtocolAudioSTT, false, `{"audio":"base64"}`, nil, DefaultCLIBaseURL + "/stt", http.MethodPost, true, "application/json"},
+		{"responses oauth", oauthAcc, ProtocolResponses, "", true, `{"model":"grok-4.6","stream":true}`, nil, DefaultCLIBaseURL + "/responses", http.MethodPost, true, "text/event-stream"},
+		{"chat direct", directAcc, ProtocolChat, "", false, `{"model":"grok-4.6"}`, nil, "https://api.x.ai/v1/chat/completions", http.MethodPost, false, ""},
+		{"images gen non-stream", oauthAcc, ProtocolImages, "images_generations", false, `{"model":"grok-imagine-image"}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "application/json"},
+		{"images gen stream", oauthAcc, ProtocolImages, "images_generations", true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/generations", http.MethodPost, true, "text/event-stream"},
+		{"images edit non-stream", directAcc, ProtocolImages, "images_edits", false, `{"model":"grok-imagine-image"}`, nil, "https://api.x.ai/v1/images/edits", http.MethodPost, false, "application/json"},
+		{"images edit stream", oauthAcc, ProtocolImages, "images_edits", true, `{"model":"grok-imagine-image","stream":true}`, nil, DefaultCLIBaseURL + "/images/edits", http.MethodPost, true, "text/event-stream"},
+		{"videos gen", oauthAcc, ProtocolVideosGenerations, "", false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/generations", http.MethodPost, true, "application/json"},
+		{"videos edits", oauthAcc, ProtocolVideosEdits, "", false, `{"model":"grok-imagine-video"}`, nil, DefaultCLIBaseURL + "/videos/edits", http.MethodPost, true, "application/json"},
+		{"videos extensions", directAcc, ProtocolVideosExtensions, "", false, `{"model":"grok-imagine-video"}`, nil, "https://api.x.ai/v1/videos/extensions", http.MethodPost, false, "application/json"},
+		{"videos status", oauthAcc, ProtocolVideosStatus, "", false, `{}`, map[string]string{"id": "vid_1"}, DefaultCLIBaseURL + "/videos/vid_1", http.MethodGet, true, "application/json"},
+		{"audio tts without model", oauthAcc, ProtocolAudioTTS, "", false, `{"input":"hello","voice":"ara"}`, nil, DefaultCLIBaseURL + "/tts", http.MethodPost, true, "application/json, audio/*"},
+		{"audio stt", oauthAcc, ProtocolAudioSTT, "", false, `{"audio":"base64"}`, nil, DefaultCLIBaseURL + "/stt", http.MethodPost, true, "application/json"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			up, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 				Account: tc.acc,
-				Meta: &pluginv1.RequestMeta{
-					Protocol:   tc.proto,
-					Stream:     tc.stream,
-					Model:      "grok-voice",
-					PathParams: tc.params,
-				},
+				Meta: &pluginv1.RequestMeta{Protocol: tc.proto, UpstreamEndpoint: tc.endpoint, Stream: tc.stream,
+					Model: "grok-voice", PathParams: tc.params},
 				Body: []byte(tc.body),
 			})
 			if err != nil {

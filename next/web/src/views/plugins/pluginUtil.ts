@@ -1,7 +1,7 @@
 // Shared helpers and DTOs of the plugin pages (list, consent, detail,
 // rollout, market). Shapes not frozen by CONTRACTS.md are typed loosely and
 // read tolerantly (camelCase or snake_case).
-import type { DatabaseAccess, LText, PluginRefusal, PluginRoleGrant, PluginSummary, Trust, ResourceConflict } from '@/api/types'
+import type { DatabaseAccess, LText, PluginAdvisory, PluginAnswerMode, PluginConverter, PluginRefusal, PluginRoleGrant, PluginSummary, Trust, ResourceConflict } from '@/api/types'
 import type { Tone } from '@sub2api/ui'
 import { useOptionalT } from '@/composables/optionalText'
 
@@ -194,7 +194,8 @@ export interface AccountTypeSummary {
   label: LText | undefined
   /** Supported platform ids (built-in, this plugin's or other plugins'). */
   platforms: string[]
-  platformDeclarations?: Array<{ platform: string; endpoints?: string[] }>
+  /** answerPlugin: the plugin writes the answers of some endpoint of the platform (manifest answer, answerByEndpoint). */
+  platformDeclarations?: Array<{ platform: string; endpoints?: string[]; answerPlugin?: boolean }>
 }
 
 /**
@@ -202,13 +203,17 @@ export interface AccountTypeSummary {
  * or manifest summary (CONTRACTS §13). Platforms may be ids or manifest
  * objects ({platform, endpoints, ...}).
  */
+/** Whether a manifest platform entry of an account type has the plugin write any answer (manifest.AccountPlatform.PluginAnswers). */
+const pluginAnswers = (p: unknown) => [pick(p, 'answer'), ...Object.values(pick<Record<string, string>>(p, 'answerByEndpoint', 'answer_by_endpoint') ?? {})].includes('plugin')
+
 export function accountTypesOf(o: unknown): AccountTypeSummary[] {
   return asArray<Record<string, any>>(pick(o, 'account_types', 'accountTypes')).map((a) => ({
     id: String(pick(a, 'id', 'type') ?? ''),
     label: pick<LText>(a, 'label'),
     platformDeclarations: asArray(pick(a, 'platform_declarations') ?? pick(a, 'platforms')).map((p) => ({
       platform: typeof p === 'string' ? p : String(pick(p, 'platform', 'id') ?? ''),
-      endpoints: typeof p === 'string' || pick(p, 'endpoints') == null ? undefined : asArray<string>(pick(p, 'endpoints'))
+      endpoints: typeof p === 'string' || pick(p, 'endpoints') == null ? undefined : asArray<string>(pick(p, 'endpoints')),
+      ...(pluginAnswers(p) && { answerPlugin: true })
     })),
     platforms: asArray(pick(a, 'platforms'))
       .map((p) => (typeof p === 'string' ? p : String(pick(p, 'platform', 'id') ?? '')))
@@ -409,6 +414,13 @@ export interface PluginDetail {
   resources?: PluginResourcesInfo | null
   egress_policy?: string
   versions?: PluginVersion[]
+  /** The converters the current version declares, with whether each is in force. */
+  converters?: PluginConverter[]
+  /** The account types whose answers the plugin writes itself. */
+  answer_modes?: PluginAnswerMode[]
+  /** The SDK version the plugin reports, and the known problems of that version. */
+  sdk_version?: string
+  advisories?: PluginAdvisory[]
 }
 
 /**

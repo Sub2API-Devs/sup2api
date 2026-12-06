@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
 )
@@ -25,20 +26,13 @@ const sessionTokenHeader = "X-Amz-Security-Token"
 
 // BuildUpstream implements pluginsdk.UpstreamBuilder: a Claude request for
 // InvokeModel, or InvokeModelWithResponseStream when it streams, with the
-// final InvokeModel body (invokeBody), authorized by the account.
-func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
+// final InvokeModel body (invokeBody); a request for another model for
+// Converse or ConverseStream (converseBody). Authorized by the account.
+func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	if protocol := in.GetMeta().GetProtocol(); protocol != ProtocolMessages {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
 	}
-	a, err := readAccount(in.GetAccount())
-	if err != nil {
-		return nil, err
-	}
-	id, err := a.modelID(pluginsdk.RequestModel(in))
-	if err != nil {
-		return nil, err
-	}
-	body, err := invokeBody(in.GetBody(), in.GetInboundHeaders()[betaHeader], id)
+	a, id, err := target(in)
 	if err != nil {
 		return nil, err
 	}
@@ -49,18 +43,47 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	// switch it to invoke-with-response-stream and answer SSE the client did
 	// not ask for. The openai-style plugins read RequestStream on purpose,
 	// for their stream-only types; the two are not to be unified.
-	return p.invoke(a, id, in.GetMeta().GetStream(), body)
+	return p.request(conversion(ctx, in), a, id, in.GetMeta().GetStream(), in.GetBody(), in.GetInboundHeaders()[betaHeader])
 }
 
-// invoke is the InvokeModel request of the account for model id with the
-// final body. Content-Type and Accept are defaults the operator may change;
+// target is the account of an attempt and the Bedrock id of the model it
+// asks for.
+func target(in *pluginv1.ExecuteRequest) (account, string, error) {
+	a, err := readAccount(in.GetAccount())
+	if err != nil {
+		return a, "", err
+	}
+	id, err := a.modelID(pluginsdk.RequestModel(in))
+	return a, id, err
+}
+
+// request is the account's request for model id of a Messages body, given
+// the client's anthropic-beta header: through Converse for a model that is
+// not Claude (usesConverse), through InvokeModel otherwise.
+func (p *Plugin) request(ctx *irconv.Context, a account, id string, stream bool, body []byte, betas string) (*pluginv1.UpstreamRequest, error) {
+	if usesConverse(id) {
+		out, err := converseBody(ctx, body, id)
+		if err != nil {
+			return nil, err
+		}
+		return p.invoke(a, id, conversePath(id, stream), out)
+	}
+	out, err := invokeBody(body, betas, id)
+	if err != nil {
+		return nil, err
+	}
+	return p.invoke(a, id, invokePath(id, stream), out)
+}
+
+// invoke is the runtime request of the account for model id: the action at
+// path with the final body. Content-Type and Accept are defaults the operator may change;
 // the authorization is authoritative, and with a signature so is the
 // Content-Type it covers. The URL is the one signed. A session token goes
 // only with a signature that covers it: without one (an access key, an API
 // key) X-Amz-Security-Token is removed, so that one the operator's header
 // settings add does not reach AWS and fail the request.
-func (p *Plugin) invoke(a account, id string, stream bool, body []byte) (*pluginv1.UpstreamRequest, error) {
-	req, err := http.NewRequest(http.MethodPost, p.apiBase(a.region)+invokePath(id, stream), nil)
+func (p *Plugin) invoke(a account, id, path string, body []byte) (*pluginv1.UpstreamRequest, error) {
+	req, err := http.NewRequest(http.MethodPost, p.apiBase(a.region)+path, nil)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, "the request has no valid address")
 	}
@@ -78,9 +101,6 @@ func (p *Plugin) invoke(a account, id string, stream bool, body []byte) (*plugin
 	if auth.Get(sessionTokenHeader) == "" {
 		u.RemoveHeader(sessionTokenHeader)
 	}
-	if stream {
-		u.ResponseStream(ResponseStream)
-	}
 	built, err := u.Build()
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -88,11 +108,15 @@ func (p *Plugin) invoke(a account, id string, stream bool, body []byte) (*plugin
 	return built, nil
 }
 
-// BuildTestRequest implements pluginsdk.Platform: a non-streaming
-// InvokeModel call of the Messages ping. The host sends it as described, so
-// the plugin signs it like a gateway request. Its usage is read with the
-// anthropic.messages rules.
-func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
+// BuildTestRequest implements pluginsdk.Platform: a non-streaming call of
+// the Messages ping, signed like a gateway request - InvokeModel's for a
+// Claude model, Converse's for any other (usesConverse;
+// TestConverseTestRequest). The host does not send it for these account
+// types: their answers are the plugin's (manifest answer "plugin"), so the
+// account test of the declared protocol goes through ExecuteStream like a
+// request (CONTRACTS §151.7), where the answer of either API is read. It
+// stays what the type's test request is for a host that asks for one.
+func (p *Plugin) BuildTestRequest(ctx context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	a, err := readAccount(in.GetAccount())
 	if err != nil {
 		return nil, err
@@ -105,11 +129,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	if err != nil {
 		return nil, err
 	}
-	body, err := invokeBody([]byte(anthropic.MessagesPingBody("", 1)), "", id)
-	if err != nil {
-		return nil, err
-	}
-	up, err := p.invoke(a, id, false, body)
+	up, err := p.request(&irconv.Context{Context: ctx, Protocol: ProtocolMessages}, a, id, false, []byte(anthropic.MessagesPingBody(id, 1)), "")
 	if err != nil {
 		return nil, err
 	}

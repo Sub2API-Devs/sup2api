@@ -1,0 +1,6 @@
+{
+  "input": [
+    "alpha\nbeta"
+  ],
+  "model": "gemini-embedding-001"
+}

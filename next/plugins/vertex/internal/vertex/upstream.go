@@ -9,20 +9,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
 )
 
-// actions are the model methods of the upstream protocols. Streams are asked
-// for as server-sent events, the only stream format the core relays.
-var actions = map[string]string{
-	ProtocolGenerate:       "generateContent",
-	ProtocolStreamGenerate: "streamGenerateContent?alt=sse",
-	ProtocolCountTokens:    "countTokens",
+// action is the model method of protocol on the upstream endpoint: that of
+// the gemini endpoint (generateContent, or streamGenerateContent as
+// server-sent events, gemini.GenerateMethod; stream for a request naming
+// no endpoint), or countTokens; ok is false for a protocol the plugin does
+// not speak.
+func action(protocol, endpoint string, stream bool) (method string, ok bool) {
+	switch protocol {
+	case ProtocolGenerate:
+		return gemini.GenerateMethod(endpoint, stream), true
+	case ProtocolCountTokens:
+		return "countTokens", true
+	}
+	return "", false
 }
 
 const (
@@ -51,11 +60,15 @@ func (p *Plugin) apiBase(t target) string {
 	return "https://" + t.Location + "-" + APIHost
 }
 
-// apiVersion is the Vertex AI version a request goes on (CONTRACTS §134.2):
-// a Gemini client's /v1beta call goes to v1beta1, Vertex's beta; everything
-// else (a /v1 call, a converted request, the account test) to v1.
-func apiVersion(meta *pluginv1.RequestMeta) string {
-	if v, ok := gemini.ClientVersion(meta); ok && v == gemini.VersionV1Beta {
+// apiVersion is the Vertex AI version of a request (CONTRACTS §134.2): a
+// Gemini client's request (clientProtocol gemini.*) on a v1beta upstream
+// endpoint goes to v1beta1, Vertex's beta; everything else to v1: a Gemini
+// client's v1 request, a request converted from another protocol and the
+// account test (neither has a Gemini version of its own, whatever endpoint
+// the core picked), and a request naming no endpoint.
+func apiVersion(clientProtocol, endpoint string) string {
+	gem := strings.HasPrefix(clientProtocol, manifest.PlatformGemini+".")
+	if gem && endpoint != "" && gemini.EndpointVersion(endpoint) == gemini.VersionV1Beta {
 		return versionBeta
 	}
 	return versionStable
@@ -133,39 +146,88 @@ func (p *Plugin) request(acc *pluginv1.Account, version, model, action string) (
 	return upstreamRequest{url: address, model: id, auth: auth}, err
 }
 
+// countWrappers are the members a Gemini API countTokens body wraps its
+// generation request in (camelCase or snake_case).
+var countWrappers = []string{"generateContentRequest", "generate_content_request"}
+
+// countMembers are the members of a generation request Vertex AI's
+// countTokens takes at its top level (camelCase or snake_case); the rest
+// (model, toolConfig, safetySettings, cachedContent, labels) it refuses.
+var countMembers = map[string]bool{
+	"contents": true, "systemInstruction": true, "system_instruction": true,
+	"tools": true, "generationConfig": true, "generation_config": true,
+}
+
+// countTokensBody is a Gemini API countTokens body as Vertex AI's
+// countTokens takes it. The Gemini API wraps a request carrying a system
+// instruction, tools or a generation config in generateContentRequest (the
+// core's conversions always do, naming the model); Vertex AI has those
+// members at the top level and no wrapper, so the wrapped request is
+// unwrapped to the members it takes, as they were written. A body without
+// the wrapper goes as it is.
+func countTokensBody(body []byte) []byte {
+	for _, k := range countWrappers {
+		inner := gjson.GetBytes(body, k)
+		if !inner.IsObject() {
+			continue
+		}
+		out := []byte{'{'}
+		inner.ForEach(func(key, value gjson.Result) bool {
+			if countMembers[key.Str] {
+				if len(out) > 1 {
+					out = append(out, ',')
+				}
+				out = append(append(append(out, key.Raw...), ':'), value.Raw...)
+			}
+			return true
+		})
+		return append(out, '}')
+	}
+	return body
+}
+
 // BuildUpstream implements pluginsdk.UpstreamBuilder. Vertex AI takes the
-// Gemini API's body as it is, so the body goes upstream byte for byte; the
+// Gemini API's body as it is, so the body goes upstream byte for byte (a
+// countTokens body wrapping its request is unwrapped, countTokensBody); the
 // model (after the account's mapping) goes into the path. Only the
 // credential is authoritative; the content type and the client headers the
 // core hands over (the gemini platform's passHeaders, already filtered) are
 // defaults the operator may override.
 func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	protocol := in.GetMeta().GetProtocol()
-	action, ok := actions[protocol]
+	meta := in.GetMeta()
+	protocol, endpoint := meta.GetProtocol(), meta.GetUpstreamEndpoint()
+	method, ok := action(protocol, endpoint, pluginsdk.RequestStream(in))
 	if !ok {
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", protocol)
 	}
-	req, err := p.request(in.GetAccount(), apiVersion(in.GetMeta()), in.GetMeta().GetModel(), action)
+	req, err := p.request(in.GetAccount(), apiVersion(meta.GetClientProtocol(), endpoint), meta.GetModel(), method)
 	if err != nil {
 		return nil, err
+	}
+	body := in.GetBody()
+	if protocol == ProtocolCountTokens {
+		body = countTokensBody(body)
 	}
 	return pluginsdk.NewUpstream(http.MethodPost, req.url).
 		DefaultHeaderMap(in.GetInboundHeaders()).
 		DefaultHeader("content-type", contentType).
 		HeaderMap(req.auth).
-		Body(in.GetBody()).
+		Body(body).
 		Model(req.model).
 		Build()
 }
 
 // BuildTestRequest implements pluginsdk.Platform: the smallest
-// generateContent call. Its usage is read with the gemini.generate rules.
+// gemini.generate call on the endpoint the core names for it (streamed on a
+// stream endpoint), on Vertex's v1 like every request without a Gemini
+// client. Its usage is read with the gemini.generate rules.
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	model := strings.TrimSpace(in.GetModel())
 	if model == "" {
 		model = DefaultTestModel
 	}
-	req, err := p.request(in.GetAccount(), versionStable, model, actions[ProtocolGenerate])
+	endpoint := pluginsdk.TestEndpoint(in, ProtocolGenerate)
+	req, err := p.request(in.GetAccount(), apiVersion("", endpoint), model, gemini.GenerateMethod(endpoint, false))
 	if err != nil {
 		return nil, err
 	}

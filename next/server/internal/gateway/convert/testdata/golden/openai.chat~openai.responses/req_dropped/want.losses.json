@@ -1,0 +1,30 @@
+{
+  "image": [
+    "messages[1].content[1].image_url.detail"
+  ],
+  "other": [
+    "frequency_penalty",
+    "logit_bias",
+    "logprobs",
+    "made_up",
+    "max_tokens",
+    "messages[0].content[0].prompt_cache_breakpoint",
+    "messages[0].name",
+    "messages[1].content[0].cache_control",
+    "messages[1].name",
+    "messages[2].name",
+    "modalities",
+    "prediction",
+    "presence_penalty",
+    "response_format.json_schema.extra",
+    "seed",
+    "stop",
+    "stream_options.other",
+    "tools[0].cache_control",
+    "tools[0].function.extra",
+    "top_logprobs"
+  ],
+  "tool": [
+    "function_call"
+  ]
+}

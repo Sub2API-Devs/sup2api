@@ -74,6 +74,28 @@ func TestAttemptHookRunsOnEveryAttempt(t *testing.T) {
 	}
 }
 
+// The attempt hook sees the endpoint the attempt goes upstream on
+// (upstream_endpoint, CONTRACTS §156), as the attempt's calls do; the
+// request hook, before any account is chosen, none.
+func TestAttemptHookUpstreamEndpoint(t *testing.T) {
+	e := newEnv(t)
+	req, att := &fakeHook{}, &fakeHook{}
+	e.addPluginHook("mod", guardHook(300, "open"), []string{"model"}, req)
+	e.addPluginHook("mod", attemptHook("per-account"), []string{"model"}, att)
+	if r := e.messages(body(testModel, false)); r.status != 200 {
+		t.Fatalf("status %d %s", r.status, r.body)
+	}
+	e.record()
+	b := e.plat.builds
+	if att.count() != 1 || len(b) != 1 || att.calls[0].GetMeta().GetUpstreamEndpoint() != "messages" ||
+		b[0].GetMeta().GetUpstreamEndpoint() != "messages" {
+		t.Fatalf("attempt hook %v, build %v", att.calls, b)
+	}
+	if got := req.calls[0].GetMeta().GetUpstreamEndpoint(); got != "" {
+		t.Fatalf("request hook upstream endpoint %q", got)
+	}
+}
+
 // A deny at an attempt ends the request: no other account is tried.
 func TestAttemptHookDenyStopsFailover(t *testing.T) {
 	e := newEnv(t)

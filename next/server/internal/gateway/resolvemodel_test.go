@@ -29,7 +29,7 @@ func resolveEnv(t *testing.T, req manifest.EndpointRequest, withClient bool) (*e
 		pf := manifest.Platform{ID: "rm", Usage: builtinPlatform(t, "anthropic").Usage,
 			PassHeaders: []string{"x-rm-hint"},
 			Endpoints:   []manifest.Endpoint{ep}}
-		info := e.addAccountType("rm", "rm_key", rp, manifest.AccountPlatform{Platform: "rm"})
+		info := e.addAccountType("rm", "rm_key", rp, manifest.AccountPlatform{Platform: "rm", Answer: manifest.AnswerPassthrough})
 		if withClient {
 			e.gen.addPlatform(info, pf, rp)
 		} else {

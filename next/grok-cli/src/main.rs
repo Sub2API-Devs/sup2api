@@ -5,6 +5,7 @@ mod env_info;
 mod http_client;
 mod local_gateway;
 mod server;
+mod session_pool;
 mod tls;
 mod wire;
 mod zstd_frame;

@@ -274,11 +274,11 @@ export interface GroupServedProtocol {
 export type ConversionLossPolicy = 'allow' | 'safe' | 'strict'
 
 /** Route grade: native, a converted grade, or local (count_tokens estimated by the core without an upstream). */
-export type ConversionGrade = 'native' | 'good' | 'fair' | 'discouraged' | 'local'
+export type ConversionGrade = 'native' | 'good' | 'fair' | 'local'
 
 export type ConversionLossCategory = 'tool' | 'reasoning' | 'image' | 'other'
 
-/** Paths lost per category; a path prefixed "1:" belongs to the second hop. */
+/** Paths lost per category. */
 export type ConversionLosses = Partial<Record<ConversionLossCategory, string[]>>
 
 /** An account type refused for the request: by policy (policy, category, path) or not convertible (error). */
@@ -290,13 +290,27 @@ export interface ConversionRejection {
   error?: string
 }
 
+/** The converter of one side of a recorded conversion: "core" or a plugin id, with the plugin's version. */
+export type ConversionSide = Pick<ConverterProvider, 'provider'> & Partial<Pick<ConverterProvider, 'version'>>
+
+/** Who wrote the answer the client got: the upstream's own bytes, or the account type's plugin. */
+export type AnswerSource = 'passthrough' | 'plugin'
+
+/** Kind of a conversion: "form" is an endpoint served by its form partner, the endpoint of the same protocol answering in the other stream form (formOf, e.g. Gemini generateContent ↔ streamGenerateContent); lossless and the core's, not a conversion between protocols (CONTRACTS §156.5). */
+export type ConversionKind = 'form'
+
 /** usage_logs.conversion: how the request was converted, what was lost and which account types were refused. */
 export interface ConversionTrace {
   v: number
   /** Absent when no account served (all refused). */
   grade?: ConversionGrade
+  /** "form": the endpoint was served by its form partner, the reply only changed stream form, nothing was converted between protocols (CONTRACTS §156). */
+  kind?: ConversionKind
   /** Protocols passed through, client first. */
   hops?: string[]
+  /** The converters that read the client's request and wrote the upstream one; absent on rows recorded before them. */
+  inbound?: ConversionSide | null
+  outbound?: ConversionSide | null
   /** Effective policy of the serving account. */
   policy?: ConversionLossPolicy
   lost?: ConversionLosses
@@ -357,7 +371,12 @@ export interface NotificationRecord {
   next_attempt_at: string
   created_at: string
   sent_at: string | null
+  /** The kind of a converter notification; '' or absent for any other. */
+  kind?: NotificationKind | ''
 }
+
+/** Notifications about protocol converters, sent to the holders of plugin:manage. */
+export type NotificationKind = 'converter_inactive' | 'converter_reverted' | 'converter_unhealthy'
 
 // ------------------------------------------------------------------ platforms (CONTRACTS §13)
 
@@ -463,6 +482,8 @@ export interface AccountTypeEndpoint {
   grade: ConversionGrade
   /** Protocols passed through when converted, client first (three for a two-hop composition). */
   via?: string[]
+  /** "form": served by its form partner, the endpoint of the other stream mode the type declares, nothing to open (CONTRACTS §156). */
+  kind?: ConversionKind
 }
 
 /** A platform an account type declares support for. */
@@ -506,6 +527,53 @@ export interface AccountType {
   platforms: AccountTypePlatform[]
   /** Endpoints of available supported platforms (native) plus converted ones. */
   endpoints: AccountTypeEndpoint[]
+  /** The protocols the type speaks itself: those of the endpoints its manifest lists. */
+  declared_protocols?: DeclaredProtocol[]
+  /** Protocols the plugin suggests opening on a new account; only the console's form applies them. */
+  suggested_protocols?: string[]
+  /** What an account of the type may open through a conversion (its extra_protocols): same family, other families, plugin protocols. */
+  selectable_protocols?: SelectableProtocol[]
+}
+
+/** Who writes the answer of a declared protocol: the core relays the upstream's bytes, or the plugin produces it. */
+export type AnswerMode = 'passthrough' | 'plugin'
+
+/** A protocol an account type declares, with the endpoint it is declared on. */
+export interface DeclaredProtocol {
+  protocol: string
+  endpoint_id: string
+  answer: AnswerMode
+}
+
+/** The provider of one side of a conversion: "core" or a plugin id. */
+export interface ConverterProvider {
+  provider: string
+  /** The plugin's version; '' for the core. */
+  version: string
+  third_party: boolean
+}
+
+/** A protocol an account type does not declare and can serve through a conversion. */
+export interface SelectableProtocol {
+  protocol: string
+  label: LText
+  /** Platform of the protocol. */
+  family: string
+  /** What the protocol carries (chat, images, embeddings, count_tokens, other); the form groups by it. */
+  domain?: string
+  /** The declared protocol a request on it is sent upstream as. */
+  target_protocol: string
+  grade: ConversionGrade
+  /** Who parses the client's request and writes its answer. */
+  inbound: ConverterProvider
+  /** Who builds the upstream request and reads its answer. */
+  outbound: ConverterProvider
+  /** What the conversion cannot carry, as the converter states it (not a runtime verdict). */
+  lossy_hints: string[]
+  /** In suggested_protocols. */
+  suggested: boolean
+  /** Served by a transitional converter; for diagnosis only. */
+  legacy?: boolean
 }
 
 /**
@@ -518,18 +586,30 @@ export interface ModelProtocolRule {
   protocols: string[]
 }
 
-/** How an account serves a protocol: natively, adapted to another endpoint of the same platform, or converted to another platform. */
-export type ServedVia = 'native' | 'adapted' | 'converted'
+/** How an account serves a protocol: its type declares it, or a conversion serves it (design #25 §E.1). */
+export type ServedVia = 'native' | 'converted'
+
+/** Why an account serves a protocol it does not declare: ticked on the account, or named by a model rule. */
+export type ServedSource = 'extra' | 'model_rule'
 
 /** A protocol an account serves now (read-only, GET /accounts/:id). */
 export interface AccountServedProtocol {
   protocol: string
   via: ServedVia
   grade: ConversionGrade
-  /** Protocols passed through when adapted or converted, client first. */
+  /** Protocols passed through when converted, client first. */
   hops?: string[] | null
   /** The client models served on it; null = no model restriction. */
   models: string[] | null
+  /** Set on a protocol the type does not declare. */
+  source?: ServedSource
+  /** Models with a rule that leaves the protocol out. */
+  overridden_models?: number
+  /** Providers of the two sides of the conversion ("core" or a plugin id). */
+  inbound_provider?: string
+  outbound_provider?: string
+  /** Ticked on the account, but no converter serves it now. */
+  stale?: boolean
 }
 
 /** Caps of a list of client models on one account; its models share one set of counters, 0 = unlimited (CONTRACTS §68, §71). */
@@ -702,6 +782,8 @@ export interface Account {
   spm_window_seconds?: number
   /** Protocols of the account type's own platforms the account serves; null = all of them (DESIGN-2026-11-17-PROTOCOL-BINDING §3.1). */
   protocols?: string[] | null
+  /** Protocols the type does not declare, opened through a conversion for every model without a rule; never null from the server. */
+  extra_protocols?: string[]
   /** Protocols per model list, conversions included; a model in no entry is served on the account's own protocols only (§3.2). */
   model_protocols?: ModelProtocolRule[]
   /** Read-only, GET /accounts/:id: what the account serves now. */
@@ -1063,6 +1145,8 @@ export interface UsageLog {
   upstream_protocol?: string
   /** Conversion record (operators only); null when native and nothing was refused. */
   conversion?: ConversionTrace | null
+  /** Absent on rows recorded before it. */
+  answer_source?: AnswerSource | ''
   endpoint: string
   model: string
   upstream_model?: string
@@ -1194,7 +1278,15 @@ export interface GatewaySettings {
   media_download_max_mb: number
   /** Largest client request body and WebSocket message, 1–1024 MB (default 128); the only request size limit. */
   max_request_body_mb: number
+  /** Longest silence of a plugin writing an answer; 0 = no limit (default), else 1000–3600000 ms. */
+  plugin_answer_idle_timeout_ms?: number
+  /** Timeout of one call to a plugin converter; 0 = no limit (default), else 1000–3600000 ms. */
+  converter_call_timeout_ms?: number
 }
+
+/** The two time limits of plugin answers and converters: 0, or a value within GATEWAY_TIMEOUT_RANGE. */
+export type GatewayTimeoutSetting = 'plugin_answer_idle_timeout_ms' | 'converter_call_timeout_ms'
+export const GATEWAY_TIMEOUT_RANGE: [number, number] = [1000, 3_600_000]
 
 /**
  * Off (default), only a request converted to Anthropic gets max_tokens when the
@@ -1209,7 +1301,7 @@ export interface ClaudeMaxTokensRule {
 }
 
 /** The numeric gateway settings (one value each). */
-export type GatewayNumberSetting = Exclude<keyof GatewaySettings, 'claude_max_tokens'>
+export type GatewayNumberSetting = Exclude<keyof GatewaySettings, 'claude_max_tokens' | GatewayTimeoutSetting>
 
 /** Core load balancing of new sessions within a tier (GET/PUT /settings/scheduling, CONTRACTS §89). */
 export interface SchedulingSettings {
@@ -1313,6 +1405,14 @@ export interface PluginSummary {
   /** Manifest icon of the current version: `text:<label>` or a package path below `asset_base`. */
   icon?: string
   asset_base?: string
+  /** The converters the current version declares, with whether each is in force. */
+  converters?: PluginConverter[]
+  /** The account types whose answers the plugin writes itself. */
+  answer_modes?: PluginAnswerMode[]
+  /** The SDK version the plugin reports. */
+  sdk_version?: string
+  /** Known problems of that SDK version; they warn, they do not block. */
+  advisories?: PluginAdvisory[]
 }
 
 /** Why the nodes refuse to load a plugin version; `message` is the runtime's own text. */
@@ -1447,6 +1547,196 @@ export interface PluginReview {
   needs_db_schema_unconfined?: boolean
   /** Fixed statement for a plugin declaring account types: it receives every request in full. Not a permission. */
   request_access?: LText
+  /** The converters the version declares, each with what installing it would change. */
+  converters?: ReviewConverter[]
+  /** The account types whose answers the plugin writes itself. */
+  answer_modes?: PluginAnswerMode[]
+  /** What the version does to answers and conversions; `new` ones of a high level need their own acknowledgement. */
+  risks?: ReviewRisk[]
+  /** Converters that would not be in force as chosen now. */
+  warnings?: ConverterWarning[]
+}
+
+// ------------------------------------------------------------------ protocols and conversion
+
+export type ConverterSide = 'inbound' | 'outbound'
+
+/** owner: the protocol's owner serves it; replaced: an administrator's choice does; inactive: not in force. */
+export type ConverterState = 'owner' | 'replaced' | 'inactive'
+
+/** Why a converter is not in force. */
+export type ConverterReason = 'owner_kept' | 'owner_gone' | 'not_chosen' | 'chosen_not_enabled' | 'duplicate' | 'plugin_disabled' | 'outbound_not_replaceable' | 'ir_version_mismatch'
+
+/** The provider in force on one side of a protocol. */
+export interface ActiveConverter {
+  provider: string
+  version: string
+  state: ConverterState
+}
+
+/** A provider of a side that is not in force. */
+export interface ConverterCandidate extends ActiveConverter {
+  reason?: ConverterReason | ''
+  /** An administrator may switch the side to it. */
+  can_activate?: boolean
+}
+
+/** The administrator's choice of a protocol's inbound provider; chosen_by is null while the owner serves by default. */
+export interface ConverterChoice {
+  provider: string
+  chosen_by: string | null
+  chosen_at: string | null
+}
+
+export type ProtocolWarningCode = 'no_inbound_converter' | 'owner_gone' | 'converter_unhealthy' | 'stale_accounts'
+
+export interface ProtocolWarning {
+  code: ProtocolWarningCode | string
+  message: string
+}
+
+/** A protocol with the converters of its two sides (GET /protocols). */
+export interface ProtocolInfo {
+  protocol: string
+  label: LText
+  platform: string
+  /** "core" or the id of the plugin declaring the protocol. */
+  owner: string
+  domain: string
+  inbound: {
+    /** null: no converter serves the side now. */
+    active: ActiveConverter | null
+    candidates: ConverterCandidate[]
+    choice: ConverterChoice
+  }
+  outbound: {
+    active: ActiveConverter | null
+    candidates: ConverterCandidate[]
+    replaceable: boolean
+  }
+  /** Accounts opening it through a conversion: ticked, by a model rule, and ticked without a converter. */
+  accounts: { extra: number; model_rule: number; stale: number }
+  /** Of a plugin converter over the last hour; zero for the core's. */
+  health: { failures_1h: number; p99_ms: number }
+  warnings: ProtocolWarning[]
+}
+
+/** GET /protocols/matrix: a cell per client protocol an upstream protocol can serve. */
+export interface ProtocolMatrix {
+  protocols: string[]
+  /** The domain of each of protocols, in the same order. */
+  domains?: Array<{ protocol: string; domain: string }>
+  /** domain: the client protocol's, what the page groups the matrix by. */
+  cells: Array<{ client: string; upstream: string; domain?: string; grade: ConversionGrade; inbound_provider: string; outbound_provider: string }>
+}
+
+/** An account of GET /protocols/:protocol/accounts: opening the protocol (inbound) or declaring it (outbound). */
+export interface ProtocolAccount {
+  id: number
+  name: string
+  plugin_key: string
+  type: string
+  type_label?: LText
+  source: ServedSource | 'declared'
+  /** The number of models a model rule opens it for; null otherwise. */
+  models: number | null
+  stale: boolean
+}
+
+/** choose: at install; switch: on the protocols page; revert: by the core (actor null). */
+export type ProtocolEventAction = 'choose' | 'switch' | 'revert'
+
+/** A change of a protocol's converter (GET /protocols/events). */
+export interface ProtocolEvent {
+  id: number
+  at: string
+  action: ProtocolEventAction
+  protocol: string
+  side: ConverterSide
+  from: string
+  to: string
+  actor: string | null
+  reason?: string
+}
+
+/** What replacing a protocol's converter touches. */
+export interface ConverterImpact {
+  endpoints: string[]
+  accounts: number
+  account_types: Array<{ plugin_key: string; type: string; label: LText; accounts: number }>
+}
+
+/** PUT /protocols/:protocol/converters/inbound; a provider equal to the owner drops the choice. */
+export interface ConverterSwitchRequest {
+  provider: string
+  /** Required to replace a built-in protocol's converter (409 builtin_replace_unconfirmed without). */
+  confirm_builtin?: boolean
+  /** Only answers {impact}: nothing changes. */
+  dry_run?: boolean
+}
+
+export type ConverterChoiceOption = 'keep' | 'replace'
+
+/** A converter a reviewed version declares. */
+export interface ReviewConverter {
+  protocol: string
+  side: ConverterSide
+  owner: string
+  /** The protocol is one of the core's. */
+  builtin: boolean
+  current_provider: string
+  /** Another provider serves the side already. */
+  duplicate: boolean
+  default_choice: ConverterChoiceOption
+  choices: ConverterChoiceOption[]
+  impact?: ConverterImpact
+}
+
+/** An account type's answer mode on a platform. */
+export interface PluginAnswerMode {
+  account_type: string
+  platform: string
+  answer: AnswerMode
+}
+
+export interface ReviewRisk {
+  code: 'answer_plugin' | 'converter' | string
+  level: 'low' | 'medium' | 'high' | string
+  /** Not in the version approved now; all true on a first install. */
+  new: boolean
+  message: string
+}
+
+/** A converter left out of force by an install, or a choice the install did not take. */
+export interface ConverterWarning {
+  code: 'converter_duplicate' | 'builtin_replace_unconfirmed' | string
+  protocol: string
+  side: ConverterSide
+  owner: string
+  provider: string
+  state: ConverterState
+  message: string
+}
+
+/** The converter choices of an install, an upgrade or a consent: "<protocol>/<side>" → choice; absent keeps every current provider. */
+export interface ConverterChoices {
+  converter_choices?: Record<string, ConverterChoiceOption>
+  confirm_builtin?: boolean
+}
+
+/** A converter a plugin declares, as its list and detail show it. */
+export interface PluginConverter {
+  protocol: string
+  side: ConverterSide
+  state: ConverterState
+  reason?: ConverterReason | ''
+  owner: string
+  active_provider: string
+}
+
+export interface PluginAdvisory {
+  code: string
+  message: string
 }
 
 /** A role column of the consent matrix (review role_columns), for the viewer. */
@@ -1643,6 +1933,8 @@ export interface NodeInfo {
   boot_id: string
   addr: string
   host_version: string
+  /** os-arch of the node, e.g. linux-amd64 (CONTRACTS §146); absent from older cores. */
+  platform?: string
   started_at: string
   last_heartbeat: string
   plugins: Record<string, string | Record<string, any>>

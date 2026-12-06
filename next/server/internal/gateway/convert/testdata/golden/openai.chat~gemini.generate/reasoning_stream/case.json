@@ -1,0 +1,13 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": true
+  },
+  "upstream": [
+    "recorded/gemini.generate/reasoning.response.json",
+    "recorded/gemini.generate/reasoning.stream.sse"
+  ],
+  "note": "History reasoning is dropped; the upstream thoughtSignature is a response reasoning loss."
+}

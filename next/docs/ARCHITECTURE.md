@@ -814,7 +814,7 @@ sequenceDiagram
 
 ### 6.2 调度
 
-- 候选账号 = API Key 所属分组的账号 ∩ 账号类型能服务该端点（原生或经转换）的账号 ∩ 账号在该入站协议下提供请求的模型（账号的协议绑定，CONTRACTS §110：跨平台转换默认关闭，按模型开启） ∩ 状态正常 ∩ 参与调度 ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限
+- 候选账号 = API Key 所属分组的账号 ∩ 账号类型能服务该端点（原生或经转换）的账号 ∩ 账号在该入站协议下提供请求的模型（账号的协议绑定，CONTRACTS §110：类型没有声明的协议要经转换，默认不开，由账号的“额外开放协议”或模型的协议限定开放） ∩ 状态正常 ∩ 参与调度 ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限
 - 顺序：粘性绑定的账号优先；其余按 `priority` 升序，同优先级按 `weight` 加权随机（不放回抽样）；逐个获取并发槽位，失败切换时跳过已试过的账号（CONTRACTS §18）。排序用的 `priority` / `weight` 可能已被插件为本次请求改写（见下）
 - **插件改写调度参数（可选扩展点，CONTRACTS §24）**：声明了 `scheduler.rank` 的插件可以为**一次请求**改写候选账号的 `priority` 和 `weight`，核心拿改写后的值跑上面这套算法。只对**未命中粘性绑定**的请求调用，每个请求一次（失败切换复用结果），多个插件按 `order` 串行、后者看到前者的结果；超时、出错或结果非法一律 fail open，退回账号自身的值。候选集的筛选、并发槽位、限流、冷却、端点与模型支持性仍全部由核心把关 —— **核心保留最终调度权**，插件只是临时改写账号本来就有的两个参数，不能凭空加账号，也不写库。本次实际发生的改写记入 `usage_logs.sched_decisions`（jsonb，迁移 0011，接口暂不暴露，CONTRACTS §24.5）
 - 限流：rpm/tpm 逐条记录，判断和展示都是精确的近 60 秒（CONTRACTS §68.3），tpm 设了上限时准入即预占（§78.3）；tpd 已移除；spm 是 60 秒滚动窗口内去重的会话数（会话 = 粘性会话键，无粘性规则时每请求一会话；窗口内已有的会话总是放行）。达到上限的账号在本窗口内不参与调度；全部不可用时返回 429 `rate_limited`
@@ -865,7 +865,7 @@ sequenceDiagram
 | 路由 | 每个 generation 构建一个内层路由表，挂在核心路由之后；插件启用、禁用、升级时随 generation 原子切换（参考 new-api 的 `plugin-router.go`） |
 | 冲突检查 | 安装和启用时检查：不能占用核心路由（`/api`、`/plugin-ui`、`/health` 等）；插件平台的 id 不能与内置平台或其他插件的平台重复，端点不能与任何其他平台的端点冲突 |
 | 协议归属 | 协议由平台的端点定义；账号类型通过 `accountTypes[].platforms` 声明支持哪些平台，从而为这些平台的端点提供服务（见 6.6） |
-| 协议转换 | 核心内置转换器（`gateway/convert`）；端点协议和账号上游协议不同时，核心有对应转换器（或经 `openai.responses` 的两跳组合）就能转换，没有就只调度原生支持该协议的账号（见 6.6、CONTRACTS §88）。同一平台内的转换（chat ↔ Responses）默认生效；转换到账号类型没有声明的平台默认关闭，要在账号上为模型开启（CONTRACTS §110） |
+| 协议转换 | 核心内置转换器：协议单元和内部 IR 在 SDK 的转换库 `sdk/irconv/canon`（插件经稳定面 `sdk/irconv` 复用同一份实现），核心的 `gateway/convert` 只留注册表、gts1 和过渡转换器（CONVERT-MATRIX §4.1）；端点协议和账号上游协议不同时，端点协议有入站侧、账号上游协议有出站侧就能转换（两侧都经内部 IR，不经第三个协议），没有就只调度原生支持该协议的账号（见 6.6、CONTRACTS §88）。回答走同一条管线：用量在转换之前按账号上游协议的规则读，网关直接驱动上游协议的 Reader 和端点协议的 Writer，第一个内容事件之前的失败可以换号，上游错误按端点的错误格式渲染（CONTRACTS §147）。上游回答不是声明协议的账号类型（清单 `answer: "plugin"`，如 bedrock）由插件经 `ExecuteStream` 把回答写成声明协议，再进同一条管线；核心不解任何厂商分帧（CONTRACTS §151）。转换一律默认关闭：账号类型没有声明的协议（不分是否同平台）要由管理员在账号上开放，对全部模型（`extra_protocols`）或按模型（`model_protocols`）；清单只能建议（`suggestedProtocols`），不能替账号开放（CONTRACTS §83.3、§110）。转换器可以由插件提供（清单 `converters`、`ConverterService`），每个协议每一侧谁生效由所有权和管理员的选择决定（CONVERT-MATRIX §4.2、CONTRACTS §148、§150） |
 | 以后的扩展 | `kind: "custom"`：由插件的 HTTPService 处理，但复用核心的 API Key 鉴权和计费（用于异步任务类接口） |
 
 ### 6.5 粘性会话
@@ -943,7 +943,7 @@ flowchart LR
 
 1. 按请求路径匹配端点 → 得到平台 P 和协议
 2. API Key → 分组 G
-3. 候选账号 = G 中账号类型**支持平台 P** 的账号；此外，账号类型支持的其他平台里若有协议能由核心转换器从本端点协议转换过去，这些账号也是候选：每个类型取转换质量最好（等级、跳数、声明顺序）且流式模式相容的端点；计数端点不转换，没有原生计数端点的类型由核心本地估算（CONTRACTS §88.2）。这些“其他平台”的账号只对在账号上开启了该入站协议的模型参与（`model_protocols`）；支持平台 P 的账号也可以在账号上关闭某个协议，或限定模型只在某些协议下提供（`protocols`、`model_protocols`，CONTRACTS §110）
+3. 候选账号 = G 中账号类型**声明了这个协议**的账号（原生）；此外，账号类型声明的协议里若有转换器能从本端点协议转换过去，这些账号也是候选：每个类型取转换质量最好（等级、声明顺序）且流式模式相容的端点；计数端点不转换，没有原生计数端点的类型由核心本地估算（CONTRACTS §88.2）。经转换的账号只在账号开放了该入站协议时参与（`extra_protocols`，或 `model_protocols` 里覆盖该模型的条目）；原生的账号也可以在账号上关闭某个协议，或限定模型只在某些协议下提供（`protocols`、`model_protocols`，CONTRACTS §110）
 4. 没有候选账号 → 404/503；候选账号全部被账号的协议绑定过滤（没有账号在这个端点上提供这个模型）→ 404（CONTRACTS §110.5）；有则按粘性会话、优先级（同一优先级内原生 → good → fair → discouraged → local）、并发、失败切换调度
 5. 考察到经转换的账号时核心才转换请求（每个类型一次），账号或分组的丢失策略（allow / safe / strict）决定能否接受损失；被拒绝的账号跳过、不计尝试，全部被拒绝时 400 `unsupported_conversion`（CONTRACTS §88.3、§88.4）
 6. 选中账号后由其账号类型所属插件构造上游请求；需转换时由核心转换请求和响应，用量按上游协议读取，转换情况记入使用记录 `conversion`
@@ -953,8 +953,8 @@ flowchart LR
 | 平台 | 端点 | 协议 | 错误格式 | 用量口径 |
 |---|---|---|---|---|
 | anthropic | `POST /v1/messages` · `POST /v1/messages/count_tokens`（不计费） | `anthropic.messages` · `anthropic.count_tokens` | anthropic | exclusive |
-| openai | `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/embeddings` · `POST /v1/images/generations` · `POST /v1/images/edits`（JSON，CONTRACTS §118） | `openai.chat` · `openai.responses` · `openai.embeddings` · `openai.images` · `openai.images_edit` | openai | inclusive |
-| gemini | `POST /v1beta/models/{model}:generateContent` · `POST /v1beta/models/{model}:streamGenerateContent` · `POST /v1beta/models/{model}:countTokens`（不计费） | `gemini.generate` · `gemini.stream_generate` · `gemini.count_tokens` | gemini | inclusive |
+| openai | `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/embeddings` · `POST /v1/images/generations` · `POST /v1/images/edits`（JSON，CONTRACTS §118） | `openai.chat` · `openai.responses` · `openai.embeddings` · `openai.images`（生图、改图两个端点，CONTRACTS §156） | openai | inclusive |
+| gemini | `POST /v1beta/models/{model}:generateContent` · `POST /v1beta/models/{model}:streamGenerateContent` · `POST /v1beta/models/{model}:countTokens`（不计费） | `gemini.generate`（非流式、流式两个端点，CONTRACTS §156） · `gemini.count_tokens` | gemini | inclusive |
 
 内置平台同时提供：API Key 读取方式（anthropic：`x-api-key`/`Authorization`；openai：`Authorization: Bearer`；gemini：`x-goog-api-key` 或 `?key=`）、模型与流式标志的位置（gemini 的模型在路径里，流式由端点决定）、转发给插件的请求字段和请求头、用量提取规则、默认粘性规则（`source=builtin`）。
 
@@ -1566,7 +1566,7 @@ anthropic 平台及其端点、用量规则、默认粘性规则由**核心内�
 | 构造请求 | `Execute`（`sdk/pluginsdk/standard` 加 anthropic 预设）：按 `meta.protocol` 选上游路径 `base_url + /v1/messages` 或 `/v1/messages/count_tokens`；`x-api-key` 是权威头，`anthropic-version`（客户端没带时默认 `2023-06-01`）、`anthropic-beta`（透传）是默认头；请求体是核心改写（含模型映射）之后的，原样交回 |
 | 错误分类 | 400 直接返回；401/403 切换并禁用账号；429 切换并冷却到 `retry-after`（默认 60 秒）；529 切换并冷却 30 秒；5xx 切换并冷却 10 秒 |
 | 数据 | 不用数据库、不提供插件接口和用户权限（0.4.0 删除了模型目录，CONTRACTS §129） |
-| 升级演示 | 测试版本 `0.4.1-test`（`testdata/upgrade`，只改版本号）在流量下升级，验证切换期间请求不中断；带迁移的升级由 dynweight 的测试版本 `0.6.1-test` 演示（`0004_config_rule_count.sql`，加字段并回填已保存的配置） |
+| 升级演示 | 测试版本 `0.5.1-test`（`testdata/upgrade`，只改版本号）在流量下升级，验证切换期间请求不中断；带迁移的升级由 dynweight 的测试版本 `0.6.1-test` 演示（`0004_config_rule_count.sql`，加字段并回填已保存的配置） |
 | 权限 | `platform.register`、`ui.native` |
 
 另有市场插件 **relay（Claude 中转）**：只声明账号类型 `relay_key`（支持平台 `anthropic`，按平台覆盖 passHeaders），演示多个插件的账号类型在同一分组中共同服务 `/v1/messages`。

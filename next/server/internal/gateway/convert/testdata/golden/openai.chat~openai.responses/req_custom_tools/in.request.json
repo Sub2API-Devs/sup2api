@@ -1,0 +1,17 @@
+{"model":"m",
+	"tools":[
+		{"type":"function","function":{"name":"get"}},
+		{"type":"custom","custom":{"name":"shell","description":"run a command"}},
+		{"type":"custom","custom":{"name":"text","format":{"type":"text"}}},
+		{"type":"custom","custom":{"name":"sql","format":{"type":"grammar","grammar":{"definition":"start: SELECT","syntax":"lark"}}}}
+	],
+	"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"get"}},{"type":"custom","custom":{"name":"shell"}}]}},
+	"messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","tool_calls":[
+			{"id":"call_f","type":"function","function":{"name":"get","arguments":"{}"}},
+			{"id":"call_c","type":"custom","custom":{"name":"shell","input":"ls -la"}}]},
+		{"role":"tool","tool_call_id":"call_f","content":"fn result"},
+		{"role":"tool","tool_call_id":"call_c","content":"file list"},
+		{"role":"tool","tool_call_id":"call_unknown","content":[{"type":"text","text":"x"}]}
+	]}

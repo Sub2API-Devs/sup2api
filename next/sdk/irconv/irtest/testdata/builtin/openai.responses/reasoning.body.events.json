@@ -1,0 +1,70 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "output[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "thinking": "**Factoring 391**\n\n391 = 17 x 23.\n\n**Answer**\n\nSo it is not prime."
+    },
+    "seq": "3"
+  },
+  {
+    "sealed": {
+      "raw": "ewogICAgICAiaWQiOiAicnNfNjgyMGYzODNkN2MwODE5MTg0NjcxMWM1ZGY4MjMzYmMwYWM1YmE1N2FhZmNiYWM3IiwKICAgICAgInR5cGUiOiAicmVhc29uaW5nIiwKICAgICAgInN1bW1hcnkiOiBbCiAgICAgICAgewogICAgICAgICAgInR5cGUiOiAic3VtbWFyeV90ZXh0IiwKICAgICAgICAgICJ0ZXh0IjogIioqRmFjdG9yaW5nIDM5MSoqXG5cbjM5MSA9IDE3IHggMjMuIgogICAgICAgIH0sCiAgICAgICAgewogICAgICAgICAgInR5cGUiOiAic3VtbWFyeV90ZXh0IiwKICAgICAgICAgICJ0ZXh0IjogIioqQW5zd2VyKipcblxuU28gaXQgaXMgbm90IHByaW1lLiIKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJlbmNyeXB0ZWRfY29udGVudCI6ICJnQUFBQUFCb0lQT0h1SjB5em1YN29ZYVhqbzJyOHgwWnVHU2lTTXFvTjZaa2RqalNDN01TSE5CRE81Qk1VSTFLcklBcjJFLXlFc2lnQmx3WEYwcmhncTZZIgogICAgfQ==",
+      "sealedBy": "openai"
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "output[1].content[0]"
+    },
+    "seq": "6"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391 = 17 × 23."
+    },
+    "seq": "7"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "8"
+  },
+  {
+    "usage": {
+      "inputTokens": "12",
+      "outputTokens": "140",
+      "reasoningTokens": "128"
+    },
+    "seq": "9"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "completed"
+    },
+    "seq": "10"
+  }
+]

@@ -124,10 +124,10 @@ describe('plugin detail view', () => {
   })
 
   it('names the first core of the plugin protocol when the nodes refuse the plugin', async () => {
-    const refusal = { code: 'outdated_contract', version: '0.1.0', host_version: '0.9.4', protocol_version: 2, first_core_version: '0.9.0', message: 'runtime text' }
+    const refusal = { code: 'outdated_contract', version: '0.1.0', host_version: '0.9.4', protocol_version: 3, first_core_version: '0.9.0', message: 'runtime text' }
     const { w } = await render('', { refusal })
     expect(w.get('[data-testid="plugin-refusal"]').text()).toBe(
-      'Plugin guard@0.1.0 was built for an older plugin protocol and cannot be loaded by this core (0.9.4, plugin protocol 2). Install a version built for core 0.9.0 or later.'
+      'Plugin guard@0.1.0 was built for an older plugin protocol and cannot be loaded by this core (0.9.4, plugin protocol 3). Install a version built for core 0.9.0 or later.'
     )
   })
 
@@ -169,5 +169,45 @@ describe('plugin detail view', () => {
     const { w, router } = await render('?tab=settings')
     expect(w.findAll('[role="tab"]').some((b) => b.text().startsWith('Settings'))).toBe(false)
     expect(router.currentRoute.value.query.tab).toBe('overview')
+  })
+
+  // design #25 §UB.4.2
+  const CONVERTERS = [
+    { protocol: 'openai.chat', side: 'inbound', state: 'replaced', reason: '', owner: 'core', active_provider: 'guard' },
+    { protocol: 'anthropic.messages', side: 'inbound', state: 'inactive', reason: 'owner_kept', owner: 'core', active_provider: 'core' }
+  ]
+
+  it('has a converters tab only for a plugin that declares converters, badged with those not in force', async () => {
+    const { w } = await render('', { converters: CONVERTERS })
+    expect(tabButton(w, 'Converters').text()).toContain('1')
+    const none = await render('?tab=converters')
+    expect(tabButton(none.w, 'Converters')).toBeUndefined()
+    expect(none.router.currentRoute.value.query.tab).toBe('overview')
+  })
+
+  it('warns of converters not in force and opens the converters tab from the warning', async () => {
+    const { w, router } = await render('', { converters: CONVERTERS })
+    const alert = w.get('[data-testid="plugin-inactive-converters"]')
+    expect(alert.text()).toContain('1 converter not in force')
+    await alert.get('button').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.tab).toBe('converters')
+    expect(w.find('[data-testid="plugin-converters"]').exists()).toBe(true)
+    // The tab lists them: the warning above it would only repeat it.
+    expect(w.find('[data-testid="plugin-inactive-converters"]').exists()).toBe(false)
+  })
+
+  it('says which protocols go back to their owners before it disables a plugin that replaces them', async () => {
+    const { w } = await render('', { converters: CONVERTERS })
+    await w.findAll('button').find((b) => b.text() === 'Disable')!.trigger('click')
+    const message = (mocks.confirm.mock.calls[0] as unknown as [{ message: string }])[0].message
+    expect(message).toContain('Once disabled, the inbound converters of these protocols go back to their owners: Chat Completions')
+    expect(message).not.toContain('Messages')
+  })
+
+  it('asks to disable a plugin that replaces no converter as before', async () => {
+    const { w } = await render()
+    await w.findAll('button').find((b) => b.text() === 'Disable')!.trigger('click')
+    expect((mocks.confirm.mock.calls[0] as unknown as [{ message: string }])[0].message).toBe(i18n.global.t('plugins.detail.disableConfirm'))
   })
 })

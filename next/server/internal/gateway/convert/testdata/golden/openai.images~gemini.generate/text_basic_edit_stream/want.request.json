@@ -1,0 +1,26 @@
+{
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Make the dot red"
+        },
+        {
+          "inlineData": {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAE=",
+            "mimeType": "image/png"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "generationConfig": {
+    "imageConfig": {
+      "aspectRatio": "1:1"
+    },
+    "responseModalities": [
+      "IMAGE"
+    ]
+  }
+}

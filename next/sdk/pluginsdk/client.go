@@ -143,7 +143,7 @@ func relay(ctx context.Context, operation string, request *pluginv1.UpstreamRequ
 // ctx is the context of the Execute, Monitor or route call or a child of
 // it. The SDK supplies the execution token; one set on request is ignored.
 func Fetch(ctx context.Context, request *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-	ex, err := scopedExecution(ctx, "Fetch", kindExecute, kindMonitor, kindHTTP)
+	ex, err := scopedExecution(ctx, "Fetch", kindExecute, kindAnswer, kindMonitor, kindHTTP)
 	if err != nil {
 		return nil, err
 	}

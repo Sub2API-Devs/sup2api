@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The protocols of a set of models as toggle chips: one per protocol the
-// account type offers, own ones first, conversions marked. An id no column
-// has (its endpoint is gone) stays as a warning chip that can only be removed.
+// account type offers, own ones first, conversions marked, every endpoint it
+// opens listed as its tooltip. An id no column has (its endpoint is gone)
+// stays as a warning chip that can only be removed.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SChip } from '@sub2api/ui'
-import { allColumns, columnState, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
+import { allColumns, holds, type ProtocolColumn, type ProtocolColumns } from './protocolBinding'
 import { useProtocolLabels } from './protocolLabels'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 
@@ -16,7 +17,7 @@ const labels = useProtocolLabels()
 
 const shown = computed(() => allColumns(props.columns))
 const unknown = computed(() => {
-  const known = new Set(shown.value.flatMap(c => c.ids))
+  const known = new Set(shown.value.map(c => c.key))
   return props.ids.filter(id => !known.has(id))
 })
 const label = (c: ProtocolColumn) => (c.via === 'converted' ? t('accounts.protocols.rules.conversionChip', { name: labels.columnName(c) }) : labels.columnName(c))
@@ -27,10 +28,10 @@ const label = (c: ProtocolColumn) => (c.via === 'converted' ? t('accounts.protoc
     <SChip
       v-for="c in shown"
       :key="c.key"
-      :pressed="columnState(ids, c) === 'on'"
-      :tone="c.via === 'converted' || columnState(ids, c) === 'partial' ? 'warning' : 'neutral'"
+      :pressed="holds(ids, c)"
+      :tone="c.via === 'converted' ? 'warning' : 'neutral'"
       :disabled="disabled"
-      :title="`${c.method} ${c.path}`"
+      :title="c.endpoints.join('\n') || undefined"
       :data-protocol="c.key"
       @update:pressed="emit('toggle', c)"
     >{{ label(c) }}</SChip>

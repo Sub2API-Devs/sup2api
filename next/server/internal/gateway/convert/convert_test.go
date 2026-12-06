@@ -1,7 +1,6 @@
 package convert
 
 import (
-	"errors"
 	"reflect"
 	"testing"
 )
@@ -20,30 +19,11 @@ func TestRegistry(t *testing.T) {
 	if nilReg.CanConvert("a", "b") || len(nilReg.Pairs()) != 0 {
 		t.Fatal("nil registry must be empty")
 	}
-	direct := 0
-	for _, p := range Default().Pairs() {
-		if len(p.Hops) == 2 {
-			direct++
-		}
-	}
-	if direct != len(builtinConverters()) {
-		t.Fatal("default registry must hold the builtins")
-	}
-
-	r := NewRegistry(stub{"anthropic.messages", "openai.chat"})
-	if err := r.Register(stub{"openai.chat", "anthropic.messages"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Register(stub{"anthropic.messages", "openai.chat"}); !errors.Is(err, ErrDuplicate) {
-		t.Fatalf("duplicate: %v", err)
-	}
+	r := NewRegistry(Legacy(stub{"anthropic.messages", "openai.chat"}, stub{"openai.chat", "anthropic.messages"})...)
 	for _, bad := range []stub{{"", "x"}, {"x", ""}, {"x", "x"}} {
-		if err := r.Register(bad); err == nil {
+		if _, err := newRegistry(Legacy(bad)); err == nil {
 			t.Fatalf("invalid converter %v accepted", bad)
 		}
-	}
-	if err := r.Register(nil); err == nil {
-		t.Fatal("nil converter accepted")
 	}
 	c, ok := r.Resolve("anthropic.messages", "openai.chat")
 	if !ok || c.From() != "anthropic.messages" || c.To() != "openai.chat" {
@@ -60,11 +40,8 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("pairs %v", p)
 	}
 	var zero Registry
-	if zero.CanConvert("a", "b") {
+	if zero.CanConvert("a", "b") || len(zero.Pairs()) != 0 {
 		t.Fatal("zero registry must be empty")
-	}
-	if err := zero.Register(stub{"a", "b"}); err != nil || !zero.CanConvert("a", "b") {
-		t.Fatalf("zero registry register: %v", err)
 	}
 }
 
@@ -77,7 +54,7 @@ func (s gradedStub) Grade() Grade { return s.grade }
 
 func TestGradesAndLosses(t *testing.T) {
 	for _, g := range []Grade{GradeNative, GradeLocal, 7} {
-		if err := (&Registry{}).Register(gradedStub{stub{"a", "b"}, g}); err == nil {
+		if _, err := newRegistry(Legacy(gradedStub{stub{"a", "b"}, g})); err == nil {
 			t.Errorf("grade %s accepted", g)
 		}
 	}
@@ -90,7 +67,7 @@ func TestGradesAndLosses(t *testing.T) {
 	l.add(LossTool, "tools[1]")
 	l.add(LossOther, "top_k")
 	l.add(LossImage, "messages[0].content[1]")
-	want := []Loss{{LossImage, "messages[0].content[1]", 0}, {LossTool, "tools[1]", 0}, {LossOther, "top_k", 0}}
+	want := []Loss{{Category: LossImage, Path: "messages[0].content[1]"}, {Category: LossTool, Path: "tools[1]"}, {Category: LossOther, Path: "top_k"}}
 	if got := l.sorted(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("losses %v", got)
 	}

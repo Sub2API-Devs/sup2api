@@ -61,6 +61,16 @@ type GatewaySettings struct {
 	// environment variable sets another, and it bounds nothing between the
 	// core and a plugin (MaxRequestBodyBytes).
 	MaxRequestBodyMB int `json:"max_request_body_mb"`
+	// PluginAnswerIdleTimeoutMs is how long a plugin that writes the answer
+	// (ExecuteStream) may send no frame while the core waits for its next
+	// one; ConverterCallTimeoutMs bounds one call of a plugin's converter:
+	// ParseRequest and BuildRequest as a whole, a reply's stream each time
+	// the core waits for the plugin (convert/limit.go). 0, the default, is
+	// no limit:
+	// nothing times a plugin's own work unless the administrator says so
+	// (CONTRACTS §112.16).
+	PluginAnswerIdleTimeoutMs int `json:"plugin_answer_idle_timeout_ms"`
+	ConverterCallTimeoutMs    int `json:"converter_call_timeout_ms"`
 }
 
 // StickySettings is the "sticky" row of the settings table.
@@ -96,6 +106,9 @@ const (
 	maxMediaDownloadMaxMB       = 1024
 	minMaxRequestBodyMB         = 1
 	maxMaxRequestBodyMB         = 1024
+	// The two plugin time limits: 0 (none), else within this range.
+	minPluginTimeLimitMs = 1000
+	maxPluginTimeLimitMs = 3600000
 	// claude_max_tokens: the fallback key, its suggested value, and the caps
 	// on the models (one override operation each), a name and a value.
 	claudeDefaultKey         = "default"
@@ -141,7 +154,27 @@ func (s GatewaySettings) normalized() GatewaySettings {
 	s.MediaDownloadMaxMB = clamp(s.MediaDownloadMaxMB, d.MediaDownloadMaxMB, minMediaDownloadMaxMB, maxMediaDownloadMaxMB)
 	s.MaxRequestBodyMB = clamp(s.MaxRequestBodyMB, d.MaxRequestBodyMB, minMaxRequestBodyMB, maxMaxRequestBodyMB)
 	s.ClaudeMaxTokens = s.ClaudeMaxTokens.normalized()
+	limit := func(v int) int {
+		if v <= 0 {
+			return 0
+		}
+		return min(max(v, minPluginTimeLimitMs), maxPluginTimeLimitMs)
+	}
+	s.PluginAnswerIdleTimeoutMs = limit(s.PluginAnswerIdleTimeoutMs)
+	s.ConverterCallTimeoutMs = limit(s.ConverterCallTimeoutMs)
 	return s
+}
+
+// pluginAnswerIdle is how long a plugin writing an answer may stay silent
+// while the core waits for its next frame; 0 is no limit.
+func (s GatewaySettings) pluginAnswerIdle() time.Duration {
+	return time.Duration(s.PluginAnswerIdleTimeoutMs) * time.Millisecond
+}
+
+// ConverterCallTimeout bounds one call of a plugin's converter; 0 is no
+// limit.
+func (s GatewaySettings) ConverterCallTimeout() time.Duration {
+	return time.Duration(s.ConverterCallTimeoutMs) * time.Millisecond
 }
 
 // mediaDownloadMaxBytes caps one media download (CONVERT-MATRIX §9.2).

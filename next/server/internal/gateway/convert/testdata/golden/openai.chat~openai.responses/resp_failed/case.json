@@ -1,0 +1,5 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
+  "note": "P3b, hand-written converter -> IR: a failed response is an upstream error, not a conversion error (defect D20)."
+}

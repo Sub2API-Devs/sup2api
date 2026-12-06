@@ -1,0 +1,91 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "usage": {
+      "inputTokens": "40",
+      "outputTokens": "1"
+    },
+    "seq": "2"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_THINKING",
+      "src": "content[0]"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "thinking": "391 = 17 x 23,"
+    },
+    "seq": "4"
+  },
+  {
+    "delta": {
+      "thinking": " so it is not prime."
+    },
+    "seq": "5"
+  },
+  {
+    "signature": {
+      "value": "RXFRQkNnSVlBaElNMWdiY0RhOUdKd1pBMmIzaEdneEJkanJrekxva3kzZGwxcGtpTU9ZZHM0bWtlVGpTdEduOVF4QmlHYW5LcG5tUFRhR1hkNHBPcWZRSnhoeUh1UlNFZDd3OFY5S05JSzZDa2ozQVlDYmFTSG8=",
+      "signedBy": {
+        "family": "anthropic"
+      }
+    },
+    "seq": "6"
+  },
+  {
+    "blockStop": {},
+    "seq": "7"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TEXT",
+      "src": "content[1]"
+    },
+    "seq": "8"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": "No. 391"
+    },
+    "seq": "9"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "text": " = 17 × 23."
+    },
+    "seq": "10"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "11"
+  },
+  {
+    "usage": {
+      "inputTokens": "40",
+      "outputTokens": "60"
+    },
+    "seq": "12"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "anthropic": "end_turn",
+      "raw": "end_turn"
+    },
+    "seq": "13"
+  }
+]

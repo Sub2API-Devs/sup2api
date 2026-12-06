@@ -1,0 +1,20 @@
+{
+  "model": "client-model",
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ],
+  "system": [
+    {
+      "type": "text",
+      "text": "Be brief."
+    },
+    {
+      "type": "text",
+      "text": "Answer in French."
+    }
+  ]
+}

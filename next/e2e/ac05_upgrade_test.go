@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,8 +16,8 @@ import (
 // testdata/upgrade overlay): anthropic's changes the version only,
 // dynweight's adds a migration.
 const (
-	anthropicUpgradeFixture   = "0.4.1-test"
-	dynweightUpgradeFixture   = "0.7.1-test"
+	anthropicUpgradeFixture   = "0.6.1-test"
+	dynweightUpgradeFixture   = "0.9.1-test"
 	dynweightFixtureMigration = "0004_config_rule_count.sql"
 )
 
@@ -211,5 +212,53 @@ func TestAC05_EnableBuiltinKeepsNodesServing(t *testing.T) {
 	}
 	if probes.Load() < 20 {
 		t.Fatalf("too few probes: %d", probes.Load())
+	}
+}
+
+// AC 5b: in a cluster of mixed platforms (CONTRACTS §146), a store version
+// installed with a package for each platform is not updated to a newer one
+// released for node-1's platform only: the store lists the newer version
+// unsupported (with node-2 as the reason), the update offered stays none,
+// and installing it is refused (409 platform_unavailable) while the
+// installed version keeps serving on both nodes.
+func TestAC05_UpdateRefusedWithoutEveryPlatform(t *testing.T) {
+	e := Setup(t)
+	e.RequireDocker()
+	admin := e.Admin()
+	own, other := e.MixedPlatforms(admin)
+
+	dp := e.NewDerivedPlugin(admin, "platupd")
+	ch := e.NewPlatformChannel(admin, dp)
+	ch.AddVersion("1.0.0", e.PlatformBuilds(dp, "1.0.0", own, other, own, other))
+	r := e.InstallFromChannel(admin, ch.ID, dp.Signer.Publisher, dp.Key, "1.0.0")
+	if r.Status != http.StatusOK {
+		t.Fatalf("install 1.0.0: %s", r)
+	}
+	t.Cleanup(func() {
+		if _, ok := e.Plugin(admin, dp.ID); ok {
+			e.Uninstall(admin, dp.ID, true)
+		}
+	})
+	if rev := reviewOf(e, r.Data()); rev.Get("consent_status").String() == "awaiting_consent" {
+		e.Consent(admin, rev, nil)
+	}
+	e.Enable(admin, dp.ID)
+	e.WaitPlugin(admin, dp.ID, "enabled", "1.0.0")
+
+	ch.AddVersion("1.1.0", e.PlatformBuilds(dp, "1.1.0", own, other, own))
+	p := e.ChannelPlugin(admin, ch.ID, dp.Key)
+	if !p.Get("supported").Bool() || p.Get("latest_version").String() != "1.0.0" || p.Get("update_available").Bool() ||
+		p.Get("installed_version").String() != "1.0.0" || !strings.Contains(p.Get("unsupported_reasons").Raw, "node-2") {
+		t.Fatalf("listing with 1.1.0 for %s only: %s", own, p.Raw)
+	}
+	if v := p.Get("versions.0"); v.Get("version").String() != "1.1.0" || v.Get("supported").Bool() {
+		t.Fatalf("1.1.0: %s", v.Raw)
+	}
+	AssertPlatformRefused(t, e.InstallFromChannel(admin, ch.ID, dp.Signer.Publisher, dp.Key, "1.1.0"), other)
+	d := e.WaitPlugin(admin, dp.ID, "enabled", "1.0.0")
+	for _, v := range d.Get("versions").Array() {
+		if v.Get("version").String() == "1.1.0" {
+			t.Fatalf("1.1.0 recorded after a refused update: %s", d.Raw)
+		}
 	}
 }

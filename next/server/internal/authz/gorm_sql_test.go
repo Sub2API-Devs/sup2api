@@ -109,6 +109,7 @@ func TestSQLAuthzRoleReads(t *testing.T) {
 		{"is_superuser", func(db *gorm.DB) *gorm.DB { return scan(gormpg.ExistsQuery(db, superuserGrants(db, 7))) }},
 		{"other_superusers", func(db *gorm.DB) *gorm.DB { var n int64; return otherSuperusers(db, 7).Count(&n) }},
 		{"lock_transfer_target", func(db *gorm.DB) *gorm.DB { return scan(lockTransferTarget(db, 9)) }},
+		{"holder_emails", func(db *gorm.DB) *gorm.DB { return scan(holderEmails(db, "plugin:manage")) }},
 	})
 	assertRuns(t, []runCase{
 		{"custom_role_refs", builtinKeyConflict},

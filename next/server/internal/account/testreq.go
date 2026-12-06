@@ -10,7 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +21,6 @@ import (
 	"gorm.io/gorm"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
@@ -97,14 +96,10 @@ func (s *Service) test(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Model string `json:"model"`
-	}
-	if raw, err := c.GetRawData(); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
-			httpapi.Fail(c, core.ErrInvalidArgument.WithMessage(err.Error()))
-			return
-		}
+	requested, err := requestedTestModel(c)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
 	}
 	a, err := s.loadIn(ctx, id, perm.AccountTest)
 	if err != nil {
@@ -122,131 +117,22 @@ func (s *Service) test(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	// The account's model mapping applies to test calls too (CONTRACTS §18).
-	requested := strings.TrimSpace(in.Model)
-	// Naming the model is what makes a test explicit (CONTRACTS §122).
-	tp := s.testProtocols(a, requested != "")
-	model, testable := tp.testModel(requested, a.testModels())
-	if !testable {
-		err := errNoTestableProtocol.WithMessage(t(ctx, "this model has no protocol to test on this account",
-			"这个模型在这个账号上没有可测试的协议")).WithDetails(map[string]any{"model": model})
-		s.recordTest(ctx, a.ID, TestResult{Model: model, Message: err.Message, ErrorCode: err.Code, ErrorSource: "gateway"})
-		httpapi.Fail(c, err)
-		return
-	}
-	protocols := tp.of(model)
-	clientModel := model
-	if model != "" {
-		ref := core.AccountRef{ModelMapping: a.mapping()}
-		model = ref.MapModel(model)
-	}
-	// The test goes out through the row's proxy; without it nothing is
-	// built or sent.
-	eg, err := s.rowEgress(ctx, a)
-	if err != nil {
-		res := TestResult{Model: model, RequestedModel: requested, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "gateway"}
-		s.recordTest(ctx, a.ID, res)
-		httpapi.OK(c, res)
-		return
-	}
-	acct := a.pluginAccount(plain, eg.Proxy)
-	// A test request is not served by a client endpoint, so Account.platform
-	// is empty; the declaring plugin builds a request for the account type.
-	req, err := bt.Client.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{
-		Account:   acct,
-		Model:     model,
-		Protocols: protocols,
-	})
-	if err != nil {
-		s.recordTest(ctx, a.ID, TestResult{Model: model, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "plugin"})
-		httpapi.Fail(c, err)
-		return
-	}
-	res := s.runTest(ctx, bt, acct, eg, model, req)
-	res.RequestedModel = requested
-	if res.OK {
-		// Without a model of its own the plugin chose one: the account has
-		// no model list then, nor a mapping a client name would go through.
-		res.Warnings = s.priceWarnings(ctx, a.ID, cmp.Or(clientModel, res.Model))
-	}
-	s.recordTest(ctx, a.ID, res)
-	httpapi.OK(c, res)
+	accountTest{s: s, c: c, a: a, bt: bt, plain: plain}.run(requested)
 }
 
-// testProtocolSet is the protocols a test of an account may use: those of
-// its own platforms it serves natively, then those it serves adapted, in
-// the order of its type's platforms and their endpoints, without WebSocket and token-counting ones,
-// those whose endpoint says test "never" and, unless the test is explicit
-// (the request names the model), those whose endpoint says "explicit"
-// (CONTRACTS §122).
-type testProtocolSet struct {
-	protocols []string
-	rules     *core.ProtocolRules
-}
-
-// testProtocols is the set of account a; explicit when the request names
-// the model.
-func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
-	tp := testProtocolSet{rules: a.protocolBinding().compile()}
-	g := s.gen()
-	if g == nil {
-		return tp
+// requestedTestModel is the model the body of a test request names, ""
+// for none.
+func requestedTestModel(c *gin.Context) (string, error) {
+	var in struct {
+		Model string `json:"model"`
 	}
-	skip := map[string]bool{}
-	for _, e := range g.Endpoints() {
-		ep := e.Endpoint
-		skip[ep.Protocol] = skip[ep.Protocol] || ep.WebSocket() || ep.Test == manifest.EndpointTestNever ||
-			(ep.Test == manifest.EndpointTestExplicit && !explicit)
-	}
-	for _, sp := range s.accountServedProtocols(a) {
-		if sp.Via != viaConverted && !skip[sp.Protocol] && core.CountTokensFamily(sp.Protocol) == "" {
-			tp.protocols = append(tp.protocols, sp.Protocol)
+	if raw, err := c.GetRawData(); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return "", core.ErrInvalidArgument.WithMessage(err.Error())
 		}
 	}
-	return tp
+	return strings.TrimSpace(in.Model), nil
 }
-
-// of lists the protocols a test of client model model is offered, most
-// preferred first (BuildTestRequestRequest.protocols): for a model, those
-// the account's protocol binding serves it on, in the order of the
-// model_protocols entry covering it when there is one.
-func (tp testProtocolSet) of(model string) []string {
-	if model == "" {
-		return tp.protocols
-	}
-	var out []string
-	for _, p := range tp.protocols {
-		if _, serves := tp.rules.Serves(model, p, false); serves {
-			out = append(out, p)
-		}
-	}
-	if order := tp.rules.ModelProtocols(model); order != nil {
-		slices.SortStableFunc(out, func(x, y string) int { return slices.Index(order, x) - slices.Index(order, y) })
-	}
-	return out
-}
-
-// testModel is the model a test asks for: the caller's, else the first of
-// models left with a protocol to test, else "" when there are no models
-// (the plugin picks its default, CONTRACTS §15.9). testable is false when
-// that model has no protocol to test, none of models has one, or there are
-// no models and the account has no protocol a test may use: the test
-// is refused, never sent with the plugin's default request (CONTRACTS §122.2).
-func (tp testProtocolSet) testModel(requested string, models []string) (model string, testable bool) {
-	if requested != "" {
-		return requested, len(tp.of(requested)) > 0
-	}
-	for _, m := range models {
-		if len(tp.of(m)) > 0 {
-			return m, true
-		}
-	}
-	return "", len(models) == 0 && len(tp.protocols) > 0
-}
-
-// errNoTestableProtocol refuses a test of a model the account serves on no
-// protocol a test may use (CONTRACTS §122.2).
-var errNoTestableProtocol = core.NewError(http.StatusBadRequest, "no_testable_protocol", "no protocol to test")
 
 // LastTest is the last console test of an account (CONTRACTS §50), shown
 // as last_test in the account views.
@@ -312,35 +198,60 @@ func cutBytes(s string, n int) string {
 // account's row the caller just read, and reports what came back: the
 // status and latency, the model and (credential-free) address it reached, a
 // prefix of the response body, the token usage the platform's rules find in
-// it and, for a failure, the plugin's classification.
+// it and, for a failure, the plugin's classification, on the endpoint tp
+// tests the protocol the plugin tested on.
 func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct *pluginv1.Account,
-	eg core.Egress, model string, tr *pluginv1.BuildTestRequestResponse) TestResult {
-	res := TestResult{Model: model, Protocol: strings.TrimSpace(tr.GetUsageProtocol()), ErrorCode: "invalid_test_request", ErrorSource: "gateway"}
-	if m := strings.TrimSpace(tr.GetModel()); m != "" {
-		res.Model = m
+	eg core.Egress, model string, tr *pluginv1.BuildTestRequestResponse, tp testProtocolSet) TestResult {
+	res := TestResult{Model: cmp.Or(strings.TrimSpace(tr.GetModel()), model), Protocol: strings.TrimSpace(tr.GetUsageProtocol()),
+		ErrorCode: "invalid_test_request", ErrorSource: "gateway"}
+	req := s.testRequest(ctx, &res, bt.Plugin.Key, eg, tr)
+	if req == nil {
+		return res
 	}
+	target := s.testedEndpoint(bt, tp, res.Protocol)
+	meta := &pluginv1.RequestMeta{Model: res.Model, Protocol: res.Protocol, UpstreamEndpoint: target.Endpoint.ID}
+	start := time.Now()
+	resp, err := s.guardedClient(bt.Plugin.Key, eg, false).Do(req)
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.transportFailed(err)
+		res.Reason, res.Effect, _ = s.classifyTest(ctx, bt, acct, meta, 0, nil, nil, res.Message)
+		return res
+	}
+	defer resp.Body.Close()
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
+	if res.answered(resp.StatusCode, resp.Header, snippet) {
+		res.Usage = testUsage(target, snippet)
+		return res
+	}
+	if reason, effect, local := s.classifyTest(ctx, bt, acct, meta, resp.StatusCode, resp.Header, snippet, ""); local {
+		res.ErrorSource = "gateway"
+		res.Reason, res.Effect = reason, effect
+	}
+	return res
+}
+
+// testRequest is the HTTP request of the test the plugin built (tr), nil
+// when it is not to be sent, which res then says why.
+func (s *Service) testRequest(ctx context.Context, res *TestResult, pluginKey string, eg core.Egress, tr *pluginv1.BuildTestRequestResponse) *http.Request {
 	u, err := url.Parse(tr.GetUrl())
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		res.Message = "plugin built an invalid test URL"
-		return res
+		return nil
 	}
 	res.Upstream = upstreamAddr(u)
-	if err := s.guardUpstream(ctx, bt.Plugin.Key, u, eg.Proxied); err != nil {
+	if err := s.guardUpstream(ctx, pluginKey, u, eg.Proxied); err != nil {
 		res.Message, res.ErrorCode = err.Error(), "upstream_validation_failed"
-		return res
-	}
-	method := strings.ToUpper(tr.GetMethod())
-	if method == "" {
-		method = http.MethodPost
+		return nil
 	}
 	var body io.Reader
 	if tr.GetBodyJson() != "" {
 		body = strings.NewReader(tr.GetBodyJson())
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	req, err := http.NewRequestWithContext(ctx, cmp.Or(strings.ToUpper(tr.GetMethod()), http.MethodPost), u.String(), body)
 	if err != nil {
 		res.Message = transportError(res.Upstream, err)
-		return res
+		return nil
 	}
 	for k, v := range tr.GetHeaders() {
 		req.Header.Set(k, v)
@@ -348,28 +259,33 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 	if body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	start := time.Now()
-	resp, err := s.guardedClient(bt.Plugin.Key, eg, false).Do(req)
-	res.LatencyMs = time.Since(start).Milliseconds()
-	if err != nil {
-		res.Message = transportError(res.Upstream, err)
-		res.ErrorCode, res.ErrorSource = "transport_error", "transport"
-		var known *core.Error
-		if errors.As(err, &known) {
-			res.Message, res.ErrorCode, res.ErrorSource = known.Message, known.Code, "gateway"
-			if reason, ok := known.Details["reason"].(string); ok && reason != "" {
-				res.ErrorCode = reason
-			}
+	return req
+}
+
+// transportFailed fills res from a test that got no answer: the transport
+// error, or the gateway's refusal of the connection.
+func (res *TestResult) transportFailed(err error) {
+	res.Message = transportError(res.Upstream, err)
+	res.ErrorCode, res.ErrorSource = "transport_error", "transport"
+	var known *core.Error
+	if errors.As(err, &known) {
+		res.Message, res.ErrorCode, res.ErrorSource = known.Message, known.Code, "gateway"
+		if reason, ok := known.Details["reason"].(string); ok && reason != "" {
+			res.ErrorCode = reason
 		}
-		res.Reason, res.Effect, _ = s.classifyTest(ctx, bt, acct, res.Model, tr.GetUsageProtocol(), 0, nil, nil, res.Message)
-		return res
 	}
-	defer resp.Body.Close()
-	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
-	res.OK = resp.StatusCode >= 200 && resp.StatusCode < 300
-	res.Status = resp.StatusCode
+}
+
+// answered fills res from the answer a test got - the status, the provider
+// headers of header, a prefix of the body - and reports whether the test
+// passed. A failed one carries the body as its message and the error code
+// the body names: the HTTP status is reported separately, and no code is
+// invented for a body without one.
+func (res *TestResult) answered(status int, header http.Header, snippet []byte) bool {
+	res.OK = status >= 200 && status < 300
+	res.Status = status
 	res.ResponseHeaders = map[string]string{}
-	for k, values := range core.ProviderHeaders(resp.Header) {
+	for k, values := range core.ProviderHeaders(header) {
 		if len(res.ResponseHeaders) >= 32 {
 			break
 		}
@@ -378,18 +294,12 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 		}
 	}
 	res.Body = truncate(strings.TrimSpace(string(snippet)), maxTestBodyOut)
+	res.ErrorCode, res.ErrorSource = "", ""
 	if res.OK {
-		res.ErrorCode, res.ErrorSource = "", ""
-		res.Usage = s.testUsage(bt, tr.GetUsageProtocol(), snippet)
-		return res
+		return true
 	}
-	res.Message = truncate(string(snippet), 1024)
-	if res.Message == "" {
-		res.Message = resp.Status
-	}
-	// HTTP status is already reported separately. Only use an error code
-	// actually supplied by the response; do not invent one for an empty body.
-	res.ErrorCode, res.ErrorSource = "", "response"
+	res.ErrorSource = "response"
+	res.Message = cmp.Or(truncate(string(snippet), 1024), http.StatusText(status), strconv.Itoa(status))
 	for _, path := range []string{"error.code", "error.type", "code"} {
 		code := gjson.GetBytes(snippet, path)
 		if (code.Type == gjson.String || code.Type == gjson.Number) && code.String() != "" {
@@ -397,12 +307,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 			break
 		}
 	}
-	reason, effect, local := s.classifyTest(ctx, bt, acct, res.Model, tr.GetUsageProtocol(), resp.StatusCode, resp.Header, snippet, "")
-	if local {
-		res.ErrorSource = "gateway"
-		res.Reason, res.Effect = reason, effect
-	}
-	return res
+	return false
 }
 
 // upstreamAddr renders the address a test reached without the query and
@@ -431,35 +336,18 @@ func transportError(addr string, err error) string {
 	return prefix + err.Error()
 }
 
-// testUsage reads the token counts of a successful test response. The plugin
-// names the protocol whose usage rules describe its test response; the rules
-// are resolved exactly like the gateway resolves them for a forwarded
-// request (usagerules.For). Only non-streaming JSON responses are covered:
-// anything unknown or unparsable yields nil, which never fails the test.
-func (s *Service) testUsage(bt core.AccountTypeBinding, protocol string, body []byte) *TestUsage {
-	protocol = strings.TrimSpace(protocol)
+// testUsage reads the token counts of a successful test response by the
+// usage rules of the endpoint t it was tested on (CONTRACTS §156), resolved
+// exactly like the gateway resolves a route's (usagerules.For). Only
+// non-streaming JSON responses are covered: anything unknown or unparsable,
+// or no endpoint (testedEndpoint found none), yields nil, which never fails
+// the test.
+func testUsage(t core.EndpointTarget, body []byte) *TestUsage {
+	protocol := t.Endpoint.Protocol
 	if protocol == "" || len(body) == 0 {
 		return nil
 	}
-	g := s.gen()
-	if g == nil {
-		return nil
-	}
-	pb, ok := g.PlatformForProtocol(protocol)
-	if !ok {
-		return nil
-	}
-	// A zero AccountPlatform (the type does not serve this platform) simply
-	// has no override, leaving the endpoint and platform rules.
-	ap, _ := bt.Supports(pb.Platform.ID)
-	var ep *manifest.Endpoint
-	for i := range pb.Platform.Endpoints {
-		if pb.Platform.Endpoints[i].Protocol == protocol {
-			ep = &pb.Platform.Endpoints[i]
-			break
-		}
-	}
-	acc := usagerules.New(usagerules.For(ap, ep, &pb.Platform, protocol))
+	acc := usagerules.New(usagerules.For(t.Platform, &t.Endpoint, t.Definition, protocol))
 	if !acc.HasJSON() {
 		return nil
 	}
@@ -478,8 +366,9 @@ func (s *Service) testUsage(bt core.AccountTypeBinding, protocol string, body []
 
 // classifyTest asks the plugin what a failed test means and returns the
 // reason and the account effect it would have in the gateway ("cooldown",
-// "disable" or empty), and whether the failure is local. protocol is the one
-// the plugin tested (its usage_protocol): its failure rules apply.
+// "disable" or empty), and whether the failure is local. meta names the
+// protocol the plugin tested (its usage_protocol), whose failure rules
+// apply, and the endpoint it was tested on.
 //
 // It deliberately applies NO side effect: a console test never puts the
 // account into cooldown and never disables it (that is the gateway's
@@ -487,25 +376,31 @@ func (s *Service) testUsage(bt core.AccountTypeBinding, protocol string, body []
 // display only. Plugins that do not implement ClassifyError, or fail, leave
 // both values empty.
 func (s *Service) classifyTest(ctx context.Context, bt core.AccountTypeBinding, acct *pluginv1.Account,
-	model, protocol string, status int, header http.Header, body []byte, transportErr string) (reason, effect string, local bool) {
+	meta *pluginv1.RequestMeta, status int, header http.Header, body []byte, transportErr string) (reason, effect string, local bool) {
 	cctx, cancel := context.WithTimeout(ctx, classifyTimeout)
 	defer cancel()
 	cls, err := bt.Client.ClassifyError(cctx, &pluginv1.ClassifyErrorRequest{
-		Meta:    &pluginv1.RequestMeta{Model: model, Protocol: protocol},
-		Account: acct, Status: int32(status), Headers: execfetch.FirstHeaderValues(header),
+		Meta: meta, Account: acct, Status: int32(status), Headers: execfetch.FirstHeaderValues(header),
 		BodyPrefix: core.ClassifyPrefix(body), TransportError: transportErr,
 	})
 	if err != nil || cls == nil {
 		slog.DebugContext(ctx, "account: test classification unavailable", "plugin", bt.Plugin.Key, "err", err)
 		return "", "", false
 	}
+	reason, effect = classifiedEffect(cls)
+	return reason, effect, cls.GetLocalFailure()
+}
+
+// classifiedEffect is the reason of a classification and the account effect
+// it would have in the gateway, for display.
+func classifiedEffect(cls *pluginv1.ClassifyErrorResponse) (reason, effect string) {
 	switch cls.GetAccountEffect() {
 	case pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN:
 		effect = "cooldown"
 	case pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE:
 		effect = "disable"
 	}
-	return truncate(cls.GetReason(), 512), effect, cls.GetLocalFailure()
+	return truncate(cls.GetReason(), 512), effect
 }
 
 func truncate(s string, n int) string { return x.TruncateEllipsis(s, n) }

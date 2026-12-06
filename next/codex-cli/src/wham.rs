@@ -106,7 +106,7 @@ fn redact_token(text: &str, token: &str) -> String {
 
 /// Sends an authenticated HTTP request to a `/backend-api/wham/*` endpoint with:
 /// - proactive & `401` OAuth token refresh via `AuthSession`,
-/// - per-account HTTP/2 & Cloudflare Cookie isolation (`cookie_scope`),
+/// - per-account HTTP & Cloudflare Cookie isolation (`cookie_scope`),
 /// - optional single transport-level retry (`retry_transport_once`, used with idempotent `redeem_request_id`).
 async fn send_wham_request(
     session: &AuthSession,

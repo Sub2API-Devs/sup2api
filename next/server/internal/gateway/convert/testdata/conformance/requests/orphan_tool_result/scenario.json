@@ -1,0 +1,18 @@
+{
+  "note": "A tool result whose call is no longer in the history (the client trimmed the assistant turn down to its text).",
+  "contains": [
+    "Weather in Paris?",
+    "Let me check.",
+    "18C, cloudy",
+    "18C and cloudy.",
+    "And tomorrow?"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "other"
+      ]
+    }
+  ]
+}

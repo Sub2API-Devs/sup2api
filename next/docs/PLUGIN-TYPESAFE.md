@@ -1,6 +1,6 @@
 # typesafe 插件：TypeSafe（Jev）API Key
 
-> 状态：2026-11-18 按分支 `feat/up-p7` 的代码写成，**未发布**（插件 0.1.0，需核心 ≥0.1.304）。只对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0，2026-11-18 查阅）和单元测试、合规套件验证过，**没有用真实 TypeSafe 账号验证**。
+> 状态：2026-11-18 按分支 `feat/up-p7` 的代码写成，**未发布**（当时插件 0.1.0，需核心 ≥0.1.304；2026-12-04 随插件协议 3 升为 0.2.0，`hostCompat` `>=0.2.0 <0.3.0`，CONTRACTS §112.10）。只对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0，2026-11-18 查阅）和单元测试、合规套件验证过，**没有用真实 TypeSafe 账号验证**。
 > 设计见 [DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md](DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md) 2.4、3.5.3、3.6 与 D21、D22；实现是 SDK 预设 `sdk/pluginsdk/providers/typesafe`。
 
 ## 1. 它做什么

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	Version = "0.1.1"
+	Version = "0.3.0"
 
 	OfficialCLIVersion     = "1.0.45"
 	OfficialClientID       = "b1a00492-073a-47ea-816f-4c329264a828"
@@ -57,7 +57,6 @@ const (
 	ProtocolResponses         = "openai.responses"
 	ProtocolChat              = "openai.chat"
 	ProtocolImages            = "openai.images"
-	ProtocolImagesEdit        = "openai.images_edit"
 	ProtocolVideosGenerations = "grok_media.videos_generations"
 	ProtocolVideosEdits       = "grok_media.videos_edits"
 	ProtocolVideosExtensions  = "grok_media.videos_extensions"
@@ -66,8 +65,13 @@ const (
 	ProtocolAudioSTT          = "grok_media.audio_stt"
 
 	secretMask             = "******"
-	fixedTestBootNonce     = "fixed-test-boot-nonce"
 	defaultSSOTokenPollGap = 2 * time.Second
+
+	defaultSessionPoolSize   = 4
+	maxSessionPoolSize       = 64
+	defaultSessionTTLMinutes = 240
+	minSessionTTLMinutes     = 5
+	maxSessionTTLMinutes     = 1440
 )
 
 // Endpoints holds upstream roots; tests override them with httptest servers.
@@ -83,12 +87,33 @@ var DefaultEndpoints = Endpoints{
 	CLIBase:  DefaultCLIBaseURL,
 }
 
-// Settings holds operator plugin-level identity overrides (CONTRACTS §75.1).
+// Settings holds operator plugin-level identity overrides (CONTRACTS §75.1)
+// and per-account session pool convergence parameters passed to sub2api-grok-cli.
 // Upstream base_url is configured per account via settingsFields + guardedSettings.
 type Settings struct {
-	ClientVersion    string `json:"client_version,omitempty"`
-	ClientIdentifier string `json:"client_identifier,omitempty"`
-	UserAgent        string `json:"user_agent,omitempty"`
+	ClientVersion     string `json:"client_version,omitempty"`
+	ClientIdentifier  string `json:"client_identifier,omitempty"`
+	UserAgent         string `json:"user_agent,omitempty"`
+	SessionPoolSize   int    `json:"session_pool_size"`
+	SessionTTLMinutes int    `json:"session_ttl_minutes"`
+}
+
+func defaultSettings() *Settings {
+	return &Settings{
+		SessionPoolSize:   defaultSessionPoolSize,
+		SessionTTLMinutes: defaultSessionTTLMinutes,
+	}
+}
+
+func (s *Settings) sessionPoolValues() (poolSize, ttlMinutes int) {
+	if s == nil {
+		return defaultSessionPoolSize, defaultSessionTTLMinutes
+	}
+	ttlMin := s.SessionTTLMinutes
+	if ttlMin < minSessionTTLMinutes {
+		ttlMin = defaultSessionTTLMinutes
+	}
+	return s.SessionPoolSize, ttlMin
 }
 
 // Plugin is the grok-build plugin instance.
@@ -97,7 +122,6 @@ type Plugin struct {
 	host             pluginsdk.Host
 	ep               Endpoints
 	bridge           *clibridge.Bridge
-	bootNonce        string
 	reqSeq           atomic.Uint64
 	ssoPollDelay     time.Duration
 	now              func() time.Time
@@ -113,24 +137,11 @@ func (p *Plugin) currentTime() time.Time {
 	return p.now()
 }
 
-func (p *Plugin) effectiveBootNonce() string {
-	if p.fixedNowUnixNano.Load() != math.MinInt64 {
-		return fixedTestBootNonce
-	}
-	return p.bootNonce
-}
-
 func (p *Plugin) nextReqSeq() uint64 {
 	if p.fixedNowUnixNano.Load() != math.MinInt64 {
 		return 0
 	}
 	return p.reqSeq.Add(1)
-}
-
-func randomHex16() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 func newUUIDv4() string {
@@ -185,13 +196,12 @@ func NewWithEndpoints(ep Endpoints, _ []byte) (*Plugin, error) {
 			Accounts: strings.TrimRight(ep.Accounts, "/"),
 			CLIBase:  strings.TrimRight(ep.CLIBase, "/"),
 		},
-		bootNonce:    randomHex16(),
 		ssoPollDelay: defaultSSOTokenPollGap,
 		now:          time.Now,
 		log:          slog.New(slog.DiscardHandler),
 	}
 	p.fixedNowUnixNano.Store(math.MinInt64)
-	p.settings.Store(&Settings{})
+	p.settings.Store(defaultSettings())
 	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)
 	p.Handle(http.MethodPost, "/auth/oauth/start", p.handleOAuthStart)
@@ -266,9 +276,11 @@ func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json
 }
 
 var settingsRules = fieldcheck.Fields{
-	"client_version":    fieldcheck.String(),
-	"client_identifier": fieldcheck.String(),
-	"user_agent":        fieldcheck.String(),
+	"client_version":      fieldcheck.String(),
+	"client_identifier":   fieldcheck.String(),
+	"user_agent":          fieldcheck.String(),
+	"session_pool_size":   fieldcheck.Integer().Range(0, maxSessionPoolSize),
+	"session_ttl_minutes": fieldcheck.Integer().Range(minSessionTTLMinutes, maxSessionTTLMinutes),
 }
 
 func badHeaderField(pairs ...[2]string) (field, msg string) {
@@ -281,8 +293,8 @@ func badHeaderField(pairs ...[2]string) (field, msg string) {
 }
 
 func parseSettingsConfig(cfg pluginsdk.Config) (*Settings, error) {
-	var s Settings
-	if err := fieldcheck.DecodeSettings(cfg, settingsRules, &s); err != nil {
+	s := defaultSettings()
+	if err := fieldcheck.DecodeSettings(cfg, settingsRules, s); err != nil {
 		return nil, err
 	}
 	if field, msg := badHeaderField(
@@ -295,7 +307,7 @@ func parseSettingsConfig(cfg pluginsdk.Config) (*Settings, error) {
 	s.ClientVersion = strings.TrimSpace(s.ClientVersion)
 	s.ClientIdentifier = strings.TrimSpace(s.ClientIdentifier)
 	s.UserAgent = strings.TrimSpace(s.UserAgent)
-	return &s, nil
+	return s, nil
 }
 
 type credentials struct {

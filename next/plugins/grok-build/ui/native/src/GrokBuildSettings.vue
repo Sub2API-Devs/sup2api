@@ -46,6 +46,26 @@ const settings = usePluginSettings<GrokBuildSettingsValue>({
           data-testid="grok-build-settings-user-agent"
         />
       </SSettingRow>
+      <SSettingRow prop="session_pool_size" :label="t('settings.sessionPoolSize')" :description="t('settings.sessionPoolSizeHint')">
+        <SInput
+          v-bind="settings.bindNumber('session_pool_size')"
+          type="number"
+          :min="0"
+          :max="64"
+          placeholder="4"
+          data-testid="grok-build-settings-session-pool-size"
+        />
+      </SSettingRow>
+      <SSettingRow prop="session_ttl_minutes" :label="t('settings.sessionTtlMinutes')" :description="t('settings.sessionTtlMinutesHint')">
+        <SInput
+          v-bind="settings.bindNumber('session_ttl_minutes')"
+          type="number"
+          :min="5"
+          :max="1440"
+          placeholder="240"
+          data-testid="grok-build-settings-session-ttl-minutes"
+        />
+      </SSettingRow>
     </SSettingsGroup>
   </SSettingsPage>
 </template>

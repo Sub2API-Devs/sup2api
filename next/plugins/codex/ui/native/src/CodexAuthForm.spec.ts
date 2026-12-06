@@ -216,7 +216,7 @@ describe('CodexAuthForm: client headers', () => {
     const osSelect = w.get('[data-testid="codex-ua-os"]')
     // Options: [0]=default, [1]=macos, [2]=windows, [3]=ubuntu ...
     await osSelect.setValue('1')
-    const macDefault = 'codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) Apple_Terminal/455'
+    const macDefault = 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.174.0)'
     expect(lastValue(w)).toEqual({ ...loaded, user_agent: macDefault })
 
     await w.setProps({ modelValue: { ...loaded, user_agent: macDefault } })
@@ -224,7 +224,7 @@ describe('CodexAuthForm: client headers', () => {
 
     // Change macOS shell to iTerm2 (index 1 in macOS shells)
     await w.get('[data-testid="codex-ua-shell"]').setValue('1')
-    const macIterm = 'codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) iTerm.app/3.5.11'
+    const macIterm = 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex-tui; 0.174.0)'
     expect(lastValue(w)).toEqual({ ...loaded, user_agent: macIterm })
 
     // Editing originator updates the built-in preset prefix in lockstep
@@ -233,18 +233,29 @@ describe('CodexAuthForm: client headers', () => {
     expect(lastValue(w)).toEqual({
       ...loaded,
       originator: 'codex_exec',
-      user_agent: 'codex_exec/0.172.0 (Mac OS 15.5; arm64) iTerm.app/3.5.11'
+      user_agent: 'codex_exec/0.174.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex_exec; 0.174.0)'
+    })
+
+    // Selecting Custom terminal/shell keeps OS & version active and opens custom shell input
+    const macShellSelect = w.get('[data-testid="codex-ua-shell"]')
+    await macShellSelect.setValue('12') // custom shell option at end of macOS shells
+    const customShellInput = w.get('[data-testid="codex-ua-shell-custom"]')
+    await customShellInput.setValue('WarpTerminal/0.2025')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) WarpTerminal/0.2025 (codex-tui; 0.174.0)'
     })
 
     // Switching from a preset directly to Custom hides preset version/shell selectors
     // Options: [0]=default, [1..6]=6 OS presets, [7]=custom
     await osSelect.setValue('7')
     expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
+    expect(w.find('[data-testid="codex-ua-shell-custom"]').exists()).toBe(false)
 
     // Random button picks a valid built-in preset
     await w.get('[data-testid="codex-ua-random"]').trigger('click')
     const randUA = String(lastValue(w)?.user_agent ?? '')
-    expect(randUA).toMatch(/^codex_cli_rs\/0\.172\.0 \(/)
+    expect(randUA).toMatch(/^codex-tui\/0\.174\.0 \(.* \(codex-tui; 0\.174\.0\)$/)
 
     // Selecting Default clears user_agent back to ""
     await w.setProps({ modelValue: { ...loaded, user_agent: randUA } })

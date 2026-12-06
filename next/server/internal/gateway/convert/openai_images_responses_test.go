@@ -3,34 +3,29 @@ package convert
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
-// The image pairs are same-platform pairs of their own: never composed into
-// a pair to another platform, and they place the client's model in the
-// tool (CONTRACTS §121).
+// The image pair to Responses is a same-platform pair of its own: they
+// place the client's model in the tool (CONTRACTS §121). The other image
+// pairs are TestImagePairs'.
 func TestImagesPairs(t *testing.T) {
-	reg := Default()
-	for _, from := range []string{protocolImages, protocolImagesEdit} {
-		c, ok := reg.Resolve(from, relay)
-		if !ok || c.Grade() != GradeGood {
-			t.Fatalf("%s -> %s: %v", from, relay, ok)
-		}
-		if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
-			t.Fatalf("%s: model path", from)
-		}
-		for _, p := range reg.Pairs() {
-			if p.From == from && p.To != relay {
-				t.Errorf("%s composed to %s", from, p.To)
-			}
-		}
+	c, ok := Default().Resolve(protocolImages, protocolResponses)
+	if !ok || c.Grade() != GradeGood {
+		t.Fatalf("%s -> %s: %v", protocolImages, protocolResponses, ok)
+	}
+	if ml, ok := c.(ModelLocator); !ok || ml.ModelPath() != "tools.0.model" {
+		t.Fatal("model path")
 	}
 }
 
 // Without the adapted model the converter cannot build the request: a
 // configuration error, not the request's.
 func TestImagesNeedAdaptModel(t *testing.T) {
-	c, _ := Default().Resolve(protocolImages, relay)
+	c, _ := Default().Resolve(protocolImages, protocolResponses)
 	_, _, err := c.Prepare([]byte(`{"model":"gpt-image-2","prompt":"x"}`), Options{Ctx: context.Background()})
 	if err == nil || errors.As(err, new(*RequestError)) {
 		t.Fatalf("err = %v", err)
@@ -49,5 +44,18 @@ func TestImagesNeedAdaptModel(t *testing.T) {
 	}
 	if _, err := c.Response([]byte(`{}`)); !errors.Is(err, errUnprepared) {
 		t.Fatalf("unbound response: %v", err)
+	}
+}
+
+// The image converters require the model option, and the registry says so
+// to whoever decides which types they serve (core.BestConvertTarget); the
+// others require nothing.
+func TestImagesRequireTheModelOption(t *testing.T) {
+	r := Default()
+	if c, ok := r.Conversion(protocolImages, protocolResponses); !ok || !slices.Equal(c.Requires, []string{manifest.ConversionOptionModel}) {
+		t.Fatalf("images: %+v %v", c, ok)
+	}
+	if c, ok := r.Conversion("openai.chat", protocolResponses); !ok || len(c.Requires) != 0 {
+		t.Fatalf("chat: %+v %v", c, ok)
 	}
 }

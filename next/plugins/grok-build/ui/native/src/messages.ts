@@ -53,6 +53,10 @@ export default {
       clientIdentifierHint: 'Default x-grok-client-identifier header (built-in: grok-shell).',
       userAgent: 'Default User-Agent',
       userAgentHint: 'Optional User-Agent override; leave empty for official grok-shell/1.0.45 format.',
+      sessionPoolSize: 'Conversation slots per account',
+      sessionPoolSizeHint: 'Maximum lazy-expiring outbound x-grok-conv-id slots per account managed by the bundled Rust CLI (default 4, 0 disables pooling; range 0-64).',
+      sessionTtlMinutes: 'Session/conversation idle TTL (minutes)',
+      sessionTtlMinutesHint: 'Sliding idle expiration TTL for Rust conversation pool slots and per-account x-grok-session-id rotation (default 240 minutes, range 5-1440).',
     },
     billing: {
       probe: 'Query Billing & Credits',
@@ -119,6 +123,10 @@ export default {
       clientIdentifierHint: '默认 x-grok-client-identifier 请求头（内置 grok-shell）。',
       userAgent: '默认 User-Agent',
       userAgentHint: '可选 User-Agent 覆盖；留空使用官方 grok-shell/1.0.45 格式。',
+      sessionPoolSize: '每账号对话槽位数',
+      sessionPoolSizeHint: '由随包 Rust CLI 对每个账号维护的懒过期 x-grok-conv-id 对话槽位数量（默认 4，0 表示禁用收敛直接透传；范围 0-64）。',
+      sessionTtlMinutes: '会话空闲 TTL（分钟）',
+      sessionTtlMinutesHint: 'Rust 对话槽位与每账号 x-grok-session-id 轮换的滑动空闲过期时间（默认 240 分钟，范围 5-1440 分钟）。',
     },
     billing: {
       probe: '查询额度与套餐',

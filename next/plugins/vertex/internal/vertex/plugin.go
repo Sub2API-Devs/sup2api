@@ -28,7 +28,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.1.1"
+	Version = "0.3.0"
 
 	// Account types (manifest accountTypes[].id).
 	TypeServiceAccount = "vertex_sa"
@@ -39,9 +39,8 @@ const (
 	PlatformID = "gemini"
 	// Upstream protocols Execute speaks (the endpoints of the
 	// gemini platform, sdk/platforms/gemini.json).
-	ProtocolGenerate       = "gemini.generate"
-	ProtocolStreamGenerate = "gemini.stream_generate"
-	ProtocolCountTokens    = "gemini.count_tokens"
+	ProtocolGenerate    = "gemini.generate"
+	ProtocolCountTokens = "gemini.count_tokens"
 
 	// TokenURL is Google's OAuth token endpoint. It is the only token_uri a
 	// key file may name and the audience of the signed assertion: the core

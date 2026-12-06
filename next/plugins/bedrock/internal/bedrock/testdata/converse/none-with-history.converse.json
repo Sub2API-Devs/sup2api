@@ -1,0 +1,91 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "weather in Oslo?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "toolUse": {
+            "toolUseId": "tooluse_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Oslo"
+            }
+          }
+        },
+        {
+          "toolUse": {
+            "toolUseId": "tooluse_2",
+            "name": "get_time",
+            "input": {}
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "toolResult": {
+            "toolUseId": "tooluse_1",
+            "content": [
+              {
+                "text": "rain"
+              }
+            ]
+          }
+        },
+        {
+          "toolResult": {
+            "toolUseId": "tooluse_2",
+            "content": [
+              {
+                "text": "(no content)"
+              }
+            ]
+          }
+        },
+        {
+          "text": "Sum it up, call nothing."
+        }
+      ]
+    }
+  ],
+  "toolConfig": {
+    "tools": [
+      {
+        "toolSpec": {
+          "name": "get_time",
+          "inputSchema": {
+            "json": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      {
+        "toolSpec": {
+          "name": "get_weather",
+          "description": "The weather of a city.",
+          "inputSchema": {
+            "json": {
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

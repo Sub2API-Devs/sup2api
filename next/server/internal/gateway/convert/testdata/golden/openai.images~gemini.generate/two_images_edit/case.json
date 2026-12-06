@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "the model drew two images: both are returned in order, the last completed event carries the usage"
+}

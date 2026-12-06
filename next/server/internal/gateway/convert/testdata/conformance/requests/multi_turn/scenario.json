@@ -1,0 +1,16 @@
+{
+  "note": "Five alternating turns of plain text.",
+  "contains": [
+    "My name is Ada.",
+    "Nice to meet you, Ada.",
+    "What is 2+2?",
+    "4.",
+    "And my name?"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

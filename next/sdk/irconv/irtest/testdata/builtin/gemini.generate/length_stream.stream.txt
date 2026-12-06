@@ -1,0 +1,2 @@
+data: {"candidates":[{"content":{"parts":[{"text":"One, two"}],"role":"model"},"finishReason":"MAX_TOKENS","index":0}],"modelVersion":"upstream-model","responseId":"reply_1","usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":7,"totalTokenCount":19}}
+

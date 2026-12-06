@@ -238,7 +238,7 @@ func TestAC20_OpenAIGeminiAPIKeys(t *testing.T) {
 	if r.Query != "alt=sse" || !r.Stream {
 		t.Fatalf("gemini stream upstream query = %q", r.Query)
 	}
-	gm.stream, gm.protocol = true, "gemini.stream_generate"
+	gm.stream = true
 	checkUsage(g, gm)
 
 	// Without alt=sse the client gets Google's JSON array; the upstream call

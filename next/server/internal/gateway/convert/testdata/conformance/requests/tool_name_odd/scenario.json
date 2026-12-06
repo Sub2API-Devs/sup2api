@@ -1,0 +1,17 @@
+{
+  "note": "Tool names a target does not take (t18 D8): Gemini's '.' and ':' and a 70-character Anthropic name for OpenAI, a leading digit for Gemini. The upstream gets names it takes, the same in the definitions, the calls and the results.",
+  "contains": [
+    "Weather in Paris, then the local time.",
+    "get_time",
+    "Europe/Paris",
+    "18C, cloudy",
+    "18C. Now the time.",
+    "14:05"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}
