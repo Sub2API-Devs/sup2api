@@ -23,8 +23,9 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use http::HeaderMap;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::Data;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data};
 use tokio_tungstenite::tungstenite::protocol::frame::{Fragment, Frame};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
 use tokio_util::sync::PollSender;
 
@@ -328,7 +329,8 @@ impl ConnState {
     /// this connection never produced is not sent: the core gets a local
     /// `response.interrupt.failed` (what the client awaits after an interrupt,
     /// `InterruptAcknowledgement { response_id }`), not an `error` event, which
-    /// would end the turn still streaming upstream.
+    /// would end the turn still streaming upstream. The mode is always the
+    /// official `discard_partial_items`, whatever the client asked for.
     fn prepare_interrupt(&mut self, kind: &str, msg: &Map<String, Value>) -> Outbound {
         let id = msg
             .get("response_id")
@@ -337,14 +339,12 @@ impl ConnState {
         if id.is_empty() || !self.response_ids.contains(id) {
             return Outbound::Reply(interrupt_failed(kind, id));
         }
-        let mode = match msg.get("mode").and_then(Value::as_str) {
-            Some(m) if kind == INTERRUPT_TYPE && !m.is_empty() => m,
-            _ => INTERRUPT_MODE,
-        };
+        // The official client only ever sends this mode; a client's own is
+        // not passed on.
         let mut out = Map::new();
         out.insert("type".into(), INTERRUPT_TYPE.into());
         out.insert("response_id".into(), id.into());
-        out.insert("mode".into(), mode.into());
+        out.insert("mode".into(), INTERRUPT_MODE.into());
         self.limit(Value::Object(out).to_string())
     }
 
@@ -543,6 +543,8 @@ pub(crate) struct UpstreamPump<S> {
     pub state: ConnState,
     read_budget: Option<usize>,
     queued_pongs: usize,
+    /// The upstream's Close was passed on to the core.
+    close_mirrored: bool,
 }
 
 impl<S> UpstreamPump<S>
@@ -556,6 +558,7 @@ where
             state,
             read_budget: None,
             queued_pongs: 0,
+            close_mirrored: false,
         }
     }
 
@@ -606,7 +609,7 @@ where
                 }
                 Message::Close(frame) => {
                     // Mirror the upstream close to the core; never answer it.
-                    let _ = self.to_local.send_item(Message::Close(frame));
+                    self.close_mirrored = self.to_local.send_item(Message::Close(frame)).is_ok();
                     return Poll::Ready(Err(WsError::ConnectionClosed));
                 }
             }
@@ -712,10 +715,16 @@ where
     });
 
     let mut pump = UpstreamPump::new(upstream, to_local.clone(), state);
+    // Whether the upstream went away (rather than the core).
+    let mut upstream_gone = false;
     loop {
         let message = match pump.next_local(&mut local_rx).await {
             Ok(Some(m)) => m,
-            Ok(None) | Err(_) => break,
+            Ok(None) => break,
+            Err(_) => {
+                upstream_gone = true;
+                break;
+            }
         };
         let sent = match message {
             Message::Text(text) => match pump.state.prepare_outbound(text.as_str()) {
@@ -731,14 +740,34 @@ where
             Message::Close(_) => break,
         };
         if sent.is_err() {
+            upstream_gone = true;
             break;
         }
+    }
+    // An upstream gone without a Close (reset, EOF, a protocol error) still
+    // ends the core's connection with one, so the core sees the end of the
+    // session at once rather than a dropped socket.
+    if upstream_gone && !pump.close_mirrored {
+        let _ = to_local.try_send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: Utf8Bytes::from_static("upstream connection lost"),
+        })));
     }
     drop(pump);
     drop(to_local);
     drop(local_rx);
-    let _ = writer.await;
+    // A core that stopped reading does not hold this task forever.
+    let mut writer = writer;
+    if tokio::time::timeout(WRITER_DRAIN_TIMEOUT, &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+    }
 }
+
+/// How long the end of a relay waits for its last messages to reach the core.
+const WRITER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(test)]
 mod tests {
@@ -1147,6 +1176,16 @@ mod tests {
                     .into()
             )
         );
+        // Another mode is not the official client's: replaced.
+        assert_eq!(
+            st.prepare_outbound(
+                r#"{"type":"response.interrupt","response_id":"resp_1","mode":"keep_partial_items"}"#
+            ),
+            Outbound::Send(
+                r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#
+                    .into()
+            )
+        );
         // response.cancel has no official counterpart: sent as the interrupt.
         assert_eq!(
             st.prepare_outbound(r#"{"type":"response.cancel","response_id":"resp_1"}"#),
@@ -1207,5 +1246,43 @@ mod tests {
         }
         assert_eq!(got[0], r#"{"n":0}"#);
         assert_eq!(got[19], r#"{"n":19}"#);
+    }
+
+    #[tokio::test]
+    async fn an_upstream_gone_without_close_closes_the_core_connection() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::WebSocketStream;
+        // The core's side of the helper's local connection.
+        let (core_io, local_io) = tokio::io::duplex(1 << 16);
+        let mut core = WebSocketStream::from_raw_socket(core_io, Role::Client, None).await;
+        let local = WebSocketStream::from_raw_socket(local_io, Role::Server, None).await;
+        // The upstream sends one event, then its socket is dropped (no Close).
+        let (up_io, server_io) = tokio::io::duplex(1 << 16);
+        let upstream = WebSocketStream::from_raw_socket(up_io, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        server
+            .send(Message::text(
+                r#"{"type":"response.created","response":{"id":"r1"}}"#,
+            ))
+            .await
+            .unwrap();
+        drop(server);
+        let relay = tokio::spawn(run(local, upstream, state(None, None)));
+        let mut close = None;
+        while let Ok(Some(Ok(m))) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), core.next()).await
+        {
+            if let Message::Close(frame) = m {
+                close = frame;
+                break;
+            }
+        }
+        let frame = close.expect("the core got a Close");
+        assert_eq!(frame.code, CloseCode::Error);
+        assert_eq!(frame.reason.as_str(), "upstream connection lost");
+        tokio::time::timeout(std::time::Duration::from_secs(10), relay)
+            .await
+            .expect("the relay ended")
+            .unwrap();
     }
 }
