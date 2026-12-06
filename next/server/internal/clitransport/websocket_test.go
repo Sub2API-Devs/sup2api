@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,7 +142,9 @@ func TestWebSocketUpgradeSwitchesTheLocalConnection(t *testing.T) {
 		{"authorization", "Bearer at"}, {"openai-beta", "responses_websockets=2026-02-06"},
 		{"session-id", "s1"}, {"x-multi", "one"}, {"x-multi", "two"},
 	}
-	if !reflect.DeepEqual(gotSpec.Headers, want) {
+	got := slices.Clone(gotSpec.Headers)
+	slices.SortStableFunc(got, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+	if !reflect.DeepEqual(got, want) { // in any name order, the values of a name in theirs
 		t.Fatalf("spec headers = %v, want %v", gotSpec.Headers, want)
 	}
 	if gotLocal.Get("Sec-Websocket-Extensions") != "" || gotLocal.Get("Sec-Websocket-Key") == "" ||
@@ -304,36 +308,57 @@ func TestRouterUpstreamWebSocket(t *testing.T) {
 	}
 }
 
-func TestHeaderPairsAreStable(t *testing.T) {
+// headerPairs lower-cases the names, keeps the values of a name in their
+// order and drops the owned headers, but never reorders the names: grok's
+// helper sends them as given, codex's in its client's order (CONTRACTS
+// §157.4).
+func TestHeaderPairsKeepTheGivenOrder(t *testing.T) {
 	h := http.Header{}
-	for _, k := range []string{"X-Zeta", "Authorization", "Content-Type", "Session-Id", "Accept", "Version", "X-Codex-Beta-Features"} {
+	for _, k := range []string{"X-Zeta", "Authorization", "Content-Type", "Session-Id", "Accept", "Version", "X-Codex-Beta-Features", "B-Header", "A-Header"} {
 		h.Set(k, strings.ToLower(k))
 	}
 	h.Add("X-Zeta", "second")
+	h.Add("X-Zeta", "third")
 	h.Set("Content-Length", "9")
-	first := headerPairs(h, httpOwned)
-	for i := 0; i < 50; i++ {
-		if got := headerPairs(h, httpOwned); !reflect.DeepEqual(got, first) {
-			t.Fatalf("headerPairs not stable: %v vs %v", got, first)
+	want := map[string][]string{}
+	for name, vals := range h {
+		if lower := strings.ToLower(name); lower != "content-length" {
+			want[lower] = vals
 		}
 	}
-	want := [][2]string{
-		{"accept", "accept"}, {"authorization", "authorization"}, {"content-type", "content-type"}, {"session-id", "session-id"},
-		{"version", "version"}, {"x-codex-beta-features", "x-codex-beta-features"}, {"x-zeta", "x-zeta"}, {"x-zeta", "second"},
+	sorted := 0
+	const runs = 50
+	for range runs {
+		pairs := headerPairs(h, httpOwned)
+		got := map[string][]string{}
+		var names []string
+		for i, kv := range pairs {
+			if kv[0] != strings.ToLower(kv[0]) {
+				t.Fatalf("name not lower-cased: %v", pairs)
+			}
+			if i == 0 || pairs[i-1][0] != kv[0] {
+				if _, seen := got[kv[0]]; seen {
+					t.Fatalf("values of %s not adjacent: %v", kv[0], pairs)
+				}
+				names = append(names, kv[0])
+			}
+			got[kv[0]] = append(got[kv[0]], kv[1])
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("headerPairs = %v, want %v", got, want)
+		}
+		if slices.IsSorted(names) {
+			sorted++
+		}
 	}
-	if !reflect.DeepEqual(first, want) {
-		t.Fatalf("headerPairs = %v, want %v", first, want)
-	}
-	got := insertHeaderPair(first, [2]string{"content-encoding", "zstd"})
-	if got[2] != [2]string{"content-encoding", "zstd"} || got[3][0] != "content-type" {
-		t.Fatalf("insertHeaderPair = %v", got)
-	}
-	if got := insertHeaderPair(nil, [2]string{"a", "1"}); len(got) != 1 {
-		t.Fatalf("insert into nil = %v", got)
+	if sorted == runs {
+		t.Fatal("headerPairs sorts the names")
 	}
 }
 
-func TestHTTPBridgeSendsSortedHeaders(t *testing.T) {
+// The HTTP bridge sends the request's headers as headerPairs gives them,
+// with the declarative zstd content-encoding appended last.
+func TestHTTPBridgeSendsHeadersUnsorted(t *testing.T) {
 	var got [][2]string
 	addr := startMockBridgeServer(t, "tok", func(spec httpRequestSpec, _ []byte, w http.ResponseWriter) {
 		got = spec.Headers
@@ -355,9 +380,15 @@ func TestHTTPBridgeSendsSortedHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	want := [][2]string{{"authorization", "Bearer x"}, {"content-encoding", "zstd"}, {"content-type", "application/json"}, {"version", "0.173.0"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("headers = %v, want %v", got, want)
+	if len(got) != 4 || got[3] != [2]string{"content-encoding", "zstd"} {
+		t.Fatalf("headers = %v, want the request's then content-encoding", got)
+	}
+	rest := map[string]string{}
+	for _, kv := range got[:3] {
+		rest[kv[0]] = kv[1]
+	}
+	if want := map[string]string{"authorization": "Bearer x", "content-type": "application/json", "version": "0.173.0"}; !reflect.DeepEqual(rest, want) {
+		t.Fatalf("headers = %v", got)
 	}
 }
 
@@ -393,5 +424,33 @@ func TestWebSocketSettingSwitchesServesNatively(t *testing.T) {
 	h.Unregister()
 	if !core.ServesNatively(b, ep) {
 		t.Fatal("no bridge left: the core dials directly")
+	}
+}
+
+// The helper's 503 for its own connection limits ("local capacity: ...")
+// and an upgrade the bridge does not serve now are local failures
+// (core.ErrUpstreamTransportLocal), which the gateway fails over without
+// cooling the account down; any other local bridge error is not
+// (CONTRACTS §157.2, §157.5).
+func TestWebSocketLocalRefusalsAreMarked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	capacity := serveTCP(t, wsHelper(t, "tok", func(_ httpRequestSpec, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(headerBridgeErr, core.BridgeLocalCapacityPrefix+"4 websocket connections of account 7 open")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	_, _, err := dialThrough(ctx, wsEgress(t, capacity, true))
+	if !errors.Is(err, core.ErrUpstreamTransportLocal) || !strings.Contains(err.Error(), "4 websocket connections of account 7 open") {
+		t.Fatalf("capacity refusal = %v", err)
+	}
+	if _, _, err := dialThrough(ctx, wsEgress(t, capacity, false)); !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("upgrade not served = %v", err)
+	}
+	other := serveTCP(t, wsHelper(t, "tok", func(_ httpRequestSpec, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(headerBridgeErr, "proxy connect failed: local capacity: of the proxy")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	if _, _, err := dialThrough(ctx, wsEgress(t, other, true)); err == nil || errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("other bridge error = %v", err)
 	}
 }
