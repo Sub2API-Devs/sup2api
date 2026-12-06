@@ -72,19 +72,43 @@ pub(crate) fn request_frames(text: Utf8Bytes) -> impl Iterator<Item = Message> {
 
 /// Per user turn turn-state, as `ModelClientSession::turn_state` (a
 /// `OnceLock` per turn): the first value of a turn wins, a new turn clears it.
+///
+/// The 101's `x-codex-turn-state` only counts when a turn opened the
+/// connection: the official client opens it for the session prewarm
+/// (`generate:false`) without keeping that value, so the prewarm carries no
+/// turn state and the first turn carries the one of the prewarm's
+/// `response.metadata` (golden-0.174.0/codex-tui/ws-direct). A prewarm
+/// belongs to no turn: it neither sets nor clears the turn key.
 #[derive(Debug, Default)]
 pub(crate) struct TurnTracker {
     key: Option<String>,
     state: Option<String>,
+    handshake: Option<String>,
+    started: bool,
 }
 
 impl TurnTracker {
     pub(crate) fn with_handshake(state: Option<String>) -> Self {
-        Self { key: None, state }
+        Self {
+            key: None,
+            state: None,
+            handshake: state,
+            started: false,
+        }
     }
 
     /// Called for each `response.create`; returns the turn state to carry.
-    pub(crate) fn on_request(&mut self, key: Option<String>) -> Option<String> {
+    pub(crate) fn on_request(&mut self, key: Option<String>, prewarm: bool) -> Option<String> {
+        if !self.started {
+            self.started = true;
+            let handshake = self.handshake.take();
+            if !prewarm {
+                self.state = handshake;
+            }
+        }
+        if prewarm {
+            return self.state.clone();
+        }
         if let Some(k) = key {
             match &self.key {
                 Some(old) if *old != k => {
@@ -233,6 +257,7 @@ impl ConnState {
         }
 
         let turn_key = turn_key(&original, text.as_bytes());
+        let prewarm = original.get("generate") == Some(&Value::Bool(false));
 
         let mut body = original;
         if self.pool_active() {
@@ -249,7 +274,7 @@ impl ConnState {
             }
         }
 
-        let turn_state = self.turn.on_request(turn_key);
+        let turn_state = self.turn.on_request(turn_key, prewarm);
         let metadata = rebuild_client_metadata(
             body.get("client_metadata"),
             turn_state.as_deref(),
@@ -701,15 +726,44 @@ mod tests {
     #[test]
     fn turn_tracker_carries_within_a_turn_and_clears_on_a_new_one() {
         let mut t = TurnTracker::with_handshake(Some("hs".into()));
-        assert_eq!(t.on_request(Some("turn:a".into())).as_deref(), Some("hs"));
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("hs")
+        );
         t.capture("later-ignored");
-        assert_eq!(t.on_request(Some("turn:a".into())).as_deref(), Some("hs"));
-        assert_eq!(t.on_request(None).as_deref(), Some("hs"));
-        assert_eq!(t.on_request(Some("turn:b".into())), None);
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("hs")
+        );
+        assert_eq!(t.on_request(None, false).as_deref(), Some("hs"));
+        assert_eq!(t.on_request(Some("turn:b".into()), false), None);
         t.capture("  ts-b  ");
         t.capture("ts-b2");
-        assert_eq!(t.on_request(Some("turn:b".into())).as_deref(), Some("ts-b"));
-        assert_eq!(t.on_request(Some("turn:c".into())), None);
+        assert_eq!(
+            t.on_request(Some("turn:b".into()), false).as_deref(),
+            Some("ts-b")
+        );
+        assert_eq!(t.on_request(Some("turn:c".into()), false), None);
+    }
+
+    // golden-0.174.0/codex-tui/ws-direct: the prewarm opens the connection,
+    // carries no turn state (the 101's is dropped) and the first turn carries
+    // the prewarm's response.metadata value even though its turn key is new.
+    #[test]
+    fn turn_tracker_prewarm_drops_the_handshake_state_and_hands_over_its_own() {
+        let mut t = TurnTracker::with_handshake(Some("ts_conn".into()));
+        assert_eq!(t.on_request(None, true), None);
+        t.capture("ts_prewarm");
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("ts_prewarm")
+        );
+        t.capture("ts_turn_a");
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("ts_prewarm")
+        );
+        assert_eq!(t.on_request(Some("turn:b".into()), false), None);
     }
 
     #[test]
