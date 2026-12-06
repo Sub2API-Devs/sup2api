@@ -1089,6 +1089,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             aws.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
         );
+        // prefer-post-quantum, as in the official binary.
+        assert_eq!(
+            provider
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>(),
+            [
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::NamedGroup::X25519,
+                rustls::NamedGroup::secp256r1,
+                rustls::NamedGroup::secp384r1,
+            ]
+        );
+        assert!(rustls::DEFAULT_VERSIONS.contains(&&rustls::version::TLS12));
     }
 
     /// The crates whose versions shape bytes on the wire stay on the versions of

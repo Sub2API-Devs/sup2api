@@ -34,11 +34,15 @@ reqwest = { version = "0.12.28", default-features = true, features = [
 ring = "0.17"
 # The Responses WebSocket and the custom-CA HTTP path use rustls with the
 # aws-lc-rs provider, exactly as codex-rs 4a7cc49 (`Cargo.toml` rustls 0.23.46,
-# `utils/rustls-provider`). aws-lc-sys builds from source (cmake + a C compiler)
-# and links statically.
+# `utils/rustls-provider`). aws-lc-sys builds from source with a C compiler and
+# links statically. The feature set is the one the official `codex` binary
+# unifies to: `tls12` (reqwest, sqlx), `logging` (rama) and
+# `prefer-post-quantum` (codex-ollama / codex-lmstudio, linked through
+# codex-utils-oss), which puts X25519MLKEM768 first in the key shares.
 rustls = { version = "=0.23.46", default-features = false, features = [
     "aws_lc_rs",
     "logging",
+    "prefer-post-quantum",
     "std",
     "tls12",
 ] }
