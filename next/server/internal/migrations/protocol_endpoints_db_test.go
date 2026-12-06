@@ -69,6 +69,20 @@ func seedEndpointUsage(m *migrationDB) {
 		SELECT 'p1', 'acme', 'video', 'r1', 1, 1, 1, 1, 'm', 'gemini.stream_generate', id, '[]', now(), now() FROM usage_logs WHERE request_id = 'u1'`)
 }
 
+// seedEndpointPairs makes accounts of a type of the plugin pair declaring
+// one endpoint of both merged protocols (image edits, the Gemini stream):
+// tail opens the other two in extra_protocols around another protocol,
+// images first (not in name order); held already lists the merged image
+// protocol in its protocols.
+func seedEndpointPairs(m *migrationDB) {
+	m.exec(`INSERT INTO plugins (key, name, status, active_version) VALUES ('pair', '{}', 'enabled', '1.0.0');
+		INSERT INTO plugin_versions (plugin_key, version, manifest, manifest_hash, package_sha256, package_size, signature_status) VALUES
+		('pair', '1.0.0', '{"accountTypes":[{"id":"duo","platforms":[{"platform":"openai","endpoints":["images_edits"]},{"platform":"gemini","endpoints":["stream_generate_content"]}]}]}', 'h', 's', 1, 'unsigned');
+		INSERT INTO accounts (name, plugin_key, type, credentials_enc, protocols, extra_protocols) VALUES
+		('tail', 'pair', 'duo', '', '{openai.chat}', '{openai.images,anthropic.messages,gemini.generate}'),
+		('held', 'pair', 'duo', '', '{openai.images_edit,openai.chat}', '{openai.images}')`)
+}
+
 func seedEndpoints(m *migrationDB) {
 	m.t.Helper()
 	seedEndpointAccounts(m)
@@ -127,6 +141,21 @@ func TestMigration0132DropsDeclaredExtraProtocols(t *testing.T) {
 	require.Equal(t, []string{"openai.chat"}, m.account("edit").Extra)
 	require.Equal(t, []string{"gemini.generate"}, m.account("both").Extra)
 	require.Equal(t, []string{"openai.images", "openai.chat"}, m.account("both").Protocols)
+}
+
+// A type declaring one endpoint of both pairs hands both merged protocols
+// to the end of protocols, in their extra_protocols order, other extra
+// protocols staying; a protocol protocols already lists is not repeated.
+func TestMigration0132DropsTwoDeclaredExtraProtocols(t *testing.T) {
+	m := newMigrationDB(t, endpointsMigration)
+	seedEndpointPairs(m)
+	m.migrateFirst()
+
+	tail, held := m.account("tail"), m.account("held")
+	require.Equal(t, []string{"openai.chat", "openai.images", "gemini.generate"}, tail.Protocols)
+	require.Equal(t, []string{"anthropic.messages"}, tail.Extra)
+	require.Equal(t, []string{"openai.images", "openai.chat"}, held.Protocols)
+	require.Empty(t, held.Extra)
 }
 
 // The failure policy, its history and sticky rules are renamed in place;
@@ -189,6 +218,7 @@ func TestMigration0132MergesUsageHourly(t *testing.T) {
 func TestMigration0132Idempotent(t *testing.T) {
 	m := newMigrationDB(t, endpointsMigration)
 	seedEndpoints(m)
+	seedEndpointPairs(m)
 	m.migrateFirst()
 	state := endpointsState(m)
 	require.NotRegexp(t, `openai\.images_edit|gemini\.stream_generate`, state)

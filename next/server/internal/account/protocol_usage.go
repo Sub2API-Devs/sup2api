@@ -81,7 +81,7 @@ func (c *typeCache) of(pluginKey, typ string) []typeProtocol {
 // converted protocols it serves, then its stale extra protocols.
 func (c *typeCache) converted(r convertingRow) []ServedProtocol {
 	served, b := c.of(r.PluginKey, r.Type), r.binding()
-	out := slices.DeleteFunc(b.servedProtocols(served), func(sp ServedProtocol) bool { return sp.Source == "" })
+	out := slices.DeleteFunc(b.servedProtocols(served), func(sp ServedProtocol) bool { return !sp.cross() })
 	return append(out, b.staleProtocols(served)...)
 }
 

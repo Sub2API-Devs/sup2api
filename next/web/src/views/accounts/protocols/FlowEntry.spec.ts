@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { STooltip } from '@sub2api/ui'
+import { mountPinned } from '@sub2api/ui/testing'
 import { i18n } from '@/i18n'
 import FlowEntry from './FlowEntry.vue'
 import { codex, images } from './fixtures'
@@ -12,6 +13,8 @@ enableAutoUnmount(afterEach)
 
 const render = (column: ProtocolColumn, on = false, disabled = false, passthrough = false) => mount(FlowEntry, { props: { column, on, disabled, passthrough }, global: { plugins: [i18n] }, attachTo: document.body })
 const codexCols = protocolColumns(codex)
+const endpointList = '2 个端点\nPOST /openai.images\nPOST /openai.images/edits'
+const tooltip = () => document.body.querySelector('[role="tooltip"]')
 
 describe('an entry of the protocol flow', () => {
   beforeEach(() => {
@@ -47,18 +50,31 @@ describe('an entry of the protocol flow', () => {
   })
 
   it('says how many endpoints a protocol of several opens on a focusable badge, listing them as its tooltip and name', async () => {
-    const list = '2 个端点\nPOST /openai.images\nPOST /openai.images/edits'
     const w = render(protocolColumns(images).own[0], true, false, true)
     const badge = w.get<HTMLElement>('[data-testid="protocol-endpoints"]')
     expect(badge.text()).toBe('2 个端点')
-    expect(badge.attributes()).toMatchObject({ tabindex: '0', 'aria-label': list })
+    expect(badge.attributes()).toMatchObject({ role: 'note', tabindex: '0', 'aria-label': endpointList })
     expect(badge.attributes('title')).toBeUndefined()
     badge.element.focus()
     await w.vm.$nextTick()
-    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(list)
+    expect(tooltip()?.textContent).toBe(endpointList)
     const lossy = { ...protocolColumns(images).own[0], conversion: { ...codexCols.cross[0].conversion!, lossy_hints: ['no mask'] } }
-    expect(render(lossy).getComponent(STooltip).props('content')).toBe(`no mask\n\n${list}`)
+    expect(render(lossy).getComponent(STooltip).props('content')).toBe(`no mask\n\n${endpointList}`)
     expect(render(codexCols.own[0], true, false, true).find('[data-testid="protocol-endpoints"]').exists()).toBe(false)
+  })
+
+  // A browser focuses an element with a tabindex on a tap before its click;
+  // happy-dom does not, so the test focuses it as the browser would.
+  it('shows the endpoints on a tap of the badge on a touch screen, the click leaving them shown', async () => {
+    const w = mountPinned(FlowEntry, { props: { column: protocolColumns(images).own[0], on: true, passthrough: true }, global: { plugins: [i18n] } }, { touch: true })
+    const badge = w.get<HTMLElement>('[data-testid="protocol-endpoints"]')
+    await badge.trigger('pointerdown')
+    badge.element.focus()
+    await badge.trigger('click')
+    expect(tooltip()?.textContent).toBe(endpointList)
+    badge.element.blur()
+    await w.vm.$nextTick()
+    expect(tooltip()).toBeNull()
   })
 
   it('emits the tick, not while disabled', async () => {
