@@ -27,6 +27,10 @@
 //	    prints the key fingerprints of a capture.
 //	fpcapture hello [-hex HEX | FILE]
 //	    parses a ClientHello (TLS record bytes, hex) and prints its features.
+//	fpcapture mocklog <requests.json
+//	    prints mock-upstream's request log without headers or bodies.
+//	fpcapture lo-up
+//	    brings up lo in a fresh network namespace (Linux; golden/capture.sh).
 package main
 
 import (
@@ -66,6 +70,10 @@ func main() {
 		err = cmdSummary(os.Args[2:], os.Stdout)
 	case "hello":
 		err = cmdHello(os.Args[2:], os.Stdout)
+	case "lo-up":
+		err = loUp()
+	case "mocklog":
+		err = cmdMockLog(os.Stdin, os.Stdout)
 	default:
 		usage()
 	}
@@ -76,7 +84,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fpcapture ca|capture|compare|summary|hello [flags] (see go doc)")
+	fmt.Fprintln(os.Stderr, "usage: fpcapture ca|capture|compare|summary|hello|lo-up [flags] (see go doc)")
 	os.Exit(2)
 }
 

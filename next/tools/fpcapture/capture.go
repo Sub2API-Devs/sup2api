@@ -25,6 +25,7 @@ import (
 // requests, byte for byte, to the upstream (the mock).
 type capturer struct {
 	mu       sync.Mutex
+	flushMu  sync.Mutex
 	capture  *Capture
 	out      string
 	issuer   *certIssuer
@@ -47,6 +48,8 @@ func (c *capturer) newConn(via string) *Conn {
 
 // flush writes the capture file (atomically: temp file and rename).
 func (c *capturer) flush() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	b, err := json.MarshalIndent(c.capture, "", "  ")
 	c.mu.Unlock()
@@ -88,6 +91,17 @@ func (c *capturer) handle(raw net.Conn, via string) {
 			return
 		}
 	case "socks5":
+		// A client that has no SOCKS support (the official Codex CLI's HTTP
+		// client given socks5h:// in HTTPS_PROXY) sends an HTTP CONNECT to
+		// the SOCKS port; it is served, and recorded as kind "connect".
+		if b, err := br.Peek(1); err == nil && b[0] != 5 {
+			hs, err := proxyConnect(br, raw)
+			c.setProxy(conn, hs, err)
+			if err != nil {
+				return
+			}
+			break
+		}
 		hs, err := c.socks.handshake(br, raw)
 		c.setProxy(conn, hs, err)
 		if err != nil {
