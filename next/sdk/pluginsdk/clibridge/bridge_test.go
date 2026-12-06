@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
@@ -283,5 +284,25 @@ func TestWithWebSocket(t *testing.T) {
 	}
 	if !ws.WebSocket || ws.Label != "demo" {
 		t.Fatalf("WithWebSocket = %+v", ws)
+	}
+}
+
+func TestSetWebSocket(t *testing.T) {
+	var none *Bridge
+	none.SetWebSocket(true) // nil-safe
+	b := &Bridge{}
+	b.SetWebSocket(true) // no transport yet: nothing to switch
+	if b.UpstreamTransport() != nil {
+		t.Fatal("SetWebSocket made up a transport")
+	}
+	b.transport.Store(&pluginv1.UpstreamTransport{Network: "unix", Address: "/x.sock", Token: "t"})
+	before := b.UpstreamTransport()
+	b.SetWebSocket(true)
+	if got := b.UpstreamTransport(); !got.GetWebsocket() || got.GetAddress() != "/x.sock" || before.GetWebsocket() {
+		t.Fatalf("on: %v (descriptor handed out before: %v)", got, before)
+	}
+	b.SetWebSocket(false)
+	if b.UpstreamTransport().GetWebsocket() {
+		t.Fatal("off")
 	}
 }
