@@ -231,6 +231,10 @@ func (s *wsSession) run(ctx context.Context) {
 			end(wsCloseRestart, "node is draining; reconnect")
 			return false
 		}
+		if s.nativeRouteGone() {
+			end(wsCloseRestart, "native websocket no longer served; reconnect")
+			return false
+		}
 		// The message is checked first: one that cannot start a turn
 		// costs no key lookup.
 		e, code := wsMessageError(m.data), websocket.StatusCode(0)
@@ -817,6 +821,11 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 				raw, _ = io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 			}
 			return cl.classify(ctx, rt, pacct, resp.StatusCode, resp.Header, raw, "")
+		}
+		if errors.Is(err, core.ErrUpstreamTransportLocal) {
+			// The transport bridge's own limits or switch, not the
+			// account: another account, nothing cooled down (§157.9).
+			return localTransportFailure(ctx, cl, ref, err)
 		}
 		return cl.classify(ctx, rt, pacct, 0, nil, nil, err.Error())
 	}
