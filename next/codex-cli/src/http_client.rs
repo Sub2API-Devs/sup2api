@@ -599,6 +599,17 @@ impl CodexHttpPool {
             }
         }
 
+        // `client_metadata` is a `HashMap<String, String>` in codex-rs: the
+        // plugin writes it in a reproducible order, the random order is made here.
+        if is_codex_post {
+            let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
+            if let Some(reordered) =
+                active_plain.and_then(crate::ws_relay::http_client_metadata_in_hashmap_order)
+            {
+                rewritten_plain_json = Some(reordered);
+            }
+        }
+
         let final_body = if let Some(patched) = rewritten_plain_json {
             let want_zstd = incoming_encoding
                 .as_deref()

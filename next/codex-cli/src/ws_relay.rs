@@ -328,6 +328,30 @@ pub(crate) fn rebuild_client_metadata(
     out
 }
 
+/// HTTP `ResponsesApiRequest` bodies: re-serializes an existing
+/// `client_metadata` as a fresh Rust `HashMap` (random key order, like
+/// codex-rs), leaving every other byte's meaning and the top-level order alone.
+/// `None` when the body is not a JSON object with a `client_metadata` object.
+pub(crate) fn http_client_metadata_in_hashmap_order(body: &[u8]) -> Option<Vec<u8>> {
+    let Ok(Value::Object(mut obj)) = serde_json::from_slice::<Value>(body) else {
+        return None;
+    };
+    let Some(Value::Object(cm)) = obj.get("client_metadata") else {
+        return None;
+    };
+    let mut map: HashMap<String, String> = HashMap::with_capacity(cm.len());
+    for (k, v) in cm {
+        let s = match v {
+            Value::String(s) => s.clone(),
+            Value::Null => continue,
+            other => other.to_string(),
+        };
+        map.insert(k.clone(), s);
+    }
+    set_client_metadata(&mut obj, map);
+    serde_json::to_vec(&Value::Object(obj)).ok()
+}
+
 /// Keys that follow `client_metadata` in `ResponseCreateWsRequest`.
 const AFTER_CLIENT_METADATA: &[&str] = &["access_programs", "request_country"];
 
@@ -918,5 +942,27 @@ mod tests {
         }
         assert_eq!(st.response_ids.len(), MAX_TRACKED_RESPONSE_IDS);
         assert!(!st.response_ids.contains("resp_1"));
+    }
+
+    #[test]
+    fn http_client_metadata_gets_hashmap_order_and_keeps_the_rest() {
+        let body = br#"{"model":"m","input":[],"client_metadata":{"a":"1","b":"2","c":"3","d":"4","e":"5","f":"6","g":"7","h":"8"},"reasoning":null}"#;
+        let mut orders = HashSet::new();
+        for _ in 0..32 {
+            let out = http_client_metadata_in_hashmap_order(body).unwrap();
+            let v: Map<String, Value> = serde_json::from_slice(&out).unwrap();
+            assert_eq!(
+                v.keys().collect::<Vec<_>>(),
+                ["model", "input", "client_metadata", "reasoning"]
+            );
+            let cm = v["client_metadata"].as_object().unwrap();
+            assert_eq!(cm.len(), 8);
+            assert_eq!(cm["e"], "5");
+            assert!(cm.get(STREAM_REQUEST_START_MS_KEY).is_none());
+            orders.insert(cm.keys().cloned().collect::<Vec<_>>());
+        }
+        assert!(orders.len() > 1);
+        assert!(http_client_metadata_in_hashmap_order(br#"{"model":"m"}"#).is_none());
+        assert!(http_client_metadata_in_hashmap_order(b"not json").is_none());
     }
 }

@@ -51,6 +51,68 @@ pub(crate) const X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER: &str =
     "x-codex-websocket-max-message-bytes";
 pub(crate) const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 
+/// Internal handshake header carrying the plugin's per-account connection cap.
+pub(crate) const WS_MAX_CONNS_HEADER: &str = "x-sub2api-codex-ws-max-conns";
+/// Upper bound of `ws_max_connections` (plugin setting range 1–1024).
+const MAX_WS_CONNS_PER_ACCOUNT: usize = 1024;
+
+/// Counts open upstream WebSockets per account; a slot is held from before
+/// the dial until the relay ends.
+#[derive(Default)]
+pub(crate) struct AccountConns {
+    open: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+}
+
+pub(crate) struct AccountSlot {
+    conns: Arc<AccountConns>,
+    key: String,
+}
+
+impl AccountConns {
+    /// Takes a slot for `key` unless `limit` slots are already held.
+    pub(crate) fn acquire(
+        self: &Arc<Self>,
+        key: &str,
+        limit: Option<usize>,
+    ) -> Option<AccountSlot> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let n = open.entry(key.to_string()).or_insert(0);
+        if limit.is_some_and(|l| *n >= l) {
+            if *n == 0 {
+                open.remove(key);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(AccountSlot {
+            conns: Arc::clone(self),
+            key: key.to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(&self, key: &str) -> usize {
+        self.open
+            .lock()
+            .unwrap()
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for AccountSlot {
+    fn drop(&mut self) {
+        let mut open = self.conns.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = open.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// Async network I/O under the WebSocket (direct TCP, proxy tunnel or TLS to an
 /// HTTPS proxy).
 pub(crate) trait AsyncIo: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -215,6 +277,11 @@ pub(crate) struct PreparedUpstream {
     /// Plugin headers after the pool config was taken out and before pooling.
     pub logical_headers: HeaderMap,
     pub pool_cfg: SessionPoolConfig,
+    /// Per-account cap on concurrent upstream WebSockets (plugin setting
+    /// `ws_max_connections`, internal handshake header, never sent upstream).
+    pub max_conns: Option<usize>,
+    /// The account the cap counts against: the core's cookie scope when given.
+    pub account_key: String,
 }
 
 pub(crate) fn prepare(spec: &HttpRequestSpec) -> Result<PreparedUpstream, String> {
@@ -253,12 +320,25 @@ pub(crate) fn prepare(spec: &HttpRequestSpec) -> Result<PreparedUpstream, String
         logical_headers.append(hn, hv);
     }
     let pool_cfg = SessionPoolConfig::take_from_headers(&mut logical_headers);
+    let max_conns = logical_headers
+        .remove(WS_MAX_CONNS_HEADER)
+        .and_then(|v| v.to_str().ok().and_then(|s| s.trim().parse::<usize>().ok()))
+        .filter(|n| *n > 0)
+        .map(|n| n.min(MAX_WS_CONNS_PER_ACCOUNT));
+    let account_key = spec
+        .cookie_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| scope.clone(), str::to_string);
     Ok(PreparedUpstream {
         url,
         scope,
         proxy,
         logical_headers,
         pool_cfg,
+        max_conns,
+        account_key,
     })
 }
 
@@ -666,6 +746,7 @@ mod tests {
             ("sec-websocket-protocol", "x"),
             ("host", "evil"),
             ("x-sub2api-codex-pool-size", "0"),
+            ("x-sub2api-codex-ws-max-conns", "8"),
         ];
         if with_cookie {
             h.insert(3, ("cookie", "__cf_bm=abc"));
@@ -1157,5 +1238,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn per_account_connection_cap() {
+        let conns = Arc::new(AccountConns::default());
+        let a = conns.acquire("account:1", Some(2)).unwrap();
+        let b = conns.acquire("account:1", Some(2)).unwrap();
+        assert!(conns.acquire("account:1", Some(2)).is_none());
+        assert!(conns.acquire("account:2", Some(2)).is_some());
+        drop(a);
+        let c = conns.acquire("account:1", Some(2)).unwrap();
+        assert_eq!(conns.open("account:1"), 2);
+        drop((b, c));
+        assert_eq!(conns.open("account:1"), 0);
+        let many: Vec<_> = (0..50).map(|_| conns.acquire("x", None).unwrap()).collect();
+        assert_eq!(conns.open("x"), 50);
+        drop(many);
+    }
+
+    #[test]
+    fn max_conns_header_is_read_and_removed() {
+        let mut spec = spec_for(
+            "wss://chatgpt.com/backend-api/codex/responses",
+            vec![
+                ("x-sub2api-codex-ws-max-conns".into(), " 3 ".into()),
+                ("authorization".into(), "Bearer t".into()),
+            ],
+            None,
+        );
+        let p = prepare(&spec).unwrap();
+        assert_eq!(p.max_conns, Some(3));
+        assert_eq!(p.account_key, "account:1");
+        assert!(!p.logical_headers.contains_key(WS_MAX_CONNS_HEADER));
+        spec.headers[0].1 = "999999".into();
+        assert_eq!(prepare(&spec).unwrap().max_conns, Some(1024));
+        spec.headers[0].1 = "0".into();
+        assert_eq!(prepare(&spec).unwrap().max_conns, None);
+        spec.headers.remove(0);
+        assert_eq!(prepare(&spec).unwrap().max_conns, None);
     }
 }

@@ -82,6 +82,7 @@ pub(crate) struct BridgeState {
     pub(crate) token: String,
     pub(crate) pool: CodexHttpPool,
     pub(crate) ws_permits: Arc<tokio::sync::Semaphore>,
+    pub(crate) ws_accounts: Arc<ws_upstream::AccountConns>,
 }
 
 impl BridgeState {
@@ -90,6 +91,7 @@ impl BridgeState {
             token,
             pool,
             ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
+            ws_accounts: Arc::new(ws_upstream::AccountConns::default()),
         }
     }
 }
@@ -485,6 +487,20 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
         Ok(p) => p,
         Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
     };
+    // Per-account cap (plugin `ws_max_connections`): a local error, so the
+    // core treats it like a failed dial and may pick another account.
+    let Some(account_slot) = state
+        .ws_accounts
+        .acquire(&prepared.account_key, prepared.max_conns)
+    else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "websocket connection limit for this account reached ({})",
+                prepared.max_conns.unwrap_or_default()
+            ),
+        );
+    };
     // Pool the handshake identity headers once per connection (design D5).
     let mut handshake_headers = prepared.logical_headers.clone();
     if prepared.pool_cfg.pool_size > 0 || prepared.pool_cfg.turn_pool_size > 0 {
@@ -547,6 +563,7 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
             let on_upgrade = hyper::upgrade::on(&mut req);
             tokio::spawn(async move {
                 let _permit = permit;
+                let _account_slot = account_slot;
                 let Ok(upgraded) = on_upgrade.await else {
                     return;
                 };
@@ -1803,5 +1820,68 @@ mod tests {
             }
             other => panic!("expected 502, got {:?}", other.map(|(_, r)| r.status())),
         }
+    }
+
+    #[tokio::test]
+    async fn ws_per_account_cap_rejects_locally_and_frees_on_close() {
+        use futures_util::StreamExt;
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = up.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                        while let Some(Ok(_)) = ws.next().await {}
+                    }
+                });
+            }
+        });
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        let dial = || {
+            let spec = HttpRequestSpec {
+                method: "GET".into(),
+                url: format!("ws://{up_addr}/backend-api/codex/responses"),
+                headers: vec![("x-sub2api-codex-ws-max-conns".into(), "1".into())],
+                allow_private: true,
+                cookie_scope: Some("account:42".into()),
+                ..HttpRequestSpec::default()
+            };
+            let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+            req.headers_mut()
+                .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+            req.headers_mut().insert(
+                HEADER_BRIDGE_META,
+                HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                    .unwrap(),
+            );
+            tokio_tungstenite::connect_async(req)
+        };
+        let (first, _) = dial().await.unwrap();
+        match dial().await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(e.contains("connection limit for this account"), "{e}");
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+        drop(first);
+        // The slot is released when the relay ends.
+        let mut ok = false;
+        for _ in 0..50 {
+            if dial().await.is_ok() {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ok, "slot not released after the first relay closed");
     }
 }
