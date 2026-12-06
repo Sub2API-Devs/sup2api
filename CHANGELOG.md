@@ -8,9 +8,19 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-（暂无。server 集群仍待升到核心 0.3.x，见 2026-12-06 一节。）
+（暂无。）
 
 ## 2026-12-06
+
+### 核心 0.3.1 上 server 集群：从 0.2.0 升级，经过迁移 0132（`3208c16d2`；单向；两节点停机重新部署；网关仍 0.1.141）
+
+- **用户授权**：原话“server 集群 也更新”及在讨论串里的停机确认；选择不关 newapi 渠道、带流量升；按规则不备份数据库。
+- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.1/`，插件密钥 `sup2api-plugins-2026`。清单 `e5807d3fdc1456bb959bb6ed45b66ab364ac3a35240cdb908f3fb16a2fb35e88`（amd64 bundle `d996d5fda6245ddc3196581d05b10c9dfd49679fc48e937c58f3b25b075e97f7`），strategy maintenance；schema `d226de01…` → `b22857cee9b65c0a2c5a6b18f2704e3b73cc02fd27a4cf40a5c9279ba502461c`；核心 `sub2api` `67024d8a800b959eca15817b2445d45cb8460e0e2b0a8607aad7d9c84107c6b0`。内置插件同 0.3.0（anthropic 0.6.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、sub2api 0.3.0、typesafe 0.3.0）；连同 5 个商店包（azure_openai、bedrock、guard、relay、vertex）离线生产模式校验全过。
+- **预检**（只读事务）：`one_of_pair`、`converter_choice`、`one_endpoint_type` 0 行；旧 id 只在 `usage_logs` 8,939 行、`usage_hourly` 579 行。商店插件 azure_openai 0.1.0、payment 0.2.0 本来就停用。预演只被 8 个旧内置插件 hostCompat 拦下（预期）。
+- **窗口**（北京时间）：17:53:39.8 两节点同时停 → 17:54:12 `redeploy -digest` → 17:54:13 主节点 `serve -bootstrap`（0132）→ 17:54:51.6 就绪 → 17:54:56 启动 sup2api-ccp，17:55:22.9 就绪 → 主节点去掉 override 重建，17:55:30.9 就绪。公网 `api.prophey.ai` 停服 17:53:41.2–17:54:53.5 约 72 秒，主节点重建时又 503 约 3.3 秒。revision 608 → 609。
+- **核验**：迁移 132 条；重跑预检旧 id 全为 0；统计基线 diff 为空（116 行）；两节点 8 个启用插件新版本、active、restarts 0；ERROR 0、panic 0。冒烟（临时密钥已删）：分组 9 `/v1/messages` 非流式与流式 200 billed（anthropic@0.6.0）；分组 19 `generateContent`、`streamGenerateContent` 200 billed（gemini@0.6.0，流式记为 `gemini.generate`）。
+- **流量**：newapi 指向 server 集群的只有渠道 392，本来就停用，未改动，窗口内 newapi 请求 0。唯一流量 key 141（分组 19，每分钟 1–3 个）窗口内无请求、无 499，升级后请求成功。
+- **回退**：0132 单向，无本次备份，只能修复前进。现场文件 server `~/rel031/`、clicodeplus `/root/sup2api-node/rel031-start.out`。
 
 ### 核心 0.3.1：账号编辑器协议卡入口单独选模型、JSON 统一结构（`3208c16d2`；无迁移；只发到 ec2pool 单节点，primary-first；网关仍 0.1.141；server 集群未更新）
 
