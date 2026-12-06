@@ -35,6 +35,14 @@ describe('the models of an exit', () => {
     expect(w.emitted('models')).toEqual([[['gpt-a', 'gpt-b']], [[]]])
   })
 
+  it('adds the models it serves out of the list (old data) as chips, to be seen and taken off', async () => {
+    const w = render({ scope: 'some', served: ['gpt-a', 'legacy'] })
+    const chips = w.findAll('button')
+    expect(chips.map(c => [c.text(), c.attributes('aria-pressed')])).toEqual([['gpt-a', 'true'], ['gpt-b', 'false'], ['legacy', 'true']])
+    await chips[2].trigger('click')
+    expect(w.emitted('models')).toEqual([[['gpt-a']]])
+  })
+
   it('takes typed models when the account lists none', () => {
     const w = render({ scope: 'some', served: ['x'], models: [] })
     expect(w.getComponent(STagInput).props('modelValue')).toEqual(['x'])
