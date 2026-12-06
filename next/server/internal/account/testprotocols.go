@@ -31,23 +31,24 @@ func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
 		return tp
 	}
 	bt, _ := s.accountType(a.PluginKey, a.Type)
-	served := typeProtocols(g, bt, s.d.Converters)
-	for _, sp := range a.protocolBinding().servedProtocols(served) {
+	for _, sp := range a.protocolBinding().servedProtocols(typeProtocols(g, bt, s.d.Converters)) {
 		if core.CountTokensFamily(sp.Protocol) != "" {
 			continue
 		}
 		// A converted protocol of a platform the type declares is the
 		// plugin's to test too: it builds the test of a protocol itself,
-		// the test does not go through the conversion. cross is the
-		// gateway's (core.CrossProtocol, typeProtocol.cross).
-		cross := findProtocol(served, sp.Protocol).cross
-		if t, ok := testEndpoint(g, bt, sp.Protocol, cross, explicit); ok {
+		// the test does not go through the conversion.
+		if t, ok := testEndpoint(g, bt, sp.Protocol, sp.cross(), explicit); ok {
 			tp.protocols = append(tp.protocols, sp.Protocol)
-			tp.endpoints[sp.Protocol], tp.cross[sp.Protocol] = t, cross
+			tp.endpoints[sp.Protocol], tp.cross[sp.Protocol] = t, sp.cross()
 		}
 	}
 	return tp
 }
+
+// cross reports a protocol the account opens through a conversion
+// (typeProtocol.cross): only those have a Source.
+func (sp ServedProtocol) cross() bool { return sp.Source != "" }
 
 // testEndpoint is the endpoint a test of protocol uses on account type bt:
 // the first of the protocol's platform the type declares (for a protocol

@@ -41,7 +41,7 @@ PGOPTIONS='-c default_transaction_read_only=on' \
 | `converter_choice` | 旧 id 上的转换器选择，`subject` 是 `协议/侧`，`has` 是它的提供者。`field` = `renamed`：改到新 id 上，这个提供者从此负责合并后的整个协议；`dropped`：新 id 已有自己的选择（提供者是 `gains`），旧的这条丢掉 | 逐条核对 `renamed` 的提供者能处理合并后协议的**两个**端点（它原来只负责其中一个：改图或流式）；不能的，升级后在“协议与转换”页改选别的提供者 |
 | `one_endpoint_type` | 已安装插件的启用版本里，只声明了一对端点之一的账号类型（`subject` 是 `插件/类型`，`field` 是平台，声明了 `has`、没声明 `gains`；`rows` 是它未删除的账号数） | 内置插件都没有这种类型。第三方插件有的话，问作者协议 4 版本怎么声明。合并后的协议成了这个类型自己声明的协议：它的账号若在 `extra_protocols` 里开了另一个 id，迁移按这一版清单把它从 `extra_protocols` 去掉（声明的协议不能写在那里），`protocols` 不为 NULL 的账号把它追加进 `protocols`（开一个就是开两个），所以这样的账号原来只接改图（或流式）的，升级后两个端点都接；它们也列在 `one_of_pair`（`field` 是 `extra_protocols`） |
 
-`one_of_pair` 里 `protocols` 为 NULL（声明的协议全开）的账号不会出现：它们本来就两个都开。
+`protocols` 为 NULL（声明的协议全开）的账号不会以 `protocols` 字段出现在 `one_of_pair`：声明的协议它们本来就两个都开；它们的 `extra_protocols` 或 `model_protocols[i]` 只写了一个 id 时，照样以那个字段列出。
 
 ## 二、停机窗口
 
@@ -50,7 +50,7 @@ PGOPTIONS='-c default_transaction_read_only=on' \
 1. **关 newapi 上接 sup2api 的渠道**（例如 392，以及其他指向本站的渠道），看本站请求量降到 0、在途请求结束，再往下走。记下每个渠道原来的状态，第三节恢复时照原样恢复（原来就是停用的保持停用）。
 2. **存统计基线**（第三节第 3 步对照用）。先等汇总追上：`SELECT count(*) FROM usage_hourly_dirty` 为 0（汇总任务每分钟跑一次）。再记下比对的范围，升级后用同一份：
    - `usage_logs` 当前最大的 `id`（`MAXID`）：升级后的请求 `id` 都比它大，不进比对；
-   - 汇总覆盖的小时 `[LOW, HIGH)`（`usage_hourly_state`）。从没汇总过时它是空的，记成 `0 0`，`usage_hourly` 那部分输出为空，只比 `usage_logs`；
+   - 汇总覆盖的小时 `[LOW, HIGH)`（`usage_hourly_state`）。从没汇总过时它那一行（0092 建表时插入）的 `low`、`high` 都是 NULL，下面的命令记成 `0 0`，`usage_hourly` 那部分输出为空，只比 `usage_logs`；
    - 当时还没结清的行（`billing_status` 不是 `billed`、`free`：`pending`、`failed` 待记账，`reserved` 预扣待对账）的 `id`，存进 `usage-unsettled.txt`。升级后它们记账或对账结清会改费用，比对时排除这些行，`usage_hourly` 也不比它们所在的小时。
 
    ```sh
@@ -83,7 +83,10 @@ PGOPTIONS='-c default_transaction_read_only=on' \
    SQL
    ```
 
-   `usage_logs` 那部分整表扫一遍，按预检的行数估时间。核心不会自动删除使用记录；运营方若有自己清理旧使用记录或 `usage_hourly` 的脚本、定时任务，从这一步到第三节比对完都不要跑：删掉的行会让 `usage_logs` 的计数变少，删除触发器还会让那些小时的汇总重算，`diff` 会出现与迁移无关的差异。
+   `usage_logs` 那部分整表扫一遍，按预检的行数估时间。核心不会自动删除使用记录；从这一步到第三节比对完，下面这些都不要做，否则 `diff` 会出现与迁移无关的差异：
+
+   - 运营方自己清理旧使用记录或 `usage_hourly` 的脚本、定时任务：删掉的行会让 `usage_logs` 的计数变少，删除触发器还会让那些小时的汇总重算；
+   - 管理员给按预扣记账的请求退款或重新对账（`POST /usage/:id/refund`、`POST /usage/:id/reconcile`）：它们改的是已记账（`billed`）、不在 `usage-unsettled.txt` 里的行，退款把行改成 `free`、费用清零，重新对账让它回到待对账、再按新的答复记账，`total_cost` 都会变。
 3. 第三方插件（商店插件）还没有协议 4 版本的，先在插件页停用（不要卸载）。
 4. 没有在途计划（`sub2api-gateway status`）。
 5. 停掉全部节点（`docker compose stop`，确认容器都已退出）。

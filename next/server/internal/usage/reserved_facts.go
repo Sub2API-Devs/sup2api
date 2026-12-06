@@ -90,18 +90,17 @@ func (s *Service) usageRulesFor(row *reservedRowState) (manifest.UsageRules, boo
 // platform's endpoint of the row's path and protocol), stream mode and
 // upstream protocol.
 func upstreamTarget(gen core.Generation, bt core.AccountTypeBinding, row *reservedRowState) (core.EndpointTarget, bool) {
-	p := row.p
-	pb, ok := gen.Platform(p.Platform)
+	pb, ok := gen.Platform(row.p.Platform)
 	if !ok {
 		return core.EndpointTarget{}, false
 	}
 	eps := pb.Platform.Endpoints
-	i := slices.IndexFunc(eps, func(e manifest.Endpoint) bool { return e.Path == row.endpoint && e.Protocol == p.Protocol })
+	i := slices.IndexFunc(eps, func(e manifest.Endpoint) bool { return e.Path == row.endpoint && e.Protocol == row.p.Protocol })
 	if i < 0 {
 		return core.EndpointTarget{}, false
 	}
 	r := core.ClientRequest{Platform: &pb.Platform, Endpoint: eps[i], Stream: row.stream}
-	return core.UpstreamEndpoint(gen, bt, r, p.UpstreamProtocol)
+	return core.UpstreamEndpoint(gen, bt, r, row.p.UpstreamProtocol)
 }
 
 // protocolTarget is the first endpoint of upstream on the platform owning

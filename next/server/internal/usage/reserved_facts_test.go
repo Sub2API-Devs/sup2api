@@ -15,6 +15,19 @@ func (g *recGen) AccountType(plugin, id string) (core.AccountTypeBinding, bool) 
 	return core.AccountTypeBinding{Plugin: g.info, Type: t, Client: g.client}, plugin == g.info.Key
 }
 
+// overridingGen is a recGen whose type overrides the usage rules of its
+// platform's protocols.
+type overridingGen struct {
+	*recGen
+	usage map[string]manifest.UsageRules
+}
+
+func (g overridingGen) AccountType(plugin, id string) (core.AccountTypeBinding, bool) {
+	b, ok := g.recGen.AccountType(plugin, id)
+	b.Type.Platforms[0].Usage = g.usage
+	return b, ok
+}
+
 // reconcileService is a Service reconciling against gen.
 func reconcileService(gen *recGen) *Service {
 	s := &Service{rec: &reconciler{}}
@@ -69,13 +82,21 @@ func TestReconcileFactsFollowTheEndpoint(t *testing.T) {
 
 // When the row's account type is still there but its client endpoint is
 // gone, the facts are typed by the first endpoint of its upstream
-// protocol, not dropped; a row whose account type or protocol is gone
-// keeps the estimate's metrics.
+// protocol with the type's entry for its platform (its usage override
+// wins), not dropped; a row whose account type or protocol is gone keeps
+// the estimate's metrics.
 func TestReconcileFactsFallBackToTheProtocol(t *testing.T) {
-	s := reconcileService(vidEditGen())
-	facts := map[string]string{"images": "2", "edits": "3"}
+	gen := vidEditGen()
+	s := reconcileService(gen)
+	facts := map[string]string{"images": "2", "edits": "3", "frames": "5"}
 	if m := s.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/gone", nil), facts); len(m) != 1 || m["images"] != float64(2) {
 		t.Fatalf("unknown endpoint: %v", m)
+	}
+	frames := map[string]manifest.UsageRules{"vid.gen": {Facts: map[string]manifest.UsageFact{"frames": {Type: "number"}}}}
+	overriding := reconcileService(gen)
+	overriding.rec.Registry = recRegistry{gen: overridingGen{gen, frames}}
+	if m := overriding.reconciledFacts(&settleEntry{}, vidRow("/vid/v1/gone", nil), facts); len(m) != 1 || m["frames"] != float64(5) {
+		t.Fatalf("type's override: %v", m)
 	}
 	row := vidRow("/vid/v1/edit", nil)
 	row.p.PluginKey = "gone"

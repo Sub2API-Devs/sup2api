@@ -3,8 +3,9 @@
 // protocol, passed through, is only named (the exit is ticked instead); a
 // converted one is ticked to open it, says its grade and, as a tooltip,
 // what it loses. A protocol of several endpoints says how many it opens on
-// a focusable badge, listing them in the same tooltip and in the badge's
-// accessible name. A long name is cut short before the badges;
+// a focusable badge (a note, so the name is read), listing them in the same
+// tooltip and in its accessible name; a tap focuses it, which shows the
+// tooltip. A long name is cut short before the badges;
 // on a phone only the grade and the endpoint count are shown.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -35,7 +36,7 @@ const tip = computed(() => [conversion.value?.lossy_hints?.join('\n'), endpoints
       </label>
       <span class="ml-auto flex shrink-0 items-center gap-1 text-xs text-fg-subtle">
         <template v-if="passthrough">{{ t('accounts.protocols.card.flow.direct') }}</template>
-        <SBadge v-if="endpoints" size="xs" tabindex="0" :aria-label="endpoints" class="focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40" data-testid="protocol-endpoints">{{ count }}</SBadge>
+        <SBadge v-if="endpoints" size="xs" role="note" tabindex="0" :aria-label="endpoints" class="focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40" data-testid="protocol-endpoints">{{ count }}</SBadge>
         <ConversionGradeBadge v-if="converted" :grade="column.grade" size="xs" />
         <SBadge v-if="converted && conversion?.suggested" tone="info" size="xs" class="max-sm:hidden">{{ t('accounts.protocols.extra.suggested') }}</SBadge>
         <SBadge v-if="thirdParty" tone="warning" size="xs" class="max-sm:hidden">{{ t('accounts.protocols.extra.thirdParty') }}</SBadge>
