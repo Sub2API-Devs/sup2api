@@ -824,7 +824,7 @@ func (s *wsSession) dial(ctx context.Context, cl *call, ref *core.AccountRef) at
 		}
 		if errors.Is(err, core.ErrUpstreamTransportLocal) {
 			// The transport bridge's own limits or switch, not the
-			// account: another account, nothing cooled down (§157.2).
+			// account: another account, nothing cooled down (§157.9).
 			return localTransportFailure(ctx, cl, ref, err)
 		}
 		return cl.classify(ctx, rt, pacct, 0, nil, nil, err.Error())

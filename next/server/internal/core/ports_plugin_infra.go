@@ -234,7 +234,7 @@ type UpstreamTransportHandle interface {
 // that never reached the upstream and are not the account's: the helper's
 // local capacity is full (its X-Sub2api-Bridge-Error starts with
 // BridgeLocalCapacityPrefix) or the bridge does not serve WebSocket
-// upgrades at this moment (CONTRACTS §157.2, §157.5). The gateway fails such
+// upgrades at this moment (CONTRACTS §157.9). The gateway fails such
 // an attempt over to another account without classifying it: no cooldown,
 // no failure-policy account rule, left out of the account's health.
 var ErrUpstreamTransportLocal = errors.New("upstream transport: local failure")
