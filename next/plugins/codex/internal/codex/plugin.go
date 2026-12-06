@@ -160,6 +160,9 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	if l := h.Logger(); l != nil {
 		p.log = l
 	}
+	// The bundled helper serves the WebSocket upgrade GET /ws (CONTRACTS
+	// §157): declared at InitHost; the "native WebSocket" setting is applied
+	// after Configure (UpstreamWebSocket).
 	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
 		Label:             "codex",
 		BinaryName:        "sub2api-codex-cli",
@@ -172,7 +175,7 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 			MinBytes:     1,
 		},
 		Logger: p.log,
-	})
+	}.WithWebSocket())
 	if err != nil {
 		return err
 	}
@@ -201,7 +204,7 @@ func (p *Plugin) helperWebSocket() bool {
 	if p.helperWS != nil {
 		return p.helperWS()
 	}
-	return p.bridge != nil
+	return p.bridge.UpstreamTransport().GetWebsocket()
 }
 
 // UpstreamWebSocket is the native WebSocket capability reported to the core
