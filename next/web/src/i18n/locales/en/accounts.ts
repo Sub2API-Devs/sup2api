@@ -181,13 +181,13 @@ export default {
       unknown: 'This account type does not declare these protocols, and saving will be refused; remove them:'
     },
     extra: {
-      suggested: 'Suggested by the plugin', thirdParty: 'Third party',
+      suggested: 'Suggested', thirdParty: 'Third party',
       stale: 'Ticked, but no converter serves them now (they work again when the converter is back):',
       errors: { native: 'This account type supports {name} directly: it need not be ticked', unsupported: 'No converter serves {name} right now', invalid: '{name} cannot be opened through a conversion' }
     },
     card: {
-      title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit',
-      models: 'Models of the exit',
+      title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit, or on a converted entry for itself',
+      models: 'Models of the exit', entryModels: 'Models of the entry',
       views: { visual: 'Visual', json: 'JSON' },
       prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
@@ -196,7 +196,7 @@ export default {
         problems: { json: 'Invalid JSON', shape: 'Expected an object: each exit with models ("*" or a list of models) and an optional from list', unknown: 'Unknown protocol: {protocol}', onlyExit: 'With a single exit left its models cannot be chosen: change the account\'s model list instead' }
       },
       onlyExit: 'This is the account\'s only exit: limit its models in the model list above',
-      all: 'All models', some: 'Chosen models', nModels: '{n} models',
+      all: 'All models', follow: 'Same as the exit', some: 'Chosen models', nModels: '{n} model | {n} models',
       addModel: 'Type a model, press Enter'
     },
     rules: {

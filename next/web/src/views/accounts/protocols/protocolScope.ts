@@ -44,6 +44,34 @@ export function scopeOf(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn,
   return own(c) || opened.has(c.key) || served.length ? 'some' : 'off'
 }
 
+/** Every model, as the flow writes it (flowJSON). */
+export const ALL = '*'
+/** The models a protocol serves in the flow: every one, or those listed. */
+export type FlowModels = typeof ALL | string[]
+
+/** What a column serves in the flow: every model, the listed ones it serves, or nothing (undefined). */
+export function flowModels(cols: ProtocolColumns, s: ScopeState, c: ProtocolColumn, listed: readonly string[], opened: ReadonlySet<string> = NONE): FlowModels | undefined {
+  const scope = scopeOf(cols, s, c, listed, opened)
+  if (scope === 'off') return undefined
+  return scope === 'all' ? ALL : modelsServed(cols, s, c, listed)
+}
+
+/** Whether two columns serve the same models in the flow; undefined is closed. */
+export const sameModels = (a: FlowModels | undefined, b: FlowModels | undefined) =>
+  a === undefined || b === undefined || a === ALL || b === ALL ? a === b : a.length === b.length && a.every(x => b.includes(x))
+
+/**
+ * What an entry serves once its exit serves `next`
+ * (DESIGN-2026-12-05-PROTOCOL-FLOW §3.7): the exit's models when it follows
+ * the exit, else those of its own the exit still serves; none left closes it
+ * (undefined).
+ */
+export function entryAfterExit(entry: FlowModels, follows: boolean, next: FlowModels): FlowModels | undefined {
+  if (follows) return next
+  const kept = entry === ALL ? next : next === ALL ? entry : entry.filter(m => next.includes(m))
+  return kept.length ? kept : undefined
+}
+
 /** `protocols` with an own column opened or closed; all own ones open is saved as null. */
 function ownWith(cols: ProtocolColumns, protocols: string[] | null, c: ProtocolColumn, open: boolean): string[] | null {
   const ids = protocols ?? cols.own.map(x => x.key)

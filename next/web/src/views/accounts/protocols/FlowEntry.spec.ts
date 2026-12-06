@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { h } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { STooltip } from '@sub2api/ui'
 import { mountPinned } from '@sub2api/ui/testing'
@@ -82,5 +83,14 @@ describe('an entry of the protocol flow', () => {
     await w.get('input').setValue(true)
     expect(w.emitted('tick')).toEqual([[true]])
     expect(render(codexCols.cross[1], true, true).get('input').attributes('disabled')).toBeDefined()
+  })
+
+  it('puts its slot (the models button) on the right, on a line of its own on a phone', () => {
+    const w = mount(FlowEntry, { props: { column: codexCols.cross[0], on: true }, slots: { default: () => h('button', 'All models') }, global: { plugins: [i18n] } })
+    const slot = w.get('button').element.parentElement!
+    expect(slot.parentElement).toBe(w.element)
+    expect(slot.classList).toContain('max-sm:basis-full')
+    expect(w.classes()).toEqual(expect.arrayContaining(['flex-wrap', 'sm:flex-nowrap', 'sm:h-9']))
+    expect(render(codexCols.cross[0], true).findAll('button')).toHaveLength(0)
   })
 })

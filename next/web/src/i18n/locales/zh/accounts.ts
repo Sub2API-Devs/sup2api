@@ -185,8 +185,8 @@ export default {
       errors: { native: '{name} 是这个账号类型直接支持的协议，不用勾选', unsupported: '{name} 当前没有可用的转换器', invalid: '{name} 不能经转换开放' }
     },
     card: {
-      title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选',
-      models: '出口服务的模型',
+      title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选，经转换的入口也可以单独选',
+      models: '出口服务的模型', entryModels: '入口服务的模型',
       views: { visual: '可视化', json: 'JSON' },
       prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
@@ -195,7 +195,7 @@ export default {
         problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}', onlyExit: '只剩一个出口时不能指定模型，请改账号的模型列表' }
       },
       onlyExit: '这是账号唯一的出口，要限定模型请直接改上面的模型列表',
-      all: '所有模型', some: '指定模型', nModels: '{n} 个模型',
+      all: '所有模型', follow: '跟随出口', some: '指定模型', nModels: '{n} 个模型',
       addModel: '输入模型名，回车添加'
     },
     rules: {
