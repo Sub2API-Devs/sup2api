@@ -18,6 +18,9 @@
 #                  points at the CA (the official client then forces rustls
 #                  for HTTP as well)
 #   CODEX_TIMEOUT  seconds the client may run (default 60)
+#   CODEX_INTERNAL_ORIGINATOR_OVERRIDE  passed through (the official
+#                  client's process originator; codex exec defaults to
+#                  codex_exec)
 set -eu
 
 if [ "${1:-}" != "--inner" ]; then
@@ -120,9 +123,9 @@ esac
 cd "$work"
 printf '%s' "$prompt" >"$work/prompt.txt"
 set +e
-timeout "${CODEX_TIMEOUT:-60}" "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
-	--color never - <"$work/prompt.txt" >"$out/$scenario.log" 2>&1
-echo "codex exit status $?" >>"$out/$scenario.log"
+{ timeout "${CODEX_TIMEOUT:-60}" "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
+	--color never - <"$work/prompt.txt" 2>&1; echo $? >"$work/status"; } | cut -c1-400 >"$out/$scenario.log"
+echo "codex exit status $(cat "$work/status" 2>/dev/null || echo ?)" >>"$out/$scenario.log"
 set -e
 sleep 0.5
 kill -TERM "$fp"

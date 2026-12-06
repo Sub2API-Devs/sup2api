@@ -23,6 +23,13 @@
 //	    exit status 1 when there are any. Keys, tokens, timestamps and salted
 //	    ids are never compared (only their shape); client_metadata is
 //	    compared as a key set.
+//	    -only keeps the connections whose key contains a string (e.g.
+//	    /backend-api/codex/responses); JA4s listed in the golden's
+//	    tls_extension_order_random (or -order-random-ja4) are compared by
+//	    extension set, not order.
+//	fpcapture annotate cap.json...
+//	    finds the JA4s whose extension order differs between connections
+//	    across the given captures and records them in each.
 //	fpcapture summary cap.json
 //	    prints the key fingerprints of a capture.
 //	fpcapture hello [-hex HEX | FILE]
@@ -66,6 +73,8 @@ func main() {
 		if err == nil && n > 0 {
 			os.Exit(1)
 		}
+	case "annotate":
+		err = cmdAnnotate(os.Args[2:], os.Stdout)
 	case "summary":
 		err = cmdSummary(os.Args[2:], os.Stdout)
 	case "hello":
@@ -84,7 +93,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fpcapture ca|capture|compare|summary|hello|lo-up [flags] (see go doc)")
+	fmt.Fprintln(os.Stderr, "usage: fpcapture ca|capture|compare|annotate|summary|hello|mocklog|lo-up [flags] (see go doc)")
 	os.Exit(2)
 }
 
@@ -167,6 +176,9 @@ func cmdCompare(args []string, w io.Writer) (int, error) {
 	ignore := fs.String("ignore", "", "comma-separated path substrings to ignore (e.g. header[user-agent])")
 	asJSON := fs.Bool("json", false, "print the differences as JSON")
 	input := fs.Bool("input-items", false, "also compare the number of input items")
+	anyVia := fs.Bool("any-via", false, "match connections regardless of how they reached the proxy (direct, CONNECT, SOCKS5)")
+	only := fs.String("only", "", "comma-separated: compare only connections whose key (via METHOD PATH [ws]) contains one of these")
+	random := fs.String("order-random-ja4", "", "comma-separated JA4s whose extension order is random per connection (besides the golden's annotation)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 2 {
 		return 0, errors.New("compare needs golden.json candidate.json")
@@ -179,7 +191,16 @@ func cmdCompare(args []string, w io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	diffs := Compare(g, c, compareOpts{ignore: strings.Split(*ignore, ","), bodyInput: *input})
+	opts := compareOpts{ignore: strings.Split(*ignore, ","), bodyInput: *input, anyVia: *anyVia, orderRandom: map[string]bool{}}
+	if *only != "" {
+		opts.only = strings.Split(*only, ",")
+	}
+	for _, j := range strings.Split(*random, ",") {
+		if j != "" {
+			opts.orderRandom[j] = true
+		}
+	}
+	diffs := Compare(g, c, opts)
 	if *asJSON {
 		if diffs == nil {
 			diffs = []Diff{}
@@ -193,6 +214,32 @@ func cmdCompare(args []string, w io.Writer) (int, error) {
 	}
 	fmt.Fprintf(w, "%d difference(s)\n", len(diffs))
 	return len(diffs), nil
+}
+
+func cmdAnnotate(args []string, w io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("annotate needs capture files")
+	}
+	caps := make([]*Capture, len(args))
+	for i, p := range args {
+		c, err := readCapture(p)
+		if err != nil {
+			return err
+		}
+		caps[i] = c
+	}
+	random := Annotate(caps)
+	for i, p := range args {
+		b, err := json.MarshalIndent(caps[i], "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(w, "extension order random per connection: %v\n", random)
+	return nil
 }
 
 func cmdHello(args []string, w io.Writer) error {

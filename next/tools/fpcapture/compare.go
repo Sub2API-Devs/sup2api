@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -20,6 +21,12 @@ type compareOpts struct {
 	// bodyInput compares the number of input items too (off: the candidate
 	// may be a different conversation).
 	bodyInput bool
+	// anyVia leaves the transport out of the connection key.
+	anyVia bool
+	// only keeps the connections whose key contains one of these strings.
+	only []string
+	// orderRandom are JA4s whose extension order is random per connection.
+	orderRandom map[string]bool
 }
 
 type differ struct {
@@ -48,12 +55,16 @@ func (d *differ) eq(path string, golden, candidate any) {
 // connKey groups connections by what they were for: the first request, and
 // whether it was a WebSocket upgrade. Values that differ per run (ids, keys,
 // tokens, timestamps, salted ids) are never part of a key.
-func connKey(c *Conn) string {
+func connKey(c *Conn, anyVia bool) string {
+	via := c.Via
+	if anyVia {
+		via = "*"
+	}
 	if len(c.Exchanges) == 0 {
-		return c.Via + " (no request)"
+		return via + " (no request)"
 	}
 	ex := c.Exchanges[0]
-	k := c.Via + " " + ex.Method + " " + ex.Path
+	k := via + " " + ex.Method + " " + ex.Path
 	if ex.WS != nil {
 		k += " [ws]"
 	}
@@ -63,12 +74,32 @@ func connKey(c *Conn) string {
 // Compare compares a candidate capture with a golden one, connection by
 // connection (grouped by connKey, in order within a group).
 func Compare(golden, candidate *Capture, opts compareOpts) []Diff {
+	if opts.orderRandom == nil {
+		opts.orderRandom = map[string]bool{}
+	}
+	for _, j := range golden.TLSOrderRandom {
+		opts.orderRandom[j] = true
+	}
 	d := &differ{opts: opts}
+	keep := func(k string) bool {
+		if len(opts.only) == 0 {
+			return true
+		}
+		for _, o := range opts.only {
+			if o != "" && strings.Contains(k, o) {
+				return true
+			}
+		}
+		return false
+	}
 	group := func(c *Capture) (map[string][]*Conn, []string) {
 		m := map[string][]*Conn{}
 		var order []string
 		for _, conn := range c.Connections {
-			k := connKey(conn)
+			k := connKey(conn, opts.anyVia)
+			if !keep(k) {
+				continue
+			}
 			if _, ok := m[k]; !ok {
 				order = append(order, k)
 			}
@@ -146,16 +177,20 @@ func extIDs(h *ClientHello) []string {
 }
 
 func (d *differ) hello(path string, g, c *ClientHello) {
-	d.eq(path+".ja3", g.JA3, c.JA3)
 	d.eq(path+".ja4", g.JA4, c.JA4)
-	d.eq(path+".ja4_o", g.JA4O, c.JA4O)
+	d.eq(path+".extension_set", sortedCopy(extIDs(g)), sortedCopy(extIDs(c)))
+	random := g.JA4 == c.JA4 && d.opts.orderRandom[g.JA4]
+	if !random {
+		d.eq(path+".ja3", g.JA3, c.JA3)
+		d.eq(path+".ja4_o", g.JA4O, c.JA4O)
+		d.eq(path+".extension_order", extIDs(g), extIDs(c))
+	}
 	d.eq(path+".record_version", g.RecordVersion, c.RecordVersion)
 	d.eq(path+".hello_version", g.HelloVersion, c.HelloVersion)
 	d.eq(path+".records", g.Records, c.Records)
 	d.eq(path+".session_id_len", g.SessionIDLen, c.SessionIDLen)
 	d.eq(path+".cipher_suites", g.CipherSuites, c.CipherSuites)
 	d.eq(path+".compression_methods", g.Compression, c.Compression)
-	d.eq(path+".extension_order", extIDs(g), extIDs(c))
 	cd := map[string]TLSExt{}
 	for _, e := range c.Extensions {
 		cd[e.ID] = e
@@ -180,6 +215,40 @@ func (d *differ) hello(path string, g, c *ClientHello) {
 	d.eq(path+".pre_shared_key", g.HasPSK, c.HasPSK)
 	d.eq(path+".early_data", g.HasEarlyData, c.HasEarlyData)
 	d.eq(path+".session_ticket", g.HasSessionTicket, c.HasSessionTicket)
+}
+
+func sortedCopy(s []string) []string {
+	out := append([]string(nil), s...)
+	sort.Strings(out)
+	return out
+}
+
+// Annotate marks, in every capture, the JA4s whose extension order differs
+// between connections across all of them.
+func Annotate(caps []*Capture) []string {
+	orders := map[string]map[string]bool{}
+	for _, c := range caps {
+		for _, conn := range c.Connections {
+			if conn.TLS == nil {
+				continue
+			}
+			if orders[conn.TLS.JA4] == nil {
+				orders[conn.TLS.JA4] = map[string]bool{}
+			}
+			orders[conn.TLS.JA4][strings.Join(extIDs(conn.TLS), ",")] = true
+		}
+	}
+	var random []string
+	for j, o := range orders {
+		if len(o) > 1 {
+			random = append(random, j)
+		}
+	}
+	sort.Strings(random)
+	for _, c := range caps {
+		c.TLSOrderRandom = random
+	}
+	return random
 }
 
 func headerNames(hs []Header) []string {

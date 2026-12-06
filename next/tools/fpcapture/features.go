@@ -13,12 +13,17 @@ import (
 // to the capture proxy, as structured features. It holds no token, cookie
 // value, key or salted identifier: those are kept as a shape only.
 type Capture struct {
-	Tool        string  `json:"tool"`
-	Format      int     `json:"format"`
-	Label       string  `json:"label,omitempty"`
-	Client      string  `json:"client,omitempty"`
-	Notes       string  `json:"notes,omitempty"`
-	Connections []*Conn `json:"connections"`
+	Tool   string `json:"tool"`
+	Format int    `json:"format"`
+	Label  string `json:"label,omitempty"`
+	Client string `json:"client,omitempty"`
+	Notes  string `json:"notes,omitempty"`
+	// TLSOrderRandom lists the JA4 of TLS stacks seen sending their
+	// extensions in a different order per connection (rustls 0.23 does,
+	// from a per-hello seed): for those only the extension set is compared.
+	// Written by "fpcapture annotate" over a set of captures.
+	TLSOrderRandom []string `json:"tls_extension_order_random,omitempty"`
+	Connections    []*Conn  `json:"connections"`
 }
 
 const captureFormat = 1
