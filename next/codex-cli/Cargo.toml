@@ -52,6 +52,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26.4"
+tokio-util = "0.7"
 # Same crates, features and fork commits as codex-rs rust-v0.174.0 (`Cargo.toml`
 # tokio-tungstenite / tungstenite and `[patch.crates-io]`): the handshake bytes,
 # permessage-deflate negotiation and per-fragment compression come from the

@@ -29,6 +29,9 @@ pub const HEADER_BRIDGE_META: &str = "x-sub2api-bridge-meta";
 pub const HEADER_BRIDGE_RESP: &str = "x-sub2api-bridge-resp";
 pub const HEADER_BRIDGE_ERROR: &str = "x-sub2api-bridge-error";
 pub const DEFAULT_SERVE_BIND: &str = "127.0.0.1:0";
+/// Prefix of `X-Sub2api-Bridge-Error` when the helper refuses for its own
+/// capacity (CONTRACTS §157.2): the core switches accounts without cooling.
+pub const LOCAL_CAPACITY_PREFIX: &str = "local capacity: ";
 /// Concurrent `/ws` relays one bridge process serves (design §6.5).
 pub const MAX_WS_RELAYS: usize = 1024;
 
@@ -482,7 +485,9 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     let Ok(permit) = state.ws_permits.clone().try_acquire_owned() else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            "too many concurrent websocket relays",
+            &format!(
+                "{LOCAL_CAPACITY_PREFIX}too many concurrent websocket relays ({MAX_WS_RELAYS})"
+            ),
         );
     };
 
@@ -499,7 +504,7 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &format!(
-                "websocket connection limit for this account reached ({})",
+                "{LOCAL_CAPACITY_PREFIX}websocket connection limit for this account reached ({})",
                 prepared.max_conns.unwrap_or_default()
             ),
         );
@@ -1923,7 +1928,17 @@ mod tests {
         match tokio_tungstenite::connect_async(req).await {
             Err(tungstenite::Error::Http(resp)) => {
                 assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert!(resp.headers().contains_key(HEADER_BRIDGE_ERROR));
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(
+                    e.starts_with("local capacity: too many concurrent websocket relays"),
+                    "{e}"
+                );
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
             }
             other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
         }
@@ -2012,7 +2027,10 @@ mod tests {
                     .unwrap()
                     .to_str()
                     .unwrap();
-                assert!(e.contains("connection limit for this account"), "{e}");
+                assert!(
+                    e.starts_with("local capacity: websocket connection limit for this account"),
+                    "{e}"
+                );
                 assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
             }
             other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),

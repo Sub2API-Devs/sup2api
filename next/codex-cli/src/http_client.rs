@@ -656,13 +656,10 @@ impl CodexHttpPool {
             cache_client,
         )?;
 
+        // `accept-encoding` is only filled in when the caller sent none (above):
+        // a caller's own value stays, because then the core hands the body to
+        // the caller undecoded (clitransport `callerHadAcceptEncoding`).
         if is_codex_post {
-            if spec.from_bridge {
-                header_map.insert(
-                    header::ACCEPT_ENCODING,
-                    HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING),
-                );
-            }
             header_map = order_codex_http_headers(header_map);
         }
 
@@ -1120,7 +1117,7 @@ mod tests {
         let (names, head, body) = capture_one_request(headers, foreign, false).await;
         assert_eq!(body, official);
         assert!(
-            head.contains("\r\naccept-encoding: zstd,gzip\r\n"),
+            head.contains("\r\naccept-encoding: gzip, zstd\r\n"),
             "{head}"
         );
         assert!(head.contains("\r\ncontent-encoding: zstd\r\n"));
@@ -1133,7 +1130,12 @@ mod tests {
 
         // A plain body with compress_zstd is compressed here the same way.
         let headers = vec![("thread-id".to_string(), "th".to_string())];
-        let (_, _, body) = capture_one_request(headers, plain.clone(), true).await;
+        let (_, head, body) = capture_one_request(headers, plain.clone(), true).await;
         assert_eq!(body, official);
+        // Without one, the official value is filled in.
+        assert!(
+            head.contains("\r\naccept-encoding: zstd,gzip\r\n"),
+            "{head}"
+        );
     }
 }

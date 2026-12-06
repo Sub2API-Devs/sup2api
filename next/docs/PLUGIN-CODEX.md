@@ -648,6 +648,13 @@
 - **`client_metadata`**：基础键与 HTTP 相同（盐化标识、账号的 installation id、完整版 turn metadata、`guardian_credits_requested` 等，未知键、`x-codex-turn-state`、`ws_request_header_traceparent/tracestate` 一律丢掉）；WebSocket 另加 `ws_request_header_x_openai_internal_codex_responses_lite: "true"`（判定同 HTTP 的 responses-lite）和 `x-codex-ws-stream-request-start-ms`（插件时钟，辅助进程写上游前重新盖章）。`x-codex-turn-state` 由辅助进程按连接权威处理。
 - HTTP 请求体里的 `type` 字段从此删除（`ResponsesApiRequest` 没有它）。
 
+- **轮中控制消息**（辅助进程 `ws_relay.rs` 的 `prepare_interrupt`）：
+  - 官方只发一种控制消息：`{"type":"response.interrupt","response_id":…,"mode":"discard_partial_items"}`，按这个键序（官方 `codex-api/src/endpoint/responses_websocket.rs:1120-1135`，用 `serde_json::json!` 生成，codex-tui 开了 `preserve_order`）。
+  - 辅助进程只保留这三个字段，按官方顺序重建。
+  - `response.cancel` 在官方客户端里没有对应消息，按同样的 interrupt 发出。
+  - `response_id` 不是本连接产生过的响应时不发上游，本地回 `{"type":"response.interrupt.failed","response_id":…,"error":{"code":"response_not_found",…}}`。这里不用 `error` 事件，因为核心会把 `error` 当作这一轮结束，而上游这一轮还在输出。
+  - 每账号连接上限、全局 1024 条中继上限触发时，回 503，`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（CONTRACTS §157.2）。
+
 ### 36.3 `ClassifyError`
 
 `previous_response_not_found`、`websocket_connection_limit_reached`（60 分钟连接上限）、`websocket_message_too_large`（辅助进程按握手响应头 `x-codex-websocket-max-message-bytes` 在本地拒绝）不论状态码一律原样回给客户端、不冷却、不换号：这是连接的事，官方 CLI 会新建连接全量重发或回退 HTTP。
