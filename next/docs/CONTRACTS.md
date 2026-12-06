@@ -10741,14 +10741,17 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 核心：`core/upstream_endpoint_test.go`（含 `TestCrossProtocol`、`TestUpstreamEndpointWithoutPlatform`）、`gateway/upstream_endpoint_test.go`（转换与插件拿到的端点、改图要自己的端点）、`gateway/cross_endpoint_test.go`（`TestConvertedEndpointOfADeclaredProtocol`：已声明协议的另一端点经转换不算 cross；`TestFormConversionRoute`）、`gateway/form_conversion_test.go`（只配对 `formOf`、按协议判断、协议转换后再改形式）、`account/testprotocols_test.go`、`account/testendpoint_test.go`（测试带的端点、`usage_protocol` 去空白、`testedEndpoint`）、`account/testusage_test.go`、`account/form_protocols_test.go`（含 `TestConvertedEndpointOfADeclaredProtocol`）、`usage/reserved_facts_test.go`（含 `TestReconcileFactsFallBackToTheProtocol`）、`migrations/protocol_endpoints_db_test.go`（各表、`TestMigration0132RenamesUsageLogs` 的 `hops` 不去重、`TestMigration0132MergesUsageHourly`、`TestMigration0132DropsDeclaredExtraProtocols`、幂等、预检）。
 - 转换：golden 按端点分用例（CONVERT-MATRIX §10.1，`TestGoldenEndpoints` 还检查 `options.stream` 与客户端端点相符）；`convert/remote_endpoint_test.go`（远程转换器的读回答拿到上游端点）。插件：vertex（`TestAPIVersion`）、grok_build、codex、moderation、gemini、newapi、sub2api 的测试按端点。
 
-## 157. 传输桥的 WebSocket 升级 `/ws`、原生 WS 的运行时判断、轮中控制消息（2026-12-06，讨论串 #27；核心 0.3.2；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`plugin.proto` 的 `UpstreamTransport` 加 `websocket = 5`，SDK `clibridge.Config.WebSocket` / `WithWebSocket()`，清单端点加 `controlMessages`，`internal/core` 加 `core.UpstreamWebSocketer`、`UpstreamTransportRegistry.UpstreamWebSocket`；设计见 `.project-files` 的 thread27/codex-ws-design.md v5）
+## 157. 传输桥的 WebSocket 升级 `/ws`、原生 WS 的运行时判断、轮中控制消息（2026-12-06，讨论串 #27；核心 0.3.2；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`plugin.proto` 的 `UpstreamTransport` 加 `websocket = 5`、`ConfigureResponse` 加 `optional bool upstream_websocket = 2`，SDK `clibridge.Config.WebSocket` / `WithWebSocket()` / `Bridge.SetWebSocket()`，清单端点加 `controlMessages`，`internal/core` 加 `core.UpstreamWebSocketer`、`core.UpstreamTransportHandle`、`UpstreamTransportRegistry.UpstreamWebSocket`，`RegisterUpstreamTransport` 改为返回句柄；设计见 `.project-files` 的 thread27/codex-ws-design.md v5）
 
 §143 的传输桥只有请求-响应（`POST /http`）。本节给它加 WebSocket 升级，使声明了 `platform.websocket.v1` 又经传输桥出站的插件（codex）由随包辅助进程拨出上游 WebSocket：握手字节、TLS、帧层都由辅助进程按官方客户端实现，核心只经本机一跳交换消息。核心里没有厂商代码。
 
 ### 157.1 能力位
 
-- `UpstreamTransport.websocket = 5`（`bool`）：辅助进程实现了下面的 `GET /ws`。SDK：`clibridge.Config{WebSocket: true}`，或 `cfg.WithWebSocket()`（返回打开它的副本）；`Start` 把它原样写进上报的 `UpstreamTransport`。插件按自己的设置（例如“原生 WebSocket”开关）决定是否打开；辅助进程与插件同包发布，没有单独的版本协商。
-- 核心按插件 id 记住当前生效的端点（§143.1 的栈顶）是否带这个位。
+- `UpstreamTransport.websocket = 5`（`bool`）：辅助进程实现了下面的 `GET /ws`，InitHost 时上报的初值。SDK：`clibridge.Config{WebSocket: true}`，或 `cfg.WithWebSocket()`（返回打开它的副本）；`Start` 把它原样写进上报的 `UpstreamTransport`。辅助进程与插件同包发布，没有单独的版本协商。
+- **运行时开关 `ConfigureResponse.upstream_websocket`**（`optional bool`）：插件设置在 InitHost 之后才经 `Configure` 下发，运行时改设置也只触发 `Configure`，所以“原生 WebSocket”这类开关在这里生效。规则：核心每次**接受**的 `Configure`（启动时的和改设置触发的都算；被拒的不算）之后刷新这个插件进程所注册传输桥的位：填了就以它为准，没填就回到 InitHost 时 `UpstreamTransport.websocket` 的值。
+  - SDK：插件在 `Configurer.Configure` 里调 `(*clibridge.Bridge).SetWebSocket(on bool)`；SDK 运行时在每次接受的 `Configure` 回答里自动带上插件 `UpstreamTransport()` 当时的 `websocket` 位（任何实现 `pluginsdk.UpstreamTransportProvider` 的插件都一样）。没有传输桥的插件不带这个字段。
+  - 核心：`RegisterUpstreamTransport` 返回 `core.UpstreamTransportHandle`（`SetWebSocket`、`Unregister`），`grpcruntime` 在 `configure` 成功后调 `SetWebSocket`。
+- 核心按插件 id 记住当前生效的端点（§143.1 的栈顶）是否带这个位（初值来自 InitHost，之后按上一条刷新）。
 - 没有带这个位的传输桥收到 WebSocket 升级请求时，`RoundTrip` 直接报错（`does not serve websocket upgrades`），不会改走直连，也不会发给 `/http`。
 
 ### 157.2 `GET http://plugin-bridge/ws`
@@ -10786,7 +10789,9 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 - `core.ServesNatively(b, ep)` 对 WebSocket 端点的判断从“清单有 `platform.websocket.v1`”改为“有这个能力**并且**此刻能拨出上游 WebSocket”：`b.Client` 实现了 `core.UpstreamWebSocketer` 时问它的 `UpstreamWebSocket()`。`grpcruntime` 的平台适配器实现它：插件没有、也不要求传输桥时为真（核心直连拨号，openai、sub2api、newapi 等照旧）；有或要求传输桥时，只有当前生效的端点带 `websocket` 位才为真。
 - 判断为否时，这个账号类型对 WS 端点“如同没有声明”，按 §154.3 经 HTTP 桥服务（只有勾选了转换的账号）。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由、`GET /account-types` 的 `via`、账号列表的“转”标记都按同一判断随时变化。
-- 已经开始的会话不受影响：选路在首轮决定一次（§154.3）。
+- **开关切换时的在途会话**：判断只影响之后的选路，从下一个新会话起生效。
+  - 已经开始的会话不受影响：选路在首轮决定一次（§154.3）；原生会话已经打开的上游连接（本机连接早已 101）照常用到它结束，关掉开关不会断开它。HTTP 桥会话也照旧走 HTTP。
+  - 例外：原生会话的上游连接结束后（60 分钟上限、401、上游断开），下一轮重新连接时按**当时**的判断选路。开关已关时，这个类型不再参与原生选路，传输桥也拒绝 WebSocket 升级；会话不会中途改走 HTTP 桥，这一轮按“没有可用账号”失败，客户端重连后的新会话再按新判断走 HTTP 桥。
 
 ### 157.6 轮中控制消息 `controlMessages`
 
