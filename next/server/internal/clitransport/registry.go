@@ -129,6 +129,18 @@ func (r *Router) currentEndpoint(pluginKey string) *Endpoint {
 	return ep
 }
 
+// UpstreamWebSocket implements core.UpstreamTransportRegistry: a plugin
+// without (and not requiring) a transport bridge dials its WebSocket
+// upstreams through the core's client; one with a bridge only when its
+// active endpoint serves the WebSocket upgrade (CONTRACTS §157.5).
+func (r *Router) UpstreamWebSocket(pluginKey string) bool {
+	if r == nil || !r.hasOrRequiresEndpoint(pluginKey) {
+		return true
+	}
+	ep := r.currentEndpoint(pluginKey)
+	return ep != nil && ep.websocket
+}
+
 // WrapEgress implements core.PluginEgress.
 func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	if r == nil || eg.Client == nil {

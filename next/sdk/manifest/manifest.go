@@ -259,6 +259,12 @@ type Endpoint struct {
 	// from. Values travel whole, of any size. Only read with UsageSource
 	// UsageSourcePlugin or TaskSubmit().
 	UsageRequestFields []string `json:"usageRequestFields,omitempty"`
+	// ControlMessages are, on a websocket endpoint, the message types (the
+	// "type" value) a client may send on a native session that are not a
+	// turn (CONTRACTS §157.6): the host writes them to the upstream
+	// connection as they are, during a turn too, without hooks, billing or
+	// a usage record.
+	ControlMessages []string `json:"controlMessages,omitempty"`
 	// Test says when the console's account test may use this endpoint's
 	// protocol (CONTRACTS §122): "" whenever the account serves it,
 	// EndpointTestExplicit only when the test names a model,
