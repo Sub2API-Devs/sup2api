@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::Data;
 use tokio_tungstenite::tungstenite::protocol::frame::{Fragment, Frame};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
+use tokio_util::sync::PollSender;
 
 use crate::session_pool::{SessionPool, SessionPoolConfig};
 use crate::turn_state::scan_responses_turn;
@@ -36,6 +37,8 @@ pub(crate) const FRAGMENT_SIZE: usize = 1024 * 1024;
 const RECEIVE_BATCH_SIZE: usize = 32;
 /// `responses_websocket.rs` `UPLOAD_READ_AHEAD_BYTES`.
 const UPLOAD_READ_AHEAD_BYTES: usize = 1024 * 1024;
+/// Messages queued toward the core before the relay stops reading upstream.
+const TO_CORE_QUEUE: usize = 64;
 /// Response ids remembered per upstream connection (oldest dropped first).
 const MAX_TRACKED_RESPONSE_IDS: usize = 4096;
 
@@ -76,23 +79,42 @@ pub(crate) fn request_frames(text: Utf8Bytes) -> impl Iterator<Item = Message> {
 pub(crate) struct TurnTracker {
     key: Option<String>,
     state: Option<String>,
+    requests: usize,
 }
 
 impl TurnTracker {
     pub(crate) fn with_handshake(state: Option<String>) -> Self {
-        Self { key: None, state }
+        Self {
+            key: None,
+            state,
+            requests: 0,
+        }
     }
 
     /// Called for each `response.create`; returns the turn state to carry.
-    pub(crate) fn on_request(&mut self, key: Option<String>) -> Option<String> {
-        if let Some(k) = key {
-            match &self.key {
+    ///
+    /// `key` is the request's turn (turn id or last user message anchor). With
+    /// no key the turn cannot be told (design §3.2): an incremental request
+    /// (`continuation`: a `previous_response_id` of this connection) stays in
+    /// its turn, the connection's first request keeps the 101 turn state, and
+    /// any other request starts clean rather than carry a state into what may
+    /// be a later user turn.
+    pub(crate) fn on_request(&mut self, key: Option<String>, continuation: bool) -> Option<String> {
+        let first = self.requests == 0;
+        self.requests += 1;
+        match key {
+            Some(k) => match &self.key {
                 Some(old) if *old != k => {
                     self.state = None;
                     self.key = Some(k);
                 }
                 Some(_) => {}
                 None => self.key = Some(k),
+            },
+            None if continuation || first => {}
+            None => {
+                self.state = None;
+                self.key = None;
             }
         }
         self.state.clone()
@@ -215,10 +237,15 @@ impl ConnState {
         let Ok(Value::Object(original)) = serde_json::from_str::<Value>(text) else {
             return self.limit(text.to_string());
         };
-        if original.get("type").and_then(Value::as_str) != Some("response.create") {
-            return self.limit(text.to_string());
+        match original.get("type").and_then(Value::as_str) {
+            Some("response.create") => {}
+            Some(kind @ (INTERRUPT_TYPE | CANCEL_TYPE)) => {
+                return self.prepare_interrupt(kind, &original);
+            }
+            _ => return self.limit(text.to_string()),
         }
 
+        let mut continuation = false;
         if let Some(prev) = original
             .get("previous_response_id")
             .and_then(Value::as_str)
@@ -230,6 +257,7 @@ impl ConnState {
                     original.get("stream_id").and_then(Value::as_str),
                 ));
             }
+            continuation = true;
         }
 
         let turn_key = turn_key(&original, text.as_bytes());
@@ -249,7 +277,7 @@ impl ConnState {
             }
         }
 
-        let turn_state = self.turn.on_request(turn_key);
+        let turn_state = self.turn.on_request(turn_key, continuation);
         let metadata = rebuild_client_metadata(
             body.get("client_metadata"),
             turn_state.as_deref(),
@@ -261,6 +289,36 @@ impl ConnState {
             Ok(s) => self.limit(s),
             Err(_) => self.limit(text.to_string()),
         }
+    }
+
+    /// Mid-turn control messages. codex-rs sends exactly one,
+    /// `{"type":"response.interrupt","response_id":…,"mode":"discard_partial_items"}`
+    /// (`codex-api/src/endpoint/responses_websocket.rs:1120-1135` in
+    /// thread27/codex-rs-ref-4a7cc49; `serde_json::json!` with `preserve_order`,
+    /// which codex-tui enables, so the keys go out in that order). It is
+    /// rebuilt with only those fields. `response.cancel` has no counterpart in
+    /// the official client and goes out as that same interrupt. A `response_id`
+    /// this connection never produced is not sent: the core gets a local
+    /// `response.interrupt.failed` (what the client awaits after an interrupt,
+    /// `InterruptAcknowledgement { response_id }`), not an `error` event, which
+    /// would end the turn still streaming upstream.
+    fn prepare_interrupt(&mut self, kind: &str, msg: &Map<String, Value>) -> Outbound {
+        let id = msg
+            .get("response_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if id.is_empty() || !self.response_ids.contains(id) {
+            return Outbound::Reply(interrupt_failed(kind, id));
+        }
+        let mode = match msg.get("mode").and_then(Value::as_str) {
+            Some(m) if kind == INTERRUPT_TYPE && !m.is_empty() => m,
+            _ => INTERRUPT_MODE,
+        };
+        let mut out = Map::new();
+        out.insert("type".into(), INTERRUPT_TYPE.into());
+        out.insert("response_id".into(), id.into());
+        out.insert("mode".into(), mode.into());
+        self.limit(Value::Object(out).to_string())
     }
 
     /// `queue_request`: a message over the handshake's
@@ -413,6 +471,28 @@ pub(crate) fn previous_response_not_found(id: &str, stream_id: Option<&str>) -> 
     Value::Object(event).to_string()
 }
 
+pub(crate) const INTERRUPT_TYPE: &str = "response.interrupt";
+pub(crate) const CANCEL_TYPE: &str = "response.cancel";
+/// The only interrupt mode codex-rs sends.
+const INTERRUPT_MODE: &str = "discard_partial_items";
+
+/// Local answer to an interrupt for a response this connection never made.
+pub(crate) fn interrupt_failed(kind: &str, response_id: &str) -> String {
+    let mut event = Map::new();
+    event.insert("type".into(), "response.interrupt.failed".into());
+    event.insert("response_id".into(), response_id.into());
+    let mut error = Map::new();
+    error.insert("type".into(), "invalid_request_error".into());
+    error.insert("code".into(), "response_not_found".into());
+    error.insert(
+        "message".into(),
+        format!("{kind}: response '{response_id}' does not belong to this connection.").into(),
+    );
+    error.insert("param".into(), "response_id".into());
+    event.insert("error".into(), Value::Object(error));
+    Value::Object(event).to_string()
+}
+
 pub(crate) fn message_too_large(size: usize, limit: usize) -> String {
     serde_json::json!({
         "type": "error",
@@ -432,7 +512,7 @@ pub(crate) fn message_too_large(size: usize, limit: usize) -> String {
 /// reads to the core while it waits for and writes outbound frames.
 pub(crate) struct UpstreamPump<S> {
     socket: S,
-    to_local: mpsc::UnboundedSender<Message>,
+    to_local: PollSender<Message>,
     pub state: ConnState,
     read_budget: Option<usize>,
     queued_pongs: usize,
@@ -442,14 +522,10 @@ impl<S> UpstreamPump<S>
 where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
-    pub(crate) fn new(
-        socket: S,
-        to_local: mpsc::UnboundedSender<Message>,
-        state: ConnState,
-    ) -> Self {
+    pub(crate) fn new(socket: S, to_local: mpsc::Sender<Message>, state: ConnState) -> Self {
         Self {
             socket,
-            to_local,
+            to_local: PollSender::new(to_local),
             state,
             read_budget: None,
             queued_pongs: 0,
@@ -466,6 +542,11 @@ where
             }
             if self.queued_pongs >= RECEIVE_BATCH_SIZE {
                 return Poll::Pending;
+            }
+            // Backpressure: read the upstream only when the core's queue has
+            // room for what is read (the permit is kept across polls).
+            if ready!(self.to_local.poll_reserve(cx)).is_err() {
+                return Poll::Ready(Err(WsError::ConnectionClosed));
             }
             let Some(message) = ready!(self.socket.poll_next_unpin(cx)).transpose()? else {
                 return Poll::Ready(Err(WsError::ConnectionClosed));
@@ -487,18 +568,18 @@ where
                 Message::Pong(_) => {}
                 Message::Text(text) => {
                     self.state.observe_upstream(text.as_str());
-                    if self.to_local.send(Message::Text(text)).is_err() {
+                    if self.to_local.send_item(Message::Text(text)).is_err() {
                         return Poll::Ready(Err(WsError::ConnectionClosed));
                     }
                 }
                 Message::Binary(_) | Message::Frame(_) => {
-                    if self.to_local.send(message).is_err() {
+                    if self.to_local.send_item(message).is_err() {
                         return Poll::Ready(Err(WsError::ConnectionClosed));
                     }
                 }
                 Message::Close(frame) => {
                     // Mirror the upstream close to the core; never answer it.
-                    let _ = self.to_local.send(Message::Close(frame));
+                    let _ = self.to_local.send_item(Message::Close(frame));
                     return Poll::Ready(Err(WsError::ConnectionClosed));
                 }
             }
@@ -592,7 +673,7 @@ where
     U: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
     let (mut local_tx, mut local_rx) = local.split();
-    let (to_local, mut from_relay) = mpsc::unbounded_channel::<Message>();
+    let (to_local, mut from_relay) = mpsc::channel::<Message>(TO_CORE_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(message) = from_relay.recv().await {
             let closing = matches!(message, Message::Close(_));
@@ -613,7 +694,7 @@ where
             Message::Text(text) => match pump.state.prepare_outbound(text.as_str()) {
                 Outbound::Send(s) => pump.send_text(s).await,
                 Outbound::Reply(event) => {
-                    let _ = to_local.send(Message::text(event));
+                    let _ = to_local.send(Message::text(event)).await;
                     Ok(())
                 }
             },
@@ -701,15 +782,44 @@ mod tests {
     #[test]
     fn turn_tracker_carries_within_a_turn_and_clears_on_a_new_one() {
         let mut t = TurnTracker::with_handshake(Some("hs".into()));
-        assert_eq!(t.on_request(Some("turn:a".into())).as_deref(), Some("hs"));
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("hs")
+        );
         t.capture("later-ignored");
-        assert_eq!(t.on_request(Some("turn:a".into())).as_deref(), Some("hs"));
-        assert_eq!(t.on_request(None).as_deref(), Some("hs"));
-        assert_eq!(t.on_request(Some("turn:b".into())), None);
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false).as_deref(),
+            Some("hs")
+        );
+        // No key, but an incremental request of this connection: same turn.
+        assert_eq!(t.on_request(None, true).as_deref(), Some("hs"));
+        assert_eq!(t.on_request(Some("turn:b".into()), false), None);
         t.capture("  ts-b  ");
         t.capture("ts-b2");
-        assert_eq!(t.on_request(Some("turn:b".into())).as_deref(), Some("ts-b"));
-        assert_eq!(t.on_request(Some("turn:c".into())), None);
+        assert_eq!(
+            t.on_request(Some("turn:b".into()), false).as_deref(),
+            Some("ts-b")
+        );
+        assert_eq!(t.on_request(Some("turn:c".into()), false), None);
+    }
+
+    #[test]
+    fn turn_tracker_without_a_key_does_not_carry_into_a_later_turn() {
+        // The connection's first request keeps the 101 turn state.
+        let mut t = TurnTracker::with_handshake(Some("hs".into()));
+        assert_eq!(t.on_request(None, false).as_deref(), Some("hs"));
+        // A later keyless, non-incremental request may be a new user turn.
+        t.capture("x");
+        assert_eq!(t.on_request(None, false), None);
+        t.capture("ts-2");
+        assert_eq!(t.on_request(None, true).as_deref(), Some("ts-2"));
+        assert_eq!(t.on_request(None, false), None);
+        // After a keyless reset a keyed turn starts fresh too.
+        t.capture("ts-3");
+        assert_eq!(
+            t.on_request(Some("turn:z".into()), false).as_deref(),
+            Some("ts-3")
+        );
     }
 
     #[test]
@@ -870,14 +980,22 @@ mod tests {
         let v: Value = serde_json::from_str(&r).unwrap();
         assert_eq!(v["status"], 413);
         assert_eq!(v["error"]["code"], "websocket_message_too_large");
-        // Non-create messages are limited too, but otherwise byte-identical.
+        // Control messages are limited too.
+        st.remember_response_id(&"r".repeat(80));
         let interrupt =
             r#"{"type":"response.interrupt","response_id":"r","mode":"discard_partial_items"}"#;
-        assert!(matches!(st.prepare_outbound(interrupt), Outbound::Reply(_)));
+        let Outbound::Reply(r) =
+            st.prepare_outbound(&interrupt.replace("\"r\"", &format!("\"{}\"", "r".repeat(80))))
+        else {
+            panic!("over-limit interrupt must not be sent");
+        };
+        assert!(r.contains("websocket_message_too_large"), "{r}");
         let mut open = state(None, None);
+        // Other messages pass through byte for byte.
+        let other = r#"{"type":"session.update","x":1}"#;
         assert_eq!(
-            open.prepare_outbound(interrupt),
-            Outbound::Send(interrupt.to_string())
+            open.prepare_outbound(other),
+            Outbound::Send(other.to_string())
         );
         assert_eq!(
             open.prepare_outbound("not json"),
@@ -964,5 +1082,83 @@ mod tests {
         assert!(orders.len() > 1);
         assert!(http_client_metadata_in_hashmap_order(br#"{"model":"m"}"#).is_none());
         assert!(http_client_metadata_in_hashmap_order(b"not json").is_none());
+    }
+
+    #[test]
+    fn interrupts_are_checked_against_this_connection_and_rebuilt() {
+        let mut st = state(None, None);
+        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
+
+        // Official shape and key order; unknown fields dropped.
+        let sent = st.prepare_outbound(
+            r#"{"mode":"discard_partial_items","extra":true,"response_id":"resp_1","type":"response.interrupt","stream_id":"s"}"#,
+        );
+        assert_eq!(
+            sent,
+            Outbound::Send(
+                r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#
+                    .into()
+            )
+        );
+        // response.cancel has no official counterpart: sent as the interrupt.
+        assert_eq!(
+            st.prepare_outbound(r#"{"type":"response.cancel","response_id":"resp_1"}"#),
+            Outbound::Send(
+                r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#
+                    .into()
+            )
+        );
+
+        for foreign in [
+            r#"{"type":"response.interrupt","response_id":"resp_other","mode":"discard_partial_items"}"#,
+            r#"{"type":"response.cancel","response_id":"resp_other"}"#,
+            r#"{"type":"response.interrupt"}"#,
+        ] {
+            let Outbound::Reply(r) = st.prepare_outbound(foreign) else {
+                panic!("foreign interrupt must not go upstream: {foreign}");
+            };
+            let v: Value = serde_json::from_str(&r).unwrap();
+            // Not an `error` event: the core must not end the running turn.
+            assert_eq!(v["type"], "response.interrupt.failed");
+            assert_eq!(v["error"]["code"], "response_not_found");
+            assert_eq!(v["error"]["param"], "response_id");
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_reads_stop_while_the_core_queue_is_full() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::WebSocketStream;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let mut upstream_server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        for i in 0..20 {
+            upstream_server
+                .send(Message::text(format!("{{\"n\":{i}}}")))
+                .await
+                .unwrap();
+        }
+        let (tx, mut rx) = mpsc::channel::<Message>(2);
+        let mut pump = UpstreamPump::new(client, tx, state(None, None));
+        let mut never = futures_util::stream::pending::<Result<Message, WsError>>();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            pump.next_local(&mut never),
+        )
+        .await;
+        assert_eq!(rx.len(), 2, "only what the queue holds was read");
+        let mut got = Vec::new();
+        while got.len() < 20 {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                pump.next_local(&mut never),
+            )
+            .await;
+            while let Ok(m) = rx.try_recv() {
+                got.push(m.into_text().unwrap().to_string());
+            }
+        }
+        assert_eq!(got[0], r#"{"n":0}"#);
+        assert_eq!(got[19], r#"{"n":19}"#);
     }
 }
