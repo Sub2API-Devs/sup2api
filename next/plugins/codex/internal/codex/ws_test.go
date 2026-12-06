@@ -214,6 +214,35 @@ func TestWebSocketClientMetadata(t *testing.T) {
 	}
 }
 
+// A responses-lite value the downstream client gave under the WebSocket key
+// (ws_request_header_x_openai_internal_codex_responses_lite) is respected:
+// "true" turns it on without anything inferring it, "false" turns it off
+// where it would be inferred (design §3.2).
+func TestWebSocketExplicitResponsesLite(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	withLite := func(body, value string) string {
+		return strings.Replace(body, `"client_metadata":{`, `"client_metadata":{"`+wsResponsesLiteKey+`":"`+value+`",`, 1)
+	}
+	lite := func(body string) gjson.Result {
+		t.Helper()
+		return gjson.GetBytes(relayed(t, h, wsRequest(body)).GetBody(), "client_metadata."+gjson.Escape(wsResponsesLiteKey))
+	}
+	// tool_choice "none": nothing infers responses-lite.
+	plain := strings.Replace(codexCLITurn, `"tool_choice":"auto"`, `"tool_choice":"none"`, 1)
+	if got := lite(plain); got.Exists() {
+		t.Fatalf("responses-lite without a reason: %s", got.Raw)
+	}
+	if got := lite(withLite(plain, "true")); got.Str != "true" {
+		t.Fatalf("explicit true: %q", got.Raw)
+	}
+	if got := lite(codexCLITurn); got.Str != "true" {
+		t.Fatalf("inferred: %q", got.Raw)
+	}
+	if got := lite(withLite(codexCLITurn, "false")); got.Exists() {
+		t.Fatalf("explicit false overridden: %s", got.Raw)
+	}
+}
+
 // The same client turn over HTTP and WebSocket gets the same salted
 // identities, item ids and header values (design D3: one salt, one mapping),
 // so a session falling back from WebSocket to HTTP stays coherent upstream.

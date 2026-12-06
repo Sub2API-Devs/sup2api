@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,7 +322,7 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	bodyToSend := rawBody
 	if rt.ep.zstd.shouldCompress(req, rawBody) {
 		bodyToSend = rt.ep.zstd.compress(rawBody)
-		headers = insertHeaderPair(headers, [2]string{"content-encoding", "zstd"})
+		headers = append(headers, [2]string{"content-encoding", "zstd"})
 	}
 
 	metaHeader, err := encodeBridgeMeta(rt.requestSpec(req.Method, req.URL.String(), headers))
@@ -557,38 +556,26 @@ func formatProxyURL(p *core.ProxyRef) string {
 }
 
 // headerPairs is h as the helper is given it (CONTRACTS §157.4): names in
-// lower case, sorted, the values of a name in their order, without the
-// headers owned says the bridge leaves to the helper. The order means
-// nothing (a plugin's headers are a proto map); it is only stable, never
-// Go's random map order.
+// lower case, the values of a name in their order, without the headers
+// owned says the bridge leaves to the helper. The core does not reorder
+// the names: they come in the order h yields them, which carries no intent
+// (a plugin's headers are a proto map); each helper sends them in the order
+// of the client it mimics (codex) or keeps the order given (grok_build).
 func headerPairs(h http.Header, owned func(lower string) bool) [][2]string {
 	if len(h) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(h))
-	for name := range h {
-		if lower := strings.ToLower(name); !owned(lower) {
-			names = append(names, name)
-		}
-	}
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-	out := make([][2]string, 0, len(names))
-	for _, name := range names {
+	out := make([][2]string, 0, len(h))
+	for name, vals := range h {
 		lower := strings.ToLower(name)
-		for _, v := range h[name] {
+		if owned(lower) {
+			continue
+		}
+		for _, v := range vals {
 			out = append(out, [2]string{lower, v})
 		}
 	}
 	return out
-}
-
-// insertHeaderPair adds kv to the sorted pairs where its name sorts.
-func insertHeaderPair(pairs [][2]string, kv [2]string) [][2]string {
-	i, _ := slices.BinarySearchFunc(pairs, kv[0], func(p [2]string, name string) int { return strings.Compare(p[0], name) })
-	for i < len(pairs) && pairs[i][0] == kv[0] {
-		i++
-	}
-	return slices.Insert(pairs, i, kv)
 }
 
 // httpOwned are the headers of an HTTP request the helper frames itself.

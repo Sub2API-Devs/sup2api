@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
 // The WebSocket upgrade of the transport bridge (CONTRACTS §157). A plugin
@@ -48,7 +50,7 @@ var (
 // upstream never answered (X-Sub2api-Bridge-Error).
 func (rt *RoundTripper) roundTripWebSocket(req *http.Request) (*http.Response, error) {
 	if !rt.ep.websocket.Load() {
-		return nil, fmt.Errorf("%s transport: the upstream transport bridge does not serve websocket upgrades", rt.ep.pluginKey)
+		return nil, fmt.Errorf("%s transport: the upstream transport bridge does not serve websocket upgrades: %w", rt.ep.pluginKey, core.ErrUpstreamTransportLocal)
 	}
 	target := *req.URL
 	switch strings.ToLower(target.Scheme) {
@@ -87,6 +89,11 @@ func (rt *RoundTripper) roundTripWebSocket(req *http.Request) (*http.Response, e
 	}
 	if errText := bridgeResp.Header.Get(headerBridgeErr); errText != "" {
 		bErr := errors.New(errText)
+		if strings.HasPrefix(errText, core.BridgeLocalCapacityPrefix) {
+			// The helper's own connection limits, not the upstream nor the
+			// account: nothing was sent (CONTRACTS §157.9).
+			return fail(fmt.Errorf("%w: %s", core.ErrUpstreamTransportLocal, errText))
+		}
 		if !isPreWriteBridgeError(errText) {
 			notifyWroteRequest(req.Context(), bErr)
 		}

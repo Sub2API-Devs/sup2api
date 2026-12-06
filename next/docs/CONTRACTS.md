@@ -10781,9 +10781,9 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.4 头列表 `headers` 的格式（`/http` 与 `/ws` 相同）
 
-- `[[名, 值], …]`：名一律小写；按名的字节序升序排列；同名的多个值相邻、保持原先顺序。核心不再按 Go map 的遍历顺序输出（以前每次请求的顺序都是随机的）。
-- 插件给核心的头（`UpstreamRequest.headers` / `default_headers`）是 proto `map`，插件写的顺序在线上就已经没有了；所以列表的顺序**不表达任何意图**，辅助进程必须按自己对齐的官方客户端决定最终的顺序和大小写，不能沿用列表顺序。
-- 不在列表里的：`content-length`、`transfer-encoding`（`/http`），以及 `/ws` 的 `host`、`connection`、`upgrade`、`sec-websocket-*`（这些由辅助进程生成）。`/http` 的 `content-encoding: zstd`（§143 的声明式压缩）按字节序排在列表里。
+- `[[名, 值], …]`：名一律小写；同名的多个值相邻、保持原先顺序。**核心不排序**：名按请求头（Go `http.Header`）遍历出的顺序给出，每次请求可能不同。
+- 插件给核心的头（`UpstreamRequest.headers` / `default_headers`）是 proto `map`，插件写的顺序在线上就已经没有了；所以列表的顺序**不表达任何意图**。codex 的辅助进程按官方客户端决定最终的顺序和大小写，不沿用列表顺序；grok_build 的辅助进程按列表顺序发出（与本节之前相同；它用 `http::HeaderName` 解析头名，本来就一律小写发出）。
+- 不在列表里的：`content-length`、`transfer-encoding`（`/http`），以及 `/ws` 的 `host`、`connection`、`upgrade`、`sec-websocket-*`（这些由辅助进程生成）。`/http` 的 `content-encoding: zstd`（§143 的声明式压缩）追加在列表末尾。
 
 ### 157.5 原生 WebSocket 的运行时判断
 
@@ -10791,7 +10791,8 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 - 判断为否时，这个账号类型对 WS 端点“如同没有声明”，按 §154.3 经 HTTP 桥服务（只有勾选了转换的账号）。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由、`GET /account-types` 的 `via`、账号列表的“转”标记都按同一判断随时变化。
 - **开关切换时的在途会话**：判断只影响之后的选路，从下一个新会话起生效。
   - 已经开始的会话不受影响：选路在首轮决定一次（§154.3）；原生会话已经打开的上游连接（本机连接早已 101）照常用到它结束，关掉开关不会断开它。HTTP 桥会话也照旧走 HTTP。
-  - 例外：原生会话的上游连接结束后（60 分钟上限、401、上游断开），下一轮重新连接时按**当时**的判断选路。开关已关时，这个类型不再参与原生选路，传输桥也拒绝 WebSocket 升级；会话不会中途改走 HTTP 桥，这一轮按“没有可用账号”失败，客户端重连后的新会话再按新判断走 HTTP 桥。
+  - 例外：原生会话的上游连接结束后（60 分钟上限、401、上游断开），下一轮开始前先看会话所用的账号类型此刻是否还 `ServesNatively`。不再是（开关已关、辅助进程重启中）时，核心不重新连接、也不让这一轮失败，而是以 `1012`（Service Restart，`wsCloseRestart`）关闭客户端连接；客户端重连后的新会话按新判断选路（例如走 HTTP 桥）。会话不会中途改走 HTTP 桥，也不会因为找不到能拨号的账号而冷却任何账号。
+  - 兜底：判断和拨号之间开关恰好被关掉时，传输桥拒绝升级的错误（`does not serve websocket upgrades`）包着 `core.ErrUpstreamTransportLocal`，按 157.9 换号、不冷却。
 
 ### 157.6 轮中控制消息 `controlMessages`
 
@@ -10803,10 +10804,28 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 原生会话一轮里收到带 `status: 401` 的 `error` 事件时，这一轮照常结束、记录、交给 `ClassifyError`，然后丢掉上游连接（`dropUpstream`）；下一轮像首轮一样重新连接（凭证续期后重试，§141.2），不再在旧令牌的连接上继续发。
 
-### 157.8 账号协议规则放宽两处（老账号不迁移）
+### 157.8 账号协议规则放宽两处（老账号不迁移数据）
 
-插件新声明了原生协议（如 codex 声明 `openai.responses_ws`）后，以前经转换开放这个协议的账号：
+插件新声明了原生协议（如 codex 声明 `openai.responses_ws`）后，以前经转换开放这个协议的账号（协议在 `extra_protocols` 里）：
 
-- **规则一（账号校验，`account/protocols.go` 的 `normalizeExtraProtocols`）**：`extra_protocols` 里“类型现在自己声明”的协议，如果在账号**已保存的** `extra_protocols` 里，就保留、不报 `native` 错误；PATCH 没有带这类条目时服务端自动带上（控制台不显示它，管理员保存别的字段不会把它弄丢）。新提交的这类条目照旧报错。
-- **规则二（调度，`core.ProtocolRules.serves`）**：判断类型声明的协议时，`protocols` 是显式列表、没有它，但 `extra_protocols` 列了它，也算开放。
-- 效果：不改数据、不写审计；插件回退到不声明这个协议的版本，或 157.5 判断为否时，这些账号原样回到经转换服务。
+- **规则一（保存账号，`account/protocols.go` 的 `normalizeExtraProtocols` 与 `settleDeclaredExtras`）**：`extra_protocols` 里“类型现在自己声明”的协议，如果在账号**已保存的** `extra_protocols` 里，就不报 `native` 错误（新提交的这类条目照旧报错）。请求带了协议字段（`protocols`、`extra_protocols`、`model_protocols` 之一；控制台保存账号时三个都带）时，这类条目的去向按保存后的 `protocols` 定：
+  - 保存后 `protocols` 为 `null`（全部原生开放）：留在 `extra_protocols`，请求没带也由服务端补上（控制台不显示它）。
+  - 已保存的 `protocols` 是显式列表、保存后仍是显式列表：**迁进 `protocols`**（请求里的 `protocols` 再加上它），从 `extra_protocols` 去掉。迁移后控制台“开放协议”里显示为已勾，管理员可以取消；之后不再自动补回。
+  - 已保存的 `protocols` 为 `null`、这次改成显式列表：管理员是在“全部开放”的界面上选的，以所选为准，这类条目从 `extra_protocols` 去掉。
+- **规则二（调度，`core.ProtocolRules.serves`）**：判断类型声明的协议时，`protocols` 是显式列表、没有它，但 `extra_protocols` 列了它，也算开放。迁移后的账号不再有这种条目，所以它只服务**还没按规则一保存过**的老数据。
+- 四种老账号的最终行为（以 `openai.responses_ws` 为例）：
+
+| | 账号配置 | 保存前 | 保存一次之后 |
+|---|---|---|---|
+| M1 | `protocols` 为 `null`，extra 含 WS | 原生开放 | 不变：仍原生开放，extra 里的 WS 保留 |
+| M2 | `protocols` 显式、不含 WS，extra 含 WS | 原生开放（规则二），控制台显示未勾 | WS 迁进 `protocols`，显示已勾；取消勾选后关闭 |
+| M3 | `protocols` 为 `null`，extra 不含 WS | 原生开放 | 不变 |
+| M4 | `protocols` 显式、不含 WS，extra 不含 WS | 关闭 | 不变 |
+
+- 效果：不写迁移；规则一的改动随管理员保存账号写入，审计记下改了的字段。插件回退到不声明这个协议的版本，或 157.5 判断为否时，没保存过的 M1、M2 账号原样回到经转换服务；M2 保存过之后 WS 在 `protocols` 里，回退后不再经转换开放（要经转换，就在“额外开放协议”里重新勾选）。
+
+### 157.9 传输桥的本机拒绝：换号、不冷却
+
+- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。
+- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。
+- codex 插件的 `ClassifyError` 另外认得传输错误里的 `local capacity: `（没有这项处理的核心会把它交给插件）：`ACTION_FAILOVER`、不设账号效果、`local_failure`。它还把 WebSocket 会话错误 `previous_response_not_found`、`websocket_connection_limit_reached`、`websocket_message_too_large` 标成 `local_failure`：不命中管理员的状态码停用规则（§42.1），也不计入健康统计。

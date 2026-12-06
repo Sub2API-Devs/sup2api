@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
 // Cooldowns (docs/PLUGIN-CODEX.md §4).
@@ -70,6 +72,38 @@ var policy = classify.Policy{
 // back to HTTP. None of them cools the account down.
 var wsSessionCodes = []string{"previous_response_not_found", "websocket_connection_limit_reached", "websocket_message_too_large"}
 
+// bridgeLocalCapacity starts the X-Sub2api-Bridge-Error of sub2api-codex-cli
+// refusing an upstream WebSocket because its own connection limits (per
+// account, or in all) are reached (CONTRACTS §157.2). The core reports it
+// inside the transport error ("...: local capacity: ..."), so it is looked
+// for anywhere in it.
+const bridgeLocalCapacity = "local capacity: "
+
+// localCapacity is the classification of a handshake the helper refused for
+// its own connection limits: another account, the account not cooled down
+// and its health untouched (local_failure). Cores that recognise the refusal
+// themselves (core.ErrUpstreamTransportLocal) never ask.
+func localCapacity(in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {
+	return &pluginv1.ClassifyErrorResponse{
+		Action:        pluginv1.ClassifyErrorResponse_ACTION_FAILOVER,
+		LocalFailure:  true,
+		Reason:        "sub2api-codex-cli connection limit: " + textutil.Clip(in.GetTransportError(), 200),
+		ClientStatus:  http.StatusServiceUnavailable,
+		ClientMessage: "no upstream connection available, please retry later",
+	}
+}
+
+// markWSSession flags the WebSocket session errors (wsSessionCodes) as
+// local failures: the connection's, not the account's, so neither the
+// administrator's status rules (a 400 or 413 auto-disable rule) nor the
+// account's health statistics count them.
+func markWSSession(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {
+	if in.GetStatus() > 0 && slices.Contains(wsSessionCodes, parseError(in.GetBodyPrefix()).Code) {
+		resp.LocalFailure = true
+	}
+	return resp
+}
+
 // usageLimitRule takes an account out until the latest reset of its used-up
 // usage windows; the request moves to another account.
 func usageLimitRule(until time.Time) classify.Rule {
@@ -88,10 +122,13 @@ func usageLimitRule(until time.Time) classify.Rule {
 // through the core's sampling of the declared headers (CONTRACTS §44.3), not
 // through this answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
+	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
+		return localCapacity(in), nil
+	}
 	now := p.now()
 	until, full := p.usedUpUntil(in, now)
 	if !full {
-		return withClientCode(policy.Classify(now, in), in), nil
+		return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
 	}
 	resp := policy.With(usageLimitRule(until)).Classify(now, in)
 	resp.AutomaticState = &pluginv1.AccountAutomaticState{

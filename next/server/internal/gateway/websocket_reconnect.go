@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 
 	"github.com/coder/websocket"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
 // An upstream WebSocket connection may end before its client's (Responses
@@ -62,4 +65,29 @@ func (s *wsSession) upstreamOpen() bool {
 		s.dropUpstream()
 	}
 	return s.up != nil
+}
+
+// nativeRouteGone reports whether a native session whose upstream connection
+// has ended can no longer connect natively: its account type stopped serving
+// the endpoint as it is (the plugin's native WebSocket switched off, its
+// transport bridge restarting; core.ServesNatively, CONTRACTS §157.5). The
+// session then ends with wsCloseRestart before the turn starts: the client's
+// next session is routed by the present judgement (the HTTP bridge, say),
+// where connecting again here would find no account to dial.
+func (s *wsSession) nativeRouteGone() bool {
+	return s.mode == wsNative && s.rt != nil && !s.upstreamOpen() && !core.ServesNatively(s.rt.binding, s.base.ep)
+}
+
+// localTransportFailure fails over an attempt whose handshake the account
+// type's transport bridge refused locally (core.ErrUpstreamTransportLocal:
+// the helper's connection limits, the bridge not serving the upgrade now):
+// nothing reached the upstream and the account is not to blame, so the
+// plugin is not asked, no account is cooled down and, under a failure
+// policy, no account rule runs (pluginUnavailable, planAvailabilityFailure).
+func localTransportFailure(ctx context.Context, cl *call, ref *core.AccountRef, err error) attemptResult {
+	slog.WarnContext(ctx, "gateway: websocket handshake refused by the transport bridge", "request_id", cl.rid, "account", ref.ID, "err", err)
+	e := pluginUnavailable(core.ErrPluginUnavailable.WithCause(err))
+	e.LocalFailure = true
+	cl.rec.ErrorMessage = truncateUTF8(err.Error(), 1000)
+	return attemptResult{kind: attemptFailover, err: e}
 }

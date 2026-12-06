@@ -40,6 +40,7 @@ func TestClassifyError(t *testing.T) {
 		code         string
 		clientStatus int32  // client_status, 0 = the upstream status
 		reason       string // substring
+		local        bool   // local_failure
 	}{
 		{name: "429 with a full 5h window", status: 429,
 			headers: slotHeaders(slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600"), "secondary", "10080", "30", "1800500000"),
@@ -76,19 +77,19 @@ func TestClassifyError(t *testing.T) {
 		// whatever their status.
 		{name: "websocket previous_response_not_found goes back", status: 400,
 			body:   `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id","message":"Previous response not found."}}`,
-			action: ret, effect: none, code: "previous_response_not_found"},
+			action: ret, effect: none, code: "previous_response_not_found", local: true},
 		{name: "websocket connection limit goes back", status: 400,
 			body:   `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"websocket_connection_limit_reached","message":"Responses websocket connection limit reached (60 minutes)."}}`,
-			action: ret, effect: none, code: "websocket_connection_limit_reached"},
+			action: ret, effect: none, code: "websocket_connection_limit_reached", local: true},
 		{name: "websocket connection limit on a 5xx goes back", status: 503,
 			body:   `{"type":"error","status":503,"error":{"code":"websocket_connection_limit_reached"}}`,
-			action: ret, effect: none, code: "websocket_connection_limit_reached"},
+			action: ret, effect: none, code: "websocket_connection_limit_reached", local: true},
 		{name: "websocket message too large goes back", status: 413,
 			body:   `{"type":"error","status":413,"error":{"type":"invalid_request_error","code":"websocket_message_too_large"}}`,
-			action: ret, effect: none, code: "websocket_message_too_large"},
+			action: ret, effect: none, code: "websocket_message_too_large", local: true},
 		{name: "websocket connection limit on a 429 goes back", status: 429,
 			body:   `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached"}}`,
-			action: ret, effect: none, code: "websocket_connection_limit_reached"},
+			action: ret, effect: none, code: "websocket_connection_limit_reached", local: true},
 		{name: "usage_limit_reached on another status goes back", status: 400,
 			body:   `{"error":{"type":"usage_limit_reached"}}`,
 			action: ret, effect: none, code: "usage_limit_reached"},
@@ -104,6 +105,13 @@ func TestClassifyError(t *testing.T) {
 		{name: "bad request", status: 400, body: `{"error":{"message":"Unsupported parameter: foo","type":"invalid_request_error","code":"unsupported_parameter"}}`,
 			action: ret, effect: none, code: "unsupported_parameter"},
 		{name: "transport", status: 0, transport: "connection reset", action: fail, effect: cool, clientStatus: 502},
+		// sub2api-codex-cli's own connection limits (CONTRACTS §157.2): another
+		// account, nothing cooled down, not the account's failure.
+		{name: "helper connection limit", status: 0, action: fail, effect: none, clientStatus: 503, local: true,
+			transport: `failed to WebSocket dial: failed to send handshake request: Get "wss://chatgpt.com/backend-api/codex/responses": local capacity: 4 websocket connections of the account open`,
+			reason:    "connection limit"},
+		{name: "helper global connection limit", status: 0, action: fail, effect: none, clientStatus: 503, local: true,
+			transport: "local capacity: 1024 websocket connections open", reason: "1024"},
 		// The error the ChatGPT backends sent on 2026-11-25: as the core hands
 		// over an early stream error (500) and a stream-only one (502).
 		{name: "overloaded stream error", status: 500, body: overloadedBody,
@@ -127,6 +135,9 @@ func TestClassifyError(t *testing.T) {
 			}
 			if tc.code != "" && r.GetClientErrorCode() != tc.code {
 				t.Fatalf("client code = %q, want %q", r.GetClientErrorCode(), tc.code)
+			}
+			if r.GetLocalFailure() != tc.local {
+				t.Fatalf("local_failure = %v, want %v", r.GetLocalFailure(), tc.local)
 			}
 			if r.GetClientStatus() != tc.clientStatus {
 				t.Fatalf("client status = %d, want %d", r.GetClientStatus(), tc.clientStatus)
