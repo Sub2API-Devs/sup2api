@@ -31,7 +31,7 @@ const label = (c: ProtocolColumn) => (c.via === 'converted' ? t('accounts.protoc
       :pressed="holds(ids, c)"
       :tone="c.via === 'converted' ? 'warning' : 'neutral'"
       :disabled="disabled"
-      :title="c.endpoints.join('\n')"
+      :title="c.endpoints.join('\n') || undefined"
       :data-protocol="c.key"
       @update:pressed="emit('toggle', c)"
     >{{ label(c) }}</SChip>

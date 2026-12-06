@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountType } from '@/api/types'
-import { claude, codex, ep, openai, type } from './fixtures'
+import { claude, codex, ep, images, openai, type } from './fixtures'
 import {
   bindingIssues, bindingSummary, conversionInUse, defaultProtocols, exitOf, holds, modelProtocolRules, openColumns,
   cardRules, platformMarks, protocolColumns, REST, ruleCards, rulesByModel, sameModelProtocols, sameProtocolColumns, sameProtocols, toggleColumn,
@@ -28,7 +28,6 @@ describe('protocol columns of an account type', () => {
   })
 
   it('keeps every endpoint of a protocol on its one column: ticking it opens them all', () => {
-    const images = type(['openai'], [ep('openai.images', true), { ...ep('openai.images', true), path: '/openai.images/edits' }])
     expect(protocolColumns(images).own.map(c => [c.key, c.endpoints])).toEqual([['openai.images', ['POST /openai.images', 'POST /openai.images/edits']]])
   })
 
