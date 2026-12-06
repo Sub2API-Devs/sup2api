@@ -4,7 +4,7 @@
 // their own (GET / PUT /plugins/codex/settings through usePluginSettings).
 // The plugin checks them again (ValidateSettings), as an account's own.
 import { computed, nextTick, ref } from 'vue'
-import { SInput, SSettingRow, SSettingsGroup, SSettingsPage, usePluginSettings } from '@sub2api/ui'
+import { SInput, SSettingRow, SSettingsGroup, SSettingsPage, SSwitch, usePluginSettings } from '@sub2api/ui'
 import { useCodexHost } from './host'
 import { SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
 import { syncPresetOriginator } from './uaPresets'
@@ -108,6 +108,19 @@ function onOriginatorUpdate(raw: unknown) {
           :max="1440"
           placeholder="10"
           data-testid="codex-settings-turn-ttl-minutes"
+        />
+      </SSettingRow>
+      <SSettingRow prop="native_websocket" :label="t('settings.nativeWebSocket')" :description="t('settings.nativeWebSocketHint')">
+        <SSwitch v-bind="settings.bind('native_websocket')" data-testid="codex-settings-native-websocket" />
+      </SSettingRow>
+      <SSettingRow prop="ws_max_connections" :label="t('settings.wsMaxConnections')" :description="t('settings.wsMaxConnectionsHint')">
+        <SInput
+          v-bind="settings.bindNumber('ws_max_connections')"
+          type="number"
+          :min="1"
+          :max="1024"
+          placeholder="8"
+          data-testid="codex-settings-ws-max-connections"
         />
       </SSettingRow>
     </SSettingsGroup>

@@ -21,7 +21,9 @@ describe('CodexSettings', () => {
       session_pool_size: 4,
       session_ttl_minutes: 240,
       turn_pool_size: 5,
-      turn_ttl_minutes: 10
+      turn_ttl_minutes: 10,
+      native_websocket: true,
+      ws_max_connections: 8
     })
     expect(settings.dirty.value).toBe(false)
     await input(w, 'user-agent').setValue('my-agent/1.0')
@@ -29,6 +31,8 @@ describe('CodexSettings', () => {
     await input(w, 'session-ttl-minutes').setValue('180')
     await input(w, 'turn-pool-size').setValue('7')
     await input(w, 'turn-ttl-minutes').setValue('15')
+    await input(w, 'native-websocket').setValue(false)
+    await input(w, 'ws-max-connections').setValue('4')
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
@@ -37,7 +41,9 @@ describe('CodexSettings', () => {
         session_pool_size: 6,
         session_ttl_minutes: 180,
         turn_pool_size: 7,
-        turn_ttl_minutes: 15
+        turn_ttl_minutes: 15,
+        native_websocket: false,
+        ws_max_connections: 4
       }
     ])
   })
@@ -56,7 +62,11 @@ describe('CodexSettings', () => {
       'settings.turnPoolSize',
       'settings.turnPoolSizeHint',
       'settings.turnTtlMinutes',
-      'settings.turnTtlMinutesHint'
+      'settings.turnTtlMinutesHint',
+      'settings.nativeWebSocket',
+      'settings.nativeWebSocketHint',
+      'settings.wsMaxConnections',
+      'settings.wsMaxConnectionsHint'
     ]) {
       expect(w.text()).toContain(key)
     }
@@ -66,6 +76,8 @@ describe('CodexSettings', () => {
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
     expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
     expect(input(w, 'turn-ttl-minutes').attributes('placeholder')).toBe('10')
+    expect(input(w, 'ws-max-connections').attributes('placeholder')).toBe('8')
+    expect((input(w, 'native-websocket').element as HTMLInputElement).checked).toBe(true)
     expect((input(w, 'originator').element as HTMLInputElement).value).toBe('ops')
   })
 
@@ -100,7 +112,9 @@ describe('CodexSettings', () => {
       session_pool_size: 4,
       session_ttl_minutes: 240,
       turn_pool_size: 5,
-      turn_ttl_minutes: 10
+      turn_ttl_minutes: 10,
+      native_websocket: true,
+      ws_max_connections: 8
     })
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
@@ -110,7 +124,9 @@ describe('CodexSettings', () => {
         session_pool_size: 4,
         session_ttl_minutes: 240,
         turn_pool_size: 5,
-        turn_ttl_minutes: 10
+        turn_ttl_minutes: 10,
+        native_websocket: true,
+        ws_max_connections: 8
       }
     ])
   })
@@ -144,7 +160,13 @@ describe('CodexSettings rules', () => {
     { name: 'turn ttl min (1)', set: { turn_ttl_minutes: 1 }, ok: true },
     { name: 'turn ttl max (1440)', set: { turn_ttl_minutes: 1440 }, ok: true },
     { name: 'turn ttl below 1', set: { turn_ttl_minutes: 0 }, ok: false },
-    { name: 'turn ttl over 1440', set: { turn_ttl_minutes: 1441 }, ok: false }
+    { name: 'turn ttl over 1440', set: { turn_ttl_minutes: 1441 }, ok: false },
+    { name: 'native WebSocket off', set: { native_websocket: false }, ok: true },
+    { name: 'native WebSocket not a boolean', set: { native_websocket: 'yes' }, ok: false },
+    { name: 'ws connections min (1)', set: { ws_max_connections: 1 }, ok: true },
+    { name: 'ws connections max (1024)', set: { ws_max_connections: 1024 }, ok: true },
+    { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
+    { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false }
   ]
   for (const c of cases) {
     it(c.name, async () => {
@@ -157,6 +179,8 @@ describe('CodexSettings rules', () => {
         session_ttl_minutes: 240,
         turn_pool_size: 5,
         turn_ttl_minutes: 10,
+        native_websocket: true,
+        ws_max_connections: 8,
         ...c.set
       })
       expect(await settings.validate()).toBe(c.ok)
