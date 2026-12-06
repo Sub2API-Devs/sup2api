@@ -192,10 +192,11 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 	if !in.setsProtocols() {
 		return nil
 	}
-	served, b := ts.protocols, cur.savedBinding()
+	served, saved := ts.protocols, cur.savedBinding()
+	b := saved
 	var fe []core.FieldError
 	if in.ExtraProtocols != nil {
-		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, b.extra)
+		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, saved.extra)
 		fe = append(fe, errs...)
 		in.ExtraProtocols, b.extra = &extra, extra
 	}
@@ -207,6 +208,7 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 		}
 		b.protocols = in.Protocols.V
 	}
+	in.settleDeclaredExtras(ts, saved, &b)
 	if in.ModelProtocols != nil {
 		rules, errs := normalizeModelProtocols(ctx, *in.ModelProtocols, served)
 		fe = append(fe, errs...)
@@ -233,7 +235,7 @@ func (b protocolBinding) servesNothing(served []typeProtocol) bool {
 	}
 	for _, r := range b.rules {
 		for _, p := range r.Protocols {
-			if tp := findProtocol(served, p); tp != nil && tp.via != viaNative {
+			if tp := findProtocol(served, p); tp != nil && tp.cross {
 				return false
 			}
 		}
@@ -255,7 +257,10 @@ func bindableProtocol(ctx context.Context, field, protocol string, served []type
 	case tp == nil:
 		return &core.FieldError{Field: field, Code: "unsupported", Message: t(ctx,
 			"the account type does not serve this protocol", "该账号类型不能服务此协议")}
-	case declaredOnly && tp.via != viaNative:
+	case declaredOnly && tp.cross:
+		// Declared is static (core.CrossProtocol): a WebSocket protocol the
+		// type declares stays bindable while its plugin cannot dial it and
+		// the gateway serves it through the HTTP bridge (CONTRACTS §157.5).
 		return &core.FieldError{Field: field, Code: "cross_platform", Message: t(ctx,
 			"a protocol the account type does not declare is opened in extra_protocols, or per model in model_protocols",
 			"账号类型没有声明的协议要在“额外开放协议”里勾选，或在“模型的协议限定”里按模型开启")}
@@ -295,21 +300,75 @@ func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol)
 	return normalizeBindable(ctx, "protocols", in, served, true)
 }
 
+// declares reports a protocol the type declares (core.CrossProtocol: by the
+// manifests, whether the type serves it as it is at this moment or not).
+func (ts typeServing) declares(protocol string) bool {
+	tp := findProtocol(ts.protocols, protocol)
+	return tp != nil && !tp.cross
+}
+
+// settleDeclaredExtras applies rule one (CONTRACTS §157.8) to the binding b
+// a protocol request leaves the account with: the saved extra protocols
+// the type has come to declare since they were opened as conversions.
+//   - b.protocols nil (every own protocol open, M1): they stay in
+//     extra_protocols, carried over though the request leaves them out (the
+//     console does not show them), so a plugin going back to not declaring
+//     them leaves the account served through the conversion again.
+//   - b.protocols an explicit list kept from the saved account (M2): they
+//     move into protocols, where the console shows them ticked and the
+//     administrator can close them; they are never carried over again.
+//   - b.protocols an explicit list replacing the saved nil (the
+//     administrator chose them, having seen every own protocol open): they
+//     leave extra_protocols, and protocols is as chosen.
+//
+// Rule two (core.ProtocolRules) still opens them for an account never saved
+// since.
+func (in *input) settleDeclaredExtras(ts typeServing, saved protocolBinding, b *protocolBinding) {
+	var moved []string
+	for _, p := range saved.extra {
+		if ts.declares(p) {
+			moved = append(moved, p)
+		}
+	}
+	if len(moved) == 0 {
+		return
+	}
+	extra := slices.DeleteFunc(slices.Clone(b.extra), func(p string) bool { return slices.Contains(moved, p) })
+	switch {
+	case b.protocols == nil:
+		extra = append(extra, moved...)
+	case saved.protocols != nil:
+		protocols := slices.Clone(b.protocols)
+		for _, p := range moved {
+			if !slices.Contains(protocols, p) {
+				protocols = append(protocols, p)
+			}
+		}
+		b.protocols = protocols
+		in.Protocols = nullable[[]string]{Set: true, Valid: true, V: protocols}
+	}
+	b.extra = extra
+	in.ExtraProtocols = &extra
+}
+
 // normalizeExtraProtocols checks an account's extra_protocols: each one a
 // protocol the type serves through a conversion its accounts open
 // (typeProtocol.selectable), never one it declares (opened in protocols).
 // One of saved, the account's saved extra protocols, is kept though no
 // conversion serves it now: its converter may be back later, and the
-// administrator changing another field is not made to drop it.
+// administrator changing another field is not made to drop it. So is one
+// the type has come to declare since it was saved; settleDeclaredExtras
+// decides where it goes (rule one, CONTRACTS §157.8).
 func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, saved []string) ([]string, []core.FieldError) {
-	return normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
+	declared := ts.declares
+	out, fe := normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
 		tp := findProtocol(ts.protocols, protocol)
 		switch {
 		case core.CountTokensFamily(protocol) != "" || ts.nativeOnly[protocol]:
 			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
 				"a count_tokens or task protocol is never served through a conversion",
 				"count_tokens 和任务协议不经转换提供")}
-		case tp != nil && !tp.cross:
+		case declared(protocol) && !slices.Contains(saved, protocol):
 			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
 				"the account type declares this protocol: it is opened in protocols",
 				"这是该账号类型的原生协议，在“开放协议”里设置")}
@@ -319,6 +378,7 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 		}
 		return nil
 	})
+	return out, fe
 }
 
 // normalizeModelProtocols checks an account's model_protocols: at most
