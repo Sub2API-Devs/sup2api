@@ -35,12 +35,15 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 FROM ${RUST_IMAGE} AS codex-cli
 ARG TARGETARCH=amd64
 WORKDIR /src/codex-cli
-# OpenSSL is built from source and linked statically (reqwest
-# native-tls-vendored; the rust image has the C toolchain and perl it needs),
-# so no libssl-dev here and no libssl in the runtime images.
+# OpenSSL (HTTP, reqwest native-tls-vendored) and aws-lc (the Responses
+# WebSocket's rustls provider, aws-lc-sys with its cc builder) are built from
+# source and linked statically; the rust image has the C toolchain and perl
+# they need, so no libssl-dev here and no libssl in the runtime images. The
+# tungstenite forks are git dependencies (openai-oss-forks, pinned commits).
 COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
 COPY codex-cli/src ./src
 RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-cargo-git,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
     cargo build --release --locked \
  && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
