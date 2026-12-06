@@ -50,6 +50,8 @@ func (f *fakeUpstreamRegistry) RegisterUpstreamTransport(_ string, _ *pluginv1.U
 	return func() {}, nil
 }
 
+func (f *fakeUpstreamRegistry) UpstreamWebSocket(string) bool { return true }
+
 type fakeNodeInfo struct{}
 
 func (fakeNodeInfo) NodeID() string { return "n1" }
