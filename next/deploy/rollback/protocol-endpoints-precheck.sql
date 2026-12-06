@@ -44,8 +44,11 @@
 --                      (not deleted). The merged protocol is a declared one
 --                      of the type after the upgrade: the migration takes
 --                      it out of the extra_protocols of the type's
---                      accounts. The plugin needs a protocol 4 version
---                      anyway.
+--                      accounts and adds it to their protocols when those
+--                      are listed (not NULL), so such an account appears
+--                      under one_of_pair (extra_protocols, has the old id)
+--                      and serves both endpoints. The plugin needs a
+--                      protocol 4 version anyway.
 
 WITH merged (old, new) AS (
     VALUES ('openai.images_edit', 'openai.images'), ('gemini.stream_generate', 'gemini.generate')
@@ -69,8 +72,9 @@ WITH merged (old, new) AS (
     UNION ALL SELECT 'async_tasks.protocol', count(*) FROM async_tasks, olds WHERE protocol = ANY (ids)
     UNION ALL SELECT 'task_submission_receipts.protocol', count(*) FROM task_submission_receipts, olds WHERE protocol = ANY (ids)
     UNION ALL SELECT 'usage_hourly.protocol', count(*) FROM usage_hourly, olds WHERE protocol = ANY (ids)
-    UNION ALL SELECT 'usage_logs.protocol|upstream_protocol', count(*) FROM usage_logs, olds
+    UNION ALL SELECT 'usage_logs.protocol|upstream_protocol|conversion', count(*) FROM usage_logs, olds
                WHERE protocol = ANY (ids) OR upstream_protocol = ANY (ids)
+                  OR (conversion -> 'hops')::text ~ '"(openai\.images_edit|gemini\.stream_generate)"'
 ), live AS (
     SELECT a.id, a.name, a.status, a.protocols, a.extra_protocols, a.model_protocols
       FROM accounts a WHERE a.deleted_at IS NULL

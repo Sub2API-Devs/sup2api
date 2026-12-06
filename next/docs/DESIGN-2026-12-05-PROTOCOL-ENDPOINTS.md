@@ -43,9 +43,9 @@
 
 ## 5. 迁移 0132（T4）
 
-- 旧 id 换新 id、数组去重保序：`accounts.protocols`、`extra_protocols`、`model_protocols`（规则里的协议数组）、`last_test_protocol`；`settings` 的 `failure_policy`、`failure_policy_history` 与粘性规则里的协议列表；`async_tasks.protocol`、`task_submission_receipts.protocol`。之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议。
+- 旧 id 换新 id、数组去重保序：`accounts.protocols`、`extra_protocols`、`model_protocols`（规则里的协议数组）、`last_test_protocol`；`settings` 的 `failure_policy`、`failure_policy_history` 与粘性规则里的协议列表；`async_tasks.protocol`、`task_submission_receipts.protocol`。之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议，`protocols` 不为 NULL 的账号把它追加进 `protocols`（开一个就是开两个）。
 - `protocol_converter_choices`（主键 protocol, side）冲突时保留新 id 那行、删旧行；`plugin_versions.converter_choices`（jsonb 列，不是单独的表）的 `<协议>/<侧>` 键同样处理。
-- 历史改写（所有者同意按建议改写，不留别名）：`usage_hourly` 按键（小时 + 各维度，没有主键约束）合并累加，`usage_logs` 直接改写 `protocol`、`upstream_protocol`、`conversion.hops`（`hops` 是路径，只改名不去重；期间关掉 `usage_hourly_mark_update` 触发器）。
+- 历史改写（所有者同意按建议改写，不留别名）：`usage_hourly` 按键（小时 + 各维度，没有主键约束）合并累加，`usage_logs` 直接改写 `protocol`、`upstream_protocol`、`conversion.hops`（旧 id 只在 `hops` 中间一跳的行也改；`hops` 是路径，只改名不去重；期间关掉 `usage_hourly_mark_update` 触发器）。
 - 只读预检 SQL（`deploy/rollback/protocol-endpoints-precheck.sql`）：各表旧 id 行数；只开了两者之一的账号，以及只写了其中一个的故障策略规则和粘性规则（合并后会同时接 / 匹配另一个端点）；改名或丢弃的转换器选择；只声明一对端点之一的账号类型。发布手册 `protocol-endpoints-release.md`。
 
 ## 6. 控制台（T5）

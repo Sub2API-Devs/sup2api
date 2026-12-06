@@ -6,9 +6,10 @@
 --
 --   accounts             protocols, extra_protocols (text[]), the protocols
 --                        of each model_protocols entry, last_test_protocol;
---                        extra_protocols then drops a merged protocol the
+--                        extra_protocols then hands a merged protocol the
 --                        account's type declares now (one endpoint of a pair
---                        before, by the manifest of its enabled version)
+--                        before, by the manifest of its enabled version) to
+--                        protocols, unless that is NULL (all of them)
 --   settings             failure_policy and failure_policy_history: the
 --                        match.protocols of every retry and account rule
 --   sticky_rules         match.protocols
@@ -21,7 +22,8 @@
 --   async_tasks, task_submission_receipts
 --                        protocol
 --   usage_logs           protocol, upstream_protocol, conversion.hops (a
---                        path: renamed, repeats kept)
+--                        path: renamed, repeats kept), also where an old
+--                        id is only a hop
 --   usage_hourly         protocol; rows that meet on one key are summed
 --
 -- Left as they are: audit_logs, notifications and the events outbox (what
@@ -132,7 +134,8 @@ UPDATE accounts
 -- extra_protocols, a conversion then. Merged, it is the type's own
 -- protocol, which extra_protocols does not hold: it leaves, by the
 -- endpoints the manifest of the plugin's enabled version lists
--- (protocol-endpoints-precheck.sql, one_endpoint_type).
+-- (protocol-endpoints-precheck.sql, one_endpoint_type), for the end of
+-- protocols when the account lists them: opening one endpoint opens both.
 WITH endpoint (platform, id, protocol) AS (
     VALUES ('openai', 'images_generations', 'openai.images'), ('openai', 'images_edits', 'openai.images'),
            ('gemini', 'generate_content', 'gemini.generate'), ('gemini', 'stream_generate_content', 'gemini.generate'),
@@ -147,7 +150,9 @@ WITH endpoint (platform, id, protocol) AS (
      GROUP BY 1, 2
 )
 UPDATE accounts a
-   SET extra_protocols = ARRAY(SELECT p FROM unnest(a.extra_protocols) WITH ORDINALITY u(p, n) WHERE p <> ALL (d.protocols) ORDER BY n)
+   SET extra_protocols = ARRAY(SELECT p FROM unnest(a.extra_protocols) WITH ORDINALITY u(p, n) WHERE p <> ALL (d.protocols) ORDER BY n),
+       protocols       = CASE WHEN a.protocols IS NOT NULL THEN protocol_endpoints_list(a.protocols ||
+           ARRAY(SELECT p FROM unnest(a.extra_protocols) WITH ORDINALITY u(p, n) WHERE p = ANY (d.protocols) ORDER BY n)) END
   FROM declared d
  WHERE a.plugin_key = d.plugin_key AND a.type = d.type AND a.extra_protocols && d.protocols;
 
@@ -191,7 +196,8 @@ UPDATE usage_logs
        upstream_protocol = protocol_endpoints_id(upstream_protocol),
        conversion        = protocol_endpoints_hops(conversion)
  WHERE protocol IN ('openai.images_edit', 'gemini.stream_generate')
-    OR upstream_protocol IN ('openai.images_edit', 'gemini.stream_generate');
+    OR upstream_protocol IN ('openai.images_edit', 'gemini.stream_generate')
+    OR protocol_endpoints_named(conversion -> 'hops');
 
 ALTER TABLE usage_logs ENABLE TRIGGER usage_hourly_mark_update;
 

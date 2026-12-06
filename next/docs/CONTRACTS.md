@@ -10704,7 +10704,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 156.6 用量规则按端点
 
 - `usagerules.For(ap, ep, pf, protocol)` 读上游端点的规则；账号类型对协议的覆盖（`AccountPlatform.usage[协议]`）作用于协议的全部端点，端点的流事件名不同时（`image_generation.completed`、`image_edit.completed`）覆盖要为每个写一条。
-- 对账（`usage/reserved_facts.go`）：预扣行的事实按它当时上游端点的规则定类型。行里存的是客户端端点路径、协议、流式和上游协议，核心用 `core.UpstreamEndpoint` 照网关的做法重新算出上游端点；算不出时（当前代里已没有这个账号类型或客户端端点）退回上游协议所在平台上该协议的第一个端点的规则（类型还在就带它对这个平台的配置），只有上游协议也没有了才保留预估的指标。
+- 对账（`usage/reserved_facts.go`）：预扣行的事实按它当时上游端点的规则定类型。行里存的是客户端端点路径、协议、流式和上游协议，核心用 `core.UpstreamEndpoint` 照网关的做法重新算出上游端点；账号类型还在、只是算不出端点时（当前代里已没有这个客户端端点）退回上游协议所在平台上该协议的第一个端点的规则，带类型对这个平台的配置；账号类型或上游协议已不在当前代里时保留预估的指标。
 - 账号测试（`testUsage`）读测试所用端点的规则：插件回报的 `usage_protocol` 先去掉首尾空白；它不在候选里时，按 156.7 的规则为它现算端点（`testedEndpoint`）。
 
 ### 156.7 账号测试按端点（`account/testprotocols.go`，修订 §122）
@@ -10718,13 +10718,13 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 | 表 | 列 | 做法 |
 |---|---|---|
-| `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序；之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议（只声明了一对端点之一的类型，账号曾把另一个 id 当转换协议开放） |
+| `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序；之后按插件启用版本的清单，从 `extra_protocols` 去掉类型自己声明的合并协议（只声明了一对端点之一的类型，账号曾把另一个 id 当转换协议开放），账号的 `protocols` 不为 `NULL` 时把它追加到末尾（已有就不重复；开一个就是开两个），为 `NULL` 的不变 |
 | `settings` | `failure_policy`、`failure_policy_history` 里每条规则的 `match.protocols` | 改名、去重保序 |
 | `sticky_rules` | `match.protocols` | 同上 |
 | `protocol_converter_choices` | 主键 `(protocol, side)` | 新 id 同一侧已有选择时删旧行，否则改名 |
 | `plugin_versions` | `converter_choices` 的键 `<协议>/<侧>` | 同上：新键已有就丢旧键 |
 | `async_tasks`、`task_submission_receipts` | `protocol` | 改名 |
-| `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 改名；`hops` 是路径，只改名不去重（形式转换是 `["gemini.generate", "gemini.generate"]`）；期间关掉 `usage_hourly_mark_update` 触发器，同一事务里再打开 |
+| `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 改名，旧 id 只出现在 `hops` 中间一跳的行也改；`hops` 是路径，只改名不去重（形式转换是 `["gemini.generate", "gemini.generate"]`）；期间关掉 `usage_hourly_mark_update` 触发器，同一事务里再打开 |
 | `usage_hourly` | `protocol` | 改名后同一个键（小时 + 各维度）上的行合并，计数列相加 |
 
 - 历史也改写，不留别名（所有者同意）。不改的：`audit_logs`、`notifications`、`events`、`plugin_versions.manifest`、`accounts_protocols_backup_0130`、插件自己的表。0130 的回滚脚本过了 0132 不能再用。

@@ -31,14 +31,16 @@ func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
 		return tp
 	}
 	bt, _ := s.accountType(a.PluginKey, a.Type)
-	for _, sp := range s.accountServedProtocols(a) {
+	served := typeProtocols(g, bt, s.d.Converters)
+	for _, sp := range a.protocolBinding().servedProtocols(served) {
 		if core.CountTokensFamily(sp.Protocol) != "" {
 			continue
 		}
 		// A converted protocol of a platform the type declares is the
 		// plugin's to test too: it builds the test of a protocol itself,
-		// the test does not go through the conversion.
-		cross := sp.Via != viaNative
+		// the test does not go through the conversion. cross is the
+		// gateway's (core.CrossProtocol, typeProtocol.cross).
+		cross := findProtocol(served, sp.Protocol).cross
 		if t, ok := testEndpoint(g, bt, sp.Protocol, cross, explicit); ok {
 			tp.protocols = append(tp.protocols, sp.Protocol)
 			tp.endpoints[sp.Protocol], tp.cross[sp.Protocol] = t, cross

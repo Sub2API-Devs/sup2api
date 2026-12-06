@@ -60,19 +60,24 @@ func (s *Service) typedFact(e *settleEntry, rules manifest.UsageRules, key, raw 
 // usageRulesFor resolves the usage rules of the endpoint a reserved row
 // went upstream on, as the gateway's route of the request did
 // (usagerules.For of core.UpstreamEndpoint, CONTRACTS §156): one protocol
-// may have several endpoints, each with its own rules. When the current
-// generation cannot say which endpoint that was (the row's account type or
-// client endpoint is gone) the rules are those of the first endpoint of
-// the upstream protocol on its platform (protocolTarget), so the facts the
-// plugin reported are still typed. false when the protocol is gone too.
+// may have several endpoints, each with its own rules. When the row's
+// account type is still there but the current generation cannot say which
+// endpoint that was (its client endpoint is gone), the rules are those of
+// the first endpoint of the upstream protocol on its platform, with the
+// type's entry for that platform (protocolTarget), so the facts the plugin
+// reported are still typed. false when the type or the protocol is gone.
 func (s *Service) usageRulesFor(row *reservedRowState) (manifest.UsageRules, bool) {
 	gen := s.rec.Registry.Current()
 	if gen == nil || row.p.UpstreamProtocol == "" {
 		return manifest.UsageRules{}, false
 	}
-	t, ok := upstreamTarget(gen, row)
+	bt, ok := gen.AccountType(row.p.PluginKey, row.p.AccountType)
 	if !ok {
-		t, ok = protocolTarget(gen, row.p)
+		return manifest.UsageRules{}, false
+	}
+	t, ok := upstreamTarget(gen, bt, row)
+	if !ok {
+		t, ok = protocolTarget(gen, bt, row.p.UpstreamProtocol)
 	}
 	if !ok {
 		return manifest.UsageRules{}, false
@@ -80,15 +85,14 @@ func (s *Service) usageRulesFor(row *reservedRowState) (manifest.UsageRules, boo
 	return usagerules.For(t.Platform, &t.Endpoint, t.Definition, row.p.UpstreamProtocol), true
 }
 
-// upstreamTarget is the upstream endpoint of a reserved row: the one
-// core.UpstreamEndpoint picks for its account type, client endpoint (its
+// upstreamTarget is the upstream endpoint of a reserved row of account
+// type bt: the one core.UpstreamEndpoint picks for its client endpoint (its
 // platform's endpoint of the row's path and protocol), stream mode and
 // upstream protocol.
-func upstreamTarget(gen core.Generation, row *reservedRowState) (core.EndpointTarget, bool) {
+func upstreamTarget(gen core.Generation, bt core.AccountTypeBinding, row *reservedRowState) (core.EndpointTarget, bool) {
 	p := row.p
-	bt, typed := gen.AccountType(p.PluginKey, p.AccountType)
-	pb, platformed := gen.Platform(p.Platform)
-	if !typed || !platformed {
+	pb, ok := gen.Platform(p.Platform)
+	if !ok {
 		return core.EndpointTarget{}, false
 	}
 	eps := pb.Platform.Endpoints
@@ -100,22 +104,19 @@ func upstreamTarget(gen core.Generation, row *reservedRowState) (core.EndpointTa
 	return core.UpstreamEndpoint(gen, bt, r, p.UpstreamProtocol)
 }
 
-// protocolTarget is the first endpoint of p's upstream protocol on the
-// platform owning it, with the account type's entry for that platform when
-// the type still has one (a zero entry overrides nothing): the endpoint
-// usageRulesFor falls back on.
-func protocolTarget(gen core.Generation, p *pending) (core.EndpointTarget, bool) {
-	pb, ok := gen.PlatformForProtocol(p.UpstreamProtocol)
+// protocolTarget is the first endpoint of upstream on the platform owning
+// it, with account type bt's entry for that platform (a zero entry, when
+// the type has none, overrides nothing): the endpoint usageRulesFor falls
+// back on.
+func protocolTarget(gen core.Generation, bt core.AccountTypeBinding, upstream string) (core.EndpointTarget, bool) {
+	pb, ok := gen.PlatformForProtocol(upstream)
 	if !ok {
 		return core.EndpointTarget{}, false
 	}
-	i := slices.IndexFunc(pb.Platform.Endpoints, func(e manifest.Endpoint) bool { return e.Protocol == p.UpstreamProtocol })
+	i := slices.IndexFunc(pb.Platform.Endpoints, func(e manifest.Endpoint) bool { return e.Protocol == upstream })
 	if i < 0 {
 		return core.EndpointTarget{}, false
 	}
-	t := core.EndpointTarget{Definition: &pb.Platform, Endpoint: pb.Platform.Endpoints[i]}
-	if bt, ok := gen.AccountType(p.PluginKey, p.AccountType); ok {
-		t.Platform, _ = bt.Supports(pb.Platform.ID)
-	}
-	return t, true
+	ap, _ := bt.Supports(pb.Platform.ID)
+	return core.EndpointTarget{Platform: ap, Definition: &pb.Platform, Endpoint: pb.Platform.Endpoints[i]}, true
 }
