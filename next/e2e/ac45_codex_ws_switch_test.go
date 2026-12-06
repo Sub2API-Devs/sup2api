@@ -250,15 +250,15 @@ func (e *Env) waitCodexNative(t testing.TB, admin *Session, native bool) {
 	})
 }
 
-// codexWSBridgeTenant is codexWSTenant whose account also opens the
-// Responses WebSocket as a conversion: with native_websocket off the type
-// no longer serves it as it is, and the account then takes WebSocket
-// clients over the HTTP bridge only where it opens it (CONTRACTS §157.5;
-// as before codex 0.6.0). Only while the switch is off: with it on the
-// type declares the protocol and extra_protocols refuses it (§157.8).
+// codexWSBridgeTenant is codexWSTenant with a default account (protocols
+// nil: every protocol its type declares, the Responses WebSocket included,
+// nothing in extra_protocols). With native_websocket off the type cannot
+// dial the WebSocket now, but it still declares it (the declaration is
+// static), so the account takes WebSocket clients over the HTTP bridge
+// without opening a conversion (CONTRACTS §157.5).
 func (e *Env) codexWSBridgeTenant(admin *Session, name, k string) *Tenant {
 	e.T.Helper()
-	spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k), ExtraProtocols: []string{"openai.responses_ws"}}
+	spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k)}
 	return e.singleAccount(admin, name, spec, k, "gpt", name)
 }
 
