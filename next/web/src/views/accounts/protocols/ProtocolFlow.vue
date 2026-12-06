@@ -7,7 +7,7 @@
 // panel is open on the whole card at a time (useProtocolScope). On a
 // phone the same nodes run top to bottom without links: the entry passed
 // through, the converted ones grouped, "↓ common protocol", the exit.
-import { computed, useId, useTemplateRef } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SIcon } from '@sub2api/ui'
 import FlowEntry from './FlowEntry.vue'
@@ -35,8 +35,9 @@ const entryPanel = useId()
 const converted = computed(() => props.scope.into(props.exit))
 const exitOn = computed(() => props.scope.isOn(props.exit))
 
-/** The open entry panel, whose height the rows below it move down by. */
-const panelHeight = usePanelHeight(useTemplateRef<HTMLElement[]>('panelBox'))
+/** The open entry panel (a deep ref: the v-for ref list changes in place), whose height the rows below it move down by. */
+const panelBox = ref<HTMLElement[]>([])
+const panelHeight = usePanelHeight(panelBox)
 const openEntry = computed(() => converted.value.findIndex(props.scope.panelOpen))
 const at = computed(() => flowGeometry(converted.value.length, panelHeight.value ? { entry: openEntry.value, height: panelHeight.value } : undefined))
 

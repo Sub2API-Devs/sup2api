@@ -133,16 +133,15 @@ function inline(v: unknown): string {
   return JSON.stringify(v)
 }
 
-/** `v` after `head` (its line's indent and key): on that line when it fits below the exits, else one item a line. */
-function laid(v: unknown, head: string, pad: string, depth: number): string {
-  const line = head + inline(v)
+/** `v` after `head` (its line's indent and key) and before `tail` (its comma): on that line when it fits below the exits, else one item a line. */
+function laid(v: unknown, head: string, pad: string, depth: number, tail = ''): string {
+  const line = head + inline(v) + tail
   if (!isBlock(v) || (depth > 1 && line.length <= WIDTH)) return line
   const inner = `${pad}  `
-  const items = Array.isArray(v)
-    ? v.map(x => laid(x, inner, inner, depth + 1))
-    : Object.entries(v).map(([k, x]) => laid(x, `${inner}${JSON.stringify(k)}: `, inner, depth + 1))
+  const items: [string, unknown][] = Array.isArray(v) ? v.map(x => [inner, x]) : Object.entries(v).map(([k, x]) => [`${inner}${JSON.stringify(k)}: `, x])
+  const lines = items.map(([h, x], i) => laid(x, h, inner, depth + 1, i < items.length - 1 ? ',' : ''))
   const [open, close] = Array.isArray(v) ? ['[', ']'] : ['{', '}']
-  return items.length ? `${head}${open}\n${items.join(',\n')}\n${pad}${close}` : line
+  return lines.length ? `${head}${open}\n${lines.join('\n')}\n${pad}${close}${tail}` : line
 }
 
 /** The JSON view's text: the document and each exit laid out, a list or the entries on one line while it fits. */
