@@ -562,8 +562,8 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
 	}
-	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
+	if got := h.Get("Accept-Encoding"); got != "zstd,gzip" {
+		t.Fatalf("%s: accept-encoding=%q, want 'zstd,gzip'", what, got)
 	}
 }
 
