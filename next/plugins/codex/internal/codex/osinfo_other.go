@@ -11,3 +11,6 @@ func detectHostOSLabel() string {
 func hostSandbox() string {
 	return "none"
 }
+
+// legacyHostOSLabel is the former reading (osinfo_legacy.go), unchanged here.
+func legacyHostOSLabel() string { return detectHostOSLabel() }

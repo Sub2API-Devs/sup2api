@@ -178,6 +178,7 @@ func cmdCompare(args []string, w io.Writer) (int, error) {
 	input := fs.Bool("input-items", false, "also compare the number of input items")
 	anyVia := fs.Bool("any-via", false, "match connections regardless of how they reached the proxy (direct, CONNECT, SOCKS5)")
 	only := fs.String("only", "", "comma-separated: compare only connections whose key (via METHOD PATH [ws]) contains one of these")
+	socksHTTP := fs.Bool("socks-http-proxy", false, "through the SOCKS listener, accept a candidate SOCKS5 handshake where the golden sent HTTP CONNECT (the official HTTP client has no SOCKS; upstream-invisible)")
 	random := fs.String("order-random-ja4", "", "comma-separated JA4s whose extension order is random per connection (besides the golden's annotation)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 2 {
@@ -191,7 +192,7 @@ func cmdCompare(args []string, w io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	opts := compareOpts{ignore: strings.Split(*ignore, ","), bodyInput: *input, anyVia: *anyVia, orderRandom: map[string]bool{}}
+	opts := compareOpts{ignore: strings.Split(*ignore, ","), bodyInput: *input, anyVia: *anyVia, orderRandom: map[string]bool{}, socksHTTPProxy: *socksHTTP}
 	if *only != "" {
 		opts.only = strings.Split(*only, ",")
 	}

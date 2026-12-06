@@ -359,3 +359,24 @@ func TestZstdInfo(t *testing.T) {
 		t.Errorf("%s", b)
 	}
 }
+
+// -socks-http-proxy: a golden CONNECT against a candidate SOCKS5 on the SOCKS
+// listener compares only the target; anything else still differs.
+func TestCompareSocksHTTPProxy(t *testing.T) {
+	conn := func(kind, target string) *Conn {
+		return &Conn{Via: "socks5", Proxy: &ProxyHS{Kind: kind, Target: target},
+			Exchanges: []*Exchange{{Method: "GET", Path: "/backend-api/wham/accounts/check"}}}
+	}
+	g := &Capture{Connections: []*Conn{conn("connect", "chatgpt.com:443")}}
+	c := &Capture{Connections: []*Conn{conn("socks5", "chatgpt.com:443")}}
+	if n := len(Compare(g, c, compareOpts{})); n == 0 {
+		t.Fatal("without the option the handshakes differ")
+	}
+	if d := Compare(g, c, compareOpts{socksHTTPProxy: true}); len(d) != 0 {
+		t.Fatalf("with the option: %v", d)
+	}
+	c.Connections[0].Proxy.Target = "example.com:443"
+	if d := Compare(g, c, compareOpts{socksHTTPProxy: true}); len(d) != 1 {
+		t.Fatalf("a different target must differ: %v", d)
+	}
+}

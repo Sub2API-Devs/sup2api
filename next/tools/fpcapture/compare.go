@@ -27,6 +27,13 @@ type compareOpts struct {
 	only []string
 	// orderRandom are JA4s whose extension order is random per connection.
 	orderRandom map[string]bool
+	// socksHTTPProxy: on a connection through the SOCKS listener, a golden
+	// HTTP CONNECT against a candidate SOCKS5 handshake is not a difference,
+	// only the target is compared. The official HTTP client (reqwest
+	// without its socks feature) speaks CONNECT to a socks5h:// proxy; the
+	// helper speaks SOCKS5. Only the proxy sees this hop, the upstream sees
+	// the same connection either way (design codex-ws-design.md §4).
+	socksHTTPProxy bool
 }
 
 type differ struct {
@@ -133,7 +140,12 @@ func Compare(golden, candidate *Capture, opts compareOpts) []Diff {
 
 func (d *differ) conn(path string, g, c *Conn) {
 	d.eq(path+".plain", g.Plain, c.Plain)
-	d.proxy(path+".proxy", g.Proxy, c.Proxy)
+	if d.opts.socksHTTPProxy && g.Via == "socks5" && c.Via == "socks5" && g.Proxy != nil && c.Proxy != nil &&
+		g.Proxy.Kind == "connect" && c.Proxy.Kind == "socks5" {
+		d.eq(path+".proxy.target", g.Proxy.Target, c.Proxy.Target)
+	} else {
+		d.proxy(path+".proxy", g.Proxy, c.Proxy)
+	}
 	switch {
 	case g.TLS == nil || c.TLS == nil:
 		d.eq(path+".tls", g.TLS != nil, c.TLS != nil)

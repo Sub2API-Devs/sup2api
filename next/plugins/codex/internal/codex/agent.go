@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
@@ -37,10 +38,32 @@ func (a agent) setHeaders(h map[string]string) map[string]string {
 // an authorization, the form's values).
 func (p *Plugin) agent(c credentials) agent {
 	s := p.settings.Load()
+	ua := cmp.Or(explicitUserAgent(c.UserAgent), explicitUserAgent(s.UserAgent), UserAgent)
 	return agent{
-		UserAgent:  cmp.Or(c.UserAgent, s.UserAgent, UserAgent),
-		Originator: cmp.Or(c.Originator, s.Originator, Originator),
+		UserAgent:  ua,
+		Originator: cmp.Or(explicitOriginator(c.Originator, ua), explicitOriginator(s.Originator, ua), Originator),
 	}
+}
+
+// explicitUserAgent and explicitOriginator read a stored value; one equal to
+// the plugin's former default (before it emulated the official TUI: the
+// codex_cli_rs User-Agent this host generated, originator codex_cli_rs)
+// counts as unset and follows the current default. The originator stays
+// codex_cli_rs when the User-Agent in use still names it (an operator's
+// codex_cli_rs preset), so the two never disagree. Read time only: the stored
+// value is left as it is (CONTRACTS §36.4).
+func explicitUserAgent(v string) string {
+	if isLegacyDefaultUserAgent(v) {
+		return ""
+	}
+	return v
+}
+
+func explicitOriginator(v, userAgent string) string {
+	if strings.TrimSpace(v) == LegacyOriginator && !strings.HasPrefix(userAgent, LegacyOriginator+"/") {
+		return ""
+	}
+	return v
 }
 
 const (

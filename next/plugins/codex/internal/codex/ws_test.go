@@ -48,6 +48,10 @@ const codexCLITurn = `{"type":"response.create","model":"gpt-6-sol","stream":tru
 	`"ws_request_header_traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",` +
 	`"x-codex-ws-stream-request-start-ms":"1700000000000","unknown_key":"x"}}`
 
+// codexCLIUserTurn is codexCLITurn as a user turn (codexCLITurn carries
+// generate:false, which only the session's prewarm sends).
+var codexCLIUserTurn = strings.Replace(codexCLITurn, `"generate":false,`, "", 1)
+
 // wsInbound are the handshake headers of the official Codex CLI the core
 // passes to the plugin (manifest passHeaders).
 var wsInbound = map[string]string{
@@ -57,7 +61,7 @@ var wsInbound = map[string]string{
 	"x-codex-window-id":    "019bfe9b-0000-7000-8000-000000000001:0",
 	"x-codex-routing-hint": "model=client-model",
 	"x-codex-turn-state":   "ts-handshake",
-	"user-agent":           "codex_cli_rs/0.173.0 (client)",
+	"user-agent":           "codex_cli_rs/0.174.0 (client)",
 }
 
 func wsRequest(body string) *pluginv1.ExecuteRequest {
@@ -89,7 +93,6 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 		"x-codex-exclude":               OfficialExclude,
 		"x-codex-exclude-stream-fields": OfficialExcludeStreamFields,
 		"x-codex-routing-hint":          "model=gpt-6-sol",
-		"x-codex-installation-id":       cm.Get("x-codex-installation-id").Str,
 		"thread-id":                     cm.Get("thread_id").Str,
 		"x-client-request-id":           cm.Get("thread_id").Str,
 		"session-id":                    cm.Get("session_id").Str,
@@ -101,7 +104,7 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 			t.Errorf("handshake %s = %q, want %q", k, hd[k], v)
 		}
 	}
-	if hd["x-codex-installation-id"] == "client-install" || hd["thread-id"] == wsInbound["thread-id"] {
+	if hd["thread-id"] == wsInbound["thread-id"] {
 		t.Errorf("client identities leaked into the handshake: %v", hd)
 	}
 	if !strings.Contains(hd["x-codex-turn-metadata"], `"turn_id"`) {
@@ -169,7 +172,7 @@ func TestWebSocketMessageShape(t *testing.T) {
 // helper re-serializes it with a Rust HashMap).
 func TestWebSocketClientMetadata(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	body := strings.Replace(codexCLITurn, `"reasoning":{"effort":"medium","summary":"auto"}`, `"reasoning":{"effort":"medium","summary":"auto","context":"all_turns"}`, 1)
+	body := strings.Replace(codexCLIUserTurn, `"reasoning":{"effort":"medium","summary":"auto"}`, `"reasoning":{"effort":"medium","summary":"auto","context":"all_turns"}`, 1)
 	r := relayed(t, h, wsRequest(body))
 	cm := gjson.GetBytes(r.GetBody(), "client_metadata")
 	for _, k := range []string{"x-codex-installation-id", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata", "guardian_credits_requested"} {
@@ -248,8 +251,8 @@ func TestWebSocketExplicitResponsesLite(t *testing.T) {
 // so a session falling back from WebSocket to HTTP stays coherent upstream.
 func TestWebSocketSaltingMatchesHTTP(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	ws := relayed(t, h, wsRequest(codexCLITurn))
-	httpIn := execRequest(TypeDevice, ProtocolResponses, codexCLITurn)
+	ws := relayed(t, h, wsRequest(codexCLIUserTurn))
+	httpIn := execRequest(TypeDevice, ProtocolResponses, codexCLIUserTurn)
 	httpIn.InboundHeaders = maps.Clone(wsInbound)
 	hr := relayed(t, h, httpIn)
 	wb, hb := gjson.ParseBytes(ws.GetBody()), gjson.ParseBytes(hr.GetBody())
@@ -276,29 +279,19 @@ func TestWebSocketSaltingMatchesHTTP(t *testing.T) {
 	}
 }
 
-// x-codex-installation-id is a header only towards an official OpenAI
-// destination, like the CLI (add_responses_installation_id).
-func TestInstallationIDHeaderDestination(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"https://chatgpt.com/backend-api/codex/responses":      true,
-		"https://chatgpt.com:443/backend-api/codex/responses":  true,
-		"https://ab.chatgpt.com/backend-api/codex/responses":   true,
-		"https://chat.openai.com/backend-api/codex/responses":  true,
-		"http://chatgpt.com/backend-api/codex/responses":       false,
-		"https://chatgpt.com:8443/backend-api/codex/responses": false,
-		"https://u:p@chatgpt.com/backend-api/codex/responses":  false,
-		"https://evilchatgpt.com/backend-api/codex/responses":  false,
-		"http://127.0.0.1:1234/backend-api/codex/responses":    false,
-	} {
-		if got := isOfficialOpenAIURL(raw); got != want {
-			t.Errorf("isOfficialOpenAIURL(%s) = %v, want %v", raw, got, want)
-		}
-	}
-	h := startExecuting(t, testEndpoints("http://127.0.0.1:9"))
+// Codex 0.174.0 sends the installation id in client_metadata only, never
+// as a header (the x-codex-installation-id header came after it): neither
+// HTTP nor the WebSocket handshake carries one.
+func TestNoInstallationIDHeader(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
 	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
 		in := execRequest(TypeDevice, protocol, `{"model":"gpt-6-sol","input":"hi"}`)
-		if v, ok := relayed(t, h, in).GetHeaders()[installationIDHeader]; ok {
-			t.Errorf("%s to a test server: x-codex-installation-id = %q", protocol, v)
+		r := relayed(t, h, in)
+		if v, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
+			t.Errorf("%s: x-codex-installation-id header = %q", protocol, v)
+		}
+		if gjson.GetBytes(r.GetBody(), "client_metadata."+gjson.Escape("x-codex-installation-id")).Str == "" {
+			t.Errorf("%s: client_metadata lacks the installation id: %s", protocol, r.GetBody())
 		}
 	}
 }
@@ -339,5 +332,53 @@ func TestNativeWebSocketSetting(t *testing.T) {
 	p.helperWS = func() bool { return false }
 	if err := p.Configure(ctx, pluginsdk.Config{JSON: json.RawMessage(`{"native_websocket":true}`)}); err != nil || p.UpstreamWebSocket() {
 		t.Errorf("helper without WebSocket: ws = %v (%v)", p.UpstreamWebSocket(), err)
+	}
+}
+
+// The prewarm (generate:false) carries the session's metadata from before
+// any turn, as the official TUI sends it (golden-0.174.0/codex-tui/ws-direct):
+// request_kind prewarm, an empty turn_id, no root turn, trigger, start time
+// or workspace kind; the user turn after it has them all.
+func TestWebSocketPrewarmMetadata(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	pre := gjson.ParseBytes(relayed(t, h, wsRequest(codexCLITurn)).GetBody())
+	cm := pre.Get("client_metadata")
+	if !cm.Get("turn_id").Exists() || cm.Get("turn_id").Str != "" || cm.Get("root_turn_id").Exists() {
+		t.Errorf("prewarm client_metadata: %s", cm.Raw)
+	}
+	tm := gjson.Parse(cm.Get(gjson.Escape("x-codex-turn-metadata")).Str)
+	if tm.Get("request_kind").Str != "prewarm" || tm.Get("turn_id").Str != "" || !tm.Get("turn_id").Exists() {
+		t.Errorf("prewarm turn metadata: %s", tm.Raw)
+	}
+	want := []string{"installation_id", "session_id", "thread_id", "agent_name", "turn_id", "window_id", "window_number",
+		"context_window_id", "request_kind", "history_initialization", "thread_source", "sandbox", "sandbox_mode",
+		"auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "analytics_enabled", "model", "reasoning_effort"}
+	if got := topLevelKeys(t, []byte(tm.Raw)); !slices.Equal(got, want) {
+		t.Errorf("prewarm turn metadata keys = %v, want %v", got, want)
+	}
+
+	turn := gjson.ParseBytes(relayed(t, h, wsRequest(codexCLIUserTurn)).GetBody())
+	tm = gjson.Parse(turn.Get("client_metadata." + gjson.Escape("x-codex-turn-metadata")).Str)
+	want = []string{"installation_id", "session_id", "thread_id", "agent_name", "turn_id", "window_id", "window_number",
+		"context_window_id", "request_kind", "history_initialization", "root_turn_id", "thread_source", "turn_trigger",
+		"sandbox", "sandbox_mode", "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled",
+		"turn_started_at_unix_ms", "analytics_enabled", "model", "reasoning_effort", "workspace_kind"}
+	if got := topLevelKeys(t, []byte(tm.Raw)); !slices.Equal(got, want) {
+		t.Errorf("turn metadata keys = %v, want %v", got, want)
+	}
+	if tm.Get("workspace_kind").Str != "projectless" || tm.Get("turn_trigger").Str != "user" || tm.Get("request_kind").Str != "turn" {
+		t.Errorf("turn metadata: %s", tm.Raw)
+	}
+	if !turn.Get("client_metadata.root_turn_id").Exists() {
+		t.Errorf("turn client_metadata lacks root_turn_id")
+	}
+
+	// A helper thread (the TUI's title generation) keeps no trigger and no
+	// workspace kind.
+	title := strings.Replace(codexCLIUserTurn, `"unknown_key":"x"`,
+		`"x-codex-turn-metadata":"{\"thread_source\":\"thread_title\",\"request_kind\":\"turn\"}"`, 1)
+	tm = gjson.Parse(gjson.GetBytes(relayed(t, h, wsRequest(title)).GetBody(), "client_metadata."+gjson.Escape("x-codex-turn-metadata")).Str)
+	if tm.Get("thread_source").Str != "thread_title" || tm.Get("turn_trigger").Exists() || tm.Get("workspace_kind").Exists() {
+		t.Errorf("title turn metadata: %s", tm.Raw)
 	}
 }

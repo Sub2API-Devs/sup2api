@@ -1,4 +1,4 @@
-//! Upstream Responses WebSocket dialer aligned with codex-rs 4a7cc49
+//! Upstream Responses WebSocket dialer aligned with codex-rs rust-v0.174.0
 //! (`websocket-client/src/lib.rs`, `websocket-client/src/dialer.rs`,
 //! `codex-api/src/endpoint/responses_websocket.rs` `connect_websocket`).
 //!
@@ -155,7 +155,6 @@ pub(crate) const WS_HEADER_ORDER: &[&str] = &[
     "openai-beta",
     "x-responsesapi-include-timing-metrics",
     "x-codex-guardian",
-    "x-codex-installation-id",
     "traceparent",
     "tracestate",
     // 3
@@ -719,13 +718,12 @@ mod tests {
     /// core hands them over in arbitrary order).
     fn typical_headers(with_cookie: bool) -> Vec<(String, String)> {
         let mut h: Vec<(&str, &str)> = vec![
-            ("x-codex-installation-id", "inst-1"),
             ("openai-beta", "responses_websockets=2026-02-06"),
             ("authorization", "Bearer tok"),
             ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
             (
                 "user-agent",
-                "codex_cli_rs/0.173.0 (Linux 6.1; x86_64) xterm",
+                "codex_cli_rs/0.174.0 (Linux 6.1; x86_64) xterm",
             ),
             ("x-codex-routing-hint", "model=gpt-6"),
             ("thread-id", "th"),
@@ -734,7 +732,7 @@ mod tests {
             ("session-id", "se"),
             ("originator", "codex_cli_rs"),
             ("x-codex-beta-features", "remote_compaction_v2"),
-            ("version", "0.173.0"),
+            ("version", "0.174.0"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
             (
@@ -871,7 +869,6 @@ mod tests {
                 "x-codex-turn-metadata",
                 "x-codex-routing-hint",
                 "openai-beta",
-                "x-codex-installation-id",
                 "sec-websocket-extensions",
             ]
         );
@@ -900,7 +897,7 @@ mod tests {
                 "authorization",
                 "user-agent",
                 "originator",
-                "x-codex-installation-id",
+                "openai-beta",
                 "version",
             ]
         );
@@ -938,7 +935,6 @@ mod tests {
                 "x-codex-turn-metadata",
                 "x-codex-routing-hint",
                 "openai-beta",
-                "x-codex-installation-id",
                 "x-unknown-a",
                 "x-unknown-b",
                 "originator",
@@ -1188,7 +1184,7 @@ mod tests {
     }
 
     /// The crates whose versions shape bytes on the wire stay on the versions of
-    /// codex-rs 4a7cc49's Cargo.lock (design §2, R1). Move them together with
+    /// codex-rs rust-v0.174.0's Cargo.lock (design §2, R1). Move them together with
     /// the official baseline.
     #[test]
     fn fingerprint_dependencies_match_the_official_lockfile() {
@@ -1203,7 +1199,7 @@ mod tests {
             ("zlib-rs", "0.5.5", None),
             ("zstd", "0.13.3", None),
             ("zstd-safe", "7.2.4", None),
-            ("zstd-sys", "2.2.0+zstd.1.6.0", None),
+            ("zstd-sys", "2.1.2+zstd.1.5.7", None),
             ("reqwest", "0.12.28", None),
             ("hyper", "1.11.1", None),
             (

@@ -75,10 +75,19 @@ pub(crate) fn request_frames(text: Utf8Bytes) -> impl Iterator<Item = Message> {
 
 /// Per user turn turn-state, as `ModelClientSession::turn_state` (a
 /// `OnceLock` per turn): the first value of a turn wins, a new turn clears it.
+///
+/// The 101's `x-codex-turn-state` only counts when a turn opened the
+/// connection: the official client opens it for the session prewarm
+/// (`generate:false`) without keeping that value, so the prewarm carries no
+/// turn state and the first turn carries the one of the prewarm's
+/// `response.metadata` (golden-0.174.0/codex-tui/ws-direct). A prewarm
+/// belongs to no turn: it neither sets nor clears the turn key.
 #[derive(Debug, Default)]
 pub(crate) struct TurnTracker {
     key: Option<String>,
     state: Option<String>,
+    handshake: Option<String>,
+    started: bool,
     requests: usize,
 }
 
@@ -86,7 +95,9 @@ impl TurnTracker {
     pub(crate) fn with_handshake(state: Option<String>) -> Self {
         Self {
             key: None,
-            state,
+            state: None,
+            handshake: state,
+            started: false,
             requests: 0,
         }
     }
@@ -96,10 +107,25 @@ impl TurnTracker {
     /// `key` is the request's turn (turn id or last user message anchor). With
     /// no key the turn cannot be told (design §3.2): an incremental request
     /// (`continuation`: a `previous_response_id` of this connection) stays in
-    /// its turn, the connection's first request keeps the 101 turn state, and
-    /// any other request starts clean rather than carry a state into what may
-    /// be a later user turn.
-    pub(crate) fn on_request(&mut self, key: Option<String>, continuation: bool) -> Option<String> {
+    /// its turn, the connection's first request keeps the turn state, and any
+    /// other request starts clean rather than carry a state into what may be a
+    /// later user turn. A `prewarm` is no request of a turn here.
+    pub(crate) fn on_request(
+        &mut self,
+        key: Option<String>,
+        continuation: bool,
+        prewarm: bool,
+    ) -> Option<String> {
+        if !self.started {
+            self.started = true;
+            let handshake = self.handshake.take();
+            if !prewarm {
+                self.state = handshake;
+            }
+        }
+        if prewarm {
+            return self.state.clone();
+        }
         let first = self.requests == 0;
         self.requests += 1;
         match key {
@@ -261,6 +287,7 @@ impl ConnState {
         }
 
         let turn_key = turn_key(&original, text.as_bytes());
+        let prewarm = original.get("generate") == Some(&Value::Bool(false));
 
         let mut body = original;
         if self.pool_active() {
@@ -277,7 +304,7 @@ impl ConnState {
             }
         }
 
-        let turn_state = self.turn.on_request(turn_key, continuation);
+        let turn_state = self.turn.on_request(turn_key, continuation, prewarm);
         let metadata = rebuild_client_metadata(
             body.get("client_metadata"),
             turn_state.as_deref(),
@@ -783,41 +810,61 @@ mod tests {
     fn turn_tracker_carries_within_a_turn_and_clears_on_a_new_one() {
         let mut t = TurnTracker::with_handshake(Some("hs".into()));
         assert_eq!(
-            t.on_request(Some("turn:a".into()), false).as_deref(),
+            t.on_request(Some("turn:a".into()), false, false).as_deref(),
             Some("hs")
         );
         t.capture("later-ignored");
         assert_eq!(
-            t.on_request(Some("turn:a".into()), false).as_deref(),
+            t.on_request(Some("turn:a".into()), false, false).as_deref(),
             Some("hs")
         );
         // No key, but an incremental request of this connection: same turn.
-        assert_eq!(t.on_request(None, true).as_deref(), Some("hs"));
-        assert_eq!(t.on_request(Some("turn:b".into()), false), None);
+        assert_eq!(t.on_request(None, true, false).as_deref(), Some("hs"));
+        assert_eq!(t.on_request(Some("turn:b".into()), false, false), None);
         t.capture("  ts-b  ");
         t.capture("ts-b2");
         assert_eq!(
-            t.on_request(Some("turn:b".into()), false).as_deref(),
+            t.on_request(Some("turn:b".into()), false, false).as_deref(),
             Some("ts-b")
         );
-        assert_eq!(t.on_request(Some("turn:c".into()), false), None);
+        assert_eq!(t.on_request(Some("turn:c".into()), false, false), None);
+    }
+
+    // golden-0.174.0/codex-tui/ws-direct: the prewarm opens the connection,
+    // carries no turn state (the 101's is dropped) and the first turn carries
+    // the prewarm's response.metadata value even though its turn key is new.
+    #[test]
+    fn turn_tracker_prewarm_drops_the_handshake_state_and_hands_over_its_own() {
+        let mut t = TurnTracker::with_handshake(Some("ts_conn".into()));
+        assert_eq!(t.on_request(None, false, true), None);
+        t.capture("ts_prewarm");
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false, false).as_deref(),
+            Some("ts_prewarm")
+        );
+        t.capture("ts_turn_a");
+        assert_eq!(
+            t.on_request(Some("turn:a".into()), false, false).as_deref(),
+            Some("ts_prewarm")
+        );
+        assert_eq!(t.on_request(Some("turn:b".into()), false, false), None);
     }
 
     #[test]
     fn turn_tracker_without_a_key_does_not_carry_into_a_later_turn() {
         // The connection's first request keeps the 101 turn state.
         let mut t = TurnTracker::with_handshake(Some("hs".into()));
-        assert_eq!(t.on_request(None, false).as_deref(), Some("hs"));
+        assert_eq!(t.on_request(None, false, false).as_deref(), Some("hs"));
         // A later keyless, non-incremental request may be a new user turn.
         t.capture("x");
-        assert_eq!(t.on_request(None, false), None);
+        assert_eq!(t.on_request(None, false, false), None);
         t.capture("ts-2");
-        assert_eq!(t.on_request(None, true).as_deref(), Some("ts-2"));
-        assert_eq!(t.on_request(None, false), None);
+        assert_eq!(t.on_request(None, true, false).as_deref(), Some("ts-2"));
+        assert_eq!(t.on_request(None, false, false), None);
         // After a keyless reset a keyed turn starts fresh too.
         t.capture("ts-3");
         assert_eq!(
-            t.on_request(Some("turn:z".into()), false).as_deref(),
+            t.on_request(Some("turn:z".into()), false, false).as_deref(),
             Some("ts-3")
         );
     }
