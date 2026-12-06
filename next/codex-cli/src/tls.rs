@@ -36,6 +36,8 @@ static CUSTOM_CA_CACHE: OnceLock<CustomCaBundle> = OnceLock::new();
 #[derive(Clone, Default)]
 pub struct CustomCaBundle {
     pub certs: Arc<Vec<reqwest::Certificate>>,
+    /// The same certificates in DER form for the rustls WebSocket root store.
+    pub ders: Arc<Vec<CertificateDer<'static>>>,
     pub hash: u64,
 }
 
@@ -43,6 +45,7 @@ impl CustomCaBundle {
     pub fn empty() -> Self {
         Self {
             certs: Arc::new(Vec::new()),
+            ders: Arc::new(Vec::new()),
             hash: 0,
         }
     }
@@ -54,6 +57,7 @@ impl CustomCaBundle {
 
 struct CaBundleBuilder {
     certs: Vec<reqwest::Certificate>,
+    ders: Vec<CertificateDer<'static>>,
     hasher: DigestContext,
 }
 
@@ -61,6 +65,7 @@ impl CaBundleBuilder {
     fn new() -> Self {
         Self {
             certs: Vec::new(),
+            ders: Vec::new(),
             hasher: DigestContext::new(&SHA256),
         }
     }
@@ -115,6 +120,7 @@ impl CaBundleBuilder {
                     self.hasher.update(&(der.len() as u32).to_le_bytes());
                     self.hasher.update(&der);
                     self.certs.push(cert);
+                    self.ders.push(CertificateDer::from(der));
                 }
                 Err(err) => {
                     eprintln!(
@@ -192,14 +198,20 @@ impl CaBundleBuilder {
         let hash = u64::from_le_bytes(digest.as_ref()[..8].try_into().unwrap());
         CustomCaBundle {
             certs: Arc::new(self.certs),
+            ders: Arc::new(self.ders),
             hash,
         }
     }
 }
 
+/// Installs the process-wide rustls provider exactly like codex-rs
+/// `utils/rustls-provider`: aws-lc-rs. Every rustls connection of this process
+/// (the Responses WebSocket and the custom-CA HTTP client, which reqwest builds
+/// from the default provider) then offers the official cipher suites and key
+/// exchange groups.
 pub fn ensure_rustls_crypto_provider() {
     PROVIDER_INIT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
