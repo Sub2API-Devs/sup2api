@@ -57,7 +57,7 @@ function onOriginatorUpdate(raw: unknown) {
         </div>
       </SSettingRow>
       <SSettingRow prop="user_agent" :label="t('settings.userAgent')" :description="t('settings.userAgentHint')">
-        <SInput ref="settingsUaInput" v-bind="settings.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="codex_cli_rs/0.174.0" data-testid="codex-settings-user-agent" />
+        <SInput ref="settingsUaInput" v-bind="settings.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="codex-tui/0.174.0" data-testid="codex-settings-user-agent" />
       </SSettingRow>
       <SSettingRow prop="originator" :label="t('settings.originator')" :description="t('settings.originatorHint')">
         <SInput
@@ -65,7 +65,7 @@ function onOriginatorUpdate(raw: unknown) {
           mono
           autocomplete="off"
           spellcheck="false"
-          placeholder="codex_cli_rs"
+          placeholder="codex-tui"
           data-testid="codex-settings-originator"
           @update:model-value="onOriginatorUpdate"
         />
