@@ -505,6 +505,12 @@ func (rt *RoundTripper) send(req *http.Request, build func(ctx context.Context) 
 		if req.Context().Err() != nil {
 			return nil, nil, context.Cause(req.Context())
 		}
+		if isLocalDialError(err) {
+			// The helper's own socket refused (a unix helper still
+			// respawning once the retries ran out): nothing reached the
+			// upstream (CONTRACTS §157.9).
+			return nil, nil, fmt.Errorf("%w: %w", core.ErrUpstreamTransportLocal, err)
+		}
 		return nil, nil, err
 	}
 	return resp, cancel, nil

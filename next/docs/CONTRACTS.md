@@ -10789,11 +10789,15 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 ### 157.5 原生 WebSocket 的运行时判断
 
 - `core.ServesNatively(b, ep)` 对 WebSocket 端点的判断从“清单有 `platform.websocket.v1`”改为“有这个能力**并且**此刻能拨出上游 WebSocket”：`b.Client` 实现了 `core.UpstreamWebSocketer` 时问它的 `UpstreamWebSocket()`。`grpcruntime` 的平台适配器实现它：插件没有、也不要求传输桥时为真（核心直连拨号，openai、sub2api、newapi 等照旧）；有或要求传输桥时，只有当前生效的端点带 `websocket` 位才为真。
-- 判断为否时，这个账号类型对 WS 端点“如同没有声明”，按 §154.3 经 HTTP 桥服务（只有勾选了转换的账号）。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由、`GET /account-types` 的 `via`、账号列表的“转”标记都按同一判断随时变化。
+- 判断为否时，这个账号类型的 WS 端点按 §154.3 经 HTTP 桥服务。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由和 `GET /account-types` 端点的 `via` 按同一判断随时变化。
+- **“声明”是静态的**：类型是否声明这个协议只看清单（`core.DeclaresProtocol`，加上插件有 `platform.websocket.v1`，`core.BuildsNatively`），与此刻能否拨号无关。所以 `core.CrossProtocol` 对它为否：
+  - 保存账号时 `protocols` 照常可以含 WS（不报 `cross_platform`），`extra_protocols` 里新加它照旧报 `native`；
+  - 调度按账号的 `protocols` 判断（为 `null` 或列了它就放行，没列就是 `SchedProtocolClosed`），不要求勾选转换，不会报 `SchedConversionNotEnabled`。
+  - 结果：开关关掉、插件或辅助进程重启期间，原本原生开放 WS 的账号自动回落到 HTTP 桥，新会话不会因为没有账号而失败。插件清单本身不声明 `platform.websocket.v1` 的类型仍按转换处理（要勾选）。
 - **开关切换时的在途会话**：判断只影响之后的选路，从下一个新会话起生效。
   - 已经开始的会话不受影响：选路在首轮决定一次（§154.3）；原生会话已经打开的上游连接（本机连接早已 101）照常用到它结束，关掉开关不会断开它。HTTP 桥会话也照旧走 HTTP。
   - 例外：原生会话的上游连接结束后（60 分钟上限、401、上游断开），下一轮开始前先看会话所用的账号类型此刻是否还 `ServesNatively`。不再是（开关已关、辅助进程重启中）时，核心不重新连接、也不让这一轮失败，而是以 `1012`（Service Restart，`wsCloseRestart`）关闭客户端连接；客户端重连后的新会话按新判断选路（例如走 HTTP 桥）。会话不会中途改走 HTTP 桥，也不会因为找不到能拨号的账号而冷却任何账号。
-  - 兜底：判断和拨号之间开关恰好被关掉时，传输桥拒绝升级的错误（`does not serve websocket upgrades`）包着 `core.ErrUpstreamTransportLocal`，按 157.9 换号、不冷却。
+  - 兜底：判断和拨号之间开关恰好被关掉时，传输桥拒绝升级的错误（`does not serve websocket upgrades`）包着 `core.ErrUpstreamTransportLocal`，按 157.9 换号、不冷却。这一轮没有账号能拨号时失败（503）；会话还没打开过上游连接（首轮握手都没成功），所以下一轮重新选路（`wsSession.begin`：原生模式但 `s.rt` 为空时重新 `decideMode`），按新判断走 HTTP 桥，不会一直卡在原生模式。
 
 ### 157.6 轮中控制消息 `controlMessages`
 
@@ -10823,19 +10827,19 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 | M3 | `protocols` 为 `null`，extra 不含 WS | 原生开放 | 不变 |
 | M4 | `protocols` 显式、不含 WS，extra 不含 WS | 关闭 | 不变 |
 
-- 效果：不写迁移；规则一的改动随管理员保存账号写入，审计记下改了的字段。插件回退到不声明这个协议的版本，或 157.5 判断为否时，没保存过的 M1、M2 账号原样回到经转换服务；M2 保存过之后 WS 在 `protocols` 里，回退后不再经转换开放（要经转换，就在“额外开放协议”里重新勾选）。
+- 效果：不写迁移；规则一的改动随管理员保存账号写入，审计记下改了的字段。插件回退到不声明这个协议的版本时，没保存过的 M1、M2 账号原样回到经转换服务；M2 保存过之后 WS 在 `protocols` 里，回退后不再经转换开放（要经转换，就在“额外开放协议”里重新勾选）。157.5 判断为否（开关关掉、重启中）不算回退：声明是静态的，M1–M3 照旧开放 WS，经 HTTP 桥服务。
 
 ### 157.9 传输桥的本机拒绝：换号、不冷却
 
 - 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。
-- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。
+- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
 - codex 插件的 `ClassifyError` 另外认得传输错误里的 `local capacity: `（没有这项处理的核心会把它交给插件）：`ACTION_FAILOVER`、不设账号效果、`local_failure`。它还把 WebSocket 会话错误 `previous_response_not_found`、`websocket_connection_limit_reached`、`websocket_message_too_large` 标成 `local_failure`：不命中管理员的状态码停用规则（§42.1），也不计入健康统计。
 
 ### 157.10 codex 辅助进程的账号检查 `wham/accounts/check`（2026-12-06，讨论串 #27；只涉及 codex 插件与 `sub2api-codex-cli`，核心不变）
 
 - 官方 Codex（rust-v0.174.0）的后台 app server 启动后、第一次请求模型之前，会发一次 `GET /backend-api/wham/accounts/check`（`backend-client` 的 `get_accounts_check`），HTTP 和 WebSocket 两种传输都会发。这时还没有客户端初始化 app server，所以 User-Agent 是进程默认的 `codex_cli_rs/{版本} ({系统}; {架构}) {终端}`，不带客户端后缀，也不带 `originator` 头（golden-0.174.0/codex-tui/ws-direct）。
 - **开启方式**：插件在 responses 请求（HTTP POST 与 WebSocket 握手）上带只给辅助进程看的头 `x-sub2api-codex-wham-ua`，值就是这条检查要用的 User-Agent。辅助进程读到后把它删掉，不发上游；没有这个头就不发检查。和 `x-sub2api-codex-pool-*` 一样，这个头在核心看来是普通的插件头（§157.4）。
-- **时机**：在新建上游 WebSocket 之前，或发出 `/backend-api/codex/responses` POST 之前。按“账号＋出口”记录（键同 Cookie 作用域：账号身份加代理指纹），到期才发；发完后下一次到期时间取 30–60 分钟之间的随机值。同一时刻多条连接只有一条去发。
-- **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
+- **时机**：在新建上游 WebSocket 之前，或发出 `/backend-api/codex/responses` POST 之前。按“账号＋出口”记录（键同 Cookie 作用域：账号身份加代理指纹），到期才发；发完后下一次到期时间取 30–60 分钟之间的随机值。同一时刻多条连接只有一条去发；同一账号和出口的其他请求在它发出期间到达时，等它完成（同样最多 5 秒）再放行，所以检查总是先于模型请求到达上游，和官方顺序一致。记录最多 4096 条，超过时先丢已过期的，再按最近最少使用淘汰。
+- **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同；原请求是账号测试这类一次性请求（`ephemeral`）时，检查也是一次性的，回应里的 Cookie 不写进账号的 Cookie 存储。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
 - **结果**：最多等 5 秒（官方 `exec_bootstrap_get` 的上限），之后照常建连或发请求。回应内容不用；失败或超时不影响原请求，也不改账号状态。
 - **代理**：账号配的是 `socks5(h)://` 代理时，辅助进程的 HTTP（包括这条检查）走真正的 SOCKS5；官方 HTTP 客户端没开 socks 特性，会对 socks 端口发 HTTP CONNECT。两种走法到上游是同一条 TLS 连接，上游看不到差别。这是已知差异（用户决定，讨论串 #27），比对时用 `fpcapture compare -socks-http-proxy` 忽略。

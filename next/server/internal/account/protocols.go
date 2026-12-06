@@ -235,7 +235,7 @@ func (b protocolBinding) servesNothing(served []typeProtocol) bool {
 	}
 	for _, r := range b.rules {
 		for _, p := range r.Protocols {
-			if tp := findProtocol(served, p); tp != nil && tp.via != viaNative {
+			if tp := findProtocol(served, p); tp != nil && tp.cross {
 				return false
 			}
 		}
@@ -257,7 +257,10 @@ func bindableProtocol(ctx context.Context, field, protocol string, served []type
 	case tp == nil:
 		return &core.FieldError{Field: field, Code: "unsupported", Message: t(ctx,
 			"the account type does not serve this protocol", "该账号类型不能服务此协议")}
-	case declaredOnly && tp.via != viaNative:
+	case declaredOnly && tp.cross:
+		// Declared is static (core.CrossProtocol): a WebSocket protocol the
+		// type declares stays bindable while its plugin cannot dial it and
+		// the gateway serves it through the HTTP bridge (CONTRACTS §157.5).
 		return &core.FieldError{Field: field, Code: "cross_platform", Message: t(ctx,
 			"a protocol the account type does not declare is opened in extra_protocols, or per model in model_protocols",
 			"账号类型没有声明的协议要在“额外开放协议”里勾选，或在“模型的协议限定”里按模型开启")}
@@ -297,8 +300,8 @@ func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol)
 	return normalizeBindable(ctx, "protocols", in, served, true)
 }
 
-// declares reports a protocol the type declares and serves as it is (not
-// through a conversion).
+// declares reports a protocol the type declares (core.CrossProtocol: by the
+// manifests, whether the type serves it as it is at this moment or not).
 func (ts typeServing) declares(protocol string) bool {
 	tp := findProtocol(ts.protocols, protocol)
 	return tp != nil && !tp.cross

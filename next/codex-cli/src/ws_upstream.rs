@@ -1194,6 +1194,7 @@ mod tests {
             ("aws-lc-rs", "1.18.1", None),
             ("aws-lc-sys", "0.45.0", None),
             ("tokio-rustls", "0.26.4", None),
+            ("rustls-webpki", "0.103.16", None),
             ("http", "1.4.0", None),
             ("flate2", "1.1.8", None),
             ("zlib-rs", "0.5.5", None),
