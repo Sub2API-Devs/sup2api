@@ -452,8 +452,46 @@ pub(crate) async fn handle_request(
 async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Response<BoxBody> {
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
-        Err((status, msg)) => error_response(status, &msg),
+        Err((status, msg)) => {
+            if status == StatusCode::BAD_GATEWAY {
+                log_upstream_error("http", &msg);
+            }
+            error_response(status, &msg)
+        }
     }
+}
+
+/// One stderr line per failed upstream call (it lands in the plugin's log),
+/// so a transport failure is visible beyond the bridge error header. The
+/// message never carries the token or headers; URL user info (a proxy's
+/// credentials) is removed all the same.
+fn log_upstream_error(transport: &str, msg: &str) {
+    eprintln!(
+        "sub2api-codex-cli: {transport} upstream error: {}",
+        sanitize_bridge_error_ascii(&redact_url_userinfo(msg))
+    );
+}
+
+/// `msg` with the user info of every `scheme://user:pass@` in it replaced.
+pub(crate) fn redact_url_userinfo(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .unwrap_or(tail.len());
+        match tail[..authority_end].rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `GET /ws`: dials the upstream Responses WebSocket with the official
@@ -536,7 +574,10 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     .await
     {
         Ok(o) => o,
-        Err(e) => return error_response(StatusCode::BAD_GATEWAY, &e),
+        Err(e) => {
+            log_upstream_error("websocket", &e);
+            return error_response(StatusCode::BAD_GATEWAY, &e);
+        }
     };
     match outcome {
         ws_upstream::ConnectOutcome::Rejected { meta, body } => {
@@ -1647,6 +1688,31 @@ mod tests {
         assert!(err.contains("non-loopback"));
         let (_, addr) = bind_loopback_tcp("127.0.0.1:0").await.unwrap();
         assert!(addr.ip().is_loopback());
+    }
+
+    #[test]
+    fn redact_url_userinfo_removes_proxy_credentials() {
+        for (input, want) in [
+            ("", ""),
+            (
+                "connect failed: IO error: early eof",
+                "connect failed: IO error: early eof",
+            ),
+            (
+                "proxy socks5h://user:p@ss@proxy.test:7000 refused",
+                "proxy socks5h://***@proxy.test:7000 refused",
+            ),
+            (
+                "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+                "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+            ),
+            (
+                "a http://u:p@h:1/x?y=a@b and socks5://v:w@k",
+                "a http://***@h:1/x?y=a@b and socks5://***@k",
+            ),
+        ] {
+            assert_eq!(redact_url_userinfo(input), want, "{input}");
+        }
     }
 
     #[test]
