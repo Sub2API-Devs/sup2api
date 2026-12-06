@@ -110,6 +110,13 @@ type gwError struct {
 	// RecordType is not upstream_error, as local_failure so health
 	// statistics leave it out (§74.1, isLocalFailure).
 	LocalFailure bool
+	// LocalTransport: the account type's transport bridge refused the
+	// attempt itself (core.ErrUpstreamTransportLocal: the helper's
+	// connection limits, its switch, its restart), so nothing reached the
+	// upstream. Failing over keeps the session's sticky binding to the
+	// account (failOver): it is the account's upstream cache, and the
+	// refusal passes.
+	LocalTransport bool
 	// NeutralReason is set when the request, not the account, decided the
 	// failure (an account's param override, CONTRACTS §84): a failure
 	// policy runs no account rule for it, as for an availability refusal.
