@@ -520,13 +520,14 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Chatgpt-Account-Id"); got != "acct-wire-1" {
 		t.Fatalf("%s: chatgpt-account-id=%q", what, got)
 	}
-	if got := h.Get("Originator"); got != "codex_cli_rs" {
+	// The plugin's default identity is the official interactive TUI's.
+	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
-	if got := h.Get("Version"); got != "0.173.0" {
+	if got := h.Get("Version"); got != "0.174.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex_cli_rs/0.173.0 (") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.174.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.174.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
@@ -554,7 +555,7 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("X-Codex-Exclude-Stream-Fields"); got != "delta.sequence_number,reasoning.added.encrypted_content" {
 		t.Fatalf("%s: x-codex-exclude-stream-fields=%q", what, got)
 	}
-	for _, forbidden := range []string{"Session_id", "Conversation_id", "X-Codex-Installation-Id"} {
+	for _, forbidden := range []string{"Session_id", "Conversation_id"} {
 		if got := h.Get(forbidden); got != "" {
 			t.Fatalf("%s: unexpected forbidden header %s=%q", what, forbidden, got)
 		}
@@ -562,8 +563,8 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
 	}
-	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
+	if got := h.Get("Accept-Encoding"); got != "zstd,gzip" {
+		t.Fatalf("%s: accept-encoding=%q, want 'zstd,gzip'", what, got)
 	}
 }
 
@@ -681,7 +682,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.0", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.2", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -838,7 +839,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex_cli_rs" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex_cli_rs/0.173.0 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.174.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -894,6 +895,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if testBody.Get("model").String() != "gpt-6-luna" || testBody.Get("input.0.content.0.text").String() != "ping" ||
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
+	}
+	// Codex 0.174.0 sends the installation id in client_metadata only, no
+	// x-codex-installation-id header.
+	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != "" {
+		t.Fatalf("account test: x-codex-installation-id header=%q, want none", got)
 	}
 
 	gwPost := func(path string, payload map[string]any) (int, http.Header, []byte) {

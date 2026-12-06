@@ -200,6 +200,9 @@ func (c *call) dispatch(ctx context.Context) {
 // unless the sticky rule that put the session on ref keeps it there on
 // failure ("stick": protect the upstream cache): stick is true and the
 // caller ends the request. stickyAttempt says the attempt was the binding's.
+// A refusal of the transport bridge's own (gwError.LocalTransport: its
+// connection limits full) keeps the binding: this request moves on, the
+// session's next one goes back to its account (CONTRACTS §157.9).
 func (c *call) failOver(ctx context.Context, ref *core.AccountRef, res attemptResult, excluded map[int64]bool, stickyAttempt bool) (stick bool) {
 	if c.failurePolicy != nil {
 		return false
@@ -208,6 +211,10 @@ func (c *call) failOver(ctx context.Context, ref *core.AccountRef, res attemptRe
 	c.skipAccount(ref.ID, core.SchedAttemptFailed, attemptFailureDetail(res.err))
 	if stickyAttempt && c.sticky.rule.OnFailure == onFailureStick {
 		return true
+	}
+	if res.err != nil && res.err.LocalTransport {
+		c.releaseSession(ctx, ref)
+		return false
 	}
 	if err := c.releaseBinding(ctx, ref.ID); err != nil {
 		slog.WarnContext(ctx, "gateway: release sticky binding", "err", err)

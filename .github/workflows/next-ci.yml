@@ -116,6 +116,10 @@ jobs:
             --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-develop/index.json
       - name: mock-upstream
         run: sh .github/next-ci/next-check-module.sh next/deploy/mock-upstream
+      # The fingerprint capture tool (thread #27): compares a client's TLS,
+      # HTTP and WebSocket fingerprint with the official Codex CLI's.
+      - name: fpcapture
+        run: sh .github/next-ci/next-check-module.sh next/tools/fpcapture
       # e2e: gofmt, vet and build only. `go vet ./...` type-checks the test
       # files, so a contract change that breaks the acceptance tests is caught
       # here even though the tests cannot run without a deployment.

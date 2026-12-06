@@ -9,7 +9,7 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.173.0): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.174.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
@@ -31,7 +31,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.5.0"
+	Version = "0.6.0"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -45,6 +45,13 @@ const (
 	// endpoint "responses"; chat completions and image requests reach the plugin
 	// converted to Responses by the core).
 	ProtocolResponses = "openai.responses"
+	// ProtocolResponsesWS is the native Responses WebSocket protocol (manifest
+	// endpoint "responses_websocket"): one response.create message per turn,
+	// relayed over a sub2api-codex-cli upstream WebSocket (CONTRACTS §143).
+	ProtocolResponsesWS = "openai.responses_ws"
+	// WebSocketBeta is the official handshake's openai-beta header value
+	// (codex-rs core/src/client.rs RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE).
+	WebSocketBeta = "responses_websockets=2026-02-06"
 
 	// Default service roots; tests point them at fake servers (Endpoints).
 	DefaultAuthBase    = "https://auth.openai.com"
@@ -99,6 +106,8 @@ type Plugin struct {
 	fixedNowUnixNano atomic.Int64
 	log              *slog.Logger
 	settings         atomic.Pointer[Settings]
+	// helperWS overrides helperWebSocket in tests (nil: ask the bridge).
+	helperWS func() bool
 }
 
 func (p *Plugin) currentTime() time.Time {
@@ -147,6 +156,9 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	if l := h.Logger(); l != nil {
 		p.log = l
 	}
+	// The bundled helper serves the WebSocket upgrade GET /ws (CONTRACTS
+	// §157): declared at InitHost; the "native WebSocket" setting is applied
+	// after Configure (UpstreamWebSocket).
 	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
 		Label:             "codex",
 		BinaryName:        "sub2api-codex-cli",
@@ -159,7 +171,7 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 			MinBytes:     1,
 		},
 		Logger: p.log,
-	})
+	}.WithWebSocket())
 	if err != nil {
 		return err
 	}
@@ -174,9 +186,32 @@ func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
 	return p.bridge.Health(ctx)
 }
 
-// UpstreamTransport implements pluginsdk.UpstreamTransportProvider.
+// UpstreamTransport implements pluginsdk.UpstreamTransportProvider. At
+// InitHost its websocket capability only says whether the helper speaks
+// WebSocket: the settings switch is not known before Configure, so the
+// effective capability is reported after each Configure (UpstreamWebSocket).
 func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
 	return p.bridge.UpstreamTransport()
+}
+
+// helperWebSocket reports whether the running helper relays native
+// WebSocket.
+func (p *Plugin) helperWebSocket() bool {
+	if p.helperWS != nil {
+		return p.helperWS()
+	}
+	// The bundled helper always serves /ws (started WithWebSocket); the
+	// transport's bit itself follows the setting (SetWebSocket).
+	return p.bridge != nil
+}
+
+// UpstreamWebSocket is the native WebSocket capability reported to the core
+// after each Configure (Configure sets it on the bridge, whose transport the
+// SDK reports as ConfigureResponse.upstream_websocket, CONTRACTS §157.1): the helper supports it and the "native WebSocket"
+// setting (default on) allows it. Off, the core falls back to its HTTP
+// bridge for WebSocket clients.
+func (p *Plugin) UpstreamWebSocket() bool {
+	return p.helperWebSocket() && p.settings.Load().nativeWebSocket()
 }
 
 // Shutdown implements pluginsdk.Shutdowner.
