@@ -47,7 +47,8 @@ func (s *Service) testProtocols(a *row, explicit bool) testProtocolSet {
 }
 
 // cross reports a protocol the account opens through a conversion
-// (typeProtocol.cross): only those have a Source.
+// (typeProtocol.cross): servedProtocols gives only those a Source (a stale
+// entry, Source extra, is no served protocol).
 func (sp ServedProtocol) cross() bool { return sp.Source != "" }
 
 // testEndpoint is the endpoint a test of protocol uses on account type bt:
