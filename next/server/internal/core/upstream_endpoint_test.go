@@ -117,8 +117,10 @@ func TestUpstreamEndpointWithoutPlatform(t *testing.T) {
 }
 
 // A converted request is cross when the type does not declare the protocol
-// it is judged by, or does not serve its endpoint as it is (CrossProtocol):
-// image edits converted for a type declaring image generations are not.
+// it is judged by, or its manifest does not build its endpoint as it is
+// (CrossProtocol): image edits converted for a type declaring image
+// generations are not, nor a WebSocket its plugin cannot dial at the moment
+// (CONTRACTS §157.5: the accounts opening it fall back to the HTTP bridge).
 func TestCrossProtocol(t *testing.T) {
 	ws := AccountTypeBinding{Plugin: PluginInfo{Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}, Type: endpointType("openai").Type}
 	for name, tc := range map[string]struct {
@@ -133,7 +135,7 @@ func TestCrossProtocol(t *testing.T) {
 		"WebSocket without its capability":  {b: endpointType("openai"), platform: "openai", client: "responses_websocket", want: true},
 		"WebSocket with its capability":     {b: ws, platform: "openai", client: "responses_websocket"},
 		"WebSocket while it can dial":       {b: wsClient(ws, true), platform: "openai", client: "responses_websocket"},
-		"WebSocket while it cannot dial":    {b: wsClient(ws, false), platform: "openai", client: "responses_websocket", want: true},
+		"WebSocket while it cannot dial":    {b: wsClient(ws, false), platform: "openai", client: "responses_websocket"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := CrossProtocol(builtinGen{}, tc.b, clientRequest(t, tc.platform, tc.client, false).Endpoint); got != tc.want {
