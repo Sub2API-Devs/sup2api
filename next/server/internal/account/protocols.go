@@ -300,16 +300,23 @@ func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol)
 // (typeProtocol.selectable), never one it declares (opened in protocols).
 // One of saved, the account's saved extra protocols, is kept though no
 // conversion serves it now: its converter may be back later, and the
-// administrator changing another field is not made to drop it.
+// administrator changing another field is not made to drop it. So is one
+// the type has come to declare since it was saved (rule one, CONTRACTS
+// §157.8): it stays opened (core.ProtocolRules), and is carried over even
+// when the request leaves it out, as the console does not show it.
 func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, saved []string) ([]string, []core.FieldError) {
-	return normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
+	declared := func(protocol string) bool {
+		tp := findProtocol(ts.protocols, protocol)
+		return tp != nil && !tp.cross
+	}
+	out, fe := normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
 		tp := findProtocol(ts.protocols, protocol)
 		switch {
 		case core.CountTokensFamily(protocol) != "" || ts.nativeOnly[protocol]:
 			return &core.FieldError{Field: field, Code: "invalid", Message: t(ctx,
 				"a count_tokens or task protocol is never served through a conversion",
 				"count_tokens 和任务协议不经转换提供")}
-		case tp != nil && !tp.cross:
+		case declared(protocol) && !slices.Contains(saved, protocol):
 			return &core.FieldError{Field: field, Code: "native", Message: t(ctx,
 				"the account type declares this protocol: it is opened in protocols",
 				"这是该账号类型的原生协议，在“开放协议”里设置")}
@@ -319,6 +326,12 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 		}
 		return nil
 	})
+	for _, p := range saved {
+		if declared(p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, fe
 }
 
 // normalizeModelProtocols checks an account's model_protocols: at most
