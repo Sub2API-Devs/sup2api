@@ -135,7 +135,7 @@ describe('protocol editor state', () => {
     const { editor } = editorOf(['gpt-5.6'])
     editor.setView('json')
     expect(editor.text.value).toBe(`{\n${OWN.map(k => `  "${k}": {\n    "models": "*"\n  }`).join(',\n')}\n}`)
-    editor.text.value = '{"openai.chat": {"models": "*", "from": ["gemini.generate", {"protocol": "anthropic.messages", "models": ["gpt-5.6"]}]}}'
+    editor.text.value = '{"openai.chat": {"models": "*", "from": {"gemini.generate": "*", "anthropic.messages": ["gpt-5.6"]}}}'
     expect(editor.syncText()).toBe(true)
     expect(editor.mode.value).toBe('custom')
     expect(editor.protocols.value).toEqual(['openai.chat'])
@@ -166,11 +166,11 @@ describe('protocol editor state', () => {
     expect(editor.binding().protocols).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws'])
     // So is a tick of an entry converted into an exit.
     editor.extra.value = ['anthropic.messages']
-    expect(editor.text.value).toContain('"from": ["anthropic.messages"]')
+    expect(editor.text.value).toContain('"from": {"anthropic.messages": "*"}')
     // A text that parses is rewritten in the flow's form.
-    editor.text.value = '{"openai.chat":{"models":"*","from":["anthropic.messages"]},"openai.responses":{"models":"*"}}'
+    editor.text.value = '{"openai.chat":{"models":"*","from":{"anthropic.messages":"*"}},"openai.responses":{"models":"*"}}'
     expect(editor.syncText()).toBe(true)
-    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*",\n    "from": ["anthropic.messages"]\n  },\n  "openai.responses": {\n    "models": "*"\n  }\n}')
+    expect(editor.text.value).toBe('{\n  "openai.chat": {\n    "models": "*",\n    "from": {"anthropic.messages": "*"}\n  },\n  "openai.responses": {\n    "models": "*"\n  }\n}')
   })
 
   it('keeps a JSON text that does not parse while the card changes, until it is corrected', () => {

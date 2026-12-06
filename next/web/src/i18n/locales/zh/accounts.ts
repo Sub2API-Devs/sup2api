@@ -191,8 +191,8 @@ export default {
       prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       json: {
-        hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组，from 列出经通用协议转过来的入口；入口要单独指定模型时写 {entry}。没写的出口即关闭。',
-        problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from 数组', unknown: '不认识的协议：{protocol}', onlyExit: '只剩一个出口时不能指定模型，请改账号的模型列表' }
+        hint: '按出口写：键是出口协议，models 为 "*"（所有模型）或模型数组；from 的键是经通用协议转过来的入口，值是它的模型，写法同 models，如 {from}；与出口相同即跟随出口。没写的出口或入口即关闭。',
+        problems: { json: 'JSON 格式错误', shape: '需要一个对象：每个出口含 models（"*" 或模型数组）和可选的 from（入口 → 模型）', unknown: '不认识的协议：{protocol}', onlyExit: '只剩一个出口时不能指定模型，请改账号的模型列表' }
       },
       onlyExit: '这是账号唯一的出口，要限定模型请直接改上面的模型列表',
       all: '所有模型', follow: '跟随出口', some: '指定模型', nModels: '{n} 个模型',
