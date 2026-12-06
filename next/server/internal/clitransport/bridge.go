@@ -21,9 +21,11 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -182,6 +184,7 @@ type Endpoint struct {
 	token                string
 	zstd                 *compiledZstd
 	allowPrivateUpstream bool
+	websocket            atomic.Bool // UpstreamTransport.websocket, then ConfigureResponse.upstream_websocket
 	client               *http.Client
 }
 
@@ -229,7 +232,7 @@ func NewEndpoint(opts EndpointOptions) (*Endpoint, error) {
 		DisableCompression:    true,
 		ExpectContinueTimeout: 0,
 	}
-	return &Endpoint{
+	ep := &Endpoint{
 		pluginKey:            opts.PluginKey,
 		network:              network,
 		addr:                 addr,
@@ -237,7 +240,9 @@ func NewEndpoint(opts EndpointOptions) (*Endpoint, error) {
 		zstd:                 zc,
 		allowPrivateUpstream: opts.AllowPrivateUpstream,
 		client:               execfetch.NoRedirects(&http.Client{Transport: tr}),
-	}, nil
+	}
+	ep.websocket.Store(ut.GetWebsocket())
+	return ep, nil
 }
 
 // Close releases idle bridge connections held by ep.
@@ -290,13 +295,17 @@ func (rt *RoundTripper) CookieScope() string { return rt.cookieScope }
 // Ephemeral reports whether rt uses a non-cached one-off client scope.
 func (rt *RoundTripper) Ephemeral() bool { return rt.ephemeral }
 
-// RoundTrip implements http.RoundTripper.
+// RoundTrip implements http.RoundTripper. A WebSocket upgrade goes to the
+// helper's GET /ws (CONTRACTS §157), any other request to POST /http.
 func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
 	}
 	if req.URL == nil {
 		return nil, fmt.Errorf("%s transport: nil request URL", rt.ep.pluginKey)
+	}
+	if isWebSocketUpgrade(req) {
+		return rt.roundTripWebSocket(req)
 	}
 
 	var rawBody []byte
@@ -309,61 +318,29 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	callerHadAcceptEncoding := req.Header.Get("Accept-Encoding") != ""
-	headers := headerPairs(req.Header)
+	headers := headerPairs(req.Header, httpOwned)
 
 	bodyToSend := rawBody
 	if rt.ep.zstd.shouldCompress(req, rawBody) {
 		bodyToSend = rt.ep.zstd.compress(rawBody)
-		headers = append(headers, [2]string{"Content-Encoding", "zstd"})
+		headers = insertHeaderPair(headers, [2]string{"content-encoding", "zstd"})
 	}
 
-	spec := httpRequestSpec{
-		Method:            req.Method,
-		URL:               req.URL.String(),
-		Headers:           headers,
-		FollowRedirects:   false,
-		AllowPrivate:      rt.ep.allowPrivateUpstream,
-		AllowPrivateProxy: rt.allowPrivateProxy,
-		CompressZstd:      false,
-		Ephemeral:         rt.ephemeral,
-		FromBridge:        true,
-	}
-	if rt.proxyURL != "" {
-		p := rt.proxyURL
-		spec.Proxy = &p
-	}
-	if rt.cookieScope != "" {
-		s := rt.cookieScope
-		spec.CookieScope = &s
-	}
-
-	metaHeader, err := encodeBridgeMeta(spec)
+	metaHeader, err := encodeBridgeMeta(rt.requestSpec(req.Method, req.URL.String(), headers))
 	if err != nil {
 		return nil, err
 	}
 
-	// Isolate local bridge httptrace so writing to the local socket does not
-	// prematurely mark unsafeTransport before the helper connects upstream.
-	loopCtx, loopCancel := detachTraceContext(req.Context())
-	bridgeResp, err := rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
-	if rt.ep.network == "unix" {
-		for _, delay := range unixRespawnRetryDelays {
-			if err == nil || req.Context().Err() != nil || !isLocalDialError(err) {
-				break
-			}
-			loopCancel()
-			if sleepContext(req.Context(), delay) != nil {
-				break
-			}
-			loopCtx, loopCancel = detachTraceContext(req.Context())
-			bridgeResp, err = rt.sendBridgeHTTP(loopCtx, metaHeader, bodyToSend)
+	bridgeResp, loopCancel, err := rt.send(req, func(ctx context.Context) (*http.Request, error) {
+		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://plugin-bridge/http", bytes.NewReader(bodyToSend))
+		if err != nil {
+			return nil, err
 		}
-	}
+		hreq.Header.Set(headerBridgeTok, rt.ep.token)
+		hreq.Header.Set(headerBridgeMeta, metaHeader)
+		return hreq, nil
+	})
 	if err != nil {
-		loopCancel()
-		if req.Context().Err() != nil {
-			return nil, context.Cause(req.Context())
-		}
 		return nil, err
 	}
 
@@ -386,12 +363,19 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 
-	upHeader := restoreHeaders(respMeta.Headers)
-	baseBody := &bridgeBody{ReadCloser: bridgeResp.Body, cancel: loopCancel}
+	return upstreamResponse(req, respMeta, bridgeResp.Body, loopCancel, !callerHadAcceptEncoding)
+}
+
+// upstreamResponse is the upstream's answer the helper relayed: status and
+// headers from meta, body the bridge response's, decoded from gzip or zstd
+// when decode is set (the caller did not ask for an encoding itself).
+func upstreamResponse(req *http.Request, meta httpResponseMeta, body io.ReadCloser, cancel context.CancelFunc, decode bool) (*http.Response, error) {
+	upHeader := restoreHeaders(meta.Headers)
+	baseBody := &bridgeBody{ReadCloser: body, cancel: cancel}
 	bodyReader := io.ReadCloser(baseBody)
 
 	uncompressed := false
-	if !callerHadAcceptEncoding {
+	if decode {
 		switch strings.ToLower(strings.TrimSpace(upHeader.Get("Content-Encoding"))) {
 		case "gzip":
 			gz, gzErr := gzip.NewReader(baseBody)
@@ -437,15 +421,10 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	statusText := http.StatusText(respMeta.Status)
-	statusLine := strconv.Itoa(respMeta.Status)
-	if statusText != "" {
-		statusLine += " " + statusText
-	}
-	proto, protoMajor, protoMinor := parseHTTPVersion(respMeta.Version)
+	proto, protoMajor, protoMinor := parseHTTPVersion(meta.Version)
 	return &http.Response{
-		Status:        statusLine,
-		StatusCode:    respMeta.Status,
+		Status:        statusLine(meta.Status),
+		StatusCode:    meta.Status,
 		Proto:         proto,
 		ProtoMajor:    protoMajor,
 		ProtoMinor:    protoMinor,
@@ -457,14 +436,79 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-func (rt *RoundTripper) sendBridgeHTTP(ctx context.Context, metaHeader string, body []byte) (*http.Response, error) {
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://plugin-bridge/http", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+func statusLine(status int) string {
+	line := strconv.Itoa(status)
+	if text := http.StatusText(status); text != "" {
+		line += " " + text
 	}
-	hreq.Header.Set(headerBridgeTok, rt.ep.token)
-	hreq.Header.Set(headerBridgeMeta, metaHeader)
-	return rt.ep.client.Do(hreq)
+	return line
+}
+
+// requestSpec is the X-Sub2api-Bridge-Meta of a request to target with
+// headers, under rt's proxy and cookie scope.
+func (rt *RoundTripper) requestSpec(method, target string, headers [][2]string) httpRequestSpec {
+	spec := httpRequestSpec{
+		Method:            method,
+		URL:               target,
+		Headers:           headers,
+		FollowRedirects:   false,
+		AllowPrivate:      rt.ep.allowPrivateUpstream,
+		AllowPrivateProxy: rt.allowPrivateProxy,
+		CompressZstd:      false,
+		Ephemeral:         rt.ephemeral,
+		FromBridge:        true,
+	}
+	if rt.proxyURL != "" {
+		p := rt.proxyURL
+		spec.Proxy = &p
+	}
+	if rt.cookieScope != "" {
+		s := rt.cookieScope
+		spec.CookieScope = &s
+	}
+	return spec
+}
+
+// send sends the bridge request build makes for req, building it again
+// while a unix helper is respawning (its socket refuses the dial). The
+// bridge request runs under a context detached from req's trace hooks, so
+// writing to the local socket does not mark the upstream request written
+// before the helper connects upstream; it still ends with req's context.
+// The returned cancel releases it once the response is done with.
+func (rt *RoundTripper) send(req *http.Request, build func(ctx context.Context) (*http.Request, error)) (*http.Response, context.CancelFunc, error) {
+	do := func() (*http.Response, context.CancelFunc, error) {
+		ctx, cancel := detachTraceContext(req.Context())
+		hreq, err := build(ctx)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		resp, err := rt.ep.client.Do(hreq)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		return resp, cancel, nil
+	}
+	resp, cancel, err := do()
+	if rt.ep.network == "unix" {
+		for _, delay := range unixRespawnRetryDelays {
+			if err == nil || req.Context().Err() != nil || !isLocalDialError(err) {
+				break
+			}
+			if sleepContext(req.Context(), delay) != nil {
+				break
+			}
+			resp, cancel, err = do()
+		}
+	}
+	if err != nil {
+		if req.Context().Err() != nil {
+			return nil, nil, context.Cause(req.Context())
+		}
+		return nil, nil, err
+	}
+	return resp, cancel, nil
 }
 
 func isLocalDialError(err error) bool {
@@ -512,21 +556,44 @@ func formatProxyURL(p *core.ProxyRef) string {
 	return u.String()
 }
 
-func headerPairs(h http.Header) [][2]string {
+// headerPairs is h as the helper is given it (CONTRACTS §157.4): names in
+// lower case, sorted, the values of a name in their order, without the
+// headers owned says the bridge leaves to the helper. The order means
+// nothing (a plugin's headers are a proto map); it is only stable, never
+// Go's random map order.
+func headerPairs(h http.Header, owned func(lower string) bool) [][2]string {
 	if len(h) == 0 {
 		return nil
 	}
-	out := make([][2]string, 0, len(h))
-	for name, vals := range h {
-		switch strings.ToLower(name) {
-		case "content-length", "transfer-encoding":
-			continue
+	names := make([]string, 0, len(h))
+	for name := range h {
+		if lower := strings.ToLower(name); !owned(lower) {
+			names = append(names, name)
 		}
-		for _, v := range vals {
-			out = append(out, [2]string{name, v})
+	}
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	out := make([][2]string, 0, len(names))
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		for _, v := range h[name] {
+			out = append(out, [2]string{lower, v})
 		}
 	}
 	return out
+}
+
+// insertHeaderPair adds kv to the sorted pairs where its name sorts.
+func insertHeaderPair(pairs [][2]string, kv [2]string) [][2]string {
+	i, _ := slices.BinarySearchFunc(pairs, kv[0], func(p [2]string, name string) int { return strings.Compare(p[0], name) })
+	for i < len(pairs) && pairs[i][0] == kv[0] {
+		i++
+	}
+	return slices.Insert(pairs, i, kv)
+}
+
+// httpOwned are the headers of an HTTP request the helper frames itself.
+func httpOwned(lower string) bool {
+	return lower == "content-length" || lower == "transfer-encoding"
 }
 
 func restoreHeaders(pairs [][2]string) http.Header {

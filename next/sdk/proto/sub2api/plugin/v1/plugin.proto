@@ -68,6 +68,10 @@ message UpstreamTransport {
   string token = 3;
   // Optional declarative Zstd request-body compression rule.
   ZstdCompressionRule zstd = 4;
+  // The helper serves the WebSocket upgrade GET /ws (CONTRACTS §157): the
+  // plugin's outbound WebSocket handshakes go through it. Without it a
+  // WebSocket endpoint of the plugin is not served natively.
+  bool websocket = 5;
 }
 
 message ZstdCompressionRule {
@@ -94,6 +98,11 @@ message Grant {
 
 message ConfigureResponse {
   repeated FieldError errors = 1;  // non-empty = configuration rejected
+  // Whether the plugin's transport bridge serves the WebSocket upgrade now
+  // (CONTRACTS §157.1): set, it replaces UpstreamTransport.websocket from
+  // InitHost until the next Configure; unset, InitHost's value stands. Read
+  // only from an accepted configuration.
+  optional bool upstream_websocket = 2;
 }
 
 message HealthRequest {}

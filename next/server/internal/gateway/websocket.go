@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -283,6 +284,9 @@ func (s *wsSession) run(ctx context.Context) {
 				}
 				continue
 			}
+			if s.control(sctx, m) {
+				continue
+			}
 			if !startTurn(m) {
 				return
 			}
@@ -308,6 +312,12 @@ func (s *wsSession) run(ctx context.Context) {
 				s.finish(sctx, turn, out)
 				turn = nil
 				upstreamIdle.Stop()
+				if out.status == http.StatusUnauthorized {
+					// The connection was opened with credentials the
+					// upstream no longer takes: the next turn connects
+					// again, after they are renewed (CONTRACTS §157.7).
+					s.dropUpstream()
+				}
 				if !drainDeadline.IsZero() {
 					end(wsCloseRestart, "node is draining; reconnect")
 					return
@@ -500,6 +510,27 @@ func (s *wsSession) newCall(body []byte) *call {
 	cl.rec.Stream = true
 	cl.firstAccount = s.owner
 	return cl
+}
+
+// control writes a client message that is one of the endpoint's control
+// messages (manifest controlMessages: response.interrupt, ...) to the
+// session's upstream connection as it is, during a turn too, and reports
+// that it did (CONTRACTS §157.6). It takes none on a bridged session or one
+// without an upstream connection: those go on as any other message. A
+// failed write is left to the connection's reader to report.
+func (s *wsSession) control(ctx context.Context, m wsMessage) bool {
+	allowed := s.base.ep.ControlMessages
+	if len(allowed) == 0 || s.mode != wsNative || !utf8.Valid(m.data) || !gjson.ValidBytes(m.data) {
+		return false
+	}
+	msg := gjson.ParseBytes(m.data)
+	if !msg.IsObject() || !slices.Contains(allowed, msg.Get("type").String()) || !s.upstreamOpen() {
+		return false
+	}
+	if err := s.up.Write(ctx, m.typ, m.data); err != nil {
+		slog.InfoContext(ctx, "gateway: websocket control message not written upstream", "request_id", s.id, "err", err)
+	}
+	return true
 }
 
 // wsMessageError answers why a client message cannot start a turn: it is not

@@ -200,15 +200,29 @@ func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool 
 
 // ServesNatively reports whether account type b, declaring endpoint ep,
 // serves it as it is: a WebSocket endpoint only when b's plugin builds
-// upstream WebSocket requests (platform.websocket.v1). Without that b is as
-// if it did not declare ep, and serves its turns over HTTP through a
+// upstream WebSocket requests (platform.websocket.v1) and, at this moment,
+// can dial them (UpstreamWebSocketer, CONTRACTS §157.5). Without that b is
+// as if it did not declare ep, and serves its turns over HTTP through a
 // conversion like any other type (CONVERT-MATRIX §3.5).
 func ServesNatively(b AccountTypeBinding, ep manifest.Endpoint) bool {
 	if !ep.WebSocket() {
 		return true
 	}
-	return b.Plugin.Manifest != nil && slices.ContainsFunc(b.Plugin.Manifest.Capabilities,
-		func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket })
+	if b.Plugin.Manifest == nil || !slices.ContainsFunc(b.Plugin.Manifest.Capabilities,
+		func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket }) {
+		return false
+	}
+	ws, ok := b.Client.(UpstreamWebSocketer)
+	return !ok || ws.UpstreamWebSocket()
+}
+
+// UpstreamWebSocketer is implemented by a PlatformPlugin whose outbound
+// WebSocket handshakes may not always be possible: a plugin sending its
+// connections through a transport bridge dials WebSocket upstreams only
+// while the bridge serves the upgrade (CONTRACTS §157.5). A client without
+// it always can.
+type UpstreamWebSocketer interface {
+	UpstreamWebSocket() bool
 }
 
 // CrossProtocol reports whether a converted request to client endpoint ep
