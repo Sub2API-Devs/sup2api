@@ -484,7 +484,8 @@ func codexBodyMode(
 		}
 	}
 
-	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite || useRLite, nowMs, ws)
+	prewarm := ws && root.Get("generate").Type == gjson.False
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite || useRLite, nowMs, ws, prewarm)
 
 	for _, f := range unsupportedFields {
 		if !ws || !wsKeptFields[f] {

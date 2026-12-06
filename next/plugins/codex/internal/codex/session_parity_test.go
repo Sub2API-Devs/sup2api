@@ -169,7 +169,7 @@ func TestAllModelsContinuousMultiTurnAndToolCallParityAcrossCodexChatAndResponse
 					"request_kind":                   "turn",
 					"history_initialization":         histInit,
 					"thread_source":                  "user",
-					"turn_trigger":                   "exec",
+					"turn_trigger":                   "user",
 					"sandbox":                        "none",
 					"auto_review_enabled":            false,
 					"node_repl_auto_review_required": exp.replAutoReview,
@@ -178,6 +178,7 @@ func TestAllModelsContinuousMultiTurnAndToolCallParityAcrossCodexChatAndResponse
 					"analytics_enabled":              true,
 					"model":                          exp.model,
 					"reasoning_effort":               exp.defaultEffort,
+					"workspace_kind":                 "projectless",
 				}
 				tmBytes, _ := json.Marshal(tmObj)
 				return []byte(`{` +
@@ -491,7 +492,7 @@ func verifyAPIvsCodexParity(
 		t.Fatalf("%s [%s] core wire flags mismatch: %s", exp.model, protoLabel, bAPI1)
 	}
 
-	// 4. `x-codex-turn-metadata` full 22-key parity (`request_kind`, `agent_name`, `sandbox_mode`,
+	// 4. `x-codex-turn-metadata` full 23-key parity (the TUI's composer turn) (`request_kind`, `agent_name`, `sandbox_mode`,
 	//    `history_initialization`, `thread_source`, `turn_trigger`, `analytics_enabled`,
 	//    `model`, `reasoning_effort`, `node_repl_auto_review_required`, `root_turn_id == turn_id`).
 	tmCodex1 := gjson.Parse(hCodex1["x-codex-turn-metadata"])
@@ -503,7 +504,7 @@ func verifyAPIvsCodexParity(
 	slices.Sort(codexTMKeys)
 	slices.Sort(apiTMKeys)
 	if !slices.Equal(codexTMKeys, apiTMKeys) {
-		t.Fatalf("%s [%s] turn_metadata key set = %v, want exact Codex CLI 22-key set %v",
+		t.Fatalf("%s [%s] turn_metadata key set = %v, want exact Codex CLI 23-key set %v",
 			exp.model, protoLabel, apiTMKeys, codexTMKeys)
 	}
 	if tm1.Get("request_kind").Str != "turn" ||
