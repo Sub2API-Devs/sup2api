@@ -2,11 +2,11 @@ name: plugin release
 
 # Publishes first-party plugin packages as GitHub releases, for the plugin
 # store's registry (touwaeriol/sup2api-plugin, CONTRACTS §135), one release
-# per plugin version, a package per store platform:
+# per plugin version, a package per platform released (linux/amd64 for
+# now; linux/arm64 once there is an arm64 runner, see job resolve):
 #
 #   plugin-<key>-v<version>  ->  release with
 #     <key>-<version>-linux-amd64.s2plugin
-#     <key>-<version>-linux-arm64.s2plugin
 #     <key>-<version>-shared.tar      (what the platform packages share)
 #
 # A push to main releases every plugin whose manifest version has no
@@ -62,9 +62,9 @@ on:
         description: 'Platform to append'
         required: true
         type: choice
+        # linux/arm64 once there is an arm64 runner (see job resolve).
         options:
           - linux/amd64
-          - linux/arm64
 
 permissions:
   contents: read
@@ -95,9 +95,12 @@ jobs:
           persist-credentials: false
       - id: tags
         run: |
-          # The store platforms (manifest.KnownPlatforms) and the runner
-          # building each natively.
-          all='[{"platform":"linux/amd64","key":"linux-amd64","runner":"namespace-profile-linux-amd64"},{"platform":"linux/arm64","key":"linux-arm64","runner":"TBD-ARM64-RUNNER"}]'
+          # The platforms released and the runner building each natively.
+          # linux/amd64 only for now: linux/arm64 (also a store platform,
+          # manifest.KnownPlatforms) is added here, and to the platform input
+          # above, once there is an arm64 Namespace runner; published
+          # versions then gain it by appending (workflow_dispatch).
+          all='[{"platform":"linux/amd64","key":"linux-amd64","runner":"namespace-profile-linux-amd64"}]'
           append=false
           if [ "$EVENT" = workflow_dispatch ]; then
             if ! printf '%s' "$INPUT_TAG" | grep -Eq '^plugin-[a-z0-9_]+-v[0-9A-Za-z.+-]+$'; then
