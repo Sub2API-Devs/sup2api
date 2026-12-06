@@ -724,12 +724,17 @@ mod tests {
     }
 
     async fn spawn_test_bridge(token: &str) -> std::net::SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let state = Arc::new(BridgeState::new(
+        spawn_test_bridge_with(BridgeState::new(
             token.to_string(),
             CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
-        ));
+        ))
+        .await
+    }
+
+    async fn spawn_test_bridge_with(state: BridgeState) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(state);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let st = state.clone();
@@ -1727,5 +1732,76 @@ mod tests {
             ]
         );
         assert!(frames[2].4 < 1024 * 1024, "every fragment is deflated");
+    }
+
+    #[tokio::test]
+    async fn ws_relays_are_capped() {
+        assert_eq!(MAX_WS_RELAYS, 1024);
+        let token = "test-secret-bridge-token-0123456789";
+        let mut state = BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        );
+        state.ws_permits = Arc::new(tokio::sync::Semaphore::new(0));
+        let addr = spawn_test_bridge_with(state).await;
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: "ws://127.0.0.1:9/backend-api/codex/responses".into(),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(resp.headers().contains_key(HEADER_BRIDGE_ERROR));
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_local_errors_carry_the_bridge_error_header() {
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        // Nothing listens on the upstream port: a local error, not a rejection.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = closed.local_addr().unwrap();
+        drop(closed);
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: format!("ws://{dead}/backend-api/codex/responses"),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(e.starts_with("connect failed: "), "{e}");
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 502, got {:?}", other.map(|(_, r)| r.status())),
+        }
     }
 }
