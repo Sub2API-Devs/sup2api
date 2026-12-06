@@ -30,13 +30,10 @@ func formGen() (*fakeGen, core.AccountTypeBinding) {
 
 // The other stream mode of an endpoint the type declares is served by the
 // form conversion (CONTRACTS §155, §156): the endpoint is listed with kind
-// form; its protocol is the one the type declares, native, bound as such.
+// form, and its protocol, the one the type declares, is not selectable.
 func TestFormConversionEndpoints(t *testing.T) {
-	ctx := context.Background()
 	g, b := formGen()
-	conv := convert.Default()
-
-	v := typeView(ctx, g, b, conv)
+	v := typeView(context.Background(), g, b, convert.Default())
 	views := map[string]EndpointView{}
 	for _, e := range v.Endpoints {
 		views[e.Path] = e
@@ -48,8 +45,14 @@ func TestFormConversionEndpoints(t *testing.T) {
 	for _, sp := range v.SelectableProtocols {
 		require.NotEqual(t, "gemini.generate", sp.Protocol)
 	}
+}
 
-	served := typeProtocols(g, b, conv)
+// The protocol of a form-converted endpoint is the type's own: native, not
+// cross, bound through protocols and refused in extra_protocols.
+func TestFormConversionProtocol(t *testing.T) {
+	ctx := context.Background()
+	g, b := formGen()
+	served := typeProtocols(g, b, convert.Default())
 	tp := findProtocol(served, "gemini.generate")
 	require.NotNil(t, tp)
 	require.Equal(t, viaNative, tp.via)

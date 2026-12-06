@@ -10,13 +10,13 @@
 
   | 表 | 列 | 做法 |
   |---|---|---|
-  | `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序；`protocols` 为 NULL 的仍是 NULL。之后 `extra_protocols` 再去掉账号类型现在自己声明的合并协议（按插件启用版本的清单，见第一节 `one_endpoint_type`） |
+  | `accounts` | `protocols`、`extra_protocols`、`model_protocols` 每个条目的 `protocols`、`last_test_protocol` | 改名、去重保序；`protocols` 为 NULL 的仍是 NULL。之后 `extra_protocols` 再去掉账号类型现在自己声明的合并协议（按插件启用版本的清单，见第一节 `one_endpoint_type`），`protocols` 不为 NULL 的账号把它追加到 `protocols` 末尾（已有就不重复），为 NULL 的不变 |
   | `settings` | `failure_policy`、`failure_policy_history` 里每条规则的 `match.protocols` | 改名、去重保序；`revision` 不变 |
   | `sticky_rules` | `match.protocols` | 同上（内置规则启动时按新平台定义重写，管理员改过的靠迁移） |
   | `protocol_converter_choices` | 主键 `(protocol, side)` | 旧 id 那行：新 id 已有同一侧的选择就删掉旧行（保留新 id 的选择），否则改名 |
   | `plugin_versions` | `converter_choices` 的键 `"<协议>/inbound"` | 同上：新键已有就丢旧键，否则改名 |
   | `async_tasks`、`task_submission_receipts` | `protocol` | 改名 |
-  | `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 一条 `UPDATE` 改写；`hops` 是路径，只改名不去重（形式转换的 `["gemini.stream_generate","gemini.generate"]` 成为 `["gemini.generate","gemini.generate"]`） |
+  | `usage_logs` | `protocol`、`upstream_protocol`、`conversion.hops` | 一条 `UPDATE` 改写这三处任一处有旧 id 的行（`hops` 里任何一跳都算）；`hops` 是路径，只改名不去重（形式转换的 `["gemini.stream_generate","gemini.generate"]` 成为 `["gemini.generate","gemini.generate"]`） |
   | `usage_hourly` | `protocol` | 改名后同一个键（小时 + 各维度）上的行合并，各计数列相加 |
 
 - 不改的：`audit_logs`、`notifications`、事件 outbox `events`（当时的记录）；`plugin_versions.manifest`（已发布的包原样保存）；`accounts_protocols_backup_0130`（只有 0130 的回滚脚本读它，过了 0132 不能再用那个脚本，见第五节）；插件自己的表（例如审核插件 `plg_moderation__events.protocol`，归插件迁移管）。
@@ -36,10 +36,10 @@ PGOPTIONS='-c default_transaction_read_only=on' \
 
 | `section` | 含义 | 要做的事 |
 |---|---|---|
-| `old_ids` | 每个表、列一行：`subject` 是 `表.列`，`rows` 是含旧 id 的行数（0 也列出） | 记下 `usage_logs.protocol\|upstream_protocol` 和 `usage_hourly.protocol` 的数，用来估停机时长（第二节），升级后对照（第三节） |
+| `old_ids` | 每个表、列一行：`subject` 是 `表.列`，`rows` 是含旧 id 的行数（0 也列出） | 记下 `usage_logs.protocol\|upstream_protocol\|conversion` 和 `usage_hourly.protocol` 的数，用来估停机时长（第二节），升级后对照（第三节） |
 | `one_of_pair` | 未删除的账号（`account_id`、`account_name`、`account_state`）在某处（`field`：`protocols`、`extra_protocols` 或 `model_protocols[i]`，`models` 是该条目点名的模型）只开了 `has`、没开 `gains`；或者一条规则的 `match.protocols` 只写了 `has`、没写 `gains`（`subject` 是 `failure_policy`，`field` 是 `retry_rules/<id>` 或 `account_rules/<id>`；`subject` 是 `sticky_rules`，`field` 是规则名） | **要看**：升级后账号同时接 `gains` 的端点。例如只开 `openai.images` 的账号开始接改图，只开 `openai.images_edit` 的账号开始接生图；Gemini 同理。不想要的，升级后在账号上整体关掉这个协议，或换账号承接。**只写了一个旧 id 的规则迁移后会同时匹配另一端点的请求**（故障策略的重试 / 换号规则、粘性规则都是）；不想要的，升级后改规则的匹配条件 |
 | `converter_choice` | 旧 id 上的转换器选择，`subject` 是 `协议/侧`，`has` 是它的提供者。`field` = `renamed`：改到新 id 上，这个提供者从此负责合并后的整个协议；`dropped`：新 id 已有自己的选择（提供者是 `gains`），旧的这条丢掉 | 逐条核对 `renamed` 的提供者能处理合并后协议的**两个**端点（它原来只负责其中一个：改图或流式）；不能的，升级后在“协议与转换”页改选别的提供者 |
-| `one_endpoint_type` | 已安装插件的启用版本里，只声明了一对端点之一的账号类型（`subject` 是 `插件/类型`，`field` 是平台，声明了 `has`、没声明 `gains`；`rows` 是它未删除的账号数） | 内置插件都没有这种类型。第三方插件有的话，问作者协议 4 版本怎么声明。合并后的协议成了这个类型自己声明的协议：它的账号若在 `extra_protocols` 里开了另一个 id，迁移按这一版清单把它从 `extra_protocols` 去掉（声明的协议不能写在那里），协议本身由 `protocols` 决定 |
+| `one_endpoint_type` | 已安装插件的启用版本里，只声明了一对端点之一的账号类型（`subject` 是 `插件/类型`，`field` 是平台，声明了 `has`、没声明 `gains`；`rows` 是它未删除的账号数） | 内置插件都没有这种类型。第三方插件有的话，问作者协议 4 版本怎么声明。合并后的协议成了这个类型自己声明的协议：它的账号若在 `extra_protocols` 里开了另一个 id，迁移按这一版清单把它从 `extra_protocols` 去掉（声明的协议不能写在那里），`protocols` 不为 NULL 的账号把它追加进 `protocols`（开一个就是开两个），所以这样的账号原来只接改图（或流式）的，升级后两个端点都接；它们也列在 `one_of_pair`（`field` 是 `extra_protocols`） |
 
 `one_of_pair` 里 `protocols` 为 NULL（声明的协议全开）的账号不会出现：它们本来就两个都开。
 
@@ -48,27 +48,42 @@ PGOPTIONS='-c default_transaction_read_only=on' \
 照 `next/deploy/gateway/README.md` 的“停机重新部署”和 CHANGELOG 里 0.2.0 那一节的做法（Host API 不变，但插件协议变了，旧内置插件在新核心上加载不了，计划升级带不过去）：
 
 1. **关 newapi 上接 sup2api 的渠道**（例如 392，以及其他指向本站的渠道），看本站请求量降到 0、在途请求结束，再往下走。记下每个渠道原来的状态，第三节恢复时照原样恢复（原来就是停用的保持停用）。
-2. **存统计基线**（第三节第 3 步对照用）。先等汇总追上：`SELECT count(*) FROM usage_hourly_dirty` 为 0（汇总任务每分钟跑一次）。再记下汇总覆盖的小时范围 `[LOW, HIGH)`，存这个范围里按新 id 归并后 `usage_hourly` 的请求数、费用合计，以及 `HIGH` 之前 `usage_logs` 按天、按新 id 的合计（升级后的请求都在 `HIGH` 之后，不影响对照）：
+2. **存统计基线**（第三节第 3 步对照用）。先等汇总追上：`SELECT count(*) FROM usage_hourly_dirty` 为 0（汇总任务每分钟跑一次）。再记下比对的范围，升级后用同一份：
+   - `usage_logs` 当前最大的 `id`（`MAXID`）：升级后的请求 `id` 都比它大，不进比对；
+   - 汇总覆盖的小时 `[LOW, HIGH)`（`usage_hourly_state`）。从没汇总过时它是空的，记成 `0 0`，`usage_hourly` 那部分输出为空，只比 `usage_logs`；
+   - 当时还没结清的行（`billing_status` 不是 `billed`、`free`：`pending`、`failed` 待记账，`reserved` 预扣待对账）的 `id`，存进 `usage-unsettled.txt`。升级后它们记账或对账结清会改费用，比对时排除这些行，`usage_hourly` 也不比它们所在的小时。
 
    ```sh
-   psql "$DATABASE_URL" -X -A -t -F ' ' -c "SELECT extract(epoch FROM low)::bigint, extract(epoch FROM high)::bigint FROM usage_hourly_state" > usage-span.txt
-   read LOW HIGH < usage-span.txt    # 升级后用同一个范围
+   psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -A -t -F ' ' -o usage-span.txt -c "
+     SELECT (SELECT coalesce(max(id), 0) FROM usage_logs),
+            coalesce((SELECT extract(epoch FROM low)::bigint FROM usage_hourly_state), 0),
+            coalesce((SELECT extract(epoch FROM high)::bigint FROM usage_hourly_state), 0)"
+   psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -A -t -o usage-unsettled.txt -c "
+     SELECT coalesce(array_agg(id ORDER BY id), '{}') FROM usage_logs WHERE billing_status NOT IN ('billed', 'free')"
+   read MAXID LOW HIGH < usage-span.txt    # 升级后在同一目录用同一份 usage-span.txt、usage-unsettled.txt
    PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 --csv \
-     -v low="$LOW" -v high="$HIGH" -o usage-before.csv <<'SQL'
+     -v maxid="$MAXID" -v low="$LOW" -v high="$HIGH" -o usage-before.csv <<'SQL'
+   \set unsettled `cat usage-unsettled.txt`
+   WITH unsettled_hour AS (
+       SELECT DISTINCT date_trunc('hour', created_at, 'UTC') AS hour FROM usage_logs WHERE id = ANY (:'unsettled'::bigint[])
+   )
    SELECT 'usage_hourly' AS source, NULL::date AS day,
           CASE protocol WHEN 'openai.images_edit' THEN 'openai.images' WHEN 'gemini.stream_generate' THEN 'gemini.generate' ELSE protocol END AS protocol,
           sum(requests) AS requests, sum(total_cost) AS total_cost
-     FROM usage_hourly WHERE created_at >= to_timestamp(:low) AND created_at < to_timestamp(:high) GROUP BY 3
+     FROM usage_hourly
+    WHERE created_at >= to_timestamp(:low) AND created_at < to_timestamp(:high) AND created_at NOT IN (SELECT hour FROM unsettled_hour)
+    GROUP BY 3
    UNION ALL
    SELECT 'usage_logs', (created_at AT TIME ZONE 'UTC')::date,
           CASE protocol WHEN 'openai.images_edit' THEN 'openai.images' WHEN 'gemini.stream_generate' THEN 'gemini.generate' ELSE protocol END,
           count(*), sum(total_cost)
-     FROM usage_logs WHERE created_at < to_timestamp(:high) GROUP BY 2, 3
+     FROM usage_logs WHERE id <= :maxid AND id <> ALL (:'unsettled'::bigint[])
+    GROUP BY 2, 3
     ORDER BY 1, 2, 3;
    SQL
    ```
 
-   `usage_logs` 那部分整表扫一遍，按预检的行数估时间。
+   `usage_logs` 那部分整表扫一遍，按预检的行数估时间。核心不会自动删除使用记录；运营方若有自己清理旧使用记录或 `usage_hourly` 的脚本、定时任务，从这一步到第三节比对完都不要跑：删掉的行会让 `usage_logs` 的计数变少，删除触发器还会让那些小时的汇总重算，`diff` 会出现与迁移无关的差异。
 3. 第三方插件（商店插件）还没有协议 4 版本的，先在插件页停用（不要卸载）。
 4. 没有在途计划（`sub2api-gateway status`）。
 5. 停掉全部节点（`docker compose stop`，确认容器都已退出）。
@@ -91,7 +106,7 @@ PGOPTIONS='-c default_transaction_read_only=on' \
 
 1. 迁移记录 132 条，`0132_merge_protocol_endpoints.sql` 在内。
 2. 重跑预检，`old_ids` 各行都是 0（其余各节在升级后没有意义，不用看）。
-3. 统计没有变：`read LOW HIGH < usage-span.txt` 取回升级前的范围，用第二节第 2 步的第二条 `psql`（改成 `-o usage-after.csv`）再跑一次，`diff usage-before.csv usage-after.csv` 应当为空：`usage_hourly` 合并只改了键，合计不变；`usage_logs` 只改了协议列。
+3. 统计没有变：在第二节第 2 步的目录里 `read MAXID LOW HIGH < usage-span.txt` 取回升级前的范围，把那一步最后一条 `psql`（连同 `usage-unsettled.txt`）改成 `-o usage-after.csv` 再跑一次，`diff usage-before.csv usage-after.csv` 应当为空：`usage_hourly` 合并只改了键，合计不变；`usage_logs` 只改了协议列。升级前没结清的行和它们所在的小时、升级后的请求都不在比对里，所以对账、记账照常进行也不会造成差异。
 4. 抽查预检 `one_of_pair` 里的几个账号：编辑页能打开、保存；协议里只剩新 id。
 5. 冒烟：一个 Gemini 账号的 `generateContent` 与 `streamGenerateContent`，一个 OpenAI（或 grok_build、codex）账号的生图与改图，结果 200、`billed`，使用记录里协议是 `gemini.generate` / `openai.images`。
 6. 全部插件 active、restarts 0，日志 ERROR 0，没有 `manifest validation failed`。

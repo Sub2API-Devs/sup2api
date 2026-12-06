@@ -67,11 +67,10 @@ func TestReconcileFactsFollowTheEndpoint(t *testing.T) {
 	}
 }
 
-// When the current generation cannot say which endpoint a row went
-// upstream on - its client endpoint or its account type is gone - the
-// facts are typed by the first endpoint of its upstream protocol, not
-// dropped; only a row whose protocol is gone too keeps the estimate's
-// metrics.
+// When the row's account type is still there but its client endpoint is
+// gone, the facts are typed by the first endpoint of its upstream
+// protocol, not dropped; a row whose account type or protocol is gone
+// keeps the estimate's metrics.
 func TestReconcileFactsFallBackToTheProtocol(t *testing.T) {
 	s := reconcileService(vidEditGen())
 	facts := map[string]string{"images": "2", "edits": "3"}
@@ -80,7 +79,7 @@ func TestReconcileFactsFallBackToTheProtocol(t *testing.T) {
 	}
 	row := vidRow("/vid/v1/edit", nil)
 	row.p.PluginKey = "gone"
-	if m := s.reconciledFacts(&settleEntry{}, row, facts); len(m) != 1 || m["images"] != float64(2) {
+	if m := s.reconciledFacts(&settleEntry{}, row, facts); m != nil {
 		t.Fatalf("unknown type: %v", m)
 	}
 	row = vidRow("/vid/v1/edit", nil)

@@ -496,15 +496,9 @@ func modelsOn(rules *core.ProtocolRules, tp typeProtocol, named []string, others
 
 var _ core.GroupProtocols = (*Service)(nil)
 
-// accountServedProtocols lists the protocols account a serves now; empty
-// when its type is not registered.
-func (s *Service) accountServedProtocols(a *row) []ServedProtocol {
-	bt, _ := s.accountType(a.PluginKey, a.Type)
-	return a.protocolBinding().servedProtocols(typeProtocols(s.gen(), bt, s.d.Converters))
-}
-
-// accountProtocolsView is accountServedProtocols for the account's page:
-// followed by the extra protocols nothing serves now (stale).
+// accountProtocolsView lists the protocols account a serves now (none when
+// its type is not registered), followed by the extra protocols nothing
+// serves now (stale).
 func (s *Service) accountProtocolsView(a *row) []ServedProtocol {
 	bt, _ := s.accountType(a.PluginKey, a.Type)
 	b, served := a.protocolBinding(), typeProtocols(s.gen(), bt, s.d.Converters)
