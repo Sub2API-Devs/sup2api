@@ -10770,6 +10770,8 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 2. **上游拒绝（上游回了非 101）**：辅助进程回一个普通 HTTP 响应（状态码建议就用上游的），带 `X-Sub2api-Bridge-Resp`（`status` 是上游状态码，`headers` 是上游响应头），响应体是上游的响应体。核心以 `status`、`headers` 为准（不看本机状态码），`gzip`/`zstd` 编码的响应体按 `/http` 的规则解开，交给网关当作握手被拒：配额观测、`ClassifyError` 决定是否换号，与直连拨号被拒相同。
 3. **本机错误（上游没有回答：拨号、代理、TLS、SSRF 拒绝、参数错误等）**：任意状态码（建议 502），带 `X-Sub2api-Bridge-Error: <说明>`，不带 `X-Sub2api-Bridge-Resp`。核心把它当作连接失败（`ClassifyError` 的 `transport_error`）。
    - **本机容量不足**是本机错误的一种：辅助进程因为自己的上限拒绝建连，没有碰上游。codex 辅助进程有两个这样的上限：全局并发中继 1024 条，以及每账号上游连接数（插件设置 `ws_max_connections`，握手内部头 `x-sub2api-codex-ws-max-conns`）。这时回 `503`，`X-Sub2api-Bridge-Error` 的说明**必须以 `local capacity: ` 开头**（含冒号后的空格），例如 `local capacity: websocket connection limit for this account reached (8)`。核心按这个前缀判定为本地失败：只换号，不冷却账号。别的本机错误不得使用这个前缀。
+   - **核心记录这条说明**（2026-12-06，讨论串 #30，核心 0.3.3）：没有上游状态码的失败，`X-Sub2api-Bridge-Error` 的说明（或核心自己的传输错误）写进使用记录的错误信息，走失败策略时也一样；URL 里的用户名密码替换成 `***`。客户端看到的仍是 `upstream request failed`。codex 辅助进程（0.6.1 起）在上游 HTTP、WebSocket 连接失败时同样往 stderr 打一行 `sub2api-codex-cli: <http|websocket> upstream error: <说明>`，不含令牌和请求头，URL 用户信息脱敏。
+   - **代理隧道每条报文一次写出**（同上，codex 0.6.1）：辅助进程经代理拨上游时，SOCKS5 的问候、用户名密码子协商、CONNECT 请求，以及 HTTP `CONNECT` 请求，各自一次写出（一个 TCP 段）。有的 SOCKS5 代理只读一次问候，收到不完整的问候就断开（Decodo）；官方 fork 的 `connect_via_proxy` 把问候拆成两次写，所以 codex 辅助进程在它下面垫一层写缓冲（`ws_upstream::tunnel`），只影响到代理这一跳，上游看到的 TLS 和帧层不变。
 
 Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的同一组间隔（50、150、300 毫秒）重试本机连接；本机请求的头和 Meta 不变。
 
