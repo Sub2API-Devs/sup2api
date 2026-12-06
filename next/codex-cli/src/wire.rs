@@ -1757,7 +1757,7 @@ mod tests {
         assert_eq!(body_tm["request_kind"], "compaction");
         assert_eq!(body_tm["agent_name"], "planner");
         assert_eq!(body_tm["sandbox_mode"], "workspace-write");
-        assert_eq!(body_tm["codex_version"], "0.173.0");
+        assert_eq!(body_tm["codex_version"], "0.174.0");
         assert!(body_tm.get("workspaces").is_none());
         assert_eq!(body_tm["tool_namespaces_info"]["mcp"], 3);
 

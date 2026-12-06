@@ -8,7 +8,24 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心 0.3.2（开发中，讨论串 #27）：传输桥的 WebSocket 升级、原生 WS 运行时判断、轮中控制消息（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **传输桥 `GET /ws`**（CONTRACTS §157）：经随包辅助进程出站的插件（codex）可以由辅助进程拨出上游 WebSocket，握手和帧层由辅助进程按官方客户端实现；`UpstreamTransport` 新增能力位 `websocket`，SDK `clibridge.Config.WithWebSocket()`；插件设置里的开关经 `Configure` 生效（`ConfigureResponse.upstream_websocket`，SDK `Bridge.SetWebSocket`），切换只影响新会话。
+- **原生 WS 按运行时判断**：声明了 `platform.websocket.v1` 的插件，只有传输桥此刻支持 `/ws` 才算原生；辅助进程不支持、插件开关关掉或重启期间，自动回到 HTTP 桥（只服务勾选了转换的账号）。账号列表的“转”标记跟着变。
+- **轮中控制消息**：openai 平台的 Responses WebSocket 声明 `controlMessages`（`response.interrupt`、`response.cancel`），原生会话在一轮进行中也原样转给上游，官方 Codex 按 Esc 中断不再被 409 拒绝。
+- **401 后重连**：原生会话里上游回 401 错误事件后丢掉上游连接，下一轮用续期后的凭证重新连接。
+- **老账号**：以前经转换开放、现在类型原生声明的协议（如 codex 的 `openai.responses_ws`）继续开放，编辑账号不报错。`protocols` 是显式列表的账号，第一次保存协议设置时把它迁进 `protocols`，控制台显示为已勾、可以取消；`protocols` 为全部开放的账号仍保留在 `extra_protocols`（CONTRACTS §157.8）。
+- **传给辅助进程的请求头**：名字一律小写，核心不排序（顺序不表达意图）；codex 的最终顺序由辅助进程按官方客户端决定，grok_build 照旧按给定顺序发出。
+- **辅助进程的本机拒绝不冷却账号**：辅助进程因自己的连接上限回 503 `local capacity: …`、或传输桥此刻不支持 WebSocket 升级时，网关换号，不冷却、不停用账号，失败策略也不跑账号规则，健康统计不计（CONTRACTS §157.9）。
+- **关掉原生 WebSocket 后的在途会话**：上游连接结束后，账号类型已不再原生服务 WebSocket 时，下一轮以 1012 关闭客户端连接让它重连选路，不再让这一轮按“没有可用账号”失败（CONTRACTS §157.5）。
+- **codex 对齐基线改为官方正式版 rust-v0.174.0**（以前是 main 的 4a7cc49，即 0.176.0-alpha.25）：`version`、默认 User-Agent 改为 0.174.0；HTTP 与 WebSocket 握手都不再发 `x-codex-installation-id` 头（0.174.0 只放在 `client_metadata`），握手头顺序随之变成 `originator` 后紧跟 `openai-beta`；辅助进程 `sub2api-codex-cli` 0.174.0 把 zstd-sys 钉回 2.1.2+zstd.1.5.7。黄金样本按 0.174.0 重采（共享目录 thread27/golden-0.174.0）。
+- **codex 默认身份改为官方交互 TUI**：originator `codex-tui`，User-Agent `codex-tui/0.174.0 ({系统}; {架构}) {终端} (codex-tui; 0.174.0)`；系统段按 os_info 3.14.0 的规则（如 `Debian 13.0.0`）。账号或设置里存的值与旧默认值（`codex_cli_rs`、本机旧默认 User-Agent）逐字相同时，读取时当作未设置（不改库）。控制台的 User-Agent 预设同样改为 TUI 格式，旧格式仍能识别。
+- **codex 预热与 turn metadata**：WebSocket 预热（`generate:false`）按官方写 `request_kind: prewarm`、空 `turn_id`，不带轮次字段；TUI 输入框轮次补 `workspace_kind: projectless`，标题生成等辅助线程不补 `turn_trigger`。辅助进程丢弃由预热打开的连接的 101 turn-state。
+- **codex 账号检查**：辅助进程在新建上游 WebSocket 或发 Responses POST 前，按账号＋出口每 30–60 分钟（随机）发一次官方的 `GET /backend-api/wham/accounts/check`，失败不影响请求（CONTRACTS §157.10）。
+- **codex HTTP 连接**：每个 Responses POST 和账号检查都用新连接（官方每次请求新建客户端）；读到终止事件就结束并丢弃连接（官方不读剩余字节，也不发 TLS close_notify）。
+- **指纹比对**：官方交互 TUI 全场景黄金样本（共享目录 thread27/golden-0.174.0/codex-tui），`fpcapture` 的 `capture.sh MODE=tui`、`candidate-all.sh` 全场景回放比对；`compare -socks-http-proxy` 忽略 socks 代理这一跳的已知差异（上游看不到）。
 - **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。
+- 开发版本号改为 `0.3.2-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-06
 

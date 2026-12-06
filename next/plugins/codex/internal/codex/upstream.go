@@ -54,7 +54,14 @@ var unsupportedFields = []string{
 	"previous_response_id",
 	"generate",
 	"reasoning_effort",
+	"type",
 }
+
+// wsKeptFields are the unsupportedFields a WebSocket `response.create`
+// keeps: `ResponseCreateWsRequest` carries them (codex-rs
+// codex-api/src/common.rs), unlike the HTTP `ResponsesApiRequest`.
+// `type` is the message tag WebSocket sets to "response.create".
+var wsKeptFields = map[string]bool{"previous_response_id": true, "generate": true, "type": true}
 
 // PassHeaders matches `manifest.json` `passHeaders` on both Codex account
 // types. Every header listed here is either populated with its salted/validated
@@ -70,6 +77,11 @@ var PassHeaders = []string{
 	"x-openai-subagent",
 	"x-openai-memgen-request",
 	"x-openai-internal-codex-responses-lite",
+	// Read only to keep raw client values out (both are regenerated:
+	// x-client-request-id is the salted thread id, x-codex-routing-hint
+	// follows the mapped model).
+	"x-client-request-id",
+	"x-codex-routing-hint",
 }
 
 // baseAuthHeaders returns the base authorization and client-identity headers
@@ -98,6 +110,12 @@ const (
 	poolTTLHeader      = "x-sub2api-codex-pool-ttl-min"
 	turnPoolSizeHeader = "x-sub2api-codex-turn-pool-size"
 	turnPoolTTLHeader  = "x-sub2api-codex-turn-ttl-min"
+	// wsMaxConnsHeader caps the account's concurrent upstream WebSocket
+	// connections (setting ws_max_connections); only on handshakes.
+	wsMaxConnsHeader = "x-sub2api-codex-ws-max-conns"
+	// whamUAHeader opts the request into the helper's accounts check
+	// (CONTRACTS §157.10) and names the User-Agent it is sent with.
+	whamUAHeader = "x-sub2api-codex-wham-ua"
 )
 
 // fedRAMPHeader marks the request of a FedRAMP ChatGPT account, as the Codex
@@ -111,7 +129,7 @@ func setValidHeader(h map[string]string, key, val string) {
 }
 
 // responsesHeaders constructs the full header map of an official `codex-rs`
-// `0.172.0` HTTP POST `/backend-api/codex/responses` request.
+// `0.174.0` HTTP POST `/backend-api/codex/responses` request.
 func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
 	headerSessionID := ids.HeaderSessionID
 	if headerSessionID == "" {
@@ -133,6 +151,7 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	setValidHeader(h, "x-openai-subagent", info.subagent)
 	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
 	setValidHeader(h, "x-codex-turn-state", info.turnState)
+	setValidHeader(h, whamUAHeader, appServerUserAgent(h["user-agent"]))
 	if info.poolSize >= 0 {
 		h[poolSizeHeader] = strconv.Itoa(info.poolSize)
 		h[poolTTLHeader] = strconv.Itoa(info.poolTTLMinutes)
@@ -147,6 +166,23 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	if info.responsesLite {
 		h["x-openai-internal-codex-responses-lite"] = "true"
 	}
+	return h
+}
+
+// wsHandshakeHeaders are the values of the official WebSocket handshake
+// (codex-rs core/src/client.rs build_websocket_headers + connect_websocket):
+// the HTTP request's minus the body framing (accept, content-type), with no
+// x-codex-turn-state (the helper owns it per connection, in
+// client_metadata) and no responses-lite header (a client_metadata key on
+// WebSocket), plus openai-beta. The helper decides the headers' order and
+// presence on the wire; the plugin only gives the values.
+func (p *Plugin) wsHandshakeHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
+	h := p.responsesHeaders(c, ids, info)
+	for _, k := range []string{"accept", "content-type", "x-codex-turn-state", "x-openai-internal-codex-responses-lite"} {
+		delete(h, k)
+	}
+	h["openai-beta"] = WebSocketBeta
+	h[wsMaxConnsHeader] = strconv.Itoa(p.settings.Load().wsMaxConnections())
 	return h
 }
 
@@ -214,10 +250,20 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if proto := in.GetMeta().GetProtocol(); proto != ProtocolResponses {
+	var u *pluginsdk.Upstream
+	ws := false
+	switch proto := in.GetMeta().GetProtocol(); proto {
+	case ProtocolResponses:
+		u = pluginsdk.NewUpstream(http.MethodPost, p.responsesURL())
+	case ProtocolResponsesWS:
+		ws = true
+		u = pluginsdk.NewUpstream(http.MethodGet, pluginsdk.WebSocketURL(p.responsesURL()))
+	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
 	}
-	headers, body, err := p.buildResponsesPayloadForClient(
+	// Every client goes through the same normalization (design D2), WebSocket
+	// with the same salts and identity mapping as HTTP (D3).
+	headers, body, err := p.buildPayload(
 		c,
 		in.GetAccount().GetId(),
 		in.GetMeta().GetApiKeyId(),
@@ -225,11 +271,12 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 		in.GetInboundHeaders(),
 		in.GetBody(),
 		true,
+		ws,
 	)
 	if err != nil {
 		return nil, err
 	}
-	u := pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()).HeaderMap(headers)
+	u.HeaderMap(headers)
 	for _, name := range PassHeaders {
 		if headers[name] == "" {
 			u.RemoveHeader(name)
@@ -263,19 +310,36 @@ func (p *Plugin) buildResponsesPayloadForClient(
 	rawBody []byte,
 	emulateClient bool,
 ) (map[string]string, []byte, error) {
+	return p.buildPayload(c, accountID, apiKeyID, clientProtocol, inboundHeaders, rawBody, emulateClient, false)
+}
+
+// buildPayload builds the headers and body of one /responses request: the
+// HTTP POST, or with ws the WebSocket handshake's header values and the
+// turn's `response.create` message. Both share one identity derivation and
+// one normalization.
+func (p *Plugin) buildPayload(
+	c credentials,
+	accountID, apiKeyID int64,
+	clientProtocol string,
+	inboundHeaders map[string]string,
+	rawBody []byte,
+	emulateClient, ws bool,
+) (map[string]string, []byte, error) {
 	nowMs := p.currentTime().UnixMilli()
 	a := p.agent(c)
 	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, rawBody, nowMs)
 	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
-	body, info, err := codexBodyFull(rawBody, inboundHeaders, clientProtocol, ids, nowMs, emulateClient)
+	body, info, err := codexBodyMode(rawBody, inboundHeaders, clientProtocol, ids, nowMs, emulateClient, ws)
 	if err != nil {
 		return nil, nil, err
 	}
 	s := p.settings.Load()
 	info.poolSize, info.poolTTLMinutes = s.sessionPoolValues()
 	info.turnPoolSize, info.turnPoolTTLMinutes = s.turnPoolValues()
-	headers := p.responsesHeaders(c, ids, info)
-	return headers, body, nil
+	if ws {
+		return p.wsHandshakeHeaders(c, ids, info), body, nil
+	}
+	return p.responsesHeaders(c, ids, info), body, nil
 }
 
 func upstreamModel(in *pluginv1.ExecuteRequest) string {
@@ -326,7 +390,7 @@ func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
 }
 
 // codexBody rewrites a Responses JSON payload into the exact official
-// `codex-rs` `0.172.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
+// `codex-rs` `0.174.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
 func codexBody(body []byte) ([]byte, error) {
 	ids := deriveTurnIdentity(0, 0, body)
 	out, _, err := codexBodyWithIdentity(body, ids)
@@ -357,6 +421,21 @@ func codexBodyFull(
 	ids turnIdentity,
 	nowMs int64,
 	emulateClient bool,
+) ([]byte, bodyInfo, error) {
+	return codexBodyMode(body, inboundHeaders, clientProtocol, ids, nowMs, emulateClient, false)
+}
+
+// codexBodyMode is codexBodyFull for HTTP (`ResponsesApiRequest`) or, with
+// ws, for a WebSocket turn: the official `ResponseCreateWsRequest` message
+// (`{"type":"response.create",...}` in its field order, keeping
+// previous_response_id and generate, the WebSocket client_metadata keys).
+func codexBodyMode(
+	body []byte,
+	inboundHeaders map[string]string,
+	clientProtocol string,
+	ids turnIdentity,
+	nowMs int64,
+	emulateClient, ws bool,
 ) ([]byte, bodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
@@ -409,10 +488,22 @@ func codexBodyFull(
 		}
 	}
 
-	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite || useRLite, nowMs)
+	prewarm := ws && root.Get("generate").Type == gjson.False
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite || useRLite, nowMs, ws, prewarm)
 
 	for _, f := range unsupportedFields {
-		d.Delete(f)
+		if !ws || !wsKeptFields[f] {
+			d.Delete(f)
+		}
+	}
+	if ws {
+		d.Set("type", []byte(`"response.create"`))
+		if v := root.Get("previous_response_id"); v.Exists() && (v.Type != gjson.String || strings.TrimSpace(v.Str) == "") {
+			d.Delete("previous_response_id")
+		}
+		if v := root.Get("generate"); v.Exists() && v.Type != gjson.True && v.Type != gjson.False {
+			d.Delete("generate")
+		}
 	}
 
 	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery` when
@@ -469,7 +560,11 @@ func codexBodyFull(
 	if err != nil {
 		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, err.Error())
 	}
-	out := orderResponsesTopLevelFields(metaOut, finalInput)
+	order := &httpFieldOrder
+	if ws {
+		order = &wsFieldOrder
+	}
+	out := order.apply(metaOut, finalInput)
 	return out, bodyInfo{
 		model:          model,
 		serviceTier:    serviceTier,

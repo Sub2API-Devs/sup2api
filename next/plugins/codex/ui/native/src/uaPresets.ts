@@ -1,17 +1,22 @@
-// Built-in official Codex CLI (`codex-rs` 0.173.0) User-Agent presets:
-// `{originator}/0.173.0 ({os_type} {os_version}; {arch}) {terminal_token}`
+// Built-in official Codex CLI (`codex-rs` 0.174.0) User-Agent presets, as the
+// interactive TUI sends them:
+// `{originator}/0.174.0 ({os_type} {os_version}; {arch}) {terminal_token} ({originator}; 0.174.0)`
+// (the app server's client suffix: the TUI initializes it as client
+// `codex-tui`, tui/src/app_server_connection.rs).
 //
 // Every OS type, version string, architecture token, and built-in terminal/shell
-// token matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`)
-// and `codex-rs/terminal-detection/src/lib.rs` (`user_agent()`). Each OS group's
+// token matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`,
+// os_info 3.14.0: versions of at most three numeric parts print as
+// `major.minor.patch`, see osInfoVersion) and
+// `codex-rs/terminal-detection/src/lib.rs` (`user_agent()`). Each OS group's
 // first shell entry (`shells[0]`) is that OS's built-in default terminal/shell,
 // and operators can also enter any custom terminal/shell token while keeping
 // the selected OS and version.
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.173.0'
-const LEGACY_PRESET_VERSIONS = new Set(['0.172.0'])
-export const DEFAULT_ORIGINATOR = 'codex_cli_rs'
+export const CODEX_CLI_VERSION = '0.174.0'
+const LEGACY_PRESET_VERSIONS = new Set(['0.172.0', '0.173.0'])
+export const DEFAULT_ORIGINATOR = 'codex-tui'
 export const CUSTOM_SHELL_VALUE = '__custom__'
 
 export type PresetOSId = 'macos' | 'windows' | 'ubuntu' | 'debian' | 'arch' | 'fedora'
@@ -346,8 +351,9 @@ export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
     shellPlaceholder: 'kitty / zsh / bash / fish / xterm-256color',
     versions: [
       {
+        // os-release has no VERSION_ID on Arch: os_info reports Unknown.
         id: 'arch-rolling-x86_64',
-        version: 'rolling',
+        version: 'Unknown',
         arch: 'x86_64',
         label: { zh: 'Arch Linux Rolling · x86_64', en: 'Arch Linux Rolling · x86_64' }
       }
@@ -441,6 +447,27 @@ export function findOSPreset(osId: string | null | undefined): OSPresetGroup | u
   return UA_OS_PRESETS.find((g) => g.id === osId)
 }
 
+/**
+ * os_info 3.14.0's `Version::from_string` then Display: a string of at most
+ * three dot-separated numbers prints as `major.minor.patch` (`13` → `13.0.0`,
+ * `24.04` → `24.4.0`), anything else as it is, and an empty one as `Unknown`.
+ */
+export function osInfoVersion(raw: string): string {
+  const s = raw.trim()
+  if (!raw) return 'Unknown'
+  const parts = s.split('.')
+  if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
+  if (parts.length === 0 || parts.length > 3) return raw
+  const nums: string[] = []
+  for (const p of parts) {
+    const d = p.startsWith('+') ? p.slice(1) : p
+    if (!/^[0-9]+$/.test(d)) return raw
+    nums.push(BigInt(d).toString())
+  }
+  while (nums.length < 3) nums.push('0')
+  return nums.join('.')
+}
+
 function effectiveOriginator(originator: string | undefined): string {
   const trimmed = (originator ?? '').trim()
   return trimmed || DEFAULT_ORIGINATOR
@@ -462,13 +489,16 @@ export function formatPresetUserAgent(
   const ver = group.versions.find((v) => v.id === versionId) ?? group.versions[0]
   const orig = effectiveOriginator(originator)
   const trimmedShell = shellToken.trim()
-  const base = `${orig}/${CODEX_CLI_VERSION} (${group.osType} ${ver.version}; ${ver.arch})`
-  if (trimmedShell) return `${base} ${trimmedShell}`
+  const base = `${orig}/${CODEX_CLI_VERSION} (${group.osType} ${osInfoVersion(ver.version)}; ${ver.arch})`
+  const suffix = ` (${orig}; ${CODEX_CLI_VERSION})`
+  if (trimmedShell) return `${base} ${trimmedShell}${suffix}`
   if (allowEmptyShell) return base
-  return `${base} ${group.shells[0].token}`
+  return `${base} ${group.shells[0].token}${suffix}`
 }
 
 const PRESET_UA_RE = /^(.+)\/([^\s(/]+)\s+\(([^;()]+);\s*([^;()]+)\)(?:\s+(.+))?$/
+// The app server's client suffix ` ({client}; {version})` at the end.
+const CLIENT_SUFFIX_RE = /\s+\(([^()]*);\s*(\d+\.\d+\.\d+[^()]*)\)$/
 
 /**
  * Parses a stored `user_agent` back into a built-in `(osId, versionId, shellToken)`
@@ -478,7 +508,8 @@ const PRESET_UA_RE = /^(.+)\/([^\s(/]+)\s+\(([^;()]+);\s*([^;()]+)\)(?:\s+(.+))?
 export function parsePresetUserAgent(rawUA: string | null | undefined): ParsedPresetSelection {
   const trimmed = (rawUA ?? '').trim()
   if (!trimmed) return { mode: 'default' }
-  const m = PRESET_UA_RE.exec(trimmed)
+  const suffix = CLIENT_SUFFIX_RE.exec(trimmed)
+  const m = PRESET_UA_RE.exec(suffix ? trimmed.slice(0, suffix.index) : trimmed)
   if (!m) return { mode: 'custom' }
   const [, , verStr, osAndVer, archRaw, termRaw] = m
   if (verStr !== CODEX_CLI_VERSION && !LEGACY_PRESET_VERSIONS.has(verStr)) return { mode: 'custom' }
@@ -490,7 +521,13 @@ export function parsePresetUserAgent(rawUA: string | null | undefined): ParsedPr
     const prefix = `${group.osType} `
     if (!sys.startsWith(prefix)) continue
     const osVersion = sys.slice(prefix.length).trim()
-    const matchedVer = group.versions.find((v) => v.version === osVersion && v.arch === arch)
+    // Both the os_info form and the raw one older presets stored (`13`,
+    // `rolling` for Arch) select the preset.
+    const matchedVer = group.versions.find(
+      (v) =>
+        v.arch === arch &&
+        (v.version === osVersion || osInfoVersion(v.version) === osVersion || (group.id === 'arch' && osVersion === 'rolling'))
+    )
     if (!matchedVer) continue
     const matchedShell = group.shells.find((s) => s.token === term)
     if (matchedShell) {
