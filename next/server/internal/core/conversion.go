@@ -205,15 +205,25 @@ func DeclaresProtocol(g Generation, b AccountTypeBinding, protocol string) bool 
 // as if it did not declare ep, and serves its turns over HTTP through a
 // conversion like any other type (CONVERT-MATRIX §3.5).
 func ServesNatively(b AccountTypeBinding, ep manifest.Endpoint) bool {
+	if !BuildsNatively(b, ep) {
+		return false
+	}
 	if !ep.WebSocket() {
 		return true
 	}
-	if b.Plugin.Manifest == nil || !slices.ContainsFunc(b.Plugin.Manifest.Capabilities,
-		func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket }) {
-		return false
-	}
 	ws, ok := b.Client.(UpstreamWebSocketer)
 	return !ok || ws.UpstreamWebSocket()
+}
+
+// BuildsNatively is the static part of ServesNatively: what b's manifest
+// says, whatever b can dial at this moment. A WebSocket endpoint only when
+// b's plugin declares platform.websocket.v1.
+func BuildsNatively(b AccountTypeBinding, ep manifest.Endpoint) bool {
+	if !ep.WebSocket() {
+		return true
+	}
+	return b.Plugin.Manifest != nil && slices.ContainsFunc(b.Plugin.Manifest.Capabilities,
+		func(c manifest.Capability) bool { return c.ID == manifest.CapPlatformWebSocket })
 }
 
 // UpstreamWebSocketer is implemented by a PlatformPlugin whose outbound
@@ -229,19 +239,24 @@ type UpstreamWebSocketer interface {
 // is cross for account type b: it reaches b's accounts only where each
 // opens it (ProtocolRules.Serves, CONTRACTS §110.1), because b does not
 // declare the protocol it is judged by - ep's, for a count_tokens endpoint
-// the generation protocol of its family - or does not serve ep as it is
-// (ServesNatively). An endpoint of a protocol b declares that b reaches
-// only through a conversion (image edits converted to Responses for a type
-// declaring image generations alone) is not cross: the account's binding
-// of the protocol decides it, as for every endpoint of the protocol
-// (CONTRACTS §156.1). The gateway's routes and the account module's
-// protocol views and checks all judge by it.
+// the generation protocol of its family - or its manifest does not build ep
+// as it is (BuildsNatively). An endpoint of a protocol b
+// declares that b reaches only through a conversion is not cross: the
+// account's binding of the protocol decides it, as for every endpoint of
+// the protocol (CONTRACTS §156.1). So image edits converted to Responses
+// for a type declaring image generations alone, and a WebSocket endpoint b
+// builds but cannot dial at this moment (ServesNatively false: its switch
+// off, its plugin or transport bridge restarting), served through the HTTP
+// bridge to the accounts opening the protocol in their protocols (CONTRACTS
+// §157.5). Both are static, so an account's binding stays valid and served
+// whatever the runtime judges. The gateway's routes
+// and the account module's protocol views and checks all judge by it.
 func CrossProtocol(g Generation, b AccountTypeBinding, ep manifest.Endpoint) bool {
 	judged := ep.Protocol
 	if family := CountTokensFamily(judged); family != "" {
 		judged = family
 	}
-	return !ServesNatively(b, ep) || !DeclaresProtocol(g, b, judged)
+	return !BuildsNatively(b, ep) || !DeclaresProtocol(g, b, judged)
 }
 
 // ServesProtocol reports whether an account type serves a protocol, natively

@@ -174,7 +174,12 @@ func wsCalls(calls []MockRequest) (handshakes, turns []MockRequest) {
 	for _, r := range calls {
 		switch r.Method {
 		case http.MethodGet:
-			handshakes = append(handshakes, r)
+			// Only upgrades: the codex helper also reads the workspace
+			// routing (GET /backend-api/wham/accounts/check) as the official
+			// client does before its first connection.
+			if strings.EqualFold(r.Header("upgrade"), "websocket") {
+				handshakes = append(handshakes, r)
+			}
 		case "WS":
 			turns = append(turns, r)
 		}
