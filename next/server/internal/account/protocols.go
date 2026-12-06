@@ -192,10 +192,11 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 	if !in.setsProtocols() {
 		return nil
 	}
-	served, b := ts.protocols, cur.savedBinding()
+	served, saved := ts.protocols, cur.savedBinding()
+	b := saved
 	var fe []core.FieldError
 	if in.ExtraProtocols != nil {
-		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, b.extra)
+		extra, errs := normalizeExtraProtocols(ctx, *in.ExtraProtocols, ts, saved.extra)
 		fe = append(fe, errs...)
 		in.ExtraProtocols, b.extra = &extra, extra
 	}
@@ -207,6 +208,7 @@ func (in *input) checkProtocols(ctx context.Context, ts typeServing, cur *row) [
 		}
 		b.protocols = in.Protocols.V
 	}
+	in.settleDeclaredExtras(ts, saved, &b)
 	if in.ModelProtocols != nil {
 		rules, errs := normalizeModelProtocols(ctx, *in.ModelProtocols, served)
 		fe = append(fe, errs...)
@@ -295,20 +297,67 @@ func normalizeProtocols(ctx context.Context, in []string, served []typeProtocol)
 	return normalizeBindable(ctx, "protocols", in, served, true)
 }
 
+// declares reports a protocol the type declares and serves as it is (not
+// through a conversion).
+func (ts typeServing) declares(protocol string) bool {
+	tp := findProtocol(ts.protocols, protocol)
+	return tp != nil && !tp.cross
+}
+
+// settleDeclaredExtras applies rule one (CONTRACTS §157.8) to the binding b
+// a protocol request leaves the account with: the saved extra protocols
+// the type has come to declare since they were opened as conversions.
+//   - b.protocols nil (every own protocol open, M1): they stay in
+//     extra_protocols, carried over though the request leaves them out (the
+//     console does not show them), so a plugin going back to not declaring
+//     them leaves the account served through the conversion again.
+//   - b.protocols an explicit list kept from the saved account (M2): they
+//     move into protocols, where the console shows them ticked and the
+//     administrator can close them; they are never carried over again.
+//   - b.protocols an explicit list replacing the saved nil (the
+//     administrator chose them, having seen every own protocol open): they
+//     leave extra_protocols, and protocols is as chosen.
+//
+// Rule two (core.ProtocolRules) still opens them for an account never saved
+// since.
+func (in *input) settleDeclaredExtras(ts typeServing, saved protocolBinding, b *protocolBinding) {
+	var moved []string
+	for _, p := range saved.extra {
+		if ts.declares(p) {
+			moved = append(moved, p)
+		}
+	}
+	if len(moved) == 0 {
+		return
+	}
+	extra := slices.DeleteFunc(slices.Clone(b.extra), func(p string) bool { return slices.Contains(moved, p) })
+	switch {
+	case b.protocols == nil:
+		extra = append(extra, moved...)
+	case saved.protocols != nil:
+		protocols := slices.Clone(b.protocols)
+		for _, p := range moved {
+			if !slices.Contains(protocols, p) {
+				protocols = append(protocols, p)
+			}
+		}
+		b.protocols = protocols
+		in.Protocols = nullable[[]string]{Set: true, Valid: true, V: protocols}
+	}
+	b.extra = extra
+	in.ExtraProtocols = &extra
+}
+
 // normalizeExtraProtocols checks an account's extra_protocols: each one a
 // protocol the type serves through a conversion its accounts open
 // (typeProtocol.selectable), never one it declares (opened in protocols).
 // One of saved, the account's saved extra protocols, is kept though no
 // conversion serves it now: its converter may be back later, and the
 // administrator changing another field is not made to drop it. So is one
-// the type has come to declare since it was saved (rule one, CONTRACTS
-// §157.8): it stays opened (core.ProtocolRules), and is carried over even
-// when the request leaves it out, as the console does not show it.
+// the type has come to declare since it was saved; settleDeclaredExtras
+// decides where it goes (rule one, CONTRACTS §157.8).
 func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, saved []string) ([]string, []core.FieldError) {
-	declared := func(protocol string) bool {
-		tp := findProtocol(ts.protocols, protocol)
-		return tp != nil && !tp.cross
-	}
+	declared := ts.declares
 	out, fe := normalizeProtocolList("extra_protocols", in, func(field, protocol string) *core.FieldError {
 		tp := findProtocol(ts.protocols, protocol)
 		switch {
@@ -326,11 +375,6 @@ func normalizeExtraProtocols(ctx context.Context, in []string, ts typeServing, s
 		}
 		return nil
 	})
-	for _, p := range saved {
-		if declared(p) && !slices.Contains(out, p) {
-			out = append(out, p)
-		}
-	}
 	return out, fe
 }
 
