@@ -92,8 +92,15 @@ import (
 
 const maxLog = 100
 
-// maxRecordedBody is how much of a request body the log keeps.
-const maxRecordedBody = 64 << 10
+// maxRecordedBody is how much of a request body the log keeps: 64 KiB, or
+// MOCK_MAX_RECORDED_BODY bytes (golden captures keep whole requests:
+// next/tools/fpcapture/golden/capture.sh SAVE_REQUESTS=1).
+var maxRecordedBody = func() int {
+	if n, err := strconv.Atoi(os.Getenv("MOCK_MAX_RECORDED_BODY")); err == nil && n > 0 {
+		return n
+	}
+	return 64 << 10
+}()
 
 // Usage is the token usage reported by the mock. The same numbers are
 // reported in each API's own shape:

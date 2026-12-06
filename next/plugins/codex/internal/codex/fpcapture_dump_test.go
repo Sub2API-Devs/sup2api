@@ -1,68 +1,136 @@
 package codex
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
+
+	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
-// TestDumpFingerprintCandidate writes the relays this plugin builds for the
-// golden-sample scenarios ws-direct and http-direct (a prewarm then a turn of
-// the official Codex CLI, model gpt-5.5) as JSON files into
-// $FPCAPTURE_CANDIDATE_DIR, for next/tools/fpcapture/golden/candidate.sh to
-// send through the core's transport bridge and the helper. It is skipped
-// without that variable.
+// TestDumpFingerprintCandidate turns the Codex backend requests of a golden
+// sample (FPCAPTURE_CANDIDATE_REQUESTS, capture.sh SAVE_REQUESTS=1: what the
+// official TUI sent) into the relays this plugin builds for the same
+// downstream requests, written to FPCAPTURE_CANDIDATE_OUT for
+// next/tools/fpcapture/golden/candidate.sh to send through the core's
+// transport bridge and the helper. Each official connection becomes one: a
+// WebSocket's messages each go through the plugin as a responses_websocket
+// request (the handshake headers are the first message's); a handshake the
+// upstream refused (no messages) takes its headers from the next request; a
+// POST is one responses request. The official request headers are the
+// downstream's (the core hands over the manifest's passHeaders). Skipped
+// without those variables.
 func TestDumpFingerprintCandidate(t *testing.T) {
-	dir := os.Getenv("FPCAPTURE_CANDIDATE_DIR")
-	if dir == "" {
-		t.Skip("FPCAPTURE_CANDIDATE_DIR not set")
+	in, out := os.Getenv("FPCAPTURE_CANDIDATE_REQUESTS"), os.Getenv("FPCAPTURE_CANDIDATE_OUT")
+	if in == "" || out == "" {
+		t.Skip("FPCAPTURE_CANDIDATE_REQUESTS / FPCAPTURE_CANDIDATE_OUT not set")
 	}
-	b64 := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
-	claims := `{"https://api.openai.com/auth":{"chatgpt_plan_type":"plus","chatgpt_account_id":"00000000-0000-4000-8000-000000000001"},"exp":4102444800}`
-	jwt := b64(`{"alg":"RS256","typ":"JWT"}`) + "." + b64(claims) + ".c2ln"
-	creds := `{"access_token":"` + jwt + `","refresh_token":"rt-fpcapture","chatgpt_account_id":"00000000-0000-4000-8000-000000000001"}`
+	raw, err := os.ReadFile(filepath.Clean(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Data []struct {
+			ID      int64             `json:"id"`
+			Method  string            `json:"method"`
+			Path    string            `json:"path"`
+			Headers map[string]string `json:"headers"`
+			Body    string            `json:"body"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &log); err != nil {
+		t.Fatal(err)
+	}
+	sort.SliceStable(log.Data, func(i, j int) bool { return log.Data[i].ID < log.Data[j].ID })
 
-	const (
-		sid   = "019bfe9b-0000-7000-8000-000000000001"
-		turn  = "019bfe9b-0000-7000-8000-0000000000aa"
-		input = `[{"type":"message","role":"developer","content":[{"type":"input_text","text":"be brief"}]},` +
-			`{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word."}]}]`
-		rest = `"input":` + input + `,"tools":[],"tool_choice":"auto","parallel_tool_calls":true,` +
-			`"reasoning":{"effort":"medium","summary":"auto"},"store":false,"include":["reasoning.encrypted_content"],` +
-			`"prompt_cache_key":"` + sid + `","text":{"verbosity":"low"}`
-		meta = `"client_metadata":{"session_id":"` + sid + `","thread_id":"` + sid + `","turn_id":"` + turn + `",` +
-			`"x-codex-window-id":"` + sid + `:0","x-codex-installation-id":"client-install"}`
-	)
-	inbound := map[string]string{"session-id": sid, "thread-id": sid, "x-client-request-id": sid, "x-codex-window-id": sid + ":0"}
-	build := func(protocol, body string) *pluginv1.UpstreamRequest {
-		in := execRequest(TypeDevice, protocol, body)
-		in.Meta.Model = "gpt-5.5"
-		in.Meta.Stream = protocol == ProtocolResponses
-		in.Account = account(TypeDevice, creds)
-		in.InboundHeaders = inbound
-		return relayed(t, startExecuting(t, DefaultEndpoints), in)
+	type conn struct {
+		ws       bool
+		headers  map[string]string // the official handshake's or POST's
+		messages []string
 	}
-	write := func(name string, v any) {
-		raw, err := json.MarshalIndent(v, "", "  ")
-		if err != nil {
-			t.Fatal(err)
+	var conns []*conn
+	for _, e := range log.Data {
+		if !strings.HasSuffix(e.Path, "/backend-api/codex/responses") {
+			continue
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
-			t.Fatal(err)
+		switch e.Method {
+		case "GET":
+			conns = append(conns, &conn{ws: true, headers: e.Headers})
+		case "WS":
+			if len(conns) > 0 && conns[len(conns)-1].ws {
+				conns[len(conns)-1].messages = append(conns[len(conns)-1].messages, e.Body)
+			}
+		case "POST":
+			conns = append(conns, &conn{headers: e.Headers, messages: []string{e.Body}})
 		}
+	}
+	if len(conns) == 0 {
+		t.Fatal("no Codex responses requests")
+	}
+
+	h := startExecuting(t, DefaultEndpoints)
+	build := func(protocol string, hd map[string]string, body string) *pluginv1.UpstreamRequest {
+		auth := strings.TrimPrefix(hd["authorization"], "Bearer ")
+		creds, _ := json.Marshal(map[string]string{"access_token": auth, "refresh_token": "rt-fpcapture", "chatgpt_account_id": hd["chatgpt-account-id"]})
+		req := execRequest(TypeDevice, protocol, body)
+		req.Meta.Stream = protocol == ProtocolResponses
+		if m := gjson.Get(body, "model").Str; m != "" {
+			req.Meta.Model = m
+		}
+		req.Account = account(TypeDevice, string(creds))
+		req.InboundHeaders = hd
+		return relayed(t, h, req)
 	}
 	type relay struct {
 		URL      string            `json:"url"`
 		Headers  map[string]string `json:"headers"`
 		Messages []string          `json:"messages"`
 	}
-	prewarm := build(ProtocolResponsesWS, `{"type":"response.create","model":"gpt-5.5","stream":true,`+rest+`,"generate":false,`+meta+`}`)
-	main := build(ProtocolResponsesWS, `{"type":"response.create","model":"gpt-5.5","stream":true,`+rest+`,`+meta+`}`)
-	write("ws-direct.json", relay{URL: prewarm.GetUrl(), Headers: prewarm.GetHeaders(), Messages: []string{string(prewarm.GetBody()), string(main.GetBody())}})
-	h := build(ProtocolResponses, `{"model":"gpt-5.5","stream":true,`+rest+`,`+meta+`}`)
-	write("http-direct.json", relay{URL: h.GetUrl(), Headers: h.GetHeaders(), Messages: []string{string(h.GetBody())}})
+	var relays []relay
+	for i, c := range conns {
+		if !c.ws {
+			r := build(ProtocolResponses, c.headers, c.messages[0])
+			relays = append(relays, relay{URL: r.GetUrl(), Headers: r.GetHeaders(), Messages: []string{string(r.GetBody())}})
+			continue
+		}
+		if len(c.messages) == 0 {
+			// Refused: the headers of the request the client sent next.
+			var next string
+			for _, n := range conns[i+1:] {
+				if len(n.messages) > 0 {
+					next = n.messages[0]
+					break
+				}
+			}
+			// The official client opened it for the session prewarm, so its
+			// handshake carries the prewarm's metadata.
+			if strings.HasPrefix(next, "{") {
+				next = `{"generate":false,` + next[1:]
+			}
+			r := build(ProtocolResponsesWS, c.headers, next)
+			relays = append(relays, relay{URL: r.GetUrl(), Headers: r.GetHeaders()})
+			continue
+		}
+		var rl relay
+		for j, m := range c.messages {
+			r := build(ProtocolResponsesWS, c.headers, m)
+			if j == 0 {
+				rl.URL, rl.Headers = r.GetUrl(), r.GetHeaders()
+			}
+			rl.Messages = append(rl.Messages, string(r.GetBody()))
+		}
+		relays = append(relays, rl)
+	}
+	b, err := json.MarshalIndent(map[string]any{"connections": relays}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Clean(out), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

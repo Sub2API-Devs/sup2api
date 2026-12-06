@@ -9,7 +9,11 @@
 # Writes OUT_DIR/SCENARIO.json (features, no secrets) and OUT_DIR/SCENARIO.log.
 #
 # Environment:
-#   CODEX_BIN      official codex binary (required)
+#   CODEX_BIN      official codex binary (required); for MODE=tui the
+#                  entrypoint of the official standalone package
+#                  (codex-package-<target>.tar.gz: bin/codex next to
+#                  codex-package.json), which the TUI's background daemon
+#                  installs from
 #   FPCAPTURE_BIN  fpcapture binary (required)
 #   MOCK_BIN       mock-upstream binary (required)
 #   TRUST          system (default): the capture CA is added to the system
@@ -18,6 +22,13 @@
 #                  points at the CA (the official client then forces rustls
 #                  for HTTP as well)
 #   CODEX_TIMEOUT  seconds the client may run (default 60)
+#   MODE           exec (default): `codex exec`, prompt on stdin; tui: the
+#                  interactive TUI in a pseudo-terminal (tui-drive.py), the
+#                  prompt pasted into the composer
+#   SAVE_REQUESTS  1: also write OUT_DIR/SCENARIO.requests.json, the Codex
+#                  backend requests mock-upstream received (headers and
+#                  bodies; the capture's throwaway token, no real secret),
+#                  the downstream input of a candidate capture (candidate.sh)
 #   CODEX_INTERNAL_ORIGINATOR_OVERRIDE  passed through (the official
 #                  client's process originator; codex exec defaults to
 #                  codex_exec)
@@ -30,12 +41,14 @@ if [ "${1:-}" != "--inner" ]; then
 	out=$(cd "$2" && pwd)
 	exec unshare -rmn sh "$0" --inner "$1" "$out"
 fi
+here=$(cd "$(dirname "$0")" && pwd)
 scenario=$2
 out=$3
 # Not under TMPDIR: the client refuses to set up its helpers in a CODEX_HOME there.
 mkdir -p "${FPCAP_WORK:-$HOME/.cache/fpcapture}"
 work=$(mktemp -d "${FPCAP_WORK:-$HOME/.cache/fpcapture}/run.XXXXXX")
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+# pkill: the TUI's background daemon (MODE=tui) runs from CODEX_HOME in $work.
+trap 'kill $(jobs -p) 2>/dev/null || true; pkill -f "$work/" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 "$FPCAPTURE_BIN" lo-up
 
@@ -72,6 +85,11 @@ check_for_update_on_startup = false
 [analytics]
 enabled = false
 TOML
+if [ "${MODE:-exec}" = tui ]; then
+	# Skip the first-run screens a user has long dismissed: directory trust
+	# and the "try the new model" prompt (answered "use existing model").
+	printf '[projects."%s"]\ntrust_level = "trusted"\n[notice.model_migrations]\n"gpt-5.5" = "gpt-6-sol"\n' "$work" >>"$CODEX_HOME/config.toml"
+fi
 
 limit_ms=${MOCK_CODEX_WS_CONN_LIMIT_MS:-}
 prompt="Reply with one word."
@@ -96,7 +114,9 @@ ws-limit)
 probe) ;;
 *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac
-MOCK_ADDR=127.0.0.1:8080 MOCK_CODEX_WS_CONN_LIMIT_MS="$limit_ms" \
+record_max=""
+[ "${SAVE_REQUESTS:-}" = 1 ] && record_max=$((16 << 20))
+MOCK_ADDR=127.0.0.1:8080 MOCK_CODEX_WS_CONN_LIMIT_MS="$limit_ms" MOCK_MAX_RECORDED_BODY="$record_max" \
 	"$MOCK_BIN" >"$work/mock.log" 2>&1 &
 "$FPCAPTURE_BIN" capture -ca "$work/ca" -upstream http://127.0.0.1:8080 -out "$out/$scenario.json" \
 	-tls 127.0.0.1:443 -connect 127.0.0.1:3128 -socks 127.0.0.1:1080 \
@@ -123,11 +143,22 @@ esac
 cd "$work"
 printf '%s' "$prompt" >"$work/prompt.txt"
 set +e
-{ timeout "${CODEX_TIMEOUT:-60}" "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
-	--color never - <"$work/prompt.txt" 2>&1; echo $? >"$work/status"; } | cut -c1-400 >"$out/$scenario.log"
+if [ "${MODE:-exec}" = tui ]; then
+	{ python3 -I "$here/tui-drive.py" "$work/prompt.txt" http://127.0.0.1:8080 "${CODEX_TIMEOUT:-60}" -- \
+		"$CODEX_BIN" --dangerously-bypass-approvals-and-sandbox 2>&1; echo $? >"$work/status"; } | tail -c 6000 >"$out/$scenario.log"
+	# The TUI starts the shared background app-server daemon (the default
+	# for a packaged install) and leaves it running; stop it.
+	"$CODEX_BIN" app-server daemon stop >/dev/null 2>&1 || true
+else
+	{ timeout "${CODEX_TIMEOUT:-60}" "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
+		--color never - <"$work/prompt.txt" 2>&1; echo $? >"$work/status"; } | cut -c1-400 >"$out/$scenario.log"
+fi
 echo "codex exit status $(cat "$work/status" 2>/dev/null || echo ?)" >>"$out/$scenario.log"
 set -e
 sleep 0.5
+if [ "${SAVE_REQUESTS:-}" = 1 ]; then
+	curl -s --noproxy '*' http://127.0.0.1:8080/__requests >"$out/$scenario.requests.json"
+fi
 kill -TERM "$fp"
 wait "$fp" 2>/dev/null || true
 {
