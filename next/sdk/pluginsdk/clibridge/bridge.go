@@ -60,8 +60,20 @@ type Config struct {
 	ExtraInheritedEnv []string
 	// Zstd optionally declares request-body Zstandard compression rules for the host.
 	Zstd *pluginv1.ZstdCompressionRule
+	// WebSocket reports that the helper serves the WebSocket upgrade GET /ws
+	// (CONTRACTS §157): the host then sends the plugin's outbound WebSocket
+	// handshakes through it and counts the plugin's WebSocket endpoints as
+	// served natively. Leave it off for a helper without /ws.
+	WebSocket bool
 	// Logger receives helper lifecycle and stderr logs (optional).
 	Logger *slog.Logger
+}
+
+// WithWebSocket returns a copy of c reporting that the helper serves the
+// WebSocket upgrade GET /ws (Config.WebSocket).
+func (c Config) WithWebSocket() Config {
+	c.WebSocket = true
+	return c
 }
 
 type readyBanner struct {
@@ -153,10 +165,11 @@ func Start(ctx context.Context, cfg Config) (*Bridge, error) {
 		}
 	}
 	b.transport = &pluginv1.UpstreamTransport{
-		Network: netKind,
-		Address: banner.Addr,
-		Token:   b.token,
-		Zstd:    cfg.Zstd,
+		Network:   netKind,
+		Address:   banner.Addr,
+		Token:     b.token,
+		Zstd:      cfg.Zstd,
+		Websocket: cfg.WebSocket,
 	}
 	if b.sockPath != "" {
 		b.respawnWG.Add(1)

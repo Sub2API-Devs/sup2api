@@ -112,6 +112,10 @@
       "path": "/v1/responses",
       "protocol": "openai.responses_ws",
       "kind": "websocket",
+      "controlMessages": [
+        "response.interrupt",
+        "response.cancel"
+      ],
       "auth": {
         "headers": [
           "authorization"
