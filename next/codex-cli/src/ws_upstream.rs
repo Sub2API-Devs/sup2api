@@ -1090,4 +1090,57 @@ mod tests {
             aws.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
         );
     }
+
+    /// The crates whose versions shape bytes on the wire stay on the versions of
+    /// codex-rs 4a7cc49's Cargo.lock (design §2, R1). Move them together with
+    /// the official baseline.
+    #[test]
+    fn fingerprint_dependencies_match_the_official_lockfile() {
+        let lock = include_str!("../Cargo.lock");
+        let pins = [
+            ("rustls", "0.23.46", None),
+            ("aws-lc-rs", "1.18.1", None),
+            ("aws-lc-sys", "0.45.0", None),
+            ("tokio-rustls", "0.26.4", None),
+            ("http", "1.4.0", None),
+            ("flate2", "1.1.8", None),
+            ("zlib-rs", "0.5.5", None),
+            ("zstd", "0.13.3", None),
+            ("zstd-safe", "7.2.4", None),
+            ("zstd-sys", "2.2.0+zstd.1.6.0", None),
+            ("reqwest", "0.12.28", None),
+            ("hyper", "1.11.1", None),
+            (
+                "tungstenite",
+                "0.27.0",
+                Some("git+https://github.com/openai-oss-forks/tungstenite-rs?rev=e19950ef7828cb311e6d51a6bedcebf0192e055c#e19950ef7828cb311e6d51a6bedcebf0192e055c"),
+            ),
+            (
+                "tokio-tungstenite",
+                "0.28.0",
+                Some("git+https://github.com/openai-oss-forks/tokio-tungstenite?rev=7a920470d62138955446b64220c7609e46ad770e#7a920470d62138955446b64220c7609e46ad770e"),
+            ),
+        ];
+        for (name, version, source) in pins {
+            let entries: Vec<&str> = lock
+                .split("[[package]]")
+                .filter(|p| p.contains(&format!("\nname = \"{name}\"\n")))
+                .collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "{name} must resolve to exactly one version"
+            );
+            assert!(
+                entries[0].contains(&format!("\nversion = \"{version}\"\n")),
+                "{name} must stay at {version}"
+            );
+            if let Some(src) = source {
+                assert!(
+                    entries[0].contains(&format!("source = \"{src}\"")),
+                    "{name} fork commit"
+                );
+            }
+        }
+    }
 }

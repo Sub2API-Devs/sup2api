@@ -284,7 +284,7 @@ pub fn resolve_and_load_custom_ca(
 }
 
 /// Returns the process-wide cached custom CA bundle (`OnceLock`), eliminating
-/// per-request disk reads and SHA-256 hashing on the HTTP/2 hot path.
+/// per-request disk reads and SHA-256 hashing on the HTTP hot path.
 pub fn cached_custom_ca() -> &'static CustomCaBundle {
     CUSTOM_CA_CACHE.get_or_init(|| {
         let codex_var = env::var("CODEX_CA_CERTIFICATE").ok();
