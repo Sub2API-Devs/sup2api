@@ -13,6 +13,7 @@ on('GET', '/nodes', () => [
     boot_id: bootA,
     addr: '10.0.0.11:8080',
     host_version: '0.1.0',
+    platform: 'linux-amd64',
     started_at: startedA,
     last_heartbeat: now(-Math.floor(Math.random() * 4)),
     plugins: {
@@ -25,6 +26,7 @@ on('GET', '/nodes', () => [
     boot_id: bootB,
     addr: '10.0.0.12:8080',
     host_version: '0.1.0',
+    platform: 'linux-arm64',
     started_at: startedB,
     last_heartbeat: now(-Math.floor(Math.random() * 4)),
     plugins: {

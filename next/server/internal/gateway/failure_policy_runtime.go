@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -142,6 +143,10 @@ func (c *call) classifyFailure(ctx context.Context, accountID int64, status int,
 	e := &gwError{Status: clientStatus, Code: codeUpstreamError, RecordType: errTypeUpstream, Message: "upstream request failed"}
 	if status != 0 {
 		e.Message = "upstream returned HTTP " + strconv.Itoa(status)
+	} else {
+		// The client only sees the generic message; the record keeps what
+		// actually broke (e.g. a helper's bridge error), credentials removed.
+		c.rec.ErrorMessage = truncateUTF8(firstNonEmpty(redactURLUserinfo(transport), e.Message), 1000)
 	}
 	if !converted && len(raw) != 0 {
 		e.Raw = raw
@@ -436,4 +441,17 @@ func retryAfterDuration(raw string, now time.Time) (time.Duration, bool) {
 		return at.Sub(now), true
 	}
 	return 0, false
+}
+
+// urlUserinfo matches the user info of every URL in a free-form error text
+// (a proxy URL like socks5://user:pass@host:1080 a transport may echo).
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#]*@`)
+
+// redactURLUserinfo is msg with the user name and password of every URL in it
+// replaced, so transport errors can be recorded without proxy credentials.
+func redactURLUserinfo(msg string) string {
+	if !strings.Contains(msg, "@") {
+		return msg
+	}
+	return urlUserinfo.ReplaceAllString(msg, "${1}***@")
 }

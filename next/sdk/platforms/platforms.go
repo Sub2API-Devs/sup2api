@@ -22,6 +22,13 @@ import (
 //go:embed *.json
 var files embed.FS
 
+// Endpoint ids of openai.images (openai.json): one protocol, image
+// generations and image edits (CONTRACTS §156).
+const (
+	EndpointImagesGenerations = "images_generations"
+	EndpointImagesEdits       = "images_edits"
+)
+
 // raw holds the embedded definitions ordered by platform id; builtin is the
 // decoded form, used for the read-only lookups in this package.
 var raw = mustLoadRaw()
@@ -79,4 +86,19 @@ func IsBuiltin(id string) bool {
 		}
 	}
 	return false
+}
+
+// Endpoint returns the endpoint of a built-in platform by its id, e.g. the
+// endpoint a request goes upstream on (RequestMeta.upstream_endpoint,
+// CONTRACTS §156). It reads the definitions decoded once at start, so it is
+// cheap on a hot path: the result is a copy of the endpoint, but its slices,
+// maps and pointers are the definitions' own and are read only; a caller
+// must not modify them (Builtin gives a copy to edit).
+func Endpoint(platformID, endpointID string) (manifest.Endpoint, bool) {
+	for i := range builtin {
+		if builtin[i].ID == platformID {
+			return builtin[i].Endpoint(endpointID)
+		}
+	}
+	return manifest.Endpoint{}, false
 }

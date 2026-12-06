@@ -14,6 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestUpstreamHTTPErrorVerbatim(t *testing.T) {
@@ -39,7 +40,7 @@ func TestUpstreamHTTPErrorVerbatim(t *testing.T) {
 			if tc.ct != "" {
 				h.Set("Content-Type", tc.ct)
 			}
-			c.preserveHTTPError(e, 400, h, body)
+			c.preserveHTTPError(e, 400, h, body, &typeRoute{})
 			writeError(ctx, FormatAnthropic, e)
 			require.Equal(t, 400, w.Code)
 			require.True(t, bytes.Equal(tc.body, w.Body.Bytes()), "upstream bytes changed")
@@ -88,6 +89,188 @@ func TestUpstreamHTTPErrorPipelinePreservesBodyAndLogMessage(t *testing.T) {
 				require.Equal(t, raw, string(r.body))
 				require.Equal(t, truncateUTF8(upstreamErrorMessage([]byte(raw)), 1000), e.record().ErrorMessage)
 			}
+		})
+	}
+}
+
+// wrappedHTTPError renders raw, an upstream error answer of status on a
+// converted route, to a client of format.
+func wrappedHTTPError(t *testing.T, format string, status int, h http.Header, raw string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	c := &call{c: ctx, format: format, rec: &core.UsageRecord{}}
+	defer c.closeErrorBodies()
+	body, err := c.readUpstreamError(strings.NewReader(raw))
+	require.NoError(t, err)
+	e := &gwError{Status: 502, Code: codeUpstreamError, Message: "upstream returned HTTP " + itoa(int64(status))}
+	c.preserveHTTPError(e, status, h, body, &typeRoute{conv: &fakeConv{}, errorFormat: FormatGemini})
+	writeError(ctx, format, e)
+	require.Equal(t, upstreamErrorMessage([]byte(raw)), c.rec.ErrorMessage)
+	return w
+}
+
+func TestUpstreamHTTPErrorGoogleWrappedForAnthropic(t *testing.T) {
+	google := func(code int, status, msg string) string {
+		return `{"error":{"code":` + itoa(int64(code)) + `,"message":"` + msg + `","status":"` + status + `"}}`
+	}
+	for _, tc := range []struct {
+		name, raw, typ, code string
+		status               int
+	}{
+		{"400", google(400, "INVALID_ARGUMENT", "bad image"), "invalid_request_error", "INVALID_ARGUMENT", 400},
+		{"401", google(401, "UNAUTHENTICATED", "key"), "authentication_error", "UNAUTHENTICATED", 401},
+		{"403", google(403, "PERMISSION_DENIED", "denied"), "permission_error", "PERMISSION_DENIED", 403},
+		{"404", google(404, "NOT_FOUND", "no model"), "not_found_error", "NOT_FOUND", 404},
+		{"413", `{"error":{"code":413,"message":"too big"}}`, "request_too_large", codeUpstreamError, 413},
+		{"429", google(429, "RESOURCE_EXHAUSTED", "quota"), "rate_limit_error", "RESOURCE_EXHAUSTED", 429},
+		{"500", google(500, "INTERNAL", "oops"), "api_error", "INTERNAL", 500},
+		{"503", google(503, "UNAVAILABLE", "overloaded"), "overloaded_error", "UNAVAILABLE", 503},
+		{"529", `{"error":{"message":"busy"}}`, "overloaded_error", codeUpstreamError, 529},
+		// Google's status outranks the HTTP status it came with.
+		{"status wins", google(400, "RESOURCE_EXHAUSTED", "quota"), "rate_limit_error", "RESOURCE_EXHAUSTED", 400},
+		// streamGenerateContent answers a list of errors.
+		{"list", "[" + google(400, "INVALID_ARGUMENT", "listed") + "]", "invalid_request_error", "INVALID_ARGUMENT", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := wrappedHTTPError(t, FormatAnthropic, tc.status, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, tc.raw)
+			require.Equal(t, tc.status, w.Code)
+			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"))
+			j := gjson.ParseBytes(w.Body.Bytes())
+			require.Equal(t, "error", j.Get("type").String(), w.Body.String())
+			require.Equal(t, tc.typ, j.Get("error.type").String())
+			require.Equal(t, tc.code, j.Get("error.code").String())
+			require.Equal(t, gjson.Get(strings.Trim(tc.raw, "[]"), "error.message").String(), j.Get("error.message").String())
+		})
+	}
+}
+
+func TestUpstreamHTTPErrorGoogleRetryInfoBecomesRetryAfter(t *testing.T) {
+	raw := `{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED","details":[` +
+		`{"@type":"type.googleapis.com/google.rpc.QuotaFailure"},` +
+		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12.5s"}]}}`
+	w := wrappedHTTPError(t, FormatAnthropic, 429, http.Header{}, raw)
+	require.Equal(t, "13", w.Header().Get("Retry-After"))
+	// The upstream's own Retry-After stands.
+	w = wrappedHTTPError(t, FormatAnthropic, 429, http.Header{"Retry-After": {"3"}}, raw)
+	require.Equal(t, "3", w.Header().Get("Retry-After"))
+}
+
+func TestUpstreamHTTPErrorNonJSONWrappedForAnthropic(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, msg, typ string
+		status              int
+	}{
+		{"html", "\n<h1>502 Bad Gateway</h1>\n", "<h1>502 Bad Gateway</h1>", "api_error", 502},
+		{"text", "Request payload size exceeds the limit", "Request payload size exceeds the limit", "request_too_large", 413},
+		{"unknown json", `{"q_error":"boom"}`, `{"q_error":"boom"}`, "invalid_request_error", 400},
+		{"empty", "", "upstream returned HTTP 503", "overloaded_error", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := wrappedHTTPError(t, FormatAnthropic, tc.status, http.Header{"Content-Type": {"text/html"}}, tc.raw)
+			require.Equal(t, tc.status, w.Code)
+			j := gjson.ParseBytes(w.Body.Bytes())
+			require.Equal(t, tc.typ, j.Get("error.type").String(), w.Body.String())
+			require.Equal(t, tc.msg, j.Get("error.message").String())
+			require.Equal(t, codeUpstreamError, j.Get("error.code").String())
+		})
+	}
+}
+
+// The upstream bytes pass through as they came on a route speaking the
+// endpoint's own protocol, and on a converting route whose upstream answers
+// errors in the client endpoint's format; any other converting route is
+// answered in the client's format.
+func TestUpstreamHTTPErrorPassthroughUnlessAnotherFormat(t *testing.T) {
+	raw := `{"error":{"code":400,"message":"bad","status":"INVALID_ARGUMENT"}}`
+	conv := &fakeConv{}
+	for _, tc := range []struct {
+		format string
+		rt     *typeRoute
+		passed bool
+	}{
+		{FormatAnthropic, &typeRoute{errorFormat: FormatAnthropic}, true},
+		{FormatGemini, &typeRoute{errorFormat: FormatGemini}, true},
+		{FormatGemini, nil, true},
+		{FormatOpenAI, &typeRoute{conv: conv, errorFormat: FormatOpenAI}, true},
+		{FormatOpenAI, &typeRoute{conv: conv, errorFormat: FormatGemini}, false},
+		{FormatAnthropic, &typeRoute{conv: conv, errorFormat: FormatGemini}, false},
+		{FormatGemini, &typeRoute{conv: conv, errorFormat: FormatOpenAI}, false},
+	} {
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		c := &call{c: ctx, format: tc.format}
+		body, err := c.readUpstreamError(strings.NewReader(raw))
+		require.NoError(t, err)
+		e := &gwError{Status: 502, Code: codeUpstreamError}
+		c.preserveHTTPError(e, 400, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, body, tc.rt)
+		writeError(ctx, tc.format, e)
+		require.Equal(t, 400, w.Code)
+		require.Equal(t, tc.passed, raw == w.Body.String(), "%s %+v: %s", tc.format, tc.rt, w.Body.String())
+		if tc.passed {
+			require.Equal(t, "application/json; charset=UTF-8", w.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// An OpenAI or Gemini client on a converted route gets the upstream's error
+// in its own protocol's shape: the status and message are the upstream's,
+// the type or status name the format's word for that status.
+func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
+	google := `{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED","details":[` +
+		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}`
+	anthropic := `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	openai := `{"error":{"message":"no such model","type":"invalid_request_error","param":"model","code":"model_not_found"}}`
+	for _, tc := range []struct {
+		name, format, upstream, raw string
+		status                      int
+		check                       func(t *testing.T, j gjson.Result, h http.Header)
+	}{
+		{"openai client, gemini upstream", FormatOpenAI, FormatGemini, google, 429, func(t *testing.T, j gjson.Result, h http.Header) {
+			require.Equal(t, "quota", j.Get("error.message").String())
+			require.Equal(t, "rate_limit_error", j.Get("error.type").String())
+			require.Equal(t, "RESOURCE_EXHAUSTED", j.Get("error.code").String())
+			require.True(t, j.Get("error.param").Exists())
+			require.Equal(t, "2", h.Get("Retry-After"))
+		}},
+		{"openai client, anthropic upstream", FormatOpenAI, FormatAnthropic, anthropic, 529, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "Overloaded", j.Get("error.message").String())
+			require.Equal(t, "server_error", j.Get("error.type").String())
+			require.False(t, j.Get("type").Exists(), "Anthropic's envelope leaked")
+		}},
+		{"gemini client, openai upstream", FormatGemini, FormatOpenAI, openai, 404, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.EqualValues(t, 404, j.Get("error.code").Int())
+			require.Equal(t, "no such model", j.Get("error.message").String())
+			require.Equal(t, "NOT_FOUND", j.Get("error.status").String())
+			require.False(t, j.Get("error.type").Exists(), "OpenAI's error object leaked")
+		}},
+		{"gemini client, anthropic upstream", FormatGemini, FormatAnthropic, anthropic, 529, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.EqualValues(t, 529, j.Get("error.code").Int())
+			require.Equal(t, "Overloaded", j.Get("error.message").String())
+			require.Equal(t, "UNAVAILABLE", j.Get("error.status").String())
+		}},
+		{"anthropic client, openai upstream", FormatAnthropic, FormatOpenAI, openai, 404, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "error", j.Get("type").String())
+			require.Equal(t, "not_found_error", j.Get("error.type").String())
+			require.Equal(t, "no such model", j.Get("error.message").String())
+		}},
+		{"openai client, not JSON", FormatOpenAI, FormatGemini, "<h1>502 Bad Gateway</h1>", 502, func(t *testing.T, j gjson.Result, _ http.Header) {
+			require.Equal(t, "<h1>502 Bad Gateway</h1>", j.Get("error.message").String())
+			require.Equal(t, "server_error", j.Get("error.type").String())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			c := &call{c: ctx, format: tc.format, rec: &core.UsageRecord{}}
+			body, err := c.readUpstreamError(strings.NewReader(tc.raw))
+			require.NoError(t, err)
+			e := &gwError{Status: 502, Code: codeUpstreamError}
+			c.preserveHTTPError(e, tc.status, http.Header{"Content-Type": {"text/plain"}}, body, &typeRoute{conv: &fakeConv{}, errorFormat: tc.upstream})
+			writeError(ctx, tc.format, e)
+			require.Equal(t, tc.status, w.Code)
+			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), w.Header().Get("Content-Type"))
+			tc.check(t, gjson.ParseBytes(w.Body.Bytes()), w.Header())
 		})
 	}
 }

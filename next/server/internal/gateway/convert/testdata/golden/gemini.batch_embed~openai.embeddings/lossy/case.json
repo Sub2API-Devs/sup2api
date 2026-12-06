@@ -1,0 +1,8 @@
+{
+  "client_endpoint": "batch_embed_contents",
+  "upstream_endpoint": "embeddings",
+  "options": {
+    "model": "gemini-embedding-001",
+    "upstream_model": "text-embedding-3-small"
+  }
+}

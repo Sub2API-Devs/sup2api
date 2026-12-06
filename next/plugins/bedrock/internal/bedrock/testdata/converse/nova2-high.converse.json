@@ -1,0 +1,34 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "Think hard: is 91 prime?"
+        }
+      ]
+    }
+  ],
+  "inferenceConfig": {
+    "stopSequences": [
+      "END"
+    ]
+  },
+  "additionalModelRequestFields": {
+    "reasoningConfig": {
+      "maxReasoningEffort": "high",
+      "type": "enabled"
+    }
+  },
+  "outputConfig": {
+    "textFormat": {
+      "type": "json_schema",
+      "structure": {
+        "jsonSchema": {
+          "schema": "{\"properties\":{\"answer\":{\"type\":\"string\"}},\"type\":\"object\"}",
+          "name": "output"
+        }
+      }
+    }
+  }
+}

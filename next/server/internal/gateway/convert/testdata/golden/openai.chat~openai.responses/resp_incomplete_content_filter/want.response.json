@@ -1,0 +1,18 @@
+{
+  "choices": [
+    {
+      "finish_reason": "content_filter",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": null,
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 0,
+  "id": "<hex>",
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
+}

@@ -160,16 +160,27 @@ func (u *responsesUpstream) handle(w http.ResponseWriter, r *http.Request) {
 func streamOnlyEnv(t *testing.T, sp manifest.AccountPlatform, opts ...envOpt) (*env, *fakePlatform, *responsesUpstream) {
 	t.Helper()
 	up := newResponsesUpstream(t)
-	e := newEnv(t, opts...)
+	e := newEnv(t, append([]envOpt{responsesSides}, opts...)...)
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/v1/responses" }}
 	e.addAccountType("codexlike", "chatgpt", plat, sp)
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
+	e.accounts.open(10, "openai.chat")
 	return e, plat, up
 }
 
+// responsesSides gives the env the sides of openai.responses and nothing
+// else: they collect the stream of a stream-only upstream, and there is no
+// conversion unless a test brings its own registry.
+func responsesSides(e *env) {
+	e.conv = convert.NewRegistry(builtinSides(e.t, "openai.responses", ""))
+}
+
+// openAIStreamOnly is the openai entry of an account type serving the
+// Responses endpoint alone, streaming only, as the codex plugin's does; its
+// account (streamOnlyEnv) opens chat as an extra protocol.
 func openAIStreamOnly() manifest.AccountPlatform {
-	return manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"responses"},
-		StreamOnly: []string{"openai.responses"}, Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}
+	return manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"},
+		StreamOnly: []string{"openai.responses"}}
 }
 
 func (e *env) responses(stream bool) result {
@@ -413,12 +424,16 @@ func relayPlatform(t *testing.T) manifest.Platform {
 // collected answer is converted back to chat JSON.
 func TestStreamOnlyConvertedRoute(t *testing.T) {
 	up := newResponsesUpstream(t)
-	e := newEnv(t, func(e *env) { e.conv = convert.NewRegistry(chatToRelay{}) })
+	// relayx.responses is a plugin's protocol with the shapes of Responses:
+	// its sides collect the stream, the transition converter converts.
+	e := newEnv(t, func(e *env) {
+		e.conv = convert.NewRegistry(append(convert.Legacy(chatToRelay{}), builtinSides(t, "openai.responses", "relayx.responses"))...)
+	})
 	relayInfo := core.PluginInfo{Key: "relayx", Version: "1.0.0", Manifest: &manifest.Manifest{Key: "relayx", ExternalServices: []string{testUpstreamHost}}}
 	e.gen.plugins = append(e.gen.plugins, relayInfo)
 	e.gen.addPlatform(relayInfo, relayPlatform(t))
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.srv.URL + "/relayx/v1/responses" }}
-	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: "relayx", StreamOnly: []string{"relayx.responses"}})
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: "relayx", Answer: manifest.AnswerPassthrough, StreamOnly: []string{"relayx.responses"}})
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
 	e.accounts.serveOn(10, "openai.chat") // relayx is not the platform of the chat endpoint
 	chat := func(stream bool) result {
@@ -507,6 +522,16 @@ func (p *fakePlatform) buildCalls() []*pluginv1.ExecuteRequest {
 	return append([]*pluginv1.ExecuteRequest(nil), p.builds...)
 }
 
+// collectResponses reads a Responses stream as collectStreamOnly does.
+func collectResponses(t *testing.T, in string) streamOnlyAnswer {
+	t.Helper()
+	k, ok := (&Gateway{conv: convert.Default()}).newReplyCollector(t.Context(), "openai.responses", false)
+	if !ok {
+		t.Fatal("no collector for openai.responses")
+	}
+	return readStreamOnly(strings.NewReader(in), k, FormatOpenAI)
+}
+
 // A stream-only answer whose items and response together pass 32 MiB (the
 // accumulation cap it once had) is kept whole.
 func TestReadStreamOnlyLarge(t *testing.T) {
@@ -514,7 +539,7 @@ func TestReadStreamOnlyLarge(t *testing.T) {
 	in := "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"a\",\"t\":\"" + big + "\"}}\n\n" +
 		"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"b\",\"t\":\"" + big + "\"}}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n"
-	ans := readStreamOnly(strings.NewReader(in))
+	ans := collectResponses(t, in)
 	if ans.broken != nil || ans.errBody != nil || gjson.GetBytes(ans.body, "output.#").Int() != 2 || len(gjson.GetBytes(ans.body, "output.1.t").String()) != len(big) {
 		t.Fatalf("answer: broken=%v status=%d %d bytes", ans.broken, ans.status, len(ans.body))
 	}
@@ -526,23 +551,34 @@ func TestReadStreamOnlyFraming(t *testing.T) {
 	in := "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\r\ndata: \"item\":{\"id\":\"a\"}}\r\n\r\n" +
 		": keep-alive\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":null}}"
-	ans := readStreamOnly(strings.NewReader(in))
+	ans := collectResponses(t, in)
 	if ans.broken != nil || ans.errBody != nil || gjson.GetBytes(ans.body, "output.0.id").String() != "a" || gjson.GetBytes(ans.body, "id").String() != "r" {
 		t.Fatalf("answer %+v %s", ans, ans.body)
 	}
 	// A full output is kept as the upstream sent it.
 	in = "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"a\"}}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"b\"}]}}\n\n"
-	if ans := readStreamOnly(strings.NewReader(in)); gjson.GetBytes(ans.body, "output.#").Int() != 1 || gjson.GetBytes(ans.body, "output.0.id").String() != "b" {
+	if ans := collectResponses(t, in); gjson.GetBytes(ans.body, "output.#").Int() != 1 || gjson.GetBytes(ans.body, "output.0.id").String() != "b" {
 		t.Fatalf("full output rewritten: %s", ans.body)
 	}
 	// No terminal event.
-	if ans := readStreamOnly(strings.NewReader("data: {\"type\":\"response.created\"}\n\n")); ans.broken == nil {
+	if ans := collectResponses(t, "data: {\"type\":\"response.created\"}\n\n"); ans.broken == nil {
 		t.Fatalf("unfinished stream accepted: %+v", ans)
 	}
-	// A terminal event without a response object is an upstream error.
-	if ans := readStreamOnly(strings.NewReader("event: response.completed\ndata: {}\n\n")); ans.status != 502 || ans.errBody == nil {
-		t.Fatalf("empty terminal: %+v", ans)
+	// A terminal event without a response object, and no item before it:
+	// nothing to answer, a 502 the attempt fails with.
+	if ans := collectResponses(t, "event: response.completed\ndata: {}\n\n"); ans.status != http.StatusBadGateway ||
+		!strings.Contains(string(ans.errBody), "no response object") || ans.body != nil {
+		t.Fatalf("empty terminal: %+v %s", ans, ans.body)
+	}
+	// With items before it, the protocol's writer writes the reply.
+	in = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\n" +
+		"event: response.completed\ndata: {}\n\n"
+	if ans := collectResponses(t, in); ans.broken != nil || ans.errBody != nil ||
+		gjson.GetBytes(ans.body, "object").String() != "response" || gjson.GetBytes(ans.body, "output.0.content.0.text").String() != "hi" {
+		t.Fatalf("terminal without a response object after an item: %+v %s", ans, ans.body)
 	}
 }
 
@@ -600,6 +636,7 @@ func TestStreamOnlyRequestErrorNoFailover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, plat, up := sameChatEnv(t, openAIStreamOnly())
 			e.accounts.addTyped(testGroup, 11, 90, "codex-11", "codexlike", "chatgpt")
+			e.accounts.open(11, "openai.chat")
 			e.accounts.groups[testGroup] = []int64{10, 11}
 			up.terminal, up.errEvent = "event", jsonWordEvent(tc.errType, tc.code, tc.msg)
 			// The second account answers normally.
@@ -745,7 +782,8 @@ func TestSamePlatformChatWithoutStreamOnly(t *testing.T) {
 	if r.status != 200 || r.json().Get("choices.0.message.content").String() != "hello" {
 		t.Fatalf("response: %d %s", r.status, r.body)
 	}
-	if gjson.GetBytes(up.last(), "stream").Type != gjson.False {
+	if gjson.GetBytes(up.last(), "stream").Bool() {
+		// (not streaming is the Responses default: stream is left out)
 		t.Fatalf("upstream body %s", up.last())
 	}
 	if rec := e.record(); rec.Stream || rec.UpstreamProtocol != "openai.responses" || rec.Tokens.Output != soOutput {
@@ -803,7 +841,7 @@ func TestSamePlatformChatRejectsUnconvertible(t *testing.T) {
 // Native wins: a type serving the chat endpoint itself is never converted,
 // and the type's other platforms are not a way around its subset.
 func TestSamePlatformConversionScope(t *testing.T) {
-	e, _, up := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI})
+	e, _, up := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough})
 	up.streamOnly = false
 	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -822,7 +860,7 @@ func TestSamePlatformConversionScope(t *testing.T) {
 	// openai, not to anthropic.messages.
 	e2, _, _ := sameChatEnv(t, openAIStreamOnly())
 	b := &e2.gen.accountTypes[len(e2.gen.accountTypes)-1]
-	b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: manifest.PlatformAnthropic})
+	b.Type.Platforms = append(b.Type.Platforms, manifest.AccountPlatform{Platform: manifest.PlatformAnthropic, Answer: manifest.AnswerPassthrough})
 	if r := e2.chat(false); r.status != 200 || r.json().Get("choices.0.message.content").String() != "hello" {
 		t.Fatalf("subset: %d %s", r.status, r.body)
 	}
@@ -831,18 +869,17 @@ func TestSamePlatformConversionScope(t *testing.T) {
 	}
 
 	// openai limited to embeddings: no converter, the endpoint is not served.
-	e3, _, _ := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"embeddings"}})
+	e3, _, _ := sameChatEnv(t, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"embeddings"}})
 	if r := e3.chat(false); r.status != 404 {
 		t.Fatalf("embeddings only: %d %s", r.status, r.body)
 	}
 
-	// The subset without adapted: the converter exists, but the type does
-	// not declare the adaptation, so chat is not served (CONTRACTS §83.3).
-	sp := openAIStreamOnly()
-	sp.Adapted = nil
-	e4, plat, _ := sameChatEnv(t, sp)
+	// The converter exists, but the account does not open chat as an extra
+	// protocol: it is not served (CONTRACTS §110).
+	e4, plat, _ := sameChatEnv(t, openAIStreamOnly())
+	e4.accounts.open(10)
 	if r := e4.chat(false); r.status != 404 || plat.buildCount() != 0 {
-		t.Fatalf("not adapted: %d %s", r.status, r.body)
+		t.Fatalf("not opened: %d %s", r.status, r.body)
 	}
 }
 
@@ -868,7 +905,7 @@ func TestStreamOnlyClientHangUpIsBilled(t *testing.T) {
 			}))
 			defer srv.Close()
 			defer close(finish)
-			e := newEnv(t)
+			e := newEnv(t, responsesSides)
 			e.balance.disconnect = policy
 			plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return srv.URL + "/v1/responses" }}
 			e.addAccountType("codexlike", "chatgpt", plat, openAIStreamOnly())

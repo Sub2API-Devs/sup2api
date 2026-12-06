@@ -1,16 +1,16 @@
 <script setup lang="ts">
-// 本平台协议 (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): which protocols of the
-// account type's own platforms the account serves. "All" ticks every row and
-// greys them (saved as null); "chosen" lets each one be unticked, and says how
-// many stay closed. A protocol the type adapts to another endpoint of the
-// platform names the target. A chosen id that is no own protocol of the type
-// (its endpoint is gone) has no row: it shows as a warning chip that can only
-// be removed, since the server refuses it. Used by the account editor and the
-// bulk edit.
+// 声明协议 (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1; design #25 §UB.1.1):
+// which of the protocols the account type declares the account serves, each
+// row listing every endpoint it opens. "All" ticks every row and greys them
+// (saved as null); "chosen" lets each one be unticked, and says how many
+// stay closed. A chosen id the type does not declare (its endpoint is gone,
+// or it is an extra protocol) has no row: it shows as a warning chip that
+// can only be removed, since the server refuses it. Used by the account
+// editor and the bulk edit.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SBadge, SCheckbox, SHint, SSegmented } from '@sub2api/ui'
-import { columnState, openColumns, unknownOwnProtocols } from './protocolBinding'
+import { holds, openColumns, unknownOwnProtocols } from './protocolBinding'
 import { useProtocolLabels } from './protocolLabels'
 import UnknownProtocolChips from './UnknownProtocolChips.vue'
 import type { ProtocolEditor, ProtocolMode } from './useProtocolEdit'
@@ -41,16 +41,16 @@ const unknown = computed(() => unknownOwnProtocols(protocols.value, columns.valu
     <ul v-else class="divide-y divide-line rounded-xl border border-line">
       <li v-for="c in columns.own" :key="c.key" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2" :data-protocol="c.key">
         <SCheckbox
-          :model-value="columnState(protocols, c) === 'on'"
-          :indeterminate="columnState(protocols, c) === 'partial'"
+          :model-value="holds(protocols, c)"
           :disabled="fixed"
           :label="labels.columnName(c)"
           class="min-w-[11rem] font-medium"
           @update:model-value="editor.toggleOwn(c)"
         />
-        <SBadge v-if="c.via === 'adapted'" tone="info" :title="(c.hops || []).join(' → ') || undefined" data-testid="own-protocol-adapted">{{ t('accounts.protocols.own.adapted', { target: labels.targetName(c) }) }}</SBadge>
-        <SBadge v-else tone="success">{{ t('accounts.protocols.own.native') }}</SBadge>
-        <code class="min-w-0 truncate font-mono text-xs text-fg-subtle">{{ c.method }} {{ c.path }}</code>
+        <SBadge tone="success">{{ t('accounts.protocols.own.native') }}</SBadge>
+        <span class="flex min-w-0 flex-col" data-testid="own-protocol-endpoints">
+          <code v-for="e in c.endpoints" :key="e" class="truncate font-mono text-xs text-fg-subtle">{{ e }}</code>
+        </span>
       </li>
     </ul>
     <SAlert v-if="unknown.length" tone="warning" dense data-testid="own-protocols-unknown">

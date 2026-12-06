@@ -1,0 +1,6 @@
+-- sql
+SELECT p.status, v.manifest -> 'converters' AS converters FROM plugins AS p LEFT JOIN plugin_versions v ON v.plugin_key = p.key AND v.version = COALESCE(NULLIF($1, ''), p.active_version, p.desired_version) WHERE p.key = $2 LIMIT $3
+-- vars
+$1 string ""
+$2 string "acme"
+$3 int 1

@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { SButton, SCard, SHint } from '@sub2api/ui'
 import type { MarketPlugin } from '@/api/marketTypes'
 import { lt } from '@/i18n'
-import type { MarketState } from '../marketUtil'
+import { platformReasons, unsupportedNewest, type MarketState } from '../marketUtil'
 import { pluginPath } from '../consent/paths'
 import PluginAvatar from './PluginAvatar.vue'
 import PluginIdText from './PluginIdText.vue'
@@ -35,6 +35,9 @@ const { t } = useI18n()
         </SHint>
         <SHint v-if="plugin.deprecated" size="xs" tone="warning">{{ t('market.deprecatedReason', { reason: lt(plugin.deprecated.reason) }) }}</SHint>
         <SHint v-if="blocked" size="xs" tone="danger" data-testid="market-blocked">{{ blocked }}</SHint>
+        <SHint v-else-if="unsupportedNewest(plugin)" size="xs" tone="warning" data-testid="market-newer-unsupported">
+          {{ t('market.platform.newerUnsupported', { version: unsupportedNewest(plugin)?.version, reasons: platformReasons(t, plugin.unsupported_reasons) }) }}
+        </SHint>
       </div>
       <div class="flex flex-wrap gap-2">
         <SButton v-if="installedVersion && canOpenInstalled" :to="pluginPath(plugin.id)">{{ t('market.detail.viewInstalled') }}</SButton>

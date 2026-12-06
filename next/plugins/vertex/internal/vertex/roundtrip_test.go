@@ -143,9 +143,9 @@ func coreSend(t *testing.T, method, address string, body []byte, layers ...map[s
 
 // forward is one gateway request for acc: Execute in the harness, then the
 // core's send of the one relayed request.
-func forward(t *testing.T, h *pluginsdktest.Harness, acc *pluginv1.Account, protocol, model string) (int, []byte, error) {
+func forward(t *testing.T, h *pluginsdktest.Harness, acc *pluginv1.Account, endpoint, model string) (int, []byte, error) {
 	t.Helper()
-	ex := h.Execute(context.Background(), executeRequest(acc, protocol, model))
+	ex := h.Execute(context.Background(), executeRequest(acc, endpoint, model))
 	if ex.Err != nil {
 		return 0, nil, ex.Err
 	}
@@ -203,9 +203,9 @@ func (a *coreAccount) refresh(t *testing.T, h *pluginsdktest.Harness) *pluginv1.
 }
 
 // call forwards one gateway request for the account.
-func (a *coreAccount) call(t *testing.T, h *pluginsdktest.Harness, protocol, model string) (int, []byte, error) {
+func (a *coreAccount) call(t *testing.T, h *pluginsdktest.Harness, endpoint, model string) (int, []byte, error) {
 	t.Helper()
-	return forward(t, h, a.proto(), protocol, model)
+	return forward(t, h, a.proto(), endpoint, model)
 }
 
 // startFakeGoogle runs the plugin in the SDK harness against the fake Google.
@@ -232,7 +232,7 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 			if a.settings[fieldProject] != testProject || a.creds[fieldExpiresAt] != float64(expiredAt) {
 				t.Fatalf("stored after save: %v %v", a.creds[fieldExpiresAt], a.settings)
 			}
-			if _, _, err := a.call(t, h, ProtocolGenerate, "gemini-2.5-flash"); status.Code(err) != codes.FailedPrecondition {
+			if _, _, err := a.call(t, h, generateV1, "gemini-2.5-flash"); status.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("request before the first token: %v", err)
 			}
 
@@ -243,10 +243,10 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 			if a.creds[fieldAccessToken] != "ya29.issued-1" || a.creds[fieldExpiresAt] != float64(testNow.Unix()+3599) {
 				t.Fatalf("stored after refresh: %v %v", a.creds[fieldAccessToken], a.creds[fieldExpiresAt])
 			}
-			for _, protocol := range []string{ProtocolGenerate, ProtocolStreamGenerate, ProtocolCountTokens} {
-				st, body, err := a.call(t, h, protocol, "models/gemini-2.5-flash")
+			for _, endpoint := range []string{generateV1, streamV1, countTokensV1} {
+				st, body, err := a.call(t, h, endpoint, "models/gemini-2.5-flash")
 				if err != nil || st != http.StatusOK || !bytes.Contains(body, []byte("usageMetadata")) {
-					t.Fatalf("%s: %d %s %v", protocol, st, body, err)
+					t.Fatalf("%s: %d %s %v", endpoint, st, body, err)
 				}
 			}
 			const base = "/v1/projects/my-project-123456/locations/us-central1/publishers/google/models/gemini-2.5-flash"
@@ -261,7 +261,7 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 			if res := a.refresh(t, h); res.GetErrorType() != pluginv1.RefreshResult_ERROR_TYPE_UNSPECIFIED || a.creds[fieldAccessToken] != "ya29.issued-2" {
 				t.Fatalf("renewal: %s %v", res.GetErrorMessage(), a.creds[fieldAccessToken])
 			}
-			st, body, err := forward(t, h, old, ProtocolGenerate, "gemini-2.5-flash")
+			st, body, err := forward(t, h, old, generateV1, "gemini-2.5-flash")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -275,7 +275,7 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 
 			// A 429 from the model endpoint cools the account down.
 			g.apiStatus.Store(http.StatusTooManyRequests)
-			st, body, err = a.call(t, h, ProtocolGenerate, "gemini-2.5-flash")
+			st, body, err = a.call(t, h, generateV1, "gemini-2.5-flash")
 			g.apiStatus.Store(0)
 			cls, cerr := h.Platform.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
 				Meta: &pluginv1.RequestMeta{Protocol: ProtocolGenerate}, Account: a.proto(), Status: int32(st), BodyPrefix: body,
@@ -291,7 +291,7 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 			if a.creds[fieldAccessToken] != token {
 				t.Fatal("editing the location dropped the token")
 			}
-			if st, _, err := a.call(t, h, ProtocolGenerate, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
+			if st, _, err := a.call(t, h, generateV1, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
 				t.Fatalf("request after the edit: %d %v", st, err)
 			}
 
@@ -305,7 +305,7 @@ func TestKeyFileAccountRoundTrip(t *testing.T) {
 			if _, has := a.creds[fieldAccessToken]; has || a.creds[fieldExpiresAt] != float64(expiredAt) {
 				t.Fatalf("stored after the key change: %v", a.creds[fieldExpiresAt])
 			}
-			if _, _, err := a.call(t, h, ProtocolGenerate, "gemini-2.5-flash"); status.Code(err) != codes.FailedPrecondition {
+			if _, _, err := a.call(t, h, generateV1, "gemini-2.5-flash"); status.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("request with the old key's token: %v", err)
 			}
 		})
@@ -341,11 +341,11 @@ func TestAPIKeyAccountRoundTrip(t *testing.T) {
 	h := startFakeGoogle(t, g)
 	a := &coreAccount{typ: TypeAPIKey}
 	a.save(t, h, map[string]any{fieldAPIKey: "AQ.Ab8RN6-example"}, nil)
-	if st, _, err := a.call(t, h, ProtocolStreamGenerate, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
+	if st, _, err := a.call(t, h, streamV1, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
 		t.Fatalf("express: %d %v", st, err)
 	}
 	a.save(t, h, a.creds, fullTarget)
-	if st, _, err := a.call(t, h, ProtocolGenerate, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
+	if st, _, err := a.call(t, h, generateV1, "gemini-2.5-flash"); err != nil || st != http.StatusOK {
 		t.Fatalf("with project: %d %v", st, err)
 	}
 	want := []string{

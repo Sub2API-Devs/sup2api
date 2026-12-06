@@ -1,0 +1,1 @@
+{"model":"m","tools":[{"type":"custom","custom":{"name":"shell"}}],"tool_choice":{"type":"custom","custom":{"name":"shell"}},"messages":[{"role":"user","content":"x"}]}

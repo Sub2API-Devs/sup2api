@@ -32,7 +32,15 @@ type UploadOptions struct {
 	// market install takes its trust level from it, not from the package
 	// signature (TrustStore.VerifyIndexed, CONTRACTS §136). Nil otherwise.
 	Indexed *pkg.IndexedPublisher
+	// Artifacts are the version's packages by platform from the market
+	// index (the package uploaded is this node's); recorded in
+	// plugin_versions.artifacts, every node loads its own. Nil for one
+	// package for every node.
+	Artifacts pkg.Artifacts
 }
+
+// SourceBuiltin is UploadOptions.Source of a built-in package.
+const SourceBuiltin = "builtin"
 
 // Upload validates a package, stores it and returns the review. New plugins
 // start in awaiting_consent; new versions of existing plugins wait for
@@ -67,6 +75,7 @@ func (s *Service) upload(ctx context.Context, data []byte, actorID int64, opt Up
 		return nil, err
 	}
 	r.ConsentStatus, r.UploadedAt = rec.consent, rec.uploadedAt
+	rec.prior.reportOn(r)
 	if c != nil {
 		return s.consentUpload(ctx, r, rec, c, actorID)
 	}
@@ -82,6 +91,8 @@ type uploadRecord struct {
 	// inserted: the upload inserted the version row (not an identical
 	// re-upload), which undoUpload removes again.
 	inserted bool
+	// prior is the version row an identical re-upload found.
+	prior priorUpload
 }
 
 // preparePackage opens and checks data (openAndValidate), checks that it is
@@ -93,7 +104,7 @@ func (s *Service) preparePackage(ctx context.Context, data []byte, opt UploadOpt
 	if err != nil {
 		return nil, err
 	}
-	if err := c.matches(p); err != nil {
+	if err := c.matches(p, opt.Artifacts); err != nil {
 		return nil, err
 	}
 	if s.d.Packages == nil || s.d.Packages.Store == nil {
@@ -125,8 +136,30 @@ func (s *Service) openAndValidate(ctx context.Context, data []byte, opt UploadOp
 	if err := pkg.CheckContract(m, p.Files, s.opt.HostVersion); err != nil {
 		return nil, err
 	}
+	if err := s.checkPlatforms(ctx, p, opt); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
+
+// checkPlatforms is the platform check before an install or update
+// (pkg.CheckClusterPlatforms): every live node's platform must have a
+// package, in the market's artifacts or, for one package for every node, in
+// the package itself. A built-in package is not checked: each node installs
+// the one of its image.
+func (s *Service) checkPlatforms(ctx context.Context, p *pkg.Package, opt UploadOptions) error {
+	if opt.Source == SourceBuiltin {
+		return nil
+	}
+	supported := pkg.PackageSupports(p.Manifest, p.Files)
+	if opt.Artifacts != nil {
+		supported = opt.Artifacts.Supports
+	}
+	return pkg.CheckClusterPlatforms(ctx, s.d.Nodes, s.platform(), supported)
+}
+
+// platform is this node's platform key (Options.GOOS/GOARCH).
+func (s *Service) platform() string { return manifest.PlatformKey(s.opt.GOOS, s.opt.GOARCH) }
 
 // checkContent validates p (validatePackage) unless this exact package is
 // stored already: the core that took it validated it, and checks added
@@ -141,14 +174,24 @@ func (s *Service) checkContent(ctx context.Context, p *pkg.Package, opt UploadOp
 }
 
 // storedIdentical reports whether this exact package is stored as its key and
-// version (and was not rejected).
+// version (and was not rejected): as its package_sha256 or as the package of
+// one of its platforms (artifacts), the same version built for another node.
 func (s *Service) storedIdentical(ctx context.Context, p *pkg.Package) (bool, error) {
 	g := store.G(ctx, s.d.DB.Gorm)
 	var ok bool
 	err := gormpg.ExistsQuery(g, versionRow(g, p.Manifest.ID(), p.Manifest.Version).
-		Where("package_sha256 = ? AND consent_status <> ?", p.SHA256, ConsentRejected)).Scan(&ok).Error
+		Where("consent_status <> ?", ConsentRejected).
+		Where("(package_sha256 = ? OR "+artifactsHaveSHA+")", p.SHA256, p.SHA256)).Scan(&ok).Error
 	return ok, err
 }
+
+// artifactsHaveSHA is the condition that plugin_versions.artifacts lists a
+// package of the sha256 bound to it.
+// jsonb_each takes it only when it is an object (NULL otherwise: no row),
+// since SQL does not promise to test jsonb_typeof first.
+const artifactsHaveSHA = `(jsonb_typeof(artifacts) = 'object' AND EXISTS (
+	SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(artifacts) = 'object' THEN artifacts END) a
+	WHERE lower(a.value->>'sha256') = lower(?)))`
 
 // validatePackage runs the manifest validation against the other installed
 // plugins' exclusive resources.
@@ -158,11 +201,15 @@ func (s *Service) validatePackage(ctx context.Context, p *pkg.Package, opt Uploa
 	if err != nil {
 		return err
 	}
+	goos, goarch := s.opt.GOOS, s.opt.GOARCH
+	if opt.Source == SourceBuiltin {
+		goos, goarch = s.opt.BuiltinGOOS, s.opt.BuiltinGOARCH
+	}
 	if err := pkg.Validate(m, p.Files, pkg.ValidateOptions{
 		HostVersion:    s.opt.HostVersion,
 		DevMode:        s.opt.Plugins.DevMode,
-		GOOS:           s.opt.GOOS,
-		GOARCH:         s.opt.GOARCH,
+		GOOS:           goos,
+		GOARCH:         goarch,
 		MaxMemoryMB:    s.opt.Plugins.MaxMemoryMB,
 		OtherEndpoints: otherEndpoints,
 		OtherPlatforms: otherPlatforms,
@@ -220,12 +267,13 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 			return err
 		}
 	}
-	inserted, priorConsent, err := insertVersionRow(ctx, tx, p, ver, opt, actorID)
+	inserted, prior, err := insertVersionRow(ctx, tx, p, ver, opt, actorID)
 	if err != nil {
 		return err
 	}
 	if rec.inserted = inserted; !inserted {
-		rec.consent = priorConsent // idempotent re-upload keeps its status
+		rec.consent = prior.consent // idempotent re-upload keeps its status
+		rec.prior = prior
 	}
 	if err := versionRow(g, m.ID(), m.Version).Select("uploaded_at").Take(&rec.uploadedAt).Error; err != nil {
 		return err
@@ -238,22 +286,23 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 
 // insertVersionRow inserts the version unless it already exists with the
 // same content. inserted is false for an identical re-upload, whose existing
-// consent status is returned so the review can report it unchanged.
-func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorID int64) (inserted bool, priorConsent string, err error) {
+// row (consent status, reference package) is returned so the review can
+// report it unchanged.
+func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorID int64) (inserted bool, prior priorUpload, err error) {
 	g := store.G(ctx, tx)
-	prior, err := priorVersion(g, p)
+	prior, err = priorVersion(g, p)
 	switch {
 	case err != nil:
-		return false, "", err
+		return false, priorUpload{}, err
 	case prior.rejected:
 		// A rejected upload may be retried (possibly with other content).
 		if err := versionRow(g, p.Manifest.ID(), p.Manifest.Version).Delete(&model.PluginVersion{}).Error; err != nil {
-			return false, "", err
+			return false, priorUpload{}, err
 		}
 	case prior.found:
-		return false, prior.consent, nil // idempotent re-upload
+		return false, prior, nil // idempotent re-upload
 	}
-	return true, "", g.Create(newVersion(p, ver, opt, actorID)).Error
+	return true, priorUpload{}, g.Create(newVersion(p, ver, opt, actorID)).Error
 }
 
 // priorUpload is the version row an upload finds (priorVersion).
@@ -261,14 +310,30 @@ type priorUpload struct {
 	found    bool   // the same content: an idempotent re-upload
 	consent  string // its consent status
 	rejected bool   // rejected: a retry, with any content, replaces it
+	// sha256 and size of the reference package the row records (found):
+	// the review reports them, whichever platform's package came.
+	sha256 string
+	size   int64
+}
+
+// reportOn makes r report the reference package of the version row found
+// (an identical upload of another platform's package), not the package
+// this node took: every node reviews the version the same.
+func (p priorUpload) reportOn(r *Review) {
+	if p.found && p.sha256 != "" {
+		r.PackageSHA256, r.PackageSize = p.sha256, p.size
+	}
 }
 
 // priorVersion reads the version row of the key and version of p, a
-// conflict when it holds other content and was not rejected.
+// conflict when it holds other content and was not rejected. The same
+// content is its package_sha256 or the package of one of its platforms
+// (artifacts): the version as another node's platform downloads it. The
+// row's reference package stays.
 func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
 	m := p.Manifest
 	var old model.PluginVersion
-	err := versionRow(g, m.ID(), m.Version).Select("package_sha256, consent_status").Take(&old).Error
+	err := versionRow(g, m.ID(), m.Version).Select("package_sha256, package_size, consent_status, artifacts").Take(&old).Error
 	consent := core.ValueOr(old.ConsentStatus, "")
 	switch {
 	case store.IsNoRows(err):
@@ -277,8 +342,16 @@ func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
 		return priorUpload{}, err
 	case consent == ConsentRejected:
 		return priorUpload{rejected: true}, nil
-	case old.PackageSha256 == p.SHA256:
-		return priorUpload{found: true, consent: consent}, nil
+	}
+	same := old.PackageSha256 == p.SHA256
+	if !same {
+		// Artifacts that are not a platform map list nothing (as in
+		// storedIdentical's query).
+		arts, _ := pkg.ParseArtifacts(old.Artifacts)
+		same = arts.HasSHA256(p.SHA256)
+	}
+	if same {
+		return priorUpload{found: true, consent: consent, sha256: old.PackageSha256, size: old.PackageSize}, nil
 	}
 	return priorUpload{}, core.ErrConflict.WithMessage(fmt.Sprintf("version %s of %q was already uploaded with different content", m.Version, manifest.DisplayID(m.ID())))
 }
@@ -297,7 +370,17 @@ func newVersion(p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorI
 		PackageSha256: p.SHA256, PackageURL: opt.PackageURL, PackageSize: int64(len(p.Raw)),
 		PublisherID: ver.PublisherID, KeyID: nullStr(ver.KeyID), SignatureStatus: ver.SignatureStatus,
 		TrustLevel: versionTrust(ver), ConsentStatus: &consent, UploadedBy: nullID(actorID),
+		Artifacts: artifactsJSON(opt.Artifacts),
 	}
+}
+
+// artifactsJSON is plugin_versions.artifacts of a: NULL when there are none.
+func artifactsJSON(a pkg.Artifacts) json.RawMessage {
+	if len(a) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(a)
+	return b
 }
 
 // versionTrust is the trust level a version records of its own: the index's
@@ -314,12 +397,15 @@ func versionTrust(ver *pkg.Verification) *string {
 // unless a permission the version creates goes to a role in a way that needs
 // consent (RoleGrantsNeedConsent, checked again in the consent transaction),
 // which leaves the version awaiting consent like a first install, as does a
-// revoked host permission it asks for (only an operator restores one).
+// revoked host permission it asks for (only an operator restores one) and,
+// for a plugin that is not built in, a risk of level high the replaced
+// version does not have (Review.Risks: the plugin starts writing answers,
+// or brings converters).
 func (s *Service) carryOverConsent(ctx context.Context, r *Review, key, version string, actorID int64) error {
 	revoked := slices.ContainsFunc(r.HostPermissions, func(hp ReviewHostPerm) bool { return hp.Revoked })
 	mode := consentModeOf(ctx, true)
 	if r.UpgradeFrom == "" || r.ConsentStatus != ConsentAwaiting || r.Diff == nil || revoked ||
-		len(r.Diff.Added) != 0 || len(r.Diff.Widened) != 0 || (r.RoleGrantsNeedConsent && mode == modeAuto) {
+		len(r.Diff.Added) != 0 || len(r.Diff.Widened) != 0 || (mode == modeAuto && (r.RoleGrantsNeedConsent || r.newHighRisk())) {
 		return nil
 	}
 	_, err := s.consent(ctx, key, version, ConsentRequest{}, actorID, mode)

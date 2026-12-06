@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "an error after a thought image ends the stream with an error event; the draft is never sent"
+}

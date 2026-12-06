@@ -23,6 +23,13 @@ type Request struct {
 	// Model is the upstream model (Route.Model); "" for the model listing
 	// and the balance.
 	Model string
+	// Endpoint is the platform endpoint id the request goes upstream on
+	// (CONTRACTS §156): meta.upstream_endpoint, the account test's
+	// endpoints[i] of its protocol. One protocol may have several (image
+	// generations and edits, Gemini's stream modes and versions), so a
+	// route's path picks by it. "" for the model listing, the balance and a
+	// test without a protocol.
+	Endpoint string
 	// Stream is whether the answer streams (pluginsdk.RequestStream):
 	// meta.stream, or the body's "stream" when it is true, which the core
 	// sets for a stream-only account type while meta.stream keeps the

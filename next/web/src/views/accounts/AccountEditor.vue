@@ -2,8 +2,8 @@
 // Step 2 of "new account" and the edit form (wireframe A.4, CONTRACTS §18.4),
 // a tabbed form with the sections on the side (STabbedForm layout "side"):
 // connection (basic info, proxy, plugin credentials) / protocols and models
-// (own protocols, model list, mapping, protocols per model:
-// DESIGN-2026-11-17-PROTOCOL-BINDING §5.1) / scheduling and limits / advanced,
+// (model list, mapping, the protocol card:
+// DESIGN-2026-12-05-PROTOCOL-FLOW) / scheduling and limits / advanced,
 // then the plugin sections declared for the type (account.editor.section).
 // Every section keeps its edits until Save sends them in one request
 // (useAccountSave); a section with a problem is marked and opened. A new
@@ -14,7 +14,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import { SAlert, SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
+import { SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
 import type { Account, AccountType, ConversionLossPolicy, EnvironmentValues } from '@/api/types'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import { slotKey } from '@/components/plugin/slots'
@@ -28,6 +28,7 @@ import type { HeaderOverride } from './headerOverride/model'
 import AccountCredentialsCard from './AccountCredentialsCard.vue'
 import AccountForwardingPane from './AccountForwardingPane.vue'
 import AccountModelsCard from './AccountModelsCard.vue'
+import ProtocolsCard from './protocols/ProtocolsCard.vue'
 import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
@@ -44,11 +45,8 @@ import { useAccountSave } from './useAccountSave'
 import { useAutoDisablePolicy } from './useAutoDisablePolicy'
 import { useEditorSections } from './useEditorSections'
 import { useProxyChoice } from './useProxyChoice'
-import { pluginSection, protocolsErrorTexts, splitFieldErrors } from './editorErrors'
-import ModelProtocolsCard from './protocols/ModelProtocolsCard.vue'
-import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
+import { pluginSection, splitFieldErrors } from './editorErrors'
 import { sameProtocolColumns } from './protocols/protocolBinding'
-import { useProtocolLabels } from './protocols/protocolLabels'
 import { useProtocolEdit } from './protocols/useProtocolEdit'
 
 const props = defineProps<{ accountType: AccountType | null; accountTypeOptions?: AccountType[]; account?: Account | null }>()
@@ -115,15 +113,10 @@ const { models, mapping, prefilled, defaultModels, modelsTextMode, syncModelsTex
 const modelLimitOptions = computed(() => (models.value.length ? models.value : [...new Set([...defaultModels.value, ...modelOptions.value])]))
 const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
-// Protocol binding (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1): the own protocols the account opens, the protocols of chosen models.
+// The protocol card (DESIGN-2026-12-05-PROTOCOL-FLOW): the native protocols the account passes through,
+// the protocols converted into them, each for every model or chosen ones.
 const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
-const protocolLabels = useProtocolLabels()
-const ownProtocolsTitle = computed(() => {
-  const names = protocolLabels.platformsName(props.accountType?.platforms ?? [])
-  return names ? t('accounts.protocols.own.titleOf', { platforms: names }) : t('accounts.protocols.own.title')
-})
-const serverProtocolErrors = computed(() => protocolsErrorTexts(errors.value, protocolEdit.protocols.value))
-/** Without a model converted or a protocol adapted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
+/** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
 const { tabs } = useEditorSections({
@@ -237,6 +230,7 @@ function switchAuth(at: AccountType | null, previous: AccountType | null | undef
   if (editorModels.sameDefaults(previous)) editorModels.applyDefaults(at)
   // What was ticked only carries over to a type offering the same protocols.
   if (!sameProtocolColumns(at, previous)) protocolEdit.setSaved(null)
+  else protocolEdit.followSuggestion(previous)
   const before = newAccountValues(previous, coreValues(), ownCaller())
   const untouched = (name: string) => name in basic && sameControlValue(basic[name as keyof typeof basic], before[name as CommonControlName])
   const follows = ([name]: [string, unknown]) => !accountControl(at, name as CommonControlName).configurable || untouched(name)
@@ -323,10 +317,6 @@ const { save } = useAccountSave({
 
         <!-- ============================================================ models -->
         <template v-else-if="key === 'models'">
-          <SCard v-if="accountType" :title="ownProtocolsTitle" :subtitle="t('accounts.protocols.own.subtitle')" data-testid="own-protocols-card">
-            <OwnProtocolsField :editor="protocolEdit" :errors="serverProtocolErrors" :disabled="saving" />
-            <SAlert tone="neutral" dense class="mt-3">{{ t('accounts.protocols.own.crossHint') }}</SAlert>
-          </SCard>
           <AccountModelsCard
             :editor="editorModels"
             :editing="editing"
@@ -338,7 +328,7 @@ const { save } = useAccountSave({
             @fetch="fetchModels"
             @stop-fetch="fetchRequests.stopAll"
           />
-          <ModelProtocolsCard v-if="accountType" :editor="protocolEdit" :models="models" :mapping="mapping" :options="modelLimitOptions" :errors="errors" :disabled="saving" />
+          <ProtocolsCard v-if="accountType" :editor="protocolEdit" :mapping="mapping" :errors="errors" :disabled="saving" />
         </template>
 
         <!-- ============================================================ scheduling and limits -->

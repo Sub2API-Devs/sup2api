@@ -2,13 +2,18 @@
 // install-from-market) with their read-only pre-install reviews; an install
 // carrying a consent registers and approves at once (CONTRACTS §5.7
 // "先授权再安装"). The plugins themselves live in plugins.ts.
+//
+// A consent may carry converter_choices and confirm_builtin. The core keeps
+// them on the version and applies them when it is enabled or upgraded; the
+// mock applies them with the consent and answers the warnings at once.
 import { createHash } from 'node:crypto'
 import { fail, on, type MockRequest } from './router'
 import { caller, stepUp, type Identity } from './core'
 import { bumpAuthz } from './roles'
 import { invalid } from './common'
 import { displayId, pluginId } from './pluginIds'
-import { diffItem, find, forViewer, grant, guardReview, notFound, plugins, reviewFor, reviewQueue, reviews, settleRoleGrants, stageVersion, type Any } from './plugins'
+import { conversionReview, diffItem, find, forViewer, grant, guardReview, notFound, plugins, reviewFor, reviewQueue, reviews, settleRoleGrants, stageVersion, type Any } from './plugins'
+import { applyConverterChoices } from './protocols'
 
 /** The sha256 of a version's package (made up, the same for every download). */
 const packageSha = (r: Any) => createHash('sha256').update(`${r.plugin_key}@${r.version}`).digest('hex')
@@ -17,7 +22,7 @@ const packageSha = (r: Any) => createHash('sha256').update(`${r.plugin_key}@${r.
 function served(r: Any, who: Identity): Any {
   const active = plugins.get(r.plugin_key)?.active_version
   const from = active && active !== r.version ? { upgrade_from: active } : {}
-  return forViewer({ ...r, display_id: displayId(r.plugin_key), package_sha256: packageSha(r), ...from }, who)
+  return forViewer({ ...r, ...conversionReview(r), display_id: displayId(r.plugin_key), package_sha256: packageSha(r), ...from }, who)
 }
 
 /** A review of a package nothing was registered for. */
@@ -44,7 +49,7 @@ function installConsented(r: Any, consent: Any, who: Identity): Any {
     else if (!hadVersion) before.versions = before.versions.filter((v) => v.version !== r.version)
     return res
   }
-  return { review: { ...served(r, who), consent_status: 'approved' }, consent: res }
+  return { review: { ...served(r, who), consent_status: 'approved' }, consent: res, warnings: res.warnings }
 }
 
 /** Records a consent on a registered version: the grants chosen, the role grants checked against the viewer. */
@@ -66,7 +71,7 @@ function consentTo(key: string, version: string, body: Any, who: Identity): Any 
   bumpAuthz()
   if (p.status === 'awaiting_consent') p.status = 'installed'
   if (!p.active_version) p.desired_version = version
-  return { ok: true, withheld: settled.withheld }
+  return { ok: true, withheld: settled.withheld, warnings: applyConverterChoices(p.key, body, who.email) }
 }
 
 on('GET', '/plugins/:key/versions/:version/review', (req) => {

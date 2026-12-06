@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -266,6 +267,9 @@ func TestRouterRequiredPluginFailsClosedWithoutFallback(t *testing.T) {
 	if directDialed {
 		t.Fatal("direct Go net/http transport was dialed instead of failing closed!")
 	}
+	if !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("fail-closed is not a local transport failure: %v", err)
+	}
 	if !isPreWriteBridgeError(err.Error()) {
 		t.Fatalf("expected fail-closed error to be classified as pre-write: %v", err)
 	}
@@ -381,6 +385,31 @@ func TestUnixDialRetriesDuringHelperRespawn(t *testing.T) {
 	_ = resp.Body.Close()
 	if string(b) != "respawned-ok" {
 		t.Fatalf("unexpected response body %q", b)
+	}
+}
+
+// A unix helper that never comes back: once the retries run out the dial
+// error is the bridge's local failure (CONTRACTS §157.9).
+func TestUnixDialRetriesExhaustedIsLocal(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ctu-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ep, err := NewEndpoint(EndpointOptions{PluginKey: "codex",
+		Transport: &pluginv1.UpstreamTransport{Network: "unix", Address: filepath.Join(dir, "gone.sock"), Token: "u-tok"}})
+	if err != nil {
+		t.Fatalf("NewEndpoint: %v", err)
+	}
+	defer ep.Close()
+	req, _ := http.NewRequest(http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", strings.NewReader(`{}`))
+	_, err = ep.RoundTripperForAccount(nil, 3).RoundTrip(req)
+	if !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("exhausted unix dial: %v", err)
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "dial" {
+		t.Fatalf("the dial error is not kept: %v", err)
 	}
 }
 

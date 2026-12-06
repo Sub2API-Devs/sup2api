@@ -20,6 +20,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type ExecCancel_Reason int32
+
+const (
+	ExecCancel_REASON_UNSPECIFIED ExecCancel_Reason = 0
+	ExecCancel_REASON_CLIENT_GONE ExecCancel_Reason = 1
+	ExecCancel_REASON_HOST_ABORT  ExecCancel_Reason = 2
+	ExecCancel_REASON_DRAIN       ExecCancel_Reason = 3
+)
+
+// Enum value maps for ExecCancel_Reason.
+var (
+	ExecCancel_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_CLIENT_GONE",
+		2: "REASON_HOST_ABORT",
+		3: "REASON_DRAIN",
+	}
+	ExecCancel_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED": 0,
+		"REASON_CLIENT_GONE": 1,
+		"REASON_HOST_ABORT":  2,
+		"REASON_DRAIN":       3,
+	}
+)
+
+func (x ExecCancel_Reason) Enum() *ExecCancel_Reason {
+	p := new(ExecCancel_Reason)
+	*p = x
+	return p
+}
+
+func (x ExecCancel_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ExecCancel_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[0].Descriptor()
+}
+
+func (ExecCancel_Reason) Type() protoreflect.EnumType {
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[0]
+}
+
+func (x ExecCancel_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ExecCancel_Reason.Descriptor instead.
+func (ExecCancel_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{8, 0}
+}
+
 type AccountAutomaticState_Action int32
 
 const (
@@ -53,11 +105,11 @@ func (x AccountAutomaticState_Action) String() string {
 }
 
 func (AccountAutomaticState_Action) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[0].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[1].Descriptor()
 }
 
 func (AccountAutomaticState_Action) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[0]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[1]
 }
 
 func (x AccountAutomaticState_Action) Number() protoreflect.EnumNumber {
@@ -66,7 +118,7 @@ func (x AccountAutomaticState_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AccountAutomaticState_Action.Descriptor instead.
 func (AccountAutomaticState_Action) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{9, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{19, 0}
 }
 
 type ClassifyErrorResponse_Action int32
@@ -102,11 +154,11 @@ func (x ClassifyErrorResponse_Action) String() string {
 }
 
 func (ClassifyErrorResponse_Action) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[1].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[2].Descriptor()
 }
 
 func (ClassifyErrorResponse_Action) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[1]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[2]
 }
 
 func (x ClassifyErrorResponse_Action) Number() protoreflect.EnumNumber {
@@ -115,7 +167,7 @@ func (x ClassifyErrorResponse_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ClassifyErrorResponse_Action.Descriptor instead.
 func (ClassifyErrorResponse_Action) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{10, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{20, 0}
 }
 
 type ClassifyErrorResponse_AccountEffect int32
@@ -151,11 +203,11 @@ func (x ClassifyErrorResponse_AccountEffect) String() string {
 }
 
 func (ClassifyErrorResponse_AccountEffect) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[2].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[3].Descriptor()
 }
 
 func (ClassifyErrorResponse_AccountEffect) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[2]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[3]
 }
 
 func (x ClassifyErrorResponse_AccountEffect) Number() protoreflect.EnumNumber {
@@ -164,7 +216,7 @@ func (x ClassifyErrorResponse_AccountEffect) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ClassifyErrorResponse_AccountEffect.Descriptor instead.
 func (ClassifyErrorResponse_AccountEffect) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{10, 1}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{20, 1}
 }
 
 type ReconcileResult_State int32
@@ -236,11 +288,11 @@ func (x ReconcileResult_State) String() string {
 }
 
 func (ReconcileResult_State) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[3].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[4].Descriptor()
 }
 
 func (ReconcileResult_State) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[3]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[4]
 }
 
 func (x ReconcileResult_State) Number() protoreflect.EnumNumber {
@@ -249,7 +301,7 @@ func (x ReconcileResult_State) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ReconcileResult_State.Descriptor instead.
 func (ReconcileResult_State) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{23, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{33, 0}
 }
 
 type QuotaResult_ErrorType int32
@@ -291,11 +343,11 @@ func (x QuotaResult_ErrorType) String() string {
 }
 
 func (QuotaResult_ErrorType) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[4].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[5].Descriptor()
 }
 
 func (QuotaResult_ErrorType) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[4]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[5]
 }
 
 func (x QuotaResult_ErrorType) Number() protoreflect.EnumNumber {
@@ -304,7 +356,7 @@ func (x QuotaResult_ErrorType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use QuotaResult_ErrorType.Descriptor instead.
 func (QuotaResult_ErrorType) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{28, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{38, 0}
 }
 
 type ModelAvailability_State int32
@@ -340,11 +392,11 @@ func (x ModelAvailability_State) String() string {
 }
 
 func (ModelAvailability_State) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[5].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[6].Descriptor()
 }
 
 func (ModelAvailability_State) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[5]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[6]
 }
 
 func (x ModelAvailability_State) Number() protoreflect.EnumNumber {
@@ -353,7 +405,7 @@ func (x ModelAvailability_State) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ModelAvailability_State.Descriptor instead.
 func (ModelAvailability_State) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{33, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{43, 0}
 }
 
 // Why the core renews the credentials now (CONTRACTS §141.3). Diagnostic
@@ -398,11 +450,11 @@ func (x BuildRefreshRequestRequest_Reason) String() string {
 }
 
 func (BuildRefreshRequestRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[6].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[7].Descriptor()
 }
 
 func (BuildRefreshRequestRequest_Reason) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[6]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[7]
 }
 
 func (x BuildRefreshRequestRequest_Reason) Number() protoreflect.EnumNumber {
@@ -411,7 +463,7 @@ func (x BuildRefreshRequestRequest_Reason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BuildRefreshRequestRequest_Reason.Descriptor instead.
 func (BuildRefreshRequestRequest_Reason) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{34, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{44, 0}
 }
 
 type RefreshResult_ErrorType int32
@@ -455,11 +507,11 @@ func (x RefreshResult_ErrorType) String() string {
 }
 
 func (RefreshResult_ErrorType) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[7].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[8].Descriptor()
 }
 
 func (RefreshResult_ErrorType) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[7]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[8]
 }
 
 func (x RefreshResult_ErrorType) Number() protoreflect.EnumNumber {
@@ -468,7 +520,7 @@ func (x RefreshResult_ErrorType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RefreshResult_ErrorType.Descriptor instead.
 func (RefreshResult_ErrorType) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{37, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{47, 0}
 }
 
 type BalanceResult_ErrorType int32
@@ -513,11 +565,11 @@ func (x BalanceResult_ErrorType) String() string {
 }
 
 func (BalanceResult_ErrorType) Descriptor() protoreflect.EnumDescriptor {
-	return file_sub2api_plugin_v1_platform_proto_enumTypes[8].Descriptor()
+	return file_sub2api_plugin_v1_platform_proto_enumTypes[9].Descriptor()
 }
 
 func (BalanceResult_ErrorType) Type() protoreflect.EnumType {
-	return &file_sub2api_plugin_v1_platform_proto_enumTypes[8]
+	return &file_sub2api_plugin_v1_platform_proto_enumTypes[9]
 }
 
 func (x BalanceResult_ErrorType) Number() protoreflect.EnumNumber {
@@ -526,7 +578,7 @@ func (x BalanceResult_ErrorType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BalanceResult_ErrorType.Descriptor instead.
 func (BalanceResult_ErrorType) EnumDescriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{44, 0}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{54, 0}
 }
 
 type EstimateUsageRequest struct {
@@ -835,6 +887,839 @@ func (*ExecuteResponse_HostUsage) isExecuteResponse_Report() {}
 
 func (*ExecuteResponse_Task) isExecuteResponse_Report() {}
 
+// ExecHostFrame is what the host sends on an ExecuteStream.
+type ExecHostFrame struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// Types that are assignable to Kind:
+	//
+	//	*ExecHostFrame_Open
+	//	*ExecHostFrame_Accepted
+	//	*ExecHostFrame_UpstreamHead
+	//	*ExecHostFrame_UpstreamData
+	//	*ExecHostFrame_UpstreamEnd
+	//	*ExecHostFrame_Cancel
+	Kind isExecHostFrame_Kind `protobuf_oneof:"kind"`
+}
+
+func (x *ExecHostFrame) Reset() {
+	*x = ExecHostFrame{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[3]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ExecHostFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecHostFrame) ProtoMessage() {}
+
+func (x *ExecHostFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[3]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecHostFrame.ProtoReflect.Descriptor instead.
+func (*ExecHostFrame) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{3}
+}
+
+func (m *ExecHostFrame) GetKind() isExecHostFrame_Kind {
+	if m != nil {
+		return m.Kind
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetOpen() *ExecuteRequest {
+	if x, ok := x.GetKind().(*ExecHostFrame_Open); ok {
+		return x.Open
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetAccepted() *UpstreamAccepted {
+	if x, ok := x.GetKind().(*ExecHostFrame_Accepted); ok {
+		return x.Accepted
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetUpstreamHead() *UpstreamHead {
+	if x, ok := x.GetKind().(*ExecHostFrame_UpstreamHead); ok {
+		return x.UpstreamHead
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetUpstreamData() []byte {
+	if x, ok := x.GetKind().(*ExecHostFrame_UpstreamData); ok {
+		return x.UpstreamData
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetUpstreamEnd() *UpstreamEnd {
+	if x, ok := x.GetKind().(*ExecHostFrame_UpstreamEnd); ok {
+		return x.UpstreamEnd
+	}
+	return nil
+}
+
+func (x *ExecHostFrame) GetCancel() *ExecCancel {
+	if x, ok := x.GetKind().(*ExecHostFrame_Cancel); ok {
+		return x.Cancel
+	}
+	return nil
+}
+
+type isExecHostFrame_Kind interface {
+	isExecHostFrame_Kind()
+}
+
+type ExecHostFrame_Open struct {
+	// First frame, once: the request of Execute (extract_usage and
+	// task_submission are never set: those forms wait in Execute).
+	Open *ExecuteRequest `protobuf:"bytes,1,opt,name=open,proto3,oneof"`
+}
+
+type ExecHostFrame_Accepted struct {
+	// The upstream request passed the host's checks and was sent. A refused
+	// one ends the stream with INVALID_ARGUMENT instead.
+	Accepted *UpstreamAccepted `protobuf:"bytes,2,opt,name=accepted,proto3,oneof"`
+}
+
+type ExecHostFrame_UpstreamHead struct {
+	// The upstream's status and response headers.
+	UpstreamHead *UpstreamHead `protobuf:"bytes,3,opt,name=upstream_head,json=upstreamHead,proto3,oneof"`
+}
+
+type ExecHostFrame_UpstreamData struct {
+	// The upstream's answer as read, at most 32 KiB a frame.
+	UpstreamData []byte `protobuf:"bytes,4,opt,name=upstream_data,json=upstreamData,proto3,oneof"`
+}
+
+type ExecHostFrame_UpstreamEnd struct {
+	// The answer was read to its end, or the transport failed.
+	UpstreamEnd *UpstreamEnd `protobuf:"bytes,5,opt,name=upstream_end,json=upstreamEnd,proto3,oneof"`
+}
+
+type ExecHostFrame_Cancel struct {
+	// The client left, the host gave up, or the node is draining.
+	Cancel *ExecCancel `protobuf:"bytes,6,opt,name=cancel,proto3,oneof"`
+}
+
+func (*ExecHostFrame_Open) isExecHostFrame_Kind() {}
+
+func (*ExecHostFrame_Accepted) isExecHostFrame_Kind() {}
+
+func (*ExecHostFrame_UpstreamHead) isExecHostFrame_Kind() {}
+
+func (*ExecHostFrame_UpstreamData) isExecHostFrame_Kind() {}
+
+func (*ExecHostFrame_UpstreamEnd) isExecHostFrame_Kind() {}
+
+func (*ExecHostFrame_Cancel) isExecHostFrame_Kind() {}
+
+// ExecPluginFrame is what the plugin sends on an ExecuteStream.
+type ExecPluginFrame struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// Types that are assignable to Kind:
+	//
+	//	*ExecPluginFrame_Upstream
+	//	*ExecPluginFrame_Head
+	//	*ExecPluginFrame_Data
+	//	*ExecPluginFrame_Failed
+	//	*ExecPluginFrame_Done
+	Kind isExecPluginFrame_Kind `protobuf_oneof:"kind"`
+}
+
+func (x *ExecPluginFrame) Reset() {
+	*x = ExecPluginFrame{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[4]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ExecPluginFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecPluginFrame) ProtoMessage() {}
+
+func (x *ExecPluginFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[4]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecPluginFrame.ProtoReflect.Descriptor instead.
+func (*ExecPluginFrame) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{4}
+}
+
+func (m *ExecPluginFrame) GetKind() isExecPluginFrame_Kind {
+	if m != nil {
+		return m.Kind
+	}
+	return nil
+}
+
+func (x *ExecPluginFrame) GetUpstream() *UpstreamRequest {
+	if x, ok := x.GetKind().(*ExecPluginFrame_Upstream); ok {
+		return x.Upstream
+	}
+	return nil
+}
+
+func (x *ExecPluginFrame) GetHead() *AnswerHead {
+	if x, ok := x.GetKind().(*ExecPluginFrame_Head); ok {
+		return x.Head
+	}
+	return nil
+}
+
+func (x *ExecPluginFrame) GetData() []byte {
+	if x, ok := x.GetKind().(*ExecPluginFrame_Data); ok {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *ExecPluginFrame) GetFailed() *AttemptFailed {
+	if x, ok := x.GetKind().(*ExecPluginFrame_Failed); ok {
+		return x.Failed
+	}
+	return nil
+}
+
+func (x *ExecPluginFrame) GetDone() *ExecDone {
+	if x, ok := x.GetKind().(*ExecPluginFrame_Done); ok {
+		return x.Done
+	}
+	return nil
+}
+
+type isExecPluginFrame_Kind interface {
+	isExecPluginFrame_Kind()
+}
+
+type ExecPluginFrame_Upstream struct {
+	// The final upstream request; exactly once per attempt.
+	Upstream *UpstreamRequest `protobuf:"bytes,1,opt,name=upstream,proto3,oneof"`
+}
+
+type ExecPluginFrame_Head struct {
+	// The commit point: from this frame on the answer is written to the
+	// client.
+	Head *AnswerHead `protobuf:"bytes,2,opt,name=head,proto3,oneof"`
+}
+
+type ExecPluginFrame_Data struct {
+	// Bytes of the answer in the declared protocol (SSE or JSON).
+	Data []byte `protobuf:"bytes,3,opt,name=data,proto3,oneof"`
+}
+
+type ExecPluginFrame_Failed struct {
+	// The attempt failed before the commit point.
+	Failed *AttemptFailed `protobuf:"bytes,4,opt,name=failed,proto3,oneof"`
+}
+
+type ExecPluginFrame_Done struct {
+	// The last frame of the stream.
+	Done *ExecDone `protobuf:"bytes,5,opt,name=done,proto3,oneof"`
+}
+
+func (*ExecPluginFrame_Upstream) isExecPluginFrame_Kind() {}
+
+func (*ExecPluginFrame_Head) isExecPluginFrame_Kind() {}
+
+func (*ExecPluginFrame_Data) isExecPluginFrame_Kind() {}
+
+func (*ExecPluginFrame_Failed) isExecPluginFrame_Kind() {}
+
+func (*ExecPluginFrame_Done) isExecPluginFrame_Kind() {}
+
+type UpstreamAccepted struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+}
+
+func (x *UpstreamAccepted) Reset() {
+	*x = UpstreamAccepted{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[5]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *UpstreamAccepted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpstreamAccepted) ProtoMessage() {}
+
+func (x *UpstreamAccepted) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[5]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpstreamAccepted.ProtoReflect.Descriptor instead.
+func (*UpstreamAccepted) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{5}
+}
+
+type UpstreamHead struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Status  int32             `protobuf:"varint,1,opt,name=status,proto3" json:"status,omitempty"`
+	Headers map[string]string `protobuf:"bytes,2,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"` // lower-cased names
+}
+
+func (x *UpstreamHead) Reset() {
+	*x = UpstreamHead{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[6]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *UpstreamHead) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpstreamHead) ProtoMessage() {}
+
+func (x *UpstreamHead) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[6]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpstreamHead.ProtoReflect.Descriptor instead.
+func (*UpstreamHead) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *UpstreamHead) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *UpstreamHead) GetHeaders() map[string]string {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+type UpstreamEnd struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// Non-empty: the exchange failed in transport (status 0 when no answer
+	// arrived). The plugin answers with AttemptFailed; without one the host
+	// applies its default classification.
+	TransportError string `protobuf:"bytes,1,opt,name=transport_error,json=transportError,proto3" json:"transport_error,omitempty"`
+	BytesRead      int64  `protobuf:"varint,2,opt,name=bytes_read,json=bytesRead,proto3" json:"bytes_read,omitempty"`
+}
+
+func (x *UpstreamEnd) Reset() {
+	*x = UpstreamEnd{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[7]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *UpstreamEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpstreamEnd) ProtoMessage() {}
+
+func (x *UpstreamEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[7]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpstreamEnd.ProtoReflect.Descriptor instead.
+func (*UpstreamEnd) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *UpstreamEnd) GetTransportError() string {
+	if x != nil {
+		return x.TransportError
+	}
+	return ""
+}
+
+func (x *UpstreamEnd) GetBytesRead() int64 {
+	if x != nil {
+		return x.BytesRead
+	}
+	return 0
+}
+
+type ExecCancel struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Reason ExecCancel_Reason `protobuf:"varint,1,opt,name=reason,proto3,enum=sub2api.plugin.v1.ExecCancel_Reason" json:"reason,omitempty"`
+	// The host keeps feeding the upstream's answer and reading the plugin's
+	// (to bill the usage); nothing is written to the client any more. false:
+	// the stream's context is cancelled and the upstream exchange stopped.
+	KeepReading bool `protobuf:"varint,2,opt,name=keep_reading,json=keepReading,proto3" json:"keep_reading,omitempty"`
+}
+
+func (x *ExecCancel) Reset() {
+	*x = ExecCancel{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[8]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ExecCancel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecCancel) ProtoMessage() {}
+
+func (x *ExecCancel) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[8]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecCancel.ProtoReflect.Descriptor instead.
+func (*ExecCancel) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ExecCancel) GetReason() ExecCancel_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return ExecCancel_REASON_UNSPECIFIED
+}
+
+func (x *ExecCancel) GetKeepReading() bool {
+	if x != nil {
+		return x.KeepReading
+	}
+	return false
+}
+
+type AnswerHead struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Status int32 `protobuf:"varint,1,opt,name=status,proto3" json:"status,omitempty"` // 2xx
+	// text/event-stream or application/json, as the endpoint declares.
+	ContentType string `protobuf:"bytes,2,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
+	// Only the names the manifest lists (answerHeaders); lower-cased.
+	Headers map[string]string `protobuf:"bytes,3,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+}
+
+func (x *AnswerHead) Reset() {
+	*x = AnswerHead{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[9]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *AnswerHead) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnswerHead) ProtoMessage() {}
+
+func (x *AnswerHead) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[9]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnswerHead.ProtoReflect.Descriptor instead.
+func (*AnswerHead) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AnswerHead) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *AnswerHead) GetContentType() string {
+	if x != nil {
+		return x.ContentType
+	}
+	return ""
+}
+
+func (x *AnswerHead) GetHeaders() map[string]string {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+type AttemptFailed struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// The effect on the account and whether another may be tried.
+	Classification *ClassifyErrorResponse `protobuf:"bytes,1,opt,name=classification,proto3" json:"classification,omitempty"`
+	// What the client gets when no other account is left: the status, and an
+	// error body in the shape of the declared protocol.
+	Status int32  `protobuf:"varint,2,opt,name=status,proto3" json:"status,omitempty"`
+	Body   []byte `protobuf:"bytes,3,opt,name=body,proto3" json:"body,omitempty"`
+}
+
+func (x *AttemptFailed) Reset() {
+	*x = AttemptFailed{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[10]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *AttemptFailed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttemptFailed) ProtoMessage() {}
+
+func (x *AttemptFailed) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[10]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttemptFailed.ProtoReflect.Descriptor instead.
+func (*AttemptFailed) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AttemptFailed) GetClassification() *ClassifyErrorResponse {
+	if x != nil {
+		return x.Classification
+	}
+	return nil
+}
+
+func (x *AttemptFailed) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *AttemptFailed) GetBody() []byte {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+type ExecDone struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	UpstreamModel string `protobuf:"bytes,1,opt,name=upstream_model,json=upstreamModel,proto3" json:"upstream_model,omitempty"` // recorded in usage logs (optional)
+	DetailJson    []byte `protobuf:"bytes,2,opt,name=detail_json,json=detailJson,proto3" json:"detail_json,omitempty"`          // into the usage log's detail (optional)
+	// Types that are assignable to Report:
+	//
+	//	*ExecDone_HostUsage
+	//	*ExecDone_Usage
+	Report isExecDone_Report `protobuf_oneof:"report"`
+}
+
+func (x *ExecDone) Reset() {
+	*x = ExecDone{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[11]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ExecDone) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecDone) ProtoMessage() {}
+
+func (x *ExecDone) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[11]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecDone.ProtoReflect.Descriptor instead.
+func (*ExecDone) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ExecDone) GetUpstreamModel() string {
+	if x != nil {
+		return x.UpstreamModel
+	}
+	return ""
+}
+
+func (x *ExecDone) GetDetailJson() []byte {
+	if x != nil {
+		return x.DetailJson
+	}
+	return nil
+}
+
+func (m *ExecDone) GetReport() isExecDone_Report {
+	if m != nil {
+		return m.Report
+	}
+	return nil
+}
+
+func (x *ExecDone) GetHostUsage() *HostUsage {
+	if x, ok := x.GetReport().(*ExecDone_HostUsage); ok {
+		return x.HostUsage
+	}
+	return nil
+}
+
+func (x *ExecDone) GetUsage() *UsageReport {
+	if x, ok := x.GetReport().(*ExecDone_Usage); ok {
+		return x.Usage
+	}
+	return nil
+}
+
+type isExecDone_Report interface {
+	isExecDone_Report()
+}
+
+type ExecDone_HostUsage struct {
+	// The host reads the usage from the answer the plugin wrote, by the
+	// declared rules.
+	HostUsage *HostUsage `protobuf:"bytes,3,opt,name=host_usage,json=hostUsage,proto3,oneof"`
+}
+
+type ExecDone_Usage struct {
+	// The usage the plugin read (endpoints of usageSource "plugin" only).
+	Usage *UsageReport `protobuf:"bytes,4,opt,name=usage,proto3,oneof"`
+}
+
+func (*ExecDone_HostUsage) isExecDone_Report() {}
+
+func (*ExecDone_Usage) isExecDone_Report() {}
+
+// UpstreamRequest is the final upstream request of one execution, as the
+// plugin built it. The host sends these bytes: it does not patch the body.
+type UpstreamRequest struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Method string `protobuf:"bytes,1,opt,name=method,proto3" json:"method,omitempty"` // default "POST"
+	// Absolute URL: http(s), or for a websocket turn the URL of the
+	// handshake. The host rejects private/loopback/link-local targets
+	// (SSRF guard) unless the account goes through a proxy or its scope
+	// allows them. The host parses the URL again before sending: write the
+	// path the way it goes on the wire, every segment already percent-encoded.
+	Url string `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	// Authoritative headers: written AFTER the operator's passthrough and
+	// override, so those cannot change them. Only for what must reach the
+	// upstream exactly as built: the credential header and the headers a
+	// signature covers (with a signature, the Content-Type it was computed
+	// with). Everything else belongs in default_headers, except in a plugin
+	// whose released versions sent every header above the operator's
+	// settings and keeps doing so.
+	Headers map[string]string `protobuf:"bytes,3,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	// Default headers: written BEFORE the operator's settings. A passed
+	// through client header only fills a name these leave unset; the
+	// account's header override and parameter override may replace or
+	// remove them.
+	//
+	// In both maps names are lower-case, and host, content-length,
+	// accept-encoding, connection and transfer-encoding are the transport's
+	// (host is the URL's): a request naming one, or a name or value HTTP
+	// cannot carry, is refused (sdk/protocol.CheckRelayHeaders, which the host
+	// and the SDK both apply). A name in both maps takes the authoritative
+	// value.
+	DefaultHeaders map[string]string `protobuf:"bytes,4,rep,name=default_headers,json=defaultHeaders,proto3" json:"default_headers,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	// The final body bytes; for a websocket turn the message of this turn.
+	// The host does not bound it (the request body limit applies to the
+	// client's request in the gateway only).
+	Body []byte `protobuf:"bytes,5,opt,name=body,proto3" json:"body,omitempty"`
+	// Upstream model after the plugin's own mapping, recorded in usage logs
+	// (optional).
+	UpstreamModel string `protobuf:"bytes,6,opt,name=upstream_model,json=upstreamModel,proto3" json:"upstream_model,omitempty"`
+}
+
+func (x *UpstreamRequest) Reset() {
+	*x = UpstreamRequest{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[12]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *UpstreamRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpstreamRequest) ProtoMessage() {}
+
+func (x *UpstreamRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[12]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpstreamRequest.ProtoReflect.Descriptor instead.
+func (*UpstreamRequest) Descriptor() ([]byte, []int) {
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *UpstreamRequest) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *UpstreamRequest) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *UpstreamRequest) GetHeaders() map[string]string {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+func (x *UpstreamRequest) GetDefaultHeaders() map[string]string {
+	if x != nil {
+		return x.DefaultHeaders
+	}
+	return nil
+}
+
+func (x *UpstreamRequest) GetBody() []byte {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *UpstreamRequest) GetUpstreamModel() string {
+	if x != nil {
+		return x.UpstreamModel
+	}
+	return ""
+}
+
 // HostUsage is the explicit "use the host's reading", so that it cannot be
 // confused with a response that states nothing. On an endpoint whose usage
 // the plugin reads (usage.source plugin), a reading of a served answer that
@@ -849,7 +1734,7 @@ type HostUsage struct {
 func (x *HostUsage) Reset() {
 	*x = HostUsage{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[3]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[13]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -862,7 +1747,7 @@ func (x *HostUsage) String() string {
 func (*HostUsage) ProtoMessage() {}
 
 func (x *HostUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[3]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[13]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -875,7 +1760,7 @@ func (x *HostUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostUsage.ProtoReflect.Descriptor instead.
 func (*HostUsage) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{3}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{13}
 }
 
 type MonitorResponse struct {
@@ -892,7 +1777,7 @@ type MonitorResponse struct {
 func (x *MonitorResponse) Reset() {
 	*x = MonitorResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[4]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[14]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -905,7 +1790,7 @@ func (x *MonitorResponse) String() string {
 func (*MonitorResponse) ProtoMessage() {}
 
 func (x *MonitorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[4]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[14]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -918,7 +1803,7 @@ func (x *MonitorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MonitorResponse.ProtoReflect.Descriptor instead.
 func (*MonitorResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{4}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MonitorResponse) GetResult() *ReconcileResult {
@@ -945,7 +1830,7 @@ type PollRequest struct {
 func (x *PollRequest) Reset() {
 	*x = PollRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[5]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[15]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -958,7 +1843,7 @@ func (x *PollRequest) String() string {
 func (*PollRequest) ProtoMessage() {}
 
 func (x *PollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[5]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[15]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -971,7 +1856,7 @@ func (x *PollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollRequest.ProtoReflect.Descriptor instead.
 func (*PollRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{5}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PollRequest) GetEntry() *ReconcileEntry {
@@ -1008,7 +1893,7 @@ type ValidateCredentialsRequest struct {
 func (x *ValidateCredentialsRequest) Reset() {
 	*x = ValidateCredentialsRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[6]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[16]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1021,7 +1906,7 @@ func (x *ValidateCredentialsRequest) String() string {
 func (*ValidateCredentialsRequest) ProtoMessage() {}
 
 func (x *ValidateCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[6]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[16]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1034,7 +1919,7 @@ func (x *ValidateCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*ValidateCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{6}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ValidateCredentialsRequest) GetAccountType() string {
@@ -1072,7 +1957,7 @@ type ValidateCredentialsResponse struct {
 func (x *ValidateCredentialsResponse) Reset() {
 	*x = ValidateCredentialsResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[7]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[17]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1085,7 +1970,7 @@ func (x *ValidateCredentialsResponse) String() string {
 func (*ValidateCredentialsResponse) ProtoMessage() {}
 
 func (x *ValidateCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[7]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[17]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1098,7 +1983,7 @@ func (x *ValidateCredentialsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*ValidateCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{7}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ValidateCredentialsResponse) GetErrors() []*FieldError {
@@ -1138,7 +2023,7 @@ type ClassifyErrorRequest struct {
 func (x *ClassifyErrorRequest) Reset() {
 	*x = ClassifyErrorRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[8]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[18]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1151,7 +2036,7 @@ func (x *ClassifyErrorRequest) String() string {
 func (*ClassifyErrorRequest) ProtoMessage() {}
 
 func (x *ClassifyErrorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[8]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[18]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1164,7 +2049,7 @@ func (x *ClassifyErrorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClassifyErrorRequest.ProtoReflect.Descriptor instead.
 func (*ClassifyErrorRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{8}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ClassifyErrorRequest) GetMeta() *RequestMeta {
@@ -1226,7 +2111,7 @@ type AccountAutomaticState struct {
 func (x *AccountAutomaticState) Reset() {
 	*x = AccountAutomaticState{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[9]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[19]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1239,7 +2124,7 @@ func (x *AccountAutomaticState) String() string {
 func (*AccountAutomaticState) ProtoMessage() {}
 
 func (x *AccountAutomaticState) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[9]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[19]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1252,7 +2137,7 @@ func (x *AccountAutomaticState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountAutomaticState.ProtoReflect.Descriptor instead.
 func (*AccountAutomaticState) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{9}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *AccountAutomaticState) GetAction() AccountAutomaticState_Action {
@@ -1341,7 +2226,7 @@ type ClassifyErrorResponse struct {
 func (x *ClassifyErrorResponse) Reset() {
 	*x = ClassifyErrorResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[10]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[20]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1354,7 +2239,7 @@ func (x *ClassifyErrorResponse) String() string {
 func (*ClassifyErrorResponse) ProtoMessage() {}
 
 func (x *ClassifyErrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[10]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[20]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1367,7 +2252,7 @@ func (x *ClassifyErrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClassifyErrorResponse.ProtoReflect.Descriptor instead.
 func (*ClassifyErrorResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{10}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ClassifyErrorResponse) GetAction() ClassifyErrorResponse_Action {
@@ -1464,12 +2349,18 @@ type BuildTestRequestRequest struct {
 	// BuildTestRequestResponse.usage_protocol; the host classifies a failed
 	// test with it as meta.protocol.
 	Protocols []string `protobuf:"bytes,3,rep,name=protocols,proto3" json:"protocols,omitempty"`
+	// The platform endpoint id each protocol is tested on, endpoints[i] for
+	// protocols[i] (CONTRACTS §156): the first endpoint of that protocol the
+	// account type declares and the test may use. Build the request for that
+	// endpoint (path and stream mode), as RequestMeta.upstream_endpoint does
+	// for a gateway request.
+	Endpoints []string `protobuf:"bytes,4,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
 }
 
 func (x *BuildTestRequestRequest) Reset() {
 	*x = BuildTestRequestRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[11]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[21]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1482,7 +2373,7 @@ func (x *BuildTestRequestRequest) String() string {
 func (*BuildTestRequestRequest) ProtoMessage() {}
 
 func (x *BuildTestRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[11]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[21]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1495,7 +2386,7 @@ func (x *BuildTestRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildTestRequestRequest.ProtoReflect.Descriptor instead.
 func (*BuildTestRequestRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{11}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *BuildTestRequestRequest) GetAccount() *Account {
@@ -1515,6 +2406,13 @@ func (x *BuildTestRequestRequest) GetModel() string {
 func (x *BuildTestRequestRequest) GetProtocols() []string {
 	if x != nil {
 		return x.Protocols
+	}
+	return nil
+}
+
+func (x *BuildTestRequestRequest) GetEndpoints() []string {
+	if x != nil {
+		return x.Endpoints
 	}
 	return nil
 }
@@ -1541,7 +2439,7 @@ type BuildTestRequestResponse struct {
 func (x *BuildTestRequestResponse) Reset() {
 	*x = BuildTestRequestResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[12]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[22]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1554,7 +2452,7 @@ func (x *BuildTestRequestResponse) String() string {
 func (*BuildTestRequestResponse) ProtoMessage() {}
 
 func (x *BuildTestRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[12]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[22]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1567,7 +2465,7 @@ func (x *BuildTestRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildTestRequestResponse.ProtoReflect.Descriptor instead.
 func (*BuildTestRequestResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{12}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *BuildTestRequestResponse) GetMethod() string {
@@ -1623,7 +2521,7 @@ type BuildModelsRequestRequest struct {
 func (x *BuildModelsRequestRequest) Reset() {
 	*x = BuildModelsRequestRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[13]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[23]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1636,7 +2534,7 @@ func (x *BuildModelsRequestRequest) String() string {
 func (*BuildModelsRequestRequest) ProtoMessage() {}
 
 func (x *BuildModelsRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[13]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[23]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1649,7 +2547,7 @@ func (x *BuildModelsRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildModelsRequestRequest.ProtoReflect.Descriptor instead.
 func (*BuildModelsRequestRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{13}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *BuildModelsRequestRequest) GetAccount() *Account {
@@ -1678,7 +2576,7 @@ type BuildModelsRequestResponse struct {
 func (x *BuildModelsRequestResponse) Reset() {
 	*x = BuildModelsRequestResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[14]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[24]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1691,7 +2589,7 @@ func (x *BuildModelsRequestResponse) String() string {
 func (*BuildModelsRequestResponse) ProtoMessage() {}
 
 func (x *BuildModelsRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[14]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[24]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1704,7 +2602,7 @@ func (x *BuildModelsRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildModelsRequestResponse.ProtoReflect.Descriptor instead.
 func (*BuildModelsRequestResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{14}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *BuildModelsRequestResponse) GetMethod() string {
@@ -1764,7 +2662,7 @@ type ResolveModelRequest struct {
 func (x *ResolveModelRequest) Reset() {
 	*x = ResolveModelRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[15]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[25]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1777,7 +2675,7 @@ func (x *ResolveModelRequest) String() string {
 func (*ResolveModelRequest) ProtoMessage() {}
 
 func (x *ResolveModelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[15]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[25]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1790,7 +2688,7 @@ func (x *ResolveModelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveModelRequest.ProtoReflect.Descriptor instead.
 func (*ResolveModelRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{15}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResolveModelRequest) GetMeta() *RequestMeta {
@@ -1824,7 +2722,7 @@ type ResolveModelResponse struct {
 func (x *ResolveModelResponse) Reset() {
 	*x = ResolveModelResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[16]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[26]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1837,7 +2735,7 @@ func (x *ResolveModelResponse) String() string {
 func (*ResolveModelResponse) ProtoMessage() {}
 
 func (x *ResolveModelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[16]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[26]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1850,7 +2748,7 @@ func (x *ResolveModelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveModelResponse.ProtoReflect.Descriptor instead.
 func (*ResolveModelResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{16}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ResolveModelResponse) GetModel() string {
@@ -1887,7 +2785,7 @@ type StreamEvent struct {
 func (x *StreamEvent) Reset() {
 	*x = StreamEvent{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[17]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[27]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1900,7 +2798,7 @@ func (x *StreamEvent) String() string {
 func (*StreamEvent) ProtoMessage() {}
 
 func (x *StreamEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[17]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[27]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1913,7 +2811,7 @@ func (x *StreamEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEvent.ProtoReflect.Descriptor instead.
 func (*StreamEvent) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{17}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *StreamEvent) GetName() string {
@@ -1971,7 +2869,7 @@ type ExtractUsageRequest struct {
 func (x *ExtractUsageRequest) Reset() {
 	*x = ExtractUsageRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[18]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[28]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1984,7 +2882,7 @@ func (x *ExtractUsageRequest) String() string {
 func (*ExtractUsageRequest) ProtoMessage() {}
 
 func (x *ExtractUsageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[18]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[28]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1997,7 +2895,7 @@ func (x *ExtractUsageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtractUsageRequest.ProtoReflect.Descriptor instead.
 func (*ExtractUsageRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{18}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ExtractUsageRequest) GetMeta() *RequestMeta {
@@ -2093,7 +2991,7 @@ type UsageReport struct {
 func (x *UsageReport) Reset() {
 	*x = UsageReport{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[19]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[29]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2106,7 +3004,7 @@ func (x *UsageReport) String() string {
 func (*UsageReport) ProtoMessage() {}
 
 func (x *UsageReport) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[19]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[29]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2119,7 +3017,7 @@ func (x *UsageReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageReport.ProtoReflect.Descriptor instead.
 func (*UsageReport) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{19}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *UsageReport) GetTokens() *UsageTokens {
@@ -2193,7 +3091,7 @@ type TaskSubmission struct {
 func (x *TaskSubmission) Reset() {
 	*x = TaskSubmission{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[20]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[30]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2206,7 +3104,7 @@ func (x *TaskSubmission) String() string {
 func (*TaskSubmission) ProtoMessage() {}
 
 func (x *TaskSubmission) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[20]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[30]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2219,7 +3117,7 @@ func (x *TaskSubmission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskSubmission.ProtoReflect.Descriptor instead.
 func (*TaskSubmission) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{20}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TaskSubmission) GetUpstreamRefId() string {
@@ -2294,7 +3192,7 @@ type Reservation struct {
 func (x *Reservation) Reset() {
 	*x = Reservation{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[21]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[31]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2307,7 +3205,7 @@ func (x *Reservation) String() string {
 func (*Reservation) ProtoMessage() {}
 
 func (x *Reservation) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[21]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[31]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2320,7 +3218,7 @@ func (x *Reservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reservation.ProtoReflect.Descriptor instead.
 func (*Reservation) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{21}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Reservation) GetRefId() string {
@@ -2384,7 +3282,7 @@ type ReconcileEntry struct {
 func (x *ReconcileEntry) Reset() {
 	*x = ReconcileEntry{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[22]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[32]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2397,7 +3295,7 @@ func (x *ReconcileEntry) String() string {
 func (*ReconcileEntry) ProtoMessage() {}
 
 func (x *ReconcileEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[22]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[32]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2410,7 +3308,7 @@ func (x *ReconcileEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileEntry.ProtoReflect.Descriptor instead.
 func (*ReconcileEntry) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{22}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ReconcileEntry) GetRefId() string {
@@ -2501,7 +3399,7 @@ type ReconcileResult struct {
 func (x *ReconcileResult) Reset() {
 	*x = ReconcileResult{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[23]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[33]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2514,7 +3412,7 @@ func (x *ReconcileResult) String() string {
 func (*ReconcileResult) ProtoMessage() {}
 
 func (x *ReconcileResult) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[23]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[33]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2527,7 +3425,7 @@ func (x *ReconcileResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileResult.ProtoReflect.Descriptor instead.
 func (*ReconcileResult) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{23}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ReconcileResult) GetState() ReconcileResult_State {
@@ -2586,7 +3484,7 @@ type BuildQuotaRequestRequest struct {
 func (x *BuildQuotaRequestRequest) Reset() {
 	*x = BuildQuotaRequestRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[24]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[34]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2599,7 +3497,7 @@ func (x *BuildQuotaRequestRequest) String() string {
 func (*BuildQuotaRequestRequest) ProtoMessage() {}
 
 func (x *BuildQuotaRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[24]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[34]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2612,7 +3510,7 @@ func (x *BuildQuotaRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildQuotaRequestRequest.ProtoReflect.Descriptor instead.
 func (*BuildQuotaRequestRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{24}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *BuildQuotaRequestRequest) GetAccount() *Account {
@@ -2639,7 +3537,7 @@ type BuildQuotaRequestResponse struct {
 func (x *BuildQuotaRequestResponse) Reset() {
 	*x = BuildQuotaRequestResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[25]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[35]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2652,7 +3550,7 @@ func (x *BuildQuotaRequestResponse) String() string {
 func (*BuildQuotaRequestResponse) ProtoMessage() {}
 
 func (x *BuildQuotaRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[25]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[35]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2665,7 +3563,7 @@ func (x *BuildQuotaRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildQuotaRequestResponse.ProtoReflect.Descriptor instead.
 func (*BuildQuotaRequestResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{25}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BuildQuotaRequestResponse) GetMethod() string {
@@ -2712,7 +3610,7 @@ type ParseQuotaResponseRequest struct {
 func (x *ParseQuotaResponseRequest) Reset() {
 	*x = ParseQuotaResponseRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[26]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[36]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2725,7 +3623,7 @@ func (x *ParseQuotaResponseRequest) String() string {
 func (*ParseQuotaResponseRequest) ProtoMessage() {}
 
 func (x *ParseQuotaResponseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[26]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[36]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2738,7 +3636,7 @@ func (x *ParseQuotaResponseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseQuotaResponseRequest.ProtoReflect.Descriptor instead.
 func (*ParseQuotaResponseRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{26}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ParseQuotaResponseRequest) GetAccount() *Account {
@@ -2807,7 +3705,7 @@ type QuotaWindow struct {
 func (x *QuotaWindow) Reset() {
 	*x = QuotaWindow{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[27]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[37]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2820,7 +3718,7 @@ func (x *QuotaWindow) String() string {
 func (*QuotaWindow) ProtoMessage() {}
 
 func (x *QuotaWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[27]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[37]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2833,7 +3731,7 @@ func (x *QuotaWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuotaWindow.ProtoReflect.Descriptor instead.
 func (*QuotaWindow) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{27}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *QuotaWindow) GetKey() string {
@@ -2901,7 +3799,7 @@ type QuotaResult struct {
 func (x *QuotaResult) Reset() {
 	*x = QuotaResult{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[28]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[38]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2914,7 +3812,7 @@ func (x *QuotaResult) String() string {
 func (*QuotaResult) ProtoMessage() {}
 
 func (x *QuotaResult) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[28]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[38]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2927,7 +3825,7 @@ func (x *QuotaResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuotaResult.ProtoReflect.Descriptor instead.
 func (*QuotaResult) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{28}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *QuotaResult) GetWindows() []*QuotaWindow {
@@ -2970,7 +3868,7 @@ type CheckModelAvailabilityRequest struct {
 func (x *CheckModelAvailabilityRequest) Reset() {
 	*x = CheckModelAvailabilityRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[29]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[39]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2983,7 +3881,7 @@ func (x *CheckModelAvailabilityRequest) String() string {
 func (*CheckModelAvailabilityRequest) ProtoMessage() {}
 
 func (x *CheckModelAvailabilityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[29]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[39]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2996,7 +3894,7 @@ func (x *CheckModelAvailabilityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckModelAvailabilityRequest.ProtoReflect.Descriptor instead.
 func (*CheckModelAvailabilityRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{29}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CheckModelAvailabilityRequest) GetCandidates() []*ModelAvailabilityCandidate {
@@ -3028,7 +3926,7 @@ type ModelAvailabilityCandidate struct {
 func (x *ModelAvailabilityCandidate) Reset() {
 	*x = ModelAvailabilityCandidate{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[30]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[40]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3041,7 +3939,7 @@ func (x *ModelAvailabilityCandidate) String() string {
 func (*ModelAvailabilityCandidate) ProtoMessage() {}
 
 func (x *ModelAvailabilityCandidate) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[30]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[40]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3054,7 +3952,7 @@ func (x *ModelAvailabilityCandidate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModelAvailabilityCandidate.ProtoReflect.Descriptor instead.
 func (*ModelAvailabilityCandidate) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{30}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ModelAvailabilityCandidate) GetAccountId() int64 {
@@ -3107,7 +4005,7 @@ type AccountQuotaSnapshot struct {
 func (x *AccountQuotaSnapshot) Reset() {
 	*x = AccountQuotaSnapshot{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[31]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[41]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3120,7 +4018,7 @@ func (x *AccountQuotaSnapshot) String() string {
 func (*AccountQuotaSnapshot) ProtoMessage() {}
 
 func (x *AccountQuotaSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[31]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[41]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3133,7 +4031,7 @@ func (x *AccountQuotaSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountQuotaSnapshot.ProtoReflect.Descriptor instead.
 func (*AccountQuotaSnapshot) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{31}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *AccountQuotaSnapshot) GetWindows() []*QuotaWindow {
@@ -3182,7 +4080,7 @@ type CheckModelAvailabilityResponse struct {
 func (x *CheckModelAvailabilityResponse) Reset() {
 	*x = CheckModelAvailabilityResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[32]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[42]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3195,7 +4093,7 @@ func (x *CheckModelAvailabilityResponse) String() string {
 func (*CheckModelAvailabilityResponse) ProtoMessage() {}
 
 func (x *CheckModelAvailabilityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[32]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[42]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3208,7 +4106,7 @@ func (x *CheckModelAvailabilityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckModelAvailabilityResponse.ProtoReflect.Descriptor instead.
 func (*CheckModelAvailabilityResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{32}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CheckModelAvailabilityResponse) GetResults() []*ModelAvailability {
@@ -3233,7 +4131,7 @@ type ModelAvailability struct {
 func (x *ModelAvailability) Reset() {
 	*x = ModelAvailability{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[33]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[43]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3246,7 +4144,7 @@ func (x *ModelAvailability) String() string {
 func (*ModelAvailability) ProtoMessage() {}
 
 func (x *ModelAvailability) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[33]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[43]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3259,7 +4157,7 @@ func (x *ModelAvailability) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModelAvailability.ProtoReflect.Descriptor instead.
 func (*ModelAvailability) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{33}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ModelAvailability) GetAccountId() int64 {
@@ -3311,7 +4209,7 @@ type BuildRefreshRequestRequest struct {
 func (x *BuildRefreshRequestRequest) Reset() {
 	*x = BuildRefreshRequestRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[34]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[44]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3324,7 +4222,7 @@ func (x *BuildRefreshRequestRequest) String() string {
 func (*BuildRefreshRequestRequest) ProtoMessage() {}
 
 func (x *BuildRefreshRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[34]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[44]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3337,7 +4235,7 @@ func (x *BuildRefreshRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildRefreshRequestRequest.ProtoReflect.Descriptor instead.
 func (*BuildRefreshRequestRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{34}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *BuildRefreshRequestRequest) GetAccount() *Account {
@@ -3375,7 +4273,7 @@ type BuildRefreshRequestResponse struct {
 func (x *BuildRefreshRequestResponse) Reset() {
 	*x = BuildRefreshRequestResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[35]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[45]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3388,7 +4286,7 @@ func (x *BuildRefreshRequestResponse) String() string {
 func (*BuildRefreshRequestResponse) ProtoMessage() {}
 
 func (x *BuildRefreshRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[35]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[45]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3401,7 +4299,7 @@ func (x *BuildRefreshRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildRefreshRequestResponse.ProtoReflect.Descriptor instead.
 func (*BuildRefreshRequestResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{35}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *BuildRefreshRequestResponse) GetMethod() string {
@@ -3448,7 +4346,7 @@ type ParseRefreshResponseRequest struct {
 func (x *ParseRefreshResponseRequest) Reset() {
 	*x = ParseRefreshResponseRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[36]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[46]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3461,7 +4359,7 @@ func (x *ParseRefreshResponseRequest) String() string {
 func (*ParseRefreshResponseRequest) ProtoMessage() {}
 
 func (x *ParseRefreshResponseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[36]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[46]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3474,7 +4372,7 @@ func (x *ParseRefreshResponseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseRefreshResponseRequest.ProtoReflect.Descriptor instead.
 func (*ParseRefreshResponseRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{36}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ParseRefreshResponseRequest) GetAccount() *Account {
@@ -3532,7 +4430,7 @@ type RefreshResult struct {
 func (x *RefreshResult) Reset() {
 	*x = RefreshResult{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[37]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[47]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3545,7 +4443,7 @@ func (x *RefreshResult) String() string {
 func (*RefreshResult) ProtoMessage() {}
 
 func (x *RefreshResult) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[37]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[47]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3558,7 +4456,7 @@ func (x *RefreshResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshResult.ProtoReflect.Descriptor instead.
 func (*RefreshResult) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{37}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *RefreshResult) GetCredentialsPatchJson() string {
@@ -3596,7 +4494,7 @@ type BuildBalanceRequestRequest struct {
 func (x *BuildBalanceRequestRequest) Reset() {
 	*x = BuildBalanceRequestRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[38]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[48]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3609,7 +4507,7 @@ func (x *BuildBalanceRequestRequest) String() string {
 func (*BuildBalanceRequestRequest) ProtoMessage() {}
 
 func (x *BuildBalanceRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[38]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[48]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3622,7 +4520,7 @@ func (x *BuildBalanceRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildBalanceRequestRequest.ProtoReflect.Descriptor instead.
 func (*BuildBalanceRequestRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{38}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *BuildBalanceRequestRequest) GetAccount() *Account {
@@ -3645,7 +4543,7 @@ type BuildBalanceRequestResponse struct {
 func (x *BuildBalanceRequestResponse) Reset() {
 	*x = BuildBalanceRequestResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[39]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[49]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3658,7 +4556,7 @@ func (x *BuildBalanceRequestResponse) String() string {
 func (*BuildBalanceRequestResponse) ProtoMessage() {}
 
 func (x *BuildBalanceRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[39]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[49]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3671,7 +4569,7 @@ func (x *BuildBalanceRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildBalanceRequestResponse.ProtoReflect.Descriptor instead.
 func (*BuildBalanceRequestResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{39}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *BuildBalanceRequestResponse) GetRequests() []*BalanceRequest {
@@ -3707,7 +4605,7 @@ type BalanceRequest struct {
 func (x *BalanceRequest) Reset() {
 	*x = BalanceRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[40]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[50]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3720,7 +4618,7 @@ func (x *BalanceRequest) String() string {
 func (*BalanceRequest) ProtoMessage() {}
 
 func (x *BalanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[40]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[50]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3733,7 +4631,7 @@ func (x *BalanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BalanceRequest.ProtoReflect.Descriptor instead.
 func (*BalanceRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{40}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *BalanceRequest) GetMethod() string {
@@ -3779,7 +4677,7 @@ type ParseBalanceResponseRequest struct {
 func (x *ParseBalanceResponseRequest) Reset() {
 	*x = ParseBalanceResponseRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[41]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[51]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3792,7 +4690,7 @@ func (x *ParseBalanceResponseRequest) String() string {
 func (*ParseBalanceResponseRequest) ProtoMessage() {}
 
 func (x *ParseBalanceResponseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[41]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[51]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3805,7 +4703,7 @@ func (x *ParseBalanceResponseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseBalanceResponseRequest.ProtoReflect.Descriptor instead.
 func (*ParseBalanceResponseRequest) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{41}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ParseBalanceResponseRequest) GetAccount() *Account {
@@ -3838,7 +4736,7 @@ type BalanceAnswer struct {
 func (x *BalanceAnswer) Reset() {
 	*x = BalanceAnswer{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[42]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[52]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3851,7 +4749,7 @@ func (x *BalanceAnswer) String() string {
 func (*BalanceAnswer) ProtoMessage() {}
 
 func (x *BalanceAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[42]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[52]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3864,7 +4762,7 @@ func (x *BalanceAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BalanceAnswer.ProtoReflect.Descriptor instead.
 func (*BalanceAnswer) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{42}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *BalanceAnswer) GetStatus() int32 {
@@ -3906,7 +4804,7 @@ type ParseBalanceResponseResponse struct {
 func (x *ParseBalanceResponseResponse) Reset() {
 	*x = ParseBalanceResponseResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[43]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[53]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3919,7 +4817,7 @@ func (x *ParseBalanceResponseResponse) String() string {
 func (*ParseBalanceResponseResponse) ProtoMessage() {}
 
 func (x *ParseBalanceResponseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[43]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[53]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3932,7 +4830,7 @@ func (x *ParseBalanceResponseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseBalanceResponseResponse.ProtoReflect.Descriptor instead.
 func (*ParseBalanceResponseResponse) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{43}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ParseBalanceResponseResponse) GetResult() *BalanceResult {
@@ -3968,7 +4866,7 @@ type BalanceResult struct {
 func (x *BalanceResult) Reset() {
 	*x = BalanceResult{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[44]
+		mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[54]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3981,7 +4879,7 @@ func (x *BalanceResult) String() string {
 func (*BalanceResult) ProtoMessage() {}
 
 func (x *BalanceResult) ProtoReflect() protoreflect.Message {
-	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[44]
+	mi := &file_sub2api_plugin_v1_platform_proto_msgTypes[54]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3994,7 +4892,7 @@ func (x *BalanceResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BalanceResult.ProtoReflect.Descriptor instead.
 func (*BalanceResult) Descriptor() ([]byte, []int) {
-	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{44}
+	return file_sub2api_plugin_v1_platform_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *BalanceResult) GetAmountMicros() int64 {
@@ -4106,144 +5004,282 @@ var file_sub2api_plugin_v1_platform_proto_rawDesc = []byte{
 	0x04, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x21, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
 	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x61, 0x73, 0x6b, 0x53, 0x75,
 	0x62, 0x6d, 0x69, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x48, 0x00, 0x52, 0x04, 0x74, 0x61, 0x73, 0x6b,
-	0x42, 0x08, 0x0a, 0x06, 0x72, 0x65, 0x70, 0x6f, 0x72, 0x74, 0x22, 0x0b, 0x0a, 0x09, 0x48, 0x6f,
-	0x73, 0x74, 0x55, 0x73, 0x61, 0x67, 0x65, 0x22, 0x4d, 0x0a, 0x0f, 0x4d, 0x6f, 0x6e, 0x69, 0x74,
-	0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3a, 0x0a, 0x06, 0x72, 0x65,
-	0x73, 0x75, 0x6c, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x73, 0x75, 0x62,
-	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52,
-	0x65, 0x63, 0x6f, 0x6e, 0x63, 0x69, 0x6c, 0x65, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x52, 0x06,
-	0x72, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x22, 0xa5, 0x01, 0x0a, 0x0b, 0x50, 0x6f, 0x6c, 0x6c, 0x52,
-	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x37, 0x0a, 0x05, 0x65, 0x6e, 0x74, 0x72, 0x79, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x21, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
-	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x63, 0x6f, 0x6e, 0x63,
-	0x69, 0x6c, 0x65, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x05, 0x65, 0x6e, 0x74, 0x72, 0x79, 0x12,
-	0x34, 0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b,
-	0x32, 0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69,
-	0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x52, 0x07, 0x61, 0x63,
-	0x63, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x27, 0x0a, 0x0f, 0x65, 0x78, 0x65, 0x63, 0x75, 0x74, 0x69,
-	0x6f, 0x6e, 0x5f, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e,
-	0x65, 0x78, 0x65, 0x63, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x6f, 0x6b, 0x65, 0x6e, 0x22, 0x8f,
-	0x01, 0x0a, 0x1a, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65, 0x64, 0x65,
-	0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x21, 0x0a,
-	0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x18, 0x01, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x0b, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x54, 0x79, 0x70, 0x65,
-	0x12, 0x29, 0x0a, 0x10, 0x63, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x5f,
-	0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x72, 0x65, 0x64,
-	0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x4a, 0x73, 0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x73,
-	0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x0c, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x4a, 0x73, 0x6f, 0x6e,
-	0x22, 0xce, 0x01, 0x0a, 0x1b, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65,
-	0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
-	0x12, 0x35, 0x0a, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b,
-	0x32, 0x1d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69,
-	0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52,
-	0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12, 0x3e, 0x0a, 0x1b, 0x6e, 0x6f, 0x72, 0x6d, 0x61,
-	0x6c, 0x69, 0x7a, 0x65, 0x64, 0x5f, 0x63, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c,
-	0x73, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x19, 0x6e, 0x6f,
-	0x72, 0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x43, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69,
-	0x61, 0x6c, 0x73, 0x4a, 0x73, 0x6f, 0x6e, 0x12, 0x38, 0x0a, 0x18, 0x6e, 0x6f, 0x72, 0x6d, 0x61,
-	0x6c, 0x69, 0x7a, 0x65, 0x64, 0x5f, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x5f, 0x6a,
-	0x73, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x16, 0x6e, 0x6f, 0x72, 0x6d, 0x61,
-	0x6c, 0x69, 0x7a, 0x65, 0x64, 0x53, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x4a, 0x73, 0x6f,
-	0x6e, 0x22, 0xee, 0x02, 0x0a, 0x14, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72,
-	0x72, 0x6f, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x32, 0x0a, 0x04, 0x6d, 0x65,
-	0x74, 0x61, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
-	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x71,
-	0x75, 0x65, 0x73, 0x74, 0x4d, 0x65, 0x74, 0x61, 0x52, 0x04, 0x6d, 0x65, 0x74, 0x61, 0x12, 0x34,
-	0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32,
-	0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
-	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x52, 0x07, 0x61, 0x63, 0x63,
-	0x6f, 0x75, 0x6e, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x03,
-	0x20, 0x01, 0x28, 0x05, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x4e, 0x0a, 0x07,
-	0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x34, 0x2e,
+	0x42, 0x08, 0x0a, 0x06, 0x72, 0x65, 0x70, 0x6f, 0x72, 0x74, 0x22, 0x80, 0x03, 0x0a, 0x0d, 0x45,
+	0x78, 0x65, 0x63, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x72, 0x61, 0x6d, 0x65, 0x12, 0x37, 0x0a, 0x04,
+	0x6f, 0x70, 0x65, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x21, 0x2e, 0x73, 0x75, 0x62,
+	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45,
+	0x78, 0x65, 0x63, 0x75, 0x74, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x48, 0x00, 0x52,
+	0x04, 0x6f, 0x70, 0x65, 0x6e, 0x12, 0x41, 0x0a, 0x08, 0x61, 0x63, 0x63, 0x65, 0x70, 0x74, 0x65,
+	0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x23, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
+	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74,
+	0x72, 0x65, 0x61, 0x6d, 0x41, 0x63, 0x63, 0x65, 0x70, 0x74, 0x65, 0x64, 0x48, 0x00, 0x52, 0x08,
+	0x61, 0x63, 0x63, 0x65, 0x70, 0x74, 0x65, 0x64, 0x12, 0x46, 0x0a, 0x0d, 0x75, 0x70, 0x73, 0x74,
+	0x72, 0x65, 0x61, 0x6d, 0x5f, 0x68, 0x65, 0x61, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x1f, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x48, 0x65, 0x61, 0x64,
+	0x48, 0x00, 0x52, 0x0c, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x48, 0x65, 0x61, 0x64,
+	0x12, 0x25, 0x0a, 0x0d, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x5f, 0x64, 0x61, 0x74,
+	0x61, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0c, 0x48, 0x00, 0x52, 0x0c, 0x75, 0x70, 0x73, 0x74, 0x72,
+	0x65, 0x61, 0x6d, 0x44, 0x61, 0x74, 0x61, 0x12, 0x43, 0x0a, 0x0c, 0x75, 0x70, 0x73, 0x74, 0x72,
+	0x65, 0x61, 0x6d, 0x5f, 0x65, 0x6e, 0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1e, 0x2e,
 	0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76,
-	0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52,
-	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x2e, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e,
-	0x74, 0x72, 0x79, 0x52, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x12, 0x1f, 0x0a, 0x0b,
-	0x62, 0x6f, 0x64, 0x79, 0x5f, 0x70, 0x72, 0x65, 0x66, 0x69, 0x78, 0x18, 0x05, 0x20, 0x01, 0x28,
-	0x0c, 0x52, 0x0a, 0x62, 0x6f, 0x64, 0x79, 0x50, 0x72, 0x65, 0x66, 0x69, 0x78, 0x12, 0x27, 0x0a,
-	0x0f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72,
-	0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72,
-	0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x1a, 0x3a, 0x0a, 0x0c, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72,
-	0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18, 0x01, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75,
-	0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x3a, 0x02,
-	0x38, 0x01, 0x22, 0x99, 0x02, 0x0a, 0x15, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x41, 0x75,
-	0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12, 0x47, 0x0a, 0x06,
-	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x2f, 0x2e, 0x73,
+	0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x45, 0x6e, 0x64, 0x48, 0x00, 0x52,
+	0x0b, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x45, 0x6e, 0x64, 0x12, 0x37, 0x0a, 0x06,
+	0x63, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1d, 0x2e, 0x73,
 	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x41, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69,
-	0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x61,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18,
-	0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x1f, 0x0a,
-	0x0a, 0x75, 0x6e, 0x74, 0x69, 0x6c, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x18, 0x03, 0x20, 0x01, 0x28,
-	0x03, 0x48, 0x00, 0x52, 0x09, 0x75, 0x6e, 0x74, 0x69, 0x6c, 0x55, 0x6e, 0x69, 0x78, 0x12, 0x2b,
-	0x0a, 0x10, 0x64, 0x75, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x73, 0x65, 0x63, 0x6f, 0x6e,
-	0x64, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x0f, 0x64, 0x75, 0x72, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73, 0x22, 0x46, 0x0a, 0x06, 0x41,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x12, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f,
-	0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x12, 0x0a,
-	0x0e, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x44, 0x49, 0x53, 0x41, 0x42, 0x4c, 0x45, 0x10,
-	0x01, 0x12, 0x10, 0x0a, 0x0c, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x43, 0x4c, 0x45, 0x41,
-	0x52, 0x10, 0x02, 0x42, 0x09, 0x0a, 0x07, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x22, 0x97,
-	0x06, 0x0a, 0x15, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72,
-	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x47, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x2f, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
-	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61,
-	0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
-	0x73, 0x65, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x12, 0x5d, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x65, 0x66, 0x66,
-	0x65, 0x63, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x36, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c,
-	0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f,
-	0x6e, 0x73, 0x65, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66, 0x65, 0x63,
-	0x74, 0x52, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66, 0x65, 0x63, 0x74,
-	0x12, 0x2e, 0x0a, 0x13, 0x63, 0x6f, 0x6f, 0x6c, 0x64, 0x6f, 0x77, 0x6e, 0x5f, 0x75, 0x6e, 0x74,
-	0x69, 0x6c, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x52, 0x11, 0x63,
-	0x6f, 0x6f, 0x6c, 0x64, 0x6f, 0x77, 0x6e, 0x55, 0x6e, 0x74, 0x69, 0x6c, 0x55, 0x6e, 0x69, 0x78,
-	0x12, 0x16, 0x0a, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x63, 0x6c, 0x69, 0x65,
-	0x6e, 0x74, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05, 0x52,
-	0x0c, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x2a, 0x0a,
-	0x11, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x74, 0x79,
-	0x70, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74,
-	0x45, 0x72, 0x72, 0x6f, 0x72, 0x54, 0x79, 0x70, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x63, 0x6c, 0x69,
-	0x65, 0x6e, 0x74, 0x5f, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x18, 0x07, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x0d, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65,
-	0x12, 0x2a, 0x0a, 0x11, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72,
-	0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x6c, 0x69,
-	0x65, 0x6e, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x12, 0x51, 0x0a, 0x0f,
-	0x61, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18,
-	0x09, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x28, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
-	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e,
-	0x74, 0x41, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x52,
-	0x0e, 0x61, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12,
-	0x23, 0x0a, 0x0d, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x5f, 0x66, 0x61, 0x69, 0x6c, 0x75, 0x72, 0x65,
-	0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x46, 0x61, 0x69,
-	0x6c, 0x75, 0x72, 0x65, 0x12, 0x34, 0x0a, 0x05, 0x71, 0x75, 0x6f, 0x74, 0x61, 0x18, 0x0c, 0x20,
-	0x01, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
-	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x73,
-	0x75, 0x6c, 0x74, 0x52, 0x05, 0x71, 0x75, 0x6f, 0x74, 0x61, 0x22, 0x52, 0x0a, 0x06, 0x41, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x12, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x55,
-	0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1b, 0x0a, 0x17,
-	0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x52, 0x45, 0x54, 0x55, 0x52, 0x4e, 0x5f, 0x54, 0x4f,
-	0x5f, 0x43, 0x4c, 0x49, 0x45, 0x4e, 0x54, 0x10, 0x01, 0x12, 0x13, 0x0a, 0x0f, 0x41, 0x43, 0x54,
-	0x49, 0x4f, 0x4e, 0x5f, 0x46, 0x41, 0x49, 0x4c, 0x4f, 0x56, 0x45, 0x52, 0x10, 0x02, 0x22, 0x68,
-	0x0a, 0x0d, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66, 0x65, 0x63, 0x74, 0x12,
-	0x1e, 0x0a, 0x1a, 0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46, 0x45, 0x43,
-	0x54, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12,
-	0x1b, 0x0a, 0x17, 0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46, 0x45, 0x43,
-	0x54, 0x5f, 0x43, 0x4f, 0x4f, 0x4c, 0x44, 0x4f, 0x57, 0x4e, 0x10, 0x01, 0x12, 0x1a, 0x0a, 0x16,
-	0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46, 0x45, 0x43, 0x54, 0x5f, 0x44,
-	0x49, 0x53, 0x41, 0x42, 0x4c, 0x45, 0x10, 0x02, 0x22, 0x83, 0x01, 0x0a, 0x17, 0x42, 0x75, 0x69,
-	0x6c, 0x64, 0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71,
-	0x75, 0x65, 0x73, 0x74, 0x12, 0x34, 0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
-	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e,
-	0x74, 0x52, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f,
-	0x64, 0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c,
-	0x12, 0x1c, 0x0a, 0x09, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x73, 0x18, 0x03, 0x20,
-	0x03, 0x28, 0x09, 0x52, 0x09, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x73, 0x22, 0xae,
+	0x2e, 0x45, 0x78, 0x65, 0x63, 0x43, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x48, 0x00, 0x52, 0x06, 0x63,
+	0x61, 0x6e, 0x63, 0x65, 0x6c, 0x42, 0x06, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x22, 0x95, 0x02,
+	0x0a, 0x0f, 0x45, 0x78, 0x65, 0x63, 0x50, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x46, 0x72, 0x61, 0x6d,
+	0x65, 0x12, 0x40, 0x0a, 0x08, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x18, 0x01, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
+	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d,
+	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x48, 0x00, 0x52, 0x08, 0x75, 0x70, 0x73, 0x74, 0x72,
+	0x65, 0x61, 0x6d, 0x12, 0x33, 0x0a, 0x04, 0x68, 0x65, 0x61, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x1d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
+	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x65, 0x61, 0x64,
+	0x48, 0x00, 0x52, 0x04, 0x68, 0x65, 0x61, 0x64, 0x12, 0x14, 0x0a, 0x04, 0x64, 0x61, 0x74, 0x61,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x0c, 0x48, 0x00, 0x52, 0x04, 0x64, 0x61, 0x74, 0x61, 0x12, 0x3a,
+	0x0a, 0x06, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x20,
+	0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x46, 0x61, 0x69, 0x6c, 0x65, 0x64,
+	0x48, 0x00, 0x52, 0x06, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x12, 0x31, 0x0a, 0x04, 0x64, 0x6f,
+	0x6e, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1b, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
+	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78, 0x65,
+	0x63, 0x44, 0x6f, 0x6e, 0x65, 0x48, 0x00, 0x52, 0x04, 0x64, 0x6f, 0x6e, 0x65, 0x42, 0x06, 0x0a,
+	0x04, 0x6b, 0x69, 0x6e, 0x64, 0x22, 0x12, 0x0a, 0x10, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61,
+	0x6d, 0x41, 0x63, 0x63, 0x65, 0x70, 0x74, 0x65, 0x64, 0x22, 0xaa, 0x01, 0x0a, 0x0c, 0x55, 0x70,
+	0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x48, 0x65, 0x61, 0x64, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x74,
+	0x61, 0x74, 0x75, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x05, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74,
+	0x75, 0x73, 0x12, 0x46, 0x0a, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x02, 0x20,
+	0x03, 0x28, 0x0b, 0x32, 0x2c, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
+	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d,
+	0x48, 0x65, 0x61, 0x64, 0x2e, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72,
+	0x79, 0x52, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x1a, 0x3a, 0x0a, 0x0c, 0x48, 0x65,
+	0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65,
+	0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05,
+	0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c,
+	0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x22, 0x55, 0x0a, 0x0b, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65,
+	0x61, 0x6d, 0x45, 0x6e, 0x64, 0x12, 0x27, 0x0a, 0x0f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f,
+	0x72, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e,
+	0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12, 0x1d,
+	0x0a, 0x0a, 0x62, 0x79, 0x74, 0x65, 0x73, 0x5f, 0x72, 0x65, 0x61, 0x64, 0x18, 0x02, 0x20, 0x01,
+	0x28, 0x03, 0x52, 0x09, 0x62, 0x79, 0x74, 0x65, 0x73, 0x52, 0x65, 0x61, 0x64, 0x22, 0xd0, 0x01,
+	0x0a, 0x0a, 0x45, 0x78, 0x65, 0x63, 0x43, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x12, 0x3c, 0x0a, 0x06,
+	0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x24, 0x2e, 0x73,
+	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
+	0x2e, 0x45, 0x78, 0x65, 0x63, 0x43, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x2e, 0x52, 0x65, 0x61, 0x73,
+	0x6f, 0x6e, 0x52, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0c, 0x6b, 0x65,
+	0x65, 0x70, 0x5f, 0x72, 0x65, 0x61, 0x64, 0x69, 0x6e, 0x67, 0x18, 0x02, 0x20, 0x01, 0x28, 0x08,
+	0x52, 0x0b, 0x6b, 0x65, 0x65, 0x70, 0x52, 0x65, 0x61, 0x64, 0x69, 0x6e, 0x67, 0x22, 0x61, 0x0a,
+	0x06, 0x52, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x12, 0x52, 0x45, 0x41, 0x53, 0x4f,
+	0x4e, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12,
+	0x16, 0x0a, 0x12, 0x52, 0x45, 0x41, 0x53, 0x4f, 0x4e, 0x5f, 0x43, 0x4c, 0x49, 0x45, 0x4e, 0x54,
+	0x5f, 0x47, 0x4f, 0x4e, 0x45, 0x10, 0x01, 0x12, 0x15, 0x0a, 0x11, 0x52, 0x45, 0x41, 0x53, 0x4f,
+	0x4e, 0x5f, 0x48, 0x4f, 0x53, 0x54, 0x5f, 0x41, 0x42, 0x4f, 0x52, 0x54, 0x10, 0x02, 0x12, 0x10,
+	0x0a, 0x0c, 0x52, 0x45, 0x41, 0x53, 0x4f, 0x4e, 0x5f, 0x44, 0x52, 0x41, 0x49, 0x4e, 0x10, 0x03,
+	0x22, 0xc9, 0x01, 0x0a, 0x0a, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x65, 0x61, 0x64, 0x12,
+	0x16, 0x0a, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x05, 0x52,
+	0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x63, 0x6f, 0x6e, 0x74, 0x65,
+	0x6e, 0x74, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x63,
+	0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x54, 0x79, 0x70, 0x65, 0x12, 0x44, 0x0a, 0x07, 0x68, 0x65,
+	0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x2a, 0x2e, 0x73, 0x75,
+	0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e,
+	0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x65, 0x61, 0x64, 0x2e, 0x48, 0x65, 0x61, 0x64, 0x65,
+	0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73,
+	0x1a, 0x3a, 0x0a, 0x0c, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79,
+	0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b,
+	0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x22, 0x8d, 0x01, 0x0a,
+	0x0d, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x46, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x12, 0x50,
+	0x0a, 0x0e, 0x63, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x28, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69,
+	0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73,
+	0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x52, 0x0e, 0x63, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e,
+	0x12, 0x16, 0x0a, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x05,
+	0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x12, 0x0a, 0x04, 0x62, 0x6f, 0x64, 0x79,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x04, 0x62, 0x6f, 0x64, 0x79, 0x22, 0xd3, 0x01, 0x0a,
+	0x08, 0x45, 0x78, 0x65, 0x63, 0x44, 0x6f, 0x6e, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x75, 0x70, 0x73,
+	0x74, 0x72, 0x65, 0x61, 0x6d, 0x5f, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x0d, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x4d, 0x6f, 0x64, 0x65, 0x6c,
+	0x12, 0x1f, 0x0a, 0x0b, 0x64, 0x65, 0x74, 0x61, 0x69, 0x6c, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18,
+	0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0a, 0x64, 0x65, 0x74, 0x61, 0x69, 0x6c, 0x4a, 0x73, 0x6f,
+	0x6e, 0x12, 0x3d, 0x0a, 0x0a, 0x68, 0x6f, 0x73, 0x74, 0x5f, 0x75, 0x73, 0x61, 0x67, 0x65, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
+	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x48, 0x6f, 0x73, 0x74, 0x55, 0x73,
+	0x61, 0x67, 0x65, 0x48, 0x00, 0x52, 0x09, 0x68, 0x6f, 0x73, 0x74, 0x55, 0x73, 0x61, 0x67, 0x65,
+	0x12, 0x36, 0x0a, 0x05, 0x75, 0x73, 0x61, 0x67, 0x65, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x55, 0x73, 0x61, 0x67, 0x65, 0x52, 0x65, 0x70, 0x6f, 0x72, 0x74, 0x48,
+	0x00, 0x52, 0x05, 0x75, 0x73, 0x61, 0x67, 0x65, 0x42, 0x08, 0x0a, 0x06, 0x72, 0x65, 0x70, 0x6f,
+	0x72, 0x74, 0x22, 0xc7, 0x03, 0x0a, 0x0f, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x52,
+	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x6d, 0x65, 0x74, 0x68, 0x6f, 0x64,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x6d, 0x65, 0x74, 0x68, 0x6f, 0x64, 0x12, 0x10,
+	0x0a, 0x03, 0x75, 0x72, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x75, 0x72, 0x6c,
+	0x12, 0x49, 0x0a, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28,
+	0x0b, 0x32, 0x2f, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
+	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x2e, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74,
+	0x72, 0x79, 0x52, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x12, 0x5f, 0x0a, 0x0f, 0x64,
+	0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x04,
+	0x20, 0x03, 0x28, 0x0b, 0x32, 0x36, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61,
+	0x6d, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x2e, 0x44, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74,
+	0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x0e, 0x64, 0x65,
+	0x66, 0x61, 0x75, 0x6c, 0x74, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x12, 0x12, 0x0a, 0x04,
+	0x62, 0x6f, 0x64, 0x79, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x04, 0x62, 0x6f, 0x64, 0x79,
+	0x12, 0x25, 0x0a, 0x0e, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x5f, 0x6d, 0x6f, 0x64,
+	0x65, 0x6c, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x75, 0x70, 0x73, 0x74, 0x72, 0x65,
+	0x61, 0x6d, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x1a, 0x3a, 0x0a, 0x0c, 0x48, 0x65, 0x61, 0x64, 0x65,
+	0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c,
+	0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x3a,
+	0x02, 0x38, 0x01, 0x1a, 0x41, 0x0a, 0x13, 0x44, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x48, 0x65,
+	0x61, 0x64, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65,
+	0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05,
+	0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c,
+	0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x4a, 0x04, 0x08, 0x07, 0x10, 0x08, 0x4a, 0x04, 0x08, 0x08,
+	0x10, 0x09, 0x52, 0x0f, 0x72, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x5f, 0x73, 0x74, 0x72,
+	0x65, 0x61, 0x6d, 0x52, 0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0x0b, 0x0a, 0x09,
+	0x48, 0x6f, 0x73, 0x74, 0x55, 0x73, 0x61, 0x67, 0x65, 0x22, 0x4d, 0x0a, 0x0f, 0x4d, 0x6f, 0x6e,
+	0x69, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3a, 0x0a, 0x06,
+	0x72, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x73,
+	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
+	0x2e, 0x52, 0x65, 0x63, 0x6f, 0x6e, 0x63, 0x69, 0x6c, 0x65, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74,
+	0x52, 0x06, 0x72, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x22, 0xa5, 0x01, 0x0a, 0x0b, 0x50, 0x6f, 0x6c,
+	0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x37, 0x0a, 0x05, 0x65, 0x6e, 0x74, 0x72,
+	0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x21, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
+	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x63, 0x6f,
+	0x6e, 0x63, 0x69, 0x6c, 0x65, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x05, 0x65, 0x6e, 0x74, 0x72,
+	0x79, 0x12, 0x34, 0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18, 0x02, 0x20, 0x01,
+	0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
+	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x52, 0x07,
+	0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x27, 0x0a, 0x0f, 0x65, 0x78, 0x65, 0x63, 0x75,
+	0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x0e, 0x65, 0x78, 0x65, 0x63, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x6f, 0x6b, 0x65, 0x6e,
+	0x22, 0x8f, 0x01, 0x0a, 0x1a, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65,
+	0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12,
+	0x21, 0x0a, 0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x54, 0x79,
+	0x70, 0x65, 0x12, 0x29, 0x0a, 0x10, 0x63, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c,
+	0x73, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x72,
+	0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x4a, 0x73, 0x6f, 0x6e, 0x12, 0x23, 0x0a,
+	0x0d, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x03,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x4a, 0x73,
+	0x6f, 0x6e, 0x22, 0xce, 0x01, 0x0a, 0x1b, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43,
+	0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
+	0x73, 0x65, 0x12, 0x35, 0x0a, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x1d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
+	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x45, 0x72, 0x72, 0x6f,
+	0x72, 0x52, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12, 0x3e, 0x0a, 0x1b, 0x6e, 0x6f, 0x72,
+	0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x5f, 0x63, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69,
+	0x61, 0x6c, 0x73, 0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x19,
+	0x6e, 0x6f, 0x72, 0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x43, 0x72, 0x65, 0x64, 0x65, 0x6e,
+	0x74, 0x69, 0x61, 0x6c, 0x73, 0x4a, 0x73, 0x6f, 0x6e, 0x12, 0x38, 0x0a, 0x18, 0x6e, 0x6f, 0x72,
+	0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x5f, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73,
+	0x5f, 0x6a, 0x73, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x16, 0x6e, 0x6f, 0x72,
+	0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x53, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x73, 0x4a,
+	0x73, 0x6f, 0x6e, 0x22, 0xee, 0x02, 0x0a, 0x14, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79,
+	0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x32, 0x0a, 0x04,
+	0x6d, 0x65, 0x74, 0x61, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x73, 0x75, 0x62,
+	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52,
+	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x4d, 0x65, 0x74, 0x61, 0x52, 0x04, 0x6d, 0x65, 0x74, 0x61,
+	0x12, 0x34, 0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
+	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x52, 0x07, 0x61,
+	0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x05, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x4e,
+	0x0a, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28, 0x0b, 0x32,
+	0x34, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f,
+	0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x2e, 0x48, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73,
+	0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x07, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, 0x73, 0x12, 0x1f,
+	0x0a, 0x0b, 0x62, 0x6f, 0x64, 0x79, 0x5f, 0x70, 0x72, 0x65, 0x66, 0x69, 0x78, 0x18, 0x05, 0x20,
+	0x01, 0x28, 0x0c, 0x52, 0x0a, 0x62, 0x6f, 0x64, 0x79, 0x50, 0x72, 0x65, 0x66, 0x69, 0x78, 0x12,
+	0x27, 0x0a, 0x0f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x5f, 0x65, 0x72, 0x72,
+	0x6f, 0x72, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70,
+	0x6f, 0x72, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x1a, 0x3a, 0x0a, 0x0c, 0x48, 0x65, 0x61, 0x64,
+	0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61,
+	0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65,
+	0x3a, 0x02, 0x38, 0x01, 0x22, 0x99, 0x02, 0x0a, 0x15, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74,
+	0x41, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12, 0x47,
+	0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x2f,
+	0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x41, 0x75, 0x74, 0x6f, 0x6d, 0x61,
+	0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74, 0x65, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52,
+	0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f,
+	0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12,
+	0x1f, 0x0a, 0x0a, 0x75, 0x6e, 0x74, 0x69, 0x6c, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x09, 0x75, 0x6e, 0x74, 0x69, 0x6c, 0x55, 0x6e, 0x69, 0x78,
+	0x12, 0x2b, 0x0a, 0x10, 0x64, 0x75, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x73, 0x65, 0x63,
+	0x6f, 0x6e, 0x64, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x0f, 0x64, 0x75,
+	0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73, 0x22, 0x46, 0x0a,
+	0x06, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x12, 0x41, 0x43, 0x54, 0x49, 0x4f,
+	0x4e, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12,
+	0x12, 0x0a, 0x0e, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x44, 0x49, 0x53, 0x41, 0x42, 0x4c,
+	0x45, 0x10, 0x01, 0x12, 0x10, 0x0a, 0x0c, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x43, 0x4c,
+	0x45, 0x41, 0x52, 0x10, 0x02, 0x42, 0x09, 0x0a, 0x07, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65,
+	0x22, 0x97, 0x06, 0x0a, 0x15, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72,
+	0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x47, 0x0a, 0x06, 0x61, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x2f, 0x2e, 0x73, 0x75, 0x62,
+	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43,
+	0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70,
+	0x6f, 0x6e, 0x73, 0x65, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x61, 0x63, 0x74,
+	0x69, 0x6f, 0x6e, 0x12, 0x5d, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x65,
+	0x66, 0x66, 0x65, 0x63, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x36, 0x2e, 0x73, 0x75,
+	0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e,
+	0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73,
+	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x2e, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66,
+	0x65, 0x63, 0x74, 0x52, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66, 0x65,
+	0x63, 0x74, 0x12, 0x2e, 0x0a, 0x13, 0x63, 0x6f, 0x6f, 0x6c, 0x64, 0x6f, 0x77, 0x6e, 0x5f, 0x75,
+	0x6e, 0x74, 0x69, 0x6c, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x52,
+	0x11, 0x63, 0x6f, 0x6f, 0x6c, 0x64, 0x6f, 0x77, 0x6e, 0x55, 0x6e, 0x74, 0x69, 0x6c, 0x55, 0x6e,
+	0x69, 0x78, 0x12, 0x16, 0x0a, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x04, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x63, 0x6c,
+	0x69, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x05, 0x20, 0x01, 0x28,
+	0x05, 0x52, 0x0c, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12,
+	0x2a, 0x0a, 0x11, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f,
+	0x74, 0x79, 0x70, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x6c, 0x69, 0x65,
+	0x6e, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x54, 0x79, 0x70, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x63,
+	0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x18, 0x07, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0d, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4d, 0x65, 0x73, 0x73, 0x61,
+	0x67, 0x65, 0x12, 0x2a, 0x0a, 0x11, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x65, 0x72, 0x72,
+	0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63,
+	0x6c, 0x69, 0x65, 0x6e, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x12, 0x51,
+	0x0a, 0x0f, 0x61, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x5f, 0x73, 0x74, 0x61, 0x74,
+	0x65, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x28, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
+	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f,
+	0x75, 0x6e, 0x74, 0x41, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74,
+	0x65, 0x52, 0x0e, 0x61, 0x75, 0x74, 0x6f, 0x6d, 0x61, 0x74, 0x69, 0x63, 0x53, 0x74, 0x61, 0x74,
+	0x65, 0x12, 0x23, 0x0a, 0x0d, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x5f, 0x66, 0x61, 0x69, 0x6c, 0x75,
+	0x72, 0x65, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x46,
+	0x61, 0x69, 0x6c, 0x75, 0x72, 0x65, 0x12, 0x34, 0x0a, 0x05, 0x71, 0x75, 0x6f, 0x74, 0x61, 0x18,
+	0x0c, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
+	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52,
+	0x65, 0x73, 0x75, 0x6c, 0x74, 0x52, 0x05, 0x71, 0x75, 0x6f, 0x74, 0x61, 0x22, 0x52, 0x0a, 0x06,
+	0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x12, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e,
+	0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1b,
+	0x0a, 0x17, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x52, 0x45, 0x54, 0x55, 0x52, 0x4e, 0x5f,
+	0x54, 0x4f, 0x5f, 0x43, 0x4c, 0x49, 0x45, 0x4e, 0x54, 0x10, 0x01, 0x12, 0x13, 0x0a, 0x0f, 0x41,
+	0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x46, 0x41, 0x49, 0x4c, 0x4f, 0x56, 0x45, 0x52, 0x10, 0x02,
+	0x22, 0x68, 0x0a, 0x0d, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x45, 0x66, 0x66, 0x65, 0x63,
+	0x74, 0x12, 0x1e, 0x0a, 0x1a, 0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46,
+	0x45, 0x43, 0x54, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10,
+	0x00, 0x12, 0x1b, 0x0a, 0x17, 0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46,
+	0x45, 0x43, 0x54, 0x5f, 0x43, 0x4f, 0x4f, 0x4c, 0x44, 0x4f, 0x57, 0x4e, 0x10, 0x01, 0x12, 0x1a,
+	0x0a, 0x16, 0x41, 0x43, 0x43, 0x4f, 0x55, 0x4e, 0x54, 0x5f, 0x45, 0x46, 0x46, 0x45, 0x43, 0x54,
+	0x5f, 0x44, 0x49, 0x53, 0x41, 0x42, 0x4c, 0x45, 0x10, 0x02, 0x22, 0xa1, 0x01, 0x0a, 0x17, 0x42,
+	0x75, 0x69, 0x6c, 0x64, 0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52,
+	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x34, 0x0a, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e,
+	0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
+	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x63, 0x6f,
+	0x75, 0x6e, 0x74, 0x52, 0x07, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x14, 0x0a, 0x05,
+	0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6d, 0x6f, 0x64,
+	0x65, 0x6c, 0x12, 0x1c, 0x0a, 0x09, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x73, 0x18,
+	0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x09, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x73,
+	0x12, 0x1c, 0x0a, 0x09, 0x65, 0x6e, 0x64, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x73, 0x18, 0x04, 0x20,
+	0x03, 0x28, 0x09, 0x52, 0x09, 0x65, 0x6e, 0x64, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x73, 0x22, 0xae,
 	0x02, 0x0a, 0x18, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75,
 	0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x6d,
 	0x65, 0x74, 0x68, 0x6f, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x6d, 0x65, 0x74,
@@ -4736,8 +5772,8 @@ var file_sub2api_plugin_v1_platform_proto_rawDesc = []byte{
 	0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1c, 0x0a, 0x18, 0x45, 0x52, 0x52, 0x4f, 0x52, 0x5f,
 	0x54, 0x59, 0x50, 0x45, 0x5f, 0x41, 0x55, 0x54, 0x48, 0x5f, 0x52, 0x45, 0x4a, 0x45, 0x43, 0x54,
 	0x45, 0x44, 0x10, 0x01, 0x12, 0x18, 0x0a, 0x14, 0x45, 0x52, 0x52, 0x4f, 0x52, 0x5f, 0x54, 0x59,
-	0x50, 0x45, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x49, 0x45, 0x4e, 0x54, 0x10, 0x02, 0x32, 0xc9,
-	0x0c, 0x0a, 0x0f, 0x50, 0x6c, 0x61, 0x74, 0x66, 0x6f, 0x72, 0x6d, 0x53, 0x65, 0x72, 0x76, 0x69,
+	0x50, 0x45, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x49, 0x45, 0x4e, 0x54, 0x10, 0x02, 0x32, 0xa4,
+	0x0d, 0x0a, 0x0f, 0x50, 0x6c, 0x61, 0x74, 0x66, 0x6f, 0x72, 0x6d, 0x53, 0x65, 0x72, 0x76, 0x69,
 	0x63, 0x65, 0x12, 0x58, 0x0a, 0x0d, 0x45, 0x73, 0x74, 0x69, 0x6d, 0x61, 0x74, 0x65, 0x55, 0x73,
 	0x61, 0x67, 0x65, 0x12, 0x27, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
 	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x73, 0x74, 0x69, 0x6d, 0x61, 0x74, 0x65,
@@ -4748,101 +5784,106 @@ var file_sub2api_plugin_v1_platform_proto_rawDesc = []byte{
 	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78, 0x65, 0x63,
 	0x75, 0x74, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x22, 0x2e, 0x73, 0x75, 0x62,
 	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45,
-	0x78, 0x65, 0x63, 0x75, 0x74, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x4d,
-	0x0a, 0x07, 0x4d, 0x6f, 0x6e, 0x69, 0x74, 0x6f, 0x72, 0x12, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x6f,
-	0x6c, 0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x22, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x4d, 0x6f,
-	0x6e, 0x69, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x74, 0x0a,
-	0x13, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74,
-	0x69, 0x61, 0x6c, 0x73, 0x12, 0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
-	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74,
-	0x65, 0x43, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75,
-	0x65, 0x73, 0x74, 0x1a, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
-	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65,
-	0x43, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f,
-	0x6e, 0x73, 0x65, 0x12, 0x62, 0x0a, 0x0d, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45,
-	0x72, 0x72, 0x6f, 0x72, 0x12, 0x27, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
-	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66,
-	0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x28, 0x2e,
-	0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76,
-	0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52,
-	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x6b, 0x0a, 0x10, 0x42, 0x75, 0x69, 0x6c, 0x64,
-	0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2a, 0x2e, 0x73, 0x75,
-	0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e,
-	0x42, 0x75, 0x69, 0x6c, 0x64, 0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
-	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2b, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
-	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c,
-	0x64, 0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70,
-	0x6f, 0x6e, 0x73, 0x65, 0x12, 0x71, 0x0a, 0x12, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x4d, 0x6f, 0x64,
-	0x65, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2c, 0x2e, 0x73, 0x75, 0x62,
-	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42,
-	0x75, 0x69, 0x6c, 0x64, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
-	0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
-	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69,
-	0x6c, 0x64, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52,
-	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5f, 0x0a, 0x0c, 0x52, 0x65, 0x73, 0x6f, 0x6c,
-	0x76, 0x65, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x12, 0x26, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
-	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x6f,
-	0x6c, 0x76, 0x65, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a,
-	0x27, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
-	0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x4d, 0x6f, 0x64, 0x65, 0x6c,
-	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x6e, 0x0a, 0x11, 0x42, 0x75, 0x69, 0x6c,
-	0x64, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2b, 0x2e,
-	0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76,
-	0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x71, 0x75,
-	0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2c, 0x2e, 0x73, 0x75, 0x62,
-	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42,
-	0x75, 0x69, 0x6c, 0x64, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
-	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x62, 0x0a, 0x12, 0x50, 0x61, 0x72, 0x73,
-	0x65, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2c,
+	0x78, 0x65, 0x63, 0x75, 0x74, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x59,
+	0x0a, 0x0d, 0x45, 0x78, 0x65, 0x63, 0x75, 0x74, 0x65, 0x53, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x12,
+	0x20, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78, 0x65, 0x63, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x72, 0x61, 0x6d,
+	0x65, 0x1a, 0x22, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
+	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78, 0x65, 0x63, 0x50, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x46, 0x72, 0x61, 0x6d, 0x65, 0x28, 0x01, 0x30, 0x01, 0x12, 0x4d, 0x0a, 0x07, 0x4d, 0x6f, 0x6e,
+	0x69, 0x74, 0x6f, 0x72, 0x12, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x6f, 0x6c, 0x6c, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x1a, 0x22, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x4d, 0x6f, 0x6e, 0x69, 0x74, 0x6f, 0x72,
+	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x74, 0x0a, 0x13, 0x56, 0x61, 0x6c, 0x69,
+	0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x12,
+	0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65, 0x64,
+	0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2e,
 	0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e,
-	0x76, 0x31, 0x2e, 0x50, 0x61, 0x72, 0x73, 0x65, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x73,
-	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1e, 0x2e, 0x73,
-	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
-	0x2e, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x7d, 0x0a, 0x16,
-	0x43, 0x68, 0x65, 0x63, 0x6b, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x41, 0x76, 0x61, 0x69, 0x6c, 0x61,
-	0x62, 0x69, 0x6c, 0x69, 0x74, 0x79, 0x12, 0x30, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69,
-	0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x68, 0x65, 0x63, 0x6b,
+	0x76, 0x31, 0x2e, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x65, 0x43, 0x72, 0x65, 0x64, 0x65,
+	0x6e, 0x74, 0x69, 0x61, 0x6c, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x62,
+	0x0a, 0x0d, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12,
+	0x27, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e,
+	0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f,
+	0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x28, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
+	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x61,
+	0x73, 0x73, 0x69, 0x66, 0x79, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
+	0x73, 0x65, 0x12, 0x6b, 0x0a, 0x10, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x54, 0x65, 0x73, 0x74, 0x52,
+	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2a, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69,
+	0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64,
+	0x54, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65,
+	0x73, 0x74, 0x1a, 0x2b, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
+	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x54, 0x65, 0x73, 0x74,
+	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12,
+	0x71, 0x0a, 0x12, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x73, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2c, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
+	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x4d,
+	0x6f, 0x64, 0x65, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75,
+	0x65, 0x73, 0x74, 0x1a, 0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
+	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x4d, 0x6f, 0x64,
+	0x65, 0x6c, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
+	0x73, 0x65, 0x12, 0x5f, 0x0a, 0x0c, 0x52, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x4d, 0x6f, 0x64,
+	0x65, 0x6c, 0x12, 0x26, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
+	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x4d, 0x6f,
+	0x64, 0x65, 0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x27, 0x2e, 0x73, 0x75, 0x62,
+	0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52,
+	0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x52, 0x65, 0x73, 0x70, 0x6f,
+	0x6e, 0x73, 0x65, 0x12, 0x6e, 0x0a, 0x11, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x51, 0x75, 0x6f, 0x74,
+	0x61, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2b, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
+	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69,
+	0x6c, 0x64, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2c, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e,
+	0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x51,
+	0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f,
+	0x6e, 0x73, 0x65, 0x12, 0x62, 0x0a, 0x12, 0x50, 0x61, 0x72, 0x73, 0x65, 0x51, 0x75, 0x6f, 0x74,
+	0x61, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2c, 0x2e, 0x73, 0x75, 0x62, 0x32,
+	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61,
+	0x72, 0x73, 0x65, 0x51, 0x75, 0x6f, 0x74, 0x61, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70,
+	0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x51, 0x75, 0x6f, 0x74,
+	0x61, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x7d, 0x0a, 0x16, 0x43, 0x68, 0x65, 0x63, 0x6b,
 	0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x41, 0x76, 0x61, 0x69, 0x6c, 0x61, 0x62, 0x69, 0x6c, 0x69, 0x74,
-	0x79, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x31, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61,
-	0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x68, 0x65,
-	0x63, 0x6b, 0x4d, 0x6f, 0x64, 0x65, 0x6c, 0x41, 0x76, 0x61, 0x69, 0x6c, 0x61, 0x62, 0x69, 0x6c,
-	0x69, 0x74, 0x79, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x74, 0x0a, 0x13, 0x42,
-	0x75, 0x69, 0x6c, 0x64, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x12, 0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
-	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x52, 0x65, 0x66, 0x72,
-	0x65, 0x73, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
-	0x74, 0x1a, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
-	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x52, 0x65, 0x66, 0x72, 0x65,
-	0x73, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
-	0x65, 0x12, 0x68, 0x0a, 0x14, 0x50, 0x61, 0x72, 0x73, 0x65, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73,
-	0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61,
-	0x72, 0x73, 0x65, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
-	0x73, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x20, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65,
-	0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x74, 0x0a, 0x13, 0x42,
-	0x75, 0x69, 0x6c, 0x64, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x12, 0x2d, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75,
-	0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x42, 0x61, 0x6c, 0x61,
-	0x6e, 0x63, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
-	0x74, 0x1a, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
-	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x42, 0x61, 0x6c, 0x61, 0x6e,
-	0x63, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
-	0x65, 0x12, 0x77, 0x0a, 0x14, 0x50, 0x61, 0x72, 0x73, 0x65, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63,
-	0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61,
-	0x72, 0x73, 0x65, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
-	0x73, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2f, 0x2e, 0x73, 0x75, 0x62, 0x32,
-	0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61,
-	0x72, 0x73, 0x65, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
-	0x73, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x40, 0x5a, 0x3e, 0x67, 0x69,
-	0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x53, 0x75, 0x62, 0x32, 0x41, 0x50, 0x49,
-	0x2d, 0x44, 0x65, 0x76, 0x73, 0x2f, 0x73, 0x75, 0x70, 0x32, 0x61, 0x70, 0x69, 0x2f, 0x6e, 0x65,
-	0x78, 0x74, 0x2f, 0x73, 0x64, 0x6b, 0x2f, 0x67, 0x65, 0x6e, 0x2f, 0x70, 0x6c, 0x75, 0x67, 0x69,
-	0x6e, 0x76, 0x31, 0x3b, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x76, 0x31, 0x62, 0x06, 0x70, 0x72,
-	0x6f, 0x74, 0x6f, 0x33,
+	0x79, 0x12, 0x30, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67,
+	0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x4d, 0x6f, 0x64, 0x65, 0x6c,
+	0x41, 0x76, 0x61, 0x69, 0x6c, 0x61, 0x62, 0x69, 0x6c, 0x69, 0x74, 0x79, 0x52, 0x65, 0x71, 0x75,
+	0x65, 0x73, 0x74, 0x1a, 0x31, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c,
+	0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x4d, 0x6f, 0x64,
+	0x65, 0x6c, 0x41, 0x76, 0x61, 0x69, 0x6c, 0x61, 0x62, 0x69, 0x6c, 0x69, 0x74, 0x79, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x74, 0x0a, 0x13, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x52,
+	0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2d, 0x2e,
+	0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76,
+	0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2e, 0x2e, 0x73,
+	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
+	0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x68, 0x0a, 0x14,
+	0x50, 0x61, 0x72, 0x73, 0x65, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x70,
+	0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61, 0x72, 0x73, 0x65, 0x52, 0x65,
+	0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x1a, 0x20, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68,
+	0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x74, 0x0a, 0x13, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x42,
+	0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x2d, 0x2e,
+	0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76,
+	0x31, 0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2e, 0x2e, 0x73,
+	0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31,
+	0x2e, 0x42, 0x75, 0x69, 0x6c, 0x64, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x77, 0x0a, 0x14,
+	0x50, 0x61, 0x72, 0x73, 0x65, 0x42, 0x61, 0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x73, 0x70,
+	0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2e, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61, 0x72, 0x73, 0x65, 0x42, 0x61,
+	0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x1a, 0x2f, 0x2e, 0x73, 0x75, 0x62, 0x32, 0x61, 0x70, 0x69, 0x2e, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x61, 0x72, 0x73, 0x65, 0x42, 0x61,
+	0x6c, 0x61, 0x6e, 0x63, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x52, 0x65, 0x73,
+	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x40, 0x5a, 0x3e, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e,
+	0x63, 0x6f, 0x6d, 0x2f, 0x53, 0x75, 0x62, 0x32, 0x41, 0x50, 0x49, 0x2d, 0x44, 0x65, 0x76, 0x73,
+	0x2f, 0x73, 0x75, 0x70, 0x32, 0x61, 0x70, 0x69, 0x2f, 0x6e, 0x65, 0x78, 0x74, 0x2f, 0x73, 0x64,
+	0x6b, 0x2f, 0x67, 0x65, 0x6e, 0x2f, 0x70, 0x6c, 0x75, 0x67, 0x69, 0x6e, 0x76, 0x31, 0x3b, 0x70,
+	0x6c, 0x75, 0x67, 0x69, 0x6e, 0x76, 0x31, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -4857,187 +5898,221 @@ func file_sub2api_plugin_v1_platform_proto_rawDescGZIP() []byte {
 	return file_sub2api_plugin_v1_platform_proto_rawDescData
 }
 
-var file_sub2api_plugin_v1_platform_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_sub2api_plugin_v1_platform_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_sub2api_plugin_v1_platform_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
+var file_sub2api_plugin_v1_platform_proto_msgTypes = make([]protoimpl.MessageInfo, 76)
 var file_sub2api_plugin_v1_platform_proto_goTypes = []interface{}{
-	(AccountAutomaticState_Action)(0),        // 0: sub2api.plugin.v1.AccountAutomaticState.Action
-	(ClassifyErrorResponse_Action)(0),        // 1: sub2api.plugin.v1.ClassifyErrorResponse.Action
-	(ClassifyErrorResponse_AccountEffect)(0), // 2: sub2api.plugin.v1.ClassifyErrorResponse.AccountEffect
-	(ReconcileResult_State)(0),               // 3: sub2api.plugin.v1.ReconcileResult.State
-	(QuotaResult_ErrorType)(0),               // 4: sub2api.plugin.v1.QuotaResult.ErrorType
-	(ModelAvailability_State)(0),             // 5: sub2api.plugin.v1.ModelAvailability.State
-	(BuildRefreshRequestRequest_Reason)(0),   // 6: sub2api.plugin.v1.BuildRefreshRequestRequest.Reason
-	(RefreshResult_ErrorType)(0),             // 7: sub2api.plugin.v1.RefreshResult.ErrorType
-	(BalanceResult_ErrorType)(0),             // 8: sub2api.plugin.v1.BalanceResult.ErrorType
-	(*EstimateUsageRequest)(nil),             // 9: sub2api.plugin.v1.EstimateUsageRequest
-	(*ExecuteRequest)(nil),                   // 10: sub2api.plugin.v1.ExecuteRequest
-	(*ExecuteResponse)(nil),                  // 11: sub2api.plugin.v1.ExecuteResponse
-	(*HostUsage)(nil),                        // 12: sub2api.plugin.v1.HostUsage
-	(*MonitorResponse)(nil),                  // 13: sub2api.plugin.v1.MonitorResponse
-	(*PollRequest)(nil),                      // 14: sub2api.plugin.v1.PollRequest
-	(*ValidateCredentialsRequest)(nil),       // 15: sub2api.plugin.v1.ValidateCredentialsRequest
-	(*ValidateCredentialsResponse)(nil),      // 16: sub2api.plugin.v1.ValidateCredentialsResponse
-	(*ClassifyErrorRequest)(nil),             // 17: sub2api.plugin.v1.ClassifyErrorRequest
-	(*AccountAutomaticState)(nil),            // 18: sub2api.plugin.v1.AccountAutomaticState
-	(*ClassifyErrorResponse)(nil),            // 19: sub2api.plugin.v1.ClassifyErrorResponse
-	(*BuildTestRequestRequest)(nil),          // 20: sub2api.plugin.v1.BuildTestRequestRequest
-	(*BuildTestRequestResponse)(nil),         // 21: sub2api.plugin.v1.BuildTestRequestResponse
-	(*BuildModelsRequestRequest)(nil),        // 22: sub2api.plugin.v1.BuildModelsRequestRequest
-	(*BuildModelsRequestResponse)(nil),       // 23: sub2api.plugin.v1.BuildModelsRequestResponse
-	(*ResolveModelRequest)(nil),              // 24: sub2api.plugin.v1.ResolveModelRequest
-	(*ResolveModelResponse)(nil),             // 25: sub2api.plugin.v1.ResolveModelResponse
-	(*StreamEvent)(nil),                      // 26: sub2api.plugin.v1.StreamEvent
-	(*ExtractUsageRequest)(nil),              // 27: sub2api.plugin.v1.ExtractUsageRequest
-	(*UsageReport)(nil),                      // 28: sub2api.plugin.v1.UsageReport
-	(*TaskSubmission)(nil),                   // 29: sub2api.plugin.v1.TaskSubmission
-	(*Reservation)(nil),                      // 30: sub2api.plugin.v1.Reservation
-	(*ReconcileEntry)(nil),                   // 31: sub2api.plugin.v1.ReconcileEntry
-	(*ReconcileResult)(nil),                  // 32: sub2api.plugin.v1.ReconcileResult
-	(*BuildQuotaRequestRequest)(nil),         // 33: sub2api.plugin.v1.BuildQuotaRequestRequest
-	(*BuildQuotaRequestResponse)(nil),        // 34: sub2api.plugin.v1.BuildQuotaRequestResponse
-	(*ParseQuotaResponseRequest)(nil),        // 35: sub2api.plugin.v1.ParseQuotaResponseRequest
-	(*QuotaWindow)(nil),                      // 36: sub2api.plugin.v1.QuotaWindow
-	(*QuotaResult)(nil),                      // 37: sub2api.plugin.v1.QuotaResult
-	(*CheckModelAvailabilityRequest)(nil),    // 38: sub2api.plugin.v1.CheckModelAvailabilityRequest
-	(*ModelAvailabilityCandidate)(nil),       // 39: sub2api.plugin.v1.ModelAvailabilityCandidate
-	(*AccountQuotaSnapshot)(nil),             // 40: sub2api.plugin.v1.AccountQuotaSnapshot
-	(*CheckModelAvailabilityResponse)(nil),   // 41: sub2api.plugin.v1.CheckModelAvailabilityResponse
-	(*ModelAvailability)(nil),                // 42: sub2api.plugin.v1.ModelAvailability
-	(*BuildRefreshRequestRequest)(nil),       // 43: sub2api.plugin.v1.BuildRefreshRequestRequest
-	(*BuildRefreshRequestResponse)(nil),      // 44: sub2api.plugin.v1.BuildRefreshRequestResponse
-	(*ParseRefreshResponseRequest)(nil),      // 45: sub2api.plugin.v1.ParseRefreshResponseRequest
-	(*RefreshResult)(nil),                    // 46: sub2api.plugin.v1.RefreshResult
-	(*BuildBalanceRequestRequest)(nil),       // 47: sub2api.plugin.v1.BuildBalanceRequestRequest
-	(*BuildBalanceRequestResponse)(nil),      // 48: sub2api.plugin.v1.BuildBalanceRequestResponse
-	(*BalanceRequest)(nil),                   // 49: sub2api.plugin.v1.BalanceRequest
-	(*ParseBalanceResponseRequest)(nil),      // 50: sub2api.plugin.v1.ParseBalanceResponseRequest
-	(*BalanceAnswer)(nil),                    // 51: sub2api.plugin.v1.BalanceAnswer
-	(*ParseBalanceResponseResponse)(nil),     // 52: sub2api.plugin.v1.ParseBalanceResponseResponse
-	(*BalanceResult)(nil),                    // 53: sub2api.plugin.v1.BalanceResult
-	nil,                                      // 54: sub2api.plugin.v1.EstimateUsageRequest.FieldsEntry
-	nil,                                      // 55: sub2api.plugin.v1.ExecuteRequest.InboundHeadersEntry
-	nil,                                      // 56: sub2api.plugin.v1.ClassifyErrorRequest.HeadersEntry
-	nil,                                      // 57: sub2api.plugin.v1.BuildTestRequestResponse.HeadersEntry
-	nil,                                      // 58: sub2api.plugin.v1.BuildModelsRequestResponse.HeadersEntry
-	nil,                                      // 59: sub2api.plugin.v1.ResolveModelRequest.InboundHeadersEntry
-	nil,                                      // 60: sub2api.plugin.v1.ExtractUsageRequest.HeadersEntry
-	nil,                                      // 61: sub2api.plugin.v1.ExtractUsageRequest.FieldsEntry
-	nil,                                      // 62: sub2api.plugin.v1.UsageReport.FactsEntry
-	nil,                                      // 63: sub2api.plugin.v1.Reservation.FactsEntry
-	nil,                                      // 64: sub2api.plugin.v1.ReconcileResult.FactsEntry
-	nil,                                      // 65: sub2api.plugin.v1.BuildQuotaRequestResponse.HeadersEntry
-	nil,                                      // 66: sub2api.plugin.v1.ParseQuotaResponseRequest.HeadersEntry
-	nil,                                      // 67: sub2api.plugin.v1.BuildRefreshRequestResponse.HeadersEntry
-	nil,                                      // 68: sub2api.plugin.v1.ParseRefreshResponseRequest.HeadersEntry
-	nil,                                      // 69: sub2api.plugin.v1.BalanceRequest.HeadersEntry
-	nil,                                      // 70: sub2api.plugin.v1.BalanceAnswer.HeadersEntry
-	(*RequestMeta)(nil),                      // 71: sub2api.plugin.v1.RequestMeta
-	(*Account)(nil),                          // 72: sub2api.plugin.v1.Account
-	(*FieldError)(nil),                       // 73: sub2api.plugin.v1.FieldError
-	(*UsageTokens)(nil),                      // 74: sub2api.plugin.v1.UsageTokens
+	(ExecCancel_Reason)(0),                   // 0: sub2api.plugin.v1.ExecCancel.Reason
+	(AccountAutomaticState_Action)(0),        // 1: sub2api.plugin.v1.AccountAutomaticState.Action
+	(ClassifyErrorResponse_Action)(0),        // 2: sub2api.plugin.v1.ClassifyErrorResponse.Action
+	(ClassifyErrorResponse_AccountEffect)(0), // 3: sub2api.plugin.v1.ClassifyErrorResponse.AccountEffect
+	(ReconcileResult_State)(0),               // 4: sub2api.plugin.v1.ReconcileResult.State
+	(QuotaResult_ErrorType)(0),               // 5: sub2api.plugin.v1.QuotaResult.ErrorType
+	(ModelAvailability_State)(0),             // 6: sub2api.plugin.v1.ModelAvailability.State
+	(BuildRefreshRequestRequest_Reason)(0),   // 7: sub2api.plugin.v1.BuildRefreshRequestRequest.Reason
+	(RefreshResult_ErrorType)(0),             // 8: sub2api.plugin.v1.RefreshResult.ErrorType
+	(BalanceResult_ErrorType)(0),             // 9: sub2api.plugin.v1.BalanceResult.ErrorType
+	(*EstimateUsageRequest)(nil),             // 10: sub2api.plugin.v1.EstimateUsageRequest
+	(*ExecuteRequest)(nil),                   // 11: sub2api.plugin.v1.ExecuteRequest
+	(*ExecuteResponse)(nil),                  // 12: sub2api.plugin.v1.ExecuteResponse
+	(*ExecHostFrame)(nil),                    // 13: sub2api.plugin.v1.ExecHostFrame
+	(*ExecPluginFrame)(nil),                  // 14: sub2api.plugin.v1.ExecPluginFrame
+	(*UpstreamAccepted)(nil),                 // 15: sub2api.plugin.v1.UpstreamAccepted
+	(*UpstreamHead)(nil),                     // 16: sub2api.plugin.v1.UpstreamHead
+	(*UpstreamEnd)(nil),                      // 17: sub2api.plugin.v1.UpstreamEnd
+	(*ExecCancel)(nil),                       // 18: sub2api.plugin.v1.ExecCancel
+	(*AnswerHead)(nil),                       // 19: sub2api.plugin.v1.AnswerHead
+	(*AttemptFailed)(nil),                    // 20: sub2api.plugin.v1.AttemptFailed
+	(*ExecDone)(nil),                         // 21: sub2api.plugin.v1.ExecDone
+	(*UpstreamRequest)(nil),                  // 22: sub2api.plugin.v1.UpstreamRequest
+	(*HostUsage)(nil),                        // 23: sub2api.plugin.v1.HostUsage
+	(*MonitorResponse)(nil),                  // 24: sub2api.plugin.v1.MonitorResponse
+	(*PollRequest)(nil),                      // 25: sub2api.plugin.v1.PollRequest
+	(*ValidateCredentialsRequest)(nil),       // 26: sub2api.plugin.v1.ValidateCredentialsRequest
+	(*ValidateCredentialsResponse)(nil),      // 27: sub2api.plugin.v1.ValidateCredentialsResponse
+	(*ClassifyErrorRequest)(nil),             // 28: sub2api.plugin.v1.ClassifyErrorRequest
+	(*AccountAutomaticState)(nil),            // 29: sub2api.plugin.v1.AccountAutomaticState
+	(*ClassifyErrorResponse)(nil),            // 30: sub2api.plugin.v1.ClassifyErrorResponse
+	(*BuildTestRequestRequest)(nil),          // 31: sub2api.plugin.v1.BuildTestRequestRequest
+	(*BuildTestRequestResponse)(nil),         // 32: sub2api.plugin.v1.BuildTestRequestResponse
+	(*BuildModelsRequestRequest)(nil),        // 33: sub2api.plugin.v1.BuildModelsRequestRequest
+	(*BuildModelsRequestResponse)(nil),       // 34: sub2api.plugin.v1.BuildModelsRequestResponse
+	(*ResolveModelRequest)(nil),              // 35: sub2api.plugin.v1.ResolveModelRequest
+	(*ResolveModelResponse)(nil),             // 36: sub2api.plugin.v1.ResolveModelResponse
+	(*StreamEvent)(nil),                      // 37: sub2api.plugin.v1.StreamEvent
+	(*ExtractUsageRequest)(nil),              // 38: sub2api.plugin.v1.ExtractUsageRequest
+	(*UsageReport)(nil),                      // 39: sub2api.plugin.v1.UsageReport
+	(*TaskSubmission)(nil),                   // 40: sub2api.plugin.v1.TaskSubmission
+	(*Reservation)(nil),                      // 41: sub2api.plugin.v1.Reservation
+	(*ReconcileEntry)(nil),                   // 42: sub2api.plugin.v1.ReconcileEntry
+	(*ReconcileResult)(nil),                  // 43: sub2api.plugin.v1.ReconcileResult
+	(*BuildQuotaRequestRequest)(nil),         // 44: sub2api.plugin.v1.BuildQuotaRequestRequest
+	(*BuildQuotaRequestResponse)(nil),        // 45: sub2api.plugin.v1.BuildQuotaRequestResponse
+	(*ParseQuotaResponseRequest)(nil),        // 46: sub2api.plugin.v1.ParseQuotaResponseRequest
+	(*QuotaWindow)(nil),                      // 47: sub2api.plugin.v1.QuotaWindow
+	(*QuotaResult)(nil),                      // 48: sub2api.plugin.v1.QuotaResult
+	(*CheckModelAvailabilityRequest)(nil),    // 49: sub2api.plugin.v1.CheckModelAvailabilityRequest
+	(*ModelAvailabilityCandidate)(nil),       // 50: sub2api.plugin.v1.ModelAvailabilityCandidate
+	(*AccountQuotaSnapshot)(nil),             // 51: sub2api.plugin.v1.AccountQuotaSnapshot
+	(*CheckModelAvailabilityResponse)(nil),   // 52: sub2api.plugin.v1.CheckModelAvailabilityResponse
+	(*ModelAvailability)(nil),                // 53: sub2api.plugin.v1.ModelAvailability
+	(*BuildRefreshRequestRequest)(nil),       // 54: sub2api.plugin.v1.BuildRefreshRequestRequest
+	(*BuildRefreshRequestResponse)(nil),      // 55: sub2api.plugin.v1.BuildRefreshRequestResponse
+	(*ParseRefreshResponseRequest)(nil),      // 56: sub2api.plugin.v1.ParseRefreshResponseRequest
+	(*RefreshResult)(nil),                    // 57: sub2api.plugin.v1.RefreshResult
+	(*BuildBalanceRequestRequest)(nil),       // 58: sub2api.plugin.v1.BuildBalanceRequestRequest
+	(*BuildBalanceRequestResponse)(nil),      // 59: sub2api.plugin.v1.BuildBalanceRequestResponse
+	(*BalanceRequest)(nil),                   // 60: sub2api.plugin.v1.BalanceRequest
+	(*ParseBalanceResponseRequest)(nil),      // 61: sub2api.plugin.v1.ParseBalanceResponseRequest
+	(*BalanceAnswer)(nil),                    // 62: sub2api.plugin.v1.BalanceAnswer
+	(*ParseBalanceResponseResponse)(nil),     // 63: sub2api.plugin.v1.ParseBalanceResponseResponse
+	(*BalanceResult)(nil),                    // 64: sub2api.plugin.v1.BalanceResult
+	nil,                                      // 65: sub2api.plugin.v1.EstimateUsageRequest.FieldsEntry
+	nil,                                      // 66: sub2api.plugin.v1.ExecuteRequest.InboundHeadersEntry
+	nil,                                      // 67: sub2api.plugin.v1.UpstreamHead.HeadersEntry
+	nil,                                      // 68: sub2api.plugin.v1.AnswerHead.HeadersEntry
+	nil,                                      // 69: sub2api.plugin.v1.UpstreamRequest.HeadersEntry
+	nil,                                      // 70: sub2api.plugin.v1.UpstreamRequest.DefaultHeadersEntry
+	nil,                                      // 71: sub2api.plugin.v1.ClassifyErrorRequest.HeadersEntry
+	nil,                                      // 72: sub2api.plugin.v1.BuildTestRequestResponse.HeadersEntry
+	nil,                                      // 73: sub2api.plugin.v1.BuildModelsRequestResponse.HeadersEntry
+	nil,                                      // 74: sub2api.plugin.v1.ResolveModelRequest.InboundHeadersEntry
+	nil,                                      // 75: sub2api.plugin.v1.ExtractUsageRequest.HeadersEntry
+	nil,                                      // 76: sub2api.plugin.v1.ExtractUsageRequest.FieldsEntry
+	nil,                                      // 77: sub2api.plugin.v1.UsageReport.FactsEntry
+	nil,                                      // 78: sub2api.plugin.v1.Reservation.FactsEntry
+	nil,                                      // 79: sub2api.plugin.v1.ReconcileResult.FactsEntry
+	nil,                                      // 80: sub2api.plugin.v1.BuildQuotaRequestResponse.HeadersEntry
+	nil,                                      // 81: sub2api.plugin.v1.ParseQuotaResponseRequest.HeadersEntry
+	nil,                                      // 82: sub2api.plugin.v1.BuildRefreshRequestResponse.HeadersEntry
+	nil,                                      // 83: sub2api.plugin.v1.ParseRefreshResponseRequest.HeadersEntry
+	nil,                                      // 84: sub2api.plugin.v1.BalanceRequest.HeadersEntry
+	nil,                                      // 85: sub2api.plugin.v1.BalanceAnswer.HeadersEntry
+	(*RequestMeta)(nil),                      // 86: sub2api.plugin.v1.RequestMeta
+	(*Account)(nil),                          // 87: sub2api.plugin.v1.Account
+	(*FieldError)(nil),                       // 88: sub2api.plugin.v1.FieldError
+	(*UsageTokens)(nil),                      // 89: sub2api.plugin.v1.UsageTokens
 }
 var file_sub2api_plugin_v1_platform_proto_depIdxs = []int32{
-	71, // 0: sub2api.plugin.v1.EstimateUsageRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
-	54, // 1: sub2api.plugin.v1.EstimateUsageRequest.fields:type_name -> sub2api.plugin.v1.EstimateUsageRequest.FieldsEntry
-	71, // 2: sub2api.plugin.v1.ExecuteRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
-	72, // 3: sub2api.plugin.v1.ExecuteRequest.account:type_name -> sub2api.plugin.v1.Account
-	55, // 4: sub2api.plugin.v1.ExecuteRequest.inbound_headers:type_name -> sub2api.plugin.v1.ExecuteRequest.InboundHeadersEntry
-	19, // 5: sub2api.plugin.v1.ExecuteResponse.classification:type_name -> sub2api.plugin.v1.ClassifyErrorResponse
-	28, // 6: sub2api.plugin.v1.ExecuteResponse.usage:type_name -> sub2api.plugin.v1.UsageReport
-	12, // 7: sub2api.plugin.v1.ExecuteResponse.host_usage:type_name -> sub2api.plugin.v1.HostUsage
-	29, // 8: sub2api.plugin.v1.ExecuteResponse.task:type_name -> sub2api.plugin.v1.TaskSubmission
-	32, // 9: sub2api.plugin.v1.MonitorResponse.result:type_name -> sub2api.plugin.v1.ReconcileResult
-	31, // 10: sub2api.plugin.v1.PollRequest.entry:type_name -> sub2api.plugin.v1.ReconcileEntry
-	72, // 11: sub2api.plugin.v1.PollRequest.account:type_name -> sub2api.plugin.v1.Account
-	73, // 12: sub2api.plugin.v1.ValidateCredentialsResponse.errors:type_name -> sub2api.plugin.v1.FieldError
-	71, // 13: sub2api.plugin.v1.ClassifyErrorRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
-	72, // 14: sub2api.plugin.v1.ClassifyErrorRequest.account:type_name -> sub2api.plugin.v1.Account
-	56, // 15: sub2api.plugin.v1.ClassifyErrorRequest.headers:type_name -> sub2api.plugin.v1.ClassifyErrorRequest.HeadersEntry
-	0,  // 16: sub2api.plugin.v1.AccountAutomaticState.action:type_name -> sub2api.plugin.v1.AccountAutomaticState.Action
-	1,  // 17: sub2api.plugin.v1.ClassifyErrorResponse.action:type_name -> sub2api.plugin.v1.ClassifyErrorResponse.Action
-	2,  // 18: sub2api.plugin.v1.ClassifyErrorResponse.account_effect:type_name -> sub2api.plugin.v1.ClassifyErrorResponse.AccountEffect
-	18, // 19: sub2api.plugin.v1.ClassifyErrorResponse.automatic_state:type_name -> sub2api.plugin.v1.AccountAutomaticState
-	37, // 20: sub2api.plugin.v1.ClassifyErrorResponse.quota:type_name -> sub2api.plugin.v1.QuotaResult
-	72, // 21: sub2api.plugin.v1.BuildTestRequestRequest.account:type_name -> sub2api.plugin.v1.Account
-	57, // 22: sub2api.plugin.v1.BuildTestRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildTestRequestResponse.HeadersEntry
-	72, // 23: sub2api.plugin.v1.BuildModelsRequestRequest.account:type_name -> sub2api.plugin.v1.Account
-	58, // 24: sub2api.plugin.v1.BuildModelsRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildModelsRequestResponse.HeadersEntry
-	71, // 25: sub2api.plugin.v1.ResolveModelRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
-	59, // 26: sub2api.plugin.v1.ResolveModelRequest.inbound_headers:type_name -> sub2api.plugin.v1.ResolveModelRequest.InboundHeadersEntry
-	71, // 27: sub2api.plugin.v1.ExtractUsageRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
-	72, // 28: sub2api.plugin.v1.ExtractUsageRequest.account:type_name -> sub2api.plugin.v1.Account
-	60, // 29: sub2api.plugin.v1.ExtractUsageRequest.headers:type_name -> sub2api.plugin.v1.ExtractUsageRequest.HeadersEntry
-	26, // 30: sub2api.plugin.v1.ExtractUsageRequest.events:type_name -> sub2api.plugin.v1.StreamEvent
-	61, // 31: sub2api.plugin.v1.ExtractUsageRequest.fields:type_name -> sub2api.plugin.v1.ExtractUsageRequest.FieldsEntry
-	74, // 32: sub2api.plugin.v1.UsageReport.tokens:type_name -> sub2api.plugin.v1.UsageTokens
-	62, // 33: sub2api.plugin.v1.UsageReport.facts:type_name -> sub2api.plugin.v1.UsageReport.FactsEntry
-	30, // 34: sub2api.plugin.v1.UsageReport.reserve:type_name -> sub2api.plugin.v1.Reservation
-	28, // 35: sub2api.plugin.v1.TaskSubmission.usage:type_name -> sub2api.plugin.v1.UsageReport
-	74, // 36: sub2api.plugin.v1.Reservation.tokens:type_name -> sub2api.plugin.v1.UsageTokens
-	63, // 37: sub2api.plugin.v1.Reservation.facts:type_name -> sub2api.plugin.v1.Reservation.FactsEntry
-	3,  // 38: sub2api.plugin.v1.ReconcileResult.state:type_name -> sub2api.plugin.v1.ReconcileResult.State
-	74, // 39: sub2api.plugin.v1.ReconcileResult.tokens:type_name -> sub2api.plugin.v1.UsageTokens
-	64, // 40: sub2api.plugin.v1.ReconcileResult.facts:type_name -> sub2api.plugin.v1.ReconcileResult.FactsEntry
-	72, // 41: sub2api.plugin.v1.BuildQuotaRequestRequest.account:type_name -> sub2api.plugin.v1.Account
-	65, // 42: sub2api.plugin.v1.BuildQuotaRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildQuotaRequestResponse.HeadersEntry
-	72, // 43: sub2api.plugin.v1.ParseQuotaResponseRequest.account:type_name -> sub2api.plugin.v1.Account
-	66, // 44: sub2api.plugin.v1.ParseQuotaResponseRequest.headers:type_name -> sub2api.plugin.v1.ParseQuotaResponseRequest.HeadersEntry
-	36, // 45: sub2api.plugin.v1.QuotaResult.windows:type_name -> sub2api.plugin.v1.QuotaWindow
-	4,  // 46: sub2api.plugin.v1.QuotaResult.error_type:type_name -> sub2api.plugin.v1.QuotaResult.ErrorType
-	39, // 47: sub2api.plugin.v1.CheckModelAvailabilityRequest.candidates:type_name -> sub2api.plugin.v1.ModelAvailabilityCandidate
-	40, // 48: sub2api.plugin.v1.ModelAvailabilityCandidate.quota:type_name -> sub2api.plugin.v1.AccountQuotaSnapshot
-	36, // 49: sub2api.plugin.v1.AccountQuotaSnapshot.windows:type_name -> sub2api.plugin.v1.QuotaWindow
-	42, // 50: sub2api.plugin.v1.CheckModelAvailabilityResponse.results:type_name -> sub2api.plugin.v1.ModelAvailability
-	5,  // 51: sub2api.plugin.v1.ModelAvailability.state:type_name -> sub2api.plugin.v1.ModelAvailability.State
-	72, // 52: sub2api.plugin.v1.BuildRefreshRequestRequest.account:type_name -> sub2api.plugin.v1.Account
-	6,  // 53: sub2api.plugin.v1.BuildRefreshRequestRequest.reason:type_name -> sub2api.plugin.v1.BuildRefreshRequestRequest.Reason
-	67, // 54: sub2api.plugin.v1.BuildRefreshRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildRefreshRequestResponse.HeadersEntry
-	72, // 55: sub2api.plugin.v1.ParseRefreshResponseRequest.account:type_name -> sub2api.plugin.v1.Account
-	68, // 56: sub2api.plugin.v1.ParseRefreshResponseRequest.headers:type_name -> sub2api.plugin.v1.ParseRefreshResponseRequest.HeadersEntry
-	7,  // 57: sub2api.plugin.v1.RefreshResult.error_type:type_name -> sub2api.plugin.v1.RefreshResult.ErrorType
-	72, // 58: sub2api.plugin.v1.BuildBalanceRequestRequest.account:type_name -> sub2api.plugin.v1.Account
-	49, // 59: sub2api.plugin.v1.BuildBalanceRequestResponse.requests:type_name -> sub2api.plugin.v1.BalanceRequest
-	69, // 60: sub2api.plugin.v1.BalanceRequest.headers:type_name -> sub2api.plugin.v1.BalanceRequest.HeadersEntry
-	72, // 61: sub2api.plugin.v1.ParseBalanceResponseRequest.account:type_name -> sub2api.plugin.v1.Account
-	51, // 62: sub2api.plugin.v1.ParseBalanceResponseRequest.answers:type_name -> sub2api.plugin.v1.BalanceAnswer
-	70, // 63: sub2api.plugin.v1.BalanceAnswer.headers:type_name -> sub2api.plugin.v1.BalanceAnswer.HeadersEntry
-	53, // 64: sub2api.plugin.v1.ParseBalanceResponseResponse.result:type_name -> sub2api.plugin.v1.BalanceResult
-	8,  // 65: sub2api.plugin.v1.BalanceResult.error_type:type_name -> sub2api.plugin.v1.BalanceResult.ErrorType
-	9,  // 66: sub2api.plugin.v1.PlatformService.EstimateUsage:input_type -> sub2api.plugin.v1.EstimateUsageRequest
-	10, // 67: sub2api.plugin.v1.PlatformService.Execute:input_type -> sub2api.plugin.v1.ExecuteRequest
-	14, // 68: sub2api.plugin.v1.PlatformService.Monitor:input_type -> sub2api.plugin.v1.PollRequest
-	15, // 69: sub2api.plugin.v1.PlatformService.ValidateCredentials:input_type -> sub2api.plugin.v1.ValidateCredentialsRequest
-	17, // 70: sub2api.plugin.v1.PlatformService.ClassifyError:input_type -> sub2api.plugin.v1.ClassifyErrorRequest
-	20, // 71: sub2api.plugin.v1.PlatformService.BuildTestRequest:input_type -> sub2api.plugin.v1.BuildTestRequestRequest
-	22, // 72: sub2api.plugin.v1.PlatformService.BuildModelsRequest:input_type -> sub2api.plugin.v1.BuildModelsRequestRequest
-	24, // 73: sub2api.plugin.v1.PlatformService.ResolveModel:input_type -> sub2api.plugin.v1.ResolveModelRequest
-	33, // 74: sub2api.plugin.v1.PlatformService.BuildQuotaRequest:input_type -> sub2api.plugin.v1.BuildQuotaRequestRequest
-	35, // 75: sub2api.plugin.v1.PlatformService.ParseQuotaResponse:input_type -> sub2api.plugin.v1.ParseQuotaResponseRequest
-	38, // 76: sub2api.plugin.v1.PlatformService.CheckModelAvailability:input_type -> sub2api.plugin.v1.CheckModelAvailabilityRequest
-	43, // 77: sub2api.plugin.v1.PlatformService.BuildRefreshRequest:input_type -> sub2api.plugin.v1.BuildRefreshRequestRequest
-	45, // 78: sub2api.plugin.v1.PlatformService.ParseRefreshResponse:input_type -> sub2api.plugin.v1.ParseRefreshResponseRequest
-	47, // 79: sub2api.plugin.v1.PlatformService.BuildBalanceRequest:input_type -> sub2api.plugin.v1.BuildBalanceRequestRequest
-	50, // 80: sub2api.plugin.v1.PlatformService.ParseBalanceResponse:input_type -> sub2api.plugin.v1.ParseBalanceResponseRequest
-	28, // 81: sub2api.plugin.v1.PlatformService.EstimateUsage:output_type -> sub2api.plugin.v1.UsageReport
-	11, // 82: sub2api.plugin.v1.PlatformService.Execute:output_type -> sub2api.plugin.v1.ExecuteResponse
-	13, // 83: sub2api.plugin.v1.PlatformService.Monitor:output_type -> sub2api.plugin.v1.MonitorResponse
-	16, // 84: sub2api.plugin.v1.PlatformService.ValidateCredentials:output_type -> sub2api.plugin.v1.ValidateCredentialsResponse
-	19, // 85: sub2api.plugin.v1.PlatformService.ClassifyError:output_type -> sub2api.plugin.v1.ClassifyErrorResponse
-	21, // 86: sub2api.plugin.v1.PlatformService.BuildTestRequest:output_type -> sub2api.plugin.v1.BuildTestRequestResponse
-	23, // 87: sub2api.plugin.v1.PlatformService.BuildModelsRequest:output_type -> sub2api.plugin.v1.BuildModelsRequestResponse
-	25, // 88: sub2api.plugin.v1.PlatformService.ResolveModel:output_type -> sub2api.plugin.v1.ResolveModelResponse
-	34, // 89: sub2api.plugin.v1.PlatformService.BuildQuotaRequest:output_type -> sub2api.plugin.v1.BuildQuotaRequestResponse
-	37, // 90: sub2api.plugin.v1.PlatformService.ParseQuotaResponse:output_type -> sub2api.plugin.v1.QuotaResult
-	41, // 91: sub2api.plugin.v1.PlatformService.CheckModelAvailability:output_type -> sub2api.plugin.v1.CheckModelAvailabilityResponse
-	44, // 92: sub2api.plugin.v1.PlatformService.BuildRefreshRequest:output_type -> sub2api.plugin.v1.BuildRefreshRequestResponse
-	46, // 93: sub2api.plugin.v1.PlatformService.ParseRefreshResponse:output_type -> sub2api.plugin.v1.RefreshResult
-	48, // 94: sub2api.plugin.v1.PlatformService.BuildBalanceRequest:output_type -> sub2api.plugin.v1.BuildBalanceRequestResponse
-	52, // 95: sub2api.plugin.v1.PlatformService.ParseBalanceResponse:output_type -> sub2api.plugin.v1.ParseBalanceResponseResponse
-	81, // [81:96] is the sub-list for method output_type
-	66, // [66:81] is the sub-list for method input_type
-	66, // [66:66] is the sub-list for extension type_name
-	66, // [66:66] is the sub-list for extension extendee
-	0,  // [0:66] is the sub-list for field type_name
+	86, // 0: sub2api.plugin.v1.EstimateUsageRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
+	65, // 1: sub2api.plugin.v1.EstimateUsageRequest.fields:type_name -> sub2api.plugin.v1.EstimateUsageRequest.FieldsEntry
+	86, // 2: sub2api.plugin.v1.ExecuteRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
+	87, // 3: sub2api.plugin.v1.ExecuteRequest.account:type_name -> sub2api.plugin.v1.Account
+	66, // 4: sub2api.plugin.v1.ExecuteRequest.inbound_headers:type_name -> sub2api.plugin.v1.ExecuteRequest.InboundHeadersEntry
+	30, // 5: sub2api.plugin.v1.ExecuteResponse.classification:type_name -> sub2api.plugin.v1.ClassifyErrorResponse
+	39, // 6: sub2api.plugin.v1.ExecuteResponse.usage:type_name -> sub2api.plugin.v1.UsageReport
+	23, // 7: sub2api.plugin.v1.ExecuteResponse.host_usage:type_name -> sub2api.plugin.v1.HostUsage
+	40, // 8: sub2api.plugin.v1.ExecuteResponse.task:type_name -> sub2api.plugin.v1.TaskSubmission
+	11, // 9: sub2api.plugin.v1.ExecHostFrame.open:type_name -> sub2api.plugin.v1.ExecuteRequest
+	15, // 10: sub2api.plugin.v1.ExecHostFrame.accepted:type_name -> sub2api.plugin.v1.UpstreamAccepted
+	16, // 11: sub2api.plugin.v1.ExecHostFrame.upstream_head:type_name -> sub2api.plugin.v1.UpstreamHead
+	17, // 12: sub2api.plugin.v1.ExecHostFrame.upstream_end:type_name -> sub2api.plugin.v1.UpstreamEnd
+	18, // 13: sub2api.plugin.v1.ExecHostFrame.cancel:type_name -> sub2api.plugin.v1.ExecCancel
+	22, // 14: sub2api.plugin.v1.ExecPluginFrame.upstream:type_name -> sub2api.plugin.v1.UpstreamRequest
+	19, // 15: sub2api.plugin.v1.ExecPluginFrame.head:type_name -> sub2api.plugin.v1.AnswerHead
+	20, // 16: sub2api.plugin.v1.ExecPluginFrame.failed:type_name -> sub2api.plugin.v1.AttemptFailed
+	21, // 17: sub2api.plugin.v1.ExecPluginFrame.done:type_name -> sub2api.plugin.v1.ExecDone
+	67, // 18: sub2api.plugin.v1.UpstreamHead.headers:type_name -> sub2api.plugin.v1.UpstreamHead.HeadersEntry
+	0,  // 19: sub2api.plugin.v1.ExecCancel.reason:type_name -> sub2api.plugin.v1.ExecCancel.Reason
+	68, // 20: sub2api.plugin.v1.AnswerHead.headers:type_name -> sub2api.plugin.v1.AnswerHead.HeadersEntry
+	30, // 21: sub2api.plugin.v1.AttemptFailed.classification:type_name -> sub2api.plugin.v1.ClassifyErrorResponse
+	23, // 22: sub2api.plugin.v1.ExecDone.host_usage:type_name -> sub2api.plugin.v1.HostUsage
+	39, // 23: sub2api.plugin.v1.ExecDone.usage:type_name -> sub2api.plugin.v1.UsageReport
+	69, // 24: sub2api.plugin.v1.UpstreamRequest.headers:type_name -> sub2api.plugin.v1.UpstreamRequest.HeadersEntry
+	70, // 25: sub2api.plugin.v1.UpstreamRequest.default_headers:type_name -> sub2api.plugin.v1.UpstreamRequest.DefaultHeadersEntry
+	43, // 26: sub2api.plugin.v1.MonitorResponse.result:type_name -> sub2api.plugin.v1.ReconcileResult
+	42, // 27: sub2api.plugin.v1.PollRequest.entry:type_name -> sub2api.plugin.v1.ReconcileEntry
+	87, // 28: sub2api.plugin.v1.PollRequest.account:type_name -> sub2api.plugin.v1.Account
+	88, // 29: sub2api.plugin.v1.ValidateCredentialsResponse.errors:type_name -> sub2api.plugin.v1.FieldError
+	86, // 30: sub2api.plugin.v1.ClassifyErrorRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
+	87, // 31: sub2api.plugin.v1.ClassifyErrorRequest.account:type_name -> sub2api.plugin.v1.Account
+	71, // 32: sub2api.plugin.v1.ClassifyErrorRequest.headers:type_name -> sub2api.plugin.v1.ClassifyErrorRequest.HeadersEntry
+	1,  // 33: sub2api.plugin.v1.AccountAutomaticState.action:type_name -> sub2api.plugin.v1.AccountAutomaticState.Action
+	2,  // 34: sub2api.plugin.v1.ClassifyErrorResponse.action:type_name -> sub2api.plugin.v1.ClassifyErrorResponse.Action
+	3,  // 35: sub2api.plugin.v1.ClassifyErrorResponse.account_effect:type_name -> sub2api.plugin.v1.ClassifyErrorResponse.AccountEffect
+	29, // 36: sub2api.plugin.v1.ClassifyErrorResponse.automatic_state:type_name -> sub2api.plugin.v1.AccountAutomaticState
+	48, // 37: sub2api.plugin.v1.ClassifyErrorResponse.quota:type_name -> sub2api.plugin.v1.QuotaResult
+	87, // 38: sub2api.plugin.v1.BuildTestRequestRequest.account:type_name -> sub2api.plugin.v1.Account
+	72, // 39: sub2api.plugin.v1.BuildTestRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildTestRequestResponse.HeadersEntry
+	87, // 40: sub2api.plugin.v1.BuildModelsRequestRequest.account:type_name -> sub2api.plugin.v1.Account
+	73, // 41: sub2api.plugin.v1.BuildModelsRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildModelsRequestResponse.HeadersEntry
+	86, // 42: sub2api.plugin.v1.ResolveModelRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
+	74, // 43: sub2api.plugin.v1.ResolveModelRequest.inbound_headers:type_name -> sub2api.plugin.v1.ResolveModelRequest.InboundHeadersEntry
+	86, // 44: sub2api.plugin.v1.ExtractUsageRequest.meta:type_name -> sub2api.plugin.v1.RequestMeta
+	87, // 45: sub2api.plugin.v1.ExtractUsageRequest.account:type_name -> sub2api.plugin.v1.Account
+	75, // 46: sub2api.plugin.v1.ExtractUsageRequest.headers:type_name -> sub2api.plugin.v1.ExtractUsageRequest.HeadersEntry
+	37, // 47: sub2api.plugin.v1.ExtractUsageRequest.events:type_name -> sub2api.plugin.v1.StreamEvent
+	76, // 48: sub2api.plugin.v1.ExtractUsageRequest.fields:type_name -> sub2api.plugin.v1.ExtractUsageRequest.FieldsEntry
+	89, // 49: sub2api.plugin.v1.UsageReport.tokens:type_name -> sub2api.plugin.v1.UsageTokens
+	77, // 50: sub2api.plugin.v1.UsageReport.facts:type_name -> sub2api.plugin.v1.UsageReport.FactsEntry
+	41, // 51: sub2api.plugin.v1.UsageReport.reserve:type_name -> sub2api.plugin.v1.Reservation
+	39, // 52: sub2api.plugin.v1.TaskSubmission.usage:type_name -> sub2api.plugin.v1.UsageReport
+	89, // 53: sub2api.plugin.v1.Reservation.tokens:type_name -> sub2api.plugin.v1.UsageTokens
+	78, // 54: sub2api.plugin.v1.Reservation.facts:type_name -> sub2api.plugin.v1.Reservation.FactsEntry
+	4,  // 55: sub2api.plugin.v1.ReconcileResult.state:type_name -> sub2api.plugin.v1.ReconcileResult.State
+	89, // 56: sub2api.plugin.v1.ReconcileResult.tokens:type_name -> sub2api.plugin.v1.UsageTokens
+	79, // 57: sub2api.plugin.v1.ReconcileResult.facts:type_name -> sub2api.plugin.v1.ReconcileResult.FactsEntry
+	87, // 58: sub2api.plugin.v1.BuildQuotaRequestRequest.account:type_name -> sub2api.plugin.v1.Account
+	80, // 59: sub2api.plugin.v1.BuildQuotaRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildQuotaRequestResponse.HeadersEntry
+	87, // 60: sub2api.plugin.v1.ParseQuotaResponseRequest.account:type_name -> sub2api.plugin.v1.Account
+	81, // 61: sub2api.plugin.v1.ParseQuotaResponseRequest.headers:type_name -> sub2api.plugin.v1.ParseQuotaResponseRequest.HeadersEntry
+	47, // 62: sub2api.plugin.v1.QuotaResult.windows:type_name -> sub2api.plugin.v1.QuotaWindow
+	5,  // 63: sub2api.plugin.v1.QuotaResult.error_type:type_name -> sub2api.plugin.v1.QuotaResult.ErrorType
+	50, // 64: sub2api.plugin.v1.CheckModelAvailabilityRequest.candidates:type_name -> sub2api.plugin.v1.ModelAvailabilityCandidate
+	51, // 65: sub2api.plugin.v1.ModelAvailabilityCandidate.quota:type_name -> sub2api.plugin.v1.AccountQuotaSnapshot
+	47, // 66: sub2api.plugin.v1.AccountQuotaSnapshot.windows:type_name -> sub2api.plugin.v1.QuotaWindow
+	53, // 67: sub2api.plugin.v1.CheckModelAvailabilityResponse.results:type_name -> sub2api.plugin.v1.ModelAvailability
+	6,  // 68: sub2api.plugin.v1.ModelAvailability.state:type_name -> sub2api.plugin.v1.ModelAvailability.State
+	87, // 69: sub2api.plugin.v1.BuildRefreshRequestRequest.account:type_name -> sub2api.plugin.v1.Account
+	7,  // 70: sub2api.plugin.v1.BuildRefreshRequestRequest.reason:type_name -> sub2api.plugin.v1.BuildRefreshRequestRequest.Reason
+	82, // 71: sub2api.plugin.v1.BuildRefreshRequestResponse.headers:type_name -> sub2api.plugin.v1.BuildRefreshRequestResponse.HeadersEntry
+	87, // 72: sub2api.plugin.v1.ParseRefreshResponseRequest.account:type_name -> sub2api.plugin.v1.Account
+	83, // 73: sub2api.plugin.v1.ParseRefreshResponseRequest.headers:type_name -> sub2api.plugin.v1.ParseRefreshResponseRequest.HeadersEntry
+	8,  // 74: sub2api.plugin.v1.RefreshResult.error_type:type_name -> sub2api.plugin.v1.RefreshResult.ErrorType
+	87, // 75: sub2api.plugin.v1.BuildBalanceRequestRequest.account:type_name -> sub2api.plugin.v1.Account
+	60, // 76: sub2api.plugin.v1.BuildBalanceRequestResponse.requests:type_name -> sub2api.plugin.v1.BalanceRequest
+	84, // 77: sub2api.plugin.v1.BalanceRequest.headers:type_name -> sub2api.plugin.v1.BalanceRequest.HeadersEntry
+	87, // 78: sub2api.plugin.v1.ParseBalanceResponseRequest.account:type_name -> sub2api.plugin.v1.Account
+	62, // 79: sub2api.plugin.v1.ParseBalanceResponseRequest.answers:type_name -> sub2api.plugin.v1.BalanceAnswer
+	85, // 80: sub2api.plugin.v1.BalanceAnswer.headers:type_name -> sub2api.plugin.v1.BalanceAnswer.HeadersEntry
+	64, // 81: sub2api.plugin.v1.ParseBalanceResponseResponse.result:type_name -> sub2api.plugin.v1.BalanceResult
+	9,  // 82: sub2api.plugin.v1.BalanceResult.error_type:type_name -> sub2api.plugin.v1.BalanceResult.ErrorType
+	10, // 83: sub2api.plugin.v1.PlatformService.EstimateUsage:input_type -> sub2api.plugin.v1.EstimateUsageRequest
+	11, // 84: sub2api.plugin.v1.PlatformService.Execute:input_type -> sub2api.plugin.v1.ExecuteRequest
+	13, // 85: sub2api.plugin.v1.PlatformService.ExecuteStream:input_type -> sub2api.plugin.v1.ExecHostFrame
+	25, // 86: sub2api.plugin.v1.PlatformService.Monitor:input_type -> sub2api.plugin.v1.PollRequest
+	26, // 87: sub2api.plugin.v1.PlatformService.ValidateCredentials:input_type -> sub2api.plugin.v1.ValidateCredentialsRequest
+	28, // 88: sub2api.plugin.v1.PlatformService.ClassifyError:input_type -> sub2api.plugin.v1.ClassifyErrorRequest
+	31, // 89: sub2api.plugin.v1.PlatformService.BuildTestRequest:input_type -> sub2api.plugin.v1.BuildTestRequestRequest
+	33, // 90: sub2api.plugin.v1.PlatformService.BuildModelsRequest:input_type -> sub2api.plugin.v1.BuildModelsRequestRequest
+	35, // 91: sub2api.plugin.v1.PlatformService.ResolveModel:input_type -> sub2api.plugin.v1.ResolveModelRequest
+	44, // 92: sub2api.plugin.v1.PlatformService.BuildQuotaRequest:input_type -> sub2api.plugin.v1.BuildQuotaRequestRequest
+	46, // 93: sub2api.plugin.v1.PlatformService.ParseQuotaResponse:input_type -> sub2api.plugin.v1.ParseQuotaResponseRequest
+	49, // 94: sub2api.plugin.v1.PlatformService.CheckModelAvailability:input_type -> sub2api.plugin.v1.CheckModelAvailabilityRequest
+	54, // 95: sub2api.plugin.v1.PlatformService.BuildRefreshRequest:input_type -> sub2api.plugin.v1.BuildRefreshRequestRequest
+	56, // 96: sub2api.plugin.v1.PlatformService.ParseRefreshResponse:input_type -> sub2api.plugin.v1.ParseRefreshResponseRequest
+	58, // 97: sub2api.plugin.v1.PlatformService.BuildBalanceRequest:input_type -> sub2api.plugin.v1.BuildBalanceRequestRequest
+	61, // 98: sub2api.plugin.v1.PlatformService.ParseBalanceResponse:input_type -> sub2api.plugin.v1.ParseBalanceResponseRequest
+	39, // 99: sub2api.plugin.v1.PlatformService.EstimateUsage:output_type -> sub2api.plugin.v1.UsageReport
+	12, // 100: sub2api.plugin.v1.PlatformService.Execute:output_type -> sub2api.plugin.v1.ExecuteResponse
+	14, // 101: sub2api.plugin.v1.PlatformService.ExecuteStream:output_type -> sub2api.plugin.v1.ExecPluginFrame
+	24, // 102: sub2api.plugin.v1.PlatformService.Monitor:output_type -> sub2api.plugin.v1.MonitorResponse
+	27, // 103: sub2api.plugin.v1.PlatformService.ValidateCredentials:output_type -> sub2api.plugin.v1.ValidateCredentialsResponse
+	30, // 104: sub2api.plugin.v1.PlatformService.ClassifyError:output_type -> sub2api.plugin.v1.ClassifyErrorResponse
+	32, // 105: sub2api.plugin.v1.PlatformService.BuildTestRequest:output_type -> sub2api.plugin.v1.BuildTestRequestResponse
+	34, // 106: sub2api.plugin.v1.PlatformService.BuildModelsRequest:output_type -> sub2api.plugin.v1.BuildModelsRequestResponse
+	36, // 107: sub2api.plugin.v1.PlatformService.ResolveModel:output_type -> sub2api.plugin.v1.ResolveModelResponse
+	45, // 108: sub2api.plugin.v1.PlatformService.BuildQuotaRequest:output_type -> sub2api.plugin.v1.BuildQuotaRequestResponse
+	48, // 109: sub2api.plugin.v1.PlatformService.ParseQuotaResponse:output_type -> sub2api.plugin.v1.QuotaResult
+	52, // 110: sub2api.plugin.v1.PlatformService.CheckModelAvailability:output_type -> sub2api.plugin.v1.CheckModelAvailabilityResponse
+	55, // 111: sub2api.plugin.v1.PlatformService.BuildRefreshRequest:output_type -> sub2api.plugin.v1.BuildRefreshRequestResponse
+	57, // 112: sub2api.plugin.v1.PlatformService.ParseRefreshResponse:output_type -> sub2api.plugin.v1.RefreshResult
+	59, // 113: sub2api.plugin.v1.PlatformService.BuildBalanceRequest:output_type -> sub2api.plugin.v1.BuildBalanceRequestResponse
+	63, // 114: sub2api.plugin.v1.PlatformService.ParseBalanceResponse:output_type -> sub2api.plugin.v1.ParseBalanceResponseResponse
+	99, // [99:115] is the sub-list for method output_type
+	83, // [83:99] is the sub-list for method input_type
+	83, // [83:83] is the sub-list for extension type_name
+	83, // [83:83] is the sub-list for extension extendee
+	0,  // [0:83] is the sub-list for field type_name
 }
 
 func init() { file_sub2api_plugin_v1_platform_proto_init() }
@@ -5084,7 +6159,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[3].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HostUsage); i {
+			switch v := v.(*ExecHostFrame); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5096,7 +6171,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*MonitorResponse); i {
+			switch v := v.(*ExecPluginFrame); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5108,7 +6183,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PollRequest); i {
+			switch v := v.(*UpstreamAccepted); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5120,7 +6195,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ValidateCredentialsRequest); i {
+			switch v := v.(*UpstreamHead); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5132,7 +6207,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[7].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ValidateCredentialsResponse); i {
+			switch v := v.(*UpstreamEnd); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5144,7 +6219,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ClassifyErrorRequest); i {
+			switch v := v.(*ExecCancel); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5156,7 +6231,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[9].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*AccountAutomaticState); i {
+			switch v := v.(*AnswerHead); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5168,7 +6243,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[10].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ClassifyErrorResponse); i {
+			switch v := v.(*AttemptFailed); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5180,7 +6255,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[11].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildTestRequestRequest); i {
+			switch v := v.(*ExecDone); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5192,7 +6267,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[12].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildTestRequestResponse); i {
+			switch v := v.(*UpstreamRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5204,7 +6279,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[13].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildModelsRequestRequest); i {
+			switch v := v.(*HostUsage); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5216,7 +6291,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[14].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildModelsRequestResponse); i {
+			switch v := v.(*MonitorResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5228,7 +6303,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[15].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ResolveModelRequest); i {
+			switch v := v.(*PollRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5240,7 +6315,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[16].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ResolveModelResponse); i {
+			switch v := v.(*ValidateCredentialsRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5252,7 +6327,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[17].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*StreamEvent); i {
+			switch v := v.(*ValidateCredentialsResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5264,7 +6339,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[18].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ExtractUsageRequest); i {
+			switch v := v.(*ClassifyErrorRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5276,7 +6351,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[19].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*UsageReport); i {
+			switch v := v.(*AccountAutomaticState); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5288,7 +6363,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[20].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*TaskSubmission); i {
+			switch v := v.(*ClassifyErrorResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5300,7 +6375,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[21].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*Reservation); i {
+			switch v := v.(*BuildTestRequestRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5312,7 +6387,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[22].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ReconcileEntry); i {
+			switch v := v.(*BuildTestRequestResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5324,7 +6399,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[23].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ReconcileResult); i {
+			switch v := v.(*BuildModelsRequestRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5336,7 +6411,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[24].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildQuotaRequestRequest); i {
+			switch v := v.(*BuildModelsRequestResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5348,7 +6423,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[25].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildQuotaRequestResponse); i {
+			switch v := v.(*ResolveModelRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5360,7 +6435,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[26].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ParseQuotaResponseRequest); i {
+			switch v := v.(*ResolveModelResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5372,7 +6447,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[27].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*QuotaWindow); i {
+			switch v := v.(*StreamEvent); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5384,7 +6459,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[28].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*QuotaResult); i {
+			switch v := v.(*ExtractUsageRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5396,7 +6471,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[29].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CheckModelAvailabilityRequest); i {
+			switch v := v.(*UsageReport); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5408,7 +6483,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[30].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ModelAvailabilityCandidate); i {
+			switch v := v.(*TaskSubmission); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5420,7 +6495,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[31].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*AccountQuotaSnapshot); i {
+			switch v := v.(*Reservation); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5432,7 +6507,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[32].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CheckModelAvailabilityResponse); i {
+			switch v := v.(*ReconcileEntry); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5444,7 +6519,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[33].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ModelAvailability); i {
+			switch v := v.(*ReconcileResult); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5456,7 +6531,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[34].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildRefreshRequestRequest); i {
+			switch v := v.(*BuildQuotaRequestRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5468,7 +6543,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[35].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildRefreshRequestResponse); i {
+			switch v := v.(*BuildQuotaRequestResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5480,7 +6555,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[36].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ParseRefreshResponseRequest); i {
+			switch v := v.(*ParseQuotaResponseRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5492,7 +6567,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[37].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RefreshResult); i {
+			switch v := v.(*QuotaWindow); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5504,7 +6579,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[38].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildBalanceRequestRequest); i {
+			switch v := v.(*QuotaResult); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5516,7 +6591,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[39].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BuildBalanceRequestResponse); i {
+			switch v := v.(*CheckModelAvailabilityRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5528,7 +6603,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[40].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BalanceRequest); i {
+			switch v := v.(*ModelAvailabilityCandidate); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5540,7 +6615,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[41].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ParseBalanceResponseRequest); i {
+			switch v := v.(*AccountQuotaSnapshot); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5552,7 +6627,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[42].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BalanceAnswer); i {
+			switch v := v.(*CheckModelAvailabilityResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5564,7 +6639,7 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[43].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ParseBalanceResponseResponse); i {
+			switch v := v.(*ModelAvailability); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5576,6 +6651,126 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 			}
 		}
 		file_sub2api_plugin_v1_platform_proto_msgTypes[44].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BuildRefreshRequestRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[45].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BuildRefreshRequestResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[46].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ParseRefreshResponseRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[47].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*RefreshResult); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[48].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BuildBalanceRequestRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[49].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BuildBalanceRequestResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[50].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BalanceRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[51].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ParseBalanceResponseRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[52].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*BalanceAnswer); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[53].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ParseBalanceResponseResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_sub2api_plugin_v1_platform_proto_msgTypes[54].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*BalanceResult); i {
 			case 0:
 				return &v.state
@@ -5593,7 +6788,26 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 		(*ExecuteResponse_HostUsage)(nil),
 		(*ExecuteResponse_Task)(nil),
 	}
-	file_sub2api_plugin_v1_platform_proto_msgTypes[9].OneofWrappers = []interface{}{
+	file_sub2api_plugin_v1_platform_proto_msgTypes[3].OneofWrappers = []interface{}{
+		(*ExecHostFrame_Open)(nil),
+		(*ExecHostFrame_Accepted)(nil),
+		(*ExecHostFrame_UpstreamHead)(nil),
+		(*ExecHostFrame_UpstreamData)(nil),
+		(*ExecHostFrame_UpstreamEnd)(nil),
+		(*ExecHostFrame_Cancel)(nil),
+	}
+	file_sub2api_plugin_v1_platform_proto_msgTypes[4].OneofWrappers = []interface{}{
+		(*ExecPluginFrame_Upstream)(nil),
+		(*ExecPluginFrame_Head)(nil),
+		(*ExecPluginFrame_Data)(nil),
+		(*ExecPluginFrame_Failed)(nil),
+		(*ExecPluginFrame_Done)(nil),
+	}
+	file_sub2api_plugin_v1_platform_proto_msgTypes[11].OneofWrappers = []interface{}{
+		(*ExecDone_HostUsage)(nil),
+		(*ExecDone_Usage)(nil),
+	}
+	file_sub2api_plugin_v1_platform_proto_msgTypes[19].OneofWrappers = []interface{}{
 		(*AccountAutomaticState_UntilUnix)(nil),
 		(*AccountAutomaticState_DurationSeconds)(nil),
 	}
@@ -5602,8 +6816,8 @@ func file_sub2api_plugin_v1_platform_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_sub2api_plugin_v1_platform_proto_rawDesc,
-			NumEnums:      9,
-			NumMessages:   62,
+			NumEnums:      10,
+			NumMessages:   76,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -20,12 +20,20 @@ import (
 // built for another protocol is refused when its process starts; hostCompat
 // alone cannot do that for packages published before the change. Protocol 2
 // is the single Execute path (docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2).
-const ProtocolVersion = 2
+// Protocol 3 makes a plugin answerable for the answers of the protocols it
+// declares (manifest answer, PlatformService.ExecuteStream) and adds plugin
+// converters (ConverterService, sub2api.ir.v1). Protocol 4 gives one
+// protocol several endpoints (openai.images_edit merged into openai.images,
+// gemini.stream_generate into gemini.generate) and has the core name the
+// upstream endpoint (RequestMeta.upstream_endpoint, CONTRACTS §156): a
+// protocol 3 plugin would route by protocol and send streams and edits to the
+// wrong path.
+const ProtocolVersion = 4
 
 // FirstCoreVersion is the first core release that speaks ProtocolVersion: a
 // plugin built for it (hostCompat ">=FirstCoreVersion") loads on every core
 // of this protocol. It moves with ProtocolVersion.
-const FirstCoreVersion = "0.1.304"
+const FirstCoreVersion = "0.3.0"
 
 // HostAPIVersion is sent in InitHostRequest.host_api_version (HostInfo). It
 // is the runtime contract's, which the shell compares between core releases.

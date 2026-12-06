@@ -153,6 +153,8 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS model_protocols jsonb NOT NULL DEF
 
 ### 5.1 账号编辑器
 
+2026-12-05 起账号编辑器的界面已由 [DESIGN-2026-12-05-PROTOCOL-FLOW.md](DESIGN-2026-12-05-PROTOCOL-FLOW.md) 取代，下文只作历史记录。
+
 "模型配置"分区改名为"**协议与模型**"，卡片顺序：**本平台协议**（新）→ 模型列表 → 模型映射 → **模型的协议限定**（新）。理由：先定账号开放哪些协议，再定模型，最后选中模型指定协议。
 
 **卡片一：本平台协议**

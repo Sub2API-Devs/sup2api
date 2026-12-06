@@ -1,0 +1,42 @@
+[
+  {
+    "start": {
+      "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741476542"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "output[0].content[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Hello."
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "usage": {
+      "inputTokens": "1290",
+      "cacheReadTokens": "1152",
+      "outputTokens": "3"
+    },
+    "seq": "5"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "completed"
+    },
+    "seq": "6"
+  }
+]

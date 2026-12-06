@@ -1,0 +1,5 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
+  "note": "P3b, hand-written converter -> IR: the error chunk carries type as well as code."
+}

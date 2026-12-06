@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm/clause"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
@@ -260,6 +259,10 @@ type reservedRowState struct {
 	p         *pending
 	status    string
 	totalCost decimal.Decimal
+	// endpoint and stream are the row's client endpoint (its path) and
+	// stream mode: with p they decide the endpoint it went upstream on.
+	endpoint string
+	stream   bool
 }
 
 // reconcileOne checks one entry and applies the outcome. It reports whether
@@ -438,7 +441,7 @@ func (s *Service) settleReconciled(ctx context.Context, e *settleEntry, row *res
 	t := res.GetTokens()
 	p.Tokens = usagerules.Tokens(t.GetInputTokens(), t.GetOutputTokens(), t.GetCacheReadTokens(),
 		t.GetCacheCreationTokens(), t.GetCacheCreation_1HTokens())
-	if m := s.reconciledFacts(ctx, e, p, res.GetFacts()); m != nil {
+	if m := s.reconciledFacts(e, row, res.GetFacts()); m != nil {
 		p.Metrics = m
 	}
 	cost, detail, exprHash, err := s.priceOf(ctx, p)
@@ -717,79 +720,11 @@ func (s *Service) keepEstimate(ctx context.Context, e *settleEntry, row *reserve
 func (s *Service) loadReserved(ctx context.Context, usageLogID int64) (*reservedRowState, error) {
 	p := &pending{}
 	st := &reservedRowState{p: p}
-	row := frozenPrice(store.G(ctx, s.db.Gorm), ", u.billing_status, u.total_cost").Where("u.id = ?", usageLogID).Row()
-	if err := scanPending(row, p, &st.status, &st.totalCost); err != nil {
+	row := frozenPrice(store.G(ctx, s.db.Gorm), ", u.billing_status, u.total_cost, u.endpoint, u.stream").Where("u.id = ?", usageLogID).Row()
+	if err := scanPending(row, p, &st.status, &st.totalCost, &st.endpoint, &st.stream); err != nil {
 		return nil, err
 	}
 	return st, nil
-}
-
-// reconciledFacts types the facts the plugin reported for the real usage
-// against the same manifest declarations the gateway checks a live report
-// against (CONTRACTS §25.3): only declared keys survive, and only values that
-// fit the declared type. Returns nil when nothing could be resolved, in which
-// case the estimate's metrics stand.
-func (s *Service) reconciledFacts(ctx context.Context, e *settleEntry, p *pending, facts map[string]string) map[string]any {
-	if len(facts) == 0 {
-		return nil
-	}
-	rules, ok := s.usageRulesFor(p)
-	if !ok {
-		s.rec.log.Warn("reconcile: cannot resolve the usage facts of this protocol, keeping the estimate's metrics",
-			"entry", e.id, "protocol", p.UpstreamProtocol)
-		return nil
-	}
-	// A poll often reports only changed facts. Keep request-time facts (such
-	// as video input) when upstream does not echo them in its final response.
-	out := make(map[string]any, len(p.Metrics)+len(facts))
-	for key, value := range p.Metrics {
-		out[key] = value
-	}
-	for key, raw := range facts {
-		f, ok := rules.Facts[key]
-		if !ok {
-			s.rec.log.Warn("reconcile: plugin reported an undeclared usage fact, dropped",
-				"entry", e.id, "plugin", e.pluginKey, "fact", key)
-			continue
-		}
-		v, ok := usagerules.Fact(f, raw)
-		if !ok {
-			s.rec.log.Warn("reconcile: plugin reported a usage fact that does not fit its declared type, dropped",
-				"entry", e.id, "plugin", e.pluginKey, "fact", key, "type", f.Type)
-			continue
-		}
-		out[key] = v
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// usageRulesFor resolves the usage rules of the row's upstream protocol, the
-// same way the gateway and the console account test do (usagerules.For): the
-// account type's per-protocol override, else the endpoint, else the platform.
-func (s *Service) usageRulesFor(p *pending) (manifest.UsageRules, bool) {
-	gen := s.rec.Registry.Current()
-	if gen == nil || p.UpstreamProtocol == "" {
-		return manifest.UsageRules{}, false
-	}
-	pb, ok := gen.PlatformForProtocol(p.UpstreamProtocol)
-	if !ok {
-		return manifest.UsageRules{}, false
-	}
-	var ap manifest.AccountPlatform
-	if bt, ok := gen.AccountType(p.PluginKey, p.AccountType); ok {
-		ap, _ = bt.Supports(pb.Platform.ID)
-	}
-	var ep *manifest.Endpoint
-	for i := range pb.Platform.Endpoints {
-		if pb.Platform.Endpoints[i].Protocol == p.UpstreamProtocol {
-			ep = &pb.Platform.Endpoints[i]
-			break
-		}
-	}
-	return usagerules.For(ap, ep, &pb.Platform, p.UpstreamProtocol), true
 }
 
 // claimedEntry returns the columns of a settleEntry from a claim.

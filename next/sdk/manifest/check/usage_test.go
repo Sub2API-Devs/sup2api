@@ -303,7 +303,7 @@ func TestAccountTypeUsageOverride(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video", Usage: map[string]manifest.UsageRules{"video.gen": {}}}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough, Usage: map[string]manifest.UsageRules{"video.gen": {}}}},
 	}}
 	files := map[string][]byte{}
 	if err := Validate(m, files, ValidateOptions{Tooling: true}); err != nil {
@@ -341,6 +341,85 @@ func TestValidUsagePath(t *testing.T) {
 	}
 }
 
+// The one query a usage path may use: sum a field over the elements of an
+// array whose key equals a literal (manifest.UsageFilterSum). Anything else
+// of gjson's query language stays out, and so does the form itself wherever
+// the host hands the path to gjson unchanged.
+func TestValidUsagePathFilterSum(t *testing.T) {
+	good := []string{
+		`usageMetadata.candidatesTokensDetails.#(modality=="IMAGE")#.tokenCount`,
+		`usageMetadata.promptTokensDetails.#(modality=="IMAGE")#.tokenCount`,
+		`a.#(k=="")#.n`, `a.0.b.#(type=="image_url")#.usage.tokens`, `a.#(k=="x-1.2: y")#.n`,
+	}
+	for _, p := range good {
+		if !ValidUsagePath(p) {
+			t.Errorf("ValidUsagePath(%q) = false, want true", p)
+		}
+	}
+	bad := []string{
+		`a.#(k=="IMAGE").n`,           // first match only: not a sum
+		`a.#(k=="IMAGE")#`,            // no field to sum
+		`a.#(k!="IMAGE")#.n`,          // only equality
+		`a.#(k%"IM*")#.n`,             // no pattern match
+		`a.#(k==1)#.n`,                // the literal is a quoted string
+		`a.#(k=="I\"M")#.n`,           // nothing that needs escaping
+		`a.#(k=="A+B")#.n`,            // "+" belongs to sums
+		`a.#(k.x=="I")#.n`,            // the key is one field
+		`a.#(k=="I")#.n.#(j=="J")#.m`, // one query
+		`a.#.b.#(k=="I")#.n`,          // the array is a plain path
+		`a.#(k=="I")#.n|@this`, `a.#(k=="I")#.@this`, `#(k=="I")#.n`, `a.#(k=="I")#.n.#`, `a.#.#(k=="I")#.n`,
+	}
+	for _, p := range bad {
+		if ValidUsagePath(p) {
+			t.Errorf("ValidUsagePath(%q) = true, want false", p)
+		}
+	}
+	fs := `usageMetadata.candidatesTokensDetails.#(modality=="IMAGE")#.tokenCount`
+	if ValidUsageRequestPath(fs) || validPlainPath(fs) {
+		t.Errorf("%q admitted where gjson reads the path unchanged", fs)
+	}
+	m := minimal()
+	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
+	m.HostPermissions = []manifest.HostPermission{{ID: "gateway.endpoint"}, {ID: "platform.register"}}
+	p := validPlatform()
+	p.Usage.JSON.Map[manifest.UsageImageOutputTokens] = fs
+	p.Usage.JSON.Map[manifest.UsageOutputTokens] = "usage.out+" + fs
+	m.Platforms = []manifest.Platform{p}
+	if err := Validate(m, map[string][]byte{}, ValidateOptions{Tooling: true}); err != nil {
+		t.Fatalf("filter-sum usage paths rejected: %v", codes(err))
+	}
+	p.Usage.JSON.Map[manifest.UsageImageOutputTokens] = `usage.d.#(modality=="IMAGE").tokenCount`
+	if err := Validate(m, map[string][]byte{}, ValidateOptions{Tooling: true}); err == nil || codes(err)["platforms[0].usage.json.map.image_output_tokens"] != "invalid_path" {
+		t.Fatalf("a first-match query accepted: %v", err)
+	}
+
+	// Additional usage rules hand their paths to gjson unchanged, so the
+	// form is no path of theirs: gjson would read it as an array.
+	ap := validPlatform()
+	rule := manifest.AdditionalUsageRule{Name: "advisor", JSONPath: "usage.iterations", TypePath: "type", TypeValue: "advisor_message",
+		ModelPath: "model", Semantics: "exclusive", Map: map[string]string{"input_tokens": "input_tokens", "output_tokens": "output_tokens"}}
+	ap.Usage.Additional = []manifest.AdditionalUsageRule{rule}
+	if got := platformCodes(ap); len(got) > 0 {
+		t.Fatalf("plain additional usage rule rejected: %v", got)
+	}
+	for field, mutate := range map[string]func(*manifest.AdditionalUsageRule){
+		"jsonPath":  func(r *manifest.AdditionalUsageRule) { r.JSONPath = fs },
+		"ssePath":   func(r *manifest.AdditionalUsageRule) { r.SSEPath = fs },
+		"typePath":  func(r *manifest.AdditionalUsageRule) { r.TypePath = fs },
+		"modelPath": func(r *manifest.AdditionalUsageRule) { r.ModelPath = fs },
+		"map.output_tokens": func(r *manifest.AdditionalUsageRule) {
+			r.Map = map[string]string{"input_tokens": "input_tokens", "output_tokens": fs}
+		},
+	} {
+		r := rule
+		mutate(&r)
+		ap.Usage.Additional = []manifest.AdditionalUsageRule{r}
+		if got := platformCodes(ap)["usage.additional[0]."+field]; got != "invalid_path" {
+			t.Errorf("filter-sum %s of an additional usage rule: code %q, want invalid_path (%v)", field, got, platformCodes(ap))
+		}
+	}
+}
+
 // Default models and mapping of an account type (CONTRACTS §41) follow the
 // rules of the account fields they prefill.
 func TestAccountTypeDefaultModels(t *testing.T) {
@@ -354,7 +433,7 @@ func TestAccountTypeDefaultModels(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:                keyForm(m),
 		UpstreamFields:      []string{},
-		Platforms:           []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:           []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		DefaultModels:       []string{"video-2", "video-2-260101"},
 		DefaultModelMapping: map[string]string{"video-2": "video-2-260101"},
 	}}
@@ -414,7 +493,7 @@ func TestAccountTypeDefaultLimits(t *testing.T) {
 		ID: "apikey", Label: manifest.LocalizedText{"en": "Key"},
 		Form:           keyForm(m),
 		UpstreamFields: []string{},
-		Platforms:      []manifest.AccountPlatform{{Platform: "video"}},
+		Platforms:      []manifest.AccountPlatform{{Platform: "video", Answer: manifest.AnswerPassthrough}},
 		DefaultLimits: &manifest.AccountDefaultLimits{Priority: &prio, Weight: &weight, RPMLimit: &rpm, SPMLimit: &spm,
 			ModelLimits: []manifest.DefaultModelLimit{{Models: []string{"video-2", "video-3"}, MaxConcurrency: 2, SPMLimit: 1}}},
 	}}

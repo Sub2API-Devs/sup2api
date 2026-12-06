@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -234,8 +236,9 @@ func TestCachedMedia(t *testing.T) {
 	}
 }
 
-// A conversion to Gemini inlines downloaded media and cannot convert media
-// Gemini does not take (CONVERT-MATRIX §9.2).
+// A conversion to Gemini inlines downloaded media; media that does not
+// download or that Gemini does not take is left out (a loss), the request
+// still converts (CONVERT-MATRIX §9.2, D6).
 func TestMediaConversionToGemini(t *testing.T) {
 	srv := mediaServer(t)
 	conv, ok := convert.Default().Resolve("openai.chat", "gemini.generate")
@@ -244,39 +247,81 @@ func TestMediaConversionToGemini(t *testing.T) {
 	}
 	g := &Gateway{allowPrivate: true, lookupIP: netguard.DefaultLookup}
 	fetch := cachedMedia(g.mediaDownloader(1 << 20).download)
-	req := func(path string) []byte {
+	req := func(url string) []byte {
 		return []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
-			`{"type":"image_url","image_url":{"url":"` + srv.URL + path + `"}}]}]}`)
-	}
-	_, out, err := conv.Prepare(req("/png"), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if err != nil || !strings.Contains(string(out), `"inlineData":{"data":"`+base64.StdEncoding.EncodeToString(pngBytes)+`","mimeType":"image/png"}`) {
-		t.Fatalf("inline: %s %v", out, err)
-	}
-	var re *convert.RequestError
-	for path, want := range map[string]string{"/blob.heic": "", "/missing": "status 404"} {
-		_, _, err := conv.Prepare(req(path), convert.Options{Ctx: context.Background(), Fetch: fetch})
-		if want == "" {
-			if err != nil {
-				t.Errorf("%s: %v", path, err)
-			}
-			continue
-		}
-		if !errors.As(err, &re) || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", path, err)
-		}
+			`{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`)
 	}
 	// A type Gemini does not take: the content sniffs as plain HTML.
 	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html><body>hi</body></html>"))
 	}))
 	defer html.Close()
-	_, _, err = conv.Prepare([]byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[`+
-		`{"type":"image_url","image_url":{"url":"`+html.URL+`/page"}}]}]}`), convert.Options{Ctx: context.Background(), Fetch: fetch})
-	if !errors.As(err, &re) || !strings.Contains(err.Error(), `"text/html" is not supported`) {
-		t.Fatalf("unsupported type: %v", err)
+	inline := `"inlineData":{"data":"` + base64.StdEncoding.EncodeToString(pngBytes) + `","mimeType":"image/png"}`
+	for url, want := range map[string]string{
+		srv.URL + "/png":       inline,
+		srv.URL + "/blob.heic": `"mimeType":"image/heic"`,
+		srv.URL + "/missing":   `"text":"[unsupported media omitted]"`,
+		html.URL + "/page.png": `"text":"[unsupported media omitted]"`,
+	} {
+		_, out, err := conv.Prepare(req(url), convert.Options{Ctx: context.Background(), Fetch: fetch})
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Errorf("%s: %s %v", url, out, err)
+		}
 	}
 	if (&call{}).convertOptions(context.Background()).Fetch == nil {
 		t.Fatal("the gateway gives conversions no fetcher")
+	}
+}
+
+// A failed download is logged with its reason (SSRF refusal, size limit,
+// status) and the URL without its query or user info; the converted request
+// carries only the placeholder, not the reason.
+func TestMediaDownloadFailureLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	srv := mediaServer(t)
+	conv, ok := convert.Default().Resolve("openai.chat", "gemini.generate")
+	if !ok {
+		t.Fatal("no chat -> gemini converter")
+	}
+	small := testDownloader(true)
+	small.maxBytes = 16
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	for _, c := range []struct {
+		d                      mediaDownloader
+		base, user, path, want string
+	}{
+		{testDownloader(false), "", "", "/png", netguard.ErrPrivate.Error()},
+		{small, "", "", "/png", "larger than"},
+		{testDownloader(true), "", "", "/missing", "status 404"},
+		{testDownloader(true), "", "user:pw@", "/png", "credentials in url"},
+		{testDownloader(true), refused, "", "/png", "connection refused"},
+	} {
+		buf.Reset()
+		if c.base == "" {
+			c.base = srv.URL
+		}
+		url := strings.Replace(c.base, "://", "://"+c.user, 1) + c.path + "?sig=secret"
+		body := `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[` +
+			`{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`
+		_, out, err := conv.Prepare([]byte(body), convert.Options{Ctx: context.Background(),
+			Fetch: cachedMedia(logMediaFailure(c.d.download))})
+		logged := buf.String()
+		if err != nil || strings.Contains(string(out), c.want) || !strings.Contains(string(out), "[unsupported media omitted]") {
+			t.Errorf("%s: converted %s %v", c.path, out, err)
+		}
+		if !strings.Contains(logged, "media download failed") || !strings.Contains(logged, c.want) ||
+			!strings.Contains(logged, c.base[len("http://"):]+c.path) || strings.Contains(logged, "secret") ||
+			strings.Contains(logged, "pw@") {
+			t.Errorf("%s: log %q, want reason %q", c.path, logged, c.want)
+		}
 	}
 }
 

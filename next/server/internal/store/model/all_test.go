@@ -54,6 +54,7 @@ func All() []any {
 		&PriceSyncSource{},
 		&PromoCodeUsage{},
 		&PromoCode{},
+		&ProtocolConverterChoice{},
 		&Proxy{},
 		&PublisherKey{},
 		&Publisher{},

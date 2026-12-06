@@ -14,6 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
@@ -35,6 +36,10 @@ type ConsentRequest struct {
 	// still goes to review (D2). Keys absent keep the manifest defaults;
 	// inheritFrom applies either way.
 	NewPermissionRoles map[string]map[string]manifest.RoleDefault `json:"new_permission_roles,omitempty"`
+	// converter_choices and confirm_builtin: the answers for the
+	// converters the version declares, kept on the version until it runs
+	// (design #25 §H.4).
+	converters.Choices
 }
 
 // GrantInput approves one host permission, optionally with a narrower scope.
@@ -52,6 +57,9 @@ type ConsentResult struct {
 	Grants    []Grant `json:"grants"`
 	// Withheld are the role grants this consent left for review (D2).
 	Withheld []RoleGrant `json:"withheld"`
+	// Warnings are the converters of the version the consent's answers
+	// leave out of effect; never null.
+	Warnings []converters.Warning `json:"warnings"`
 }
 
 type decision struct {
@@ -244,6 +252,9 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil); err != nil {
 		return nil, err
 	}
+	if err := s.checkAnswerRisks(ctx, tx, actorID, version, c); err != nil {
+		return nil, err
+	}
 	// What an earlier consent of a version never activated staged is
 	// superseded: its keys are new to this one, which plans their grants
 	// (tx holds the plugin row, so no other consent changes the catalog
@@ -275,6 +286,10 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 		return nil, err
 	}
 	if err := versionRow(store.G(ctx, tx), key, version).Update("consent_status", ConsentApproved).Error; err != nil {
+		return nil, err
+	}
+	warnings, err := s.keepConverterChoices(ctx, tx, m, req.Choices, actorID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -317,7 +332,7 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	if err != nil {
 		return nil, err
 	}
-	res := &ConsentResult{PluginKey: key, Version: version, Status: status, Upgrade: c.upgrade, Grants: SortedGrants(granted), Withheld: st.pending}
+	res := &ConsentResult{PluginKey: key, Version: version, Status: status, Upgrade: c.upgrade, Grants: SortedGrants(granted), Withheld: st.pending, Warnings: warnings}
 	summary := make([]map[string]any, 0, len(decisions))
 	for _, d := range decisions {
 		summary = append(summary, map[string]any{"permission": d.permission, "status": d.status, "scope": d.scope, "carried": d.carried})
@@ -326,6 +341,9 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	// activation reads back (consentDecisions).
 	detail := map[string]any{"version": version, "upgrade": c.upgrade, "decisions": summary, "new_permission_roles": req.NewPermissionRoles,
 		"role_grants": st.plan}
+	if len(req.ConverterChoices) > 0 {
+		detail["converter_choices"], detail["confirm_builtin"] = req.ConverterChoices, req.ConfirmBuiltin
+	}
 	if mode != modeOperator {
 		// A consent nobody gave: what it made and withheld is audited apart,
 		// where the review queue reads them too.

@@ -87,20 +87,24 @@ plugins() {
   CGO_ENABLED=0 go build -o "$checks/sub2api-plugin" ./tools/sub2api-plugin
   [ -f "$checks/keys/managed-test.key" ] || "$checks/sub2api-plugin" keygen --key-id managed-test --out "$checks/keys" > "$out/plugin-keygen.log"
   mkdir -p "$checks/upload" "$checks/market"
+  # Every package carries both store platforms, named <key>-<version>.s2plugin
+  # (pack --all-platforms, as build-demo.sh): build defaults to the local
+  # platform only.
+  platforms=$("$checks/sub2api-plugin" platforms | tr '\n' ',' | sed 's/,$//')
   # anthropic, openai and dynweight are bundled, guard is uploaded, relay comes
   # from a market.
   for spec in anthropic:builtin openai:builtin dynweight:builtin guard:upload relay:market; do
     p=${spec%%:*}; dest="$checks/${spec#*:}"
-    "$checks/sub2api-plugin" build --dir "plugins/$p" --out "$checks/$p-runtime" > "$out/plugin-build-$p.log"
-    pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --out-dir "$dest")
+    "$checks/sub2api-plugin" build --dir "plugins/$p" --out "$checks/$p-runtime" --platforms "$platforms" > "$out/plugin-build-$p.log"
+    pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest")
     "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-$p.log"
   done
-  # R2 alone bundles a newer dynweight (the 0.7.1-test overlay, which adds a
+  # R2 alone bundles a newer dynweight (the 0.9.1-test overlay, which adds a
   # migration), so updating the core must update it.
   mkdir -p "$checks/builtin-next"
-  "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" >> "$out/plugin-build-dynweight.log"
+  "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" --platforms "$platforms" >> "$out/plugin-build-dynweight.log"
   # The overlay's migration has no model on purpose: no db check for it.
-  pkg=$("$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --out-dir "$checks/builtin-next")
+  pkg=$("$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --all-platforms --out-dir "$checks/builtin-next")
   "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-dynweight.log"
   # The market's unsigned index v2, from a registry of its packages.
   rm -rf "$checks/registry"
@@ -112,9 +116,9 @@ plugins() {
 realcore() {
   set -e
   checks=/src/checks
-  # Both versions must satisfy the bundled plugins' hostCompat (>=0.1.304
-  # <0.2.0, dynweight >=0.1.311), or the cores refuse them.
-  CGO_ENABLED=0 go build -ldflags '-X main.Version=0.1.900' -o "$checks/core-r1" ./server/cmd/sub2api
+  # Both versions must satisfy the bundled plugins' hostCompat (>=0.3.0
+  # <0.4.0), or the cores refuse them.
+  CGO_ENABLED=0 go build -ldflags '-X main.Version=0.3.900' -o "$checks/core-r1" ./server/cmd/sub2api
   # R2 is built from a separate copy with one test-only SQL migration. It is
   # never added to the application's migration inventory.
   target="$checks/target-next"
@@ -126,7 +130,7 @@ CREATE TABLE managed_upgrade_probe (id integer PRIMARY KEY, migrated_at timestam
 SELECT pg_sleep(4);
 INSERT INTO managed_upgrade_probe(id) VALUES (1);
 SQL
-  (cd "$target" && CGO_ENABLED=0 go build -ldflags '-X main.Version=0.1.901' -o "$checks/core-r2" ./server/cmd/sub2api)
+  (cd "$target" && CGO_ENABLED=0 go build -ldflags '-X main.Version=0.3.901' -o "$checks/core-r2" ./server/cmd/sub2api)
   "$checks/core-r1" schema-contract > "$out/schema-r1.txt"
   "$checks/core-r2" schema-contract > "$out/schema-r2.txt"
   sha256sum "$checks/core-r1" "$checks/core-r2" "$checks"/builtin/*.s2plugin "$checks"/upload/*.s2plugin "$checks"/market/*.s2plugin > "$out/artifact-digests.txt"

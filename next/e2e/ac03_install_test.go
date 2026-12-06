@@ -7,7 +7,8 @@ import (
 
 // AC 3: anthropic is a built-in plugin: the core installs and enables it at
 // startup (signed as official, every host permission granted), it is active
-// on both nodes, it cannot be uninstalled, its only console UI is the native
+// on both nodes (a core image of one platform with built-in packages of both,
+// node-2 reporting another platform in a mixed stack: thread #9), it cannot be uninstalled, its only console UI is the native
 // API key form, it keeps no database and each node serves requests through
 // its account type. The market still lists it.
 func TestAC03_InstallAnthropicFromMarket(t *testing.T) {
@@ -23,6 +24,22 @@ func TestAC03_InstallAnthropicFromMarket(t *testing.T) {
 	}
 	if p.Get("publisher").String() != "sub2api" || len(p.Get("versions").Array()) == 0 {
 		t.Fatalf("market entry: %s", p.Raw)
+	}
+	// Its versions are packages of both platforms (the index lists them under
+	// both artifacts keys): supported on every node, whatever platform each
+	// reports (node-2 reports another one in a mixed stack, CONTRACTS §146).
+	if !p.Get("supported").Bool() || p.Get("unsupported_reasons").Exists() {
+		t.Fatalf("market entry not supported here: %s", p.Raw)
+	}
+	for _, v := range p.Get("versions").Array() {
+		if !v.Get("supported").Bool() {
+			t.Fatalf("market version %s not supported here: %s", v.Get("version"), v.Raw)
+		}
+	}
+	for id, plat := range e.NodePlatforms(admin) {
+		if plat == "" {
+			t.Fatalf("node %s reports no platform", id)
+		}
 	}
 
 	// Installed and enabled by the core, without any operator action.

@@ -11,21 +11,32 @@ import (
 // CodeOutdatedContract marks what only a package built for an older plugin
 // contract declares: runtime "none", the capabilities platform.execute.v1
 // and platform.poll.v1, the manifest fields the contract before the single
-// Execute path read (retiredContractFields) and the account host permissions
+// Execute path read and the adapted endpoints protocol 3 removed
+// (retiredContractFields), and the account host permissions
 // (retiredAccountPermissions). The host answers such a package with
 // protocol.OutdatedContractMessage instead of the field errors.
 const CodeOutdatedContract = "outdated_contract"
 
-// outdatedContract reports whether err is a manifest validation error that
-// includes a CodeOutdatedContract problem.
-func outdatedContract(err error) bool {
-	fields, _ := Fields(err)
-	for _, f := range fields {
+// OutdatedFields decides what OutdatedPackage does and also returns the
+// problems it decided on, the CodeOutdatedContract ones of the manifest:
+// the packaging CLI lists them below the message, so an author who only
+// forgot a field of the current contract (an account platform's answer)
+// reads which. msg is "" and fields nil for a manifest of the current
+// contract.
+func OutdatedFields(m *manifest.Manifest, manifestJSON []byte, hostVersion string) (msg string, fields []FieldError) {
+	if m == nil {
+		return "", nil
+	}
+	problems, _ := Check(m, map[string][]byte{"manifest.json": manifestJSON}, ValidateOptions{Tooling: true})
+	for _, f := range problems {
 		if f.Code == CodeOutdatedContract {
-			return true
+			fields = append(fields, f)
 		}
 	}
-	return false
+	if len(fields) == 0 {
+		return "", nil
+	}
+	return protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, hostVersion), fields
 }
 
 // OutdatedPackage decides whether the package of manifest m (manifestJSON
@@ -36,10 +47,8 @@ func outdatedContract(err error) bool {
 // load and the CLI wrap it in their own error; nothing but the manifest is
 // read (a binary of an older protocol shows at its handshake).
 func OutdatedPackage(m *manifest.Manifest, manifestJSON []byte, hostVersion string) (string, bool) {
-	if m == nil || !outdatedContract(Validate(m, map[string][]byte{"manifest.json": manifestJSON}, ValidateOptions{Tooling: true})) {
-		return "", false
-	}
-	return protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, hostVersion), true
+	msg, fields := OutdatedFields(m, manifestJSON, hostVersion)
+	return msg, len(fields) > 0
 }
 
 // What the single Execute path removed from the manifest.
@@ -57,10 +66,12 @@ var retiredAccountPermissions = map[string]bool{
 	"accounts.read":        true,
 }
 
-// retiredContractFields rejects the manifest fields the single Execute path
-// removed, which would otherwise decode to nothing: the declared upstream of
-// an account type, the request fields of the build-and-patch calls and the
-// per-endpoint body limit (the gateway has one request body limit).
+// retiredContractFields rejects the manifest fields a newer contract
+// removed, which would otherwise decode to nothing. The single Execute path
+// removed the declared upstream of an account type, the request fields of
+// the build-and-patch calls and the per-endpoint body limit (the gateway has
+// one request body limit); protocol 3 removed the adapted endpoints of an
+// account type's platform.
 func (v *validator) retiredContractFields() {
 	var root rawObject
 	if json.Unmarshal(v.files["manifest.json"], &root) != nil {
@@ -72,6 +83,7 @@ func (v *validator) retiredContractFields() {
 		}
 	}
 	const wholeBody = "PlatformService.Execute receives the whole request body"
+	const adaptedGone = "the administrator opens the protocols an account serves through a conversion; suggest them in suggestedProtocols"
 	for i, p := range children(root, "platforms") {
 		f := fmt.Sprintf("platforms[%d]", i)
 		retired(p, f, "requestFields", wholeBody)
@@ -83,7 +95,10 @@ func (v *validator) retiredContractFields() {
 		f := fmt.Sprintf("accountTypes[%d]", i)
 		retired(at, f, "upstream", "the plugin builds its upstream requests in PlatformService.Execute")
 		for j, ap := range children(at, "platforms") {
-			retired(ap, fmt.Sprintf("%s.platforms[%d]", f, j), "requestFields", wholeBody)
+			pf := fmt.Sprintf("%s.platforms[%d]", f, j)
+			retired(ap, pf, "requestFields", wholeBody)
+			retired(ap, pf, "adapted", adaptedGone)
+			retired(ap, pf, "adaptOptions", adaptedGone)
 		}
 	}
 }

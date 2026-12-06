@@ -1,0 +1,1 @@
+{"model":"m","response_format":{"type":"text"},"messages":[{"role":"system","content":"Reply in JSON."},{"role":"developer","content":[{"type":"text","text":"be brief"}]},{"role":"user","content":"hi"}]}

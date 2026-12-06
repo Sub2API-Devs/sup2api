@@ -4,7 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { SAlert, SBadge, SButton, SCard, SHint, SIcon, SLink, SPageHeader, SSpinner, toast } from '@sub2api/ui'
 import type { ConsentRequest } from '@/api/pluginConsent'
-import type { DatabaseAccess, HostPermissionReview, PluginRoleGrant, ReviewDiffItem, ReviewUserPermission } from '@/api/types'
+import type { ConverterWarning, DatabaseAccess, HostPermissionReview, PluginRoleGrant, ReviewDiffItem, ReviewRisk, ReviewUserPermission } from '@/api/types'
 import { lt } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useConsentTarget } from './consent/useConsentTarget'
@@ -25,6 +25,9 @@ import DatabaseMigrations from './consent/DatabaseMigrations.vue'
 import SourceCheck from './consent/SourceCheck.vue'
 import NewRiskAck from './consent/NewRiskAck.vue'
 import EgressDomains from './consent/EgressDomains.vue'
+import ConverterChoices from './consent/ConverterChoices.vue'
+import AnswerRisks from './consent/AnswerRisks.vue'
+import { useConverterChoices } from './consent/converterChoices'
 import { useMarketOrigin } from './consent/useMarketOrigin'
 import PluginIdText from './parts/PluginIdText.vue'
 import DatabaseAccessList from './parts/DatabaseAccessList.vue'
@@ -120,12 +123,28 @@ function toggle(row: HPRow, v: boolean) {
 const newRisk = computed(() => rows.value.filter((r) => r.diffTag !== null && (r.risk === 'high' || r.risk === 'critical')))
 const acknowledged = ref(false)
 const needsAck = computed(() => newRisk.value.length > 0 && !acknowledged.value)
+
+/** The converters the version declares and the answers for them. */
+const converters = useConverterChoices(review)
+/** What the version does to answers: it writes them itself, or converts them. */
+const ANSWER_RISKS = ['answer_plugin', 'converter']
+const answerRisks = computed(() => asArray<ReviewRisk>(review.value?.risks).filter((r) => ANSWER_RISKS.includes(r.code)))
+/** Approving waits for an acknowledgement of its own while a high one is new to this version; the host permissions' does not stand in for it. */
+const newAnswerRisk = computed(() => answerRisks.value.some((r) => r.new && r.level === 'high'))
+const answerAcknowledged = ref(false)
+const needsAnswerAck = computed(() => newAnswerRisk.value && !answerAcknowledged.value)
+/** Approving a new high answer risk takes plugin:grant:high (the server refuses with answer_risk_forbidden); a version approved before takes no consent. */
+const lacksAnswerGrant = computed(() => newAnswerRisk.value && review.value?.consent_status !== 'approved' && !auth.hasDynamic(P.PluginGrantHigh))
+/** The answers of a version approved before travel with its rollout alone, which takes plugin:manage. */
+const choicesUnsaved = computed(() => review.value?.consent_status === 'approved' && !auth.has('plugin:manage'))
+/** The converter card says what a duplicate comes to; a warning of another kind is shown as the core words it. */
+const otherWarnings = computed(() => asArray<ConverterWarning>(review.value?.warnings).filter((w) => w.code !== 'converter_duplicate'))
 const missingRequired = computed(() => rows.value.filter((r) => !r.optional && !checked[r.id]))
 const blockedByPermission = computed(() => rows.value.filter((r) => !r.optional && !r.allowed))
 // A market install is vouched for by its index, not its signature (CONTRACTS §136).
 const signatureOk = computed(() => ['valid', 'indexed'].includes(review.value?.signature_status ?? ''))
 // Grants to roles the caller may not name go to a super admin's review instead of blocking (D2).
-const canSubmit = computed(() => !!review.value && review.value.host_compat_ok !== false && blockedByPermission.value.length === 0 && !needsAck.value)
+const canSubmit = computed(() => !!review.value && review.value.host_compat_ok !== false && blockedByPermission.value.length === 0 && !needsAck.value && !lacksAnswerGrant.value && !needsAnswerAck.value)
 const { colon, hpLabel } = useConsentLabels()
 
 function sigLabel(s: string | undefined): string {
@@ -146,19 +165,22 @@ function consentRequest(): ConsentRequest {
   return { grants, denied, new_permission_roles: consent.payload() }
 }
 
-function submit() {
+async function submit() {
   if (!review.value || !canSubmit.value) return
   if (missingRequired.value.length && review.value.consent_status !== 'approved') {
     showMissing.value = true
     toast(t('plugins.consent.missingRequired', { list: missingRequired.value.map((x) => hpLabel(x.id)).join(', ') }), 'error')
     return
   }
-  return approve(consentRequest())
+  // Backing out of the second confirmation stays on the page, the choices as they were.
+  const choices = await converters.confirmed()
+  if (choices) return approve({ ...consentRequest(), ...choices })
 }
 
 // A review loaded again (409 package_changed) starts from its own ticks.
 watch(review, (r) => {
   acknowledged.value = false
+  answerAcknowledged.value = false
   if (r) initChecks()
 })
 onMounted(() => Promise.all([load(), origin.load()]))
@@ -251,6 +273,16 @@ onMounted(() => Promise.all([load(), origin.load()]))
 
       <!-- what the plugin provides -->
       <ProvidesSummary :review="review" />
+      <ConverterChoices
+        :converters="converters.converters.value"
+        :plugin-key="review.plugin_key"
+        :choices="converters.choices"
+        :warnings="review.warnings"
+        :unsaved="choicesUnsaved"
+        @choose="(key, choice) => (converters.choices[key] = choice)"
+      />
+      <AnswerRisks v-model="answerAcknowledged" :review="review" :risks="answerRisks" :ask-ack="newAnswerRisk && !lacksAnswerGrant" :lacks-permission="lacksAnswerGrant ? P.PluginGrantHigh : ''" />
+      <SAlert v-for="w in otherWarnings" :key="`${w.code} ${w.protocol} ${w.side}`" tone="warning" class="mt-4" data-testid="consent-warning">{{ w.message }}</SAlert>
 
       <!-- the roles the permissions the consent creates go to -->
       <SCard
@@ -286,6 +318,10 @@ onMounted(() => Promise.all([load(), origin.load()]))
           {{ t('plugins.consent.blockedByPermission', { list: blockedByPermission.map((x) => hpLabel(x.id)).join(', ') }) }}
         </p>
         <p v-else-if="needsAck" class="text-danger-600 dark:text-danger-400" data-testid="consent-ack-required">{{ t('pluginInstall.ackRequired') }}</p>
+        <p v-else-if="lacksAnswerGrant" class="text-warning-700 dark:text-warning-300" data-testid="consent-answer-forbidden">
+          {{ t('pluginInstall.answer.forbidden', { perm: P.PluginGrantHigh }) }}
+        </p>
+        <p v-else-if="needsAnswerAck" class="text-danger-600 dark:text-danger-400" data-testid="consent-answer-ack-required">{{ t('pluginInstall.answer.ackRequired') }}</p>
         <p v-else-if="missingRequired.length" class="text-fg-muted">
           {{ t('plugins.consent.stillRequired', { n: missingRequired.length }) }}
         </p>

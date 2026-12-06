@@ -67,6 +67,10 @@ type UsageRecord struct {
 	// Conversion is usage_logs.conversion (§88); nil for a native request
 	// no account type refused.
 	Conversion *ConversionTrace
+	// Answer is set when the account type's plugin wrote the answer the
+	// request was served with (AnomalyAnswer); nil for an answer the
+	// upstream sent, the ordinary case.
+	Answer *AnswerTrace
 	// FailurePolicy contains bounded core-only decisions, persisted in anomalies.
 	FailurePolicy string
 	// Availability is the model availability precheck's account of this
@@ -293,7 +297,37 @@ const (
 	// that took more than one attempt was sent to, in order, and how each
 	// attempt ended. A trace like the three above: summaries do not count it.
 	AnomalyAttempts = "attempts"
+	// AnomalyAnswer: the JSON of an AnswerTrace - the answer was written by
+	// the account type's plugin, and what the core read of the upstream's
+	// answer it was written from. A trace like the four above: summaries do
+	// not count it.
+	AnomalyAnswer = "answer"
 )
+
+// Who produced the answer of a request, as the usage API names it.
+const (
+	AnswerSourcePassthrough = "passthrough"
+	AnswerSourcePlugin      = "plugin"
+)
+
+// AnswerTrace is anomalies.answer: the answer of the request was written by
+// the account type's plugin (manifest answer "plugin", CONTRACTS §151), so
+// the usage billed was read from the plugin's bytes. The core does not read
+// the upstream's own answer; it keeps its size and digest next to the size
+// of the plugin's, which is what a dispute over the plugin's rendering
+// starts from. The bytes themselves are not kept.
+type AnswerTrace struct {
+	Source string `json:"source"` // AnswerSourcePlugin
+	// UpstreamStatus is the status of the upstream's answer, 0 when the
+	// exchange failed before one.
+	UpstreamStatus int `json:"upstream_status"`
+	// UpstreamBytes and UpstreamSHA256 (hex) are the body of the upstream's
+	// answer as far as the core read it and fed it to the plugin.
+	UpstreamBytes  int64  `json:"upstream_bytes"`
+	UpstreamSHA256 string `json:"upstream_sha256,omitempty"`
+	// AnswerBytes is how much of the plugin's answer the core read.
+	AnswerBytes int64 `json:"answer_bytes"`
+}
 
 // Values of AnomalyReconcile.
 const (
@@ -330,6 +364,7 @@ func (r *UsageRecord) Anomalies() map[string]string {
 	put(AnomalyAvailability, marshaled(r.Availability))
 	put(AnomalyScheduling, marshaled(r.Scheduling))
 	put(AnomalyAttempts, marshaled(r.AttemptTrail))
+	put(AnomalyAnswer, marshaled(r.Answer))
 	if r.ReservationDropped != "" {
 		put(AnomalyReservation, ReservationDropped)
 		put(AnomalyReservationError, r.ReservationDropped)

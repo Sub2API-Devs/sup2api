@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "model": "models/gemini-embedding-001",
+      "content": {
+        "parts": [
+          {
+            "text": "a"
+          }
+        ]
+      },
+      "outputDimensionality": 128
+    },
+    {
+      "model": "models/gemini-embedding-001",
+      "content": {
+        "parts": [
+          {
+            "text": "b"
+          }
+        ]
+      },
+      "outputDimensionality": 128
+    }
+  ]
+}

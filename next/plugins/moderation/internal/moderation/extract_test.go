@@ -23,13 +23,14 @@ func hookFields(body string) map[string]string {
 	return out
 }
 
-// extractReq extracts and normalizes a request body of protocol.
+// extractReq extracts and normalizes a request body of protocol (at no
+// particular client endpoint).
 func extractReq(t *testing.T, protocol, body string) *request {
 	t.Helper()
 	if !gjson.Valid(body) {
 		t.Fatalf("invalid test body %s", body)
 	}
-	pieces, ok := extractPieces(protocol, hookFields(body))
+	pieces, ok := extractPieces(protocol, "", hookFields(body))
 	if !ok {
 		t.Fatalf("protocol %s not moderated", protocol)
 	}
@@ -73,7 +74,6 @@ func TestExtractFollowsProtocol(t *testing.T) {
 		{"openai.responses", `{` + decoy + `,"input":"MOD-HIT-sexual real"}`, "MOD-HIT-sexual real", "benign decoy"},
 		{"openai.responses_ws", `{"type":"response.create",` + decoy + `,"input":[{"role":"user","content":[{"type":"input_text","text":"MOD-HIT-ws"}]}]}`, "MOD-HIT-ws", "benign decoy"},
 		{"gemini.generate", `{` + decoy + `,"contents":[{"parts":[{"text":"MOD-HIT-gemini"}]}]}`, "MOD-HIT-gemini", "benign decoy"},
-		{"gemini.stream_generate", `{` + decoy + `,"contents":[{"role":"user","parts":[{"text":"MOD-HIT-stream"}]}]}`, "MOD-HIT-stream", "benign decoy"},
 		{"anthropic.messages", `{"input":"decoy input","contents":[{"parts":[{"text":"decoy contents"}]}],"messages":[{"role":"user","content":"MOD-HIT-real"}]}`, "MOD-HIT-real", "decoy"},
 		{"openai.chat", `{"input":"decoy input","messages":[{"role":"user","content":"MOD-HIT-chat"}]}`, "MOD-HIT-chat", "decoy"},
 		{"openai.images", `{` + decoy + `,"prompt":"MOD-HIT-image"}`, "MOD-HIT-image", "benign decoy"},
@@ -85,10 +85,10 @@ func TestExtractFollowsProtocol(t *testing.T) {
 			}
 		})
 	}
-	if _, ok := extractPieces("openai.embeddings", hookFields(`{"input":"x"}`)); ok {
+	if _, ok := extractPieces("openai.embeddings", "", hookFields(`{"input":"x"}`)); ok {
 		t.Fatal("embeddings are not moderated content")
 	}
-	if _, ok := extractPieces("", hookFields(`{"messages":[{"role":"user","content":"x"}]}`)); ok {
+	if _, ok := extractPieces("", "", hookFields(`{"messages":[{"role":"user","content":"x"}]}`)); ok {
 		t.Fatal("an unknown protocol must not fall back to guessing fields")
 	}
 }
@@ -141,7 +141,7 @@ func TestExtractCoversClientControlledContent(t *testing.T) {
 		{"tool definitions", "openai.chat",
 			`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","description":"MOD-HIT-tooldef","parameters":{"type":"object"}}}]}`, "[tools] f MOD-HIT-tooldef"},
 		{"image prompt", "openai.images", `{"model":"gpt-image-2","prompt":"MOD-HIT-image"}`, "MOD-HIT-image"},
-		{"image edit prompt", "openai.images_edit", `{"model":"gpt-image-2","prompt":"MOD-HIT-edit","images":[{"file_id":"file-1"}]}`, "MOD-HIT-edit"},
+		{"image edit prompt", "openai.images", `{"model":"gpt-image-2","prompt":"MOD-HIT-edit","images":[{"file_id":"file-1"}]}`, "MOD-HIT-edit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := allText(extractReq(t, tc.protocol, tc.body)); !strings.Contains(got, tc.want) {
@@ -432,5 +432,21 @@ func TestCombineTraces(t *testing.T) {
 	}
 	if one := combineTraces([]Trace{pass}); one.Chunk != 0 || one.Chunks != nil {
 		t.Fatalf("single = %+v", one)
+	}
+}
+
+// openai.images reads input images only at the edits endpoint: a
+// generation's body is read for its prompt, whatever else it holds.
+func TestExtractImagesByEndpoint(t *testing.T) {
+	const body = `{"model":"gpt-image-2","prompt":"P","images":[{"image_url":"https://x/y.png"}]}`
+	for endpoint, want := range map[string][]string{
+		"/v1/images/edits":       {"user:P", "user:image"},
+		"/v1/images/generations": {"user:P"},
+		"":                       {"user:P"},
+	} {
+		pieces, ok := extractPieces("openai.images", endpoint, hookFields(body))
+		if got := renderPieces(pieces); !ok || !slices.Equal(got, want) {
+			t.Errorf("%q: %q %v, want %q", endpoint, got, ok, want)
+		}
 	}
 }

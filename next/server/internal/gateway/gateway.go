@@ -76,7 +76,7 @@ type Deps struct {
 	// nil means convert.Default(). Hand the same registry (or the Gateway,
 	// see Converters/Conversion) to the account module as
 	// core.ProtocolConverters.
-	Converters *convert.Registry
+	Converters convert.Source
 	// Health reports whether this node may serve (self-fencing, CONTRACTS
 	// §14.3); false answers every gateway endpoint with 503 unavailable.
 	// Optional: when nil and Node implements Healthy() bool (as
@@ -94,7 +94,7 @@ type Deps struct {
 type Gateway struct {
 	d Deps
 
-	conv *convert.Registry
+	conv convert.Source
 
 	table atomic.Pointer[routeTable]
 
@@ -110,6 +110,9 @@ type Gateway struct {
 	// master key, so fingerprints differ between installations and cannot be
 	// recomputed from a guessed session value.
 	fingerprintKey []byte
+	// gts1Secret is the deployment secret gts1 bindings derive from (the
+	// master key, gts1.go).
+	gts1Secret []byte
 
 	// Overridable in tests.
 	now        func() time.Time
@@ -147,11 +150,18 @@ var (
 )
 
 // Converters returns the gateway's converter registry.
-func (g *Gateway) Converters() *convert.Registry { return g.conv }
+func (g *Gateway) Converters() *convert.Registry { return g.conv.Registry() }
 
 // Conversion implements core.ProtocolConverters (for the account module).
 func (g *Gateway) Conversion(clientProtocol, upstreamProtocol string) (core.Conversion, bool) {
-	return g.conv.Conversion(clientProtocol, upstreamProtocol)
+	return g.conv.Registry().Conversion(clientProtocol, upstreamProtocol)
+}
+
+// ConverterCallTimeout is the time the administrators give a plugin's
+// converter for one call (converter_call_timeout_ms) as it is set now, 0
+// for no limit: what convert.RemoteConfig.CallTimeout asks.
+func (g *Gateway) ConverterCallTimeout(ctx context.Context) time.Duration {
+	return g.settings.get(ctx).gateway.ConverterCallTimeout()
 }
 
 // New builds the gateway, subscribes to registry and bus notifications and
@@ -177,6 +187,7 @@ func New(d Deps) *Gateway {
 		mac := hmac.New(sha256.New, d.Config.MasterKey)
 		mac.Write([]byte("session-fingerprint"))
 		g.fingerprintKey = mac.Sum(nil)
+		g.gts1Secret = d.Config.MasterKey
 	}
 	g.health = d.Health
 	if g.health == nil {

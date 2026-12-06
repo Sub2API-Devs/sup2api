@@ -1,0 +1,22 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "client-model",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "Write a long story about a lighthouse."
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "sampling": {
+    "maxTokens": "8"
+  },
+  "srcProtocol": "gemini.generate"
+}

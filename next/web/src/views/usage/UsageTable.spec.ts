@@ -10,6 +10,9 @@ import { errorText, type UsageRow } from './usage'
 import { mountPinned } from '@sub2api/ui/testing'
 
 vi.mock('@/composables/platforms', () => ({ usePlatforms: () => ({ load: vi.fn(), label: (id: string) => id }) }))
+// GET /plugins (the names of converter providers) lists none: a plugin shows by its id.
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ has: () => true }) }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<object>()), api: { list: vi.fn(async () => ({ items: [] })) } }))
 enableAutoUnmount(afterEach)
 const row = {
   id: 1,
@@ -95,6 +98,22 @@ describe('usage records layout', () => {
     // a record without a conversion trace keeps the plain badge; a native route shows none
     expect(w.findAll('tbody tr')[2].text()).toContain('已转换')
     expect(w.findAll('tbody tr')[3].text()).not.toContain('转换')
+  })
+  it('names the converters in the grade tooltip and marks an answer the plugin wrote (design #25 §UB.9)', () => {
+    i18n.global.locale.value = 'zh'
+    const conversion = { v: 1, grade: 'good', hops: ['anthropic.messages', 'openai.chat'], inbound: { provider: 'core', version: '' }, outbound: { provider: 'acme-bridge', version: '1.2.0' } }
+    const w = mount(UsageTable, { props: { view: 'all', rows: [
+      { ...row, upstream_protocol: 'openai.chat', conversion, answer_source: 'passthrough' },
+      { ...row, id: 2, answer_source: 'plugin' },
+      // recorded before the fields: neither a converter line nor a badge
+      { ...row, id: 3, upstream_protocol: 'openai.chat', conversion: { v: 1, grade: 'good', hops: ['anthropic.messages', 'openai.chat'] } }
+    ] as UsageRow[] }, global })
+    const core = i18n.global.t('protocols.provider.builtin')
+    const titles = w.findAll('[data-testid="conversion-grade"]').map(g => g.attributes('title'))
+    expect(titles).toEqual([`anthropic.messages → openai.chat\n入站 ${core} · 出站 acme-bridge 1.2.0`, 'anthropic.messages → openai.chat'])
+    const rows = w.findAll('tbody tr')
+    expect(rows.map(r => r.find('[data-testid="usage-answer-plugin"]').exists())).toEqual([false, true, false])
+    expect(rows[1].get('[data-testid="usage-answer-plugin"]').text()).toBe('回答经插件')
   })
   it('shows the upstream account as "#id name" and filters by it on click', async () => {
     const w = mount(UsageTable, { props: { view: 'all', rows: [row, { ...row, id: 2, account_id: null, account_name: '' }] }, global })

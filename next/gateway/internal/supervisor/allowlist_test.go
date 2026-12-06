@@ -21,8 +21,10 @@ var coreProvidedEnv = []string{
 
 // coreIgnoredEnv are names the core reads that a managed core must not get
 // from the shell: the unmanaged store variables (managed cores read
-// DATABASE_URL/REDIS_URL) and variables only `sub2api dev` or tests read.
-var coreIgnoredEnv = []string{"SUB2API_DATABASE_URL", "SUB2API_REDIS_URL"}
+// DATABASE_URL/REDIS_URL) and variables only `sub2api dev` or tests read
+// (SUB2API_TEST_NODE_PLATFORM: the e2e stack's nodes, which run the core
+// without a shell, disguise their platform).
+var coreIgnoredEnv = []string{"SUB2API_DATABASE_URL", "SUB2API_REDIS_URL", "SUB2API_TEST_NODE_PLATFORM"}
 
 var envRead = regexp.MustCompile(`(?:Getenv|LookupEnv|boolEnv|durationEnv|int64Env|intEnv|\benv)\("([A-Z][A-Z0-9_]*)"`)
 

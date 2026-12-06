@@ -1,0 +1,3 @@
+event: response.failed
+data: {"response":{"created_at":1764547200,"error":{"code":"server_error","message":"the upstream is overloaded"},"id":"resp_reply_1","incomplete_details":null,"model":"upstream-model","object":"response","output":[],"status":"failed","usage":null},"sequence_number":0,"type":"response.failed"}
+

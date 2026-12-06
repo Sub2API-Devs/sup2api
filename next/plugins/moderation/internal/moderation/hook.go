@@ -261,7 +261,7 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if protocol == "" {
 		protocol = meta.GetProtocol()
 	}
-	pieces, moderated := extractPieces(protocol, in.GetFields())
+	pieces, moderated := extractPieces(protocol, meta.GetEndpoint(), in.GetFields())
 	if !moderated {
 		return nil, allowEmpty
 	}

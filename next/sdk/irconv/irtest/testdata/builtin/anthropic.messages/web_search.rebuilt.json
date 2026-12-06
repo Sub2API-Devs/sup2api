@@ -1,0 +1,23 @@
+{
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "What is the weather in Paris?",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-5",
+  "stream": true,
+  "tools": [
+    {
+      "max_uses": 1,
+      "name": "web_search",
+      "type": "web_search_20250305"
+    }
+  ]
+}

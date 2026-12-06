@@ -1,0 +1,26 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "hi",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "instructions": "Reply in JSON.\n\nbe brief",
+  "model": "m",
+  "store": false,
+  "text": {
+    "format": {
+      "name": "o",
+      "schema": {
+        "type": "object"
+      },
+      "type": "json_schema"
+    }
+  }
+}

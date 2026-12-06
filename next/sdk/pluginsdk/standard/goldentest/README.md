@@ -7,6 +7,8 @@
 - 实现偏离了样例：改实现；确实合理的个别差异用 `Except` 逐条声明（见下）。
 - 所有者决定改变行为：改这些样例的期望值，逐条写 `note`，并登记在“与录制不同的样例”表里。
 
+协议改名不算改变行为：`gemini.stream_generate` 并入 `gemini.generate`（一个协议多个端点，CONTRACTS §156）时，那 30 条样例的协议改成 `gemini.generate`、加上上游端点 `stream_generate_content`，名字里的 `protocol="gemini.stream_generate"` 换成 `protocol="gemini.generate" endpoint="stream_generate_content"`，期望值不变。
+
 ## 文件
 
 | 路径 | 内容 |
@@ -59,7 +61,7 @@
 ```
 
 - `account` 缺失就是“没有账号”的样例；`type` 为空表示核心没带类型。
-- `meta` 只有样例矩阵变化的三项：上游协议、模型、是否流式。
+- `meta` 只有样例矩阵变化的几项：上游协议、模型、是否流式，以及上游端点 `upstream_endpoint`（只在协议的端点不是默认那个时写：gemini 的 30 条流式端点样例写 `stream_generate_content`）。
 - `body` 是完整请求体的原文（字符串，逐字节）。
 
 `want`：

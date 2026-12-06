@@ -55,6 +55,9 @@ const gatewaySettings = {
   max_request_body_mb: 128,
   claude_max_tokens: { enabled: false, models: { default: 8192 } as Record<string, number> }
 }
+/** The time limits of plugin answers and converter calls: 0 = no limit, else 1000–3600000 ms; a PUT without one keeps it. */
+const gatewayTimeouts: Record<string, number> = { plugin_answer_idle_timeout_ms: 0, converter_call_timeout_ms: 0 }
+const TIMEOUT_RANGE = [1000, 3_600_000]
 const GATEWAY_RANGES: Record<Exclude<keyof typeof gatewaySettings, 'claude_max_tokens'>, [number, number]> = {
   max_attempts: [1, 10],
   platform_call_timeout_ms: [100, 30000],
@@ -103,7 +106,7 @@ function claudeMaxTokensError(models: Record<string, number>) {
   }
   if (claudeMaxTokensOverrideBytes(models) > overrideBytes) return err('too_large', 'the model names are too long in total')
 }
-on('GET', '/settings/gateway', () => gatewaySettings)
+on('GET', '/settings/gateway', () => ({ ...gatewaySettings, ...gatewayTimeouts }))
 on('PUT', '/settings/gateway', (req) => {
   const b = req.body || {}
   if (!claudeMaxTokensBinds(b.claude_max_tokens)) return fail(400, 'invalid_argument', 'invalid request body')
@@ -119,6 +122,13 @@ on('PUT', '/settings/gateway', (req) => {
     enabled: !!b.claude_max_tokens.enabled,
     models: { ...(b.claude_max_tokens.models ?? { default: 8192 }) }
   }
+  const timeouts = Object.keys(gatewayTimeouts).filter((k) => k in b)
+  for (const k of timeouts) {
+    const v = b[k]
+    if (!Number.isInteger(v) || (v !== 0 && (v < TIMEOUT_RANGE[0] || v > TIMEOUT_RANGE[1]))) {
+      fields.push({ field: k, code: 'out_of_range', message: `${k} must be 0 (no limit) or an integer between ${TIMEOUT_RANGE[0]} and ${TIMEOUT_RANGE[1]}` })
+    }
+  }
   const ruleError = rule && claudeMaxTokensError(rule.models)
   if (ruleError) fields.push(ruleError)
   if (fields.length) return fail(400, 'invalid_argument', 'invalid gateway settings', { fields })
@@ -130,7 +140,8 @@ on('PUT', '/settings/gateway', (req) => {
     max_request_body_mb: b.max_request_body_mb
   })
   if (rule) gatewaySettings.claude_max_tokens = rule
-  return gatewaySettings
+  for (const k of timeouts) gatewayTimeouts[k] = b[k]
+  return { ...gatewaySettings, ...gatewayTimeouts }
 })
 
 // Core load balancing (CONTRACTS §89): the row is replaced, absent fields take the defaults; mode is always traffic.

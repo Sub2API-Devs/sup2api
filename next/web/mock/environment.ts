@@ -46,13 +46,21 @@ on('PUT', '/settings/environment', (req) => {
 
 const channels = [{ id: 'email', plugin_key: 'mailer', plugin_name: { en: 'Mailer', zh: '邮件' }, label: { en: 'Email', zh: '邮件' },
   description: { en: "Sent through the SMTP server set in the mailer's settings.", zh: '经邮件插件设置中的 SMTP 服务器发送。' }, recipient: 'email' }]
+/** A converter notification (`kind`), sent to the holders of plugin:manage; any other record has kind ''. */
+const converterNotice = (id: number, kind: string, severity: string, subject: string, body: string, ago: number) => ({
+  id, source: 'core', channel: 'email', recipients: ['ops@example.com'], subject, body, severity, status: 'sent', attempts: 1, last_error: '',
+  next_attempt_at: now(-ago), created_at: now(-ago), sent_at: now(-ago + 5) as string | null, kind
+})
 const records = [
+  converterNotice(5, 'converter_unhealthy', 'warning', 'Converter acme/codec of acme.chat is unhealthy', '24 of 310 calls failed in the last hour.', 900),
+  converterNotice(4, 'converter_reverted', 'warning', 'openai.chat is converted by the core again', 'acme/codec was disabled; its converter of openai.chat was replaced by the owner.', 3600),
+  converterNotice(3, 'converter_inactive', 'info', 'A converter of acme/codec is not in force', 'openai.chat (inbound) is kept with the core. Switch it on the protocols page.', 86400),
   { id: 2, source: 'dynweight', channel: 'email', recipients: ['ops@example.com'], subject: 'Dynamic weight: Account main (#7): weight degraded 100 → 70',
     body: 'Account main (#7): weight degraded 100 → 70\nGroup: #2    Model: claude-sonnet-5', severity: 'warning', status: 'failed',
-    attempts: 3, last_error: 'smtp: 550 mailbox unavailable', next_attempt_at: now(600), created_at: now(-1800), sent_at: null as string | null },
+    attempts: 3, last_error: 'smtp: 550 mailbox unavailable', next_attempt_at: now(600), created_at: now(-1800), sent_at: null as string | null, kind: '' },
   { id: 1, source: 'core:test', channel: 'email', recipients: ['ops@example.com'], subject: 'Sub2API test notification',
     body: 'This is a test notification. The channel works.', severity: 'info', status: 'sent',
-    attempts: 1, last_error: '', next_attempt_at: now(-3600), created_at: now(-3600), sent_at: now(-3590) as string | null }
+    attempts: 1, last_error: '', next_attempt_at: now(-3600), created_at: now(-3600), sent_at: now(-3590) as string | null, kind: '' }
 ]
 
 on('GET', '/notifications/channels', () => channels)
@@ -65,6 +73,6 @@ on('POST', '/notifications/test', (req) => {
   const id = nextId()
   records.unshift({ id, source: 'core:test', channel: b.channel, recipients: b.recipients, subject: 'Sub2API test notification',
     body: 'This is a test notification. The channel works.', severity: 'info', status: 'sent', attempts: 1, last_error: '',
-    next_attempt_at: now(), created_at: now(), sent_at: now() })
+    next_attempt_at: now(), created_at: now(), sent_at: now(), kind: '' })
   return { id }
 })

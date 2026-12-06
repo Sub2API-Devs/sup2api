@@ -1,0 +1,31 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Respond in JSON.",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "hi",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": true,
+  "text": {
+    "format": {
+      "type": "json_object"
+    }
+  }
+}

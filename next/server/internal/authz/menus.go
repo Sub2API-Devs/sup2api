@@ -106,6 +106,8 @@ var coreMenus = []coreMenuSection{
 	// come after it.
 	{"plugins", lt("Plugins", "插件"), []coreMenuItem{
 		{"plugins", lt("Installed plugins", "已安装插件"), "plugin", "/plugins", []string{"GET /plugins"}},
+		// Who converts each protocol (design #25 §H.7).
+		{"protocols", lt("Protocols & conversion", "协议与转换"), "code", "/protocols", []string{"GET /protocols"}},
 		{"market", lt("Plugin market", "插件市场"), "market", "/market", []string{"GET /market/plugins"}},
 		{"publishers", lt("Publishers", "发布者"), "publisher", "/publishers", []string{"GET /publishers"}},
 	}},

@@ -28,6 +28,7 @@ export default {
     segments: 'User groups',
     roles: 'Roles & permissions',
     plugins: 'Installed plugins',
+    protocols: 'Protocols & conversion',
     market: 'Plugin market',
     publishers: 'Publishers',
     nodes: 'Cluster nodes',

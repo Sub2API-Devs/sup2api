@@ -1,0 +1,73 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Weather in Paris?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "arguments": "{\"city\":\"Paris\"}",
+      "call_id": "call_w1",
+      "name": "get_weather",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_w1",
+      "output": "No result is available for this tool call: the turn was interrupted before it finished.",
+      "type": "function_call_output"
+    },
+    {
+      "content": [
+        {
+          "text": "Never mind, just say hello.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "client-model",
+  "store": false,
+  "tools": [
+    {
+      "description": "Current weather",
+      "name": "get_weather",
+      "parameters": {
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "description": "Current time",
+      "name": "get_time",
+      "parameters": {
+        "properties": {
+          "tz": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tz"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

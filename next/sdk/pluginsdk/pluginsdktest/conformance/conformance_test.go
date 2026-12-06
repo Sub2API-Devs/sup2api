@@ -115,10 +115,10 @@ func (f *fake) headerViolations(u *pluginsdk.Upstream, credential string, in *pl
 		u.Header("authorization", credential).Header("x-conformance-extra", "1")
 	case "nonce":
 		u.Header("authorization", credential).DefaultHeader("x-conformance-nonce", strconv.FormatInt(f.nonce.Add(1), 10))
-	case "response stream on a turn":
+	case "no JSON on a turn":
 		u.Header("authorization", credential)
 		if in.GetMeta().GetEndpoint() == wsEndpoint {
-			u.ResponseStream("aws-eventstream-chunk")
+			u.Body([]byte("turn"))
 		}
 	default:
 		u.Header("authorization", credential)
@@ -232,8 +232,8 @@ const fakeManifest = `{
      "request": {"modelPath": "model"}, "response": {"stream": "websocket", "nonStream": "json"}}
   ]}],
   "accountTypes": [
-    {"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance"}]},
-    {"id": "oauth", "platforms": [{"platform": "conformance", "passHeaders": ["x-conformance-beta", "x-conformance-oauth"]}]}
+    {"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance", "answer": "passthrough"}]},
+    {"id": "oauth", "platforms": [{"platform": "conformance", "answer": "passthrough", "passHeaders": ["x-conformance-beta", "x-conformance-oauth"]}]}
   ]
 }`
 
@@ -275,9 +275,13 @@ func fakeCases() []Case {
 // record runs the suite (only the rule named only, when set) and returns
 // the failures of each rule instead of failing.
 func record(t *testing.T, p Plugin, only string) map[string][]string {
+	return recordCases(t, p, fakeCases(), only)
+}
+
+func recordCases(t *testing.T, p Plugin, cases []Case, only string) map[string][]string {
 	out := map[string][]string{}
 	setup := runItem(t, "setup", "", true, func(tb testing.TB) {
-		run(tb, p, fakeCases(), func(name string, fn func(testing.TB)) {
+		run(tb, p, cases, func(name string, fn func(testing.TB)) {
 			if only == "" || name == only {
 				out[name] = runItem(tb, name, "", true, fn).failures
 			}
@@ -317,7 +321,7 @@ func TestEveryRuleCatchesItsViolation(t *testing.T) {
 		{"dials", "08_no_sockets"},
 		{"ignores cancellation", "09_cancellation"},
 		{"copies the body", "10_large_body"},
-		{"response stream on a turn", "11_websocket"},
+		{"no JSON on a turn", "11_websocket"},
 		{"reads nothing as a balance", "12_balance"},
 		{"balance off the host rules", "12_balance"},
 		{"undeclared balance", "12_balance"},
@@ -415,7 +419,7 @@ func TestClientHeadersFromTheManifest(t *testing.T) {
 // same plugin fails.
 func TestNoClientHeaders(t *testing.T) {
 	none := strings.NewReplacer(
-		`{"platform": "conformance"}`, `{"platform": "conformance", "passHeaders": []}`,
+		`{"platform": "conformance", "answer": "passthrough"}`, `{"platform": "conformance", "answer": "passthrough", "passHeaders": []}`,
 		`"passHeaders": ["x-conformance-beta", "x-conformance-oauth"]`, `"passHeaders": []`,
 	).Replace(fakeManifest)
 	if none == fakeManifest {
@@ -478,8 +482,8 @@ func TestOtherPluginsPlatform(t *testing.T) {
 		ID: "ask", Method: "POST", Path: "/v1/ask", Protocol: "foreign.ask", Kind: manifest.EndpointKindProxy,
 		Request: manifest.EndpointRequest{ModelPath: "model"}, Response: manifest.EndpointResp{NonStream: "json"},
 	}}}
-	serving := strings.Replace(fakeManifest, `{"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance"}]}`,
-		`{"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance"}, {"platform": "foreign"}]}`, 1)
+	serving := strings.Replace(fakeManifest, `{"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance", "answer": "passthrough"}]}`,
+		`{"id": "apikey", "balance": {}, "platforms": [{"platform": "conformance", "answer": "passthrough"}, {"platform": "foreign", "answer": "passthrough"}]}`, 1)
 	if serving == fakeManifest {
 		t.Fatal("the replacement did not apply")
 	}

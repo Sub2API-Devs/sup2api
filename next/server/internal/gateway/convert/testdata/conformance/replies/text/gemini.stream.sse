@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ther"}]},"index":0}],"modelVersion":"up-model","responseId":"gemconf1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"e, friend."}]},"index":0,"finishReason":"STOP"}],"modelVersion":"up-model","responseId":"gemconf1","usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"totalTokenCount":150,"cachedContentTokenCount":100}}
+

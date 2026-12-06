@@ -39,7 +39,8 @@
       "id": "stream_generate_content",
       "method": "POST",
       "path": "/v1beta/models/:model:streamGenerateContent",
-      "protocol": "gemini.stream_generate",
+      "protocol": "gemini.generate",
+      "formOf": "generate_content",
       "kind": "proxy",
       "auth": {
         "headers": [
@@ -196,7 +197,8 @@
       "id": "stream_generate_content_v1",
       "method": "POST",
       "path": "/v1/models/:model:streamGenerateContent",
-      "protocol": "gemini.stream_generate",
+      "protocol": "gemini.generate",
+      "formOf": "generate_content_v1",
       "kind": "proxy",
       "auth": {
         "headers": [
@@ -333,7 +335,9 @@
           "model": "modelVersion",
           "input_tokens": "usageMetadata.promptTokenCount",
           "output_tokens": "usageMetadata.candidatesTokenCount+usageMetadata.thoughtsTokenCount",
-          "cache_read_tokens": "usageMetadata.cachedContentTokenCount"
+          "cache_read_tokens": "usageMetadata.cachedContentTokenCount",
+          "image_input_tokens": "usageMetadata.promptTokensDetails.#(modality==\"IMAGE\")#.tokenCount",
+          "image_output_tokens": "usageMetadata.candidatesTokensDetails.#(modality==\"IMAGE\")#.tokenCount"
         }
       }
     ],
@@ -342,7 +346,9 @@
         "model": "modelVersion",
         "input_tokens": "usageMetadata.promptTokenCount",
         "output_tokens": "usageMetadata.candidatesTokenCount+usageMetadata.thoughtsTokenCount",
-        "cache_read_tokens": "usageMetadata.cachedContentTokenCount"
+        "cache_read_tokens": "usageMetadata.cachedContentTokenCount",
+        "image_input_tokens": "usageMetadata.promptTokensDetails.#(modality==\"IMAGE\")#.tokenCount",
+        "image_output_tokens": "usageMetadata.candidatesTokensDetails.#(modality==\"IMAGE\")#.tokenCount"
       }
     },
     "facts": {

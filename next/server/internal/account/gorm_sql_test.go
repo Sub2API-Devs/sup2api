@@ -30,7 +30,11 @@ func TestSQLAccountList(t *testing.T) {
 		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listCount(db, conds).Count(&n) })
 	})
 	t.Run("page", func(t *testing.T) {
-		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 3, 20).Scan(&struct{}{}) })
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 0, 3, 20).Scan(&struct{}{}) })
+	})
+	// A search by id lists that account first.
+	t.Run("pinned", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return listRows(db, conds, 4, 1, 20).Scan(&struct{}{}) })
 	})
 }
 
@@ -45,6 +49,21 @@ func TestSQLPluginAccountsPage(t *testing.T) {
 		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
 			var rows []pluginAccount
 			return pluginAccountsPage(db, "anthropic", core.PluginAccountQuery{IncludeInactive: true}, 100).Find(&rows)
+		})
+	})
+}
+
+// The accounts opening a protocol through a conversion, and those of the
+// types declaring one, in the caller's scope.
+func TestSQLProtocolAccounts(t *testing.T) {
+	t.Run("converting", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+			return convertingAccounts(db).Scopes(core.AccountRows().Scope(snapshotScope)).Find(&[]convertingRow{})
+		})
+	})
+	t.Run("declaring", func(t *testing.T) {
+		gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+			return declaringAccounts(db, nil, "openai.responses").Scopes(core.AccountRows().Scope(snapshotScope)).Find(&[]convertingRow{})
 		})
 	})
 }

@@ -262,6 +262,35 @@ func (s *Source) Fetch(ctx context.Context, sum, url string) ([]byte, error) {
 	return data, check(sum, data)
 }
 
+// FetchStoredFirst is Fetch that asks Store first and downloads url only
+// when Store lacks the package (or holds other bytes): a platform package of
+// a store version (plugin_versions.artifacts) that another node of the
+// platform already shared stays loadable when the market is not.
+func (s *Source) FetchStoredFirst(ctx context.Context, sum, url string) ([]byte, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("no plugin package store configured")
+	}
+	sum = strings.ToLower(sum)
+	data, err := s.Store.Get(ctx, sum)
+	if err == nil {
+		if err = check(sum, data); err == nil {
+			return data, nil
+		}
+	}
+	if url == "" || s.Download == nil {
+		return nil, err
+	}
+	limit := s.MaxBytes
+	if limit <= 0 {
+		limit = rc.PluginPackageMaxBytes
+	}
+	data, derr := s.Download(ctx, url, limit)
+	if derr != nil {
+		return nil, errors.Join(err, derr)
+	}
+	return data, check(sum, data)
+}
+
 // Has reports whether Store still holds sum: a package removed from it is
 // gone unless a market download serves it again (Fetch).
 func (s *Source) Has(ctx context.Context, sum string) (bool, error) {

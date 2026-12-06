@@ -1,0 +1,10 @@
+{
+  "client_endpoint": "count_tokens",
+  "upstream_endpoint": "count_tokens",
+  "options": {
+    "model": "claude-sonnet-4-5",
+    "stream": false,
+    "upstream_model": "gemini-2.5-flash"
+  },
+  "upstream": "recorded/gemini.count_tokens/text.response.json"
+}

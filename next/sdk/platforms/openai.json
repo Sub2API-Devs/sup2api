@@ -112,6 +112,10 @@
       "path": "/v1/responses",
       "protocol": "openai.responses_ws",
       "kind": "websocket",
+      "controlMessages": [
+        "response.interrupt",
+        "response.cancel"
+      ],
       "auth": {
         "headers": [
           "authorization"
@@ -271,7 +275,7 @@
       "id": "images_edits",
       "method": "POST",
       "path": "/v1/images/edits",
-      "protocol": "openai.images_edit",
+      "protocol": "openai.images",
       "kind": "proxy",
       "test": "never",
       "auth": {

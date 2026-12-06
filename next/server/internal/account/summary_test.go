@@ -134,3 +134,67 @@ func TestAccountTypeCountsFollowListFilters(t *testing.T) {
 		t.Fatalf("without account read: %d", code)
 	}
 }
+
+// A q of digits, with or without the "#" the logs show, also finds the
+// account of that id, listed first on every page size; the accounts whose
+// name holds q still match, and the type counts agree with the
+// list. Other q still search names only.
+func TestAccountListSearchByID(t *testing.T) {
+	e := setup(t)
+	insert := func(name string) int64 {
+		t.Helper()
+		return e.exec1(`INSERT INTO accounts (name, plugin_key, type, credentials_enc, owner_id, status)
+			VALUES ($1, 'anthropic', 'apikey', ''::bytea, $2, 'active') RETURNING id`, name, e.uid)
+	}
+	target := insert("search-target")
+	named := insert(fmt.Sprintf("search-named-%d", target)) // newer: listed first without the pin
+	insert("search-other")
+
+	list := func(query string) (float64, []int64) {
+		t.Helper()
+		code, out := e.do("GET", "/accounts?"+query, nil)
+		if code != 200 {
+			t.Fatalf("%q: %d %v", query, code, out)
+		}
+		var ids []int64
+		for _, it := range out["data"].([]any) {
+			ids = append(ids, int64(it.(map[string]any)["id"].(float64)))
+		}
+		return out["page"].(map[string]any)["total"].(float64), ids
+	}
+	// The digits find the id's account and, after it, the names holding them;
+	// "#<id>" finds the id's account and the names holding "#<id>" (none).
+	id := fmt.Sprint(target)
+	for _, tc := range []struct {
+		q    string
+		want []int64
+	}{
+		{id, []int64{target, named}},
+		{"%23" + id, []int64{target}},
+		{"%20%23" + id + "%20", []int64{target}},
+	} {
+		if total, ids := list("q=" + tc.q); total != float64(len(tc.want)) || !slices.Equal(ids, tc.want) {
+			t.Fatalf("q=%s: total %v, ids %v, want %v", tc.q, total, ids, tc.want)
+		}
+		// The id's account stays on the first page however small.
+		if total, ids := list("page_size=1&q=" + tc.q); total != float64(len(tc.want)) || !slices.Equal(ids, []int64{target}) {
+			t.Fatalf("q=%s page_size=1: total %v, ids %v", tc.q, total, ids)
+		}
+		code, out := e.do("GET", "/accounts/type-counts?q="+tc.q, nil)
+		if d := data(out); code != 200 || d["total"].(float64) != float64(len(tc.want)) ||
+			len(d["items"].([]any)) != 1 || d["items"].([]any)[0].(map[string]any)["count"].(float64) != float64(len(tc.want)) {
+			t.Fatalf("type-counts q=%s: %d %v", tc.q, code, out)
+		}
+	}
+	// Not digits: names only.
+	if total, ids := list("q=search-named"); total != 1 || !slices.Equal(ids, []int64{named}) {
+		t.Fatalf("q=search-named: total %v, ids %v", total, ids)
+	}
+	if total, _ := list("q=%23search"); total != 0 {
+		t.Fatalf("q=#search: total %v", total)
+	}
+	// Digits too long for an id are still part of a name.
+	if total, _ := list("q=99999999999999999999"); total != 0 {
+		t.Fatalf("q of 20 digits: total %v", total)
+	}
+}

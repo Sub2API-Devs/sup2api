@@ -1,0 +1,24 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "input",
+          "text": {
+            "text": "Write a long story about a lighthouse."
+          }
+        }
+      ],
+      "src": "input"
+    }
+  ],
+  "sampling": {
+    "maxTokens": "16"
+  },
+  "lastIsTurn": true,
+  "srcProtocol": "openai.responses"
+}

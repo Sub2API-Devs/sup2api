@@ -1,0 +1,16 @@
+{
+  "requests": [
+    {
+      "model": "models/client-model",
+      "content": {
+        "parts": [
+          {
+            "text": "with options"
+          }
+        ]
+      },
+      "taskType": "RETRIEVAL_DOCUMENT",
+      "title": "A title"
+    }
+  ]
+}

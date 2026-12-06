@@ -1,0 +1,3 @@
+-- sql
+SELECT c.protocol, c.provider_plugin_key, c.chosen_at, u.email FROM protocol_converter_choices AS c LEFT JOIN users u ON u.id = c.chosen_by
+-- vars

@@ -19,9 +19,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
-// For resolves the rules describing responses of protocol: the account type's
-// override for that protocol, else the endpoint speaking it, else the
-// platform's defaults (ARCHITECTURE 6.6). ep may be nil (no endpoint known).
+// For resolves the rules describing the responses of endpoint ep of protocol:
+// the account type's override for the protocol, else the endpoint's own,
+// else the platform's defaults (ARCHITECTURE 6.6). ep may be nil (no
+// endpoint known). An override serves every endpoint of its protocol: where
+// their streams name their events apart (openai.images: image_generation.
+// and image_edit.completed), it lists a rule for each (CONTRACTS §156).
 func For(ap manifest.AccountPlatform, ep *manifest.Endpoint, pf *manifest.Platform, protocol string) manifest.UsageRules {
 	if u, ok := ap.Usage[protocol]; ok {
 		return u
@@ -213,8 +216,8 @@ func (u *Acc) applyFacts(doc []byte) {
 	}
 }
 
-// Path evaluates a usage map value: a gjson path, or "a+b+..." summing
-// several numeric paths. Missing (or null) terms count as 0; when every term
+// Path evaluates a usage map value: a gjson path (or the one array query a
+// manifest may use, see term), or "a+b+..." summing several numeric paths. Missing (or null) terms count as 0; when every term
 // is missing the result does not exist, i.e. the value was not provided.
 //
 // Surrounding whitespace is trimmed in both forms. It used to be trimmed only
@@ -225,7 +228,7 @@ func (u *Acc) applyFacts(doc []byte) {
 // a declared path is a typo every time.
 func Path(doc []byte, spec string) gjson.Result {
 	if !strings.Contains(spec, "+") {
-		return gjson.GetBytes(doc, strings.TrimSpace(spec))
+		return term(doc, strings.TrimSpace(spec))
 	}
 	var (
 		sum   float64
@@ -236,7 +239,7 @@ func Path(doc []byte, spec string) gjson.Result {
 		if p == "" {
 			continue
 		}
-		r := gjson.GetBytes(doc, p)
+		r := term(doc, p)
 		if !r.Exists() || r.Type == gjson.Null {
 			continue
 		}
@@ -246,7 +249,48 @@ func Path(doc []byte, spec string) gjson.Result {
 	if !found {
 		return gjson.Result{}
 	}
-	return gjson.Result{Type: gjson.Number, Num: sum, Raw: strconv.FormatFloat(sum, 'f', -1, 64)}
+	return number(sum)
+}
+
+func number(f float64) gjson.Result {
+	return gjson.Result{Type: gjson.Number, Num: f, Raw: strconv.FormatFloat(f, 'f', -1, 64)}
+}
+
+// term reads one path. The filter-sum form (manifest.UsageFilterSum, e.g.
+// usageMetadata.candidatesTokensDetails.#(modality=="IMAGE")#.tokenCount) is
+// evaluated here rather than by gjson, so the host supports exactly what the
+// manifest check admits: the elements of the array whose key equals the
+// literal (compared as strings) have their field summed. A missing or
+// non-array array, or no element matching with the field present, is "not
+// provided", like a missing plain path. Every other path goes to gjson as it
+// is.
+func term(doc []byte, p string) gjson.Result {
+	fs, ok := manifest.ParseUsageFilterSum(p)
+	if !ok {
+		return gjson.GetBytes(doc, p)
+	}
+	arr := gjson.GetBytes(doc, fs.Array)
+	if !arr.IsArray() {
+		return gjson.Result{}
+	}
+	var (
+		sum   float64
+		found bool
+	)
+	arr.ForEach(func(_, el gjson.Result) bool {
+		if k := el.Get(fs.Key); !k.Exists() || k.String() != fs.Value {
+			return true
+		}
+		if v := el.Get(fs.Field); v.Exists() && v.Type != gjson.Null {
+			found = true
+			sum += v.Float()
+		}
+		return true
+	})
+	if !found {
+		return gjson.Result{}
+	}
+	return number(sum)
 }
 
 // ApplyJSON applies the JSON rules to a response body. A top-level array

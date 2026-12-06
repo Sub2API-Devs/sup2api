@@ -52,10 +52,11 @@ func TestSniffEventStreamKeepsBody(t *testing.T) {
 		if tc.ct != "" {
 			resp.Header.Set("Content-Type", tc.ct)
 		}
-		sniffEventStream(resp)
-		got, _ := io.ReadAll(resp.Body)
-		if resp.Header.Get("Content-Type") != tc.want || string(got) != tc.body {
-			t.Errorf("%q %q: content-type %q, body %q", tc.ct, tc.body, resp.Header.Get("Content-Type"), got)
+		ans := passthroughAnswer(resp)
+		ans.sniffEventStream()
+		got, _ := io.ReadAll(ans.Body)
+		if ans.Header.Get("Content-Type") != tc.want || string(got) != tc.body {
+			t.Errorf("%q %q: content-type %q, body %q", tc.ct, tc.body, ans.Header.Get("Content-Type"), got)
 		}
 	}
 }
@@ -82,7 +83,7 @@ func TestMislabeledEventStreamIsRelayedAndBilled(t *testing.T) {
 	up := siwcUpstream(t)
 	e := newEnv(t)
 	plat := &fakePlatform{route: func(*pluginv1.ExecuteRequest) string { return up.URL + "/v1/responses" }}
-	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Endpoints: []string{"responses"}})
+	e.addAccountType("codexlike", "chatgpt", plat, manifest.AccountPlatform{Platform: manifest.PlatformOpenAI, Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}})
 	e.accounts.addTyped(testGroup, 10, 100, "codex-10", "codexlike", "chatgpt")
 	e.accounts.groups[testGroup] = []int64{10}
 

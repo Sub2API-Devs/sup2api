@@ -1,0 +1,48 @@
+[
+  {
+    "start": {
+      "id": "Ws0QacGWJdiVz7IPuv6E8Qo",
+      "model": "gemini-2.5-flash"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "candidates[0].content.parts[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "Paris is sunny and 21 °C today."
+    },
+    "seq": "3"
+  },
+  {
+    "citation": {
+      "url": "https://example.com/paris-weather",
+      "title": "example.com",
+      "end": "24"
+    },
+    "seq": "4"
+  },
+  {
+    "blockStop": {},
+    "seq": "5"
+  },
+  {
+    "usage": {
+      "inputTokens": "12",
+      "outputTokens": "10"
+    },
+    "seq": "6"
+  },
+  {
+    "finish": {
+      "reason": "REASON_STOP",
+      "raw": "STOP"
+    },
+    "seq": "7"
+  }
+]

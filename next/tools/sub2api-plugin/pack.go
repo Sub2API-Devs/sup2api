@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,26 +34,82 @@ var packDirs = []string{"migrations", "i18n", "assets"}
 type packOptions struct {
 	allowMissingUI     bool
 	requireExecHelpers bool
-	execPlatforms      []string
+	// platform is the platform key packed ("linux-amd64"); "" takes the one
+	// platform below runtimes/.
+	platform string
+	// allPlatforms packs every platform below runtimes/ into one package:
+	// a built-in package (or a local market's), not a store package.
+	allPlatforms bool
+	// execPlatforms limits requireExecHelpers to these platform keys
+	// (allPlatforms only; nil: every platform packed).
+	execPlatforms []string
 }
 
-// cmdPack collects the package files and writes an unsigned .s2plugin.
+// packed is a collected package.
+type packed struct {
+	files    map[string][]byte
+	m        *manifest.Manifest
+	platform string // "" for the shared files (--shared-only) and all
+	all      bool   // every platform below runtimes/ (--all-platforms)
+	warnings []string
+}
+
+// sharedSuffix ends the file name of a version's shared files (pack
+// --shared-only): <key>-<version>-shared.tar.
+const sharedSuffix = "-shared.tar"
+
+// cmdPack collects the package files and writes an unsigned .s2plugin of one
+// platform, or with --shared-only the files the platform packages of a
+// version share.
 func cmdPack(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("pack", stderr)
 	dir := fs.String("dir", ".", "plugin directory")
 	out := fs.String("out", "", "output file (.s2plugin)")
-	outDir := fs.String("out-dir", "", "output directory; file name is <key>-<version>.s2plugin")
+	outDir := fs.String("out-dir", "", "output directory; file name is <key>-<version>-<os>-<arch>.s2plugin (--shared-only: <key>-<version>"+sharedSuffix+")")
 	runtimesDir := fs.String("runtimes", "", "directory containing runtimes/ (default: --dir)")
 	overlay := fs.String("overlay", "", "overlay directory: manifest override plus extra/replacement files")
+	platform := fs.String("platform", "", "os/arch to pack (a package carries one platform; default: the only one below runtimes/)")
+	allPlatforms := fs.Bool("all-platforms", false, "pack every platform below runtimes/ into one <key>-<version>.s2plugin: a built-in package (build-demo.sh), not a store package")
+	sharedOnly := fs.Bool("shared-only", false, "write only the files the platform packages share (everything but runtimes/) as a tar, for --shared")
+	shared := fs.String("shared", "", "take everything but runtimes/ from this tar of pack --shared-only instead of --dir (no db check: it ran there)")
 	allowMissingUI := fs.Bool("allow-missing-ui", false, "pack even when ui/native/dist is missing")
-	requireExecHelpers := fs.Bool("require-exec-helpers", false, "fail when a declared exec scope.binaries helper is missing for a runtime platform")
-	execPlatforms := fs.String("exec-platforms", "", "comma-separated os/arch platforms required by --require-exec-helpers (default: all packed runtime platforms)")
+	requireExecHelpers := fs.Bool("require-exec-helpers", false, "fail when a declared exec scope.binaries helper is missing for the packed platform")
+	execPlatforms := fs.String("exec-platforms", "", "with --all-platforms: the os/arch list whose helpers --require-exec-helpers requires (default all); otherwise deprecated, the packed platform is the one checked")
 	skipDBCheck := fs.Bool("skip-db-check", false, "do not compare the GORM models with migrations/ (where no PostgreSQL is at hand)")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
 	if (*out == "") == (*outDir == "") {
 		return fmt.Errorf("exactly one of --out or --out-dir is required")
+	}
+	if *sharedOnly && (*shared != "" || *platform != "") {
+		return fmt.Errorf("--shared-only takes neither --shared nor --platform")
+	}
+	if *allPlatforms && (*platform != "" || *sharedOnly || *shared != "") {
+		return fmt.Errorf("--all-platforms takes none of --platform, --shared-only, --shared")
+	}
+	if *shared != "" && *overlay != "" {
+		return fmt.Errorf("--shared takes no --overlay: pass it to pack --shared-only, whose tar already holds it")
+	}
+	opts := packOptions{allowMissingUI: *allowMissingUI, requireExecHelpers: *requireExecHelpers, allPlatforms: *allPlatforms}
+	if *platform != "" {
+		var err error
+		if opts.platform, err = parsePlatform(*platform); err != nil {
+			return err
+		}
+	}
+	if opts.allPlatforms {
+		// One package of every platform: --exec-platforms names the
+		// platforms whose helpers --require-exec-helpers requires.
+		for _, p := range splitList(*execPlatforms) {
+			key, err := parsePlatform(p)
+			if err != nil {
+				return err
+			}
+			opts.execPlatforms = append(opts.execPlatforms, key)
+		}
+	} else if err := checkExecPlatforms(splitList(*execPlatforms), opts.platform, stderr); err != nil {
+		return err
 	}
 	ov, err := resolveOverlay(*dir, *overlay)
 	if err != nil {
@@ -62,16 +119,19 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 	if rt == "" {
 		rt = *dir
 	}
-	opts := packOptions{
-		allowMissingUI:     *allowMissingUI,
-		requireExecHelpers: *requireExecHelpers,
-		execPlatforms:      splitList(*execPlatforms),
+	var pk *packed
+	switch {
+	case *sharedOnly:
+		pk, err = collectShared(*dir, ov, opts)
+	case *shared != "":
+		pk, err = collectFromShared(*shared, rt, opts)
+	default:
+		pk, err = collectPackage(*dir, rt, ov, opts)
 	}
-	files, m, warnings, err := collectPackage(*dir, rt, ov, opts)
 	if err != nil {
 		return err
 	}
-	if !*skipDBCheck {
+	if !*skipDBCheck && *shared == "" {
 		// A plugin without GORM models (no internal/model) or without a
 		// database has nothing to check. The overlay's migrations are packed,
 		// so they are checked too.
@@ -79,47 +139,127 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("db check: %w", err)
 		}
 	}
-	for _, w := range warnings {
+	for _, w := range pk.warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	dest := *out
 	if dest == "" {
-		dest = filepath.Join(*outDir, m.Key+"-"+m.Version+PackageExt)
+		dest = filepath.Join(*outDir, pk.fileName())
 	}
-	if err := writePackageMode(dest, files, true); err != nil {
+	if *sharedOnly {
+		err = writeSharedTar(dest, pk.files)
+	} else {
+		err = writePackageMode(dest, pk.files, true)
+	}
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, "packed %s %s: %d files\n", m.Key, m.Version, len(files))
+	what := pk.platform
+	switch {
+	case pk.all:
+		what = strings.Join(runtimeDirs(pk.files), ", ")
+	case what == "":
+		what = "shared files"
+	}
+	fmt.Fprintf(stderr, "packed %s %s (%s): %d files\n", pk.m.Key, pk.m.Version, what, len(pk.files))
 	fmt.Fprintln(stdout, dest)
 	return nil
 }
 
-// collectPackage gathers package path -> content.
-func collectPackage(dir, runtimesDir, overlay string, opts packOptions) (map[string][]byte, *manifest.Manifest, []string, error) {
-	raw, m, err := effectiveManifest(dir, overlay)
-	if err != nil {
-		return nil, nil, nil, err
+// fileName is the --out-dir file name: packageFileName, or for every
+// platform in one package <key>-<version>.s2plugin.
+func (pk *packed) fileName() string {
+	if pk.all {
+		return pk.m.Key + "-" + pk.m.Version + PackageExt
 	}
-	files := map[string][]byte{pkgsig.ManifestFile: raw}
-	if err := addPluginFiles(files, dir, runtimesDir, m); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := addOverlay(files, overlay); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := addSource(files, dir); err != nil {
-		return nil, nil, nil, err
-	}
-	warnings, err := checkPackage(files, m, opts)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return files, m, warnings, nil
+	return packageFileName(pk.m, pk.platform)
 }
 
-// addPluginFiles adds the plugin directory's packed trees, the runtimes and
-// the icons.
-func addPluginFiles(files map[string][]byte, dir, runtimesDir string, m *manifest.Manifest) error {
+// packageFileName is <key>-<version>-<os>-<arch>.s2plugin, or for the shared
+// files (plat "") <key>-<version>-shared.tar.
+func packageFileName(m *manifest.Manifest, plat string) string {
+	if plat == "" {
+		return m.Key + "-" + m.Version + sharedSuffix
+	}
+	return m.Key + "-" + m.Version + "-" + plat + PackageExt
+}
+
+// checkExecPlatforms accepts the deprecated --exec-platforms only when it
+// names the packed platform.
+func checkExecPlatforms(list []string, plat string, stderr io.Writer) error {
+	if len(list) == 0 {
+		return nil
+	}
+	fmt.Fprintln(stderr, "warning: --exec-platforms is deprecated: --require-exec-helpers checks the packed platform (--platform)")
+	for _, s := range list {
+		key, err := parsePlatform(s)
+		if err != nil {
+			return err
+		}
+		if plat == "" || key != plat {
+			return fmt.Errorf("--exec-platforms %s: a package carries one platform; pass --platform %s", s, s)
+		}
+	}
+	return nil
+}
+
+// collectPackage gathers package path -> content.
+func collectPackage(dir, runtimesDir, overlay string, opts packOptions) (*packed, error) {
+	pk, err := collectShared(dir, overlay, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := addTree(pk.files, filepath.Join(runtimesDir, "runtimes"), "runtimes", nil); err != nil {
+		return nil, err
+	}
+	if err := addOverlayRuntimes(pk.files, overlay); err != nil {
+		return nil, err
+	}
+	return pk, pk.checkPlatform(opts)
+}
+
+// collectShared gathers everything but runtimes/ and checks it.
+func collectShared(dir, overlay string, opts packOptions) (*packed, error) {
+	raw, m, err := effectiveManifest(dir, overlay)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{pkgsig.ManifestFile: raw}
+	if err := addPluginFiles(files, dir, m); err != nil {
+		return nil, err
+	}
+	if err := addOverlay(files, overlay); err != nil {
+		return nil, err
+	}
+	if err := addSource(files, dir); err != nil {
+		return nil, err
+	}
+	pk := &packed{files: files, m: m}
+	return pk, pk.checkShared(opts)
+}
+
+// collectFromShared reads the shared tar and adds the runtimes.
+func collectFromShared(sharedTar, runtimesDir string, opts packOptions) (*packed, error) {
+	files, err := readSharedTar(sharedTar)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseManifest(files[pkgsig.ManifestFile])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", sharedTar, err)
+	}
+	pk := &packed{files: files, m: m}
+	if err := pk.checkShared(opts); err != nil {
+		return nil, err
+	}
+	if err := addTree(files, filepath.Join(runtimesDir, "runtimes"), "runtimes", nil); err != nil {
+		return nil, err
+	}
+	return pk, pk.checkPlatform(opts)
+}
+
+// addPluginFiles adds the plugin directory's packed trees and the icons.
+func addPluginFiles(files map[string][]byte, dir string, m *manifest.Manifest) error {
 	type tree struct {
 		root, prefix string
 		skip         func(rel string) bool
@@ -132,7 +272,6 @@ func addPluginFiles(files map[string][]byte, dir, runtimesDir string, m *manifes
 		// ui/: everything except the native sources; native comes from its dist.
 		tree{filepath.Join(dir, "ui"), "ui", func(rel string) bool { return rel == "native" || strings.HasPrefix(rel, "native/") }},
 		tree{filepath.Join(dir, "ui", "native", "dist"), "ui/native", nil},
-		tree{filepath.Join(runtimesDir, "runtimes"), "runtimes", nil},
 	)
 	for _, t := range trees {
 		if err := addTree(files, t.root, t.prefix, t.skip); err != nil {
@@ -143,12 +282,22 @@ func addPluginFiles(files map[string][]byte, dir, runtimesDir string, m *manifes
 }
 
 // addOverlay adds the overlay's files, which win, except the manifest
-// override files.
+// override files and its runtimes/ (addOverlayRuntimes).
 func addOverlay(files map[string][]byte, overlay string) error {
 	if overlay == "" {
 		return nil
 	}
-	return addTree(files, overlay, "", func(rel string) bool { return rel == overlayManifest || rel == overlayPatch })
+	return addTree(files, overlay, "", func(rel string) bool {
+		return rel == overlayManifest || rel == overlayPatch || rel == "runtimes"
+	})
+}
+
+// addOverlayRuntimes adds the overlay's runtimes/, which win.
+func addOverlayRuntimes(files map[string][]byte, overlay string) error {
+	if overlay == "" {
+		return nil
+	}
+	return addTree(files, filepath.Join(overlay, "runtimes"), "runtimes", nil)
 }
 
 // addSource adds source.json: the digest of the plugin directory's sources
@@ -220,20 +369,23 @@ func addTree(files map[string][]byte, root, prefix string, skip func(rel string)
 	})
 }
 
-// checkPackage verifies that the files referenced by the manifest exist.
-func checkPackage(files map[string][]byte, m *manifest.Manifest, opts packOptions) ([]string, error) {
-	var warnings, missing []string
+// checkShared verifies the manifest and the files it references, but the
+// runtimes.
+func (pk *packed) checkShared(opts packOptions) error {
+	files, m := pk.files, pk.m
 	// The manifest is held to the rules the installing host applies
 	// (sdk/manifest/check), so a package that packs here also installs.
-	if invalid := validateManifest(m, files); len(invalid) > 0 {
-		return nil, fmt.Errorf("invalid manifest: %s", strings.Join(invalid, "; "))
+	invalid, warnings := checkManifest(m, files)
+	if len(invalid) > 0 {
+		return fmt.Errorf("invalid manifest: %s", strings.Join(invalid, "; "))
 	}
+	pk.warnings = append(pk.warnings, warnings...)
 	if m.UI != nil && m.UI.Native != nil {
 		if _, ok := files[m.UI.Native.Entry]; !ok {
 			if !opts.allowMissingUI {
-				return nil, fmt.Errorf("native UI entry %s missing: build ui/native first (dist/) or pass --allow-missing-ui", m.UI.Native.Entry)
+				return fmt.Errorf("native UI entry %s missing: build ui/native first (dist/) or pass --allow-missing-ui", m.UI.Native.Entry)
 			}
-			warnings = append(warnings, "native UI entry "+m.UI.Native.Entry+" missing (--allow-missing-ui)")
+			pk.warnings = append(pk.warnings, "native UI entry "+m.UI.Native.Entry+" missing (--allow-missing-ui)")
 		}
 	}
 	if m.Database != nil {
@@ -245,106 +397,94 @@ func checkPackage(files map[string][]byte, m *manifest.Manifest, opts packOption
 			}
 		}
 		if n == 0 {
-			missing = append(missing, prefix+"*.sql (database migrations)")
+			return fmt.Errorf("missing package files: %s*.sql (database migrations)", prefix)
 		}
 	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		return nil, fmt.Errorf("missing package files: %s", strings.Join(missing, ", "))
-	}
-	// Every plugin has a process; the manifest check above requires its
-	// binaries template.
-	tmpl := m.Entry.GRPC.Binaries
-	found := 0
-	for _, plat := range defaultPlatforms {
-		goos, goarch, _ := strings.Cut(plat, "/")
-		p := check.BinaryPath(tmpl, goos, goarch)
-		if hasRuntimeBinary(files, p, goos) {
-			found++
-		} else {
-			warnings = append(warnings, "runtime binary "+p+" missing")
-		}
-	}
-	if found == 0 {
-		hasAny := false
-		for p := range files {
-			hasAny = hasAny || strings.HasPrefix(p, "runtimes/")
-		}
-		if !hasAny {
-			return nil, fmt.Errorf("no runtime binaries: run `sub2api-plugin build` first")
-		}
-	}
-	execWarn, err := checkExecHelpers(files, m, tmpl, opts)
-	if err != nil {
-		return nil, err
-	}
-	warnings = append(warnings, execWarn...)
-	return warnings, nil
+	return nil
 }
 
-// checkExecHelpers verifies that helper binaries declared in hostPermissions
-// "exec" scope.binaries exist for the packed runtime platforms.
-func checkExecHelpers(files map[string][]byte, m *manifest.Manifest, entryTmpl string, opts packOptions) ([]string, error) {
-	execTemplates := execBinaryTemplates(m)
-	if len(execTemplates) == 0 {
-		return nil, nil
-	}
-	packedPlats := packedRuntimePlatforms(files, entryTmpl)
-	requiredSet := map[string]bool{}
-	var checkOrder []string
-	seenPlat := map[string]bool{}
-	addPlat := func(plat string) {
-		if !seenPlat[plat] {
-			seenPlat[plat] = true
-			checkOrder = append(checkOrder, plat)
-		}
-	}
-	for _, plat := range packedPlats {
-		addPlat(plat)
-	}
-	if opts.requireExecHelpers {
-		reqPlats := opts.execPlatforms
-		if len(reqPlats) == 0 {
-			reqPlats = packedPlats
-			if len(reqPlats) == 0 {
-				reqPlats = defaultPlatforms
-			}
-		}
-		for _, plat := range reqPlats {
-			goos, goarch, ok := strings.Cut(plat, "/")
-			if !ok || goos == "" || goarch == "" {
-				return nil, fmt.Errorf("bad exec platform %q (want os/arch)", plat)
-			}
-			requiredSet[plat] = true
-			addPlat(plat)
-		}
-	}
-	var warnings, missing []string
-	seenMissing := map[string]bool{}
-	seenWarn := map[string]bool{}
-	for _, execTmpl := range execTemplates {
-		for _, plat := range checkOrder {
-			goos, goarch, _ := strings.Cut(plat, "/")
-			hp := check.BinaryPath(execTmpl, goos, goarch)
-			if hasRuntimeBinary(files, hp, goos) {
+// checkPlatform settles the one platform packed (with --all-platforms,
+// every platform below runtimes/) and requires its plugin binary and, with
+// --require-exec-helpers, its exec helpers.
+func (pk *packed) checkPlatform(opts packOptions) error {
+	files := pk.files
+	dirs := runtimeDirs(files)
+	plat := opts.platform
+	switch {
+	case opts.allPlatforms && len(dirs) > 0:
+		// A directory without the plugin binary (only a helper staged for a
+		// platform not built) is left out, not an error.
+		var kept []string
+		for _, d := range dirs {
+			goos, goarch, ok := manifest.SplitPlatform(d)
+			if ok && hasPlatformBinary(files, pk.m.Entry.GRPC.Binaries, d) {
+				kept = append(kept, d)
 				continue
 			}
-			if requiredSet[plat] {
-				if !seenMissing[hp] {
-					seenMissing[hp] = true
-					missing = append(missing, hp+" (exec helper binary)")
+			pk.warnings = append(pk.warnings, "runtimes/"+d+"/ skipped: no plugin binary "+check.BinaryPath(pk.m.Entry.GRPC.Binaries, goos, goarch))
+			prefix := pkgsig.RuntimesDir + d + "/"
+			for p := range files {
+				if strings.HasPrefix(p, prefix) {
+					delete(files, p)
 				}
-			} else if !seenWarn[hp] {
-				seenWarn[hp] = true
-				warnings = append(warnings, "exec helper binary "+hp+" missing")
 			}
+		}
+		if len(kept) == 0 {
+			return fmt.Errorf("no runtime binaries: run `sub2api-plugin build` first")
+		}
+		pk.all = true
+		for _, d := range kept {
+			if err := pk.checkRuntime(d, opts); err != nil {
+				return err
+			}
+		}
+		return nil
+	case plat != "":
+		for _, d := range keepPlatform(files, plat) {
+			pk.warnings = append(pk.warnings, "runtimes/"+d+"/ skipped: the package carries "+plat+" only")
+		}
+	case len(dirs) == 0:
+		return fmt.Errorf("no runtime binaries: run `sub2api-plugin build` first")
+	case len(dirs) > 1:
+		return fmt.Errorf("runtimes/ holds %d platforms (%s): pass --platform <os/arch>, a package carries one platform", len(dirs), strings.Join(dirs, ", "))
+	default:
+		plat = dirs[0]
+	}
+	if err := pk.checkRuntime(plat, opts); err != nil {
+		return err
+	}
+	pk.platform = plat
+	return nil
+}
+
+// checkRuntime requires the plugin binary of plat and, with
+// --require-exec-helpers, its exec helpers (a warning each otherwise).
+func (pk *packed) checkRuntime(plat string, opts packOptions) error {
+	files, m := pk.files, pk.m
+	if !manifest.KnownPlatform(plat) {
+		pk.warnings = append(pk.warnings, "platform "+plat+" is not a store platform ("+strings.Join(manifest.KnownPlatforms, ", ")+")")
+	}
+	// Every plugin has a process; the manifest check requires its binaries
+	// template.
+	goos, goarch, _ := manifest.SplitPlatform(plat)
+	if p := check.BinaryPath(m.Entry.GRPC.Binaries, goos, goarch); !check.HasBinary(files, p, goos) {
+		return fmt.Errorf("runtime binary %s missing: run `sub2api-plugin build --platforms %s/%s` first", p, goos, goarch)
+	}
+	var missing []string
+	for _, tmpl := range execBinaryTemplates(m) {
+		hp := check.BinaryPath(tmpl, goos, goarch)
+		switch {
+		case check.HasBinary(files, hp, goos):
+		case opts.requireExecHelpers && (len(opts.execPlatforms) == 0 || slices.Contains(opts.execPlatforms, plat)):
+			missing = append(missing, hp+" (exec helper binary)")
+		default:
+			pk.warnings = append(pk.warnings, "exec helper binary "+hp+" missing")
 		}
 	}
 	if len(missing) > 0 {
-		sort.Strings(missing)
-		return nil, fmt.Errorf("missing package files: %s", strings.Join(missing, ", "))
+		return fmt.Errorf("missing package files: %s", strings.Join(missing, ", "))
 	}
-	return warnings, nil
+	return nil
 }
 
 func execBinaryTemplates(m *manifest.Manifest) []string {
@@ -366,47 +506,6 @@ func execBinaryTemplates(m *manifest.Manifest) []string {
 		}
 	}
 	return out
-}
-
-func packedRuntimePlatforms(files map[string][]byte, entryTmpl string) []string {
-	candidates := map[string]bool{}
-	for _, plat := range defaultPlatforms {
-		candidates[plat] = true
-	}
-	for p := range files {
-		rest, ok := strings.CutPrefix(p, "runtimes/")
-		if !ok {
-			continue
-		}
-		seg, _, ok := strings.Cut(rest, "/")
-		if !ok {
-			continue
-		}
-		if goos, goarch, ok := strings.Cut(seg, "-"); ok && goos != "" && goarch != "" {
-			candidates[goos+"/"+goarch] = true
-		}
-	}
-	var out []string
-	for plat := range candidates {
-		goos, goarch, _ := strings.Cut(plat, "/")
-		if hasRuntimeBinary(files, check.BinaryPath(entryTmpl, goos, goarch), goos) {
-			out = append(out, plat)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func hasRuntimeBinary(files map[string][]byte, p, goos string) bool {
-	if b, ok := files[p]; ok && len(b) > 0 {
-		return true
-	}
-	if goos == "windows" {
-		if b, ok := files[p+".exe"]; ok && len(b) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // fileMode is the zip mode of a package path.

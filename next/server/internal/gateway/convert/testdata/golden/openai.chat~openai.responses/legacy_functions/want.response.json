@@ -1,0 +1,22 @@
+{
+  "choices": [
+    {
+      "finish_reason": "function_call",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": null,
+        "function_call": {
+          "arguments": "{}",
+          "name": "get"
+        },
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 0,
+  "id": "r",
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
+}
