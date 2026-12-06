@@ -225,6 +225,10 @@ type EgressProvider interface {
 type UpstreamTransportRegistry interface {
 	SetRequired(pluginKey string, required bool)
 	RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (unregister func(), err error)
+	// UpstreamWebSocket reports whether pluginKey's outbound WebSocket
+	// handshakes can go out now: always without a bridge, else only when
+	// its active bridge serves the upgrade (CONTRACTS §157.5).
+	UpstreamWebSocket(pluginKey string) bool
 }
 
 // PluginAccountPurger (owner: account) deletes the accounts of a plugin's
