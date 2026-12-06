@@ -654,7 +654,8 @@ async fn proxy_http_inner(
     // codex-rs stops reading a Responses stream at its terminal event and
     // drops it (codex-api sse/responses.rs `process_sse`), so the connection
     // ends without reading the rest and without a TLS close_notify.
-    let scanner = (spec.from_bridge && is_codex_post).then(SseTerminal::default);
+    let scanner =
+        SseTerminal::for_response(spec.from_bridge && is_codex_post, upstream_resp.headers());
 
     let meta = HttpResponseMeta {
         status: upstream_resp.status().as_u16(),
@@ -704,10 +705,12 @@ async fn proxy_http_inner(
 
 /// Finds the end of a Responses SSE stream's terminal event
 /// (`response.completed`, `response.incomplete` or `response.failed`): the
-/// events codex-rs stops reading at.
+/// events codex-rs stops reading at. Each byte is scanned once: `scanned`
+/// is how far `pending` has been searched for an event's end.
 #[derive(Default)]
 pub(crate) struct SseTerminal {
     pending: Vec<u8>,
+    scanned: usize,
     off: bool,
 }
 
@@ -715,6 +718,23 @@ pub(crate) struct SseTerminal {
 const MAX_SSE_EVENT: usize = 32 << 20;
 
 impl SseTerminal {
+    /// The scanner of a Codex Responses stream relayed for the core
+    /// (`relay`), None for another response or one with a content encoding:
+    /// the core decodes that body itself (clitransport `upstreamResponse`),
+    /// so it is passed on whole, to the end of its compressed frame (a cut
+    /// cannot fall on the terminal event's end, and a truncated frame would
+    /// fail the core's decoder).
+    pub(crate) fn for_response(relay: bool, headers: &reqwest::header::HeaderMap) -> Option<Self> {
+        let encoded = headers
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let v = v.trim();
+                !v.is_empty() && !v.eq_ignore_ascii_case("identity")
+            });
+        (relay && !encoded).then(Self::default)
+    }
+
     /// Feeds one chunk; returns how many of its bytes run through the end of
     /// the terminal event, once that event is complete.
     pub(crate) fn feed(&mut self, chunk: &[u8]) -> Option<usize> {
@@ -725,20 +745,25 @@ impl SseTerminal {
         self.pending.extend_from_slice(chunk);
         let mut start = 0;
         loop {
-            let rest = &self.pending[start..];
-            let Some((pos, sep)) = find_event_end(rest) else {
+            // A separator may straddle the last chunk boundary: back up by
+            // its length less one.
+            let from = start.max(self.scanned.saturating_sub(3));
+            let Some((pos, sep)) = find_event_end(&self.pending[from..]) else {
+                self.scanned = self.pending.len();
                 break;
             };
-            let event = &rest[..pos];
-            let end = start + pos + sep;
-            if is_terminal_event(event) {
-                self.pending.clear();
+            let pos = from + pos;
+            let end = pos + sep;
+            if is_terminal_event(&self.pending[start..pos]) {
+                self.pending = Vec::new();
                 self.off = true;
                 return Some(end - base);
             }
             start = end;
+            self.scanned = end;
         }
         self.pending.drain(..start);
+        self.scanned -= start;
         if self.pending.len() > MAX_SSE_EVENT {
             self.pending = Vec::new();
             self.off = true;
@@ -802,6 +827,47 @@ mod tests {
             t.feed(b"data: {\"type\":\"response.output_text.delta\"}\n\n"),
             None
         );
+
+        // A separator split across chunks.
+        let mut t = SseTerminal::default();
+        assert_eq!(t.feed(b"data: {\"type\":\"response.completed\"}\r\n"), None);
+        assert_eq!(t.feed(b"\r"), None);
+        assert_eq!(t.feed(b"\nafter"), Some(1));
+    }
+
+    #[test]
+    fn sse_terminal_scans_each_byte_once() {
+        // A 4 MiB event fed a byte at a time: quadratic rescanning would take
+        // minutes; the terminal event after it still ends the stream.
+        let mut t = SseTerminal::default();
+        let big = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+            "x".repeat(4 << 20)
+        );
+        let started = std::time::Instant::now();
+        for b in big.as_bytes() {
+            assert_eq!(t.feed(std::slice::from_ref(b)), None);
+        }
+        assert!(t.pending.is_empty() && t.scanned == 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let end = b"data: {\"type\":\"response.incomplete\"}\n\n";
+        assert_eq!(t.feed(end), Some(end.len()));
+    }
+
+    #[test]
+    fn sse_terminal_only_scans_identity_bodies() {
+        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING};
+        let mut h = HeaderMap::new();
+        assert!(SseTerminal::for_response(true, &h).is_some());
+        assert!(SseTerminal::for_response(false, &h).is_none());
+        h.insert(CONTENT_ENCODING, HeaderValue::from_static("identity"));
+        assert!(SseTerminal::for_response(true, &h).is_some());
+        // A compressed stream is relayed whole: the core decodes it, and the
+        // terminal event's bytes are not visible in it anyway.
+        for enc in ["gzip", "zstd", "br"] {
+            h.insert(CONTENT_ENCODING, HeaderValue::from_static(enc));
+            assert!(SseTerminal::for_response(true, &h).is_none(), "{enc}");
+        }
     }
 
     fn vec_args(items: &[&str]) -> Vec<String> {
