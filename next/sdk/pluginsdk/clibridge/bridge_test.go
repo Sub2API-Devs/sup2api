@@ -157,13 +157,13 @@ func TestStartCrashStderrAndTCPHealthLifecycle(t *testing.T) {
 		EnvOverride:       "TEST_HELPER_BIN",
 		BridgeTokenEnv:    "DEMO_TOK",
 		ExtraInheritedEnv: []string{"CLIBRIDGE_TEST_HELPER_MODE", "CLIBRIDGE_TEST_EXIT_SOON"},
-	})
+	}.WithWebSocket())
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer b.Close()
 
-	if ut := b.UpstreamTransport(); ut == nil || ut.GetNetwork() != "tcp" || ut.GetAddress() == "" {
+	if ut := b.UpstreamTransport(); ut == nil || ut.GetNetwork() != "tcp" || ut.GetAddress() == "" || !ut.GetWebsocket() {
 		t.Fatalf("unexpected transport: %+v", ut)
 	}
 
@@ -272,5 +272,16 @@ func TestWatchUnixRespawnImmediateAfterHealthyUptimeAndBackoffOnRapidCrash(t *te
 			t.Fatalf("expected respawn after backoff, elapsed=%v", time.Since(rapidKillAt))
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestWithWebSocket(t *testing.T) {
+	base := Config{Label: "demo"}
+	ws := base.WithWebSocket()
+	if base.WebSocket {
+		t.Fatal("WithWebSocket changed the receiver")
+	}
+	if !ws.WebSocket || ws.Label != "demo" {
+		t.Fatalf("WithWebSocket = %+v", ws)
 	}
 }

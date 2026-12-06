@@ -66,6 +66,17 @@ func TestFormConversionProtocol(t *testing.T) {
 	_, fe = normalizeExtraProtocols(ctx, []string{"gemini.generate"}, ts, nil)
 	require.Len(t, fe, 1)
 	require.Equal(t, "native", fe[0].Code)
+
+	// Rule one (CONTRACTS §157.8): saved before the type declared it, it
+	// is kept, and carried over by a request leaving it out; the request's
+	// own removals still apply.
+	saved := []string{"gemini.generate", "anthropic.messages"}
+	out, fe := normalizeExtraProtocols(ctx, []string{"gemini.generate", "anthropic.messages"}, ts, saved)
+	require.Empty(t, fe)
+	require.Equal(t, saved, out)
+	out, fe = normalizeExtraProtocols(ctx, []string{}, ts, saved)
+	require.Empty(t, fe)
+	require.Equal(t, []string{"gemini.generate"}, out)
 }
 
 // Two endpoints of one protocol that are not form partners never stand in

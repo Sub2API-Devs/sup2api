@@ -217,6 +217,15 @@ var _ registry.Extension = (*Instance)(nil)
 
 type platformAdapter struct{ i *Instance }
 
+var _ core.UpstreamWebSocketer = platformAdapter{}
+
+// UpstreamWebSocket implements core.UpstreamWebSocketer from the transport
+// bridge the plugin registered, if any (CONTRACTS §157.5).
+func (a platformAdapter) UpstreamWebSocket() bool {
+	reg := a.i.rt.o.UpstreamTransports
+	return reg == nil || reg.UpstreamWebSocket(a.i.pkg.Key)
+}
+
 func (a platformAdapter) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateCredentialsRequest) (*pluginv1.ValidateCredentialsResponse, error) {
 	return invoke(a.i, ctx, classConsole, TimeoutPlatformConsole, platformOf, pluginv1.PlatformServiceClient.ValidateCredentials, in)
 }
