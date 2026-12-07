@@ -19,7 +19,7 @@ export function resultTone(v: string | undefined): Tone {
 }
 
 export function modeTone(m: string | undefined): Tone {
-  return m === 'enforce' ? 'danger' : m === 'observe' ? 'info' : 'gray'
+  return m === 'enforce' ? 'danger' : m === 'observe' || m === 'on' ? 'info' : 'gray'
 }
 
 export function levelTone(l: string | undefined): Tone {

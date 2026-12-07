@@ -9,16 +9,16 @@ import type { Spec } from './types'
 // (format.ts) take the group, the rest are t(`group.${…}`) in the views.
 const ENUM_GROUPS = [
   'auditorType', 'auditors.preset', 'channelType', 'combine', 'cost.range', 'costSource', 'deniedAction', 'detail.level', 'detail.match', 'err',
-  'fallbackReason', 'flows.combineOpt', 'flows.scope', 'flows.simUser', 'level', 'modelFilter', 'priceReason', 'protocol', 'result', 'review',
+  'fallbackReason', 'flows.combineOpt', 'flows.scope', 'level', 'modelFilter', 'priceReason', 'protocol', 'result', 'review',
   'role', 'settingsTab.format', 'severity', 'source', 'stageResult', 'stats.granularity', 'timing', 'trend', 'userStatus', 'watchAction',
-  'watchList.lockedOpt', 'watchList.sort', 'watchSource'
+  'watchList.sort', 'watchSource'
 ]
 const COMPUTED = [
   'auditors.defaultState', 'auditors.diff', 'auditors.restoreConfirm', 'auditors.viewDefault', 'bindings.kind', 'bindings.kindHint', 'cat',
-  'channelTypeHint', 'detail.f', 'duration', 'flows.coverage', 'flows.issue', 'flows.role', 'flows.simUserHint', 'flows.template', 'jev_default_set.items',
-  'kpi', 'lists.hint', 'lists.name', 'lock.action', 'lock.confirm', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'scoreLevel',
+  'channelTypeHint', 'detail.f', 'duration', 'flows.coverage', 'flows.issue', 'flows.role', 'flows.template', 'jev_default_set.items',
+  'kpi', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'scoreLevel',
   'settingsTab.field', 'settingsTab.option', 'settingsTab.section', 'settingsTab.unit', 'statusLine', 'test.sample', 'todayCost', 'trace', 'userDaily',
-  'verdict', 'watchActions.add', 'watchActions.desc', 'watchActions.set', 'watchActions.title', 'watchEdit.defaultExpiry'
+  'verdict', 'watchActions.add', 'watchActions.desc', 'watchActions.title', 'watchEdit.defaultExpiry'
 ]
 
 describe('messages', () => {
@@ -34,7 +34,7 @@ describe('messages', () => {
       expect(['openai_moderation', 'typesafe', 'llm_verdict', 'llm_questions'].filter((k) => !(k in lang.auditorType))).toEqual([])
       expect(['first', 'review', 'fallback'].filter((k) => !(k in lang.flows.role))).toEqual([])
       expect(['hit', 'pass', 'skipped', 'error', 'failed'].filter((k) => !(k in lang.stageResult))).toEqual([])
-      for (const group of [lang.mode, lang.statusLine.levelHint]) expect(Object.keys(group).sort()).toEqual(['enforce', 'observe', 'off'])
+      for (const group of [lang.mode, lang.statusLine.levelHint]) expect(Object.keys(group).sort()).toEqual(['enforce', 'observe', 'off', 'on'])
       expect(Object.keys(lang.fallbackReason).sort()).toEqual(['deleted', 'disabled', 'invalid', 'unpublished'])
       expect(Object.keys(lang.flows.scope).sort()).toEqual(['all', 'input', 'tools'])
     }

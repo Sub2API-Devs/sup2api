@@ -173,7 +173,7 @@ const advancedFields = computed<Field[]>(() => {
     // only the keys of the picked user, when one is picked
     { key: 'api_key_id', label: t('events.apiKey'), text: (id) => idText(Number(id)), picker: { kind: 'api_key', scope: { user_id: form.user_id } } },
     { key: 'timing', label: t('events.timing'), options: enumOptions('timing', ['pre', 'post']) },
-    { key: 'watch_level', label: t('events.watch'), options: [{ value: 'any', label: t('events.watched') }, ...enumOptions('level', ['observe', 'enforce'])] },
+    { key: 'watch_level', label: t('events.watch'), options: [{ value: 'any', label: t('events.watched') }] },
     {
       key: 'replayed',
       label: t('replay.filter'),

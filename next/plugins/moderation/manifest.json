@@ -585,16 +585,6 @@
                     "zh": "渠道"
                   },
                   "icon": "globe"
-                },
-                {
-                  "key": "jev",
-                  "label": {
-                    "en": "Jev questions",
-                    "zh": "Jev 默认题集"
-                  },
-                  "icon": "edit",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
                 }
               ]
             },

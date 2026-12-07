@@ -19,12 +19,7 @@ export function useStatus(): AsyncState<Status> {
   return store
 }
 
-/**
- * Watch entries with new hits since last seen: of the observe level, of the
- * enforce level (null on a backend before 0.8.0, which has no
- * blocking_with_new) and of both.
- */
-export function watchNew(c: WatchCounts): { watching: number; blocking: number | null; total: number } {
-  const blocking = typeof c.blocking_with_new === 'number' ? c.blocking_with_new : null
-  return { watching: c.watching_with_new, blocking, total: c.watching_with_new + (blocking ?? 0) }
+/** Watch entries with new hits since last seen (0.16.0: the watch list has no levels). */
+export function watchNew(c: WatchCounts): { watching: number; total: number } {
+  return { watching: c.watching_with_new, total: c.watching_with_new }
 }

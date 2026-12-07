@@ -30,7 +30,6 @@ export const NAV_GROUPS = [
     key: 'users',
     items: [
       { key: 'watch', icon: 'eye', access: 'read' },
-      { key: 'blocks', icon: 'lock', access: 'read' },
       { key: 'lists', icon: 'user', access: 'settings' }
     ]
   },
@@ -38,8 +37,7 @@ export const NAV_GROUPS = [
     key: 'resources',
     items: [
       { key: 'auditors', icon: 'filter', access: 'read' },
-      { key: 'channels', icon: 'globe', access: 'read' },
-      { key: 'jev', icon: 'edit', access: 'settings' }
+      { key: 'channels', icon: 'globe', access: 'read' }
     ]
   },
   {

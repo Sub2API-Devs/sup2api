@@ -27,8 +27,8 @@ interface Badge {
   dot?: boolean
 }
 
-/** off, or the default level (GET /status default_level; the mode says the same on a backend without it). */
-const level = computed(() => (!props.status.mode || props.status.mode === 'off' ? 'off' : props.status.default_level || props.status.mode))
+/** off, or on: each binding then chooses pre or post (0.16.0). */
+const level = computed(() => (props.status.enabled ? 'on' : 'off'))
 
 const state = computed<Badge[]>(() => {
   const run = !props.status.enabled ? { tone: 'gray' as const, key: 'off' } : props.status.running ? { tone: 'success' as const, key: 'running' } : { tone: 'warning' as const, key: 'stopped' }
@@ -85,7 +85,7 @@ const ACTION_LABEL = { flows: 'tabs.flows', policy: 'settings', bindings: 'tabs.
 const notices = computed<Notice[]>(() => {
   const list: Notice[] = []
   if (!props.status.runtime.configured) list.push({ tone: 'warning', text: t('overview.notConfigured'), action: canManage() ? 'flows' : '' })
-  else if (props.status.mode === 'off') list.push({ tone: 'info', text: t('overview.offHint'), action: settingsLink.value ? 'policy' : '' })
+  else if (!props.status.enabled) list.push({ tone: 'info', text: t('overview.offHint'), action: settingsLink.value ? 'policy' : '' })
   const stale = props.status.stale_bindings ?? 0
   if (stale > 0) list.push({ tone: 'warning', text: t('overview.staleBindings', { n: stale }), action: 'bindings' })
   return list

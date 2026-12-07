@@ -1,10 +1,9 @@
-import { apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query } from '@sub2api/host'
+import { ApiError, apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query } from '@sub2api/host'
 import type {
   Auditor,
   AuditorDraft,
   Binding,
   BindingsView,
-  Block,
   Channel,
   ChannelTestResult,
   CategoryStats,
@@ -17,7 +16,6 @@ import type {
   FlowVersionItem,
   GroupConflict,
   Group,
-  ImportResult,
   JevQuestions,
   ModEvent,
   ModEventDetail,
@@ -34,7 +32,6 @@ import type {
   TrendResult,
   TryResult,
   UserDetail,
-  UserList,
   Watch,
   WatchChange,
   WatchEvent,
@@ -118,21 +115,10 @@ export function reviewDoneText(r: ReviewResult | null | undefined, asked: number
 /** Empties the verdict cache of every node (POST /verdict-cache/clear, moderation:manage); answers the new cache epoch. */
 export const clearVerdictCache = () => api().post<{ epoch: number }>('/verdict-cache/clear', {})
 
-export async function fetchBlocks(): Promise<Block[]> {
-  const r = await api().get<Block[] | null>('/blocks')
-  return Array.isArray(r) ? r : []
-}
-export const createBlock = (body: { user_id: number; reason?: string; duration_hours?: number }) => api().post('/blocks', body)
-export const deleteBlock = (userId: number) => api().del(`/blocks/${userId}`)
-
 export const createWatch = (body: WatchChange & { user_id: number }) => api().post<Watch>(WATCHLIST_PATH, body)
 export const updateWatch = (userId: number, body: WatchChange) => api().patch<Watch>(`${WATCHLIST_PATH}/${userId}`, body)
 /** body: the reason of a release, written to the history. */
 export const deleteWatch = (userId: number, body?: { reason?: string }) => api().del(`${WATCHLIST_PATH}/${userId}`, body)
-/** Makes the user's entry a locked entry of `list` (PUT /watchlist/:id/lock, 0.11.0): creates, converts or moves it. */
-export const lockWatch = (userId: number, list: UserList) => api().put<Watch>(`${WATCHLIST_PATH}/${userId}/lock`, { list })
-/** Removes the user's locked entry (DELETE /watchlist/:id/lock; 404 when not locked). */
-export const unlockWatch = (userId: number) => api().del(`${WATCHLIST_PATH}/${userId}/lock`)
 export const markWatchSeen = (userId: number) => api().post(`${WATCHLIST_PATH}/${userId}/seen`, {})
 export const fetchWatchEvents = (userId: number) => api().get<WatchEvent[]>(`${WATCHLIST_PATH}/${userId}/events`)
 
@@ -162,25 +148,103 @@ export const fetchDefaults = () => api().get<Defaults>('/jev/default-questions')
 /** A question table as sent: thresholds edited as text become numbers. */
 export const jevPayload = (q: JevQuestions): JevQuestions => ({ preamble: q.preamble, items: q.items.map((x) => ({ ...x, threshold: Number(x.threshold) })) })
 
-export const fetchFlows = () => api().get<Flow[]>('/flows')
-export const fetchFlow = (id: number) => api().get<Flow>(`/flows/${id}`)
-export const saveFlow = (id: number | null, body: { name: string; draft: Spec; scope?: Scope }) =>
-  id ? api().put<Flow>(`/flows/${id}`, body) : api().post<Flow>('/flows', body)
+// ---- flows (0.16.0): a flow is saved and takes effect at once, each change
+// of its spec a new version (CONTRACTS §72.7). Until the flow pages are
+// redone, the views keep their draft / published shape: toFlow maps a
+// FlowView onto it (draft = published = the spec in effect, never dirty),
+// publishFlow only reloads and the groups dialog writes bindings.
+
+/** What GET /flows and /flows/:id answer since 0.16.0. */
+interface FlowView {
+  id: number
+  name: string
+  enabled: boolean
+  spec: Spec | null
+  version: number
+  saved_at: string | null
+  saved_by: number | null
+  groups: number[] | null
+  scope: Scope | null
+  accounts: Flow['accounts'] | null
+  auto_timeout: boolean
+  effective_timeout_ms: number
+  stage_timeout_sum_ms: number
+  legacy: string[] | null
+  stats_24h?: Flow['stats_24h']
+  created_at: string
+  updated_at: string
+}
+
+/** The spec as the views edit it: sample_rate is a binding's since 0.16.0 and shows 100. */
+const viewSpec = (spec: Spec | null): Spec => {
+  const s = spec ?? { model_filter: { type: 'all', models: [] }, sample_rate: 100, total_timeout_ms: 0, stages: [] }
+  return { ...s, sample_rate: 100 }
+}
+
+/** The spec as PUT / POST /flows take it: no sample_rate. */
+const sentSpec = (spec: Spec): Omit<Spec, 'sample_rate'> => {
+  const { sample_rate: _rate, ...rest } = spec
+  return rest
+}
+
+export function toFlow(v: FlowView): Flow {
+  const spec = viewSpec(v.spec)
+  return {
+    id: v.id,
+    name: v.name,
+    enabled: v.enabled,
+    scope: v.scope,
+    draft: spec,
+    published: v.version > 0 ? spec : null,
+    version: v.version,
+    published_at: v.saved_at,
+    published_by: v.saved_by,
+    groups: v.groups ?? [],
+    accounts: v.accounts ?? [],
+    dirty: false,
+    published_auto_timeout: v.auto_timeout,
+    stage_timeout_sum_ms: v.stage_timeout_sum_ms,
+    stats_24h: v.stats_24h,
+    created_at: v.created_at,
+    updated_at: v.updated_at
+  }
+}
+
+export const fetchFlows = async () => ((await api().get<FlowView[] | null>('/flows')) ?? []).map(toFlow)
+export const fetchFlow = async (id: number) => toFlow(await api().get<FlowView>(`/flows/${id}`))
+/** Saves the flow; a changed spec is a new version in effect at once. */
+export const saveFlow = async (id: number | null, body: { name: string; draft: Spec; scope?: Scope }) => {
+  const sent = { name: body.name, spec: sentSpec(body.draft), scope: body.scope }
+  return toFlow(id ? await api().put<FlowView>(`/flows/${id}`, sent) : await api().post<FlowView>('/flows', sent))
+}
 export const deleteFlow = (id: number) => api().del(`/flows/${id}`)
-export const setFlowGroups = (id: number, groups: number[], force = false) => api().put<Flow>(`/flows/${id}/groups`, { groups, force })
 /** Every binding (GET /bindings); put replaces a binding of another flow only with `replace`. */
 export const fetchBindings = () => api().get<BindingsView>('/bindings')
 export const putBinding = (b: Omit<Binding, 'kind'>, replace = false) => api().put<BindingsView>('/bindings', { ...b, replace })
 export const deleteBinding = (b: Pick<Binding, 'group_id' | 'account_id'>) => api().del<BindingsView>(`/bindings/${b.group_id}/${b.account_id}`)
-export const publishFlow = (id: number, expected: number) => api().post<Flow>(`/flows/${id}/publish`, { expected_version: expected })
-export const setFlowEnabled = (id: number, enabled: boolean) => api().put<Flow>(`/flows/${id}/enabled`, { enabled })
-export const setFlowScope = (id: number, scope: Scope) => api().put<Flow>(`/flows/${id}/scope`, { scope })
+/**
+ * Binds the flow to exactly `groups` (account_id 0) through PUT / DELETE
+ * /bindings; a group bound to another flow is a 409 group_conflict listing
+ * them unless `force`, as PUT /flows/:id/groups was before 0.16.0.
+ */
+export async function setFlowGroups(id: number, groups: number[], force = false): Promise<void> {
+  const current = (await fetchBindings()).bindings.filter((b) => b.account_id === 0)
+  const owner = new Map(current.map((b) => [b.group_id, b.flow_id]))
+  const wanted = new Set(groups)
+  const conflicts: GroupConflict[] = [...wanted].filter((g) => owner.has(g) && owner.get(g) !== id).map((g) => ({ group_id: g, flow_id: owner.get(g)! }))
+  if (conflicts.length && !force) {
+    throw new ApiError(409, { code: 'group_conflict', message: 'groups bound to another flow', details: { conflicts } })
+  }
+  for (const g of wanted) if (owner.get(g) !== id) await putBinding({ group_id: g, account_id: 0, flow_id: id }, true)
+  for (const b of current) if (b.flow_id === id && !wanted.has(b.group_id)) await deleteBinding(b)
+}
+/** Saving already put the spec in effect (0.16.0): reloads the flow. */
+export const publishFlow = (id: number, _expected: number) => fetchFlow(id)
+export const setFlowEnabled = async (id: number, enabled: boolean) => toFlow(await api().put<FlowView>(`/flows/${id}/enabled`, { enabled }))
+export const setFlowScope = async (id: number, scope: Scope) => toFlow(await api().put<FlowView>(`/flows/${id}/scope`, { scope }))
 
 export const runTest = (text: string, images: string[], flowId?: number) =>
   postChecked<TestResult>('/test', { text, images, flow_id: flowId || undefined })
-
-/** Imports a new-api export (§72.12); preview only counts and validates. */
-export const importConfig = (data: unknown, preview: boolean) => api().post<ImportResult>('/import', { data, preview })
 
 // ---- users
 
@@ -195,9 +259,20 @@ export const recentFrom = (now = Date.now()) => new Date(now - RECENT_DAYS * 86_
 
 export const fetchFlowVersions = (id: number) => api().get<{ current_version: number; items: FlowVersionItem[] }>(`/flows/${id}/versions`)
 export const fetchFlowVersion = (id: number, version: number) => api().get<FlowVersionDetail>(`/flows/${id}/versions/${version}`)
-export const rollbackFlow = (id: number, version: number, expected: number) =>
-  api().post<Flow>(`/flows/${id}/rollback`, { version, expected_version: expected })
-export const simulateFlow = (id: number, body: SimulateBody) => postChecked<TestResult>(`/flows/${id}/simulate`, body)
+export const rollbackFlow = async (id: number, version: number, expected: number) =>
+  toFlow(await api().post<FlowView>(`/flows/${id}/rollback`, { version, expected_version: expected }))
+/**
+ * Runs the flow on a text or a record through POST /test (0.16.0 took the
+ * simulation in): the spec in effect, or one of its versions.
+ */
+export const simulateFlow = (id: number, body: SimulateBody) =>
+  postChecked<TestResult>('/test', {
+    flow_id: id,
+    version: body.source === 'version' ? body.version : undefined,
+    text: body.event_id ? undefined : body.text,
+    images: body.event_id ? undefined : body.images,
+    event_id: body.event_id || undefined
+  })
 
 // ---- statistics; every call carries the caller's time zone so "today" is local.
 
@@ -226,7 +301,7 @@ async function getWatchList<T>(query: Query): Promise<ListResult<T> & WatchListM
     items,
     page: env.page ?? { page: 1, page_size: items.length, total: items.length },
     paged: !!env.page,
-    counts: env.counts ?? { watching: 0, watching_with_new: 0, blocking: 0 }
+    counts: env.counts ?? { watching: 0, watching_with_new: 0 }
   }
 }
 
