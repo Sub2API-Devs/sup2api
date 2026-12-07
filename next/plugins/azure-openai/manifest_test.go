@@ -35,7 +35,7 @@ var endpoints = map[string][]string{
 // of its own accounts, which the plugin needs to build their requests.
 func TestManifest(t *testing.T) {
 	m := load(t)
-	if m.Key != "azure_openai" || m.Version != "0.3.0" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.HostCompat != ">=0.3.0 <0.4.0" {
+	if m.Key != "azure_openai" || m.Version != "0.3.1" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC || m.HostCompat != ">=0.3.0 <0.4.0" {
 		t.Fatalf("identity = %s %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime, m.HostCompat)
 	}
 	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries != "runtimes/{os}-{arch}/plugin" {
@@ -58,7 +58,7 @@ func TestManifest(t *testing.T) {
 	notForwarded := []string{"openai-organization", "openai-project"}
 	fromPlatform := slices.DeleteFunc(slices.Clone(builtinPlatform("openai").PassHeaders), func(h string) bool { return slices.Contains(notForwarded, h) })
 	types := map[string]standard.Type{typeV1: azureopenai.V1(), typeDeployment: azureopenai.Deployment()}
-	suggested := map[string][]string{typeDeployment: {"openai.responses"}}
+	suggested := map[string][]string{typeV1: {"anthropic.messages", "gemini.generate"}, typeDeployment: {"openai.responses", "anthropic.messages", "gemini.generate"}}
 	for _, at := range m.AccountTypes {
 		if at.CreationGroup != "azure-openai" || at.AuthMethodLabel["en"] == "" || at.AuthMethodLabel["zh"] == "" {
 			t.Errorf("%s: creationGroup %q authMethodLabel %v", at.ID, at.CreationGroup, at.AuthMethodLabel)
@@ -66,9 +66,9 @@ func TestManifest(t *testing.T) {
 		if len(at.Platforms) != 1 || at.Platforms[0].Platform != "openai" || !slices.Equal(at.Platforms[0].Endpoints, endpoints[at.ID]) {
 			t.Fatalf("%s: platforms = %+v, want openai %v", at.ID, at.Platforms, endpoints[at.ID])
 		}
-		// The classic deployment API has no Responses: /v1/responses reaches
-		// it converted to chat once an account opens it, which the type
-		// suggests (CONTRACTS §110).
+		// The protocols the type does not declare that a new account opens
+		// by default (CONTRACTS §158): the classic deployment API has no
+		// Responses, so /v1/responses reaches it converted to chat too.
 		if !slices.Equal(at.SuggestedProtocols, suggested[at.ID]) || len(at.ConversionOptions) != 0 {
 			t.Errorf("%s: suggestedProtocols = %v, conversionOptions = %v", at.ID, at.SuggestedProtocols, at.ConversionOptions)
 		}
