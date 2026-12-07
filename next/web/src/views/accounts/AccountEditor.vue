@@ -6,14 +6,12 @@
 // DESIGN-2026-12-05-PROTOCOL-FLOW) / scheduling and limits / advanced,
 // then the plugin sections declared for the type (account.editor.section).
 // Every section keeps its edits until Save sends them in one request
-// (useAccountSave); a section with a problem is marked and opened. Once the
-// form is set up, a new account is filled in one step with its type's
-// defaults and its plugin's (createDefaults.ts: models, mapping, limits,
-// controls, protocols); the sections only read and write that state. An
-// existing account saved without models or mapping is prefilled with the
-// plugin's default ones (§41, shouldPrefillOnEdit). Every core field follows
-// the account type's common controls (hidden, fixed, a default, a required
-// proxy: commonControls.ts).
+// (useAccountSave); a section with a problem is marked and opened. A new
+// account starts from its type's declared defaults (newAccount.ts); an
+// existing account saved without models or mapping gets the plugin's
+// default ones (§41, see shouldPrefillOnEdit). Every
+// core field follows the account type's common controls (hidden, fixed, a
+// default, a required proxy: commonControls.ts).
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
@@ -21,7 +19,6 @@ import { SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast
 import type { Account, AccountType, ConversionLossPolicy, EnvironmentValues } from '@/api/types'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import { slotKey } from '@/components/plugin/slots'
-import { usePluginStore } from '@/stores/plugins'
 import GroupPicker from '@/components/GroupPicker.vue'
 import { ACCOUNT_ACTIONS, useScope } from '@/composables/useScope'
 import { useAccountCaps } from '@/composables/useAccountCaps'
@@ -37,9 +34,8 @@ import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
 import FetchedModelsModal from './FetchedModelsModal.vue'
-import { sameCreationGroup } from './accountTypeChoices'
-import { defaultMappingOf, savedAccountValues, useCommonControls, type CommonControlName, type ControlValues } from './commonControls'
-import { applyCreateDefaults, protocolSuggestion, type CreateContext, type CreateDraft } from './createDefaults'
+import { savedAccountValues, useCommonControls, type CommonControlName, type ControlValues } from './commonControls'
+import { newAccount } from './newAccount'
 import { useUsageLimitEdit } from './useUsageLimitEdit'
 import { toCards, type ModelLimitCard } from './modelLimits'
 import { SPM_WINDOW_DEFAULT } from './spmWindow'
@@ -119,8 +115,7 @@ const mergeModels = (ids: string[]) => editorModels.mergeModels(ids)
 
 // The protocol card (DESIGN-2026-12-05-PROTOCOL-FLOW): the native protocols the account passes through,
 // the protocols converted into them, each for every model or chosen ones.
-const plugins = usePluginStore()
-const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value, () => protocolSuggestion(props.accountType, plugins.createDefaultsOf))
+const protocolEdit = useProtocolEdit(() => props.accountType, () => models.value)
 /** Without an extra protocol or a model converted nothing can be lost: the policy is greyed (an account whose type is gone keeps it editable). */
 const conversionUsed = computed(() => !props.accountType || protocolEdit.conversionUsed.value)
 
@@ -200,12 +195,12 @@ function fillForm(a: Account | null | undefined, at: AccountType | null) {
   basic.proxy_id = a?.proxy_id ?? null
   proxy.reset()
   basic.conversion_loss_policy = a?.conversion_loss_policy ?? null
-  editorModels.setSaved(a?.models, a?.model_mapping)
-  if (a && shouldPrefillOnEdit(a, at)) editorModels.fill(at?.default_models ?? [], defaultMappingOf(at))
+  const initial = a ? { ...a, controls: savedAccountValues(a, coreValues()) } : newAccount(at, coreValues(), ownCaller())
+  editorModels.setSaved(initial.models, initial.model_mapping, !a)
+  if (a && shouldPrefillOnEdit(a, at)) editorModels.applyDefaults(at)
   // After the models: the matrix view needs the model list.
-  protocolEdit.setSaved(a)
-  applyValues(a ? savedAccountValues(a, coreValues()) : coreValues())
-  if (!a) fillCreateDefaults(at)
+  protocolEdit.setSaved(initial)
+  applyValues(initial.controls)
 }
 
 /** Whether the caller creates accounts at a restricted scope (capped scheduling, CONTRACTS §15.9). */
@@ -231,41 +226,16 @@ function applyValues(values: ControlValues) {
   }
 }
 
-// ---------------------------------------------------------------- a new account's defaults (createDefaults.ts)
-
-const createContext = (): CreateContext => ({ core: coreValues(), own: ownCaller(), plugin: plugins.createDefaultsOf })
-
-/** The fields the defaults fill, as the form holds them; the model limits and the usage limit are not read back (they follow a new type only where it fixes them). */
-function readDraft(): Partial<CreateDraft> {
-  const controls = Object.fromEntries(Object.keys(coreValues()).filter(name => name in basic).map(name => [name, basic[name as keyof typeof basic]]))
-  return { ...controls, models: [...models.value], model_mapping: { ...mapping.value }, protocols: protocolEdit.protocols.value, extra_protocols: protocolEdit.extra.value, model_protocols: protocolEdit.rules.value }
-}
-
-/**
- * Fills a new account with its type's defaults in one step, once the form
- * is set up; with `from`, its type changed from that one: untouched fields
- * follow, changed ones stay. Each section gets the fields written to it.
- */
-function fillCreateDefaults(at: AccountType | null, ...from: [AccountType | null | undefined] | []) {
-  const draft = readDraft()
-  const { written, prefilled } = applyCreateDefaults(draft, at, createContext(), from.length ? { from: from[0] } : undefined)
-  const has = (field: string) => (written as string[]).includes(field)
-  const { models: list, model_mapping: map, protocols, extra_protocols: extra, model_protocols: rules, ...controls } = draft
-  if (has('models') || has('model_mapping')) editorModels.fill(list ?? [], map ?? {})
-  protocolEdit.fill({ protocols: has('protocols') ? protocols : undefined, extra: has('extra_protocols') ? extra : undefined, rules: has('model_protocols') ? rules : undefined }, prefilled)
-  applyValues(Object.fromEntries(Object.entries(controls).filter(([name]) => has(name))))
-}
-
 watch(
   () => [props.account, props.accountType] as const,
-  ([a, at], previous) => {
+  ([a, at]) => {
     tab.value = 'connection'
     errors.value = {}
     credErrors.value = {}
     tabbed.clearErrors()
     editorModels.resetEditing()
-    if (!a && !previous?.[0] && sameCreationGroup(at, previous?.[1])) fillCreateDefaults(at, previous?.[1])
-    else fillForm(a, at)
+    // Another type for a new account starts the form over from its defaults.
+    fillForm(a, at)
     credentials.value = { ...(a?.credentials || {}) }
   },
   { immediate: true }

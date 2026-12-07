@@ -96,8 +96,9 @@ export function defaultProtocols(c: ProtocolColumns, protocols: readonly string[
 
 // ---------------------------------------------------------------- extra protocols
 
-/** Of the extra protocols suggested for a new account (by default the type's suggested_protocols), those a conversion serves now. */
-export function suggestedExtras(at: TypeProtocols, suggested: readonly string[] = at?.suggested_protocols ?? []): string[] {
+/** The extra protocols a new account starts with: those the plugin suggests that a conversion serves now. */
+export function suggestedExtras(at: TypeProtocols): string[] {
+  const suggested = at?.suggested_protocols ?? []
   return idsOf(protocolColumns(at).cross).filter(id => suggested.includes(id))
 }
 
@@ -126,15 +127,18 @@ export function rulesByModel(saved: readonly ModelProtocolRule[] | null | undefi
 }
 
 /**
- * The model rules suggested for a new account (by default the type's
- * suggested_model_protocols), each without the protocols the type cannot
+ * The rules a new account starts with: those the plugin suggests
+ * (suggested_model_protocols), each without the protocols the type cannot
  * serve now; a rule left without one is dropped.
  */
-export function suggestedRules(at: TypeProtocols, suggested: readonly ModelProtocolRule[] = at?.suggested_model_protocols ?? []): ModelRules {
+export function suggestedRules(at: TypeProtocols): ModelProtocolRule[] {
   const known = idsOf(allColumns(protocolColumns(at)))
-  const served = suggested.map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
-  return rulesByModel(served.filter(r => r.protocols.length))
+  const served = (at?.suggested_model_protocols ?? []).map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
+  return served.filter(r => r.protocols.length)
 }
+
+/** The extra protocols and model rules a new account starts with (and "restore the plugin's suggestion" puts back). */
+export const suggestedBinding = (at: TypeProtocols) => ({ extra_protocols: suggestedExtras(at), model_protocols: suggestedRules(at) })
 
 /** Protocol ids in the order of `order`, unknown ones last by name. */
 function sorted(ids: readonly string[], order: readonly string[]): string[] {

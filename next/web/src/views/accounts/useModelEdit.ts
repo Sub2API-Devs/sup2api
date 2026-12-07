@@ -37,7 +37,8 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
   const mappingJsonMode = ref(false)
   const mappingError = ref('')
 
-  const defaultModels = computed(() => accountType()?.default_models ?? [])
+  const defaultsFor = (at: AccountType | null | undefined) => at?.default_models ?? []
+  const defaultModels = computed(() => defaultsFor(accountType()))
   const defaultMapping = computed<Mapping>(() => defaultMappingOf(accountType()))
   /** "12 models" (+ "and 3 mappings" only when the preset has a mapping; most have none). */
   const prefillWhat = computed(() => {
@@ -126,17 +127,16 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
     mappingError.value = ''
     prefilled.value = false
   }
-  /** Prefills the list and mapping with defaults (a new account's: applyCreateDefaults; an "all models" account's: shouldPrefillOnEdit). */
-  function fill(list: readonly string[], map: Mapping) {
-    models.value = [...list]
-    mapping.value = { ...map }
+  function applyDefaults(at: AccountType | null | undefined) {
+    models.value = [...defaultsFor(at)]
+    mapping.value = { ...defaultMappingOf(at) }
     prefilled.value = models.value.length > 0 || Object.keys(mapping.value).length > 0
   }
-  /** The account's saved list and mapping. */
-  function setSaved(saved: string[] | undefined, map: Mapping | undefined) {
+  /** The account's saved list and mapping, or (`prefilled`) a new account's defaults. */
+  function setSaved(saved: string[] | undefined, map: Mapping | undefined, prefill = false) {
     models.value = [...(saved || [])]
     mapping.value = { ...(map || {}) }
-    prefilled.value = false
+    prefilled.value = prefill && (models.value.length > 0 || Object.keys(mapping.value).length > 0)
   }
   /** Back to tag / row editing without errors. */
   function resetEditing() {
@@ -170,6 +170,6 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
     mapping, prefilled, prefillWhat, defaultModels, defaultMapping, modelOptions,
     mappingText, mappingJsonMode, mappingError,
     fillDefaultModels, syncMappingText, setMappingJsonMode, formatMappingText, fillMappingTemplate, fillDefaultMapping,
-    clearPrefill, fill, setSaved, resetEditing, commitPending, payload
+    clearPrefill, applyDefaults, setSaved, resetEditing, commitPending, payload
   }
 }

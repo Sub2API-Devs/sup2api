@@ -307,7 +307,7 @@ describe('bulk account dialogs', () => {
     await w.setProps({ open: true })
     const editor = w.getComponent(OwnProtocolsField).props('editor')
     expect(codex.suggested_protocols).toEqual(['openai.chat'])
-    expect([editor.extra.value, editor.prefilled.value, editor.defaults.value]).toEqual([[], 0, ['openai.responses']])
+    expect([editor.extra.value, editor.defaults.value]).toEqual([[], ['openai.responses']])
     w.get('[data-testid="bulk-field-model_protocols"] [data-testid="protocol-entry-add"]').getComponent(ModelTagSelect).vm.$emit('update:modelValue', ['gpt-5.6'])
     await flushPromises()
     expect(editor.binding().model_protocols).toEqual([{ models: ['gpt-5.6'], protocols: ['openai.responses'] }])
