@@ -94,10 +94,14 @@ type ResetConsumeRequest struct {
 // ResetConsumeResponse answers a consume that spent (or had already spent)
 // the credit. AccountRestored reports whether the core cleared the account's
 // automatic state (the disable or cool-down of a used-up window).
+// UsageRefreshed reports whether the core then queried the account's usage
+// (wham/usage) and wrote it to the quota snapshot; UsageError says why not.
 type ResetConsumeResponse struct {
 	Outcome         string `json:"outcome"`
 	WindowsReset    int    `json:"windows_reset"`
 	AccountRestored bool   `json:"account_restored"`
+	UsageRefreshed  bool   `json:"usage_refreshed"`
+	UsageError      string `json:"usage_error,omitempty"`
 }
 
 // consumeBody is the backend's consume request; the same redeem_request_id
@@ -173,7 +177,12 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
-	return pluginsdk.DataResponse(ResetConsumeResponse{Outcome: outcome, WindowsReset: windows, AccountRestored: p.restoreAccount(ctx, id)}), nil
+	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows, AccountRestored: p.restoreAccount(ctx, id)}
+	// The snapshot still holds the used-up windows: read the usage now so
+	// the reset tab and the account list show the reset (§38).
+	out.UsageError = p.refreshUsage(ctx, id)
+	out.UsageRefreshed = out.UsageError == ""
+	return pluginsdk.DataResponse(out), nil
 }
 
 // consumeReset sends the consume request. A transport failure (status 0)
