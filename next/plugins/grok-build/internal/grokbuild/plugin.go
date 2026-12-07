@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	Version = "0.3.0"
+	Version = "0.3.1"
 
 	OfficialCLIVersion     = "1.0.45"
 	OfficialClientID       = "b1a00492-073a-47ea-816f-4c329264a828"

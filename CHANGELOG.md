@@ -8,7 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-目前没有。
+### 核心 0.3.4（开发中，讨论串 #31）：新建账号套用插件的默认账号配置（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **行为变化：API 新建账号时缺省的字段改为套用插件默认配置**（CONTRACTS §158）。`POST /accounts` 的请求体里没有某个键时，核心套用账号类型清单的默认值：`extra_protocols` ← `suggestedProtocols`（只保留当前可勾选的，不可用的静默丢弃）、`model_protocols` ← 新字段 `suggestedModelProtocols`（去掉类型当前服务不了的协议，空条目丢弃）、`models` ← `defaultModels`、`model_mapping` ← `defaultModelMapping`、`priority` / `weight` / `max_concurrency` / `rpm_limit` / `tpm_limit` / `spm_limit` / `model_limits` ← `defaultLimits`（同名通用配置项声明了默认值或固定时以它为准）。以前 API 新建不套用，`extra_protocols` 缺省就一个都不开；控制台本来就预填，所以控制台建账号的结果不变。请求里显式给出的字段（包括 `[]`、`{}`、`null`）以请求为准；`PATCH` 不带字段保持原值；存量账号不迁移、不批量改。批量建账号的脚本如果依赖“缺省 = 不开放”，要显式带 `"extra_protocols": []`、`"model_protocols": []`。own 级用户建账号时，默认值照旧钳进 own 级上限。
+- **清单 `suggestedModelProtocols`**：账号类型新字段，新建账号 `model_protocols` 的默认值（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
+- **第一方插件的默认协议**（原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）默认开 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 开放 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 默认开 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 默认开 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 默认开 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 默认开 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-07
 
