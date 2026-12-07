@@ -1,11 +1,10 @@
 // Package moderation implements the prompt moderation plugin (CONTRACTS §20,
 // 0.2 per §72): a gateway.request hook that runs the flow bound to the
-// request's group. Flows are stages of auditors (OpenAI moderation, TypeSafe
-// Jev, LLM verdict) on configured channels. Users on the watch list at the
-// enforce level (or everyone in enforce mode) are moderated before the
-// upstream call and refused on a hit; the others pass at once and are
-// moderated in the background. Suspicious users join the watch list
-// automatically, and repeated violations may ban them.
+// request's group or account. Flows are stages of auditors (OpenAI
+// moderation, TypeSafe Jev, LLM verdict) on configured channels. The binding
+// decides how: pre (moderated before the upstream call, refused on a hit) or
+// post (the request passes at once and is moderated in the background).
+// Suspicious users join the watch list automatically; the list only records.
 package moderation
 
 import (
@@ -96,12 +95,11 @@ type Plugin struct {
 	priceMu    sync.Mutex
 	priceCache map[string]priceStateEntry
 
-	// blocked maps user id -> expiry (zero = until unblocked).
-	blocked        atomic.Pointer[map[int64]time.Time]
-	blockReloadMu  sync.Mutex
-	blockReloadSeq uint64
-	refreshEvery   time.Duration
-	refreshNow     chan struct{}
+	// upgraded: the one-time conversions of upgrade.go are done (on this
+	// node's knowledge: config_state marks them for every node).
+	upgraded     atomic.Bool
+	refreshEvery time.Duration
+	refreshNow   chan struct{}
 
 	notices chan notice
 
@@ -150,17 +148,14 @@ func New() *Plugin {
 	p.postCtx, p.postCancel = context.WithCancel(context.Background())
 	c := compile(DefaultSettings())
 	p.cfg.Store(c)
-	p.cache.Store(newLRU(c.CacheEntries))
+	p.cache.Store(newLRU(cacheEntries))
 	p.sem.Store(newSemaphore(c.MaxConcurrency))
 	p.preSem.Store(newSemaphore(preSlots(c.MaxConcurrency)))
-	empty := map[int64]time.Time{}
-	p.blocked.Store(&empty)
 	noWatch := map[int64]watchEntry{}
 	p.watch.Store(&noWatch)
 	p.watchVersion.Store(-1)
 	p.snap.Store(emptySnapshot())
 	p.routes()
-	p.OnTopic(TopicBlocksChanged, p.onBroadcast(p.reloadBlocks))
 	p.OnTopic(TopicConfigChanged, p.onBroadcast(p.reloadConfig))
 	p.OnTopic(TopicWatchChanged, p.onBroadcast(p.reloadWatch))
 	p.OnTopic(TopicVerdictChanged, p.onVerdictChanged)
@@ -217,9 +212,6 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 		p.sem.Store(newSemaphore(c.MaxConcurrency))
 		p.preSem.Store(newSemaphore(preSlots(c.MaxConcurrency)))
 	}
-	if old == nil || old.CacheEntries != c.CacheEntries {
-		p.cache.Store(newLRU(c.CacheEntries))
-	}
 	if p.host != nil {
 		p.resizePool(c.MaxConcurrency, c.QueueSize)
 		// The Jev default set is compiled into the auditors.
@@ -247,7 +239,7 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 			}()
 		}
 	}
-	if !p.configured.Swap(true) || (c.enabled && (old == nil || !old.enabled)) {
+	if !p.configured.Swap(true) || (c.Enabled && (old == nil || !old.Enabled)) {
 		p.kickRefresh()
 	}
 	return nil
@@ -272,7 +264,6 @@ func (p *Plugin) Health(context.Context) (*pluginv1.HealthResponse, error) {
 		"connect_retries":  float64(connectRetries.Load()),
 		"busy":             float64(p.stats.busy.Load()),
 		"shutdown_dropped": float64(p.stats.shutdownDropped.Load()),
-		"blocked_users":    float64(p.blockedCount()),
 		"watched_users":    float64(len(*p.watch.Load())),
 	}}, nil
 }

@@ -184,10 +184,15 @@ type FlowVersion struct {
 func (FlowVersion) TableName() string { return Prefix + "flow_versions" }
 
 // FlowGroup binds a group (0 = the default flow) to a flow (0 = not
-// moderated).
+// moderated). Mode decides how its requests are moderated (post | pre),
+// SimMode is the similarity block (off | shadow | enforce) and SampleRate the
+// percent of post requests moderated (0.16.0).
 type FlowGroup struct {
-	GroupID int64 `gorm:"primaryKey;autoIncrement:false"`
-	FlowID  int64 `gorm:"not null;index:plg_moderation__flow_groups_flow_idx"`
+	GroupID    int64  `gorm:"primaryKey;autoIncrement:false"`
+	FlowID     int64  `gorm:"not null;index:plg_moderation__flow_groups_flow_idx"`
+	Mode       string `gorm:"not null;default:'post';check:plg_moderation__flow_groups_mode_check,mode IN ('post', 'pre')"`
+	SimMode    string `gorm:"not null;default:'off';check:plg_moderation__flow_groups_sim_mode_check,sim_mode IN ('off', 'shadow', 'enforce')"`
+	SampleRate int    `gorm:"type:integer;not null;default:100;check:plg_moderation__flow_groups_sample_rate_check,sample_rate BETWEEN 0 AND 100"`
 }
 
 func (FlowGroup) TableName() string { return Prefix + "flow_groups" }
@@ -198,6 +203,10 @@ type FlowAccount struct {
 	GroupID   int64 `gorm:"primaryKey;autoIncrement:false;not null;default:0;check:plg_moderation__flow_accounts_group_id_check,group_id >= 0"`
 	AccountID int64 `gorm:"primaryKey;autoIncrement:false;not null;check:plg_moderation__flow_accounts_account_id_check,account_id > 0"`
 	FlowID    int64 `gorm:"not null;check:plg_moderation__flow_accounts_flow_id_check,flow_id >= 0;index:plg_moderation__flow_accounts_flow_idx"`
+	// Mode, SimMode and SampleRate as in FlowGroup (0.16.0).
+	Mode       string `gorm:"not null;default:'post';check:plg_moderation__flow_accounts_mode_check,mode IN ('post', 'pre')"`
+	SimMode    string `gorm:"not null;default:'off';check:plg_moderation__flow_accounts_sim_mode_check,sim_mode IN ('off', 'shadow', 'enforce')"`
+	SampleRate int    `gorm:"type:integer;not null;default:100;check:plg_moderation__flow_accounts_sample_rate_check,sample_rate BETWEEN 0 AND 100"`
 }
 
 func (FlowAccount) TableName() string { return Prefix + "flow_accounts" }
@@ -217,6 +226,10 @@ type ConfigState struct {
 	ParityConverted   bool  `gorm:"not null;default:false"`
 	ParityConvertedAt *time.Time
 	ListsImported     bool `gorm:"not null;default:false"`
+	// BindingModeConverted, JevDefaultsCopied: the one-time conversions of
+	// 0.16.0 ran (upgrade.go).
+	BindingModeConverted bool `gorm:"not null;default:false"`
+	JevDefaultsCopied    bool `gorm:"not null;default:false"`
 }
 
 func (ConfigState) TableName() string { return Prefix + "config_state" }

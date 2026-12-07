@@ -10,7 +10,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 // llmqQuestions is a two-row table: one OpenAI category, one custom code
@@ -357,13 +359,13 @@ func TestLLMQuestionsInFlow(t *testing.T) {
 	oc := decodeData[ChannelView](t, h.Do("POST", "/channels", nil, map[string]any{"type": ChannelOpenAI, "name": "o", "base_url": mod.srv.URL, "api_key": "k1"}))
 	lc := decodeData[ChannelView](t, h.Do("POST", "/channels", nil, map[string]any{"type": ChannelLLM, "name": "l", "base_url": llm.srv.URL, "model": "m1", "api_key": "k2"}))
 	oa := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "o", "type": AuditorOpenAI, "channel_id": oc.ID}))
-	qa := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": lc.ID,
-		"config": map[string]any{"questions": llmqQuestions()}}))
+	qa := existingLLMQ(t, h, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": lc.ID,
+		"config": map[string]any{"questions": llmqQuestions()}})
 	if qa.Type != AuditorLLMQuestions || !strings.HasPrefix(qa.RulesVersion, "custom-") {
 		t.Fatalf("created = %+v", qa)
 	}
 	// Without a table of its own the auditor uses the default set.
-	def := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "d", "type": AuditorLLMQuestions, "channel_id": lc.ID}))
+	def := existingLLMQ(t, h, map[string]any{"name": "d", "type": AuditorLLMQuestions, "channel_id": lc.ID})
 	if def.RulesVersion != RulesVersionZH {
 		t.Fatalf("default set = %+v", def)
 	}
@@ -403,4 +405,31 @@ func TestLLMQuestionsInFlow(t *testing.T) {
 	if strings.Contains(llmqUser(ProtocolOpenAIChat, reqs[len(reqs)-1]), "初审命中") {
 		t.Fatal("a try carries a prior hint")
 	}
+}
+
+// existingLLMQ is an llm_questions auditor of body ({name, channel_id,
+// config}) as an earlier release created it: POST /auditors no longer takes
+// the type (0.16.0), the existing ones run and are edited as before.
+func existingLLMQ(t *testing.T, h *pluginsdktest.Harness, body map[string]any) AuditorView {
+	t.Helper()
+	v, _ := nodes.Load(h)
+	p := v.(*Plugin)
+	ctx := context.Background()
+	cfg, _ := json.Marshal(body["config"])
+	if body["config"] == nil {
+		cfg = []byte("{}")
+	}
+	var id int64
+	err := p.configTx(ctx, func(tx *gorm.DB) error {
+		var err error
+		id, err = insertAuditor(tx, body["name"].(string), AuditorLLMQuestions, body["channel_id"].(int64), cfg, p.now().UTC())
+		return err
+	})
+	if err == nil {
+		err = p.reloadConfig(ctx)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decodeData[AuditorView](t, h.Do("GET", fmt.Sprintf("/auditors/%d", id), nil, nil))
 }
