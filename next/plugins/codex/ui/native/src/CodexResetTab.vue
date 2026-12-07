@@ -121,6 +121,14 @@ async function showUsage(id: number, r: ResetOutcome) {
   if (r.windows_reset > 0) awaitingUsage.value = true
 }
 
+// A newer quota from the parent (the list reloaded) replaces the one read after the reset.
+watch(
+  () => props.account.quota,
+  () => {
+    freshQuota.value = null
+  }
+)
+
 watch(
   () => props.account.id,
   () => {
