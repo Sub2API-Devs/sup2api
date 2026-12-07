@@ -168,6 +168,7 @@
 
 - 插件不联网（清单没有 `net`）：两个请求都经 `pluginsdk.SendAccountRequest` 由核心通过账号代理发出（CONTRACTS §91，URL 主机须在 `externalServices`，`chatgpt.com` 已在）。
 - 头为 `backendHeaders`（`resetcredits.go`，即账号头 `accountHeaders` 加 `accept`）：`authorization: Bearer <access_token>`、`chatgpt-account-id`（凭证里有时）、`originator`、`user-agent`（账号的客户端标识，取值见第 20.2 节，默认 `sup2api` 与 `sup2api-codex/<版本>`）、`accept: application/json`，consume 另加 `content-type: application/json`。不发 `x-codex-*` 或任何伪装 Codex CLI 的头。
+  - **0.7.1 起已改**（第 38.5 节）：头对齐官方 `/wham/*` 请求：`user-agent`、`authorization`、`chatgpt-account-id`（有时）、FedRAMP 时 `x-openai-fedramp: true`、`accept: */*`，consume 另加 `content-type: application/json`；不再发 `originator`。请求经核心的账号出口 → 传输桥由 `sub2api-codex-cli` 发出，辅助进程按官方顺序重排头并补 `accept-encoding: zstd,gzip`。
 
 ### 10.3 路由（`scope: admin`，新权限 `codex:reset`）
 
@@ -714,7 +715,7 @@
 
 - **清单**：两种类型的 `quota` 加 `"query": true`，不加 `autoRefresh`：不定时查，只有控制台强制刷新（`GET /accounts/:id/quota?force=true`）和 38.3 会查。`headers`、`events` 被动采样照旧，仍是主要来源。本节推翻第 13 节“删除 `wham/usage` 查询”的部分，其余（判满只看 429 的头、`ClassifyError`）不变。
 - **请求**（`quota.go` `BuildQuotaRequest`）：`GET https://chatgpt.com/backend-api/wham/usage`，头对齐官方交互 TUI 0.174.0 的同一请求（黄金样本 `.project-files/thread27/golden-0.174.0/codex-tui/ws-limit.json`）：`user-agent`（账号的客户端标识，第 20.2 节）、`authorization: Bearer <access_token>`、`chatgpt-account-id`（凭证里有时）、`x-openai-codex-luna-reserve: 1`、`accept: */*`；FedRAMP 账号另加 `x-openai-fedramp: true`。不发 `originator`（官方这条请求没有）。没有 `access_token` → `FailedPrecondition`，凭证不是 JSON → `InvalidArgument`。
-- **发送路径**：插件只描述请求，核心的额度查询经账号出口发出；codex 声明了 `exec` + `net.direct`，核心的出口客户端被 `clitransport.Router` 包装成传输桥（CONTRACTS §143.1），所以这条请求和对话请求一样由 `sub2api-codex-cli` 发出（原生 TLS、HTTP/1.1、账号 Cookie 桶、账号代理），不走核心的 Go 直连；桥不可用时 fail-closed。核心交给桥的头是无序的 map，辅助进程对从桥来的 `GET /backend-api/wham/usage` 按官方顺序重排（`http_client.rs` `WHAM_USAGE_HEADER_ORDER`），并补上 `accept-encoding: zstd,gzip`；线上顺序为 `user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-codex-luna-reserve`、`accept`、`accept-encoding`、`host`，与黄金样本一致。
+- **发送路径**：插件只描述请求，核心的额度查询经账号出口发出；codex 声明了 `exec` + `net.direct`，核心的出口客户端被 `clitransport.Router` 包装成传输桥（CONTRACTS §143.1），所以这条请求和对话请求一样由 `sub2api-codex-cli` 发出（原生 TLS、HTTP/1.1、账号 Cookie 桶、账号代理），不走核心的 Go 直连；桥不可用时 fail-closed。核心交给桥的头是无序的 map，辅助进程对从桥来的 `GET /backend-api/wham/usage` 按官方顺序重排（`http_client.rs` `WHAM_HEADER_ORDER`，0.7.1 起覆盖所有 `/backend-api/wham/*`），并补上 `accept-encoding: zstd,gzip`；线上顺序为 `user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-codex-luna-reserve`、`accept`、`accept-encoding`、`host`，与黄金样本一致。
 - **解析**（`ParseQuotaResponse`）：
   - 两个槽位都读，按 `limit_window_seconds / 60` 用 `manifest.QuotaWindowKey` 命名（300 → `5h`，10080 → `7d`，其他时长 `<n>d` / `<n>h` / `<n>m`），与响应头被动采样同一函数，所以 key 一致、哪个槽位是 5 小时都无所谓；同长度两个窗口保留用得多的。
   - `used_percent` 缺失 → `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；不写 `status`（和响应头一样，上游不报）。
@@ -724,7 +725,7 @@
 - **自动停用的账号**：核心的手动查询不看账号状态（CONTRACTS §44.7 只约束后台复查），`auto_disabled` 的账号照样能刷新。
 - **用了重置次数后**（`resetcredits.go`）：`POST /reset-credits/consume` 得到 `reset` / `already_redeemed`、CLEAR 之后，插件调用 `pluginsdk.RefreshAccountQuota`（CONTRACTS §159）请核心立即查一次，结果写进快照。应答加 `usage_refreshed` 与失败时的 `usage_error`；刷新失败（上游拒绝、旧核心 `UNIMPLEMENTED`、核心错误）不影响 consume 的 200。`nothing_to_reset` / `no_credit` 等没花次数的结果不刷新。
 - **重置页**（`CodexResetTab`）：consume 后 `usage_refreshed` 为真时读一次快照（`GET /accounts/:id/quota`，不带 `force`，不再请求上游），显示回落后的用量；刷新失败而有窗口被重置时，把用量标为“会在账号下一次请求后更新”并带上原因。账号列表的“使用官方重置”行操作完成后控制台重新加载列表，读到的就是刷新后的快照。
-- **本次不改**：自动解除停用、过期窗口的显示方式、重置次数两个请求（`rate-limit-reset-credits`、`/consume`）的发送路径与请求头。
+- **本次不改**：过期窗口的显示方式（用户 2026-12-07 确认保持现状）。自动解除停用和重置次数请求的头原本也列在这里，用户随后决定一并做，见第 38.5、38.6 节。
 
 ### 38.3 测试
 
@@ -732,4 +733,35 @@
 - `resetcredits_test.go`：consume 后经假核心（调插件的 `BuildQuotaRequest` → 假 chatgpt.com → `ParseQuotaResponse`）刷新并替换快照；刷新失败（上游 401）、旧核心、核心错误时 200 且 `usage_error` 有原因、不含令牌；被拒的 consume 不刷新。
 - `manifest_test.go`：`query` 有、`autoRefresh` 无、`hostCompat` `>=0.3.5 <0.4.0`。
 - 界面：`CodexResetTab.spec.ts`（刷新后显示新快照且只读不强制、刷新失败的提示、快照读不到时标为待更新）。
-- 核心：`TestCodexEndToEndWireAlignment` 覆盖经 CONNECT 代理与 `sub2api-codex-cli` 的强制刷新和 consume 后刷新；`sub2api-codex-cli` 的 `wham_usage_query_has_the_official_header_order` 断言线上头顺序。
+- 核心：`TestCodexEndToEndWireAlignment` 覆盖经 CONNECT 代理与 `sub2api-codex-cli` 的强制刷新和 consume 后刷新；`sub2api-codex-cli` 的 `wham_requests_have_the_official_header_order` 断言线上头顺序。
+- 自动解除停用与全部请求经桥的测试见第 38.5、38.6 节。
+
+### 38.4 不变的部分
+
+判满只看 429 的响应头与 `ClassifyError`（第 9 节、第 13 节）；用满时停用与冷却的原因以 `Codex usage limit reached` 开头（`usageLimitReason`）。
+
+### 38.5 额度回落后自动解除“用满”停用（用户决定 2026-12-07）
+
+- 手动强制刷新、用了重置次数后的自动查询，只要 `wham/usage` 成功且显示额度已回落，`ParseQuotaResponse` 的结果就带 `automatic_state = {ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`（CONTRACTS §159.5）。核心写完快照后才应用，只解除原因以这个前缀开头的自动停用和冷却：管理员停用、401/403 等其它原因的停用和冷却不动。
+- “已回落”的判断偏保守：`rate_limit.limit_reached` 明确为 `false`，`allowed` 不是 `false`，至少有一个非 `null` 窗口，且每个非 `null` 窗口都有 `used_percent` 并 `< 100`。字段缺失、`rate_limit` 为 `null`、任一窗口 100% 都不解除。查询失败（401/403、传输错误、非 2xx、不是 JSON）不带状态，也就不动账号。
+- 不在 `ParseQuotaResponse` 里直接调用 `SetAccountAutomaticState`：账号状态变化会让核心本次查询的租约失效，快照写不进去（CONTRACTS §159.5）。
+- consume 成功后原有的 CLEAR（`restoreAccount`，第 10.3 节）保持不带前缀：重置次数确实清空了窗口，账号的任何自动停用与冷却都解除，行为同 0.7.0。
+- 测试：`quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`（各种回落 / 未回落 / 失败情况，以及前缀与 `ClassifyError` 设置的原因一致）；`resetcredits_test.go`（consume 后的自动查询经假核心应用 CLEAR）；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满停用 → 100% 时刷新不解除 → 回落后刷新解除且快照更新）。
+
+### 38.6 全部上游请求都经 `sub2api-codex-cli`（用户要求 2026-12-07）
+
+| 接口 | 原来怎么发 | 现在怎么发 | 测试 |
+| --- | --- | --- | --- |
+| `GET /wham/usage` | 0.7.0 没有这条（0.1.7 删除）；0.7.1 新增 | `BuildQuotaRequest` → 核心 `sendPluginCall`（`rowEgress`）→ 传输桥 → CLI；头按官方顺序 | e2e 强制刷新、`quota_test.go`、CLI `wham_requests_have_the_official_header_order` |
+| `GET /wham/rate-limit-reset-credits`、`POST …/consume` | `SendAccountRequest` → 核心 `accountEgress` → 传输桥 → CLI（已经经桥）；头带 `originator`、`accept: application/json`，顺序随 map | 路径不变；头改为官方 `/wham/*` 那几项（无 `originator`、`accept: */*`），CLI 按官方顺序重排 | e2e list / consume 头断言、`resetcredits_test.go`、`agent_test.go`、CLI 头顺序测试 |
+| 令牌刷新 `auth.openai.com/oauth/token` | `BuildRefreshRequest` → 核心 `refresh_renew`（`rowEgress`）→ 传输桥 → CLI | 不变（已经经桥） | e2e 第 9 步 refresh-credentials |
+| 设备码登录、Sign in with Codex 换令牌 | 路由调用 `pluginsdk.Fetch`（proxy ticket）→ `FetchWithProxyTicket` → `egressClient` → 传输桥 → CLI | 不变（已经经桥） | e2e 登录步骤 |
+| `GET /wham/accounts/check` | CLI 自己在对话 / WS 前发出 | 不变；头顺序也由同一张 `WHAM_HEADER_ORDER` 排（与原顺序一致） | CLI 测试、e2e |
+| 账号测试 `BuildTestRequest` | 核心 `testrun`（`rowEgress`）→ 传输桥 → CLI | 不变 | e2e 账号测试 |
+| 对话 HTTP | 网关 `Accounts.Egress` → 传输桥 → CLI | 不变 | e2e 对话 |
+| 对话 WS | 桥 `/ws`（原生 WS）；开关关闭时 HTTP 桥，核心不直拨 | 不变 | 既有 WS 测试 |
+| Monitor 探测 | codex 没有 Monitor | — | — |
+
+- 核心加固：账号配置的代理不可用时，`clitransport.Router.WrapEgress` 原来返回未包装的客户端（会由核心 Go 传输发出），现在 fail-closed（`core.ErrUpstreamTransportLocal`），见 CONTRACTS §159.6。
+- 证明：e2e 第 10 步断言 mock 上游收到的每一个请求都带 `Accept-Encoding: zstd,gzip`（只有辅助进程会补这个值，核心 Go 传输补的是 `gzip`）。
+
