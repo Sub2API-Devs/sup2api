@@ -435,7 +435,7 @@ func (s *Service) AutoDisableUntil(ctx context.Context, id int64, reason string,
 func (s *Service) AutoDisableByPolicy(ctx context.Context, id int64, reason string) (bool, error) {
 	out, err := s.applyAutomaticState(ctx, "", id, &pluginv1.AccountAutomaticState{
 		Action: pluginv1.AccountAutomaticState_ACTION_DISABLE, Reason: reason,
-	}, true)
+	}, true, nil)
 	if err != nil {
 		return false, err
 	}

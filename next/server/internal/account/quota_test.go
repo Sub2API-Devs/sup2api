@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
@@ -560,5 +562,134 @@ func TestQuotaQueryWithoutEgress(t *testing.T) {
 	e.plat.mu.Unlock()
 	if builds != 0 || e.plat.called("ParseQuotaResponse") != 0 || up.calls.Load() != 0 || hits.Load() != 0 {
 		t.Fatalf("plugin or upstream reached: builds %d, parses %d, upstream %d, proxy %d", builds, e.plat.called("ParseQuotaResponse"), up.calls.Load(), hits.Load())
+	}
+}
+
+// HostService.RefreshAccountQuota (CONTRACTS §159): the forced query of one
+// of the calling plugin's own accounts, whatever its status; another
+// plugin's account is not found, a type without quota.query refused, a
+// failed query comes back as the snapshot's error.
+func TestRefreshPluginAccountQuota(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	up := newQuotaUpstream(t)
+	e.plat.quotaURL = up.srv.URL + "/quota"
+	id := e.mkRawAccount("anthropic", "apikey", "sub", "sk-good-key-123", true)
+
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); core.AsError(err).Code != "invalid_argument" || up.calls.Load() != 0 {
+		t.Fatalf("type without quota: %v (calls %d)", err, up.calls.Load())
+	}
+	// Query only, no automatic refresh: the call still queries.
+	e.withQuota(&manifest.AccountQuota{Query: true, Headers: []manifest.QuotaHeader{{Key: "5h", Status: "x-status"}}})
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "relay", id); core.AsError(err).Code != "not_found" || up.calls.Load() != 0 {
+		t.Fatalf("another plugin's account: %v (calls %d)", err, up.calls.Load())
+	}
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id+1000); core.AsError(err).Code != "not_found" {
+		t.Fatalf("missing account: %v", err)
+	}
+
+	// An automatically disabled, unschedulable account is queried too, at
+	// once again after the last query.
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE accounts SET status = 'auto_disabled', schedulable = false WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	for i, pct := range []int64{100, 0} {
+		up.pct.Store(pct)
+		msg, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id)
+		if err != nil || msg != "" || up.calls.Load() != int32(i+1) {
+			t.Fatalf("refresh %d: %q %v (calls %d)", i, msg, err, up.calls.Load())
+		}
+		snap, err := e.db.AccountQuota(ctx, id)
+		if err != nil || snap == nil || snap.Source != "active" || snap.Windows["5h"].Utilization != float64(pct) {
+			t.Fatalf("snapshot %d: %+v %v", i, snap, err)
+		}
+	}
+
+	// A failed query is the snapshot's error, not a call error; the windows
+	// stay but the console sees the error.
+	up.failStatus.Store(401)
+	msg, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id)
+	if err != nil || msg == "" || up.calls.Load() != 3 {
+		t.Fatalf("failed query: %q %v (calls %d)", msg, err, up.calls.Load())
+	}
+	var status string
+	if err := e.db.SQL.QueryRowContext(ctx, `SELECT status FROM accounts WHERE id = $1`, id).Scan(&status); err != nil || status != "auto_disabled" {
+		t.Fatalf("a failed query changed the account status: %q %v", status, err)
+	}
+}
+
+// QuotaResult.automatic_state (CONTRACTS §159.5): the core applies a
+// successful query's clear once the windows are stored, so the clear's
+// generation bump cannot cost the query its lease; a failed query's state
+// and a disable are ignored.
+func TestQuotaResultAutomaticState(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	up := newQuotaUpstream(t)
+	e.plat.quotaURL = up.srv.URL + "/quota"
+	e.withQuota(&manifest.AccountQuota{Query: true, Headers: []manifest.QuotaHeader{{Key: "5h", Status: "x-status"}}})
+	const reason = "usage limit reached"
+	id := e.mkRawAccount("anthropic", "apikey", "sub", "sk-good-key-123", true)
+	if ok, err := e.svc.AutoDisableUntil(ctx, id, reason+" until later", time.Now().Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("disable: %v %v", ok, err)
+	}
+	accStatus := func() string {
+		var s string
+		if err := e.db.SQL.QueryRowContext(ctx, `SELECT status FROM accounts WHERE id = $1`, id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	e.plat.mu.Lock()
+	e.plat.quotaState = &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_DISABLE, Reason: "nope"}
+	e.plat.mu.Unlock()
+	up.pct.Store(5)
+	if msg, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil || msg != "" || accStatus() != "auto_disabled" {
+		t.Fatalf("a disable on a result: %q %v %s", msg, err, accStatus())
+	}
+
+	e.plat.mu.Lock()
+	e.plat.quotaState = &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: reason}
+	e.plat.mu.Unlock()
+	up.failStatus.Store(503)
+	if msg, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil || msg == "" || accStatus() != "auto_disabled" {
+		t.Fatalf("a failed query cleared: %q %v %s", msg, err, accStatus())
+	}
+	up.failStatus.Store(0)
+	up.pct.Store(3)
+	if msg, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil || msg != "" {
+		t.Fatalf("refresh: %q %v", msg, err)
+	}
+	snap, err := e.db.AccountQuota(ctx, id)
+	if err != nil || snap == nil || snap.Windows["5h"].Utilization != 3 || accStatus() != "active" {
+		t.Fatalf("after the clear: %+v %v %s", snap, err, accStatus())
+	}
+
+	// The cooldown there before the query goes; one a request set while
+	// the query ran stays, even with the same reason prefix.
+	if err := e.mr.Set(cooldownKey(id), reason+" (before)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil || e.mr.Exists(cooldownKey(id)) {
+		t.Fatalf("the cooldown before the query stays: %v", err)
+	}
+	e.plat.mu.Lock()
+	e.plat.quotaHook = func() { _ = e.mr.Set(cooldownKey(id), reason+" (during)") }
+	e.plat.mu.Unlock()
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := e.mr.Get(cooldownKey(id)); v != reason+" (during)" {
+		t.Fatalf("the cooldown set during the query = %q", v)
+	}
+	// Replaced during the query: the new value stays too.
+	e.plat.mu.Lock()
+	e.plat.quotaHook = func() { _ = e.mr.Set(cooldownKey(id), reason+" (replaced)") }
+	e.plat.mu.Unlock()
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := e.mr.Get(cooldownKey(id)); v != reason+" (replaced)" {
+		t.Fatalf("the cooldown replaced during the query = %q", v)
 	}
 }
