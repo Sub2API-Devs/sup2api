@@ -16,7 +16,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
-import type { Account, AccountType, ConversionLossPolicy, EnvironmentValues } from '@/api/types'
+import type { Account, AccountType } from '@/api/types'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import { slotKey } from '@/components/plugin/slots'
 import GroupPicker from '@/components/GroupPicker.vue'
@@ -24,8 +24,6 @@ import { ACCOUNT_ACTIONS, useScope } from '@/composables/useScope'
 import { useAccountCaps } from '@/composables/useAccountCaps'
 import { useAbortScope } from '@/composables/useAbortScope'
 import { fieldErrors, notifyError } from '@/utils/errors'
-import type { Override as ParamOverride } from './paramOverride/model'
-import type { HeaderOverride } from './headerOverride/model'
 import AccountCredentialsCard from './AccountCredentialsCard.vue'
 import AccountForwardingPane from './AccountForwardingPane.vue'
 import AccountModelsCard from './AccountModelsCard.vue'
@@ -38,8 +36,7 @@ import { savedAccountValues, useCommonControls, type CommonControlName, type Con
 import { newAccount } from './newAccount'
 import { useUsageLimitEdit } from './useUsageLimitEdit'
 import { toCards, type ModelLimitCard } from './modelLimits'
-import { SPM_WINDOW_DEFAULT } from './spmWindow'
-import { newAccountConcurrency } from './accountLimits'
+import { platformDefaults } from './platformDefaults'
 import { shouldPrefillOnEdit } from './modelDefaults'
 import { useModelEdit } from './useModelEdit'
 import { useAccountSave } from './useAccountSave'
@@ -62,27 +59,10 @@ const caps = useAccountCaps(editing)
 const canEditAccount = computed(() => editing.value && scope.can(props.account, ACCOUNT_ACTIONS.update))
 const canTestAccount = computed(() => editing.value && scope.can(props.account, ACCOUNT_ACTIONS.test))
 
-const basic = reactive({
-  name: '',
-  group_ids: [] as number[],
-  proxy_id: null as number | null,
-  priority: 10,
-  weight: 1,
-  max_concurrency: 0,
-  schedulable: true,
-  auto_disable: true,
-  rpm_limit: 0,
-  tpm_limit: 0,
-  spm_limit: 0,
-  spm_window_seconds: SPM_WINDOW_DEFAULT as number | null,
-  environment: {} as EnvironmentValues,
-  header_passthrough: [] as string[],
-  header_override: null as HeaderOverride | null,
-  param_override: null as ParamOverride | null,
-  conversion_loss_policy: null as ConversionLossPolicy | null
-})
+const { model_limits: platformModelLimits, ...platformBasics } = platformDefaults()
+const basic = reactive({ name: '', group_ids: [] as number[], proxy_id: null as number | null, ...platformBasics })
 /** 指定模型限速 (CONTRACTS §68), edited as cards and saved as one entry per list. */
-const modelLimitCards = ref<ModelLimitCard[]>([])
+const modelLimitCards = ref<ModelLimitCard[]>(toCards(platformModelLimits))
 const credentials = ref<Record<string, unknown>>({})
 const errors = ref<Record<string, string>>({})
 const credErrors = ref<Record<string, string>>({})
@@ -205,11 +185,8 @@ function fillForm(a: Account | null | undefined, at: AccountType | null) {
 
 /** Whether the caller creates accounts at a restricted scope (capped scheduling, CONTRACTS §15.9). */
 const ownCaller = () => scope.level(ACCOUNT_ACTIONS.create) === 'own'
-/** The core's values of the controls (before the plugin's defaults). */
-const coreValues = (): ControlValues => ({
-  priority: 10, weight: 1, max_concurrency: newAccountConcurrency(scope.level(ACCOUNT_ACTIONS.create)), schedulable: true, auto_disable: true,
-  rpm_limit: 0, tpm_limit: 0, spm_limit: 0, spm_window_seconds: SPM_WINDOW_DEFAULT, environment: {}, header_passthrough: [], header_override: null, param_override: null, model_limits: []
-})
+/** The platform's values of the fields (before the plugin's defaults). */
+const coreValues = (): ControlValues => platformDefaults(scope.level(ACCOUNT_ACTIONS.create))
 /** Controls kept outside `basic`. */
 const setControl: Partial<Record<CommonControlName, (v: any) => void>> = {
   model_limits: v => (modelLimitCards.value = toCards(v)),
