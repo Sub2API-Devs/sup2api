@@ -384,9 +384,18 @@ type AccountType struct {
 	// only: it opens nothing on an account by itself and does not touch
 	// existing accounts. Protocol ids, no wildcards.
 	SuggestedProtocols []string `json:"suggestedProtocols,omitempty"`
+	// SuggestedModelProtocols are the model_protocols the console prefills
+	// into a new account of this type, like SuggestedProtocols a suggestion
+	// only: an account created through the API without model_protocols has
+	// none, and existing accounts are not touched (CONTRACTS §158).
+	// Complete model ids (no "*"), a model in one rule only, at most
+	// MaxSuggestedModelProtocols rules; the protocols of a rule are the
+	// type's own or convertible ones.
+	SuggestedModelProtocols []ModelProtocolRule `json:"suggestedModelProtocols,omitempty"`
 	// ConversionOptions are the type's options for the conversion serving
-	// a client protocol, keyed by that protocol (one of SuggestedProtocols),
-	// then by option name (ConversionOptionNames).
+	// a client protocol, keyed by that protocol (one of SuggestedProtocols
+	// or of the protocols of SuggestedModelProtocols), then by option name
+	// (ConversionOptionNames).
 	ConversionOptions map[string]map[string]string `json:"conversionOptions,omitempty"`
 	// DefaultModels and DefaultModelMapping prefill the core account fields
 	// models / model_mapping when the console creates an account of this
@@ -525,6 +534,18 @@ const (
 func (q *AccountQuota) Supported() bool {
 	return q != nil && (len(q.Headers) > 0 || len(q.Events) > 0 || q.Query)
 }
+
+// ModelProtocolRule is one rule of AccountType.SuggestedModelProtocols, in
+// the shape of an account's model_protocols entry: its models are served on
+// its protocols only.
+type ModelProtocolRule struct {
+	Models    []string `json:"models"`
+	Protocols []string `json:"protocols"`
+}
+
+// MaxSuggestedModelProtocols bounds AccountType.SuggestedModelProtocols; it
+// equals the per-account limit of model_protocols entries.
+const MaxSuggestedModelProtocols = 50
 
 // AccountDefaultLimits are the suggested scheduling and limits of a new
 // account; an absent field keeps the console's own default. The ranges are
