@@ -88,35 +88,37 @@ pub(crate) fn order_codex_http_headers(headers: HeaderMap) -> HeaderMap {
     out
 }
 
-/// The official TUI's usage query (`GET /backend-api/wham/usage`, its
-/// `/status` and rate-limit refresh), which the plugin's quota query
-/// (`BuildQuotaRequest`) describes and the core sends through this bridge.
-pub(crate) const WHAM_USAGE_PATH: &str = "/backend-api/wham/usage";
+/// The ChatGPT backend's `/wham/*` endpoints of codex-rs `backend-client`
+/// (usage, rate-limit reset credits and their consume).
+const WHAM_PATH_PREFIX: &str = "/backend-api/wham/";
 
-/// Insertion order of the official `GET /backend-api/wham/usage`
-/// (golden-0.174.0 codex-tui/ws-limit): `user-agent`, `authorization`,
-/// `chatgpt-account-id`, `x-openai-codex-luna-reserve`, reqwest's default
+/// Insertion order of the official `/backend-api/wham/*` requests
+/// (golden-0.174.0 codex-tui/ws-limit: `GET wham/usage` and
+/// `GET wham/rate-limit-reset-credits`): `user-agent`, `authorization`,
+/// `chatgpt-account-id`, `x-openai-codex-luna-reserve` (usage only), the
+/// `content-type` reqwest's `.json()` adds to a POST, reqwest's default
 /// `accept`, then `accept-encoding` (tower-http) and `cookie`; hyper writes
-/// `host` last. `x-openai-fedramp` (a FedRAMP account) follows the account
-/// id as on the Responses request.
-pub(crate) const WHAM_USAGE_HEADER_ORDER: &[&str] = &[
+/// `content-length` and `host` last. `x-openai-fedramp` (a FedRAMP account)
+/// follows the account id as on the Responses request.
+pub(crate) const WHAM_HEADER_ORDER: &[&str] = &[
     "user-agent",
     "authorization",
     "chatgpt-account-id",
     "x-openai-fedramp",
     "x-openai-codex-luna-reserve",
+    "content-type",
     "accept",
     "accept-encoding",
     "cookie",
 ];
 
-/// Rebuilds a usage query's headers in the official order; headers outside
-/// the table keep their relative order before `accept`.
-pub(crate) fn order_wham_usage_headers(headers: HeaderMap) -> HeaderMap {
+/// Rebuilds a `/wham/*` request's headers in the official order; headers
+/// outside the table keep their relative order before `content-type`.
+pub(crate) fn order_wham_headers(headers: HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(headers.len());
     for (name, value) in crate::ws_upstream::order_headers(
         &headers,
-        WHAM_USAGE_HEADER_ORDER,
+        WHAM_HEADER_ORDER,
         "x-openai-codex-luna-reserve",
     ) {
         out.append(name, value);
@@ -124,10 +126,11 @@ pub(crate) fn order_wham_usage_headers(headers: HeaderMap) -> HeaderMap {
     out
 }
 
-/// Whether the core asks for the usage query through the bridge: its header
-/// order is the official one, not the order the core's map gave.
-fn is_wham_usage_query(spec: &HttpRequestSpec, method: &Method, url: &Url) -> bool {
-    spec.from_bridge && *method == Method::GET && url.path() == WHAM_USAGE_PATH
+/// Whether the core asks for a `/wham/*` request (the plugin's usage query,
+/// reset credits list and consume) through the bridge: its header order is
+/// the official one, not the order the core's map gave.
+fn is_wham_request(spec: &HttpRequestSpec, url: &Url) -> bool {
+    spec.from_bridge && url.path().starts_with(WHAM_PATH_PREFIX)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -703,8 +706,8 @@ impl CodexHttpPool {
         // the caller undecoded (clitransport `callerHadAcceptEncoding`).
         if is_codex_post {
             header_map = order_codex_http_headers(header_map);
-        } else if is_wham_usage_query(spec, &method, &parsed_url) {
-            header_map = order_wham_usage_headers(header_map);
+        } else if is_wham_request(spec, &parsed_url) {
+            header_map = order_wham_headers(header_map);
         }
 
         let resp = client
@@ -1197,12 +1200,12 @@ mod tests {
             "{head}"
         );
     }
-    /// The core's quota query arrives with its headers in map order; it
-    /// leaves with the official TUI's (golden-0.174.0 codex-tui/ws-limit:
-    /// user-agent, authorization, chatgpt-account-id,
-    /// x-openai-codex-luna-reserve, accept, accept-encoding, host).
+    /// The core's `/wham/*` requests arrive with their headers in map
+    /// order; they leave with the official TUI's (golden-0.174.0
+    /// codex-tui/ws-limit: user-agent, authorization, chatgpt-account-id,
+    /// [x-openai-codex-luna-reserve], accept, accept-encoding, host).
     #[tokio::test]
-    async fn wham_usage_query_has_the_official_header_order() {
+    async fn wham_requests_have_the_official_header_order() {
         let shuffled = vec![
             ("accept".to_string(), "*/*".to_string()),
             ("x-openai-codex-luna-reserve".to_string(), "1".to_string()),
@@ -1210,8 +1213,14 @@ mod tests {
             ("authorization".to_string(), "Bearer t".to_string()),
             ("user-agent".to_string(), "codex-tui/0.174.0".to_string()),
         ];
-        let (names, head, body) =
-            capture_request("GET", WHAM_USAGE_PATH, shuffled.clone(), Vec::new(), false).await;
+        let (names, head, body) = capture_request(
+            "GET",
+            crate::wham::WHAM_USAGE_PATH,
+            shuffled.clone(),
+            Vec::new(),
+            false,
+        )
+        .await;
         assert!(body.is_empty());
         assert!(
             head.starts_with("GET /backend-api/wham/usage HTTP/1.1\r\n"),
@@ -1235,15 +1244,61 @@ mod tests {
             head.contains("\r\naccept-encoding: zstd,gzip\r\n"),
             "{head}"
         );
-        // Another wham path keeps the order it was given.
+        // The reset credits list, as the golden GET.
+        let list: Vec<_> = shuffled
+            .iter()
+            .filter(|(k, _)| k != "x-openai-codex-luna-reserve")
+            .cloned()
+            .collect();
         let (names, _, _) = capture_request(
             "GET",
             "/backend-api/wham/rate-limit-reset-credits",
-            shuffled,
+            list.clone(),
             Vec::new(),
             false,
         )
         .await;
+        assert_eq!(
+            names,
+            [
+                "user-agent",
+                "authorization",
+                "chatgpt-account-id",
+                "accept",
+                "accept-encoding",
+                "host",
+            ]
+        );
+        // The consume POST: content-type from reqwest's .json() before accept.
+        let mut consume = list.clone();
+        consume.insert(
+            0,
+            ("content-type".to_string(), "application/json".to_string()),
+        );
+        let (names, _, body) = capture_request(
+            "POST",
+            "/backend-api/wham/rate-limit-reset-credits/consume",
+            consume,
+            br#"{"redeem_request_id":"x"}"#.to_vec(),
+            false,
+        )
+        .await;
+        assert_eq!(body, br#"{"redeem_request_id":"x"}"#);
+        assert_eq!(
+            &names[..6],
+            [
+                "user-agent",
+                "authorization",
+                "chatgpt-account-id",
+                "content-type",
+                "accept",
+                "accept-encoding",
+            ],
+            "{names:?}"
+        );
+        // A path outside /wham/ keeps the order it was given.
+        let (names, _, _) =
+            capture_request("GET", "/backend-api/other", list, Vec::new(), false).await;
         assert_eq!(names[0], "accept", "{names:?}");
     }
 }
