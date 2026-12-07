@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/moderation/sim"
 )
 
 // Legacy modes: the retired settings key mode (up to 0.15.x the master
@@ -31,7 +33,7 @@ const (
 	BindingPre  = "pre"  // first; a hit refuses the request
 )
 
-// Similarity block modes of a binding (sim_mode; 0.16.0 stores them only).
+// Similarity block modes of a binding (sim_mode, simblock.go).
 const (
 	SimOff     = "off"
 	SimShadow  = "shadow"
@@ -112,7 +114,7 @@ type Settings struct {
 	NotifyWebhookURL      string `json:"notify_webhook_url"`
 	NotifyWebhookSecret   string `json:"notify_webhook_secret"`
 
-	// The similarity block (CONTRACTS §72.18; 0.16.0 stores them only).
+	// The similarity block (CONTRACTS §72.19, simblock.go).
 	SimEnabled            bool    `json:"sim_enabled"`
 	SimBlockThreshold     float64 `json:"sim_block_threshold"`
 	SimReviewThreshold    float64 `json:"sim_review_threshold"`
@@ -408,6 +410,7 @@ type config struct {
 	jevDefault   JevQuestions
 	limits       planLimits // chunking of the moderated content
 	maxInflight  int64      // bytes of hook requests in progress (max_inflight_mb)
+	simCfg       sim.Config // the similarity block's thresholds (simConfig)
 }
 
 // compile derives the runtime config from settings.
@@ -415,6 +418,7 @@ func compile(s Settings) *config {
 	c := &config{Settings: s}
 	c.limits = planLimits{maxChars: s.InputMaxChars, maxChunks: s.InputMaxChunks, maxImages: s.InputMaxImages}
 	c.maxInflight = int64(s.MaxInflightMB) << 20
+	c.simCfg = simConfig(s)
 	c.cacheTTL = time.Duration(s.VerdictCacheDays) * 24 * time.Hour
 	c.ttft = time.Duration(s.TTFTTimeoutMs) * time.Millisecond
 	c.watchFor = time.Duration(s.WatchDays) * 24 * time.Hour

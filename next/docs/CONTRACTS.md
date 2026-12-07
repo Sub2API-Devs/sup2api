@@ -4859,7 +4859,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 - 绑定（控制台叫“审核方案”，`flow_groups`、`flow_accounts` 两张表）新增三列（迁移 `0014_binding_mode.sql`，只加列、幂等，可滚动）：
   - `mode text NOT NULL DEFAULT 'post'`，`CHECK (mode IN ('post','pre'))`：`pre` = 前置拦截（先审后发，命中按 `block_status` / `block_message` 拒绝），`post` = 后置观察（立即放行，后台审核）；
-  - `sim_mode text NOT NULL DEFAULT 'off'`，`CHECK (sim_mode IN ('off','shadow','enforce'))`：相似拦截档位，0.16.0 只存取不执行；
+  - `sim_mode text NOT NULL DEFAULT 'off'`，`CHECK (sim_mode IN ('off','shadow','enforce'))`：相似拦截档位（执行见 §72.19）；
   - `sample_rate integer NOT NULL DEFAULT 100`，`CHECK (sample_rate BETWEEN 0 AND 100)`：后置抽样比例，`pre` 不抽样。
 - 匹配顺序不变（账号（限定分组）→ 账号（任意分组）→ 分组 → 默认，§72.17）。请求按**命中的那条绑定**的 `mode` / `sample_rate` 处理；回退到更宽的绑定（流程停用、未发布或已删除）时随那条绑定。`busy`（并发满）与 `fail_policy` 只对 `pre` 生效。
 - 全局 `mode` 退役，由总开关 `enabled` 取代：关时所有绑定都不生效。
@@ -4907,6 +4907,52 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 迁移 0014 只加列，0.15 节点读不到新列也照常运行，可滚动升级。滚动期间：0.15 节点仍按全局 `mode`、spec 的 `sample_rate` 和 `blocks` 表处理；0.16.0 节点按绑定处理。
 - 回退到 0.15：新列被忽略；绑定上的 `mode` / `sample_rate` 不再生效（按 `mode` 设置与 spec 的 100% 抽样处理）；0.16.0 期间不再写 `blocks`，回退后没有新封禁记录。
 - 测试：`binding_mode_test.go`（`TestBindingDecidesHandling`、`TestBindingModeAPI`、`TestUpgradeConversions`、`TestUpgradeConversionsObserve`、`TestMigration0014Rolling`）、`stats_api_test.go`（`TestFlowSaveTimeoutAndDelete`、`TestFlowLegacyStages`、`TestStatusWatchingWithNew`）、`watch_staff_test.go`、`settings_check_test.go`、`unit_test.go` `TestRetiredSettings016`；控制台 `settingsForm.spec.ts`、`SettingsTab.spec.ts`、`pickers.spec.ts`。
+
+### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
+
+算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
+
+#### 72.19.1 数据（迁移 `0015_sim_index.sql`，只加不删、幂等，可滚动）
+
+- `sim_entries`：正例条目。`scope`（与判定缓存同一 scope：清空计数 + 流程 + 指纹）、`hit_id`（命中集合 id）、`event_id`（来源记录）、`residual`（残差原文；`store_text` 关时为空）、`shingles`、`residual_count`、`signature`（`Signature.Encode`）、`categories`、`highest_score`（来源命中的分类与最高分，相似拦截的记录照抄）、`strength`（`auditor` / `confirmed` / `review_only`）、`state`（`active` / `deleted`）、`fp_count`、`created_at`、`updated_at`、`expires_at`（`verdict_cache_days`）、`last_hit_at`（预留，本版不回写）。唯一索引 `(scope, hit_id)`：同一命中集合在同一 scope 只有一个条目；索引 `(scope, updated_at)`、`(event_id)`、`(expires_at)`。
+- `sim_negatives`：负例（被标为误拦的相似拦截的残差），列同上去掉强度类；`sim_stop_shingles`：停用 shingle（`hash`、`df`、`source` = `df` / `seed`、`built_at`）。
+- `events` 加 `sim_hit`（相似拦截决定的记录）、`sim_conflict`（相似层认为相近、审核器放行），各有 `created_at` 上的部分索引；`stats_hourly` 加 `sim_block`、`sim_review`、`sim_shadow`、`sim_conflict`。
+
+#### 72.19.2 写入
+
+- 只有审核器判命中的记录产生条目：非重放、非相似拦截（禁止传递）、运行没有出错、判定块不含图片、有命中集合（`trace.cache`）。残差取判定块里 user / tool / document 段，去掉精确缓存已放行的段和被 6 个以上命中集合共用的段；有效 shingle 少于 15 不建条目。最高分离阈值不到 0.05 的命中只建 `review_only` 条目。
+- 条目在记录写库之后插入（`afterWrite`，带 `event_id`），`ON CONFLICT (scope, hit_id) DO NOTHING`；之后本节点同步并广播。
+
+#### 72.19.3 多节点
+
+- PostgreSQL 为权威。每个节点把“有 `sim_mode ≠ off` 的绑定的流程”的 scope 载入内存 `sim.Matcher`（每 scope 最多 50000 条，按最近命中淘汰）。scope 集合变化（换流程、改指纹、清空判定缓存）、停用表重建（`max(built_at)` 变化）或距上次全量载入满 1 小时时全量重建；其余时候按 `updated_at` 游标（回看 30 秒）增量同步。同步随 5 秒的刷新循环执行，收到广播 `sim.changed`（无载荷）时立即执行。
+- 请求路径只读内存索引；有候选时才按 id 从 PG 取 shingles 精排（只取 `state='active'` 且未过期的行，所以已删除、过期的条目即使还在内存里也不会命中）。
+
+#### 72.19.4 请求路径
+
+- 位置：精确缓存之后、送审之前。前置在钩子里，后置在 worker 里（worker 用 KV 再查一次精确缓存之后）。查询残差同写入规则（精确放行过的段、本次已按精确命中重放的段不进残差），所以**精确放行过的段不会被相似拦截**。
+- 判定用设置里的阈值（`sim_block_threshold`、`sim_review_threshold`、`sim_containment`、`sim_confirmed_threshold`、`sim_min_shingles`；`sim.Config.Decide`），结果写 `events.trace.sim`：`{mode, action, reason, enforced, best, candidates, windows, scope, residual_chars}`，`best` / `candidates` 是 `sim.Explain` 加 `source_event_id`。`action = none` 不写。
+- `off`：不查。`shadow`：只计算并写 `trace.sim`（`action` 是本来会做的动作），请求照常走审核器。`enforce`：
+  - `block`：不调审核器。前置按 `block_status` / `block_message` 拒绝（拒绝码 `moderation_blocked`）；后置记为命中，请求不受影响，判定窗口覆盖的段之外的内容照常送审（同精确命中的“只重放命中部分”）。记录 `sim_hit = true`、`result` 为 `block` / `hit`、`text` 为残差、分类与最高分取自来源条目、`trace.sim.enforced = true`。**不算新违规**：与重放一样只计流程行（audited、hit，前置另计 blocked 与请求行；计入 `sim_block`，不计入 `replayed`），不计用户日统计、不进观察名单（同一段历史在每一轮对话都会再次命中）。不产生条目。
+  - `review`：照常送审，`trace.sim` 记候选。
+- 冲突：`trace.sim` 有 `block` 或 `review`（含影子）而审核器放行（`pass` / `overturned`）时记录 `sim_conflict = true`，且**无论 `record_pass` 都写记录**（影子评估与人工过目要用）。
+- 统计（流程行）：`sim_block` = 生效的相似拦截，`sim_review` = 生效档位下的复审带，`sim_shadow` = 影子档位下的判定（本来会拦或进复审带），`sim_conflict` = 冲突。`GET /status` 的 `today` 加 `exact_hits`（精确命中重放，等于 `replayed`）、`sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`；`GET /stats/trend` 的流程点加 `sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`。
+
+#### 72.19.5 复审纠正（`POST /events/review` 之后，`simReviewed`）
+
+- 相似拦截的记录被标 `false_positive`：来源条目 `fp_count + 1`、降为 `review_only`，累计 2 次置 `deleted`；记录的残差（记录 `text`）作为负例写入；用它反查同一 scope 的正例，Jaccard ≥ 复审下限的条目一并降为 `review_only`。
+- 审核器命中的记录：`false_positive` → 它产生的条目置 `deleted`；`confirmed` → 升为 `confirmed`（阈值改用 `sim_confirmed_threshold` 与包含度 0.95）；`pending` → 把 `confirmed` 退回 `auditor`。
+- 先写 PG，再同步本节点并广播 `sim.changed`。
+
+#### 72.19.6 清理（`cleanup` 任务）
+
+物理删除过期或 `deleted` 的条目与过期负例；用最近 3 天（通过记录的保留期）`result='pass'` 且有原文的记录（最多 20000 条）与内置模板 `sim.SeedTemplates` 重建停用表（`BuildStopSet`，DF 上限 0.5%、至少 3 条），整表替换；之后各节点因 `built_at` 变化全量重建索引。
+
+#### 72.19.7 接口
+
+- `GET /events`：列表项（与详情）加 `match`（`exact` 重放 / `similar` 相似拦截 / `auditor`）、`sim_action`（`block` 生效拦截 / `review` 生效档位下的复审带 / `shadow` 影子档位下有判定 / `""`）与布尔 `sim_conflict`；筛选加 `match=exact|similar|auditor`（其他值 400 `enum`）与 `sim_conflict=true|false`。
+- `GET /events/:id`：加 `sim`（即 `trace.sim`，没有时 null）与 `sim_source`（`{event_id, entry_id, text, residual}`：来源记录 id 与原文、条目残差；来源已删除时 `event_id` 为 0、`text` 为 null）。
+- 逐项对照见 `thread33/api-contract.md` 第 11 节。
 
 ## 73. 账号成功率、用量、原始倍率计费与用量限制（2026-10-31，用户要求参照 new-api）
 

@@ -310,6 +310,9 @@ type Trace struct {
 	// Cache: the hit set of the verdict chunk of a hit (cache.go), and on a
 	// replayed record where the hit came from.
 	Cache *CacheInfo `json:"cache,omitempty"`
+	// Sim: what the similarity block decided about the request
+	// (simblock.go).
+	Sim *SimTrace `json:"sim,omitempty"`
 }
 
 // CacheInfo ties a hit record to the verdict cache. Key, Segs and FP name
@@ -328,7 +331,7 @@ type CacheInfo struct {
 // ownRun is the run of the trace's chunk alone, without what belongs to the
 // request it was part of: the form a cached hit keeps (storedHit).
 func (t Trace) ownRun() Trace {
-	t.Chunk, t.Chunks, t.Input, t.Cache, t.InputMessageDropped = 0, nil, nil, nil, ""
+	t.Chunk, t.Chunks, t.Input, t.Cache, t.Sim, t.InputMessageDropped = 0, nil, nil, nil, nil, ""
 	return t
 }
 

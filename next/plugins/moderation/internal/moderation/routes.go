@@ -188,6 +188,16 @@ type Event struct {
 	KeepUntil        *time.Time `json:"keep_until"`
 	// Replayed: decided by a cached hit (trace.cache), not a new violation.
 	Replayed bool `json:"replayed"`
+	// Match is what decided the record: exact (a replayed cached hit),
+	// similar (the similarity block, trace.sim) or auditor. SimConflict: the
+	// auditors passed a request the similarity block found close to a
+	// blocked one (CONTRACTS §72.19).
+	Match       string `json:"match"`
+	SimConflict bool   `json:"sim_conflict"`
+	// SimAction is what the similarity block did: block (enforced), review
+	// (the review band under enforce), shadow (a decision under shadow, the
+	// action in trace.sim), "" (nothing).
+	SimAction string `json:"sim_action"`
 	// FlowSource is how the request found its flow (FlowSourceGroup ...);
 	// FlowFallback, with source fallback, the binding that did not apply.
 	// Both are left out on the records of before 0.10.0 (§72.17).
@@ -225,12 +235,27 @@ type EventDetail struct {
 	// Detail context (new-api GetModerationRecord): the other records of the
 	// same request, the flow version that ran, the user's state now and the
 	// full text of the saved input message.
+	// Sim is trace.sim; SimSource the entry of its deciding candidate:
+	// the record the entry came from and its text, and the residual the
+	// entry holds (null without a candidate).
+	Sim          *SimTrace     `json:"sim"`
+	SimSource    *SimSource    `json:"sim_source"`
 	FlowName     string        `json:"flow_name"`
 	FlowCurrent  int           `json:"flow_current_version"`
 	FlowSnapshot any           `json:"flow_snapshot"`
 	Related      []RelatedItem `json:"related"`
 	UserState    UserState     `json:"user_state"`
 	InputText    string        `json:"input_text"`
+}
+
+// SimSource is the source of a similarity decision (EventDetail.SimSource).
+// EventID is 0 and Text null when the source record is gone; Residual is ""
+// when the entry is gone or was stored without store_text.
+type SimSource struct {
+	EventID  int64   `json:"event_id"`
+	EntryID  int64   `json:"entry_id"`
+	Text     *string `json:"text"`
+	Residual string  `json:"residual"`
 }
 
 // RelatedItem is another record of the same request.
@@ -253,7 +278,7 @@ type UserState struct {
 const eventColumns = `id, created_at, request_id, user_id, api_key_id, group_id, model, protocol, endpoint, session_fp, mode, timing, result,
 	flow_id, flow_version, severity, hit_categories, highest_category, highest_score, review_status, reviewed_by, reviewed_at,
 	counted, input_format, text_chars, image_count, input_message_size, latency_ms, queue_ms, keep_until, replayed,
-	verdict, reason, error, llm_model, flow_source, flow_fallback_id, flow_fallback_reason, level, level_source`
+	verdict, reason, error, llm_model, flow_source, flow_fallback_id, flow_fallback_reason, level, level_source, sim_hit, sim_conflict`
 
 // eventOf is the record of a stored row (the columns of eventColumns),
 // normalized.
@@ -265,7 +290,15 @@ func eventOf(m model.Event) Event {
 		InputFormat: m.InputFormat, TextChars: m.TextChars, ImageCount: m.ImageCount, InputMessageSize: m.InputMessageSize,
 		LatencyMs: m.LatencyMs, QueueMs: m.QueueMs, KeepUntil: m.KeepUntil, Replayed: m.Replayed, FlowSource: m.FlowSource,
 		fallbackID: m.FlowFallbackID, fallbackReason: m.FlowFallbackReason, Level: m.Level, LevelSource: m.LevelSource,
-		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel}
+		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel, SimConflict: m.SimConflict}
+	switch {
+	case m.SimHit:
+		e.Match = MatchSimilar
+	case m.Replayed:
+		e.Match = MatchExact
+	default:
+		e.Match = MatchAuditor
+	}
 	e.normalize()
 	return e
 }
@@ -300,6 +333,18 @@ func eventFilter(req *pluginv1.HTTPRequest) *sqlFilter {
 	f.enum(req, "review_status", reviewStatuses...)
 	f.enum(req, "timing", TimingPre, TimingPost)
 	f.flag(req, "replayed", "replayed")
+	f.flag(req, "sim_conflict", "sim_conflict")
+	switch v := pluginsdk.Query(req, "match"); v {
+	case "":
+	case MatchExact:
+		f.add("replayed")
+	case MatchSimilar:
+		f.add("sim_hit")
+	case MatchAuditor:
+		f.add("NOT replayed AND NOT sim_hit")
+	default:
+		f.errs = f.errs.Add("match", "enum", "match must be one of exact, similar, auditor / match 取值为 exact、similar、auditor")
+	}
 	f.enum(req, "verdict", VerdictPass, VerdictFlag, VerdictBlock, VerdictError)
 	f.enum(req, "action", ActionAllow, ActionDeny)
 	f.enum(req, "mode", ModeObserve, ModeEnforce)
@@ -427,6 +472,7 @@ func (p *Plugin) listEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		items[i] = EventListItem{Event: eventOf(r), TextExcerpt: deref(r.Text)}
 		if len(r.Trace) > 0 {
 			items[i].Trace = r.Trace
+			items[i].SimAction = simTraceOf(r.Trace).action()
 		}
 	}
 	return pluginsdk.ListResponse(items, pluginsdk.Page{Page: page, PageSize: size, Total: total}), nil
@@ -452,6 +498,8 @@ func (p *Plugin) getEvent(ctx context.Context, req *pluginv1.HTTPRequest) (*plug
 	d := EventDetail{Event: eventOf(row), Text: row.Text}
 	if len(row.Trace) > 0 {
 		d.Trace = jsonRaw(row.Trace)
+		d.Sim = simTraceOf(row.Trace)
+		d.SimAction = d.Sim.action()
 	}
 	if err := p.eventContext(ctx, db, &d); err != nil {
 		return nil, err
@@ -462,7 +510,7 @@ func (p *Plugin) getEvent(ctx context.Context, req *pluginv1.HTTPRequest) (*plug
 // eventContext fills the detail context of a record.
 func (p *Plugin) eventContext(ctx context.Context, db *gorm.DB, d *EventDetail) error {
 	for _, load := range []func(context.Context, *gorm.DB, *EventDetail) error{
-		relatedEvents, p.flowContext, eventExtras,
+		relatedEvents, p.flowContext, eventExtras, simSource,
 	} {
 		if err := load(ctx, db, d); err != nil {
 			return err
@@ -525,6 +573,38 @@ func eventExtras(ctx context.Context, db *gorm.DB, d *EventDetail) error {
 	if row.InputMessage != nil {
 		d.InputText = MessageText(d.InputFormat, *row.InputMessage)
 	}
+	return nil
+}
+
+// simSource adds the source of the record's similarity decision.
+func simSource(_ context.Context, db *gorm.DB, d *EventDetail) error {
+	if d.Sim == nil || d.Sim.Best == nil {
+		return nil
+	}
+	src := &SimSource{EntryID: d.Sim.Best.EntryID}
+	var entry model.SimEntry
+	err := db.Select("event_id, residual").Where("id = ?", src.EntryID).Take(&entry).Error
+	switch {
+	case err == nil:
+		src.Residual = entry.Residual
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return err
+	}
+	eventID := d.Sim.Best.SourceEventID
+	if eventID == 0 && entry.EventID != nil {
+		eventID = *entry.EventID
+	}
+	if eventID > 0 {
+		var ev model.Event
+		err := db.Select("id, text").Where("id = ?", eventID).Take(&ev).Error
+		switch {
+		case err == nil:
+			src.EventID, src.Text = ev.ID, ev.Text
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		}
+	}
+	d.SimSource = src
 	return nil
 }
 
@@ -691,6 +771,7 @@ func (p *Plugin) reviewEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*
 		}
 	}
 	synced := p.syncReviewed(ctx, in.IDs, in.Status)
+	p.simReviewed(ctx, in.IDs, in.Status)
 	return pluginsdk.DataResponse(map[string]any{"updated": updated, "status": in.Status, "cache_synced": synced}), nil
 }
 

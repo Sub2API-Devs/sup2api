@@ -66,13 +66,21 @@ type moderation struct {
 	plan   *plan // segment hashes and pieces for the verdict cache
 	// asked: the reading of the last lookup of the verdict cache for this
 	// request; its run stores the verdicts with it (settleVerdicts).
-	asked  reading
-	rec    eventRec
-	timing string
-	source string // cost source; "" = audit
-	key    string // singleflight key
-	size   int64  // bytes held while queued
-	queued time.Time
+	asked reading
+	// exact: what that lookup knew of the segments (the similarity
+	// residual leaves out what passed). simMode is the binding's sim_mode,
+	// simSegs the segments the similarity residual may hold (only with the
+	// block on), sim what the block decided (simblock.go).
+	exact   exactKnown
+	simMode string
+	simSegs []simSeg
+	sim     *SimTrace
+	rec     eventRec
+	timing  string
+	source  string // cost source; "" = audit
+	key     string // singleflight key
+	size    int64  // bytes held while queued
+	queued  time.Time
 	// counted: the post run is on the statistics; userCounted: finish has
 	// counted the request on the user's day. A job that panics after either
 	// is not counted again (postPanicked).
@@ -145,6 +153,9 @@ func (p *Plugin) moderate(ctx context.Context, c *config, in *pluginv1.GatewayRe
 			return allow(notePrefix + "dropped (queue full)")
 		}
 		return allow(notePrefix + "queued")
+	}
+	if resp := p.simPre(ctx, m); resp != nil {
+		return resp
 	}
 	return p.runPre(ctx, m)
 }
@@ -225,6 +236,9 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if m.timing == TimingPost && !sampled(req.hash, float64(match.sampleRate)) {
 		return nil, allowEmpty
 	}
+	if c.SimEnabled && match.simMode != SimOff {
+		m.simMode, m.simSegs = match.simMode, simSegsOf(req)
+	}
 	m.rec = eventRec{
 		At: p.now().UTC(), RequestID: meta.GetRequestId(), UserID: uid, APIKeyID: meta.GetApiKeyId(),
 		GroupID: meta.GetGroupId(), Model: textutil.TruncateRunes(model, 200), Protocol: protocol,
@@ -276,7 +290,7 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 		hashes[i] = req.segs[i].key
 	}
 	cached := p.lookupVerdicts(ctx, m.snap.scopeOf(m.flow), hashes, m.timing == TimingPre)
-	m.asked = cached.asked
+	m.asked, m.exact = cached.asked, cached.known()
 	if cached.hit != nil && (!m.replayRest() || cached.coversAll(hashes)) {
 		return nil, p.replaySafely(m, req, cached.hit, cached.hitID)
 	}
@@ -517,7 +531,7 @@ func (p *Plugin) runPost(m *moderation) {
 		// the clear, or runs. Its verdicts are stored with the reading of
 		// this lookup, so what was reviewed before it, the job saw.
 		cached := p.lookupVerdicts(p.postCtx, p.scopeNow(m.flow), m.plan.keys, true)
-		m.asked = cached.asked
+		m.asked, m.exact = cached.asked, cached.known()
 		if cached.hit != nil {
 			p.replay(m, nil, cached.hit, cached.hitID)
 			if !m.replayRest() || !m.plan.without(cached.covered) {
@@ -528,6 +542,9 @@ func (p *Plugin) runPost(m *moderation) {
 		if m.allPassed(cached.passed) {
 			p.stats.cacheHits.Add(1)
 			p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
+			return
+		}
+		if p.simPost(m) {
 			return
 		}
 	}
@@ -839,9 +856,17 @@ func (p *Plugin) finish(m *moderation, tr Trace, refused bool) {
 			tr.Cache = &CacheInfo{Key: hitID(keys), Segs: hexKeys(keys), FP: m.flow.fp}
 		}
 	}
+	// What the similarity block found goes with the record; a pass of it is
+	// a conflict, and recorded whatever record_pass says (simblock.go).
+	tr.Sim = m.sim
 	rec := m.rec
 	rec.LatencyMs = int(tr.LatencyMs)
 	rec.fillFromTrace(tr, refused)
+	if m.sim != nil {
+		rec.SimConflict = rec.Result == ResultPass || rec.Result == ResultOverturned
+		p.countSim(m, m.sim, rec.SimConflict)
+	}
+	rec.simEntry = p.simEntryOf(m, &tr, &rec)
 	if m.source == "" {
 		p.countUser(rec.UserID, rec.GroupID, rec.Result, rec.Severity)
 	}
@@ -854,7 +879,7 @@ func (p *Plugin) finish(m *moderation, tr Trace, refused bool) {
 	}
 	// Overturned and error records are always written (0.16.0), passes with
 	// record_pass.
-	if rec.Result == ResultPass && !m.cfg.RecordPass {
+	if rec.Result == ResultPass && !m.cfg.RecordPass && m.sim == nil {
 		return
 	}
 	// The raw messages of the verdict chunk, with store_text: never of an
