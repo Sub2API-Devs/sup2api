@@ -102,3 +102,19 @@ func SendAccountRequest(ctx context.Context, h Host, in *pluginv1.SendAccountReq
 	}
 	return h.Client().SendAccountRequest(ctx, in)
 }
+
+// RefreshAccountQuota has the host run the active quota query of one of this
+// plugin's own accounts now, as a console force refresh does (CONTRACTS
+// §44.4, §159): the host calls the plugin's QuotaReader, sends the request
+// the way of every quota query and writes the result to the account's quota
+// snapshot. Only for account types declaring quota.query; the account's
+// status does not matter. A failed query is not an error: its reason comes
+// back in the response's error ("" = the snapshot is fresh). Cores before
+// 0.3.5 answer Unimplemented. No grant: the account must be of an account
+// type this plugin declares.
+func RefreshAccountQuota(ctx context.Context, h Host, accountID int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+	if err := requireHost(h); err != nil {
+		return nil, err
+	}
+	return h.Client().RefreshAccountQuota(ctx, &pluginv1.RefreshAccountQuotaRequest{AccountId: accountID})
+}

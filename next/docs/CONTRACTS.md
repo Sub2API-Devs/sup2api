@@ -3014,7 +3014,8 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 - `BuildQuotaRequest(BuildQuotaRequestRequest{account})` → `{method（默认 GET）, url, headers, body_json}`。账号带解密凭证（调用对象总是账号类型的声明插件）。
 - 核心经账号代理发送（直连时过 netguard，`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开同网关），响应体整份交给插件（转发 V2 收尾起，§112.17；此前上限 64 KiB，超出置 `truncated`，该字段已删除）。
 - `ParseQuotaResponse(ParseQuotaResponseRequest{account, status, headers（小写）, body, transport_error})`（字段 6 `truncated` 已删除并 `reserved`） → `QuotaResult{windows[], error_type, error_message}`。`QuotaWindow{key, utilization（百分比）, resets_at_unix（0 = 未知）, status, used, limit}`；`utilization` 为 0 且 `limit > 0` 时核心按 `used / limit` 计算。`error_type`：`ERROR_TYPE_UNSPECIFIED`（成功）、`ERROR_TYPE_AUTH_REJECTED`（凭证被拒）、`ERROR_TYPE_TRANSIENT`（其他）。错误只记录到快照（截断 512 字节），**不**冷却、不禁用账号——那是网关分类（§42）的职责。
-- 只有声明了 `quota.query` 的类型才会被调用；插件回 `Unimplemented` 视为只支持被动（不记错误）。SDK：`pluginsdk.QuotaReader` 接口，未实现时自动回 `Unimplemented`。
+- 只有声明了 `quota.query` 的类型才会被调用；插件回 `Unimplemented` 视为只支持被动（不记错误）。
+- 核心 0.3.5 起 `QuotaResult.automatic_state`（字段 5）可附带一个 CLEAR，核心在快照写入后应用（§159.5）。SDK：`pluginsdk.QuotaReader` 接口，未实现时自动回 `Unimplemented`。
 
 ### 44.5 接口
 
@@ -3028,6 +3029,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 - 类型不支持额度：`{supported: false, source: "", updated_at: null, error: "", windows: []}`，不访问上游。
 - 是否主动查询（仅 `quota.query` 类型）：非强制请求距 `last_active_at` 不足 30 分钟时直接返回快照；有 `next_check_at` 则在满足该下限后按调度时间决定。没有调度时间时，快照 `updated_at` 不足 30 分钟（被动或主动都算）也直接返回；失败重试同样等待 30 分钟。手动 `force=true` 跳过这些新鲜度、负缓存、调度时间与时间间隔限制，完成后可立即再次刷新；前端同样没有刷新冷却。同一节点同一账号正在进行的查询经 singleflight 合并；跨节点由 `LeaseAccountQuota` 的有效租约阻止并发查询，抢不到的直接返回当前快照。后台候选筛选和实际领取租约使用相同的 30 分钟下限，旧的提前调度记录也不能绕过；强制刷新仍不绕过有效租约。
+- 插件也可以对自己的账号触发同一次强制查询（`HostService.RefreshAccountQuota`，§159）。
 - 上游或插件失败不让接口失败：返回 200 与旧窗口，`error` 说明原因。原因码 `account_not_active` 于 2026-10-22 取消：停用的账号照常查询额度（见 §49 末条）。生命周期运行环境未同步时的 409 `runtime_not_ready`（2026-10-20）随账号生命周期契约在 0.1.290 删除（§101.5）。
 - 窗口顺序、名称与短标签由插件的 `quota.windows` 声明；未声明的窗口按通用回退规则展示 key。`resets_at` 已过仅表示等待核验，返回 `expired: true`，保留上次实际观测的使用率、重置时间和状态；不得把时间经过伪装成上游已确认恢复。窗口可附 `label`、`short_label` 本地化文本，快照附 `next_check_at` 与 `refresh_status`（`pending` / `ready` / `error`）。
 - 控制台配额窗口始终竖排（包括紧凑列表），显示最近观测时间，不显示下次查询时间或独立刷新按钮。点击配额区域立即强制刷新；键盘 Enter/空格同样可用，进行中显示状态并阻止重复点击。列表和账号详情复用同一组件。
@@ -6117,7 +6119,8 @@ codex 插件要接入 OpenAI 官方的“用量重置次数”：插件要能用
 - 删冷却与状态无关；状态分支保持原样：管理员停用（`disabled`）、`error`、§73 用量限制的停用都不变，只有冷却被删掉。对这些账号删冷却没有坏处：它们本来就不参与调度；等管理员启用或用量限制放开后，账号不会再被旧冷却挡一阵。
 - 先锁行、校验归属再删：别的插件的账号回 `NOT_FOUND`，冷却不动。Redis 删除失败时回 `UNAVAILABLE`，事务回滚。
 - `changed` 在状态变了或删掉了冷却键时为 `true`（proto 不变）。有变化时按状态变更的同一路径发 `account:changed` 失效缓存。只删了冷却、状态没变时，不写 `account.automatic_state` 审计，也不发 `account.status_changed` 事件，和冷却自然到期一致。
-- DISABLE 不动冷却。核心里 CLEAR 只有 `HostService.SetAccountAutomaticState` 一个来源：`ClassifyError` 返回的 `automatic_state` 只认 DISABLE（网关 `applyAccountEffect`、`pluginAutoDisable` 把其他动作当作没有），所以网关路径不受影响。目前也没有插件用 CLEAR。
+- 核心 0.3.5 起 CLEAR 可带 `clear_reason_prefix`，只解除原因匹配的停用与冷却（§159.5）。
+- DISABLE 不动冷却。核心里 CLEAR 只有 `HostService.SetAccountAutomaticState` 一个来源（0.3.5 起还有 `QuotaResult.automatic_state`，§159.5）：`ClassifyError` 返回的 `automatic_state` 只认 DISABLE（网关 `applyAccountEffect`、`pluginAutoDisable` 把其他动作当作没有），所以网关路径不受影响。目前也没有插件用 CLEAR。
 
 ### 91.3 兼容与版本
 
@@ -10882,3 +10885,94 @@ newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认�
 
 - 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
 - 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。
+
+## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed；159.7：占位窗口只替换、不新增；159.8：grok_build 0.3.2 额度快照与用满暂停到本期结束）
+
+### 159.1 背景
+
+codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清单没有 `quota.query`，控制台的强制刷新（`GET /accounts/:id/quota?force=true`）只从 PG 重读快照。账号窗口用满后被自动停用，没有新请求，快照就一直停在 100%，用了官方重置次数后也不变。修法：codex 恢复 `quota.query`（不加 `autoRefresh`，只在手动刷新时查），用了重置次数后由插件请核心立即查一次。
+
+### 159.2 `HostService.RefreshAccountQuota`
+
+| 项 | 约定 |
+| --- | --- |
+| 作用 | 对插件**自己的某个账号**立即执行一次强制额度查询，与 `GET /accounts/:id/quota?force=true` 走同一实现（`account.sharedQuotaQuery` → `queryQuota(force)`，§44.4、§44.5）：同节点同账号的查询经 singleflight 合并，跨节点由租约阻止并发；不受 30 分钟下限、负缓存、调度时间限制；结果写入快照（窗口按 key 合并，§44.1） |
+| 参数 | `account_id > 0`，否则 `INVALID_ARGUMENT` |
+| 授权 | 不检查宿主授权（同 §91.1 `SendAccountRequest`）：账号必须属于调用插件（`plugin_key` 相同），否则 `NOT_FOUND`，与不存在的 id 一样 |
+| 类型 | 账号类型必须声明 `quota.query`，否则 `INVALID_ARGUMENT`（核心 `ErrInvalidArgument`）；插件实例不可用 `UNAVAILABLE` |
+| 账号状态 | 不限：`auto_disabled`、不可调度的账号同样查询（手动查询本来就不看状态，§44.7 只约束后台复查） |
+| 发送 | 与所有额度查询相同：插件的 `BuildQuotaRequest` 描述请求，核心经账号出口（`rowEgress` → `core.PluginEgress.WrapEgress`）发出；声明了 `exec` + `net.direct` 的插件因此经它的传输桥由辅助进程发出（§143.1），不会退回核心的 Go 客户端（桥不可用时按 §157.9 fail-closed，记为传输错误） |
+| 返回 | `RefreshAccountQuotaResponse.error`：查询后快照的 `error`，`""` = 成功（含抢不到租约、由别的节点刚查完的情况）。查询失败（上游 401/403、网络错误、插件解析失败）**不是** RPC 错误，按 §44.4 记在快照上并原样返回；不冷却、不禁用、不改账号状态 |
+| 时限 | 查询自身 20 秒（`quotaQueryTimeout`），由调用方的 ctx（插件路由调用 30 秒）兜底 |
+| 并发 | 插件在路由调用（console 槽位）里调用它时，核心再以 console 槽位调用插件的 `BuildQuotaRequest` / `ParseQuotaResponse`；console 槽位默认 16，路由调用自身占一个，不会互相等死（极端并发下按各自超时结束） |
+
+- 旧核心对这个 RPC 回 `UNIMPLEMENTED`（`UnimplementedHostServiceServer`）。依赖它的插件提高 `hostCompat`（codex 0.7.1 起 `>=0.3.5`），或把 `UNIMPLEMENTED` 当成“没刷新”处理（codex 两者都做）。
+- Host API 不升，仍是 11（理由同 §91.3：只加一个 RPC，升版会让 rolling-v1 不可用）。没有迁移。
+
+### 159.3 codex 0.7.1 的用量查询（细节见 PLUGIN-CODEX §38）
+
+- 清单两种类型的 `quota` 加 `"query": true`，**不加 `autoRefresh`**：核心不建后台查询计划，只有控制台强制刷新和 159.2 的调用会查。被动采样（`headers`、`events`）不变。
+- `BuildQuotaRequest`：`GET <chatgpt>/backend-api/wham/usage`，头只有官方交互 TUI 发的那几项（golden-0.174.0 codex-tui/ws-limit）：`user-agent`（账号的客户端标识）、`authorization`、`chatgpt-account-id`（有时）、`x-openai-codex-luna-reserve: 1`、`accept: */*`；FedRAMP 账号另加 `x-openai-fedramp: true`。不发 `originator`。`accept-encoding: zstd,gzip` 由辅助进程补上（调用方没给时）。
+- 发送路径：核心的 `sendPluginCall` 用的 `http.Client` 是经 `clitransport.Router` 包装过的（`Transport` 换成桥的 `RoundTripper`），所以请求经 `sub2api-codex-cli` 的 `POST /http` 发出，TLS、HTTP/1.1、连接池与 Cookie 隔离和对话请求相同；核心的 Go 传输从不直连上游。核心把请求头放在 map 里，顺序丢失，辅助进程对“从桥来的 `/backend-api/wham/*` 请求”（任何方法）按官方顺序重排（`http_client.rs` `WHAM_HEADER_ORDER`：`user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-fedramp`、`x-openai-codex-luna-reserve`、`content-type`、`accept`、`accept-encoding`、`cookie`，`host` 由 hyper 最后写）。重置次数的 list / consume 同样适用（159.6）。
+- `ParseQuotaResponse`：读 `rate_limit.primary_window` / `secondary_window`，按 `limit_window_seconds / 60` 经 `manifest.QuotaWindowKey` 命名（300 → `5h`、10080 → `7d`，与响应头被动采样同一函数、同一 key）；`used_percent` 缺失为 `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；同长度两个窗口保留用得多的；不写 `status`（与被动采样一致）。**这次应答没报的 `5h` / `7d`（槽位为 `null`、`rate_limit` 为 `null`，或时长不可用）回成 `utilization_unknown`**（核心按 159.7 只用它替换快照里已有的 key，不会新增）：快照按 key 合并，不这样做旧的 100% 会留下。401/403 → `AUTH_REJECTED`，其他失败 → `TRANSIENT`，消息里不含令牌。应答带 `rate_limit_reset_credits.available_count` 时顺带写重置次数缓存（PLUGIN-CODEX §10.6）。
+- `POST /reset-credits/consume` 得到 `reset` / `already_redeemed`、CLEAR 之后调用 `RefreshAccountQuota`，应答加 `usage_refreshed`（bool）与 `usage_error`（失败原因，成功时省略）。刷新失败不影响 consume 的 200。重置页读刷新后的快照（`GET /accounts/:id/quota`，不带 `force`），账号列表的行操作完成后重新加载列表即可看到。
+
+### 159.4 测试
+
+- 核心：`account/quota_test.go` `TestRefreshPluginAccountQuota`（别的插件的账号与不存在的 id 回 not_found、没有 `quota.query` 回 invalid_argument、`auto_disabled` 且不可调度的账号连续两次都查且快照被替换、失败记在快照上不改账号状态）；`grpcruntime/host_account_request_test.go` `TestHostRefreshAccountQuota`；`app/codex_wire_test.go` `TestCodexEndToEndWireAlignment`（真实核心 + codex 插件 + `sub2api-codex-cli` + CONNECT 代理：强制刷新经代理隧道发出 `wham/usage`，头是官方那 6 项、`Accept-Encoding: zstd,gzip` 证明经过辅助进程；consume 后 `usage_refreshed`，详情与列表的 `5h` 回到 0）。
+- `sub2api-codex-cli`：`http_client.rs` `wham_requests_have_the_official_header_order`（打乱顺序的 `wham/usage`、重置次数 list、consume POST 桥请求在线上按官方顺序发出，非 `wham/*` 路径不重排）。
+- codex：`quota_test.go`（请求构造与头、错误码、两种槽位顺序、`reset_at` / 毫秒 / `reset_after_seconds`、`null` 窗口与 `null` `rate_limit`、同长度取大、错误映射与令牌脱敏、重置次数缓存、经 SDK 调用）、`resetcredits_test.go`（consume 后刷新、刷新失败 / 旧核心 / 核心错误时仍 200 并给原因、被拒的 consume 不刷新）、`manifest_test.go`（`query` 有、`autoRefresh` 无、`hostCompat`）；重置页 `CodexResetTab.spec.ts`。
+
+### 159.5 额度回落后自动解除“用满”停用（用户决定 2026-12-07，#32）
+
+用户要求：手动刷新或用了重置卡后的自动查询，`wham/usage` 显示额度已回落时，清掉账号因“额度用满”被插件设置的自动停用与冷却；只清插件自己因额度满设的，不动管理员停用和其它原因的停用；查询失败不动状态。
+
+契约改动（`platform.proto`，插件协议仍是 4、Host API 仍是 11）：
+
+| 字段 | 约定 |
+| --- | --- |
+| `AccountAutomaticState.clear_reason_prefix`（5） | 只对 `ACTION_CLEAR` 有效（别的动作带它回 `INVALID_ARGUMENT`）。非空时 CLEAR 只解除**原因以它开头**的 `auto_disabled`（含 §73 的延迟停用，按其原因判断）与冷却键（Redis 脚本原子比较并删除 `cooldown:account:<id>`，值就是原因）；原因不匹配的停用与冷却原样保留，`changed=false`。管理员停用（`disabled`）的状态不动，§91.2 的规则不变（只删匹配前缀的冷却）。空 = 原有 CLEAR 行为 |
+| `QuotaResult.automatic_state`（5） | 额度查询的结果可以附带一个 CLEAR。核心在**快照写入（`CompleteAccountQuota` 成功）之后**以调用插件的身份应用（`ApplyPluginAccountAutomaticState`，与 `HostService.SetAccountAutomaticState` 同一实现）；失败只记 WARN，不影响查询结果。查询失败（有 `error_type`）或租约丢失时忽略；`ACTION_DISABLE` 一律忽略（停用仍只能由 `ClassifyError` / `SetAccountAutomaticState` 发起） |
+
+竞态：查询期间账号状态若有变化（例如又一次 429 用满把账号停用），触发器让租约失效，结果不写入，CLEAR 也不执行，所以不会解除查询中途新设的停用。冷却只在 Redis，不经过触发器：核心在查询开始前读一次冷却值，CLEAR 只删除仍等于这个值的冷却（Lua 脚本比较后删除）；查询开始前没有冷却或读取失败时不删冷却。查询中途新写或改写的冷却因此保留。
+
+为什么不让插件在 `ParseQuotaResponse` 里直接调用 `SetAccountAutomaticState`：数据库触发器 `invalidate_account_quota_identity` 在 `status` / `schedulable` 变化时递增 `quota_generation` 并清掉租约，插件在查询中途解除停用会让本次查询的 `CompleteAccountQuota` 失效，快照停在旧值（e2e 复现过：账号恢复了，详情仍显示 100%）。放在结果里由核心排在写快照之后即可。
+
+codex 0.7.1 的用法（PLUGIN-CODEX §38.5）：`rate_limit.limit_reached` 明确为 `false`、`allowed` 不是 `false`、至少有一个非空窗口且每个非空窗口都有 `used_percent` 并 `< 100` 时，结果带 `{ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`；这个前缀就是 `ClassifyError` 用满时停用与冷却的原因开头。不确定（字段缺失、`null` 的 `rate_limit`、任一窗口 100%）就不带。consume 成功后先做这次查询，由它决定是否解除（只重置了 5h、周窗口仍 100% 时不解除）；查询失败时才由 consume 自己发带同一前缀的 CLEAR（`restoreAccount`）。令牌吊销等其它原因的自动停用在用了重置次数后保留（组长决定 2026-12-07，审查意见）。
+
+测试：`account/automatic_state_test.go` `TestAutomaticStateClearReasonPrefix`（自己的停用与冷却被清、其它原因保留、管理员停用保留但匹配的冷却被删、DISABLE 带前缀回 invalid_argument）；`account/quota_test.go` `TestQuotaResultAutomaticState`（结果上的 DISABLE 被忽略、失败查询的 CLEAR 被忽略、成功查询写入新窗口且账号回到 `active`）；codex `quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满 → `auto_disabled`；查到 100% 时仍停用；回落到 40% 后强制刷新 → `active` 且详情 `5h` 为新值）。
+
+### 159.6 插件出站一律经传输桥（用户要求“全部都要改成 cli，不要有任何直接调用的接口”，#32）
+
+盘点结论：codex 声明了 `exec` + `net.direct`，`grpcruntime` 把它标为必须经桥（`requiresDirectBridge`）。核心给插件发请求的所有 `http.Client`（`account.rowEgress` / `accountEgress` / `pluginEgress` / `egressClient`、网关 `Accounts.Egress`）都经 `core.PluginEgress.WrapEgress` → `clitransport.Router.WrapEgress` 把 `Transport` 换成桥的 `RoundTripper`（§143.1），没有辅助进程端点时 fail-closed（§157.9）。本次补了一处缺口：账号配置了代理但代理不可用（`eg.Proxied && eg.Proxy == nil`，如代理被删或停用）时，`WrapEgress` 原来直接返回未包装的客户端，现在换成 `proxyUnavailable`，请求以 `core.ErrUpstreamTransportLocal` 失败，不再落回核心的 Go 传输。
+
+codex 全部上游请求：
+
+| 接口 | 发起方 | 发送路径 | 经 CLI |
+| --- | --- | --- | --- |
+| `GET /backend-api/wham/usage` | 插件 `BuildQuotaRequest`，核心 `sendPluginCall` | `rowEgress` → `WrapEgress` → 桥 `POST /http` | 是 |
+| `GET /backend-api/wham/rate-limit-reset-credits`、`POST …/consume` | 插件 `SendAccountRequest` | `accountEgress` → `WrapEgress` → 桥 | 是（头改为对齐官方 `/wham/*`：`user-agent`、`authorization`、`accept: */*`、`chatgpt-account-id`、FedRAMP 时 `x-openai-fedramp`；去掉 `originator`；CLI 重排） |
+| `POST auth.openai.com/oauth/token`（刷新） | 插件 `BuildRefreshRequest`，核心 `refresh_renew` | `rowEgress` → `WrapEgress` → 桥 | 是 |
+| 设备码登录、Sign in with Codex 换令牌 | 插件路由调用 `pluginsdk.Fetch`（proxy ticket） | `FetchWithProxyTicket` → `egressClient` → `WrapEgress` → 桥 | 是 |
+| `GET /backend-api/wham/accounts/check` | `sub2api-codex-cli` 自己（对话 / WS 之前） | 辅助进程内 | 是 |
+| 账号测试 `BuildTestRequest` | 核心 `testrun` | `rowEgress` → `WrapEgress` → 桥 | 是 |
+| 对话 HTTP（`/responses` 等） | 网关 `execute` | `Accounts.Egress` → `WrapEgress` → 桥 | 是 |
+| 对话 WS | 网关 `Router.UpstreamWebSocket` | 桥 `/ws`；原生 WS 开关关闭时走 HTTP 桥，核心不直拨 | 是 |
+| 模型列表、用量轮询、任务对账 | 核心（codex 不声明这些） | 同样经 `WrapEgress` | 是（codex 不触发） |
+| Monitor 探测 | codex 没有 Monitor | — | — |
+
+证明：e2e `TestCodexEndToEndWireAlignment` 第 10 步断言 mock 上游收到的**每一个**请求（设备码登录、换令牌、刷新、账号测试、对话、`wham/usage`、重置次数 list / consume、accounts/check）都带 `Accept-Encoding: zstd,gzip`（这个值只有辅助进程会补，Go 传输补的是 `gzip`），并断言重置次数 list 的头集合与 golden-0.174.0 一致；`clitransport/bridge_test.go` `TestRouterMissingProxyFailsClosedAndCorruptResponseFails`（缺代理时不触达上游、返回本地传输错误）。
+### 159.7 占位窗口只替换、不新增（审查意见，#32）
+
+额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
+
+### 159.8 grok_build 0.3.2：额度快照，用满时暂停到本期结束（用户决定 2026-12-07，#32；细节见 PLUGIN-GROK-BUILD §6）
+
+不改契约，只用 159.2、159.5 已有的能力（`hostCompat` `>=0.3.5 <0.4.0`，因为用到 `QuotaResult.automatic_state` 与 `clear_reason_prefix`）。
+
+- 清单：`grok_oauth`、`grok_device`、`grok_sso` 加 `quota: {query: true, windows: [...]}`，**不加 `autoRefresh`**，只有控制台强制刷新（与 159.2 的调用）会查。窗口 key 按 `currentPeriod.type` 命名：`weekly`、`monthly`、`daily`，其它为 `period`，四个都在清单里带中英文标签。
+- `BuildQuotaRequest`：`GET <账号 base_url，默认 https://cli-chat-proxy.grok.com/v1>/billing?format=credits`，头与账单页探针相同（账号身份头加 `x-userid`）。grok_build 声明了 `exec` + `net.direct`，按 159.6 经 `sub2api-grok-cli` 传输桥发出，核心 Go 传输不直连。
+- `ParseQuotaResponse`：`config.creditUsagePercent`（数字、数字字符串或 proto3 `Cent`）为用量，缺失为 `utilization_unknown`，大于 100 原样记录；`config.currentPeriod.end`（RFC 3339、`YYYY-MM-DD` 取当天 0 点 UTC、Unix 秒或毫秒）为重置时刻，缺失为未知。401/403 → `AUTH_REJECTED`，其他失败（含没有 `config` 对象）→ `TRANSIENT`，令牌脱敏；失败不动账号状态。成功且用量 `< 100` 时结果带 `{ACTION_CLEAR, clear_reason_prefix: "Grok usage limit reached"}`。未来的周期结束时间另存进插件 KV（命名空间 `period_end`，键为账号 id，存到结束时刻、最多 31 天），账单页 `/billing/probe` 成功时也写。
+- `ClassifyError`：402、403 spending-limit（不是封禁）、429 余额不足为“用满”。暂停到：错误响应体的重置时间（`reset_at`、`resets_at`、`resetAt`、`resetsAt`、`period_end`、`periodEnd`、`currentPeriod.end`，顶层或 `error` 下）→ KV 里的周期结束时间 → `Retry-After`（往往很短，排在周期结束之后，只在不知道周期结束时用）；取第一个晚于现在的，最长 31 天。有时间时回 `automatic_state` DISABLE（`until_unix`）并冷却到同一时刻，原因 `Grok usage limit reached until <RFC3339> (<来源>, <状态码>) [<code>]: <message>`；都没有时只冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。其它错误的分类不变。原因去掉非法 UTF-8、截到 1000 字节内；“余额不足”只认明确的码和词（不再认宽泛的 “exhausted your”）。发布了故障策略时只有 DISABLE 被执行（§69），账号不能停用时冷却按策略走。
+- 快照残留：每次成功查询对这次没报的其余三个周期 key 报占位窗口（只有 `utilization_unknown`，其它字段全空）。按 159.7，占位只替换快照里已有的 key、不新增，所以周期类型变了时旧 key 的旧值（可能是 100%）被替换成未知，从没出现过的 key 不会多出空格。
+- 测试：grok `quota_test.go`（请求构造与头、三种类型、`api.x.ai` 不带 cli-chat-proxy 头、缺字段、百分比 > 100、各种结束时间格式、失败与脱敏、KV 记录；`ClassifyError` 的三种用满、各来源优先级、31 天上限、过去的时间被忽略、`Retry-After` 很短而 KV 有周期结束时取周期结束；账单页探针写 KV、其它错误不受影响；CLEAR 的前缀覆盖所有用满原因且不覆盖其它原因）、`manifest_test.go`（`query` 有、`autoRefresh` 无、窗口与标签、`hostCompat`）、账单页 `GrokBuildBillingTab.spec.ts`（说明文字）。

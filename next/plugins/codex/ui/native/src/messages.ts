@@ -132,6 +132,7 @@ const zh = {
     resetsAt: '重置于',
     noUsage: '还没有用量数据',
     usageAwaiting: '用量会在账号下一次请求后更新',
+    usageRefreshFailed: '用量刷新失败（{error}），会在账号下一次请求后更新',
     expires: '过期于',
     noExpiry: '不过期',
     granted: '发放于',
@@ -150,7 +151,7 @@ const zh = {
       final: '次数用掉后不能撤回。'
     },
     done: '已重置 {n} 个用量窗口，账号已恢复可用。',
-    doneNotRestored: '重置已生效，但账号的自动暂停没能解除，请在账号列表里点“重置状态”。',
+    doneNotRestored: '重置已生效，但账号仍处于停用：可能还有窗口用满，或因其它原因（如令牌失效、管理员停用）停用。请在账号列表查看停用原因。',
     failed: '使用重置失败',
     badge: '重置 ×{n}',
     badgeTitle: '官方重置次数 {n}，点开查看明细',
@@ -292,6 +293,7 @@ const en: Messages = {
     resetsAt: 'resets',
     noUsage: 'No usage seen yet',
     usageAwaiting: "Usage updates after the account's next request",
+    usageRefreshFailed: "Usage could not be refreshed ({error}); it updates after the account's next request",
     expires: 'Expires',
     noExpiry: 'Does not expire',
     granted: 'granted',
@@ -310,7 +312,7 @@ const en: Messages = {
       final: 'A spent reset cannot be taken back.'
     },
     done: '{n} usage window(s) reset; the account is usable again.',
-    doneNotRestored: 'The reset took effect, but the account could not be resumed: use "Reset status" in the account list.',
+    doneNotRestored: 'The reset took effect, but the account is still disabled: a window may still be used up, or another reason (a revoked token, an administrator) keeps it disabled. See the reason in the account list.',
     failed: 'Could not use the reset',
     badge: 'Resets ×{n}',
     badgeTitle: '{n} official reset(s): open for the details',

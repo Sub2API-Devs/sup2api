@@ -846,7 +846,9 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 }
 
 // POST /billing/probe — queries /v1/billing?format=credits and /v1/billing for
-// one account via the core's account-scoped proxy transport.
+// one account via the core's account egress (the sub2api-grok-cli bridge). It
+// does not write the quota snapshot (a force refresh does, quota.go) but
+// remembers the period end like it.
 func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if p.host == nil {
 		return pluginsdk.Unavailable("plugin host not ready / 插件尚未就绪"), nil
@@ -875,10 +877,7 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 	base := p.resolveBaseURL(c)
 	sendBilling := func(rel string) (int, []byte) {
 		target := joinBasePath(base, rel)
-		headers := p.buildHeaders(c, target, "application/json", "")
-		if c.UserID != "" && paramoverride.ValidHeaderValue(c.UserID) {
-			headers["x-userid"] = c.UserID
-		}
+		headers := p.billingHeaders(c, target)
 		resp, reqErr := pluginsdk.SendAccountRequest(ctx, p.host, &pluginv1.SendAccountRequestRequest{
 			AccountId: in.AccountID,
 			Method:    http.MethodGet,
@@ -891,8 +890,14 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 		return int(resp.GetStatus()), resp.GetBody()
 	}
 
-	wStatus, wBody := sendBilling("/billing?format=credits")
+	wStatus, wBody := sendBilling(billingCreditsPath)
 	mStatus, mBody := sendBilling("/billing")
+	// The period end also holds a used-up account until then (ClassifyError).
+	if wStatus >= 200 && wStatus < 300 {
+		if cp, ok := readCreditPeriod(wBody); ok && !cp.end.IsZero() {
+			p.storePeriodEnd(ctx, in.AccountID, cp.end, p.currentTime())
+		}
+	}
 
 	summary := mergeBillingJSON(wStatus, wBody, mStatus, mBody)
 	return pluginsdk.DataResponse(summary), nil

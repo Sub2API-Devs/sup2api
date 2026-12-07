@@ -2058,6 +2058,46 @@ func (s *Service) clearCooldown(ctx context.Context, id int64) (bool, error) {
 	return n > 0, nil
 }
 
+// clearCooldownWithPrefix is clearCooldown of a cooldown whose reason (the
+// key's value, SetCooldown) starts with prefix only; another is kept.
+// delCooldownWithPrefix deletes the cooldown whose reason starts with
+// ARGV[1]; with ARGV[2] = "1" only when the value is still ARGV[3].
+var delCooldownWithPrefix = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if not v or string.sub(v, 1, string.len(ARGV[1])) ~= ARGV[1] then return 0 end
+if ARGV[2] == '1' and v ~= ARGV[3] then return 0 end
+return redis.call('DEL', KEYS[1])`)
+
+// clearCooldownWithPrefix deletes the account's cooldown when its reason
+// starts with prefix and, with seen, it is still the value seen.
+func (s *Service) clearCooldownWithPrefix(ctx context.Context, id int64, prefix string, seen *string) (bool, error) {
+	if s.d.Redis == nil {
+		return false, nil
+	}
+	fenced, value := "0", ""
+	if seen != nil {
+		fenced, value = "1", *seen
+	}
+	n, err := delCooldownWithPrefix.Run(ctx, s.d.Redis, []string{cooldownKey(id)}, prefix, fenced, value).Int()
+	if err != nil {
+		return false, core.ErrUnavailable.WithCause(err)
+	}
+	return n > 0, nil
+}
+
+// cooldownValue is the account's cooldown now ("" = none); ok is false when
+// Redis cannot say.
+func (s *Service) cooldownValue(ctx context.Context, id int64) (string, bool) {
+	if s.d.Redis == nil {
+		return "", true
+	}
+	v, err := s.d.Redis.Get(ctx, cooldownKey(id)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", true
+	}
+	return v, err == nil
+}
+
 func (s *Service) delete(c *gin.Context) {
 	ctx := audit.Context(c)
 	id, ok := httpapi.PathID(c, "id")

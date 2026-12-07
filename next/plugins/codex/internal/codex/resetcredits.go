@@ -28,8 +28,10 @@ import (
 // type: both hold Codex tokens).
 //
 // The plugin describes each request; the core sends it through the account's
-// proxy (pluginsdk.SendAccountRequest), with the account's client headers
-// (agent.go) like every other request. The account list reads cached counts instead
+// proxy (pluginsdk.SendAccountRequest) and, like every request of a codex
+// account, through the plugin's sub2api-codex-cli transport bridge
+// (clitransport, CONTRACTS §143.1), with the official TUI's headers
+// (backendHeaders). The account list reads cached counts instead
 // (resetcache.go). Answers follow the authorization routes (oauth.go):
 // {"data": ...} on success, {"error":{"code","message"}} otherwise, messages
 // "English / 中文".
@@ -92,12 +94,17 @@ type ResetConsumeRequest struct {
 }
 
 // ResetConsumeResponse answers a consume that spent (or had already spent)
-// the credit. AccountRestored reports whether the core cleared the account's
-// automatic state (the disable or cool-down of a used-up window).
+// the credit. AccountRestored reports whether the account is active after
+// it: false while a window is still used up or another reason (a revoked
+// token, an administrator) keeps it disabled.
+// UsageRefreshed reports whether the core then queried the account's usage
+// (wham/usage) and wrote it to the quota snapshot; UsageError says why not.
 type ResetConsumeResponse struct {
 	Outcome         string `json:"outcome"`
 	WindowsReset    int    `json:"windows_reset"`
 	AccountRestored bool   `json:"account_restored"`
+	UsageRefreshed  bool   `json:"usage_refreshed"`
+	UsageError      string `json:"usage_error,omitempty"`
 }
 
 // consumeBody is the backend's consume request; the same redeem_request_id
@@ -173,7 +180,33 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
-	return pluginsdk.DataResponse(ResetConsumeResponse{Outcome: outcome, WindowsReset: windows, AccountRestored: p.restoreAccount(ctx, id)}), nil
+	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows}
+	// The snapshot still holds the used-up windows: read the usage now so
+	// the reset tab and the account list show the reset (§38). The query
+	// decides the account too: back under every limit, the core lifts the
+	// usage-limit block with it (ParseQuotaResponse, §38.5); a reset that
+	// left a window used up (the 5-hour one reset, the weekly one still
+	// full) leaves the account blocked. Only without a fresh reading does
+	// the reset itself lift that block.
+	out.UsageError = p.refreshUsage(ctx, id)
+	out.UsageRefreshed = out.UsageError == ""
+	if out.UsageRefreshed {
+		out.AccountRestored = p.accountActive(ctx, id)
+	} else {
+		out.AccountRestored = p.restoreAccount(ctx, id)
+	}
+	return pluginsdk.DataResponse(out), nil
+}
+
+// accountActive reports whether the account is active (not disabled for any
+// reason) as the core has it now.
+func (p *Plugin) accountActive(ctx context.Context, id int64) bool {
+	a, err := p.host.Account(ctx, id)
+	if err != nil {
+		p.log.Warn("codex: read the account after a reset", "account_id", id, "error", err.Error())
+		return false
+	}
+	return a.GetProperties().GetStatus() == "active"
 }
 
 // consumeReset sends the consume request. A transport failure (status 0)
@@ -193,19 +226,23 @@ func (p *Plugin) consumeReset(ctx context.Context, id int64, c credentials, cred
 	return res.Get("code").String(), int(res.Get("windows_reset").Int()), nil
 }
 
-// restoreAccount clears the account's automatic state (the disable or
-// cool-down a used-up window set). A failure is only logged: the reset has
+// restoreAccount lifts the account's used-up-window block: the disable or
+// cool-down ClassifyError set with usageLimitReason, and only that one. A
+// reset fixes the usage, not a revoked token or any other reason's block,
+// which stays (clear_reason_prefix, CONTRACTS §159.5). It reports whether
+// the account is active afterwards: false while another reason (or an
+// administrator) keeps it disabled. A failure is only logged: the reset has
 // been spent either way, and the state lapses at the window's reset.
 func (p *Plugin) restoreAccount(ctx context.Context, id int64) bool {
-	_, err := pluginsdk.SetAccountAutomaticState(ctx, p.host, &pluginv1.SetAccountAutomaticStateRequest{
+	out, err := pluginsdk.SetAccountAutomaticState(ctx, p.host, &pluginv1.SetAccountAutomaticStateRequest{
 		AccountId: id,
-		State:     &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR},
+		State:     liftUsageLimit(),
 	})
 	if err != nil {
 		p.log.Warn("codex: clear the account state after a reset", "account_id", id, "error", err.Error())
 		return false
 	}
-	return true
+	return out.GetStatus() == "active"
 }
 
 // resetLockName is the reset lock of one account.
@@ -231,11 +268,25 @@ func (p *Plugin) resetAccount(ctx context.Context, id int64) (c credentials, bad
 	return c, nil
 }
 
-// backendHeaders are the headers of a request to the ChatGPT backend's JSON
-// endpoints (reset credits).
+// backendHeaders are the headers the official TUI sends to the ChatGPT
+// backend's /wham/* endpoints (codex-rs backend-client; golden-0.174.0
+// codex-tui/ws-limit, GET wham/rate-limit-reset-credits and wham/usage):
+// the account's User-Agent, its bearer token and ChatGPT account, and
+// reqwest's default accept: */*; no originator. FedRAMP accounts add
+// x-openai-fedramp as on every backend request. The sub2api-codex-cli
+// bridge adds accept-encoding and writes them in the official order.
 func (p *Plugin) backendHeaders(c credentials) map[string]string {
-	h := p.baseAuthHeaders(c)
-	h["accept"] = "application/json"
+	h := map[string]string{
+		"user-agent":    p.agent(c).UserAgent,
+		"authorization": "Bearer " + c.AccessToken,
+		"accept":        "*/*",
+	}
+	if c.ChatGPTAccountID != "" {
+		h["chatgpt-account-id"] = c.ChatGPTAccountID
+	}
+	if isFedRAMP(c.IDToken) {
+		h[fedRAMPHeader] = "true"
+	}
 	return h
 }
 
