@@ -28,8 +28,10 @@ import (
 // type: both hold Codex tokens).
 //
 // The plugin describes each request; the core sends it through the account's
-// proxy (pluginsdk.SendAccountRequest), with the account's client headers
-// (agent.go) like every other request. The account list reads cached counts instead
+// proxy (pluginsdk.SendAccountRequest) and, like every request of a codex
+// account, through the plugin's sub2api-codex-cli transport bridge
+// (clitransport, CONTRACTS §143.1), with the official TUI's headers
+// (backendHeaders). The account list reads cached counts instead
 // (resetcache.go). Answers follow the authorization routes (oauth.go):
 // {"data": ...} on success, {"error":{"code","message"}} otherwise, messages
 // "English / 中文".
@@ -240,11 +242,25 @@ func (p *Plugin) resetAccount(ctx context.Context, id int64) (c credentials, bad
 	return c, nil
 }
 
-// backendHeaders are the headers of a request to the ChatGPT backend's JSON
-// endpoints (reset credits).
+// backendHeaders are the headers the official TUI sends to the ChatGPT
+// backend's /wham/* endpoints (codex-rs backend-client; golden-0.174.0
+// codex-tui/ws-limit, GET wham/rate-limit-reset-credits and wham/usage):
+// the account's User-Agent, its bearer token and ChatGPT account, and
+// reqwest's default accept: */*; no originator. FedRAMP accounts add
+// x-openai-fedramp as on every backend request. The sub2api-codex-cli
+// bridge adds accept-encoding and writes them in the official order.
 func (p *Plugin) backendHeaders(c credentials) map[string]string {
-	h := p.baseAuthHeaders(c)
-	h["accept"] = "application/json"
+	h := map[string]string{
+		"user-agent":    p.agent(c).UserAgent,
+		"authorization": "Bearer " + c.AccessToken,
+		"accept":        "*/*",
+	}
+	if c.ChatGPTAccountID != "" {
+		h["chatgpt-account-id"] = c.ChatGPTAccountID
+	}
+	if isFedRAMP(c.IDToken) {
+		h[fedRAMPHeader] = "true"
+	}
 	return h
 }
 

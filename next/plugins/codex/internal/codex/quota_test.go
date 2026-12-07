@@ -330,3 +330,55 @@ func TestQuotaQueryThroughSDK(t *testing.T) {
 		t.Errorf("windows = %v", ws)
 	}
 }
+
+// A usage query that shows the usage back under its limits asks the core
+// to lift the account's used-up-window block, and only that one
+// (QuotaResult.automatic_state with clear_reason_prefix); anything less
+// certain, or a failed query, asks nothing.
+func TestParseQuotaResponseLiftsUsageLimit(t *testing.T) {
+	p := newTestPlugin(DefaultEndpoints)
+	win := func(used string) string {
+		return `{"used_percent":` + used + `,"limit_window_seconds":18000,"reset_at":1800018000}`
+	}
+	week := func(used string) string {
+		return `{"used_percent":` + used + `,"limit_window_seconds":604800,"reset_at":1800600000}`
+	}
+	for _, tc := range []struct {
+		name, body string
+		lift       bool
+	}{
+		{"both under", `{"rate_limit":{"allowed":true,"limit_reached":false,"primary_window":` + win("0") + `,"secondary_window":` + week("99.9") + `}}`, true},
+		{"one slot null", `{"rate_limit":{"allowed":true,"limit_reached":false,"primary_window":` + win("3") + `,"secondary_window":null}}`, true},
+		{"week full", `{"rate_limit":{"allowed":true,"limit_reached":false,"primary_window":` + win("0") + `,"secondary_window":` + week("100") + `}}`, false},
+		{"limit reached", `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":` + win("0") + `,"secondary_window":` + week("10") + `}}`, false},
+		{"not allowed", `{"rate_limit":{"allowed":false,"limit_reached":false,"primary_window":` + win("0") + `,"secondary_window":null}}`, false},
+		{"no limit_reached", `{"rate_limit":{"primary_window":` + win("0") + `,"secondary_window":null}}`, false},
+		{"no used_percent", `{"rate_limit":{"limit_reached":false,"primary_window":{"limit_window_seconds":18000},"secondary_window":null}}`, false},
+		{"no windows", `{"rate_limit":{"limit_reached":false,"primary_window":null,"secondary_window":null}}`, false},
+		{"null rate_limit", `{"rate_limit":null}`, false},
+	} {
+		st := parseUsage(t, p, tc.body).GetAutomaticState()
+		if !tc.lift {
+			if st != nil {
+				t.Errorf("%s: automatic state %v", tc.name, st)
+			}
+			continue
+		}
+		if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != usageLimitReason || st.GetRelease() != nil {
+			t.Errorf("%s: automatic state %v", tc.name, st)
+		}
+	}
+	// A failed query asks nothing.
+	for _, code := range []int32{0, 401, 403, 500} {
+		res, err := p.ParseQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{Account: usageAccount(""), Status: code,
+			Body: []byte(`{"rate_limit":{"limit_reached":false,"primary_window":` + win("0") + `}}`)})
+		if err != nil || res.GetAutomaticState() != nil {
+			t.Errorf("status %d: %v %v", code, res.GetAutomaticState(), err)
+		}
+	}
+	// The block the plugin lifts is the one ClassifyError sets.
+	res, _ := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{Status: 429, Headers: slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600")})
+	if !strings.HasPrefix(res.GetAutomaticState().GetReason(), usageLimitReason) {
+		t.Errorf("usage-limit reason = %q", res.GetAutomaticState().GetReason())
+	}
+}

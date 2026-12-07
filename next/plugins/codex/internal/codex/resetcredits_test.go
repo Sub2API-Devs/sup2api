@@ -229,6 +229,11 @@ func (e *resetEnv) coreRefresh(ctx context.Context, id int64) (*pluginv1.Refresh
 		return &pluginv1.RefreshAccountQuotaResponse{Error: "transient: " + res.GetErrorMessage()}, nil
 	}
 	e.snapshots[id] = res
+	// The core applies the result's clear after storing the windows; a
+	// failed clear is only logged there.
+	if st := res.GetAutomaticState(); st != nil {
+		_, _ = e.client.SetAccountAutomaticState(ctx, &pluginv1.SetAccountAutomaticStateRequest{AccountId: id, State: st})
+	}
 	return &pluginv1.RefreshAccountQuotaResponse{}, nil
 }
 
@@ -249,12 +254,14 @@ func (e *resetEnv) consumeAnswer(status int, body string) {
 	}
 }
 
-// checkHeaders asserts the account's client headers (agent.go; built-in
-// here) and bearer token, and that no x-codex-* header is sent.
+// checkHeaders asserts the official TUI's /wham/* headers (golden-0.174.0
+// codex-tui/ws-limit): the account's User-Agent (built-in here), bearer
+// token, ChatGPT account and accept: */*, no originator, and that no
+// x-codex-* header is sent.
 func checkHeaders(t *testing.T, h map[string]string) {
 	t.Helper()
 	if h["authorization"] != "Bearer "+resetToken || h["chatgpt-account-id"] != "acc-1" ||
-		h["originator"] != Originator || h["user-agent"] != UserAgent || h["accept"] != "application/json" {
+		h["originator"] != "" || h["user-agent"] != UserAgent || h["accept"] != "*/*" {
 		t.Errorf("headers = %v", h)
 	}
 	for k := range h {
@@ -405,7 +412,10 @@ func TestResetConsumeOutcomes(t *testing.T) {
 				}
 				return
 			}
-			if len(clears) != 1 || clears[0].GetAccountId() != resetDeviceID || clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
+			// The reset's CLEAR, then the usage query's own (the usage is back
+			// under its limits): only the used-up-window block.
+			if len(clears) != 2 || clears[0].GetAccountId() != resetDeviceID || clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR ||
+				clears[0].GetState().GetClearReasonPrefix() != "" || clears[1].GetState().GetClearReasonPrefix() != usageLimitReason {
 				t.Errorf("clears = %v", clears)
 			}
 		})
@@ -499,7 +509,7 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v, want account_restored false", got)
 	}
-	if len(e.client.clearCalls()) != 1 {
+	if len(e.client.clearCalls()) != 2 {
 		t.Error("CLEAR not attempted")
 	}
 }

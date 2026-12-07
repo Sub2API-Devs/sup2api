@@ -103,18 +103,8 @@ func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaReq
 	if c.AccessToken == "" {
 		return nil, status.Error(codes.FailedPrecondition, "the account has no access_token; authorize it again / 账号没有 access_token，请重新授权")
 	}
-	h := map[string]string{
-		"user-agent":      p.agent(c).UserAgent,
-		"authorization":   "Bearer " + c.AccessToken,
-		lunaReserveHeader: "1",
-		"accept":          "*/*",
-	}
-	if c.ChatGPTAccountID != "" {
-		h["chatgpt-account-id"] = c.ChatGPTAccountID
-	}
-	if isFedRAMP(c.IDToken) {
-		h[fedRAMPHeader] = "true"
-	}
+	h := p.backendHeaders(c)
+	h[lunaReserveHeader] = "1"
 	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: p.ep.ChatGPT + usagePath, Headers: h}, nil
 }
 
@@ -131,6 +121,8 @@ type usageWindow struct {
 // An unused slot is null; rate_limit itself may be null.
 type usageResponse struct {
 	RateLimit *struct {
+		Allowed         *bool        `json:"allowed"`
+		LimitReached    *bool        `json:"limit_reached"`
 		PrimaryWindow   *usageWindow `json:"primary_window"`
 		SecondaryWindow *usageWindow `json:"secondary_window"`
 	} `json:"rate_limit"`
@@ -232,6 +224,29 @@ func (r usageResponse) windows(now time.Time) []*pluginv1.QuotaWindow {
 	return out
 }
 
+// recovered reports whether the answer shows the usage back under its
+// limits: limit_reached false (and not refused), at least one window
+// reported, and every reported window with a used_percent under 100. A
+// window without a used_percent proves nothing, so it keeps the account as
+// it is.
+func (r usageResponse) recovered() bool {
+	rl := r.RateLimit
+	if rl == nil || rl.LimitReached == nil || *rl.LimitReached || (rl.Allowed != nil && !*rl.Allowed) {
+		return false
+	}
+	seen := false
+	for _, u := range []*usageWindow{rl.PrimaryWindow, rl.SecondaryWindow} {
+		if u == nil {
+			continue
+		}
+		if u.UsedPercent == nil || math.IsNaN(*u.UsedPercent) || *u.UsedPercent >= 100 {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
 // ParseQuotaResponse implements pluginsdk.QuotaReader. 401/403 are
 // AUTH_REJECTED, every other failure TRANSIENT: the core records it on the
 // snapshot (the console shows it) and never cools down or disables the
@@ -255,10 +270,25 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 	if err := json.Unmarshal(in.GetBody(), &u); err != nil {
 		return quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "unreadable usage response / 无法解析用量响应: "+err.Error()), nil
 	}
-	if id := in.GetAccount().GetId(); id > 0 && u.ResetCredits != nil && u.ResetCredits.AvailableCount != nil && p.host != nil {
+	if id := in.GetAccount().GetId(); id > 0 && p.host != nil && u.ResetCredits != nil && u.ResetCredits.AvailableCount != nil {
 		p.storeResetCount(ctx, id, *u.ResetCredits.AvailableCount)
 	}
-	return &pluginv1.QuotaResult{Windows: u.windows(p.currentTime())}, nil
+	res := &pluginv1.QuotaResult{Windows: u.windows(p.currentTime())}
+	// The usage is back under its limits: the core lifts the disable or
+	// cooldown a used-up window set (ClassifyError, reason usageLimitReason),
+	// and only that one, once it stored the windows (§38).
+	if u.recovered() {
+		res.AutomaticState = liftUsageLimit()
+	}
+	return res, nil
+}
+
+// liftUsageLimit is the clear of the account's automatic disable and
+// cooldown whose reason is the plugin's used-up usage window
+// (clear_reason_prefix, CONTRACTS §159.5): an administrator's disable and any
+// other reason's block stay.
+func liftUsageLimit() *pluginv1.AccountAutomaticState {
+	return &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: usageLimitReason}
 }
 
 func usageStatusMessage(st int32, body []byte, token string) string {
