@@ -624,6 +624,27 @@ func (h *hostServer) SendAccountRequest(ctx context.Context, in *pluginv1.SendAc
 	return out, nil
 }
 
+// RefreshAccountQuota has the account module run the forced active quota
+// query of one account of this plugin's own account types (CONTRACTS §159),
+// as the console's force refresh does: the request comes from this plugin's
+// BuildQuotaRequest and leaves the way of every quota query. No grant, as for
+// SendAccountRequest: the account module checks the account is this
+// plugin's.
+func (h *hostServer) RefreshAccountQuota(ctx context.Context, in *pluginv1.RefreshAccountQuotaRequest) (*pluginv1.RefreshAccountQuotaResponse, error) {
+	if in.GetAccountId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "account_id is required")
+	}
+	refresher, ok := h.i.rt.o.Accounts.(core.PluginQuotaRefresher)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "account quota refresh unavailable")
+	}
+	msg, err := refresher.RefreshPluginAccountQuota(ctx, h.key(), in.GetAccountId())
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	return &pluginv1.RefreshAccountQuotaResponse{Error: msg}, nil
+}
+
 // httpHost is the lower-case host name of the http(s) URL raw, without its
 // port.
 func httpHost(raw string) (string, error) {
