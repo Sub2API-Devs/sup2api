@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -50,22 +51,29 @@ func (s *Service) getAutoDisablePolicy(c *gin.Context) {
 }
 
 func (s *Service) ApplyAccountAutomaticState(ctx context.Context, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
-	return s.applyAutomaticState(ctx, "", id, state, false)
+	return s.applyAutomaticState(ctx, "", id, state, false, nil)
 }
 
 func (s *Service) ApplyPluginAccountAutomaticState(ctx context.Context, pluginKey string, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	if pluginKey == "" {
 		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
 	}
-	return s.applyAutomaticState(ctx, pluginKey, id, state, false)
+	return s.applyAutomaticState(ctx, pluginKey, id, state, false, nil)
 }
 
-func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+// cooldownSeen, for a clear, fences the cooldown: nil deletes it as the
+// clear says; otherwise only the very cooldown value seen before (none: "")
+// is deleted, so one written since stays (a quota query's clear, CONTRACTS
+// §159.5).
+func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool, cooldownSeen *string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	if id <= 0 || state == nil || !utf8.ValidString(state.GetReason()) || len(state.GetReason()) > 1000 {
 		return nil, core.ErrInvalidArgument.WithMessage("invalid automatic account state")
 	}
 	if state.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE && state.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
 		return nil, core.ErrInvalidArgument.WithMessage("automatic state action must be disable or clear")
+	}
+	if state.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR && state.GetClearReasonPrefix() != "" {
+		return nil, core.ErrInvalidArgument.WithMessage("clear_reason_prefix is for a clear only")
 	}
 	if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR && state.GetRelease() != nil {
 		return nil, core.ErrInvalidArgument.WithMessage("clear cannot specify a release time")
@@ -95,8 +103,18 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		// cooldown goes whatever the status; the branches below still keep
 		// an administrator's, an error's and the usage limit's block
 		// (CONTRACTS §91).
+		// A clear with clear_reason_prefix lifts only the blocks whose reason
+		// starts with it: the plugin's own (CONTRACTS §159.5).
+		prefix := state.GetClearReasonPrefix()
 		if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR {
-			if cooldownCleared, err = s.clearCooldown(ctx, id); err != nil {
+			switch {
+			case cooldownSeen != nil && *cooldownSeen == "":
+			case cooldownSeen != nil || prefix != "":
+				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, prefix, cooldownSeen)
+			default:
+				cooldownCleared, err = s.clearCooldown(ctx, id)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -129,12 +147,12 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 			// administrator only (CONTRACTS §73.4); a clear drops the
 			// disable the limit held back for when it lets go.
 			if limited {
-				if !deferred {
+				if !deferred || !strings.HasPrefix(deferredReason, prefix) {
 					return nil
 				}
 				return writeDeferredDisable(ctx, tx, id, false, "", nil, viaPlugin)
 			}
-			if out.Status != "auto_disabled" {
+			if out.Status != "auto_disabled" || !strings.HasPrefix(out.Reason, prefix) {
 				return nil
 			}
 			next, reason = "active", ""

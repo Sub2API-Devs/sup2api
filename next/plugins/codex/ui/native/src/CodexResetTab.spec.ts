@@ -6,8 +6,8 @@ import CodexResetTab from './CodexResetTab.vue'
 import { setHost } from './host'
 
 // A plugin host whose t() returns the key; the plugin API answers POSTs from
-// `answer`, confirm() says yes. The tab never calls the core API: the usage
-// comes from the account's snapshot.
+// `answer`, confirm() says yes. The core API answers the snapshot read after
+// a reset refreshed the usage (`quotaAfter`).
 type Answer = (path: string, body: any) => unknown
 let answer: Answer
 let calls: Array<{ path: string; body: any }>
@@ -21,6 +21,8 @@ const CREDITS = {
   ]
 }
 const QUOTA = { windows: [{ key: '5h', utilization: 100, resets_at: '2026-11-10T12:00:00Z' }] }
+const REFRESHED = { windows: [{ key: '5h', utilization: 0, resets_at: '2026-11-10T17:00:00Z' }] }
+let quotaAfter: unknown
 
 function fakeHost(canReset = true, actions = ['account:update']): PluginHost {
   const post = vi.fn(async (path: string, body?: unknown) => {
@@ -36,7 +38,12 @@ function fakeHost(canReset = true, actions = ['account:update']): PluginHost {
     permissions: { hasAction: (a: string) => actions.includes(a) },
     confirm: vi.fn(async () => true),
     toast: vi.fn(),
-    api: { get: vi.fn(async () => new Error('unexpected')) },
+    api: {
+      get: vi.fn(async () => {
+        if (quotaAfter instanceof Error) throw quotaAfter
+        return quotaAfter
+      })
+    },
     pluginApi: { post }
   } as unknown as PluginHost
 }
@@ -52,6 +59,7 @@ async function mountTab(canReset = true, actions?: string[]) {
 
 beforeEach(() => {
   calls = []
+  quotaAfter = new Error('unexpected')
   answer = (path) => (path === '/reset-credits/list' ? structuredClone(CREDITS) : new Error('unexpected'))
 })
 afterEach(() => {
@@ -94,19 +102,77 @@ describe('CodexResetTab', () => {
     expect(rows[1].findAll('button')).toHaveLength(0)
   })
 
-  it('spends the soonest-expiring reset from the header, then reloads the list and awaits the next request for the usage', async () => {
+  it('spends the soonest-expiring reset from the header, then reloads the list and shows the refreshed usage', async () => {
     const w = await mountTab()
+    quotaAfter = structuredClone(REFRESHED)
     answer = (path) =>
       path === '/reset-credits/consume'
-        ? { outcome: 'reset', windows_reset: 1, account_restored: true }
+        ? { outcome: 'reset', windows_reset: 1, account_restored: true, usage_refreshed: true }
         : { available_count: 1, credits: [CREDITS.credits[1]] }
     await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
     await flushPromises()
     expect(host.confirm).toHaveBeenCalledOnce()
     expect(calls.find((c) => c.path === '/reset-credits/consume')?.body).toEqual({ account_ids: [29], credit_id: 'soon' })
     expect(host.toast).toHaveBeenCalledWith('reset.done:{"n":1}', 'success')
-    expect(host.api.get).not.toHaveBeenCalled()
+    // The plugin already had the core query the upstream: only the snapshot is read.
+    expect(host.api.get).toHaveBeenCalledWith('/accounts/29/quota')
     expect(w.get('[data-testid="codex-reset-count"]').text()).toBe('1')
+    expect(w.get('.cx-reset-window').text()).toContain('0%')
+    expect(w.text()).not.toContain('reset.fullHint')
+    expect(w.find('[data-testid="codex-reset-usage-awaiting"]').exists()).toBe(false)
+  })
+
+  it('lets a newer quota from the list replace the usage read after the reset', async () => {
+    const w = await mountTab()
+    quotaAfter = structuredClone(REFRESHED)
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: true, usage_refreshed: true }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(w.get('.cx-reset-window').text()).toContain('0%')
+    await w.setProps({ account: { id: 29, name: 'plus', quota: { windows: [{ key: '5h', utilization: 42, resets_at: '2026-11-10T17:00:00Z' }] } } })
+    await flushPromises()
+    expect(w.get('.cx-reset-window').text()).toContain('42%')
+  })
+
+  it('warns when the account stays disabled after the reset', async () => {
+    const w = await mountTab()
+    quotaAfter = structuredClone(REFRESHED)
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: false, usage_refreshed: true }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(host.toast).toHaveBeenCalledWith('reset.doneNotRestored', 'warning')
+  })
+
+  it('marks the usage as awaiting the next request, with the reason, when the refresh failed', async () => {
+    const w = await mountTab()
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: true, usage_refreshed: false, usage_error: 'auth_rejected: status 401' }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(host.api.get).not.toHaveBeenCalled()
+    expect(w.text()).not.toContain('reset.fullHint')
+    expect(w.find('[data-testid="codex-reset-usage-awaiting"]').text()).toBe('reset.usageRefreshFailed:{"error":"auth_rejected: status 401"}')
+  })
+
+  it('awaits the next request for the usage when the refreshed snapshot cannot be read', async () => {
+    const w = await mountTab()
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: true, usage_refreshed: true }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(host.confirm).toHaveBeenCalledOnce()
+    expect(calls.find((c) => c.path === '/reset-credits/consume')?.body).toEqual({ account_ids: [29], credit_id: 'soon' })
+    expect(host.toast).toHaveBeenCalledWith('reset.done:{"n":1}', 'success')
     expect(w.text()).not.toContain('reset.fullHint')
     expect(w.find('[data-testid="codex-reset-usage-awaiting"]').text()).toBe('reset.usageAwaiting')
   })

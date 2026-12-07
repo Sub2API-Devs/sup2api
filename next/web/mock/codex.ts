@@ -284,5 +284,5 @@ on('POST', '/p/codex/reset-credits/consume', async (req) => {
   if (a.status !== 'auto_disabled') return fail(409, 'nothing_to_reset', 'No usage window can be reset right now; no reset was used / 当前没有可重置的用量窗口，未消耗次数')
   credit.status = 'redeemed'
   const { resetCodexUsage } = await accountsMock()
-  return { data: { outcome: 'reset', windows_reset: resetCodexUsage(a.id), account_restored: true } }
+  return { data: { outcome: 'reset', windows_reset: resetCodexUsage(a.id), account_restored: true, usage_refreshed: true } }
 })

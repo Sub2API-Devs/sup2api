@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -413,7 +414,7 @@ func TestUnixDialRetriesExhaustedIsLocal(t *testing.T) {
 	}
 }
 
-func TestRouterMissingProxyRemainsUnwrappedAndCorruptResponseFails(t *testing.T) {
+func TestRouterMissingProxyFailsClosedAndCorruptResponseFails(t *testing.T) {
 	router := NewRouter(true)
 	t.Cleanup(func() { _ = router.Close() })
 
@@ -435,11 +436,24 @@ func TestRouterMissingProxyRemainsUnwrappedAndCorruptResponseFails(t *testing.T)
 		t.Fatalf("Register: %v", err)
 	}
 
-	// Missing proxy with Proxied=true must NOT be wrapped (preserves core fail-closed transport).
+	// A missing proxy with Proxied=true never falls back to the core's own
+	// client: whatever its transport, the request fails before any socket.
+	direct := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a bridged plugin's request left through the core's client")
+	}))
+	t.Cleanup(direct.Close)
 	sentinel := &http.Client{}
-	unwrapped := router.WrapEgress("demo", core.Egress{Client: sentinel, Proxied: true, Proxy: nil})
-	if unwrapped.Client != sentinel {
-		t.Fatal("expected missing-proxy Egress to remain unwrapped")
+	failing := router.WrapEgress("demo", core.Egress{Client: sentinel, Proxied: true, Proxy: nil})
+	if failing.Client == sentinel || sentinel.Transport != nil {
+		t.Fatal("expected the missing-proxy client to be replaced, the core's left alone")
+	}
+	dreq, _ := http.NewRequest(http.MethodGet, direct.URL, nil)
+	if _, err := failing.Client.Do(dreq); err == nil || !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("missing proxy: %v", err)
+	}
+	// A plugin without a bridge keeps the core's client as it was.
+	if eg := router.WrapEgress("plain", core.Egress{Client: sentinel, Proxied: true}); eg.Client != sentinel {
+		t.Fatal("a plugin without a bridge must keep the core's client")
 	}
 
 	eg := router.WrapEgress("demo", core.Egress{Client: &http.Client{}, AccountID: 7})

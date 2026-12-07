@@ -118,7 +118,8 @@ func TestAgentAccountRequests(t *testing.T) {
 	}
 }
 
-// The usage reset requests send the account's resolved client headers.
+// The usage reset requests send the account's resolved User-Agent and, as
+// the official TUI's /wham/* requests, no originator.
 func TestAgentResetRequests(t *testing.T) {
 	e := newResetEnv(t)
 	e.backend = func(w http.ResponseWriter, _ *http.Request) {
@@ -136,7 +137,9 @@ func TestAgentResetRequests(t *testing.T) {
 			t.Fatalf("%s: %d requests", c.name, len(sent)-before)
 		}
 		hd := sent[len(sent)-1].headers
-		checkAgent(t, "reset", c, hd["user-agent"], hd["originator"])
+		if hd["user-agent"] != c.want.UserAgent || hd["originator"] != "" {
+			t.Errorf("%s reset: user-agent %q originator %q, want %q and none", c.name, hd["user-agent"], hd["originator"], c.want.UserAgent)
+		}
 	}
 }
 

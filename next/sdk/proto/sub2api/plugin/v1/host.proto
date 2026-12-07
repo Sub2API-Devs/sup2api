@@ -288,6 +288,18 @@ service HostService {
   // (manifest converters), for the plugin's own settings page. Read only.
   // Requires capability platform.converter.v1. Since host API 11.
   rpc ListConverterStatus(ListConverterStatusRequest) returns (ListConverterStatusResponse);
+  // Runs the active quota query of ONE account of this plugin's account
+  // types now, as GET /accounts/:id/quota?force=true does (CONTRACTS §44.4,
+  // §159): the host asks the plugin's BuildQuotaRequest, sends it the way of
+  // every quota query (the account's egress, the plugin's transport bridge
+  // when it has one), hands the answer to ParseQuotaResponse and writes the
+  // result to the account's quota snapshot. Only for types declaring
+  // quota.query; the account's status does not matter (an auto-disabled
+  // account is queried too). A failed query is not an RPC error: it is
+  // recorded on the snapshot and comes back in error. No grant: the account
+  // must be of an account type this plugin declares (another plugin's
+  // account is NOT_FOUND). Since core 0.3.5 (Host API 11).
+  rpc RefreshAccountQuota(RefreshAccountQuotaRequest) returns (RefreshAccountQuotaResponse);
 }
 
 message ListConverterStatusRequest {}
@@ -858,3 +870,14 @@ message KVDeleteManyRequest {
 }
 
 message KVDeleteManyResponse {}
+
+message RefreshAccountQuotaRequest {
+  int64 account_id = 1;
+}
+
+message RefreshAccountQuotaResponse {
+  // The snapshot's error after the call: "" when the query succeeded (or
+  // another node's query that was in flight did), otherwise the recorded
+  // "auth_rejected: ..." / "transient: ..." reason (CONTRACTS §44.1).
+  string error = 1;
+}

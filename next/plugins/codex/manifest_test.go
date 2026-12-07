@@ -47,9 +47,9 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Plugin protocol 4; native Responses WebSocket through the helper's
-	// /ws bridge needs core >= 0.3.2 (codex-ws-design §6.2).
-	if m.HostCompat != ">=0.3.4 <0.4.0" {
+	// Plugin protocol 4; the usage refresh after a reset needs
+	// HostService.RefreshAccountQuota, core >= 0.3.5 (CONTRACTS §159).
+	if m.HostCompat != ">=0.3.5 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -110,9 +110,11 @@ func TestManifestShape(t *testing.T) {
 		// Usage windows come from the x-codex-* headers of every HTTP answer
 		// and WebSocket handshake, and from the WebSocket codex.rate_limits
 		// events (CONTRACTS §142.1), named by window length
-		// (docs/PLUGIN-CODEX.md §13, §26, §36): no usage query.
+		// (docs/PLUGIN-CODEX.md §13, §26, §36); a console force refresh
+		// queries wham/usage (quota.query, §38), never on a timer (no
+		// autoRefresh).
 		q := at.Quota
-		if q == nil || q.Query || q.AutoRefresh || !reflect.DeepEqual(q.Headers, codexQuotaHeaders) ||
+		if q == nil || !q.Query || q.AutoRefresh || !reflect.DeepEqual(q.Headers, codexQuotaHeaders) ||
 			!reflect.DeepEqual(q.Events, codexQuotaEvents) || at.ModelAvailability {
 			t.Fatalf("%s quota = %+v modelAvailability = %v", at.ID, q, at.ModelAvailability)
 		}

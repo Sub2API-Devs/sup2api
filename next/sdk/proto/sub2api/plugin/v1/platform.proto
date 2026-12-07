@@ -420,6 +420,12 @@ message AccountAutomaticState {
     int64 until_unix = 3;
     int64 duration_seconds = 4;
   }
+  // ACTION_CLEAR only: when set, lift only an automatic disable, a
+  // deferred disable or a cooldown whose reason starts with this text (the
+  // plugin's own, e.g. a used-up usage window); any other block is left as
+  // it is. Empty: a clear lifts any automatic disable and the cooldown
+  // (CONTRACTS §91.2, §159.5). Since core 0.3.5.
+  string clear_reason_prefix = 5;
 }
 
 message ClassifyErrorResponse {
@@ -816,6 +822,14 @@ message QuotaResult {
   // Why, shown with the snapshot. At most 512 bytes are kept.
   string error_message = 3;
   int64 next_check_at_unix = 4;
+  // Optional, success only: an ACTION_CLEAR the host applies to the account
+  // after it stored the windows (the usage is back under its limits, so the
+  // plugin lifts its own used-up-window block, usually with
+  // clear_reason_prefix). Applying it in ParseQuotaResponse itself would end
+  // the query's lease (a status change invalidates it) and lose the windows.
+  // A DISABLE, or any state on an error result, is ignored. Since core 0.3.5
+  // (CONTRACTS §159.5).
+  AccountAutomaticState automatic_state = 5;
 }
 
 message CheckModelAvailabilityRequest {

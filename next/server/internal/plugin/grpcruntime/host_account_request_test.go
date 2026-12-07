@@ -82,3 +82,35 @@ func TestHostSendAccountRequestOwnAccountsOnly(t *testing.T) {
 		t.Fatalf("no account module: %v", err)
 	}
 }
+
+// RefreshPluginAccountQuota makes fakeAccounts a core.PluginQuotaRefresher;
+// the account module decides the ownership (account.TestRefreshPluginAccountQuota).
+func (f *fakeAccounts) RefreshPluginAccountQuota(_ context.Context, key string, id int64) (string, error) {
+	f.calls = append(f.calls, "quota:"+key)
+	for _, a := range f.rows[key] {
+		if a.ID == id {
+			return "transient: usage endpoint status 503", nil
+		}
+	}
+	return "", core.ErrNotFound.WithMessage("account not found")
+}
+
+// RefreshAccountQuota (CONTRACTS §159) needs no grant, is asked as the
+// calling plugin and hands back the snapshot's error as data.
+func TestHostRefreshAccountQuota(t *testing.T) {
+	h, acc := accountsEnv(t, registry.Grants{})
+	out, err := h.RefreshAccountQuota(t.Context(), &pluginv1.RefreshAccountQuotaRequest{AccountId: 1})
+	if err != nil || out.GetError() != "transient: usage endpoint status 503" || len(acc.calls) != 1 || acc.calls[0] != "quota:volc" {
+		t.Fatalf("refresh: %v %v, calls %v", out, err, acc.calls)
+	}
+	if _, err := h.RefreshAccountQuota(t.Context(), &pluginv1.RefreshAccountQuotaRequest{AccountId: 9}); status.Code(err) != codes.NotFound {
+		t.Fatalf("another plugin's account: %v", err)
+	}
+	if _, err := h.RefreshAccountQuota(t.Context(), &pluginv1.RefreshAccountQuotaRequest{}); status.Code(err) != codes.InvalidArgument || len(acc.calls) != 2 {
+		t.Fatalf("no account: %v, calls %v", err, acc.calls)
+	}
+	h.i.rt.o.Accounts = nil
+	if _, err := h.RefreshAccountQuota(t.Context(), &pluginv1.RefreshAccountQuotaRequest{AccountId: 1}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("no account module: %v", err)
+	}
+}
