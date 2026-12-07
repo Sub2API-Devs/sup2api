@@ -67,6 +67,7 @@ export default {
       period: 'Current Period',
       unknown: 'Unknown',
       upstreamFailed: 'Billing endpoint returned non-2xx status (weekly: HTTP {weekly}, monthly: HTTP {monthly}).',
+      limitHint: 'When the credits run out the account is paused until the current period ends. After a top-up, refresh the usage in the account list: once the usage is back under 100% the pause is lifted automatically.',
     },
   },
   zh: {
@@ -137,6 +138,7 @@ export default {
       period: '当前周期',
       unknown: '未知',
       upstreamFailed: '额度接口返回非 2xx 状态（周额度 HTTP {weekly}，月度账单 HTTP {monthly}）。',
+      limitHint: '额度用完后账号会暂停到本期结束。中途充值后，在账号列表刷新用量，查到用量回到 100% 以下就会自动恢复。',
     },
   },
 }

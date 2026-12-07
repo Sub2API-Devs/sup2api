@@ -50,6 +50,8 @@ async function onProbe() {
       </SButton>
     </div>
 
+    <SAlert tone="info" dense data-testid="grok-build-billing-limit-hint">{{ t('billing.limitHint') }}</SAlert>
+
     <SAlert v-if="errorMsg" tone="danger">{{ errorMsg }}</SAlert>
 
     <SAlert

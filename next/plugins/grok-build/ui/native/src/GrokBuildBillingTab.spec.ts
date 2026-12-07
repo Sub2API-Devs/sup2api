@@ -30,6 +30,13 @@ afterEach(() => {
 })
 
 describe('GrokBuildBillingTab', () => {
+  it('explains the usage-limit pause and how a refresh lifts it', () => {
+    const { host } = makeHost(vi.fn())
+    setHost(host)
+    const wrapper = mount(GrokBuildBillingTab, { props: { account: { id: 77 } } })
+    expect(wrapper.get('[data-testid="grok-build-billing-limit-hint"]').text()).toContain('billing.limitHint')
+  })
+
   it('probes billing and formats numbers and money via host.i18n', async () => {
     const post = vi.fn().mockResolvedValue({
       plan: 'SuperGrok',
