@@ -896,20 +896,17 @@ type input struct {
 	Protocols nullable[[]string] `json:"protocols"`
 	// ExtraProtocols replaces the protocols the type does not declare that
 	// the account serves through a conversion; absent keeps them, and on
-	// create opens the type's suggested protocols a conversion serves
-	// (applyTypeDefaults, CONTRACTS §158).
+	// create opens none (a type's suggested protocols are the console's
+	// preselection, not a default).
 	ExtraProtocols *[]string `json:"extra_protocols"`
 	// ModelProtocols replaces the protocols of listed models as a whole;
-	// absent keeps them, and on create takes the type's suggested rules.
+	// absent keeps them.
 	ModelProtocols *[]core.ModelProtocolRule `json:"model_protocols"`
 	// ConversionLossPolicy sets (allow, safe, strict) or, with null, clears
 	// the conversion loss policy (§88); absent keeps it.
 	ConversionLossPolicy core.LossPolicyInput `json:"conversion_loss_policy"`
 	Credentials          json.RawMessage      `json:"credentials"`
 	Settings             json.RawMessage      `json:"settings"`
-	// sent are the keys of the request body (UnmarshalJSON): a create
-	// gives the fields it leaves out the type's defaults.
-	sent map[string]bool
 }
 
 // hasCredentials reports whether the request carries a credentials object
@@ -1585,27 +1582,22 @@ func (s *Service) create(c *gin.Context) {
 	if !httpapi.BindJSON(c, &in) {
 		return
 	}
-	bt, known := s.accountType(in.PluginKey, in.Type)
-	var controls controlPlan
-	if known {
-		var err error
-		if controls, err = planControls(ctx, bt.Type); err != nil {
-			httpapi.Fail(c, err)
-			return
-		}
-		// The type's defaults are validated with the fields sent.
-		in.applyTypeDefaults(bt.Type, controls, s.typeServing(bt))
-	}
 	if fe := in.validate(ctx, true); len(fe) > 0 {
 		httpapi.Fail(c, core.InvalidFields(fe...))
 		return
 	}
-	if !known {
+	bt, ok := s.accountType(in.PluginKey, in.Type)
+	if !ok {
 		httpapi.Fail(c, core.InvalidFields(core.FieldError{Field: "type", Code: "unknown",
 			Message: t(ctx, "unknown account type (is its plugin enabled?)", "未知的账号类型（插件是否已启用？）")}))
 		return
 	}
 	scope, err := s.scopeOf(ctx, perm.AccountCreate)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	controls, err := planControls(ctx, bt.Type)
 	if err != nil {
 		httpapi.Fail(c, err)
 		return

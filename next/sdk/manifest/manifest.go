@@ -379,34 +379,37 @@ type AccountType struct {
 	Platforms      []AccountPlatform `json:"platforms"`
 	// SuggestedProtocols are the client protocols, beyond the ones the type
 	// declares (the protocols of the endpoints in Platforms), a new account
-	// of this type serves through a conversion by default: a create (console
-	// or API) leaving out extra_protocols gets those of them a conversion
-	// serves at that moment (CONTRACTS §158). Existing accounts are never
-	// touched. Protocol ids, no wildcards.
+	// of this type is offered to serve through a conversion: the console's
+	// default selection, which the administrator may change. A suggestion
+	// only: it opens nothing on an account by itself and does not touch
+	// existing accounts. Protocol ids, no wildcards.
 	SuggestedProtocols []string `json:"suggestedProtocols,omitempty"`
-	// SuggestedModelProtocols are the default model_protocols of a new
-	// account (CONTRACTS §158): a create leaving the field out gets them,
-	// less the protocols the type cannot serve at that moment (a rule left
-	// without one is dropped). Complete model ids (no "*"), a model in one
-	// rule only, at most MaxSuggestedModelProtocols rules; the protocols of
-	// a rule are the type's own or convertible ones.
+	// SuggestedModelProtocols are the model_protocols the console prefills
+	// into a new account of this type, like SuggestedProtocols a suggestion
+	// only: an account created through the API without model_protocols has
+	// none, and existing accounts are not touched (CONTRACTS §158).
+	// Complete model ids (no "*"), a model in one rule only, at most
+	// MaxSuggestedModelProtocols rules; the protocols of a rule are the
+	// type's own or convertible ones.
 	SuggestedModelProtocols []ModelProtocolRule `json:"suggestedModelProtocols,omitempty"`
 	// ConversionOptions are the type's options for the conversion serving
 	// a client protocol, keyed by that protocol (one of SuggestedProtocols
 	// or of the protocols of SuggestedModelProtocols), then by option name
 	// (ConversionOptionNames).
 	ConversionOptions map[string]map[string]string `json:"conversionOptions,omitempty"`
-	// DefaultModels and DefaultModelMapping are the models / model_mapping
-	// of a new account of this type that leaves the field out, through the
-	// console or the API (CONTRACTS §41, §158). Complete model ids
+	// DefaultModels and DefaultModelMapping prefill the core account fields
+	// models / model_mapping when the console creates an account of this
+	// type (CONTRACTS §41). They are suggestions only: the host never applies
+	// them to an account by itself, and an account created through the API
+	// without models still serves every model. Complete model ids
 	// (ValidModelID), at most MaxDefaultModels each; every mapping key must
 	// be in DefaultModels when that list is not empty, or the mapped model
 	// could never be scheduled.
 	DefaultModels       []string          `json:"defaultModels,omitempty"`
 	DefaultModelMapping map[string]string `json:"defaultModelMapping,omitempty"`
-	// DefaultLimits are the scheduling and limit fields of a new account of
-	// this type that leaves them out (CONTRACTS §68.5, §158), like
-	// DefaultModels; a commonControls default of the same field wins.
+	// DefaultLimits prefill the scheduling and limit fields of a new account
+	// of this type in the console (CONTRACTS §68.5), like DefaultModels:
+	// suggestions only.
 	DefaultLimits *AccountDefaultLimits `json:"defaultLimits,omitempty"`
 	// CommonControls declare, per common account setting the core edits and
 	// enforces (CommonControlSpecs), its default and whether an operator may
@@ -544,8 +547,8 @@ type ModelProtocolRule struct {
 // equals the per-account limit of model_protocols entries.
 const MaxSuggestedModelProtocols = 50
 
-// AccountDefaultLimits are the default scheduling and limits of a new
-// account; an absent field keeps the core's own default. The ranges are
+// AccountDefaultLimits are the suggested scheduling and limits of a new
+// account; an absent field keeps the console's own default. The ranges are
 // those of the account fields (CONTRACTS §18, §68, §71).
 type AccountDefaultLimits struct {
 	Priority       *int                `json:"priority,omitempty"`

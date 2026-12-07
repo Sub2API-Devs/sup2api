@@ -38,13 +38,12 @@ type AccountTypeView struct {
 	// can still point an account of the type anywhere
 	// (manifest.AccountType.CustomUpstream).
 	CustomUpstream bool `json:"custom_upstream"`
-	// DefaultModels / DefaultModelMapping are the plugin's defaults of a new
-	// account, which the console prefills and a create leaving them out
-	// gets (CONTRACTS §41, §158); never null.
+	// DefaultModels / DefaultModelMapping are the plugin's suggestions the
+	// console prefills into a new account (CONTRACTS §41); never null.
 	DefaultModels       []string          `json:"default_models"`
 	DefaultModelMapping map[string]string `json:"default_model_mapping"`
-	// DefaultLimits are the plugin's default scheduling and limits of a new
-	// account (CONTRACTS §68.5, §158); absent when the type declares none.
+	// DefaultLimits are the plugin's suggested scheduling and limits of a new
+	// account (CONTRACTS §68.5); absent when the type declares none.
 	DefaultLimits    *DefaultLimitsView                       `json:"default_limits,omitempty"`
 	CommonControls   map[string]manifest.AccountCommonControl `json:"common_controls,omitempty"`
 	ExtensionsSchema json.RawMessage                          `json:"extensions_schema,omitempty"`
@@ -58,13 +57,13 @@ type AccountTypeView struct {
 	// SelectableProtocols are the protocols an account of the type may list
 	// in extra_protocols now: those the type serves through a conversion.
 	// SuggestedProtocols are the ones its plugin suggests opening, which the
-	// console preselects and a create leaving extra_protocols out opens
-	// (those a conversion serves, CONTRACTS §158). Neither is ever null.
+	// console preselects for a new account (a create through the API opens
+	// only what it lists). Neither is ever null.
 	SelectableProtocols []SelectableProtocol `json:"selectable_protocols"`
 	SuggestedProtocols  []string             `json:"suggested_protocols"`
-	// SuggestedModelProtocols are the plugin's default model_protocols of a
-	// new account, as declared (a create drops the protocols the type
-	// cannot serve then); never null.
+	// SuggestedModelProtocols are the model_protocols its plugin suggests,
+	// which the console prefills for a new account (a create through the
+	// API sets only what it lists); never null.
 	SuggestedModelProtocols []core.ModelProtocolRule `json:"suggested_model_protocols"`
 }
 
