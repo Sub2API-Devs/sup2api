@@ -3028,6 +3028,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 - 类型不支持额度：`{supported: false, source: "", updated_at: null, error: "", windows: []}`，不访问上游。
 - 是否主动查询（仅 `quota.query` 类型）：非强制请求距 `last_active_at` 不足 30 分钟时直接返回快照；有 `next_check_at` 则在满足该下限后按调度时间决定。没有调度时间时，快照 `updated_at` 不足 30 分钟（被动或主动都算）也直接返回；失败重试同样等待 30 分钟。手动 `force=true` 跳过这些新鲜度、负缓存、调度时间与时间间隔限制，完成后可立即再次刷新；前端同样没有刷新冷却。同一节点同一账号正在进行的查询经 singleflight 合并；跨节点由 `LeaseAccountQuota` 的有效租约阻止并发查询，抢不到的直接返回当前快照。后台候选筛选和实际领取租约使用相同的 30 分钟下限，旧的提前调度记录也不能绕过；强制刷新仍不绕过有效租约。
+- 插件也可以对自己的账号触发同一次强制查询（`HostService.RefreshAccountQuota`，§159）。
 - 上游或插件失败不让接口失败：返回 200 与旧窗口，`error` 说明原因。原因码 `account_not_active` 于 2026-10-22 取消：停用的账号照常查询额度（见 §49 末条）。生命周期运行环境未同步时的 409 `runtime_not_ready`（2026-10-20）随账号生命周期契约在 0.1.290 删除（§101.5）。
 - 窗口顺序、名称与短标签由插件的 `quota.windows` 声明；未声明的窗口按通用回退规则展示 key。`resets_at` 已过仅表示等待核验，返回 `expired: true`，保留上次实际观测的使用率、重置时间和状态；不得把时间经过伪装成上游已确认恢复。窗口可附 `label`、`short_label` 本地化文本，快照附 `next_check_at` 与 `refresh_status`（`pending` / `ready` / `error`）。
 - 控制台配额窗口始终竖排（包括紧凑列表），显示最近观测时间，不显示下次查询时间或独立刷新按钮。点击配额区域立即强制刷新；键盘 Enter/空格同样可用，进行中显示状态并阻止重复点击。列表和账号详情复用同一组件。
@@ -10882,3 +10883,40 @@ newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认�
 
 - 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
 - 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。
+
+## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/usage` 排官方请求头顺序）
+
+### 159.1 背景
+
+codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清单没有 `quota.query`，控制台的强制刷新（`GET /accounts/:id/quota?force=true`）只从 PG 重读快照。账号窗口用满后被自动停用，没有新请求，快照就一直停在 100%，用了官方重置次数后也不变。修法：codex 恢复 `quota.query`（不加 `autoRefresh`，只在手动刷新时查），用了重置次数后由插件请核心立即查一次。
+
+### 159.2 `HostService.RefreshAccountQuota`
+
+| 项 | 约定 |
+| --- | --- |
+| 作用 | 对插件**自己的某个账号**立即执行一次强制额度查询，与 `GET /accounts/:id/quota?force=true` 走同一实现（`account.sharedQuotaQuery` → `queryQuota(force)`，§44.4、§44.5）：同节点同账号的查询经 singleflight 合并，跨节点由租约阻止并发；不受 30 分钟下限、负缓存、调度时间限制；结果写入快照（窗口按 key 合并，§44.1） |
+| 参数 | `account_id > 0`，否则 `INVALID_ARGUMENT` |
+| 授权 | 不检查宿主授权（同 §91.1 `SendAccountRequest`）：账号必须属于调用插件（`plugin_key` 相同），否则 `NOT_FOUND`，与不存在的 id 一样 |
+| 类型 | 账号类型必须声明 `quota.query`，否则 `INVALID_ARGUMENT`（核心 `ErrInvalidArgument`）；插件实例不可用 `UNAVAILABLE` |
+| 账号状态 | 不限：`auto_disabled`、不可调度的账号同样查询（手动查询本来就不看状态，§44.7 只约束后台复查） |
+| 发送 | 与所有额度查询相同：插件的 `BuildQuotaRequest` 描述请求，核心经账号出口（`rowEgress` → `core.PluginEgress.WrapEgress`）发出；声明了 `exec` + `net.direct` 的插件因此经它的传输桥由辅助进程发出（§143.1），不会退回核心的 Go 客户端（桥不可用时按 §157.9 fail-closed，记为传输错误） |
+| 返回 | `RefreshAccountQuotaResponse.error`：查询后快照的 `error`，`""` = 成功（含抢不到租约、由别的节点刚查完的情况）。查询失败（上游 401/403、网络错误、插件解析失败）**不是** RPC 错误，按 §44.4 记在快照上并原样返回；不冷却、不禁用、不改账号状态 |
+| 时限 | 查询自身 20 秒（`quotaQueryTimeout`），由调用方的 ctx（插件路由调用 30 秒）兜底 |
+| 并发 | 插件在路由调用（console 槽位）里调用它时，核心再以 console 槽位调用插件的 `BuildQuotaRequest` / `ParseQuotaResponse`；console 槽位默认 16，路由调用自身占一个，不会互相等死（极端并发下按各自超时结束） |
+
+- 旧核心对这个 RPC 回 `UNIMPLEMENTED`（`UnimplementedHostServiceServer`）。依赖它的插件提高 `hostCompat`（codex 0.7.1 起 `>=0.3.5`），或把 `UNIMPLEMENTED` 当成“没刷新”处理（codex 两者都做）。
+- Host API 不升，仍是 11（理由同 §91.3：只加一个 RPC，升版会让 rolling-v1 不可用）。没有迁移。
+
+### 159.3 codex 0.7.1 的用量查询（细节见 PLUGIN-CODEX §38）
+
+- 清单两种类型的 `quota` 加 `"query": true`，**不加 `autoRefresh`**：核心不建后台查询计划，只有控制台强制刷新和 159.2 的调用会查。被动采样（`headers`、`events`）不变。
+- `BuildQuotaRequest`：`GET <chatgpt>/backend-api/wham/usage`，头只有官方交互 TUI 发的那几项（golden-0.174.0 codex-tui/ws-limit）：`user-agent`（账号的客户端标识）、`authorization`、`chatgpt-account-id`（有时）、`x-openai-codex-luna-reserve: 1`、`accept: */*`；FedRAMP 账号另加 `x-openai-fedramp: true`。不发 `originator`。`accept-encoding: zstd,gzip` 由辅助进程补上（调用方没给时）。
+- 发送路径：核心的 `sendPluginCall` 用的 `http.Client` 是经 `clitransport.Router` 包装过的（`Transport` 换成桥的 `RoundTripper`），所以请求经 `sub2api-codex-cli` 的 `POST /http` 发出，TLS、HTTP/1.1、连接池与 Cookie 隔离和对话请求相同；核心的 Go 传输从不直连上游。核心把请求头放在 map 里，顺序丢失，辅助进程对“从桥来的 `GET /backend-api/wham/usage`”按官方顺序重排（`http_client.rs` `WHAM_USAGE_HEADER_ORDER`：`user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-fedramp`、`x-openai-codex-luna-reserve`、`accept`、`accept-encoding`、`cookie`，`host` 由 hyper 最后写）。其他 `wham/*` 路径（重置次数）的发送与头顺序本次不变。
+- `ParseQuotaResponse`：读 `rate_limit.primary_window` / `secondary_window`，按 `limit_window_seconds / 60` 经 `manifest.QuotaWindowKey` 命名（300 → `5h`、10080 → `7d`，与响应头被动采样同一函数、同一 key）；`used_percent` 缺失为 `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；同长度两个窗口保留用得多的；不写 `status`（与被动采样一致）。**这次应答没报的 `5h` / `7d`（槽位为 `null`、`rate_limit` 为 `null`，或时长不可用）回成 `utilization_unknown`**：快照按 key 合并，不这样做旧的 100% 会留下。401/403 → `AUTH_REJECTED`，其他失败 → `TRANSIENT`，消息里不含令牌。应答带 `rate_limit_reset_credits.available_count` 时顺带写重置次数缓存（PLUGIN-CODEX §10.6）。
+- `POST /reset-credits/consume` 得到 `reset` / `already_redeemed`、CLEAR 之后调用 `RefreshAccountQuota`，应答加 `usage_refreshed`（bool）与 `usage_error`（失败原因，成功时省略）。刷新失败不影响 consume 的 200。重置页读刷新后的快照（`GET /accounts/:id/quota`，不带 `force`），账号列表的行操作完成后重新加载列表即可看到。
+
+### 159.4 测试
+
+- 核心：`account/quota_test.go` `TestRefreshPluginAccountQuota`（别的插件的账号与不存在的 id 回 not_found、没有 `quota.query` 回 invalid_argument、`auto_disabled` 且不可调度的账号连续两次都查且快照被替换、失败记在快照上不改账号状态）；`grpcruntime/host_account_request_test.go` `TestHostRefreshAccountQuota`；`app/codex_wire_test.go` `TestCodexEndToEndWireAlignment`（真实核心 + codex 插件 + `sub2api-codex-cli` + CONNECT 代理：强制刷新经代理隧道发出 `wham/usage`，头是官方那 6 项、`Accept-Encoding: zstd,gzip` 证明经过辅助进程；consume 后 `usage_refreshed`，详情与列表的 `5h` 回到 0）。
+- `sub2api-codex-cli`：`http_client.rs` `wham_usage_query_has_the_official_header_order`（打乱顺序的桥请求在线上按官方顺序发出，其他 `wham/*` 路径不重排）。
+- codex：`quota_test.go`（请求构造与头、错误码、两种槽位顺序、`reset_at` / 毫秒 / `reset_after_seconds`、`null` 窗口与 `null` `rate_limit`、同长度取大、错误映射与令牌脱敏、重置次数缓存、经 SDK 调用）、`resetcredits_test.go`（consume 后刷新、刷新失败 / 旧核心 / 核心错误时仍 200 并给原因、被拒的 consume 不刷新）、`manifest_test.go`（`query` 有、`autoRefresh` 无、`hostCompat`）；重置页 `CodexResetTab.spec.ts`。
