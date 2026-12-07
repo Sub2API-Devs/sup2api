@@ -175,11 +175,10 @@ type AccountSpec struct {
 	MaxConcurrency int
 	ModelMapping   map[string]string
 	// ExtraProtocols are the protocols the type does not declare that the
-	// account serves through a conversion (extra_protocols). CreateAccount
-	// always sends the field (and models, model_protocols as empty lists, so
-	// the type's defaults do not apply, CONTRACTS §158): a case sending chat
-	// or image requests to a codex account, or Responses requests to an
-	// Azure deployment account, lists them here.
+	// account serves through a conversion (extra_protocols). A create
+	// through the API opens none by itself, so a case sending chat or image
+	// requests to a codex account, or Responses requests to an Azure
+	// deployment account, lists them here.
 	ExtraProtocols []string
 	Settings       map[string]any // non-secret form fields; the host splits them from credentials
 	// Credentials, when set, is the whole credentials object (instead of
@@ -222,7 +221,6 @@ func (e *Env) CreateAccount(admin *Session, a AccountSpec) int64 {
 		"proxy_id": nil, "priority": a.Priority, "max_concurrency": a.MaxConcurrency,
 		"schedulable": true, "credentials": creds,
 		"extra_protocols": append([]string{}, a.ExtraProtocols...),
-		"models":          []string{}, "model_protocols": []any{},
 	}
 	if a.ModelMapping != nil {
 		body["model_mapping"] = a.ModelMapping

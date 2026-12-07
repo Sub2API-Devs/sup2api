@@ -462,7 +462,7 @@ if !sticky.Enabled { ... }
 | azure_openai（目录 `plugins/azure-openai`，市场） | `standard` 库，两个类型（v1 与按部署） | 同上；错误分类用 openai 预设的策略 |
 | vertex（市场） | 自己的 `BuildUpstream`；把核心交来的 `user-agent`、`x-goog-api-client` 作为默认头转发；`externalServices` 是 `googleapis.com`（全局与各区域的 Vertex AI 主机都在它下面；不取回） | `ClassifyError`；凭证续期 `BuildRefreshRequest` / `ParseRefreshResponse`（CONTRACTS §48），第一枚令牌靠保存后续期（§48.3 第 5 条）；服务账号断言用 `golang-jwt/jwt/v5` 签名，密钥文件由插件自己解析（§109.6） |
 | bedrock（市场；只声明 anthropic 平台的 messages；其他协议的客户端要管理员在账号的"额外开放协议"里勾选，由核心转换成 Messages 后走同一条路，11.5 节） | 自己的 `BuildUpstream`：把 Messages 请求装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider` 总是删除，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`，AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`（不看请求体的 `stream`，运营方参数覆盖加的 `stream:true` 不会把非流式请求变成流式）；清单声明 `answer: "plugin"`，自己的 `Answer` 把流式回答的 AWS event stream 解成 Anthropic SSE（2.5 节）；`externalServices` 是 `amazonaws.com`（各区域的运行时主机） | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
-| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL TLS 指纹、零错误回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`；只声明 `responses`，`suggestedProtocols` 默认开放 `anthropic.messages`、`gemini.generate`、`openai.chat`，`suggestedModelProtocols` 只为 `gpt-image-2` 开放生图（`openai.images`，生图与改图同一个协议），生图的对话模型写在 `conversionOptions`（11.5 节）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，由核心跨轮归属校验并默认拒绝），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
+| codex | 自己的 `BuildUpstream`（仅 HTTP，不提供 WebSocket）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-codex-cli` 注册本地 Unix socket 传输桥（原生静态 OpenSSL TLS 指纹、零错误回退、HTTP2、zstd 压缩） | `ClassifyError`（含 `server_is_overloaded` → 529）、额度头、`streamOnly`；只声明 `responses`，`suggestedProtocols` 建议开放 `anthropic.messages`、`gemini.generate`、`openai.chat`，`suggestedModelProtocols` 只为 `gpt-image-2` 建议生图（`openai.images`，生图与改图同一个协议），生图的对话模型写在 `conversionOptions`（11.5 节）；`passHeaders` 按白名单接收客户端入站 Codex 请求头（其中 `x-codex-turn-state` 同时列在 `accountBoundHeaders`，由核心跨轮归属校验并默认拒绝），全部出站头保持权威，续期原因按 CONTRACTS §141.3 映射 `refresh_reason`，客户端传入的全部实体 UUID 按账号固定盐（`installation_id` + `account.id`）在统一命名空间一致性哈希替换（保留 UUIDv7 时间戳与父子关联；[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §26、CONTRACTS §143） |
 | grok-build（目录 `plugins/grok-build`，清单键 `grok_build`） | 自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-grok-cli` 注册本地 Unix socket 传输桥（纯 `rustls` HTTP/2、`cli-chat-proxy.grok.com` >=64 KiB JSON Zstd 压缩，以及每账号惰性过期的 `x-grok-conv-id` 对话槽位池与 `x-grok-session-id` 滑动轮换） | `ClassifyError`（403 区分账号封禁与内容安全/ZDR 拒绝，426 冷却换号，429 区分消费上限耗尽与 `Retry-After` 限流）、`ModelResolver`、凭证续期、OAuth PKCE / 设备码 / Web SSO 一次性转换与 `/billing/probe` 额度探针；`openai` 平台 `passHeaders: []`，按目标主机精确区分 `cli-chat-proxy.grok.com` 专属认证头与全端点 `x-grok-*` 头（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §144） |
 
 ## 8. 新插件自查
@@ -472,7 +472,7 @@ if !sticky.Enabled { ... }
 - 用量规则：流式规则把输出数映射在指名的终止事件上；非流式规则映射响应体。规则表达不了时声明 `usageSource: "plugin"` 并实现 `UsageExtractor`。
 - 账号类型只声明上游**原生**说的协议（平台条目的 `endpoints`）。其余协议的客户端默认不调度到它的账号：管理员在账号的"额外开放协议"（`extra_protocols`）里勾选后，由转换器接到声明协议上；也可以按模型用协议限定开启（CONTRACTS §110）。上游本身兼容多种协议的类型把这些平台都声明出来（sub2api 声明了 openai、anthropic、gemini）。
 - 每个账号平台条目都写 `answer`：上游回答逐字节就是声明协议时写 `passthrough`，否则写 `plugin` 并实现 `pluginsdk.Answerer`（11.2 节）。没写的清单按旧契约被拒。
-- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它是新建账号的默认值，不作用于已有账号；经 API 创建账号而请求里没有 `extra_protocols` 键时同样套用（CONTRACTS §158）。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。一个协议的端点按端点声明：只写其中一部分（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`，只能生图的上游写 `"endpoints": ["images_generations"]`）时，类型只服务写了的端点；有 `formOf` 配对的（Gemini 的非流式与流式）由核心的形式转换跟着服务另一个（CONTRACTS §155、§156）。这个协议已是声明协议，不能再写进 `suggestedProtocols`。生图协议经 Responses 的 `image_generation` 工具服务时，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`（codex 的写法）；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
+- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它只是建议，不作用于已有账号，经 API 创建账号而不带 `extra_protocols` 时一个都不开。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。一个协议的端点按端点声明：只写其中一部分（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`，只能生图的上游写 `"endpoints": ["images_generations"]`）时，类型只服务写了的端点；有 `formOf` 配对的（Gemini 的非流式与流式）由核心的形式转换跟着服务另一个（CONTRACTS §155、§156）。这个协议已是声明协议，不能再写进 `suggestedProtocols`。生图协议经 Responses 的 `image_generation` 工具服务时，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`（codex 的写法）；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
 - 上游同时说几家协议时用 `standard.Merge`，每个协议保留它官方的鉴权头和失败分类；有余额接口的写 `Type.Balance` 并在清单写 `balance`。
 - 主请求和辅助请求（`Fetch`）的主机：写死的写进清单 `externalServices`，运营方填的地址字段写进 `upstreamFields`（账号自己的上游地址不用另写；每个账号类型都要写这个键，没有就写 `[]`）；不设 `Host` 头。
 - 测试里调一致性套件；用 `standard` 写的插件另跑黄金样例；提供转换器的插件对每一侧跑 `irtest`（第 4 节）。打包前跑 `sub2api-plugin validate --dir <插件目录>`。
@@ -691,21 +691,20 @@ func (a *answer) stream(protocol string, up io.Reader, w pluginsdk.AnswerWriter)
 
 账号类型不声明的协议，由管理员在账号上开放：账号编辑器"协议与模型"页签的"额外开放协议"（账号字段 `extra_protocols`）。可勾选的列表由核心算：凡是有转换器能接到该类型某个声明协议上的协议都在里面，内置协议（OpenAI Chat / Responses、Anthropic Messages、Gemini generateContent）之间的转换器由核心提供，其余由转换器插件提供（第 12 节）。勾选后，那个协议的请求先被转换成声明协议再交给插件，插件看到的仍是声明协议的请求体，回答也只需要是声明协议。
 
-插件能做的只有这几件事（codex 的写法）：
+插件能做的只有两件事：
 
 ```json
-"suggestedProtocols": ["anthropic.messages", "gemini.generate", "openai.chat"],
-"suggestedModelProtocols": [{ "models": ["gpt-image-2"], "protocols": ["openai.images"] }],
+"suggestedProtocols": ["openai.chat", "openai.images"],
 "conversionOptions": {
   "openai.images": { "model": "gpt-6-luna" }
 }
 ```
 
-- `suggestedProtocols`（账号类型上，协议 id，不支持通配）：**新建**账号的 `extra_protocols` 默认值：控制台按它预先勾选，管理员可以改；经 API 创建账号而请求里没有 `extra_protocols` 键时，核心套用其中当前可勾选的协议（核心 0.3.4 起，CONTRACTS §158；显式 `[]` 就是一个都不开）。它不作用于已有账号。建议了一个当前没有转换器能服务的协议时，安装给告警 `suggested_unserved`，不拒绝；新建时这个协议被静默丢弃。
-- `suggestedModelProtocols`（账号类型上）：新建账号 `model_protocols` 的默认值，形状同账号字段 `[{models, protocols}]`：条目里的模型只在条目的协议下服务。模型写完整 ID（不能用 `*`），一个模型只在一条里；协议可以是声明协议或经转换的协议，不能是计数或任务协议；新建时去掉当前服务不了的协议，一条都不剩就整条丢掉。
+- `suggestedProtocols`（账号类型上，协议 id，不支持通配）：控制台**新建**账号时预先勾选的协议，管理员可以改。它不作用于已有账号；经 API 创建账号而请求里不带 `extra_protocols` 时一个都不开，批量创建账号的脚本要显式带上这个字段。建议了一个当前没有转换器能服务的协议时，安装给告警 `suggested_unserved`，不拒绝。
+- `suggestedModelProtocols`（账号类型上，`[{models, protocols}]`，形状同账号字段 `model_protocols`）：控制台新建账号时预填的“模型的协议限定”，同样只是建议，API 创建不套用。模型写完整 ID（不能用 `*`），一个模型只在一条里；协议可以是声明协议或经转换的协议，不能是计数或任务协议（CONTRACTS §158）。codex 用它只为 `gpt-image-2` 建议生图：`[{ "models": ["gpt-image-2"], "protocols": ["openai.images"] }]`。
 - `conversionOptions`（账号类型上，客户端协议 → 选项）：这个类型服务该协议的转换时用的选项。目前只有 `model`：客户端的模型不会发给上游时用的上游模型（生图协议经 Responses 的 `image_generation` 工具服务时，驱动工具的对话模型）。转换器要求的选项没写时，这个协议不可勾选。`conversionOptions` 的键必须出现在 `suggestedProtocols` 或某条 `suggestedModelProtocols` 的 `protocols` 里，否则清单校验报 `conversion_options` 拒绝。
 
-协议 2 的 `adapted`、`adaptOptions`（账号平台条目上的"同平台适配"）已删除，对应关系：`adapted` 的键（端点 id）改成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 和 `adaptOptions` 改成 `conversionOptions[协议].model`。区别是它不再自动生效：以前写了 `adapted` 的类型每个账号都服务那个端点，现在只是新建账号时的默认值。
+协议 2 的 `adapted`、`adaptOptions`（账号平台条目上的"同平台适配"）已删除，对应关系：`adapted` 的键（端点 id）改成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 和 `adaptOptions` 改成 `conversionOptions[协议].model`。区别是它不再自动生效：以前写了 `adapted` 的类型每个账号都服务那个端点，现在只是新建账号时的默认勾选。
 
 ## 12. 骨架二：转换器插件
 

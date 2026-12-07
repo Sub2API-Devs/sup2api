@@ -686,9 +686,7 @@
 
 `internal/codex/ws_test.go`（握手头的值与 `ws_max_connections`、消息字段顺序与保留字段、WebSocket 的 `client_metadata` 键与键序、与 HTTP 同盐同映射、installation id 头的目标条件、原生开关）、`classify_test.go`（三个 WebSocket 错误码）、`conformance_test.go`（每个输入另作一个 WebSocket 轮，规则 11）、`execute_test.go`（HTTP 的 installation id 头）、`manifest_test.go`、`ui/native/src/CodexSettings.spec.ts`。
 
-## 37. 0.7.0：新建账号的默认协议（2026-12-07，讨论串 #31；需核心 ≥0.3.4，`hostCompat: ">=0.3.4 <0.4.0"`；无迁移，可滚动；核心契约见 CONTRACTS §158）
-
-核心 0.3.4 起，新建账号（控制台和 API）请求里缺省的字段套用清单的默认值。codex 的默认协议随之改为：
+## 37. 0.7.0：建议协议调整（2026-12-07，讨论串 #31；需核心 ≥0.3.4，`hostCompat: ">=0.3.4 <0.4.0"`；无迁移，可滚动；核心契约见 CONTRACTS §158）
 
 ```json
 "suggestedProtocols": ["anthropic.messages", "gemini.generate", "openai.chat"],
@@ -698,7 +696,6 @@
 }
 ```
 
-- 新账号对所有模型经转换开放 Messages、Gemini generate、Chat Completions；生图（`openai.images`）只对 `gpt-image-2` 开放，并且 `gpt-image-2` 只在生图协议下服务。其他模型的生图请求不调度到这个账号（`conversion_not_enabled`）。
-- `openai.images` 不再写在 `suggestedProtocols` 里；`conversionOptions` 的键现在可以只出现在 `suggestedModelProtocols` 里（CONTRACTS §158.3）。
-- 存量账号不变，0.6.x 时建的账号仍按当时的 `extra_protocols` 服务。
+- 仍然只是建议：控制台新建 codex 账号时预先勾选 Messages、Gemini generate、Chat Completions，并在“模型的协议限定”里预填 `gpt-image-2` → `openai.images`（保存后其他模型的生图请求不调度到这个账号，`gpt-image-2` 也只在生图协议下服务）。经 API 创建账号不套用，存量账号不变。
+- `openai.images` 不再写在 `suggestedProtocols` 里；`conversionOptions` 的键现在可以只出现在 `suggestedModelProtocols` 里（CONTRACTS §158.2）。
 - 要求核心 0.3.4：旧核心不认识 `suggestedModelProtocols`（忽略这个字段），清单检查还会拒绝只出现在模型规则里的 `conversionOptions` 键。
