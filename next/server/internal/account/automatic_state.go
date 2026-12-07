@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -67,6 +68,9 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 	if state.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE && state.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
 		return nil, core.ErrInvalidArgument.WithMessage("automatic state action must be disable or clear")
 	}
+	if state.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR && state.GetClearReasonPrefix() != "" {
+		return nil, core.ErrInvalidArgument.WithMessage("clear_reason_prefix is for a clear only")
+	}
 	if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR && state.GetRelease() != nil {
 		return nil, core.ErrInvalidArgument.WithMessage("clear cannot specify a release time")
 	}
@@ -95,8 +99,16 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		// cooldown goes whatever the status; the branches below still keep
 		// an administrator's, an error's and the usage limit's block
 		// (CONTRACTS §91).
+		// A clear with clear_reason_prefix lifts only the blocks whose reason
+		// starts with it: the plugin's own (CONTRACTS §159.5).
+		prefix := state.GetClearReasonPrefix()
 		if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR {
-			if cooldownCleared, err = s.clearCooldown(ctx, id); err != nil {
+			if prefix != "" {
+				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, prefix)
+			} else {
+				cooldownCleared, err = s.clearCooldown(ctx, id)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -129,12 +141,12 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 			// administrator only (CONTRACTS §73.4); a clear drops the
 			// disable the limit held back for when it lets go.
 			if limited {
-				if !deferred {
+				if !deferred || !strings.HasPrefix(deferredReason, prefix) {
 					return nil
 				}
 				return writeDeferredDisable(ctx, tx, id, false, "", nil, viaPlugin)
 			}
-			if out.Status != "auto_disabled" {
+			if out.Status != "auto_disabled" || !strings.HasPrefix(out.Reason, prefix) {
 				return nil
 			}
 			next, reason = "active", ""

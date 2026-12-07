@@ -2058,6 +2058,24 @@ func (s *Service) clearCooldown(ctx context.Context, id int64) (bool, error) {
 	return n > 0, nil
 }
 
+// clearCooldownWithPrefix is clearCooldown of a cooldown whose reason (the
+// key's value, SetCooldown) starts with prefix only; another is kept.
+var delCooldownWithPrefix = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if v and string.sub(v, 1, string.len(ARGV[1])) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`)
+
+func (s *Service) clearCooldownWithPrefix(ctx context.Context, id int64, prefix string) (bool, error) {
+	if s.d.Redis == nil {
+		return false, nil
+	}
+	n, err := delCooldownWithPrefix.Run(ctx, s.d.Redis, []string{cooldownKey(id)}, prefix).Int()
+	if err != nil {
+		return false, core.ErrUnavailable.WithCause(err)
+	}
+	return n > 0, nil
+}
+
 func (s *Service) delete(c *gin.Context) {
 	ctx := audit.Context(c)
 	id, ok := httpapi.PathID(c, "id")
