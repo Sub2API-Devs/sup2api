@@ -9,7 +9,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import type { Account, AccountType } from '@/api/types'
 import {
   bindingIssues, bindingSummary, conversionInUse, defaultProtocols, modelProtocolRules, protocolColumns,
-  rulesByModel, sameProtocols, staleExtras, suggestedExtras, toggleColumn, type ModelRules, type ProtocolBinding, type ProtocolColumn, type ProtocolColumns, type TypeProtocols
+  rulesByModel, sameProtocols, sameRules, staleExtras, suggestedBinding, toggleColumn, type ModelRules, type ProtocolBinding, type ProtocolColumn, type ProtocolColumns, type TypeProtocols
 } from './protocolBinding'
 import type { ScopeState } from './protocolScope'
 import { learnProtocolLabels } from './protocolLabels'
@@ -52,34 +52,33 @@ function useOwnProtocols(columns: Readonly<Ref<ProtocolColumns>>) {
   }
 }
 
-/** The extra protocols the account opens for every model without a rule, and the plugin's suggestion of them. */
-function useExtraProtocols(accountType: () => TypeProtocols, columns: Readonly<Ref<ProtocolColumns>>) {
+/** The extra protocols the account opens for every model without a rule. */
+function useExtraProtocols(columns: Readonly<Ref<ProtocolColumns>>) {
   const extra = ref<string[]>([])
-  /** How many of them a new account was given because the plugin suggests them; 0 for a saved account. */
-  const prefilled = ref(0)
-  const suggested = computed(() => suggestedExtras(accountType()))
-  const resetExtraToSuggested = () => { extra.value = [...suggested.value] }
   return {
-    extra, prefilled, resetExtraToSuggested,
+    extra,
     /** Ticked, but no conversion serves them now. */
     staleExtra: computed(() => staleExtras(extra.value, columns.value)),
-    /** Whether the ticks differ from what the plugin suggests (stale ones aside: resetting drops them); never for a type whose plugin suggests nothing. */
-    extraDiffers: computed(() => suggested.value.length > 0 && !sameProtocols(extra.value, suggested.value)),
     /** Drops a ticked id no conversion serves now (it has no row to untick). */
     removeExtra: (protocol: string) => {
       extra.value = extra.value.filter(id => id !== protocol)
-    },
-    /** Loads the saved ticks, or (null) those the plugin suggests for a new account. */
-    loadExtra: (saved: string[] | null) => {
-      prefilled.value = saved ? 0 : suggested.value.length
-      extra.value = [...(saved ?? suggested.value)]
-    },
-    /** After a new account's type changed to one with the same protocols: ticks as the previous type suggested follow the new suggestion, changed ones stay and are no longer the plugin's. */
-    followSuggestion: (previous: TypeProtocols) => {
-      const untouched = sameProtocols(extra.value, suggestedExtras(previous))
-      if (untouched) resetExtraToSuggested()
-      prefilled.value = untouched ? suggested.value.length : 0
     }
+  }
+}
+
+/** Whether the extra protocols and the model rules differ from the type's suggestion (suggestedBinding), and putting them back to it. */
+function useSuggestion(accountType: () => TypeProtocols, extra: Ref<string[]>, rules: Ref<ModelRules>) {
+  const suggested = computed(() => suggestedBinding(accountType()))
+  return {
+    resetToSuggested: () => {
+      extra.value = [...suggested.value.extra_protocols]
+      rules.value = rulesByModel(suggested.value.model_protocols)
+    },
+    /** Stale ticks aside (resetting drops them); never for a type whose plugin suggests nothing. */
+    differsFromSuggested: computed(() => {
+      const s = suggested.value
+      return s.extra_protocols.length + s.model_protocols.length > 0 && !(sameProtocols(extra.value, s.extra_protocols) && sameRules(rules.value, rulesByModel(s.model_protocols)))
+    })
   }
 }
 
@@ -108,8 +107,9 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   // The names the server gives the protocols a conversion serves (a plugin's protocol has no other).
   watch(accountType, at => learnProtocolLabels(at?.selectable_protocols), { immediate: true })
   const { loadOwn, ...own } = useOwnProtocols(columns)
-  const { loadExtra, ...extras } = useExtraProtocols(accountType, columns)
+  const extras = useExtraProtocols(columns)
   const rules = ref<ModelRules>({})
+  const suggestion = useSuggestion(accountType, extras.extra, rules)
   const state = (): ScopeState => ({ protocols: own.protocols.value, extra: extras.extra.value, rules: rules.value })
   function setState(s: ScopeState) {
     own.setOwn(s.protocols)
@@ -118,20 +118,15 @@ export function useProtocolEdit(accountType: () => AccountType | null | undefine
   }
   const { resetView, ...flow } = useFlowText({ columns, models, state, setState })
 
-  /**
-   * Loads an account's fields, or the defaults of a new one: every declared
-   * protocol, and the extra ones the plugin suggests. The suggestion is the
-   * form's alone (an account created without the field opens none), and is
-   * never applied to a saved account.
-   */
+  /** Loads an account's three fields: a saved account's, or a new account's initial ones (newAccount). */
   function setSaved(a?: Saved) {
     loadOwn(a?.protocols ?? null)
-    loadExtra(a ? (a.extra_protocols ?? []) : null)
+    extras.extra.value = [...(a?.extra_protocols ?? [])]
     rules.value = rulesByModel(a?.model_protocols)
     resetView()
   }
 
-  return { columns, models: computed(models), rules, state, setState, setSaved, ...own, ...extras, ...bindingViews(accountType, columns, state), ...flow }
+  return { columns, models: computed(models), rules, state, setState, setSaved, ...own, ...extras, ...suggestion, ...bindingViews(accountType, columns, state), ...flow }
 }
 
 export type ProtocolEditor = ReturnType<typeof useProtocolEdit>

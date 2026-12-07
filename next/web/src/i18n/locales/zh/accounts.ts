@@ -188,7 +188,7 @@ export default {
       title: '协议', subtitle: '客户端调用的协议原样透传，或经通用协议转换后，从出口协议发上游；模型在出口上选，经转换的入口也可以单独选',
       models: '出口服务的模型', entryModels: '入口服务的模型',
       views: { visual: '可视化', json: 'JSON' },
-      prefilled: '已按插件建议预先勾选 {n} 项，可以修改', resetSuggested: '恢复插件建议',
+      resetSuggested: '恢复插件建议',
       flow: { entries: '入口 · 客户端调用', exits: '出口 · 发往上游', hub: '通用协议', direct: '透传', exit: '出口' },
       json: {
         hint: '按出口写：键是出口协议，models 是模型数组，所有模型写 ["*"]；from 的键是经通用协议转过来的入口，值是它的模型，写法同 models，如 {from}；与出口相同即跟随出口。没写的出口或入口即关闭。',
