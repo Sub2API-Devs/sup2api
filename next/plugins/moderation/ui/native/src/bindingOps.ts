@@ -63,7 +63,7 @@ export const exemptGroups = (list: readonly Binding[]) => list.filter((b) => !b.
 export const hasAccountBindings = (list: readonly Binding[]) => list.some((b) => b.account_id > 0)
 
 /** Whether a group or an account is bound to the flow. */
-export const flowBound = (f: Pick<Flow, 'groups' | 'accounts'>) => f.groups.length > 0 || !!f.accounts?.length
+export const flowBound = (f: Pick<Flow, 'groups' | 'accounts'>) => (f.groups?.length ?? 0) > 0 || !!f.accounts?.length
 
 /** The flow is disabled or unpublished while something is bound to it: those bindings do not apply. */
 export const flowBindingsInactive = (f: Pick<Flow, 'enabled' | 'version' | 'groups' | 'accounts'>) => (!f.enabled || !f.version) && flowBound(f)
@@ -103,7 +103,7 @@ interface GroupCoverage {
  */
 export function groupCoverage(
   groupIds: readonly number[],
-  flows: readonly Pick<Flow, 'groups' | 'enabled' | 'version'>[],
+  flows: readonly { groups: readonly number[]; enabled: boolean; version: number }[],
   exempt: readonly number[] = []
 ): GroupCoverage {
   const owner = new Map<number, Pick<Flow, 'enabled' | 'version'>>()

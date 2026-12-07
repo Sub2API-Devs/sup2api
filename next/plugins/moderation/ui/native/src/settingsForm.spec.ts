@@ -13,14 +13,17 @@ const REMOVED = [
   'hit_replay', 'cache_entries', 'input_overflow', 'error_text_max_chars', 'record_overturned', 'record_errors', 'record_pass_input_message',
   'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'jev_default_set'
 ]
-/** The keys on the settings pages (0.16.0), in the order shown. */
+/** The keys of the settings page and the watch list's rules (0.16.0), in the order shown. */
 const ORDER = [
-  'enabled', 'fail_policy', 'verdict_cache_days', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images', 'auto_watch', 'watch_days',
+  'enabled',
+  'verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles',
+  'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
   'block_status', 'block_message', 'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
-  'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret'
+  'fail_policy', 'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret',
+  'auto_watch', 'watch_days'
 ]
-/** The keys kept as stored on no page: the similarity block's, the retired mode (0.15.x nodes read it) and the 0.1 API key. */
-const HIDDEN = ['sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles', 'mode', 'api_key']
+/** The keys kept as stored on no page: the retired mode (0.15.x nodes read it) and the 0.1 API key. */
+const HIDDEN = ['mode', 'api_key']
 
 describe('the settings', () => {
   it('are the 31 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
@@ -31,26 +34,36 @@ describe('the settings', () => {
     for (const k of HIDDEN) expect(specOf(k).kind).toBe('hidden')
   })
 
-  it('puts every section on a settings page of the sidebar, and every such page has a section', () => {
+  it('puts every section on the settings page of the sidebar, or the watch list rules, the advanced ones folded', () => {
     const pages = NAV_GROUPS.flatMap((g) => g.items.filter((i) => i.access === 'settings').map((i) => i.key as string))
-    expect(SECTIONS.map((g) => `${g.page}/${g.id}`)).toEqual([
-      'policy/policy',
-      'cache/cache',
-      'cache/input',
-      'lists/watch',
-      'response/response',
-      'records/records',
-      'records/retention',
-      'advanced/performance',
-      'advanced/alerts'
+    expect(pages).toEqual(['settings'])
+    expect(SECTIONS.map((g) => `${g.page}/${g.id}${g.collapsed ? ' (folded)' : ''}`)).toEqual([
+      'settings/master',
+      'settings/cache',
+      'settings/simAdvanced (folded)',
+      'settings/input',
+      'settings/response',
+      'settings/records',
+      'settings/advanced (folded)',
+      'watch/watch'
     ])
-    expect([...new Set(SECTIONS.map((g) => g.page as string))].sort()).toEqual([...pages].sort())
     for (const p of pages) expect(sectionsOf(p).length).toBeGreaterThan(0)
   })
 
-  it('shows the master switch first', () => {
-    expect(SECTIONS[0].keys).toEqual(['enabled', 'fail_policy'])
-    expect(pageKeys('lists')).toEqual(['auto_watch', 'watch_days'])
+  it('shows the master switch first, and keeps the watch list rules to its two keys', () => {
+    expect(SECTIONS[0].keys).toEqual(['enabled'])
+    expect(pageKeys('watch')).toEqual(['auto_watch', 'watch_days'])
+  })
+
+  it('refuses a review band floor at or above the block threshold', () => {
+    const scope = effectScope()
+    const model = { sim_block_threshold: 0.8, sim_review_threshold: 0.8 }
+    const rules = settingRules(['sim_block_threshold', 'sim_review_threshold'], (k) => k, [])
+    expect(Array.isArray(rules.sim_review_threshold)).toBe(true)
+    const [, check] = rules.sim_review_threshold as Array<{ validator: (v: unknown, ctx: unknown) => unknown }>
+    expect(check.validator(0.8, { model, path: 'sim_review_threshold' })).toBe('settingsTab.reviewBelowBlock')
+    expect(check.validator(0.5, { model, path: 'sim_review_threshold' })).toBeUndefined()
+    scope.stop()
   })
 
   it('lists the new key of each retired one, and no longer the removed keys', () => {

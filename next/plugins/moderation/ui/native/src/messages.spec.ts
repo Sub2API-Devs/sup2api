@@ -16,7 +16,8 @@ const ENUM_GROUPS = [
 const COMPUTED = [
   'auditors.defaultState', 'auditors.diff', 'auditors.restoreConfirm', 'auditors.viewDefault', 'bindings.kind', 'bindings.kindHint', 'cat',
   'channelTypeHint', 'detail.f', 'duration', 'flows.coverage', 'flows.issue', 'flows.role', 'flows.template', 'jev_default_set.items',
-  'kpi', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'scoreLevel',
+  'flows.legacy', 'kpi', 'match', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'schemes.mode', 'schemes.modeHint', 'schemes.sim', 'schemes.simHint',
+  'scoreLevel', 'sim.action', 'sim.strength',
   'settingsTab.field', 'settingsTab.option', 'settingsTab.section', 'settingsTab.unit', 'statusLine', 'test.sample', 'todayCost', 'trace', 'userDaily',
   'verdict', 'watchActions.add', 'watchActions.desc', 'watchActions.title', 'watchEdit.defaultExpiry'
 ]
@@ -40,10 +41,10 @@ describe('messages', () => {
     }
   })
 
-  it('has a text for the issues of a flow with misplaced fallback stages', () => {
-    const bad: Spec = { model_filter: { type: 'all', models: [] }, sample_rate: 100, total_timeout_ms: 0, stages: [{ auditors: [1], combine: 'any', fallback: true }, { auditors: [1], combine: 'any' }] }
+  it('has a text for the issues of a flow with the retired fallback stages and combine modes', () => {
+    const bad: Spec = { model_filter: { type: 'all', models: [] }, total_timeout_ms: 0, stages: [{ auditors: [1], combine: 'any' }, { auditors: [2, 3], combine: 'all', fallback: true }] }
     const codes = validateSpec(bad, () => 'openai_moderation').map((i) => i.code)
-    expect(codes).toEqual(['fallback_first', 'fallback_order'])
+    expect(codes).toEqual(['combine_retired', 'fallback_retired'])
     for (const lang of [messages.zh, messages.en]) expect(codes.filter((c) => !(c in lang.flows.issue))).toEqual([])
   })
 

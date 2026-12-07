@@ -109,6 +109,35 @@ export interface ModEvent {
   text_excerpt?: string
   /** per-stage trace (list and detail; null on 0.1 records) */
   trace?: Trace | null
+  /** what decided the record (0.16.0; absent or '' on older records): the exact block cache, a similar blocked text, or the auditors */
+  match?: MatchKind | ''
+}
+
+/** What decided a record (GET /events `match`, filter `match=`). */
+export type MatchKind = 'exact' | 'similar' | 'auditor'
+export const MATCH_KINDS: readonly MatchKind[] = ['exact', 'similar', 'auditor']
+
+/** How strong the blocked entry a similar text matched is (sim index entry strength). */
+export type SimStrength = 'auditor' | 'confirmed' | string
+/** What the similarity block did: blocked, review band (moderated as usual), or shadow (counted only). */
+export type SimAction = 'block' | 'review' | 'shadow'
+
+/**
+ * The similarity match of a record (GET /events/:id `sim`, 0.16.0; absent
+ * when none). jaccard / containment / estimate are 0–1; window is the
+ * shingle window the match was computed on.
+ */
+export interface SimMatch {
+  entry_id?: number
+  /** the record whose blocked text the entry was made from */
+  source_event_id?: number
+  strength?: SimStrength
+  action?: SimAction | string
+  reason?: string
+  jaccard?: number
+  containment?: number
+  estimate?: number
+  window?: number
 }
 
 export interface HitCategory {
@@ -235,6 +264,10 @@ export interface ModEventDetail extends ModEvent {
   /** full text of the saved input message */
   input_text?: string
   ai_analyzed_at?: string | null
+  /** the similarity match (0.16.0; absent when none) */
+  sim?: SimMatch | null
+  /** the text of the record the similar entry came from (absent when not stored or gone) */
+  sim_source?: { event_id: number; text: string } | null
 }
 
 /** One segment of the saved input message (GET /events/:id/input parts[]). */
@@ -441,6 +474,10 @@ export interface TodayCounts {
   overturned: number
   errors: number
   cache_skipped: number
+  /** 0.16.0 hit kinds of today, when the plugin counts them: exact block cache, similarity block (enforced), shadow matches */
+  exact_hits?: number
+  sim_blocked?: number
+  sim_shadow?: number
   auditor_calls: number
   tokens_in: number
   tokens_out: number
@@ -701,8 +738,6 @@ export interface Stage {
 
 export interface Spec {
   model_filter: { type: 'all' | 'only' | 'exclude'; models: string[] }
-  /** a binding's since 0.16.0: the API neither returns nor takes it, the views show 100 (host.ts toFlow) */
-  sample_rate: number
   total_timeout_ms: number
   stages: Stage[]
 }
@@ -716,27 +751,32 @@ export interface Spec {
 export const SCOPES = ['input', 'tools', 'all'] as const
 export type Scope = (typeof SCOPES)[number]
 
+/**
+ * A flow (GET /flows, /flows/:id, 0.16.0): saving puts it in effect at once,
+ * each change of its spec a new version. version 0 = a draft of before
+ * 0.16.0 that was never published (not in effect until saved once).
+ */
 export interface Flow {
   id: number
   name: string
   enabled: boolean
+  /** the spec in effect (version 0: the old draft); total_timeout_ms 0 = automatic */
+  spec: Spec | null
+  version: number
+  saved_at: string | null
+  saved_by: number | null
+  groups: number[] | null
   /** a column of the flow, not part of the spec: applies at once, not versioned; null = a flow from before 0.10.0, which moderates the input (NEW_FLOW_SCOPE, 0.11.1) */
   scope: Scope | null
-  draft: Spec
-  published: Spec | null
-  version: number
-  published_at: string | null
-  published_by: number | null
-  groups: number[]
   /** account bindings of the flow (group_id 0 = the account in any group) */
-  accounts?: AccountBinding[]
-  /** the draft differs from the published spec */
-  dirty: boolean
-  /** the published version was drafted with total_timeout_ms 0 (automatic); a discard puts 0 back */
-  published_auto_timeout?: boolean
-  /** automatic total timeout of the draft: Σ of each stage's slowest channel timeout */
+  accounts?: AccountBinding[] | null
+  auto_timeout?: boolean
+  effective_timeout_ms?: number
+  /** automatic total timeout of the spec: Σ of each stage's slowest channel timeout */
   stage_timeout_sum_ms?: number
-  /** last 24 hours, summed over all nodes */
+  /** old settings of the version in effect that a save no longer takes (combine_all, combine_at_least, fallback) */
+  legacy?: string[] | null
+  /** last 24 hours, summed over all nodes (GET /flows only) */
   stats_24h?: FlowStats24h | null
   created_at: string
   updated_at: string
@@ -897,13 +937,6 @@ export interface SourceFilter {
   flow_id: number
   flow_version: number
   from?: string
-}
-export interface SimulateBody {
-  text?: string
-  images?: string[]
-  event_id?: number
-  source: 'draft' | 'published' | 'version'
-  version?: number
 }
 
 // ---- core API (host.api)

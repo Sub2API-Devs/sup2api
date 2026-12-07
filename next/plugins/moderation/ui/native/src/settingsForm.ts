@@ -22,14 +22,14 @@ import type { JevQuestions, PluginSettings } from './types'
 // (settingsMerge.ts).
 
 /** How a setting is edited. */
-export type SettingKind = 'integer' | 'duration' | 'enum' | 'switch' | 'text' | 'url' | 'secret' | 'jev' | 'hidden'
+export type SettingKind = 'integer' | 'decimal' | 'duration' | 'enum' | 'switch' | 'text' | 'url' | 'secret' | 'jev' | 'hidden'
 /** Units shown after a number (settingsTab.unit.*). */
-export type SettingUnit = 'days' | 'hours' | 'chars' | 'MiB'
+export type SettingUnit = 'days' | 'hours' | 'chars' | 'MiB' | 'ms' | 'percent'
 
 export interface SettingSpec {
   kind: SettingKind
   default: unknown
-  /** integer / duration: bounds */
+  /** integer / decimal / duration: bounds */
   min?: number
   max?: number
   /** text / url / secret: the most characters */
@@ -41,6 +41,8 @@ export interface SettingSpec {
   help?: true
   /** settingsTab.field.<key>.details exists (a longer explanation behind a toggle) */
   details?: true
+  /** decimal: the step of the input */
+  step?: number
 }
 
 export const DEFAULT_BLOCK_MESSAGE = 'Your request was blocked by content moderation. Please revise your input and try again.'
@@ -52,6 +54,7 @@ const days = (min: number, max: number, def: number, more: Partial<SettingSpec> 
 const toggle = (def: boolean, more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'switch', default: def, help: true, ...more })
 const choice = (options: readonly string[], more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'enum', options, default: options[0], help: true, ...more })
 const NO_HELP = { help: undefined }
+const ratio = (def: number, more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'decimal', min: 0, max: 1, step: 0.01, default: def, help: true, ...more })
 
 /** Every setting (31 keys), the keys the plugin accepts (settings_check.go settingsRules). */
 export const SETTINGS = {
@@ -61,30 +64,31 @@ export const SETTINGS = {
   block_message: { kind: 'text', maxLength: 500, default: DEFAULT_BLOCK_MESSAGE, help: true },
   auto_watch: toggle(true),
   watch_days: days(1, 365, 30),
-  error_rate_alert_percent: int(0, 100, 5),
+  error_rate_alert_percent: int(0, 100, 5, { unit: 'percent' }),
   notify_webhook_url: { kind: 'url', maxLength: 1000, default: '', help: true },
   notify_webhook_secret: { kind: 'secret', maxLength: 200, default: '', help: true },
   record_pass: toggle(false),
   store_text: toggle(true, { details: true }),
   hit_retention_days: days(1, 3650, 180, NO_HELP),
-  other_retention_days: days(1, 3650, 30, NO_HELP),
+  other_retention_days: days(1, 3650, 30),
   stats_retention_days: int(7, 3650, 90),
   max_concurrency: int(1, 256, 16),
   queue_size: int(1, 100000, 1000, { details: true }),
-  ttft_timeout_ms: int(1000, 60000, 10000, { details: true }),
+  ttft_timeout_ms: int(1000, 60000, 10000, { unit: 'ms', details: true }),
   verdict_cache_days: days(0, 30, 7, { details: true }),
   input_max_chars: int(256, 100000, 12000, { unit: 'chars' }),
   input_max_chunks: int(1, 32, 8),
   input_max_images: int(0, 32, 8),
   max_inflight_mb: int(16, 4096, 128, { unit: 'MiB' }),
   min_chars: int(0, 1000, 2, { unit: 'chars' }),
-  // The similarity block (0.16.0): kept as stored until its pages come.
-  sim_enabled: { kind: 'hidden', default: false },
-  sim_block_threshold: { kind: 'hidden', default: 0.85 },
-  sim_review_threshold: { kind: 'hidden', default: 0.5 },
-  sim_containment: { kind: 'hidden', default: 0.9 },
-  sim_confirmed_threshold: { kind: 'hidden', default: 0.8 },
-  sim_min_shingles: { kind: 'hidden', default: 30 },
+  // The similarity block (0.16.0): its switch and thresholds; each scheme
+  // chooses off / shadow / enforce (PUT /bindings sim_mode).
+  sim_enabled: toggle(false),
+  sim_block_threshold: ratio(0.85),
+  sim_review_threshold: ratio(0.5),
+  sim_containment: ratio(0.9),
+  sim_confirmed_threshold: ratio(0.8),
+  sim_min_shingles: int(1, 1000, 30),
   // Retired in 0.16.0 (enabled and the binding modes replaced it), kept as
   // stored for the 0.15.x nodes of a rolling upgrade or a rollback.
   mode: { kind: 'hidden', default: undefined },
@@ -104,23 +108,35 @@ export const settingValue = (s: PluginSettings | null | undefined, key: string):
 /** A group of settings on a settings page; id names its messages (settingsTab.section.<id>). */
 export interface SettingSection {
   id: string
+  /** the settings page (nav.ts) or the watch list's rules block ('watch') */
   page: SectionKey
   /** settingsTab.section.<id>.description exists */
   description?: true
+  /** folded until opened (the advanced settings) */
+  collapsed?: true
   keys: readonly SettingKey[]
 }
 
-/** The sections of the settings pages (nav.ts), each page's in the order shown. */
+/**
+ * The sections of the settings page (nav.ts settings, 0.16.0: one page) and
+ * of the watch list's rules block (page watch), in the order shown. Every
+ * accepted key is in one section, except mode and api_key (hidden).
+ */
 export const SECTIONS: readonly SettingSection[] = [
-  { id: 'policy', page: 'policy', description: true, keys: ['enabled', 'fail_policy'] },
-  { id: 'cache', page: 'cache', keys: ['verdict_cache_days'] },
-  { id: 'input', page: 'cache', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'] },
-  { id: 'watch', page: 'lists', keys: ['auto_watch', 'watch_days'] },
-  { id: 'response', page: 'response', keys: ['block_status', 'block_message'] },
-  { id: 'records', page: 'records', keys: ['record_pass', 'store_text'] },
-  { id: 'retention', page: 'records', keys: ['hit_retention_days', 'other_retention_days', 'stats_retention_days'] },
-  { id: 'performance', page: 'advanced', description: true, keys: ['max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms'] },
-  { id: 'alerts', page: 'advanced', keys: ['error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret'] }
+  { id: 'master', page: 'settings', description: true, keys: ['enabled'] },
+  { id: 'cache', page: 'settings', description: true, keys: ['verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold'] },
+  { id: 'simAdvanced', page: 'settings', collapsed: true, keys: ['sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles'] },
+  { id: 'input', page: 'settings', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'] },
+  { id: 'response', page: 'settings', description: true, keys: ['block_status', 'block_message'] },
+  { id: 'records', page: 'settings', description: true, keys: ['record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days'] },
+  {
+    id: 'advanced',
+    page: 'settings',
+    description: true,
+    collapsed: true,
+    keys: ['fail_policy', 'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret']
+  },
+  { id: 'watch', page: 'watch', keys: ['auto_watch', 'watch_days'] }
 ]
 
 /** The sections of one settings page. */
@@ -213,6 +229,7 @@ export function sentValue(key: string, v: unknown): unknown {
   if (v === undefined || v === null) return undefined
   switch (specOf(key)?.kind) {
     case 'integer':
+    case 'decimal':
     case 'duration':
       return typeof v === 'string' && v.trim() === '' ? undefined : v
     case 'url':
@@ -314,6 +331,9 @@ function ruleOf(key: string, t: Translate): Rule | Rule[] {
     case 'integer':
     case 'duration':
       return { type: 'integer', min: s.min, max: s.max }
+    case 'decimal':
+      if (key === 'sim_review_threshold') return [{ type: 'number', min: s.min, max: s.max }, { validator: (v, ctx) => (Number(v) >= Number(ctx.model.sim_block_threshold ?? settingDefault('sim_block_threshold')) ? t('settingsTab.reviewBelowBlock') : undefined) }]
+      return { type: 'number', min: s.min, max: s.max }
     case 'enum':
       return { enum: s.options }
     case 'switch':

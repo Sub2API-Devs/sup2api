@@ -4,22 +4,24 @@ import { isApiError } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SCard, SLink, SSpinner } from '@sub2api/ui'
 import FlowCanvas from './FlowCanvas.vue'
 import FlowConfigCard from './FlowConfigCard.vue'
-import FlowPublishDialog from './FlowPublishDialog.vue'
-import FlowSimulate from './FlowSimulate.vue'
 import FlowVersions from './FlowVersions.vue'
 import { useCatalog } from './catalog'
-import { joinList } from './format'
-import { canManage, errorMessage, fetchFlow, publishFlow, saveFlow, setFlowEnabled, setFlowScope, toastError, useModHost } from './host'
+import { dt, joinList } from './format'
+import { canManage, errorMessage, fetchFlow, saveFlow, setFlowEnabled, setFlowScope, toastError, useModHost } from './host'
 import type { Flow, Scope, Spec } from './types'
-import { applyTemplate, auditorIndex, autoTimeoutMs, canonicalSpec, canvasAuditors, flowBody, isAuditorType, newSpec, NEW_FLOW_SCOPE, sameSpec } from './flowOps'
+import { applyTemplate, auditorIndex, autoTimeoutMs, canonicalSpec, canvasAuditors, flowBody, isAuditorType, legacyOf, newSpec, NEW_FLOW_SCOPE, sameSpec } from './flowOps'
 import { validateSpec, type SpecIssue } from './flowValidate'
 
-// Flow editor (new-api flow-editor-form.tsx): name + draft kept locally and
-// compared with the saved draft ("unsaved") and the published version
-// ("unpublished"). Saving writes the draft; publishing saves first when
-// needed and then publishes with expected_version. The enabled switch and
-// the scope are columns of the flow, not of the spec: a change saves at once
-// (before the first save it goes with the new flow).
+// Flow editor of the schemes page (0.16.0: saved = in effect). Name + spec
+// are kept locally and compared with the flow as saved ("unsaved"); saving
+// puts a changed spec in effect at once as a new version (PUT /flows/:id
+// with expected_version: another save meanwhile is a 409). Older versions
+// are listed with a rollback (FlowVersions). A version saved before 0.16.0
+// may hold settings a save no longer takes (Flow.legacy: all / at_least,
+// fallback stages): it keeps running as stored and the editor says what to
+// change before it can be saved. The enabled switch and the scope are
+// columns of the flow, not of the spec: a change saves at once (before the
+// first save it goes with the new flow).
 const props = defineProps<{ flowId: number | null; groupLabel: (id: number) => string }>()
 const emit = defineEmits<{
   (e: 'close'): void
@@ -28,6 +30,8 @@ const emit = defineEmits<{
   /** the flow changed on the server (the list reloads) */
   (e: 'changed'): void
   (e: 'manage'): void
+  /** run the saved flow in the playground */
+  (e: 'test', id: number): void
 }>()
 const host = useModHost()
 const t = host.t
@@ -37,24 +41,24 @@ const loading = ref(true)
 const loadError = ref('')
 const saved = ref<Flow | null>(null)
 const name = ref('')
-const draft = ref<Spec>(newSpec())
+const spec = ref<Spec>(newSpec())
 /** The fields that apply at once. */
 const live = reactive<{ enabled: boolean; scope: Scope | null }>({ enabled: true, scope: NEW_FLOW_SCOPE })
 type LiveField = keyof typeof live
-const busy = ref<'save' | 'publish' | 'discard' | LiveField | null>(null)
-const publishOpen = ref(false)
+const busy = ref<'save' | LiveField | null>(null)
 const versionsOpen = ref(false)
-const simulateOpen = ref(false)
 
 // Auditors and channels of the library come from the shared catalog.
 const catalog = useCatalog()
 const auditors = computed(() => canvasAuditors(catalog.state.auditors, catalog.state.channels))
 const lookup = computed(() => auditorIndex(auditors.value))
 
+const savedSpec = (f: Flow) => canonicalSpec(f.spec ?? newSpec())
+
 function resetFrom(f: Flow) {
   saved.value = f
   name.value = f.name
-  draft.value = canonicalSpec(f.draft)
+  spec.value = savedSpec(f)
   Object.assign(live, { enabled: f.enabled, scope: f.scope })
 }
 
@@ -67,7 +71,7 @@ async function load() {
     if (f) resetFrom(f)
     else {
       // A new flow starts from the recommended "first → review" template.
-      draft.value = applyTemplate(
+      spec.value = applyTemplate(
         newSpec(),
         'first_review',
         auditors.value.filter((a) => isAuditorType(a.type))
@@ -80,7 +84,7 @@ async function load() {
   }
 }
 
-/** Reloads the saved flow after a publish, discard or rollback. */
+/** Reloads the saved flow after a rollback. */
 async function refresh() {
   if (!saved.value) return
   try {
@@ -92,14 +96,19 @@ async function refresh() {
 }
 
 const isNew = computed(() => !saved.value)
-const issues = computed(() => validateSpec(draft.value, lookup.value.typeOf))
+const issues = computed(() => validateSpec(spec.value, lookup.value.typeOf))
 const nameMissing = computed(() => !name.value.trim())
-const dirty = computed(() => !saved.value || name.value !== saved.value.name || !sameSpec(draft.value, saved.value.draft))
-const unpublished = computed(() => !saved.value?.version || saved.value.dirty)
-const publishedVersion = computed(() => saved.value?.version ?? 0)
-const autoMs = computed(() => autoTimeoutMs(draft.value, lookup.value.byId))
+const dirty = computed(() => !saved.value || name.value !== saved.value.name || !sameSpec(spec.value, savedSpec(saved.value)))
+const version = computed(() => saved.value?.version ?? 0)
+/** The old settings of the version in effect (the backend's list, else read from the spec). */
+const legacy = computed(() => {
+  const list = saved.value?.legacy?.length ? saved.value.legacy : legacyOf(saved.value?.spec)
+  return list.map((k) => t(`flows.legacy.${k}`))
+})
+const autoMs = computed(() => autoTimeoutMs(spec.value, lookup.value.byId))
 const groupNames = computed(() => (saved.value?.groups || []).map(props.groupLabel))
 const accountBindings = computed(() => saved.value?.accounts?.length ?? 0)
+const schemeCount = computed(() => (saved.value ? catalog.state.bindings.filter((b) => b.flow_id === saved.value!.id).length : 0))
 
 function issueText(i: SpecIssue): string {
   const prefix = i.stage === undefined ? '' : t('flows.stagePrefix', { n: i.stage + 1 })
@@ -109,26 +118,34 @@ function issueText(i: SpecIssue): string {
 
 function fail(e: unknown) {
   const fields = isApiError(e) ? Object.values(e.fields) : []
-  if (isApiError(e) && e.fieldCodes.scope === 'invalid_scope') host.toast(t('flows.invalidScope'), 'error')
+  if (isApiError(e) && (e.status === 409 || e.code === 'version_conflict')) host.toast(t('flows.saveConflict'), 'error')
+  else if (isApiError(e) && e.fieldCodes.scope === 'invalid_scope') host.toast(t('flows.invalidScope'), 'error')
   else if (fields.length) host.toast(joinList(fields, 'clauseSep'), 'error')
   else toastError(e)
 }
 
 /**
- * Saves name + draft (creates a new flow); returns the saved flow. A new
- * flow counts as saved right after the POST, so a failed enable afterwards
- * never makes the next save create it again.
+ * Saves name + spec (creates a new flow). A new flow counts as saved right
+ * after the POST, so a failed enable afterwards never makes the next save
+ * create it again.
  */
-async function persist(): Promise<Flow> {
-  const body = flowBody(name.value.trim(), draft.value, live.scope)
-  const creating = !saved.value
-  const f = await saveFlow(saved.value?.id ?? null, body)
-  saved.value = { ...f, draft: f.draft ?? body.draft }
-  name.value = f.name
-  if (creating) emit('created', f.id)
-  emit('changed')
-  if (creating && f.enabled !== live.enabled) await applyInitialEnabled(f)
-  return saved.value
+async function save() {
+  busy.value = 'save'
+  const before = version.value
+  try {
+    const body = flowBody(name.value.trim(), spec.value, live.scope)
+    const creating = !saved.value
+    const f = await saveFlow(saved.value?.id ?? null, { ...body, expected_version: before })
+    resetFrom(f)
+    if (creating) emit('created', f.id)
+    emit('changed')
+    host.toast(f.version > before ? t('flows.savedV', { v: f.version }) : t('saved'), 'success')
+    if (creating && f.enabled !== live.enabled) await applyInitialEnabled(f)
+  } catch (e) {
+    fail(e)
+  } finally {
+    busy.value = null
+  }
 }
 
 /** The enabled switch chosen before the first save, applied to the new flow. */
@@ -140,57 +157,6 @@ async function applyInitialEnabled(f: Flow) {
   } catch (e) {
     live.enabled = f.enabled
     fail(e)
-  }
-}
-
-async function saveDraft() {
-  busy.value = 'save'
-  try {
-    await persist()
-    host.toast(t('flows.draftSaved'), 'success')
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = null
-  }
-}
-
-async function publish() {
-  busy.value = 'publish'
-  const expected = publishedVersion.value
-  try {
-    const id = dirty.value ? (await persist()).id : saved.value!.id
-    const f = await publishFlow(id, expected)
-    publishOpen.value = false
-    host.toast(t('flows.publishedV', { v: f?.version || expected + 1 }), 'success')
-    await refresh()
-  } catch (e) {
-    if (isApiError(e) && (e.status === 409 || e.code === 'version_conflict')) host.toast(t('flows.publishConflict'), 'error')
-    else fail(e)
-  } finally {
-    busy.value = null
-  }
-}
-
-async function discard() {
-  const f = saved.value
-  if (!f?.published) return
-  const ok = await host.confirm({ title: t('flows.discard'), message: t('flows.discardConfirm', { v: f.version }), confirmText: t('flows.discard'), danger: true })
-  if (!ok) return
-  busy.value = 'discard'
-  try {
-    // The published spec carries the resolved total timeout; a version
-    // published as automatic goes back as 0 so the draft keeps following
-    // its auditors.
-    const spec = canonicalSpec(f.published)
-    if (f.published_auto_timeout) spec.total_timeout_ms = 0
-    await saveFlow(f.id, flowBody(f.name, spec, f.scope))
-    host.toast(t('flows.discarded', { v: f.version }), 'success')
-    await refresh()
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = null
   }
 }
 
@@ -217,9 +183,9 @@ async function saveLive<K extends LiveField>(field: K, v: (typeof live)[K], call
 const setEnabled = (v: boolean) => saveLive('enabled', v, (f) => setFlowEnabled(f.id, v))
 const setScope = (v: Scope) => saveLive('scope', v, (f) => setFlowScope(f.id, v))
 
-function openSimulate() {
-  if (dirty.value) host.toast(t('flows.simulateUnsaved'), 'warning')
-  simulateOpen.value = true
+function openTest() {
+  if (dirty.value) host.toast(t('flows.testUnsaved'), 'warning')
+  emit('test', saved.value!.id)
 }
 
 // ---- leaving with unsaved changes
@@ -269,8 +235,10 @@ onBeforeUnmount(() => {
     <div class="mod-editor-title">
       <h2>{{ saved ? saved.name : t('flows.newTitle') }}</h2>
       <SBadge v-if="saved" tone="gray" class="mod-num">#{{ saved.id }}</SBadge>
-      <SBadge tone="gray">{{ publishedVersion ? t('flows.badgePublished', { v: publishedVersion }) : t('flows.unpublished') }}</SBadge>
-      <SBadge v-if="!loading && (dirty || unpublished)" tone="warning">{{ t('flows.badgeChanges') }}</SBadge>
+      <SBadge v-if="version" tone="info" :title="saved?.saved_at ? t('flows.savedAt', { time: dt(saved.saved_at) }) : undefined">v{{ version }}</SBadge>
+      <SBadge v-else-if="saved" tone="warning" :title="t('flows.notInEffectHint')">{{ t('flows.notInEffect') }}</SBadge>
+      <SBadge v-if="!loading && manage && dirty && !isNew" tone="warning">{{ t('flows.badgeChanges') }}</SBadge>
+      <SBadge v-if="saved" tone="gray">{{ t('flows.usedBySchemes', { n: schemeCount }) }}</SBadge>
     </div>
 
     <SSpinner v-if="loading" block />
@@ -279,9 +247,10 @@ onBeforeUnmount(() => {
       <SButton size="sm" class="mod-ml" @click="load">{{ t('retry') }}</SButton>
     </SAlert>
     <template v-else>
+      <SAlert v-if="legacy.length" tone="warning" class="mod-block" data-testid="mod-flow-legacy">{{ t('flows.legacyNote', { items: joinList(legacy) }) }}</SAlert>
       <FlowConfigCard
         v-model:name="name"
-        v-model:draft="draft"
+        v-model:spec="spec"
         :enabled="live.enabled"
         :scope="live.scope"
         :groups="groupNames"
@@ -296,7 +265,7 @@ onBeforeUnmount(() => {
       />
 
       <SCard :title="t('flows.stagesTitle')" :subtitle="t('flows.stagesDesc')">
-        <FlowCanvas v-model:spec="draft" :auditors="auditors" :disabled="!manage" @manage="emit('manage')" />
+        <FlowCanvas v-model:spec="spec" :auditors="auditors" :disabled="!manage" @manage="emit('manage')" />
         <ul v-if="manage && issues.length" class="mod-issues" role="alert">
           <li v-for="(i, n) in issues" :key="`${n}-${i.code}`">{{ issueText(i) }}</li>
         </ul>
@@ -304,31 +273,14 @@ onBeforeUnmount(() => {
 
       <div class="mod-editor-footer">
         <p class="mod-sub mod-mr-auto">{{ t('flows.footerNote') }}</p>
-        <SButton v-if="saved && manage" size="sm" icon="play" @click="openSimulate">{{ t('flows.simulate') }}</SButton>
-        <SButton v-if="saved" size="sm" icon="clock" @click="versionsOpen = true">{{ t('flows.versionHistory') }}</SButton>
-        <template v-if="manage">
-          <SButton size="sm" :loading="busy === 'discard'" :disabled="!!busy || !saved?.published || !(dirty || unpublished)" @click="discard">{{ t('flows.discard') }}</SButton>
-          <SButton size="sm" :loading="busy === 'save'" :disabled="!!busy || nameMissing || !dirty" @click="saveDraft">{{ t('flows.saveDraft') }}</SButton>
-          <span :title="nameMissing ? t('flows.nameRequired') : ''">
-            <SButton size="sm" variant="primary" :disabled="!!busy || nameMissing || issues.length > 0" @click="publishOpen = true">{{ t('flows.publishV', { v: publishedVersion + 1 }) }}</SButton>
-          </span>
-        </template>
+        <SButton v-if="saved && manage" size="sm" icon="play" @click="openTest">{{ t('flows.goTest') }}</SButton>
+        <SButton v-if="saved?.version" size="sm" icon="clock" @click="versionsOpen = true">{{ t('flows.versionHistory') }}</SButton>
+        <span v-if="manage" :title="nameMissing ? t('flows.nameRequired') : ''">
+          <SButton size="sm" variant="primary" :loading="busy === 'save'" :disabled="!!busy || nameMissing || issues.length > 0 || (!dirty && !!version)" @click="save">{{ t('save') }}</SButton>
+        </span>
       </div>
     </template>
 
-    <FlowPublishDialog
-      v-model:open="publishOpen"
-      :name="name.trim()"
-      :next-version="publishedVersion + 1"
-      :enabled="live.enabled"
-      :draft="draft"
-      :groups="groupNames"
-      :accounts="accountBindings"
-      :auditors="auditors"
-      :loading="busy === 'publish'"
-      @confirm="publish"
-    />
     <FlowVersions v-model:open="versionsOpen" :flow="saved" @rolled-back="refresh" />
-    <FlowSimulate v-model:open="simulateOpen" :flow="saved" />
   </div>
 </template>

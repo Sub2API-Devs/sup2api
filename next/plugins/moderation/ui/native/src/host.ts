@@ -1,4 +1,4 @@
-import { ApiError, apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query } from '@sub2api/host'
+import { apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query } from '@sub2api/host'
 import type {
   Auditor,
   AuditorDraft,
@@ -14,7 +14,6 @@ import type {
   Flow,
   FlowVersionDetail,
   FlowVersionItem,
-  GroupConflict,
   Group,
   JevQuestions,
   ModEvent,
@@ -23,7 +22,6 @@ import type {
   PluginSettings,
   ReviewStatus,
   Scope,
-  SimulateBody,
   SourceFilter,
   Spec,
   StatsQuery,
@@ -149,102 +147,48 @@ export const fetchDefaults = () => api().get<Defaults>('/jev/default-questions')
 export const jevPayload = (q: JevQuestions): JevQuestions => ({ preamble: q.preamble, items: q.items.map((x) => ({ ...x, threshold: Number(x.threshold) })) })
 
 // ---- flows (0.16.0): a flow is saved and takes effect at once, each change
-// of its spec a new version (CONTRACTS §72.7). Until the flow pages are
-// redone, the views keep their draft / published shape: toFlow maps a
-// FlowView onto it (draft = published = the spec in effect, never dirty),
-// publishFlow only reloads and the groups dialog writes bindings.
+// of its spec a new version (CONTRACTS §72.7, §72.18).
 
-/** What GET /flows and /flows/:id answer since 0.16.0. */
-interface FlowView {
-  id: number
-  name: string
-  enabled: boolean
-  spec: Spec | null
-  version: number
-  saved_at: string | null
-  saved_by: number | null
-  groups: number[] | null
-  scope: Scope | null
-  accounts: Flow['accounts'] | null
-  auto_timeout: boolean
-  effective_timeout_ms: number
-  stage_timeout_sum_ms: number
-  legacy: string[] | null
-  stats_24h?: Flow['stats_24h']
-  created_at: string
-  updated_at: string
-}
-
-/** The spec as the views edit it: sample_rate is a binding's since 0.16.0 and shows 100. */
-const viewSpec = (spec: Spec | null): Spec => {
-  const s = spec ?? { model_filter: { type: 'all', models: [] }, sample_rate: 100, total_timeout_ms: 0, stages: [] }
-  return { ...s, sample_rate: 100 }
-}
-
-/** The spec as PUT / POST /flows take it: no sample_rate. */
-const sentSpec = (spec: Spec): Omit<Spec, 'sample_rate'> => {
-  const { sample_rate: _rate, ...rest } = spec
+/** The spec as PUT / POST /flows take it: no sample_rate (a binding's since 0.16.0). */
+const sentSpec = (spec: Spec): Spec => {
+  const { sample_rate: _rate, ...rest } = spec as Spec & { sample_rate?: number }
   return rest
 }
 
-export function toFlow(v: FlowView): Flow {
-  const spec = viewSpec(v.spec)
-  return {
-    id: v.id,
-    name: v.name,
-    enabled: v.enabled,
-    scope: v.scope,
-    draft: spec,
-    published: v.version > 0 ? spec : null,
-    version: v.version,
-    published_at: v.saved_at,
-    published_by: v.saved_by,
-    groups: v.groups ?? [],
-    accounts: v.accounts ?? [],
-    dirty: false,
-    published_auto_timeout: v.auto_timeout,
-    stage_timeout_sum_ms: v.stage_timeout_sum_ms,
-    stats_24h: v.stats_24h,
-    created_at: v.created_at,
-    updated_at: v.updated_at
-  }
-}
-
-export const fetchFlows = async () => ((await api().get<FlowView[] | null>('/flows')) ?? []).map(toFlow)
-export const fetchFlow = async (id: number) => toFlow(await api().get<FlowView>(`/flows/${id}`))
-/** Saves the flow; a changed spec is a new version in effect at once. */
-export const saveFlow = async (id: number | null, body: { name: string; draft: Spec; scope?: Scope }) => {
-  const sent = { name: body.name, spec: sentSpec(body.draft), scope: body.scope }
-  return toFlow(id ? await api().put<FlowView>(`/flows/${id}`, sent) : await api().post<FlowView>('/flows', sent))
+export const fetchFlows = async () => (await api().get<Flow[] | null>('/flows')) ?? []
+export const fetchFlow = (id: number) => api().get<Flow>(`/flows/${id}`)
+/**
+ * Saves the flow; a changed spec is a new version in effect at once.
+ * expected_version: the version the edit started from (409 version_conflict when another save came first).
+ */
+export function saveFlow(id: number | null, body: { name: string; spec: Spec; scope?: Scope | null; expected_version?: number }) {
+  const sent = { name: body.name, spec: sentSpec(body.spec), scope: body.scope ?? undefined, expected_version: id ? body.expected_version : undefined }
+  return id ? api().put<Flow>(`/flows/${id}`, sent) : api().post<Flow>('/flows', sent)
 }
 export const deleteFlow = (id: number) => api().del(`/flows/${id}`)
+export const setFlowEnabled = (id: number, enabled: boolean) => api().put<Flow>(`/flows/${id}/enabled`, { enabled })
+export const setFlowScope = (id: number, scope: Scope) => api().put<Flow>(`/flows/${id}/scope`, { scope })
+export const fetchFlowVersions = (id: number) => api().get<{ current_version: number; items: FlowVersionItem[] }>(`/flows/${id}/versions`)
+export const fetchFlowVersion = (id: number, version: number) => api().get<FlowVersionDetail>(`/flows/${id}/versions/${version}`)
+/** Saves an old version as the new one, in effect at once. */
+export const rollbackFlow = (id: number, version: number, expected: number) => api().post<Flow>(`/flows/${id}/rollback`, { version, expected_version: expected })
+
+// ---- schemes (审核方案) = bindings (§72.17, §72.18)
+
 /** Every binding (GET /bindings); put replaces a binding of another flow only with `replace`. */
 export const fetchBindings = () => api().get<BindingsView>('/bindings')
-export const putBinding = (b: Omit<Binding, 'kind'>, replace = false) => api().put<BindingsView>('/bindings', { ...b, replace })
+/** mode / sim_mode / sample_rate left out keep their value (a new binding: post / off / 100). */
+export const putBinding = (b: Pick<Binding, 'group_id' | 'account_id' | 'flow_id'> & Partial<Pick<Binding, 'mode' | 'sim_mode' | 'sample_rate'>>, replace = false) =>
+  api().put<BindingsView>('/bindings', { ...b, replace })
 export const deleteBinding = (b: Pick<Binding, 'group_id' | 'account_id'>) => api().del<BindingsView>(`/bindings/${b.group_id}/${b.account_id}`)
-/**
- * Binds the flow to exactly `groups` (account_id 0) through PUT / DELETE
- * /bindings; a group bound to another flow is a 409 group_conflict listing
- * them unless `force`, as PUT /flows/:id/groups was before 0.16.0.
- */
-export async function setFlowGroups(id: number, groups: number[], force = false): Promise<void> {
-  const current = (await fetchBindings()).bindings.filter((b) => b.account_id === 0)
-  const owner = new Map(current.map((b) => [b.group_id, b.flow_id]))
-  const wanted = new Set(groups)
-  const conflicts: GroupConflict[] = [...wanted].filter((g) => owner.has(g) && owner.get(g) !== id).map((g) => ({ group_id: g, flow_id: owner.get(g)! }))
-  if (conflicts.length && !force) {
-    throw new ApiError(409, { code: 'group_conflict', message: 'groups bound to another flow', details: { conflicts } })
-  }
-  for (const g of wanted) if (owner.get(g) !== id) await putBinding({ group_id: g, account_id: 0, flow_id: id }, true)
-  for (const b of current) if (b.flow_id === id && !wanted.has(b.group_id)) await deleteBinding(b)
-}
-/** Saving already put the spec in effect (0.16.0): reloads the flow. */
-export const publishFlow = (id: number, _expected: number) => fetchFlow(id)
-export const setFlowEnabled = async (id: number, enabled: boolean) => toFlow(await api().put<FlowView>(`/flows/${id}/enabled`, { enabled }))
-export const setFlowScope = async (id: number, scope: Scope) => toFlow(await api().put<FlowView>(`/flows/${id}/scope`, { scope }))
 
-export const runTest = (text: string, images: string[], flowId?: number) =>
-  postChecked<TestResult>('/test', { text, images, flow_id: flowId || undefined })
+/**
+ * What the playground runs (POST /test): a flow (its spec in effect, or one
+ * of its versions), else the scheme a request of group / account would match.
+ */
+export type TestTarget = { flow_id: number; version?: number } | { group_id: number; account_id: number }
+
+export const runTest = (text: string, images: string[], target: TestTarget) => postChecked<TestResult>('/test', { text, images, ...target })
 
 // ---- users
 
@@ -256,23 +200,6 @@ export const fetchUserEvents = (userId: number, source?: SourceFilter | null, pa
 export const RECENT_DAYS = 30
 /** Start of the last RECENT_DAYS as RFC 3339 (the `from` of a source's records). */
 export const recentFrom = (now = Date.now()) => new Date(now - RECENT_DAYS * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z')
-
-export const fetchFlowVersions = (id: number) => api().get<{ current_version: number; items: FlowVersionItem[] }>(`/flows/${id}/versions`)
-export const fetchFlowVersion = (id: number, version: number) => api().get<FlowVersionDetail>(`/flows/${id}/versions/${version}`)
-export const rollbackFlow = async (id: number, version: number, expected: number) =>
-  toFlow(await api().post<FlowView>(`/flows/${id}/rollback`, { version, expected_version: expected }))
-/**
- * Runs the flow on a text or a record through POST /test (0.16.0 took the
- * simulation in): the spec in effect, or one of its versions.
- */
-export const simulateFlow = (id: number, body: SimulateBody) =>
-  postChecked<TestResult>('/test', {
-    flow_id: id,
-    version: body.source === 'version' ? body.version : undefined,
-    text: body.event_id ? undefined : body.text,
-    images: body.event_id ? undefined : body.images,
-    event_id: body.event_id || undefined
-  })
 
 // ---- statistics; every call carries the caller's time zone so "today" is local.
 
@@ -418,8 +345,6 @@ export async function confirmDelete(message: string, del: () => Promise<unknown>
 interface ErrorDetails {
   /** 409 of DELETE /channels/:id: the auditors using the channel */
   auditors: Array<{ id: number; name: string }>
-  /** 409 group_conflict of PUT /flows/:id/groups */
-  conflicts: GroupConflict[]
   /** 400 missing_auditors of POST /flows/:id/rollback */
   auditor_ids: number[]
 }

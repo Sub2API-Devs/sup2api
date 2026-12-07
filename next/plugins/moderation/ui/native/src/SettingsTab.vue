@@ -34,7 +34,8 @@ import type { JevQuestions } from './types'
 
 // One page of the moderation settings (CONTRACTS §72.15; the plugin page is
 // where they are edited, ui.settings mode native, §75.5): the sections of
-// settingsForm.ts SECTIONS whose page is this one (nav.ts), each key edited
+// settingsForm.ts SECTIONS whose page is this one (nav.ts settings, or the
+// watch list's rules block), the advanced ones folded, each key edited
 // by the control of its kind, plus the block response preview per API
 // format, the verdict cache row and the Jev default question set. useForm
 // checks the rules of settingsForm.ts while typing; the plugin's
@@ -161,6 +162,15 @@ function reportElsewhere(errs: FieldErrors, reenter: readonly string[], e: unkno
   if (!elsewhere.length && !owners.some(onPage)) toastError(e)
 }
 
+/** The folded sections opened; one with an error (the rules', or the plugin's) opens. */
+const opened = ref<Record<string, boolean>>({})
+watch(
+  () => Object.keys(form.errors).join(),
+  () => {
+    for (const g of sections.value) if (g.collapsed && g.keys.some((k) => form.errors[k])) opened.value = { ...opened.value, [g.id]: true }
+  }
+)
+
 const format = ref<BlockFormat>('openai')
 const formatOptions = computed(() => enumOptions('settingsTab.format', BLOCK_FORMATS))
 /** The block response as sent, empty inputs taking their defaults. */
@@ -200,7 +210,16 @@ const jevOptions = computed(() => [
     <SAlert v-else-if="error" tone="danger">{{ error }}</SAlert>
     <SForm v-else :form="form" @submit="save">
       <div class="mod-form mod-form-page">
-        <SSettingsGroup v-for="g in sections" :key="g.id" :title="t(`settingsTab.section.${g.id}.title`)" :description="sectionDescription(g)">
+        <SSettingsGroup
+          v-for="g in sections"
+          :key="g.id"
+          :title="t(`settingsTab.section.${g.id}.title`)"
+          :description="sectionDescription(g)"
+          :collapsible="!!g.collapsed"
+          :open="g.collapsed ? !!opened[g.id] : undefined"
+          :data-testid="`mod-settings-${g.id}`"
+          @update:open="opened = { ...opened, [g.id]: $event }"
+        >
           <template v-for="k in g.keys" :key="k">
             <SSettingRow :prop="k" :label="label(k)" :description="help(k)" :stacked="['url', 'secret', 'jev'].includes(specOf(k).kind)" :data-testid="`mod-setting-${k}`">
               <template v-if="specOf(k).details" #details>{{ t(`settingsTab.field.${k}.details`) }}</template>
@@ -216,6 +235,15 @@ const jevOptions = computed(() => [
                 :max="specOf(k).max"
                 :step="1"
                 :suffix="unit(k)"
+              />
+              <SInput
+                v-else-if="specOf(k).kind === 'decimal'"
+                v-bind="form.bind(k)"
+                class="mod-setting-control"
+                type="number"
+                :min="specOf(k).min"
+                :max="specOf(k).max"
+                :step="specOf(k).step"
               />
               <SInput v-else-if="specOf(k).kind === 'text'" v-bind="form.bind(k)" class="mod-setting-control" :maxlength="specOf(k).maxLength" />
               <SSecretInput
