@@ -1,5 +1,5 @@
-// A new account's initial values: the core's blank values and the defaults
-// its type declares in the plugin manifest (default_models and
+// A new account's initial values: the platform defaults (platformDefaults.ts) and
+// the defaults its type declares in the plugin manifest (default_models and
 // default_model_mapping §41, default_limits §68.5, the common controls'
 // defaults, suggested_protocols §121, suggested_model_protocols §158). The
 // server applies none of them; only the console's form starts from them.
