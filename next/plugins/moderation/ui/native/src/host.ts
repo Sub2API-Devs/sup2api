@@ -4,7 +4,6 @@ import type {
   AuditorDraft,
   Binding,
   BindingsView,
-  Block,
   Channel,
   ChannelTestResult,
   CategoryStats,
@@ -15,9 +14,7 @@ import type {
   Flow,
   FlowVersionDetail,
   FlowVersionItem,
-  GroupConflict,
   Group,
-  ImportResult,
   JevQuestions,
   ModEvent,
   ModEventDetail,
@@ -25,7 +22,6 @@ import type {
   PluginSettings,
   ReviewStatus,
   Scope,
-  SimulateBody,
   SourceFilter,
   Spec,
   StatsQuery,
@@ -34,7 +30,6 @@ import type {
   TrendResult,
   TryResult,
   UserDetail,
-  UserList,
   Watch,
   WatchChange,
   WatchEvent,
@@ -118,21 +113,10 @@ export function reviewDoneText(r: ReviewResult | null | undefined, asked: number
 /** Empties the verdict cache of every node (POST /verdict-cache/clear, moderation:manage); answers the new cache epoch. */
 export const clearVerdictCache = () => api().post<{ epoch: number }>('/verdict-cache/clear', {})
 
-export async function fetchBlocks(): Promise<Block[]> {
-  const r = await api().get<Block[] | null>('/blocks')
-  return Array.isArray(r) ? r : []
-}
-export const createBlock = (body: { user_id: number; reason?: string; duration_hours?: number }) => api().post('/blocks', body)
-export const deleteBlock = (userId: number) => api().del(`/blocks/${userId}`)
-
 export const createWatch = (body: WatchChange & { user_id: number }) => api().post<Watch>(WATCHLIST_PATH, body)
 export const updateWatch = (userId: number, body: WatchChange) => api().patch<Watch>(`${WATCHLIST_PATH}/${userId}`, body)
 /** body: the reason of a release, written to the history. */
 export const deleteWatch = (userId: number, body?: { reason?: string }) => api().del(`${WATCHLIST_PATH}/${userId}`, body)
-/** Makes the user's entry a locked entry of `list` (PUT /watchlist/:id/lock, 0.11.0): creates, converts or moves it. */
-export const lockWatch = (userId: number, list: UserList) => api().put<Watch>(`${WATCHLIST_PATH}/${userId}/lock`, { list })
-/** Removes the user's locked entry (DELETE /watchlist/:id/lock; 404 when not locked). */
-export const unlockWatch = (userId: number) => api().del(`${WATCHLIST_PATH}/${userId}/lock`)
 export const markWatchSeen = (userId: number) => api().post(`${WATCHLIST_PATH}/${userId}/seen`, {})
 export const fetchWatchEvents = (userId: number) => api().get<WatchEvent[]>(`${WATCHLIST_PATH}/${userId}/events`)
 
@@ -162,25 +146,49 @@ export const fetchDefaults = () => api().get<Defaults>('/jev/default-questions')
 /** A question table as sent: thresholds edited as text become numbers. */
 export const jevPayload = (q: JevQuestions): JevQuestions => ({ preamble: q.preamble, items: q.items.map((x) => ({ ...x, threshold: Number(x.threshold) })) })
 
-export const fetchFlows = () => api().get<Flow[]>('/flows')
+// ---- flows (0.16.0): a flow is saved and takes effect at once, each change
+// of its spec a new version (CONTRACTS §72.7, §72.18).
+
+/** The spec as PUT / POST /flows take it: no sample_rate (a binding's since 0.16.0). */
+const sentSpec = (spec: Spec): Spec => {
+  const { sample_rate: _rate, ...rest } = spec as Spec & { sample_rate?: number }
+  return rest
+}
+
+export const fetchFlows = async () => (await api().get<Flow[] | null>('/flows')) ?? []
 export const fetchFlow = (id: number) => api().get<Flow>(`/flows/${id}`)
-export const saveFlow = (id: number | null, body: { name: string; draft: Spec; scope?: Scope }) =>
-  id ? api().put<Flow>(`/flows/${id}`, body) : api().post<Flow>('/flows', body)
+/**
+ * Saves the flow; a changed spec is a new version in effect at once.
+ * expected_version: the version the edit started from (409 version_conflict when another save came first).
+ */
+export function saveFlow(id: number | null, body: { name: string; spec: Spec; scope?: Scope | null; expected_version?: number }) {
+  const sent = { name: body.name, spec: sentSpec(body.spec), scope: body.scope ?? undefined, expected_version: id ? body.expected_version : undefined }
+  return id ? api().put<Flow>(`/flows/${id}`, sent) : api().post<Flow>('/flows', sent)
+}
 export const deleteFlow = (id: number) => api().del(`/flows/${id}`)
-export const setFlowGroups = (id: number, groups: number[], force = false) => api().put<Flow>(`/flows/${id}/groups`, { groups, force })
-/** Every binding (GET /bindings); put replaces a binding of another flow only with `replace`. */
-export const fetchBindings = () => api().get<BindingsView>('/bindings')
-export const putBinding = (b: Omit<Binding, 'kind'>, replace = false) => api().put<BindingsView>('/bindings', { ...b, replace })
-export const deleteBinding = (b: Pick<Binding, 'group_id' | 'account_id'>) => api().del<BindingsView>(`/bindings/${b.group_id}/${b.account_id}`)
-export const publishFlow = (id: number, expected: number) => api().post<Flow>(`/flows/${id}/publish`, { expected_version: expected })
 export const setFlowEnabled = (id: number, enabled: boolean) => api().put<Flow>(`/flows/${id}/enabled`, { enabled })
 export const setFlowScope = (id: number, scope: Scope) => api().put<Flow>(`/flows/${id}/scope`, { scope })
+export const fetchFlowVersions = (id: number) => api().get<{ current_version: number; items: FlowVersionItem[] }>(`/flows/${id}/versions`)
+export const fetchFlowVersion = (id: number, version: number) => api().get<FlowVersionDetail>(`/flows/${id}/versions/${version}`)
+/** Saves an old version as the new one, in effect at once. */
+export const rollbackFlow = (id: number, version: number, expected: number) => api().post<Flow>(`/flows/${id}/rollback`, { version, expected_version: expected })
 
-export const runTest = (text: string, images: string[], flowId?: number) =>
-  postChecked<TestResult>('/test', { text, images, flow_id: flowId || undefined })
+// ---- schemes (审核方案) = bindings (§72.17, §72.18)
 
-/** Imports a new-api export (§72.12); preview only counts and validates. */
-export const importConfig = (data: unknown, preview: boolean) => api().post<ImportResult>('/import', { data, preview })
+/** Every binding (GET /bindings); put replaces a binding of another flow only with `replace`. */
+export const fetchBindings = () => api().get<BindingsView>('/bindings')
+/** mode / sim_mode / sample_rate left out keep their value (a new binding: post / off / 100). */
+export const putBinding = (b: Pick<Binding, 'group_id' | 'account_id' | 'flow_id'> & Partial<Pick<Binding, 'mode' | 'sim_mode' | 'sample_rate'>>, replace = false) =>
+  api().put<BindingsView>('/bindings', { ...b, replace })
+export const deleteBinding = (b: Pick<Binding, 'group_id' | 'account_id'>) => api().del<BindingsView>(`/bindings/${b.group_id}/${b.account_id}`)
+
+/**
+ * What the playground runs (POST /test): a flow (its spec in effect, or one
+ * of its versions), else the scheme a request of group / account would match.
+ */
+export type TestTarget = { flow_id: number; version?: number } | { group_id: number; account_id: number }
+
+export const runTest = (text: string, images: string[], target: TestTarget) => postChecked<TestResult>('/test', { text, images, ...target })
 
 // ---- users
 
@@ -192,12 +200,6 @@ export const fetchUserEvents = (userId: number, source?: SourceFilter | null, pa
 export const RECENT_DAYS = 30
 /** Start of the last RECENT_DAYS as RFC 3339 (the `from` of a source's records). */
 export const recentFrom = (now = Date.now()) => new Date(now - RECENT_DAYS * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z')
-
-export const fetchFlowVersions = (id: number) => api().get<{ current_version: number; items: FlowVersionItem[] }>(`/flows/${id}/versions`)
-export const fetchFlowVersion = (id: number, version: number) => api().get<FlowVersionDetail>(`/flows/${id}/versions/${version}`)
-export const rollbackFlow = (id: number, version: number, expected: number) =>
-  api().post<Flow>(`/flows/${id}/rollback`, { version, expected_version: expected })
-export const simulateFlow = (id: number, body: SimulateBody) => postChecked<TestResult>(`/flows/${id}/simulate`, body)
 
 // ---- statistics; every call carries the caller's time zone so "today" is local.
 
@@ -226,7 +228,7 @@ async function getWatchList<T>(query: Query): Promise<ListResult<T> & WatchListM
     items,
     page: env.page ?? { page: 1, page_size: items.length, total: items.length },
     paged: !!env.page,
-    counts: env.counts ?? { watching: 0, watching_with_new: 0, blocking: 0 }
+    counts: env.counts ?? { watching: 0, watching_with_new: 0 }
   }
 }
 
@@ -343,8 +345,6 @@ export async function confirmDelete(message: string, del: () => Promise<unknown>
 interface ErrorDetails {
   /** 409 of DELETE /channels/:id: the auditors using the channel */
   auditors: Array<{ id: number; name: string }>
-  /** 409 group_conflict of PUT /flows/:id/groups */
-  conflicts: GroupConflict[]
   /** 400 missing_auditors of POST /flows/:id/rollback */
   auditor_ids: number[]
 }

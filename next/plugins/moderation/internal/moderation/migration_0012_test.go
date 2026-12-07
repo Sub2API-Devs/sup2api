@@ -68,10 +68,10 @@ func TestMigration0012Rolling(t *testing.T) {
 		if _, err := conn.ExecContext(ctx, insertAutoWatch093, uid, LevelObserve, "auto", now, exp, int64(7)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.ExecContext(ctx, insertManualWatch093, uid+1, LevelEnforce, "manual", now, nil, int64(8), "n"); err != nil {
+		if _, err := conn.ExecContext(ctx, insertManualWatch093, uid+1, "enforce", "manual", now, nil, int64(8), "n"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.ExecContext(ctx, updateWatch093, uid, LevelEnforce, nil, "x", true, now, int64(9)); err != nil {
+		if _, err := conn.ExecContext(ctx, updateWatch093, uid, "enforce", nil, "x", true, now, int64(9)); err != nil {
 			t.Fatal(err)
 		}
 		var id int64
@@ -109,7 +109,7 @@ func TestMigration0012Rolling(t *testing.T) {
 	pluginsdktest.ApplyMigrations(t, dsn, schema, filepath.Join("..", "..", "migrations"))
 	for _, uid := range []int64{10, 11, 20, 21} {
 		w, err := takeWatch(db.Where("user_id = ?", uid))
-		if err != nil || w.Locked || w.UserID != uid {
+		if err != nil || w.UserID != uid {
 			t.Fatalf("user %d: %+v (%v)", uid, w, err)
 		}
 	}

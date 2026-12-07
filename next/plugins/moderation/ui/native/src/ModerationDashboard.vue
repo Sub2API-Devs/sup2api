@@ -4,11 +4,8 @@ import { SBadge, SButton, SPageHeader } from '@sub2api/ui'
 import OverviewTab from './OverviewTab.vue'
 import EventsTab from './EventsTab.vue'
 import WatchTab from './WatchTab.vue'
-import BlocksTab from './BlocksTab.vue'
-import FlowsTab from './FlowsTab.vue'
-import BindingsTab from './BindingsTab.vue'
+import SchemesTab from './SchemesTab.vue'
 import AuditorsTab from './AuditorsTab.vue'
-import ChannelsTab from './ChannelsTab.vue'
 import TestTab from './TestTab.vue'
 import SettingsTab from './SettingsTab.vue'
 import { useCatalog } from './catalog'
@@ -17,12 +14,13 @@ import { useStatus } from './status'
 import { modeTone } from './tones'
 import { isSettingsPage, useSection, visibleGroups, type Access, type SectionKey } from './nav'
 
-// Prompt moderation page (CONTRACTS §72.15): the sections of nav.ts, in the
-// console's sidebar (manifest ui.pages.dashboard.nav). The settings are several short pages, one per nav item of
-// access "settings" (the page of settingsForm.ts SECTIONS), for those
-// who may edit them (plugin:manage or moderation:manage, §75.1). The console
-// still sends /plugins/moderation/settings here with ?tab=settings, which
-// opens the first of them (nav.ts RENAMED).
+// Prompt moderation page (CONTRACTS §72.15): the 7 sections of nav.ts in 4
+// groups (0.16.0), in the console's sidebar (manifest ui.pages.dashboard.nav).
+// The settings are one page (nav item of access "settings", the sections of
+// settingsForm.ts SECTIONS), for those who may edit them (plugin:manage or
+// moderation:manage, §75.1); the console sends /plugins/moderation/settings
+// here with ?tab=settings. Links to the sections of before 0.16.0 open the
+// page that took each over (nav.ts RENAMED).
 const host = useModHost()
 const t = host.t
 
@@ -84,6 +82,13 @@ function showUser(userId: number) {
   tab.value = 'events'
 }
 
+// "Run this flow in the playground" from the flow editor (drops ?flow=, the editor's).
+const testPreset = ref<{ flow_id: number; n: number } | null>(null)
+function testFlow(flowId: number) {
+  testPreset.value = { flow_id: flowId, n: ++presetN }
+  host.router.push({ query: { tab: 'test' } })
+}
+
 // "Open this user's watch detail" from the overview.
 /** A user's watch list drawer (?tab=watch&user=, WatchTab). */
 const openWatch = (userId: number) => host.router.push({ query: { tab: 'watch', user: String(userId) } })
@@ -94,7 +99,7 @@ const openWatch = (userId: number) => host.router.push({ query: { tab: 'watch', 
     <!-- The mode badges go with the title: in the top bar on a wide screen, in the page on a phone. -->
     <SPageHeader :title="t(`nav.items.${tab}`)" :description="t(`nav.desc.${tab}`)">
       <template v-if="runtime" #title-extra>
-        <SBadge :tone="modeTone(runtime.mode)" dot>{{ t(`mode.${runtime.mode || 'off'}`) }}</SBadge>
+        <SBadge :tone="modeTone(runtime.enabled ? 'on' : 'off')" dot>{{ t(`mode.${runtime.enabled ? 'on' : 'off'}`) }}</SBadge>
         <SBadge v-if="!runtime.configured" tone="warning">{{ t('notConfiguredBadge') }}</SBadge>
       </template>
       <template #actions>
@@ -111,13 +116,10 @@ const openWatch = (userId: number) => host.router.push({ query: { tab: 'watch', 
       @go-tab="goTab"
     />
     <EventsTab v-if="shown('events')" v-show="tab === 'events'" :ref="setRef('events')" :preset="userPreset" />
-    <TestTab v-if="shown('test')" v-show="tab === 'test'" @go-tab="goTab" />
-    <FlowsTab v-if="shown('flows')" v-show="tab === 'flows'" :ref="setRef('flows')" @go-tab="goTab" />
-    <BindingsTab v-if="shown('bindings')" v-show="tab === 'bindings'" :ref="setRef('bindings')" @go-tab="goTab" />
-    <WatchTab v-if="shown('watch')" v-show="tab === 'watch'" :ref="setRef('watch')" @show-user="showUser" />
-    <BlocksTab v-if="shown('blocks')" v-show="tab === 'blocks'" :ref="setRef('blocks')" />
+    <TestTab v-if="shown('test')" v-show="tab === 'test'" :preset="testPreset" @go-tab="goTab" />
+    <SchemesTab v-if="shown('schemes')" v-show="tab === 'schemes'" :ref="setRef('schemes')" @go-tab="goTab" @test-flow="testFlow" />
+    <WatchTab v-if="shown('watch')" v-show="tab === 'watch'" :ref="setRef('watch')" :rules="manageSettings" @show-user="showUser" />
     <AuditorsTab v-if="shown('auditors')" v-show="tab === 'auditors'" :ref="setRef('auditors')" />
-    <ChannelsTab v-if="shown('channels')" v-show="tab === 'channels'" :ref="setRef('channels')" :alert-percent="status.data.value?.error_rate_alert_percent ?? 0" />
     <template v-for="k in settingsPages" :key="k">
       <SettingsTab v-if="shown(k)" v-show="tab === k" :ref="setRef(k)" :page="k" />
     </template>

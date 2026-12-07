@@ -1,24 +1,18 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { isApiError } from '@sub2api/host'
 import { SButton, SField, SInput, SModal, SSegmented, fromLocalInput, toLocalInput } from '@sub2api/ui'
 import { applyErrorsOrToast, clearErrors, idNumber, type FieldErrors } from './forms'
-import { enumOptions } from './format'
 import { canManageSettings, createWatch, fetchPluginSettings, updateWatch, useModHost } from './host'
 import { settingValue } from './settingsForm'
-import type { Watch, WatchChange, WatchLevel } from './types'
-import { WATCH_LEVELS } from './watchLevels'
+import type { Watch, WatchChange } from './types'
 
 // Add a user to the watch list or edit an entry (new-api watch-add-dialog /
-// watch-change-dialogs): level, absolute expiry or none, note and a reason
-// for the history. The user of a new entry is picked with the host's
-// EntityPicker. Only changed fields are sent, and a note alone is logged as a
-// note change. An untouched expiry is left to the backend, which on a new
-// entry or a level change sets watch_days at observe and none at enforce; the
-// form shows that default for the chosen level until the expiry is edited.
-// A locked entry is not edited here (the watch list offers no edit for it);
-// the user picked for a new entry may be on a user list: the backend then
-// answers 409 locked, shown at the user.
+// watch-change-dialogs): absolute expiry or none, note and a reason for the
+// history. The user of a new entry is picked with the host's EntityPicker.
+// Only changed fields are sent, and a note alone is logged as a note change.
+// An untouched expiry is left to the backend, which sets watch_days on a new
+// entry; the form shows that default until the expiry is edited. Entries
+// have no level since 0.16.0 (the watch list only records).
 const props = defineProps<{ open: boolean; entry: Watch | null }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'saved'): void }>()
 const host = useModHost()
@@ -26,9 +20,9 @@ const t = host.t
 const { EntityPicker } = host.components
 
 type Expiry = 'never' | 'at'
-const form = reactive({ user: '', level: 'observe' as WatchLevel, expiry: 'at' as Expiry, expiresAt: '', note: '', reason: '' })
+const form = reactive({ user: '', expiry: 'at' as Expiry, expiresAt: '', note: '', reason: '' })
 /** The form as opened, to tell what changed. */
-const initial = { level: 'observe' as WatchLevel, expiry: 'at' as Expiry, expiresAt: '', note: '' }
+const initial = { expiry: 'at' as Expiry, expiresAt: '', note: '' }
 const errs = reactive<FieldErrors>({})
 const saving = ref(false)
 
@@ -43,25 +37,23 @@ async function loadWatchDays() {
 
 const inDays = (days: number) => new Date(Date.now() + days * 86400_000).toISOString()
 
-/** The expiry the backend keeps or sets for `level` when none is sent. */
-function defaultExpiry(level: WatchLevel): { expiry: Expiry; expiresAt: string } {
+/** The expiry the backend keeps or sets when none is sent. */
+function defaultExpiry(): { expiry: Expiry; expiresAt: string } {
   const w = props.entry
-  if (w && level === w.level) return { expiry: w.expires_at ? 'at' : 'never', expiresAt: toLocalInput(w.expires_at) }
-  if (level === 'enforce') return { expiry: 'never', expiresAt: '' }
+  if (w) return { expiry: w.expires_at ? 'at' : 'never', expiresAt: toLocalInput(w.expires_at) }
   return { expiry: 'at', expiresAt: watchDays.value ? toLocalInput(inDays(watchDays.value)) : '' }
 }
-/** Shows the default expiry of the level unless the user edited it (it then stays unsent). */
-function followLevel() {
+/** Shows the default expiry unless the user edited it (it then stays unsent). */
+function followDefault() {
   if (expiryChanged.value) return
-  const d = defaultExpiry(form.level)
+  const d = defaultExpiry()
   Object.assign(initial, d)
   Object.assign(form, d)
 }
 
 function fill() {
   const w = props.entry
-  const level = w?.level ?? 'observe'
-  Object.assign(initial, { level, note: w?.note ?? '' }, defaultExpiry(level))
+  Object.assign(initial, { note: w?.note ?? '' }, defaultExpiry())
   Object.assign(form, initial, { user: w ? String(w.user_id) : '', reason: '' })
 }
 
@@ -73,23 +65,20 @@ watch(
     fill()
     if (watchDays.value !== null) return
     await loadWatchDays()
-    if (props.open) followLevel()
+    if (props.open) followDefault()
   }
 )
-watch(() => form.level, followLevel)
 
-const levelOptions = computed(() => enumOptions('level', WATCH_LEVELS))
 const expiryOptions = computed(() => [
   { value: 'at', label: t('watchEdit.expiresAt') },
   { value: 'never', label: t('watch.noExpiry') }
 ])
 const expiryChanged = computed(() => form.expiry !== initial.expiry || (form.expiry === 'at' && form.expiresAt !== initial.expiresAt))
-/** The hint on an untouched expiry that the backend sets (new entry or new level). */
-const expiryHint = computed(() => (expiryChanged.value || (props.entry && form.level === props.entry.level) ? '' : t(`watchEdit.defaultExpiry.${form.level}`)))
+/** The hint on an untouched expiry that the backend sets (new entry). */
+const expiryHint = computed(() => (expiryChanged.value || props.entry ? '' : t('watchEdit.defaultExpiry.observe')))
 
 function body(): WatchChange {
   const b: WatchChange = {}
-  if (!props.entry || form.level !== initial.level) b.level = form.level
   if (form.note.trim() !== initial.note.trim()) b.note = form.note.trim()
   if (expiryChanged.value) b.expires_at = form.expiry === 'never' ? '' : fromLocalInput(form.expiresAt)
   if (form.reason.trim()) b.reason = form.reason.trim()
@@ -111,7 +100,7 @@ async function save() {
     errs.expires_at = t('watchEdit.expiryRequired')
     return
   }
-  if (props.entry && b.level === undefined && b.note === undefined && b.expires_at === undefined) {
+  if (props.entry && b.note === undefined && b.expires_at === undefined) {
     emit('update:open', false)
     return
   }
@@ -127,8 +116,7 @@ async function save() {
     emit('update:open', false)
     emit('saved')
   } catch (e) {
-    if (isApiError(e) && e.code === 'locked') errs.user_id = t('lock.refused')
-    else applyErrorsOrToast(errs, e)
+    applyErrorsOrToast(errs, e)
   } finally {
     saving.value = false
   }
@@ -141,9 +129,6 @@ async function save() {
     <form class="mod-form" v-bind="entry ? {} : { tabindex: -1, 'data-autofocus': '' }" @submit.prevent="save">
       <SField v-if="!entry" :label="t('events.user')" required :error="errs.user_id">
         <EntityPicker v-model:id="form.user" kind="user" />
-      </SField>
-      <SField :label="t('watch.col.level')" :hint="t('watch.levelHint')" :error="errs.level">
-        <SSegmented v-model="form.level" :options="levelOptions" />
       </SField>
       <SField :label="t('watch.col.expires')" :hint="expiryHint" :error="errs.expires_at || errs.days">
         <div class="mod-inline mod-gap">

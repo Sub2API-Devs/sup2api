@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -412,17 +411,40 @@ func stageOf(fallback bool, ids ...int64) Stage {
 // flow id.
 func publishFlow(t *testing.T, h *pluginsdktest.Harness, spec Spec, groups ...int64) int64 {
 	t.Helper()
-	spec.SampleRate = 100
 	if spec.ModelFilter.Type == "" {
 		spec.ModelFilter.Type = FilterAll
 	}
-	f := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "f", "draft": spec, "scope": ScopeAll}))
-	decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/groups", f.ID), nil, map[string]any{"groups": groups}))
-	pub := decodeData[FlowView](t, h.Do("POST", fmt.Sprintf("/flows/%d/publish", f.ID), nil, map[string]any{"expected_version": 0}))
-	if pub.Version != 1 || pub.Dirty {
-		t.Fatalf("published = %+v", pub)
+	spec.SampleRate = 0
+	// A spec a save no longer takes (all, at least n, fallback stages) is
+	// a version of an earlier release: saved as any, then put in place.
+	legacy := spec.legacy()
+	saved := spec
+	saved.Stages = nil
+	for _, st := range spec.Stages {
+		saved.Stages = append(saved.Stages, Stage{Auditors: st.Auditors, Combine: CombineAny})
+	}
+	f := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "f", "spec": saved, "scope": ScopeAll}))
+	if f.Version != 1 {
+		t.Fatalf("created = %+v", f)
+	}
+	if len(legacy) > 0 {
+		legacyVersion(t, h, f.ID, spec)
+	}
+	for _, g := range groups {
+		putBinding(t, h, g, 0, f.ID)
 	}
 	return f.ID
+}
+
+// testMode is the mode a test helper gives the bindings it creates on the
+// node of h: the settings' legacy mode as the 0.16.0 upgrade converts it
+// (upgrade.go convertBindings), so that a test's "mode" setting keeps
+// deciding pre or post for the bindings it creates after the start.
+func testMode(h *pluginsdktest.Harness) string {
+	if p, ok := nodes.Load(h); ok && p.(*Plugin).cfg.Load().legacyMode == ModeEnforce {
+		return BindingPre
+	}
+	return BindingPost
 }
 
 // setupFlow creates channels (one per type, at base), auditors and a
@@ -442,10 +464,12 @@ func setupFlow(t *testing.T, h *pluginsdktest.Harness, base string, groups []int
 	return publishFlow(t, h, spec, groups...)
 }
 
-func TestObserveWatchListAndEnforceLevel(t *testing.T) {
+// A post binding records and watches; a pre binding of the same flow refuses
+// (CONTRACTS §72.18). The watch list only records: it decides nothing.
+func TestObserveWatchListAndPreBinding(t *testing.T) {
 	mod := newFakeMod(t)
 	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
-	setupFlow(t, h, mod.srv.URL, []int64{0}, CombineAny, []string{AuditorOpenAI})
+	flow := setupFlow(t, h, mod.srv.URL, []int64{0}, CombineAny, []string{AuditorOpenAI})
 	first := hookReqAs(3, "req-a", "MOD-HIT-sexual one")
 	first.Meta.SessionFingerprint = "fp-a"
 	if r := mustHook(t, h, first); denied(r) || r.GetNote() != queuedNote {
@@ -467,7 +491,7 @@ func TestObserveWatchListAndEnforceLevel(t *testing.T) {
 		w = decodeData[[]Watch](t, h.Do("GET", "/watchlist", nil, nil))
 		return len(w) == 1 && w[0].ViolationCount == 1
 	})
-	if w[0].Level != LevelObserve || w[0].Source != "auto" || w[0].ExpiresAt == nil {
+	if w[0].Source != "auto" || w[0].ExpiresAt == nil {
 		t.Fatalf("watch = %+v", w[0])
 	}
 	// The same request again (a retry) adds a record but not a violation:
@@ -481,46 +505,37 @@ func TestObserveWatchListAndEnforceLevel(t *testing.T) {
 	if w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", nil, nil)); w[0].ViolationCount != 1 || w[0].HitCount != 1 {
 		t.Fatalf("after retry = %+v", w[0])
 	}
-	// enforce level: moderated before the upstream call and refused.
-	decodeData[Watch](t, h.Do("PATCH", "/watchlist/3", nil, map[string]any{"level": LevelEnforce}))
-	if p.watchLevel(3) != LevelEnforce {
-		t.Fatal("watch snapshot not reloaded")
+	// A pre binding (group 11): moderated before the upstream call and
+	// refused, the watch entry or not.
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 11, "flow_id": flow, "mode": BindingPre}))
+	pre := func(uid int64, text string) *pluginv1.GatewayRequestHookRequest {
+		in := hookReqAs(uid, "", text)
+		in.Meta.GroupId = 11
+		return in
 	}
-	if r := mustHook(t, h, hookReqAs(3, "", "MOD-HIT-sexual two")); !denied(r) {
-		t.Fatalf("enforce level not refused: %+v", r)
+	for _, uid := range []int64{3, 6} {
+		if r := mustHook(t, h, pre(uid, fmt.Sprintf("MOD-HIT-sexual two by %d", uid))); !denied(r) {
+			t.Fatalf("pre binding, user %d not refused: %+v", uid, r)
+		}
 	}
-	// The refused request is recorded (and its watch update done) before the
-	// level changes again.
-	waitEvents(t, h, map[string]string{"result": "block", "user_id": "3"}, 1)
+	if ev := waitEvents(t, h, map[string]string{"result": "block", "user_id": "6"}, 1); ev[0].Timing != TimingPre || ev[0].Mode != ModeEnforce {
+		t.Fatalf("pre record = %+v", ev[0].Event)
+	}
+	waitFor(t, "auto entry of a refused user", func() bool {
+		_, ok := (*p.watch.Load())[6]
+		return ok
+	})
 	if r := mustHook(t, h, hookReqAs(4, "", "MOD-HIT-sexual two")); denied(r) {
-		t.Fatalf("other user refused: %+v", r)
+		t.Fatalf("post binding refused: %+v", r)
 	}
 	evs := decodeData[[]WatchEvent](t, h.Do("GET", "/watchlist/3/events", nil, nil))
-	if len(evs) != 2 || evs[0].Action != "set_level" || evs[1].Action != "auto_add" {
+	if len(evs) != 1 || evs[0].Action != "auto_add" {
 		t.Fatalf("watch events = %+v", evs)
 	}
-	// Back at observe a new counting window starts: the count restarts and
-	// the entry expires after watch_days again.
-	back := decodeData[Watch](t, h.Do("PATCH", "/watchlist/3", nil, map[string]any{"level": LevelObserve}))
-	if back.ViolationCount != 0 || back.ExpiresAt == nil {
-		t.Fatalf("after level change = %+v", back)
-	}
-	// Under default enforce the entry's own level wins: the observe-level
-	// user is still only moderated after the request, a user without an
-	// entry before it (and joins the list at the enforce level).
-	if errs := h.Configure(map[string]any{"mode": ModeEnforce}, nil); len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	if r := mustHook(t, h, hookReqAs(3, "", "a harmless question under default enforce")); denied(r) || r.GetNote() != queuedNote {
-		t.Fatalf("observe entry under default enforce = %+v", r)
-	}
-	if r := mustHook(t, h, hookReqAs(6, "", "MOD-HIT-sexual four")); !denied(r) {
-		t.Fatalf("no entry under default enforce not refused: %+v", r)
-	}
-	waitFor(t, "enforce-level auto entry", func() bool { return p.watchLevel(6) == LevelEnforce })
-	if errs := h.Configure(map[string]any{"mode": ModeObserve}, nil); len(errs) > 0 {
-		t.Fatal(errs)
-	}
+	waitFor(t, "violation of the refusal", func() bool {
+		w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", map[string]string{"user_id": "3"}, nil))
+		return w[0].ViolationCount == 2
+	})
 	review := func(rid, status string, want int) {
 		t.Helper()
 		var ids []int64
@@ -532,21 +547,21 @@ func TestObserveWatchListAndEnforceLevel(t *testing.T) {
 			t.Fatalf("%s %s: violations = %d, want %d", rid, status, w[0].ViolationCount, want)
 		}
 	}
-	// A record of the old window does not touch the new count.
-	review("req-a", "false_positive", 0)
+	// A false positive takes its violation back.
+	review("req-a", "false_positive", 1)
 	mustHook(t, h, hookReqAs(3, "req-b", "MOD-HIT-sexual three"))
-	waitFor(t, "violation in the new window", func() bool {
+	waitFor(t, "violation of req-b", func() bool {
 		w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", map[string]string{"user_id": "3"}, nil))
-		return w[0].ViolationCount == 1
+		return w[0].ViolationCount == 2
 	})
 	// A false positive of the current window takes its violation back; undoing
 	// it counts it again.
-	review("req-b", "false_positive", 0)
-	review("req-b", "confirmed", 1)
+	review("req-b", "false_positive", 1)
+	review("req-b", "confirmed", 2)
 	if r := h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 3}); r.GetStatus() != http.StatusConflict {
 		t.Fatalf("duplicate add = %d", r.GetStatus())
 	}
-	if r := h.Do("DELETE", "/watchlist/3", nil, nil); r.GetStatus() != 200 || p.watchLevel(3) != "" {
+	if r := h.Do("DELETE", "/watchlist/3", nil, nil); r.GetStatus() != 200 {
 		t.Fatalf("remove = %s", r.GetBody())
 	}
 }
@@ -677,7 +692,7 @@ func TestTestAndTryRoutes(t *testing.T) {
 
 func TestConfigValidation(t *testing.T) {
 	mod := newFakeMod(t)
-	_, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
+	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
 	flow := setupFlow(t, h, mod.srv.URL, []int64{0, 9}, CombineAny, []string{AuditorOpenAI})
 	if r := h.Do("POST", "/channels", nil, map[string]any{"type": "openai_moderation", "name": "x", "base_url": "ftp://x"}); r.GetStatus() != 400 {
 		t.Fatalf("bad base_url = %d", r.GetStatus())
@@ -706,12 +721,13 @@ func TestConfigValidation(t *testing.T) {
 		!strings.Contains(string(r.GetBody()), "api_key") {
 		t.Fatalf("host change without key = %d %s", r.GetStatus(), r.GetBody())
 	}
-	other := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "g", "draft": map[string]any{"stages": []any{map[string]any{"auditors": []int64{auds[0].ID}}}}}))
-	if r := h.Do("PUT", fmt.Sprintf("/flows/%d/groups", other.ID), nil, map[string]any{"groups": []int64{9}}); r.GetStatus() != http.StatusConflict {
-		t.Fatalf("group conflict = %d", r.GetStatus())
+	other := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "g", "spec": map[string]any{"stages": []any{map[string]any{"auditors": []int64{auds[0].ID}}}}}))
+	unpublish(t, p, other.ID)
+	if r := h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 9, "flow_id": other.ID}); r.GetStatus() != http.StatusConflict {
+		t.Fatalf("binding conflict = %d", r.GetStatus())
 	}
-	moved := decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/groups", other.ID), nil, map[string]any{"groups": []int64{9}, "force": true}))
-	if len(moved.Groups) != 1 || moved.Groups[0] != 9 {
+	putBinding(t, h, 9, 0, other.ID)
+	if moved := decodeData[FlowView](t, h.Do("GET", fmt.Sprintf("/flows/%d", other.ID), nil, nil)); len(moved.Groups) != 1 || moved.Groups[0] != 9 {
 		t.Fatalf("moved = %+v", moved)
 	}
 	// Group 9 is bound to an unpublished flow: the binding does not apply
@@ -724,10 +740,11 @@ func TestConfigValidation(t *testing.T) {
 	if r := mustHook(t, h, unbound); r.GetNote() != queuedNote {
 		t.Fatalf("unbound group not on the default flow: %+v", r)
 	}
-	if r := h.Do("POST", fmt.Sprintf("/flows/%d/publish", flow), nil, map[string]any{"expected_version": 0}); r.GetStatus() != http.StatusConflict {
-		t.Fatalf("stale publish = %d", r.GetStatus())
+	if r := h.Do("PUT", fmt.Sprintf("/flows/%d", flow), nil, map[string]any{"name": "f", "expected_version": 0,
+		"spec": map[string]any{"stages": []any{map[string]any{"auditors": []int64{auds[0].ID}}}}}); r.GetStatus() != http.StatusConflict {
+		t.Fatalf("stale save = %d", r.GetStatus())
 	}
-	if r := h.Do("PUT", fmt.Sprintf("/flows/%d", flow), nil, map[string]any{"name": "f", "draft": map[string]any{"stages": []any{map[string]any{"auditors": []int{999}}}}}); r.GetStatus() != 400 {
+	if r := h.Do("PUT", fmt.Sprintf("/flows/%d", flow), nil, map[string]any{"name": "f", "spec": map[string]any{"stages": []any{map[string]any{"auditors": []int{999}}}}}); r.GetStatus() != 400 {
 		t.Fatalf("missing auditor draft = %d", r.GetStatus())
 	}
 	decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/enabled", flow), nil, map[string]any{"enabled": false}))
@@ -736,45 +753,28 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
-func TestBansExemptAndModeOff(t *testing.T) {
+// The master switch (enabled, 0.16.0): off, no binding applies; the retired
+// mode off of settings not saved since reads as off.
+func TestMasterSwitch(t *testing.T) {
 	mod := newFakeMod(t)
-	// User 8 is on the background-only list (allowlist): moderated after
-	// the request and recorded, but never watched automatically, refused or
-	// banned.
-	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve, "ban_threshold": 2})
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
 	setupFlow(t, h, mod.srv.URL, []int64{0}, CombineAny, []string{AuditorOpenAI})
-	lockUser(t, h, 8, LockAllowlist)
-	mustHook(t, h, hookReq("MOD-HIT-sexual 1"))
-	mustHook(t, h, hookReq("MOD-HIT-sexual 2"))
-	waitFor(t, "auto ban", func() bool { return p.isBlocked(3) })
-	if r := mustHook(t, h, hookReq("hello")); !denied(r) || r.GetDenyCode() != DenyUserBlocked {
-		t.Fatalf("banned user = %+v", r)
+	if r := mustHook(t, h, hookReq("MOD-HIT-sexual on")); !denied(r) {
+		t.Fatalf("enabled = %+v", r)
 	}
-	for i := 1; i <= 3; i++ {
-		if r := mustHook(t, h, hookReqAs(8, "", fmt.Sprintf("MOD-HIT-sexual allowlisted %d", i))); denied(r) || r.GetNote() != queuedNote {
-			t.Fatalf("allowlisted user = %+v", r)
+	for _, settings := range []map[string]any{{"mode": ModeOff}, {"enabled": false, "mode": ModeEnforce}} {
+		if errs := h.Configure(settings, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		if r := mustHook(t, h, hookReq("MOD-HIT-sexual off")); denied(r) || r.GetNote() != "" {
+			t.Fatalf("%v: %+v", settings, r)
 		}
 	}
-	waitEvents(t, h, map[string]string{"result": "hit", "user_id": "8"}, 3)
-	if p.isBlocked(8) {
-		t.Fatal("allowlisted user banned")
-	}
-	if n := len(decodeData[[]Block](t, h.Do("GET", "/blocks", nil, nil))); n != 1 {
-		t.Fatalf("blocks = %d, want only user 3", n)
-	}
-	// By hand an allowlisted user cannot be banned, nor watched: the user's
-	// entry is locked (locks.go).
-	if resp := h.Do("POST", "/blocks", nil, map[string]any{"user_id": 8}); resp.GetStatus() != 400 || !strings.Contains(string(resp.GetBody()), `"allowlisted"`) {
-		t.Fatalf("ban of an allowlisted user = %d %s", resp.GetStatus(), resp.GetBody())
-	}
-	if resp := h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 8}); resp.GetStatus() != 409 || p.watchLevel(8) != LevelObserve {
-		t.Fatalf("watch of an allowlisted user = %d %s", resp.GetStatus(), resp.GetBody())
-	}
-	if errs := h.Configure(map[string]any{"mode": ModeOff}, nil); len(errs) > 0 {
+	if errs := h.Configure(map[string]any{"enabled": true, "mode": ModeOff}, nil); len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	if r := mustHook(t, h, hookReq("anything")); denied(r) {
-		t.Fatalf("mode off denied: %+v", r)
+	if r := mustHook(t, h, hookReq("MOD-HIT-sexual enabled wins")); !denied(r) {
+		t.Fatalf("enabled with mode off = %+v", r)
 	}
 }
 
@@ -824,7 +824,7 @@ func TestRetentionPurgeBatchesOnOneNode(t *testing.T) {
 	}
 }
 
-func TestCleanupAndImport(t *testing.T) {
+func TestCleanupAndRetention(t *testing.T) {
 	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
 	ctx := context.Background()
 	db, _ := p.db(ctx)
@@ -845,16 +845,13 @@ func TestCleanupAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := p.RunJob(ctx, &pluginv1.RunJobRequest{JobId: JobCleanup})
-	if err != nil || !strings.Contains(out.GetMessage(), "deleted 1 events, 1 expired watch") {
+	if err != nil || !strings.Contains(out.GetMessage(), "deleted 1 events and 1 expired watch") {
 		t.Fatalf("cleanup = %v %v", out, err)
 	}
 	var res string
 	var keep time.Time
 	if err := db.Raw(`SELECT result, keep_until FROM plg_moderation__events WHERE request_id = 'old-flag'`).Row().Scan(&res, &keep); err != nil || res != ResultHit || keep.Before(time.Now().Add(170*24*time.Hour)) {
 		t.Fatalf("backfill = %s %v %v", res, keep, err)
-	}
-	if n, err := countViolations(db, 9, time.Now().Add(-time.Hour)); err != nil || n != 1 {
-		t.Fatalf("violations = %d %v (0.1 flags must not count)", n, err)
 	}
 	// A shortened retention applies to the stored records at once, not only
 	// to the keep_until of new ones (new-api cleanup.go).
@@ -869,95 +866,9 @@ func TestCleanupAndImport(t *testing.T) {
 	if err := db.Raw(`SELECT count(*) FROM plg_moderation__events WHERE user_id = 1`).Row().Scan(&left); err != nil || left != 1 {
 		t.Fatalf("records younger than the retention = %d %v", left, err)
 	}
-	doc := map[string]any{"data": map[string]any{
-		"channels":            []any{map[string]any{"type": "openai", "name": "omni", "base_url": "https://api.openai.com", "proxy": "socks5://x"}},
-		"auditors":            []any{map[string]any{"name": "a", "type": "openai", "channel_ref": 0, "thresholds": map[string]float64{"sexual": 0.5}}},
-		"analysis_guidelines": "  my guidelines  ",
-		"flows":               []any{},
-	}, "preview": true}
-	prev := decodeData[map[string]any](t, h.Do("POST", "/import", nil, doc))
-	if prev["channels"] != float64(1) || len(decodeData[[]ChannelView](t, h.Do("GET", "/channels", nil, nil))) != 0 {
-		t.Fatalf("preview = %v", prev)
-	}
-	// What the import does not read is reported, not dropped silently: the
-	// analysis guidelines of a 0.9 export too (the AI analysis is gone).
-	if _, ok := prev["analysis_guidelines"]; ok || fmt.Sprint(prev["unsupported"]) != "[analysis_guidelines flows channels[0].proxy]" {
-		t.Fatalf("preview = %v", prev)
-	}
-	doc["preview"] = false
-	decodeData[map[string]any](t, h.Do("POST", "/import", nil, doc))
-	chans := decodeData[[]ChannelView](t, h.Do("GET", "/channels", nil, nil))
-	if len(chans) != 1 || chans[0].Enabled || chans[0].HasKey || chans[0].Model != "omni-moderation-latest" {
-		t.Fatalf("imported = %+v", chans)
-	}
-	bad := map[string]any{"data": map[string]any{"auditors": []any{map[string]any{"name": "a", "type": "openai", "channel_ref": 3}}}}
-	if r := h.Do("POST", "/import", nil, bad); r.GetStatus() != 400 {
-		t.Fatalf("bad import = %d", r.GetStatus())
-	}
-	// new-api's question-table auditor (type llm) becomes llm_questions and
-	// keeps its table; without one it uses the default set.
-	table := map[string]any{"preamble": "p", "items": []any{map[string]any{"category": "sexual", "question": "q?", "threshold": 1}}}
-	llmAuditor := map[string]any{"name": "judge", "type": "llm", "channel_ref": 0, "questions": table}
-	llmDoc := map[string]any{"data": map[string]any{
-		"channels": []any{map[string]any{"type": "llm", "protocol": "anthropic", "name": "claude", "base_url": "https://api.anthropic.com", "model": "claude-x"}},
-		"auditors": []any{llmAuditor, map[string]any{"name": "judge default", "type": "llm", "channel_ref": 0}},
-	}, "preview": true}
-	before := len(decodeData[[]AuditorView](t, h.Do("GET", "/auditors", nil, nil)))
-	if prev := decodeData[map[string]any](t, h.Do("POST", "/import", nil, llmDoc)); prev["auditors"] != float64(2) || fmt.Sprint(prev["unsupported"]) != "[]" {
-		t.Fatalf("llm preview = %v", prev)
-	}
-	if n := len(decodeData[[]AuditorView](t, h.Do("GET", "/auditors", nil, nil))); n != before {
-		t.Fatalf("the preview stored %d auditors", n-before)
-	}
-	llmDoc["preview"] = false
-	decodeData[map[string]any](t, h.Do("POST", "/import", nil, llmDoc))
-	var typ, cfg, chType string
-	if err := db.Raw(`SELECT a.type, a.config::text, c.type FROM plg_moderation__auditors a JOIN plg_moderation__channels c ON c.id = a.channel_id WHERE a.name = 'judge'`).Row().Scan(&typ, &cfg, &chType); err != nil ||
-		typ != AuditorLLMQuestions || chType != ChannelLLM || !strings.Contains(cfg, `"q?"`) {
-		t.Fatalf("imported llm auditor = %s %s %s %v", typ, chType, cfg, err)
-	}
-	for _, a := range decodeData[[]AuditorView](t, h.Do("GET", "/auditors", nil, nil)) {
-		if a.Name == "judge default" && (a.Type != AuditorLLMQuestions || a.RulesVersion != RulesVersionZH) {
-			t.Fatalf("imported llm auditor without a table = %+v", a)
-		}
-	}
-	// Its image switch comes with it as it is: without one the stored
-	// config has none (on), a false stays false.
-	sw := func(name string) string {
-		t.Helper()
-		var v *string
-		if err := db.Raw(`SELECT config->>'review_images' FROM plg_moderation__auditors WHERE name = ? AND deleted_at IS NULL`, name).Row().Scan(&v); err != nil {
-			t.Fatalf("auditor %s: %v", name, err)
-		}
-		if v == nil {
-			return "unset"
-		}
-		return *v
-	}
-	seeing, blind := maps.Clone(llmAuditor), maps.Clone(llmAuditor)
-	seeing["name"], seeing["review_images"] = "judge seeing", true
-	blind["name"], blind["review_images"] = "judge blind", false
-	llmDoc["data"].(map[string]any)["auditors"] = []any{seeing, blind}
-	if got := decodeData[map[string]any](t, h.Do("POST", "/import", nil, llmDoc)); got["auditors"] != float64(2) || fmt.Sprint(got["unsupported"]) != "[]" {
-		t.Fatalf("llm auditors with an image switch = %v", got)
-	}
-	if a, b, c := sw("judge"), sw("judge seeing"), sw("judge blind"); a != "unset" || b != "true" || c != "false" {
-		t.Fatalf("imported image switches: none %s, true %s, false %s", a, b, c)
-	}
-	// It has no thresholds of its own, and it binds an llm channel only.
-	for field, extra := range map[string]map[string]any{
-		"auditors[0].config":      {"thresholds": map[string]float64{"sexual": 0.5}},
-		"auditors[0].channel_ref": {"channel_ref": 1},
-	} {
-		a := maps.Clone(llmAuditor)
-		maps.Copy(a, extra)
-		doc := map[string]any{"data": map[string]any{"channels": []any{
-			map[string]any{"type": "llm", "name": "claude", "base_url": "https://api.anthropic.com", "model": "claude-x"},
-			map[string]any{"type": "typesafe", "name": "jev", "base_url": "https://api.typesafe.ai"},
-		}, "auditors": []any{a}}, "preview": true}
-		if r := h.Do("POST", "/import", nil, doc); r.GetStatus() != 400 || !strings.Contains(string(r.GetBody()), strings.TrimSpace(field)) {
-			t.Fatalf("llm auditor with %v = %d %s", extra, r.GetStatus(), r.GetBody())
-		}
+	// POST /import is gone (0.16.0).
+	if r := h.Do("POST", "/import", nil, map[string]any{"data": map[string]any{}}); r.GetStatus() != 404 {
+		t.Fatalf("import = %d", r.GetStatus())
 	}
 }
 
@@ -1161,7 +1072,7 @@ func TestPostWorkerSurvivesPanic(t *testing.T) {
 	m := &moderation{cfg: p.cfg.Load(), flow: snap.flows[flow], snap: snap, timing: TimingPost, queued: p.now(),
 		chunks: []*chunk{nil}, // running it panics outside the flow's own recover
 		rec: eventRec{At: p.now().UTC(), RequestID: "panics", UserID: 3, GroupID: 9, Timing: TimingPost, FlowID: flow, FlowVersion: 1,
-			Protocol: "anthropic.messages", Mode: ModeObserve}}
+			Protocol: "anthropic.messages"}}
 	if !p.enqueue(m) {
 		t.Fatal("job not queued")
 	}
@@ -1194,7 +1105,7 @@ func TestPostWorkerSurvivesPanic(t *testing.T) {
 func TestFinishBuildsInputMessageOnlyForRecords(t *testing.T) {
 	mod := newFakeMod(t)
 	settings := func(recordPass bool) map[string]any {
-		return map[string]any{"mode": ModeEnforce, "store_text": true, "record_pass_input_message": true, "record_pass": recordPass}
+		return map[string]any{"mode": ModeEnforce, "store_text": true, "record_pass": recordPass}
 	}
 	p, h, _ := startDB(t, settings(false))
 	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
@@ -1213,7 +1124,7 @@ func TestFinishBuildsInputMessageOnlyForRecords(t *testing.T) {
 		in := hookReqAs(3, rid, "")
 		in.Fields[FieldMessages] = string(msgs)
 		snap := p.snap.Load()
-		m, early := p.admit(context.Background(), p.cfg.Load(), in, snap, snap.flows[flow], flowMatch{}, requestModel(in))
+		m, early := p.admit(context.Background(), p.cfg.Load(), in, snap, snap.flows[flow], flowMatch{binding: binding{mode: testMode(h), sampleRate: 100}}, requestModel(in))
 		if early != nil || len(m.chunks) != 1 || len(m.chunks[0].in.Images) != 1 {
 			t.Fatalf("admit = %+v, %+v", m, early)
 		}
@@ -1354,7 +1265,7 @@ func TestPreRunSurvivesPanic(t *testing.T) {
 	job := func(rid string) *moderation {
 		return &moderation{cfg: p.cfg.Load(), flow: snap.flows[flow], snap: snap, timing: TimingPre, key: "r:" + rid,
 			rec: eventRec{At: p.now().UTC(), RequestID: rid, UserID: 3, GroupID: 9, Timing: TimingPre, FlowID: flow, FlowVersion: 1,
-				Protocol: "anthropic.messages", Mode: ModeEnforce}}
+				Protocol: "anthropic.messages"}}
 	}
 	// While the chunks run.
 	running := job("panics-running")
@@ -1556,5 +1467,49 @@ func TestPostPanicIsCountedOnce(t *testing.T) {
 	mustHook(t, h, hookReqAs(4, "after", "MOD-HIT-sexual after the panics"))
 	if ev := recordOf(t, h, "after"); ev.Result != ResultHit {
 		t.Fatalf("record after the panics = %s", ev.Result)
+	}
+}
+
+// unpublish makes flow id a flow saved before 0.16.0 and never published: a
+// binding to it does not apply (FallbackUnpublished).
+func unpublish(t *testing.T, p *Plugin, id int64) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := p.db(ctx)
+	if err == nil {
+		err = db.Exec(`UPDATE plg_moderation__flows SET published = NULL, version = 0 WHERE id = ?`, id).Error
+	}
+	if err == nil {
+		err = p.reloadConfig(ctx)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// legacyVersion makes spec the version 1 of flow id as an earlier release
+// saved it (sample_rate 100, combine and fallback as they are).
+func legacyVersion(t *testing.T, h *pluginsdktest.Harness, id int64, spec Spec) {
+	t.Helper()
+	v, _ := nodes.Load(h)
+	p := v.(*Plugin)
+	ctx := context.Background()
+	spec.SampleRate = 100
+	db, err := p.db(ctx)
+	if err == nil {
+		err = fillAutoTimeout(db, &spec)
+	}
+	raw, _ := json.Marshal(spec)
+	if err == nil {
+		err = db.Exec(`UPDATE plg_moderation__flows SET draft = ?, published = ? WHERE id = ?`, string(raw), string(raw), id).Error
+	}
+	if err == nil {
+		err = db.Exec(`UPDATE plg_moderation__flow_versions SET spec = ? WHERE flow_id = ? AND version = 1`, string(raw), id).Error
+	}
+	if err == nil {
+		err = p.reloadConfig(ctx)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

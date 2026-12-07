@@ -81,6 +81,7 @@ type statsHourlyRow struct {
 
 const statsColumns = `hour, group_id, flow_id, stage, auditor_id, timing, audited, hit, blocked, overturned, errors, cache_skipped,
 	calls, tokens_in, tokens_out, latency_ms_sum, lat, priced_calls, unpriced_calls, unpriced_tokens, free_calls, replayed,
+	sim_block, sim_review, sim_shadow, sim_conflict,
 	round(cost * 100000000)::bigint AS units`
 
 // loadStats reads stats_hourly rows, this node's pending counters included.
@@ -102,7 +103,7 @@ func (p *Plugin) loadStats(ctx context.Context, db *gorm.DB, sf statFilter) ([]s
 		s := &out[i]
 		s.statKey = statKey{hour: r.Hour.UTC(), group: r.GroupID, flow: r.FlowID, stage: r.Stage, auditor: r.AuditorID, timing: r.Timing}
 		s.counters = counters{audited: r.Audited, hit: r.Hit, blocked: r.Blocked, overturned: r.Overturned, errors: r.Errors,
-			cacheSkipped: r.CacheSkipped, replayed: r.Replayed, calls: r.Calls, tokensIn: r.TokensIn, tokensOut: r.TokensOut,
+			cacheSkipped: r.CacheSkipped, replayed: r.Replayed, simBlock: r.SimBlock, simReview: r.SimReview, simShadow: r.SimShadow, simConflict: r.SimConflict, calls: r.Calls, tokensIn: r.TokensIn, tokensOut: r.TokensOut,
 			latSum: r.LatencyMsSum, callPrices: callPrices{priced: r.PricedCalls, unpriced: r.UnpricedCalls,
 				unpricedTokens: r.UnpricedTokens, free: r.FreeCalls, units: r.Units}}
 		copy(s.lat[:], r.Lat)
@@ -237,9 +238,19 @@ func flowCounters(rows []statRow, since time.Time) (all, pre map[int64]*counters
 // TodayCounts are today's totals of the overview. Replayed counts the
 // suspicious requests decided by a cached hit; they are in Suspicious too.
 type TodayCounts struct {
-	Audited      int64 `json:"audited"`
-	Suspicious   int64 `json:"suspicious"`
-	Replayed     int64 `json:"replayed"`
+	Audited    int64 `json:"audited"`
+	Suspicious int64 `json:"suspicious"`
+	Replayed   int64 `json:"replayed"`
+	// ExactHits: suspicious requests decided by a cached hit (= Replayed).
+	// SimBlocked: requests the similarity block blocked (enforce), in
+	// Suspicious too; SimReview: put in its review band (enforce);
+	// SimShadow: it would have blocked or put in the band (shadow);
+	// SimConflict: requests of the band or of shadow the auditors passed.
+	ExactHits    int64 `json:"exact_hits"`
+	SimBlocked   int64 `json:"sim_blocked"`
+	SimReview    int64 `json:"sim_review"`
+	SimShadow    int64 `json:"sim_shadow"`
+	SimConflict  int64 `json:"sim_conflict"`
 	Blocked      int64 `json:"blocked"`
 	Overturned   int64 `json:"overturned"`
 	Errors       int64 `json:"errors"`
@@ -251,16 +262,44 @@ type TodayCounts struct {
 
 // WatchCounts are the watch list header counts.
 type WatchCounts struct {
-	Watching        int64 `json:"watching"`
+	Watching int64 `json:"watching"`
+	// WatchingWithNew: entries with hits since they were last seen.
 	WatchingWithNew int64 `json:"watching_with_new"`
-	Blocking        int64 `json:"blocking"`
-	// BlockingWithNew: enforce-level entries with hits since they were last
-	// seen. Under the default level enforce new entries join at enforce, so
-	// this is where users with new hits show.
-	BlockingWithNew int64 `json:"blocking_with_new"`
-	// Locked: the entries of the user lists (locks.go), counted in the
-	// levels above too.
-	Locked int64 `json:"locked"`
+}
+
+// SchemeCounts is the status bar of the bindings (CONTRACTS §72.18): the
+// bindings to a flow (not to flow 0), by mode and similarity block, and
+// those whose flow does not apply (Binding.Inactive, also in
+// Status.StaleBindings).
+type SchemeCounts struct {
+	Total      int `json:"total"`
+	Pre        int `json:"pre"`
+	Post       int `json:"post"`
+	SimShadow  int `json:"sim_shadow"`
+	SimEnforce int `json:"sim_enforce"`
+	Inactive   int `json:"inactive"`
+}
+
+// add counts b.
+func (c *SchemeCounts) add(b Binding) {
+	if b.Inactive {
+		c.Inactive++
+	}
+	if b.FlowID == 0 {
+		return
+	}
+	c.Total++
+	if b.Mode == BindingPre {
+		c.Pre++
+	} else {
+		c.Post++
+	}
+	switch b.SimMode {
+	case SimShadow:
+		c.SimShadow++
+	case SimEnforce:
+		c.SimEnforce++
+	}
 }
 
 // HealthRow is the last-hour health of an auditor or a channel.
@@ -318,12 +357,12 @@ type StatusCosts struct {
 
 // Status is GET /status.
 type Status struct {
-	Enabled bool   `json:"enabled"`
-	Running bool   `json:"running"`
-	Mode    string `json:"mode"`
-	// DefaultLevel is the level mode gives a user without a watch entry
-	// (observe when mode is off).
-	DefaultLevel string        `json:"default_level"`
+	Enabled bool `json:"enabled"`
+	Running bool `json:"running"`
+	// Schemes counts the bindings; SimEnabled is the similarity master
+	// switch (settings sim_enabled).
+	Schemes      SchemeCounts  `json:"schemes"`
+	SimEnabled   bool          `json:"sim_enabled"`
 	AlertPercent int           `json:"error_rate_alert_percent"`
 	Today        TodayCounts   `json:"today"`
 	TodayFrom    time.Time     `json:"today_from"`
@@ -364,7 +403,7 @@ func (p *Plugin) status(ctx context.Context, db *gorm.DB, ck clock) (*Status, er
 		return nil, err
 	}
 	sum := sumStatusRows(rows, today, lastHour)
-	out := &Status{Enabled: c.enabled, Running: p.host != nil, Mode: c.Mode, DefaultLevel: c.defaultLevel, AlertPercent: c.ErrorRateAlertPercent, TodayFrom: today,
+	out := &Status{Enabled: c.Enabled, Running: p.host != nil, SimEnabled: c.SimEnabled, AlertPercent: c.ErrorRateAlertPercent, TodayFrom: today,
 		Today: sum.today, Auditors: sum.health(c.ErrorRateAlertPercent), Funnels: sum.funnels(names), Queue: p.queues(), Runtime: p.runtimeState(),
 		Costs: StatusCosts{Channels: []CostRef{}, Auditors: costRefs(sum.auditorCosts)}, Channels: []HealthRow{}}
 	if err := p.addChannelStatus(ctx, db, out, from, today, lastHour, c.ErrorRateAlertPercent); err != nil {
@@ -375,10 +414,9 @@ func (p *Plugin) status(ctx context.Context, db *gorm.DB, ck clock) (*Status, er
 		return nil, err
 	}
 	for _, b := range bindings {
-		if b.Inactive {
-			out.StaleBindings++
-		}
+		out.Schemes.add(b)
 	}
+	out.StaleBindings = out.Schemes.Inactive
 	out.Watch, err = p.watchCounts(db)
 	return out, err
 }
@@ -400,6 +438,11 @@ func sumStatusRows(rows []statRow, today, lastHour time.Time) statusRows {
 		sum.today.CacheSkipped += f.cacheSkipped
 		sum.today.Suspicious += f.hit
 		sum.today.Replayed += f.replayed
+		sum.today.ExactHits += f.replayed
+		sum.today.SimBlocked += f.simBlock
+		sum.today.SimReview += f.simReview
+		sum.today.SimShadow += f.simShadow
+		sum.today.SimConflict += f.simConflict
 		sum.today.Overturned += f.overturned
 		sum.today.Errors += f.errors
 	}
@@ -510,10 +553,7 @@ func (r *channelStat) health() bool { return r.source == SourceAudit }
 // hits.
 func (p *Plugin) watchCounts(db *gorm.DB) (WatchCounts, error) {
 	var w WatchCounts
-	err := db.Model(&model.Watch{}).Select(`count(*) FILTER (WHERE level = 'observe') AS watching,
-			count(*) FILTER (WHERE level = 'observe' AND hits_since_seen > 0) AS watching_with_new,
-			count(*) FILTER (WHERE level = 'enforce') AS blocking,
-			count(*) FILTER (WHERE level = 'enforce' AND hits_since_seen > 0) AS blocking_with_new, count(*) FILTER (WHERE locked) AS locked`).
+	err := db.Model(&model.Watch{}).Select(`count(*) AS watching, count(*) FILTER (WHERE hits_since_seen > 0) AS watching_with_new`).
 		Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Scan(&w).Error
 	return w, err
 }
@@ -603,6 +643,10 @@ type FlowPoint struct {
 	CacheSkipped   int64     `json:"cache_skipped"`
 	Hit            int64     `json:"hit"`
 	Replayed       int64     `json:"replayed"`
+	SimBlocked     int64     `json:"sim_blocked"`
+	SimReview      int64     `json:"sim_review"`
+	SimShadow      int64     `json:"sim_shadow"`
+	SimConflict    int64     `json:"sim_conflict"`
 	Blocked        int64     `json:"blocked"`
 	Overturned     int64     `json:"overturned"`
 	Errors         int64     `json:"errors"`
@@ -717,7 +761,7 @@ func (sum trendRows) flowTrends(names map[int64]string) []FlowTrend {
 			a := sum.flows[id][ts]
 			pre, post := summaryOf(&a.pre), summaryOf(&a.post)
 			ft.Points = append(ft.Points, FlowPoint{Ts: ts, Audited: a.all.audited + a.all.cacheSkipped, CacheSkipped: a.all.cacheSkipped, Hit: a.all.hit,
-				Replayed: a.all.replayed, Blocked: a.all.blocked, Overturned: a.all.overturned, Errors: a.all.errors,
+				Replayed: a.all.replayed, SimBlocked: a.all.simBlock, SimReview: a.all.simReview, SimShadow: a.all.simShadow, SimConflict: a.all.simConflict, Blocked: a.all.blocked, Overturned: a.all.overturned, Errors: a.all.errors,
 				SuspiciousRate: ratio(a.all.hit, a.all.audited+a.all.cacheSkipped),
 				PreAvgMs:       pre.AvgMs, PreP95Ms: pre.P95Ms, PostAvgMs: post.AvgMs, PostP95Ms: post.P95Ms})
 		}

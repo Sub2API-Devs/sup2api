@@ -68,7 +68,7 @@ func TestManifest(t *testing.T) {
 	// hostCompat: the first core of plugin protocol 4, 0.3.0.
 	// UI 4.0: native pages only; the settings pages are written with
 	// useForm, SForm and SSecretInput (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
-	if m.Key != "moderation" || m.Version != "0.15.0" || m.HostCompat != ">=0.3.0 <0.4.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.16.0" || m.HostCompat != ">=0.3.0 <0.4.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}
@@ -107,10 +107,10 @@ func TestManifest(t *testing.T) {
 	for route, perm := range map[string]string{
 		"GET /events": "moderation:read", "GET /events/:id/input": "moderation:read",
 		"POST /events/review": "moderation:manage", "PATCH /watchlist/:user_id": "moderation:manage",
-		"PUT /watchlist/:user_id/lock": "moderation:manage", "DELETE /watchlist/:user_id/lock": "moderation:manage", "POST /channels/:id/test": "moderation:manage",
-		"POST /auditors/:id/try": "moderation:manage", "POST /flows/:id/publish": "moderation:manage", "POST /import": "moderation:manage",
-		"POST /test": "moderation:manage", "GET /jev/default-questions": "moderation:read", "DELETE /blocks/:user_id": "moderation:manage",
-		"GET /costs": "moderation:read", "POST /flows/:id/rollback": "moderation:manage", "POST /flows/:id/simulate": "moderation:manage",
+		"POST /channels/:id/test": "moderation:manage",
+		"POST /auditors/:id/try":  "moderation:manage",
+		"POST /test":              "moderation:manage", "GET /jev/default-questions": "moderation:read",
+		"GET /costs": "moderation:read", "POST /flows/:id/rollback": "moderation:manage",
 		"GET /status": "moderation:read", "GET /stats/trend": "moderation:read", "GET /stats/performance": "moderation:read",
 		"GET /stats/categories": "moderation:read", "POST /watchlist/:user_id/seen": "moderation:manage", "POST /auditors/try": "moderation:manage",
 		"GET /users/:user_id": "moderation:read", "GET /users": "moderation:read",
@@ -127,7 +127,7 @@ func TestManifest(t *testing.T) {
 			t.Errorf("route %s is still declared", gone)
 		}
 	}
-	if len(routes) != 56 {
+	if len(routes) != 47 {
 		t.Errorf("routes = %v", routes)
 	}
 	granted := map[string]*manifest.HostPermission{}
@@ -159,18 +159,18 @@ func TestManifest(t *testing.T) {
 	if s := m.UI.Settings; s == nil || s.Permission != "moderation:manage" || s.Mode != "native" || s.Page != "dashboard" {
 		t.Errorf("ui.settings = %+v", m.UI.Settings)
 	}
-	if len(m.Hooks) != 3 {
+	// The ban hook is gone (0.16.0): the moderation hooks only.
+	if len(m.Hooks) != 2 || slices.ContainsFunc(m.Hooks, func(h manifest.Hook) bool { return h.ID == "ban" }) {
 		t.Fatalf("hooks = %+v", m.Hooks)
 	}
-	// The ban hook matches every protocol (an empty match, CONTRACTS §72.3):
-	// banned users are refused on embeddings, count_tokens, task queries and
-	// platform plugins' protocols too. It asks for no field.
-	ban := m.Hooks[0]
-	if ban.ID != moderation.HookBan || ban.Point != "gateway.request" || ban.Order >= m.Hooks[1].Order || len(ban.Needs) != 0 ||
-		len(ban.Match.Protocols) != 0 || len(ban.Match.Models) != 0 || len(ban.Match.Groups) != 0 || ban.Failure != "open" {
-		t.Fatalf("ban hook = %+v", ban)
+	// None of the routes 0.16.0 removed is declared.
+	for _, r := range m.Routes {
+		if strings.HasPrefix(r.Path, "/blocks") || strings.HasSuffix(r.Path, "/lock") || r.Path == "/import" ||
+			strings.HasSuffix(r.Path, "/publish") || strings.HasSuffix(r.Path, "/simulate") || strings.HasSuffix(r.Path, "/groups") {
+			t.Errorf("removed route declared: %s %s", r.Method, r.Path)
+		}
 	}
-	hook := m.Hooks[1]
+	hook := m.Hooks[0]
 	wantNeeds := moderation.HookFields
 	if hook.ID != moderation.HookModeration || hook.Point != "gateway.request" || hook.Order != 200 || hook.TimeoutMs != 30000 ||
 		hook.Failure != "open" || !slices.Equal(hook.Needs, wantNeeds) {
@@ -184,7 +184,7 @@ func TestManifest(t *testing.T) {
 	// The attempt hook moderates the requests whose flow depends on the
 	// account (CONTRACTS §72.17): same match, fields and limits, at
 	// gateway.attempt, which the gateway.hook scope must list.
-	attempt := m.Hooks[2]
+	attempt := m.Hooks[1]
 	if attempt.ID != moderation.HookAttempt || attempt.Point != manifest.HookPointAttempt || attempt.Order != hook.Order ||
 		attempt.TimeoutMs != hook.TimeoutMs || attempt.Failure != "open" || !slices.Equal(attempt.Needs, wantNeeds) ||
 		!slices.Equal(attempt.Match.Protocols, moderation.ModeratedProtocols) {
@@ -258,11 +258,11 @@ func TestSettingsSecrets(t *testing.T) {
 // CheckSettings (CONTRACTS §75.1), field errors as JSON pointers.
 func TestValidateSettings(t *testing.T) {
 	h := pluginsdktest.Start(t, moderation.New(), pluginsdktest.Options{Manifest: manifestJSON})
-	resp, err := h.ValidateSettings(map[string]any{"mode": "enforce", "notify_webhook_url": "https://hooks.example/x", "jev_default_set": nil}, nil)
+	resp, err := h.ValidateSettings(map[string]any{"enabled": true, "mode": "enforce", "notify_webhook_url": "https://hooks.example/x", "sim_block_threshold": 0.9}, nil)
 	if err != nil || len(resp.GetErrors()) != 0 || resp.GetNormalizedConfigJson() != "" {
 		t.Fatalf("valid settings: %v %v", resp, err)
 	}
-	resp, err = h.ValidateSettings(`{"mode":"on","watch_days":0,"cache_ttl_seconds":1,"jev_default_set":{"items":[{"category":"a","label":"A","question":"q","threshold":0}]}}`, nil)
+	resp, err = h.ValidateSettings(`{"mode":"on","watch_days":0,"cache_ttl_seconds":1,"jev_default_set":null,"ban_threshold":1,"sim_review_threshold":0.9}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,10 @@ func TestValidateSettings(t *testing.T) {
 	for _, e := range resp.GetErrors() {
 		got[e.GetField()] = e.GetCode()
 	}
-	want := map[string]string{"mode": "enum", "watch_days": "minimum", "cache_ttl_seconds": "unknown", "jev_default_set/items/0/threshold": "minimum"}
+	// Retired keys are refused on save (the console drops them), mode aside;
+	// the review threshold must stay below the block threshold.
+	want := map[string]string{"mode": "enum", "watch_days": "minimum", "cache_ttl_seconds": "unknown", "jev_default_set": "unknown",
+		"ban_threshold": "unknown", "sim_review_threshold": "range"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("errors = %v, want %v", got, want)
 	}
