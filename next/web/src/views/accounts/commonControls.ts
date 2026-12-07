@@ -121,12 +121,16 @@ const OWN_CAPS: Partial<Record<CommonControlName, (v: unknown) => number>> = {
 export function newAccountValues(type: AccountType | null | undefined, core: ControlValues, own = false): ControlValues {
   const limits = Object.fromEntries(Object.entries(type?.default_limits ?? {}).filter(([, v]) => v !== undefined))
   const values: ControlValues = { ...core, ...limits, ...declaredDefaults(type) }
-  if (own) {
-    for (const [name, fit] of Object.entries(OWN_CAPS) as Array<[CommonControlName, (v: unknown) => number]>) {
-      if (accountControl(type, name).configurable) values[name] = fit(values[name])
-    }
+  return own ? fitOwnCaps(type, values) : values
+}
+
+/** A new account's values fitted into an own-level caller's caps (CONTRACTS §15.9), except the ones the type fixes. */
+export function fitOwnCaps(type: AccountType | null | undefined, values: ControlValues): ControlValues {
+  const out = { ...values }
+  for (const [name, fit] of Object.entries(OWN_CAPS) as Array<[CommonControlName, (v: unknown) => number]>) {
+    if (accountControl(type, name).configurable) out[name] = fit(out[name])
   }
-  return values
+  return out
 }
 
 /** A saved account's values: its own, absent ones falling back to `core` (a locked one shows what is stored until saved). */

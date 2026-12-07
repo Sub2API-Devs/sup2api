@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { fileURLToPath, URL } from 'node:url'
 import { watch } from 'vue'
-import type { UIPlugin } from '@/api/types'
+import type { AccountType, UIPlugin } from '@/api/types'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@sub2api/host', async importOriginal => {
@@ -44,6 +44,22 @@ describe('plugin store loading', () => {
     setActivePinia(createPinia())
     mocks.get.mockReset()
     delete (globalThis as { __releaseSlowPlugin?: () => void }).__releaseSlowPlugin
+  })
+
+  it('asks a native entry for a new account\'s defaults, and ignores one without, one that throws or one returning no object', async () => {
+    mocks.get.mockResolvedValue([plugin('defaults', 'defaults-plugin.ts'), plugin(FAST, 'fast-plugin.ts')])
+    const store = usePluginStore()
+    await store.refresh()
+    const at = (plugin_key: string, type: string) => ({ plugin_key, type }) as AccountType
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(store.createDefaultsOf(at('defaults', 'a'))).toEqual({ models: ['m'] })
+    expect(store.createDefaultsOf(at('defaults', 'other'))).toBeUndefined()
+    expect(store.createDefaultsOf(at('defaults', 'list'))).toBeUndefined()
+    expect(store.createDefaultsOf(at('defaults', 'boom'))).toBeUndefined()
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(store.createDefaultsOf(at(FAST, 'a'))).toBeUndefined()
+    expect(store.createDefaultsOf(at('missing', 'a'))).toBeUndefined()
+    error.mockRestore()
   })
 
   it('publishes the list before the native modules finish and tracks each plugin on its own', async () => {
@@ -205,7 +221,7 @@ describe('plugin store outdated native UIs', () => {
     mocks.get.mockResolvedValue([
       { ...plugin(OLD, 'fast-plugin.ts'), host_ui_compat: '^3.20' },
       { ...plugin(FAST, 'fast-plugin.ts'), host_ui_compat: '^4.0' },
-      { ...plugin(NEW, 'fast-plugin.ts'), host_ui_compat: '^4.4' },
+      { ...plugin(NEW, 'fast-plugin.ts'), host_ui_compat: '^4.5' },
       { ...plugin('community', 'fast-plugin.ts'), host_ui_compat: '^3.20', trust: 'community' }
     ])
     const store = usePluginStore()
@@ -213,7 +229,7 @@ describe('plugin store outdated native UIs', () => {
     expect([OLD, FAST, NEW, 'community', 'gone'].map(k => store.uiMismatch(k))).toEqual(['plugin', null, 'core', null, null])
     expect(store.component(OLD, 'FastPage')).toBeUndefined()
     expect(store.component(NEW, 'FastPage')).toBeUndefined()
-    expect(store.errors[OLD]).toBe('hostUICompat ^3.20 does not match host UI 4.3.0')
-    expect(store.errors[NEW]).toBe('hostUICompat ^4.4 does not match host UI 4.3.0')
+    expect(store.errors[OLD]).toBe('hostUICompat ^3.20 does not match host UI 4.4.0')
+    expect(store.errors[NEW]).toBe('hostUICompat ^4.5 does not match host UI 4.4.0')
   })
 })

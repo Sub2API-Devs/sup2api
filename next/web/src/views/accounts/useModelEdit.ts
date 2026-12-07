@@ -37,8 +37,7 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
   const mappingJsonMode = ref(false)
   const mappingError = ref('')
 
-  const defaultsFor = (at: AccountType | null | undefined) => at?.default_models ?? []
-  const defaultModels = computed(() => defaultsFor(accountType()))
+  const defaultModels = computed(() => accountType()?.default_models ?? [])
   const defaultMapping = computed<Mapping>(() => defaultMappingOf(accountType()))
   /** "12 models" (+ "and 3 mappings" only when the preset has a mapping; most have none). */
   const prefillWhat = computed(() => {
@@ -127,11 +126,10 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
     mappingError.value = ''
     prefilled.value = false
   }
-  const sameDefaults = (at: AccountType | null | undefined) =>
-    JSON.stringify(models.value) === JSON.stringify(defaultsFor(at)) && JSON.stringify(mapping.value) === JSON.stringify(defaultMappingOf(at))
-  function applyDefaults(at: AccountType | null | undefined) {
-    models.value = [...defaultsFor(at)]
-    mapping.value = { ...defaultMappingOf(at) }
+  /** Prefills the list and mapping with defaults (a new account's: applyCreateDefaults; an "all models" account's: shouldPrefillOnEdit). */
+  function fill(list: readonly string[], map: Mapping) {
+    models.value = [...list]
+    mapping.value = { ...map }
     prefilled.value = models.value.length > 0 || Object.keys(mapping.value).length > 0
   }
   /** The account's saved list and mapping. */
@@ -172,6 +170,6 @@ export function useModelEdit(accountType: () => AccountType | null | undefined) 
     mapping, prefilled, prefillWhat, defaultModels, defaultMapping, modelOptions,
     mappingText, mappingJsonMode, mappingError,
     fillDefaultModels, syncMappingText, setMappingJsonMode, formatMappingText, fillMappingTemplate, fillDefaultMapping,
-    clearPrefill, sameDefaults, applyDefaults, setSaved, resetEditing, commitPending, payload
+    clearPrefill, fill, setSaved, resetEditing, commitPending, payload
   }
 }

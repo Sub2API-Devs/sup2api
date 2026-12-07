@@ -96,9 +96,8 @@ export function defaultProtocols(c: ProtocolColumns, protocols: readonly string[
 
 // ---------------------------------------------------------------- extra protocols
 
-/** The extra protocols a new account starts with: those the plugin suggests that a conversion serves now. */
-export function suggestedExtras(at: TypeProtocols): string[] {
-  const suggested = at?.suggested_protocols ?? []
+/** Of the extra protocols suggested for a new account (by default the type's suggested_protocols), those a conversion serves now. */
+export function suggestedExtras(at: TypeProtocols, suggested: readonly string[] = at?.suggested_protocols ?? []): string[] {
   return idsOf(protocolColumns(at).cross).filter(id => suggested.includes(id))
 }
 
@@ -127,13 +126,13 @@ export function rulesByModel(saved: readonly ModelProtocolRule[] | null | undefi
 }
 
 /**
- * The rules a new account starts with: those the plugin suggests
- * (suggested_model_protocols), each without the protocols the type cannot
+ * The model rules suggested for a new account (by default the type's
+ * suggested_model_protocols), each without the protocols the type cannot
  * serve now; a rule left without one is dropped.
  */
-export function suggestedRules(at: TypeProtocols): ModelRules {
+export function suggestedRules(at: TypeProtocols, suggested: readonly ModelProtocolRule[] = at?.suggested_model_protocols ?? []): ModelRules {
   const known = idsOf(allColumns(protocolColumns(at)))
-  const served = (at?.suggested_model_protocols ?? []).map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
+  const served = suggested.map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
   return rulesByModel(served.filter(r => r.protocols.length))
 }
 
