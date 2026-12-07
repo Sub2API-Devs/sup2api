@@ -10,6 +10,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"google.golang.org/grpc"
 )
 
 const quotaTestToken = "at-quota-secret"
@@ -217,14 +218,18 @@ func TestClassifyUsageLimitUntilPeriodEnd(t *testing.T) {
 		held(c.name+" stored", classifyErr(22, c.status, nil, c.body), end, "billing period end")
 	}
 
-	// 3. The error response wins over the stored end: a body field, then Retry-After.
+	// 3. A reset in the error body wins over the stored end; a short
+	// Retry-After never cuts the stored period end; without a stored end the
+	// Retry-After applies.
 	bodyReset := now.Add(36 * time.Hour)
 	resp := classifyErr(22, http.StatusTooManyRequests, nil, `{"error":{"code":"out_of_credits","message":"out of credits","reset_at":"`+bodyReset.Format(time.RFC3339)+`"}}`)
 	held("body reset", resp, bodyReset, "error response")
 	if resp.GetClientErrorCode() != "out_of_credits" {
 		t.Fatalf("client error code = %q", resp.GetClientErrorCode())
 	}
-	held("retry-after", classifyErr(22, http.StatusPaymentRequired, map[string]string{"Retry-After": "7200"}, `{"error":"payment required"}`), now.Add(2*time.Hour), "retry-after")
+	held("short retry-after, stored end", classifyErr(22, http.StatusTooManyRequests, map[string]string{"Retry-After": "60"}, `{"error":"Team ran out of credits"}`), end, "billing period end")
+	held("retry-after, no stored end", classifyErr(25, http.StatusPaymentRequired, map[string]string{"Retry-After": "7200"}, `{"error":"payment required"}`), now.Add(2*time.Hour), "retry-after")
+	held("body beats retry-after", classifyErr(25, http.StatusPaymentRequired, map[string]string{"Retry-After": "60"}, `{"period_end":"`+bodyReset.Format(time.RFC3339)+`"}`), bodyReset, "error response")
 	// A reset already past is ignored (the stored end applies).
 	held("past body reset", classifyErr(22, http.StatusPaymentRequired, nil, `{"reset_at":`+strconv.FormatInt(now.Add(-time.Minute).Unix(), 10)+`}`), end, "billing period end")
 
@@ -296,4 +301,71 @@ func TestQuotaReaderThroughSDK(t *testing.T) {
 		t.Fatalf("ParseQuotaResponse = %+v, %v", res, err)
 	}
 	var _ pluginsdk.QuotaReader = (*Plugin)(nil)
+}
+
+// probeHost answers SendAccountRequest (the fake host does not) and passes
+// everything else to the fake host.
+type probeHost struct {
+	pluginsdk.Host
+	send func(*pluginv1.SendAccountRequestRequest) *pluginv1.ExecutionHTTPResponse
+}
+
+func (h probeHost) Client() pluginv1.HostServiceClient {
+	return probeClient{HostServiceClient: h.Host.Client(), send: h.send}
+}
+
+type probeClient struct {
+	pluginv1.HostServiceClient
+	send func(*pluginv1.SendAccountRequestRequest) *pluginv1.ExecutionHTTPResponse
+}
+
+func (c probeClient) SendAccountRequest(_ context.Context, in *pluginv1.SendAccountRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
+	return c.send(in), nil
+}
+
+// The billing tab's probe remembers the period end for ClassifyError, and
+// does not when the credits answer failed.
+func TestBillingProbeStoresPeriodEnd(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(5 * 24 * time.Hour)
+	p, h := startTestPlugin(t, Endpoints{Auth: "https://auth.x.ai", Accounts: "https://accounts.x.ai", CLIBase: DefaultCLIBaseURL})
+	p.fixedNowUnixNano.Store(now.UnixNano())
+	h.Host.Accounts = map[int64]*pluginv1.Account{51: quotaAccount(51, TypeOAuth), 52: quotaAccount(52, TypeOAuth)}
+	weeklyStatus := int32(200)
+	var urls []string
+	p.host = probeHost{Host: p.host, send: func(in *pluginv1.SendAccountRequestRequest) *pluginv1.ExecutionHTTPResponse {
+		urls = append(urls, in.GetUrl())
+		if in.GetHeaders()["x-userid"] != "u-9" || in.GetHeaders()["authorization"] != "Bearer "+quotaTestToken {
+			t.Errorf("probe headers = %v", in.GetHeaders())
+		}
+		if strings.HasSuffix(in.GetUrl(), billingCreditsPath) {
+			return &pluginv1.ExecutionHTTPResponse{Status: weeklyStatus, Body: []byte(`{"config":{"creditUsagePercent":100,"currentPeriod":{"type":"weekly","end":"` + end.Format(time.RFC3339) + `"}}}`)}
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"config":{"monthlyLimit":15000,"used":100}}`)}
+	}}
+	ctx := context.Background()
+
+	resp, err := p.handleBillingProbe(ctx, &pluginv1.HTTPRequest{Body: []byte(`{"account_id":51}`)})
+	if err != nil || resp.GetStatus() != http.StatusOK {
+		t.Fatalf("probe = %+v, %v", resp, err)
+	}
+	if len(urls) != 2 || urls[0] != DefaultCLIBaseURL+billingCreditsPath || urls[1] != DefaultCLIBaseURL+"/billing" {
+		t.Fatalf("probe urls = %v", urls)
+	}
+	if got, ok := p.storedPeriodEnd(ctx, 51, now); !ok || !got.Equal(end) {
+		t.Fatalf("stored period end = %v %v, want %v", got, ok, end)
+	}
+	// A used-up account is then held until that end even with a short Retry-After.
+	cls, _ := p.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{Account: quotaAccount(51, TypeOAuth), Status: http.StatusPaymentRequired, Headers: map[string]string{"retry-after": "30"}, BodyPrefix: []byte(`{}`)})
+	if cls.GetAutomaticState().GetUntilUnix() != end.Unix() {
+		t.Fatalf("hold after probe = %+v", cls)
+	}
+
+	weeklyStatus = 500
+	if resp, err := p.handleBillingProbe(ctx, &pluginv1.HTTPRequest{Body: []byte(`{"account_id":52}`)}); err != nil || resp.GetStatus() != http.StatusOK {
+		t.Fatalf("probe = %+v, %v", resp, err)
+	}
+	if _, ok := p.storedPeriodEnd(ctx, 52, now); ok {
+		t.Fatal("a failed credits answer stores nothing")
+	}
 }

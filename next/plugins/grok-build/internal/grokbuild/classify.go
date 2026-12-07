@@ -105,9 +105,9 @@ func usageLimitUntilRule(now, until time.Time, src string) classify.Rule {
 // automatic_state DISABLE with that release time, which the core applies with
 // or without a published failure policy and undoes by itself then (CONTRACTS
 // §69), and a cooldown to the same time where the account may not be
-// disabled. The end comes from the error response (usageLimitUntil), else
-// from the last credits query, else it is unknown and the hold is
-// billingCooldown. A force refresh showing the credits back under 100 %
+// disabled. The end comes from the error body (usageLimitUntil), else from
+// the last credits query, else from Retry-After, else it is unknown and the
+// hold is billingCooldown. A force refresh showing the credits back under 100 %
 // lifts it (quota.go). Every such reason starts with usageLimitReason.
 func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	now := p.currentTime()
@@ -141,8 +141,9 @@ var resetFields = []string{
 }
 
 // usageLimitUntil is when a used-up account may be used again, and where
-// that came from: a reset in the error body or its Retry-After, else the
-// period end the last credits query saw (storedPeriodEnd). A time not ahead
+// that came from: a reset in the error body, else the period end the last
+// credits query saw (storedPeriodEnd), else the Retry-After (often short, so
+// it never cuts a known period end). A time not ahead
 // of now is ignored, one beyond maxUsageLimitHold is cut to it. Zero: unknown.
 func (p *Plugin) usageLimitUntil(ctx context.Context, in *pluginv1.ClassifyErrorRequest, now time.Time) (time.Time, string) {
 	until, src := time.Time{}, ""
@@ -155,17 +156,18 @@ func (p *Plugin) usageLimitUntil(ctx context.Context, in *pluginv1.ClassifyError
 		}
 	}
 	if until.IsZero() {
+		if t, ok := p.storedPeriodEnd(ctx, in.GetAccount().GetId(), now); ok {
+			until, src = t, "billing period end"
+		}
+	}
+	// Retry-After is often short: only when the period end is unknown.
+	if until.IsZero() {
 		headers := make(map[string]string, len(in.GetHeaders()))
 		for k, v := range in.GetHeaders() {
 			headers[strings.ToLower(k)] = strings.TrimSpace(v)
 		}
 		if t, _, ok := classify.RetryAfter(&classify.Input{Now: now, Headers: headers}); ok && t.After(now) {
 			until, src = t, "retry-after"
-		}
-	}
-	if until.IsZero() {
-		if t, ok := p.storedPeriodEnd(ctx, in.GetAccount().GetId(), now); ok {
-			until, src = t, "billing period end"
 		}
 	}
 	if until.IsZero() {
