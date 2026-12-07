@@ -53,6 +53,9 @@ type fakePlatform struct {
 	quotaCalls int
 	// quotaState is set on every QuotaResult, a failed one too.
 	quotaState *pluginv1.AccountAutomaticState
+	// quotaHook, when set, runs in ParseQuotaResponse (while the query
+	// holds its lease).
+	quotaHook func()
 	// refreshURL is where BuildRefreshRequest points (empty: Unimplemented);
 	// reasons are the reasons of the refreshes built.
 	refreshURL string
@@ -120,8 +123,11 @@ func (p *fakePlatform) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQu
 func (p *fakePlatform) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {
 	p.count("ParseQuotaResponse")
 	p.mu.Lock()
-	st := p.quotaState
+	st, hook := p.quotaState, p.quotaHook
 	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	switch {
 	case in.GetStatus() == http.StatusUnauthorized:
 		return &pluginv1.QuotaResult{ErrorType: pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, ErrorMessage: "token revoked", AutomaticState: st}, nil

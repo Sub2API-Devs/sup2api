@@ -664,4 +664,32 @@ func TestQuotaResultAutomaticState(t *testing.T) {
 	if err != nil || snap == nil || snap.Windows["5h"].Utilization != 3 || accStatus() != "active" {
 		t.Fatalf("after the clear: %+v %v %s", snap, err, accStatus())
 	}
+
+	// The cooldown there before the query goes; one a request set while
+	// the query ran stays, even with the same reason prefix.
+	if err := e.mr.Set(cooldownKey(id), reason+" (before)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil || e.mr.Exists(cooldownKey(id)) {
+		t.Fatalf("the cooldown before the query stays: %v", err)
+	}
+	e.plat.mu.Lock()
+	e.plat.quotaHook = func() { _ = e.mr.Set(cooldownKey(id), reason+" (during)") }
+	e.plat.mu.Unlock()
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := e.mr.Get(cooldownKey(id)); v != reason+" (during)" {
+		t.Fatalf("the cooldown set during the query = %q", v)
+	}
+	// Replaced during the query: the new value stays too.
+	e.plat.mu.Lock()
+	e.plat.quotaHook = func() { _ = e.mr.Set(cooldownKey(id), reason+" (replaced)") }
+	e.plat.mu.Unlock()
+	if _, err := e.svc.RefreshPluginAccountQuota(ctx, "anthropic", id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := e.mr.Get(cooldownKey(id)); v != reason+" (replaced)" {
+		t.Fatalf("the cooldown replaced during the query = %q", v)
+	}
 }
