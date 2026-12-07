@@ -531,6 +531,8 @@ export interface AccountType {
   declared_protocols?: DeclaredProtocol[]
   /** Protocols the plugin suggests opening on a new account; only the console's form applies them. */
   suggested_protocols?: string[]
+  /** Model protocol rules (model_protocols) the plugin suggests for a new account; only the console's form applies them. */
+  suggested_model_protocols?: ModelProtocolRule[]
   /** What an account of the type may open through a conversion (its extra_protocols): same family, other families, plugin protocols. */
   selectable_protocols?: SelectableProtocol[]
 }

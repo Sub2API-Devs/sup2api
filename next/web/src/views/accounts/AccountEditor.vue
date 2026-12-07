@@ -7,15 +7,16 @@
 // then the plugin sections declared for the type (account.editor.section).
 // Every section keeps its edits until Save sends them in one request
 // (useAccountSave); a section with a problem is marked and opened. A new
-// account starts from the plugin's default models and mapping (§41); so does
-// an existing account saved without either (see shouldPrefillOnEdit). Every
+// account starts from its type's declared defaults (newAccount.ts); an
+// existing account saved without models or mapping gets the plugin's
+// default ones (§41, see shouldPrefillOnEdit). Every
 // core field follows the account type's common controls (hidden, fixed, a
 // default, a required proxy: commonControls.ts).
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SButton, SCard, SField, SHint, SIcon, SInput, SLink, STabbedForm, toast, useTabbedForm } from '@sub2api/ui'
-import type { Account, AccountType, ConversionLossPolicy, EnvironmentValues } from '@/api/types'
+import type { Account, AccountType } from '@/api/types'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import { slotKey } from '@/components/plugin/slots'
 import GroupPicker from '@/components/GroupPicker.vue'
@@ -23,8 +24,6 @@ import { ACCOUNT_ACTIONS, useScope } from '@/composables/useScope'
 import { useAccountCaps } from '@/composables/useAccountCaps'
 import { useAbortScope } from '@/composables/useAbortScope'
 import { fieldErrors, notifyError } from '@/utils/errors'
-import type { Override as ParamOverride } from './paramOverride/model'
-import type { HeaderOverride } from './headerOverride/model'
 import AccountCredentialsCard from './AccountCredentialsCard.vue'
 import AccountForwardingPane from './AccountForwardingPane.vue'
 import AccountModelsCard from './AccountModelsCard.vue'
@@ -33,12 +32,11 @@ import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
 import FetchedModelsModal from './FetchedModelsModal.vue'
-import { sameCreationGroup } from './accountTypeChoices'
-import { accountControl, newAccountValues, sameControlValue, savedAccountValues, useCommonControls, type CommonControlName, type ControlValues } from './commonControls'
+import { savedAccountValues, useCommonControls, type CommonControlName, type ControlValues } from './commonControls'
+import { newAccount } from './newAccount'
 import { useUsageLimitEdit } from './useUsageLimitEdit'
 import { toCards, type ModelLimitCard } from './modelLimits'
-import { SPM_WINDOW_DEFAULT } from './spmWindow'
-import { newAccountConcurrency } from './accountLimits'
+import { platformDefaults } from './platformDefaults'
 import { shouldPrefillOnEdit } from './modelDefaults'
 import { useModelEdit } from './useModelEdit'
 import { useAccountSave } from './useAccountSave'
@@ -46,7 +44,6 @@ import { useAutoDisablePolicy } from './useAutoDisablePolicy'
 import { useEditorSections } from './useEditorSections'
 import { useProxyChoice } from './useProxyChoice'
 import { pluginSection, splitFieldErrors } from './editorErrors'
-import { sameProtocolColumns } from './protocols/protocolBinding'
 import { useProtocolEdit } from './protocols/useProtocolEdit'
 
 const props = defineProps<{ accountType: AccountType | null; accountTypeOptions?: AccountType[]; account?: Account | null }>()
@@ -62,27 +59,10 @@ const caps = useAccountCaps(editing)
 const canEditAccount = computed(() => editing.value && scope.can(props.account, ACCOUNT_ACTIONS.update))
 const canTestAccount = computed(() => editing.value && scope.can(props.account, ACCOUNT_ACTIONS.test))
 
-const basic = reactive({
-  name: '',
-  group_ids: [] as number[],
-  proxy_id: null as number | null,
-  priority: 10,
-  weight: 1,
-  max_concurrency: 0,
-  schedulable: true,
-  auto_disable: true,
-  rpm_limit: 0,
-  tpm_limit: 0,
-  spm_limit: 0,
-  spm_window_seconds: SPM_WINDOW_DEFAULT as number | null,
-  environment: {} as EnvironmentValues,
-  header_passthrough: [] as string[],
-  header_override: null as HeaderOverride | null,
-  param_override: null as ParamOverride | null,
-  conversion_loss_policy: null as ConversionLossPolicy | null
-})
+const { model_limits: platformModelLimits, ...platformBasics } = platformDefaults()
+const basic = reactive({ name: '', group_ids: [] as number[], proxy_id: null as number | null, ...platformBasics })
 /** 指定模型限速 (CONTRACTS §68), edited as cards and saved as one entry per list. */
-const modelLimitCards = ref<ModelLimitCard[]>([])
+const modelLimitCards = ref<ModelLimitCard[]>(toCards(platformModelLimits))
 const credentials = ref<Record<string, unknown>>({})
 const errors = ref<Record<string, string>>({})
 const credErrors = ref<Record<string, string>>({})
@@ -195,20 +175,18 @@ function fillForm(a: Account | null | undefined, at: AccountType | null) {
   basic.proxy_id = a?.proxy_id ?? null
   proxy.reset()
   basic.conversion_loss_policy = a?.conversion_loss_policy ?? null
-  if (a) editorModels.setSaved(a.models, a.model_mapping)
-  if (!a || shouldPrefillOnEdit(a, at)) editorModels.applyDefaults(at)
+  const initial = a ? { ...a, controls: savedAccountValues(a, coreValues()) } : newAccount(at, coreValues(), ownCaller())
+  editorModels.setSaved(initial.models, initial.model_mapping, !a)
+  if (a && shouldPrefillOnEdit(a, at)) editorModels.applyDefaults(at)
   // After the models: the matrix view needs the model list.
-  protocolEdit.setSaved(a)
-  applyValues(a ? savedAccountValues(a, coreValues()) : newAccountValues(at, coreValues(), ownCaller()))
+  protocolEdit.setSaved(initial)
+  applyValues(initial.controls)
 }
 
 /** Whether the caller creates accounts at a restricted scope (capped scheduling, CONTRACTS §15.9). */
 const ownCaller = () => scope.level(ACCOUNT_ACTIONS.create) === 'own'
-/** The core's values of the controls (before the plugin's defaults). */
-const coreValues = (): ControlValues => ({
-  priority: 10, weight: 1, max_concurrency: newAccountConcurrency(scope.level(ACCOUNT_ACTIONS.create)), schedulable: true, auto_disable: true,
-  rpm_limit: 0, tpm_limit: 0, spm_limit: 0, spm_window_seconds: SPM_WINDOW_DEFAULT, environment: {}, header_passthrough: [], header_override: null, param_override: null, model_limits: []
-})
+/** The platform's values of the fields (before the plugin's defaults). */
+const coreValues = (): ControlValues => platformDefaults(scope.level(ACCOUNT_ACTIONS.create))
 /** Controls kept outside `basic`. */
 const setControl: Partial<Record<CommonControlName, (v: any) => void>> = {
   model_limits: v => (modelLimitCards.value = toCards(v)),
@@ -225,28 +203,16 @@ function applyValues(values: ControlValues) {
   }
 }
 
-/** Switching the auth method of a new account: untouched defaults and fixed controls follow the type. */
-function switchAuth(at: AccountType | null, previous: AccountType | null | undefined) {
-  if (editorModels.sameDefaults(previous)) editorModels.applyDefaults(at)
-  // What was ticked only carries over to a type offering the same protocols.
-  if (!sameProtocolColumns(at, previous)) protocolEdit.setSaved(null)
-  else protocolEdit.followSuggestion(previous)
-  const before = newAccountValues(previous, coreValues(), ownCaller())
-  const untouched = (name: string) => name in basic && sameControlValue(basic[name as keyof typeof basic], before[name as CommonControlName])
-  const follows = ([name]: [string, unknown]) => !accountControl(at, name as CommonControlName).configurable || untouched(name)
-  applyValues(Object.fromEntries(Object.entries(newAccountValues(at, coreValues(), ownCaller())).filter(follows)))
-}
-
 watch(
   () => [props.account, props.accountType] as const,
-  ([a, at], previous) => {
+  ([a, at]) => {
     tab.value = 'connection'
     errors.value = {}
     credErrors.value = {}
     tabbed.clearErrors()
     editorModels.resetEditing()
-    if (!a && !previous?.[0] && sameCreationGroup(at, previous?.[1])) switchAuth(at, previous?.[1])
-    else fillForm(a, at)
+    // Another type for a new account starts the form over from its defaults.
+    fillForm(a, at)
     credentials.value = { ...(a?.credentials || {}) }
   },
   { immediate: true }

@@ -306,12 +306,12 @@ export function suggestedProtocols(supports: string[], subset?: string[]): strin
  * selectable_protocols: the protocols the type does not declare that have an
  * inbound converter in force, converted to the first declared protocol with
  * an outbound one. Same family first, then the other built-in families, then
- * plugin protocols.
+ * plugin protocols. `suggested` marks what the plugin suggests (default:
+ * suggestedProtocols).
  */
-export function selectableProtocols(supports: string[], subset?: string[]): SelectableProtocol[] {
+export function selectableProtocols(supports: string[], subset?: string[], suggested = suggestedProtocols(supports, subset)): SelectableProtocol[] {
   const declared = new Set(declaredProtocols(supports, subset).map((d) => d.protocol))
   const targetOf = (client: string) => catalog().find((e) => declared.has(e.protocol) && active(e, 'outbound') && pairs(client, e.protocol))
-  const suggested = suggestedProtocols(supports, subset)
   const rank = (e: CatalogEntry) => (supports.includes(e.platform.id) ? 0 : e.platform.builtin ? 1 : 2)
   return catalog()
     .filter((e) => !declared.has(e.protocol) && active(e, 'inbound') && targetOf(e.protocol))

@@ -2,6 +2,7 @@ package check
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -113,6 +114,31 @@ func TestAnswerAndConverterRules(t *testing.T) {
 			warns: []string{at0 + ".suggestedProtocols[0] suggested_unserved"}},
 		{name: "suggested protocol of a plugin not installed, offline", tooling: true,
 			change: func(m *M, at *AT, ap *AP) { at.SuggestedProtocols = []string{"later.chat"} }},
+		{name: "suggested model protocols", change: func(m *M, at *AT, ap *AP) {
+			// The options of a protocol only a model rule lists.
+			at.SuggestedProtocols = []string{"openai.chat"}
+			at.SuggestedModelProtocols = []manifest.ModelProtocolRule{
+				{Models: []string{"gpt-image-2"}, Protocols: []string{"openai.images"}},
+				{Models: []string{"gpt-6", "gpt-6-mini"}, Protocols: []string{"openai.responses", "anthropic.messages", "openai.responses_ws"}},
+			}
+			at.ConversionOptions = map[string]map[string]string{"openai.images": {"model": "gpt-6-luna"}}
+		}},
+		{name: "suggested model protocol problems", change: func(m *M, at *AT, ap *AP) {
+			at.SuggestedModelProtocols = []manifest.ModelProtocolRule{
+				{Models: []string{"*", "gpt-6*", "gpt-6"}, Protocols: []string{"openai.chat", "openai.chat", "anthropic.count_tokens", "Not A Protocol"}},
+				{Models: []string{"gpt-6"}, Protocols: []string{}},
+				{Protocols: []string{"acme.chat"}},
+			}
+		}, errs: []string{at0 + ".suggestedModelProtocols[0].models[0] suggested_model_protocols", at0 + ".suggestedModelProtocols[0].models[1] suggested_model_protocols",
+			at0 + ".suggestedModelProtocols[0].protocols[1] suggested_model_protocols", at0 + ".suggestedModelProtocols[0].protocols[2] suggested_model_protocols",
+			at0 + ".suggestedModelProtocols[0].protocols[3] suggested_model_protocols", at0 + ".suggestedModelProtocols[1].models[0] suggested_model_protocols",
+			at0 + ".suggestedModelProtocols[1].protocols suggested_model_protocols", at0 + ".suggestedModelProtocols[2].models suggested_model_protocols"},
+			warns: []string{at0 + ".suggestedModelProtocols[2].protocols[0] suggested_unserved"}},
+		{name: "too many suggested model protocols", change: func(m *M, at *AT, ap *AP) {
+			for i := range manifest.MaxSuggestedModelProtocols + 1 {
+				at.SuggestedModelProtocols = append(at.SuggestedModelProtocols, manifest.ModelProtocolRule{Models: []string{"m-" + strconv.Itoa(i)}, Protocols: []string{"openai.chat"}})
+			}
+		}, errs: []string{at0 + ".suggestedModelProtocols suggested_model_protocols"}},
 		{name: "conversion options problems", change: func(m *M, at *AT, ap *AP) {
 			at.SuggestedProtocols = []string{"openai.images"}
 			at.ConversionOptions = map[string]map[string]string{"openai.images": {"model": "gpt-6*", "size": "1024"}, "openai.chat": {"model": "gpt-6"}}
