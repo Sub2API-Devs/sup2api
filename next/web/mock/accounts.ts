@@ -68,6 +68,10 @@ interface MockAccountType {
   default_limits?: Record<string, unknown>
   /** Declared common controls (mock/controls.ts); others come from the plugin manifest. */
   common_controls?: Record<string, any>
+  /** What the plugin suggests opening on a new account (absent: the converting protocols of its platforms, mock/protocols.ts). */
+  suggested_protocols?: string[]
+  /** The model protocol rules the plugin suggests for a new account (absent: none). */
+  suggested_model_protocols?: { models: string[]; protocols: string[] }[]
 }
 
 
@@ -162,7 +166,7 @@ const accountTypeDecls: MockAccountType[] = [
 ]
 
 function accountTypeOut(d: MockAccountType) {
-  const { supports, subset, ...rest } = d
+  const { supports, subset, suggested_protocols: suggested, suggested_model_protocols: suggestedRules, ...rest } = d
   const defaults = pluginDefaults(d.plugin_key, d.type)
   const platforms = supports.map((id) => {
     const p = platformById(id)
@@ -177,8 +181,9 @@ function accountTypeOut(d: MockAccountType) {
     platforms,
     endpoints: typeEndpoints(live, subset),
     declared_protocols: declaredProtocols(live, subset),
-    suggested_protocols: suggestedProtocols(live, subset),
-    selectable_protocols: selectableProtocols(live, subset)
+    suggested_protocols: suggested ?? suggestedProtocols(live, subset),
+    suggested_model_protocols: suggestedRules ?? [],
+    selectable_protocols: selectableProtocols(live, subset, suggested)
   }
 }
 

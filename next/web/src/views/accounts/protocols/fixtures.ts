@@ -65,6 +65,9 @@ export const codexImages = type(['openai'], [
   ep('openai.images', false, 'good', ['openai.images', 'openai.responses'])
 ], { suggested_protocols: ['openai.chat'] })
 
+/** codexImages with the model rule its plugin suggests: gpt-image-2 on OpenAI Images only, as codex does. */
+export const codexRules = { ...codexImages, suggested_model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }] } as AccountType
+
 /** A Claude type. */
 export const claude = type(['anthropic'], [
   ep('anthropic.messages', true),

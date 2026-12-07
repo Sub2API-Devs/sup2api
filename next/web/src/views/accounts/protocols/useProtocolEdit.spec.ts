@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { mountPinned } from '@sub2api/ui/testing'
 import type { AccountType } from '@/api/types'
-import { codex, openai } from './fixtures'
+import { codex, codexRules, openai } from './fixtures'
 import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 
 /** The editor state inside a component for an account with `models`, on a wide screen unless `compact`. */
@@ -33,20 +33,20 @@ describe('protocol editor state', () => {
     expect(editor.binding().extra_protocols).toEqual(['openai.chat'])
     expect(editor.defaults.value).toEqual(['openai.responses', 'openai.chat'])
     expect(editor.conversionUsed.value).toBe(true)
-    expect(editor.extraDiffers.value).toBe(false)
+    expect(editor.differsFromSuggested.value).toBe(false)
     // A saved account keeps what it has, an account from before the field nothing.
     editor.setSaved({ extra_protocols: ['anthropic.messages', 'acme.chat'] })
     expect(editor.extra.value).toEqual(['anthropic.messages', 'acme.chat'])
     expect(editor.prefilled.value).toBe(0)
     expect(editor.staleExtra.value).toEqual(['acme.chat'])
-    expect(editor.extraDiffers.value).toBe(true)
+    expect(editor.differsFromSuggested.value).toBe(true)
     editor.setSaved({})
     expect(editor.binding().extra_protocols).toEqual([])
     expect(editor.conversionUsed.value).toBe(false)
     // A type whose plugin suggests nothing has no suggestion to go back to.
     const plain = editorOf().editor
     plain.setSaved({ extra_protocols: ['anthropic.messages'] })
-    expect(plain.extraDiffers.value).toBe(false)
+    expect(plain.differsFromSuggested.value).toBe(false)
   })
 
   it('follows the suggestion of a new type offering the same protocols, unless the ticks were changed', () => {
@@ -68,14 +68,70 @@ describe('protocol editor state', () => {
     expect([editor.extra.value, editor.prefilled.value]).toEqual([changed, 0])
   })
 
+  it('gives a new account the model rules its plugin suggests, and never a saved one', () => {
+    const { editor } = editorOf(['gpt-5.5', 'gpt-image-2'], false, codexRules)
+    editor.setSaved(null)
+    expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.images'] })
+    expect(editor.prefilled.value).toBe(2)
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }] })
+    expect(editor.differsFromSuggested.value).toBe(false)
+    // A changed rule differs from the suggestion and goes back to it.
+    editor.rules.value = { 'gpt-image-2': ['openai.images', 'openai.responses'] }
+    expect(editor.differsFromSuggested.value).toBe(true)
+    editor.resetToSuggested()
+    expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.images'] })
+    expect(editor.differsFromSuggested.value).toBe(false)
+    // Unticked by the user: saved as none, not left out.
+    editor.rules.value = {}
+    editor.extra.value = []
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
+    // A saved account keeps its rules, an account without any none.
+    editor.setSaved({ extra_protocols: ['openai.chat'] })
+    expect([editor.rules.value, editor.prefilled.value, editor.differsFromSuggested.value]).toEqual([{}, 0, true])
+  })
+
+  it('drops from a suggested rule the protocols the type cannot serve, and a rule left with none', () => {
+    const at = { ...codex, suggested_model_protocols: [
+      { models: ['gpt-image-2'], protocols: ['openai.images', 'openai.responses', 'anthropic.count_tokens'] },
+      { models: ['dall-e'], protocols: ['openai.images'] },
+      { models: ['claude'], protocols: ['anthropic.messages'] }
+    ] } as AccountType
+    const { editor } = editorOf([], false, at)
+    editor.setSaved(null)
+    expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.responses'], claude: ['anthropic.messages'] })
+    expect(editor.prefilled.value).toBe(3)
+  })
+
+  it('makes the rules follow the suggestion of a new type unless they were changed, apart from the extra protocols', () => {
+    // The same columns as codexRules, with no rule suggested.
+    const plain: AccountType = { ...codexRules, suggested_model_protocols: [] }
+    const { editor, type } = editorOf([], false, plain)
+    editor.setSaved(null)
+    expect([editor.rules.value, editor.prefilled.value]).toEqual([{}, 1])
+    type.value = codexRules
+    editor.followSuggestion(plain)
+    expect([editor.extra.value, editor.rules.value, editor.prefilled.value]).toEqual([['openai.chat'], { 'gpt-image-2': ['openai.images'] }, 2])
+    type.value = plain
+    editor.followSuggestion(codexRules)
+    expect([editor.rules.value, editor.prefilled.value]).toEqual([{}, 1])
+    // Rules the user set stay; the untouched extra protocols still follow.
+    type.value = codexRules
+    editor.followSuggestion(plain)
+    editor.rules.value = { 'gpt-image-2': ['openai.responses'] }
+    editor.extra.value = []
+    type.value = plain
+    editor.followSuggestion(codexRules)
+    expect([editor.extra.value, editor.rules.value, editor.prefilled.value]).toEqual([[], { 'gpt-image-2': ['openai.responses'] }, 0])
+  })
+
   it('removes and restores the extra protocols', () => {
     const { editor } = editorOf([], false, codex)
     editor.setSaved({ extra_protocols: ['acme.chat'] })
     editor.removeExtra('acme.chat')
     expect(editor.extra.value).toEqual([])
-    editor.resetExtraToSuggested()
+    editor.resetToSuggested()
     expect(editor.extra.value).toEqual(['openai.chat'])
-    expect(editor.extraDiffers.value).toBe(false)
+    expect(editor.differsFromSuggested.value).toBe(false)
     // With an extra protocol the account serves something, whatever it closes.
     editor.setMode('custom')
     editor.toggleOwn(column(editor, 'openai.responses'))
