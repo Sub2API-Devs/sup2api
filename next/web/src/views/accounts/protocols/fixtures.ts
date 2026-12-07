@@ -7,6 +7,7 @@ import { defineComponent, type VNode } from 'vue'
 import { mountPinned } from '@sub2api/ui/testing'
 import type { Account, AccountType, AccountTypeEndpoint, ConversionGrade, ConverterProvider, SelectableProtocol } from '@/api/types'
 import { i18n } from '@/i18n'
+import { suggestedBinding } from './protocolBinding'
 import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 
 export const ep = (protocol: string, native: boolean, grade: ConversionGrade = 'native', via?: string[]): AccountTypeEndpoint => ({
@@ -84,8 +85,9 @@ export type Saved = Pick<Account, 'protocols' | 'model_protocols' | 'extra_proto
 
 /**
  * Mounts what `render` draws around an editor state (useProtocolEdit) of an
- * account with `models`, loaded with `saved`, on a wide screen; returns the
- * wrapper and the state.
+ * account with `models`, loaded with `saved` (null: a new account, starting
+ * from the type's suggestion as the editor does), on a wide screen; returns
+ * the wrapper and the state.
  */
 export function mountEditor(
   render: (editor: ProtocolEditor) => VNode,
@@ -95,7 +97,7 @@ export function mountEditor(
   const Host = defineComponent({
     setup() {
       editor = useProtocolEdit(() => accountType, () => models)
-      editor.setSaved(saved)
+      editor.setSaved(saved ?? { protocols: null, ...suggestedBinding(accountType) })
       return () => render(editor)
     }
   })

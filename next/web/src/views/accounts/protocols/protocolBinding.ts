@@ -131,11 +131,14 @@ export function rulesByModel(saved: readonly ModelProtocolRule[] | null | undefi
  * (suggested_model_protocols), each without the protocols the type cannot
  * serve now; a rule left without one is dropped.
  */
-export function suggestedRules(at: TypeProtocols): ModelRules {
+export function suggestedRules(at: TypeProtocols): ModelProtocolRule[] {
   const known = idsOf(allColumns(protocolColumns(at)))
   const served = (at?.suggested_model_protocols ?? []).map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
-  return rulesByModel(served.filter(r => r.protocols.length))
+  return served.filter(r => r.protocols.length)
 }
+
+/** The extra protocols and model rules a new account starts with (and "restore the plugin's suggestion" puts back). */
+export const suggestedBinding = (at: TypeProtocols) => ({ extra_protocols: suggestedExtras(at), model_protocols: suggestedRules(at) })
 
 /** Protocol ids in the order of `order`, unknown ones last by name. */
 function sorted(ids: readonly string[], order: readonly string[]): string[] {
