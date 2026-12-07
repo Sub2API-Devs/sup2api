@@ -17,7 +17,7 @@ func TestWriteEventsIDs(t *testing.T) {
 	evs := make([]eventRec, pgdb.MaxBatchRows+3)
 	at := time.Now().UTC()
 	for i := range evs {
-		evs[i] = eventRec{At: at, RequestID: fmt.Sprintf("ids-%04d", i), UserID: int64(i + 1), Mode: ModeObserve}
+		evs[i] = eventRec{At: at, RequestID: fmt.Sprintf("ids-%04d", i), UserID: int64(i + 1), Timing: TimingPost}
 	}
 	ids, err := p.writeEvents(ctx, evs)
 	if err != nil {

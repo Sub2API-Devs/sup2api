@@ -2,20 +2,24 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SField, SHint, SInput, SFormModal, SSegmented, SSelect, SSwitch, STextarea } from '@sub2api/ui'
 import AuditorDefaultsDrawer from './AuditorDefaultsDrawer.vue'
+import ChannelEditModal from './ChannelEditModal.vue'
 import JevQuestionsEditor from './JevQuestionsEditor.vue'
 import { useCatalog } from './catalog'
 import { applyErrorsOrToast, clearErrors, type FieldErrors } from './forms'
 import { auditorConfig, auditorFormOf, fillDefaults, restoreDefaults, usesDefault } from './auditorForm'
-import { AUDITOR_TYPES, hasQuestions as typeHasQuestions } from './flowOps'
+import { DEFAULT_CHANNEL_TIMEOUT_MS, NEW_AUDITOR_TYPES, hasQuestions as typeHasQuestions } from './flowOps'
 import { THRESHOLD_PRESETS, presetThresholds, thresholdOverrides, thresholdPresetOf } from './thresholdPresets'
-import { categoryLabel, enumLabel, enumOptions } from './format'
-import { fetchAuditor, saveAuditor, useModHost } from './host'
-import type { Auditor, AuditorDraft, AuditorTryTarget, AuditorType, Defaults } from './types'
+import { callCostText, categoryLabel, enumLabel, enumOptions } from './format'
+import { channelBody, fetchAuditor, saveAuditor, saveChannel, testChannel, toastError, useModHost } from './host'
+import type { Auditor, AuditorDraft, AuditorTryTarget, AuditorType, ChannelType, Defaults, Protocol } from './types'
 
 // Creates or edits an auditor (auditor null = new): OpenAI moderation
 // thresholds with presets, Jev questions, an LLM verdict prompt, or an LLM
 // question table (the Jev question editor without thresholds); bound to one
-// channel of its type. Jev and both LLM types have an image switch (the LLM
+// channel of its type: the connection (原“渠道”, 0.16.0) is picked among the
+// existing ones of the type (and edited or tested from here), or created
+// inline and saved with the auditor. A new auditor cannot be an LLM question
+// table (llm_questions, retired; an existing one stays editable). Jev and both LLM types have an image switch (the LLM
 // model may not support images; off = text only). What the auditor leaves
 // to the plugin's defaults (question table, LLM prompt and categories) is
 // shown as its content, can be viewed side by side with the edits
@@ -29,8 +33,8 @@ const host = useModHost()
 const t = host.t
 const catalog = useCatalog()
 
-const CHANNEL_TYPE: Record<AuditorType, string> = { openai_moderation: 'openai_moderation', typesafe: 'typesafe', llm_verdict: 'llm', llm_questions: 'llm' }
-const typeOptions = computed(() => enumOptions('auditorType', AUDITOR_TYPES))
+const CHANNEL_TYPE: Record<AuditorType, ChannelType> = { openai_moderation: 'openai_moderation', typesafe: 'typesafe', llm_verdict: 'llm', llm_questions: 'llm' }
+const typeOptions = computed(() => enumOptions('auditorType', props.auditor?.type === 'llm_questions' ? [...NEW_AUDITOR_TYPES, 'llm_questions'] : NEW_AUDITOR_TYPES))
 const toolChoiceOptions = ['required', 'function', 'auto'].map((v) => ({ value: v, label: v }))
 
 const form = reactive(auditorFormOf(null))
@@ -47,6 +51,61 @@ const channelOptions = computed(() =>
 )
 const firstChannel = () => Number(channelOptions.value[0]?.value || 0)
 
+// ---- the connection: an existing channel, or a new one saved with the auditor
+const PROTOCOLS: Protocol[] = ['openai_chat', 'openai_responses', 'anthropic']
+const DEFAULT_MODEL: Record<ChannelType, string> = { openai_moderation: 'omni-moderation-latest', typesafe: 'jev-latest', llm: '' }
+const protocolOptions = computed(() => enumOptions('protocol', PROTOCOLS))
+const connMode = ref<'existing' | 'new'>('existing')
+const connOptions = computed(() => [
+  { value: 'existing', label: t('auditors.conn.existing') },
+  { value: 'new', label: t('auditors.conn.new') }
+])
+const conn = reactive({ name: '', base_url: '', api_key: '', model: '', protocol: 'openai_chat' as Protocol, timeout_ms: null as number | null, proxy: '' })
+const channelType = computed(() => CHANNEL_TYPE[form.type])
+const resetConn = () => Object.assign(conn, { name: '', base_url: '', api_key: '', model: '', protocol: 'openai_chat', timeout_ms: null, proxy: '' })
+const selectedChannel = computed(() => catalog.channel(Number(form.channel_id)) ?? null)
+const channelEditOpen = ref(false)
+const testingConn = ref(false)
+
+/** Creates the inline connection; its id becomes the auditor's channel (a failed auditor save then keeps it picked). */
+async function createChannel(): Promise<number> {
+  const body = channelBody({
+    type: channelType.value,
+    protocol: conn.protocol,
+    name: conn.name.trim() || form.name.trim(),
+    base_url: conn.base_url.trim(),
+    model: conn.model.trim(),
+    timeout_ms: Number(conn.timeout_ms) || 0,
+    enabled: true
+  })
+  if (conn.api_key.trim()) body.api_key = conn.api_key.trim()
+  if (conn.proxy.trim()) body.proxy = conn.proxy.trim()
+  const c = await saveChannel(null, body)
+  await catalog.refresh(['channels'])
+  form.channel_id = c.id
+  connMode.value = 'existing'
+  resetConn()
+  return c.id
+}
+
+async function testConn() {
+  const c = selectedChannel.value
+  if (!c) return
+  testingConn.value = true
+  try {
+    const r = await testChannel(c.id)
+    const url = r.url ? ` · ${r.url}` : ''
+    if (r.ok) {
+      const msg = t('channels.testOk', { ms: r.latency_ms, model: r.model || c.model })
+      host.toast((r.cost !== undefined ? t('channels.testCost', { msg, cost: callCostText(r.cost).text }) : msg) + url, 'success')
+    } else host.toast(t('channels.testFailed', { err: [enumLabel('err', r.error), r.status, r.message].filter(Boolean).join(' ') }) + url, 'error')
+  } catch (e) {
+    toastError(e)
+  } finally {
+    testingConn.value = false
+  }
+}
+
 /** The defaults were restored since the form was filled: saving is what applies them. */
 const restored = ref(false)
 const defaultsOpen = ref(false)
@@ -55,6 +114,8 @@ function fill(a: Auditor | null) {
   Object.assign(form, auditorFormOf(a, props.defaults))
   form.channel_id ||= firstChannel()
   restored.value = false
+  resetConn()
+  connMode.value = form.channel_id ? 'existing' : 'new'
 }
 const snapshot = () => JSON.stringify(form)
 /** The form as filled from a stored auditor: unchanged since, the fresh copy may replace it. */
@@ -128,8 +189,13 @@ const title = computed(() => {
 async function save() {
   if (props.readonly) return
   clearErrors(errs)
+  if (connMode.value === 'new' && !conn.base_url.trim()) {
+    errs.base_url = t('auditors.conn.urlRequired')
+    return
+  }
   saving.value = true
   try {
+    if (connMode.value === 'new') await createChannel()
     await saveAuditor(props.auditor?.id ?? null, draft())
     host.toast(t('saved'), 'success')
     open.value = false
@@ -150,13 +216,47 @@ async function save() {
           <SField :label="t('auditors.col.name')" required :error="errs.name">
             <SInput v-model="form.name" :maxlength="64" />
           </SField>
-          <SField :label="t('auditors.col.type')" :error="errs.type">
-            <SSelect v-model="form.type" :options="typeOptions" :disabled="!!auditor" @update:model-value="form.channel_id = firstChannel()" />
-          </SField>
-          <SField :label="t('auditors.col.channel')" required :error="errs.channel_id" :hint="channelOptions.length ? '' : t('auditors.noChannelOfType')">
-            <SSelect v-model="form.channel_id" :options="channelOptions" />
+          <SField :label="t('auditors.col.type')" :error="errs.type" :hint="auditor ? '' : t('auditors.typeRetiredHint')">
+            <SSelect v-model="form.type" :options="typeOptions" :disabled="!!auditor" @update:model-value="(form.channel_id = firstChannel()), (connMode = form.channel_id ? 'existing' : 'new')" />
           </SField>
         </div>
+        <SField :label="t('auditors.col.channel')" required :error="errs.channel_id" :hint="t('auditors.conn.hint')">
+          <div class="mod-form">
+            <SSegmented v-if="!readonly" v-model="connMode" :options="connOptions" size="sm" />
+            <div v-if="connMode === 'existing'" class="mod-inline mod-gap mod-wrap">
+              <SSelect v-model="form.channel_id" :options="channelOptions" class="mod-grow" />
+              <template v-if="selectedChannel">
+                <SBadge v-if="selectedChannel.model" tone="gray" size="xs">{{ selectedChannel.model }}</SBadge>
+                <SButton v-if="!readonly" size="sm" variant="ghost" :loading="testingConn" @click="testConn">{{ t('channels.test') }}</SButton>
+                <SButton size="sm" variant="ghost" @click="channelEditOpen = true">{{ readonly ? t('view') : t('auditors.conn.edit') }}</SButton>
+              </template>
+              <SHint v-if="!channelOptions.length" inline size="xs">{{ t('auditors.noChannelOfType') }}</SHint>
+            </div>
+            <div v-else class="mod-form-row" data-testid="mod-auditor-new-channel">
+              <SField v-if="channelType === 'llm'" :label="t('channels.protocol')" size="sm">
+                <SSelect v-model="conn.protocol" :options="protocolOptions" />
+              </SField>
+              <SField :label="t('channels.col.baseUrl')" required size="sm" :error="errs.base_url">
+                <SInput v-model="conn.base_url" placeholder="https://api.openai.com" />
+              </SField>
+              <SField :label="t('channels.apiKey')" size="sm" :error="errs.api_key">
+                <SInput v-model="conn.api_key" type="password" autocomplete="off" />
+              </SField>
+              <SField :label="t('channels.col.model')" size="sm" :required="channelType === 'llm'" :error="errs.model">
+                <SInput v-model="conn.model" :placeholder="DEFAULT_MODEL[channelType] || 'gpt-4o-mini'" />
+              </SField>
+              <SField :label="t('channels.col.timeout')" size="sm" :error="errs.timeout_ms">
+                <SInput v-model="conn.timeout_ms" type="number" min="500" max="60000" step="100" :placeholder="String(DEFAULT_CHANNEL_TIMEOUT_MS[channelType])" />
+              </SField>
+              <SField :label="t('channels.col.name')" size="sm" :hint="t('auditors.conn.nameHint')">
+                <SInput v-model="conn.name" :maxlength="64" :placeholder="form.name" />
+              </SField>
+              <SField :label="t('channels.proxy')" size="sm" :error="errs.proxy">
+                <SInput v-model="conn.proxy" autocomplete="off" placeholder="socks5://user:pass@host:1080" />
+              </SField>
+            </div>
+          </div>
+        </SField>
         <SAlert v-if="errs.config" tone="danger" dense>{{ errs.config }}</SAlert>
       </fieldset>
 
@@ -224,12 +324,13 @@ async function save() {
         </template>
       </fieldset>
     </div>
+    <ChannelEditModal v-model:open="channelEditOpen" :channel="selectedChannel" :readonly="readonly" @saved="catalog.refresh(['channels', 'auditors'])" />
     <AuditorDefaultsDrawer v-model:open="defaultsOpen" :form="form" :defaults="defaults" :readonly="readonly || defaultState === 'default'" @restore="restore" />
     <template v-if="readonly" #footer>
       <SButton @click="open = false">{{ host.i18n.t('ui.close') }}</SButton>
     </template>
     <template v-else #footer-start>
-      <SButton icon="play" :disabled="!form.channel_id" @click="emit('try', { id: auditor?.id ?? null, name: form.name || t('auditors.unsaved'), type: form.type, draft: draft() })">{{ t('auditors.tryDraft') }}</SButton>
+      <SButton icon="play" :disabled="!form.channel_id || connMode === 'new'" @click="emit('try', { id: auditor?.id ?? null, name: form.name || t('auditors.unsaved'), type: form.type, draft: draft() })">{{ t('auditors.tryDraft') }}</SButton>
     </template>
   </SFormModal>
 </template>

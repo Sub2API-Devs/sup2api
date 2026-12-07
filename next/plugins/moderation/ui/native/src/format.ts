@@ -83,13 +83,14 @@ export function categoryLabel(id: string, label?: string): string {
   return s === `plugin.${h.plugin.key}.${key}` || s === key ? id : s
 }
 
-/** "全部模型 · 采样率 100 · 总超时 0" of a flow spec. */
+/** "全部模型 · 总超时 0" of a flow spec (a version saved before 0.16.0 may still carry a sample rate). */
 export function specText(s: Spec | undefined): string {
   if (!s) return ''
   const t = useModHost().t
   const mf = s.model_filter
   const models = mf?.type && mf.type !== 'all' ? `${enumLabel('modelFilter', mf.type)}: ${(mf.models || []).join(', ')}` : enumLabel('modelFilter', 'all')
-  return `${models} · ${t('flows.sampleRate')} ${s.sample_rate} · ${t('flows.totalTimeout')} ${s.total_timeout_ms}`
+  const rate = (s as Spec & { sample_rate?: number }).sample_rate
+  return [models, rate !== undefined && rate !== 100 ? `${t('flows.sampleRate')} ${rate}` : '', `${t('flows.totalTimeout')} ${s.total_timeout_ms}`].filter(Boolean).join(' · ')
 }
 
 /**

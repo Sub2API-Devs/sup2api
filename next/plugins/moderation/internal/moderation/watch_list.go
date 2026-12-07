@@ -42,11 +42,7 @@ type SeverityCounts struct {
 // WatchItem is one row of GET /watchlist.
 type WatchItem struct {
 	Watch
-	// Allowlisted, Blocklisted: the entry puts the user on that list
-	// (Watch.Lock).
-	Allowlisted     bool            `json:"allowlisted"`
-	Blocklisted     bool            `json:"blocklisted"`
-	Staff           bool            `json:"staff"`    // a moderator (isStaff), not to be locked: the entry predates that
+	Staff           bool            `json:"staff"`    // a moderator (isStaff): the entry predates that
 	GroupID         int64           `json:"group_id"` // group of the latest record
 	OtherGroups     []int64         `json:"other_groups"`
 	Flow            *FlowRef        `json:"flow"` // flow bound to group_id now
@@ -60,13 +56,6 @@ type WatchItem struct {
 func watchFilter(req *pluginv1.HTTPRequest, now time.Time) *sqlFilter {
 	f := &sqlFilter{}
 	f.add("(w.expires_at IS NULL OR w.expires_at > ?)", now)
-	if v := pluginsdk.Query(req, "level"); v != "" {
-		if v != LevelObserve && v != LevelEnforce {
-			f.errs = f.errs.Add("level", "enum", "level must be observe or enforce / level 取值为 observe、enforce")
-		} else {
-			f.eq("w.level", v)
-		}
-	}
 	switch pluginsdk.Query(req, "new_only") {
 	case "", "0", "false":
 	case "1", "true":
@@ -74,7 +63,6 @@ func watchFilter(req *pluginv1.HTTPRequest, now time.Time) *sqlFilter {
 	default:
 		f.errs = f.errs.Add("new_only", "enum", "new_only must be true or false / new_only 取值为 true、false")
 	}
-	f.flag(req, "locked", "w.locked")
 	if v := pluginsdk.Query(req, "category"); v != "" {
 		if !jevCategoryRe.MatchString(v) && !categoryIDRe.MatchString(v) {
 			f.errs = f.errs.Add("category", "invalid", "category is invalid / 分类格式无效")
@@ -166,7 +154,7 @@ func (p *Plugin) watchItems(ctx context.Context, db *gorm.DB, list []Watch, now 
 	}
 	r := &watchRows{byID: map[int64]*WatchItem{}, categories: map[int64]map[string]int64{}, grouped: map[int64]bool{}}
 	for i, w := range list {
-		items[i] = WatchItem{Watch: w, Allowlisted: w.Lock == LockAllowlist, Blocklisted: w.Lock == LockBlocklist,
+		items[i] = WatchItem{Watch: w,
 			Staff: p.isStaff(ctx, w.UserID), OtherGroups: []int64{}, TopCategories: []CategoryCount{}}
 		r.ids = append(r.ids, w.UserID)
 		r.byID[w.UserID] = &items[i]

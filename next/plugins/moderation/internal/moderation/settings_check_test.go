@@ -1,11 +1,8 @@
 package moderation
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"maps"
 	"regexp"
 	"strings"
@@ -14,52 +11,45 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// The settings form of forms/settings.schema.json (removed in 0.12.2) as plain
-// data: the defaults of every key, and the bounds of the integer keys.
-// CheckSettings holds the same rules; these tests keep it to them. The
-// form's api_key (the 0.1 key) is no longer accepted (0.13.0).
+// The settings of 0.16.0 as plain data: the defaults of every key, and the
+// bounds of the integer keys (CONTRACTS §72.10). CheckSettings holds the
+// same rules; these tests keep it to them. mode, retired, is accepted (the
+// console keeps it for 0.15.x nodes) but has no default of its own.
 var schemaDefaults = map[string]any{
-	"mode": "off", "fail_policy": "open", "block_status": 403, "block_message": DefaultBlockMessage,
-	"auto_watch": true, "watch_days": 30, "escalate_violations": 0, "escalate_window_seconds": 3600, "ban_threshold": 0,
-	"ban_window_seconds": 86400, "ban_duration_hours": 24, "error_rate_alert_percent": 5, "notify_webhook_url": "",
-	"notify_webhook_secret": "", "record_pass": false, "record_overturned": true, "record_errors": true, "store_text": true,
-	"record_pass_input_message": true, "hit_retention_days": 180, "overturned_retention_days": 30, "error_retention_days": 7,
-	"pass_retention_days": 3, "stats_retention_days": 90, "max_concurrency": 16, "queue_size": 1000, "ttft_timeout_ms": 10000,
-	"verdict_cache_days": 7, "hit_replay": "new_content", "cache_entries": 100000, "input_max_chars": 12000, "input_max_chunks": 8,
-	"input_overflow": "sample", "input_max_images": 8, "max_inflight_mb": 128, "error_text_max_chars": 2000, "min_chars": 2,
-	"jev_default_set": nil,
+	"enabled": false, "fail_policy": "open", "block_status": 403, "block_message": DefaultBlockMessage,
+	"auto_watch": true, "watch_days": 30, "error_rate_alert_percent": 5, "notify_webhook_url": "",
+	"notify_webhook_secret": "", "record_pass": false, "store_text": true, "hit_retention_days": 180, "other_retention_days": 30,
+	"stats_retention_days": 90, "max_concurrency": 16, "queue_size": 1000, "ttft_timeout_ms": 10000,
+	"verdict_cache_days": 7, "input_max_chars": 12000, "input_max_chunks": 8, "input_max_images": 8, "max_inflight_mb": 128, "min_chars": 2,
+	"sim_enabled": false, "sim_block_threshold": 0.85, "sim_review_threshold": 0.5, "sim_containment": 0.9, "sim_confirmed_threshold": 0.8,
+	"sim_min_shingles": 30,
 }
 
 var schemaIntegers = map[string][2]float64{
-	"block_status": {400, 599}, "watch_days": {1, 365}, "escalate_violations": {0, 1000}, "escalate_window_seconds": {1, 31536000},
-	"ban_threshold": {0, 1000}, "ban_window_seconds": {1, 31536000}, "ban_duration_hours": {0, 87600}, "error_rate_alert_percent": {0, 100},
-	"hit_retention_days": {1, 3650}, "overturned_retention_days": {1, 3650}, "error_retention_days": {1, 3650}, "pass_retention_days": {1, 3},
+	"block_status": {400, 599}, "watch_days": {1, 365}, "error_rate_alert_percent": {0, 100},
+	"hit_retention_days": {1, 3650}, "other_retention_days": {1, 3650},
 	"stats_retention_days": {7, 3650}, "max_concurrency": {1, 256}, "queue_size": {1, 100000}, "ttft_timeout_ms": {1000, 60000},
-	"verdict_cache_days": {0, 30}, "cache_entries": {1000, 1000000}, "input_max_chars": {256, 100000}, "input_max_chunks": {1, 32},
-	"input_max_images": {0, 32}, "max_inflight_mb": {16, 4096}, "error_text_max_chars": {0, 100000}, "min_chars": {0, 1000},
+	"verdict_cache_days": {0, 30}, "input_max_chars": {256, 100000}, "input_max_chunks": {1, 32},
+	"input_max_images": {0, 32}, "max_inflight_mb": {16, 4096}, "min_chars": {0, 1000}, "sim_min_shingles": {1, 1000},
 }
 
-var schemaBools = []string{"auto_watch", "record_pass", "record_overturned", "record_errors", "store_text", "record_pass_input_message"}
+var schemaBools = []string{"enabled", "auto_watch", "record_pass", "store_text", "sim_enabled"}
 
-const jevRow = `{"category":"violence","label":"","question":"q?","answer_yes":"","answer_no":"","threshold":0.5}`
+// schemaFractions are the number keys between 0 and 1.
+var schemaFractions = []string{"sim_block_threshold", "sim_review_threshold", "sim_containment", "sim_confirmed_threshold"}
 
-// jevRows is n valid rows of distinct 64-character categories, labelled label.
-func jevRows(n int, label string) string {
-	rows := make([]string, n)
-	for i := range rows {
-		rows[i] = fmt.Sprintf(`{"category":"%064d","label":"%s","question":"q","threshold":1}`, i, label)
-	}
-	return strings.Join(rows, ",")
-}
+// retired016 are the keys 0.16.0 retired; a save with one is refused (the
+// console drops them), mode aside.
+var retired016 = []string{"escalate_violations", "escalate_window_seconds", "ban_threshold", "ban_window_seconds", "ban_duration_hours",
+	"record_overturned", "record_errors", "record_pass_input_message", "error_text_max_chars", "overturned_retention_days",
+	"error_retention_days", "pass_retention_days", "hit_replay", "cache_entries", "input_overflow", "jev_default_set"}
 
-// fullSettings: every key set, the optional ones (secrets, the question set) too.
+// fullSettings: every key set, the optional ones (secrets, mode) too.
 func fullSettings() map[string]any {
 	m := maps.Clone(schemaDefaults)
 	m["notify_webhook_url"] = "https://hooks.example/x"
 	m["notify_webhook_secret"] = "s3cret"
-	var set any
-	_ = json.Unmarshal([]byte(`{"preamble":"p","items":[`+jevRow+`]}`), &set)
-	m["jev_default_set"] = set
+	m["mode"] = ModeEnforce
 	return m
 }
 
@@ -87,7 +77,7 @@ func byField(t *testing.T, errs pluginsdk.FieldErrors) map[string]string {
 }
 
 func TestCheckSettingsAcceptsTheDefaults(t *testing.T) {
-	if len(schemaDefaults) != 38 {
+	if len(schemaDefaults) != 29 {
 		t.Fatalf("%d keys", len(schemaDefaults))
 	}
 	if errs := check(t, schemaDefaults); len(errs) > 0 {
@@ -133,8 +123,6 @@ func TestCheckSettingsRefusals(t *testing.T) {
 		{"mode", `"bogus"`, "mode", "enum"},
 		{"mode", `1`, "mode", "type"},
 		{"fail_policy", `"closed"`, "fail_policy", "enum"},
-		{"hit_replay", `"all"`, "hit_replay", "enum"},
-		{"input_overflow", `"drop"`, "input_overflow", "enum"},
 		{"block_message", `"` + strings.Repeat("é", 501) + `"`, "block_message", "maxLength"},
 		{"block_message", `5`, "block_message", "type"},
 		{"notify_webhook_url", `"https://` + strings.Repeat("x", 993) + `"`, "notify_webhook_url", "maxLength"},
@@ -143,37 +131,17 @@ func TestCheckSettingsRefusals(t *testing.T) {
 		{"notify_webhook_url", `" https://x"`, "notify_webhook_url", "pattern"},
 		{"notify_webhook_secret", `"` + strings.Repeat("x", 201) + `"`, "notify_webhook_secret", "maxLength"},
 		{"notify_webhook_secret", `true`, "notify_webhook_secret", "type"},
-		// jev_default_set: null or a table {preamble?, items}
-		{"jev_default_set", `"builtin"`, "jev_default_set", "type"},
-		{"jev_default_set", `{"items":[` + jevRow + `],"extra":1}`, "jev_default_set/extra", "unknown"},
-		{"jev_default_set", `{"preamble":""}`, "jev_default_set/items", "required"},
-		{"jev_default_set", `{"preamble":5,"items":[` + jevRow + `]}`, "jev_default_set/preamble", "type"},
-		{"jev_default_set", `{"preamble":"` + strings.Repeat("x", 2001) + `","items":[` + jevRow + `]}`, "jev_default_set/preamble", "maxLength"},
-		{"jev_default_set", `{"items":{}}`, "jev_default_set/items", "type"},
-		{"jev_default_set", `{"items":[]}`, "jev_default_set/items", "minItems"},
-		{"jev_default_set", `{"items":[` + jevRows(33, "a") + `]}`, "jev_default_set/items", "maxItems"},
-		{"jev_default_set", `{"items":["q"]}`, "jev_default_set/items/0", "type"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":0.5,"x":1}]}`, "jev_default_set/items/0/x", "unknown"},
-		{"jev_default_set", `{"items":[{"question":"q","threshold":0.5}]}`, "jev_default_set/items/0/category", "required"},
-		{"jev_default_set", `{"items":[{"category":"Bad","question":"q","threshold":0.5}]}`, "jev_default_set/items/0/category", "pattern"},
-		{"jev_default_set", `{"items":[{"category":"` + strings.Repeat("a", 65) + `","question":"q","threshold":0.5}]}`, "jev_default_set/items/0/category", "pattern"},
-		{"jev_default_set", `{"items":[{"category":"a","question":"q","threshold":0.5,"label":"` + strings.Repeat("x", 65) + `"}]}`, "jev_default_set/items/0/label", "maxLength"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","threshold":0.5}]}`, "jev_default_set/items/0/question", "required"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"","threshold":0.5}]}`, "jev_default_set/items/0/question", "required"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"` + strings.Repeat("x", 2001) + `","threshold":0.5}]}`, "jev_default_set/items/0/question", "maxLength"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":0.5,"answer_yes":"` + strings.Repeat("x", 1001) + `"}]}`, "jev_default_set/items/0/answer_yes", "maxLength"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":0.5,"answer_no":"` + strings.Repeat("x", 1001) + `"}]}`, "jev_default_set/items/0/answer_no", "maxLength"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q"}]}`, "jev_default_set/items/0/threshold", "required"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":"0.5"}]}`, "jev_default_set/items/0/threshold", "type"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":0}]}`, "jev_default_set/items/0/threshold", "minimum"},
-		{"jev_default_set", `{"items":[{"category":"a","label":"A","question":"q","threshold":1.01}]}`, "jev_default_set/items/0/threshold", "maximum"},
-		// the rules of JevQuestions.Validate beyond the fields' bounds
-		{"jev_default_set", `{"items":[` + jevRow + `,` + jevRow + `]}`, "jev_default_set/items/1/category", "duplicate"},
-		{"jev_default_set", `{"items":[{"category":"custom/x","question":"q","threshold":0.5}]}`, "jev_default_set/items/0/label", "required"},
-		{"jev_default_set", `{"items":[{"category":"custom/x","label":" \t","question":"q","threshold":0.5}]}`, "jev_default_set/items/0/label", "required"},
-		{"jev_default_set", `{"items":[{"category":"custom/x","label":1,"question":"q","threshold":0.5}]}`, "jev_default_set/items/0/label", "type"},
-		{"jev_default_set", `{"items":[{"category":"violence","question":" \n ","threshold":0.5}]}`, "jev_default_set/items/0/question", "required"},
+		// the review band ends below the block threshold
+		{"sim_review_threshold", `0.85`, "sim_review_threshold", "range"},
+		{"sim_block_threshold", `0.4`, "sim_review_threshold", "range"},
 	}
+	for _, k := range retired016 {
+		cases = append(cases, tc{k, `1`, k, "unknown"})
+	}
+	for _, k := range schemaFractions {
+		cases = append(cases, tc{k, `"0.5"`, k, "type"}, tc{k, `1.01`, k, "maximum"})
+	}
+	cases = append(cases, tc{"sim_containment", `-0.1`, "sim_containment", "minimum"})
 	for k, b := range schemaIntegers {
 		cases = append(cases,
 			tc{k, fmt.Sprint(b[0] - 1), k, "minimum"},
@@ -217,9 +185,7 @@ func TestCheckSettingsAcceptsTheBounds(t *testing.T) {
 	m["block_message"] = strings.Repeat("é", 500)
 	m["notify_webhook_url"] = "https://" + strings.Repeat("例", 992)
 	m["notify_webhook_secret"] = strings.Repeat("x", 200)
-	var set any
-	_ = json.Unmarshal([]byte(`{"items":[`+jevRows(31, strings.Repeat("x", 64))+`,`+jevRow+`]}`), &set)
-	m["jev_default_set"] = set
+	m["sim_block_threshold"], m["sim_review_threshold"], m["sim_containment"], m["sim_confirmed_threshold"] = 1, 0, 0, 1
 	if errs := check(t, m); len(errs) > 0 {
 		t.Errorf("bounds refused: %v", errs)
 	}
@@ -275,11 +241,11 @@ func TestCheckLimitsMatchDecoding(t *testing.T) {
 // Stored settings the check refuses still configure: retired keys and
 // values of older bounds are read and clamped, as before ValidateSettings.
 func TestParseSettingsAppliesStoredSettings(t *testing.T) {
-	s, refused, err := parseSettings([]byte(`{"cache_ttl_seconds":0,"pass_retention_days":9,"mode":"observe"}`))
-	if err != nil || len(refused) != 2 {
+	s, refused, err := parseSettings([]byte(`{"cache_ttl_seconds":0,"pass_retention_days":9,"mode":"observe","ban_threshold":3}`))
+	if err != nil || len(refused) != 3 {
 		t.Fatalf("err %v, refused %v", err, refused)
 	}
-	if s.VerdictCacheDays != 0 || s.PassRetentionDays != 3 || s.Mode != ModeObserve {
+	if s.VerdictCacheDays != 0 || !s.Enabled || s.legacyMode != ModeObserve {
 		t.Fatalf("settings = %+v", s)
 	}
 	if _, _, err := parseSettings([]byte(`[1]`)); err == nil {
@@ -287,72 +253,18 @@ func TestParseSettingsAppliesStoredSettings(t *testing.T) {
 	}
 }
 
-// A question table is refused on save exactly when JevQuestions.Validate
-// refuses it (it is then dropped for the built-in set at run time), and the
-// messages carry no value of the table.
-func TestCheckJevSetFollowsValidate(t *testing.T) {
-	builtin, _ := json.Marshal(builtinQuestions)
-	const secret = "custom/secret-name"
-	tables := []string{
-		string(builtin),
-		`{"items":[` + jevRow + `]}`,
-		`{"items":[{"category":"` + secret + `","label":"L","question":"q","threshold":0.5}]}`,
-		`{"items":[{"category":"violence","label":" ","question":"q","threshold":0.5}]}`,
-		`{"items":[` + jevRow + `,` + jevRow + `]}`,
-		`{"items":[{"category":"` + secret + `","label":"L","question":"q","threshold":0.5},{"category":"` + secret + `","label":"M","question":"r","threshold":0.5}]}`,
-		`{"items":[{"category":"` + secret + `","question":"q","threshold":0.5}]}`,
-		`{"items":[{"category":"` + secret + `","label":"　","question":"q","threshold":0.5}]}`,
-		`{"items":[{"category":"violence","question":"\t \n","threshold":0.5}]}`,
+// A stored jev_default_set (retired) stays the default question set of the
+// auditors without questions until the settings drop it (upgrade.go copies
+// it into them); one Validate refuses gives the built-in set.
+func TestStoredJevSetIsTheDefaultUntilDropped(t *testing.T) {
+	valid := llmqQuestions()
+	raw, _ := json.Marshal(map[string]any{"jev_default_set": valid})
+	s, _ := DecodeSettings(raw)
+	if c := compile(s); RulesVersionOf(&c.jevDefault) != RulesVersionOf(valid) {
+		t.Fatalf("default set %s, want the stored one", RulesVersionOf(&c.jevDefault))
 	}
-	for _, table := range tables {
-		var qs JevQuestions
-		if err := json.Unmarshal([]byte(table), &qs); err != nil {
-			t.Fatal(err)
-		}
-		var set any
-		_ = json.Unmarshal([]byte(table), &set)
-		m := maps.Clone(schemaDefaults)
-		m["jev_default_set"] = set
-		b, _ := json.Marshal(m)
-		errs := CheckSettings(b)
-		if (qs.Validate() == nil) != (len(errs) == 0) {
-			t.Errorf("%.80s: Validate %v, check %v", table, qs.Validate(), errs)
-		}
-		for _, e := range errs {
-			if strings.Contains(e.GetMessage(), "secret-name") {
-				t.Errorf("%s: the message holds the value: %s", e.GetField(), e.GetMessage())
-			}
-		}
-	}
-}
-
-// Stored settings with a question table Validate refuses still configure
-// (the built-in set applies, the warning names no value), while a save of
-// them is refused at the rows.
-func TestStoredJevSetRefusedOnSaveOnly(t *testing.T) {
-	stored := json.RawMessage(`{"mode":"observe","jev_default_set":{"items":[` + jevRow + `,` + jevRow + `,` +
-		`{"category":"custom/secret-name","question":"q","threshold":0.5},{"category":"hate","label":"H","question":"  ","threshold":0.5}]}}`)
-	p := New()
-	var log bytes.Buffer
-	p.log = slog.New(slog.NewTextHandler(&log, nil))
-	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: stored}); err != nil {
-		t.Fatalf("Configure: %v", err)
-	}
-	if v := p.cfg.Load().jevDefault.RulesVersion; v != RulesVersionZH {
-		t.Fatalf("default set %s, want the built-in %s", v, RulesVersionZH)
-	}
-	if w := log.String(); !strings.Contains(w, "jev_default_set/items/2/label") || strings.Contains(w, "secret-name") {
-		t.Fatalf("warning: %s", w)
-	}
-	_, err := p.ValidateSettings(context.Background(), pluginsdk.Config{JSON: stored})
-	errs, _ := pluginsdk.AsFieldErrors(err)
-	got := byField(t, errs)
-	want := map[string]string{
-		"jev_default_set/items/1/category": "duplicate",
-		"jev_default_set/items/2/label":    "required",
-		"jev_default_set/items/3/question": "required",
-	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("ValidateSettings: %v, want %v", got, want)
+	s, _ = DecodeSettings([]byte(`{"jev_default_set":{"items":[{"category":"custom/x","question":"q","threshold":0.5}]}}`))
+	if c := compile(s); c.jevDefault.RulesVersion != RulesVersionZH || s.legacyJevSet != nil {
+		t.Fatalf("invalid stored set used: %s", c.jevDefault.RulesVersion)
 	}
 }
