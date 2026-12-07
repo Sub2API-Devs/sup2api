@@ -6,6 +6,7 @@ import { ApiError } from '@sub2api/host'
 import { i18n } from '@/i18n'
 import type { Account, AccountType } from '@/api/types'
 import AccountEditor from './AccountEditor.vue'
+import AccountModelsCard from './AccountModelsCard.vue'
 import ModelLimitsEditor from './ModelLimitsEditor.vue'
 import ModelMappingEditor from './ModelMappingEditor.vue'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
@@ -335,6 +336,53 @@ describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
     editor.rules.value = { 'gpt-5.5': ['openai.responses'] }
     await w.setProps({ accountType: rules })
     expect(editor.rules.value).toEqual({ 'gpt-5.5': ['openai.responses'] })
+  })
+
+  it('fills a new account once with its plugin\'s createDefaults over the manifest, and never a saved one', async () => {
+    const hook = vi.fn(() => ({ models: ['gpt-image-2'], rpm_limit: 30, extra_protocols: [], model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images', 'openai.chat'] }] }))
+    pluginStore.createDefaultsOf = hook
+    try {
+      const w = render(undefined, false, codexRulesType)
+      await flushPromises()
+      expect(hook).toHaveBeenCalledWith(expect.objectContaining({ plugin_key: codexRulesType.plugin_key, type: codexRulesType.type }))
+      const editor = editorOf(w)
+      expect([editor.extra.value, editor.rules.value]).toEqual([[], { 'gpt-image-2': ['openai.images', 'openai.chat'] }])
+      expect(w.get('[data-testid="protocols-prefilled"]').text()).toBe('已按插件建议预先勾选 1 项，可以修改')
+      // The reset button goes back to the plugin's suggestion, not the manifest's.
+      editor.rules.value = {}
+      await flushPromises()
+      await w.get('[data-testid="protocols-reset-suggested"]').trigger('click')
+      expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.images', 'openai.chat'] })
+      await w.get('input').setValue('new')
+      await submit(w)
+      expect(mocks.post).toHaveBeenLastCalledWith('/accounts', expect.objectContaining({ models: ['gpt-image-2'], rpm_limit: 30, extra_protocols: [] }))
+      // A saved account is not filled: its own values, the hook never asked for them.
+      hook.mockClear()
+      const saved = render(savedAccount(), false, codexRulesType)
+      await flushPromises()
+      expect([editorOf(saved).rules.value, editorOf(saved).prefilled.value]).toEqual([{}, 0])
+      await submit(saved)
+      expect(mocks.patch.mock.lastCall![1]).not.toHaveProperty('rpm_limit', 30)
+    } finally {
+      pluginStore.createDefaultsOf = () => undefined
+    }
+  })
+
+  it('keeps the models the user changed when the auth method changes, and lets untouched defaults follow', async () => {
+    const a = { ...codexRulesType, type: 'a', creation_group: 'g', default_models: ['a1'] } as AccountType
+    const b = { ...codexRulesType, type: 'b', creation_group: 'g', default_models: ['b1'], default_limits: { rpm_limit: 9 } } as unknown as AccountType
+    const w = render(undefined, false, a)
+    await flushPromises()
+    expect(editorOf(w).models.value).toEqual(['a1'])
+    await w.setProps({ accountType: b })
+    expect(editorOf(w).models.value).toEqual(['b1'])
+    w.getComponent(AccountModelsCard).props('editor').setModels(['mine'])
+    await w.setProps({ accountType: a })
+    expect(editorOf(w).models.value).toEqual(['mine'])
+    await w.get('input').setValue('new')
+    await submit(w)
+    // rpm_limit was b's default, untouched: back to the core's.
+    expect(mocks.post).toHaveBeenLastCalledWith('/accounts', expect.objectContaining({ models: ['mine'], rpm_limit: 0 }))
   })
 
   it('leaves the protocols of an account whose type is gone out of the request', async () => {

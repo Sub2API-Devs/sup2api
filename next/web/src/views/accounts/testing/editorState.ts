@@ -4,5 +4,5 @@ import { vi } from 'vitest'
 
 export const mocks = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), list: vi.fn().mockResolvedValue({ items: [] }), toast: vi.fn() }
 export const ownership = { scope: 'all' as 'all' | 'own' }
-export const pluginStore = { listed: true, pending: {} as Record<string, boolean>, errors: {} as Record<string, string>, plugin: () => null, uiMismatch: () => null, component: (() => null) as (key: string, name?: string) => unknown, slotEntries: (() => []) as (slot: string) => unknown[], refresh: vi.fn() }
+export const pluginStore = { listed: true, pending: {} as Record<string, boolean>, errors: {} as Record<string, string>, plugin: () => null, uiMismatch: () => null, component: (() => null) as (key: string, name?: string) => unknown, slotEntries: (() => []) as (slot: string) => unknown[], refresh: vi.fn(), createDefaultsOf: (() => undefined) as (at: unknown) => unknown }
 export const perms = { denied: [] as string[] }

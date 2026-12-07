@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, ref, type Component } from 'vue'
 import { api, belowRange, createPluginHost, HOST_UI_VERSION, satisfiesRange, useHost, type NativePluginModule } from '@sub2api/host'
-import type { PluginAccountAction, UIPlugin, UIPluginPage, UIPluginSlot } from '@/api/types'
+import type { AccountCreateDefaults, AccountCreateDefaultsHook } from '@sub2api/ui'
+import type { AccountType, PluginAccountAction, UIPlugin, UIPluginPage, UIPluginSlot } from '@/api/types'
 
 const TRUSTED = new Set(['official', 'verified'])
 
@@ -24,9 +25,12 @@ export interface PluginAccountActionEntry extends PluginAccountAction {
   pluginKey: string
 }
 
+/** A native entry's module: register(host), and optionally createDefaults (UI 4.4). */
+type NativeModule = NativePluginModule & { createDefaults?: AccountCreateDefaultsHook }
+
 interface Loaded {
   url: string
-  mod: NativePluginModule
+  mod: NativeModule
 }
 
 export function assetURL(p: Pick<UIPlugin, 'asset_base'>, path: string): string {
@@ -77,9 +81,9 @@ export const usePluginStore = defineStore('plugins', () => {
       errors[p.key] = allowed.reason || 'not allowed'
       return
     }
-    let mod: NativePluginModule | undefined
+    let mod: NativeModule | undefined
     try {
-      mod = (await import(/* @vite-ignore */ url)) as NativePluginModule
+      mod = (await import(/* @vite-ignore */ url)) as NativeModule
       if (typeof mod.register !== 'function') throw new Error('entry does not export register(host)')
       const own: Record<string, Component> = {}
       const host = createPluginHost(
@@ -184,6 +188,23 @@ export const usePluginStore = defineStore('plugins', () => {
     return p ? mismatchOf(p) : null
   }
 
+  /**
+   * A new account's defaults from its plugin's native entry (its optional
+   * createDefaults export, UI 4.4; createDefaults.ts merges them over the
+   * manifest's). undefined without one, or when it throws or returns no object.
+   */
+  function createDefaultsOf(at: AccountType): AccountCreateDefaults | undefined {
+    const hook = loaded.get(at.plugin_key)?.mod.createDefaults
+    if (typeof hook !== 'function') return undefined
+    try {
+      const out = hook(at as unknown as Parameters<AccountCreateDefaultsHook>[0])
+      return out && typeof out === 'object' && !Array.isArray(out) ? out : undefined
+    } catch (e) {
+      console.error(`[plugins] createDefaults of ${at.plugin_key} failed`, e)
+      return undefined
+    }
+  }
+
   function component(key: string, name: string | undefined): Component | undefined {
     if (!name) return undefined
     return components[key]?.[name]
@@ -221,6 +242,7 @@ export const usePluginStore = defineStore('plugins', () => {
     uiMismatch,
     component,
     slotEntries,
+    createDefaultsOf,
     nativeAllowed
   }
 })

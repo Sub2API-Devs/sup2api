@@ -129,6 +129,8 @@ export { default as SCredentialForm } from './form/SCredentialForm.vue'
 export { default as SFormSection } from './form/SFormSection.vue'
 export { useCredentialForm, nativeAccountFormProps } from './form/credential'
 export type { NativeAccountFormProps } from './form/credential'
+// A new account's defaults from a native entry's createDefaults (UI 4.4).
+export type { AccountCreateDefaults, AccountCreateDefaultsHook } from './accountDefaults'
 export { createApiKeyForm } from './form/apiKeyForm'
 export type { ApiKeyFormSpec, ExtraField, FieldSection } from './form/apiKeyForm'
 export { usePluginSettings } from './form/pluginSettings'
