@@ -302,7 +302,6 @@ service HostService {
   rpc RefreshAccountQuota(RefreshAccountQuotaRequest) returns (RefreshAccountQuotaResponse);
 }
 
-
 message ListConverterStatusRequest {}
 
 message ListConverterStatusResponse {
