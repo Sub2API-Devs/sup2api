@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,24 +30,29 @@ func TestStatsAPIs(t *testing.T) {
 	mustHook(t, h, hookReq("clean text")) // pass cache
 	waitEvents(t, h, map[string]string{"result": "block"}, 1)
 	// The watch list is written after the records commit (afterWrite).
-	waitFor(t, "enforce-level watch entry", func() bool { return p.watchLevel(3) == LevelEnforce })
+	waitFor(t, "watch entry", func() bool { _, ok := (*p.watch.Load())[3]; return ok })
 
 	st := decodeData[Status](t, h.Do("GET", "/status", map[string]string{"tz_offset_minutes": "480"}, nil))
 	if st.Today.Audited != 4 || st.Today.Suspicious != 1 || st.Today.Blocked != 1 || st.Today.Overturned != 1 || st.Today.CacheSkipped != 1 {
 		t.Fatalf("today = %+v", st.Today)
 	}
-	// mode is the master switch and the default level in one.
-	if !st.Enabled || st.Mode != ModeEnforce || st.DefaultLevel != LevelEnforce {
-		t.Fatalf("status mode = %q, default level = %q", st.Mode, st.DefaultLevel)
+	// The status bar: the master switch and the bindings by mode.
+	if !st.Enabled || st.SimEnabled || st.Schemes != (SchemeCounts{Total: 1, Pre: 1}) {
+		t.Fatalf("status bar = %v %v %+v", st.Enabled, st.SimEnabled, st.Schemes)
 	}
-	for mode, want := range map[string]string{ModeObserve: LevelObserve, ModeOff: LevelObserve} {
-		if errs := h.Configure(map[string]any{"mode": mode, "record_pass": true}, nil); len(errs) > 0 {
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 10, "flow_id": flow, "sim_mode": SimShadow}))
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 11, "flow_id": 0}))
+	for _, mode := range []string{ModeObserve, ModeOff} {
+		if errs := h.Configure(map[string]any{"mode": mode, "record_pass": true, "sim_enabled": true}, nil); len(errs) > 0 {
 			t.Fatal(errs)
 		}
-		if got := decodeData[Status](t, h.Do("GET", "/status", nil, nil)); got.Mode != mode || got.DefaultLevel != want || got.Enabled != (mode != ModeOff) {
-			t.Fatalf("mode %s: status = %q %q %v", mode, got.Mode, got.DefaultLevel, got.Enabled)
+		got := decodeData[Status](t, h.Do("GET", "/status", nil, nil))
+		if got.Enabled != (mode != ModeOff) || !got.SimEnabled || got.Schemes != (SchemeCounts{Total: 2, Pre: 1, Post: 1, SimShadow: 1}) {
+			t.Fatalf("mode %s: status = %v %+v", mode, got.Enabled, got.Schemes)
 		}
 	}
+	decodeData[map[string]any](t, h.Do("DELETE", "/bindings/10/0", nil, nil))
+	decodeData[map[string]any](t, h.Do("DELETE", "/bindings/11/0", nil, nil))
 	if errs := h.Configure(map[string]any{"mode": ModeEnforce, "record_pass": true}, nil); len(errs) > 0 {
 		t.Fatal(errs)
 	}
@@ -54,10 +60,8 @@ func TestStatsAPIs(t *testing.T) {
 		st.Funnels[0].Stages[0].Received != 3 || st.Funnels[0].Stages[1].Received != 2 || st.Funnels[0].Stages[1].Hit != 1 {
 		t.Fatalf("funnels = %+v", st.Funnels)
 	}
-	// Under default enforce the refused user joined the watch list at the
-	// enforce level.
-	if len(st.Auditors) != 2 || len(st.Channels) != 2 || st.AlertPercent != 5 || st.Watch.Watching != 0 || st.Watch.WatchingWithNew != 0 ||
-		st.Watch.Blocking != 1 {
+	// The refused user joined the watch list.
+	if len(st.Auditors) != 2 || len(st.Channels) != 2 || st.AlertPercent != 5 || st.Watch.Watching != 1 || st.Watch.WatchingWithNew != 1 {
 		t.Fatalf("status = %+v", st)
 	}
 	tr := decodeData[TrendResult](t, h.Do("GET", "/stats/trend", map[string]string{"granularity": "hour"}, nil))
@@ -161,29 +165,50 @@ func TestStatsCountReplays(t *testing.T) {
 	}
 }
 
-func TestFlowDraftTimeoutAndDelete(t *testing.T) {
+// A flow is saved and in effect at once (0.16.0): a save that changes the
+// spec is the next version, one that does not keeps the version; the total
+// timeout "automatic" (0) is kept as such and resolved in effect; a rollback
+// restores a version as it was saved.
+func TestFlowSaveTimeoutAndDelete(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
 	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI}, []string{AuditorTypeSafe})
 	f := decodeData[FlowView](t, h.Do("GET", fmt.Sprintf("/flows/%d", flow), nil, nil))
-	draft, _ := ParseSpec(f.Draft)
-	pub, _ := ParseSpec(f.Published)
-	// The draft keeps "automatic"; the published spec has the computed sum.
-	if draft.TotalTimeoutMs != 0 || pub.TotalTimeoutMs != 3000+8000 || f.StageTimeoutSumMs != 11000 || f.Dirty || !f.PublishedAutoTimeout {
-		t.Fatalf("flow = %+v draft %d published %d", f, draft.TotalTimeoutMs, pub.TotalTimeoutMs)
+	if f.Spec.TotalTimeoutMs != 0 || !f.AutoTimeout || f.EffectiveTimeoutMs != 3000+8000 || f.StageTimeoutSumMs != 11000 || f.Version != 1 ||
+		len(f.Legacy) != 0 || f.SavedAt == nil {
+		t.Fatalf("flow = %+v", f)
 	}
-	// v2 has an explicit timeout; rolling back to v1 restores "automatic"
-	// in the draft, rolling back to v2 its explicit value.
 	path := fmt.Sprintf("/flows/%d", flow)
-	draft.TotalTimeoutMs = 5000
-	decodeData[FlowView](t, h.Do("PUT", path, nil, map[string]any{"name": "f", "draft": draft}))
-	f = decodeData[FlowView](t, h.Do("POST", path+"/publish", nil, map[string]any{"expected_version": 1}))
-	for _, c := range []struct{ version, draftMs, publishedMs int }{{1, 0, 11000}, {2, 5000, 5000}} {
+	spec := *f.Spec
+	if same := decodeData[FlowView](t, h.Do("PUT", path, nil, map[string]any{"name": "renamed", "spec": spec})); same.Version != 1 || same.Name != "renamed" {
+		t.Fatalf("save without a spec change = %+v", same)
+	}
+	spec.TotalTimeoutMs = 5000
+	if f = decodeData[FlowView](t, h.Do("PUT", path, nil, map[string]any{"name": "f", "spec": spec, "expected_version": 1})); f.Version != 2 ||
+		f.AutoTimeout || f.EffectiveTimeoutMs != 5000 {
+		t.Fatalf("v2 = %+v", f)
+	}
+	for _, c := range []struct{ version, specMs, effectiveMs int }{{1, 0, 11000}, {2, 5000, 5000}} {
 		f = decodeData[FlowView](t, h.Do("POST", path+"/rollback", nil, map[string]any{"version": c.version, "expected_version": f.Version}))
-		d, _ := ParseSpec(f.Draft)
-		pub, _ := ParseSpec(f.Published)
-		if d.TotalTimeoutMs != c.draftMs || pub.TotalTimeoutMs != c.publishedMs || f.PublishedAutoTimeout != (c.draftMs == 0) || f.Dirty {
-			t.Fatalf("rollback to v%d: draft %d published %d auto %v dirty %v", c.version, d.TotalTimeoutMs, pub.TotalTimeoutMs, f.PublishedAutoTimeout, f.Dirty)
+		if f.Spec.TotalTimeoutMs != c.specMs || f.EffectiveTimeoutMs != c.effectiveMs || f.AutoTimeout != (c.specMs == 0) {
+			t.Fatalf("rollback to v%d: %+v", c.version, f)
+		}
+	}
+	items := decodeData[map[string]any](t, h.Do("GET", path+"/versions", nil, nil))
+	if items["current_version"].(float64) != 4 {
+		t.Fatalf("versions = %v", items)
+	}
+	// What a save no longer takes: all, at least n, fallback, sample_rate,
+	// more than 4 stages.
+	for name, bad := range map[string]Spec{
+		"all":         {Stages: []Stage{{Auditors: spec.Stages[0].Auditors, Combine: CombineAll}}},
+		"at_least":    {Stages: []Stage{{Auditors: spec.Stages[0].Auditors, Combine: CombineAtLeast, N: 1}}},
+		"fallback":    {Stages: []Stage{spec.Stages[0], {Auditors: spec.Stages[1].Auditors, Fallback: true}}},
+		"sample_rate": {SampleRate: 50, Stages: spec.Stages},
+		"5 stages":    {Stages: []Stage{spec.Stages[0], spec.Stages[1], spec.Stages[0], spec.Stages[1], spec.Stages[0]}},
+	} {
+		if resp := h.Do("PUT", path, nil, map[string]any{"name": "f", "spec": bad}); resp.GetStatus() != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", name, resp.GetStatus(), resp.GetBody())
 		}
 	}
 	if resp := h.Do("DELETE", fmt.Sprintf("/flows/%d", flow), nil, nil); resp.GetStatus() != 409 || !strings.Contains(string(resp.GetBody()), "flow_in_use") {
@@ -193,13 +218,26 @@ func TestFlowDraftTimeoutAndDelete(t *testing.T) {
 	decodeData[map[string]any](t, h.Do("DELETE", fmt.Sprintf("/flows/%d", flow), nil, nil))
 }
 
+// A version of an earlier release with all, at least n or fallback stages
+// runs as it is and is marked legacy (FlowView.Legacy).
+func TestFlowLegacyStages(t *testing.T) {
+	mod := newFakeMod(t)
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
+	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAll, []string{AuditorOpenAI, AuditorTypeSafe})
+	f := decodeData[FlowView](t, h.Do("GET", fmt.Sprintf("/flows/%d", flow), nil, nil))
+	if !slices.Equal(f.Legacy, []string{LegacyCombineAll}) || f.Spec.Stages[0].Combine != CombineAll || f.Spec.SampleRate != 0 {
+		t.Fatalf("legacy flow = %+v", f)
+	}
+	// all: the OpenAI hit alone does not decide.
+	if r := mustHook(t, h, hookReq("MOD-HIT-hate words")); denied(r) {
+		t.Fatalf("legacy all = %+v", r)
+	}
+}
+
 func TestWatchListFiltersAndSeen(t *testing.T) {
 	mod := newFakeMod(t)
 	p, h, fh := startDB(t, map[string]any{"mode": ModeObserve})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
-	// auto_watch skips the allowlisted user 12, whose entry is the locked
-	// one.
-	lockUser(t, h, 12, LockAllowlist)
 	mustHook(t, h, hookReqAs(11, "", "MOD-HIT-violence one"))
 	mustHook(t, h, hookReqAs(12, "", "MOD-HIT-sexual one"))
 	mustHook(t, h, hookReqAs(12, "", "MOD-HIT-sexual two"))
@@ -218,9 +256,8 @@ func TestWatchListFiltersAndSeen(t *testing.T) {
 		len(items[0].TopCategories) == 0 || items[0].TopCategories[0].Category != "sexual" {
 		t.Fatalf("watch items = %+v", items)
 	}
-	// Each row says whether the user is on a user list of the settings.
-	if !items[0].Allowlisted || items[0].Blocklisted || items[1].UserID != 11 || items[1].Allowlisted || items[1].Blocklisted {
-		t.Fatalf("list marks = %+v", items)
+	if items[1].UserID != 11 || items[0].Staff {
+		t.Fatalf("watch items = %+v", items)
 	}
 	if got := list(map[string]string{"category": "violence"}); len(got) != 1 || got[0].UserID != 11 {
 		t.Fatalf("category filter = %+v", got)
@@ -232,20 +269,19 @@ func TestWatchListFiltersAndSeen(t *testing.T) {
 	if got := list(map[string]string{"new_only": "true"}); len(got) != 1 || got[0].UserID != 11 {
 		t.Fatalf("new_only after seen = %+v", got)
 	}
-	// Absolute expiry and reason go to the history. The
-	// answer is the entry as stored: a level change resets the new hits and
-	// makes the entry manual.
+	// Absolute expiry and reason go to the history; the answer is the entry
+	// as stored (level is no longer taken: the list only records).
 	w := decodeData[Watch](t, h.Do("PATCH", "/watchlist/11", nil, map[string]any{"level": "enforce", "expires_at": "2099-01-01T00:00:00Z", "reason": "manual check"}))
-	if w.ExpiresAt == nil || w.ExpiresAt.Year() != 2099 || w.HitsSinceSeen != 0 || w.Source != "manual" {
+	if w.ExpiresAt == nil || w.ExpiresAt.Year() != 2099 || w.HitsSinceSeen != 1 || w.Source != "auto" {
 		t.Fatalf("absolute expiry = %+v", w)
 	}
 	evs := decodeData[[]WatchEvent](t, h.Do("GET", "/watchlist/11/events", nil, nil))
-	if evs[0].Action != "set_level" || evs[0].Reason != "manual check" {
+	if evs[0].Action != "update" || evs[0].Reason != "manual check" {
 		t.Fatalf("history = %+v", evs[0])
 	}
-	// The detail drawer answers for any user; a level change resets the new hits.
+	// The detail drawer answers for any user.
 	d := decodeData[UserDetail](t, h.Do("GET", "/users/11", nil, nil))
-	if d.Watch == nil || d.Watch.Level != LevelEnforce || d.Watch.HitsSinceSeen != 0 || d.Summary.Total != 1 || d.Summary.Pending != 1 ||
+	if d.Watch == nil || d.Watch.HitsSinceSeen != 1 || d.Summary.Total != 1 || d.Summary.Pending != 1 ||
 		d.Context.GroupID == nil || *d.Context.GroupID != 9 || d.Context.Flow == nil ||
 		len(d.Context.Sources) != 1 || !d.Context.Sources[0].Current || len(d.Daily) != 1 || d.Daily[0].Suspicious != 1 {
 		t.Fatalf("detail = %+v", d)
@@ -261,31 +297,24 @@ func TestWatchListFiltersAndSeen(t *testing.T) {
 	if evs := decodeData[[]WatchEvent](t, h.Do("GET", "/watchlist/11/events", nil, nil)); evs[0].Action != "remove" || evs[0].Reason != "no longer suspicious" {
 		t.Fatalf("remove history = %+v", evs[0])
 	}
-	// Without days or expires_at, enforce never expires and observe gets
-	// watch_days (new-api addModerationWatch / updateModerationWatch).
-	if w := decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 31, "level": "enforce"})); w.ExpiresAt != nil {
-		t.Fatalf("new enforce entry expires %v", w.ExpiresAt)
+	// Without days or expires_at an entry gets watch_days; days 0 = none.
+	if w := decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 31})); w.ExpiresAt == nil {
+		t.Fatal("new entry without expiry")
 	}
-	if w := decodeData[Watch](t, h.Do("PATCH", "/watchlist/31", nil, map[string]any{"level": "observe"})); w.ExpiresAt == nil {
-		t.Fatal("observe entry without expiry")
-	}
-	if w := decodeData[Watch](t, h.Do("PATCH", "/watchlist/31", nil, map[string]any{"level": "enforce"})); w.ExpiresAt != nil {
-		t.Fatalf("enforce kept the observe expiry %v", w.ExpiresAt)
-	}
-	if w := decodeData[Watch](t, h.Do("PATCH", "/watchlist/31", nil, map[string]any{"level": "observe", "days": 0})); w.ExpiresAt != nil {
+	if w := decodeData[Watch](t, h.Do("PATCH", "/watchlist/31", nil, map[string]any{"days": 0})); w.ExpiresAt != nil {
 		t.Fatalf("explicit days 0 = %v", w.ExpiresAt)
 	}
-	// Moderators are neither put on the watch list nor banned by hand.
+	// Moderators are not put on the watch list by hand.
 	fh.Authz = func(uid int64, _ string) bool { return uid == 77 }
-	for _, path := range []string{"/watchlist", "/blocks"} {
+	for _, path := range []string{"/watchlist"} {
 		if resp := h.Do("POST", path, nil, map[string]any{"user_id": 77}); resp.GetStatus() != 400 || !strings.Contains(string(resp.GetBody()), `"staff"`) {
 			t.Fatalf("staff %s = %d %s", path, resp.GetStatus(), resp.GetBody())
 		}
 	}
-	// A user the core does not know is neither watched nor banned (new-api
+	// A user the core does not know is not watched (new-api
 	// AddModerationWatch); the console gets names of a page in one call, only
 	// for users the plugin's records name (32 exists but has none).
-	for _, path := range []string{"/watchlist", "/blocks"} {
+	for _, path := range []string{"/watchlist"} {
 		if resp := h.Do("POST", path, nil, map[string]any{"user_id": 999}); resp.GetStatus() != http.StatusNotFound || !strings.Contains(string(resp.GetBody()), "user_not_found") {
 			t.Fatalf("%s unknown user = %d %s", path, resp.GetStatus(), resp.GetBody())
 		}
@@ -439,7 +468,7 @@ func TestMessageParts(t *testing.T) {
 // testRec is a record as finish builds it.
 func testRec(uid int64, requestID, result, highest string, cats ...string) eventRec {
 	now := time.Now().UTC()
-	r := eventRec{At: now, RequestID: requestID, UserID: uid, GroupID: 9, Mode: ModeObserve, Timing: TimingPost, Result: result,
+	r := eventRec{At: now, RequestID: requestID, UserID: uid, GroupID: 9, Timing: TimingPost, Result: result,
 		HighestCategory: highest, HitCategories: append([]string{}, cats...), Trace: []byte(`{}`), KeepUntil: now.Add(time.Hour)}
 	if result == ResultHit {
 		r.Severity = "high"
@@ -513,7 +542,7 @@ func TestSuspiciousRecordWithNULIsStored(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(in["messages"]), "MOD-HIT-violence") {
 		t.Fatalf("input = %v", in)
 	}
-	waitFor(t, "watch entry and ban", func() bool { return p.isBlocked(43) })
+	waitFor(t, "watch entry", func() bool { _, ok := (*p.watch.Load())[43]; return ok })
 	if d := decodeData[UserDetail](t, h.Do("GET", "/users/43", nil, nil)); d.Watch == nil {
 		t.Fatal("the hit did not reach the watch list")
 	}
@@ -657,44 +686,30 @@ func TestDayStartIgnoresTimeZoneOfTime(t *testing.T) {
 	}
 }
 
-// The status counts enforce-level entries with new hits: under the default
-// level enforce that is where users with new hits are.
-func TestStatusBlockingWithNew(t *testing.T) {
+// The status counts the watch entries and those with new hits.
+func TestStatusWatchingWithNew(t *testing.T) {
 	mod := newFakeMod(t)
-	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
-	decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 5, "level": LevelObserve}))
-	decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 6, "level": LevelEnforce}))
-	waitFor(t, "watch entries in the hook", func() bool { return p.watchLevel(5) == LevelObserve && p.watchLevel(6) == LevelEnforce })
+	decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 5}))
 	counts := func() WatchCounts {
 		t.Helper()
 		return decodeData[Status](t, h.Do("GET", "/status", nil, nil)).Watch
 	}
-	if got := counts(); got != (WatchCounts{Watching: 1, Blocking: 1}) {
+	if got := counts(); got != (WatchCounts{Watching: 1}) {
 		t.Fatalf("before the hits: %+v", got)
 	}
-	// User 3 joins at enforce with the hit, user 6 is refused, user 5 hits
-	// at the observe level.
-	for _, uid := range []int64{3, 6, 5} {
+	for _, uid := range []int64{3, 5} {
 		mustHook(t, h, hookReqAs(uid, "", fmt.Sprintf("MOD-HIT-sexual by user %d", uid)))
 	}
-	want := WatchCounts{Watching: 1, WatchingWithNew: 1, Blocking: 2, BlockingWithNew: 2}
+	want := WatchCounts{Watching: 2, WatchingWithNew: 2}
 	waitFor(t, "the hits on the watch list", func() bool { return counts() == want })
-	// Seen entries leave the count.
 	if resp := h.Do("POST", "/watchlist/3/seen", nil, nil); resp.GetStatus() != http.StatusOK {
 		t.Fatalf("mark seen: %d %s", resp.GetStatus(), resp.GetBody())
 	}
-	want.BlockingWithNew = 1
+	want.WatchingWithNew = 1
 	if got := counts(); got != want {
 		t.Fatalf("after marking user 3 seen: %+v, want %+v", got, want)
-	}
-	var raw struct {
-		Data struct {
-			Watch map[string]int64 `json:"watch"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(h.Do("GET", "/status", nil, nil).GetBody(), &raw); err != nil || raw.Data.Watch["blocking_with_new"] != 1 {
-		t.Fatalf("status JSON watch = %v (%v)", raw.Data.Watch, err)
 	}
 }
 

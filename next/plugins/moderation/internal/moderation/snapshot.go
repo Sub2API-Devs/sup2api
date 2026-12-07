@@ -21,17 +21,15 @@ import (
 // node also polls config_state). verdict.changed carries the cache keys a
 // review changed ({"keys": [...]}): the other nodes drop them from memory.
 const (
-	TopicBlocksChanged  = "blocks.changed"
 	TopicConfigChanged  = "config.changed"
 	TopicWatchChanged   = "watch.changed"
 	TopicVerdictChanged = "verdict.changed"
 )
 
-// Watch levels (watchlist.level).
-const (
-	LevelObserve = "observe"
-	LevelEnforce = "enforce"
-)
+// Watch levels (watchlist.level). 0.16.0 neither reads nor changes the
+// level: it writes observe on the entries it adds, for the 0.15.x nodes of a
+// rolling upgrade (the column goes in 0.17.0).
+const LevelObserve = "observe"
 
 // liveFlow is a published, enabled flow.
 type liveFlow struct {
@@ -60,19 +58,19 @@ type snapshot struct {
 	// dead maps the flows that are not live to the reason (FallbackDisabled
 	// ...); a flow in neither map is gone.
 	dead map[int64]string
-	// byGroup maps the bound groups to their flow; nil = exempt (flow 0, the
-	// group is not moderated). A binding to a flow that is disabled,
-	// unpublished or gone is left out, so a wider binding applies. 0 =
-	// default.
-	byGroup map[int64]*liveFlow
+	// byGroup maps the bound groups to their binding; a nil flow = exempt
+	// (flow 0, the group is not moderated). A binding to a flow that is
+	// disabled, unpublished or gone is left out, so a wider binding applies.
+	// 0 = default.
+	byGroup map[int64]binding
 	// stale are the bindings left out of byGroup and byAccount, by group and
 	// account (account 0 = a group binding): what flowFor reports as the
 	// fallback of a request (§72.17).
 	stale  map[accountKey]StaleBinding
 	groups map[int64][]int64 // flow id -> bound groups
 	// byAccount maps the account bindings (group 0 = the account in any
-	// group) to their flow; nil and left out as in byGroup (§72.17).
-	byAccount map[accountKey]*liveFlow
+	// group) to their binding; nil flows and left out as in byGroup (§72.17).
+	byAccount map[accountKey]binding
 	// accountGroups are the groups with a binding of one of their accounts;
 	// anyGroupAccounts: some binding covers an account in every group. Both
 	// count only the bindings in byAccount.
@@ -81,14 +79,27 @@ type snapshot struct {
 	markers          [][]byte // self-request keys of the llm channels
 }
 
+// binding is a binding that applies: its flow (nil = not moderated) and how
+// the requests it covers are moderated (CONTRACTS §72.18).
+type binding struct {
+	flow *liveFlow
+	// group, account: the binding's key (account 0 = a group binding).
+	group, account int64
+	// mode: BindingPre or BindingPost; sampleRate: the percent of post
+	// requests moderated; simMode: the similarity block (stored only).
+	mode       string
+	sampleRate int
+	simMode    string
+}
+
 // accountKey is an account binding: the account within a group, or in any
 // group (group 0).
 type accountKey struct{ group, account int64 }
 
 func emptySnapshot() *snapshot {
 	return &snapshot{version: -1, channels: map[int64]*liveChannel{}, auditors: map[int64]*liveAuditor{},
-		flows: map[int64]*liveFlow{}, dead: map[int64]string{}, byGroup: map[int64]*liveFlow{}, groups: map[int64][]int64{},
-		stale: map[accountKey]StaleBinding{}, byAccount: map[accountKey]*liveFlow{}, accountGroups: map[int64]bool{}}
+		flows: map[int64]*liveFlow{}, dead: map[int64]string{}, byGroup: map[int64]binding{}, groups: map[int64][]int64{},
+		stale: map[accountKey]StaleBinding{}, byAccount: map[accountKey]binding{}, accountGroups: map[int64]bool{}}
 }
 
 // Flow sources (events.flow_source, CONTRACTS §72.17, 0.10.0): how a request
@@ -121,23 +132,34 @@ type StaleBinding struct {
 
 // flowMatch is how a request found its flow; fallback is set with
 // FlowSourceFallback: the most specific binding of the request that did not
-// apply.
+// apply. The binding that applied decides how the request is moderated
+// (mode, sampleRate; CONTRACTS §72.18).
 type flowMatch struct {
 	source   string
 	fallback *StaleBinding
+	binding
+}
+
+// pre: the request is moderated before it is sent on and refused on a hit.
+func (m flowMatch) pre() bool { return m.mode == BindingPre }
+
+// matched is the flow and match of binding b found as source.
+func matched(b binding, source string) (*liveFlow, flowMatch) {
+	return b.flow, flowMatch{source: source, binding: b}
 }
 
 // flowFor returns the flow of a group; a group without a binding of its own
 // (or bound to a flow that is disabled or unpublished) falls back to the
 // default flow (group 0). nil = not moderated.
 func (s *snapshot) flowFor(group int64) (*liveFlow, flowMatch) {
-	if f, ok := s.byGroup[group]; ok {
+	if b, ok := s.byGroup[group]; ok {
 		if group == 0 {
-			return f, flowMatch{source: FlowSourceDefault}
+			return matched(b, FlowSourceDefault)
 		}
-		return f, flowMatch{source: FlowSourceGroup}
+		return matched(b, FlowSourceGroup)
 	}
-	return s.byGroup[0], s.fallback(flowMatch{source: FlowSourceDefault}, accountKey{group, 0})
+	f, m := matched(s.byGroup[0], FlowSourceDefault)
+	return f, s.fallback(m, accountKey{group, 0})
 }
 
 // flowForAccount returns the flow of a request of group sent to account
@@ -149,11 +171,12 @@ func (s *snapshot) flowFor(group int64) (*liveFlow, flowMatch) {
 func (s *snapshot) flowForAccount(group, account int64) (*liveFlow, flowMatch) {
 	keys := [2]accountKey{{group, account}, {0, account}}
 	for i, k := range keys {
-		if f, ok := s.byAccount[k]; ok {
-			m := flowMatch{source: FlowSourceAccount}
+		if b, ok := s.byAccount[k]; ok {
+			source := FlowSourceAccount
 			if i == 1 {
-				m.source = FlowSourceAccountAny
+				source = FlowSourceAccountAny
 			}
+			f, m := matched(b, source)
 			return f, s.fallback(m, keys[:i]...)
 		}
 	}
@@ -175,11 +198,12 @@ func (s *snapshot) effectiveFlow(group, account int64) int64 {
 }
 
 // fallback is m, unless one of the more specific bindings passed over is
-// stale: then a fallback from the first of them.
+// stale: then a fallback from the first of them (the binding that applies
+// still decides how the request is moderated).
 func (s *snapshot) fallback(m flowMatch, passed ...accountKey) flowMatch {
 	for _, k := range passed {
 		if st, ok := s.stale[k]; ok {
-			return flowMatch{source: FlowSourceFallback, fallback: &st}
+			return flowMatch{source: FlowSourceFallback, fallback: &st, binding: m.binding}
 		}
 	}
 	return m
@@ -220,23 +244,25 @@ func (s *snapshot) stalled(k accountKey, flowID int64) bool {
 // bindGroup records a group binding. Flow 0 exempts the group; a flow that
 // is disabled, unpublished or gone leaves the group without a binding, so
 // the default flow applies (the console still lists the group, groupsOf).
-func (s *snapshot) bindGroup(group, flowID int64) {
+func (s *snapshot) bindGroup(group, flowID int64, b binding) {
 	if flowID != 0 {
 		s.groups[flowID] = append(s.groups[flowID], group)
 	}
 	if !s.stalled(accountKey{group, 0}, flowID) {
-		s.byGroup[group] = s.flows[flowID]
+		b.flow = s.flows[flowID]
+		s.byGroup[group] = b
 	}
 }
 
 // bindAccount records an account binding. Flow 0 exempts the account; a
 // flow that is disabled, unpublished or gone is left out: a wider binding
 // applies, and the binding does not make its group per account.
-func (s *snapshot) bindAccount(k accountKey, flowID int64) {
+func (s *snapshot) bindAccount(k accountKey, flowID int64, b binding) {
 	if s.stalled(k, flowID) {
 		return
 	}
-	s.byAccount[k] = s.flows[flowID]
+	b.flow = s.flows[flowID]
+	s.byAccount[k] = b
 	if k.group == 0 {
 		s.anyGroupAccounts = true
 	} else {
@@ -291,13 +317,13 @@ func (s *snapshot) mixedImages(f *liveFlow) bool {
 
 // bound reports whether any group or account runs a flow.
 func (s *snapshot) bound() bool {
-	for _, f := range s.byGroup {
-		if f != nil {
+	for _, b := range s.byGroup {
+		if b.flow != nil {
 			return true
 		}
 	}
-	for _, f := range s.byAccount {
-		if f != nil {
+	for _, b := range s.byAccount {
+		if b.flow != nil {
 			return true
 		}
 	}
@@ -316,13 +342,8 @@ func (s *snapshot) isSelf(text string) bool {
 
 // watchEntry is the in-memory watch state of one user.
 type watchEntry struct {
-	Level   string
 	Expires time.Time // zero = no expiry
-	Locked  bool      // puts the user on a list (locks.go)
 }
-
-// lock names the list of a locked entry ("" = not locked).
-func (e watchEntry) lock() string { return lockOf(e.Locked, e.Level) }
 
 func secretContext(id int64, what string) string {
 	return "channel:" + strconv.FormatInt(id, 10) + ":" + what
@@ -439,14 +460,14 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 		return nil, err
 	}
 	for _, g := range groups {
-		s.bindGroup(g.GroupID, g.FlowID)
+		s.bindGroup(g.GroupID, g.FlowID, binding{group: g.GroupID, mode: g.Mode, sampleRate: g.SampleRate, simMode: g.SimMode})
 	}
 	var accounts []model.FlowAccount
 	if err := db.Find(&accounts).Error; err != nil {
 		return nil, err
 	}
 	for _, a := range accounts {
-		s.bindAccount(accountKey{a.GroupID, a.AccountID}, a.FlowID)
+		s.bindAccount(accountKey{a.GroupID, a.AccountID}, a.FlowID, binding{group: a.GroupID, account: a.AccountID, mode: a.Mode, sampleRate: a.SampleRate, simMode: a.SimMode})
 	}
 	p.proxies.retain(proxies)
 	return s, nil
@@ -555,13 +576,13 @@ func (p *Plugin) reloadWatch(ctx context.Context) error {
 		return err
 	}
 	var rows []model.Watch
-	err = db.Select("user_id, level, expires_at, locked").Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Find(&rows).Error
+	err = db.Select("user_id, expires_at").Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Find(&rows).Error
 	if err != nil {
 		return err
 	}
 	m := make(map[int64]watchEntry, len(rows))
 	for _, w := range rows {
-		e := watchEntry{Level: w.Level, Locked: w.Locked}
+		var e watchEntry
 		if w.ExpiresAt != nil {
 			e.Expires = *w.ExpiresAt
 		}
@@ -570,22 +591,6 @@ func (p *Plugin) reloadWatch(ctx context.Context) error {
 	p.watch.Store(&m)
 	p.watchVersion.Store(st.WatchVersion)
 	return nil
-}
-
-// userLock names the list that uid's live entry in memory puts the user on
-// ("" = none).
-func (p *Plugin) userLock(uid int64) string {
-	e, _ := p.liveWatch(uid)
-	return e.lock()
-}
-
-// liveWatch returns the user's live watch entry (ok = watched).
-func (p *Plugin) liveWatch(uid int64) (watchEntry, bool) {
-	e, ok := (*p.watch.Load())[uid]
-	if !ok || (!e.Expires.IsZero() && !p.now().Before(e.Expires)) {
-		return watchEntry{}, false
-	}
-	return e, true
 }
 
 // pollVersions reloads what changed since the last load (config_state).

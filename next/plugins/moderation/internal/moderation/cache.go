@@ -1332,7 +1332,7 @@ func (p *Plugin) clearVerdictCache(ctx context.Context, _ *pluginv1.HTTPRequest)
 		return nil, err
 	}
 	epoch := st.CacheEpoch
-	p.cache.Store(newLRU(p.cfg.Load().CacheEntries))
+	p.cache.Store(newLRU(cacheEntries))
 	p.configChanged(ctx)
 	return pluginsdk.DataResponse(map[string]any{"epoch": epoch}), nil
 }
