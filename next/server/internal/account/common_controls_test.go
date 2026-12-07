@@ -250,8 +250,9 @@ func TestCommonControlOwnLevelClamp(t *testing.T) {
 	weight, maxc := 300, 0
 	e.gen.types[0].Type.DefaultLimits = &manifest.AccountDefaultLimits{Weight: &weight, MaxConcurrency: &maxc}
 	e.gen.types[0].Type.CommonControls = map[string]manifest.AccountCommonControl{"priority": {Default: json.RawMessage(`500`)}}
+	// defaultLimits are the defaults of omitted fields too (CONTRACTS §158).
 	acc := e.createAs(alice, "omitted", nil)
-	require.Equal(t, []any{100.0, 1.0, 10.0}, []any{acc["priority"], acc["weight"], acc["max_concurrency"]})
+	require.Equal(t, []any{100.0, 100.0, 10.0}, []any{acc["priority"], acc["weight"], acc["max_concurrency"]})
 	acc = e.createAs(alice, "prefilled", map[string]any{"priority": 500, "weight": 300, "max_concurrency": 0})
 	require.Equal(t, []any{100.0, 100.0, 10.0}, []any{acc["priority"], acc["weight"], acc["max_concurrency"]})
 	require.Equal(t, 500.0, e.createAs(e.uid, "admin", nil)["priority"])
