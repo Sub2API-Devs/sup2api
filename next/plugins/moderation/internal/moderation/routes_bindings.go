@@ -32,8 +32,8 @@ const (
 // flow, or the flow of the wider binding that decides - for an account in
 // any group, that of a group without a binding of its own. Mode, SimMode and
 // SampleRate are how the requests it covers are moderated (CONTRACTS
-// §72.18): BindingPost or BindingPre, the similarity block (stored only in
-// 0.16.0) and the percent of post requests moderated.
+// §72.18): BindingPost or BindingPre, the similarity block (SimOff,
+// SimShadow, SimEnforce; §72.19) and the percent of post requests moderated.
 type Binding struct {
 	Kind            string `json:"kind"`
 	GroupID         int64  `json:"group_id"`

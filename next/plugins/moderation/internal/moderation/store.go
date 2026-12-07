@@ -52,6 +52,14 @@ type eventRec struct {
 	// (flowMatch, CONTRACTS §72.17, 0.10.0); NULL when "".
 	FlowSource   string
 	FlowFallback *StaleBinding
+	// SimHit: decided by the similarity block; SimConflict: the auditors
+	// passed a request the similarity block found close to a blocked one
+	// (simblock.go).
+	SimHit      bool
+	SimConflict bool
+	// simEntry is the similarity entry the record makes once written
+	// (simStore); not a column.
+	simEntry *simPending
 }
 
 // fillFromTrace derives result, categories and severity.
@@ -197,7 +205,7 @@ func (r *eventRec) row() model.Event {
 		InputMessage: r.InputMessage, InputMessageSize: r.InputMessageSize, ImageCount: r.ImageCount, KeepUntil: &keepUntil,
 		QueueMs: r.QueueMs, Endpoint: r.Endpoint, SessionFp: r.SessionFp, Replayed: r.Replayed,
 		FlowSource: nullIfEmpty(r.FlowSource), FlowFallbackID: fallbackID, FlowFallbackReason: fallbackReason,
-		Level: &mode}
+		Level: &mode, SimHit: r.SimHit, SimConflict: r.SimConflict}
 }
 
 // nullIfEmpty is NULL for "".
@@ -240,14 +248,16 @@ func (p *Plugin) writeEvents(ctx context.Context, evs []eventRec) ([]int64, erro
 }
 
 // afterWrite applies the watch list (§72.8) to the suspicious records of a
-// written batch. A replayed cached hit is not a new violation (history sent
-// again would count once per turn): it does not watch the user (new-api
-// escalate.go onSuspicious).
+// written batch and stores the similarity entries they make (simStore). A
+// replayed cached hit is not a new violation (history sent again would count
+// once per turn): it does not watch the user (new-api escalate.go
+// onSuspicious); neither does a similarity block, for the same reason.
 func (p *Plugin) afterWrite(ctx context.Context, evs []eventRec, ids []int64) {
+	p.simStore(ctx, evs, ids)
 	c := p.cfg.Load()
 	watchChanged := false
 	for i, e := range evs {
-		if !e.suspicious() || e.Replayed || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
+		if !e.suspicious() || e.Replayed || e.SimHit || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
 			continue
 		}
 		changed, err := p.recordWatchHit(ctx, c, e, ids[i])
@@ -413,6 +423,9 @@ func (p *Plugin) refreshLoop(ctx context.Context) {
 		}
 		if err := p.pollVersions(rctx); err != nil && ctx.Err() == nil {
 			p.log.Debug("moderation: config reload failed", "error", err.Error())
+		}
+		if err := p.simSync(rctx); err != nil && ctx.Err() == nil {
+			p.log.Debug("moderation: similarity index sync failed", "error", err.Error())
 		}
 		cancel()
 	}
