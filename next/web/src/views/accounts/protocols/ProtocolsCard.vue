@@ -1,9 +1,8 @@
 <script setup lang="ts">
 // 协议 of the account editor (DESIGN-2026-12-05-PROTOCOL-FLOW §2): a flow per
 // exit (a native protocol, passed through and ticked by default) with the
-// protocols converted into it; the models are chosen on the exit. A new
-// account says how many entries it ticked as the plugin suggests, and ticks
-// differing from the suggestion can be put back to it. A conversion into no
+// protocols converted into it; the models are chosen on the exit. Ticks
+// differing from the plugin's suggestion can be put back to it. A conversion into no
 // exit of the type is listed below, only to tick or untick. JSON shows the
 // flow by exit (flowJSON).
 // The findings (protocolBinding.bindingIssues) and the server's errors of the
@@ -29,7 +28,7 @@ const props = defineProps<{
   disabled?: boolean
 }>()
 const { t } = useI18n()
-const { columns, models, protocols, rules, prefilled, differsFromSuggested, staleExtra, view, text, textProblem, issues } = props.editor
+const { columns, models, protocols, rules, differsFromSuggested, staleExtra, view, text, textProblem, issues } = props.editor
 /**
  * Ids the flow has no node for, each only to remove: opened ones the type no
  * longer declares (its endpoint is gone), and ticked ones no converter serves now.
@@ -59,9 +58,8 @@ const serverLines = computed(() => {
   <SCard :title="t('accounts.protocols.card.title')" :subtitle="t('accounts.protocols.card.subtitle')" data-testid="protocols-card">
     <template #actions><SSegmented size="sm" :options="views" :model-value="view" :aria-label="t('accounts.protocols.card.title')" data-testid="protocols-view" @update:model-value="editor.setView($event as ProtocolView)" /></template>
     <div v-if="view === 'visual'" class="space-y-3">
-      <div v-if="prefilled || differsFromSuggested" class="flex flex-wrap items-center gap-2">
-        <SAlert v-if="prefilled" tone="info" dense class="min-w-0 flex-1" data-testid="protocols-prefilled">{{ t('accounts.protocols.card.prefilled', { n: prefilled }) }}</SAlert>
-        <SButton v-if="differsFromSuggested" size="xs" variant="ghost" class="ms-auto" :disabled="disabled" data-testid="protocols-reset-suggested" @click="editor.resetToSuggested()">{{ t('accounts.protocols.card.resetSuggested') }}</SButton>
+      <div v-if="differsFromSuggested" class="flex justify-end">
+        <SButton size="xs" variant="ghost" :disabled="disabled" data-testid="protocols-reset-suggested" @click="editor.resetToSuggested()">{{ t('accounts.protocols.card.resetSuggested') }}</SButton>
       </div>
       <div class="hidden border border-transparent px-3 text-xs font-medium text-fg-subtle sm:grid" :style="{ gridTemplateColumns: FLOW_COLUMNS }" data-testid="protocol-flow-head">
         <span>{{ t('accounts.protocols.card.flow.entries') }}</span><span /><span class="text-center">{{ t('accounts.protocols.card.flow.hub') }}</span><span /><span>{{ t('accounts.protocols.card.flow.exits') }}</span>
