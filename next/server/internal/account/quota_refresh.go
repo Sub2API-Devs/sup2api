@@ -146,8 +146,24 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 	if applied {
 		s.evictQuotaCache(ctx, a.ID)
 		s.quotaChanged(ctx, a.ID)
+		if queryErr == nil {
+			s.applyQuotaAutomaticState(ctx, bt.Plugin.Key, a.ID, res.GetAutomaticState())
+		}
 	}
 	return s.d.DB.AccountQuota(ctx, a.ID)
+}
+
+// applyQuotaAutomaticState applies the clear a successful quota query asked
+// for (QuotaResult.automatic_state, CONTRACTS §159.5), after its windows are
+// stored: applied earlier, the status change would end the query's lease.
+// Only a clear is taken; a failure is logged, the query stands.
+func (s *Service) applyQuotaAutomaticState(ctx context.Context, pluginKey string, id int64, st *pluginv1.AccountAutomaticState) {
+	if st == nil || st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
+		return
+	}
+	if _, err := s.ApplyPluginAccountAutomaticState(ctx, pluginKey, id, st); err != nil {
+		slog.WarnContext(ctx, "account: apply the quota query's automatic state", "plugin", pluginKey, "account", id, "err", err)
+	}
 }
 
 func (s *Service) sweepQuotas(ctx context.Context) error {
