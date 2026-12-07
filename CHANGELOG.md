@@ -8,13 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新（无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 - **codex 0.7.1**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-CODEX §38）：恢复按需查询 `GET /backend-api/wham/usage`（清单 `quota.query`，不加 `autoRefresh`，只在手动刷新和用了重置次数后查）。请求经 `sub2api-codex-cli` 传输桥发出，请求头对齐官方 TUI 0.174.0（带 `x-openai-codex-luna-reserve: 1`、`accept: */*`，无 `originator`，辅助进程按官方顺序重排）。两个窗口按时长映射到与响应头相同的 `5h` / `7d`，这次没报的 `5h` / `7d` 记为未知，不再留下旧的 100%。查询失败（401/403、网络错误）在额度单元格显示原因，不当成新结果，不改调度状态。`POST /reset-credits/consume` 成功（`reset` / `already_redeemed`）后自动再查一次，重置页和账号列表马上看到回落后的用量；应答加 `usage_refreshed`、`usage_error`。
 - **额度回落后自动解除“用满”停用**（CONTRACTS §159.5，PLUGIN-CODEX §38.5）：`AccountAutomaticState` 加 `clear_reason_prefix`（CLEAR 只解除原因匹配的自动停用与冷却），`QuotaResult` 加 `automatic_state`（核心在写完快照后应用其中的 CLEAR，失败查询与 DISABLE 忽略）。codex 在 `wham/usage` 明确显示未用满（`limit_reached=false` 且每个窗口 < 100%）时请核心解除自己因额度用满设置的停用与冷却；管理员停用和其它原因的停用不动，查询失败不动状态。`POST /reset-credits/consume` 成功后先查一次用量，由查询决定是否解除（只重置了 5h、周窗口仍满时不解除），查询失败才发带前缀的 CLEAR；令牌吊销（401）等其它原因的自动停用在用了重置次数后保留（0.7.0 会一并清掉）。`account_restored` 改为账号此刻是否可用，为 false 时重置页提示账号仍处于停用。额度查询的 CLEAR 只删除查询开始前就有的冷却，查询中途新写的冷却保留。占位窗口（只有“未知”）只替换快照里已有的 key，不再给没有 5 小时窗口的账号写入永久的“5h 未知”（CONTRACTS §159.7）。重置页在账号列表传入新额度后改用新值。
 - **codex 全部上游请求经 `sub2api-codex-cli`**（CONTRACTS §159.6，PLUGIN-CODEX §38.6）：逐一盘点 usage、重置次数 list / consume、令牌刷新、设备码登录与换令牌、accounts/check、账号测试、对话 HTTP / WS，都经传输桥发出；重置次数请求头改为官方 `/wham/*` 那几项（去掉 `originator`、`accept: */*`），辅助进程对所有 `/backend-api/wham/*` 按官方顺序排头。核心加固：账号代理不可用时传输桥 fail-closed，不再退回核心 Go 传输。e2e 断言上游收到的每个请求都经辅助进程。
-- 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1（旧核心不满足 `hostCompat`）。
+- **grok_build 0.3.2：额度显示与快照，用满时暂停到本期结束**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-GROK-BUILD §6，CONTRACTS §159.8）：三种账号类型声明 `quota.query`（不加 `autoRefresh`，只在控制台手动刷新时查），查询 `GET <base>/billing?format=credits`，经 `sub2api-grok-cli` 传输桥发出；`creditUsagePercent` 作用量、`currentPeriod.end` 作重置时间，窗口按周期类型命名（`weekly` 周额度、`monthly` 月额度、`daily` 日额度，其它 `period` 本期额度），写进核心额度快照，账号列表显示额度格。402、403 spending-limit、429 余额不足不再只冷却 15 分钟：暂停（插件自动停用 + 同时刻冷却）到本期结束，结束时间依次取错误响应体里的重置时间（`reset_at`、`resets_at`、`period_end`、`currentPeriod.end` 等）、最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）、`Retry-After`（往往很短，不会压过已知的周期结束时间），都没有才退回 15 分钟冷却；最长 31 天。原因统一以 `Grok usage limit reached` 开头（去掉非法 UTF-8，不超过 1000 字节）。“余额不足”只认明确的码和词，去掉了过宽的 “exhausted your”，普通限流（如 “exhausted your rate limit”）不会再被当成余额用完；`spending_limit` 下划线写法的 403 也不再被当成封禁。发布了故障策略时只执行插件的临时停用，账号不能停用时冷却按策略走。其余周期 key 报占位窗口，按 §159.7 只替换已有的 key，周期类型变了不留旧的 100%，也不多出空格。手动刷新查到 `creditUsagePercent < 100` 时只解除这一类暂停（`clear_reason_prefix`），管理员停用、封禁等其它原因不动，查询失败不动状态。中途充值后在账号列表刷新用量即可恢复，账单页加了说明。账单页的 `/billing/probe` 保持不变（另外记下周期结束时间）。
+- 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1、grok_build 0.3.2（旧核心不满足 `hostCompat`）。
 
 ### 核心 0.3.4（开发中，讨论串 #31）：清单的模型协议建议，第一方插件的建议协议调整（无迁移，可滚动；插件协议 4、Host API 11 不变）
 

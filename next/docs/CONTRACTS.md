@@ -10886,7 +10886,7 @@ newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认�
 - 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
 - 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。
 
-## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed）
+## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed；159.7：占位窗口只替换、不新增；159.8：grok_build 0.3.2 额度快照与用满暂停到本期结束）
 
 ### 159.1 背景
 
@@ -10965,3 +10965,14 @@ codex 全部上游请求：
 ### 159.7 占位窗口只替换、不新增（审查意见，#32）
 
 额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
+
+### 159.8 grok_build 0.3.2：额度快照，用满时暂停到本期结束（用户决定 2026-12-07，#32；细节见 PLUGIN-GROK-BUILD §6）
+
+不改契约，只用 159.2、159.5 已有的能力（`hostCompat` `>=0.3.5 <0.4.0`，因为用到 `QuotaResult.automatic_state` 与 `clear_reason_prefix`）。
+
+- 清单：`grok_oauth`、`grok_device`、`grok_sso` 加 `quota: {query: true, windows: [...]}`，**不加 `autoRefresh`**，只有控制台强制刷新（与 159.2 的调用）会查。窗口 key 按 `currentPeriod.type` 命名：`weekly`、`monthly`、`daily`，其它为 `period`，四个都在清单里带中英文标签。
+- `BuildQuotaRequest`：`GET <账号 base_url，默认 https://cli-chat-proxy.grok.com/v1>/billing?format=credits`，头与账单页探针相同（账号身份头加 `x-userid`）。grok_build 声明了 `exec` + `net.direct`，按 159.6 经 `sub2api-grok-cli` 传输桥发出，核心 Go 传输不直连。
+- `ParseQuotaResponse`：`config.creditUsagePercent`（数字、数字字符串或 proto3 `Cent`）为用量，缺失为 `utilization_unknown`，大于 100 原样记录；`config.currentPeriod.end`（RFC 3339、`YYYY-MM-DD` 取当天 0 点 UTC、Unix 秒或毫秒）为重置时刻，缺失为未知。401/403 → `AUTH_REJECTED`，其他失败（含没有 `config` 对象）→ `TRANSIENT`，令牌脱敏；失败不动账号状态。成功且用量 `< 100` 时结果带 `{ACTION_CLEAR, clear_reason_prefix: "Grok usage limit reached"}`。未来的周期结束时间另存进插件 KV（命名空间 `period_end`，键为账号 id，存到结束时刻、最多 31 天），账单页 `/billing/probe` 成功时也写。
+- `ClassifyError`：402、403 spending-limit（不是封禁）、429 余额不足为“用满”。暂停到：错误响应体的重置时间（`reset_at`、`resets_at`、`resetAt`、`resetsAt`、`period_end`、`periodEnd`、`currentPeriod.end`，顶层或 `error` 下）→ KV 里的周期结束时间 → `Retry-After`（往往很短，排在周期结束之后，只在不知道周期结束时用）；取第一个晚于现在的，最长 31 天。有时间时回 `automatic_state` DISABLE（`until_unix`）并冷却到同一时刻，原因 `Grok usage limit reached until <RFC3339> (<来源>, <状态码>) [<code>]: <message>`；都没有时只冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。其它错误的分类不变。原因去掉非法 UTF-8、截到 1000 字节内；“余额不足”只认明确的码和词（不再认宽泛的 “exhausted your”）。发布了故障策略时只有 DISABLE 被执行（§69），账号不能停用时冷却按策略走。
+- 快照残留：每次成功查询对这次没报的其余三个周期 key 报占位窗口（只有 `utilization_unknown`，其它字段全空）。按 159.7，占位只替换快照里已有的 key、不新增，所以周期类型变了时旧 key 的旧值（可能是 100%）被替换成未知，从没出现过的 key 不会多出空格。
+- 测试：grok `quota_test.go`（请求构造与头、三种类型、`api.x.ai` 不带 cli-chat-proxy 头、缺字段、百分比 > 100、各种结束时间格式、失败与脱敏、KV 记录；`ClassifyError` 的三种用满、各来源优先级、31 天上限、过去的时间被忽略、`Retry-After` 很短而 KV 有周期结束时取周期结束；账单页探针写 KV、其它错误不受影响；CLEAR 的前缀覆盖所有用满原因且不覆盖其它原因）、`manifest_test.go`（`query` 有、`autoRefresh` 无、窗口与标签、`hostCompat`）、账单页 `GrokBuildBillingTab.spec.ts`（说明文字）。

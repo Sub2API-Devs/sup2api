@@ -20,11 +20,11 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.1" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.2" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.0 is the first of plugin protocol 4 (exec + net.direct CLI transport bridges since 0.1.321).
-	if m.HostCompat != ">=0.3.0 <0.4.0" {
+	// Core 0.3.5: QuotaResult.automatic_state and clear_reason_prefix (CONTRACTS §159.5).
+	if m.HostCompat != ">=0.3.5 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -46,6 +46,25 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 		gotTypes = append(gotTypes, at.ID)
 		if !slices.Contains(at.DefaultModels, "grok-voice") {
 			t.Errorf("%s defaultModels missing grok-voice: %v", at.ID, at.DefaultModels)
+		}
+	}
+	// Every type queries its credits on a force refresh only (no autoRefresh),
+	// keyed by billing period (quota.go periodWindowKey).
+	for _, at := range m.AccountTypes {
+		q := at.Quota
+		if q == nil || !q.Query || q.AutoRefresh || len(q.Headers) != 0 || len(q.Events) != 0 {
+			t.Errorf("%s quota = %+v, want query without autoRefresh", at.ID, q)
+			continue
+		}
+		var keys []string
+		for _, w := range q.Windows {
+			keys = append(keys, w.Key)
+			if w.Label["en"] == "" || w.Label["zh"] == "" || w.ShortLabel["en"] == "" || w.ShortLabel["zh"] == "" {
+				t.Errorf("%s window %s labels = %+v / %+v", at.ID, w.Key, w.Label, w.ShortLabel)
+			}
+		}
+		if !slices.Equal(keys, []string{"weekly", "monthly", "daily", "period"}) {
+			t.Errorf("%s quota windows = %v", at.ID, keys)
 		}
 	}
 	wantTypes := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
