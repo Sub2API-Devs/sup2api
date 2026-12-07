@@ -94,8 +94,9 @@ type ResetConsumeRequest struct {
 }
 
 // ResetConsumeResponse answers a consume that spent (or had already spent)
-// the credit. AccountRestored reports whether the core cleared the account's
-// automatic state (the disable or cool-down of a used-up window).
+// the credit. AccountRestored reports whether the core applied the clear of
+// the account's used-up-window block (its disable or cool-down whose reason
+// starts with usageLimitReason; any other reason's block stays).
 // UsageRefreshed reports whether the core then queried the account's usage
 // (wham/usage) and wrote it to the quota snapshot; UsageError says why not.
 type ResetConsumeResponse struct {
@@ -204,13 +205,16 @@ func (p *Plugin) consumeReset(ctx context.Context, id int64, c credentials, cred
 	return res.Get("code").String(), int(res.Get("windows_reset").Int()), nil
 }
 
-// restoreAccount clears the account's automatic state (the disable or
-// cool-down a used-up window set). A failure is only logged: the reset has
-// been spent either way, and the state lapses at the window's reset.
+// restoreAccount lifts the account's used-up-window block: the disable or
+// cool-down ClassifyError set with usageLimitReason, and only that one. A
+// reset fixes the usage, not a revoked token or any other reason's block,
+// which stays (clear_reason_prefix, CONTRACTS §159.5). A failure is only
+// logged: the reset has been spent either way, and the state lapses at the
+// window's reset.
 func (p *Plugin) restoreAccount(ctx context.Context, id int64) bool {
 	_, err := pluginsdk.SetAccountAutomaticState(ctx, p.host, &pluginv1.SetAccountAutomaticStateRequest{
 		AccountId: id,
-		State:     &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR},
+		State:     liftUsageLimit(),
 	})
 	if err != nil {
 		p.log.Warn("codex: clear the account state after a reset", "account_id", id, "error", err.Error())

@@ -51,6 +51,10 @@ type resetClient struct {
 	sent              []sentRequest
 	clears            []*pluginv1.SetAccountAutomaticStateRequest
 	clearErr          error
+	// status and reason play the account's automatic state as the core
+	// keeps it: a clear lifts an auto_disabled account only when its reason
+	// starts with the clear's prefix ("" = active).
+	status, reason string
 	// refresh plays the core's RefreshAccountQuota (resetEnv.coreRefresh);
 	// refreshed records the accounts asked for.
 	refresh   func(ctx context.Context, id int64) (*pluginv1.RefreshAccountQuotaResponse, error)
@@ -104,7 +108,14 @@ func (c *resetClient) SetAccountAutomaticState(_ context.Context, in *pluginv1.S
 	if c.clearErr != nil {
 		return nil, c.clearErr
 	}
-	return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: "active"}, nil
+	if c.status == "auto_disabled" && strings.HasPrefix(c.reason, in.GetState().GetClearReasonPrefix()) {
+		c.status, c.reason = "active", ""
+		return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: "active"}, nil
+	}
+	if c.status == "" {
+		return &pluginv1.SetAccountAutomaticStateResponse{Status: "active"}, nil
+	}
+	return &pluginv1.SetAccountAutomaticStateResponse{Status: c.status, Reason: c.reason}, nil
 }
 
 func (c *resetClient) requests() []sentRequest {
@@ -413,10 +424,14 @@ func TestResetConsumeOutcomes(t *testing.T) {
 				return
 			}
 			// The reset's CLEAR, then the usage query's own (the usage is back
-			// under its limits): only the used-up-window block.
-			if len(clears) != 2 || clears[0].GetAccountId() != resetDeviceID || clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR ||
-				clears[0].GetState().GetClearReasonPrefix() != "" || clears[1].GetState().GetClearReasonPrefix() != usageLimitReason {
-				t.Errorf("clears = %v", clears)
+			// under its limits): both only the used-up-window block.
+			if len(clears) != 2 || clears[0].GetAccountId() != resetDeviceID {
+				t.Fatalf("clears = %v", clears)
+			}
+			for _, c := range clears {
+				if c.GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || c.GetState().GetClearReasonPrefix() != usageLimitReason {
+					t.Errorf("clear = %v", c)
+				}
 			}
 		})
 	}
@@ -662,5 +677,33 @@ func TestParseResetCreditsCountsAvailableWithoutCount(t *testing.T) {
 	got, _ = parseResetCredits([]byte(`{"available_count":5,"credits":[]}`))
 	if got.AvailableCount != 5 {
 		t.Fatalf("explicit count = %d, want 5", got.AvailableCount)
+	}
+}
+
+// A reset lifts only the used-up-window block: an account the plugin
+// disabled for another reason (a revoked token) stays disabled after the
+// consume, and the used-up one is back.
+func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
+	for _, tc := range []struct {
+		reason, want string
+	}{
+		{usageLimitReason + " until 2026-12-07T10:00:00Z (primary window reset)", "active"},
+		{"upstream rejected the access token (401): token_revoked", "auto_disabled"},
+	} {
+		e := newResetEnv(t)
+		e.client.status, e.client.reason = "auto_disabled", tc.reason
+		// The usage stays used up, so only the reset's own clear runs.
+		e.usage = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":null}}`
+		e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+		r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+		if r.GetStatus() != 200 {
+			t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
+		}
+		if clears := e.client.clearCalls(); len(clears) != 1 || clears[0].GetState().GetClearReasonPrefix() != usageLimitReason {
+			t.Errorf("%s: clears = %v", tc.reason, clears)
+		}
+		if e.client.status != tc.want {
+			t.Errorf("%s: status after the reset = %s, want %s", tc.reason, e.client.status, tc.want)
+		}
 	}
 }
