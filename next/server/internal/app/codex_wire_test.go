@@ -73,6 +73,20 @@ type mockCodexWireUpstream struct {
 	usageCalls   []recordedCodexWireCall
 	usageAnswer  string
 	consumeCalls []recordedCodexWireCall
+	listCalls    []recordedCodexWireCall
+	// usedUp makes /responses answer 429 with a used-up 5h window.
+	usedUp bool
+}
+
+// allCalls are every request the upstream got, by kind.
+func (m *mockCodexWireUpstream) allCalls() map[string][]recordedCodexWireCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return map[string][]recordedCodexWireCall{
+		"auth": append([]recordedCodexWireCall(nil), m.authCalls...), "responses": append([]recordedCodexWireCall(nil), m.httpCalls...),
+		"usage": append([]recordedCodexWireCall(nil), m.usageCalls...), "consume": append([]recordedCodexWireCall(nil), m.consumeCalls...),
+		"reset-list": append([]recordedCodexWireCall(nil), m.listCalls...),
+	}
 }
 
 func newMockCodexWireUpstream(t *testing.T) *mockCodexWireUpstream {
@@ -303,6 +317,15 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		_, _ = io.WriteString(w, answer)
 		return
 	}
+	if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" && r.Method == http.MethodGet {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.listCalls = append(m.listCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"available_count":1,"credits":[{"id":"c1","status":"available","granted_at":"2026-12-01T00:00:00Z","expires_at":null}]}`)
+		return
+	}
 	if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits/consume" && r.Method == http.MethodPost {
 		call := m.recordCall(r)
 		m.mu.Lock()
@@ -320,6 +343,18 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		idx := len(m.httpCalls)
 		m.mu.Unlock()
 
+		m.mu.Lock()
+		usedUp := m.usedUp
+		m.mu.Unlock()
+		if usedUp {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Codex-Primary-Used-Percent", "100")
+			w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+			w.Header().Set("X-Codex-Primary-Reset-At", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
+			return
+		}
 		if !gjson.GetBytes(call.Body, "stream").Bool() || gjson.GetBytes(call.Body, "store").Bool() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -1068,6 +1103,31 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			`"secondary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":86400,"reset_at":%d}}}`,
 			primary, time.Now().Add(time.Hour).Unix(), secondary, time.Now().Add(24*time.Hour).Unix())
 	}
+	// A 429 with a used-up 5h window disables the account until the reset
+	// (the plugin's automatic state, reason "Codex usage limit reached ...").
+	up.mu.Lock()
+	up.usedUp = true
+	up.mu.Unlock()
+	limRaw, _ := json.Marshal(map[string]any{"model": "gpt-6-sol", "input": "over the limit", "stream": false})
+	limReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(limRaw))
+	limReq.Header.Set("Authorization", "Bearer "+apiKey)
+	limReq.Header.Set("Content-Type", "application/json")
+	limResp, err := httpCli.Do(limReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = limResp.Body.Close()
+	up.mu.Lock()
+	up.usedUp = false
+	up.mu.Unlock()
+	accountStatus := func() (string, string) {
+		a := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", accountID), nil)
+		return a.Get("status").String(), a.Get("status_reason").String()
+	}
+	if st, reason := accountStatus(); limResp.StatusCode == 200 || st != "auto_disabled" || !strings.HasPrefix(reason, "Codex usage limit reached") {
+		t.Fatalf("after a used-up 429: HTTP %d, account %s %q", limResp.StatusCode, st, reason)
+	}
+
 	up.mu.Lock()
 	up.usageAnswer = usageAt(100, 100)
 	connectsBefore := len(up.connectHosts)
@@ -1093,6 +1153,36 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		usageCalls[0].SNI != "chatgpt.com" {
 		t.Fatalf("usage query headers: %v (sni %s)", uh, usageCalls[0].SNI)
 	}
+	// Still used up: the account stays disabled.
+	if st, _ := accountStatus(); st != "auto_disabled" {
+		t.Fatalf("a used-up usage query lifted the disable: %s", st)
+	}
+	// Back under the limits: the force refresh lifts the plugin's
+	// usage-limit disable (clear_reason_prefix).
+	up.mu.Lock()
+	up.usageAnswer = usageAt(2, 40)
+	up.mu.Unlock()
+	if q := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", accountID), nil); q.Get(`windows.#(key=="5h").utilization`).Float() != 2 {
+		up.mu.Lock()
+		n := len(up.usageCalls)
+		up.mu.Unlock()
+		t.Fatalf("force refresh under the limits (%d usage queries): %s\ncore log:\n%s", n, q.Raw, coreLog)
+	}
+	if st, reason := accountStatus(); st != "active" || reason != "" {
+		t.Fatalf("usage back under the limits: account %s %q", st, reason)
+	}
+	// The reset credits list goes through the bridge with the official headers.
+	listed0 := mustOK(http.MethodPost, "/p/codex/reset-credits/list", map[string]any{"account_id": accountID})
+	if listed0.Get("available_count").Int() != 1 {
+		t.Fatalf("reset list: %s", listed0.Raw)
+	}
+	up.mu.Lock()
+	lh := up.listCalls[len(up.listCalls)-1].Headers
+	up.mu.Unlock()
+	if lh.Get("Authorization") != "Bearer "+accessToken || lh.Get("Accept") != "*/*" || lh.Get("Originator") != "" ||
+		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.174.0 (") || len(lh) != 5 {
+		t.Fatalf("reset list headers: %v", lh)
+	}
 
 	// A spent official reset reads the usage again (HostService.
 	// RefreshAccountQuota): the snapshot shows the reset at once.
@@ -1114,7 +1204,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	up.mu.Lock()
 	nUsage, nConsume := len(up.usageCalls), len(up.consumeCalls)
 	up.mu.Unlock()
-	if nUsage != 2 || nConsume != 1 {
+	if nUsage != 3 || nConsume != 1 {
 		t.Fatalf("after the reset: %d usage queries, %d consumes", nUsage, nConsume)
 	}
 
@@ -1220,6 +1310,32 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		offJB.Get("input.0.content.0.text").String() != "hello official" ||
 		strings.Contains(string(offWire.Body), "<environment_context>") || strings.Contains(string(offWire.Body), "You are Codex") {
 		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
+	}
+
+	// 9. The token refresh is the plugin's request the core sends.
+	before := len(up.allCalls()["auth"])
+	if r := mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/refresh-credentials", accountID), nil); !r.Get("refreshed").Bool() {
+		t.Fatalf("refresh-credentials: %s", r.Raw)
+	}
+	if after := up.allCalls()["auth"]; len(after) != before+1 || after[len(after)-1].Path != "/oauth/token" {
+		t.Fatalf("refresh: %d auth calls after %d", len(after), before)
+	}
+
+	// 10. Every request the upstream got - logins, token refresh, account
+	// tests, conversations, usage queries, reset list and consume - left
+	// through sub2api-codex-cli: the bridge fills in the official
+	// Accept-Encoding "zstd,gzip" (the core's Go transport would send
+	// "gzip"), and nothing reached the upstream except through the CONNECT
+	// proxy every account names.
+	for kind, calls := range up.allCalls() {
+		if len(calls) == 0 {
+			t.Errorf("no %s request recorded", kind)
+		}
+		for i, c := range calls {
+			if c.Headers.Get("Accept-Encoding") != "zstd,gzip" {
+				t.Errorf("%s request %d (%s %s) did not leave through sub2api-codex-cli: Accept-Encoding %q", kind, i, c.Method, c.Path, c.Headers.Get("Accept-Encoding"))
+			}
+		}
 	}
 }
 
