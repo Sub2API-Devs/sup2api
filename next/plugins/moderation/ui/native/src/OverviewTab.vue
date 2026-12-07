@@ -18,8 +18,11 @@ import { useModHost } from './host'
 import { useStatus, watchNew } from './status'
 import type { SectionKey } from './nav'
 
-// Overview (new-api content-moderation overview): running state, today's
-// KPIs (the suspicious count says how many were replayed cached hits), the users most in need of attention, AI review, cost, performance,
+// Overview (new-api content-moderation overview): running state (0.16.0:
+// the master switch, the schemes by how they moderate and their similarity
+// block), today's KPIs (moderated, suspicious, blocked, similarity matches
+// in shadow, watch list; the suspicious count says how many were replayed
+// cached hits), the users most in need of attention, AI review, cost, performance,
 // categories, funnel, trend, health and queues. GET /status (shared with the
 // page header) feeds the page; cards with their own query reload on the
 // shared tick. Refreshes every minute while the tab is shown.
@@ -47,14 +50,19 @@ onBeforeUnmount(() => clearInterval(timer))
 const kpis = computed(() => {
   const s = status.data.value
   if (!s) return []
-  // entries with new hits: under the default level "enforce" they are enforce-level ones
   const fresh = watchNew(s.watch)
+  const d = s.today
+  // the hit kinds of 0.16.0 (exact / similar / auditor), when the plugin counts them
+  const kinds = d.exact_hits !== undefined || d.sim_blocked !== undefined
+  const blockedSub = kinds
+    ? `${t('kpi.blockedSub')} · ${t('kpi.blockedKinds', { exact: num(d.exact_hits ?? 0), similar: num(d.sim_blocked ?? 0) })}`
+    : t('kpi.blockedSub')
   return [
-    { key: 'audited', icon: 'eyeglass', tone: 'primary' as const, value: s.today.audited, sub: t('kpi.auditedSub') },
-    { key: 'suspicious', icon: 'warning', tone: 'warning' as const, value: s.today.suspicious, sub: s.today.replayed ? `${t('kpi.suspiciousSub')} · ${t('kpi.replayedSub', { n: num(s.today.replayed) })}` : t('kpi.suspiciousSub') },
-    { key: 'watching', icon: 'eye', tone: 'info' as const, value: s.watch.watching, sub: t('kpi.withNewSub', { n: num(fresh.watching) }) },
-    { key: 'blocking', icon: 'shield', tone: 'danger' as const, value: s.watch.blocking, sub: fresh.blocking === null ? t('kpi.blockingSub') : `${t('kpi.blockingSub')} · ${t('kpi.withNewSub', { n: num(fresh.blocking) })}` },
-    { key: 'blocked', icon: 'x', tone: 'danger' as const, value: s.today.blocked, sub: t('kpi.blockedSub') }
+    { key: 'audited', icon: 'eyeglass', tone: 'primary' as const, value: num(d.audited), sub: t('kpi.auditedSub') },
+    { key: 'suspicious', icon: 'warning', tone: 'warning' as const, value: num(d.suspicious), sub: d.replayed ? `${t('kpi.suspiciousSub')} · ${t('kpi.replayedSub', { n: num(d.replayed) })}` : t('kpi.suspiciousSub') },
+    { key: 'blocked', icon: 'x', tone: 'danger' as const, value: num(d.blocked), sub: blockedSub },
+    { key: 'simShadow', icon: 'filter', tone: 'accent' as const, value: d.sim_shadow === undefined ? '—' : num(d.sim_shadow), sub: d.sim_shadow === undefined ? t('kpi.simPending') : t('kpi.simShadowSub') },
+    { key: 'watching', icon: 'eye', tone: 'info' as const, value: num(s.watch.watching), sub: t('kpi.withNewSub', { n: num(fresh.watching) }) }
   ]
 })
 const goTab = (tab: SectionKey) => emit('go-tab', tab)
@@ -67,7 +75,7 @@ const goTab = (tab: SectionKey) => emit('go-tab', tab)
     <template v-if="status.data.value">
       <StatusLine :status="status.data.value" @go-tab="goTab" />
       <SGrid variant="stats" md-template="repeat(auto-fit, minmax(170px, 1fr))">
-        <SStatCard v-for="k in kpis" :key="k.key" :label="t(`kpi.${k.key}`)" :value="num(k.value)" :sub="k.sub" :icon="k.icon" :tone="k.tone" />
+        <SStatCard v-for="k in kpis" :key="k.key" :label="t(`kpi.${k.key}`)" :value="k.value" :sub="k.sub" :icon="k.icon" :tone="k.tone" />
       </SGrid>
     </template>
 

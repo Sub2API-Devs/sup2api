@@ -2,13 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { isApiError } from '@sub2api/host'
 import { SField, SFormModal, SHint, STextarea } from '@sub2api/ui'
-import { enumLabel } from './format'
-import { createWatch, deleteWatch, errorMessage, updateWatch, useModHost } from './host'
+import { createWatch, deleteWatch, errorMessage, useModHost } from './host'
 import type { Watch } from './types'
 import type { WatchAction } from './watchLevels'
 
 // Confirms a watch list action of one user (new-api WatchActionModal): add
-// at a level, switch the level or remove. Says what changes, takes a reason
+// or remove. Says what changes, takes a reason
 // for the history, then calls the API. v-model:action holds the action being
 // confirmed (null = closed); emits the new entry (null = removed). Shared by
 // the inline actions of the user drawer and the watch list's row actions.
@@ -28,14 +27,12 @@ const title = computed(() => {
   const a = props.action
   if (!a) return ''
   const id = props.userId
-  if (a.kind === 'add') return t('watchActions.title.add', { id, level: enumLabel('level', a.level) })
-  return t(`watchActions.title.${a.kind === 'release' ? 'release' : a.level}`, { id })
+  return t(`watchActions.title.${a.kind}`, { id })
 })
-const description = computed(() => (props.action ? t(`watchActions.desc.${props.action.level ?? 'release'}`) : ''))
+const description = computed(() => (props.action ? t(`watchActions.desc.${props.action.kind === 'add' ? 'observe' : 'release'}`) : ''))
 
-/** 409 locked (a user on a list, or a locked entry), the user_id/staff field error, else the message. */
+/** The user_id/staff field error, else the message. */
 function failText(e: unknown): string {
-  if (isApiError(e) && e.code === 'locked') return t('lock.refused')
   return (isApiError(e) && e.fields.user_id) || errorMessage(e, t('actionFailed'))
 }
 
@@ -48,8 +45,7 @@ async function confirm() {
   try {
     let w: Watch | null = null
     if (a.kind === 'release') await deleteWatch(id, why)
-    else if (a.kind === 'add') w = await createWatch({ user_id: id, level: a.level ?? 'observe', ...why })
-    else w = await updateWatch(id, { level: a.level ?? 'observe', ...why })
+    else w = await createWatch({ user_id: id, ...why })
     emit('update:action', null)
     emit('changed', w)
     host.toast(a.kind === 'release' ? t('watch.removed', { id }) : t('watch.saved'), 'success')
@@ -69,7 +65,7 @@ async function confirm() {
     :loading="busy"
     :enter-submit="false"
     :submit-text="t('watchActions.confirm')"
-    :submit-variant="action?.level === 'enforce' ? 'danger' : 'primary'"
+    :submit-variant="'primary'"
     @update:open="!$event && emit('update:action', null)"
     @submit="confirm"
   >

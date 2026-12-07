@@ -42,12 +42,3 @@ describe('durations in seconds edited as a number and a unit', () => {
     expect(w.emitted('update:modelValue')?.at(-1)).toEqual([null])
   })
 })
-
-describe('the escalation settings (D10)', () => {
-  it('sit on the list rules page next to the ban threshold, off by default', () => {
-    const keys = pageKeys('lists')
-    expect(keys.slice(keys.indexOf('watch_days') + 1, keys.indexOf('ban_threshold') + 1)).toEqual(['escalate_violations', 'escalate_window_seconds', 'ban_threshold'])
-    expect(settingDefault('escalate_violations')).toBe(0)
-    expect(specOf('escalate_window_seconds').kind).toBe('duration')
-  })
-})

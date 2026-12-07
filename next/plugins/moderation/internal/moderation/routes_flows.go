@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -21,33 +20,38 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// FlowView is a flow as the API returns it.
+// FlowView is a flow as the API returns it (0.16.0, CONTRACTS §72.7): a
+// flow is saved and takes effect at once, each change of its spec a new
+// version.
 type FlowView struct {
-	ID          int64           `json:"id"`
-	Name        string          `json:"name"`
-	Enabled     bool            `json:"enabled"`
-	Draft       json.RawMessage `json:"draft"`
-	Published   json.RawMessage `json:"published"`
-	Version     int             `json:"version"`
-	PublishedAt *time.Time      `json:"published_at"`
-	PublishedBy *int64          `json:"published_by"`
-	Groups      []int64         `json:"groups"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// Spec is the spec in effect, total_timeout_ms 0 when it is automatic
+	// (AutoTimeout); for a flow saved before 0.16.0 and never published, its
+	// draft (Version 0: it runs once saved again).
+	Spec    *Spec      `json:"spec"`
+	Version int        `json:"version"`
+	SavedAt *time.Time `json:"saved_at"`
+	SavedBy *int64     `json:"saved_by"`
+	Groups  []int64    `json:"groups"`
 	// Scope is the audit scope (ScopeInput ...), null for a flow nobody
 	// chose one for: it moderates the input, as ScopeNew (§72.4, 0.11.1).
 	Scope *string `json:"scope"`
 	// Accounts are the account bindings of the flow (§72.17).
 	Accounts []AccountBinding `json:"accounts"`
-	// Dirty: the draft differs from the published spec (a draft total
-	// timeout of 0 means "computed at publish" and matches any value).
-	Dirty bool `json:"dirty"`
-	// PublishedAutoTimeout: the published version was drafted with
-	// total_timeout_ms 0 ("automatic"); a discard puts 0 back in the draft.
-	PublishedAutoTimeout bool `json:"published_auto_timeout"`
-	// StageTimeoutSumMs is the automatic total timeout of the draft.
-	StageTimeoutSumMs int        `json:"stage_timeout_sum_ms"`
-	Stats24h          *FlowStats `json:"stats_24h,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
+	// AutoTimeout: the total timeout follows the auditors' channels;
+	// EffectiveTimeoutMs is the one in effect (0 before the first version).
+	AutoTimeout        bool `json:"auto_timeout"`
+	EffectiveTimeoutMs int  `json:"effective_timeout_ms"`
+	// StageTimeoutSumMs is the automatic total timeout of Spec now.
+	StageTimeoutSumMs int `json:"stage_timeout_sum_ms"`
+	// Legacy lists what Spec holds that a save no longer takes (Spec.legacy):
+	// it runs as it is until the flow is saved again.
+	Legacy    []string   `json:"legacy"`
+	Stats24h  *FlowStats `json:"stats_24h,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // flowViewRow is a flow row with its bindings, as flowViews reads it.
@@ -81,13 +85,14 @@ func (p *Plugin) flowViews(db *gorm.DB, id int64) ([]FlowView, error) {
 	err := q.Order("f.id").Scan(&rows).Error
 	list := make([]FlowView, len(rows))
 	for i, r := range rows {
-		f := FlowView{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Draft: r.Draft, Published: r.Published, Version: r.Version,
-			PublishedAt: utcPtr(r.PublishedAt), PublishedBy: r.PublishedBy, Scope: r.Scope, Groups: r.GroupIDs,
-			PublishedAutoTimeout: r.PublishedAutoTimeout, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
+		f := FlowView{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Version: r.Version,
+			SavedAt: utcPtr(r.PublishedAt), SavedBy: r.PublishedBy, Scope: r.Scope, Groups: r.GroupIDs,
+			CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 		if err := json.Unmarshal(r.Accounts, &f.Accounts); err != nil {
 			return nil, err
 		}
-		f.Dirty = draftChanged(f.Draft, f.Published)
+		f.Spec, f.EffectiveTimeoutMs, f.AutoTimeout = specInEffect(r.Draft, r.Published, r.PublishedAutoTimeout)
+		f.Legacy = f.Spec.legacy()
 		list[i] = f
 	}
 	if err != nil || len(list) == 0 {
@@ -98,30 +103,37 @@ func (p *Plugin) flowViews(db *gorm.DB, id int64) ([]FlowView, error) {
 		return nil, err
 	}
 	for i := range list {
-		if spec, err := ParseSpec(list[i].Draft); err == nil {
-			list[i].StageTimeoutSumMs = spec.DefaultTotalTimeoutMs(func(a int64) int { return timeouts[a] })
-		}
+		list[i].StageTimeoutSumMs = list[i].Spec.DefaultTotalTimeoutMs(func(a int64) int { return timeouts[a] })
 	}
 	return list, nil
 }
 
-// draftChanged compares a draft with the published spec; a draft total
-// timeout of 0 takes the published value (new-api moderationDraftChanged).
-func draftChanged(draft, published []byte) bool {
-	if len(published) == 0 {
-		return true
+// specInEffect is the spec of a flow as FlowView shows it: the published one,
+// its total timeout 0 when it was saved automatic, or the draft of a flow
+// never published. A spec that does not parse shows as one without stages.
+func specInEffect(draft, published []byte, auto bool) (spec *Spec, timeoutMs int, _ bool) {
+	raw := published
+	if len(raw) == 0 {
+		raw, auto = draft, false
 	}
-	d, err1 := ParseSpec(draft)
-	pub, err2 := ParseSpec(published)
-	if err1 != nil || err2 != nil {
-		return !bytes.Equal(draft, published)
+	spec, err := ParseSpec(raw)
+	if err != nil {
+		spec = &Spec{ModelFilter: ModelFilter{Type: FilterAll}}
 	}
-	if d.TotalTimeoutMs == 0 {
-		d.TotalTimeoutMs = pub.TotalTimeoutMs
+	if spec.ModelFilter.Models == nil {
+		spec.ModelFilter.Models = []string{}
 	}
-	a, _ := json.Marshal(d)
-	b, _ := json.Marshal(pub)
-	return !bytes.Equal(a, b)
+	if spec.Stages == nil {
+		spec.Stages = []Stage{}
+	}
+	spec.SampleRate = 0 // a binding's since 0.16.0 (Spec.SampleRate)
+	if len(published) > 0 {
+		timeoutMs = spec.TotalTimeoutMs
+	}
+	if auto || len(published) == 0 && spec.TotalTimeoutMs == 0 {
+		spec.TotalTimeoutMs, auto = 0, true
+	}
+	return spec, timeoutMs, auto
 }
 
 func (p *Plugin) listFlows(ctx context.Context, _ *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
@@ -164,13 +176,15 @@ func (p *Plugin) getFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*plugi
 }
 
 // flowInput is the body of a create or an update. Scope, when given, takes
-// effect at once, without a publish, like enabled and the bindings: it is a
-// column of the flow, not a part of its spec (scope.go). A create without it
-// gives ScopeNew, an update without it leaves the scope as it is.
+// effect at once, like enabled and the bindings: it is a column of the flow,
+// not a part of its spec (scope.go). A create without it gives ScopeNew, an
+// update without it leaves the scope as it is. ExpectedVersion, when given,
+// must be the flow's version (409 version_conflict otherwise).
 type flowInput struct {
-	Name  string          `json:"name"`
-	Draft json.RawMessage `json:"draft"`
-	Scope *string         `json:"scope"`
+	Name            string          `json:"name"`
+	Spec            json.RawMessage `json:"spec"`
+	Scope           *string         `json:"scope"`
+	ExpectedVersion *int            `json:"expected_version"`
 }
 
 // check validates the name and the scope.
@@ -187,7 +201,18 @@ func flowExists(tx *gorm.DB, id int64) (bool, error) {
 	return pgdb.Exists(tx, tx.Model(&model.Flow{}).Where("id = ? AND deleted_at IS NULL", id))
 }
 
-// checkDraft parses and validates a draft against the live auditors.
+// checkSpec parses and validates a spec to save (Spec.checkSaved) against the
+// live auditors.
+func checkSpec(tx *gorm.DB, raw json.RawMessage) (*Spec, error) {
+	spec, err := checkDraft(tx, raw)
+	if err == nil {
+		err = spec.checkSaved()
+	}
+	return spec, err
+}
+
+// checkDraft parses and validates a spec against the live auditors: what any
+// version of a flow passes (a rollback restores one as it was).
 func checkDraft(tx *gorm.DB, raw json.RawMessage) (*Spec, error) {
 	spec, err := ParseSpec(raw)
 	if err != nil {
@@ -215,6 +240,17 @@ func flowName(s string) (string, pluginsdk.FieldErrors) {
 	return s, nil
 }
 
+// invalidSpec is the 400 of a spec that a save refuses.
+func invalidSpec(err error) *pluginv1.HTTPResponse {
+	var missing *MissingAuditorsError
+	if errors.As(err, &missing) {
+		return errorWithDetails(http.StatusBadRequest, "missing_auditors", "the flow uses auditors that do not exist / 流程使用了不存在的审核器",
+			map[string]any{"auditor_ids": missing.IDs})
+	}
+	return pluginsdk.FieldErrorResponse("invalid flow / 流程参数无效", pluginsdk.FieldErrors{}.Add("spec", "invalid", err.Error()))
+}
+
+// createFlow creates a flow and its version 1, in effect at once.
 func (p *Plugin) createFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	in := flowInput{Scope: new(ScopeNew)}
 	if bad := decodeBody(req, &in); bad != nil {
@@ -227,16 +263,18 @@ func (p *Plugin) createFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 	var id int64
 	var resp *pluginv1.HTTPResponse
 	err := p.configTx(ctx, func(tx *gorm.DB) error {
-		spec, err := checkDraft(tx, in.Draft)
+		spec, err := checkSpec(tx, in.Spec)
 		if err != nil {
-			resp = pluginsdk.FieldErrorResponse("invalid flow / 流程参数无效", pluginsdk.FieldErrors{}.Add("draft", "invalid", err.Error()))
+			resp = invalidSpec(err)
 			return errRollback
 		}
-		raw, _ := json.Marshal(spec)
 		now := p.now().UTC()
-		id, err = insertRow(tx, &model.Flow{}, map[string]any{"name": name, "draft": json.RawMessage(raw), "scope": in.Scope,
+		id, err = insertRow(tx, &model.Flow{}, map[string]any{"name": name, "draft": json.RawMessage("{}"), "scope": in.Scope,
 			"created_at": now, "updated_at": now})
-		return err
+		if err != nil {
+			return err
+		}
+		return publishSpec(tx, id, 1, spec, now, callerID(req))
 	})
 	if resp != nil {
 		return resp, nil
@@ -247,8 +285,8 @@ func (p *Plugin) createFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 	return p.getFlow(ctx, withParam(req, "id", id))
 }
 
-// updateFlow saves the name and the draft, the published version stays
-// until publish; and the scope, which applies at once (flowInput).
+// updateFlow saves the name, the scope and the spec, all in effect at once;
+// a spec that differs from the one in effect is the next version.
 func (p *Plugin) updateFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	id, bad := parseID(req, "id")
 	if bad != nil {
@@ -264,22 +302,35 @@ func (p *Plugin) updateFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 	}
 	var resp *pluginv1.HTTPResponse
 	err := p.configTx(ctx, func(tx *gorm.DB) error {
-		spec, err := checkDraft(tx, in.Draft)
-		if err != nil {
-			resp = pluginsdk.FieldErrorResponse("invalid flow / 流程参数无效", pluginsdk.FieldErrors{}.Add("draft", "invalid", err.Error()))
-			return errRollback
-		}
-		raw, _ := json.Marshal(spec)
-		set := map[string]any{"name": name, "draft": json.RawMessage(raw), "updated_at": p.now().UTC()}
-		if in.Scope != nil {
-			set["scope"] = *in.Scope
-		}
-		res := tx.Model(&model.Flow{}).Where("id = ? AND deleted_at IS NULL", id).Updates(set)
-		if res.Error == nil && res.RowsAffected == 0 {
+		cur, version, err := lockFlowSpec(tx, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			resp = notFound("flow")
 			return errRollback
 		}
-		return res.Error
+		if err != nil {
+			return err
+		}
+		if in.ExpectedVersion != nil && *in.ExpectedVersion != version {
+			resp = versionConflict(version)
+			return errRollback
+		}
+		spec, err := checkSpec(tx, in.Spec)
+		if err != nil {
+			resp = invalidSpec(err)
+			return errRollback
+		}
+		now := p.now().UTC()
+		set := map[string]any{"name": name, "updated_at": now}
+		if in.Scope != nil {
+			set["scope"] = *in.Scope
+		}
+		if err := tx.Model(&model.Flow{}).Where("id = ?", id).Updates(set).Error; err != nil {
+			return err
+		}
+		if version > 0 && sameSpec(spec, cur) {
+			return nil
+		}
+		return publishSpec(tx, id, version+1, spec, now, callerID(req))
 	})
 	if resp != nil {
 		return resp, nil
@@ -288,6 +339,42 @@ func (p *Plugin) updateFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		return nil, err
 	}
 	return p.getFlow(ctx, req)
+}
+
+// versionConflict is the 409 of a save or a rollback that expected another
+// version.
+func versionConflict(version int) *pluginv1.HTTPResponse {
+	return pluginsdk.ErrorResponse(http.StatusConflict, "version_conflict",
+		fmt.Sprintf("the flow is at version %d / 流程已被他人保存到版本 %d，请刷新", version, version))
+}
+
+// lockFlowSpec locks the flow row of id (not deleted) and returns the spec in
+// effect as FlowView shows it (specInEffect) and the version.
+func lockFlowSpec(tx *gorm.DB, id int64) (*Spec, int, error) {
+	var f model.Flow
+	err := tx.Clauses(forUpdate()).Select("version, draft, published").Where("id = ? AND deleted_at IS NULL", id).Take(&f).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	auto := false
+	if f.Version > 0 {
+		err = tx.Model(&model.FlowVersion{}).Select("auto_timeout").Where("flow_id = ? AND version = ?", id, f.Version).Take(&auto).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, 0, err
+		}
+	}
+	spec, _, _ := specInEffect(f.Draft, f.Published, auto)
+	return spec, f.Version, nil
+}
+
+// sameSpec reports whether two specs say the same (as saved: total timeout
+// 0 = automatic).
+func sameSpec(a, b *Spec) bool {
+	x, y := *a, *b
+	x.SampleRate, y.SampleRate = 0, 0
+	ja, _ := json.Marshal(x)
+	jb, _ := json.Marshal(y)
+	return bytes.Equal(ja, jb)
 }
 
 func (p *Plugin) deleteFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
@@ -330,122 +417,14 @@ func (p *Plugin) deleteFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 	return pluginsdk.DataResponse(map[string]any{"id": id, "deleted": true}), nil
 }
 
-// setFlowGroups replaces the groups of a flow: {groups:[ids], force?}. A
-// group bound to another flow is a 409 group_conflict unless force moves it.
-func (p *Plugin) setFlowGroups(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	id, bad := parseID(req, "id")
-	if bad != nil {
-		return bad, nil
-	}
-	var in struct {
-		Groups []int64 `json:"groups"`
-		Force  bool    `json:"force"`
-	}
-	if err := json.Unmarshal(req.GetBody(), &in); err != nil {
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, "invalid_argument", "invalid JSON body / 请求体不是合法 JSON"), nil
-	}
-	for _, g := range in.Groups {
-		if g < 0 {
-			return pluginsdk.FieldErrorResponse("invalid groups / 分组无效", pluginsdk.FieldErrors{}.Add("groups", "invalid", "group ids must be >= 0 / 分组 id 必须 >= 0")), nil
-		}
-	}
-	var resp *pluginv1.HTTPResponse
-	err := p.configTx(ctx, func(tx *gorm.DB) error {
-		exists, err := flowExists(tx, id)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			resp = notFound("flow")
-			return errRollback
-		}
-		type conflict struct {
-			GroupID int64 `json:"group_id"`
-			FlowID  int64 `json:"flow_id"`
-		}
-		groups := pgdb.Array[int64](in.Groups)
-		conflicts := []conflict{}
-		err = tx.Model(&model.FlowGroup{}).Where("group_id = ANY(?) AND flow_id <> ?", groups, id).Order("group_id").Scan(&conflicts).Error
-		if err != nil {
-			return err
-		}
-		if len(conflicts) > 0 && !in.Force {
-			resp = errorWithDetails(http.StatusConflict, "group_conflict", "groups are bound to other flows / 分组已绑定其他流程", map[string]any{"conflicts": conflicts})
-			return errRollback
-		}
-		if err := tx.Where("flow_id = ? OR group_id = ANY(?)", id, groups).Delete(&model.FlowGroup{}).Error; err != nil {
-			return err
-		}
-		for _, g := range in.Groups {
-			err := tx.Clauses(clause.OnConflict{Columns: columns("group_id"), DoUpdates: clause.AssignmentColumns([]string{"flow_id"})}).
-				Create(&model.FlowGroup{GroupID: g, FlowID: id}).Error
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if resp != nil {
-		return resp, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return p.getFlow(ctx, req)
-}
-
-// publishFlow publishes the draft: {expected_version}.
-func (p *Plugin) publishFlow(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	id, bad := parseID(req, "id")
-	if bad != nil {
-		return bad, nil
-	}
-	var in struct {
-		ExpectedVersion *int `json:"expected_version"`
-	}
-	if err := json.Unmarshal(req.GetBody(), &in); err != nil || in.ExpectedVersion == nil {
-		return pluginsdk.FieldErrorResponse("invalid publish / 发布参数无效",
-			pluginsdk.FieldErrors{}.Add("expected_version", "required", "expected_version is required / 请带上当前版本号")), nil
-	}
-	var resp *pluginv1.HTTPResponse
-	err := p.configTx(ctx, func(tx *gorm.DB) error {
-		var f model.Flow
-		err := tx.Clauses(forUpdate()).Select("version, draft").Where("id = ? AND deleted_at IS NULL", id).Take(&f).Error
-		version, draft := f.Version, f.Draft
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			resp = notFound("flow")
-			return errRollback
-		}
-		if err != nil {
-			return err
-		}
-		if version != *in.ExpectedVersion {
-			resp = pluginsdk.ErrorResponse(http.StatusConflict, "version_conflict",
-				fmt.Sprintf("the flow is at version %d / 流程已被他人发布到版本 %d，请刷新", version, version))
-			return errRollback
-		}
-		spec, err := checkDraft(tx, draft)
-		if err != nil {
-			resp = pluginsdk.FieldErrorResponse("invalid flow / 流程参数无效", pluginsdk.FieldErrors{}.Add("draft", "invalid", err.Error()))
-			return errRollback
-		}
-		return publishSpec(tx, id, version+1, spec, p.now().UTC(), callerID(req))
-	})
-	if resp != nil {
-		return resp, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return p.getFlow(ctx, req)
-}
-
-// publishSpec publishes spec as the given version of flow id and makes it
-// the draft. A total_timeout_ms of 0 ("automatic") stays 0 in the draft and
-// is resolved from the channel timeouts in the published spec only, so the
-// draft keeps following its auditors; the version row remembers it
-// (auto_timeout) for a rollback or a discard.
+// publishSpec puts spec in effect as the given version of flow id (and
+// writes it to the draft column too, which 0.15.x nodes show). A
+// total_timeout_ms of 0 ("automatic") is resolved from the channel timeouts
+// in the published spec only; the version row remembers it (auto_timeout)
+// for a rollback. sample_rate is written 100 for the 0.15.x nodes of a
+// rolling upgrade or a rollback, which read it from the spec (Spec.SampleRate).
 func publishSpec(tx *gorm.DB, id int64, version int, spec *Spec, now time.Time, by *int64) error {
+	spec.SampleRate = 100
 	draft, _ := json.Marshal(spec)
 	auto := spec.TotalTimeoutMs == 0
 	if err := fillAutoTimeout(tx, spec); err != nil {

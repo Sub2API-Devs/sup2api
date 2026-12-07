@@ -38,9 +38,9 @@ describe('request body size', () => {
   it('refuses a body over 1 MiB before sending it', async () => {
     const post = vi.fn(async () => ({}))
     answer = post
-    await expect(runTest('x'.repeat(MAX_PLUGIN_BODY_BYTES), [])).rejects.toThrow(/^bodyTooLarge /)
+    await expect(runTest('x'.repeat(MAX_PLUGIN_BODY_BYTES), [], { group_id: 0, account_id: 0 })).rejects.toThrow(/^bodyTooLarge /)
     expect(post).not.toHaveBeenCalled()
-    await runTest('small', [])
+    await runTest('small', [], { group_id: 0, account_id: 0 })
     expect(post).toHaveBeenCalledOnce()
   })
 

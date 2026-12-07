@@ -22,6 +22,70 @@
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
+## 2026-12-08
+
+### 核心 0.3.6 上 server 集群：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；rolling-v1，零中断；网关仍 0.1.141）
+
+- **构建**：在 server 本机 `~/sup2api-managed/stage/own-0.3.6/` 构建（worktree `~/sup2api/release-0.3.6`，HEAD `f30b57a28`，PR #34 的 CI 全部通过），插件密钥 `sup2api-plugins-2026`。BUILD-OK 用时 135 秒，schema 前后都是 `b22857ce…`。
+  - 清单 `d6a7b64c1f198aa1c25c18388b8a352977e626e2be10adf74ef4582be9fa5f38`：release_id core-v0.3.6，strategy rolling，Host API 11，只打 linux/amd64。bundle 为 `bbcc5e6f3a2968b926936b6387dae6706978103e5627892069fdb8a69717a655`。
+  - 核心 `sub2api` `a11e5dbec857dae126dc88238eea03635e24e9fc870876440f58763f5499410b`，与 ec2pool 的构建逐字节相同。
+  - `moderation-0.16.0.s2plugin` `91b9fb0fe48e5283dc8f20547dd5e307932f51c22d0b32cfd04361480d29d4a8`。其余 10 个内置包（含 codex 0.7.1、grok_build 0.3.2）换成 0.3.5 bundle 里的已签名原包。逐文件比对：只有核心两个二进制和 moderation 有变化。连同 5 个商店包共 16 个包，离线生产模式校验全部通过。
+- **备份**：`~/sup2api-managed/backups/core-0.3.6-pre/before-0.3.6-20261207T171906Z.dump`，343MB，sha256 `f7928196…322a`。
+- **窗口**（北京时间）：
+  - 01:22:46 import，预检 rolling-v1，blockers 为空，expected_revision 617。
+  - 01:22:53 创建计划：sup2api-ccp 在 01:23:08–01:23:41 完成 yield → stop → start → admit → resume；sup2api-1 在 01:23:42–01:23:50 完成；01:23:51.7 completed。
+  - `127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测一次，全程 200，**中断 0 秒**。revision 617 → 619。
+  - 01:24:04–01:24:07 内置升级把 moderation 从 0.15.0 升到 0.16.0，执行插件迁移 0014_binding_mode、0015_sim_index，并完成一次性转换。
+- **审核核验**：
+  - 旧 mode=enforce，按设计推出有效总开关 enabled=true；存储的设置没有被改写。
+  - 唯一的绑定（流程 #2 → 账号 129）变为 mode=pre、sim_mode=off、sample_rate=100。`binding_mode_converted`、`jev_defaults_copied` 已写入，config_version 41 → 42，两节点快照一致。
+  - 全局 `sim_enabled` 保持关闭，没有开影子。审核器和渠道配置前后相同。
+  - `POST /test`（流程 #2，不落库）：无害文本 pass；明显违规文本 hit / high，refused。第 2 级 Haiku 审核器对极端文本不给判定（no_verdict），这是原有行为，由第 1 级 Jev 定案。
+  - 绑定账号 129 已停用，升级后没有真实审核流量。
+- **核验**：两节点核心 0.3.6，8 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前、升级后、观察结束时三次导出逐字节一致。
+  - ccp 有 1 条一次性 WARN：迁移改表后，`config.changed` 广播遇到 “cached plan must not change result type”，之后已自愈。
+  - 两节点各有 1 条退役设置键提示，属预期。
+- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages` 非流式与流式、分组 19 `generateContent` 与 `streamGenerateContent`，经公网（落到 ccp）和本机 3130（落到 sup2api-1）各发一次。8 个请求都返回 200 并已计费。
+- **流量**（01:23:52–01:45:40 观察）：13 次请求（含 8 次冒烟），5xx、429、overloaded、401、499 都是 0，没有自动禁用。唯一的失败是 1 个上游 400 “Invalid thought signature.”。
+- **回退**：
+  - 只读预检回退到 0.3.5（清单 `2618475525cf0c875253b7badf5fefa5c69793c6272eb140c8bc5519e2c8eed4`）：rolling-v1，blockers 为空，因为 moderation 0.16.0 的 `hostCompat` 也允许 0.3.5。
+  - 插件只升不降。需要时先手动降级：`POST /api/v1/plugins/moderation/upgrade {"version":"0.15.0"}`（没有实测）。0014、0015 只加不删，0.15.0 会忽略新列和新表；降级后封禁钩子会恢复，绑定上的工作方式不再生效。
+- 现场文件在 server `~/rel036/`，副本在共享目录 `thread33/server-036/`，记录见 `thread33/deploy-server-0.3.6.md`。
+
+### 核心 0.3.6 上 ec2pool：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；primary-first；网关仍 0.1.141）
+
+- **构建**：在 ec2pool 本机 `stage/own-0.3.6/` 构建（worktree `src036`，HEAD `f30b57a28`），插件密钥 `sup2api-ec2pool-2026`。BUILD-OK 用时 182 秒，schema 不变。
+  - 清单 `3a12dcd5ca729c56dab76202716605fe5babb4570f22820f8b490e221fb793b7`：release_id core-v0.3.6，strategy rolling，Host API 11。只有 amd64 bundle，为 `870042228025c908d01eaaf6d7b2a41694f3b806663558ce807730840a85780c`。
+  - 核心 `sub2api` `a11e5dbe…`，与 server 相同。
+  - `moderation-0.16.0.s2plugin` `f320309e291a98d1c5cfe5473bce670ba0acdd11ec69e4aeaef98994c83aa1a2`，用本机密钥签名。其余 10 个内置包与 0.3.5 逐个相同；16 个包离线生产模式校验全部通过。
+- **窗口**（北京时间）：
+  - server 观察结束后，01:45:50 做 pg_dump：`/opt/sup2api-gw/backups/sup2api-pre-0.3.6-20261207T174550Z.dump`，137MB，sha256 `16c4fd6d…df3c`。
+  - 01:46:12 import，预检 primary-first-v1，blockers 为空，expected_revision 56。
+  - 01:46:18.8 创建计划。`/readyz` 在 01:46:24.3 变成 503，01:46:28.3 恢复，**中断约 4.0 秒**（本机和公网一致）。
+  - 01:46:36 moderation 0.15.0 → 0.16.0，插件迁移 0014、0015 已执行。
+- **核验**：核心 0.3.6，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。失败策略、codex 设置（`native_websocket` 仍为 true）、74 个账号的协议设置，前后逐字节一致。
+  - 这台没有配置审核：设置为空，没有流程和绑定。升级后 enabled=false、sim_enabled=false，两个转换标记已写入，新列和新表都在。
+- **冒烟**（临时 key 已删除）：`/v1/responses` 和 `/v1/chat/completions` 的非流式与流式都返回 200 并已计费（codex@0.7.1）；`/v1/messages` 返回 404 no_account，与以前相同。
+  - 原生 WS 4 轮，握手都是 101，protocol 和 upstream_protocol 都是 `openai.responses_ws`。第 3、4 轮全部完成。第 1、2 轮各有 1 个 turn 是上游对账号 56、60 返回 “Our servers are currently overloaded”（502，不计费），是上游的回答，codex 包没有变化。
+- **流量**（01:46:29–02:07:52 观察，排除冒烟 key）：456 次请求，成功率 99.56%（升级前 1 小时 99.33%）。2 个 502 是 codex-cli 经代理时的传输错误，属既有噪声。429、overloaded、401、499 都是 0，没有自动禁用。
+- **回退**：
+  - 只读预检回退到 0.3.5（清单 `95bdd587…`）：primary-first-v1，blockers 为空。
+  - moderation 只升不降，需要时手动降到 0.15.0（同上）。
+  - 数据库不用回退；需要整库恢复时用上面的 pg_dump。
+- 现场文件在 ec2pool `/opt/sup2api-gw/rel036/`，副本在共享目录 `thread33/ec2pool-036/`，记录见 `thread33/deploy-ec2pool-0.3.6.md`。
+
+本次发布包含的改动（讨论串 #33，PR #34）：
+
+### moderation 0.16.0（讨论串 #33）：审核方案决定前置拦截或后置观察，去掉封禁，相似拦截（迁移 0014、0015，只加不删，可滚动；核心不变，`hostCompat` 仍 `>=0.3.0 <0.4.0`）
+
+- **两种工作方式由绑定决定**（CONTRACTS §72.18.1）：绑定（审核方案）新增 `mode`（`pre` 前置拦截 / `post` 后置观察）、`sim_mode`（相似拦截档位，本版只存取）、`sample_rate`（后置抽样比例，从流程移来）。全局 `mode` 由总开关 `enabled` 取代。新版本启动时一次性转换：旧 `mode = enforce` 的部署把所有绑定改为 `pre`；流程 spec 里的抽样比例回填到绑定；设置里的 Jev 默认题集写进没有题集的 Jev / llm_questions 审核器。
+- **去掉封禁、锁定名单和观察级别**（§72.18.2）：删除 `ban` 钩子、自动封禁、升级、allowlist / blocklist 与观察级别；观察名单只记录。表保留，`block_subjects` 继续作按用户的行锁。
+- **流程保存即生效**（§72.18.3）：没有草稿与发布，spec 变化即新版本，可回滚；新保存的流程最多 4 级 × 4 个审核器、只能任一命中、不能有兜底级，存量的 all / at_least / 兜底级照原样运行并标注 `legacy`；流程模拟并入 `POST /test`（可按分组 / 账号匹配方案）；`llm_questions` 审核器不再新建。
+- **设置收敛**（§72.18.4）：新增 `enabled`、`other_retention_days`、`sim_*`；`hit_replay`、`input_overflow`、`cache_entries`、`error_text_max_chars`、`record_overturned`、`record_errors`、`record_pass_input_message`、`pass_retention_days`、`overturned/error_retention_days`、`escalate_*`、`ban_*`、`jev_default_set` 退役（行为固定或折算）。控制台保存设置时保留 `mode` 给 0.15 节点。
+- **接口**（§72.18.5）：删除 `/blocks`、`/watchlist/:id/lock`、`/flows/:id/publish`、`/flows/:id/simulate`、`/flows/:id/groups`、`/import`；`/bindings`、`FlowView`、`/status`、观察名单的字段随之变化。控制台只做了必要的最小改动（删封禁页、锁定名单、级别与导入；流程页经 `host.ts` 适配新接口），界面改版另做。
+- **相似拦截**（§72.19，默认关闭）：与审核器判过的命中高度相似的内容按绑定的 `sim_mode` 处理——`shadow` 只记录本来会做的动作，`enforce` 直接拦截（前置拒绝，后置记为命中，不调审核器、不算新违规）或进复审带（照常送审，审核器放行时记录标“相似冲突”）。精确放行过的段不会被相似拦截；相似拦截的结果不再产生条目。条目存 PG（迁移 0015 新表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`），各节点内存索引经广播 `sim.changed` 与轮询同步；复审误拦会降级来源条目并记负例，确认会升为强条目；`cleanup` 每天重建停用 shingle 表。记录加 `match`（exact / similar / auditor）、`sim_action`、`sim_conflict`（可筛选），详情加 `sim`、`sim_source`；`/status` 的今日计数加 `exact_hits`、`sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`。
+- 滚动与回退（§72.18.6）：0.15 节点在滚动期间按旧方式处理；回退到 0.15 时按绑定的工作方式和抽样比例不再生效。
+
 ## 2026-12-07
 
 ### 核心 0.3.3 上 server 集群：从 0.3.2 升级，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；rolling-v1，零中断；网关仍 0.1.141）

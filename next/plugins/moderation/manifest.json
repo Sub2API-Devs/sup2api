@@ -6,10 +6,10 @@
     "zh": "提示词审核"
   },
   "description": {
-    "en": "Moderates gateway requests with flows of auditors (OpenAI moderation, TypeSafe Jev, LLM verdict) bound to groups and accounts. Users on the always-check-first list and users at the enforce level are moderated before the upstream call and refused on a hit: a watch-list entry's own level decides, and without an entry the default level does - enforce when the mode is enforce, so then everyone without an entry is moderated first. Users on the background-only list and all other requests are moderated in the background. Suspicious users join the watch list automatically; repeated violations can ban them. The cost of every moderation call is shown with the core model prices.",
-    "zh": "按分组、分组下的账号或账号绑定的审核流程（OpenAI 内容审核、TypeSafe Jev、大模型判定）审核网关请求。“总是先审”名单的用户和拦截级的用户先审后发、命中即拒绝：有名单条目的按条目自己的级别，没有条目的按默认级别——模式为拦截时默认级别就是拦截级，此时所有没有条目的用户都先审。“只后台审核”名单的用户和其余请求在后台审核。可疑用户自动进入观察名单，多次违规可自动封禁。每次审核调用的费用按核心的模型价格展示。"
+    "en": "Moderates gateway requests with flows of auditors (OpenAI moderation, TypeSafe Jev, LLM verdict) bound to the default, groups and accounts. Each binding chooses how: pre (moderated before the upstream call and refused on a hit) or post (sent at once and moderated in the background). Suspicious users join the watch list automatically, which only records them. The cost of every moderation call is shown with the core model prices.",
+    "zh": "按默认、分组或账号绑定的审核流程（OpenAI 内容审核、TypeSafe Jev、大模型判定）审核网关请求。每条绑定（审核方案）选择工作方式：前置拦截（先审后发、命中即拒绝）或后置观察（请求立即放行、在后台审核）。可疑用户自动进入观察名单，名单只用于记录和查看。每次审核调用的费用按核心的模型价格展示。"
   },
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "sub2api",
   "icon": "text:M",
   "runtime": "grpc",
@@ -35,13 +35,6 @@
     }
   ],
   "hooks": [
-    {
-      "id": "ban",
-      "point": "gateway.request",
-      "order": 199,
-      "timeoutMs": 2000,
-      "failure": "open"
-    },
     {
       "id": "moderation",
       "point": "gateway.request",
@@ -138,20 +131,20 @@
         "zh": "管理提示词审核"
       },
       "description": {
-        "en": "Change channels, auditors, flows, the watch list and bans; review records; run tests (paid upstream calls)",
-        "zh": "修改渠道、审核器、流程、观察名单和封禁，处理记录，运行测试（会产生上游费用）"
+        "en": "Change channels, auditors, flows, bindings and the watch list; review records; run tests (paid upstream calls)",
+        "zh": "修改渠道、审核器、流程、审核方案和观察名单，处理记录，运行测试（会产生上游费用）"
       }
     },
     {
       "key": "moderation:exempt",
       "risk": "critical",
       "label": {
-        "en": "Exempt from moderation watch and bans",
-        "zh": "免于审核观察与封禁"
+        "en": "Exempt from the moderation watch list",
+        "zh": "不进入审核观察名单"
       },
       "description": {
-        "en": "Requests are still moderated and recorded, but the user never enters the watch list, is never banned and is left out of the user statistics",
-        "zh": "请求照常审核并记录，但不会进入观察名单、不会被封禁，也不计入用户统计"
+        "en": "Requests are still moderated and recorded, but the user never enters the watch list and is left out of the user statistics",
+        "zh": "请求照常审核并记录，但不会进入观察名单，也不计入用户统计"
       }
     }
   ],
@@ -194,24 +187,6 @@
     },
     {
       "method": "GET",
-      "path": "/blocks",
-      "scope": "admin",
-      "permission": "moderation:read"
-    },
-    {
-      "method": "POST",
-      "path": "/blocks",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "DELETE",
-      "path": "/blocks/:user_id",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "GET",
       "path": "/watchlist",
       "scope": "admin",
       "permission": "moderation:read"
@@ -231,18 +206,6 @@
     {
       "method": "DELETE",
       "path": "/watchlist/:user_id",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "PUT",
-      "path": "/watchlist/:user_id/lock",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "DELETE",
-      "path": "/watchlist/:user_id/lock",
       "scope": "admin",
       "permission": "moderation:manage"
     },
@@ -368,18 +331,6 @@
     },
     {
       "method": "PUT",
-      "path": "/flows/:id/groups",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "POST",
-      "path": "/flows/:id/publish",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "PUT",
       "path": "/flows/:id/enabled",
       "scope": "admin",
       "permission": "moderation:manage"
@@ -387,12 +338,6 @@
     {
       "method": "PUT",
       "path": "/flows/:id/scope",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "POST",
-      "path": "/import",
       "scope": "admin",
       "permission": "moderation:manage"
     },
@@ -465,12 +410,6 @@
     {
       "method": "POST",
       "path": "/flows/:id/rollback",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
-      "method": "POST",
-      "path": "/flows/:id/simulate",
       "scope": "admin",
       "permission": "moderation:manage"
     },
@@ -560,48 +499,28 @@
               },
               "items": [
                 {
-                  "key": "flows",
+                  "key": "schemes",
                   "label": {
-                    "en": "Flows",
-                    "zh": "审核流程"
+                    "en": "Schemes",
+                    "zh": "审核方案"
                   },
                   "icon": "node"
                 },
                 {
-                  "key": "bindings",
+                  "key": "auditors",
                   "label": {
-                    "en": "Bindings",
-                    "zh": "流程绑定"
+                    "en": "Auditors",
+                    "zh": "审核器"
                   },
-                  "icon": "link"
-                },
-                {
-                  "key": "policy",
-                  "label": {
-                    "en": "Execution policy",
-                    "zh": "执行策略"
-                  },
-                  "icon": "shield",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "cache",
-                  "label": {
-                    "en": "Cache and input",
-                    "zh": "缓存与输入"
-                  },
-                  "icon": "clock",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
+                  "icon": "filter"
                 }
               ]
             },
             {
               "key": "users",
               "label": {
-                "en": "Users and actions",
-                "zh": "名单与处置"
+                "en": "Lists",
+                "zh": "名单"
               },
               "items": [
                 {
@@ -611,59 +530,6 @@
                     "zh": "观察名单"
                   },
                   "icon": "eye"
-                },
-                {
-                  "key": "blocks",
-                  "label": {
-                    "en": "Banned users",
-                    "zh": "封禁用户"
-                  },
-                  "icon": "lock"
-                },
-                {
-                  "key": "lists",
-                  "label": {
-                    "en": "List rules",
-                    "zh": "名单规则"
-                  },
-                  "icon": "user",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                }
-              ]
-            },
-            {
-              "key": "resources",
-              "label": {
-                "en": "Resources",
-                "zh": "资源"
-              },
-              "items": [
-                {
-                  "key": "auditors",
-                  "label": {
-                    "en": "Auditors",
-                    "zh": "审核器"
-                  },
-                  "icon": "filter"
-                },
-                {
-                  "key": "channels",
-                  "label": {
-                    "en": "Channels",
-                    "zh": "渠道"
-                  },
-                  "icon": "globe"
-                },
-                {
-                  "key": "jev",
-                  "label": {
-                    "en": "Jev questions",
-                    "zh": "Jev 默认题集"
-                  },
-                  "icon": "edit",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
                 }
               ]
             },
@@ -675,30 +541,10 @@
               },
               "items": [
                 {
-                  "key": "response",
+                  "key": "settings",
                   "label": {
-                    "en": "Block response",
-                    "zh": "拦截提示"
-                  },
-                  "icon": "warning",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "records",
-                  "label": {
-                    "en": "Records and retention",
-                    "zh": "记录与保留"
-                  },
-                  "icon": "ledger",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "advanced",
-                  "label": {
-                    "en": "Advanced",
-                    "zh": "高级"
+                    "en": "Settings",
+                    "zh": "设置"
                   },
                   "icon": "settings",
                   "permission": "moderation:manage",
@@ -748,8 +594,8 @@
     {
       "id": "db.schema",
       "reason": {
-        "en": "Store channels, auditors, flows, the watch list, records and bans",
-        "zh": "保存渠道、审核器、流程、观察名单、审核记录和封禁"
+        "en": "Store channels, auditors, flows, bindings, the watch list and records",
+        "zh": "保存渠道、审核器、流程、审核方案、观察名单和审核记录"
       }
     },
     {
@@ -788,30 +634,30 @@
         ]
       },
       "reason": {
-        "en": "Read the model and the client-controlled content of gateway requests (messages of every role, system prompt or instructions, tool calls, results and definitions, documents, images, image prompts) to moderate it (before scheduling, or once the account is chosen when the flow is bound to accounts), refuse violating requests, and refuse banned users on every protocol",
-        "zh": "读取网关请求的模型和客户端可控的全部内容（各角色的消息、系统提示词或 instructions、工具调用、结果与定义、文档、图片、生图提示词）进行审核（调度前审核；流程绑定到账号时在选定账号后、发往该账号前审核），拒绝违规请求，并在所有协议上拒绝被封禁的用户"
+        "en": "Read the model and the client-controlled content of gateway requests (messages of every role, system prompt or instructions, tool calls, results and definitions, documents, images, image prompts) to moderate it (before scheduling, or once the account is chosen when the flow is bound to accounts) and refuse violating requests",
+        "zh": "读取网关请求的模型和客户端可控的全部内容（各角色的消息、系统提示词或 instructions、工具调用、结果与定义、文档、图片、生图提示词）进行审核（调度前审核；流程绑定到账号时在选定账号后、发往该账号前审核），拒绝违规请求"
       }
     },
     {
       "id": "users.read",
       "reason": {
-        "en": "Check that a user exists before putting it on the watch list or banning it, and show user names and emails in the moderation pages (without it, any user id is accepted and pages show ids or the names the viewer may read)",
-        "zh": "加入观察名单或封禁前确认用户存在，并在审核页面显示用户名和邮箱（不授予时不校验用户 id，页面显示 id 或查看者自己有权读取的用户名）"
+        "en": "Check that a user exists before putting it on the watch list, and show user names and emails in the moderation pages (without it, any user id is accepted and pages show ids or the names the viewer may read)",
+        "zh": "加入观察名单前确认用户存在，并在审核页面显示用户名和邮箱（不授予时不校验用户 id，页面显示 id 或查看者自己有权读取的用户名）"
       },
       "optional": true
     },
     {
       "id": "jobs",
       "reason": {
-        "en": "Delete expired records, watch entries, bans and statistics daily; check flow error rates every minute",
-        "zh": "每天清理过期的审核记录、观察名单、封禁和统计；每分钟检查流程异常率"
+        "en": "Delete expired records, watch entries and statistics daily; check flow error rates every minute",
+        "zh": "每天清理过期的审核记录、观察名单和统计；每分钟检查流程异常率"
       }
     },
     {
       "id": "broadcast",
       "reason": {
-        "en": "Tell the other nodes to reload the configuration, watch list and bans at once after a change",
-        "zh": "配置、观察名单或封禁变化后通知其他节点立即重新加载"
+        "en": "Tell the other nodes to reload the configuration and the watch list at once after a change",
+        "zh": "配置或观察名单变化后通知其他节点立即重新加载"
       }
     },
     {

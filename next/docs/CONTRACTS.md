@@ -3984,6 +3984,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.3 manifest 变化
 
+> **0.16.0 起**：`ban` 钩子、`/blocks`、`/watchlist/:user_id/lock`、`/flows/:id/publish`、`/flows/:id/simulate`、`/flows/:id/groups`、`/import` 路由和菜单项 `blocks`、`jev` 已删除，见 §72.18。
+
 - 版本 0.2.0；能力不变（`gateway.hook.v1`、`app.jobs.v1`、`app.broadcast.v1`、`http.routes.v1`），宿主权限加 `secrets`。
 - 钩子 `needs` 改为：`model`、`messagesTAIL16`、`inputTAIL16`、`[input]|#(%"*")`、`contentsTAIL16`（`TAIL16` 见 72.2 第 1 条，manifest 里写展开后的原文）。`scope.fields` 照抄。**0.6.0 起**改为各顶层字段整体：`model`、`system|@this`、`messages|@this`、`tools|@this`、`input|@this`、`instructions|@this`、`contents|@this`、`systemInstruction|@this`、`system_instruction|@this`（0.6.0 到 0.12.1 还有 volcengine 用的 `prompt|@this`、`content|@this`、`image|@this`，0.12.2 随 volcengine 删除，§128）；**0.13.0** 为 OpenAI 生图加上 `prompt|@this`、`images|@this`（72.4）。内置插件随镜像升级时由系统同意授予，`scope.fields` 扩大不需要管理员重新批准（§5.7“内置插件”）。写成 `|@this` 查询而不是普通路径，是为了让这些字段只读（核心不允许钩子修补查询字段，`hooks.go` `isQueryField`）。`gateway.hook` 的 `scope.fields` 变了，**升级 0.6.0 需要管理员重新批准该权限**（风险 high）。
 - 钩子 `match.protocols`（0.15.0 起）：`anthropic.messages`、`openai.chat`、`openai.responses`、`openai.responses_ws`、`gemini.generate`、`openai.images`，共 6 个（插件协议 4 把 `gemini.stream_generate` 并入 `gemini.generate`、`openai.images_edit` 并入 `openai.images`，§156）。`openai.responses_ws`（2026-10-31 补上）：核心对 WebSocket 的每条 `response.create` 单独跑钩子，字段从这条消息本身取（`model`、`input` 在顶层，与 HTTP Responses 相同），漏掉它时拦截级用户和被封禁用户走 WebSocket 就完全不经审核。0.6.0 加上的 `volcengine.images`、`volcengine.video_submit` 在 0.12.2 随 volcengine 删除（§128）；**0.13.0** 加上 `openai.images`、`openai.images_edit`（§118、§121），当时共 8 个协议。两个钩子都按客户端协议匹配（核心 `hooks.go` `matchesRequest`），codex 账号经转换服务的生图请求也按 `openai.images` 审，字段取自客户端的请求体。
@@ -4069,6 +4071,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 自身请求识别（§20.4 第 5 步）保留，只用于 `llm` 渠道。
 
 ### 72.5 钩子流程（取代 §20.4）
+
+> **0.16.0 起**：没有封禁检查和用户级别；先审还是后审由命中的绑定的 `mode` 决定，后置抽样比例取绑定的 `sample_rate`，`input_overflow` 固定为抽样，命中重放固定为只重放命中部分。本节其余步骤不变，差异见 §72.18。
 
 以下是 0.8.0 的流程；与 0.7.2 不同的步骤标"0.8.0"。
 
@@ -4225,6 +4229,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.7 流程
 
+> **0.16.0 起**：没有草稿和发布，保存即生效（spec 变化时生成新版本），可回滚；`sample_rate` 移到绑定；新保存的流程最多 4 级、每级 1–4 个审核器、只能任一命中、不能有兜底级，存量的 all / at_least / fallback 照原样运行并在 `legacy` 标注；流程模拟并入 `POST /test`。见 §72.18。
+
 **spec**（与 new-api `spec.go` 相同，只是去掉了 `enabled`；未知字段直接拒绝）：
 
 ```json
@@ -4267,6 +4273,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 **多节点同步**：保存或发布后广播 `config.changed`，各节点重新加载快照；另外每 5 秒检查一次版本号兜底（`refreshEvery`；此前这里写的 30 秒与代码不符）。0.8.0 另有广播 `verdict.changed`，负载 `{"keys": [缓存键…], "stored"?: true}`（每条消息的键合计不超过 48 KiB）：不带 `stored` 的是人工处理后发的，其他节点删掉内存里的这些键并立 4 秒墓碑（72.9）；带 `stored: true` 的是一次运行把命中写进 KV 后发的，`keys` 是得到指针的片段键，其他节点只删键、下次从 KV 读（72.4）。`verdict.changed` 是其他节点得知新命中和人工处理的唯一途径（0.8.1 起没有定期重读）：丢失时，没收到的节点按内存里的值回答，直到值到期、被淘汰或缓存被清空（72.5 第 8 步）。
 
 ### 72.8 观察名单与封禁
+
+> **0.16.0 起**：封禁、升级（escalate）、锁定名单和观察级别全部取消；观察名单只记录，不影响请求的处理方式。`blocks`、`block_subjects` 等表保留（`block_subjects` 继续作按用户的行锁），不再读写封禁。见 §72.18。
 
 **表**：
 - `watchlist`：一个用户一行，字段有 `user_id PK`、`level` observe|enforce、`source` auto|manual|analysis、`since_at`、`expires_at`、`hit_count`、`violation_count`、`violation_epoch`、`last_hit_at`、`note`。P2 再加 `analysis_claim_until` 和 `latest_*` 几列。
@@ -4336,6 +4344,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - **最终结论只在前端计算**：有人工结论用人工结论；否则用 AI 结论，AI 判 unsure 时显示"待复核"；同时标注来源是人工还是 AI。
 
 ### 72.10 设置（0.12.2 起由插件 `ValidateSettings` 校验；此前是 `forms/settings.schema.json` 的改动）
+
+> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
   - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（OVH 自核心 0.1.290、ec2pool 自 0.1.296，部署记录里 active、ready），OVH 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
@@ -4407,6 +4417,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.11 接口（`/api/v1/p/moderation/*`，新增或修改的部分）
 
+> **0.16.0 起**：接口变化见 §72.18.5。
+
 | 方法 路径 | 权限 | 说明 |
 |---|---|---|
 | GET/POST `/channels`，GET/PUT/DELETE `/channels/:id`，POST `/channels/:id/test` | read / manage | 不返回 key 和代理明文，只返回 `api_key_tail` 和 `has_proxy` |
@@ -4432,6 +4444,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 所有修改接口都广播相应的变更事件。管理接口的写操作由核心自动审计（§75.2，`plugin.route.write`），插件不用自己写；名单的操作另外记在 `watch_events` 里。
 
 ### 72.12 老配置转换与导入
+
+> **0.16.0 起**：`POST /import` 已删除。
 
 > **0.11.0**：0.1 设置的一次性转换已删除（`legacy.go`），没转换过的 0.1 设置只记一条错误日志，要先升级到 0.10 及以前的版本转换。0.13.0 连这条日志也删除（72.10）。下面"首次以 0.2 启动"一段只适用于 0.10.0 及以前。
 
@@ -4836,6 +4850,109 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 **发布**：先发含 §85 的核心（0.1.258），再发插件 0.7.0。
 
 测试：`account_binding_test.go`（`TestFlowForAccount` 与界面的 `bindingOps.spec.ts` 用同一组用例；还有 `TestAttemptRuns`、`TestAttemptHookGranted`、`TestUpgradeKeepsGroupBindings`、`TestAccountBindingsModerateEachAttempt`，0.8.0 加 `TestInactiveAccountBindingDoesNotDeferToAttempt` 和 `TestBindingInactiveFollowsSnapshot`）、`manifest_test.go`。
+
+### 72.18 0.16.0：审核方案决定工作方式，去掉封禁（2026-12-07，讨论串 #33，用户决定）
+
+方案见共享目录 `thread33/plan.md`（第 7 节为最终决定），接口逐项对照见 `thread33/api-contract.md`。本节记契约层面的结论。
+
+#### 72.18.1 两种工作方式由绑定决定
+
+- 绑定（控制台叫“审核方案”，`flow_groups`、`flow_accounts` 两张表）新增三列（迁移 `0014_binding_mode.sql`，只加列、幂等，可滚动）：
+  - `mode text NOT NULL DEFAULT 'post'`，`CHECK (mode IN ('post','pre'))`：`pre` = 前置拦截（先审后发，命中按 `block_status` / `block_message` 拒绝），`post` = 后置观察（立即放行，后台审核）；
+  - `sim_mode text NOT NULL DEFAULT 'off'`，`CHECK (sim_mode IN ('off','shadow','enforce'))`：相似拦截档位（执行见 §72.19）；
+  - `sample_rate integer NOT NULL DEFAULT 100`，`CHECK (sample_rate BETWEEN 0 AND 100)`：后置抽样比例，`pre` 不抽样。
+- 匹配顺序不变（账号（限定分组）→ 账号（任意分组）→ 分组 → 默认，§72.17）。请求按**命中的那条绑定**的 `mode` / `sample_rate` 处理；回退到更宽的绑定（流程停用、未发布或已删除）时随那条绑定。`busy`（并发满）与 `fail_policy` 只对 `pre` 生效。
+- 全局 `mode` 退役，由总开关 `enabled` 取代：关时所有绑定都不生效。
+- **一次性转换**（`upgrade.go`，新版本启动时、在 `config_state` 行锁下执行，`config_state` 加 `binding_mode_converted`、`jev_defaults_copied` 两列作标记，只做一次）：
+  1. 旧设置 `mode = enforce` → 两张绑定表全部改为 `pre`；`observe` / `off` 保持 `post`；
+  2. 已发布流程 spec 里 `sample_rate ≠ 100` 的，回填到引用它的绑定（四舍五入，夹到 0–100）；
+  3. 设置里的 `jev_default_set` 写进 `config.questions` 缺失或为 null 的 TypeSafe（Jev）与 `llm_questions` 审核器（合并进 config，保留其它字段）。
+  转换后 `config_version + 1` 并广播，其他节点重载。
+
+#### 72.18.2 去掉封禁、锁定名单和观察级别
+
+- 删除：`ban` 钩子（order 199）、封禁检查、自动封禁（`ban_*`）、升级（`escalate_*`）、锁定名单（allowlist / blocklist，`PUT/DELETE /watchlist/:id/lock`）、观察名单级别（observe / enforce）、拒绝码 `moderation_user_blocked`。拒绝码常量 `moderation_input_too_large` 保留一个版本（不再产生）。
+- 表不删：`blocks`、`unblocks` 保留（0.15 节点滚动期间还在读）；`block_subjects` 继续作为按用户的行锁（`lockUser`），观察名单的写入在它下面串行化。
+- 观察名单只记录：`auto_watch` 打开时可疑用户自动入名单（`watch_days` 天后到期，再命中续期，`level` 列写 `observe`）；管理员可手动加、改到期和备注、移出。它不改变任何请求的处理方式。
+- 记录：新记录的 `events.mode` 由时机推出（pre → `enforce`，post → `observe`），`level` 写同一值，`level_source` 停写；`GET /events?watch_level` 只接受 `any`。
+
+#### 72.18.3 流程：保存即生效
+
+- 没有草稿与发布：`POST /flows` 建好即版本 1；`PUT /flows/:id` 在 spec 变化时生成新版本并立即生效（只改名称或范围不生成版本），可带 `expected_version`（不一致 409 `version_conflict`）；回滚把旧版本作为新版本保存。`draft` 列写成与生效 spec 相同（只给 0.15 节点）。
+- 0.16.0 之前保存了草稿但从未发布的流程：`version` 为 0，`spec` 返回其草稿、不生效，再保存一次即生效。
+- 新保存的 spec（`Spec.checkSaved`）：最多 4 级、每级 1–4 个审核器、`combine` 只能省略或 `any`、不能有兜底级、不能带 `sample_rate`。存量版本里的 `all` / `at_least` / 兜底级照原样运行，`FlowView.legacy` 列出（`combine_all`、`combine_at_least`、`fallback`），下次保存必须改掉；回滚不经 `checkSaved`。
+- 保存时 spec 里仍写 `sample_rate: 100`，只给 0.15 节点读；回退到 0.15 会丢失按绑定的抽样率（恢复为 100%）。
+- 流程模拟并入 `POST /test`：可指定 `flow_id`（+ `version`），或按 `group_id` / `account_id` 匹配绑定；返回加 `timing`、`refused`、`binding`。
+- `llm_questions` 审核器不再新建（`POST /auditors` 400，field `type`，code `retired`）；已有的照常可读、可改、可运行。
+
+#### 72.18.4 设置键
+
+接受的键（`settingsRules`，其余一律 `unknown`）：`enabled`、`mode`（退役但接受，见下）、`fail_policy`、`block_status`、`block_message`、`auto_watch`、`watch_days`、`error_rate_alert_percent`、`notify_webhook_url`、`notify_webhook_secret`、`record_pass`、`store_text`、`hit_retention_days`、`other_retention_days`（新，1–3650，默认 30）、`stats_retention_days`、`max_concurrency`、`queue_size`、`ttft_timeout_ms`、`verdict_cache_days`、`input_max_chars`、`input_max_chunks`、`input_max_images`、`max_inflight_mb`、`min_chars`，以及相似拦截的 `sim_enabled`（默认 false）、`sim_block_threshold`（0–1，0.85）、`sim_review_threshold`（0–1，0.5，必须小于 `sim_block_threshold`，否则 code `range`）、`sim_containment`（0.9）、`sim_confirmed_threshold`（0.8）、`sim_min_shingles`（1–1000，30）。
+
+固定下来、不再可设的行为：命中重放只重放命中部分（原 `hit_replay`）、超过 `input_max_chunks` 一律抽样（原 `input_overflow`）、判定缓存内存条数 100000（原 `cache_entries`）、出错文本截断到 2000 字符（原 `error_text_max_chars`）、被推翻与出错记录总是保存（原 `record_overturned`、`record_errors`）、`store_text` 同时决定原始消息是否保存（原 `record_pass_input_message`）、通过记录保留 3 天（原 `pass_retention_days`）。
+
+退役键按 `retiredKeys` 折算（新键缺失时）：`mode` → `enabled`（存在且不为 `off`）；`overturned_retention_days`、`error_retention_days` → `other_retention_days`（取较大者，缺的按旧默认 30 / 7）；`cache_ttl_seconds`、`retention_days` 同前。`jev_default_set` 只在一次性转换时读（§72.18.1）。控制台 `settingsForm.ts` 的 `RETIRED` 与此相同。**`mode` 由控制台原样保留**（不删），因为滚动升级期间和回退后 0.15 节点只认它；有 `enabled` 时 0.16.0 不读它。
+
+#### 72.18.5 接口变化（`/api/v1/p/moderation`）
+
+- 删除：`GET/POST /blocks`、`DELETE /blocks/:user_id`、`PUT/DELETE /watchlist/:user_id/lock`、`POST /flows/:id/publish`、`POST /flows/:id/simulate`、`PUT /flows/:id/groups`（改用 `/bindings`）、`POST /import`。
+- `GET/PUT /bindings`：绑定项加 `mode`、`sim_mode`、`sample_rate`；PUT 时三者可省略（新建取默认 `post` / `off` / `100`，已存在保持原值，只更新给出的列）。
+- `FlowView`：删 `draft`、`published`、`published_at`、`published_by`、`dirty`、`published_auto_timeout`；加 `spec`、`saved_at`、`saved_by`、`auto_timeout`、`effective_timeout_ms`、`legacy`。版本列表字段名不变（`published_at` / `published_by`）。
+- `GET /status`：删 `mode`、`default_level`、`runtime.mode`、`runtime.blocked_users`、`watch.blocking*`、`watch.locked`；加 `enabled`、`schemes {total, pre, post, sim_shadow, sim_enforce, inactive}`、`sim_enabled`、`runtime.enabled`（`stale_bindings` 保留，等于 `schemes.inactive`）。
+- 观察名单与用户：`Watch` 删 `level`、`locked`、`lock`，`WatchItem` 删 `allowlisted`、`blocklisted`；`POST/PATCH /watchlist` 不再读 `level`；`GET /watchlist` 删 `level`、`locked` 筛选，计数只剩 `watching`、`watching_with_new`；`user_state` 只剩 `{watch, staff}`。
+
+#### 72.18.6 清单与发布
+
+- 插件 0.16.0，`hostCompat` 不变（`>=0.3.0 <0.4.0`）；清单删 `ban` 钩子、9 条路由和菜单项 `blocks`、`jev`，改写描述与权限说明；`ui.settings.secrets` 仍声明 `api_key`（只为遮蔽旧值）。
+- 迁移 0014 只加列，0.15 节点读不到新列也照常运行，可滚动升级。滚动期间：0.15 节点仍按全局 `mode`、spec 的 `sample_rate` 和 `blocks` 表处理；0.16.0 节点按绑定处理。
+- 回退到 0.15：新列被忽略；绑定上的 `mode` / `sample_rate` 不再生效（按 `mode` 设置与 spec 的 100% 抽样处理）；0.16.0 期间不再写 `blocks`，回退后没有新封禁记录。
+- 测试：`binding_mode_test.go`（`TestBindingDecidesHandling`、`TestBindingModeAPI`、`TestUpgradeConversions`、`TestUpgradeConversionsObserve`、`TestMigration0014Rolling`）、`stats_api_test.go`（`TestFlowSaveTimeoutAndDelete`、`TestFlowLegacyStages`、`TestStatusWatchingWithNew`）、`watch_staff_test.go`、`settings_check_test.go`、`unit_test.go` `TestRetiredSettings016`；控制台 `settingsForm.spec.ts`、`SettingsTab.spec.ts`、`pickers.spec.ts`。
+
+### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
+
+算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
+
+#### 72.19.1 数据（迁移 `0015_sim_index.sql`，只加不删、幂等，可滚动）
+
+- `sim_entries`：正例条目。`scope`（与判定缓存同一 scope：清空计数 + 流程 + 指纹）、`hit_id`（命中集合 id）、`event_id`（来源记录）、`residual`（残差原文；`store_text` 关时为空）、`shingles`、`residual_count`、`signature`（`Signature.Encode`）、`categories`、`highest_score`（来源命中的分类与最高分，相似拦截的记录照抄）、`strength`（`auditor` / `confirmed` / `review_only`）、`state`（`active` / `deleted`）、`fp_count`、`created_at`、`updated_at`、`expires_at`（`verdict_cache_days`）、`last_hit_at`（预留，本版不回写）。唯一索引 `(scope, hit_id)`：同一命中集合在同一 scope 只有一个条目；索引 `(scope, updated_at)`、`(event_id)`、`(expires_at)`。
+- `sim_negatives`：负例（被标为误拦的相似拦截的残差），列同上去掉强度类；`sim_stop_shingles`：停用 shingle（`hash`、`df`、`source` = `df` / `seed`、`built_at`）。
+- `events` 加 `sim_hit`（相似拦截决定的记录）、`sim_conflict`（相似层认为相近、审核器放行），各有 `created_at` 上的部分索引；`stats_hourly` 加 `sim_block`、`sim_review`、`sim_shadow`、`sim_conflict`。
+
+#### 72.19.2 写入
+
+- 只有审核器判命中的记录产生条目：非重放、非相似拦截（禁止传递）、运行没有出错、判定块不含图片、有命中集合（`trace.cache`）。残差取判定块里 user / tool / document 段，去掉精确缓存已放行的段和被 6 个以上命中集合共用的段；有效 shingle 少于 15 不建条目。最高分离阈值不到 0.05 的命中只建 `review_only` 条目。
+- 条目在记录写库之后插入（`afterWrite`，带 `event_id`），`ON CONFLICT (scope, hit_id) DO NOTHING`；之后本节点同步并广播。
+
+#### 72.19.3 多节点
+
+- PostgreSQL 为权威。每个节点把“有 `sim_mode ≠ off` 的绑定的流程”的 scope 载入内存 `sim.Matcher`（每 scope 最多 50000 条，按最近命中淘汰）。scope 集合变化（换流程、改指纹、清空判定缓存）、停用表重建（`max(built_at)` 变化）或距上次全量载入满 1 小时时全量重建；其余时候按 `updated_at` 游标（回看 30 秒）增量同步。同步随 5 秒的刷新循环执行，收到广播 `sim.changed`（无载荷）时立即执行。
+- 请求路径只读内存索引；有候选时才按 id 从 PG 取 shingles 精排（只取 `state='active'` 且未过期的行，所以已删除、过期的条目即使还在内存里也不会命中）。
+
+#### 72.19.4 请求路径
+
+- 位置：精确缓存之后、送审之前。前置在钩子里，后置在 worker 里（worker 用 KV 再查一次精确缓存之后）。查询残差同写入规则（精确放行过的段、本次已按精确命中重放的段不进残差），所以**精确放行过的段不会被相似拦截**。
+- 判定用设置里的阈值（`sim_block_threshold`、`sim_review_threshold`、`sim_containment`、`sim_confirmed_threshold`、`sim_min_shingles`；`sim.Config.Decide`），结果写 `events.trace.sim`：`{mode, action, reason, enforced, best, candidates, windows, scope, residual_chars}`，`best` / `candidates` 是 `sim.Explain` 加 `source_event_id`。`action = none` 不写。
+- `off`：不查。`shadow`：只计算并写 `trace.sim`（`action` 是本来会做的动作），请求照常走审核器。`enforce`：
+  - `block`：不调审核器。前置按 `block_status` / `block_message` 拒绝（拒绝码 `moderation_blocked`）；后置记为命中，请求不受影响，判定窗口覆盖的段之外的内容照常送审（同精确命中的“只重放命中部分”）。记录 `sim_hit = true`、`result` 为 `block` / `hit`、`text` 为残差、分类与最高分取自来源条目、`trace.sim.enforced = true`。**不算新违规**：与重放一样只计流程行（audited、hit，前置另计 blocked 与请求行；计入 `sim_block`，不计入 `replayed`），不计用户日统计、不进观察名单（同一段历史在每一轮对话都会再次命中）。不产生条目。
+  - `review`：照常送审，`trace.sim` 记候选。
+- 冲突：`trace.sim` 有 `block` 或 `review`（含影子）而审核器放行（`pass` / `overturned`）时记录 `sim_conflict = true`，且**无论 `record_pass` 都写记录**（影子评估与人工过目要用）。
+- 统计（流程行）：`sim_block` = 生效的相似拦截，`sim_review` = 生效档位下的复审带，`sim_shadow` = 影子档位下的判定（本来会拦或进复审带），`sim_conflict` = 冲突。`GET /status` 的 `today` 加 `exact_hits`（精确命中重放，等于 `replayed`）、`sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`；`GET /stats/trend` 的流程点加 `sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`。
+
+#### 72.19.5 复审纠正（`POST /events/review` 之后，`simReviewed`）
+
+- 相似拦截的记录被标 `false_positive`：来源条目 `fp_count + 1`、降为 `review_only`，累计 2 次置 `deleted`；记录的残差（记录 `text`）作为负例写入；用它反查同一 scope 的正例，Jaccard ≥ 复审下限的条目一并降为 `review_only`。
+- 审核器命中的记录：`false_positive` → 它产生的条目置 `deleted`；`confirmed` → 升为 `confirmed`（阈值改用 `sim_confirmed_threshold` 与包含度 0.95）；`pending` → 把 `confirmed` 退回 `auditor`。
+- 先写 PG，再同步本节点并广播 `sim.changed`。
+
+#### 72.19.6 清理（`cleanup` 任务）
+
+物理删除过期或 `deleted` 的条目与过期负例；用最近 3 天（通过记录的保留期）`result='pass'` 且有原文的记录（最多 20000 条）与内置模板 `sim.SeedTemplates` 重建停用表（`BuildStopSet`，DF 上限 0.5%、至少 3 条），整表替换；之后各节点因 `built_at` 变化全量重建索引。
+
+#### 72.19.7 接口
+
+- `GET /events`：列表项（与详情）加 `match`（`exact` 重放 / `similar` 相似拦截 / `auditor`）、`sim_action`（`block` 生效拦截 / `review` 生效档位下的复审带 / `shadow` 影子档位下有判定 / `""`）与布尔 `sim_conflict`；筛选加 `match=exact|similar|auditor`（其他值 400 `enum`）与 `sim_conflict=true|false`。
+- `GET /events/:id`：加 `sim`（即 `trace.sim`，没有时 null）与 `sim_source`（`{event_id, entry_id, text, residual}`：来源记录 id 与原文、条目残差；来源已删除时 `event_id` 为 0、`text` 为 null）。
+- 逐项对照见 `thread33/api-contract.md` 第 11 节。
 
 ## 73. 账号成功率、用量、原始倍率计费与用量限制（2026-10-31，用户要求参照 new-api）
 

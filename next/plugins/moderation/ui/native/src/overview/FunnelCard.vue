@@ -20,7 +20,7 @@ const options = computed(() => props.funnels.map((f) => ({ value: f.flow_id, lab
 
 <template>
   <SCard :title="t('funnel.title')" :subtitle="t('funnel.hint')">
-    <template #actions><SLink as="button" @click="emit('go-tab', 'flows')">{{ t('funnel.edit') }}</SLink></template>
+    <template #actions><SLink as="button" @click="emit('go-tab', 'schemes')">{{ t('funnel.edit') }}</SLink></template>
     <SEmpty v-if="!funnel" :text="t('funnel.empty')" icon="filter" />
     <div v-else class="mod-stack">
       <SSegmented v-if="funnels.length > 1" :model-value="funnel.flow_id" :options="options" size="sm" @update:model-value="picked = Number($event)" />

@@ -17,10 +17,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// Watch is one watch list entry (CONTRACTS §72.8).
+// Watch is one watch list entry (CONTRACTS §72.8). Since 0.16.0 the list
+// only records: its level and locked columns are neither read nor changed.
 type Watch struct {
 	UserID         int64      `json:"user_id"`
-	Level          string     `json:"level"`
 	Source         string     `json:"source"`
 	SinceAt        time.Time  `json:"since_at"`
 	ExpiresAt      *time.Time `json:"expires_at"`
@@ -33,18 +33,13 @@ type Watch struct {
 	HitsSinceSeen int       `json:"hits_since_seen"`
 	Note          string    `json:"note"`
 	UpdatedAt     time.Time `json:"updated_at"`
-	// Locked: the entry puts the user on a list (locks.go) and is changed
-	// through the lock routes only; Lock names the list (allowlist |
-	// blocklist), which is the entry's level.
-	Locked bool   `json:"locked"`
-	Lock   string `json:"lock,omitempty"`
 }
 
 // watchOf is the entry of a stored row, its times in UTC.
 func watchOf(m model.Watch) Watch {
-	return Watch{UserID: m.UserID, Level: m.Level, Source: m.Source, SinceAt: m.SinceAt.UTC(), ExpiresAt: utcPtr(m.ExpiresAt),
+	return Watch{UserID: m.UserID, Source: m.Source, SinceAt: m.SinceAt.UTC(), ExpiresAt: utcPtr(m.ExpiresAt),
 		HitCount: m.HitCount, ViolationCount: m.ViolationCount, ViolationEpoch: m.ViolationEpoch, LastHitAt: utcPtr(m.LastHitAt),
-		HitsSinceSeen: m.HitsSinceSeen, Note: m.Note, UpdatedAt: m.UpdatedAt.UTC(), Locked: m.Locked, Lock: lockOf(m.Locked, m.Level)}
+		HitsSinceSeen: m.HitsSinceSeen, Note: m.Note, UpdatedAt: m.UpdatedAt.UTC()}
 }
 
 // takeWatch reads the entry q selects (gorm.ErrRecordNotFound: none).
@@ -72,21 +67,21 @@ func loadWatch(tx *gorm.DB, uid int64) (Watch, bool, error) {
 	return w, err == nil, err
 }
 
-// watchChange is one row of the watch history: action from one level to
-// another, by operator (nil = automatic).
+// watchChange is one row of the watch history: action by operator (nil =
+// automatic). The history's level columns stay empty since 0.16.0.
 type watchChange struct {
-	uid              int64
-	action, from, to string
-	reason           string
-	operator         *int64
+	uid      int64
+	action   string
+	reason   string
+	operator *int64
 }
 
 func watchEvent(tx *gorm.DB, c watchChange) error {
-	return tx.Create(&model.WatchEvent{UserID: c.uid, Action: c.action, FromLevel: c.from, ToLevel: c.to,
+	return tx.Create(&model.WatchEvent{UserID: c.uid, Action: c.action,
 		Reason: truncateRunes(c.reason, 500), OperatorID: c.operator}).Error
 }
 
-// removeEntry deletes an entry and records c (c.from is the level it had).
+// removeEntry deletes an entry and records c.
 func removeEntry(tx *gorm.DB, c watchChange) error {
 	if err := tx.Where("user_id = ?", c.uid).Delete(&model.Watch{}).Error; err != nil {
 		return err
@@ -99,7 +94,7 @@ func removeEntry(tx *gorm.DB, c watchChange) error {
 
 // expireEntry removes an entry whose expiry has passed.
 func expireEntry(tx *gorm.DB, w Watch) error {
-	return removeEntry(tx, watchChange{uid: w.UserID, action: "expire", from: w.Level, reason: "expired"})
+	return removeEntry(tx, watchChange{uid: w.UserID, action: "expire", reason: "expired"})
 }
 
 // WatchEvent is one row of the watch history.
@@ -127,7 +122,6 @@ func callerID(req *pluginv1.HTTPRequest) *int64 {
 // the history.
 type watchInput struct {
 	UserID    json.Number `json:"user_id"`
-	Level     *string     `json:"level"`
 	Days      *int        `json:"days"`
 	ExpiresAt *string     `json:"expires_at"`
 	Note      *string     `json:"note"`
@@ -150,9 +144,6 @@ func (in watchInput) validate(create bool) (v watchValues, errs pluginsdk.FieldE
 		if err != nil || uid <= 0 {
 			errs = errs.Add("user_id", "invalid", "user_id must be a positive integer / user_id 必须是正整数")
 		}
-	}
-	if in.Level != nil && *in.Level != LevelObserve && *in.Level != LevelEnforce {
-		errs = errs.Add("level", "enum", "level must be observe or enforce / level 取值为 observe、enforce")
 	}
 	if in.Days != nil && (*in.Days < 0 || *in.Days > 3650) {
 		errs = errs.Add("days", "out_of_range", "days must be between 0 and 3650 / days 取值 0–3650")
@@ -197,23 +188,13 @@ func (in watchInput) historyReason(note string) string {
 	return note
 }
 
-// staffUser refuses to put a moderator (staff) on the watch list or under a
-// ban by hand: the hook never watches or bans them either (new-api:
-// administrators).
+// staffUser refuses to put a moderator (staff) on the watch list by hand:
+// the hook never watches them either (new-api: administrators).
 func (p *Plugin) staffUser(ctx context.Context, uid int64) pluginsdk.FieldErrors {
 	if p.isStaff(ctx, uid) {
-		return pluginsdk.FieldErrors{}.Add("user_id", "staff", "moderators are not watched or banned / 审核管理员不进入观察名单，也不会被封禁")
+		return pluginsdk.FieldErrors{}.Add("user_id", "staff", "moderators are not watched / 审核管理员不进入观察名单")
 	}
 	return nil
-}
-
-// unbannableUser refuses a ban by hand: moderators, and allowlisted users,
-// who are never refused (a ban is heavier than a refusal).
-func (p *Plugin) unbannableUser(ctx context.Context, uid int64) pluginsdk.FieldErrors {
-	if p.userLock(uid) == LockAllowlist {
-		return pluginsdk.FieldErrors{}.Add("user_id", "allowlisted", "allowlisted users cannot be banned / 白名单用户不能封禁")
-	}
-	return p.staffUser(ctx, uid)
 }
 
 func decodeBody(req *pluginv1.HTTPRequest, v any) *pluginv1.HTTPResponse {
@@ -242,30 +223,26 @@ func (p *Plugin) createWatch(ctx context.Context, req *pluginv1.HTTPRequest) (*p
 	if resp := p.missingUser(ctx, uid); resp != nil {
 		return resp, nil
 	}
-	level := LevelObserve
-	if in.Level != nil {
-		level = *in.Level
-	}
-	return p.writeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error) {
+	return p.changeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error) {
 		if found {
 			return w, errConflict
 		}
-		w = Watch{UserID: uid, Level: level, Source: "manual", SinceAt: now, UpdatedAt: now, ViolationEpoch: newEpoch()}
-		// Without days or expires_at an observe entry expires after
-		// watch_days and an enforce entry never (new-api addModerationWatch).
+		w = Watch{UserID: uid, Source: "manual", SinceAt: now, UpdatedAt: now, ViolationEpoch: newEpoch()}
+		// Without days or expires_at the entry expires after watch_days.
 		var ok bool
-		if w.ExpiresAt, ok = v.expiry(c, now); !ok && level == LevelObserve {
+		if w.ExpiresAt, ok = v.expiry(c, now); !ok {
 			w.ExpiresAt = expiryOf(nil, c, now)
 		}
 		if in.Note != nil {
 			w.Note = strings.TrimSpace(*in.Note)
 		}
-		err := tx.Create(&model.Watch{UserID: uid, Level: w.Level, Source: w.Source, SinceAt: now, ExpiresAt: w.ExpiresAt,
+		// level observe for the 0.15.x nodes of a rolling upgrade (enterWatch).
+		err := tx.Create(&model.Watch{UserID: uid, Level: LevelObserve, Source: w.Source, SinceAt: now, ExpiresAt: w.ExpiresAt,
 			ViolationEpoch: w.ViolationEpoch, Note: w.Note, UpdatedAt: now}).Error
 		if err != nil {
 			return w, err
 		}
-		return w, watchEvent(tx, watchChange{uid: uid, action: "add", to: level, reason: in.historyReason(w.Note),
+		return w, watchEvent(tx, watchChange{uid: uid, action: "add", reason: in.historyReason(w.Note),
 			operator: callerID(req)})
 	})
 }
@@ -297,26 +274,9 @@ func (p *Plugin) updateWatch(ctx context.Context, req *pluginv1.HTTPRequest) (*p
 	if len(errs) > 0 {
 		return pluginsdk.FieldErrorResponse("invalid watch entry / 名单参数无效", errs), nil
 	}
-	return p.writeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error) {
+	return p.changeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error) {
 		if !found {
 			return w, errNotFound
-		}
-		from := w.Level
-		if in.Level != nil {
-			w.Level = *in.Level
-		}
-		changed := from != w.Level
-		if changed {
-			// A new level opens a new counting window (new-api
-			// updateModerationWatch): violations, epoch, since and the new
-			// hits restart; back at observe the entry expires after
-			// watch_days again, at enforce never, unless days or expires_at
-			// says otherwise.
-			w.ViolationEpoch, w.ViolationCount, w.SinceAt = newEpoch(), 0, now
-			w.Source, w.HitsSinceSeen, w.ExpiresAt = "manual", 0, nil
-			if w.Level == LevelObserve {
-				w.ExpiresAt = expiryOf(nil, c, now)
-			}
 		}
 		if exp, ok := v.expiry(c, now); ok {
 			w.ExpiresAt = exp
@@ -325,21 +285,15 @@ func (p *Plugin) updateWatch(ctx context.Context, req *pluginv1.HTTPRequest) (*p
 			w.Note = strings.TrimSpace(*in.Note)
 		}
 		w.UpdatedAt = now
-		set := map[string]any{"level": w.Level, "expires_at": w.ExpiresAt, "note": w.Note, "updated_at": now}
-		if changed {
-			set["source"], set["since_at"], set["violation_count"] = w.Source, now, 0
-			set["violation_epoch"], set["hits_since_seen"] = w.ViolationEpoch, 0
-		}
+		set := map[string]any{"expires_at": w.ExpiresAt, "note": w.Note, "updated_at": now}
 		if err := tx.Model(&model.Watch{}).Where("user_id = ?", uid).Updates(set).Error; err != nil {
 			return w, err
 		}
 		action := "update"
-		if changed {
-			action = "set_level"
-		} else if in.Note != nil && in.Level == nil && in.Days == nil && !v.hasExpires {
+		if in.Note != nil && in.Days == nil && !v.hasExpires {
 			action = "note"
 		}
-		return w, watchEvent(tx, watchChange{uid: uid, action: action, from: from, to: w.Level, reason: in.historyReason(w.Note),
+		return w, watchEvent(tx, watchChange{uid: uid, action: action, reason: in.historyReason(w.Note),
 			operator: callerID(req)})
 	})
 }
@@ -352,19 +306,17 @@ func (p *Plugin) deleteWatch(ctx context.Context, req *pluginv1.HTTPRequest) (*p
 		return bad, nil
 	}
 	reason := strings.TrimSpace(pluginsdk.Query(req, "reason"))
-	return p.writeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, _ time.Time) (Watch, error) {
+	return p.changeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, _ time.Time) (Watch, error) {
 		if !found {
 			return w, errNotFound
 		}
-		return w, removeEntry(tx, watchChange{uid: uid, action: "remove", from: w.Level, reason: reason,
+		return w, removeEntry(tx, watchChange{uid: uid, action: "remove", reason: reason,
 			operator: callerID(req)})
 	})
 }
 
 var (
-	errConflict  = errors.New("conflict")
-	errLocked    = errors.New("locked")
-	errNotLocked = errors.New("not locked")
+	errConflict = errors.New("conflict")
 	// errUnchanged ends a change that wrote nothing: the entry is answered
 	// without a bump or broadcast.
 	errUnchanged = errors.New("unchanged")
@@ -372,18 +324,6 @@ var (
 
 // watchChangeFn changes uid's live entry w (found = there is one) at now.
 type watchChangeFn func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error)
-
-// writeWatch runs one manual change of an entry that is not locked (a
-// locked entry is changed through the lock routes only, locks.go: the
-// change is refused).
-func (p *Plugin) writeWatch(ctx context.Context, req *pluginv1.HTTPRequest, uid int64, fn watchChangeFn) (*pluginv1.HTTPResponse, error) {
-	return p.changeWatch(ctx, req, uid, func(tx *gorm.DB, w Watch, found bool, now time.Time) (Watch, error) {
-		if found && w.Locked {
-			return w, errLocked
-		}
-		return fn(tx, w, found, now)
-	})
-}
 
 // changeWatch runs one manual watch change under the user's lock (an
 // expired entry is removed first), then reloads and broadcasts; a change
@@ -396,7 +336,7 @@ func (p *Plugin) changeWatch(ctx context.Context, req *pluginv1.HTTPRequest, uid
 	now := p.now().UTC()
 	var out Watch
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := lockBlockSubject(tx, uid); err != nil {
+		if err := lockUser(tx, uid); err != nil {
 			return err
 		}
 		w, found, _, err := liveWatchEntry(tx, uid, now)
@@ -415,11 +355,6 @@ func (p *Plugin) changeWatch(ctx context.Context, req *pluginv1.HTTPRequest, uid
 		return pluginsdk.ErrorResponse(http.StatusNotFound, "not_found", "user is not on the watch list / 该用户不在观察名单中"), nil
 	case errors.Is(err, errConflict):
 		return pluginsdk.ErrorResponse(http.StatusConflict, "already_watched", "user is already on the watch list / 该用户已在观察名单中"), nil
-	case errors.Is(err, errNotLocked):
-		return pluginsdk.ErrorResponse(http.StatusNotFound, "not_locked", "user is on neither list / 该用户不在“只后台审核”或“总是先审”名单中"), nil
-	case errors.Is(err, errLocked):
-		return pluginsdk.ErrorResponse(http.StatusConflict, "locked",
-			"the entry puts the user on the background-only / always-check-first list: unlock it first / 该条目属于“只后台审核”或“总是先审”名单，请先解锁"), nil
 	case err != nil:
 		return nil, err
 	}
