@@ -29,7 +29,7 @@ const props = defineProps<{
   disabled?: boolean
 }>()
 const { t } = useI18n()
-const { columns, models, protocols, rules, prefilled, extraDiffers, staleExtra, view, text, textProblem, issues } = props.editor
+const { columns, models, protocols, rules, prefilled, differsFromSuggested, staleExtra, view, text, textProblem, issues } = props.editor
 /**
  * Ids the flow has no node for, each only to remove: opened ones the type no
  * longer declares (its endpoint is gone), and ticked ones no converter serves now.
@@ -59,9 +59,9 @@ const serverLines = computed(() => {
   <SCard :title="t('accounts.protocols.card.title')" :subtitle="t('accounts.protocols.card.subtitle')" data-testid="protocols-card">
     <template #actions><SSegmented size="sm" :options="views" :model-value="view" :aria-label="t('accounts.protocols.card.title')" data-testid="protocols-view" @update:model-value="editor.setView($event as ProtocolView)" /></template>
     <div v-if="view === 'visual'" class="space-y-3">
-      <div v-if="prefilled || extraDiffers" class="flex flex-wrap items-center gap-2">
+      <div v-if="prefilled || differsFromSuggested" class="flex flex-wrap items-center gap-2">
         <SAlert v-if="prefilled" tone="info" dense class="min-w-0 flex-1" data-testid="protocols-prefilled">{{ t('accounts.protocols.card.prefilled', { n: prefilled }) }}</SAlert>
-        <SButton v-if="extraDiffers" size="xs" variant="ghost" class="ms-auto" :disabled="disabled" data-testid="protocols-reset-suggested" @click="editor.resetExtraToSuggested()">{{ t('accounts.protocols.card.resetSuggested') }}</SButton>
+        <SButton v-if="differsFromSuggested" size="xs" variant="ghost" class="ms-auto" :disabled="disabled" data-testid="protocols-reset-suggested" @click="editor.resetToSuggested()">{{ t('accounts.protocols.card.resetSuggested') }}</SButton>
       </div>
       <div class="hidden border border-transparent px-3 text-xs font-medium text-fg-subtle sm:grid" :style="{ gridTemplateColumns: FLOW_COLUMNS }" data-testid="protocol-flow-head">
         <span>{{ t('accounts.protocols.card.flow.entries') }}</span><span /><span class="text-center">{{ t('accounts.protocols.card.flow.hub') }}</span><span /><span>{{ t('accounts.protocols.card.flow.exits') }}</span>
