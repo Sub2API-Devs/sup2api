@@ -342,6 +342,17 @@ type PluginAccountRequester interface {
 	SendPluginAccountRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
 }
 
+// PluginQuotaRefresher (owner: account, optional on the PluginAccountReader)
+// serves HostService.RefreshAccountQuota (CONTRACTS §159): the forced active
+// quota query of GET /accounts/:id/quota?force=true for one of the plugin's
+// OWN accounts, whatever the account's status. An account of another
+// plugin is ErrNotFound, as in ReadPluginAccount; a type without
+// quota.query is ErrInvalidArgument. A failed query is not an error: it is
+// recorded on the snapshot and its reason returned ("" = fresh).
+type PluginQuotaRefresher interface {
+	RefreshPluginAccountQuota(ctx context.Context, pluginKey string, id int64) (string, error)
+}
+
 // ProxyTicketFetcher (owner: account, optional on the PluginAccountReader)
 // serves the fetches of a plugin's console route calls (HostService.
 // ExecuteHTTP with a proxy ticket, CONTRACTS §117): the authorization of an

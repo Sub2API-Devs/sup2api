@@ -308,8 +308,9 @@ seedTest(19, true, 1450, 'gpt-4o-mini', '', 600)
 // Plan windows of subscription accounts (QuotaSnapshot). Types without plan
 // limits (API keys, relays, ...) report quota = null. A window resets every
 // `period` seconds, first at `firstIn` seconds after the mock started.
-// No type here declares a usage query: codex samples its response headers,
-// so force returns the snapshot (CONTRACTS §44).
+// codex samples its response headers and declares a usage query (wham/usage)
+// that only a force refresh runs: here force marks the snapshot as just
+// queried (CONTRACTS §44, PLUGIN-CODEX §38).
 const QUOTA_TYPES = new Set(['codex/codex_device', 'codex/codex_oauth'])
 const MOCK_T0 = Date.now()
 const H = 3600
@@ -335,14 +336,18 @@ const quotaState = new Map<number, QuotaState>([
 
 /**
  * An official Codex usage reset (mock/codex.ts): the paused account resumes
- * (the plugin clears its automatic state). Like the real core, the snapshot
- * keeps the old usage until the account's next request; the answer counts
+ * (the plugin clears its automatic state) and the plugin has the core query
+ * the usage again, so the used-up windows read 0 at once; the answer counts
  * the used-up windows the upstream reset.
  */
 export function resetCodexUsage(id: number): number {
   const a = accounts.find((x) => x.id === id)
   if (a?.status === 'auto_disabled') Object.assign(a, { status: 'active', status_reason: '', auto_disabled_until: null, cooldown_until: null })
-  return quotaState.get(id)?.windows.filter((w) => w.utilization >= 100).length ?? 0
+  const st = quotaState.get(id)
+  const full = st?.windows.filter((w) => w.utilization >= 100) ?? []
+  for (const w of full) w.utilization = 0
+  if (st) Object.assign(st, { source: 'active', updated_at: now(0), error: '' })
+  return full.length
 }
 
 /** Next reset after now: MOCK_T0 + firstIn + k·period. */
@@ -1048,6 +1053,8 @@ on('PUT', '/accounts/:id/usage-limit', (req) => {
 on('GET', '/accounts/:id/quota', (req) => {
   const r = scopedAccount(req, 'read')
   if (!('a' in r)) return r
+  const st = req.query.force === 'true' ? quotaStateOf(r.a) : null
+  if (st) Object.assign(st, { source: 'active', updated_at: now(0), error: '' })
   return quotaOf(r.a) || { supported: false, source: '', updated_at: null, error: '', windows: [] }
 })
 on('GET', '/accounts/:id/balance', (req) => {

@@ -457,14 +457,29 @@ func (d *DB) CompleteAccountQuota(ctx context.Context, c *QuotaClaim, windows ma
 	if err != nil {
 		return false, err
 	}
-	res := completeAccountQuota(G(ctx, d.Gorm), c, string(raw), msg, next)
+	res := completeAccountQuota(G(ctx, d.Gorm), c, string(raw), placeholderKeys(windows), msg, next)
 	return res.Error == nil && res.RowsAffected == 1, res.Error
 }
 
-func completeAccountQuota(db *gorm.DB, c *QuotaClaim, windows, msg string, next time.Time) *gorm.DB {
+// placeholderKeys are the windows that say only "not reported this time":
+// utilization unknown and nothing else (CONTRACTS §159.7). Such a window
+// replaces the snapshot's window of its key, so an old value does not stay,
+// but never adds a key the snapshot does not have.
+func placeholderKeys(windows map[string]QuotaWindow) Strings {
+	keys := Strings{}
+	for k, w := range windows {
+		if w == (QuotaWindow{UtilizationUnknown: true}) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+func completeAccountQuota(db *gorm.DB, c *QuotaClaim, windows string, placeholders Strings, msg string, next time.Time) *gorm.DB {
 	rev := c.Revision
 	return claimed(quotaRows(db), c).Updates(map[string]any{
-		"windows":        gorm.Expr("CASE WHEN ?='' AND revision=? THEN windows||?::jsonb ELSE windows END", msg, rev, windows),
+		"windows": gorm.Expr("CASE WHEN ?='' AND revision=? THEN (windows||?::jsonb) - ARRAY(SELECT k FROM unnest(?::text[]) AS k WHERE NOT jsonb_exists(windows, k)) ELSE windows END",
+			msg, rev, windows, placeholders),
 		"source":         gorm.Expr("CASE WHEN ?='' AND revision=? THEN 'active' ELSE source END", msg, rev),
 		"updated_at":     gorm.Expr("CASE WHEN ?='' AND revision=? THEN clock_timestamp() ELSE updated_at END", msg, rev),
 		"error":          gorm.Expr("CASE WHEN revision=? THEN ? ELSE error END", rev, msg),
