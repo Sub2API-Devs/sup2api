@@ -82,6 +82,7 @@ sub2api-grok-cli gateway --bind 127.0.0.1:8788
   - 一个窗口：`config.creditUsagePercent` 为用量（数字、数字字符串、proto3 `Cent` 都认；缺失或无效为 `utilization_unknown`；大于 100 原样记录），`config.currentPeriod.end` 为重置时刻（RFC 3339；`YYYY-MM-DD` 取当天 0 点 UTC；Unix 秒，大于 1e11 视为毫秒；缺失、`null`、空串为未知）。
   - 窗口 key 按 `config.currentPeriod.type`（大小写不限，也认 `PERIOD_TYPE_WEEKLY` 这种写法）：`weekly`（周额度）、`monthly`（月额度）、`daily`（日额度），其它或缺失为 `period`（本期额度）。中英文标签都在清单里。月账单（`/billing` 的 `used` / `monthlyLimit`）要另发一次请求，额度查询只能描述一个请求，所以不进快照，仍在账单页显示。
   - 401/403 → `AUTH_REJECTED`；状态 0、其它非 2xx、不是 JSON、没有 `config` 对象 → `TRANSIENT`；消息里的令牌替换成 `[redacted]`。失败只记在快照上，不冷却、不禁用、不改账号状态。
+  - 快照按 key 合并（CONTRACTS §44.1），周期类型变了（如 weekly 变 monthly）旧 key 会留着旧值（可能是 100%）。插件读不到快照，所以在 KV（命名空间 `period_keys`，键为账号 id，保留一年）记下给这个账号报过的 key；每次成功查询对其中这次没报的 key 报 `utilization_unknown`。只报以前报过的 key，不一次报四个：控制台对快照里的每个 key 都画一格，全部报未知会让每个账号多出三个空格。KV 读写失败只丢掉这次清理（记日志）。
   - 成功时把晚于现在的 `currentPeriod.end` 记进插件 KV（命名空间 `period_end`，键为账号 id，存到该时刻，最多 31 天），账单页 `/billing/probe` 的周额度应答成功时也记。
 
 ### 6.3 用满时暂停到本期结束（`classify.go`）
@@ -92,7 +93,10 @@ sub2api-grok-cli gateway --bind 127.0.0.1:8788
   2. KV 里最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）；
   3. 响应头 `Retry-After`（秒数或 HTTP 日期）。它往往只有几十秒，所以排在周期结束之后，只在不知道周期结束时用，不会把暂停缩短。
   超过 31 天按 31 天算。有时间时回 `automatic_state` DISABLE（`until_unix`，核心到时自动恢复，CONTRACTS §69），并冷却到同一时刻（账号不能被停用时生效），原因 `Grok usage limit reached until <时间> (<来源>, <状态码>) [<错误码>]: <消息>`。三者都没有时退回 0.3.1 的做法：冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。
-- 所有用满原因都以 `Grok usage limit reached` 开头（`usageLimitReason`），其它原因都不以它开头。
+- 所有用满原因都以 `Grok usage limit reached` 开头（`usageLimitReason`），其它原因都不以它开头。原因去掉非法 UTF-8，截到 1000 字节以内（上游错误码不受策略的 200 字节截断，可能很长）。
+- 判“余额不足”只认明确的码和词：码含 `spending-limit` / `spending_limit`，或为 `insufficient_quota`、`out_of_credits`、`billing_hard_limit_reached`；消息含 spending-limit / spending limit、ran out of credits、out of credits、exhausted your credits、insufficient credits。0.3.2 去掉了 0.3.1 过宽的 “exhausted your”：“You have exhausted your rate limit” 这类普通限流不再被当成余额用完停几周。`personal-team-blocked` 开头的 403 码含 `spending-limit` 或 `spending_limit` 时都按消费上限处理，不按封禁停用。
+- **发布了故障策略时**（CONTRACTS §69）：核心仍执行插件的 `automatic_state` DISABLE（受全局自动禁用开关和账号自己的 `auto_disable` 约束）；其余由策略决定，插件给的 `cooldown_until_unix` 不采用。所以账号不允许停用（策略关了自动禁用或账号关了 `auto_disable`）时，不会暂停到本期结束，冷却、重试、换号都按故障策略走。没有故障策略时，账号不能停用就按插件给的同一时刻冷却。
+- **周期结束时间从哪来**：不开 `autoRefresh`，插件不会定时查额度，KV 里的周期结束时间只来自管理员手动刷新用量（或插件调用 `RefreshAccountQuota`）和账单页查询。KV 条目到周期结束时过期；进入新周期后要再刷新一次（或打开一次账单页），下次用满才能暂停到新的周期结束，否则退回 `Retry-After` / 15 分钟。
 
 ### 6.4 回落后自动解除；中途充值
 
@@ -101,7 +105,7 @@ sub2api-grok-cli gateway --bind 127.0.0.1:8788
 
 ### 6.5 测试
 
-- `quota_test.go`：`TestBuildQuotaRequest`（三种类型、头、`api.x.ai` 不带 cli-chat-proxy 头、缺令牌与未知类型报错）；`TestParseQuotaResponse`（周期类型到 key、RFC 3339 / 日期 / 毫秒 / `null` 结束时间、`Cent` 编码、百分比 > 100 与等于 100 不解除、缺字段为未知、过去的结束时间不记、各种失败与令牌脱敏、失败不记 KV）；`TestClassifyUsageLimitUntilPeriodEnd`（三种用满在没有信息时冷却 15 分钟、KV 的周期结束、响应体优先、KV 的周期结束优先于很短的 `Retry-After`、没有周期结束时用 `Retry-After`、过去的时间被忽略、31 天上限、普通 429 / 封禁 / 策略 403 不受影响）；`TestUsageLimitClearPrefixMatchesOnlyItsReasons`（CLEAR 的前缀覆盖每种用满原因，不覆盖 401、封禁、426、普通 429、5xx 的原因）；`TestQuotaReaderThroughSDK`；`TestBillingProbeStoresPeriodEnd`（账单页探针成功时记下周期结束，之后的用满按它暂停而不按很短的 `Retry-After`；周额度应答失败时不记）。
+- `quota_test.go`：`TestBuildQuotaRequest`（三种类型、头、`api.x.ai` 不带 cli-chat-proxy 头、缺令牌与未知类型报错）；`TestParseQuotaResponse`（周期类型到 key、RFC 3339 / 日期 / 毫秒 / `null` 结束时间、`Cent` 编码、百分比 > 100 与等于 100 不解除、缺字段为未知、过去的结束时间不记、各种失败与令牌脱敏、失败不记 KV）；`TestClassifyUsageLimitUntilPeriodEnd`（三种用满在没有信息时冷却 15 分钟、KV 的周期结束、响应体优先、KV 的周期结束优先于很短的 `Retry-After`、没有周期结束时用 `Retry-After`、过去的时间被忽略、31 天上限、普通 429 / 封禁 / 策略 403 不受影响）；`TestUsageLimitClearPrefixMatchesOnlyItsReasons`（CLEAR 的前缀覆盖每种用满原因，不覆盖 401、封禁、426、普通 429、5xx 的原因）；`TestQuotaReaderThroughSDK`；`TestParseQuotaResponseClearsStalePeriodWindows`（周期类型变了时旧 key 报未知、第一次查询只报一个窗口、失败不报）；`TestClassifyUsageLimitMatching`（“exhausted your rate limit” 的 429 按普通限流、“exhausted your credits” 按用满、`spending_limit` 下划线写法不按封禁）；`TestClassifyReasonBoundedAndValid`（原因 ≤1000 字节、合法 UTF-8）；`TestBillingProbeStoresPeriodEnd`（账单页探针成功时记下周期结束，之后的用满按它暂停而不按很短的 `Retry-After`；周额度应答失败时不记）。
 - `manifest_test.go`：三种类型 `query` 有、`autoRefresh` 无、四个窗口带中英文标签、`hostCompat` `>=0.3.5 <0.4.0`。
 - `GrokBuildBillingTab.spec.ts`：说明文字。
 - 核心一侧的 CLEAR 前缀、结果上的 `automatic_state`、经桥发送沿用 CONTRACTS §159.4–§159.6 的测试；没有 grok 专用的端到端测试。

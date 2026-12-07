@@ -12,6 +12,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
 const (
@@ -121,6 +122,7 @@ func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRe
 		}
 	}
 	resp := policy.Classify(now, in)
+	resp.Reason = cleanReason(resp.GetReason())
 	if !until.IsZero() {
 		resp.AutomaticState = &pluginv1.AccountAutomaticState{
 			Action:  pluginv1.AccountAutomaticState_ACTION_DISABLE,
@@ -132,6 +134,16 @@ func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRe
 		resp.ClientErrorCode = e.Code
 	}
 	return resp, nil
+}
+
+// maxReasonBytes bounds a reason (the upstream code is not clipped by the
+// policy's detail).
+const maxReasonBytes = 1000
+
+// cleanReason drops invalid UTF-8 from a reason and cuts it to
+// maxReasonBytes on a rune boundary ("..." included).
+func cleanReason(s string) string {
+	return textutil.Clip(strings.ToValidUTF8(s, ""), maxReasonBytes-len("..."))
 }
 
 // resetFields are where an xAI error body may say when the limit resets.
@@ -185,7 +197,7 @@ func isAccountDisabled403(in *classify.Input) bool {
 	case "account_deactivated", "account_suspended", "account_disabled", "account_banned", "team_blocked", "organization_disabled":
 		return true
 	}
-	if strings.HasPrefix(code, "personal-team-blocked") && !strings.Contains(code, "spending-limit") {
+	if strings.HasPrefix(code, "personal-team-blocked") && !strings.Contains(code, "spending-limit") && !strings.Contains(code, "spending_limit") {
 		return true
 	}
 	msg := strings.ToLower(in.Error.Message)
@@ -216,7 +228,7 @@ func isBillingExhausted(in *classify.Input) bool {
 		"spending limit",
 		"ran out of credits",
 		"out of credits",
-		"exhausted your",
+		"exhausted your credits",
 		"insufficient credits",
 	} {
 		if strings.Contains(msg, marker) {

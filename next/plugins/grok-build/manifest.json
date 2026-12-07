@@ -294,7 +294,7 @@
     },
     {
       "id": "kv",
-      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions", "zh": "临时存储 OAuth PKCE 与设备码授权会话" }
+      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions, and each account's billing period end and reported credit windows", "zh": "临时存储 OAuth PKCE 与设备码授权会话，以及各账号的计费周期结束时间和已上报的额度窗口" }
     },
     {
       "id": "lock",

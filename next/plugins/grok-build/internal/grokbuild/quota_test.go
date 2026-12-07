@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -367,5 +368,97 @@ func TestBillingProbeStoresPeriodEnd(t *testing.T) {
 	}
 	if _, ok := p.storedPeriodEnd(ctx, 52, now); ok {
 		t.Fatal("a failed credits answer stores nothing")
+	}
+}
+
+// A query reports utilization_unknown for the window keys earlier queries of
+// the account reported and this one does not, and only for those.
+func TestParseQuotaResponseClearsStalePeriodWindows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	p := quotaPlugin(t, now)
+	ctx := context.Background()
+	parse := func(body string) map[string]*pluginv1.QuotaWindow {
+		t.Helper()
+		res, err := p.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(61, TypeOAuth), Status: 200, Body: []byte(body)})
+		if err != nil || res.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
+			t.Fatalf("parse = %+v, %v", res, err)
+		}
+		out := map[string]*pluginv1.QuotaWindow{}
+		for _, w := range res.GetWindows() {
+			out[w.GetKey()] = w
+		}
+		return out
+	}
+	if w := parse(`{"config":{"creditUsagePercent":100,"currentPeriod":{"type":"weekly"}}}`); len(w) != 1 || w["weekly"].GetUtilization() != 100 {
+		t.Fatalf("first query: %v", w)
+	}
+	w := parse(`{"config":{"creditUsagePercent":20,"currentPeriod":{"type":"monthly"}}}`)
+	if len(w) != 2 || w["monthly"].GetUtilization() != 20 || !w["weekly"].GetUtilizationUnknown() || w["weekly"].GetUtilization() != 0 {
+		t.Fatalf("period changed: %v", w)
+	}
+	w = parse(`{"config":{"creditUsagePercent":30,"currentPeriod":{"type":"weekly"}}}`)
+	if len(w) != 2 || w["weekly"].GetUtilization() != 30 || !w["monthly"].GetUtilizationUnknown() {
+		t.Fatalf("back to weekly: %v", w)
+	}
+	// A failed query reports nothing and keeps the remembered keys.
+	if res, _ := p.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(61, TypeOAuth), Status: 500}); len(res.GetWindows()) != 0 {
+		t.Fatalf("failed query: %+v", res)
+	}
+	if w := parse(`{"config":{"creditUsagePercent":1,"currentPeriod":{"type":"daily"}}}`); len(w) != 3 || !w["weekly"].GetUtilizationUnknown() || !w["monthly"].GetUtilizationUnknown() {
+		t.Fatalf("daily: %v", w)
+	}
+}
+
+func TestClassifyUsageLimitMatching(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	p := quotaPlugin(t, now)
+	ctx := context.Background()
+	cls := func(st int32, body string) *pluginv1.ClassifyErrorResponse {
+		t.Helper()
+		r, err := p.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{Account: quotaAccount(71, TypeOAuth), Status: st, BodyPrefix: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// A plain rate limit wording is not a used-up account.
+	if r := cls(http.StatusTooManyRequests, `{"error":"You have exhausted your rate limit, slow down"}`); strings.HasPrefix(r.GetReason(), usageLimitReason) ||
+		r.GetCooldownUntilUnix() != now.Add(time.Minute).Unix() {
+		t.Fatalf("rate limit 429: %+v", r)
+	}
+	if r := cls(http.StatusTooManyRequests, `{"error":"You have exhausted your credits"}`); !strings.HasPrefix(r.GetReason(), usageLimitReason) {
+		t.Fatalf("credits 429: %+v", r)
+	}
+	// The underscore spending_limit code is a spending limit, not a suspension.
+	for _, code := range []string{"personal-team-blocked:spending_limit", "personal-team-blocked:spending-limit"} {
+		if r := cls(http.StatusForbidden, `{"error":{"code":"`+code+`","message":"blocked"}}`); r.GetAccountEffect() == pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE ||
+			!strings.HasPrefix(r.GetReason(), usageLimitReason) {
+			t.Fatalf("403 %s: %+v", code, r)
+		}
+	}
+	if r := cls(http.StatusForbidden, `{"error":{"code":"personal-team-blocked","message":"blocked"}}`); r.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE {
+		t.Fatalf("403 blocked team: %+v", r)
+	}
+}
+
+// Reasons stay under 1000 bytes of valid UTF-8, the hold's reason included.
+func TestClassifyReasonBoundedAndValid(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	p := quotaPlugin(t, now)
+	ctx := context.Background()
+	p.storePeriodEnd(ctx, 81, now.Add(time.Hour), now)
+	long := strings.Repeat("x", 3000)
+	for _, body := range []string{
+		`{"error":{"code":"spending-limit-` + long + `","message":"blocked"}}`,
+		"{\"error\":{\"code\":\"out_of_credits\",\"message\":\"out of credits \xff\xfe " + strings.Repeat("é", 800) + "\"}}",
+	} {
+		r, err := p.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{Account: quotaAccount(81, TypeOAuth), Status: http.StatusTooManyRequests, BodyPrefix: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.GetReason()) > maxReasonBytes || !utf8.ValidString(r.GetReason()) || !strings.HasPrefix(r.GetReason(), usageLimitReason+" until ") ||
+			r.GetAutomaticState().GetReason() != r.GetReason() {
+			t.Fatalf("reason (%d bytes, valid %v): %q", len(r.GetReason()), utf8.ValidString(r.GetReason()), r.GetReason())
+		}
 	}
 }
