@@ -185,10 +185,13 @@ func (v *validator) suggestedProtocols(f string, at manifest.AccountType, ownPla
 			v.warn(sf, "suggested_unserved", "no installed converter connects protocol %q to a protocol of account type %q", proto, at.ID)
 		}
 	}
+	v.suggestedModelProtocols(f, at, declared)
 	for _, proto := range sortedKeys(at.ConversionOptions) {
 		of := f + ".conversionOptions." + proto
-		if !slices.Contains(at.SuggestedProtocols, proto) {
-			v.add(of, "conversion_options", "protocol %q is not in suggestedProtocols", proto)
+		if !slices.Contains(at.SuggestedProtocols, proto) && !slices.ContainsFunc(at.SuggestedModelProtocols, func(r manifest.ModelProtocolRule) bool {
+			return slices.Contains(r.Protocols, proto)
+		}) {
+			v.add(of, "conversion_options", "protocol %q is not in suggestedProtocols or suggestedModelProtocols", proto)
 		}
 		for _, name := range sortedKeys(at.ConversionOptions[proto]) {
 			switch value := at.ConversionOptions[proto][name]; {
@@ -196,6 +199,61 @@ func (v *validator) suggestedProtocols(f string, at manifest.AccountType, ownPla
 				v.add(of+"."+name, "conversion_options", "unknown option %q", name)
 			case name == manifest.ConversionOptionModel && !manifest.ValidModelID(value):
 				v.add(of+"."+name, "conversion_options", "%q is not a complete model id", value)
+			}
+		}
+	}
+}
+
+// suggestedModelProtocols validates accountTypes[].suggestedModelProtocols,
+// the default model_protocols of a new account: at most
+// MaxSuggestedModelProtocols rules, each of complete model ids no other rule
+// lists and of protocols listed once, each an existing protocol the type
+// declares or a conversion may serve, neither a token counting nor a task
+// protocol. A converted protocol no installed converter connects to the
+// type's own is a warning, as for suggestedProtocols.
+func (v *validator) suggestedModelProtocols(f string, at manifest.AccountType, declared []string) {
+	if len(at.SuggestedModelProtocols) > manifest.MaxSuggestedModelProtocols {
+		v.add(f+".suggestedModelProtocols", "suggested_model_protocols", "at most %d rules", manifest.MaxSuggestedModelProtocols)
+	}
+	owner := map[string]int{}
+	for i, r := range at.SuggestedModelProtocols {
+		rf := fmt.Sprintf("%s.suggestedModelProtocols[%d]", f, i)
+		if len(r.Models) == 0 {
+			v.add(rf+".models", "suggested_model_protocols", "a rule lists at least one model")
+		}
+		if len(r.Models) > manifest.MaxAccountModels {
+			v.add(rf+".models", "suggested_model_protocols", "at most %d models per rule", manifest.MaxAccountModels)
+		}
+		for j, m := range r.Models {
+			mf := fmt.Sprintf("%s.models[%d]", rf, j)
+			if prev, dup := owner[m]; dup {
+				v.add(mf, "suggested_model_protocols", "model %q is already in rule %d", m, prev)
+				continue
+			}
+			owner[m] = i
+			if !manifest.ValidModelID(m) {
+				v.add(mf, "suggested_model_protocols", "%q is not a complete model id (no wildcards, no *)", m)
+			}
+		}
+		if len(r.Protocols) == 0 {
+			v.add(rf+".protocols", "suggested_model_protocols", "a rule lists at least one protocol")
+		}
+		for j, proto := range r.Protocols {
+			pf := fmt.Sprintf("%s.protocols[%d]", rf, j)
+			endpoints, _, known := v.protocolOwner(proto)
+			switch {
+			case slices.Contains(r.Protocols[:j], proto):
+				v.add(pf, "suggested_model_protocols", "protocol %q is listed twice", proto)
+			case !known && v.opt.Tooling && protocolRe.MatchString(proto) && strings.Contains(proto, "."):
+			case !known:
+				v.add(pf, "suggested_model_protocols", "protocol %q does not exist", proto)
+			case countTokensProtocol(proto):
+				v.add(pf, "suggested_model_protocols", "protocol %q is a token counting protocol: it follows the generation protocol of its family", proto)
+			case slices.ContainsFunc(endpoints, func(e manifest.Endpoint) bool { return e.Task != nil }):
+				v.add(pf, "suggested_model_protocols", "protocol %q is a task protocol, which a model rule does not bind", proto)
+			case slices.Contains(declared, proto):
+			case v.opt.Convertible != nil && !slices.ContainsFunc(declared, func(to string) bool { return v.opt.Convertible(proto, to) }):
+				v.warn(pf, "suggested_unserved", "no installed converter connects protocol %q to a protocol of account type %q", proto, at.ID)
 			}
 		}
 	}

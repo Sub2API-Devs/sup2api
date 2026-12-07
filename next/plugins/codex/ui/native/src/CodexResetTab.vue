@@ -4,15 +4,17 @@
 // then being used and used ones, dimmed) with its status, wording and
 // expiry, and the account's 5 h / weekly usage from the core's snapshot;
 // "Use" spends one (the header button the soonest to expire, a row's button
-// that row's), then reloads the list. The snapshot only changes with the
-// account's next upstream response, so after windows were reset the usage
-// is marked as awaiting that request instead of still showing "used up". A
-// refusal (nothing to reset, no reset left) is a warning, not an error:
-// nothing was spent.
+// that row's), then reloads the list. After a spent reset the plugin has the
+// core read the usage again (wham/usage, PLUGIN-CODEX §38), so the tab reads
+// the refreshed snapshot (GET /accounts/:id/quota, no upstream call); when
+// that refresh failed and windows were reset, the usage is marked as
+// awaiting the account's next request, with the reason, instead of still
+// showing "used up". A refusal (nothing to reset, no reset left) is a
+// warning, not an error: nothing was spent.
 import { computed, ref, watch } from 'vue'
 import { isApiError } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SDateTime, SEmpty, SHint, SSkeleton, SStatusBadge, type Tone } from '@sub2api/ui'
-import { errorMessage, listResetCredits, redeemResetCredit, useCodexHost, type ResetCredit, type ResetCredits } from './host'
+import { errorMessage, listResetCredits, redeemResetCredit, useCodexHost, type ResetCredit, type ResetCredits, type ResetOutcome } from './host'
 import { allCredits, anyFull, availableCredits, unixMs, usageWindows, type QuotaLike } from './resetCredits'
 import { setResetCount } from './resetCount'
 
@@ -37,8 +39,12 @@ const statusLabels = computed(() => ({
 }))
 
 const data = ref<ResetCredits | null>(null)
-/** Set once a reset cleared windows: the snapshot is stale until the account's next request. */
+/** The snapshot read after a reset refreshed it; null: the account's own. */
+const freshQuota = ref<QuotaLike | null>(null)
+/** Set once a reset cleared windows without a usage refresh: the snapshot is stale until the account's next request. */
 const awaitingUsage = ref(false)
+/** Why the usage could not be refreshed after the reset ('' = no reason given). */
+const usageError = ref('')
 const loading = ref(false)
 const error = ref('')
 /** The id of the credit being used, '' when idle. */
@@ -48,7 +54,7 @@ const credits = computed(() => availableCredits(data.value))
 const listed = computed(() => allCredits(data.value))
 const count = computed(() => data.value?.available_count ?? 0)
 const usage = computed(() => {
-  const ws = usageWindows(props.account.quota)
+  const ws = usageWindows(freshQuota.value ?? props.account.quota)
   return awaitingUsage.value ? ws.map((w) => ({ ...w, full: false })) : ws
 })
 const full = computed(() => anyFull(usage.value))
@@ -86,7 +92,7 @@ async function use(c: ResetCredit) {
   try {
     const r = await redeemResetCredit(id, c.id)
     host.toast(r.account_restored ? t('reset.done', { n: r.windows_reset }) : t('reset.doneNotRestored'), r.account_restored ? 'success' : 'warning')
-    if (r.windows_reset > 0 && id === props.account.id) awaitingUsage.value = true
+    await showUsage(id, r)
   } catch (e) {
     const refused = isApiError(e) && REFUSALS.has(e.code)
     host.toast(errorMessage(e, t('reset.failed')), refused ? 'warning' : 'error')
@@ -96,11 +102,40 @@ async function use(c: ResetCredit) {
   await load()
 }
 
+/** After a spent reset: the refreshed snapshot, or the usage marked as awaiting the next request. */
+async function showUsage(id: number, r: ResetOutcome) {
+  if (r.usage_refreshed) {
+    try {
+      const q = await host.api.get<QuotaLike>(`/accounts/${id}/quota`)
+      if (id === props.account.id) {
+        freshQuota.value = q
+        awaitingUsage.value = false
+      }
+      return
+    } catch {
+      // Shown as awaiting below: the reset itself succeeded.
+    }
+  }
+  if (id !== props.account.id) return
+  usageError.value = r.usage_error || ''
+  if (r.windows_reset > 0) awaitingUsage.value = true
+}
+
+// A newer quota from the parent (the list reloaded) replaces the one read after the reset.
+watch(
+  () => props.account.quota,
+  () => {
+    freshQuota.value = null
+  }
+)
+
 watch(
   () => props.account.id,
   () => {
     data.value = null
+    freshQuota.value = null
     awaitingUsage.value = false
+    usageError.value = ''
     void load()
   },
   { immediate: true }
@@ -123,7 +158,9 @@ watch(
           </span>
         </span>
         <span v-if="!usage.length" class="cx-muted">{{ t('reset.noUsage') }}</span>
-        <span v-else-if="awaitingUsage" class="cx-muted" data-testid="codex-reset-usage-awaiting">{{ t('reset.usageAwaiting') }}</span>
+        <span v-else-if="awaitingUsage" class="cx-muted" data-testid="codex-reset-usage-awaiting">{{
+          usageError ? t('reset.usageRefreshFailed', { error: usageError }) : t('reset.usageAwaiting')
+        }}</span>
       </div>
       <SButton
         v-if="canUse"

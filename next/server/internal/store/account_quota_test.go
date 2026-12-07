@@ -530,3 +530,38 @@ func createTestAccount(t *testing.T, db *store.DB) int64 {
 	require.NoError(t, err)
 	return id
 }
+
+// A placeholder window (utilization unknown and nothing else, CONTRACTS
+// §159.7) replaces the snapshot's window of its key but never adds a key.
+func TestQuotaCompletePlaceholderOnlyReplaces(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := t.Context()
+	id := createTestAccount(t, db)
+	ensureQuota(t, db, id, "v1", true)
+	complete := func(windows map[string]store.QuotaWindow) {
+		t.Helper()
+		claim, err := db.LeaseAccountQuota(ctx, id, "v1", 0, time.Minute, true)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		applied, err := db.CompleteAccountQuota(ctx, claim, windows, "", time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, applied)
+	}
+	unknown := store.QuotaWindow{UtilizationUnknown: true}
+	complete(map[string]store.QuotaWindow{"7d": {Utilization: 100}, "5h": unknown})
+	snap, err := db.AccountQuota(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]store.QuotaWindow{"7d": {Utilization: 100}}, snap.Windows, "a placeholder adds no key")
+
+	complete(map[string]store.QuotaWindow{"5h": {Utilization: 40}, "7d": unknown})
+	snap, err = db.AccountQuota(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]store.QuotaWindow{"5h": {Utilization: 40}, "7d": unknown}, snap.Windows, "a placeholder replaces its key")
+
+	// An unknown window with anything else (a reset time) is a real one.
+	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	complete(map[string]store.QuotaWindow{"1d": {UtilizationUnknown: true, ResetsAt: &at}})
+	snap, err = db.AccountQuota(ctx, id)
+	require.NoError(t, err)
+	assert.Contains(t, snap.Windows, "1d")
+}

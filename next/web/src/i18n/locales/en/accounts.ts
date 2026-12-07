@@ -189,7 +189,7 @@ export default {
       title: 'Protocols', subtitle: 'Protocols clients call are passed through, or converted by the common protocol, and go upstream as the exit protocol; models are chosen on the exit, or on a converted entry for itself',
       models: 'Models of the exit', entryModels: 'Models of the entry',
       views: { visual: 'Visual', json: 'JSON' },
-      prefilled: '{n} entries were ticked as the plugin suggests; change them as needed', resetSuggested: 'Restore the plugin\'s suggestion',
+      resetSuggested: 'Restore the plugin\'s suggestion',
       flow: { entries: 'Entry · what clients call', exits: 'Exit · sent upstream as', hub: 'Common protocol', direct: 'Passthrough', exit: 'Exit' },
       json: {
         hint: 'Written by exit: each key is an exit protocol, models is a list of models, ["*"] for all models; from maps each entry converted into it by the common protocol to its models, written as models is, e.g. {from}; an entry of its exit\'s models follows the exit. An exit or entry left out is closed.',

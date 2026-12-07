@@ -6,12 +6,12 @@
     "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and Grok Imagine video/audio endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) using official xAI Grok Build logins (OAuth PKCE, Device Code, or ephemeral Web SSO conversion). Outbound traffic aligns with official xai-org/grok-build v1.0.45 headers, zstd compression toward cli-chat-proxy.grok.com, and the Rust sub2api-grok-cli rustls HTTP/2 transport.",
     "zh": "通过官方 xAI Grok Build 登录（OAuth PKCE、设备码或一次性 Web SSO 转换）提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。出站请求完整对齐官方 xai-org/grok-build 1.0.45 请求头、cli-chat-proxy.grok.com 的 zstd 压缩与 Rust sub2api-grok-cli 的 rustls HTTP/2 传输栈。"
   },
-  "version": "0.3.0",
+  "version": "0.3.2",
   "publisher": "sub2api",
   "icon": "assets/grok.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.0 <0.4.0",
+  "hostCompat": ">=0.3.5 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -124,6 +124,15 @@
         { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
       ],
       "refresh": {},
+      "quota": {
+        "query": true,
+        "windows": [
+          { "key": "weekly", "label": { "en": "Weekly credits", "zh": "周额度" }, "shortLabel": { "en": "Week", "zh": "本周" } },
+          { "key": "monthly", "label": { "en": "Monthly credits", "zh": "月额度" }, "shortLabel": { "en": "Month", "zh": "本月" } },
+          { "key": "daily", "label": { "en": "Daily credits", "zh": "日额度" }, "shortLabel": { "en": "Day", "zh": "今日" } },
+          { "key": "period", "label": { "en": "Current period credits", "zh": "本期额度" }, "shortLabel": { "en": "Period", "zh": "本期" } }
+        ]
+      },
       "defaultModels": [
         "grok-4.6",
         "grok-4.5",
@@ -138,6 +147,7 @@
         "grok-imagine-video-1.5",
         "grok-voice"
       ],
+      "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
         { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
         { "platform": "grok_media", "answer": "passthrough" }
@@ -160,6 +170,15 @@
         { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
       ],
       "refresh": {},
+      "quota": {
+        "query": true,
+        "windows": [
+          { "key": "weekly", "label": { "en": "Weekly credits", "zh": "周额度" }, "shortLabel": { "en": "Week", "zh": "本周" } },
+          { "key": "monthly", "label": { "en": "Monthly credits", "zh": "月额度" }, "shortLabel": { "en": "Month", "zh": "本月" } },
+          { "key": "daily", "label": { "en": "Daily credits", "zh": "日额度" }, "shortLabel": { "en": "Day", "zh": "今日" } },
+          { "key": "period", "label": { "en": "Current period credits", "zh": "本期额度" }, "shortLabel": { "en": "Period", "zh": "本期" } }
+        ]
+      },
       "defaultModels": [
         "grok-4.6",
         "grok-4.5",
@@ -174,6 +193,7 @@
         "grok-imagine-video-1.5",
         "grok-voice"
       ],
+      "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
         { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
         { "platform": "grok_media", "answer": "passthrough" }
@@ -196,6 +216,15 @@
         { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
       ],
       "refresh": {},
+      "quota": {
+        "query": true,
+        "windows": [
+          { "key": "weekly", "label": { "en": "Weekly credits", "zh": "周额度" }, "shortLabel": { "en": "Week", "zh": "本周" } },
+          { "key": "monthly", "label": { "en": "Monthly credits", "zh": "月额度" }, "shortLabel": { "en": "Month", "zh": "本月" } },
+          { "key": "daily", "label": { "en": "Daily credits", "zh": "日额度" }, "shortLabel": { "en": "Day", "zh": "今日" } },
+          { "key": "period", "label": { "en": "Current period credits", "zh": "本期额度" }, "shortLabel": { "en": "Period", "zh": "本期" } }
+        ]
+      },
       "defaultModels": [
         "grok-4.6",
         "grok-4.5",
@@ -210,6 +239,7 @@
         "grok-imagine-video-1.5",
         "grok-voice"
       ],
+      "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
         { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
         { "platform": "grok_media", "answer": "passthrough" }
@@ -264,7 +294,7 @@
     },
     {
       "id": "kv",
-      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions", "zh": "临时存储 OAuth PKCE 与设备码授权会话" }
+      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions, and each account's billing period end", "zh": "临时存储 OAuth PKCE 与设备码授权会话，以及各账号的计费周期结束时间" }
     },
     {
       "id": "lock",

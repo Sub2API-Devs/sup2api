@@ -3014,7 +3014,8 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 - `BuildQuotaRequest(BuildQuotaRequestRequest{account})` → `{method（默认 GET）, url, headers, body_json}`。账号带解密凭证（调用对象总是账号类型的声明插件）。
 - 核心经账号代理发送（直连时过 netguard，`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开同网关），响应体整份交给插件（转发 V2 收尾起，§112.17；此前上限 64 KiB，超出置 `truncated`，该字段已删除）。
 - `ParseQuotaResponse(ParseQuotaResponseRequest{account, status, headers（小写）, body, transport_error})`（字段 6 `truncated` 已删除并 `reserved`） → `QuotaResult{windows[], error_type, error_message}`。`QuotaWindow{key, utilization（百分比）, resets_at_unix（0 = 未知）, status, used, limit}`；`utilization` 为 0 且 `limit > 0` 时核心按 `used / limit` 计算。`error_type`：`ERROR_TYPE_UNSPECIFIED`（成功）、`ERROR_TYPE_AUTH_REJECTED`（凭证被拒）、`ERROR_TYPE_TRANSIENT`（其他）。错误只记录到快照（截断 512 字节），**不**冷却、不禁用账号——那是网关分类（§42）的职责。
-- 只有声明了 `quota.query` 的类型才会被调用；插件回 `Unimplemented` 视为只支持被动（不记错误）。SDK：`pluginsdk.QuotaReader` 接口，未实现时自动回 `Unimplemented`。
+- 只有声明了 `quota.query` 的类型才会被调用；插件回 `Unimplemented` 视为只支持被动（不记错误）。
+- 核心 0.3.5 起 `QuotaResult.automatic_state`（字段 5）可附带一个 CLEAR，核心在快照写入后应用（§159.5）。SDK：`pluginsdk.QuotaReader` 接口，未实现时自动回 `Unimplemented`。
 
 ### 44.5 接口
 
@@ -3028,6 +3029,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 - 类型不支持额度：`{supported: false, source: "", updated_at: null, error: "", windows: []}`，不访问上游。
 - 是否主动查询（仅 `quota.query` 类型）：非强制请求距 `last_active_at` 不足 30 分钟时直接返回快照；有 `next_check_at` 则在满足该下限后按调度时间决定。没有调度时间时，快照 `updated_at` 不足 30 分钟（被动或主动都算）也直接返回；失败重试同样等待 30 分钟。手动 `force=true` 跳过这些新鲜度、负缓存、调度时间与时间间隔限制，完成后可立即再次刷新；前端同样没有刷新冷却。同一节点同一账号正在进行的查询经 singleflight 合并；跨节点由 `LeaseAccountQuota` 的有效租约阻止并发查询，抢不到的直接返回当前快照。后台候选筛选和实际领取租约使用相同的 30 分钟下限，旧的提前调度记录也不能绕过；强制刷新仍不绕过有效租约。
+- 插件也可以对自己的账号触发同一次强制查询（`HostService.RefreshAccountQuota`，§159）。
 - 上游或插件失败不让接口失败：返回 200 与旧窗口，`error` 说明原因。原因码 `account_not_active` 于 2026-10-22 取消：停用的账号照常查询额度（见 §49 末条）。生命周期运行环境未同步时的 409 `runtime_not_ready`（2026-10-20）随账号生命周期契约在 0.1.290 删除（§101.5）。
 - 窗口顺序、名称与短标签由插件的 `quota.windows` 声明；未声明的窗口按通用回退规则展示 key。`resets_at` 已过仅表示等待核验，返回 `expired: true`，保留上次实际观测的使用率、重置时间和状态；不得把时间经过伪装成上游已确认恢复。窗口可附 `label`、`short_label` 本地化文本，快照附 `next_check_at` 与 `refresh_status`（`pending` / `ready` / `error`）。
 - 控制台配额窗口始终竖排（包括紧凑列表），显示最近观测时间，不显示下次查询时间或独立刷新按钮。点击配额区域立即强制刷新；键盘 Enter/空格同样可用，进行中显示状态并阻止重复点击。列表和账号详情复用同一组件。
@@ -6117,7 +6119,8 @@ codex 插件要接入 OpenAI 官方的“用量重置次数”：插件要能用
 - 删冷却与状态无关；状态分支保持原样：管理员停用（`disabled`）、`error`、§73 用量限制的停用都不变，只有冷却被删掉。对这些账号删冷却没有坏处：它们本来就不参与调度；等管理员启用或用量限制放开后，账号不会再被旧冷却挡一阵。
 - 先锁行、校验归属再删：别的插件的账号回 `NOT_FOUND`，冷却不动。Redis 删除失败时回 `UNAVAILABLE`，事务回滚。
 - `changed` 在状态变了或删掉了冷却键时为 `true`（proto 不变）。有变化时按状态变更的同一路径发 `account:changed` 失效缓存。只删了冷却、状态没变时，不写 `account.automatic_state` 审计，也不发 `account.status_changed` 事件，和冷却自然到期一致。
-- DISABLE 不动冷却。核心里 CLEAR 只有 `HostService.SetAccountAutomaticState` 一个来源：`ClassifyError` 返回的 `automatic_state` 只认 DISABLE（网关 `applyAccountEffect`、`pluginAutoDisable` 把其他动作当作没有），所以网关路径不受影响。目前也没有插件用 CLEAR。
+- 核心 0.3.5 起 CLEAR 可带 `clear_reason_prefix`，只解除原因匹配的停用与冷却（§159.5）。
+- DISABLE 不动冷却。核心里 CLEAR 只有 `HostService.SetAccountAutomaticState` 一个来源（0.3.5 起还有 `QuotaResult.automatic_state`，§159.5）：`ClassifyError` 返回的 `automatic_state` 只认 DISABLE（网关 `applyAccountEffect`、`pluginAutoDisable` 把其他动作当作没有），所以网关路径不受影响。目前也没有插件用 CLEAR。
 
 ### 91.3 兼容与版本
 
@@ -7904,7 +7907,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 - **没有按协议筛选账号的列表参数**。谁开放了某个转换协议看 `GET /protocols/:protocol/accounts`（§148.2）。
 - 变更经现有的 `account:changed` 广播失效各节点的调度快照，保存后立即生效。
 
-**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样。三个都从不为 null。
+**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样；`suggested_model_protocols[{models, protocols}]` 是清单 `suggestedModelProtocols` 的原样（控制台新建表单预填 `model_protocols`，§158）。这些列表都从不为 null。
 
 **账号的 `served_protocols`**：`[{protocol, via, source?, overridden_models, stale, inbound_provider?, outbound_provider?, grade, hops?, models}]`，账号现在实际开放的协议，由三个字段和账号类型算出，与 `Serves` 的判定一致。
 
@@ -7939,7 +7942,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡，账号编辑器部分已过时）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
 
 - **账号编辑器**的“协议与模型”分区（2026-12-05 账号编辑器改为流程图，设计见 [DESIGN-2026-12-05-PROTOCOL-FLOW.md](DESIGN-2026-12-05-PROTOCOL-FLOW.md)；存储与 110.2–110.6 的判定不变，仍是 `protocols`、`extra_protocols`、`model_protocols` 三个字段），卡片顺序是 模型列表 → 模型映射 → 协议（一张卡，右上角切换“可视化 / JSON”）。
-  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号按 `suggested` 预先勾选，卡片顶部提示“已按插件建议预先勾选 N 项，可以修改”；勾选的额外开放协议与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号的表单直接以类型在清单里声明的默认值初始化（`views/accounts/newAccount.ts`：核心空白值 + `default_models`、`default_model_mapping`、`default_limits` 与通用控件默认值、`suggested_protocols`、`suggested_model_protocols`，过滤掉当前服务不了的协议和空规则），后端不套用；新建时切换账号类型就用新类型的默认值重新初始化（凭据以外不保留改动）。勾选的额外开放协议或模型协议规则与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols`、`model_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
   - 模型在出口上选：出口节点有模型按钮（“所有模型” / “N 个模型”，带下拉图标，`aria-expanded`、`aria-controls` 指向面板），点开是“所有模型 / 指定模型”面板，指定时用账号模型列表的标签选（列表为空时手输；有映射的模型在标签的提示框里写出映射目标）。出口勾选关掉，连到它的入口一起关；出口指定模型时，出口和所有已勾选的、连到它的入口一起改成这组模型（原生出口写 `"*"` 条目，入口写进 `model_protocols`）；入口勾上后默认跟随出口的模型。与默认相同的模型条目自动清掉。
   - **入口单独选模型**（2026-12-06）：勾上的经转换入口（不含透传行和孤儿入口）右侧也有模型按钮，与出口同一个组件，点开在这个入口下方展开“跟随出口 / 指定模型”面板（下方的行和连线随面板下移）。整张卡同一时间只开一个模型面板，出口的和入口的共用一个打开状态，点开另一个先前那个就关上；协议被关闭（无论怎么关的：取消勾选、随出口关闭、JSON 读回、恢复插件建议）时面板一并关上，再勾上不自动弹出。指定模型只改这个入口，能选的是出口服务的模型（出口是所有模型时是账号的模型列表），面板另外列出它当前服务、不在可选列表里的模型（旧数据），出口面板同样；入口不服务列表里任何模型（模型列表为空）时选“指定模型”不改数据（JSON 不变），按钮显示“指定模型”，输入第一个模型才写入；入口的模型全部取消即关闭它。入口模型与出口相同即跟随（按钮文案与出口一样），不同显示“N 个模型”；JSON 里每个入口都写出自己的模型（`from` 的值），读回时与出口相同即跟随，与旧数据同一表示。出口改模型时，跟随的入口一起改，单独指定过的入口取与出口新模型的交集，交集为空就关闭。唯一出口不能指定模型不变，但入口在唯一出口下可以单独指定模型（出口仍服务所有模型；存成没有 `"*"` 的按模型条目，110.6 的校验接受）。设计见 DESIGN-2026-12-05-PROTOCOL-FLOW §3.7。
   - **唯一出口不能指定模型**：账号只有一个出口时，指定模型会让其余模型一个协议都没有（`"*"` 条目协议为空，后端报 `required`），“指定模型”不可选并提示改账号的模型列表；关掉另一个出口、剩下的唯一出口原来是“指定模型”时，它和跟随它的入口自动回到所有模型；JSON 里给唯一开着的出口指定模型报“只剩一个出口时不能指定模型，请改账号的模型列表”。旧数据已经是“指定模型”的照常显示，可视化和 JSON 里都还能改它的模型或改回所有模型。
@@ -8736,10 +8739,11 @@ ALTER TABLE usage_logs
 ```
 
 - **`suggestedProtocols`**：类型声明的协议之外，建议新账号经转换开放的客户端协议（协议 id，不是端点 id，没有通配）。**只是建议**：控制台新建账号时按它预先勾选“额外开放协议”，管理员可以改；它不替任何账号开放协议，也不影响已有账号（§110.2）。接口创建账号不带 `extra_protocols` 时一个都不开。
-- **`conversionOptions`**：按客户端协议给转换器的选项，键必须在 `suggestedProtocols` 里；选项名目前只有 `model`（`manifest.ConversionOptionModel`）：转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3）。
-- **清单检查**（`sdk/manifest/check/answer.go` `suggestedProtocols`）：建议的协议重复、是类型自己声明的协议、不存在、是从不经转换的协议（任务）或计数协议（跟随同族生成协议，不单独建议）时报 `suggested_protocol`（2026-12-05 起 WebSocket 协议放行，§154.7）；现在没有已安装的转换器能把它接到类型的声明协议上只是警告 `suggested_unserved`（提供转换器的插件可以后装）。`conversionOptions` 的键不在建议里、选项名未知、`model` 不是完整模型 ID 报 `conversion_options`。离线打包解析不了外部平台的协议时放行，安装时再查。
+- **`suggestedModelProtocols`**：同样只是建议，控制台新建账号时预填“模型的协议限定”（`model_protocols`），见 §158。
+- **`conversionOptions`**：按客户端协议给转换器的选项，键必须在 `suggestedProtocols` 或某条 `suggestedModelProtocols` 的 `protocols` 里（核心 0.3.4 起放宽，§158）；选项名目前只有 `model`（`manifest.ConversionOptionModel`）：转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3）。
+- **清单检查**（`sdk/manifest/check/answer.go` `suggestedProtocols`）：建议的协议重复、是类型自己声明的协议、不存在、是从不经转换的协议（任务）或计数协议（跟随同族生成协议，不单独建议）时报 `suggested_protocol`（2026-12-05 起 WebSocket 协议放行，§154.7）；现在没有已安装的转换器能把它接到类型的声明协议上只是警告 `suggested_unserved`（提供转换器的插件可以后装）。`conversionOptions` 的键既不在 `suggestedProtocols` 也不在 `suggestedModelProtocols` 里、选项名未知、`model` 不是完整模型 ID 报 `conversion_options`。离线打包解析不了外部平台的协议时放行，安装时再查。
 - **被取代的写法**：协议 2 的 `accountTypes[].platforms[].adapted`（键是端点 id，值 `{model}`）和 `adaptOptions` 在协议 3 删除，带它们的包按旧契约拒绝（§112.10）。对应关系：`adapted` 的键换成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 换成 `conversionOptions[协议].model`。区别是它不再对类型的所有账号默认生效（§83.3）；存量账号由迁移 0130 保持原样（§110.10）。注册表里“声明了适配而核心没有对应转换就不绑定类型”的检查（`unservedAdapted`）一并删除：没有转换器时类型照常绑定，那个协议只是不可勾选。
-- 第一方插件：codex `codex_device`、`codex_oauth` 如上；azure-openai `azure_deployment`（声明 chat、embeddings）建议 `openai.responses`（`/v1/responses` 转成 chat）。
+- 第一方插件：上面的示例是 codex 0.6.x 的写法；各类型现在的建议见 §158.3（codex 0.7.0 起生图改由 `suggestedModelProtocols` 只对 `gpt-image-2` 建议 `openai.images`）。
 
 **转换器归谁、能不能换**（规则在 CONVERT-MATRIX §4.2，接口在 §148）：每个协议的入站侧（解析客户端请求、写客户端回答）和出站侧（构造上游请求、读上游回答）各有一个所有者：内置平台的协议归核心，插件平台的协议归声明该平台的插件。别的插件可以在清单 `converters` 里为同一协议提供转换器，但只有管理员在“协议与转换”页或安装审查时明确选择，入站侧才换成它；出站侧不能替换。账号类型的清单不决定谁转换，只说建议开放哪些协议。本节的生图转换由核心的过渡转换器提供（`legacy`），不参与替换。
 
@@ -8817,8 +8821,8 @@ ALTER TABLE usage_logs
 
 ### 121.9 协议绑定与管理员要做什么
 
-- 生图协议是 codex 类型没有声明的协议，要账号开放才服务（§110）：新建账号时控制台按建议预先勾选 `openai.chat`、`openai.images`；升级前就有的 codex 账号由迁移 0130 写好 `extra_protocols`（迁移 0132 再把 `openai.images_edit` 并入 `openai.images`），行为不变。
-- 实际调度还要过模型白名单与价格：给 codex 账号的模型列表加 `gpt-image-2`（codex 清单的 `defaultModels` 只加了这一个，新账号预填；列表为空的账号不用加）、给 `gpt-image-2` 录 §118.6 的表达式价格；建议在“模型的协议限定”里把 `gpt-image-2` 限定到 `openai.images`。不要把 2.5、2.6 等名字加进 codex 账号（上游只有一个生图模型，别的名字只是别名）。
+- 生图协议是 codex 类型没有声明的协议，要账号开放才服务（§110）：codex 0.7.0 起控制台新建账号时按建议在“模型的协议限定”里预填 `gpt-image-2` → `openai.images`（§158），更早的版本预先勾选 `openai.images`；升级前就有的 codex 账号由迁移 0130 写好 `extra_protocols`（迁移 0132 再把 `openai.images_edit` 并入 `openai.images`），行为不变。
+- 实际调度还要过模型白名单与价格：给 codex 账号的模型列表加 `gpt-image-2`（codex 清单的 `defaultModels` 只加了这一个，新账号预填；列表为空的账号不用加）、给 `gpt-image-2` 录 §118.6 的表达式价格；建议在“模型的协议限定”里把 `gpt-image-2` 限定到 `openai.images`（codex 0.7.0 起控制台新建时已预填）。不要把 2.5、2.6 等名字加进 codex 账号（上游只有一个生图模型，别的名字只是别名）。
 - 不想让某个 codex 账号出图：在“额外开放协议”里取消 `openai.images`（生图与改图一起关）。
 - 账号测试（§122）：`openai.images` 是类型所声明平台上的转换协议，测试带了模型名时纳入（排在声明协议之后）；codex 插件按 `protocols` 组生图测试请求（§122.3）。
 
@@ -10845,3 +10849,130 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 - **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同；原请求是账号测试这类一次性请求（`ephemeral`）时，检查也是一次性的，回应里的 Cookie 不写进账号的 Cookie 存储。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
 - **结果**：最多等 5 秒（官方 `exec_bootstrap_get` 的上限），之后照常建连或发请求。回应内容不用；失败或超时不影响原请求，也不改账号状态。
 - **代理**：账号配的是 `socks5(h)://` 代理时，辅助进程的 HTTP（包括这条检查）走真正的 SOCKS5；官方 HTTP 客户端没开 socks 特性，会对 socks 端口发 HTTP CONNECT。两种走法到上游是同一条 TLS 连接，上游看不到差别。这是已知差异（用户决定，讨论串 #27），比对时用 `fpcapture compare -socks-http-proxy` 忽略。
+
+## 158. 清单的模型协议建议 `suggestedModelProtocols`；第一方插件的建议协议调整（2026-12-07，讨论串 #31；核心 0.3.4；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：清单账号类型加 `suggestedModelProtocols`（`manifest.ModelProtocolRule`、`manifest.MaxSuggestedModelProtocols`），`conversionOptions` 的键放宽，`GET /account-types` 加 `suggested_model_protocols`；codex 0.7.0）
+
+### 158.1 口径
+
+插件声明的默认账号配置（`suggestedProtocols`、`suggestedModelProtocols`、`defaultModels`、`defaultModelMapping`、`defaultLimits`）**只由控制台在新建账号表单里预填**，管理员可以改。核心不做任何缺省套用：经 API 创建账号时不带的字段保持原有行为（`extra_protocols`、`model_protocols` 不带就是空，`models` 不带就是所有模型），也不影响存量账号。
+
+### 158.2 清单：`suggestedModelProtocols`
+
+```json
+"suggestedModelProtocols": [{"models": ["gpt-image-2"], "protocols": ["openai.images"]}]
+```
+
+- 形状同账号的 `model_protocols` 条目（`manifest.ModelProtocolRule`，核心是 `core.ModelProtocolRule`）：控制台新建账号时预填进“模型的协议限定”。账号保存后，条目里的模型只在条目的协议下服务（§110）。
+- 清单检查（`sdk/manifest/check/answer.go` `suggestedModelProtocols`，错误码 `suggested_model_protocols`）：最多 50 条（`manifest.MaxSuggestedModelProtocols`，与账号上限相同）；每条至少一个模型、最多 500 个；模型是完整模型 ID（`manifest.ValidModelID`），不允许 `*`；一个模型只出现在一条里；`protocols` 非空、不重复、协议存在、不是计数协议、不是任务协议；协议可以是类型自己声明的，也可以是经转换服务的。经转换的协议现在没有已安装的转换器接到类型的声明协议上只是警告 `suggested_unserved`；离线打包解析不了外部平台的协议时放行。这些与 `suggestedProtocols` 的规则一致。
+- `conversionOptions` 的键放宽为“在 `suggestedProtocols` 或任一 `suggestedModelProtocols` 条目的 `protocols` 里”。
+- `GET /account-types` 的 `suggested_model_protocols` 是清单原样，没有时 `[]`，不为 null。
+
+### 158.3 第一方插件的建议协议
+
+原生声明的协议不写；`openai.responses_ws` 不写。
+
+| 插件与类型 | `suggestedProtocols` |
+|---|---|
+| codex `codex_device`、`codex_oauth`（0.7.0，`hostCompat` `>=0.3.4 <0.4.0`） | `anthropic.messages`、`gemini.generate`、`openai.chat`；另 `suggestedModelProtocols` `gpt-image-2` → `openai.images`（`conversionOptions.openai.images.model` 仍是 `gpt-6-luna`），不再建议对整个账号开 `openai.images` |
+| openai `apikey`（0.7.1）、azure-openai `azure_v1`（0.3.1）、grok-build 三个类型（0.3.1） | `anthropic.messages`、`gemini.generate` |
+| anthropic `apikey`（0.6.1）、relay `relay_key`（0.6.1）、bedrock 三个类型（0.3.1） | `openai.chat`、`openai.responses`、`gemini.generate` |
+| gemini `apikey`（0.6.1）、vertex 三个类型（0.3.1） | `openai.chat`、`openai.responses`、`anthropic.messages` |
+| azure-openai `azure_deployment` | `openai.responses`、`anthropic.messages`、`gemini.generate` |
+
+newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认识 `suggestedModelProtocols`（忽略），清单检查还会拒绝只出现在模型规则里的 `conversionOptions` 键。其余插件 `hostCompat` 不变。
+
+### 158.4 测试
+
+- 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
+- 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。
+
+## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed；159.7：占位窗口只替换、不新增；159.8：grok_build 0.3.2 额度快照与用满暂停到本期结束）
+
+### 159.1 背景
+
+codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清单没有 `quota.query`，控制台的强制刷新（`GET /accounts/:id/quota?force=true`）只从 PG 重读快照。账号窗口用满后被自动停用，没有新请求，快照就一直停在 100%，用了官方重置次数后也不变。修法：codex 恢复 `quota.query`（不加 `autoRefresh`，只在手动刷新时查），用了重置次数后由插件请核心立即查一次。
+
+### 159.2 `HostService.RefreshAccountQuota`
+
+| 项 | 约定 |
+| --- | --- |
+| 作用 | 对插件**自己的某个账号**立即执行一次强制额度查询，与 `GET /accounts/:id/quota?force=true` 走同一实现（`account.sharedQuotaQuery` → `queryQuota(force)`，§44.4、§44.5）：同节点同账号的查询经 singleflight 合并，跨节点由租约阻止并发；不受 30 分钟下限、负缓存、调度时间限制；结果写入快照（窗口按 key 合并，§44.1） |
+| 参数 | `account_id > 0`，否则 `INVALID_ARGUMENT` |
+| 授权 | 不检查宿主授权（同 §91.1 `SendAccountRequest`）：账号必须属于调用插件（`plugin_key` 相同），否则 `NOT_FOUND`，与不存在的 id 一样 |
+| 类型 | 账号类型必须声明 `quota.query`，否则 `INVALID_ARGUMENT`（核心 `ErrInvalidArgument`）；插件实例不可用 `UNAVAILABLE` |
+| 账号状态 | 不限：`auto_disabled`、不可调度的账号同样查询（手动查询本来就不看状态，§44.7 只约束后台复查） |
+| 发送 | 与所有额度查询相同：插件的 `BuildQuotaRequest` 描述请求，核心经账号出口（`rowEgress` → `core.PluginEgress.WrapEgress`）发出；声明了 `exec` + `net.direct` 的插件因此经它的传输桥由辅助进程发出（§143.1），不会退回核心的 Go 客户端（桥不可用时按 §157.9 fail-closed，记为传输错误） |
+| 返回 | `RefreshAccountQuotaResponse.error`：查询后快照的 `error`，`""` = 成功（含抢不到租约、由别的节点刚查完的情况）。查询失败（上游 401/403、网络错误、插件解析失败）**不是** RPC 错误，按 §44.4 记在快照上并原样返回；不冷却、不禁用、不改账号状态 |
+| 时限 | 查询自身 20 秒（`quotaQueryTimeout`），由调用方的 ctx（插件路由调用 30 秒）兜底 |
+| 并发 | 插件在路由调用（console 槽位）里调用它时，核心再以 console 槽位调用插件的 `BuildQuotaRequest` / `ParseQuotaResponse`；console 槽位默认 16，路由调用自身占一个，不会互相等死（极端并发下按各自超时结束） |
+
+- 旧核心对这个 RPC 回 `UNIMPLEMENTED`（`UnimplementedHostServiceServer`）。依赖它的插件提高 `hostCompat`（codex 0.7.1 起 `>=0.3.5`），或把 `UNIMPLEMENTED` 当成“没刷新”处理（codex 两者都做）。
+- Host API 不升，仍是 11（理由同 §91.3：只加一个 RPC，升版会让 rolling-v1 不可用）。没有迁移。
+
+### 159.3 codex 0.7.1 的用量查询（细节见 PLUGIN-CODEX §38）
+
+- 清单两种类型的 `quota` 加 `"query": true`，**不加 `autoRefresh`**：核心不建后台查询计划，只有控制台强制刷新和 159.2 的调用会查。被动采样（`headers`、`events`）不变。
+- `BuildQuotaRequest`：`GET <chatgpt>/backend-api/wham/usage`，头只有官方交互 TUI 发的那几项（golden-0.174.0 codex-tui/ws-limit）：`user-agent`（账号的客户端标识）、`authorization`、`chatgpt-account-id`（有时）、`x-openai-codex-luna-reserve: 1`、`accept: */*`；FedRAMP 账号另加 `x-openai-fedramp: true`。不发 `originator`。`accept-encoding: zstd,gzip` 由辅助进程补上（调用方没给时）。
+- 发送路径：核心的 `sendPluginCall` 用的 `http.Client` 是经 `clitransport.Router` 包装过的（`Transport` 换成桥的 `RoundTripper`），所以请求经 `sub2api-codex-cli` 的 `POST /http` 发出，TLS、HTTP/1.1、连接池与 Cookie 隔离和对话请求相同；核心的 Go 传输从不直连上游。核心把请求头放在 map 里，顺序丢失，辅助进程对“从桥来的 `/backend-api/wham/*` 请求”（任何方法）按官方顺序重排（`http_client.rs` `WHAM_HEADER_ORDER`：`user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-fedramp`、`x-openai-codex-luna-reserve`、`content-type`、`accept`、`accept-encoding`、`cookie`，`host` 由 hyper 最后写）。重置次数的 list / consume 同样适用（159.6）。
+- `ParseQuotaResponse`：读 `rate_limit.primary_window` / `secondary_window`，按 `limit_window_seconds / 60` 经 `manifest.QuotaWindowKey` 命名（300 → `5h`、10080 → `7d`，与响应头被动采样同一函数、同一 key）；`used_percent` 缺失为 `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；同长度两个窗口保留用得多的；不写 `status`（与被动采样一致）。**这次应答没报的 `5h` / `7d`（槽位为 `null`、`rate_limit` 为 `null`，或时长不可用）回成 `utilization_unknown`**（核心按 159.7 只用它替换快照里已有的 key，不会新增）：快照按 key 合并，不这样做旧的 100% 会留下。401/403 → `AUTH_REJECTED`，其他失败 → `TRANSIENT`，消息里不含令牌。应答带 `rate_limit_reset_credits.available_count` 时顺带写重置次数缓存（PLUGIN-CODEX §10.6）。
+- `POST /reset-credits/consume` 得到 `reset` / `already_redeemed`、CLEAR 之后调用 `RefreshAccountQuota`，应答加 `usage_refreshed`（bool）与 `usage_error`（失败原因，成功时省略）。刷新失败不影响 consume 的 200。重置页读刷新后的快照（`GET /accounts/:id/quota`，不带 `force`），账号列表的行操作完成后重新加载列表即可看到。
+
+### 159.4 测试
+
+- 核心：`account/quota_test.go` `TestRefreshPluginAccountQuota`（别的插件的账号与不存在的 id 回 not_found、没有 `quota.query` 回 invalid_argument、`auto_disabled` 且不可调度的账号连续两次都查且快照被替换、失败记在快照上不改账号状态）；`grpcruntime/host_account_request_test.go` `TestHostRefreshAccountQuota`；`app/codex_wire_test.go` `TestCodexEndToEndWireAlignment`（真实核心 + codex 插件 + `sub2api-codex-cli` + CONNECT 代理：强制刷新经代理隧道发出 `wham/usage`，头是官方那 6 项、`Accept-Encoding: zstd,gzip` 证明经过辅助进程；consume 后 `usage_refreshed`，详情与列表的 `5h` 回到 0）。
+- `sub2api-codex-cli`：`http_client.rs` `wham_requests_have_the_official_header_order`（打乱顺序的 `wham/usage`、重置次数 list、consume POST 桥请求在线上按官方顺序发出，非 `wham/*` 路径不重排）。
+- codex：`quota_test.go`（请求构造与头、错误码、两种槽位顺序、`reset_at` / 毫秒 / `reset_after_seconds`、`null` 窗口与 `null` `rate_limit`、同长度取大、错误映射与令牌脱敏、重置次数缓存、经 SDK 调用）、`resetcredits_test.go`（consume 后刷新、刷新失败 / 旧核心 / 核心错误时仍 200 并给原因、被拒的 consume 不刷新）、`manifest_test.go`（`query` 有、`autoRefresh` 无、`hostCompat`）；重置页 `CodexResetTab.spec.ts`。
+
+### 159.5 额度回落后自动解除“用满”停用（用户决定 2026-12-07，#32）
+
+用户要求：手动刷新或用了重置卡后的自动查询，`wham/usage` 显示额度已回落时，清掉账号因“额度用满”被插件设置的自动停用与冷却；只清插件自己因额度满设的，不动管理员停用和其它原因的停用；查询失败不动状态。
+
+契约改动（`platform.proto`，插件协议仍是 4、Host API 仍是 11）：
+
+| 字段 | 约定 |
+| --- | --- |
+| `AccountAutomaticState.clear_reason_prefix`（5） | 只对 `ACTION_CLEAR` 有效（别的动作带它回 `INVALID_ARGUMENT`）。非空时 CLEAR 只解除**原因以它开头**的 `auto_disabled`（含 §73 的延迟停用，按其原因判断）与冷却键（Redis 脚本原子比较并删除 `cooldown:account:<id>`，值就是原因）；原因不匹配的停用与冷却原样保留，`changed=false`。管理员停用（`disabled`）的状态不动，§91.2 的规则不变（只删匹配前缀的冷却）。空 = 原有 CLEAR 行为 |
+| `QuotaResult.automatic_state`（5） | 额度查询的结果可以附带一个 CLEAR。核心在**快照写入（`CompleteAccountQuota` 成功）之后**以调用插件的身份应用（`ApplyPluginAccountAutomaticState`，与 `HostService.SetAccountAutomaticState` 同一实现）；失败只记 WARN，不影响查询结果。查询失败（有 `error_type`）或租约丢失时忽略；`ACTION_DISABLE` 一律忽略（停用仍只能由 `ClassifyError` / `SetAccountAutomaticState` 发起） |
+
+竞态：查询期间账号状态若有变化（例如又一次 429 用满把账号停用），触发器让租约失效，结果不写入，CLEAR 也不执行，所以不会解除查询中途新设的停用。冷却只在 Redis，不经过触发器：核心在查询开始前读一次冷却值，CLEAR 只删除仍等于这个值的冷却（Lua 脚本比较后删除）；查询开始前没有冷却或读取失败时不删冷却。查询中途新写或改写的冷却因此保留。
+
+为什么不让插件在 `ParseQuotaResponse` 里直接调用 `SetAccountAutomaticState`：数据库触发器 `invalidate_account_quota_identity` 在 `status` / `schedulable` 变化时递增 `quota_generation` 并清掉租约，插件在查询中途解除停用会让本次查询的 `CompleteAccountQuota` 失效，快照停在旧值（e2e 复现过：账号恢复了，详情仍显示 100%）。放在结果里由核心排在写快照之后即可。
+
+codex 0.7.1 的用法（PLUGIN-CODEX §38.5）：`rate_limit.limit_reached` 明确为 `false`、`allowed` 不是 `false`、至少有一个非空窗口且每个非空窗口都有 `used_percent` 并 `< 100` 时，结果带 `{ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`；这个前缀就是 `ClassifyError` 用满时停用与冷却的原因开头。不确定（字段缺失、`null` 的 `rate_limit`、任一窗口 100%）就不带。consume 成功后先做这次查询，由它决定是否解除（只重置了 5h、周窗口仍 100% 时不解除）；查询失败时才由 consume 自己发带同一前缀的 CLEAR（`restoreAccount`）。令牌吊销等其它原因的自动停用在用了重置次数后保留（组长决定 2026-12-07，审查意见）。
+
+测试：`account/automatic_state_test.go` `TestAutomaticStateClearReasonPrefix`（自己的停用与冷却被清、其它原因保留、管理员停用保留但匹配的冷却被删、DISABLE 带前缀回 invalid_argument）；`account/quota_test.go` `TestQuotaResultAutomaticState`（结果上的 DISABLE 被忽略、失败查询的 CLEAR 被忽略、成功查询写入新窗口且账号回到 `active`）；codex `quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满 → `auto_disabled`；查到 100% 时仍停用；回落到 40% 后强制刷新 → `active` 且详情 `5h` 为新值）。
+
+### 159.6 插件出站一律经传输桥（用户要求“全部都要改成 cli，不要有任何直接调用的接口”，#32）
+
+盘点结论：codex 声明了 `exec` + `net.direct`，`grpcruntime` 把它标为必须经桥（`requiresDirectBridge`）。核心给插件发请求的所有 `http.Client`（`account.rowEgress` / `accountEgress` / `pluginEgress` / `egressClient`、网关 `Accounts.Egress`）都经 `core.PluginEgress.WrapEgress` → `clitransport.Router.WrapEgress` 把 `Transport` 换成桥的 `RoundTripper`（§143.1），没有辅助进程端点时 fail-closed（§157.9）。本次补了一处缺口：账号配置了代理但代理不可用（`eg.Proxied && eg.Proxy == nil`，如代理被删或停用）时，`WrapEgress` 原来直接返回未包装的客户端，现在换成 `proxyUnavailable`，请求以 `core.ErrUpstreamTransportLocal` 失败，不再落回核心的 Go 传输。
+
+codex 全部上游请求：
+
+| 接口 | 发起方 | 发送路径 | 经 CLI |
+| --- | --- | --- | --- |
+| `GET /backend-api/wham/usage` | 插件 `BuildQuotaRequest`，核心 `sendPluginCall` | `rowEgress` → `WrapEgress` → 桥 `POST /http` | 是 |
+| `GET /backend-api/wham/rate-limit-reset-credits`、`POST …/consume` | 插件 `SendAccountRequest` | `accountEgress` → `WrapEgress` → 桥 | 是（头改为对齐官方 `/wham/*`：`user-agent`、`authorization`、`accept: */*`、`chatgpt-account-id`、FedRAMP 时 `x-openai-fedramp`；去掉 `originator`；CLI 重排） |
+| `POST auth.openai.com/oauth/token`（刷新） | 插件 `BuildRefreshRequest`，核心 `refresh_renew` | `rowEgress` → `WrapEgress` → 桥 | 是 |
+| 设备码登录、Sign in with Codex 换令牌 | 插件路由调用 `pluginsdk.Fetch`（proxy ticket） | `FetchWithProxyTicket` → `egressClient` → `WrapEgress` → 桥 | 是 |
+| `GET /backend-api/wham/accounts/check` | `sub2api-codex-cli` 自己（对话 / WS 之前） | 辅助进程内 | 是 |
+| 账号测试 `BuildTestRequest` | 核心 `testrun` | `rowEgress` → `WrapEgress` → 桥 | 是 |
+| 对话 HTTP（`/responses` 等） | 网关 `execute` | `Accounts.Egress` → `WrapEgress` → 桥 | 是 |
+| 对话 WS | 网关 `Router.UpstreamWebSocket` | 桥 `/ws`；原生 WS 开关关闭时走 HTTP 桥，核心不直拨 | 是 |
+| 模型列表、用量轮询、任务对账 | 核心（codex 不声明这些） | 同样经 `WrapEgress` | 是（codex 不触发） |
+| Monitor 探测 | codex 没有 Monitor | — | — |
+
+证明：e2e `TestCodexEndToEndWireAlignment` 第 10 步断言 mock 上游收到的**每一个**请求（设备码登录、换令牌、刷新、账号测试、对话、`wham/usage`、重置次数 list / consume、accounts/check）都带 `Accept-Encoding: zstd,gzip`（这个值只有辅助进程会补，Go 传输补的是 `gzip`），并断言重置次数 list 的头集合与 golden-0.174.0 一致；`clitransport/bridge_test.go` `TestRouterMissingProxyFailsClosedAndCorruptResponseFails`（缺代理时不触达上游、返回本地传输错误）。
+### 159.7 占位窗口只替换、不新增（审查意见，#32）
+
+额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
+
+### 159.8 grok_build 0.3.2：额度快照，用满时暂停到本期结束（用户决定 2026-12-07，#32；细节见 PLUGIN-GROK-BUILD §6）
+
+不改契约，只用 159.2、159.5 已有的能力（`hostCompat` `>=0.3.5 <0.4.0`，因为用到 `QuotaResult.automatic_state` 与 `clear_reason_prefix`）。
+
+- 清单：`grok_oauth`、`grok_device`、`grok_sso` 加 `quota: {query: true, windows: [...]}`，**不加 `autoRefresh`**，只有控制台强制刷新（与 159.2 的调用）会查。窗口 key 按 `currentPeriod.type` 命名：`weekly`、`monthly`、`daily`，其它为 `period`，四个都在清单里带中英文标签。
+- `BuildQuotaRequest`：`GET <账号 base_url，默认 https://cli-chat-proxy.grok.com/v1>/billing?format=credits`，头与账单页探针相同（账号身份头加 `x-userid`）。grok_build 声明了 `exec` + `net.direct`，按 159.6 经 `sub2api-grok-cli` 传输桥发出，核心 Go 传输不直连。
+- `ParseQuotaResponse`：`config.creditUsagePercent`（数字、数字字符串或 proto3 `Cent`）为用量，缺失为 `utilization_unknown`，大于 100 原样记录；`config.currentPeriod.end`（RFC 3339、`YYYY-MM-DD` 取当天 0 点 UTC、Unix 秒或毫秒）为重置时刻，缺失为未知。401/403 → `AUTH_REJECTED`，其他失败（含没有 `config` 对象）→ `TRANSIENT`，令牌脱敏；失败不动账号状态。成功且用量 `< 100` 时结果带 `{ACTION_CLEAR, clear_reason_prefix: "Grok usage limit reached"}`。未来的周期结束时间另存进插件 KV（命名空间 `period_end`，键为账号 id，存到结束时刻、最多 31 天），账单页 `/billing/probe` 成功时也写。
+- `ClassifyError`：402、403 spending-limit（不是封禁）、429 余额不足为“用满”。暂停到：错误响应体的重置时间（`reset_at`、`resets_at`、`resetAt`、`resetsAt`、`period_end`、`periodEnd`、`currentPeriod.end`，顶层或 `error` 下）→ KV 里的周期结束时间 → `Retry-After`（往往很短，排在周期结束之后，只在不知道周期结束时用）；取第一个晚于现在的，最长 31 天。有时间时回 `automatic_state` DISABLE（`until_unix`）并冷却到同一时刻，原因 `Grok usage limit reached until <RFC3339> (<来源>, <状态码>) [<code>]: <message>`；都没有时只冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。其它错误的分类不变。原因去掉非法 UTF-8、截到 1000 字节内；“余额不足”只认明确的码和词（不再认宽泛的 “exhausted your”）。发布了故障策略时只有 DISABLE 被执行（§69），账号不能停用时冷却按策略走。
+- 快照残留：每次成功查询对这次没报的其余三个周期 key 报占位窗口（只有 `utilization_unknown`，其它字段全空）。按 159.7，占位只替换快照里已有的 key、不新增，所以周期类型变了时旧 key 的旧值（可能是 100%）被替换成未知，从没出现过的 key 不会多出空格。
+- 测试：grok `quota_test.go`（请求构造与头、三种类型、`api.x.ai` 不带 cli-chat-proxy 头、缺字段、百分比 > 100、各种结束时间格式、失败与脱敏、KV 记录；`ClassifyError` 的三种用满、各来源优先级、31 天上限、过去的时间被忽略、`Retry-After` 很短而 KV 有周期结束时取周期结束；账单页探针写 KV、其它错误不受影响；CLEAR 的前缀覆盖所有用满原因且不覆盖其它原因）、`manifest_test.go`（`query` 有、`autoRefresh` 无、窗口与标签、`hostCompat`）、账单页 `GrokBuildBillingTab.spec.ts`（说明文字）。

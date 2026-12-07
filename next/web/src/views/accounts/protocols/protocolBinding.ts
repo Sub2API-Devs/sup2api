@@ -37,7 +37,7 @@ export interface ProtocolColumns {
   cross: ProtocolColumn[]
 }
 
-export type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'declared_protocols' | 'selectable_protocols' | 'suggested_protocols'> | null | undefined
+export type TypeProtocols = Pick<AccountType, 'platforms' | 'endpoints' | 'declared_protocols' | 'selectable_protocols' | 'suggested_protocols' | 'suggested_model_protocols'> | null | undefined
 
 /**
  * The protocol columns of an account type: its own are the protocols it
@@ -125,6 +125,20 @@ export function rulesByModel(saved: readonly ModelProtocolRule[] | null | undefi
   }
   return out
 }
+
+/**
+ * The rules a new account starts with: those the plugin suggests
+ * (suggested_model_protocols), each without the protocols the type cannot
+ * serve now; a rule left without one is dropped.
+ */
+export function suggestedRules(at: TypeProtocols): ModelProtocolRule[] {
+  const known = idsOf(allColumns(protocolColumns(at)))
+  const served = (at?.suggested_model_protocols ?? []).map(r => ({ models: r.models ?? [], protocols: (r.protocols ?? []).filter(id => known.includes(id)) }))
+  return served.filter(r => r.protocols.length)
+}
+
+/** The extra protocols and model rules a new account starts with (and "restore the plugin's suggestion" puts back). */
+export const suggestedBinding = (at: TypeProtocols) => ({ extra_protocols: suggestedExtras(at), model_protocols: suggestedRules(at) })
 
 /** Protocol ids in the order of `order`, unknown ones last by name. */
 function sorted(ids: readonly string[], order: readonly string[]): string[] {
@@ -217,8 +231,11 @@ export function sameProtocols(a: readonly string[] | null | undefined, b: readon
 
 /** Whether two values of `model_protocols` give every model the same protocols. */
 export function sameModelProtocols(a: readonly ModelProtocolRule[] | null | undefined, b: readonly ModelProtocolRule[] | null | undefined): boolean {
-  const x = rulesByModel(a)
-  const y = rulesByModel(b)
+  return sameRules(rulesByModel(a), rulesByModel(b))
+}
+
+/** Whether two sets of rules give every model the same protocols. */
+export function sameRules(x: ModelRules, y: ModelRules): boolean {
   const models = Object.keys(x)
   return models.length === Object.keys(y).length && models.every(m => m in y && sameProtocols(x[m], y[m]))
 }

@@ -162,10 +162,16 @@ func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	if r == nil || eg.Client == nil {
 		return eg
 	}
-	if eg.Proxied && eg.Proxy == nil {
+	if !r.hasOrRequiresEndpoint(pluginKey) {
 		return eg
 	}
-	if !r.hasOrRequiresEndpoint(pluginKey) {
+	if eg.Proxied && eg.Proxy == nil {
+		// The account's proxy cannot be used: a bridged plugin's request
+		// fails here instead of leaving through the core's own client
+		// (CONTRACTS §159.6).
+		failing := *eg.Client
+		failing.Transport = proxyUnavailable{pluginKey: pluginKey}
+		eg.Client = &failing
 		return eg
 	}
 	scope, ephemeral := accountScope(eg.AccountID)
@@ -180,6 +186,17 @@ func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	}
 	eg.Client = &wrapped
 	return eg
+}
+
+// proxyUnavailable fails every request of a bridged plugin whose account
+// proxy cannot be used: nothing is sent.
+type proxyUnavailable struct{ pluginKey string }
+
+func (p proxyUnavailable) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("clitransport: the account proxy of plugin %s is unavailable (fail-closed): %w", p.pluginKey, core.ErrUpstreamTransportLocal)
 }
 
 type routerRoundTripper struct {
