@@ -178,7 +178,7 @@
   - `credits` 按 `expires_at` 升序，`null`（不过期或时间无法解析）排最后；顺序稳定。
   - 解析宽松：未知 `status` / `reset_type` 原样透传（`reset_type` 不输出）；`title` / `description` 为 `null` 时输出空串；`granted_at` 解析失败为 0，`expires_at` 解析失败为 `null`。响应不是 JSON → 502 `upstream_error`。
 - `POST /reset-credits/consume`，body `{"account_ids": [int], "credit_id"?: str}`。`account_ids` 是控制台声明式行操作的固定形状，本接口**只接受恰好 1 个**正整数 id，否则 400（field `account_ids`，code `count`）。`credit_id` 去空白，空时不发给后端。
-  - `reset` / `already_redeemed` → 200 `{"outcome": "reset"|"already_redeemed", "windows_reset": n, "account_restored": bool}`。随后调用 `SetAccountAutomaticState(CLEAR)` 清除账号的自动停用与冷却（§9.4 窗口用满时设置的，核心本版起 CLEAR 也清冷却）；CLEAR 失败只记 warn，请求仍为 200，`account_restored: false`（状态到窗口重置时刻自然解除）。
+  - `reset` / `already_redeemed` → 200 `{"outcome": "reset"|"already_redeemed", "windows_reset": n, "account_restored": bool}`。随后调用 `SetAccountAutomaticState(CLEAR)` 清除账号的自动停用与冷却（§9.4 窗口用满时设置的，核心本版起 CLEAR 也清冷却）（0.7.1 起 CLEAR 带 `clear_reason_prefix`，只清额度用满设置的那一种，其它原因的停用保留，见第 38.5 节）；CLEAR 失败只记 warn，请求仍为 200，`account_restored: false`（状态到窗口重置时刻自然解除）。
   - `nothing_to_reset` → 409 `nothing_to_reset`（未消耗次数）；`no_credit` → 409 `no_credit`。
 - `POST /reset-credits/summary`，body `{"account_ids": [int, ...]}` → `{"accounts": {"29": {"available_count": 2, "updated_at": 1793491200}}}`（键为账号 id 字符串，`updated_at` 为写入缓存的 Unix 秒）。只读插件 KV、不访问 ChatGPT、不读凭证；没有缓存的账号不出现在结果里（结果可以是 `{}`）。`account_ids` 先只留正整数并去重，之后超过 `manifest.MaxAccountBatch`（500）→ 400（field `account_ids`，code `max`）。供账号列表的次数装饰器使用（列表每 10 秒刷新）。
 - list / consume 共同的错误：账号不存在或不属于本插件 → 404 `account_not_found`；~~账号类型不是 `codex_device` → 400 `unsupported_account_type`~~（0.1.7 起两种类型都适用，不再有这个错误）；凭证无 `access_token` 或不是 JSON → 409 `not_authorized`（提示重新授权）；上游 401/403 → 409 `auth_rejected`（提示重新授权）；连接失败、其他非 2xx、未知 `code` → 502 `upstream_error`（带状态码和截断到 200 字节的响应片段；片段中出现的 access token 替换为 `[redacted]`，绝不回显令牌）；读账号（`Host.Account`）或发请求的宿主调用失败 → 503 `unavailable`，message 带核心给的原因。账号的代理不可用时（`GetAccount` 取不到账号的出口）也是读账号失败：回 503 `unavailable`，consume 不加锁，两个路由都不发请求。
@@ -745,8 +745,8 @@
 - 手动强制刷新、用了重置次数后的自动查询，只要 `wham/usage` 成功且显示额度已回落，`ParseQuotaResponse` 的结果就带 `automatic_state = {ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`（CONTRACTS §159.5）。核心写完快照后才应用，只解除原因以这个前缀开头的自动停用和冷却：管理员停用、401/403 等其它原因的停用和冷却不动。
 - “已回落”的判断偏保守：`rate_limit.limit_reached` 明确为 `false`，`allowed` 不是 `false`，至少有一个非 `null` 窗口，且每个非 `null` 窗口都有 `used_percent` 并 `< 100`。字段缺失、`rate_limit` 为 `null`、任一窗口 100% 都不解除。查询失败（401/403、传输错误、非 2xx、不是 JSON）不带状态，也就不动账号。
 - 不在 `ParseQuotaResponse` 里直接调用 `SetAccountAutomaticState`：账号状态变化会让核心本次查询的租约失效，快照写不进去（CONTRACTS §159.5）。
-- consume 成功后原有的 CLEAR（`restoreAccount`，第 10.3 节）保持不带前缀：重置次数确实清空了窗口，账号的任何自动停用与冷却都解除，行为同 0.7.0。
-- 测试：`quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`（各种回落 / 未回落 / 失败情况，以及前缀与 `ClassifyError` 设置的原因一致）；`resetcredits_test.go`（consume 后的自动查询经假核心应用 CLEAR）；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满停用 → 100% 时刷新不解除 → 回落后刷新解除且快照更新）。
+- consume 成功后的 CLEAR（`restoreAccount`，第 10.3 节）0.7.1 起同样带前缀 `Codex usage limit reached`（组长决定 2026-12-07）：重置次数只解决额度问题，只解除额度用满设置的自动停用与冷却；令牌吊销（401）等其它原因的自动停用在 consume 后保留。`account_restored` 表示这次 CLEAR 调用成功。0.7.0 的 CLEAR 不带前缀，会清掉任何自动停用。
+- 测试：`quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`（各种回落 / 未回落 / 失败情况，以及前缀与 `ClassifyError` 设置的原因一致）；`resetcredits_test.go`（consume 后的自动查询经假核心应用 CLEAR；`TestResetConsumeLiftsOnlyTheUsageLimit`：用满停用在 consume 后解除，401 令牌吊销的停用保留）；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满停用 → 100% 时刷新不解除 → 回落后刷新解除且快照更新）。
 
 ### 38.6 全部上游请求都经 `sub2api-codex-cli`（用户要求 2026-12-07）
 
