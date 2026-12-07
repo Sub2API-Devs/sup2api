@@ -617,26 +617,3 @@ async function save() {
 没有“返回”按钮，上级页面走面包屑。
 
 **工具栏决定按钮的尺寸和浮动。** 页头的工具栏和 `STabs #end` 是工具栏：里面的 `SButton` 忽略自己的 `size`，一律是 md，所以每个工具栏都是一个控件高。直接在控制台外壳下的页头工具栏里，带 `icon` 的 `variant="primary"` 按钮在手机上变成右下角的圆形按钮（同 `SButton fab`）；不想浮动时写 `:fab="false"`（显式的 `fab` 总是优先）。`STabs #end`、嵌套范围（标签页、弹窗、抽屉）里的页头不浮动，`block` 按钮也不浮动。从工具栏里打开的弹窗、抽屉和底部面板不属于工具栏：里面的按钮照常用自己的 `size`，也不浮动。按钮只用 `variant` 区分主次，不另做按用途命名的按钮组件；尺寸和浮动交给所在的容器。
-
-## 新建账号的默认值（UI SDK 4.4）
-
-控制台新建账号时，表单初始化完成后统一做一次默认填充：核心的值 → 清单默认值（`GET /account-types` 的 `default_models`、`default_model_mapping`、`default_limits`、通用控件的默认值、`suggested_protocols`、`suggested_model_protocols`）→ 插件原生入口的 `createDefaults`。后端不套用这些默认值，接口新建账号不带的字段保持原有行为。编辑已有账号不填。切换认证方式时再填一次：没改过的字段跟随新类型，改过的保留。
-
-原生入口在 `register(host)` 之外可选导出 `createDefaults(accountType)`，同步、只返回数据，同名字段覆盖清单的默认值（对象、列表整体替换）：
-
-```ts
-import type { PluginHost } from '@sub2api/host'
-import type { AccountCreateDefaultsHook } from '@sub2api/ui'
-
-export function register(host: PluginHost) { /* … */ }
-
-export const createDefaults: AccountCreateDefaultsHook = (accountType) =>
-  accountType.type === 'oauth'
-    ? { models: ['model-a'], rpm_limit: 60, model_protocols: [{ models: ['image-1'], protocols: ['openai.images'] }] }
-    : undefined // 沿用清单
-```
-
-- 返回值类型 `AccountCreateDefaults`：`models`、`model_mapping`、`protocols`（`null` 开放全部自有协议）、`extra_protocols`、`model_protocols`，以及各通用控件字段（`priority`、`weight`、`max_concurrency`、`rpm_limit`、`model_limits`、`usage_limit`……），形状同账号接口，全部可选。
-- 控制台再过滤一遍：类型服务不了的协议去掉，没有协议的模型规则丢弃；类型固定（不可改或锁定）的控件保持声明值；自己级调用者的值收进上限。
-- 抛错或返回的不是对象时忽略（控制台记日志），沿用清单。
-- 用到它的插件声明 `hostUICompat: "^4.4"`；旧宿主不调用这个导出，按清单填。

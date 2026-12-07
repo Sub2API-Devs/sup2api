@@ -3,6 +3,7 @@ import { defineComponent, ref } from 'vue'
 import { mountPinned } from '@sub2api/ui/testing'
 import type { AccountType } from '@/api/types'
 import { codex, codexRules, openai } from './fixtures'
+import { suggestedBinding } from './protocolBinding'
 import { useProtocolEdit, type ProtocolEditor } from './useProtocolEdit'
 
 /** The editor state inside a component for an account with `models`, on a wide screen unless `compact`. */
@@ -25,65 +26,31 @@ describe('protocol editor state', () => {
     expect(editor.issues.value).toEqual([])
   })
 
-  it('loads a blank new account, and a new account\'s defaults only through fill', () => {
-    const { editor } = editorOf([], false, codex)
-    // A blank new account: nothing ticked yet; the editor fills the defaults (applyCreateDefaults).
-    editor.setSaved(null)
-    expect([editor.extra.value, editor.rules.value, editor.prefilled.value]).toEqual([[], {}, 0])
-    expect(editor.differsFromSuggested.value).toBe(true)
-    editor.fill({ protocols: null, extra: ['openai.chat'], rules: {} }, 1)
-    expect(editor.extra.value).toEqual(['openai.chat'])
-    expect(editor.prefilled.value).toBe(1)
-    expect(editor.binding().extra_protocols).toEqual(['openai.chat'])
-    expect(editor.defaults.value).toEqual(['openai.responses', 'openai.chat'])
-    expect(editor.conversionUsed.value).toBe(true)
-    expect(editor.differsFromSuggested.value).toBe(false)
-    // Fields fill leaves out stay as they are.
-    editor.fill({ rules: { a: ['openai.chat'] } }, 0)
-    expect([editor.extra.value, editor.rules.value, editor.prefilled.value]).toEqual([['openai.chat'], { a: ['openai.chat'] }, 0])
-    // A saved account keeps what it has, an account from before the field nothing.
-    editor.setSaved({ extra_protocols: ['anthropic.messages', 'acme.chat'] })
-    expect(editor.extra.value).toEqual(['anthropic.messages', 'acme.chat'])
-    expect(editor.prefilled.value).toBe(0)
-    expect(editor.staleExtra.value).toEqual(['acme.chat'])
-    expect(editor.differsFromSuggested.value).toBe(true)
-    editor.setSaved({})
-    expect(editor.binding().extra_protocols).toEqual([])
-    expect(editor.conversionUsed.value).toBe(false)
-    // A type whose plugin suggests nothing has no suggestion to go back to.
-    const plain = editorOf().editor
-    plain.setSaved({ extra_protocols: ['anthropic.messages'] })
-    expect(plain.differsFromSuggested.value).toBe(false)
-  })
-
-  it('puts changed rules back to the suggestion, and sends unticked fields as none', () => {
+  it('loads a new account\'s initial fields and a saved account\'s, and puts changed ticks back to the suggestion', () => {
     const { editor } = editorOf(['gpt-5.5', 'gpt-image-2'], false, codexRules)
-    editor.setSaved(null)
-    editor.resetToSuggested()
-    expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.images'] })
+    editor.setSaved({ protocols: null, ...suggestedBinding(codexRules) })
     expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }] })
+    expect(editor.defaults.value).toEqual(['openai.responses', 'openai.chat'])
     expect(editor.differsFromSuggested.value).toBe(false)
     // A changed rule differs from the suggestion and goes back to it.
     editor.rules.value = { 'gpt-image-2': ['openai.images', 'openai.responses'] }
     expect(editor.differsFromSuggested.value).toBe(true)
     editor.resetToSuggested()
-    expect(editor.rules.value).toEqual({ 'gpt-image-2': ['openai.images'] })
+    expect([editor.extra.value, editor.rules.value]).toEqual([['openai.chat'], { 'gpt-image-2': ['openai.images'] }])
     // Unticked by the user: saved as none, not left out.
     editor.rules.value = {}
     editor.extra.value = []
     expect(editor.binding()).toEqual({ protocols: null, extra_protocols: [], model_protocols: [] })
-    // A saved account keeps its rules, an account without any none.
-    editor.setSaved({ extra_protocols: ['openai.chat'] })
-    expect([editor.rules.value, editor.prefilled.value, editor.differsFromSuggested.value]).toEqual([{}, 0, true])
-  })
-
-  it('takes the suggestion it resets to from the editor (the plugin\'s createDefaults included)', () => {
-    let editor!: ProtocolEditor
-    mountPinned(defineComponent({ setup() { editor = useProtocolEdit(() => codexRules, () => [], () => ({ extra: [], rules: { x: ['openai.images'] } })); return () => null } }), {}, { compact: false })
-    editor.setSaved({ extra_protocols: ['openai.chat'] })
+    // A saved account keeps what it has, an account from before the fields nothing.
+    editor.setSaved({ extra_protocols: ['anthropic.messages', 'acme.chat'] })
+    expect([editor.extra.value, editor.rules.value, editor.staleExtra.value]).toEqual([['anthropic.messages', 'acme.chat'], {}, ['anthropic.messages', 'acme.chat']])
     expect(editor.differsFromSuggested.value).toBe(true)
-    editor.resetToSuggested()
-    expect([editor.extra.value, editor.rules.value]).toEqual([[], { x: ['openai.images'] }])
+    editor.setSaved({})
+    expect([editor.binding().extra_protocols, editor.conversionUsed.value]).toEqual([[], false])
+    // A type whose plugin suggests nothing has no suggestion to go back to.
+    const plain = editorOf().editor
+    plain.setSaved({ extra_protocols: ['anthropic.messages'] })
+    expect(plain.differsFromSuggested.value).toBe(false)
   })
 
   it('removes and restores the extra protocols', () => {
