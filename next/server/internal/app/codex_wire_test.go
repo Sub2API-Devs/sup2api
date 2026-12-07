@@ -68,6 +68,11 @@ type mockCodexWireUpstream struct {
 	devicePolled map[string]bool
 	authCalls    []recordedCodexWireCall
 	httpCalls    []recordedCodexWireCall
+	// usageCalls are the GET wham/usage queries; usageAnswer is the body
+	// they get. consumeCalls are the reset consumes.
+	usageCalls   []recordedCodexWireCall
+	usageAnswer  string
+	consumeCalls []recordedCodexWireCall
 }
 
 func newMockCodexWireUpstream(t *testing.T) *mockCodexWireUpstream {
@@ -285,6 +290,26 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
+		return
+	}
+
+	if r.URL.Path == "/backend-api/wham/usage" && r.Method == http.MethodGet {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.usageCalls = append(m.usageCalls, call)
+		answer := m.usageAnswer
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+		return
+	}
+	if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits/consume" && r.Method == http.MethodPost {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.consumeCalls = append(m.consumeCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":"reset","windows_reset":2}`)
 		return
 	}
 
@@ -682,7 +707,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.4-dev", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.5-dev", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -1032,6 +1057,65 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	acctView := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota", accountID), nil)
 	if acctView.Get(`windows.#(key=="5h").utilization`).Float() != 37.5 {
 		t.Fatalf("expected 5h quota window utilization=37.5, got %s", acctView.Raw)
+	}
+
+	// A console force refresh queries wham/usage now (quota.query) through
+	// the plugin's bridge, with the official TUI's headers, and the answer
+	// replaces the windows: here both used up.
+	usageAt := func(primary, secondary float64) string {
+		return fmt.Sprintf(`{"plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,`+
+			`"primary_window":{"used_percent":%v,"limit_window_seconds":18000,"reset_after_seconds":3600,"reset_at":%d},`+
+			`"secondary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":86400,"reset_at":%d}}}`,
+			primary, time.Now().Add(time.Hour).Unix(), secondary, time.Now().Add(24*time.Hour).Unix())
+	}
+	up.mu.Lock()
+	up.usageAnswer = usageAt(100, 100)
+	connectsBefore := len(up.connectHosts)
+	up.mu.Unlock()
+	forced := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", accountID), nil)
+	if forced.Get(`windows.#(key=="5h").utilization`).Float() != 100 || forced.Get(`windows.#(key=="7d").utilization`).Float() != 100 ||
+		forced.Get("source").String() != "active" || forced.Get("error").String() != "" {
+		t.Fatalf("force refresh: %s", forced.Raw)
+	}
+	up.mu.Lock()
+	usageCalls := append([]recordedCodexWireCall(nil), up.usageCalls...)
+	connectsAfter := len(up.connectHosts)
+	up.mu.Unlock()
+	if len(usageCalls) != 1 || connectsAfter == connectsBefore {
+		t.Fatalf("force refresh: %d usage queries, CONNECTs %d -> %d", len(usageCalls), connectsBefore, connectsAfter)
+	}
+	uh := usageCalls[0].Headers
+	// Accept-Encoding zstd,gzip is the helper's (the core's Go client would
+	// send gzip): the query left through sub2api-codex-cli.
+	if uh.Get("Authorization") != "Bearer "+accessToken || uh.Get("Chatgpt-Account-Id") != "acct-wire-1" ||
+		uh.Get("X-Openai-Codex-Luna-Reserve") != "1" || uh.Get("Accept") != "*/*" || uh.Get("Accept-Encoding") != "zstd,gzip" ||
+		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.174.0 (") || uh.Get("Originator") != "" || len(uh) != 6 ||
+		usageCalls[0].SNI != "chatgpt.com" {
+		t.Fatalf("usage query headers: %v (sni %s)", uh, usageCalls[0].SNI)
+	}
+
+	// A spent official reset reads the usage again (HostService.
+	// RefreshAccountQuota): the snapshot shows the reset at once.
+	up.mu.Lock()
+	up.usageAnswer = usageAt(0, 4)
+	up.mu.Unlock()
+	consumed := mustOK(http.MethodPost, "/p/codex/reset-credits/consume", map[string]any{"account_ids": []int64{accountID}})
+	if consumed.Get("outcome").String() != "reset" || !consumed.Get("usage_refreshed").Bool() {
+		t.Fatalf("consume: %s", consumed.Raw)
+	}
+	afterReset := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota", accountID), nil)
+	if afterReset.Get(`windows.#(key=="5h").utilization`).Float() != 0 || afterReset.Get(`windows.#(key=="7d").utilization`).Float() != 4 {
+		t.Fatalf("quota after the reset: %s", afterReset.Raw)
+	}
+	listed := mustOK(http.MethodGet, "/accounts?page_size=50", nil)
+	if q := listed.Get(fmt.Sprintf(`#(id==%d).quota`, accountID)); q.Get(`windows.#(key=="5h").utilization`).Float() != 0 || !q.Get(`windows.#(key=="5h")`).Exists() {
+		t.Fatalf("account list quota after the reset: %s (list %.300s)", q.Raw, listed.Raw)
+	}
+	up.mu.Lock()
+	nUsage, nConsume := len(up.usageCalls), len(up.consumeCalls)
+	up.mu.Unlock()
+	if nUsage != 2 || nConsume != 1 {
+		t.Fatalf("after the reset: %d usage queries, %d consumes", nUsage, nConsume)
 	}
 
 	billDeadline := time.Now().Add(15 * time.Second)
