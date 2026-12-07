@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -148,12 +149,22 @@ func (h *resetHost) KV() pluginsdk.KV {
 	return h.Host.KV()
 }
 
+// Account reads the account with the status the fake core keeps
+// (resetClient.status, "" = active).
 func (h *resetHost) Account(_ context.Context, id int64) (*pluginv1.Account, error) {
 	a, ok := h.accounts[id]
 	if !ok {
 		return nil, status.Error(codes.NotFound, "account not found")
 	}
-	return a, nil
+	h.client.mu.Lock()
+	st := h.client.status
+	h.client.mu.Unlock()
+	if st == "" {
+		st = "active"
+	}
+	out := proto.Clone(a).(*pluginv1.Account)
+	out.Properties = &pluginv1.AccountProperties{Status: st}
+	return out, nil
 }
 
 // resetEnv is a running plugin with a fake chatgpt.com whose answers
@@ -423,15 +434,11 @@ func TestResetConsumeOutcomes(t *testing.T) {
 				}
 				return
 			}
-			// The reset's CLEAR, then the usage query's own (the usage is back
-			// under its limits): both only the used-up-window block.
-			if len(clears) != 2 || clears[0].GetAccountId() != resetDeviceID {
-				t.Fatalf("clears = %v", clears)
-			}
-			for _, c := range clears {
-				if c.GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || c.GetState().GetClearReasonPrefix() != usageLimitReason {
-					t.Errorf("clear = %v", c)
-				}
+			// The usage query's clear (the usage is back under its limits),
+			// only the used-up-window block; the reset sends none of its own.
+			if len(clears) != 1 || clears[0].GetAccountId() != resetDeviceID ||
+				clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || clears[0].GetState().GetClearReasonPrefix() != usageLimitReason {
+				t.Errorf("clears = %v", clears)
 			}
 		})
 	}
@@ -515,6 +522,7 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	e := newResetEnv(t)
 	e.consumeAnswer(200, `{"code":"reset","windows_reset":2}`)
 	e.client.clearErr = status.Error(codes.Unavailable, "core down")
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
 	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
 	if r.GetStatus() != 200 {
 		t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
@@ -524,7 +532,7 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v, want account_restored false", got)
 	}
-	if len(e.client.clearCalls()) != 2 {
+	if len(e.client.clearCalls()) != 1 {
 		t.Error("CLEAR not attempted")
 	}
 }
@@ -680,30 +688,55 @@ func TestParseResetCreditsCountsAvailableWithoutCount(t *testing.T) {
 	}
 }
 
-// A reset lifts only the used-up-window block: an account the plugin
-// disabled for another reason (a revoked token) stays disabled after the
-// consume, and the used-up one is back.
+// The account after a reset: the usage query decides (back under every
+// limit lifts the used-up-window block, a window still used up keeps it);
+// without a fresh reading the reset lifts that block itself. Another
+// reason's disable (a revoked token) stays either way, and
+// account_restored says whether the account is active.
 func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
+	const (
+		limited = usageLimitReason + " until 2026-12-07T10:00:00Z (primary window reset)"
+		revoked = "upstream rejected the access token (401): token_revoked"
+		weekly  = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":1800600000}}}`
+	)
 	for _, tc := range []struct {
-		reason, want string
+		name, reason, usage string
+		usageStatus         int
+		want                string
+		clears              int
 	}{
-		{usageLimitReason + " until 2026-12-07T10:00:00Z (primary window reset)", "active"},
-		{"upstream rejected the access token (401): token_revoked", "auto_disabled"},
+		{"recovered", limited, resetUsage, 0, "active", 1},
+		{"revoked token", revoked, resetUsage, 0, "auto_disabled", 1},
+		{"weekly still full", limited, weekly, 0, "auto_disabled", 0},
+		{"no reading, usage limit", limited, `{}`, http.StatusServiceUnavailable, "active", 1},
+		{"no reading, revoked token", revoked, `{}`, http.StatusServiceUnavailable, "auto_disabled", 1},
 	} {
-		e := newResetEnv(t)
-		e.client.status, e.client.reason = "auto_disabled", tc.reason
-		// The usage stays used up, so only the reset's own clear runs.
-		e.usage = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":null}}`
-		e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
-		r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
-		if r.GetStatus() != 200 {
-			t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
-		}
-		if clears := e.client.clearCalls(); len(clears) != 1 || clears[0].GetState().GetClearReasonPrefix() != usageLimitReason {
-			t.Errorf("%s: clears = %v", tc.reason, clears)
-		}
-		if e.client.status != tc.want {
-			t.Errorf("%s: status after the reset = %s, want %s", tc.reason, e.client.status, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			e := newResetEnv(t)
+			e.client.status, e.client.reason = "auto_disabled", tc.reason
+			e.usage, e.usageStatus = tc.usage, tc.usageStatus
+			e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+			r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+			if r.GetStatus() != 200 {
+				t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
+			}
+			var got ResetConsumeResponse
+			mustData(t, r.GetBody(), &got)
+			if got.AccountRestored != (tc.want == "active") || got.UsageRefreshed != (tc.usageStatus == 0) {
+				t.Errorf("answer = %+v", got)
+			}
+			clears := e.client.clearCalls()
+			if len(clears) != tc.clears {
+				t.Errorf("clears = %v", clears)
+			}
+			for _, c := range clears {
+				if c.GetState().GetClearReasonPrefix() != usageLimitReason {
+					t.Errorf("clear without the usage-limit prefix: %v", c)
+				}
+			}
+			if e.client.status != tc.want {
+				t.Errorf("status after the reset = %s, want %s", e.client.status, tc.want)
+			}
+		})
 	}
 }

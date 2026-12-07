@@ -94,9 +94,9 @@ type ResetConsumeRequest struct {
 }
 
 // ResetConsumeResponse answers a consume that spent (or had already spent)
-// the credit. AccountRestored reports whether the core applied the clear of
-// the account's used-up-window block (its disable or cool-down whose reason
-// starts with usageLimitReason; any other reason's block stays).
+// the credit. AccountRestored reports whether the account is active after
+// it: false while a window is still used up or another reason (a revoked
+// token, an administrator) keeps it disabled.
 // UsageRefreshed reports whether the core then queried the account's usage
 // (wham/usage) and wrote it to the quota snapshot; UsageError says why not.
 type ResetConsumeResponse struct {
@@ -180,12 +180,33 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
-	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows, AccountRestored: p.restoreAccount(ctx, id)}
+	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows}
 	// The snapshot still holds the used-up windows: read the usage now so
-	// the reset tab and the account list show the reset (§38).
+	// the reset tab and the account list show the reset (§38). The query
+	// decides the account too: back under every limit, the core lifts the
+	// usage-limit block with it (ParseQuotaResponse, §38.5); a reset that
+	// left a window used up (the 5-hour one reset, the weekly one still
+	// full) leaves the account blocked. Only without a fresh reading does
+	// the reset itself lift that block.
 	out.UsageError = p.refreshUsage(ctx, id)
 	out.UsageRefreshed = out.UsageError == ""
+	if out.UsageRefreshed {
+		out.AccountRestored = p.accountActive(ctx, id)
+	} else {
+		out.AccountRestored = p.restoreAccount(ctx, id)
+	}
 	return pluginsdk.DataResponse(out), nil
+}
+
+// accountActive reports whether the account is active (not disabled for any
+// reason) as the core has it now.
+func (p *Plugin) accountActive(ctx context.Context, id int64) bool {
+	a, err := p.host.Account(ctx, id)
+	if err != nil {
+		p.log.Warn("codex: read the account after a reset", "account_id", id, "error", err.Error())
+		return false
+	}
+	return a.GetProperties().GetStatus() == "active"
 }
 
 // consumeReset sends the consume request. A transport failure (status 0)
@@ -208,11 +229,12 @@ func (p *Plugin) consumeReset(ctx context.Context, id int64, c credentials, cred
 // restoreAccount lifts the account's used-up-window block: the disable or
 // cool-down ClassifyError set with usageLimitReason, and only that one. A
 // reset fixes the usage, not a revoked token or any other reason's block,
-// which stays (clear_reason_prefix, CONTRACTS §159.5). A failure is only
-// logged: the reset has been spent either way, and the state lapses at the
-// window's reset.
+// which stays (clear_reason_prefix, CONTRACTS §159.5). It reports whether
+// the account is active afterwards: false while another reason (or an
+// administrator) keeps it disabled. A failure is only logged: the reset has
+// been spent either way, and the state lapses at the window's reset.
 func (p *Plugin) restoreAccount(ctx context.Context, id int64) bool {
-	_, err := pluginsdk.SetAccountAutomaticState(ctx, p.host, &pluginv1.SetAccountAutomaticStateRequest{
+	out, err := pluginsdk.SetAccountAutomaticState(ctx, p.host, &pluginv1.SetAccountAutomaticStateRequest{
 		AccountId: id,
 		State:     liftUsageLimit(),
 	})
@@ -220,7 +242,7 @@ func (p *Plugin) restoreAccount(ctx context.Context, id int64) bool {
 		p.log.Warn("codex: clear the account state after a reset", "account_id", id, "error", err.Error())
 		return false
 	}
-	return true
+	return out.GetStatus() == "active"
 }
 
 // resetLockName is the reset lock of one account.

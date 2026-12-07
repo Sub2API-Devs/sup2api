@@ -93,7 +93,7 @@ func TestParseQuotaResponse(t *testing.T) {
 
 	// Weekly period, RFC 3339 end: one window, the period end kept, the hold lifted.
 	res := parse(11, 200, `{"config":{"creditUsagePercent":24.5,"currentPeriod":{"type":"weekly","start":"2026-11-23T00:00:00Z","end":"`+end.Format(time.RFC3339)+`"}}}`)
-	if len(res.GetWindows()) != 1 || res.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
+	if len(res.GetWindows()) != 4 || res.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
 		t.Fatalf("result = %+v", res)
 	}
 	w := res.GetWindows()[0]
@@ -298,7 +298,7 @@ func TestQuotaReaderThroughSDK(t *testing.T) {
 		t.Fatalf("BuildQuotaRequest = %+v, %v", req, err)
 	}
 	res, err := h.Platform.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(41, TypeDevice), Status: 200, Body: []byte(`{"config":{"creditUsagePercent":50,"currentPeriod":{"type":"weekly"}}}`)})
-	if err != nil || len(res.GetWindows()) != 1 || res.GetWindows()[0].GetKey() != "weekly" {
+	if err != nil || len(res.GetWindows()) != 4 || res.GetWindows()[0].GetKey() != "weekly" {
 		t.Fatalf("ParseQuotaResponse = %+v, %v", res, err)
 	}
 	var _ pluginsdk.QuotaReader = (*Plugin)(nil)
@@ -371,41 +371,38 @@ func TestBillingProbeStoresPeriodEnd(t *testing.T) {
 	}
 }
 
-// A query reports utilization_unknown for the window keys earlier queries of
-// the account reported and this one does not, and only for those.
+// Every successful query reports the other period keys as placeholders
+// (utilization_unknown, nothing else), which the core only lets replace a key
+// the snapshot already has (CONTRACTS §159.7).
 func TestParseQuotaResponseClearsStalePeriodWindows(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	p := quotaPlugin(t, now)
 	ctx := context.Background()
-	parse := func(body string) map[string]*pluginv1.QuotaWindow {
-		t.Helper()
-		res, err := p.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(61, TypeOAuth), Status: 200, Body: []byte(body)})
+	for _, tc := range []struct{ typ, key string }{{"weekly", "weekly"}, {"monthly", "monthly"}, {"daily", "daily"}, {"", "period"}} {
+		res, err := p.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(61, TypeOAuth), Status: 200,
+			Body: []byte(`{"config":{"creditUsagePercent":20,"currentPeriod":{"type":"` + tc.typ + `","end":"2030-01-01"}}}`)})
 		if err != nil || res.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
-			t.Fatalf("parse = %+v, %v", res, err)
+			t.Fatalf("%s: %+v, %v", tc.typ, res, err)
 		}
-		out := map[string]*pluginv1.QuotaWindow{}
-		for _, w := range res.GetWindows() {
-			out[w.GetKey()] = w
+		ws := res.GetWindows()
+		if len(ws) != 4 || ws[0].GetKey() != tc.key || ws[0].GetUtilization() != 20 || ws[0].GetUtilizationUnknown() {
+			t.Fatalf("%s: windows = %v", tc.typ, ws)
 		}
-		return out
+		seen := map[string]bool{tc.key: true}
+		for _, w := range ws[1:] {
+			if seen[w.GetKey()] || !w.GetUtilizationUnknown() || w.GetUtilization() != 0 || w.GetResetsAtUnix() != 0 ||
+				w.GetStatus() != "" || w.GetUsed() != 0 || w.GetLimit() != 0 {
+				t.Fatalf("%s: placeholder = %+v", tc.typ, w)
+			}
+			seen[w.GetKey()] = true
+		}
+		if len(seen) != 4 {
+			t.Fatalf("%s: keys = %v", tc.typ, seen)
+		}
 	}
-	if w := parse(`{"config":{"creditUsagePercent":100,"currentPeriod":{"type":"weekly"}}}`); len(w) != 1 || w["weekly"].GetUtilization() != 100 {
-		t.Fatalf("first query: %v", w)
-	}
-	w := parse(`{"config":{"creditUsagePercent":20,"currentPeriod":{"type":"monthly"}}}`)
-	if len(w) != 2 || w["monthly"].GetUtilization() != 20 || !w["weekly"].GetUtilizationUnknown() || w["weekly"].GetUtilization() != 0 {
-		t.Fatalf("period changed: %v", w)
-	}
-	w = parse(`{"config":{"creditUsagePercent":30,"currentPeriod":{"type":"weekly"}}}`)
-	if len(w) != 2 || w["weekly"].GetUtilization() != 30 || !w["monthly"].GetUtilizationUnknown() {
-		t.Fatalf("back to weekly: %v", w)
-	}
-	// A failed query reports nothing and keeps the remembered keys.
+	// A failed query reports no window at all.
 	if res, _ := p.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: quotaAccount(61, TypeOAuth), Status: 500}); len(res.GetWindows()) != 0 {
 		t.Fatalf("failed query: %+v", res)
-	}
-	if w := parse(`{"config":{"creditUsagePercent":1,"currentPeriod":{"type":"daily"}}}`); len(w) != 3 || !w["weekly"].GetUtilizationUnknown() || !w["monthly"].GetUtilizationUnknown() {
-		t.Fatalf("daily: %v", w)
 	}
 }
 

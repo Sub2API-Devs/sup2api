@@ -122,6 +122,33 @@ describe('CodexResetTab', () => {
     expect(w.find('[data-testid="codex-reset-usage-awaiting"]').exists()).toBe(false)
   })
 
+  it('lets a newer quota from the list replace the usage read after the reset', async () => {
+    const w = await mountTab()
+    quotaAfter = structuredClone(REFRESHED)
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: true, usage_refreshed: true }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(w.get('.cx-reset-window').text()).toContain('0%')
+    await w.setProps({ account: { id: 29, name: 'plus', quota: { windows: [{ key: '5h', utilization: 42, resets_at: '2026-11-10T17:00:00Z' }] } } })
+    await flushPromises()
+    expect(w.get('.cx-reset-window').text()).toContain('42%')
+  })
+
+  it('warns when the account stays disabled after the reset', async () => {
+    const w = await mountTab()
+    quotaAfter = structuredClone(REFRESHED)
+    answer = (path) =>
+      path === '/reset-credits/consume'
+        ? { outcome: 'reset', windows_reset: 1, account_restored: false, usage_refreshed: true }
+        : { available_count: 1, credits: [CREDITS.credits[1]] }
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(host.toast).toHaveBeenCalledWith('reset.doneNotRestored', 'warning')
+  })
+
   it('marks the usage as awaiting the next request, with the reason, when the refresh failed', async () => {
     const w = await mountTab()
     answer = (path) =>

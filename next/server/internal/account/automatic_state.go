@@ -51,17 +51,21 @@ func (s *Service) getAutoDisablePolicy(c *gin.Context) {
 }
 
 func (s *Service) ApplyAccountAutomaticState(ctx context.Context, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
-	return s.applyAutomaticState(ctx, "", id, state, false)
+	return s.applyAutomaticState(ctx, "", id, state, false, nil)
 }
 
 func (s *Service) ApplyPluginAccountAutomaticState(ctx context.Context, pluginKey string, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	if pluginKey == "" {
 		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
 	}
-	return s.applyAutomaticState(ctx, pluginKey, id, state, false)
+	return s.applyAutomaticState(ctx, pluginKey, id, state, false, nil)
 }
 
-func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+// cooldownSeen, for a clear, fences the cooldown: nil deletes it as the
+// clear says; otherwise only the very cooldown value seen before (none: "")
+// is deleted, so one written since stays (a quota query's clear, CONTRACTS
+// §159.5).
+func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool, cooldownSeen *string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	if id <= 0 || state == nil || !utf8.ValidString(state.GetReason()) || len(state.GetReason()) > 1000 {
 		return nil, core.ErrInvalidArgument.WithMessage("invalid automatic account state")
 	}
@@ -103,9 +107,11 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		// starts with it: the plugin's own (CONTRACTS §159.5).
 		prefix := state.GetClearReasonPrefix()
 		if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR {
-			if prefix != "" {
-				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, prefix)
-			} else {
+			switch {
+			case cooldownSeen != nil && *cooldownSeen == "":
+			case cooldownSeen != nil || prefix != "":
+				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, prefix, cooldownSeen)
+			default:
 				cooldownCleared, err = s.clearCooldown(ctx, id)
 			}
 			if err != nil {
