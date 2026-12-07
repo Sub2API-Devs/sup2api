@@ -91,9 +91,12 @@ func (l Latency) Percentile(q float64) float64 {
 // "answered by the cached passes" on flow rows and "nothing the engine can
 // send" (ErrNoInput) on auditor rows (HealthRow.skipped_no_text). replayed
 // (flow rows) counts the hits decided by a cached hit; they are in audited
-// and hit (and blocked) too.
+// and hit (and blocked) too. simBlock, simReview, simShadow and simConflict
+// (flow rows) count the decisions of the similarity block (countSim); its
+// blocks are in audited and hit (and blocked) too, not in replayed.
 type counters struct {
 	audited, hit, blocked, overturned, errors, cacheSkipped, replayed, calls, tokensIn, tokensOut, latSum int64
+	simBlock, simReview, simShadow, simConflict                                                           int64
 	lat                                                                                                   Latency
 	callPrices                                                                                            // auditor rows
 }
@@ -111,6 +114,10 @@ func (c *counters) merge(o *counters) {
 	c.errors += o.errors
 	c.cacheSkipped += o.cacheSkipped
 	c.replayed += o.replayed
+	c.simBlock += o.simBlock
+	c.simReview += o.simReview
+	c.simShadow += o.simShadow
+	c.simConflict += o.simConflict
 	c.calls += o.calls
 	c.tokensIn += o.tokensIn
 	c.tokensOut += o.tokensOut
@@ -614,7 +621,8 @@ var (
 	statsUpsert = clause.OnConflict{
 		Columns: columns("hour", "group_id", "flow_id", "stage", "auditor_id", "timing"),
 		DoUpdates: append(added(model.Prefix+"stats_hourly", "audited", "hit", "blocked", "overturned", "errors", "cache_skipped", "calls",
-			"tokens_in", "tokens_out", "latency_ms_sum", "cost", "priced_calls", "unpriced_calls", "unpriced_tokens", "free_calls", "replayed"),
+			"tokens_in", "tokens_out", "latency_ms_sum", "cost", "priced_calls", "unpriced_calls", "unpriced_tokens", "free_calls", "replayed",
+			"sim_block", "sim_review", "sim_shadow", "sim_conflict"),
 			latAdd(model.Prefix+"stats_hourly")),
 	}
 	costsUpsert = clause.OnConflict{
@@ -648,7 +656,8 @@ func (p *Plugin) writeStats(ctx context.Context, rows map[statKey]*counters, cha
 			Timing: k.timing, Audited: c.audited, Hit: c.hit, Blocked: c.blocked, Overturned: c.overturned, Errors: c.errors,
 			CacheSkipped: c.cacheSkipped, Calls: c.calls, TokensIn: c.tokensIn, TokensOut: c.tokensOut, LatencyMsSum: c.latSum,
 			Lat: latOf(c.lat), Cost: formatCost(c.units), PricedCalls: c.priced, UnpricedCalls: c.unpriced,
-			UnpricedTokens: c.unpricedTokens, FreeCalls: c.free, Replayed: c.replayed})
+			UnpricedTokens: c.unpricedTokens, FreeCalls: c.free, Replayed: c.replayed,
+			SimBlock: c.simBlock, SimReview: c.simReview, SimShadow: c.simShadow, SimConflict: c.simConflict})
 	}
 	costs := make([]model.Cost, 0, len(chans))
 	for _, k := range slices.SortedFunc(maps.Keys(chans), compareCostKey) {

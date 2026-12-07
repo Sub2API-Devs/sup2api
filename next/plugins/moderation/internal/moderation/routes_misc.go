@@ -318,6 +318,13 @@ func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*plugi
 	if watch > 0 {
 		p.watchChanged(ctx)
 	}
+	// The similarity block: expired and deleted entries go, the stop set is
+	// built again from the passed records of the last days.
+	stops, err := p.simCleanup(ctx, db, now)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "cleanup similarity index: %v", err)
+	}
+	p.simChanged(ctx)
 	pctx, cancel := purgeBudget(ctx)
 	defer cancel()
 	events, err := p.purgeRetention(pctx, db, now)
@@ -330,7 +337,7 @@ func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*plugi
 	case err != nil:
 		return nil, status.Errorf(codes.Internal, "cleanup: %v", err)
 	}
-	return &pluginv1.RunJobResponse{Message: fmt.Sprintf("deleted %d events and %d expired watch entries%s", events, watch, partial)}, nil
+	return &pluginv1.RunJobResponse{Message: fmt.Sprintf("deleted %d events and %d expired watch entries, %d stop shingles%s", events, watch, stops, partial)}, nil
 }
 
 // purgeReserve is the job time kept back from the retention purge.

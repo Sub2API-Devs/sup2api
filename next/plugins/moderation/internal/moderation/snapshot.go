@@ -86,7 +86,7 @@ type binding struct {
 	// group, account: the binding's key (account 0 = a group binding).
 	group, account int64
 	// mode: BindingPre or BindingPost; sampleRate: the percent of post
-	// requests moderated; simMode: the similarity block (stored only).
+	// requests moderated; simMode: the similarity block (simblock.go).
 	mode       string
 	sampleRate int
 	simMode    string

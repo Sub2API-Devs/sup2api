@@ -751,6 +751,10 @@ type verdicts struct {
 	// covered are the segments (hex keys) of every cached hit whose segments
 	// are all in the request: what hit_replay = new_content leaves out.
 	covered map[string]bool
+	// refs counts, per segment, the cached hit sets it belongs to (its live
+	// pointers): the similarity residual leaves out the segments many hit
+	// sets share (simblock.go).
+	refs map[[32]byte]int
 	// asked is the reading the lookup began with: what a review changed
 	// before it, the lookup saw. The run of the request stores its verdicts
 	// with it (storeVerdicts).
@@ -910,7 +914,7 @@ func (l *lookup) hits(names []string, segs []segValue) (ids []string, hits map[s
 // segment is moderated again (or, under post timing, queued, and the worker
 // looks it up with the KV).
 func (l *lookup) decide(keys [][32]byte, segs []segValue, ids []string, hits map[string]*storedHit, unread map[string]bool) verdicts {
-	v := verdicts{passed: map[[32]byte]bool{}, covered: map[string]bool{}}
+	v := verdicts{passed: map[[32]byte]bool{}, covered: map[string]bool{}, refs: map[[32]byte]int{}}
 	if len(ids) > 0 {
 		have := make(map[string]bool, len(keys))
 		for _, k := range keys {
@@ -930,6 +934,11 @@ func (l *lookup) decide(keys [][32]byte, segs []segValue, ids []string, hits map
 		}
 	}
 	for i := range segs {
+		for _, h := range segs[i].hits {
+			if liveAt(h.at, l.now, l.ttl) {
+				v.refs[keys[i]]++
+			}
+		}
 		if !liveAt(segs[i].pass, l.now, l.ttl) {
 			continue
 		}
