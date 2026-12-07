@@ -22,6 +22,7 @@ import {
   type TableColumn
 } from '@sub2api/ui'
 import ResultBadge from './ResultBadge.vue'
+import MatchBadge from './MatchBadge.vue'
 import ReviewActions from './ReviewActions.vue'
 import WatchDetail from './WatchDetail.vue'
 import ScoreChips from './ScoreChips.vue'
@@ -36,14 +37,15 @@ import { filterChips, flowQuery, flowValue, isSet, pairOptions, type FilterField
 import { applyFilters, defaultGroupCandidate } from './forms'
 import { enumLabel, enumOptions, idText, isSuspicious, ms, num } from './format'
 import { canManage, errorMessage, useEventList, useModHost } from './host'
-import type { EventFilter, ReviewStatus } from './types'
+import { MATCH_KINDS, type EventFilter, type ReviewStatus } from './types'
 import { useBulkReview } from './useBulkReview'
 import { useUserFilter } from './users'
 
 // Records (new-api records): a filter bar + paginated table (useList). The
 // bar shows the common filters (search, time, result, user: picked, or a
 // name search resolved to ids through the core); the others fold under "more
-// filters". Users, groups and API keys are picked with the host's
+// filters"; the hit kind (match: exact block cache / similar / auditors,
+// 0.16.0) sits beside the result. Users, groups and API keys are picked with the host's
 // EntityPicker. The applied ones of those, and the conditions only a link from
 // the detail sets (request, endpoint, session), are removable chips under
 // the bar. Each table cell keeps to one line; the secondary facts are in
@@ -60,6 +62,7 @@ const { compact } = useViewport()
 
 const emptyForm = () => ({
   result: 'suspicious',
+  match: '',
   // the user picker: a picked id or a name search, never both
   user_id: '',
   user_text: '',
@@ -93,6 +96,7 @@ const users = useUserFilter(props.preset ? [props.preset.user_id] : null)
 function query() {
   return {
     result: form.result,
+    match: form.match,
     timing: form.timing,
     review_status: form.review_status,
     severity: form.severity,
@@ -146,6 +150,7 @@ const resultOptions = computed(() => [
   { value: 'suspicious', label: t('events.suspicious') },
   ...enumOptions('result', ['block', 'hit', 'overturned', 'error', 'pass'])
 ])
+const matchOptions = computed(() => [{ value: '', label: t('events.anyOf', { name: t('events.match') }) }, ...MATCH_KINDS.map((k) => ({ value: k, label: t(`match.${k}`) }))])
 const categories = useCategoryOptions()
 
 interface Field extends FilterField<FormKey> {
@@ -199,7 +204,7 @@ const advancedCount = computed(() => advancedFields.value.filter((f) => isSet(ap
 /** The default-slot filters off their default (SFilterBar adds advancedCount for the phone Filters badge). */
 const activeCount = computed(() => {
   const f = applied.value
-  return [isSet(f.from) || isSet(f.to), f.result !== 'suspicious', isSet(f.user_id) || isSet(f.user_ids)].filter(Boolean).length
+  return [isSet(f.from) || isSet(f.to), f.result !== 'suspicious', isSet(f.match), isSet(f.user_id) || isSet(f.user_ids)].filter(Boolean).length
 })
 /** Reset is enabled while any filter is applied (the chips hold the more filters and the hidden ones) or the form is off its default. */
 const dirty = computed(() => activeCount.value + chips.value.length > 0 || isSet(applied.value.q) || Object.entries(emptyForm()).some(([k, v]) => form[k as FormKey] !== v))
@@ -216,7 +221,7 @@ function clearChips() {
 // Selects apply at once (the pickers on their `change`); typed text on search.
 // Compared as a string: a catalog refresh that rebuilds the fields with the
 // same values does not apply what is typed.
-watch(() => JSON.stringify([form.result, from.value, to.value, ...advancedFields.value.filter((f) => f.options).map((f) => form[f.key])]), apply)
+watch(() => JSON.stringify([form.result, form.match, from.value, to.value, ...advancedFields.value.filter((f) => f.options).map((f) => form[f.key])]), apply)
 watch(
   () => props.preset,
   (p) => p && reset(String(p.user_id))
@@ -227,6 +232,7 @@ defineExpose({ reload: list.reload })
 const columns = computed<TableColumn[]>(() => [
   { key: 'created_at', label: t('events.col.time'), nowrap: true, mobile: 'subtitle' },
   { key: 'result', label: t('events.col.result'), nowrap: true, mobile: 'status' },
+  { key: 'match', label: t('events.match'), nowrap: true, mobile: 'meta' },
   { key: 'timing', label: t('events.timing'), nowrap: true, defaultHidden: true, mobile: 'detail' },
   { key: 'verdict', label: t('events.col.verdict'), nowrap: true, mobile: 'meta' },
   { key: 'scores', label: t('events.col.categories'), nowrap: true, mobile: 'meta' },
@@ -311,6 +317,7 @@ watch(() => list.items.value, () => (checked.value = []))
         </template>
         <SDateRange v-model:range="range" v-model:from="from" v-model:to="to" :keys="rangeKeys" size="sm" :label="false" />
         <SSelect v-model="form.result" size="sm" class="mod-filter-md" :options="resultOptions" :aria-label="t('events.result')" :title="t('events.result')" />
+        <SSelect v-model="form.match" size="sm" class="mod-filter-md" :options="matchOptions" :aria-label="t('events.match')" :title="t('events.match')" />
         <SField :error="users.error.value" class="mod-filter-lg">
           <EntityPicker v-model:id="form.user_id" v-model:text="form.user_text" kind="user" size="sm" :placeholder="t('events.user')" @change="pickUser" />
         </SField>
@@ -361,6 +368,7 @@ watch(() => list.items.value, () => (checked.value = []))
         <template #cell-result="{ row }">
           <span :title="row.timing ? enumLabel('timing', row.timing) : undefined"><ResultBadge :result="row.result" :replayed="row.replayed" /></span>
         </template>
+        <template #cell-match="{ row }"><MatchBadge v-if="row.match" :match="row.match" /><span v-else class="mod-sub">—</span></template>
         <template #cell-timing="{ row }">{{ enumLabel('timing', row.timing) }}</template>
         <template #cell-verdict="{ row }"><VerdictBadge :event="row" /></template>
         <template #cell-scores="{ row }"><ScoreChips :trace="row.trace" /></template>

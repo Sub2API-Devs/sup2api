@@ -499,48 +499,28 @@
               },
               "items": [
                 {
-                  "key": "flows",
+                  "key": "schemes",
                   "label": {
-                    "en": "Flows",
-                    "zh": "审核流程"
+                    "en": "Schemes",
+                    "zh": "审核方案"
                   },
                   "icon": "node"
                 },
                 {
-                  "key": "bindings",
+                  "key": "auditors",
                   "label": {
-                    "en": "Bindings",
-                    "zh": "流程绑定"
+                    "en": "Auditors",
+                    "zh": "审核器"
                   },
-                  "icon": "link"
-                },
-                {
-                  "key": "policy",
-                  "label": {
-                    "en": "Execution policy",
-                    "zh": "执行策略"
-                  },
-                  "icon": "shield",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "cache",
-                  "label": {
-                    "en": "Cache and input",
-                    "zh": "缓存与输入"
-                  },
-                  "icon": "clock",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
+                  "icon": "filter"
                 }
               ]
             },
             {
               "key": "users",
               "label": {
-                "en": "Users and actions",
-                "zh": "名单与处置"
+                "en": "Lists",
+                "zh": "名单"
               },
               "items": [
                 {
@@ -550,41 +530,6 @@
                     "zh": "观察名单"
                   },
                   "icon": "eye"
-                },
-                {
-                  "key": "lists",
-                  "label": {
-                    "en": "List rules",
-                    "zh": "名单规则"
-                  },
-                  "icon": "user",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                }
-              ]
-            },
-            {
-              "key": "resources",
-              "label": {
-                "en": "Resources",
-                "zh": "资源"
-              },
-              "items": [
-                {
-                  "key": "auditors",
-                  "label": {
-                    "en": "Auditors",
-                    "zh": "审核器"
-                  },
-                  "icon": "filter"
-                },
-                {
-                  "key": "channels",
-                  "label": {
-                    "en": "Channels",
-                    "zh": "渠道"
-                  },
-                  "icon": "globe"
                 }
               ]
             },
@@ -596,30 +541,10 @@
               },
               "items": [
                 {
-                  "key": "response",
+                  "key": "settings",
                   "label": {
-                    "en": "Block response",
-                    "zh": "拦截提示"
-                  },
-                  "icon": "warning",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "records",
-                  "label": {
-                    "en": "Records and retention",
-                    "zh": "记录与保留"
-                  },
-                  "icon": "ledger",
-                  "permission": "moderation:manage",
-                  "corePermission": "plugin:manage"
-                },
-                {
-                  "key": "advanced",
-                  "label": {
-                    "en": "Advanced",
-                    "zh": "高级"
+                    "en": "Settings",
+                    "zh": "设置"
                   },
                   "icon": "settings",
                   "permission": "moderation:manage",

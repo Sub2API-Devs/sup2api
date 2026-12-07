@@ -62,13 +62,18 @@ const DEFAULTS = {
 const STORED = { ...DEFAULTS, notify_webhook_url: MASK, notify_webhook_secret: MASK } as Record<string, unknown>
 delete STORED.api_key
 
+// 0.16.0: one settings page (the advanced sections folded) and the watch
+// list's rules block.
 const PAGES = {
-  policy: ['enabled', 'fail_policy'],
-  cache: ['verdict_cache_days', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'],
-  lists: ['auto_watch', 'watch_days'],
-  response: ['block_status', 'block_message'],
-  records: ['record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days'],
-  advanced: ['max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret']
+  settings: [
+    'enabled',
+    'verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles',
+    'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
+    'block_status', 'block_message',
+    'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
+    'fail_policy', 'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret'
+  ],
+  watch: ['auto_watch', 'watch_days']
 } as const
 type Page = keyof typeof PAGES
 
@@ -79,7 +84,8 @@ const LEGAL: Record<string, unknown> = {
   store_text: false, hit_retention_days: 365, other_retention_days: 60,
   stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000, verdict_cache_days: 0,
   input_max_chars: 1000, input_max_chunks: 4, input_max_images: 0,
-  max_inflight_mb: 256, min_chars: 10
+  max_inflight_mb: 256, min_chars: 10,
+  sim_enabled: true, sim_block_threshold: 0.9, sim_review_threshold: 0.6, sim_containment: 0.95, sim_confirmed_threshold: 0.7, sim_min_shingles: 50
 }
 /** Values the rules refuse (a switch offers no such value). */
 const ILLEGAL: Record<string, unknown[]> = {
@@ -101,9 +107,13 @@ const ILLEGAL: Record<string, unknown[]> = {
   input_max_chunks: [0, 33, 1.5],
   input_max_images: [-1, 33, 0.5],
   max_inflight_mb: [15, 4097, 16.5],
-  min_chars: [-1, 1001, 0.5]
+  min_chars: [-1, 1001, 0.5],
+  sim_block_threshold: [-0.1, 1.5],
+  sim_review_threshold: [-0.1, 0.85, 0.9],
+  sim_containment: [1.1],
+  sim_min_shingles: [0, 1001, 1.5]
 }
-const SWITCHES = ['enabled', 'auto_watch', 'record_pass', 'store_text']
+const SWITCHES = ['enabled', 'auto_watch', 'record_pass', 'store_text', 'sim_enabled']
 const ENUMS = ['fail_policy']
 const DURATIONS: string[] = []
 const SECRETS = ['notify_webhook_url', 'notify_webhook_secret']
@@ -125,9 +135,16 @@ function control(w: W, k: string) {
 type Edit = (w: W) => unknown
 const typeIn = (k: string, v: unknown): Edit => (w) => control(w, k).vm.$emit('update:modelValue', v)
 
+/** Opens the folded sections (advanced), so every row is there. */
+async function unfold(w: W) {
+  for (const b of w.findAll('header button[aria-expanded="false"]')) await b.trigger('click')
+  await flushPromises()
+}
+
 async function save(page: Page, ...edits: Edit[]) {
   const w = mount(SettingsTab, { props: { page }, attachTo: document.body }) as W
   await flushPromises()
+  await unfold(w)
   for (const e of edits) {
     await e(w)
     await flushPromises()
@@ -166,7 +183,7 @@ describe('a settings page over settings of every key', () => {
 
   it('removes a number left empty, so its default applies', async () => {
     stored = STORED
-    const { put } = await save('records', typeIn('hit_retention_days', null))
+    const { put } = await save('settings', typeIn('hit_retention_days', null))
     const { hit_retention_days: _, ...rest } = STORED
     expect(put).toEqual(rest)
   })
@@ -198,20 +215,21 @@ describe('the rules', () => {
 describe('the webhook address and secret', () => {
   it.each(SECRETS)('keep %s while its box is left empty, take a new value, and clear it with its button', async (k) => {
     stored = STORED
-    expect((await save('advanced', typeIn(k, 'typed'), typeIn(k, ''))).put).toBeNull()
+    expect((await save('settings', typeIn(k, 'typed'), typeIn(k, ''))).put).toBeNull()
     stored = STORED
     const typed = k === 'notify_webhook_url' ? ' https://hooks.example/x ' : 'new-secret'
-    expect((await save('advanced', typeIn(k, typed))).put).toEqual({ ...STORED, [k]: typed.trim() })
+    expect((await save('settings', typeIn(k, typed))).put).toEqual({ ...STORED, [k]: typed.trim() })
     stored = STORED
-    const { put } = await save('advanced', (w) => row(w, k).find('[data-testid="secret-clear"]').trigger('click'))
+    const { put } = await save('settings', (w) => row(w, k).find('[data-testid="secret-clear"]').trigger('click'))
     const { [k]: _, ...rest } = STORED
     expect(put).toEqual(rest)
   })
 
   it('types the address in a text box and the secret in a password box', async () => {
     stored = STORED
-    const w = mount(SettingsTab, { props: { page: 'advanced' } })
+    const w = mount(SettingsTab, { props: { page: 'settings' } }) as W
     await flushPromises()
+    await unfold(w)
     expect(row(w, 'notify_webhook_url').find('input').attributes('type')).toBe('text')
     expect(row(w, 'notify_webhook_secret').find('input').attributes('type')).toBe('password')
   })
@@ -219,7 +237,7 @@ describe('the webhook address and secret', () => {
   it('asks to re-enter a kept secret the core will not keep', async () => {
     stored = STORED
     corePut.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'x', details: { fields: [{ field: 'values/notify_webhook_secret', code: 'reenter', message: 'x' }] } }))
-    const { w } = await save('advanced', typeIn('error_rate_alert_percent', 50))
+    const { w } = await save('settings', typeIn('error_rate_alert_percent', 50))
     expect(row(w, 'notify_webhook_secret').find('.input-error-text').text()).toBe('settingsTab.reenter')
   })
 })
@@ -241,7 +259,7 @@ describe('a stored setting of another page that refuses the save of this page', 
     corePut.mockRejectedValueOnce(
       new ApiError(400, { code: 'invalid_argument', message: 'invalid argument', details: { fields: [{ field: 'values/block_message', code: 'max', message: 'too long' }] } })
     )
-    const { w } = await save('policy', typeIn('enabled', true))
+    const { w } = await save('watch', typeIn('auto_watch', false))
     expect(toast).toHaveBeenCalledWith('settingsTab.storedInvalid {"keys":"settingsTab.field.block_message.label"}', 'error')
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('invalid argument'), 'error')
     expect(w.findAll('.input-error-text')).toHaveLength(0)
@@ -250,7 +268,7 @@ describe('a stored setting of another page that refuses the save of this page', 
   it('is named as a secret to re-enter, not as a value that breaks the rules', async () => {
     stored = STORED
     corePut.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'x', details: { fields: [{ field: 'values/notify_webhook_secret', code: 'reenter', message: 'x' }] } }))
-    await save('policy', typeIn('enabled', true))
+    await save('watch', typeIn('auto_watch', false))
     expect(toast).toHaveBeenCalledWith('settingsTab.reenterElsewhere {"keys":"settingsTab.field.notify_webhook_secret.label"}', 'error')
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('settingsTab.storedInvalid'), 'error')
   })

@@ -9,10 +9,12 @@ import { acceptsCanvasDrag, leavesInside, readCanvasDrag, startCanvasDrag, type 
 import { COMBINES, hitOutcome, passOutcome, type CanvasAuditor, type Combine, type StageRole } from './flowOps'
 
 // One stage of the flow canvas: its auditors (drag; keyboard ← → moves
-// between stages, Delete / Backspace removes), an "add auditor" picker, the
-// combine mode of parallel auditors, the switch that makes a later stage a
-// fallback stage (补审) and the fixed outcome lines. Stages move only among
-// their own kind: review stages come first, fallback stages after them.
+// between stages, Delete / Backspace removes), an "add auditor" picker and
+// the fixed outcome lines. Since 0.16.0 parallel auditors combine with
+// "any" and there are no fallback stages (补审): a stage of an older version
+// that still has another combine mode or is a fallback stage shows it, marked
+// as old, only to change it back (the save refuses it). Stages move only
+// among their own kind: review stages come first, fallback stages after them.
 const props = defineProps<{
   stage: Stage
   index: number
@@ -44,6 +46,8 @@ const firstOfKind = computed(() => props.index === (isFallback.value ? props.rev
 const lastOfKind = computed(() => props.index === (isFallback.value ? props.count : props.reviewCount) - 1)
 const hit = computed(() => hitOutcome(props.index, props.reviewCount))
 const multi = computed(() => props.stage.auditors.length > 1)
+/** all / at_least, retired in 0.16.0: shown to be set back to any. */
+const legacyCombine = computed(() => !!props.stage.combine && props.stage.combine !== 'any')
 const combineOptions = computed(() => enumOptions('flows.combineOpt', COMBINES))
 const nameOf = (id: number) => props.byId.get(id)?.name ?? t('flows.auditorN', { id })
 
@@ -105,9 +109,10 @@ function setN(v: unknown) {
         <SButton size="xs" variant="ghost" tone="danger" @click="emit('remove-stage')">{{ t('flows.removeStage') }}</SButton>
       </span>
     </header>
-    <!-- the first stage is always a review stage -->
-    <div v-if="index > 0 && (!disabled || isFallback)" class="mod-stage-fallback" :title="t('flows.fallbackSwitchHint')">
+    <!-- fallback stages are retired (0.16.0): an old one can only be turned into a review stage -->
+    <div v-if="isFallback" class="mod-stage-fallback" :title="t('flows.fallbackSwitchHint')">
       <SSwitch :model-value="isFallback" size="sm" :disabled="disabled" :label="t('flows.fallbackSwitch')" @update:model-value="emit('fallback', $event)" />
+      <SBadge tone="warning" size="xs">{{ t('flows.legacyBadge') }}</SBadge>
     </div>
 
     <ul class="mod-lib-list">
@@ -137,7 +142,7 @@ function setN(v: unknown) {
 
     <AuditorPicker v-if="!disabled && addable.length" :auditors="addable" :placeholder="t('flows.addParallel')" @pick="emit('add', $event)" />
 
-    <div v-if="multi" class="mod-stage-combine">
+    <div v-if="legacyCombine" class="mod-stage-combine">
       <span class="mod-sub">{{ t('flows.combine') }}</span>
       <SSelect
         :model-value="stage.combine || 'any'"
@@ -151,7 +156,9 @@ function setN(v: unknown) {
         N =
         <SInput :model-value="stage.n ?? 1" type="number" :min="1" :max="stage.auditors.length" size="sm" :disabled="disabled" aria-label="N" @update:model-value="setN" />
       </label>
+      <SBadge tone="warning" size="xs">{{ t('flows.legacyBadge') }}</SBadge>
     </div>
+    <p v-else-if="multi" class="mod-sub">{{ t('flows.anyNote') }}</p>
 
     <p class="mod-sub">{{ t('flows.errorNote') }}</p>
     <div v-if="isFallback" class="mod-stage-out">

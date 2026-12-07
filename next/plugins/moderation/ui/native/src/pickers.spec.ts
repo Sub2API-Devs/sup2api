@@ -5,7 +5,7 @@ import { ApiError, type PluginHost } from '@sub2api/host'
 import { mountPinned } from '@sub2api/ui/testing'
 import { SAlert, SDropdown, SField, SFormModal, SSegmented } from '@sub2api/ui'
 import BindingEditModal from './BindingEditModal.vue'
-import BindingsTab from './BindingsTab.vue'
+import SchemeTable from './SchemeTable.vue'
 import SettingsTab from './SettingsTab.vue'
 import UserStateSection from './UserStateSection.vue'
 import WatchEditModal from './WatchEditModal.vue'
@@ -282,7 +282,7 @@ describe('the bindings tab', () => {
       { kind: 'group', group_id: 2, account_id: 0, flow_id: 0 }
     ]
     coreGet.mockImplementation(async (path) => (path === '/lookup/accounts' ? { items: [{ id: 12, name: 'claude-main' }], more: false } : { items: [] }))
-    const w = mount(BindingsTab, { attachTo: document.body })
+    const w = mount(SchemeTable, { attachTo: document.body })
     await flushPromises()
     expect(coreGet.mock.calls.filter(([path]) => path === '/lookup/accounts')).toEqual([['/lookup/accounts', { ids: '12,16' }]])
     // An account the lookup does not know keeps its id.
@@ -292,7 +292,7 @@ describe('the bindings tab', () => {
 
   it('previews the binding of the picked group and account', async () => {
     bindings = [{ kind: 'group_account', group_id: 2, account_id: 12, flow_id: 0 }]
-    const w = mount(BindingsTab, { attachTo: document.body })
+    const w = mount(SchemeTable, { attachTo: document.body })
     await flushPromises()
     const [group, account] = w.findAllComponents(EntityPicker)
     expect([group.props('kind'), account.props('kind')]).toEqual(['group', 'account'])
@@ -309,7 +309,7 @@ describe('the bindings tab', () => {
 
   it('previews the default group too: what a group without a binding of its own goes by', async () => {
     bindings = [{ kind: 'group_account', group_id: 2, account_id: 12, flow_id: 0 }]
-    const w = mount(BindingsTab, { attachTo: document.body })
+    const w = mount(SchemeTable, { attachTo: document.body })
     await flushPromises()
     const [group, account] = w.findAllComponents(EntityPicker)
     expect(group.props('extra')).toEqual([{ id: 0, name: 'flows.defaultGroup' }])
@@ -393,7 +393,7 @@ describe('the user state', () => {
 describe('the save of a settings page', () => {
   it('stores the settings brought to the current keys: retired keys folded and gone, unknown keys dropped', async () => {
     stored = { mode: 'observe', cache_ttl_seconds: 0, ban_window_hours: 2, error_retention_days: 40, allowlist_user_ids: ['8'], analysis_channel_id: 5 }
-    const w = mount(SettingsTab, { props: { page: 'policy' } })
+    const w = mount(SettingsTab, { props: { page: 'settings' } })
     await flushPromises()
     await w.find('form').trigger('submit')
     await flushPromises()
@@ -401,7 +401,7 @@ describe('the save of a settings page', () => {
     expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', enabled: true, verdict_cache_days: 0, other_retention_days: 40 })
   })
 
-  it.each(['policy', 'cache', 'advanced'] as const)('drops the stored 0.1 API key on a save of the %s page', async (page) => {
+  it.each(['settings', 'watch'] as const)('drops the stored 0.1 API key on a save of the %s page', async (page) => {
     stored = { mode: 'observe', api_key: '******' }
     const w = mount(SettingsTab, { props: { page } })
     await flushPromises()

@@ -20,33 +20,17 @@ export const NAV_GROUPS = [
   {
     key: 'policy',
     items: [
-      { key: 'flows', icon: 'node', access: 'read' },
-      { key: 'bindings', icon: 'link', access: 'read' },
-      { key: 'policy', icon: 'shield', access: 'settings' },
-      { key: 'cache', icon: 'clock', access: 'settings' }
+      { key: 'schemes', icon: 'node', access: 'read' },
+      { key: 'auditors', icon: 'filter', access: 'read' }
     ]
   },
   {
     key: 'users',
-    items: [
-      { key: 'watch', icon: 'eye', access: 'read' },
-      { key: 'lists', icon: 'user', access: 'settings' }
-    ]
-  },
-  {
-    key: 'resources',
-    items: [
-      { key: 'auditors', icon: 'filter', access: 'read' },
-      { key: 'channels', icon: 'globe', access: 'read' }
-    ]
+    items: [{ key: 'watch', icon: 'eye', access: 'read' }]
   },
   {
     key: 'system',
-    items: [
-      { key: 'response', icon: 'warning', access: 'settings' },
-      { key: 'records', icon: 'ledger', access: 'settings' },
-      { key: 'advanced', icon: 'settings', access: 'settings' }
-    ]
+    items: [{ key: 'settings', icon: 'settings', access: 'settings' }]
   }
 ] as const satisfies ReadonlyArray<{ key: string; items: ReadonlyArray<{ key: string; icon: string; access: Access }> }>
 
@@ -62,11 +46,26 @@ interface NavItem {
 const GROUPS: ReadonlyArray<{ key: NavGroupKey; items: readonly NavItem[] }> = NAV_GROUPS
 const ITEMS = GROUPS.flatMap((g) => g.items)
 
-/** The settings pages: each shows the sections of settingsForm.ts SECTIONS whose page is its key. */
+/** The settings page (access "settings"): the sections of settingsForm.ts SECTIONS whose page is its key. */
 export const isSettingsPage = (key: SectionKey) => ITEMS.find((i) => i.key === key)?.access === 'settings'
 
-/** Old links: ?tab=settings opened the one settings tab. */
-const RENAMED: Record<string, SectionKey> = { settings: 'policy' }
+/**
+ * Old section keys (before 0.16.0 the page had 16 sections) and the page
+ * that took each over, so old links and bookmarks still land.
+ */
+export const RENAMED: Readonly<Record<string, SectionKey>> = {
+  flows: 'schemes',
+  bindings: 'schemes',
+  policy: 'schemes',
+  channels: 'auditors',
+  jev: 'auditors',
+  cache: 'settings',
+  response: 'settings',
+  records: 'settings',
+  advanced: 'settings',
+  lists: 'watch',
+  blocks: 'watch'
+}
 
 /** The section a ?tab= value names among the visible ones, else the first visible one. */
 export function sectionOf(asked: unknown, visible: readonly SectionKey[]): SectionKey {
@@ -83,7 +82,7 @@ export function visibleGroups(may: (a: Access) => boolean) {
  * The section shown and the way to change it, on the page that is open now.
  * ?tab= names it (a ?record= link without one opens the records); the page
  * writes the section it resolved back into ?tab= (a replace), so the
- * console's sidebar lights the same item, an old ?tab=settings link turns
+ * console's sidebar lights the same item, an old ?tab= link (RENAMED) turns
  * into the page it opens, and closing a linked record keeps the records.
  * Changing the section adds a history entry (like a click in the sidebar);
  * it drops ?record= and ?user= (their drawers belong to the section left).

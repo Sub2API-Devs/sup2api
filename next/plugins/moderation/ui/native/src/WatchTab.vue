@@ -22,6 +22,7 @@ import {
   type SelectOption,
   type TableColumn
 } from '@sub2api/ui'
+import SettingsTab from './SettingsTab.vue'
 import WatchDetail from './WatchDetail.vue'
 import WatchEditModal from './WatchEditModal.vue'
 import WatchActionDialog from './WatchActionDialog.vue'
@@ -47,7 +48,10 @@ import type { WatchAction } from './watchLevels'
 // "more filters" (applied ones are chips under the bar). Each table cell
 // keeps to one line; edit and removal are row actions, the removal
 // confirmed in a dialog. Since 0.16.0 the watch list only records: no
-// levels, no locked entries.
+// levels, no locked entries. Its two rules (auto_watch, watch_days, the
+// former list rules page) are a settings block above the list for those who
+// may edit the settings (`rules`).
+defineProps<{ rules?: boolean }>()
 const emit = defineEmits<{ (e: 'show-user', userId: number): void }>()
 const host = useModHost()
 const t = host.t
@@ -75,7 +79,14 @@ function reset() {
   Object.assign(filter, emptyFilter())
   search()
 }
-defineExpose({ reload: list.reload })
+/** The rules block (a settings page): its unsaved edits ask before leaving (ModerationDashboard). */
+const rulesRef = ref<{ reload(): unknown; dirty: boolean } | null>(null)
+defineExpose({
+  reload: () => Promise.all([list.reload(), rulesRef.value?.reload()]),
+  get dirty() {
+    return !!rulesRef.value?.dirty
+  }
+})
 
 /** A select without a label: its first option reads "<name>: all". */
 const anyOf = (name: string, options: SelectOption[]) => [{ value: '', label: t('events.anyOf', { name }) }, ...options]
@@ -182,6 +193,7 @@ const showUser = (id: number) => emit('show-user', id)
 <template>
   <div>
     <SHint class="mod-hint">{{ t('watch.hint') }}</SHint>
+    <SettingsTab v-if="rules" ref="rulesRef" page="watch" class="mod-section" />
 
     <form @submit.prevent="search">
       <SFilterBar :aria-label="t('filter')" :active-count="activeCount" :advanced-count="chips.length" :dirty="dirty" :on-reset="reset" @done="search">
