@@ -6,7 +6,6 @@ import { mountPinned } from '@sub2api/ui/testing'
 import { SAlert, SDropdown, SField, SFormModal, SSegmented } from '@sub2api/ui'
 import BindingEditModal from './BindingEditModal.vue'
 import BindingsTab from './BindingsTab.vue'
-import BlocksTab from './BlocksTab.vue'
 import SettingsTab from './SettingsTab.vue'
 import UserStateSection from './UserStateSection.vue'
 import WatchEditModal from './WatchEditModal.vue'
@@ -74,78 +73,8 @@ const click = async (w: ReturnType<typeof mount>, text: string) => {
   return w
 }
 
-// A ban reason keeps to one line in the table; it opens its row, which shows all of it.
-describe('the block list', () => {
-  it('opens the whole reason under its row', async () => {
-    const reason = `${'很长的封禁原因'.repeat(30)}\n第二行`
-    pluginGet.mockImplementation(async (path) => (path === '/blocks' ? [{ user_id: 7, reason, source: 'manual', created_at: '2026-11-12T00:00:00Z', expires_at: null }] : []))
-    const w = mountPinned(BlocksTab, {}, { compact: false })
-    await flushPromises()
-    const toggle = w.find('button.mod-reason-toggle')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(w.find('.mod-body-text').exists()).toBe(false)
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    expect(w.find('.mod-body-text').element.textContent).toBe(reason)
-    await toggle.trigger('click')
-    expect(w.find('.mod-body-text').exists()).toBe(false)
-  })
-})
-
-describe('the block form', () => {
-  async function opened() {
-    const w = mount(BlocksTab, { attachTo: document.body })
-    await flushPromises()
-    await click(w, 'blocks.manual')
-    const picker = w.findComponent(EntityPicker)
-    const submit = async () => {
-      w.findComponent(SFormModal).vm.$emit('submit')
-      await flushPromises()
-    }
-    return { w, picker, submit }
-  }
-
-  it('bans the picked user by its id as a number', async () => {
-    const { picker, submit } = await opened()
-    expect([picker.props('kind'), picker.props('id')]).toEqual(['user', ''])
-    picker.vm.$emit('update:id', '7')
-    await submit()
-    expect(post).toHaveBeenCalledWith('/blocks', { user_id: 7, duration_hours: 24 })
-  })
-
-  it('sends nothing without a user, or for an id that is none as it stands', async () => {
-    const { w, picker, submit } = await opened()
-    for (const id of ['', '0', '007', '9007199254740993']) {
-      picker.vm.$emit('update:id', id)
-      await submit()
-      expect(fieldError(w, 'blocks.col.user')).toBe('blocks.invalidUser')
-    }
-    expect(post).not.toHaveBeenCalled()
-  })
-
-  it("shows the backend's refusal of a user at the user", async () => {
-    post.mockRejectedValue(new ApiError(400, { code: 'invalid_argument', message: 'invalid', details: { fields: [{ field: 'user_id', code: 'staff', message: 'a moderator' }] } }))
-    const { w, picker, submit } = await opened()
-    picker.vm.$emit('update:id', '1')
-    await submit()
-    expect(fieldError(w, 'blocks.col.user')).toBe('a moderator')
-    expect(w.findComponent(SFormModal).props('open')).toBe(true)
-  })
-
-  it('opens empty again after a ban', async () => {
-    const { w, picker, submit } = await opened()
-    picker.vm.$emit('update:id', '7')
-    await submit()
-    expect(w.findComponent(SFormModal).props('open')).toBe(false)
-    await click(w, 'blocks.manual')
-    expect(w.findComponent(EntityPicker).props('id')).toBe('')
-    await submit()
-    expect(post).toHaveBeenCalledTimes(1)
-  })
-})
-
 describe('WatchEditModal', () => {
-  const entry = { user_id: 7, level: 'observe', expires_at: null, note: '' } as unknown as Watch
+  const entry = { user_id: 7, expires_at: null, note: '' } as unknown as Watch
   async function opened(of: Watch | null = null) {
     const w = mount(WatchEditModal, { attachTo: document.body, props: { open: false, entry: of } })
     await w.setProps({ open: true })
@@ -159,7 +88,7 @@ describe('WatchEditModal', () => {
     expect([picker.props('kind'), picker.props('id')]).toEqual(['user', ''])
     picker.vm.$emit('update:id', '4')
     await click(w, 'save')
-    expect(post).toHaveBeenCalledWith('/watchlist', { user_id: 4, level: 'observe' })
+    expect(post).toHaveBeenCalledWith('/watchlist', { user_id: 4 })
     expect(w.emitted('saved')).toHaveLength(1)
   })
 
@@ -452,41 +381,24 @@ describe('fetchAccountNames', () => {
   })
 })
 
-describe('the user lists', () => {
-  const lockMenu = async (state: Record<string, unknown>) => {
-    const w = mount(UserStateSection, { props: { userId: 9, state: { watch: null, allowlisted: false, blocklisted: false, staff: false, blocked: false, blocked_until: null, ...state } } })
+describe('the user state', () => {
+  it('offers the watch list actions only: no lock lists since 0.16.0', async () => {
+    const w = mount(UserStateSection, { props: { userId: 9, state: { watch: null, staff: false } } })
     await flushPromises()
-    return { w, menu: w.findComponent(SDropdown) }
-  }
-
-  it('lock a user in the user drawer with the lock route, not the settings', async () => {
-    const { w, menu } = await lockMenu({ allowlisted: true })
-    expect(menu.props('actions').map((a: { key: string }) => a.key)).toEqual(['blocklist', 'unlock'])
-    menu.vm.$emit('select', 'blocklist')
-    await flushPromises()
-    expect(put).toHaveBeenCalledWith('/watchlist/9/lock', { list: 'blocklist' })
-    expect(corePut).not.toHaveBeenCalled()
-    expect(w.emitted('lists-changed')).toHaveLength(1)
-  })
-
-  it('unlock a user with DELETE on the lock route', async () => {
-    const { w, menu } = await lockMenu({ blocklisted: true })
-    menu.vm.$emit('select', 'unlock')
-    await flushPromises()
-    expect(del).toHaveBeenCalledWith('/watchlist/9/lock')
-    expect(w.emitted('lists-changed')).toHaveLength(1)
+    expect(w.findComponent(SDropdown).exists()).toBe(false)
+    expect(w.text()).toContain('watchActions.add.observe')
   })
 })
 
 describe('the save of a settings page', () => {
   it('stores the settings brought to the current keys: retired keys folded and gone, unknown keys dropped', async () => {
-    stored = { mode: 'observe', cache_ttl_seconds: 0, ban_window_hours: 2, allowlist_user_ids: ['8'], analysis_channel_id: 5 }
+    stored = { mode: 'observe', cache_ttl_seconds: 0, ban_window_hours: 2, error_retention_days: 40, allowlist_user_ids: ['8'], analysis_channel_id: 5 }
     const w = mount(SettingsTab, { props: { page: 'policy' } })
     await flushPromises()
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(corePut).toHaveBeenCalledTimes(1)
-    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', verdict_cache_days: 0, ban_window_seconds: 7200 })
+    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', enabled: true, verdict_cache_days: 0, other_retention_days: 40 })
   })
 
   it.each(['policy', 'cache', 'advanced'] as const)('drops the stored 0.1 API key on a save of the %s page', async (page) => {
@@ -495,6 +407,6 @@ describe('the save of a settings page', () => {
     await flushPromises()
     await w.find('form').trigger('submit')
     await flushPromises()
-    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe' })
+    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', enabled: true })
   })
 })

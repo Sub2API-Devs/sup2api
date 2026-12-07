@@ -43,7 +43,6 @@ import type { JevQuestions } from './types'
 // The stored values are brought to the current keys (settingsForm.ts
 // currentSettings): retired keys are shown folded into their new keys and
 // any save drops the keys the plugin no longer accepts and the 0.1 API key.
-// The user lists are the locked entries of the watch list (userLock.ts).
 // Under the cache days, moderation:manage users can empty the verdict cache
 // of every node (VerdictCacheRow).
 //

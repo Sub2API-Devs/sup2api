@@ -81,7 +81,7 @@ export default {
     listSep: '、',
     clauseSep: '；',
     ms: '{n} 毫秒',
-    mode: { off: '审核关闭', observe: '默认后台审核', enforce: '默认先审' },
+    mode: { off: '审核关闭', on: '审核开启', observe: '默认后台审核', enforce: '默认先审' },
     nav: {
       items: {
         overview: '概览', events: '审核记录', test: '在线测试',
@@ -356,7 +356,6 @@ export default {
       hint: '观察级：请求照常放行，后台审核并计违规次数。拦截级：请求先审核，命中就拒绝。首次出现可疑记录的用户会自动以默认级别加入（可在设置中关闭）。“只后台审核”名单里的用户只在放行后审核，名单级别不会让他们被拦截；“总是先审”名单里的用户总是先审。这两个名单的用户是锁定条目：级别固定、不会到期，在行操作“更多”或用户详情里锁定、解锁。管理员不会加入名单。',
       add: '加入名单',
       editTitle: '编辑用户 #{id}',
-      levelHint: '拦截级的用户每个请求都先审核，命中即拒绝。',
       empty: '观察名单为空',
       loadFailed: '加载观察名单失败',
       refreshFailed: '刷新失败，显示的是上次加载的内容：{error}',
@@ -375,7 +374,6 @@ export default {
       allRecords: '在审核记录中查看全部',
       col: {
         user: '用户',
-        level: '级别',
         violations: '违规次数',
         hits: '命中次数',
         lastHit: '最近命中',
@@ -385,25 +383,7 @@ export default {
       },
     },
     blocks: {
-      hint: '被封禁的用户所有网关请求都会被拒绝（403 moderation_user_blocked）。自动封禁按窗口内的可疑请求数计算（不含误报），阈值在设置中配置。',
-      empty: '当前没有被封禁的用户',
-      loadFailed: '加载封禁列表失败',
-      forever: '永久',
-      unblock: '解封',
-      unblockConfirm: '确定解封用户 #{id} 吗？解封后违规次数从现在重新计算。',
-      unblocked: '已解封用户 #{id}',
-      manual: '手动封禁',
-      reason: '原因',
-      reasonPlaceholder: '可选',
-      reasonShow: '展开完整原因',
-      reasonHide: '收起原因',
-      duration: '时长（小时）',
-      durationHint: '0 表示永久，直到手动解封',
-      submit: '封禁',
-      created: '已封禁用户 #{id}',
       invalidUser: '请选择用户',
-      invalidDuration: '时长必须是不小于 0 的整数',
-      col: { user: '用户', reason: '原因', violations: '违规次数', source: '来源', created: '封禁时间', expires: '到期时间' }
     },
     bindings: {
       hint: '流程可以绑定到分组（该分组的全部账号）、分组下的某个账号、或某个账号（不论分组）。请求发往某个账号时，按“分组 + 账号 → 账号 → 分组 → 默认分组”的顺序取第一条绑定；绑定到“不审核”即免审。绑定的流程停用或未发布时，这条绑定不生效，继续按更宽的绑定审核。只有分组绑定时，审核仍在调度前进行，与以前相同；有账号绑定时，在选定账号后、发往该账号前审核，换账号重试时会按新账号再判断一次，同一流程不重复审核。',
@@ -483,7 +463,6 @@ export default {
       models: '模型',
       modelsHint: '按客户端模型匹配，支持 * 和 ? 通配。',
       sampleRate: '抽样比例（%）',
-      sampleRateHint: '只影响后台审核；先审后发的请求总是全部审核。',
       totalTimeout: '总超时（毫秒）',
       combine: '组合方式',
       versions: '版本',
@@ -673,17 +652,6 @@ export default {
       pubFallback: '命中 → 最终命中（前置：拒绝） · 通过或失败 → 下一个补审级，都没有命中则放行',
       pubNote: '各节点几秒内生效；可从版本历史回滚。',
       simRefused: '会被拒绝',
-      simUserState: '用户状态',
-      simUser: {
-        none: '未标记（按默认级别）',
-        observe: '观察级',
-        enforce: '拦截级',
-      },
-      simUserHint: {
-        none: '按设置里的默认级别运行：默认观察时后台审核，默认拦截时先审后发',
-        observe: '按后台审核运行，不影响请求',
-        enforce: '按先审后发运行，命中就拒绝',
-      },
     },
     auditors: {
       hint: '审核器 = 一个渠道 + 判定参数。OpenAI 按类别分数比阈值；Jev 按题集逐题打分；大模型判定沿用 0.1 的 submit_verdict 审核；LLM 题表让大模型对每道题回答是或否。两种大模型审核器会把请求里的图片一起发给模型，关闭“模型支持图片”后只审文本。',
@@ -875,34 +843,24 @@ export default {
     userState: {
       title: '用户状态',
       staff: '管理员',
-      banned: '已封禁',
-      bannedUntil: '封禁至 {time}',
-      watching: '观察名单：{level}',
+      watching: '在观察名单中',
       until: '到期 {time}',
       violations: '违规 {n} 次',
       notWatched: '不在观察名单上',
     },
     watchActions: {
       add: {
-        observe: '加入观察',
-        enforce: '加入拦截',
+        observe: '加入观察名单',
       },
       title: {
-        add: '把用户 #{id} 加入观察名单（{level}）',
-        observe: '把用户 #{id} 改为观察级',
-        enforce: '把用户 #{id} 改为拦截级',
+        add: '把用户 #{id} 加入观察名单',
         release: '把用户 #{id} 移出观察名单'
       },
       desc: {
-        observe: '观察级：请求照常放行，在后台审核并记录命中。',
-        enforce: '拦截级：请求先审后发，命中即拒绝。',
+        observe: '观察名单只用于记录和查看，不改变请求的审核方式。',
         release: '移出后不再按名单处理，名单历史会保留。'
       },
       confirm: '确认',
-      set: {
-        observe: '改为观察',
-        enforce: '改为拦截',
-      },
     },
     watchEdit: {
       expiresAt: '到期时间',
@@ -937,13 +895,9 @@ export default {
       },
       category: '最高类别',
       newOnly: '只看有新记录的',
-      locked: '锁定',
-      lockedOpt: { true: '只看锁定条目', false: '只看未锁定条目' },
       counts: {
         watching: '观察中 {n}',
         withNew: '有新记录 {n}',
-        blocking: '拦截中 {n}',
-        locked: '锁定 {n}',
       },
       newHits: '新记录 {n}',
       noFlow: '未绑定流程',
@@ -984,20 +938,18 @@ export default {
       audited: '今日审核',
       suspicious: '今日可疑',
       watching: '观察中',
-      blocking: '拦截级',
       blocked: '今日拦截',
       auditedSub: '进入流程的请求',
       suspiciousSub: '命中或被拦截',
       replayedSub: '其中缓存重放 {n}',
       withNewSub: '{n} 人有新记录',
-      blockingSub: '请求先审后发',
       blockedSub: '被拒绝的请求',
     },
     statusLine: {
       off: '未启用',
       running: '运行中',
       stopped: '已停止',
-      levelHint: { off: '审核已关闭', observe: '没有名单条目的用户：请求直接放行，后台审核', enforce: '没有名单条目的用户：先审后发，命中即拒绝' },
+      levelHint: { off: '审核已关闭', on: '每条审核方案（绑定）各自决定前置拦截或后置观察', observe: '没有名单条目的用户：请求直接放行，后台审核', enforce: '没有名单条目的用户：先审后发，命中即拒绝' },
       label: { state: '审核', flows: '流程', groups: '分组', channels: '渠道' },
       flows: '{n} 启用',
       flowsOff: '{n} 停用',
@@ -1080,19 +1032,6 @@ export default {
       },
       dropped: '丢弃 {n}',
     },
-    import: {
-      button: '导入配置',
-      title: '导入审核配置',
-      hint: '粘贴 new-api 导出的审核配置 JSON（channels、auditors、jev_default_set），先预览再导入。导入的渠道默认停用，填好密钥后再启用。',
-      data: '配置 JSON',
-      invalidJson: '不是合法的 JSON',
-      preview: '预览',
-      previewText: '将导入 {channels} 个渠道（其中 {keys} 个带密钥）和 {auditors} 个审核器。',
-      nothing: '没有可导入的渠道或审核器',
-      jevNote: '其中的 Jev 默认题集不会随导入保存，需要时请在设置页保存。',
-      confirm: '导入',
-      done: '已导入 {channels} 个渠道和 {auditors} 个审核器'
-    },
     replay: {
       badge: '重放',
       badgeHint: '缓存重放：沿用之前相同内容的审核结果，没有调用审核渠道，不计为新的违规',
@@ -1104,24 +1043,6 @@ export default {
       noSource: '缓存重放：沿用之前相同内容的审核结果，本次没有调用审核渠道。重放不计为新的违规。',
       showSource: '查看这个请求的审核记录',
       count: '重放 {n}'
-    },
-    lists: {
-      name: { allowlist: '只后台审核', blocklist: '总是先审' },
-      hint: { allowlist: '只后审，永不拦截', blocklist: '总是先审' }
-    },
-    lock: {
-      menu: '锁定',
-      action: { blocklist: '锁定为总是先审', allowlist: '锁定为只后台审核', unlock: '解锁' },
-      confirm: {
-        blocklist: '用户 #{id} 的每个请求都先审后发，命中即拒绝（这不是封禁）。名单条目锁定为拦截级，不会到期，也不会被规则调整。',
-        allowlist: '用户 #{id} 只在请求放行后审核：从不拦截、不会被封禁。名单条目锁定为观察级，不会到期，也不会被规则调整。',
-        unlock: '用户 #{id} 移出“{list}”名单，锁定条目从观察名单中移除。'
-      },
-      save: '保存',
-      locked: '已锁定用户 #{id}',
-      unlocked: '已解锁用户 #{id}',
-      fixed: '锁定：级别由名单决定、不会到期，解锁后才能修改或移出',
-      refused: '该用户在名单里或条目已锁定，请先解锁'
     },
     settingsTab: {
       section: {
@@ -1137,7 +1058,7 @@ export default {
         alerts: { title: '告警与通知' },
       },
       field: {
-        mode: { label: '审核开关与默认处理', help: '没有名单条目的用户按这里处理。决定顺序：锁定为“总是先审”的用户 → 锁定为“只后台审核”的用户 → 观察名单级别 → 这里的默认处理。' },
+        enabled: { label: '审核总开关', help: '关闭后所有审核方案都不生效。每条审核方案（流程绑定）各自选择前置拦截或后置观察。' },
         fail_policy: { label: '审核失败时', help: '覆盖审核器出错、总超时和繁忙（处理中的请求超限）。后台审核总是放行。' },
         verdict_cache_days: { label: '判定缓存天数', help: '同一流程下已经审过的内容，结论保留这么多天：放行的不再送审，命中的直接按原结论处理（先审的请求被拒绝），不再调用审核渠道。0 = 关闭判定缓存。', details: '出错的运行、整级被跳过的放行、URL 图片不缓存。修改流程的级、审核器、题集、阈值或渠道模型后，该流程的缓存自动失效。缓存命中的重放照常写记录，但不算新的违规。' },
         hit_replay: { label: '缓存命中的重放', help: '请求里仍含有已命中的内容（例如对话历史）时：推荐只把那部分按原结论处理，其余新内容在后台照常送审；旧行为是整个请求直接按命中处理，新内容不再送审。先审的请求两种方式都会被拒绝，推荐方式的提示会请用户清理上下文。' },
@@ -1164,9 +1085,7 @@ export default {
         record_pass_input_message: { label: '通过的记录也保存原始消息', help: '保存原文开着时，通过和被推翻的记录也保存判定那一块的原始消息（含图片），便于事后复核；关闭后只有命中过的记录保存。出错的记录不保存原始消息。' },
         error_text_max_chars: { label: '出错记录保存字数', help: '出错记录（渠道故障等）只保存被审核文本的开头这么多字；0 表示不保存。' },
         hit_retention_days: { label: '命中保留' },
-        overturned_retention_days: { label: '被推翻保留' },
-        error_retention_days: { label: '出错保留' },
-        pass_retention_days: { label: '通过保留' },
+        other_retention_days: { label: '被推翻和出错保留' },
         stats_retention_days: { label: '统计保留天数', help: '每日清理时删除超过该天数的小时统计、用户每日计数和审核费用。' },
         max_concurrency: { label: '最大并发', help: '后台审核在每个节点同时进行的调用数，也是后台工作协程数。先审另有 max(64, 4×此值) 个名额，不受此值限制。' },
         queue_size: { label: '队列长度', help: '每个节点等待后台审核的请求数上限。', details: '队列满了之后新请求不再审核，并计入丢弃数。' },
@@ -1247,7 +1166,7 @@ export default {
     listSep: ', ',
     clauseSep: '; ',
     ms: '{n} ms',
-    mode: { off: 'Moderation off', observe: 'Background by default', enforce: 'Check first by default' },
+    mode: { off: 'Moderation off', on: 'Moderation on', observe: 'Background by default', enforce: 'Check first by default' },
     nav: {
       items: {
         overview: 'Overview', events: 'Records', test: 'Playground',
@@ -1511,7 +1430,6 @@ export default {
       hint: 'Observe: requests pass and are moderated in the background, violations are counted. Enforce: requests are moderated first and refused on a hit. Users with a first suspicious record join at the default level (configurable). Users on the background-only list are only moderated after their requests, whatever their level; users on the always-check-first list are always moderated first. Users on these two lists are locked entries: their level is fixed and they do not expire; lock or unlock them under “more” or in the user detail. Staff never join the list.',
       add: 'Add user',
       editTitle: 'Edit user #{id}',
-      levelHint: 'Every request of an enforce-level user is moderated first and refused on a hit.',
       empty: 'The watch list is empty',
       loadFailed: 'Failed to load the watch list',
       refreshFailed: 'Refresh failed; showing the last loaded data: {error}',
@@ -1528,28 +1446,10 @@ export default {
       suspicious: 'Suspicious records',
       noSuspicious: 'No suspicious records',
       allRecords: 'All in Records',
-      col: { user: 'User', level: 'Level', violations: 'Violations', hits: 'Hits', lastHit: 'Last hit', expires: 'Expires', source: 'Source', note: 'Note' },
+      col: { user: 'User', violations: 'Violations', hits: 'Hits', lastHit: 'Last hit', expires: 'Expires', source: 'Source', note: 'Note' },
     },
     blocks: {
-      hint: 'Every gateway request of a banned user is refused (403 moderation_user_blocked). Automatic bans count the suspicious requests in the window (false positives excluded); the threshold is a setting.',
-      empty: 'No banned users',
-      loadFailed: 'Failed to load the bans',
-      forever: 'Permanent',
-      unblock: 'Unban',
-      unblockConfirm: 'Unban user #{id}? Violations are counted from now on.',
-      unblocked: 'User #{id} unbanned',
-      manual: 'Ban a user',
-      reason: 'Reason',
-      reasonPlaceholder: 'Optional',
-      reasonShow: 'Show the full reason',
-      reasonHide: 'Hide the reason',
-      duration: 'Duration (hours)',
-      durationHint: '0 = until unbanned',
-      submit: 'Ban',
-      created: 'User #{id} banned',
       invalidUser: 'Pick a user',
-      invalidDuration: 'The duration must be a non-negative integer',
-      col: { user: 'User', reason: 'Reason', violations: 'Violations', source: 'Source', created: 'Banned at', expires: 'Expires' }
     },
     bindings: {
       hint: 'A flow can be bound to a group (every account of it), to an account within a group, or to an account in any group. A request sent to an account goes by the first binding in the order group + account, account, group, default group; a binding to "Not moderated" exempts it. A binding whose flow is disabled or unpublished does not apply: the next wider binding decides. With group bindings only, requests are moderated before scheduling as before; with account bindings they are moderated once the account is chosen and before it gets the request, again when a retry moves to another account, never twice by the same flow.',
@@ -1629,7 +1529,6 @@ export default {
       models: 'Model patterns',
       modelsHint: 'Client model, * and ? wildcards.',
       sampleRate: 'Sample rate (%)',
-      sampleRateHint: 'Background moderation only; requests moderated before the upstream call are always moderated.',
       totalTimeout: 'Total timeout (ms)',
       combine: 'Combine',
       versions: 'Versions',
@@ -1819,17 +1718,6 @@ export default {
       pubFallback: 'Hit → final hit (pre: refused) · Pass or failure → next fallback stage; no hit in any allows',
       pubNote: 'Effective on every node within seconds; roll back from the version history.',
       simRefused: 'Would be refused',
-      simUserState: 'User state',
-      simUser: {
-        none: 'Not watched (default level)',
-        observe: 'Observe',
-        enforce: 'Enforce',
-      },
-      simUserHint: {
-        none: 'Runs at the default level of the settings: in the background when it is observe, before the request when it is enforce',
-        observe: 'Runs as background moderation; the request is not affected',
-        enforce: 'Runs before the upstream call; a hit is refused',
-      },
     },
     auditors: {
       hint: 'An auditor is a channel plus judging parameters: OpenAI compares category scores with thresholds, Jev scores one question per row, LLM verdict is the 0.1 submit_verdict review, LLM questions has the model answer every question of a table yes or no. Both LLM auditors send the request\'s images to the model unless "Model supports images" is off (then text only).',
@@ -2021,9 +1909,7 @@ export default {
     userState: {
       title: 'User state',
       staff: 'Staff',
-      banned: 'Banned',
-      bannedUntil: 'Banned until {time}',
-      watching: 'Watch list: {level}',
+      watching: 'On the watch list',
       until: 'Until {time}',
       violations: '{n} violations',
       notWatched: 'Not on the watch list',
@@ -2031,24 +1917,16 @@ export default {
     watchActions: {
       add: {
         observe: 'Observe',
-        enforce: 'Enforce',
       },
       title: {
-        add: 'Add user #{id} to the watch list ({level})',
-        observe: 'Set user #{id} to observe',
-        enforce: 'Set user #{id} to enforce',
+        add: 'Add user #{id} to the watch list',
         release: 'Remove user #{id} from the watch list'
       },
       desc: {
-        observe: 'Observe: requests go through and are moderated in the background; hits are recorded.',
-        enforce: 'Enforce: requests are moderated before they are sent; a hit is refused.',
+        observe: 'The watch list only records the user; how requests are moderated does not change.',
         release: 'The user is no longer handled by the watch list; the history is kept.'
       },
       confirm: 'Confirm',
-      set: {
-        observe: 'Set to observe',
-        enforce: 'Set to enforce',
-      },
     },
     watchEdit: {
       expiresAt: 'Expires at',
@@ -2083,13 +1961,9 @@ export default {
       },
       category: 'Top category',
       newOnly: 'With new records only',
-      locked: 'Locked',
-      lockedOpt: { true: 'Locked entries only', false: 'Unlocked entries only' },
       counts: {
         watching: 'Observing {n}',
         withNew: 'With new records {n}',
-        blocking: 'Enforcing {n}',
-        locked: 'Locked {n}',
       },
       newHits: '{n} new',
       noFlow: 'No flow',
@@ -2130,20 +2004,18 @@ export default {
       audited: 'Audited today',
       suspicious: 'Suspicious today',
       watching: 'Observing',
-      blocking: 'Enforcing',
       blocked: 'Blocked today',
       auditedSub: 'Requests that entered a flow',
       suspiciousSub: 'Hit or blocked',
       replayedSub: '{n} replayed from cache',
       withNewSub: '{n} with new records',
-      blockingSub: 'Moderated before upstream',
       blockedSub: 'Refused requests',
     },
     statusLine: {
       off: 'Off',
       running: 'Running',
       stopped: 'Stopped',
-      levelHint: { off: 'Moderation is off', observe: 'Users without a watch entry: requests pass at once and are moderated in the background', enforce: 'Users without a watch entry: moderated first, refused on a hit' },
+      levelHint: { off: 'Moderation is off', on: 'Each binding chooses pre (moderated first) or post (in the background)', observe: 'Users without a watch entry: requests pass at once and are moderated in the background', enforce: 'Users without a watch entry: moderated first, refused on a hit' },
       label: { state: 'Moderation', flows: 'Flows', groups: 'Groups', channels: 'Channels' },
       flows: '{n} enabled',
       flowsOff: '{n} disabled',
@@ -2226,19 +2098,6 @@ export default {
       },
       dropped: 'Dropped {n}',
     },
-    import: {
-      button: 'Import',
-      title: 'Import moderation configuration',
-      hint: 'Paste the moderation JSON exported from new-api (channels, auditors, jev_default_set), preview it, then import. Imported channels start disabled; add their keys before enabling them.',
-      data: 'Configuration JSON',
-      invalidJson: 'Not valid JSON',
-      preview: 'Preview',
-      previewText: '{channels} channels ({keys} with a key) and {auditors} auditors will be imported.',
-      nothing: 'Nothing to import: no channels or auditors',
-      jevNote: 'The Jev default question set is not saved by the import; save it on the settings page if needed.',
-      confirm: 'Import',
-      done: 'Imported {channels} channels and {auditors} auditors'
-    },
     replay: {
       badge: 'Replay',
       badgeHint: 'Cache replay: the verdict on the same content is applied again; no moderation channel was called and it is not a new violation',
@@ -2250,24 +2109,6 @@ export default {
       noSource: 'Cache replay: the verdict on the same content is applied again; no moderation channel was called this time. A replay is not a new violation.',
       showSource: 'Show the records of this request',
       count: '{n} replayed'
-    },
-    lists: {
-      name: { allowlist: 'Background only', blocklist: 'Always check first' },
-      hint: { allowlist: 'Only moderated after the request, never refused', blocklist: 'Always moderated first' }
-    },
-    lock: {
-      menu: 'Lock',
-      action: { blocklist: 'Lock as always check first', allowlist: 'Lock as background only', unlock: 'Unlock' },
-      confirm: {
-        blocklist: 'Every request of user #{id} is checked before it is sent on and refused on a hit (this is not a ban). The watch entry is locked at the enforce level: it does not expire and no rule changes it.',
-        allowlist: 'User #{id} is only moderated after the requests were sent on: never refused, never banned. The watch entry is locked at the observe level: it does not expire and no rule changes it.',
-        unlock: 'User #{id} leaves the “{list}” list; the locked entry is removed from the watch list.'
-      },
-      save: 'Save',
-      locked: 'User #{id} locked',
-      unlocked: 'User #{id} unlocked',
-      fixed: 'Locked: the list sets the level and it does not expire; unlock it to change or remove it',
-      refused: 'The user is on a list or the entry is locked; unlock it first'
     },
     settingsTab: {
       section: {
@@ -2283,7 +2124,7 @@ export default {
         alerts: { title: 'Alerts and notifications' },
       },
       field: {
-        mode: { label: 'Moderation and default handling', help: 'How users without a list entry are handled. Order: users locked as always-check-first → users locked as background-only → watch level → this default.' },
+        enabled: { label: 'Moderation', help: 'Off: no binding applies. Each binding chooses pre (moderated first) or post (in the background).' },
         fail_policy: { label: 'When moderation fails', help: 'Covers auditor errors, the total timeout and overload (too much in progress). Background moderation always lets requests through.' },
         verdict_cache_days: { label: 'Verdict cache', help: 'Verdicts on content already moderated under the same flow are kept this many days: content that passed is not sent again, and a hit is applied again as it was (a request moderated first is refused) without calling the moderation channels. 0 turns the verdict cache off.', details: 'Runs with errors, passes with a skipped stage and URL images are not cached. Changing a flow\'s stages, auditors, question sets, thresholds or channel models invalidates that flow\'s cache. A replayed cached hit is recorded as usual but is not a new violation.' },
         hit_replay: { label: 'Replaying a cached hit', help: 'When a request still holds content that hit, such as the history of a conversation: the recommended choice replays only that part and moderates what is new in the background; the old behaviour treats the whole request as a hit and moderates nothing new. A request checked first is refused either way; with the recommended choice the message asks the user to clear the conversation.' },
@@ -2310,9 +2151,7 @@ export default {
         record_pass_input_message: { label: 'Raw messages of passed records too', help: 'With Store moderated text on, passed and overturned records also keep the raw messages (images included) of the chunk the verdict came from, for later review; off, only records with a stage hit keep them. Error records never keep raw messages.' },
         error_text_max_chars: { label: 'Text kept on error records', help: 'Error records (a channel failed) keep only the start of the moderated text; 0 keeps none.' },
         hit_retention_days: { label: 'Keep hits' },
-        overturned_retention_days: { label: 'Keep overturned' },
-        error_retention_days: { label: 'Keep errors' },
-        pass_retention_days: { label: 'Keep passes' },
+        other_retention_days: { label: 'Keep overturned and errors' },
         stats_retention_days: { label: 'Statistics retention (days)', help: 'Hourly statistics, per-user daily counts and moderation costs older than this are deleted by the daily cleanup.' },
         max_concurrency: { label: 'Max concurrency', help: 'Concurrent background auditor calls per node (and background workers). Checking first has its own max(64, 4× this) slots.' },
         queue_size: { label: 'Queue size', help: 'Requests waiting for background moderation on each node.', details: 'When the queue is full, new requests are not moderated and are counted as dropped.' },

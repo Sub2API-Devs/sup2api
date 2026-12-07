@@ -48,77 +48,64 @@ afterEach(() => {
 })
 enableAutoUnmount(afterEach)
 
-/** The defaults of the settings. */
+/** The defaults of the settings (mode and sim_*: kept as stored, on no page). */
 const DEFAULTS = {
-  mode: 'off', fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
-  auto_watch: true, watch_days: 30, escalate_violations: 0, escalate_window_seconds: 3600, ban_threshold: 0, ban_window_seconds: 86400, ban_duration_hours: 24,
-  error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, record_overturned: true, record_errors: true, store_text: true,
-  record_pass_input_message: true, hit_retention_days: 180, overturned_retention_days: 30, error_retention_days: 7, pass_retention_days: 3, stats_retention_days: 90,
-  max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, hit_replay: 'new_content', cache_entries: 100000, input_max_chars: 12000,
-  input_max_chunks: 8, input_overflow: 'sample', input_max_images: 8, max_inflight_mb: 128, error_text_max_chars: 2000, min_chars: 2, jev_default_set: null, api_key: ''
+  enabled: false, fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
+  auto_watch: true, watch_days: 30, error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, store_text: true,
+  hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
+  max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
+  input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
+  sim_enabled: false, sim_block_threshold: 0.85, sim_review_threshold: 0.5, sim_containment: 0.9, sim_confirmed_threshold: 0.8, sim_min_shingles: 30,
+  mode: 'enforce', api_key: ''
 }
 /** Settings as GET returns them with every optional key set, but the 0.1 API key (secrets masked). */
-const STORED = { ...DEFAULTS, notify_webhook_url: MASK, notify_webhook_secret: MASK, jev_default_set: { preamble: 'p', items: [ROW] } } as Record<string, unknown>
+const STORED = { ...DEFAULTS, notify_webhook_url: MASK, notify_webhook_secret: MASK } as Record<string, unknown>
 delete STORED.api_key
 
 const PAGES = {
-  policy: ['mode', 'fail_policy'],
-  cache: ['verdict_cache_days', 'hit_replay', 'cache_entries', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_overflow', 'input_max_images'],
-  lists: ['auto_watch', 'watch_days', 'escalate_violations', 'escalate_window_seconds', 'ban_threshold', 'ban_window_seconds', 'ban_duration_hours'],
-  jev: ['jev_default_set'],
+  policy: ['enabled', 'fail_policy'],
+  cache: ['verdict_cache_days', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'],
+  lists: ['auto_watch', 'watch_days'],
   response: ['block_status', 'block_message'],
-  records: ['record_pass', 'record_overturned', 'record_errors', 'store_text', 'record_pass_input_message', 'error_text_max_chars', 'hit_retention_days', 'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'stats_retention_days'],
+  records: ['record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days'],
   advanced: ['max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret']
 } as const
 type Page = keyof typeof PAGES
 
 /** A value the rules accept for each key, other than its default. */
 const LEGAL: Record<string, unknown> = {
-  mode: 'enforce', fail_policy: 'close_pre', block_status: 451, block_message: 'blocked', auto_watch: false, watch_days: 60, escalate_violations: 5,
-  escalate_window_seconds: 7200, ban_threshold: 3, ban_window_seconds: 600, ban_duration_hours: 0, error_rate_alert_percent: 50,
-  notify_webhook_url: 'https://hooks.example/new', notify_webhook_secret: 'new-secret', record_pass: true, record_overturned: false, record_errors: false,
-  store_text: false, record_pass_input_message: false, hit_retention_days: 365, overturned_retention_days: 60, error_retention_days: 14,
-  pass_retention_days: 1, stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000, verdict_cache_days: 0,
-  hit_replay: 'whole', cache_entries: 5000, input_max_chars: 1000, input_max_chunks: 4, input_overflow: 'block', input_max_images: 0,
-  max_inflight_mb: 256, error_text_max_chars: 0, min_chars: 10
+  enabled: true, fail_policy: 'close_pre', block_status: 451, block_message: 'blocked', auto_watch: false, watch_days: 60, error_rate_alert_percent: 50,
+  notify_webhook_url: 'https://hooks.example/new', notify_webhook_secret: 'new-secret', record_pass: true,
+  store_text: false, hit_retention_days: 365, other_retention_days: 60,
+  stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000, verdict_cache_days: 0,
+  input_max_chars: 1000, input_max_chunks: 4, input_max_images: 0,
+  max_inflight_mb: 256, min_chars: 10
 }
 /** Values the rules refuse (a switch offers no such value). */
 const ILLEGAL: Record<string, unknown[]> = {
-  mode: ['bogus'],
   fail_policy: ['bogus'],
   block_status: [399, 600, 400.5],
   block_message: ['x'.repeat(501)],
   watch_days: [0, 366, 1.5],
-  escalate_violations: [-1, 1001, 0.5],
-  escalate_window_seconds: [0, 31536001, 1.5],
-  ban_threshold: [-1, 1001, 0.5],
-  ban_window_seconds: [0, 31536001, 1.5],
-  ban_duration_hours: [-1, 87601, 0.5],
   error_rate_alert_percent: [-1, 101, 0.5],
   notify_webhook_url: ['ftp://x', 'https://a b', 'https://' + 'x'.repeat(993)],
   notify_webhook_secret: ['x'.repeat(201)],
   hit_retention_days: [0, 3651, 1.5],
-  overturned_retention_days: [0, 3651, 1.5],
-  error_retention_days: [0, 3651, 1.5],
-  pass_retention_days: [0, 4, 1.5],
+  other_retention_days: [0, 3651, 1.5],
   stats_retention_days: [6, 3651, 7.5],
   max_concurrency: [0, 257, 1.5],
   queue_size: [0, 100001, 1.5],
   ttft_timeout_ms: [999, 60001, 1000.5],
   verdict_cache_days: [-1, 31, 0.5],
-  hit_replay: ['bogus'],
-  cache_entries: [999, 1000001, 1000.5],
   input_max_chars: [255, 100001, 256.5],
   input_max_chunks: [0, 33, 1.5],
-  input_overflow: ['bogus'],
   input_max_images: [-1, 33, 0.5],
   max_inflight_mb: [15, 4097, 16.5],
-  error_text_max_chars: [-1, 100001, 0.5],
   min_chars: [-1, 1001, 0.5]
 }
-const SWITCHES = ['auto_watch', 'record_pass', 'record_overturned', 'record_errors', 'store_text', 'record_pass_input_message']
-const ENUMS = ['mode', 'fail_policy', 'hit_replay', 'input_overflow']
-const DURATIONS = ['escalate_window_seconds', 'ban_window_seconds']
+const SWITCHES = ['enabled', 'auto_watch', 'record_pass', 'store_text']
+const ENUMS = ['fail_policy']
+const DURATIONS: string[] = []
 const SECRETS = ['notify_webhook_url', 'notify_webhook_secret']
 /** [page, key] of each key that table has values for. */
 const pageKeysIn = (table: Record<string, unknown>) =>
@@ -237,130 +224,8 @@ describe('the webhook address and secret', () => {
   })
 })
 
-describe('the Jev default set', () => {
-  // The editor changes the table in place (JevQuestionsEditor defineModel):
-  // edits go through its inputs and buttons as a user makes them.
-  const editor = (w: W) => w.findComponent(JevQuestionsEditor)
-  /** The text inputs of row 0: category, label, threshold, answer yes, answer no. */
-  const input = (w: W, i: number) => editor(w).findAll('input')[i]
-  const textarea = (w: W, i: number) => editor(w).findAll('textarea')[i]
-  const button = (w: W, text: string) => editor(w).findAll('button').find((b) => b.text() === text)!
-  const PREAMBLE = 0
-  const QUESTION = 1
-  const CATEGORY = 0
-  const THRESHOLD = 2
-
-  it('goes back to the built-in set, copies it, and sends what is typed into the table', async () => {
-    stored = STORED
-    const builtin: Edit = (w) => w.findAllComponents(SSegmented)[0].vm.$emit('update:modelValue', 'builtin')
-    expect((await save('jev', builtin)).put).toEqual({ ...STORED, jev_default_set: null })
-    stored = { ...STORED, jev_default_set: null }
-    const copy: Edit = (w) => w.findAllComponents(SSegmented)[0].vm.$emit('update:modelValue', 'custom')
-    expect((await save('jev', copy)).put).toEqual({ ...STORED, jev_default_set: BUILTIN })
-    stored = STORED
-    const typed = await save(
-      'jev',
-      (w) => textarea(w, PREAMBLE).setValue('x'),
-      (w) => input(w, THRESHOLD).setValue('0.7'),
-      (w) => textarea(w, QUESTION).setValue('new question?')
-    )
-    expect(typed.put).toEqual({ ...STORED, jev_default_set: { preamble: 'x', items: [{ ...ROW, question: 'new question?', threshold: 0.7 }] } })
-  })
-
-  /** The message shown at each invalid control of the table, by the path of its cell. */
-  function cellErrors(w: W): Record<string, string> {
-    const out: Record<string, string> = {}
-    for (const f of editor(w).findAllComponents(SField)) {
-      if (f.find('[aria-invalid="true"]').exists()) out[f.props('prop') as string] = f.find('.input-error-text').text()
-    }
-    return out
-  }
-  const at = (i: number, field: string) => `jev_default_set.items.${i}.${field}`
-  const add: Edit = (w) => button(w, 'auditors.addQuestion').trigger('click')
-  /** Row 1 (added): its category input and question box. */
-  const ROW1_CATEGORY = 5
-  const ROW1_QUESTION = 2
-
-  it('refuses an invalid table, each message at its cell', async () => {
-    const bad: [string, Record<string, string>, Edit][] = [
-      ['a new row left empty', { [at(1, 'label')]: 'settingsTab.jev.labelRequired', [at(1, 'question')]: 'settingsTab.jev.question {"n":2000}' }, add],
-      ['a bad category', { [at(0, 'category')]: 'settingsTab.jev.category' }, (w) => input(w, CATEGORY).setValue('Bad')],
-      ['an empty question', { [at(0, 'question')]: 'settingsTab.jev.question {"n":2000}' }, (w) => textarea(w, QUESTION).setValue('')],
-      ['threshold 0', { [at(0, 'threshold')]: 'settingsTab.jev.threshold' }, (w) => input(w, THRESHOLD).setValue('0')],
-      ['threshold above 1', { [at(0, 'threshold')]: 'settingsTab.jev.threshold' }, (w) => input(w, THRESHOLD).setValue('1.5')]
-    ]
-    for (const [name, errors, edit] of bad) {
-      stored = STORED
-      corePut.mockClear()
-      const { w, put } = await save('jev', edit)
-      expect(put, name).toBeNull()
-      expect(cellErrors(w), name).toEqual(errors)
-      w.unmount()
-    }
-    // no question at all: at the set's row
-    stored = STORED
-    const { w, put } = await save('jev', (w) => button(w, 'delete').trigger('click'))
-    expect(put).toBeNull()
-    expect(row(w, 'jev_default_set').find('.input-error-text').text()).toBe('settingsTab.jev.items {"min":1,"max":32}')
-  })
-
-  it('refuses the tables JevQuestions.Validate refuses, at the cell', async () => {
-    const bad: [string, Record<string, string>, Edit[]][] = [
-      [
-        'a repeated category',
-        { [at(1, 'category')]: 'settingsTab.jev.duplicate {"first":1}' },
-        [add, (w) => input(w, ROW1_CATEGORY).setValue('violence'), (w) => textarea(w, ROW1_QUESTION).setValue('again?')]
-      ],
-      ['a custom category without a label', { [at(0, 'label')]: 'settingsTab.jev.labelRequired' }, [(w) => input(w, CATEGORY).setValue('custom/x')]],
-      ['a question of only spaces', { [at(0, 'question')]: 'settingsTab.jev.question {"n":2000}' }, [(w) => textarea(w, QUESTION).setValue('  \n ')]]
-    ]
-    for (const [name, errors, edits] of bad) {
-      stored = STORED
-      corePut.mockClear()
-      const { w, put } = await save('jev', ...edits)
-      expect(put, name).toBeNull()
-      expect(cellErrors(w), name).toEqual(errors)
-      expect(row(w, 'jev_default_set').findAll('.input-error-text'), name).toHaveLength(Object.keys(errors).length)
-      w.unmount()
-    }
-    // a custom category with a label, an OpenAI one without: saved
-    stored = STORED
-    const { put } = await save('jev', (w) => input(w, CATEGORY).setValue('custom/x'), (w) => input(w, 1).setValue('X'))
-    expect(put).toEqual({ ...STORED, jev_default_set: { preamble: 'p', items: [{ ...ROW, category: 'custom/x', label: 'X' }] } })
-  })
-
-  const refuse = (field: string, message: string) =>
-    corePut.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'invalid argument', details: { fields: [{ field: `values/jev_default_set/${field}`, code: 'invalid', message }] } }))
-
-  it('shows a refusal of the plugin at the cell its pointer names, until the table is edited', async () => {
-    stored = STORED
-    refuse('items/0/question', 'question is required')
-    const { w } = await save('jev', (w) => textarea(w, QUESTION).setValue('new?'))
-    expect(corePut).toHaveBeenCalled()
-    expect(cellErrors(w)).toEqual({ [at(0, 'question')]: 'question is required' })
-    expect(toast).not.toHaveBeenCalledWith(expect.anything(), 'error')
-    await textarea(w, QUESTION).setValue('newer?')
-    await flushPromises()
-    expect(cellErrors(w)).toEqual({})
-  })
-
-  it('shows a refusal at a field the editor has no cell for at the set', async () => {
-    stored = STORED
-    refuse('items/0/legacy', 'unknown')
-    const { w } = await save('jev', (w) => textarea(w, QUESTION).setValue('new?'))
-    expect(row(w, 'jev_default_set').find('.input-error-text').text()).toBe('unknown')
-  })
-
-  it('leaves no message at another question once a question is removed', async () => {
-    stored = STORED
-    const { w } = await save('jev', (w) => input(w, CATEGORY).setValue('Bad'), add, (w) => input(w, ROW1_CATEGORY).setValue('hate'), (w) => textarea(w, ROW1_QUESTION).setValue('q2?'))
-    expect(cellErrors(w)).toEqual({ [at(0, 'category')]: 'settingsTab.jev.category' })
-    await button(w, 'delete').trigger('click')
-    await flushPromises()
-    expect(editor(w).findAll('.mod-question')).toHaveLength(1)
-    expect(cellErrors(w)).toEqual({})
-  })
-
+describe('the Jev question editor', () => {
+  // 0.16.0: the default set moved into the auditors; the editor stays theirs.
   it('works without a form around it (the auditor editor), a box per field as before', async () => {
     const w = mount(JevQuestionsEditor, { props: { modelValue: structuredClone(BUILTIN) } })
     await flushPromises()
@@ -374,10 +239,10 @@ describe('a stored setting of another page that refuses the save of this page', 
   it('is named as a value that breaks the rules', async () => {
     stored = STORED
     corePut.mockRejectedValueOnce(
-      new ApiError(400, { code: 'invalid_argument', message: 'invalid argument', details: { fields: [{ field: 'values/jev_default_set/items/1/category', code: 'duplicate', message: 'repeated' }] } })
+      new ApiError(400, { code: 'invalid_argument', message: 'invalid argument', details: { fields: [{ field: 'values/block_message', code: 'max', message: 'too long' }] } })
     )
-    const { w } = await save('policy', typeIn('mode', 'enforce'))
-    expect(toast).toHaveBeenCalledWith('settingsTab.storedInvalid {"keys":"settingsTab.field.jev_default_set.label"}', 'error')
+    const { w } = await save('policy', typeIn('enabled', true))
+    expect(toast).toHaveBeenCalledWith('settingsTab.storedInvalid {"keys":"settingsTab.field.block_message.label"}', 'error')
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('invalid argument'), 'error')
     expect(w.findAll('.input-error-text')).toHaveLength(0)
   })
@@ -385,7 +250,7 @@ describe('a stored setting of another page that refuses the save of this page', 
   it('is named as a secret to re-enter, not as a value that breaks the rules', async () => {
     stored = STORED
     corePut.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'x', details: { fields: [{ field: 'values/notify_webhook_secret', code: 'reenter', message: 'x' }] } }))
-    await save('policy', typeIn('mode', 'enforce'))
+    await save('policy', typeIn('enabled', true))
     expect(toast).toHaveBeenCalledWith('settingsTab.reenterElsewhere {"keys":"settingsTab.field.notify_webhook_secret.label"}', 'error')
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('settingsTab.storedInvalid'), 'error')
   })

@@ -53,46 +53,41 @@ const toggle = (def: boolean, more: Partial<SettingSpec> = {}): SettingSpec => (
 const choice = (options: readonly string[], more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'enum', options, default: options[0], help: true, ...more })
 const NO_HELP = { help: undefined }
 
-/** Every setting (39 keys), the keys the plugin accepts. */
+/** Every setting (31 keys), the keys the plugin accepts (settings_check.go settingsRules). */
 export const SETTINGS = {
-  mode: choice(['off', 'observe', 'enforce']),
+  enabled: toggle(false),
   fail_policy: choice(['open', 'close_pre']),
   block_status: int(400, 599, 403),
   block_message: { kind: 'text', maxLength: 500, default: DEFAULT_BLOCK_MESSAGE, help: true },
   auto_watch: toggle(true),
   watch_days: days(1, 365, 30),
-  escalate_violations: int(0, 1000, 0),
-  escalate_window_seconds: { kind: 'duration', min: 1, max: 31536000, default: 3600 },
-  ban_threshold: int(0, 1000, 0),
-  ban_window_seconds: { kind: 'duration', min: 1, max: 31536000, default: 86400 },
-  ban_duration_hours: int(0, 87600, 24, { unit: 'hours' }),
   error_rate_alert_percent: int(0, 100, 5),
   notify_webhook_url: { kind: 'url', maxLength: 1000, default: '', help: true },
   notify_webhook_secret: { kind: 'secret', maxLength: 200, default: '', help: true },
   record_pass: toggle(false),
-  record_overturned: toggle(true, NO_HELP),
-  record_errors: toggle(true, NO_HELP),
   store_text: toggle(true, { details: true }),
-  record_pass_input_message: toggle(true),
   hit_retention_days: days(1, 3650, 180, NO_HELP),
-  overturned_retention_days: days(1, 3650, 30, NO_HELP),
-  error_retention_days: days(1, 3650, 7, NO_HELP),
-  pass_retention_days: days(1, 3, 3, NO_HELP),
+  other_retention_days: days(1, 3650, 30, NO_HELP),
   stats_retention_days: int(7, 3650, 90),
   max_concurrency: int(1, 256, 16),
   queue_size: int(1, 100000, 1000, { details: true }),
   ttft_timeout_ms: int(1000, 60000, 10000, { details: true }),
   verdict_cache_days: days(0, 30, 7, { details: true }),
-  hit_replay: choice(['new_content', 'whole']),
-  cache_entries: int(1000, 1000000, 100000),
   input_max_chars: int(256, 100000, 12000, { unit: 'chars' }),
   input_max_chunks: int(1, 32, 8),
-  input_overflow: choice(['sample', 'block']),
   input_max_images: int(0, 32, 8),
   max_inflight_mb: int(16, 4096, 128, { unit: 'MiB' }),
-  error_text_max_chars: int(0, 100000, 2000, { unit: 'chars' }),
   min_chars: int(0, 1000, 2, { unit: 'chars' }),
-  jev_default_set: { kind: 'jev', default: null, help: true },
+  // The similarity block (0.16.0): kept as stored until its pages come.
+  sim_enabled: { kind: 'hidden', default: false },
+  sim_block_threshold: { kind: 'hidden', default: 0.85 },
+  sim_review_threshold: { kind: 'hidden', default: 0.5 },
+  sim_containment: { kind: 'hidden', default: 0.9 },
+  sim_confirmed_threshold: { kind: 'hidden', default: 0.8 },
+  sim_min_shingles: { kind: 'hidden', default: 30 },
+  // Retired in 0.16.0 (enabled and the binding modes replaced it), kept as
+  // stored for the 0.15.x nodes of a rolling upgrade or a rollback.
+  mode: { kind: 'hidden', default: undefined },
   api_key: { kind: 'hidden', maxLength: 1000, default: '' }
 } satisfies Record<string, SettingSpec>
 
@@ -117,14 +112,13 @@ export interface SettingSection {
 
 /** The sections of the settings pages (nav.ts), each page's in the order shown. */
 export const SECTIONS: readonly SettingSection[] = [
-  { id: 'policy', page: 'policy', description: true, keys: ['mode', 'fail_policy'] },
-  { id: 'cache', page: 'cache', keys: ['verdict_cache_days', 'hit_replay', 'cache_entries'] },
-  { id: 'input', page: 'cache', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_overflow', 'input_max_images'] },
-  { id: 'watch', page: 'lists', keys: ['auto_watch', 'watch_days', 'escalate_violations', 'escalate_window_seconds', 'ban_threshold', 'ban_window_seconds', 'ban_duration_hours'] },
-  { id: 'jev', page: 'jev', description: true, keys: ['jev_default_set'] },
+  { id: 'policy', page: 'policy', description: true, keys: ['enabled', 'fail_policy'] },
+  { id: 'cache', page: 'cache', keys: ['verdict_cache_days'] },
+  { id: 'input', page: 'cache', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'] },
+  { id: 'watch', page: 'lists', keys: ['auto_watch', 'watch_days'] },
   { id: 'response', page: 'response', keys: ['block_status', 'block_message'] },
-  { id: 'records', page: 'records', keys: ['record_pass', 'record_overturned', 'record_errors', 'store_text', 'record_pass_input_message', 'error_text_max_chars'] },
-  { id: 'retention', page: 'records', keys: ['hit_retention_days', 'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'stats_retention_days'] },
+  { id: 'records', page: 'records', keys: ['record_pass', 'store_text'] },
+  { id: 'retention', page: 'records', keys: ['hit_retention_days', 'other_retention_days', 'stats_retention_days'] },
   { id: 'performance', page: 'advanced', description: true, keys: ['max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms'] },
   { id: 'alerts', page: 'advanced', keys: ['error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret'] }
 ]
@@ -152,7 +146,6 @@ export const CACHE_DAYS_KEY = 'verdict_cache_days'
 const DAY_SECONDS = 86400
 /** The old maximum of cache_ttl_seconds, 604800 s, in days. */
 const CACHE_TTL_MAX_DAYS = 7
-const HOUR_SECONDS = 3600
 const HIT_DAYS = { default: Number(SETTINGS.hit_retention_days.default), max: Number(SETTINGS.hit_retention_days.max) }
 
 /** A finite number through f, else undefined (nothing to fold). */
@@ -165,12 +158,26 @@ const numberTo = (f: (n: number) => number) => (v: unknown) => (typeof v === 'nu
  * first release after every deployment has saved its moderation settings
  * once under 0.13.0 (CONTRACTS §72.10).
  */
-export const RETIRED: Readonly<Record<string, { key: SettingKey; convert: (v: unknown) => unknown }>> = {
+export const RETIRED: Readonly<Record<string, { key: SettingKey; convert: (v: unknown, stored: Record<string, unknown>) => unknown }>> = {
   // 0 = cache off, else whole days, rounded up, at most 7 (the old maximum of 604800 s)
   cache_ttl_seconds: { key: CACHE_DAYS_KEY, convert: numberTo((s) => (s > 0 ? Math.ceil(Math.min(s, CACHE_TTL_MAX_DAYS * DAY_SECONDS) / DAY_SECONDS) : 0)) },
-  ban_window_hours: { key: 'ban_window_seconds', convert: numberTo((h) => h * HOUR_SECONDS) },
   // 0.1 kept every record retention_days: the hits are kept at least as long
-  retention_days: { key: 'hit_retention_days', convert: numberTo((d) => Math.max(HIT_DAYS.default, Math.min(HIT_DAYS.max, Math.round(d)))) }
+  retention_days: { key: 'hit_retention_days', convert: numberTo((d) => Math.max(HIT_DAYS.default, Math.min(HIT_DAYS.max, Math.round(d)))) },
+  // 0.16.0: mode off was the master switch off (mode itself stays, hidden)
+  mode: { key: 'enabled', convert: (v) => (typeof v === 'string' ? v !== 'off' : undefined) },
+  // 0.16.0: the overturned and the error records are kept as long as the
+  // longer of the two retentions was (an absent one counts as its old default)
+  overturned_retention_days: { key: 'other_retention_days', convert: (_v, s) => otherRetention(s) },
+  error_retention_days: { key: 'other_retention_days', convert: (_v, s) => otherRetention(s) }
+}
+
+/** other_retention_days of settings holding overturned_retention_days or error_retention_days (settings.go foldOtherRetention). */
+function otherRetention(s: Record<string, unknown>): number | undefined {
+  const o = s.overturned_retention_days
+  const e = s.error_retention_days
+  if (typeof o !== 'number' && typeof e !== 'number') return undefined
+  const days = (v: unknown, def: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(3650, Math.max(1, Math.round(v))) : def)
+  return Math.max(days(o, 30), days(e, 7))
 }
 
 /**
@@ -181,7 +188,7 @@ export const RETIRED: Readonly<Record<string, { key: SettingKey; convert: (v: un
 export function currentSettings(stored: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...stored }
   for (const [old, r] of Object.entries(RETIRED)) {
-    const v = out[r.key] === undefined ? r.convert(stored[old]) : undefined
+    const v = out[r.key] === undefined ? r.convert(stored[old], stored) : undefined
     if (v !== undefined) out[r.key] = v
   }
   for (const k of Object.keys(out)) if (k === LEGACY_KEY || !(k in SPECS)) delete out[k]

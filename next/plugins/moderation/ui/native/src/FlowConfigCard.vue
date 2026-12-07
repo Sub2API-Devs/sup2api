@@ -41,11 +41,6 @@ const filterOptions = computed(() => enumOptions('modelFilter', ['all', 'only', 
 const scopeOptions = computed(() => enumOptions('flows.scope', SCOPES))
 const patch = (p: Partial<Spec>) => emit('update:draft', { ...props.draft, ...p })
 const setFilter = (p: Partial<Spec['model_filter']>) => patch({ model_filter: { ...props.draft.model_filter, ...p } })
-
-function setRate(v: unknown) {
-  // an empty box stays invalid (NaN) instead of becoming 0, so validation reports it
-  patch({ sample_rate: v === null || v === '' ? Number.NaN : Number(v) })
-}
 </script>
 
 <template>
@@ -75,18 +70,7 @@ function setRate(v: unknown) {
         </div>
       </SField>
 
-      <SField :label="t('flows.sampleRate')" :hint="t('flows.sampleRateHint')">
-        <SInput
-          :model-value="Number.isNaN(draft.sample_rate) ? null : draft.sample_rate"
-          type="number"
-          :min="0"
-          :max="100"
-          :step="1"
-          class="mod-config-num"
-          :disabled="disabled"
-          @update:model-value="setRate"
-        />
-      </SField>
+      <!-- the sample rate is a binding's since 0.16.0 (PUT /bindings sample_rate) -->
 
       <SField :label="t('flows.modelFilter')" :hint="t('flows.modelsHint')" class="mod-config-wide">
         <div class="mod-config-inline mod-config-models">

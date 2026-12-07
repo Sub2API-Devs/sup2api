@@ -4,7 +4,6 @@ import { SBadge, SButton, SPageHeader } from '@sub2api/ui'
 import OverviewTab from './OverviewTab.vue'
 import EventsTab from './EventsTab.vue'
 import WatchTab from './WatchTab.vue'
-import BlocksTab from './BlocksTab.vue'
 import FlowsTab from './FlowsTab.vue'
 import BindingsTab from './BindingsTab.vue'
 import AuditorsTab from './AuditorsTab.vue'
@@ -94,7 +93,7 @@ const openWatch = (userId: number) => host.router.push({ query: { tab: 'watch', 
     <!-- The mode badges go with the title: in the top bar on a wide screen, in the page on a phone. -->
     <SPageHeader :title="t(`nav.items.${tab}`)" :description="t(`nav.desc.${tab}`)">
       <template v-if="runtime" #title-extra>
-        <SBadge :tone="modeTone(runtime.mode)" dot>{{ t(`mode.${runtime.mode || 'off'}`) }}</SBadge>
+        <SBadge :tone="modeTone(runtime.enabled ? 'on' : 'off')" dot>{{ t(`mode.${runtime.enabled ? 'on' : 'off'}`) }}</SBadge>
         <SBadge v-if="!runtime.configured" tone="warning">{{ t('notConfiguredBadge') }}</SBadge>
       </template>
       <template #actions>
@@ -115,7 +114,6 @@ const openWatch = (userId: number) => host.router.push({ query: { tab: 'watch', 
     <FlowsTab v-if="shown('flows')" v-show="tab === 'flows'" :ref="setRef('flows')" @go-tab="goTab" />
     <BindingsTab v-if="shown('bindings')" v-show="tab === 'bindings'" :ref="setRef('bindings')" @go-tab="goTab" />
     <WatchTab v-if="shown('watch')" v-show="tab === 'watch'" :ref="setRef('watch')" @show-user="showUser" />
-    <BlocksTab v-if="shown('blocks')" v-show="tab === 'blocks'" :ref="setRef('blocks')" />
     <AuditorsTab v-if="shown('auditors')" v-show="tab === 'auditors'" :ref="setRef('auditors')" />
     <ChannelsTab v-if="shown('channels')" v-show="tab === 'channels'" :ref="setRef('channels')" :alert-percent="status.data.value?.error_rate_alert_percent ?? 0" />
     <template v-for="k in settingsPages" :key="k">

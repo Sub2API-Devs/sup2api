@@ -10,7 +10,8 @@ export type AuditorType = 'openai_moderation' | 'typesafe' | 'llm_verdict' | 'll
 
 /** Runtime state of the node that served the request. */
 export interface Runtime {
-  mode: Mode
+  /** the master switch (0.16.0; replaced the mode) */
+  enabled: boolean
   /** a flow is bound to a group */
   configured: boolean
   /** hash of the settings this node runs with (nodes that differ have not all reloaded) */
@@ -43,7 +44,6 @@ export interface Runtime {
   avg_latency_ms: number
   /** bumped by POST /verdict-cache/clear; absent before 0.8.0 */
   cache_epoch?: number
-  blocked_users: number
   watched_users: number
   /** call costs that could not be queued for pricing */
   dropped_costs?: number
@@ -220,13 +220,7 @@ export interface RelatedEvent {
 /** The record user's moderation state now. */
 export interface UserState {
   watch: Watch | null
-  /** on the allowlist (a locked entry): only moderated after the request, never refused or banned */
-  allowlisted: boolean
-  /** on the blocklist (a locked entry): always moderated first */
-  blocklisted: boolean
   staff: boolean
-  blocked: boolean
-  blocked_until: string | null
 }
 
 /** GET /events/:id */
@@ -261,19 +255,8 @@ export interface EventInput {
   parts: InputPart[] | null
 }
 
-export interface Block {
-  user_id: number
-  reason?: string
-  violations?: number
-  source: 'auto' | 'manual' | string
-  created_at: string
-  expires_at?: string | null
-  created_by?: number | null
-}
-
 export interface Watch {
   user_id: number
-  level: WatchLevel
   source: 'auto' | 'manual' | 'analysis' | string
   since_at: string
   expires_at: string | null
@@ -284,14 +267,7 @@ export interface Watch {
   hits_since_seen?: number
   note: string
   updated_at: string
-  /** a locked entry (0.10.0) is the user's place on a user list: its level is fixed, it never expires, the watch API refuses a level change or a removal (409 locked); PUT / DELETE /watchlist/:id/lock (0.11.0) lock and unlock */
-  locked?: boolean
-  /** the user list of a locked entry */
-  lock?: UserList
 }
-
-/** The user lists (locked watch entries): allowlist = background only (observe), blocklist = always checked first (enforce). */
-export type UserList = 'allowlist' | 'blocklist'
 
 export interface SeverityCounts {
   high: number
@@ -312,9 +288,6 @@ export interface WatchItem extends Watch {
   top_categories: Array<{ category: string; label?: string; count: number }>
   /** records whose highest category is not among top_categories */
   top_other: number
-  /** the user list of the user's locked entry */
-  allowlisted?: boolean
-  blocklisted?: boolean
   /** the user is a moderator, who cannot be locked (the entry predates that) */
   staff?: boolean
 }
@@ -322,11 +295,6 @@ export interface WatchItem extends Watch {
 export interface WatchCounts {
   watching: number
   watching_with_new: number
-  blocking: number
-  /** enforce-level entries with new hits since last seen; absent before 0.8.0 */
-  blocking_with_new?: number
-  /** locked entries (0.10.0), also counted in watching / blocking */
-  locked?: number
 }
 
 /** Envelope members of GET /watchlist besides data and page. */
@@ -512,12 +480,22 @@ export interface CostRef {
   cost: CostSummary
 }
 
+export interface SchemeCounts {
+  total: number
+  pre: number
+  post: number
+  sim_shadow: number
+  sim_enforce: number
+  inactive: number
+}
+
 export interface Status {
   enabled: boolean
   running: boolean
-  mode: Mode
-  /** the level of users without a watch entry (observe while mode is off) */
-  default_level?: WatchLevel
+  /** the bindings (审核方案, 0.16.0) by how they moderate; inactive = their flow does not apply */
+  schemes: SchemeCounts
+  /** the similarity block is on (sim_enabled) */
+  sim_enabled: boolean
   error_rate_alert_percent: number
   today: TodayCounts
   today_from: string
@@ -723,6 +701,7 @@ export interface Stage {
 
 export interface Spec {
   model_filter: { type: 'all' | 'only' | 'exclude'; models: string[] }
+  /** a binding's since 0.16.0: the API neither returns nor takes it, the views show 100 (host.ts toFlow) */
   sample_rate: number
   total_timeout_ms: number
   stages: Stage[]
@@ -795,7 +774,16 @@ export interface Binding {
   fallback_reason?: FallbackReason | ''
   /** the flow its requests go by now (0 = not moderated; 0.10.0) */
   effective_flow_id?: number
+  /** how its requests are moderated (0.16.0): pre = before the upstream call, a hit refuses; post = in the background */
+  mode?: BindingMode
+  /** the similarity block (0.16.0) */
+  sim_mode?: SimMode
+  /** percent of post requests moderated (0.16.0); pre moderates all */
+  sample_rate?: number
 }
+
+export type BindingMode = 'post' | 'pre'
+export type SimMode = 'off' | 'shadow' | 'enforce'
 
 export interface BindingsView {
   bindings: Binding[]
@@ -832,6 +820,8 @@ export interface TestResult {
   /** simulation only: the timing it ran as and whether a request would have been refused */
   timing?: 'pre' | 'post'
   refused?: boolean
+  /** the binding the run went by when POST /test chose by group / account (0.16.0) */
+  binding?: Binding | null
 }
 
 export interface TryResult extends Outcome {
@@ -874,7 +864,6 @@ export interface Group {
  * days; reason goes to the history.
  */
 export interface WatchChange {
-  level?: WatchLevel
   days?: number
   expires_at?: string
   note?: string
@@ -915,10 +904,7 @@ export interface SimulateBody {
   event_id?: number
   source: 'draft' | 'published' | 'version'
   version?: number
-  /** none runs at the default level; observe after the request (post), enforce before it (pre: a hit refuses) */
-  user_state?: SimUserState
 }
-export type SimUserState = 'none' | 'observe' | 'enforce'
 
 // ---- core API (host.api)
 
@@ -940,18 +926,4 @@ export interface PluginSettings {
   secret_fields?: string[]
 }
 
-// ---- configuration import (§72.12)
-
-/** POST /import: counts of what the document holds (preview) or created. */
-export interface ImportResult {
-  channels: number
-  auditors: number
-  /** channels that carry an API key */
-  keys: number
-  /** returned only; it is a setting the administrator saves */
-  jev_default_set?: JevQuestions | null
-  preview: boolean
-  channel_ids?: number[]
-  auditor_ids?: number[]
-}
 

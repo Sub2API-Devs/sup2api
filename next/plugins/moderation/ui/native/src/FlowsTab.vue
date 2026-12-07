@@ -29,7 +29,6 @@ import FlowEditor from './FlowEditor.vue'
 import FlowGroupsDialog from './FlowGroupsDialog.vue'
 import FlowVersions from './FlowVersions.vue'
 import FlowSimulate from './FlowSimulate.vue'
-import ImportDialog from './ImportDialog.vue'
 import { useCatalog } from './catalog'
 import { enumLabel, joinList, ms, num, pct } from './format'
 import { defaultGroupCandidate, idNumber } from './forms'
@@ -41,8 +40,7 @@ import { exemptGroups, flowBindingsInactive, flowBound, groupCoverage, type Grou
 // Flows (CONTRACTS §72.7): the list (one line a row: groups as chips, 24 h
 // stats, edit / groups and a More menu) and the full-width canvas editor of
 // one flow (?flow=<id> or ?flow=new). Flows, auditors and groups come from
-// the shared catalog; flow changes refresh the flows. Manage users import a
-// configuration (channels, auditors) here.
+// the shared catalog; flow changes refresh the flows.
 const host = useModHost()
 const t = host.t
 const { EntityPicker } = host.components
@@ -128,20 +126,19 @@ const coverage = computed(() => {
   return { summary: t('flows.groupsSummary', { total: groups.value.length, bound: c.own.length }), notes: notes.filter((x) => x.n > 0) }
 })
 
-// ---- dialogs: groups, versions, simulation, import
-const dialogs = reactive({ groups: false, versions: false, simulate: false, import: false })
+// ---- dialogs: groups, versions, simulation
+const dialogs = reactive({ groups: false, versions: false, simulate: false })
 const target = ref<Flow | null>(null)
 function openDialog(f: Flow, which: 'groups' | 'versions' | 'simulate') {
   target.value = f
   dialogs[which] = true
 }
 
-/** Import and New of a manage user: in the filter bar's end on wide screens, under it on phones. */
+/** New of a manage user: in the filter bar's end on wide screens, under it on phones. */
 const createActions = computed(() => {
   if (!manage.value) return []
   const noAuditor = !catalog.state.auditors.length
   return [
-    { key: 'import', label: t('import.button'), icon: 'upload', variant: 'secondary' as const, disabled: false, title: '', run: (): void => void (dialogs.import = true) },
     { key: 'add', label: t('flows.add'), icon: 'plus', variant: 'primary' as const, disabled: noAuditor, title: noAuditor ? t('flows.needAuditor') : '', run: (): void => openEditor(null) }
   ]
 })
@@ -314,7 +311,6 @@ function onCreated(id: number) {
       <FlowGroupsDialog v-model:open="dialogs.groups" :flow="target" :all-groups="allGroups" :owners="owners" :group-label="groupLabel" @saved="refreshFlows" />
       <FlowVersions v-model:open="dialogs.versions" :flow="target" @rolled-back="refreshFlows" />
       <FlowSimulate v-model:open="dialogs.simulate" :flow="target" />
-      <ImportDialog v-model:open="dialogs.import" />
     </template>
   </div>
 </template>

@@ -6,24 +6,29 @@ import { NAV_GROUPS } from './nav'
 import { mergeSettings, type PageValues } from './settingsMerge'
 
 const MASK = '******'
-/** Keys removed (0.11.0) that settings stored before may still hold. */
-const REMOVED = ['allowlist_user_ids', 'blocklist_user_ids', 'exempt_user_ids', 'base_url', 'model', 'categories', 'group_ids', 'retention_days', 'on_error', 'analysis_channel_id', 'cache_ttl_seconds', 'ban_window_hours']
-/** The order of the 39 keys of the settings form removed in 0.12.2 (forms/settings.ui.json ui:order). */
-const ORDER = [
-  'mode', 'fail_policy', 'verdict_cache_days', 'hit_replay', 'cache_entries', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_overflow', 'input_max_images',
-  'auto_watch', 'watch_days', 'escalate_violations', 'escalate_window_seconds', 'ban_threshold', 'ban_window_seconds', 'ban_duration_hours', 'jev_default_set',
-  'block_status', 'block_message', 'record_pass', 'record_overturned', 'record_errors', 'store_text', 'record_pass_input_message', 'error_text_max_chars',
-  'hit_retention_days', 'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'stats_retention_days', 'max_concurrency', 'queue_size',
-  'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret', 'api_key'
+/** Keys removed (0.11.0, 0.16.0) that settings stored before may still hold. */
+const REMOVED = [
+  'allowlist_user_ids', 'blocklist_user_ids', 'exempt_user_ids', 'base_url', 'model', 'categories', 'group_ids', 'retention_days', 'on_error', 'analysis_channel_id',
+  'cache_ttl_seconds', 'ban_window_hours', 'escalate_violations', 'escalate_window_seconds', 'ban_threshold', 'ban_window_seconds', 'ban_duration_hours',
+  'hit_replay', 'cache_entries', 'input_overflow', 'error_text_max_chars', 'record_overturned', 'record_errors', 'record_pass_input_message',
+  'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'jev_default_set'
 ]
+/** The keys on the settings pages (0.16.0), in the order shown. */
+const ORDER = [
+  'enabled', 'fail_policy', 'verdict_cache_days', 'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images', 'auto_watch', 'watch_days',
+  'block_status', 'block_message', 'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
+  'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret'
+]
+/** The keys kept as stored on no page: the similarity block's, the retired mode (0.15.x nodes read it) and the 0.1 API key. */
+const HIDDEN = ['sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles', 'mode', 'api_key']
 
 describe('the settings', () => {
-  it('are the 39 keys, every one but the 0.1 API key on a page, each once, in the order of the settings form', () => {
-    expect(Object.keys(SETTINGS).sort()).toEqual([...ORDER].sort())
+  it('are the 31 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
+    expect(Object.keys(SETTINGS).sort()).toEqual([...ORDER, ...HIDDEN].sort())
     const shown = SECTIONS.flatMap((g) => g.keys)
     expect(new Set(shown).size).toBe(shown.length)
-    expect(shown).toEqual(ORDER.filter((k) => k !== LEGACY_KEY))
-    expect(specOf(LEGACY_KEY).kind).toBe('hidden')
+    expect(shown).toEqual(ORDER)
+    for (const k of HIDDEN) expect(specOf(k).kind).toBe('hidden')
   })
 
   it('puts every section on a settings page of the sidebar, and every such page has a section', () => {
@@ -33,7 +38,6 @@ describe('the settings', () => {
       'cache/cache',
       'cache/input',
       'lists/watch',
-      'jev/jev',
       'response/response',
       'records/records',
       'records/retention',
@@ -44,20 +48,15 @@ describe('the settings', () => {
     for (const p of pages) expect(sectionsOf(p).length).toBeGreaterThan(0)
   })
 
-  it('shows the 0.8.0 settings where the design puts them', () => {
-    expect(SECTIONS[0].keys).toEqual(['mode', 'fail_policy'])
-    expect(pageKeys('lists')[0]).toBe('auto_watch')
-    const shown = SECTIONS.flatMap((g) => g.keys)
-    expect(shown[shown.indexOf('store_text') + 1]).toBe('record_pass_input_message')
-    expect(SECTIONS.find((g) => g.keys.includes('verdict_cache_days'))?.keys).toContain('cache_entries')
-    // the ban window in seconds, with the duration control like the escalation window
-    expect(pageKeys('lists')).toContain('ban_window_seconds')
-    expect(specOf('ban_window_seconds').kind).toBe('duration')
+  it('shows the master switch first', () => {
+    expect(SECTIONS[0].keys).toEqual(['enabled', 'fail_policy'])
+    expect(pageKeys('lists')).toEqual(['auto_watch', 'watch_days'])
   })
 
   it('lists the new key of each retired one, and no longer the removed keys', () => {
     for (const [old, r] of Object.entries(RETIRED)) {
-      expect(SETTINGS).not.toHaveProperty(old)
+      // mode stays, hidden, for the 0.15.x nodes
+      if (old !== 'mode') expect(SETTINGS).not.toHaveProperty(old)
       expect(SETTINGS).toHaveProperty(r.key)
     }
     for (const k of REMOVED) expect(SETTINGS).not.toHaveProperty(k)
@@ -66,12 +65,12 @@ describe('the settings', () => {
 
 describe('currentSettings', () => {
   it('drops every key the plugin does not accept, and keeps the others', () => {
-    const stored = { mode: 'enforce', notify_webhook_secret: MASK, allowlist_user_ids: ['7'], exempt_user_ids: ['7'], base_url: 'https://old.example', analysis_channel_id: 5 }
-    expect(currentSettings(stored)).toEqual({ mode: 'enforce', notify_webhook_secret: MASK })
+    const stored = { enabled: true, notify_webhook_secret: MASK, allowlist_user_ids: ['7'], exempt_user_ids: ['7'], base_url: 'https://old.example', analysis_channel_id: 5 }
+    expect(currentSettings(stored)).toEqual({ enabled: true, notify_webhook_secret: MASK })
   })
 
   it('drops the 0.1 API key, masked or not', () => {
-    for (const v of [MASK, 'sk-old']) expect(currentSettings({ mode: 'enforce', [LEGACY_KEY]: v })).toEqual({ mode: 'enforce' })
+    for (const v of [MASK, 'sk-old']) expect(currentSettings({ enabled: true, [LEGACY_KEY]: v })).toEqual({ enabled: true })
   })
 
   it('folds cache_ttl_seconds into the cache days never stored: 0 = off, else whole days rounded up, at most 7', () => {
@@ -87,9 +86,22 @@ describe('currentSettings', () => {
     expect(days('x')).toBeUndefined()
   })
 
-  it('folds ban_window_hours into ban_window_seconds never stored', () => {
-    expect(currentSettings({ ban_window_hours: 12 })).toEqual({ ban_window_seconds: 43200 })
-    expect(currentSettings({ ban_window_hours: 12, ban_window_seconds: 600 })).toEqual({ ban_window_seconds: 600 })
+  it('folds mode into enabled never stored, and keeps mode as stored', () => {
+    expect(currentSettings({ mode: 'off' })).toEqual({ mode: 'off', enabled: false })
+    expect(currentSettings({ mode: 'observe' })).toEqual({ mode: 'observe', enabled: true })
+    expect(currentSettings({ mode: 'enforce', enabled: false })).toEqual({ mode: 'enforce', enabled: false })
+  })
+
+  it('folds the overturned and error retentions into other_retention_days never stored: the longer one', () => {
+    expect(currentSettings({ overturned_retention_days: 10 })).toEqual({ other_retention_days: 10 })
+    expect(currentSettings({ error_retention_days: 60 })).toEqual({ other_retention_days: 60 })
+    expect(currentSettings({ error_retention_days: 3 })).toEqual({ other_retention_days: 30 })
+    expect(currentSettings({ overturned_retention_days: 10, error_retention_days: 20 })).toEqual({ other_retention_days: 20 })
+    expect(currentSettings({ overturned_retention_days: 10, other_retention_days: 5 })).toEqual({ other_retention_days: 5 })
+  })
+
+  it('drops the keys removed in 0.16.0', () => {
+    expect(currentSettings({ ban_threshold: 3, hit_replay: 'whole', jev_default_set: null, record_errors: false, enabled: true })).toEqual({ enabled: true })
   })
 
   it('folds retention_days into hit_retention_days never stored: never below its default, at most its maximum', () => {
@@ -103,7 +115,7 @@ describe('currentSettings', () => {
   })
 
   it('leaves settings already current as they are', () => {
-    const s = { mode: 'observe', verdict_cache_days: 3, ban_window_seconds: 7200 }
+    const s = { enabled: true, mode: 'observe', verdict_cache_days: 3, other_retention_days: 9 }
     expect(currentSettings(s)).toEqual(s)
   })
 })
@@ -122,7 +134,8 @@ describe('the save of the settings tab', () => {
     analysis_every_violations: 30,
     cache_ttl_seconds: 3600,
     ban_window_hours: 12,
-    retention_days: 400
+    retention_days: 400,
+    error_retention_days: 45
   }
   // the page loads, and saves over, the stored values brought to the current keys
   const stored = currentSettings(raw)
@@ -135,7 +148,8 @@ describe('the save of the settings tab', () => {
 
   it('shows the folded values of the retired keys, and defaults for keys never stored', () => {
     expect(form.verdict_cache_days).toBe(1)
-    expect(form.ban_window_seconds).toBe(43200)
+    expect(form.enabled).toBe(true)
+    expect(form.other_retention_days).toBe(45)
     expect(form.hit_retention_days).toBe(400)
     expect(form.block_status).toBe(403)
     expect(form.auto_watch).toBe(true)
@@ -145,16 +159,16 @@ describe('the save of the settings tab', () => {
   it('saves the settings brought to the current keys even when nothing was edited', () => {
     const m = save({})
     expect(m.changed).toEqual([])
-    expect(m.values).toEqual({ mode: 'observe', watch_days: 14, notify_webhook_url: MASK, notify_webhook_secret: MASK, verdict_cache_days: 1, ban_window_seconds: 43200, hit_retention_days: 400 })
+    expect(m.values).toEqual({ mode: 'observe', enabled: true, watch_days: 14, notify_webhook_url: MASK, notify_webhook_secret: MASK, verdict_cache_days: 1, hit_retention_days: 400, other_retention_days: 45 })
     // differs from what is stored, so the page PUTs it (SettingsTab save)
     expect(JSON.stringify(m.values)).not.toBe(JSON.stringify(raw))
   })
 
   it('writes the changed keys, leaving every retired and removed key absent', () => {
-    const m = save({ mode: 'enforce', verdict_cache_days: 3 })
-    expect(m.changed.sort()).toEqual(['mode', 'verdict_cache_days'])
-    expect(m.values).toEqual({ ...stored, mode: 'enforce', verdict_cache_days: 3 })
-    for (const k of [...RETIRED_KEYS, ...REMOVED, LEGACY_KEY]) expect(m.values).not.toHaveProperty(k)
+    const m = save({ enabled: false, verdict_cache_days: 3 })
+    expect(m.changed.sort()).toEqual(['enabled', 'verdict_cache_days'])
+    expect(m.values).toEqual({ ...stored, enabled: false, verdict_cache_days: 3 })
+    for (const k of [...RETIRED_KEYS.filter((k) => k !== 'mode'), ...REMOVED, LEGACY_KEY]) expect(m.values).not.toHaveProperty(k)
   })
 
   it('removes cleared cache days: the retired key is gone, so the default applies', () => {
@@ -179,15 +193,16 @@ describe('the save of the settings tab', () => {
 })
 
 describe('the defaults', () => {
-  // The defaults of forms/settings.schema.json (removed in 0.12.2); the plugin's DefaultSettings holds the same.
-  it('are those of the settings form', () => {
+  // The plugin's DefaultSettings holds the same.
+  it('are those of the plugin', () => {
     expect(Object.fromEntries(Object.keys(SETTINGS).map((k) => [k, settingDefault(k)]))).toEqual({
-      mode: 'off', fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
-      auto_watch: true, watch_days: 30, escalate_violations: 0, escalate_window_seconds: 3600, ban_threshold: 0, ban_window_seconds: 86400, ban_duration_hours: 24,
-      error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, record_overturned: true, record_errors: true, store_text: true,
-      record_pass_input_message: true, hit_retention_days: 180, overturned_retention_days: 30, error_retention_days: 7, pass_retention_days: 3, stats_retention_days: 90,
-      max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, hit_replay: 'new_content', cache_entries: 100000, input_max_chars: 12000,
-      input_max_chunks: 8, input_overflow: 'sample', input_max_images: 8, max_inflight_mb: 128, error_text_max_chars: 2000, min_chars: 2, jev_default_set: null, api_key: ''
+      enabled: false, fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
+      auto_watch: true, watch_days: 30, error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, store_text: true,
+      hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
+      max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
+      input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
+      sim_enabled: false, sim_block_threshold: 0.85, sim_review_threshold: 0.5, sim_containment: 0.9, sim_confirmed_threshold: 0.8, sim_min_shingles: 30,
+      mode: undefined, api_key: ''
     })
   })
 })

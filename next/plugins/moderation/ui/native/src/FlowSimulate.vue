@@ -5,10 +5,9 @@ import { SAlert, SButton, SField, SHint, SInput, SModal, SSegmented, SSelect, ST
 import ImageInput from './ImageInput.vue'
 import TestResultView from './TestResultView.vue'
 import TraceView from './TraceView.vue'
-import { enumOptions } from './format'
 import { fetchFlowVersions, simulateFlow, useModHost } from './host'
 import { useAsync } from './useAsync'
-import type { Flow, SimulateBody, SimUserState } from './types'
+import type { Flow, SimulateBody } from './types'
 
 // Flow simulation (§72.13.5): runs the draft, the published version or an
 // older version with the current auditors on a text or a stored record.
@@ -24,7 +23,6 @@ const t = host.t
 const source = ref<SimulateBody['source']>('draft')
 const version = ref<number>(0)
 const versions = ref<number[]>([])
-const userState = ref<SimUserState>('none')
 const input = ref<'text' | 'event'>('text')
 const text = ref('')
 const images = ref<string[]>([])
@@ -33,7 +31,7 @@ const required = ref(false)
 
 /** The request body of the inputs; null when they are missing. */
 const body = computed<SimulateBody | null>(() => {
-  const b: SimulateBody = { source: source.value, user_state: userState.value }
+  const b: SimulateBody = { source: source.value }
   if (source.value === 'version') b.version = Number(version.value)
   if (input.value === 'event') {
     const id = Number(eventId.value.trim())
@@ -84,7 +82,6 @@ const sourceOptions = computed(() => [
   { value: 'version', label: t('flows.simSourceVersion'), disabled: !versions.value.length }
 ])
 const versionOptions = computed(() => versions.value.map((v) => ({ value: v, label: `v${v}` })))
-const userStateOptions = computed(() => enumOptions('flows.simUser', ['none', 'observe', 'enforce']))
 const inputOptions = computed(() => [
   { value: 'text', label: t('flows.simInputText') },
   { value: 'event', label: t('flows.simInputEvent') }
@@ -108,9 +105,6 @@ function run() {
         </SField>
         <SField v-if="source === 'version'" :label="t('flows.versionNo')" size="sm">
           <SSelect v-model="version" :options="versionOptions" size="sm" />
-        </SField>
-        <SField :label="t('flows.simUserState')" :hint="t(`flows.simUserHint.${userState}`)" size="sm">
-          <SSegmented v-model="userState" size="sm" :options="userStateOptions" />
         </SField>
         <SField :label="t('flows.simInput')" size="sm">
           <SSegmented v-model="input" size="sm" :options="inputOptions" />
