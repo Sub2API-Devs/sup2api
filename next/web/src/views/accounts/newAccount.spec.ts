@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountType } from '@/api/types'
 import { newAccount } from './newAccount'
+import { platformDefaults } from './platformDefaults'
 import { codex, codexRules } from './protocols/fixtures'
 
 const core = { priority: 10, weight: 1, max_concurrency: 0, rpm_limit: 0, tpm_limit: 0 }
@@ -44,5 +45,13 @@ describe('a new account\'s initial values', () => {
 
   it('fits an own-level caller\'s values into its caps, except the fixed ones', () => {
     expect(newAccount(full, core, true).controls).toMatchObject({ max_concurrency: 1000, weight: 200, priority: 10 })
+  })
+
+  it('takes the platform defaults where the type declares nothing, and the type\'s where it does', () => {
+    expect(newAccount(null, platformDefaults()).controls).toEqual(platformDefaults())
+    expect(platformDefaults()).toMatchObject({ priority: 10, weight: 1, max_concurrency: 0, schedulable: true, auto_disable: true, spm_window_seconds: 60, model_limits: [] })
+    expect(platformDefaults('own').max_concurrency).toBe(10)
+    const declared = { ...codex, default_limits: { priority: 3, rpm_limit: 60 }, common_controls: { weight: { default: 5 }, schedulable: { configurable: false, default: false } } } as unknown as AccountType
+    expect(newAccount(declared, platformDefaults()).controls).toEqual({ ...platformDefaults(), priority: 3, rpm_limit: 60, weight: 5, schedulable: false })
   })
 })
