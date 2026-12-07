@@ -8,13 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### moderation 0.16.0（开发中，讨论串 #33）：审核方案决定前置拦截或后置观察，去掉封禁（迁移 0014，只加列，可滚动；核心不变，`hostCompat` 仍 `>=0.3.0 <0.4.0`）
+### moderation 0.16.0（开发中，讨论串 #33）：审核方案决定前置拦截或后置观察，去掉封禁，相似拦截（迁移 0014、0015，只加不删，可滚动；核心不变，`hostCompat` 仍 `>=0.3.0 <0.4.0`）
 
 - **两种工作方式由绑定决定**（CONTRACTS §72.18.1）：绑定（审核方案）新增 `mode`（`pre` 前置拦截 / `post` 后置观察）、`sim_mode`（相似拦截档位，本版只存取）、`sample_rate`（后置抽样比例，从流程移来）。全局 `mode` 由总开关 `enabled` 取代。新版本启动时一次性转换：旧 `mode = enforce` 的部署把所有绑定改为 `pre`；流程 spec 里的抽样比例回填到绑定；设置里的 Jev 默认题集写进没有题集的 Jev / llm_questions 审核器。
 - **去掉封禁、锁定名单和观察级别**（§72.18.2）：删除 `ban` 钩子、自动封禁、升级、allowlist / blocklist 与观察级别；观察名单只记录。表保留，`block_subjects` 继续作按用户的行锁。
 - **流程保存即生效**（§72.18.3）：没有草稿与发布，spec 变化即新版本，可回滚；新保存的流程最多 4 级 × 4 个审核器、只能任一命中、不能有兜底级，存量的 all / at_least / 兜底级照原样运行并标注 `legacy`；流程模拟并入 `POST /test`（可按分组 / 账号匹配方案）；`llm_questions` 审核器不再新建。
 - **设置收敛**（§72.18.4）：新增 `enabled`、`other_retention_days`、`sim_*`；`hit_replay`、`input_overflow`、`cache_entries`、`error_text_max_chars`、`record_overturned`、`record_errors`、`record_pass_input_message`、`pass_retention_days`、`overturned/error_retention_days`、`escalate_*`、`ban_*`、`jev_default_set` 退役（行为固定或折算）。控制台保存设置时保留 `mode` 给 0.15 节点。
 - **接口**（§72.18.5）：删除 `/blocks`、`/watchlist/:id/lock`、`/flows/:id/publish`、`/flows/:id/simulate`、`/flows/:id/groups`、`/import`；`/bindings`、`FlowView`、`/status`、观察名单的字段随之变化。控制台只做了必要的最小改动（删封禁页、锁定名单、级别与导入；流程页经 `host.ts` 适配新接口），界面改版另做。
+- **相似拦截**（§72.19，默认关闭）：与审核器判过的命中高度相似的内容按绑定的 `sim_mode` 处理——`shadow` 只记录本来会做的动作，`enforce` 直接拦截（前置拒绝，后置记为命中，不调审核器、不算新违规）或进复审带（照常送审，审核器放行时记录标“相似冲突”）。精确放行过的段不会被相似拦截；相似拦截的结果不再产生条目。条目存 PG（迁移 0015 新表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`），各节点内存索引经广播 `sim.changed` 与轮询同步；复审误拦会降级来源条目并记负例，确认会升为强条目；`cleanup` 每天重建停用 shingle 表。记录加 `match`（exact / similar / auditor）、`sim_action`、`sim_conflict`（可筛选），详情加 `sim`、`sim_source`；`/status` 的今日计数加 `exact_hits`、`sim_blocked`、`sim_review`、`sim_shadow`、`sim_conflict`。
 - 滚动与回退（§72.18.6）：0.15 节点在滚动期间按旧方式处理；回退到 0.15 时按绑定的工作方式和抽样比例不再生效。
 
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
