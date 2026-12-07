@@ -7904,7 +7904,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 - **没有按协议筛选账号的列表参数**。谁开放了某个转换协议看 `GET /protocols/:protocol/accounts`（§148.2）。
 - 变更经现有的 `account:changed` 广播失效各节点的调度快照，保存后立即生效。
 
-**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样。三个都从不为 null。
+**`GET /account-types` 的三个协议列表**（`account/types.go`）：`declared_protocols[{protocol, endpoint_id, answer}]` 是类型的声明协议（`answer` 见 §112.18）；`selectable_protocols[]` 是现在可以写进 `extra_protocols` 的协议，每项 `{protocol, label, family, target_protocol, grade, inbound, outbound, lossy_hints, suggested, legacy}`；`suggested_protocols` 是清单 `suggestedProtocols` 的原样；`suggested_model_protocols[{models, protocols}]` 是清单 `suggestedModelProtocols` 的原样（控制台新建表单预填 `model_protocols`，§158）。这些列表都从不为 null。
 
 **账号的 `served_protocols`**：`[{protocol, via, source?, overridden_models, stale, inbound_provider?, outbound_provider?, grade, hops?, models}]`，账号现在实际开放的协议，由三个字段和账号类型算出，与 `Serves` 的判定一致。
 
@@ -7939,7 +7939,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡，账号编辑器部分已过时）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
 
 - **账号编辑器**的“协议与模型”分区（2026-12-05 账号编辑器改为流程图，设计见 [DESIGN-2026-12-05-PROTOCOL-FLOW.md](DESIGN-2026-12-05-PROTOCOL-FLOW.md)；存储与 110.2–110.6 的判定不变，仍是 `protocols`、`extra_protocols`、`model_protocols` 三个字段），卡片顺序是 模型列表 → 模型映射 → 协议（一张卡，右上角切换“可视化 / JSON”）。
-  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号按 `suggested` 预先勾选，卡片顶部提示“已按插件建议预先勾选 N 项，可以修改”；勾选的额外开放协议与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号的表单直接以类型在清单里声明的默认值初始化（`views/accounts/newAccount.ts`：核心空白值 + `default_models`、`default_model_mapping`、`default_limits` 与通用控件默认值、`suggested_protocols`、`suggested_model_protocols`，过滤掉当前服务不了的协议和空规则），后端不套用；新建时切换账号类型就用新类型的默认值重新初始化（凭据以外不保留改动）。勾选的额外开放协议或模型协议规则与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols`、`model_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
   - 模型在出口上选：出口节点有模型按钮（“所有模型” / “N 个模型”，带下拉图标，`aria-expanded`、`aria-controls` 指向面板），点开是“所有模型 / 指定模型”面板，指定时用账号模型列表的标签选（列表为空时手输；有映射的模型在标签的提示框里写出映射目标）。出口勾选关掉，连到它的入口一起关；出口指定模型时，出口和所有已勾选的、连到它的入口一起改成这组模型（原生出口写 `"*"` 条目，入口写进 `model_protocols`）；入口勾上后默认跟随出口的模型。与默认相同的模型条目自动清掉。
   - **入口单独选模型**（2026-12-06）：勾上的经转换入口（不含透传行和孤儿入口）右侧也有模型按钮，与出口同一个组件，点开在这个入口下方展开“跟随出口 / 指定模型”面板（下方的行和连线随面板下移）。整张卡同一时间只开一个模型面板，出口的和入口的共用一个打开状态，点开另一个先前那个就关上；协议被关闭（无论怎么关的：取消勾选、随出口关闭、JSON 读回、恢复插件建议）时面板一并关上，再勾上不自动弹出。指定模型只改这个入口，能选的是出口服务的模型（出口是所有模型时是账号的模型列表），面板另外列出它当前服务、不在可选列表里的模型（旧数据），出口面板同样；入口不服务列表里任何模型（模型列表为空）时选“指定模型”不改数据（JSON 不变），按钮显示“指定模型”，输入第一个模型才写入；入口的模型全部取消即关闭它。入口模型与出口相同即跟随（按钮文案与出口一样），不同显示“N 个模型”；JSON 里每个入口都写出自己的模型（`from` 的值），读回时与出口相同即跟随，与旧数据同一表示。出口改模型时，跟随的入口一起改，单独指定过的入口取与出口新模型的交集，交集为空就关闭。唯一出口不能指定模型不变，但入口在唯一出口下可以单独指定模型（出口仍服务所有模型；存成没有 `"*"` 的按模型条目，110.6 的校验接受）。设计见 DESIGN-2026-12-05-PROTOCOL-FLOW §3.7。
   - **唯一出口不能指定模型**：账号只有一个出口时，指定模型会让其余模型一个协议都没有（`"*"` 条目协议为空，后端报 `required`），“指定模型”不可选并提示改账号的模型列表；关掉另一个出口、剩下的唯一出口原来是“指定模型”时，它和跟随它的入口自动回到所有模型；JSON 里给唯一开着的出口指定模型报“只剩一个出口时不能指定模型，请改账号的模型列表”。旧数据已经是“指定模型”的照常显示，可视化和 JSON 里都还能改它的模型或改回所有模型。
@@ -8736,10 +8736,11 @@ ALTER TABLE usage_logs
 ```
 
 - **`suggestedProtocols`**：类型声明的协议之外，建议新账号经转换开放的客户端协议（协议 id，不是端点 id，没有通配）。**只是建议**：控制台新建账号时按它预先勾选“额外开放协议”，管理员可以改；它不替任何账号开放协议，也不影响已有账号（§110.2）。接口创建账号不带 `extra_protocols` 时一个都不开。
-- **`conversionOptions`**：按客户端协议给转换器的选项，键必须在 `suggestedProtocols` 里；选项名目前只有 `model`（`manifest.ConversionOptionModel`）：转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3）。
-- **清单检查**（`sdk/manifest/check/answer.go` `suggestedProtocols`）：建议的协议重复、是类型自己声明的协议、不存在、是从不经转换的协议（任务）或计数协议（跟随同族生成协议，不单独建议）时报 `suggested_protocol`（2026-12-05 起 WebSocket 协议放行，§154.7）；现在没有已安装的转换器能把它接到类型的声明协议上只是警告 `suggested_unserved`（提供转换器的插件可以后装）。`conversionOptions` 的键不在建议里、选项名未知、`model` 不是完整模型 ID 报 `conversion_options`。离线打包解析不了外部平台的协议时放行，安装时再查。
+- **`suggestedModelProtocols`**：同样只是建议，控制台新建账号时预填“模型的协议限定”（`model_protocols`），见 §158。
+- **`conversionOptions`**：按客户端协议给转换器的选项，键必须在 `suggestedProtocols` 或某条 `suggestedModelProtocols` 的 `protocols` 里（核心 0.3.4 起放宽，§158）；选项名目前只有 `model`（`manifest.ConversionOptionModel`）：转换器在客户端模型以外要用的上游模型（生图转换里驱动工具调用的对话模型，121.3）。
+- **清单检查**（`sdk/manifest/check/answer.go` `suggestedProtocols`）：建议的协议重复、是类型自己声明的协议、不存在、是从不经转换的协议（任务）或计数协议（跟随同族生成协议，不单独建议）时报 `suggested_protocol`（2026-12-05 起 WebSocket 协议放行，§154.7）；现在没有已安装的转换器能把它接到类型的声明协议上只是警告 `suggested_unserved`（提供转换器的插件可以后装）。`conversionOptions` 的键既不在 `suggestedProtocols` 也不在 `suggestedModelProtocols` 里、选项名未知、`model` 不是完整模型 ID 报 `conversion_options`。离线打包解析不了外部平台的协议时放行，安装时再查。
 - **被取代的写法**：协议 2 的 `accountTypes[].platforms[].adapted`（键是端点 id，值 `{model}`）和 `adaptOptions` 在协议 3 删除，带它们的包按旧契约拒绝（§112.10）。对应关系：`adapted` 的键换成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 换成 `conversionOptions[协议].model`。区别是它不再对类型的所有账号默认生效（§83.3）；存量账号由迁移 0130 保持原样（§110.10）。注册表里“声明了适配而核心没有对应转换就不绑定类型”的检查（`unservedAdapted`）一并删除：没有转换器时类型照常绑定，那个协议只是不可勾选。
-- 第一方插件：codex `codex_device`、`codex_oauth` 如上；azure-openai `azure_deployment`（声明 chat、embeddings）建议 `openai.responses`（`/v1/responses` 转成 chat）。
+- 第一方插件：上面的示例是 codex 0.6.x 的写法；各类型现在的建议见 §158.3（codex 0.7.0 起生图改由 `suggestedModelProtocols` 只对 `gpt-image-2` 建议 `openai.images`）。
 
 **转换器归谁、能不能换**（规则在 CONVERT-MATRIX §4.2，接口在 §148）：每个协议的入站侧（解析客户端请求、写客户端回答）和出站侧（构造上游请求、读上游回答）各有一个所有者：内置平台的协议归核心，插件平台的协议归声明该平台的插件。别的插件可以在清单 `converters` 里为同一协议提供转换器，但只有管理员在“协议与转换”页或安装审查时明确选择，入站侧才换成它；出站侧不能替换。账号类型的清单不决定谁转换，只说建议开放哪些协议。本节的生图转换由核心的过渡转换器提供（`legacy`），不参与替换。
 
@@ -8817,8 +8818,8 @@ ALTER TABLE usage_logs
 
 ### 121.9 协议绑定与管理员要做什么
 
-- 生图协议是 codex 类型没有声明的协议，要账号开放才服务（§110）：新建账号时控制台按建议预先勾选 `openai.chat`、`openai.images`；升级前就有的 codex 账号由迁移 0130 写好 `extra_protocols`（迁移 0132 再把 `openai.images_edit` 并入 `openai.images`），行为不变。
-- 实际调度还要过模型白名单与价格：给 codex 账号的模型列表加 `gpt-image-2`（codex 清单的 `defaultModels` 只加了这一个，新账号预填；列表为空的账号不用加）、给 `gpt-image-2` 录 §118.6 的表达式价格；建议在“模型的协议限定”里把 `gpt-image-2` 限定到 `openai.images`。不要把 2.5、2.6 等名字加进 codex 账号（上游只有一个生图模型，别的名字只是别名）。
+- 生图协议是 codex 类型没有声明的协议，要账号开放才服务（§110）：codex 0.7.0 起控制台新建账号时按建议在“模型的协议限定”里预填 `gpt-image-2` → `openai.images`（§158），更早的版本预先勾选 `openai.images`；升级前就有的 codex 账号由迁移 0130 写好 `extra_protocols`（迁移 0132 再把 `openai.images_edit` 并入 `openai.images`），行为不变。
+- 实际调度还要过模型白名单与价格：给 codex 账号的模型列表加 `gpt-image-2`（codex 清单的 `defaultModels` 只加了这一个，新账号预填；列表为空的账号不用加）、给 `gpt-image-2` 录 §118.6 的表达式价格；建议在“模型的协议限定”里把 `gpt-image-2` 限定到 `openai.images`（codex 0.7.0 起控制台新建时已预填）。不要把 2.5、2.6 等名字加进 codex 账号（上游只有一个生图模型，别的名字只是别名）。
 - 不想让某个 codex 账号出图：在“额外开放协议”里取消 `openai.images`（生图与改图一起关）。
 - 账号测试（§122）：`openai.images` 是类型所声明平台上的转换协议，测试带了模型名时纳入（排在声明协议之后）；codex 插件按 `protocols` 组生图测试请求（§122.3）。
 
@@ -10845,3 +10846,39 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 - **请求**：走辅助进程的 native-tls HTTP 客户端（与官方 HTTP 同一套 TLS 指纹），URL 是上游同一主机的 `/backend-api/wham/accounts/check`。头的顺序是 `user-agent`、`authorization`、`chatgpt-account-id`、`accept: */*`、`accept-encoding: zstd,gzip`，`host` 由 HTTP 层补上；代理和 Cookie 作用域与原请求相同；原请求是账号测试这类一次性请求（`ephemeral`）时，检查也是一次性的，回应里的 Cookie 不写进账号的 Cookie 存储。凭据取自同一个请求的 `authorization` 和 `chatgpt-account-id`。
 - **结果**：最多等 5 秒（官方 `exec_bootstrap_get` 的上限），之后照常建连或发请求。回应内容不用；失败或超时不影响原请求，也不改账号状态。
 - **代理**：账号配的是 `socks5(h)://` 代理时，辅助进程的 HTTP（包括这条检查）走真正的 SOCKS5；官方 HTTP 客户端没开 socks 特性，会对 socks 端口发 HTTP CONNECT。两种走法到上游是同一条 TLS 连接，上游看不到差别。这是已知差异（用户决定，讨论串 #27），比对时用 `fpcapture compare -socks-http-proxy` 忽略。
+
+## 158. 清单的模型协议建议 `suggestedModelProtocols`；第一方插件的建议协议调整（2026-12-07，讨论串 #31；核心 0.3.4；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：清单账号类型加 `suggestedModelProtocols`（`manifest.ModelProtocolRule`、`manifest.MaxSuggestedModelProtocols`），`conversionOptions` 的键放宽，`GET /account-types` 加 `suggested_model_protocols`；codex 0.7.0）
+
+### 158.1 口径
+
+插件声明的默认账号配置（`suggestedProtocols`、`suggestedModelProtocols`、`defaultModels`、`defaultModelMapping`、`defaultLimits`）**只由控制台在新建账号表单里预填**，管理员可以改。核心不做任何缺省套用：经 API 创建账号时不带的字段保持原有行为（`extra_protocols`、`model_protocols` 不带就是空，`models` 不带就是所有模型），也不影响存量账号。
+
+### 158.2 清单：`suggestedModelProtocols`
+
+```json
+"suggestedModelProtocols": [{"models": ["gpt-image-2"], "protocols": ["openai.images"]}]
+```
+
+- 形状同账号的 `model_protocols` 条目（`manifest.ModelProtocolRule`，核心是 `core.ModelProtocolRule`）：控制台新建账号时预填进“模型的协议限定”。账号保存后，条目里的模型只在条目的协议下服务（§110）。
+- 清单检查（`sdk/manifest/check/answer.go` `suggestedModelProtocols`，错误码 `suggested_model_protocols`）：最多 50 条（`manifest.MaxSuggestedModelProtocols`，与账号上限相同）；每条至少一个模型、最多 500 个；模型是完整模型 ID（`manifest.ValidModelID`），不允许 `*`；一个模型只出现在一条里；`protocols` 非空、不重复、协议存在、不是计数协议、不是任务协议；协议可以是类型自己声明的，也可以是经转换服务的。经转换的协议现在没有已安装的转换器接到类型的声明协议上只是警告 `suggested_unserved`；离线打包解析不了外部平台的协议时放行。这些与 `suggestedProtocols` 的规则一致。
+- `conversionOptions` 的键放宽为“在 `suggestedProtocols` 或任一 `suggestedModelProtocols` 条目的 `protocols` 里”。
+- `GET /account-types` 的 `suggested_model_protocols` 是清单原样，没有时 `[]`，不为 null。
+
+### 158.3 第一方插件的建议协议
+
+原生声明的协议不写；`openai.responses_ws` 不写。
+
+| 插件与类型 | `suggestedProtocols` |
+|---|---|
+| codex `codex_device`、`codex_oauth`（0.7.0，`hostCompat` `>=0.3.4 <0.4.0`） | `anthropic.messages`、`gemini.generate`、`openai.chat`；另 `suggestedModelProtocols` `gpt-image-2` → `openai.images`（`conversionOptions.openai.images.model` 仍是 `gpt-6-luna`），不再建议对整个账号开 `openai.images` |
+| openai `apikey`（0.7.1）、azure-openai `azure_v1`（0.3.1）、grok-build 三个类型（0.3.1） | `anthropic.messages`、`gemini.generate` |
+| anthropic `apikey`（0.6.1）、relay `relay_key`（0.6.1）、bedrock 三个类型（0.3.1） | `openai.chat`、`openai.responses`、`gemini.generate` |
+| gemini `apikey`（0.6.1）、vertex 三个类型（0.3.1） | `openai.chat`、`openai.responses`、`anthropic.messages` |
+| azure-openai `azure_deployment` | `openai.responses`、`anthropic.messages`、`gemini.generate` |
+
+newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认识 `suggestedModelProtocols`（忽略），清单检查还会拒绝只出现在模型规则里的 `conversionOptions` 键。其余插件 `hostCompat` 不变。
+
+### 158.4 测试
+
+- 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
+- 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。

@@ -20,7 +20,7 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.0" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.1" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
 	// Core 0.3.0 is the first of plugin protocol 4 (exec + net.direct CLI transport bridges since 0.1.321).
