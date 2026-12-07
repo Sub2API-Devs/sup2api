@@ -103,6 +103,6 @@ func TestSQLQuotaRelease(t *testing.T) {
 
 func TestSQLQuotaComplete(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
-		return store.CompleteQuotaSQL(db, snapshotClaim, `{"5h":{}}`, "boom", snapshotTime)
+		return store.CompleteQuotaSQL(db, snapshotClaim, `{"5h":{}}`, store.Strings{"7d"}, "boom", snapshotTime)
 	})
 }
