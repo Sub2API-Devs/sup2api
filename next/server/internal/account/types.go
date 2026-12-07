@@ -38,12 +38,13 @@ type AccountTypeView struct {
 	// can still point an account of the type anywhere
 	// (manifest.AccountType.CustomUpstream).
 	CustomUpstream bool `json:"custom_upstream"`
-	// DefaultModels / DefaultModelMapping are the plugin's suggestions the
-	// console prefills into a new account (CONTRACTS §41); never null.
+	// DefaultModels / DefaultModelMapping are the plugin's defaults of a new
+	// account, which the console prefills and a create leaving them out
+	// gets (CONTRACTS §41, §158); never null.
 	DefaultModels       []string          `json:"default_models"`
 	DefaultModelMapping map[string]string `json:"default_model_mapping"`
-	// DefaultLimits are the plugin's suggested scheduling and limits of a new
-	// account (CONTRACTS §68.5); absent when the type declares none.
+	// DefaultLimits are the plugin's default scheduling and limits of a new
+	// account (CONTRACTS §68.5, §158); absent when the type declares none.
 	DefaultLimits    *DefaultLimitsView                       `json:"default_limits,omitempty"`
 	CommonControls   map[string]manifest.AccountCommonControl `json:"common_controls,omitempty"`
 	ExtensionsSchema json.RawMessage                          `json:"extensions_schema,omitempty"`
@@ -57,10 +58,14 @@ type AccountTypeView struct {
 	// SelectableProtocols are the protocols an account of the type may list
 	// in extra_protocols now: those the type serves through a conversion.
 	// SuggestedProtocols are the ones its plugin suggests opening, which the
-	// console preselects for a new account (a create through the API opens
-	// only what it lists). Neither is ever null.
+	// console preselects and a create leaving extra_protocols out opens
+	// (those a conversion serves, CONTRACTS §158). Neither is ever null.
 	SelectableProtocols []SelectableProtocol `json:"selectable_protocols"`
 	SuggestedProtocols  []string             `json:"suggested_protocols"`
+	// SuggestedModelProtocols are the plugin's default model_protocols of a
+	// new account, as declared (a create drops the protocols the type
+	// cannot serve then); never null.
+	SuggestedModelProtocols []core.ModelProtocolRule `json:"suggested_model_protocols"`
 }
 
 // DeclaredProtocol is a protocol an account type declares: an endpoint of
@@ -202,30 +207,31 @@ type EndpointView struct {
 
 func typeView(ctx context.Context, g core.Generation, b core.AccountTypeBinding, conv core.ProtocolConverters) AccountTypeView {
 	v := AccountTypeView{
-		PluginKey:           b.Plugin.Key,
-		PluginVersion:       b.Plugin.Version,
-		AssetBase:           b.Plugin.AssetBase,
-		Trust:               b.Plugin.Trust,
-		Icon:                b.Type.Icon,
-		Type:                b.Type.ID,
-		Label:               b.Type.Label,
-		Description:         b.Type.Description,
-		CreationGroup:       b.Type.CreationGroup,
-		AuthMethodLabel:     b.Type.AuthMethodLabel,
-		Form:                FormView{Mode: b.Type.Form.Mode, Page: b.Type.Form.Page, Component: b.Type.Form.Component},
-		SensitiveFields:     b.Type.SensitiveFields,
-		GuardedSettings:     b.Type.GuardedSettings,
-		CustomUpstream:      b.Type.CustomUpstream(),
-		DefaultModels:       b.Type.DefaultModels,
-		DefaultModelMapping: b.Type.DefaultModelMapping,
-		DefaultLimits:       defaultLimitsView(b.Type.DefaultLimits),
-		CommonControls:      controlsView(b.Type.CommonControls),
-		ExtensionsSchema:    b.Type.ExtensionsSchema,
-		Platforms:           typePlatforms(g, b),
-		Endpoints:           servedEndpoints(g, b, conv),
-		DeclaredProtocols:   declaredProtocols(g, b),
-		SelectableProtocols: selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, conv)),
-		SuggestedProtocols:  append([]string{}, b.Type.SuggestedProtocols...),
+		PluginKey:               b.Plugin.Key,
+		PluginVersion:           b.Plugin.Version,
+		AssetBase:               b.Plugin.AssetBase,
+		Trust:                   b.Plugin.Trust,
+		Icon:                    b.Type.Icon,
+		Type:                    b.Type.ID,
+		Label:                   b.Type.Label,
+		Description:             b.Type.Description,
+		CreationGroup:           b.Type.CreationGroup,
+		AuthMethodLabel:         b.Type.AuthMethodLabel,
+		Form:                    FormView{Mode: b.Type.Form.Mode, Page: b.Type.Form.Page, Component: b.Type.Form.Component},
+		SensitiveFields:         b.Type.SensitiveFields,
+		GuardedSettings:         b.Type.GuardedSettings,
+		CustomUpstream:          b.Type.CustomUpstream(),
+		DefaultModels:           b.Type.DefaultModels,
+		DefaultModelMapping:     b.Type.DefaultModelMapping,
+		DefaultLimits:           defaultLimitsView(b.Type.DefaultLimits),
+		CommonControls:          controlsView(b.Type.CommonControls),
+		ExtensionsSchema:        b.Type.ExtensionsSchema,
+		Platforms:               typePlatforms(g, b),
+		Endpoints:               servedEndpoints(g, b, conv),
+		DeclaredProtocols:       declaredProtocols(g, b),
+		SelectableProtocols:     selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, conv)),
+		SuggestedProtocols:      append([]string{}, b.Type.SuggestedProtocols...),
+		SuggestedModelProtocols: suggestedModelProtocols(b.Type.SuggestedModelProtocols),
 	}
 	if b.Plugin.Manifest != nil {
 		v.PluginName = b.Plugin.Manifest.Name
@@ -444,4 +450,14 @@ func (s *Service) typeLabel(pluginKey, typ string) manifest.LocalizedText {
 		return b.Type.Label
 	}
 	return nil
+}
+
+// suggestedModelProtocols is the type's SuggestedModelProtocols in the
+// account API shape; never nil.
+func suggestedModelProtocols(in []manifest.ModelProtocolRule) []core.ModelProtocolRule {
+	out := make([]core.ModelProtocolRule, len(in))
+	for i, r := range in {
+		out[i] = core.ModelProtocolRule{Models: append([]string{}, r.Models...), Protocols: append([]string{}, r.Protocols...)}
+	}
+	return out
 }
