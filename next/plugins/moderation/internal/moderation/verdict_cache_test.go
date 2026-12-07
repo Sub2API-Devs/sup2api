@@ -12,6 +12,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"gorm.io/gorm"
 )
 
 // Verdict cache (CONTRACTS §72.4, DESIGN-2026-11-10 §5): hits are cached per
@@ -197,12 +198,9 @@ func TestReplayIsNotAViolation(t *testing.T) {
 	if a, hit, rep := flowRow(); a != 2 || hit != 2 || rep != 1 {
 		t.Fatalf("flow row after the replay = %d %d %d", a, hit, rep)
 	}
-	// Two suspicious records, one violation: the ban threshold is not reached.
-	if n, err := countViolations(db, 3, p.now().Add(-24*time.Hour)); err != nil || n != 1 {
-		t.Fatalf("violations = %d %v", n, err)
-	}
-	if p.isBlocked(3) || len(decodeData[[]Block](t, h.Do("GET", "/blocks", nil, nil))) != 0 {
-		t.Fatal("a replay banned the user")
+	// Two suspicious records, one violation.
+	if n := violations(t, db, 3); n != 1 {
+		t.Fatalf("violations = %d", n)
 	}
 	// Another user sending the same content is replayed too and stays off
 	// the watch list.
@@ -216,11 +214,11 @@ func TestReplayIsNotAViolation(t *testing.T) {
 	if err := db.Raw(`SELECT (SELECT count(*) FROM plg_moderation__watchlist WHERE user_id = 4), (SELECT count(*) FROM plg_moderation__user_daily WHERE user_id = 4)`).Row().Scan(&watched, &days); err != nil {
 		t.Fatal(err)
 	}
-	if watched != 0 || days != 0 || p.watchLevel(4) != "" {
+	if _, inMemory := (*p.watch.Load())[4]; watched != 0 || days != 0 || inMemory {
 		t.Fatalf("user 4 after a replay: watched %d, daily rows %d", watched, days)
 	}
-	if n, err := countViolations(db, 4, p.now().Add(-24*time.Hour)); err != nil || n != 0 {
-		t.Fatalf("violations of user 4 = %d %v", n, err)
+	if n := violations(t, db, 4); n != 0 {
+		t.Fatalf("violations of user 4 = %d", n)
 	}
 	if n := mod.count("/v1/moderations"); n != calls {
 		t.Fatalf("replays called upstream: %d -> %d", calls, n)
@@ -468,14 +466,13 @@ func TestVerdictCacheScope(t *testing.T) {
 		t.Fatalf("flow B = %+v, calls %d", r, calls())
 	}
 	fp := fpA()
-	// A new version of flow A that only changes the sample rate.
-	spec.SampleRate = 50
-	decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d", flowA), nil, map[string]any{"name": "f", "draft": spec}))
-	if pub := decodeData[FlowView](t, h.Do("POST", fmt.Sprintf("/flows/%d/publish", flowA), nil, map[string]any{"expected_version": 1})); pub.Version != 2 {
-		t.Fatalf("published = %+v", pub)
+	// A new version of flow A that only changes the total timeout.
+	spec.SampleRate, spec.TotalTimeoutMs = 0, 20000
+	if pub := decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d", flowA), nil, map[string]any{"name": "f", "spec": spec})); pub.Version != 2 {
+		t.Fatalf("saved = %+v", pub)
 	}
 	if r := send(9); !replayed(r) || !strings.Contains(r.GetNote(), " v2 ") || calls() != 2 || fpA() != fp {
-		t.Fatalf("after a sample rate change = %+v, calls %d, fp %s -> %s", r, calls(), fp, fpA())
+		t.Fatalf("after a timeout change = %+v, calls %d, fp %s -> %s", r, calls(), fp, fpA())
 	}
 	// The channel's timeout.
 	decodeData[ChannelView](t, h.Do("PUT", fmt.Sprintf("/channels/%d", channel.ID), nil, map[string]any{"type": channel.Type, "name": channel.Name,
@@ -1093,4 +1090,16 @@ func TestReviewOnANodeThatDidNotJudge(t *testing.T) {
 	if r := mustHook(t, h, rawReq(3, "", protoAnthropic, pairWhole)); r.GetNote() != cachedPass || calls.Load() != n || kvCount(t, fh, "h:") != 0 {
 		t.Fatalf("after the broadcast = %+v (%d upstream calls, %d hit entries)", r, calls.Load()-n, kvCount(t, fh, "h:"))
 	}
+}
+
+// violations counts uid's violations: suspicious requests (one per request
+// id), false positives and replayed cached hits excluded.
+func violations(t *testing.T, db *gorm.DB, uid int64) (n int64) {
+	t.Helper()
+	err := db.Raw(`SELECT count(DISTINCT CASE WHEN request_id = '' THEN id::text ELSE request_id END) FROM plg_moderation__events
+		WHERE user_id = ? AND result IN ('hit', 'block') AND review_status <> 'false_positive' AND NOT replayed`, uid).Row().Scan(&n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

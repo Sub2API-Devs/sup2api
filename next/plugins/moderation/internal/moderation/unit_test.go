@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,7 +182,7 @@ func TestRunFlow(t *testing.T) {
 	tr = runFlow(context.Background(), spec(one(1), one(2)), 5*time.Second, scripted(map[int64]Outcome{1: hit("a", 0.8), 2: fail}, nil))
 	rec = eventRec{}
 	rec.fillFromTrace(tr, false)
-	if rec.Result != ResultHit || rec.HighestCategory != "a" || !tr.Errored || !tr.keepsMessage() {
+	if rec.Result != ResultHit || rec.HighestCategory != "a" || !tr.Errored {
 		t.Fatalf("errored second stage = %s (%+v)", rec.Result, tr)
 	}
 	// Timeout: the slow auditor never decides, the stage fails and the run
@@ -306,7 +307,7 @@ func TestRecordResultOfTrace(t *testing.T) {
 		refused  bool
 		result   string
 		severity string
-		keeps    bool // keepsMessage
+		keeps    bool // a hit category on the record
 	}{
 		{"hit", Trace{Final: Hit, Decider: 0, Stages: []StageTrace{hitSt}}, false, ResultHit, "high", true},
 		{"pre hit is a block", Trace{Final: Hit, Decider: 0, Stages: []StageTrace{hitSt}}, true, ResultBlock, "high", true},
@@ -328,9 +329,6 @@ func TestRecordResultOfTrace(t *testing.T) {
 			rec.fillFromTrace(tc.tr, tc.refused)
 			if rec.Result != tc.result || rec.Severity != tc.severity {
 				t.Fatalf("result = %s severity = %q, want %s %q", rec.Result, rec.Severity, tc.result, tc.severity)
-			}
-			if got := tc.tr.keepsMessage(); got != tc.keeps {
-				t.Fatalf("keepsMessage = %v", got)
 			}
 			wantCats := 0
 			if tc.keeps {
@@ -452,40 +450,30 @@ func TestDecodeSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Mode != ModeObserve || s.BlockStatus != 500 || s.HitRetentionDays != 400 || s.PassRetentionDays != 3 ||
-		s.WatchDays != 1 || s.InputMaxChars != 12000 || !s.AutoWatch {
+	if !s.Enabled || s.legacyMode != ModeObserve || s.BlockStatus != 500 || s.HitRetentionDays != 400 ||
+		s.WatchDays != 1 || s.InputMaxChars != 12000 || !s.AutoWatch || !s.StoreText || s.OtherRetentionDays != 30 {
 		t.Fatalf("settings = %+v", s)
 	}
-	// A missing record_pass_input_message is on.
+	// pass_retention_days is fixed at 3 (0.16.0).
 	c := compile(s)
-	if !c.enabled || c.defaultLevel != LevelObserve || c.retention[ResultPass] != 3*24*time.Hour || !s.RecordPassInputMessage {
+	if c.retention[ResultPass] != 3*24*time.Hour || c.retention[ResultError] != 30*24*time.Hour {
 		t.Fatalf("config = %+v", c)
 	}
-	if s, _ := DecodeSettings([]byte(`{"record_pass_input_message":false}`)); s.RecordPassInputMessage {
-		t.Fatal("record_pass_input_message false ignored")
+	// fail_policy: default, a value, an unknown one.
+	if s.FailPolicy != FailOpen {
+		t.Fatalf("default fail_policy %q", s.FailPolicy)
 	}
-	// hit_replay and fail_policy (0.10.0): defaults, a value, an unknown one.
-	if s.HitReplay != HitReplayNewContent || s.FailPolicy != FailOpen {
-		t.Fatalf("defaults %q %q", s.HitReplay, s.FailPolicy)
+	if s, _ := DecodeSettings([]byte(`{"fail_policy":"close_pre"}`)); s.FailPolicy != FailClosePre {
+		t.Fatalf("set %q", s.FailPolicy)
 	}
-	if s, _ := DecodeSettings([]byte(`{"hit_replay":"whole","fail_policy":"close_pre"}`)); s.HitReplay != HitReplayWhole || s.FailPolicy != FailClosePre {
-		t.Fatalf("set %q %q", s.HitReplay, s.FailPolicy)
-	}
-	if s, _ := DecodeSettings([]byte(`{"hit_replay":"x","fail_policy":"close_all"}`)); s.HitReplay != HitReplayNewContent || s.FailPolicy != FailOpen {
-		t.Fatalf("unknown %q %q", s.HitReplay, s.FailPolicy)
-	}
-	for mode, want := range map[string]string{ModeOff: LevelObserve, ModeObserve: LevelObserve, ModeEnforce: LevelEnforce} {
-		s := DefaultSettings()
-		s.Mode = mode
-		if c := compile(s); c.defaultLevel != want || c.enabled != (mode != ModeOff) {
-			t.Fatalf("mode %s: default level %q, enabled %v", mode, c.defaultLevel, c.enabled)
-		}
+	if s, _ := DecodeSettings([]byte(`{"fail_policy":"close_all"}`)); s.FailPolicy != FailOpen {
+		t.Fatalf("unknown %q", s.FailPolicy)
 	}
 	if _, err := DecodeSettings([]byte(`[1]`)); err == nil {
 		t.Fatal("array accepted")
 	}
 	s, _ = DecodeSettings([]byte(`{"block_status":451,"jev_default_set":{"items":[{"category":"custom/x","question":"q"}]}}`))
-	if s.BlockStatus != 451 || s.JevDefaultSet != nil {
+	if s.BlockStatus != 451 || s.legacyJevSet != nil {
 		t.Fatal("an invalid jev_default_set (no label, no threshold) must be ignored")
 	}
 }
@@ -529,35 +517,51 @@ func TestVerdictCacheTTLSettings(t *testing.T) {
 	}
 }
 
-// ban_window_seconds (0.11.0) replaces ban_window_hours, which is read
-// (retiredKeys) until the new key is saved; the ban reason names the window
-// in its largest whole unit.
-func TestBanWindowSettings(t *testing.T) {
+// The keys 0.16.0 retired (CONTRACTS §72.10): mode is read as the master
+// switch while enabled is absent, overturned_retention_days and
+// error_retention_days as other_retention_days (the longer one), and the
+// others are not read at all.
+func TestRetiredSettings016(t *testing.T) {
 	for _, tc := range []struct {
-		raw string
-		sec int
+		raw     string
+		enabled bool
+		other   int
 	}{
-		{`{}`, 86400},
-		{`{"ban_window_seconds":90}`, 90},
-		{`{"ban_window_seconds":0}`, 1},
-		{`{"ban_window_seconds":99999999}`, 31536000},
-		{`{"ban_window_hours":2}`, 7200},
-		{`{"ban_window_hours":"x"}`, 86400},
-		{`{"ban_window_hours":2,"ban_window_seconds":600}`, 600},
+		{`{}`, false, 30},
+		{`{"mode":"off"}`, false, 30},
+		{`{"mode":"observe"}`, true, 30},
+		{`{"mode":"enforce"}`, true, 30},
+		{`{"mode":"bogus"}`, false, 30},
+		{`{"mode":"enforce","enabled":false}`, false, 30},
+		{`{"mode":"off","enabled":true}`, true, 30},
+		{`{"overturned_retention_days":10}`, false, 10},
+		{`{"error_retention_days":60}`, false, 60},
+		{`{"overturned_retention_days":10,"error_retention_days":3}`, false, 10},
+		{`{"overturned_retention_days":90,"other_retention_days":5}`, false, 5},
 	} {
 		s, err := DecodeSettings([]byte(tc.raw))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c := compile(s); s.BanWindowSeconds != tc.sec || c.banWindow != time.Duration(tc.sec)*time.Second {
-			t.Errorf("%s: %d s, want %d", tc.raw, s.BanWindowSeconds, tc.sec)
+		if s.Enabled != tc.enabled || s.OtherRetentionDays != tc.other {
+			t.Errorf("%s: enabled %v other %d, want %v %d", tc.raw, s.Enabled, s.OtherRetentionDays, tc.enabled, tc.other)
 		}
 	}
-	for sec, want := range map[int]string{86400: "3 violations within 24h / 24 小时内违规 3 次", 600: "3 violations within 10m / 10 分钟内违规 3 次",
-		90: "3 violations within 90s / 90 秒内违规 3 次"} {
-		if got := violationsReason(3, sec); got != want {
-			t.Errorf("%d s: %q", sec, got)
-		}
+	// Not read: the result is the defaults.
+	s, _ := DecodeSettings([]byte(`{"ban_threshold":3,"ban_window_seconds":60,"ban_duration_hours":1,"escalate_violations":2,
+		"escalate_window_seconds":60,"hit_replay":"whole","input_overflow":"block","cache_entries":5000,"record_overturned":false,
+		"record_errors":false,"record_pass_input_message":false,"error_text_max_chars":10,"pass_retention_days":1,"api_key":"k"}`))
+	d := DefaultSettings()
+	if !reflect.DeepEqual(s, d) {
+		t.Fatalf("retired keys read: %+v", s)
+	}
+	// The similarity settings: defaults, clamped into 0..1.
+	if d.SimEnabled || d.SimBlockThreshold != 0.85 || d.SimReviewThreshold != 0.5 || d.SimContainment != 0.9 || d.SimConfirmedThreshold != 0.8 || d.SimMinShingles != 30 {
+		t.Fatalf("sim defaults = %+v", d)
+	}
+	if s, _ := DecodeSettings([]byte(`{"sim_enabled":true,"sim_block_threshold":3,"sim_review_threshold":-1,"sim_min_shingles":0}`)); !s.SimEnabled ||
+		s.SimBlockThreshold != 1 || s.SimReviewThreshold != 0 || s.SimMinShingles != 1 {
+		t.Fatalf("sim clamped = %+v", s)
 	}
 }
 

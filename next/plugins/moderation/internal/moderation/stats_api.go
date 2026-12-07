@@ -251,16 +251,44 @@ type TodayCounts struct {
 
 // WatchCounts are the watch list header counts.
 type WatchCounts struct {
-	Watching        int64 `json:"watching"`
+	Watching int64 `json:"watching"`
+	// WatchingWithNew: entries with hits since they were last seen.
 	WatchingWithNew int64 `json:"watching_with_new"`
-	Blocking        int64 `json:"blocking"`
-	// BlockingWithNew: enforce-level entries with hits since they were last
-	// seen. Under the default level enforce new entries join at enforce, so
-	// this is where users with new hits show.
-	BlockingWithNew int64 `json:"blocking_with_new"`
-	// Locked: the entries of the user lists (locks.go), counted in the
-	// levels above too.
-	Locked int64 `json:"locked"`
+}
+
+// SchemeCounts is the status bar of the bindings (CONTRACTS §72.18): the
+// bindings to a flow (not to flow 0), by mode and similarity block, and
+// those whose flow does not apply (Binding.Inactive, also in
+// Status.StaleBindings).
+type SchemeCounts struct {
+	Total      int `json:"total"`
+	Pre        int `json:"pre"`
+	Post       int `json:"post"`
+	SimShadow  int `json:"sim_shadow"`
+	SimEnforce int `json:"sim_enforce"`
+	Inactive   int `json:"inactive"`
+}
+
+// add counts b.
+func (c *SchemeCounts) add(b Binding) {
+	if b.Inactive {
+		c.Inactive++
+	}
+	if b.FlowID == 0 {
+		return
+	}
+	c.Total++
+	if b.Mode == BindingPre {
+		c.Pre++
+	} else {
+		c.Post++
+	}
+	switch b.SimMode {
+	case SimShadow:
+		c.SimShadow++
+	case SimEnforce:
+		c.SimEnforce++
+	}
 }
 
 // HealthRow is the last-hour health of an auditor or a channel.
@@ -318,12 +346,12 @@ type StatusCosts struct {
 
 // Status is GET /status.
 type Status struct {
-	Enabled bool   `json:"enabled"`
-	Running bool   `json:"running"`
-	Mode    string `json:"mode"`
-	// DefaultLevel is the level mode gives a user without a watch entry
-	// (observe when mode is off).
-	DefaultLevel string        `json:"default_level"`
+	Enabled bool `json:"enabled"`
+	Running bool `json:"running"`
+	// Schemes counts the bindings; SimEnabled is the similarity master
+	// switch (settings sim_enabled).
+	Schemes      SchemeCounts  `json:"schemes"`
+	SimEnabled   bool          `json:"sim_enabled"`
 	AlertPercent int           `json:"error_rate_alert_percent"`
 	Today        TodayCounts   `json:"today"`
 	TodayFrom    time.Time     `json:"today_from"`
@@ -364,7 +392,7 @@ func (p *Plugin) status(ctx context.Context, db *gorm.DB, ck clock) (*Status, er
 		return nil, err
 	}
 	sum := sumStatusRows(rows, today, lastHour)
-	out := &Status{Enabled: c.enabled, Running: p.host != nil, Mode: c.Mode, DefaultLevel: c.defaultLevel, AlertPercent: c.ErrorRateAlertPercent, TodayFrom: today,
+	out := &Status{Enabled: c.Enabled, Running: p.host != nil, SimEnabled: c.SimEnabled, AlertPercent: c.ErrorRateAlertPercent, TodayFrom: today,
 		Today: sum.today, Auditors: sum.health(c.ErrorRateAlertPercent), Funnels: sum.funnels(names), Queue: p.queues(), Runtime: p.runtimeState(),
 		Costs: StatusCosts{Channels: []CostRef{}, Auditors: costRefs(sum.auditorCosts)}, Channels: []HealthRow{}}
 	if err := p.addChannelStatus(ctx, db, out, from, today, lastHour, c.ErrorRateAlertPercent); err != nil {
@@ -375,10 +403,9 @@ func (p *Plugin) status(ctx context.Context, db *gorm.DB, ck clock) (*Status, er
 		return nil, err
 	}
 	for _, b := range bindings {
-		if b.Inactive {
-			out.StaleBindings++
-		}
+		out.Schemes.add(b)
 	}
+	out.StaleBindings = out.Schemes.Inactive
 	out.Watch, err = p.watchCounts(db)
 	return out, err
 }
@@ -510,10 +537,7 @@ func (r *channelStat) health() bool { return r.source == SourceAudit }
 // hits.
 func (p *Plugin) watchCounts(db *gorm.DB) (WatchCounts, error) {
 	var w WatchCounts
-	err := db.Model(&model.Watch{}).Select(`count(*) FILTER (WHERE level = 'observe') AS watching,
-			count(*) FILTER (WHERE level = 'observe' AND hits_since_seen > 0) AS watching_with_new,
-			count(*) FILTER (WHERE level = 'enforce') AS blocking,
-			count(*) FILTER (WHERE level = 'enforce' AND hits_since_seen > 0) AS blocking_with_new, count(*) FILTER (WHERE locked) AS locked`).
+	err := db.Model(&model.Watch{}).Select(`count(*) AS watching, count(*) FILTER (WHERE hits_since_seen > 0) AS watching_with_new`).
 		Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Scan(&w).Error
 	return w, err
 }

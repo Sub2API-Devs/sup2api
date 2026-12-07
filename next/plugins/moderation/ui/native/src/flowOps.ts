@@ -9,8 +9,13 @@ import type { Auditor, AuditorType, Channel, Scope, Spec, Stage } from './types'
 // unchanged, so callers compare by identity to detect a no-op.
 //
 // Differences from new-api: the spec has no `enabled` (flows.enabled is its
-// own column), four auditor types can be placed, at most 8 stages of at
-// most 8 auditors (internal/moderation/flow.go).
+// own column), four auditor types can be placed, at most 4 stages of at
+// most 4 auditors (0.16.0, internal/moderation/flow.go checkSaved).
+//
+// Since 0.16.0 a stage combines its auditors with "any" and there are no
+// fallback stages: a saved flow cannot have them. A version saved before may
+// still (Flow.legacy, it runs as stored); the editor shows such a stage's
+// setting only to change it back (setCombine / setFallback).
 //
 // Stage order: the review stages first, then the fallback stages (补审,
 // Stage.fallback). Every operation keeps that order.
@@ -22,10 +27,12 @@ export type AuditorTypeOf = (id: number) => string | undefined
 
 /** The auditor types, in the order they are offered. */
 export const AUDITOR_TYPES: readonly AuditorType[] = ['openai_moderation', 'typesafe', 'llm_verdict', 'llm_questions']
+/** The types a new auditor may have: llm_questions is retired (0.16.0; existing ones keep working and can be edited). */
+export const NEW_AUDITOR_TYPES: readonly AuditorType[] = ['openai_moderation', 'typesafe', 'llm_verdict']
 /** The auditor type judges by a question table (Jev, or an LLM answering yes / no). */
 export const hasQuestions = (type: string | undefined) => type === 'typesafe' || type === 'llm_questions'
-export const MAX_STAGES = 8
-export const MAX_STAGE_AUDITORS = 8
+export const MAX_STAGES = 4
+export const MAX_STAGE_AUDITORS = 4
 export const TOTAL_TIMEOUT_MIN_MS = 1000
 export const TOTAL_TIMEOUT_MAX_MS = 120_000
 export const NAME_MAX = 64
@@ -56,9 +63,19 @@ export function isAuditorType(type: string | undefined): type is AuditorType {
   return (AUDITOR_TYPES as readonly (string | undefined)[]).includes(type)
 }
 
-/** A blank draft: all models, 100 % sampling, timeout computed on publish. */
+/** A blank spec: all models, the total timeout automatic. */
 export function newSpec(): Spec {
-  return { model_filter: { type: 'all', models: [] }, sample_rate: 100, total_timeout_ms: 0, stages: [] }
+  return { model_filter: { type: 'all', models: [] }, total_timeout_ms: 0, stages: [] }
+}
+
+/** The old settings of a spec a save no longer takes (the backend's Flow.legacy codes): all / at_least stages, fallback stages. */
+export function legacyOf(spec: Spec | null | undefined): string[] {
+  const stages = spec?.stages ?? []
+  const out: string[] = []
+  if (stages.some((s) => s.combine === 'all')) out.push('combine_all')
+  if (stages.some((s) => s.combine === 'at_least')) out.push('combine_at_least')
+  if (stages.some((s) => s.fallback)) out.push('fallback')
+  return out
 }
 
 const withStages = (spec: Spec, stages: Stage[]): Spec => ({ ...spec, stages })
@@ -205,7 +222,6 @@ export function setCombine(spec: Spec, stageIndex: number, combine: Combine, n?:
 export function canonicalSpec(spec: Spec): Spec {
   return {
     model_filter: { type: spec.model_filter?.type, models: [...(spec.model_filter?.models || [])] },
-    sample_rate: spec.sample_rate,
     total_timeout_ms: spec.total_timeout_ms,
     stages: (spec.stages || []).map((s) => {
       const st: Stage = { auditors: [...(s.auditors || [])], combine: s.combine || 'any' }
@@ -223,11 +239,11 @@ export const NEW_FLOW_SCOPE: Scope = 'input'
 
 /**
  * The body of POST /flows and PUT /flows/:id. The scope is a column of the
- * flow beside the spec and applies at once (it is not published); a flow
- * from before it existed (null, moderating everything) is saved without one
+ * flow beside the spec and applies at once (it is not versioned); a flow
+ * from before it existed (null, moderating the input) is saved without one
  * and keeps it until a scope is picked.
  */
-export const flowBody = (name: string, draft: Spec, scope: Scope | null) => ({ name, draft: canonicalSpec(draft), ...(scope ? { scope } : {}) })
+export const flowBody = (name: string, spec: Spec, scope: Scope | null) => ({ name, spec: canonicalSpec(spec), ...(scope ? { scope } : {}) })
 
 // ---- templates
 
