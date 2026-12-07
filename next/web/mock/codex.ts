@@ -74,7 +74,10 @@ export const codexAccountTypes = (['codex_device', 'codex_oauth'] as const).map(
     sensitive_fields: d.sensitiveFields || ['access_token', 'refresh_token', 'id_token'],
     supports: ['openai'],
     // Codex declares Responses only: chat requests are converted to it (CONTRACTS §83.3).
-    subset: ['openai.responses']
+    subset: ['openai.responses'],
+    // What the plugin suggests for a new account: chat from the three families, and gpt-image-2 on Images only.
+    suggested_protocols: ['anthropic.messages', 'gemini.generate', 'openai.chat'],
+    suggested_model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }]
   }
 })
 

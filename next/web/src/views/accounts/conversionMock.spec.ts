@@ -26,15 +26,16 @@ describe('account types in the mock', () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
     const codex = types.find(t => t.plugin_key === 'codex' && t.type === 'codex_oauth')!
     expect(codex.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough' }])
-    // The plugin suggests what converts to Responses of its own platform.
-    expect(codex.suggested_protocols).toEqual(['openai.chat', 'openai.images', 'openai.responses_ws'])
+    // The plugin suggests chat from the three families, and gpt-image-2 on Images only.
+    expect(codex.suggested_protocols).toEqual(['anthropic.messages', 'gemini.generate', 'openai.chat'])
+    expect(codex.suggested_model_protocols).toEqual([{ models: ['gpt-image-2'], protocols: ['openai.images'] }])
     // Same family first, then the other families, then plugin protocols.
     expect(codex.selectable_protocols!.map(s => [s.protocol, s.family, s.grade, s.suggested])).toEqual([
       ['openai.chat', 'openai', 'good', true],
-      ['openai.images', 'openai', 'good', true],
-      ['openai.responses_ws', 'openai', 'good', true],
-      ['anthropic.messages', 'anthropic', 'fair', false],
-      ['gemini.generate', 'gemini', 'fair', false],
+      ['openai.images', 'openai', 'good', false],
+      ['openai.responses_ws', 'openai', 'good', false],
+      ['anthropic.messages', 'anthropic', 'fair', true],
+      ['gemini.generate', 'gemini', 'fair', true],
       ['acme.chat', 'acme', 'fair', false]
     ])
     expect(codex.selectable_protocols![0]).toMatchObject({
@@ -49,6 +50,7 @@ describe('account types in the mock', () => {
     // A type declaring every protocol of its platform has nothing suggested; one without a converting protocol has nothing to open.
     const openai = types.find(t => t.plugin_key === 'openai' && t.type === 'apikey')!
     expect(openai.suggested_protocols).toEqual([])
+    expect(openai.suggested_model_protocols).toEqual([])
     expect(openai.selectable_protocols!.map(s => s.protocol)).not.toContain('openai.chat')
     expect(types.find(t => t.type === 'video_key')!.selectable_protocols).toEqual([])
   })

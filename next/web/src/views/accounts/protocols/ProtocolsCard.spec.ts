@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
-import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { AccountType } from '@/api/types'
 import { i18n } from '@/i18n'
-import { codex, ep, mountEditor, openai, type, type Saved } from './fixtures'
+import { codex, codexRules, ep, mountEditor, openai, type, type Saved } from './fixtures'
 import ProtocolsCard from './ProtocolsCard.vue'
 
 // The platform list falls back to the built-in catalog.
@@ -44,6 +44,16 @@ describe('the protocol card', () => {
     const saved = render(codex)
     expect(saved.w.find('[data-testid="protocols-prefilled"]').exists()).toBe(false)
     expect(saved.w.find('[data-testid="protocols-reset-suggested"]').exists()).toBe(true)
+  })
+
+  it('counts the model rules its plugin suggests among what a new account was given, and puts a changed rule back', async () => {
+    const { w, editor } = mountEditor(e => h(ProtocolsCard, { editor: e, errors: {} }), { accountType: codexRules, saved: null, models: ['gpt-5.5', 'gpt-image-2'] })
+    expect(w.get('[data-testid="protocols-prefilled"]').text()).toBe('已按插件建议预先勾选 2 项，可以修改')
+    expect(w.find('[data-testid="protocols-reset-suggested"]').exists()).toBe(false)
+    editor.rules.value = {}
+    await flushPromises()
+    await w.get('[data-testid="protocols-reset-suggested"]').trigger('click')
+    expect(editor.binding().model_protocols).toEqual([{ models: ['gpt-image-2'], protocols: ['openai.images'] }])
   })
 
   it('lists a conversion into no exit apart, only to tick or untick', async () => {
