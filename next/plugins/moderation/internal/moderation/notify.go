@@ -113,7 +113,7 @@ func alertKey(flow int64) string { return "alert:flow:" + strconv.FormatInt(flow
 // one node per tick).
 func (p *Plugin) runAlertsJob(ctx context.Context) (*pluginv1.RunJobResponse, error) {
 	c := p.cfg.Load()
-	if !c.enabled {
+	if !c.Enabled {
 		return &pluginv1.RunJobResponse{Message: "moderation is off"}, nil
 	}
 	db, err := p.db(ctx)

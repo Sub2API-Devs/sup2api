@@ -81,17 +81,6 @@ func TestHitReplayNewContent(t *testing.T) {
 	if texts := mod.moderated(); len(texts) != calls+1 || strings.Contains(texts[calls], old) || !strings.Contains(texts[calls], "another question") {
 		t.Fatalf("worker sent = %q", texts[calls:])
 	}
-	// whole: the replay decides the request, nothing is sent.
-	if errs := h.Configure(map[string]any{"mode": ModeObserve, "record_pass": true, "hit_replay": HitReplayWhole}, nil); len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	calls = len(mod.moderated())
-	if r := mustHook(t, h, rawReq(3, "c6", protoAnthropic, conversation(old, "noted", "a third question"))); r.GetNote() != notePrefix+"hit (replay)" {
-		t.Fatalf("whole = %+v", r)
-	}
-	if ev := recordOf(t, h, "c6"); !ev.Replayed || len(mod.moderated()) != calls {
-		t.Fatalf("whole record = %+v, %d calls", ev.Event, len(mod.moderated())-calls)
-	}
 }
 
 // splitReplay returns the replayed record of a request and the other one.
@@ -106,9 +95,8 @@ func splitReplay(t *testing.T, evs []EventListItem) (replay, rest EventListItem)
 	return evs[1], evs[0]
 }
 
-// A request moderated first that holds a cached hit is refused under either
-// hit_replay; under new_content the message says the history holds content
-// already flagged.
+// A request moderated first that holds a cached hit is refused; the message
+// says the history holds content already flagged.
 func TestHitReplayPreMessage(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
@@ -120,12 +108,5 @@ func TestHitReplayPreMessage(t *testing.T) {
 	r := mustHook(t, h, rawReq(3, "", protoAnthropic, conversation(old, "noted", "a new question")))
 	if !denied(r) || !replayed(r) || r.GetDenyMessage() != DefaultBlockMessage+" "+MsgHistoryHit {
 		t.Fatalf("new_content = %+v", r)
-	}
-	if errs := h.Configure(map[string]any{"mode": ModeEnforce, "hit_replay": HitReplayWhole}, nil); len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	r = mustHook(t, h, rawReq(3, "", protoAnthropic, conversation(old, "noted", "a new question")))
-	if !denied(r) || !replayed(r) || r.GetDenyMessage() != DefaultBlockMessage {
-		t.Fatalf("whole = %+v", r)
 	}
 }

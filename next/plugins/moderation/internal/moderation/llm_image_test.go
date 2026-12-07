@@ -873,8 +873,8 @@ func llmImageFlow(t *testing.T, h *pluginsdktest.Harness, modBase string, group 
 	lc := decodeData[ChannelView](t, h.Do("POST", "/channels", nil, map[string]any{"type": ChannelLLM, "protocol": ProtocolAnthropic, "name": "l",
 		"base_url": llm.srv.URL, "model": "m1", "api_key": "k2"}))
 	oa := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "o", "type": AuditorOpenAI, "channel_id": oc.ID}))
-	reviewer = decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": lc.ID,
-		"config": map[string]any{"questions": llmqQuestions()}}))
+	reviewer = existingLLMQ(t, h, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": lc.ID,
+		"config": map[string]any{"questions": llmqQuestions()}})
 	flow = publishFlow(t, h, Spec{Stages: []Stage{stageOf(false, oa.ID), stageOf(false, reviewer.ID)}}, group)
 	return reviewer, flow, llm.requests
 }
@@ -1180,8 +1180,8 @@ func TestLLMImagesRefusedIsVisible(t *testing.T) {
 	})
 	ch := decodeData[ChannelView](t, h.Do("POST", "/channels", nil, map[string]any{"type": ChannelLLM, "protocol": ProtocolAnthropic, "name": "l",
 		"base_url": llm.srv.URL, "model": "m1", "api_key": "k"}))
-	auditor := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": ch.ID,
-		"config": map[string]any{"questions": llmqQuestions()}}))
+	auditor := existingLLMQ(t, h, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": ch.ID,
+		"config": map[string]any{"questions": llmqQuestions()}})
 	publishFlow(t, h, Spec{Stages: []Stage{stageOf(false, auditor.ID)}}, 9)
 
 	counted := func() int64 {
@@ -1337,8 +1337,8 @@ func TestLLMRefusalOfEveryCallIsNotAboutTheImages(t *testing.T) {
 	})
 	ch := decodeData[ChannelView](t, h.Do("POST", "/channels", nil, map[string]any{"type": ChannelLLM, "protocol": ProtocolAnthropic, "name": "l",
 		"base_url": llm.srv.URL, "model": "no-such-model", "api_key": "k"}))
-	questions := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": ch.ID,
-		"config": map[string]any{"questions": llmqQuestions()}}))
+	questions := existingLLMQ(t, h, map[string]any{"name": "q", "type": AuditorLLMQuestions, "channel_id": ch.ID,
+		"config": map[string]any{"questions": llmqQuestions()}})
 	verdict := decodeData[AuditorView](t, h.Do("POST", "/auditors", nil, map[string]any{"name": "v", "type": AuditorLLMVerdict, "channel_id": ch.ID}))
 	publishFlow(t, h, Spec{Stages: []Stage{stageOf(false, questions.ID)}}, 9)
 

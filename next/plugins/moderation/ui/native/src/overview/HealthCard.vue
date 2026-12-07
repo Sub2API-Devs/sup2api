@@ -39,7 +39,6 @@ const channelColumns = computed<TableColumn[]>(() => [
 <template>
   <SCard :title="t('health.title')" :subtitle="t('health.hint')">
     <template #actions>
-      <SLink as="button" @click="emit('go-tab', 'channels')">{{ t('health.channels') }}</SLink>
       <SLink as="button" @click="emit('go-tab', 'auditors')">{{ t('health.auditors') }}</SLink>
     </template>
     <div class="mod-stack">
