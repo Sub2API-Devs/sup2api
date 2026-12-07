@@ -10914,7 +10914,7 @@ codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清�
 - 清单两种类型的 `quota` 加 `"query": true`，**不加 `autoRefresh`**：核心不建后台查询计划，只有控制台强制刷新和 159.2 的调用会查。被动采样（`headers`、`events`）不变。
 - `BuildQuotaRequest`：`GET <chatgpt>/backend-api/wham/usage`，头只有官方交互 TUI 发的那几项（golden-0.174.0 codex-tui/ws-limit）：`user-agent`（账号的客户端标识）、`authorization`、`chatgpt-account-id`（有时）、`x-openai-codex-luna-reserve: 1`、`accept: */*`；FedRAMP 账号另加 `x-openai-fedramp: true`。不发 `originator`。`accept-encoding: zstd,gzip` 由辅助进程补上（调用方没给时）。
 - 发送路径：核心的 `sendPluginCall` 用的 `http.Client` 是经 `clitransport.Router` 包装过的（`Transport` 换成桥的 `RoundTripper`），所以请求经 `sub2api-codex-cli` 的 `POST /http` 发出，TLS、HTTP/1.1、连接池与 Cookie 隔离和对话请求相同；核心的 Go 传输从不直连上游。核心把请求头放在 map 里，顺序丢失，辅助进程对“从桥来的 `/backend-api/wham/*` 请求”（任何方法）按官方顺序重排（`http_client.rs` `WHAM_HEADER_ORDER`：`user-agent`、`authorization`、`chatgpt-account-id`、`x-openai-fedramp`、`x-openai-codex-luna-reserve`、`content-type`、`accept`、`accept-encoding`、`cookie`，`host` 由 hyper 最后写）。重置次数的 list / consume 同样适用（159.6）。
-- `ParseQuotaResponse`：读 `rate_limit.primary_window` / `secondary_window`，按 `limit_window_seconds / 60` 经 `manifest.QuotaWindowKey` 命名（300 → `5h`、10080 → `7d`，与响应头被动采样同一函数、同一 key）；`used_percent` 缺失为 `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；同长度两个窗口保留用得多的；不写 `status`（与被动采样一致）。**这次应答没报的 `5h` / `7d`（槽位为 `null`、`rate_limit` 为 `null`，或时长不可用）回成 `utilization_unknown`**：快照按 key 合并，不这样做旧的 100% 会留下。401/403 → `AUTH_REJECTED`，其他失败 → `TRANSIENT`，消息里不含令牌。应答带 `rate_limit_reset_credits.available_count` 时顺带写重置次数缓存（PLUGIN-CODEX §10.6）。
+- `ParseQuotaResponse`：读 `rate_limit.primary_window` / `secondary_window`，按 `limit_window_seconds / 60` 经 `manifest.QuotaWindowKey` 命名（300 → `5h`、10080 → `7d`，与响应头被动采样同一函数、同一 key）；`used_percent` 缺失为 `utilization_unknown`；重置时刻取 `reset_at`（大于 1e11 视为毫秒），没有时 `now + reset_after_seconds`，都没有为未知；同长度两个窗口保留用得多的；不写 `status`（与被动采样一致）。**这次应答没报的 `5h` / `7d`（槽位为 `null`、`rate_limit` 为 `null`，或时长不可用）回成 `utilization_unknown`**（核心按 159.7 只用它替换快照里已有的 key，不会新增）：快照按 key 合并，不这样做旧的 100% 会留下。401/403 → `AUTH_REJECTED`，其他失败 → `TRANSIENT`，消息里不含令牌。应答带 `rate_limit_reset_credits.available_count` 时顺带写重置次数缓存（PLUGIN-CODEX §10.6）。
 - `POST /reset-credits/consume` 得到 `reset` / `already_redeemed`、CLEAR 之后调用 `RefreshAccountQuota`，应答加 `usage_refreshed`（bool）与 `usage_error`（失败原因，成功时省略）。刷新失败不影响 consume 的 200。重置页读刷新后的快照（`GET /accounts/:id/quota`，不带 `force`），账号列表的行操作完成后重新加载列表即可看到。
 
 ### 159.4 测试
@@ -10934,9 +10934,11 @@ codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清�
 | `AccountAutomaticState.clear_reason_prefix`（5） | 只对 `ACTION_CLEAR` 有效（别的动作带它回 `INVALID_ARGUMENT`）。非空时 CLEAR 只解除**原因以它开头**的 `auto_disabled`（含 §73 的延迟停用，按其原因判断）与冷却键（Redis 脚本原子比较并删除 `cooldown:account:<id>`，值就是原因）；原因不匹配的停用与冷却原样保留，`changed=false`。管理员停用（`disabled`）的状态不动，§91.2 的规则不变（只删匹配前缀的冷却）。空 = 原有 CLEAR 行为 |
 | `QuotaResult.automatic_state`（5） | 额度查询的结果可以附带一个 CLEAR。核心在**快照写入（`CompleteAccountQuota` 成功）之后**以调用插件的身份应用（`ApplyPluginAccountAutomaticState`，与 `HostService.SetAccountAutomaticState` 同一实现）；失败只记 WARN，不影响查询结果。查询失败（有 `error_type`）或租约丢失时忽略；`ACTION_DISABLE` 一律忽略（停用仍只能由 `ClassifyError` / `SetAccountAutomaticState` 发起） |
 
+竞态：查询期间账号状态若有变化（例如又一次 429 用满把账号停用），触发器让租约失效，结果不写入，CLEAR 也不执行，所以不会解除查询中途新设的停用。冷却只在 Redis，不经过触发器：核心在查询开始前读一次冷却值，CLEAR 只删除仍等于这个值的冷却（Lua 脚本比较后删除）；查询开始前没有冷却或读取失败时不删冷却。查询中途新写或改写的冷却因此保留。
+
 为什么不让插件在 `ParseQuotaResponse` 里直接调用 `SetAccountAutomaticState`：数据库触发器 `invalidate_account_quota_identity` 在 `status` / `schedulable` 变化时递增 `quota_generation` 并清掉租约，插件在查询中途解除停用会让本次查询的 `CompleteAccountQuota` 失效，快照停在旧值（e2e 复现过：账号恢复了，详情仍显示 100%）。放在结果里由核心排在写快照之后即可。
 
-codex 0.7.1 的用法（PLUGIN-CODEX §38.5）：`rate_limit.limit_reached` 明确为 `false`、`allowed` 不是 `false`、至少有一个非空窗口且每个非空窗口都有 `used_percent` 并 `< 100` 时，结果带 `{ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`；这个前缀就是 `ClassifyError` 用满时停用与冷却的原因开头。不确定（字段缺失、`null` 的 `rate_limit`、任一窗口 100%）就不带。consume 成功后的 CLEAR（`restoreAccount`）也带同一前缀，令牌吊销等其它原因的自动停用在用了重置次数后保留（组长决定 2026-12-07）。
+codex 0.7.1 的用法（PLUGIN-CODEX §38.5）：`rate_limit.limit_reached` 明确为 `false`、`allowed` 不是 `false`、至少有一个非空窗口且每个非空窗口都有 `used_percent` 并 `< 100` 时，结果带 `{ACTION_CLEAR, clear_reason_prefix: "Codex usage limit reached"}`；这个前缀就是 `ClassifyError` 用满时停用与冷却的原因开头。不确定（字段缺失、`null` 的 `rate_limit`、任一窗口 100%）就不带。consume 成功后先做这次查询，由它决定是否解除（只重置了 5h、周窗口仍 100% 时不解除）；查询失败时才由 consume 自己发带同一前缀的 CLEAR（`restoreAccount`）。令牌吊销等其它原因的自动停用在用了重置次数后保留（组长决定 2026-12-07，审查意见）。
 
 测试：`account/automatic_state_test.go` `TestAutomaticStateClearReasonPrefix`（自己的停用与冷却被清、其它原因保留、管理员停用保留但匹配的冷却被删、DISABLE 带前缀回 invalid_argument）；`account/quota_test.go` `TestQuotaResultAutomaticState`（结果上的 DISABLE 被忽略、失败查询的 CLEAR 被忽略、成功查询写入新窗口且账号回到 `active`）；codex `quota_test.go` `TestParseQuotaResponseLiftsUsageLimit`；e2e `TestCodexEndToEndWireAlignment`（真实 429 用满 → `auto_disabled`；查到 100% 时仍停用；回落到 40% 后强制刷新 → `active` 且详情 `5h` 为新值）。
 
@@ -10960,4 +10962,6 @@ codex 全部上游请求：
 | Monitor 探测 | codex 没有 Monitor | — | — |
 
 证明：e2e `TestCodexEndToEndWireAlignment` 第 10 步断言 mock 上游收到的**每一个**请求（设备码登录、换令牌、刷新、账号测试、对话、`wham/usage`、重置次数 list / consume、accounts/check）都带 `Accept-Encoding: zstd,gzip`（这个值只有辅助进程会补，Go 传输补的是 `gzip`），并断言重置次数 list 的头集合与 golden-0.174.0 一致；`clitransport/bridge_test.go` `TestRouterMissingProxyFailsClosedAndCorruptResponseFails`（缺代理时不触达上游、返回本地传输错误）。
+### 159.7 占位窗口只替换、不新增（审查意见，#32）
 
+额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
