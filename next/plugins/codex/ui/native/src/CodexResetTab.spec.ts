@@ -120,6 +120,8 @@ describe('CodexResetTab', () => {
     expect(w.get('.cx-reset-window').text()).toContain('0%')
     expect(w.text()).not.toContain('reset.fullHint')
     expect(w.find('[data-testid="codex-reset-usage-awaiting"]').exists()).toBe(false)
+    // The host reloads the account (its row's status and usage).
+    expect(w.emitted('changed')).toHaveLength(1)
   })
 
   it('lets a newer quota from the list replace the usage read after the reset', async () => {
@@ -147,6 +149,7 @@ describe('CodexResetTab', () => {
     await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
     await flushPromises()
     expect(host.toast).toHaveBeenCalledWith('reset.doneNotRestored', 'warning')
+    expect(w.emitted('changed')).toHaveLength(1)
   })
 
   it('marks the usage as awaiting the next request, with the reason, when the refresh failed', async () => {
@@ -197,6 +200,16 @@ describe('CodexResetTab', () => {
     await flushPromises()
     expect(calls.find((c) => c.path === '/reset-credits/consume')?.body).toEqual({ account_ids: [29], credit_id: 'never' })
     expect(host.toast).toHaveBeenCalledWith('Nothing to reset / 无需重置', 'warning')
+    expect(w.emitted('changed')).toBeUndefined()
+  })
+
+  it('does not tell the host the account changed when the reset failed', async () => {
+    const w = await mountTab()
+    answer = (path) => (path === '/reset-credits/consume' ? new ApiError(502, { code: 'upstream_error', message: 'cannot reach ChatGPT' }) : structuredClone(CREDITS))
+    await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
+    await flushPromises()
+    expect(host.toast).toHaveBeenCalledWith('cannot reach ChatGPT', 'error')
+    expect(w.emitted('changed')).toBeUndefined()
   })
 
   it('does not spend anything when the confirmation is declined', async () => {
@@ -205,6 +218,7 @@ describe('CodexResetTab', () => {
     await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
     await flushPromises()
     expect(calls.some((c) => c.path === '/reset-credits/consume')).toBe(false)
+    expect(w.emitted('changed')).toBeUndefined()
   })
 
   it('hides the buttons without the codex:reset permission', async () => {
