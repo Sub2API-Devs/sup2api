@@ -13,7 +13,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
@@ -57,6 +59,65 @@ type PluginSummary struct {
 	// withheld until someone confirms or rejects them (install
 	// PendingRoleGrants).
 	RoleGrantsToReview []install.RoleGrant `json:"role_grants_to_review"`
+	// Converters are the converters the current version declares, each
+	// with whether it is in effect, and InactiveConverters how many are
+	// not; AnswerModes who is answerable for the answers of its account
+	// types (design #25 §H.5). Never null.
+	Converters         []PluginConverter          `json:"converters"`
+	InactiveConverters int                        `json:"inactive_converters"`
+	AnswerModes        []install.ReviewAnswerMode `json:"answer_modes"`
+	// SDKVersion is the SDK version the plugin's process reported on the
+	// node answering, "" when it does not run there; Advisories the known
+	// problems of
+	// that version (none are listed yet). Never null.
+	SDKVersion string           `json:"sdk_version"`
+	Advisories []PluginAdvisory `json:"advisories"`
+}
+
+// PluginConverter is one side of a protocol a plugin declares a converter
+// of: State is owner, replaced or inactive (with Reason), ActiveProvider
+// who provides the side now ("" for nobody).
+type PluginConverter struct {
+	Protocol       string                 `json:"protocol"`
+	Side           convert.Side           `json:"side"`
+	State          convert.CandidateState `json:"state"`
+	Reason         string                 `json:"reason"`
+	Owner          string                 `json:"owner"`
+	ActiveProvider string                 `json:"active_provider"`
+}
+
+// PluginAdvisory is a known problem of an SDK version.
+type PluginAdvisory struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// setConverters fills the converters of the plugins from who provides each
+// side now (converters.Service.Status: one read for all of them).
+func (a *API) setConverters(ctx context.Context, items []*PluginSummary) error {
+	var sides []convert.SideStatus
+	if a.d.Converters != nil {
+		var err error
+		if sides, err = a.d.Converters.Status(ctx); err != nil {
+			return err
+		}
+	}
+	for _, s := range items {
+		s.Converters = []PluginConverter{}
+		for _, st := range sides {
+			for _, c := range st.Candidates {
+				if c.Plugin != s.Key {
+					continue
+				}
+				s.Converters = append(s.Converters, PluginConverter{Protocol: st.Protocol, Side: st.Side, State: c.State, Reason: c.Reason,
+					Owner: st.Owner, ActiveProvider: st.Active})
+				if c.State == convert.StateInactive {
+					s.InactiveConverters++
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // NodeSummary counts live nodes by reported plugin state.
@@ -108,6 +169,10 @@ func (a *API) listPlugins(c *gin.Context) {
 			httpapi.Fail(c, err)
 			return
 		}
+	}
+	if err := a.setConverters(rc, items); err != nil {
+		httpapi.Fail(c, err)
+		return
 	}
 	if err := a.setNodes(rc, items, a.liveNodes(rc)); err != nil {
 		httpapi.Fail(c, err)
@@ -190,6 +255,10 @@ func (a *API) getPlugin(c *gin.Context) {
 		return
 	}
 	if err := a.fillSummary(rc, s); err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	if err := a.setConverters(rc, []*PluginSummary{s}); err != nil {
 		httpapi.Fail(c, err)
 		return
 	}
@@ -367,28 +436,57 @@ func (a *API) enable(c *gin.Context) {
 		httpapi.Fail(c, core.ErrConflict.WithMessage("the plugin is awaiting consent"))
 		return
 	}
+	var in converters.Choices
+	if c.Request.ContentLength > 0 && !httpapi.BindJSON(c, &in) {
+		return
+	}
 	// The resources the version holds are checked again: another plugin may
 	// have been approved, or the core upgraded, while it was disabled.
-	if v, err := install.CurrentVersion(c.Request.Context(), a.d.DB.Gorm, key); err != nil {
+	v, err := install.CurrentVersion(c.Request.Context(), a.d.DB.Gorm, key)
+	if err != nil {
 		httpapi.Fail(c, err)
 		return
-	} else if v != "" {
+	}
+	if v != "" {
 		if err := a.d.Install.CheckResources(c.Request.Context(), key, v); err != nil {
 			httpapi.Fail(c, err)
 			return
 		}
 	}
+	a.startRollout(c, "plugin.enable", key, v, in, func(rc core.RolloutController) (*core.Rollout, error) {
+		return rc.Enable(ctx(c), key, actor(c))
+	})
+}
+
+// rolloutStarted is the answer of POST /plugins/:key/enable and /upgrade:
+// the rollout, and the converters of the version the answers in force
+// leave out of effect once it runs (never null).
+type rolloutStarted struct {
+	*core.Rollout
+	Warnings []converters.Warning `json:"warnings"`
+}
+
+// startRollout starts the rollout of version of plugin key with start and
+// answers it. The request's converter answers in, when it gives any, are
+// kept on the version over those of its consent (design #25 §H.4) before
+// the rollout starts; they take effect once the version runs.
+func (a *API) startRollout(c *gin.Context, action, key, version string, in converters.Choices, start func(core.RolloutController) (*core.Rollout, error)) {
 	rc, ok := a.rollout(c)
 	if !ok {
 		return
 	}
-	ro, err := rc.Enable(ctx(c), key, actor(c))
+	warnings, err := a.d.Install.ConverterChoices(ctx(c), key, version, in, actor(c))
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
 	}
-	a.audit(c, "plugin.enable", key, rolloutDetail(ro))
-	httpapi.OK(c, ro)
+	ro, err := start(rc)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	a.audit(c, action, key, rolloutDetail(ro))
+	httpapi.OK(c, rolloutStarted{Rollout: ro, Warnings: warnings})
 }
 
 func (a *API) disable(c *gin.Context) {
@@ -422,6 +520,7 @@ func (a *API) upgrade(c *gin.Context) {
 	key := c.Param("key")
 	var in struct {
 		Version string `json:"version"`
+		converters.Choices
 	}
 	if !httpapi.BindJSON(c, &in) {
 		return
@@ -454,17 +553,9 @@ func (a *API) upgrade(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	rc, ok := a.rollout(c)
-	if !ok {
-		return
-	}
-	ro, err := rc.Upgrade(ctx(c), key, in.Version, actor(c))
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	a.audit(c, "plugin.upgrade", key, rolloutDetail(ro))
-	httpapi.OK(c, ro)
+	a.startRollout(c, "plugin.upgrade", key, in.Version, in.Choices, func(rc core.RolloutController) (*core.Rollout, error) {
+		return rc.Upgrade(ctx(c), key, in.Version, actor(c))
+	})
 }
 
 func (a *API) currentRollout(c *gin.Context) {

@@ -200,10 +200,10 @@ func TestMarketHTTPS(t *testing.T) {
 	}
 	base, _ := s.indexURL("https://market.example/m/")
 	e := &entry{base: base, version: &IndexVersion{URL: "http://cdn.example/tool.s2plugin"}}
-	if _, err := s.downloadURL(e); err == nil {
+	if _, err := s.downloadURL(e, e.version.URL, 0); err == nil {
 		t.Fatal("http package URL accepted")
 	}
-	if dl, err := dev.downloadURL(e); err != nil || dl != "http://cdn.example/tool.s2plugin" {
+	if dl, err := dev.downloadURL(e, e.version.URL, 0); err != nil || dl != "http://cdn.example/tool.s2plugin" {
 		t.Fatalf("allow http package URL = %q %v", dl, err)
 	}
 }

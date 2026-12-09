@@ -1,0 +1,34 @@
+{
+  "requests": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "alpha"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    },
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "beta"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    },
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "gamma"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    }
+  ]
+}

@@ -42,7 +42,7 @@ func TestMixedAccountTypesServeOneEndpoint(t *testing.T) {
 	e := newEnv(t)
 	relay := &fakePlatform{base: e.up.srv.URL}
 	e.addAccountType("relay", "relay_key", relay,
-		manifest.AccountPlatform{Platform: "anthropic", PassHeaders: []string{"x-relay-hint"}})
+		manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, PassHeaders: []string{"x-relay-hint"}})
 	e.accounts.addTyped(testGroup, 4, 100, "relay-4", "relay", "relay_key")
 
 	// Priority: the relay account (priority 100) goes first.
@@ -101,7 +101,7 @@ func TestMixedAccountTypesServeOneEndpoint(t *testing.T) {
 func TestUnsupportedAccountTypeNotScheduled(t *testing.T) {
 	e := newEnv(t)
 	other := &fakePlatform{base: e.up.srv.URL}
-	e.addAccountType("gem", "gem_key", other, manifest.AccountPlatform{Platform: "gemini"})
+	e.addAccountType("gem", "gem_key", other, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough})
 	e.accounts.addTyped(testGroup, 5, 100, "gem-5", "gem", "gem_key")
 
 	if r := e.messages(body(testModel, false)); r.status != 200 || strings.Join(e.up.keys(), ",") != "acc-1" {
@@ -153,20 +153,20 @@ func TestPlanRoutes(t *testing.T) {
 	gen := newFakeGen()
 	gen.addPlatform(core.PluginInfo{Key: "xplug"}, xp)
 	gen.accountTypes = []core.AccountTypeBinding{
-		mk("a", "native", cl, manifest.AccountPlatform{Platform: "anthropic"}),
-		mk("b", "conv", cl, manifest.AccountPlatform{Platform: "gemini"},
-			manifest.AccountPlatform{Platform: "x"}),
-		mk("c", "both", cl, manifest.AccountPlatform{Platform: "x"}, manifest.AccountPlatform{Platform: "anthropic",
+		mk("a", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}),
+		mk("b", "conv", cl, manifest.AccountPlatform{Platform: "gemini", Answer: manifest.AnswerPassthrough},
+			manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough}),
+		mk("c", "both", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough}, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough,
 			PassHeaders: []string{"h1"}, Usage: map[string]manifest.UsageRules{"anthropic.messages": acctUsage}}),
-		mk("d", "none", cl, manifest.AccountPlatform{Platform: "openai"}),
-		mk("e", "noclient", nil, manifest.AccountPlatform{Platform: "anthropic"}),
-		mk("f", "gone", cl, manifest.AccountPlatform{Platform: "disabled_plugin_platform"}),
-		mk("restricted", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Endpoints: []string{"count_tokens"}}),
-		mk("restricted", "converted", cl, manifest.AccountPlatform{Platform: "x", Endpoints: []string{"plain"}}),
-		mk("g", "convacct", cl, manifest.AccountPlatform{Platform: "x",
+		mk("d", "none", cl, manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough}),
+		mk("e", "noclient", nil, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough}),
+		mk("f", "gone", cl, manifest.AccountPlatform{Platform: "disabled_plugin_platform", Answer: manifest.AnswerPassthrough}),
+		mk("restricted", "native", cl, manifest.AccountPlatform{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"count_tokens"}}),
+		mk("restricted", "converted", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough, Endpoints: []string{"plain"}}),
+		mk("g", "convacct", cl, manifest.AccountPlatform{Platform: "x", Answer: manifest.AnswerPassthrough,
 			Usage: map[string]manifest.UsageRules{"x.up": acctUsage}}),
 	}
-	g := &Gateway{conv: convert.NewRegistry(&fakeConv{from: "anthropic.messages", to: "x.up"})}
+	g := &Gateway{conv: convert.NewRegistry(convert.Legacy(&fakeConv{from: "anthropic.messages", to: "x.up"})...)}
 	c := &call{g: g, gen: gen, ep: endpointOf(t, anth, "anthropic.messages"), platform: "anthropic", pf: anth}
 	c.planRoutes()
 	if len(c.routeKeys) != 4 {
@@ -221,6 +221,9 @@ type fakeConv struct {
 	respErr  error
 	losses   []convert.Loss // reported by every bound converter
 	prepares int
+	// failWith ends a stream with an error event and a *StreamError of it,
+	// and a JSON reply with a *RetryableError of it.
+	failWith *convert.UpstreamError
 }
 
 func (f *fakeConv) From() string         { return f.from }
@@ -246,6 +249,9 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 	if f.respErr != nil {
 		return nil, f.respErr
 	}
+	if f.failWith != nil {
+		return nil, &convert.RetryableError{UpstreamError: *f.failWith}
+	}
 	if !gjson.ValidBytes(b) {
 		return nil, errors.New("bad upstream json")
 	}
@@ -253,9 +259,12 @@ func (f *fakeConv) Response(b []byte) ([]byte, error) {
 		"content": []any{map[string]any{"type": "text", "text": gjson.GetBytes(b, "q_text").String()}}})
 }
 
-func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{} }
+func (f *fakeConv) NewStream() convert.StreamConverter { return &fakeConvStream{failWith: f.failWith} }
 
-type fakeConvStream struct{ started bool }
+type fakeConvStream struct {
+	started  bool
+	failWith *convert.UpstreamError
+}
 
 func ev(name string, v any) convert.Event {
 	b, _ := json.Marshal(v)
@@ -283,6 +292,10 @@ func (s *fakeConvStream) Event(in convert.Event) ([]convert.Event, error) {
 }
 
 func (s *fakeConvStream) Flush() ([]convert.Event, error) {
+	if e := s.failWith; e != nil {
+		return []convert.Event{ev("error", map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": e.Message}})},
+			&convert.StreamError{UpstreamError: *e}
+	}
 	return []convert.Event{ev("message_stop", map[string]any{"type": "message_stop"})}, nil
 }
 
@@ -297,6 +310,8 @@ type qUpstream struct {
 	status int
 	// text replaces "hello" in a non-streaming answer.
 	text string
+	// errBody replaces {"q_error":"boom"} in an error answer.
+	errBody string
 }
 
 func newQUpstream(t *testing.T) *qUpstream {
@@ -305,7 +320,7 @@ func newQUpstream(t *testing.T) *qUpstream {
 		b, _ := io.ReadAll(r.Body)
 		q.mu.Lock()
 		q.bodies = append(q.bodies, b)
-		status, text := q.status, q.text
+		status, text, errBody := q.status, q.text, q.errBody
 		q.mu.Unlock()
 		if text == "" {
 			text = "hello"
@@ -313,7 +328,10 @@ func newQUpstream(t *testing.T) *qUpstream {
 		if status != 0 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"q_error":"boom"}`))
+			if errBody == "" {
+				errBody = `{"q_error":"boom"}`
+			}
+			_, _ = w.Write([]byte(errBody))
 			return
 		}
 		if !gjson.GetBytes(b, "q_stream").Bool() {
@@ -356,10 +374,8 @@ func convEnv(t *testing.T, conv *fakeConv) (*env, *qUpstream, *fakePlatform) {
 			conv = &fakeConv{}
 		}
 		conv.from, conv.to = "anthropic.messages", "q.chat"
-		if err := e.conv.Register(conv); err != nil {
-			t.Fatal(err)
-		}
-		info := e.addAccountType("qplug", "q_key", qp, manifest.AccountPlatform{Platform: "q"})
+		e.conv = convert.NewRegistry(convert.Legacy(conv)...)
+		info := e.addAccountType("qplug", "q_key", qp, manifest.AccountPlatform{Platform: "q", Answer: manifest.AnswerPassthrough})
 		e.gen.addPlatform(info, manifest.Platform{ID: "q", Usage: *qUsage, Endpoints: []manifest.Endpoint{{
 			ID: "chat", Method: "POST", Path: "/q/chat", Protocol: "q.chat", Kind: "proxy", Response: sseOrJSON,
 			Auth: manifest.EndpointAuth{Headers: []string{"x-api-key"}}, Request: manifest.EndpointRequest{ModelPath: "q_model"},
@@ -463,11 +479,13 @@ func TestConvertedStream(t *testing.T) {
 }
 
 func TestConvertedErrors(t *testing.T) {
-	// Error responses remain upstream bytes even on a converted route.
+	// An Anthropic client gets a converted route's error in Anthropic's
+	// envelope, the upstream body as its message when it names none.
 	e, q, qp := convEnv(t, nil)
 	q.status = 400
 	r := e.messages(body(testModel, false))
-	if r.status != 400 || string(r.body) != `{"q_error":"boom"}` {
+	if r.status != 400 || r.json().Get("type").String() != "error" || r.json().Get("error.type").String() != "invalid_request_error" ||
+		r.json().Get("error.message").String() != `{"q_error":"boom"}` {
 		t.Fatalf("converted 400: %d %s", r.status, r.body)
 	}
 	if c := qp.classify[0]; c.GetMeta().GetProtocol() != "q.chat" || !strings.Contains(string(c.GetBodyPrefix()), "q_error") {
@@ -481,6 +499,28 @@ func TestConvertedErrors(t *testing.T) {
 		t.Fatalf("failover from converted: %d %v", r.status, e.up.keys())
 	}
 	if rec := e.record(); rec.UpstreamProtocol != "anthropic.messages" || rec.AccountType != "apikey" {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+// A Google error body on a converted route reaches an Anthropic client
+// wrapped, its message and status kept; the plugin classified the attempt on
+// the upstream's own status and body, and the usage record keeps its message.
+func TestConvertedGoogleErrorWrapped(t *testing.T) {
+	e, q, qp := convEnv(t, nil)
+	q.status = 400
+	q.errBody = `{"error":{"code":400,"message":"Unable to process input image.","status":"INVALID_ARGUMENT"}}`
+	r := e.messages(body(testModel, false))
+	j := r.json()
+	if r.status != 400 || j.Get("type").String() != "error" || j.Get("error.type").String() != "invalid_request_error" ||
+		j.Get("error.message").String() != "Unable to process input image." || j.Get("error.code").String() != "INVALID_ARGUMENT" ||
+		!strings.HasPrefix(r.header.Get("Content-Type"), "application/json") {
+		t.Fatalf("wrapped: %d %s", r.status, r.body)
+	}
+	if c := qp.classify[0]; c.GetStatus() != 400 || string(c.GetBodyPrefix()) != q.errBody {
+		t.Fatalf("classify %+v", c)
+	}
+	if rec := e.record(); rec.StatusCode != 400 || rec.ErrorMessage != "Unable to process input image." {
 		t.Fatalf("record %+v", rec)
 	}
 }
@@ -533,7 +573,7 @@ func TestPluginPlatformEndpoints(t *testing.T) {
 		Auth: manifest.EndpointAuth{Headers: []string{"x-api-key"}}, Request: manifest.EndpointRequest{ModelPath: "model", StreamPath: "stream"},
 		ErrorFormat: "plain", Billing: "usage", BillingTypes: []string{"per_request", "per_token", "expression"}}
 	vp := &fakePlatform{base: e.up.srv.URL}
-	info := e.addAccountType("video", "video_key", vp, manifest.AccountPlatform{Platform: "myvideo"})
+	info := e.addAccountType("video", "video_key", vp, manifest.AccountPlatform{Platform: "myvideo", Answer: manifest.AnswerPassthrough})
 	e.gen.addPlatform(info, manifest.Platform{ID: "myvideo", Usage: anth.Usage, Endpoints: []manifest.Endpoint{ep}})
 	e.accounts.addTyped(testGroup, 8, 100, "video-8", "video", "video_key")
 	e.reg.set(e.gen)

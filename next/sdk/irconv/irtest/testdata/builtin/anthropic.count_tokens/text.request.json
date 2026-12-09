@@ -1,0 +1,14 @@
+{
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "Say hello.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "client-model"
+}

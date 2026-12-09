@@ -143,34 +143,34 @@ func (w *waitedRelay) fail(status int, header http.Header, raw []byte, transport
 
 // answer relays a 2xx answer for the plugin to read, then stores the core's
 // reading of it.
-func (w *waitedRelay) answer(ctx context.Context, resp *http.Response) attemptResult {
+func (w *waitedRelay) answer(ctx context.Context, ans *answer) attemptResult {
 	if w.x.c.ep.TaskSubmit() {
-		if res, ok := w.receiveTask(ctx, resp); !ok {
+		if res, ok := w.receiveTask(ctx, ans); !ok {
 			return res
 		}
 	} else {
-		w.forward(ctx, resp)
+		w.forward(ctx, ans)
 	}
-	return w.read(ctx, resp)
+	return w.read(ctx, ans)
 }
 
 // receiveTask reads a task submission's answer whole and keeps it, with the
 // task's receipt; ok is false when it cannot (the attempt's end).
-func (w *waitedRelay) receiveTask(ctx context.Context, resp *http.Response) (_ attemptResult, ok bool) {
+func (w *waitedRelay) receiveTask(ctx context.Context, ans *answer) (_ attemptResult, ok bool) {
 	x, c := w.x, w.x.c
-	c.rec.StatusCode = resp.StatusCode
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, protocol.MaxTaskSnapshotBytes+1))
+	c.rec.StatusCode = ans.Status
+	raw, err := io.ReadAll(io.LimitReader(ans.Body, protocol.MaxTaskSnapshotBytes+1))
 	if err != nil || len(raw) > protocol.MaxTaskSnapshotBytes {
 		return c.taskFailure(ctx, "task response incomplete", err), false
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-	err = c.g.d.Tasks.ReceiveTask(bctx, c.rid, resp.StatusCode, raw, "")
+	err = c.g.d.Tasks.ReceiveTask(bctx, c.rid, ans.Status, raw, "")
 	cancel()
 	if err != nil {
 		return c.taskFailure(ctx, "task response receipt failed", err), false
 	}
 	w.taskBody = raw
-	c.armUsageExtraction(x.rt, x.acct, resp, &usageCapture{body: raw}, x.body)
+	c.armUsageExtraction(x.rt, x.acct, ans, &usageCapture{body: raw}, x.body)
 	c.rec.Success = true
 	return attemptResult{}, true
 }
@@ -178,27 +178,27 @@ func (w *waitedRelay) receiveTask(ctx context.Context, resp *http.Response) (_ a
 // forward relays the answer to the client: an event stream as it comes,
 // anything else into the spool, published once the facts commit. The
 // attempt's result is settled from the facts, not from the forwarding.
-func (w *waitedRelay) forward(ctx context.Context, resp *http.Response) {
+func (w *waitedRelay) forward(ctx context.Context, ans *answer) {
 	x, c := w.x, w.x.c
 	original := c.c.Writer
-	if !isSSE(resp.Header.Get("Content-Type")) {
+	if !ans.sse() {
 		w.spool = newBufferedResponse(original)
 		c.c.Writer = w.spool
 	}
 	defer func() { c.c.Writer = original }()
-	c.forward(ctx, x.rt, x.acct, resp, x.body, newUsageCapture(x.rt))
+	c.forward(ctx, x.rt, x.acct, ans, x.body, newUsageCapture(x.rt))
 }
 
 // read builds the observation the plugin reads from the answer and stores
 // the core's reading: relayObserved, or relayUnconfirmed when it could not
 // be stored.
-func (w *waitedRelay) read(ctx context.Context, resp *http.Response) attemptResult {
+func (w *waitedRelay) read(ctx context.Context, ans *answer) attemptResult {
 	x, c := w.x, w.x.c
 	if p := c.usage; p != nil {
 		w.observation = &pluginv1.ExtractUsageRequest{Meta: p.meta, Account: p.account, Status: int32(p.status), Headers: p.headers,
 			Body: p.cap.body, Events: p.cap.events, Fields: p.fields}
 	} else {
-		w.observation = &pluginv1.ExtractUsageRequest{Meta: c.metaFor(x.rt), Account: x.acct, Status: int32(resp.StatusCode)}
+		w.observation = &pluginv1.ExtractUsageRequest{Meta: c.metaFor(x.rt), Account: x.acct, Status: int32(ans.Status)}
 	}
 	c.usage = nil
 	c.rec.LatencyMs = int(c.g.now().Sub(c.start) / time.Millisecond)
@@ -311,7 +311,8 @@ func (w *waitedRelay) settle(ctx context.Context, res core.ExecutionResult, err 
 // the default one when it gave none. A task submission is never retried.
 func (w *waitedRelay) classified(ctx context.Context, cls *pluginv1.ClassifyErrorResponse) attemptResult {
 	x, f := w.x, w.failure
-	if x.c.recoverUnauthorized(ctx, x.rt, x.acct, int(f.GetStatus())) {
+	if x.c.recoverUnauthorized(ctx, x.rt, x.acct, int(f.GetStatus())) ||
+		x.c.retryRejectedSignature(ctx, x.rt, x.acct, int(f.GetStatus()), w.raw) {
 		return attemptResult{kind: attemptRecovered}
 	}
 	if cls == nil {
@@ -321,7 +322,7 @@ func (w *waitedRelay) classified(ctx context.Context, cls *pluginv1.ClassifyErro
 	if x.c.ep.TaskSubmit() {
 		res.kind = attemptReturn
 	}
-	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody)
+	x.c.preserveHTTPError(res.err, int(f.GetStatus()), w.header, w.errorBody, x.rt)
 	return res
 }
 

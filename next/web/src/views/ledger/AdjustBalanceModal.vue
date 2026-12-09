@@ -24,6 +24,7 @@ const directionOptions = computed<SelectOption[]>(() => [
 ])
 const amount = ref('')
 const note = ref('')
+const NOTE_MAX = 200
 const errors = ref<Record<string, string>>({})
 const busy = ref(false)
 
@@ -46,12 +47,16 @@ async function submit() {
   if (!targetUserId.value) errors.value.user = t('ledger.adjust.userRequired')
   const a = amount.value.trim()
   if (!/^\d+(\.\d{1,8})?$/.test(a) || Number(a) <= 0) errors.value.amount = t('ledger.adjust.amountInvalid')
+  // The reason is required, at most NOTE_MAX characters (the server's limit, counted the same way).
+  const n = note.value.trim()
+  if (!n) errors.value.note = t('ledger.adjust.noteRequired')
+  else if ([...n].length > NOTE_MAX) errors.value.note = t('ledger.adjust.noteTooLong', { max: NOTE_MAX })
   if (Object.keys(errors.value).length) return
   busy.value = true
   try {
     const r = await api.post<{ ledger_id?: number; balance_after?: string; duplicate?: boolean }>(
       `/users/${targetUserId.value}/balance/adjust`,
-      { amount: a, credit: credit.value, note: note.value },
+      { amount: a, credit: credit.value, note: n },
       { headers: { 'Idempotency-Key': createItemId() } }
     )
     toast(
@@ -94,7 +99,7 @@ async function submit() {
           <SHint inline>{{ t('common.usd') }}</SHint>
         </div>
       </SField>
-      <SField :label="t('common.note')" :error="errors.note">
+      <SField :label="t('common.note')" :error="errors.note" required>
         <STextarea v-model="note" :rows="2" :placeholder="t('ledger.adjust.notePlaceholder')" />
       </SField>
     </div>

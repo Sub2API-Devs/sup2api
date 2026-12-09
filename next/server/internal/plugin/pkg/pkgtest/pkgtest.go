@@ -8,9 +8,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"runtime"
+	"slices"
 	"sort"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 )
 
@@ -138,7 +141,7 @@ func Platform(key, version, publisher string) *manifest.Manifest {
 			Form:            manifest.Form{Mode: "native", Component: "VideoKeyForm"},
 			SensitiveFields: []string{"api_key"},
 			UpstreamFields:  []string{},
-			Platforms:       []manifest.AccountPlatform{{Platform: key}},
+			Platforms:       []manifest.AccountPlatform{{Platform: key, Answer: manifest.AnswerPassthrough}},
 		}},
 		UI: &manifest.UI{Native: &manifest.NativeUI{Entry: "ui/native/entry.js"}},
 		HostPermissions: []manifest.HostPermission{
@@ -169,7 +172,7 @@ func Anthropic(key, version, publisher string) *manifest.Manifest {
 			Form:            manifest.Form{Mode: "native", Component: "AnthropicKeyForm"},
 			SensitiveFields: []string{"api_key"},
 			UpstreamFields:  []string{"base_url"},
-			Platforms:       []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic}},
+			Platforms:       []manifest.AccountPlatform{{Platform: manifest.PlatformAnthropic, Answer: manifest.AnswerPassthrough}},
 		}},
 		UI: &manifest.UI{Native: &manifest.NativeUI{Entry: "ui/native/entry.js"}},
 		HostPermissions: []manifest.HostPermission{
@@ -179,17 +182,44 @@ func Anthropic(key, version, publisher string) *manifest.Manifest {
 	}
 }
 
-// Files returns manifest.json plus every file the manifest references.
+// Files returns manifest.json plus every file the manifest references, with
+// the runtimes of every known platform: a package as packed before packages
+// carried one platform each. The platform the test runs on joins them, so a
+// host check passes on a developer machine that is neither (darwin-arm64).
 func Files(m *manifest.Manifest) map[string][]byte {
+	platforms := slices.Clone(manifest.KnownPlatforms)
+	if host := runtime.GOOS + "-" + runtime.GOARCH; !slices.Contains(platforms, host) {
+		platforms = append(platforms, host)
+	}
+	return FilesFor(m, platforms...)
+}
+
+// FilesFor is Files with the plugin binary and exec helpers of the given
+// platform keys only ("linux-amd64"): one platform is the package of that
+// platform.
+func FilesFor(m *manifest.Manifest, platforms ...string) map[string][]byte {
 	mb, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		panic(err)
 	}
 	files := map[string][]byte{
-		pkgsig.ManifestFile:           mb,
-		"i18n/en.json":                []byte(`{}`),
-		"runtimes/linux-amd64/plugin": []byte("\x7fELF amd64"),
-		"runtimes/linux-arm64/plugin": []byte("\x7fELF arm64"),
+		pkgsig.ManifestFile: mb,
+		"i18n/en.json":      []byte(`{}`),
+	}
+	var tpls []string
+	if m.Entry.GRPC != nil {
+		tpls = append(tpls, m.Entry.GRPC.Binaries)
+	}
+	for _, hp := range m.HostPermissions {
+		if bins, ok := check.StringList(hp.Scope, "binaries"); ok && hp.ID == "exec" {
+			tpls = append(tpls, bins...)
+		}
+	}
+	for _, plat := range platforms {
+		goos, goarch, _ := manifest.SplitPlatform(plat)
+		for _, tpl := range tpls {
+			files[check.BinaryPath(tpl, goos, goarch)] = []byte("\x7fELF " + goarch)
+		}
 	}
 	if m.Database != nil {
 		files[m.Database.Migrations+"0001_init.sql"] = []byte("CREATE TABLE " + manifest.TablePrefix(m.ID()) + "rules (id bigserial PRIMARY KEY);")

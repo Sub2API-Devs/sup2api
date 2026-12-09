@@ -1,0 +1,36 @@
+{
+  "id": "msg_conf1",
+  "type": "message",
+  "role": "assistant",
+  "model": "up-model",
+  "content": [
+    {
+      "type": "text",
+      "text": "Checking both."
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_0",
+      "name": "get_weather",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_1",
+      "name": "get_time",
+      "input": {
+        "tz": "Europe/Paris"
+      }
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 50,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 20
+  }
+}

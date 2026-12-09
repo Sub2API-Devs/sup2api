@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "generate_content",
+  "upstream_endpoint": "chat_completions",
+  "options": {
+    "model": "gpt-5",
+    "stream": false
+  },
+  "note": "A tool result whose call is not in the history becomes user content at its place (normalize: pairTools), an other loss."
+}

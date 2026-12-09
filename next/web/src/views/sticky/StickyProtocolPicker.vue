@@ -4,10 +4,12 @@ import { useI18n } from 'vue-i18n'
 import { SBadge, SButton, SChip, SHint, SInput, SSelect, type SelectOption } from '@sub2api/ui'
 import type { PlatformEndpoint } from '@/api/types'
 import { usePlatforms } from '@/composables/platforms'
+import { useProtocolLabels } from '@/views/accounts/protocols/protocolLabels'
 
 // Protocols a sticky rule matches: chips of the selected ones plus a picker
 // of the protocols the platforms declare (grouped by platform). A manual
-// entry is offered only when the platform list may be incomplete.
+// entry is offered only when the platform list may be incomplete. Protocols
+// are shown by name, as in the account editor; the id is in the tooltip.
 const model = defineModel<string[]>({ required: true })
 defineProps<{ disabled?: boolean }>()
 const { t } = useI18n()
@@ -16,6 +18,7 @@ const { t } = useI18n()
 const platforms = usePlatforms()
 platforms.load()
 const draft = ref('')
+const { protocolName } = useProtocolLabels()
 
 type Entry = { protocol: string; platformId: string; platformLabel: string; detail: string }
 
@@ -43,7 +46,7 @@ const options = computed<SelectOption[]>(() => {
   for (const e of entries.value.values()) {
     if (model.value.includes(e.protocol)) continue
     if (!groups.has(e.platformId)) groups.set(e.platformId, { value: e.platformId, label: e.platformLabel, options: [] })
-    groups.get(e.platformId)!.options.push({ value: e.protocol, label: `${e.protocol} · ${e.detail}` })
+    groups.get(e.platformId)!.options.push({ value: e.protocol, label: `${protocolName(e.protocol)} · ${e.detail}` })
   }
   return [...groups.values()]
 })
@@ -58,7 +61,7 @@ const partial = computed(() => platforms.loaded.value && !platforms.complete.val
 
 function titleOf(p: string) {
   const e = entries.value.get(p)
-  return e ? `${e.platformLabel} · ${e.detail}` : ''
+  return e ? `${p} · ${e.platformLabel} · ${e.detail}` : ''
 }
 
 function add(v: unknown) {
@@ -73,7 +76,7 @@ function addDraft() {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-1.5">
+  <div class="flex flex-wrap items-center gap-1.5" data-testid="sticky-protocols">
     <SChip
       v-for="p in model"
       :key="p"
@@ -84,7 +87,8 @@ function addDraft() {
       @close="model = model.filter((x) => x !== p)"
     >
       <span class="inline-flex items-center gap-1">
-        <span class="font-mono">{{ p }}</span>
+        <!-- A protocol without a name (a pattern, an unknown one) shows its id. -->
+        <span :class="{ 'font-mono': protocolName(p) === p }" data-testid="sticky-protocol">{{ protocolName(p) }}</span>
         <SBadge v-if="isUnknown(p)" tone="warning">{{ t('sticky.modal.protocolUnknown') }}</SBadge>
         <SBadge v-else-if="isPattern(p)" tone="gray">{{ t('sticky.modal.protocolPattern') }}</SBadge>
       </span>
@@ -94,7 +98,7 @@ function addDraft() {
       :model-value="null"
       :options="options"
       :placeholder="t('sticky.modal.protocolPick')"
-      class="w-auto"
+      class="w-auto max-w-full"
       size="sm"
       :aria-label="t('sticky.modal.protocolPick')"
       @update:model-value="add"

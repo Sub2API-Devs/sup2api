@@ -36,7 +36,10 @@ type Manifest struct {
 
 	Platforms    []Platform    `json:"platforms,omitempty"` // new platforms with their endpoints
 	AccountTypes []AccountType `json:"accountTypes,omitempty"`
-	Hooks        []Hook        `json:"hooks,omitempty"`
+	// Converters declares the protocol converters the plugin provides
+	// (ConverterService, capability platform.converter.v1).
+	Converters []Converter `json:"converters,omitempty"`
+	Hooks      []Hook      `json:"hooks,omitempty"`
 	// Scheduler declares how the plugin takes part in gateway scheduling.
 	Scheduler    *Scheduler    `json:"scheduler,omitempty"`
 	Observations *Observations `json:"observations,omitempty"`
@@ -96,6 +99,12 @@ const (
 	CapAppBroadcast      = "app.broadcast.v1"
 	CapNotifyChannel     = "notify.channel.v1"
 	CapPaymentGateway    = "payment.gateway.v1" // PaymentGatewayService for the gateways in payments
+	// CapPlatformAnswer: PlatformService.ExecuteStream, for the account
+	// types whose answers the plugin writes (AccountPlatform.Answer).
+	CapPlatformAnswer = "platform.answer.v1"
+	// CapPlatformConverter: ConverterService, for the converters declared
+	// in Manifest.Converters.
+	CapPlatformConverter = "platform.converter.v1"
 )
 
 type Capability struct {
@@ -197,7 +206,14 @@ type Endpoint struct {
 	// (a segment may be ":param" or ":param:suffix" for a literal suffix).
 	Path string `json:"path"`
 	// Protocol id, "<platform id>.<name>", e.g. "anthropic.messages".
-	Protocol    string          `json:"protocol"`
+	Protocol string `json:"protocol"`
+	// FormOf names the endpoint of the same protocol this one is the other
+	// stream mode of (CONTRACTS §156): the same request, answered whole on one
+	// and on the other as a stream whose every event is a piece of that answer
+	// in its shape, usage so far included (Gemini's chunks); only then may the
+	// core serve either with the other (a form conversion). Without it no two
+	// endpoints of a protocol stand in for each other (image edits, Gemini v1).
+	FormOf      string          `json:"formOf,omitempty"`
 	Kind        string          `json:"kind"` // EndpointKindProxy or EndpointKindWebSocket ("custom" reserved)
 	Auth        EndpointAuth    `json:"auth"`
 	Request     EndpointRequest `json:"request"`
@@ -243,6 +259,12 @@ type Endpoint struct {
 	// from. Values travel whole, of any size. Only read with UsageSource
 	// UsageSourcePlugin or TaskSubmit().
 	UsageRequestFields []string `json:"usageRequestFields,omitempty"`
+	// ControlMessages are, on a websocket endpoint, the message types (the
+	// "type" value) a client may send on a native session that are not a
+	// turn (CONTRACTS §157.6): the host writes them to the upstream
+	// connection as they are, during a turn too, without hooks, billing or
+	// a usage record.
+	ControlMessages []string `json:"controlMessages,omitempty"`
 	// Test says when the console's account test may use this endpoint's
 	// protocol (CONTRACTS §122): "" whenever the account serves it,
 	// EndpointTestExplicit only when the test names a model,
@@ -355,6 +377,26 @@ type AccountType struct {
 	// from a missing key, which the manifest check rejects.
 	UpstreamFields []string          `json:"upstreamFields,omitzero"`
 	Platforms      []AccountPlatform `json:"platforms"`
+	// SuggestedProtocols are the client protocols, beyond the ones the type
+	// declares (the protocols of the endpoints in Platforms), a new account
+	// of this type is offered to serve through a conversion: the console's
+	// default selection, which the administrator may change. A suggestion
+	// only: it opens nothing on an account by itself and does not touch
+	// existing accounts. Protocol ids, no wildcards.
+	SuggestedProtocols []string `json:"suggestedProtocols,omitempty"`
+	// SuggestedModelProtocols are the model_protocols the console prefills
+	// into a new account of this type, like SuggestedProtocols a suggestion
+	// only: an account created through the API without model_protocols has
+	// none, and existing accounts are not touched (CONTRACTS §158).
+	// Complete model ids (no "*"), a model in one rule only, at most
+	// MaxSuggestedModelProtocols rules; the protocols of a rule are the
+	// type's own or convertible ones.
+	SuggestedModelProtocols []ModelProtocolRule `json:"suggestedModelProtocols,omitempty"`
+	// ConversionOptions are the type's options for the conversion serving
+	// a client protocol, keyed by that protocol (one of SuggestedProtocols
+	// or of the protocols of SuggestedModelProtocols), then by option name
+	// (ConversionOptionNames).
+	ConversionOptions map[string]map[string]string `json:"conversionOptions,omitempty"`
 	// DefaultModels and DefaultModelMapping prefill the core account fields
 	// models / model_mapping when the console creates an account of this
 	// type (CONTRACTS §41). They are suggestions only: the host never applies
@@ -493,6 +535,18 @@ func (q *AccountQuota) Supported() bool {
 	return q != nil && (len(q.Headers) > 0 || len(q.Events) > 0 || q.Query)
 }
 
+// ModelProtocolRule is one rule of AccountType.SuggestedModelProtocols, in
+// the shape of an account's model_protocols entry: its models are served on
+// its protocols only.
+type ModelProtocolRule struct {
+	Models    []string `json:"models"`
+	Protocols []string `json:"protocols"`
+}
+
+// MaxSuggestedModelProtocols bounds AccountType.SuggestedModelProtocols; it
+// equals the per-account limit of model_protocols entries.
+const MaxSuggestedModelProtocols = 50
+
 // AccountDefaultLimits are the suggested scheduling and limits of a new
 // account; an absent field keeps the console's own default. The ranges are
 // those of the account fields (CONTRACTS §18, §68, §71).
@@ -593,30 +647,98 @@ type AccountPlatform struct {
 	// endpoint of Platform the type serves, with response.stream "sse" and a
 	// request.streamPath.
 	StreamOnly []string `json:"streamOnly,omitempty"`
-	// Adapted lists the endpoints of Platform outside Endpoints the account
-	// type serves through a core conversion to an endpoint of its subset,
-	// keyed by endpoint id (CONTRACTS §83.3, §121.1). An endpoint of
-	// Platform neither in the subset nor listed here is not served.
-	Adapted map[string]AdaptOptions `json:"adapted,omitempty"`
+	// Answer says who is answerable for the answers of the protocols the
+	// type declares on Platform; required. AnswerPassthrough: the
+	// upstream's answer is, byte for byte, the declared protocol, and the
+	// core relays it without the plugin (Execute, RelayUpstream).
+	// AnswerPlugin: the answer goes through the plugin, which writes the
+	// declared protocol (PlatformService.ExecuteStream, capability
+	// platform.answer.v1). There is no default: a manifest without it was
+	// written for an older plugin contract.
+	Answer string `json:"answer,omitempty"`
+	// AnswerByEndpoint overrides Answer for single endpoints of Platform
+	// the type serves, keyed by endpoint id.
+	AnswerByEndpoint map[string]string `json:"answerByEndpoint,omitempty"`
+	// AnswerHeaders are the response header names (lower-case) the plugin
+	// may set on an answer it writes (AnswerHead.headers); any other is
+	// dropped.
+	AnswerHeaders []string `json:"answerHeaders,omitempty"`
 }
 
-// AdaptOptions are an account type's options for the conversion serving
-// an adapted endpoint.
-type AdaptOptions struct {
-	// Model is the upstream model the conversion uses where the client's
-	// model does not go (the chat model driving an image generation tool,
-	// CONTRACTS §121.3); "" when the conversion needs none.
-	Model string `json:"model,omitempty"`
+// Values of AccountPlatform.Answer.
+const (
+	AnswerPassthrough = "passthrough"
+	AnswerPlugin      = "plugin"
+)
+
+// AnswerOf is who answers for the endpoint of Platform with the given id:
+// its entry in AnswerByEndpoint, else Answer.
+func (a AccountPlatform) AnswerOf(endpointID string) string {
+	if v, ok := a.AnswerByEndpoint[endpointID]; ok {
+		return v
+	}
+	return a.Answer
 }
 
-// Adapts reports whether the account type serves the endpoint of p, its
-// platform, speaking protocol through a conversion (Adapted).
-func (a AccountPlatform) Adapts(p *Platform, protocol string) bool {
-	return slices.ContainsFunc(p.Endpoints, func(e Endpoint) bool {
-		_, ok := a.Adapted[e.ID]
-		return ok && e.Protocol == protocol
-	})
+// PluginAnswers reports whether the plugin writes the answers of any
+// endpoint of the entry.
+func (a AccountPlatform) PluginAnswers() bool {
+	if a.Answer == AnswerPlugin {
+		return true
+	}
+	for _, v := range a.AnswerByEndpoint {
+		if v == AnswerPlugin {
+			return true
+		}
+	}
+	return false
 }
+
+// ConversionOptionModel is the conversion option naming the upstream model
+// a conversion uses where the client's model does not go (the chat model
+// driving an image generation tool, CONTRACTS §121.3).
+const ConversionOptionModel = "model"
+
+// ConversionOptionNames are the option names of
+// AccountType.ConversionOptions.
+var ConversionOptionNames = []string{ConversionOptionModel}
+
+// Converter declares the two sides of a protocol converter the plugin
+// provides (ConverterService): between Protocol and the IR. The inbound
+// side lets clients speaking Protocol be served by accounts of other
+// protocols; the outbound side lets accounts declaring Protocol serve
+// clients of other protocols. A converter of a protocol the plugin owns (a
+// protocol of its own platforms) is in effect by default; one of a protocol
+// owned by the core or another plugin is a duplicate, which the
+// administrator may choose for the inbound side.
+type Converter struct {
+	// Protocol is an existing protocol id: a built-in one, or one of a
+	// platform some plugin (this one included) declares.
+	Protocol string `json:"protocol"`
+	// Inbound: the plugin provides ParseRequest and WriteResponse.
+	Inbound bool `json:"inbound,omitempty"`
+	// Outbound: the plugin provides BuildRequest and ReadResponse.
+	Outbound bool `json:"outbound,omitempty"`
+	// Grade is the quality the plugin states for its conversions:
+	// ConverterGradeGood or ConverterGradeFair (the default).
+	Grade string `json:"grade,omitempty"`
+	// SignatureFamilies are the platforms whose reasoning signatures of an
+	// unknown issuer (sent back by the client as that platform wrote them)
+	// the outbound side accepts.
+	SignatureFamilies []string `json:"signatureFamilies,omitempty"`
+	// BuildHeaders are the header names (lower-case) the outbound side may
+	// set on the upstream request (BuildRequestOut.headers).
+	BuildHeaders []string `json:"buildHeaders,omitempty"`
+	// PassHeaders are the client headers (lower-case) the inbound side
+	// receives (ConvertContext.headers).
+	PassHeaders []string `json:"passHeaders,omitempty"`
+}
+
+// Values of Converter.Grade.
+const (
+	ConverterGradeGood = "good"
+	ConverterGradeFair = "fair"
+)
 
 // StreamsOnly reports whether the upstream of protocol only accepts
 // streaming requests for this account type.

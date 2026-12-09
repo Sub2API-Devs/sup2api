@@ -6,12 +6,6 @@ import (
 	"io"
 )
 
-// FormatChunk names the response stream ChunkSSEReader decodes. It is the
-// value a plugin puts in UpstreamRequest.response_stream (pluginsdk
-// Upstream.ResponseStream) to have the host run an upstream answer through
-// ChunkSSEReader.
-const FormatChunk = "aws-eventstream-chunk"
-
 // ChunkSSEReader presents an event stream of "chunk" events - what Bedrock's
 // InvokeModelWithResponseStream answers, each event wrapping one of the
 // model's native stream events - as server-sent events:
@@ -23,23 +17,26 @@ const FormatChunk = "aws-eventstream-chunk"
 //     "event: error\ndata: {"type":"error","error":{"type":…,"message":…}}\n\n"
 //     and ends the stream. That is the shape of an Anthropic stream error,
 //     whatever the model: the models served this way that have an error
-//     event of their own in the stream use it, and the host's relaying reads
-//     it as the upstream's error;
+//     event of their own in the stream use it;
 //   - any other message, and an event without bytes, is skipped;
 //   - a corrupt or truncated message fails the read: the stream was cut. A
 //     message of any length the format allows is read whole; its buffer
 //     grows with the bytes that arrive. A message repeating a header name is
-//     corrupt (decoder.Decode), so the type of a message is never ambiguous.
+//     corrupt (Decoder.Decode), so the type of a message is never ambiguous.
 //
 // It is not a reader for event streams in general: one whose events carry
 // their data in another shape (Bedrock's ConverseStream, for one) has no
-// "bytes" and would come out empty. Such a stream needs its own adapter and
-// its own format name next to FormatChunk; decoder serves both.
+// "bytes" and would come out empty. Such a stream needs its own adapter;
+// Decoder serves both.
+//
+// It is a library for plugins: a plugin whose upstream answers in this
+// framing runs the answer through it in its Answer (pluginsdk.Answerer,
+// manifest answer "plugin"). The host decodes no framing.
 //
 // Each Read returns at most the events of one message, as soon as that
 // message is complete: nothing waits for a buffer to fill.
 type ChunkSSEReader struct {
-	dec     *decoder
+	dec     *Decoder
 	pending []byte
 	buf     bytes.Buffer
 	err     error
@@ -49,7 +46,7 @@ type ChunkSSEReader struct {
 // stream r. Closing and cancelling stay with r: an error of r is returned as
 // it is.
 func NewChunkSSEReader(r io.Reader) *ChunkSSEReader {
-	return &ChunkSSEReader{dec: newDecoder(r)}
+	return &ChunkSSEReader{dec: NewDecoder(r)}
 }
 
 // Read implements io.Reader.
@@ -79,11 +76,11 @@ func (s *ChunkSSEReader) next() {
 	switch msg.Header(HeaderMessageType) {
 	case MessageTypeEvent:
 		writeEvent(&s.buf, msg.Payload)
-	case messageTypeException:
-		writeError(&s.buf, msg.Header(headerExceptionType), exceptionMessage(msg.Payload))
+	case MessageTypeException:
+		writeError(&s.buf, msg.Header(HeaderExceptionType), exceptionMessage(msg.Payload))
 		s.err = io.EOF
-	case messageTypeError:
-		writeError(&s.buf, msg.Header(headerErrorCode), msg.Header(headerErrorMessage))
+	case MessageTypeError:
+		writeError(&s.buf, msg.Header(HeaderErrorCode), msg.Header(HeaderErrorMessage))
 		s.err = io.EOF
 	}
 	s.pending = s.buf.Bytes()

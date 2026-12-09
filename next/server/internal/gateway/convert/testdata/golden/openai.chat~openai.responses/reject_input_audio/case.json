@@ -1,0 +1,5 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "responses",
+  "note": "P3b, hand-written converter -> IR: the input_audio part is left out as a loss (CONVERT-MATRIX §2.2); as nothing of the conversation is left the request is rejected with 400 (drop_input_audio covers the part dropped next to user text)."
+}

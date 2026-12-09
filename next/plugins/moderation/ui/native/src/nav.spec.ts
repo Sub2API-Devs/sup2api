@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { nextTick, ref } from 'vue'
 import manifest from '../../../manifest.json'
 import messages from './messages'
-import { NAV_GROUPS, isSettingsPage, sectionOf, useSection, visibleGroups, type SectionKey } from './nav'
+import { NAV_GROUPS, RENAMED, isSettingsPage, sectionOf, useSection, visibleGroups, type SectionKey } from './nav'
 
 // The console lists the sections from the manifest (ui.pages.dashboard.nav);
 // the page resolves ?tab= against nav.ts and titles a section with its
@@ -19,13 +19,30 @@ describe('page sections', () => {
     expect(manifest.ui.pages.dashboard.nav.groups).toEqual(expected)
   })
 
-  it('opens the asked section when visible, maps the old settings tab and falls back to the first', () => {
-    const visible: SectionKey[] = ['overview', 'events', 'policy']
+  it('has the 7 sections of 0.16.0 in 4 groups', () => {
+    expect(NAV_GROUPS.map((g) => [g.key, g.items.map((i) => i.key)])).toEqual([
+      ['monitor', ['overview', 'events', 'test']],
+      ['policy', ['schemes', 'auditors']],
+      ['users', ['watch']],
+      ['system', ['settings']]
+    ])
+  })
+
+  it('opens the asked section when visible, maps the old sections and falls back to the first', () => {
+    const visible: SectionKey[] = ['overview', 'events', 'schemes', 'auditors', 'watch', 'settings']
     expect(sectionOf('events', visible)).toBe('events')
-    expect(sectionOf('settings', visible)).toBe('policy')
+    expect(sectionOf('settings', visible)).toBe('settings')
     expect(sectionOf('settings', ['overview'])).toBe('overview')
     expect(sectionOf('nope', visible)).toBe('overview')
     expect(sectionOf(undefined, visible)).toBe('overview')
+    const old = { flows: 'schemes', bindings: 'schemes', policy: 'schemes', channels: 'auditors', jev: 'auditors', cache: 'settings', response: 'settings', records: 'settings', advanced: 'settings', lists: 'watch', blocks: 'watch' }
+    for (const [from, to] of Object.entries(old)) expect(sectionOf(from, visible)).toBe(to)
+    // every old key names a section of today, none a section key itself
+    const keys = NAV_GROUPS.flatMap((g) => g.items.map((i) => i.key as string))
+    for (const [from, to] of Object.entries(RENAMED)) {
+      expect(keys).toContain(to)
+      expect(keys).not.toContain(from)
+    }
   })
 
   it('hides what the caller may not open and the groups left empty', () => {
@@ -65,7 +82,7 @@ describe('useSection', () => {
   const flush = () => nextTick()
   async function at(path: string) {
     const router = fakeRouter(path)
-    const section = useSection(router as never, ref<SectionKey[]>(['overview', 'events', 'policy', 'watch']))
+    const section = useSection(router as never, ref<SectionKey[]>(['overview', 'events', 'schemes', 'watch', 'settings']))
     await flush()
     return { router, section, q: () => router.currentRoute.value.query }
   }
@@ -89,14 +106,14 @@ describe('useSection', () => {
   })
 
   it('keeps a linked record when an old section name is written back', async () => {
-    const { q } = await at('/p/moderation/dashboard?tab=settings&record=3')
-    expect(q()).toEqual({ tab: 'policy', record: '3' })
+    const { q } = await at('/p/moderation/dashboard?tab=records&record=3')
+    expect(q()).toEqual({ tab: 'settings', record: '3' })
   })
 
-  it('turns an old ?tab=settings link into the page it opens', async () => {
-    const { section, q } = await at('/p/moderation/dashboard?tab=settings')
-    expect(section.value).toBe('policy')
-    expect(q().tab).toBe('policy')
+  it('turns an old section link into the page that took it over', async () => {
+    const { section, q } = await at('/p/moderation/dashboard?tab=flows')
+    expect(section.value).toBe('schemes')
+    expect(q().tab).toBe('schemes')
   })
 
   it('adds a history entry for a section change and ignores sections the caller cannot open', async () => {

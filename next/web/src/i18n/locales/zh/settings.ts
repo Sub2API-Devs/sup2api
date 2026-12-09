@@ -77,6 +77,7 @@ export default {
     attempts: '第 {n} 次',
     status: { pending: '等待发送', sending: '发送中', sent: '已发送', failed: '失败' },
     severity: { info: '信息', warning: '警告', critical: '严重' },
+    kinds: { converter_inactive: '转换器未生效', converter_reverted: '转换器已回退', converter_unhealthy: '转换器异常' },
     errors: {
       unknown_channel: '没有这个通知渠道，可能提供它的插件已停用',
       recipients_count: '收件人需为 1-20 个',
@@ -109,6 +110,8 @@ export default {
       queue_fallback_wait_seconds: '全部账号满时最长等待',
       max_request_body_mb: '请求体上限',
       media_download_max_mb: '媒体下载上限',
+      plugin_answer_idle_timeout_ms: '插件回答空闲时限',
+      converter_call_timeout_ms: '转换调用时限',
       claude_max_tokens: 'Claude 默认 max_tokens（内置参数覆盖）'
     },
     hints: {
@@ -124,6 +127,9 @@ export default {
       max_request_body_mb:
         '每个网关请求的请求体大小上限（MB），超出返回 413；WebSocket 的单条消息也按它限制。这是唯一的请求大小上限，端点、账号分组和插件都不能另设。',
       media_download_max_mb: '请求转换到 Gemini 时下载 http(s) 图片等媒体，单个文件的大小上限（MB）。',
+      plugin_answer_idle_timeout_ms:
+        '负责回答的插件连续这么久没有任何输出，就判这次尝试失败并换号。0 表示不限：插件挂住时，这次请求会一直占着账号和密钥的并发，直到客户端离开或插件进程结束。',
+      converter_call_timeout_ms: '插件转换器处理一次请求的最长时间。0 表示不限。',
       claude_max_tokens:
         '开启后，发往 Anthropic 账号的请求没带 max_tokens 时按下表补上，带了不改；账号自己的参数覆盖在其后执行，可再修改。关闭时只有转换到 Anthropic 的请求按协议要求补 {fallback}。'
     },
@@ -143,6 +149,7 @@ export default {
       }
     },
     range: '范围 {min}–{max}。',
+    limitRange: '填 0，或 {min}–{max}。',
     notInteger: '请输入整数'
   },
   billing: {

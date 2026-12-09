@@ -90,6 +90,9 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 	if !valid || (!manual && !claim.Initial && !a.Schedulable) {
 		return s.d.DB.AccountQuota(ctx, a.ID)
 	}
+	// The cooldown before the query: its clear (§159.5) may delete only this
+	// one, not one a request set while the query ran.
+	cooldownSeen, cooldownKnown := s.cooldownValue(ctx, a.ID)
 	qctx, cancel := context.WithTimeout(ctx, quotaQueryTimeout)
 	done := make(chan struct{})
 	go func() {
@@ -146,8 +149,30 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 	if applied {
 		s.evictQuotaCache(ctx, a.ID)
 		s.quotaChanged(ctx, a.ID)
+		if queryErr == nil {
+			if !cooldownKnown {
+				cooldownSeen = ""
+			}
+			s.applyQuotaAutomaticState(ctx, bt.Plugin.Key, a.ID, res.GetAutomaticState(), cooldownSeen)
+		}
 	}
 	return s.d.DB.AccountQuota(ctx, a.ID)
+}
+
+// applyQuotaAutomaticState applies the clear a successful quota query asked
+// for (QuotaResult.automatic_state, CONTRACTS §159.5), after its windows are
+// stored: applied earlier, the status change would end the query's lease.
+// A status change during the query ends the lease too, so the clear never
+// lifts a disable set since; the cooldown is fenced by cooldownSeen, the
+// value before the query ("" = none or unknown: no cooldown is deleted).
+// Only a clear is taken; a failure is logged, the query stands.
+func (s *Service) applyQuotaAutomaticState(ctx context.Context, pluginKey string, id int64, st *pluginv1.AccountAutomaticState, cooldownSeen string) {
+	if st == nil || st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
+		return
+	}
+	if _, err := s.applyAutomaticState(ctx, pluginKey, id, st, false, &cooldownSeen); err != nil {
+		slog.WarnContext(ctx, "account: apply the quota query's automatic state", "plugin", pluginKey, "account", id, "err", err)
+	}
 }
 
 func (s *Service) sweepQuotas(ctx context.Context) error {

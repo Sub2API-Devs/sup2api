@@ -1,0 +1,26 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false,
+  "tool_choice": {
+    "name": "shell",
+    "type": "custom"
+  },
+  "tools": [
+    {
+      "name": "shell",
+      "type": "custom"
+    }
+  ]
+}

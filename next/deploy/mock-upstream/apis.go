@@ -49,6 +49,8 @@ func writeErrorFormat(w http.ResponseWriter, format string, status int) {
 		writeGeminiMockError(w, status)
 	case formatBedrock:
 		writeBedrockMockError(w, status)
+	case formatLines:
+		writeLinesMockError(w, status)
 	default:
 		writeMockError(w, status)
 	}
@@ -516,6 +518,10 @@ func (s *server) gemini(w http.ResponseWriter, r *http.Request) {
 	if act != "countTokens" && len(req.Contents) == 0 {
 		s.setStatus(id, 400)
 		geminiError(w, 400, "INVALID_ARGUMENT", "mock: contents is not specified")
+		return
+	}
+	if image, problem := geminiImageRequest(body); image && act != "countTokens" {
+		s.geminiImage(w, r, id, b, model, stream, problem)
 		return
 	}
 	s.setStatus(id, 200)

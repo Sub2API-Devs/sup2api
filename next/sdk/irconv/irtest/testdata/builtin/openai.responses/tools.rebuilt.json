@@ -1,0 +1,36 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "What is the weather in Paris and Tokyo?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "gpt-4o",
+  "store": false,
+  "stream": true,
+  "tools": [
+    {
+      "description": "Current weather for a city",
+      "name": "get_weather",
+      "parameters": {
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

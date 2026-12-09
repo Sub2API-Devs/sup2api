@@ -755,7 +755,13 @@ func (p *Plugin) createAuditor(ctx context.Context, req *pluginv1.HTTPRequest) (
 	var id int64
 	var resp *pluginv1.HTTPResponse
 	err := p.configTx(ctx, func(tx *gorm.DB) error {
-		if errs := p.validateAuditor(tx, &in); len(errs) > 0 {
+		errs := p.validateAuditor(tx, &in)
+		// llm_questions auditors are no longer created (0.16.0): the ones
+		// there are run and edited as before; llm_verdict judges with an LLM.
+		if in.Type == AuditorLLMQuestions {
+			errs = errs.Add("type", "retired", "llm_questions auditors can no longer be created; use llm_verdict / 不能再新建 llm_questions（多题问答）审核器，请用 llm_verdict（大模型判定）")
+		}
+		if len(errs) > 0 {
 			resp = pluginsdk.FieldErrorResponse("invalid auditor / 审核器参数无效", errs)
 			return errRollback
 		}
@@ -1045,7 +1051,7 @@ func (p *Plugin) getJevDefaults(context.Context, *pluginv1.HTTPRequest) (*plugin
 	c := p.cfg.Load()
 	return pluginsdk.DataResponse(map[string]any{
 		"builtin": builtin, "builtin_version": RulesVersionZH,
-		"default": c.jevDefault, "default_version": RulesVersionOf(&c.jevDefault), "custom": c.JevDefaultSet != nil,
+		"default": c.jevDefault, "default_version": RulesVersionOf(&c.jevDefault), "custom": c.legacyJevSet != nil,
 		"openai_categories": OpenAICategories, "openai_thresholds": DefaultThresholds,
 		"llm_system_prompt": DefaultSystemPrompt, "llm_categories": DefaultCategories(),
 	}), nil

@@ -1,4 +1,6 @@
 {
+  "client_endpoint": "generate_content",
+  "upstream_endpoint": "chat_completions",
   "options": {
     "model": "gpt-5-mini",
     "stream": false

@@ -1,0 +1,11 @@
+{
+  "content": {
+    "parts": [
+      {
+        "text": "with options"
+      }
+    ]
+  },
+  "taskType": "RETRIEVAL_DOCUMENT",
+  "title": "A title"
+}

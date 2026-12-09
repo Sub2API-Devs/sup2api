@@ -10,10 +10,10 @@ import (
 )
 
 // typeRoute is how the current request reaches accounts of one account type
-// (ARCHITECTURE 6.6, CONTRACTS §13): natively (the type supports the
-// endpoint's platform), through a core protocol converter to a protocol of
-// a platform the type supports, or - for a count_tokens request - answered
-// by the core itself (local).
+// (ARCHITECTURE 6.6, CONTRACTS §13): natively (the type declares the
+// endpoint, or its form partner), through a protocol converter to a
+// protocol the type declares, or - for a count_tokens request - answered by
+// the core itself (local).
 type typeRoute struct {
 	binding core.AccountTypeBinding
 	// platform is the platform served upstream: the endpoint's platform
@@ -22,6 +22,13 @@ type typeRoute struct {
 	// upstream is the protocol sent upstream (the last hop); equals the
 	// endpoint protocol when native, upstreamLocal on a local route.
 	upstream string
+	// endpoint is the id of the platform endpoint the request goes upstream
+	// on (core.UpstreamEndpoint, RequestMeta.upstream_endpoint); empty on a
+	// local route.
+	endpoint string
+	// chunked: the upstream endpoint has a form partner (CONTRACTS §156), so
+	// its whole reply is one event of its stream (formfit.go).
+	chunked bool
 	// conv is nil when native or local. It is the registry's converter
 	// until the request is prepared for the route, then the converter bound
 	// to the request (convert_policy.go).
@@ -31,15 +38,31 @@ type typeRoute struct {
 	grade convert.Grade
 	// hops are the protocols a converted route passes through, client first.
 	hops []string
+	// inbound and outbound are who provided the two sides of the route's
+	// conversion when it was planned, for the record (conversionTrace);
+	// zero when native or local.
+	inbound, outbound core.ConverterProvider
 	// local answers a count_tokens request without an upstream (§8).
 	local bool
-	// cross is set when the account type does not declare the platform of
-	// the client endpoint: the request reaches its accounts through a
-	// cross-platform conversion, which an account enables per model
-	// (core.ProtocolRules). A type declaring the platform serves the
-	// endpoint as one of its own, natively or adapted to another endpoint of
-	// that platform.
+	// countFallback is set on the converted route of a count_tokens
+	// request whose generation protocol has an inbound side: when the
+	// request does not convert, its losses are refused or the upstream
+	// count fails, the route answers with the local estimate instead
+	// (localFallback), so a type serves the count whatever happens to the
+	// conversion.
+	countFallback bool
+	// cross is set when the account type does not declare the protocol the
+	// request is judged by (the client endpoint's, or for a count_tokens
+	// request the generation protocol of its family): the request reaches
+	// its accounts through a conversion, which an account opens in its
+	// extra protocols or per model (core.ProtocolRules).
 	cross bool
+	// form is set on the route of a form conversion (core.ServesEndpoint,
+	// CONTRACTS §155): the upstream endpoint is the client endpoint's form
+	// partner, of the same protocol in the other stream mode; the request
+	// goes as it is and the reply is reshaped into the client's form
+	// (formfit.go). It converts nothing and is no cross route.
+	form bool
 
 	// passHeaders are the client headers handed to the plugin, boundHeaders
 	// those of them an attempt on another account leaves out (CONTRACTS
@@ -71,13 +94,24 @@ type typeRoute struct {
 	// being checked is the one the upstream answers with.
 	resp         manifest.EndpointResp
 	respDeclared bool
+	// errorFormat is the error format of the upstream endpoint
+	// (endpoint.errorFormat): the shape of the upstream's error answers. A
+	// converting route whose client endpoint has another renders them in
+	// the client's (preserveHTTPError).
+	errorFormat string
+	// answer is who writes the answers of the upstream endpoint
+	// (manifest.AccountPlatform.AnswerOf): the upstream as it is, or the
+	// type's plugin (answer_stream.go), which may then set the response
+	// headers named in answerHeaders.
+	answer        string
+	answerHeaders map[string]bool
 	// modelPath is the body path of the model in the upstream protocol
 	// (empty when the model travels in the path); a converter placing the
 	// client's model elsewhere names its own (convert.ModelLocator).
 	modelPath string
-	// adaptModel is the model the account type declares for the adapted
-	// client endpoint (manifest.AdaptOptions.Model), handed to the
-	// converter (convert.Options.AdaptModel).
+	// adaptModel is the model the account type declares for the conversion
+	// of the client protocol (manifest.AccountType.ConversionOptions),
+	// handed to the converter (convert.Options.AdaptModel).
 	adaptModel string
 	// echoModel is set when the converter says where the upstream response
 	// names the model that ran (convert.ResponseModelLocator): that model is
@@ -95,10 +129,16 @@ type typeRoute struct {
 	// of the upstream endpoint, with their platforms'.
 	attemptRules []*manifest.AttemptUsageRule
 
-	// prepared is the request converted for this route, at pick time and
-	// only when an account of the type is considered (convert_policy.go).
-	prepared preparedConversion
-	// body is the converted request; kept here so releaseBodies frees it.
+	// conversions are the request converted for this route by upstream
+	// model, at pick time and only when an account of the type is
+	// considered (convert_policy.go): accounts mapping the request to
+	// different models keep theirs. prepared is the one prepareRoute last
+	// made the route's, which conv and body are of; unbound is the
+	// registry's converter conv was bound from.
+	conversions map[string]*preparedConversion
+	prepared    *preparedConversion
+	unbound     convert.Converter
+	// body is the converted request of prepared.
 	body []byte
 }
 
@@ -106,68 +146,84 @@ type typeRoute struct {
 const upstreamLocal = "local"
 
 // planRoutes lists the account types able to serve the endpoint: those
-// supporting the endpoint's platform P (native), then those reaching it
-// through a core converter to a protocol of another platform they support.
-// A type supporting P is converted only when its endpoint subset on P
-// leaves the endpoint out and its adapted entry lists it, and then only to
-// another endpoint of P in the subset (CONTRACTS §83.3). A count_tokens request is never converted: the
-// types without a native route estimate it locally when they serve the
-// generation protocol of its family (CONVERT-MATRIX §8).
+// declaring it or its form partner (native), then those reaching it
+// through a converter to a protocol they declare, on the endpoint's
+// platform or another. Whether an account of a converted type serves the
+// request is the account's choice (core.ProtocolRules). A count_tokens
+// request goes native, else to a count protocol the type declares through
+// a converter (falling back to the local estimate,
+// typeRoute.countFallback), else is estimated locally when the type serves
+// the generation protocol of its family (CONVERT-MATRIX §8).
 func (c *call) planRoutes() {
-	defer func() {
-		if !c.ep.WebSocket() {
-			return
+	c.routes = map[core.AccountTypeKey]*typeRoute{}
+	c.routeKeys = nil
+	for _, b := range c.gen.AccountTypesForPlatform(c.platform) {
+		c.addNativeRoute(b)
+	}
+	// Native (also for a type AccountTypesForPlatform does not list), then
+	// converted, then for a count_tokens request local (§8).
+	for _, b := range c.gen.AccountTypes() {
+		if c.hasRoute(b) || b.Client == nil {
+			continue
 		}
-		// A WebSocket session is relayed as is: only account types whose
-		// plugin builds upstream WebSocket requests, and never converted.
+		c.addNativeRoute(b)
+		if !c.hasRoute(b) {
+			c.addConvertedRoute(b)
+		}
+		if !c.hasRoute(b) {
+			c.addLocalCountRoute(b)
+		}
+	}
+	c.keepKindRoutes()
+}
+
+// keepKindRoutes keeps the routes the endpoint's kind allows. A WebSocket
+// session is relayed as is to the account types whose plugin builds
+// upstream WebSocket requests; any other type serving a protocol a turn
+// converts to serves the turns over HTTP (websocket_bridge.go). A task
+// submission is served natively by the platform plugin's own types.
+func (c *call) keepKindRoutes() {
+	if c.ep.WebSocket() {
 		c.keepRoutes(func(rt *typeRoute) bool {
-			return rt.grade == convert.GradeNative && hasCapability(rt.binding.Plugin.Manifest, manifest.CapPlatformWebSocket)
+			return rt.conv != nil || rt.grade == convert.GradeNative && core.ServesNatively(rt.binding, c.ep)
 		})
-	}()
-	defer func() {
-		if !c.ep.TaskSubmit() {
-			return
-		}
+	}
+	if c.ep.TaskSubmit() {
 		c.keepRoutes(func(rt *typeRoute) bool {
 			return rt.binding.Plugin.Key == c.plugin.Key && rt.upstream == c.ep.Protocol && rt.grade == convert.GradeNative
 		})
-	}()
-	p, x := c.platform, c.ep.Protocol
-	c.routes = map[core.AccountTypeKey]*typeRoute{}
-	c.routeKeys = nil
-	if p != "" {
-		for _, b := range c.gen.AccountTypesForPlatform(p) {
-			if ap, ok := b.Supports(p); ok && b.Client != nil {
-				c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
-			}
-		}
 	}
-	for _, b := range c.gen.AccountTypes() {
-		if b.Client == nil {
-			continue
-		}
-		if _, done := c.routes[b.Key()]; done {
-			continue
-		}
-		ap, native := b.Supports(p)
-		native = native && p != ""
-		if native {
-			// Native but not listed by AccountTypesForPlatform; still native.
-			c.addRoute(b, ap, p, x, c.ep, c.pf, nil)
-		}
-		_, added := c.routes[b.Key()]
-		switch {
-		case added:
-		case c.tokenCounting():
-			// Token counting endpoints are never converted.
-			c.addLocalCountRoute(b)
-		default:
-			// Natively: the endpoint is outside the type's endpoint subset on
-			// P (CONTRACTS §83.3), so only another endpoint of P in the subset
-			// may serve it; the type's other platforms are not tried.
-			c.addConvertedRoute(b, x, native)
-		}
+}
+
+// hasRoute reports whether b has a route.
+func (c *call) hasRoute(b core.AccountTypeBinding) bool {
+	_, ok := c.routes[b.Key()]
+	return ok
+}
+
+// addNativeRoute adds the route of b to the client endpoint, or to its form
+// partner (core.ServesEndpoint: a form conversion), when b serves the
+// endpoint as it is (core.ServesNatively).
+func (c *call) addNativeRoute(b core.AccountTypeBinding) {
+	if c.platform == "" || b.Client == nil || !core.ServesNatively(b, c.ep) {
+		return
 	}
+	t, ok := core.ServesEndpoint(b, &c.pf, c.ep)
+	if !ok {
+		return
+	}
+	rt := c.newRoute(b, t, nil)
+	if t.Form {
+		fc := core.FormConversion(rt.upstream)
+		rt.form, rt.grade, rt.hops, rt.inbound, rt.outbound = true, convert.Grade(fc.Rank), fc.Hops, fc.Inbound, fc.Outbound
+	}
+	c.addRoute(rt)
+}
+
+// clientRequest is what decides the upstream endpoint of the request
+// (core.UpstreamEndpoint).
+func (c *call) clientRequest() core.ClientRequest {
+	return core.ClientRequest{Platform: &c.pf, Endpoint: c.ep, Stream: c.stream}
 }
 
 // keepRoutes drops the routes keep refuses.
@@ -183,97 +239,124 @@ func (c *call) keepRoutes(keep func(*typeRoute) bool) {
 	c.routeKeys = keys
 }
 
-// addConvertedRoute adds the route of b to the endpoint of its platforms
-// the endpoint protocol x converts to best (core.BestConvertTarget), among
-// the type's other platforms or, with samePlatform, among the endpoints of
-// the endpoint's own platform in the type's subset. The target must answer
-// in the request's stream mode: an SSE endpoint for a stream; for a
-// non-stream request an endpoint answering JSON without being always
-// streaming, or one the type declares streamOnly (CONTRACTS §83.1).
-func (c *call) addConvertedRoute(b core.AccountTypeBinding, x string, samePlatform bool) {
-	t, ok := core.BestConvertTarget(c.gen, b, c.g.conv, x, func(ap manifest.AccountPlatform, ep manifest.Endpoint) bool {
-		if (ap.Platform == c.platform) != samePlatform {
-			return false
-		}
-		if c.stream {
-			return ep.Response.Stream == "sse"
-		}
-		return !ep.Request.Stream && ep.Response.NonStream == "json" || ap.StreamsOnly(ep.Protocol)
+// addConvertedRoute adds the route of b to the protocol it declares that the
+// endpoint protocol converts to best (core.BestConvertTarget), among those
+// with an endpoint able to take the request (core.ClientRequest.Fits: it
+// answers the request's stream mode, or its form partner does), on the
+// endpoint core.UpstreamEndpoint picks. The two stay apart: the protocol
+// is chosen by the conversion's grade, the endpoint by
+// core.UpstreamEndpoint alone, which the reconcile loop runs again for a
+// reserved row knowing only the upstream protocol.
+func (c *call) addConvertedRoute(b core.AccountTypeBinding) {
+	reg, r := c.g.conv.Registry(), c.clientRequest()
+	t, ok := core.BestConvertTarget(c.gen, b, reg, c.ep.Protocol, func(ap manifest.AccountPlatform, def *manifest.Platform, ep manifest.Endpoint) bool {
+		_, fits := r.Fits(ap, def, ep)
+		return fits
 	})
 	if !ok {
 		return
 	}
-	conv, _ := c.g.conv.Resolve(x, t.Endpoint.Protocol)
-	c.addRoute(b, t.Platform, t.Platform.Platform, t.Endpoint.Protocol, t.Endpoint, t.Definition, conv)
+	up, ok := core.UpstreamEndpoint(c.gen, b, r, t.Endpoint.Protocol)
+	conv, resolved := reg.Resolve(c.ep.Protocol, t.Endpoint.Protocol)
+	if !ok || !resolved {
+		return
+	}
+	rt := c.newRoute(b, up, conv)
+	c.convertVia(rt, conv, reg)
+	c.addRoute(rt)
 }
 
 // addLocalCountRoute adds the local route of b for a count_tokens request
-// when the type serves the generation protocol of the request's family.
+// when the type serves the generation protocol of the request's family and
+// that protocol has an inbound side to parse the request with
+// (estimateTokens).
 func (c *call) addLocalCountRoute(b core.AccountTypeBinding) {
+	reg := c.g.conv.Registry()
 	family := core.CountTokensFamily(c.ep.Protocol)
-	if family == "" || !core.ServesProtocol(c.gen, b, c.g.conv, family) {
+	if family == "" || !core.ServesProtocol(c.gen, b, reg, family) {
 		return
 	}
-	k := b.Key()
-	c.routes[k] = &typeRoute{binding: b, platform: c.platform, upstream: upstreamLocal, grade: convert.GradeLocal,
-		hops: []string{c.ep.Protocol}, local: true, cross: c.crossPlatform(b)}
+	if _, _, ok := reg.Inbound(family); ok {
+		c.addRoute(&typeRoute{binding: b, platform: c.platform, upstream: upstreamLocal, grade: convert.GradeLocal,
+			hops: []string{c.ep.Protocol}, local: true, cross: core.CrossProtocol(c.gen, b, c.ep)})
+	}
+}
+
+// addRoute records rt as the route of its account type, unless the type
+// has one. (An endpoint whose usage or task the platform's plugin states
+// reaches only that plugin's account types: the registry binds no other,
+// design §4.3.)
+func (c *call) addRoute(rt *typeRoute) {
+	if c.hasRoute(rt.binding) {
+		return
+	}
+	k := rt.binding.Key()
+	c.routes[k] = rt
 	c.routeKeys = append(c.routeKeys, k)
 }
 
-// crossPlatform reports whether account type b does not declare the platform
-// of the client endpoint: the one definition of a cross-platform route
-// (typeRoute.cross), the same the account module judges a protocol binding
-// by (CONTRACTS §110.1). Supports reads the platforms the registry bound,
-// without those the cross-plugin rule skips (registry.withoutForeignFacts).
-func (c *call) crossPlatform(b core.AccountTypeBinding) bool {
-	_, own := b.Supports(c.platform)
-	return !own
-}
-
-// addRoute records the route of b to upstream protocol y of platform q:
-// pass headers come from the account type's entry for q, else the platform;
-// usage rules from the account type (per protocol), else the endpoint
-// speaking y, else the platform. q is the client endpoint's platform unless
-// b does not declare it (planRoutes). (An endpoint whose usage or task the
-// platform's plugin states reaches only that plugin's account types: the
-// registry binds no other, design §4.3.)
-func (c *call) addRoute(b core.AccountTypeBinding, ap manifest.AccountPlatform, q, y string,
-	ep manifest.Endpoint, pf manifest.Platform, conv convert.Converter) {
-	if !ap.SupportsEndpoint(ep.ID) {
-		return
-	}
-	k := b.Key()
-	if _, dup := c.routes[k]; dup {
-		return
-	}
-	rt := &typeRoute{binding: b, platform: q, upstream: y, conv: conv, grade: convert.GradeNative, cross: c.crossPlatform(b),
-		passHeaders:        ap.ClientHeaders(&pf),
+// newRoute is the route of b to endpoint t through conv (nil: native): pass
+// headers come from the account type's entry for t's platform, else the
+// platform; usage rules from the account type (per protocol), else the
+// endpoint, else the platform.
+func (c *call) newRoute(b core.AccountTypeBinding, t core.EndpointTarget, conv convert.Converter) *typeRoute {
+	ap, ep, pf, y := t.Platform, t.Endpoint, t.Definition, t.Endpoint.Protocol
+	rt := &typeRoute{binding: b, platform: ap.Platform, upstream: y, endpoint: ep.ID, conv: conv, grade: convert.GradeNative,
+		cross:              c.crossesTo(b, conv),
+		passHeaders:        ap.ClientHeaders(pf),
 		boundHeaders:       ap.AccountBoundHeaders,
-		usage:              usagerules.For(ap, &ep, &pf, y),
+		usage:              usagerules.For(ap, &ep, pf, y),
 		pluginUsage:        ep.PluginUsage(),
 		usageEvents:        ep.UsageStreamEvents,
 		usageRequestFields: ep.UsageRequestFields,
 		resp:               ep.Response,
-		respDeclared:       ep.Protocol != "",
+		respDeclared:       y != "",
+		errorFormat:        ep.ErrorFormat,
+		answer:             ap.AnswerOf(ep.ID),
+		answerHeaders:      nameSet(ap.AnswerHeaders),
 		modelPath:          ep.Request.ModelPath,
 		streamPath:         ep.Request.StreamPath,
 		modelReferences:    ep.Request.ModelReferences}
+	_, rt.chunked = pf.FormPartner(ep)
 	rt.streamOnly = ap.StreamsOnly(y) && ep.Kind == manifest.EndpointKindProxy && ep.Response.Stream == "sse" && ep.Request.StreamPath != ""
-	rt.attemptRules = append(attemptRulesOf(c.pf, c.ep), attemptRulesOf(pf, ep)...)
-	if conv != nil {
-		rt.grade, rt.hops = conv.Grade(), convert.Hops(conv)
-		if ml, ok := conv.(convert.ModelLocator); ok {
-			rt.modelPath = ml.ModelPath()
-		}
-		if rl, ok := conv.(convert.ResponseModelLocator); ok {
-			rt.usage, rt.echoModel = withModelPaths(rt.usage, rl), true
-		}
-		if !rt.cross {
-			rt.adaptModel = ap.Adapted[c.ep.ID].Model
-		}
+	rt.attemptRules = append(attemptRulesOf(c.pf, c.ep), attemptRulesOf(*pf, ep)...)
+	return rt
+}
+
+// convertVia makes rt a route through converter conv of registry reg.
+func (c *call) convertVia(rt *typeRoute, conv convert.Converter, reg *convert.Registry) {
+	rt.grade, rt.hops = conv.Grade(), convert.Hops(conv)
+	rt.inbound, rt.outbound, _ = reg.ProvidersOf(conv)
+	if ml, ok := conv.(convert.ModelLocator); ok {
+		rt.modelPath = ml.ModelPath()
 	}
-	c.routes[k] = rt
-	c.routeKeys = append(c.routeKeys, k)
+	if rl, ok := conv.(convert.ResponseModelLocator); ok {
+		rt.usage, rt.echoModel = withModelPaths(rt.usage, rl), true
+	}
+	rt.adaptModel = rt.binding.Type.ConversionOptions[c.ep.Protocol][manifest.ConversionOptionModel]
+	if family := core.CountTokensFamily(c.ep.Protocol); family != "" {
+		_, _, rt.countFallback = reg.Inbound(family)
+	}
+}
+
+// crossesTo reports whether the route of b through conv (nil: native) is
+// cross (typeRoute.cross): converted, to a type that does not declare the
+// protocol the request is judged by (core.CrossProtocol), as the local
+// route and the account module judge it. So a type declaring
+// gemini.generate but no gemini.count_tokens serves a converted Gemini
+// count to every account serving Gemini, and one declaring image
+// generations alone serves image edits converted to Responses to the
+// accounts serving openai.images. A form conversion (conv nil) is not
+// cross: it converts no protocol (CONTRACTS §156.5).
+func (c *call) crossesTo(b core.AccountTypeBinding, conv convert.Converter) bool {
+	return conv != nil && core.CrossProtocol(c.gen, b, c.ep)
+}
+
+// localFallback is the local route a converted count_tokens route falls
+// back to (typeRoute.countFallback).
+func (c *call) localFallback(rt *typeRoute) *typeRoute {
+	return &typeRoute{binding: rt.binding, platform: c.platform, upstream: upstreamLocal, grade: convert.GradeLocal,
+		hops: []string{c.ep.Protocol}, local: true, cross: rt.cross}
 }
 
 // withModelPaths is rules reading the model at the converter's paths; the
@@ -307,16 +390,4 @@ func withModel(m map[string]string, path string) map[string]string {
 // this request.
 func (c *call) route(ref *core.AccountRef) *typeRoute {
 	return c.routes[core.AccountTypeKey{PluginKey: ref.PluginKey, Type: ref.Type}]
-}
-
-func hasCapability(m *manifest.Manifest, id string) bool {
-	if m == nil {
-		return false
-	}
-	for _, c := range m.Capabilities {
-		if c.ID == id {
-			return true
-		}
-	}
-	return false
 }

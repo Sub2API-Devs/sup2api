@@ -61,20 +61,16 @@ func TestInvokeModelURLs(t *testing.T) {
 		{"ARN with a slash", "us-east-1", NoProfilePrefix, testARN, false, useast1 + "/model/" + arnSegment + "/invoke", testARN},
 		{"ARN, streamed", "us-east-1", NoProfilePrefix, testARN, true, useast1 + "/model/" + arnSegment + "/invoke-with-response-stream", testARN},
 		{"prefix setting keeps an ARN", "us-east-1", "us", testARN, false, useast1 + "/model/" + arnSegment + "/invoke", testARN},
-		{"id is one segment whatever it holds", "us-east-1", NoProfilePrefix, "my model/v1?x#y", false, useast1 + "/model/my%20model%2Fv1%3Fx%23y/invoke", "my model/v1?x#y"},
+		{"id is one segment whatever it holds", "us-east-1", NoProfilePrefix, "anthropic.my model/v1?x#y", false, useast1 + "/model/anthropic.my%20model%2Fv1%3Fx%23y/invoke", "anthropic.my model/v1?x#y"},
+		{"another vendor's model goes through Converse", "us-east-1", "us", "amazon.nova-pro-v1:0", false, useast1 + "/model/us.amazon.nova-pro-v1%3A0/converse", "us.amazon.nova-pro-v1:0"},
+		{"another vendor's model, streamed", "us-east-1", NoProfilePrefix, "meta.llama3-70b-instruct-v1:0", true,
+			useast1 + "/model/meta.llama3-70b-instruct-v1%3A0/converse-stream", "meta.llama3-70b-instruct-v1:0"},
 		{"surrounding space trimmed", "us-east-1", "apac", "  " + testHaiku + " ", false, useast1 + "/model/apac." + haikuSegment + "/invoke", "apac." + testHaiku},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			up := build(t, executeRequest(stored(TypeAPIKey, apiKeyCreds, settingsOf(tc.region, tc.prefix)), tc.model, tc.stream, claudeBody(tc.model, tc.stream)))
 			if up.GetMethod() != http.MethodPost || up.GetUrl() != tc.wantURL || up.GetUpstreamModel() != tc.wantModel {
 				t.Fatalf("request = %s %s (model %s)\nwant POST %s (model %s)", up.GetMethod(), up.GetUrl(), up.GetUpstreamModel(), tc.wantURL, tc.wantModel)
-			}
-			wantStream := ""
-			if tc.stream {
-				wantStream = "aws-eventstream-chunk"
-			}
-			if up.GetResponseStream() != wantStream {
-				t.Fatalf("response_stream = %q, want %q", up.GetResponseStream(), wantStream)
 			}
 			// The model is exactly one path segment: /model/<id>/<action>.
 			path := strings.TrimPrefix(up.GetUrl(), "https://")
@@ -94,8 +90,8 @@ func TestInvokeModelURLs(t *testing.T) {
 // flag an operator's param_override wrote into a non-stream body.
 func TestStreamFollowsMeta(t *testing.T) {
 	up := build(t, executeRequest(stored(TypeAPIKey, apiKeyCreds, settingsOf("us-east-1", NoProfilePrefix)), testHaiku, false, claudeBody(testHaiku, true)))
-	if up.GetUrl() != useast1+"/model/"+haikuSegment+"/invoke" || up.GetResponseStream() != "" {
-		t.Fatalf("a non-stream request with stream:true in its body = %s %q", up.GetUrl(), up.GetResponseStream())
+	if up.GetUrl() != useast1+"/model/"+haikuSegment+"/invoke" {
+		t.Fatalf("a non-stream request with stream:true in its body = %s", up.GetUrl())
 	}
 }
 

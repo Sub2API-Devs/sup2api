@@ -1,0 +1,28 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "client-model",
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "contents[0].parts[0]",
+          "text": {
+            "text": "What is the weather in Paris and Tokyo?"
+          }
+        }
+      ],
+      "src": "contents[0]"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_FUNCTION",
+      "name": "get_weather",
+      "description": "Current weather for a city",
+      "schemaJson": "eyJwcm9wZXJ0aWVzIjp7ImNpdHkiOnsidHlwZSI6InN0cmluZyJ9fSwicmVxdWlyZWQiOlsiY2l0eSJdLCJ0eXBlIjoib2JqZWN0In0=",
+      "src": "tools[0].functionDeclarations[0]"
+    }
+  ],
+  "srcProtocol": "gemini.generate"
+}

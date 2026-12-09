@@ -1,0 +1,24 @@
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Checkin"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"g both."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"get_weather","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_1","type":"function","function":{"name":"get_time","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"tz\":\"Eur"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"ope/Paris\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-conf1","created":1700000000,"model":"up-model","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":50,"completion_tokens":20,"total_tokens":70,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+
+data: [DONE]
+

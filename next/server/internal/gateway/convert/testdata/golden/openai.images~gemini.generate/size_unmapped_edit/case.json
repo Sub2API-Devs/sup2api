@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_edits",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": false
+  },
+  "note": "a size whose aspect ratio Gemini does not take is an image loss: Gemini draws at its default"
+}

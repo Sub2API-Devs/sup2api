@@ -1,0 +1,12 @@
+{
+  "client_endpoint": "stream_generate_content",
+  "upstream_endpoint": "responses",
+  "options": {
+    "model": "gpt-5-mini",
+    "stream": true
+  },
+  "upstream": [
+    "recorded/openai.responses/usage_cache.response.json",
+    "recorded/openai.responses/usage_cache.stream.sse"
+  ]
+}

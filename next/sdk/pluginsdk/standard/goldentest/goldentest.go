@@ -110,16 +110,19 @@ func (a *Account) Proto() *pluginv1.Account {
 	return &pluginv1.Account{Id: a.ID, Type: a.Type, CredentialsJson: a.CredentialsJSON, SettingsJson: a.SettingsJSON}
 }
 
-// Meta is the part of the request metadata the cases vary.
+// Meta is the part of the request metadata the cases vary. UpstreamEndpoint
+// is only set where the protocol's endpoint is not the plain one (a Gemini
+// stream endpoint).
 type Meta struct {
-	Protocol string `json:"protocol,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Stream   bool   `json:"stream,omitempty"`
+	Protocol         string `json:"protocol,omitempty"`
+	UpstreamEndpoint string `json:"upstream_endpoint,omitempty"`
+	Model            string `json:"model,omitempty"`
+	Stream           bool   `json:"stream,omitempty"`
 }
 
 // Proto is the metadata as the plugin protocol carries it.
 func (m Meta) Proto() *pluginv1.RequestMeta {
-	return &pluginv1.RequestMeta{Protocol: m.Protocol, Model: m.Model, Stream: m.Stream}
+	return &pluginv1.RequestMeta{Protocol: m.Protocol, UpstreamEndpoint: m.UpstreamEndpoint, Model: m.Model, Stream: m.Stream}
 }
 
 // UpstreamRequest is the final request a plugin hands to the core's client

@@ -2,7 +2,7 @@
 # =============================================================================
 # sub2api-next image. Build context: next/
 #
-#   docker build -f next/Dockerfile next/ --build-arg VERSION=0.1.0
+#   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
 #
 # Stages:
 #   codex-cli, grok-cli - build the Rust CLI transport helpers bundled into
@@ -28,19 +28,22 @@ ARG NODE_IMAGE=node:24
 ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
-ARG GO_IMAGE=golang:1.27.1-trixie@sha256:8f58fd67ea075142d947a60e0caa4317746a55118d312f027793d382c7741734
+ARG GO_IMAGE=golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 ARG RUNTIME_IMAGE=debian:trixie-slim
 
 # -----------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS codex-cli
 ARG TARGETARCH=amd64
 WORKDIR /src/codex-cli
-# OpenSSL is built from source and linked statically (reqwest
-# native-tls-vendored; the rust image has the C toolchain and perl it needs),
-# so no libssl-dev here and no libssl in the runtime images.
+# OpenSSL (HTTP, reqwest native-tls-vendored) and aws-lc (the Responses
+# WebSocket's rustls provider, aws-lc-sys with its cc builder) are built from
+# source and linked statically; the rust image has the C toolchain and perl
+# they need, so no libssl-dev here and no libssl in the runtime images. The
+# tungstenite forks are git dependencies (openai-oss-forks, pinned commits).
 COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
 COPY codex-cli/src ./src
 RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sub2api-next-cargo-git,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
     cargo build --release --locked \
  && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
@@ -78,7 +81,7 @@ RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
 FROM ${GO_IMAGE} AS build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=0.1.0-dev
+ARG VERSION=0.3.5-dev
 ARG GOPROXY=
 ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
@@ -96,7 +99,7 @@ RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.1.0-dev
+ARG VERSION=0.3.5-dev
 LABEL org.opencontainers.image.title="sub2api-next" \
       org.opencontainers.image.version="${VERSION}"
 

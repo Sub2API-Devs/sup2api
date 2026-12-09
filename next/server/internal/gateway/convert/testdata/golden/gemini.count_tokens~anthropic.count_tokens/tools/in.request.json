@@ -1,0 +1,13 @@
+{
+  "generateContentRequest": {
+    "model": "models/gemini-2.5-flash",
+    "systemInstruction": {"parts": [{"text": "You are a weather assistant."}]},
+    "tools": [{"functionDeclarations": [{"name": "get_weather", "description": "Get the current weather in a given location",
+      "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}]}],
+    "contents": [
+      {"role": "user", "parts": [{"text": "What is the weather like in Paris?"}]},
+      {"role": "model", "parts": [{"functionCall": {"name": "get_weather", "args": {"location": "Paris"}}}]},
+      {"role": "user", "parts": [{"functionResponse": {"name": "get_weather", "response": {"output": "18 degrees, clear"}}}]}
+    ]
+  }
+}

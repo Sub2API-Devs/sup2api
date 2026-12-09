@@ -289,10 +289,11 @@ func (d *devSession) packSource(s *devSource, stamp string) (map[string][]byte, 
 	if err := stageExecHelpers(s.dir, out, m, runtime.GOOS, runtime.GOARCH, d.stderr); err != nil {
 		return nil, nil, err
 	}
-	files, pm, warnings, err := collectPackage(s.dir, out, ov, packOptions{allowMissingUI: d.allowMissingUI})
+	pk, err := collectPackage(s.dir, out, ov, packOptions{allowMissingUI: d.allowMissingUI, platform: manifest.PlatformKey(runtime.GOOS, runtime.GOARCH)})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", s.dir, err)
 	}
+	files, pm, warnings := pk.files, pk.m, pk.warnings
 	for _, w := range warnings {
 		// Only the local platform is built in dev mode; missing exec helpers
 		// are reported with an actionable dev hint by stageExecHelpers.

@@ -14,6 +14,7 @@ export default {
   pluginIssues: 'Plugin issues',
   hostVersions: 'Versions',
   coreVersion: 'Core version',
+  platform: 'OS/arch',
   gatewayVersion: 'Gateway version',
   unknownVersion: 'Unknown',
   versionCounts: 'Core {core} · Gateway {gateway}',

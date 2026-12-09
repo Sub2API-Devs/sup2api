@@ -6,6 +6,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/newapi/internal/newapi"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
@@ -23,9 +24,9 @@ func TestConformance(t *testing.T) {
 		Manifest:  manifestJSON,
 		Platforms: []manifest.Platform{typesafe.Platform()},
 		Protocols: []string{
-			openai.ProtocolChat, openai.ProtocolResponses, openai.ProtocolEmbeddings, openai.ProtocolImages, openai.ProtocolImagesEdit,
+			openai.ProtocolChat, openai.ProtocolResponses, openai.ProtocolEmbeddings, openai.ProtocolImages,
 			anthropic.ProtocolMessages, anthropic.ProtocolCountTokens,
-			gemini.ProtocolGenerate, gemini.ProtocolStreamGenerate, gemini.ProtocolEmbed, gemini.ProtocolBatchEmbed,
+			gemini.ProtocolGenerate, gemini.ProtocolEmbed, gemini.ProtocolBatchEmbed,
 			typesafe.ProtocolSystemOne,
 		},
 		Credentials: []string{"authorization", "x-api-key", "x-goog-api-key"},
@@ -36,27 +37,27 @@ func conformanceCases() []conformance.Case {
 	account := &pluginv1.Account{Id: 1, Type: newapi.TypeAPIKey, CredentialsJson: `{"api_key":"sk-conformance-0123456789"}`,
 		SettingsJson: `{"base_url":"https://newapi.example.com"}`}
 	var cases []conformance.Case
-	add := func(protocol, model, body string, stream bool) {
+	add := func(protocol, endpoint, model, body string, stream bool) {
 		cases = append(cases, conformance.Case{Account: account, Body: []byte(body),
-			Meta: &pluginv1.RequestMeta{Protocol: protocol, Model: model, Stream: stream}})
+			Meta: &pluginv1.RequestMeta{Protocol: protocol, UpstreamEndpoint: endpoint, Model: model, Stream: stream}})
 	}
-	both := func(protocol, model, body string) {
-		add(protocol, model, `{"model":"`+model+`",`+body+`}`, false)
-		add(protocol, model, `{"model":"`+model+`",`+body+`,"stream":true}`, true)
+	both := func(protocol, endpoint, model, body string) {
+		add(protocol, endpoint, model, `{"model":"`+model+`",`+body+`}`, false)
+		add(protocol, endpoint, model, `{"model":"`+model+`",`+body+`,"stream":true}`, true)
 	}
-	both(openai.ProtocolChat, "gpt-4o-mini", `"messages":[{"role":"user","content":"hi"}]`)
-	both(openai.ProtocolResponses, "gpt-4o-mini", `"input":"hi"`)
-	add(openai.ProtocolEmbeddings, "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false)
-	both(openai.ProtocolImages, "gpt-image-1.5", `"prompt":"a cat"`)
-	both(openai.ProtocolImagesEdit, "gpt-image-1.5", `"prompt":"a hat","images":[{"image_url":"https://example.com/cat.png"}]`)
-	both(anthropic.ProtocolMessages, "claude-sonnet-4-6", `"max_tokens":16,"messages":[{"role":"user","content":"Hi"}]`)
-	add(anthropic.ProtocolCountTokens, "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Hi"}]}`, false)
+	both(openai.ProtocolChat, "chat_completions", "gpt-4o-mini", `"messages":[{"role":"user","content":"hi"}]`)
+	both(openai.ProtocolResponses, "responses", "gpt-4o-mini", `"input":"hi"`)
+	add(openai.ProtocolEmbeddings, "embeddings", "text-embedding-3-small", `{"model":"text-embedding-3-small","input":"hi"}`, false)
+	both(openai.ProtocolImages, platforms.EndpointImagesGenerations, "gpt-image-1.5", `"prompt":"a cat"`)
+	both(openai.ProtocolImages, platforms.EndpointImagesEdits, "gpt-image-1.5", `"prompt":"a hat","images":[{"image_url":"https://example.com/cat.png"}]`)
+	both(anthropic.ProtocolMessages, "messages", "claude-sonnet-4-6", `"max_tokens":16,"messages":[{"role":"user","content":"Hi"}]`)
+	add(anthropic.ProtocolCountTokens, "count_tokens", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Hi"}]}`, false)
 	contents := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
-	add(gemini.ProtocolGenerate, "gemini-2.5-flash", contents, false)
-	add(gemini.ProtocolStreamGenerate, "gemini-2.5-flash", contents, true)
-	add(gemini.ProtocolEmbed, "gemini-embedding-001", `{"content":{"parts":[{"text":"hi"}]}}`, false)
-	add(gemini.ProtocolBatchEmbed, "gemini-embedding-001", `{"requests":[{"model":"models/gemini-embedding-001","content":{"parts":[{"text":"hi"}]}}]}`, false)
-	add(typesafe.ProtocolSystemOne, "jev-latest", `{"model":"jev-latest","state":"hi","questions":{"q":{"type":"noul","instructions":"Greeting?"}}}`, false)
+	add(gemini.ProtocolGenerate, "generate_content", "gemini-2.5-flash", contents, false)
+	add(gemini.ProtocolGenerate, "stream_generate_content", "gemini-2.5-flash", contents, true)
+	add(gemini.ProtocolEmbed, "embed_content", "gemini-embedding-001", `{"content":{"parts":[{"text":"hi"}]}}`, false)
+	add(gemini.ProtocolBatchEmbed, "batch_embed_contents", "gemini-embedding-001", `{"requests":[{"model":"models/gemini-embedding-001","content":{"parts":[{"text":"hi"}]}}]}`, false)
+	add(typesafe.ProtocolSystemOne, "systemone", "jev-latest", `{"model":"jev-latest","state":"hi","questions":{"q":{"type":"noul","instructions":"Greeting?"}}}`, false)
 	return append(cases, conformance.Case{Account: account, WebSocket: true,
 		Meta: &pluginv1.RequestMeta{Protocol: openai.ProtocolResponsesWS, Model: "gpt-4o-mini", Stream: true},
 		Body: []byte(`{"type":"response.create","model":"gpt-4o-mini","input":"hi"}`)})

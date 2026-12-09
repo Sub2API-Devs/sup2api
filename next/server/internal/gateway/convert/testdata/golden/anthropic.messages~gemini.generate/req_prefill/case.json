@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "messages",
+  "upstream_endpoint": "generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": false
+  },
+  "note": "A conversation ending with an assistant message: to Gemini a user turn closes it (normalize: trailingUser); the other targets take it as it is."
+}

@@ -112,6 +112,12 @@ type call struct {
 	firstAccount int64
 	// balance is the core balancing's usage read for this request (balance.go),
 	// read at the same moment as the ranking and reused by failover.
+	// preferAccount is the account a bridged WebSocket turn tries first:
+	// the one the session's previous turn was served by (websocket_bridge.go).
+	preferAccount int64
+	// keepRoute, when set, keeps only the routes it accepts of those
+	// planned: a bridged WebSocket turn's (websocket_bridge.go).
+	keepRoute   func(*typeRoute) bool
 	balance     *balanceState
 	balanceDone bool
 	// session is the request's session for the limiter's SPM caps
@@ -167,9 +173,17 @@ type call struct {
 	// watcher of the current upstream exchange, whether that exchange was
 	// read to its end after the client left (its usage is then complete and
 	// billed as reported).
-	disconnect               string
-	drain                    *upstreamDrain
-	drained                  bool
+	disconnect string
+	drain      *upstreamDrain
+	// replying is the context the reply of the current upstream exchange
+	// is converted under (send, replyContext): not the client's, and not
+	// the exchange's own, which a timeout cuts while the reply still has
+	// an end to write.
+	replying context.Context
+	drained  bool
+	// heldJSON is the converted JSON answer holdConvertedJSON read, for
+	// forwardJSONConverted (convert_head.go).
+	heldJSON                 *heldJSON
 	task                     *core.TaskSnapshot
 	taskPublicID             string
 	executionOwnsUsage       bool
@@ -340,6 +354,9 @@ func (c *call) billAndDispatch(ctx context.Context) {
 	}
 	// 5. Account types serving the protocol.
 	c.planRoutes()
+	if c.keepRoute != nil {
+		c.keepRoutes(c.keepRoute)
+	}
 	if len(c.routeKeys) == 0 {
 		c.fail(errEndpointNotServed)
 		return

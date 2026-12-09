@@ -1,0 +1,24 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Hello there, friend."
+          }
+        ]
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 120,
+    "candidatesTokenCount": 30,
+    "totalTokenCount": 150,
+    "cachedContentTokenCount": 100
+  },
+  "modelVersion": "up-model",
+  "responseId": "gemconf1"
+}

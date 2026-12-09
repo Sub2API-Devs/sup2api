@@ -43,13 +43,13 @@ func custom() standard.Type {
 func TestFields(t *testing.T) {
 	p := standard.New(custom())
 	acc := &pluginv1.Account{Id: 7, Type: "custom", CredentialsJson: `{"api_key":"k-123456789","org":"o-1","n":3}`, SettingsJson: `{"base_url":"https://g.example.com","flag":true,"version":"a&b"}`}
-	for protocol, want := range map[string]string{
-		gemini.ProtocolStreamGenerate: "https://g.example.com/v1beta/models/a%20b:streamGenerateContent?alt=sse",
-		gemini.ProtocolGenerate:       "https://g.example.com/v1beta/models/a%20b:generateContent",
-		"custom.versioned":            "https://g.example.com/v/a%20b?v=a%26b",
+	for _, c := range []struct{ protocol, endpoint, want string }{
+		{gemini.ProtocolGenerate, "stream_generate_content", "https://g.example.com/v1beta/models/a%20b:streamGenerateContent?alt=sse"},
+		{gemini.ProtocolGenerate, "generate_content", "https://g.example.com/v1beta/models/a%20b:generateContent"},
+		{"custom.versioned", "", "https://g.example.com/v/a%20b?v=a%26b"},
 	} {
 		out, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
-			Meta: &pluginv1.RequestMeta{Protocol: protocol, Model: "models/a b"}, Account: acc,
+			Meta: &pluginv1.RequestMeta{Protocol: c.protocol, UpstreamEndpoint: c.endpoint, Model: "models/a b"}, Account: acc,
 			// What the core hands over goes on as default headers: every
 			// header (the core filtered them), lower-case, trimmed, blank
 			// ones dropped.
@@ -59,8 +59,8 @@ func TestFields(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantHeaders := map[string]string{"content-type": "application/json", "x-org": "o-1", "x-n": "3", "x-flag": "true", "user-agent": "cli/1", "x-client": "c", "x-ua": "s2a/cli/1"}
-		if out.Url != want || !reflect.DeepEqual(out.Headers, map[string]string{"x-goog-api-key": "k-123456789"}) || !reflect.DeepEqual(out.DefaultHeaders, wantHeaders) {
-			t.Errorf("%s: %s %v %v, want %s %v", protocol, out.Url, out.Headers, out.DefaultHeaders, want, wantHeaders)
+		if out.Url != c.want || !reflect.DeepEqual(out.Headers, map[string]string{"x-goog-api-key": "k-123456789"}) || !reflect.DeepEqual(out.DefaultHeaders, wantHeaders) {
+			t.Errorf("%s: %s %v %v, want %s %v", c.protocol, out.Url, out.Headers, out.DefaultHeaders, c.want, wantHeaders)
 		}
 	}
 	models, err := p.BuildModelsRequest(context.Background(), &pluginv1.BuildModelsRequestRequest{Account: acc})

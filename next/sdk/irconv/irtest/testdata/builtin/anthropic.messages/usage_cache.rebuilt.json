@@ -1,0 +1,22 @@
+{
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "Say hello in one short sentence.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-5",
+  "stream": true,
+  "system": [
+    {
+      "text": "You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. ",
+      "type": "text"
+    }
+  ]
+}

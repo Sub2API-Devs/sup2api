@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -267,7 +268,9 @@ func TestValidateConsistency(t *testing.T) {
 		{"bad key", func(m *manifest.Manifest, _ map[string][]byte) { m.Key = "Guard" }, "key", "invalid_format"},
 		{"bad semver", func(m *manifest.Manifest, _ map[string][]byte) { m.Version = "1.0" }, "version", "invalid_semver"},
 		{"runtime", func(m *manifest.Manifest, _ map[string][]byte) { m.Runtime = "js" }, "runtime", "unsupported"},
-		{"missing arm64", func(_ *manifest.Manifest, f map[string][]byte) { delete(f, "runtimes/linux-arm64/plugin") }, "entry.grpc.binaries", "binary_missing"},
+		{"missing host platform binary", func(_ *manifest.Manifest, f map[string][]byte) {
+			delete(f, "runtimes/"+runtime.GOOS+"-"+runtime.GOARCH+"/plugin")
+		}, "entry.grpc.binaries", "binary_missing"},
 		{"host compat", func(m *manifest.Manifest, _ map[string][]byte) { m.HostCompat = ">=0.2.0" }, "hostCompat", "incompatible"},
 		{"unknown cap", func(m *manifest.Manifest, _ map[string][]byte) {
 			m.Capabilities = append(m.Capabilities, manifest.Capability{ID: "x.v1"})
@@ -346,7 +349,7 @@ func TestValidateConsistency(t *testing.T) {
 		{"account types need adapter", func(m *manifest.Manifest, _ map[string][]byte) {
 			m.HostPermissions = append(m.HostPermissions, manifest.HostPermission{ID: "platform.register"})
 			m.AccountTypes = []manifest.AccountType{{ID: "apikey", Label: manifest.LocalizedText{"en": "API key"},
-				Form: manifest.Form{Mode: "native", Component: "X"}, Platforms: []manifest.AccountPlatform{{Platform: "anthropic"}}}}
+				Form: manifest.Form{Mode: "native", Component: "X"}, Platforms: []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}}}}
 		}, "accountTypes", "missing_capability"},
 	}
 	for _, tc := range cases {
@@ -403,7 +406,7 @@ func TestValidatePlatformAndAccountTypes(t *testing.T) {
 	}
 	// Account types may reference platforms of other plugins (served once
 	// that plugin is enabled).
-	anth.AccountTypes[0].Platforms = append(anth.AccountTypes[0].Platforms, manifest.AccountPlatform{Platform: "video",
+	anth.AccountTypes[0].Platforms = append(anth.AccountTypes[0].Platforms, manifest.AccountPlatform{Platform: "video", Answer: manifest.AnswerPassthrough,
 		Usage: map[string]manifest.UsageRules{"video.generate": {Semantics: "inclusive"}}})
 	if err := Validate(anth, pkgtest.Files(anth), opts()); err != nil {
 		t.Fatalf("account type for another plugin's platform: %v", fieldCodes(err))
@@ -428,13 +431,13 @@ func TestValidatePlatformAndAccountTypes(t *testing.T) {
 			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{}}
 		}, "accountTypes[0].platforms[0].platform", "required"},
 		{"platform duplicate", func(m *manifest.Manifest, _ map[string][]byte) {
-			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "anthropic"}}
+			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "anthropic"}}
 		}, "accountTypes[0].platforms[1].platform", "duplicate"},
 		{"usage protocol of own platform", func(m *manifest.Manifest, _ map[string][]byte) {
 			m.AccountTypes[0].Platforms[0].Usage = map[string]manifest.UsageRules{"video.nope": {}}
 		}, "accountTypes[0].platforms[0].usage.video.nope", "unknown_protocol"},
 		{"usage protocol of other platform", func(m *manifest.Manifest, _ map[string][]byte) {
-			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic",
+			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough,
 				Usage: map[string]manifest.UsageRules{"openai.chat": {}}}}
 		}, "accountTypes[0].platforms[0].usage.openai.chat", "unknown_protocol"},
 		{"usage override", func(m *manifest.Manifest, _ map[string][]byte) {
@@ -488,7 +491,7 @@ func TestValidatePlatformAndAccountTypes(t *testing.T) {
 		}, "accountTypes[0].guardedSettings[0].allowed[0]", "invalid_url"},
 		{"needs platform.register", func(m *manifest.Manifest, _ map[string][]byte) {
 			m.Platforms = nil
-			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}}
+			m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}}
 			m.HostPermissions = nil
 		}, "accountTypes", "missing_host_permission"},
 		{"removed account grant", func(m *manifest.Manifest, _ map[string][]byte) {

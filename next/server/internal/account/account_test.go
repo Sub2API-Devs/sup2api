@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,11 @@ type fakePlatform struct {
 	// quotaCalls counts the requests built.
 	quotaURL   string
 	quotaCalls int
+	// quotaState is set on every QuotaResult, a failed one too.
+	quotaState *pluginv1.AccountAutomaticState
+	// quotaHook, when set, runs in ParseQuotaResponse (while the query
+	// holds its lease).
+	quotaHook func()
 	// refreshURL is where BuildRefreshRequest points (empty: Unimplemented);
 	// reasons are the reasons of the refreshes built.
 	refreshURL string
@@ -116,15 +122,22 @@ func (p *fakePlatform) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQu
 // non-200 answer as transient (401 as auth_rejected).
 func (p *fakePlatform) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {
 	p.count("ParseQuotaResponse")
+	p.mu.Lock()
+	st, hook := p.quotaState, p.quotaHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	switch {
 	case in.GetStatus() == http.StatusUnauthorized:
-		return &pluginv1.QuotaResult{ErrorType: pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, ErrorMessage: "token revoked"}, nil
+		return &pluginv1.QuotaResult{ErrorType: pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, ErrorMessage: "token revoked", AutomaticState: st}, nil
 	case in.GetStatus() != http.StatusOK:
 		return &pluginv1.QuotaResult{ErrorType: pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT,
-			ErrorMessage: fmt.Sprintf("status %d %s", in.GetStatus(), in.GetTransportError())}, nil
+			ErrorMessage: fmt.Sprintf("status %d %s", in.GetStatus(), in.GetTransportError()), AutomaticState: st}, nil
 	}
 	return &pluginv1.QuotaResult{Windows: []*pluginv1.QuotaWindow{{Key: "5h",
-		Utilization: gjson.GetBytes(in.Body, "5h").Float(), ResetsAtUnix: gjson.GetBytes(in.Body, "reset").Int(), Status: "allowed"}}}, nil
+		Utilization: gjson.GetBytes(in.Body, "5h").Float(), ResetsAtUnix: gjson.GetBytes(in.Body, "reset").Int(), Status: "allowed"}},
+		AutomaticState: st}, nil
 }
 
 func (p *fakePlatform) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
@@ -436,7 +449,10 @@ func fairConversion(client, upstream string, ok bool) (core.Conversion, bool) {
 	if !ok {
 		return core.Conversion{}, false
 	}
-	return core.Conversion{Rank: 2, Grade: "fair", Hops: []string{client, upstream}}, true
+	return core.Conversion{Rank: 2, Grade: "fair", Hops: []string{client, upstream},
+		Inbound:    core.ConverterProvider{Provider: core.ConverterCore},
+		Outbound:   core.ConverterProvider{Provider: "acme", Version: "1.2.0", ThirdParty: true},
+		LossyHints: []core.LocalizedText{{"en": "no hosted tools", "zh": "不带托管工具"}}}, true
 }
 
 func ep(method, path, protocol, billing string) manifest.Endpoint {
@@ -464,7 +480,7 @@ func testGen(plat core.PlatformPlugin) *fakeGen {
 				SettingsFields:  []string{"base_url"},
 				GuardedSettings: []manifest.GuardedSetting{{Field: "base_url", Allowed: []string{officialBaseURL}}},
 				UpstreamFields:  []string{"base_url"},
-				Platforms:       []manifest.AccountPlatform{{Platform: "anthropic"}}},
+				Platforms:       []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}}},
 			Client: plat,
 		}, {
 			Plugin: relay,
@@ -472,13 +488,13 @@ func testGen(plat core.PlatformPlugin) *fakeGen {
 				Form: manifest.Form{Mode: "native", Component: "RelayKeyForm"}, SensitiveFields: []string{"api_key"},
 				SettingsFields: []string{"base_url"},
 				UpstreamFields: []string{"base_url"},
-				Platforms:      []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "ghost"}}},
+				Platforms:      []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "ghost"}}},
 			Client: plat,
 		}, {
 			Plugin: video,
 			Type: manifest.AccountType{ID: "vkey", Label: manifest.LocalizedText{"en": "Video key"},
 				Form: manifest.Form{Mode: "native", Component: "VideoKeyForm"}, UpstreamFields: []string{},
-				Platforms: []manifest.AccountPlatform{{Platform: "aivideo"}}},
+				Platforms: []manifest.AccountPlatform{{Platform: "aivideo", Answer: manifest.AnswerPassthrough}}},
 			Client: plat,
 		}},
 		// Plugin platform first: /platforms must still list built-ins first.
@@ -518,7 +534,7 @@ func platformList(ps []TypePlatformView) string {
 
 func TestTypeViewEndpoints(t *testing.T) {
 	g := testGen(&fakePlatform{})
-	v := typeView(g, g.types[0], fakeConverters{})
+	v := typeView(context.Background(), g, g.types[0], fakeConverters{})
 	if v.PluginKey != "anthropic" || v.Type != "apikey" || v.Trust != "official" || v.PluginName["en"] != "Anthropic" ||
 		v.AssetBase == "" {
 		t.Fatalf("view: %+v", v)
@@ -531,10 +547,33 @@ func TestTypeViewEndpoints(t *testing.T) {
 	if got := endpointList(v.Endpoints); got != want {
 		t.Fatalf("endpoints:\n got %s\nwant %s", got, want)
 	}
+	// What a conversion serves is what an account may open as an extra
+	// protocol; the plugin's suggestions are marked.
+	if len(v.SuggestedProtocols) != 0 || !reflect.DeepEqual(v.SelectableProtocols,
+		[]SelectableProtocol{{Protocol: "openai.chat", Label: manifest.LocalizedText{"en": "OpenAI Chat Completions", "zh": "OpenAI Chat Completions"},
+			Family: "openai", Domain: "chat", TargetProtocol: "anthropic.messages", Grade: "fair",
+			Inbound:  core.ConverterProvider{Provider: "core"},
+			Outbound: core.ConverterProvider{Provider: "acme", Version: "1.2.0", ThirdParty: true}, LossyHints: []string{"no hosted tools"}}}) {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
+	// What the type speaks itself, an entry for each endpoint of its subset.
+	if want := []DeclaredProtocol{{Protocol: "anthropic.messages", Answer: manifest.AnswerPassthrough},
+		{Protocol: "anthropic.count_tokens", Answer: manifest.AnswerPassthrough}}; !reflect.DeepEqual(v.DeclaredProtocols, want) {
+		t.Fatalf("declared %+v", v.DeclaredProtocols)
+	}
+	suggesting := g.types[0]
+	suggesting.Type.SuggestedProtocols = []string{"openai.chat", "later.chat"}
+	v = typeView(context.Background(), g, suggesting, fakeConverters{})
+	if !v.SelectableProtocols[0].Suggested || !slices.Equal(v.SuggestedProtocols, []string{"openai.chat", "later.chat"}) {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
 	// Without converters only the endpoints of supported platforms are
 	// listed; an unavailable platform has no label and serves nothing (even
 	// when a converter targets it).
-	v = typeView(g, g.types[1], nil)
+	v = typeView(context.Background(), g, g.types[1], nil)
+	if v.SelectableProtocols == nil || len(v.SelectableProtocols) != 0 || v.SuggestedProtocols == nil {
+		t.Fatalf("selectable %+v, suggested %+v", v.SelectableProtocols, v.SuggestedProtocols)
+	}
 	if got := endpointList(v.Endpoints); got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic native" {
 		t.Fatalf("relay endpoints: %s", got)
 	}
@@ -547,13 +586,13 @@ func TestTypeViewEndpoints(t *testing.T) {
 	if v.PluginName["en"] != "Relay" || len(v.SensitiveFields) != 1 {
 		t.Fatalf("relay view: %+v", v)
 	}
-	v = typeView(g, g.types[1], fakeConverters{})
+	v = typeView(context.Background(), g, g.types[1], fakeConverters{})
 	if got := endpointList(v.Endpoints); got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic native; "+
 		"POST /v1/chat/completions openai fair" {
 		t.Fatalf("relay endpoints with converters: %s", got)
 	}
 	// A plugin platform.
-	v = typeView(g, g.types[2], fakeConverters{})
+	v = typeView(context.Background(), g, g.types[2], fakeConverters{})
 	if got := endpointList(v.Endpoints); got != "POST /v1/video/generations aivideo native" {
 		t.Fatalf("video endpoints: %s", got)
 	}
@@ -562,11 +601,11 @@ func TestTypeViewEndpoints(t *testing.T) {
 	}
 	// No manifest name: falls back to the key; nil slices become [].
 	b := core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "x"}, Type: manifest.AccountType{ID: "t"}}
-	v = typeView(g, b, fakeConverters{})
+	v = typeView(context.Background(), g, b, fakeConverters{})
 	if v.PluginName["en"] != "x" || v.SensitiveFields == nil || v.Platforms == nil || v.Endpoints == nil || len(v.Endpoints) != 0 {
 		t.Fatalf("empty view: %+v", v)
 	}
-	raw, _ := json.Marshal(typeView(g, g.types[1], nil))
+	raw, _ := json.Marshal(typeView(context.Background(), g, g.types[1], nil))
 	if gjson.GetBytes(raw, "protocols").Exists() || gjson.GetBytes(raw, "platforms.1.label").Raw != "null" ||
 		gjson.GetBytes(raw, "platforms.0.label.en").String() != "Anthropic" || gjson.GetBytes(raw, "endpoints.0.platform").String() != "anthropic" {
 		t.Fatalf("json: %s", raw)
@@ -624,13 +663,13 @@ func TestTypeViewEndpointSubset(t *testing.T) {
 		}
 	}
 	b := g.types[0]
-	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Endpoints: []string{"count_tokens"}}}
-	got := endpointList(typeView(g, b, fakeConverters{}).Endpoints)
+	b.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough, Endpoints: []string{"count_tokens"}}}
+	got := endpointList(typeView(context.Background(), g, b, fakeConverters{}).Endpoints)
 	if got != "POST /v1/messages/count_tokens anthropic native" {
 		t.Fatalf("excluded native/conversion endpoints leaked: %s", got)
 	}
 	b.Type.Platforms[0].Endpoints = []string{"messages"}
-	got = endpointList(typeView(g, b, fakeConverters{}).Endpoints)
+	got = endpointList(typeView(context.Background(), g, b, fakeConverters{}).Endpoints)
 	// count_tokens left out of the subset is estimated locally (CONVERT-MATRIX §8).
 	if got != "POST /v1/messages anthropic native; POST /v1/messages/count_tokens anthropic local; POST /v1/chat/completions openai fair" {
 		t.Fatalf("selected endpoint and its conversion: %s", got)
@@ -1365,11 +1404,11 @@ func TestTypeViewAccountIcon(t *testing.T) {
 	g := testGen(&fakePlatform{})
 	b := g.types[0]
 	b.Plugin.Manifest.Icon = "assets/provider.svg"
-	if got := typeView(g, b, nil).Icon; got != "assets/provider.svg" {
+	if got := typeView(context.Background(), g, b, nil).Icon; got != "assets/provider.svg" {
 		t.Fatalf("fallback icon: %q", got)
 	}
 	b.Type.Icon = "assets/product.svg"
-	if got := typeView(g, b, nil).Icon; got != "assets/product.svg" {
+	if got := typeView(context.Background(), g, b, nil).Icon; got != "assets/product.svg" {
 		t.Fatalf("account icon: %q", got)
 	}
 }
@@ -1379,13 +1418,13 @@ func TestTypeViewAccountIcon(t *testing.T) {
 func TestTypeViewDefaultModels(t *testing.T) {
 	g := testGen(&fakePlatform{})
 	b := g.types[0]
-	raw, _ := json.Marshal(typeView(g, b, nil))
+	raw, _ := json.Marshal(typeView(context.Background(), g, b, nil))
 	if !strings.Contains(string(raw), `"default_models":[]`) || !strings.Contains(string(raw), `"default_model_mapping":{}`) {
 		t.Fatalf("empty defaults: %s", raw)
 	}
 	b.Type.DefaultModels = []string{"m-1", "m-2"}
 	b.Type.DefaultModelMapping = map[string]string{"m-1": "m-1-20260101"}
-	v := typeView(g, b, nil)
+	v := typeView(context.Background(), g, b, nil)
 	if !slices.Equal(v.DefaultModels, []string{"m-1", "m-2"}) || v.DefaultModelMapping["m-1"] != "m-1-20260101" {
 		t.Fatalf("defaults = %v %v", v.DefaultModels, v.DefaultModelMapping)
 	}

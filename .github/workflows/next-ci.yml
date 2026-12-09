@@ -56,7 +56,7 @@ jobs:
   # -------------------------------------------------------------- sdk / tools
   sdk-tools:
     name: sdk, tools and e2e
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-amd64
     # The database tests (sdk/testpg, pluginsdktest.NewSchema, the plugin CLI's
     # db check) use this server through TEST_DATABASE_URL, like the server job.
     # Without it testpg downloads PostgreSQL from Maven Central and starts it
@@ -116,18 +116,34 @@ jobs:
             --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-develop/index.json
       - name: mock-upstream
         run: sh .github/next-ci/next-check-module.sh next/deploy/mock-upstream
+      # The fingerprint capture tool (thread #27): compares a client's TLS,
+      # HTTP and WebSocket fingerprint with the official Codex CLI's.
+      - name: fpcapture
+        run: sh .github/next-ci/next-check-module.sh next/tools/fpcapture
       # e2e: gofmt, vet and build only. `go vet ./...` type-checks the test
       # files, so a contract change that breaks the acceptance tests is caught
       # here even though the tests cannot run without a deployment.
       - name: e2e (compile only, never run)
         run: sh .github/next-ci/next-check-module.sh --no-test next/e2e
+      # The E2E runner (deploy/e2e/compose.yml) compiles next/e2e with
+      # GOWORK=off and -mod=readonly, and the tests build plugins/guard there
+      # the same way (publishers.go buildGuardBinary): both go.mod/go.sum must
+      # be complete without the workspace, or the test plugin packages fail
+      # setup and every derived-guard case fails, on the Docker host only.
+      - name: e2e and guard as the runner builds them (GOWORK=off)
+        env:
+          GOWORK: "off"
+          GOFLAGS: -buildvcs=false -mod=readonly
+        run: |
+          (cd next/e2e && go vet ./...)
+          (cd next/plugins/guard && go build ./...)
       - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
 
   # ---------------------------------------------------------------- plugins
   plugins:
     name: plugins
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-amd64
     # The database tests (sdk/testpg, pluginsdktest.NewSchema, the plugin CLI's
     # db check) use this server through TEST_DATABASE_URL, like the server job.
     # Without it testpg downloads PostgreSQL from Maven Central and starts it
@@ -200,7 +216,7 @@ jobs:
   # ----------------------------------------------------------------- server
   server:
     name: server (with PostgreSQL and Redis)
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-amd64
     # Image versions follow the test deployment: the sub2api-next-testdb
     # compose project (~/sub2api-next-test/testdb, per docs/PROGRESS.md §7) and
     # deploy/single/compose.yml both run postgres:16 with the password sub2api
@@ -301,7 +317,7 @@ jobs:
         working-directory: next
         run: go test -race -count=1 -timeout=10m ./gateway/... ./runtime-contract/... ./server/internal/app/... ./server/internal/background/...
       # The server has //go:build linux code (seccomp, /proc, cgroups) with
-      # stubs for other platforms (CONTRACTS §2). ubuntu-latest already builds
+      # stubs for other platforms (CONTRACTS §2). The Linux runner already builds
       # for linux, so GOOS=linux only restates the contract explicitly;
       # GOOS=windows and GOOS=darwin are the checks that actually catch a stub
       # that stopped compiling -- until now that surfaced only when a developer
@@ -321,7 +337,7 @@ jobs:
   # The console: types and unit tests.
   web:
     name: web console
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-amd64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -352,7 +368,7 @@ jobs:
   # project with its own package-lock.json.
   plugin-ui:
     name: plugin UIs
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-amd64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

@@ -1,0 +1,5 @@
+-- sql
+SELECT "users"."id","users"."email","users"."display_name","users"."password_hash","users"."status","users"."max_concurrency","users"."last_login_at","users"."created_at","users"."updated_at","users"."deleted_at","users"."token_version","users"."segment_id","users"."owner_id","users"."owner_path" FROM "users" WHERE id IN (SELECT substr(v0, 3)::bigint FROM "casbin_rule" WHERE ptype = $1 AND v1 IN (SELECT ('r:' || key) FROM "roles" WHERE superuser OR key IN (SELECT substr(cr.v0, 3) FROM casbin_rule cr WHERE cr.ptype = 'p' AND cr.v1 <> '*' AND cr.v1 = $2 AND cr.v2 = '*'))) AND status = 'active' AND deleted_at IS NULL ORDER BY email
+-- vars
+$1 string "g"
+$2 string "plugin:manage"

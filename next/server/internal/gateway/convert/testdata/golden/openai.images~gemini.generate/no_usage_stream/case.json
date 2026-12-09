@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "images_generations",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-3-pro-image",
+    "stream": true
+  },
+  "note": "a reply without usageMetadata: the client reply has no usage"
+}

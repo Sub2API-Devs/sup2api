@@ -93,7 +93,7 @@ type ExecutionHTTP func(context.Context, *pluginv1.ExecutionHTTPRequest) (*plugi
 // returned.
 type ExecutionClient struct {
 	// Check validates the request of a relay locally, without sending
-	// anything: the URL, the SSRF name check, the headers, response_stream
+	// anything: the URL, the SSRF name check, the headers
 	// and, for a type declaring model availability, the upstream model the
 	// plugin names. The body is not inspected (the conformance suite holds
 	// plugins to it). The runtime has already refused a nil request, an
@@ -311,4 +311,38 @@ func FactDigest(m proto.Message) string {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// ============================================================ plugin execution: answers the plugin writes
+
+// AnswerStream is one PlatformService.ExecuteStream call as its driver sees
+// it: the frames after open. Send and Recv may run on different
+// goroutines, and Send on several: the runtime serialises them. Both block
+// on the stream's flow control, which is the only buffer between the core
+// and the plugin, and both fail once the call's context ended.
+type AnswerStream interface {
+	Send(*pluginv1.ExecHostFrame) error
+	// Recv is the plugin's next frame. An upstream frame has passed the
+	// runtime's check of a relay and the client's Check; a refused one is
+	// an error, like the end of the stream: io.EOF when the plugin's handler
+	// returned without an error (after done or failed), its status else.
+	Recv() (*pluginv1.ExecPluginFrame, error)
+}
+
+// AnswerPlugin is implemented by the PlatformPlugin of an account type whose
+// plugin writes the answer (manifest answer "plugin", capability
+// platform.answer.v1). The gateway asserts it on the binding's Client.
+type AnswerPlugin interface {
+	// ExecuteStream opens PlatformService.ExecuteStream for one attempt,
+	// sends the open frame (in with the runtime's execution token: Fetch
+	// works under it, a relay does not) and runs drive with the stream;
+	// when drive returns the call is over, whatever the plugin was doing:
+	// its context is cancelled and its token void. client.Check and
+	// client.Fetch are used, client.Relay is not.
+	//
+	// ctx bounds the whole call; nothing else times it. An error says drive
+	// never ran: the instance is down or draining (ErrPluginUnavailable),
+	// or the stream could not be opened. Like Execute's, it is the plugin's
+	// failure, never the account's.
+	ExecuteStream(ctx context.Context, in *pluginv1.ExecuteRequest, client ExecutionClient, drive func(AnswerStream)) error
 }

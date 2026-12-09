@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,17 @@ type MarketPlugin struct {
 	InstalledVersion string          `json:"installed_version,omitempty"`
 	InstalledStatus  string          `json:"installed_status,omitempty"`
 	UpdateAvailable  bool            `json:"update_available"`
+	// Supported is false when no version has a package for every live
+	// node's platform (MarketVersion.Supported): the plugin is still
+	// listed, marked unsupported.
+	Supported bool `json:"supported"`
+	// UnsupportedReasons are the platform issues of the newest compatible
+	// version that is not deprecated (the newest version when none is):
+	// why it cannot be installed or updated to here. Absent when it can.
+	UnsupportedReasons []pkg.PlatformIssue `json:"unsupported_reasons,omitempty"`
+	// UnsupportedVersion is the version UnsupportedReasons are of; absent
+	// with them.
+	UnsupportedVersion string `json:"unsupported_version,omitempty"`
 }
 
 type MarketVersion struct {
@@ -70,6 +82,15 @@ type MarketVersion struct {
 	Compatible bool         `json:"compatible"`
 	ReleaseURL string       `json:"release_url"`
 	Deprecated *Deprecation `json:"deprecated,omitempty"`
+	// Supported reports whether every live node's platform has a package
+	// of the version (its artifacts, the install's platform check,
+	// CONTRACTS §146); it says nothing of host_compat (Compatible). A
+	// version without artifacts has one package for every node and is
+	// taken as supported: the install checks the package itself. A version
+	// installs when it is Compatible and Supported.
+	Supported bool `json:"supported"`
+	// UnsupportedReasons are why it is not Supported (pkg.PlatformIssues).
+	UnsupportedReasons []pkg.PlatformIssue `json:"unsupported_reasons,omitempty"`
 }
 
 // Compatible reports whether a market version's host_compat range accepts
@@ -101,6 +122,11 @@ func (s *Service) ListPlugins(ctx context.Context, sourceID int64, refresh bool)
 	if err != nil {
 		return nil, err
 	}
+	if st.base, err = s.indexURL(src.URL); err != nil {
+		return nil, core.ErrInvalidArgument.WithMessage(err.Error())
+	}
+	st.artifacts = s.artifacts
+	st.platforms = pkg.ReadClusterPlatforms(ctx, s.opt.Nodes, s.opt.Platform)
 	out := &Listing{Plugins: make([]MarketPlugin, 0, len(idx.Plugins)), GeneratedAt: idx.GeneratedAt, FetchedAt: idx.fetched}
 	for _, p := range idx.Plugins {
 		out.Plugins = append(out.Plugins, st.plugin(src, idx, p))
@@ -113,6 +139,19 @@ type listState struct {
 	hostVersion string
 	installed   map[string][2]string // plugin id -> [current version, status]
 	revoked     map[string]bool      // publishers revoked on this core
+	base        *url.URL             // the index URL, artifact URLs resolve against
+	artifacts   func(*entry) pkg.Artifacts
+	platforms   pkg.ClusterPlatforms // the live nodes' platforms
+}
+
+// platformIssues are the platform issues of v (MarketVersion.Supported):
+// its artifacts, as an install would take them (Service.artifacts),
+// against the live nodes.
+func (st *listState) platformIssues(v *IndexVersion) []pkg.PlatformIssue {
+	if len(v.Artifacts) == 0 {
+		return nil
+	}
+	return st.platforms.Issues(st.artifacts(&entry{base: st.base, version: v}).Supports)
 }
 
 func (s *Service) listState(ctx context.Context) (*listState, error) {
@@ -158,17 +197,36 @@ func (st *listState) setPublisher(mp *MarketPlugin, idx *Index, id string) {
 }
 
 // setVersions lists vs in mp, newest first, and returns its latest
-// version: the newest compatible one that is not deprecated.
+// version: the newest compatible and supported one that is not
+// deprecated, what an update goes to. mp is supported unless every
+// version is unsupported, and gets the reasons of the newest compatible
+// version that is not deprecated (of the newest version when there is
+// none), with that version.
 func (st *listState) setVersions(mp *MarketPlugin, vs []IndexVersion) *semver.Version {
-	var latest *semver.Version
-	for _, v := range sortedVersions(vs) {
-		ok := Compatible(v.HostCompat, st.hostVersion)
+	var latest, newest *semver.Version
+	mp.Supported = len(vs) == 0
+	for i, v := range sortedVersions(vs) {
+		ok, issues := Compatible(v.HostCompat, st.hostVersion), st.platformIssues(&v)
+		supported := len(issues) == 0
 		mp.Versions = append(mp.Versions, MarketVersion{Version: v.Version, SHA256: v.SHA256, Size: v.Size, HostCompat: v.HostCompat, Compatible: ok,
-			ReleaseURL: v.ReleaseURL, Deprecated: v.Deprecated})
+			ReleaseURL: v.ReleaseURL, Deprecated: v.Deprecated, Supported: supported, UnsupportedReasons: issues})
+		mp.Supported = mp.Supported || supported
+		if i == 0 {
+			mp.UnsupportedReasons, mp.UnsupportedVersion = issues, v.Version
+		}
 		sv, err := semver.NewVersion(v.Version)
-		if err == nil && ok && v.Deprecated == nil && (latest == nil || sv.GreaterThan(latest)) {
+		if err != nil || !ok || v.Deprecated != nil {
+			continue
+		}
+		if newest == nil || sv.GreaterThan(newest) {
+			newest, mp.UnsupportedReasons, mp.UnsupportedVersion = sv, issues, v.Version
+		}
+		if supported && (latest == nil || sv.GreaterThan(latest)) {
 			latest, mp.LatestVersion = sv, v.Version
 		}
+	}
+	if len(mp.UnsupportedReasons) == 0 {
+		mp.UnsupportedVersion = ""
 	}
 	return latest
 }

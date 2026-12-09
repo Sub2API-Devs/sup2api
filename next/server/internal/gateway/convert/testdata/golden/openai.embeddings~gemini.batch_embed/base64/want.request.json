@@ -1,0 +1,24 @@
+{
+  "requests": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "a"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    },
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "b"
+          }
+        ]
+      },
+      "model": "models/gemini-embedding-001"
+    }
+  ]
+}

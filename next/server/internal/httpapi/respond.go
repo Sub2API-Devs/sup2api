@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -91,10 +92,40 @@ func PageBounds(page, size int) (int, int) {
 	return page, size
 }
 
-// BindJSON decodes the body or renders invalid_argument.
+// MaxJSONBody is the most BindJSON and BindStrictJSON read of a request
+// body: every console JSON body is a form or a list of ids, far below it.
+// Bodies that are files (plugin packages) or relayed to plugins have their
+// own readers and limits.
+const MaxJSONBody = 1 << 20
+
+// errBodyTooLarge is the answer for a JSON body over MaxJSONBody (the same
+// code as the plugin routes' limit).
+var errBodyTooLarge = core.NewError(http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
+
+// limitBody caps what is read of the request body at MaxJSONBody.
+func limitBody(c *gin.Context) {
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxJSONBody)
+	}
+}
+
+// failBind renders a decoding error: 413 for a body over MaxJSONBody,
+// invalid_argument otherwise.
+func failBind(c *gin.Context, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		Fail(c, errBodyTooLarge)
+		return
+	}
+	Fail(c, core.ErrInvalidArgument.WithMessage(err.Error()))
+}
+
+// BindJSON decodes the body (at most MaxJSONBody) or renders
+// invalid_argument (413 payload_too_large over the limit).
 func BindJSON(c *gin.Context, v any) bool {
+	limitBody(c)
 	if err := c.ShouldBindJSON(v); err != nil {
-		Fail(c, core.ErrInvalidArgument.WithMessage(err.Error()))
+		failBind(c, err)
 		return false
 	}
 	return true
@@ -103,10 +134,11 @@ func BindJSON(c *gin.Context, v any) bool {
 // BindStrictJSON is BindJSON that also rejects fields v does not have, for a
 // body whose old shape must not be read as another meaning.
 func BindStrictJSON(c *gin.Context, v any) bool {
+	limitBody(c)
 	dec := json.NewDecoder(c.Request.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		Fail(c, core.ErrInvalidArgument.WithMessage(err.Error()))
+		failBind(c, err)
 		return false
 	}
 	return true

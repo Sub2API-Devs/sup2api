@@ -56,16 +56,65 @@ type regPlugin struct {
 	Deprecated  *deprecation           `json:"deprecated,omitempty"`
 }
 
-// regVersion is plugins/<publisher>/<key>/versions/<version>.json.
+// regVersion is plugins/<publisher>/<key>/versions/<version>.json. A
+// version lists a package per platform in Artifacts ("linux-amd64" ->
+// package); one registered before packages carried one platform has the
+// top-level url, sha256 and size of its one package, which carries both Linux
+// platforms (platforms). A file has one form or the other.
 type regVersion struct {
-	Version      string       `json:"version"`
-	URL          string       `json:"url"`
-	SHA256       string       `json:"sha256"`
-	Size         int64        `json:"size"`
-	HostCompat   string       `json:"host_compat"`
-	ReleaseURL   string       `json:"release_url"`             // the GitHub release page, the version's release notes
-	SourceDigest string       `json:"source_digest,omitempty"` // the package's source.json; none in packages packed before it
-	Deprecated   *deprecation `json:"deprecated,omitempty"`
+	Version      string                 `json:"version"`
+	URL          string                 `json:"url,omitempty"`
+	SHA256       string                 `json:"sha256,omitempty"`
+	Size         int64                  `json:"size,omitempty"`
+	HostCompat   string                 `json:"host_compat"`
+	ReleaseURL   string                 `json:"release_url"`             // the GitHub release page, the version's release notes
+	SourceDigest string                 `json:"source_digest,omitempty"` // the package's source.json; none in packages packed before it
+	Artifacts    map[string]regArtifact `json:"artifacts,omitempty"`     // platform key -> its package
+	Deprecated   *deprecation           `json:"deprecated,omitempty"`
+}
+
+// regArtifact is the package of one platform of a version.
+type regArtifact struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// legacy reports a version of one package for both Linux platforms.
+func (v *regVersion) legacy() bool { return len(v.Artifacts) == 0 }
+
+// platforms is the package of every platform the version has one for: a
+// legacy version's one package serves every known platform.
+func (v *regVersion) platforms() map[string]regArtifact {
+	if !v.legacy() {
+		return v.Artifacts
+	}
+	out := map[string]regArtifact{}
+	for _, plat := range manifest.KnownPlatforms {
+		out[plat] = regArtifact{URL: v.URL, SHA256: v.SHA256, Size: v.Size}
+	}
+	return out
+}
+
+// primary is the package a version is reviewed by: linux-amd64's, else the
+// first platform's.
+func (v *regVersion) primary() (string, regArtifact) {
+	arts := v.platforms()
+	if a, ok := arts[manifest.KnownPlatforms[0]]; ok {
+		return manifest.KnownPlatforms[0], a
+	}
+	for _, plat := range slices.Sorted(maps.Keys(arts)) {
+		return plat, arts[plat]
+	}
+	return "", regArtifact{}
+}
+
+// equalVersion reports whether a and b say the same, deprecation included
+// (by pointer, as callers set it).
+func equalVersion(a, b regVersion) bool {
+	return a.Version == b.Version && a.URL == b.URL && a.SHA256 == b.SHA256 && a.Size == b.Size &&
+		a.HostCompat == b.HostCompat && a.ReleaseURL == b.ReleaseURL && a.SourceDigest == b.SourceDigest &&
+		maps.Equal(a.Artifacts, b.Artifacts) && a.Deprecated == b.Deprecated
 }
 
 // regEntry is one plugin directory.

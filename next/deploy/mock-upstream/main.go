@@ -17,6 +17,8 @@
 //	POST /v1/systemone              TypeSafe System One noul answers, same MOD-HIT rule (moderation_api.go)
 //	POST /{v1,v1beta}/models/{m}:generateContent   Gemini, usageMetadata incl. thoughtsTokenCount
 //	POST /{v1,v1beta}/models/{m}:streamGenerateContent  ?alt=sse -> SSE, otherwise a JSON array
+//	                                with responseModalities IMAGE: a Gemini image model's answer, a thought
+//	                                image, a sentence and the image (gemini_image.go)
 //	POST /{v1,v1beta}/models/{m}:countTokens       {"totalTokens": N}
 //	POST /{v1,v1beta}/models/{m}:embedContent      {"embedding":{"values"}}, usageMetadata.promptTokenCount
 //	POST /{v1,v1beta}/models/{m}:batchEmbedContents  {"embeddings":[{"values"}]}, one per request, the same usage
@@ -33,7 +35,11 @@
 //	POST /{v1,v1beta1}/publishers/google/models/{m}:{action}
 //	                                Vertex AI: the Gemini actions above
 //	POST /backend-api/codex/responses  the Codex backend: OpenAI Responses, refused (400 {"detail"}) unless
-//	                                stream is true and store is false (GET = WebSocket mode)
+//	                                stream is true and store is false
+//	GET  /backend-api/codex/responses  its WebSocket mode as the official Codex CLI uses it: turn state,
+//	                                codex.rate_limits, response.interrupt, connection limit, handshake
+//	                                401/429/426, x-codex-websocket-max-message-bytes (codexws.go)
+//	GET  /backend-api/wham/accounts/check  workspace routing discovery of the official client (codexws.go)
 //	POST /api/accounts/deviceauth/{usercode,token}, POST /oauth/token
 //	                                the OpenAI authorization server of the codex logins (openaiauth.go)
 //	CONNECT host:port               HTTPS through the mock as a forward proxy (connect.go)
@@ -86,8 +92,15 @@ import (
 
 const maxLog = 100
 
-// maxRecordedBody is how much of a request body the log keeps.
-const maxRecordedBody = 64 << 10
+// maxRecordedBody is how much of a request body the log keeps: 64 KiB, or
+// MOCK_MAX_RECORDED_BODY bytes (golden captures keep whole requests:
+// next/tools/fpcapture/golden/capture.sh SAVE_REQUESTS=1).
+var maxRecordedBody = func() int {
+	if n, err := strconv.Atoi(os.Getenv("MOCK_MAX_RECORDED_BODY")); err == nil && n > 0 {
+		return n
+	}
+	return 64 << 10
+}()
 
 // Usage is the token usage reported by the mock. The same numbers are
 // reported in each API's own shape:
@@ -127,6 +140,8 @@ type controlRule struct {
 	Text string `json:"text,omitempty"`
 	// Balance replaces the answer of the balance endpoints (sites.go).
 	Balance json.RawMessage `json:"balance,omitempty"`
+	// CodexWS tunes the Codex backend's WebSocket mode (codexws.go).
+	CodexWS *codexWSRule `json:"codex_ws,omitempty"`
 }
 
 // recorded is one entry of GET /__requests.
@@ -164,6 +179,8 @@ type server struct {
 	devicePolled map[string]bool
 	// tunnels is where CONNECT hands its connections (connect.go).
 	tunnels *tunnelListener
+	// flood is the progress of the last flood of POST /lines (lines.go).
+	flood linesProgress
 }
 
 func main() {
@@ -196,6 +213,7 @@ func (s *server) handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/messages", s.messages)
+	s.registerLines(mux)
 	mux.HandleFunc("POST /v1/messages/count_tokens", s.countTokens)
 	mux.HandleFunc("POST /v1/chat/completions", s.chatCompletions)
 	mux.HandleFunc("POST /v1/responses", s.responses)
@@ -208,7 +226,7 @@ func (s *server) handler() http.Handler {
 	// The Codex backend (ChatGPT subscription accounts): the Responses API,
 	// streamed only, and its WebSocket mode.
 	mux.HandleFunc("POST /backend-api/codex/responses", s.responses)
-	mux.HandleFunc("GET /backend-api/codex/responses", s.responsesWebSocket)
+	mux.HandleFunc("GET "+codexWSPath, s.codexResponsesWebSocket)
 	s.cloudRoutes(mux)
 	mux.HandleFunc("GET /v1/models", s.listModels)
 	mux.HandleFunc("GET /v1beta/models", s.listGeminiModels)
@@ -221,6 +239,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/__webhook/", s.webhook)
 	s.openAIAuthRoutes(mux)
 	s.codexRoutes(mux)
+	s.codexWhamRoutes(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
 			s.connect(w, r)

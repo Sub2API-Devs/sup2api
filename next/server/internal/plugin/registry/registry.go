@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"mime"
 	"path"
 	"slices"
@@ -84,31 +83,17 @@ func Info(p *Package) core.PluginInfo {
 
 // Registry implements core.PluginRegistry.
 type Registry struct {
-	cur  atomic.Pointer[generation]
-	seq  atomic.Uint64
-	conv core.ProtocolConverters
+	cur atomic.Pointer[generation]
+	seq atomic.Uint64
 
 	mu        sync.Mutex // serializes Publish and listener changes
 	listeners map[int]func(core.Generation)
 	nextID    int
 }
 
-// Option configures a Registry.
-type Option func(*Registry)
-
-// WithConverters gives the registry the core's protocol converters, which
-// an account type's adapted endpoints must have (CONTRACTS §121.1). Without
-// them no account type listing adapted endpoints is bound.
-func WithConverters(conv core.ProtocolConverters) Option {
-	return func(r *Registry) { r.conv = conv }
-}
-
-func New(opts ...Option) *Registry {
+func New() *Registry {
 	r := &Registry{listeners: map[int]func(core.Generation){}}
-	for _, o := range opts {
-		o(r)
-	}
-	r.cur.Store(build(0, nil, r.conv))
+	r.cur.Store(build(0, nil))
 	return r
 }
 
@@ -132,7 +117,7 @@ func (r *Registry) OnChange(fn func(core.Generation)) (cancel func()) {
 func (r *Registry) Publish(exts []Extension) core.Generation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	g := build(r.seq.Add(1), exts, r.conv)
+	g := build(r.seq.Add(1), exts)
 	r.cur.Store(g)
 	ids := make([]int, 0, len(r.listeners))
 	for id := range r.listeners {
@@ -170,10 +155,8 @@ type generation struct {
 	observers []core.ObservationBinding
 	channels  []core.NotificationChannelBinding
 	payments  []core.PaymentGatewayBinding
-	assets    sync.Map // key + "\x00" + path -> asset
-	// conv are the core's converters an account type's adapted endpoints
-	// need (unservedAdapted).
-	conv core.ProtocolConverters
+	converts  []core.ConverterBinding // by plugin key
+	assets    sync.Map                // key + "\x00" + path -> asset
 }
 
 func (g *generation) Observers() []core.ObservationBinding { return g.observers }
@@ -273,10 +256,9 @@ func hasCapability(m *manifest.Manifest, capID string) bool {
 	return false
 }
 
-func build(number uint64, exts []Extension, conv core.ProtocolConverters) *generation {
+func build(number uint64, exts []Extension) *generation {
 	g := &generation{
 		number:   number,
-		conv:     conv,
 		byKey:    map[string]core.PluginInfo{},
 		packages: map[string]*Package{},
 		platByID: map[string]core.PlatformBinding{},
@@ -328,6 +310,9 @@ func sortedExtensions(exts []Extension) []Extension {
 // abnormal (PluginInfo.Conflicts) instead of skipping the plugin.
 func (g *generation) registerPlugin(ext Extension, pkg *Package) {
 	info := Info(pkg)
+	if source, ok := ext.(interface{ SDKVersion() string }); ok {
+		info.SDKVersion = source.SDKVersion()
+	}
 	m := pkg.Manifest
 	grants := ext.Grants()
 	for permission := range grants {
@@ -347,6 +332,7 @@ func (g *generation) registerPlugin(ext Extension, pkg *Package) {
 	g.addObserver(ext, info, m, grants)
 	g.addJobsAndEvents(ext, info, m, grants)
 	g.addSettingsValidator(ext, info)
+	g.addConverters(ext, info, m)
 	conflicts = append(conflicts, g.addNotificationChannels(ext, info, m)...)
 	conflicts = append(conflicts, g.addPaymentGateways(ext, info, m, grants)...)
 	if len(conflicts) > 0 {
@@ -492,6 +478,33 @@ func (g *generation) addNotificationChannels(ext Extension, info core.PluginInfo
 	return conflicts
 }
 
+// ConverterSource is implemented by an Extension whose plugin may provide
+// protocol converters (ConverterService).
+type ConverterSource interface {
+	// Converter is nil when the plugin does not serve the service.
+	Converter() core.ConverterPlugin
+	// IRVersion is the highest IR version the plugin's SDK speaks.
+	IRVersion() string
+}
+
+// addConverters registers the converters m declares, of a plugin serving
+// ConverterService. Which of them is in effect is decided where the
+// administrators' choices are (plugin/converters).
+func (g *generation) addConverters(ext Extension, info core.PluginInfo, m *manifest.Manifest) {
+	source, ok := ext.(ConverterSource)
+	if !ok || len(m.Converters) == 0 || !hasCapability(m, manifest.CapPlatformConverter) {
+		return
+	}
+	client := source.Converter()
+	if client == nil {
+		return
+	}
+	g.converts = append(g.converts, core.ConverterBinding{Plugin: info, Converters: m.Converters, Client: client, IRVersion: source.IRVersion()})
+}
+
+// ConverterProviders implements core.ConverterGeneration.
+func (g *generation) ConverterProviders() []core.ConverterBinding { return g.converts }
+
 // addSettingsValidator registers the plugin's check of its settings: every
 // plugin process serves PluginService, so the extension offers it whether
 // or not the plugin implements the call.
@@ -577,46 +590,11 @@ func (g *generation) finish() {
 		}
 		return a.DeclIndex < b.DeclIndex
 	})
-	kept := g.accTypes[:0]
-	for _, atb := range g.accTypes {
+	for i, atb := range g.accTypes {
 		atb = g.withoutForeignFacts(atb)
-		if id := g.unservedAdapted(atb); id != "" {
-			slog.Error("plugin registry: account type skipped, the core converts no adapted endpoint to its endpoints",
-				"plugin", atb.Plugin.Key, "accountType", atb.Type.ID, "endpoint", id)
-			delete(g.atByKey, atb.Key())
-			continue
-		}
-		kept = append(kept, atb)
-		g.atByKey[atb.Key()] = atb
+		g.accTypes[i], g.atByKey[atb.Key()] = atb, atb
 		g.indexAccountType(atb)
 	}
-	g.accTypes = kept
-}
-
-// unservedAdapted is the first endpoint an account type lists in adapted
-// (manifest.AccountPlatform.Adapted) that no core conversion serves with an
-// endpoint of its subset on the same platform, "" when there is none. The
-// endpoints of a platform this generation lacks are not judged: the type
-// serves nothing there.
-func (g *generation) unservedAdapted(atb core.AccountTypeBinding) string {
-	for _, ap := range atb.Type.Platforms {
-		pb, ok := g.platByID[ap.Platform]
-		if !ok {
-			continue
-		}
-		for _, id := range slices.Sorted(maps.Keys(ap.Adapted)) {
-			i := slices.IndexFunc(pb.Platform.Endpoints, func(e manifest.Endpoint) bool { return e.ID == id })
-			if i < 0 {
-				return id
-			}
-			if _, ok := core.BestConvertTarget(g, atb, g.conv, pb.Platform.Endpoints[i].Protocol, func(p manifest.AccountPlatform, _ manifest.Endpoint) bool {
-				return p.Platform == ap.Platform
-			}); !ok {
-				return id
-			}
-		}
-	}
-	return ""
 }
 
 // withoutForeignFacts drops from the type's platforms each one whose usage

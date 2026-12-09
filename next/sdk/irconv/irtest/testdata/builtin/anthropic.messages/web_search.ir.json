@@ -1,0 +1,32 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "claude-sonnet-4-5",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "What is the weather in Paris?"
+          }
+        }
+      ],
+      "src": "messages[0]"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_WEB_SEARCH",
+      "webSearch": {
+        "maxUses": 1
+      },
+      "src": "tools[0]"
+    }
+  ],
+  "sampling": {
+    "maxTokens": "1024"
+  },
+  "srcProtocol": "anthropic.messages"
+}

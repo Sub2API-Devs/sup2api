@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -35,6 +36,9 @@ type InstallConsent struct {
 type InstallResult struct {
 	Review  *Review        `json:"review"`
 	Consent *ConsentResult `json:"consent"`
+	// Warnings are the converters of the version the consent's answers
+	// leave out of effect (ConsentResult.Warnings); never null.
+	Warnings []converters.Warning `json:"warnings"`
 }
 
 // InstallWithConsent records the package data as Upload does and approves
@@ -48,15 +52,17 @@ func (s *Service) InstallWithConsent(ctx context.Context, data []byte, actorID i
 
 // matches checks that p is the package the consent was given for (a nil
 // consent checks nothing): package_sha256 is required, and another package
-// is ErrPackageChanged.
-func (c *InstallConsent) matches(p *pkg.Package) error {
+// is ErrPackageChanged. A market version's packages of every platform
+// (arts) are the same package: the review may have been made on a node of
+// another platform, or report the version's recorded reference package.
+func (c *InstallConsent) matches(p *pkg.Package, arts pkg.Artifacts) error {
 	switch {
 	case c == nil:
 		return nil
 	case c.PackageSHA256 == "":
 		return core.InvalidFields(core.FieldError{Field: "consent.package_sha256", Code: "required",
 			Message: "the consent must name the package_sha256 of the review it was given on"})
-	case !strings.EqualFold(c.PackageSHA256, p.SHA256):
+	case !strings.EqualFold(c.PackageSHA256, p.SHA256) && !arts.HasSHA256(c.PackageSHA256):
 		return ErrPackageChanged.WithDetails(map[string]any{"package_sha256": p.SHA256})
 	}
 	return nil
@@ -74,7 +80,7 @@ func (s *Service) consentUpload(ctx context.Context, r *Review, rec *uploadRecor
 		return nil, err
 	}
 	r.ConsentStatus = ConsentApproved
-	return &InstallResult{Review: r, Consent: res}, nil
+	return &InstallResult{Review: r, Consent: res, Warnings: res.Warnings}, nil
 }
 
 // undoUpload removes what the upload of key@version recorded (rec) when it

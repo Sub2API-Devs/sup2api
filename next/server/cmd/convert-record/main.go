@@ -3,10 +3,11 @@
 // (docs/CONVERT-MATRIX.md §10.1). It is run by hand against test accounts,
 // never in CI.
 //
-// Recording (default): for every testdata/recorded/<protocol>/<case>.request.json
-// it sends the request natively and writes <case>.response.json and
-// <case>.stream.sse, with ids, signatures and encrypted state replaced by
-// fixed fakes. error_midstream samples are hand-made and skipped.
+// Recording (default): for every <recorded>/<protocol>/<case>.request.json
+// it sends the request natively to the protocol's built-in endpoints, one
+// of each stream mode (recordEndpoints), and writes <case>.response.json
+// and <case>.stream.sse, with ids, signatures and encrypted state replaced
+// by fixed fakes. error_midstream samples are hand-made and skipped.
 //
 //	go run ./cmd/convert-record [-protocol anthropic.messages] [-case tools]
 //
@@ -31,11 +32,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
 func main() {
-	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory")
+	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory (the golden samples)")
+	recorded := flag.String("recorded", "../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
 	protocol := flag.String("protocol", "", "record only this upstream protocol")
 	only := flag.String("case", "", "only this case")
 	live := flag.String("live", "", "check the golden samples of <from>~<to> against the real upstream")
@@ -60,7 +65,7 @@ func main() {
 			report(dir, run(context.Background(), func(ctx context.Context) error { return checkLive(ctx, *live, dir) }))
 		}
 	} else {
-		pattern := filepath.Join(*testdata, "recorded", or(*protocol, "*"), or(*only, "*")+".request.json")
+		pattern := filepath.Join(*recorded, or(*protocol, "*"), or(*only, "*")+".request.json")
 		for _, req := range cases(pattern, "") {
 			if strings.HasPrefix(filepath.Base(req), "error_midstream.") {
 				continue
@@ -98,9 +103,8 @@ func cases(pattern, only string) []string {
 	return out
 }
 
-// record sends one recorded request natively and writes its reply: a
-// JSON reply and a stream for OpenAI and Anthropic, the endpoint's kind for
-// Gemini.
+// record sends one recorded request natively and writes its replies: a
+// JSON reply and a stream, each from the endpoint of its stream mode.
 func record(ctx context.Context, reqPath string) error {
 	protocol := filepath.Base(filepath.Dir(reqPath))
 	body, err := os.ReadFile(reqPath)
@@ -108,12 +112,16 @@ func record(ctx context.Context, reqPath string) error {
 		return err
 	}
 	base := strings.TrimSuffix(reqPath, ".request.json")
-	for _, stream := range streamsOf(protocol) {
-		u, err := upstreamFor(protocol, modelOf(body, ""))
+	endpoints := recordEndpoints(protocol)
+	if len(endpoints) == 0 {
+		return fmt.Errorf("no built-in endpoint of %s", protocol)
+	}
+	for stream, ep := range endpoints {
+		u, err := upstreamFor(ep, modelOf(body, ""))
 		if err != nil {
 			return err
 		}
-		reply, err := u.send(ctx, withStream(protocol, body, stream))
+		reply, err := u.send(ctx, withStream(ep, body, stream))
 		if err != nil {
 			return err
 		}
@@ -128,20 +136,25 @@ func record(ctx context.Context, reqPath string) error {
 	return nil
 }
 
-// streamsOf lists the reply kinds recorded for a protocol.
-func streamsOf(protocol string) []bool {
-	switch protocol {
-	case "gemini.generate":
-		return []bool{false}
-	case "gemini.stream_generate":
-		return []bool{true}
+// recordEndpoints are the built-in endpoints a protocol's replies are
+// recorded from, by stream mode: the first taking the mode
+// (canon.FirstEndpoint), for a protocol whose request says whether it
+// streams its first, in both modes.
+func recordEndpoints(protocol string) map[bool]manifest.Endpoint {
+	out := map[bool]manifest.Endpoint{}
+	for _, stream := range []bool{false, true} {
+		if ep, ok := platforms.Endpoint(canon.PlatformOf(protocol), canon.FirstEndpoint(protocol, stream)); ok {
+			out[stream] = ep
+		}
 	}
-	return []bool{false, true}
+	return out
 }
 
-// withStream sets the request's stream member (Gemini streams by endpoint).
-func withStream(protocol string, body []byte, stream bool) []byte {
-	if strings.HasPrefix(protocol, "gemini.") {
+// withStream sets the request's stream member, for an endpoint whose
+// request says it (Gemini's endpoint does).
+func withStream(ep manifest.Endpoint, body []byte, stream bool) []byte {
+	protocol := ep.Protocol
+	if ep.Request.StreamPath == "" {
 		return body
 	}
 	var m map[string]any
@@ -166,7 +179,9 @@ func modelOf(body []byte, def string) string {
 
 // goldenSpec is the part of a golden case.json the live check needs.
 type goldenSpec struct {
-	Options struct {
+	ClientEndpoint   string `json:"client_endpoint"`
+	UpstreamEndpoint string `json:"upstream_endpoint"`
+	Options          struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
 	} `json:"options"`
@@ -180,23 +195,16 @@ func checkLive(ctx context.Context, pair, dir string) error {
 	if !ok {
 		return fmt.Errorf("no converter %s", pair)
 	}
-	in, err := os.ReadFile(filepath.Join(dir, "in.request.json"))
+	in, spec, ep, err := loadLive(dir, to)
 	if err != nil {
 		return err
 	}
-	var spec goldenSpec
-	if raw, err := os.ReadFile(filepath.Join(dir, "case.json")); err == nil {
-		if err := json.Unmarshal(raw, &spec); err != nil {
-			return fmt.Errorf("case.json: %w", err)
-		}
-	}
 	model := or(spec.Options.Model, modelOf(in, ""))
-	bound, out, err := conv.Prepare(in, convert.Options{Ctx: ctx, Model: model, Stream: spec.Options.Stream,
-		Fetch: fetchMedia, ClaudeDefaultMaxTokens: func(string) int { return 8192 }})
+	bound, out, err := conv.Prepare(in, spec.options(ctx, model))
 	if err != nil {
 		return fmt.Errorf("prepare: %w", err)
 	}
-	u, err := upstreamFor(to, modelOf(out, model))
+	u, err := upstreamFor(ep, modelOf(out, model))
 	if err != nil {
 		return err
 	}
@@ -204,8 +212,53 @@ func checkLive(ctx context.Context, pair, dir string) error {
 	if err != nil {
 		return err
 	}
-	if !spec.Options.Stream {
-		_, err = bound.Response(reply)
+	return convertReply(bound, reply, canon.EndpointStream(to, ep.ID, spec.Options.Stream))
+}
+
+// loadLive reads what the live check of a golden sample of a pair to the
+// upstream protocol to needs: the client request, case.json and the
+// upstream endpoint it names.
+func loadLive(dir, to string) ([]byte, goldenSpec, manifest.Endpoint, error) {
+	in, err := os.ReadFile(filepath.Join(dir, "in.request.json"))
+	if err != nil {
+		return nil, goldenSpec{}, manifest.Endpoint{}, err
+	}
+	spec, err := loadSpec(dir)
+	if err != nil {
+		return nil, spec, manifest.Endpoint{}, err
+	}
+	ep, ok := platforms.Endpoint(canon.PlatformOf(to), spec.UpstreamEndpoint)
+	if !ok {
+		return nil, spec, ep, fmt.Errorf("no upstream endpoint %q of %s", spec.UpstreamEndpoint, to)
+	}
+	return in, spec, ep, nil
+}
+
+// loadSpec reads a golden sample's case.json, empty when it has none.
+func loadSpec(dir string) (goldenSpec, error) {
+	var spec goldenSpec
+	raw, err := os.ReadFile(filepath.Join(dir, "case.json"))
+	if err != nil {
+		return spec, nil
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return spec, fmt.Errorf("case.json: %w", err)
+	}
+	return spec, nil
+}
+
+// options are the conversion options of a golden sample.
+func (spec goldenSpec) options(ctx context.Context, model string) convert.Options {
+	return convert.Options{Ctx: ctx, Model: model,
+		ClientEndpoint: spec.ClientEndpoint, UpstreamEndpoint: spec.UpstreamEndpoint,
+		Fetch: fetchMedia, ClaudeDefaultMaxTokens: func(string) int { return 8192 }}
+}
+
+// convertReply converts an upstream reply, whole or a stream, with a
+// bound converter.
+func convertReply(bound convert.Converter, reply []byte, stream bool) error {
+	if !stream {
+		_, err := bound.Response(reply)
 		return err
 	}
 	sc := bound.NewStream()
@@ -214,6 +267,6 @@ func checkLive(ctx context.Context, pair, dir string) error {
 			return err
 		}
 	}
-	_, err = sc.Flush()
+	_, err := sc.Flush()
 	return err
 }

@@ -159,7 +159,7 @@ func TestRouteMatching(t *testing.T) {
 		"/v1/responses":             "openai.responses",
 		"/v1/embeddings":            "openai.embeddings",
 		"/v1beta/models/gemini-2.5-pro:generateContent":       "gemini.generate",
-		"/v1beta/models/gemini-2.5-pro:streamGenerateContent": "gemini.stream_generate",
+		"/v1beta/models/gemini-2.5-pro:streamGenerateContent": "gemini.generate",
 		"/v1beta/models/gemini-2.5-pro:countTokens":           "gemini.count_tokens",
 	} {
 		r, _ := tb.match("POST", path)

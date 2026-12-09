@@ -7,7 +7,7 @@ import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api, isApiError } from '@sub2api/host'
 import { confirm, toast } from '@sub2api/ui'
-import type { PluginReview } from '@/api/types'
+import type { ConverterChoices, ConverterWarning, PluginReview } from '@/api/types'
 import type { ConsentRequest, ConsentResult } from '@/api/pluginConsent'
 import { lt } from '@/i18n'
 import { errorMessage, notifyError } from '@/utils/errors'
@@ -62,12 +62,35 @@ function leave(c: Target, to: RouteLocationRaw) {
   return c.router.push(to)
 }
 
-/** Enables or upgrades the approved version; when that cannot start, the plugin's page offers it by hand. */
-async function launch(c: Target, key: string, version: string) {
+/** The converter answers of a consent: what an enable or an upgrade carries too, over those kept on the version. */
+const choicesOf = ({ converter_choices, confirm_builtin }: ConverterChoices): ConverterChoices => ({
+  ...(converter_choices && { converter_choices }),
+  ...(confirm_builtin && { confirm_builtin })
+})
+
+/** What the answers left out of effect: converters not in force, and a built-in one kept for want of its confirmation. */
+function announceConverters(c: Target, warnings: ConverterWarning[] | undefined) {
+  const list = warnings ?? []
+  const inactive = list.filter((w) => w.code === 'converter_duplicate' && w.state === 'inactive').length
+  if (inactive) toast(c.t('pluginInstall.converters.resultInactive', { n: inactive }), 'info')
+  if (list.some((w) => w.code === 'builtin_replace_unconfirmed')) toast(c.t('pluginInstall.converters.resultUnconfirmed'), 'warning')
+}
+
+/**
+ * Enables or upgrades the approved version; when that cannot start, the
+ * plugin's page offers it by hand. The rollout's answer says what the
+ * converter choices come to; without a rollout the consent's does.
+ */
+async function launch(c: Target, key: string, version: string, choices: ConverterChoices, consented?: ConverterWarning[]) {
   try {
     const action = c.auth.has('plugin:manage') ? rolloutAfterConsent(await api.get<PluginDetail>(pluginPath(key)), version) : null
-    if (!action) return leave(c, consentedLocation(key, version))
-    await api.post(`${pluginPath(key)}/${action}`, action === 'upgrade' ? { version } : undefined)
+    if (!action) {
+      announceConverters(c, consented)
+      return leave(c, consentedLocation(key, version))
+    }
+    const body = action === 'upgrade' ? { version, ...choices } : choices
+    const started = await api.post<{ warnings?: ConverterWarning[] } | null>(`${pluginPath(key)}/${action}`, Object.keys(body).length ? body : undefined)
+    announceConverters(c, started?.warnings ?? consented)
     return leave(c, rolloutPath(key))
   } catch (e) {
     notifyError(e)
@@ -105,7 +128,7 @@ async function approve(c: Target, consent: ConsentRequest) {
   // Sent: leaving while the rollout starts no longer asks about the matrix.
   c.settled.value = true
   if (res) announce(c, r, res)
-  await launch(c, r.plugin_key, r.version)
+  await launch(c, r.plugin_key, r.version, choicesOf(consent), res?.warnings)
   c.busy.value = ''
 }
 

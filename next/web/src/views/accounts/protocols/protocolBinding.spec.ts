@@ -1,34 +1,41 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountType } from '@/api/types'
-import { claude, codex, ep, openai, type } from './fixtures'
+import { claude, codex, ep, images, openai, type } from './fixtures'
 import {
-  bindingIssues, bindingJSON, bindingSummary, columnState, conversionInUse, defaultProtocols, matrixModels, modelProtocolRules, openColumns, parseBinding,
-  cardRules, platformMarks, protocolColumns, protocolsOf, REST, ruleCards, rulesByModel, sameModelProtocols, sameProtocolColumns, sameProtocols, toggleCell, toggleColumn,
-  sharedOwnProtocols, unknownOwnProtocols, withCardModels, withModels, withNewCard, withoutModels, type ModelRules
+  bindingIssues, bindingSummary, conversionInUse, defaultProtocols, exitOf, holds, modelProtocolRules, openColumns,
+  cardRules, protocolColumns, REST, ruleCards, rulesByModel, sameModelProtocols, sameProtocolColumns, sameProtocols, toggleColumn,
+  sharedOwnProtocols, staleExtras, suggestedExtras, unknownOwnProtocols, withCardModels, withNewCard, withoutModels, type ModelRules
 } from './protocolBinding'
 
 const columns = protocolColumns(openai)
 const column = (key: string, c = columns) => [...c.own, ...c.cross].find(x => x.key === key)!
 
 describe('protocol columns of an account type', () => {
-  it('splits the protocols into the own ones and the conversions, without count_tokens and local estimates', () => {
+  it('takes the own protocols from what the type declares and the conversions from what it can be served on, without count_tokens', () => {
     expect(columns.own.map(c => [c.key, c.via])).toEqual([['openai.chat', 'native'], ['openai.responses', 'native'], ['openai.responses_ws', 'native'], ['openai.embeddings', 'native']])
     expect(columns.cross.map(c => [c.key, c.via, c.grade])).toEqual([['anthropic.messages', 'converted', 'fair'], ['gemini.generate', 'converted', 'fair']])
     expect(protocolColumns(claude).own.map(c => c.key)).toEqual(['anthropic.messages'])
   })
 
-  it('shows the two Gemini generation protocols as one column that keeps both ids', () => {
-    expect(column('gemini.generate').ids).toEqual(['gemini.generate', 'gemini.stream_generate'])
-    const gemini = type(['gemini'], [ep('gemini.generate', true), ep('gemini.stream_generate', true), ep('gemini.count_tokens', true)])
-    expect(protocolColumns(gemini).own.map(c => c.ids)).toEqual([['gemini.generate', 'gemini.stream_generate']])
-    // Only one of them served: a column of one id.
-    expect(protocolColumns(type(['gemini'], [ep('gemini.stream_generate', true)])).own.map(c => c.ids)).toEqual([['gemini.stream_generate']])
+  it('goes by the protocol, not by its platform: a protocol the type does not declare is a conversion, with its target', () => {
+    const c = protocolColumns(codex)
+    expect(c.own.map(x => [x.key, x.via])).toEqual([['openai.responses', 'native']])
+    expect(c.cross.map(x => [x.key, x.via, x.grade, x.target])).toEqual([['openai.chat', 'converted', 'good', 'openai.responses'], ['anthropic.messages', 'converted', 'fair', 'openai.responses']])
+    expect(c.cross[0].conversion).toMatchObject({ protocol: 'openai.chat', suggested: true, inbound: { provider: 'core' } })
+    // The endpoints only give a column the endpoints it opens; a type listing none still has its columns.
+    expect(c.own[0]).toMatchObject({ endpoints: ['POST /openai.responses'], platform: 'openai' })
+    expect(protocolColumns({ ...codex, endpoints: [] }).cross.map(x => [x.key, x.platform, x.endpoints])).toEqual([['openai.chat', 'openai', []], ['anthropic.messages', 'anthropic', []]])
   })
 
-  it('marks a protocol of a declared platform served through another endpoint as adapted, not converted', () => {
-    const c = protocolColumns(codex)
-    expect(c.own.map(x => [x.key, x.via])).toEqual([['openai.responses', 'native'], ['openai.chat', 'adapted']])
-    expect(c.cross.map(x => x.key)).toEqual(['anthropic.messages'])
+  it('keeps every endpoint of a protocol on its one column: ticking it opens them all', () => {
+    expect(protocolColumns(images).own.map(c => [c.key, c.endpoints])).toEqual([['openai.images', ['POST /openai.images', 'POST /openai.images/edits']]])
+  })
+
+  it('finds the own column a conversion is sent upstream as', () => {
+    const gemini = protocolColumns(type(['gemini'], [ep('gemini.generate', true), ep('openai.chat', false, 'fair', ['openai.chat', 'gemini.generate'])]))
+    expect(exitOf(gemini, gemini.cross[0])).toBe(gemini.own[0])
+    expect(exitOf(columns, column('anthropic.messages'))).toBe(column('openai.chat'))
+    expect(exitOf(columns, { ...column('anthropic.messages'), target: 'openai.gone' })).toBeUndefined()
   })
 
   it('lists a protocol once, and nothing for a type that is gone', () => {
@@ -50,17 +57,30 @@ describe('own protocols of an account', () => {
     expect(openColumns(columns, ['openai.chat']).map(c => c.key)).toEqual(['openai.chat'])
     expect(openColumns(columns, [])).toEqual([])
     expect(defaultProtocols(columns, null)).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings'])
-    // A conversion is never a default, even when the saved list names it.
+    // A conversion is no default because the saved list names it: only an extra protocol of the account is.
     expect(defaultProtocols(columns, ['openai.responses', 'anthropic.messages'])).toEqual(['openai.responses'])
+    expect(defaultProtocols(columns, ['openai.responses'], ['anthropic.messages', 'gone.protocol'])).toEqual(['openai.responses', 'anthropic.messages'])
   })
 
-  it('ticks the ids of a column together, a half-ticked one first becoming whole', () => {
+  it('suggests for a new account the extra protocols its plugin names that a conversion serves now', () => {
+    expect(suggestedExtras(codex)).toEqual(['openai.chat'])
+    expect(suggestedExtras({ ...codex, suggested_protocols: ['openai.chat', 'openai.images'] })).toEqual(['openai.chat'])
+    expect(suggestedExtras(openai)).toEqual([])
+    expect(suggestedExtras(null)).toEqual([])
+  })
+
+  it('finds the ticked extra protocols no conversion serves now', () => {
+    expect(staleExtras(['anthropic.messages', 'acme.chat'], columns)).toEqual(['acme.chat'])
+    expect(staleExtras([], columns)).toEqual([])
+  })
+
+  it('ticks a column on and off, null holding every one', () => {
     const gemini = column('gemini.generate')
-    expect(columnState([], gemini)).toBe('off')
-    expect(columnState(['gemini.generate'], gemini)).toBe('partial')
-    expect(toggleColumn(['openai.chat', 'gemini.generate'], gemini)).toEqual(['openai.chat', 'gemini.generate', 'gemini.stream_generate'])
-    expect(columnState(['gemini.stream_generate', 'gemini.generate'], gemini)).toBe('on')
-    expect(toggleColumn(['openai.chat', 'gemini.generate', 'gemini.stream_generate'], gemini)).toEqual(['openai.chat'])
+    expect(holds([], gemini)).toBe(false)
+    expect(holds(null, gemini)).toBe(true)
+    expect(toggleColumn(['openai.chat'], gemini)).toEqual(['openai.chat', 'gemini.generate'])
+    expect(holds(['openai.chat', 'gemini.generate'], gemini)).toBe(true)
+    expect(toggleColumn(['openai.chat', 'gemini.generate'], gemini)).toEqual(['openai.chat'])
   })
 })
 
@@ -103,42 +123,15 @@ describe('rules: the protocols of chosen models', () => {
     expect(modelProtocolRules({}, columns)).toEqual([])
   })
 
-  it('writes both ids of the Gemini column and keeps an id no column has, last', () => {
-    const rules = toggleCell({ a: ['zz.gone', 'openai.chat'] }, 'a', column('gemini.generate'), [])
-    expect(modelProtocolRules(rules, columns)).toEqual([{ models: ['a'], protocols: ['openai.chat', 'gemini.generate', 'gemini.stream_generate', 'zz.gone'] }])
+  it('keeps an id no column has, last', () => {
+    const rules = { a: ['zz.gone', 'gemini.generate', 'openai.chat'] }
+    expect(modelProtocolRules(rules, columns)).toEqual([{ models: ['a'], protocols: ['openai.chat', 'gemini.generate', 'zz.gone'] }])
   })
 
-  it('makes a default row explicit from the default protocols when a cell is ticked, and default again when its rule is dropped', () => {
-    const defaults = defaultProtocols(columns, ['openai.chat', 'openai.responses'])
-    // A conversion ticked on a default row: the open own protocols stay.
-    let rules = toggleCell({}, 'gpt-5.6', column('anthropic.messages'), defaults)
-    expect(rules).toEqual({ 'gpt-5.6': ['openai.chat', 'openai.responses', 'anthropic.messages'] })
-    // An own protocol unticked on a default row.
-    rules = toggleCell(rules, REST, column('openai.responses'), defaults)
-    expect(rules[REST]).toEqual(['openai.chat'])
-    // An explicit row goes by its own protocols, not the defaults.
-    rules = toggleCell(rules, 'gpt-5.6', column('openai.chat'), defaults)
-    expect(rules['gpt-5.6']).toEqual(['openai.responses', 'anthropic.messages'])
+  it('drops the rules of models, back to the default', () => {
+    const rules: ModelRules = { 'gpt-5.6': ['openai.responses', 'anthropic.messages'], [REST]: ['openai.chat'] }
     expect(withoutModels(rules, ['gpt-5.6'])).toEqual({ '*': ['openai.chat'] })
     expect(withoutModels(rules, Object.keys(rules))).toEqual({})
-  })
-
-  it('gives the selected models one protocol set', () => {
-    expect(withModels({ a: ['openai.chat'] }, ['a', 'b'], ['anthropic.messages'])).toEqual({ a: ['anthropic.messages'], b: ['anthropic.messages'] })
-  })
-
-  it('rows the matrix by the account models, then the models that only have a rule', () => {
-    expect(matrixModels(['gpt-5.6', 'gpt-5.6-mini'], { extra: ['openai.chat'], 'gpt-5.6': [], '*': [] })).toEqual(['gpt-5.6', 'gpt-5.6-mini', 'extra'])
-    expect(matrixModels([], {})).toEqual([])
-  })
-
-  it('serves a model without a rule on the protocols of the other models once they have a rule, else on the default', () => {
-    const defaults = defaultProtocols(columns, null)
-    expect(protocolsOf({}, 'a', defaults)).toEqual(defaults)
-    expect(protocolsOf({ a: ['openai.chat'], '*': ['anthropic.messages'] }, 'a', defaults)).toEqual(['openai.chat'])
-    expect(protocolsOf({ '*': ['openai.chat', 'anthropic.messages'] }, 'a', defaults)).toEqual(['openai.chat', 'anthropic.messages'])
-    // A cell ticked on such a row starts from what the row is served on.
-    expect(toggleCell({ '*': ['openai.chat', 'anthropic.messages'] }, 'a', column('openai.chat'), defaults).a).toEqual(['anthropic.messages'])
   })
 })
 
@@ -187,8 +180,9 @@ describe('checks of the binding', () => {
     expect(codes([], {})).toEqual([['error', 'no_protocol']])
     // A rule naming a closed own protocol opens nothing either.
     expect(codes([], { a: ['openai.chat'] })).toEqual([['error', 'no_protocol'], ['warning', 'closed_protocol', 'a', 'openai.chat']])
-    // Every own protocol closed is fine once a model is converted.
+    // Every own protocol closed is fine once a model is converted, or the account opens an extra protocol.
     expect(codes([], { a: ['anthropic.messages'] })).toEqual([])
+    expect(bindingIssues([], {}, columns, ['anthropic.messages'])).toEqual([])
   })
 
   it('warns about an own protocol the account does not open, a protocol the type cannot serve and a conversion for every other model', () => {
@@ -209,52 +203,31 @@ describe('checks of the binding', () => {
     expect(codes(['openai.chat', 'openai.legacy'], {})).toEqual([])
   })
 
-  it('notes a conversion through two converters, errors first', () => {
+  it('puts errors first, and has nothing to say of a conversion as such', () => {
     const c = protocolColumns(claude)
-    expect(codes(null, { a: ['gemini.generate', 'gemini.stream_generate'], b: [] }, c)).toEqual([['error', 'empty_rule', 'b'], ['info', 'two_hop', 'a', 'gemini.generate']])
+    expect(codes(null, { [REST]: ['gemini.generate'], b: [] }, c)).toEqual([['error', 'empty_rule', 'b'], ['warning', 'rest_conversion', '*']])
+    expect(codes(null, { a: ['gemini.generate'] }, c)).toEqual([])
     expect(codes(null, { a: ['openai.chat'] }, c)).toEqual([])
   })
 })
 
 describe('summaries of the binding', () => {
-  it('counts the own protocols open, the models with a rule and those with a conversion', () => {
-    expect(bindingSummary(null, {}, columns)).toEqual({ open: 4, total: 4, limited: 0, converting: 0 })
+  it('counts the own protocols open, the extra ones ticked and the models with a rule', () => {
+    expect(bindingSummary(null, {}, columns)).toEqual({ open: 4, total: 4, extra: 0, limited: 0 })
     const rules = { 'claude-sonnet-4-5': ['anthropic.messages'], 'text-embedding-3-large': ['openai.embeddings'] }
-    expect(bindingSummary(['openai.chat', 'openai.embeddings'], rules, columns)).toEqual({ open: 2, total: 4, limited: 2, converting: 1 })
+    expect(bindingSummary(['openai.chat', 'openai.embeddings'], rules, columns)).toEqual({ open: 2, total: 4, extra: 0, limited: 2 })
+    // A tick no conversion serves now still counts.
+    expect(bindingSummary(null, {}, columns, ['gemini.generate', 'acme.chat'])).toEqual({ open: 4, total: 4, extra: 2, limited: 0 })
   })
 
-  it('says whether a request can be converted or adapted at all', () => {
-    expect(conversionInUse(null, {}, columns)).toBe(false)
-    expect(conversionInUse(null, { a: ['openai.chat'] }, columns)).toBe(false)
-    expect(conversionInUse(null, { a: ['anthropic.messages'] }, columns)).toBe(true)
-    // Codex adapts chat to Responses while chat is open.
+  it('says whether a request can be converted at all: an extra protocol, or a model with a conversion', () => {
+    expect(conversionInUse({}, columns)).toBe(false)
+    expect(conversionInUse({ a: ['openai.chat'] }, columns)).toBe(false)
+    expect(conversionInUse({ a: ['anthropic.messages'] }, columns)).toBe(true)
+    // Codex converts chat to Responses once the account opens it.
     const c = protocolColumns(codex)
-    expect(conversionInUse(null, {}, c)).toBe(true)
-    expect(conversionInUse(['openai.responses'], {}, c)).toBe(false)
-  })
-})
-
-describe('the JSON view', () => {
-  it('prints both fields, one entry a line, and reads them back', () => {
-    const binding = { protocols: ['openai.chat'], model_protocols: [{ models: ['a', 'b'], protocols: ['openai.chat', 'anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat'] }] }
-    const text = bindingJSON(binding)
-    expect(text).toBe(
-      '{\n  "protocols": ["openai.chat"],\n  "model_protocols": [\n    {"models": ["a", "b"], "protocols": ["openai.chat", "anthropic.messages"]},\n    {"models": ["*"], "protocols": ["openai.chat"]}\n  ]\n}'
-    )
-    expect(parseBinding(text)).toEqual(binding)
-    expect(bindingJSON({ protocols: null, model_protocols: [] })).toBe('{\n  "protocols": null,\n  "model_protocols": []\n}')
-    // An absent field is its default; an empty box is both defaults.
-    expect(parseBinding('{"model_protocols": []}')).toEqual({ protocols: null, model_protocols: [] })
-    expect(parseBinding('  ')).toEqual({ protocols: null, model_protocols: [] })
-  })
-
-  it('says what is wrong with a text it cannot take', () => {
-    expect(parseBinding('{')).toEqual({ problem: 'json' })
-    expect(parseBinding('[]')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"protocols": "openai.chat"}')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"model_protocols": [{"models": [], "protocols": ["openai.chat"]}]}')).toEqual({ problem: 'shape' })
-    expect(parseBinding('{"model_protocols": [{"models": ["*", "a"], "protocols": ["openai.chat"]}]}')).toEqual({ problem: 'star' })
-    expect(parseBinding('{"model_protocols": [{"models": ["a"], "protocols": ["openai.chat"]}, {"models": ["b", "a"], "protocols": []}]}')).toEqual({ problem: 'duplicate', model: 'a' })
+    expect(conversionInUse({}, c)).toBe(false)
+    expect(conversionInUse({}, c, ['openai.chat'])).toBe(true)
   })
 })
 
@@ -272,35 +245,5 @@ describe('comparing saved values (bulk edit)', () => {
     expect(sameModelProtocols(one, [{ models: ['a'], protocols: ['x', 'y'] }])).toBe(false)
     expect(sameModelProtocols(one, [{ models: ['a', 'b'], protocols: ['x'] }])).toBe(false)
     expect(sameModelProtocols(undefined, [])).toBe(true)
-  })
-})
-
-describe('the platforms an account serves (account list)', () => {
-  const marks = (a: Parameters<typeof platformMarks>[0], at = openai) => platformMarks(a, at).map(m => [m.platform, m.converted, m.columns.map(c => c.key), m.total, m.models])
-
-  it('shows the platforms of the type with every own protocol by default, and no conversion', () => {
-    expect(marks({})).toEqual([['openai', false, ['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings'], 4, []]])
-  })
-
-  it('counts the own protocols a bound account opens', () => {
-    expect(marks({ protocols: ['openai.chat'] })).toEqual([['openai', false, ['openai.chat'], 4, []]])
-    expect(marks({ protocols: [], model_protocols: [{ models: ['a'], protocols: ['anthropic.messages'] }] })).toEqual([
-      ['openai', false, [], 4, []],
-      ['anthropic', true, ['anthropic.messages'], 0, ['a']]
-    ])
-  })
-
-  it('adds the platforms some model is converted for, with those models', () => {
-    const a = { model_protocols: [{ models: ['claude-sonnet-4-5', 'gpt-5.6'], protocols: ['openai.chat', 'anthropic.messages'] }, { models: ['*'], protocols: ['openai.chat', 'gemini.generate', 'gemini.stream_generate'] }, { models: ['m'], protocols: ['openai.chat'] }] }
-    expect(marks(a).slice(1)).toEqual([
-      ['anthropic', true, ['anthropic.messages'], 0, ['claude-sonnet-4-5', 'gpt-5.6']],
-      ['gemini', true, ['gemini.generate'], 0, ['*']]
-    ])
-  })
-
-  it('leaves out a platform that is not available now and marks nothing for a type that is gone', () => {
-    const at = { ...openai, platforms: [...openai.platforms, { id: 'foo', label: { en: 'Foo' }, builtin: false, available: false }] } as AccountType
-    expect(marks({}, at).map(m => m[0])).toEqual(['openai'])
-    expect(platformMarks({}, undefined)).toEqual([])
   })
 })

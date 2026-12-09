@@ -55,13 +55,29 @@ func (r *Router) SetRequired(pluginKey string, required bool) {
 }
 
 // RegisterUpstreamTransport implements core.UpstreamTransportRegistry.
-func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (func(), error) {
+func (r *Router) RegisterUpstreamTransport(pluginKey string, ut *pluginv1.UpstreamTransport) (core.UpstreamTransportHandle, error) {
 	ep, err := r.Register(pluginKey, ut)
 	if err != nil {
 		return nil, err
 	}
-	return func() { r.Unregister(pluginKey, ep) }, nil
+	return transportHandle{r: r, key: pluginKey, ep: ep}, nil
 }
+
+// transportHandle is one endpoint as its plugin process holds it; a nil ep
+// (the router was closed) does nothing.
+type transportHandle struct {
+	r   *Router
+	key string
+	ep  *Endpoint
+}
+
+func (h transportHandle) SetWebSocket(on bool) {
+	if h.ep != nil {
+		h.ep.websocket.Store(on)
+	}
+}
+
+func (h transportHandle) Unregister() { h.r.Unregister(h.key, h.ep) }
 
 // Register appends a transport endpoint for pluginKey without closing any
 // earlier still-serving endpoint of another instance generation. The newest
@@ -129,15 +145,33 @@ func (r *Router) currentEndpoint(pluginKey string) *Endpoint {
 	return ep
 }
 
+// UpstreamWebSocket implements core.UpstreamTransportRegistry: a plugin
+// without (and not requiring) a transport bridge dials its WebSocket
+// upstreams through the core's client; one with a bridge only when its
+// active endpoint serves the WebSocket upgrade (CONTRACTS §157.5).
+func (r *Router) UpstreamWebSocket(pluginKey string) bool {
+	if r == nil || !r.hasOrRequiresEndpoint(pluginKey) {
+		return true
+	}
+	ep := r.currentEndpoint(pluginKey)
+	return ep != nil && ep.websocket.Load()
+}
+
 // WrapEgress implements core.PluginEgress.
 func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	if r == nil || eg.Client == nil {
 		return eg
 	}
-	if eg.Proxied && eg.Proxy == nil {
+	if !r.hasOrRequiresEndpoint(pluginKey) {
 		return eg
 	}
-	if !r.hasOrRequiresEndpoint(pluginKey) {
+	if eg.Proxied && eg.Proxy == nil {
+		// The account's proxy cannot be used: a bridged plugin's request
+		// fails here instead of leaving through the core's own client
+		// (CONTRACTS §159.6).
+		failing := *eg.Client
+		failing.Transport = proxyUnavailable{pluginKey: pluginKey}
+		eg.Client = &failing
 		return eg
 	}
 	scope, ephemeral := accountScope(eg.AccountID)
@@ -152,6 +186,17 @@ func (r *Router) WrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	}
 	eg.Client = &wrapped
 	return eg
+}
+
+// proxyUnavailable fails every request of a bridged plugin whose account
+// proxy cannot be used: nothing is sent.
+type proxyUnavailable struct{ pluginKey string }
+
+func (p proxyUnavailable) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("clitransport: the account proxy of plugin %s is unavailable (fail-closed): %w", p.pluginKey, core.ErrUpstreamTransportLocal)
 }
 
 type routerRoundTripper struct {
@@ -177,7 +222,9 @@ func (rt *routerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		if req != nil && req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("clitransport: upstream transport bridge for plugin %s is unavailable (fail-closed)", rt.pluginKey)
+		// Nothing reached the upstream: the plugin is restarting or its
+		// bridge is gone, not the account's fault (CONTRACTS §157.9).
+		return nil, fmt.Errorf("clitransport: upstream transport bridge for plugin %s is unavailable (fail-closed): %w", rt.pluginKey, core.ErrUpstreamTransportLocal)
 	}
 	return (&RoundTripper{
 		ep:                ep,

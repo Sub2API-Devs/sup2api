@@ -1,0 +1,89 @@
+[
+  {
+    "start": {
+      "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+      "model": "claude-sonnet-4-5-20250929"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "content[0]"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "I'll check both cities."
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "blockStart": {
+      "index": 1,
+      "type": "TYPE_TOOL_CALL",
+      "callId": "toolu_01T1x1fJ34qAmk2tNTrN7Up6",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "content[1]"
+    },
+    "seq": "5"
+  },
+  {
+    "delta": {
+      "index": 1,
+      "args": "{\"city\":\"Paris\"}"
+    },
+    "seq": "6"
+  },
+  {
+    "blockStop": {
+      "index": 1
+    },
+    "seq": "7"
+  },
+  {
+    "blockStart": {
+      "index": 2,
+      "type": "TYPE_TOOL_CALL",
+      "callId": "toolu_01KkV6nBQfcxBxNc5zNm4mVd",
+      "name": "get_weather",
+      "toolKind": "TOOL_KIND_FUNCTION",
+      "src": "content[2]"
+    },
+    "seq": "8"
+  },
+  {
+    "delta": {
+      "index": 2,
+      "args": "{\"city\":\"Tokyo\"}"
+    },
+    "seq": "9"
+  },
+  {
+    "blockStop": {
+      "index": 2
+    },
+    "seq": "10"
+  },
+  {
+    "usage": {
+      "inputTokens": "380",
+      "outputTokens": "96"
+    },
+    "seq": "11"
+  },
+  {
+    "finish": {
+      "reason": "REASON_TOOL",
+      "anthropic": "tool_use",
+      "raw": "tool_use"
+    },
+    "seq": "12"
+  }
+]

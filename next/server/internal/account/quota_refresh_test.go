@@ -468,11 +468,15 @@ func TestQuotaSourceGenerationAndReadFailures(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, []int64{other}, view.Missing, "an id the mirror holds is answered, the other is missing")
 	require.NotNil(t, view.Snapshots[id])
-	failed, err := e.svc.AccountQuotaSnapshots(ctx, []int64{other})
-	require.Error(t, err)
-	require.Nil(t, failed)
 	// The read goes on in the background.
 	waitUntil(t, "background read", func() bool { has, _ := entryState(e.svc.quotas(), other); return has })
+	// An id nothing has read yet: the view above started a read of other,
+	// which a second call may join after it finished, and then answers.
+	cold := e.mkRawAccount("anthropic", "apikey", "source-cold", "sk-good-key-123", true)
+	e.ensureQuotaRow(cold, quotaPluginRevision(e.gen.types[0]), false)
+	failed, err := e.svc.AccountQuotaSnapshots(ctx, []int64{cold})
+	require.Error(t, err)
+	require.Nil(t, failed)
 
 	for _, raw := range []string{`{"daily":"invalid"}`, `null`} {
 		_, err = e.db.SQL.ExecContext(t.Context(), `UPDATE account_quota_snapshots SET windows=$2::jsonb WHERE account_id=$1`, id, raw)

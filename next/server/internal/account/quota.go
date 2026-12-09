@@ -220,21 +220,64 @@ func (s *Service) accountQuota(ctx context.Context, a *row, force bool) (*QuotaS
 	// A type that does not auto-refresh (it reads its quota from response
 	// headers, CONTRACTS §70) is queried only when the user asks for it.
 	if decl.Query && bt.Client != nil && (force || decl.AutoRefresh) && shouldQueryQuota(snap, force, time.Now()) {
-		v, err, _ := s.quotaFlight.Do(itoa(a.ID), func() (any, error) {
-			// Not tied to the first caller: the others wait for the same result.
-			qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaQueryTimeout+5*time.Second)
-			defer cancel()
-			return s.queryQuota(qctx, bt, a, force)
-		})
+		v, err := s.sharedQuotaQuery(ctx, bt, a, force)
 		if err != nil {
 			return nil, err
 		}
 		if v != nil {
-			snap = v.(*store.QuotaSnapshot)
+			snap = v
 		}
 	}
 	return quotaView(decl, snap, time.Now()), nil
 }
+
+// sharedQuotaQuery runs queryQuota for the account, shared by the concurrent
+// callers on this node.
+func (s *Service) sharedQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row, force bool) (*store.QuotaSnapshot, error) {
+	v, err, _ := s.quotaFlight.Do(itoa(a.ID), func() (any, error) {
+		// Not tied to the first caller: the others wait for the same result.
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaQueryTimeout+5*time.Second)
+		defer cancel()
+		return s.queryQuota(qctx, bt, a, force)
+	})
+	if err != nil || v == nil {
+		return nil, err
+	}
+	return v.(*store.QuotaSnapshot), nil
+}
+
+// RefreshPluginAccountQuota implements core.PluginQuotaRefresher
+// (HostService.RefreshAccountQuota, CONTRACTS §159): the forced active query
+// of GET /accounts/:id/quota?force=true for one of pluginKey's own accounts,
+// whatever its status. It returns the snapshot's error afterwards ("" =
+// fresh).
+func (s *Service) RefreshPluginAccountQuota(ctx context.Context, pluginKey string, id int64) (string, error) {
+	a, err := s.loadLive(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if a.PluginKey != pluginKey {
+		// The same answer as for a missing id (ReadPluginAccount).
+		return "", notFound(ctx)
+	}
+	decl, bt := s.quotaDecl(a.PluginKey, a.Type)
+	if decl == nil || !decl.Query {
+		return "", core.ErrInvalidArgument.WithMessage("the account's type declares no quota query (quota.query)")
+	}
+	if bt.Client == nil {
+		return "", core.ErrPluginUnavailable
+	}
+	snap, err := s.sharedQuotaQuery(ctx, bt, a, true)
+	if err != nil {
+		return "", err
+	}
+	if snap == nil {
+		return "", nil
+	}
+	return snap.Error, nil
+}
+
+var _ core.PluginQuotaRefresher = (*Service)(nil)
 
 // shouldQueryQuota decides, on this node's reading of the snapshot, whether
 // an active query is worth attempting. LeaseAccountQuota re-checks the

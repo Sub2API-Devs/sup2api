@@ -32,7 +32,12 @@ export const builtinPlatforms: MockPlatform[] = [
     label: { en: 'OpenAI', zh: 'OpenAI' },
     builtin: true,
     plugin_key: null,
-    endpoints: [ep('POST', '/v1/chat/completions', 'openai.chat'), ep('POST', '/v1/responses', 'openai.responses'), ep('POST', '/v1/embeddings', 'openai.embeddings')]
+    endpoints: [
+      ep('POST', '/v1/chat/completions', 'openai.chat'), ep('POST', '/v1/responses', 'openai.responses'), ep('POST', '/v1/embeddings', 'openai.embeddings'),
+      ep('POST', '/v1/images/generations', 'openai.images'),
+      ep('POST', '/v1/images/edits', 'openai.images'),
+      ep('GET', '/v1/responses', 'openai.responses_ws')
+    ]
   },
   {
     id: 'gemini',
@@ -41,8 +46,10 @@ export const builtinPlatforms: MockPlatform[] = [
     plugin_key: null,
     endpoints: [
       ep('POST', '/v1beta/models/:model:generateContent', 'gemini.generate'),
-      ep('POST', '/v1beta/models/:model:streamGenerateContent', 'gemini.stream_generate'),
-      ep('POST', '/v1beta/models/:model:countTokens', 'gemini.count_tokens', 'free')
+      ep('POST', '/v1beta/models/:model:streamGenerateContent', 'gemini.generate'),
+      ep('POST', '/v1beta/models/:model:countTokens', 'gemini.count_tokens', 'free'),
+      ep('POST', '/v1beta/models/:model:embedContent', 'gemini.embed'),
+      ep('POST', '/v1beta/models/:model:batchEmbedContents', 'gemini.batch_embed')
     ]
   }
 ]
@@ -56,6 +63,15 @@ export const pluginPlatforms: Array<MockPlatform & { enabled: boolean }> = [
     plugin_key: '_videolabs__videogen',
     enabled: true,
     endpoints: [ep('POST', '/v1/video/generations', 'myvideo.generate'), ep('GET', '/v1/video/generations/:id', 'myvideo.status', 'free')]
+  },
+  {
+    // The platform of a converter plugin: no account type declares it, accounts of other types open it through its converter (mock/protocols.ts).
+    id: 'acme',
+    label: { en: 'Acme', zh: 'Acme' },
+    builtin: false,
+    plugin_key: '_acme__codec',
+    enabled: true,
+    endpoints: [ep('POST', '/acme/v1/chat', 'acme.chat')]
   },
   {
     // foo_platform is awaiting consent: its platform does not exist yet.

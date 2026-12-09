@@ -2,7 +2,7 @@
 // grades and recorded losses, shared by the account, group, account type and
 // usage views. Labels live under accounts.conversion.
 import type { Tone } from '@sub2api/ui'
-import type { ConversionGrade, ConversionLossCategory, ConversionLosses, ConversionLossPolicy, ConversionTrace, Group } from '@/api/types'
+import type { ConversionGrade, ConversionLossCategory, ConversionSide, ConversionLosses, ConversionLossPolicy, ConversionTrace, Group } from '@/api/types'
 
 export const CONVERSION_POLICIES: ConversionLossPolicy[] = ['allow', 'safe', 'strict']
 export const LOSS_CATEGORIES: ConversionLossCategory[] = ['tool', 'reasoning', 'image', 'other']
@@ -37,7 +37,6 @@ const GRADE_TONES: Record<ConversionGrade, Tone> = {
   native: 'success',
   good: 'info',
   fair: 'warning',
-  discouraged: 'danger',
   local: 'gray'
 }
 
@@ -59,3 +58,7 @@ export function lossEntries(losses: ConversionLosses | undefined): Array<[Conver
 export function lostCategories(trace: ConversionTrace | null | undefined): ConversionLossCategory[] {
   return LOSS_CATEGORIES.filter(c => !!trace?.lost?.[c]?.length || !!trace?.response_lost?.[c]?.length)
 }
+
+/** A recorded converter as text: "core", or "plugin 1.2.0"; '' when not recorded. `name` names the provider. */
+export const sideText = (side: ConversionSide | null | undefined, name: (provider: string) => string) =>
+  side?.provider ? [name(side.provider), side.version].filter(Boolean).join(' ') : ''

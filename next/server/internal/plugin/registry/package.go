@@ -11,9 +11,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +35,15 @@ import (
 // Package is one verified .s2plugin cached on local disk, read straight
 // from the zip; the struct is safe for concurrent use.
 type Package struct {
-	Key       string // the plugin id (CONTRACTS §137); Manifest.Key is the bare key
-	Version   string
-	SHA256    string // hex sha256 of the .s2plugin file
+	Key     string // the plugin id (CONTRACTS §137); Manifest.Key is the bare key
+	Version string
+	SHA256  string // hex sha256 of the .s2plugin file this node holds
+	// RefSHA256 is the version's reference package (plugin_versions.
+	// package_sha256) when this node holds the package of its own platform
+	// (plugin_versions.artifacts) instead; "" when they are the same.
+	// VersionHash, and so the asset URLs, follow the reference package, the
+	// same on every node.
+	RefSHA256 string
 	Manifest  *manifest.Manifest
 	Publisher string
 	Trust     string // official | verified | community | unsigned
@@ -41,8 +51,8 @@ type Package struct {
 	// installed_at): the first claimant of an exclusive resource keeps it.
 	// Zero when unknown (dev tooling, tests).
 	ClaimedAt time.Time
-	// Dir is DataDir/<plugin id>/<version>-<hash8>; the package file and the
-	// extracted binary live below it.
+	// Dir is DataDir/<plugin id>/<version>-<hash8 of SHA256>; the package
+	// file and the extracted binary live below it.
 	Dir string
 
 	file *os.File
@@ -50,9 +60,18 @@ type Package struct {
 	refs int // Acquire holds not yet done; guarded by Packages.mu
 }
 
-// VersionHash names the package's directory and asset URL
-// (core.PluginVersionHash).
-func (p *Package) VersionHash() string { return core.PluginVersionHash(p.Version, p.SHA256) }
+// VersionHash names the package's asset URL (core.PluginVersionHash of the
+// reference package).
+func (p *Package) VersionHash() string {
+	if p.RefSHA256 != "" {
+		return core.PluginVersionHash(p.Version, p.RefSHA256)
+	}
+	return core.PluginVersionHash(p.Version, p.SHA256)
+}
+
+// DirHash names the package's directory: the package this node holds, so a
+// directory only ever holds one content.
+func (p *Package) DirHash() string { return core.PluginVersionHash(p.Version, p.SHA256) }
 
 // AssetBase is the public URL prefix for package assets.
 func (p *Package) AssetBase() string { return core.PluginAssetBase(p.Key, p.VersionHash()) }
@@ -237,6 +256,7 @@ type Packages struct {
 	dataDir  string
 	verifier PackageVerifier
 	source   *blobs.Source
+	platform string // this node's platform key, its artifact of a version
 
 	mu    sync.Mutex
 	cache map[string]*Package // key@version
@@ -262,6 +282,12 @@ func WithVerifier(v PackageVerifier) PackagesOption {
 	return func(s *Packages) { s.verifier = v }
 }
 
+// WithPlatform sets this node's platform key (default runtime.GOOS-
+// runtime.GOARCH): the package of a version with artifacts it loads.
+func WithPlatform(platform string) PackagesOption {
+	return func(s *Packages) { s.platform = platform }
+}
+
 // WithSource sets where package bytes come from (the market or the nodes
 // holding them).
 func WithSource(src *blobs.Source) PackagesOption {
@@ -269,7 +295,8 @@ func WithSource(src *blobs.Source) PackagesOption {
 }
 
 func NewPackages(db *store.DB, dataDir string, opts ...PackagesOption) *Packages {
-	s := &Packages{db: db, dataDir: dataDir, cache: map[string]*Package{}, fetch: map[string]*sync.Mutex{}, icons: map[string]packageIcon{}}
+	s := &Packages{db: db, dataDir: dataDir, cache: map[string]*Package{}, fetch: map[string]*sync.Mutex{}, icons: map[string]packageIcon{},
+		platform: manifest.PlatformKey(runtime.GOOS, runtime.GOARCH)}
 	for _, o := range opts {
 		o(s)
 	}
@@ -356,10 +383,11 @@ func (s *Packages) doneFunc(p *Package) func() {
 
 // versionRecord reads what loading key@version needs: its manifest, package
 // sha256 and URL, signature status, publisher name, trust level
-// (pluginpkg.VersionTrust) and when the plugin was installed.
+// (pluginpkg.VersionTrust), when the plugin was installed, its artifacts
+// and manifest hash.
 func versionRecord(db *gorm.DB, key, version string) *gorm.DB {
 	return db.Table("plugin_versions AS v").
-		Select("v.manifest, v.package_sha256, v.package_url, v.signature_status, p.name, (?), (?)",
+		Select("v.manifest, v.package_sha256, v.package_url, v.signature_status, p.name, (?), (?), v.artifacts, v.manifest_hash",
 			pluginpkg.VersionTrust(db, gorm.Expr("v.plugin_key"), gorm.Expr("v.version")),
 			db.Model(&model.Plugin{}).Select("installed_at").Where("key = v.plugin_key")).
 		Joins("LEFT JOIN publishers p ON p.id = v.publisher_id").
@@ -375,9 +403,11 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 		publisher    *string
 		trust        *string
 		claimedAt    *time.Time
+		artifacts    []byte
+		manifestHash string
 	)
 	err := versionRecord(store.G(ctx, s.db.Gorm), key, version).
-		Row().Scan(&manifestJSON, &sum, &url, &sigStatus, &publisher, &trust, &claimedAt)
+		Row().Scan(&manifestJSON, &sum, &url, &sigStatus, &publisher, &trust, &claimedAt, &artifacts, &manifestHash)
 	if err != nil {
 		if store.IsNoRows(err) {
 			return nil, fmt.Errorf("plugin %s@%s: version not found", manifest.DisplayID(key), version)
@@ -396,6 +426,10 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 		return nil, fmt.Errorf("plugin %s@%s: manifest identifies %s@%s", manifest.DisplayID(key), version, m.ID(), m.Version)
 	}
 	p := &Package{Key: key, Version: version, SHA256: sum, Manifest: &m}
+	listed, err := s.localArtifact(p, artifacts, &url)
+	if err != nil {
+		return nil, err
+	}
 	if publisher != nil {
 		p.Publisher = *publisher
 	}
@@ -410,12 +444,87 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 	default:
 		p.Trust = "community"
 	}
-	p.Dir = filepath.Join(s.dataDir, key, p.VersionHash())
-	err = s.materialize(ctx, p, func() ([]byte, error) { return s.source.Fetch(ctx, sum, url) })
+	p.Dir = filepath.Join(s.dataDir, key, p.DirHash())
+	fetch := s.source.Fetch
+	if listed {
+		// A platform package: the nodes' store first (another node of
+		// this platform may have shared it), the market after.
+		fetch = s.source.FetchStoredFirst
+	}
+	err = s.materialize(ctx, p, func() ([]byte, error) { return fetch(ctx, p.SHA256, url) })
 	if err != nil {
 		return nil, err
 	}
+	if p.RefSHA256 != "" {
+		if err := p.checkManifest(manifestHash); err != nil {
+			_ = p.Close()
+			return nil, err
+		}
+	}
+	if listed {
+		s.share(ctx, p)
+	}
 	return p, nil
+}
+
+// share puts the verified platform package p into the nodes' store (by
+// sha256, as the reference package is), so a node of the same platform can
+// load it when the market cannot serve it. The shell counts every artifact's
+// sha256 as referenced (CONTRACTS §146). A failure is logged: the package is
+// loaded here either way.
+func (s *Packages) share(ctx context.Context, p *Package) {
+	if s.source == nil || s.source.Store == nil {
+		return
+	}
+	if ok, err := s.source.Store.Has(ctx, p.SHA256); err == nil && ok {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, "package.s2plugin"))
+	if err == nil && pluginpkg.SHA256Hex(data) != p.SHA256 {
+		err = errors.New("the cached package changed")
+	}
+	if err == nil {
+		err = s.source.Store.Put(ctx, p.SHA256, data)
+	}
+	if err != nil {
+		slog.Warn("plugin registry: platform package not shared with the other nodes", "plugin", p.Key, "version", p.Version, "sha256", p.SHA256, "err", err)
+	}
+}
+
+// localArtifact points p (the reference package, sum) at the package of this
+// node's platform when the version lists artifacts: their sha256 and URL
+// (url). A version without artifacts has one package for every node. A
+// version without this node's platform fails to load here, like any package
+// that cannot be had. listed reports that the version lists artifacts.
+func (s *Packages) localArtifact(p *Package, raw []byte, url *string) (listed bool, err error) {
+	arts, err := pluginpkg.ParseArtifacts(raw)
+	if err != nil || arts == nil {
+		return false, err
+	}
+	a, ok := arts[s.platform]
+	sum := strings.ToLower(a.SHA256)
+	if !ok || len(sum) != 64 {
+		return false, fmt.Errorf("plugin %s@%s: no package for %s (the version has %s)", manifest.DisplayID(p.Key), p.Version, s.platform, strings.Join(slices.Sorted(maps.Keys(arts)), ", "))
+	}
+	if sum != p.SHA256 {
+		p.RefSHA256, p.SHA256 = p.SHA256, sum
+	}
+	*url = a.URL
+	return true, nil
+}
+
+// checkManifest fails unless the package's manifest.json is the version's
+// (manifestHash, plugin_versions.manifest_hash): a platform package is the
+// same version as the reference package the operator reviewed.
+func (p *Package) checkManifest(manifestHash string) error {
+	raw, err := fs.ReadFile(p.zr, "manifest.json")
+	if err != nil {
+		return fmt.Errorf("plugin %s@%s: read manifest.json: %w", manifest.DisplayID(p.Key), p.Version, err)
+	}
+	if !strings.EqualFold(pluginpkg.SHA256Hex(raw), manifestHash) {
+		return fmt.Errorf("plugin %s@%s: the %s package's manifest.json is not the version's", manifest.DisplayID(p.Key), p.Version, p.SHA256[:8])
+	}
+	return nil
 }
 
 // materialize makes sure p.Dir/package.s2plugin holds the package with
@@ -515,7 +624,7 @@ func LoadPackage(dir string, data []byte, publisher, trust string) (*Package, er
 	}
 	sum := sha256.Sum256(data)
 	p := &Package{Key: m.ID(), Version: m.Version, SHA256: hex.EncodeToString(sum[:]), Manifest: &m, Publisher: publisher, Trust: trust}
-	p.Dir = filepath.Join(dir, p.Key, p.VersionHash())
+	p.Dir = filepath.Join(dir, p.Key, p.DirHash())
 	if err := os.MkdirAll(p.Dir, 0o755); err != nil {
 		return nil, err
 	}

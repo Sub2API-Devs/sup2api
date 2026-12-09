@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
@@ -89,18 +90,21 @@ func parseManifest(raw []byte) (*manifest.Manifest, error) {
 }
 
 // outdatedContract refuses a manifest of an older plugin contract with the
-// one message the host gives it (check.OutdatedPackage); its fields would
+// one message the host gives it (check.OutdatedFields); its fields would
 // otherwise fail the strict decode as unknown. The CLI has no core version
-// of its own: the message names the first core of the protocol.
+// of its own: the message names the first core of the protocol. After the
+// message come the fields that gave the contract away, one per line: an
+// author who only forgot a field of the current contract reads which.
 func outdatedContract(raw []byte) error {
 	var m manifest.Manifest
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
 	}
-	if msg, outdated := check.OutdatedPackage(&m, raw, protocol.FirstCoreVersion); outdated {
-		return errors.New(msg)
+	msg, fields := check.OutdatedFields(&m, raw, protocol.FirstCoreVersion)
+	if len(fields) == 0 {
+		return nil
 	}
-	return nil
+	return errors.New(msg + "\n  " + strings.Join(fieldLines(fields), "\n  "))
 }
 
 // applyMergePatch applies an RFC 7386 JSON merge patch and re-encodes the

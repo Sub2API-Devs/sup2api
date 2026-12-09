@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": null,
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "custom": {
+              "input": "",
+              "name": "x"
+            },
+            "id": "c",
+            "type": "custom"
+          }
+        ]
+      }
+    }
+  ],
+  "created": 0,
+  "id": "<hex>",
+  "model": "m",
+  "object": "chat.completion",
+  "usage": null
+}

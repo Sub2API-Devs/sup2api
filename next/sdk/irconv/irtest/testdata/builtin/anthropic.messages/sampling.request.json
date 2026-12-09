@@ -1,0 +1,20 @@
+{
+  "max_tokens": 64,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "Count to three.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "client-model",
+  "stop_sequences": [
+    "four"
+  ],
+  "stream": true,
+  "temperature": 0.5
+}

@@ -5,7 +5,7 @@ import { agentUser, caller, filterOwned, hasAction, hasPerm, inScope, ownerScope
 import { resolveProxyURL, validateProxyURL } from './proxies'
 import { nextPath } from './paths'
 import { codexAccountTypes, codexCredentialErrors } from './codex'
-import { groupServedProtocols, protocolFieldErrors, servedProtocols, typeEndpoints } from './protocols'
+import { declaredProtocols, groupServedProtocols, protocolFieldErrors, selectableProtocols, servedProtocols, suggestedProtocols, typeEndpoints } from './protocols'
 import { checkControls, controlsAccountTypes } from './controls'
 import { placeholderProblem, rowMeaning } from '../src/views/accounts/headerOverride/model'
 
@@ -61,19 +61,25 @@ interface MockAccountType {
   auth_method_label?: { en: string; zh: string }
   /** Declared supported platforms (built-in or plugin platforms). */
   supports: string[]
-  /** Protocols of the supported platforms served natively (absent: all); the other text ones are adapted (mock/protocols.ts). */
+  /** Protocols of the supported platforms the type declares (absent: all); the other text ones are converted (mock/protocols.ts). */
   subset?: string[]
   default_models?: string[]
   default_model_mapping?: Record<string, string>
   default_limits?: Record<string, unknown>
   /** Declared common controls (mock/controls.ts); others come from the plugin manifest. */
   common_controls?: Record<string, any>
+  /** What the plugin suggests opening on a new account (absent: the converting protocols of its platforms, mock/protocols.ts). */
+  suggested_protocols?: string[]
+  /** The model protocol rules the plugin suggests for a new account (absent: none). */
+  suggested_model_protocols?: { models: string[]; protocols: string[] }[]
 }
 
 
 // Account types (CONTRACTS §13): identified by (plugin_key, type); each
 // declares the platforms it supports. GET /account-types adds `platforms`
-// (with availability) and `endpoints` (native, adapted, converted: mock/protocols.ts).
+// (with availability) and `endpoints` (native and converted: mock/protocols.ts),
+// the protocols the type declares, those an account of it may open through a
+// conversion and the ones its plugin suggests.
 const accountTypeDecls: MockAccountType[] = [
   {
     plugin_key: 'anthropic',
@@ -160,17 +166,29 @@ const accountTypeDecls: MockAccountType[] = [
 ]
 
 function accountTypeOut(d: MockAccountType) {
-  const { supports, subset, ...rest } = d
+  const { supports, subset, suggested_protocols: suggested, suggested_model_protocols: suggestedRules, ...rest } = d
   const defaults = pluginDefaults(d.plugin_key, d.type)
   const platforms = supports.map((id) => {
     const p = platformById(id)
     return { id, label: p?.label ?? platformLabel(id), builtin: p?.builtin ?? false, available: !!p }
   })
-  return { ...rest, ...defaults, guarded_settings: GUARDED[d.plugin_key], common_controls: d.common_controls ?? defaults.common_controls, platforms, endpoints: typeEndpoints(supports.filter((id) => platformById(id)), subset) }
+  const live = supports.filter((id) => platformById(id))
+  return {
+    ...rest,
+    ...defaults,
+    guarded_settings: GUARDED[d.plugin_key],
+    common_controls: d.common_controls ?? defaults.common_controls,
+    platforms,
+    endpoints: typeEndpoints(live, subset),
+    declared_protocols: declaredProtocols(live, subset),
+    suggested_protocols: suggested ?? suggestedProtocols(live, subset),
+    suggested_model_protocols: suggestedRules ?? [],
+    selectable_protocols: selectableProtocols(live, subset, suggested)
+  }
 }
 
 /** The type of an account as GET /account-types lists it; undefined for an orphaned account. */
-const typeOutOf = (a: { plugin_key: string; type: string }) => {
+export const typeOutOf = (a: { plugin_key: string; type: string }) => {
   const d = accountTypeDecls.find((x) => x.plugin_key === a.plugin_key && x.type === a.type)
   return d && accountTypeOut(d)
 }
@@ -180,11 +198,12 @@ const servedOf = (a: any) => {
   return at ? servedProtocols(a, at) : []
 }
 /** Field errors of the protocol binding a request leaves the account with; null when it sets neither field or they are fine. */
-function validateProtocols(body: Record<string, any>, a: { plugin_key: string; type: string; protocols?: string[] | null; model_protocols?: any[] }) {
-  if (!('protocols' in body) && !('model_protocols' in body)) return null
+function validateProtocols(body: Record<string, any>, a: { plugin_key: string; type: string; protocols?: string[] | null; extra_protocols?: string[]; model_protocols?: any[] }) {
+  if (!('protocols' in body) && !('extra_protocols' in body) && !('model_protocols' in body)) return null
   const at = typeOutOf(a)
   if (!at) return fail(503, 'plugin_unavailable', 'the plugin providing this account type is not enabled; its protocols cannot be changed')
-  const fields = protocolFieldErrors({ protocols: 'protocols' in body ? body.protocols : a.protocols, model_protocols: body.model_protocols ?? a.model_protocols }, at)
+  const binding = { protocols: 'protocols' in body ? body.protocols : a.protocols, extra_protocols: body.extra_protocols ?? a.extra_protocols, model_protocols: body.model_protocols ?? a.model_protocols }
+  const fields = protocolFieldErrors(binding, at, a.extra_protocols)
   return fields.length ? fail(400, 'invalid_argument', 'invalid protocols', { fields }) : null
 }
 
@@ -251,10 +270,10 @@ export const accounts: any[] = [
   { id: 21, name: 'claude-key-1', plugin_key: 'anthropic', type: 'apikey', created_by: 1, group_ids: [1, 2], proxy_id: 1, priority: 1, weight: 2, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 1, cooldown_until: null, orphaned: false, last_used_at: now(-8), created_at: now(-86400 * 12), credentials: { api_key: '******' } },
   { id: 22, name: 'claude-key-2', plugin_key: 'anthropic', type: 'apikey', created_by: 1, group_ids: [1], proxy_id: null, priority: 1, weight: 1, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: now(5400), cooldown_reason: '429 rate_limit_error', orphaned: false, last_used_at: now(-600), created_at: now(-86400 * 30), credentials: { api_key: '******' } },
   { id: 23, name: 'claude-key-3', plugin_key: 'anthropic', type: 'apikey', created_by: 6, group_ids: [2], proxy_id: null, priority: 2, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: now(-95), created_at: now(-86400 * 6), credentials: { api_key: '******' } },
-  { id: 24, name: 'claude-key-new', plugin_key: 'anthropic', type: 'apikey', created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-600), credentials: { api_key: '******' } },
+  { id: 24, name: 'claude-key-new', plugin_key: 'anthropic', type: 'apikey', extra_protocols: ['openai.chat', 'foo.chat'], created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-600), credentials: { api_key: '******' } },
   // ChatGPT subscriptions (codex plugin, native form): device code and Sign in with Codex; edit one to see "Re-authorize".
   { id: 29, name: 'chatgpt-plus', plugin_key: 'codex', type: 'codex_device', created_by: 1, group_ids: [1], proxy_id: 1, priority: 2, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'auto_disabled', status_reason: 'Codex usage limit reached', auto_disabled_until: now(2 * 3600 + 1200), in_use: 0, cooldown_until: now(2 * 3600 + 1200), orphaned: false, last_used_at: now(-1200), created_at: now(-86400 * 5), credentials: { access_token: '******', refresh_token: '******', id_token: '******', expires_at: Math.floor(Date.now() / 1000) + 2400, email: 'owner@example.com', chatgpt_account_id: '5d1c2b9e-7f3a-4e1b-9a0c-2f6d8e4b1a73', plan_type: 'plus' } },
-  { id: 30, name: 'chatgpt-codex', plugin_key: 'codex', type: 'codex_oauth', created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-86400), credentials: { access_token: '******', refresh_token: '******', id_token: '******', expires_at: Math.floor(Date.now() / 1000) - 600, email: 'owner@example.com', chatgpt_account_id: '8b0e6f2a-1c4d-4e9b-a7f3-5d2c9e1b0a64', plan_type: 'pro' } },
+  { id: 30, name: 'chatgpt-codex', plugin_key: 'codex', type: 'codex_oauth', extra_protocols: ['openai.chat'], created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-86400), credentials: { access_token: '******', refresh_token: '******', id_token: '******', expires_at: Math.floor(Date.now() / 1000) - 600, email: 'owner@example.com', chatgpt_account_id: '8b0e6f2a-1c4d-4e9b-a7f3-5d2c9e1b0a64', plan_type: 'pro' } },
   // Automatically disabled until a release time (yellow badge); the list switch reads off and turning it on enables it by hand.
   { id: 31, name: 'relay-limited', plugin_key: 'relay', type: 'relay_key', created_by: 1, group_ids: [1], proxy_id: null, priority: 4, weight: 1, max_concurrency: 10, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'auto_disabled', status_reason: 'matched auto-disable rule: status 429', auto_disabled_until: now(3 * 3600), in_use: 0, cooldown_until: null, orphaned: false, last_used_at: now(-1800), created_at: now(-86400 * 8), credentials: { api_key: '******', base_url: 'https://relay.example.com' } },
   // Balance (CONTRACTS §52): relay-new was never read; relay-badkey's first read failed.
@@ -289,8 +308,9 @@ seedTest(19, true, 1450, 'gpt-4o-mini', '', 600)
 // Plan windows of subscription accounts (QuotaSnapshot). Types without plan
 // limits (API keys, relays, ...) report quota = null. A window resets every
 // `period` seconds, first at `firstIn` seconds after the mock started.
-// No type here declares a usage query: codex samples its response headers,
-// so force returns the snapshot (CONTRACTS §44).
+// codex samples its response headers and declares a usage query (wham/usage)
+// that only a force refresh runs: here force marks the snapshot as just
+// queried (CONTRACTS §44, PLUGIN-CODEX §38).
 const QUOTA_TYPES = new Set(['codex/codex_device', 'codex/codex_oauth'])
 const MOCK_T0 = Date.now()
 const H = 3600
@@ -316,14 +336,18 @@ const quotaState = new Map<number, QuotaState>([
 
 /**
  * An official Codex usage reset (mock/codex.ts): the paused account resumes
- * (the plugin clears its automatic state). Like the real core, the snapshot
- * keeps the old usage until the account's next request; the answer counts
+ * (the plugin clears its automatic state) and the plugin has the core query
+ * the usage again, so the used-up windows read 0 at once; the answer counts
  * the used-up windows the upstream reset.
  */
 export function resetCodexUsage(id: number): number {
   const a = accounts.find((x) => x.id === id)
   if (a?.status === 'auto_disabled') Object.assign(a, { status: 'active', status_reason: '', auto_disabled_until: null, cooldown_until: null })
-  return quotaState.get(id)?.windows.filter((w) => w.utilization >= 100).length ?? 0
+  const st = quotaState.get(id)
+  const full = st?.windows.filter((w) => w.utilization >= 100) ?? []
+  for (const w of full) w.utilization = 0
+  if (st) Object.assign(st, { source: 'active', updated_at: now(0), error: '' })
+  return full.length
 }
 
 /** Next reset after now: MOCK_T0 + firstIn + k·period. */
@@ -455,6 +479,7 @@ const withGroups = (a: any) => ({
   spm_window_seconds: a.spm_window_seconds ?? 60,
   header_passthrough: a.header_passthrough ?? [],
   protocols: a.protocols ?? null,
+  extra_protocols: a.extra_protocols ?? [],
   model_protocols: a.model_protocols ?? [],
   header_override: a.header_override ?? null,
   param_override: a.param_override ?? null,
@@ -613,8 +638,37 @@ on('GET', '/accounts/summary', (req) => {
 })
 on('GET', '/accounts', (req) => {
   const { who, scope } = accountScope(req, 'read')
-  let list = filterOwned(accounts, scope, who, req.query)
   const q = req.query
+  const list = listed(filterOwned(accounts, scope, who, q), q)
+  if (!Array.isArray(list)) return list
+  // Newest first, after the account a q of digits names (§18.3).
+  const pin = searchID(q.q)
+  const sorted = [...list].sort((x, y) => Number(y.id === pin) - Number(x.id === pin) || y.created_at.localeCompare(x.created_at) || y.id - x.id)
+  return paginate(sorted.map(({ credentials: _c, ...a }) => withGroups(a)), q)
+})
+// The list's filters without the type filter, counted by account type (CONTRACTS §145).
+on('GET', '/accounts/type-counts', (req) => {
+  const { who, scope } = accountScope(req, 'read')
+  const q = { ...req.query, plugin_key: '', type: '' }
+  const list = listed(filterOwned(accounts, scope, who, q), q)
+  if (!Array.isArray(list)) return list
+  const counts = new Map<string, { plugin_key: string; type: string; count: number }>()
+  for (const a of list) {
+    const key = `${a.plugin_key}/${a.type}`
+    const it = counts.get(key) ?? { plugin_key: a.plugin_key, type: a.type, count: 0 }
+    it.count++
+    counts.set(key, it)
+  }
+  return { items: [...counts.values()], total: list.length }
+})
+/** The account id a search q of digits (after an optional "#") names, else undefined. */
+function searchID(q: unknown): number | undefined {
+  const m = /^#?(\d+)$/.exec(String(q ?? '').trim())
+  return m ? Number(m[1]) : undefined
+}
+/** The accounts of GET /accounts's filters (the error of a bad ids=). */
+function listed(owned: any[], q: Record<string, any>): any[] | { __status: number; body: unknown } {
+  let list = owned
   // Accounts of disabled plugins are hidden unless orphaned=true|all.
   if (q.orphaned === 'true') list = list.filter((a) => a.orphaned)
   else if (q.orphaned !== 'all') list = list.filter((a) => !a.orphaned)
@@ -624,7 +678,8 @@ on('GET', '/accounts', (req) => {
   if (q.status) list = list.filter((a) => statusKey(a) === q.status)
   // ?model=: accounts that can serve it (empty `models` = all models, §18.3).
   if (q.model) list = list.filter((a) => !(a.models || []).length || (a.models || []).includes(q.model))
-  if (q.q) list = list.filter((a) => a.name.includes(q.q))
+  // ?q=: the name, and also the id for digits (after an optional "#").
+  if (q.q) list = list.filter((a) => a.name.includes(String(q.q).trim()) || a.id === searchID(q.q))
   // ?ids=1,2: at most 500 integers (MAX_ACCOUNT_BATCH in @sub2api/host, which the
   // mock does not import; 400 otherwise), ANDed with the other filters.
   if (q.ids) {
@@ -632,10 +687,8 @@ on('GET', '/accounts', (req) => {
     if (ids.length > 500 || ids.some((id) => !Number.isInteger(id))) return fail(400, 'invalid_argument', 'ids must be up to 500 integers')
     list = list.filter((a) => ids.includes(a.id))
   }
-  // Newest first (§18.3).
-  list = [...list].sort((x, y) => y.created_at.localeCompare(x.created_at) || y.id - x.id)
-  return paginate(list.map(({ credentials: _c, ...a }) => withGroups(a)), q)
-})
+  return list
+}
 /**
  * The account of :id within the caller's scope for `action`: 403 without the
  * action at any scope, 404 when missing or out of it (the two are not told apart).
@@ -1000,6 +1053,8 @@ on('PUT', '/accounts/:id/usage-limit', (req) => {
 on('GET', '/accounts/:id/quota', (req) => {
   const r = scopedAccount(req, 'read')
   if (!('a' in r)) return r
+  const st = req.query.force === 'true' ? quotaStateOf(r.a) : null
+  if (st) Object.assign(st, { source: 'active', updated_at: now(0), error: '' })
   return quotaOf(r.a) || { supported: false, source: '', updated_at: null, error: '', windows: [] }
 })
 on('GET', '/accounts/:id/balance', (req) => {

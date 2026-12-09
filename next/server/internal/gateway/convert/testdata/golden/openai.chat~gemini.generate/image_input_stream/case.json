@@ -1,0 +1,12 @@
+{
+  "client_endpoint": "chat_completions",
+  "upstream_endpoint": "stream_generate_content",
+  "options": {
+    "model": "gemini-2.5-flash",
+    "stream": true
+  },
+  "media": {
+    "https://example.com/cat.png": "golden/openai.chat~gemini.generate/image_input_stream/cat.png"
+  },
+  "note": "The URL image is downloaded and inlined; the markdown data URL image in the text is split out (CONVERT-MATRIX §9.2)."
+}

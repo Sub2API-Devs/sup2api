@@ -440,7 +440,7 @@ func TestJevNormalizeSlotsHonourContext(t *testing.T) {
 func TestRulesVersionLegacyHashes(t *testing.T) {
 	if builtinVersions[legacyWireHashEN] != RulesVersionEN || builtinVersions[legacyWireHashZH] != RulesVersionZH13 ||
 		builtinVersions[legacyWireHashZHv2] != RulesVersionZHv2 || builtinVersions[legacyWireHashZHv3] != RulesVersionZHv3 ||
-		len(builtinVersions) != 5 {
+		builtinVersions[legacyWireHashZHv4] != RulesVersionZHv4 || len(builtinVersions) != 6 {
 		t.Fatalf("builtinVersions = %v", builtinVersions)
 	}
 	if RulesVersionEN != "content-audit-13-en-v1" || RulesVersionZH13 != "content-audit-13-zh-v1" ||
@@ -456,7 +456,12 @@ func TestRulesVersionLegacyHashes(t *testing.T) {
 	if RulesVersionZHv3 != "content-audit-v3-zh" || legacyWireHashZHv3 != "5fcd72bb76d0dc19aca0995066812eb55f0d36a9b6ab68023411208cdfcf9689" {
 		t.Fatal("the v3 built-in version or hash changed")
 	}
-	if v := RulesVersionOf(&builtinQuestions); v != "content-audit-v4-zh" || RulesVersionZH != "content-audit-v4-zh" || len(builtinQuestions.Items) != 9 {
+	// The set before the third-party material rule (0.13.1 and earlier); the
+	// production Jev auditor held it as custom-eebfb3a4 under 0.13.0.
+	if RulesVersionZHv4 != "content-audit-v4-zh" || legacyWireHashZHv4 != "eebfb3a4f1404de7d09b8d81ac78ac6e56fcc1dd46472fc7983c5898303577d4" {
+		t.Fatal("the v4 built-in version or hash changed")
+	}
+	if v := RulesVersionOf(&builtinQuestions); v != "content-audit-v5-zh" || RulesVersionZH != "content-audit-v5-zh" || len(builtinQuestions.Items) != 9 {
 		t.Fatalf("built-in set = %s", v)
 	}
 	def, _ := DefaultQuestions(nil)

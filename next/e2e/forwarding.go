@@ -144,6 +144,18 @@ func (e *Env) singleAccount(admin *Session, name string, spec AccountSpec, key, 
 	return tn
 }
 
+// bedrockClaudeID is the Bedrock model id the suite's bedrock accounts map
+// the run's model to. The plugin reaches an id naming a Claude model
+// ("anthropic.") through InvokeModel, which the mock serves; any other id,
+// "claude-e2e-..." among them, goes through Converse, which it does not.
+const bedrockClaudeID = "anthropic.claude-sonnet-4-5-20250929-v1:0"
+
+// bedrockMapping maps the run's model of suffix (RunModelOf "claude") to
+// bedrockClaudeID.
+func bedrockMapping(e *Env, suffix string) map[string]string {
+	return map[string]string{e.runModel("claude", suffix): bedrockClaudeID}
+}
+
 // bedrockCreds are the credentials of a bedrock_aksk account with access
 // key id k; the mock checks SigV4 with the secret mock-secret-<k>.
 func bedrockCreds(k string) map[string]any {
@@ -162,7 +174,12 @@ func wsCalls(calls []MockRequest) (handshakes, turns []MockRequest) {
 	for _, r := range calls {
 		switch r.Method {
 		case http.MethodGet:
-			handshakes = append(handshakes, r)
+			// Only upgrades: the codex helper also reads the workspace
+			// routing (GET /backend-api/wham/accounts/check) as the official
+			// client does before its first connection.
+			if strings.EqualFold(r.Header("upgrade"), "websocket") {
+				handshakes = append(handshakes, r)
+			}
 		case "WS":
 			turns = append(turns, r)
 		}

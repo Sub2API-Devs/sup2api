@@ -19,6 +19,10 @@
 // log type and the first-row fields stay in sight beside its Filters button
 // and the More filters fold into its sheet, where a pick waits with the rest
 // for Done, which applies the search; #tools go to the end of that sheet.
+// With `expandAll` (the operators' request log, /usage) there are no More
+// filters: every search field sits in sight on the first row, wrapping as the
+// width asks, on a phone as on a wide screen, and a pick applies at once; only
+// the parameters the search keeps no field for show as chips.
 import { computed, reactive, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SFilterBar, SFilterChips, SSelect, useViewport } from '@sub2api/ui'
@@ -40,7 +44,9 @@ const props = withDefaults(defineProps<{
   logTypes?: Array<{ value: string; label: string }>
   logType?: string
   searchable?: boolean
-}>(), { accounts: false, protocolOptions: () => [], modelOptions: () => [], logTypes: () => [], logType: '', searchable: true })
+  /** Every search field in sight on the first row, no More filters to open. */
+  expandAll?: boolean
+}>(), { accounts: false, protocolOptions: () => [], modelOptions: () => [], logTypes: () => [], logType: '', searchable: true, expandAll: false })
 const emit = defineEmits<{ 'update:modelValue': [value: Record<string, string>]; 'update:logType': [value: string]; reset: [] }>()
 const { t } = useI18n()
 const { compact } = useViewport()
@@ -48,6 +54,15 @@ const slots = useSlots()
 /** The stats and actions row; without either the reset and search buttons end the filter row. */
 const bottomRow = computed(() => !!slots.stats || !!slots.actions)
 const layout = computed(() => usageSearchLayout({ view: props.view, accounts: props.accounts, errors: props.logType === 'errors' }))
+/** The fields of the first row, and those behind More filters (none with `expandAll`). */
+const primaryFields = computed(() => (props.expandAll ? [...layout.value.primary, ...layout.value.advanced] : layout.value.primary))
+const advancedFields = computed(() => (props.expandAll ? [] : layout.value.advanced))
+/** The parameters shown as chips when set: with `expandAll` none a field in sight shows already. */
+const chipKeys = computed(() => {
+  if (!props.expandAll) return layout.value.tagged
+  const shown = new Set(layout.value.advanced.flatMap(fieldParams))
+  return layout.value.tagged.filter(key => !shown.has(key))
+})
 /** The caller's own records: the pickers and the names are of their own entities. */
 const mine = computed(() => props.view === 'self')
 const { label, valueLabel } = useUsageSearchLabels(() => props.protocolOptions, () => String(props.modelValue.protocol ?? ''), mine)
@@ -57,10 +72,10 @@ watch(() => props.modelValue, value => {
   for (const key of layout.value.params) draft[key] = String(value[key] ?? '')
 }, { deep: true, immediate: true })
 /** The More filters in effect: the bar's badge, and on a phone its Filters button's (the sheet holds no other search field). */
-const advancedCount = computed(() => (props.searchable ? layout.value.advanced.filter(field => fieldParams(field).some(isSet)).length : 0))
+const advancedCount = computed(() => (props.searchable ? advancedFields.value.filter(field => fieldParams(field).some(isSet)).length : 0))
 const chips = computed(() =>
   props.searchable
-    ? layout.value.tagged.filter(isSet).map(key => ({ key, label: label(key), value: valueLabel(key, String(props.modelValue[key])) }))
+    ? chipKeys.value.filter(isSet).map(key => ({ key, label: label(key), value: valueLabel(key, String(props.modelValue[key])) }))
     : []
 )
 /** Applies the parameters `keys` from the draft, or cleared. */
@@ -147,28 +162,32 @@ async function pick(patch: Record<string, string>, held = false) {
             />
             <UsageFilterFields
               v-if="searchable"
-              :fields="layout.primary"
+              :fields="primaryFields"
               :values="draft"
               :mine="mine"
               :text-search="view !== 'account'"
+              :protocol-options="protocolOptions"
               :model-options="modelOptions"
               @update="Object.assign(draft, $event)"
               @pick="pick"
             />
           </div>
         </template>
-        <div
-          v-if="$slots.filters"
-          class="md:contents md:[&>*]:flex-[0_1_12rem]"
-        >
-          <slot name="filters" />
-        </div>
+        <!-- A slot only with filters of its own: an empty one would still fold a phone's bar behind Filters. -->
         <template
-          v-if="searchable"
+          v-if="$slots.filters"
+          #default
+        >
+          <div class="md:contents md:[&>*]:flex-[0_1_12rem]">
+            <slot name="filters" />
+          </div>
+        </template>
+        <template
+          v-if="searchable && advancedFields.length"
           #advanced
         >
           <UsageFilterFields
-            :fields="layout.advanced"
+            :fields="advancedFields"
             :values="draft"
             :mine="mine"
             :text-search="view !== 'account'"
@@ -210,7 +229,7 @@ async function pick(patch: Record<string, string>, held = false) {
       class="mt-2"
       :items="chips"
       @remove="emitParams(chipParams($event), true)"
-      @clear="emitParams(layout.tagged, true)"
+      @clear="emitParams(chipKeys, true)"
     />
     <div
       v-if="searchable && bottomRow"

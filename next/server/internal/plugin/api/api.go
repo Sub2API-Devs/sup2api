@@ -14,13 +14,15 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/market"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/task"
 )
 
-// Deps are the API collaborators. Nodes, Registry, Bus, Jobs and HookStats may be nil.
+// Deps are the API collaborators. Nodes, Registry, Bus, Jobs, HookStats and
+// Converters may be nil.
 type Deps struct {
 	DB        *store.DB
 	Install   *install.Service
@@ -34,6 +36,8 @@ type Deps struct {
 	Jobs      core.JobTrigger
 	HookStats core.HookStatsSource
 	Plugins   config.PluginConfig
+	// Converters tells which converters of a plugin are in effect.
+	Converters *converters.Service
 }
 
 // API holds the handlers. stepUp spends a step-up proof on a scope the

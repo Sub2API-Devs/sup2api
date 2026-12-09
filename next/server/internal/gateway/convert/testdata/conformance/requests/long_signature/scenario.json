@@ -1,0 +1,21 @@
+{
+  "note": "A tool call in the history whose id is 125 characters and whose reasoning signature is 6000: what a client replays after an upstream that issues long ids, and what gts1-wrapped values look like.",
+  "contains": [
+    "Weather in Paris?",
+    "get_weather",
+    "Paris",
+    "18C, cloudy"
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": [
+        "reasoning"
+      ]
+    },
+    {
+      "pair": "openai.chat~*",
+      "want": []
+    }
+  ]
+}

@@ -174,6 +174,12 @@ type AccountSpec struct {
 	Priority       int
 	MaxConcurrency int
 	ModelMapping   map[string]string
+	// ExtraProtocols are the protocols the type does not declare that the
+	// account serves through a conversion (extra_protocols). A create
+	// through the API opens none by itself, so a case sending chat or image
+	// requests to a codex account, or Responses requests to an Azure
+	// deployment account, lists them here.
+	ExtraProtocols []string
 	Settings       map[string]any // non-secret form fields; the host splits them from credentials
 	// Credentials, when set, is the whole credentials object (instead of
 	// api_key + base_url + Settings), for types with other fields.
@@ -214,6 +220,7 @@ func (e *Env) CreateAccount(admin *Session, a AccountSpec) int64 {
 		"name": a.Name, "plugin_key": a.PluginKey, "type": a.Type, "group_ids": a.GroupIDs,
 		"proxy_id": nil, "priority": a.Priority, "max_concurrency": a.MaxConcurrency,
 		"schedulable": true, "credentials": creds,
+		"extra_protocols": append([]string{}, a.ExtraProtocols...),
 	}
 	if a.ModelMapping != nil {
 		body["model_mapping"] = a.ModelMapping
@@ -332,11 +339,13 @@ func (e *Env) CreatePrice(admin *Session, body map[string]any) gjson.Result {
 	return d
 }
 
-// AdjustBalance credits (credit=true) or debits a user's balance.
+// AdjustBalance credits (credit=true) or debits a user's balance; each
+// call is a new adjustment (a fresh Idempotency-Key, which the endpoint
+// requires).
 func (e *Env) AdjustBalance(admin *Session, userID int64, amount string, credit bool, note string) gjson.Result {
 	e.T.Helper()
 	return admin.OK(e.T, http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", userID),
-		map[string]any{"amount": amount, "credit": credit, "note": note})
+		map[string]any{"amount": amount, "credit": credit, "note": note}, Header("Idempotency-Key", e.Name("adjust")))
 }
 
 // Balance returns the user's own balance string.

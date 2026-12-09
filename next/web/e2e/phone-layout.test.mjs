@@ -27,7 +27,14 @@
 //   a button only partly in view brings it into view without pressing it;
 // - a plugin permission matrix scrolls inside itself, its first column pinned,
 //   and the scope panel of a cell fits the screen; the role editor's plugin
-//   module, a scope open, fits it too.
+//   module, a scope open, fits it too;
+// - the screens of the protocol conversion (design #25 §UB) fit: the
+//   protocols page in both views with its header controls clear of each
+//   other, a protocol's drawer on each tab, the review of a version with
+//   converters, a plugin's converters tab, and the dialogs only a click opens
+//   (an account's protocol card, the bulk edit of accounts, a sticky rule).
+//   The gateway time limits, the notification records and the usage rows are
+//   pages of the menu and of system settings, checked with the others.
 import { createRequire } from 'node:module'
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -78,6 +85,39 @@ const PERMISSION_PAGES = ['/plugins/guard?tab=permissions', '/plugins/guard/vers
 /** Pages with a permission matrix wider than a phone (the permissions tab lists every role). */
 const MATRIX_PAGES = ['/plugins/guard?tab=permissions', '/plugins/guard/versions/0.1.0/consent']
 
+/** A plugin with converters in the mock: one in force, one kept out at install, and a version waiting for consent. */
+const CODEC = '_acme__codec'
+/** The conversion screens only another page links to: a protocol's drawer on each tab, the review of a version with converters, a plugin's converters. */
+const CONVERSION_PAGES = [
+  '/protocols?protocol=openai.chat',
+  '/protocols?protocol=openai.chat&tab=accounts',
+  '/protocols?protocol=openai.chat&tab=events',
+  `/plugins/${CODEC}/versions/1.3.0/consent`,
+  `/plugins/${CODEC}?tab=converters`
+]
+/** What each conversion page must show before it is measured. */
+const CONVERSION_MARKS = ['[role="dialog"] [role="tablist"]', '[data-testid="consent-approve"]', '[data-testid="plugin-converters"]']
+
+/**
+ * How far anything on show reaches past the screen's edges, with the page
+ * width. Content cut by a scrolling or clipping ancestor does not count, nor
+ * does the sidebar, which a phone keeps off screen until opened.
+ */
+const overflow = () => {
+  const width = document.documentElement.clientWidth
+  const cut = el => {
+    for (let p = el.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') return true
+    return false
+  }
+  const reach = el => {
+    if (!el.checkVisibility() || el.closest('aside')) return 0
+    const r = el.getBoundingClientRect()
+    const by = r.width ? Math.max(r.right - width, -r.left) : 0
+    return by > 1 && !cut(el) ? by : 0
+  }
+  return { past: Math.max(0, ...Array.from(document.querySelectorAll('body *'), reach)), scrollWidth: document.documentElement.scrollWidth }
+}
+
 /** A page whose tab bar is wider than a phone, opened on its last tabs. */
 const TABS_PAGE = '/plugins/guard?tab=settings'
 
@@ -122,7 +162,7 @@ for (const name of DEVICES) {
       // The submenus (core directories and plugin sections) start folded; open them all to list every page.
       await page.$$eval('aside nav [aria-expanded="false"]', buttons => buttons.forEach(b => b.click()))
       const sidebar = await page.$$eval('aside nav a[href]', links => links.map(a => a.getAttribute('href')))
-      pages = [...new Set([...sidebar, ...(await settingsPages(page)), ...(await pluginSettingsPages(page)), ...PERMISSION_PAGES])]
+      pages = [...new Set([...sidebar, ...(await settingsPages(page)), ...(await pluginSettingsPages(page)), ...PERMISSION_PAGES, ...CONVERSION_PAGES])]
     })
     after(() => browser?.close())
 
@@ -131,6 +171,8 @@ for (const name of DEVICES) {
       for (const path of CARD_PAGES) assert.ok(pages.includes(path), `${path} is not in the menu`)
       assert.ok(pages.includes('/plugins/guard?tab=settings'), 'the installed plugins list opens no settings form')
       assert.ok(pages.includes('/roles'), 'the role editor is not in the menu')
+      assert.ok(pages.includes('/protocols'), 'the protocols page is not in the menu')
+      for (const tab of ['gateway', 'notifications', 'sticky']) assert.ok(pages.includes(`/settings?tab=${tab}`), `system settings have no ${tab} page`)
     })
 
     test('no page scrolls sideways; list pages show cards, the main ones within the first screen', async t => {
@@ -316,6 +358,68 @@ for (const name of DEVICES) {
       const m = await guard.evaluate(el => ({ right: el.getBoundingClientRect().right, scrollWidth: document.documentElement.scrollWidth }))
       assert.ok(m.right <= device.viewport.width, `the module reaches ${m.right}px`)
       assert.ok(m.scrollWidth <= device.viewport.width, `/roles is ${m.scrollWidth}px wide on a ${device.viewport.width}px screen`)
+    })
+
+    /** Nothing on show reaches past the screen, and the page does not scroll sideways. */
+    async function assertFits(what) {
+      const m = await page.evaluate(overflow)
+      assert.ok(m.past <= 1, `${what}: content reaches ${m.past}px past the screen`)
+      assert.ok(m.scrollWidth <= device.viewport.width, `${what} is ${m.scrollWidth}px wide on a ${device.viewport.width}px screen`)
+    }
+
+    test('the protocols page fits in both views, its header controls clear of each other', async () => {
+      await page.goto(`${BASE}/protocols`)
+      await page.waitForSelector('main ul[role="list"] > li')
+      // The view switch, the Filters button and Refresh: none may cover another.
+      const boxes = await page.$$eval('[data-testid="protocols-view"], [data-testid="filter-sheet-open"], [data-testid="protocols-refresh"]', els =>
+        els.map(el => el.getBoundingClientRect().toJSON())
+      )
+      assert.equal(boxes.length, 3, 'the view switch, the Filters button or Refresh is missing')
+      const apart = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1
+      for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) assert.ok(apart(a, b), 'two header controls overlap')
+      await assertFits('/protocols')
+      await page.locator('[data-testid="protocols-view"] label').last().click()
+      await page.waitForFunction(() => !document.querySelector('[data-testid="filter-sheet-open"]'))
+      await page.waitForLoadState('networkidle')
+      await assertFits('/protocols, the matrix')
+    })
+
+    test('the conversion pages other pages link to fit the screen', async t => {
+      for (const path of CONVERSION_PAGES) {
+        await t.test(path, async () => {
+          await page.goto(`${BASE}${path}`)
+          await page.waitForSelector(CONVERSION_MARKS.join(', '))
+          await page.waitForLoadState('networkidle')
+          await assertFits(path)
+        })
+      }
+    })
+
+    test("an account's protocol card, the bulk edit and a sticky rule fit the screen", async t => {
+      await t.test('the account editor, protocols and models', async () => {
+        await page.goto(`${BASE}/accounts`)
+        await page.locator('[data-testid="account-edit"]').first().click()
+        await page.locator('[role="dialog"] [role="tab"][data-key="models"]').click()
+        await page.locator('[role="dialog"] [data-testid="protocols-card"] [data-testid="protocol-flow"]').first().waitFor()
+        await assertFits('the account editor')
+      })
+      await t.test('the bulk edit of accounts', async () => {
+        await page.goto(`${BASE}/accounts`)
+        const first = page.locator('main ul[role="list"] > li').first()
+        await first.locator('input[type="checkbox"]').first().check({ force: true })
+        await page.locator('[data-testid="account-bulk-edit"]').click()
+        await page.locator('[data-testid="bulk-field-protocols"]').waitFor()
+        // Every field switched on, so that each shows its editor.
+        await page.$$eval('[role="dialog"] [role="switch"][aria-checked="false"]', switches => switches.forEach(s => s.click()))
+        await assertFits('the bulk edit')
+      })
+      await t.test('a sticky rule', async () => {
+        await page.goto(`${BASE}/settings?tab=sticky`)
+        await page.locator('[data-testid="sticky-rules"] ul[role="list"] > li').first().waitFor()
+        await page.locator('[data-testid="sticky-rule-new"]').click()
+        await page.locator('[role="dialog"] [data-testid="sticky-protocols"]').waitFor()
+        await assertFits('the sticky rule dialog')
+      })
     })
   })
 }

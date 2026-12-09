@@ -57,7 +57,7 @@ func TestConcurrentPackCannotReplaceWinner(t *testing.T) {
 	if succeeded != 1 {
 		t.Fatalf("%d concurrent packs succeeded, want exactly one", succeeded)
 	}
-	if _, err := readPackage(filepath.Join(market, "demo-0.1.0.s2plugin")); err != nil {
+	if _, err := readPackage(filepath.Join(market, "demo-0.1.0-linux-amd64.s2plugin")); err != nil {
 		t.Fatalf("winner is not a complete package: %v", err)
 	}
 }
@@ -80,7 +80,7 @@ func TestReleaseAndUpgradeFixturesRemainDistinct(t *testing.T) {
 				writeFile(t, filepath.Join(runtimes, "runtimes", platform, "plugin"), "fake runtime for package contents")
 			}
 			// The package names only: the native UI is built separately.
-			release := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--runtimes", runtimes, "--out-dir", market, "--allow-missing-ui"))
+			release := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--runtimes", runtimes, "--platform", "linux/arm64", "--out-dir", market, "--allow-missing-ui"))
 			before, err := os.ReadFile(release)
 			if err != nil {
 				t.Fatal(err)
@@ -88,13 +88,13 @@ func TestReleaseAndUpgradeFixturesRemainDistinct(t *testing.T) {
 			// A fixture's migrations have no model on purpose: db check,
 			// which includes the overlay's migrations, does not apply to it.
 			fixture := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--runtimes", runtimes,
-				"--overlay", "testdata/upgrade", "--skip-db-check", "--out-dir", market, "--allow-missing-ui"))
+				"--overlay", "testdata/upgrade", "--skip-db-check", "--platform", "linux/arm64", "--out-dir", market, "--allow-missing-ui"))
 			shipped, patched := jsonVersion(t, filepath.Join(dir, "manifest.json")), jsonVersion(t, filepath.Join(overlay, "manifest.patch.json"))
 			if !semver.MustParse(patched).GreaterThan(semver.MustParse(shipped)) {
 				t.Fatalf("fixture version %s is not above the release %s", patched, shipped)
 			}
 			key := filepath.Base(dir)
-			if filepath.Base(release) != key+"-"+shipped+".s2plugin" || filepath.Base(fixture) != key+"-"+patched+".s2plugin" {
+			if filepath.Base(release) != key+"-"+shipped+"-linux-arm64.s2plugin" || filepath.Base(fixture) != key+"-"+patched+"-linux-arm64.s2plugin" {
 				t.Fatalf("release=%s fixture=%s", release, fixture)
 			}
 			after, _ := os.ReadFile(release)

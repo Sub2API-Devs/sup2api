@@ -3,14 +3,14 @@ import { h } from 'vue'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { Account, AccountType } from '@/api/types'
 import { i18n } from '@/i18n'
-import { codex, mountEditor, openai, type } from './fixtures'
+import { codex, images, mountEditor, openai, type } from './fixtures'
 import OwnProtocolsField from './OwnProtocolsField.vue'
 
 // The platform list falls back to the built-in catalog.
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 enableAutoUnmount(afterEach)
 
-const render = (saved: Pick<Account, 'protocols' | 'model_protocols'> | null = null, accountType: AccountType = openai, errors?: string[]) =>
+const render = (saved: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null = null, accountType: AccountType = openai, errors?: string[]) =>
   mountEditor(editor => h(OwnProtocolsField, { editor, errors }), { saved, accountType })
 const rows = (w: VueWrapper) => w.findAll('li[data-protocol]')
 const box = (w: VueWrapper, protocol: string) => w.get(`li[data-protocol="${protocol}"] input`)
@@ -41,7 +41,7 @@ describe('own protocols of an account', () => {
     await box(w, 'openai.responses_ws').setValue(false)
     await box(w, 'openai.embeddings').setValue(false)
     expect(editor.binding().protocols).toEqual(['openai.chat', 'openai.responses'])
-    expect(w.get('[data-testid="own-protocols-closed"]').text()).toBe('已指定：有 2 个本平台协议未开放。账号类型以后新增的协议也不会自动开放。')
+    expect(w.get('[data-testid="own-protocols-closed"]').text()).toBe('已指定：有 2 个声明协议未开放。账号类型以后新增的协议也不会自动开放。')
     await mode(w, '全部').setValue(true)
     expect(editor.binding().protocols).toBeNull()
     expect(w.find('[data-testid="own-protocols-closed"]').exists()).toBe(false)
@@ -57,20 +57,25 @@ describe('own protocols of an account', () => {
     const { w, editor } = render({ protocols: ['openai.chat', 'openai.legacy'] })
     expect(rows(w)).toHaveLength(4)
     const unknown = w.get('[data-testid="own-protocols-unknown"]')
-    expect(unknown.text()).toContain('以下协议不是此账号类型的本平台协议，保存时会被拒绝，请移除：')
+    expect(unknown.text()).toContain('以下协议不是此账号类型声明的协议，保存时会被拒绝，请移除：')
     expect(editor.issues.value).toEqual([])
     await unknown.get('[data-protocol="openai.legacy"] button').trigger('click')
     expect(editor.binding().protocols).toEqual(['openai.chat'])
     expect(w.find('[data-testid="own-protocols-unknown"]').exists()).toBe(false)
   })
 
-  it('names what an adapted protocol is sent as', () => {
+  it('lists only what the type declares: a protocol it converts is an extra one, whatever its platform', () => {
     const { w } = render(null, codex)
-    expect(rows(w).map(r => r.text())).toEqual(['Responses原生POST /openai.responses', 'Chat Completions适配 → ResponsesPOST /openai.chat'])
+    expect(rows(w).map(r => r.text())).toEqual(['Responses原生POST /openai.responses'])
+  })
+
+  it('lists every endpoint a protocol opens on its row', () => {
+    const { w } = render(null, images)
+    expect(rows(w).map(r => r.findAll('[data-testid="own-protocol-endpoints"] code').map(c => c.text()))).toEqual([['POST /openai.images', 'POST /openai.images/edits']])
   })
 
   it('shows the server errors of the field, and says so when the type has no own protocol', () => {
     expect(render(null, openai, ['openai.images: 账号类型不能服务该协议']).w.get('[data-testid="own-protocols-error"]').text()).toBe('openai.images: 账号类型不能服务该协议')
-    expect(render(null, type(['foo'], [])).w.get('[data-testid="own-protocols-none"]').text()).toBe('此账号类型当前没有可服务的本平台协议。')
+    expect(render(null, type(['foo'], [])).w.get('[data-testid="own-protocols-none"]').text()).toBe('此账号类型当前没有声明任何协议。')
   })
 })

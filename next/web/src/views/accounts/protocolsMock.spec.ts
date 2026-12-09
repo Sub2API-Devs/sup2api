@@ -20,16 +20,31 @@ const data = async (method: string, url: string, body?: unknown) => (await call(
 const served = async (id: number) => ((await data('GET', `/accounts/${id}`)).served_protocols as AccountServedProtocol[]).map(s => [s.protocol, s.via, s.models])
 
 describe('protocol binding in the mock', () => {
-  it('lists the endpoints of a type: native, adapted within its platform, converted from the others, count_tokens estimated', async () => {
+  it('lists the protocols of a type: those it declares, those a conversion serves whatever their platform, count_tokens estimated', async () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
     const of = (plugin: string, type: string) => protocolColumns(types.find(t => t.plugin_key === plugin && t.type === type))
     const openai = of('openai', 'apikey')
-    expect(openai.own.map(c => [c.key, c.via])).toEqual([['openai.chat', 'native'], ['openai.embeddings', 'native'], ['openai.responses', 'native']])
-    expect(openai.cross.map(c => [c.ids, c.grade])).toEqual([[['anthropic.messages'], 'fair'], [['gemini.generate', 'gemini.stream_generate'], 'fair']])
-    // Codex serves Responses and adapts chat to it; it has no embeddings.
-    expect(of('codex', 'codex_oauth').own.map(c => [c.key, c.via])).toEqual([['openai.responses', 'native'], ['openai.chat', 'adapted']])
-    // Anthropic reaches Gemini in two hops.
-    expect(of('anthropic', 'apikey').cross.find(c => c.key === 'gemini.generate')?.hops).toEqual(['gemini.generate', 'openai.chat', 'anthropic.messages'])
+    expect(openai.own.map(c => [c.key, c.via])).toEqual([
+      ['openai.chat', 'native'],
+      ['openai.responses', 'native'],
+      ['openai.embeddings', 'native'],
+      ['openai.images', 'native'],
+      ['openai.responses_ws', 'native']
+    ])
+    expect(openai.cross.map(c => [c.key, c.grade])).toEqual([
+      ['anthropic.messages', 'fair'],
+      ['gemini.generate', 'fair'],
+      ['gemini.embed', 'fair'],
+      ['gemini.batch_embed', 'fair'],
+      ['acme.chat', 'fair']
+    ])
+    // Codex declares Responses only: chat is converted to it, like the protocols of the other platforms.
+    const codex = of('codex', 'codex_oauth')
+    expect(codex.own.map(c => [c.key, c.via])).toEqual([['openai.responses', 'native']])
+    expect(codex.cross.find(c => c.key === 'openai.chat')).toMatchObject({ via: 'converted', grade: 'good', target: 'openai.responses', endpoints: ['POST /v1/chat/completions'] })
+    expect(of('anthropic', 'apikey').cross.find(c => c.key === 'gemini.generate')?.target).toBe('anthropic.messages')
+    // One column opens every endpoint of its protocol.
+    expect(of('openai', 'apikey').own.find(c => c.key === 'openai.images')?.endpoints).toEqual(['POST /v1/images/edits', 'POST /v1/images/generations'])
     const local = types.find(t => t.plugin_key === 'openai' && t.type === 'apikey')!.endpoints.filter(e => e.grade === 'local').map(e => e.protocol)
     expect(local.sort()).toEqual(['anthropic.count_tokens', 'gemini.count_tokens'])
   })
@@ -45,7 +60,9 @@ describe('protocol binding in the mock', () => {
     expect(await served(19)).toEqual([
       ['openai.chat', 'native', null],
       ['openai.embeddings', 'native', null],
+      ['openai.images', 'native', null],
       ['openai.responses', 'native', null],
+      ['openai.responses_ws', 'native', null],
       ['anthropic.messages', 'converted', ['claude-sonnet-4-5']],
       // count_tokens follows Messages.
       ['anthropic.count_tokens', 'converted', ['claude-sonnet-4-5']]
@@ -66,9 +83,9 @@ describe('protocol binding in the mock', () => {
 
   it('replaces the fields on save and refuses what the type cannot serve', async () => {
     const patch = (body: unknown) => call('PATCH', '/accounts/20', body, admin)
-    const ok = await patch({ protocols: ['gemini.generate', 'gemini.stream_generate'], model_protocols: [{ models: ['*'], protocols: ['gemini.generate', 'openai.chat'] }] })
-    expect(ok.body.data).toMatchObject({ protocols: ['gemini.generate', 'gemini.stream_generate'], model_protocols: [{ models: ['*'], protocols: ['gemini.generate', 'openai.chat'] }] })
-    // The entry for the other models decides for every model: generate and the chat conversion, not stream_generate.
+    const ok = await patch({ protocols: ['gemini.generate', 'gemini.embed'], model_protocols: [{ models: ['*'], protocols: ['gemini.generate', 'openai.chat'] }] })
+    expect(ok.body.data).toMatchObject({ protocols: ['gemini.generate', 'gemini.embed'], model_protocols: [{ models: ['*'], protocols: ['gemini.generate', 'openai.chat'] }] })
+    // The entry for the other models decides for every model: generate and the chat conversion, not embed.
     expect(await served(20)).toEqual([['gemini.count_tokens', 'native', null], ['gemini.generate', 'native', null], ['openai.chat', 'converted', null]])
 
     // The paths and codes of CONTRACTS §110.6.

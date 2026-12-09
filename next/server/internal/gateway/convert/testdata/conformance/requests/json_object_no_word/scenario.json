@@ -1,0 +1,18 @@
+{
+  "note": "JSON mode without a schema and without the word JSON anywhere (t18 D5): an OpenAI upstream gets a note saying it. Anthropic has no such mode.",
+  "contains": [
+    "List two colors."
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    },
+    {
+      "pair": "*~anthropic.messages",
+      "want": [
+        "other"
+      ]
+    }
+  ]
+}

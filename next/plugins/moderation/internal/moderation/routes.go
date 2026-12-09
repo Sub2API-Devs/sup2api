@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -27,15 +25,10 @@ func (p *Plugin) routes() {
 	p.Handle("GET", "/events/:id", p.getEvent)
 	p.Handle("GET", "/events/:id/input", p.getEventInput)
 	p.Handle("DELETE", "/events/:id", p.deleteEvent)
-	p.Handle("GET", "/blocks", p.listBlocks)
-	p.Handle("POST", "/blocks", p.createBlock)
-	p.Handle("DELETE", "/blocks/:user_id", p.deleteBlock)
 	p.Handle("GET", "/watchlist", p.listWatch)
 	p.Handle("POST", "/watchlist", p.createWatch)
 	p.Handle("PATCH", "/watchlist/:user_id", p.updateWatch)
 	p.Handle("DELETE", "/watchlist/:user_id", p.deleteWatch)
-	p.Handle("PUT", "/watchlist/:user_id/lock", p.lockWatch)
-	p.Handle("DELETE", "/watchlist/:user_id/lock", p.unlockWatch)
 	p.Handle("GET", "/watchlist/:user_id/events", p.listWatchEvents)
 	p.Handle("GET", "/users", p.getUsers)
 	p.Handle("GET", "/users/:user_id", p.getUserDetail)
@@ -64,18 +57,14 @@ func (p *Plugin) routes() {
 	p.Handle("GET", "/flows/:id", p.getFlow)
 	p.Handle("PUT", "/flows/:id", p.updateFlow)
 	p.Handle("DELETE", "/flows/:id", p.deleteFlow)
-	p.Handle("PUT", "/flows/:id/groups", p.setFlowGroups)
 	p.Handle("GET", "/bindings", p.listBindings)
 	p.Handle("PUT", "/bindings", p.putBinding)
 	p.Handle("DELETE", "/bindings/:group_id/:account_id", p.deleteBinding)
-	p.Handle("POST", "/flows/:id/publish", p.publishFlow)
 	p.Handle("PUT", "/flows/:id/enabled", p.setFlowEnabled)
 	p.Handle("PUT", "/flows/:id/scope", p.setFlowScope)
 	p.Handle("GET", "/flows/:id/versions", p.listFlowVersions)
 	p.Handle("GET", "/flows/:id/versions/:version", p.getFlowVersion)
 	p.Handle("POST", "/flows/:id/rollback", p.rollbackFlow)
-	p.Handle("POST", "/flows/:id/simulate", p.simulateFlow)
-	p.Handle("POST", "/import", p.importConfig)
 	p.Handle("POST", "/test", p.testModeration)
 	p.Handle("POST", "/verdict-cache/clear", p.clearVerdictCache)
 }
@@ -93,7 +82,7 @@ func parseID(req *pluginv1.HTTPRequest, name string) (int64, *pluginv1.HTTPRespo
 
 // Runtime is this node's live state.
 type Runtime struct {
-	Mode          string `json:"mode"`
+	Enabled       bool   `json:"enabled"`
 	Configured    bool   `json:"configured"` // a flow is bound
 	SettingsHash  string `json:"settings_hash"`
 	ConfigVersion int64  `json:"config_version"`
@@ -138,7 +127,6 @@ type Runtime struct {
 	// failure (liveChannel.do), on this node since it started.
 	ConnectRetries int64 `json:"connect_retries"`
 	AvgLatencyMs   int64 `json:"avg_latency_ms"`
-	BlockedUsers   int   `json:"blocked_users"`
 	WatchedUsers   int   `json:"watched_users"`
 	DroppedCosts   int64 `json:"dropped_costs"`
 }
@@ -153,12 +141,12 @@ func (p *Plugin) runtimeState() Runtime {
 		avg = p.stats.latencyMsSum.Load() / calls
 	}
 	return Runtime{
-		Mode: c.Mode, Configured: s.bound(), SettingsHash: c.settingsHash, ConfigVersion: s.version, CacheEpoch: s.cacheEpoch,
+		Enabled: c.Enabled, Configured: s.bound(), SettingsHash: c.settingsHash, ConfigVersion: s.version, CacheEpoch: s.cacheEpoch,
 		Flows: len(s.flows), Auditors: len(s.auditors), QueueLen: qlen, QueueCap: qcap,
 		Dropped: p.stats.dropped.Load(), Inflight: p.stats.inflight.Load(), Calls: calls,
 		Errors: p.stats.errors.Load(), CacheHits: p.stats.cacheHits.Load(), CacheEntries: p.cache.Load().len(), CacheBytes: p.cache.Load().size(),
 		KVErrors: p.stats.kvErrors.Load(), KVWriting: p.stats.kvWriting.Load(), KVSkipped: p.stats.kvSkipped.Load(), ImagesRefused: p.stats.imagesRefused.Load(), RedrawPanics: jevRedrawPanics.Load(), ConnectRetries: connectRetries.Load(),
-		AvgLatencyMs: avg, BlockedUsers: p.blockedCount(), WatchedUsers: len(*p.watch.Load()),
+		AvgLatencyMs: avg, WatchedUsers: len(*p.watch.Load()),
 		DroppedCosts: p.hourly.dropped.Load(),
 	}
 }
@@ -200,6 +188,16 @@ type Event struct {
 	KeepUntil        *time.Time `json:"keep_until"`
 	// Replayed: decided by a cached hit (trace.cache), not a new violation.
 	Replayed bool `json:"replayed"`
+	// Match is what decided the record: exact (a replayed cached hit),
+	// similar (the similarity block, trace.sim) or auditor. SimConflict: the
+	// auditors passed a request the similarity block found close to a
+	// blocked one (CONTRACTS §72.19).
+	Match       string `json:"match"`
+	SimConflict bool   `json:"sim_conflict"`
+	// SimAction is what the similarity block did: block (enforced), review
+	// (the review band under enforce), shadow (a decision under shadow, the
+	// action in trace.sim), "" (nothing).
+	SimAction string `json:"sim_action"`
 	// FlowSource is how the request found its flow (FlowSourceGroup ...);
 	// FlowFallback, with source fallback, the binding that did not apply.
 	// Both are left out on the records of before 0.10.0 (§72.17).
@@ -237,12 +235,27 @@ type EventDetail struct {
 	// Detail context (new-api GetModerationRecord): the other records of the
 	// same request, the flow version that ran, the user's state now and the
 	// full text of the saved input message.
+	// Sim is trace.sim; SimSource the entry of its deciding candidate:
+	// the record the entry came from and its text, and the residual the
+	// entry holds (null without a candidate).
+	Sim          *SimTrace     `json:"sim"`
+	SimSource    *SimSource    `json:"sim_source"`
 	FlowName     string        `json:"flow_name"`
 	FlowCurrent  int           `json:"flow_current_version"`
 	FlowSnapshot any           `json:"flow_snapshot"`
 	Related      []RelatedItem `json:"related"`
 	UserState    UserState     `json:"user_state"`
 	InputText    string        `json:"input_text"`
+}
+
+// SimSource is the source of a similarity decision (EventDetail.SimSource).
+// EventID is 0 and Text null when the source record is gone; Residual is ""
+// when the entry is gone or was stored without store_text.
+type SimSource struct {
+	EventID  int64   `json:"event_id"`
+	EntryID  int64   `json:"entry_id"`
+	Text     *string `json:"text"`
+	Residual string  `json:"residual"`
 }
 
 // RelatedItem is another record of the same request.
@@ -259,19 +272,13 @@ type RelatedItem struct {
 // UserState is the record user's moderation state now.
 type UserState struct {
 	Watch *Watch `json:"watch"`
-	// Allowlisted, Blocklisted: the user's locked entry puts them on that
-	// list (Watch.Lock).
-	Allowlisted bool       `json:"allowlisted"`
-	Blocklisted bool       `json:"blocklisted"`
-	Staff       bool       `json:"staff"`
-	Blocked     bool       `json:"blocked"`
-	Until       *time.Time `json:"blocked_until"`
+	Staff bool   `json:"staff"`
 }
 
 const eventColumns = `id, created_at, request_id, user_id, api_key_id, group_id, model, protocol, endpoint, session_fp, mode, timing, result,
 	flow_id, flow_version, severity, hit_categories, highest_category, highest_score, review_status, reviewed_by, reviewed_at,
 	counted, input_format, text_chars, image_count, input_message_size, latency_ms, queue_ms, keep_until, replayed,
-	verdict, reason, error, llm_model, flow_source, flow_fallback_id, flow_fallback_reason, level, level_source`
+	verdict, reason, error, llm_model, flow_source, flow_fallback_id, flow_fallback_reason, level, level_source, sim_hit, sim_conflict`
 
 // eventOf is the record of a stored row (the columns of eventColumns),
 // normalized.
@@ -283,7 +290,15 @@ func eventOf(m model.Event) Event {
 		InputFormat: m.InputFormat, TextChars: m.TextChars, ImageCount: m.ImageCount, InputMessageSize: m.InputMessageSize,
 		LatencyMs: m.LatencyMs, QueueMs: m.QueueMs, KeepUntil: m.KeepUntil, Replayed: m.Replayed, FlowSource: m.FlowSource,
 		fallbackID: m.FlowFallbackID, fallbackReason: m.FlowFallbackReason, Level: m.Level, LevelSource: m.LevelSource,
-		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel}
+		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel, SimConflict: m.SimConflict}
+	switch {
+	case m.SimHit:
+		e.Match = MatchSimilar
+	case m.Replayed:
+		e.Match = MatchExact
+	default:
+		e.Match = MatchAuditor
+	}
 	e.normalize()
 	return e
 }
@@ -318,6 +333,18 @@ func eventFilter(req *pluginv1.HTTPRequest) *sqlFilter {
 	f.enum(req, "review_status", reviewStatuses...)
 	f.enum(req, "timing", TimingPre, TimingPost)
 	f.flag(req, "replayed", "replayed")
+	f.flag(req, "sim_conflict", "sim_conflict")
+	switch v := pluginsdk.Query(req, "match"); v {
+	case "":
+	case MatchExact:
+		f.add("replayed")
+	case MatchSimilar:
+		f.add("sim_hit")
+	case MatchAuditor:
+		f.add("NOT replayed AND NOT sim_hit")
+	default:
+		f.errs = f.errs.Add("match", "enum", "match must be one of exact, similar, auditor / match 取值为 exact、similar、auditor")
+	}
 	f.enum(req, "verdict", VerdictPass, VerdictFlag, VerdictBlock, VerdictError)
 	f.enum(req, "action", ActionAllow, ActionDeny)
 	f.enum(req, "mode", ModeObserve, ModeEnforce)
@@ -332,14 +359,13 @@ func eventFilter(req *pluginv1.HTTPRequest) *sqlFilter {
 			f.add("? = ANY(hit_categories)", v)
 		}
 	}
+	// watch_level any: users on the watch list (the list has no levels
+	// since 0.16.0).
 	if v := pluginsdk.Query(req, "watch_level"); v != "" {
-		switch v {
-		case LevelObserve, LevelEnforce:
-			f.add("user_id IN (SELECT user_id FROM "+model.Prefix+"watchlist WHERE level = ?)", v)
-		case "any":
+		if v != "any" {
+			f.errs = f.errs.Add("watch_level", "enum", "watch_level must be any / watch_level 只能是 any")
+		} else {
 			f.add("user_id IN (SELECT user_id FROM " + model.Prefix + "watchlist)")
-		default:
-			f.errs = f.errs.Add("watch_level", "enum", "watch_level must be observe, enforce or any / watch_level 取值为 observe、enforce、any")
 		}
 	}
 	f.search(req)
@@ -446,6 +472,7 @@ func (p *Plugin) listEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		items[i] = EventListItem{Event: eventOf(r), TextExcerpt: deref(r.Text)}
 		if len(r.Trace) > 0 {
 			items[i].Trace = r.Trace
+			items[i].SimAction = simTraceOf(r.Trace).action()
 		}
 	}
 	return pluginsdk.ListResponse(items, pluginsdk.Page{Page: page, PageSize: size, Total: total}), nil
@@ -471,6 +498,8 @@ func (p *Plugin) getEvent(ctx context.Context, req *pluginv1.HTTPRequest) (*plug
 	d := EventDetail{Event: eventOf(row), Text: row.Text}
 	if len(row.Trace) > 0 {
 		d.Trace = jsonRaw(row.Trace)
+		d.Sim = simTraceOf(row.Trace)
+		d.SimAction = d.Sim.action()
 	}
 	if err := p.eventContext(ctx, db, &d); err != nil {
 		return nil, err
@@ -481,7 +510,7 @@ func (p *Plugin) getEvent(ctx context.Context, req *pluginv1.HTTPRequest) (*plug
 // eventContext fills the detail context of a record.
 func (p *Plugin) eventContext(ctx context.Context, db *gorm.DB, d *EventDetail) error {
 	for _, load := range []func(context.Context, *gorm.DB, *EventDetail) error{
-		relatedEvents, p.flowContext, eventExtras,
+		relatedEvents, p.flowContext, eventExtras, simSource,
 	} {
 		if err := load(ctx, db, d); err != nil {
 			return err
@@ -547,23 +576,46 @@ func eventExtras(ctx context.Context, db *gorm.DB, d *EventDetail) error {
 	return nil
 }
 
-// userState is a user's moderation state now: watch entry, user lists,
-// moderator, block.
+// simSource adds the source of the record's similarity decision.
+func simSource(_ context.Context, db *gorm.DB, d *EventDetail) error {
+	if d.Sim == nil || d.Sim.Best == nil {
+		return nil
+	}
+	src := &SimSource{EntryID: d.Sim.Best.EntryID}
+	var entry model.SimEntry
+	err := db.Select("event_id, residual").Where("id = ?", src.EntryID).Take(&entry).Error
+	switch {
+	case err == nil:
+		src.Residual = entry.Residual
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return err
+	}
+	eventID := d.Sim.Best.SourceEventID
+	if eventID == 0 && entry.EventID != nil {
+		eventID = *entry.EventID
+	}
+	if eventID > 0 {
+		var ev model.Event
+		err := db.Select("id, text").Where("id = ?", eventID).Take(&ev).Error
+		switch {
+		case err == nil:
+			src.EventID, src.Text = ev.ID, ev.Text
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		}
+	}
+	d.SimSource = src
+	return nil
+}
+
+// userState is a user's moderation state now: watch entry, moderator.
 func (p *Plugin) userState(ctx context.Context, db *gorm.DB, uid int64) (UserState, error) {
 	now := p.now().UTC()
 	st := UserState{Staff: p.isStaff(ctx, uid)}
-	if until, ok := (*p.blocked.Load())[uid]; ok && (until.IsZero() || now.Before(until)) {
-		st.Blocked = true
-		if !until.IsZero() {
-			u := until.UTC()
-			st.Until = &u
-		}
-	}
 	w, err := takeWatch(db.Where("user_id = ? AND (expires_at IS NULL OR expires_at > ?)", uid, now))
 	switch {
 	case err == nil:
 		st.Watch = &w
-		st.Allowlisted, st.Blocklisted = w.Lock == LockAllowlist, w.Lock == LockBlocklist
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return st, err
 	}
@@ -672,7 +724,7 @@ func (p *Plugin) reviewEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*
 	for _, uid := range users {
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if uid > 0 {
-				if err := lockBlockSubject(tx, uid); err != nil {
+				if err := lockUser(tx, uid); err != nil {
 					return err
 				}
 			}
@@ -719,139 +771,8 @@ func (p *Plugin) reviewEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*
 		}
 	}
 	synced := p.syncReviewed(ctx, in.IDs, in.Status)
+	p.simReviewed(ctx, in.IDs, in.Status)
 	return pluginsdk.DataResponse(map[string]any{"updated": updated, "status": in.Status, "cache_synced": synced}), nil
 }
 
 // ---------------------------------------------------------------- blocks
-
-// Block is one banned user.
-type Block struct {
-	UserID     int64      `json:"user_id"`
-	Reason     string     `json:"reason"`
-	Violations int        `json:"violations"`
-	Source     string     `json:"source"` // auto | manual
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  *time.Time `json:"expires_at"` // null = until unblocked
-	CreatedBy  *int64     `json:"created_by"`
-}
-
-// blockOf is the ban of a stored row, its times in UTC.
-func blockOf(m model.Block) Block {
-	return Block{UserID: m.UserID, Reason: m.Reason, Violations: m.Violations, Source: m.Source, CreatedAt: m.CreatedAt.UTC(),
-		ExpiresAt: utcPtr(m.ExpiresAt), CreatedBy: m.CreatedBy}
-}
-
-func (p *Plugin) listBlocks(ctx context.Context, _ *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	db, err := p.db(ctx)
-	if err != nil {
-		return pluginsdk.Unavailable(err.Error()), nil
-	}
-	var rows []model.Block
-	if err := db.Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Order("created_at DESC, user_id").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	list := make([]Block, len(rows))
-	for i, b := range rows {
-		list[i] = blockOf(b)
-	}
-	return pluginsdk.DataResponse(list), nil
-}
-
-func (p *Plugin) createBlock(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	var in struct {
-		UserID        jsonNumber `json:"user_id"`
-		Reason        string     `json:"reason"`
-		DurationHours jsonNumber `json:"duration_hours"`
-	}
-	if bad := decodeBody(req, &in); bad != nil {
-		return bad, nil
-	}
-	var errs pluginsdk.FieldErrors
-	uid, err := strconv.ParseInt(in.UserID.String(), 10, 64)
-	if err != nil || uid <= 0 {
-		errs = errs.Add("user_id", "invalid", "user_id must be a positive integer / user_id 必须是正整数")
-	}
-	var hours int64
-	if in.DurationHours != "" {
-		hours, err = strconv.ParseInt(in.DurationHours.String(), 10, 64)
-		if err != nil || hours < 0 || hours > 87600 {
-			errs = errs.Add("duration_hours", "out_of_range", "duration_hours must be an integer between 0 and 87600 / duration_hours 取值 0–87600")
-		}
-	}
-	reason := strings.TrimSpace(in.Reason)
-	if utf8.RuneCountInString(reason) > 500 {
-		errs = errs.Add("reason", "too_long", "reason must be at most 500 characters / 原因最多 500 字")
-	}
-	if len(errs) == 0 {
-		errs = p.unbannableUser(ctx, uid)
-	}
-	if len(errs) > 0 {
-		return pluginsdk.FieldErrorResponse("invalid block / 封禁参数无效", errs), nil
-	}
-	if resp := p.missingUser(ctx, uid); resp != nil {
-		return resp, nil
-	}
-	db, err := p.db(ctx)
-	if err != nil {
-		return pluginsdk.Unavailable(err.Error()), nil
-	}
-	now := p.now().UTC()
-	var expires *time.Time
-	if hours > 0 {
-		t := now.Add(time.Duration(hours) * time.Hour)
-		expires = &t
-	}
-	var b Block
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := lockBlockSubject(tx, uid); err != nil {
-			return err
-		}
-		// A ban in place keeps its violations.
-		row := model.Block{UserID: uid, Reason: reason, Source: "manual", CreatedAt: now, ExpiresAt: expires, CreatedBy: callerID(req)}
-		err := tx.Clauses(clause.OnConflict{
-			Columns:   columns("user_id"),
-			DoUpdates: clause.AssignmentColumns([]string{"reason", "source", "created_at", "expires_at", "created_by"}),
-		}, clause.Returning{}).Create(&row).Error
-		b = blockOf(row)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	p.blocksChanged(ctx)
-	return pluginsdk.DataResponse(b), nil
-}
-
-func (p *Plugin) deleteBlock(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	uid, bad := parseID(req, "user_id")
-	if bad != nil {
-		return bad, nil
-	}
-	db, err := p.db(ctx)
-	if err != nil {
-		return pluginsdk.Unavailable(err.Error()), nil
-	}
-	var found bool
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := lockBlockSubject(tx, uid); err != nil {
-			return err
-		}
-		res := tx.Where("user_id = ?", uid).Delete(&model.Block{})
-		if res.Error != nil {
-			return res.Error
-		}
-		if found = res.RowsAffected > 0; !found {
-			return nil
-		}
-		return tx.Clauses(clause.OnConflict{Columns: columns("user_id"), DoUpdates: clause.AssignmentColumns([]string{"at"})}).
-			Create(&model.Unblock{UserID: uid, At: p.now().UTC()}).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return pluginsdk.ErrorResponse(http.StatusNotFound, "not_found", "user is not blocked / 该用户未被封禁"), nil
-	}
-	p.blocksChanged(ctx)
-	return pluginsdk.DataResponse(map[string]any{"user_id": uid, "unblocked": true}), nil
-}

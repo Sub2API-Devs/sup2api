@@ -17,14 +17,14 @@ import (
 // skeleton is a minimal package declaring the platform and a type on it.
 const skeleton = `{
   "apiVersion": 1, "key": "typesafe_check", "name": {"en": "TypeSafe"}, "version": "0.1.0", "publisher": "test",
-  "icon": "text:T", "runtime": "grpc", "entry": {"grpc": {"binaries": "runtimes/{os}-{arch}/plugin"}}, "hostCompat": ">=0.1.304 <0.2.0",
+  "icon": "text:T", "runtime": "grpc", "entry": {"grpc": {"binaries": "runtimes/{os}-{arch}/plugin"}}, "hostCompat": ">=0.3.0 <0.4.0",
   "hostUICompat": "^4.0", "ui": {"native": {"entry": "ui/native/entry.js"}},
   "capabilities": [{"id": "platform.adapter.v1"}],
   "externalServices": ["api.typesafe.ai"],
   "accountTypes": [{"id": "apikey", "label": {"en": "API key"}, "upstreamFields": ["base_url"],
     "form": {"mode": "native", "component": "TypeSafeKeyForm"},
     "sensitiveFields": ["api_key"], "settingsFields": ["base_url"],
-    "platforms": [{"platform": "typesafe"}]}],
+    "platforms": [{"platform": "typesafe", "answer": "passthrough"}]}],
   "hostPermissions": [
     {"id": "platform.register", "reason": {"en": "r"}},
     {"id": "gateway.endpoint", "reason": {"en": "r"}},

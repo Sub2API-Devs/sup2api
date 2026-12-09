@@ -1,0 +1,9 @@
+{
+  "client_endpoint": "responses",
+  "upstream_endpoint": "chat_completions",
+  "options": {
+    "model": "gpt-5",
+    "stream": false
+  },
+  "note": "A tool call the client never answered gets a result saying so (normalize: pairTools); nothing is lost."
+}

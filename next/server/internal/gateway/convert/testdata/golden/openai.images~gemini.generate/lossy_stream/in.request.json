@@ -1,0 +1,16 @@
+{
+  "model": "gpt-image-2",
+  "prompt": "A small white dot on a black background",
+  "size": "1536x1024",
+  "quality": "high",
+  "background": "transparent",
+  "output_format": "webp",
+  "n": 1,
+  "response_format": "b64_json",
+  "output_compression": 50,
+  "partial_images": 2,
+  "user": "u-1",
+  "moderation": "low",
+  "style": "vivid",
+  "stream": true
+}

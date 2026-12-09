@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 )
 
@@ -31,28 +32,22 @@ var families = map[string][2]string{
 	"gemini":    {"CONVERT_RECORD_GEMINI", "https://generativelanguage.googleapis.com"},
 }
 
-// paths is each protocol's endpoint path; %s is the model.
-var paths = map[string]string{
-	"openai.chat":            "/v1/chat/completions",
-	"openai.responses":       "/v1/responses",
-	"anthropic.messages":     "/v1/messages",
-	"gemini.generate":        "/v1beta/models/%s:generateContent",
-	"gemini.stream_generate": "/v1beta/models/%s:streamGenerateContent?alt=sse",
-}
-
-func upstreamFor(protocol, model string) (*upstream, error) {
-	fam, _, _ := strings.Cut(protocol, ".")
+// upstreamFor is the native endpoint ep of a test account, for model. An
+// endpoint that always streams is asked for server-sent events (Gemini's
+// alt=sse).
+func upstreamFor(ep manifest.Endpoint, model string) (*upstream, error) {
+	fam, _, _ := strings.Cut(ep.Protocol, ".")
 	f, ok := families[fam]
-	path, known := paths[protocol]
-	if !ok || !known {
-		return nil, fmt.Errorf("no upstream for %s", protocol)
+	if !ok {
+		return nil, fmt.Errorf("no upstream for %s", ep.Protocol)
 	}
 	key := os.Getenv(f[0] + "_KEY")
 	if key == "" {
 		return nil, fmt.Errorf("%s_KEY is not set", f[0])
 	}
-	if strings.Contains(path, "%s") {
-		path = fmt.Sprintf(path, model)
+	path := strings.ReplaceAll(ep.Path, ":model", model)
+	if ep.Request.Stream {
+		path += "?alt=sse"
 	}
 	h := http.Header{"Content-Type": {"application/json"}}
 	switch fam {

@@ -11,14 +11,33 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/moderation/sim"
 )
 
-// Modes (settings.mode, CONTRACTS §72.5): the master switch and the default
-// level in one (new-api enabled + default_level).
+// Legacy modes: the retired settings key mode (up to 0.15.x the master
+// switch and the default level in one). 0.16.0 reads it only while enabled
+// is absent (retiredKeys) and once to fill the binding modes (upgrade.go);
+// the console keeps it as stored so that 0.15.x nodes of a rolling upgrade,
+// or after a rollback, go on as before. Remove with retiredKeys.
 const (
 	ModeOff     = "off"
-	ModeObserve = "observe" // on, default level observe: post unless the user is at the enforce level
-	ModeEnforce = "enforce" // on, default level enforce: pre unless the user is at the observe level
+	ModeObserve = "observe"
+	ModeEnforce = "enforce"
+)
+
+// Binding modes (flow_groups.mode, flow_accounts.mode; CONTRACTS §72.18):
+// how the requests a binding covers are moderated.
+const (
+	BindingPost = "post" // in the background; the request is sent at once
+	BindingPre  = "pre"  // first; a hit refuses the request
+)
+
+// Similarity block modes of a binding (sim_mode, simblock.go).
+const (
+	SimOff     = "off"
+	SimShadow  = "shadow"
+	SimEnforce = "enforce"
 )
 
 // Verdicts and actions of the 0.1 columns events.verdict / events.action, and
@@ -52,82 +71,77 @@ type Category struct {
 // limits CheckSettings accepts). Of the keys retired in 0.11.0 only those of
 // retiredKeys are read, from settings not saved since (transitional).
 type Settings struct {
-	Mode string `json:"mode"`
+	// Enabled is the master switch (0.16.0; it replaced mode): off, no
+	// binding applies.
+	Enabled bool `json:"enabled"`
 
 	InputMaxChars int `json:"input_max_chars"`
 	MinChars      int `json:"min_chars"`
 	// VerdictCacheDays is how long a cached verdict lives; 0 = no cache.
 	VerdictCacheDays int `json:"verdict_cache_days"`
-	CacheEntries     int `json:"cache_entries"`
 	MaxConcurrency   int `json:"max_concurrency"`
 	QueueSize        int `json:"queue_size"`
 	TTFTTimeoutMs    int `json:"ttft_timeout_ms"`
 
-	// Chunking and admission (CONTRACTS §72.4, §72.5; 0.6.0).
-	InputMaxChunks    int    `json:"input_max_chunks"`
-	InputOverflow     string `json:"input_overflow"`
-	InputMaxImages    int    `json:"input_max_images"`
-	MaxInflightMB     int    `json:"max_inflight_mb"`
-	ErrorTextMaxChars int    `json:"error_text_max_chars"`
+	// Chunking and admission (CONTRACTS §72.4, §72.5; 0.6.0). A request with
+	// more chunks than input_max_chunks is sampled (0.16.0: always).
+	InputMaxChunks int `json:"input_max_chunks"`
+	InputMaxImages int `json:"input_max_images"`
+	MaxInflightMB  int `json:"max_inflight_mb"`
 
 	BlockStatus  int    `json:"block_status"`
 	BlockMessage string `json:"block_message"`
-	// HitReplay and FailPolicy (CONTRACTS §72.5, 0.10.0): what is beside a
-	// replayed hit, and what a request whose moderation failed gets.
-	HitReplay  string `json:"hit_replay"`
+	// FailPolicy (CONTRACTS §72.5, 0.10.0): what a pre request whose
+	// moderation failed gets.
 	FailPolicy string `json:"fail_policy"`
 
-	RecordPass       bool `json:"record_pass"`
-	RecordOverturned bool `json:"record_overturned"`
-	RecordErrors     bool `json:"record_errors"`
-	StoreText        bool `json:"store_text"`
-	// RecordPassInputMessage: with store_text, records without a stage hit
-	// (passes) keep the raw messages too (new-api record_pass_input_message).
-	RecordPassInputMessage bool `json:"record_pass_input_message"`
+	RecordPass bool `json:"record_pass"`
+	// StoreText keeps the moderated text and the raw messages of the
+	// records (0.16.0: record_pass_input_message folded in).
+	StoreText bool `json:"store_text"`
 
-	HitRetentionDays        int `json:"hit_retention_days"`
-	OverturnedRetentionDays int `json:"overturned_retention_days"`
-	ErrorRetentionDays      int `json:"error_retention_days"`
-	PassRetentionDays       int `json:"pass_retention_days"`
+	HitRetentionDays int `json:"hit_retention_days"`
+	// OtherRetentionDays keeps the overturned and the error records (0.16.0:
+	// overturned_retention_days and error_retention_days in one).
+	OtherRetentionDays int `json:"other_retention_days"`
 
 	AutoWatch bool `json:"auto_watch"`
 	WatchDays int  `json:"watch_days"`
-	// EscalateViolations violations within EscalateWindowSeconds put a user
-	// at the enforce level (0 = off; CONTRACTS §72.8 0.10.0).
-	EscalateViolations    int `json:"escalate_violations"`
-	EscalateWindowSeconds int `json:"escalate_window_seconds"`
-
-	BanThreshold     int `json:"ban_threshold"`
-	BanWindowSeconds int `json:"ban_window_seconds"`
-	BanDurationHours int `json:"ban_duration_hours"`
-
-	JevDefaultSet *JevQuestions `json:"jev_default_set"`
 
 	// Statistics, alerts and notifications (CONTRACTS §72.14).
 	ErrorRateAlertPercent int    `json:"error_rate_alert_percent"`
 	StatsRetentionDays    int    `json:"stats_retention_days"`
 	NotifyWebhookURL      string `json:"notify_webhook_url"`
 	NotifyWebhookSecret   string `json:"notify_webhook_secret"`
+
+	// The similarity block (CONTRACTS §72.19, simblock.go).
+	SimEnabled            bool    `json:"sim_enabled"`
+	SimBlockThreshold     float64 `json:"sim_block_threshold"`
+	SimReviewThreshold    float64 `json:"sim_review_threshold"`
+	SimContainment        float64 `json:"sim_containment"`
+	SimConfirmedThreshold float64 `json:"sim_confirmed_threshold"`
+	SimMinShingles        int     `json:"sim_min_shingles"`
+
+	// legacyMode and legacyJevSet are the retired keys mode and
+	// jev_default_set as stored ("" and nil: absent), for the one-time
+	// conversions of upgrade.go; legacyJevSet is also the default question
+	// set until the settings drop it.
+	legacyMode   string
+	legacyJevSet *JevQuestions
 }
 
 // DefaultBlockMessage is the default deny message of a hit.
 const DefaultBlockMessage = "Your request was blocked by content moderation. Please revise your input and try again."
 
-// input_overflow: what a request with more chunks than input_max_chunks
-// gets (CONTRACTS §72.4).
+// Settings fixed since 0.16.0 (CONTRACTS §72.10): what they were by default.
 const (
-	OverflowSample = "sample" // the first, the last and evenly spread chunks run
-	OverflowBlock  = "block"  // pre: refused; post: sampled like OverflowSample
-)
-
-// hit_replay: what a request holding a cached hit set gets.
-const (
-	// HitReplayNewContent: the hit is replayed (a pre request is refused,
-	// replayMessage) and, after the request, what is beside the hit set is
-	// moderated.
-	HitReplayNewContent = "new_content"
-	// HitReplayWhole: the replay decides the whole request (0.9.3).
-	HitReplayWhole = "whole"
+	// cacheEntries caps the verdict cache of a node (cache_entries).
+	cacheEntries = 100000
+	// errorTextMaxChars is the text an error record keeps
+	// (error_text_max_chars).
+	errorTextMaxChars = 2000
+	// passRetentionDays keeps the pass records (pass_retention_days).
+	passRetentionDays = 3
 )
 
 // fail_policy: what a request whose moderation failed gets (failResponse).
@@ -136,25 +150,23 @@ const (
 	FailClosePre = "close_pre" // a pre request is refused with 503
 )
 
-// MsgHistoryHit follows the deny message of a replayed hit under hit_replay
-// = new_content: the hit is in content the request sent again - the history
+// MsgHistoryHit follows the deny message of a replayed hit: the hit is in content the request sent again - the history
 // of a conversation, mostly - so rewording the new message does not help.
 const MsgHistoryHit = "The conversation history contains content that was already flagged; please clear the context and try again."
 
 // DefaultSettings returns the defaults of every setting.
 func DefaultSettings() Settings {
 	return Settings{
-		Mode:          ModeOff,
 		InputMaxChars: 12000, MinChars: 2,
-		VerdictCacheDays: 7, CacheEntries: 100000,
-		MaxConcurrency: 16, QueueSize: 1000, TTFTTimeoutMs: 10000,
-		InputMaxChunks: 8, InputOverflow: OverflowSample, InputMaxImages: 8, MaxInflightMB: 128, ErrorTextMaxChars: 2000,
-		BlockStatus: 403, BlockMessage: DefaultBlockMessage, HitReplay: HitReplayNewContent, FailPolicy: FailOpen,
-		RecordOverturned: true, RecordErrors: true, StoreText: true, RecordPassInputMessage: true,
-		HitRetentionDays: 180, OverturnedRetentionDays: 30, ErrorRetentionDays: 7, PassRetentionDays: 3,
-		AutoWatch: true, WatchDays: 30, EscalateWindowSeconds: 3600,
-		BanWindowSeconds: 86400, BanDurationHours: 24,
+		VerdictCacheDays: 7,
+		MaxConcurrency:   16, QueueSize: 1000, TTFTTimeoutMs: 10000,
+		InputMaxChunks: 8, InputMaxImages: 8, MaxInflightMB: 128,
+		BlockStatus: 403, BlockMessage: DefaultBlockMessage, FailPolicy: FailOpen,
+		StoreText:        true,
+		HitRetentionDays: 180, OtherRetentionDays: 30,
+		AutoWatch: true, WatchDays: 30,
 		ErrorRateAlertPercent: 5, StatsRetentionDays: 90,
+		SimBlockThreshold: 0.85, SimReviewThreshold: 0.5, SimContainment: 0.9, SimConfirmedThreshold: 0.8, SimMinShingles: 30,
 	}
 }
 
@@ -180,6 +192,7 @@ func DecodeSettings(raw []byte) (Settings, error) {
 	d.storage(&s)
 	d.watch(&s)
 	d.notify(&s)
+	d.sim(&s)
 	d.retired(&s)
 	return s, nil
 }
@@ -233,17 +246,19 @@ func (d decoder) has(k string) bool {
 	return ok && string(v) != "null"
 }
 
-// retiredKey is a key 0.11.0 removed from the settings that is still read
-// while its successor is absent. The core keeps the stored values until the
-// settings are saved again, and the console folds them into their successors
-// when it saves (settingsForm.ts RETIRED), so only settings not saved since
-// 0.11.0 hold them (CONTRACTS §72.10).
+// retiredKey is a removed key that is still read while its successor is
+// absent. The core keeps the stored values until the settings are saved
+// again, and the console folds them into their successors when it saves
+// (settingsForm.ts RETIRED), so only settings not saved since hold them
+// (CONTRACTS §72.10). The keys 0.16.0 retired without a successor
+// (escalate_*, ban_*, hit_replay, input_overflow, cache_entries,
+// record_overturned, record_errors, record_pass_input_message,
+// error_text_max_chars, pass_retention_days, api_key) are not read at all.
 //
-// Transitional: 0.12.1 reads them the same way and the stored settings of a
-// deployment are not known to be saved since 0.11.0, so the upgrade to 0.13.0
-// keeps them. Remove them, and RETIRED, in the first release after every
-// deployment has saved its moderation settings once under 0.13.0 (its GET
-// /plugins/moderation/settings holds none of these keys).
+// Transitional: remove them, and RETIRED, in the first release after every
+// deployment has saved its moderation settings once under 0.16.0 (its GET
+// /plugins/moderation/settings holds none of these keys but mode, which the
+// console keeps for 0.15.x nodes; 0.17.0 drops it).
 type retiredKey struct {
 	key, successor string
 	read           func(d decoder, s *Settings)
@@ -259,11 +274,6 @@ var retiredKeys = []retiredKey{
 			s.VerdictCacheDays = clampInt(int(math.Ceil(min(ttl, 604800)/86400)), 0, 7)
 		}
 	}},
-	{"ban_window_hours", "ban_window_seconds", func(d decoder, s *Settings) {
-		hours := 24
-		d.integer("ban_window_hours", &hours, 1, 8760)
-		s.BanWindowSeconds = hours * 3600
-	}},
 	// 0.1 kept every record retention_days: settings without
 	// hit_retention_days keep the hits at least as long (as 0.10.0 did).
 	{"retention_days", "hit_retention_days", func(d decoder, s *Settings) {
@@ -271,6 +281,22 @@ var retiredKeys = []retiredKey{
 		d.integer("retention_days", &days, 1, 3650)
 		s.HitRetentionDays = max(s.HitRetentionDays, days)
 	}},
+	// mode off was the master switch off.
+	{"mode", "enabled", func(d decoder, s *Settings) { s.Enabled = s.legacyMode != "" && s.legacyMode != ModeOff }},
+	// The overturned and the error records are kept as long as the longer
+	// of the two retentions was.
+	{"overturned_retention_days", "other_retention_days", foldOtherRetention},
+	{"error_retention_days", "other_retention_days", foldOtherRetention},
+}
+
+// foldOtherRetention reads overturned_retention_days and
+// error_retention_days into other_retention_days: the longer one (each
+// absent one counts as its old default, 30 and 7).
+func foldOtherRetention(d decoder, s *Settings) {
+	overturned, errs := 30, 7
+	d.integer("overturned_retention_days", &overturned, 1, 3650)
+	d.integer("error_retention_days", &errs, 1, 3650)
+	s.OtherRetentionDays = max(overturned, errs)
 }
 
 // retired applies retiredKeys.
@@ -295,55 +321,59 @@ func (d decoder) enum(k string, dst *string, allowed ...string) {
 }
 
 func (d decoder) general(s *Settings) {
-	d.enum("mode", &s.Mode, ModeOff, ModeObserve, ModeEnforce)
+	d.boolean("enabled", &s.Enabled)
+	d.enum("mode", &s.legacyMode, ModeOff, ModeObserve, ModeEnforce)
 	d.integer("input_max_chars", &s.InputMaxChars, 256, 100000)
 	d.integer("min_chars", &s.MinChars, 0, 1000)
 	d.integer("verdict_cache_days", &s.VerdictCacheDays, 0, 30)
-	d.integer("cache_entries", &s.CacheEntries, 1000, 1000000)
 	d.integer("max_concurrency", &s.MaxConcurrency, 1, 256)
 	d.integer("ttft_timeout_ms", &s.TTFTTimeoutMs, 1000, 60000)
 	d.integer("queue_size", &s.QueueSize, 1, 100000)
 	d.integer("input_max_chunks", &s.InputMaxChunks, 1, 32)
-	d.enum("input_overflow", &s.InputOverflow, OverflowSample, OverflowBlock)
 	d.integer("input_max_images", &s.InputMaxImages, 0, 32)
 	d.integer("max_inflight_mb", &s.MaxInflightMB, 16, 4096)
-	d.integer("error_text_max_chars", &s.ErrorTextMaxChars, 0, 100000)
 	d.integer("block_status", &s.BlockStatus, 400, 599)
 	d.str("block_message", &s.BlockMessage)
 	s.BlockMessage = textutil.TruncateRunes(strings.TrimSpace(s.BlockMessage), 500)
 	if s.BlockMessage == "" {
 		s.BlockMessage = DefaultBlockMessage
 	}
-	d.enum("hit_replay", &s.HitReplay, HitReplayNewContent, HitReplayWhole)
 	d.enum("fail_policy", &s.FailPolicy, FailOpen, FailClosePre)
 	if v, ok := d.m["jev_default_set"]; ok {
 		var q JevQuestions
 		if json.Unmarshal(v, &q) == nil && q.Validate() == nil {
-			s.JevDefaultSet = &q
+			s.legacyJevSet = &q
 		}
 	}
 }
 
 func (d decoder) storage(s *Settings) {
 	d.boolean("record_pass", &s.RecordPass)
-	d.boolean("record_overturned", &s.RecordOverturned)
-	d.boolean("record_errors", &s.RecordErrors)
 	d.boolean("store_text", &s.StoreText)
-	d.boolean("record_pass_input_message", &s.RecordPassInputMessage)
 	d.integer("hit_retention_days", &s.HitRetentionDays, 1, 3650)
-	d.integer("overturned_retention_days", &s.OverturnedRetentionDays, 1, 3650)
-	d.integer("error_retention_days", &s.ErrorRetentionDays, 1, 3650)
-	d.integer("pass_retention_days", &s.PassRetentionDays, 1, 3)
+	d.integer("other_retention_days", &s.OtherRetentionDays, 1, 3650)
 }
 
 func (d decoder) watch(s *Settings) {
 	d.boolean("auto_watch", &s.AutoWatch)
 	d.integer("watch_days", &s.WatchDays, 1, 365)
-	d.integer("escalate_violations", &s.EscalateViolations, 0, 1000)
-	d.integer("escalate_window_seconds", &s.EscalateWindowSeconds, 1, 31536000)
-	d.integer("ban_threshold", &s.BanThreshold, 0, 1000)
-	d.integer("ban_window_seconds", &s.BanWindowSeconds, 1, 31536000)
-	d.integer("ban_duration_hours", &s.BanDurationHours, 0, 87600)
+}
+
+func (d decoder) sim(s *Settings) {
+	d.boolean("sim_enabled", &s.SimEnabled)
+	d.fraction("sim_block_threshold", &s.SimBlockThreshold)
+	d.fraction("sim_review_threshold", &s.SimReviewThreshold)
+	d.fraction("sim_containment", &s.SimContainment)
+	d.fraction("sim_confirmed_threshold", &s.SimConfirmedThreshold)
+	d.integer("sim_min_shingles", &s.SimMinShingles, 1, 1000)
+}
+
+// fraction reads a number between 0 and 1 (clamped).
+func (d decoder) fraction(k string, dst *float64) {
+	var f float64
+	if d.num(k, &f) {
+		*dst = math.Max(0, math.Min(f, 1))
+	}
 }
 
 func (d decoder) notify(s *Settings) {
@@ -372,54 +402,40 @@ func clampInt(v, lo, hi int) int {
 type config struct {
 	Settings
 
-	enabled      bool   // mode != off
-	defaultLevel string // level of a user without a watch entry (mode)
 	settingsHash string
 	cacheTTL     time.Duration
 	ttft         time.Duration
-	banWindow    time.Duration
-	banDuration  time.Duration // 0 = until unblocked
 	watchFor     time.Duration
 	retention    map[string]time.Duration // by result
 	jevDefault   JevQuestions
 	limits       planLimits // chunking of the moderated content
 	maxInflight  int64      // bytes of hook requests in progress (max_inflight_mb)
-
-	// escalateWindow: escalate_window_seconds (escalates).
-	escalateWindow time.Duration
+	simCfg       sim.Config // the similarity block's thresholds (simConfig)
 }
 
 // compile derives the runtime config from settings.
 func compile(s Settings) *config {
 	c := &config{Settings: s}
-	c.enabled = s.Mode != ModeOff
 	c.limits = planLimits{maxChars: s.InputMaxChars, maxChunks: s.InputMaxChunks, maxImages: s.InputMaxImages}
 	c.maxInflight = int64(s.MaxInflightMB) << 20
-	c.defaultLevel = LevelObserve
-	if s.Mode == ModeEnforce {
-		c.defaultLevel = LevelEnforce
-	}
+	c.simCfg = simConfig(s)
 	c.cacheTTL = time.Duration(s.VerdictCacheDays) * 24 * time.Hour
 	c.ttft = time.Duration(s.TTFTTimeoutMs) * time.Millisecond
-	c.banWindow = time.Duration(s.BanWindowSeconds) * time.Second
-	c.escalateWindow = time.Duration(s.EscalateWindowSeconds) * time.Second
-	c.banDuration = time.Duration(s.BanDurationHours) * time.Hour
 	c.watchFor = time.Duration(s.WatchDays) * 24 * time.Hour
 	day := 24 * time.Hour
 	c.retention = map[string]time.Duration{
 		ResultBlock: time.Duration(s.HitRetentionDays) * day, ResultHit: time.Duration(s.HitRetentionDays) * day,
-		ResultOverturned: time.Duration(s.OverturnedRetentionDays) * day,
-		ResultError:      time.Duration(s.ErrorRetentionDays) * day, ResultPass: time.Duration(s.PassRetentionDays) * day,
+		ResultOverturned: time.Duration(s.OtherRetentionDays) * day,
+		ResultError:      time.Duration(s.OtherRetentionDays) * day, ResultPass: passRetentionDays * day,
 	}
-	c.jevDefault, _ = DefaultQuestions(s.JevDefaultSet)
+	// Until the settings drop jev_default_set, the auditors that ask the
+	// default set ask it: upgrade.go copies it into them once.
+	c.jevDefault, _ = DefaultQuestions(s.legacyJevSet)
 	return c
 }
 
 // replayMessage is the deny message of a replayed hit.
 func (c *config) replayMessage() string {
-	if c.HitReplay == HitReplayWhole {
-		return c.BlockMessage
-	}
 	return c.BlockMessage + " " + MsgHistoryHit
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { accountType, chooseProxy, marked, nav, render, savedAccount, sectionOf, sections } from './testing/accountEditor'
 import { mocks, ownership, perms, pluginStore } from './testing/editorState'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { config, flushPromises, shallowMount } from '@vue/test-utils'
 import { ApiError } from '@sub2api/host'
 import { i18n } from '@/i18n'
 import type { Account, AccountType } from '@/api/types'
@@ -10,9 +10,8 @@ import ModelLimitsEditor from './ModelLimitsEditor.vue'
 import ModelMappingEditor from './ModelMappingEditor.vue'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import HeaderOverrideField from './headerOverride/HeaderOverrideField.vue'
-import ModelProtocolsCard from './protocols/ModelProtocolsCard.vue'
-import OwnProtocolsField from './protocols/OwnProtocolsField.vue'
-import { codex, openai } from './protocols/fixtures'
+import ProtocolsCard from './protocols/ProtocolsCard.vue'
+import { codex, codexRules, openai } from './protocols/fixtures'
 
 describe('common controls of the account type (docs/COMMON-CONTROLS.md §2)', () => {
   const declared = {
@@ -74,7 +73,7 @@ describe('common controls of the account type (docs/COMMON-CONTROLS.md §2)', ()
     expect(body).not.toHaveProperty('rpm_limit')
   })
 
-  it('switching the auth method applies the new type\'s fixed controls and untouched defaults, keeping edits', async () => {
+  it('switching the auth method starts the controls over from the new type\'s defaults', async () => {
     const group = { ...accountType, plugin_key: 'demo', creation_group: 'demo' }
     const w = render(undefined, false, { ...group, type: 'a' } as unknown as AccountType)
     await flushPromises()
@@ -82,7 +81,7 @@ describe('common controls of the account type (docs/COMMON-CONTROLS.md §2)', ()
     w.getComponent(ModelLimitsEditor).vm.$emit('update:modelValue', [{ lists: [['m-1']], max_concurrency: 0, rpm_limit: 3, tpm_limit: 0, spm_limit: 0, spm_window_seconds: 60 }])
     await w.setProps({ accountType: { ...group, type: 'b', default_limits: { weight: 6, priority: 1 }, common_controls: { model_limits: { configurable: false } } } as unknown as AccountType })
     await flushPromises()
-    expect((input(w, 'priority').element as HTMLInputElement).value).toBe('42')
+    expect((input(w, 'priority').element as HTMLInputElement).value).toBe('1')
     expect((input(w, 'weight').element as HTMLInputElement).value).toBe('6')
     expect(w.getComponent(ModelLimitsEditor).props('modelValue')).toEqual([])
   })
@@ -208,66 +207,124 @@ describe('account field permissions', () => {
   })
 })
 
-describe('account protocols (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1)', () => {
+describe('account protocols (DESIGN-2026-12-05-PROTOCOL-FLOW §2)', () => {
+  // The protocol card is drawn for real: its flows, entries, model panel and JSON view.
+  const deep = { ProtocolsCard: false, ProtocolFlow: false, FlowEntry: false, FlowExit: false, ModelScopePanel: false, STooltip: false, UnknownProtocolChips: false, ProtocolIssues: false, SBadge: false, SCheckbox: false, SChip: false, SButton: false, STextarea: false }
+  let stubs: typeof config.global.stubs
   beforeEach(() => {
     vi.clearAllMocks()
     i18n.global.locale.value = 'zh'
     mocks.get.mockImplementation((path: string) => Promise.resolve(path === '/accounts/auto-disable' ? { enabled: true } : {}))
     mocks.patch.mockResolvedValue(savedAccount())
     mocks.post.mockResolvedValue(savedAccount())
+    stubs = config.global.stubs
+    config.global.stubs = { ...stubs, ...deep }
+  })
+  afterEach(() => {
+    config.global.stubs = stubs
   })
   const openaiType = { ...accountType, ...openai } as AccountType
+  const codexType = { ...accountType, ...codex } as AccountType
+  const codexRulesType = { ...accountType, ...codexRules, default_models: ['gpt-5.5', 'gpt-image-2'] } as AccountType
   const bound = () => ({ ...savedAccount(), models: ['gpt-5.6', 'claude-sonnet-4-5'], protocols: ['openai.chat', 'openai.responses'], model_protocols: [{ models: ['claude-sonnet-4-5'], protocols: ['anthropic.messages'] }] }) as Account
   const section = (w: ReturnType<typeof render>) => sections(w).find(s => s.key === 'models')!
-  const editorOf = (w: ReturnType<typeof render>) => w.getComponent(OwnProtocolsField).props('editor')
+  const editorOf = (w: ReturnType<typeof render>) => w.getComponent(ProtocolsCard).props('editor')
   const policy = (w: ReturnType<typeof render>) => w.get('[data-testid="account-conversion-policy-select"]')
+  /** The checkbox of an entry converted into an exit, or of the exit itself (its own protocol). */
+  const box = (w: ReturnType<typeof render>, exit: string, protocol: string) =>
+    w.get(`[data-testid="protocol-flow"][data-exit="${exit}"] ${protocol === exit ? '[data-testid="protocol-exit"]' : `[data-protocol="${protocol}"]`} input`)
+  async function tick(w: ReturnType<typeof render>, exit: string, protocol: string, on: boolean) {
+    await box(w, exit, protocol).setValue(on)
+    await flushPromises()
+  }
+  const ticked = (w: ReturnType<typeof render>, exit: string, protocol: string) => (box(w, exit, protocol).element as HTMLInputElement).checked
+  const submit = async (w: ReturnType<typeof render>) => { await w.get('form').trigger('submit'); await flushPromises() }
 
-  it('names the section "protocols and models" and orders its cards: own protocols, models and mapping, protocols per model', async () => {
+  it('names the section "protocols and models" and puts the protocol card, a flow per exit, after the models card', async () => {
     const w = render(bound(), false, openaiType)
     await flushPromises()
     expect(section(w).label).toBe('协议与模型')
     const cards = [...w.get('[data-tab="models"]').element.children].map(c => c.getAttribute('data-testid') || c.tagName.toLowerCase())
-    expect(cards).toEqual(['own-protocols-card', 'div', 'model-protocols-card-stub'])
-    expect(w.get('[data-testid="own-protocols-card"]').findComponent(OwnProtocolsField).exists()).toBe(true)
-    // Both cards work on one state; the matrix gets the model list and the mapping.
-    const card = w.getComponent(ModelProtocolsCard)
-    expect(card.props('editor')).toBe(editorOf(w))
-    expect([card.props('models'), card.props('mapping')]).toEqual([['gpt-5.6', 'claude-sonnet-4-5'], {}])
+    expect(cards).toEqual(['div', 'protocols-card'])
+    expect(w.findAll('[data-testid="protocol-flow"]').map(f => f.attributes('data-exit'))).toEqual(['openai.chat', 'openai.responses', 'openai.responses_ws', 'openai.embeddings'])
+    // The card works on the editor's state, which has the model list, and on the mapping.
+    expect(editorOf(w).columns.value.own).toHaveLength(4)
+    expect([editorOf(w).models.value, w.getComponent(ProtocolsCard).props('mapping')]).toEqual([['gpt-5.6', 'claude-sonnet-4-5'], {}])
   })
 
-  it('loads the binding of the account, sums it up in the navigation and saves both fields', async () => {
-    const w = render(bound(), false, openaiType)
+  it('loads the binding of the account, sums it up in the navigation and saves the three fields', async () => {
+    const w = render({ ...bound(), extra_protocols: ['gemini.generate'] } as Account, false, openaiType)
     await flushPromises()
-    expect(section(w).summary).toBe('协议 2/4 · 限定 1 个模型 · 转换 1 个 · 2 个模型')
-    const editor = editorOf(w)
-    editor.setMode('all')
-    editor.rules.value = { ...editor.rules.value, 'gpt-5.6': ['openai.chat'] }
-    await flushPromises()
-    expect(section(w).summary).toBe('协议 4/4 · 限定 2 个模型 · 转换 1 个 · 2 个模型')
-    await w.get('form').trigger('submit'); await flushPromises()
+    expect(section(w).summary).toBe('出口 2/4 · 协议转换 1 · 限定 1 个模型 · 2 个模型')
+    expect([ticked(w, 'openai.chat', 'gemini.generate'), ticked(w, 'openai.responses_ws', 'openai.responses_ws')]).toEqual([true, false])
+    await tick(w, 'openai.responses_ws', 'openai.responses_ws', true)
+    await tick(w, 'openai.embeddings', 'openai.embeddings', true)
+    await tick(w, 'openai.chat', 'gemini.generate', false)
+    expect(section(w).summary).toBe('出口 4/4 · 限定 1 个模型 · 2 个模型')
+    await submit(w)
     expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({
       protocols: null,
-      model_protocols: [{ models: ['claude-sonnet-4-5'], protocols: ['anthropic.messages'] }, { models: ['gpt-5.6'], protocols: ['openai.chat'] }]
+      extra_protocols: [],
+      model_protocols: [{ models: ['claude-sonnet-4-5'], protocols: ['openai.responses_ws', 'openai.embeddings', 'anthropic.messages'] }]
     }))
   })
 
-  it('creates an account on every own protocol and without conversion unless told otherwise', async () => {
+  it('creates an account on every declared protocol and no extra one unless told otherwise, and always says so', async () => {
     const w = render(undefined, false, openaiType)
     await flushPromises()
-    expect(section(w).summary).toBe('协议 4/4 · 不转换 · 全部模型')
+    expect(section(w).summary).toBe('出口 4/4 · 全部模型')
     await w.get('input').setValue('new')
-    await w.get('form').trigger('submit'); await flushPromises()
-    expect(mocks.post).toHaveBeenCalledWith('/accounts', expect.objectContaining({ protocols: null, model_protocols: [] }))
+    await submit(w)
+    // extra_protocols is sent even when empty: an account created without the field opens none (design #25 §UB.1.4).
+    expect(mocks.post).toHaveBeenCalledWith('/accounts', expect.objectContaining({ protocols: null, extra_protocols: [], model_protocols: [] }))
+  })
+
+  it('creates an account with the entries its plugin suggests ticked, and sends what is ticked when it is saved', async () => {
+    const w = render(undefined, false, codexType)
+    await flushPromises()
+    expect(ticked(w, 'openai.responses', 'openai.chat')).toBe(true)
+    expect(w.get('[data-testid="protocol-flow"] [data-protocol="openai.chat"]').text()).toContain('插件建议')
+    expect(section(w).summary).toBe('出口 1/1 · 协议转换 1 · 全部模型')
+    await w.get('input').setValue('new')
+    await submit(w)
+    expect(mocks.post).toHaveBeenLastCalledWith('/accounts', expect.objectContaining({ extra_protocols: ['openai.chat'] }))
+    // Unticked by the user: the request says none, it does not leave the field out.
+    await tick(w, 'openai.responses', 'openai.chat', false)
+    await submit(w)
+    expect(mocks.post.mock.lastCall![1]).toHaveProperty('extra_protocols', [])
+    // A saved account is never given the suggestion.
+    const saved = render(savedAccount(), false, codexType)
+    await flushPromises()
+    expect(ticked(saved, 'openai.responses', 'openai.chat')).toBe(false)
+  })
+
+  it('creates an account with the model rules its plugin suggests, sends none once cleared, and never gives them to a saved one', async () => {
+    const w = render(undefined, false, codexRulesType)
+    await flushPromises()
+    expect(editorOf(w).rules.value).toEqual({ 'gpt-image-2': ['openai.images'] })
+    await w.get('input').setValue('new')
+    await submit(w)
+    expect(mocks.post).toHaveBeenLastCalledWith('/accounts', expect.objectContaining({
+      models: ['gpt-5.5', 'gpt-image-2'], extra_protocols: ['openai.chat'], model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }]
+    }))
+    // Everything unticked: the request says none for both fields, it does not leave them out.
+    editorOf(w).rules.value = {}
+    await tick(w, 'openai.responses', 'openai.chat', false)
+    await submit(w)
+    expect(mocks.post.mock.lastCall![1]).toMatchObject({ extra_protocols: [], model_protocols: [] })
+    const saved = render(savedAccount(), false, codexRulesType)
+    await flushPromises()
+    expect(editorOf(saved).rules.value).toEqual({})
   })
 
   it('leaves the protocols of an account whose type is gone out of the request', async () => {
     const w = shallowMount(AccountEditor, { props: { accountType: null, account: { ...bound(), orphaned: true } as Account }, global: { plugins: [i18n] } })
     await flushPromises()
-    expect(w.findComponent(OwnProtocolsField).exists()).toBe(false)
-    expect(w.findComponent(ModelProtocolsCard).exists()).toBe(false)
-    await w.get('form').trigger('submit'); await flushPromises()
+    expect(w.findComponent(ProtocolsCard).exists()).toBe(false)
+    await submit(w)
     const body = mocks.patch.mock.calls[0][1]
     expect(body).not.toHaveProperty('protocols')
+    expect(body).not.toHaveProperty('extra_protocols')
     expect(body).not.toHaveProperty('model_protocols')
   })
 
@@ -275,88 +332,92 @@ describe('account protocols (DESIGN-2026-11-17-PROTOCOL-BINDING §5.1)', () => {
     const w = render({ ...bound(), model_protocols: [{ models: ['gpt-5.6'], protocols: [] }] } as Account, false, openaiType)
     await flushPromises()
     expect(marked(w)).toContain('models')
-    await w.get('form').trigger('submit'); await flushPromises()
+    expect(w.get('[data-testid="protocol-issues"]').text()).toContain('gpt-5.6')
+    await submit(w)
     expect(mocks.patch).not.toHaveBeenCalled()
     expect(nav(w).props('modelValue')).toBe('models')
-    const editor = editorOf(w)
-    editor.rules.value = {}
+    editorOf(w).rules.value = {}
     await flushPromises()
     expect(marked(w)).not.toContain('models')
-    // Every own protocol closed and nothing converted.
-    editor.setMode('custom')
-    for (const c of editor.columns.value.own) if (editor.protocols.value!.includes(c.key)) editor.toggleOwn(c)
-    await w.get('form').trigger('submit'); await flushPromises()
+    // Every exit unticked.
+    await tick(w, 'openai.chat', 'openai.chat', false)
+    await tick(w, 'openai.responses', 'openai.responses', false)
+    await submit(w)
     expect(mocks.patch).not.toHaveBeenCalled()
-    editor.rules.value = { 'gpt-5.6': ['anthropic.messages'] }
-    await w.get('form').trigger('submit'); await flushPromises()
-    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ protocols: [], model_protocols: [{ models: ['gpt-5.6'], protocols: ['anthropic.messages'] }] }))
+    await tick(w, 'openai.chat', 'openai.chat', true)
+    await submit(w)
+    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ protocols: ['openai.chat'], model_protocols: [] }))
   })
 
   it('does not save while the JSON view holds a text it cannot take', async () => {
     const w = render(bound(), false, openaiType)
     await flushPromises()
-    const editor = editorOf(w)
-    editor.setView('json')
-    editor.text.value = '{"model_protocols": 1}'
-    await w.get('form').trigger('submit'); await flushPromises()
+    await w.get('[data-testid="protocols-view"]').findAll('input[type="radio"]')[1].setValue()
+    const json = w.get('[data-testid="protocols-json"]')
+    expect(w.find('[data-testid="protocol-flow"]').exists()).toBe(false)
+    await json.setValue('{"openai.chat": 1}')
+    await submit(w)
     expect(mocks.patch).not.toHaveBeenCalled()
     expect(nav(w).props('modelValue')).toBe('models')
-    editor.text.value = '{"protocols": ["openai.chat"]}'
-    await w.get('form').trigger('submit'); await flushPromises()
-    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ protocols: ['openai.chat'], model_protocols: [] }))
+    await json.setValue('{"openai.chat": {"models": ["*"]}}')
+    await submit(w)
+    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ protocols: ['openai.chat'], extra_protocols: [], model_protocols: [] }))
   })
 
-  it('shows the server errors of the two fields in their cards and marks the section', async () => {
+  it('shows the server errors of the three fields in the card and marks the section', async () => {
     mocks.patch.mockRejectedValueOnce(new ApiError(400, { code: 'invalid_argument', message: 'invalid', details: { fields: [
       { field: 'protocols[1]', code: 'invalid', message: '不是本平台协议' },
+      { field: 'extra_protocols[0]', code: 'unsupported', message: 'no converter serves this protocol for the account type' },
+      { field: 'extra_protocols[1]', code: 'native', message: 'the account type declares this protocol' },
+      { field: 'extra_protocols', code: 'too_many', message: '太多了' },
       { field: 'model_protocols[0].protocols[0]', code: 'invalid', message: '不能服务此协议' }
     ] } }))
-    const w = render(bound(), false, openaiType)
+    const w = render({ ...bound(), extra_protocols: ['acme.chat', 'openai.chat'] } as Account, false, openaiType)
     await flushPromises()
-    await w.get('form').trigger('submit'); await flushPromises()
+    await submit(w)
     expect(nav(w).props('modelValue')).toBe('models')
     expect(marked(w)).toContain('models')
-    expect(w.getComponent(OwnProtocolsField).props('errors')).toEqual(['openai.responses: 不是本平台协议'])
-    expect(w.getComponent(ModelProtocolsCard).props('errors')).toMatchObject({ 'model_protocols[0].protocols[0]': '不能服务此协议' })
+    // An item's error is worded by its code, with the protocol's name; any other is the server's; an entry's names its models.
+    expect(w.findAll('[data-testid="protocols-error"]').map(l => l.text())).toEqual([
+      'openai.responses: 不是本平台协议',
+      'acme.chat 当前没有可用的转换器', 'Chat Completions 是这个账号类型直接支持的协议，不用勾选', '太多了',
+      '第 1 条（claude-sonnet-4-5）：不能服务此协议'
+    ])
   })
 
-  it('greys the conversion loss policy while no model is converted and no protocol adapted', async () => {
+  it('greys the conversion loss policy while the account converts nothing', async () => {
     const hint = (w: ReturnType<typeof render>) => w.get('[data-testid="account-conversion-policy-hint"]').text()
     const plain = render({ ...savedAccount(), conversion_loss_policy: 'safe' } as Account, false, openaiType)
     await flushPromises()
     expect(policy(plain).attributes('disabled')).toBeDefined()
-    expect(hint(plain)).toBe('未开启协议转换：没有模型开了转换，也没有开放需要适配的协议')
+    expect(hint(plain)).toBe('未开启协议转换：协议卡里没有勾选经通用协议转换的入口')
     // The saved policy is kept and sent as it is.
-    await plain.get('form').trigger('submit'); await flushPromises()
+    await submit(plain)
     expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ conversion_loss_policy: 'safe' }))
-    // A model with a conversion turns it on.
-    editorOf(plain).rules.value = { 'gpt-5.6': ['openai.chat', 'anthropic.messages'] }
-    await flushPromises()
+    // An entry ticked turns it on.
+    await tick(plain, 'openai.chat', 'anthropic.messages', true)
     expect(policy(plain).attributes('disabled')).toBeUndefined()
     expect(hint(plain)).toBe('生效：安全（覆盖账号分组设置）')
-    // So does an adapted own protocol (Codex chat), until the account closes it.
-    const adapted = render(savedAccount(), false, { ...accountType, ...codex } as AccountType)
+    // So does a saved one (Codex chat), until it is unticked.
+    const extra = render({ ...savedAccount(), extra_protocols: ['openai.chat'] } as Account, false, codexType)
     await flushPromises()
-    expect(policy(adapted).attributes('disabled')).toBeUndefined()
-    const editor = editorOf(adapted)
-    editor.setMode('custom')
-    editor.toggleOwn(editor.columns.value.own.find(c => c.via === 'adapted')!)
-    await flushPromises()
-    expect(policy(adapted).attributes('disabled')).toBeDefined()
+    expect(policy(extra).attributes('disabled')).toBeUndefined()
+    await tick(extra, 'openai.responses', 'openai.chat', false)
+    expect(policy(extra).attributes('disabled')).toBeDefined()
   })
 
-  it('keeps what was ticked when the auth method changes to a type with the same protocols, and starts over otherwise', async () => {
-    const device = { ...openaiType, type: 'device', creation_group: 'g' } as AccountType
-    const oauth = { ...openaiType, type: 'oauth', creation_group: 'g' } as AccountType
-    const other = { ...accountType, ...codex, type: 'codex', creation_group: 'g' } as AccountType
-    const w = render(undefined, false, device)
+  it('starts a new account over from the defaults of the auth method it changes to', async () => {
+    const plain = { ...codexRulesType, type: 'plain', creation_group: 'g', suggested_model_protocols: [], default_models: ['a'] } as AccountType
+    const rules = { ...codexRulesType, type: 'rules', creation_group: 'g' } as AccountType
+    const w = render(undefined, false, rules)
     await flushPromises()
     const editor = editorOf(w)
-    editor.setMode('custom')
-    editor.toggleOwn(editor.columns.value.own[0])
-    await w.setProps({ accountType: oauth })
-    expect(editor.binding().protocols).toEqual(['openai.responses', 'openai.responses_ws', 'openai.embeddings'])
-    await w.setProps({ accountType: other })
-    expect(editor.binding()).toEqual({ protocols: null, model_protocols: [] })
+    await tick(w, 'openai.responses', 'openai.chat', false)
+    editor.rules.value = { 'gpt-5.5': ['openai.responses'] }
+    await w.setProps({ accountType: plain })
+    expect([editor.binding(), editor.models.value]).toEqual([{ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [] }, ['a']])
+    await w.setProps({ accountType: rules })
+    expect(editor.binding()).toEqual({ protocols: null, extra_protocols: ['openai.chat'], model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }] })
   })
+
 })

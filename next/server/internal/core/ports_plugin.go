@@ -133,6 +133,10 @@ type PluginInfo struct {
 	Trust              string // official | verified | community | unsigned
 	// AssetBase is the public URL prefix for package assets (PluginAssetBase).
 	AssetBase string
+	// SDKVersion is the SDK version the plugin's process reported on this
+	// node (GetInfoResponse.sdk_version), "" when the generation's source
+	// does not know it.
+	SDKVersion string
 	// Conflicts lists the exclusive resources this generation could not give
 	// the plugin (another plugin claimed them first, or the core holds them);
 	// the plugin runs without them and the console shows it as abnormal.
@@ -302,8 +306,9 @@ func ActivePluginKeys(reg PluginRegistry) []string {
 
 // ProtocolConverters (owner: gateway) reports which protocol pairs the core
 // can convert (ARCHITECTURE 6.6): a client endpoint speaking clientProtocol
-// can be served by an account type whose upstream speaks upstreamProtocol,
-// with the quality and through the protocols Conversion describes.
+// can be served by an account type whose upstream speaks upstreamProtocol
+// when the first has an inbound side and the second an outbound side, with
+// the quality Conversion describes.
 type ProtocolConverters interface {
 	Conversion(clientProtocol, upstreamProtocol string) (Conversion, bool)
 }

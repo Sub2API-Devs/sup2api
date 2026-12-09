@@ -17,7 +17,7 @@ import AccountTypePicker from './AccountTypePicker.vue'
 import EntityPicker from '@/components/EntityPicker.vue'
 import UserRef from '@/components/entity/UserRef.vue'
 import AccountGroupsCell from './AccountGroupsCell.vue'
-import AccountProtocolMarks from './AccountProtocolMarks.vue'
+import AccountTypeIcon from './AccountTypeIcon.vue'
 import AccountEditor from './AccountEditor.vue'
 import AccountNumberCell from './AccountNumberCell.vue'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
@@ -46,6 +46,8 @@ import { useCredRefresh } from './useCredRefresh'
 import { useEnabledToggle } from './useEnabledToggle'
 import { useIdsFilter } from './useIdsFilter'
 import { useAccountFilters } from './useAccountFilters'
+import { useAccountTypeCounts } from './useAccountTypeCounts'
+import AccountTypeFilter from './AccountTypeFilter.vue'
 import { useSelection } from '@/composables/useSelection'
 import AccountBulkEditDialog from './AccountBulkEditDialog.vue'
 import AccountBulkDeleteDialog from './AccountBulkDeleteDialog.vue'
@@ -80,7 +82,9 @@ const list = useList<Account>(`/accounts?${new URLSearchParams(todayQuery())}`, 
   plugin_key: '', type: '', group_id: '', status: '', model: '', q: '', mine: '', owner_id: '', subordinates: '', created_by: '', orphaned: '', ids: ''
 })
 const { idsFilters, idsCommon, toolbarProps, clearIds } = useIdsFilter(list.filters)
-const { onlyMine, onlySubordinates, showOrphaned, typeFilter, statusOptions: statusSelectOptions, typeOptions, advancedOpen: advancedFilters, filterCount, hasAdvanced: hasAdvancedFilters, reset: resetFilters } = useAccountFilters(list.filters, clearIds)
+const { onlyMine, onlySubordinates, showOrphaned, typeFilter, statusOptions: statusSelectOptions, advancedOpen: advancedFilters, filterCount, hasAdvanced: hasAdvancedFilters, reset: resetFilters } = useAccountFilters(list.filters, clearIds)
+// Counts of the type filter, read again whenever the list loads.
+const typeCounts = useAccountTypeCounts(list.filters, list.items)
 
 // A quota column decoration declaring accountTypes (UI 3.8) is only for those types of its plugin.
 const quotaSlots = computed(() => plugins.slotEntries('account.list.quota'))
@@ -199,6 +203,16 @@ async function openDetail(a: Account) {
   }
 }
 
+/**
+ * A plugin detail tab changed the account on the server (a codex reset
+ * spent, CONTRACTS §91b.2): the tab has shown its result, so the detail
+ * closes and the list reloads the row's status and usage.
+ */
+function onDetailChanged(id: number) {
+  if (detail.value?.id === id) detailOpen.value = false
+  list.reload()
+}
+
 // ---------------------------------------------------------------- quota / balance / credential refresh, reset status
 // The snapshot of every row arrives with the list; "refresh" asks the upstream
 // for one account (force), with duplicate in-flight clicks coalesced. The
@@ -274,7 +288,7 @@ const denseRows = ref(true)
 
 <template>
   <div>
-    <SPageHeader :title="t('accounts.title')" :description="t('accounts.subtitle')" :filters-active-count="activeFilterCount(list.filters, ['q', 'plugin_key'])">
+    <SPageHeader :title="t('accounts.title')" :description="t('accounts.subtitle')" :filters-active-count="activeFilterCount(list.filters, ['q', 'type'])">
       <template #filters-primary>
         <SInput v-model="list.filters.q" icon="search" clearable class="w-44 2xl:w-56" :aria-label="t('accounts.listUi.search')" :placeholder="t('accounts.listUi.search')" />
         <!-- Plugin toolbar items and the chips of the ids they set stay in sight on a phone too. -->
@@ -282,7 +296,7 @@ const denseRows = ref(true)
         <SChip v-for="(f, key, i) in idsFilters" :key="key" tone="primary" closable :close-label="t('accounts.listUi.clearIds')" data-testid="ids-filter" @close="clearIds(String(key))">{{ i === 0 && idsCommon?.truncated ? t('accounts.listUi.idsTruncated', { label: f.label, n: MAX_ACCOUNT_BATCH }) : f.label }}</SChip>
       </template>
       <template #filters>
-        <SSelect v-model="typeFilter" :options="typeOptions" class="w-36 2xl:w-44" :aria-label="t('accounts.type')" />
+        <AccountTypeFilter v-model="typeFilter" :count="typeCounts.count" :total="typeCounts.total.value" />
         <EntityPicker v-model:id="list.filters.group_id" kind="group" class="w-48" data-testid="group-filter" />
         <SSelect v-model="list.filters.status" :options="statusSelectOptions" class="w-28 2xl:w-32" :aria-label="t('common.status')" />
         <SButton :variant="hasAdvancedFilters ? 'primary' : 'secondary'" :aria-expanded="advancedFilters" @click="advancedFilters = !advancedFilters">{{ t('accounts.listUi.advanced') }}</SButton>
@@ -350,7 +364,7 @@ const denseRows = ref(true)
       <template #cell-name="{ row }">
         <div class="min-w-56 max-w-[17rem] space-y-0.5">
           <div class="flex items-center gap-2"><span class="shrink-0 font-mono text-xxs text-fg-subtle">#{{ row.id }}</span><SLink as="button" class="min-w-0 truncate font-semibold" :title="row.name" @click="openDetail(row)">{{ row.name }}</SLink></div>
-          <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-fg-muted"><AccountProtocolMarks :account="row" :account-type="typeOf(row)" /><span :title="row.plugin_key">{{ accountTypes.pluginName(row.plugin_key) }}</span><span aria-hidden="true">/</span><span class="truncate" :title="accountTypes.typeLabel(row.plugin_key, row.type, row.type_label)">{{ accountTypes.typeLabel(row.plugin_key, row.type, row.type_label) }}</span><span v-if="row.last_used_at" class="shrink-0 text-xxs text-fg-subtle">· {{ formatRelative(row.last_used_at, t) }}</span></div>
+          <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-fg-muted"><AccountTypeIcon :account-type="typeOf(row)" /><span :title="row.plugin_key">{{ accountTypes.pluginName(row.plugin_key) }}</span><span aria-hidden="true">/</span><span class="truncate" :title="accountTypes.typeLabel(row.plugin_key, row.type, row.type_label)">{{ accountTypes.typeLabel(row.plugin_key, row.type, row.type_label) }}</span><span v-if="row.last_used_at" class="shrink-0 text-xxs text-fg-subtle">· {{ formatRelative(row.last_used_at, t) }}</span></div>
         </div>
       </template>
       <template #cell-groups="{ row }"><AccountGroupsCell :groups="groupTags(row)" /></template>
@@ -462,6 +476,7 @@ const denseRows = ref(true)
       @refresh-quota="detail && quotaRefresh.refresh(detail.id)"
       @refresh-balance="detail && balanceRefresh.refresh(detail.id)"
       @refresh-creds="detail && credRefresh.refresh(detail)"
+      @account-changed="onDetailChanged"
     />
   </div>
 </template>

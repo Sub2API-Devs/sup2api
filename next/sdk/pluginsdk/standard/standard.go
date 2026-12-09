@@ -41,7 +41,8 @@ type Type struct {
 	// Headers are written on every request of the type, in order, before
 	// the route's.
 	Headers []Header
-	// Routes are keyed by upstream protocol id ("openai.chat").
+	// Routes are keyed by upstream protocol id ("openai.chat"); a route
+	// serves every endpoint of its protocol (Request.Endpoint).
 	Routes map[string]Route
 	// DefaultProtocol is the route of a request without a protocol; ""
 	// rejects such a request.
@@ -80,7 +81,8 @@ type Auth struct {
 type Route struct {
 	// Path is appended to the base URL: the path, written the way it goes
 	// on the wire (escape what the request supplies with url.PathEscape),
-	// and an optional query. Path fixes a constant one.
+	// and an optional query; a protocol of several endpoints picks by
+	// Request.Endpoint. Path fixes a constant one.
 	Path func(*Request) string
 	// WebSocket makes the route a websocket turn, opened with GET (any other
 	// route is a POST): the URL is the handshake's (ws, wss), the headers the handshake's (no
@@ -157,7 +159,8 @@ func Field(name string) Value { return func(r *Request) string { return r.Field(
 // Path is a constant route path.
 func Path(p string) func(*Request) string { return func(*Request) string { return p } }
 
-// Test is the console's account test: a request on the route of Protocol.
+// Test is the console's account test: a request on the route of Protocol,
+// on the endpoint the core names for it (Request.Endpoint).
 type Test struct {
 	Protocol string
 	// Model is tested when the console names none.

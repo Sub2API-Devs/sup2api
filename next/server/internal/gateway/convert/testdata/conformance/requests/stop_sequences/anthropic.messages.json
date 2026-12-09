@@ -1,0 +1,14 @@
+{
+  "model": "client-model",
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Count to ten."
+    }
+  ],
+  "stop_sequences": [
+    "five",
+    "END"
+  ]
+}

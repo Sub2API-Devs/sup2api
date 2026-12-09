@@ -1,6 +1,6 @@
 {
   "reasoning": [
-    "1:response.candidates[0].content.parts[1]",
-    "1:response.candidates[0].content.parts[2]"
+    "response.candidates[0].content.parts[1]",
+    "response.candidates[0].content.parts[2]"
   ]
 }

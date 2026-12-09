@@ -17,10 +17,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
-// bindingConverters are the conversions of protocolGen: chat is adapted to
-// responses on the openai platform, messages converted to responses, and
-// (never routed: the gateway relays a WebSocket natively only) the
-// WebSocket protocol to responses.
+// bindingConverters are the conversions of protocolGen: chat, messages
+// and the WebSocket protocol (its turns over HTTP) are converted to
+// responses.
 type bindingConverters struct{}
 
 func (bindingConverters) Conversion(client, upstream string) (core.Conversion, bool) {
@@ -31,8 +30,9 @@ func (bindingConverters) Conversion(client, upstream string) (core.Conversion, b
 
 // protocolGen is testGen with the openai platform as the core declares it
 // (chat, embeddings, responses and the responses WebSocket), and two types
-// of a codex plugin: chatgpt serving only the responses endpoint of openai,
-// and full serving all of them.
+// of a codex plugin, which builds upstream WebSocket requests: chatgpt
+// serving only the responses endpoint of openai, and full serving all of
+// them.
 func protocolGen() (g *fakeGen, chatgpt, full core.AccountTypeBinding) {
 	g = testGen(&fakePlatform{})
 	for i := range g.plats {
@@ -51,24 +51,24 @@ func protocolGen() (g *fakeGen, chatgpt, full core.AccountTypeBinding) {
 		eps[3].Kind = manifest.EndpointKindWebSocket
 		g.plats[i].Platform.Endpoints = eps
 	}
-	codex := core.PluginInfo{Key: "codex"}
+	codex := core.PluginInfo{Key: "codex", Manifest: &manifest.Manifest{Capabilities: []manifest.Capability{{ID: manifest.CapPlatformWebSocket}}}}
 	chatgpt = core.AccountTypeBinding{Plugin: codex, Type: manifest.AccountType{ID: "chatgpt",
-		Platforms: []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"},
-			Adapted: map[string]manifest.AdaptOptions{"chat_completions": {}}}}}}
+		Platforms: []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}}}
 	full = core.AccountTypeBinding{Plugin: codex, Type: manifest.AccountType{ID: "full",
-		Platforms: []manifest.AccountPlatform{{Platform: "openai"}}}}
+		Platforms: []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough}}}}
 	g.plugins = append(g.plugins, codex)
 	g.types = append(g.types, chatgpt, full)
 	return g, chatgpt, full
 }
 
-// protocolList renders type protocols as "protocol via grade", own ones
-// marked with a leading "+".
+// protocolList renders type protocols as "protocol via grade", those not
+// reached through a conversion (typeProtocol.cross) marked with a leading
+// "+".
 func protocolList(served []typeProtocol) string {
 	var s []string
 	for _, tp := range served {
 		own := ""
-		if tp.own {
+		if !tp.cross {
 			own = "+"
 		}
 		s = append(s, own+tp.protocol+" "+tp.via+" "+tp.grade)
@@ -78,22 +78,97 @@ func protocolList(served []typeProtocol) string {
 
 func TestTypeProtocols(t *testing.T) {
 	g, chatgpt, full := protocolGen()
-	// The subset type: responses natively, chat adapted on its own platform,
-	// messages (and its count_tokens, estimated locally) across platforms.
-	// Embeddings convert to nothing; the WebSocket is never converted.
-	want := "+openai.responses native native; +openai.chat adapted fair; " +
+	// The subset type: responses natively, chat converted on its own
+	// platform, messages (and its count_tokens, estimated locally) on
+	// another. Embeddings convert to nothing; the WebSocket converts: its
+	// turns reach the type over HTTP.
+	want := "+openai.responses native native; openai.chat converted fair; openai.responses_ws converted fair; " +
 		"anthropic.messages converted fair; anthropic.count_tokens converted local"
 	require.Equal(t, want, protocolList(typeProtocols(g, chatgpt, bindingConverters{})))
 	served := typeProtocols(g, chatgpt, bindingConverters{})
 	require.Equal(t, []string{"openai.chat", "openai.responses"}, findProtocol(served, "openai.chat").hops)
-	require.Nil(t, findProtocol(served, "openai.responses_ws"))
+	require.Equal(t, []string{"openai.responses_ws", "openai.responses"}, findProtocol(served, "openai.responses_ws").hops)
 
 	want = "+openai.chat native native; +openai.embeddings native native; +openai.responses_ws native native; +openai.responses native native; " +
 		"anthropic.messages converted fair; anthropic.count_tokens converted local"
 	require.Equal(t, want, protocolList(typeProtocols(g, full, bindingConverters{})))
+	// A type declaring the WebSocket endpoint without a plugin building
+	// upstream WebSocket requests serves it as if it did not declare it:
+	// converted, its turns over HTTP.
+	plain := full
+	plain.Plugin = core.PluginInfo{Key: "plain"}
+	want = "+openai.chat native native; +openai.embeddings native native; +openai.responses native native; openai.responses_ws converted fair; " +
+		"anthropic.messages converted fair; anthropic.count_tokens converted local"
+	require.Equal(t, want, protocolList(typeProtocols(g, plain, bindingConverters{})))
 	// Without converters only the endpoints of the subset; no generation, none.
 	require.Equal(t, "+openai.responses native native", protocolList(typeProtocols(g, chatgpt, nil)))
 	require.Empty(t, typeProtocols(nil, chatgpt, bindingConverters{}))
+}
+
+// imageConverters are bindingConverters and the image protocol converted to
+// responses by a converter that requires the model option, as the core's.
+type imageConverters struct{ bindingConverters }
+
+func (c imageConverters) Conversion(client, upstream string) (core.Conversion, bool) {
+	if client != "openai.images" {
+		return c.bindingConverters.Conversion(client, upstream)
+	}
+	conv, ok := fairConversion(client, upstream, upstream == "openai.responses")
+	conv.Requires = []string{manifest.ConversionOptionModel}
+	return conv, ok
+}
+
+// imageGen is protocolGen whose openai platform also has the images
+// endpoint, and chatgpt in two flavours: as it is (no conversion options,
+// as azure's types) and naming the model of the image conversion (as
+// codex's).
+func imageGen() (g *fakeGen, plain, withModel core.AccountTypeBinding) {
+	g, plain, _ = protocolGen()
+	for i := range g.plats {
+		if g.plats[i].Platform.ID == "openai" {
+			images := ep("POST", "/v1/images/generations", "openai.images", "usage")
+			images.ID = "images"
+			g.plats[i].Platform.Endpoints = append(g.plats[i].Platform.Endpoints, images)
+		}
+	}
+	withModel = plain
+	withModel.Type.ID = "chatgpt_images"
+	withModel.Type.ConversionOptions = map[string]map[string]string{"openai.images": {manifest.ConversionOptionModel: "gpt-6-luna"}}
+	return g, plain, withModel
+}
+
+// A protocol is selectable only when requests of it get through (design
+// §E.1): a type declaring responses without the model the image converter
+// requires neither lists the image protocol nor accepts it as a new extra
+// protocol; the type naming the model does both.
+func TestProtocolNeedingAnOption(t *testing.T) {
+	g, plain, withModel := imageGen()
+	ctx := context.Background()
+	selectable := func(b core.AccountTypeBinding) []string {
+		out := []string{}
+		for _, sp := range selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, imageConverters{})) {
+			out = append(out, sp.Protocol)
+		}
+		return out
+	}
+	require.Equal(t, []string{"openai.chat", "openai.responses_ws", "anthropic.messages"}, selectable(plain))
+	require.Equal(t, []string{"openai.chat", "openai.images", "openai.responses_ws", "anthropic.messages"}, selectable(withModel))
+	require.False(t, core.ServesProtocol(g, plain, imageConverters{}, "openai.images"))
+	require.True(t, core.ServesProtocol(g, withModel, imageConverters{}, "openai.images"))
+
+	serving := func(b core.AccountTypeBinding) typeServing {
+		return typeServing{protocols: typeProtocols(g, b, imageConverters{}), nativeOnly: nativeOnlyProtocols(g)}
+	}
+	_, fe := normalizeExtraProtocols(ctx, []string{"openai.chat", "openai.images"}, serving(plain), nil)
+	require.Equal(t, []string{"extra_protocols[1]:unsupported"}, fieldErrors(fe))
+	_, fe = normalizeExtraProtocols(ctx, []string{"openai.chat", "openai.images"}, serving(withModel), nil)
+	require.Empty(t, fe)
+
+	// An account that opened it before stays as it is: not served, stale.
+	b := protocolBinding{extra: []string{"openai.images"}}
+	require.NotContains(t, servedList(b.servedProtocols(serving(plain).protocols)), "openai.images")
+	require.Equal(t, "openai.images converted[] extra stale", servedList(b.staleProtocols(serving(plain).protocols)))
+	require.Contains(t, servedList(b.servedProtocols(serving(withModel).protocols)), "openai.images")
 }
 
 // fieldErrors renders field errors as "field:code".
@@ -110,24 +185,60 @@ func TestNormalizeProtocols(t *testing.T) {
 	served := typeProtocols(g, chatgpt, bindingConverters{})
 	ctx := context.Background()
 
-	got, fe := normalizeProtocols(ctx, []string{" openai.responses ", "openai.chat", "openai.responses", ""}, served)
+	got, fe := normalizeProtocols(ctx, []string{" openai.responses ", "openai.responses", ""}, served)
 	require.Empty(t, fe)
-	require.Equal(t, []string{"openai.responses", "openai.chat"}, got, "native and adapted, trimmed, repeated and blank dropped")
+	require.Equal(t, []string{"openai.responses"}, got, "trimmed, repeated and blank dropped")
 
 	got, fe = normalizeProtocols(ctx, []string{}, served)
 	require.Empty(t, fe)
-	require.NotNil(t, got, "[] stays a list: every own protocol closed")
+	require.NotNil(t, got, "[] stays a list: every declared protocol closed")
 
 	_, fe = normalizeProtocols(ctx, []string{
-		"openai.responses",
-		"anthropic.messages",     // another platform: enabled per model
+		"openai.chat",            // not declared: an extra protocol, or per model
+		"anthropic.messages",     // the same on another platform
 		"anthropic.count_tokens", // follows its generation protocol
 		"openai.embeddings",      // the type does not serve it
-		"openai.responses_ws",    // nor a WebSocket it would have to convert
+		"openai.responses_ws",    // a WebSocket it converts: an extra protocol too
 		"nope.protocol",
 	}, served)
-	require.Equal(t, []string{"protocols[1]:cross_platform", "protocols[2]:invalid", "protocols[3]:unsupported",
-		"protocols[4]:unsupported", "protocols[5]:unsupported"}, fieldErrors(fe))
+	require.Equal(t, []string{"protocols[0]:cross_platform", "protocols[1]:cross_platform", "protocols[2]:invalid", "protocols[3]:unsupported",
+		"protocols[4]:cross_platform", "protocols[5]:unsupported"}, fieldErrors(fe))
+}
+
+// An extra protocol is one the type serves through a conversion; one the
+// account already has is kept though nothing serves it now.
+func TestNormalizeExtraProtocols(t *testing.T) {
+	g, chatgpt, _ := protocolGen()
+	ts := typeServing{protocols: typeProtocols(g, chatgpt, bindingConverters{}), nativeOnly: nativeOnlyProtocols(g)}
+	ctx := context.Background()
+
+	got, fe := normalizeExtraProtocols(ctx, []string{" openai.chat ", "anthropic.messages", "openai.chat", ""}, ts, nil)
+	require.Empty(t, fe)
+	require.Equal(t, []string{"openai.chat", "anthropic.messages"}, got)
+	got, fe = normalizeExtraProtocols(ctx, nil, ts, nil)
+	require.Empty(t, fe)
+	require.NotNil(t, got)
+
+	in := []string{
+		"openai.responses",       // declared
+		"anthropic.count_tokens", // follows its generation protocol
+		"gemini.count_tokens",    // follows its generation protocol too
+		"openai.embeddings",      // nothing converts it
+		"gemini.generate",        // nor this one
+		"nope.protocol",
+	}
+	_, fe = normalizeExtraProtocols(ctx, in, ts, nil)
+	require.Equal(t, []string{"extra_protocols[0]:native", "extra_protocols[1]:invalid", "extra_protocols[2]:invalid",
+		"extra_protocols[3]:unsupported", "extra_protocols[4]:unsupported", "extra_protocols[5]:unsupported"}, fieldErrors(fe))
+	// Only what the request adds must be served now; a saved protocol the
+	// type has come to declare is not refused (rule one, CONTRACTS §157.8;
+	// settleDeclaredExtras decides where it goes).
+	got, fe = normalizeExtraProtocols(ctx, append([]string{"openai.responses"}, in[3:]...), ts, []string{"gemini.generate", "openai.embeddings", "openai.responses"})
+	require.Equal(t, []string{"extra_protocols[3]:unsupported"}, fieldErrors(fe))
+	require.Equal(t, []string{"openai.responses", "openai.embeddings", "gemini.generate"}, got)
+	_, fe = normalizeExtraProtocols(ctx, in[:3], ts, in[:3])
+	require.Equal(t, []string{"extra_protocols[1]:invalid", "extra_protocols[2]:invalid"}, fieldErrors(fe),
+		"a saved value does not excuse a protocol that can never be an extra one")
 }
 
 func TestNormalizeModelProtocols(t *testing.T) {
@@ -137,7 +248,7 @@ func TestNormalizeModelProtocols(t *testing.T) {
 	rule := func(protocols []string, models ...string) core.ModelProtocolRule {
 		return core.ModelProtocolRule{Models: models, Protocols: protocols}
 	}
-	own, converted := []string{"openai.responses", "openai.chat"}, []string{"anthropic.messages"}
+	own, converted := []string{"openai.responses", "openai.chat"}, []string{"anthropic.messages"} // chat is converted too
 
 	got, fe := normalizeModelProtocols(ctx, []core.ModelProtocolRule{
 		rule([]string{" anthropic.messages ", "anthropic.messages"}, " claude-sonnet-4-5 ", "claude-sonnet-4-5", ""),
@@ -160,7 +271,7 @@ func TestNormalizeModelProtocols(t *testing.T) {
 		rule(own),                                     // no model
 		rule(nil, "o3"),                               // no protocol
 		rule([]string{"anthropic.count_tokens"}, "a"), // follows messages
-		rule([]string{"openai.embeddings", "openai.responses_ws", "gemini.generate"}, "b"),
+		rule([]string{"openai.embeddings", "openai.responses_ws", "gemini.generate"}, "b"), // the WebSocket converts
 	}, served)
 	require.Equal(t, []string{
 		"model_protocols[0].models[1]:invalid", "model_protocols[0].models[2]:invalid",
@@ -170,7 +281,7 @@ func TestNormalizeModelProtocols(t *testing.T) {
 		"model_protocols[4].models:required",
 		"model_protocols[5].protocols:required",
 		"model_protocols[6].protocols[0]:invalid",
-		"model_protocols[7].protocols[0]:unsupported", "model_protocols[7].protocols[1]:unsupported", "model_protocols[7].protocols[2]:unsupported",
+		"model_protocols[7].protocols[0]:unsupported", "model_protocols[7].protocols[2]:unsupported",
 	}, fieldErrors(fe))
 
 	many := make([]core.ModelProtocolRule, maxModelProtocols+1)
@@ -192,14 +303,15 @@ func TestNormalizeModelProtocols(t *testing.T) {
 // account that would serve nothing is refused.
 func TestCheckProtocols(t *testing.T) {
 	g, chatgpt, _ := protocolGen()
-	served := typeProtocols(g, chatgpt, bindingConverters{})
+	served := typeServing{protocols: typeProtocols(g, chatgpt, bindingConverters{}), nativeOnly: nativeOnlyProtocols(g)}
 	ctx := context.Background()
 	conversion := []core.ModelProtocolRule{{Models: []string{"claude-sonnet-4-5"}, Protocols: []string{"anthropic.messages"}}}
-	ownOnly := []core.ModelProtocolRule{{Models: []string{"gpt-5.6"}, Protocols: []string{"openai.chat"}}}
-	saved := func(protocols []string, rules []core.ModelProtocolRule) *row {
-		return &row{Protocols: protocols, ModelProtocols: []byte(modelProtocolsJSON(rules))}
+	ownOnly := []core.ModelProtocolRule{{Models: []string{"gpt-5.6"}, Protocols: []string{"openai.responses"}}}
+	saved := func(protocols []string, rules []core.ModelProtocolRule, extra ...string) *row {
+		return &row{Protocols: protocols, ExtraProtocols: extra, ModelProtocols: []byte(modelProtocolsJSON(rules))}
 	}
 	closed := nullable[[]string]{Set: true, Valid: true, V: []string{}}
+	chat, none, stale := &[]string{"openai.chat"}, &[]string{}, &[]string{"gemini.generate", "openai.chat"}
 	for _, tc := range []struct {
 		name string
 		in   input
@@ -215,25 +327,37 @@ func TestCheckProtocols(t *testing.T) {
 		{name: "update closes, the saved rules do not", in: input{Protocols: closed}, cur: saved(nil, ownOnly), want: []string{"protocols:no_protocol"}},
 		{name: "update drops the conversion of a closed account", in: input{ModelProtocols: &ownOnly}, cur: saved([]string{}, conversion),
 			want: []string{"protocols:no_protocol"}},
-		{name: "update drops the rules of an open account", in: input{ModelProtocols: &[]core.ModelProtocolRule{}}, cur: saved([]string{"openai.chat"}, conversion)},
+		{name: "update drops the rules of an open account", in: input{ModelProtocols: &[]core.ModelProtocolRule{}}, cur: saved([]string{"openai.responses"}, conversion)},
 		{name: "update reopens", in: input{Protocols: nullable[[]string]{Set: true}}, cur: saved([]string{}, conversion)},
 		{name: "an item error hides no_protocol", in: input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{"anthropic.messages"}}},
 			want: []string{"protocols[0]:cross_platform"}},
+
+		{name: "create, closed with an extra protocol", in: input{Protocols: closed, ExtraProtocols: chat}},
+		{name: "create, closed with no extra protocol", in: input{Protocols: closed, ExtraProtocols: none}, want: []string{"protocols:no_protocol"}},
+		{name: "update closes, the saved extra protocols convert", in: input{Protocols: closed}, cur: saved(nil, nil, "openai.chat")},
+		{name: "update drops the extra protocols of a closed account", in: input{ExtraProtocols: none}, cur: saved([]string{}, nil, "openai.chat"),
+			want: []string{"protocols:no_protocol"}},
+		{name: "create, an extra protocol nothing serves", in: input{ExtraProtocols: stale}, want: []string{"extra_protocols[0]:unsupported"}},
+		{name: "update keeps an extra protocol nothing serves now", in: input{ExtraProtocols: stale}, cur: saved(nil, nil, "gemini.generate")},
+		{name: "a declared protocol is no extra one", in: input{ExtraProtocols: &[]string{"openai.responses"}}, want: []string{"extra_protocols[0]:native"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.ElementsMatch(t, tc.want, fieldErrors(tc.in.checkProtocols(ctx, served, tc.cur)))
 		})
 	}
 	// The request is normalized in place.
-	in := input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{" openai.chat ", "openai.chat"}},
+	in := input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{" openai.responses ", "openai.responses"}},
+		ExtraProtocols: &[]string{" openai.chat ", "openai.chat"},
 		ModelProtocols: &[]core.ModelProtocolRule{{Models: []string{" gpt-5.6 "}, Protocols: []string{"openai.chat", "openai.chat"}}}}
 	require.Empty(t, in.checkProtocols(ctx, served, nil))
-	require.Equal(t, []string{"openai.chat"}, in.Protocols.V)
+	require.Equal(t, []string{"openai.responses"}, in.Protocols.V)
+	require.Equal(t, []string{"openai.chat"}, *in.ExtraProtocols)
 	require.Equal(t, []core.ModelProtocolRule{{Models: []string{"gpt-5.6"}, Protocols: []string{"openai.chat"}}}, *in.ModelProtocols)
 }
 
-// servedList renders served protocols as "protocol via[models]"; "*" marks
-// a protocol open to every model no rule lists.
+// servedList renders served protocols as "protocol via[models]", then the
+// source of a converted one and "-n" for n overridden models; "*" marks a
+// protocol open to every model no rule lists.
 func servedList(served []ServedProtocol) string {
 	var s []string
 	for _, p := range served {
@@ -241,7 +365,17 @@ func servedList(served []ServedProtocol) string {
 		if p.Models != nil {
 			models = strings.Join(p.Models, ",")
 		}
-		s = append(s, p.Protocol+" "+p.Via+"["+models+"]")
+		item := p.Protocol + " " + p.Via + "[" + models + "]"
+		if p.Source != "" {
+			item += " " + p.Source
+		}
+		if p.OverriddenModels > 0 {
+			item += fmt.Sprintf(" -%d", p.OverriddenModels)
+		}
+		if p.Stale {
+			item += " stale"
+		}
+		s = append(s, item)
 	}
 	return strings.Join(s, "; ")
 }
@@ -249,38 +383,57 @@ func servedList(served []ServedProtocol) string {
 func TestServedProtocols(t *testing.T) {
 	g, chatgpt, _ := protocolGen()
 	served := typeProtocols(g, chatgpt, bindingConverters{})
-	const allOwn = "openai.responses native[*]; openai.chat adapted[*]"
-	rules := []core.ModelProtocolRule{
-		{Models: []string{"claude-sonnet-4-5", "claude-opus-4-1"}, Protocols: []string{"anthropic.messages"}},
-		{Models: []string{"gpt-5.6"}, Protocols: []string{"openai.chat", "openai.responses", "anthropic.messages"}},
+	const (
+		declared = "openai.responses native[*]"
+		messages = "anthropic.messages"
+		chat     = "openai.chat"
+	)
+	// on is a converted protocol with its count_tokens, which follows it.
+	on := func(protocol, rest string) string {
+		out := protocol + " converted" + rest
+		if protocol == messages {
+			out += "; anthropic.count_tokens converted" + strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rest, " -1"), " -2"), " -3")
+		}
+		return out
 	}
-	other := core.ModelProtocolRule{Models: []string{core.OtherModels}, Protocols: []string{"openai.responses", "anthropic.messages"}}
+	rules := []core.ModelProtocolRule{
+		{Models: []string{"claude-sonnet-4-5", "claude-opus-4-1"}, Protocols: []string{messages}},
+		{Models: []string{"gpt-5.6"}, Protocols: []string{chat, "openai.responses", messages}},
+	}
+	other := core.ModelProtocolRule{Models: []string{core.OtherModels}, Protocols: []string{"openai.responses", messages}}
 	for _, tc := range []struct {
 		name string
 		b    protocolBinding
 		want string
 	}{
-		{name: "no binding: the own protocols, no conversion", want: allOwn},
-		{name: "bound to one protocol", b: protocolBinding{protocols: []string{"openai.responses"}}, want: "openai.responses native[*]"},
-		{name: "every own protocol closed", b: protocolBinding{protocols: []string{}}, want: ""},
-		{name: "conversions enabled for listed models, count_tokens following", b: protocolBinding{rules: rules},
-			want: allOwn + "; anthropic.messages converted[claude-opus-4-1,claude-sonnet-4-5,gpt-5.6]; " +
-				"anthropic.count_tokens converted[claude-opus-4-1,claude-sonnet-4-5,gpt-5.6]"},
-		{name: "a conversion survives closed own protocols", b: protocolBinding{protocols: []string{}, rules: rules[:1]},
-			want: "anthropic.messages converted[claude-opus-4-1,claude-sonnet-4-5]; anthropic.count_tokens converted[claude-opus-4-1,claude-sonnet-4-5]"},
-		{name: "a listed own protocol the account closed is not served", b: protocolBinding{protocols: []string{"openai.responses"}, rules: rules[1:]},
-			want: "openai.responses native[*]; anthropic.messages converted[gpt-5.6]; anthropic.count_tokens converted[gpt-5.6]"},
+		{name: "no binding: the declared protocols, no conversion", want: declared},
+		{name: "bound to one protocol", b: protocolBinding{protocols: []string{"openai.responses"}}, want: declared},
+		{name: "every declared protocol closed", b: protocolBinding{protocols: []string{}}, want: ""},
+		{name: "an extra protocol, for every model", b: protocolBinding{extra: []string{chat}}, want: declared + "; " + on(chat, "[*] extra")},
+		{name: "an extra protocol, count_tokens following", b: protocolBinding{extra: []string{messages}}, want: declared + "; " + on(messages, "[*] extra")},
+		{name: "an extra protocol survives closed declared ones", b: protocolBinding{protocols: []string{}, extra: []string{chat}}, want: on(chat, "[*] extra")},
+		{name: "conversions enabled for listed models", b: protocolBinding{rules: rules},
+			want: declared + "; " + on(chat, "[gpt-5.6] model_rule") + "; " + on(messages, "[claude-opus-4-1,claude-sonnet-4-5,gpt-5.6] model_rule")},
+		{name: "a conversion survives closed declared protocols", b: protocolBinding{protocols: []string{}, rules: rules[:1]},
+			want: on(messages, "[claude-opus-4-1,claude-sonnet-4-5] model_rule")},
+		{name: "a listed declared protocol the account closed is not served", b: protocolBinding{protocols: []string{}, rules: rules[1:]},
+			want: on(chat, "[gpt-5.6] model_rule") + "; " + on(messages, "[gpt-5.6] model_rule")},
 		{name: "the other models rule decides the unlisted models", b: protocolBinding{rules: append(rules[1:2:2], other)},
-			want: "openai.responses native[*]; openai.chat adapted[gpt-5.6]; anthropic.messages converted[*]; anthropic.count_tokens converted[*]"},
-		{name: "models outside the account's model list are left out", b: protocolBinding{models: []string{"gpt-5.6", "claude-opus-4-1", "gpt-4o"}, rules: rules},
-			want: allOwn + "; anthropic.messages converted[claude-opus-4-1,gpt-5.6]; anthropic.count_tokens converted[claude-opus-4-1,gpt-5.6]"},
+			want: declared + "; " + on(chat, "[gpt-5.6] model_rule") + "; " + on(messages, "[*] model_rule")},
+		{name: "a rule keeps its models off an extra protocol", b: protocolBinding{extra: []string{chat, messages}, rules: rules[:1]},
+			want: declared + "; " + on(chat, "[*] extra -2") + "; " + on(messages, "[*] extra")},
+		{name: "the other models rule covers an extra protocol", b: protocolBinding{extra: []string{chat}, rules: []core.ModelProtocolRule{other}},
+			want: declared + "; " + on(messages, "[*] model_rule")},
+		{name: "an extra protocol only a rule still opens", b: protocolBinding{models: []string{"gpt-5.6", "gpt-4o", "o3"}, extra: []string{chat}, rules: append(rules[1:2:2], other)},
+			want: declared + "; " + on(chat, "[gpt-5.6] model_rule -2") + "; " + on(messages, "[*] model_rule")},
+		{name: "models outside the account's model list are left out", b: protocolBinding{models: []string{"gpt-5.6", "claude-opus-4-1", "gpt-4o"}, extra: []string{chat}, rules: rules},
+			want: declared + "; " + on(chat, "[*] extra -1") + "; " + on(messages, "[claude-opus-4-1,gpt-5.6] model_rule")},
 		{name: "a model list whose every model has a rule leaves no other model", b: protocolBinding{models: []string{"gpt-5.6", "claude-opus-4-1"}, rules: rules},
-			want: "openai.responses native[gpt-5.6]; openai.chat adapted[gpt-5.6]; " +
-				"anthropic.messages converted[claude-opus-4-1,gpt-5.6]; anthropic.count_tokens converted[claude-opus-4-1,gpt-5.6]"},
+			want: "openai.responses native[gpt-5.6]; " + on(chat, "[gpt-5.6] model_rule") + "; " + on(messages, "[claude-opus-4-1,gpt-5.6] model_rule")},
 		{name: "a protocol none of the listed models is served on is not listed", b: protocolBinding{models: []string{"claude-opus-4-1"}, rules: rules[:1]},
-			want: "anthropic.messages converted[claude-opus-4-1]; anthropic.count_tokens converted[claude-opus-4-1]"},
+			want: on(messages, "[claude-opus-4-1] model_rule")},
 		{name: "the other models rule converts no model when the model list has none left", b: protocolBinding{models: []string{"gpt-5.6"}, rules: append(rules[1:2:2], other)},
-			want: "openai.responses native[gpt-5.6]; openai.chat adapted[gpt-5.6]; anthropic.messages converted[gpt-5.6]; anthropic.count_tokens converted[gpt-5.6]"},
+			want: "openai.responses native[gpt-5.6]; " + on(chat, "[gpt-5.6] model_rule") + "; " + on(messages, "[gpt-5.6] model_rule")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.b.servedProtocols(served)
@@ -289,8 +442,16 @@ func TestServedProtocols(t *testing.T) {
 			requireServedAsScheduled(t, tc.b, served, []string{"gpt-5.6", "claude-opus-4-1", "gpt-4o", "unlisted"})
 		})
 	}
-	hops := (protocolBinding{}).servedProtocols(served)[1]
-	require.Equal(t, ServedProtocol{Protocol: "openai.chat", Via: viaAdapted, Grade: "fair", Hops: []string{"openai.chat", "openai.responses"}}, hops)
+	hops := (protocolBinding{extra: []string{chat}}).servedProtocols(served)[1]
+	require.Equal(t, ServedProtocol{Protocol: chat, Via: viaConverted, Source: sourceExtra, Grade: "fair", Hops: []string{chat, "openai.responses"},
+		InboundProvider: "core", OutboundProvider: "acme"}, hops)
+
+	// An extra protocol nothing serves now is no served protocol; the
+	// account's page lists it as stale.
+	b := protocolBinding{extra: []string{"gemini.generate", chat}}
+	require.Equal(t, declared+"; "+on(chat, "[*] extra"), servedList(b.servedProtocols(served)))
+	require.Equal(t, "gemini.generate converted[] extra stale", servedList(b.staleProtocols(served)))
+	require.Empty(t, (protocolBinding{extra: []string{chat}}).staleProtocols(served))
 }
 
 // requireServedAsScheduled checks the view against the scheduler, model by
@@ -310,7 +471,7 @@ func requireServedAsScheduled(t *testing.T, b protocolBinding, served []typeProt
 		sp, open := view[tp.protocol]
 		require.False(t, open && sp.Models == nil && !others, "%s: open to other models the account does not have", tp.protocol)
 		for _, model := range models {
-			_, schedules := compiled.Serves(model, tp.protocol, !tp.own)
+			_, schedules := compiled.Serves(model, tp.protocol, tp.cross)
 			schedules = schedules && (len(b.models) == 0 || slices.Contains(b.models, model))
 			isNamed := slices.Contains(named, model)
 			switch {
@@ -325,13 +486,14 @@ func requireServedAsScheduled(t *testing.T, b protocolBinding, served []typeProt
 	}
 }
 
-// Random bindings: whatever the model list, protocols and rules, the view of
+// Random bindings: whatever the model list, protocols, extra protocols and rules, the view of
 // what the account serves is what the scheduler decides.
 func TestServedProtocolsMatchScheduling(t *testing.T) {
-	g, chatgpt, _ := protocolGen()
-	served := typeProtocols(g, chatgpt, bindingConverters{})
+	g, plain, withModel := imageGen()
 	models := []string{"a", "b", "c", "d"}
-	protocols := []string{"openai.responses", "openai.chat", "anthropic.messages"}
+	// The last protocol needs a conversion option: only withModel sets it,
+	// so plain neither shows nor schedules it whatever the account opens.
+	protocols := []string{"openai.responses", "openai.chat", "anthropic.messages", "openai.images"}
 	rnd := rand.New(rand.NewPCG(1, 2))
 	some := func(of []string) []string {
 		out := []string{}
@@ -342,15 +504,28 @@ func TestServedProtocolsMatchScheduling(t *testing.T) {
 		}
 		return out
 	}
-	for range 5000 {
-		b := protocolBinding{models: some(models)}
-		if rnd.IntN(2) == 0 {
-			b.protocols = some(protocols[:2])
+	for _, tc := range []struct {
+		b      core.AccountTypeBinding
+		images bool
+	}{{plain, false}, {withModel, true}} {
+		served := typeProtocols(g, tc.b, imageConverters{})
+		require.Equal(t, tc.images, findProtocol(served, "openai.images") != nil, tc.b.Type.ID)
+		for range 5000 {
+			b := protocolBinding{models: some(models)}
+			if rnd.IntN(2) == 0 {
+				b.protocols = some(protocols[:2])
+			}
+			if rnd.IntN(2) == 0 {
+				b.extra = some(protocols[1:])
+			}
+			for _, m := range some(append([]string{core.OtherModels}, models...)) {
+				b.rules = append(b.rules, core.ModelProtocolRule{Models: []string{m}, Protocols: some(protocols)})
+			}
+			requireServedAsScheduled(t, b, served, append([]string{"unlisted"}, models...))
+			for _, sp := range b.servedProtocols(served) {
+				require.NotNil(t, findProtocol(served, sp.Protocol), "%s shown though the type does not route it", sp.Protocol)
+			}
 		}
-		for _, m := range some(append([]string{core.OtherModels}, models...)) {
-			b.rules = append(b.rules, core.ModelProtocolRule{Models: []string{m}, Protocols: some(protocols)})
-		}
-		requireServedAsScheduled(t, b, served, append([]string{"unlisted"}, models...))
 	}
 }
 
@@ -369,7 +544,15 @@ func TestAccountProtocolBinding(t *testing.T) {
 			if list, ok := p["models"].([]any); ok {
 				models = strings.Trim(fmt.Sprint(list), "[]")
 			}
-			s = append(s, fmt.Sprintf("%v %v %v[%s]", p["protocol"], p["via"], p["grade"], models))
+			item := fmt.Sprintf("%v %v %v[%s]", p["protocol"], p["via"], p["grade"], models)
+			if p["source"] != nil {
+				item += fmt.Sprintf(" %v", p["source"])
+			}
+			if p["stale"] == true {
+				item += " stale"
+			}
+			require.Contains(t, p, "overridden_models")
+			s = append(s, item)
 		}
 		return strings.Join(s, "; ")
 	}
@@ -382,6 +565,7 @@ func TestAccountProtocolBinding(t *testing.T) {
 	require.Nil(t, data(out)["protocols"])
 	require.Contains(t, data(out), "protocols")
 	require.Equal(t, []any{}, data(out)["model_protocols"])
+	require.Equal(t, []any{}, data(out)["extra_protocols"], "never null")
 	require.Equal(t, own, served(out))
 	acc, err := e.svc.Load(ctx, plain)
 	require.NoError(t, err)
@@ -395,9 +579,10 @@ func TestAccountProtocolBinding(t *testing.T) {
 	id := int64(data(out)["id"].(float64))
 	require.Equal(t, []any{"anthropic.messages"}, data(out)["protocols"])
 	require.Equal(t, rules, data(out)["model_protocols"])
-	require.Equal(t, own+"; openai.chat converted fair[gpt-5.6 gpt-5.6-mini]", served(out))
+	require.Equal(t, []any{}, data(out)["extra_protocols"], "a create without extra_protocols opens none")
+	require.Equal(t, own+"; openai.chat converted fair[gpt-5.6 gpt-5.6-mini] model_rule", served(out))
 
-	// The list carries the two fields, not what they amount to.
+	// The list carries the fields, not what they amount to.
 	_, out = e.do("GET", "/accounts?q=bound", nil)
 	item := out["data"].([]any)[0].(map[string]any)
 	require.Equal(t, []any{"anthropic.messages"}, item["protocols"])
@@ -433,7 +618,7 @@ func TestAccountProtocolBinding(t *testing.T) {
 	code, out = e.do("PATCH", path(id), map[string]any{"protocols": []string{}})
 	require.Equal(t, 200, code, fmt.Sprint(out))
 	require.Equal(t, []any{}, data(out)["protocols"])
-	require.Equal(t, "openai.chat converted fair[gpt-5.6 gpt-5.6-mini]", served(out))
+	require.Equal(t, "openai.chat converted fair[gpt-5.6 gpt-5.6-mini] model_rule", served(out))
 	require.NotEmpty(t, changes())
 	audits := e.audits("account", id)
 	require.Equal(t, map[string]any{"fields": []any{"protocols"}}, audits[len(audits)-1].Detail)
@@ -464,13 +649,54 @@ func TestAccountProtocolBinding(t *testing.T) {
 	require.Nil(t, protocols, "null is stored as NULL")
 	require.Equal(t, "[]", modelProtocols)
 
+	// The extra protocols open a conversion for the models no entry covers:
+	// replaced as a whole, kept by a PATCH without them, audited by name.
+	code, out = e.do("PATCH", path(id), map[string]any{"extra_protocols": []string{" openai.chat ", "openai.chat"},
+		"model_protocols": []any{map[string]any{"models": []any{"claude-opus-4-1"}, "protocols": []any{"anthropic.messages"}}}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	require.Equal(t, own+"; openai.chat converted fair[*] extra", served(out))
+	require.EqualValues(t, 1, data(out)["served_protocols"].([]any)[2].(map[string]any)["overridden_models"])
+	audits = e.audits("account", id)
+	require.Equal(t, map[string]any{"fields": []any{"extra_protocols", "model_protocols"}}, audits[len(audits)-1].Detail)
+	_, out = e.do("GET", "/accounts?q=renamed", nil)
+	require.Equal(t, []any{"openai.chat"}, out["data"].([]any)[0].(map[string]any)["extra_protocols"])
+	code, out = e.do("PATCH", path(id), map[string]any{"name": "renamed again"})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	acc, err = e.svc.Load(ctx, id)
+	require.NoError(t, err)
+	reason, _ = acc.ProtocolRules.Serves("gpt-5.6", "openai.chat", true)
+	require.Equal(t, "", reason)
+	reason, _ = acc.ProtocolRules.Serves("claude-opus-4-1", "openai.chat", true)
+	require.Equal(t, core.SchedModelProtocolClosed, reason)
+	// With the declared protocols closed the extra one keeps the account
+	// serving; without either it would serve nothing.
+	code, out = e.do("PATCH", path(id), map[string]any{"protocols": []string{}, "model_protocols": []any{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, "openai.chat converted fair[*] extra", served(out))
+	code, out = e.do("PATCH", path(id), map[string]any{"extra_protocols": []string{}})
+	require.Equal(t, 400, code, fmt.Sprint(out))
+	require.Equal(t, []string{"protocols:no_protocol"}, fieldsOf(out))
+	code, out = e.do("PATCH", path(id), map[string]any{"protocols": nil, "extra_protocols": []string{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{}, data(out)["extra_protocols"])
+	acc, err = e.svc.Load(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, acc.ProtocolRules)
+	var stored string
+	require.NoError(t, e.db.SQL.QueryRowContext(ctx, `SELECT extra_protocols::text FROM accounts WHERE id = $1`, id).Scan(&stored))
+	require.Equal(t, "{}", stored)
+
 	// Refused protocols are reported at their place, on create and update.
 	bad := map[string]any{"protocols": []string{"anthropic.messages", "openai.chat", "anthropic.count_tokens"},
+		"extra_protocols": []string{"anthropic.messages", "anthropic.count_tokens", "openai.embeddings", "openai.chat"},
 		"model_protocols": []any{
 			map[string]any{"models": []any{"a", "*"}, "protocols": []any{"openai.embeddings"}},
 			map[string]any{"models": []any{"a"}, "protocols": []any{}},
 		}}
-	want := []string{"protocols[1]:cross_platform", "protocols[2]:invalid", "model_protocols[0].models:invalid",
+	want := []string{"protocols[1]:cross_platform", "protocols[2]:invalid",
+		"extra_protocols[0]:native", "extra_protocols[1]:invalid", "extra_protocols[2]:unsupported", "model_protocols[0].models:invalid",
 		"model_protocols[0].protocols[0]:unsupported", "model_protocols[1].models[0]:duplicate", "model_protocols[1].protocols:required"}
 	code, out = e.do("PATCH", path(id), bad)
 	require.Equal(t, 400, code, fmt.Sprint(out))
@@ -615,4 +841,120 @@ func TestGroupServedProtocols(t *testing.T) {
 	// An account whose plugin is not enabled serves nothing.
 	e.reg.set(&fakeGen{})
 	require.Equal(t, "", list(group))
+}
+
+// The impact of a converter counts each account type once, whatever the
+// order of the accounts' ids.
+func TestConverterImpactTypes(t *testing.T) {
+	e := setup(t)
+	for i, a := range [][2]string{{"relay", "relay_key"}, {"anthropic", "apikey"}, {"relay", "relay_key"}, {"anthropic", "apikey"}} {
+		code, out := e.do("POST", "/accounts", map[string]any{"name": fmt.Sprintf("%s-%d", a[0], i), "plugin_key": a[0], "type": a[1],
+			"credentials": map[string]any{"api_key": "sk-good-key-123"}, "extra_protocols": []string{"openai.chat"}})
+		require.Equal(t, 201, code, fmt.Sprint(out))
+	}
+	impact, err := e.svc.ConverterImpact(context.Background(), "openai.chat")
+	require.NoError(t, err)
+	require.Equal(t, 4, impact.Accounts)
+	require.Equal(t, []core.ConverterImpactType{
+		{PluginKey: "anthropic", Type: "apikey", Label: core.LocalizedText{"en": "API Key", "zh": "API Key"}, Accounts: 2},
+		{PluginKey: "relay", Type: "relay_key", Label: core.LocalizedText{"en": "Relay key"}, Accounts: 2},
+	}, impact.AccountTypes)
+}
+
+// Who uses the conversions of a protocol: counted for the protocols page
+// (core.ProtocolUsage) and listed in the caller's scope.
+func TestProtocolUsage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	create := func(name string, extra map[string]any) int64 {
+		body := map[string]any{"name": name, "plugin_key": "anthropic", "type": "apikey", "credentials": map[string]any{"api_key": "sk-good-key-123"}}
+		for k, v := range extra {
+			body[k] = v
+		}
+		code, out := e.do("POST", "/accounts", body)
+		require.Equal(t, 201, code, fmt.Sprint(out))
+		return int64(data(out)["id"].(float64))
+	}
+	plain := create("plain", nil)
+	ticked := create("ticked", map[string]any{"extra_protocols": []string{"openai.chat"}})
+	ruled := create("ruled", map[string]any{"model_protocols": []any{map[string]any{"models": []any{"gpt-5.6", "gpt-5.6-mini"}, "protocols": []any{"openai.chat"}}}})
+	// An extra protocol no conversion serves any more is stale.
+	_, err := e.db.SQL.ExecContext(ctx, `UPDATE accounts SET extra_protocols = '{gone.chat}' WHERE id = $1`, plain)
+	require.NoError(t, err)
+
+	counts, err := e.svc.ProtocolAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]core.ProtocolAccounts{"openai.chat": {Extra: 1, ModelRule: 1}, "gone.chat": {Stale: 1}}, counts)
+
+	impact, err := e.svc.ConverterImpact(ctx, "openai.chat")
+	require.NoError(t, err)
+	require.Equal(t, 2, impact.Accounts)
+	require.NotEmpty(t, impact.Endpoints)
+	require.Equal(t, []core.ConverterImpactType{{PluginKey: "anthropic", Type: "apikey", Label: core.LocalizedText{"en": "API Key", "zh": "API Key"}, Accounts: 2}}, impact.AccountTypes)
+	impact, err = e.svc.ConverterImpact(ctx, "gone.chat")
+	require.NoError(t, err)
+	require.Equal(t, core.ConverterImpact{Endpoints: []string{}, AccountTypes: []core.ConverterImpactType{}}, impact, "a stale protocol is served by nobody")
+
+	list := func(query string) (items []any, total float64) {
+		code, out := e.do("GET", "/protocols/"+query, nil)
+		require.Equal(t, 200, code, fmt.Sprint(out))
+		return data(out)["items"].([]any), data(out)["total"].(float64)
+	}
+	items, total := list("openai.chat/accounts")
+	require.EqualValues(t, 2, total)
+	require.Equal(t, map[string]any{"id": float64(ticked), "name": "ticked", "plugin_key": "anthropic", "type": "apikey",
+		"type_label": map[string]any{"en": "API Key", "zh": "API Key"}, "source": "extra", "models": nil, "stale": false}, items[0])
+	require.Equal(t, "model_rule", items[1].(map[string]any)["source"])
+	require.EqualValues(t, 2, items[1].(map[string]any)["models"])
+	require.EqualValues(t, ruled, items[1].(map[string]any)["id"])
+	items, total = list("openai.chat/accounts?page=2&page_size=1")
+	require.EqualValues(t, 2, total)
+	require.Len(t, items, 1)
+	items, _ = list("openai.chat/accounts?stale=true")
+	require.Empty(t, items)
+	items, total = list("gone.chat/accounts?stale=true")
+	require.EqualValues(t, 1, total)
+	require.Equal(t, true, items[0].(map[string]any)["stale"])
+	// The accounts whose type declares the protocol.
+	items, total = list("anthropic.messages/accounts?side=outbound")
+	require.EqualValues(t, 3, total)
+	require.Equal(t, "declared", items[0].(map[string]any)["source"])
+	_, total = list("openai.chat/accounts?side=outbound")
+	require.EqualValues(t, 0, total)
+}
+
+// Rule one through the API (CONTRACTS §157.8): an account whose explicit
+// protocols leave out a protocol its type has come to declare, opened in
+// extra_protocols before (M2), serves it (rule two); the first save of its
+// binding moves it into protocols, shown ticked, and unticking it then
+// closes it.
+func TestAccountRuleOneMovesDeclaredExtras(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	id := e.mkAccount("sk-good-key-123")
+	path := fmt.Sprintf("/accounts/%d", id)
+	_, err := e.db.SQL.ExecContext(ctx, `UPDATE accounts SET protocols = '{}', extra_protocols = '{anthropic.messages,openai.chat}' WHERE id = $1`, id)
+	require.NoError(t, err)
+	opened := func() bool {
+		t.Helper()
+		acc, err := e.svc.Load(ctx, id)
+		require.NoError(t, err)
+		_, ok := acc.ProtocolRules.Serves("claude-sonnet-4-5", "anthropic.messages", false)
+		return ok
+	}
+	e.svc.invalidateNode(id)
+	require.True(t, opened(), "rule two opens it before any save")
+
+	// The console saves its binding as it shows it: protocols without it.
+	code, out := e.do("PATCH", path, map[string]any{"protocols": []string{}, "extra_protocols": []string{"openai.chat"}, "model_protocols": []any{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{"anthropic.messages"}, data(out)["protocols"], "moved into protocols: ticked")
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	require.True(t, opened())
+
+	code, out = e.do("PATCH", path, map[string]any{"protocols": []string{}, "extra_protocols": []string{"openai.chat"}, "model_protocols": []any{}})
+	require.Equal(t, 200, code, fmt.Sprint(out))
+	require.Equal(t, []any{}, data(out)["protocols"])
+	require.Equal(t, []any{"openai.chat"}, data(out)["extra_protocols"])
+	require.False(t, opened(), "unticked: closed, nothing carries it back")
 }

@@ -5,7 +5,7 @@ import { initialOf } from '../pluginUtil'
 // icon follows manifest.icon: "text:<label>", or a path inside the package
 // (resolved against assetBase when given), or an absolute URL.
 const props = withDefaults(
-  defineProps<{ name: string; pluginKey: string; icon?: string | null; assetBase?: string | null; size?: 'sm' | 'md' | 'lg' }>(),
+  defineProps<{ name: string; pluginKey: string; icon?: string | null; assetBase?: string | null; size?: 'xs' | 'sm' | 'md' | 'lg' }>(),
   { size: 'md' }
 )
 
@@ -15,7 +15,8 @@ const color = computed(() => {
   for (const c of props.pluginKey || props.name) h = (h * 31 + c.charCodeAt(0)) >>> 0
   return palette[h % palette.length]
 })
-const sizeCls = computed(() => (props.size === 'sm' ? 'h-7 w-7 text-xs' : props.size === 'lg' ? 'h-12 w-12 text-lg' : 'h-9 w-9 text-sm'))
+const SIZES = { xs: 'h-5 w-5 !rounded-md !p-0.5 text-[10px]', sm: 'h-7 w-7 text-xs', md: 'h-9 w-9 text-sm', lg: 'h-12 w-12 text-lg' }
+const sizeCls = computed(() => SIZES[props.size])
 
 const label = computed(() => {
   const icon = props.icon?.trim() ?? ''

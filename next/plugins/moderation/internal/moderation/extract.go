@@ -41,45 +41,11 @@ var HookFields = []string{
 // Hook ids (manifest hooks[].id).
 const (
 	HookModeration = "moderation"
-	// HookBan matches every protocol and only refuses banned users
-	// (CONTRACTS §72.3): embeddings, count_tokens, task queries and the
-	// protocols of platform plugins carry no text the plugin moderates.
-	HookBan = "ban"
 	// HookAttempt (gateway.attempt) moderates the requests whose flow
 	// depends on the account, with the flow of each attempt's account
 	// (CONTRACTS §72.17).
 	HookAttempt = "moderation_attempt"
 )
-
-// Protocol families: which fields carry the client's content (CONTRACTS
-// §72.4). The choice follows the client protocol of the request, never which
-// fields happen to be present, so a Responses request with a decoy
-// "messages" array is still read from input / instructions.
-const (
-	familyAnthropic = "anthropic"
-	familyChat      = "chat"
-	familyResponses = "responses"
-	familyGemini    = "gemini"
-	familyImages    = "images"
-)
-
-var protocolFamilies = map[string]string{
-	"anthropic.messages":     familyAnthropic,
-	"openai.chat":            familyChat,
-	"openai.responses":       familyResponses,
-	"openai.responses_ws":    familyResponses,
-	"gemini.generate":        familyGemini,
-	"gemini.stream_generate": familyGemini,
-	"openai.images":          familyImages,
-	"openai.images_edit":     familyImages,
-}
-
-// ModeratedProtocols are the protocols whose content is moderated (the
-// moderation hook's match.protocols).
-var ModeratedProtocols = []string{
-	"anthropic.messages", "openai.chat", "openai.responses", "openai.responses_ws",
-	"gemini.generate", "gemini.stream_generate", "openai.images", "openai.images_edit",
-}
 
 // Message formats of a saved input_message (record detail).
 const (
@@ -159,61 +125,6 @@ func (e *extractor) image(role string, img Image) {
 	if img.raw() != "" {
 		e.pieces = append(e.pieces, piece{role: role, img: img})
 	}
-}
-
-// extractPieces reads every client-controllable text and image of a request
-// of protocol (CONTRACTS §72.4): messages of every role, the system prompt
-// or instructions, tool calls and results, documents, tool definitions.
-// moderated=false: the protocol carries nothing the plugin moderates.
-func extractPieces(protocol string, f map[string]string) (pieces []piece, moderated bool) {
-	var e extractor
-	get := func(name string) gjson.Result { return gjson.Parse(f[name]) }
-	switch protocolFamilies[protocol] {
-	case familyAnthropic:
-		e.content(RoleSystem, get(FieldSystem))
-		for _, m := range arr(get(FieldMessages)) {
-			e.content(roleOf(m.Get("role").String()), m.Get("content"))
-		}
-		e.tools(get(FieldTools))
-	case familyChat:
-		for _, m := range arr(get(FieldMessages)) {
-			role := roleOf(m.Get("role").String())
-			e.content(role, m.Get("content"))
-			for _, tc := range arr(m.Get("tool_calls")) {
-				e.jsonText(RoleAssistant, tc.Get("function.arguments"))
-			}
-			e.jsonText(RoleAssistant, m.Get("function_call.arguments"))
-		}
-		e.tools(get(FieldTools))
-	case familyResponses:
-		e.responsesInput(RoleSystem, get(FieldInstructions))
-		e.responsesInput(RoleUser, get(FieldInput))
-		e.tools(get(FieldTools))
-	case familyGemini:
-		si := get(FieldSystemInstruction)
-		if !si.Exists() {
-			si = get(FieldSystemInstruction2)
-		}
-		if si.Type == gjson.String {
-			e.text(RoleSystem, si.Str)
-		} else {
-			e.geminiParts(RoleSystem, si.Get("parts"))
-		}
-		for _, c := range arr(get(FieldContents)) {
-			e.geminiParts(geminiRole(c.Get("role").String()), c.Get("parts"))
-		}
-		e.tools(get(FieldTools))
-	case familyImages:
-		// The prompt, and the input images of a JSON edit
-		// (images: [{image_url | file_id}]; a file_id is not readable).
-		e.content(RoleUser, get(FieldPrompt))
-		for _, img := range arr(get(FieldImages)) {
-			e.image(RoleUser, imageFromURL(img.Get("image_url").String()))
-		}
-	default:
-		return nil, false
-	}
-	return e.pieces, true
 }
 
 // arr returns the items of a JSON array (nothing for any other value).
