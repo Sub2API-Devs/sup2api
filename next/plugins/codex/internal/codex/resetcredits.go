@@ -186,16 +186,71 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 	// decides the account too: back under every limit, the core lifts the
 	// usage-limit block with it (ParseQuotaResponse, §38.5); a reset that
 	// left a window used up (the 5-hour one reset, the weekly one still
-	// full) leaves the account blocked. Only without a fresh reading does
-	// the reset itself lift that block.
+	// full) leaves the account blocked. Right after the consume the reading
+	// may not show the reset yet, so a still-disabled account has the usage
+	// read again a few times (activeAfterReset). Only without a fresh
+	// reading does the reset itself lift that block.
 	out.UsageError = p.refreshUsage(ctx, id)
 	out.UsageRefreshed = out.UsageError == ""
 	if out.UsageRefreshed {
-		out.AccountRestored = p.accountActive(ctx, id)
+		out.AccountRestored = p.activeAfterReset(ctx, id)
 	} else {
 		out.AccountRestored = p.restoreAccount(ctx, id)
 	}
 	return pluginsdk.DataResponse(out), nil
+}
+
+// usageRetryDelays are the pauses before reading the usage again while a
+// fresh reading right after a consume still leaves the account disabled:
+// wham/usage may not show the reset yet, or the core answered with the
+// snapshot of a query already in flight (its lease). A variable so tests
+// can drop the waits.
+var usageRetryDelays = []time.Duration{1500 * time.Millisecond, 3 * time.Second}
+
+// usageRetryMargin is the time a retry must leave before the route call's
+// deadline, so the consume's answer still reaches the console.
+const usageRetryMargin = 8 * time.Second
+
+// activeAfterReset reports whether the account is active after a consume
+// whose usage refresh succeeded. While it is not, the usage is read again
+// after each of usageRetryDelays, and the latest fresh reading decides: a
+// window still used up keeps the usage-limit block (no CLEAR of its own).
+// A failed or cancelled re-read ends the retries with the last answer.
+func (p *Plugin) activeAfterReset(ctx context.Context, id int64) bool {
+	active := p.accountActive(ctx, id)
+	for _, d := range usageRetryDelays {
+		if active {
+			break
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < d+usageRetryMargin {
+			break
+		}
+		if !sleepCtx(ctx, d) {
+			break
+		}
+		if msg := p.refreshUsage(ctx, id); msg != "" {
+			p.log.Warn("codex: read the usage again after a reset", "account_id", id, "error", msg)
+			break
+		}
+		active = p.accountActive(ctx, id)
+	}
+	return active
+}
+
+// sleepCtx waits d, or less when ctx ends first; it reports whether the
+// whole wait passed.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // accountActive reports whether the account is active (not disabled for any

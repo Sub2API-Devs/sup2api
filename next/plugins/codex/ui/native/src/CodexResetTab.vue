@@ -4,7 +4,9 @@
 // then being used and used ones, dimmed) with its status, wording and
 // expiry, and the account's 5 h / weekly usage from the core's snapshot;
 // "Use" spends one (the header button the soonest to expire, a row's button
-// that row's), then reloads the list. After a spent reset the plugin has the
+// that row's), then reloads the credits and emits `changed` so the console
+// reloads the account (the list row's status and usage; the console closes
+// the detail, CONTRACTS §91b.2). After a spent reset the plugin has the
 // core read the usage again (wham/usage, PLUGIN-CODEX §38), so the tab reads
 // the refreshed snapshot (GET /accounts/:id/quota, no upstream call); when
 // that refresh failed and windows were reset, the usage is marked as
@@ -19,6 +21,8 @@ import { allCredits, anyFull, availableCredits, unixMs, usageWindows, type Quota
 import { setResetCount } from './resetCount'
 
 const props = defineProps<{ account: { id: number; name?: string; quota?: QuotaLike | null } }>()
+// The account changed on the server (a reset was spent): the host reloads it.
+const emit = defineEmits<{ (e: 'changed'): void }>()
 const host = useCodexHost()
 const t = host.t
 // POST /reset-credits/list and /consume act on the account (RouteAccounts
@@ -89,8 +93,10 @@ async function use(c: ResetCredit) {
   const ok = await host.confirm({ title: t('reset.confirm.title'), message: confirmText(c), confirmText: t('reset.use'), danger: true })
   if (!ok) return
   busy.value = c.id
+  let spent = false
   try {
     const r = await redeemResetCredit(id, c.id)
+    spent = true
     host.toast(r.account_restored ? t('reset.done', { n: r.windows_reset }) : t('reset.doneNotRestored'), r.account_restored ? 'success' : 'warning')
     await showUsage(id, r)
   } catch (e) {
@@ -100,6 +106,8 @@ async function use(c: ResetCredit) {
     busy.value = ''
   }
   await load()
+  // Only a consume that answered: a refusal or an error spent nothing.
+  if (spent) emit('changed')
 }
 
 /** After a spent reset: the refreshed snapshot, or the usage marked as awaiting the next request. */

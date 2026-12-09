@@ -6260,7 +6260,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 插槽条目或操作没声明 `accountTypes` 时对所有账号显示；声明了时只对 `plugin_key` 等于声明它的插件、且 `type` 在列表里的账号显示（别的插件同名的类型不算）。控制台只有一个函数做这个判断：`web/src/components/plugin/slots.ts` 的 `forAccountType(entry, account | accountType)`，编辑页分区、详情标签页、额度列装饰和声明式操作都用它。
 
-- **详情标签页**（`AccountsView.vue` 的 `detailSlots`）：标签按当前打开的账号过滤。每次打开详情都回到“概览”，所以上一个账号的标签不会留在当前账号上。
+- **详情标签页**（`AccountsView.vue` 的 `detailSlots`）：标签按当前打开的账号过滤。每次打开详情都回到“概览”，所以上一个账号的标签不会留在当前账号上。标签页组件收到 props `{ account }`；它在服务端改了这个账号（例如 codex 用掉一次重置）后可以 emit `changed`（无参数），控制台随即关闭详情并重新加载账号列表，行上的状态与用量随之更新（§160；老控制台忽略这个事件，所以插件用它不必提高 `hostUICompat`）。
 - **声明式账号操作**：`web/src/views/accounts/accountRowActions.ts` 的 `actionAppliesTo(entry, account, canUpdate)` 判断一行是否显示某条操作：不是孤儿账号，`visibleFor: "all"` 或调用者能编辑这一行，并且账号类型匹配。行操作菜单和批量栏“更多”菜单都用它，所以批量操作的计数和实际处理的行就是行菜单里显示这条操作的那些行。
 - **额度列装饰 `account.list.quota`**：显示在账号列表额度列（列名“余额”）里，套餐用量窗口和余额下面单独一行（`flex items-center gap-1.5`，一行最多高出一行，多个插件的组件在同一行），props `{ account }`，每个插件组件的错误单独隔离（`PluginSlot`）。原来本页有账号带用量窗口或余额时才显示额度列，现在本页有账号匹配某个已注册的 `account.list.quota` 条目时也显示。手机卡片上额度列没有声明 `mobile`，在卡片的“详情”展开区里。
 
@@ -11093,3 +11093,20 @@ codex 全部上游请求：
 - `ClassifyError`：402、403 spending-limit（不是封禁）、429 余额不足为“用满”。暂停到：错误响应体的重置时间（`reset_at`、`resets_at`、`resetAt`、`resetsAt`、`period_end`、`periodEnd`、`currentPeriod.end`，顶层或 `error` 下）→ KV 里的周期结束时间 → `Retry-After`（往往很短，排在周期结束之后，只在不知道周期结束时用）；取第一个晚于现在的，最长 31 天。有时间时回 `automatic_state` DISABLE（`until_unix`）并冷却到同一时刻，原因 `Grok usage limit reached until <RFC3339> (<来源>, <状态码>) [<code>]: <message>`；都没有时只冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。其它错误的分类不变。原因去掉非法 UTF-8、截到 1000 字节内；“余额不足”只认明确的码和词（不再认宽泛的 “exhausted your”）。发布了故障策略时只有 DISABLE 被执行（§69），账号不能停用时冷却按策略走。
 - 快照残留：每次成功查询对这次没报的其余三个周期 key 报占位窗口（只有 `utilization_unknown`，其它字段全空）。按 159.7，占位只替换快照里已有的 key、不新增，所以周期类型变了时旧 key 的旧值（可能是 100%）被替换成未知，从没出现过的 key 不会多出空格。
 - 测试：grok `quota_test.go`（请求构造与头、三种类型、`api.x.ai` 不带 cli-chat-proxy 头、缺字段、百分比 > 100、各种结束时间格式、失败与脱敏、KV 记录；`ClassifyError` 的三种用满、各来源优先级、31 天上限、过去的时间被忽略、`Retry-After` 很短而 KV 有周期结束时取周期结束；账单页探针写 KV、其它错误不受影响；CLEAR 的前缀覆盖所有用满原因且不覆盖其它原因）、`manifest_test.go`（`query` 有、`autoRefresh` 无、窗口与标签、`hostCompat`）、账单页 `GrokBuildBillingTab.spec.ts`（说明文字）。
+
+## 160. 插件详情标签页通知账号已变；codex 用了重置次数后再读用量（2026-12-09，讨论串 #41，线上问题：用了重置次数后列表仍显示“自动禁用”和 100%，要刷新整页才变；用户要求用完后自动关闭详情并刷新这一行；无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；codex 0.7.2）
+
+### 160.1 控制台：`account.detail.tabs` 的 `changed` 事件
+
+- 账号详情（`web/src/views/accounts/AccountDetailModal.vue`）里的插件标签页可以 emit `changed`（无参数），表示它在服务端改了当前账号。详情弹窗把它转成 `account-changed(id)`，`AccountsView.vue` 的 `onDetailChanged` 关闭详情并 `list.reload()`：列表行的状态、用量重新读取；详情下次打开时照常重新 `GET /accounts/:id`。
+- 插件在 emit 之前自己提示结果（toast），因为详情随即关闭。只在服务端确实改了账号时 emit；被拒绝、出错（什么都没改）时不要 emit。
+- 兼容：老控制台不监听这个事件，emit 了也没有效果（仍是原来的行为，要手动刷新列表）；不用它的插件不受影响。界面包版本不变，插件不必提高 `hostUICompat`。
+- 测试：`AccountsView.plugins.spec.ts`（标签页 emit `changed` 后详情关闭、列表重新加载）。
+
+### 160.2 codex 0.7.2：重置后账号仍停用时再读几次用量
+
+- 现象（线上审计）：consume 成功后立即的 `RefreshAccountQuota` 有时仍读到用满的窗口：`wham/usage` 在 consume 之后还没更新，或者别的查询正持有租约，核心按 §159.2 返回旧快照、`error` 为 `""`。于是 `usage_refreshed=true`、账号仍是 `auto_disabled`、`account_restored=false`，重置页提示“重置已生效，但账号仍处于停用”；约 10 秒后手动刷新就能解除。
+- 改法（插件内，`resetcredits.go` `activeAfterReset`）：查询成功但账号仍不是 `active` 时，依次等 1.5 秒、3 秒（`usageRetryDelays`）再各查一次，账号一旦 `active` 就停；每次仍由查询结果决定（§159.5：窗口仍满就不解除，不会因为重置而盲目解除）。再查失败时停止，保留上一次的结论；等待前路由调用剩余时间不足“等待 + 8 秒”（`usageRetryMargin`）就不再等，保证 consume 的应答能在 30 秒内送回控制台。没有拿到新读数（第一次查询失败）时仍按 §159.5 由 consume 发带前缀的 CLEAR（`restoreAccount`），不变。
+- 核心不改：§159.2 抢不到租约时返回旧快照的行为保持（`executeQuotaQuery` 有多处返回旧快照的分支，并与控制台的 `?force=true` 共用；要区分它们得改 `queryQuota` / `sharedQuotaQuery` 的返回值），插件的再读已覆盖这种情况。
+- 界面（`CodexResetTab.vue`）：consume 成功（无论 `account_restored`）后提示结果、读重置后的用量、重新读次数，然后 emit `changed`（§160.1），控制台关闭详情并刷新这一行；被拒绝（`nothing_to_reset`、`no_credit`）和出错时不 emit。
+- 测试：codex `resetcredits_test.go` `TestResetConsumeRereadsUsageUntilRestored`（第一次读到旧快照、第二次回落 → `account_restored=true`，查了两次）、`TestResetConsumeStopsRereadingWhileStillFull`（周窗口一直 100% → 查 3 次后停、不发 CLEAR、`account_restored=false`；再查失败 → 立即停）；`CodexResetTab.spec.ts`（成功、未恢复都 emit `changed`，拒绝、出错、取消确认都不 emit）。

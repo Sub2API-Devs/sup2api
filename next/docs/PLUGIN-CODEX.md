@@ -765,3 +765,8 @@
 - 核心加固：账号配置的代理不可用时，`clitransport.Router.WrapEgress` 原来返回未包装的客户端（会由核心 Go 传输发出），现在 fail-closed（`core.ErrUpstreamTransportLocal`），见 CONTRACTS §159.6。
 - 证明：e2e 第 10 步断言 mock 上游收到的每一个请求都带 `Accept-Encoding: zstd,gzip`（只有辅助进程会补这个值，核心 Go 传输补的是 `gzip`）。
 
+## 39. 0.7.2：重置后再读用量，用完后控制台关闭详情并刷新这一行（2026-12-09，讨论串 #41；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可滚动；核心契约见 CONTRACTS §160）
+
+- 线上问题：用了重置次数后，账号列表的徽章从 ×2 变成 ×1，但这一行仍显示“自动禁用”和 100%，重置页还弹出“重置已生效，但账号仍处于停用”的警告；刷新整页后才显示启用、0%。两个原因：控制台没有途径让列表重新加载；consume 后立即的用量查询有时还读到用满（上游尚未更新，或核心的查询租约被占用、返回了旧快照）。
+- consume 成功、查询成功但账号仍不是 `active` 时，等 1.5 秒、3 秒各再查一次（`usageRetryDelays`），账号变为 `active` 就停；仍由查询决定（第 38.5 节：窗口仍满不解除）；再查失败或路由剩余时间不够（`usageRetryMargin` 8 秒）时停止。第一次查询就失败时仍按 38.5 节由 consume 发带前缀的 CLEAR。
+- 重置页在 consume 成功后（含 `account_restored=false`）先 toast、读用量、重读次数，再 emit `changed`；控制台关闭账号详情并重新加载列表（CONTRACTS §160.1）。拒绝和出错不 emit。老控制台忽略这个事件。
