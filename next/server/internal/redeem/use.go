@@ -3,6 +3,7 @@ package redeem
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -20,12 +21,21 @@ type Redeemed struct {
 	Balance decimal.Decimal `json:"balance"`
 }
 
+// maxRawCode is the longest input read as a code: a code is 32 hex digits,
+// grouped by hyphens and spaced as a user may type it; anything longer is a
+// wrong code and is not normalized.
+const maxRawCode = 128
+
 // Redeem credits the code's value to the user. A wrong code counts towards
-// the user's lockout; anything else that fails does not.
+// the user's lockout; anything else that fails does not. An empty code is
+// neither a redemption nor a failure; an input too long to be a code is
+// admitted and counted as a wrong code, like any other malformed one.
 func (s *Service) Redeem(ctx context.Context, userID int64, raw string) (*Redeemed, error) {
-	code := normalize(raw)
-	if code == "" {
-		return nil, core.InvalidFields(core.NewFieldError(ctx, "code", "required", "enter a redeem code", "请输入兑换码"))
+	var code string
+	if len(raw) <= maxRawCode {
+		if code = normalize(raw); code == "" {
+			return nil, core.InvalidFields(core.NewFieldError(ctx, "code", "required", "enter a redeem code", "请输入兑换码"))
+		}
 	}
 	if err := s.admit(ctx, userID); err != nil {
 		return nil, err
@@ -68,6 +78,12 @@ var spentColumns = clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name
 // UPDATE. Concurrent redemptions of a code queue on its row; PostgreSQL
 // re-checks the condition for each once the first commits, so only one of
 // them finds the code redeemable and the others get the invalid code.
+//
+// A code worth nothing or more than one credit may carry
+// (core.MaxCreditPerTx; only codes 0126 copied from the payment plugin,
+// which had no such limit, can be) is an invalid code too: the caller's
+// transaction rolls back, so it stays unused, and it is logged by id for
+// the operator to look at.
 func spend(ctx context.Context, tx *gorm.DB, userID int64, hash string) (*model.RedeemCode, error) {
 	if err := store.RequireTx(tx); err != nil {
 		return nil, err
@@ -80,6 +96,11 @@ func spend(ctx context.Context, tx *gorm.DB, userID int64, hash string) (*model.
 		return nil, res.Error
 	}
 	if res.RowsAffected != 1 {
+		return nil, errInvalidCode(ctx)
+	}
+	if row.Value.Sign() <= 0 || row.Value.GreaterThan(core.MaxCreditPerTx) {
+		slog.WarnContext(ctx, "redeem: code value out of range, refused", "code_id", row.ID, "value", row.Value.String(),
+			"user_id", userID, "max", core.MaxCreditPerTx.String())
 		return nil, errInvalidCode(ctx)
 	}
 	return &row, nil

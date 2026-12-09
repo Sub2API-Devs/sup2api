@@ -11,8 +11,20 @@ services:
   pg:
     image: postgres:16
     restart: unless-stopped
-    mem_limit: 1g
+    # Memory: keep the hot tables (usage_logs above all) in PostgreSQL's
+    # shared buffers and the container's page cache. The old fixed 1g with
+    # the stock 128MB shared_buffers made a 1.8GB database reread from disk
+    # all day and console statistics time out (2026-12-09). Raise all three
+    # in .env on a bigger host: shared_buffers about a quarter of the limit,
+    # effective_cache_size about three quarters.
+    mem_limit: ${PG_MEM_LIMIT:-2g}
     shm_size: 256m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-1536MB}
     environment:
       POSTGRES_USER: sup2api
       POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in .env}
