@@ -1,0 +1,17 @@
+{
+  "messages": [
+    {
+      "content": "List two colors as a JSON array.",
+      "role": "user"
+    },
+    {
+      "content": "[",
+      "role": "assistant"
+    }
+  ],
+  "model": "gpt-5",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
+}

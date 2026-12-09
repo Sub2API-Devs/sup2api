@@ -31,10 +31,13 @@ func deadBindingSnapshot(live []int64, dead map[int64]string, bindings ...[3]int
 	}
 	maps.Copy(s.dead, dead)
 	for _, b := range bindings {
+		// Each binding moderates pre with a sample rate of its own, so a test
+		// can tell which one applied (TestBindingDecidesHandling).
+		bd := binding{group: b[0], account: b[1], mode: BindingPre, sampleRate: int(b[0]*10 + b[1]), simMode: SimOff}
 		if b[1] == 0 {
-			s.bindGroup(b[0], b[2])
+			s.bindGroup(b[0], b[2], bd)
 		} else {
-			s.bindAccount(accountKey{b[0], b[1]}, b[2])
+			s.bindAccount(accountKey{b[0], b[1]}, b[2], bd)
 		}
 	}
 	return s
@@ -261,7 +264,8 @@ func requestReq(rid string, group int64, text string) *pluginv1.GatewayRequestHo
 
 func putBinding(t *testing.T, h *pluginsdktest.Harness, group, account, flow int64) BindingsView {
 	t.Helper()
-	return decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": group, "account_id": account, "flow_id": flow, "replace": true}))
+	return decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": group, "account_id": account, "flow_id": flow,
+		"mode": testMode(h), "replace": true}))
 }
 
 func noteFlow(r *pluginv1.GatewayRequestHookResponse, flow int64) bool {
@@ -347,7 +351,8 @@ func TestInactiveAccountBindingDoesNotDeferToAttempt(t *testing.T) {
 	off := setupFlow(t, h, mod.srv.URL, nil, CombineAny, []string{AuditorOpenAI})
 	auds := decodeData[[]AuditorView](t, h.Do("GET", "/auditors", nil, nil))
 	draft := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "draft",
-		"draft": map[string]any{"stages": []any{map[string]any{"auditors": []int64{auds[0].ID}}}}}))
+		"spec": map[string]any{"stages": []any{map[string]any{"auditors": []int64{auds[0].ID}}}}}))
+	unpublish(t, p, draft.ID)
 	putBinding(t, h, 9, 7, off)
 	putBinding(t, h, 0, 8, off)
 	putBinding(t, h, 9, 6, draft.ID) // never published

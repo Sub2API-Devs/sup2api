@@ -1,39 +1,49 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
+	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/tokenizer"
 )
 
 // Local count_tokens estimates (CONVERT-MATRIX §8, D9): an account picked
 // on a local route answers a count_tokens request without an upstream. The
-// text of the request is counted with the core tokenizer; media count
-// fixed amounts, those of an image of 1024×1024 that is not downloaded. The
-// reply is only the count in the client protocol's shape, without further
-// headers.
+// request is parsed by the inbound side of its generation protocol
+// (core.CountTokensFamily) and counted on the IR (convert.Counted): its
+// text with the core tokenizer, media as fixed amounts, those of an image
+// of 1024×1024 that is not downloaded. A protocol with an inbound side
+// therefore has a local estimate, whoever provides the side. The reply is
+// only the count in the client protocol's shape, without further headers.
 
 // Fixed token counts of media.
 const (
 	anthropicImageTokens = 1373 // resized into 1568 px, 28 px tiles + 4
 	geminiImageTokens    = 1290 // 768 px tiles
+	openAIImageTokens    = 765  // 512 px tiles of 170, + 85
 	fileTokens           = 4096 // PDFs and other documents
 	audioTokens          = 256
 	videoTokens          = 8192
 )
 
-// countLocally answers a count_tokens request on a local route.
+// imageTokens are the tokens of an image by the platform of the client
+// protocol; a platform not listed counts Anthropic's, the largest.
+var imageTokens = map[string]int64{
+	manifest.PlatformAnthropic: anthropicImageTokens,
+	manifest.PlatformGemini:    geminiImageTokens,
+	manifest.PlatformOpenAI:    openAIImageTokens,
+}
+
+// countLocally answers a count_tokens request on a local route, or on a
+// converted route falling back to the estimate (typeRoute.countFallback).
 func (c *call) countLocally(ctx context.Context) attemptResult {
-	n, err := estimateTokens(ctx, c.ep.Protocol, c.body)
+	n, err := estimateTokens(ctx, c.g.conv.Registry(), c.ep.Protocol, c.body)
 	if err != nil {
 		return attemptResult{kind: attemptReturn, err: &gwError{Status: http.StatusBadRequest, Code: core.ErrInvalidArgument.Code,
 			Message: "request cannot be counted: " + err.Error(), RecordType: errTypeInvalidRequest}}
@@ -42,170 +52,71 @@ func (c *call) countLocally(ctx context.Context) attemptResult {
 	w := c.c.Writer
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(countReply(c.ep.Protocol, n)); err != nil {
+	if _, err := w.Write(countReply(ctx, c.g.conv.Registry(), c.ep.Protocol, n)); err != nil {
 		c.rec.Success, c.rec.ErrorType, c.rec.StatusCode = false, errTypeClientCanceled, statusClientClosed
 	}
 	return attemptResult{kind: attemptDone}
 }
 
-// countReply is the client protocol's count_tokens reply.
-func countReply(protocol string, n int64) []byte {
+// countReply is the client protocol's count_tokens reply of n tokens: as
+// the writer of its inbound side writes it, the one a converted count's
+// reply goes through; the protocol's own shape when there is none, or it
+// fails.
+func countReply(ctx context.Context, reg *convert.Registry, protocol string, n int64) []byte {
+	if in, _, ok := reg.Inbound(protocol); ok {
+		if w, err := in.NewWriter(convert.WriteOpen{Ctx: ctx}); err == nil {
+			if body, err := convert.WriteAll(w, convert.CountReply(n)); err == nil && len(body) > 0 {
+				return body
+			}
+		}
+	}
 	if protocol == "gemini.count_tokens" {
 		return fmt.Appendf(nil, `{"totalTokens":%d}`, n)
 	}
 	return fmt.Appendf(nil, `{"input_tokens":%d}`, n)
 }
 
-// estimateTokens estimates the input tokens of a count_tokens request.
-func estimateTokens(ctx context.Context, protocol string, body []byte) (int64, error) {
-	if !gjson.ValidBytes(body) {
-		return 0, errors.New("body is not valid JSON")
-	}
-	req := gjson.ParseBytes(body)
-	var t countText
-	switch protocol {
-	case "anthropic.count_tokens":
-		t.anthropic(req)
-	case "gemini.count_tokens":
-		t.gemini(req)
-	default:
+// estimateTokens estimates the input tokens of a count_tokens request of
+// protocol, parsed by the inbound side reg has for its generation protocol.
+func estimateTokens(ctx context.Context, reg *convert.Registry, protocol string, body []byte) (int64, error) {
+	in, _, ok := reg.Inbound(core.CountTokensFamily(protocol))
+	if !ok {
 		return 0, fmt.Errorf("no local estimate for %s", protocol)
 	}
-	n, _, err := tokenizer.Count(ctx, t.text(), "o200k_base")
-	return n + t.media, err
+	req, _, err := in.Parse(ctx, convert.ParseInput{Body: canon.GeminiCountedRequest(body)})
+	if err != nil {
+		return 0, err
+	}
+	return estimateRequest(ctx, req)
 }
 
-// countText collects the text of a request, in order, and its media tokens.
-type countText struct {
-	parts []string
-	media int64
+// estimateRequest estimates the input tokens of a parsed request: its
+// text with the core tokenizer, its media as fixed amounts.
+func estimateRequest(ctx context.Context, req *convert.Request) (int64, error) {
+	n := req.Counted()
+	text := strings.Join(n.Text, "\n")
+	if len(text) > tokenizer.MaxTextBytes {
+		text = strings.ToValidUTF8(text[:tokenizer.MaxTextBytes], "")
+	}
+	count, _, err := tokenizer.Count(ctx, text, "o200k_base")
+	image, ok := imageTokens[n.Platform]
+	if !ok {
+		image = anthropicImageTokens
+	}
+	return count + int64(n.Images)*image + int64(n.Files)*fileTokens + int64(n.Audio)*audioTokens + int64(n.Video)*videoTokens, err
 }
 
-func (t *countText) add(s string) {
-	if s != "" {
-		t.parts = append(t.parts, s)
+// streamInputEstimate is convert.Options.InputEstimate: the local estimate
+// of a converted request, shown in the opening event of a stream before
+// the upstream told its usage (D23); 0 when it fails. Only the client sees
+// it: usage is billed as read from the upstream's answer (forward).
+func streamInputEstimate(ctx context.Context, req *convert.Request) int64 {
+	if req == nil {
+		return 0
 	}
-}
-
-// addJSON adds a JSON value compacted.
-func (t *countText) addJSON(v gjson.Result) {
-	if !v.Exists() || v.Type == gjson.Null {
-		return
+	n, err := estimateRequest(ctx, req)
+	if err != nil {
+		return 0
 	}
-	var buf bytes.Buffer
-	if json.Compact(&buf, []byte(v.Raw)) == nil {
-		t.add(buf.String())
-	}
-}
-
-// text joins the collected text, cut to what the tokenizer counts.
-func (t *countText) text() string {
-	s := strings.Join(t.parts, "\n")
-	if len(s) > tokenizer.MaxTextBytes {
-		s = strings.ToValidUTF8(s[:tokenizer.MaxTextBytes], "")
-	}
-	return s
-}
-
-// anthropic collects the system prompt, each message's role and content,
-// and the tool definitions.
-func (t *countText) anthropic(req gjson.Result) {
-	t.anthropicContent(req.Get("system"))
-	for _, m := range req.Get("messages").Array() {
-		t.add(m.Get("role").String())
-		t.anthropicContent(m.Get("content"))
-	}
-	for _, tool := range req.Get("tools").Array() {
-		t.add(tool.Get("name").String())
-		t.add(tool.Get("description").String())
-		t.addJSON(tool.Get("input_schema"))
-		t.addJSON(tool.Get("user_location"))
-	}
-}
-
-// anthropicContent collects a string or content blocks.
-func (t *countText) anthropicContent(c gjson.Result) {
-	if c.Type == gjson.String {
-		t.add(c.String())
-		return
-	}
-	for _, b := range c.Array() {
-		switch b.Get("type").String() {
-		case "text":
-			t.add(b.Get("text").String())
-		case "tool_use", "server_tool_use":
-			t.add(b.Get("name").String())
-			t.addJSON(b.Get("input"))
-		case "tool_result":
-			t.anthropicContent(b.Get("content"))
-		case "image":
-			t.media += anthropicImageTokens
-		case "document":
-			t.media += fileTokens
-		}
-	}
-}
-
-// gemini collects a generateContent request ({contents, systemInstruction,
-// tools}, or wrapped in generateContentRequest), camelCase or snake_case.
-func (t *countText) gemini(req gjson.Result) {
-	if inner := geminiField(req, "generateContentRequest"); inner.Exists() {
-		req = inner
-	}
-	for _, p := range geminiField(req, "systemInstruction").Get("parts").Array() {
-		t.geminiPart(p)
-	}
-	for _, c := range req.Get("contents").Array() {
-		t.add(c.Get("role").String())
-		for _, p := range c.Get("parts").Array() {
-			t.geminiPart(p)
-		}
-	}
-	for _, tool := range req.Get("tools").Array() {
-		t.addJSON(geminiField(tool, "functionDeclarations"))
-	}
-}
-
-func (t *countText) geminiPart(p gjson.Result) {
-	t.add(p.Get("text").String())
-	if fc := geminiField(p, "functionCall"); fc.Exists() {
-		t.add(fc.Get("name").String())
-		t.addJSON(fc.Get("args"))
-	}
-	t.addJSON(geminiField(p, "functionResponse"))
-	for _, k := range []string{"inlineData", "fileData"} {
-		if m := geminiField(p, k); m.Exists() {
-			t.media += geminiMediaTokens(geminiField(m, "mimeType").String())
-		}
-	}
-}
-
-// geminiMediaTokens is the fixed count of Gemini media of a type.
-func geminiMediaTokens(mt string) int64 {
-	switch {
-	case strings.HasPrefix(mt, "image/"):
-		return geminiImageTokens
-	case strings.HasPrefix(mt, "audio/"):
-		return audioTokens
-	case strings.HasPrefix(mt, "video/"):
-		return videoTokens
-	}
-	return fileTokens
-}
-
-// geminiField returns the member of o named in camelCase, else its
-// snake_case form.
-func geminiField(o gjson.Result, camel string) gjson.Result {
-	if v := o.Get(camel); v.Exists() {
-		return v
-	}
-	var snake strings.Builder
-	for _, r := range camel {
-		if r >= 'A' && r <= 'Z' {
-			snake.WriteByte('_')
-			r += 'a' - 'A'
-		}
-		snake.WriteRune(r)
-	}
-	return o.Get(snake.String())
+	return n
 }

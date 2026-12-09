@@ -133,7 +133,7 @@ func TestBedrockInvoke(t *testing.T) {
 	}
 }
 
-func TestBedrockInvokeWithResponseStream(t *testing.T) {
+func TestBedrockInvokeStreamed(t *testing.T) {
 	s, srv := newTestServer(t)
 	resp := post(t, srv, "/model/anthropic.claude-sonnet-4-5-20250929-v1%3A0/invoke-with-response-stream",
 		map[string]string{"Authorization": "Bearer bedrock-api-key-1", "x-mock-chunk-delay-ms": "1"}, bedrockBody)

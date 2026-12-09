@@ -19,12 +19,13 @@ import (
 
 // Deny codes and messages.
 const (
-	DenyBlocked       = "moderation_blocked"
-	DenyUserBlocked   = "moderation_user_blocked"
-	DenyBusy          = "moderation_busy"
+	DenyBlocked = "moderation_blocked"
+	DenyBusy    = "moderation_busy"
+	// DenyInputTooLarge is no longer answered (0.16.0: a request beyond
+	// input_max_chunks is always sampled); kept one release for readers of
+	// the code. Remove in 0.17.0 with MsgInputTooLarge.
 	DenyInputTooLarge = "moderation_input_too_large"
 	DenyUnavailable   = "moderation_unavailable" // fail_policy = close_pre
-	MsgUserBlocked    = "该用户因多次违规已被暂停使用，请联系管理员"
 	MsgBusy           = "提示词审核繁忙，请稍后重试 / moderation is busy, please retry later"
 	MsgInputTooLarge  = "请求内容超出审核上限，请缩短后重试 / the request is too long to moderate, please shorten it"
 	MsgUnavailable    = "提示词审核暂不可用，请稍后重试 / moderation is unavailable, please retry later"
@@ -65,13 +66,21 @@ type moderation struct {
 	plan   *plan // segment hashes and pieces for the verdict cache
 	// asked: the reading of the last lookup of the verdict cache for this
 	// request; its run stores the verdicts with it (settleVerdicts).
-	asked  reading
-	rec    eventRec
-	timing string
-	source string // cost source; "" = audit
-	key    string // singleflight key
-	size   int64  // bytes held while queued
-	queued time.Time
+	asked reading
+	// exact: what that lookup knew of the segments (the similarity
+	// residual leaves out what passed). simMode is the binding's sim_mode,
+	// simSegs the segments the similarity residual may hold (only with the
+	// block on), sim what the block decided (simblock.go).
+	exact   exactKnown
+	simMode string
+	simSegs []simSeg
+	sim     *SimTrace
+	rec     eventRec
+	timing  string
+	source  string // cost source; "" = audit
+	key     string // singleflight key
+	size    int64  // bytes held while queued
+	queued  time.Time
 	// counted: the post run is on the statistics; userCounted: finish has
 	// counted the request on the user's day. A job that panics after either
 	// is not counted again (postPanicked).
@@ -79,39 +88,31 @@ type moderation struct {
 	userCounted bool
 }
 
-// OnGatewayRequest implements pluginsdk.Hook (CONTRACTS §72.5). The ban
-// hook (every protocol) only refuses banned users. The moderation hook
-// moderates with the flow of the request's group, unless that flow depends
+// OnGatewayRequest implements pluginsdk.Hook (CONTRACTS §72.5). The
+// moderation hook moderates with the flow of the request's group, unless that flow depends
 // on the account: then it leaves the request to the attempt hook, which
 // moderates with the flow of each attempt's account (§72.17).
 func (p *Plugin) OnGatewayRequest(ctx context.Context, in *pluginv1.GatewayRequestHookRequest) (*pluginv1.GatewayRequestHookResponse, error) {
 	c := p.cfg.Load()
-	early := p.precheck(c, in)
 	meta := in.GetMeta()
-	switch in.GetHookId() {
-	case HookBan:
-		if early == nil {
-			early = allowEmpty
-		}
-		return early, nil
-	case HookAttempt:
-		if early != nil {
-			return early, nil
+	if in.GetHookId() == HookAttempt {
+		if !c.Enabled {
+			return allowEmpty, nil
 		}
 		snap := p.snap.Load()
 		flow, match := p.attemptFlow(snap, meta)
 		return p.moderate(ctx, c, in, snap, flow, match), nil
 	}
-	if early == nil {
-		snap := p.snap.Load()
-		if p.attemptHook.Load() && snap.perAccount(meta.GetGroupId()) {
-			p.attempts.leave(meta.GetRequestId())
-			return allow(notePrefix + "per account"), nil
-		}
-		flow, match := snap.flowFor(meta.GetGroupId())
-		early = p.moderate(ctx, c, in, snap, flow, match)
+	if !c.Enabled {
+		return settled(allowEmpty), nil
 	}
-	return settled(early), nil
+	snap := p.snap.Load()
+	if p.attemptHook.Load() && snap.perAccount(meta.GetGroupId()) {
+		p.attempts.leave(meta.GetRequestId())
+		return allow(notePrefix + "per account"), nil
+	}
+	flow, match := snap.flowFor(meta.GetGroupId())
+	return settled(p.moderate(ctx, c, in, snap, flow, match)), nil
 }
 
 // moderate runs flow, found by match, on the request (steps 3–10); nil flow
@@ -135,7 +136,7 @@ func (p *Plugin) moderate(ctx context.Context, c *config, in *pluginv1.GatewayRe
 	size := hookRequestSize(in)
 	if !p.admitBytes(c, size) {
 		p.stats.busy.Add(1)
-		return failResponse(c, p.handlingOf(c, in.GetMeta().GetUserId()).pre(), DenyBusy, MsgBusy, notePrefix+"busy")
+		return failResponse(c, match.pre(), DenyBusy, MsgBusy, notePrefix+"busy")
 	}
 	defer p.inflightBytes.Add(-size)
 	m, early := p.admit(ctx, c, in, snap, flow, match, model)
@@ -153,6 +154,9 @@ func (p *Plugin) moderate(ctx context.Context, c *config, in *pluginv1.GatewayRe
 		}
 		return allow(notePrefix + "queued")
 	}
+	if resp := p.simPre(ctx, m); resp != nil {
+		return resp
+	}
 	return p.runPre(ctx, m)
 }
 
@@ -166,58 +170,6 @@ func failResponse(c *config, pre bool, code, msg, note string) *pluginv1.Gateway
 		return deny(http.StatusServiceUnavailable, code, msg, note)
 	}
 	return allow(note)
-}
-
-// precheck applies the steps every hook takes (CONTRACTS §72.5 steps 1–2):
-// off passes, banned users are refused. nil = go on.
-func (p *Plugin) precheck(c *config, in *pluginv1.GatewayRequestHookRequest) *pluginv1.GatewayRequestHookResponse {
-	if !c.enabled {
-		return allowEmpty
-	}
-	if p.isBlocked(in.GetMeta().GetUserId()) {
-		return deny(http.StatusForbidden, DenyUserBlocked, MsgUserBlocked, notePrefix+"user blocked")
-	}
-	return nil
-}
-
-// Level sources (events.level_source): what decided the level of a request
-// (decideHandling).
-const (
-	LevelSourceBlocklist = LockBlocklist
-	LevelSourceAllowlist = LockAllowlist
-	LevelSourceWatch     = "watch"
-	LevelSourceDefault   = "default"
-)
-
-// handling is the level a request is moderated at and what decided it.
-type handling struct {
-	level, source string
-}
-
-// pre: the request is moderated before it is sent on (and refused on a
-// hit).
-func (h handling) pre() bool { return h.level == LevelEnforce }
-
-// decideHandling is the one decision of a request's level (CONTRACTS §72.5,
-// new-api gate.go preModerated): the level of the user's live watch entry w
-// (watched = there is one) - a locked entry's level is its list, blocklist
-// enforce and allowlist observe (locks.go) -, or the default level of mode
-// without one. Moderators are moderated like everyone (staff.go).
-func decideHandling(c *config, w watchEntry, watched bool) handling {
-	switch {
-	case !watched:
-		return handling{c.defaultLevel, LevelSourceDefault}
-	case w.Locked:
-		return handling{w.Level, w.lock()}
-	}
-	return handling{w.Level, LevelSourceWatch}
-}
-
-// handlingOf decides the level of uid's request with the watch list in
-// memory.
-func (p *Plugin) handlingOf(c *config, uid int64) handling {
-	w, watched := p.liveWatch(uid)
-	return decideHandling(c, w, watched)
 }
 
 // requestModel is the client model of a hook request: the model field, or
@@ -261,7 +213,7 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if protocol == "" {
 		protocol = meta.GetProtocol()
 	}
-	pieces, moderated := extractPieces(protocol, in.GetFields())
+	pieces, moderated := extractPieces(protocol, meta.GetEndpoint(), in.GetFields())
 	if !moderated {
 		return nil, allowEmpty
 	}
@@ -275,29 +227,28 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if req.images == 0 && req.visible < c.MinChars {
 		return nil, allowEmpty
 	}
+	// The binding that applies decides (CONTRACTS §72.18): pre requests are
+	// all moderated, post ones by its sample rate.
 	m := &moderation{cfg: c, flow: flow, snap: snap, timing: TimingPost}
-	h := p.handlingOf(c, uid)
-	if h.pre() {
+	if match.pre() {
 		m.timing = TimingPre
 	}
-	if m.timing == TimingPost && !sampled(req.hash, flow.Spec.SampleRate) {
+	if m.timing == TimingPost && !sampled(req.hash, float64(match.sampleRate)) {
 		return nil, allowEmpty
+	}
+	if c.SimEnabled && match.simMode != SimOff {
+		m.simMode, m.simSegs = match.simMode, simSegsOf(req)
 	}
 	m.rec = eventRec{
 		At: p.now().UTC(), RequestID: meta.GetRequestId(), UserID: uid, APIKeyID: meta.GetApiKeyId(),
-		GroupID: meta.GetGroupId(), Model: textutil.TruncateRunes(model, 200), Protocol: protocol, Mode: c.Mode,
+		GroupID: meta.GetGroupId(), Model: textutil.TruncateRunes(model, 200), Protocol: protocol,
 		Endpoint: textutil.TruncateRunes(meta.GetEndpoint(), 255), SessionFp: textutil.TruncateRunes(meta.GetSessionFingerprint(), 64),
 		Timing: m.timing, FlowID: flow.ID, FlowVersion: flow.Version, InputFormat: protocol,
-		TextHash: hex.EncodeToString(req.hash[:]), Level: h.level, LevelSource: h.source,
-		FlowSource: match.source, FlowFallback: match.fallback,
+		TextHash: hex.EncodeToString(req.hash[:]), FlowSource: match.source, FlowFallback: match.fallback,
 	}
 	pl, early := p.planUncached(ctx, m, req)
 	if early != nil {
 		return nil, early
-	}
-	if pl.trace.Sampled && c.InputOverflow == OverflowBlock && m.timing == TimingPre {
-		return nil, deny(c.BlockStatus, DenyInputTooLarge, MsgInputTooLarge,
-			fmt.Sprintf("%sinput too large (%d chunks, limit %d)", notePrefix, pl.trace.ChunksTotal, c.InputMaxChunks))
 	}
 	m.setPlan(pl)
 	m.key = runKey(snap, flow, pl.chunks)
@@ -339,7 +290,7 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 		hashes[i] = req.segs[i].key
 	}
 	cached := p.lookupVerdicts(ctx, m.snap.scopeOf(m.flow), hashes, m.timing == TimingPre)
-	m.asked = cached.asked
+	m.asked, m.exact = cached.asked, cached.known()
 	if cached.hit != nil && (!m.replayRest() || cached.coversAll(hashes)) {
 		return nil, p.replaySafely(m, req, cached.hit, cached.hitID)
 	}
@@ -358,13 +309,13 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 }
 
 // replayRest reports whether a request with a replayed hit goes on with what
-// is beside its hit sets: under hit_replay = new_content, after the request
-// (a pre request is refused anyway). new-api (gate.go planAudit), and whole,
+// is beside its hit sets: after the request (a pre request is refused
+// anyway). new-api (gate.go planAudit), and hit_replay whole before 0.16.0,
 // let the replay decide the whole request: new content after a hit in the
 // history of a conversation was then never moderated, the conversation being
 // recorded as a replayed hit on every turn.
 func (m *moderation) replayRest() bool {
-	return m.timing == TimingPost && m.cfg.HitReplay == HitReplayNewContent
+	return m.timing == TimingPost
 }
 
 // setPlan makes pl the plan of m and describes it on the record.
@@ -564,7 +515,7 @@ func (p *Plugin) concludePre(m *moderation, r *sharedRun, start time.Time) {
 // runPost moderates one queued request (worker). Jobs still queued when
 // moderation is switched off are dropped without calling upstream.
 func (p *Plugin) runPost(m *moderation) {
-	if !p.cfg.Load().enabled {
+	if !p.cfg.Load().Enabled {
 		return
 	}
 	m.rec.QueueMs = int(p.now().Sub(m.queued).Milliseconds())
@@ -580,7 +531,7 @@ func (p *Plugin) runPost(m *moderation) {
 		// the clear, or runs. Its verdicts are stored with the reading of
 		// this lookup, so what was reviewed before it, the job saw.
 		cached := p.lookupVerdicts(p.postCtx, p.scopeNow(m.flow), m.plan.keys, true)
-		m.asked = cached.asked
+		m.asked, m.exact = cached.asked, cached.known()
 		if cached.hit != nil {
 			p.replay(m, nil, cached.hit, cached.hitID)
 			if !m.replayRest() || !m.plan.without(cached.covered) {
@@ -591,6 +542,9 @@ func (p *Plugin) runPost(m *moderation) {
 		if m.allPassed(cached.passed) {
 			p.stats.cacheHits.Add(1)
 			p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
+			return
+		}
+		if p.simPost(m) {
 			return
 		}
 	}
@@ -902,42 +856,36 @@ func (p *Plugin) finish(m *moderation, tr Trace, refused bool) {
 			tr.Cache = &CacheInfo{Key: hitID(keys), Segs: hexKeys(keys), FP: m.flow.fp}
 		}
 	}
+	// What the similarity block found goes with the record; a pass of it is
+	// a conflict, and recorded whatever record_pass says (simblock.go).
+	tr.Sim = m.sim
 	rec := m.rec
 	rec.LatencyMs = int(tr.LatencyMs)
 	rec.fillFromTrace(tr, refused)
+	if m.sim != nil {
+		rec.SimConflict = rec.Result == ResultPass || rec.Result == ResultOverturned
+		p.countSim(m, m.sim, rec.SimConflict)
+	}
+	rec.simEntry = p.simEntryOf(m, &tr, &rec)
 	if m.source == "" {
 		p.countUser(rec.UserID, rec.GroupID, rec.Result, rec.Severity)
 	}
 	m.userCounted = true
 	if rec.Result == ResultError && rec.Text != nil {
 		// Records of a channel outage keep only the start of the text
-		// (error_text_max_chars, CONTRACTS §72.9).
-		if m.cfg.ErrorTextMaxChars <= 0 {
-			rec.Text = nil
-		} else {
-			t := textutil.TruncateRunes(*rec.Text, m.cfg.ErrorTextMaxChars)
-			rec.Text = &t
-		}
+		// (errorTextMaxChars, CONTRACTS §72.9).
+		t := textutil.TruncateRunes(*rec.Text, errorTextMaxChars)
+		rec.Text = &t
 	}
-	switch rec.Result {
-	case ResultPass:
-		if !m.cfg.RecordPass {
-			return
-		}
-	case ResultOverturned:
-		if !m.cfg.RecordOverturned {
-			return
-		}
-	case ResultError:
-		if !m.cfg.RecordErrors {
-			return
-		}
+	// Overturned and error records are always written (0.16.0), passes with
+	// record_pass.
+	if rec.Result == ResultPass && !m.cfg.RecordPass && m.sim == nil {
+		return
 	}
-	// The raw messages of the verdict chunk: always when a stage hit, of the
-	// other records with record_pass_input_message; never of an error
-	// record (§72.9). Built only here, for a record that is written: with
-	// images it is megabytes, and most requests pass without a record.
-	if m.cfg.StoreText && rec.Result != ResultError && (tr.keepsMessage() || m.cfg.RecordPassInputMessage) {
+	// The raw messages of the verdict chunk, with store_text: never of an
+	// error record (§72.9). Built only here, for a record that is written:
+	// with images it is megabytes, and most requests pass without a record.
+	if m.cfg.StoreText && rec.Result != ResultError {
 		if ch := m.chunkOf(tr); ch != nil {
 			rec.setInputMessage(ch)
 		}

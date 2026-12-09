@@ -358,3 +358,52 @@ func TestAutomaticStateClearDropsCooldown(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, e.mr.Exists(cooldownKey(cooling)))
 }
+
+// A clear with clear_reason_prefix lifts only the disable and cooldown whose
+// reason starts with it (CONTRACTS §159.5): a plugin undoes its own
+// used-up-window block and nothing else.
+func TestAutomaticStateClearReasonPrefix(t *testing.T) {
+	e := setup(t)
+	ctx := t.Context()
+	const prefix = "Codex usage limit reached"
+	clearOwn := &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: prefix}
+	until := time.Now().Add(time.Hour)
+
+	// The plugin's own disable and cooldown go.
+	own := e.mkRawAccount("anthropic", "apikey", "own", "sk-good-key-123", true)
+	disabled, err := e.svc.AutoDisableUntil(ctx, own, prefix+" until later (x-codex window reset)", until)
+	require.NoError(t, err)
+	require.True(t, disabled)
+	require.NoError(t, e.mr.Set(cooldownKey(own), prefix+" until later"))
+	out, err := e.svc.ApplyPluginAccountAutomaticState(ctx, "anthropic", own, clearOwn)
+	require.NoError(t, err)
+	assert.True(t, out.GetChanged())
+	assert.Equal(t, "active", out.GetStatus())
+	assert.False(t, e.mr.Exists(cooldownKey(own)))
+
+	// Another reason's disable and cooldown stay.
+	other := e.mkRawAccount("anthropic", "apikey", "other", "sk-good-key-123", true)
+	_, err = e.svc.AutoDisableUntil(ctx, other, "upstream refused the account (403)", until)
+	require.NoError(t, err)
+	require.NoError(t, e.mr.Set(cooldownKey(other), "upstream rejected the access token (401)"))
+	out, err = e.svc.ApplyPluginAccountAutomaticState(ctx, "anthropic", other, clearOwn)
+	require.NoError(t, err)
+	assert.False(t, out.GetChanged())
+	assert.Equal(t, "auto_disabled", out.GetStatus())
+	assert.True(t, e.mr.Exists(cooldownKey(other)))
+
+	// An administrator's disable stays, even with the plugin's cooldown on it
+	// (that one goes).
+	manual := e.mkRawAccount("anthropic", "apikey", "manual", "sk-good-key-123", false)
+	require.NoError(t, e.mr.Set(cooldownKey(manual), prefix))
+	out, err = e.svc.ApplyPluginAccountAutomaticState(ctx, "anthropic", manual, clearOwn)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", out.GetStatus())
+	assert.False(t, e.mr.Exists(cooldownKey(manual)))
+
+	// The prefix is for a clear only.
+	_, err = e.svc.ApplyPluginAccountAutomaticState(ctx, "anthropic", other, &pluginv1.AccountAutomaticState{
+		Action: pluginv1.AccountAutomaticState_ACTION_DISABLE, ClearReasonPrefix: prefix,
+		Release: &pluginv1.AccountAutomaticState_UntilUnix{UntilUnix: until.Unix()}})
+	assert.Equal(t, "invalid_argument", core.AsError(err).Code)
+}

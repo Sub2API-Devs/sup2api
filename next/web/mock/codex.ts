@@ -73,8 +73,11 @@ export const codexAccountTypes = (['codex_device', 'codex_oauth'] as const).map(
     form: { mode: d.form?.mode || 'native', component: d.form?.component || 'CodexAuthForm' },
     sensitive_fields: d.sensitiveFields || ['access_token', 'refresh_token', 'id_token'],
     supports: ['openai'],
-    // Codex speaks Responses only: chat requests are adapted to it (CONTRACTS §83.3).
-    subset: ['openai.responses']
+    // Codex declares Responses only: chat requests are converted to it (CONTRACTS §83.3).
+    subset: ['openai.responses'],
+    // What the plugin suggests for a new account: chat from the three families, and gpt-image-2 on Images only.
+    suggested_protocols: ['anthropic.messages', 'gemini.generate', 'openai.chat'],
+    suggested_model_protocols: [{ models: ['gpt-image-2'], protocols: ['openai.images'] }]
   }
 })
 
@@ -281,5 +284,5 @@ on('POST', '/p/codex/reset-credits/consume', async (req) => {
   if (a.status !== 'auto_disabled') return fail(409, 'nothing_to_reset', 'No usage window can be reset right now; no reset was used / 当前没有可重置的用量窗口，未消耗次数')
   credit.status = 'redeemed'
   const { resetCodexUsage } = await accountsMock()
-  return { data: { outcome: 'reset', windows_reset: resetCodexUsage(a.id), account_restored: true } }
+  return { data: { outcome: 'reset', windows_reset: resetCodexUsage(a.id), account_restored: true, usage_refreshed: true } }
 })

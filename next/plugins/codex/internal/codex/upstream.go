@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
@@ -52,7 +53,15 @@ var unsupportedFields = []string{
 	"context_management",
 	"previous_response_id",
 	"generate",
+	"reasoning_effort",
+	"type",
 }
+
+// wsKeptFields are the unsupportedFields a WebSocket `response.create`
+// keeps: `ResponseCreateWsRequest` carries them (codex-rs
+// codex-api/src/common.rs), unlike the HTTP `ResponsesApiRequest`.
+// `type` is the message tag WebSocket sets to "response.create".
+var wsKeptFields = map[string]bool{"previous_response_id": true, "generate": true, "type": true}
 
 // PassHeaders matches `manifest.json` `passHeaders` on both Codex account
 // types. Every header listed here is either populated with its salted/validated
@@ -68,6 +77,11 @@ var PassHeaders = []string{
 	"x-openai-subagent",
 	"x-openai-memgen-request",
 	"x-openai-internal-codex-responses-lite",
+	// Read only to keep raw client values out (both are regenerated:
+	// x-client-request-id is the salted thread id, x-codex-routing-hint
+	// follows the mapped model).
+	"x-client-request-id",
+	"x-codex-routing-hint",
 }
 
 // baseAuthHeaders returns the base authorization and client-identity headers
@@ -89,6 +103,21 @@ func (p *Plugin) baseAuthHeaders(c credentials) map[string]string {
 	return h
 }
 
+// Internal pool-config headers passed across the loopback bridge to
+// `sub2api-codex-cli`, which reads and strips them before sending upstream.
+const (
+	poolSizeHeader     = "x-sub2api-codex-pool-size"
+	poolTTLHeader      = "x-sub2api-codex-pool-ttl-min"
+	turnPoolSizeHeader = "x-sub2api-codex-turn-pool-size"
+	turnPoolTTLHeader  = "x-sub2api-codex-turn-ttl-min"
+	// wsMaxConnsHeader caps the account's concurrent upstream WebSocket
+	// connections (setting ws_max_connections); only on handshakes.
+	wsMaxConnsHeader = "x-sub2api-codex-ws-max-conns"
+	// whamUAHeader opts the request into the helper's accounts check
+	// (CONTRACTS §157.10) and names the User-Agent it is sent with.
+	whamUAHeader = "x-sub2api-codex-wham-ua"
+)
+
 // fedRAMPHeader marks the request of a FedRAMP ChatGPT account, as the Codex
 // CLI does (codex-rs model-provider/src/bearer_auth_provider.rs).
 const fedRAMPHeader = "x-openai-fedramp"
@@ -100,7 +129,7 @@ func setValidHeader(h map[string]string, key, val string) {
 }
 
 // responsesHeaders constructs the full header map of an official `codex-rs`
-// `0.172.0` HTTP POST `/backend-api/codex/responses` request.
+// `0.174.0` HTTP POST `/backend-api/codex/responses` request.
 func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
 	headerSessionID := ids.HeaderSessionID
 	if headerSessionID == "" {
@@ -122,12 +151,38 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	setValidHeader(h, "x-openai-subagent", info.subagent)
 	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
 	setValidHeader(h, "x-codex-turn-state", info.turnState)
+	setValidHeader(h, whamUAHeader, appServerUserAgent(h["user-agent"]))
+	if info.poolSize >= 0 {
+		h[poolSizeHeader] = strconv.Itoa(info.poolSize)
+		h[poolTTLHeader] = strconv.Itoa(info.poolTTLMinutes)
+	}
+	if info.turnPoolSize >= 0 {
+		h[turnPoolSizeHeader] = strconv.Itoa(info.turnPoolSize)
+		h[turnPoolTTLHeader] = strconv.Itoa(info.turnPoolTTLMinutes)
+	}
 	if info.memgenRequest {
 		h["x-openai-memgen-request"] = "true"
 	}
 	if info.responsesLite {
 		h["x-openai-internal-codex-responses-lite"] = "true"
 	}
+	return h
+}
+
+// wsHandshakeHeaders are the values of the official WebSocket handshake
+// (codex-rs core/src/client.rs build_websocket_headers + connect_websocket):
+// the HTTP request's minus the body framing (accept, content-type), with no
+// x-codex-turn-state (the helper owns it per connection, in
+// client_metadata) and no responses-lite header (a client_metadata key on
+// WebSocket), plus openai-beta. The helper decides the headers' order and
+// presence on the wire; the plugin only gives the values.
+func (p *Plugin) wsHandshakeHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
+	h := p.responsesHeaders(c, ids, info)
+	for _, k := range []string{"accept", "content-type", "x-codex-turn-state", "x-openai-internal-codex-responses-lite"} {
+		delete(h, k)
+	}
+	h["openai-beta"] = WebSocketBeta
+	h[wsMaxConnsHeader] = strconv.Itoa(p.settings.Load().wsMaxConnections())
 	return h
 }
 
@@ -195,20 +250,33 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if proto := in.GetMeta().GetProtocol(); proto != ProtocolResponses {
+	var u *pluginsdk.Upstream
+	ws := false
+	switch proto := in.GetMeta().GetProtocol(); proto {
+	case ProtocolResponses:
+		u = pluginsdk.NewUpstream(http.MethodPost, p.responsesURL())
+	case ProtocolResponsesWS:
+		ws = true
+		u = pluginsdk.NewUpstream(http.MethodGet, pluginsdk.WebSocketURL(p.responsesURL()))
+	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
 	}
-	headers, body, err := p.buildResponsesPayloadWithHeaders(
+	// Every client goes through the same normalization (design D2), WebSocket
+	// with the same salts and identity mapping as HTTP (D3).
+	headers, body, err := p.buildPayload(
 		c,
 		in.GetAccount().GetId(),
 		in.GetMeta().GetApiKeyId(),
+		in.GetMeta().GetClientProtocol(),
 		in.GetInboundHeaders(),
 		in.GetBody(),
+		true,
+		ws,
 	)
 	if err != nil {
 		return nil, err
 	}
-	u := pluginsdk.NewUpstream(http.MethodPost, p.responsesURL()).HeaderMap(headers)
+	u.HeaderMap(headers)
 	for _, name := range PassHeaders {
 		if headers[name] == "" {
 			u.RemoveHeader(name)
@@ -231,35 +299,69 @@ func (p *Plugin) buildResponsesPayloadWithHeaders(
 	inboundHeaders map[string]string,
 	rawBody []byte,
 ) (map[string]string, []byte, error) {
+	return p.buildResponsesPayloadForClient(c, accountID, apiKeyID, "", inboundHeaders, rawBody, true)
+}
+
+func (p *Plugin) buildResponsesPayloadForClient(
+	c credentials,
+	accountID, apiKeyID int64,
+	clientProtocol string,
+	inboundHeaders map[string]string,
+	rawBody []byte,
+	emulateClient bool,
+) (map[string]string, []byte, error) {
+	return p.buildPayload(c, accountID, apiKeyID, clientProtocol, inboundHeaders, rawBody, emulateClient, false)
+}
+
+// buildPayload builds the headers and body of one /responses request: the
+// HTTP POST, or with ws the WebSocket handshake's header values and the
+// turn's `response.create` message. Both share one identity derivation and
+// one normalization.
+func (p *Plugin) buildPayload(
+	c credentials,
+	accountID, apiKeyID int64,
+	clientProtocol string,
+	inboundHeaders map[string]string,
+	rawBody []byte,
+	emulateClient, ws bool,
+) (map[string]string, []byte, error) {
 	nowMs := p.currentTime().UnixMilli()
 	a := p.agent(c)
 	ids := deriveTurnIdentityFull(accountID, apiKeyID, c.InstallationID, inboundHeaders, rawBody, nowMs)
 	ids.Sandbox, ids.ExplicitSandbox = sandboxForUserAgent(a.UserAgent)
-	body, info, err := codexBodyWithIdentityAndHeadersAt(rawBody, inboundHeaders, ids, nowMs)
+	body, info, err := codexBodyMode(rawBody, inboundHeaders, clientProtocol, ids, nowMs, emulateClient, ws)
 	if err != nil {
 		return nil, nil, err
 	}
-	headers := p.responsesHeaders(c, ids, info)
-	return headers, body, nil
+	s := p.settings.Load()
+	info.poolSize, info.poolTTLMinutes = s.sessionPoolValues()
+	info.turnPoolSize, info.turnPoolTTLMinutes = s.turnPoolValues()
+	if ws {
+		return p.wsHandshakeHeaders(c, ids, info), body, nil
+	}
+	return p.responsesHeaders(c, ids, info), body, nil
 }
 
 func upstreamModel(in *pluginv1.ExecuteRequest) string {
-	switch in.GetMeta().GetClientProtocol() {
-	case ProtocolImages, ProtocolImagesEdit:
+	if in.GetMeta().GetClientProtocol() == ProtocolImages {
 		return ""
 	}
 	return pluginsdk.RequestModel(in)
 }
 
 type bodyInfo struct {
-	model          string
-	serviceTier    string
-	turnMeta       string
-	subagent       string
-	parentThreadID string
-	turnState      string
-	responsesLite  bool
-	memgenRequest  bool
+	model              string
+	serviceTier        string
+	turnMeta           string
+	subagent           string
+	parentThreadID     string
+	turnState          string
+	responsesLite      bool
+	memgenRequest      bool
+	poolSize           int
+	poolTTLMinutes     int
+	turnPoolSize       int
+	turnPoolTTLMinutes int
 }
 
 func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
@@ -288,7 +390,7 @@ func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
 }
 
 // codexBody rewrites a Responses JSON payload into the exact official
-// `codex-rs` `0.172.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
+// `codex-rs` `0.174.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
 func codexBody(body []byte) ([]byte, error) {
 	ids := deriveTurnIdentity(0, 0, body)
 	out, _, err := codexBodyWithIdentity(body, ids)
@@ -309,6 +411,32 @@ func codexBodyWithIdentityAndHeadersAt(
 	ids turnIdentity,
 	nowMs int64,
 ) ([]byte, bodyInfo, error) {
+	return codexBodyFull(body, inboundHeaders, "", ids, nowMs, false)
+}
+
+func codexBodyFull(
+	body []byte,
+	inboundHeaders map[string]string,
+	clientProtocol string,
+	ids turnIdentity,
+	nowMs int64,
+	emulateClient bool,
+) ([]byte, bodyInfo, error) {
+	return codexBodyMode(body, inboundHeaders, clientProtocol, ids, nowMs, emulateClient, false)
+}
+
+// codexBodyMode is codexBodyFull for HTTP (`ResponsesApiRequest`) or, with
+// ws, for a WebSocket turn: the official `ResponseCreateWsRequest` message
+// (`{"type":"response.create",...}` in its field order, keeping
+// previous_response_id and generate, the WebSocket client_metadata keys).
+func codexBodyMode(
+	body []byte,
+	inboundHeaders map[string]string,
+	clientProtocol string,
+	ids turnIdentity,
+	nowMs int64,
+	emulateClient, ws bool,
+) ([]byte, bodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
 		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, "the request body is not a JSON object")
@@ -316,20 +444,70 @@ func codexBodyWithIdentityAndHeadersAt(
 	root := d.Root()
 
 	model := strings.TrimSpace(root.Get("model").Str)
+	profile := modelProfileFor(model)
 	serviceTier := normalizeServiceTier(d, root.Get("service_tier"))
 	reasoningEffort := ""
+	rawEffort := ""
 	if re := root.Get("reasoning.effort"); re.Type == gjson.String {
-		reasoningEffort = strings.TrimSpace(re.Str)
+		rawEffort = re.Str
+		reasoningEffort = normalizeReasoningEffort(re.Str, profile)
 	}
-	inferredLite := strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")
-	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite, nowMs)
+	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders)
+	inferredLite := !explicitLiteOff && (strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns") ||
+		inputHasAdditionalTools(root.Get("input")))
+
+	var (
+		atItem   []byte
+		useRLite bool
+	)
+	if emulateClient && shouldCompleteConversationalDefaults(root, inboundHeaders, clientProtocol) {
+		if !explicitLiteOff {
+			if inputHasAdditionalTools(root.Get("input")) {
+				useRLite = true
+				d.Delete("tools")
+			} else if canAutoEnableResponsesLite(root, profile) {
+				if builtAT, ok := buildRLiteAdditionalTools(root.Get("tools"), ids.ThreadID); ok {
+					atItem = builtAT
+					d.Delete("tools")
+					useRLite = true
+				}
+			}
+		}
+		if useRLite {
+			d.Set("parallel_tool_calls", []byte("false"))
+		}
+		if effEffort, _ := applyModelDefaults(d, root, profile, useRLite); effEffort != "" {
+			reasoningEffort = effEffort
+		}
+	} else if reasoningEffort != "" && reasoningEffort != rawEffort {
+		rawR := []byte(root.Get("reasoning").Raw)
+		if editedR, err := jsonedit.Edit(rawR, func(sub *jsonedit.Doc) {
+			sub.Set("effort", []byte(strconv.Quote(reasoningEffort)))
+		}); err == nil {
+			d.Replace(root.Get("reasoning"), editedR)
+		}
+	}
+
+	prewarm := ws && root.Get("generate").Type == gjson.False
+	mergedMeta := mergeClientMetadata(root.Get("client_metadata"), inboundHeaders, ids, model, reasoningEffort, inferredLite || useRLite, nowMs, ws, prewarm)
 
 	for _, f := range unsupportedFields {
-		d.Delete(f)
+		if !ws || !wsKeptFields[f] {
+			d.Delete(f)
+		}
+	}
+	if ws {
+		d.Set("type", []byte(`"response.create"`))
+		if v := root.Get("previous_response_id"); v.Exists() && (v.Type != gjson.String || strings.TrimSpace(v.Str) == "") {
+			d.Delete("previous_response_id")
+		}
+		if v := root.Get("generate"); v.Exists() && v.Type != gjson.True && v.Type != gjson.False {
+			d.Delete("generate")
+		}
 	}
 
-	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery`.
-	// Strip `include_usage` and any extra keys so mixed objects cannot fail upstream validation.
+	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery` when
+	// explicitly enabled; strip `include_usage` and any extra keys.
 	if so := root.Get("stream_options"); so.Exists() {
 		rsd := so.Get("reasoning_summary_delivery")
 		if so.IsObject() && rsd.Type == gjson.String && strings.TrimSpace(rsd.Str) != "" {
@@ -341,7 +519,7 @@ func codexBodyWithIdentityAndHeadersAt(
 	}
 
 	// Top-level `instructions` does not exist on `ResponsesApiRequest`:
-	// non-empty `instructions` becomes the first `developer` `ResponseItem::Message`
+	// non-empty `instructions` becomes a `developer` `ResponseItem::Message`
 	// in `input` with deterministic UUIDv5 ID (`core/src/client.rs:1296-1304`),
 	// and `instructions` is deleted.
 	var devPrefix []byte
@@ -353,7 +531,12 @@ func codexBodyWithIdentityAndHeadersAt(
 		d.Delete("instructions")
 	}
 
-	rewriteInput(d, body, root.Get("input"), devPrefix, ids)
+	finalInput := buildRewrittenInput(body, root.Get("input"), atItem, devPrefix, ids)
+	if inField := root.Get("input"); inField.Exists() {
+		d.Replace(inField, []byte("null"))
+	} else {
+		d.Set("input", []byte("null"))
+	}
 
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
@@ -361,8 +544,10 @@ func codexBodyWithIdentityAndHeadersAt(
 	if tc := root.Get("tool_choice"); !tc.Exists() || tc.Type == gjson.Null {
 		d.Set("tool_choice", []byte(`"auto"`))
 	}
-	if ptc := root.Get("parallel_tool_calls"); !ptc.Exists() || ptc.Type == gjson.Null {
-		d.Set("parallel_tool_calls", []byte("false"))
+	if !useRLite {
+		if ptc := root.Get("parallel_tool_calls"); !ptc.Exists() || ptc.Type == gjson.Null {
+			d.Set("parallel_tool_calls", []byte("false"))
+		}
 	}
 
 	rewriteInclude(d, root.Get("include"))
@@ -371,10 +556,15 @@ func codexBodyWithIdentityAndHeadersAt(
 	d.Set("prompt_cache_key", []byte(strconv.Quote(ids.PromptCacheKey)))
 	d.Set("client_metadata", mergedMeta.ClientMetaJSON)
 
-	out, err := d.Bytes()
+	metaOut, err := d.Bytes()
 	if err != nil {
 		return nil, bodyInfo{}, status.Error(codes.InvalidArgument, err.Error())
 	}
+	order := &httpFieldOrder
+	if ws {
+		order = &wsFieldOrder
+	}
+	out := order.apply(metaOut, finalInput)
 	return out, bodyInfo{
 		model:          model,
 		serviceTier:    serviceTier,
@@ -384,6 +574,8 @@ func codexBodyWithIdentityAndHeadersAt(
 		turnState:      mergedMeta.TurnState,
 		responsesLite:  mergedMeta.ResponsesLite,
 		memgenRequest:  mergedMeta.MemgenRequest,
+		poolSize:       -1,
+		turnPoolSize:   -1,
 	}, nil
 }
 
@@ -412,31 +604,32 @@ func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
 	d.Replace(inc, raw)
 }
 
-func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []byte, ids turnIdentity) {
+func threadItemTimestampMs(ids turnIdentity, idx int) int64 {
+	if parsed, ver, ok := parseUUIDBytes(ids.ThreadID); ok && ver == 7 {
+		if thrTs := extractUUIDv7TimestampMs(parsed); thrTs >= minPlausibleUUIDv7Ms {
+			return thrTs + 2 + int64(idx)
+		}
+	}
+	return ids.TurnTimestampMs
+}
+
+func buildRewrittenInput(src []byte, input gjson.Result, atItem []byte, devPrefix []byte, ids turnIdentity) []byte {
+	leadDevs := collectNonEmptyItems(atItem, devPrefix)
+
 	switch {
 	case !input.Exists() || input.Type == gjson.Null:
-		if devPrefix != nil {
-			d.Set("input", wrapSingleArray(devPrefix))
-			return
-		}
-		d.Set("input", []byte("[]"))
+		return joinJSONArray(leadDevs)
 
 	case input.Type == gjson.String:
-		if strings.TrimSpace(input.Str) == "" {
-			if devPrefix != nil {
-				d.Replace(input, wrapSingleArray(devPrefix))
-				return
-			}
-			d.Replace(input, []byte("[]"))
-			return
+		rawStrLiteral := sliceOfResult(src, input)
+		if len(rawStrLiteral) <= 1024 && strings.TrimSpace(input.Str) == "" {
+			return joinJSONArray(leadDevs)
 		}
-		userID := "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "msg_input:0:"+bodyDigestSeed([]byte(input.Str)), ids.TurnTimestampMs, ids.NowMs)
-		userItem := roleMessageItemWithID("user", input.Str, userID)
-		if devPrefix != nil {
-			d.Replace(input, wrapTwoArray(devPrefix, userItem))
-			return
-		}
-		d.Replace(input, wrapSingleArray(userItem))
+		itemTsMs := threadItemTimestampMs(ids, 0)
+		userID := "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "msg_input:0:"+bodyDigestSeed(rawStrLiteral), itemTsMs, ids.NowMs)
+		userItem := rawTextMessageItemWithID("user", rawStrLiteral, userID)
+		items := collectNonEmptyItems(append(slices.Clone(leadDevs), userItem)...)
+		return joinJSONArray(items)
 
 	case input.IsObject():
 		objSlice := sliceOfResult(src, input)
@@ -446,21 +639,10 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 		if err != nil {
 			editedObj = objSlice
 		}
-		if devPrefix != nil {
-			d.Replace(input, wrapTwoArray(devPrefix, editedObj))
-			return
-		}
-		d.Replace(input, wrapSingleArray(editedObj))
+		items := collectNonEmptyItems(append(slices.Clone(leadDevs), editedObj)...)
+		return joinJSONArray(items)
 
 	case input.IsArray():
-		if devPrefix == nil {
-			idx := 0
-			jsonedit.EachElement(input, func(item gjson.Result) {
-				rewriteInputElement(d, src, item, idx, ids)
-				idx++
-			})
-			return
-		}
 		arrSlice := sliceOfResult(src, input)
 		editedArr, err := jsonedit.Edit(arrSlice, func(sub *jsonedit.Doc) {
 			idx := 0
@@ -472,11 +654,44 @@ func rewriteInput(d *jsonedit.Doc, src []byte, input gjson.Result, devPrefix []b
 		if err != nil {
 			editedArr = arrSlice
 		}
-		d.Replace(input, prependToJSONArray(devPrefix, editedArr))
+		return prependItemsToJSONArray(leadDevs, editedArr)
+
+	default:
+		return sliceOfResult(src, input)
 	}
 }
 
+// parseBytesReadOnly parses `b` with gjson without copying `b` into a heap string.
+// Callers must not mutate `b` while inspecting the returned `gjson.Result`.
+func parseBytesReadOnly(b []byte) gjson.Result {
+	if len(b) == 0 {
+		return gjson.Result{}
+	}
+	return gjson.Parse(unsafe.String(unsafe.SliceData(b), len(b)))
+}
+
+func rawTextMessageItemWithID(role string, rawJSONString []byte, itemID string) []byte {
+	prefix := `{"id":` + strconv.Quote(itemID) + `,"type":"message","role":` + strconv.Quote(role) + `,"content":[{"type":"input_text","text":`
+	const suffix = `}]}`
+	out := make([]byte, 0, len(prefix)+len(rawJSONString)+len(suffix))
+	out = append(out, prefix...)
+	out = append(out, rawJSONString...)
+	out = append(out, suffix...)
+	return out
+}
+
+func offsetInBytes(src []byte, raw string) (int, bool) {
+	if len(raw) == 0 || len(src) == 0 {
+		return 0, false
+	}
+	off := int(uintptr(unsafe.Pointer(unsafe.StringData(raw))) - uintptr(unsafe.Pointer(unsafe.SliceData(src))))
+	return off, off >= 0 && off <= len(src)-len(raw)
+}
+
 func sliceOfResult(src []byte, r gjson.Result) []byte {
+	if off, ok := offsetInBytes(src, r.Raw); ok {
+		return src[off : off+len(r.Raw)]
+	}
 	if r.Index > 0 && r.Index+len(r.Raw) <= len(src) {
 		return src[r.Index : r.Index+len(r.Raw)]
 	}
@@ -490,49 +705,25 @@ func rewriteInputElement(d *jsonedit.Doc, src []byte, item gjson.Result, idx int
 	rewriteInputItemID(d, src, item, idx, ids)
 }
 
-// rewriteInputItemID keeps client-allocated `ResponseItemId`s (`msg_input_<uuid>`,
-// `msg_<uuidv5>`, `at_<uuidv5>`, `cu_<uuidv7>`, client `msg_<uuidv7>`) consistent
-// with the salted `ids.ThreadID` and isolated per account, assigns deterministic
-// official item IDs when client items omit `id`, and leaves server/assistant items untouched.
-func rewriteInputItemID(d *jsonedit.Doc, src []byte, item gjson.Result, idx int, ids turnIdentity) {
-	if !item.IsObject() || !isClientAllocatedInputItem(item) {
-		return
-	}
-	idRes := item.Get("id")
-	if !idRes.Exists() || idRes.Type == gjson.Null {
-		if genID := defaultClientItemID(src, item, idx, ids); genID != "" {
-			d.Object(item).Set("id", []byte(strconv.Quote(genID)))
-		}
-		return
-	}
-	if idRes.Type != gjson.String {
-		return
-	}
-	prefix, uuidPart, ok := splitClientItemID(idRes.Str)
-	if !ok {
-		return
-	}
-	_, ver, validUUID := parseUUIDBytes(uuidPart)
-	if !validUUID || (ver != 4 && ver != 5 && ver != 7) {
-		return
-	}
-
-	var newUUID string
-	switch ver {
-	case 5:
-		newUUID = recomputeClientItemUUIDv5(prefix, uuidPart, item, ids)
-	case 7:
-		newUUID = saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, uuidPart, 0, ids.NowMs)
-	case 4:
-		newUUID = saltedUUIDv4(ids.Salt, ids.ApiKeyID, "item", uuidPart)
-	}
-	if newUUID != "" {
-		d.Replace(idRes, []byte(strconv.Quote(prefix+newUUID)))
+func toolOutputItemPrefix(itemType string) string {
+	switch itemType {
+	case "function_call_output":
+		return "fco_"
+	case "custom_tool_call_output":
+		return "ctco_"
+	case "mcp_tool_call_output":
+		return "mtco_"
+	case "local_shell_call_output":
+		return "lsco_"
+	case "tool_search_output":
+		return "tso_"
+	default:
+		return ""
 	}
 }
 
 func splitClientItemID(raw string) (prefix, uuidPart string, ok bool) {
-	for _, p := range []string{"msg_input_", "msg_", "at_", "cu_"} {
+	for _, p := range []string{"msg_input_", "msg_", "at_", "cu_", "ctco_", "mtco_", "lsco_", "fco_", "tso_"} {
 		if strings.HasPrefix(raw, p) {
 			return p, raw[len(p):], true
 		}
@@ -541,13 +732,18 @@ func splitClientItemID(raw string) (prefix, uuidPart string, ok bool) {
 }
 
 func defaultClientItemID(src []byte, item gjson.Result, idx int, ids turnIdentity) string {
-	switch item.Get("type").Str {
+	typ := item.Get("type").Str
+	if pfx := toolOutputItemPrefix(typ); pfx != "" {
+		seed := pfx + strconv.Itoa(idx) + ":" + item.Get("call_id").Str + ":" + bodyDigestSeed(sliceOfResult(src, item))
+		return pfx + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, threadItemTimestampMs(ids, idx), ids.NowMs)
+	}
+	switch typ {
 	case "additional_tools":
 		toolsRaw := compactOrRawJSON([]byte(item.Get("tools").Raw))
 		return "at_" + threadContentUUIDv5(ids.ThreadID, toolsRaw)
 	case "configuration_update":
 		seed := "cu:" + strconv.Itoa(idx) + ":" + bodyDigestSeed(sliceOfResult(src, item))
-		return "cu_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, ids.TurnTimestampMs, ids.NowMs)
+		return "cu_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, threadItemTimestampMs(ids, idx), ids.NowMs)
 	case "", "message":
 		switch item.Get("role").Str {
 		case "developer", "system":
@@ -561,7 +757,7 @@ func defaultClientItemID(src []byte, item gjson.Result, idx int, ids turnIdentit
 			return "msg_" + threadContentUUIDv5(ids.ThreadID, []byte(bodyDigestSeed(sliceOfResult(src, item))))
 		case "user":
 			seed := "msg_input:" + strconv.Itoa(idx) + ":" + bodyDigestSeed(sliceOfResult(src, item))
-			return "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, ids.TurnTimestampMs, ids.NowMs)
+			return "msg_input_" + saltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, seed, threadItemTimestampMs(ids, idx), ids.NowMs)
 		}
 	}
 	return ""
@@ -582,7 +778,11 @@ func isClientAllocatedInputItem(item gjson.Result) bool {
 	if encArgs := item.Get("encrypted_function_args"); encArgs.Exists() && encArgs.Type != gjson.Null {
 		return false
 	}
-	switch item.Get("type").Str {
+	typ := item.Get("type").Str
+	if toolOutputItemPrefix(typ) != "" {
+		return true
+	}
+	switch typ {
 	case "additional_tools", "configuration_update":
 		return true
 	case "", "message":
@@ -635,34 +835,55 @@ func extractMessageInputText(content gjson.Result) string {
 	return sb.String()
 }
 
-func wrapSingleArray(item []byte) []byte {
-	out := make([]byte, 0, len(item)+2)
+func collectNonEmptyItems(items ...[]byte) [][]byte {
+	var out [][]byte
+	for _, it := range items {
+		if len(it) > 0 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func joinJSONArray(items [][]byte) []byte {
+	if len(items) == 0 {
+		return []byte("[]")
+	}
+	total := 2 + len(items) - 1
+	for _, it := range items {
+		total += len(it)
+	}
+	out := make([]byte, 0, total)
 	out = append(out, '[')
-	out = append(out, item...)
+	for i, it := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, it...)
+	}
 	out = append(out, ']')
 	return out
 }
 
-func wrapTwoArray(first, second []byte) []byte {
-	out := make([]byte, 0, len(first)+len(second)+3)
-	out = append(out, '[')
-	out = append(out, first...)
-	out = append(out, ',')
-	out = append(out, second...)
-	out = append(out, ']')
-	return out
-}
-
-func prependToJSONArray(first, arr []byte) []byte {
+func prependItemsToJSONArray(items [][]byte, arr []byte) []byte {
+	if len(items) == 0 {
+		return arr
+	}
 	trimmed := bytes.TrimSpace(arr)
 	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
 	if len(inner) == 0 {
-		return wrapSingleArray(first)
+		return joinJSONArray(items)
 	}
-	out := make([]byte, 0, 2+len(first)+1+len(inner))
+	total := 2 + len(inner)
+	for _, it := range items {
+		total += len(it) + 1
+	}
+	out := make([]byte, 0, total)
 	out = append(out, '[')
-	out = append(out, first...)
-	out = append(out, ',')
+	for _, it := range items {
+		out = append(out, it...)
+		out = append(out, ',')
+	}
 	out = append(out, inner...)
 	out = append(out, ']')
 	return out
@@ -704,7 +925,7 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		seed["tool_choice"] = map[string]string{"type": "image_generation"}
 	}
 	rawSeed, _ := json.Marshal(seed)
-	headers, body, err := p.buildResponsesPayload(c, in.GetAccount().GetId(), 0, rawSeed)
+	headers, body, err := p.buildResponsesPayloadForClient(c, in.GetAccount().GetId(), 0, "", nil, rawSeed, false)
 	if err != nil {
 		return nil, err
 	}

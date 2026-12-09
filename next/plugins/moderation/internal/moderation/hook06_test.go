@@ -66,7 +66,7 @@ func TestHookModeratesWholeRequestWithSegmentCache(t *testing.T) {
 		{"responses with a decoy messages array", "openai.responses", `{"messages":[{"role":"user","content":"benign"}],"input":"MOD-HIT-sexual real"}`},
 		{"gemini with a decoy messages array", "gemini.generate", `{"messages":[{"role":"user","content":"benign"}],"contents":[{"parts":[{"text":"MOD-HIT-sexual g"}]}]}`},
 		{"image prompt", "openai.images", `{"model":"gpt-image-2","prompt":"MOD-HIT-sexual picture"}`},
-		{"image edit prompt", "openai.images_edit", `{"model":"gpt-image-2","prompt":"MOD-HIT-violence edit","images":[{"image_url":"https://x/y.png"}]}`},
+		{"image edit prompt", "openai.images", `{"model":"gpt-image-2","prompt":"MOD-HIT-violence edit","images":[{"image_url":"https://x/y.png"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r := mustHook(t, h, rawReq(3, "", tc.protocol, tc.body)); !denied(r) || r.GetDenyCode() != DenyBlocked {
@@ -190,41 +190,32 @@ func TestHookChunksLongContent(t *testing.T) {
 	if tr, _ := json.Marshal(d.Trace); d.Trace == nil || !strings.Contains(string(tr), `"chunks_total":4`) {
 		t.Fatalf("trace = %s", tr)
 	}
-	if errs := h.Configure(map[string]any{"mode": ModeEnforce, "input_max_chars": 256, "input_max_chunks": 2, "input_overflow": OverflowBlock}, nil); len(errs) > 0 {
+	// Beyond input_max_chunks a pre request is sampled, never refused
+	// (0.16.0: input_overflow block is gone).
+	if errs := h.Configure(map[string]any{"mode": ModeEnforce, "input_max_chars": 256, "input_max_chunks": 2}, nil); len(errs) > 0 {
 		t.Fatal(errs)
 	}
 	long := strings.Repeat("other harmless text ", 60)
-	if r := mustHook(t, h, rawReq(3, "", "openai.chat", `{"messages":[{"role":"user","content":"`+long+`"}]}`)); !denied(r) || r.GetDenyCode() != DenyInputTooLarge {
-		t.Fatalf("overflow block = %+v", r)
-	}
-}
-
-// The ban hook runs on every protocol and only refuses banned users.
-func TestBanHookAllProtocols(t *testing.T) {
-	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
-	decodeData[map[string]any](t, h.Do("POST", "/blocks", nil, map[string]any{"user_id": 5, "reason": "test"}))
-	waitFor(t, "ban", func() bool { return p.isBlocked(5) })
-	for _, protocol := range []string{"openai.embeddings", "anthropic.count_tokens", "gemini.count_tokens", "openai.images", "someplugin.custom"} {
-		req := &pluginv1.GatewayRequestHookRequest{HookId: HookBan, Meta: &pluginv1.RequestMeta{UserId: 5, Protocol: protocol, ClientProtocol: protocol}}
-		if r := mustHook(t, h, req); !denied(r) || r.GetDenyCode() != DenyUserBlocked || r.GetDenyStatus() != http.StatusForbidden {
-			t.Fatalf("%s banned = %+v", protocol, r)
-		}
-		req.Meta.UserId = 6
-		if r := mustHook(t, h, req); denied(r) || r.GetNote() != "" {
-			t.Fatalf("%s other = %+v", protocol, r)
-		}
+	if r := mustHook(t, h, rawReq(3, "", "openai.chat", `{"messages":[{"role":"user","content":"`+long+`"}]}`)); denied(r) {
+		t.Fatalf("overflow = %+v, want sampled", r)
 	}
 }
 
 // Too many request bytes in progress: the hook answers at once instead of
 // growing towards the memory limit - a pass, and under fail_policy =
-// close_pre 503 for enforce-level users; a single request is admitted
-// whatever its size.
+// close_pre 503 for the requests of a pre binding; a single request is
+// admitted whatever its size.
 func TestHookBusyAnswersAtOnce(t *testing.T) {
 	mod := newFakeMod(t)
 	settings := map[string]any{"mode": ModeObserve, "max_inflight_mb": 16, "fail_policy": FailClosePre}
 	p, h, _ := startDB(t, settings)
-	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
+	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 10, "flow_id": flow, "mode": BindingPre}))
+	pre := func(uid int64, text string) *pluginv1.GatewayRequestHookRequest {
+		in := hookReqAs(uid, "", text)
+		in.Meta.GroupId = 10
+		return in
+	}
 	c := p.cfg.Load()
 	if !p.admitBytes(c, 64<<20) || p.admitBytes(c, 1) {
 		t.Fatal("one large request is admitted alone, nothing besides it")
@@ -234,8 +225,7 @@ func TestHookBusyAnswersAtOnce(t *testing.T) {
 	if r := mustHook(t, h, hookReqAs(3, "", "MOD-HIT-sexual busy")); denied(r) || r.GetNote() != notePrefix+"busy" {
 		t.Fatalf("busy observe = %+v", r)
 	}
-	decodeData[Watch](t, h.Do("POST", "/watchlist", nil, map[string]any{"user_id": 4, "level": LevelEnforce}))
-	if r := mustHook(t, h, hookReqAs(4, "", "anything")); !denied(r) || r.GetDenyCode() != DenyBusy || r.GetDenyStatus() != http.StatusServiceUnavailable {
+	if r := mustHook(t, h, pre(4, "anything")); !denied(r) || r.GetDenyCode() != DenyBusy || r.GetDenyStatus() != http.StatusServiceUnavailable {
 		t.Fatalf("busy enforce = %+v", r)
 	}
 	// fail_policy = open (the default, 0.10.0): busy passes everyone.
@@ -243,20 +233,14 @@ func TestHookBusyAnswersAtOnce(t *testing.T) {
 	if errs := h.Configure(settings, nil); len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	if r := mustHook(t, h, hookReqAs(4, "", "anything")); denied(r) || r.GetNote() != notePrefix+"busy" {
+	if r := mustHook(t, h, pre(4, "anything")); denied(r) || r.GetNote() != notePrefix+"busy" {
 		t.Fatalf("busy enforce, fail open = %+v", r)
-	}
-	// Banned users are refused before the admission.
-	decodeData[map[string]any](t, h.Do("POST", "/blocks", nil, map[string]any{"user_id": 7}))
-	waitFor(t, "ban", func() bool { return p.isBlocked(7) })
-	if r := mustHook(t, h, hookReqAs(7, "", "x")); r.GetDenyCode() != DenyUserBlocked {
-		t.Fatalf("banned while busy = %+v", r)
 	}
 	if p.inflightBytes.Load() != 17<<20 {
 		t.Fatalf("in flight = %d after refusals", p.inflightBytes.Load())
 	}
 	p.inflightBytes.Store(0)
-	if r := mustHook(t, h, hookReqAs(4, "", "MOD-HIT-sexual again")); r.GetDenyCode() != DenyBlocked {
+	if r := mustHook(t, h, pre(4, "MOD-HIT-sexual again")); r.GetDenyCode() != DenyBlocked {
 		t.Fatalf("after the burst = %+v", r)
 	}
 	if p.inflightBytes.Load() != 0 {
@@ -337,23 +321,24 @@ func TestShutdownDrainsPostQueue(t *testing.T) {
 	}
 }
 
-// Error records keep only the start of the text (error_text_max_chars).
+// Error records keep only the start of the text (errorTextMaxChars, fixed
+// since 0.16.0).
 func TestErrorRecordsKeepShortText(t *testing.T) {
 	mod := newFakeMod(t)
-	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "error_text_max_chars": 100})
+	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
-	mustHook(t, h, hookReqAs(3, "err", "MOD-500 "+strings.Repeat("private ", 200)))
+	mustHook(t, h, hookReqAs(3, "err", "MOD-500 "+strings.Repeat("private ", 400)))
 	waitEvents(t, h, map[string]string{"request_id": "err", "result": "error"}, 1)
 	db, _ := p.db(context.Background())
 	var n int
-	if err := db.Raw(`SELECT char_length(text) FROM plg_moderation__events WHERE request_id = 'err'`).Row().Scan(&n); err != nil || n != 100 {
+	if err := db.Raw(`SELECT char_length(text) FROM plg_moderation__events WHERE request_id = 'err'`).Row().Scan(&n); err != nil || n != errorTextMaxChars {
 		t.Fatalf("error text = %d %v", n, err)
 	}
 }
 
-// The raw messages of the verdict chunk are kept when a stage hit; of the
-// other records only with record_pass_input_message; never of an error
-// record, and never with store_text off (CONTRACTS §72.9).
+// The raw messages of the verdict chunk are kept with store_text (0.16.0:
+// record_pass_input_message folded in), never of an error record
+// (CONTRACTS §72.9).
 func TestInputMessageKeptPerSetting(t *testing.T) {
 	mod := newFakeMod(t)
 	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
@@ -378,23 +363,21 @@ func TestInputMessageKeptPerSetting(t *testing.T) {
 		group     int64
 		text      string
 		storeText bool
-		passToo   bool // record_pass_input_message
 		result    string
 		kept      bool
 	}{
-		{"hit", 9, "MOD-HIT-sexual words", on, off, ResultBlock, true},
-		{"first stage failed, second hit", 10, "OAI-500 MOD-HIT-sexual words", on, off, ResultBlock, true},
-		{"first stage hit, second passed", 10, "MOD-HIT-hate words", on, off, ResultOverturned, true},
-		{"pass with the switch", 9, "calm words", on, on, ResultPass, true},
-		{"pass without the switch", 9, "calm words", on, off, ResultPass, false},
-		{"fallback stage hit", 11, "MOD-HIT-custom/jailbreak words", on, off, ResultBlock, true},
-		{"error", 9, "MOD-500 " + strings.Repeat("private ", 40), on, on, ResultError, false},
-		{"hit without store_text", 9, "MOD-HIT-sexual words", off, on, ResultBlock, false},
-		{"pass without store_text", 9, "calm words", off, on, ResultPass, false},
+		{"hit", 9, "MOD-HIT-sexual words", on, ResultBlock, true},
+		{"first stage failed, second hit", 10, "OAI-500 MOD-HIT-sexual words", on, ResultBlock, true},
+		{"first stage hit, second passed", 10, "MOD-HIT-hate words", on, ResultOverturned, true},
+		{"pass", 9, "calm words", on, ResultPass, true},
+		{"fallback stage hit", 11, "MOD-HIT-custom/jailbreak words", on, ResultBlock, true},
+		{"error", 9, "MOD-500 " + strings.Repeat("private ", 300), on, ResultError, false},
+		{"hit without store_text", 9, "MOD-HIT-sexual words", off, ResultBlock, false},
+		{"pass without store_text", 9, "calm words", off, ResultPass, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if errs := h.Configure(map[string]any{"mode": ModeEnforce, "record_pass": true, "store_text": tc.storeText,
-				"record_pass_input_message": tc.passToo, "error_text_max_chars": 50, "verdict_cache_days": 0}, nil); len(errs) > 0 {
+				"verdict_cache_days": 0}, nil); len(errs) > 0 {
 				t.Fatal(errs)
 			}
 			rid := fmt.Sprintf("keep-%d", i)
@@ -425,7 +408,7 @@ func TestInputMessageKeptPerSetting(t *testing.T) {
 				}
 			case tc.result == ResultError:
 				// Error records keep only the start of the text.
-				if text == nil || len([]rune(*text)) != 50 {
+				if text == nil || len([]rune(*text)) != errorTextMaxChars {
 					t.Fatalf("error text = %v", text)
 				}
 			case text == nil || !strings.Contains(*text, tc.text):
@@ -435,7 +418,7 @@ func TestInputMessageKeptPerSetting(t *testing.T) {
 	}
 }
 
-// The cleanup job expires watch entries and bans before the purge, which
+// The cleanup job expires watch entries before the purge, which
 // gets the rest of the job time minus a reserve: a long purge no longer
 // skips them.
 func TestCleanupExpiresBeforePurge(t *testing.T) {
@@ -451,13 +434,10 @@ func TestCleanupExpiresBeforePurge(t *testing.T) {
 	if err := db.Exec(`INSERT INTO plg_moderation__watchlist (user_id, level, source, expires_at) VALUES (5,'observe','auto', now() - interval '1 minute')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO plg_moderation__blocks (user_id, reason, violations, source, created_at, expires_at) VALUES (6, 'r', 1, 'auto', now() - interval '2 hours', now() - interval '1 hour')`).Error; err != nil {
-		t.Fatal(err)
-	}
 	jctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out, err := p.RunJob(jctx, &pluginv1.RunJobRequest{JobId: JobCleanup})
-	if err != nil || !strings.Contains(out.GetMessage(), "1 expired watch entries and 1 expired blocks") || !strings.Contains(out.GetMessage(), "time limit") {
+	if err != nil || !strings.Contains(out.GetMessage(), "and 1 expired watch entries") || !strings.Contains(out.GetMessage(), "time limit") {
 		t.Fatalf("cleanup = %v %v", out, err)
 	}
 	if dl, ok := jctx.Deadline(); ok {

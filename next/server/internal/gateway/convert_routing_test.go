@@ -39,7 +39,10 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 	}})
 	gen.accountTypes = types
 	anth := builtinPlatform(t, "anthropic")
-	c := &call{g: &Gateway{conv: convert.NewRegistry(convs...)}, gen: gen, ep: endpointOf(t, anth, protocol),
+	// The transition converters, and the sides of the endpoint platform's
+	// generation protocol (what a local count_tokens estimate parses with).
+	units := append(convert.Legacy(convs...), builtinSides(t, "anthropic.messages", ""))
+	c := &call{g: &Gateway{conv: convert.NewRegistry(units...)}, gen: gen, ep: endpointOf(t, anth, protocol),
 		platform: "anthropic", pf: anth, stream: stream}
 	c.planRoutes()
 	return c
@@ -47,7 +50,7 @@ func routingCall(t *testing.T, stream bool, protocol string, types []core.Accoun
 
 func xType(id string, endpoints []string, streamOnly ...string) core.AccountTypeBinding {
 	return core.AccountTypeBinding{Plugin: core.PluginInfo{Key: "t"}, Client: &fakePlatform{},
-		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Endpoints: endpoints, StreamOnly: streamOnly}}}}
+		Type: manifest.AccountType{ID: id, Platforms: []manifest.AccountPlatform{{Platform: "x", Answer: manifest.AnswerPassthrough, Endpoints: endpoints, StreamOnly: streamOnly}}}}
 }
 
 func routeOf(c *call, id string) *typeRoute {
@@ -55,8 +58,8 @@ func routeOf(c *call, id string) *typeRoute {
 }
 
 // The converted route goes to the endpoint the request converts to best:
-// lowest grade, then fewest hops, then declaration order (§5.1).
-func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
+// lowest grade, then declaration order (§5.1).
+func TestConvertedRouteByGradeAndOrder(t *testing.T) {
 	const x = "anthropic.messages"
 	c := routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
 		conv(x, "x.fair", convert.GradeFair), conv(x, "x.good", convert.GradeGood))
@@ -72,17 +75,11 @@ func TestConvertedRouteByGradeHopsAndOrder(t *testing.T) {
 		t.Fatalf("declaration order: %+v", rt)
 	}
 
-	// A one-hop conversion beats a composition through openai.responses.
-	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("all", nil)},
-		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood),
-		conv(x, "x.good", convert.GradeFair))
-	if rt := routeOf(c, "all"); rt == nil || rt.upstream != "x.good" || len(rt.hops) != 2 {
-		t.Fatalf("one hop over two: %+v", rt)
-	}
+	// A conversion never passes through a third protocol: two converters
+	// that meet at openai.responses do not serve the pair of their ends.
 	c = routingCall(t, false, x, []core.AccountTypeBinding{xType("faironly", []string{"fair"})},
 		conv(x, "openai.responses", convert.GradeFair), conv("openai.responses", "x.fair", convert.GradeGood))
-	if rt := routeOf(c, "faironly"); rt == nil || rt.grade != convert.GradeDiscouraged ||
-		!slices.Equal(rt.hops, []string{x, "openai.responses", "x.fair"}) {
+	if rt := routeOf(c, "faironly"); rt != nil {
 		t.Fatalf("composition: %+v", rt)
 	}
 }
@@ -112,21 +109,43 @@ func TestConvertedRouteStreamMode(t *testing.T) {
 	}
 }
 
-// A count_tokens request no route serves is estimated locally for the
-// types serving its family's generation protocol (§8); token counting
-// endpoints are never conversion targets.
-func TestLocalCountRoute(t *testing.T) {
+// A count_tokens request without a native route goes through a converter to
+// a count protocol the type declares, falling back to the local estimate
+// when its generation protocol has an inbound side; without a converter it
+// is estimated locally for the types serving its family's generation
+// protocol (§8).
+func TestCountRoutes(t *testing.T) {
 	const count = "anthropic.count_tokens"
-	types := []core.AccountTypeBinding{xType("gen", []string{"fair"}), xType("none", []string{"json"})}
+	types := []core.AccountTypeBinding{xType("gen", []string{"fair"}), xType("counts", []string{"json"}),
+		xType("both", []string{"fair", "json"}), xType("neither", []string{"good"})}
 	convs := []convert.Converter{conv("anthropic.messages", "x.fair", convert.GradeFair), conv(count, "x.json", convert.GradeFair)}
 
 	c := routingCall(t, false, count, types, convs...)
 	if rt := routeOf(c, "gen"); rt == nil || !rt.local || rt.conv != nil || rt.grade != convert.GradeLocal ||
-		rt.upstream != upstreamLocal || !slices.Equal(rt.hops, []string{count}) {
+		rt.upstream != upstreamLocal || !slices.Equal(rt.hops, []string{count}) || !rt.cross {
 		t.Fatalf("local route %+v", rt)
 	}
-	if routeOf(c, "none") != nil {
-		t.Fatal("token counting converted, or estimated for a type not serving messages")
+	for _, id := range []string{"counts", "both"} {
+		if rt := routeOf(c, id); rt == nil || rt.local || rt.conv == nil || rt.grade != convert.GradeFair || rt.upstream != "x.json" ||
+			!rt.countFallback || !rt.cross {
+			t.Fatalf("%s: converted route %+v", id, rt)
+		}
+	}
+	if routeOf(c, "neither") != nil {
+		t.Fatal("token counting served by a type serving neither a count protocol nor messages")
+	}
+	if rt := c.localFallback(routeOf(c, "both")); !rt.local || rt.grade != convert.GradeLocal || rt.upstream != upstreamLocal ||
+		!slices.Equal(rt.hops, []string{count}) || !rt.cross || rt.binding.Type.ID != "both" {
+		t.Fatalf("fallback route %+v", rt)
+	}
+
+	// Without the inbound side of messages there is no estimate to fall
+	// back to.
+	c = routingCall(t, false, count, types, convs...)
+	c.g.conv = convert.NewRegistry(convert.Legacy(convs...)...)
+	c.planRoutes()
+	if rt := routeOf(c, "counts"); rt == nil || rt.countFallback {
+		t.Fatalf("without an estimate: %+v", rt)
 	}
 }
 

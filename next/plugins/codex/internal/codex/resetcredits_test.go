@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -51,6 +52,27 @@ type resetClient struct {
 	sent              []sentRequest
 	clears            []*pluginv1.SetAccountAutomaticStateRequest
 	clearErr          error
+	// status and reason play the account's automatic state as the core
+	// keeps it: a clear lifts an auto_disabled account only when its reason
+	// starts with the clear's prefix ("" = active).
+	status, reason string
+	// refresh plays the core's RefreshAccountQuota (resetEnv.coreRefresh);
+	// refreshed records the accounts asked for.
+	refresh   func(ctx context.Context, id int64) (*pluginv1.RefreshAccountQuotaResponse, error)
+	refreshed []int64
+}
+
+func (c *resetClient) RefreshAccountQuota(ctx context.Context, in *pluginv1.RefreshAccountQuotaRequest, _ ...grpc.CallOption) (*pluginv1.RefreshAccountQuotaResponse, error) {
+	c.mu.Lock()
+	c.refreshed = append(c.refreshed, in.GetAccountId())
+	c.mu.Unlock()
+	return c.refresh(ctx, in.GetAccountId())
+}
+
+func (c *resetClient) refreshCalls() []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]int64(nil), c.refreshed...)
 }
 
 func (c *resetClient) SendAccountRequest(ctx context.Context, in *pluginv1.SendAccountRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
@@ -87,7 +109,14 @@ func (c *resetClient) SetAccountAutomaticState(_ context.Context, in *pluginv1.S
 	if c.clearErr != nil {
 		return nil, c.clearErr
 	}
-	return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: "active"}, nil
+	if c.status == "auto_disabled" && strings.HasPrefix(c.reason, in.GetState().GetClearReasonPrefix()) {
+		c.status, c.reason = "active", ""
+		return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: "active"}, nil
+	}
+	if c.status == "" {
+		return &pluginv1.SetAccountAutomaticStateResponse{Status: "active"}, nil
+	}
+	return &pluginv1.SetAccountAutomaticStateResponse{Status: c.status, Reason: c.reason}, nil
 }
 
 func (c *resetClient) requests() []sentRequest {
@@ -120,33 +149,70 @@ func (h *resetHost) KV() pluginsdk.KV {
 	return h.Host.KV()
 }
 
+// Account reads the account with the status the fake core keeps
+// (resetClient.status, "" = active).
 func (h *resetHost) Account(_ context.Context, id int64) (*pluginv1.Account, error) {
 	a, ok := h.accounts[id]
 	if !ok {
 		return nil, status.Error(codes.NotFound, "account not found")
 	}
-	return a, nil
+	h.client.mu.Lock()
+	st := h.client.status
+	h.client.mu.Unlock()
+	if st == "" {
+		st = "active"
+	}
+	out := proto.Clone(a).(*pluginv1.Account)
+	out.Properties = &pluginv1.AccountProperties{Status: st}
+	return out, nil
 }
 
 // resetEnv is a running plugin with a fake chatgpt.com whose answers
-// backend sets per test.
+// backend sets per test; GET wham/usage answers usage instead.
 type resetEnv struct {
 	p       *Plugin
 	h       *pluginsdktest.Harness
 	host    *resetHost
 	client  *resetClient
 	backend func(w http.ResponseWriter, r *http.Request)
+	usage   string
+	// usageStatus, when set, is the status of the usage answers.
+	usageStatus int
+	// usageHeaders are the headers of the usage queries the fake core sent;
+	// snapshots the results it would have written, by account.
+	usageHeaders []http.Header
+	snapshots    map[int64]*pluginv1.QuotaResult
 }
+
+// resetUsage is the backend's usage after a reset: both windows back to 0.
+const resetUsage = `{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,
+	"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_after_seconds":18000,"reset_at":1800018000},
+	"secondary_window":{"used_percent":3,"limit_window_seconds":604800,"reset_after_seconds":600000,"reset_at":1800600000}}}`
 
 func newResetEnv(t *testing.T) *resetEnv {
 	t.Helper()
-	e := &resetEnv{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { e.backend(w, r) }))
+	e := &resetEnv{usage: resetUsage, snapshots: map[int64]*pluginv1.QuotaResult{}}
+	// Re-reads after a reset happen at once in tests.
+	delays := usageRetryDelays
+	usageRetryDelays = []time.Duration{0, 0}
+	t.Cleanup(func() { usageRetryDelays = delays })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == usagePath {
+			e.usageHeaders = append(e.usageHeaders, r.Header.Clone())
+			if e.usageStatus != 0 {
+				w.WriteHeader(e.usageStatus)
+			}
+			_, _ = io.WriteString(w, e.usage)
+			return
+		}
+		e.backend(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	p := newTestPlugin(testEndpoints(srv.URL))
 	e.p = p
 	e.h = startPlugin(t, p)
 	e.client = &resetClient{HostServiceClient: p.host.Client()}
+	e.client.refresh = e.coreRefresh
 	e.host = &resetHost{Host: p.host, client: e.client, accounts: map[int64]*pluginv1.Account{
 		resetDeviceID:  resetAccountRow(resetDeviceID, TypeDevice, `{"access_token":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
 		resetOAuthID:   resetAccountRow(resetOAuthID, TypeOAuth, `{"access_token":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
@@ -155,6 +221,46 @@ func newResetEnv(t *testing.T) *resetEnv {
 	// Requests reach the plugin over the harness connection after this write.
 	p.host = e.host
 	return e
+}
+
+// coreRefresh does what the core's RefreshAccountQuota does with the
+// plugin: build the usage request, send it, parse the answer and keep the
+// result as the account's snapshot; a failed query comes back in error.
+func (e *resetEnv) coreRefresh(ctx context.Context, id int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+	acc, ok := e.host.accounts[id]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not_found: account not found")
+	}
+	built, err := e.p.BuildQuotaRequest(ctx, &pluginv1.BuildQuotaRequestRequest{Account: acc})
+	if err != nil {
+		return &pluginv1.RefreshAccountQuotaResponse{Error: "transient: " + err.Error()}, nil
+	}
+	req, _ := http.NewRequestWithContext(ctx, built.GetMethod(), built.GetUrl(), nil)
+	for k, v := range built.GetHeaders() {
+		req.Header.Set(k, v)
+	}
+	in := &pluginv1.ParseQuotaResponseRequest{Account: acc}
+	if resp, err := http.DefaultClient.Do(req); err != nil {
+		in.TransportError = err.Error()
+	} else {
+		in.Status = int32(resp.StatusCode)
+		in.Body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	res, err := e.p.ParseQuotaResponse(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if res.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
+		return &pluginv1.RefreshAccountQuotaResponse{Error: "transient: " + res.GetErrorMessage()}, nil
+	}
+	e.snapshots[id] = res
+	// The core applies the result's clear after storing the windows; a
+	// failed clear is only logged there.
+	if st := res.GetAutomaticState(); st != nil {
+		_, _ = e.client.SetAccountAutomaticState(ctx, &pluginv1.SetAccountAutomaticStateRequest{AccountId: id, State: st})
+	}
+	return &pluginv1.RefreshAccountQuotaResponse{}, nil
 }
 
 func resetAccountRow(id int64, typ, creds string) *pluginv1.Account {
@@ -174,12 +280,14 @@ func (e *resetEnv) consumeAnswer(status int, body string) {
 	}
 }
 
-// checkHeaders asserts the account's client headers (agent.go; built-in
-// here) and bearer token, and that no x-codex-* header is sent.
+// checkHeaders asserts the official TUI's /wham/* headers (golden-0.174.0
+// codex-tui/ws-limit): the account's User-Agent (built-in here), bearer
+// token, ChatGPT account and accept: */*, no originator, and that no
+// x-codex-* header is sent.
 func checkHeaders(t *testing.T, h map[string]string) {
 	t.Helper()
 	if h["authorization"] != "Bearer "+resetToken || h["chatgpt-account-id"] != "acc-1" ||
-		h["originator"] != Originator || h["user-agent"] != UserAgent || h["accept"] != "application/json" {
+		h["originator"] != "" || h["user-agent"] != UserAgent || h["accept"] != "*/*" {
 		t.Errorf("headers = %v", h)
 	}
 	for k := range h {
@@ -330,7 +438,10 @@ func TestResetConsumeOutcomes(t *testing.T) {
 				}
 				return
 			}
-			if len(clears) != 1 || clears[0].GetAccountId() != resetDeviceID || clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
+			// The usage query's clear (the usage is back under its limits),
+			// only the used-up-window block; the reset sends none of its own.
+			if len(clears) != 1 || clears[0].GetAccountId() != resetDeviceID ||
+				clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || clears[0].GetState().GetClearReasonPrefix() != usageLimitReason {
 				t.Errorf("clears = %v", clears)
 			}
 		})
@@ -343,8 +454,16 @@ func TestResetConsumeRequest(t *testing.T) {
 	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}, "credit_id": " credit-1 "})
 	var got ResetConsumeResponse
 	mustData(t, r.GetBody(), &got)
-	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, AccountRestored: true}) {
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, AccountRestored: true, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v", got)
+	}
+	// The usage was read again after the reset and replaced the snapshot.
+	if ids := e.client.refreshCalls(); len(ids) != 1 || ids[0] != resetDeviceID {
+		t.Errorf("refreshed = %v", ids)
+	}
+	if w := e.snapshots[resetDeviceID].GetWindows(); len(w) != 2 || w[0].GetKey() != "5h" || w[0].GetUtilization() != 0 || w[0].GetUtilizationUnknown() ||
+		w[1].GetKey() != "7d" || w[1].GetUtilization() != 3 {
+		t.Errorf("snapshot after the reset = %v", w)
 	}
 	// Without credit_id the backend picks the credit.
 	e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
@@ -407,17 +526,137 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	e := newResetEnv(t)
 	e.consumeAnswer(200, `{"code":"reset","windows_reset":2}`)
 	e.client.clearErr = status.Error(codes.Unavailable, "core down")
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
 	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
 	if r.GetStatus() != 200 {
 		t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
 	}
 	var got ResetConsumeResponse
 	mustData(t, r.GetBody(), &got)
-	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2}) {
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v, want account_restored false", got)
 	}
-	if len(e.client.clearCalls()) != 1 {
-		t.Error("CLEAR not attempted")
+	// The reading lifts the block (its CLEAR fails here), so the usage is
+	// read again after each retry delay, each reading asking for the CLEAR.
+	if n := len(e.client.clearCalls()); n != 1+len(usageRetryDelays) {
+		t.Errorf("CLEAR attempts = %d", n)
+	}
+}
+
+// Right after a consume the fresh reading may still show the used-up
+// window (wham/usage not updated yet, or the core's snapshot of a query in
+// flight): the usage is read again, and the reading that shows the reset
+// lifts the block.
+func TestResetConsumeRereadsUsageUntilRestored(t *testing.T) {
+	e := newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	stale := 1
+	e.client.refresh = func(ctx context.Context, id int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+		if stale > 0 {
+			stale--
+			return &pluginv1.RefreshAccountQuotaResponse{}, nil
+		}
+		return e.coreRefresh(ctx, id)
+	}
+	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+	var got ResetConsumeResponse
+	mustData(t, r.GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, AccountRestored: true, UsageRefreshed: true}) {
+		t.Errorf("answer = %+v", got)
+	}
+	if ids := e.client.refreshCalls(); len(ids) != 2 {
+		t.Errorf("refreshed = %v, want a second reading", ids)
+	}
+	if e.client.status != "active" {
+		t.Errorf("status = %s", e.client.status)
+	}
+}
+
+// A window the readings keep showing used up keeps the account blocked:
+// the reads stop after the retry delays and the reset lifts nothing itself.
+func TestResetConsumeStopsRereadingWhileStillFull(t *testing.T) {
+	e := newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.usage = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":1800600000}}}`
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+	var got ResetConsumeResponse
+	mustData(t, r.GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, UsageRefreshed: true}) {
+		t.Errorf("answer = %+v, want account_restored false", got)
+	}
+	if ids := e.client.refreshCalls(); len(ids) != 1+len(usageRetryDelays) {
+		t.Errorf("refreshed = %v", ids)
+	}
+	if len(e.client.clearCalls()) != 0 || e.client.status != "auto_disabled" {
+		t.Errorf("clears = %v, status = %s", e.client.clearCalls(), e.client.status)
+	}
+
+	// A re-read that fails ends the retries with the fresh reading's answer.
+	e = newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	calls := 0
+	e.client.refresh = func(context.Context, int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+		calls++
+		if calls == 1 {
+			return &pluginv1.RefreshAccountQuotaResponse{}, nil
+		}
+		return &pluginv1.RefreshAccountQuotaResponse{Error: "transient: usage endpoint status 503"}, nil
+	}
+	mustData(t, e.consume(map[string]any{"account_ids": []int64{resetDeviceID}}).GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, UsageRefreshed: true}) || calls != 2 || len(e.client.clearCalls()) != 0 {
+		t.Errorf("answer = %+v, refreshes = %d, clears = %v", got, calls, e.client.clearCalls())
+	}
+}
+
+// A usage refresh that fails, or a core without RefreshAccountQuota, leaves
+// the spent reset a success and says why the usage is not fresh.
+func TestResetConsumeUsageRefreshFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refresh func(context.Context, int64) (*pluginv1.RefreshAccountQuotaResponse, error)
+		want    string
+	}{
+		{"upstream refused", nil, "usage endpoint status 401"},
+		{"old core", func(context.Context, int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+			return nil, status.Error(codes.Unimplemented, "method RefreshAccountQuota not implemented")
+		}, "core 0.3.5"},
+		{"core error", func(context.Context, int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+			return nil, status.Error(codes.Unavailable, "plugin_unavailable: plugin unavailable")
+		}, "plugin unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newResetEnv(t)
+			e.consumeAnswer(200, `{"code":"already_redeemed","windows_reset":1}`)
+			if tc.refresh != nil {
+				e.client.refresh = tc.refresh
+			}
+			e.usageStatus, e.usage = http.StatusUnauthorized, `{"detail":"token `+resetToken+` expired"}`
+			r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+			if r.GetStatus() != 200 {
+				t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
+			}
+			var got ResetConsumeResponse
+			mustData(t, r.GetBody(), &got)
+			if got.Outcome != "already_redeemed" || !got.AccountRestored || got.UsageRefreshed || !strings.Contains(got.UsageError, tc.want) ||
+				strings.Contains(got.UsageError, resetToken) {
+				t.Errorf("answer = %+v, want usage_error containing %q and no token", got, tc.want)
+			}
+		})
+	}
+}
+
+// A refused consume spent nothing: the usage is not queried.
+func TestResetConsumeRefusalNoUsageRefresh(t *testing.T) {
+	e := newResetEnv(t)
+	e.consumeAnswer(200, `{"code":"nothing_to_reset","windows_reset":0}`)
+	if r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}}); r.GetStatus() != 409 {
+		t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
+	}
+	if ids := e.client.refreshCalls(); len(ids) != 0 {
+		t.Errorf("refreshed = %v", ids)
 	}
 }
 
@@ -520,5 +759,59 @@ func TestParseResetCreditsCountsAvailableWithoutCount(t *testing.T) {
 	got, _ = parseResetCredits([]byte(`{"available_count":5,"credits":[]}`))
 	if got.AvailableCount != 5 {
 		t.Fatalf("explicit count = %d, want 5", got.AvailableCount)
+	}
+}
+
+// The account after a reset: the usage query decides (back under every
+// limit lifts the used-up-window block, a window still used up keeps it);
+// without a fresh reading the reset lifts that block itself. Another
+// reason's disable (a revoked token) stays either way, and
+// account_restored says whether the account is active.
+func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
+	const (
+		limited = usageLimitReason + " until 2026-12-07T10:00:00Z (primary window reset)"
+		revoked = "upstream rejected the access token (401): token_revoked"
+		weekly  = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":1800600000}}}`
+	)
+	for _, tc := range []struct {
+		name, reason, usage string
+		usageStatus         int
+		want                string
+		clears              int
+	}{
+		{"recovered", limited, resetUsage, 0, "active", 1},
+		// The reading's CLEAR leaves the token's disable; the usage is read again each retry.
+		{"revoked token", revoked, resetUsage, 0, "auto_disabled", 3},
+		{"weekly still full", limited, weekly, 0, "auto_disabled", 0},
+		{"no reading, usage limit", limited, `{}`, http.StatusServiceUnavailable, "active", 1},
+		{"no reading, revoked token", revoked, `{}`, http.StatusServiceUnavailable, "auto_disabled", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newResetEnv(t)
+			e.client.status, e.client.reason = "auto_disabled", tc.reason
+			e.usage, e.usageStatus = tc.usage, tc.usageStatus
+			e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+			r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+			if r.GetStatus() != 200 {
+				t.Fatalf("consume = %d %s", r.GetStatus(), r.GetBody())
+			}
+			var got ResetConsumeResponse
+			mustData(t, r.GetBody(), &got)
+			if got.AccountRestored != (tc.want == "active") || got.UsageRefreshed != (tc.usageStatus == 0) {
+				t.Errorf("answer = %+v", got)
+			}
+			clears := e.client.clearCalls()
+			if len(clears) != tc.clears {
+				t.Errorf("clears = %v", clears)
+			}
+			for _, c := range clears {
+				if c.GetState().GetClearReasonPrefix() != usageLimitReason {
+					t.Errorf("clear without the usage-limit prefix: %v", c)
+				}
+			}
+			if e.client.status != tc.want {
+				t.Errorf("status after the reset = %s, want %s", e.client.status, tc.want)
+			}
+		})
 	}
 }

@@ -24,28 +24,27 @@ func TestFlowScopeAPI(t *testing.T) {
 	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
 	auditor := newAuditor(t, h, mod.srv.URL, AuditorOpenAI, map[string]int64{})
 	draft := map[string]any{"stages": []any{map[string]any{"auditors": []int64{auditor}}}}
-	f := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "f", "draft": draft}))
+	f := decodeData[FlowView](t, h.Do("POST", "/flows", nil, map[string]any{"name": "f", "spec": draft}))
 	if f.Scope == nil || *f.Scope != ScopeInput {
 		t.Fatalf("new flow scope = %v", f.Scope)
 	}
-	if resp := h.Do("POST", "/flows", nil, map[string]any{"name": "g", "draft": draft, "scope": "all_but_own"}); resp.GetStatus() != http.StatusBadRequest ||
+	if resp := h.Do("POST", "/flows", nil, map[string]any{"name": "g", "spec": draft, "scope": "all_but_own"}); resp.GetStatus() != http.StatusBadRequest ||
 		!strings.Contains(string(resp.GetBody()), "invalid_scope") {
 		t.Fatalf("unknown scope = %d %s", resp.GetStatus(), resp.GetBody())
 	}
-	decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/groups", f.ID), nil, map[string]any{"groups": []int64{9}}))
-	decodeData[FlowView](t, h.Do("POST", fmt.Sprintf("/flows/%d/publish", f.ID), nil, map[string]any{"expected_version": 0}))
+	putBinding(t, h, 9, 0, f.ID)
 	if r := mustHook(t, h, rawReq(3, "", protoAnthropic, prefill)); denied(r) {
 		t.Fatalf("input scope moderated the assistant turn: %+v", r)
 	}
 	put := func(body map[string]any) FlowView {
 		t.Helper()
-		body["name"], body["draft"] = "f", draft
+		body["name"], body["spec"] = "f", draft
 		return decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d", f.ID), nil, body))
 	}
-	if got := put(map[string]any{"scope": ScopeAll}); got.Scope == nil || *got.Scope != ScopeAll || got.Version != 1 || got.Dirty {
+	if got := put(map[string]any{"scope": ScopeAll}); got.Scope == nil || *got.Scope != ScopeAll || got.Version != 1 {
 		t.Fatalf("scope all = %+v", got)
 	}
-	// No publish: the next request runs with all, and the pass cached under
+	// No new version: the next request runs with all, and the pass cached under
 	// input does not answer it (the fingerprint holds the scope).
 	if r := mustHook(t, h, rawReq(3, "", protoAnthropic, prefill)); !denied(r) {
 		t.Fatalf("scope all at once = %+v", r)
@@ -53,8 +52,8 @@ func TestFlowScopeAPI(t *testing.T) {
 	if got := put(map[string]any{}); got.Scope == nil || *got.Scope != ScopeAll {
 		t.Fatalf("update without scope = %v", got.Scope)
 	}
-	// PUT /flows/:id/scope changes only the scope: the saved draft stays as it is.
-	if got := decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/scope", f.ID), nil, map[string]any{"scope": ScopeTools})); got.Scope == nil || *got.Scope != ScopeTools || got.Dirty {
+	// PUT /flows/:id/scope changes only the scope: the version stays.
+	if got := decodeData[FlowView](t, h.Do("PUT", fmt.Sprintf("/flows/%d/scope", f.ID), nil, map[string]any{"scope": ScopeTools})); got.Scope == nil || *got.Scope != ScopeTools || got.Version != 1 {
 		t.Fatalf("scope endpoint = %+v", got)
 	}
 	if resp := h.Do("PUT", fmt.Sprintf("/flows/%d/scope", f.ID), nil, map[string]any{"scope": "all_but_own"}); resp.GetStatus() != http.StatusBadRequest ||
@@ -64,7 +63,7 @@ func TestFlowScopeAPI(t *testing.T) {
 	if resp := h.Do("PUT", "/flows/99999/scope", nil, map[string]any{"scope": ScopeAll}); resp.GetStatus() != http.StatusNotFound {
 		t.Fatalf("scope endpoint, unknown flow = %d", resp.GetStatus())
 	}
-	if resp := h.Do("PUT", fmt.Sprintf("/flows/%d", f.ID), nil, map[string]any{"name": "f", "draft": draft, "scope": "everything"}); resp.GetStatus() != http.StatusBadRequest ||
+	if resp := h.Do("PUT", fmt.Sprintf("/flows/%d", f.ID), nil, map[string]any{"name": "f", "spec": draft, "scope": "everything"}); resp.GetStatus() != http.StatusBadRequest ||
 		!strings.Contains(string(resp.GetBody()), "invalid_scope") {
 		t.Fatalf("unknown scope = %d %s", resp.GetStatus(), resp.GetBody())
 	}
@@ -133,8 +132,9 @@ func TestRecordFlowSource(t *testing.T) {
 	}
 	v := decodeData[BindingsView](t, h.Do("GET", "/bindings", nil, nil))
 	want := map[int64]Binding{
-		9: {Kind: BindingGroup, GroupID: 9, FlowID: bound, Inactive: true, EffectiveFlowID: def, FallbackReason: FallbackDisabled},
-		0: {Kind: BindingGroup, FlowID: def, EffectiveFlowID: def},
+		9: {Kind: BindingGroup, GroupID: 9, FlowID: bound, Mode: BindingPre, SimMode: SimOff, SampleRate: 100, Inactive: true, EffectiveFlowID: def,
+			FallbackReason: FallbackDisabled},
+		0: {Kind: BindingGroup, FlowID: def, Mode: BindingPre, SimMode: SimOff, SampleRate: 100, EffectiveFlowID: def},
 	}
 	for _, b := range v.Bindings {
 		if b != want[b.GroupID] {
@@ -153,7 +153,7 @@ func TestFailPolicy(t *testing.T) {
 	mod := newFakeMod(t)
 	settings := map[string]any{"mode": ModeEnforce}
 	p, h, _ := startDB(t, settings)
-	openAIFlow(t, h, mod.srv.URL)
+	flow := openAIFlow(t, h, mod.srv.URL)
 	// On the plugin and not through the harness: the hook call itself ends
 	// with ctx.
 	hook := func(ctx context.Context, text string) bool {
@@ -189,10 +189,8 @@ func TestFailPolicy(t *testing.T) {
 		t.Fatal("close_pre refused a pass")
 	}
 	// Moderation in the background never holds a request back.
-	settings["mode"] = ModeObserve
-	if errs := h.Configure(settings, nil); len(errs) > 0 {
-		t.Fatal(errs)
-	}
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 9, "flow_id": flow,
+		"mode": BindingPost, "replace": true}))
 	if hook(context.Background(), "MOD-500 post") {
 		t.Fatal("close_pre refused a post request")
 	}

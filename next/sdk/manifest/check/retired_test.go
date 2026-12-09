@@ -74,6 +74,16 @@ func TestOutdatedContract(t *testing.T) {
 			raw: func(root map[string]any) {
 				at(at(root, "accountTypes", 0), "platforms", 0)["requestFields"] = []string{"model"}
 			}},
+		{name: "account platform adapted", field: "accountTypes[0].platforms[0].adapted",
+			raw: func(root map[string]any) {
+				at(at(root, "accountTypes", 0), "platforms", 0)["adapted"] = map[string]any{"chat_completions": map[string]any{}}
+			}},
+		{name: "account platform adaptOptions", field: "accountTypes[0].platforms[0].adaptOptions",
+			raw: func(root map[string]any) {
+				at(at(root, "accountTypes", 0), "platforms", 0)["adaptOptions"] = map[string]any{"model": "gpt-5"}
+			}},
+		{name: "account platform without answer", field: "accountTypes[0].platforms[0].answer",
+			typed: func(m *manifest.Manifest) { m.AccountTypes[0].Platforms[0].Answer = "" }},
 		{name: "accounts.credentials", field: "hostPermissions[3].id",
 			typed: func(m *manifest.Manifest) {
 				m.HostPermissions = append(m.HostPermissions, manifest.HostPermission{ID: "accounts.credentials", Scope: map[string]any{"types": "own"}})
@@ -105,10 +115,18 @@ func TestOutdatedContract(t *testing.T) {
 		if msg, outdated := OutdatedPackage(m, files["manifest.json"], "0.1.310"); !outdated || msg != protocol.OutdatedContractMessage(manifest.DisplayID(m.ID()), m.Version, "0.1.310") {
 			t.Errorf("%s: OutdatedPackage = %q, %v", tc.name, msg, outdated)
 		}
+		// The CLI lists the fields that gave the contract away.
+		if msg, fields := OutdatedFields(m, files["manifest.json"], "0.1.310"); msg == "" || !slices.ContainsFunc(fields, func(f FieldError) bool { return f.Field == tc.field }) ||
+			slices.ContainsFunc(fields, func(f FieldError) bool { return f.Code != CodeOutdatedContract }) {
+			t.Errorf("%s: OutdatedFields = %q, %+v", tc.name, msg, fields)
+		}
 	}
 	m := controlsManifest(nil)
 	if msg, outdated := OutdatedPackage(m, controlFiles(t, m, func(map[string]any) {})["manifest.json"], "0.1.310"); outdated || msg != "" {
 		t.Errorf("current manifest: OutdatedPackage = %q, %v", msg, outdated)
+	}
+	if msg, fields := OutdatedFields(m, controlFiles(t, m, func(map[string]any) {})["manifest.json"], "0.1.310"); msg != "" || fields != nil {
+		t.Errorf("current manifest: OutdatedFields = %q, %+v", msg, fields)
 	}
 	if _, outdated := OutdatedPackage(nil, nil, "0.1.310"); outdated {
 		t.Error("no manifest is outdated")
@@ -156,7 +174,7 @@ func TestForeignFacts(t *testing.T) {
 		{"declarative endpoint", []string{"plain"}, false},
 	} {
 		m := controlsManifest(nil)
-		m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "foreign", Endpoints: tc.endpoints}}
+		m.AccountTypes[0].Platforms = []manifest.AccountPlatform{{Platform: "foreign", Answer: manifest.AnswerPassthrough, Endpoints: tc.endpoints}}
 		err := Validate(m, map[string][]byte{}, ValidateOptions{Tooling: true, OtherPlatforms: other})
 		if got := hasCode(err, "accountTypes[0].platforms[0].platform", "foreign_facts"); got != tc.rejected {
 			t.Errorf("%s: rejected = %v, errors = %v", tc.name, got, err)
@@ -168,4 +186,11 @@ func TestForeignFacts(t *testing.T) {
 	if got := controlCodes(m); len(got) != 0 {
 		t.Fatalf("own platform: %v", got)
 	}
+}
+
+// outdatedContract reports whether err is a manifest validation error that
+// includes a CodeOutdatedContract problem.
+func outdatedContract(err error) bool {
+	fields, _ := Fields(err)
+	return slices.ContainsFunc(fields, func(f FieldError) bool { return f.Code == CodeOutdatedContract })
 }

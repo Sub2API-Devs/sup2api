@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event/delivery"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway"
@@ -101,7 +102,8 @@ func (b *boot) startCluster() error {
 	pc := b.cfg.Plugins
 	sb := sandbox.ProbeStatus(runtime.GOOS == "linux" && !pc.DevMode, pc.Landlock, pc.StrictNetwork)
 	sandbox.LogStatus(b.log, sb)
-	b.cl = cluster.New(b.rdb, b.db, cluster.Options{NodeID: b.cfg.NodeID, Addr: b.cfg.PublicURL, HostVersion: b.version, Logger: b.log, Managed: b.cfg.Managed.Enabled, CoreBootID: b.cfg.Managed.BootID, PluginSandbox: &sb})
+	b.cl = cluster.New(b.rdb, b.db, cluster.Options{NodeID: b.cfg.NodeID, Addr: b.cfg.PublicURL, HostVersion: b.version, Logger: b.log, Managed: b.cfg.Managed.Enabled, CoreBootID: b.cfg.Managed.BootID, PluginSandbox: &sb,
+		OS: b.cfg.NodeOS, Arch: b.cfg.NodeArch})
 	if err := b.cl.Start(b.ctx); err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
@@ -176,12 +178,13 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		return err
 	}
 	b.mkt = market.New(b.db, hostVersion(b.version), b.marketClient, market.Options{
-		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL})
+		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL,
+		Nodes: b.cl.Registry, Platform: b.cfg.NodePlatform()})
 	b.inst = install.New(install.Deps{Mutations: mutations,
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
-		Store: b.mkt,
-	}, install.Options{HostVersion: b.version, Plugins: b.cfg.Plugins})
+		Store: b.mkt, Converters: b.convChoices,
+	}, installOptions(b.cfg, b.version))
 	if err := b.ensureMarket(); err != nil {
 		return err
 	}
@@ -251,9 +254,11 @@ func (b *boot) buildGateway() {
 		DB: b.db, Redis: b.rdb, Bus: b.cl.Bus, Node: b.cl.Registry, Registry: b.reg, Events: b.events,
 		Auth: b.keys, Pricer: b.bill, Balance: b.bill, Slots: b.cl.Slots,
 		Environment: b.env,
-		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.converters,
+		Accounts:    b.acc, NetworkAccess: b.egress, Settler: b.settler, Observations: observations, Tasks: b.settler, Limiter: b.limiter, KeyWindows: b.keys.Windows, KeyUsage: b.keys, Models: b.grp, Quota: b.acc, Recovery: b.acc, Config: b.cfg, Converters: b.convChoices,
 		Draining: b.gate.isDraining,
 	})
+	// The plugins' converters are given the time the gateway's settings say.
+	b.convChoices.UseCallTimeout(b.gw.ConverterCallTimeout)
 }
 
 // startRollout starts the rollout controller on rt, then delivery of
@@ -281,6 +286,9 @@ func (b *boot) startRollout(rt *grpcruntime.Runtime, mutations *cluster.PluginMu
 	// of the 90s teardown budget) before rollout stops the plugin instances.
 	b.ntf.Start(b.ctx)
 	b.stopper.add("notifications", b.ntf.Stop)
+	// After the notifications: a choice taken back at start is told.
+	b.convChoices.Start(b.ctx)
+	b.stopper.add("converter choices", b.convChoices.Stop)
 	return nil
 }
 
@@ -466,4 +474,15 @@ func redisAddr(raw string) (string, bool) {
 		return "", false
 	}
 	return o.Addr, true
+}
+
+// installOptions are the install service's options: the node's platform,
+// and for a node disguised by SUB2API_TEST_NODE_PLATFORM (NodeOS set) the
+// real one for the image's built-in packages.
+func installOptions(cfg *config.Config, version string) install.Options {
+	o := install.Options{HostVersion: version, Plugins: cfg.Plugins, GOOS: cfg.NodeOS, GOARCH: cfg.NodeArch}
+	if cfg.NodeOS != "" {
+		o.BuiltinGOOS, o.BuiltinGOARCH = runtime.GOOS, runtime.GOARCH
+	}
+	return o
 }

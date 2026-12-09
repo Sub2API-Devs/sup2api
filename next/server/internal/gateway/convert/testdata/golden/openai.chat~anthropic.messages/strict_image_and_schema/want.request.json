@@ -41,6 +41,7 @@
   "output_config": {
     "format": {
       "schema": {
+        "additionalProperties": false,
         "type": "object"
       },
       "type": "json_schema"

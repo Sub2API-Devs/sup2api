@@ -284,6 +284,44 @@ service HostService {
   // Audited on every call (account, method, host and path; never headers or
   // bodies).
   rpc SendAccountRequest(SendAccountRequestRequest) returns (ExecutionHTTPResponse);
+  // The state of every converter side the calling plugin declares
+  // (manifest converters), for the plugin's own settings page. Read only.
+  // Requires capability platform.converter.v1. Since host API 11.
+  rpc ListConverterStatus(ListConverterStatusRequest) returns (ListConverterStatusResponse);
+  // Runs the active quota query of ONE account of this plugin's account
+  // types now, as GET /accounts/:id/quota?force=true does (CONTRACTS §44.4,
+  // §159): the host asks the plugin's BuildQuotaRequest, sends it the way of
+  // every quota query (the account's egress, the plugin's transport bridge
+  // when it has one), hands the answer to ParseQuotaResponse and writes the
+  // result to the account's quota snapshot. Only for types declaring
+  // quota.query; the account's status does not matter (an auto-disabled
+  // account is queried too). A failed query is not an RPC error: it is
+  // recorded on the snapshot and comes back in error. No grant: the account
+  // must be of an account type this plugin declares (another plugin's
+  // account is NOT_FOUND). Since core 0.3.5 (Host API 11).
+  rpc RefreshAccountQuota(RefreshAccountQuotaRequest) returns (RefreshAccountQuotaResponse);
+}
+
+message ListConverterStatusRequest {}
+
+message ListConverterStatusResponse {
+  repeated ConverterStatus converters = 1;
+}
+
+// ConverterStatus is one side of one converter the plugin declares.
+message ConverterStatus {
+  string protocol = 1;         // e.g. "acme.chat"
+  string side = 2;             // "inbound" | "outbound"
+  // Empty: this plugin's side is the one in effect. "converter_duplicate":
+  // the protocol belongs to someone else, see state.
+  string code = 3;
+  // With converter_duplicate: "inactive" (the owner's side is in effect) or
+  // "replaced" (the administrator chose this plugin's side instead).
+  string state = 4;
+  // Who owns the protocol: "core" or a plugin key.
+  string owner = 5;
+  // Whose side is in effect: "core" or a plugin key.
+  string active_provider = 6;
 }
 
 message SendAccountRequestRequest {
@@ -372,65 +410,6 @@ message CountTokensRequest {
 message CountTokensResponse {
   int64 tokens = 1;
   string encoding = 2;
-}
-
-// UpstreamRequest is the final upstream request of one execution, as the
-// plugin built it. The host sends these bytes: it does not patch the body.
-message UpstreamRequest {
-  string method = 1;               // default "POST"
-  // Absolute URL: http(s), or for a websocket turn the URL of the
-  // handshake. The host rejects private/loopback/link-local targets
-  // (SSRF guard) unless the account goes through a proxy or its scope
-  // allows them. The host parses the URL again before sending: write the
-  // path the way it goes on the wire, every segment already percent-encoded.
-  string url = 2;
-  // Authoritative headers: written AFTER the operator's passthrough and
-  // override, so those cannot change them. Only for what must reach the
-  // upstream exactly as built: the credential header and the headers a
-  // signature covers (with a signature, the Content-Type it was computed
-  // with). Everything else belongs in default_headers, except in a plugin
-  // whose released versions sent every header above the operator's
-  // settings and keeps doing so.
-  map<string, string> headers = 3;
-  // Default headers: written BEFORE the operator's settings. A passed
-  // through client header only fills a name these leave unset; the
-  // account's header override and parameter override may replace or
-  // remove them.
-  //
-  // In both maps names are lower-case, and host, content-length,
-  // accept-encoding, connection and transfer-encoding are the transport's
-  // (host is the URL's): a request naming one, or a name or value HTTP
-  // cannot carry, is refused (sdk/protocol.CheckRelayHeaders, which the host
-  // and the SDK both apply). A name in both maps takes the authoritative
-  // value.
-  map<string, string> default_headers = 4;
-  // The final body bytes; for a websocket turn the message of this turn.
-  // The host does not bound it (the request body limit applies to the
-  // client's request in the gateway only).
-  bytes body = 5;
-  // Upstream model after the plugin's own mapping, recorded in usage logs
-  // (optional).
-  string upstream_model = 6;
-  // Optional: format of the response body when it is not SSE or JSON; the
-  // name covers the framing and the shape of the events in it.
-  // "aws-eventstream-chunk" (sdk/awseventstream.FormatChunk): when the
-  // upstream answers 2xx with the content type
-  // application/vnd.amazon.eventstream, the host decodes the frames into
-  // server-sent events and treats the answer as an ordinary
-  // text/event-stream from then on. It reads "chunk" events only, the ones
-  // of Bedrock's InvokeModelWithResponseStream: the payload
-  // {"bytes": base64} becomes one SSE event carrying the decoded bytes, and
-  // an exception or error frame becomes a final "error" event in the shape
-  // of an Anthropic stream error. Event streams of another shape (Bedrock's
-  // ConverseStream) are not covered by this name. An answer with another
-  // content type is left as it is. An unknown name, or any name on a
-  // websocket turn, is refused.
-  string response_stream = 7;
-  // Timeouts are the host's (the account's and the administrator's
-  // settings); proxy, TLS, redirects and retries are not the plugin's to
-  // choose either.
-  reserved 8;
-  reserved "options";
 }
 
 message RelayUpstreamRequest {
@@ -891,3 +870,14 @@ message KVDeleteManyRequest {
 }
 
 message KVDeleteManyResponse {}
+
+message RefreshAccountQuotaRequest {
+  int64 account_id = 1;
+}
+
+message RefreshAccountQuotaResponse {
+  // The snapshot's error after the call: "" when the query succeeded (or
+  // another node's query that was in flight did), otherwise the recorded
+  // "auth_rejected: ..." / "transient: ..." reason (CONTRACTS §44.1).
+  string error = 1;
+}

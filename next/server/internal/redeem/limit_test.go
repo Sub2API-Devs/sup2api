@@ -1,6 +1,7 @@
 package redeem
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -104,4 +105,56 @@ func TestGenerateUpperBounds(t *testing.T) {
 	var n int64
 	require.NoError(t, f.db.Gorm.Model(&model.RedeemCode{}).Where("value = ?", core.MaxCreditPerTx).Count(&n).Error)
 	require.EqualValues(t, maxCount, n)
+}
+
+// An input longer than maxRawCode is never normalized: it is a wrong code
+// even when it would normalize to a real one, it is admitted first (so it
+// spends the minute's attempts and a locked user gets 429) and it counts as
+// a failure, like every other malformed code.
+func TestRedeemOverlongInputIsInvalid(t *testing.T) {
+	f := newFixture(t, nil)
+	user := testutil.InsertUser(t, f.db, "rd-long@x.test")
+	code := f.seed(10, nil)
+	padded := code + strings.Repeat(" ", maxRawCode-len(code)+1)
+	_, err := f.svc.Redeem(t.Context(), user, padded)
+	requireInvalid(t, err)
+	require.Equal(t, statusUnused, f.status(code))
+	require.True(t, f.balance(user).IsZero())
+	require.True(t, f.mr.Exists(failKey(user)))
+	require.True(t, f.mr.Exists(ratelimit.Key("redeem", user, "rpmb")))
+	// Blank but too long is not "required": it is a wrong code too.
+	_, err = f.svc.Redeem(t.Context(), user, strings.Repeat(" ", maxRawCode+1))
+	requireInvalid(t, err)
+	// At the limit it is still read as typed.
+	out, err := f.svc.Redeem(t.Context(), user, code+strings.Repeat(" ", maxRawCode-len(code)))
+	require.NoError(t, err)
+	require.True(t, out.Amount.Equal(decimal.NewFromInt(10)))
+
+	// A locked user is refused before a large input is looked at.
+	f.svc.windows = nil
+	f.failBad(user, maxFailures-2) // the two wrong inputs above counted
+	_, err = f.svc.Redeem(t.Context(), user, strings.Repeat("A", 1<<20))
+	require.Equal(t, "rate_limited", core.AsError(err).Code)
+}
+
+// A code worth more than one credit may carry (only codes 0126 copied from
+// the payment plugin can be) is the same invalid code: nothing is credited,
+// the code stays unused, and the attempt counts as a failure.
+func TestRedeemOverLimitValueIsInvalid(t *testing.T) {
+	f := newFixture(t, nil)
+	user := testutil.InsertUser(t, f.db, "rd-overlimit@x.test")
+	code := f.seed(200000, nil)
+	_, err := f.svc.Redeem(t.Context(), user, code)
+	requireInvalid(t, err)
+	require.Equal(t, statusUnused, f.status(code))
+	require.True(t, f.balance(user).IsZero())
+	var n int64
+	require.NoError(t, f.db.Gorm.Model(&model.BalanceLedger{}).Where("user_id = ?", user).Count(&n).Error)
+	require.Zero(t, n)
+	require.True(t, f.mr.Exists(failKey(user)))
+
+	// The limit itself is redeemable.
+	out, err := f.svc.Redeem(t.Context(), user, f.seed(core.MaxCreditPerTx.IntPart(), nil))
+	require.NoError(t, err)
+	require.True(t, out.Amount.Equal(core.MaxCreditPerTx))
 }

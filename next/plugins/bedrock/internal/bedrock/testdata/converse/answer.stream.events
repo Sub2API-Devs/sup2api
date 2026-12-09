@@ -1,0 +1,14 @@
+messageStart {"role":"assistant"}
+contentBlockDelta {"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"The user wants "}}}
+contentBlockDelta {"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"the weather."}}}
+contentBlockDelta {"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"c2lnbmF0dXJl"}}}
+contentBlockStop {"contentBlockIndex":0}
+contentBlockDelta {"contentBlockIndex":1,"delta":{"text":"Let me "}}
+contentBlockDelta {"contentBlockIndex":1,"delta":{"text":"check."}}
+contentBlockStop {"contentBlockIndex":1}
+contentBlockStart {"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"tooluse_abc123","name":"get_weather"}}}
+contentBlockDelta {"contentBlockIndex":2,"delta":{"toolUse":{"input":"{\"city\":"}}}
+contentBlockDelta {"contentBlockIndex":2,"delta":{"toolUse":{"input":"\"Oslo\"}"}}}
+contentBlockStop {"contentBlockIndex":2}
+messageStop {"stopReason":"tool_use"}
+metadata {"usage":{"inputTokens":25,"outputTokens":18,"totalTokens":163,"cacheReadInputTokens":100,"cacheWriteInputTokens":20},"metrics":{"latencyMs":812}}

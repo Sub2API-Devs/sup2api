@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,6 +268,9 @@ func TestRouterRequiredPluginFailsClosedWithoutFallback(t *testing.T) {
 	if directDialed {
 		t.Fatal("direct Go net/http transport was dialed instead of failing closed!")
 	}
+	if !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("fail-closed is not a local transport failure: %v", err)
+	}
 	if !isPreWriteBridgeError(err.Error()) {
 		t.Fatalf("expected fail-closed error to be classified as pre-write: %v", err)
 	}
@@ -384,7 +389,32 @@ func TestUnixDialRetriesDuringHelperRespawn(t *testing.T) {
 	}
 }
 
-func TestRouterMissingProxyRemainsUnwrappedAndCorruptResponseFails(t *testing.T) {
+// A unix helper that never comes back: once the retries run out the dial
+// error is the bridge's local failure (CONTRACTS §157.9).
+func TestUnixDialRetriesExhaustedIsLocal(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ctu-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ep, err := NewEndpoint(EndpointOptions{PluginKey: "codex",
+		Transport: &pluginv1.UpstreamTransport{Network: "unix", Address: filepath.Join(dir, "gone.sock"), Token: "u-tok"}})
+	if err != nil {
+		t.Fatalf("NewEndpoint: %v", err)
+	}
+	defer ep.Close()
+	req, _ := http.NewRequest(http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", strings.NewReader(`{}`))
+	_, err = ep.RoundTripperForAccount(nil, 3).RoundTrip(req)
+	if !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("exhausted unix dial: %v", err)
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "dial" {
+		t.Fatalf("the dial error is not kept: %v", err)
+	}
+}
+
+func TestRouterMissingProxyFailsClosedAndCorruptResponseFails(t *testing.T) {
 	router := NewRouter(true)
 	t.Cleanup(func() { _ = router.Close() })
 
@@ -406,11 +436,24 @@ func TestRouterMissingProxyRemainsUnwrappedAndCorruptResponseFails(t *testing.T)
 		t.Fatalf("Register: %v", err)
 	}
 
-	// Missing proxy with Proxied=true must NOT be wrapped (preserves core fail-closed transport).
+	// A missing proxy with Proxied=true never falls back to the core's own
+	// client: whatever its transport, the request fails before any socket.
+	direct := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a bridged plugin's request left through the core's client")
+	}))
+	t.Cleanup(direct.Close)
 	sentinel := &http.Client{}
-	unwrapped := router.WrapEgress("demo", core.Egress{Client: sentinel, Proxied: true, Proxy: nil})
-	if unwrapped.Client != sentinel {
-		t.Fatal("expected missing-proxy Egress to remain unwrapped")
+	failing := router.WrapEgress("demo", core.Egress{Client: sentinel, Proxied: true, Proxy: nil})
+	if failing.Client == sentinel || sentinel.Transport != nil {
+		t.Fatal("expected the missing-proxy client to be replaced, the core's left alone")
+	}
+	dreq, _ := http.NewRequest(http.MethodGet, direct.URL, nil)
+	if _, err := failing.Client.Do(dreq); err == nil || !errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("missing proxy: %v", err)
+	}
+	// A plugin without a bridge keeps the core's client as it was.
+	if eg := router.WrapEgress("plain", core.Egress{Client: sentinel, Proxied: true}); eg.Client != sentinel {
+		t.Fatal("a plugin without a bridge must keep the core's client")
 	}
 
 	eg := router.WrapEgress("demo", core.Egress{Client: &http.Client{}, AccountID: 7})

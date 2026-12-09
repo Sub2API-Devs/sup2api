@@ -179,10 +179,10 @@ func (c *call) dispatch(ctx context.Context) {
 		}
 	}
 	if last == nil || (last.RecordType != errTypeUpstream && last.RecordType != errTypeInvalidRequest && last.RecordType != errTypeModelAvailability &&
-		last.Status != http.StatusTooManyRequests) {
+		last.Status != http.StatusTooManyRequests && last.Code != codeConverterFailed) {
 		// Only upstream answers (and requests no upstream protocol can
-		// express) are worth relaying; plugin or account problems surface
-		// as "no available account".
+		// express, or a plugin's converter failed on) are worth relaying;
+		// plugin or account problems surface as "no available account".
 		last = fromCore(core.ErrNoAvailableAccount, errTypeNoAccount)
 	}
 	if lastAccount != 0 && c.rec.AccountID == nil {
@@ -200,6 +200,9 @@ func (c *call) dispatch(ctx context.Context) {
 // unless the sticky rule that put the session on ref keeps it there on
 // failure ("stick": protect the upstream cache): stick is true and the
 // caller ends the request. stickyAttempt says the attempt was the binding's.
+// A refusal of the transport bridge's own (gwError.LocalTransport: its
+// connection limits full) keeps the binding: this request moves on, the
+// session's next one goes back to its account (CONTRACTS §157.9).
 func (c *call) failOver(ctx context.Context, ref *core.AccountRef, res attemptResult, excluded map[int64]bool, stickyAttempt bool) (stick bool) {
 	if c.failurePolicy != nil {
 		return false
@@ -208,6 +211,10 @@ func (c *call) failOver(ctx context.Context, ref *core.AccountRef, res attemptRe
 	c.skipAccount(ref.ID, core.SchedAttemptFailed, attemptFailureDetail(res.err))
 	if stickyAttempt && c.sticky.rule.OnFailure == onFailureStick {
 		return true
+	}
+	if res.err != nil && res.err.LocalTransport {
+		c.releaseSession(ctx, ref)
+		return false
 	}
 	if err := c.releaseBinding(ctx, ref.ID); err != nil {
 		slog.WarnContext(ctx, "gateway: release sticky binding", "err", err)
@@ -244,6 +251,9 @@ func (c *call) pick(ctx context.Context, cands []core.AccountRef, excluded map[i
 	// room, it answers 429.
 	if c.sticky != nil && c.sticky.refused {
 		return nil, nil, true
+	}
+	if ref, release := c.preferredAccount(ctx, cands, excluded, exhausted); ref != nil {
+		return c.finishPick(ctx, ref, release, cands, excluded)
 	}
 	// Plugins may rewrite the priority/weight of the candidates for this
 	// request (CONTRACTS §24); everything below still gates them. A plugin's
@@ -575,9 +585,12 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	}
 	// The request was converted for the route when the account was picked;
 	// the body is final by then, so this only reads that result.
-	upBody := c.body
+	upBody := c.bodyFor(ctx, rt)
 	if rt.conv != nil {
-		if !c.prepareRoute(ctx, rt) {
+		switch {
+		case rt.countFallback && !c.convertsFor(ctx, rt, ref):
+			return c.countFallback(ctx, rt, ref, "request conversion refused")
+		case !c.prepareRoute(ctx, rt, ref):
 			return unavailable("request conversion failed", rt.prepared.err)
 		}
 		upBody = rt.body
@@ -589,7 +602,30 @@ func (c *call) attempt(ctx context.Context, ref *core.AccountRef, n int) attempt
 	if failure := c.guardAvailability(ctx, ref); failure != nil {
 		return attemptResult{kind: attemptFailover, err: failure}
 	}
-	return c.execute(ctx, rt, acc, upBody, upModel, n)
+	res := c.execute(ctx, rt, acc, upBody, upModel, n)
+	if rt.countFallback && (res.kind == attemptFailover || res.kind == attemptReturn) && !c.responseWritten() {
+		return c.countFallback(ctx, rt, ref, "upstream count failed")
+	}
+	return res
+}
+
+// countFallback answers a count_tokens request on a converted route with
+// the local estimate (typeRoute.countFallback): the request did not
+// convert, its losses were refused, or the upstream count failed. The
+// client gets the estimate, not an error; the record names the local route.
+func (c *call) countFallback(ctx context.Context, rt *typeRoute, ref *core.AccountRef, why string) attemptResult {
+	slog.InfoContext(ctx, "gateway: count_tokens answered by the local estimate", "from", c.ep.Protocol, "to", rt.upstream,
+		"account", ref.ID, "reason", why, "detail", c.rec.ErrorMessage)
+	local := c.localFallback(rt)
+	c.serveRoute(local, ref)
+	c.rec.UpstreamProtocol = upstreamLocal
+	return c.countLocally(ctx)
+}
+
+// responseWritten reports whether anything of the response reached the
+// client's writer.
+func (c *call) responseWritten() bool {
+	return c.c != nil && c.c.Writer.Written()
 }
 
 // upstreamBody is body as the plugin receives it for attempt n on ref
@@ -746,8 +782,18 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	// The cause names what cut the request (forward records it).
 	uctx, ucancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer ucancel(nil)
-	c.drain = c.watchClient(ctx, ucancel, !c.ep.TaskSubmit())
+	// The reply is converted until the attempt ends, or nobody is left to
+	// read it: a timeout that cuts the exchange leaves the conversion its
+	// stream, so the client's protocol still gets its error event.
+	rctx, rcancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer rcancel(nil)
+	c.drain = x.watchClient(ctx, func(cause error) {
+		ucancel(cause)
+		rcancel(cause)
+	})
 	defer c.drain.stop()
+	defer func(outer context.Context) { c.replying = outer }(c.replying)
+	c.replying = rctx
 	if w := x.waited; w != nil {
 		stop := context.AfterFunc(w.ctx, func() { ucancel(errExecutionAborted) })
 		defer stop()
@@ -787,9 +833,9 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		if ctx.Err() != nil {
 			return attemptResult{kind: attemptCanceled, err: canceledErr()}
 		}
-		msg := err.Error()
-		if cause := context.Cause(uctx); errors.Is(cause, errRelayTimeout) || errors.Is(cause, errHeaderTimeout) || errors.Is(cause, errExecutionAborted) {
-			msg = cause.Error()
+		msg := exchangeError(uctx, err)
+		if a := x.answering; a != nil {
+			return a.exchange(ctx, uctx, ucancel, nil, msg)
 		}
 		return c.classifyUpstream(ctx, x, 0, nil, nil, msg)
 	}
@@ -805,6 +851,10 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 	c.g.observeQuota(rt, acc.ID, resp.StatusCode, resp.Header)
 	c.g.recordBoundHeaders(ctx, rt, acc.ID, resp.Header)
 
+	if a := x.answering; a != nil {
+		// The plugin writes the answer, of an upstream error too.
+		return a.exchange(ctx, uctx, ucancel, resp, "")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, readErr := c.readUpstreamError(resp.Body)
 		if readErr != nil {
@@ -816,28 +866,51 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		}
 		return c.upstreamFailure(ctx, x, resp.StatusCode, resp.Header, body)
 	}
-	adaptResponseStream(resp, req.GetResponseStream())
+	return c.deliver(ctx, uctx, x, passthroughAnswer(resp))
+}
+
+// deliver takes an answer of the account type's protocol to the client, the
+// upstream's or the plugin's alike (the reply pipeline, answer.go): the
+// stages that may still end the attempt for another account, then forward.
+// xctx is the context of the exchange producing the answer.
+func (c *call) deliver(ctx, xctx context.Context, x *execution, ans *answer) attemptResult {
+	rt, uctx := x.rt, xctx
+	forced := c.forcesStream(rt)
 	if c.stream || forced {
-		sniffEventStream(resp)
+		ans.sniffEventStream()
 	}
-	if forced {
-		if res, failed := c.collectStreamOnly(ctx, uctx, x, resp); failed {
+	switch {
+	case forced:
+		if res, failed := c.collectStreamOnly(ctx, uctx, x, ans); failed {
+			return res
+		}
+	case c.answersInForm():
+		// The answer takes the form the client asked for, whatever form
+		// the upstream answered in (formfit.go).
+		if res, failed := c.fitAnswerForm(ctx, uctx, x, ans); failed {
 			return res
 		}
 	}
-	if res, failed := c.holdStreamHead(ctx, uctx, x, resp); failed {
+	if res, failed := c.holdStreamHead(ctx, uctx, x, ans); failed {
+		return res
+	}
+	if res, failed := c.holdConvertedHead(ctx, uctx, x, ans); failed {
 		return res
 	}
 	if w := x.waited; w != nil {
-		return w.answer(ctx, resp)
+		return w.answer(ctx, ans)
 	}
-	return c.forward(ctx, rt, x.acct, resp, x.body, nil)
+	return c.forward(ctx, rt, x.acct, ans, x.body, nil)
 }
 
 // classifyUpstream decides what an upstream failure of x means: the
 // plugin's ClassifyError now, or for a relay that waits the plugin's
 // classification in Execute's return value (waitedRelay.fail).
 func (c *call) classifyUpstream(ctx context.Context, x *execution, status int, header http.Header, body []byte, transportErr string) attemptResult {
+	if err := x.answering.failure(); err != nil && status == 0 {
+		// The answer that broke was the plugin's, not the upstream's.
+		return x.pluginFailed(ctx, err)
+	}
 	if w := x.waited; w != nil {
 		return w.fail(status, header, body, transportErr)
 	}
@@ -865,7 +938,7 @@ func (c *call) upstreamFailure(ctx context.Context, x *execution, status int, he
 		c.recordTaskFailure(ctx, status, raw, "upstream rejected task submission")
 		res.kind = attemptReturn
 	}
-	c.preserveHTTPError(res.err, status, header, body)
+	c.preserveHTTPError(res.err, status, header, body, x.rt)
 	return res
 }
 
@@ -896,7 +969,7 @@ const (
 // status) is the policy's alone: there is no answer for the plugin to read.
 func (c *call) classify(ctx context.Context, rt *typeRoute, acct *pluginv1.Account,
 	status int, header http.Header, body []byte, transportErr string) attemptResult {
-	if c.recoverUnauthorized(ctx, rt, acct, status) {
+	if c.recoverUnauthorized(ctx, rt, acct, status) || c.retryRejectedSignature(ctx, rt, acct, status, body) {
 		return attemptResult{kind: attemptRecovered}
 	}
 	var cls *pluginv1.ClassifyErrorResponse
@@ -976,7 +1049,7 @@ func (c *call) applyClassification(ctx context.Context, rt *typeRoute, acct *plu
 			e.Message = "upstream returned HTTP " + itoa(int64(status))
 		}
 	}
-	c.rec.ErrorMessage = truncateUTF8(firstNonEmpty(reason, transportErr, e.Message), 1000)
+	c.rec.ErrorMessage = truncateUTF8(firstNonEmpty(reason, redactURLUserinfo(transportErr), e.Message), 1000)
 	if !failover && cls.GetAction() == pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT {
 		return attemptResult{kind: attemptReturn, err: e}
 	}

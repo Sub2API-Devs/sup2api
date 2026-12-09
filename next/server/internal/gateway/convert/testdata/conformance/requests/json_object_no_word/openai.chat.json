@@ -1,0 +1,12 @@
+{
+  "model": "client-model",
+  "messages": [
+    {
+      "role": "user",
+      "content": "List two colors."
+    }
+  ],
+  "response_format": {
+    "type": "json_object"
+  }
+}

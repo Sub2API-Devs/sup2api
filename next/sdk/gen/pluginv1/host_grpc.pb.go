@@ -76,6 +76,7 @@ type HostServiceClient interface {
 	//     a failed one. Only for executions whose
 	//     ExecuteRequest sets extract_usage or task_submission; otherwise
 	//     FAILED_PRECONDITION.
+	//
 	// A request the host refuses is INVALID_ARGUMENT and counts as not relayed.
 	RelayUpstream(ctx context.Context, in *RelayUpstreamRequest, opts ...grpc.CallOption) (*RelayUpstreamResponse, error)
 	// log (always granted)
@@ -261,6 +262,22 @@ type HostServiceClient interface {
 	// Audited on every call (account, method, host and path; never headers or
 	// bodies).
 	SendAccountRequest(ctx context.Context, in *SendAccountRequestRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error)
+	// The state of every converter side the calling plugin declares
+	// (manifest converters), for the plugin's own settings page. Read only.
+	// Requires capability platform.converter.v1. Since host API 11.
+	ListConverterStatus(ctx context.Context, in *ListConverterStatusRequest, opts ...grpc.CallOption) (*ListConverterStatusResponse, error)
+	// Runs the active quota query of ONE account of this plugin's account
+	// types now, as GET /accounts/:id/quota?force=true does (CONTRACTS §44.4,
+	// §159): the host asks the plugin's BuildQuotaRequest, sends it the way of
+	// every quota query (the account's egress, the plugin's transport bridge
+	// when it has one), hands the answer to ParseQuotaResponse and writes the
+	// result to the account's quota snapshot. Only for types declaring
+	// quota.query; the account's status does not matter (an auto-disabled
+	// account is queried too). A failed query is not an RPC error: it is
+	// recorded on the snapshot and comes back in error. No grant: the account
+	// must be of an account type this plugin declares (another plugin's
+	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
+	RefreshAccountQuota(ctx context.Context, in *RefreshAccountQuotaRequest, opts ...grpc.CallOption) (*RefreshAccountQuotaResponse, error)
 }
 
 type hostServiceClient struct {
@@ -622,6 +639,24 @@ func (c *hostServiceClient) SendAccountRequest(ctx context.Context, in *SendAcco
 	return out, nil
 }
 
+func (c *hostServiceClient) ListConverterStatus(ctx context.Context, in *ListConverterStatusRequest, opts ...grpc.CallOption) (*ListConverterStatusResponse, error) {
+	out := new(ListConverterStatusResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ListConverterStatus", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) RefreshAccountQuota(ctx context.Context, in *RefreshAccountQuotaRequest, opts ...grpc.CallOption) (*RefreshAccountQuotaResponse, error) {
+	out := new(RefreshAccountQuotaResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/RefreshAccountQuota", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostServiceServer is the server API for HostService service.
 // All implementations must embed UnimplementedHostServiceServer
 // for forward compatibility
@@ -680,6 +715,7 @@ type HostServiceServer interface {
 	//     a failed one. Only for executions whose
 	//     ExecuteRequest sets extract_usage or task_submission; otherwise
 	//     FAILED_PRECONDITION.
+	//
 	// A request the host refuses is INVALID_ARGUMENT and counts as not relayed.
 	RelayUpstream(context.Context, *RelayUpstreamRequest) (*RelayUpstreamResponse, error)
 	// log (always granted)
@@ -865,6 +901,22 @@ type HostServiceServer interface {
 	// Audited on every call (account, method, host and path; never headers or
 	// bodies).
 	SendAccountRequest(context.Context, *SendAccountRequestRequest) (*ExecutionHTTPResponse, error)
+	// The state of every converter side the calling plugin declares
+	// (manifest converters), for the plugin's own settings page. Read only.
+	// Requires capability platform.converter.v1. Since host API 11.
+	ListConverterStatus(context.Context, *ListConverterStatusRequest) (*ListConverterStatusResponse, error)
+	// Runs the active quota query of ONE account of this plugin's account
+	// types now, as GET /accounts/:id/quota?force=true does (CONTRACTS §44.4,
+	// §159): the host asks the plugin's BuildQuotaRequest, sends it the way of
+	// every quota query (the account's egress, the plugin's transport bridge
+	// when it has one), hands the answer to ParseQuotaResponse and writes the
+	// result to the account's quota snapshot. Only for types declaring
+	// quota.query; the account's status does not matter (an auto-disabled
+	// account is queried too). A failed query is not an RPC error: it is
+	// recorded on the snapshot and comes back in error. No grant: the account
+	// must be of an account type this plugin declares (another plugin's
+	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
+	RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error)
 	mustEmbedUnimplementedHostServiceServer()
 }
 
@@ -988,6 +1040,12 @@ func (UnimplementedHostServiceServer) ExecuteHTTP(context.Context, *ExecutionHTT
 }
 func (UnimplementedHostServiceServer) SendAccountRequest(context.Context, *SendAccountRequestRequest) (*ExecutionHTTPResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SendAccountRequest not implemented")
+}
+func (UnimplementedHostServiceServer) ListConverterStatus(context.Context, *ListConverterStatusRequest) (*ListConverterStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListConverterStatus not implemented")
+}
+func (UnimplementedHostServiceServer) RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RefreshAccountQuota not implemented")
 }
 func (UnimplementedHostServiceServer) mustEmbedUnimplementedHostServiceServer() {}
 
@@ -1704,6 +1762,42 @@ func _HostService_SendAccountRequest_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostService_ListConverterStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListConverterStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ListConverterStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ListConverterStatus",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ListConverterStatus(ctx, req.(*ListConverterStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_RefreshAccountQuota_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefreshAccountQuotaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).RefreshAccountQuota(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/RefreshAccountQuota",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).RefreshAccountQuota(ctx, req.(*RefreshAccountQuotaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostService_ServiceDesc is the grpc.ServiceDesc for HostService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1866,6 +1960,14 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendAccountRequest",
 			Handler:    _HostService_SendAccountRequest_Handler,
+		},
+		{
+			MethodName: "ListConverterStatus",
+			Handler:    _HostService_ListConverterStatus_Handler,
+		},
+		{
+			MethodName: "RefreshAccountQuota",
+			Handler:    _HostService_RefreshAccountQuota_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

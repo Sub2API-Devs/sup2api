@@ -1,0 +1,19 @@
+{
+  "note": "JSON mode without a schema; the word JSON only appears in the system prompt. Anthropic has no such mode, so there is no Anthropic input.",
+  "contains": [
+    "Reply in JSON.",
+    "List two colors."
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    },
+    {
+      "pair": "*~anthropic.messages",
+      "want": [
+        "other"
+      ]
+    }
+  ]
+}

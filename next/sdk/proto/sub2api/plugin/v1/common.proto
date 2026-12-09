@@ -155,6 +155,17 @@ message RequestMeta {
   // chosen (gateway.request hooks, model resolution, usage estimation,
   // scheduler.rank).
   int64 account_id = 15;
+  // Platform endpoint id the request goes upstream on (CONTRACTS §156), e.g.
+  // "stream_generate_content_v1": one protocol may have several endpoints
+  // (generations and edits of openai.images, the two stream modes and two
+  // versions of gemini.generate), and the core decides which one serves the
+  // request - the client's own endpoint when the account type declares it,
+  // its formOf partner (a form conversion), or for a converted request the
+  // upstream protocol's endpoint of the request's stream mode. A plugin picks
+  // its upstream path by it, never by guessing from the protocol. Set on
+  // every call of an attempt on an account (execute, classify); empty on
+  // calls made before an account is chosen.
+  string upstream_endpoint = 16;
 }
 
 // FieldError reports a validation problem on one input field.

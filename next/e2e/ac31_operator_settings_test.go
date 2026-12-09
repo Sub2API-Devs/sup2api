@@ -60,7 +60,7 @@ func TestAC31_OperatorSettingsOnPluginRequests(t *testing.T) {
 	t.Run("authoritative headers of a signed request", func(t *testing.T) {
 		e := e.With(t)
 		k := fmt.Sprintf("AKIASIG%s%dMOCK", strings.ToUpper(e.RunID), nextSeq())
-		tn := e.singleAccount(admin, "grp-sig", AccountSpec{PluginKey: "bedrock", Type: "bedrock_aksk", Credentials: bedrockCreds(k),
+		tn := e.singleAccount(admin, "grp-sig", AccountSpec{PluginKey: "bedrock", Type: "bedrock_aksk", Credentials: bedrockCreds(k), ModelMapping: bedrockMapping(e, "sig"),
 			Extra: map[string]any{"header_override": map[string]any{
 				"x-amz-date":   "20000101T000000Z",  // signed: authoritative
 				"content-type": "text/plain",        // signed: authoritative

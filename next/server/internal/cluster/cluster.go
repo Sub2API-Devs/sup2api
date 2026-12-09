@@ -76,6 +76,9 @@ type Options struct {
 	Logger      *slog.Logger
 	// PluginSandbox is what the plugin sandbox enforces on this node.
 	PluginSandbox *core.PluginSandboxStatus
+	// OS and Arch are the platform the heartbeat reports
+	// (RegistryOptions.OS/Arch; default runtime).
+	OS, Arch string
 }
 
 // Cluster bundles the four cluster services that share one Redis client.
@@ -106,7 +109,7 @@ func New(rdb redis.UniversalClient, db *store.DB, opts Options) *Cluster {
 	}
 	reg := NewRegistry(rdb, pinger, RegistryOptions{
 		NodeID: opts.NodeID, Addr: opts.Addr, HostVersion: opts.HostVersion, Logger: opts.Logger, Managed: opts.Managed, CoreBootID: opts.CoreBootID,
-		PluginSandbox: opts.PluginSandbox,
+		PluginSandbox: opts.PluginSandbox, OS: opts.OS, Arch: opts.Arch,
 	})
 	if opts.Managed {
 		reg.opts.BootID = opts.CoreBootID

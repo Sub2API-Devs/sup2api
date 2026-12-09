@@ -2,6 +2,7 @@ package standard
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -43,25 +44,15 @@ func New(types ...Type) *Platform {
 }
 
 // BuildUpstream builds the final request of one attempt: the route of
-// meta.protocol on the account's base URL, the key (where the route's Auth,
-// else the type's, says) as the authoritative header, every other header as
-// a default header, and
-// the body with the type's FilterFields and the route's Edit applied.
+// meta.protocol, for meta.upstream_endpoint, on the account's base URL, the
+// key (where the route's Auth, else the type's, says) as the authoritative
+// header, every other header as a default header, and the body with the
+// type's FilterFields and the route's Edit applied.
 func (p *Platform) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	t, cfg, err := p.account(in.GetAccount())
+	t, route, r, err := p.gatewayRequest(in)
 	if err != nil {
 		return nil, err
 	}
-	route, err := t.route(in.GetMeta().GetProtocol())
-	if err != nil {
-		return nil, err
-	}
-	model, err := route.model(in)
-	if err != nil {
-		return nil, err
-	}
-	r := &Request{Account: in.GetAccount(), Meta: in.GetMeta(), APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: model,
-		Stream: pluginsdk.RequestStream(in), Client: clientHeaders(in.GetInboundHeaders())}
 	body, err := t.edit(in.GetBody(), route, r)
 	if err != nil {
 		return nil, err
@@ -70,16 +61,31 @@ func (p *Platform) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest)
 	if route.WebSocket {
 		delete(headers, "content-type") // a handshake has no body
 	}
-	u := pluginsdk.NewUpstream(route.method(), upstreamURL(route.Path(r), route.WebSocket, r)).
+	return pluginsdk.NewUpstream(route.method(), upstreamURL(route.Path(r), route.WebSocket, r)).
 		Body(body).
-		Model(model)
-	for name, value := range headers {
-		u.DefaultHeader(name, value)
+		Model(r.Model).
+		DefaultHeaderMap(headers).
+		HeaderMap(credential(t.auth(route.Auth), r)).
+		Build()
+}
+
+// gatewayRequest resolves the type, the route and the Request of a gateway
+// request.
+func (p *Platform) gatewayRequest(in *pluginv1.ExecuteRequest) (*Type, *Route, *Request, error) {
+	t, cfg, err := p.account(in.GetAccount())
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	for name, value := range credential(t.auth(route.Auth), r) {
-		u.Header(name, value)
+	route, err := t.route(in.GetMeta().GetProtocol())
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return u.Build()
+	model, err := route.model(in)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return t, route, &Request{Account: in.GetAccount(), Meta: in.GetMeta(), APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: model,
+		Endpoint: in.GetMeta().GetUpstreamEndpoint(), Stream: pluginsdk.RequestStream(in), Client: clientHeaders(in.GetInboundHeaders())}, nil
 }
 
 // ValidateCredentials checks and normalizes the api_key and base_url of an
@@ -101,9 +107,10 @@ func (p *Platform) ClassifyAt(now time.Time, in *pluginv1.ClassifyErrorRequest) 
 
 // BuildTestRequest is the console's account test: the route of the test of
 // the first protocol in.protocols names that the type has a test on (Test,
-// else Tests), else of Test, with the test body, the console's model
-// normalized like the route's (the test's model when it names none), no
-// client headers. usage_protocol is the test's protocol.
+// else Tests), for that protocol's endpoint in in.endpoints, else of Test,
+// with the test body, the console's model normalized like the route's (the
+// test's model when it names none), no client headers. usage_protocol is
+// the test's protocol.
 func (p *Platform) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	t, cfg, err := p.account(in.GetAccount())
 	if err != nil {
@@ -112,7 +119,7 @@ func (p *Platform) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReq
 	if t.Test == nil {
 		return nil, status.Error(codes.Unimplemented, "the account type has no test request")
 	}
-	test := t.test(in.GetProtocols())
+	test, endpoint := t.test(in)
 	if test == nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "the account type has no test request for protocols %v", in.GetProtocols())
 	}
@@ -121,11 +128,9 @@ func (p *Platform) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReq
 	if model == "" {
 		model = test.Model
 	}
-	r := &Request{Account: in.GetAccount(), APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: model}
+	r := &Request{Account: in.GetAccount(), APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: model, Endpoint: endpoint}
 	headers := t.headers(route.Headers, r)
-	for name, value := range credential(t.auth(route.Auth), r) {
-		headers[name] = value
-	}
+	maps.Copy(headers, credential(t.auth(route.Auth), r))
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        route.method(),
 		Url:           upstreamURL(route.Path(r), false, r),
@@ -177,22 +182,32 @@ func (p *Platform) account(acc *pluginv1.Account) (*Type, *apikey.Config, error)
 	return t, cfg, nil
 }
 
-// test is the test of the first of protocols the type has one on; Test
-// for no protocols (no preference; Check: Tests needs Test); nil when the
-// type has a test for none of them (CONTRACTS §122.3).
-func (t *Type) test(protocols []string) *Test {
-	for _, protocol := range protocols {
-		if t.Test.Protocol == protocol {
-			return t.Test
-		}
-		if i := slices.IndexFunc(t.Tests, func(x Test) bool { return x.Protocol == protocol }); i >= 0 {
-			return &t.Tests[i]
+// test is the test of the first protocol in.protocols names that the type
+// has one on, and the endpoint the core names for it
+// (pluginsdk.TestEndpoint); Test without an endpoint for no protocols (no
+// preference; Check: Tests needs Test); nil when the type has a test for
+// none of them (CONTRACTS §122.3).
+func (t *Type) test(in *pluginv1.BuildTestRequestRequest) (*Test, string) {
+	for _, protocol := range in.GetProtocols() {
+		if test := t.testOf(protocol); test != nil {
+			return test, pluginsdk.TestEndpoint(in, protocol)
 		}
 	}
-	if len(protocols) > 0 {
-		return nil
+	if len(in.GetProtocols()) > 0 {
+		return nil, ""
 	}
-	return t.Test
+	return t.Test, ""
+}
+
+// testOf is the test of protocol: Test, else one of Tests; nil for none.
+func (t *Type) testOf(protocol string) *Test {
+	if t.Test.Protocol == protocol {
+		return t.Test
+	}
+	if i := slices.IndexFunc(t.Tests, func(x Test) bool { return x.Protocol == protocol }); i >= 0 {
+		return &t.Tests[i]
+	}
+	return nil
 }
 
 // policy is the error policy of protocol: its route's, else the type's.

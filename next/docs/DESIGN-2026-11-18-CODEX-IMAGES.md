@@ -1,5 +1,7 @@
 # Codex 账号服务 OpenAI 生图接口：`/v1/images/*` 经核心转换成 Responses 生图
 
+> 2026-12-04 说明（讨论串 #25）：这是历史设计文档，正文不再更新。文中提到的两跳组合已于 #25 删除（所有转换都是客户端协议到上游协议直连）；清单的同平台适配声明也已由 `suggestedProtocols` / `conversionOptions` 取代。现行契约见 CONTRACTS §83.3、§110、§121。
+
 > 2026-11-19 实现（`feat/codex-images-impl`，契约见 CONTRACTS §121）与本文不同的地方，以 CONTRACTS 为准：(1) 3.1 说“仓库里别的插件都原生服务 chat，不受影响”不对：azure-openai `azure_deployment`（子集 chat、embeddings）靠隐式适配把 `/v1/responses` 转成 chat，已补 `adapted: {"responses": {}}`；(2) 3.5 写“转换路由用上游 Responses 规则时主用量只有对话部分”已过时：§118.10 起 Responses 端点的规则本身就把 `tool_usage.image_gen` 加进来。`convertedUsage` 实现后剩下的作用只是把 `upstream_model` 记成回显的生图模型，却会整体取代覆盖链、绕过账号类型的覆盖，审查后整个删除：转换路由用 Responses 端点自己的规则（token 与金额不变），`upstream_model` 记驱动模型，codex 插件也不再为生图不上报模型（3.4、3.5、4.1、第 5 节第 6 条已就地改）；(3) 4.1 的“codex 0.2.0 → 0.3.0”不升：0.2.0 尚未发布，与本功能同属 0.1.304 批次，`hostCompat` 不变；(4) 3.11 codex 生图测试的 `input` 用一条用户消息的数组，不是字符串（Codex 后端要求数组，测试请求不经 `codexBody`）；(5) 3.7、3.8 未写的情形：有图时失败的生图项只记应答损失、图照常返回（没有图时的处理见 (6)）。 (6) 2026-11-19 所有者决定“上游返回什么就是什么，成功就是成功，以上游返回状态为主”：上游成功完成就是成功，没出图回 200 和空 `data`（流式没有 `completed` 事件），失败的生图项只记损失，记录成功、照扣、不计入账号失败；原定的 502 `no_image_generated`、400 `image_generation_user_error`（`ClientError`、`StreamFailure`）删除，3.7、3.8、第 5 节第 11 条已就地改。(7) 同日所有者对上游模型一栏也定“上游返回什么就是什么”：`upstream_model` 记应答回显的生图模型（`gpt-image-2-codex`），经转换器的 `ResponseModelLocator` 只换用量规则里 `model` 的路径，回显覆盖账号映射；codex 插件在生图协议下不上报模型；不恢复 `convertedUsage`。3.4、3.5 已就地改。
 
 > 2026-11-19 修订（所有者决定）：`missing_price_policy` 删除，没有价格的模型一律拒绝（403 `model_price_not_configured`），没有免费放行；下文提到它的地方以 CONTRACTS §17.3 为准。

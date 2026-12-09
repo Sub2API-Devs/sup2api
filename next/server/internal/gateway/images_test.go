@@ -43,16 +43,16 @@ func imageAnswer(w http.ResponseWriter, path string, stream bool) {
 func TestOpenAIImages(t *testing.T) {
 	e, u, op, _ := apiEnv(t)
 	e.addAccountType("codex", "codex_oauth", apiPlatform(u),
-		manifest.AccountPlatform{Platform: "openai", Endpoints: []string{"responses", "responses_websocket"}})
+		manifest.AccountPlatform{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses", "responses_websocket"}})
 	e.accounts.addTyped(testGroup, 31, 200, "codex-31", "codex", "codex_oauth")
 	e.pricer.rules["gpt-image-1.5"] = &core.PriceRule{ID: 12, Model: "gpt-image-1.5", Mode: "expression"}
 
 	for _, c := range []struct {
-		path, protocol string
+		path, endpoint string
 		body           map[string]any
 	}{
-		{"/v1/images/generations", "openai.images", map[string]any{"model": "gpt-image-1.5", "prompt": "a red fox", "size": "1024x1024"}},
-		{"/v1/images/edits", "openai.images_edit", map[string]any{"model": "gpt-image-1.5", "prompt": "add a hat",
+		{"/v1/images/generations", "images_generations", map[string]any{"model": "gpt-image-1.5", "prompt": "a red fox", "size": "1024x1024"}},
+		{"/v1/images/edits", "images_edits", map[string]any{"model": "gpt-image-1.5", "prompt": "add a hat",
 			"images": []any{map[string]any{"image_url": "data:image/png;base64,iVBORw0KGgo="}}}},
 	} {
 		r := e.post(c.path, c.body, bearer())
@@ -62,14 +62,14 @@ func TestOpenAIImages(t *testing.T) {
 		if got := u.last(); got.key != "oai-11" || got.path != c.path || gjson.GetBytes(got.body, "prompt").String() != c.body["prompt"] {
 			t.Fatalf("%s upstream call %+v", c.path, got)
 		}
-		if b := op.builds[len(op.builds)-1]; b.GetMeta().GetProtocol() != c.protocol || b.GetMeta().GetModel() != "gpt-image-1.5" {
-			t.Fatalf("%s build meta %+v", c.path, b.GetMeta())
+		if m := op.builds[len(op.builds)-1].GetMeta(); m.GetProtocol() != "openai.images" || m.GetUpstreamEndpoint() != c.endpoint || m.GetModel() != "gpt-image-1.5" {
+			t.Fatalf("%s build meta %+v", c.path, m)
 		}
 		if hasKey(e.accounts.lastTypes, "codex", "codex_oauth") || !hasKey(e.accounts.lastTypes, "openai", "apikey") {
 			t.Fatalf("%s candidate types %v", c.path, e.accounts.lastTypes)
 		}
 		rec := e.record()
-		if !rec.Success || rec.Protocol != c.protocol || rec.Endpoint != c.path || rec.UsageSemantics != "inclusive" || !rec.Billable ||
+		if !rec.Success || rec.Protocol != "openai.images" || rec.Endpoint != c.path || rec.UsageSemantics != "inclusive" || !rec.Billable ||
 			rec.Tokens != (core.UsageTokens{Input: 50, Output: 4200, ImageInput: 40, ImageOutput: 4000}) || len(rec.Metrics) != 0 {
 			t.Fatalf("%s record %+v", c.path, rec)
 		}
@@ -118,7 +118,7 @@ func TestOpenAIImageEditMultipartRefused(t *testing.T) {
 		t.Fatalf("a multipart edit reached the upstream: %v, %d builds", u.keys(), len(op.builds))
 	}
 	rec := e.record()
-	if rec.Success || rec.ErrorType != errTypeInvalidRequest || rec.Protocol != "openai.images_edit" || rec.AccountID != nil ||
+	if rec.Success || rec.ErrorType != errTypeInvalidRequest || rec.Protocol != "openai.images" || rec.AccountID != nil ||
 		rec.Price != nil || rec.Billable || rec.Tokens != (core.UsageTokens{}) {
 		t.Fatalf("multipart edit record %+v", rec)
 	}

@@ -1,0 +1,27 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "gpt-4o",
+  "stream": true,
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "input",
+          "text": {
+            "text": "What is the weather in Paris?"
+          }
+        }
+      ],
+      "src": "input"
+    }
+  ],
+  "tools": [
+    {
+      "kind": "TOOL_KIND_WEB_SEARCH",
+      "src": "tools[0]"
+    }
+  ],
+  "lastIsTurn": true,
+  "srcProtocol": "openai.responses"
+}

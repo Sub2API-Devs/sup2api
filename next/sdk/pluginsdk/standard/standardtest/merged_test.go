@@ -42,7 +42,7 @@ func TestMergedReplay(t *testing.T) {
 	for plugin, protocols := range map[string][]string{
 		"openai":    {openai.ProtocolChat, openai.ProtocolResponses, openai.ProtocolResponsesWS, openai.ProtocolEmbeddings},
 		"anthropic": {anthropic.ProtocolMessages, anthropic.ProtocolCountTokens},
-		"gemini":    {gemini.ProtocolGenerate, gemini.ProtocolStreamGenerate, gemini.ProtocolCountTokens},
+		"gemini":    {gemini.ProtocolGenerate, gemini.ProtocolCountTokens},
 	} {
 		t.Run(plugin, func(t *testing.T) {
 			Run(t, plugin, path, p, goldentest.Select(goldentest.Forwarded("apikey", protocols...)), goldentest.Select(keepsV1beta))

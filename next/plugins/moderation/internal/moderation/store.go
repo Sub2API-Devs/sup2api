@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -28,7 +27,6 @@ type eventRec struct {
 	Protocol         string
 	Endpoint         string // RequestMeta.endpoint (path pattern)
 	SessionFp        string // RequestMeta.session_fingerprint ("" = no sticky session)
-	Mode             string
 	Timing           string
 	FlowID           int64
 	FlowVersion      int
@@ -54,10 +52,14 @@ type eventRec struct {
 	// (flowMatch, CONTRACTS §72.17, 0.10.0); NULL when "".
 	FlowSource   string
 	FlowFallback *StaleBinding
-	// Level, LevelSource: the handling that applied (decideHandling); ""
-	// is stored as NULL.
-	Level       string
-	LevelSource string
+	// SimHit: decided by the similarity block; SimConflict: the auditors
+	// passed a request the similarity block found close to a blocked one
+	// (simblock.go).
+	SimHit      bool
+	SimConflict bool
+	// simEntry is the similarity entry the record makes once written
+	// (simStore); not a column.
+	simEntry *simPending
 }
 
 // fillFromTrace derives result, categories and severity.
@@ -129,7 +131,7 @@ func (r *eventRec) suspicious() bool { return r.Result == ResultHit || r.Result 
 // The moderated text is normalized already (normalizeText); the metadata
 // and the upstream answers in the trace are not under our control.
 func (r *eventRec) storable() {
-	for _, s := range []*string{&r.RequestID, &r.Model, &r.Protocol, &r.Endpoint, &r.SessionFp, &r.Mode, &r.Timing,
+	for _, s := range []*string{&r.RequestID, &r.Model, &r.Protocol, &r.Endpoint, &r.SessionFp, &r.Timing,
 		&r.Result, &r.Severity, &r.HighestCategory, &r.InputFormat, &r.TextHash} {
 		*s = pgText(*s)
 	}
@@ -147,8 +149,7 @@ func (r *eventRec) storable() {
 	r.Trace = pgJSON(r.Trace)
 }
 
-// storeEvents writes records and applies them to the watch list and the
-// bans. When the write fails the records are written again without their
+// storeEvents writes records and applies them to the watch list. When the write fails the records are written again without their
 // input messages: those are the largest and least checked part of a record
 // (new-api worker.go).
 func (p *Plugin) storeEvents(ctx context.Context, evs []eventRec) error {
@@ -165,7 +166,7 @@ func (p *Plugin) storeEvents(ctx context.Context, evs []eventRec) error {
 
 // retrySuspicious writes the suspicious records of a failed batch once more,
 // one by one so a single bad record cannot take the others with it: they
-// drive the watch list, the violation counts and the bans. It returns how
+// drive the watch list. It returns how
 // many were stored.
 func (p *Plugin) retrySuspicious(ctx context.Context, evs []eventRec) int {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -189,9 +190,11 @@ func (p *Plugin) retrySuspicious(ctx context.Context, evs []eventRec) int {
 func (r *eventRec) row() model.Event {
 	verdict, action := r.legacyColumns()
 	fallbackID, fallbackReason := r.fallbackColumns()
-	mode := r.Mode
-	if mode != ModeEnforce {
-		mode = ModeObserve
+	// events.mode (0.1) and level are what 0.15.x wrote of a pre or a post
+	// request (level_source is no longer written: the binding decides).
+	mode := ModeObserve
+	if r.Timing == TimingPre {
+		mode = ModeEnforce
 	}
 	keepUntil := r.KeepUntil
 	return model.Event{CreatedAt: r.At, RequestID: r.RequestID, UserID: r.UserID, APIKeyID: r.APIKeyID, GroupID: r.GroupID,
@@ -202,7 +205,7 @@ func (r *eventRec) row() model.Event {
 		InputMessage: r.InputMessage, InputMessageSize: r.InputMessageSize, ImageCount: r.ImageCount, KeepUntil: &keepUntil,
 		QueueMs: r.QueueMs, Endpoint: r.Endpoint, SessionFp: r.SessionFp, Replayed: r.Replayed,
 		FlowSource: nullIfEmpty(r.FlowSource), FlowFallbackID: fallbackID, FlowFallbackReason: fallbackReason,
-		Level: nullIfEmpty(r.Level), LevelSource: nullIfEmpty(r.LevelSource)}
+		Level: &mode, SimHit: r.SimHit, SimConflict: r.SimConflict}
 }
 
 // nullIfEmpty is NULL for "".
@@ -244,16 +247,17 @@ func (p *Plugin) writeEvents(ctx context.Context, evs []eventRec) ([]int64, erro
 	return ids, nil
 }
 
-// afterWrite applies the watch list (§72.8) and the automatic ban to the
-// suspicious records of a written batch. A replayed cached hit is not a new
-// violation (history sent again would count once per turn): it neither
-// watches the user nor counts a violation or towards a ban (new-api
-// escalate.go onSuspicious).
+// afterWrite applies the watch list (§72.8) to the suspicious records of a
+// written batch and stores the similarity entries they make (simStore). A
+// replayed cached hit is not a new violation (history sent again would count
+// once per turn): it does not watch the user (new-api escalate.go
+// onSuspicious); neither does a similarity block, for the same reason.
 func (p *Plugin) afterWrite(ctx context.Context, evs []eventRec, ids []int64) {
+	p.simStore(ctx, evs, ids)
 	c := p.cfg.Load()
-	watchChanged, banned := false, map[int64]bool{}
+	watchChanged := false
 	for i, e := range evs {
-		if !e.suspicious() || e.Replayed || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
+		if !e.suspicious() || e.Replayed || e.SimHit || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
 			continue
 		}
 		changed, err := p.recordWatchHit(ctx, c, e, ids[i])
@@ -261,17 +265,9 @@ func (p *Plugin) afterWrite(ctx context.Context, evs []eventRec, ids []int64) {
 			p.log.Warn("moderation: watch list update failed", "user_id", e.UserID, "error", err.Error())
 		}
 		watchChanged = watchChanged || changed
-		// Allowlisted users are never banned (nor watched automatically,
-		// enterWatch).
-		if p.userLock(e.UserID) != LockAllowlist {
-			banned[e.UserID] = true
-		}
 	}
 	if watchChanged {
 		p.watchChanged(ctx)
-	}
-	if len(banned) > 0 {
-		p.applyBans(ctx, banned)
 	}
 }
 
@@ -281,10 +277,9 @@ func newEpoch() int64 {
 	return int64(binary.BigEndian.Uint64(b[:]) >> 1)
 }
 
-// recordWatchHit applies a violation to the watch list: escalation or
-// auto_watch (enterWatch), then the count on the user's entry (one per
-// request id; see countWatchHit for the levels that count). changed = the
-// level set changed.
+// recordWatchHit applies a violation to the watch list: auto_watch
+// (enterWatch), then the count on the user's entry (one per request id,
+// countWatchHit). changed = the set of watched users changed.
 func (p *Plugin) recordWatchHit(ctx context.Context, c *config, e eventRec, eventID int64) (changed bool, err error) {
 	db, err := p.db(ctx)
 	if err != nil {
@@ -293,7 +288,7 @@ func (p *Plugin) recordWatchHit(ctx context.Context, c *config, e eventRec, even
 	now := p.now().UTC()
 	err = db.Transaction(func(tx *gorm.DB) error {
 		changed = false
-		if err := lockBlockSubject(tx, e.UserID); err != nil {
+		if err := lockUser(tx, e.UserID); err != nil {
 			return err
 		}
 		w, found, expired, err := liveWatchEntry(tx, e.UserID, now)
@@ -330,124 +325,31 @@ func liveWatchEntry(tx *gorm.DB, uid int64, now time.Time) (w Watch, found, expi
 	return w, true, false, nil
 }
 
-// enterWatch applies a violation's automatic watch changes in the order
-// ban > escalation > auto_watch (CONTRACTS §72.8 0.10.0): the ban
-// (applyBans, after this) wins, so escalates skips a user the same
-// violations ban; escalation puts the user at the enforce level, else
-// auto_watch adds a user who is not on the list at the default level, so
-// that under default enforce the new entry does not lower the user to
-// observe (new-api autoAddModerationWatch). One change, one history row. An
-// allowlisted user is only moderated in the background and already has an
-// entry (the locked one), so auto_watch never adds one. entered: an entry
-// was added or raised.
+// enterWatch adds a user who is not on the list when auto_watch is on
+// (CONTRACTS §72.8): one change, one history row. The list only records
+// (0.16.0): it no longer decides how a user is moderated, so the level
+// column is written observe for the 0.15.x nodes of a rolling upgrade (where
+// observe is what decides nothing beyond their default level). entered: an
+// entry was added.
 func enterWatch(tx *gorm.DB, c *config, w Watch, found bool, uid int64, now time.Time) (Watch, bool, bool, error) {
-	n, up, err := escalates(tx, c, w, found, uid, now)
-	if err != nil {
-		return w, found, false, err
-	}
-	switch {
-	case up:
-		w, err = escalateEntry(tx, c, w, found, uid, n, now)
-		return w, true, true, err
-	case found || !c.AutoWatch:
+	if found || !c.AutoWatch {
 		return w, found, false, nil
 	}
 	exp := now.Add(c.watchFor)
-	w = Watch{UserID: uid, Level: c.defaultLevel, Source: "auto", SinceAt: now, ExpiresAt: &exp, ViolationEpoch: newEpoch()}
-	err = tx.Create(&model.Watch{UserID: w.UserID, Level: w.Level, Source: w.Source, SinceAt: now, ExpiresAt: &exp,
+	w = Watch{UserID: uid, Source: "auto", SinceAt: now, ExpiresAt: &exp, ViolationEpoch: newEpoch()}
+	err := tx.Create(&model.Watch{UserID: w.UserID, Level: LevelObserve, Source: w.Source, SinceAt: now, ExpiresAt: &exp,
 		ViolationEpoch: w.ViolationEpoch, UpdatedAt: now}).Error
 	if err != nil {
 		return w, false, false, err
 	}
-	err = watchEvent(tx, watchChange{uid: uid, action: "auto_add", to: w.Level, reason: "首次可疑记录 / first suspicious record"})
+	err = watchEvent(tx, watchChange{uid: uid, action: "auto_add", reason: "首次可疑记录 / first suspicious record"})
 	return w, err == nil, err == nil, err
 }
 
-// escalates reports whether a violation puts uid at the enforce level:
-// escalate_violations violations within escalate_window_seconds, counted
-// like the ban threshold (countViolations) and only after the user's latest
-// manual watch change (one through the watch API, or a lock / unlock from
-// the lock routes or the one-time import of the lists), so that an
-// administrator's downgrade, removal or list change is not undone by the
-// violations it already judged. Never for N = 0, a locked entry (the users
-// of the lists) or an entry at enforce already, nor when the same
-// violations ban the user (the ban refuses every request).
-// n is the count.
-func escalates(tx *gorm.DB, c *config, w Watch, found bool, uid int64, now time.Time) (n int64, up bool, err error) {
-	if c.EscalateViolations <= 0 || (found && (w.Locked || w.Level == LevelEnforce)) {
-		return 0, false, nil
-	}
-	since := now.Add(-c.escalateWindow)
-	var manual *time.Time
-	err = tx.Model(&model.WatchEvent{}).Select("max(created_at)").
-		Where("user_id = ? AND (operator_id IS NOT NULL OR action IN ('lock', 'unlock'))", uid).Row().Scan(&manual)
-	if err != nil {
-		return 0, false, err
-	}
-	if manual != nil && manual.After(since) {
-		since = *manual
-	}
-	if n, err = countViolations(tx, uid, since); err != nil || n < int64(c.EscalateViolations) {
-		return n, false, err
-	}
-	_, banned, err := banReached(tx, c, uid, now)
-	return n, !banned, err
-}
-
-// escalateEntry puts the user at the enforce level for watch_days: a new
-// entry, or the observe entry raised, which opens a new counting window as
-// a level change by hand does (updateWatch). The source is auto (the CHECK
-// of watchlist.source has no other value for it); the history action
-// auto_escalate tells it apart.
-func escalateEntry(tx *gorm.DB, c *config, w Watch, found bool, uid, n int64, now time.Time) (Watch, error) {
-	from := ""
-	if found {
-		from = w.Level
-	}
-	exp := now.Add(c.watchFor)
-	w.UserID, w.Level, w.Source, w.SinceAt, w.ExpiresAt, w.ViolationEpoch, w.ViolationCount = uid, LevelEnforce, "auto", now, &exp, newEpoch(), 0
-	err := tx.Clauses(clause.OnConflict{
-		Columns:   columns("user_id"),
-		DoUpdates: clause.AssignmentColumns([]string{"level", "source", "since_at", "expires_at", "violation_epoch", "violation_count", "updated_at"}),
-	}).Create(&model.Watch{UserID: w.UserID, Level: LevelEnforce, Source: "auto", SinceAt: now, ExpiresAt: &exp,
-		ViolationEpoch: w.ViolationEpoch, UpdatedAt: now}).Error
-	if err != nil {
-		return w, err
-	}
-	return w, watchEvent(tx, watchChange{uid: w.UserID, action: "auto_escalate", from: from, to: LevelEnforce,
-		reason: violationsReason(n, c.EscalateWindowSeconds)})
-}
-
-// violationsReason is the reason of an escalation or a ban after n
-// violations within a window of sec seconds, e.g. "3 violations within 10m
-// / 10 分钟内违规 3 次".
-func violationsReason(n int64, sec int) string {
-	en, zh := windowText(sec)
-	return fmt.Sprintf("%d violations within %s / %s内违规 %d 次", n, en, zh, n)
-}
-
-// windowText formats a window of seconds in its largest whole unit (h, m
-// or s), in English and Chinese.
-func windowText(sec int) (en, zh string) {
-	switch {
-	case sec%3600 == 0:
-		return fmt.Sprintf("%dh", sec/3600), fmt.Sprintf("%d 小时", sec/3600)
-	case sec%60 == 0:
-		return fmt.Sprintf("%dm", sec/60), fmt.Sprintf("%d 分钟", sec/60)
-	}
-	return fmt.Sprintf("%ds", sec), fmt.Sprintf("%d 秒", sec)
-}
-
-// countWatchHit counts a hit on the entry w. An observe entry, and under
-// default enforce an enforce entry too, counts the violation once per
-// request id; only an observe entry extends its expiry (new-api
+// countWatchHit counts a hit on the entry w: the violation once per request
+// id, and the expiry extended to watch_days from now (new-api
 // ApplyWatchHit).
 func countWatchHit(tx *gorm.DB, c *config, w Watch, e eventRec, eventID int64, now time.Time) error {
-	counts := w.Level == LevelObserve || (c.defaultLevel == LevelEnforce && w.Level == LevelEnforce)
-	if !counts {
-		return tx.Model(&model.Watch{}).Where("user_id = ?", e.UserID).Updates(map[string]any{"hit_count": gorm.Expr("hit_count + 1"),
-			"hits_since_seen": gorm.Expr("hits_since_seen + 1"), "last_hit_at": now, "updated_at": now}).Error
-	}
 	counted := false
 	if e.RequestID != "" {
 		var err error
@@ -458,7 +360,7 @@ func countWatchHit(tx *gorm.DB, c *config, w Watch, e eventRec, eventID int64, n
 		}
 	}
 	expArg := w.ExpiresAt
-	if w.Level == LevelObserve && w.ExpiresAt != nil {
+	if w.ExpiresAt != nil {
 		exp := now.Add(c.watchFor)
 		if w.ExpiresAt.After(exp) {
 			exp = *w.ExpiresAt
@@ -479,150 +381,16 @@ func countWatchHit(tx *gorm.DB, c *config, w Watch, e eventRec, eventID int64, n
 		"last_hit_at": now, "expires_at": expArg, "updated_at": now}).Error
 }
 
-// applyBans bans the users whose suspicious requests since max(now -
-// ban_window, last unblock, start of their last ban) reached ban_threshold.
-func (p *Plugin) applyBans(ctx context.Context, users map[int64]bool) {
-	c := p.cfg.Load()
-	if c.BanThreshold <= 0 {
-		return
-	}
-	db, err := p.db(ctx)
-	if err != nil {
-		return
-	}
-	now := p.now().UTC()
-	changed := false
-	for uid := range users {
-		var n int64
-		var banned bool
-		err := db.Transaction(func(tx *gorm.DB) error {
-			if err := lockBlockSubject(tx, uid); err != nil {
-				return err
-			}
-			var reached bool
-			var err error
-			if n, reached, err = banReached(tx, c, uid, now); err != nil || !reached {
-				return err
-			}
-			var expires *time.Time
-			if c.banDuration > 0 {
-				t := now.Add(c.banDuration)
-				expires = &t
-			}
-			reason := violationsReason(n, c.BanWindowSeconds)
-			// An expired ban is replaced; a live one stays.
-			res := tx.Clauses(clause.OnConflict{
-				Columns:   columns("user_id"),
-				DoUpdates: clause.AssignmentColumns([]string{"reason", "violations", "source", "created_at", "expires_at", "created_by"}),
-				Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr(model.Prefix+"blocks.expires_at IS NOT NULL AND "+model.Prefix+"blocks.expires_at <= ?", now)}},
-			}).Create(&model.Block{UserID: uid, Reason: reason, Violations: int(n), Source: "auto", CreatedAt: now, ExpiresAt: expires})
-			banned = res.RowsAffected > 0
-			return res.Error
-		})
-		if err != nil {
-			p.log.Warn("moderation: auto ban failed", "user_id", uid, "error", err.Error())
-			continue
-		}
-		if banned {
-			changed = true
-			p.log.Info("moderation: user banned automatically", "user_id", uid, "violations", n)
-		}
-	}
-	if changed {
-		p.blocksChanged(ctx)
-	}
-}
-
-// lockBlockSubject must precede reading the violation baseline, modifying a
-// ban or a watch entry. The parent survives unblocking and cleanup.
-func lockBlockSubject(tx *gorm.DB, uid int64) error {
+// lockUser serializes the changes of one user's watch entry and record
+// reviews: it locks the user's row of block_subjects, created on first use.
+// The table is named after the bans of 0.15.x (which also locked it); it is
+// kept, unrenamed, as the per-user lock, so the 0.15.x nodes of a rolling
+// upgrade take the same lock.
+func lockUser(tx *gorm.DB, uid int64) error {
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.BlockSubject{UserID: uid}).Error; err != nil {
 		return err
 	}
 	return tx.Clauses(forUpdate()).Where("user_id = ?", uid).Take(&model.BlockSubject{}).Error
-}
-
-// banReached counts uid's violations of the ban window (countViolations);
-// reached = they reach ban_threshold (never while it is 0). The caller holds
-// the user's lock.
-func banReached(tx *gorm.DB, c *config, uid int64, now time.Time) (n int64, reached bool, err error) {
-	if c.BanThreshold <= 0 {
-		return 0, false, nil
-	}
-	n, err = countViolations(tx, uid, now.Add(-c.banWindow))
-	return n, err == nil && n >= int64(c.BanThreshold), err
-}
-
-// countViolations counts suspicious requests (one per request id; false
-// positives, replayed cached hits and 0.1 flag verdicts excluded) of uid since the later of since, the last unblock and
-// the start of the user's last (expired) ban.
-func countViolations(db *gorm.DB, uid int64, since time.Time) (int64, error) {
-	var n int64
-	err := db.Model(&model.Event{}).Select("count(DISTINCT CASE WHEN request_id = '' THEN id::text ELSE request_id END)").
-		Where("user_id = ? AND review_status <> 'false_positive' AND NOT replayed AND created_at >= ?", uid, since).
-		Where(suspiciousResult).Where("NOT (verdict = 'flag' AND flow_id = 0)").
-		Where("created_at > coalesce((?), '-infinity'::timestamptz)", db.Model(&model.Unblock{}).Select("at").Where("user_id = ?", uid)).
-		Where("created_at > coalesce((?), '-infinity'::timestamptz)", db.Model(&model.Block{}).Select("created_at").Where("user_id = ?", uid)).
-		Row().Scan(&n)
-	return n, err
-}
-
-// ---------------------------------------------------------------- block list
-
-func (p *Plugin) isBlocked(uid int64) bool {
-	m := *p.blocked.Load()
-	if len(m) == 0 {
-		return false
-	}
-	exp, ok := m[uid]
-	return ok && (exp.IsZero() || p.now().Before(exp))
-}
-
-func (p *Plugin) blockedCount() int {
-	now := p.now()
-	n := 0
-	for _, exp := range *p.blocked.Load() {
-		if exp.IsZero() || now.Before(exp) {
-			n++
-		}
-	}
-	return n
-}
-
-// reloadBlocks reads the active blocks into memory.
-func (p *Plugin) reloadBlocks(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	p.blockReloadMu.Lock()
-	p.blockReloadSeq++
-	seq := p.blockReloadSeq
-	p.blockReloadMu.Unlock()
-	db, err := p.db(ctx)
-	if err != nil {
-		return err
-	}
-	var rows []model.Block
-	if err := db.Select("user_id, expires_at").Where("expires_at IS NULL OR expires_at > ?", p.now().UTC()).Find(&rows).Error; err != nil {
-		return err
-	}
-	m := make(map[int64]time.Time, len(rows))
-	for _, b := range rows {
-		m[b.UserID] = time.Time{}
-		if b.ExpiresAt != nil {
-			m[b.UserID] = *b.ExpiresAt
-		}
-	}
-	// Never put an older snapshot back over a newer reload.
-	p.blockReloadMu.Lock()
-	defer p.blockReloadMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if seq == p.blockReloadSeq {
-		p.blocked.Store(&m)
-	}
-	return nil
 }
 
 func (p *Plugin) kickRefresh() {
@@ -632,8 +400,9 @@ func (p *Plugin) kickRefresh() {
 	}
 }
 
-// refreshLoop reloads the block list and polls the config / watch versions
-// every refreshEvery while moderation is enabled, and at once when kicked.
+// refreshLoop runs the one-time upgrade conversions until they are done and
+// polls the config / watch versions every refreshEvery while moderation is
+// enabled, and at once when kicked.
 func (p *Plugin) refreshLoop(ctx context.Context) {
 	defer p.wg.Done()
 	t := time.NewTicker(p.refreshEvery)
@@ -643,25 +412,23 @@ func (p *Plugin) refreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if !p.cfg.Load().enabled {
+			if !p.cfg.Load().Enabled && p.upgraded.Load() {
 				continue
 			}
 		case <-p.refreshNow:
 		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := p.reloadBlocks(rctx); err != nil && ctx.Err() == nil {
-			p.log.Debug("moderation: block list reload failed", "error", err.Error())
+		if err := p.upgradeOnce(rctx); err != nil && ctx.Err() == nil {
+			p.log.Warn("moderation: upgrade conversion failed; retried", "error", err.Error())
 		}
 		if err := p.pollVersions(rctx); err != nil && ctx.Err() == nil {
 			p.log.Debug("moderation: config reload failed", "error", err.Error())
 		}
+		if err := p.simSync(rctx); err != nil && ctx.Err() == nil {
+			p.log.Debug("moderation: similarity index sync failed", "error", err.Error())
+		}
 		cancel()
 	}
-}
-
-// blocksChanged reloads this node and tells the others (best effort).
-func (p *Plugin) blocksChanged(ctx context.Context) {
-	p.changed(ctx, TopicBlocksChanged, p.reloadBlocks)
 }
 
 func (p *Plugin) onBroadcast(reload func(context.Context) error) func(context.Context, pluginsdk.Broadcast) error {

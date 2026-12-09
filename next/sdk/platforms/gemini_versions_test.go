@@ -33,7 +33,7 @@ func TestGeminiEndpointsOnBothVersions(t *testing.T) {
 			t.Errorf("%s (%s): no v1 twin or not a /v1beta path", id, beta.Path)
 			continue
 		}
-		v1.ID, v1.Path = beta.ID, strings.Replace(v1.Path, "/v1/", "/v1beta/", 1)
+		v1.ID, v1.Path, v1.FormOf = beta.ID, strings.Replace(v1.Path, "/v1/", "/v1beta/", 1), strings.TrimSuffix(v1.FormOf, "_v1")
 		if !reflect.DeepEqual(v1, beta) {
 			t.Errorf("%s_v1 differs from %s beyond id and path:\n v1     %+v\n v1beta %+v", id, id, v1, beta)
 		}

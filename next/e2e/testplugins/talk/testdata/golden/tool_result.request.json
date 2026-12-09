@@ -1,0 +1,9 @@
+{
+  "model": "upstream-model",
+  "turns": [
+    {
+      "say": "What is the weather in Paris?",
+      "who": "user"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/blobs"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -84,6 +85,10 @@ type Deps struct {
 	// Store tells whether the official store lists a publisher id, which a
 	// local publisher may not take; nil when there is no store.
 	Store StorePublishers
+	// Converters reviews the converters a version declares and keeps the
+	// administrator's answers for when it runs (design #25 §H.4); nil
+	// reviews none.
+	Converters *converters.Service
 }
 
 // Options are host facts.
@@ -92,6 +97,11 @@ type Options struct {
 	Plugins     config.PluginConfig
 	// GOOS/GOARCH override the dev-mode binary target (default runtime).
 	GOOS, GOARCH string
+	// BuiltinGOOS/BuiltinGOARCH are the platform a built-in package's
+	// content is validated for (default GOOS/GOARCH). Set to the process's
+	// own only when SUB2API_TEST_NODE_PLATFORM disguises the node: the
+	// image's built-in packages carry the real platform's binaries.
+	BuiltinGOOS, BuiltinGOARCH string
 	// MaxUnpackedBytes / MaxFiles override pkg defaults (0 = default).
 	MaxUnpackedBytes int64
 	MaxFiles         int
@@ -128,6 +138,9 @@ func New(d Deps, opt Options) *Service {
 	}
 	if opt.GOARCH == "" {
 		opt.GOARCH = runtime.GOARCH
+	}
+	if opt.BuiltinGOOS == "" {
+		opt.BuiltinGOOS, opt.BuiltinGOARCH = opt.GOOS, opt.GOARCH
 	}
 	return &Service{d: d, opt: opt}
 }

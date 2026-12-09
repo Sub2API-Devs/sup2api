@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
@@ -42,6 +44,13 @@ type Options struct {
 	// OfficialBase when empty (SUB2API_MARKET_BASE_URL: the local market of
 	// a test stack or development).
 	BaseURL string
+	// Nodes are the live nodes whose platforms a version must cover before
+	// it is downloaded (pkg.CheckClusterPlatforms); nil checks this node
+	// alone.
+	Nodes core.NodeRegistry
+	// Platform is this node's platform key, the artifact it downloads
+	// (default runtime.GOOS-runtime.GOARCH).
+	Platform string
 }
 
 // Service fetches and caches market indexes.
@@ -62,6 +71,7 @@ type cached struct {
 	at       time.Time
 	indexURL string
 	idx      *Index
+	etag     string // the index response's ETag, for a conditional fetch
 }
 
 // New builds the market client. client nil uses a 60 s timeout client;
@@ -74,6 +84,9 @@ func New(db *store.DB, inst Installer, client *http.Client, opt Options) *Servic
 	}
 	if opt.MaxPackageBytes <= 0 {
 		opt.MaxPackageBytes = rc.PluginPackageMaxBytes
+	}
+	if opt.Platform == "" {
+		opt.Platform = manifest.PlatformKey(runtime.GOOS, runtime.GOARCH)
 	}
 	s := &Service{db: db, inst: inst, opt: opt, base: officialBase(opt.BaseURL), now: time.Now, cache: map[int64]cached{}}
 	idxClient, pkgClient := *client, *client
@@ -126,7 +139,9 @@ func (s *Service) indexURL(raw string) (*url.URL, error) {
 }
 
 // Index returns the index of channel sourceID, 0 for the default one
-// (cached for 5 minutes).
+// (cached for 5 minutes). Fetching it again (expired, refresh) is a
+// conditional request (If-None-Match with the cached copy's ETag): a 304
+// keeps the cached copy.
 func (s *Service) Index(ctx context.Context, sourceID int64, refresh bool) (*Index, *Source, error) {
 	src, err := s.source(ctx, sourceID)
 	if err != nil {
@@ -136,72 +151,96 @@ func (s *Service) Index(ctx context.Context, sourceID int64, refresh bool) (*Ind
 	if err != nil {
 		return nil, nil, core.ErrInvalidArgument.WithMessage(err.Error())
 	}
-	if idx := s.cached(src.ID, u.String()); idx != nil && !refresh {
-		return idx, src, nil
+	prev, fresh := s.cached(src.ID, u.String())
+	if fresh && !refresh {
+		return prev.idx, src, nil
 	}
-	idx, err := s.fetchIndex(ctx, u.String())
+	idx, etag, err := s.fetchIndex(ctx, u.String(), prev)
 	if err != nil {
 		return nil, nil, err
 	}
 	idx.fetched = s.now()
 	s.mu.Lock()
-	s.cache[src.ID] = cached{at: s.now(), indexURL: u.String(), idx: idx}
+	s.cache[src.ID] = cached{at: s.now(), indexURL: u.String(), idx: idx, etag: etag}
 	s.mu.Unlock()
 	return idx, src, nil
 }
 
-// cached is the index of source id read from indexURL less than cacheTTL
-// ago, nil when there is none.
-func (s *Service) cached(id int64, indexURL string) *Index {
+// cached is the cached index of source id read from indexURL (nil when
+// there is none), fresh when read less than cacheTTL ago.
+func (s *Service) cached(id int64, indexURL string) (prev *cached, fresh bool) {
 	s.mu.Lock()
 	c, ok := s.cache[id]
 	s.mu.Unlock()
-	if !ok || c.indexURL != indexURL || s.now().Sub(c.at) >= cacheTTL {
-		return nil
+	if !ok || c.indexURL != indexURL {
+		return nil, false
 	}
-	return c.idx
+	return &c, s.now().Sub(c.at) < cacheTTL
 }
 
-// fetchIndex downloads and parses the index at u.
-func (s *Service) fetchIndex(ctx context.Context, u string) (*Index, error) {
-	raw, err := Fetch(ctx, s.client, u, maxIndexBytes)
+// fetchIndex downloads and parses the index at u, and returns its ETag.
+// With prev (the cached copy) the request is conditional: a 304 answers a
+// copy of prev's index.
+func (s *Service) fetchIndex(ctx context.Context, u string, prev *cached) (*Index, string, error) {
+	etag := ""
+	if prev != nil {
+		etag = prev.etag
+	}
+	raw, newTag, notModified, err := fetch(ctx, s.client, u, maxIndexBytes, etag)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if notModified {
+		idx := *prev.idx // a copy: readers of the cached one may read fetched
+		return &idx, etag, nil
 	}
 	idx, err := parseIndex(raw, s.opt.AllowHTTP)
 	if err != nil {
-		return nil, core.ErrUnavailable.WithMessage("market index is invalid: " + err.Error()).WithCause(err)
+		return nil, "", core.ErrUnavailable.WithMessage("market index is invalid: " + err.Error()).WithCause(err)
 	}
-	return idx, nil
+	return idx, newTag, nil
 }
 
 // Fetch downloads at most limit bytes from a market URL. Each node also uses
 // it to obtain market-installed packages itself.
 func Fetch(ctx context.Context, client *http.Client, u string, limit int64) ([]byte, error) {
+	b, _, _, err := fetch(ctx, client, u, limit, "")
+	return b, err
+}
+
+// fetch is Fetch, conditional with etag (If-None-Match; "" for none): it
+// returns the response's ETag, and notModified for a 304 (no body).
+func fetch(ctx context.Context, client *http.Client, u string, limit int64, etag string) (b []byte, newTag string, notModified bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, core.ErrInvalidArgument.WithMessage("invalid market URL")
+		return nil, "", false, core.ErrInvalidArgument.WithMessage("invalid market URL")
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, core.ErrUnavailable.WithMessage("market fetch failed").WithCause(err)
+		return nil, "", false, core.ErrUnavailable.WithMessage("market fetch failed").WithCause(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case etag != "" && resp.StatusCode == http.StatusNotModified:
+		return nil, etag, true, nil
+	case resp.StatusCode != http.StatusOK:
 		err := core.ErrUnavailable.WithMessage(fmt.Sprintf("market fetch %s: HTTP %d", redact(u), resp.StatusCode))
 		if resp.StatusCode == http.StatusNotFound {
 			err = err.WithCause(ErrNotPublished)
 		}
-		return nil, err
+		return nil, "", false, err
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	b, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, core.ErrUnavailable.WithMessage("market fetch failed").WithCause(err)
+		return nil, "", false, core.ErrUnavailable.WithMessage("market fetch failed").WithCause(err)
 	}
 	if int64(len(b)) > limit {
-		return nil, core.ErrInvalidArgument.WithMessage(fmt.Sprintf("market download exceeds %d bytes", limit))
+		return nil, "", false, core.ErrInvalidArgument.WithMessage(fmt.Sprintf("market download exceeds %d bytes", limit))
 	}
-	return b, nil
+	return b, resp.Header.Get("ETag"), false, nil
 }
 
 // ErrNotPublished is the cause of a market fetch answered 404: nothing is

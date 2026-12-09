@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"functionCall":{"args":{"city":"Paris"},"id":"call_1","name":"get_weather"}}],"role":"model"},"finishReason":"STOP","index":0}],"modelVersion":"upstream-model","responseId":"reply_1","usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":7,"totalTokenCount":19}}

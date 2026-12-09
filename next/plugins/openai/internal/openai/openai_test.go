@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard/goldentest"
@@ -29,17 +30,23 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-var routes = []string{openai.ProtocolChat, openai.ProtocolResponses, openai.ProtocolResponsesWS, openai.ProtocolEmbeddings,
-	openai.ProtocolImages, openai.ProtocolImagesEdit}
+// endpoints are the openai platform's endpoints, one or more per route.
+var endpoints = []string{"chat_completions", "responses", "responses_websocket", "embeddings",
+	platforms.EndpointImagesGenerations, platforms.EndpointImagesEdits}
 
 // clientHeaders are what a client of the two OpenAI SDK headers sends.
 var clientHeaders = map[string]string{"openai-organization": "org-client", "openai-project": "proj_client", "user-agent": "cli/1"}
 
-// build is the upstream request of protocol for an account with settings.
-func build(t *testing.T, p *standard.Platform, protocol, settings string, inbound map[string]string, body string) *pluginv1.UpstreamRequest {
+// build is the upstream request on the openai endpoint (of its protocol)
+// for an account with settings.
+func build(t *testing.T, p *standard.Platform, endpoint, settings string, inbound map[string]string, body string) *pluginv1.UpstreamRequest {
 	t.Helper()
+	e, ok := platforms.Endpoint("openai", endpoint)
+	if !ok {
+		t.Fatalf("no openai endpoint %q", endpoint)
+	}
 	out, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
-		Meta:           &pluginv1.RequestMeta{Protocol: protocol, Model: "gpt-4o-mini", Stream: true},
+		Meta:           &pluginv1.RequestMeta{Protocol: e.Protocol, UpstreamEndpoint: endpoint, Model: "gpt-4o-mini", Stream: true},
 		Account:        &pluginv1.Account{Id: 1, Type: "apikey", CredentialsJson: `{"api_key":"sk-test-0123456789"}`, SettingsJson: settings},
 		InboundHeaders: inbound,
 		Body:           []byte(body),
@@ -59,12 +66,12 @@ func build(t *testing.T, p *standard.Platform, protocol, settings string, inboun
 func TestOrganizationAndProject(t *testing.T) {
 	plugin, baseline := New(), standard.New(openai.APIKey("apikey"))
 	const body = `{"model":"gpt-4o-mini","stream":true}`
-	for _, protocol := range routes {
+	for _, endpoint := range endpoints {
 		for _, inbound := range []map[string]string{nil, clientHeaders} {
 			for _, settings := range []string{"", `{"organization":"","project":""}`} {
-				got, want := build(t, plugin, protocol, settings, inbound, body), build(t, baseline, protocol, "", inbound, body)
+				got, want := build(t, plugin, endpoint, settings, inbound, body), build(t, baseline, endpoint, "", inbound, body)
 				if !proto.Equal(got, want) {
-					t.Errorf("%s, settings %q, client headers %v:\n got %v\nwant %v", protocol, settings, inbound, got, want)
+					t.Errorf("%s, settings %q, client headers %v:\n got %v\nwant %v", endpoint, settings, inbound, got, want)
 				}
 			}
 			for settings, want := range map[string][2]string{
@@ -72,9 +79,9 @@ func TestOrganizationAndProject(t *testing.T) {
 				`{"organization":"org-acct"}`:                       {"org-acct", inbound["openai-project"]},
 				`{"project":"proj_acct"}`:                           {inbound["openai-organization"], "proj_acct"},
 			} {
-				h := build(t, plugin, protocol, settings, inbound, body).GetDefaultHeaders()
+				h := build(t, plugin, endpoint, settings, inbound, body).GetDefaultHeaders()
 				if got := [2]string{h["openai-organization"], h["openai-project"]}; got != want {
-					t.Errorf("%s, settings %s, client headers %v: organization, project = %q, want %q", protocol, settings, inbound, got, want)
+					t.Errorf("%s, settings %s, client headers %v: organization, project = %q, want %q", endpoint, settings, inbound, got, want)
 				}
 			}
 		}
@@ -85,36 +92,37 @@ func TestOrganizationAndProject(t *testing.T) {
 // manifest: service_tier and safety_identifier reach the upstream unchanged.
 func TestForwardsEveryField(t *testing.T) {
 	const body = `{"model":"gpt-4o-mini", "service_tier":"priority","safety_identifier":"u1","input":[]}`
-	for _, protocol := range []string{openai.ProtocolResponses, openai.ProtocolResponsesWS, openai.ProtocolEmbeddings} {
-		if got := string(build(t, New(), protocol, "", nil, body).GetBody()); got != body {
-			t.Errorf("%s body = %s, want %s", protocol, got, body)
+	for _, endpoint := range []string{"responses", "responses_websocket", "embeddings"} {
+		if got := string(build(t, New(), endpoint, "", nil, body).GetBody()); got != body {
+			t.Errorf("%s body = %s, want %s", endpoint, got, body)
 		}
 	}
 }
 
-// TestImages pins the upstream requests of the two image protocols, which
-// the frozen golden cases predate: the official paths, the Bearer key, a JSON
+// TestImages pins the upstream requests of the two image endpoints of
+// openai.images, which the frozen golden cases predate: the official paths
+// by the upstream endpoint, the Bearer key, a JSON
 // content type and the body byte for byte, streaming or not (an image stream
 // reports its usage without stream_options, which the endpoint would refuse).
 func TestImages(t *testing.T) {
 	const generation = `{"model":"gpt-image-1.5","prompt":"a red fox","size":"1024x1024","stream":%s}`
 	const edit = `{"model":"gpt-image-1.5","prompt":"add a hat","images":[{"image_url":"data:image/png;base64,iVBORw0KGgo="}],"stream":%s}`
-	for protocol, c := range map[string]struct{ path, body string }{
-		openai.ProtocolImages:     {"/v1/images/generations", generation},
-		openai.ProtocolImagesEdit: {"/v1/images/edits", edit},
+	for endpoint, c := range map[string]struct{ path, body string }{
+		platforms.EndpointImagesGenerations: {"/v1/images/generations", generation},
+		platforms.EndpointImagesEdits:       {"/v1/images/edits", edit},
 	} {
 		for _, stream := range []string{"false", "true"} {
 			body := fmt.Sprintf(c.body, stream)
-			got := build(t, New(), protocol, "", clientHeaders, body)
+			got := build(t, New(), endpoint, "", clientHeaders, body)
 			if got.GetMethod() != "POST" || got.GetUrl() != "https://api.openai.com"+c.path || string(got.GetBody()) != body {
-				t.Errorf("%s stream %s: %s %s %s", protocol, stream, got.GetMethod(), got.GetUrl(), got.GetBody())
+				t.Errorf("%s stream %s: %s %s %s", endpoint, stream, got.GetMethod(), got.GetUrl(), got.GetBody())
 			}
 			if want := map[string]string{"authorization": "Bearer sk-test-0123456789"}; !maps.Equal(got.GetHeaders(), want) {
-				t.Errorf("%s headers = %v, want %v", protocol, got.GetHeaders(), want)
+				t.Errorf("%s headers = %v, want %v", endpoint, got.GetHeaders(), want)
 			}
 			want := map[string]string{"content-type": "application/json", "openai-organization": "org-client", "openai-project": "proj_client", "user-agent": "cli/1"}
 			if !maps.Equal(got.GetDefaultHeaders(), want) {
-				t.Errorf("%s default headers = %v, want %v", protocol, got.GetDefaultHeaders(), want)
+				t.Errorf("%s default headers = %v, want %v", endpoint, got.GetDefaultHeaders(), want)
 			}
 		}
 	}
@@ -132,7 +140,7 @@ func TestBaseURL(t *testing.T) {
 		"https://x.example.com/p/a%2Fb": "https://x.example.com/p/a%2Fb/v1/chat/completions",
 		"https://x.example.com/a%2Fv1":  "https://x.example.com/a%2Fv1/v1/chat/completions",
 	} {
-		if got := build(t, New(), openai.ProtocolChat, `{"base_url":"`+base+`"}`, nil, `{}`).GetUrl(); got != want {
+		if got := build(t, New(), "chat_completions", `{"base_url":"`+base+`"}`, nil, `{}`).GetUrl(); got != want {
 			t.Errorf("%s: url %s, want %s", base, got, want)
 		}
 	}

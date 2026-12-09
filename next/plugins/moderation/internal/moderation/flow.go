@@ -13,18 +13,26 @@ import (
 	"time"
 )
 
-// Spec is the publish unit of a flow (CONTRACTS §72.7). Groups live in
+// Spec is the versioned unit of a flow (CONTRACTS §72.7). Groups live in
 // flow_groups and the switch in flows.enabled, so neither is versioned.
 type Spec struct {
-	ModelFilter    ModelFilter `json:"model_filter"`
-	SampleRate     float64     `json:"sample_rate"` // post only; pre is always moderated
-	TotalTimeoutMs int         `json:"total_timeout_ms"`
-	Stages         []Stage     `json:"stages"`
+	ModelFilter ModelFilter `json:"model_filter"`
+	// SampleRate is read nowhere since 0.16.0 (the binding's sample_rate
+	// decides): the versions of earlier releases hold it, and the specs
+	// saved now hold 100 for the 0.15.x nodes of a rolling upgrade or a
+	// rollback (publishSpec). Remove in 0.17.0, accepting it still when a
+	// spec is parsed.
+	SampleRate     float64 `json:"sample_rate,omitempty"`
+	TotalTimeoutMs int     `json:"total_timeout_ms"`
+	Stages         []Stage `json:"stages"`
 }
 
 // Stage: a hit hands over to the next stage, a pass ends the review chain.
-// Fallback stages come after every review stage and run only when the chain
-// ended without a hit that was not overturned: a hit there is the final hit.
+// Saved since 0.16.0 a stage hits when any of its auditors does. The
+// versions of earlier releases may combine all or at least n auditors and
+// have fallback stages, which come after every review stage and run only
+// when the chain ended without a hit that was not overturned: a hit there is
+// the final hit. Those still run as they are (Spec.legacy).
 type Stage struct {
 	Auditors []int64 `json:"auditors"`
 	Combine  string  `json:"combine"` // any | all | at_least
@@ -49,9 +57,65 @@ const (
 
 	minTotalTimeoutMs = 1000
 	maxTotalTimeoutMs = 120_000
-	maxStages         = 8
-	maxStageAuditors  = 8
+	// maxStages and maxStageAuditors bound every version, savedStages and
+	// savedStageAuditors a spec saved since 0.16.0.
+	maxStages          = 8
+	maxStageAuditors   = 8
+	savedStages        = 4
+	savedStageAuditors = 4
 )
+
+// Legacy features of a spec (FlowView.legacy): what a save no longer takes.
+const (
+	LegacyCombineAll     = "combine_all"
+	LegacyCombineAtLeast = "combine_at_least"
+	LegacyFallback       = "fallback"
+)
+
+// legacy lists the legacy features of the spec, in this order: all, at
+// least n, fallback stages.
+func (s *Spec) legacy() []string {
+	out := []string{}
+	var all, atLeast, fallback bool
+	for _, st := range s.Stages {
+		all = all || st.Combine == CombineAll
+		atLeast = atLeast || st.Combine == CombineAtLeast
+		fallback = fallback || st.Fallback
+	}
+	for _, f := range []struct {
+		on   bool
+		name string
+	}{{all, LegacyCombineAll}, {atLeast, LegacyCombineAtLeast}, {fallback, LegacyFallback}} {
+		if f.on {
+			out = append(out, f.name)
+		}
+	}
+	return out
+}
+
+// checkSaved adds what a save takes since 0.16.0 to Validate: at most
+// savedStages stages of at most savedStageAuditors auditors, each hitting
+// when any of them does, no fallback stage and no sample_rate (the binding
+// has it).
+func (s *Spec) checkSaved() error {
+	switch {
+	case s.SampleRate != 0:
+		return errors.New("sample_rate is set on the binding / 抽样比例在审核方案（绑定）上设置")
+	case len(s.Stages) > savedStages:
+		return fmt.Errorf("a flow has at most %d stages", savedStages)
+	}
+	for i, st := range s.Stages {
+		switch {
+		case len(st.Auditors) > savedStageAuditors:
+			return fmt.Errorf("stage %d needs 1 to %d auditors", i+1, savedStageAuditors)
+		case st.Combine != CombineAny && st.Combine != "":
+			return fmt.Errorf("stage %d: a stage hits when any auditor hits (combine any)", i+1)
+		case st.Fallback:
+			return fmt.Errorf("stage %d: fallback stages are no longer supported", i+1)
+		}
+	}
+	return nil
+}
 
 // ParseSpec decodes a spec; unknown fields are rejected.
 func ParseSpec(raw []byte) (*Spec, error) {
@@ -246,6 +310,9 @@ type Trace struct {
 	// Cache: the hit set of the verdict chunk of a hit (cache.go), and on a
 	// replayed record where the hit came from.
 	Cache *CacheInfo `json:"cache,omitempty"`
+	// Sim: what the similarity block decided about the request
+	// (simblock.go).
+	Sim *SimTrace `json:"sim,omitempty"`
 }
 
 // CacheInfo ties a hit record to the verdict cache. Key, Segs and FP name
@@ -264,7 +331,7 @@ type CacheInfo struct {
 // ownRun is the run of the trace's chunk alone, without what belongs to the
 // request it was part of: the form a cached hit keeps (storedHit).
 func (t Trace) ownRun() Trace {
-	t.Chunk, t.Chunks, t.Input, t.Cache, t.InputMessageDropped = 0, nil, nil, nil, ""
+	t.Chunk, t.Chunks, t.Input, t.Cache, t.Sim, t.InputMessageDropped = 0, nil, nil, nil, nil, ""
 	return t
 }
 
@@ -570,13 +637,6 @@ func (t *Trace) stageSkipped() bool {
 // overturn, not an error.
 func (t *Trace) judged() bool {
 	return slices.ContainsFunc(t.Stages, func(st StageTrace) bool { return st.Result == Hit || st.Result == Pass })
-}
-
-// keepsMessage reports whether the record keeps the raw messages: the run
-// ended in a hit (also a fallback stage catching what the chain let
-// through), or some stage decided hit and a later stage overturned it.
-func (t *Trace) keepsMessage() bool {
-	return t.Final == Hit || slices.ContainsFunc(t.Stages, func(st StageTrace) bool { return st.Result == Hit })
 }
 
 // verdict is the timing-independent result of a trace (new-api result.go):

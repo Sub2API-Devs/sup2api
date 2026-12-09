@@ -11,7 +11,8 @@ import (
 )
 
 // codexImageChatModel is the chat model the codex account types name in
-// their adapted image endpoints (plugins/codex manifest, CONTRACTS §121.3):
+// the conversion options of the image protocols (plugins/codex manifest,
+// CONTRACTS §121.3):
 // the top-level model of the Responses request that drives the tool.
 const codexImageChatModel = "gpt-6-luna"
 
@@ -45,7 +46,7 @@ const codexImageEchoModel = "gpt-image-2-codex"
 // streamed Responses request: top-level model gpt-6-luna, the forced
 // image_generation tool naming the client's model (and action edit with
 // the input image for edits). The client gets the Images API shape; the
-// one usage record has protocol openai.images / openai.images_edit,
+// one usage record has protocol openai.images,
 // upstream protocol openai.responses, the client's model, upstream model
 // the backend's echo gpt-image-2-codex, the two parts' tokens summed, the
 // client's model's price times the group rate and one debit. The upstream's
@@ -64,7 +65,8 @@ func TestAC42_CodexImages(t *testing.T) {
 	e.ensureExpressionPrice(admin, model, imageToolPrice)
 	rated := func(c *big.Rat) *big.Rat { return new(big.Rat).Mul(c, new(big.Rat).SetFloat64(imageRate)) }
 	tn, k := e.imageTenant(admin, "codex-images", AccountSpec{PluginKey: "codex", Type: "codex_oauth",
-		Extra: map[string]any{"proxy_url": e.MockInternalURL}})
+		ExtraProtocols: []string{"openai.images"},
+		Extra:          map[string]any{"proxy_url": e.MockInternalURL}})
 	accountID := tn.Accounts[0].ID
 	editImage := []any{map[string]any{"image_url": "data:image/png;base64," + "iVBORw0KGgo="}}
 	body := func(prompt string, stream bool, edit bool) map[string]any {
@@ -111,12 +113,12 @@ func TestAC42_CodexImages(t *testing.T) {
 	}
 
 	for _, c := range []struct {
-		name, path, protocol, action, completed string
-		stream                                  bool
+		name, path, action, completed string
+		stream                        bool
 	}{
-		{name: "generations json", path: "/v1/images/generations", protocol: "openai.images", action: "generate"},
-		{name: "generations stream", path: "/v1/images/generations", protocol: "openai.images", action: "generate", stream: true, completed: "image_generation.completed"},
-		{name: "edits json", path: "/v1/images/edits", protocol: "openai.images_edit", action: "edit"},
+		{name: "generations json", path: "/v1/images/generations", action: "generate"},
+		{name: "generations stream", path: "/v1/images/generations", action: "generate", stream: true, completed: "image_generation.completed"},
+		{name: "edits json", path: "/v1/images/edits", action: "edit"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := e.With(t)
@@ -143,7 +145,7 @@ func TestAC42_CodexImages(t *testing.T) {
 				t.Fatalf("image answer: %s %v", g.Body, g.Events)
 			}
 			upstream(t, mark, c.name, c.action)
-			record(t, g, c.protocol, true, rated(imageToolCost))
+			record(t, g, "openai.images", true, rated(imageToolCost))
 		})
 	}
 

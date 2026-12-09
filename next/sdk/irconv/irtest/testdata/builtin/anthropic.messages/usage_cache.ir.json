@@ -1,0 +1,36 @@
+{
+  "irVersion": "1.1",
+  "clientModel": "claude-sonnet-4-5",
+  "stream": true,
+  "system": [
+    {
+      "src": "system[0]",
+      "cache": {
+        "type": "TYPE_EPHEMERAL",
+        "srcName": "cache_control",
+        "rawJson": "eyJ0eXBlIjoiZXBoZW1lcmFsIn0="
+      },
+      "text": {
+        "text": "You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. You are a terse assistant. "
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "ROLE_USER",
+      "parts": [
+        {
+          "src": "messages[0].content",
+          "text": {
+            "text": "Say hello in one short sentence."
+          }
+        }
+      ],
+      "src": "messages[0]"
+    }
+  ],
+  "sampling": {
+    "maxTokens": "1024"
+  },
+  "srcProtocol": "anthropic.messages"
+}

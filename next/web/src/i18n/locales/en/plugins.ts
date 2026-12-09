@@ -63,6 +63,7 @@ export default {
     unknown: 'Unknown'
   },
 
+  answerPlugin: 'Answers by the plugin',
   risk: {
     low: 'Low',
     medium: 'Medium',
@@ -166,6 +167,7 @@ export default {
   },
 
   consent: {
+    converterOf: '{protocol} ({side})',
     titleInstall: 'Install plugin',
     titleUpgrade: 'Upgrade plugin',
     notFound: 'Review information for this version is not available. Upload the package again or install it from the market.',
@@ -577,6 +579,25 @@ export default {
   },
   refusal: {
     outdated_contract: "Plugin {key}{'@'}{version} was built for an older plugin protocol and cannot be loaded by this core ({host}, plugin protocol {protocol}). Install a version built for core {first} or later."
+  },
+  sdkVersion: 'SDK version',
+  advisory: 'Known problem',
+  converters: {
+    short: '{n} converter not in force | {n} converters not in force',
+    view: 'View',
+    tab: 'Converters',
+    hint: 'The converters this plugin declares, and whether each is in force now.',
+    manage: 'Manage on the Protocols and conversion page',
+    none: 'None',
+    columns: { protocol: 'Protocol', side: 'Side', state: 'State', reason: 'Reason', owner: 'Owner', active: 'In force now' },
+    side: { inbound: 'Inbound', outbound: 'Outbound' },
+    state: { owner: 'In force', replaced: 'In force (replaces that of {owner})', inactive: 'Not in force' },
+    revertOn: {
+      disable: 'Once disabled, the inbound converters of these protocols go back to their owners: {list}',
+      uninstall: 'Once uninstalled, the inbound converters of these protocols go back to their owners: {list}'
+    },
+    orphanOnUninstall: 'Once uninstalled, these protocols have no converter, and the accounts that ticked them are no longer served through a conversion: {list}',
+    orphanItem: '{protocol} ({n} account) | {protocol} ({n} accounts)'
   },
   conflicts: {
     short: '{n} resource(s) not granted',

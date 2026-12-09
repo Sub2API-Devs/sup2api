@@ -1,9 +1,9 @@
 package gemini
 
 import (
-	"strings"
-
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 )
 
 // Versions of the Gemini API (ai.google.dev/gemini-api/docs/api-versions):
@@ -13,25 +13,49 @@ const (
 	VersionV1Beta = "v1beta"
 )
 
-// ClientVersion is the Gemini API version of the endpoint a Gemini client
-// called (CONTRACTS §134): v1 for /v1/..., else v1beta. ok is false for a
-// request of another protocol, converted to Gemini, and for calls without
-// a request (the account test, the model listing).
-func ClientVersion(meta *pluginv1.RequestMeta) (version string, ok bool) {
-	if !strings.HasPrefix(meta.GetClientProtocol(), "gemini.") {
-		return "", false
-	}
-	if strings.HasPrefix(meta.GetEndpoint(), "/"+VersionV1+"/") {
-		return VersionV1, true
-	}
-	return VersionV1Beta, true
+// endpoint is the gemini endpoint id names; false (and the zero endpoint)
+// for "" and an id the platform does not have.
+func endpoint(id string) (manifest.Endpoint, bool) {
+	return platforms.Endpoint(manifest.PlatformGemini, id)
 }
 
-// Version is the Gemini API version a request goes upstream on: a Gemini
-// client's keeps the version it called, as it is; any other takes v1beta.
+// Version is the Gemini API version a request goes upstream on: that of
+// its upstream endpoint (meta.upstream_endpoint, EndpointVersion). The core
+// keeps a Gemini client's version and sends any other on v1beta. The SDK's
+// own routes read r.Endpoint instead; this is a convenience for plugins
+// that build their request from the meta themselves.
 func Version(meta *pluginv1.RequestMeta) string {
-	if v, ok := ClientVersion(meta); ok {
-		return v
+	return EndpointVersion(meta.GetUpstreamEndpoint())
+}
+
+// EndpointVersion is the Gemini API version of the gemini endpoint id
+// (CONTRACTS §156): v1 for an endpoint under /v1/, else v1beta (also for ""
+// and an id the platform does not have).
+func EndpointVersion(id string) string {
+	if e, _ := endpoint(id); manifest.PathAPIVersion(e.Path) == VersionV1 {
+		return VersionV1
 	}
 	return VersionV1Beta
+}
+
+// streams reports whether a request to the gemini endpoint id answers as a
+// stream: the endpoint's request.stream (streamGenerateContent), or stream
+// (what the request says, pluginsdk.RequestStream) when there is no
+// endpoint to say it ("" from a core that names none, an unknown id).
+func streams(id string, stream bool) bool {
+	if e, ok := endpoint(id); ok {
+		return e.Request.Stream
+	}
+	return stream
+}
+
+// GenerateMethod is the model method of gemini.generate on the gemini
+// endpoint id, stream the request's own stream mode for an id that says
+// none (streams): streamGenerateContent as server-sent events, the only
+// stream format the core relays, for a stream, else generateContent.
+func GenerateMethod(id string, stream bool) string {
+	if streams(id, stream) {
+		return "streamGenerateContent?alt=sse"
+	}
+	return "generateContent"
 }

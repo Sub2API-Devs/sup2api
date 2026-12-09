@@ -490,7 +490,7 @@ func TestAccountTestDefaultModel(t *testing.T) {
 func TestAccountTestProtocols(t *testing.T) {
 	e := setup(t)
 	at := &e.gen.types[0]
-	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "openai"}}
+	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "openai"}}
 	openai := &e.gen.plats[1].Platform
 	ws := ep("GET", "/v1/responses", "openai.responses_ws", "usage")
 	ws.Kind = manifest.EndpointKindWebSocket
@@ -536,8 +536,8 @@ func TestAccountTestProtocols(t *testing.T) {
 	}
 }
 
-// An image generation (endpoint test "explicit") is only offered when the
-// console names the model, an edit ("never") not at all; a model's
+// openai.images is tested on its image generation endpoint (test
+// "explicit"), only when the console names the model; a model's
 // model_protocols entry orders its protocols; a test naming no model skips
 // the models left with nothing to test and a model with nothing to test is
 // refused (CONTRACTS §122.2); the result and last_test say which
@@ -545,13 +545,13 @@ func TestAccountTestProtocols(t *testing.T) {
 func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	e := setup(t)
 	at := &e.gen.types[0]
-	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic"}, {Platform: "openai"}}
+	at.Type.Platforms = []manifest.AccountPlatform{{Platform: "anthropic", Answer: manifest.AnswerPassthrough}, {Platform: "openai"}}
 	openai := &e.gen.plats[1].Platform
+	edits := ep("POST", "/v1/images/edits", "openai.images", "usage")
+	edits.ID, edits.Test = "images_edits", manifest.EndpointTestNever
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
-	images.Test = manifest.EndpointTestExplicit
-	edits := ep("POST", "/v1/images/edits", "openai.images_edit", "usage")
-	edits.Test = manifest.EndpointTestNever
-	openai.Endpoints = append(openai.Endpoints, images, edits)
+	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
+	openai.Endpoints = append(openai.Endpoints, edits, images)
 	e.plat.usageProtocol = "openai.images"
 	id := e.mkAccount("sk-wrong-key-1")
 	var last []byte
@@ -587,7 +587,7 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 		t.Fatalf("last_test protocol %q: %s", p, detail)
 	}
 	patch(map[string]any{"models": []string{"m-img", "m-order", "m-chat"}, "model_protocols": []map[string]any{
-		{"models": []string{"m-img"}, "protocols": []string{"openai.images", "openai.images_edit"}},
+		{"models": []string{"m-img"}, "protocols": []string{"openai.images"}},
 		{"models": []string{"m-order"}, "protocols": []string{"openai.embeddings", "anthropic.messages", "openai.chat"}},
 	}})
 	if got, _ := test("m-img"); got != "openai.images" {
@@ -600,9 +600,9 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 	if got, model := test(""); model != "m-order" || got != "openai.embeddings,anthropic.messages,openai.chat" {
 		t.Fatalf("default model %q: %s", model, got)
 	}
-	// A model with no protocol to test (an edit only; an image generation
-	// when the model is not named) is refused, never tested with the
-	// plugin's default request: nothing reaches the plugin.
+	// A model with no protocol to test (an image generation when the model
+	// is not named) is refused, never tested with the plugin's default
+	// request: nothing reaches the plugin.
 	refused := func(what string, body map[string]any) {
 		t.Helper()
 		e.plat.mu.Lock()
@@ -624,11 +624,9 @@ func TestAccountTestProtocolsByEndpointTest(t *testing.T) {
 			t.Fatalf("%s: last test %s", what, last)
 		}
 	}
-	patch(map[string]any{"models": []string{"m-img", "m-edit"}, "model_protocols": []map[string]any{
+	patch(map[string]any{"models": []string{"m-img"}, "model_protocols": []map[string]any{
 		{"models": []string{"m-img"}, "protocols": []string{"openai.images"}},
-		{"models": []string{"m-edit"}, "protocols": []string{"openai.images_edit"}},
 	}})
-	refused("an edit only, named", map[string]any{"model": "m-edit"})
 	refused("every model image only, none named", nil)
 }
 
@@ -643,7 +641,7 @@ func TestAccountTestProtocolsSubset(t *testing.T) {
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
 	openai.Endpoints = append(openai.Endpoints, responses, images)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"}}}
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}
 	id := e.mkAccount("sk-wrong-key-1")
 	for _, model := range []string{"", "gpt-5", "gpt-image-2"} {
 		if code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{"model": model}); code != 200 {
@@ -658,11 +656,11 @@ func TestAccountTestProtocolsSubset(t *testing.T) {
 	}
 }
 
-// A protocol the type serves adapted is tested after the native ones, by
-// the plugin (the test does not go through the conversion): an image
-// generation adapted to Responses is offered when the test names the
-// model (CONTRACTS §122.2).
-func TestAccountTestProtocolsAdapted(t *testing.T) {
+// An extra protocol of a platform the type declares is tested after the
+// native ones, by the plugin (the test does not go through the conversion):
+// an image generation converted to Responses is offered when the test names
+// the model (CONTRACTS §122.2), once the account opens it.
+func TestAccountTestProtocolsExtra(t *testing.T) {
 	e := setup(t)
 	openai := &e.gen.plats[1].Platform
 	responses := ep("POST", "/v1/responses", "openai.responses", "usage")
@@ -670,35 +668,43 @@ func TestAccountTestProtocolsAdapted(t *testing.T) {
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
 	openai.Endpoints = append(openai.Endpoints, responses, images)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"responses"},
-		Adapted: map[string]manifest.AdaptOptions{"images_generations": {Model: "gpt-6-luna"}}}}
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"responses"}}}
 	id := e.mkAccount("sk-wrong-key-1")
-	for model, want := range map[string]string{"": "openai.responses", "gpt-image-2": "openai.responses,openai.images"} {
+	test := func(model string) string {
+		t.Helper()
 		if code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{"model": model}); code != 200 {
 			t.Fatalf("test %q: %d %s", model, code, raw)
 		}
 		e.plat.mu.Lock()
-		got := strings.Join(e.plat.tests[len(e.plat.tests)-1].GetProtocols(), ",")
-		e.plat.mu.Unlock()
-		if got != want {
+		defer e.plat.mu.Unlock()
+		return strings.Join(e.plat.tests[len(e.plat.tests)-1].GetProtocols(), ",")
+	}
+	if got := test("gpt-image-2"); got != "openai.responses" {
+		t.Fatalf("before the account opens the protocol: %s", got)
+	}
+	if code, out := e.do("PATCH", fmt.Sprintf("/accounts/%d", id), map[string]any{"extra_protocols": []string{"openai.images"}}); code != 200 {
+		t.Fatalf("open: %d %v", code, out)
+	}
+	for model, want := range map[string]string{"": "openai.responses", "gpt-image-2": "openai.responses,openai.images"} {
+		if got := test(model); got != want {
 			t.Errorf("model %q: %s, want %s", model, got, want)
 		}
 	}
 }
 
 // An account with neither models nor a mapping whose type serves only
-// protocols a test without a model may not use (an image generation, an
-// edit) is refused too: no empty protocol list goes to the plugin's
-// default test (CONTRACTS §122.2).
+// protocols a test without a model may not use (an image generation) is
+// refused too: no empty protocol list goes to the plugin's default test
+// (CONTRACTS §122.2).
 func TestAccountTestNoModelsNoTestableProtocol(t *testing.T) {
 	e := setup(t)
 	openai := &e.gen.plats[1].Platform
 	images := ep("POST", "/v1/images/generations", "openai.images", "usage")
 	images.ID, images.Test = "images_generations", manifest.EndpointTestExplicit
-	edits := ep("POST", "/v1/images/edits", "openai.images_edit", "usage")
+	edits := ep("POST", "/v1/images/edits", "openai.images", "usage")
 	edits.ID, edits.Test = "images_edits", manifest.EndpointTestNever
 	openai.Endpoints = append(openai.Endpoints, images, edits)
-	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Endpoints: []string{"images_generations", "images_edits"}}}
+	e.gen.types[0].Type.Platforms = []manifest.AccountPlatform{{Platform: "openai", Answer: manifest.AnswerPassthrough, Endpoints: []string{"images_generations", "images_edits"}}}
 	id := e.mkAccount("sk-wrong-key-1")
 	code, raw := e.doRaw(e.uid, "POST", fmt.Sprintf("/accounts/%d/test", id), nil)
 	if code != http.StatusBadRequest || gjson.GetBytes(raw, "error.code").String() != "no_testable_protocol" {

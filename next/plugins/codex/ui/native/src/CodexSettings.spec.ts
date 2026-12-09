@@ -13,20 +13,71 @@ const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings
 afterEach(cleanup)
 
 describe('CodexSettings', () => {
-  it('fills both headers empty (the built-in ones) and saves the whole value', async () => {
+  it('fills defaults and saves the whole value', async () => {
     const { w, core, settings } = await mountSettings({})
-    expect(settings.value()).toEqual({ user_agent: '', originator: '' })
+    expect(settings.value()).toEqual({
+      user_agent: '',
+      originator: '',
+      session_pool_size: 4,
+      session_ttl_minutes: 240,
+      turn_pool_size: 5,
+      turn_ttl_minutes: 10,
+      native_websocket: true,
+      ws_max_connections: 8
+    })
     expect(settings.dirty.value).toBe(false)
     await input(w, 'user-agent').setValue('my-agent/1.0')
+    await input(w, 'session-pool-size').setValue('6')
+    await input(w, 'session-ttl-minutes').setValue('180')
+    await input(w, 'turn-pool-size').setValue('7')
+    await input(w, 'turn-ttl-minutes').setValue('15')
+    await input(w, 'native-websocket').setValue(false)
+    await input(w, 'ws-max-connections').setValue('4')
     expect(await settings.save()).toBe(true)
-    expect(core.puts).toEqual([{ user_agent: 'my-agent/1.0', originator: '' }])
+    expect(core.puts).toEqual([
+      {
+        user_agent: 'my-agent/1.0',
+        originator: '',
+        session_pool_size: 6,
+        session_ttl_minutes: 180,
+        turn_pool_size: 7,
+        turn_ttl_minutes: 15,
+        native_websocket: false,
+        ws_max_connections: 4
+      }
+    ])
   })
 
   it('labels, help and placeholders', async () => {
     const { w } = await mountSettings({ originator: 'ops' })
-    for (const key of ['settings.userAgent', 'settings.userAgentHint', 'settings.originator', 'settings.originatorHint']) expect(w.text()).toContain(key)
-    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex_cli_rs/0.172.0')
-    expect(input(w, 'originator').attributes('placeholder')).toBe('codex_cli_rs')
+    for (const key of [
+      'settings.userAgent',
+      'settings.userAgentHint',
+      'settings.originator',
+      'settings.originatorHint',
+      'settings.sessionPoolSize',
+      'settings.sessionPoolSizeHint',
+      'settings.sessionTtlMinutes',
+      'settings.sessionTtlMinutesHint',
+      'settings.turnPoolSize',
+      'settings.turnPoolSizeHint',
+      'settings.turnTtlMinutes',
+      'settings.turnTtlMinutesHint',
+      'settings.nativeWebSocket',
+      'settings.nativeWebSocketHint',
+      'settings.wsMaxConnections',
+      'settings.wsMaxConnectionsHint'
+    ]) {
+      expect(w.text()).toContain(key)
+    }
+    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.174.0')
+    expect(input(w, 'originator').attributes('placeholder')).toBe('codex-tui')
+    expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
+    expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
+    expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
+    expect(input(w, 'turn-ttl-minutes').attributes('placeholder')).toBe('10')
+    expect(input(w, 'ws-max-connections').attributes('placeholder')).toBe('8')
+    expect((input(w, 'native-websocket').element as HTMLInputElement).checked).toBe(true)
     expect((input(w, 'originator').element as HTMLInputElement).value).toBe('ops')
   })
 
@@ -36,20 +87,46 @@ describe('CodexSettings', () => {
     expect(w.find('[data-testid="settings-save-bar"]').exists()).toBe(false)
   })
 
-  it('populates default User-Agent from built-in OS and shell presets', async () => {
+  it('populates default User-Agent from built-in OS, shell presets and custom shell input', async () => {
     const { w, core, settings } = await mountSettings({})
     await w.get('[data-testid="codex-settings-ua-os"]').setValue('2') // windows
-    expect(settings.value().user_agent).toBe('codex_cli_rs/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal')
+    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.174.0)')
+
+    // Switch Windows shell to built-in powershell (index 1) and cmd (index 3)
+    const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
+    await shellSelect.setValue('1')
+    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.174.0)')
+    await shellSelect.setValue('3')
+    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) cmd (codex-tui; 0.174.0)')
+
+    // Pick custom shell option (last option in Windows shell list = index 8) and enter a custom token
+    await shellSelect.setValue('8')
+    const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
+    await customShell.setValue('Tabby/1.0.215')
+    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.174.0)')
+
     await input(w, 'originator').setValue('codex_exec')
     expect(settings.value()).toEqual({
-      user_agent: 'codex_exec/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal',
-      originator: 'codex_exec'
+      user_agent: 'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)',
+      originator: 'codex_exec',
+      session_pool_size: 4,
+      session_ttl_minutes: 240,
+      turn_pool_size: 5,
+      turn_ttl_minutes: 10,
+      native_websocket: true,
+      ws_max_connections: 8
     })
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        user_agent: 'codex_exec/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal',
-        originator: 'codex_exec'
+        user_agent: 'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)',
+        originator: 'codex_exec',
+        session_pool_size: 4,
+        session_ttl_minutes: 240,
+        turn_pool_size: 5,
+        turn_ttl_minutes: 10,
+        native_websocket: true,
+        ws_max_connections: 8
       }
     ])
   })
@@ -67,13 +144,45 @@ describe('CodexSettings rules', () => {
     { name: 'DEL in the originator', set: { originator: 'a\u007f' }, ok: false },
     { name: 'a unit separator in the User-Agent', set: { user_agent: '\u001f' }, ok: false },
     // Kept as it is; the plugin's ValidateSettings refuses it (code unknown).
-    { name: 'a key the form does not know', set: { other: 'x' }, ok: true }
+    { name: 'a key the form does not know', set: { other: 'x' }, ok: true },
+    { name: 'pool size disabled (0)', set: { session_pool_size: 0 }, ok: true },
+    { name: 'pool size max (64)', set: { session_pool_size: 64 }, ok: true },
+    { name: 'pool size negative', set: { session_pool_size: -1 }, ok: false },
+    { name: 'pool size over 64', set: { session_pool_size: 65 }, ok: false },
+    { name: 'ttl min (5)', set: { session_ttl_minutes: 5 }, ok: true },
+    { name: 'ttl max (1440)', set: { session_ttl_minutes: 1440 }, ok: true },
+    { name: 'ttl below 5', set: { session_ttl_minutes: 4 }, ok: false },
+    { name: 'ttl over 1440', set: { session_ttl_minutes: 1441 }, ok: false },
+    { name: 'turn pool size disabled (0)', set: { turn_pool_size: 0 }, ok: true },
+    { name: 'turn pool size max (64)', set: { turn_pool_size: 64 }, ok: true },
+    { name: 'turn pool size negative', set: { turn_pool_size: -1 }, ok: false },
+    { name: 'turn pool size over 64', set: { turn_pool_size: 65 }, ok: false },
+    { name: 'turn ttl min (1)', set: { turn_ttl_minutes: 1 }, ok: true },
+    { name: 'turn ttl max (1440)', set: { turn_ttl_minutes: 1440 }, ok: true },
+    { name: 'turn ttl below 1', set: { turn_ttl_minutes: 0 }, ok: false },
+    { name: 'turn ttl over 1440', set: { turn_ttl_minutes: 1441 }, ok: false },
+    { name: 'native WebSocket off', set: { native_websocket: false }, ok: true },
+    { name: 'native WebSocket not a boolean', set: { native_websocket: 'yes' }, ok: false },
+    { name: 'ws connections min (1)', set: { ws_max_connections: 1 }, ok: true },
+    { name: 'ws connections max (1024)', set: { ws_max_connections: 1024 }, ok: true },
+    { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
+    { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false }
   ]
   for (const c of cases) {
     it(c.name, async () => {
       const { settings } = await mountSettings({})
       for (const [k, v] of Object.entries(c.set)) settings.set(k, v)
-      expect(settings.value()).toEqual({ user_agent: '', originator: '', ...c.set })
+      expect(settings.value()).toEqual({
+        user_agent: '',
+        originator: '',
+        session_pool_size: 4,
+        session_ttl_minutes: 240,
+        turn_pool_size: 5,
+        turn_ttl_minutes: 10,
+        native_websocket: true,
+        ws_max_connections: 8,
+        ...c.set
+      })
       expect(await settings.validate()).toBe(c.ok)
     })
   }

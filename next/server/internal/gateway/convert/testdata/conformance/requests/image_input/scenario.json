@@ -1,0 +1,13 @@
+{
+  "note": "A user message with text and one inline PNG.",
+  "contains": [
+    "What is in this image?",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

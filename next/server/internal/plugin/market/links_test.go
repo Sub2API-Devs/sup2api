@@ -65,10 +65,10 @@ func TestMarketRedirect(t *testing.T) {
 	t.Cleanup(srv.Close)
 	s := New(testutil.DB(t), fakeInstaller{}, srv.Client(), Options{})
 	ctx := context.Background()
-	if _, err := s.fetchIndex(ctx, srv.URL+"/https/index.json"); err != nil {
+	if _, _, err := s.fetchIndex(ctx, srv.URL+"/https/index.json", nil); err != nil {
 		t.Fatalf("https redirect: %v", err)
 	}
-	if _, err := s.fetchIndex(ctx, srv.URL+"/http/index.json"); err == nil {
+	if _, _, err := s.fetchIndex(ctx, srv.URL+"/http/index.json", nil); err == nil {
 		t.Fatal("redirect to http followed")
 	}
 }

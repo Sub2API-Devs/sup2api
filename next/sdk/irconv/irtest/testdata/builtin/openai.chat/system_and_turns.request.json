@@ -1,0 +1,21 @@
+{
+  "messages": [
+    {
+      "content": "Answer in one sentence.",
+      "role": "system"
+    },
+    {
+      "content": "My name is Ada.",
+      "role": "user"
+    },
+    {
+      "content": "Hello Ada.",
+      "role": "assistant"
+    },
+    {
+      "content": "What is my name?",
+      "role": "user"
+    }
+  ],
+  "model": "client-model"
+}

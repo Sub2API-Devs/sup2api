@@ -1,0 +1,19 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Count to three.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "max_output_tokens": 64,
+  "model": "client-model",
+  "store": false,
+  "stream": true,
+  "temperature": 0.5
+}

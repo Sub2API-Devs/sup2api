@@ -16,9 +16,10 @@
 
 | 字段 / 函数 | 用途 |
 |---|---|
+| `Route.Path func(*Request) string` | 基础地址之后的路径（可带查询串）。路由按协议为键，一个协议可以有几个端点（`openai.images` 的生图、改图，`gemini.generate` 的整体与流式、v1 与 v1beta），路径按 `Request.Endpoint` 选：网关请求是 `meta.upstream_endpoint`（核心决定的上游端点），账号测试是 `BuildTestRequestRequest.endpoints` 里与所选协议对应的那个（CONTRACTS §156） |
 | `Route.Auth *Auth` | 这条路由的鉴权头；nil 用 `Type.Auth`。`Check` 对它做与类型级相同的检查 |
 | `Route.Classify *classify.Policy` | 这条路由所属协议的失败分类；nil 用 `Type.Classify`。`ClassifyError` 按 `meta.protocol` 找路由，没有协议或协议不认识时用类型的 |
-| `Type.Tests []Test` | 按协议的测试请求（每个协议至多一个，要有 `Test`）：`BuildTestRequest` 取 `BuildTestRequestRequest.protocols` 里第一个在 `Test` 或 `Tests` 里有测试的协议；列表为空（没有偏好）用 `Test`，列表不空而都没有测试时回 `FailedPrecondition`，不退回 `Test`（CONTRACTS §122.3）；`usage_protocol` 回报用的协议 |
+| `Type.Tests []Test` | 按协议的测试请求（每个协议至多一个，要有 `Test`）：`BuildTestRequest` 取 `BuildTestRequestRequest.protocols` 里第一个在 `Test` 或 `Tests` 里有测试的协议；列表为空（没有偏好）用 `Test`，列表不空而都没有测试时回 `FailedPrecondition`，不退回 `Test`（CONTRACTS §122.3）；测试请求发往核心为这个协议指定的端点（`endpoints[i]`，路径与流式按它选）；`usage_protocol` 回报用的协议 |
 | `Type.Balance *Balance` | 账号余额：`Requests`（基础地址上的 GET，按顺序；`BalanceRequest.Auth` nil 用类型的鉴权，`&standard.Auth{}` 不带 Key）和 `Read`（把按顺序的回答读成 `BalanceResult`）。nil 时两个余额调用回 `UNIMPLEMENTED`；回答数与请求数不符时库直接给 TRANSIENT，`Read` 可以按下标取 |
 | `Merge(id, spec, parts...) Type` | 一个类型服务几份预设的路由，见例子四 |
 | `BalanceFailure(*BalanceAnswer) *BalanceResult` | 不是成功的回答的结果：传输错误、429、5xx、其它非 2xx → TRANSIENT，401/403 → AUTH_REJECTED，信息带状态码和回答体开头；2xx 返回 nil |
@@ -30,7 +31,7 @@
 
 1. 按 `account.type` 找类型。类型不符报 `unsupported account type "x"`；账号没有类型时，只有一个类型的平台用那个类型，多个类型的拒绝。
 2. `Spec.FromAccount`：取 Key 和基础地址（规范化、必填、默认值；存值末尾带类型声明的版本段 `Spec.Versions` 时去掉这一段，至多一段，得到“根”），错误原样返回。
-3. 按 `meta.protocol` 找路由（空协议用 `DefaultProtocol`），没有就 `unsupported upstream protocol "x"`。
+3. 按 `meta.protocol` 找路由（空协议用 `DefaultProtocol`），没有就 `unsupported upstream protocol "x"`；`Request.Endpoint` 是 `meta.upstream_endpoint`，路由的路径按它选。
 4. 按 `Route.Model` 取上游模型。
 5. 请求体：一次 `jsonedit` 里先删 `FilterFields`，再 `Route.Edit`；两者都没有就不读请求体。
 6. 请求头：
@@ -40,7 +41,7 @@
 
 第 6 步的鉴权头是路由的 `Auth`，路由没有就是类型的。
 
-账号测试走选中的测试（`Tests` 按核心给的协议顺序，核心没给协议时 `Test`）的路由，不带客户端请求头，鉴权头与其余头放在同一个 map 里（`BuildTestRequestResponse` 只有一个 map）；模型列表和余额请求只带类型的头和鉴权（余额请求可以不带），不带 `content-type`。
+账号测试走选中的测试（`Tests` 按核心给的协议顺序，核心没给协议时 `Test`）的路由，端点是核心为那个协议给的 `endpoints[i]`（例如 gemini 只声明流式端点的类型测 `stream_generate_content`），不带客户端请求头，鉴权头与其余头放在同一个 map 里（`BuildTestRequestResponse` 只有一个 map）；模型列表和余额请求只带类型的头和鉴权（余额请求可以不带），不带 `content-type`。
 
 ## 请求体
 
@@ -167,11 +168,13 @@ func New() *standard.Platform { return standard.New(gemini.APIKey("apikey")) }
 
 `main.go` 与 openai 的相同，只换 import；测试是 `standardtest.Run(t, "gemini", "../../manifest.json", New())`。
 
-预设怎么把模型写进路径，可以照着写别的“模型在路径里”的路由：
+预设怎么把模型写进路径，可以照着写别的“模型在路径里”的路由。版本和方法都取自上游端点（`Request.Endpoint`）：`gemini.EndpointVersion` 按端点路径前缀给 `v1` 或 `v1beta`，`gemini.GenerateMethod(endpoint, stream)` 对流式端点（端点的 `request.stream`）给 `streamGenerateContent?alt=sse`，否则 `generateContent`；没有端点（空或不认识的 id）时按请求自己的流式（`r.Stream`）选：
 
 ```go
 standard.Route{
-	Path:  func(r *standard.Request) string { return "/v1beta/models/" + url.PathEscape(r.Model) + ":generateContent" },
+	Path: func(r *standard.Request) string {
+		return "/" + gemini.EndpointVersion(r.Endpoint) + "/models/" + url.PathEscape(r.Model) + ":" + gemini.GenerateMethod(r.Endpoint, r.Stream)
+	},
 	Model: standard.Model{FromMeta: true, TrimPrefix: "models/", Required: true, Missing: "model is required (path /v1beta/models/{model}:...)"},
 }
 ```

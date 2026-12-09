@@ -36,7 +36,15 @@ const order = (s: Spec) => {
   const fb = s.stages.filter((st) => st.fallback)
   return ids(s.stages.filter((st) => !st.fallback)) + (fb.length ? ` | ${ids(fb)}` : '')
 }
-const codes = (s: Spec) => validateSpec(s, typeOf).map((i) => `${i.code}@${i.stage ?? ''}`)
+/**
+ * The issues of a spec but the retired settings: fallback stages and all /
+ * at_least can no longer be saved (0.16.0), yet the operations keep an old
+ * version's stages in order until the user changes them back.
+ */
+const codes = (s: Spec) =>
+  validateSpec(s, typeOf)
+    .filter((i) => i.code !== 'fallback_retired' && i.code !== 'combine_retired')
+    .map((i) => `${i.code}@${i.stage ?? ''}`)
 
 describe('setFallback', () => {
   it('moves a new fallback stage behind every review stage, in front of the fallback stages', () => {
@@ -139,10 +147,12 @@ describe('canonicalSpec', () => {
 describe('flowBody', () => {
   it('sends the scope beside the spec, and none for a flow from before it existed', () => {
     const spec = newSpec()
-    expect(flowBody('a', spec, 'input')).toEqual({ name: 'a', draft: canonicalSpec(spec), scope: 'input' })
+    expect(flowBody('a', spec, 'input')).toEqual({ name: 'a', spec: canonicalSpec(spec), scope: 'input' })
     expect(flowBody('a', spec, 'all').scope).toBe('all')
-    expect(flowBody('a', spec, null)).toEqual({ name: 'a', draft: canonicalSpec(spec) })
-    expect('scope' in flowBody('a', spec, null).draft).toBe(false)
+    expect(flowBody('a', spec, null)).toEqual({ name: 'a', spec: canonicalSpec(spec) })
+    expect('scope' in flowBody('a', spec, null).spec).toBe(false)
+    // the sample rate is a scheme's since 0.16.0: never in the spec sent
+    expect('sample_rate' in flowBody('a', spec, null).spec).toBe(false)
   })
 })
 

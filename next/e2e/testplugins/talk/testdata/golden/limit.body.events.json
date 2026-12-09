@@ -1,0 +1,38 @@
+[
+  {
+    "start": {
+      "model": "talk-1"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "One, two"
+    },
+    "seq": "3"
+  },
+  {
+    "blockStop": {},
+    "seq": "4"
+  },
+  {
+    "usage": {
+      "inputTokens": "3",
+      "outputTokens": "2"
+    },
+    "seq": "5"
+  },
+  {
+    "finish": {
+      "reason": "REASON_LENGTH",
+      "raw": "limit"
+    },
+    "seq": "6"
+  }
+]

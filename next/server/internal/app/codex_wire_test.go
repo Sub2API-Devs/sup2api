@@ -68,6 +68,25 @@ type mockCodexWireUpstream struct {
 	devicePolled map[string]bool
 	authCalls    []recordedCodexWireCall
 	httpCalls    []recordedCodexWireCall
+	// usageCalls are the GET wham/usage queries; usageAnswer is the body
+	// they get. consumeCalls are the reset consumes.
+	usageCalls   []recordedCodexWireCall
+	usageAnswer  string
+	consumeCalls []recordedCodexWireCall
+	listCalls    []recordedCodexWireCall
+	// usedUp makes /responses answer 429 with a used-up 5h window.
+	usedUp bool
+}
+
+// allCalls are every request the upstream got, by kind.
+func (m *mockCodexWireUpstream) allCalls() map[string][]recordedCodexWireCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return map[string][]recordedCodexWireCall{
+		"auth": append([]recordedCodexWireCall(nil), m.authCalls...), "responses": append([]recordedCodexWireCall(nil), m.httpCalls...),
+		"usage": append([]recordedCodexWireCall(nil), m.usageCalls...), "consume": append([]recordedCodexWireCall(nil), m.consumeCalls...),
+		"reset-list": append([]recordedCodexWireCall(nil), m.listCalls...),
+	}
 }
 
 func newMockCodexWireUpstream(t *testing.T) *mockCodexWireUpstream {
@@ -288,6 +307,35 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if r.URL.Path == "/backend-api/wham/usage" && r.Method == http.MethodGet {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.usageCalls = append(m.usageCalls, call)
+		answer := m.usageAnswer
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+		return
+	}
+	if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" && r.Method == http.MethodGet {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.listCalls = append(m.listCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"available_count":1,"credits":[{"id":"c1","status":"available","granted_at":"2026-12-01T00:00:00Z","expires_at":null}]}`)
+		return
+	}
+	if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits/consume" && r.Method == http.MethodPost {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.consumeCalls = append(m.consumeCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":"reset","windows_reset":2}`)
+		return
+	}
+
 	if r.URL.Path == "/backend-api/codex/responses" && r.Method == http.MethodPost {
 		call := m.recordCall(r)
 		m.mu.Lock()
@@ -295,6 +343,18 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		idx := len(m.httpCalls)
 		m.mu.Unlock()
 
+		m.mu.Lock()
+		usedUp := m.usedUp
+		m.mu.Unlock()
+		if usedUp {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Codex-Primary-Used-Percent", "100")
+			w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+			w.Header().Set("X-Codex-Primary-Reset-At", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
+			return
+		}
 		if !gjson.GetBytes(call.Body, "stream").Bool() || gjson.GetBytes(call.Body, "store").Bool() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -520,13 +580,14 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Chatgpt-Account-Id"); got != "acct-wire-1" {
 		t.Fatalf("%s: chatgpt-account-id=%q", what, got)
 	}
-	if got := h.Get("Originator"); got != "codex_cli_rs" {
+	// The plugin's default identity is the official interactive TUI's.
+	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
-	if got := h.Get("Version"); got != "0.172.0" {
+	if got := h.Get("Version"); got != "0.174.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex_cli_rs/0.172.0 (") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.174.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.174.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
@@ -554,7 +615,7 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("X-Codex-Exclude-Stream-Fields"); got != "delta.sequence_number,reasoning.added.encrypted_content" {
 		t.Fatalf("%s: x-codex-exclude-stream-fields=%q", what, got)
 	}
-	for _, forbidden := range []string{"Session_id", "Conversation_id", "X-Codex-Installation-Id"} {
+	for _, forbidden := range []string{"Session_id", "Conversation_id"} {
 		if got := h.Get(forbidden); got != "" {
 			t.Fatalf("%s: unexpected forbidden header %s=%q", what, forbidden, got)
 		}
@@ -562,8 +623,8 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if h.Get("Accept") != "text/event-stream" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s: accept=%q content-type=%q", what, h.Get("Accept"), h.Get("Content-Type"))
 	}
-	if got := h.Get("Accept-Encoding"); got != "gzip, zstd" {
-		t.Fatalf("%s: accept-encoding=%q, want 'gzip, zstd'", what, got)
+	if got := h.Get("Accept-Encoding"); got != "zstd,gzip" {
+		t.Fatalf("%s: accept-encoding=%q, want 'zstd,gzip'", what, got)
 	}
 }
 
@@ -614,6 +675,11 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 	}
 	return j
 }
+
+// codexWireExtraProtocols are the protocols the test's codex accounts open
+// beyond Responses: it sends chat and image requests, and a create through
+// the API opens none by itself.
+var codexWireExtraProtocols = []string{"openai.chat", "openai.images"}
 
 // TestCodexEndToEndWireAlignment boots a complete standalone Core node with
 // PostgreSQL, Redis, the real compiled codex plugin and its bundled Rust
@@ -674,8 +740,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.1.321", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- Run(ctx, cfg, "0.3.5-dev", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -689,14 +756,17 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	baseURL := "http://" + coreAddr
 	httpCli := &http.Client{Timeout: 30 * time.Second}
 
-	deadline := time.Now().Add(30 * time.Second)
+	// The builtin bundle converges in one install round and a 5s pause
+	// when idle; a CI runner testing every package at once can take many
+	// times that.
+	deadline := time.Now().Add(120 * time.Second)
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for core /healthz 200 (builtin codex convergence)")
+			t.Fatalf("timed out waiting for core /healthz 200 (builtin codex convergence); core log:\n%s", coreLog)
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("core exited early: %v", err)
+			t.Fatalf("core exited early: %v; core log:\n%s", err, coreLog)
 		default:
 		}
 		resp, err := httpCli.Get(baseURL + "/healthz")
@@ -710,7 +780,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 
 	var token string
-	apiCall := func(method, path string, body any) (int, gjson.Result) {
+	apiCall := func(method, path string, body any, headers ...string) (int, gjson.Result) {
 		t.Helper()
 		doOnce := func(proof string) (int, []byte) {
 			var rdr io.Reader
@@ -733,6 +803,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			}
 			if proof != "" {
 				req.Header.Set("X-Verify-Proof", proof)
+			}
+			for i := 0; i+1 < len(headers); i += 2 {
+				req.Header.Set(headers[i], headers[i+1])
 			}
 			resp, err := httpCli.Do(req)
 			if err != nil {
@@ -770,9 +843,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		}
 		return status, gjson.ParseBytes(raw)
 	}
-	mustOK := func(method, path string, body any) gjson.Result {
+	mustOK := func(method, path string, body any, headers ...string) gjson.Result {
 		t.Helper()
-		status, res := apiCall(method, path, body)
+		status, res := apiCall(method, path, body, headers...)
 		if status < 200 || status >= 300 {
 			t.Fatalf("%s %s -> HTTP %d: %s", method, path, status, res.Raw)
 		}
@@ -829,7 +902,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex_cli_rs" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex_cli_rs/0.172.0 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.174.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -844,7 +917,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	accountID := mustOK(http.MethodPost, "/accounts", map[string]any{
 		"name": "codex-wire-acct", "plugin_key": "codex", "type": "codex_device",
 		"group_ids": []int64{groupID}, "proxy_id": proxyID, "priority": 10, "max_concurrency": 10,
-		"schedulable": true, "credentials": credMap,
+		"schedulable": true, "credentials": credMap, "extra_protocols": codexWireExtraProtocols,
 	}).Get("id").Int()
 
 	for _, mName := range []string{"gpt-6-sol", "gpt-6-luna"} {
@@ -857,7 +930,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	})
 	mustOK(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", adminID), map[string]any{
 		"amount": "100", "credit": true, "note": "seed",
-	})
+	}, "Idempotency-Key", "codex-wire-seed")
 	apiKey := mustOK(http.MethodPost, "/me/api-keys", map[string]any{
 		"name": "codex-wire-key", "group_id": groupID,
 	}).Get("key").String()
@@ -885,6 +958,11 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if testBody.Get("model").String() != "gpt-6-luna" || testBody.Get("input.0.content.0.text").String() != "ping" ||
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
+	}
+	// Codex 0.174.0 sends the installation id in client_metadata only, no
+	// x-codex-installation-id header.
+	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != "" {
+		t.Fatalf("account test: x-codex-installation-id header=%q, want none", got)
 	}
 
 	gwPost := func(path string, payload map[string]any) (int, http.Header, []byte) {
@@ -949,13 +1027,24 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if respCall1.Headers.Get("Session-Id") != respCall2.Headers.Get("Session-Id") {
 		t.Fatalf("session-id drifted across turns: %q vs %q", respCall1.Headers.Get("Session-Id"), respCall2.Headers.Get("Session-Id"))
 	}
+	// codex 0.3.6+ preserves caller developer/user messages as-is without
+	// injecting synthetic identity or <environment_context> blocks.
 	jb1 := assertCodex0172Body(t, "responses stream", respCall1.Body)
 	if jb1.Get("service_tier").String() != "priority" || jb1.Get("stream_options").Exists() ||
+		jb1.Get("input.#").Int() != 2 ||
 		jb1.Get("input.0.role").String() != "developer" || jb1.Get("input.0.content.0.text").String() != "Follow strict format." ||
-		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" {
+		!strings.HasPrefix(jb1.Get("input.0.id").String(), "msg_") ||
+		jb1.Get("input.1.role").String() != "user" || jb1.Get("input.1.content.0.text").String() != "hello stream" ||
+		!strings.HasPrefix(jb1.Get("input.1.id").String(), "msg_input_") ||
+		strings.Contains(string(respCall1.Body), "<environment_context>") || strings.Contains(string(respCall1.Body), "You are Codex") {
 		t.Fatalf("responses stream body rewrite mismatch: %s", respCall1.Body)
 	}
-	_ = assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	jb2 := assertCodex0172Body(t, "responses non-stream", respCall2.Body)
+	if jb2.Get("input.#").Int() != 1 || jb2.Get("input.0.role").String() != "user" ||
+		jb2.Get("input.0.content.0.text").String() != "hello non-stream" ||
+		strings.Contains(string(respCall2.Body), "<environment_context>") || strings.Contains(string(respCall2.Body), "You are Codex") {
+		t.Fatalf("responses non-stream body rewrite mismatch: %s", respCall2.Body)
+	}
 
 	// 4. Client HTTP POST /v1/chat/completions (adapted to Codex Responses).
 	ccCode, _, ccBody := gwPost("/v1/chat/completions", map[string]any{
@@ -1008,6 +1097,120 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		t.Fatalf("expected 5h quota window utilization=37.5, got %s", acctView.Raw)
 	}
 
+	// A console force refresh queries wham/usage now (quota.query) through
+	// the plugin's bridge, with the official TUI's headers, and the answer
+	// replaces the windows: here both used up.
+	usageAt := func(primary, secondary float64) string {
+		return fmt.Sprintf(`{"plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,`+
+			`"primary_window":{"used_percent":%v,"limit_window_seconds":18000,"reset_after_seconds":3600,"reset_at":%d},`+
+			`"secondary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":86400,"reset_at":%d}}}`,
+			primary, time.Now().Add(time.Hour).Unix(), secondary, time.Now().Add(24*time.Hour).Unix())
+	}
+	// A 429 with a used-up 5h window disables the account until the reset
+	// (the plugin's automatic state, reason "Codex usage limit reached ...").
+	up.mu.Lock()
+	up.usedUp = true
+	up.mu.Unlock()
+	limRaw, _ := json.Marshal(map[string]any{"model": "gpt-6-sol", "input": "over the limit", "stream": false})
+	limReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(limRaw))
+	limReq.Header.Set("Authorization", "Bearer "+apiKey)
+	limReq.Header.Set("Content-Type", "application/json")
+	limResp, err := httpCli.Do(limReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = limResp.Body.Close()
+	up.mu.Lock()
+	up.usedUp = false
+	up.mu.Unlock()
+	accountStatus := func() (string, string) {
+		a := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", accountID), nil)
+		return a.Get("status").String(), a.Get("status_reason").String()
+	}
+	if st, reason := accountStatus(); limResp.StatusCode == 200 || st != "auto_disabled" || !strings.HasPrefix(reason, "Codex usage limit reached") {
+		t.Fatalf("after a used-up 429: HTTP %d, account %s %q", limResp.StatusCode, st, reason)
+	}
+
+	up.mu.Lock()
+	up.usageAnswer = usageAt(100, 100)
+	connectsBefore := len(up.connectHosts)
+	up.mu.Unlock()
+	forced := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", accountID), nil)
+	if forced.Get(`windows.#(key=="5h").utilization`).Float() != 100 || forced.Get(`windows.#(key=="7d").utilization`).Float() != 100 ||
+		forced.Get("source").String() != "active" || forced.Get("error").String() != "" {
+		t.Fatalf("force refresh: %s", forced.Raw)
+	}
+	up.mu.Lock()
+	usageCalls := append([]recordedCodexWireCall(nil), up.usageCalls...)
+	connectsAfter := len(up.connectHosts)
+	up.mu.Unlock()
+	if len(usageCalls) != 1 || connectsAfter == connectsBefore {
+		t.Fatalf("force refresh: %d usage queries, CONNECTs %d -> %d", len(usageCalls), connectsBefore, connectsAfter)
+	}
+	uh := usageCalls[0].Headers
+	// Accept-Encoding zstd,gzip is the helper's (the core's Go client would
+	// send gzip): the query left through sub2api-codex-cli.
+	if uh.Get("Authorization") != "Bearer "+accessToken || uh.Get("Chatgpt-Account-Id") != "acct-wire-1" ||
+		uh.Get("X-Openai-Codex-Luna-Reserve") != "1" || uh.Get("Accept") != "*/*" || uh.Get("Accept-Encoding") != "zstd,gzip" ||
+		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.174.0 (") || uh.Get("Originator") != "" || len(uh) != 6 ||
+		usageCalls[0].SNI != "chatgpt.com" {
+		t.Fatalf("usage query headers: %v (sni %s)", uh, usageCalls[0].SNI)
+	}
+	// Still used up: the account stays disabled.
+	if st, _ := accountStatus(); st != "auto_disabled" {
+		t.Fatalf("a used-up usage query lifted the disable: %s", st)
+	}
+	// Back under the limits: the force refresh lifts the plugin's
+	// usage-limit disable (clear_reason_prefix).
+	up.mu.Lock()
+	up.usageAnswer = usageAt(2, 40)
+	up.mu.Unlock()
+	if q := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", accountID), nil); q.Get(`windows.#(key=="5h").utilization`).Float() != 2 {
+		up.mu.Lock()
+		n := len(up.usageCalls)
+		up.mu.Unlock()
+		t.Fatalf("force refresh under the limits (%d usage queries): %s\ncore log:\n%s", n, q.Raw, coreLog)
+	}
+	if st, reason := accountStatus(); st != "active" || reason != "" {
+		t.Fatalf("usage back under the limits: account %s %q", st, reason)
+	}
+	// The reset credits list goes through the bridge with the official headers.
+	listed0 := mustOK(http.MethodPost, "/p/codex/reset-credits/list", map[string]any{"account_id": accountID})
+	if listed0.Get("available_count").Int() != 1 {
+		t.Fatalf("reset list: %s", listed0.Raw)
+	}
+	up.mu.Lock()
+	lh := up.listCalls[len(up.listCalls)-1].Headers
+	up.mu.Unlock()
+	if lh.Get("Authorization") != "Bearer "+accessToken || lh.Get("Accept") != "*/*" || lh.Get("Originator") != "" ||
+		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.174.0 (") || len(lh) != 5 {
+		t.Fatalf("reset list headers: %v", lh)
+	}
+
+	// A spent official reset reads the usage again (HostService.
+	// RefreshAccountQuota): the snapshot shows the reset at once.
+	up.mu.Lock()
+	up.usageAnswer = usageAt(0, 4)
+	up.mu.Unlock()
+	consumed := mustOK(http.MethodPost, "/p/codex/reset-credits/consume", map[string]any{"account_ids": []int64{accountID}})
+	if consumed.Get("outcome").String() != "reset" || !consumed.Get("usage_refreshed").Bool() {
+		t.Fatalf("consume: %s", consumed.Raw)
+	}
+	afterReset := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota", accountID), nil)
+	if afterReset.Get(`windows.#(key=="5h").utilization`).Float() != 0 || afterReset.Get(`windows.#(key=="7d").utilization`).Float() != 4 {
+		t.Fatalf("quota after the reset: %s", afterReset.Raw)
+	}
+	listed := mustOK(http.MethodGet, "/accounts?page_size=50", nil)
+	if q := listed.Get(fmt.Sprintf(`#(id==%d).quota`, accountID)); q.Get(`windows.#(key=="5h").utilization`).Float() != 0 || !q.Get(`windows.#(key=="5h")`).Exists() {
+		t.Fatalf("account list quota after the reset: %s (list %.300s)", q.Raw, listed.Raw)
+	}
+	up.mu.Lock()
+	nUsage, nConsume := len(up.usageCalls), len(up.consumeCalls)
+	up.mu.Unlock()
+	if nUsage != 3 || nConsume != 1 {
+		t.Fatalf("after the reset: %d usage queries, %d consumes", nUsage, nConsume)
+	}
+
 	billDeadline := time.Now().Add(15 * time.Second)
 	for {
 		items := mustOK(http.MethodGet, fmt.Sprintf("/usage?user_id=%d&page_size=50", adminID), nil).Array()
@@ -1035,7 +1238,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	account2ID := mustOK(http.MethodPost, "/accounts", map[string]any{
 		"name": "codex-wire-acct-2", "plugin_key": "codex", "type": "codex_oauth",
 		"group_ids": []int64{group2ID}, "proxy_id": proxyID, "priority": 10, "max_concurrency": 10,
-		"schedulable": true,
+		"schedulable": true, "extra_protocols": codexWireExtraProtocols,
 		"credentials": map[string]any{
 			"access_token":       "at-wire-acct2",
 			"refresh_token":      "rt-wire-acct2",
@@ -1084,4 +1287,75 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if gotInst := gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-installation-id").String(); gotInst != acct2InstID {
 		t.Fatalf("Account 2 installation_id=%q, want saved %q", gotInst, acct2InstID)
 	}
+
+	// 8. An official Codex client (codex_cli_rs User-Agent and Originator)
+	// gets no synthetic identity or <environment_context> block.
+	offRaw, _ := json.Marshal(map[string]any{"model": "gpt-6-sol", "input": "hello official", "stream": false})
+	offReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(offRaw))
+	offReq.Header.Set("Authorization", "Bearer "+apiKey)
+	offReq.Header.Set("Content-Type", "application/json")
+	offReq.Header.Set("User-Agent", "codex_cli_rs/0.172.0 (Ubuntu 24.4.0; x86_64) xterm-256color")
+	offReq.Header.Set("Originator", "codex_cli_rs")
+	offResp, err := httpCli.Do(offReq)
+	if err != nil {
+		t.Fatalf("official client /v1/responses: %v", err)
+	}
+	offBody, _ := io.ReadAll(offResp.Body)
+	offResp.Body.Close()
+	if offResp.StatusCode != 200 {
+		t.Fatalf("official client /v1/responses: %d %s", offResp.StatusCode, offBody)
+	}
+	up.mu.Lock()
+	offWire := up.httpCalls[len(up.httpCalls)-1]
+	up.mu.Unlock()
+	offJB := assertCodex0172Body(t, "official client", offWire.Body)
+	if offJB.Get("input.#").Int() != 1 || offJB.Get("input.0.role").String() != "user" ||
+		offJB.Get("input.0.content.0.text").String() != "hello official" ||
+		strings.Contains(string(offWire.Body), "<environment_context>") || strings.Contains(string(offWire.Body), "You are Codex") {
+		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
+	}
+
+	// 9. The token refresh is the plugin's request the core sends.
+	before := len(up.allCalls()["auth"])
+	if r := mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/refresh-credentials", accountID), nil); !r.Get("refreshed").Bool() {
+		t.Fatalf("refresh-credentials: %s", r.Raw)
+	}
+	if after := up.allCalls()["auth"]; len(after) != before+1 || after[len(after)-1].Path != "/oauth/token" {
+		t.Fatalf("refresh: %d auth calls after %d", len(after), before)
+	}
+
+	// 10. Every request the upstream got - logins, token refresh, account
+	// tests, conversations, usage queries, reset list and consume - left
+	// through sub2api-codex-cli: the bridge fills in the official
+	// Accept-Encoding "zstd,gzip" (the core's Go transport would send
+	// "gzip"), and nothing reached the upstream except through the CONNECT
+	// proxy every account names.
+	for kind, calls := range up.allCalls() {
+		if len(calls) == 0 {
+			t.Errorf("no %s request recorded", kind)
+		}
+		for i, c := range calls {
+			if c.Headers.Get("Accept-Encoding") != "zstd,gzip" {
+				t.Errorf("%s request %d (%s %s) did not leave through sub2api-codex-cli: Accept-Encoding %q", kind, i, c.Method, c.Path, c.Headers.Get("Accept-Encoding"))
+			}
+		}
+	}
+}
+
+// lockedBuffer collects the log of a core running in the background.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

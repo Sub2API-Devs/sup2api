@@ -1,0 +1,47 @@
+[
+  {
+    "start": {
+      "id": "chatcmpl-B9MHDbslfkBeAs8l4bebGdFOJ6PeG",
+      "model": "gpt-4o-2024-08-06",
+      "created": "1741569952"
+    },
+    "seq": "1"
+  },
+  {
+    "blockStart": {
+      "type": "TYPE_TEXT",
+      "src": "choices[0].message.content"
+    },
+    "seq": "2"
+  },
+  {
+    "delta": {
+      "text": "The lighthouse"
+    },
+    "seq": "3"
+  },
+  {
+    "delta": {
+      "text": " stood alone on the"
+    },
+    "seq": "4"
+  },
+  {
+    "usage": {
+      "inputTokens": "15",
+      "outputTokens": "8"
+    },
+    "seq": "5"
+  },
+  {
+    "blockStop": {},
+    "seq": "6"
+  },
+  {
+    "finish": {
+      "reason": "REASON_LENGTH",
+      "raw": "length"
+    },
+    "seq": "7"
+  }
+]

@@ -1,13 +1,13 @@
 // Package awseventstream reads and writes the AWS event stream framing
-// (application/vnd.amazon.eventstream): decoder and AppendMessage know the
+// (application/vnd.amazon.eventstream): Decoder and AppendMessage know the
 // framing only and fit any service using it. ChunkSSEReader is narrower: it
 // presents one kind of event stream, the "chunk" events of Bedrock's
-// InvokeModelWithResponseStream, as server-sent events (FormatChunk).
+// InvokeModelWithResponseStream, as server-sent events.
 //
 // Messages are decoded and encoded by the official library, aws-sdk-go-v2's
 // aws/protocol/eventstream: the checksum of a message, its headers and their
 // value types, and the bytes written are its work. Two things the library
-// lets through are refused here (decoder.Decode): it reads whatever length a
+// lets through are refused here (Decoder.Decode): it reads whatever length a
 // prelude announces, so the package reads the prelude itself and checks the
 // lengths against the format before handing it over; and it keeps the last of headers sharing a
 // name, so a message repeating a header name is rejected after it.
@@ -60,44 +60,47 @@ const (
 	retainSize = 256 << 10
 )
 
-// Names and values of the headers that route a message.
+// Names and values of the headers that route a message. An event names its
+// kind in HeaderEventType; an exception (a modeled service error) names it in
+// HeaderExceptionType and carries a JSON payload; an error (an unmodeled
+// one) has HeaderErrorCode and HeaderErrorMessage and no payload.
 const (
 	HeaderMessageType   = ":message-type"
 	HeaderEventType     = ":event-type"
-	headerExceptionType = ":exception-type"
-	headerErrorCode     = ":error-code"
-	headerErrorMessage  = ":error-message"
+	HeaderExceptionType = ":exception-type"
+	HeaderErrorCode     = ":error-code"
+	HeaderErrorMessage  = ":error-message"
 	HeaderContentType   = ":content-type"
 
 	MessageTypeEvent     = "event"
-	messageTypeException = "exception"
-	messageTypeError     = "error"
+	MessageTypeException = "exception"
+	MessageTypeError     = "error"
 )
 
-// errCorrupt is wrapped by every decoding error that means the stream cannot
+// ErrCorrupt is wrapped by every decoding error that means the stream cannot
 // be trusted any further: a bad length, a checksum mismatch, a malformed
-// header block.
-var errCorrupt = errors.New("awseventstream: corrupt message")
+// header block. Test for it with errors.Is.
+var ErrCorrupt = errors.New("awseventstream: corrupt message")
 
 // Header is one message header. Only string values are kept: the values of
 // the other types are decoded and left out. A name occurs once in a message:
 // AWS never repeats one, and a decoded message that does is refused
-// (errCorrupt), whatever the types of the values.
+// (ErrCorrupt), whatever the types of the values.
 type Header struct {
 	Name  string
 	Value string
 }
 
-// eventMessage is one decoded frame. Its headers have distinct names, so what
+// Message is one decoded frame. Its headers have distinct names, so what
 // Header returns for a name is that header's only value in the frame: a
 // second ":message-type" cannot change how a message is routed.
-type eventMessage struct {
+type Message struct {
 	Headers []Header
 	Payload []byte
 }
 
 // Header returns the string value of the header called name, "" without one.
-func (m eventMessage) Header(name string) string {
+func (m Message) Header(name string) string {
 	for _, h := range m.Headers {
 		if h.Name == name {
 			return h.Value
@@ -106,10 +109,11 @@ func (m eventMessage) Header(name string) string {
 	return ""
 }
 
-// decoder reads messages from a stream. It asks the stream for no more than
-// the message it is reading, so a message is returned as soon as its last
-// byte arrived.
-type decoder struct {
+// Decoder reads the messages of an event stream, whatever the service that
+// framed it. It asks the stream for no more than the message it is reading,
+// so a message is returned as soon as its last byte arrived. A Decoder is
+// not safe for concurrent use.
+type Decoder struct {
 	r   *bufio.Reader
 	sdk *eventstream.Decoder
 	// buf is the payload buffer handed to the library from one message to
@@ -117,23 +121,24 @@ type decoder struct {
 	buf []byte
 }
 
-// newDecoder returns a decoder reading from r.
-func newDecoder(r io.Reader) *decoder {
-	return &decoder{r: bufio.NewReaderSize(r, 32<<10), sdk: eventstream.NewDecoder()}
+// NewDecoder returns a Decoder reading from r. Closing and cancelling stay
+// with r.
+func NewDecoder(r io.Reader) *Decoder {
+	return &Decoder{r: bufio.NewReaderSize(r, 32<<10), sdk: eventstream.NewDecoder()}
 }
 
 // Decode returns the next message. Its payload is only valid until the next
-// call. At a clean end of the stream it returns io.EOF; a stream that ends
+// call; copy what must outlive it. At a clean end of the stream it returns io.EOF; a stream that ends
 // inside a message returns io.ErrUnexpectedEOF, a malformed message (one
-// repeating a header name included) an error wrapping errCorrupt, and a
+// repeating a header name included) an error wrapping ErrCorrupt, and a
 // failing reader that reader's error.
-func (d *decoder) Decode() (eventMessage, error) {
+func (d *Decoder) Decode() (Message, error) {
 	var prelude [preludeSize]byte
 	if _, err := io.ReadFull(d.r, prelude[:]); err != nil {
-		return eventMessage{}, err // io.EOF only when not a single byte was read
+		return Message{}, err // io.EOF only when not a single byte was read
 	}
 	if err := d.checkPrelude(prelude); err != nil {
-		return eventMessage{}, err
+		return Message{}, err
 	}
 	if cap(d.buf) > retainSize {
 		d.buf = nil
@@ -146,35 +151,35 @@ func (d *decoder) Decode() (eventMessage, error) {
 	msg, err := d.sdk.Decode(io.MultiReader(bytes.NewReader(prelude[:]), src), d.buf)
 	switch {
 	case src.err == io.EOF:
-		return eventMessage{}, io.ErrUnexpectedEOF
+		return Message{}, io.ErrUnexpectedEOF
 	case src.err != nil:
-		return eventMessage{}, src.err
+		return Message{}, src.err
 	case err != nil:
 		// The stream delivered the whole message, so the message is at fault.
-		return eventMessage{}, fmt.Errorf("%w: %v", errCorrupt, err)
+		return Message{}, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
 	if msg.Payload != nil {
 		d.buf = msg.Payload
 	}
 	if err := checkHeaders(msg.Headers, binary.BigEndian.Uint32(prelude[4:8])); err != nil {
-		return eventMessage{}, err
+		return Message{}, err
 	}
-	return eventMessage{Headers: stringHeaders(msg.Headers), Payload: msg.Payload}, nil
+	return Message{Headers: stringHeaders(msg.Headers), Payload: msg.Payload}, nil
 }
 
 // checkPrelude checks the lengths a prelude announces against the format,
 // before anything is read for them. The library checks neither: it trusts
 // the lengths once the prelude's checksum matches.
-func (d *decoder) checkPrelude(prelude [preludeSize]byte) error {
+func (d *Decoder) checkPrelude(prelude [preludeSize]byte) error {
 	total := binary.BigEndian.Uint32(prelude[0:4])
 	headersLen := binary.BigEndian.Uint32(prelude[4:8])
 	switch {
 	case crc32.ChecksumIEEE(prelude[:8]) != binary.BigEndian.Uint32(prelude[8:12]):
-		return fmt.Errorf("%w: prelude checksum mismatch", errCorrupt)
+		return fmt.Errorf("%w: prelude checksum mismatch", ErrCorrupt)
 	case total < minMessageSize || total > maxMessageSize:
-		return fmt.Errorf("%w: message length %d outside %d..%d", errCorrupt, total, minMessageSize, maxMessageSize)
+		return fmt.Errorf("%w: message length %d outside %d..%d", ErrCorrupt, total, minMessageSize, maxMessageSize)
 	case headersLen > maxHeadersSize || headersLen > total-minMessageSize:
-		return fmt.Errorf("%w: headers length %d in a message of %d", errCorrupt, headersLen, total)
+		return fmt.Errorf("%w: headers length %d in a message of %d", ErrCorrupt, headersLen, total)
 	}
 	return nil
 }
@@ -205,9 +210,9 @@ func checkHeaders(headers eventstream.Headers, wireLen uint32) error {
 	var n byteCount
 	switch err := eventstream.EncodeHeaders(&n, headers); {
 	case err != nil:
-		return fmt.Errorf("%w: a header is over the format's limits", errCorrupt)
+		return fmt.Errorf("%w: a header is over the format's limits", ErrCorrupt)
 	case uint32(n) != wireLen:
-		return fmt.Errorf("%w: a header name is repeated", errCorrupt)
+		return fmt.Errorf("%w: a header name is repeated", ErrCorrupt)
 	}
 	return nil
 }
@@ -232,7 +237,7 @@ func stringHeaders(headers eventstream.Headers) []Header {
 }
 
 // AppendMessage appends the encoding of a message with string headers, in
-// the order given, to dst. It is the counterpart of decoder for tests and
+// the order given, to dst. It is the counterpart of Decoder for tests and
 // mock upstreams. A message that cannot be encoded returns dst unchanged
 // and an error.
 func AppendMessage(dst []byte, headers []Header, payload []byte) ([]byte, error) {

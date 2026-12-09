@@ -1,12 +1,12 @@
 # sub2api 插件：另一个 Sub2API 站点的 API Key
 
-> 状态：2026-11-18 按分支 `feat/up-p5` 的代码写成，**未发布**（插件 0.1.0，需核心 ≥0.1.304）。只用单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证过，**没有对真实 Sub2API 站点验证**；`/v1/usage` 的形状按本仓库旧版 `backend/`（`gateway_handler.go`）和 next 核心（`internal/apikey/report.go`、CONTRACTS §62）的代码写成。
+> 状态：2026-11-18 按分支 `feat/up-p5` 的代码写成，**未发布**（当时插件 0.1.0，需核心 ≥0.1.304；2026-12-04 随插件协议 3 升为 0.2.0，`hostCompat` `>=0.2.0 <0.3.0`，CONTRACTS §112.10）。只用单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证过，**没有对真实 Sub2API 站点验证**；`/v1/usage` 的形状按本仓库旧版 `backend/`（`gateway_handler.go`）和 next 核心（`internal/apikey/report.go`、CONTRACTS §62）的代码写成。
 > 设计见 [DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md](DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md) 3.5.1、3.5.2、3.6、3.7 与 D8、D11–D15、D20；写法是 SDK 的 `standard.Merge`（`sdk/pluginsdk/standard/README.md` 例子四）。
 
 ## 1. 它做什么
 
 - 一个账号类型 `apikey`（控制台显示 "Sub2API"），不声明自己的平台：账号同时服务内置的 `openai`、`anthropic`、`gemini` 平台。上游可以是旧版 Sub2API，也可以是另一个 sub2api-next。
-- **同协议原样转发**：客户端用哪个协议来，就按这个协议的官方路径发给站点，请求体不改（OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`）。插件不做任何协议转换；跨平台转换照协议绑定（CONTRACTS §110）默认关闭。
+- **同协议原样转发**：客户端用哪个协议来，就按这个协议的官方路径发给站点，请求体不改（OpenAI Chat 流式照 openai 预设补 `stream_options.include_usage`）。插件不做任何协议转换；类型没有声明的协议由核心转换，照协议绑定（CONTRACTS §110）默认不开，要在账号的“额外开放协议”里勾选。
 - 各协议用各自官方的鉴权头：OpenAI 系 `Authorization: Bearer`，Anthropic `x-api-key`（客户端没带 `anthropic-version` 时补默认值），Gemini `x-goog-api-key`。旧版对三种头都接受；新版作上游时更严（OpenAI 只认 Bearer、Gemini 只认 `x-goog-api-key`），正好对上。
 - 能查 Key 的余额（第 4 节）。
 - 插件只构造请求，由核心发送；插件不联网（不申请 `net`）。

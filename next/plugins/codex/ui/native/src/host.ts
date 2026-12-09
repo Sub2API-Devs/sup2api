@@ -105,6 +105,10 @@ export interface ResetOutcome {
   windows_reset: number
   /** false: the reset was used but the account's automatic disable could not be lifted. */
   account_restored: boolean
+  /** true: the core read the usage again after the reset and the account's quota snapshot shows it. */
+  usage_refreshed: boolean
+  /** Why the usage could not be refreshed (only when usage_refreshed is false). */
+  usage_error?: string
 }
 
 /** Cached counts (POST /reset-credits/summary): written by /reset-credits/list, never read from OpenAI on the call; accounts without one are left out. */

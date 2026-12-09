@@ -79,7 +79,7 @@ func TestBuildTestRequestByProtocol(t *testing.T) {
 	if err != nil || gjson.Get(r.GetBodyJson(), "model").Str != "gpt-6-sol" || gjson.Get(r.GetBodyJson(), "tools").Exists() {
 		t.Fatalf("chat: %v %v", r, err)
 	}
-	r, err = build("gpt-image-2", "openai.images_edit", ProtocolImages, ProtocolResponses)
+	r, err = build("gpt-image-2", "openai.embeddings", ProtocolImages, ProtocolResponses)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,8 @@
 // Command sub2api-plugin is the developer tool for sub2api-next plugins:
 // key generation, cross-compilation, packaging, signing and verification,
 // the plugin store's registry and index (index, registry, released-check), a local core for
-// development (dev), and the migrations of a plugin's GORM models (db).
+// development (dev), the migrations of a plugin's GORM models (db), manifest
+// validation (validate) and installing a package on a core (install).
 package main
 
 import (
@@ -17,11 +18,22 @@ const usage = `sub2api-plugin - sub2api-next plugin developer tool
 Usage:
   sub2api-plugin keygen --key-id <id> --out <dir>
   sub2api-plugin build  --dir <plugin dir> [--out <dir>] [--dev] [--tags a,b] [--overlay <dir>] [--platforms linux/amd64,...]
+                        (default platform: the local one)
   sub2api-plugin pack   --dir <plugin dir> (--out <file.s2plugin> | --out-dir <dir>) [--runtimes <dir>] [--overlay <dir>] [--allow-missing-ui]
-                        [--require-exec-helpers] [--exec-platforms linux/amd64,...] [--skip-db-check]
-                        (pack runs db check, overlay included, when the plugin has internal/model
-                         and a database; see db below for the PostgreSQL it needs;
+                        [--platform <os/arch> | --all-platforms] [--shared-only | --shared <file.tar>] [--require-exec-helpers] [--skip-db-check]
+                        (a package carries one platform: --platform, or the only one below runtimes/; named
+                         <key>-<version>-<os>-<arch>.s2plugin. --shared-only writes everything but runtimes/ as
+                         <key>-<version>-shared.tar, --shared packs a platform from it (the overlay goes to
+                         --shared-only, not --shared), so the platform packages of a version share one shared
+                         digest. --all-platforms packs every platform below runtimes/ into <key>-<version>.s2plugin:
+                         a built-in package, not a store one. pack runs db check, overlay included, when the plugin
+                         has internal/model and a database; see db below for the PostgreSQL it needs;
                          source.json records the digest of the plugin directory's sources)
+  sub2api-plugin platforms
+                        (print the store platforms, one os/arch per line: a store version has a package per platform)
+  sub2api-plugin compare <file.s2plugin>...
+                        (fail unless the packages are the platform packages of one version: one platform each,
+                         the same manifest.json, source.json and shared digest)
   sub2api-plugin sign   --key <private key file> --key-id <id> [--publisher <name>] <file.s2plugin>
   sub2api-plugin verify --pub <public key file|base64> <file.s2plugin>
   sub2api-plugin index  --registry <registry dir> [--out <index.json>] [--dev]
@@ -30,7 +42,10 @@ Usage:
                         (review a registry pull request; downloads every new version's package)
   sub2api-plugin registry add-version --registry <dir> --plugin <publisher/key | key of sub2api> [--tag <tag>]
                         (write plugins/<publisher>/<key>/versions/<version>.json from the plugin repo's GitHub release,
-                         source_digest from the package's source.json; GITHUB_TOKEN is used if set)
+                         an artifact per platform package, source_digest from the package's source.json;
+                         GITHUB_TOKEN is used if set)
+  sub2api-plugin registry add-artifact --registry <dir> --plugin <publisher/key | key> --tag <tag> --platform <os/arch>
+                        (add the platform package the release gained to a published version; the other artifacts stay)
   sub2api-plugin registry codeowners --registry <dir> [--default-owner <login>]   (print CODEOWNERS)
   sub2api-plugin registry import --registry <dir> --repo <owner/name> [--trust <level>] [--url-prefix <url>] <file.s2plugin>...
                         (register local packages for a development market)
@@ -38,6 +53,19 @@ Usage:
                         (fail when a plugin's sources changed under a version the index registers with another
                          source_digest; an unreadable index only warns unless --strict)
   sub2api-plugin manifest --dir <plugin dir> [--overlay <dir>]   (print the effective manifest)
+  sub2api-plugin validate --dir <plugin dir> [--overlay <dir>]
+                        (hold the manifest and the files it references to the installing host's rules, without
+                         the build's outputs; warnings, such as a converter of a protocol the plugin does not own,
+                         are printed and do not fail it)
+  sub2api-plugin install --server <url> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin]
+                        [--verify-code <code>] <file.s2plugin>
+                        (have a core review the package and print the review; --approve installs it with consent
+                         to every host permission listed. The version is approved, not enabled. A converter the
+                         package declares of a protocol somebody else converts stays out of effect unless
+                         --replace-converter names it, and replacing a built-in protocol's also takes
+                         --confirm-builtin. SUB2API_ACCESS_KEY is the access key (plugin:install and the
+                         plugin:grant:* the permissions take); the step-up verification of the install is
+                         answered with --verify-code, or without a second factor the password in SUB2API_PASSWORD)
   sub2api-plugin dev    [--dir <plugin dir>] [--with <dir|file.s2plugin>]... [--addr 127.0.0.1:8080] [--core <sub2api>] [--reset] [--no-watch]
                         (run a local core with the plugin installed; rebuild on change)
   sub2api-plugin db diff  --dir <plugin dir> [--name <name>]   (write migrations/NNNN_<name>.sql from the GORM models)
@@ -58,10 +86,14 @@ var commands = map[string]func([]string, io.Writer, io.Writer) error{
 	"keygen":         cmdKeygen,
 	"build":          cmdBuild,
 	"pack":           cmdPack,
+	"compare":        cmdCompare,
+	"platforms":      cmdPlatforms,
 	"sign":           cmdSign,
 	"verify":         cmdVerify,
 	"index":          cmdIndex,
 	"manifest":       cmdManifest,
+	"validate":       cmdValidate,
+	"install":        cmdInstall,
 	"dev":            cmdDev,
 	"db":             cmdDB,
 	"registry":       cmdRegistry,

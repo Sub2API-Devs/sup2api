@@ -1,0 +1,14 @@
+{
+  "note": "A system prompt and a developer instruction ahead of the conversation. Anthropic and Gemini have one system channel; their inputs carry both texts there.",
+  "contains": [
+    "Be brief.",
+    "Answer in French.",
+    "Say hello."
+  ],
+  "losses": [
+    {
+      "pair": "*",
+      "want": []
+    }
+  ]
+}

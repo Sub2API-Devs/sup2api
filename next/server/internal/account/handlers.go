@@ -87,9 +87,10 @@ type row struct {
 	// AdminLocked: disabled by a caller with the full scope who does not
 	// own the account (migration 0097); see checkAdminLock.
 	AdminLocked bool
-	// Protocols (nil = all of the type's own platforms) and ModelProtocols
-	// are the account's protocol binding (protocols.go).
+	// Protocols (nil = all the type declares), ExtraProtocols and
+	// ModelProtocols are the account's protocol binding (protocols.go).
 	Protocols      []string
+	ExtraProtocols []string
 	ModelProtocols []byte
 }
 
@@ -102,7 +103,7 @@ const rowColumns = `a.id, a.name, a.plugin_key, a.type, a.credentials_enc, a.set
 	a.created_by, u.email, a.owner_id, o.email, a.created_at, a.updated_at,
 	a.last_test_at, a.last_test_ok, a.last_test_latency_ms::bigint, a.last_test_model, a.last_test_message, a.auto_disabled_until,
 	a.last_test_status,a.last_test_error_code,a.last_test_error_source,a.auto_disabled_source,a.header_passthrough,a.param_override,a.conversion_loss_policy,a.admin_locked,a.header_override,
-	a.protocols, a.model_protocols, a.last_test_protocol`
+	a.protocols, a.model_protocols, a.last_test_protocol, a.extra_protocols`
 
 // rowJoins join the users whose emails rowColumns read: u the creator, o
 // the owner.
@@ -125,7 +126,7 @@ func scanRow(r interface{ Scan(dest ...any) error }) (*row, error) {
 		&a.CreatedBy, &a.CreatedByEmail, &a.OwnerID, &a.OwnerEmail, &a.CreatedAt, &a.UpdatedAt,
 		&a.LastTestAt, &a.LastTestOK, &a.LastTestLatencyMs, &a.LastTestModel, &a.LastTestMessage, &a.AutoDisabledUntil,
 		&a.LastTestStatus, &a.LastTestErrorCode, &a.LastTestErrorSource, &a.AutoDisabledSource, (*store.Strings)(&a.HeaderPassthrough), &a.ParamOverride, &a.LossPolicy, &a.AdminLocked, &a.HeaderOverride,
-		(*store.Strings)(&a.Protocols), &a.ModelProtocols, &a.LastTestProtocol)
+		(*store.Strings)(&a.Protocols), &a.ModelProtocols, &a.LastTestProtocol, (*store.Strings)(&a.ExtraProtocols))
 	a.Environment = env.V
 	return &a, err
 }
@@ -320,13 +321,16 @@ type View struct {
 	// HeaderOverride is the account's request header override (CONTRACTS
 	// §108); null = none.
 	HeaderOverride json.RawMessage `json:"header_override"`
-	// Protocols are the inbound protocols of the type's own platforms the
-	// account serves, null = all of them; ModelProtocols the protocols each
-	// listed model is served on, conversions included (protocols.go).
+	// Protocols are the inbound protocols the type declares that the
+	// account serves, null = all of them; ExtraProtocols the ones the type
+	// does not declare that it serves through a conversion (never null);
+	// ModelProtocols the protocols each listed model is served on, which
+	// come before the two (protocols.go).
 	Protocols      []string                 `json:"protocols"`
+	ExtraProtocols []string                 `json:"extra_protocols"`
 	ModelProtocols []core.ModelProtocolRule `json:"model_protocols"`
-	// ServedProtocols is what the account serves now, derived from the two
-	// and its type; only present on single-account responses.
+	// ServedProtocols is what the account serves now, derived from the
+	// three and its type; only present on single-account responses.
 	ServedProtocols []ServedProtocol `json:"served_protocols,omitzero"`
 	// ConversionLossPolicy is the account's conversion loss policy (§88);
 	// null inherits the group's.
@@ -406,7 +410,7 @@ func (s *Service) views(ctx context.Context, rows []*row) ([]*View, error) {
 			MaxConcurrency: a.MaxConcurrency, Models: models, ModelMapping: a.mapping(),
 			RPMLimit: a.RPMLimit, TPMLimit: a.TPMLimit, SPMLimit: a.SPMLimit, SPMWindowSeconds: a.SPMWindowSeconds, ModelLimits: a.modelLimits(), Environment: a.Environment,
 			HeaderPassthrough: passthrough, ParamOverride: a.ParamOverride, HeaderOverride: a.HeaderOverride, ConversionLossPolicy: a.LossPolicy,
-			Protocols: a.Protocols, ModelProtocols: parseModelProtocols(a.ModelProtocols),
+			Protocols: a.Protocols, ExtraProtocols: append([]string{}, a.ExtraProtocols...), ModelProtocols: parseModelProtocols(a.ModelProtocols),
 			Orphaned: !s.pluginActive(a.PluginKey), Settings: st,
 			CreatedBy: a.CreatedBy, CreatedByEmail: a.CreatedByEmail, OwnerID: a.OwnerID, OwnerEmail: a.OwnerEmail,
 			LastUsedAt: a.LastUsedAt, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
@@ -589,7 +593,7 @@ func (s *Service) fullView(ctx context.Context, id int64, scope core.DataScope) 
 	if vs[0].Credentials, err = s.credentialView(a); err != nil {
 		return nil, err
 	}
-	vs[0].ServedProtocols = s.accountServedProtocols(a)
+	vs[0].ServedProtocols = s.accountProtocolsView(a)
 	return vs[0], nil
 }
 
@@ -598,6 +602,31 @@ func (s *Service) fullView(ctx context.Context, id int64, scope core.DataScope) 
 func (s *Service) list(c *gin.Context) {
 	ctx := c.Request.Context()
 	page, size := httpapi.Pagination(c)
+	conds, ok := s.listConds(c, true)
+	if !ok {
+		return
+	}
+	pin, _ := searchID(c.Query("q"))
+	total, rows, err := s.listPage(ctx, conds, pin, page, size)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	vs, err := s.views(ctx, rows)
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	httpapi.List(c, vs, httpapi.Page{Page: page, PageSize: size, Total: total})
+}
+
+// listConds reads the filters of GET /accounts from the query into the
+// conditions on "accounts a", within the caller's account:read scope;
+// GET /accounts/type-counts takes the same ones without the account type
+// (typed false: plugin_key and type are ignored). A bad filter fails the
+// request (false).
+func (s *Service) listConds(c *gin.Context, typed bool) (store.Conds, bool) {
+	ctx := c.Request.Context()
 	var conds store.Conds
 	conds.And("a.deleted_at IS NULL")
 	// Visible range: the caller's account:read scope (CONTRACTS §21, its
@@ -608,7 +637,7 @@ func (s *Service) list(c *gin.Context) {
 	scope, err := s.scopeOf(ctx, perm.AccountRead)
 	if err != nil {
 		httpapi.Fail(c, err)
-		return
+		return nil, false
 	}
 	conds = append(conds, core.AccountRows().Scope(scope))
 	uid, _ := core.UserID(ctx)
@@ -620,14 +649,14 @@ func (s *Service) list(c *gin.Context) {
 	}
 	createdBy, ok := userIDQuery(c, "created_by")
 	if !ok {
-		return
+		return nil, false
 	}
 	if createdBy != 0 {
 		conds.And("a.created_by = ?", createdBy)
 	}
 	ownerID, ok := userIDQuery(c, "owner_id")
 	if !ok {
-		return
+		return nil, false
 	}
 	if ownerID != 0 {
 		conds.And("a.owner_id = ?", ownerID)
@@ -645,15 +674,15 @@ func (s *Service) list(c *gin.Context) {
 	}
 	// An account type is identified by (plugin key, type id): two plugins
 	// may both declare "apikey".
-	if c.Query("type") != "" && c.Query("plugin_key") == "" {
+	if typed && c.Query("type") != "" && c.Query("plugin_key") == "" {
 		httpapi.Fail(c, core.InvalidFields(core.FieldError{Field: "type", Code: "requires_plugin_key",
 			Message: "type filters by (plugin_key, type); pass plugin_key too"}))
-		return
+		return nil, false
 	}
-	if v := c.Query("plugin_key"); v != "" {
+	if v := c.Query("plugin_key"); typed && v != "" {
 		conds.And("a.plugin_key = ?", v)
 	}
-	if v := c.Query("type"); v != "" {
+	if v := c.Query("type"); typed && v != "" {
 		conds.And("a.type = ?", v)
 	}
 	if v := c.Query("status"); v != "" {
@@ -670,7 +699,7 @@ func (s *Service) list(c *gin.Context) {
 		gid, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("invalid group_id"))
-			return
+			return nil, false
 		}
 		conds.And("EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id = a.id AND ag.group_id = ?)", gid)
 	}
@@ -680,36 +709,42 @@ func (s *Service) list(c *gin.Context) {
 		parts := strings.Split(v, ",")
 		if len(parts) > manifest.MaxAccountBatch {
 			httpapi.Fail(c, core.ErrInvalidArgument.WithMessage(fmt.Sprintf("ids accepts at most %d account ids", manifest.MaxAccountBatch)))
-			return
+			return nil, false
 		}
 		ids := make([]int64, 0, len(parts))
 		for _, p := range parts {
 			id, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
 			if err != nil {
 				httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("ids must be comma-separated account ids"))
-				return
+				return nil, false
 			}
 			ids = append(ids, id)
 		}
 		conds.And("a.id = ANY(?)", store.Int64s(ids))
 	}
 	if v := strings.TrimSpace(c.Query("q")); v != "" {
-		conds.And("a.name ILIKE '%' || ? || '%'", v)
+		if id, ok := searchID(v); ok {
+			conds.And("(a.name ILIKE '%' || ? || '%' OR a.id = ?)", v, id)
+		} else {
+			conds.And("a.name ILIKE '%' || ? || '%'", v)
+		}
 	}
 	if v := strings.TrimSpace(c.Query("model")); v != "" {
 		conds.And("(a.models = '{}' OR ? = ANY(a.models))", v)
 	}
-	total, rows, err := s.listPage(ctx, conds, page, size)
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
+	return conds, true
+}
+
+// searchID reads the account id a search q of digits (after an optional
+// "#", as the logs show ids) also names, as /lookup/account does; false when
+// q names none. One too long for an id can still be part of a name.
+func searchID(q string) (int64, bool) {
+	q = strings.TrimPrefix(strings.TrimSpace(q), "#")
+	if q == "" || strings.Trim(q, "0123456789") != "" {
+		return 0, false
 	}
-	vs, err := s.views(ctx, rows)
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.List(c, vs, httpapi.Page{Page: page, PageSize: size, Total: total})
+	id, err := strconv.ParseInt(q, 10, 64)
+	return id, err == nil
 }
 
 // userIDQuery reads the user id of query parameter name, 0 when absent; a
@@ -738,13 +773,14 @@ var listRowColumns = strings.Replace(rowColumns, "a.credentials_enc", "NULL::byt
 // listPage reads the total and one page of the accounts conds keep, in one
 // statement: each row of the page carries the total (listRows). A page past
 // the end has no row to carry it, so only then is it counted on its own (on
-// the first page no row means none). Newest accounts come first; editing
-// priority or weight never moves a row, so the console's auto-refresh
-// keeps every account in place.
-func (s *Service) listPage(ctx context.Context, conds store.Conds, page, size int) (int64, []*row, error) {
+// the first page no row means none). Newest accounts come first, after the
+// account of id pin (a search by id; 0 for none); editing priority or
+// weight never moves a row, so the console's auto-refresh keeps every
+// account in place.
+func (s *Service) listPage(ctx context.Context, conds store.Conds, pin int64, page, size int) (int64, []*row, error) {
 	db := store.G(ctx, s.d.DB.Gorm)
 	var total int64
-	rows, err := store.CollectRows(listRows(db, conds, page, size), func(rs *sql.Rows) (*row, error) {
+	rows, err := store.CollectRows(listRows(db, conds, pin, page, size), func(rs *sql.Rows) (*row, error) {
 		return scanRow(withTotal{rs, &total})
 	})
 	if err != nil {
@@ -771,11 +807,18 @@ func listCount(db *gorm.DB, conds store.Conds) *gorm.DB {
 
 // listRows selects one page of the accounts conds keep, in listRowColumns,
 // each row followed by the number of accounts conds keep (listCount as a
-// subquery, which PostgreSQL runs once, in the page's snapshot).
-func listRows(db *gorm.DB, conds store.Conds, page, size int) *gorm.DB {
+// subquery, which PostgreSQL runs once, in the page's snapshot). The
+// account of id pin, when not 0, comes first.
+func listRows(db *gorm.DB, conds store.Conds, pin int64, page, size int) *gorm.DB {
 	total := listCount(db.Session(&gorm.Session{NewDB: true}), conds).Select("count(*)")
-	return db.Table("accounts a").Select(listRowColumns+", (?)", total).Joins(rowJoins).
-		Scopes(conds.Scope()).Order("a.created_at DESC, a.id DESC").Limit(size).Offset((page - 1) * size)
+	q := db.Table("accounts a").Select(listRowColumns+", (?)", total).Joins(rowJoins).Scopes(conds.Scope())
+	if pin != 0 {
+		q = q.Order(clause.OrderBy{Expression: clause.Expr{SQL: "(a.id = ?) DESC, a.created_at DESC, a.id DESC",
+			Vars: []any{pin}, WithoutParentheses: true}})
+	} else {
+		q = q.Order("a.created_at DESC, a.id DESC")
+	}
+	return q.Limit(size).Offset((page - 1) * size)
 }
 
 func (s *Service) get(c *gin.Context) {
@@ -851,6 +894,11 @@ type input struct {
 	// Protocols replaces the protocols of the type's own platforms the
 	// account serves: null opens all of them, [] none, absent keeps them.
 	Protocols nullable[[]string] `json:"protocols"`
+	// ExtraProtocols replaces the protocols the type does not declare that
+	// the account serves through a conversion; absent keeps them, and on
+	// create opens none (a type's suggested protocols are the console's
+	// preselection, not a default).
+	ExtraProtocols *[]string `json:"extra_protocols"`
 	// ModelProtocols replaces the protocols of listed models as a whole;
 	// absent keeps them.
 	ModelProtocols *[]core.ModelProtocolRule `json:"model_protocols"`
@@ -918,6 +966,9 @@ func (in *input) columns(settings, reason, mapping, limits *string, adminLocked 
 	if in.Protocols.Set {
 		set["protocols"] = store.NullStrings(in.Protocols.V)
 	}
+	if in.ExtraProtocols != nil {
+		set["extra_protocols"] = store.Strings(*in.ExtraProtocols)
+	}
 	if in.ModelProtocols != nil {
 		set["model_protocols"] = modelProtocolsJSON(*in.ModelProtocols)
 	}
@@ -965,6 +1016,7 @@ func (in *input) changedFields() []string {
 	set("header_override", len(in.HeaderOverride) > 0)
 	set("conversion_loss_policy", in.ConversionLossPolicy.Set)
 	set("protocols", in.Protocols.Set)
+	set("extra_protocols", in.ExtraProtocols != nil)
 	set("model_protocols", in.ModelProtocols != nil)
 	set("credentials", in.hasCredentials())
 	set("settings", len(in.Settings) > 0)
@@ -1409,7 +1461,7 @@ func setGroups(ctx context.Context, tx *gorm.DB, id int64, groupIDs []int64) err
 var accountInsertColumns = []string{"name", "plugin_key", "type", "credentials_enc", "settings",
 	"proxy_id", "status", "schedulable", "priority", "max_concurrency", "created_by", "owner_id",
 	"weight", "models", "model_mapping", "rpm_limit", "tpm_limit", "auto_disable", "model_limits", "spm_limit", "environment", "header_passthrough", "param_override",
-	"header_override", "conversion_loss_policy", "spm_window_seconds", "protocols", "model_protocols"}
+	"header_override", "conversion_loss_policy", "spm_window_seconds", "protocols", "model_protocols", "extra_protocols"}
 
 // nonZero is &v, or nil (NULL) for the zero value: NULLIF(v, zero).
 func nonZero[T comparable](v T) *T {
@@ -1552,7 +1604,7 @@ func (s *Service) create(c *gin.Context) {
 	}
 	fields := controls.check(ctx, &in, nil, scope)
 	if in.setsProtocols() {
-		fields = append(fields, in.checkProtocols(ctx, typeProtocols(s.gen(), bt, s.d.Converters), nil)...)
+		fields = append(fields, in.checkProtocols(ctx, s.typeServing(bt), nil)...)
 	}
 	if len(fields) > 0 {
 		httpapi.Fail(c, core.InvalidFields(fields...))
@@ -1616,6 +1668,7 @@ func (s *Service) create(c *gin.Context) {
 			HeaderOverride:       rawJSON(overrideColumn(in.HeaderOverride)),
 			ConversionLossPolicy: in.ConversionLossPolicy.Stored(), SpmWindowSeconds: &spmWindow,
 			Protocols:      store.NullStringsPtr(in.Protocols.V),
+			ExtraProtocols: store.Strings(core.ValueOr(in.ExtraProtocols, nil)),
 			ModelProtocols: json.RawMessage(modelProtocolsJSON(core.ValueOr(in.ModelProtocols, nil)))}
 		if err := store.G(ctx, tx).Select(accountInsertColumns).Create(&created).Error; err != nil {
 			return err
@@ -1721,7 +1774,7 @@ func (s *Service) update(c *gin.Context) {
 	}
 	bt, registered := s.accountType(cur.PluginKey, cur.Type)
 	// What the type serves decides which protocols the account can be bound to.
-	var served []typeProtocol
+	var served typeServing
 	if in.setsProtocols() {
 		if !registered {
 			httpapi.Fail(c, core.ErrPluginUnavailable.WithMessage(t(ctx,
@@ -1729,7 +1782,7 @@ func (s *Service) update(c *gin.Context) {
 				"提供该账号类型的插件未启用，无法修改协议")))
 			return
 		}
-		served = typeProtocols(s.gen(), bt, s.d.Converters)
+		served = s.typeServing(bt)
 	}
 	controls, err := planControls(ctx, bt.Type)
 	if err != nil {
@@ -2003,6 +2056,46 @@ func (s *Service) clearCooldown(ctx context.Context, id int64) (bool, error) {
 		return false, core.ErrUnavailable.WithCause(err)
 	}
 	return n > 0, nil
+}
+
+// clearCooldownWithPrefix is clearCooldown of a cooldown whose reason (the
+// key's value, SetCooldown) starts with prefix only; another is kept.
+// delCooldownWithPrefix deletes the cooldown whose reason starts with
+// ARGV[1]; with ARGV[2] = "1" only when the value is still ARGV[3].
+var delCooldownWithPrefix = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if not v or string.sub(v, 1, string.len(ARGV[1])) ~= ARGV[1] then return 0 end
+if ARGV[2] == '1' and v ~= ARGV[3] then return 0 end
+return redis.call('DEL', KEYS[1])`)
+
+// clearCooldownWithPrefix deletes the account's cooldown when its reason
+// starts with prefix and, with seen, it is still the value seen.
+func (s *Service) clearCooldownWithPrefix(ctx context.Context, id int64, prefix string, seen *string) (bool, error) {
+	if s.d.Redis == nil {
+		return false, nil
+	}
+	fenced, value := "0", ""
+	if seen != nil {
+		fenced, value = "1", *seen
+	}
+	n, err := delCooldownWithPrefix.Run(ctx, s.d.Redis, []string{cooldownKey(id)}, prefix, fenced, value).Int()
+	if err != nil {
+		return false, core.ErrUnavailable.WithCause(err)
+	}
+	return n > 0, nil
+}
+
+// cooldownValue is the account's cooldown now ("" = none); ok is false when
+// Redis cannot say.
+func (s *Service) cooldownValue(ctx context.Context, id int64) (string, bool) {
+	if s.d.Redis == nil {
+		return "", true
+	}
+	v, err := s.d.Redis.Get(ctx, cooldownKey(id)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", true
+	}
+	return v, err == nil
 }
 
 func (s *Service) delete(c *gin.Context) {

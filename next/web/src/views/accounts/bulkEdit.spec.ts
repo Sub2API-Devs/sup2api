@@ -3,8 +3,8 @@ import type { Account } from '@/api/types'
 import { buildBulkPatch, type BulkFields, type BulkFlags } from './bulkEdit'
 
 const account = (over: Partial<Account> = {}) => ({ id: 1, name: 'a', priority: 10, weight: 1, max_concurrency: 10, tpm_limit: 0, rpm_limit: 0, spm_limit: 0, group_ids: [1, 2], proxy_id: null, auto_disable: true, ...over }) as unknown as Account
-const fields = (over: Partial<BulkFields> = {}): BulkFields => ({ priority: 10, weight: 1, max_concurrency: 10, tpm_limit: 0, rpm_limit: 0, spm_limit: 0, spm_window_seconds: 60, group_ids: [], groupMode: 'replace', proxy_id: null, auto_disable: true, protocols: null, model_protocols: [], ...over })
-const flags = (over: Partial<BulkFlags> = {}): BulkFlags => ({ priority: false, weight: false, max_concurrency: false, tpm_limit: false, rpm_limit: false, spm_limit: false, groups: false, proxy: false, auto_disable: false, protocols: false, model_protocols: false, ...over })
+const fields = (over: Partial<BulkFields> = {}): BulkFields => ({ priority: 10, weight: 1, max_concurrency: 10, tpm_limit: 0, rpm_limit: 0, spm_limit: 0, spm_window_seconds: 60, group_ids: [], groupMode: 'replace', proxy_id: null, auto_disable: true, protocols: null, model_protocols: [], extras: [], extrasMode: 'replace', ...over })
+const flags = (over: Partial<BulkFlags> = {}): BulkFlags => ({ priority: false, weight: false, max_concurrency: false, tpm_limit: false, rpm_limit: false, spm_limit: false, groups: false, proxy: false, auto_disable: false, protocols: false, model_protocols: false, extras: false, ...over })
 
 describe('bulk account patch', () => {
   it('sends only ticked fields that differ from the account', () => {
@@ -48,5 +48,28 @@ describe('bulk account patch', () => {
     // An empty list closes every own protocol, which is not "all".
     expect(buildBulkPatch(account(), fields({ protocols: [] }), flags({ protocols: true }))).toEqual({ protocols: [] })
     expect(buildBulkPatch(account(), fields({ protocols: ['openai.chat'], model_protocols: rules }), flags())).toBeNull()
+  })
+
+  it('replaces, adds to or removes from each account its own extra protocols, sending the whole list', () => {
+    const on = flags({ extras: true })
+    const a = account({ extra_protocols: ['openai.chat', 'gemini.generate'] })
+    expect(buildBulkPatch(a, fields({ extras: ['anthropic.messages'], extrasMode: 'replace' }), on)).toEqual({ extra_protocols: ['anthropic.messages'] })
+    expect(buildBulkPatch(a, fields({ extras: ['gemini.generate', 'anthropic.messages'], extrasMode: 'add' }), on)).toEqual({ extra_protocols: ['openai.chat', 'gemini.generate', 'anthropic.messages'] })
+    expect(buildBulkPatch(a, fields({ extras: ['gemini.generate', 'anthropic.messages'], extrasMode: 'remove' }), on)).toEqual({ extra_protocols: ['openai.chat'] })
+    expect(buildBulkPatch(a, fields({ extras: [], extrasMode: 'replace' }), on)).toEqual({ extra_protocols: [] })
+    // An account that never had the field has none ticked.
+    expect(buildBulkPatch(account(), fields({ extras: ['openai.chat'], extrasMode: 'add' }), on)).toEqual({ extra_protocols: ['openai.chat'] })
+  })
+
+  it('sends nothing for an account the extra protocols leave as it is', () => {
+    const on = flags({ extras: true })
+    const a = account({ extra_protocols: ['openai.chat', 'gemini.generate'] })
+    // The same protocols in another order; all of the added ones already there; none of the removed ones there.
+    expect(buildBulkPatch(a, fields({ extras: ['gemini.generate', 'openai.chat'], extrasMode: 'replace' }), on)).toBeNull()
+    expect(buildBulkPatch(a, fields({ extras: ['openai.chat'], extrasMode: 'add' }), on)).toBeNull()
+    expect(buildBulkPatch(a, fields({ extras: ['anthropic.messages'], extrasMode: 'remove' }), on)).toBeNull()
+    expect(buildBulkPatch(account(), fields({ extras: [], extrasMode: 'replace' }), on)).toBeNull()
+    // Not ticked: the picked protocols do not apply.
+    expect(buildBulkPatch(a, fields({ extras: [], extrasMode: 'replace' }), flags())).toBeNull()
   })
 })

@@ -1,0 +1,5 @@
+{"id":"resp_1","object":"response","created_at":1700000000,"model":"gpt-5","status":"completed","service_tier":"default",
+	"output":[{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"Plan."},{"type":"summary_text","text":"Act."}],"encrypted_content":"gAAA"},
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello ","annotations":[{"type":"url_citation","start_index":0,"end_index":5,"url":"https://a","title":"A"}]},{"type":"output_text","text":"world"}]},
+		{"type":"function_call","call_id":"call_9","name":"get","arguments":"{}"}],
+	"usage":{"input_tokens":12,"output_tokens":5,"total_tokens":17,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":{"reasoning_tokens":2}}}

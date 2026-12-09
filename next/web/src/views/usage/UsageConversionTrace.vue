@@ -6,15 +6,18 @@
 // without a trace.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SBadge, SCard, SCode, SDescItem, SDescriptions, SDisclosure, SHint } from '@sub2api/ui'
+import { SBadge, SCard, SCode, SDescItem, SDescriptions, SDisclosure } from '@sub2api/ui'
 import ConversionGradeBadge from '@/components/ConversionGradeBadge.vue'
+import FormConversionBadge from '@/components/FormConversionBadge.vue'
 import { useOptionalT } from '@/composables/optionalText'
-import { hopsText, lossEntries, lostCategories } from '@/utils/conversion'
+import { hopsText, lossEntries, lostCategories, sideText } from '@/utils/conversion'
+import { useConverterText } from '@/views/plugins/converters'
 import type { UsageRow } from './usage'
 
 const props = defineProps<{ row: UsageRow }>()
 const { t } = useI18n()
 const tr = useOptionalT()
+const { providerName } = useConverterText()
 
 const trace = computed(() => props.row.conversion || null)
 const sides = computed(() =>
@@ -23,9 +26,9 @@ const sides = computed(() =>
     { key: 'response-lost', title: t('usage.conversion.responseLost'), entries: lossEntries(trace.value?.response_lost) }
   ].filter(s => s.entries.length)
 )
-/** A "1:" path belongs to the second hop of a two-hop composition. */
-const secondHop = computed(
-  () => (trace.value?.hops?.length ?? 0) > 2 && sides.value.some(s => s.entries.some(([, paths]) => paths.some(p => p.startsWith('1:'))))
+/** The converters of both sides, where recorded. */
+const converters = computed(() =>
+  (['inbound', 'outbound'] as const).map(side => ({ side, text: sideText(trace.value?.[side], providerName) })).filter(c => c.text)
 )
 const policy = (p: string) => tr(`accounts.conversion.policies.${p}`, undefined, p)
 const category = (c: string) => tr(`accounts.conversion.categories.${c}`, undefined, c)
@@ -35,6 +38,7 @@ const category = (c: string) => tr(`accounts.conversion.categories.${c}`, undefi
   <SCard v-if="trace" variant="flat" data-testid="usage-conversion">
     <SDisclosure variant="section" :label="t('usage.conversion.title')" :default-open="!trace.grade || lostCategories(trace).length > 0">
       <template #actions>
+        <FormConversionBadge v-if="trace.kind === 'form'" size="xs" />
         <ConversionGradeBadge v-if="trace.grade" :grade="trace.grade" :via="trace.hops" size="xs" />
         <SBadge v-else size="xs" tone="danger" data-testid="conversion-all-rejected">{{ t('usage.conversion.allRejected') }}</SBadge>
       </template>
@@ -50,6 +54,9 @@ const category = (c: string) => tr(`accounts.conversion.categories.${c}`, undefi
           <SDescItem v-if="trace.hops?.length" :label="t('usage.conversion.hops')" full>
             <span class="break-all font-mono text-xs" data-testid="conversion-hops">{{ hopsText(trace.hops) }}</span>
           </SDescItem>
+          <SDescItem v-for="c in converters" :key="c.side" :label="t(`usage.conversion.${c.side}`)">
+            <span class="break-all text-xs" :data-testid="`conversion-${c.side}`">{{ c.text }}</span>
+          </SDescItem>
           <SDescItem v-if="trace.omitted" :label="t('usage.conversion.omitted')">{{ trace.omitted }}</SDescItem>
         </SDescriptions>
 
@@ -62,7 +69,6 @@ const category = (c: string) => tr(`accounts.conversion.categories.${c}`, undefi
             </li>
           </ul>
         </div>
-        <SHint v-if="secondHop" size="xs">{{ t('usage.conversion.secondHop', { hops: hopsText(trace.hops!.slice(1)) }) }}</SHint>
 
         <div v-if="trace.rejected?.length" data-testid="conversion-rejected">
           <h4 class="mb-1 text-xs text-fg-muted">{{ t('usage.conversion.rejected') }}</h4>

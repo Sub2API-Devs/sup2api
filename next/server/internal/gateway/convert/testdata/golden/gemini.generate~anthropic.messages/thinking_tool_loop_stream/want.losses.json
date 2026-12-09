@@ -1,0 +1,6 @@
+{
+  "reasoning": [
+    "contents[1].parts[0].thoughtSignature",
+    "generationConfig.thinkingConfig.thinkingLevel"
+  ]
+}

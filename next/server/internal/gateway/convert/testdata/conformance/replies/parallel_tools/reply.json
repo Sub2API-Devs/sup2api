@@ -1,0 +1,27 @@
+{
+  "note": "A sentence, then two tool calls in one turn.",
+  "want": {
+    "text": "Checking both.",
+    "reasoning": "",
+    "tool_calls": [
+      {
+        "name": "get_weather",
+        "arguments": {
+          "city": "Paris"
+        }
+      },
+      {
+        "name": "get_time",
+        "arguments": {
+          "tz": "Europe/Paris"
+        }
+      }
+    ],
+    "finish": "tool",
+    "usage": {
+      "input": 50,
+      "cache_read": 0,
+      "output": 20
+    }
+  }
+}

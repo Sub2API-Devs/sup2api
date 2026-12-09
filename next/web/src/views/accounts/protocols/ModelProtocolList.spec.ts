@@ -4,14 +4,14 @@ import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { Account } from '@/api/types'
 import ModelTagSelect from '@/components/models/ModelTagSelect.vue'
 import { i18n } from '@/i18n'
-import { mountEditor } from './fixtures'
+import { images, mountEditor } from './fixtures'
 import ModelProtocolList from './ModelProtocolList.vue'
 
 // The platform list falls back to the built-in catalog.
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: vi.fn().mockRejectedValue(new Error('offline')) } }))
 enableAutoUnmount(afterEach)
 
-const render = (saved: Pick<Account, 'protocols' | 'model_protocols'> | null = null, errors?: Record<number, string[]>) =>
+const render = (saved: Pick<Account, 'protocols' | 'model_protocols' | 'extra_protocols'> | null = null, errors?: Record<number, string[]>) =>
   mountEditor(editor => h(ModelProtocolList, { editor, options: ['gpt-5.6', 'gpt-5.6-mini'], errors }), { saved })
 const entries = (w: VueWrapper) => w.findAll('[data-testid="protocol-entry"]')
 /** The pressed protocols of an entry. */
@@ -26,7 +26,7 @@ describe('model protocol list', () => {
   it('says nothing is limited without a rule', () => {
     const { w } = render()
     expect(entries(w)).toHaveLength(0)
-    expect(w.get('[data-testid="protocol-list-empty"]').text()).toBe('没有限定：所有模型在账号开放的本平台协议下提供，不做协议转换。')
+    expect(w.get('[data-testid="protocol-list-empty"]').text()).toBe('没有限定：所有模型在账号开放的声明协议和勾选的额外协议下提供。')
   })
 
   it('shows a card per saved entry, its models and its protocols over every protocol of the type, and one for the other models', () => {
@@ -41,14 +41,19 @@ describe('model protocol list', () => {
     expect(w.find('[data-testid="protocol-entry-add-rest"]').exists()).toBe(false)
   })
 
+  it('lists every endpoint a chip opens as its tooltip', () => {
+    const { w } = mountEditor(editor => h(ModelProtocolList, { editor, options: [] }), { accountType: images, saved: { model_protocols: [{ models: ['a'], protocols: ['openai.images'] }] } })
+    expect(entries(w)[0].get('[data-protocol="openai.images"]').attributes('title')).toBe('POST /openai.images\nPOST /openai.images/edits')
+  })
+
   it('toggles a protocol for every model of the card; cards ticked alike stay apart and are saved as one entry', async () => {
     const { w, editor } = render({ model_protocols: [{ models: ['a', 'b'], protocols: ['openai.chat'] }, { models: ['c'], protocols: ['openai.chat', 'anthropic.messages'] }] })
     await chip(w, 0, 'anthropic.messages').trigger('click')
     expect(editor.binding().model_protocols).toEqual([{ models: ['a', 'b', 'c'], protocols: ['openai.chat', 'anthropic.messages'] }])
     expect(entries(w)).toHaveLength(2)
-    // The Gemini chip presses both protocols, of this card only.
+    // A chip presses its protocol on this card only.
     await chip(w, 0, 'gemini.generate').trigger('click')
-    expect(editor.rules.value.a).toEqual(['openai.chat', 'anthropic.messages', 'gemini.generate', 'gemini.stream_generate'])
+    expect(editor.rules.value.a).toEqual(['openai.chat', 'anthropic.messages', 'gemini.generate'])
     expect(editor.rules.value.c).toEqual(['openai.chat', 'anthropic.messages'])
   })
 

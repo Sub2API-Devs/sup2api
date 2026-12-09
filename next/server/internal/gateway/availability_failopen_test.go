@@ -22,7 +22,7 @@ import (
 // filterAvailability / guardAvailability.
 func availabilityCall(t *testing.T, e *env) *call {
 	t.Helper()
-	cl := &call{g: e.gw, gen: e.gen, rec: &core.UsageRecord{}, platform: "anthropic", ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
+	cl := &call{g: e.gw, gen: e.gen, rec: &core.UsageRecord{}, platform: "anthropic", pf: builtinPlatform(t, "anthropic"), ep: endpointOf(t, builtinPlatform(t, "anthropic"), "anthropic.messages"), model: testModel}
 	cl.planRoutes()
 	return cl
 }

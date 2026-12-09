@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http::{HeaderValue, Method, Request, Response, StatusCode};
+use http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
@@ -20,6 +20,8 @@ use tokio::task::JoinSet;
 
 use crate::cookies::ChatGptCookieStore;
 use crate::http_client::{response_headers_vec, CodexHttpPool, HttpRequestSpec, HttpResponseMeta};
+use crate::{accounts_check, ws_relay, ws_upstream};
+use tungstenite::handshake::derive_accept_key;
 
 pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_CODEX_BRIDGE_TOKEN";
 pub const HEADER_BRIDGE_TOKEN: &str = "x-sub2api-bridge-token";
@@ -27,8 +29,13 @@ pub const HEADER_BRIDGE_META: &str = "x-sub2api-bridge-meta";
 pub const HEADER_BRIDGE_RESP: &str = "x-sub2api-bridge-resp";
 pub const HEADER_BRIDGE_ERROR: &str = "x-sub2api-bridge-error";
 pub const DEFAULT_SERVE_BIND: &str = "127.0.0.1:0";
+/// Prefix of `X-Sub2api-Bridge-Error` when the helper refuses for its own
+/// capacity (CONTRACTS §157.2): the core switches accounts without cooling.
+pub const LOCAL_CAPACITY_PREFIX: &str = "local capacity: ";
+/// Concurrent `/ws` relays one bridge process serves (design §6.5).
+pub const MAX_WS_RELAYS: usize = 1024;
 
-type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+pub(crate) type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServeListenTarget {
@@ -77,6 +84,21 @@ pub fn parse_serve_args(args: &[String]) -> Result<ServeListenTarget, String> {
 pub(crate) struct BridgeState {
     pub(crate) token: String,
     pub(crate) pool: CodexHttpPool,
+    pub(crate) ws_permits: Arc<tokio::sync::Semaphore>,
+    pub(crate) ws_accounts: Arc<ws_upstream::AccountConns>,
+    pub(crate) accounts_check: Arc<accounts_check::AccountsCheck>,
+}
+
+impl BridgeState {
+    pub(crate) fn new(token: String, pool: CodexHttpPool) -> Self {
+        Self {
+            token,
+            pool,
+            ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
+            ws_accounts: Arc::new(ws_upstream::AccountConns::default()),
+            accounts_check: Arc::new(accounts_check::AccountsCheck::default()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -156,7 +178,7 @@ where
             async move { Ok::<_, Infallible>(handle_request(st, req).await) }
         });
         let _ = ServerBuilder::new(TokioExecutor::new())
-            .serve_connection(io, svc)
+            .serve_connection_with_upgrades(io, svc)
             .await;
     });
 }
@@ -222,10 +244,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
     }
 
     let cookies = Arc::new(ChatGptCookieStore::new());
-    let state = Arc::new(BridgeState {
-        token,
-        pool: CodexHttpPool::new(cookies),
-    });
+    let state = Arc::new(BridgeState::new(token, CodexHttpPool::new(cookies)));
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,
@@ -358,7 +377,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
+pub(crate) fn full_body(bytes: impl Into<Bytes>) -> BoxBody {
     Full::new(bytes.into())
         .map_err(|never| match never {})
         .boxed()
@@ -379,7 +398,7 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
     out
 }
 
-fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
+pub(crate) fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     let clean = sanitize_bridge_error_ascii(msg);
     let mut resp = Response::new(full_body(clean.clone()));
     *resp.status_mut() = status;
@@ -389,7 +408,9 @@ fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     resp
 }
 
-fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Result<T, String> {
+pub(crate) fn decode_meta<T: serde::de::DeserializeOwned>(
+    req: &Request<Incoming>,
+) -> Result<T, String> {
     let raw = req
         .headers()
         .get(HEADER_BRIDGE_META)
@@ -401,7 +422,7 @@ fn decode_meta<T: serde::de::DeserializeOwned>(req: &Request<Incoming>) -> Resul
     serde_json::from_slice(&bytes).map_err(|e| format!("decode bridge meta json: {e}"))
 }
 
-fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
+pub(crate) fn encode_resp_meta(meta: &HttpResponseMeta) -> Result<HeaderValue, String> {
     let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
     let b64 = URL_SAFE_NO_PAD.encode(json);
     HeaderValue::from_str(&b64).map_err(|e| e.to_string())
@@ -423,6 +444,7 @@ pub(crate) async fn handle_request(
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/healthz") => Response::new(full_body("ok")),
         (&Method::POST, "/http") => handle_http_proxy(&state, req).await,
+        (&Method::GET, "/ws") => handle_ws_proxy(state, req).await,
         _ => error_response(StatusCode::NOT_FOUND, "unknown bridge endpoint"),
     }
 }
@@ -430,7 +452,216 @@ pub(crate) async fn handle_request(
 async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Response<BoxBody> {
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
-        Err((status, msg)) => error_response(status, &msg),
+        Err((status, msg)) => {
+            if status == StatusCode::BAD_GATEWAY {
+                log_upstream_error("http", &msg);
+            }
+            error_response(status, &msg)
+        }
+    }
+}
+
+/// One stderr line per failed upstream call (it lands in the plugin's log),
+/// so a transport failure is visible beyond the bridge error header. The
+/// message never carries the token or headers; URL user info (a proxy's
+/// credentials) is removed all the same.
+fn log_upstream_error(transport: &str, msg: &str) {
+    eprintln!(
+        "sub2api-codex-cli: {transport} upstream error: {}",
+        sanitize_bridge_error_ascii(&redact_url_userinfo(msg))
+    );
+}
+
+/// `msg` with the user info of every `scheme://user:pass@` in it replaced.
+pub(crate) fn redact_url_userinfo(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .unwrap_or(tail.len());
+        match tail[..authority_end].rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `GET /ws`: dials the upstream Responses WebSocket with the official
+/// fingerprint, then upgrades the core's loopback connection (no compression on
+/// this hop) and relays (`ws_relay`). The upstream 101 headers go back in
+/// `X-Sub2api-Bridge-Resp`; a rejected upgrade comes back as a plain response
+/// with the upstream status, headers and body.
+async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) -> Response<BoxBody> {
+    let mut spec: HttpRequestSpec = match decode_meta(&req) {
+        Ok(s) => s,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
+    let upgrade_requested = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let Some(accept_key) = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_KEY)
+        .map(|k| derive_accept_key(k.as_bytes()))
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key");
+    };
+    if !upgrade_requested {
+        return error_response(StatusCode::BAD_REQUEST, "missing Upgrade: websocket");
+    }
+    let Ok(permit) = state.ws_permits.clone().try_acquire_owned() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "{LOCAL_CAPACITY_PREFIX}too many concurrent websocket relays ({MAX_WS_RELAYS})"
+            ),
+        );
+    };
+
+    let prepared = match ws_upstream::prepare(&spec) {
+        Ok(p) => p,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &e),
+    };
+    // Per-account cap (plugin `ws_max_connections`): a local error, so the
+    // core treats it like a failed dial and may pick another account.
+    let Some(account_slot) = state
+        .ws_accounts
+        .acquire(&prepared.account_key, prepared.max_conns)
+    else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "{LOCAL_CAPACITY_PREFIX}websocket connection limit for this account reached ({})",
+                prepared.max_conns.unwrap_or_default()
+            ),
+        );
+    };
+    // Pool the handshake identity headers once per connection (design D5).
+    let mut handshake_headers = prepared.logical_headers.clone();
+    if prepared.pool_cfg.pool_size > 0 || prepared.pool_cfg.turn_pool_size > 0 {
+        let _ = state.pool.session_pool().rewrite_outbound_request(
+            &prepared.scope,
+            &prepared.pool_cfg,
+            &mut handshake_headers,
+            None,
+        );
+    }
+
+    // The official app server's accounts check before its first model
+    // request (accounts_check.rs): due accounts send it before dialing.
+    state
+        .accounts_check
+        .before_upstream(&state.pool, &spec, wham_ua.as_deref())
+        .await;
+
+    let outcome = match ws_upstream::connect(
+        &prepared,
+        &handshake_headers,
+        &spec,
+        state.pool.cookies(),
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            log_upstream_error("websocket", &e);
+            return error_response(StatusCode::BAD_GATEWAY, &e);
+        }
+    };
+    match outcome {
+        ws_upstream::ConnectOutcome::Rejected { meta, body } => {
+            let mut resp = Response::new(full_body(body));
+            *resp.status_mut() =
+                StatusCode::from_u16(meta.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            for (k, v) in &meta.headers {
+                if let (Ok(hn), Ok(hv)) = (
+                    http::HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    if hn != header::CONTENT_LENGTH {
+                        resp.headers_mut().append(hn, hv);
+                    }
+                }
+            }
+            if let Ok(hv) = encode_resp_meta(&meta) {
+                resp.headers_mut().insert(HEADER_BRIDGE_RESP, hv);
+            }
+            resp
+        }
+        ws_upstream::ConnectOutcome::Connected {
+            socket,
+            meta,
+            headers,
+        } => {
+            let meta_hv = match encode_resp_meta(&meta) {
+                Ok(hv) => hv,
+                Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let conn = ws_relay::ConnState::new(
+                prepared.scope,
+                prepared.pool_cfg,
+                prepared.logical_headers,
+                state.pool.session_pool().clone(),
+                ws_upstream::max_message_bytes(&headers),
+                ws_upstream::handshake_turn_state(&headers),
+            );
+            let on_upgrade = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _account_slot = account_slot;
+                let Ok(upgraded) = on_upgrade.await else {
+                    return;
+                };
+                // The loopback hop never negotiates permessage-deflate.
+                let local = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                    TokioIo::new(upgraded),
+                    tungstenite::protocol::Role::Server,
+                    None,
+                )
+                .await;
+                ws_relay::run(local, socket, conn).await;
+            });
+
+            let mut resp = Response::new(full_body(Bytes::new()));
+            *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+            let h = resp.headers_mut();
+            h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            h.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+            if let Ok(hv) = HeaderValue::from_str(&accept_key) {
+                h.insert(header::SEC_WEBSOCKET_ACCEPT, hv);
+            }
+            h.insert(HEADER_BRIDGE_RESP, meta_hv);
+            resp
+        }
+    }
+}
+
+struct StreamObserverGuard(Option<crate::reasoning_cache::ReasoningStreamObserver>);
+
+impl StreamObserverGuard {
+    fn observe(&mut self, chunk: &[u8]) {
+        if let Some(ref mut obs) = self.0 {
+            obs.observe_chunk(chunk);
+        }
+    }
+}
+
+impl Drop for StreamObserverGuard {
+    fn drop(&mut self) {
+        if let Some(mut obs) = self.0.take() {
+            obs.finish();
+        }
     }
 }
 
@@ -438,7 +669,17 @@ async fn proxy_http_inner(
     state: &BridgeState,
     req: Request<Incoming>,
 ) -> Result<Response<BoxBody>, (StatusCode, String)> {
-    let spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
+    let is_codex_post = spec.method.trim().eq_ignore_ascii_case("POST")
+        && url::Url::parse(&spec.url)
+            .is_ok_and(|u| crate::turn_state::is_codex_responses_endpoint(&u));
+    if is_codex_post {
+        state
+            .accounts_check
+            .before_upstream(&state.pool, &spec, wham_ua.as_deref())
+            .await;
+    }
     let collected = req
         .into_body()
         .collect()
@@ -450,6 +691,13 @@ async fn proxy_http_inner(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
 
+    let observer = StreamObserverGuard(state.pool.maybe_stream_observer(&spec, &upstream_resp));
+    // codex-rs stops reading a Responses stream at its terminal event and
+    // drops it (codex-api sse/responses.rs `process_sse`), so the connection
+    // ends without reading the rest and without a TLS close_notify.
+    let scanner =
+        SseTerminal::for_response(spec.from_bridge && is_codex_post, upstream_resp.headers());
+
     let meta = HttpResponseMeta {
         status: upstream_resp.status().as_u16(),
         version: format!("{:?}", upstream_resp.version()),
@@ -457,9 +705,38 @@ async fn proxy_http_inner(
     };
     let meta_hv = encode_resp_meta(&meta).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let stream = upstream_resp
-        .bytes_stream()
-        .map(|item| item.map(Frame::data).map_err(std::io::Error::other));
+    let stream = futures_util::stream::unfold(
+        (
+            Box::pin(upstream_resp.bytes_stream()),
+            observer,
+            scanner,
+            false,
+        ),
+        |(mut upstream, mut observer, mut scanner, done)| async move {
+            if done {
+                return None;
+            }
+            match upstream.next().await {
+                None => None,
+                Some(Err(err)) => Some((
+                    Err(std::io::Error::other(err)),
+                    (upstream, observer, scanner, true),
+                )),
+                Some(Ok(chunk)) => {
+                    let end = scanner.as_mut().and_then(|s| s.feed(&chunk));
+                    let chunk = match end {
+                        Some(n) => chunk.slice(..n),
+                        None => chunk,
+                    };
+                    observer.observe(&chunk);
+                    Some((
+                        Ok(Frame::data(chunk)),
+                        (upstream, observer, scanner, end.is_some()),
+                    ))
+                }
+            }
+        },
+    );
 
     let mut resp = Response::new(BodyExt::boxed(StreamBody::new(stream)));
     *resp.status_mut() = StatusCode::OK;
@@ -467,11 +744,172 @@ async fn proxy_http_inner(
     Ok(resp)
 }
 
+/// Finds the end of a Responses SSE stream's terminal event
+/// (`response.completed`, `response.incomplete` or `response.failed`): the
+/// events codex-rs stops reading at. Each byte is scanned once: `scanned`
+/// is how far `pending` has been searched for an event's end.
+#[derive(Default)]
+pub(crate) struct SseTerminal {
+    pending: Vec<u8>,
+    scanned: usize,
+    off: bool,
+}
+
+/// Events larger than this are not scanned (the stream is then read to its end).
+const MAX_SSE_EVENT: usize = 32 << 20;
+
+impl SseTerminal {
+    /// The scanner of a Codex Responses stream relayed for the core
+    /// (`relay`), None for another response or one with a content encoding:
+    /// the core decodes that body itself (clitransport `upstreamResponse`),
+    /// so it is passed on whole, to the end of its compressed frame (a cut
+    /// cannot fall on the terminal event's end, and a truncated frame would
+    /// fail the core's decoder).
+    pub(crate) fn for_response(relay: bool, headers: &reqwest::header::HeaderMap) -> Option<Self> {
+        let encoded = headers
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let v = v.trim();
+                !v.is_empty() && !v.eq_ignore_ascii_case("identity")
+            });
+        (relay && !encoded).then(Self::default)
+    }
+
+    /// Feeds one chunk; returns how many of its bytes run through the end of
+    /// the terminal event, once that event is complete.
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Option<usize> {
+        if self.off {
+            return None;
+        }
+        let base = self.pending.len();
+        self.pending.extend_from_slice(chunk);
+        let mut start = 0;
+        loop {
+            // A separator may straddle the last chunk boundary: back up by
+            // its length less one.
+            let from = start.max(self.scanned.saturating_sub(3));
+            let Some((pos, sep)) = find_event_end(&self.pending[from..]) else {
+                self.scanned = self.pending.len();
+                break;
+            };
+            let pos = from + pos;
+            let end = pos + sep;
+            if is_terminal_event(&self.pending[start..pos]) {
+                self.pending = Vec::new();
+                self.off = true;
+                return Some(end - base);
+            }
+            start = end;
+            self.scanned = end;
+        }
+        self.pending.drain(..start);
+        self.scanned -= start;
+        if self.pending.len() > MAX_SSE_EVENT {
+            self.pending = Vec::new();
+            self.off = true;
+        }
+        None
+    }
+}
+
+fn find_event_end(b: &[u8]) -> Option<(usize, usize)> {
+    let lf = b.windows(2).position(|w| w == b"\n\n");
+    let crlf = b.windows(4).position(|w| w == b"\r\n\r\n");
+    match (lf, crlf) {
+        (Some(a), Some(c)) if c < a => Some((c, 4)),
+        (Some(a), _) => Some((a, 2)),
+        (None, Some(c)) => Some((c, 4)),
+        (None, None) => None,
+    }
+}
+
+fn is_terminal_event(event: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(event);
+    let mut data = String::new();
+    for line in text.lines() {
+        if let Some(d) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(d.strip_prefix(' ').unwrap_or(d));
+        }
+    }
+    let kind = serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+    matches!(
+        kind.as_deref(),
+        Some("response.completed" | "response.incomplete" | "response.failed")
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use http::header;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     use super::*;
+
+    #[test]
+    fn sse_terminal_ends_after_the_terminal_event() {
+        let mut t = SseTerminal::default();
+        let a = b"event: response.created\ndata: {\"type\":\"response.created\"}\n\nevent: response.completed\ndata: {\"type\":";
+        assert_eq!(t.feed(a), None);
+        let b = b"\"response.completed\",\"response\":{}}\n\ntrailing";
+        assert_eq!(t.feed(b), Some(b.len() - "trailing".len()));
+        assert_eq!(t.feed(b"more"), None);
+
+        let mut t = SseTerminal::default();
+        let c = b"data: {\"type\":\"response.failed\"}\r\n\r\n";
+        assert_eq!(t.feed(c), Some(c.len()));
+
+        let mut t = SseTerminal::default();
+        assert_eq!(
+            t.feed(b"data: {\"type\":\"response.output_text.delta\"}\n\n"),
+            None
+        );
+
+        // A separator split across chunks.
+        let mut t = SseTerminal::default();
+        assert_eq!(t.feed(b"data: {\"type\":\"response.completed\"}\r\n"), None);
+        assert_eq!(t.feed(b"\r"), None);
+        assert_eq!(t.feed(b"\nafter"), Some(1));
+    }
+
+    #[test]
+    fn sse_terminal_scans_each_byte_once() {
+        // A 4 MiB event fed a byte at a time: quadratic rescanning would take
+        // minutes; the terminal event after it still ends the stream.
+        let mut t = SseTerminal::default();
+        let big = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+            "x".repeat(4 << 20)
+        );
+        let started = std::time::Instant::now();
+        for b in big.as_bytes() {
+            assert_eq!(t.feed(std::slice::from_ref(b)), None);
+        }
+        assert!(t.pending.is_empty() && t.scanned == 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let end = b"data: {\"type\":\"response.incomplete\"}\n\n";
+        assert_eq!(t.feed(end), Some(end.len()));
+    }
+
+    #[test]
+    fn sse_terminal_only_scans_identity_bodies() {
+        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING};
+        let mut h = HeaderMap::new();
+        assert!(SseTerminal::for_response(true, &h).is_some());
+        assert!(SseTerminal::for_response(false, &h).is_none());
+        h.insert(CONTENT_ENCODING, HeaderValue::from_static("identity"));
+        assert!(SseTerminal::for_response(true, &h).is_some());
+        // A compressed stream is relayed whole: the core decodes it, and the
+        // terminal event's bytes are not visible in it anyway.
+        for enc in ["gzip", "zstd", "br"] {
+            h.insert(CONTENT_ENCODING, HeaderValue::from_static(enc));
+            assert!(SseTerminal::for_response(true, &h).is_none(), "{enc}");
+        }
+    }
 
     fn vec_args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
@@ -560,12 +998,17 @@ mod tests {
     }
 
     async fn spawn_test_bridge(token: &str) -> std::net::SocketAddr {
+        spawn_test_bridge_with(BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        ))
+        .await
+    }
+
+    async fn spawn_test_bridge_with(state: BridgeState) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = Arc::new(BridgeState {
-            token: token.to_string(),
-            pool: CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
-        });
+        let state = Arc::new(state);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let st = state.clone();
@@ -576,7 +1019,7 @@ mod tests {
                         async move { Ok::<_, Infallible>(handle_request(st, req).await) }
                     });
                     let _ = ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(io, svc)
+                        .serve_connection_with_upgrades(io, svc)
                         .await;
                 });
             }
@@ -613,7 +1056,7 @@ mod tests {
                             .to_string();
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         assert_eq!(ce, "zstd");
-                        assert_eq!(ae, "gzip, zstd");
+                        assert_eq!(ae, "zstd,gzip");
                         assert_eq!(&body[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
                         let mut r =
                             Response::new(full_body("data: {\"type\":\"response.completed\"}\n\n"));
@@ -699,14 +1142,544 @@ mod tests {
         let sse = resp.text().await.unwrap();
         assert!(sse.contains("response.completed"));
 
-        // 3. Verify /ws is removed (404 Not Found)
+        // 3. /ws exists now: a plain GET without the upgrade handshake is a
+        // bad request, a wrong token is still unauthorized.
         let ws_resp = client
             .get(format!("http://{bridge_addr}/ws"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(HEADER_BRIDGE_META, URL_SAFE_NO_PAD.encode(b"{\"method\":\"GET\",\"url\":\"wss://chatgpt.com/backend-api/codex/responses\"}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ws_resp.status(), StatusCode::BAD_REQUEST);
+        assert!(ws_resp.headers().contains_key(HEADER_BRIDGE_ERROR));
+        let ws_unauth = client
+            .get(format!("http://{bridge_addr}/ws"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ws_unauth.status(), StatusCode::UNAUTHORIZED);
+        let unknown = client
+            .post(format!("http://{bridge_addr}/nope"))
             .header(HEADER_BRIDGE_TOKEN, token)
             .send()
             .await
             .unwrap();
-        assert_eq!(ws_resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn bridge_auto_replays_turn_state_for_same_turn_tool_continuations_only() {
+        use std::sync::Mutex;
+
+        let seen_turn_states: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen_turn_states.clone();
+
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut call_num = 0usize;
+            while let Ok((tcp, _)) = up_listener.accept().await {
+                let seen_inner = seen_clone.clone();
+                call_num += 1;
+                let this_call = call_num;
+                tokio::spawn(async move {
+                    let io = TokioIo::new(tcp);
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let seen_req = seen_inner.clone();
+                        async move {
+                            let ts = req
+                                .headers()
+                                .get("x-codex-turn-state")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_string();
+                            seen_req.lock().unwrap().push(ts);
+                            let _ = req.into_body().collect().await;
+                            let mut r = Response::new(full_body(
+                                "data: {\"type\":\"response.completed\"}\n\n",
+                            ));
+                            r.headers_mut().insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("text/event-stream"),
+                            );
+                            let issued = if this_call <= 2 {
+                                "ts-turn-1"
+                            } else {
+                                "ts-turn-2"
+                            };
+                            r.headers_mut().insert(
+                                "x-codex-turn-state",
+                                HeaderValue::from_str(issued).unwrap(),
+                            );
+                            Ok::<_, Infallible>(r)
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let token = "test-secret-bridge-token-0123456789";
+        let bridge_addr = spawn_test_bridge(token).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let send_call = |scope: &str, body: &str| {
+            let spec = HttpRequestSpec {
+                method: "POST".to_string(),
+                url: format!("http://{up_addr}/backend-api/codex/responses"),
+                headers: vec![
+                    ("content-type".into(), "application/json".into()),
+                    (
+                        "thread-id".into(),
+                        "019b0000-0000-7000-8000-000000000001".into(),
+                    ),
+                ],
+                proxy: None,
+                follow_redirects: false,
+                allow_private: true,
+                allow_private_proxy: false,
+                compress_zstd: true,
+                cookie_scope: Some(scope.to_string()),
+                ephemeral: false,
+                from_bridge: true,
+            };
+            let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+            client
+                .post(format!("http://{bridge_addr}/http"))
+                .header(HEADER_BRIDGE_TOKEN, token)
+                .header(HEADER_BRIDGE_META, meta_b64)
+                .body(body.to_string())
+                .send()
+        };
+
+        // Call 1: Turn 1 Step 1 (user prompt) -> no turn_state sent; bridge records ts-turn-1.
+        let r1 = send_call(
+            "account:20",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"step 1"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let _ = r1.text().await.unwrap();
+
+        // Call 2: Turn 1 Step 2 (tool output continuation on same account) -> bridge replays ts-turn-1!
+        let r2 = send_call(
+            "account:20",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"step 1"}]},{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let _ = r2.text().await.unwrap();
+
+        // Call 3: Failover to account:21 on same tool continuation -> must NOT leak account:20's ts-turn-1!
+        let r3 = send_call(
+            "account:21",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"step 1"}]},{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        let _ = r3.text().await.unwrap();
+
+        // Call 4: Turn 2 Step 1 (new user message on account:20) -> must NOT replay Turn 1's ts-turn-1!
+        let r4 = send_call(
+            "account:20",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"step 1"}]},{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"id":"msg_input_u2","type":"message","role":"user","content":[{"type":"input_text","text":"step 2"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r4.status(), StatusCode::OK);
+        let _ = r4.text().await.unwrap();
+
+        let recorded = seen_turn_states.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["", "ts-turn-1", "", ""]);
+    }
+
+    #[tokio::test]
+    async fn bridge_zstd_mode_replays_turn_state_and_backfills_reasoning_signatures() {
+        let seen_reqs: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = seen_reqs.clone();
+        let fernet_sig = "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y";
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = upstream.accept().await else {
+                    break;
+                };
+                let seen_inner = seen_clone.clone();
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let seen_req = seen_inner.clone();
+                        async move {
+                            let ts = req
+                                .headers()
+                                .get("x-codex-turn-state")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_string();
+                            let ce = req
+                                .headers()
+                                .get("content-encoding")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_string();
+                            assert_eq!(ce, "zstd");
+                            let raw_bytes = req.into_body().collect().await.unwrap().to_bytes();
+                            let plain =
+                                zstd::stream::decode_all(std::io::Cursor::new(&raw_bytes)).unwrap();
+                            let json_val: serde_json::Value =
+                                serde_json::from_slice(&plain).unwrap();
+                            let call_num = {
+                                let mut g = seen_req.lock().unwrap();
+                                g.push((ts, json_val));
+                                g.len()
+                            };
+                            let sse = if call_num == 1 {
+                                format!(
+                                    "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"thinking\"}}],\"encrypted_content\":\"{fernet_sig}\"}}}}\n\n\
+                                     data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_abc\",\"name\":\"run\",\"arguments\":\"{{}}\"}}}}\n\n\
+                                     data: [DONE]\n\n"
+                                )
+                            } else {
+                                "data: [DONE]\n\n".to_string()
+                            };
+                            let mut resp = Response::new(full_body(sse));
+                            resp.headers_mut().insert(
+                                "content-type",
+                                HeaderValue::from_static("text/event-stream"),
+                            );
+                            if call_num == 1 {
+                                resp.headers_mut().insert(
+                                    "x-codex-turn-state",
+                                    HeaderValue::from_static("gAAAAABrD9TurnStateToken1"),
+                                );
+                            }
+                            Ok::<_, Infallible>(resp)
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let token = "bridge-secret-token-zstd-sig-test";
+        let bridge_addr = spawn_test_bridge(token).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send_zstd_bridge = |scope: &str, body_json: &str| {
+            let compressed =
+                zstd::stream::encode_all(std::io::Cursor::new(body_json.as_bytes()), 3).unwrap();
+            let spec = HttpRequestSpec {
+                method: "POST".to_string(),
+                url: format!("http://{upstream_addr}/backend-api/codex/responses"),
+                headers: vec![
+                    ("content-type".to_string(), "application/json".to_string()),
+                    ("content-encoding".to_string(), "zstd".to_string()),
+                    ("thread-id".to_string(), "thr-zstd-1".to_string()),
+                ],
+                allow_private: true,
+                cookie_scope: Some(scope.to_string()),
+                from_bridge: true,
+                ..Default::default()
+            };
+            let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+            client
+                .post(format!("http://{bridge_addr}/http"))
+                .header(HEADER_BRIDGE_TOKEN, token)
+                .header(HEADER_BRIDGE_META, meta_b64)
+                .body(compressed)
+                .send()
+        };
+
+        // Step 1 (zstd pre-compressed, just like Go clitransport):
+        let r1 = send_zstd_bridge(
+            "account:59",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"inspect"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let _ = r1.text().await.unwrap();
+
+        // Step 2 (zstd pre-compressed stateless Chat tool continuation: NO x-codex-turn-state header AND NO reasoning item!):
+        let r2 = send_zstd_bridge(
+            "account:59",
+            r#"{"model":"gpt-6.2-sol","stream":true,"input":[{"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"inspect"}]},{"type":"function_call","call_id":"call_abc","name":"run","arguments":"{}"},{"id":"fco_1","type":"function_call_output","call_id":"call_abc","output":"done"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let _ = r2.text().await.unwrap();
+
+        let captured = seen_reqs.lock().unwrap().clone();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0].0, "");
+        // Step 2 MUST carry BOTH the auto-replayed `x-codex-turn-state` AND the auto-backfilled `reasoning.encrypted_content`!
+        assert_eq!(captured[1].0, "gAAAAABrD9TurnStateToken1");
+        assert_eq!(captured[1].1["input"].as_array().unwrap().len(), 4);
+        assert_eq!(captured[1].1["input"][1]["type"], "reasoning");
+        assert_eq!(captured[1].1["input"][1]["encrypted_content"], fernet_sig);
+        assert_eq!(captured[1].1["input"][2]["type"], "function_call");
+    }
+
+    #[tokio::test]
+    async fn bridge_pools_excess_sessions_and_isolates_turn_state_and_reasoning() {
+        use serde_json::Value;
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Seen {
+            turn_state: String,
+            thread_id: String,
+            session_id: String,
+            leaked_pool_size: Option<String>,
+            leaked_pool_ttl: Option<String>,
+            leaked_turn_pool_size: Option<String>,
+            leaked_turn_ttl: Option<String>,
+            body: Value,
+        }
+
+        let seen_reqs: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen_reqs.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        let fernet_a =
+            "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6A";
+        let fernet_b =
+            "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6B";
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_req = seen_clone.clone();
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let seen_req = seen_req.clone();
+                        async move {
+                            let headers = req.headers().clone();
+                            let h = |name: &str| {
+                                headers
+                                    .get(name)
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_string()
+                            };
+                            let turn_state = h("x-codex-turn-state");
+                            let thread_id = h("thread-id");
+                            let session_id = h("session-id");
+                            let leaked_pool_size = headers
+                                .get("x-sub2api-codex-pool-size")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            let leaked_pool_ttl = headers
+                                .get("x-sub2api-codex-pool-ttl-min")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            let leaked_turn_pool_size = headers
+                                .get("x-sub2api-codex-turn-pool-size")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            let leaked_turn_ttl = headers
+                                .get("x-sub2api-codex-turn-ttl-min")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            let ce = h("content-encoding");
+                            let raw = req.into_body().collect().await.unwrap().to_bytes();
+                            let plain = if ce == "zstd" {
+                                zstd::stream::decode_all(std::io::Cursor::new(raw.as_ref()))
+                                    .unwrap()
+                            } else {
+                                raw.to_vec()
+                            };
+                            let json_val: Value = serde_json::from_slice(&plain).unwrap();
+                            let call_num = {
+                                let mut g = seen_req.lock().unwrap();
+                                g.push(Seen {
+                                    turn_state,
+                                    thread_id,
+                                    session_id,
+                                    leaked_pool_size,
+                                    leaked_pool_ttl,
+                                    leaked_turn_pool_size,
+                                    leaked_turn_ttl,
+                                    body: json_val,
+                                });
+                                g.len()
+                            };
+                            let (sig, ts_resp) = match call_num {
+                                1 => (fernet_a, Some("turn-state-conv-A")),
+                                3 => (fernet_b, Some("turn-state-conv-C")),
+                                _ => ("", None),
+                            };
+                            let sse = if ts_resp.is_some() {
+                                let call_id = if call_num == 1 { "call_a" } else { "call_c" };
+                                format!(
+                                    "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_{call_num}\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{sig}\"}}}}\n\n\
+                                     data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_{call_num}\",\"type\":\"function_call\",\"call_id\":\"{call_id}\",\"name\":\"run\",\"arguments\":\"{{}}\"}}}}\n\n\
+                                     data: [DONE]\n\n"
+                                )
+                            } else {
+                                "data: [DONE]\n\n".to_string()
+                            };
+                            let mut resp = Response::new(full_body(sse));
+                            resp.headers_mut().insert(
+                                "content-type",
+                                HeaderValue::from_static("text/event-stream"),
+                            );
+                            if let Some(ts_val) = ts_resp {
+                                resp.headers_mut()
+                                    .insert("x-codex-turn-state", HeaderValue::from_static(ts_val));
+                            }
+                            Ok::<_, Infallible>(resp)
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let token = "bridge-pool-isolation-test";
+        let bridge_addr = spawn_test_bridge(token).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send_conv = |logical_thread: &str, body_json: &str| {
+            let compressed =
+                zstd::stream::encode_all(std::io::Cursor::new(body_json.as_bytes()), 3).unwrap();
+            let spec = HttpRequestSpec {
+                method: "POST".to_string(),
+                url: format!("http://{upstream_addr}/backend-api/codex/responses"),
+                headers: vec![
+                    ("content-type".to_string(), "application/json".to_string()),
+                    ("content-encoding".to_string(), "zstd".to_string()),
+                    ("thread-id".to_string(), logical_thread.to_string()),
+                    ("session-id".to_string(), logical_thread.to_string()),
+                    ("x-sub2api-codex-pool-size".to_string(), "2".to_string()),
+                    (
+                        "x-sub2api-codex-pool-ttl-min".to_string(),
+                        "240".to_string(),
+                    ),
+                    (
+                        "x-sub2api-codex-turn-pool-size".to_string(),
+                        "5".to_string(),
+                    ),
+                    ("x-sub2api-codex-turn-ttl-min".to_string(), "10".to_string()),
+                ],
+                allow_private: true,
+                cookie_scope: Some("account:10".to_string()),
+                from_bridge: true,
+                ..Default::default()
+            };
+            let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+            client
+                .post(format!("http://{bridge_addr}/http"))
+                .header(HEADER_BRIDGE_TOKEN, token)
+                .header(HEADER_BRIDGE_META, meta_b64)
+                .body(compressed)
+                .send()
+        };
+
+        // 1. Conversation A starts Turn 1 (mints slot 0).
+        let r1 = send_conv(
+            "logical-conv-A",
+            r#"{"model":"gpt-6.2-sol","stream":true,"prompt_cache_key":"logical-conv-A","input":[{"id":"msg_a1","type":"message","role":"user","content":[{"type":"input_text","text":"task A"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let _ = r1.text().await.unwrap();
+
+        // 2. Conversation B starts Turn 1 (mints slot 1).
+        let r2 = send_conv(
+            "logical-conv-B",
+            r#"{"model":"gpt-6.2-sol","stream":true,"prompt_cache_key":"logical-conv-B","input":[{"id":"msg_b1","type":"message","role":"user","content":[{"type":"input_text","text":"task B"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let _ = r2.text().await.unwrap();
+
+        // 3. Conversation C starts Turn 1: pool_size=2, so it reuses LRU slot 0 (same pooled thread as A).
+        let r3 = send_conv(
+            "logical-conv-C",
+            r#"{"model":"gpt-6.2-sol","stream":true,"prompt_cache_key":"logical-conv-C","input":[{"id":"msg_c1","type":"message","role":"user","content":[{"type":"input_text","text":"task C"}]}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        let _ = r3.text().await.unwrap();
+
+        // 4. Conversation A continues with tool output: MUST replay `turn-state-conv-A` and `fernet_a`,
+        // even though Conversation C shared its outbound pooled thread ID!
+        let r4 = send_conv(
+            "logical-conv-A",
+            r#"{"model":"gpt-6.2-sol","stream":true,"prompt_cache_key":"logical-conv-A","input":[{"id":"msg_a1","type":"message","role":"user","content":[{"type":"input_text","text":"task A"}]},{"type":"function_call","call_id":"call_a","name":"run","arguments":"{}"},{"id":"fco_a","type":"function_call_output","call_id":"call_a","output":"ok A"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r4.status(), StatusCode::OK);
+        let _ = r4.text().await.unwrap();
+
+        // 5. Conversation C continues with tool output: MUST replay `turn-state-conv-C` and `fernet_b`!
+        let r5 = send_conv(
+            "logical-conv-C",
+            r#"{"model":"gpt-6.2-sol","stream":true,"prompt_cache_key":"logical-conv-C","input":[{"id":"msg_c1","type":"message","role":"user","content":[{"type":"input_text","text":"task C"}]},{"type":"function_call","call_id":"call_c","name":"run","arguments":"{}"},{"id":"fco_c","type":"function_call_output","call_id":"call_c","output":"ok C"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r5.status(), StatusCode::OK);
+        let _ = r5.text().await.unwrap();
+
+        let captured = seen_reqs.lock().unwrap().clone();
+        assert_eq!(captured.len(), 5);
+        let mut distinct_threads = HashSet::new();
+        for (idx, item) in captured.iter().enumerate() {
+            assert!(
+                item.leaked_pool_size.is_none(),
+                "call {idx} leaked x-sub2api-codex-pool-size: {:?}",
+                item.leaked_pool_size
+            );
+            assert!(
+                item.leaked_pool_ttl.is_none(),
+                "call {idx} leaked x-sub2api-codex-pool-ttl-min: {:?}",
+                item.leaked_pool_ttl
+            );
+            assert!(
+                item.leaked_turn_pool_size.is_none(),
+                "call {idx} leaked x-sub2api-codex-turn-pool-size: {:?}",
+                item.leaked_turn_pool_size
+            );
+            assert!(
+                item.leaked_turn_ttl.is_none(),
+                "call {idx} leaked x-sub2api-codex-turn-ttl-min: {:?}",
+                item.leaked_turn_ttl
+            );
+            assert_eq!(item.thread_id, item.session_id);
+            assert_eq!(item.body["prompt_cache_key"], item.thread_id);
+            assert!(!item.thread_id.starts_with("logical-conv-"));
+            distinct_threads.insert(item.thread_id.clone());
+        }
+        assert_eq!(
+            distinct_threads.len(),
+            2,
+            "3 conversations must converge into pool_size=2 outbound thread IDs: {distinct_threads:?}"
+        );
+        assert_eq!(captured[3].turn_state, "turn-state-conv-A");
+        assert_eq!(captured[3].body["input"][1]["encrypted_content"], fernet_a);
+        assert_eq!(captured[4].turn_state, "turn-state-conv-C");
+        assert_eq!(captured[4].body["input"][1]["encrypted_content"], fernet_b);
     }
 
     #[tokio::test]
@@ -715,6 +1688,31 @@ mod tests {
         assert!(err.contains("non-loopback"));
         let (_, addr) = bind_loopback_tcp("127.0.0.1:0").await.unwrap();
         assert!(addr.ip().is_loopback());
+    }
+
+    #[test]
+    fn redact_url_userinfo_removes_proxy_credentials() {
+        for (input, want) in [
+            ("", ""),
+            (
+                "connect failed: IO error: early eof",
+                "connect failed: IO error: early eof",
+            ),
+            (
+                "proxy socks5h://user:p@ss@proxy.test:7000 refused",
+                "proxy socks5h://***@proxy.test:7000 refused",
+            ),
+            (
+                "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+                "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+            ),
+            (
+                "a http://u:p@h:1/x?y=a@b and socks5://v:w@k",
+                "a http://***@h:1/x?y=a@b and socks5://***@k",
+            ),
+        ] {
+            assert_eq!(redact_url_userinfo(input), want, "{input}");
+        }
     }
 
     #[test]
@@ -734,5 +1732,451 @@ mod tests {
         assert!(hv.contains("\\u{1f680}"));
         assert!(hv.contains("(os error 10061)"));
         assert!(!hv.contains('\r') && !hv.contains('\n'));
+    }
+
+    /// Splits recorded client→server WebSocket bytes into frame headers:
+    /// `(fin, rsv1, opcode, masked, payload_len)`.
+    fn parse_client_frames(mut b: &[u8]) -> Vec<(bool, bool, u8, bool, usize)> {
+        let mut out = Vec::new();
+        while b.len() >= 2 {
+            let (b0, b1) = (b[0], b[1]);
+            let mut i = 2;
+            let mut len = (b1 & 0x7f) as usize;
+            if len == 126 {
+                len = u16::from_be_bytes([b[2], b[3]]) as usize;
+                i = 4;
+            } else if len == 127 {
+                len = u64::from_be_bytes(b[2..10].try_into().unwrap()) as usize;
+                i = 10;
+            }
+            let masked = b1 & 0x80 != 0;
+            if masked {
+                i += 4;
+            }
+            if b.len() < i + len {
+                break;
+            }
+            out.push((b0 & 0x80 != 0, b0 & 0x40 != 0, b0 & 0x0f, masked, len));
+            b = &b[i + len..];
+        }
+        out
+    }
+
+    /// Forwards one TCP connection to `target`, recording what the bridge sends.
+    async fn spawn_tap(
+        target: std::net::SocketAddr,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::AsyncWriteExt;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (client, _) = l.accept().await.unwrap();
+            let server = tokio::net::TcpStream::connect(target).await.unwrap();
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            let down = tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                let _ = cw.shutdown().await;
+            });
+            let mut seen = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match cr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        seen.extend_from_slice(&buf[..n]);
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = sw.shutdown().await;
+            down.abort();
+            seen
+        });
+        (addr, h)
+    }
+
+    #[tokio::test]
+    async fn ws_bridge_relays_with_the_official_frame_layer() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            Request as WsReq, Response as WsResp,
+        };
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::Message;
+
+        // Mock upstream: deflate enabled, 101 carries turn state + size limit.
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let upstream = tokio::spawn(async move {
+            let (tcp, _) = up.accept().await.unwrap();
+            #[allow(clippy::result_large_err)]
+            let cb = |req: &WsReq, mut resp: WsResp| {
+                assert_eq!(req.uri().path(), "/backend-api/codex/responses");
+                let h = resp.headers_mut();
+                h.insert("x-codex-turn-state", HeaderValue::from_static("ts-hs"));
+                h.insert(
+                    "x-codex-websocket-max-message-bytes",
+                    HeaderValue::from_static("4000000"),
+                );
+                h.insert("x-models-etag", HeaderValue::from_static("etag-1"));
+                Ok(resp)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async_with_config(
+                tcp,
+                cb,
+                Some(crate::ws_upstream::websocket_config()),
+            )
+            .await
+            .unwrap();
+            let mut pongs = 0;
+            let mut texts = Vec::new();
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Message::Text(t) => {
+                        let t = t.to_string();
+                        texts.push(t.clone());
+                        let _ = seen_tx.send(t.clone());
+                        if texts.len() == 1 {
+                            for ev in [
+                                r#"{"type":"response.created","response":{"id":"resp_1"}}"#,
+                                r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-later"}}"#,
+                                r#"{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1}}}"#,
+                            ] {
+                                ws.send(Message::text(ev)).await.unwrap();
+                            }
+                            ws.send(Message::Ping(b"hb".to_vec().into())).await.unwrap();
+                        }
+                        if t.contains("response.interrupt") {
+                            break;
+                        }
+                    }
+                    Message::Pong(p) => {
+                        assert_eq!(&p[..], b"hb");
+                        pongs += 1;
+                    }
+                    Message::Ping(_) => panic!("the client must never ping"),
+                    Message::Close(_) => panic!("the client must never send Close"),
+                    _ => {}
+                }
+            }
+            ws.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::from(4000),
+                reason: "bye".into(),
+            })))
+            .await
+            .unwrap();
+            // The bridge drops the socket without answering the Close.
+            while let Some(Ok(m)) = ws.next().await {
+                assert!(
+                    !matches!(m, Message::Close(_)),
+                    "close must not be answered"
+                );
+            }
+            (texts, pongs)
+        });
+        let (tap_addr, tap) = spawn_tap(up_addr).await;
+
+        let token = "test-secret-bridge-token-0123456789";
+        let bridge_addr = spawn_test_bridge(token).await;
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: format!("ws://{tap_addr}/backend-api/codex/responses"),
+            headers: vec![
+                ("authorization".into(), "Bearer tok".into()),
+                ("thread-id".into(), "th-1".into()),
+                (
+                    "openai-beta".into(),
+                    "responses_websockets=2026-02-06".into(),
+                ),
+                ("x-sub2api-codex-pool-size".into(), "0".into()),
+                ("x-sub2api-codex-turn-pool-size".into(), "0".into()),
+            ],
+            allow_private: true,
+            cookie_scope: Some("account:9".into()),
+            from_bridge: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{bridge_addr}/ws")
+            .into_client_request()
+            .unwrap();
+        let h = req.headers_mut();
+        h.insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        h.insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        // The core may offer compression; the loopback hop must not take it.
+        h.insert(
+            "sec-websocket-extensions",
+            HeaderValue::from_static("permessage-deflate; client_max_window_bits"),
+        );
+        let (mut core, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert!(resp.headers().get("sec-websocket-extensions").is_none());
+        let meta: HttpResponseMeta = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(resp.headers().get(HEADER_BRIDGE_RESP).unwrap().as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta.status, 101);
+        assert!(meta
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-codex-turn-state" && v == "ts-hs"));
+        assert!(meta
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-models-etag" && v == "etag-1"));
+
+        let create = |turn: &str, extra: &str| {
+            format!(
+                r#"{{"type":"response.create","model":"gpt-6","stream":true,{extra}"input":[],"client_metadata":{{"turn_id":"{turn}","x-codex-turn-state":"from-core"}}}}"#
+            )
+        };
+        // Turn 1: the handshake turn state is carried; the core's is dropped.
+        core.send(Message::text(create("t1", ""))).await.unwrap();
+        let first: serde_json::Value =
+            serde_json::from_str(&seen_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(first["client_metadata"]["x-codex-turn-state"], "ts-hs");
+        assert!(first["client_metadata"]["x-codex-ws-stream-request-start-ms"].is_string());
+        let mut events = Vec::new();
+        while events.len() < 3 {
+            if let Message::Text(t) = core.next().await.unwrap().unwrap() {
+                events.push(t.to_string());
+            }
+        }
+        assert_eq!(
+            events[2],
+            r#"{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1}}}"#
+        );
+
+        // Same turn, incremental and larger than one fragment.
+        let big = format!(r#""instructions_pad":"{}","#, "a".repeat(2_500_000));
+        core.send(Message::text(create(
+            "t1",
+            &format!(r#""previous_response_id":"resp_1",{big}"#),
+        )))
+        .await
+        .unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&seen_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(second["previous_response_id"], "resp_1");
+        assert_eq!(second["client_metadata"]["x-codex-turn-state"], "ts-hs");
+
+        // A response id this connection never produced is answered locally.
+        core.send(Message::text(create(
+            "t2",
+            r#""previous_response_id":"resp_elsewhere","#,
+        )))
+        .await
+        .unwrap();
+        let reply = loop {
+            if let Message::Text(t) = core.next().await.unwrap().unwrap() {
+                break t.to_string();
+            }
+        };
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["status"], 400);
+        assert_eq!(reply["error"]["code"], "previous_response_not_found");
+
+        // Control messages pass through byte for byte.
+        let interrupt = r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#;
+        core.send(Message::text(interrupt)).await.unwrap();
+        assert_eq!(seen_rx.recv().await.unwrap(), interrupt);
+
+        // The upstream close code reaches the core.
+        let close = loop {
+            match core.next().await {
+                Some(Ok(Message::Close(f))) => break f,
+                Some(Ok(_)) => continue,
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        };
+        let close = close.unwrap();
+        assert_eq!(u16::from(close.code), 4000);
+        assert_eq!(close.reason.as_str(), "bye");
+
+        let (texts, pongs) = upstream.await.unwrap();
+        assert_eq!(
+            texts.len(),
+            3,
+            "the foreign previous_response_id never went upstream"
+        );
+        assert_eq!(pongs, 1);
+
+        let raw = tap.await.unwrap();
+        let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = String::from_utf8_lossy(&raw[..head_end]);
+        assert!(head
+            .contains("sec-websocket-extensions: permessage-deflate; client_max_window_bits\r\n"));
+        let frames = parse_client_frames(&raw[head_end..]);
+        assert!(frames.iter().all(|f| f.3), "client frames are masked");
+        let shape: Vec<(bool, bool, u8)> = frames.iter().map(|f| (f.0, f.1, f.2)).collect();
+        assert_eq!(
+            shape,
+            vec![
+                (true, true, 0x1),   // turn 1, compressed
+                (true, false, 0xA),  // automatic pong
+                (false, true, 0x1),  // 1 MiB fragment, RSV1 on the first frame
+                (false, false, 0x0), // continuation
+                (true, false, 0x0),  // last continuation
+                (true, true, 0x1),   // interrupt
+            ]
+        );
+        assert!(frames[2].4 < 1024 * 1024, "every fragment is deflated");
+    }
+
+    #[tokio::test]
+    async fn ws_relays_are_capped() {
+        assert_eq!(MAX_WS_RELAYS, 1024);
+        let token = "test-secret-bridge-token-0123456789";
+        let mut state = BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(Arc::new(ChatGptCookieStore::new())),
+        );
+        state.ws_permits = Arc::new(tokio::sync::Semaphore::new(0));
+        let addr = spawn_test_bridge_with(state).await;
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: "ws://127.0.0.1:9/backend-api/codex/responses".into(),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(
+                    e.starts_with("local capacity: too many concurrent websocket relays"),
+                    "{e}"
+                );
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_local_errors_carry_the_bridge_error_header() {
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        // Nothing listens on the upstream port: a local error, not a rejection.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = closed.local_addr().unwrap();
+        drop(closed);
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: format!("ws://{dead}/backend-api/codex/responses"),
+            allow_private: true,
+            ..HttpRequestSpec::default()
+        };
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+        req.headers_mut().insert(
+            HEADER_BRIDGE_META,
+            HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                .unwrap(),
+        );
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(e.starts_with("connect failed: "), "{e}");
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 502, got {:?}", other.map(|(_, r)| r.status())),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_per_account_cap_rejects_locally_and_frees_on_close() {
+        use futures_util::StreamExt;
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = up.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                        while let Some(Ok(_)) = ws.next().await {}
+                    }
+                });
+            }
+        });
+        let token = "test-secret-bridge-token-0123456789";
+        let addr = spawn_test_bridge(token).await;
+        let dial = || {
+            let spec = HttpRequestSpec {
+                method: "GET".into(),
+                url: format!("ws://{up_addr}/backend-api/codex/responses"),
+                headers: vec![("x-sub2api-codex-ws-max-conns".into(), "1".into())],
+                allow_private: true,
+                cookie_scope: Some("account:42".into()),
+                ..HttpRequestSpec::default()
+            };
+            let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+            req.headers_mut()
+                .insert(HEADER_BRIDGE_TOKEN, HeaderValue::from_static(token));
+            req.headers_mut().insert(
+                HEADER_BRIDGE_META,
+                HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()))
+                    .unwrap(),
+            );
+            tokio_tungstenite::connect_async(req)
+        };
+        let (first, _) = dial().await.unwrap();
+        match dial().await {
+            Err(tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let e = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_ERROR)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(
+                    e.starts_with("local capacity: websocket connection limit for this account"),
+                    "{e}"
+                );
+                assert!(resp.headers().get(HEADER_BRIDGE_RESP).is_none());
+            }
+            other => panic!("expected 503, got {:?}", other.map(|(_, r)| r.status())),
+        }
+        drop(first);
+        // The slot is released when the relay ends.
+        let mut ok = false;
+        for _ in 0..50 {
+            if dial().await.is_ok() {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ok, "slot not released after the first relay closed");
     }
 }
