@@ -80,12 +80,14 @@ func TestAdjustBalanceManagedUsers(t *testing.T) {
 		"admin_any_bare": {UserID: adminAny, KeyID: 17, Permissions: []string{"balance:adjust"}},
 	}}, az))
 	e.h = engine
+	calls := 0
 	adjust := func(actor int64, key string, target int64) (int, map[string]any) {
-		var auth []string
+		calls++
+		headers := []string{"Idempotency-Key", "guard-" + itoa(int64(calls))}
 		if key != "" {
-			auth = []string{"Authorization", "Bearer " + core.AccessKeyPrefix + key}
+			headers = append(headers, "Authorization", "Bearer "+core.AccessKeyPrefix+key)
 		}
-		return e.call(actor, "POST", "/users/"+itoa(target)+"/balance/adjust", map[string]any{"amount": "1", "credit": true}, auth...)
+		return e.call(actor, "POST", "/users/"+itoa(target)+"/balance/adjust", map[string]any{"amount": "1", "credit": true, "note": "guard"}, headers...)
 	}
 	const allowed, noPermission, notManaged, notPlain = "allowed", "permission", "not managed", "not plain"
 	adjusted := 0

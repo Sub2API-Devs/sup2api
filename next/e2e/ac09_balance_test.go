@@ -33,7 +33,7 @@ func TestAC09_InsufficientBalance(t *testing.T) {
 	// A normal user cannot adjust at all (admins need no password
 	// confirmation; e.AdjustBalance below sends none).
 	r := tn.User.API(t, http.MethodPost, "/users/"+itoa(tn.User.UserID)+"/balance/adjust",
-		map[string]any{"amount": "100", "credit": true, "note": "self"})
+		map[string]any{"amount": "100", "credit": true, "note": "self"}, Header("Idempotency-Key", e.Name("self")))
 	if r.Status != 403 {
 		t.Fatalf("self adjust: %s", r)
 	}
