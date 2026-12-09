@@ -27,6 +27,24 @@ the service is published on `127.0.0.1:3130` by default; set
 | `~/sup2api/.env` | secrets and admin account, created on the first deploy (mode 600, never in git) |
 | volumes `sup2api_pgdata`, `sup2api_appdata`, `sup2api_market` | database, plugin files, market |
 
+### PostgreSQL memory
+
+The `pg` service reads three optional settings from `.env` (apply them with
+`docker compose ... up -d pg`, see below; the database is down for a few seconds):
+
+| Variable | Default | What |
+|---|---|---|
+| `PG_MEM_LIMIT` | `2g` | container memory limit (shared buffers, page cache, query memory) |
+| `PG_SHARED_BUFFERS` | `512MB` | PostgreSQL `shared_buffers`, about a quarter of the limit |
+| `PG_EFFECTIVE_CACHE_SIZE` | `1536MB` | planner hint `effective_cache_size`, about three quarters of the limit |
+
+Give the container room for the hot tables: when the database outgrows the
+limit, pages are reread from disk and console statistics time out
+(`statistics query timed out`). Check the size with
+`SELECT pg_size_pretty(pg_database_size(current_database()))`; a host with
+plenty of memory can use for example `PG_MEM_LIMIT=8g`,
+`PG_SHARED_BUFFERS=2GB`, `PG_EFFECTIVE_CACHE_SIZE=6GB`.
+
 ## Deploy / update
 
 ```bash
