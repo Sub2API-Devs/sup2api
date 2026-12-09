@@ -8,12 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心（控制台）与 codex 0.7.2（开发中，讨论串 #41）：用了重置次数后自动关闭详情、刷新账号行（无迁移，可滚动；插件协议 4、Host API 11、界面包 4.3.0 不变）
-
-- **控制台：插件详情标签页可以通知账号已变**（CONTRACTS §160.1、§91b.2）：`account.detail.tabs` 的组件 emit `changed` 后，控制台关闭账号详情并重新加载账号列表，行上的状态与用量马上更新，不用再刷新整页。老控制台忽略这个事件。核心的版本号在发布时确定（随下一个核心发布生效）。
-- **codex 0.7.2**（`hostCompat` 不变，`>=0.3.5 <0.4.0`；CONTRACTS §160.2，PLUGIN-CODEX §39）：用了重置次数后，重置页提示结果后 emit `changed`，详情关闭、这一行刷新为启用和新的用量；拒绝或出错时不关闭。consume 后的用量查询读到账号仍停用时（上游还没更新，或核心的查询租约被占用、返回了旧快照），等 1.5 秒、3 秒各再查一次，由新读数决定是否解除，窗口仍满时照旧不解除；修复了线上“重置已生效，但账号仍处于停用”的误报。
-- 部署：codex 0.7.2 可单独升级（再读用量在旧核心上同样生效）；关闭详情、刷新行要等带这次控制台改动的核心。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -27,6 +21,50 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-09
+
+### 核心 0.3.7 上 ec2pool 与 server 集群：codex 0.7.2、安全低危修复、统计超时修复（`e17c7e005`；迁移 0133，只加 `NOT VALID` 约束；两边都是 primary-first；网关仍 0.1.141）
+
+- **提交**：`e17c7e005`，分支 t42-int，由 develop `986a4d1a8`（PR #38）加上 PR #36、PR #37 合成，CI 全部通过。两台机器各自构建，`bin/sub2api` 的 sha256 都是 `524348348034dc571daecd803caa0ec6c361d1d90a99693903bd81d3ad03b47a`，逐字节相同。比对结果：只有核心两个二进制和 codex 0.7.1 → 0.7.2 有变化，其余内置插件复用 0.3.6 的已签名原包。核心升级完成后，codex 0.7.2 直接就是 active。
+- **ec2pool**（北京时间 18:05–21:11）：
+  - 备份：`/opt/sup2api-gw/backups/sup2api-pre-0.3.7-20261209T100532Z.dump`，sha256 `c2d8ff58…d5ea`。
+  - 清单 `2aa16ebd91ea9bd91fd92eee060834d4130502032290d7c68304a3e633ef9a10`。策略 primary-first-v1，`/readyz` 中断约 **4.1 秒**。
+  - 核验：迁移到 133；6 个插件 active，restarts 0；ERROR 0、panic 0。失败策略、审核设置、codex 设置、账号协议设置前后逐字节一致。PG 内存参数（2GB / 6GB / 8g）还在，pg 容器没有重建。
+  - 冒烟：HTTP 4 项都是 200，计费正常。原生 WS 5 轮中 2 轮全部完成，其余轮次有个别 turn 被上游返回 overloaded。
+  - 观察约 3 小时（排除冒烟）：4584 次请求，成功率 98.71%（升级前 1 小时为 98.37%）。没有 401、429，没有自动禁用。
+- **server 集群**（北京时间 21:14–21:40）：
+  - 备份：`~/sup2api-managed/backups/core-0.3.7-pre/before-0.3.7-20261209T131405Z.dump`，sha256 `b69a7d0c…5a2d`。
+  - 清单 `78014b7825f990878d20c72ac2d953628873f1fd8c94913dee54c33ef506eb6f`。因为有迁移，服务端不提供 rolling，改走 primary-first-v1（revision 619 → 621），`/readyz` 中断约 **8.7 秒**（公网 7.7 秒），停服时在途请求为 0。
+  - 核验：两节点都是 0.3.7；8 个插件 active，restarts 0。失败策略（revision 9）、codex 设置、审核的设置、流程、审核器、渠道、绑定（账号 129 mode=pre）和名单前后一致。审核 `/test` 结果符合预期：无害文本 pass，违规文本命中 high。
+  - 日志：sup2api-1 在计划停旧核心时有 1 条一次性 ERROR（PeriodicJobEnqueuer context canceled）；新核心启动后 ERROR 0、panic 0。
+  - 冒烟 8 个请求全部 200 并已计费。观察约 20 分钟，流量很少，只有 1 个上游 Google TPM 配额 429，与升级无关。
+- **回退**：迁移 133 执行后，updater 拒绝直接回退到 0.3.6（"target migration must start at the approved baseline schema"）。可选做法：
+  1. 首选：修复后发更高的版本。
+  2. 停服，删掉约束 `redeem_codes_value_positive` 和 schema_migrations 里的 0133 行，再回到 0.3.6（没有演练过）。
+  3. 停服后用部署前的备份整库恢复，会丢失升级后的数据。
+- 记录见共享目录 `thread42/deploy-ec2pool-0.3.7.md`、`thread42/deploy-server-0.3.7.md`。
+
+本次发布包含的改动：
+
+### 核心 0.3.7（控制台）与 codex 0.7.2（讨论串 #41，PR #38）：用了重置次数后自动关闭详情、刷新账号行（无迁移，可滚动；插件协议 4、Host API 11、界面包 4.3.0 不变）
+
+- **控制台：插件详情标签页可以通知账号已变**（CONTRACTS §160.1、§91b.2）：`account.detail.tabs` 的组件 emit `changed` 后，控制台关闭账号详情并重新加载账号列表，行上的状态与用量马上更新，不用再刷新整页。老控制台忽略这个事件。核心的版本号在发布时确定（随下一个核心发布生效）。
+- **codex 0.7.2**（`hostCompat` 不变，`>=0.3.5 <0.4.0`；CONTRACTS §160.2，PLUGIN-CODEX §39）：用了重置次数后，重置页提示结果后 emit `changed`，详情关闭、这一行刷新为启用和新的用量；拒绝或出错时不关闭。consume 后的用量查询读到账号仍停用时（上游还没更新，或核心的查询租约被占用、返回了旧快照），等 1.5 秒、3 秒各再查一次，由新读数决定是否解除，窗口仍满时照旧不解除；修复了线上“重置已生效，但账号仍处于停用”的误报。
+- 部署：codex 0.7.2 可单独升级（再读用量在旧核心上同样生效）；关闭详情、刷新行要等带这次控制台改动的核心。
+
+### 核心 0.3.7（讨论串 #36，PR #37）：安全审计低危项 L-2、L-3、L-4、L-5、L-7、L-9 修复（迁移 0133，只加 `NOT VALID` 约束；改库，走 primary-first；插件协议 4、Host API 11 不变）
+
+- **使用记录退款校验对象**（CONTRACTS §161.1）：`POST /usage/:id/refund` 要求调用者能调该记录所属用户的余额（与调余额同一规则），admin 不能再给自己名下的记录退款；每次退款写审计 `usage.refund`。
+- **管理员调余额**（CONTRACTS §161.2）：备注必填（≤ 200 字符），必须带 `Idempotency-Key`（≤ 64 字符，不带回 400）；扣款不能扣成负数（在余额行锁内判断，恰好扣到 0 允许），加款单笔 ≤ 100000，结果超出 numeric(20,8) 时回 400 而不是 500；同一事务写审计 `balance.adjust`（操作人、目标、金额、方向、备注、IP）。控制台“调整余额”弹窗的备注改为必填。直接调用这个接口的脚本要补上备注和 `Idempotency-Key`。
+- **最低余额**（CONTRACTS §161.3）：`min_balance` 必须 ≥ 0、至多 8 位小数。
+- **兑换码面值**（CONTRACTS §161.4）：面值不在 (0, 100000] 内的码（只可能是 0126 从 payment 插件复制来的旧码）兑换时按无效码处理，码保持未使用，记 WARN 日志（含码 id）。迁移 0133 给 `redeem_codes` 加 `CHECK (value > 0) NOT VALID`，历史数据不会让升级失败；升级前后可用 `SELECT id, value FROM redeem_codes WHERE value <= 0 OR value > 100000` 只读核对。
+- **控制台请求体上限**（CONTRACTS §161.5）：`BindJSON` / `BindStrictJSON` 最多读 1 MiB，超出回 413 `payload_too_large`；`/me/redeem` 超过 128 字节的输入先限流、再按无效码处理并计入失败，不再规范化。
+
+### 核心 0.3.7（讨论串 #37，PR #36）：控制台统计查询超时放宽；单机部署的 PG 内存参数可配（无迁移）
+
+- `usage/stats.go`：控制台的直接统计查询（自己的概览和汇总，不缓存）超时从 5 秒放宽到 15 秒，避免冷缓存时整页统计一起超时；实时数字每隔几秒轮询一次，仍保持 5 秒。
+- `next/deploy/single/compose.yml`：PG 的 `mem_limit` 默认值从 1g 改为 2g，`shared_buffers` 默认 512MB，`effective_cache_size` 默认 1536MB，三项都可以在 `.env` 里用 `PG_MEM_LIMIT`、`PG_SHARED_BUFFERS`、`PG_EFFECTIVE_CACHE_SIZE` 调整。线上 ec2pool 用的是 `compose.override.yml` 里的 pg 段（#37 调整），这次部署没有改动它。
 
 ## 2026-12-08
 
