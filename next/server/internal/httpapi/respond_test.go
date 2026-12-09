@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,5 +47,57 @@ func TestFailRetryAfter(t *testing.T) {
 		if got := w.Header().Get("Retry-After"); got != c.want {
 			t.Errorf("%v: Retry-After = %q, want %q", c.err, got, c.want)
 		}
+	}
+}
+
+// BindJSON and BindStrictJSON read at most MaxJSONBody of a body: a larger
+// one is 413 payload_too_large before it is decoded, one at the limit binds.
+func TestBindJSONBodyLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// {"s":"xxx..."} of exactly n bytes.
+	body := func(n int) string { return `{"s":"` + strings.Repeat("x", n-8) + `"}` }
+	for _, bind := range []struct {
+		name string
+		fn   func(*gin.Context, any) bool
+	}{{"BindJSON", BindJSON}, {"BindStrictJSON", BindStrictJSON}} {
+		for _, c := range []struct {
+			size   int
+			status int
+		}{{MaxJSONBody, http.StatusOK}, {MaxJSONBody + 1, http.StatusRequestEntityTooLarge}, {8 * MaxJSONBody, http.StatusRequestEntityTooLarge}} {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body(c.size)))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			var v struct {
+				S string `json:"s"`
+			}
+			ok := bind.fn(ctx, &v)
+			if ok != (c.status == http.StatusOK) {
+				t.Fatalf("%s %d bytes: bound = %v", bind.name, c.size, ok)
+			}
+			if ok {
+				if len(v.S) != c.size-8 {
+					t.Fatalf("%s %d bytes: decoded %d", bind.name, c.size, len(v.S))
+				}
+				continue
+			}
+			var out struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &out)
+			if w.Code != c.status || out.Error.Code != "payload_too_large" {
+				t.Fatalf("%s %d bytes: %d %s", bind.name, c.size, w.Code, w.Body.String())
+			}
+		}
+	}
+	// A malformed body is still invalid_argument.
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{"))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	if BindJSON(ctx, &struct{}{}) || w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed: %d %s", w.Code, w.Body.String())
 	}
 }

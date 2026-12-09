@@ -10,10 +10,12 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
 // The manual way out of the automatic policy (CONTRACTS §25.4).
@@ -167,8 +169,13 @@ func (s *Service) retryConfig(ctx context.Context, usageLogID int64) (resolved, 
 // applied, and refunding on top of that would be a second, unrelated credit. The key is "refund:{request_id}", distinct from the
 // reconcile loop's own "refund:{request_id}:reconcile", so an automatic
 // partial refund and a manual one can never silently collapse into one.
+//
+// The refund is a credit to the row's user, so the caller must be allowed to
+// adjust that user's balance (core.ActOnBalance, as POST
+// /users/:id/balance/adjust): an administrator cannot refund its own rows.
+// Each refund leaves an audit row in its transaction.
 func (s *Service) refundAbandoned(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := audit.Context(c)
 	id, ok := httpapi.PathID(c, "id")
 	if !ok {
 		return
@@ -193,6 +200,9 @@ func (s *Service) refundAbandoned(c *gin.Context) {
 			return core.ErrConflict.WithMessage("this usage row is no longer billed at its reservation")
 		}
 		userID, amount = row.p.UserID, row.totalCost
+		if err := core.GuardOrDeny(s.Users).CanActOnUsers(ctx, uid, core.ActOnBalance, userID); err != nil {
+			return err
+		}
 		if amount.Sign() <= 0 {
 			return core.ErrConflict.WithMessage("nothing was charged for this request")
 		}
@@ -220,7 +230,12 @@ func (s *Service) refundAbandoned(c *gin.Context) {
 		if err = tasksOfUsage(g, id).Updates(map[string]any{"claim_token": "", "lease_until": nil}).Error; err != nil {
 			return err
 		}
-		return settlementByID(g, entry.ID).Update("last_error", trunc("refunded by an administrator: "+note, 2000)).Error
+		if err := settlementByID(g, entry.ID).Update("last_error", trunc("refunded by an administrator: "+note, 2000)).Error; err != nil {
+			return err
+		}
+		return audit.Audit(ctx, tx, uid, "usage.refund", "usage_log", x.Itoa64(id), map[string]any{
+			"user_id": userID, "request_id": row.p.RequestID, "amount": amount.String(), "note": ch.Note, "ledger_id": ledgerRes.LedgerID,
+		})
 	})
 	if err != nil {
 		httpapi.Fail(c, err)
