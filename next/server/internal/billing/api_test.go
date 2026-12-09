@@ -186,16 +186,16 @@ func TestBalanceAndSettingsAPI(t *testing.T) {
 		t.Fatalf("adjust: %v", res)
 	}
 	res = data(e.mustCall(admin, 200, "POST", "/users/"+itoa(u)+"/balance/adjust",
-		map[string]any{"amount": "20", "credit": true}, "Idempotency-Key", "abc"))
+		map[string]any{"amount": "20", "credit": true, "note": "topup"}, "Idempotency-Key", "abc"))
 	if res["duplicate"] != true {
 		t.Fatalf("retry: %v", res)
 	}
-	e.mustCall(admin, 200, "POST", "/users/"+itoa(u)+"/balance/adjust", map[string]any{"amount": 2.5, "credit": false, "note": "fix"})
-	_, resp := e.call(admin, "POST", "/users/"+itoa(u)+"/balance/adjust", map[string]any{"amount": "-1", "credit": true})
+	e.mustCall(admin, 200, "POST", "/users/"+itoa(u)+"/balance/adjust", map[string]any{"amount": 2.5, "credit": false, "note": "fix"}, "Idempotency-Key", "fix")
+	_, resp := e.call(admin, "POST", "/users/"+itoa(u)+"/balance/adjust", map[string]any{"amount": "-1", "credit": true, "note": "x"}, "Idempotency-Key", "neg")
 	if errCode(resp) != "invalid_argument" {
 		t.Fatalf("negative: %v", resp)
 	}
-	_, resp = e.call(admin, "POST", "/users/999999/balance/adjust", map[string]any{"amount": "1", "credit": true})
+	_, resp = e.call(admin, "POST", "/users/999999/balance/adjust", map[string]any{"amount": "1", "credit": true, "note": "x"}, "Idempotency-Key", "nobody")
 	if errCode(resp) != "not_found" {
 		t.Fatalf("unknown user: %v", resp)
 	}

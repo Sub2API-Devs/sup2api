@@ -31,6 +31,8 @@ export default {
     amount: 'Amount',
     amountInvalid: 'Enter a positive amount with at most 8 decimals',
     notePlaceholder: 'e.g. top-up',
+    noteRequired: 'Enter the reason for the adjustment',
+    noteTooLong: 'At most {max} characters',
     done: 'Balance adjusted',
     doneBalance: 'Balance adjusted, new balance {balance}',
     duplicate: 'This adjustment was already applied'

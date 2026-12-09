@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { SFormModal, SInput } from '@sub2api/ui'
+import { ApiError } from '@sub2api/host'
+import { SFormModal, SInput, STextarea } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import EntityPicker from '@/components/EntityPicker.vue'
 import AdjustBalanceModal from './AdjustBalanceModal.vue'
@@ -22,9 +23,10 @@ async function opened(userId: number | null = null, stubbed = true) {
 /** The dialog is teleported: its text and nodes are read from the page. */
 const balance = () => document.body.querySelector('[data-testid="adjust-current-balance"]')
 const picker = (w: Awaited<ReturnType<typeof opened>>) => w.findComponent(EntityPicker)
-async function submit(w: Awaited<ReturnType<typeof opened>>, amount: string) {
+async function submit(w: Awaited<ReturnType<typeof opened>>, amount: string, note = 'top-up') {
   // the amount is the last text box (the picker's own, when it is one, comes first)
   await w.findAllComponents(SInput).at(-1)!.setValue(amount)
+  await w.findComponent(STextarea).setValue(note)
   w.findComponent(SFormModal).vm.$emit('submit')
   await flushPromises()
 }
@@ -40,8 +42,9 @@ describe('AdjustBalanceModal', () => {
     const w = await opened(7)
     expect(picker(w).props()).toMatchObject({ kind: 'user', id: '7' })
     expect(balance()?.textContent).toContain('12.5')
-    await submit(w, '20')
-    expect(mocks.post).toHaveBeenCalledWith('/users/7/balance/adjust', { amount: '20', credit: true, note: '' }, { headers: { 'Idempotency-Key': expect.any(String) } })
+    await submit(w, '20', '  goodwill  ')
+    // The reason goes trimmed, with a fresh Idempotency-Key (the server requires both).
+    expect(mocks.post).toHaveBeenCalledWith('/users/7/balance/adjust', { amount: '20', credit: true, note: 'goodwill' }, { headers: { 'Idempotency-Key': expect.stringMatching(/^.{1,64}$/) } })
     expect(w.emitted('done')).toHaveLength(1)
     expect(w.emitted('update:open')).toEqual([[false]])
     expect(mocks.refreshBalance).not.toHaveBeenCalled()
@@ -65,6 +68,29 @@ describe('AdjustBalanceModal', () => {
     expect(mocks.post).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('Choose a user')
     expect(document.body.textContent).toContain('Enter a positive amount')
+    expect(w.emitted('done')).toBeUndefined()
+  })
+
+  it('asks for a reason of at most 200 characters before sending anything', async () => {
+    const w = await opened(7)
+    await submit(w, '5', '   ')
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Enter the reason for the adjustment')
+    await submit(w, '5', '理'.repeat(201))
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('At most 200 characters')
+    await submit(w, '5', '理'.repeat(200))
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    expect(mocks.post.mock.calls[0][1]).toEqual({ amount: '5', credit: true, note: '理'.repeat(200) })
+  })
+
+  it("shows the server's refusal on the field it names", async () => {
+    mocks.post.mockRejectedValueOnce(
+      new ApiError(400, { code: 'invalid_argument', message: 'invalid', details: { fields: [{ field: 'amount', code: 'insufficient_balance', message: 'the balance 3 is less than the debit' }] } })
+    )
+    const w = await opened(7)
+    await submit(w, '5')
+    expect(document.body.textContent).toContain('the balance 3 is less than the debit')
     expect(w.emitted('done')).toBeUndefined()
   })
 
