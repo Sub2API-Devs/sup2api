@@ -192,6 +192,10 @@ const resetUsage = `{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reac
 func newResetEnv(t *testing.T) *resetEnv {
 	t.Helper()
 	e := &resetEnv{usage: resetUsage, snapshots: map[int64]*pluginv1.QuotaResult{}}
+	// Re-reads after a reset happen at once in tests.
+	delays := usageRetryDelays
+	usageRetryDelays = []time.Duration{0, 0}
+	t.Cleanup(func() { usageRetryDelays = delays })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == usagePath {
 			e.usageHeaders = append(e.usageHeaders, r.Header.Clone())
@@ -532,8 +536,78 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 2, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v, want account_restored false", got)
 	}
-	if len(e.client.clearCalls()) != 1 {
-		t.Error("CLEAR not attempted")
+	// The reading lifts the block (its CLEAR fails here), so the usage is
+	// read again after each retry delay, each reading asking for the CLEAR.
+	if n := len(e.client.clearCalls()); n != 1+len(usageRetryDelays) {
+		t.Errorf("CLEAR attempts = %d", n)
+	}
+}
+
+// Right after a consume the fresh reading may still show the used-up
+// window (wham/usage not updated yet, or the core's snapshot of a query in
+// flight): the usage is read again, and the reading that shows the reset
+// lifts the block.
+func TestResetConsumeRereadsUsageUntilRestored(t *testing.T) {
+	e := newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	stale := 1
+	e.client.refresh = func(ctx context.Context, id int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+		if stale > 0 {
+			stale--
+			return &pluginv1.RefreshAccountQuotaResponse{}, nil
+		}
+		return e.coreRefresh(ctx, id)
+	}
+	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+	var got ResetConsumeResponse
+	mustData(t, r.GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, AccountRestored: true, UsageRefreshed: true}) {
+		t.Errorf("answer = %+v", got)
+	}
+	if ids := e.client.refreshCalls(); len(ids) != 2 {
+		t.Errorf("refreshed = %v, want a second reading", ids)
+	}
+	if e.client.status != "active" {
+		t.Errorf("status = %s", e.client.status)
+	}
+}
+
+// A window the readings keep showing used up keeps the account blocked:
+// the reads stop after the retry delays and the reset lifts nothing itself.
+func TestResetConsumeStopsRereadingWhileStillFull(t *testing.T) {
+	e := newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.usage = `{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":1800600000}}}`
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}})
+	var got ResetConsumeResponse
+	mustData(t, r.GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, UsageRefreshed: true}) {
+		t.Errorf("answer = %+v, want account_restored false", got)
+	}
+	if ids := e.client.refreshCalls(); len(ids) != 1+len(usageRetryDelays) {
+		t.Errorf("refreshed = %v", ids)
+	}
+	if len(e.client.clearCalls()) != 0 || e.client.status != "auto_disabled" {
+		t.Errorf("clears = %v, status = %s", e.client.clearCalls(), e.client.status)
+	}
+
+	// A re-read that fails ends the retries with the fresh reading's answer.
+	e = newResetEnv(t)
+	e.client.status, e.client.reason = "auto_disabled", usageLimitReason+" until later"
+	e.consumeAnswer(200, `{"code":"reset","windows_reset":1}`)
+	calls := 0
+	e.client.refresh = func(context.Context, int64) (*pluginv1.RefreshAccountQuotaResponse, error) {
+		calls++
+		if calls == 1 {
+			return &pluginv1.RefreshAccountQuotaResponse{}, nil
+		}
+		return &pluginv1.RefreshAccountQuotaResponse{Error: "transient: usage endpoint status 503"}, nil
+	}
+	mustData(t, e.consume(map[string]any{"account_ids": []int64{resetDeviceID}}).GetBody(), &got)
+	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, UsageRefreshed: true}) || calls != 2 || len(e.client.clearCalls()) != 0 {
+		t.Errorf("answer = %+v, refreshes = %d, clears = %v", got, calls, e.client.clearCalls())
 	}
 }
 
@@ -706,7 +780,8 @@ func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
 		clears              int
 	}{
 		{"recovered", limited, resetUsage, 0, "active", 1},
-		{"revoked token", revoked, resetUsage, 0, "auto_disabled", 1},
+		// The reading's CLEAR leaves the token's disable; the usage is read again each retry.
+		{"revoked token", revoked, resetUsage, 0, "auto_disabled", 3},
 		{"weekly still full", limited, weekly, 0, "auto_disabled", 0},
 		{"no reading, usage limit", limited, `{}`, http.StatusServiceUnavailable, "active", 1},
 		{"no reading, revoked token", revoked, `{}`, http.StatusServiceUnavailable, "auto_disabled", 1},
