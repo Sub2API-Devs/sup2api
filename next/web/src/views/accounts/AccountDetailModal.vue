@@ -11,10 +11,12 @@ import AccountDetailOverview from './AccountDetailOverview.vue'
 // account type (account.detail.tabs; one declaring accountTypes, UI 3.8, only
 // for those types of its plugin). Each account opens on the overview. The
 // overview's own props and events (actions the list also offers) pass
-// through.
+// through. A plugin tab that changed the account on the server (a codex
+// reset spent) emits `changed`; the modal passes it on as `account-changed`
+// with the account's id so the list reloads it (CONTRACTS §91b.2).
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ open: boolean; account: Account | null }>()
-const emit = defineEmits<{ (e: 'update:open', v: boolean): void }>()
+const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'account-changed', id: number): void }>()
 const { t } = useI18n()
 const plugins = usePluginStore()
 
@@ -42,7 +44,7 @@ function tabLabel(pluginKey: string, name: string) {
   <SModal :open="open" :title="account?.name || ''" width="xl" @update:open="emit('update:open', $event)">
     <STabs v-if="account" v-model="tab" :tabs="tabs">
       <AccountDetailOverview v-if="tab === 'overview'" v-bind="$attrs" :account="account" />
-      <component :is="slot.component" v-else-if="slot" :account="account" />
+      <component :is="slot.component" v-else-if="slot" :account="account" @changed="emit('account-changed', account.id)" />
     </STabs>
   </SModal>
 </template>
