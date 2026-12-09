@@ -156,6 +156,30 @@ describe('declared plugin account actions and the toolbar slot (CONTRACTS §23.3
     expect(await open(0)).toMatchObject({ keys: ['overview', 'anthropic:Usage'], active: 'overview' })
   })
 
+  it('closes the detail and reloads the list when a plugin tab says the account changed', async () => {
+    // A tab that changes the account on the server (a codex reset) emits `changed`.
+    const ResetTab = { name: 'ResetTab', props: ['account'], emits: ['changed'], template: '<i />' }
+    mocks.slotEntries.mockImplementation((slot: string) => (slot === 'account.detail.tabs' ? [{ pluginKey: 'anthropic', name: 'Reset', component: ResetTab }] : []))
+    list.items.value = [row(29), row(30)]
+    mocks.get.mockImplementation(async (path: string) => list.items.value.find((a) => path === `/accounts/${a.id}`))
+    const w = render({
+      AccountDetailModal: false,
+      SModal: { props: ['open'], template: '<div v-if="open" data-testid="detail-modal"><slot /></div>' },
+      STabs: { props: ['tabs', 'modelValue'], emits: ['update:modelValue'], template: '<div><slot /></div>' }
+    })
+    dropdowns(w)[1].vm.$emit('select', 'detail')
+    await flushPromises()
+    w.getComponent(STabs).vm.$emit('update:modelValue', 'anthropic:Reset')
+    await flushPromises()
+    const tab = w.getComponent(ResetTab)
+    expect(tab.props('account')).toMatchObject({ id: 30 })
+    mocks.reload.mockClear()
+    tab.vm.$emit('changed')
+    await flushPromises()
+    expect(mocks.reload).toHaveBeenCalledOnce()
+    expect(w.find('[data-testid="detail-modal"]').exists()).toBe(false)
+  })
+
   it('shows quota column decorations only on rows of their plugin and account types, adding the column for them (UI 3.8)', async () => {
     const badge = (name: string, accountTypes?: string[]): SlotEntry => ({ pluginKey: 'dynweight', name, component: {}, accountTypes })
     const device = badge('DeviceQuota', ['device'])

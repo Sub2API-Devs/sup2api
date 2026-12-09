@@ -185,9 +185,16 @@ on('POST', '/users/:id/balance/adjust', (req) => {
   if (!u) return fail(404, 'not_found', 'user not found')
   const amount = String(req.body?.amount ?? '')
   if (!/^\d+(\.\d{1,8})?$/.test(amount) || Number(amount) <= 0) return invalid('amount', 'amount must be a positive decimal')
+  // As the core: a reason of at most 200 characters, an Idempotency-Key of at most 64, a credit of at most 100000.
+  const note = String(req.body?.note ?? '').trim()
+  if (!note) return invalid('note', 'enter the reason for the adjustment')
+  if ([...note].length > 200) return invalid('note', 'at most 200 characters')
+  const key = String(req.headers['idempotency-key'] ?? '').trim()
+  if (!key || key.length > 64) return fail(400, 'invalid_argument', 'the Idempotency-Key header is required, at most 64 characters')
+  if (req.body?.credit && Number(amount) > 100000) return invalid('amount', 'a credit is at most 100000')
   const delta = (req.body?.credit ? 1 : -1) * Number(amount)
   const next = Number(u.balance) + delta
-  if (next < 0) return fail(402, 'insufficient_balance', 'balance would become negative')
+  if (next < 0) return invalid('amount', `the balance ${u.balance} is less than the debit`)
   u.balance = next.toFixed(8)
-  return { id: nextId(), user_id: u.id, delta: delta.toFixed(8), balance_after: u.balance, kind: 'admin_adjust', ref_type: 'admin', ref_id: '', note: req.body?.note || '', created_at: now() }
+  return { id: nextId(), user_id: u.id, delta: delta.toFixed(8), balance_after: u.balance, kind: 'admin_adjust', ref_type: 'admin', ref_id: '', note, created_at: now() }
 })

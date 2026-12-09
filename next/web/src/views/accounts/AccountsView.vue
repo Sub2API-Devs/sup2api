@@ -203,6 +203,16 @@ async function openDetail(a: Account) {
   }
 }
 
+/**
+ * A plugin detail tab changed the account on the server (a codex reset
+ * spent, CONTRACTS §91b.2): the tab has shown its result, so the detail
+ * closes and the list reloads the row's status and usage.
+ */
+function onDetailChanged(id: number) {
+  if (detail.value?.id === id) detailOpen.value = false
+  list.reload()
+}
+
 // ---------------------------------------------------------------- quota / balance / credential refresh, reset status
 // The snapshot of every row arrives with the list; "refresh" asks the upstream
 // for one account (force), with duplicate in-flight clicks coalesced. The
@@ -466,6 +476,7 @@ const denseRows = ref(true)
       @refresh-quota="detail && quotaRefresh.refresh(detail.id)"
       @refresh-balance="detail && balanceRefresh.refresh(detail.id)"
       @refresh-creds="detail && credRefresh.refresh(detail)"
+      @account-changed="onDetailChanged"
     />
   </div>
 </template>

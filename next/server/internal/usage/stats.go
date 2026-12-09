@@ -39,9 +39,15 @@ type statsLimits struct {
 }
 
 var (
-	// directStats: a caller waits on the query alone (their own rows, the
-	// realtime figures).
-	directStats = statsLimits{timeout: "5s"}
+	// directStats: a caller waits on the query alone (their own overview and
+	// summaries, not cached). 15s rather than 5s: a cold page cache (the
+	// database bigger than PostgreSQL's memory) made a whole console page of
+	// otherwise millisecond queries time out together (2026-12-09, ec2pool).
+	directStats = statsLimits{timeout: "15s"}
+	// realtimeStats: the realtime figures, polled every few seconds over the
+	// last hour of rows; a slow answer is dropped (the UI shows a dash), so
+	// it keeps the short timeout.
+	realtimeStats = statsLimits{timeout: "5s"}
 	// snapshotStats: an operator's cached load (snapshot_cache.go) scans
 	// everyone's rows, runs once per key however many callers wait, and must
 	// end inside statsLoadTimeout.
@@ -366,7 +372,7 @@ func (s *Service) serveRealtime(c *gin.Context, f store.Conds) {
 	// Token counting is free and takes no part in rate limits (§18).
 	f.And("u.protocol NOT LIKE '%.count_tokens'")
 	var out Realtime
-	err := s.statsTx(ctx, directStats, func(tx *gorm.DB) error {
+	err := s.statsTx(ctx, realtimeStats, func(tx *gorm.DB) error {
 		return store.G(ctx, tx).Table("usage_logs u").Select(`count(*) FILTER (WHERE u.success),
 			COALESCE(sum(`+realtimeTokens+`) FILTER (WHERE u.success), 0),
 			count(*) FILTER (WHERE `+realtimeFailure+`)`).Scopes(f.Scope()).

@@ -86,6 +86,9 @@ func (allowAll) PermissionSet(context.Context, int64) (core.PermissionSet, error
 	return core.PermissionSet{Superuser: true}, nil
 }
 func (allowAll) CanGrant(context.Context, int64, []string) error { return nil }
+func (allowAll) CanActOnUsers(context.Context, int64, core.UserAction, ...int64) error {
+	return nil
+}
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -99,6 +102,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, db: db, bill: bill, ledger: &flakyLedger{Service: bill}}
 	f.svc = New(db, f.ledger, bill, pub, Options{FlushInterval: 10 * time.Millisecond, Workers: 2, RetryInterval: time.Hour, RetryAfter: time.Millisecond})
 	f.svc.Authz = allowAll{} // the caller holds every permission unless a test says otherwise
+	f.svc.Users = allowAll{} // and manages everyone (refunds)
 	// Most tests read their own writes; TestOperatorStatsCached turns these on.
 	f.svc.overviews = newSnapshotCache[Overview](0, 0)
 	f.svc.summaries = newSnapshotCache[[]SummaryRow](0, 0)
