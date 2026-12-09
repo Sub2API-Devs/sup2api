@@ -3563,10 +3563,14 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 统计查询（summary、overview）在只读事务里执行，`SET LOCAL statement_timeout = '5s'`。超时回 503 `unavailable`（「statistics query timed out; narrow the time range or filters」），界面显示错误与重试，不显示成 0。
 
-**管理员缓存加载放宽（2026-11-09，线上仪表盘超时）**：管理员的 overview、summary（走下文缓存的那条路）改为 `statement_timeout = '25s'`（小于缓存单次加载的 30 秒），并 `SET LOCAL work_mem = '128MB'`；自己的 `/me/usage/*` 和 `/usage/realtime` 仍是 5 秒、默认 work_mem。实现：`usage/stats.go` 的 `statsLimits`。
+**管理员缓存加载放宽（2026-11-09，线上仪表盘超时）**：管理员的 overview、summary（走下文缓存的那条路）改为 `statement_timeout = '25s'`（小于缓存单次加载的 30 秒），并 `SET LOCAL work_mem = '128MB'`；自己的 `/me/usage/*` 和 `/usage/realtime` 仍是 5 秒、默认 work_mem（2026-12-09 起 `/me/usage/*` 改为 15 秒，见下）。实现：`usage/stats.go` 的 `statsLimits`。
 - 原因：11-07 起 usage_logs 每天 4–6 万行，近 30 天约 20 万行（每行约 2KB）。sup2api 库在共享的 Supabase 实例上，页常被挤出缓存：热缓存时 overview 2.2s、7 天按天 summary 2.6s，冷缓存时只扫一遍 30 天就要 10s；仪表盘打开时同时发 5 条统计，一起超过 5 秒。
 - work_mem：规划器把 `to_char(created_at AT TIME ZONE …)` 的分组数估成和行数一样多（约 17 万，实际 7 个），work_mem 小时就把宽行排序写进约 160MB 临时文件；128MB（`hash_mem_multiplier` 2）时改走 HashAggregate，实际只用约 3MB，耗时少约 40%。64MB 不够。
 - 这只是止血：明细仍是实时扫描，行数再涨几倍还会超时。根治方案是小时汇总表，见 §66.8。
+
+**自己的统计放宽到 15 秒（2026-12-09，ec2pool 控制台超时）**：`/me/usage/overview`、`/me/usage/summary`（`directStats`）改为 `statement_timeout = '15s'`，work_mem 仍为默认；三个 realtime 接口单独用 `realtimeStats`，仍是 5 秒（每几秒轮询一次，超时只显示破折号）。
+- 原因：ec2pool 的 PG 容器内存只有 1GiB，`shared_buffers` 是默认的 128MB，而库有 1.8GB、usage_logs 单表 1GB，页面缓存被反复挤掉。平时只要毫秒级的查询（汇总表加最近 30–90 分钟的明细），冷缓存时控制台同一页并发的几条一起超过 5 秒（7 天 17 次）。
+- 根治在部署侧：单机 compose 的 PG 内存上限和缓存参数改成可配（`PG_MEM_LIMIT`、`PG_SHARED_BUFFERS`、`PG_EFFECTIVE_CACHE_SIZE`），默认调高，见 `deploy/single/README.md`。
 
 **缓存（2026-11-05，用户要求，参考旧版 sub2api 的仪表盘）**：管理员接口扫描全部用户的行，所以在进程内缓存，响应头 `X-Snapshot-Cache: hit|miss`。实现：`usage/snapshot_cache.go`。
 
