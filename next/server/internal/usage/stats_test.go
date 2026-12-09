@@ -192,8 +192,8 @@ func TestRealtime(t *testing.T) {
 }
 
 // An operator's cached load gets the longer timeout and the room to hash day
-// buckets; the caller's own query keeps the short timeout and the default
-// work_mem (CONTRACTS §66.3).
+// buckets; the caller's own query gets 15s and the default work_mem, and
+// the realtime figures 5s (CONTRACTS §66.3).
 func TestStatsLimits(t *testing.T) {
 	f := newFixture(t)
 	show := func(lim statsLimits) (timeout, workMem string) {
@@ -210,6 +210,9 @@ func TestStatsLimits(t *testing.T) {
 	require.Equal(t, "128MB", workMem)
 	uid := int64(1)
 	timeout, workMem = show(statsLimitsFor(&uid))
+	require.Equal(t, "15s", timeout)
+	require.Equal(t, defaultWorkMem, workMem)
+	timeout, workMem = show(realtimeStats)
 	require.Equal(t, "5s", timeout)
 	require.Equal(t, defaultWorkMem, workMem)
 }
