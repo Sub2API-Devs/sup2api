@@ -339,11 +339,13 @@ func (e *Env) CreatePrice(admin *Session, body map[string]any) gjson.Result {
 	return d
 }
 
-// AdjustBalance credits (credit=true) or debits a user's balance.
+// AdjustBalance credits (credit=true) or debits a user's balance; each
+// call is a new adjustment (a fresh Idempotency-Key, which the endpoint
+// requires).
 func (e *Env) AdjustBalance(admin *Session, userID int64, amount string, credit bool, note string) gjson.Result {
 	e.T.Helper()
 	return admin.OK(e.T, http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", userID),
-		map[string]any{"amount": amount, "credit": credit, "note": note})
+		map[string]any{"amount": amount, "credit": credit, "note": note}, Header("Idempotency-Key", e.Name("adjust")))
 }
 
 // Balance returns the user's own balance string.

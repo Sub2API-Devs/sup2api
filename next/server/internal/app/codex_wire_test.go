@@ -780,7 +780,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 
 	var token string
-	apiCall := func(method, path string, body any) (int, gjson.Result) {
+	apiCall := func(method, path string, body any, headers ...string) (int, gjson.Result) {
 		t.Helper()
 		doOnce := func(proof string) (int, []byte) {
 			var rdr io.Reader
@@ -803,6 +803,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			}
 			if proof != "" {
 				req.Header.Set("X-Verify-Proof", proof)
+			}
+			for i := 0; i+1 < len(headers); i += 2 {
+				req.Header.Set(headers[i], headers[i+1])
 			}
 			resp, err := httpCli.Do(req)
 			if err != nil {
@@ -840,9 +843,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		}
 		return status, gjson.ParseBytes(raw)
 	}
-	mustOK := func(method, path string, body any) gjson.Result {
+	mustOK := func(method, path string, body any, headers ...string) gjson.Result {
 		t.Helper()
-		status, res := apiCall(method, path, body)
+		status, res := apiCall(method, path, body, headers...)
 		if status < 200 || status >= 300 {
 			t.Fatalf("%s %s -> HTTP %d: %s", method, path, status, res.Raw)
 		}
@@ -927,7 +930,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	})
 	mustOK(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", adminID), map[string]any{
 		"amount": "100", "credit": true, "note": "seed",
-	})
+	}, "Idempotency-Key", "codex-wire-seed")
 	apiKey := mustOK(http.MethodPost, "/me/api-keys", map[string]any{
 		"name": "codex-wire-key", "group_id": groupID,
 	}).Get("key").String()

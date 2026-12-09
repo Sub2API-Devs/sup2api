@@ -214,10 +214,10 @@
 | GET `/prices/history/:expr_hash` | `price:read` |
 | GET `/me/balance` → `{balance}`；GET `/me/ledger`（`?kind=&from=&to=`） | `balance:self:read` |
 | GET `/ledger`（`?user_id=&kind=&from=&to=`） | `balance:all:read` |
-| POST `/users/:id/balance/adjust` `{amount, credit:bool, note}`，支持请求头 `Idempotency-Key` | `balance:adjust`（访问密钥须显式带它）；目标须是操作者可管理的用户（可管理目标，§43.6），本人也按此判断：超管可以给自己和任何人调，admin 不能给自己、其他 admin、超管调；不可管理 → 403 `details.reason = not_manageable`。目标还持有 `user` 以外的角色（operator、supplier、自定义角色）时，操作者的角色还要有 `balance:adjust:any`（超管专属；经访问密钥时密钥也须显式带它，与 `balance:adjust` 相同），否则 403 `details = {reason: "not_plain_user", role, missing: ["balance:adjust:any"]}`；所以按默认值 admin 只能给普通用户调（2026-11-13，用户要求） |
+| POST `/users/:id/balance/adjust` `{amount, credit:bool, note}`，必须带请求头 `Idempotency-Key`（≤ 64 字符），`note` 必填（≤ 200 字符），扣款不能扣成负数、加款单笔 ≤ `core.MaxCreditPerTx`，写审计（§160.2） | `balance:adjust`（访问密钥须显式带它）；目标须是操作者可管理的用户（可管理目标，§43.6），本人也按此判断：超管可以给自己和任何人调，admin 不能给自己、其他 admin、超管调；不可管理 → 403 `details.reason = not_manageable`。目标还持有 `user` 以外的角色（operator、supplier、自定义角色）时，操作者的角色还要有 `balance:adjust:any`（超管专属；经访问密钥时密钥也须显式带它，与 `balance:adjust` 相同），否则 403 `details = {reason: "not_plain_user", role, missing: ["balance:adjust:any"]}`；所以按默认值 admin 只能给普通用户调（2026-11-13，用户要求） |
 | GET `/me/usage`，GET `/me/usage/:id`，GET `/usage`，GET `/usage/:id`（筛选参数见 §15.2；`/me/usage` 不支持 `user_id`、`account_id`、`account_type`） | `usage:self:read` / `usage:all:read` |
 | GET `/usage/summary`（`/usage` 的全部筛选参数，加 `group_by=day\|model\|user\|ip`）；GET `/me/usage/summary`（限定当前用户，`group_by=day\|model\|ip`） | `usage:all:read` / `usage:self:read` |
-| GET/PUT `/settings/billing` `{min_balance, big_cost_warning_usd}`（`missing_price_policy` 2026-11-19 删除，§17.3） | `settings:read` / `settings:manage` |
+| GET/PUT `/settings/billing` `{min_balance, big_cost_warning_usd}`（`missing_price_policy` 2026-11-19 删除，§17.3；`min_balance` ≥ 0、至多 8 位小数，§160.3） | `settings:read` / `settings:manage` |
 
 价格表达式校验失败时 `details.fields[].message` 为 `{en, zh}`。表达式的问题（`/prices/validate` 的 `errors[]`、`warnings[]`，保存与试算失败时的 `details.errors`）是 Issue `{code, message: {en, zh}, detail?, line?, column?}`（`billing/expr.Issue`）：
 - `line`、`column` 从 1 开始，列按字符（Unicode 码点）计，相对于提交的表达式原文（不去首尾空白，`v1:` 前缀也算在内，所以与编辑器里的位置一致）；保存时存的是去掉首尾空白后的文本；问题没有位置时两个字段都不出现。语法错误用 expr-lang 报错的位置，括号不配对用那个括号的位置，`negative_multiplier` 指向倍数，`literal_argument_required`、`invalid_timezone` 指向那次函数调用，`unknown_usage_fact` 指向这个键第一次出现的 `u(...)`；冒烟测试、运行时错误、大额警告没有位置。
@@ -2038,7 +2038,7 @@ message RankedAccount {
 
 **多节点只跑一份**：`cluster` 锁（整个 sweep 持锁）+ claim 即租约（`UPDATE ... FOR UPDATE SKIP LOCKED RETURNING`，调插件前把 `next_check_at` 推后 3 分钟；节点中途死只损失一个租约）。**一个慢插件拖不死循环**：sweep 硬预算 2 分钟、单条目 30s、HTTP 20s；4 worker 并行；`interleaveByPlugin()` 按插件轮转（慢插件只拖累自己的条目）；所有落账写用 `WithoutCancel` + 15s 预算（插件把预算用光不能把记账一起拖掉）。
 
-**人工出口**：`POST /usage/:id/reconcile`、`POST /usage/:id/refund`，权限 `usage:settle`（新增 sensitive 权限——「能看使用记录」不该「能动钱」）。退款走 kind=`refund`，幂等键 `refund:{request_id}`。
+**人工出口**：`POST /usage/:id/reconcile`、`POST /usage/:id/refund`，权限 `usage:settle`（新增 sensitive 权限——「能看使用记录」不该「能动钱」）。退款走 kind=`refund`，幂等键 `refund:{request_id}`。退款还要求调用者能调这条记录所属用户的余额（`CanActOnUsers(…, ActOnBalance, 记录的 user_id)`，同余额调整），并写审计 `usage.refund`（§160.1）。
 
 设置行 `reconcile`：`max_reconcile_age_sec`(604800) / `reconcile_backoff`("10s,30s,1m,5m,15m") / `max_reconcile_attempts`(100，旧结算队列) / `max_poll_failures`(20)，`GET`/`PUT /settings/reconcile`。
 
@@ -9941,7 +9941,7 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 - **码**：`crypto/rand` 16 字节 → 32 位大写十六进制，显示成 4 位一组、`-` 连接（`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`）。规范化 = 去掉空白和 `-`、转大写；规范化后不是 32 位十六进制的输入直接按无效码处理，不查库。`code_hash` = 规范化后的码的 SHA-256 小写十六进制（与 payment 插件的哈希相同，0126 搬来的旧码照样能兑换），`code_tail` = 末 4 位。**库里只有哈希和末 4 位**，明文只出现在生成接口的那一次响应里（`Cache-Control: no-store`），审计日志也不记明文。
 - **状态**：库里存 `unused` / `used` / `voided`；`expired` 只在读出时由 `unused` 且 `expires_at <= now()` 推出，不落库。
 - **兑换**（`Service.Redeem`）：一个 `store.DB.Tx` 里一条条件更新 `UPDATE redeem_codes SET status='used', used_by, used_at WHERE code_hash = ? AND status = 'unused' AND (expires_at IS NULL OR expires_at > now()) RETURNING id, value`，没有更新到行按无效码处理 → `Ledger.ApplyTx` 入账（kind `redeem`，`ref_type = "redeem_code"`，`ref_id` = 码 id，幂等键 `redeem:<code_hash>`），一起提交；任何一步失败整体回滚，没有中间状态和重试任务。并发兑换同一个码时都排在这一行的行锁上，第一个提交后 PostgreSQL 对其余的重查条件，它们都更新不到行，只有一个兑换成功。“未使用且未过期”的条件在代码里只写一处（`redeemable`，列表的 `unused` 筛选也用它）。`ApplyTx` 回 `Duplicate`（只有码行被删后以同一哈希重建才会发生）当内部错误回滚。提交后调 `CacheBalance`（`core.CachingLedger`）刷新余额缓存。
-- **统一错误**：码不存在、格式不对、已使用、已作废、已过期一律 400 `invalid_redeem_code`“兑换码无效或已使用”（英文 `invalid or used redeem code`），不透露码是否存在。空码 400 `invalid_argument` `fields[{field:"code", code:"required"}]`，不计失败。
+- **统一错误**：码不存在、格式不对、已使用、已作废、已过期、面值不在 (0, `core.MaxCreditPerTx`] 内（§160.4）一律 400 `invalid_redeem_code`“兑换码无效或已使用”（英文 `invalid or used redeem code`），不透露码是否存在。空码 400 `invalid_argument` `fields[{field:"code", code:"required"}]`，不计失败。
 - **防爆破**：每个用户每分钟最多 5 次兑换（`core.Admitter`，app 传 `ratelimit.NewMinute(rdb, "redeem")`，计数在 Redis `rl:redeem:<uid>:rpmb`）；回 `invalid_redeem_code` 的失败计入 Redis `redeem:fail:<uid>`（`ratelimit.Lockout`，`RestartAtMax`），窗口从第一次失败起 1 小时，到第 10 次时窗口重新计 1 小时：期间 429 `rate_limited`“兑换失败次数过多，请稍后再试”，带 `details.retry_after_seconds` 与 `Retry-After` 头（§3.1）。超每分钟次数也是 429 `rate_limited`（“兑换过于频繁”）。先查锁定再计每分钟次数。账本或数据库出错不计失败。Redis 出错时记警告放行（§3.1；128 位的码猜不中，限流只是减速）；没有 Redis 时都不限。
 - **生成**（`Service.Generate`）：`count` 1–1000；`value` > 0、不超过 `core.MaxCreditPerTx`（100000，单次入账上限，旧 payment 插件 `ledger.credit` 的 `maxPerTx`，充值单笔也用它）、至多 8 位小数（错误信息里的上限由这些常量生成）；`expires_at` 可选，必须晚于现在；`notes` 至多 200 字符。违反时 400 `invalid_argument` 带 `fields`（字段名同请求）。一个事务里批量插入并写审计 `redeem_code.generate`（`target_type = "redeem_code"`，`target_id` 空，detail `{count, value, expires_at, first_id, last_id}`），操作人是调用者，`created_by` 记操作人。
 - **作废**（`Service.Void`）：`UPDATE … SET status='voided', voided_by=操作人 WHERE id=? AND status='unused'`（已过期的仍是 unused，可以作废），同一事务写审计 `redeem_code.void`（`target_id` = 码 id）。不存在 404，已使用或已作废 409 `conflict`“只能作废未使用的兑换码”。
@@ -11093,3 +11093,32 @@ codex 全部上游请求：
 - `ClassifyError`：402、403 spending-limit（不是封禁）、429 余额不足为“用满”。暂停到：错误响应体的重置时间（`reset_at`、`resets_at`、`resetAt`、`resetsAt`、`period_end`、`periodEnd`、`currentPeriod.end`，顶层或 `error` 下）→ KV 里的周期结束时间 → `Retry-After`（往往很短，排在周期结束之后，只在不知道周期结束时用）；取第一个晚于现在的，最长 31 天。有时间时回 `automatic_state` DISABLE（`until_unix`）并冷却到同一时刻，原因 `Grok usage limit reached until <RFC3339> (<来源>, <状态码>) [<code>]: <message>`；都没有时只冷却 15 分钟，原因 `Grok usage limit reached (<状态码>); billing period end unknown, retrying in 15m …`。其它错误的分类不变。原因去掉非法 UTF-8、截到 1000 字节内；“余额不足”只认明确的码和词（不再认宽泛的 “exhausted your”）。发布了故障策略时只有 DISABLE 被执行（§69），账号不能停用时冷却按策略走。
 - 快照残留：每次成功查询对这次没报的其余三个周期 key 报占位窗口（只有 `utilization_unknown`，其它字段全空）。按 159.7，占位只替换快照里已有的 key、不新增，所以周期类型变了时旧 key 的旧值（可能是 100%）被替换成未知，从没出现过的 key 不会多出空格。
 - 测试：grok `quota_test.go`（请求构造与头、三种类型、`api.x.ai` 不带 cli-chat-proxy 头、缺字段、百分比 > 100、各种结束时间格式、失败与脱敏、KV 记录；`ClassifyError` 的三种用满、各来源优先级、31 天上限、过去的时间被忽略、`Retry-After` 很短而 KV 有周期结束时取周期结束；账单页探针写 KV、其它错误不受影响；CLEAR 的前缀覆盖所有用满原因且不覆盖其它原因）、`manifest_test.go`（`query` 有、`autoRefresh` 无、窗口与标签、`hostCompat`）、账单页 `GrokBuildBillingTab.spec.ts`（说明文字）。
+
+## 160. 低危安全修复：退款与调余额的对象、原因、上限，兑换码面值，控制台请求体上限（2026-12-09，讨论串 #36，安全审计 L-2、L-3、L-4、L-5、L-7、L-9、I-8；迁移 0133（只加约束，`NOT VALID`）；插件协议（4）、Host API（11）不变；改契约：`POST /users/:id/balance/adjust` 必须带 `Idempotency-Key` 与 `note`，`usage.Service.Users`）
+
+### 160.1 使用记录退款校验对象（L-2）
+
+`POST /usage/:id/refund`（`usage:settle`）在锁住记录后、入账前调用 `CanActOnUsers(调用者, core.ActOnBalance, 记录的 user_id)`，规则与 `POST /users/:id/balance/adjust` 相同：admin 不能退自己名下的记录（403 `details.reason = not_manageable`），能退普通用户的；超管可以退自己的。没接上 `UserGuard`（`usage.Service.Users` 为 nil）时一律拒绝。成功的退款在同一事务里写审计：`action = usage.refund`，`target_type = usage_log`，`target_id` = 记录 id，操作人是调用者，`ip` 取自请求，`detail = {user_id, request_id, amount, note, ledger_id}`。被拒的退款不动钱、不写审计。
+
+### 160.2 管理员调余额（L-3、L-4、I-8）
+
+- `note` 去掉首尾空白后必填，至多 200 个字符（按 Unicode 字符计）；存的是去掉空白后的值。错误在字段 `note`（`required`、`too_long`）。
+- 请求头 `Idempotency-Key` 必填，去掉空白后 1–64 个字符，否则 400 `invalid_argument`（不再用随机 uuid 兜底）。64 保证账本键 `admin_adjust:<用户>:<操作者>:<头>` 最长 117 字节，在账本的 150 以内。
+- 加款单笔不超过 `core.MaxCreditPerTx`（100000），错误在字段 `amount`（`too_large`）。
+- 同一事务里先建并 `FOR UPDATE` 锁住 `user_balances` 的行，再判断：扣款后余额小于 0 → 400 字段 `amount`（`insufficient_balance`，消息带当前余额），恰好扣到 0 允许；加款后超过 numeric(20,8) 的上限 `999999999999.99999999` → 400 字段 `amount`（`too_large`），不再是数据库的 500。同一幂等键的重试（锁住后键已存在）不再判断，照旧回 `duplicate`。
+- 成功（非重复）的调整在同一事务里写审计：`action = balance.adjust`，`target_type = user`，`target_id` = 目标用户，`ip` 取自请求，`detail = {amount, direction: credit|debit, note, ledger_id, balance_after}`。
+- 控制台“调整余额”弹窗的备注改为必填（≤ 200 字符），每次提交带新的 `Idempotency-Key`。
+
+### 160.3 最低余额（L-5）
+
+`PUT /settings/billing` 的 `min_balance` 必须 ≥ 0、至多 8 位小数，否则字段错误 `min_balance`（`invalid`）。已存的值读时不变。
+
+### 160.4 兑换码面值（L-7）
+
+- 兑换（§140.14）在条件更新之后检查读回的面值：不在 (0, `core.MaxCreditPerTx`] 内时按无效码处理（同一个 400 `invalid_redeem_code`，计入失败次数），事务回滚，码仍是 unused；记一条 `WARN`（`code_id`、面值、用户，不含明文码）。这类码只可能是 0126 从 payment 插件复制来的旧码。
+- 迁移 0133 给 `redeem_codes` 加 `CONSTRAINT redeem_codes_value_positive CHECK (value > 0) NOT VALID`（可重跑：已有同名约束时跳过）。`NOT VALID` 让库里万一有的历史脏数据不会导致升级失败，约束对之后写入和更新的行生效；运维确认 `SELECT id, value FROM redeem_codes WHERE value <= 0` 为空后可以 `ALTER TABLE redeem_codes VALIDATE CONSTRAINT redeem_codes_value_positive`。
+
+### 160.5 控制台请求体上限（L-9）
+
+- `httpapi.BindJSON`、`BindStrictJSON` 用 `http.MaxBytesReader` 最多读 `httpapi.MaxJSONBody`（1 MiB），超出回 413 `payload_too_large`（与插件路由的上限同一错误码）。控制台的 JSON 请求都是表单或 id 列表，远小于它；插件包上传（multipart，自己的上限）、插件路由（`routes.MaxBodyBytes`）、网关请求（管理员设置的 `bodyLimit`）不经 `BindJSON`，不受影响。
+- `POST /me/redeem`：输入的码超过 128 字节时不做规范化，先过锁定与每分钟限次（`admit`），再按无效码处理并计入失败，和其它格式不对的码一样；128 字节以内照旧先规范化，空码仍是 `required`，不计失败也不计每分钟次数（§140.14 的约定不变）。
