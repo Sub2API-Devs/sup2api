@@ -110,7 +110,7 @@ func TestRealCoreResponsesWebSocket(t *testing.T) {
 	email, password := "ws-"+suffix+"@real.test", "Real-ws-pass!"
 	userID := admin.ok(http.MethodPost, "/users", map[string]any{"email": email, "display_name": email, "password": password, "role_keys": []string{"user"}}).id("data.id")
 	admin.grantGroup(userID, group)
-	admin.ok(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", userID), map[string]any{"amount": "20", "credit": true, "note": "real-core credit"})
+	admin.ok(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", userID), map[string]any{"amount": "20", "credit": true, "note": "real-core credit"}, map[string]string{"Idempotency-Key": "real-core-credit-" + suffix})
 	apiKey := admin.login(email, password).ok(http.MethodPost, "/me/api-keys", map[string]any{"name": "ws-" + suffix, "group_id": group}).str("data.key")
 
 	turn := func(conn *wsConn, input string) []apiResponse {

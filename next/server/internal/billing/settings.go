@@ -183,6 +183,10 @@ func (s *Service) putSettings(c *gin.Context) {
 		cur.PreConsumeTokens = *in.PreConsumeTokens
 	}
 	if in.MinBalance != nil {
+		// A negative minimum would be credit for every user.
+		if in.MinBalance.Sign() < 0 || !in.MinBalance.Equal(in.MinBalance.Round(8)) {
+			fields = append(fields, core.FieldError{Field: "min_balance", Code: "invalid", Message: "must be 0 or more, with at most 8 decimal places"})
+		}
 		cur.MinBalance = *in.MinBalance
 	}
 	if in.BigCostWarningUSD != nil {

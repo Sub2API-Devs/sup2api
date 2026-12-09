@@ -1,19 +1,22 @@
 package billing
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
@@ -145,10 +148,28 @@ func (s *Service) listLedger(c *gin.Context, userID *int64) {
 	httpapi.List(c, items, httpapi.Page{Page: page, PageSize: size, Total: total})
 }
 
-// POST /users/:id/balance/adjust {amount, credit, note}; an optional
-// Idempotency-Key header makes retries safe.
+// Limits of an administrator's balance adjustment (security audit L-3, L-4,
+// I-8).
+const (
+	// adjustNoteMax is the most characters of the reason an adjustment must
+	// give.
+	adjustNoteMax = 200
+	// adjustKeyMax is the most bytes of the Idempotency-Key header: the
+	// ledger key admin_adjust:<user>:<operator>:<header> is then at most
+	// 13+19+1+19+1+64 = 117 bytes, within the ledger's 150.
+	adjustKeyMax = 64
+)
+
+// balanceMax is the largest balance numeric(20,8) holds.
+var balanceMax = decimal.RequireFromString("999999999999.99999999")
+
+// POST /users/:id/balance/adjust {amount, credit, note}. The Idempotency-Key
+// header is required (a retry with it is answered as the duplicate), so is
+// a reason (note). A credit is at most core.MaxCreditPerTx, a debit at most
+// the balance, both decided under the balance row's lock; the change and its
+// audit row are one transaction.
 func (s *Service) adjustBalance(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := audit.Context(c)
 	id, ok := httpapi.PathID(c, "id")
 	if !ok {
 		return
@@ -161,18 +182,28 @@ func (s *Service) adjustBalance(c *gin.Context) {
 	if !httpapi.BindJSON(c, &in) {
 		return
 	}
-	// Limit to numeric(20,8) max to prevent database overflow
-	maxAmount := decimal.RequireFromString("999999999999.99999999")
-	if in.Amount.GreaterThan(maxAmount) {
-		httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("amount exceeds maximum allowed"))
+	note := strings.TrimSpace(in.Note)
+	var fields []core.FieldError
+	switch {
+	case note == "":
+		fields = append(fields, core.NewFieldError(ctx, "note", "required", "enter the reason for the adjustment", "请填写调整原因"))
+	case utf8.RuneCountInString(note) > adjustNoteMax:
+		fields = append(fields, core.NewFieldError(ctx, "note", "too_long",
+			fmt.Sprintf("at most %d characters", adjustNoteMax), fmt.Sprintf("最多 %d 个字符", adjustNoteMax)))
+	}
+	if in.Credit && in.Amount.GreaterThan(core.MaxCreditPerTx) {
+		fields = append(fields, core.NewFieldError(ctx, "amount", "too_large",
+			"a credit is at most "+core.MaxCreditPerTx.String(), "单次加款不能超过 "+core.MaxCreditPerTx.String()))
+	}
+	if len(fields) > 0 {
+		httpapi.Fail(c, core.InvalidFields(fields...))
 		return
 	}
 	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	if key == "" {
-		key = uuid.NewString()
-	}
-	if len(key) > 100 {
-		httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("Idempotency-Key too long"))
+	if key == "" || len(key) > adjustKeyMax {
+		httpapi.Fail(c, core.ErrInvalidArgument.WithMessage(core.Text(ctx,
+			fmt.Sprintf("the Idempotency-Key header is required, at most %d characters", adjustKeyMax),
+			fmt.Sprintf("必须带 Idempotency-Key 请求头，最多 %d 个字符", adjustKeyMax))))
 		return
 	}
 	operator, _ := core.UserID(ctx)
@@ -182,22 +213,79 @@ func (s *Service) adjustBalance(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	// Scope the idempotency key to target user and operator to prevent cross-user reuse
-	scopedKey := fmt.Sprintf("admin_adjust:%d:%d:%s", id, operator, key)
-	res, err := s.Apply(ctx, core.LedgerChange{
-		UserID:         id,
-		Amount:         in.Amount,
-		Credit:         in.Credit,
-		Kind:           core.LedgerKindAdminAdjust,
-		RefType:        "admin",
-		RefID:          x.Itoa64(operator),
-		IdempotencyKey: scopedKey,
+	ch := core.LedgerChange{
+		UserID:  id,
+		Amount:  in.Amount,
+		Credit:  in.Credit,
+		Kind:    core.LedgerKindAdminAdjust,
+		RefType: "admin",
+		RefID:   x.Itoa64(operator),
+		// Scoped to target user and operator to prevent cross-user reuse.
+		IdempotencyKey: fmt.Sprintf("admin_adjust:%d:%d:%s", id, operator, key),
 		OperatorID:     nullID(operator),
-		Note:           in.Note,
+		Note:           note,
+	}
+	if err := validateChange(&ch); err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	var res *core.LedgerResult
+	err := s.db.Tx(ctx, func(tx *gorm.DB) error {
+		if err := lockAdjustable(ctx, tx, ch); err != nil {
+			return err
+		}
+		var err error
+		if res, err = s.ApplyTx(ctx, tx, ch); err != nil || res.Duplicate {
+			return err
+		}
+		direction := "debit"
+		if ch.Credit {
+			direction = "credit"
+		}
+		return audit.Audit(ctx, tx, operator, "balance.adjust", "user", x.Itoa64(id), map[string]any{
+			"amount": ch.Amount.Round(8).String(), "direction": direction, "note": note,
+			"ledger_id": res.LedgerID, "balance_after": res.BalanceAfter.String(),
+		})
 	})
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
 	}
+	if !res.Duplicate {
+		s.CacheBalance(ctx, id, res.LedgerID, res.BalanceAfter)
+	}
 	httpapi.OK(c, gin.H{"ledger_id": res.LedgerID, "balance_after": res.BalanceAfter, "duplicate": res.Duplicate})
+}
+
+// lockAdjustable locks the user's balance row (creating it first) and
+// refuses an adjustment that would take the balance below zero or beyond
+// numeric(20,8). A retry of an adjustment already applied (its key is
+// there once the lock is held) is not checked again: ApplyTx answers it as
+// the duplicate.
+func lockAdjustable(ctx context.Context, tx *gorm.DB, ch core.LedgerChange) error {
+	if err := store.RequireTx(tx); err != nil {
+		return err
+	}
+	g := store.G(ctx, tx)
+	if err := ensureBalance(g, ch.UserID); err != nil {
+		return err
+	}
+	var bal decimal.Decimal
+	if err := g.Model(&model.UserBalance{}).Select("balance").Where("user_id = ?", ch.UserID).
+		Clauses(store.ForUpdate()).Row().Scan(&bal); err != nil {
+		return err
+	}
+	if dup, err := findLedger(ctx, tx, ch.IdempotencyKey); err != nil || dup != nil {
+		return err
+	}
+	amount := ch.Amount.Round(8)
+	switch {
+	case !ch.Credit && bal.LessThan(amount):
+		return core.InvalidFields(core.NewFieldError(ctx, "amount", "insufficient_balance",
+			"the balance "+bal.String()+" is less than the debit", "当前余额 "+bal.String()+" 不足以扣除这笔金额"))
+	case ch.Credit && bal.Add(amount).GreaterThan(balanceMax):
+		return core.InvalidFields(core.NewFieldError(ctx, "amount", "too_large",
+			"the balance would exceed "+balanceMax.String(), "余额将超过上限 "+balanceMax.String()))
+	}
+	return nil
 }

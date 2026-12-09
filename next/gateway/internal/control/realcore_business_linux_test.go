@@ -202,7 +202,7 @@ func newStreamTenant(t *testing.T, admin *apiClient, mockURL, suffix string) str
 	email, password := "stream-"+suffix+"@real.test", "Real-"+suffix+"-pass!"
 	user := admin.ok(http.MethodPost, "/users", map[string]any{"email": email, "display_name": email, "password": password, "role_keys": []string{"user"}}).id("data.id")
 	admin.grantGroup(user, group)
-	admin.ok(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", user), map[string]any{"amount": "20", "credit": true, "note": "real-core credit"})
+	admin.ok(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", user), map[string]any{"amount": "20", "credit": true, "note": "real-core credit"}, map[string]string{"Idempotency-Key": "real-core-credit-" + suffix})
 	tn.apiKey = admin.login(email, password).ok(http.MethodPost, "/me/api-keys", map[string]any{"name": "stream-" + suffix, "group_id": group}).str("data.key")
 	return tn
 }
