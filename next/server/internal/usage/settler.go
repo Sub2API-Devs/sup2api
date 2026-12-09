@@ -120,6 +120,9 @@ type Service struct {
 	// Authz answers the console statistics' optional sections (users and
 	// accounts in GET /usage/overview); nil hides them.
 	Authz core.Authorizer
+	// Users decides whose reservation an operator may refund (POST
+	// /usage/:id/refund); nil refuses all.
+	Users core.UserGuard
 	// overviews and summaries keep the operator's statistics briefly: they
 	// scan every user's rows (snapshot_cache.go).
 	overviews *snapshotCache[Overview]

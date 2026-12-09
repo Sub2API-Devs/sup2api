@@ -153,6 +153,7 @@ func (b *boot) buildIdentity() error {
 		}
 	}
 	b.settler.Authz = az
+	b.settler.Users = az
 	b.bill.Authz = az
 	b.bill.Users = az
 	b.idm = iam.New(iam.Deps{DB: b.db, Redis: b.rdb, SessionRedis: b.sessRdb, Config: b.cfg, Events: b.events, Authz: az, Owners: az, Bus: b.cl.Bus,

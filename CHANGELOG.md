@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心（开发中，讨论串 #36）：安全审计低危项 L-2、L-3、L-4、L-5、L-7、L-9 修复（迁移 0133，只加 `NOT VALID` 约束；改库，走 primary-first；插件协议 4、Host API 11 不变）
+
+- **使用记录退款校验对象**（CONTRACTS §160.1）：`POST /usage/:id/refund` 要求调用者能调该记录所属用户的余额（与调余额同一规则），admin 不能再给自己名下的记录退款；每次退款写审计 `usage.refund`。
+- **管理员调余额**（CONTRACTS §160.2）：备注必填（≤ 200 字符），必须带 `Idempotency-Key`（≤ 64 字符，不带回 400）；扣款不能扣成负数（在余额行锁内判断，恰好扣到 0 允许），加款单笔 ≤ 100000，结果超出 numeric(20,8) 时回 400 而不是 500；同一事务写审计 `balance.adjust`（操作人、目标、金额、方向、备注、IP）。控制台“调整余额”弹窗的备注改为必填。直接调用这个接口的脚本要补上备注和 `Idempotency-Key`。
+- **最低余额**（CONTRACTS §160.3）：`min_balance` 必须 ≥ 0、至多 8 位小数。
+- **兑换码面值**（CONTRACTS §160.4）：面值不在 (0, 100000] 内的码（只可能是 0126 从 payment 插件复制来的旧码）兑换时按无效码处理，码保持未使用，记 WARN 日志（含码 id）。迁移 0133 给 `redeem_codes` 加 `CHECK (value > 0) NOT VALID`，历史数据不会让升级失败；升级前后可用 `SELECT id, value FROM redeem_codes WHERE value <= 0 OR value > 100000` 只读核对。
+- **控制台请求体上限**（CONTRACTS §160.5）：`BindJSON` / `BindStrictJSON` 最多读 1 MiB，超出回 413 `payload_too_large`；`/me/redeem` 超过 128 字节的输入先限流、再按无效码处理并计入失败，不再规范化。
+
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
