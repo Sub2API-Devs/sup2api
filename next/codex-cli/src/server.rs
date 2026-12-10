@@ -613,6 +613,7 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
                 prepared.pool_cfg,
                 prepared.logical_headers,
                 state.pool.session_pool().clone(),
+                Some(state.pool.cookies_arc().clone()),
                 ws_upstream::max_message_bytes(&headers),
                 ws_upstream::handshake_turn_state(&headers),
             );
@@ -2178,5 +2179,201 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(ok, "slot not released after the first relay closed");
+    }
+
+    #[tokio::test]
+    async fn bridge_strips_stale_turn_state_on_new_user_turn_and_evicts_affinity_on_529() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let captured_turn_states: Arc<std::sync::Mutex<Vec<Option<String>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_clone = captured_turn_states.clone();
+
+        tokio::spawn(async move {
+            let req_seq = Arc::new(AtomicUsize::new(0));
+            while let Ok((tcp, _)) = upstream.accept().await {
+                let cap = captured_clone.clone();
+                let seq = req_seq.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(tcp);
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let cap_req = cap.clone();
+                        let seq_req = seq.clone();
+                        async move {
+                            let ts_hdr = req
+                                .headers()
+                                .get("x-codex-turn-state")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            cap_req.lock().unwrap().push(ts_hdr);
+                            let _ = req.into_body().collect().await;
+                            let step = seq_req.fetch_add(1, Ordering::SeqCst);
+                            let mut r = match step {
+                                0 => {
+                                    let mut r = Response::new(full_body(r#"{"output":[]}"#));
+                                    r.headers_mut().insert(
+                                        "x-codex-turn-state",
+                                        HeaderValue::from_static("ts-turn-1"),
+                                    );
+                                    r
+                                }
+                                1 => {
+                                    let mut r = Response::new(full_body(
+                                        r#"{"error":{"code":"server_is_overloaded"}}"#,
+                                    ));
+                                    *r.status_mut() = StatusCode::from_u16(529).unwrap();
+                                    r
+                                }
+                                _ => Response::new(full_body(r#"{"output":[]}"#)),
+                            };
+                            r.headers_mut().insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            );
+                            Ok::<_, Infallible>(r)
+                        }
+                    });
+                    let _ = ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let cookies = Arc::new(ChatGptCookieStore::new());
+        let chatgpt_url =
+            url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let token = "test-secret-bridge-token-0123456789";
+        let bridge_addr = spawn_test_bridge_with(BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::new(cookies.clone()),
+        ))
+        .await;
+
+        let base_headers = vec![
+            (
+                "thread-id".to_string(),
+                "019b0000-0000-7000-8000-000000000001".to_string(),
+            ),
+            (
+                "session-id".to_string(),
+                "019b0000-0000-7000-8000-000000000001".to_string(),
+            ),
+            ("x-sub2api-codex-pool-size".to_string(), "0".to_string()),
+            (
+                "x-sub2api-codex-turn-pool-size".to_string(),
+                "0".to_string(),
+            ),
+        ];
+        let expected_scope =
+            crate::cookies::resolve_account_scope(Some("account:529"), None, &base_headers);
+        let seed_cookies = [
+            HeaderValue::from_static("__cf_bm=warm_cf_bm; Path=/"),
+            HeaderValue::from_static("__oailb=sticky_overloaded_worker; Path=/"),
+            HeaderValue::from_static("__cflb=sticky_cflb_worker; Path=/"),
+        ];
+        cookies.set_cookies(&expected_scope, &mut seed_cookies.iter(), &chatgpt_url);
+
+        let cli = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send_via_bridge = |extra_ts: Option<&str>, body_json: serde_json::Value| {
+            let cli = cli.clone();
+            let mut hdrs = base_headers.clone();
+            if let Some(ts) = extra_ts {
+                hdrs.push(("x-codex-turn-state".to_string(), ts.to_string()));
+            }
+            async move {
+                let spec = HttpRequestSpec {
+                    method: "POST".to_string(),
+                    url: format!("http://{upstream_addr}/backend-api/codex/responses"),
+                    headers: hdrs,
+                    allow_private: true,
+                    cookie_scope: Some("account:529".to_string()),
+                    ..Default::default()
+                };
+                let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+                let resp = cli
+                    .post(format!("http://{bridge_addr}/http"))
+                    .header(HEADER_BRIDGE_TOKEN, token)
+                    .header(HEADER_BRIDGE_META, meta_b64)
+                    .body(serde_json::to_vec(&body_json).unwrap())
+                    .send()
+                    .await
+                    .unwrap();
+                let resp_meta_b64 = resp
+                    .headers()
+                    .get(HEADER_BRIDGE_RESP)
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                let resp_meta: HttpResponseMeta =
+                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(resp_meta_b64).unwrap())
+                        .unwrap();
+                let _ = resp.bytes().await.unwrap();
+                resp_meta.status
+            }
+        };
+
+        // Step 0: Turn 1 initial user message WITH a stale inbound `x-codex-turn-state`:
+        // bridge MUST strip the stale inbound `x-codex-turn-state` on a new user turn!
+        let status0 = send_via_bridge(
+            Some("stale-client-turn-state"),
+            serde_json::json!({
+                "model": "gpt-6-sol",
+                "input": [
+                    {"id": "u1", "type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(status0, 200);
+
+        // Step 1: Turn 1 tool continuation (no inbound turn-state) replays `ts-turn-1`,
+        // receives 529 from overloaded worker, and MUST evict BOTH `ts-turn-1` AND `__oailb`/`__cflb`!
+        let status1 = send_via_bridge(
+            None,
+            serde_json::json!({
+                "model": "gpt-6-sol",
+                "input": [
+                    {"id": "u1", "type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+                    {"type": "function_call", "call_id": "c1", "name": "sh", "arguments": "{}"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(status1, 529);
+        assert_eq!(
+            cookies
+                .cookie_header_for_url(&expected_scope, &chatgpt_url)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "__cf_bm=warm_cf_bm",
+            "529 must evict __oailb and __cflb while keeping __cf_bm warm"
+        );
+
+        // Step 2: Retrying the same Turn 1 tool continuation after 529 MUST NOT replay `ts-turn-1`!
+        let status2 = send_via_bridge(
+            None,
+            serde_json::json!({
+                "model": "gpt-6-sol",
+                "input": [
+                    {"id": "u1", "type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+                    {"type": "function_call", "call_id": "c1", "name": "sh", "arguments": "{}"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(status2, 200);
+
+        let seen_ts = captured_turn_states.lock().unwrap().clone();
+        assert_eq!(
+            seen_ts,
+            vec![None, Some("ts-turn-1".to_string()), None],
+            "stale inbound turn-state must be stripped on new user turn and evicted after 529"
+        );
     }
 }

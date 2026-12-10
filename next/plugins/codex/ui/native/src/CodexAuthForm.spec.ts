@@ -216,7 +216,7 @@ describe('CodexAuthForm: client headers', () => {
     const osSelect = w.get('[data-testid="codex-ua-os"]')
     // Options: [0]=default, [1]=macos, [2]=windows, [3]=ubuntu ...
     await osSelect.setValue('1')
-    const macDefault = 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.174.0)'
+    const macDefault = 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.175.0)'
     expect(lastValue(w)).toEqual({ ...loaded, user_agent: macDefault })
 
     await w.setProps({ modelValue: { ...loaded, user_agent: macDefault } })
@@ -224,7 +224,7 @@ describe('CodexAuthForm: client headers', () => {
 
     // Change macOS shell to iTerm2 (index 1 in macOS shells)
     await w.get('[data-testid="codex-ua-shell"]').setValue('1')
-    const macIterm = 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex-tui; 0.174.0)'
+    const macIterm = 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex-tui; 0.175.0)'
     expect(lastValue(w)).toEqual({ ...loaded, user_agent: macIterm })
 
     // Editing originator updates the built-in preset prefix in lockstep
@@ -233,7 +233,7 @@ describe('CodexAuthForm: client headers', () => {
     expect(lastValue(w)).toEqual({
       ...loaded,
       originator: 'codex_exec',
-      user_agent: 'codex_exec/0.174.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex_exec; 0.174.0)'
+      user_agent: 'codex_exec/0.175.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex_exec; 0.175.0)'
     })
 
     // Selecting Custom terminal/shell keeps OS & version active and opens custom shell input
@@ -243,7 +243,7 @@ describe('CodexAuthForm: client headers', () => {
     await customShellInput.setValue('WarpTerminal/0.2025')
     expect(lastValue(w)).toEqual({
       ...loaded,
-      user_agent: 'codex-tui/0.174.0 (Mac OS 15.5.0; arm64) WarpTerminal/0.2025 (codex-tui; 0.174.0)'
+      user_agent: 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) WarpTerminal/0.2025 (codex-tui; 0.175.0)'
     })
 
     // Switching from a preset directly to Custom hides preset version/shell selectors
@@ -255,7 +255,7 @@ describe('CodexAuthForm: client headers', () => {
     // Random button picks a valid built-in preset
     await w.get('[data-testid="codex-ua-random"]').trigger('click')
     const randUA = String(lastValue(w)?.user_agent ?? '')
-    expect(randUA).toMatch(/^codex-tui\/0\.174\.0 \(.* \(codex-tui; 0\.174\.0\)$/)
+    expect(randUA).toMatch(/^codex-tui\/0\.175\.0 \(.* \(codex-tui; 0\.175\.0\)$/)
 
     // Selecting Default clears user_agent back to ""
     await w.setProps({ modelValue: { ...loaded, user_agent: randUA } })

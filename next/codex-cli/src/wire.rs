@@ -85,7 +85,7 @@ const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
     "reasoning_effort",
     "agent_name",
     "sandbox_mode",
-    "codex_version",
+    "workspace_kind",
     "tool_namespaces_info",
 ];
 
@@ -417,8 +417,7 @@ pub fn derive_turn_identity_at(
     let cm_str = |k: &str| cm.and_then(|c| c.get(k)).and_then(Value::as_str);
     let tm_str = |k: &str| tm.as_ref().and_then(|t| t.get(k)).and_then(Value::as_str);
 
-    let client_inst =
-        first_non_empty(&[cm_str("x-codex-installation-id"), tm_str("installation_id")]);
+    let _ = cm_str("x-codex-installation-id");
     let client_sess = first_non_empty(&[cm_str("session_id"), tm_str("session_id")]);
     let client_thr = first_non_empty(&[cm_str("thread_id"), tm_str("thread_id")]);
     let client_turn = first_non_empty(&[cm_str("turn_id"), tm_str("turn_id")]);
@@ -444,10 +443,7 @@ pub fn derive_turn_identity_at(
         conv_hint,
     ]);
 
-    let inst = match client_inst {
-        Some(ci) => salted_uuid_v4(&salt, "install", ci),
-        None => base_inst_id,
-    };
+    let inst = base_inst_id;
 
     let salted_parent_thread =
         raw_parent_thread.map(|p| salted_entity_uuid_v7(&salt, p, 0, now_ms));
@@ -848,6 +844,17 @@ fn merge_turn_metadata_map(
             };
             map.insert("turn_trigger".to_string(), Value::String(trig.to_string()));
         }
+        if non_empty_trimmed(map.get("workspace_kind")).is_none()
+            && ids.subagent.is_none()
+            && lineage.parent_thread.is_none()
+            && map.get("thread_source").and_then(Value::as_str) == Some("user")
+            && map.get("turn_trigger").and_then(Value::as_str) == Some("user")
+        {
+            map.insert(
+                "workspace_kind".to_string(),
+                Value::String("projectless".to_string()),
+            );
+        }
         map.entry("analytics_enabled".to_string())
             .or_insert(Value::Bool(true));
     }
@@ -873,12 +880,9 @@ fn merge_turn_metadata_map(
             Value::String(reasoning_effort.to_string()),
         );
     }
-    if map.contains_key("codex_version") {
-        map.insert(
-            "codex_version".to_string(),
-            Value::String(CODEX_VERSION.to_string()),
-        );
-    }
+    // `codex_version` is only emitted in local MCP `_meta` (`build_turn_metadata_mcp_meta`),
+    // never in `CodexTurnMetadataPayload` on `/responses`.
+    map.remove("codex_version");
 
     let body_tm = fit_turn_metadata_ascii(&map, true, eff_sandbox);
     let header_tm = fit_turn_metadata_ascii(&map, false, eff_sandbox);
@@ -1113,6 +1117,10 @@ pub fn build_responses_headers(
         ("session-id".to_string(), header_sess.to_string()),
         ("thread-id".to_string(), ids.thread_id.clone()),
         ("x-client-request-id".to_string(), ids.thread_id.clone()),
+        (
+            "x-codex-installation-id".to_string(),
+            ids.installation_id.clone(),
+        ),
         ("x-codex-window-id".to_string(), ids.window_id.clone()),
         ("x-codex-turn-metadata".to_string(), turn_meta.to_string()),
         (
@@ -1278,7 +1286,7 @@ fn normalize_service_tier(raw: Option<Value>) -> Option<&'static str> {
 }
 
 /// Rewrites an incoming Responses JSON payload into the exact official `codex-rs`
-/// `0.172.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
+/// `0.175.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
 pub fn build_codex_responses_request(
     acc: &StoredAccount,
     cli_originator: Option<&str>,
@@ -1666,14 +1674,17 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        assert_ne!(salted_inst, "client-machine-id");
-        assert_ne!(salted_inst, "550e8400-e29b-41d4-a716-446655440077");
+        assert_eq!(salted_inst, "550e8400-e29b-41d4-a716-446655440077");
         assert_ne!(
             salted_inst,
             doc_root_acc2["client_metadata"]["x-codex-installation-id"]
                 .as_str()
                 .unwrap()
         );
+        assert!(built_root
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-codex-installation-id" && v == &salted_inst));
 
         let salted_root_thread = doc_root["client_metadata"]["thread_id"]
             .as_str()
@@ -1757,7 +1768,7 @@ mod tests {
         assert_eq!(body_tm["request_kind"], "compaction");
         assert_eq!(body_tm["agent_name"], "planner");
         assert_eq!(body_tm["sandbox_mode"], "workspace-write");
-        assert_eq!(body_tm["codex_version"], "0.174.0");
+        assert!(body_tm.get("codex_version").is_none());
         assert!(body_tm.get("workspaces").is_none());
         assert_eq!(body_tm["tool_namespaces_info"]["mcp"], 3);
 

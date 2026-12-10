@@ -11143,3 +11143,13 @@ codex 全部上游请求：
 
 - `httpapi.BindJSON`、`BindStrictJSON` 用 `http.MaxBytesReader` 最多读 `httpapi.MaxJSONBody`（1 MiB），超出回 413 `payload_too_large`（与插件路由的上限同一错误码）。控制台的 JSON 请求都是表单或 id 列表，远小于它；插件包上传（multipart，自己的上限）、插件路由（`routes.MaxBodyBytes`）、网关请求（管理员设置的 `bodyLimit`）不经 `BindJSON`，不受影响。
 - `POST /me/redeem`：输入的码超过 128 字节时不做规范化，先过锁定与每分钟限次（`admit`），再按无效码处理并计入失败，和其它格式不对的码一样；128 字节以内照旧先规范化，空码仍是 `required`，不计失败也不计每分钟次数（§140.14 的约定不变）。
+
+## 162. `codex` 0.7.3 与 `sub2api-codex-cli` 0.175.0：官方 `rust-v0.175.0` 对齐、固定窗口根轮次配额放行与 529 过载粘性淘汰（2026-12-10；无迁移，可滚动；插件协议 4、Host API 11、`hostCompat: ">=0.3.5 <0.4.0"` 不变）
+
+- **官方 `codex-rs` `rust-v0.175.0` 线协议对齐**：
+  - `codex` 插件（`0.7.3`）、随包 `sub2api-codex-cli`（`0.175.0`）与原生前端预设统一升级至 `0.175.0`（默认交互 TUI 身份 `codex-tui/0.175.0 (<OS>; <arch>) <term> (codex-tui; 0.175.0)`，向后兼容识别 `0.172.0`–`0.174.0` 预设）。
+  - 对齐 `codex-rs/core/src/client.rs` `add_responses_installation_id`：HTTP `POST /backend-api/codex/responses` 与原生 WebSocket 握手均权威携带 `x-codex-installation-id`（账号专属固定 UUID v4，在 `HTTP_HEADER_ORDER` 与 `WS_HEADER_ORDER` 中均排在 `x-codex-guardian` 之后、`traceparent` 之前）；`/backend-api/wham/*` 与 `auth.openai.com` 不携带该头。`x-codex-turn-metadata` 剥离仅用于本地 MCP `_meta` 的 `codex_version`。
+- **固定窗口 `RootTurnPool`、主会话续期 `SessionSlotPool` 与 `input[]` 条目同步（`next/codex-cli/src/session_pool.rs`）**：
+  - 替换原 `mini-moka` 滑动 `time_to_idle` 共享池：`RootTurnPool` 采用严格固定配额窗口（默认 5 槽 / `expires_at = created_at + turn_ttl` 10 分钟，任何续接或突发借用均不延长 `expires_at`），WebSocket `prewarm`（`generate: false` / `request_kind: "prewarm"`）与无根 `memory` 请求豁免入池；配额内真实根用户轮次（`!is_subagent`）直接入槽并保持官方 `root_turn_id == turn_id`，同一会话的后续用户轮次在有空槽时正常推进至新 `root_turn_id`，仅在窗口内超额突发时借用活跃槽位（`turn_id != root_turn_id`）；`turn_id_map` 与 `root_lineage` 保持多级子代理 `child.parent_turn_id == parent.turn_id`。
+  - `SessionSlotPool`（默认 4 槽 / 240 分钟空闲 TTL + `3 × ttl` 硬上限）仅在槽位绑定的主逻辑会话命中时续期，溢出借用不延长 `idle_deadline`；池化改写时同步重算 `input[]` 中绑定 `thread_id` 的 `at_<uuidv5>`、`msg_<uuidv5>`、客户端 UUIDv7 条目时间戳（保持 `thread_ts < item_ts <= turn_ts`）及 `internal_chat_message_metadata_passthrough.turn_id`。
+- **529 过载副本粘性淘汰与合成上下文跳过**：新用户轮次主动剥离下游残留的 `x-codex-turn-state` 头；HTTP 非 2xx、WebSocket 握手失败以及流内 `error` / `response.failed` 事件同时淘汰该线程的 `x-codex-turn-state` 与账号级负载均衡粘性 Cookie（`__oailb`、`__cflb`，保留 `__cf_bm`、`cf_clearance`）；轮次锚点扫描统一跳过 `<environment_context>`、`<time_reminder>`、`<turn_aborted>` 与 `<system-reminder>…</system-reminder>` 合成块，并将 `compaction` / `compaction_summary` 计入同轮续接。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 40 节。

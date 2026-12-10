@@ -89,14 +89,15 @@ func checkCodexHandshake(t testing.TB, r MockRequest, k string, proxied bool) {
 		}
 	}
 	for _, h := range []string{"version", "originator", "user-agent", "x-codex-exclude-stream-fields",
-		"x-client-request-id", "session-id", "thread-id", "x-codex-window-id", "x-codex-routing-hint"} {
+		"x-client-request-id", "x-codex-installation-id", "session-id", "thread-id", "x-codex-window-id", "x-codex-routing-hint"} {
 		if r.Header(h) == "" {
 			t.Errorf("handshake without %s: %s", h, r.Headers.Raw)
 		}
 	}
-	// Never sent by the official CLI at the handshake (0.174.0 carries the
-	// installation id in each request's client_metadata, not as a header).
-	for _, h := range []string{"x-codex-installation-id", "x-codex-turn-state", "x-oai-attestation", "traceparent", "x-responsesapi-include-timing-metrics", "origin"} {
+	// Never sent by the official CLI at the handshake (0.175.0 carries
+	// x-codex-installation-id via add_responses_installation_id, while turn
+	// state rides per message in client_metadata).
+	for _, h := range []string{"x-codex-turn-state", "x-oai-attestation", "traceparent", "x-responsesapi-include-timing-metrics", "origin"} {
 		if r.Header(h) != "" {
 			t.Errorf("handshake sends %s: %s", h, r.Headers.Raw)
 		}

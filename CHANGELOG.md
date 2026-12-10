@@ -8,6 +8,13 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心 0.3.8（待发）：codex 0.7.3 对齐官方 0.175.0、固定窗口 User Turn 配额放行与 529 过载粘性淘汰（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **codex 0.7.3 + `sub2api-codex-cli` 0.175.0**（`hostCompat` `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §40）：
+  - 对齐官方 `codex-rs` `rust-v0.175.0`：默认交互 TUI 身份升级为 `codex-tui/0.175.0 (…) … (codex-tui; 0.175.0)`（兼容识别 `0.172.0`–`0.174.0` 历史预设），HTTP 与原生 WebSocket `/responses` 按官方 `add_responses_installation_id` 位置补齐 `x-codex-installation-id` 请求头，并剥离 `x-codex-turn-metadata` 中仅属本地 MCP 的 `codex_version`。
+  - 修复真实 User Turn 推进与固定窗口配额轮换：`RootTurnPool` 改为固定 10 分钟配额窗口（`expires_at = created_at + turn_ttl`，突发借用绝不续期，WebSocket `prewarm` 与无根 `memory` 请求豁免入池），配额内真实根用户轮次保持官方 `root_turn_id == turn_id` 并随新用户提问正常推进新槽位；`SessionSlotPool` 仅主绑定会话命中续期（加 `3 × ttl` 硬上限），池化时同步重算 `input[]` 的 `at_<uuidv5>`、`msg_<uuidv5>`、客户端 UUIDv7 条目时间戳与 `passthrough.turn_id`。
+  - 修复 `529 server_is_overloaded` 过载副本粘性钉死：新用户轮次主动剥离下游残留 `x-codex-turn-state`，HTTP 非 2xx、WebSocket 握手失败及流内 `error` / `response.failed` 同时淘汰 `x-codex-turn-state` 与负载均衡粘性 Cookie（`__oailb`、`__cflb`，保留 `__cf_bm`）；轮次扫描跳过 `<time_reminder>`、`<turn_aborted>`、`<system-reminder>` 等合成块并识别 `compaction` 同轮续接。
+
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
