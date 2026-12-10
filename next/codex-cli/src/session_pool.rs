@@ -1272,12 +1272,8 @@ impl SessionPool {
             }
         }
 
-        let Some(ref mut doc) = doc_opt else {
-            return None;
-        };
-        let Some(obj) = doc.as_object_mut() else {
-            return None;
-        };
+        let doc = doc_opt.as_mut()?;
+        let obj = doc.as_object_mut()?;
 
         if cfg.pool_size > 0 {
             if let Some(ref pck) = pooled_pck {
