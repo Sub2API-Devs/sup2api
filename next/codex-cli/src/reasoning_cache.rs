@@ -7,6 +7,7 @@ use flate2::write::GzDecoder;
 use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
 
+use crate::cookies::ChatGptCookieStore;
 use crate::turn_state::TurnStateStore;
 
 const REASONING_TTL: Duration = Duration::from_secs(60 * 60);
@@ -414,6 +415,7 @@ pub struct ReasoningStreamObserver {
     is_json_body: bool,
     cache: Arc<ReasoningCache>,
     turn_states: Arc<TurnStateStore>,
+    cookies: Arc<ChatGptCookieStore>,
     decoder: StreamDecoder,
     line_buf: Vec<u8>,
     pending_direct: Vec<CachedReasoningItem>,
@@ -428,6 +430,7 @@ impl ReasoningStreamObserver {
         content_type: Option<&str>,
         cache: Arc<ReasoningCache>,
         turn_states: Arc<TurnStateStore>,
+        cookies: Arc<ChatGptCookieStore>,
     ) -> Self {
         let is_json_body = content_type
             .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
@@ -438,6 +441,7 @@ impl ReasoningStreamObserver {
             is_json_body,
             cache,
             turn_states,
+            cookies,
             decoder: StreamDecoder::new(content_encoding),
             line_buf: Vec::new(),
             pending_direct: Vec::new(),
@@ -476,6 +480,7 @@ impl ReasoningStreamObserver {
             if let Ok(doc) = serde_json::from_slice::<Value>(&rem) {
                 if doc.get("error").is_some() {
                     self.turn_states.evict(&self.scope, &self.thread_id);
+                    self.cookies.evict_routing_affinity(&self.scope);
                     return;
                 }
                 if let Some(arr) = doc.get("output").and_then(Value::as_array) {
@@ -519,6 +524,7 @@ impl ReasoningStreamObserver {
             }
             "error" | "response.failed" => {
                 self.turn_states.evict(&self.scope, &self.thread_id);
+                self.cookies.evict_routing_affinity(&self.scope);
             }
             _ => {}
         }
@@ -611,6 +617,7 @@ mod tests {
     fn caches_from_sse_and_backfills_tool_calls_and_messages_idempotently() {
         let cache = Arc::new(ReasoningCache::new());
         let ts = Arc::new(TurnStateStore::new());
+        let cookies = Arc::new(ChatGptCookieStore::new());
         let enc1 = "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y";
         let enc2 = "gAAAAABpKLMNuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq99";
 
@@ -622,6 +629,7 @@ mod tests {
             Some("text/event-stream"),
             cache.clone(),
             ts.clone(),
+            cookies.clone(),
         );
         let sse1 = format!(
             "event: response.output_item.done\ndata: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"plan\"}}],\"encrypted_content\":\"{enc1}\"}}}}\n\n\
@@ -691,6 +699,7 @@ mod tests {
             Some("text/event-stream"),
             cache.clone(),
             ts,
+            cookies,
         );
         let sse2 = format!(
             "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_2\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{enc2}\"}}}}\n\

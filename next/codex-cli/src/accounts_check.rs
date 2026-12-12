@@ -246,9 +246,9 @@ mod tests {
                 ("authorization".into(), "Bearer at".into()),
                 (
                     "user-agent".into(),
-                    "codex-tui/0.174.0 (x) y (codex-tui; 0.174.0)".into(),
+                    "codex-tui/0.175.0 (x) y (codex-tui; 0.175.0)".into(),
                 ),
-                (WHAM_UA_HEADER.into(), "codex_cli_rs/0.174.0 (x) y".into()),
+                (WHAM_UA_HEADER.into(), "codex_cli_rs/0.175.0 (x) y".into()),
             ],
             proxy: Some("socks5h://127.0.0.1:1080".into()),
             cookie_scope: Some("acct-scope".into()),
@@ -260,7 +260,7 @@ mod tests {
     fn check_request_has_the_official_shape() {
         let mut s = spec("wss://chatgpt.com/backend-api/codex/responses?x=1");
         let ua = take_wham_ua(&mut s.headers).unwrap();
-        assert_eq!(ua, "codex_cli_rs/0.174.0 (x) y");
+        assert_eq!(ua, "codex_cli_rs/0.175.0 (x) y");
         assert!(s.headers.iter().all(|(k, _)| k != WHAM_UA_HEADER));
         let c = check_spec(&s, &ua).unwrap();
         assert_eq!(c.url, "https://chatgpt.com/backend-api/wham/accounts/check");
@@ -275,7 +275,7 @@ mod tests {
                 "accept"
             ]
         );
-        assert_eq!(c.headers[0].1, "codex_cli_rs/0.174.0 (x) y");
+        assert_eq!(c.headers[0].1, "codex_cli_rs/0.175.0 (x) y");
         assert_eq!(c.headers[3].1, "*/*");
         assert!(c.from_bridge && !c.compress_zstd && !c.follow_redirects);
         assert_eq!(c.proxy.as_deref(), Some("socks5h://127.0.0.1:1080"));

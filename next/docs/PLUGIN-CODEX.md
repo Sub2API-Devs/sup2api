@@ -770,3 +770,27 @@
 - 线上问题：用了重置次数后，账号列表的徽章从 ×2 变成 ×1，但这一行仍显示“自动禁用”和 100%，重置页还弹出“重置已生效，但账号仍处于停用”的警告；刷新整页后才显示启用、0%。两个原因：控制台没有途径让列表重新加载；consume 后立即的用量查询有时还读到用满（上游尚未更新，或核心的查询租约被占用、返回了旧快照）。
 - consume 成功、查询成功但账号仍不是 `active` 时，等 1.5 秒、3 秒各再查一次（`usageRetryDelays`），账号变为 `active` 就停；仍由查询决定（第 38.5 节：窗口仍满不解除）；再查失败或路由剩余时间不够（`usageRetryMargin` 8 秒）时停止。第一次查询就失败时仍按 38.5 节由 consume 发带前缀的 CLEAR。
 - 重置页在 consume 成功后（含 `account_restored=false`）先 toast、读用量、重读次数，再 emit `changed`；控制台关闭账号详情并重新加载列表（CONTRACTS §160.1）。拒绝和出错不 emit。老控制台忽略这个事件。
+
+## 40. 0.7.3：对齐官方 `codex-rs` 0.175.0、固定窗口 User Turn 配额放行与 529 粘性淘汰（2026-12-10；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可滚动；核心契约见 CONTRACTS §162）
+
+1. **对齐官方 `codex-rs` `rust-v0.175.0` 请求头、版本标识与 `x-codex-turn-metadata`**：
+   - `OfficialVersion`、`sub2api-codex-cli` 二进制版本与 `CodexAuthForm` / `CodexSettings` 内置预设版本升级为 `0.175.0`（保留 `0.172.0`、`0.173.0`、`0.174.0` 历史预设识别与默认交互 TUI 身份 `codex-tui/0.175.0 (…) … (codex-tui; 0.175.0)`）。
+   - 对齐 `codex-rs/core/src/client.rs` `add_responses_installation_id`（`0.175.0` 正式启用）：HTTP `POST /backend-api/codex/responses` 与原生 WebSocket 握手均权威输出 `x-codex-installation-id: <账号固定 installation_id>`，在 `HTTP_HEADER_ORDER` 与 `WS_HEADER_ORDER` 中精确排在 `x-codex-guardian` 之后、`traceparent` 之前；`/backend-api/wham/*` 与 `auth.openai.com` 保持不带该头。
+   - 出站 `x-codex-turn-metadata` 剥离仅用于本地 MCP `_meta`（`build_turn_metadata_mcp_meta`）的 `codex_version` 键，保持与官方 `/responses` 报文集合一致。
+2. **修复 `RootTurnPool` 与 `SessionSlotPool` 滑动续期导致的真实 User Turn 不更新与被钉死（`next/codex-cli/src/session_pool.rs`）**：
+   - 根因：旧版 `SlotPool` 用 `mini-moka` `time_to_idle` 滑动空闲缓存同时承载会话与 `root_turn_id`（每次命中续期 10 分钟），且强制令所有请求的 `turn_id != root_turn_id`、满槽时优先按 `owner_session` 把同一会话后续用户轮次钉回旧 `root_turn_id`，导致持续流量下 5 个旧根轮次永不轮换，配额内的真实新 User Turn 无法以官方 `root_turn_id == turn_id` 形态放行。
+   - 改为确定性双池：
+     - **`RootTurnPool`（默认 5 槽 / 10 分钟固定窗口 `expires_at = created_at + turn_ttl`）**：WebSocket 预热帧（`generate: false` / `request_kind: "prewarm"`）与无根 `memory` 请求豁免，不消耗根轮次配额且保留预热帧 `turn_id: ""`；配额有空闲槽位时，真实根用户轮次（`!is_subagent`）直接入槽并在整轮工具续接中输出官方标准 `root_turn_id == turn_id`，同一会话的下一轮真实用户提问继续分配新槽位而非钉回旧槽；仅当固定 10 分钟窗口内真实根轮次超过 `turn_pool_size` 时才借用活跃槽位（优先同 `owner_session`，保持 `turn_id != root_turn_id`）且**绝不延长槽位 `expires_at`**，持续突发流量下仍严格按时轮换释放；通过 `turn_id_map` 与 `root_lineage` 保证 `Root -> Child -> Grandchild` 子代理链的 `parent_turn_id` 与父轮次真实出站 `turn_id` 精确一致。
+     - **`SessionSlotPool`（默认 4 槽 / 240 分钟空闲 TTL + `3 × ttl` 硬上限）**：仅槽位绑定的主逻辑会话命中时续期 `idle_deadline`，超额并发会话借用槽位绝不续期，防止槽位被永久锁死。
+   - 池化改写 `thread-id` / `turn_id` 时同步重算 `input[]` 中绑定 `thread_id` 的 `at_<uuidv5>`、`msg_<uuidv5>`、早于池化线程时间戳的客户端 UUIDv7 条目（保持低 80 位稳定，满足 `thread_ts < item_ts <= turn_ts`）以及 `internal_chat_message_metadata_passthrough.turn_id`，消除线程头与提示词条目 ID 失配。
+3. **修复 `529 server_is_overloaded` 过载副本粘性钉死与合成上下文误判（`http_client.rs`、`ws_upstream.rs`、`ws_relay.rs`、`turn_state.rs`、`cookies.rs`、`reasoning_cache.rs`）**：
+   - 新用户轮次（`!scan.is_tool_continuation`）在辅助进程入口主动剥离下游客户端或外层中转残留的旧 `x-codex-turn-state` 请求头；`turn_state.rs` 在任意非 2xx（含 `529`、`5xx`、`429`）响应时立即淘汰缓存的 `x-codex-turn-state`，WebSocket `observe_upstream` 收到 `error` / `response.failed` 时同步清空连接内 `TurnTracker` 状态。
+   - `ChatGptCookieStore::evict_routing_affinity` 在 HTTP 非 2xx、WebSocket 握手被拒、以及 HTTP SSE / JSON 或 WebSocket 流内出现 `error` / `response.failed` 时立即清除上游负载均衡粘性 Cookie（`__oailb`、`__cflb`），同时保留 Cloudflare 盾 Cookie（`__cf_bm`、`cf_clearance`、`cf_chl_*`），使重试与下一轮立即切到健康后端副本。
+   - Go `isSyntheticUserContextText` 与 Rust `scan_responses_turn` 统一跳过 `<environment_context>`、`<time_reminder>`、`<turn_aborted>` 与独立 `<system-reminder>…</system-reminder>` 合成 `user` 注入块，并将 `compaction` / `compaction_summary` 识别为同轮续接，防止工具轮被误判为新用户轮次。
+
+## 41. 0.7.4：默认模型加上 gpt-6.3-astra（2026-12-12，讨论串 #46，用户要求；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可滚动）
+
+- 两种账号类型的 `defaultModels` 最前面加 `gpt-6.3-astra`（排在 `gpt-6.2-astra` 前），其余不变；openai 0.7.2 的 API Key 账号默认模型同样加在最前。`modelProfileFor` 把它归入 `gpt-6.2-astra` 那一组（Responses Lite、默认 reasoning effort `low`、verbosity `low`、node_repl 自动审查）。价格不在插件里，未改动。
+- 依据：OpenAI 官方定价页（developers.openai.com/api/docs/pricing，2026-12-12 查询）已列出 `gpt-6.3-astra`，官方价与 `gpt-6.2-astra` 相同。ec2pool 已于 2026-12-12 手工配好价格（`model_prices` 表达式价），74 个在用 codex 账号的模型列表也已由管理员加上这个模型。
+- 已有账号的模型列表不变，要用新模型请在账号上手动添加。`DefaultTestModel` 仍为 `gpt-6-luna`。
+- 测试：`session_parity_test.go` 的模型期望表加 `gpt-6.3-astra`。

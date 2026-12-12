@@ -70,7 +70,7 @@ describe('CodexSettings', () => {
     ]) {
       expect(w.text()).toContain(key)
     }
-    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.174.0')
+    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.175.0')
     expect(input(w, 'originator').attributes('placeholder')).toBe('codex-tui')
     expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
@@ -90,24 +90,24 @@ describe('CodexSettings', () => {
   it('populates default User-Agent from built-in OS, shell presets and custom shell input', async () => {
     const { w, core, settings } = await mountSettings({})
     await w.get('[data-testid="codex-settings-ua-os"]').setValue('2') // windows
-    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.174.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.175.0)')
 
     // Switch Windows shell to built-in powershell (index 1) and cmd (index 3)
     const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
     await shellSelect.setValue('1')
-    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.174.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.175.0)')
     await shellSelect.setValue('3')
-    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) cmd (codex-tui; 0.174.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) cmd (codex-tui; 0.175.0)')
 
     // Pick custom shell option (last option in Windows shell list = index 8) and enter a custom token
     await shellSelect.setValue('8')
     const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
     await customShell.setValue('Tabby/1.0.215')
-    expect(settings.value().user_agent).toBe('codex-tui/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.174.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.175.0)')
 
     await input(w, 'originator').setValue('codex_exec')
     expect(settings.value()).toEqual({
-      user_agent: 'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)',
+      user_agent: 'codex_exec/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.175.0)',
       originator: 'codex_exec',
       session_pool_size: 4,
       session_ttl_minutes: 240,
@@ -119,7 +119,7 @@ describe('CodexSettings', () => {
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        user_agent: 'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)',
+        user_agent: 'codex_exec/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.175.0)',
         originator: 'codex_exec',
         session_pool_size: 4,
         session_ttl_minutes: 240,

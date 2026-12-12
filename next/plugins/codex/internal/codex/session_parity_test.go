@@ -19,6 +19,7 @@ type modelParityExpectation struct {
 }
 
 var allCodexModelExpectations = []modelParityExpectation{
+	{"gpt-6.3-astra", true, "low", "low", true},
 	{"gpt-6.2-astra", true, "low", "low", true},
 	{"gpt-6.2-sol", true, "low", "low", true},
 	{"gpt-6.1-sol", true, "low", "low", true},

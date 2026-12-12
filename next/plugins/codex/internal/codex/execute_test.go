@@ -58,7 +58,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.174.0 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.175.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).
@@ -73,6 +73,7 @@ var authoritativeHeaders = map[string]string{
 	"session-id":                             keptAbove + "; Codex salted session UUID",
 	"thread-id":                              keptAbove + "; Codex salted thread UUID",
 	"x-client-request-id":                    keptAbove + "; Codex salted thread request correlation UUID",
+	"x-codex-installation-id":                keptAbove + "; Codex per-account installation UUID (0.175.0 add_responses_installation_id)",
 	"x-codex-window-id":                      keptAbove + "; Codex salted context window identifier",
 	"x-codex-turn-metadata":                  keptAbove + "; Codex ASCII turn metadata JSON",
 	"x-codex-beta-features":                  keptAbove + "; Codex session beta features",
@@ -146,8 +147,8 @@ func TestExecuteCases(t *testing.T) {
 		if len(r.GetDefaultHeaders()) != 0 {
 			t.Errorf("%s: default headers %v; every header stays authoritative", tc.name, r.GetDefaultHeaders())
 		}
-		if got, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
-			t.Errorf("%s: x-codex-installation-id header %q; 0.174.0 sends it in client_metadata only", tc.name, got)
+		if got := r.GetHeaders()["x-codex-installation-id"]; got == "" || got != gjson.GetBytes(body, "client_metadata.x-codex-installation-id").Str {
+			t.Errorf("%s: x-codex-installation-id header = %q, want client_metadata value", tc.name, got)
 		}
 		for name, value := range r.GetHeaders() {
 			if _, ok := authoritativeHeaders[name]; !ok {
