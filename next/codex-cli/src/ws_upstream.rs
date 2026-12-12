@@ -1,4 +1,4 @@
-//! Upstream Responses WebSocket dialer aligned with codex-rs rust-v0.175.0
+//! Upstream Responses WebSocket dialer aligned with codex-rs rust-v0.177.3
 //! (`websocket-client/src/lib.rs`, `websocket-client/src/dialer.rs`,
 //! `codex-api/src/endpoint/responses_websocket.rs` `connect_websocket`).
 //!
@@ -756,7 +756,7 @@ mod tests {
             ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
             (
                 "user-agent",
-                "codex_cli_rs/0.175.0 (Linux 6.1; x86_64) xterm",
+                "codex_cli_rs/0.177.3 (Linux 6.1; x86_64) xterm",
             ),
             ("x-codex-installation-id", "inst-1"),
             ("x-codex-routing-hint", "model=gpt-6"),
@@ -766,7 +766,7 @@ mod tests {
             ("session-id", "se"),
             ("originator", "codex_cli_rs"),
             ("x-codex-beta-features", "remote_compaction_v2"),
-            ("version", "0.175.0"),
+            ("version", "0.177.3"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
             (
@@ -1492,7 +1492,7 @@ mod tests {
     }
 
     /// The crates whose versions shape bytes on the wire stay on the versions of
-    /// codex-rs rust-v0.175.0's Cargo.lock (design §2, R1). Move them together with
+    /// codex-rs rust-v0.177.3's Cargo.lock (design §2, R1). Move them together with
     /// the official baseline.
     #[test]
     fn fingerprint_dependencies_match_the_official_lockfile() {
@@ -1508,7 +1508,7 @@ mod tests {
             ("zlib-rs", "0.5.5", None),
             ("zstd", "0.13.3", None),
             ("zstd-safe", "7.2.4", None),
-            ("zstd-sys", "2.1.2+zstd.1.5.7", None),
+            ("zstd-sys", "2.2.0+zstd.1.6.0", None),
             ("reqwest", "0.12.28", None),
             ("hyper", "1.11.1", None),
             (

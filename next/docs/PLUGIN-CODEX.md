@@ -794,3 +794,10 @@
 - 依据：OpenAI 官方定价页（developers.openai.com/api/docs/pricing，2026-12-12 查询）已列出 `gpt-6.3-astra`，官方价与 `gpt-6.2-astra` 相同。ec2pool 已于 2026-12-12 手工配好价格（`model_prices` 表达式价），74 个在用 codex 账号的模型列表也已由管理员加上这个模型。
 - 已有账号的模型列表不变，要用新模型请在账号上手动添加。`DefaultTestModel` 仍为 `gpt-6-luna`。
 - 测试：`session_parity_test.go` 的模型期望表加 `gpt-6.3-astra`。
+
+## 42. 0.7.5：同步升级对齐官方 `codex-rs` `rust-v0.177.3`（2026-12-12，用户要求；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可单独热升级或滚动）
+
+- 对照官方 `openai/codex` `rust-v0.175.0..rust-v0.177.3` 完整提交差异与 `Cargo.lock`，将 `codex` 插件（`0.7.5`）、随包 `sub2api-codex-cli`（`0.177.3`）与原生前端预设统一升级至最新正式版 `rust-v0.177.3`：
+  1. 出站权威头 `version` 升为 `"0.177.3"`，默认交互 TUI 身份升为 `codex-tui/0.177.3 (<OS>; <arch>) <terminal> (codex-tui; 0.177.3)`；原生前端预设（`uaPresets.ts`）同步输出 `0.177.3` 并向后兼容识别 `0.172.0`–`0.175.0` 已存预设；
+  2. `sub2api-codex-cli` 的 `Cargo.lock` 同步官方 `rust-v0.177.3` 的 `zstd-sys` 版本至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`），其余传输指纹依赖（`reqwest 0.12.28`、`rustls 0.23.46`、`aws-lc-rs 1.18.1`、`rustls-webpki 0.103.16`、`tungstenite` / `tokio-tungstenite` 官方 fork commit）与 `ResponsesApiRequest` / `ResponseCreateWsRequest` 报文结构、请求头顺序、`models.json` 保持不变；
+  3. 对齐官方 `0.177.3` `login/src/oauth/device.rs`，设备码申请（`POST /auth/device/start` 与独立 CLI `--device-auth`）拒绝含控制字符的 `user_code`。

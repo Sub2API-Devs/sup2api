@@ -1286,7 +1286,7 @@ fn normalize_service_tier(raw: Option<Value>) -> Option<&'static str> {
 }
 
 /// Rewrites an incoming Responses JSON payload into the exact official `codex-rs`
-/// `0.175.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
+/// `0.177.3` HTTP `ResponsesApiRequest` shape and builds matching headers.
 pub fn build_codex_responses_request(
     acc: &StoredAccount,
     cli_originator: Option<&str>,

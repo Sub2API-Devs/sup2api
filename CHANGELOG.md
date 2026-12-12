@@ -8,6 +8,10 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.7.5（待发）：同步升级对齐官方 `codex-rs` `rust-v0.177.3`（只改插件，无迁移，可单独热升级或滚动）
+
+- **codex 0.7.5 + `sub2api-codex-cli` 0.177.3**（`hostCompat` 不变 `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §42）：对齐官方最新稳定版 `rust-v0.177.3`，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.177.3 (…) … (codex-tui; 0.177.3)`（原生表单预设同步输出 `0.177.3` 并兼容识别 `0.172.0`–`0.175.0` 已存预设）；`sub2api-codex-cli` `Cargo.lock` 同步 `zstd-sys` 至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`）；设备码申请拒绝含控制字符的 `user_code`。
+
 ### codex 0.7.4、openai 0.7.2（开发中，讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
 
 - **codex 0.7.4**（`hostCompat` 不变，PLUGIN-CODEX §41）：两种账号类型的默认模型最前面加 `gpt-6.3-astra`（OpenAI 2026-12 的新模型，官方价与 `gpt-6.2-astra` 相同），模型 profile 与 `gpt-6.2-astra` 相同。**openai 0.7.2**：API Key 账号的默认模型同样加在最前。已有账号的模型列表不变。
