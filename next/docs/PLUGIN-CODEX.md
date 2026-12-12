@@ -770,3 +770,10 @@
 - 线上问题：用了重置次数后，账号列表的徽章从 ×2 变成 ×1，但这一行仍显示“自动禁用”和 100%，重置页还弹出“重置已生效，但账号仍处于停用”的警告；刷新整页后才显示启用、0%。两个原因：控制台没有途径让列表重新加载；consume 后立即的用量查询有时还读到用满（上游尚未更新，或核心的查询租约被占用、返回了旧快照）。
 - consume 成功、查询成功但账号仍不是 `active` 时，等 1.5 秒、3 秒各再查一次（`usageRetryDelays`），账号变为 `active` 就停；仍由查询决定（第 38.5 节：窗口仍满不解除）；再查失败或路由剩余时间不够（`usageRetryMargin` 8 秒）时停止。第一次查询就失败时仍按 38.5 节由 consume 发带前缀的 CLEAR。
 - 重置页在 consume 成功后（含 `account_restored=false`）先 toast、读用量、重读次数，再 emit `changed`；控制台关闭账号详情并重新加载列表（CONTRACTS §160.1）。拒绝和出错不 emit。老控制台忽略这个事件。
+
+## 40. 0.7.3：默认模型加上 gpt-6.3-astra（2026-12-12，讨论串 #46，用户要求；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可滚动）
+
+- 两种账号类型的 `defaultModels` 最前面加 `gpt-6.3-astra`（排在 `gpt-6.2-astra` 前），其余不变；openai 0.7.2 的 API Key 账号默认模型同样加在最前。`modelProfileFor` 把它归入 `gpt-6.2-astra` 那一组（Responses Lite、默认 reasoning effort `low`、verbosity `low`、node_repl 自动审查）。价格不在插件里，未改动。
+- 依据：OpenAI 官方定价页（developers.openai.com/api/docs/pricing，2026-12-12 查询）已列出 `gpt-6.3-astra`，官方价与 `gpt-6.2-astra` 相同。ec2pool 已于 2026-12-12 手工配好价格（`model_prices` 表达式价），74 个在用 codex 账号的模型列表也已由管理员加上这个模型。
+- 已有账号的模型列表不变，要用新模型请在账号上手动添加。`DefaultTestModel` 仍为 `gpt-6-luna`。
+- 测试：`session_parity_test.go` 的模型期望表加 `gpt-6.3-astra`。
