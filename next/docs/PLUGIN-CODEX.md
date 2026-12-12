@@ -801,3 +801,11 @@
   1. 出站权威头 `version` 升为 `"0.177.3"`，默认交互 TUI 身份升为 `codex-tui/0.177.3 (<OS>; <arch>) <terminal> (codex-tui; 0.177.3)`；原生前端预设（`uaPresets.ts`）同步输出 `0.177.3` 并向后兼容识别 `0.172.0`–`0.175.0` 已存预设；
   2. `sub2api-codex-cli` 的 `Cargo.lock` 同步官方 `rust-v0.177.3` 的 `zstd-sys` 版本至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`），其余传输指纹依赖（`reqwest 0.12.28`、`rustls 0.23.46`、`aws-lc-rs 1.18.1`、`rustls-webpki 0.103.16`、`tungstenite` / `tokio-tungstenite` 官方 fork commit）与 `ResponsesApiRequest` / `ResponseCreateWsRequest` 报文结构、请求头顺序、`models.json` 保持不变；
   3. 对齐官方 `0.177.3` `login/src/oauth/device.rs`，设备码申请（`POST /auth/device/start` 与独立 CLI `--device-auth`）拒绝含控制字符的 `user_code`。
+
+## 43. 0.7.6：修复原生 WebSocket 多轮会话 `RootTurnPool` 帧级优先级与增量工具续接保轮（2026-12-12，用户要求；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可单独热升级或滚动）
+
+- **问题根因**：原生 WebSocket 建连后 `ConnState.logical_headers` 仍保留握手首帧的 `x-codex-turn-metadata` 请求头，而 `SessionPool::rewrite_outbound_request` 的 `pick_meta_str` 此前优先读取请求头再读帧 JSON 体。这导致：(1) 官方 Codex TUI 以 `prewarm` 帧（`request_kind: "prewarm"`）建连时，后续所有真实 User Turn 都读到握手头的 `"prewarm"` 而被豁免绕过 `RootTurnPool`；(2) 以真实首轮建连时，同一连接后续 User Turn 都读到首轮的 `turn_id` / `root_turn_id` 而被改写回首轮槽位；(3) 不传 `turn_id` 的通用客户端在 WebSocket 上发增量工具续接（`previous_response_id` + 仅 `function_call_output`）时，插件因增量帧无 `user` 消息生成的临时 `turn_id` 会额外占用新根轮次槽位。
+- **修复（`next/codex-cli/src/ws_relay.rs`、`next/codex-cli/src/session_pool.rs`）**：
+  1. `ConnState::new` 从连接级 `logical_headers` 剥离仅属于握手首帧的 `x-codex-turn-metadata`，并在 `SessionPool::rewrite_outbound_request` 中改为优先读取当前请求/帧 JSON 体的 `x-codex-turn-metadata` 与 `client_metadata`（仅无请求体的握手阶段回退读头）；
+  2. `ConnState` 记录本连接 `prewarm` 产生的响应 ID（随 `MAX_TRACKED_RESPONSE_IDS` 有界淘汰）与当前活跃轮次的逻辑 `(turn_id, root_turn_id, parent_turn_id)`：续接 `prewarm` 响应的首个真实轮次（含 `input: []` 恢复历史空增量轮）正常进入 `RootTurnPool` 分配槽位（配额内 `root_turn_id == turn_id`，超出 5 槽 / 10 分钟固定窗口才借用活跃 `root_turn_id` 且 `turn_id != root_turn_id`）；续接非 `prewarm` 响应且无新 `user` 消息的增量工具续接帧自动沿用当前轮次逻辑 ID，零额外占槽。
+- **测试**：`ws_relay::tests::ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow`、`ws_relay::tests::ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota`、`session_pool::tests::rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id`。

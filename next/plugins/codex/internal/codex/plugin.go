@@ -31,7 +31,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.7.5"
+	Version = "0.7.6"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
