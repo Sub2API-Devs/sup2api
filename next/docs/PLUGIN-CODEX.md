@@ -787,3 +787,10 @@
    - 新用户轮次（`!scan.is_tool_continuation`）在辅助进程入口主动剥离下游客户端或外层中转残留的旧 `x-codex-turn-state` 请求头；`turn_state.rs` 在任意非 2xx（含 `529`、`5xx`、`429`）响应时立即淘汰缓存的 `x-codex-turn-state`，WebSocket `observe_upstream` 收到 `error` / `response.failed` 时同步清空连接内 `TurnTracker` 状态。
    - `ChatGptCookieStore::evict_routing_affinity` 在 HTTP 非 2xx、WebSocket 握手被拒、以及 HTTP SSE / JSON 或 WebSocket 流内出现 `error` / `response.failed` 时立即清除上游负载均衡粘性 Cookie（`__oailb`、`__cflb`），同时保留 Cloudflare 盾 Cookie（`__cf_bm`、`cf_clearance`、`cf_chl_*`），使重试与下一轮立即切到健康后端副本。
    - Go `isSyntheticUserContextText` 与 Rust `scan_responses_turn` 统一跳过 `<environment_context>`、`<time_reminder>`、`<turn_aborted>` 与独立 `<system-reminder>…</system-reminder>` 合成 `user` 注入块，并将 `compaction` / `compaction_summary` 识别为同轮续接，防止工具轮被误判为新用户轮次。
+
+## 41. 0.7.4：默认模型加上 gpt-6.3-astra（2026-12-12，讨论串 #46，用户要求；`hostCompat` 仍为 `>=0.3.5 <0.4.0`；无迁移，可滚动）
+
+- 两种账号类型的 `defaultModels` 最前面加 `gpt-6.3-astra`（排在 `gpt-6.2-astra` 前），其余不变；openai 0.7.2 的 API Key 账号默认模型同样加在最前。`modelProfileFor` 把它归入 `gpt-6.2-astra` 那一组（Responses Lite、默认 reasoning effort `low`、verbosity `low`、node_repl 自动审查）。价格不在插件里，未改动。
+- 依据：OpenAI 官方定价页（developers.openai.com/api/docs/pricing，2026-12-12 查询）已列出 `gpt-6.3-astra`，官方价与 `gpt-6.2-astra` 相同。ec2pool 已于 2026-12-12 手工配好价格（`model_prices` 表达式价），74 个在用 codex 账号的模型列表也已由管理员加上这个模型。
+- 已有账号的模型列表不变，要用新模型请在账号上手动添加。`DefaultTestModel` 仍为 `gpt-6-luna`。
+- 测试：`session_parity_test.go` 的模型期望表加 `gpt-6.3-astra`。

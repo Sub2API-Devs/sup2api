@@ -32,7 +32,7 @@ func modelProfileFor(model string) codexModelProfile {
 	switch m {
 	case "":
 		return codexModelProfile{}
-	case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra":
+	case "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra":
 		return codexModelProfile{
 			useResponsesLite:           true,
 			defaultReasoningEffort:     "low",
