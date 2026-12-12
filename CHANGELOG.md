@@ -8,15 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### codex 0.7.5（待发）：同步升级对齐官方 `codex-rs` `rust-v0.177.3`（只改插件，无迁移，可单独热升级或滚动）
-
-- **codex 0.7.5 + `sub2api-codex-cli` 0.177.3**（`hostCompat` 不变 `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §42）：对齐官方最新稳定版 `rust-v0.177.3`，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.177.3 (…) … (codex-tui; 0.177.3)`（原生表单预设同步输出 `0.177.3` 并兼容识别 `0.172.0`–`0.175.0` 已存预设）；`sub2api-codex-cli` `Cargo.lock` 同步 `zstd-sys` 至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`）；设备码申请拒绝含控制字符的 `user_code`。
-
-### codex 0.7.4、openai 0.7.2（开发中，讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
-
-- **codex 0.7.4**（`hostCompat` 不变，PLUGIN-CODEX §41）：两种账号类型的默认模型最前面加 `gpt-6.3-astra`（OpenAI 2026-12 的新模型，官方价与 `gpt-6.2-astra` 相同），模型 profile 与 `gpt-6.2-astra` 相同。**openai 0.7.2**：API Key 账号的默认模型同样加在最前。已有账号的模型列表不变。
-- ec2pool 已于 2026-12-12 手工配好 `gpt-6.3-astra` 的价格（OpenAI 官方价，标准档输入 $8、输出 $40、缓存读 $0.40、缓存写 $10，输入超过 272K 时 $16 / $60 / $0.80 / $20；`service_tier` 为 priority 或 fast 时 ×2），74 个在用 codex 账号的模型列表也已加上这个模型；server 未改。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -30,6 +21,22 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-12
+
+### codex 0.7.5 上 ec2pool（零停机热升级）与核心 0.3.9 上 server 集群：对齐官方 `codex-rs` `rust-v0.177.3`、默认模型加 `gpt-6.3-astra`、ec2pool 存量账号全局 User-Agent 同步（`ee6d40074`；无迁移；两边均零中断；网关仍 0.1.141）
+
+- **改动汇总**（`ee6d40074`，基于 `main` `89298aab6`）：
+  - **codex 0.7.5 + `sub2api-codex-cli` 0.177.3**（`hostCompat` 不变 `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §42）：同步对齐官方最新稳定版 `rust-v0.177.3`，出站 `version` 头与默认交互 TUI 身份升为 `codex-tui/0.177.3 (…) … (codex-tui; 0.177.3)`（前端预设同步输出 `0.177.3` 并兼容识别 `0.172.0`–`0.175.0` 已存预设）；`Cargo.lock` 同步 `zstd-sys` 至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`）；设备码申请拒绝含控制字符的 `user_code`。
+  - **codex 0.7.4、openai 0.7.2**（讨论串 #46，PLUGIN-CODEX §41）：两种 codex 账号类型与 openai API Key 账号类型的默认模型列表最前面加上 `gpt-6.3-astra`（ec2pool 已手工配好 `gpt-6.3-astra` 表达式价格并为存量 codex 账号补齐该模型）。
+  - **核心 0.3.9**（server 集群）：工具链与依赖升级至 Go 1.27.5 与 `golang.org/x/net` v0.64.0，无数据库迁移（schema 仍为 `f47a2800…2224`）。
+- **ec2pool**（北京时间 19:20–19:27，零停机插件热升级 + 全局 User-Agent 更新 + 按快照恢复账号）：
+  - 构建与验证（`stage/codex-0.7.5/`）：`codex-0.7.5.s2plugin`（`2febfe7113a2da980180193ec8f1cc6ed54ff1bf6ced85212229e3e44fc686d1`，由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验）、静态 TLS 检查、`released-check` 及真实 PostgreSQL 16 端到端集成测试 `TestCodexEndToEndWireAlignment` 全部通过。
+  - 热升级：经管理 API 上传并发起 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.5"}`（rollout 67），核心 `0.3.8` 不重启、**中断 0 秒**，`codex` 平滑切换至 `0.7.5`（`ready`、`restarts: 0`）。
+  - 存量账号 User-Agent 更新与恢复：75 个存量 codex 账号自身 `credentials.user_agent` 均为空，由插件设置统一控制；备份旧设置（`/opt/sup2api-gw/rel047/codex-settings-before-20261212T112425Z.json`）后，将全局设置从 `codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color` 更新为 `codex-tui/0.177.3 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.177.3)`；账号测试与 `/v1/responses`（非流式/流式）、`/v1/chat/completions` 冒烟全部 `200 OK`（临时密钥已删），随后按 `rel047/accounts-before-20261212T101405Z.json` 快照恢复全部 51 个原 `active` 账号在线（`ERROR: 0`、`panic: 0`）。
+- **server 集群**（北京时间 19:28–19:30，`rolling-v1` 零中断滚动升级）：
+  - 构建（`stage/own-0.3.9/`，worktree `~/sup2api/release-codex-0.7.5`）：`bin/sub2api` sha256 `419d5b61fd574d89711305da0f0c4bfcbb4d03e3c03a21f6fb4ab0c285a935fe`，9 个未变内置包逐字节复用 0.3.8 原包，新编 `codex-0.7.5.s2plugin` 与 `openai-0.7.2.s2plugin`，16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `3a4d281b646531c9d7c5ae6b4a6f66b2c1c54fe3b3f35e094619eec8d544be94`（bundle `c43a599d…f7042b`）。
+  - 上线与核验（`~/rel039/`）：预检 `rolling-v1` 无阻断（`expected_revision: 623`），计划 `5b73b933d6ec368878ab650dc8b9ba5c`（19:28:24 → 19:29:17，先 `sup2api-ccp` 后 `sup2api-1`，revision 623 → 625），`ovh 3130` 与 `api.prophey.ai` `/readyz` 全程 200 **中断 0 秒**。两节点核心 `0.3.9`、全部 8 个启用插件 `active`（`codex 0.7.5`、`openai 0.7.2` 自动热切换，`restarts: 0`），两节点日志均 `ERROR: 0`、`panic: 0`；失败策略、codex 设置前后逐字节一致，Gemini 双节点冒烟 `200 billed`，临时密钥已删。
 
 ## 2026-12-10
 

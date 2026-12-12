@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-10 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.3，`native_websocket` 打开
+## 现状（2026-12-12 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.5（全局 Ubuntu `0.177.3` TUI User-Agent），`native_websocket` 打开
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-12 codex 0.7.5 零停机热升级与全局 Ubuntu `0.177.3` User-Agent 同步
+
+- 构建与验证（`src-codex-075` `ee6d40074`，`stage/codex-0.7.5/`）：`sub2api-codex-cli` 0.177.3（静态 TLS 检查通过，96 条 Rust 单测全过）、`released-check`、真实 PostgreSQL 16 端到端集成测试 `TestCodexEndToEndWireAlignment` 通过；`codex-0.7.5.s2plugin`（sha256 `2febfe7113a2da980180193ec8f1cc6ed54ff1bf6ced85212229e3e44fc686d1`）由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验。
+- 热升级：经管理 API 上传并执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.5"}`（rollout 67），核心 `0.3.8` 零停机将 `codex` 从 `0.7.3` 热切换至 `0.7.5`（`ready`、`restarts: 0`）。
+- 存量账号 User-Agent 更新与恢复：75 个存量 codex 账号（73 `codex_device` + 2 `codex_oauth`）自身 `credentials.user_agent` 均未单独覆盖；备份旧设置至 `rel047/codex-settings-before-20261212T112425Z.json` 后，将插件设置 `user_agent` 从 `codex_cli_rs/0.173.0 (Ubuntu 24.04; x86_64) xterm-256color` 更新为 `codex-tui/0.177.3 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.177.3)`；账号测试与 `/v1/responses`（非流式/流式）、`/v1/chat/completions` 冒烟全部 200（临时密钥已删），并按 `rel047/accounts-before-20261212T101405Z.json` 快照将 51 个原 `active` 账号全部恢复在线（ERROR 0、panic 0）。
 
 ## 2026-12-10 核心 0.3.8（无迁移，primary-first，本机构建；codex 0.7.3 对齐官方 0.175.0、User Turn 固定窗口放行与 529 粘性淘汰）
 
