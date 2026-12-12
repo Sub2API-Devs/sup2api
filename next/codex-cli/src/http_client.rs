@@ -34,9 +34,9 @@ const MAX_POOLED_CLIENTS: usize = 512;
 pub(crate) const OFFICIAL_ACCEPT_ENCODING: &str = "zstd,gzip";
 
 /// Insertion order of an official `POST /backend-api/codex/responses` request
-/// (codex-rs rust-v0.174.0): provider headers; `build_responses_options`
-/// extras then routing hint, turn headers and trace (`core/src/client.rs`;
-/// 0.174.0 sends no `x-codex-installation-id` header); session headers
+/// (codex-rs rust-v0.175.0): provider headers; `build_responses_options`
+/// extras then routing hint, turn headers, `x-codex-installation-id` and trace
+/// (`core/src/client.rs` `add_responses_installation_id`); session headers
 /// (`codex-api/src/endpoint/responses.rs:104-111`); `accept` from
 /// `stream_encoded`; `content-encoding` and `content-type` from
 /// `prepare_encoded_json`; auth; reqwest default headers filled when vacant;
@@ -59,6 +59,7 @@ pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
     "x-openai-internal-codex-responses-lite",
     "x-codex-routing-hint",
     "x-codex-guardian",
+    "x-codex-installation-id",
     "traceparent",
     "tracestate",
     "x-client-request-id",
@@ -351,6 +352,10 @@ impl CodexHttpPool {
         &self.cookies
     }
 
+    pub(crate) fn cookies_arc(&self) -> &Arc<ChatGptCookieStore> {
+        &self.cookies
+    }
+
     /// The account session pool shared by HTTP and the Responses WebSocket
     /// (design D5: one mapping for both transports).
     pub(crate) fn session_pool(&self) -> &Arc<SessionPool> {
@@ -403,6 +408,7 @@ impl CodexHttpPool {
             ct,
             self.reasoning_cache.clone(),
             self.turn_states.clone(),
+            self.cookies.clone(),
         ))
     }
 
@@ -610,9 +616,16 @@ impl CodexHttpPool {
         };
 
         if let Some((ref tid, ref scan)) = turn_tracking {
-            if !header_map.contains_key(X_CODEX_TURN_STATE_HEADER) {
-                if let Some(cached_ts) = self.turn_states.resolve_for_request(&scope, tid, scan) {
-                    header_map.insert(X_CODEX_TURN_STATE_HEADER, cached_ts);
+            let cached_ts = self.turn_states.resolve_for_request(&scope, tid, scan);
+            if !scan.is_tool_continuation {
+                // Starting a fresh real user turn: unconditionally strip any stale
+                // inbound `x-codex-turn-state` header forwarded by a downstream client
+                // or relay so a new user turn never stays pinned to a prior turn's
+                // overloaded backend worker (`529 server_is_overloaded`).
+                header_map.remove(X_CODEX_TURN_STATE_HEADER);
+            } else if !header_map.contains_key(X_CODEX_TURN_STATE_HEADER) {
+                if let Some(ts) = cached_ts {
+                    header_map.insert(X_CODEX_TURN_STATE_HEADER, ts);
                 }
             }
         }
@@ -721,6 +734,9 @@ impl CodexHttpPool {
         if !spec.ephemeral {
             self.cookies
                 .record_header_map(&scope, resp.url(), resp.headers());
+            if !resp.status().is_success() && is_codex_post {
+                self.cookies.evict_routing_affinity(&scope);
+            }
             if let Some((ref tid, ref scan)) = turn_tracking {
                 self.turn_states.record_from_response(
                     &scope,
@@ -1027,18 +1043,19 @@ mod tests {
     fn codex_http_headers_follow_the_official_insertion_order() {
         let shuffled = [
             ("cookie", "__cf_bm=1"),
-            ("user-agent", "codex_cli_rs/0.174.0"),
+            ("user-agent", "codex_cli_rs/0.175.0"),
             ("thread-id", "th"),
             ("authorization", "Bearer t"),
             ("content-type", "application/json"),
             ("accept-encoding", "zstd,gzip"),
             ("x-codex-turn-state", "ts"),
+            ("x-codex-installation-id", "inst-1"),
             ("originator", "codex_cli_rs"),
             ("session-id", "se"),
             ("x-custom", "1"),
             ("accept", "text/event-stream"),
             ("content-encoding", "zstd"),
-            ("version", "0.174.0"),
+            ("version", "0.175.0"),
             ("chatgpt-account-id", "acct"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
@@ -1065,6 +1082,7 @@ mod tests {
                 "x-codex-window-id",
                 "x-codex-turn-metadata",
                 "x-codex-routing-hint",
+                "x-codex-installation-id",
                 "x-client-request-id",
                 "session-id",
                 "thread-id",
@@ -1174,7 +1192,7 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept-encoding".to_string(), "gzip, zstd".to_string()),
             ("thread-id".to_string(), "th".to_string()),
-            ("version".to_string(), "0.174.0".to_string()),
+            ("version".to_string(), "0.175.0".to_string()),
         ];
         let (names, head, body) = capture_one_request(headers, foreign, false).await;
         assert_eq!(body, official);
@@ -1211,7 +1229,7 @@ mod tests {
             ("x-openai-codex-luna-reserve".to_string(), "1".to_string()),
             ("chatgpt-account-id".to_string(), "acct".to_string()),
             ("authorization".to_string(), "Bearer t".to_string()),
-            ("user-agent".to_string(), "codex-tui/0.174.0".to_string()),
+            ("user-agent".to_string(), "codex-tui/0.175.0".to_string()),
         ];
         let (names, head, body) = capture_request(
             "GET",

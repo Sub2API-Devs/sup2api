@@ -8,9 +8,9 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### codex 0.7.3、openai 0.7.2（开发中，讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
+### codex 0.7.4、openai 0.7.2（开发中，讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
 
-- **codex 0.7.3**（`hostCompat` 不变，PLUGIN-CODEX §40）：两种账号类型的默认模型最前面加 `gpt-6.3-astra`（OpenAI 2026-12 的新模型，官方价与 `gpt-6.2-astra` 相同），模型 profile 与 `gpt-6.2-astra` 相同。**openai 0.7.2**：API Key 账号的默认模型同样加在最前。已有账号的模型列表不变。
+- **codex 0.7.4**（`hostCompat` 不变，PLUGIN-CODEX §41）：两种账号类型的默认模型最前面加 `gpt-6.3-astra`（OpenAI 2026-12 的新模型，官方价与 `gpt-6.2-astra` 相同），模型 profile 与 `gpt-6.2-astra` 相同。**openai 0.7.2**：API Key 账号的默认模型同样加在最前。已有账号的模型列表不变。
 - ec2pool 已于 2026-12-12 手工配好 `gpt-6.3-astra` 的价格（OpenAI 官方价，标准档输入 $8、输出 $40、缓存读 $0.40、缓存写 $10，输入超过 272K 时 $16 / $60 / $0.80 / $20；`service_tier` 为 priority 或 fast 时 ×2），74 个在用 codex 账号的模型列表也已加上这个模型；server 未改。
 
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
@@ -26,6 +26,30 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-10
+
+### 核心 0.3.8 上 ec2pool 与 server 集群：codex 0.7.3 对齐官方 0.175.0、固定窗口 User Turn 配额放行与 529 过载粘性淘汰（`1b3b88966`；无迁移；ec2pool 单节点 primary-first、server 双节点零停机 rolling-v1；网关仍 0.1.141）
+
+- **提交**：`1b3b88966`（`main`），GitHub Actions 12 项 CI 全部通过，`plugin-codex-v0.7.3` 已由发布工作流打包发布。两台机器各自构建，`bin/sub2api` 的 sha256 都是 `f76eb5f91ea98772adb197a9c874de9fcb0d3c4ea2b446cfdeb0067928b4fd2d`，`bin/sub2api-plugin` 的 sha256 都是 `2d55090f0efaa89a4b7365bfdfbf504c12554ced03e161cfba78c2285419076d`，逐字节相同。比对结果：只有核心两个二进制和 codex 0.7.2 → 0.7.3 有变化，其余 10 个内置插件逐字节复用 0.3.7 已签名原包；16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。
+- **ec2pool**（北京时间 13:17–13:39）：
+  - 备份：`/opt/sup2api-gw/backups/sup2api-pre-0.3.8-20261210T052345Z.dump`（159,305,535 字节，sha256 `828aaa0c…0f388`）。
+  - 清单 `8f84e60ca7ca32c2f4cb87a44322f3a8452bc1127f4f970bf5f8d9226e40e445`（bundle `a4d09ada…ad60a`）。单节点策略 `primary-first-v1`（计划 `d9b62b33bd5a984fb065aa6739d7c922`，revision 60 → 62），`/readyz` 中断 **4.0 秒**（13:25:22.8 → 13:25:26.8）。
+  - 核验：迁移仍 133；6 个启用插件 active（`codex` 已自动热切换至 `0.7.3`），`restarts: 0`；自升级起 `ERROR: 0`、`panic: 0`。失败策略、审核设置、codex 设置（`native_websocket = true`）、账号协议设置前后逐字节一致。
+  - 冒烟：HTTP 4 项（`/v1/responses` 与 `/v1/chat/completions` 非流式/流式）全部 `200 billed`（`codex@0.7.3`）；原生 WebSocket `/v1/responses` 双轮连续对话（`WS-SMOKE OK`，2 个 turn 均 `response.completed` 并以 `codex@0.7.3` 计费），临时密钥均已删除（残留 0）。
+- **server 集群**（北京时间 13:17–13:39）：
+  - 备份：`~/sup2api-managed/backups/core-0.3.8-pre/before-0.3.8-20261210T052528Z.dump`（336,626,683 字节，sha256 `86807f72…2ab8`）。
+  - 清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8`（bundle `666c8a62…7ae84`）。无迁移走 `rolling-v1`（计划 `fa046f4b6607ff3bdfa02e9cfbd850ff`，revision 621 → 623，先 `sup2api-ccp` 后 `sup2api-1`），本机 `3130` 与公网 `api.prophey.ai` `/readyz` **全程 200 零中断**。
+  - 核验：`sup2api-1` 与 `sup2api-ccp` 均为核心 `0.3.8`，8 个启用插件全部 active（`codex` 自动热切换为 `0.7.3`），`restarts: 0`；两节点日志均 `ERROR: 0`、`panic: 0`。失败策略（revision 9）、codex 设置、审核的设置、流程、审核器、渠道、绑定和名单前后一致，审核 `/test` 无害 pass、违规命中 high。双节点冒烟计费正常，临时密钥已删（残留 0）。
+
+本次发布包含的改动：
+
+### 核心 0.3.8 与 codex 0.7.3：对齐官方 0.175.0、固定窗口 User Turn 配额放行与 529 过载粘性淘汰（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **codex 0.7.3 + `sub2api-codex-cli` 0.175.0**（`hostCompat` `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §40）：
+  - 对齐官方 `codex-rs` `rust-v0.175.0`：默认交互 TUI 身份升级为 `codex-tui/0.175.0 (…) … (codex-tui; 0.175.0)`（兼容识别 `0.172.0`–`0.174.0` 历史预设），HTTP 与原生 WebSocket `/responses` 按官方 `add_responses_installation_id` 位置补齐 `x-codex-installation-id` 请求头，并剥离 `x-codex-turn-metadata` 中仅属本地 MCP 的 `codex_version`。
+  - 修复真实 User Turn 推进与固定窗口配额轮换：`RootTurnPool` 改为固定 10 分钟配额窗口（`expires_at = created_at + turn_ttl`，突发借用绝不续期，WebSocket `prewarm` 与无根 `memory` 请求豁免入池），配额内真实根用户轮次保持官方 `root_turn_id == turn_id` 并随新用户提问正常推进新槽位；`SessionSlotPool` 仅主绑定会话命中续期（加 `3 × ttl` 硬上限），池化时同步重算 `input[]` 的 `at_<uuidv5>`、`msg_<uuidv5>`、客户端 UUIDv7 条目时间戳与 `passthrough.turn_id`。
+  - 修复 `529 server_is_overloaded` 过载副本粘性钉死：新用户轮次主动剥离下游残留 `x-codex-turn-state`，HTTP 非 2xx、WebSocket 握手失败及流内 `error` / `response.failed` 同时淘汰 `x-codex-turn-state` 与负载均衡粘性 Cookie（`__oailb`、`__cflb`，保留 `__cf_bm`）；轮次扫描跳过 `<time_reminder>`、`<turn_aborted>`、`<system-reminder>` 等合成块并识别 `compaction` 同轮续接。
 
 ## 2026-12-09
 

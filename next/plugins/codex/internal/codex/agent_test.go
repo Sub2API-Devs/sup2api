@@ -34,8 +34,8 @@ var agentCases = []agentCase{
 	{"former default stored", map[string]string{"user_agent": legacyUAForTest(), "originator": LegacyOriginator},
 		`,"user_agent":"` + legacyUAForTest() + `","originator":"codex_cli_rs"`, agent{UserAgent, Originator}},
 	// ... but an operator's codex_cli_rs preset keeps both headers.
-	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
-		agent{"codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
+	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
+		agent{"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
 }
 
 // legacyUAForTest is this host's former default User-Agent at 0.173.0.
@@ -53,16 +53,16 @@ func TestDefaultAgentIsTheTUI(t *testing.T) {
 	if Originator != "codex-tui" {
 		t.Fatalf("Originator = %q", Originator)
 	}
-	if !strings.HasPrefix(UserAgent, "codex-tui/0.174.0 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.174.0)") {
+	if !strings.HasPrefix(UserAgent, "codex-tui/0.175.0 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.175.0)") {
 		t.Fatalf("UserAgent = %q", UserAgent)
 	}
 	if got := formatCodexUserAgent("codex-tui", "Debian 13.0.0", "x86_64", "xterm-256color"); got !=
-		"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)" {
+		"codex-tui/0.175.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.175.0)" {
 		t.Fatalf("formatCodexUserAgent = %q", got)
 	}
 	for in, want := range map[string]string{
-		"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)": "codex_cli_rs/0.174.0 (Debian 13.0.0; x86_64) xterm-256color",
-		"codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+		"codex-tui/0.175.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.175.0)": "codex_cli_rs/0.175.0 (Debian 13.0.0; x86_64) xterm-256color",
+		"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
 	} {
 		if got := appServerUserAgent(in); got != want {

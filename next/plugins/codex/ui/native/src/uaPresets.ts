@@ -1,6 +1,6 @@
-// Built-in official Codex CLI (`codex-rs` 0.174.0) User-Agent presets, as the
+// Built-in official Codex CLI (`codex-rs` 0.175.0) User-Agent presets, as the
 // interactive TUI sends them:
-// `{originator}/0.174.0 ({os_type} {os_version}; {arch}) {terminal_token} ({originator}; 0.174.0)`
+// `{originator}/0.175.0 ({os_type} {os_version}; {arch}) {terminal_token} ({originator}; 0.175.0)`
 // (the app server's client suffix: the TUI initializes it as client
 // `codex-tui`, tui/src/app_server_connection.rs).
 //
@@ -14,8 +14,8 @@
 // the selected OS and version.
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.174.0'
-const LEGACY_PRESET_VERSIONS = new Set(['0.172.0', '0.173.0'])
+export const CODEX_CLI_VERSION = '0.175.0'
+const LEGACY_PRESET_VERSIONS = new Set(['0.172.0', '0.173.0', '0.174.0'])
 export const DEFAULT_ORIGINATOR = 'codex-tui'
 export const CUSTOM_SHELL_VALUE = '__custom__'
 

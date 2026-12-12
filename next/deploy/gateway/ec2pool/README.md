@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-07 起）：网关托管，单节点，网关 0.1.141、核心 0.3.3（都是本机构建）；codex 0.6.1，`native_websocket` 打开
+## 现状（2026-12-10 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.3，`native_websocket` 打开
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,11 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-10 核心 0.3.8（无迁移，primary-first，本机构建；codex 0.7.3 对齐官方 0.175.0、User Turn 固定窗口放行与 529 粘性淘汰）
+
+- `main` `1b3b88966`，`src038`，`stage/own-0.3.8/`，清单 `8f84e60ca7ca32c2f4cb87a44322f3a8452bc1127f4f970bf5f8d9226e40e445`（bundle `a4d09ada…ad60a`）；除 codex 0.7.3 外 10 个内置包复用 0.3.7 已签名原包。发布前 pg_dump 到 `backups/sup2api-pre-0.3.8-20261210T052345Z.dump`（sha256 `828aaa0c…0f388`）。
+- 预检 primary-first-v1（revision 60 → 62），计划 `d9b62b33bd5a984fb065aa6739d7c922`，停服约 4.0 秒（13:25:22.8–13:25:26.8 北京）。6 个启用插件 active（`codex 0.7.3`），restarts 0，ERROR 0、panic 0；HTTP 与双轮原生 WebSocket 冒烟（`WS-SMOKE OK`）全部 200 billed，核验记录在 `/opt/sup2api-gw/rel038/` 与 CHANGELOG 2026-12-10 一节。
 
 ## 2026-12-07 核心 0.3.3（无迁移，primary-first，本机构建；socks5 代理下的原生 WS 修好）
 

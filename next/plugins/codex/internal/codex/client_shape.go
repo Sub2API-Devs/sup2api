@@ -19,7 +19,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.174.0):
+// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.175.0):
 //
 //   - login/src/auth/default_client.rs: DEFAULT_ORIGINATOR = "codex_cli_rs",
 //     User-Agent "{originator}/{version} ({os_type} {os_version}; {arch}) {term}"
@@ -28,11 +28,11 @@ import (
 //     the TUI initializes its app server as client "codex-tui", which sets
 //     the process originator to "codex-tui" and the User-Agent suffix to
 //     "codex-tui; {version}" (the default this plugin emulates)
-//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.174.0")
+//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.175.0")
 //   - core/src/client.rs & codex-api/src/requests/headers.rs: session-id,
-//     thread-id, x-client-request-id, x-codex-window-id, x-codex-turn-metadata,
-//     x-codex-beta-features, x-codex-routing-hint, x-codex-exclude,
-//     x-codex-exclude-stream-fields
+//     thread-id, x-client-request-id, x-codex-installation-id, x-codex-window-id,
+//     x-codex-turn-metadata, x-codex-beta-features, x-codex-routing-hint,
+//     x-codex-exclude, x-codex-exclude-stream-fields
 //   - core/src/responses_metadata.rs & turn_metadata.rs: client_metadata and
 //     ASCII-escaped x-codex-turn-metadata JSON (<= 8096 bytes).
 
@@ -44,8 +44,8 @@ const (
 	// default before it emulated the TUI; a stored value equal to it is read
 	// as unset (legacyDefaultAgent).
 	LegacyOriginator = "codex_cli_rs"
-	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.174.0`).
-	OfficialVersion = "0.174.0"
+	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.175.0`).
+	OfficialVersion = "0.175.0"
 	// OfficialBetaFeatures is the default `x-codex-beta-features` header value.
 	OfficialBetaFeatures = "remote_compaction_v2"
 	// OfficialExclude and OfficialExcludeStreamFields match `build_responses_headers`
@@ -93,7 +93,6 @@ var knownTurnMetadataKeys = map[string]bool{
 	"reasoning_effort":               true,
 	"agent_name":                     true,
 	"sandbox_mode":                   true,
-	"codex_version":                  true,
 	"tool_namespaces_info":           true,
 	"workspace_kind":                 true,
 }
@@ -746,7 +745,7 @@ func deriveActiveUserTurnSeed(body []byte, root gjson.Result) (int, string) {
 		if len(raw) <= 1024 && strings.TrimSpace(in.Str) == "" {
 			return 0, ""
 		}
-		if len(raw) <= maxPromptScanItemSample && strings.HasPrefix(strings.TrimSpace(in.Str), envContextMarker) {
+		if len(raw) <= maxPromptScanItemSample && isSyntheticUserContextText(in.Str) {
 			return 0, ""
 		}
 		return 0, "uturn:0:" + bodyDigestSeed(raw)
@@ -788,7 +787,7 @@ func isActiveUserTurnItem(body []byte, item gjson.Result) bool {
 		return false
 	}
 	contentStr := anchorMessageContent(body, item.Get("content"))
-	return contentStr != "" && !strings.HasPrefix(strings.TrimSpace(contentStr), envContextMarker)
+	return contentStr != "" && !isSyntheticUserContextText(contentStr)
 }
 
 // deriveConversationAnchorSeed hashes the immutable prefix of a conversation
@@ -850,7 +849,7 @@ func deriveConversationAnchorSeed(body []byte, root gjson.Result) string {
 			return false
 		case "user":
 			contentStr := anchorMessageContent(body, item.Get("content"))
-			if strings.HasPrefix(strings.TrimSpace(contentStr), envContextMarker) {
+			if isSyntheticUserContextText(contentStr) {
 				return false
 			}
 			writeSegment("user:", contentStr)
@@ -864,7 +863,7 @@ func deriveConversationAnchorSeed(body []byte, root gjson.Result) string {
 	switch {
 	case in.Type == gjson.String:
 		if len(in.Raw) <= maxPromptScanItemSample {
-			if trimmed := strings.TrimSpace(in.Str); trimmed != "" && !strings.HasPrefix(trimmed, envContextMarker) {
+			if trimmed := strings.TrimSpace(in.Str); trimmed != "" && !isSyntheticUserContextText(trimmed) {
 				writeSegment("user:", in.Str)
 			}
 		} else {
@@ -1537,9 +1536,6 @@ func mergeTurnMetadataMap(
 	if reasoningEffort != "" {
 		m["reasoning_effort"] = reasoningEffort
 	}
-	if _, ok := m["codex_version"]; ok {
-		m["codex_version"] = OfficialVersion
-	}
 
 	bodyJSON = fitTurnMetadataASCII(m, true, effSandbox)
 	headerJSON = fitTurnMetadataASCII(m, false, effSandbox)
@@ -1618,7 +1614,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 // `CodexTurnMetadataPayload` (core/src/responses_metadata.rs), which serde
 // serializes in order; its flattened `extra` (a BTreeMap, so sorted) comes
 // after, which is where the remaining known keys (`model`,
-// `reasoning_effort`, `codex_version`) go.
+// `reasoning_effort`, `workspace_kind`) go.
 var turnMetadataFieldOrder = []string{
 	"guardian_recorded_items",
 	"installation_id",

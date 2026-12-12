@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use http::{HeaderMap, HeaderValue};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 
 pub const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
@@ -53,16 +54,53 @@ struct ScanInputItem {
     role: Option<String>,
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    content: Option<Value>,
 }
 
-fn is_tool_output_type(item_type: &str) -> bool {
+fn is_continuation_item_type(item_type: &str) -> bool {
     let t = item_type.trim();
-    t.ends_with("_output") || t.eq_ignore_ascii_case("mcp_approval_response")
+    t.ends_with("_output")
+        || t.eq_ignore_ascii_case("mcp_approval_response")
+        || t.eq_ignore_ascii_case("compaction")
+        || t.eq_ignore_ascii_case("compaction_summary")
 }
 
-/// Scans an uncompressed `/backend-api/codex/responses` JSON payload without
-/// allocating message contents or tool schemas, returning the active user-turn
-/// anchor and whether the request continues that user turn with tool outputs.
+fn extract_scan_message_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => {
+            let mut out = String::new();
+            for p in parts {
+                if let Some(t) = p.get("text").and_then(Value::as_str) {
+                    out.push_str(t);
+                    if out.len() >= 512 {
+                        break;
+                    }
+                }
+            }
+            out
+        }
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn is_synthetic_user_context_text(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return false;
+    }
+    t.starts_with("<environment_context>")
+        || t.starts_with("<time_reminder>")
+        || t.starts_with("<turn_aborted>")
+        || (t.starts_with("<system-reminder>") && t.ends_with("</system-reminder>"))
+}
+
+/// Scans an uncompressed `/backend-api/codex/responses` JSON payload, ignoring
+/// synthetic context-injection `user` items (`<environment_context>`, `<time_reminder>`,
+/// `<turn_aborted>`, standalone `<system-reminder>...</system-reminder>`), and returns
+/// the active real user-turn anchor plus whether the request continues that user turn
+/// with tool outputs or compaction items.
 pub(crate) fn scan_responses_turn(body: &[u8]) -> Option<TurnScan> {
     if body.is_empty() {
         return None;
@@ -88,6 +126,10 @@ pub(crate) fn scan_responses_turn(body: &[u8]) -> Option<TurnScan> {
                 .as_deref()
                 .is_some_and(|r| r.trim().eq_ignore_ascii_case("user"))
         {
+            let sample = extract_scan_message_text(item.content.as_ref());
+            if is_synthetic_user_context_text(&sample) {
+                continue;
+            }
             user_count += 1;
             last_user_idx = Some(idx);
             last_user_id.clear();
@@ -98,13 +140,15 @@ pub(crate) fn scan_responses_turn(body: &[u8]) -> Option<TurnScan> {
     }
 
     let u_idx = last_user_idx?;
-    let has_tool_output_after_last_user = items[u_idx + 1..]
-        .iter()
-        .any(|item| item.item_type.as_deref().is_some_and(is_tool_output_type));
+    let has_continuation_after_last_user = items[u_idx + 1..].iter().any(|item| {
+        item.item_type
+            .as_deref()
+            .is_some_and(is_continuation_item_type)
+    });
 
     Some(TurnScan {
         user_anchor: format!("{user_count}:{u_idx}:{last_user_id}"),
-        is_tool_continuation: has_tool_output_after_last_user,
+        is_tool_continuation: has_continuation_after_last_user,
     })
 }
 
@@ -206,13 +250,13 @@ impl TurnStateStore {
             thread_id: thread_id.to_string(),
         };
 
-        if matches!(status, 400 | 401 | 403) {
+        if !(200..300).contains(&status) {
+            // Evict sticky turn-state on any upstream error (`529`, `5xx`, `429`, `4xx`)
+            // so retries and subsequent tool continuations never stay pinned to an
+            // overloaded or failed backend worker replica.
             if let Ok(mut guard) = self.entries.write() {
                 guard.remove(&key);
             }
-            return;
-        }
-        if !(200..300).contains(&status) {
             return;
         }
 
@@ -279,10 +323,11 @@ mod tests {
             ]
         }"#;
         let s1 = scan_responses_turn(turn1_step1).unwrap();
-        assert_eq!(s1.user_anchor, "2:2:msg_input_u1");
+        assert_eq!(s1.user_anchor, "1:2:msg_input_u1");
         assert!(!s1.is_tool_continuation);
 
-        // Tool continuation within Turn 1 (even with trailing developer reminder) keeps anchor and marks continuation.
+        // Tool continuation within Turn 1 (even with trailing developer reminder or synthetic `<time_reminder>` user block)
+        // keeps anchor and marks continuation!
         let turn1_step2 = br#"{
             "model":"gpt-6.2-sol",
             "input":[
@@ -291,6 +336,7 @@ mod tests {
                 {"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"read main.go"}]},
                 {"type":"function_call","call_id":"call_1","name":"read_file","arguments":"{}"},
                 {"type":"function_call_output","call_id":"call_1","output":"package main"},
+                {"id":"msg_time","type":"message","role":"user","content":[{"type":"input_text","text":"<time_reminder>2026-12-09</time_reminder>"}]},
                 {"id":"msg_rem","type":"message","role":"developer","content":[{"type":"input_text","text":"reminder"}]}
             ]
         }"#;
@@ -298,7 +344,18 @@ mod tests {
         assert_eq!(s2.user_anchor, s1.user_anchor);
         assert!(s2.is_tool_continuation);
 
-        // Turn 2 with a new user message changes anchor and resets is_tool_continuation to false.
+        // Compaction continuation within Turn 1 also preserves `is_tool_continuation = true`.
+        let turn1_compacted = br#"{
+            "model":"gpt-6.2-sol",
+            "input":[
+                {"id":"msg_input_u1","type":"message","role":"user","content":[{"type":"input_text","text":"read main.go"}]},
+                {"type":"compaction","encrypted_content":"gAAAAABo..."}
+            ]
+        }"#;
+        let s_comp = scan_responses_turn(turn1_compacted).unwrap();
+        assert!(s_comp.is_tool_continuation);
+
+        // Turn 2 with a new real user message changes anchor and resets is_tool_continuation to false.
         let turn2_step1 = br#"{
             "model":"gpt-6.2-sol",
             "input":[
@@ -312,7 +369,7 @@ mod tests {
             ]
         }"#;
         let s3 = scan_responses_turn(turn2_step1).unwrap();
-        assert_eq!(s3.user_anchor, "3:6:msg_input_u2");
+        assert_eq!(s3.user_anchor, "2:6:msg_input_u2");
         assert!(!s3.is_tool_continuation);
     }
 
@@ -363,6 +420,20 @@ mod tests {
             .is_none());
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s1_cont)
+            .is_none());
+
+        // 529 / 5xx overload on continuation evicts cached turn-state so retry hits a healthy worker!
+        store.record_from_response("account:1", "thr-1", &s2, 200, &resp_headers);
+        let s2_cont = TurnScan {
+            user_anchor: "3:5:msg_input_u2".to_string(),
+            is_tool_continuation: true,
+        };
+        assert!(store
+            .resolve_for_request("account:1", "thr-1", &s2_cont)
+            .is_some());
+        store.record_from_response("account:1", "thr-1", &s2_cont, 529, &HeaderMap::new());
+        assert!(store
+            .resolve_for_request("account:1", "thr-1", &s2_cont)
             .is_none());
     }
 }
