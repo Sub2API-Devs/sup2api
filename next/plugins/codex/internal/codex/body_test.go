@@ -515,44 +515,44 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		wantSandbox string
 	}{
 		{
-			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.175.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+			ua:          "codex_cli_rs/0.175.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
 			wantSandbox: "windows",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.175.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Arch Linux rolling; x86_64) kitty",
+			ua:          "codex_cli_rs/0.175.0 (Arch Linux rolling; x86_64) kitty",
 			clientSB:    "windows",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.175.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "windows_elevated",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.175.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "seccomp",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 			clientSB:    "bwrap",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) powershell",
+			ua:          "codex_cli_rs/0.175.0 (Windows 10.0.26100; x86_64) powershell",
 			clientSB:    "windows_elevated",
 			wantSandbox: "windows_elevated",
 		},
 		{
-			ua:          "codex_cli_rs/0.174.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+			ua:          "codex_cli_rs/0.175.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
 			clientSB:    "none",
 			wantSandbox: "none",
 		},
@@ -639,5 +639,53 @@ func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
 	if !ok1 || !ok2 || extractUUIDv7TimestampMs(ctxBytes) < extractUUIDv7TimestampMs(thrBytes) {
 		t.Fatalf("context_window_id timestamp (%d) < thread_id timestamp (%d)",
 			extractUUIDv7TimestampMs(ctxBytes), extractUUIDv7TimestampMs(thrBytes))
+	}
+}
+
+func TestSyntheticUserContextMarkersAnd0175Headers(t *testing.T) {
+	p := newTestPlugin(testEndpoints("https://chatgpt.com"))
+	cred := credentials{
+		AccessToken:      "at-test",
+		ChatGPTAccountID: "acct-test",
+		InstallationID:   "550e8400-e29b-41d4-a716-446655440077",
+	}
+	step1 := []byte(`{"model":"gpt-6-sol","client_metadata":{"x-codex-turn-metadata":"{\"codex_version\":\"0.172.0\"}"},"input":[{"role":"user","content":"<environment_context>cwd</environment_context>"},{"role":"user","content":"check tests"}]}`)
+	step2 := []byte(`{"model":"gpt-6-sol","input":[{"role":"user","content":"<environment_context>cwd</environment_context>"},{"role":"user","content":"check tests"},{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"role":"user","content":"<time_reminder>2026-12-10</time_reminder>"},{"role":"user","content":"<system-reminder>keep short</system-reminder>"}]}`)
+	turn2 := []byte(`{"model":"gpt-6-sol","input":[{"role":"user","content":"<environment_context>cwd</environment_context>"},{"role":"user","content":"check tests"},{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"role":"user","content":"now commit"}]}`)
+
+	h1, b1, err := p.buildResponsesPayload(cred, 1, 1, step1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, b2, err := p.buildResponsesPayload(cred, 1, 1, step2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h3, b3, err := p.buildResponsesPayload(cred, 1, 1, turn2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if h1["x-codex-installation-id"] != cred.InstallationID || h1["version"] != "0.175.0" {
+		t.Fatalf("unexpected 0.175.0 headers: %v", h1)
+	}
+	if h1["thread-id"] != h2["thread-id"] || h1["thread-id"] != h3["thread-id"] {
+		t.Fatalf("thread-id drifted across turns: %q / %q / %q", h1["thread-id"], h2["thread-id"], h3["thread-id"])
+	}
+	t1 := gjson.GetBytes(b1, "client_metadata.turn_id").Str
+	t2 := gjson.GetBytes(b2, "client_metadata.turn_id").Str
+	t3 := gjson.GetBytes(b3, "client_metadata.turn_id").Str
+	if t1 == "" || t1 != t2 {
+		t.Fatalf("synthetic <time_reminder>/<system-reminder> broke same-turn turn_id: step1=%q step2=%q", t1, t2)
+	}
+	if t3 == t1 {
+		t.Fatalf("real user turn 2 must advance turn_id: turn1=%q turn2=%q", t1, t3)
+	}
+	tm1 := gjson.Parse(gjson.GetBytes(b1, "client_metadata.x-codex-turn-metadata").Str)
+	if tm1.Get("codex_version").Exists() {
+		t.Fatalf("MCP-only codex_version must not be emitted on /responses: %s", tm1.Raw)
+	}
+	if tm1.Get("workspace_kind").Str != "projectless" {
+		t.Fatalf("expected workspace_kind=projectless on root user turn: %s", tm1.Raw)
 	}
 }

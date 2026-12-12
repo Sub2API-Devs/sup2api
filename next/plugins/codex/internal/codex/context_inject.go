@@ -8,8 +8,26 @@ import (
 
 const (
 	envContextMarker        = "<environment_context>"
+	timeReminderMarker      = "<time_reminder>"
+	turnAbortedMarker       = "<turn_aborted>"
+	systemReminderMarker    = "<system-reminder>"
 	maxPromptScanItemSample = 16 * 1024
 )
+
+// isSyntheticUserContextText reports whether a `role == "user"` input message
+// text is an internal context-injection block (`<environment_context>`,
+// `<time_reminder>`, `<turn_aborted>`, or a standalone `<system-reminder>...</system-reminder>`
+// block) rather than a genuine user prompt turn.
+func isSyntheticUserContextText(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return false
+	}
+	return strings.HasPrefix(t, envContextMarker) ||
+		strings.HasPrefix(t, timeReminderMarker) ||
+		strings.HasPrefix(t, turnAbortedMarker) ||
+		(strings.HasPrefix(t, systemReminderMarker) && strings.HasSuffix(t, "</system-reminder>"))
+}
 
 // shouldCompleteConversationalDefaults reports whether a request is a normal
 // conversational turn whose missing model/wire parameters (`Responses Lite` /

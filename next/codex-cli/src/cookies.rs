@@ -24,6 +24,12 @@ const EXACT_ALLOWED_COOKIES: &[&str] = &[
 
 const PREFIX_ALLOWED_COOKIE: &str = "cf_chl_";
 
+/// Load-balancer routing affinity cookies that pin requests to a specific upstream
+/// backend replica (`codex-rs/http-client/src/chatgpt_routing_affinity.rs`).
+/// Must be evicted on upstream overload/failure (`529`, `5xx`, `429`) while keeping
+/// Cloudflare bot-management cookies (`__cf_bm`, `cf_clearance`) warm.
+const ROUTING_AFFINITY_COOKIES: &[&str] = &["__oailb", "__cflb"];
+
 fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -33,6 +39,9 @@ fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<
 }
 
 fn extract_turn_installation_id(headers: &[(String, String)]) -> Option<String> {
+    if let Some(direct) = find_header_value(headers, "x-codex-installation-id") {
+        return Some(direct.to_string());
+    }
     find_header_value(headers, "x-codex-turn-metadata")
         .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
         .and_then(|val| {
@@ -145,6 +154,26 @@ impl ChatGptCookieStore {
     pub fn record_header_map(&self, scope: &str, url: &Url, headers: &HeaderMap) {
         let mut iter = headers.get_all(header::SET_COOKIE).iter();
         self.set_cookies(scope, &mut iter, url);
+    }
+
+    /// Evicts sticky load-balancer affinity cookies (`__oailb`, `__cflb`) across
+    /// all ChatGPT hosts for `scope` when an upstream worker returns an overload
+    /// or non-2xx error (`529`, `5xx`, `429`), while preserving Cloudflare bot
+    /// protection cookies (`__cf_bm`, `cf_clearance`, `cf_chl_*`).
+    pub fn evict_routing_affinity(&self, scope: &str) {
+        if scope.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.by_scope_host.write() else {
+            return;
+        };
+        for ((s, _), jar) in guard.iter_mut() {
+            if s == scope {
+                for name in ROUTING_AFFINITY_COOKIES {
+                    jar.remove(*name);
+                }
+            }
+        }
     }
 
     pub fn set_cookies(
@@ -464,6 +493,19 @@ mod tests {
                 .to_str()
                 .unwrap(),
             "__cf_bm=bm_proxy_a_user_1; __oailb=lb_proxy_a_user_1; cf_clearance=clr_proxy_a_user_1"
+        );
+
+        // (d) Evicting routing affinity on 529/5xx clears `__oailb` / `__cflb` while keeping `__cf_bm` & `cf_clearance`!
+        let set_cflb = [HeaderValue::from_static("__cflb=cflb_worker_9; Path=/")];
+        store.set_cookies(&scope_rotated_tok, &mut set_cflb.iter(), &chatgpt);
+        store.evict_routing_affinity(&scope_rotated_tok);
+        assert_eq!(
+            store
+                .cookie_header_for_url(&scope_rotated_tok, &chatgpt)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "__cf_bm=bm_proxy_a_user_1; cf_clearance=clr_proxy_a_user_1"
         );
     }
 }

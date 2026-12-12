@@ -584,17 +584,18 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
-	if got := h.Get("Version"); got != "0.174.0" {
+	if got := h.Get("Version"); got != "0.175.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.174.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.174.0)") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.175.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.175.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
 	tid := h.Get("Thread-Id")
 	cid := h.Get("X-Client-Request-Id")
-	if len(sid) != 36 || len(tid) != 36 || tid != cid {
-		t.Fatalf("%s: session-id=%q thread-id=%q x-client-request-id=%q", what, sid, tid, cid)
+	iid := h.Get("X-Codex-Installation-Id")
+	if len(sid) != 36 || len(tid) != 36 || tid != cid || len(iid) != 36 {
+		t.Fatalf("%s: session-id=%q thread-id=%q x-client-request-id=%q x-codex-installation-id=%q", what, sid, tid, cid, iid)
 	}
 	if got := h.Get("X-Codex-Window-Id"); got != tid+":0" {
 		t.Fatalf("%s: x-codex-window-id=%q, want %s:0", what, got, tid)
@@ -902,7 +903,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.174.0 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.175.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -959,10 +960,10 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		testBody.Get("client_metadata.x-codex-installation-id").String() != savedInstID {
 		t.Fatalf("account test body: %s", testWire.Body)
 	}
-	// Codex 0.174.0 sends the installation id in client_metadata only, no
-	// x-codex-installation-id header.
-	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != "" {
-		t.Fatalf("account test: x-codex-installation-id header=%q, want none", got)
+	// Codex 0.175.0 sends the installation id both in client_metadata and as
+	// the x-codex-installation-id header (`add_responses_installation_id`).
+	if got := testWire.Headers.Get("X-Codex-Installation-Id"); got != savedInstID {
+		t.Fatalf("account test: x-codex-installation-id header=%q, want %q", got, savedInstID)
 	}
 
 	gwPost := func(path string, payload map[string]any) (int, http.Header, []byte) {
@@ -1152,7 +1153,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	// send gzip): the query left through sub2api-codex-cli.
 	if uh.Get("Authorization") != "Bearer "+accessToken || uh.Get("Chatgpt-Account-Id") != "acct-wire-1" ||
 		uh.Get("X-Openai-Codex-Luna-Reserve") != "1" || uh.Get("Accept") != "*/*" || uh.Get("Accept-Encoding") != "zstd,gzip" ||
-		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.174.0 (") || uh.Get("Originator") != "" || len(uh) != 6 ||
+		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.175.0 (") || uh.Get("Originator") != "" || len(uh) != 6 ||
 		usageCalls[0].SNI != "chatgpt.com" {
 		t.Fatalf("usage query headers: %v (sni %s)", uh, usageCalls[0].SNI)
 	}
@@ -1183,7 +1184,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	lh := up.listCalls[len(up.listCalls)-1].Headers
 	up.mu.Unlock()
 	if lh.Get("Authorization") != "Bearer "+accessToken || lh.Get("Accept") != "*/*" || lh.Get("Originator") != "" ||
-		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.174.0 (") || len(lh) != 5 {
+		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.175.0 (") || len(lh) != 5 {
 		t.Fatalf("reset list headers: %v", lh)
 	}
 

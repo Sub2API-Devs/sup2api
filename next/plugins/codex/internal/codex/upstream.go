@@ -129,7 +129,7 @@ func setValidHeader(h map[string]string, key, val string) {
 }
 
 // responsesHeaders constructs the full header map of an official `codex-rs`
-// `0.174.0` HTTP POST `/backend-api/codex/responses` request.
+// `0.175.0` HTTP POST `/backend-api/codex/responses` request.
 func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo) map[string]string {
 	headerSessionID := ids.HeaderSessionID
 	if headerSessionID == "" {
@@ -147,6 +147,7 @@ func (p *Plugin) responsesHeaders(c credentials, ids turnIdentity, info bodyInfo
 	h["x-codex-beta-features"] = OfficialBetaFeatures
 	h["x-codex-exclude"] = OfficialExclude
 	h["x-codex-exclude-stream-fields"] = OfficialExcludeStreamFields
+	setValidHeader(h, "x-codex-installation-id", ids.InstallationID)
 	setValidHeader(h, "x-codex-routing-hint", routingHint(info.model, info.serviceTier))
 	setValidHeader(h, "x-openai-subagent", info.subagent)
 	setValidHeader(h, "x-codex-parent-thread-id", info.parentThreadID)
@@ -390,7 +391,7 @@ func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result) string {
 }
 
 // codexBody rewrites a Responses JSON payload into the exact official
-// `codex-rs` `0.174.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
+// `codex-rs` `0.175.0` `ResponsesApiRequest` HTTP shape in a single `jsonedit` pass.
 func codexBody(body []byte) ([]byte, error) {
 	ids := deriveTurnIdentity(0, 0, body)
 	out, _, err := codexBodyWithIdentity(body, ids)

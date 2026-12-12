@@ -61,7 +61,7 @@ var wsInbound = map[string]string{
 	"x-codex-window-id":    "019bfe9b-0000-7000-8000-000000000001:0",
 	"x-codex-routing-hint": "model=client-model",
 	"x-codex-turn-state":   "ts-handshake",
-	"user-agent":           "codex_cli_rs/0.174.0 (client)",
+	"user-agent":           "codex_cli_rs/0.175.0 (client)",
 }
 
 func wsRequest(body string) *pluginv1.ExecuteRequest {
@@ -95,6 +95,7 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 		"x-codex-routing-hint":          "model=gpt-6-sol",
 		"thread-id":                     cm.Get("thread_id").Str,
 		"x-client-request-id":           cm.Get("thread_id").Str,
+		"x-codex-installation-id":       cm.Get("x-codex-installation-id").Str,
 		"session-id":                    cm.Get("session_id").Str,
 		"x-codex-window-id":             cm.Get("x-codex-window-id").Str,
 		wsMaxConnsHeader:                "8",
@@ -279,19 +280,20 @@ func TestWebSocketSaltingMatchesHTTP(t *testing.T) {
 	}
 }
 
-// Codex 0.174.0 sends the installation id in client_metadata only, never
-// as a header (the x-codex-installation-id header came after it): neither
-// HTTP nor the WebSocket handshake carries one.
-func TestNoInstallationIDHeader(t *testing.T) {
+// Codex 0.175.0 sends the account's installation id both in client_metadata
+// and as the x-codex-installation-id header (`add_responses_installation_id`)
+// on HTTP and WebSocket /responses.
+func TestInstallationIDHeader(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
 	for _, protocol := range []string{ProtocolResponses, ProtocolResponsesWS} {
 		in := execRequest(TypeDevice, protocol, `{"model":"gpt-6-sol","input":"hi"}`)
 		r := relayed(t, h, in)
-		if v, ok := r.GetHeaders()["x-codex-installation-id"]; ok {
-			t.Errorf("%s: x-codex-installation-id header = %q", protocol, v)
-		}
-		if gjson.GetBytes(r.GetBody(), "client_metadata."+gjson.Escape("x-codex-installation-id")).Str == "" {
+		cmInst := gjson.GetBytes(r.GetBody(), "client_metadata."+gjson.Escape("x-codex-installation-id")).Str
+		if cmInst == "" {
 			t.Errorf("%s: client_metadata lacks the installation id: %s", protocol, r.GetBody())
+		}
+		if v := r.GetHeaders()["x-codex-installation-id"]; v != cmInst {
+			t.Errorf("%s: x-codex-installation-id header = %q, want %q", protocol, v, cmInst)
 		}
 	}
 }

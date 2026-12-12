@@ -1,8 +1,8 @@
+use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use mini_moka::sync::Cache;
@@ -29,7 +29,8 @@ pub const DEFAULT_TURN_TTL_MINUTES: u64 = 10;
 pub const MIN_TURN_TTL_MINUTES: u64 = 1;
 
 const MAX_ACCOUNT_POOLS: u64 = 4096;
-const MAX_ROUTES_PER_ACCOUNT: u64 = 512;
+const MAX_ROUTES_PER_ACCOUNT: usize = 512;
+const MAX_POOLED_ITEM_OFFSET_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionPoolConfig {
@@ -117,12 +118,6 @@ fn pop_header_str(header_map: &mut HeaderMap, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-struct SlotEntry {
-    id: String,
-    owner_session: String,
-    last_used_seq: AtomicU64,
-}
-
 fn current_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -156,8 +151,12 @@ fn parse_uuid_bytes(raw: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+fn uuid_version_from_bytes(bytes: &[u8; 16]) -> u8 {
+    (bytes[6] >> 4) & 0x0f
+}
+
 fn uuid_v7_ts_from_bytes(bytes: &[u8; 16]) -> Option<u64> {
-    if (bytes[6] & 0xf0) != 0x70 {
+    if uuid_version_from_bytes(bytes) != 7 {
         return None;
     }
     let ts = ((bytes[0] as u64) << 40)
@@ -223,6 +222,15 @@ fn align_uuid_v7_min_ts(raw: &str, min_ts_ms: u64) -> String {
     format_uuid_bytes(&bytes)
 }
 
+fn rewrite_uuid_v7_exact_ts(raw: &str, target_ts_ms: u64) -> Option<String> {
+    let mut bytes = parse_uuid_bytes(raw)?;
+    if uuid_v7_ts_from_bytes(&bytes)? == target_ts_ms {
+        return None;
+    }
+    write_uuid_v7_ts_ms(&mut bytes, target_ts_ms);
+    Some(format_uuid_bytes(&bytes))
+}
+
 fn mint_distinct_uuid_v7(avoid: Option<&str>, min_ts_ms: u64) -> String {
     let mut id = mint_uuid_v7_with_min_ts(min_ts_ms);
     while avoid.is_some_and(|a| id.eq_ignore_ascii_case(a)) {
@@ -231,165 +239,681 @@ fn mint_distinct_uuid_v7(avoid: Option<&str>, min_ts_ms: u64) -> String {
     id
 }
 
-/// Fixed-capacity LRU + lazy sliding-TTL UUIDv7 slot pool shared by both
-/// per-account `session/thread` IDs and `root_turn_id` values.
-struct SlotPool {
-    pool_size: usize,
-    slots: Cache<usize, Arc<SlotEntry>>,
-    routes: Cache<String, (usize, String)>,
-    seq: Mutex<u64>,
+struct SessionSlot {
+    id: String,
+    bound_logical: String,
+    idle_deadline: Instant,
+    hard_deadline: Instant,
+    last_used_seq: u64,
 }
 
-impl SlotPool {
+#[derive(Clone)]
+struct SessionRoute {
+    slot_idx: usize,
+    id: String,
+    seen_at: Instant,
+}
+
+struct SessionSlotState {
+    seq: u64,
+    last_ts_ms: u64,
+    slots: Vec<Option<SessionSlot>>,
+    routes: HashMap<String, SessionRoute>,
+}
+
+/// Bounded per-account `session/thread` slot pool (default 4 slots / 240 min).
+///
+/// Only hits from a slot's primary `bound_logical` conversation extend its
+/// `idle_deadline` (capped by `hard_deadline = created_at + 3 * ttl`), so active
+/// long coding sessions stay warm while overflow borrows from excess concurrent
+/// conversations NEVER extend `idle_deadline` or pin the 4 slots forever.
+struct SessionSlotPool {
+    pool_size: usize,
+    ttl: Duration,
+    state: Mutex<SessionSlotState>,
+}
+
+impl SessionSlotPool {
     fn new(pool_size: usize, ttl: Duration) -> Self {
-        let slots = Cache::builder()
-            .max_capacity(pool_size as u64)
-            .time_to_idle(ttl)
-            .build();
-        let routes = Cache::builder()
-            .max_capacity(MAX_ROUTES_PER_ACCOUNT)
-            .time_to_idle(ttl)
-            .build();
+        let mut slots = Vec::with_capacity(pool_size);
+        slots.resize_with(pool_size, || None);
         Self {
             pool_size,
-            slots,
-            routes,
-            seq: Mutex::new(0),
+            ttl,
+            state: Mutex::new(SessionSlotState {
+                seq: 0,
+                last_ts_ms: 0,
+                slots,
+                routes: HashMap::new(),
+            }),
         }
     }
 
-    fn mint_slot_entry(
-        &self,
-        slot_idx: usize,
-        logical_id: &str,
-        owner_session: &str,
-        min_ts_ms: u64,
-        cur_seq: u64,
-        avoid_id: Option<&str>,
-    ) -> String {
-        let new_id = mint_distinct_uuid_v7(avoid_id, min_ts_ms);
-        let entry = Arc::new(SlotEntry {
-            id: new_id.clone(),
-            owner_session: owner_session.to_string(),
-            last_used_seq: AtomicU64::new(cur_seq),
-        });
-        self.slots.insert(slot_idx, entry);
+    fn resolve(&self, logical_id: &str, avoid_id: Option<&str>) -> String {
+        if self.pool_size == 0 {
+            return logical_id.to_string();
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        st.seq += 1;
+        let cur_seq = st.seq;
+
+        for slot_opt in &mut st.slots {
+            if slot_opt
+                .as_ref()
+                .is_some_and(|s| now >= s.idle_deadline || now >= s.hard_deadline)
+            {
+                *slot_opt = None;
+            }
+        }
+
         if !logical_id.is_empty() {
-            self.routes
-                .insert(logical_id.to_string(), (slot_idx, new_id.clone()));
-        }
-        new_id
-    }
-
-    #[cfg(test)]
-    fn resolve_id(&self, logical_id: &str, avoid_id: Option<&str>) -> String {
-        self.resolve_with_owner(logical_id, "", 0, avoid_id)
-    }
-
-    fn resolve_with_owner(
-        &self,
-        logical_id: &str,
-        owner_session: &str,
-        min_ts_ms: u64,
-        avoid_id: Option<&str>,
-    ) -> String {
-        let mut seq_guard = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        *seq_guard += 1;
-        let cur_seq = *seq_guard;
-
-        // 1. Sticky logical route to a live slot: `Cache::get` extends `time_to_idle`.
-        //    Do not reject on `owner_session` mismatch so nested subagents
-        //    (`Root -> Child -> Grandchild`) always share the ancestor's `root_turn_id`.
-        let logical_key = logical_id.to_string();
-        if !logical_key.is_empty() {
-            if let Some((slot_idx, bound_id)) = self.routes.get(&logical_key) {
-                if let Some(entry) = self.slots.get(&slot_idx) {
-                    if entry.id == bound_id && avoid_id != Some(entry.id.as_str()) {
-                        entry.last_used_seq.store(cur_seq, Ordering::Relaxed);
-                        return entry.id.clone();
+            if let Some(route) = st.routes.get(logical_id).cloned() {
+                if let Some(Some(slot)) = st.slots.get_mut(route.slot_idx) {
+                    if slot.id == route.id && avoid_id != Some(slot.id.as_str()) {
+                        slot.last_used_seq = cur_seq;
+                        if !slot.bound_logical.is_empty() && slot.bound_logical == logical_id {
+                            slot.idle_deadline = (now + self.ttl).min(slot.hard_deadline);
+                        }
+                        let out = slot.id.clone();
+                        if let Some(r) = st.routes.get_mut(logical_id) {
+                            r.seen_at = now;
+                        }
+                        return out;
                     }
                 }
-                self.routes.invalidate(&logical_key);
+                st.routes.remove(logical_id);
             }
         }
 
-        // 2. If any slot index in `0..pool_size` is empty (initial or lazily expired
-        //    after idle >= TTL), allocate a fresh UUIDv7 slot bound to `owner_session`.
-        for idx in 0..self.pool_size {
-            if !self.slots.contains_key(&idx) {
-                return self.mint_slot_entry(
-                    idx,
-                    logical_id,
-                    owner_session,
-                    min_ts_ms,
-                    cur_seq,
-                    avoid_id,
+        if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
+            let slots_snapshot: Vec<Option<String>> = st
+                .slots
+                .iter()
+                .map(|s| s.as_ref().map(|x| x.id.clone()))
+                .collect();
+            st.routes.retain(|_, r| {
+                slots_snapshot
+                    .get(r.slot_idx)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|live_id| live_id == &r.id)
+            });
+            if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
+                if let Some(oldest_key) = st
+                    .routes
+                    .iter()
+                    .min_by_key(|(_, r)| r.seen_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    st.routes.remove(&oldest_key);
+                }
+            }
+        }
+
+        if let Some(idx) = st.slots.iter().position(Option::is_none) {
+            let min_ts = st.last_ts_ms.saturating_add(1);
+            let new_id = mint_distinct_uuid_v7(avoid_id, min_ts);
+            if let Some(ts) = uuid_v7_ts_ms(&new_id) {
+                st.last_ts_ms = st.last_ts_ms.max(ts);
+            }
+            let hard_deadline = now + self.ttl.saturating_mul(3);
+            let idle_deadline = now + self.ttl;
+            st.slots[idx] = Some(SessionSlot {
+                id: new_id.clone(),
+                bound_logical: logical_id.to_string(),
+                idle_deadline,
+                hard_deadline,
+                last_used_seq: cur_seq,
+            });
+            if !logical_id.is_empty() {
+                st.routes.insert(
+                    logical_id.to_string(),
+                    SessionRoute {
+                        slot_idx: idx,
+                        id: new_id.clone(),
+                        seen_at: now,
+                    },
                 );
             }
+            return new_id;
         }
 
-        // 3. All `pool_size` slots are active: reuse the LRU live slot belonging to
-        //    `owner_session` first (preventing cross-session drift), falling back to
-        //    the global LRU slot if `owner_session` has no live slot yet.
-        let mut best_owner_lru: Option<(usize, u64)> = None;
-        let mut best_global_lru: Option<(usize, u64)> = None;
+        let mut best_lru: Option<(usize, u64)> = None;
         let mut fallback_lru: Option<(usize, u64)> = None;
-        for item in self.slots.iter() {
-            let idx = *item.key();
-            let entry_ref = item.value();
-            if idx >= self.pool_size {
+        for (idx, slot_opt) in st.slots.iter().enumerate() {
+            let Some(slot) = slot_opt else {
+                continue;
+            };
+            if fallback_lru.is_none_or(|(_, best_seq)| slot.last_used_seq < best_seq) {
+                fallback_lru = Some((idx, slot.last_used_seq));
+            }
+            if avoid_id == Some(slot.id.as_str()) && self.pool_size > 1 {
                 continue;
             }
-            let seq = entry_ref.last_used_seq.load(Ordering::Relaxed);
-            if fallback_lru.is_none_or(|(_, best_seq)| seq < best_seq) {
-                fallback_lru = Some((idx, seq));
-            }
-            if avoid_id == Some(entry_ref.id.as_str()) && self.pool_size > 1 {
-                continue;
-            }
-            if !owner_session.is_empty()
-                && entry_ref.owner_session == owner_session
-                && best_owner_lru.is_none_or(|(_, best_seq)| seq < best_seq)
-            {
-                best_owner_lru = Some((idx, seq));
-            }
-            if best_global_lru.is_none_or(|(_, best_seq)| seq < best_seq) {
-                best_global_lru = Some((idx, seq));
+            if best_lru.is_none_or(|(_, best_seq)| slot.last_used_seq < best_seq) {
+                best_lru = Some((idx, slot.last_used_seq));
             }
         }
 
-        let target_idx = best_owner_lru
-            .or(best_global_lru)
-            .or(fallback_lru)
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        if let Some(entry) = self.slots.get(&target_idx) {
-            entry.last_used_seq.store(cur_seq, Ordering::Relaxed);
-            if !logical_id.is_empty() {
-                self.routes
-                    .insert(logical_id.to_string(), (target_idx, entry.id.clone()));
-            }
-            return entry.id.clone();
+        let target_idx = best_lru.or(fallback_lru).map(|(i, _)| i).unwrap_or(0);
+        let borrowed_id = {
+            let slot = st.slots[target_idx]
+                .as_mut()
+                .expect("target session slot must exist");
+            slot.last_used_seq = cur_seq;
+            slot.id.clone()
+        };
+        if !logical_id.is_empty() {
+            st.routes.insert(
+                logical_id.to_string(),
+                SessionRoute {
+                    slot_idx: target_idx,
+                    id: borrowed_id.clone(),
+                    seen_at: now,
+                },
+            );
         }
-
-        // Rare race if `target_idx` expired between `iter` and `get`: mint fresh.
-        self.mint_slot_entry(
-            target_idx,
-            logical_id,
-            owner_session,
-            min_ts_ms,
-            cur_seq,
-            avoid_id,
-        )
+        borrowed_id
     }
 }
 
-/// Bounded per-account session/thread pool and independent `root_turn_id` pool,
-/// both backed by `mini-moka` lazy `time_to_idle` caches (sliding TTL without
-/// background timer threads).
+struct RootTurnSlot {
+    id: String,
+    owner_session: String,
+    /// Strict fixed window (`created_at + turn_ttl`), NEVER extended on read,
+    /// continuation, subagent reference, or overflow borrow.
+    expires_at: Instant,
+    last_used_seq: u64,
+}
+
+#[derive(Clone)]
+struct RootTurnRoute {
+    slot_idx: usize,
+    root_turn_id: String,
+    turn_id: String,
+    expires_at: Instant,
+    seen_at: Instant,
+}
+
+#[derive(Clone)]
+struct RootLineageEntry {
+    slot_idx: usize,
+    root_turn_id: String,
+    expires_at: Instant,
+    seen_at: Instant,
+}
+
+#[derive(Clone)]
+struct MappedTurnEntry {
+    turn_id: String,
+    expires_at: Instant,
+    seen_at: Instant,
+}
+
+struct RootTurnState {
+    seq: u64,
+    last_ts_ms: u64,
+    slots: Vec<Option<RootTurnSlot>>,
+    routes: HashMap<String, RootTurnRoute>,
+    root_lineage: HashMap<String, RootLineageEntry>,
+    turn_id_map: HashMap<String, MappedTurnEntry>,
+}
+
+struct ResolvedTurnIds {
+    root_turn_id: String,
+    parent_turn_id: Option<String>,
+    turn_id: String,
+}
+
+/// Bounded per-account `root_turn_id` quota pool (default 5 slots / 10 min fixed window).
+///
+/// - Genuine root user turns (`!is_subagent`) arriving while a quota slot is free
+///   are admitted directly into that slot (`expires_at = now + turn_ttl`) and emit
+///   authentic official `root_turn_id == turn_id` across all tool continuations of
+///   that turn.
+/// - Subsequent user turns within the quota allocate the next free slot instead of
+///   being pinned back to an old `root_turn_id` by session affinity.
+/// - Only when > `pool_size` distinct root turns arrive within the same fixed
+///   `turn_ttl` window do excess turns borrow an existing live slot (preferring
+///   same `owner_session` to avoid cross-thread drift) with `turn_id != root_turn_id`
+///   and WITHOUT extending `slot.expires_at`, guaranteeing that slots rotate on
+///   schedule even under continuous burst traffic.
+struct RootTurnPool {
+    ttl: Duration,
+    state: Mutex<RootTurnState>,
+}
+
+impl RootTurnPool {
+    fn new(pool_size: usize, ttl: Duration) -> Self {
+        let mut slots = Vec::with_capacity(pool_size);
+        slots.resize_with(pool_size, || None);
+        Self {
+            ttl,
+            state: Mutex::new(RootTurnState {
+                seq: 0,
+                last_ts_ms: 0,
+                slots,
+                routes: HashMap::new(),
+                root_lineage: HashMap::new(),
+                turn_id_map: HashMap::new(),
+            }),
+        }
+    }
+
+    fn prune_maps(st: &mut RootTurnState, now: Instant) {
+        if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
+            st.routes.retain(|_, r| now < r.expires_at);
+            if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
+                if let Some(k) = st
+                    .routes
+                    .iter()
+                    .min_by_key(|(_, r)| r.seen_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    st.routes.remove(&k);
+                }
+            }
+        }
+        if st.root_lineage.len() >= MAX_ROUTES_PER_ACCOUNT {
+            st.root_lineage.retain(|_, r| now < r.expires_at);
+            if st.root_lineage.len() >= MAX_ROUTES_PER_ACCOUNT {
+                if let Some(k) = st
+                    .root_lineage
+                    .iter()
+                    .min_by_key(|(_, r)| r.seen_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    st.root_lineage.remove(&k);
+                }
+            }
+        }
+        if st.turn_id_map.len() >= MAX_ROUTES_PER_ACCOUNT {
+            st.turn_id_map.retain(|_, r| now < r.expires_at);
+            if st.turn_id_map.len() >= MAX_ROUTES_PER_ACCOUNT {
+                if let Some(k) = st
+                    .turn_id_map
+                    .iter()
+                    .min_by_key(|(_, r)| r.seen_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    st.turn_id_map.remove(&k);
+                }
+            }
+        }
+    }
+
+    fn pick_borrow_slot(slots: &[Option<RootTurnSlot>], owner_session: &str) -> usize {
+        let mut best_owner_lru: Option<(usize, u64)> = None;
+        let mut best_global_lru: Option<(usize, u64)> = None;
+        for (idx, slot_opt) in slots.iter().enumerate() {
+            let Some(slot) = slot_opt else {
+                continue;
+            };
+            if !owner_session.is_empty()
+                && slot.owner_session == owner_session
+                && best_owner_lru.is_none_or(|(_, best_seq)| slot.last_used_seq < best_seq)
+            {
+                best_owner_lru = Some((idx, slot.last_used_seq));
+            }
+            if best_global_lru.is_none_or(|(_, best_seq)| slot.last_used_seq < best_seq) {
+                best_global_lru = Some((idx, slot.last_used_seq));
+            }
+        }
+        best_owner_lru
+            .or(best_global_lru)
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_turn(
+        &self,
+        logical_root: &str,
+        orig_turn_id: Option<&str>,
+        orig_parent_turn_id: Option<&str>,
+        is_subagent: bool,
+        owner_session: &str,
+        min_ts_ms: u64,
+        parent_thread_ts_ms: u64,
+    ) -> ResolvedTurnIds {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        st.seq += 1;
+        let cur_seq = st.seq;
+        let cont_exp = now + self.ttl.saturating_mul(2);
+
+        for slot_opt in &mut st.slots {
+            if slot_opt.as_ref().is_some_and(|s| now >= s.expires_at) {
+                *slot_opt = None;
+            }
+        }
+        Self::prune_maps(&mut st, now);
+
+        if !is_subagent {
+            let turn_key = orig_turn_id
+                .filter(|s| !s.is_empty())
+                .unwrap_or(logical_root);
+            if !turn_key.is_empty() {
+                if let Some(route) = st.routes.get(turn_key).cloned() {
+                    if now < route.expires_at {
+                        if let Some(Some(slot)) = st.slots.get_mut(route.slot_idx) {
+                            if slot.id == route.root_turn_id {
+                                slot.last_used_seq = cur_seq;
+                            }
+                        }
+                        if let Some(r) = st.routes.get_mut(turn_key) {
+                            r.seen_at = now;
+                        }
+                        if let Some(lin) = st.root_lineage.get_mut(logical_root) {
+                            lin.seen_at = now;
+                        }
+                        if let Some(ot) = orig_turn_id {
+                            if let Some(m) = st.turn_id_map.get_mut(&ot.to_ascii_lowercase()) {
+                                m.seen_at = now;
+                            }
+                        }
+                        return ResolvedTurnIds {
+                            root_turn_id: route.root_turn_id,
+                            parent_turn_id: None,
+                            turn_id: route.turn_id,
+                        };
+                    }
+                    st.routes.remove(turn_key);
+                }
+            }
+
+            if let Some(idx) = st.slots.iter().position(Option::is_none) {
+                let floor = min_ts_ms.max(st.last_ts_ms.saturating_add(1));
+                let root_id = mint_uuid_v7_with_min_ts(floor);
+                if let Some(ts) = uuid_v7_ts_ms(&root_id) {
+                    st.last_ts_ms = st.last_ts_ms.max(ts);
+                }
+                st.slots[idx] = Some(RootTurnSlot {
+                    id: root_id.clone(),
+                    owner_session: owner_session.to_string(),
+                    expires_at: now + self.ttl,
+                    last_used_seq: cur_seq,
+                });
+                if !turn_key.is_empty() {
+                    st.routes.insert(
+                        turn_key.to_string(),
+                        RootTurnRoute {
+                            slot_idx: idx,
+                            root_turn_id: root_id.clone(),
+                            turn_id: root_id.clone(),
+                            expires_at: cont_exp,
+                            seen_at: now,
+                        },
+                    );
+                }
+                if !logical_root.is_empty() {
+                    st.root_lineage.insert(
+                        logical_root.to_string(),
+                        RootLineageEntry {
+                            slot_idx: idx,
+                            root_turn_id: root_id.clone(),
+                            expires_at: cont_exp,
+                            seen_at: now,
+                        },
+                    );
+                }
+                if let Some(ot) = orig_turn_id.filter(|s| !s.is_empty()) {
+                    st.turn_id_map.insert(
+                        ot.to_ascii_lowercase(),
+                        MappedTurnEntry {
+                            turn_id: root_id.clone(),
+                            expires_at: cont_exp,
+                            seen_at: now,
+                        },
+                    );
+                }
+                return ResolvedTurnIds {
+                    root_turn_id: root_id.clone(),
+                    parent_turn_id: None,
+                    turn_id: root_id,
+                };
+            }
+
+            // Overflow beyond `pool_size` root turns within the fixed `ttl` window:
+            // borrow an existing slot (preferring same `owner_session`) WITHOUT
+            // extending `slot.expires_at`.
+            let target_idx = Self::pick_borrow_slot(&st.slots, owner_session);
+            let borrowed_root = {
+                let slot = st.slots[target_idx]
+                    .as_mut()
+                    .expect("target root_turn slot must exist");
+                slot.last_used_seq = cur_seq;
+                slot.id.clone()
+            };
+            let r_ts = uuid_v7_ts_ms(&borrowed_root).unwrap_or(0);
+            let t_min = min_ts_ms
+                .max(r_ts.saturating_add(1))
+                .max(st.last_ts_ms.saturating_add(1));
+            let turn_id = match orig_turn_id.filter(|s| uuid_v7_ts_ms(s).is_some()) {
+                Some(ot) => {
+                    let aligned = align_uuid_v7_min_ts(ot, t_min);
+                    if !aligned.eq_ignore_ascii_case(&borrowed_root) {
+                        aligned
+                    } else {
+                        mint_distinct_uuid_v7(Some(&borrowed_root), t_min)
+                    }
+                }
+                None => mint_distinct_uuid_v7(Some(&borrowed_root), t_min),
+            };
+            if let Some(ts) = uuid_v7_ts_ms(&turn_id) {
+                st.last_ts_ms = st.last_ts_ms.max(ts);
+            }
+            if !turn_key.is_empty() {
+                st.routes.insert(
+                    turn_key.to_string(),
+                    RootTurnRoute {
+                        slot_idx: target_idx,
+                        root_turn_id: borrowed_root.clone(),
+                        turn_id: turn_id.clone(),
+                        expires_at: cont_exp,
+                        seen_at: now,
+                    },
+                );
+            }
+            if !logical_root.is_empty() {
+                st.root_lineage.insert(
+                    logical_root.to_string(),
+                    RootLineageEntry {
+                        slot_idx: target_idx,
+                        root_turn_id: borrowed_root.clone(),
+                        expires_at: cont_exp,
+                        seen_at: now,
+                    },
+                );
+            }
+            if let Some(ot) = orig_turn_id.filter(|s| !s.is_empty()) {
+                st.turn_id_map.insert(
+                    ot.to_ascii_lowercase(),
+                    MappedTurnEntry {
+                        turn_id: turn_id.clone(),
+                        expires_at: cont_exp,
+                        seen_at: now,
+                    },
+                );
+            }
+            return ResolvedTurnIds {
+                root_turn_id: borrowed_root,
+                parent_turn_id: None,
+                turn_id,
+            };
+        }
+
+        // Subagent (`Root -> Child -> Grandchild`) resolution:
+        let (root_slot_idx, effective_root_turn) = if let Some(lin) = st
+            .root_lineage
+            .get(logical_root)
+            .cloned()
+            .filter(|l| now < l.expires_at)
+        {
+            if let Some(Some(slot)) = st.slots.get_mut(lin.slot_idx) {
+                if slot.id == lin.root_turn_id {
+                    slot.last_used_seq = cur_seq;
+                }
+            }
+            if let Some(l) = st.root_lineage.get_mut(logical_root) {
+                l.seen_at = now;
+            }
+            (lin.slot_idx, lin.root_turn_id)
+        } else if let Some(idx) = st.slots.iter().position(Option::is_none) {
+            let floor = min_ts_ms.max(st.last_ts_ms.saturating_add(1));
+            let root_id = mint_uuid_v7_with_min_ts(floor);
+            if let Some(ts) = uuid_v7_ts_ms(&root_id) {
+                st.last_ts_ms = st.last_ts_ms.max(ts);
+            }
+            st.slots[idx] = Some(RootTurnSlot {
+                id: root_id.clone(),
+                owner_session: owner_session.to_string(),
+                expires_at: now + self.ttl,
+                last_used_seq: cur_seq,
+            });
+            if !logical_root.is_empty() {
+                st.root_lineage.insert(
+                    logical_root.to_string(),
+                    RootLineageEntry {
+                        slot_idx: idx,
+                        root_turn_id: root_id.clone(),
+                        expires_at: cont_exp,
+                        seen_at: now,
+                    },
+                );
+            }
+            (idx, root_id)
+        } else {
+            let target_idx = Self::pick_borrow_slot(&st.slots, owner_session);
+            let borrowed_root = {
+                let slot = st.slots[target_idx]
+                    .as_mut()
+                    .expect("target root_turn slot must exist");
+                slot.last_used_seq = cur_seq;
+                slot.id.clone()
+            };
+            if !logical_root.is_empty() {
+                st.root_lineage.insert(
+                    logical_root.to_string(),
+                    RootLineageEntry {
+                        slot_idx: target_idx,
+                        root_turn_id: borrowed_root.clone(),
+                        expires_at: cont_exp,
+                        seen_at: now,
+                    },
+                );
+            }
+            (target_idx, borrowed_root)
+        };
+
+        let root_ts = uuid_v7_ts_ms(&effective_root_turn).unwrap_or(0);
+        let effective_parent_turn = orig_parent_turn_id.map(|pt| {
+            let key = pt.to_ascii_lowercase();
+            if let Some(mapped) = st
+                .turn_id_map
+                .get(&key)
+                .cloned()
+                .filter(|m| now < m.expires_at)
+            {
+                if let Some(m) = st.turn_id_map.get_mut(&key) {
+                    m.seen_at = now;
+                }
+                return mapped.turn_id;
+            }
+            let p_min = root_ts.max(parent_thread_ts_ms).saturating_add(1);
+            align_uuid_v7_min_ts(pt, p_min)
+        });
+
+        let sub_key = orig_turn_id
+            .filter(|s| !s.is_empty())
+            .map(|ot| format!("sub:{logical_root}:{ot}"));
+        if let Some(ref sk) = sub_key {
+            if let Some(route) = st.routes.get(sk).cloned().filter(|r| now < r.expires_at) {
+                if let Some(r) = st.routes.get_mut(sk) {
+                    r.seen_at = now;
+                }
+                return ResolvedTurnIds {
+                    root_turn_id: effective_root_turn,
+                    parent_turn_id: effective_parent_turn,
+                    turn_id: route.turn_id,
+                };
+            }
+        }
+
+        let parent_turn_ts = effective_parent_turn
+            .as_deref()
+            .and_then(uuid_v7_ts_ms)
+            .unwrap_or(0);
+        let t_min = min_ts_ms
+            .max(root_ts.saturating_add(1))
+            .max(parent_turn_ts.saturating_add(1))
+            .max(st.last_ts_ms.saturating_add(1));
+        let sub_turn_id = match orig_turn_id.filter(|s| uuid_v7_ts_ms(s).is_some()) {
+            Some(ot) => {
+                let aligned = align_uuid_v7_min_ts(ot, t_min);
+                let collides_root = aligned.eq_ignore_ascii_case(&effective_root_turn);
+                let collides_parent = effective_parent_turn
+                    .as_deref()
+                    .is_some_and(|p| aligned.eq_ignore_ascii_case(p));
+                if !collides_root && !collides_parent {
+                    aligned
+                } else {
+                    mint_distinct_uuid_v7(Some(&effective_root_turn), t_min)
+                }
+            }
+            None => mint_distinct_uuid_v7(Some(&effective_root_turn), t_min),
+        };
+        if let Some(ts) = uuid_v7_ts_ms(&sub_turn_id) {
+            st.last_ts_ms = st.last_ts_ms.max(ts);
+        }
+        if let Some(sk) = sub_key {
+            st.routes.insert(
+                sk,
+                RootTurnRoute {
+                    slot_idx: root_slot_idx,
+                    root_turn_id: effective_root_turn.clone(),
+                    turn_id: sub_turn_id.clone(),
+                    expires_at: cont_exp,
+                    seen_at: now,
+                },
+            );
+        }
+        if let Some(ot) = orig_turn_id.filter(|s| !s.is_empty()) {
+            st.turn_id_map.insert(
+                ot.to_ascii_lowercase(),
+                MappedTurnEntry {
+                    turn_id: sub_turn_id.clone(),
+                    expires_at: cont_exp,
+                    seen_at: now,
+                },
+            );
+        }
+        ResolvedTurnIds {
+            root_turn_id: effective_root_turn,
+            parent_turn_id: effective_parent_turn,
+            turn_id: sub_turn_id,
+        }
+    }
+
+    fn lookup_mapped_turn(&self, orig_turn_id: &str) -> Option<String> {
+        let key = orig_turn_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        st.turn_id_map
+            .get(&key)
+            .filter(|m| now < m.expires_at)
+            .map(|m| m.turn_id.clone())
+    }
+}
+
+/// Bounded per-account session/thread pool (default 4 / 240 min) and
+/// fixed-window `root_turn_id` quota pool (default 5 / 10 min).
 pub struct SessionPool {
-    sessions: Cache<(String, usize, u64), Arc<SlotPool>>,
-    root_turns: Cache<(String, usize, u64), Arc<SlotPool>>,
+    sessions: Cache<(String, usize, u64), Arc<SessionSlotPool>>,
+    root_turns: Cache<(String, usize, u64), Arc<RootTurnPool>>,
 }
 
 impl Default for SessionPool {
@@ -398,25 +922,41 @@ impl Default for SessionPool {
     }
 }
 
-fn new_account_pool_cache() -> Cache<(String, usize, u64), Arc<SlotPool>> {
+fn new_account_cache<T: Send + Sync + 'static>() -> Cache<(String, usize, u64), Arc<T>> {
     Cache::builder()
         .max_capacity(MAX_ACCOUNT_POOLS)
         .time_to_idle(Duration::from_secs(24 * 60 * 60))
         .build()
 }
 
-fn get_or_create_slot_pool(
-    cache: &Cache<(String, usize, u64), Arc<SlotPool>>,
+fn get_or_create_session_pool(
+    cache: &Cache<(String, usize, u64), Arc<SessionSlotPool>>,
     scope: &str,
     pool_size: usize,
     ttl: Duration,
-) -> Arc<SlotPool> {
+) -> Arc<SessionSlotPool> {
     let ttl_secs = ttl.as_secs().max(1);
     let key = (scope.to_string(), pool_size, ttl_secs);
     if let Some(pool) = cache.get(&key) {
         return pool;
     }
-    let pool = Arc::new(SlotPool::new(pool_size, ttl));
+    let pool = Arc::new(SessionSlotPool::new(pool_size, ttl));
+    cache.insert(key, pool.clone());
+    pool
+}
+
+fn get_or_create_root_turn_pool(
+    cache: &Cache<(String, usize, u64), Arc<RootTurnPool>>,
+    scope: &str,
+    pool_size: usize,
+    ttl: Duration,
+) -> Arc<RootTurnPool> {
+    let ttl_secs = ttl.as_secs().max(1);
+    let key = (scope.to_string(), pool_size, ttl_secs);
+    if let Some(pool) = cache.get(&key) {
+        return pool;
+    }
+    let pool = Arc::new(RootTurnPool::new(pool_size, ttl));
     cache.insert(key, pool.clone());
     pool
 }
@@ -424,8 +964,8 @@ fn get_or_create_slot_pool(
 impl SessionPool {
     pub fn new() -> Self {
         Self {
-            sessions: new_account_pool_cache(),
-            root_turns: new_account_pool_cache(),
+            sessions: new_account_cache(),
+            root_turns: new_account_cache(),
         }
     }
 
@@ -440,30 +980,17 @@ impl SessionPool {
         if cfg.pool_size == 0 || scope.is_empty() {
             return logical_id.to_string();
         }
-        let sp = get_or_create_slot_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl);
-        sp.resolve_id(logical_id, avoid_id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resolve_root_turn(
-        &self,
-        scope: &str,
-        cfg: &SessionPoolConfig,
-        logical_root: &str,
-    ) -> String {
-        if cfg.turn_pool_size == 0 || scope.is_empty() {
-            return logical_root.to_string();
-        }
-        let rtp =
-            get_or_create_slot_pool(&self.root_turns, scope, cfg.turn_pool_size, cfg.turn_ttl);
-        rtp.resolve_id(logical_root, None)
+        let sp = get_or_create_session_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl);
+        sp.resolve(logical_id, avoid_id)
     }
 
     /// Rewrites outbound `session-id`, `thread-id`, `x-client-request-id`,
     /// `x-codex-window-id`, `x-codex-parent-thread-id`, `x-codex-turn-metadata`,
-    /// `client_metadata`, and `prompt_cache_key` into the account's bounded
-    /// session slots (default 4 / 240 min) and `root_turn_id` slots (default 5 / 10 min)
-    /// while preserving all parent/subagent/prefix invariants.
+    /// `client_metadata`, `prompt_cache_key`, and thread/turn-bound `input[]`
+    /// item identifiers into the account's bounded session slots (default 4 / 240 min)
+    /// and fixed-window `root_turn_id` quota slots (default 5 / 10 min) while
+    /// preserving official `root_turn_id == turn_id` on admitted root user turns
+    /// and all parent/subagent/prefix invariants.
     ///
     /// Returns `Some(updated_json_bytes)` when the JSON body was modified.
     pub(crate) fn rewrite_outbound_request(
@@ -493,10 +1020,10 @@ impl SessionPool {
             .map(str::to_string);
 
         let session_pool = (cfg.pool_size > 0)
-            .then(|| get_or_create_slot_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl));
+            .then(|| get_or_create_session_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl));
 
         let pooled_parent = match (&session_pool, orig_parent_hdr.as_deref()) {
-            (Some(sp), Some(p)) => Some(sp.resolve_with_owner(p, "", 0, None)),
+            (Some(sp), Some(p)) => Some(sp.resolve(p, None)),
             (None, Some(p)) => Some(p.to_string()),
             _ => None,
         };
@@ -507,7 +1034,7 @@ impl SessionPool {
             _ => None,
         };
         let pooled_thread = match &session_pool {
-            Some(sp) => sp.resolve_with_owner(&orig_thread_id, "", 0, avoid_for_thread),
+            Some(sp) => sp.resolve(&orig_thread_id, avoid_for_thread),
             None => orig_thread_id.clone(),
         };
 
@@ -521,7 +1048,7 @@ impl SessionPool {
                 }
             }
             match &session_pool {
-                Some(sp) => sp.resolve_with_owner(raw, "", 0, None),
+                Some(sp) => sp.resolve(raw, None),
                 None => raw.to_string(),
             }
         };
@@ -542,10 +1069,6 @@ impl SessionPool {
         };
         let pooled_pck = orig_pck.as_deref().map(|p| resolve_maybe_prefixed(p).0);
 
-        // Extract inbound `root_turn_id`, `parent_turn_id`, `turn_id`, `request_kind`,
-        // and `context_window_id` from header or body and resolve `effective_root_turn`
-        // via the dedicated per-account `root_turns` pool (default 5 slots / 10 min
-        // sliding TTL), keeping session ownership affinity and `thread <= root_turn < turn`.
         let hdr_tm_raw = header_str(header_map, "x-codex-turn-metadata");
         let hdr_tm_val = hdr_tm_raw
             .as_deref()
@@ -571,20 +1094,57 @@ impl SessionPool {
         };
         let orig_root_turn_id = pick_meta_str("root_turn_id");
         let orig_parent_turn_id = pick_meta_str("parent_turn_id");
+        let orig_parent_thread_meta = pick_meta_str("parent_thread_id");
         let orig_turn_id = pick_meta_str("turn_id");
         let request_kind = pick_meta_str("request_kind");
+        let thread_source = pick_meta_str("thread_source");
         let orig_ctx_win = pick_meta_str("context_window_id");
+        let has_subagent_hdr = header_str(header_map, "x-openai-subagent").is_some()
+            || pick_meta_str("x-openai-subagent").is_some();
 
         let is_memory_without_root = request_kind
             .as_deref()
             .is_some_and(|rk| rk.eq_ignore_ascii_case("memory"))
             && orig_root_turn_id.is_none()
             && orig_parent_turn_id.is_none();
+        let is_prewarm = request_kind
+            .as_deref()
+            .is_some_and(|rk| rk.eq_ignore_ascii_case("prewarm"))
+            || doc_opt
+                .as_ref()
+                .and_then(|d| d.get("generate"))
+                .and_then(Value::as_bool)
+                == Some(false);
 
+        let orig_thread_ts = uuid_v7_ts_ms(&orig_thread_id).unwrap_or(0);
         let thread_ts = uuid_v7_ts_ms(&pooled_thread).unwrap_or(0);
-        let parent_ts = pooled_parent.as_deref().and_then(uuid_v7_ts_ms);
+        let parent_ts = pooled_parent
+            .as_deref()
+            .and_then(uuid_v7_ts_ms)
+            .unwrap_or(0);
         let root_session = pooled_parent.as_deref().unwrap_or(&pooled_thread);
         let root_session_ts = uuid_v7_ts_ms(root_session).unwrap_or(0);
+
+        // Synchronize thread-bound `input[]` item IDs (`at_<uuidv5>`, `msg_<uuidv5>`,
+        // and pre-thread UUIDv7 client item timestamps) with `pooled_thread` first so
+        // `max_input_item_ts` can floor newly minted turn timestamps (`thread_ts < item_ts <= turn_ts`).
+        let mut body_changed = false;
+        let mut max_input_item_ts = 0u64;
+        if cfg.pool_size > 0 {
+            if let Some(ref mut doc) = doc_opt {
+                let (changed, max_ts) = rewrite_input_thread_items(
+                    doc,
+                    &orig_thread_id,
+                    orig_thread_ts,
+                    &pooled_thread,
+                    thread_ts,
+                );
+                if changed {
+                    body_changed = true;
+                }
+                max_input_item_ts = max_ts;
+            }
+        }
 
         let effective_ctx_win = if cfg.pool_size > 0 && thread_ts > 0 {
             orig_ctx_win
@@ -594,49 +1154,73 @@ impl SessionPool {
             None
         };
 
-        let (effective_root_turn, effective_parent_turn, effective_turn_id) = if cfg.turn_pool_size
-            > 0
-            && !is_memory_without_root
-        {
-            let rt_pool =
-                get_or_create_slot_pool(&self.root_turns, scope, cfg.turn_pool_size, cfg.turn_ttl);
-            // Prefer `orig_root_turn_id` first so Root -> Child -> Grandchild all converge
-            // to the same pooled `root_turn_id` slot without splitting nested subagents.
-            let logical_root = orig_root_turn_id
+        let is_subagent = orig_parent_hdr.is_some()
+            || orig_parent_thread_meta.is_some()
+            || orig_parent_turn_id.is_some()
+            || has_subagent_hdr
+            || thread_source
                 .as_deref()
-                .or(orig_parent_turn_id.as_deref())
-                .or(orig_parent_hdr.as_deref())
-                .or(orig_turn_id.as_deref())
-                .unwrap_or(&orig_thread_id);
-            let (owner, floor_ts) = if cfg.pool_size > 0 {
-                (root_session, root_session_ts)
-            } else {
-                ("", 0)
+                .is_some_and(|ts| ts.eq_ignore_ascii_case("subagent"))
+            || match (orig_root_turn_id.as_deref(), orig_turn_id.as_deref()) {
+                (Some(rt), Some(ti)) => !rt.eq_ignore_ascii_case(ti),
+                _ => false,
             };
-            let root_turn = rt_pool.resolve_with_owner(logical_root, owner, floor_ts, None);
-            let root_ts = uuid_v7_ts_ms(&root_turn).unwrap_or(0);
-            let turn_min_ts = root_ts.max(thread_ts).saturating_add(1);
-            let turn_id = match orig_turn_id.as_deref() {
-                Some(t) => {
-                    let aligned = align_uuid_v7_min_ts(t, turn_min_ts);
-                    if !aligned.eq_ignore_ascii_case(&root_turn) {
-                        aligned
-                    } else {
-                        mint_distinct_uuid_v7(Some(&root_turn), turn_min_ts)
-                    }
-                }
-                None => mint_distinct_uuid_v7(Some(&root_turn), turn_min_ts),
-            };
-            // Preserve the parent's real outbound `turn_id` correlation (`child.parent_turn_id == parent.turn_id`)
-            // instead of overwriting `parent_turn_id` with `root_turn`.
-            let parent_turn = orig_parent_turn_id.as_deref().map(|pt| {
-                let p_min_ts = root_ts.max(parent_ts.unwrap_or(0)).saturating_add(1);
-                align_uuid_v7_min_ts(pt, p_min_ts)
+
+        let rt_pool =
+            (cfg.turn_pool_size > 0 && !is_memory_without_root && !is_prewarm).then(|| {
+                get_or_create_root_turn_pool(
+                    &self.root_turns,
+                    scope,
+                    cfg.turn_pool_size,
+                    cfg.turn_ttl,
+                )
             });
-            (Some(root_turn), parent_turn, Some(turn_id))
-        } else {
-            (None, None, None)
-        };
+
+        let (effective_root_turn, effective_parent_turn, effective_turn_id) =
+            if let Some(ref rtp) = rt_pool {
+                let logical_root = orig_root_turn_id
+                    .as_deref()
+                    .or(orig_parent_turn_id.as_deref())
+                    .or(orig_parent_hdr.as_deref())
+                    .or(orig_turn_id.as_deref())
+                    .unwrap_or(&orig_thread_id);
+                let (owner, floor_ts) = if cfg.pool_size > 0 {
+                    (
+                        root_session,
+                        root_session_ts.max(thread_ts).max(max_input_item_ts),
+                    )
+                } else {
+                    ("", max_input_item_ts)
+                };
+                let resolved = rtp.resolve_turn(
+                    logical_root,
+                    orig_turn_id.as_deref(),
+                    orig_parent_turn_id.as_deref(),
+                    is_subagent,
+                    owner,
+                    floor_ts,
+                    parent_ts,
+                );
+                (
+                    Some(resolved.root_turn_id),
+                    resolved.parent_turn_id,
+                    Some(resolved.turn_id),
+                )
+            } else {
+                (None, None, None)
+            };
+
+        if let Some(ref mut doc) = doc_opt {
+            if rewrite_input_passthrough_turn_ids(
+                doc,
+                orig_turn_id.as_deref(),
+                effective_turn_id.as_deref(),
+                rt_pool.as_deref(),
+                if cfg.pool_size > 0 { thread_ts } else { 0 },
+            ) {
+                body_changed = true;
+            }
+        }
 
         // Update HTTP headers consistently when the respective pool is active.
         if cfg.pool_size > 0 {
@@ -688,10 +1272,8 @@ impl SessionPool {
             }
         }
 
-        // Update JSON body fields (`prompt_cache_key`, `client_metadata`, nested `x-codex-turn-metadata`).
         let doc = doc_opt.as_mut()?;
         let obj = doc.as_object_mut()?;
-        let mut body_changed = false;
 
         if cfg.pool_size > 0 {
             if let Some(ref pck) = pooled_pck {
@@ -784,6 +1366,182 @@ impl SessionPool {
         }
         serde_json::to_vec(doc).ok()
     }
+}
+
+fn extract_message_content_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+fn split_pooled_client_v7_item_id(raw: &str) -> Option<(&'static str, &str)> {
+    for prefix in [
+        "msg_input_",
+        "cu_",
+        "ctco_",
+        "mtco_",
+        "lsco_",
+        "fco_",
+        "tso_",
+    ] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            return Some((prefix, rest));
+        }
+    }
+    None
+}
+
+fn rewrite_input_thread_items(
+    doc: &mut Value,
+    orig_thread_id: &str,
+    orig_thread_ts: u64,
+    pooled_thread: &str,
+    thread_ts: u64,
+) -> (bool, u64) {
+    let Some(items) = doc.get_mut("input").and_then(Value::as_array_mut) else {
+        return (false, 0);
+    };
+    let thread_changed = !pooled_thread.eq_ignore_ascii_case(orig_thread_id);
+    let mut changed = false;
+    let mut max_item_ts = 0u64;
+
+    for item in items.iter_mut() {
+        let Some(map) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(cur_id) = map.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let item_type = map.get("type").and_then(Value::as_str).unwrap_or("");
+
+        if thread_changed && item_type == "additional_tools" {
+            if let Some(uuid_part) = cur_id.strip_prefix("at_") {
+                if parse_uuid_bytes(uuid_part).is_some_and(|b| uuid_version_from_bytes(&b) == 5) {
+                    if let Some(tools_val) = map.get("tools") {
+                        if let Ok(raw_tools) = serde_json::to_vec(tools_val) {
+                            let expected =
+                                crate::wire::thread_content_uuid_v5(orig_thread_id, &raw_tools);
+                            if uuid_part.eq_ignore_ascii_case(&expected) {
+                                let rebound =
+                                    crate::wire::thread_content_uuid_v5(pooled_thread, &raw_tools);
+                                map.insert(
+                                    "id".to_string(),
+                                    Value::String(format!("at_{rebound}")),
+                                );
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if thread_changed && (item_type.is_empty() || item_type == "message") {
+            let role = map.get("role").and_then(Value::as_str).unwrap_or("");
+            if matches!(role, "developer" | "system") {
+                if let Some(uuid_part) = cur_id.strip_prefix("msg_") {
+                    if parse_uuid_bytes(uuid_part).is_some_and(|b| uuid_version_from_bytes(&b) == 5)
+                    {
+                        let txt = extract_message_content_text(map.get("content"));
+                        let expected =
+                            crate::wire::thread_content_uuid_v5(orig_thread_id, txt.as_bytes());
+                        if uuid_part.eq_ignore_ascii_case(&expected) {
+                            let rebound =
+                                crate::wire::thread_content_uuid_v5(pooled_thread, txt.as_bytes());
+                            map.insert("id".to_string(), Value::String(format!("msg_{rebound}")));
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+
+        if thread_ts > 0 {
+            if let Some((prefix, uuid_part)) = split_pooled_client_v7_item_id(&cur_id) {
+                if let Some(item_ts) = uuid_v7_ts_ms(uuid_part) {
+                    let final_ts = if item_ts < thread_ts {
+                        let delta = if orig_thread_ts > 0 && item_ts > orig_thread_ts {
+                            (item_ts - orig_thread_ts).min(MAX_POOLED_ITEM_OFFSET_MS)
+                        } else {
+                            1
+                        };
+                        let target_ts = thread_ts.saturating_add(delta);
+                        if let Some(rewritten_uuid) = rewrite_uuid_v7_exact_ts(uuid_part, target_ts)
+                        {
+                            map.insert(
+                                "id".to_string(),
+                                Value::String(format!("{prefix}{rewritten_uuid}")),
+                            );
+                            changed = true;
+                        }
+                        target_ts
+                    } else {
+                        item_ts
+                    };
+                    max_item_ts = max_item_ts.max(final_ts);
+                }
+            }
+        }
+    }
+
+    (changed, max_item_ts)
+}
+
+fn rewrite_input_passthrough_turn_ids(
+    doc: &mut Value,
+    orig_turn_id: Option<&str>,
+    effective_turn_id: Option<&str>,
+    rt_pool: Option<&RootTurnPool>,
+    thread_ts: u64,
+) -> bool {
+    let Some(items) = doc.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        let Some(pt) = item
+            .get_mut("internal_chat_message_metadata_passthrough")
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(raw_pt_turn) = pt
+            .get("turn_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let replacement = if let (Some(ot), Some(et)) = (orig_turn_id, effective_turn_id) {
+            if raw_pt_turn.eq_ignore_ascii_case(ot) {
+                Some(et.to_string())
+            } else {
+                rt_pool.and_then(|rtp| rtp.lookup_mapped_turn(&raw_pt_turn))
+            }
+        } else {
+            rt_pool.and_then(|rtp| rtp.lookup_mapped_turn(&raw_pt_turn))
+        }
+        .or_else(|| {
+            (thread_ts > 0).then(|| align_uuid_v7_min_ts(&raw_pt_turn, thread_ts.saturating_add(1)))
+        });
+
+        if let Some(new_tid) = replacement {
+            if new_tid != raw_pt_turn {
+                pt.insert("turn_id".to_string(), Value::String(new_tid));
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -954,7 +1712,7 @@ mod tests {
     use std::thread;
 
     #[test]
-    fn bounds_sessions_per_account_extends_ttl_on_hit_and_mints_new_after_idle_expiry() {
+    fn bounds_sessions_extends_owner_idle_ttl_and_expires_despite_overflow_borrows() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig {
             pool_size: 4,
@@ -990,20 +1748,24 @@ mod tests {
         let acc2_id = pool.resolve_id("account:2", &cfg, "conv-0", None);
         assert!(!first_four.contains(&acc2_id));
 
-        // 4. Sliding TTL extension: repeatedly hitting slot for `conv-0` keeps it alive past 120ms,
-        //    while untouched slots expire lazily and mint brand-new UUIDv7s when new conversations arrive!
+        // 4. Primary owner hits (`conv-0`) extend slot 0's `idle_deadline`, while continuous
+        //    overflow borrows (`conv-overflow-*`) MUST NOT extend slots 1..3 past `ttl`!
         let pinned_id = first_four[0].clone();
-        for _ in 0..4 {
-            thread::sleep(Duration::from_millis(50));
+        for step in 0..4 {
+            thread::sleep(Duration::from_millis(45));
             assert_eq!(
                 pool.resolve_id("account:1", &cfg, "conv-0", None),
                 pinned_id
             );
+            let _ = pool.resolve_id("account:1", &cfg, &format!("conv-overflow-{step}"), None);
         }
-        // Now >200ms elapsed since slots 1..3 were last used (`ttl = 120ms`): they lazily expired,
-        // so fresh conversations mint brand-new IDs into those freed slots while `pinned_id` stays alive!
+        // >180ms elapsed (`ttl = 120ms`): slots 1..3 expired right on schedule despite
+        // continuous overflow traffic, while `conv-0`'s actively used slot stays warm!
         let fresh_after_expiry = pool.resolve_id("account:1", &cfg, "brand-new-after-idle", None);
-        assert!(!first_four.contains(&fresh_after_expiry));
+        assert!(
+            !first_four.contains(&fresh_after_expiry),
+            "expired slot must mint a fresh UUIDv7 even after overflow traffic"
+        );
         assert_eq!(
             pool.resolve_id("account:1", &cfg, "conv-0", None),
             pinned_id
@@ -1083,7 +1845,6 @@ mod tests {
             serde_json::from_str(hdrs.get("x-codex-turn-metadata").unwrap().to_str().unwrap())
                 .unwrap();
         assert_ne!(hdr_tm["root_turn_id"], hdr_tm["turn_id"]);
-        // Child preserves parent's turn_id (does not overwrite `parent_turn_id` with pooled root).
         assert_eq!(hdr_tm["parent_turn_id"], "raw-parent-turn");
         assert_eq!(parsed["prompt_cache_key"], out_sess);
         assert_eq!(parsed["client_metadata"]["session_id"], out_sess);
@@ -1112,9 +1873,8 @@ mod tests {
     }
 
     #[test]
-    fn bounds_root_turns_to_five_with_independent_ttl_and_ensures_turn_id_differs() {
+    fn admits_real_root_user_turns_with_equal_turn_id_and_rotates_on_fixed_window() {
         let pool = SessionPool::new();
-        // Default config has 4 sessions / 240 min and 5 root turns / 10 min.
         let def = SessionPoolConfig::default();
         assert_eq!(def.pool_size, 4);
         assert_eq!(def.ttl, Duration::from_secs(240 * 60));
@@ -1134,40 +1894,30 @@ mod tests {
             "all internal pool headers must be stripped"
         );
 
-        // Even with session pool disabled (`pool_size = 0`), 10 conversations converge into
-        // 5 pooled `root_turn_id` slots while keeping original `thread-id`/`session-id` untouched.
         let cfg = SessionPoolConfig {
-            pool_size: 0,
+            pool_size: 4,
             ttl: Duration::from_secs(240 * 60),
             turn_pool_size: 5,
             turn_ttl: Duration::from_millis(120),
         };
 
-        let mut seen_roots = HashSet::new();
-        for i in 0..10 {
-            let turn = format!("same-root-and-turn-{i}");
+        let send_user_turn = |conv: &str, turn: &str| -> (String, String, String) {
             let mut req_hdrs = HeaderMap::new();
-            req_hdrs.insert(
-                "thread-id",
-                HeaderValue::from_str(&format!("conv-{i}")).unwrap(),
-            );
-            req_hdrs.insert(
-                "session-id",
-                HeaderValue::from_str(&format!("conv-{i}")).unwrap(),
-            );
+            req_hdrs.insert("thread-id", HeaderValue::from_str(conv).unwrap());
+            req_hdrs.insert("session-id", HeaderValue::from_str(conv).unwrap());
             req_hdrs.insert(
                 "x-codex-turn-metadata",
                 HeaderValue::from_str(&format!(
-                    r#"{{"session_id":"conv-{i}","thread_id":"conv-{i}","root_turn_id":"{turn}","turn_id":"{turn}"}}"#
+                    r#"{{"session_id":"{conv}","thread_id":"{conv}","root_turn_id":"{turn}","turn_id":"{turn}","request_kind":"turn"}}"#
                 ))
                 .unwrap(),
             );
             let body = serde_json::json!({
                 "model": "gpt-6-astra",
-                "prompt_cache_key": format!("conv-{i}"),
+                "prompt_cache_key": conv,
                 "client_metadata": {
-                    "session_id": format!("conv-{i}"),
-                    "thread_id": format!("conv-{i}"),
+                    "session_id": conv,
+                    "thread_id": conv,
                     "root_turn_id": turn,
                     "turn_id": turn,
                 }
@@ -1177,12 +1927,12 @@ mod tests {
                 .rewrite_outbound_request("account:49", &cfg, &mut req_hdrs, Some(&raw))
                 .unwrap();
             let parsed: Value = serde_json::from_slice(&updated).unwrap();
-            assert_eq!(
-                req_hdrs.get("thread-id").unwrap().to_str().unwrap(),
-                format!("conv-{i}")
-            );
-            assert_eq!(parsed["prompt_cache_key"], format!("conv-{i}"));
-
+            let thr = req_hdrs
+                .get("thread-id")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
             let tm: Value = serde_json::from_str(
                 req_hdrs
                     .get("x-codex-turn-metadata")
@@ -1193,38 +1943,55 @@ mod tests {
             .unwrap();
             let rt = tm["root_turn_id"].as_str().unwrap().to_string();
             let ti = tm["turn_id"].as_str().unwrap().to_string();
-            assert_ne!(rt, ti, "turn_id must differ from root_turn_id");
-            assert_eq!(&rt[14..15], "7");
             assert_eq!(parsed["client_metadata"]["root_turn_id"], rt);
             assert_eq!(parsed["client_metadata"]["turn_id"], ti);
-            seen_roots.insert(rt);
+            (thr, rt, ti)
+        };
+
+        // 1. Multi-turn on the SAME conversation (`conv-0` Turns 0..4):
+        //    All 5 genuine user turns within quota MUST be admitted with `root_turn_id == turn_id`
+        //    and advance to 5 distinct UUIDv7s instead of sticking to Turn 0's `root_turn_id`!
+        let mut first_five_roots = Vec::new();
+        for i in 0..5 {
+            let (thr, rt, ti) = send_user_turn("conv-0", &format!("user-turn-{i}"));
+            assert_eq!(
+                rt, ti,
+                "admitted root user turn {i} must emit official root_turn_id == turn_id"
+            );
+            assert_eq!(&rt[14..15], "7");
+            assert!(uuid_v7_ts_ms(&thr).unwrap() <= uuid_v7_ts_ms(&rt).unwrap());
+            // Same-turn tool continuation must keep exact `(rt, ti)`!
+            let (_, cont_rt, cont_ti) = send_user_turn("conv-0", &format!("user-turn-{i}"));
+            assert_eq!((cont_rt, cont_ti), (rt.clone(), ti.clone()));
+            first_five_roots.push(rt);
         }
         assert_eq!(
-            seen_roots.len(),
+            unique_count(&first_five_roots),
             5,
-            "10 conversations must share 5 pooled root_turn_ids: {seen_roots:?}"
+            "5 user turns on same conversation must advance through 5 distinct root_turn_ids"
         );
 
-        // Sliding TTL for root turns: repeatedly touching slot 0 keeps it alive past 120ms,
-        // while untouched slots lazily expire and mint a fresh UUIDv7 root_turn_id!
-        let pinned_root = pool.resolve_root_turn("account:50", &cfg, "rt-0");
-        let mut first_five = vec![pinned_root.clone()];
-        for i in 1..5 {
-            first_five.push(pool.resolve_root_turn("account:50", &cfg, &format!("rt-{i}")));
+        // 2. Burst overflow turns 5..9 within the same 120ms fixed window borrow from the
+        //    5 active `root_turn_id`s with `turn_id != root_turn_id` and DO NOT extend the window!
+        for step in 5..10 {
+            thread::sleep(Duration::from_millis(30));
+            let (_, rt, ti) = send_user_turn("conv-0", &format!("overflow-turn-{step}"));
+            if first_five_roots.contains(&rt) {
+                assert_ne!(
+                    rt, ti,
+                    "overflow borrow must differentiate turn_id from borrowed root_turn_id"
+                );
+            }
         }
-        assert_eq!(unique_count(&first_five), 5);
-        for _ in 0..4 {
-            thread::sleep(Duration::from_millis(50));
-            assert_eq!(
-                pool.resolve_root_turn("account:50", &cfg, "rt-0"),
-                pinned_root
-            );
-        }
-        let fresh_root = pool.resolve_root_turn("account:50", &cfg, "rt-brand-new");
-        assert!(!first_five.contains(&fresh_root));
-        assert_eq!(
-            pool.resolve_root_turn("account:50", &cfg, "rt-0"),
-            pinned_root
+
+        // 3. Now >150ms elapsed since the initial 120ms window: even though overflow turns
+        //    fired every 30ms with zero idle gap, the fixed window expired and the next real
+        //    user turn immediately gets a fresh admitted `root_turn_id == turn_id`!
+        let (_, fresh_rt, fresh_ti) = send_user_turn("conv-0", "post-window-real-user-turn");
+        assert_eq!(fresh_rt, fresh_ti);
+        assert!(
+            !first_five_roots.contains(&fresh_rt),
+            "fixed window must expire and mint a fresh root_turn_id despite continuous overflow traffic"
         );
     }
 
@@ -1237,7 +2004,6 @@ mod tests {
             turn_pool_size: 5,
             turn_ttl: Duration::from_secs(600),
         };
-        // Synthetic early-2026 UUIDv7 IDs like Go's deterministic stateless fallback.
         let old_root_thr = "019b0000-0000-7000-8000-000000000001";
         let old_root_turn = "019b0000-0001-7000-8000-000000000002";
         let old_child_thr = "019b0000-0002-7000-8000-000000000003";
@@ -1340,7 +2106,10 @@ mod tests {
 
         let r_root = rtm["root_turn_id"].as_str().unwrap();
         let r_turn = rtm["turn_id"].as_str().unwrap();
-        assert_ne!(r_root, r_turn);
+        assert_eq!(
+            r_root, r_turn,
+            "admitted root user turn must satisfy root_turn_id == turn_id"
+        );
         assert_eq!(ctm["root_turn_id"], r_root);
         assert_eq!(
             gtm["root_turn_id"], r_root,
@@ -1348,22 +2117,32 @@ mod tests {
         );
         assert_eq!(
             ctm["parent_turn_id"], r_turn,
-            "child parent_turn_id must match parent turn_id"
+            "child parent_turn_id must match parent outbound turn_id"
         );
         assert_eq!(cp["client_metadata"]["parent_turn_id"], r_turn);
+        assert_ne!(ctm["turn_id"], r_turn);
         assert_eq!(
             gtm["parent_turn_id"], ctm["turn_id"],
-            "grandchild parent_turn_id must match child turn_id"
+            "grandchild parent_turn_id must match child outbound turn_id"
         );
         assert_eq!(gp["client_metadata"]["parent_turn_id"], ctm["turn_id"]);
+        assert_ne!(gtm["turn_id"], ctm["turn_id"]);
         assert_eq!(rp["client_metadata"]["root_turn_id"], r_root);
 
-        // Monotonic UUIDv7 timestamps: thread_ts <= context_window_ts, root_ts < turn_ts.
+        // Monotonic UUIDv7 timestamps across thread -> context_window -> root -> child -> grandchild.
         assert!(
             uuid_v7_ts_ms(&root_thr).unwrap()
                 <= uuid_v7_ts_ms(rtm["context_window_id"].as_str().unwrap()).unwrap()
         );
-        assert!(uuid_v7_ts_ms(r_root).unwrap() < uuid_v7_ts_ms(r_turn).unwrap());
+        assert!(uuid_v7_ts_ms(&root_thr).unwrap() <= uuid_v7_ts_ms(r_root).unwrap());
+        assert!(
+            uuid_v7_ts_ms(r_turn).unwrap()
+                < uuid_v7_ts_ms(ctm["turn_id"].as_str().unwrap()).unwrap()
+        );
+        assert!(
+            uuid_v7_ts_ms(ctm["turn_id"].as_str().unwrap()).unwrap()
+                < uuid_v7_ts_ms(gtm["turn_id"].as_str().unwrap()).unwrap()
+        );
 
         // 2. Memory consolidation (`request_kind: "memory"` without `root_turn_id`) must NOT get `root_turn_id` inserted.
         let mut mem_h = HeaderMap::new();
@@ -1435,7 +2214,7 @@ mod tests {
                     "x-codex-turn-metadata": tm_raw
                 }
             });
-            let out = pool
+            let _ = pool
                 .rewrite_outbound_request(
                     "account:49",
                     &cfg,
@@ -1443,7 +2222,6 @@ mod tests {
                     Some(&serde_json::to_vec(&body).unwrap()),
                 )
                 .unwrap();
-            let _ = out;
             let thr = h.get("thread-id").unwrap().to_str().unwrap().to_string();
             let tm: Value =
                 serde_json::from_str(h.get("x-codex-turn-metadata").unwrap().to_str().unwrap())
@@ -1451,16 +2229,193 @@ mod tests {
             let rt = tm["root_turn_id"].as_str().unwrap().to_string();
             let ti = tm["turn_id"].as_str().unwrap().to_string();
             assert!(uuid_v7_ts_ms(&thr).unwrap() <= uuid_v7_ts_ms(&rt).unwrap());
-            assert!(uuid_v7_ts_ms(&rt).unwrap() < uuid_v7_ts_ms(&ti).unwrap());
+            if i < 5 {
+                assert_eq!(
+                    rt, ti,
+                    "first 5 turns within quota must keep root_turn_id == turn_id"
+                );
+            } else {
+                assert!(uuid_v7_ts_ms(&rt).unwrap() < uuid_v7_ts_ms(&ti).unwrap());
+            }
             pairs.push((thr, rt));
         }
-        // For sessions #5..#9 reusing session slots 1..3 & 0, their `root_turn_id` must already belong
-        // to that exact same `thread-id` (`pairs[1]`, `pairs[2]`, `pairs[3]`, `pairs[0]`) without hopping!
+        // For sessions #5..#9 reusing session slots 1..3 & 0, their borrowed `root_turn_id`
+        // must belong to that exact same `thread-id` without cross-session drift!
         assert_eq!(pairs[5], pairs[1]);
         assert_eq!(pairs[6], pairs[2]);
         assert_eq!(pairs[7], pairs[3]);
         assert_eq!(pairs[8].0, pairs[0].0);
         assert!(pairs[8].1 == pairs[0].1 || pairs[8].1 == pairs[4].1);
         assert_eq!(pairs[9], pairs[1]);
+    }
+
+    #[test]
+    fn rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id() {
+        let pool = SessionPool::new();
+        let cfg = SessionPoolConfig::default();
+
+        let orig_thr = "019b0000-0000-7000-8000-000000000001";
+        let orig_turn = "019b0000-0000-7000-8000-000000000099";
+        let tools_val =
+            serde_json::json!([{"type":"function","name":"shell","parameters":{"type":"object"}}]);
+        let tools_bytes = serde_json::to_vec(&tools_val).unwrap();
+        let orig_at_id = format!(
+            "at_{}",
+            crate::wire::thread_content_uuid_v5(orig_thr, &tools_bytes)
+        );
+        let dev_text = "You are Codex.";
+        let orig_dev_id = format!(
+            "msg_{}",
+            crate::wire::thread_content_uuid_v5(orig_thr, dev_text.as_bytes())
+        );
+        let orig_user_id = "msg_input_019b0000-0002-7000-8000-111122223333";
+        let orig_fco_id = "fco_019b0000-0004-7000-8000-444455556666";
+
+        let build_req = |extra_user: bool| {
+            let mut h = HeaderMap::new();
+            h.insert("thread-id", HeaderValue::from_static(orig_thr));
+            h.insert("session-id", HeaderValue::from_static(orig_thr));
+            let tm_raw = format!(
+                r#"{{"session_id":"{orig_thr}","thread_id":"{orig_thr}","root_turn_id":"{orig_turn}","turn_id":"{orig_turn}","request_kind":"turn"}}"#
+            );
+            h.insert(
+                "x-codex-turn-metadata",
+                HeaderValue::from_str(&tm_raw).unwrap(),
+            );
+            let mut input = vec![
+                serde_json::json!({"id": orig_at_id, "type": "additional_tools", "tools": tools_val}),
+                serde_json::json!({"id": orig_dev_id, "type": "message", "role": "developer", "content": [{"type": "input_text", "text": dev_text}]}),
+                serde_json::json!({
+                    "id": orig_user_id,
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "fix bug"}],
+                    "internal_chat_message_metadata_passthrough": {"turn_id": orig_turn}
+                }),
+                serde_json::json!({"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}"}),
+                serde_json::json!({"id": orig_fco_id, "type": "function_call_output", "call_id": "call_1", "output": "ok"}),
+            ];
+            if extra_user {
+                input.push(serde_json::json!({
+                    "id": "msg_input_019b0000-0006-7000-8000-777788889999",
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "turn 2"}]
+                }));
+            }
+            let body = serde_json::json!({
+                "model": "gpt-6-astra",
+                "prompt_cache_key": orig_thr,
+                "client_metadata": {
+                    "session_id": orig_thr,
+                    "thread_id": orig_thr,
+                    "root_turn_id": orig_turn,
+                    "turn_id": orig_turn,
+                    "x-codex-turn-metadata": tm_raw
+                },
+                "input": input
+            });
+            (h, serde_json::to_vec(&body).unwrap())
+        };
+
+        let (mut h1, raw1) = build_req(false);
+        let out1 = pool
+            .rewrite_outbound_request("account:77", &cfg, &mut h1, Some(&raw1))
+            .unwrap();
+        let p1: Value = serde_json::from_slice(&out1).unwrap();
+        let pooled_thr = h1.get("thread-id").unwrap().to_str().unwrap().to_string();
+        let thr_ts = uuid_v7_ts_ms(&pooled_thr).unwrap();
+        let eff_turn = p1["client_metadata"]["turn_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        assert_eq!(
+            p1["input"][0]["id"],
+            format!(
+                "at_{}",
+                crate::wire::thread_content_uuid_v5(&pooled_thr, &tools_bytes)
+            )
+        );
+        assert_eq!(
+            p1["input"][1]["id"],
+            format!(
+                "msg_{}",
+                crate::wire::thread_content_uuid_v5(&pooled_thr, dev_text.as_bytes())
+            )
+        );
+        let u1_id = p1["input"][2]["id"].as_str().unwrap().to_string();
+        let fco1_id = p1["input"][4]["id"].as_str().unwrap().to_string();
+        let u1_ts = uuid_v7_ts_ms(u1_id.strip_prefix("msg_input_").unwrap()).unwrap();
+        let fco1_ts = uuid_v7_ts_ms(fco1_id.strip_prefix("fco_").unwrap()).unwrap();
+        let turn_ts = uuid_v7_ts_ms(&eff_turn).unwrap();
+        assert!(thr_ts < u1_ts && u1_ts < fco1_ts && fco1_ts <= turn_ts);
+        assert!(u1_id.ends_with("8000-111122223333"));
+        assert_eq!(
+            p1["input"][2]["internal_chat_message_metadata_passthrough"]["turn_id"],
+            eff_turn
+        );
+
+        // Turn 2 on the same conversation MUST keep the exact same prefix item IDs
+        // (`at_`, `msg_`, `u1_id`, `fco1_id`, and Turn 1's mapped `passthrough.turn_id`)!
+        let (mut h2, raw2) = build_req(true);
+        let out2 = pool
+            .rewrite_outbound_request("account:77", &cfg, &mut h2, Some(&raw2))
+            .unwrap();
+        let p2: Value = serde_json::from_slice(&out2).unwrap();
+        assert_eq!(p2["input"][0]["id"], p1["input"][0]["id"]);
+        assert_eq!(p2["input"][1]["id"], p1["input"][1]["id"]);
+        assert_eq!(p2["input"][2]["id"], u1_id);
+        assert_eq!(p2["input"][4]["id"], fco1_id);
+        assert_eq!(
+            p2["input"][2]["internal_chat_message_metadata_passthrough"]["turn_id"],
+            eff_turn
+        );
+
+        // WebSocket prewarm (`generate: false` / `request_kind: "prewarm"`) pools `thread-id`
+        // without burning a `RootTurnPool` quota slot or overwriting `turn_id: ""`.
+        let mut pw_h = HeaderMap::new();
+        pw_h.insert("thread-id", HeaderValue::from_static(orig_thr));
+        pw_h.insert("session-id", HeaderValue::from_static(orig_thr));
+        let pw_tm = format!(
+            r#"{{"session_id":"{orig_thr}","thread_id":"{orig_thr}","turn_id":"","request_kind":"prewarm"}}"#
+        );
+        pw_h.insert(
+            "x-codex-turn-metadata",
+            HeaderValue::from_str(&pw_tm).unwrap(),
+        );
+        let pw_body = serde_json::json!({
+            "type": "response.create",
+            "model": "gpt-6-astra",
+            "generate": false,
+            "prompt_cache_key": orig_thr,
+            "client_metadata": {
+                "session_id": orig_thr,
+                "thread_id": orig_thr,
+                "turn_id": "",
+                "x-codex-turn-metadata": pw_tm
+            }
+        });
+        let pw_out = pool
+            .rewrite_outbound_request(
+                "account:77-pw",
+                &SessionPoolConfig {
+                    pool_size: 4,
+                    ttl: Duration::from_secs(600),
+                    turn_pool_size: 1,
+                    turn_ttl: Duration::from_secs(600),
+                },
+                &mut pw_h,
+                Some(&serde_json::to_vec(&pw_body).unwrap()),
+            )
+            .unwrap();
+        let pw_parsed: Value = serde_json::from_slice(&pw_out).unwrap();
+        assert_eq!(pw_parsed["client_metadata"]["turn_id"], "");
+        assert!(pw_parsed["client_metadata"].get("root_turn_id").is_none());
+        let pw_hdr_tm: Value =
+            serde_json::from_str(pw_h.get("x-codex-turn-metadata").unwrap().to_str().unwrap())
+                .unwrap();
+        assert_eq!(pw_hdr_tm["turn_id"], "");
+        assert!(pw_hdr_tm.get("root_turn_id").is_none());
     }
 }

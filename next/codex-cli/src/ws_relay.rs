@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
 use tokio_util::sync::PollSender;
 
+use crate::cookies::ChatGptCookieStore;
 use crate::session_pool::{SessionPool, SessionPoolConfig};
 use crate::turn_state::scan_responses_turn;
 
@@ -153,6 +154,10 @@ impl TurnTracker {
             self.state = Some(v.to_string());
         }
     }
+
+    pub(crate) fn evict_current(&mut self) {
+        self.state = None;
+    }
 }
 
 /// What to do with one message from the core.
@@ -171,6 +176,7 @@ pub(crate) struct ConnState {
     /// Plugin handshake headers before pooling, the input of the pool mapping.
     pub logical_headers: HeaderMap,
     pub session_pool: Arc<SessionPool>,
+    pub cookies: Option<Arc<ChatGptCookieStore>>,
     pub max_message_bytes: Option<usize>,
     response_ids: HashSet<String>,
     response_order: VecDeque<String>,
@@ -183,6 +189,7 @@ impl ConnState {
         pool_cfg: SessionPoolConfig,
         logical_headers: HeaderMap,
         session_pool: Arc<SessionPool>,
+        cookies: Option<Arc<ChatGptCookieStore>>,
         max_message_bytes: Option<usize>,
         handshake_turn_state: Option<String>,
     ) -> Self {
@@ -191,6 +198,7 @@ impl ConnState {
             pool_cfg,
             logical_headers,
             session_pool,
+            cookies,
             max_message_bytes,
             response_ids: HashSet::new(),
             response_order: VecDeque::new(),
@@ -224,7 +232,8 @@ impl ConnState {
             || text.contains("\"response.completed\"")
             || text.contains("\"response.incomplete\"")
             || text.contains("\"response.failed\"")
-            || text.contains("\"response.done\"");
+            || text.contains("\"response.done\"")
+            || text.contains("\"error\"");
         if !interesting {
             return;
         }
@@ -232,6 +241,12 @@ impl ConnState {
             return;
         };
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "error" || kind == "response.failed" {
+            self.turn.evict_current();
+            if let Some(ref jar) = self.cookies {
+                jar.evict_routing_affinity(&self.scope);
+            }
+        }
         if kind == "response.metadata" {
             if let Some(headers) = event.get("headers").and_then(Value::as_object) {
                 for (name, value) in headers {
@@ -794,6 +809,7 @@ mod tests {
             },
             HeaderMap::new(),
             Arc::new(SessionPool::new()),
+            None,
             max,
             handshake_ts.map(str::to_string),
         )
@@ -1134,7 +1150,7 @@ mod tests {
         pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
         let pooled_thread = handshake["thread-id"].to_str().unwrap().to_string();
 
-        let mut st = ConnState::new(scope, cfg, logical, pool, None, None);
+        let mut st = ConnState::new(scope, cfg, logical, pool, None, None, None);
         let msg = format!(
             r#"{{"type":"response.create","model":"m","prompt_cache_key":"{thread}","client_metadata":{{"session_id":"{thread}","thread_id":"{thread}","x-codex-window-id":"{thread}:0"}}}}"#
         );

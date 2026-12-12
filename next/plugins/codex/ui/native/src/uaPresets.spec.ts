@@ -48,7 +48,7 @@ describe('uaPresets', () => {
     expect(parsePresetUserAgent('')).toEqual({ mode: 'default' })
     expect(parsePresetUserAgent('   ')).toEqual({ mode: 'default' })
     expect(parsePresetUserAgent('my-custom-agent/2.0')).toEqual({ mode: 'custom' })
-    expect(parsePresetUserAgent('codex_cli_rs/0.174.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'custom' })
+    expect(parsePresetUserAgent('codex_cli_rs/0.175.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'custom' })
     expect(parsePresetUserAgent('codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) Apple_Terminal/455')).toEqual({
       mode: 'macos',
       osId: 'macos',
@@ -63,10 +63,16 @@ describe('uaPresets', () => {
       customShell: true
     })
     expect(syncPresetOriginator('codex_cli_rs/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215', 'codex_exec')).toBe(
-      'codex_exec/0.174.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.174.0)'
+      'codex_exec/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.175.0)'
     )
-    // The TUI form (os_info versions, client suffix) parses back to its preset.
+    // The TUI form (os_info versions, client suffix) parses back to its preset (including 0.174.0 legacy presets).
     expect(parsePresetUserAgent('codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)')).toEqual({
+      mode: 'debian',
+      osId: 'debian',
+      versionId: 'debian-13-x86_64',
+      shellToken: 'xterm-256color'
+    })
+    expect(parsePresetUserAgent('codex-tui/0.175.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.175.0)')).toEqual({
       mode: 'debian',
       osId: 'debian',
       versionId: 'debian-13-x86_64',
@@ -82,10 +88,10 @@ describe('uaPresets', () => {
 
   it('preserves a shared terminal across OS switches and falls back when OS-exclusive', () => {
     const shared = buildUserAgentForOS('windows', 'vscode/1.105.1', 'codex_exec')
-    expect(shared).toBe('codex_exec/0.174.0 (Windows 10.0.26100; x86_64) vscode/1.105.1 (codex_exec; 0.174.0)')
+    expect(shared).toBe('codex_exec/0.175.0 (Windows 10.0.26100; x86_64) vscode/1.105.1 (codex_exec; 0.175.0)')
 
     const fallback = buildUserAgentForOS('macos', 'WindowsTerminal')
-    expect(fallback).toBe('codex-tui/0.174.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.174.0)')
+    expect(fallback).toBe('codex-tui/0.175.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.175.0)')
   })
 
   it('supports custom originators containing spaces or slashes when parsing presets', () => {
