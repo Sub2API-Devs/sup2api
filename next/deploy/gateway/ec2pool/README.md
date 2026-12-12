@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-12 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.5（全局 Ubuntu `0.177.3` TUI User-Agent），`native_websocket` 打开
+## 现状（2026-12-12 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.6、openai 0.7.2（均含 `gpt-6.3-astra` 默认模型，全局 Ubuntu `0.177.3` TUI User-Agent），`native_websocket` 打开
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,11 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-12 codex 0.7.6 与 openai 0.7.2 零停机热升级（修复原生 WebSocket 多轮 `RootTurnPool` 帧级优先级与增量续接，补齐 openai 默认模型 `gpt-6.3-astra`）
+
+- 构建与验证（`src-codex-075` `456670a29`，`stage/codex-0.7.6/`）：Linux 98 条 Rust 单测、静态 TLS 检查与真实 PostgreSQL 16 端到端 `TestCodexEndToEndWireAlignment` 通过；`codex-0.7.6.s2plugin`（sha256 `a5b627aabf7eb32f6c2851bdf64e61116096aebba18a76a90ec9b3eedb8ac30b`）与 `openai-0.7.2.s2plugin`（sha256 `7dcd0afd157963cf7c8b5541f40465a31430a341cc2fe0424c313b618d2eec86`）由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验。
+- 热升级与实测：经管理 API 上传并热升级 `codex 0.7.5 → 0.7.6`（rollout 68）与 `openai 0.7.1 → 0.7.2`（rollout 69），核心 `0.3.8` 零停机切换完成（均 `active`/`ready`、`restarts: 0`）；`codex_device`、`codex_oauth` 与 `openai` `apikey` 默认模型首位均为 `gpt-6.3-astra`（75 个存量 codex 账号及 `model_prices` 均已包含 `gpt-6.3-astra`）；`gpt-6.3-astra` HTTP `/v1/responses` 与原生 WebSocket `/v1/responses` 双轮连续对话实测全部 200 completed（临时密钥已删，ERROR 0）。
 
 ## 2026-12-12 codex 0.7.5 零停机热升级与全局 Ubuntu `0.177.3` User-Agent 同步
 

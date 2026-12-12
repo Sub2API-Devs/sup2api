@@ -24,6 +24,17 @@
 
 ## 2026-12-12
 
+### codex 0.7.6、openai 0.7.2 上 ec2pool（零停机热升级）与核心 0.3.10 上 server 集群：修复原生 WebSocket 多轮 `RootTurnPool` 帧级优先级与增量续接，双集群 `codex`/`openai` 全部补齐 `gpt-6.3-astra`（`456670a29`；无迁移；两边均零中断；网关仍 0.1.141）
+
+- **改动汇总**（`456670a29`，CONTRACTS §162，PLUGIN-CODEX §43）：
+  - **codex 0.7.6 + `sub2api-codex-cli` 0.177.3**：修复原生 WebSocket 连接在 `ConnState` 中保留握手首帧 `x-codex-turn-metadata` 请求头导致后续帧被 `prewarm` 豁免绕过 `RootTurnPool` 或被改写回首轮 `turn_id` 的问题；`SessionPool::rewrite_outbound_request` 在有请求体时优先读取当前帧 JSON 的 `x-codex-turn-metadata` / `client_metadata`；`ConnState` 记录 `prewarm` 响应 ID 与当前活跃轮次逻辑 ID，使配额内（5 槽 / 10 分钟固定窗口）真实新 User Turn 按 `root_turn_id == turn_id` 正常分配新槽、仅溢出时借用活跃 `root_turn_id`（`turn_id != root_turn_id`），且无 `turn_id` 通用客户端的增量工具续接帧沿用同轮 ID 零额外占槽。
+- **ec2pool**（北京时间 19:57–20:02，零停机双插件热升级）：
+  - 构建与验证（`stage/codex-0.7.6/`）：Linux 98 条 Rust 单测、静态 TLS 检查、真实 PostgreSQL 16 端到端 `TestCodexEndToEndWireAlignment` 全部通过；`codex-0.7.6.s2plugin`（`a5b627aabf7eb32f6c2851bdf64e61116096aebba18a76a90ec9b3eedb8ac30b`）与 `openai-0.7.2.s2plugin`（`7dcd0afd157963cf7c8b5541f40465a31430a341cc2fe0424c313b618d2eec86`）由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验。
+  - 热升级与模型核验：上传并发起 `codex 0.7.5 → 0.7.6`（rollout 68）与 `openai 0.7.1 → 0.7.2`（rollout 69），核心 `0.3.8` **中断 0 秒**，两个插件均为 `active`/`ready`、`restarts: 0`；`/account-types` 中 `codex_device`、`codex_oauth` 与 `openai` `apikey` 默认模型首位均为 `gpt-6.3-astra`（75/75 个存量 codex 账号与 `model_prices` 均已包含 `gpt-6.3-astra`）；`gpt-6.3-astra` HTTP `/v1/responses` 与原生 WebSocket `/v1/responses` 双轮连续对话（`previous_response_id`）实测全部 `200 completed`（临时密钥已删，`ERROR: 0`）。
+- **server 集群**（北京时间 19:58–20:01，`rolling-v1` 零中断滚动升级）：
+  - 构建（`stage/own-0.3.10/`）：`bin/sub2api` sha256 `49b71d603f1dd563bdaa747b83e1c81e8eb9967ea754d7e79ccfd85783f7a596`，10 个未变内置包（含 `openai-0.7.2`）逐字节复用 0.3.9 原包，新编 `codex-0.7.6.s2plugin`（`05038a72…f3293`），16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `c534ace326866b81882da17b5524cea3df91245d0cfce46d32ff052ce90ffe8c`（bundle `2f412d33bcae5952249aa1e9a1064321d455543b51760dc74f2dd03804adb146`）。
+  - 上线与核验（`~/rel0310/`）：预检 `rolling-v1` 无阻断（`expected_revision: 625`），计划 `ad9b6b04adec54e35f9fc4b304a00e3a`（19:58:34 → 20:00:14，先 `sup2api-ccp` 后 `sup2api-1`，revision 625 → 627），本机 `3130` 与公网 `api.prophey.ai` `/readyz` 全程 200 **中断 0 秒**。两节点核心 `0.3.10`、8 个启用插件全部 `active`（`codex 0.7.6`、`openai 0.7.2` 均含 `gpt-6.3-astra` 默认模型，`model_prices` 已配好 `gpt-6.3-astra`，`restarts: 0`），双节点冒烟 `200 billed`，临时密钥已删（`ERROR: 0`、`panic: 0`）。
+
 ### codex 0.7.5 上 ec2pool（零停机热升级）与核心 0.3.9 上 server 集群：对齐官方 `codex-rs` `rust-v0.177.3`、默认模型加 `gpt-6.3-astra`、ec2pool 存量账号全局 User-Agent 同步（`ee6d40074`；无迁移；两边均零中断；网关仍 0.1.141）
 
 - **改动汇总**（`ee6d40074`，基于 `main` `89298aab6`）：
