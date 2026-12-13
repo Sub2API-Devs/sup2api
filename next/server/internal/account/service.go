@@ -70,6 +70,9 @@ type Deps struct {
 	// groups: a test of one without warns (CONTRACTS §122.5). nil checks
 	// nothing.
 	Priced core.PricedModels
+	// Environment gives an account probe the global environment layer
+	// (CONTRACTS §163); nil resolves the account's layer alone.
+	Environment core.EnvironmentResolver
 }
 
 const (
