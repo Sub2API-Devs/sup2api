@@ -50,7 +50,7 @@ type User struct {
 	// OverdraftLimit is the user's own overdraft limit, null for the billing
 	// settings' default (CONTRACTS §63.7); only for callers with
 	// balance:all:read, like Balance.
-	OverdraftLimit *decimal.Decimal `json:"overdraft_limit,omitempty"`
+	OverdraftLimit *decimal.Decimal `json:"overdraft_limit"`
 }
 
 // userColumns are what scanUser reads, from usersFrom. They are read by

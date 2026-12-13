@@ -57,6 +57,16 @@ func TestUpdateUserOverdraftLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, u.OverdraftLimit)
 	require.Nil(t, read(), "null clears it")
+	out, err := json.Marshal(u)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"overdraft_limit":null`)
+	u, err = s.UpdateUser(ctx, root, target, core.AllScope, limit(`{"overdraft_limit":"7.25"}`))
+	require.NoError(t, err)
+	out, err = json.Marshal(u)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"overdraft_limit":"7.25"`)
+	_, err = s.UpdateUser(ctx, root, target, core.AllScope, limit(`{"overdraft_limit":null}`))
+	require.NoError(t, err)
 
 	// An editor of users without balance:adjust may not set it.
 	roles, err := e.authz.ListRoles(ctx)

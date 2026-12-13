@@ -47,7 +47,7 @@ func TestTaskReceiveEmptyBody(t *testing.T) {
 func TestUsageTaskSpecs(t *testing.T) {
 	s := New(nil, nil, nil, nil, Options{})
 	retry := s.RetryTaskSpec()
-	if retry.Name != SettlementRetryTask || retry.Scope != core.TaskCluster || !retry.RequireWork || retry.Every != time.Minute || retry.Timeout != 5*time.Minute {
+	if retry.Name != SettlementRetryTask || retry.Scope != core.TaskCluster || retry.RequireWork || retry.Every != time.Minute || retry.Timeout != 5*time.Minute {
 		t.Fatalf("settlement retry: %+v", retry)
 	}
 	rec := s.ReconcileTaskSpec()
