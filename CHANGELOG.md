@@ -8,6 +8,10 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：账号探测宿主接口 `accounts.probe`（开发中，讨论串 #49 块 A；无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **高风险宿主权限 `accounts.probe`**（CONTRACTS §163，不带 scope）与三个宿主调用，供“模型检测”插件使用：`ListInspectableAccounts` 列出全部分组和账号及其原生对话协议（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`，经 `extra_protocols` 转换的不算）和不能探测的模型，不含凭证、设置、代理；`ProbeAccountModel` 只用账号原生声明并开放的对话协议、按网关的整条转发链路（模型映射、请求头与参数覆盖、环境变量、插件 `Execute` / `ExecuteStream`、账号代理、SSRF 守卫、`sub2api-codex-cli` 等传输桥）发一段诊断提示词并解码回答文本，不计费、不写使用记录、不改账号的上次测试和最近使用、不触发冷却；`SetInspectedAccountAutoState` 以 `"<插件 key>: "` 为原因前缀自动停用账号（遵守账号与全局的自动停用开关，不覆盖手动停用），清除时只解除这个前缀的自动停用。SDK `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`，控制台插件权限目录同步风险与中英文文案。
+
 ### codex 0.7.4、openai 0.7.2（开发中，讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
 
 - **codex 0.7.4**（`hostCompat` 不变，PLUGIN-CODEX §41）：两种账号类型的默认模型最前面加 `gpt-6.3-astra`（OpenAI 2026-12 的新模型，官方价与 `gpt-6.2-astra` 相同），模型 profile 与 `gpt-6.2-astra` 相同。**openai 0.7.2**：API Key 账号的默认模型同样加在最前。已有账号的模型列表不变。

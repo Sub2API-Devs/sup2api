@@ -11153,3 +11153,42 @@ codex 全部上游请求：
   - 替换原 `mini-moka` 滑动 `time_to_idle` 共享池：`RootTurnPool` 采用严格固定配额窗口（默认 5 槽 / `expires_at = created_at + turn_ttl` 10 分钟，任何续接或突发借用均不延长 `expires_at`），WebSocket `prewarm`（`generate: false` / `request_kind: "prewarm"`）与无根 `memory` 请求豁免入池；配额内真实根用户轮次（`!is_subagent`）直接入槽并保持官方 `root_turn_id == turn_id`，同一会话的后续用户轮次在有空槽时正常推进至新 `root_turn_id`，仅在窗口内超额突发时借用活跃槽位（`turn_id != root_turn_id`）；`turn_id_map` 与 `root_lineage` 保持多级子代理 `child.parent_turn_id == parent.turn_id`。
   - `SessionSlotPool`（默认 4 槽 / 240 分钟空闲 TTL + `3 × ttl` 硬上限）仅在槽位绑定的主逻辑会话命中时续期，溢出借用不延长 `idle_deadline`；池化改写时同步重算 `input[]` 中绑定 `thread_id` 的 `at_<uuidv5>`、`msg_<uuidv5>`、客户端 UUIDv7 条目时间戳（保持 `thread_ts < item_ts <= turn_ts`）及 `internal_chat_message_metadata_passthrough.turn_id`。
 - **529 过载副本粘性淘汰与合成上下文跳过**：新用户轮次主动剥离下游残留的 `x-codex-turn-state` 头；HTTP 非 2xx、WebSocket 握手失败以及流内 `error` / `response.failed` 事件同时淘汰该线程的 `x-codex-turn-state` 与账号级负载均衡粘性 Cookie（`__oailb`、`__cflb`，保留 `__cf_bm`、`cf_clearance`）；轮次锚点扫描统一跳过 `<environment_context>`、`<time_reminder>`、`<turn_aborted>` 与 `<system-reminder>…</system-reminder>` 合成块，并将 `compaction` / `compaction_summary` 计入同轮续接。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 40 节。
+
+## 163. 账号探测：宿主权限 `accounts.probe` 与 `ListInspectableAccounts`、`ProbeAccountModel`、`SetInspectedAccountAutoState`（2026-12-13，讨论串 #49 块 A，“模型检测”插件的核心契约；预计核心 0.3.9；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加三个 RPC 与消息，清单宿主权限加 `accounts.probe`，SDK 加 `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`、`protocol.ProbePermission` / `ProbeProtocols` / `CheckProbe`、`pluginsdktest.FakeHost` 的三个处理函数，`internal/core` 加 `core.AccountProber`）
+
+模型检测插件要核对**所有插件**的账号是否真是它们声称的模型：用账号自己的原生对话协议发一段诊断提示词，看回答，不符就自动停用。核心为此开放三个宿主调用，都要求高风险宿主权限 `accounts.probe`（不带 scope，带了按 `net.direct` 的规则以 `unsupported` 拒绝；控制台权限目录同步风险与中英文文案）。没有这个授予时三个调用都是 `PERMISSION_DENIED`，账号模块不会被调到；核心模块不提供探测时为 `UNAVAILABLE`。
+
+### 163.1 `ListInspectableAccounts`
+
+返回全部分组（`id`、`name`）和全部未删除账号（任何状态），按 id 排序。每个账号给出 `id`、`name`、`plugin_key`、`type`、`status`、`group_ids`、`models`（账号的模型列表，空表示不限）、`default_models`（账号类型清单的 `defaultModels`）、`native_protocols`、`non_inspectable_models`。**不含**凭证、设置、代理。
+
+- `native_protocols`：`protocol.ProbeProtocols`（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`）中账号类型声明、且账号按协议绑定（§110、§83.3）原生开放、在某个可测试端点（§122、§156，WebSocket 与 `test: never` 的除外）上服务的那些，按账号测试的顺序。经 `extra_protocols` 或 `model_protocols` 转换开放的协议一律不列。
+- `non_inspectable_models`：`models`（为空时取 `default_models`）里在这些原生协议上都不服务的模型，例如 `model_protocols` 只绑到 `openai.images` 的 `gpt-image-2`。
+
+### 163.2 `ProbeAccountModel`
+
+请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数。
+
+选协议：账号类型原生声明、账号对该模型原生开放的上述四个协议里，按 `model_protocols` 的顺序取第一个；账号 `models` 不含该模型、或没有这样的协议时返回 `FAILED_PRECONDITION`（核心错误码 `no_native_protocol`），绝不走转换。账号不存在为 `NOT_FOUND`，账号类型的插件未启用为 `UNAVAILABLE`。
+
+转发与网关的一次尝试相同（账号模块完成，不经网关包）：
+
+1. 模型按账号 `model_mapping` 映射；`irconv.BuiltinOutbound(协议).Build` 写一轮用户消息（端点只接受流式时带 `stream: true`，§83），构建器写的客户端模型按端点 `modelPath` 改成映射后的模型；
+2. 账号的请求头覆盖（§108）以“没有客户端请求头”求值，作为参数覆盖（§84）的初始请求头状态，参数覆盖改写请求体；覆盖改了模型时上游模型随之改变，覆盖撤掉的强制流式重新设上；`return_error` 等失败作为探测失败返回；
+3. 出口取账号行的出口（`rowEgress`：账号代理、`PluginEgress.WrapEgress` 即插件的传输桥，如 `sub2api-codex-cli`）；取不到时不构建、不发送；
+4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
+5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
+6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
+7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码，拼接文本增量作为 `text`；流里的错误事件作为失败。
+
+非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不写使用记录、不计费、不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；只记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、耗时，不含提示词与回答）。
+
+### 163.3 `SetInspectedAccountAutoState`
+
+- `ACTION_DISABLE`：`reason` 必填，核心去掉调用插件的 `"<plugin_key>:"` 前缀与空白后再统一加上 `"<plugin_key>: "`；`duration_seconds` 0 为一直停用到清除或重置，否则 1 秒到 366 天。按 `ApplyAccountAutomaticState`（所有者为空的路径）应用：账号 `auto_disable` 关闭或全局自动停用关闭时不变，管理员手动 `disabled` 不覆盖，用量上限的停用按 §73 规则处理；写 `account.automatic_state` 审计（`detail.source = "plugin:<plugin_key>"`）并广播状态变化。
+- `ACTION_CLEAR`：核心把 `clear_reason_prefix` 强制设为 `"<plugin_key>: "`，只解除原因以它开头的自动停用（与同前缀的冷却），额度用尽等其他原因的停用和手动停用都不动（§159.5）。
+- 账号可以是任何插件的未删除账号；不存在为 `NOT_FOUND`，`account_id` 缺失、动作未知、原因为空、时长越界为 `INVALID_ARGUMENT`。
+
+### 163.4 测试
+
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`。
