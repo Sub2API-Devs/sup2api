@@ -2,102 +2,41 @@ package usage
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
-// reservedRow is one inserted usage row whose cost was estimated by a plugin.
-type reservedRow struct {
-	rec *core.UsageRecord
-	id  int64
-}
+// A plugin's estimate (core.UsageReservation) is priced and charged like any
+// usage, under the same idempotency key "usage:{request_id}", so that a
+// reservation and a later settlement of the same request can never both
+// take the base amount. What differs is the row's status, reserved, and the
+// pending_settlements entry the reconcile loop corrects it by: BillUsage
+// writes both with the charge (CONTRACTS §25.4). The entry is decided when
+// the row is inserted and kept in its billing_detail, so a retry registers
+// the same one.
 
-// balanceUpdate is a cache refresh owed once the transaction commits.
-type balanceUpdate struct {
-	userID, ledgerID int64
-	balance          decimal.Decimal
-}
-
-// reserveTx prices a plugin's estimate, charges it and registers the entry
-// for the reconcile loop, inside the caller's transaction.
-//
-// Every step is the ordinary one. The price comes from the administrator's
-// table exactly as for a finished request; the charge is kind "usage" with
-// idempotency key "usage:{request_id}", the same key settlement would have
-// used, so a reservation and a later settlement of the same request can never
-// both take the base amount. What is new is only the row's status and the
-// pending_settlements entry.
-func (s *Service) reserveTx(ctx context.Context, tx *gorm.DB, r reservedRow) (*core.LedgerResult, error) {
-	rec := r.rec
-	p := fromRecord(rec)
-	cost, detail, _, err := s.priceOf(ctx, p)
-	if err != nil {
-		return nil, fmt.Errorf("price reservation: %w", err)
+// reservationEntry is the reconcile entry of rec's estimate, nil for a record
+// without one: its first check and deadline clamped by the reconcile
+// settings, the check never after the deadline.
+func (s *Service) reservationEntry(ctx context.Context, rec *core.UsageRecord) *core.ReservationEntry {
+	rv := rec.Reservation
+	if rv == nil {
+		return nil
 	}
-	total := cost.total
-	res, err := s.settleLedgerTx(ctx, tx, p.UserID, p.RequestID, total)
-	if err != nil {
-		return nil, err
-	}
-	if total.Sign() > 0 {
-		detail.LedgerID = &res.LedgerID
-	}
-	if err := store.G(ctx, tx).Model(&model.UsageLog{}).Where("id = ?", r.id).Updates(map[string]any{
-		"total_cost": cost.total, "base_cost": cost.base, "billing_detail": store.Bytes(jsonOr(detail, "{}")), "matched_tier": trunc(detail.Tier, 100),
-	}).Error; err != nil {
-		return nil, err
-	}
-	return res, s.registerReservation(ctx, tx, r)
-}
-
-// registerReservation adds the pending_settlements entry of the reserved
-// row r for the reconcile loop, inside the caller's transaction.
-func (s *Service) registerReservation(ctx context.Context, tx *gorm.DB, r reservedRow) error {
-	rv := r.rec.Reservation
-	nextAt, deadlineAt := s.reservationTimes(ctx, tx, rv)
-	// The reconcile entry of the row; no row when the plugin's ref_id is
-	// registered already.
-	entry := model.PendingSettlement{PluginKey: trunc(rv.PluginKey, 30), RefID: trunc(rv.RefID, 200), UsageLogID: r.id,
-		AccountID: r.rec.AccountID, NextCheckAt: nextAt, DeadlineAt: deadlineAt}
-	ins := store.G(ctx, tx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "plugin_key"}, {Name: "ref_id"}}, DoNothing: true}).
-		Create(&entry)
-	err := ins.Error
-	if err == nil && ins.RowsAffected == 0 {
-		// The plugin reused a ref_id that is already being reconciled, so
-		// this row would never be looked at again: it would sit "reserved"
-		// forever, charged and invisible to both loops. Close it here, the
-		// same way an abandoned entry is closed - billed at the estimate,
-		// with the reason on the row - instead of leaking it.
-		return s.closeUnreconcilable(ctx, tx, r.id,
-			"duplicate ref_id "+trunc(rv.RefID, 100)+" for plugin "+rv.PluginKey)
-	}
-	if err != nil {
-		return fmt.Errorf("register pending settlement: %w", err)
-	}
-	return nil
-}
-
-// reservationTimes are the first check and the deadline of the reservation
-// rv, clamped by the reconcile settings; the check never comes after the
-// deadline.
-func (s *Service) reservationTimes(ctx context.Context, tx *gorm.DB, rv *core.UsageReservation) (nextAt, deadlineAt time.Time) {
-	rs := s.reconcileSettingsIn(ctx, tx)
+	rs := s.reconcileSettingsIn(ctx, s.db.Gorm)
 	now := time.Now()
-	deadlineAt = now.Add(rs.clampDeadline(rv.Deadline))
-	nextAt = now.Add(rs.clampDelay(rv.NextCheckAfter, 0))
-	if nextAt.After(deadlineAt) {
-		nextAt = deadlineAt
+	deadline := now.Add(rs.clampDeadline(rv.Deadline))
+	next := now.Add(rs.clampDelay(rv.NextCheckAfter, 0))
+	if next.After(deadline) {
+		next = deadline
 	}
-	return nextAt, deadlineAt
+	return &core.ReservationEntry{PluginKey: trunc(rv.PluginKey, 30), RefID: trunc(rv.RefID, 200), AccountID: rec.AccountID,
+		NextCheck: next, Deadline: deadline, TaskPublicID: rv.TaskPublicID}
 }
 
 // closeUnreconcilable turns a reserved row into a final billed one: the

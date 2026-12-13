@@ -168,32 +168,22 @@ func (s *Service) Balance(ctx context.Context, userID int64) (decimal.Decimal, e
 			slog.WarnContext(ctx, "billing: read balance cache", "user_id", userID, "err", err)
 		}
 	}
-	var bal decimal.Decimal
-	var lastID int64
-	// Behind the Redis cache: only a miss reads PostgreSQL.
-	err := balanceRead(store.G(ctx, s.db.Gorm), userID).Row().Scan(&bal, &lastID)
+	// Behind the Redis cache: only a miss reads PostgreSQL, once per user
+	// however many of the user's requests miss together.
+	v, err, _ := s.balanceLoads.Do(x.Itoa64(userID), func() (any, error) {
+		ctx := context.WithoutCancel(ctx)
+		var bal decimal.Decimal
+		var lastID int64
+		if err := balanceRead(store.G(ctx, s.db.Gorm), userID).Row().Scan(&bal, &lastID); err != nil {
+			return decimal.Zero, err
+		}
+		s.CacheBalance(ctx, userID, lastID, bal)
+		return bal, nil
+	})
 	if err != nil {
 		return decimal.Zero, err
 	}
-	s.CacheBalance(ctx, userID, lastID, bal)
-	return bal, nil
-}
-
-// CheckBalance implements core.BalanceGate: the balance must exceed
-// settings.min_balance.
-func (s *Service) CheckBalance(ctx context.Context, userID int64) error {
-	bal, err := s.Balance(ctx, userID)
-	if err != nil {
-		return err
-	}
-	st, err := s.Settings(ctx)
-	if err != nil {
-		return err
-	}
-	if !meetsMin(bal, st.MinBalance) {
-		return core.ErrInsufficientBalance.WithDetails(map[string]any{"balance": bal.String(), "min_balance": st.MinBalance.String()})
-	}
-	return nil
+	return v.(decimal.Decimal), nil
 }
 
 // meetsMin checks if balance meets the minimum threshold: balance > min.

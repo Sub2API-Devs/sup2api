@@ -2,12 +2,16 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+
+	"github.com/shopspring/decimal"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -20,6 +24,26 @@ type UpdateUserInput struct {
 	Password    *string `json:"password"`
 	// OwnerID moves the user to this owner, 0 for none; nil keeps it.
 	OwnerID *int64 `json:"owner_id"`
+	// OverdraftLimit sets how far below min_balance the user may be
+	// admitted (CONTRACTS §63.7): null clears it (the billing settings'
+	// default), absent keeps it. Changing it needs balance:adjust.
+	OverdraftLimit OptionalDecimal `json:"overdraft_limit"`
+}
+
+// OptionalDecimal is a JSON field that may be absent (Set false), null
+// (Value nil) or a number.
+type OptionalDecimal struct {
+	Set   bool
+	Value *decimal.Decimal
+}
+
+func (o *OptionalDecimal) UnmarshalJSON(b []byte) error {
+	o.Set, o.Value = true, nil
+	if string(b) == "null" {
+		return nil
+	}
+	o.Value = new(decimal.Decimal)
+	return json.Unmarshal(b, o.Value)
 }
 
 // consumeSelfChange spends the step-up proof a change of one's own sign-in
@@ -59,6 +83,11 @@ func validateUpdate(in UpdateUserInput) (email string, fields []core.FieldError)
 	}
 	if f := validateOwner(in.OwnerID); f != nil {
 		fields = append(fields, *f)
+	}
+	if v := in.OverdraftLimit.Value; v != nil {
+		if f := core.CheckOverdraftLimit("overdraft_limit", *v); f != nil {
+			fields = append(fields, *f)
+		}
 	}
 	return email, fields
 }
@@ -126,7 +155,13 @@ func (s *Service) authorizeUpdate(ctx context.Context, actorID, id int64, scope 
 	// step-up proof; the system (actor 0, the server CLI) holds no roles and
 	// is not checked.
 	if in.Password != nil && actorID != id && actorID != 0 {
-		return s.authorizePasswordReset(ctx, actorID)
+		if err := s.authorizePasswordReset(ctx, actorID); err != nil {
+			return err
+		}
+	}
+	// An overdraft limit is credit: only who may adjust balances sets it.
+	if in.OverdraftLimit.Set && actorID != 0 {
+		return s.requirePermission(ctx, actorID, perm.BalanceAdjust)
 	}
 	return nil
 }
@@ -134,15 +169,23 @@ func (s *Service) authorizeUpdate(ctx context.Context, actorID, id int64, scope 
 // authorizePasswordReset checks that actorID holds user:password:reset, then
 // spends its step-up proof.
 func (s *Service) authorizePasswordReset(ctx context.Context, actorID int64) error {
-	reset, err := core.Can(core.WithUserID(ctx, actorID), s.authz, "user:password:reset")
+	if err := s.requirePermission(ctx, actorID, "user:password:reset"); err != nil {
+		return err
+	}
+	return s.ConsumeStepUp(ctx, core.StepUpUserPasswordReset)
+}
+
+// requirePermission refuses an actor without the permission key.
+func (s *Service) requirePermission(ctx context.Context, actorID int64, key perm.Key) error {
+	ok, err := core.Can(core.WithUserID(ctx, actorID), s.authz, key)
 	if err != nil {
 		return err
 	}
-	if !reset {
-		return core.ErrPermissionDenied.WithMessage("missing permission: user:password:reset").
-			WithDetails(map[string]any{"permission": "user:password:reset"})
+	if !ok {
+		return core.ErrPermissionDenied.WithMessage("missing permission: " + string(key)).
+			WithDetails(map[string]any{"permission": string(key)})
 	}
-	return s.ConsumeStepUp(ctx, core.StepUpUserPasswordReset)
+	return nil
 }
 
 // hashNewPassword is the bcrypt hash of password, nil when it is not set.
@@ -277,6 +320,9 @@ func updateAuditDetail(in UpdateUserInput) map[string]any {
 	if in.Password != nil {
 		detail["password_changed"] = true
 	}
+	if in.OverdraftLimit.Set {
+		detail["overdraft_limit"] = in.OverdraftLimit.Value
+	}
 	return detail
 }
 
@@ -288,6 +334,9 @@ func userChanges(in UpdateUserInput, email string, hash []byte) map[string]any {
 	store.SetIf(set, "display_name", in.DisplayName)
 	store.SetIf(set, "status", in.Status)
 	store.SetIf(set, "password_hash", nilBytes(hash))
+	if o := in.OverdraftLimit; o.Set {
+		set["overdraft_limit"] = gorm.Expr("?::numeric", o.Value)
+	}
 	return set
 }
 

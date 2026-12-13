@@ -551,10 +551,10 @@ func (b *fakeBalance) Precharge(ctx context.Context, r *core.UsageRecord) error 
 	b.mu.Lock()
 	b.precharged = append(b.precharged, r.Price)
 	b.mu.Unlock()
-	return b.CheckBalance(ctx, r.UserID)
+	return b.CheckBalance(ctx, r.UserID, r.OverdraftLimit)
 }
 
-func (b *fakeBalance) CheckBalance(_ context.Context, uid int64) error {
+func (b *fakeBalance) CheckBalance(_ context.Context, uid int64, _ *decimal.Decimal) error {
 	if b.broke[uid] {
 		return core.ErrInsufficientBalance
 	}
