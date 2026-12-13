@@ -175,8 +175,8 @@ var applyStmt = store.NewNumbered(applySQL, applyNames...)
 // locked when the request has a reservation, which releaseCTEs delete and
 // refund. Arguments: the request id, the user, the refund's idempotency key
 // and note. Columns: releaseColumns (releaseRow). It reports no presence:
-// prechargeSQL reserves only under the user's balance row, so without the
-// row there is nothing to release.
+// the precharge of an older core reserved only under the user's balance
+// row, so without the row there is nothing to release.
 var releaseSQL = `
 WITH ` + reservationCTE + `, ` + lockedCTE(hasReservation) + `, ` + releaseCTEs + `, applied AS (
     UPDATE user_balances SET balance = refund.balance_after, updated_at = now()

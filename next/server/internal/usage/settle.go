@@ -77,10 +77,9 @@ func (s *Service) RetryTaskSpec() core.TaskSpec {
 			"en": "Bills the usage rows still pending or failed after a minute, and refunds the expired pre-charges older cores left.",
 			"zh": "补记超过一分钟仍处于待结算或失败的用量记录，并退回旧版本核心留下的过期预扣。",
 		},
-		Scope:       core.TaskCluster,
-		Every:       s.opts.RetryInterval,
-		Timeout:     5 * time.Minute,
-		RequireWork: true,
+		Scope:   core.TaskCluster,
+		Every:   s.opts.RetryInterval,
+		Timeout: 5 * time.Minute,
 		Handler: func(ctx context.Context, _ core.TaskRun) (core.TaskResult, error) {
 			n, err := s.RetryPending(ctx)
 			if n > 0 {

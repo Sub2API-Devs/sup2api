@@ -237,10 +237,10 @@ func TestPipelineRowsLeftAtStopBilledAtStart(t *testing.T) {
 }
 
 // (7) core.usage.settlement_retry is a cluster task every minute, bounded
-// by five minutes.
+// by five minutes (a cluster task always needs admission: no RequireWork).
 func TestRetryTaskIsClusterEveryMinute(t *testing.T) {
 	spec := New(nil, nil, nil, nil, Options{}).RetryTaskSpec()
-	require.Equal(t, []any{core.TaskCluster, time.Minute, 5 * time.Minute, true},
+	require.Equal(t, []any{core.TaskCluster, time.Minute, 5 * time.Minute, false},
 		[]any{spec.Scope, spec.Every, spec.Timeout, spec.RequireWork})
 }
 

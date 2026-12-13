@@ -27,8 +27,8 @@ var _ core.UsageBiller = (*Service)(nil)
 //   - led writes the ledger row "usage:{request_id}". It reads bal, so its
 //     id is taken under the balance lock and ids ascend with the balance.
 //     No ON CONFLICT: a taken key fails the statement, which writes nothing.
-//   - ps registers a reserved row for the reconcile loop (registerReservation
-//     before); no row when the ref_id is registered already.
+//   - ps registers a reserved row for the reconcile loop; no row when the
+//     ref_id is registered already.
 //   - ev writes usage.recorded (the caller's payload) and balance.changed
 //     (the payload balanceChanged builds: trim_scale(numeric)::text is the
 //     JSON of a decimal.Decimal).
