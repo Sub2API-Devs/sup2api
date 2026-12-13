@@ -184,6 +184,9 @@ ls -l "$OUT/market"
 # (CONTRACTS §74.4) and does nothing until an operator sets its SMTP server.
 # dynweight is install-only: once enabled it is called on every scheduled
 # request, so it is enabled on purpose (CONTRACTS §74.5).
+# modelcheck is install-only: it probes the accounts of every plugin (the
+# high-risk accounts.probe grant) and may disable them, so it is enabled on
+# purpose (CONTRACTS §163).
 # newapi is install-only: its account type serves the built-in platforms
 # with a site's key and address, so it does nothing until an operator adds
 # an account; enabled on purpose (CONTRACTS §119).
@@ -196,7 +199,7 @@ ls -l "$OUT/market"
 # Intentionally NOT built in: relay (a market-only account type), guard (an
 # optional gateway hook).
 BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build}
-BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight newapi sub2api typesafe}
+BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight modelcheck newapi sub2api typesafe}
 for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   case " $BUILTIN_PLUGINS " in
     *" $name "*)

@@ -24,6 +24,7 @@ export const ALL_PERMISSIONS = [
   'audit:read', 'system:update:read', 'system:update:execute', 'system:update:recover',
   'plugin.guard:rules:read', 'plugin.guard:rules:manage', 'plugin.guard:stats:read',
   'plugin.dynweight:dynweight:read', 'plugin.dynweight:dynweight:manage',
+  'plugin.modelcheck:modelcheck:read', 'plugin.modelcheck:modelcheck:manage',
   'plugin.codex:codex:manage', 'plugin.codex:codex:reset'
 ]
 
@@ -481,6 +482,7 @@ const MENU_PERMS: Record<string, string | string[]> = {
   '/redeem-codes': 'redeem:manage',
   '/p/guard/dashboard': 'plugin.guard:stats:read',
   '/p/dynweight/dashboard': 'plugin.dynweight:dynweight:read',
+  '/p/modelcheck/dashboard': 'plugin.modelcheck:modelcheck:read',
   '/topup/orders': 'topup:order:read',
   '/promo-codes': 'topup:manage',
   '/me/topup-orders': 'topup:use'
@@ -519,7 +521,8 @@ const MENUS = [
       { id: 'accounts', label: L('Accounts', '账号'), icon: 'account', path: '/accounts' },
       { id: 'groups', label: L('Account groups', '账号分组'), icon: 'group', path: '/groups' },
       { id: 'proxies', label: L('Proxies', '代理'), icon: 'proxy', path: '/proxies' },
-      { id: 'dynweight:dynweight', label: L('Dynamic Weight', '动态权重'), icon: 'chart', path: '/p/dynweight/dashboard', plugin_key: 'dynweight' }
+      { id: 'dynweight:dynweight', label: L('Dynamic Weight', '动态权重'), icon: 'chart', path: '/p/dynweight/dashboard', plugin_key: 'dynweight' },
+      { id: 'modelcheck:modelcheck', label: L('Model Verification', '模型检测'), icon: 'check', path: '/p/modelcheck/dashboard', plugin_key: 'modelcheck' }
     ]
   },
   {

@@ -147,7 +147,7 @@
 |---|---|
 | GET `/users`（`?q=&status=&role=&segment=`） | `user:read`；`segment` 是用户分组 id 或 `personal`（§97.6） |
 | POST `/users` `{email, display_name, password, role_keys[], segment_id?}` | `user:create`；授予的 role_keys 按 PUT `/users/:id/roles` 的分配规则检查（默认角色 `user` 免可分配清单，仍须是操作者持有权限的子集）；指定非默认角色另需 `role:assign`；带 `segment_id`（命名用户分组）另需 `segment:manage`，不带时进默认用户分组（§97.6） |
-| GET/PATCH `/users/:id` | `user:read` / `user:update`；更新须目标是操作者可管理的用户（可管理目标，§43.6），本人也按此判断（admin、operator 改自己走 `/me/*`）；修改他人密码需 `user:password:reset`🔐；修改影响认证的字段（密码、status、禁用）会递增 `token_version` 使旧 token 失效；详情与 PATCH 带 `overdraft_limit`（透支上限，十进制字符串或 null，null 表示跟随全局，§25.8、§163） |
+| GET/PATCH `/users/:id` | `user:read` / `user:update`；更新须目标是操作者可管理的用户（可管理目标，§43.6），本人也按此判断（admin、operator 改自己走 `/me/*`）；修改他人密码需 `user:password:reset`🔐；修改影响认证的字段（密码、status、禁用）会递增 `token_version` 使旧 token 失效；详情与 PATCH 带 `overdraft_limit`（透支上限，十进制字符串或 null，null 表示跟随全局，§25.8、§165） |
 | DELETE `/users/:id` | `user:delete`；目标须是操作者可管理的用户（可管理目标，§43.6）；不能删除自己（安全约束） |
 | PUT `/users/:id/roles` `{role_keys[]}` | `role:assign`；新增和撤销的角色都必须在操作者的可分配清单内（否则 403 `details.role`）；新增角色所含权限与可分配角色必须在操作者之内（给自己分配也一样，否则 403 `details.missing`/`missing_assignable`）；`super_admin` 任何人都不能经此授予或撤销（403，只能移交）；有变化时记一条 `user.roles` 审计 `{added, removed}`（§43.6） |
 | POST `/system/super-admin/transfer` `{target_user_id}` → 204 | 仅超级管理员本人（会话，或带 `self:security` 的访问密钥）；二次验证 `superadmin.transfer`（密码 + 一种第二因素，都没配只验密码，§80.2；2026-11-13 起取代请求体里的 `current_password`、`code`），非超管 403；目标须为未删除、启用中的其他用户（否则 400 `details.fields[{field:"target_user_id", code:"self"\|"not_found"\|"inactive"}]`）。同一事务内：目标获得 `super_admin`，原持有者全部降为 `admin`，双方全部会话立即失效（§43.2，需重新登录）；记一条 `superadmin.transfer` 审计 `{from:[id], to, via:"console"}`（§43.6） |
@@ -217,7 +217,7 @@
 | POST `/users/:id/balance/adjust` `{amount, credit:bool, note}`，必须带请求头 `Idempotency-Key`（≤ 64 字符），`note` 必填（≤ 200 字符），扣款不能扣成负数、加款单笔 ≤ `core.MaxCreditPerTx`，写审计（§160.2） | `balance:adjust`（访问密钥须显式带它）；目标须是操作者可管理的用户（可管理目标，§43.6），本人也按此判断：超管可以给自己和任何人调，admin 不能给自己、其他 admin、超管调；不可管理 → 403 `details.reason = not_manageable`。目标还持有 `user` 以外的角色（operator、supplier、自定义角色）时，操作者的角色还要有 `balance:adjust:any`（超管专属；经访问密钥时密钥也须显式带它，与 `balance:adjust` 相同），否则 403 `details = {reason: "not_plain_user", role, missing: ["balance:adjust:any"]}`；所以按默认值 admin 只能给普通用户调（2026-11-13，用户要求） |
 | GET `/me/usage`，GET `/me/usage/:id`，GET `/usage`，GET `/usage/:id`（筛选参数见 §15.2；`/me/usage` 不支持 `user_id`、`account_id`、`account_type`） | `usage:self:read` / `usage:all:read` |
 | GET `/usage/summary`（`/usage` 的全部筛选参数，加 `group_by=day\|model\|user\|ip`）；GET `/me/usage/summary`（限定当前用户，`group_by=day\|model\|ip`） | `usage:all:read` / `usage:self:read` |
-| GET/PUT `/settings/billing` `{min_balance, big_cost_warning_usd, max_overdraft_per_user}`（`max_overdraft_per_user` 见 §25.8、§163；`missing_price_policy` 2026-11-19 删除，§17.3；`min_balance` ≥ 0、至多 8 位小数，§160.3） | `settings:read` / `settings:manage` |
+| GET/PUT `/settings/billing` `{min_balance, big_cost_warning_usd, max_overdraft_per_user}`（`max_overdraft_per_user` 见 §25.8、§165；`missing_price_policy` 2026-11-19 删除，§17.3；`min_balance` ≥ 0、至多 8 位小数，§160.3） | `settings:read` / `settings:manage` |
 
 价格表达式校验失败时 `details.fields[].message` 为 `{en, zh}`。表达式的问题（`/prices/validate` 的 `errors[]`、`warnings[]`，保存与试算失败时的 `details.errors`）是 Issue `{code, message: {en, zh}, detail?, line?, column?}`（`billing/expr.Issue`）：
 - `line`、`column` 从 1 开始，列按字符（Unicode 码点）计，相对于提交的表达式原文（不去首尾空白，`v1:` 前缀也算在内，所以与编辑器里的位置一致）；保存时存的是去掉首尾空白后的文本；问题没有位置时两个字段都不出现。语法错误用 expr-lang 报错的位置，括号不配对用那个括号的位置，`negative_multiplier` 指向倍数，`literal_argument_required`、`invalid_timezone` 指向那次函数调用，`unknown_usage_fact` 指向这个键第一次出现的 `u(...)`；冒烟测试、运行时错误、大额警告没有位置。
@@ -11170,7 +11170,125 @@ codex 全部上游请求：
   - `SessionSlotPool`（默认 4 槽 / 240 分钟空闲 TTL + `3 × ttl` 硬上限）仅在槽位绑定的主逻辑会话命中时续期，溢出借用不延长 `idle_deadline`；池化改写时同步重算 `input[]` 中绑定 `thread_id` 的 `at_<uuidv5>`、`msg_<uuidv5>`、客户端 UUIDv7 条目时间戳（保持 `thread_ts < item_ts <= turn_ts`）及 `internal_chat_message_metadata_passthrough.turn_id`。
 - **529 过载副本粘性淘汰与合成上下文跳过**：新用户轮次主动剥离下游残留的 `x-codex-turn-state` 头；HTTP 非 2xx、WebSocket 握手失败以及流内 `error` / `response.failed` 事件同时淘汰该线程的 `x-codex-turn-state` 与账号级负载均衡粘性 Cookie（`__oailb`、`__cflb`，保留 `__cf_bm`、`cf_clearance`）；轮次锚点扫描统一跳过 `<environment_context>`、`<time_reminder>`、`<turn_aborted>` 与 `<system-reminder>…</system-reminder>` 合成块，并将 `compaction` / `compaction_summary` 计入同轮续接。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 40 节。
 
-## 163. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
+## 163. 账号探测：宿主权限 `accounts.probe` 与 `ListInspectableAccounts`、`ProbeAccountModel`、`SetInspectedAccountAutoState`（2026-12-13，讨论串 #49 块 A，“模型检测”插件的核心契约；预计核心 0.3.9；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加三个 RPC 与消息，清单宿主权限加 `accounts.probe`，SDK 加 `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`、`protocol.ProbePermission` / `ProbeProtocols` / `CheckProbe`、`pluginsdktest.FakeHost` 的三个处理函数，`internal/core` 加 `core.AccountProber`）
+
+模型检测插件要核对**所有插件**的账号是否真是它们声称的模型：用账号自己的原生对话协议发一段诊断提示词，看回答，不符就自动停用。核心为此开放三个宿主调用，都要求高风险宿主权限 `accounts.probe`（不带 scope，带了按 `net.direct` 的规则以 `unsupported` 拒绝；控制台权限目录同步风险与中英文文案）。没有这个授予时三个调用都是 `PERMISSION_DENIED`，账号模块不会被调到；核心模块不提供探测时为 `UNAVAILABLE`。
+
+### 163.1 `ListInspectableAccounts`
+
+返回全部分组（`id`、`name`）和全部未删除账号（任何状态），按 id 排序。每个账号给出 `id`、`name`、`plugin_key`、`type`、`status`、`group_ids`、`models`（账号的模型列表，空表示不限）、`default_models`（账号类型清单的 `defaultModels`）、`native_protocols`、`non_inspectable_models`。**不含**凭证、设置、代理。
+
+- `native_protocols`：`protocol.ProbeProtocols`（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`）中账号类型声明、且账号按协议绑定（§110、§83.3）原生开放、在某个可测试端点（§122、§156，WebSocket 与 `test: never` 的除外）上服务的那些，按账号测试的顺序。经 `extra_protocols` 或 `model_protocols` 转换开放的协议一律不列。
+- `non_inspectable_models`：`models`（为空时取 `default_models`）里在这些原生协议上都不服务的模型，例如 `model_protocols` 只绑到 `openai.images` 的 `gpt-image-2`。
+
+### 163.2 `ProbeAccountModel`
+
+请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数。
+
+选协议：账号类型原生声明、账号对该模型原生开放的上述四个协议里，按 `model_protocols` 的顺序取第一个；账号 `models` 不含该模型、或没有这样的协议时返回 `FAILED_PRECONDITION`（核心错误码 `no_native_protocol`），绝不走转换。账号不存在为 `NOT_FOUND`，账号类型的插件未启用为 `UNAVAILABLE`。
+
+转发与网关的一次尝试相同（账号模块完成，不经网关包）：
+
+1. 模型按账号 `model_mapping` 映射；`irconv.BuiltinOutbound(协议).Build` 写一轮用户消息（端点只接受流式时带 `stream: true`，§83），构建器写的客户端模型按端点 `modelPath` 改成映射后的模型；
+2. 账号的请求头覆盖（§108）以“没有客户端请求头”求值，作为参数覆盖（§84）的初始请求头状态，参数覆盖改写请求体；覆盖改了模型时上游模型随之改变，覆盖撤掉的强制流式重新设上；`return_error` 等失败作为探测失败返回；
+3. 出口取账号行的出口（`rowEgress`：账号代理、`PluginEgress.WrapEgress` 即插件的传输桥，如 `sub2api-codex-cli`）；取不到时不构建、不发送；
+4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
+5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
+6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
+7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码，拼接文本增量作为 `text`；流里的错误事件作为失败。
+
+非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不写使用记录、不计费、不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；只记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、耗时，不含提示词与回答）。
+
+### 163.3 `SetInspectedAccountAutoState`
+
+- `ACTION_DISABLE`：`reason` 必填，核心去掉调用插件的 `"<plugin_key>:"` 前缀与空白后再统一加上 `"<plugin_key>: "`；`duration_seconds` 0 为一直停用到清除或重置，否则 1 秒到 366 天。按 `ApplyAccountAutomaticState`（所有者为空的路径）应用：账号 `auto_disable` 关闭或全局自动停用关闭时不变，管理员手动 `disabled` 不覆盖，用量上限的停用按 §73 规则处理；写 `account.automatic_state` 审计（`detail.source = "plugin:<plugin_key>"`）并广播状态变化。
+- `ACTION_CLEAR`：核心把 `clear_reason_prefix` 强制设为 `"<plugin_key>: "`，只解除原因以它开头的自动停用（与同前缀的冷却），额度用尽等其他原因的停用和手动停用都不动（§159.5）。
+- 账号可以是任何插件的未删除账号；不存在为 `NOT_FOUND`，`account_id` 缺失、动作未知、原因为空、时长越界为 `INVALID_ARGUMENT`。
+
+### 163.4 测试
+
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`。
+
+## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13，讨论串 #49 块 B、C；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
+
+核对账号是否真的是它声称的模型。只检测**原生**声明并开放 `openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate` 之一的账号（§163.1 的 `native_protocols`），经 `ProbeAccountModel` 走账号自己的整条转发链路发挑战题，绝不经 `extra_protocols` 的转换；挑战题生成与概率计算在插件进程内完成，账号凭证与请求、回答不发往任何第三方。文案统一用中性的“模型检测 / Model Verification”“指纹相符 / 指纹不符 / 待检测”。
+
+### 164.1 清单
+
+- 能力：`app.jobs.v1`、`app.broadcast.v1`、`http.routes.v1`；宿主权限：`accounts.probe`（§163，高风险，不带 scope）、`net`（只给 Ikale 指纹参考数据的下载域名，数据只存内存、每天刷新）、`db.schema`、`jobs`、`broadcast`、`routes.admin`、`ui.menu`、`ui.native`。
+- 用户权限：`modelcheck:read`（默认 admin、operator：配置、验证组件、检测结果）、`modelcheck:manage`（默认 admin：改配置与单账号覆盖、发起检测）。
+- 菜单：`gateway` 区“模型检测”（`order` 270，紧随动态权重），页面 `dashboard` → 组件 `ModelCheckDashboard`。
+- 账号操作 `verify`（“立即检测模型”，`POST /run`，`bulk: true`，要 `modelcheck:manage`），行菜单与批量栏都有，请求体是核心的 `{account_ids}`。
+
+### 164.2 数据表（插件迁移 `migrations/0001_init.sql`，表名前缀 `plg_modelcheck__`，§130）
+
+| 表 | 主键 | 内容 |
+|---|---|---|
+| `plg_modelcheck__configs` | `id`（只有 1） | 配置文档 `config jsonb`、乐观锁 `version`、`updated_at` |
+| `plg_modelcheck__results` | `(account_id, model)` | 每个（账号、模型）的**最新**结论：`verifier`、`protocol`、`state`（`matched` / `mismatched` / `running` / `error`；没有行即“待检测” `pending`）、`top_model`、`top_probability`（0..1）、`probability_status`（`calibrated` / `uncalibrated`）、`top_candidates`（Top-3 `[{model, probability, score}]`）、`rounds_completed`、`message`、`checked_at` |
+
+核心表不加任何列；规则不再命中的（账号、模型）不显示，它的旧行不参与统计。
+
+### 164.3 配置与三级规则
+
+配置文档（`GET /config` 的 `config`，`PUT /config` 带 `{version, config}`，版本不一致 409）：
+
+```json
+{
+  "enabled": true, "verifier": "ikale", "rounds": 3,
+  "schedule_mode": "off | every | cron", "every": "24h", "cron": "0 3 * * *",
+  "trigger_on_add": false, "auto_disable_on_mismatch": false,
+  "groups": [{ "group_id": 1, "scope": "all | accounts", "account_ids": [], "models": ["gpt-6.3-astra"], "verifier": "" }],
+  "accounts": { "109": { "mode": "custom | exempt", "models": ["gpt-6.3-astra"], "verifier": "" } }
+}
+```
+
+- `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。
+- `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
+- 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
+- `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`（`follow` 时 `override` 为 `null`）。
+
+### 164.4 检测执行与平台定时器
+
+- 定时巡检是运行时任务 `periodic_verify`（`host.Tasks().Sync`，§77.8，集群任务，`plugin.modelcheck.periodic_verify` 出现在“系统 → 定时任务”）：`enabled` 关闭或 `schedule_mode: off` 时删除，否则按 `every` / `cron` 注册；插件启动和每次保存配置都同步一次。
+- 手动检测 `POST /run`（`{account_ids?, group_id?, models?, state?}`，各条件取交集，都不给为全部目标）把命中的（账号、模型）先标为 `running`，再各入队一个 `manual_verify` 任务（`UniqueKey` 按账号与模型去重，连点不会重复跑），立即返回 `{queued}`，不受控制台请求超时影响；不能入队的记为 `error`。`trigger_on_add` 打开时，保存配置后新纳入的（账号、模型）自动入队一次。
+- 每次检测完一个（账号、模型）就写库并广播，其他节点与控制台下次读取即见。
+
+### 164.5 自动停用
+
+`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`，插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (top match: <最高模型> <概率>%)`；账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。遵守账号与全局的自动停用开关，不覆盖手动停用；开关关闭时不停用，但相符后的解除照常。
+
+### 164.6 管理接口（`/api/v1/p/modelcheck`，全部 `scope: admin`）
+
+| 路由 | 权限 | 应答 `data` |
+|---|---|---|
+| `GET /verifiers` | read | `{items: [{id, name: {en, zh}, models}]}` |
+| `GET /catalog` | read | `{groups: [{id, name}], accounts: [{id, name, plugin_key, type, status, group_ids, native_protocols, inspectable_models}]}` |
+| `GET /config` · `PUT /config` | read · manage | `{version, updated_at, config}`（PUT 另有 `warnings`，如定时任务同步失败） |
+| `PUT /accounts/override` | manage | `{version, updated_at, override, warnings}`（`follow` 时 `override` 为 `null`） |
+| `GET /results?group_id=&account_id=&q=&model=&state=&page=&page_size=` | read | `{stats: {total, matched, mismatched, pending, running, error}, items: [结果], page}`；`stats` 按 `state` 以外的条件统计，`page_size` 最多 200 |
+| `GET /summary?account_ids=1,2` | read | `{accounts: {"<id>": {total, matched, mismatched, pending, running, error, source, checked_at, models: [{model, state, top_model, top_probability}]}}}`，最多 500 个 id；没有受检模型的账号不出现 |
+| `GET /mismatched` | read | `{count, account_ids}`（最多 500 个 id，`count` 是全部） |
+| `POST /run` | manage | `{queued}` |
+
+结果项：`account_id`、`account_name`、`plugin_key`、`account_type`、`account_status`、`native_protocol`、`source`、`source_group_ids`、`model`、`verifier`、`state`、`top_model`、`top_probability`、`probability_status`、`top_candidates`、`rounds_completed`、`message`（`error` 的原因）、`checked_at`。时间字段（`checked_at`、`updated_at`）控制台同时接受 unix 秒（0 为从未）与 RFC 3339 字符串（`null` 为从未）。
+
+### 164.7 原生界面（`ui/native`，入口注册 4 个组件）
+
+| 位置 | 组件 | 行为 |
+|---|---|---|
+| 页面 `dashboard` | `ModelCheckDashboard`（懒加载） | `STabs` 两页：“检测结果”（4 张计数卡，点击按状态筛选；分组、账号搜索、声明模型、状态筛选；“立即检测筛选结果”；结果表含原生协议、规则来源、状态、**比例最高模型 + 概率条 + 百分比**与 **Top-3 候选**、最近检测、单行“重测 / 立即检测”；有 `running` 时每 10 秒自动刷新）与“检测配置”（验证组件与默认策略卡，保存栏一次保存；分组规则卡与单账号配置卡的弹窗保存即生效，只改规则或覆盖，不带走策略卡未保存的修改）。`?tab=status|config`，`?account=<id>` 预置账号筛选后从地址栏去掉 |
+| `account.list.toolbar` | `ModelCheckMismatchChip` | `count > 0` 时显示“指纹不符 N”芯片（`danger`），点击 `setIds` 只看这些账号，再点清除；每 30 秒刷新；没有 `account:read` 时不请求、不显示 |
+| `account.list.quota` | `ModelCheckAccountBadge` | 同一 tick 的各行合并成一次 `GET /summary`（每批 `MAX_ACCOUNT_BATCH`）；不在结果里的账号不渲染。`running > 0` 为“检测中 M/T”（info），有不符为 `✗ 指纹 M/T`（danger），全部相符为 `✓ 指纹 T/T`（success），其余 `? 指纹 M/T`（gray），M 是相符数。悬停、聚焦或轻点弹出浮层：每个模型的 ✓ / ✗ / ? 与“最高: <模型> (<概率>)”，底部链接到插件页该账号的结果 |
+| `account.detail.tabs` | `ModelCheckAccountTab`（懒加载，标签名 `plugin.modelcheck.tabs.ModelCheckAccountTab`） | 摘要“指纹 M/T 相符”、配置来源（跟随分组规则 / 本账号单独配置 / 本账号已豁免 / 未纳管）、“单独配置本账号模型”内联面板（跟随 / 自定义（勾选账号的 `inspectable_models`，可手填补充）/ 豁免，保存调 `PUT /accounts/override` 后整页重读）、“立即检测本账号”；下方表格同结果表的模型、结论、最高概率模型与 Top-3、最近检测与“重测” |
+
+样式只在 `modelcheck.css`（`mc-` 前缀，只用 §23.4 的 8 个颜色变量），文案中英双语（`messages.spec.ts` 校验两种语言键一致、键都被用到、没有 vue-i18n 特殊字符、不含不中立的措辞）。控制台 mock：`web/mock/modelcheck.ts`（9 个路由与原生界面，账号 #30 `✓ 指纹 3/3`、#29 `✗ 指纹 2/4`、#19 待检测、#21 失败、#13 豁免），在 `web/mock/pluginui.ts` 登记。
+
+### 164.8 测试
+
+插件界面：`messages.spec.ts`；`decorations.spec.ts`（`/summary` 一次请求合并多行、`✓ 指纹 3/3`、`✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
+
+## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 
 - **行为**：准入、扣费、兜底的规则见 §63.7（取代 2026-11-08 的预扣与结算两条）和 §25.8（准入估算与透支上限）。不再预扣，"billing is busy" 的两处 503 不再出现；余额不足仍是 402 `insufficient_balance`。
 - **透支上限**：

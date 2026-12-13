@@ -1330,6 +1330,7 @@ var HostPermissionRisk = map[string]string{
 	"fs.data":             RiskMedium, // read and write the plugin's own data directory (CONTRACTS §43.8)
 	"authz.read":          RiskMedium, // AuthzCheck on keys that are not the plugin's own
 	"accounts.auto_state": RiskHigh,
+	"accounts.probe":      RiskHigh, // probe every plugin's accounts natively and auto-disable mismatches (CONTRACTS §163)
 	"db.schema":           RiskHigh,
 	"net":                 RiskHigh,
 	"routes.public":       RiskHigh,

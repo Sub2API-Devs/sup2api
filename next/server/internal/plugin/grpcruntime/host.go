@@ -776,7 +776,7 @@ func toStatus(err error) error {
 		code = codes.NotFound
 	case "conflict":
 		code = codes.AlreadyExists
-	case "insufficient_balance":
+	case "insufficient_balance", "no_native_protocol":
 		code = codes.FailedPrecondition
 	case "rate_limited":
 		code = codes.ResourceExhausted

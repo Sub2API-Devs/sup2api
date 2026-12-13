@@ -12,7 +12,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const canManage = computed(() => auth.has('settings:manage'))
 const DECIMAL = /^-?\d+(\.\d{1,8})?$/
-// Upper bound of the default overdraft limit (CONTRACTS §163).
+// Upper bound of the default overdraft limit (CONTRACTS §165).
 const MAX_OVERDRAFT = 1_000_000
 // What a request pays when its client hangs up mid-answer (CONTRACTS §25.8).
 const DISCONNECT_POLICIES = ['continue', 'precharge', 'free'] as const

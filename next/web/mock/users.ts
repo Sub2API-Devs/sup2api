@@ -79,7 +79,7 @@ function ownerFor(who: Identity, reach: number[] | null, id: number, want: unkno
 }
 
 /** A user as the API returns it: with its segment and its owner's email. */
-/** Overdraft limits set on users (users.overdraft_limit, CONTRACTS §163); absent = null, following the billing setting. */
+/** Overdraft limits set on users (users.overdraft_limit, CONTRACTS §165); absent = null, following the billing setting. */
 const overdraftLimits = new Map<number, string>([[4, '20']])
 /** The user detail: the list item plus the overdraft limit. */
 const userDetail = (u: MockUser) => ({ ...userOut(u), overdraft_limit: overdraftLimits.get(u.id) ?? null })

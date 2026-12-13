@@ -1,0 +1,403 @@
+import { reactive, ref } from 'vue'
+import { definePluginHost, MAX_ACCOUNT_BATCH } from '@sub2api/host'
+import type { SelectOption, Tone } from '@sub2api/ui'
+
+// Plugin-scoped host handed to register(); shared by all modelcheck
+// components. All API shapes (CONTRACTS §164) live in this file.
+export const { setHost, useHost: useMcHost } = definePluginHost('modelcheck')
+
+/** Manifest userPermission (host.can prefixes it with plugin.modelcheck:). */
+export const canManage = () => useMcHost().can('modelcheck:manage')
+
+const api = () => useMcHost().pluginApi
+
+// ------------------------------------------------------------------ configuration
+
+export type Scope = 'all' | 'accounts'
+export type OverrideMode = 'custom' | 'exempt'
+export type ScheduleMode = 'off' | 'every' | 'cron'
+
+export interface GroupRule {
+  group_id: number
+  scope: Scope
+  account_ids: number[]
+  models: string[]
+  verifier?: string
+}
+
+export interface AccountOverride {
+  mode: OverrideMode
+  models: string[]
+  verifier?: string
+}
+
+export interface ModelCheckConfig {
+  enabled: boolean
+  verifier: string
+  /** Voting rounds per model: 1 (quick) or 3 (standard). */
+  rounds: number
+  schedule_mode: ScheduleMode
+  /** '6h' | '12h' | '24h' | '168h' while schedule_mode is 'every'. */
+  every: string
+  /** Five-field UTC cron while schedule_mode is 'cron'. */
+  cron: string
+  trigger_on_add: boolean
+  auto_disable_on_mismatch: boolean
+  groups: GroupRule[]
+  accounts: Record<string, AccountOverride>
+}
+
+export interface ConfigBody {
+  version: number
+  /** When it was saved (unix seconds or RFC 3339; 0 / null = never). */
+  updated_at: Timestamp
+  config: ModelCheckConfig
+}
+
+export const fetchConfig = () => api().get<ConfigBody>('/config')
+export const saveConfig = (body: { version: number; config: ModelCheckConfig }) => api().put<ConfigBody>('/config', body)
+
+/** 'follow' drops the account's override: its groups' rules apply again. */
+export type OverrideChoice = 'follow' | OverrideMode
+
+export interface OverrideBody {
+  version: number
+  updated_at: Timestamp
+  override: AccountOverride | null
+}
+
+export const saveOverride = (body: { account_id: number; mode: OverrideChoice; models?: string[] }) =>
+  api().put<OverrideBody>('/accounts/override', body)
+
+// ------------------------------------------------------------------ verifiers and catalog
+
+export interface Verifier {
+  id: string
+  name: { en: string; zh: string }
+  models: string[]
+}
+
+export interface CatalogGroup {
+  id: number
+  name: string
+}
+
+export interface CatalogAccount {
+  id: number
+  name: string
+  plugin_key: string
+  type: string
+  status: string
+  group_ids: number[]
+  /** The native chat protocols the account serves (none: it cannot be verified). */
+  native_protocols: string[]
+  inspectable_models: string[]
+}
+
+export interface Catalog {
+  groups: CatalogGroup[]
+  accounts: CatalogAccount[]
+}
+
+export async function fetchVerifiers(): Promise<Verifier[]> {
+  const r = await api().get<{ items: Verifier[] | null }>('/verifiers')
+  return r?.items ?? []
+}
+
+export async function fetchCatalog(): Promise<Catalog> {
+  const r = await api().get<Partial<Catalog> | null>('/catalog')
+  return { groups: r?.groups ?? [], accounts: r?.accounts ?? [] }
+}
+
+/** An account the verifier can reach: one native chat protocol at least. */
+export const inspectable = (a: CatalogAccount) => a.native_protocols.length > 0
+
+// ------------------------------------------------------------------ results
+
+export type State = 'matched' | 'mismatched' | 'pending' | 'running' | 'error'
+export const states: readonly State[] = ['mismatched', 'matched', 'pending', 'running', 'error']
+
+export interface Candidate {
+  model: string
+  /** 0..1 */
+  probability: number
+  score: number
+}
+
+export interface Result {
+  account_id: number
+  account_name: string
+  plugin_key: string
+  account_type: string
+  account_status: string
+  native_protocol: string
+  source: 'account' | 'group'
+  source_group_ids: number[]
+  model: string
+  verifier: string
+  state: State
+  top_model: string
+  /** 0..1 */
+  top_probability: number
+  probability_status: 'calibrated' | 'uncalibrated' | ''
+  top_candidates: Candidate[]
+  rounds_completed: number
+  message: string
+  /** Unix seconds or RFC 3339; 0 / null = never. */
+  checked_at: Timestamp
+}
+
+export interface Stats {
+  total: number
+  matched: number
+  mismatched: number
+  pending: number
+  running: number
+  error: number
+}
+
+export interface ResultsQuery {
+  group_id?: string
+  account_id?: string
+  q?: string
+  model?: string
+  state?: string
+  page?: number
+  page_size?: number
+}
+
+export interface ResultsBody {
+  stats: Stats
+  items: Result[]
+  page: { page: number; page_size: number; total: number }
+}
+
+/** GET /results without the empty filters. */
+export async function fetchResults(q: ResultsQuery): Promise<ResultsBody> {
+  const query = Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
+  const r = await api().get<Partial<ResultsBody> | null>('/results', query)
+  return {
+    stats: r?.stats ?? emptyStats(),
+    items: r?.items ?? [],
+    page: r?.page ?? { page: 1, page_size: Number(q.page_size) || 50, total: 0 }
+  }
+}
+
+export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, pending: 0, running: 0, error: 0 })
+
+export interface RunBody {
+  account_ids?: number[]
+  group_id?: number
+  models?: string[]
+  state?: string
+}
+
+export const runChecks = (body: RunBody) => api().post<{ queued: number }>('/run', body)
+
+/**
+ * Queues checks and toasts the outcome; `busy` is the tag of the run in
+ * flight (a row key, 'all', …) for the button that started it. Reloads
+ * through `reload` once queued.
+ */
+export function useRun(reload: () => unknown) {
+  const host = useMcHost()
+  const busy = ref('')
+  async function run(body: RunBody, tag: string): Promise<boolean> {
+    busy.value = tag
+    try {
+      const r = await runChecks(body)
+      host.toast(host.t('run.queued', { n: r?.queued ?? 0 }), 'success')
+      await reload()
+      return true
+    } catch (e) {
+      host.toast(errorMessage(e, host.t('actionFailed')), 'error')
+      return false
+    } finally {
+      busy.value = ''
+    }
+  }
+  return { busy, run }
+}
+
+/** Row key of a (account, model) result. */
+export const resultKey = (r: { account_id: number; model: string }) => `${r.account_id}|${r.model}`
+
+// ------------------------------------------------------------------ account list decorations
+
+export interface SummaryModel {
+  model: string
+  state: State | string
+  top_model: string
+  top_probability: number
+}
+
+export interface AccountSummary extends Stats {
+  source: 'account' | 'group'
+  checked_at: Timestamp
+  models: SummaryModel[]
+}
+
+export interface Mismatched {
+  count: number
+  account_ids: number[]
+}
+
+export const fetchMismatched = () => api().get<Mismatched>('/mismatched')
+
+// The account list renders the quota slot once per row: the ids asked for
+// in the same tick share one GET /summary (MAX_ACCOUNT_BATCH ids each).
+type Waiters = Map<number, Array<(s: AccountSummary | null) => void>>
+let pending: Waiters | null = null
+
+/** The verification summary of an account; null when no rule covers it (or it is exempt). */
+export function loadSummary(accountId: number): Promise<AccountSummary | null> {
+  return new Promise(resolve => {
+    if (!pending) {
+      pending = new Map()
+      queueMicrotask(flushSummaries)
+    }
+    pending.set(accountId, [...(pending.get(accountId) ?? []), resolve])
+  })
+}
+
+async function flushSummaries() {
+  const batch: Waiters = pending ?? new Map()
+  pending = null
+  const ids = [...batch.keys()]
+  const chunks = Array.from({ length: Math.ceil(ids.length / MAX_ACCOUNT_BATCH) }, (_, i) => ids.slice(i * MAX_ACCOUNT_BATCH, (i + 1) * MAX_ACCOUNT_BATCH))
+  const answers = await Promise.all(
+    chunks.map(chunk =>
+      api()
+        .get<{ accounts: Record<string, AccountSummary> | null } | null>('/summary', { account_ids: chunk.join(',') })
+        .then(r => r?.accounts ?? {})
+        .catch(() => ({})) // the slot is optional
+    )
+  )
+  const found: Record<string, AccountSummary> = Object.assign({}, ...answers)
+  for (const [id, waiters] of batch) waiters.forEach(resolve => resolve(found[id] ?? null))
+}
+
+/** The badge of an account summary: ✓ all matched, ✗ any mismatch, running, else ?. */
+export function summaryBadge(s: AccountSummary): { tone: Tone; text: string; kind: 'running' | 'mismatched' | 'matched' | 'unknown' } {
+  const t = useMcHost().t
+  const n = { m: s.matched, t: s.total }
+  if (s.running > 0) return { tone: 'info', text: t('badge.running', { m: s.matched + s.mismatched, t: s.total }), kind: 'running' }
+  if (s.mismatched > 0) return { tone: 'danger', text: t('badge.mismatched', n), kind: 'mismatched' }
+  if (s.total > 0 && s.matched === s.total) return { tone: 'success', text: t('badge.matched', n), kind: 'matched' }
+  return { tone: 'gray', text: t('badge.unknown', n), kind: 'unknown' }
+}
+
+// ------------------------------------------------------------------ routes
+
+/** The plugin page at a tab, filtered to an account when given (?account=). */
+export function dashboardRoute(tab: 'status' | 'config', accountId?: number) {
+  const query: Record<string, string> = { tab }
+  if (accountId) query.account = String(accountId)
+  return { path: '/p/modelcheck/dashboard', query }
+}
+
+// ------------------------------------------------------------------ catalog cache
+
+const catalogState = reactive({ groups: [] as CatalogGroup[], accounts: [] as CatalogAccount[], loaded: false })
+let catalogLoad: Promise<void> | null = null
+
+/** The plugin's catalog (GET /catalog), loaded once and again after a failure or reload(). */
+export function useCatalog() {
+  catalogLoad ??= fetchCatalog().then(
+    c => {
+      Object.assign(catalogState, c, { loaded: true })
+    },
+    () => {
+      catalogLoad = null
+    }
+  )
+  const account = (id: number) => catalogState.accounts.find(a => a.id === id)
+  const label = (name: string | undefined, id: number) => (name ? `${name} #${id}` : `#${id}`)
+  return {
+    state: catalogState,
+    ready: () => catalogLoad ?? Promise.resolve(),
+    reload: () => {
+      catalogLoad = null
+      return useCatalog().ready()
+    },
+    account,
+    groupName: (id: number) => label(catalogState.groups.find(g => g.id === id)?.name, id),
+    accountName: (id: number, seen?: string) => label(seen || account(id)?.name, id)
+  }
+}
+
+// ------------------------------------------------------------------ helpers
+
+/** Human-readable message of a failed call (ApiError is an Error), else `fallback`. */
+export function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error && e.message ? e.message : fallback
+}
+
+/** Badge tone of a result state. */
+export const stateTone = (s: string): Tone =>
+  (({ matched: 'success', mismatched: 'danger', pending: 'gray', running: 'info', error: 'warning' }) as Record<string, Tone>)[s] ?? 'gray'
+
+/** The ✓ / ✗ / ? mark of a state. */
+export const stateMark = (s: string) => (s === 'matched' ? '✓' : s === 'mismatched' ? '✗' : '?')
+
+/** A probability (0..1) in percent with one decimal: "91.2%". */
+export const percent = (p: number) => `${((Number(p) || 0) * 100).toFixed(1)}%`
+
+/** "Top-3: a 91.2% · b 6.1% · c 1.9%" body (without the prefix). */
+export const candidatesText = (c: Candidate[] | null | undefined) => (c ?? []).slice(0, 3).map(x => `${x.model} ${percent(x.probability)}`).join(' · ')
+
+/** A time as the plugin answers it: unix seconds or an RFC 3339 string; 0 / null / '' = never. */
+export type Timestamp = number | string | null
+
+/** A Timestamp as SDateTime takes it (null = never). */
+export const unixDate = (v: Timestamp | undefined) => (typeof v === 'number' ? (v > 0 ? v * 1000 : null) : v || null)
+
+/** Options of an enum whose labels are messages under `group`. */
+export function enumOptions(group: string, values: readonly string[]): SelectOption[] {
+  const t = useMcHost().t
+  return values.map(v => ({ value: v, label: t(`${group}.${v}`) }))
+}
+
+/** The models of the accounts given, sorted, once each. */
+export const modelsOf = (accounts: CatalogAccount[]) => [...new Set(accounts.flatMap(a => a.inspectable_models))].sort()
+
+/** Deep copy of a JSON value. */
+export const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+
+/** The factory configuration, as the plugin answers before a first save. */
+export const defaultConfig = (): ModelCheckConfig => ({
+  enabled: true,
+  verifier: 'ikale',
+  rounds: 3,
+  schedule_mode: 'off',
+  every: '24h',
+  cron: '',
+  trigger_on_add: false,
+  auto_disable_on_mismatch: false,
+  groups: [],
+  accounts: {}
+})
+
+/** A configuration as the plugin may answer it, with the fields it left out. */
+export const normalizeConfig = (c: Partial<ModelCheckConfig> | null | undefined): ModelCheckConfig => {
+  const out = { ...defaultConfig(), ...(c ?? {}) }
+  out.groups = (out.groups ?? []).map(g => ({ ...g, account_ids: g.account_ids ?? [], models: g.models ?? [] }))
+  out.accounts = out.accounts ?? {}
+  return out
+}
+
+/** The schedule as one select value: 'off', 'cron' or an `every` duration. */
+export const everyChoices = ['6h', '12h', '24h', '168h'] as const
+export const scheduleValue = (c: ModelCheckConfig) => (c.schedule_mode === 'every' ? c.every : c.schedule_mode)
+export function setSchedule(c: ModelCheckConfig, v: string) {
+  if (v === 'off' || v === 'cron') {
+    c.schedule_mode = v
+    if (v === 'cron' && !c.cron) c.cron = '0 3 * * *'
+    return
+  }
+  c.schedule_mode = 'every'
+  c.every = v
+}
+
+/** Whether a cron expression has five fields. */
+export const cronValid = (s: string) => s.trim().split(/\s+/).filter(Boolean).length === 5
