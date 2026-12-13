@@ -222,7 +222,7 @@ const editForm = reactive({ display_name: '', status: 'active', owner_id: '', ov
 const editOverdraft = ref<string | null>(null)
 // Naming the owner takes user:update over every user; a team holder's users stay under it.
 const canSetOwner = computed(() => auth.has(P.UserUpdate))
-// A non-negative decimal with at most 8 decimals (CONTRACTS §163).
+// A non-negative decimal with at most 8 decimals (CONTRACTS §165).
 const OVERDRAFT = /^\d+(\.\d{1,8})?$/
 
 function openEdit(u: User) {

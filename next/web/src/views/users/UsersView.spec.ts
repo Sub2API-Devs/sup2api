@@ -196,7 +196,7 @@ describe('UsersView owners (CONTRACTS §103.3)', () => {
     await save(w)
     expect(mocks.patch).toHaveBeenLastCalledWith('/users/6', expect.objectContaining({ owner_id: 0 }))
   })
-  it('reads the overdraft limit from the user detail and sends it only when changed; empty clears it (CONTRACTS §163)', async () => {
+  it('reads the overdraft limit from the user detail and sends it only when changed; empty clears it (CONTRACTS §165)', async () => {
     mocks.users = [user(6, ['user'])]
     mocks.detail = { id: 6, overdraft_limit: '20' }
     const w = await render()

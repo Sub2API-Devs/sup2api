@@ -142,6 +142,10 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		previous, limited := out.Status, limitDisabled(out.Status, source)
 		next, reason := "auto_disabled", state.GetReason()
 		viaPlugin := map[string]any{"via_plugin": owner != ""}
+		if src := audit.Source(ctx); src != "" {
+			// A host call acting for a plugin on any account (CONTRACTS §163).
+			viaPlugin["source"] = src
+		}
 		if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR {
 			// The usage limit's own disable is lifted by the limit or an
 			// administrator only (CONTRACTS §73.4); a clear drops the

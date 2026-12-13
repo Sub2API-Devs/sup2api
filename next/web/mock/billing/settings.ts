@@ -24,7 +24,7 @@ function disconnectFields(b: any) {
   return fields
 }
 
-/** The default overdraft limit (CONTRACTS §163): a decimal string 0–1000000 with at most 8 decimals; one left out keeps its value. */
+/** The default overdraft limit (CONTRACTS §165): a decimal string 0–1000000 with at most 8 decimals; one left out keeps its value. */
 function overdraftFields(b: any) {
   const v = b.max_overdraft_per_user
   if (v === undefined || v === null) return []
