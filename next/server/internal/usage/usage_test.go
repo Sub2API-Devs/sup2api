@@ -33,7 +33,7 @@ import (
 
 const a6Expr = `(len <= 200000 ? tier("standard", p*3 + c*15 + cr*0.3 + cc*3.75 + cc1h*6) : tier("long_context", p*6 + c*22.5 + cr*0.6 + cc*7.5 + cc1h*12)) * (has(header("anthropic-beta"), "fast-mode") ? 2 : 1)`
 
-// flakyLedger fails the first n ApplyTx calls.
+// flakyLedger fails the first n ApplyTx and BillUsage calls.
 type flakyLedger struct {
 	*billing.Service
 	fail atomic.Int32
@@ -46,12 +46,16 @@ func (f *flakyLedger) ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerCh
 	return f.Service.ApplyTx(ctx, tx, ch)
 }
 
-func (f *flakyLedger) SettleTx(ctx context.Context, tx *gorm.DB, userID int64, requestID string, charge *core.LedgerChange) (*core.LedgerResult, error) {
-	if charge != nil && f.fail.Add(-1) >= 0 {
-		return nil, errors.New("ledger unavailable")
+func (f *flakyLedger) BillUsage(ctx context.Context, in core.BillInput) (core.BillResult, error) {
+	if f.fail.Add(-1) >= 0 {
+		return core.BillResult{}, errors.New("ledger unavailable")
 	}
-	return f.Service.SettleTx(ctx, tx, userID, requestID, charge)
+	return f.Service.BillUsage(ctx, in)
 }
+
+// holdBilling keeps inserted rows pending: the billing pool queues them and
+// no worker bills them (RetryPending still does).
+func (f *fixture) holdBilling() { f.svc.billing.running.Store(true) }
 
 type fixture struct {
 	t      *testing.T
@@ -296,14 +300,15 @@ func TestRetryPending(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries) // the pool's every try
 	rec := f.record("req-r", true)
 	f.svc.process(ctx, []*core.UsageRecord{rec})
 	if s := f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') FROM usage_logs WHERE request_id = 'req-r'`); s != "failed 1" {
 		t.Fatalf("after failure: %s", s)
 	}
 
-	// A crash between insert and settlement leaves a pending row.
+	// A crash between insert and billing leaves a pending row.
+	f.holdBilling()
 	crash := f.record("req-crash", true)
 	if _, err := f.svc.insert(ctx, []*core.UsageRecord{crash}); err != nil {
 		t.Fatal(err)
@@ -344,8 +349,9 @@ func TestRetryPending(t *testing.T) {
 	if b := f.balance(); !b.Equal(decimal.RequireFromString("8.584")) {
 		t.Fatalf("balance after retries = %s", b)
 	}
-	// Settling an already billed row is a no-op.
-	if err := f.svc.settle(ctx, fromRecord(rec), false); err != nil {
+	// Billing an already billed row is a no-op.
+	id, _ := strconv.ParseInt(f.scalar(`SELECT id FROM usage_logs WHERE request_id = 'req-r'`), 10, 64)
+	if err := f.svc.bill(ctx, billInput(id, fromRecord(rec), dec("0.708"), nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.scalar(`SELECT count(*) FROM balance_ledger WHERE kind = 'usage'`); n != "2" {

@@ -22,7 +22,8 @@ const (
 	StatusFailed  = "failed"
 	StatusFree    = "free"
 	// StatusReserved is a row whose cost was CHARGED from a plugin's
-	// estimate and is waiting for the real figure (CONTRACTS §25.4). It is
+	// estimate and is waiting for the real figure (CONTRACTS §25.4); it is
+	// inserted pending and becomes reserved when it is billed. It is
 	// deliberately outside usage_logs_billing_pending_idx, which covers
 	// ('pending','failed'): the money has already moved, so the settlement
 	// retry loop must never see the row again.
@@ -44,15 +45,15 @@ const (
 	SettleStateEstimated = "estimated"
 )
 
-// TxLedger is the transactional ledger used for settlement. The billing
-// module's *billing.Service implements it; core.Ledger alone is not enough
-// because the ledger row and the usage row must commit together.
+// TxLedger is the ledger usage bills through. The billing module's
+// *billing.Service implements it: BillUsage bills a row in one statement
+// (CONTRACTS §63.7), ApplyTx moves money in a reconcile or refund
+// transaction, and the precharge release only refunds what cores before
+// thread #50 reserved.
 type TxLedger interface {
 	core.PrechargeReleaser
 	ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerChange) (*core.LedgerResult, error)
-	// SettleTx releases the request's precharge and applies the final charge
-	// (nil: none) in one batch under the user's balance lock.
-	SettleTx(ctx context.Context, tx *gorm.DB, userID int64, requestID string, charge *core.LedgerChange) (*core.LedgerResult, error)
+	core.UsageBiller
 	core.BalanceCacher
 }
 
@@ -67,9 +68,14 @@ type Options struct {
 	Workers       int           // default 4
 	BatchSize     int           // default 200
 	FlushInterval time.Duration // default 200ms
-	RetryInterval time.Duration // default 30s
+	RetryInterval time.Duration // default 1m
 	RetryAfter    time.Duration // default 1m: only retry rows older than this
 	MaxAttempts   int           // default 10
+	// BillWorkers and BillQueue size the billing worker pool (biller.go):
+	// SUB2API_BILLING_WORKERS, default max(4, half the pool's connections),
+	// and SUB2API_BILLING_QUEUE, default 10000.
+	BillWorkers int
+	BillQueue   int
 }
 
 func (o *Options) defaults() {
@@ -86,13 +92,16 @@ func (o *Options) defaults() {
 		o.FlushInterval = 200 * time.Millisecond
 	}
 	if o.RetryInterval <= 0 {
-		o.RetryInterval = 30 * time.Second
+		o.RetryInterval = time.Minute
 	}
 	if o.RetryAfter <= 0 {
 		o.RetryAfter = time.Minute
 	}
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = 10
+	}
+	if o.BillQueue <= 0 {
+		o.BillQueue = 10000
 	}
 }
 
@@ -109,6 +118,11 @@ type Service struct {
 	stop     context.CancelFunc
 	mu       sync.Mutex
 	stopping bool // serializes Submit registration against Stop/Wait
+	// overflow bounds the records persisted outside the queue when it is
+	// full (Submit): one slot per worker.
+	overflow chan struct{}
+
+	billing *billPool
 
 	// Reconcile loop (CONTRACTS §25.4); zero until StartReconcile.
 	rec            *reconciler
@@ -134,14 +148,21 @@ var _ core.Settler = (*Service)(nil)
 // New builds the usage service. Call Start to run the workers.
 func New(db *store.DB, ledger TxLedger, quoter core.Quoter, events core.EventPublisher, opts Options) *Service {
 	opts.defaults()
-	return &Service{
+	if opts.BillWorkers <= 0 {
+		opts.BillWorkers = max(4, db.MaxConns()/2)
+	}
+	s := &Service{
 		db: db, ledger: ledger, quoter: quoter, events: events, opts: opts, queue: make(chan *core.UsageRecord, opts.QueueSize),
+		overflow:  make(chan struct{}, opts.Workers),
 		overviews: newSnapshotCache[Overview](overviewFresh, statsCacheTTL),
 		summaries: newSnapshotCache[[]SummaryRow](statsCacheTTL, statsCacheTTL),
 	}
+	s.billing = newBillPool(opts.BillQueue, s.billWithRetry)
+	return s
 }
 
-// Start runs the settlement workers until Stop; retries are
+// Start runs the insert and billing workers until Stop, and retries once
+// what an earlier run left unbilled; later retries are
 // core.usage.settlement_retry (RetryTaskSpec).
 func (s *Service) Start(ctx context.Context) {
 	s.mu.Lock()
@@ -150,9 +171,11 @@ func (s *Service) Start(ctx context.Context) {
 		return
 	}
 	ctx, s.stop = context.WithCancel(context.WithoutCancel(ctx))
+	s.billing.start(s.opts.BillWorkers)
 	for range s.opts.Workers {
 		s.wg.Go(func() { s.worker(ctx) })
 	}
+	s.wg.Go(func() { s.retryAtStart(ctx) })
 }
 
 // Stop drains the queue and waits for the workers (bounded by ctx).
@@ -171,18 +194,29 @@ func (s *Service) Stop(ctx context.Context) {
 	if stop != nil {
 		stop()
 	}
+	if !waitCtx(ctx, &s.wg) {
+		slog.Warn("usage: stop timed out", "queued", len(s.queue))
+	}
+	// The insert workers are done (or out of time): what they handed the
+	// billing pool is billed now, the rest stays pending for RetryPending.
+	s.billing.stop(ctx)
+}
+
+// waitCtx waits for wg, or until ctx ends; false when ctx ended first.
+func waitCtx(ctx context.Context, wg *sync.WaitGroup) bool {
 	done := make(chan struct{})
-	go func() { s.wg.Wait(); close(done) }()
+	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
+		return true
 	case <-ctx.Done():
-		slog.Warn("usage: stop timed out", "queued", len(s.queue))
+		return false
 	}
 }
 
-// Submit implements core.Settler. During normal operation, when the queue is full
-// the record is persisted by a separate goroutine and billed by the retry
-// loop.
+// Submit implements core.Settler. When the queue is full the caller
+// persists the record itself, at most Options.Workers callers at a time:
+// the back pressure of a busy database reaches the requests.
 func (s *Service) Submit(rec *core.UsageRecord) {
 	if rec == nil {
 		return
@@ -198,14 +232,20 @@ func (s *Service) Submit(rec *core.UsageRecord) {
 		persist()
 		return
 	}
-	defer s.mu.Unlock()
 	select {
 	case s.queue <- rec:
+		s.mu.Unlock()
+		return
 	default:
-		// Add while holding mu: Stop cannot begin waiting before this fallback
-		// has joined the same lifecycle as the regular workers.
-		s.wg.Go(persist)
 	}
+	// Add while holding mu: Stop cannot begin waiting before this fallback
+	// has joined the same lifecycle as the regular workers.
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+	s.overflow <- struct{}{}
+	defer func() { <-s.overflow }()
+	persist()
 }
 
 // freeze copies rec, with its priced usage, so the caller may reuse it.
@@ -218,7 +258,7 @@ func freeze(rec *core.UsageRecord) *core.UsageRecord {
 
 // persistOne inserts rec on its own, logging it as lost when that fails.
 func (s *Service) persistOne(rec *core.UsageRecord) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), batchTimeout)
 	defer cancel()
 	if _, err := s.insert(ctx, []*core.UsageRecord{rec}); err != nil {
 		logLost(rec, err)
@@ -249,16 +289,23 @@ func (s *Service) worker(ctx context.Context) {
 			}
 		}
 		timer.Stop()
-		bctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		s.process(bctx, batch)
-		cancel()
+		s.processAlone(batch)
 	}
 }
 
-// drain processes whatever is still queued at shutdown.
-func (s *Service) drain() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+// batchTimeout bounds the insert of one batch.
+const batchTimeout = 30 * time.Second
+
+// processAlone processes batch under a timeout of its own.
+func (s *Service) processAlone(batch []*core.UsageRecord) {
+	ctx, cancel := context.WithTimeout(context.Background(), batchTimeout)
 	defer cancel()
+	s.process(ctx, batch)
+}
+
+// drain processes whatever is still queued at shutdown, each batch under a
+// timeout of its own.
+func (s *Service) drain() {
 	for {
 		batch := make([]*core.UsageRecord, 0, s.opts.BatchSize)
 	fill:
@@ -273,58 +320,57 @@ func (s *Service) drain() {
 		if len(batch) == 0 {
 			return
 		}
-		s.process(ctx, batch)
+		s.processAlone(batch)
 	}
 }
 
-// process persists a batch and settles its billable records.
+// process persists a batch; insertAtomic hands its billable rows to the
+// billing pool.
 func (s *Service) process(ctx context.Context, batch []*core.UsageRecord) {
-	inserted, err := s.insertRetrying(ctx, batch)
-	if err != nil && len(batch) > 1 {
+	err := s.insertRetrying(ctx, batch)
+	switch {
+	case err == nil:
+	case len(batch) > 1:
 		// Isolate bad records so one of them cannot sink the whole batch.
-		inserted, err = s.insertEach(ctx, batch), nil
-	}
-	if err != nil {
-		for _, rec := range batch {
-			logLost(rec, err)
-		}
-		return
-	}
-	for _, rec := range inserted {
-		if initialStatus(rec) != StatusPending {
-			continue
-		}
-		p := fromRecord(rec)
-		if err := s.settle(ctx, p, false); err != nil {
-			s.markFailed(ctx, p, err)
-		}
+		s.insertEach(ctx, batch)
+	default:
+		logLost(batch[0], err)
 	}
 }
 
 // insertRetrying inserts batch, trying three times with a growing pause.
-func (s *Service) insertRetrying(ctx context.Context, batch []*core.UsageRecord) (inserted []*core.UsageRecord, err error) {
+func (s *Service) insertRetrying(ctx context.Context, batch []*core.UsageRecord) (err error) {
 	for attempt, backoff := 0, 500*time.Millisecond; attempt < 3; attempt, backoff = attempt+1, backoff*2 {
-		if inserted, err = s.insert(ctx, batch); err == nil {
+		if _, err = s.insert(ctx, batch); err == nil {
 			break
 		}
 		slog.Error("usage: insert batch", "records", len(batch), "attempt", attempt+1, "err", err)
-		time.Sleep(backoff)
+		if !sleepCtx(ctx, backoff) {
+			break
+		}
 	}
-	return inserted, err
+	return err
+}
+
+// sleepCtx waits d, or until ctx ends; false when ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // insertEach inserts the records of batch one by one, logging each one lost.
-func (s *Service) insertEach(ctx context.Context, batch []*core.UsageRecord) []*core.UsageRecord {
-	var inserted []*core.UsageRecord
+func (s *Service) insertEach(ctx context.Context, batch []*core.UsageRecord) {
 	for _, rec := range batch {
-		one, err := s.insert(ctx, []*core.UsageRecord{rec})
-		if err != nil {
+		if _, err := s.insert(ctx, []*core.UsageRecord{rec}); err != nil {
 			logLost(rec, err)
-			continue
 		}
-		inserted = append(inserted, one...)
 	}
-	return inserted
 }
 
 func logLost(rec *core.UsageRecord, err error) {
@@ -332,15 +378,12 @@ func logLost(rec *core.UsageRecord, err error) {
 	slog.Error("usage: record lost", "request_id", rec.RequestID, "err", err, "record", string(b))
 }
 
+// initialStatus is the status a record's row is inserted with, unless its
+// price fails (StatusFailed, rowBillOf): free, or pending until the billing
+// pool bills it (a plugin's estimate becomes reserved then).
 func initialStatus(rec *core.UsageRecord) string {
 	if !rec.Billable {
 		return StatusFree
-	}
-	// A reservation charges the estimate and then waits: the row is settled
-	// the moment it is written, and it is the reconcile loop, not the
-	// settlement retry loop, that finishes it.
-	if rec.Reservation != nil {
-		return StatusReserved
 	}
 	return StatusPending
 }

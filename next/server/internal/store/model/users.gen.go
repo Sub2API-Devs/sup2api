@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/shopspring/decimal"
 )
 
 // User is a row of table users.
@@ -25,7 +26,8 @@ type User struct {
 	// the user this user belongs to (team scopes, CONTRACTS §103); NULL for none
 	OwnerID *int64 `gorm:"column:owner_id"` // bigint
 	// the owners above this user, the top of its chain first and owner_id last (CONTRACTS §103); written with owner_id
-	OwnerPath store.Int64s `gorm:"column:owner_path;default:(-)"` // bigint[] default '{}'::bigint[]
+	OwnerPath      store.Int64s     `gorm:"column:owner_path;default:(-)"` // bigint[] default '{}'::bigint[]
+	OverdraftLimit *decimal.Decimal `gorm:"column:overdraft_limit"`        // numeric(20,8)
 }
 
 // TableName implements gorm's schema.Tabler.

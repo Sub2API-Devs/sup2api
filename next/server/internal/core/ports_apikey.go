@@ -45,6 +45,9 @@ type APIKeyPrincipal struct {
 	KeyLimits KeyLimits
 	KeyQuota  KeyQuota
 	Group     GroupInfo
+	// OverdraftLimit is the owner's users.overdraft_limit, nil for the
+	// billing settings' default (BalanceGate).
+	OverdraftLimit *decimal.Decimal
 }
 
 // Rates are the rate levels of the key's owner in the key's group, the
