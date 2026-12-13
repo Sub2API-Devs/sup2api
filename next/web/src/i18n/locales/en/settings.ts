@@ -122,10 +122,10 @@ export default {
       queue_fallback_max_waiting: 'How many requests per account may queue when every candidate is full. 0 answers 429 at once.',
       queue_fallback_wait_seconds: 'Longest wait when every candidate is full; after it the request gets 429. 0 turns this queue off.',
       platform_call_timeout_ms:
-        'Timeout of two kinds of single call: a plugin classifying a failed upstream request, and the gateway reading the billing policy "When the client disconnects mid-response" for a request (if it cannot be read in time, the request is billed from the pre-charge). A plugin\'s own processing while forwarding a request has no time limit.',
+        'Timeout of two kinds of single call: a plugin classifying a failed upstream request, and the gateway reading the billing policy "When the client disconnects mid-response" for a request (if it cannot be read in time, the request is billed the admission estimate). A plugin\'s own processing while forwarding a request has no time limit.',
       default_hook_timeout_ms: 'Used by hooks whose manifest sets no timeout.',
       platform_hotpath_timeout_ms:
-        'Timeout of the per-request platform calls before scheduling that are not hooks: resolving the model, and estimating usage for the pre-charge.',
+        'Timeout of the per-request platform calls before scheduling that are not hooks: resolving the model, and estimating usage for admission.',
       max_request_body_mb:
         'Largest body of any gateway request (MB); a larger one gets 413, and one WebSocket message is bounded by it too. It is the only request size limit: endpoints, account groups and plugins cannot set another.',
       media_download_max_mb: 'Size cap of one http(s) image or other media file downloaded for a request converted to Gemini (MB).',
@@ -155,25 +155,28 @@ export default {
     notInteger: 'Enter a whole number'
   },
   billing: {
-    preConsumeTokens: 'Request reservation tokens',
-    preConsumeHint: 'Minimum input tokens reserved for text requests, default 500. Larger local estimates take precedence. Zero disables the minimum. Final billing uses actual usage; video uses plugin estimates.',
+    preConsumeTokens: 'Admission estimate minimum tokens',
+    preConsumeHint: 'Minimum input tokens of the admission estimate for text requests, default 500. Larger local estimates take precedence. Admission compares the estimated cost with the cached balance and charges nothing up front; the final charge uses actual usage. Zero disables the minimum. Video uses plugin estimates.',
     preConsumeInvalid: 'Enter an integer from 0 to 100000000',
     title: 'Billing',
     minBalance: 'Minimum balance',
-    minBalanceHint: 'Requests are rejected with 402 when the balance is at or below this value (default 0).',
+    minBalanceHint: 'Requests are rejected with 402 when the balance minus the admission estimate is at or below "minimum balance − overdraft limit" (default 0).',
+    maxOverdraft: 'Default overdraft limit',
+    maxOverdraftHint: 'How many dollars the balance may go below the minimum balance while requests are still admitted, default 0 (no overdraft). A user\'s own overdraft limit overrides it. Admission reads a cached balance, so concurrent requests may pass together and overdraw by a few more requests.',
+    maxOverdraftInvalid: 'Enter a number from 0 to 1000000 with at most 8 decimals',
     bigCost: 'High-cost warning threshold',
     bigCostHint: 'Saving a price that costs more than this for 1M input tokens requires confirmation.',
     decimalInvalid: 'Enter a number with at most 8 decimals',
     disconnectPolicy: 'When the client disconnects mid-response',
     disconnect: {
-      precharge: 'Bill the pre-charge',
+      precharge: 'Bill the estimate',
       continue: 'Finish, then bill',
       free: 'Do not bill'
     },
     disconnectHint: {
-      precharge: 'Stops the upstream request at once and bills the estimate pre-charged before the request.',
+      precharge: 'Stops the upstream request at once and bills the admission estimate made before the request.',
       continue:
-        'Sends nothing more to the client but reads the upstream response to its end and bills the usage the upstream reports. The account slot stays in use meanwhile, and the read is bounded by the upstream total and stream idle timeouts, as for any request; a read that cannot finish is billed the pre-charge estimate. Default.',
+        'Sends nothing more to the client but reads the upstream response to its end and bills the usage the upstream reports. The account slot stays in use meanwhile, and the read is bounded by the upstream total and stream idle timeouts, as for any request; a read that cannot finish is billed the admission estimate. Default.',
       free: 'Stops the upstream request at once and bills nothing. A client that disconnects after receiving the text pays no output cost, so use this only in internal or trusted environments.'
     }
   }

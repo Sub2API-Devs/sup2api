@@ -77,6 +77,10 @@ export default {
   },
   roleScopes: 'Scopes of this role: {list}',
   owner: 'Owner',
+  overdraftLimit: 'Overdraft limit',
+  overdraftLimitHint: 'How many dollars the balance may go below the minimum balance while requests are still admitted. Leave empty to follow the default overdraft limit of the billing settings; 0 allows no overdraft.',
+  overdraftFollowGlobal: 'Follows the global default',
+  overdraftInvalid: 'Enter a number of at least 0 with at most 8 decimals, or leave it empty',
   ownerHint: 'The user this one belongs to: that user and those above it manage it by their team permissions. Leave empty for none.',
   onlyDirect: 'Direct only',
   ownerErrors: {

@@ -1,0 +1,46 @@
+# Latency between the cores and PostgreSQL for the #50 load test (design §6.3
+# step 2): toxiproxy listens on :15432 and forwards to PG_UPSTREAM, adding
+# PG_UP_MS on the way to PostgreSQL and PG_DOWN_MS on the way back (both
+# default to PG_ONE_WAY_MS, default 3). Point the cores' DSN at
+# <this host>:15432 instead of PostgreSQL.
+#
+#   PG_UPSTREAM=10.0.0.5:5432 PG_ONE_WAY_MS=3          docker compose -f compose.yml up -d   # server-like, R ≈ 6 ms
+#   PG_UPSTREAM=10.0.0.5:5432 PG_UP_MS=15 PG_DOWN_MS=14 docker compose -f compose.yml up -d  # dmit-like, R ≈ 29 ms
+#
+# toxiproxy's latency is in whole milliseconds. Fault injection during a run
+# goes through its HTTP API (published on TOXIPROXY_API_PORT, default 8474):
+#   curl -s -X POST localhost:8474/proxies/pg/toxics/pg_down -d '{"attributes":{"latency":50}}'   # PG latency up
+#   curl -s -X POST localhost:8474/proxies/pg -d '{"enabled":false}'                              # PG down
+#   curl -s -X POST localhost:8474/proxies/pg -d '{"enabled":true}'                               # PG back
+name: sub2api-loadtest-toxiproxy
+
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-port=8474"]
+    ports:
+      - "${TOXIPROXY_API_PORT:-8474}:8474"
+      - "${PG_PROXY_PORT:-15432}:15432"
+    restart: unless-stopped
+
+  # One-shot: waits for the API, (re)creates the proxy and its two latency
+  # toxics, prints the result and exits.
+  toxiproxy-init:
+    image: curlimages/curl:8.11.1
+    depends_on: [toxiproxy]
+    environment:
+      PG_UPSTREAM: ${PG_UPSTREAM:?set PG_UPSTREAM=host:port of PostgreSQL}
+      PG_UP_MS: ${PG_UP_MS:-${PG_ONE_WAY_MS:-3}}
+      PG_DOWN_MS: ${PG_DOWN_MS:-${PG_ONE_WAY_MS:-3}}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        api=http://toxiproxy:8474
+        until curl -sf $$api/version >/dev/null; do sleep 1; done
+        curl -s -X DELETE $$api/proxies/pg >/dev/null || true
+        curl -sf -X POST $$api/proxies -d "{\"name\":\"pg\",\"listen\":\"0.0.0.0:15432\",\"upstream\":\"$$PG_UPSTREAM\"}" >/dev/null
+        curl -sf -X POST $$api/proxies/pg/toxics -d "{\"name\":\"pg_up\",\"type\":\"latency\",\"stream\":\"upstream\",\"attributes\":{\"latency\":$${PG_UP_MS%.*}}}" >/dev/null
+        curl -sf -X POST $$api/proxies/pg/toxics -d "{\"name\":\"pg_down\",\"type\":\"latency\",\"stream\":\"downstream\",\"attributes\":{\"latency\":$${PG_DOWN_MS%.*}}}" >/dev/null
+        curl -s $$api/proxies/pg/toxics
+    restart: "no"
