@@ -34,7 +34,7 @@ var _ core.UsageBiller = (*Service)(nil)
 //     JSON of a decimal.Decimal).
 //
 // A zero cost bills the row and records it without a ledger row. Arguments:
-// billUsageNames. Columns: applied, ledger id, balance_after, registered.
+// billUsageArgs. Columns: applied, ledger id, balance_after, registered.
 const billUsageSQL = `
 WITH billed AS (
     UPDATE usage_logs u
@@ -74,23 +74,67 @@ WITH billed AS (
 SELECT EXISTS (SELECT 1 FROM billed), COALESCE((SELECT id FROM led), 0),
        COALESCE((SELECT balance_after FROM led), 0), EXISTS (SELECT 1 FROM ps)`
 
-// billUsageNames name billUsageSQL's arguments, in billArgs' order.
-var billUsageNames = []string{"id", "reserve", "cost", "base", "detail", "tier", "expr",
-	"plugin", "ref", "account", "next", "deadline", "task", "recorded"}
-
-var billUsageStmt = store.NewNumbered(billUsageSQL, billUsageNames...)
-
-// billArgs are billUsageSQL's arguments for in: NULL for what the row keeps.
-func billArgs(in core.BillInput) []any {
-	args := []any{in.UsageID, in.Reserve != nil, nil, nil, nil, nil, nil, "", "", nil, nil, nil, "", string(in.Recorded)}
-	if p := in.Reprice; p != nil {
-		args[2], args[3], args[5], args[6] = p.Total.Round(8), p.Base, p.Tier, p.Expr
-		if len(p.Detail) > 0 {
-			args[4] = string(p.Detail)
+// billUsageArgs are billUsageSQL's arguments, each named with how it is
+// read from a BillInput: NULL (nil) for what the row keeps, an inert value
+// for the reconcile entry of an ordinary row.
+var billUsageArgs = []struct {
+	name string
+	of   func(core.BillInput) any
+}{
+	{"id", func(in core.BillInput) any { return in.UsageID }},
+	{"reserve", func(in core.BillInput) any { return in.Reserve != nil }},
+	{"cost", repriced(func(p *core.BillPrice) any { return p.Total.Round(8) })},
+	{"base", repriced(func(p *core.BillPrice) any { return p.Base })},
+	{"detail", repriced(func(p *core.BillPrice) any {
+		if len(p.Detail) == 0 {
+			return nil
 		}
+		return string(p.Detail)
+	})},
+	{"tier", repriced(func(p *core.BillPrice) any { return p.Tier })},
+	{"expr", repriced(func(p *core.BillPrice) any { return p.Expr })},
+	{"plugin", reserved("", func(r *core.ReservationEntry) any { return r.PluginKey })},
+	{"ref", reserved("", func(r *core.ReservationEntry) any { return r.RefID })},
+	{"account", reserved(nil, func(r *core.ReservationEntry) any { return r.AccountID })},
+	{"next", reserved(nil, func(r *core.ReservationEntry) any { return r.NextCheck })},
+	{"deadline", reserved(nil, func(r *core.ReservationEntry) any { return r.Deadline })},
+	{"task", reserved("", func(r *core.ReservationEntry) any { return r.TaskPublicID })},
+	{"recorded", func(in core.BillInput) any { return string(in.Recorded) }},
+}
+
+// repriced reads an argument of the input's Reprice, NULL without one.
+func repriced(of func(*core.BillPrice) any) func(core.BillInput) any {
+	return func(in core.BillInput) any {
+		if in.Reprice == nil {
+			return nil
+		}
+		return of(in.Reprice)
 	}
-	if r := in.Reserve; r != nil {
-		args[7], args[8], args[9], args[10], args[11], args[12] = r.PluginKey, r.RefID, r.AccountID, r.NextCheck, r.Deadline, r.TaskPublicID
+}
+
+// reserved reads an argument of the input's Reserve, none without one.
+func reserved(none any, of func(*core.ReservationEntry) any) func(core.BillInput) any {
+	return func(in core.BillInput) any {
+		if in.Reserve == nil {
+			return none
+		}
+		return of(in.Reserve)
+	}
+}
+
+var billUsageStmt = store.NewNumbered(billUsageSQL, func() []string {
+	names := make([]string, len(billUsageArgs))
+	for i, a := range billUsageArgs {
+		names[i] = a.name
+	}
+	return names
+}()...)
+
+// billArgs are billUsageSQL's arguments for in.
+func billArgs(in core.BillInput) []any {
+	args := make([]any, len(billUsageArgs))
+	for i, a := range billUsageArgs {
+		args[i] = a.of(in)
 	}
 	return args
 }

@@ -2,15 +2,14 @@ package iam
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 
 	"github.com/shopspring/decimal"
-
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
@@ -27,23 +26,7 @@ type UpdateUserInput struct {
 	// OverdraftLimit sets how far below min_balance the user may be
 	// admitted (CONTRACTS §63.7): null clears it (the billing settings'
 	// default), absent keeps it. Changing it needs balance:adjust.
-	OverdraftLimit OptionalDecimal `json:"overdraft_limit"`
-}
-
-// OptionalDecimal is a JSON field that may be absent (Set false), null
-// (Value nil) or a number.
-type OptionalDecimal struct {
-	Set   bool
-	Value *decimal.Decimal
-}
-
-func (o *OptionalDecimal) UnmarshalJSON(b []byte) error {
-	o.Set, o.Value = true, nil
-	if string(b) == "null" {
-		return nil
-	}
-	o.Value = new(decimal.Decimal)
-	return json.Unmarshal(b, o.Value)
+	OverdraftLimit httpapi.Nullable[decimal.Decimal] `json:"overdraft_limit"`
 }
 
 // consumeSelfChange spends the step-up proof a change of one's own sign-in
@@ -84,7 +67,7 @@ func validateUpdate(in UpdateUserInput) (email string, fields []core.FieldError)
 	if f := validateOwner(in.OwnerID); f != nil {
 		fields = append(fields, *f)
 	}
-	if v := in.OverdraftLimit.Value; v != nil {
+	if v := in.OverdraftLimit.Ptr(); v != nil {
 		if f := core.CheckOverdraftLimit("overdraft_limit", *v); f != nil {
 			fields = append(fields, *f)
 		}
@@ -159,9 +142,14 @@ func (s *Service) authorizeUpdate(ctx context.Context, actorID, id int64, scope 
 			return err
 		}
 	}
-	// An overdraft limit is credit: only who may adjust balances sets it.
+	// An overdraft limit is credit: it is set as a balance is adjusted, by
+	// who holds balance:adjust, on a user it may adjust (a plain user, or
+	// any with balance:adjust:any).
 	if in.OverdraftLimit.Set && actorID != 0 {
-		return s.requirePermission(ctx, actorID, perm.BalanceAdjust)
+		if err := s.requirePermission(ctx, actorID, perm.BalanceAdjust); err != nil {
+			return err
+		}
+		return s.authz.CanActOnUser(ctx, actorID, core.ActOnBalance, id)
 	}
 	return nil
 }
@@ -321,7 +309,7 @@ func updateAuditDetail(in UpdateUserInput) map[string]any {
 		detail["password_changed"] = true
 	}
 	if in.OverdraftLimit.Set {
-		detail["overdraft_limit"] = in.OverdraftLimit.Value
+		detail["overdraft_limit"] = in.OverdraftLimit.Ptr()
 	}
 	return detail
 }
@@ -335,7 +323,7 @@ func userChanges(in UpdateUserInput, email string, hash []byte) map[string]any {
 	store.SetIf(set, "status", in.Status)
 	store.SetIf(set, "password_hash", nilBytes(hash))
 	if o := in.OverdraftLimit; o.Set {
-		set["overdraft_limit"] = gorm.Expr("?::numeric", o.Value)
+		set["overdraft_limit"] = gorm.Expr("?::numeric", o.Ptr())
 	}
 	return set
 }

@@ -156,3 +156,24 @@ func TestAdmissionRoundTrips(t *testing.T) {
 	}
 	require.Equal(t, 1, reads, "balance reads for one miss")
 }
+
+// A balance read stuck in PostgreSQL holds admission no longer than the
+// request's own context; the read itself goes on, bounded, for the others.
+func TestAdmissionHonoursTheRequestContext(t *testing.T) {
+	e := newEnv(t)
+	uid := e.user("admission-stuck@test.invalid")
+	e.seed(uid, "5")
+	e.mr.Del(balanceKey(uid))
+	lock := e.begin()
+	require.NoError(t, lock.Exec(`LOCK TABLE user_balances IN ACCESS EXCLUSIVE MODE`).Error)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := e.svc.CheckBalance(ctx, uid, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.NoError(t, lock.Commit().Error)
+	// The flight finishes after the lock and fills the cache.
+	require.Eventually(t, func() bool { return e.mr.Exists(balanceKey(uid)) }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, e.svc.CheckBalance(context.Background(), uid, nil))
+}

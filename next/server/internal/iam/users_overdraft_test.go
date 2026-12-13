@@ -21,7 +21,7 @@ func TestUpdateUserOverdraftLimit(t *testing.T) {
 	require.False(t, in.OverdraftLimit.Set, "absent")
 	require.NoError(t, json.Unmarshal([]byte(`{"overdraft_limit":null}`), &in))
 	require.True(t, in.OverdraftLimit.Set)
-	require.Nil(t, in.OverdraftLimit.Value, "null")
+	require.Nil(t, in.OverdraftLimit.Ptr(), "null")
 	require.Error(t, json.Unmarshal([]byte(`{"overdraft_limit":"abc"}`), &in))
 
 	e := setupAdmin(t)
@@ -81,4 +81,34 @@ func TestUpdateUserOverdraftLimit(t *testing.T) {
 	require.Equal(t, "permission_denied", core.AsError(err).Code)
 	require.Equal(t, "balance:adjust", core.AsError(err).Details["permission"])
 	require.Nil(t, read())
+}
+
+// An overdraft limit is set as a balance is adjusted: an admin, who holds
+// balance:adjust but not balance:adjust:any, may set it on a plain user and
+// not on an operator or a supplier.
+func TestUpdateUserOverdraftLimitPlainUsersOnly(t *testing.T) {
+	e := setupAdmin(t)
+	s, ctx := e.svc, context.Background()
+	root := mustLogin(t, s, adminEmail, adminPassword).User.ID
+	admin, err := s.CreateUser(ctx, root, CreateUserInput{Email: "admin-od@example.com", Password: "admin-password-1", RoleKeys: []string{authz.RoleAdmin}})
+	require.NoError(t, err)
+	in := UpdateUserInput{}
+	require.NoError(t, json.Unmarshal([]byte(`{"overdraft_limit":"5"}`), &in))
+
+	plain := mustCreateUser(t, s, "plain-od@example.com")
+	_, err = s.UpdateUser(ctx, admin.ID, plain, core.AllScope, in)
+	require.NoError(t, err, "a plain user")
+	for _, role := range []string{authz.RoleOperator, authz.RoleSupplier} {
+		target, err := s.CreateUser(ctx, root, CreateUserInput{Email: role + "-od@example.com", Password: "target-password-1", RoleKeys: []string{role}})
+		require.NoError(t, err)
+		_, err = s.UpdateUser(ctx, admin.ID, target.ID, core.AllScope, in)
+		require.Equal(t, "permission_denied", core.AsError(err).Code, role)
+		require.Equal(t, "not_plain_user", core.AsError(err).Details["reason"], role)
+		var v *string
+		require.NoError(t, s.db.SQL.QueryRowContext(ctx, `SELECT overdraft_limit::text FROM users WHERE id = $1`, target.ID).Scan(&v))
+		require.Nil(t, v, role)
+		// The super admin holds balance:adjust:any.
+		_, err = s.UpdateUser(ctx, root, target.ID, core.AllScope, in)
+		require.NoError(t, err, role)
+	}
 }

@@ -108,6 +108,10 @@ func (s *Service) acquireTaskAccount(ctx context.Context, e *settleEntry) (conte
 	return ctx, a.PluginAccount("", eg.Proxy), release, nil
 }
 
+// taskUnbilledDelay is when a task whose usage row is not billed yet is
+// looked at again.
+const taskUnbilledDelay = time.Minute
+
 func (s *Service) reconcileTask(ctx context.Context, e *settleEntry) bool {
 	row, err := s.loadReserved(ctx, e.usageLogID)
 	if err != nil {
@@ -118,6 +122,14 @@ func (s *Service) reconcileTask(ctx context.Context, e *settleEntry) bool {
 		keptEstimate := e.task.state == "succeeded" && row.status == StatusReserved
 		s.failObservation(ctx, e, row, "task_timeout", "task observation deadline reached")
 		return keptEstimate
+	}
+	if row.status == StatusPending || row.status == StatusFailed {
+		// The task's usage is not billed yet (the billing pool or
+		// RetryPending bills it, reserved, with its entry): ask again later,
+		// without spending an attempt, rather than close the task under it.
+		s.rec.log.Warn("reconcile: task usage not billed yet, rescheduled", "task", e.task.id, "usage_log_id", e.usageLogID, "status", row.status)
+		s.rescheduleAttempt(ctx, e, s.reconcileSettings(ctx), taskUnbilledDelay, "usage row not billed yet", false)
+		return false
 	}
 	s.observe(ctx, e, row)
 	return false
