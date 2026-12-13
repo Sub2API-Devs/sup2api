@@ -44,6 +44,12 @@ if (!BASE_URL || KEYS.length === 0) throw new Error('BASE_URL and API_KEY are re
 
 const peak = SCENARIO === 'step' ? Math.max(...STEPS) : RPM
 const maxVUs = Number(env('MAX_VUS', String(Math.max(100, Math.ceil((peak / 60) * 4 * (MEDIAN_MS / 1000))))))
+// VUs started up front: about twice the concurrency at the peak (the mean
+// duration is 1.13 × the median, plus the gateway).
+// Starting them during the run is slow enough that a jump to the next level
+// drops iterations (k6 dropped_iterations), so the client, not the core,
+// would miss the target rate.
+const preVUs = Math.min(maxVUs, Math.max(100, Math.ceil((peak / 60) * 2 * (MEDIAN_MS / 1000))))
 
 function scenarios() {
   if (SCENARIO === 'step') {
@@ -51,11 +57,11 @@ function scenarios() {
     const stages = []
     for (const rpm of STEPS) stages.push({ target: rpm, duration: '10s' }, { target: rpm, duration: STEP_DURATION })
     return {
-      step: { executor: 'ramping-arrival-rate', startRate: STEPS[0], timeUnit: '1m', preAllocatedVUs: Math.min(maxVUs, 200), maxVUs, stages }
+      step: { executor: 'ramping-arrival-rate', startRate: STEPS[0], timeUnit: '1m', preAllocatedVUs: preVUs, maxVUs, stages }
     }
   }
   return {
-    [SCENARIO]: { executor: 'constant-arrival-rate', rate: RPM, timeUnit: '1m', duration: DURATION, preAllocatedVUs: Math.min(maxVUs, 200), maxVUs }
+    [SCENARIO]: { executor: 'constant-arrival-rate', rate: RPM, timeUnit: '1m', duration: DURATION, preAllocatedVUs: preVUs, maxVUs }
   }
 }
 

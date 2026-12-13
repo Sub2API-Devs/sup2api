@@ -12,6 +12,8 @@
 | `pgbench/cleanup.sql` | 删除夹具和压测产生的行 |
 | `k6/billing.js` | 端到端：单个 API Key 按固定到达率打网关，上游是 `next/deploy/mock-upstream` |
 | `toxiproxy/compose.yml` | 在核心和 PostgreSQL 之间加延迟、断开（故障注入） |
+| `local/lat.sh`、`local/run-e2e.sh` | 没有 Docker 时在本机设延迟、跑一次端到端并采集、对账（见 2 节“本机跑”） |
+| `../../e2e/loadtest_fixture_test.go` | `LT_FIXTURE=1` 时在核心上建压测用的用户、分组、账号和 API Key |
 
 `hot_full.sql` 里的记账语句抄自设计 §3.2，要与 `server/internal/billing/bill_usage.go` 保持一致，那边改了这里跟着改。
 
@@ -44,7 +46,8 @@
 
    - `-D ulo/uhi` 选用户范围（1..N，对应 900001..900000+N），每个事务随机挑一个。
    - pgbench 到时间时会停在某个客户端的两条语句之间，所以跑完最多留下 `-c` 行 `pending`，`verify.sql` 第 1 项会显示这个数（端到端压测里这一项必须是 0）。其余三项必须全是 `t`。
-   - 客户端到库的 RTT 也会限制 TPS：每个客户端每秒最多 1 /（2 × RTT + 执行）个事务。要测的是锁和刷盘的上限，就让 `-c` 足够大（≥ 目标 TPS × 2 × RTT），或者在库所在的机器上跑 pgbench。
+   - 客户端到库的 RTT 也会限制 TPS：每个客户端每秒最多 1 /（2 × RTT + 执行）个事务，所以要测锁和刷盘的上限，就在库所在的机器上跑 pgbench。
+   - 单用户场景下 `-c` 不是越大越好：同一行上排队的会话越多，PostgreSQL 的行锁交接越慢。本地实测（fsync 开，NVMe）16 个客户端约 3900 TPS，64 个约 2450，128 个约 1700，256 个约 990。核心里同时在跑的记账语句不超过 `SUB2API_BILLING_WORKERS`（建议 16），所以单用户上限 X 用 `-c 16` 的结果，`-c 64` 只是偏保守的下界。
 4. 用完 `psql "$PGURL" -f pgbench/cleanup.sql`。
 
 本地冒烟（2026-12-13，testpg：PostgreSQL 16，`fsync=off`、`synchronous_commit=off`，数字只说明脚本能跑，不代表线上）：单用户 16 个客户端 10 秒约 5900 TPS，64 个用户约 1.5 万 TPS，经 toxiproxy 加单向 3ms 后单用户约 1100 TPS（16 个客户端被 RTT 限住）；`verify.sql` 后三项全部为 `t`。
@@ -80,16 +83,28 @@
 
 本地冒烟（2026-12-13）：k6 v1.4.2 直接打 mock-upstream（不经核心），300 RPM、15 秒、`ERROR_RATE=0.2`，75 个请求 60 个成功、15 个 529，脚本本身没有问题。
 
+### 本机跑（没有 Docker）
+
+2026-12-13 的本地压测就是这样跑的（结果见讨论串 #50 的 loadtest-report.md）：
+
+1. PostgreSQL 16：`initdb` 一个新库，`fsync=on`、`synchronous_commit=on`、`shared_preload_libraries=pg_stat_statements`、`max_connections=400`；Valkey：`valkey-server --port <端口> --save ''`。
+2. toxiproxy：从 GitHub Release 下 `toxiproxy-server` 单文件，`toxiproxy-cli create -l 127.0.0.1:<代理端口> -u 127.0.0.1:<PG 端口> pg`；`local/lat.sh <单向 ms>` 设两个方向的延迟（`TOXI` 指 API 地址）。
+3. mock 上游：`cd next/deploy/mock-upstream && go build && MOCK_ADDR=127.0.0.1:<端口> ./mock-upstream`。
+4. 核心：在 `next/plugins/anthropic` 里（先放一个占位的 `ui/native/dist/entry.js`），带 `DATABASE_URL=<经 toxiproxy 的 DSN>`、`REDIS_URL`、`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`、`SUB2API_PG_MAX_CONNS=32`、`SUB2API_BILLING_WORKERS=16` 执行 `sub2api-plugin dev --core <sub2api> --no-watch --state <目录> --addr 127.0.0.1:<端口>`。对照组用 develop 构建的 `sub2api` 和另一个库。
+5. 夹具：`cd next/e2e && LT_FIXTURE=1 E2E_BASE_URL=... E2E_ADMIN_EMAIL=admin@sub2api.localhost E2E_ADMIN_PASSWORD=<state>/secrets.json 的 admin_password E2E_MOCK_URL=<mock> E2E_MOCK_INTERNAL_URL=<mock> E2E_NODE_URLS=<核心> go test -run TestLoadtestFixture -v .`，打印 USER_ID、MODEL、API_KEY。再把并发上限调大（测试库里直接改，然后重启核心）：`UPDATE users SET max_concurrency = 5000 WHERE id = <USER_ID>; UPDATE accounts SET max_concurrency = 100000 WHERE id = <ACCOUNT_ID>;`。
+6. 一次运行：`PGURL=<直连 PG> BASE_URL=<核心> API_KEY=... USER_ID=... MODEL=... TOXI=<toxiproxy API> bash local/run-e2e.sh new-15ms 15 5000,10000,20000 2m`。输出在 `out/<标签>/`：k6 结果、每秒的 pending 行数和锁等待、积压清零用时（`drain.txt`）、对账（`recon.txt`：计费总额、`usage:` 流水总额、计费行数、流水行数、重复的幂等键数）、记账延迟（`bill_ms.txt`）、`verify.sql` 输出。
+   - develop（有预扣）每个请求写三条流水（预扣、退还、`usage:`），`verify.sql` 第 3 项把预扣也算作 `kind='usage'`，在对照组上会是 `f`，看 `recon.txt` 和余额前后差即可。
+
 ## 3. 采集
 
 - k6 的状态码与延迟（上面的计数器、`request_ms` 分位数）；
-- `pg_stat_statements` 前后差（开始前 `SELECT pg_stat_statements_reset();`）：缓存命中时准入阶段没有计费语句；记账语句（`WITH row AS (UPDATE usage_logs ...`）的调用数 ≈ 计费请求数；
+- `pg_stat_statements` 前后差（开始前 `SELECT pg_stat_statements_reset();`）：缓存命中时准入阶段没有计费语句；记账语句（`WITH billed AS (UPDATE usage_logs ...`）的调用数 ≈ 计费请求数；
 - `pg_stat_activity` 里的锁等待：`SELECT wait_event_type, wait_event, count(*) FROM pg_stat_activity GROUP BY 1, 2;`，每秒采一次；
 - 核心的计数器（设计 §3.6：`billing_worker_queue_len`、`bill_usage_seconds`、`bill_usage_applied_total`、`usage_pending_oldest_seconds`、`usage_failed_exhausted_rows`、`billing_overdraft_events_total`），在节点状态或日志里；
-- 记账延迟（插入到 billed）：usage 行没有 billed 时间，用流水的 `created_at` 减 usage 的 `created_at`：
+- 记账延迟（请求结束到 billed）：usage 行没有 billed 时间，`created_at` 是请求开始的时间，所以用流水的 `created_at` 减去 usage 的 `created_at + latency_ms`（直接相减会把上游耗时也算进去）：
 
   ```sql
-  SELECT percentile_cont(ARRAY[0.5, 0.99]) WITHIN GROUP (ORDER BY extract(epoch FROM l.created_at - u.created_at) * 1000) AS bill_ms
+  SELECT percentile_cont(ARRAY[0.5, 0.99]) WITHIN GROUP (ORDER BY extract(epoch FROM l.created_at - u.created_at) * 1000 - u.latency_ms) AS bill_ms
   FROM usage_logs u JOIN balance_ledger l ON l.idempotency_key = 'usage:' || u.request_id
   WHERE u.user_id = <压测用户> AND u.created_at >= '<开始时间>';
   ```
