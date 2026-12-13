@@ -8,6 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 计费去热点（开发中，讨论串 #50）：取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
+
+- **不再预扣**（CONTRACTS §63.7、§165）：准入只读 Valkey 缓存的余额（未命中时 singleflight 读 PostgreSQL），条件 `余额 − 估算 > min_balance − 透支上限`；不写 `request_precharges` 和 `precharge:` 流水。用量行以 `pending` 写入后，由记账 worker 池每条执行一条自动提交的语句扣余额、写流水和事件；兜底 RetryPending 每个节点启动时一次，另由 River 集群任务每分钟一次。线上 user 1 的 503 "billing is busy" 不再出现，余额不足仍是 402。
+- **透支上限**（CONTRACTS §25.8）：计费设置的 `max_overdraft_per_user`（默认 0，原来存在但没有生效）开始生效，控制台「系统设置 → 计费」可编辑“默认透支上限”；用户可单独设置 `overdraft_limit`（用户编辑弹窗“透支上限”，留空跟随全局）。准入读缓存，并发请求可能一起通过，余额最多被扣到 `min_balance − 透支上限 − 在途请求数 × 单次费用`。
+- **配置**：新环境变量 `SUB2API_BILLING_WORKERS`（默认 `max(4, SUB2API_PG_MAX_CONNS/2)`）、`SUB2API_BILLING_QUEUE`（默认 10000）。要支撑 2 万 RPM（尤其 PG 往返 29ms 的节点）需要把 `SUB2API_PG_MAX_CONNS` 调到 24–32，属于生产改动，需用户单独点名。
+- **控制台文案**：设置页里与预扣有关的说明改为“准入估算”。
+- **上线前**：只读核对线上计费设置里是否存了 `max_overdraft_per_user`（如果是 5，上线后就会按 5 美元透支生效）。滚动期间旧核心留下的预扣过期后自动退回（最多 24 小时），下个版本删表。
+- **压测**：`next/deploy/loadtest/`（pgbench 单行热点、k6 端到端、toxiproxy 注入 PG 延迟），方法与通过标准见其 README。
+
 ### 核心：账号探测宿主接口 `accounts.probe`（开发中，讨论串 #49 块 A；无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **高风险宿主权限 `accounts.probe`**（CONTRACTS §163，不带 scope）与三个宿主调用，供“模型检测”插件使用：`ListInspectableAccounts` 列出全部分组和账号及其原生对话协议（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`，经 `extra_protocols` 转换的不算）和不能探测的模型，不含凭证、设置、代理；`ProbeAccountModel` 只用账号原生声明并开放的对话协议、按网关的整条转发链路（模型映射、请求头与参数覆盖、环境变量、插件 `Execute` / `ExecuteStream`、账号代理、SSRF 守卫、`sub2api-codex-cli` 等传输桥）发一段诊断提示词并解码回答文本，不计费、不写使用记录、不改账号的上次测试和最近使用、不触发冷却；`SetInspectedAccountAutoState` 以 `"<插件 key>: "` 为原因前缀自动停用账号（遵守账号与全局的自动停用开关，不覆盖手动停用），清除时只解除这个前缀的自动停用。SDK `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`，控制台插件权限目录同步风险与中英文文案。

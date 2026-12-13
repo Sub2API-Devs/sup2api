@@ -121,7 +121,7 @@ func (s *Service) redactBalance(c *gin.Context, users ...*User) error {
 	}
 	if !ok {
 		for _, u := range users {
-			u.Balance = nil
+			u.Balance, u.OverdraftLimit = nil, nil
 		}
 	}
 	return nil

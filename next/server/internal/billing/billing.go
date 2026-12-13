@@ -23,7 +23,7 @@ import (
 )
 
 // Service is the billing module. It implements core.Pricer,
-// core.BalanceGate and core.Ledger.
+// core.BalanceGate, core.Ledger and core.UsageBiller.
 type Service struct {
 	db       *store.DB
 	rdb      redis.UniversalClient
@@ -33,8 +33,7 @@ type Service struct {
 
 	cacheTTL time.Duration
 
-	slotsOnce      sync.Once
-	prechargeSlots chan struct{}
+	balanceLoads singleflight.Group // balance cache misses, one per user
 
 	mu       sync.Mutex
 	epoch    uint64

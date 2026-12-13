@@ -114,7 +114,8 @@ func (b *boot) buildSettlement() error {
 	b.env = environment.New(b.db, b.cl.Bus, b.cfg.Environment)
 	b.env.Events = b.events
 	b.stopper.add("environment", b.env.Close)
-	b.settler = usage.New(b.db, b.bill, b.bill, b.events, usage.Options{CanRetry: b.canWork, Environment: b.env})
+	b.settler = usage.New(b.db, b.bill, b.bill, b.events, usage.Options{CanRetry: b.canWork, Environment: b.env,
+		BillWorkers: b.cfg.BillingWorkers, BillQueue: b.cfg.BillingQueue})
 	b.settler.Start(b.ctx)
 	b.stopper.add("settler", b.settler.Stop)
 	if err := b.tasks.Register(b.settler.RetryTaskSpec()); err != nil {
