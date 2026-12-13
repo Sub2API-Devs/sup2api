@@ -271,10 +271,13 @@ func (p *Plugin) putOverride(ctx context.Context, req *pluginv1.HTTPRequest) (*p
 			return unavailable(err), nil
 		}
 		warnings := p.afterSave(ctx, s, prev.Config, cfg)
+		var out *overrideBody // null once the account follows its groups again
+		if o.Mode != rules.ModeFollow {
+			out = &overrideBody{AccountID: body.AccountID, Mode: o.Mode, Models: o.Models, Verifier: o.Verifier}
+		}
 		return pluginsdk.DataResponse(map[string]any{
 			"version": saved.Version, "updated_at": saved.UpdatedAt,
-			"override": overrideBody{AccountID: body.AccountID, Mode: o.Mode, Models: o.Models, Verifier: o.Verifier},
-			"warnings": warnings,
+			"override": out, "warnings": warnings,
 		}), nil
 	}
 	return conflict(), nil
