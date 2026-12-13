@@ -217,15 +217,42 @@ const editUser = ref<User | null>(null)
 const editOpen = ref(false)
 const saving = ref(false)
 const editErrors = ref<Record<string, string>>({})
-const editForm = reactive({ display_name: '', status: 'active', owner_id: '' })
+const editForm = reactive({ display_name: '', status: 'active', owner_id: '', overdraft_limit: '' })
+/** The overdraft limit read from the user detail (the list does not carry it); null until read, and then not sent. */
+const editOverdraft = ref<string | null>(null)
 // Naming the owner takes user:update over every user; a team holder's users stay under it.
 const canSetOwner = computed(() => auth.has(P.UserUpdate))
+// A non-negative decimal with at most 8 decimals (CONTRACTS §163).
+const OVERDRAFT = /^\d+(\.\d{1,8})?$/
 
 function openEdit(u: User) {
   editUser.value = u
   Object.assign(editForm, { display_name: u.display_name, status: u.status, owner_id: u.owner_id ? String(u.owner_id) : '' })
   editErrors.value = {}
   editOpen.value = true
+  loadOverdraft(u.id)
+}
+
+async function loadOverdraft(id: number) {
+  editOverdraft.value = null
+  editForm.overdraft_limit = ''
+  try {
+    const d = await api.get<User>(`/users/${id}`)
+    if (editUser.value?.id !== id) return
+    editOverdraft.value = d?.overdraft_limit == null ? '' : String(d.overdraft_limit)
+    editForm.overdraft_limit = editOverdraft.value
+  } catch (e) {
+    notifyError(e)
+  }
+}
+
+/** The overdraft limit to send: undefined when unread or unchanged, null to follow the global default; an invalid value sets the field error. */
+function overdraftBody(): string | null | undefined {
+  const v = editForm.overdraft_limit.trim()
+  if (editOverdraft.value === null || v === editOverdraft.value) return undefined
+  if (v === '') return null
+  if (!OVERDRAFT.test(v)) editErrors.value = { ...editErrors.value, overdraft_limit: t('users.overdraftInvalid') }
+  return v
 }
 
 async function submitEdit() {
@@ -234,11 +261,17 @@ async function submitEdit() {
   editErrors.value = {}
   // Sent only when changed; 0 takes the owner away.
   const owner = Number(editForm.owner_id) || 0
+  const overdraft = overdraftBody()
+  if (editErrors.value.overdraft_limit) {
+    saving.value = false
+    return
+  }
   try {
     await api.patch(`/users/${editUser.value.id}`, {
       display_name: editForm.display_name.trim(),
       status: editForm.status,
-      owner_id: canSetOwner.value && owner !== (editUser.value.owner_id ?? 0) ? owner : undefined
+      owner_id: canSetOwner.value && owner !== (editUser.value.owner_id ?? 0) ? owner : undefined,
+      overdraft_limit: overdraft
     })
     toast(t('common.updated'), 'success')
     editOpen.value = false
@@ -421,6 +454,17 @@ function remove(u: User) {
         </SField>
         <SField v-if="canSetOwner" :label="t('users.owner')" :hint="t('users.ownerHint')" :error="editErrors.owner_id">
           <EntityPicker v-model:id="editForm.owner_id" kind="user" :exclude="editUser ? [editUser.id] : []" data-testid="user-edit-owner" />
+        </SField>
+        <SField :label="t('users.overdraftLimit')" :hint="t('users.overdraftLimitHint')" :error="editErrors.overdraft_limit">
+          <SInput
+            v-model="editForm.overdraft_limit"
+            mono
+            inputmode="decimal"
+            :suffix="t('common.usd')"
+            :placeholder="t('users.overdraftFollowGlobal')"
+            :disabled="editOverdraft === null"
+            data-testid="user-edit-overdraft"
+          />
         </SField>
     </SFormModal>
 
