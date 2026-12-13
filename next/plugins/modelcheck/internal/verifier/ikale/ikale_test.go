@@ -43,7 +43,9 @@ func scored(results ...lmfpd.AnalysisResult) *lmfpd.Analysis {
 }
 
 func fixed(a Analyzer) LoadFunc {
-	return func(context.Context) (*Data, error) { return &Data{Analyzer: a, Models: []string{"gpt-6-astra", "claude-x"}}, nil }
+	return func(context.Context) (*Data, error) {
+		return &Data{Analyzer: a, Models: []string{"gpt-6-astra", "claude-x"}}, nil
+	}
 }
 
 // TestVerifyRounds runs three rounds of three challenges each, at most
