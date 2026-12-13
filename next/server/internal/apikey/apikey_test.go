@@ -512,6 +512,16 @@ func TestAPIKeyLifecycleAndAuth(t *testing.T) {
 		len(p.Group.ModelAllowlist) != 1 {
 		t.Fatalf("principal: %+v", p)
 	}
+	// The owner's overdraft limit comes with the key (nil: the default).
+	if p.OverdraftLimit != nil {
+		t.Fatalf("overdraft limit: %v", p.OverdraftLimit)
+	}
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE users SET overdraft_limit = 12.5 WHERE id = $1`, e.user); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = e.svc.Authenticate(ctx, raw); err != nil || p.OverdraftLimit == nil || p.OverdraftLimit.String() != "12.5" {
+		t.Fatalf("overdraft limit: %+v %v", p, err)
+	}
 	if e.mr.Exists("apikey:" + HashKey(raw)) {
 		t.Fatal("security principal must not be cached")
 	}

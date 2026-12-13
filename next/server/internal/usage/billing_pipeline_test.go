@@ -1,0 +1,286 @@
+package usage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+)
+
+// The billing pipeline of CONTRACTS §63.7: rows inserted pending and priced,
+// a bounded pool billing each with one autocommitted statement, and
+// RetryPending behind it.
+
+// unpriceable is a record whose price fails, at insert and on every retry:
+// no expression and nothing in the price history to find one by.
+func (f *fixture) unpriceable(id string) *core.UsageRecord {
+	rec := f.record(id, true)
+	rec.Price = &core.PriceRule{Mode: "expression", ExprHash: "missing"}
+	return rec
+}
+
+// assertBilledOnce checks the ledger against the rows: every billed row
+// with a cost has exactly one usage:{request_id} ledger row, no other row
+// has one, the user's balance moved by the billed costs and is the sum of
+// the user's ledger.
+func (f *fixture) assertBilledOnce(start decimal.Decimal) {
+	f.t.Helper()
+	require.Equal(f.t, "0", f.scalar(`SELECT count(*) FROM usage_logs u WHERE u.billing_status = 'billed' AND u.total_cost > 0
+		AND (SELECT count(*) FROM balance_ledger l WHERE l.idempotency_key = 'usage:' || u.request_id) <> 1`), "billed rows without one charge")
+	require.Equal(f.t, "0", f.scalar(`SELECT count(*) FROM usage_logs u WHERE u.billing_status <> 'billed'
+		AND EXISTS (SELECT 1 FROM balance_ledger l WHERE l.idempotency_key = 'usage:' || u.request_id)`), "charged rows not billed")
+	var billed decimal.Decimal
+	require.NoError(f.t, f.db.SQL.QueryRowContext(context.Background(),
+		`SELECT COALESCE(sum(total_cost), 0) FROM usage_logs WHERE user_id = $1 AND billing_status = 'billed'`, f.user).Scan(&billed))
+	require.True(f.t, start.Sub(f.balance()).Equal(billed), "balance moved %s, billed %s", start.Sub(f.balance()), billed)
+	require.Equal(f.t, "true", f.scalar(`SELECT (SELECT sum(delta) FROM balance_ledger WHERE user_id = $1) = (SELECT balance FROM user_balances WHERE user_id = $1)`, f.user))
+}
+
+// (1) Two nodes (services with their own pools) share one PostgreSQL and
+// take 20000 records of one user at once: 30% free, 5% repeating a request
+// id (on either node), 1% unpriceable. Every billed row is charged exactly
+// once, free rows never, the balance moves by what was billed, and once
+// quiet nothing is pending: the unpriceable rows stay failed and RetryPending
+// counts their attempts.
+func TestPipelineTwoNodesOneUser(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.bill.Apply(ctx, core.LedgerChange{UserID: f.user, Amount: decimal.NewFromInt(100000), Credit: true,
+		Kind: core.LedgerKindAdminAdjust, IdempotencyKey: "pipeline-seed"}); err != nil {
+		t.Fatal(err)
+	}
+	start := f.balance()
+	db2, err := store.OpenSized(ctx, testutil.DSN(f.db), 20)
+	require.NoError(t, err)
+	t.Cleanup(db2.Close)
+	opts := Options{FlushInterval: 10 * time.Millisecond, RetryInterval: time.Hour, RetryAfter: time.Millisecond, BillWorkers: 8}
+	nodes := []*Service{
+		New(f.db, f.ledger, f.bill, event.NewPublisher(f.db), opts),
+		New(db2, f.ledger, f.bill, event.NewPublisher(db2), opts),
+	}
+	for _, n := range nodes {
+		n.Start(ctx)
+	}
+
+	const total = 20000
+	records := make([]*core.UsageRecord, total)
+	unique := map[string]bool{}
+	failing := 0
+	for i := range total {
+		id := fmt.Sprintf("p-%05d", i)
+		if i%20 == 19 { // 5%: the request id of the record before
+			id = fmt.Sprintf("p-%05d", i-1)
+		}
+		switch {
+		case i%100 == 7:
+			records[i] = f.unpriceable(id)
+			failing++
+		default:
+			records[i] = f.record(id, i%10 >= 3)
+		}
+		unique[id] = true
+	}
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for i := w; i < total; i += 8 {
+				nodes[i%2].Submit(records[i])
+			}
+		})
+	}
+	wg.Wait()
+	for _, n := range nodes {
+		n.Stop(ctx)
+	}
+
+	require.Equal(t, fmt.Sprint(len(unique)), f.scalar(`SELECT count(*) FROM usage_logs`))
+	require.Equal(t, "0", f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'pending'`))
+	require.Equal(t, fmt.Sprint(failing), f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'failed'`))
+	require.Equal(t, "0", f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'free'
+		AND EXISTS (SELECT 1 FROM balance_ledger l WHERE l.idempotency_key = 'usage:' || request_id)`))
+	f.assertBilledOnce(start)
+
+	// Quiet: RetryPending finds only the unpriceable rows, and counts.
+	for range 2 {
+		n, err := nodes[0].RetryPending(ctx)
+		require.NoError(t, err)
+		require.Equal(t, failing, n)
+	}
+	// Its insert and the two runs (a run at start may have counted too).
+	require.GreaterOrEqual(t, f.scalar(`SELECT min((billing_detail->>'attempts')::int) FROM usage_logs WHERE billing_status = 'failed'`), "3")
+	f.assertBilledOnce(start)
+}
+
+// (2) The insert transaction touches no balance: no statement of it names
+// user_balances (or the ledger); the billing statement comes after COMMIT.
+func TestPipelineInsertTouchesNoBalance(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	db, trace := testutil.Traced(f.db)
+	svc := New(db, f.ledger, f.bill, event.NewPublisher(db), Options{})
+	svc.billing.running.Store(true) // queue the rows, bill nothing
+	trace.Take()
+	_, err := svc.insert(ctx, []*core.UsageRecord{f.record("tx-1", true), f.record("tx-2", false), f.reserved("tx-3", "ref-3", core.UsageTokens{Input: 10})})
+	require.NoError(t, err)
+	statements := trace.Take()
+	require.Contains(t, statements, "begin")
+	require.Equal(t, "commit", statements[len(statements)-1])
+	for _, s := range statements {
+		require.NotContains(t, s, "user_balances")
+		require.NotContains(t, s, "balance_ledger")
+		require.NotContains(t, s, "request_precharges")
+	}
+	require.Len(t, svc.billing.queue, 2, "the billable rows wait for the pool")
+	require.True(t, f.balance().Equal(decimal.NewFromInt(10)))
+}
+
+// (3) A billing error on every try of the pool leaves the row failed with
+// its attempt written; RetryPending bills it, once however often it runs.
+func TestPipelineBillingErrorThenRetry(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.ledger.fail.Store(billTries)
+	f.svc.Start(ctx)
+	f.svc.Submit(f.record("flaky", true))
+	waitFor(t, func() bool { return f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'failed'`) == "1" })
+	require.Equal(t, "failed 1 ledger unavailable 0.00000000", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
+		(billing_detail->>'error') || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'flaky'`))
+	require.True(t, f.balance().Equal(decimal.NewFromInt(10)))
+	for range 3 {
+		_, err := f.svc.RetryPending(ctx)
+		require.NoError(t, err)
+	}
+	require.Equal(t, "billed 0.70800000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'flaky'`))
+	f.svc.Stop(ctx)
+	f.assertBilledOnce(decimal.NewFromInt(10))
+}
+
+// (4) A failed attempt is counted even when the caller's context is gone.
+func TestMarkFailedOutlivesItsContext(t *testing.T) {
+	f := newFixture(t)
+	f.holdBilling()
+	_, err := f.svc.insert(context.Background(), []*core.UsageRecord{f.record("gone", true)})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.svc.markFailed(ctx, "gone", 4, errors.New("deadline"))
+	require.Equal(t, "failed 4 deadline", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
+		(billing_detail->>'error') FROM usage_logs WHERE request_id = 'gone'`))
+}
+
+// gatedLedger holds every BillUsage until gate is closed.
+type gatedLedger struct {
+	*flakyLedger
+	gate chan struct{}
+}
+
+func (g *gatedLedger) BillUsage(ctx context.Context, in core.BillInput) (core.BillResult, error) {
+	<-g.gate
+	return g.flakyLedger.BillUsage(ctx, in)
+}
+
+// (5) A full billing queue bills on the inserting goroutine: however many
+// rows wait, the pool's goroutines do not grow with them.
+func TestPipelineFullQueueAddsNoGoroutines(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	ledger := &gatedLedger{flakyLedger: f.ledger, gate: make(chan struct{})}
+	svc := New(f.db, ledger, f.bill, event.NewPublisher(f.db), Options{Workers: 1, BillWorkers: 2, BillQueue: 3, FlushInterval: time.Millisecond})
+	svc.Start(ctx)
+	base := runtime.NumGoroutine()
+	for i := range 200 {
+		svc.Submit(f.record(fmt.Sprintf("gated-%03d", i), true))
+	}
+	// Two workers hold a row each, three wait in the queue, the insert
+	// worker bills the next itself; the other records wait in the record
+	// queue, not in goroutines.
+	waitFor(t, func() bool { return len(svc.billing.queue) == 3 })
+	time.Sleep(100 * time.Millisecond)
+	require.LessOrEqual(t, runtime.NumGoroutine(), base+5, "goroutines grew with the rows")
+	close(ledger.gate)
+	svc.Stop(ctx)
+	require.Equal(t, "200", f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'billed'`))
+	f.assertBilledOnce(decimal.NewFromInt(10))
+}
+
+// (6) Stop leaves what the pool did not bill pending, and the next start's
+// RetryPending bills it.
+func TestPipelineRowsLeftAtStopBilledAtStart(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.holdBilling() // a pool that stops before it bills them
+	batch := make([]*core.UsageRecord, 5)
+	for i := range batch {
+		batch[i] = f.record(fmt.Sprintf("left-%d", i), true)
+	}
+	f.svc.process(ctx, batch)
+	f.svc.Stop(ctx)
+	require.Equal(t, "5", f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'pending'`))
+
+	next := New(f.db, f.ledger, f.bill, event.NewPublisher(f.db), Options{RetryAfter: time.Millisecond})
+	next.Start(ctx)
+	waitFor(t, func() bool { return f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'billed'`) == "5" })
+	next.Stop(ctx)
+	f.assertBilledOnce(decimal.NewFromInt(10))
+}
+
+// (7) core.usage.settlement_retry is a cluster task every minute, bounded
+// by five minutes.
+func TestRetryTaskIsClusterEveryMinute(t *testing.T) {
+	spec := New(nil, nil, nil, nil, Options{}).RetryTaskSpec()
+	require.Equal(t, []any{core.TaskCluster, time.Minute, 5 * time.Minute, true},
+		[]any{spec.Scope, spec.Every, spec.Timeout, spec.RequireWork})
+}
+
+// (8) A plugin's estimate is billed reserved with its reconcile entry, and
+// the reconcile loop settles it from the real usage.
+func TestPipelineReservedRowReconciles(t *testing.T) {
+	rf := reconcileFixture(t)
+	ctx := context.Background()
+	before := rf.balance()
+	rf.svc.Start(ctx)
+	rf.svc.Submit(rf.reserved("res-pipe", "task-pipe", core.UsageTokens{Input: 1000, Output: 100}))
+	waitFor(t, func() bool { return rf.scalar(`SELECT count(*) FROM pending_settlements`) == "1" })
+	require.Equal(t, StatusReserved, rf.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'res-pipe'`))
+	require.Equal(t, "vid task-pipe pending", rf.scalar(`SELECT p.plugin_key || ' ' || p.ref_id || ' ' || p.state
+		FROM pending_settlements p JOIN usage_logs u ON u.id = p.usage_log_id WHERE u.request_id = 'res-pipe'`))
+	require.True(t, before.Sub(rf.balance()).Equal(rf.cost("res-pipe")))
+
+	rf.plugin.parse = func(*monitorCall) (*pluginv1.ReconcileResult, error) {
+		return &pluginv1.ReconcileResult{State: pluginv1.ReconcileResult_SETTLED, Tokens: &pluginv1.UsageTokens{InputTokens: 4000, OutputTokens: 400}}, nil
+	}
+	rf.due()
+	rf.svc.ReconcileDue(ctx)
+	require.Equal(t, SettleStateSettled, rf.scalar(`SELECT state FROM pending_settlements`))
+	require.Equal(t, StatusBilled, rf.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'res-pipe'`))
+	require.True(t, before.Sub(rf.balance()).Equal(rf.cost("res-pipe")), "the reconcile moved the balance to the settled cost")
+	rf.svc.Stop(ctx)
+}
+
+// A row a retry marked failed (its cost reset) while the pool still held it
+// is billed by the pool at its price, not for free.
+func TestPoolBillsAtItsPriceAfterAFailedRetry(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.holdBilling()
+	_, err := f.svc.insert(ctx, []*core.UsageRecord{f.record("held", true)})
+	require.NoError(t, err)
+	in := <-f.svc.billing.queue
+	f.svc.markFailed(ctx, "held", 2, errors.New("retry failed"))
+	require.Equal(t, "failed 0.00000000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
+	require.NoError(t, f.svc.bill(ctx, in))
+	require.Equal(t, "billed 0.70800000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
+	f.assertBilledOnce(decimal.NewFromInt(10))
+}

@@ -223,8 +223,8 @@ type BillInput struct {
 	UsageID   int64
 	RequestID string
 	UserID    int64
-	// Reprice is a retry's new price; nil keeps the cost the row was
-	// inserted with.
+	// Reprice is the price to bill the row at (a retry's new one); nil
+	// keeps the row's. Its Detail may be empty: the row's is kept.
 	Reprice *BillPrice
 	// Recorded is the usage.recorded payload.
 	Recorded json.RawMessage
