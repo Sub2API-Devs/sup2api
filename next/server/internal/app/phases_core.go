@@ -211,6 +211,8 @@ func (b *boot) buildAccounts() error {
 		Locker: b.cl.Locker, CanWork: b.canWork,
 		// A test warns about a model without a price (CONTRACTS §122.5).
 		Priced: b.bill,
+		// Account probes resolve the global environment (CONTRACTS §163).
+		Environment: b.env,
 	})
 	// The protocols page counts the accounts a converter serves.
 	b.convChoices.UseAccounts(b.acc)
