@@ -36,10 +36,12 @@ func TestNormalizeRefusals(t *testing.T) {
 		"group models":    {func(c *Config) { c.Groups = []GroupRule{{GroupID: 1, Scope: ScopeAll, Models: []string{" "}}} }, "groups[0].models"},
 		"group scope":     {func(c *Config) { c.Groups = []GroupRule{{GroupID: 1, Scope: "some", Models: []string{"m"}}} }, "groups[0].scope"},
 		"group accounts":  {func(c *Config) { c.Groups = []GroupRule{{GroupID: 1, Scope: ScopeAccounts, Models: []string{"m"}}} }, "groups[0].account_ids"},
-		"group verifier":  {func(c *Config) { c.Groups = []GroupRule{{GroupID: 1, Scope: ScopeAll, Models: []string{"m"}, Verifier: "x"}} }, "groups[0].verifier"},
-		"account key":     {func(c *Config) { c.Accounts = map[string]AccountOverride{"07": {Mode: ModeExempt}} }, "the key must be an account id"},
-		"account mode":    {func(c *Config) { c.Accounts = map[string]AccountOverride{"7": {Mode: "maybe"}} }, "accounts.7.mode"},
-		"custom models":   {func(c *Config) { c.Accounts = map[string]AccountOverride{"7": {Mode: ModeCustom}} }, "accounts.7.models"},
+		"group verifier": {func(c *Config) {
+			c.Groups = []GroupRule{{GroupID: 1, Scope: ScopeAll, Models: []string{"m"}, Verifier: "x"}}
+		}, "groups[0].verifier"},
+		"account key":   {func(c *Config) { c.Accounts = map[string]AccountOverride{"07": {Mode: ModeExempt}} }, "the key must be an account id"},
+		"account mode":  {func(c *Config) { c.Accounts = map[string]AccountOverride{"7": {Mode: "maybe"}} }, "accounts.7.mode"},
+		"custom models": {func(c *Config) { c.Accounts = map[string]AccountOverride{"7": {Mode: ModeCustom}} }, "accounts.7.models"},
 	}
 	for name, tc := range cases {
 		c := Default()
