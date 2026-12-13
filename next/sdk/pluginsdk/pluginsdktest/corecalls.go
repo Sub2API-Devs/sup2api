@@ -34,6 +34,30 @@ func (f *FakeHost) Notify(ctx context.Context, in *pluginv1.NotifyRequest) (*plu
 	return f.NotifyFunc(ctx, in)
 }
 
+func (f *FakeHost) ListInspectableAccounts(ctx context.Context, in *pluginv1.ListInspectableAccountsRequest) (*pluginv1.ListInspectableAccountsResponse, error) {
+	if f.ListInspectableAccountsFunc == nil {
+		return nil, status.Error(codes.Unimplemented, "no ListInspectableAccounts handler")
+	}
+	return f.ListInspectableAccountsFunc(ctx, in)
+}
+
+func (f *FakeHost) ProbeAccountModel(ctx context.Context, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error) {
+	if err := protocol.CheckProbe(in); err != nil {
+		return nil, err
+	}
+	if f.ProbeAccountModelFunc == nil {
+		return nil, status.Error(codes.Unimplemented, "no ProbeAccountModel handler")
+	}
+	return f.ProbeAccountModelFunc(ctx, in)
+}
+
+func (f *FakeHost) SetInspectedAccountAutoState(ctx context.Context, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+	if f.SetInspectedAccountAutoStateFunc == nil {
+		return nil, status.Error(codes.Unimplemented, "no SetInspectedAccountAutoState handler")
+	}
+	return f.SetInspectedAccountAutoStateFunc(ctx, in)
+}
+
 // Serve marks userID as the caller of a request in flight until done is
 // called, as the host does around HTTPService.HandleHTTP. AccountScopeCheck
 // only answers about such a user.

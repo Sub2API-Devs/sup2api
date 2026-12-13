@@ -32,6 +32,7 @@ export const HOST_PERMISSION_RISK: Record<string, Risk> = {
   'gateway.endpoint': 'high',
   'platform.register': 'high',
   'accounts.auto_state': 'high',
+  'accounts.probe': 'high',
   'scheduler.rank': 'high',
   'sticky.clear': 'high',
   'payment.gateway': 'high',
