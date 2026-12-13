@@ -43,14 +43,17 @@ type UsageRecord struct {
 	// recorded only, never used as an idempotency key.
 	ClientRequestID string
 	UserID          int64
-	APIKeyID        int64
-	GroupID         int64
-	AccountID       *int64
-	PluginKey       string
-	PluginVersion   string
-	Platform        string // platform of the client endpoint
-	Protocol        string // protocol of the client endpoint
-	AccountType     string // type id of the account (declared by PluginKey)
+	// OverdraftLimit is the user's own overdraft limit for admission
+	// (BalanceGate), nil for the default; not stored.
+	OverdraftLimit *decimal.Decimal `json:"-"`
+	APIKeyID       int64
+	GroupID        int64
+	AccountID      *int64
+	PluginKey      string
+	PluginVersion  string
+	Platform       string // platform of the client endpoint
+	Protocol       string // protocol of the client endpoint
+	AccountType    string // type id of the account (declared by PluginKey)
 	// UpstreamProtocol is the protocol sent upstream; differs from Protocol
 	// when the core converted the request (ARCHITECTURE 6.6), "local" when
 	// the core answered a count_tokens request itself.
@@ -417,6 +420,9 @@ type UsageReservation struct {
 	// core clamps it with its own max_reconcile_age_sec; zero takes the
 	// core's default.
 	Deadline time.Duration
+	// TaskPublicID is the async task the entry settles, set by the core
+	// when it registers one (usage's registerTask); "" otherwise.
+	TaskPublicID string
 }
 
 type HookDecision struct {

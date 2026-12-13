@@ -85,6 +85,11 @@ type Config struct {
 	// Environment is the process layer of the environment variables
 	// (CONTRACTS §74.3): each declared ProcessEnv that is set.
 	Environment core.EnvironmentValues
+
+	// BillingWorkers and BillingQueue size usage's billing worker pool
+	// (SUB2API_BILLING_WORKERS, SUB2API_BILLING_QUEUE; CONTRACTS §63.7): 0
+	// takes the defaults, max(4, half the pool's connections) and 10000.
+	BillingWorkers, BillingQueue int
 }
 
 type ManagedConfig struct {
@@ -206,6 +211,12 @@ func Load(goos string) (*Config, error) {
 		return nil, fmt.Errorf("SUB2API_SESSION_IDLE_TTL must be positive and at most SUB2API_SESSION_MAX_TTL")
 	}
 	if c.Environment, err = environmentEnv(); err != nil {
+		return nil, err
+	}
+	if c.BillingWorkers, err = countEnv("SUB2API_BILLING_WORKERS", 1024); err != nil {
+		return nil, err
+	}
+	if c.BillingQueue, err = countEnv("SUB2API_BILLING_QUEUE", 1000000); err != nil {
 		return nil, err
 	}
 
@@ -343,6 +354,15 @@ func environmentEnv() (core.EnvironmentValues, error) {
 		}
 	}
 	return out, nil
+}
+
+// countEnv reads a count up to max; unset or 0 is the default.
+func countEnv(k string, max int64) (int, error) {
+	n, err := int64Env(k, 0)
+	if err == nil && (n < 0 || n > max) {
+		err = fmt.Errorf("%s must be between 0 (the default) and %d", k, max)
+	}
+	return int(n), err
 }
 
 func int64Env(k string, def int64) (int64, error) {
