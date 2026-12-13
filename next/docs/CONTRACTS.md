@@ -11230,7 +11230,7 @@ codex 全部上游请求：
 - `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。
 - `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
 - 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
-- `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`。
+- `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`（`follow` 时 `override` 为 `null`）。
 
 ### 164.4 检测执行与平台定时器
 
@@ -11249,7 +11249,7 @@ codex 全部上游请求：
 | `GET /verifiers` | read | `{items: [{id, name: {en, zh}, models}]}` |
 | `GET /catalog` | read | `{groups: [{id, name}], accounts: [{id, name, plugin_key, type, status, group_ids, native_protocols, inspectable_models}]}` |
 | `GET /config` · `PUT /config` | read · manage | `{version, updated_at, config}`（PUT 另有 `warnings`，如定时任务同步失败） |
-| `PUT /accounts/override` | manage | `{version, updated_at, override}` |
+| `PUT /accounts/override` | manage | `{version, updated_at, override, warnings}`（`follow` 时 `override` 为 `null`） |
 | `GET /results?group_id=&account_id=&q=&model=&state=&page=&page_size=` | read | `{stats: {total, matched, mismatched, pending, running, error}, items: [结果], page}`；`stats` 按 `state` 以外的条件统计，`page_size` 最多 200 |
 | `GET /summary?account_ids=1,2` | read | `{accounts: {"<id>": {total, matched, mismatched, pending, running, error, source, checked_at, models: [{model, state, top_model, top_probability}]}}}`，最多 500 个 id；没有受检模型的账号不出现 |
 | `GET /mismatched` | read | `{count, account_ids}`（最多 500 个 id，`count` 是全部） |

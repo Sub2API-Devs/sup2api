@@ -501,11 +501,11 @@ func TestOverridesAndTriggerOnAdd(t *testing.T) {
 	}
 
 	var ov struct {
-		Version  int64        `json:"version"`
-		Override overrideBody `json:"override"`
+		Version  int64         `json:"version"`
+		Override *overrideBody `json:"override"`
 	}
 	e.do("PUT", "/accounts/override", nil, overrideBody{AccountID: 10, Mode: rules.ModeExempt}, http.StatusOK, &ov)
-	if ov.Version != 2 || ov.Override.Mode != rules.ModeExempt {
+	if ov.Version != 2 || ov.Override == nil || ov.Override.Mode != rules.ModeExempt {
 		t.Fatalf("override = %+v", ov)
 	}
 	if r := e.results(nil); r.Stats.Total != 1 || r.Items[0].AccountID != 20 {
@@ -522,6 +522,9 @@ func TestOverridesAndTriggerOnAdd(t *testing.T) {
 		t.Fatalf("config = %+v", c)
 	}
 	e.do("PUT", "/accounts/override", nil, overrideBody{AccountID: 10, Mode: rules.ModeFollow}, http.StatusOK, &ov)
+	if ov.Override != nil {
+		t.Fatalf("follow answered an override: %+v", ov.Override)
+	}
 	if c := e.config(); len(c.Config.Accounts) != 1 {
 		t.Fatalf("follow kept the override: %+v", c.Config.Accounts)
 	}
