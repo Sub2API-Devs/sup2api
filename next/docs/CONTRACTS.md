@@ -11192,3 +11192,82 @@ codex 全部上游请求：
 ### 163.4 测试
 
 `sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`。
+
+## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13，讨论串 #49 块 B、C；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
+
+核对账号是否真的是它声称的模型。只检测**原生**声明并开放 `openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate` 之一的账号（§163.1 的 `native_protocols`），经 `ProbeAccountModel` 走账号自己的整条转发链路发挑战题，绝不经 `extra_protocols` 的转换；挑战题生成与概率计算在插件进程内完成，账号凭证与请求、回答不发往任何第三方。文案统一用中性的“模型检测 / Model Verification”“指纹相符 / 指纹不符 / 待检测”。
+
+### 164.1 清单
+
+- 能力：`app.jobs.v1`、`app.broadcast.v1`、`http.routes.v1`；宿主权限：`accounts.probe`（§163，高风险，不带 scope）、`net`（只给 Ikale 指纹参考数据的下载域名，数据只存内存、每天刷新）、`db.schema`、`jobs`、`broadcast`、`routes.admin`、`ui.menu`、`ui.native`。
+- 用户权限：`modelcheck:read`（默认 admin、operator：配置、验证组件、检测结果）、`modelcheck:manage`（默认 admin：改配置与单账号覆盖、发起检测）。
+- 菜单：`gateway` 区“模型检测”（`order` 270，紧随动态权重），页面 `dashboard` → 组件 `ModelCheckDashboard`。
+- 账号操作 `verify`（“立即检测模型”，`POST /run`，`bulk: true`，要 `modelcheck:manage`），行菜单与批量栏都有，请求体是核心的 `{account_ids}`。
+
+### 164.2 数据表（插件迁移 `migrations/0001_init.sql`，表名前缀 `plg_modelcheck__`，§130）
+
+| 表 | 主键 | 内容 |
+|---|---|---|
+| `plg_modelcheck__configs` | `id`（只有 1） | 配置文档 `config jsonb`、乐观锁 `version`、`updated_at` |
+| `plg_modelcheck__results` | `(account_id, model)` | 每个（账号、模型）的**最新**结论：`verifier`、`protocol`、`state`（`matched` / `mismatched` / `running` / `error`；没有行即“待检测” `pending`）、`top_model`、`top_probability`（0..1）、`probability_status`（`calibrated` / `uncalibrated`）、`top_candidates`（Top-3 `[{model, probability, score}]`）、`rounds_completed`、`message`、`checked_at` |
+
+核心表不加任何列；规则不再命中的（账号、模型）不显示，它的旧行不参与统计。
+
+### 164.3 配置与三级规则
+
+配置文档（`GET /config` 的 `config`，`PUT /config` 带 `{version, config}`，版本不一致 409）：
+
+```json
+{
+  "enabled": true, "verifier": "ikale", "rounds": 3,
+  "schedule_mode": "off | every | cron", "every": "24h", "cron": "0 3 * * *",
+  "trigger_on_add": false, "auto_disable_on_mismatch": false,
+  "groups": [{ "group_id": 1, "scope": "all | accounts", "account_ids": [], "models": ["gpt-6.3-astra"], "verifier": "" }],
+  "accounts": { "109": { "mode": "custom | exempt", "models": ["gpt-6.3-astra"], "verifier": "" } }
+}
+```
+
+- `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。
+- `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
+- 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
+- `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`。
+
+### 164.4 检测执行与平台定时器
+
+- 定时巡检是运行时任务 `periodic_verify`（`host.Tasks().Sync`，§77.8，集群任务，`plugin.modelcheck.periodic_verify` 出现在“系统 → 定时任务”）：`enabled` 关闭或 `schedule_mode: off` 时删除，否则按 `every` / `cron` 注册；插件启动和每次保存配置都同步一次。
+- 手动检测 `POST /run`（`{account_ids?, group_id?, models?, state?}`，各条件取交集，都不给为全部目标）把命中的（账号、模型）先标为 `running`，再各入队一个 `manual_verify` 任务（`UniqueKey` 按账号与模型去重，连点不会重复跑），立即返回 `{queued}`，不受控制台请求超时影响；不能入队的记为 `error`。`trigger_on_add` 打开时，保存配置后新纳入的（账号、模型）自动入队一次。
+- 每次检测完一个（账号、模型）就写库并广播，其他节点与控制台下次读取即见。
+
+### 164.5 自动停用
+
+`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`，插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (top match: <最高模型> <概率>%)`；账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。遵守账号与全局的自动停用开关，不覆盖手动停用；开关关闭时不停用，但相符后的解除照常。
+
+### 164.6 管理接口（`/api/v1/p/modelcheck`，全部 `scope: admin`）
+
+| 路由 | 权限 | 应答 `data` |
+|---|---|---|
+| `GET /verifiers` | read | `{items: [{id, name: {en, zh}, models}]}` |
+| `GET /catalog` | read | `{groups: [{id, name}], accounts: [{id, name, plugin_key, type, status, group_ids, native_protocols, inspectable_models}]}` |
+| `GET /config` · `PUT /config` | read · manage | `{version, updated_at, config}`（PUT 另有 `warnings`，如定时任务同步失败） |
+| `PUT /accounts/override` | manage | `{version, updated_at, override}` |
+| `GET /results?group_id=&account_id=&q=&model=&state=&page=&page_size=` | read | `{stats: {total, matched, mismatched, pending, running, error}, items: [结果], page}`；`stats` 按 `state` 以外的条件统计，`page_size` 最多 200 |
+| `GET /summary?account_ids=1,2` | read | `{accounts: {"<id>": {total, matched, mismatched, pending, running, error, source, checked_at, models: [{model, state, top_model, top_probability}]}}}`，最多 500 个 id；没有受检模型的账号不出现 |
+| `GET /mismatched` | read | `{count, account_ids}`（最多 500 个 id，`count` 是全部） |
+| `POST /run` | manage | `{queued}` |
+
+结果项：`account_id`、`account_name`、`plugin_key`、`account_type`、`account_status`、`native_protocol`、`source`、`source_group_ids`、`model`、`verifier`、`state`、`top_model`、`top_probability`、`probability_status`、`top_candidates`、`rounds_completed`、`message`（`error` 的原因）、`checked_at`。时间字段（`checked_at`、`updated_at`）控制台同时接受 unix 秒（0 为从未）与 RFC 3339 字符串（`null` 为从未）。
+
+### 164.7 原生界面（`ui/native`，入口注册 4 个组件）
+
+| 位置 | 组件 | 行为 |
+|---|---|---|
+| 页面 `dashboard` | `ModelCheckDashboard`（懒加载） | `STabs` 两页：“检测结果”（4 张计数卡，点击按状态筛选；分组、账号搜索、声明模型、状态筛选；“立即检测筛选结果”；结果表含原生协议、规则来源、状态、**比例最高模型 + 概率条 + 百分比**与 **Top-3 候选**、最近检测、单行“重测 / 立即检测”；有 `running` 时每 10 秒自动刷新）与“检测配置”（验证组件与默认策略卡，保存栏一次保存；分组规则卡与单账号配置卡的弹窗保存即生效，只改规则或覆盖，不带走策略卡未保存的修改）。`?tab=status|config`，`?account=<id>` 预置账号筛选后从地址栏去掉 |
+| `account.list.toolbar` | `ModelCheckMismatchChip` | `count > 0` 时显示“指纹不符 N”芯片（`danger`），点击 `setIds` 只看这些账号，再点清除；每 30 秒刷新；没有 `account:read` 时不请求、不显示 |
+| `account.list.quota` | `ModelCheckAccountBadge` | 同一 tick 的各行合并成一次 `GET /summary`（每批 `MAX_ACCOUNT_BATCH`）；不在结果里的账号不渲染。`running > 0` 为“检测中 M/T”（info），有不符为 `✗ 指纹 M/T`（danger），全部相符为 `✓ 指纹 T/T`（success），其余 `? 指纹 M/T`（gray），M 是相符数。悬停、聚焦或轻点弹出浮层：每个模型的 ✓ / ✗ / ? 与“最高: <模型> (<概率>)”，底部链接到插件页该账号的结果 |
+| `account.detail.tabs` | `ModelCheckAccountTab`（懒加载，标签名 `plugin.modelcheck.tabs.ModelCheckAccountTab`） | 摘要“指纹 M/T 相符”、配置来源（跟随分组规则 / 本账号单独配置 / 本账号已豁免 / 未纳管）、“单独配置本账号模型”内联面板（跟随 / 自定义（勾选账号的 `inspectable_models`，可手填补充）/ 豁免，保存调 `PUT /accounts/override` 后整页重读）、“立即检测本账号”；下方表格同结果表的模型、结论、最高概率模型与 Top-3、最近检测与“重测” |
+
+样式只在 `modelcheck.css`（`mc-` 前缀，只用 §23.4 的 8 个颜色变量），文案中英双语（`messages.spec.ts` 校验两种语言键一致、键都被用到、没有 vue-i18n 特殊字符、不含不中立的措辞）。控制台 mock：`web/mock/modelcheck.ts`（9 个路由与原生界面，账号 #30 `✓ 指纹 3/3`、#29 `✗ 指纹 2/4`、#19 待检测、#21 失败、#13 豁免），在 `web/mock/pluginui.ts` 登记。
+
+### 164.8 测试
+
+插件界面：`messages.spec.ts`；`decorations.spec.ts`（`/summary` 一次请求合并多行、`✓ 指纹 3/3`、`✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。

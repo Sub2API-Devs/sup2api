@@ -4,6 +4,7 @@ import { join, normalize } from 'node:path'
 import { now, on } from './router'
 import { moderationAsset, moderationUIPlugin } from './moderation'
 import { dynweightAsset, dynweightUIPlugin } from './dynweight'
+import { modelcheckAsset, modelcheckUIPlugin } from './modelcheck'
 import { codexAsset, codexUIPlugin } from './codex'
 import { controlsAsset, controlsUIPlugin } from './controls'
 import { mailerAsset, mailerUIPlugin } from './mailer'
@@ -28,6 +29,7 @@ const GUARD_DIST = fileURLToPath(new URL('../../plugins/guard/ui/native/dist/', 
 const uiPlugins = [
   moderationUIPlugin,
   dynweightUIPlugin,
+  modelcheckUIPlugin,
   codexUIPlugin,
   controlsUIPlugin,
   mailerUIPlugin,
@@ -179,6 +181,7 @@ export function pluginAsset(pathname: string): { type: string; body: string | Bu
   const [, key, path] = m
   if (key === 'moderation') return moderationAsset(path)
   if (key === 'dynweight') return dynweightAsset(path)
+  if (key === 'modelcheck') return modelcheckAsset(path)
   if (key === 'codex') return codexAsset(path)
   if (key === 'controls_demo') return controlsAsset(path)
   if (key === 'mailer') return mailerAsset(path)
