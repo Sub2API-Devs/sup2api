@@ -100,28 +100,27 @@ func TestExecutionCommitsTheReturnedUsage(t *testing.T) {
 	ctx := context.Background()
 	before := f.balance()
 	r := syncRecord(f, "returned-usage")
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
 	id := observe(t, f.svc, r, false)
 	reported := &pluginv1.UsageReport{Tokens: &pluginv1.UsageTokens{InputTokens: 10}}
 	commit := core.ExecutionCommit{ID: id, Operation: core.ExecutionOpUsage, Digest: core.FactDigest(reported), Record: r}
 
-	f.ledger.fail.Store(1)
-	if err := f.svc.CommitExecution(ctx, commit); err == nil {
-		t.Fatal("failed ledger transaction acknowledged")
-	}
-	if f.scalar(`SELECT count(*) FROM usage_logs`) != "0" || f.scalar(`SELECT state FROM plugin_executions WHERE id=$1`, id) != core.ExecutionStateObserved ||
-		f.scalar(`SELECT count(*) FROM request_precharges`) != "1" {
-		t.Fatal("failed commit left partial state")
-	}
+	// A billing failure does not undo the commit: the row is left failed,
+	// and RetryPending bills it once.
+	f.ledger.fail.Store(billTries)
 	if err := f.svc.CommitExecution(ctx, commit); err != nil {
+		t.Fatal(err)
+	}
+	if f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id=$1`, r.RequestID) != StatusFailed ||
+		f.scalar(`SELECT state FROM plugin_executions WHERE id=$1`, id) != core.ExecutionStateCommitted || !f.balance().Equal(before) {
+		t.Fatal("a commit whose billing failed")
+	}
+	if _, err := f.svc.RetryPending(ctx); err != nil {
 		t.Fatal(err)
 	}
 	charged := f.balance()
 	if f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id=$1`, r.RequestID) != StatusBilled ||
-		!before.Sub(charged).Equal(f.cost(r.RequestID)) || f.scalar(`SELECT count(*) FROM request_precharges`) != "0" {
-		t.Fatal("the commit did not bill once and release the precharge")
+		!before.Sub(charged).Equal(f.cost(r.RequestID)) {
+		t.Fatal("the retry did not bill once")
 	}
 	// The same facts again: nothing happens. Other facts: refused, and the
 	// committed ones stand.
@@ -184,12 +183,6 @@ func TestExecutionWithoutFactsClosesUnreported(t *testing.T) {
 	ctx := context.Background()
 	before := f.balance()
 	r := syncRecord(f, "nothing-returned")
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
-	if f.balance().Equal(before) {
-		t.Fatal("not precharged")
-	}
 	id := observe(t, f.svc, r, false)
 	for range 2 { // closing twice is closing once
 		if err := f.svc.CloseExecutionUnreported(ctx, core.ExecutionUnreported{ID: id, Reason: "no report"}); err != nil {
@@ -202,8 +195,8 @@ func TestExecutionWithoutFactsClosesUnreported(t *testing.T) {
 	if row != "free 0.00000000 false usage_unreported 0 unreported no report" {
 		t.Fatalf("unreported row = %q", row)
 	}
-	if !f.balance().Equal(before) || f.scalar(`SELECT count(*) FROM request_precharges`) != "0" || f.scalar(`SELECT count(*) FROM usage_logs`) != "1" {
-		t.Fatal("the precharge was not released exactly once")
+	if !f.balance().Equal(before) || f.scalar(`SELECT count(*) FROM usage_logs`) != "1" {
+		t.Fatal("the unreported request was charged or recorded twice")
 	}
 	// The host's reading stays as evidence.
 	var kept core.UsageRecord
@@ -248,9 +241,6 @@ func TestExecutionCloseAfterTheGatewaysFreeRecord(t *testing.T) {
 	ctx := context.Background()
 	before := f.balance()
 	r := syncRecord(f, "ack-lost")
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
 	id := observe(t, f.svc, r, false)
 	free := *r
 	free.Success, free.Billable, free.Price, free.Tokens, free.ErrorType = false, false, nil, core.UsageTokens{}, core.UsageErrorUnreported
@@ -287,9 +277,6 @@ func TestExecutionRecoveryMarksAndNeverBills(t *testing.T) {
 	}
 	past := fmt.Sprintf("%d seconds", int((core.ExecutionStaleAfter + time.Minute).Seconds()))
 	staleRec := syncRecord(f, "stale")
-	if err := f.bill.Precharge(ctx, staleRec); err != nil {
-		t.Fatal(err)
-	}
 	stale := observe(t, f.svc, staleRec, false)
 	age(stale, past)
 	// A live execution an hour old whose gateway keeps renewing it.
@@ -354,10 +341,6 @@ func TestExecutionWatchCommitsTaskAndMonitorSettles(t *testing.T) {
 	gen.pf.Endpoints = append(gen.pf.Endpoints, queryEndpoint())
 	before := f.balance()
 	r := f.reserved("watch", "raw-watch", core.UsageTokens{Input: 1000, Output: 100})
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
-	precharged := f.balance()
 	public, err := f.svc.BeginTask(ctx, core.TaskIntent{RequestID: r.RequestID, PluginKey: r.PluginKey, Kind: "video", UserID: r.UserID,
 		APIKeyID: r.APIKeyID, GroupID: r.GroupID, AccountID: 7, Model: r.Model, Protocol: r.Protocol})
 	if err != nil {
@@ -372,21 +355,25 @@ func TestExecutionWatchCommitsTaskAndMonitorSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.ledger.fail.Store(1)
-	if err = f.svc.CommitExecution(ctx, commit); err == nil {
-		t.Fatal("failed reserve acknowledged")
-	}
-	if f.scalar(`SELECT count(*) FROM async_tasks`) != "0" || f.scalar(`SELECT count(*) FROM usage_logs`) != "0" ||
-		f.scalar(`SELECT count(*) FROM request_precharges`) != "1" || !f.balance().Equal(precharged) {
-		t.Fatal("watch transaction leaked partial state")
-	}
+	// The billing pool fails: the task and its row commit, the row stays
+	// failed without a reconcile entry until RetryPending bills it, which
+	// registers the entry linked to the task.
+	f.ledger.fail.Store(billTries)
 	for range 2 {
 		if err = f.svc.CommitExecution(ctx, commit); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if f.scalar(`SELECT count(*) FROM async_tasks`) != "1" || f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='watch'`) != StatusFailed ||
+		f.scalar(`SELECT count(*) FROM pending_settlements`) != "0" || !f.balance().Equal(before) {
+		t.Fatal("watch commit with a failed billing")
+	}
+	if _, err := f.svc.RetryPending(ctx); err != nil {
+		t.Fatal(err)
+	}
 	reserved := f.balance()
-	if f.scalar(`SELECT count(*) FROM pending_settlements WHERE task_public_id=$1`, public) != "1" || f.scalar(`SELECT count(*) FROM request_precharges`) != "0" ||
+	if f.scalar(`SELECT count(*) FROM pending_settlements WHERE task_public_id=$1`, public) != "1" ||
+		f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='watch'`) != StatusReserved ||
 		!before.Sub(reserved).Equal(f.cost(r.RequestID)) || f.scalar(`SELECT state || ' ' || task_id FROM plugin_executions WHERE id=$1`, commit.ID) != "committed "+public {
 		t.Fatal("task, reserve and monitoring did not commit together, once")
 	}

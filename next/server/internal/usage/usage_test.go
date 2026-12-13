@@ -290,7 +290,9 @@ func TestSettleFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.LedgerID == nil || detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
+	// The row's charge is the ledger row usage:{request_id}, not in the detail.
+	if detail.LedgerID != nil || f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = 'usage:req-1'`) != "1" ||
+		detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
 		detail.Breakdown.Vars.Len != 180000 || detail.Inputs.Headers["anthropic-beta"] != "fast-mode" {
 		t.Fatalf("detail: %s", raw)
 	}
@@ -337,7 +339,7 @@ func TestRetryPending(t *testing.T) {
 		t.Fatalf("balance = %s", b)
 	}
 	// Retrying again does not double charge, and exhausted rows are skipped.
-	f.svc.opts.MaxAttempts = 2
+	f.svc.opts.MaxAttempts = 3 // req-lost: its insert, then one retry
 	n, _ = f.svc.RetryPending(ctx)
 	if n != 1 {
 		t.Fatalf("second retry examined %d", n)
@@ -373,7 +375,8 @@ func TestSubmitOverflow(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if s := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'q-2'`); s != "pending" {
+	// Not started, the billing pool bills on the caller's goroutine too.
+	if s := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'q-2'`); s != "billed" {
 		t.Fatalf("overflow status %s", s)
 	}
 }
@@ -533,7 +536,9 @@ func TestResponseMismatchInAnomalies(t *testing.T) {
 		t.Fatalf("marker still in billing_detail: %s", raw)
 	}
 	// Everything settlement writes is still there.
-	if detail.LedgerID == nil || detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
+	// The row's charge is the ledger row usage:{request_id}, not in the detail.
+	if detail.LedgerID != nil || f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = 'usage:req-mismatch'`) != "1" ||
+		detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
 		detail.Breakdown.Vars.Len != 180000 || detail.Inputs.Headers["anthropic-beta"] != "fast-mode" ||
 		detail.Inputs.Semantics != "exclusive" || detail.Attempts != 1 || !detail.TotalCost.Equal(detail.Cost) {
 		t.Fatalf("billing detail lost content: %s", raw)
@@ -560,7 +565,7 @@ func TestResponseMismatchSurvivesFailedSettlement(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	rec := f.record("req-mismatch-retry", true)
 	rec.ResponseMismatch = core.ResponseMismatchSSENotDeclared
 	f.svc.process(ctx, []*core.UsageRecord{rec})
@@ -625,7 +630,7 @@ func TestUsageExtractFallbackMarker(t *testing.T) {
 
 	free := f.record("req-fb-free", false)
 	free.UsageExtract = core.UsageExtractFallback
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	billed := f.record("req-fb", true)
 	billed.UsageExtract = core.UsageExtractFallback
 	f.svc.process(ctx, []*core.UsageRecord{free, billed})

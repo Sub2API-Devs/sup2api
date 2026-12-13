@@ -47,7 +47,7 @@ func TestTaskReceiveEmptyBody(t *testing.T) {
 func TestUsageTaskSpecs(t *testing.T) {
 	s := New(nil, nil, nil, nil, Options{})
 	retry := s.RetryTaskSpec()
-	if retry.Name != SettlementRetryTask || retry.Scope != core.TaskNode || !retry.RequireWork || retry.Every != 30*time.Second || retry.Timeout <= 0 {
+	if retry.Name != SettlementRetryTask || retry.Scope != core.TaskCluster || !retry.RequireWork || retry.Every != time.Minute || retry.Timeout != 5*time.Minute {
 		t.Fatalf("settlement retry: %+v", retry)
 	}
 	rec := s.ReconcileTaskSpec()
@@ -87,7 +87,7 @@ func TestSettlementRetryTask(t *testing.T) {
 	ctx := context.Background()
 	r := f.record("retry-task", true)
 	r.CreatedAt = time.Now().Add(-time.Hour)
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if got := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='retry-task'`); got != StatusFailed {
 		t.Fatalf("billing_status %s before the run", got)

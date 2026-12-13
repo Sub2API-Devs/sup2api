@@ -240,9 +240,12 @@ func (b rowBill) baseCost() *decimal.Decimal {
 	return &b.cost.base
 }
 
-// input is the BillUsage of the new pending row id of p.
+// input is the BillUsage of the new pending row id of p, at the price it
+// was inserted with: given again, so that a failed attempt's reset of the
+// row (markFailed) cannot make it free.
 func (b rowBill) input(id int64, p *pending) core.BillInput {
-	return billInput(id, p, b.cost.total, b.reserve, nil)
+	price := &core.BillPrice{Total: b.cost.total, Base: b.cost.base, Tier: b.tier, Expr: b.exprHash}
+	return billInput(id, p, b.cost.total, b.reserve, price)
 }
 
 // billInput is the BillUsage of the row id of p at total: billed, or

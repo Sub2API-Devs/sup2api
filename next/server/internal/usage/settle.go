@@ -37,6 +37,9 @@ func (s *Service) markFailed(ctx context.Context, requestID string, attempts int
 		Updates(map[string]any{
 			"billing_status": StatusFailed,
 			"billing_detail": gorm.Expr("billing_detail || ?::jsonb", patch),
+			// A failed row costs nothing until a retry prices it again.
+			"total_cost": decimal.Zero,
+			"base_cost":  gorm.Expr("NULL"),
 		}).Error; err != nil {
 		slog.ErrorContext(ctx, "usage: mark failed", "request_id", requestID, "err", err)
 	}
