@@ -841,29 +841,12 @@ func (s *Service) get(c *gin.Context) {
 
 // ---------------------------------------------------------------- create / update
 
-// nullable distinguishes an absent JSON field from an explicit null.
-type nullable[T any] struct {
-	Set   bool
-	Valid bool
-	V     T
-}
-
-func (n *nullable[T]) UnmarshalJSON(b []byte) error {
-	n.Set = true
-	if string(b) == "null" {
-		n.Valid = false
-		return nil
-	}
-	n.Valid = true
-	return json.Unmarshal(b, &n.V)
-}
-
 type input struct {
-	Name      *string         `json:"name"`
-	PluginKey string          `json:"plugin_key"`
-	Type      string          `json:"type"`
-	GroupIDs  *[]int64        `json:"group_ids"`
-	ProxyID   nullable[int64] `json:"proxy_id"`
+	Name      *string                 `json:"name"`
+	PluginKey string                  `json:"plugin_key"`
+	Type      string                  `json:"type"`
+	GroupIDs  *[]int64                `json:"group_ids"`
+	ProxyID   httpapi.Nullable[int64] `json:"proxy_id"`
 	// ProxyURL names a proxy by address instead of id (CONTRACTS §21.4); it
 	// is looked up or created when the account is saved. Blank means absent.
 	ProxyURL       *string            `json:"proxy_url"`
@@ -893,7 +876,7 @@ type input struct {
 	HeaderOverride json.RawMessage `json:"header_override"`
 	// Protocols replaces the protocols of the type's own platforms the
 	// account serves: null opens all of them, [] none, absent keeps them.
-	Protocols nullable[[]string] `json:"protocols"`
+	Protocols httpapi.Nullable[[]string] `json:"protocols"`
 	// ExtraProtocols replaces the protocols the type does not declare that
 	// the account serves through a conversion; absent keeps them, and on
 	// create opens none (a type's suggested protocols are the console's

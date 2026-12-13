@@ -47,6 +47,7 @@ func TestSettleGroupOnlyPrice(t *testing.T) {
 	}
 	before := f.balance()
 	f.svc.process(ctx, []*core.UsageRecord{now})
+	f.holdBilling() // retried is left pending, as by a crash
 	_, err = f.svc.insert(ctx, []*core.UsageRecord{retried})
 	require.NoError(t, err)
 	time.Sleep(5 * time.Millisecond)

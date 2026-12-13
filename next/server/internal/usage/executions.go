@@ -138,7 +138,7 @@ func (s *Service) CloseExecutionUnreported(ctx context.Context, in core.Executio
 	// the observation (stored, but its acknowledgement lost).
 	rec.SetUnreported(in.Reason)
 	free := &rec
-	_, err := s.insertAtomic(ctx, []*core.UsageRecord{free}, before, func(tx *gorm.DB, _ map[string]int64) error { return after(tx) }, true)
+	_, err := s.insertAtomic(ctx, []*core.UsageRecord{free}, before, func(tx *gorm.DB, _ map[string]int64) error { return after(tx) })
 	if err != nil {
 		return ignoreDone(err)
 	}
@@ -175,15 +175,15 @@ func ignoreDone(err error) error {
 }
 
 // insertExecutionRecord writes the usage record of an execution in one
-// transaction between before and after; inserting it settles it or, free,
-// releases the request's precharge.
+// transaction between before and after; a billable one is billed after the
+// commit.
 func (s *Service) insertExecutionRecord(ctx context.Context, rec *core.UsageRecord, before func(*gorm.DB) error, after func(*gorm.DB) error) error {
 	_, err := s.insertAtomic(ctx, []*core.UsageRecord{rec}, before, func(tx *gorm.DB, ids map[string]int64) error {
 		if _, ok := ids[rec.RequestID]; !ok {
 			return refused("usage identity already recorded")
 		}
 		return after(tx)
-	}, true)
+	})
 	return err
 }
 

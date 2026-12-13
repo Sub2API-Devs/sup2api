@@ -2,71 +2,44 @@ package billing
 
 import (
 	"context"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
-func TestPrechargeConcurrentAdmissionAndIdempotentRelease(t *testing.T) {
+// A request precharged by a core before thread #50 (a reservation row and
+// its ledger row) is refunded once, however often its release runs: the
+// path RetryPending keeps for one release, for a rolling upgrade.
+func TestLegacyPrechargeReleaseIsIdempotent(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	uid := e.user("precharge@test.invalid")
-	e.exec(`INSERT INTO user_balances(user_id,balance) VALUES($1,1)`, uid)
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for _, id := range []string{"request-a", "request-b"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- e.svc.Precharge(ctx, &core.UsageRecord{RequestID: id, UserID: uid, Price: &core.PriceRule{Expression: "flat(0.75)"}, RateMultiplier: decimal.NewFromInt(1)})
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	success := 0
-	for err := range errs {
-		if err == nil {
-			success++
-		} else if core.AsError(err).Code != core.ErrInsufficientBalance.Code {
-			t.Fatal(err)
-		}
-	}
-	if success != 1 {
-		t.Fatalf("admitted %d requests", success)
-	}
-	var id string
-	if err := e.db.SQL.QueryRowContext(ctx, `SELECT request_id FROM request_precharges`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.svc.Precharge(ctx, &core.UsageRecord{RequestID: id, UserID: uid, Price: &core.PriceRule{Expression: "flat(0.75)"}, RateMultiplier: decimal.NewFromInt(1)}); err != nil {
-		t.Fatal(err)
-	}
-	var balance decimal.Decimal
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT balance FROM user_balances WHERE user_id=$1`, uid).Scan(&balance)
-	if !balance.Equal(decimal.RequireFromString("0.25")) {
-		t.Fatalf("balance %s", balance)
-	}
+	uid := e.user("legacy-precharge@test.invalid")
+	e.exec(`INSERT INTO user_balances(user_id,balance) VALUES($1,0.25)`, uid)
+	e.exec(`INSERT INTO balance_ledger(user_id,delta,balance_after,kind,ref_type,ref_id,idempotency_key,note)
+		VALUES($1,-0.75,0.25,'usage','precharge','old','precharge:old','request precharge')`, uid)
+	e.exec(`INSERT INTO request_precharges(request_id,user_id,amount) VALUES('old',$1,0.75)`, uid)
 	for range 2 {
-		if err := e.db.Tx(ctx, func(tx *gorm.DB) error { _, err := e.svc.ReleasePrechargeTx(ctx, tx, uid, id); return err }); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, e.db.Tx(ctx, func(tx *gorm.DB) error { _, err := e.svc.ReleasePrechargeTx(ctx, tx, uid, "old"); return err }))
 	}
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT balance FROM user_balances WHERE user_id=$1`, uid).Scan(&balance)
-	if !balance.Equal(decimal.NewFromInt(1)) {
-		t.Fatalf("refund balance %s", balance)
-	}
+	require.True(t, e.balance(uid).Equal(decimal.NewFromInt(1)), "refund balance %s", e.balance(uid))
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM request_precharges`))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM balance_ledger WHERE idempotency_key='precharge_release:old'`))
 }
 
 func TestPreConsumeSettings(t *testing.T) {
 	e := newEnv(t)
 	uid := e.user("settings@test.invalid")
 	out := data(e.mustCall(uid, 200, "GET", "/settings/billing", nil))
-	if out["pre_consume_tokens"] != float64(500) {
+	if out["pre_consume_tokens"] != float64(500) || out["max_overdraft_per_user"] != "0" {
 		t.Fatalf("default: %v", out)
 	}
 	e.mustCall(uid, 200, "PUT", "/settings/billing", map[string]any{"pre_consume_tokens": 1200})
@@ -81,75 +54,126 @@ func TestPreConsumeSettings(t *testing.T) {
 			t.Fatalf("accepted %v", v)
 		}
 	}
+	// The default overdraft limit: 0 to 1000000, 8 decimal places.
+	out = data(e.mustCall(uid, 200, "PUT", "/settings/billing", map[string]any{"max_overdraft_per_user": "12.5"}))
+	require.Equal(t, "12.5", out["max_overdraft_per_user"])
+	st, err := loadSettings(context.Background(), e.db.Gorm)
+	require.NoError(t, err)
+	require.Equal(t, "12.5", st.MaxOverdraftPerUser.String())
+	require.Equal(t, int64(1200), st.PreConsumeTokens, "a patch keeps the other fields")
+	for _, v := range []string{"-1", "1000000.1", "0.000000001"} {
+		code, _ := e.call(uid, "PUT", "/settings/billing", map[string]any{"max_overdraft_per_user": v})
+		require.Equal(t, 400, code, "accepted %s", v)
+	}
 }
 
-// One precharge used to be a dozen serial statements, half of them repeated
-// by ApplyTx. The merged path must keep every value and every refusal the
-// same: reservation, ledger row, balance, event, idempotent replay and the
-// rolled-back balance row of an insufficient first charge.
-func TestPrechargeReservationLedgerAndReplay(t *testing.T) {
+// Admission: the cached balance minus the estimate must stay above
+// min_balance minus the overdraft limit, the user's own or the settings'
+// default; equal is refused. Nothing is written.
+func TestAdmissionOverdraftBoundaries(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	uid := e.user("precharge-path@test.invalid")
-	record := func(id string) *core.UsageRecord {
-		return &core.UsageRecord{RequestID: id, UserID: uid, Price: &core.PriceRule{Expression: "flat(0.75)"}, RateMultiplier: decimal.NewFromInt(1)}
+	uid := e.user("admission@test.invalid")
+	e.seed(uid, "1")
+	rec := func(estimate string, own *decimal.Decimal) *core.UsageRecord {
+		return &core.UsageRecord{RequestID: "r-" + estimate, UserID: uid, OverdraftLimit: own,
+			Price: &core.PriceRule{Expression: "flat(" + estimate + ")"}, RateMultiplier: decimal.NewFromInt(1)}
 	}
-	var n int
-	if err := e.svc.Precharge(ctx, record("r1")); core.AsError(err).Code != core.ErrInsufficientBalance.Code {
-		t.Fatalf("no balance row: %v", err)
+	insufficient := func(err error) bool { return core.AsError(err).Code == core.ErrInsufficientBalance.Code }
+
+	// Default 0: balance 1 admits an estimate below 1, not 1 itself.
+	require.NoError(t, e.svc.Precharge(ctx, rec("0.99", nil)))
+	require.True(t, insufficient(e.svc.Precharge(ctx, rec("1", nil))), "equal to the line")
+	require.NoError(t, e.svc.CheckBalance(ctx, uid, nil))
+
+	// The settings' default lowers the line: 1 - 3 > 0 - 2.5 holds, 1 - 3.5 does not.
+	e.exec(`INSERT INTO settings(key, value) VALUES('billing', '{"max_overdraft_per_user":"2.5"}')
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`)
+	e.svc.invalidate()
+	require.NoError(t, e.svc.Precharge(ctx, rec("3", nil)))
+	require.True(t, insufficient(e.svc.Precharge(ctx, rec("3.5", nil))))
+
+	// The user's own limit wins, lower or higher than the default.
+	require.True(t, insufficient(e.svc.Precharge(ctx, rec("3", dec("0")))))
+	require.NoError(t, e.svc.Precharge(ctx, rec("10", dec("9.5"))))
+	require.True(t, insufficient(e.svc.Precharge(ctx, rec("10.5", dec("9.5")))))
+
+	// A negative balance within the limit is admitted, below it is not.
+	e.mr.Del(balanceKey(uid))
+	_, err := e.svc.Apply(ctx, core.LedgerChange{UserID: uid, Amount: decimal.NewFromInt(3), Kind: core.LedgerKindAdminAdjust, IdempotencyKey: "debit"})
+	require.NoError(t, err)
+	require.NoError(t, e.svc.CheckBalance(ctx, uid, nil), "-2 > -2.5")
+	require.True(t, insufficient(e.svc.CheckBalance(ctx, uid, dec("2"))), "-2 is not above -2")
+	err = e.svc.CheckBalance(ctx, uid, dec("1"))
+	require.Equal(t, map[string]any{"balance": "-2", "min_balance": "0", "overdraft_limit": "1", "estimate": "0"}, core.AsError(err).Details)
+
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM request_precharges`))
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM balance_ledger WHERE ref_type = 'precharge'`))
+}
+
+// Admission makes no PostgreSQL round trip while the balance is cached and
+// the settings are loaded; a miss of many requests at once reads the
+// balance once (singleflight).
+func TestAdmissionRoundTrips(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	uid := e.user("admission-trips@test.invalid")
+	e.seed(uid, "5")
+	db, trace := testutil.Traced(e.db)
+	svc := New(db, e.rdb, e.bus, event.NewPublisher(db), nil)
+	t.Cleanup(svc.Close)
+	rec := &core.UsageRecord{RequestID: "r", UserID: uid, Price: &core.PriceRule{Expression: "flat(1)"}, RateMultiplier: decimal.NewFromInt(1)}
+	require.NoError(t, svc.Precharge(ctx, rec)) // loads the settings
+	trace.Take()
+	for range 5 {
+		require.NoError(t, svc.CheckBalance(ctx, uid, nil))
+		require.NoError(t, svc.Precharge(ctx, rec))
 	}
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM user_balances WHERE user_id=$1`, uid).Scan(&n)
-	if n != 0 {
-		t.Fatal("refused first charge left the balance row it had created")
+	require.Empty(t, trace.Take(), "admission on a cached balance")
+
+	// Hold the balance read until every request has missed the cache.
+	e.mr.Del(balanceKey(uid))
+	lock := e.begin()
+	require.NoError(t, lock.Exec(`LOCK TABLE user_balances IN ACCESS EXCLUSIVE MODE`).Error)
+	var wg sync.WaitGroup
+	errs := make(chan error, 50)
+	for range 50 {
+		wg.Go(func() { errs <- svc.CheckBalance(ctx, uid, nil) })
 	}
-	if _, err := e.svc.Apply(ctx, core.LedgerChange{UserID: uid, Amount: decimal.NewFromInt(1), Credit: true, Kind: core.LedgerKindAdminAdjust, IdempotencyKey: "seed"}); err != nil {
-		t.Fatal(err)
+	e.waitForLockWaiters(1)
+	time.Sleep(200 * time.Millisecond) // the other 49 join the flight
+	require.NoError(t, lock.Commit().Error)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
 	}
-	if err := e.svc.Precharge(ctx, record("r1")); err != nil {
-		t.Fatal(err)
+	reads := 0
+	for _, st := range trace.Take() {
+		if strings.Contains(st, `FROM "balance_ledger"`) {
+			reads++
+		}
 	}
-	var balance, delta, after, amount decimal.Decimal
-	var kind, refType, refID, key, note string
-	if err := e.db.SQL.QueryRowContext(ctx, `SELECT balance FROM user_balances WHERE user_id=$1`, uid).Scan(&balance); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.SQL.QueryRowContext(ctx, `SELECT delta,balance_after,kind,ref_type,ref_id,idempotency_key,note FROM balance_ledger WHERE idempotency_key='precharge:r1'`).
-		Scan(&delta, &after, &kind, &refType, &refID, &key, &note); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.SQL.QueryRowContext(ctx, `SELECT amount FROM request_precharges WHERE request_id='r1' AND user_id=$1`, uid).Scan(&amount); err != nil {
-		t.Fatal(err)
-	}
-	if !balance.Equal(decimal.RequireFromString("0.25")) || !delta.Equal(decimal.RequireFromString("-0.75")) ||
-		!after.Equal(decimal.RequireFromString("0.25")) || !amount.Equal(decimal.RequireFromString("0.75")) ||
-		kind != core.LedgerKindUsage || refType != "precharge" || refID != "r1" || key != "precharge:r1" || note != "request precharge" {
-		t.Fatalf("charged %s/%s/%s/%s %s %s %s %s %q", balance, delta, after, amount, kind, refType, refID, key, note)
-	}
-	// Replay: success, nothing charged, nothing emitted.
-	if err := e.svc.Precharge(ctx, record("r1")); err != nil {
-		t.Fatal(err)
-	}
-	var events, ledger int
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT balance FROM user_balances WHERE user_id=$1`, uid).Scan(&balance)
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE type='balance.changed' AND payload->>'user_id'=$1`, strconv.FormatInt(uid, 10)).Scan(&events)
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM balance_ledger WHERE user_id=$1`, uid).Scan(&ledger)
-	if !balance.Equal(decimal.RequireFromString("0.25")) || events != 2 || ledger != 2 {
-		t.Fatalf("replay charged again: balance %s events %d ledger %d", balance, events, ledger)
-	}
-	// Insufficient: no reservation, no ledger row, balance untouched.
-	if err := e.svc.Precharge(ctx, record("r2")); core.AsError(err).Code != core.ErrInsufficientBalance.Code {
-		t.Fatalf("insufficient: %v", err)
-	}
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM request_precharges WHERE request_id='r2'`).Scan(&n)
-	if n != 0 {
-		t.Fatal("insufficient precharge left a reservation")
-	}
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM balance_ledger WHERE idempotency_key='precharge:r2'`).Scan(&n)
-	if n != 0 {
-		t.Fatal("insufficient precharge wrote a ledger row")
-	}
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT balance FROM user_balances WHERE user_id=$1`, uid).Scan(&balance)
-	if !balance.Equal(decimal.RequireFromString("0.25")) {
-		t.Fatalf("insufficient precharge changed the balance to %s", balance)
-	}
+	require.Equal(t, 1, reads, "balance reads for one miss")
+}
+
+// A balance read stuck in PostgreSQL holds admission no longer than the
+// request's own context; the read itself goes on, bounded, for the others.
+func TestAdmissionHonoursTheRequestContext(t *testing.T) {
+	e := newEnv(t)
+	uid := e.user("admission-stuck@test.invalid")
+	e.seed(uid, "5")
+	e.mr.Del(balanceKey(uid))
+	lock := e.begin()
+	require.NoError(t, lock.Exec(`LOCK TABLE user_balances IN ACCESS EXCLUSIVE MODE`).Error)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := e.svc.CheckBalance(ctx, uid, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.NoError(t, lock.Commit().Error)
+	// The flight finishes after the lock and fills the cache.
+	require.Eventually(t, func() bool { return e.mr.Exists(balanceKey(uid)) }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, e.svc.CheckBalance(context.Background(), uid, nil))
 }

@@ -120,23 +120,20 @@ func BenchmarkHotSettlerInsertBatch(b *testing.B) {
 	})
 }
 
-// Settlement of a pending row whose request was precharged: one
-// transaction locking the row (SELECT ... FOR UPDATE), the ledger statement
-// (billing settleSQL: release the precharge, apply the charge), the
-// balance.changed events, the usage_logs update and the usage.recorded
-// event. The precharge and the insert before it are not timed.
-func BenchmarkHotSettle(b *testing.B) {
+// Billing a pending row (CONTRACTS §63.7): one autocommitted statement
+// (billing billUsageSQL: the status gate, the balance, the ledger row and
+// the events). The insert before it is not timed.
+func BenchmarkHotBillUsage(b *testing.B) {
 	s := newBenchSettler(b)
+	s.svc.billing.running.Store(true) // keep the inserted rows pending
 	ctx := context.Background()
-	prepare := func(i int) *pending {
+	prepare := func(i int) core.BillInput {
 		rec := s.record(i, true)
-		if err := s.bill.Precharge(ctx, rec); err != nil {
-			b.Fatal(err)
-		}
 		s.insert(b, rec)
-		return fromRecord(rec)
+		in := <-s.svc.billing.queue
+		return in
 	}
-	benchEach(b, prepare, func(p *pending) error { return s.svc.settle(ctx, p, false) })
+	benchEach(b, prepare, func(in core.BillInput) error { return s.svc.bill(ctx, in) })
 }
 
 // benchEach times run on a new argument each iteration, which prepare makes
