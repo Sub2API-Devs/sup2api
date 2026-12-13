@@ -77,6 +77,10 @@ export default {
   },
   roleScopes: '该角色的范围：{list}',
   owner: '所属',
+  overdraftLimit: '透支上限',
+  overdraftLimitHint: '允许余额低于最低余额多少美元仍放行请求。留空表示跟随计费设置里的默认透支上限，填 0 表示不允许透支。',
+  overdraftFollowGlobal: '跟随全局默认',
+  overdraftInvalid: '请输入不小于 0 的数字，最多 8 位小数，或留空',
   ownerHint: '他属于哪个用户：该用户及其上级能按“自己及下级”的权限管理他。留空表示不属于任何人。',
   onlyDirect: '仅直属',
   ownerErrors: {

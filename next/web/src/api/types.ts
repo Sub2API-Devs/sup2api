@@ -62,6 +62,8 @@ export interface User {
   owner_id?: number | null
   /** Email of the owner, kept after the user was deleted. */
   owner_email?: string | null
+  /** Overdraft limit in USD (users.overdraft_limit, CONTRACTS §25.8): null follows the billing setting max_overdraft_per_user. Returned by the user detail. */
+  overdraft_limit?: Money | null
   last_login_at?: string | null
   created_at?: string
 }
@@ -1252,6 +1254,8 @@ export interface BillingSettings {
 	pre_consume_tokens: number
   min_balance: Money
   big_cost_warning_usd: Money
+  /** Default overdraft limit in USD (CONTRACTS §25.8): how far below min_balance a user may be admitted, unless the user sets overdraft_limit. 0–1000000, at most 8 decimals (default "0"). */
+  max_overdraft_per_user: Money
   /** What a request pays when its client hangs up mid-answer (CONTRACTS §25.8). */
   client_disconnect_policy: 'precharge' | 'continue' | 'free'
 }
@@ -1264,7 +1268,7 @@ export interface GatewaySettings {
   platform_call_timeout_ms: number
   /** Default hook timeout when the manifest sets none, 50–2000 ms (default 300). */
   default_hook_timeout_ms: number
-  /** Timeout of the per-request platform RPCs before scheduling that are not hooks (ResolveModel, EstimateUsage for the pre-charge), 50–2000 ms (default 300). */
+  /** Timeout of the per-request platform RPCs before scheduling that are not hooks (ResolveModel, EstimateUsage for the admission estimate), 50–2000 ms (default 300). */
   platform_hotpath_timeout_ms: number
   /** Requests that may queue for a session's bound account when it is full, 0–10000 (default 3); 0 turns this queue off. */
   queue_sticky_max_waiting: number

@@ -65,29 +65,30 @@ func TestTaskImmediateBillingWithoutReservationAndRetry(t *testing.T) {
 		t.Fatal("fixed fee created an unnecessary reservation")
 	}
 
-	// The fee settles in the commit's transaction: a settlement failure
-	// fails the commit and leaves nothing behind, and the gateway's retry of
-	// the same commit registers and charges once.
-	f.ledger.fail.Store(1)
+	// The fee is billed after the commit: a billing failure leaves the
+	// task and its row committed, the row failed, and RetryPending charges
+	// the fee once; the gateway's retry of the commit changes nothing.
+	f.ledger.fail.Store(billTries)
 	before = f.balance()
 	reg := submission("retry-fixed-fee", false)
 	commit, err := observeTask(f.svc, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.svc.CommitExecution(ctx, commit); err == nil {
-		t.Fatal("a commit whose settlement failed was acknowledged")
-	}
-	if f.scalar(`SELECT count(*) FROM usage_logs WHERE request_id='retry-fixed-fee'`) != "0" || f.scalar(`SELECT count(*) FROM async_tasks WHERE public_id=$1`, reg.PublicID) != "0" || !f.balance().Equal(before) {
-		t.Fatal("failed commit left a task, a row or a charge")
-	}
 	for range 2 {
 		if err = f.svc.CommitExecution(ctx, commit); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='retry-fixed-fee'`) != StatusFailed ||
+		f.scalar(`SELECT count(*) FROM async_tasks WHERE public_id=$1`, reg.PublicID) != "1" || !f.balance().Equal(before) {
+		t.Fatal("a commit whose billing failed")
+	}
+	if n, err := f.svc.RetryPending(ctx); err != nil || n != 1 {
+		t.Fatal("failed fee not retried", n, err)
+	}
 	if f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='retry-fixed-fee'`) != StatusBilled || !before.Sub(f.balance()).Equal(fee) {
-		t.Fatal("retried commit did not charge the fee once")
+		t.Fatal("the retry did not charge the fee once")
 	}
 	if n, err := f.svc.RetryPending(ctx); err != nil || n != 0 {
 		t.Fatal("already billed task retried", n, err)
