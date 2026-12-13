@@ -130,7 +130,7 @@ describe('the settings page', () => {
     wrapper.unmount()
   })
 
-  it('edits the default overdraft limit (CONTRACTS §163): shown, checked and saved as a decimal string', async () => {
+  it('edits the default overdraft limit (CONTRACTS §165): shown, checked and saved as a decimal string', async () => {
     api.get.mockImplementation(path =>
       Promise.resolve(path === '/settings/billing' ? { pre_consume_tokens: 500, min_balance: '0', big_cost_warning_usd: '10', max_overdraft_per_user: '5', client_disconnect_policy: 'continue' } : {})
     )

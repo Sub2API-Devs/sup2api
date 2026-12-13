@@ -278,6 +278,26 @@ type HostServiceClient interface {
 	// must be of an account type this plugin declares (another plugin's
 	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
 	RefreshAccountQuota(ctx context.Context, in *RefreshAccountQuotaRequest, opts ...grpc.CallOption) (*RefreshAccountQuotaResponse, error)
+	// Lists groups and non-deleted accounts with their natively exposed built-in
+	// dialogue protocols (openai.chat, openai.responses, anthropic.messages,
+	// gemini.generate), without credentials, settings or proxy secrets.
+	// Requires host permission "accounts.probe".
+	ListInspectableAccounts(ctx context.Context, in *ListInspectableAccountsRequest, opts ...grpc.CallOption) (*ListInspectableAccountsResponse, error)
+	// Sends one internal diagnostic prompt to account_id on model using ONLY the
+	// account's natively declared and exposed dialogue protocol (never converted
+	// extra_protocols) and the account's full native forwarding stack (model
+	// mapping, param/header overrides, environment, plugin Execute/ExecuteStream,
+	// account proxy, netguard and CLI transport bridge), without billing any API
+	// key or triggering gateway failure-policy cooldowns.
+	// Requires host permission "accounts.probe".
+	ProbeAccountModel(ctx context.Context, in *ProbeAccountModelRequest, opts ...grpc.CallOption) (*ProbeAccountModelResponse, error)
+	// Applies or clears an automatic disable prefixed with "<plugin_key>: " on
+	// any account inspected by the calling plugin. ACTION_DISABLE auto-disables
+	// the account (respecting global and per-account auto_disable switches, never
+	// overriding manual disabled); ACTION_CLEAR lifts only automatic disables
+	// whose reason starts with "<plugin_key>: ".
+	// Requires host permission "accounts.probe".
+	SetInspectedAccountAutoState(ctx context.Context, in *SetInspectedAccountAutoStateRequest, opts ...grpc.CallOption) (*SetAccountAutomaticStateResponse, error)
 }
 
 type hostServiceClient struct {
@@ -657,6 +677,33 @@ func (c *hostServiceClient) RefreshAccountQuota(ctx context.Context, in *Refresh
 	return out, nil
 }
 
+func (c *hostServiceClient) ListInspectableAccounts(ctx context.Context, in *ListInspectableAccountsRequest, opts ...grpc.CallOption) (*ListInspectableAccountsResponse, error) {
+	out := new(ListInspectableAccountsResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ListInspectableAccounts", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) ProbeAccountModel(ctx context.Context, in *ProbeAccountModelRequest, opts ...grpc.CallOption) (*ProbeAccountModelResponse, error) {
+	out := new(ProbeAccountModelResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ProbeAccountModel", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) SetInspectedAccountAutoState(ctx context.Context, in *SetInspectedAccountAutoStateRequest, opts ...grpc.CallOption) (*SetAccountAutomaticStateResponse, error) {
+	out := new(SetAccountAutomaticStateResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/SetInspectedAccountAutoState", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostServiceServer is the server API for HostService service.
 // All implementations must embed UnimplementedHostServiceServer
 // for forward compatibility
@@ -917,6 +964,26 @@ type HostServiceServer interface {
 	// must be of an account type this plugin declares (another plugin's
 	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
 	RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error)
+	// Lists groups and non-deleted accounts with their natively exposed built-in
+	// dialogue protocols (openai.chat, openai.responses, anthropic.messages,
+	// gemini.generate), without credentials, settings or proxy secrets.
+	// Requires host permission "accounts.probe".
+	ListInspectableAccounts(context.Context, *ListInspectableAccountsRequest) (*ListInspectableAccountsResponse, error)
+	// Sends one internal diagnostic prompt to account_id on model using ONLY the
+	// account's natively declared and exposed dialogue protocol (never converted
+	// extra_protocols) and the account's full native forwarding stack (model
+	// mapping, param/header overrides, environment, plugin Execute/ExecuteStream,
+	// account proxy, netguard and CLI transport bridge), without billing any API
+	// key or triggering gateway failure-policy cooldowns.
+	// Requires host permission "accounts.probe".
+	ProbeAccountModel(context.Context, *ProbeAccountModelRequest) (*ProbeAccountModelResponse, error)
+	// Applies or clears an automatic disable prefixed with "<plugin_key>: " on
+	// any account inspected by the calling plugin. ACTION_DISABLE auto-disables
+	// the account (respecting global and per-account auto_disable switches, never
+	// overriding manual disabled); ACTION_CLEAR lifts only automatic disables
+	// whose reason starts with "<plugin_key>: ".
+	// Requires host permission "accounts.probe".
+	SetInspectedAccountAutoState(context.Context, *SetInspectedAccountAutoStateRequest) (*SetAccountAutomaticStateResponse, error)
 	mustEmbedUnimplementedHostServiceServer()
 }
 
@@ -1046,6 +1113,15 @@ func (UnimplementedHostServiceServer) ListConverterStatus(context.Context, *List
 }
 func (UnimplementedHostServiceServer) RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RefreshAccountQuota not implemented")
+}
+func (UnimplementedHostServiceServer) ListInspectableAccounts(context.Context, *ListInspectableAccountsRequest) (*ListInspectableAccountsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListInspectableAccounts not implemented")
+}
+func (UnimplementedHostServiceServer) ProbeAccountModel(context.Context, *ProbeAccountModelRequest) (*ProbeAccountModelResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProbeAccountModel not implemented")
+}
+func (UnimplementedHostServiceServer) SetInspectedAccountAutoState(context.Context, *SetInspectedAccountAutoStateRequest) (*SetAccountAutomaticStateResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetInspectedAccountAutoState not implemented")
 }
 func (UnimplementedHostServiceServer) mustEmbedUnimplementedHostServiceServer() {}
 
@@ -1798,6 +1874,60 @@ func _HostService_RefreshAccountQuota_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostService_ListInspectableAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListInspectableAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ListInspectableAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ListInspectableAccounts",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ListInspectableAccounts(ctx, req.(*ListInspectableAccountsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_ProbeAccountModel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeAccountModelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ProbeAccountModel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ProbeAccountModel",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ProbeAccountModel(ctx, req.(*ProbeAccountModelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_SetInspectedAccountAutoState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetInspectedAccountAutoStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).SetInspectedAccountAutoState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/SetInspectedAccountAutoState",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).SetInspectedAccountAutoState(ctx, req.(*SetInspectedAccountAutoStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostService_ServiceDesc is the grpc.ServiceDesc for HostService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1968,6 +2098,18 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RefreshAccountQuota",
 			Handler:    _HostService_RefreshAccountQuota_Handler,
+		},
+		{
+			MethodName: "ListInspectableAccounts",
+			Handler:    _HostService_ListInspectableAccounts_Handler,
+		},
+		{
+			MethodName: "ProbeAccountModel",
+			Handler:    _HostService_ProbeAccountModel_Handler,
+		},
+		{
+			MethodName: "SetInspectedAccountAutoState",
+			Handler:    _HostService_SetInspectedAccountAutoState_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -342,6 +342,32 @@ type PluginAccountRequester interface {
 	SendPluginAccountRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
 }
 
+// AccountProber (owner: account, optional on the PluginAccountReader) serves
+// the account probe calls of HostService for a plugin holding the
+// "accounts.probe" grant, which the caller has checked (CONTRACTS §163). It
+// reaches the accounts of EVERY plugin, never handing the calling plugin a
+// credential, a setting or a proxy.
+//
+//   - ListInspectableAccounts lists every group and every live account with
+//     the dialogue protocols of protocol.ProbeProtocols its type declares
+//     and it serves natively.
+//   - ProbeAccountModel sends one prompt to an account on such a protocol
+//     through the account's own forwarding stack (model mapping, overrides,
+//     egress with proxy and transport bridge, the plugin's Execute or
+//     ExecuteStream) and decodes the answer. Nothing is billed or recorded
+//     on the account and no failure policy runs. A model the account does
+//     not serve natively is refused (code "no_native_protocol"); a failed
+//     exchange is not an error: the answer says why.
+//   - SetInspectedAccountAutoState disables an account automatically with a
+//     reason prefixed "<pluginKey>: " (the account's and the global
+//     auto_disable switches decide, a manual disable stays), or lifts only
+//     an automatic disable with that prefix.
+type AccountProber interface {
+	ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error)
+	ProbeAccountModel(ctx context.Context, pluginKey string, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error)
+	SetInspectedAccountAutoState(ctx context.Context, pluginKey string, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error)
+}
+
 // PluginQuotaRefresher (owner: account, optional on the PluginAccountReader)
 // serves HostService.RefreshAccountQuota (CONTRACTS §159): the forced active
 // quota query of GET /accounts/:id/quota?force=true for one of the plugin's
