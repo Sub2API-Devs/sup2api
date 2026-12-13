@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -119,7 +120,9 @@ func TestPipelineTwoNodesOneUser(t *testing.T) {
 		require.Equal(t, failing, n)
 	}
 	// Its insert and the two runs (a run at start may have counted too).
-	require.GreaterOrEqual(t, f.scalar(`SELECT min((billing_detail->>'attempts')::int) FROM usage_logs WHERE billing_status = 'failed'`), "3")
+	minAttempts, err := strconv.Atoi(f.scalar(`SELECT min((billing_detail->>'attempts')::int) FROM usage_logs WHERE billing_status = 'failed'`))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, minAttempts, 3)
 	f.assertBilledOnce(start)
 }
 
@@ -283,4 +286,95 @@ func TestPoolBillsAtItsPriceAfterAFailedRetry(t *testing.T) {
 	require.NoError(t, f.svc.bill(ctx, in))
 	require.Equal(t, "billed 0.70800000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
 	f.assertBilledOnce(decimal.NewFromInt(10))
+}
+
+// A batch whose retries use up its time still has its good records
+// inserted one by one, each with time of its own; only the bad one is lost.
+func TestProcessRecordsOutliveTheBatchTimeout(t *testing.T) {
+	f := newFixture(t)
+	bad := f.record("bad-nul", true)
+	bad.ErrorMessage = "nul \x00 byte" // text cannot hold it: the INSERT fails
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	f.svc.process(ctx, []*core.UsageRecord{f.record("good-1", true), bad, f.record("good-2", false)})
+	require.Equal(t, "good-1 good-2", f.scalar(`SELECT string_agg(request_id, ' ' ORDER BY request_id) FROM usage_logs`))
+	require.Equal(t, "billed", f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'good-1'`))
+}
+
+// A task whose usage row is not billed yet (failed here; pending alike) is
+// asked about again later, without spending an attempt and without the
+// plugin; once billed, it reconciles as before.
+func TestTaskWithUnbilledUsageIsRescheduled(t *testing.T) {
+	rf := reconcileFixtureWith(t, &core.Account{AccountRef: core.AccountRef{ID: 7, PluginKey: "vid", Type: "vid_key"}, Status: "active"})
+	f, ctx := rf.fixture, context.Background()
+	gen := f.svc.rec.Registry.Current().(*recGen)
+	gen.pf.Endpoints = append(gen.pf.Endpoints, queryEndpoint())
+	r := f.reserved("unbilled-task", "raw-unbilled", core.UsageTokens{Input: 1000, Output: 100})
+	id, err := f.svc.BeginTask(ctx, core.TaskIntent{RequestID: r.RequestID, PluginKey: r.PluginKey, Kind: "video", UserID: r.UserID,
+		APIKeyID: r.APIKeyID, GroupID: r.GroupID, AccountID: 7, Model: r.Model, Protocol: r.Protocol})
+	require.NoError(t, err)
+	body := []byte(`{"id":"raw-unbilled","status":"queued"}`)
+	require.NoError(t, f.svc.ReceiveTask(ctx, r.RequestID, 200, body, ""))
+	f.ledger.fail.Store(billTries)
+	require.NoError(t, commitTask(f.svc, core.TaskRegistration{PublicID: id, UpstreamID: "raw-unbilled", Kind: "video", Snapshot: body,
+		IDPaths: []string{"id"}, Deadline: time.Hour, Record: r}))
+	require.Equal(t, StatusFailed, f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'unbilled-task'`))
+
+	asked := 0
+	rf.plugin.parse = func(*monitorCall) (*pluginv1.ReconcileResult, error) {
+		asked++
+		return &pluginv1.ReconcileResult{State: pluginv1.ReconcileResult_SETTLED, TaskSnapshotJson: `{"id":"raw-unbilled","status":"succeeded"}`,
+			Tokens: &pluginv1.UsageTokens{InputTokens: 1000, OutputTokens: 100}}, nil
+	}
+	_, err = f.db.SQL.ExecContext(ctx, `UPDATE async_tasks SET next_check_at = now() WHERE public_id = $1`, id)
+	require.NoError(t, err)
+	es, err := f.svc.claimTasks(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, es, 1)
+	f.svc.reconcileTask(ctx, es[0])
+	require.Zero(t, asked, "the plugin was asked about an unbilled task")
+	require.Equal(t, "pending 0 true usage row not billed yet", f.scalar(`SELECT observation_status || ' ' || attempts || ' ' ||
+		(next_check_at > now() + interval '30 seconds') || ' ' || last_error FROM async_tasks WHERE public_id = $1`, id))
+	es, err = f.svc.claimTasks(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, es, "claimed again at once")
+
+	_, err = f.svc.RetryPending(ctx)
+	require.NoError(t, err)
+	require.Equal(t, StatusReserved, f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'unbilled-task'`))
+	_, err = f.db.SQL.ExecContext(ctx, `UPDATE async_tasks SET next_check_at = now() WHERE public_id = $1`, id)
+	require.NoError(t, err)
+	es, err = f.svc.claimTasks(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, es, 1)
+	f.svc.reconcileTask(ctx, es[0])
+	require.Equal(t, 1, asked)
+	require.Equal(t, StatusBilled, f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'unbilled-task'`))
+}
+
+// cancellingLedger stops the run (cancel) in the middle of a BillUsage.
+type cancellingLedger struct {
+	*flakyLedger
+	cancel context.CancelFunc
+}
+
+func (c *cancellingLedger) BillUsage(ctx context.Context, _ core.BillInput) (core.BillResult, error) {
+	c.cancel()
+	<-ctx.Done()
+	return core.BillResult{}, ctx.Err()
+}
+
+// A retry cut short by Stop (its context cancelled) does not count as a
+// failed attempt.
+func TestRetryStoppedCountsNoAttempt(t *testing.T) {
+	f := newFixture(t)
+	f.holdBilling()
+	_, err := f.svc.insert(context.Background(), []*core.UsageRecord{f.record("stopped", true)})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(f.db, &cancellingLedger{flakyLedger: f.ledger, cancel: cancel}, f.bill, event.NewPublisher(f.db), Options{RetryAfter: time.Millisecond})
+	_, err = svc.RetryPending(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "pending 1", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') FROM usage_logs WHERE request_id = 'stopped'`))
 }

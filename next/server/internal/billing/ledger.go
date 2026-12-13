@@ -169,9 +169,12 @@ func (s *Service) Balance(ctx context.Context, userID int64) (decimal.Decimal, e
 		}
 	}
 	// Behind the Redis cache: only a miss reads PostgreSQL, once per user
-	// however many of the user's requests miss together.
-	v, err, _ := s.balanceLoads.Do(x.Itoa64(userID), func() (any, error) {
-		ctx := context.WithoutCancel(ctx)
+	// however many of the user's requests miss together. The read is the
+	// flight's, bounded by balanceReadTimeout; each request waits for it
+	// no longer than its own ctx.
+	ch := s.balanceLoads.DoChan(x.Itoa64(userID), func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), balanceReadTimeout)
+		defer cancel()
 		var bal decimal.Decimal
 		var lastID int64
 		if err := balanceRead(store.G(ctx, s.db.Gorm), userID).Row().Scan(&bal, &lastID); err != nil {
@@ -180,11 +183,19 @@ func (s *Service) Balance(ctx context.Context, userID int64) (decimal.Decimal, e
 		s.CacheBalance(ctx, userID, lastID, bal)
 		return bal, nil
 	})
-	if err != nil {
-		return decimal.Zero, err
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return decimal.Zero, r.Err
+		}
+		return r.Val.(decimal.Decimal), nil
+	case <-ctx.Done():
+		return decimal.Zero, ctx.Err()
 	}
-	return v.(decimal.Decimal), nil
 }
+
+// balanceReadTimeout bounds the PostgreSQL read behind a balance cache miss.
+const balanceReadTimeout = 5 * time.Second
 
 // meetsMin checks if balance meets the minimum threshold: balance > min.
 func meetsMin(balance, min decimal.Decimal) bool {

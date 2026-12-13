@@ -153,6 +153,9 @@ func (s *Service) RetryPending(ctx context.Context) (int, error) {
 			break
 		}
 		if err := s.retryOne(ctx, p); err != nil {
+			if ctx.Err() != nil {
+				break // stopped, not failed: the attempt does not count
+			}
 			s.markFailed(ctx, p.RequestID, p.Attempts+1, err)
 		}
 	}

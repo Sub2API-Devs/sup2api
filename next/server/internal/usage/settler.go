@@ -296,12 +296,9 @@ func (s *Service) worker(ctx context.Context) {
 // batchTimeout bounds the insert of one batch.
 const batchTimeout = 30 * time.Second
 
-// processAlone processes batch under a timeout of its own.
-func (s *Service) processAlone(batch []*core.UsageRecord) {
-	ctx, cancel := context.WithTimeout(context.Background(), batchTimeout)
-	defer cancel()
-	s.process(ctx, batch)
-}
+// processAlone processes batch on its own, unaffected by the worker's
+// cancellation.
+func (s *Service) processAlone(batch []*core.UsageRecord) { s.process(context.Background(), batch) }
 
 // drain processes whatever is still queued at shutdown, each batch under a
 // timeout of its own.
@@ -324,10 +321,14 @@ func (s *Service) drain() {
 	}
 }
 
-// process persists a batch; insertAtomic hands its billable rows to the
-// billing pool.
+// process persists a batch, within batchTimeout; when the batch cannot be
+// written, each record is tried alone, each within recordTimeout of its
+// own, so that the batch's retries cannot use up the time of the records.
+// insertAtomic hands the billable rows to the billing pool.
 func (s *Service) process(ctx context.Context, batch []*core.UsageRecord) {
-	err := s.insertRetrying(ctx, batch)
+	bctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	err := s.insertRetrying(bctx, batch)
+	cancel()
 	switch {
 	case err == nil:
 	case len(batch) > 1:
@@ -337,6 +338,9 @@ func (s *Service) process(ctx context.Context, batch []*core.UsageRecord) {
 		logLost(batch[0], err)
 	}
 }
+
+// recordTimeout bounds the insert of one record tried alone.
+const recordTimeout = 10 * time.Second
 
 // insertRetrying inserts batch, trying three times with a growing pause.
 func (s *Service) insertRetrying(ctx context.Context, batch []*core.UsageRecord) (err error) {
@@ -367,9 +371,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // insertEach inserts the records of batch one by one, logging each one lost.
 func (s *Service) insertEach(ctx context.Context, batch []*core.UsageRecord) {
 	for _, rec := range batch {
-		if _, err := s.insert(ctx, []*core.UsageRecord{rec}); err != nil {
+		rctx, cancel := detached(ctx, recordTimeout)
+		if _, err := s.insert(rctx, []*core.UsageRecord{rec}); err != nil {
 			logLost(rec, err)
 		}
+		cancel()
 	}
 }
 
