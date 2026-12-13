@@ -9,6 +9,7 @@
 /dynweight/dynweight
 /guard/guard
 /mailer/mailer
+/modelcheck/modelcheck
 /moderation/moderation
 /payment/payment
 /*/*.exe
