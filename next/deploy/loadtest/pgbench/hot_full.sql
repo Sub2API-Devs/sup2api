@@ -21,7 +21,7 @@ VALUES ('lt-' || gen_random_uuid(), :uid, :uid, 900001, 'openai.chat', '/v1/chat
         'loadtest-model', 200, true, 1000, 200, :micro / 1000000.0, 'pending')
 RETURNING id AS usage_id \gset
 
-WITH row AS (
+WITH billed AS (
     UPDATE usage_logs u
     SET billing_status = CASE WHEN false THEN 'reserved' ELSE 'billed' END,
         total_cost     = COALESCE(NULL::numeric, u.total_cost),
@@ -31,35 +31,31 @@ WITH row AS (
         expr_hash      = COALESCE(NULL::varchar, u.expr_hash)
     WHERE u.id = :usage_id AND u.billing_status IN ('pending', 'failed')
     RETURNING u.id, u.request_id, u.user_id, u.total_cost, u.billing_status
-),
-bal AS (
+), bal AS (
     INSERT INTO user_balances AS b (user_id, balance)
-    SELECT r.user_id, -r.total_cost FROM row r WHERE r.total_cost > 0
+    SELECT r.user_id, -r.total_cost FROM billed r WHERE r.total_cost > 0
     ON CONFLICT (user_id) DO UPDATE SET balance = b.balance + EXCLUDED.balance, updated_at = now()
-    RETURNING b.balance
-),
-led AS (
+    RETURNING b.user_id, b.balance
+), led AS (
     INSERT INTO balance_ledger (user_id, delta, balance_after, kind, ref_type, ref_id,
-                                idempotency_key, operator_id, plugin_key, note)
+        idempotency_key, operator_id, plugin_key, note)
     SELECT r.user_id, -r.total_cost, b.balance, 'usage', 'usage', r.request_id,
-           'usage:' || r.request_id, NULL, NULL, ''
-    FROM row r, bal b
-    RETURNING id, delta, balance_after
-),
-ps AS (
-    INSERT INTO pending_settlements (plugin_key, ref_id, usage_log_id, account_id, next_check_at, deadline_at)
-    SELECT NULL::varchar, NULL::varchar, r.id, NULL::bigint, NULL::timestamptz, NULL::timestamptz
-    FROM row r WHERE r.billing_status = 'reserved'
+        'usage:' || r.request_id, NULL, NULL, ''
+    FROM billed r JOIN bal b ON b.user_id = r.user_id
+    RETURNING id, user_id, delta, balance_after
+), ps AS (
+    INSERT INTO pending_settlements (plugin_key, ref_id, usage_log_id, account_id, next_check_at, deadline_at, task_public_id)
+    SELECT ''::varchar, ''::varchar, r.id, NULL::bigint, NULL::timestamptz, NULL::timestamptz, NULLIF('', '')
+    FROM billed r WHERE r.billing_status = 'reserved'
     ON CONFLICT (plugin_key, ref_id) DO NOTHING
     RETURNING id
-),
-ev AS (
+), ev AS (
     INSERT INTO events (type, payload)
-    SELECT 'usage.recorded', jsonb_build_object('request_id', r.request_id, 'user_id', r.user_id, 'billing_status', r.billing_status) FROM row r
+    SELECT 'usage.recorded', jsonb_build_object('request_id', r.request_id, 'user_id', r.user_id, 'billing_status', r.billing_status) FROM billed r
     UNION ALL
-    SELECT 'balance.changed', jsonb_build_object('user_id', :uid, 'ledger_id', l.id,
-           'delta', trim_scale(l.delta)::text, 'balance_after', trim_scale(l.balance_after)::text, 'kind', 'usage')
+    SELECT 'balance.changed', jsonb_build_object('user_id', l.user_id, 'ledger_id', l.id,
+        'delta', trim_scale(l.delta)::text, 'balance_after', trim_scale(l.balance_after)::text, 'kind', 'usage')
     FROM led l
 )
-SELECT EXISTS (SELECT 1 FROM row), COALESCE((SELECT id FROM led), 0),
-       COALESCE((SELECT balance_after FROM led), 0), (SELECT count(*) FROM ps);
+SELECT EXISTS (SELECT 1 FROM billed), COALESCE((SELECT id FROM led), 0),
+       COALESCE((SELECT balance_after FROM led), 0), EXISTS (SELECT 1 FROM ps);
