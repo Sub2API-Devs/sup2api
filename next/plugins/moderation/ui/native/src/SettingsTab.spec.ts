@@ -53,7 +53,7 @@ const DEFAULTS = {
   enabled: false, fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
   auto_watch: true, watch_days: 30, error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, store_text: true,
   hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
-  max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
+  max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, input_max_chars: 12000,
   input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
   mode: 'enforce', api_key: ''
 }
@@ -66,7 +66,6 @@ delete STORED.api_key
 const PAGES = {
   settings: [
     'enabled',
-    'verdict_cache_days',
     'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
     'block_status', 'block_message',
     'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
@@ -81,7 +80,7 @@ const LEGAL: Record<string, unknown> = {
   enabled: true, fail_policy: 'close_pre', block_status: 451, block_message: 'blocked', auto_watch: false, watch_days: 60, error_rate_alert_percent: 50,
   notify_webhook_url: 'https://hooks.example/new', notify_webhook_secret: 'new-secret', record_pass: true,
   store_text: false, hit_retention_days: 365, other_retention_days: 60,
-  stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000, verdict_cache_days: 0,
+  stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000,
   input_max_chars: 1000, input_max_chunks: 4, input_max_images: 0,
   max_inflight_mb: 256, min_chars: 10
 }
@@ -100,7 +99,6 @@ const ILLEGAL: Record<string, unknown[]> = {
   max_concurrency: [0, 257, 1.5],
   queue_size: [0, 100001, 1.5],
   ttft_timeout_ms: [999, 60001, 1000.5],
-  verdict_cache_days: [-1, 31, 0.5],
   input_max_chars: [255, 100001, 256.5],
   input_max_chunks: [0, 33, 1.5],
   input_max_images: [-1, 33, 0.5],

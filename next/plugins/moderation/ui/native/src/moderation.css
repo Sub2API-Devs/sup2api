@@ -169,8 +169,6 @@ html.dark {
   width: 0.875rem;
   height: 0.875rem;
 }
-/* the replay mark at the end of a result badge (ResultBadge) */
-svg.mod-replay-mark,
 svg.mod-lock-icon {
   width: 0.75rem;
   height: 0.75rem;
@@ -864,10 +862,6 @@ p.mod-text-danger {
   align-items: center;
   font-size: 0.75rem;
 }
-/* the note above the trace of a replayed cached hit */
-.mod-replay-note {
-  margin-bottom: 0.5rem;
-}
 .mod-stage-card .mod-sub,
 .mod-stage-card p {
   margin: 0;
@@ -1140,12 +1134,4 @@ p.mod-text-danger {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.75rem;
-}
-
-/* records: the exact block cache match (EventDetail) */
-.mod-exact-match {
-  border: 1px solid rgb(59 130 246 / 0.35);
-  background: rgb(59 130 246 / 0.05);
-  border-radius: 0.5rem;
-  padding: 0.75rem 0.875rem;
 }

@@ -398,7 +398,7 @@ describe('the save of a settings page', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(corePut).toHaveBeenCalledTimes(1)
-    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', enabled: true, verdict_cache_days: 0, other_retention_days: 40 })
+    expect((corePut.mock.calls[0][1] as { values: Record<string, unknown> }).values).toEqual({ mode: 'observe', enabled: true, other_retention_days: 40 })
   })
 
   it.each(['settings', 'watch'] as const)('drops the stored 0.1 API key on a save of the %s page', async (page) => {

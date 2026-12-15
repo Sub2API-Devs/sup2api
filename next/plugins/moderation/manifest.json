@@ -162,12 +162,6 @@
       "permission": "moderation:manage"
     },
     {
-      "method": "POST",
-      "path": "/verdict-cache/clear",
-      "scope": "admin",
-      "permission": "moderation:manage"
-    },
-    {
       "method": "GET",
       "path": "/events/:id",
       "scope": "admin",
@@ -587,8 +581,8 @@
     {
       "id": "kv",
       "reason": {
-        "en": "Share the verdict cache between nodes",
-        "zh": "在节点之间共享审核判定缓存"
+        "en": "Share the state of flow alerts between nodes",
+        "zh": "在节点之间共享流程告警状态"
       }
     },
     {

@@ -6,13 +6,11 @@ import DurationInput from './DurationInput.vue'
 import JevQuestionsEditor from './JevQuestionsEditor.vue'
 import JevQuestionsView from './JevQuestionsView.vue'
 import { copyQuestions } from './questions'
-import VerdictCacheRow from './VerdictCacheRow.vue'
 import { BLOCK_FORMATS, blockResponse, type BlockFormat } from './blockPreview'
 import { enumOptions, joinList } from './format'
 import { applyFieldErrors, type FieldErrors } from './forms'
 import { mergeSettings, type PageValues } from './settingsMerge'
 import {
-  CACHE_DAYS_KEY,
   currentSettings,
   displayValues,
   JEV_KEY,
@@ -37,15 +35,13 @@ import type { JevQuestions } from './types'
 // settingsForm.ts SECTIONS whose page is this one (nav.ts settings, or the
 // watch list's rules block), the advanced ones folded, each key edited
 // by the control of its kind, plus the block response preview per API
-// format, the verdict cache row and the Jev default question set. useForm
+// format and the Jev default question set. useForm
 // checks the rules of settingsForm.ts while typing; the plugin's
 // ValidateSettings is the final check.
 //
 // The stored values are brought to the current keys (settingsForm.ts
 // currentSettings): retired keys are shown folded into their new keys and
 // any save drops the keys the plugin no longer accepts and the 0.1 API key.
-// Under the cache days, moderation:manage users can empty the verdict cache
-// of every node (VerdictCacheRow).
 //
 // A save re-reads the stored values and writes back only the keys of this
 // page edited since it loaded (settingsMerge.ts), so a change made elsewhere
@@ -75,8 +71,6 @@ const saving = ref(false)
 
 /** The stored values when the page loaded (currentSettings), and this page's values then (what a save compares with). */
 let loaded: Record<string, unknown> = {}
-/** The stored settings keep the verdict cache off (verdict_cache_days = 0). */
-const cacheOff = ref(false)
 const initial = ref<PageValues>({})
 
 const { data, loading, error, reload } = useAsync(() => Promise.all([fetchPluginSettings(), fetchDefaults()]), () => t('settingsTab.loadFailed'))
@@ -89,7 +83,6 @@ watch(data, (v) => {
   serverErrors.value = {}
   form.clearValidate()
   loaded = stored
-  cacheOff.value = stored[CACHE_DAYS_KEY] === 0
   initial.value = pageValues()
 })
 onMounted(reload)
@@ -265,7 +258,6 @@ const jevOptions = computed(() => [
                 <JevQuestionsView v-else-if="defaults" :questions="defaults.builtin" />
               </div>
             </SSettingRow>
-            <VerdictCacheRow v-if="k === CACHE_DAYS_KEY" :off="cacheOff" />
             <SSettingRow v-if="k === 'block_message'" :label="t('settingsTab.preview')" stacked>
               <div class="mod-form mod-setting-wide">
                 <SSegmented v-model="format" :options="formatOptions" size="sm" />

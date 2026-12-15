@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SCode, SCopyButton, SDescriptions, SHint, SModal, SSectionTitle, SSpinner, type DescItem } from '@sub2api/ui'
-import ReplayBadge from './ReplayBadge.vue'
-import MatchBadge from './MatchBadge.vue'
 import ResultBadge from './ResultBadge.vue'
 import CategoryChips from './CategoryChips.vue'
 import TraceView from './TraceView.vue'
@@ -25,8 +23,7 @@ import { useAsync } from './useAsync'
 // structured input message; manage users review a suspicious record (hit,
 // block) or delete any. userLink=false (the user drawer, already showing
 // the user) leaves the user as plain text. filterable (the records tab)
-// offers to filter the list by the record's endpoint or session, and by the
-// request a replayed hit took its verdict from (filter). A 0.10.0 record
+// offers to filter the list by the record's endpoint or session (filter). A 0.10.0 record
 // says how its flow was found (a warning when its binding did not apply) and
 // what decided checking first or in the background, instead of the mode.
 const props = withDefaults(defineProps<{ open: boolean; eventId: number | null; userLink?: boolean; filterable?: boolean }>(), { userLink: true })
@@ -168,8 +165,6 @@ const fields = computed<DescItem[]>(() => {
     <div v-else-if="ev" class="mod-detail">
       <div class="mod-detail-head">
         <ResultBadge :result="ev.result" />
-        <ReplayBadge v-if="ev.replayed" />
-        <MatchBadge :match="ev.match" />
         <VerdictBadge :event="ev" />
         <SBadge v-if="ev.timing">{{ enumLabel('timing', ev.timing) }}</SBadge>
         <SBadge v-if="ev.mode && !ev.level_source" :tone="modeTone(ev.mode)">{{ enumLabel('mode', ev.mode) }}</SBadge>
@@ -180,13 +175,6 @@ const fields = computed<DescItem[]>(() => {
       <SAlert v-if="ev.flow_fallback" tone="warning" data-testid="mod-match-fallback">
         {{ t('detail.matchFallbackHint', { id: ev.flow_fallback.flow_id, reason: fallbackReason(ev) }) }}
       </SAlert>
-      <section v-if="ev.match === 'exact'" class="mod-exact-match" data-testid="mod-exact-match">
-        <SSectionTitle tag="p">{{ t('exactMatch.title') }}</SSectionTitle>
-        <p class="mod-sub">
-          {{ t('exactMatch.hint') }}
-          <template v-if="ev.trace?.cache?.source_request_id">{{ t('exactMatch.source', { id: ev.trace.cache.source_request_id }) }}</template>
-        </p>
-      </section>
       <SAlert v-if="ev.reason" tone="neutral" :icon="false" :title="t('detail.f.reason')"><span class="mod-prewrap">{{ ev.reason }}</span></SAlert>
       <SAlert v-if="ev.error" tone="danger" :title="t('detail.f.error')"><span class="mod-prewrap">{{ ev.error }}</span></SAlert>
 
@@ -194,7 +182,7 @@ const fields = computed<DescItem[]>(() => {
 
       <div v-if="ev.trace">
         <SSectionTitle tag="p">{{ t('detail.trace') }}</SSectionTitle>
-        <TraceView :trace="ev.trace" :request-link="filterable" @show-request="filterBy({ request_id: $event })" />
+        <TraceView :trace="ev.trace" />
       </div>
 
       <FlowSnapshotCard v-if="ev.flow_snapshot" :snapshot="ev.flow_snapshot" :name="ev.flow_name" :current="ev.flow_current_version" />

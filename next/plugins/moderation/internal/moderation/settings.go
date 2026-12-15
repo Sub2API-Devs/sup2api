@@ -66,13 +66,11 @@ type Settings struct {
 	// binding applies.
 	Enabled bool `json:"enabled"`
 
-	InputMaxChars int `json:"input_max_chars"`
-	MinChars      int `json:"min_chars"`
-	// VerdictCacheDays is how long a cached verdict lives; 0 = no cache.
-	VerdictCacheDays int `json:"verdict_cache_days"`
-	MaxConcurrency   int `json:"max_concurrency"`
-	QueueSize        int `json:"queue_size"`
-	TTFTTimeoutMs    int `json:"ttft_timeout_ms"`
+	InputMaxChars  int `json:"input_max_chars"`
+	MinChars       int `json:"min_chars"`
+	MaxConcurrency int `json:"max_concurrency"`
+	QueueSize      int `json:"queue_size"`
+	TTFTTimeoutMs  int `json:"ttft_timeout_ms"`
 
 	// Chunking and admission (CONTRACTS §72.4, §72.5; 0.6.0). A request with
 	// more chunks than input_max_chunks is sampled (0.16.0: always).
@@ -118,8 +116,6 @@ const DefaultBlockMessage = "Your request was blocked by content moderation. Ple
 
 // Settings fixed since 0.16.0 (CONTRACTS §72.10): what they were by default.
 const (
-	// cacheEntries caps the verdict cache of a node (cache_entries).
-	cacheEntries = 100000
 	// errorTextMaxChars is the text an error record keeps
 	// (error_text_max_chars).
 	errorTextMaxChars = 2000
@@ -133,16 +129,11 @@ const (
 	FailClosePre = "close_pre" // a pre request is refused with 503
 )
 
-// MsgHistoryHit follows the deny message of a replayed hit: the hit is in content the request sent again - the history
-// of a conversation, mostly - so rewording the new message does not help.
-const MsgHistoryHit = "The conversation history contains content that was already flagged; please clear the context and try again."
-
 // DefaultSettings returns the defaults of every setting.
 func DefaultSettings() Settings {
 	return Settings{
 		InputMaxChars: 12000, MinChars: 2,
-		VerdictCacheDays: 7,
-		MaxConcurrency:   16, QueueSize: 1000, TTFTTimeoutMs: 10000,
+		MaxConcurrency: 16, QueueSize: 1000, TTFTTimeoutMs: 10000,
 		InputMaxChunks: 8, InputMaxImages: 8, MaxInflightMB: 128,
 		BlockStatus: 403, BlockMessage: DefaultBlockMessage, FailPolicy: FailOpen,
 		StoreText:        true,
@@ -247,14 +238,6 @@ type retiredKey struct {
 
 // retiredKeys are the only retired keys read; nothing else of them is.
 var retiredKeys = []retiredKey{
-	// 0 keeps the verdict cache off, anything else is rounded up to whole
-	// days (at most 7, the old maximum of 604800 seconds).
-	{"cache_ttl_seconds", "verdict_cache_days", func(d decoder, s *Settings) {
-		var ttl float64
-		if d.num("cache_ttl_seconds", &ttl) {
-			s.VerdictCacheDays = clampInt(int(math.Ceil(min(ttl, 604800)/86400)), 0, 7)
-		}
-	}},
 	// 0.1 kept every record retention_days: settings without
 	// hit_retention_days keep the hits at least as long (as 0.10.0 did).
 	{"retention_days", "hit_retention_days", func(d decoder, s *Settings) {
@@ -306,7 +289,6 @@ func (d decoder) general(s *Settings) {
 	d.enum("mode", &s.legacyMode, ModeOff, ModeObserve, ModeEnforce)
 	d.integer("input_max_chars", &s.InputMaxChars, 256, 100000)
 	d.integer("min_chars", &s.MinChars, 0, 1000)
-	d.integer("verdict_cache_days", &s.VerdictCacheDays, 0, 30)
 	d.integer("max_concurrency", &s.MaxConcurrency, 1, 256)
 	d.integer("ttft_timeout_ms", &s.TTFTTimeoutMs, 1000, 60000)
 	d.integer("queue_size", &s.QueueSize, 1, 100000)
@@ -367,7 +349,6 @@ type config struct {
 	Settings
 
 	settingsHash string
-	cacheTTL     time.Duration
 	ttft         time.Duration
 	watchFor     time.Duration
 	retention    map[string]time.Duration // by result
@@ -381,7 +362,6 @@ func compile(s Settings) *config {
 	c := &config{Settings: s}
 	c.limits = planLimits{maxChars: s.InputMaxChars, maxChunks: s.InputMaxChunks, maxImages: s.InputMaxImages}
 	c.maxInflight = int64(s.MaxInflightMB) << 20
-	c.cacheTTL = time.Duration(s.VerdictCacheDays) * 24 * time.Hour
 	c.ttft = time.Duration(s.TTFTTimeoutMs) * time.Millisecond
 	c.watchFor = time.Duration(s.WatchDays) * 24 * time.Hour
 	day := 24 * time.Hour
@@ -394,11 +374,6 @@ func compile(s Settings) *config {
 	// default set ask it: upgrade.go copies it into them once.
 	c.jevDefault, _ = DefaultQuestions(s.legacyJevSet)
 	return c
-}
-
-// replayMessage is the deny message of a replayed hit.
-func (c *config) replayMessage() string {
-	return c.BlockMessage + " " + MsgHistoryHit
 }
 
 // retentionCut reports whether c keeps some records or statistics for a

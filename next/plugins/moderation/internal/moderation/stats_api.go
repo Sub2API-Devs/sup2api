@@ -80,7 +80,7 @@ type statsHourlyRow struct {
 }
 
 const statsColumns = `hour, group_id, flow_id, stage, auditor_id, timing, audited, hit, blocked, overturned, errors, cache_skipped,
-	calls, tokens_in, tokens_out, latency_ms_sum, lat, priced_calls, unpriced_calls, unpriced_tokens, free_calls, replayed,
+	calls, tokens_in, tokens_out, latency_ms_sum, lat, priced_calls, unpriced_calls, unpriced_tokens, free_calls,
 	round(cost * 100000000)::bigint AS units`
 
 // loadStats reads stats_hourly rows, this node's pending counters included.
@@ -102,7 +102,7 @@ func (p *Plugin) loadStats(ctx context.Context, db *gorm.DB, sf statFilter) ([]s
 		s := &out[i]
 		s.statKey = statKey{hour: r.Hour.UTC(), group: r.GroupID, flow: r.FlowID, stage: r.Stage, auditor: r.AuditorID, timing: r.Timing}
 		s.counters = counters{audited: r.Audited, hit: r.Hit, blocked: r.Blocked, overturned: r.Overturned, errors: r.Errors,
-			cacheSkipped: r.CacheSkipped, replayed: r.Replayed, calls: r.Calls, tokensIn: r.TokensIn, tokensOut: r.TokensOut,
+			skipped: r.CacheSkipped, calls: r.Calls, tokensIn: r.TokensIn, tokensOut: r.TokensOut,
 			latSum: r.LatencyMsSum, callPrices: callPrices{priced: r.PricedCalls, unpriced: r.UnpricedCalls,
 				unpricedTokens: r.UnpricedTokens, free: r.FreeCalls, units: r.Units}}
 		copy(s.lat[:], r.Lat)
@@ -234,18 +234,13 @@ func flowCounters(rows []statRow, since time.Time) (all, pre map[int64]*counters
 
 // ---------------------------------------------------------------- GET /status
 
-// TodayCounts are today's totals of the overview. Replayed counts the
-// suspicious requests decided by a cached hit; they are in Suspicious too.
+// TodayCounts are today's totals of the overview.
 type TodayCounts struct {
-	Audited    int64 `json:"audited"`
-	Suspicious int64 `json:"suspicious"`
-	Replayed   int64 `json:"replayed"`
-	// ExactHits: suspicious requests decided by a cached hit (= Replayed).
-	ExactHits    int64 `json:"exact_hits"`
+	Audited      int64 `json:"audited"`
+	Suspicious   int64 `json:"suspicious"`
 	Blocked      int64 `json:"blocked"`
 	Overturned   int64 `json:"overturned"`
 	Errors       int64 `json:"errors"`
-	CacheSkipped int64 `json:"cache_skipped"`
 	AuditorCalls int64 `json:"auditor_calls"`
 	TokensIn     int64 `json:"tokens_in"`
 	TokensOut    int64 `json:"tokens_out"`
@@ -415,11 +410,8 @@ func sumStatusRows(rows []statRow, today, lastHour time.Time) statusRows {
 	sum := statusRows{auditors: map[int64]*counters{}, stages: map[int64]map[int]*counters{}, auditorCosts: map[int64]CostSummary{}}
 	sum.flows, _ = flowCounters(rows, today)
 	for _, f := range sum.flows {
-		sum.today.Audited += f.audited + f.cacheSkipped
-		sum.today.CacheSkipped += f.cacheSkipped
+		sum.today.Audited += f.audited
 		sum.today.Suspicious += f.hit
-		sum.today.Replayed += f.replayed
-		sum.today.ExactHits += f.replayed
 		sum.today.Overturned += f.overturned
 		sum.today.Errors += f.errors
 	}
@@ -455,7 +447,7 @@ func (sum statusRows) health(alertPercent int) []HealthRow {
 		a := sum.auditors[id]
 		out = append(out, HealthRow{ID: id, Audited: a.audited, Calls: a.calls, Hits: a.hit, Errors: a.errors,
 			ErrorRate: ratio(a.errors, a.audited), HitRate: ratio(a.hit, a.audited), Flagged: flagged(a.errors, a.audited, alertPercent),
-			SkippedNoText: a.cacheSkipped})
+			SkippedNoText: a.skipped})
 	}
 	return out
 }
@@ -612,14 +604,11 @@ func summaryOf(c *counters) LatencySummary {
 }
 
 // FlowPoint is one bucket of a flow's trend. Audited counts the requests
-// the flow received, cache_skipped included (as in today's counts). Replayed
-// counts the hits decided by a cached hit; they are in Hit too.
+// the flow moderated.
 type FlowPoint struct {
 	Ts             time.Time `json:"ts"`
 	Audited        int64     `json:"audited"`
-	CacheSkipped   int64     `json:"cache_skipped"`
 	Hit            int64     `json:"hit"`
-	Replayed       int64     `json:"replayed"`
 	Blocked        int64     `json:"blocked"`
 	Overturned     int64     `json:"overturned"`
 	Errors         int64     `json:"errors"`
@@ -733,9 +722,9 @@ func (sum trendRows) flowTrends(names map[int64]string) []FlowTrend {
 		for _, ts := range slices.SortedFunc(maps.Keys(sum.flows[id]), time.Time.Compare) {
 			a := sum.flows[id][ts]
 			pre, post := summaryOf(&a.pre), summaryOf(&a.post)
-			ft.Points = append(ft.Points, FlowPoint{Ts: ts, Audited: a.all.audited + a.all.cacheSkipped, CacheSkipped: a.all.cacheSkipped, Hit: a.all.hit,
-				Replayed: a.all.replayed, Blocked: a.all.blocked, Overturned: a.all.overturned, Errors: a.all.errors,
-				SuspiciousRate: ratio(a.all.hit, a.all.audited+a.all.cacheSkipped),
+			ft.Points = append(ft.Points, FlowPoint{Ts: ts, Audited: a.all.audited, Hit: a.all.hit,
+				Blocked: a.all.blocked, Overturned: a.all.overturned, Errors: a.all.errors,
+				SuspiciousRate: ratio(a.all.hit, a.all.audited),
 				PreAvgMs:       pre.AvgMs, PreP95Ms: pre.P95Ms, PostAvgMs: post.AvgMs, PostP95Ms: post.P95Ms})
 		}
 		out = append(out, ft)
@@ -961,7 +950,7 @@ func (p *Plugin) flowStats24h(ctx context.Context, db *gorm.DB) (map[int64]FlowS
 	all, pre := flowCounters(rows, time.Time{})
 	out := make(map[int64]FlowStats, len(all))
 	for id, c := range all {
-		st := FlowStats{Audited: c.audited + c.cacheSkipped, Suspicious: c.hit, SuspiciousRate: ratio(c.hit, c.audited+c.cacheSkipped)}
+		st := FlowStats{Audited: c.audited, Suspicious: c.hit, SuspiciousRate: ratio(c.hit, c.audited)}
 		if pc := pre[id]; pc != nil {
 			st.PreAvgMs = summaryOf(pc).AvgMs
 		}

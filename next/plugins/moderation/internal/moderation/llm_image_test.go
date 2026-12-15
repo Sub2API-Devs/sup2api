@@ -885,10 +885,10 @@ func llmImageFlow(t *testing.T, h *pluginsdktest.Harness, modBase string, group 
 // cached does not bring the cached text of its request back into the plan.
 func TestLLMReviewerSeesTheImage(t *testing.T) {
 	base, _, calls := imageMod(t)
-	p, h, fh := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
+	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
 	reviewer, flow, reviewed := llmImageFlow(t, h, base, 9)
-	if snap := p.snap.Load(); snap.mixedImages(snap.flows[flow]) || !snap.sendsImages(snap.flows[flow]) {
-		t.Fatal("a flow of an OpenAI auditor and an LLM auditor with images on is mixed, or sends no images")
+	if snap := p.snap.Load(); !snap.sendsImages(snap.flows[flow]) {
+		t.Fatal("a flow of an OpenAI auditor and an LLM auditor with images on sends no images")
 	}
 	picture := func(n int) (data string, part map[string]any) {
 		data = encodePNG(t, filled(60, 40+n, red))
@@ -898,9 +898,7 @@ func TestLLMReviewerSeesTheImage(t *testing.T) {
 	send := func(rid string, content ...any) *pluginv1.GatewayRequestHookResponse {
 		t.Helper()
 		b, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": content}}})
-		r := mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
-		written(t, p)
-		return r
+		return mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
 	}
 	// made checks that n upstream calls were made since it was last asked
 	// (the OpenAI auditor's and the reviewer's); last is the user message of
@@ -919,7 +917,7 @@ func TestLLMReviewerSeesTheImage(t *testing.T) {
 		return llmUserContent(ProtocolAnthropic, reqs[len(reqs)-1])
 	}
 
-	t.Run("overturned and stored as passed", func(t *testing.T) {
+	t.Run("overturned", func(t *testing.T) {
 		data, image := picture(1)
 		r := send("overturn", text("a harmless caption"), image)
 		if denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+ResultOverturned+" flow=") {
@@ -935,67 +933,28 @@ func TestLLMReviewerSeesTheImage(t *testing.T) {
 		if o := tr.Stages[1].Outcomes[0]; len(tr.Stages) != 2 || o.SentImages != 1 || o.SkippedImages != 0 || o.Hit {
 			t.Fatalf("trace = %+v", tr.Stages)
 		}
-		// The passing auditor received the image: text and image are cached
-		// passes, and the same request calls nothing.
-		if segs := flowSegs(t, fh, flow); segs != 2 {
-			t.Fatalf("%d segment keys of the flow", segs)
-		}
-		if r := send("", text("a harmless caption"), image); r.GetNote() != cachedPass {
+		// The same request is moderated again (no verdict cache).
+		if r := send("", text("a harmless caption"), image); denied(r) {
 			t.Fatalf("the same request again = %+v", r)
 		}
-		made(0)
+		made(2)
 	})
 
 	t.Run("confirmed and refused", func(t *testing.T) {
 		_, image := picture(2)
 		r := send("confirm", text("CONFIRM this caption"), image)
-		if !denied(r) || replayed(r) {
+		if !denied(r) {
 			t.Fatalf("first = %+v", r)
 		}
 		made(2)
 		if parts := last().Array(); len(parts) != 2 || parts[1].Get("type").String() != "image" {
 			t.Fatalf("the review call sent %.300s", parts)
 		}
-		// The hit set is the text and the image; the next one is replayed.
-		if tr := traceOf(t, recordOf(t, h, "confirm")); tr.Cache == nil || len(tr.Cache.Segs) != 2 {
-			t.Fatalf("hit set = %+v", tr.Cache)
-		}
-		if r := send("", text("CONFIRM this caption"), image); !denied(r) || !replayed(r) {
+		// The same request is moderated, and refused, again.
+		if r := send("", text("CONFIRM this caption"), image); !denied(r) {
 			t.Fatalf("the same request again = %+v", r)
 		}
-		made(0)
-	})
-
-	t.Run("cached text is left out", func(t *testing.T) {
-		// The fifth-round sequence: the text is cached as passed by a
-		// request of its own, then comes the request with the image.
-		data, image := picture(3)
-		caption := text("a caption other requests cache")
-		if r := send("", caption); denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+"pass flow=") {
-			t.Fatalf("the text alone = %+v", r)
-		}
-		made(1) // the OpenAI auditor passed it: no review
-		r := send("alone", caption, image)
-		if denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+ResultOverturned+" flow=") {
-			t.Fatalf("the text and the image = %+v", r)
-		}
-		// The image went alone, to both auditors: the reviewer judged it
-		// without the text, which had passed.
 		made(2)
-		parts := last().Array()
-		if len(parts) != 2 || strings.Contains(parts[0].Get("text").String(), "a caption other requests cache") || parts[1].Raw != llmImagePart(ProtocolAnthropic, "image/png", data) {
-			t.Fatalf("the review call sent %.300s", parts)
-		}
-		if tr := traceOf(t, recordOf(t, h, "alone")); tr.Input.Cached != 1 || tr.Input.Images != 1 || tr.Input.Chars != 0 {
-			t.Fatalf("input = %+v", tr.Input)
-		}
-		// The same verdict every time; the image has passed with the reviewer.
-		for range 2 {
-			if r := send("", caption, image); r.GetNote() != cachedPass {
-				t.Fatalf("again = %+v", r)
-			}
-		}
-		made(0)
 	})
 
 	t.Run("try and test report the images", func(t *testing.T) {
@@ -1026,17 +985,14 @@ func TestLLMReviewerSeesTheImage(t *testing.T) {
 		}
 	})
 
-	t.Run("the switch is part of the fingerprint", func(t *testing.T) {
-		fp := func() string { return p.snap.Load().flows[flow].fp }
-		before := fp()
+	t.Run("the switch", func(t *testing.T) {
 		decodeData[AuditorView](t, h.Do("PUT", fmt.Sprintf("/auditors/%d", reviewer.ID), nil, map[string]any{"name": "q", "type": AuditorLLMQuestions,
 			"channel_id": reviewer.ChannelID, "config": map[string]any{"questions": llmqQuestions(), "review_images": false}}))
 		snap := p.snap.Load()
-		if fp() == before || !snap.mixedImages(snap.flows[flow]) || snap.auditors[reviewer.ID].images {
-			t.Fatalf("review_images false: fingerprint %s -> %s, mixed %v", before, fp(), snap.mixedImages(snap.flows[flow]))
+		if snap.auditors[reviewer.ID].images {
+			t.Fatal("review_images false: the reviewer still takes images")
 		}
-		// The reviewer now gets the text alone, and what it passes is not
-		// stored for the image.
+		// The reviewer now gets the text alone.
 		data, image := picture(5)
 		r := send("blind", text("a caption for the blind reviewer"), image)
 		if denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+ResultOverturned+" flow=") {
@@ -1049,30 +1005,19 @@ func TestLLMReviewerSeesTheImage(t *testing.T) {
 		if tr := traceOf(t, recordOf(t, h, "blind")); tr.Stages[1].Outcomes[0].SentImages != 0 || tr.Stages[1].Outcomes[0].SkippedImages != 1 {
 			t.Fatalf("trace = %+v", tr.Stages[1].Outcomes[0].EngineResult)
 		}
-		if r := send("", text("a caption for the blind reviewer"), image); r.GetNote() == cachedPass || denied(r) {
-			t.Fatalf("again with the images off = %+v", r)
-		}
 	})
 }
 
 // An image whose base64 came wrapped (CRLF after every 76 characters) is one
 // the first stage reads and hits. The LLM reviewer gets it too, without the
 // line breaks, so the verdict on the request is the reviewer's verdict on
-// the image - with an empty cache and with the text cached by another
-// request alike. (Skipped for its line breaks, the image had the reviewer
-// pass the request on its text, and with the text cached the hit of the
-// first stage stood: the same request was let through and then refused.)
+// the image.
 func TestLLMReviewerSeesAWrappedImage(t *testing.T) {
 	const caption = "a harmless caption"
-	for _, tc := range []struct {
-		name string
-		// textCached: another request has the caption cached as passed, so
-		// the image goes to the auditors alone (the flow is not mixed).
-		textCached bool
-	}{{"with an empty cache", false}, {"with the text cached by another request", true}} {
-		t.Run(tc.name, func(t *testing.T) {
+	{
+		t.Run("wrapped", func(t *testing.T) {
 			base, _, calls := imageMod(t)
-			p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
+			_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
 			_, _, reviewed := llmImageFlow(t, h, base, 9)
 			data := encodePNG(t, filled(64, 41, red))
 			wrapped := lineWrapped(data, 76, "\r\n")
@@ -1084,9 +1029,7 @@ func TestLLMReviewerSeesAWrappedImage(t *testing.T) {
 			send := func(rid string, content ...any) *pluginv1.GatewayRequestHookResponse {
 				t.Helper()
 				b, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": content}}})
-				r := mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
-				written(t, p)
-				return r
+				return mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
 			}
 			var seen int64
 			made := func(n int64) {
@@ -1097,13 +1040,6 @@ func TestLLMReviewerSeesAWrappedImage(t *testing.T) {
 				}
 				seen = total
 			}
-			if tc.textCached {
-				if r := send("", text); denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+"pass flow=") {
-					t.Fatalf("the text alone = %+v", r)
-				}
-				made(1) // the OpenAI auditor passed it: no review
-			}
-
 			// The first stage hits on the image, the reviewer passes: let
 			// through, by the reviewer that got the image.
 			r := send("wrapped", text, image)
@@ -1118,21 +1054,17 @@ func TestLLMReviewerSeesAWrappedImage(t *testing.T) {
 			if o := tr.Stages[1].Outcomes[0]; o.SentImages != 1 || o.SkippedImages != 0 || o.Skipped || o.Hit || o.ImagesRefused {
 				t.Fatalf("the reviewer's outcome = %+v", o)
 			}
-			// Its call carried the image without a line break, with the text
-			// unless that was cached.
+			// Its call carried the image without a line break, with the text.
 			reqs := reviewed()
 			parts := llmUserContent(ProtocolAnthropic, reqs[len(reqs)-1]).Array()
-			if len(parts) != 2 || parts[1].Raw != llmImagePart(ProtocolAnthropic, "image/png", data) || strings.Contains(parts[0].Get("text").String(), caption) == tc.textCached {
+			if len(parts) != 2 || parts[1].Raw != llmImagePart(ProtocolAnthropic, "image/png", data) || !strings.Contains(parts[0].Get("text").String(), caption) {
 				t.Fatalf("the review call sent %.300s", parts)
 			}
-			// The reviewer received the image and passed it: it is cached,
-			// and the same request gets the same answer without a call.
-			for range 2 {
-				if r := send("", text, image); r.GetNote() != cachedPass {
-					t.Fatalf("the same request again = %+v", r)
-				}
+			// The same request gets the same answer, moderated again.
+			if r := send("", text, image); denied(r) {
+				t.Fatalf("the same request again = %+v", r)
 			}
-			made(0)
+			made(2)
 		})
 	}
 }
@@ -1164,7 +1096,7 @@ func (b *lockedBuffer) String() string {
 // that says nothing about the images stays an error.
 func TestLLMImagesRefusedIsVisible(t *testing.T) {
 	var logged lockedBuffer
-	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true},
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true},
 		withLog(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))))
 	// The upstream answers a call with images withImages and a call without
 	// them withText (200 = a pass).
@@ -1200,9 +1132,7 @@ func TestLLMImagesRefusedIsVisible(t *testing.T) {
 	send := func(rid string, content ...any) *pluginv1.GatewayRequestHookResponse {
 		t.Helper()
 		b, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": content}}})
-		r := mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
-		written(t, p)
-		return r
+		return mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
 	}
 	if counted() != 0 || warnings() != 0 {
 		t.Fatalf("before any call: %d counted, log:\n%s", counted(), logged.String())
@@ -1325,7 +1255,7 @@ func TestLLMImagesRefusedIsVisible(t *testing.T) {
 // reason, the refusal of the images is marked, counted and logged.
 func TestLLMRefusalOfEveryCallIsNotAboutTheImages(t *testing.T) {
 	var logged lockedBuffer
-	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true},
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true},
 		withLog(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))))
 	var withImages, withText atomic.Int64
 	llm := newFakeProto(t, ProtocolAnthropic, func(_ int, r protoReq) (int, scriptTurn) {
@@ -1358,7 +1288,6 @@ func TestLLMRefusalOfEveryCallIsNotAboutTheImages(t *testing.T) {
 			map[string]any{"type": "text", "text": caption},
 			map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": data}}}}}})
 		mustHook(t, h, rawReq(3, rid, "anthropic.messages", string(b)))
-		written(t, p)
 		return gjson.GetBytes(recordOf(t, h, rid).Trace, "stages.0.outcomes.0")
 	}
 	try := func(id int64) gjson.Result {

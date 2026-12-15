@@ -152,10 +152,19 @@ func (p *Plugin) runAlertsJob(ctx context.Context) (*pluginv1.RunJobResponse, er
 
 // alertNamespace is the KV namespace of the flow alert state. It is the one
 // every version so far used ("pass", the namespace of the pass cache until
-// 0.7.x), not the verdict cache's: nodes of different versions share the
+// 0.7.x; the verdict cache that followed is gone in 0.16.1): nodes of different versions share the
 // state of an alert during a rolling upgrade, and an alert that is going on
 // does not fire again after it.
 const alertNamespace = "pass"
+
+// kvFailed counts a call of the KV that failed. A call that ended because
+// its context did - the caller left, the node stops - did not fail at the KV
+// and is not counted.
+func (p *Plugin) kvFailed(ctx context.Context) {
+	if ctx.Err() == nil {
+		p.stats.kvErrors.Add(1)
+	}
+}
 
 func (p *Plugin) alerted(ctx context.Context, flow int64) (bool, error) {
 	_, found, err := p.host.KV().Get(ctx, alertNamespace, alertKey(flow))

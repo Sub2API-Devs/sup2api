@@ -87,15 +87,15 @@ func (l Latency) Percentile(q float64) float64 {
 	return float64(latencyBounds[len(latencyBounds)-1])
 }
 
-// counters is one stats_hourly row (or a sum of rows). cacheSkipped means
-// "answered by the cached passes" on flow rows and "nothing the engine can
-// send" (ErrNoInput) on auditor rows (HealthRow.skipped_no_text). replayed
-// (flow rows) counts the hits decided by a cached hit; they are in audited
-// and hit (and blocked) too.
+// counters is one stats_hourly row (or a sum of rows). skipped (column
+// cache_skipped) counts, on auditor rows, the calls with nothing the engine
+// can send (ErrNoInput, HealthRow.skipped_no_text); flow rows of before
+// 0.16.1 counted the requests the verdict cache answered there, and they are
+// no longer read on flow rows.
 type counters struct {
-	audited, hit, blocked, overturned, errors, cacheSkipped, replayed, calls, tokensIn, tokensOut, latSum int64
-	lat                                                                                                   Latency
-	callPrices                                                                                            // auditor rows
+	audited, hit, blocked, overturned, errors, skipped, calls, tokensIn, tokensOut, latSum int64
+	lat                                                                                    Latency
+	callPrices                                                                             // auditor rows
 }
 
 func (c *counters) observe(ms int64) {
@@ -109,8 +109,7 @@ func (c *counters) merge(o *counters) {
 	c.blocked += o.blocked
 	c.overturned += o.overturned
 	c.errors += o.errors
-	c.cacheSkipped += o.cacheSkipped
-	c.replayed += o.replayed
+	c.skipped += o.skipped
 	c.calls += o.calls
 	c.tokensIn += o.tokensIn
 	c.tokensOut += o.tokensOut
@@ -422,7 +421,7 @@ func (ac *counters) countOutcome(o *Outcome) {
 	}
 	switch {
 	case o.Skipped:
-		ac.cacheSkipped++ // nothing to send: neither a hit nor an error
+		ac.skipped++ // nothing to send: neither a hit nor an error
 	case o.ErrType != "" || o.Err != nil:
 		ac.errors++
 	case o.Hit:
@@ -468,40 +467,6 @@ func (p *Plugin) countRequest(group int64, ms int64, blocked bool) {
 		rc.blocked++
 	}
 	rc.observe(ms)
-}
-
-// countReplay counts a request decided by a cached hit (new-api stats.go):
-// on the flow row as audited, hit and replayed (pre: blocked too) and, pre,
-// on the request row as a refused request - without a latency sample,
-// without stage or auditor rows and not on the user's day (a replay is not a
-// new violation).
-func (p *Plugin) countReplay(m *moderation) {
-	p.hourly.mu.Lock()
-	defer p.hourly.mu.Unlock()
-	h := p.hour()
-	fc := p.hourly.row(statKey{hour: h, group: m.rec.GroupID, flow: m.flow.ID, timing: m.timing})
-	fc.audited++
-	fc.hit++
-	fc.replayed++
-	if m.timing == TimingPre {
-		fc.blocked++
-		rc := p.hourly.row(statKey{hour: h, group: m.rec.GroupID, timing: TimingPre})
-		rc.audited++
-		rc.blocked++
-	}
-}
-
-// countCacheHit counts a run answered by the cached passes: on the flow row,
-// as a request without a latency sample (pre) and on the user's day.
-func (p *Plugin) countCacheHit(m *moderation, uid, group int64) {
-	p.hourly.mu.Lock()
-	defer p.hourly.mu.Unlock()
-	h := p.hour()
-	p.hourly.row(statKey{hour: h, group: group, flow: m.flow.ID, timing: m.timing}).cacheSkipped++
-	if m.timing == TimingPre {
-		p.hourly.row(statKey{hour: h, group: group, timing: TimingPre}).audited++
-	}
-	p.countUserLocked(uid, group, ResultPass, "")
 }
 
 // ---------------------------------------------------------------- flushing
@@ -614,7 +579,7 @@ var (
 	statsUpsert = clause.OnConflict{
 		Columns: columns("hour", "group_id", "flow_id", "stage", "auditor_id", "timing"),
 		DoUpdates: append(added(model.Prefix+"stats_hourly", "audited", "hit", "blocked", "overturned", "errors", "cache_skipped", "calls",
-			"tokens_in", "tokens_out", "latency_ms_sum", "cost", "priced_calls", "unpriced_calls", "unpriced_tokens", "free_calls", "replayed"),
+			"tokens_in", "tokens_out", "latency_ms_sum", "cost", "priced_calls", "unpriced_calls", "unpriced_tokens", "free_calls"),
 			latAdd(model.Prefix+"stats_hourly")),
 	}
 	costsUpsert = clause.OnConflict{
@@ -646,9 +611,9 @@ func (p *Plugin) writeStats(ctx context.Context, rows map[statKey]*counters, cha
 		c := rows[k]
 		hourly = append(hourly, model.StatsHourly{Hour: k.hour, GroupID: k.group, FlowID: k.flow, Stage: k.stage, AuditorID: k.auditor,
 			Timing: k.timing, Audited: c.audited, Hit: c.hit, Blocked: c.blocked, Overturned: c.overturned, Errors: c.errors,
-			CacheSkipped: c.cacheSkipped, Calls: c.calls, TokensIn: c.tokensIn, TokensOut: c.tokensOut, LatencyMsSum: c.latSum,
+			CacheSkipped: c.skipped, Calls: c.calls, TokensIn: c.tokensIn, TokensOut: c.tokensOut, LatencyMsSum: c.latSum,
 			Lat: latOf(c.lat), Cost: formatCost(c.units), PricedCalls: c.priced, UnpricedCalls: c.unpriced,
-			UnpricedTokens: c.unpricedTokens, FreeCalls: c.free, Replayed: c.replayed})
+			UnpricedTokens: c.unpricedTokens, FreeCalls: c.free})
 	}
 	costs := make([]model.Cost, 0, len(chans))
 	for _, k := range slices.SortedFunc(maps.Keys(chans), compareCostKey) {

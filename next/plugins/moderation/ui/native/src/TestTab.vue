@@ -18,7 +18,7 @@ const emit = defineEmits<{ (e: 'go-tab', tab: SectionKey): void }>()
 // Playground (0.16.0, the flow simulation taken in): POST /test runs a text
 // (and images) by a scheme - the flow a request of that scope would go by,
 // pre or post as the scheme says - or by one flow, its version in effect or
-// an older one. Nothing is cached, recorded or counted. Only the latest run
+// an older one. Nothing is recorded or counted. Only the latest run
 // shows. The flow editor's "run in the playground" picks its flow (preset).
 const host = useModHost()
 const t = host.t

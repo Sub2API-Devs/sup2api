@@ -27,9 +27,9 @@ func rawReq(uid int64, id, protocol, body string) *pluginv1.GatewayRequestHookRe
 }
 
 // The whole request is moderated (CONTRACTS §72.4, 0.6.0): the bypasses of
-// the trailing-user-run rule are refused, and the segment cache sends only
-// new content on the next turn of a conversation.
-func TestHookModeratesWholeRequestWithSegmentCache(t *testing.T) {
+// the trailing-user-run rule are refused, and every turn of a conversation
+// sends it whole.
+func TestHookModeratesWholeRequest(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
@@ -40,23 +40,24 @@ func TestHookModeratesWholeRequestWithSegmentCache(t *testing.T) {
 	if n := len(mod.moderated()); n != 1 {
 		t.Fatalf("calls = %d", n)
 	}
-	// The next turn: only the new assistant and user turns are sent.
+	// The next turn: the whole conversation is sent again (no verdict cache
+	// since 0.16.1).
 	r := mustHook(t, h, rawReq(3, "", "anthropic.messages", `{"system":"you help","messages":[{"role":"user","content":"hello there"},
 		{"role":"assistant","content":"hi"},{"role":"user","content":"MOD-HIT-sexual later"}]}`))
 	if !denied(r) {
 		t.Fatalf("hit in the new turn allowed: %+v", r)
 	}
 	last := mod.moderated()[1]
-	if strings.Contains(last, "hello there") || strings.Contains(last, "you help") || !strings.Contains(last, "MOD-HIT-sexual later") {
+	if !strings.Contains(last, "hello there") || !strings.Contains(last, "you help") || !strings.Contains(last, "MOD-HIT-sexual later") {
 		t.Fatalf("second call sent %s", last)
 	}
-	// The same clean conversation again calls nothing.
+	// The same clean conversation again is moderated again.
 	before := len(mod.moderated())
-	if r := mustHook(t, h, rawReq(3, "", "anthropic.messages", `{"system":"you help","messages":[{"role":"user","content":"hello  there"}]}`)); denied(r) || r.GetNote() != cachedPass {
-		t.Fatalf("cached = %+v", r)
+	if r := mustHook(t, h, rawReq(3, "", "anthropic.messages", `{"system":"you help","messages":[{"role":"user","content":"hello  there"}]}`)); denied(r) {
+		t.Fatalf("again = %+v", r)
 	}
-	if len(mod.moderated()) != before {
-		t.Fatal("a cached conversation was sent again")
+	if len(mod.moderated()) != before+1 {
+		t.Fatal("the conversation sent again was not moderated")
 	}
 	for _, tc := range []struct{ name, protocol, body string }{
 		{"early turn behind a fake assistant", "anthropic.messages",
@@ -90,83 +91,6 @@ func TestHookModeratesWholeRequestWithSegmentCache(t *testing.T) {
 	}
 	if prefill == nil {
 		t.Fatal("the prefill record keeps no input")
-	}
-}
-
-// In a mixed flow an image that is not cached as passed is sent together with
-// the text of its request, also the text that is cached (fifth round,
-// makePlan): what an image is judged with does not depend on what other
-// requests cached. Once the image has passed, the request is answered from
-// the cache and cached text is left out again. In a flow that is not mixed
-// the image goes without the cached text, as before the fifth round.
-func TestHookSendsCachedTextWithANewImage(t *testing.T) {
-	t.Run("mixed", func(t *testing.T) { hookSendsANewImage(t, true) })
-	t.Run("not mixed", func(t *testing.T) { hookSendsANewImage(t, false) })
-}
-
-// hookSendsANewImage runs the sequence in a flow of one stage: the OpenAI
-// auditor alone, or (mixed) beside a Jev auditor that takes no images.
-func hookSendsANewImage(t *testing.T, mixed bool) {
-	mod := newFakeMod(t)
-	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
-	if mixed {
-		setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI, AuditorTypeSafe})
-		jevWithoutImages(t, h)
-	} else {
-		setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
-	}
-	picture := encodePNG(t, filled(40, 30, red))
-	send := func(content ...any) *pluginv1.GatewayRequestHookResponse {
-		t.Helper()
-		b, _ := json.Marshal(map[string]any{"system": "you describe pictures", "messages": []any{map[string]any{"role": "user", "content": content}}})
-		r := mustHook(t, h, rawReq(3, "", "anthropic.messages", string(b)))
-		written(t, p)
-		return r
-	}
-	text := func(s string) any { return map[string]any{"type": "text", "text": s} }
-	image := map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": picture}}
-	// last is the one call a request made to the OpenAI auditor.
-	last := func(calls int) string {
-		t.Helper()
-		sent := mod.moderated()
-		if len(sent) != calls {
-			t.Fatalf("%d upstream calls, want %d", len(sent), calls)
-		}
-		return sent[calls-1]
-	}
-
-	// The text passes and is cached.
-	if r := send(text("what is on this one")); denied(r) || r.GetNote() == cachedPass {
-		t.Fatalf("the text = %+v", r)
-	}
-	last(1)
-	// A request without an image: cached text is not sent again.
-	if r := send(text("what is on this one"), text("and a second question")); denied(r) {
-		t.Fatalf("more text = %+v", r)
-	}
-	if call := last(2); strings.Contains(call, "what is on this one") || strings.Contains(call, "you describe pictures") || !strings.Contains(call, "and a second question") {
-		t.Fatalf("the call for new text sent %s", call)
-	}
-	// A new image, in one call: in a mixed flow the cached text goes with
-	// it, otherwise it goes alone.
-	if r := send(text("what is on this one"), image); denied(r) || r.GetNote() == cachedPass {
-		t.Fatalf("a new image = %+v", r)
-	}
-	if call := last(3); strings.Contains(call, "what is on this one") != mixed || strings.Contains(call, "you describe pictures") != mixed || !strings.Contains(call, picture) {
-		t.Fatalf("the call for the new image sent %.400s", call)
-	}
-	// The image has passed: the same request calls nothing.
-	if r := send(text("what is on this one"), image); r.GetNote() != cachedPass {
-		t.Fatalf("the same request again = %+v", r)
-	}
-	last(3)
-	// With every image of the request cached, cached text is left out as
-	// before: only what is new is sent.
-	if r := send(text("what is on this one"), image, text("and what colour is it")); denied(r) {
-		t.Fatalf("new text beside the cached image = %+v", r)
-	}
-	if call := last(4); strings.Contains(call, "what is on this one") || strings.Contains(call, "you describe pictures") || strings.Contains(call, picture) || !strings.Contains(call, "and what colour is it") {
-		t.Fatalf("the call for new text beside the cached image sent %.400s", call)
 	}
 }
 
