@@ -12,6 +12,11 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
+2026-12-12 核心 **0.3.9**（在 ovh 上从 `ee6d40074` 构建；内置 `codex 0.7.5` 对齐官方 `rust-v0.177.3`、`openai 0.7.2` 默认模型加 `gpt-6.3-astra`、Go 1.27.5；北京时间 19:28–19:30；无迁移，零停机滚动 `rolling-v1`；网关仍 0.1.141）：
+- 构建（`stage/own-0.3.9/`，worktree `~/sup2api/release-codex-0.7.5`）：`bin/sub2api` sha256 `419d5b61fd574d89711305da0f0c4bfcbb4d03e3c03a21f6fb4ab0c285a935fe`，9 个未变内置包逐字节复用 0.3.8 原包，新构建 `codex-0.7.5.s2plugin`（`6b2434ca…cd24d`）与 `openai-0.7.2.s2plugin`（`2a0f573a…5f816`），16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `3a4d281b646531c9d7c5ae6b4a6f66b2c1c54fe3b3f35e094619eec8d544be94`（amd64 bundle `c43a599de367ca567fca6050970dd01fcfdb96225fda2eff85436f7cf2f7042b`），schema `f47a2800…2224` 不变。
+- 上线与核验（`~/rel039/`）：预检 `rolling-v1` 无阻断（expected_revision 623），计划 `5b73b933d6ec368878ab650dc8b9ba5c`（19:28:24→19:29:17，先 `sup2api-ccp` 后 `sup2api-1`，revision 623→625），`ovh 3130` 与 `api.prophey.ai` `/readyz` 全程 200 零中断。两节点核心 0.3.9、8 个启用插件全部 active（`codex 0.7.5`、`openai 0.7.2` 自动热切换）、restarts 0，两节点日志均 ERROR 0、panic 0；失败策略、codex 设置前后一致，双节点冒烟 200 billed，临时密钥已删。
+- 回滚：schema 不变，可用 0.3.8 清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8` 建 `rolling-v1` 反向计划（插件只升不降）。
+
 2026-12-10 核心 **0.3.8**（在 ovh 上从 touwaeriol/sup2api `main` `1b3b88966` 构建；内置 codex 0.7.3；北京时间 13:17–13:39；无迁移，零停机滚动 `rolling-v1`；网关仍 0.1.141）：
 - 备份：`~/sup2api-managed/backups/core-0.3.8-pre/before-0.3.8-20261210T052528Z.dump`（336,626,683 字节，sha256 `86807f729c2cbf6b55f1795731446c35e2f6f8c03a505b7c526cdf84493c2ab8`）。
 - 构建（`stage/own-0.3.8/`，worktree `~/sup2api/release-0.3.8`）：`bin/sub2api` sha256 `f76eb5f91ea98772adb197a9c874de9fcb0d3c4ea2b446cfdeb0067928b4fd2d`（与 ec2pool 逐字节一致），10 个未变内置包逐字节复用 0.3.7 原包，仅 `codex-0.7.3.s2plugin` 新构建，16 个第一方包离线校验全部 `HOST-VALIDATE-OK`。清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8`（amd64 bundle `666c8a624612a8bbbadb3a081d30d46d6b0875f4afa60fed5b3d29764237ae84`），schema `f47a2800…2224` 不变。

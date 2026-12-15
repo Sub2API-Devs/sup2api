@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tidwall/gjson"
 
@@ -84,8 +85,8 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	if userCode == "" {
 		userCode = strings.TrimSpace(gjson.GetBytes(a.body, "usercode").String())
 	}
-	if deviceAuthID == "" || userCode == "" {
-		return upstreamError("upstream_error", "the device code answer has no device_auth_id or user_code / 设备码响应缺少 device_auth_id 或 user_code"), nil
+	if deviceAuthID == "" || userCode == "" || strings.IndexFunc(userCode, unicode.IsControl) >= 0 {
+		return upstreamError("upstream_error", "the device code answer has no valid device_auth_id or user_code / 设备码响应缺少合法的 device_auth_id 或 user_code"), nil
 	}
 	s := deviceSession{
 		DeviceAuthID: deviceAuthID, UserCode: userCode,
