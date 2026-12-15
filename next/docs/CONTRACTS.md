@@ -11235,7 +11235,7 @@ codex 全部上游请求：
 
 ```json
 {
-  "enabled": true, "verifier": "ikale", "rounds": 3, "concurrency": 4,
+  "enabled": true, "verifier": "ikale", "rounds": 3,
   "schedule_mode": "off | every | cron", "every": "24h", "cron": "0 3 * * *",
   "trigger_on_add": false, "auto_disable_on_mismatch": false,
   "groups": [{ "group_id": 1, "scope": "all | accounts", "account_ids": [], "models": ["gpt-6.3-astra"], "verifier": "" }],
@@ -11243,7 +11243,6 @@ codex 全部上游请求：
 }
 ```
 
-- `concurrency`（0.2.0 起）：全集群同时检测的账号数，1–16，默认 4（旧配置没有这个字段时按 4）；同一账号的模型逐个检测。
 - `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。
 - `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
 - 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
@@ -11253,7 +11252,7 @@ codex 全部上游请求：
 
 - 定时巡检是运行时任务 `periodic_verify`（`host.Tasks().Sync`，§77.8，集群任务，`plugin.modelcheck.periodic_verify` 出现在“系统 → 定时任务”）：`enabled` 关闭或 `schedule_mode: off` 时删除，否则按 `every` / `cron` 注册；插件启动和每次保存配置都同步一次。
 - 手动检测 `POST /run`（`{account_ids?, group_id?, models?, state?}`，各条件取交集，都不给为全部目标）把命中的（账号、模型）先标为 `running`，再入队**一个**批任务 `manual_verify`（`UniqueKey` 固定为 `batch`），立即返回 `{queued}`，不受控制台请求超时影响；不能入队的记为 `error`。`trigger_on_add` 打开时，保存配置后新纳入的（账号、模型）自动入队一次；定时巡检 `periodic_verify` 同样只标 `running` 并入队一个批任务。
-- 批任务（0.2.0 起）：结果表里 `running` 的行就是待检测队列。一次运行每轮读一次配置和账号目录（`ListInspectableAccounts`），把 `running` 的（账号、模型）按账号分组，由 `concurrency` 个 worker 并发检测，每个 worker 一次只做一个账号、逐个模型，所以同一账号同一时刻最多 1 个检测；一轮做完再读 `running`，运行期间新点的“立即检测”并入下一轮，直到没有剩余。任务名租约仍让 `manual_verify` 全集群同时只有一个运行，并发在运行内部。
+- 批任务（0.2.0 起）：结果表里 `running` 的行就是待检测队列。一次运行每轮读一次配置和账号目录（`ListInspectableAccounts`），把 `running` 的（账号、模型）按账号分组，**每个账号一个 goroutine 同时检测，不限并发度**；同一账号的模型逐个检测（同号并发容易触发上游过载），所以同一账号同一时刻最多 1 个检测；一轮做完再读 `running`，运行期间新点的“立即检测”并入下一轮，直到没有剩余。任务名租约仍让 `manual_verify` 全集群同时只有一个运行，并发在运行内部。
 - 单个（账号、模型）的上游失败记为 `error`，不影响同批其他对象；只有结论写不进库（或读配置、目录失败）时这个对象保持 `running`，本次运行做完其余对象后返回错误，任务重试只检测剩下的 `running`，不重做已完成的。
 - 运行超时仍是 30 分钟：离截止 5 分钟时不再开始新的检测，等在途的做完后以 `ContinueAfter` 续跑剩余对象。0.1.0 遗留的单对象 `manual_verify` 运行（参数是一个账号和模型）按批任务处理，参数忽略。
 - 每次检测完一个（账号、模型）就写库并广播，其他节点与控制台下次读取即见。

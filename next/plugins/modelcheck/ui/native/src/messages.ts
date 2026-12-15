@@ -76,8 +76,6 @@ const zh = {
       verifierHint: '在本地计算候选模型的概率分布，给出比例最高的模型及其概率。',
       rounds: '采样强度',
       roundsHint: '每轮 3 道题；单模型 1 轮约消耗 3k 输出 tokens。',
-      concurrency: '并发检测',
-      concurrencyHint: '整个集群同时检测的账号数，默认 4；同一账号的模型逐个检测。调高更快，但会同时占用更多上游账号。',
       schedule: '检测周期（平台内置定时器）',
       scheduleHint: '由平台集群定时任务调度，多节点不重复执行，可在「系统 → 定时任务」查看。',
       cron: 'Cron 表达式',
@@ -91,7 +89,6 @@ const zh = {
     },
     rounds: { '3': '标准 3 轮投票（9 题/模型 · 推荐）', '1': '快速 1 轮（3 题/模型）' },
     roundsN: '{n} 轮投票',
-    concurrencyN: '{n} 个账号同时',
     everyN: '每 {every}',
     schedule: {
       off: '关闭定时（仅手动）',
@@ -253,8 +250,6 @@ const en: typeof zh = {
       verifierHint: 'Computes the probability of each candidate model locally and gives the most likely one with its probability.',
       rounds: 'Sampling',
       roundsHint: '3 challenges per round; one round of one model takes about 3k output tokens.',
-      concurrency: 'Concurrency',
-      concurrencyHint: 'Accounts checked at once across the cluster, 4 by default; the models of one account are checked one after the other. Higher is faster but keeps more upstream accounts busy at once.',
       schedule: 'Schedule (platform task)',
       scheduleHint: 'Run as a platform cluster task: never twice across nodes, listed under System → Scheduled tasks.',
       cron: 'Cron expression',
@@ -268,7 +263,6 @@ const en: typeof zh = {
     },
     rounds: { '3': 'Standard: 3 voting rounds (9 challenges per model, recommended)', '1': 'Quick: 1 round (3 challenges per model)' },
     roundsN: '{n} voting rounds',
-    concurrencyN: '{n} accounts at once',
     everyN: 'Every {every}',
     schedule: {
       off: 'Off (manual only)',
