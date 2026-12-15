@@ -40,7 +40,12 @@ type Plugin struct {
 	httpClient *http.Client
 	proxies    proxyClients
 
-	agent  *agent
+	agent *agent
+	cache atomic.Pointer[lru]
+	// kvMu: this node's changes of verdict cache keys in the KV take turns
+	// (kvLock). A lock is held while its channel holds a value, so that
+	// waiting for one can end with a context.
+	kvMu   [kvLockStripes]chan struct{}
 	sf     singleflight.Group
 	sem    atomic.Pointer[semaphore] // background (post) calls
 	preSem atomic.Pointer[semaphore] // calls a request waits for
@@ -99,15 +104,20 @@ type Plugin struct {
 	notices chan notice
 
 	stats struct {
-		calls, errors, dropped, droppedEvents, kvErrors atomic.Int64
-		inflight, latencyMsSum                          atomic.Int64
-		droppedNotices, noticeErrors                    atomic.Int64
-		busy, shutdownDropped, suspiciousRetries        atomic.Int64
+		calls, errors, cacheHits, dropped, droppedEvents, kvErrors atomic.Int64
+		inflight, latencyMsSum                                     atomic.Int64
+		droppedNotices, noticeErrors                               atomic.Int64
+		busy, shutdownDropped, suspiciousRetries                   atomic.Int64
 		// imagesRefused: the auditor calls whose images the upstream refused
 		// (Outcome.ImagesRefused).
 		imagesRefused atomic.Int64
-		// preWaiting: the requests waiting for their run (runPre).
-		preWaiting atomic.Int64
+		// preWaiting: the requests waiting for their run (runPre);
+		// kvWriting: the runs whose verdicts are on their way to the KV
+		// (Runtime.KVWriting).
+		preWaiting, kvWriting atomic.Int64
+		// kvSkipped: the runs whose verdicts were not written
+		// (Runtime.KVSkipped).
+		kvSkipped atomic.Int64
 	}
 
 	bg     context.Context
@@ -130,11 +140,15 @@ func New() *Plugin {
 		notices:      make(chan notice, 256),
 		priceCache:   map[string]priceStateEntry{},
 	}
+	for i := range p.kvMu {
+		p.kvMu[i] = make(chan struct{}, 1)
+	}
 	p.attempts = newAttemptRuns(func() time.Time { return p.now() })
 	p.bg, p.cancel = context.WithCancel(context.Background())
 	p.postCtx, p.postCancel = context.WithCancel(context.Background())
 	c := compile(DefaultSettings())
 	p.cfg.Store(c)
+	p.cache.Store(newLRU(cacheEntries))
 	p.sem.Store(newSemaphore(c.MaxConcurrency))
 	p.preSem.Store(newSemaphore(preSlots(c.MaxConcurrency)))
 	noWatch := map[int64]watchEntry{}
@@ -144,6 +158,7 @@ func New() *Plugin {
 	p.routes()
 	p.OnTopic(TopicConfigChanged, p.onBroadcast(p.reloadConfig))
 	p.OnTopic(TopicWatchChanged, p.onBroadcast(p.reloadWatch))
+	p.OnTopic(TopicVerdictChanged, p.onVerdictChanged)
 	return p
 }
 
@@ -239,9 +254,12 @@ func (p *Plugin) Health(context.Context) (*pluginv1.HealthResponse, error) {
 		"queue":            float64(qlen),
 		"dropped":          float64(p.stats.dropped.Load()),
 		"dropped_events":   float64(p.stats.droppedEvents.Load()),
+		"cache_hits":       float64(p.stats.cacheHits.Load()),
 		"inflight":         float64(p.stats.inflight.Load()),
 		"inflight_bytes":   float64(p.inflightBytes.Load()),
 		"kv_errors":        float64(p.stats.kvErrors.Load()),
+		"kv_writing":       float64(p.stats.kvWriting.Load()),
+		"kv_skipped":       float64(p.stats.kvSkipped.Load()),
 		"redraw_panics":    float64(jevRedrawPanics.Load()),
 		"connect_retries":  float64(connectRetries.Load()),
 		"busy":             float64(p.stats.busy.Load()),

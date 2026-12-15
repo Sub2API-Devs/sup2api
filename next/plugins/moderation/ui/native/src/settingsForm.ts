@@ -74,6 +74,7 @@ export const SETTINGS = {
   max_concurrency: int(1, 256, 16),
   queue_size: int(1, 100000, 1000, { details: true }),
   ttft_timeout_ms: int(1000, 60000, 10000, { unit: 'ms', details: true }),
+  verdict_cache_days: days(0, 30, 7, { details: true }),
   input_max_chars: int(256, 100000, 12000, { unit: 'chars' }),
   input_max_chunks: int(1, 32, 8),
   input_max_images: int(0, 32, 8),
@@ -114,6 +115,7 @@ export interface SettingSection {
  */
 export const SECTIONS: readonly SettingSection[] = [
   { id: 'master', page: 'settings', description: true, keys: ['enabled'] },
+  { id: 'cache', page: 'settings', description: true, keys: ['verdict_cache_days'] },
   { id: 'input', page: 'settings', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'] },
   { id: 'response', page: 'settings', description: true, keys: ['block_status', 'block_message'] },
   { id: 'records', page: 'settings', description: true, keys: ['record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days'] },
@@ -146,6 +148,10 @@ export const pageKeys = (page: string): SettingKey[] => sectionsOf(page).flatMap
  * its moderation settings once under 0.13.0 (CONTRACTS §72.10).
  */
 export const LEGACY_KEY = 'api_key'
+export const CACHE_DAYS_KEY = 'verdict_cache_days'
+const DAY_SECONDS = 86400
+/** The old maximum of cache_ttl_seconds, 604800 s, in days. */
+const CACHE_TTL_MAX_DAYS = 7
 const HIT_DAYS = { default: Number(SETTINGS.hit_retention_days.default), max: Number(SETTINGS.hit_retention_days.max) }
 
 /** A finite number through f, else undefined (nothing to fold). */
@@ -159,6 +165,8 @@ const numberTo = (f: (n: number) => number) => (v: unknown) => (typeof v === 'nu
  * once under 0.13.0 (CONTRACTS §72.10).
  */
 export const RETIRED: Readonly<Record<string, { key: SettingKey; convert: (v: unknown, stored: Record<string, unknown>) => unknown }>> = {
+  // 0 = cache off, else whole days, rounded up, at most 7 (the old maximum of 604800 s)
+  cache_ttl_seconds: { key: CACHE_DAYS_KEY, convert: numberTo((s) => (s > 0 ? Math.ceil(Math.min(s, CACHE_TTL_MAX_DAYS * DAY_SECONDS) / DAY_SECONDS) : 0)) },
   // 0.1 kept every record retention_days: the hits are kept at least as long
   retention_days: { key: 'hit_retention_days', convert: numberTo((d) => Math.max(HIT_DAYS.default, Math.min(HIT_DAYS.max, Math.round(d)))) },
   // 0.16.0: mode off was the master switch off (mode itself stays, hidden)

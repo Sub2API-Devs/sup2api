@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -477,6 +478,45 @@ func TestDecodeSettings(t *testing.T) {
 	}
 }
 
+// verdict_cache_days is the cache TTL, 0 = off (P11); settings saved before
+// 0.8.0 only have cache_ttl_seconds, which is read (retiredKeys) until the
+// new key is saved.
+func TestVerdictCacheTTLSettings(t *testing.T) {
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		raw  string
+		days int
+	}{
+		{`{"cache_ttl_seconds":0}`, 0}, // the cache stays off
+		{`{"cache_ttl_seconds":86400}`, 1},
+		{`{"cache_ttl_seconds":200000}`, 3}, // rounded up
+		{`{"cache_ttl_seconds":1}`, 1},
+		{`{"cache_ttl_seconds":604800}`, 7},
+		{`{}`, 7},
+		{`{"verdict_cache_days":40}`, 30},
+		{`{"verdict_cache_days":0}`, 0}, // the cache is off
+		{`{"verdict_cache_days":-2}`, 0},
+		{`{"verdict_cache_days":3}`, 3},
+		// The new key wins over the retired one, also with its 0.
+		{`{"verdict_cache_days":5,"cache_ttl_seconds":0}`, 5},
+		{`{"verdict_cache_days":5,"cache_ttl_seconds":86400}`, 5},
+		{`{"verdict_cache_days":0,"cache_ttl_seconds":86400}`, 0},
+		// Values of the wrong type are ignored like everywhere else; the new
+		// key, once there, wins whatever it holds.
+		{`{"verdict_cache_days":"x","cache_ttl_seconds":172800}`, 7},
+		{`{"cache_ttl_seconds":"x"}`, 7},
+		{`{"cache_ttl_seconds":9999999}`, 7},
+	} {
+		s, err := DecodeSettings([]byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := compile(s); s.VerdictCacheDays != tc.days || c.cacheTTL != time.Duration(tc.days)*day {
+			t.Errorf("%s: days = %d, ttl = %s, want %d days", tc.raw, s.VerdictCacheDays, c.cacheTTL, tc.days)
+		}
+	}
+}
+
 // The keys 0.16.0 retired (CONTRACTS §72.10): mode is read as the master
 // switch while enabled is absent, overturned_retention_days and
 // error_retention_days as other_retention_days (the longer one), and the
@@ -515,22 +555,16 @@ func TestRetiredSettings016(t *testing.T) {
 	if !reflect.DeepEqual(s, d) {
 		t.Fatalf("retired keys read: %+v", s)
 	}
-	// The keys of the verdict cache and the similarity block removed in
-	// 0.16.1: ignored when read, accepted when saved (a 0.16.0 console still
-	// sends them).
-	old := []byte(`{"enabled":true,"verdict_cache_days":3,"sim_enabled":true,"sim_block_threshold":3,"sim_review_threshold":0.9,
-		"sim_containment":"x","sim_confirmed_threshold":0.8,"sim_min_shingles":0}`)
+	// The keys of the similarity block removed in 0.16.1: ignored when read,
+	// accepted when saved (a 0.16.0 console still sends them).
+	old := []byte(`{"enabled":true,"sim_enabled":true,"sim_block_threshold":3,"sim_review_threshold":0.9,"sim_containment":"x",
+		"sim_confirmed_threshold":0.8,"sim_min_shingles":0}`)
 	s, err := DecodeSettings(old)
 	if want := DefaultSettings(); err != nil || !s.Enabled || func() bool { want.Enabled = true; return !reflect.DeepEqual(s, want) }() {
 		t.Fatalf("settings with sim keys = %+v, %v", s, err)
 	}
 	if errs := CheckSettings(old); len(errs) > 0 {
 		t.Fatalf("sim keys refused: %v", errs)
-	}
-	// Keys 0.16.0 already retired (cache_ttl_seconds, cache_entries) are
-	// still read without an error, and change nothing.
-	if s, err := DecodeSettings([]byte(`{"cache_ttl_seconds":600,"cache_entries":10}`)); err != nil || !reflect.DeepEqual(s, DefaultSettings()) {
-		t.Fatalf("settings with old cache keys = %+v, %v", s, err)
 	}
 }
 
@@ -763,6 +797,454 @@ func TestSelfMarker(t *testing.T) {
 	}
 	if !s.isSelf("questions\n"+selfMarker(k)) || s.isSelf(selfMarker(markerKey("sk-x"))) {
 		t.Fatal("bare self marker")
+	}
+}
+
+// tombstoned reports whether key is tombstoned at now.
+func (c *lru) tombstoned(key string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hasTombstone(key, now)
+}
+
+func TestLRU(t *testing.T) {
+	c := newLRU(2)
+	now := time.Unix(1_700_000_000, 0)
+	const ttl = time.Minute
+	at := now.Unix()
+	has := func(key string) bool {
+		_, ok := c.getSeg(key, now)
+		return ok
+	}
+	pass := func(key string, at int64) { c.editSeg(key, passAt(at), now, ttl) }
+	pass("a", at)
+	pass("b", at)
+	c.getSeg("a", now)
+	pass("c", at)
+	if !has("a") || has("b") || !has("c") || c.len() != 2 {
+		t.Fatal("eviction")
+	}
+	// A value written longer ago than the TTL is not kept.
+	pass("d", now.Add(-ttl).Unix())
+	if has("d") || c.len() != 2 {
+		t.Fatal("expired value stored")
+	}
+	// A value is edited in place, and a forgotten key is gone.
+	id := strings.Repeat("ab", 32)
+	c.editSeg("a", pointTo(id, at), now, ttl)
+	if v, ok := c.getSeg("a", now); !ok || v.pass != at || len(v.hits) != 1 || v.hits[0].id != id {
+		t.Fatalf("edited value = %+v %v", v, ok)
+	}
+	c.forget([]string{"a", "missing"})
+	if has("a") || c.len() != 1 {
+		t.Fatalf("after forget: len %d", c.len())
+	}
+	// What a lookup read from the KV is added to what came into memory since
+	// (a run on this node wrote the key); neither replaces the other.
+	later := now.Add(10 * time.Second)
+	read := c.reading(later)
+	c.putSeg("c", fmt.Appendf(nil, "p%d h%s@%d", at, id, at), later, ttl, read)
+	got := c.mergeSeg("c", parseSeg([]byte("p"+strconv.FormatInt(at+5, 10))), later, ttl, read)
+	if v, _ := c.getSeg("c", later); got.pass != at+5 || len(got.hits) != 1 || v.pass != at+5 || len(v.hits) != 1 {
+		t.Fatalf("after reading the KV: %+v, returned %+v", v, got)
+	}
+	// What a run wrote to the KV replaces what memory held: memory has what
+	// the KV has. A value without a live part removes the key.
+	c.putSeg("c", fmt.Appendf(nil, "p%d", at+5), later, ttl, read)
+	if v, _ := c.getSeg("c", later); v.pass != at+5 || len(v.hits) != 0 {
+		t.Fatalf("after the write of a run: %+v", v)
+	}
+	c.putSeg("a", fmt.Appendf(nil, "p%d", now.Add(-ttl).Unix()), later, ttl, read)
+	if _, ok := c.getSeg("a", later); ok || c.len() != 1 {
+		t.Fatalf("an expired value was put: %d entries", c.len())
+	}
+	// A value is gone the TTL after its newest write.
+	if _, ok := c.getSeg("c", time.Unix(at+5, 0).Add(ttl)); ok || c.len() != 0 {
+		t.Fatal("a value outlived the TTL of its write")
+	}
+}
+
+// The memory cache is bounded by bytes as well as entries.
+func TestLRUByteBudget(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	const ttl = time.Hour
+	at, exp := now.Unix(), now.Add(ttl)
+	c := newLRU(1000)
+	if c.maxBytes != cacheMaxBytes {
+		t.Fatalf("default budget = %d", c.maxBytes)
+	}
+	pass := func(key string) { c.editSeg(key, passAt(at), now, ttl) }
+	one := int64(1 + len("p1700000000") + cacheEntryOverhead) // a one-letter key with a pass
+	c.maxBytes = 3 * one
+	for _, k := range []string{"a", "b", "c"} {
+		pass(k)
+	}
+	if c.len() != 3 || c.size() != 3*one {
+		t.Fatalf("%d entries, %d bytes", c.len(), c.size())
+	}
+	c.getSeg("a", now)
+	pass("d") // over the budget: the least recently used goes
+	if _, ok := c.getSeg("b", now); ok || c.len() != 3 || c.size() != 3*one {
+		t.Fatalf("after the fourth: %d entries, %d bytes", c.len(), c.size())
+	}
+	// A value that grows is charged its new size.
+	id := strings.Repeat("ab", 32)
+	pointer := int64(len(" h" + id + "@1700000000"))
+	c.editSeg("a", pointTo(id, at), now, ttl)
+	if _, ok := c.getSeg("c", now); ok || c.len() != 2 || c.size() != 2*one+pointer {
+		t.Fatalf("after growing a: %d entries, %d bytes", c.len(), c.size())
+	}
+	// A decoded hit is charged hitDecodedFactor times its JSON; forgetting
+	// and expiring free.
+	hit := &storedHit{Keys: []string{"k"}, At: at}
+	c.maxBytes = 1 << 20
+	if !c.putHit("h", hit, 1000, now, ttl, c.reading(now)) || c.getHit("h", now) != hit || c.size() != 2*one+pointer+1+hitDecodedFactor*1000+cacheEntryOverhead {
+		t.Fatalf("with a hit: %d bytes", c.size())
+	}
+	if _, ok := c.getSeg("h", now); ok || c.getHit("a", now) != nil {
+		t.Fatal("a hit read as a segment value, or a segment value as a hit")
+	}
+	c.forget([]string{"h"})
+	c.getSeg("a", exp)
+	c.getSeg("d", exp)
+	if c.len() != 0 || c.size() != 0 {
+		t.Fatalf("emptied: %d entries, %d bytes", c.len(), c.size())
+	}
+	// An entry larger than the whole budget is not kept.
+	c.maxBytes = one
+	c.putHit("big", hit, int(one), now, ttl, c.reading(now))
+	if c.len() != 0 || c.size() != 0 {
+		t.Fatalf("an entry beyond the budget: %d entries, %d bytes", c.len(), c.size())
+	}
+}
+
+// A key a review changed is tombstoned for a while - nothing a lookup read
+// or a run decided before the review is stored under it. The tombstones are
+// charged to the byte budget and go when their time is over, with the next
+// look at them and without another review.
+func TestLRUTombstone(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	const ttl = time.Hour
+	at := now.Unix()
+	stone := int64(1 + tombstoneOverhead) // of a one-letter key
+	c := newLRU(10)
+	before := c.reading(now)
+	c.editSeg("s", passAt(at), now, ttl)
+	c.putHit("h", &storedHit{At: at}, 10, now, ttl, before)
+	c.tombstone([]string{"s", "h"}, now)
+	if c.len() != 0 || c.size() != 2*stone || !c.tombstoned("s", now) || c.tombstoned("other", now) {
+		t.Fatalf("tombstoned: %d entries, %d bytes", c.len(), c.size())
+	}
+	c.editSeg("s", passAt(at), now, ttl)
+	c.putSeg("s", []byte("p1700000000"), now, ttl, before)
+	if c.putHit("h", &storedHit{At: at}, 10, now, ttl, before) || c.len() != 0 {
+		t.Fatal("a tombstoned key was stored")
+	}
+	// What the KV holds for a tombstoned key decides the lookup that read it
+	// and stays out of memory.
+	if got := c.mergeSeg("s", parseSeg([]byte("p1700000000")), now, ttl, before); got.pass != at || c.len() != 0 {
+		t.Fatalf("a tombstoned key read from the KV: %+v, %d entries", got, c.len())
+	}
+	// Tombstoned again, a key is charged once.
+	c.tombstone([]string{"s"}, now)
+	if c.size() != 2*stone {
+		t.Fatalf("a key tombstoned twice: %d bytes", c.size())
+	}
+	later := now.Add(tombstoneTTL)
+	if c.tombstoned("s", later) || len(c.tombs) != 0 || c.size() != 0 {
+		t.Fatalf("tombstones after their time: %v, %d bytes", c.tombs, c.size())
+	}
+	c.editSeg("s", passAt(at), later, ttl)
+	if !c.putHit("h", &storedHit{At: at}, 10, later, ttl, c.reading(later)) || c.len() != 2 {
+		t.Fatal("a key could not be stored after its tombstone")
+	}
+	// Each tombstone goes at its own time: x is set at later, y two seconds
+	// after it.
+	c.tombstone([]string{"x"}, later)
+	c.tombstone([]string{"y"}, later.Add(2*time.Second))
+	if !c.tombstoned("y", later.Add(tombstoneTTL+time.Second)) || len(c.tombs) != 1 {
+		t.Fatalf("tombstones after the first is over = %v", c.tombs)
+	}
+	if c.tombstoned("y", later.Add(tombstoneTTL+2*time.Second)) || len(c.tombs) != 0 {
+		t.Fatalf("tombstones after both are over = %v", c.tombs)
+	}
+	// Tombstones take room in the byte budget: entries make way for them.
+	c.maxBytes = c.size() + stone
+	c.tombstone([]string{"p", "q"}, later)
+	if c.len() != 1 || c.size() > c.maxBytes {
+		t.Fatalf("with two more tombstones: %d entries, %d of %d bytes", c.len(), c.size(), c.maxBytes)
+	}
+}
+
+// A review holds its keys without an end while it writes them, and gives the
+// tombstones their time when it is done. And what was read from the KV before
+// a review is kept out of memory however long the read took: also when the
+// tombstone of its key has come and gone meanwhile.
+func TestLRUTombstoneOfAReviewInProgress(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	const ttl = time.Hour
+	at := now.Unix()
+	val := fmt.Appendf(nil, "p%d", at)
+	c := newLRU(10)
+	read := c.reading(now) // a lookup, or the write of a run, reads the KV
+	c.tombstoneOpen([]string{"s", "h"}, now)
+	// However long the review writes: the keys stay tombstoned.
+	for _, after := range []time.Duration{0, tombstoneTTL, time.Hour, 30 * 24 * time.Hour} {
+		if at := now.Add(after); !c.tombstoned("s", at) || !c.tombstoned("h", at) || len(c.tombs) != 2 {
+			t.Fatalf("%v into the review: tombstones %v", after, c.tombs)
+		}
+	}
+	// The review is over an hour later: the tombstones last tombstoneTTL from
+	// then, and go.
+	done := now.Add(time.Hour)
+	c.tombstone([]string{"s", "h"}, done)
+	if last := done.Add(tombstoneTTL - time.Nanosecond); !c.tombstoned("s", last) || c.tombstoned("s", last.Add(time.Nanosecond)) || len(c.tombs) != 0 || c.size() != 0 {
+		t.Fatalf("tombstones after the review: %v, %d bytes", c.tombs, c.size())
+	}
+	// The read from before the review comes back only now, with what the KV
+	// held then. Nothing of it goes into memory, under the reviewed keys or
+	// any other: which keys were tombstoned meanwhile is no longer known.
+	late := done.Add(tombstoneTTL + time.Minute)
+	c.putSeg("s", val, late, ttl, read)
+	if got := c.mergeSeg("s", parseSeg(val), late, ttl, read); got.pass != at || c.putHit("h", &storedHit{At: at}, 10, late, ttl, read) || c.len() != 0 {
+		t.Fatalf("a read from before the review came into memory: %d entries (returned %+v)", c.len(), got)
+	}
+	if c.mergeSeg("other", parseSeg(val), late, ttl, read); c.len() != 0 {
+		t.Fatal("a read that outlasted a tombstone came into memory")
+	}
+	// A read that began after the review is not held back, however long it
+	// takes; neither is a long read during which nothing was reviewed.
+	fresh, back := c.reading(late), late.Add(ttl/2)
+	c.putSeg("s", fmt.Appendf(nil, "p%d", late.Unix()), back, ttl, fresh)
+	if !c.putHit("h", &storedHit{At: back.Unix()}, 10, back, ttl, fresh) || c.len() != 2 {
+		t.Fatalf("a read after the review stayed out: %d entries", c.len())
+	}
+	// A read during which a review happened, and that is back while the
+	// tombstones still stand, fills the keys the review did not change.
+	short := c.reading(late)
+	c.tombstone([]string{"x"}, late)
+	soon := late.Add(tombstoneTTL / 2)
+	c.putSeg("x", fmt.Appendf(nil, "p%d", late.Unix()), soon, ttl, short)
+	c.putSeg("y", fmt.Appendf(nil, "p%d", late.Unix()), soon, ttl, short)
+	if _, ok := c.getSeg("x", soon); ok {
+		t.Fatal("a reviewed key came into memory")
+	}
+	if _, ok := c.getSeg("y", soon); !ok {
+		t.Fatal("a key no review changed stayed out of memory")
+	}
+}
+
+// A reading taken on a memory cache that was replaced since (cleared,
+// cache_entries changed) tells nothing on the new one, whose tombstones began
+// anew: every key counts as reviewed since, at once. A reading of the cache
+// itself lapses when tombstones were set since and it is older than a
+// tombstone lasts - not before, and not without tombstones.
+func TestReadingLapses(t *testing.T) {
+	now := time.Now()
+	late := now.Add(tombstoneTTL + time.Second)
+	old, c := newLRU(10), newLRU(10)
+	if r := old.reading(now); !c.lapsedSince(r, now) || !c.reviewedSince("k", r, now) {
+		t.Fatal("a reading of a replaced cache is taken for one of the new cache")
+	}
+	r := c.reading(now)
+	if c.lapsedSince(r, late) || c.reviewedSince("k", r, late) {
+		t.Fatal("lapsed without a tombstone since")
+	}
+	c.tombstone([]string{"other"}, now.Add(time.Second))
+	if c.lapsedSince(r, now.Add(2*time.Second)) || c.reviewedSince("k", r, now.Add(2*time.Second)) {
+		t.Fatal("lapsed while a tombstone of the key would still be there")
+	}
+	if !c.reviewedSince("other", r, now.Add(2*time.Second)) {
+		t.Fatal("a tombstoned key is not reviewed")
+	}
+	if !c.lapsedSince(r, late) || !c.reviewedSince("k", r, late) {
+		t.Fatal("not lapsed after a tombstone, with a reading older than a tombstone lasts")
+	}
+	if fresh := c.reading(late); c.lapsedSince(fresh, late.Add(time.Hour)) {
+		t.Fatal("a reading taken after the tombstones lapsed")
+	}
+}
+
+// A segment key holds a pass and the newest pointers, each with the time of
+// its write.
+func TestSegValue(t *testing.T) {
+	id := func(i int) string { return fmt.Sprintf("%064x", i) }
+	var v segValue
+	passAt(100)(&v)
+	pointTo(id(1), 90)(&v)
+	pointTo(id(2), 120)(&v)
+	passAt(80)(&v) // an older pass does not replace a newer one
+	if got, want := string(v.encode()), fmt.Sprintf("p100 h%s@120 h%s@90", id(2), id(1)); got != want {
+		t.Fatalf("value = %q, want %q", got, want)
+	}
+	if back := parseSeg(v.encode()); back.pass != 100 || len(back.hits) != 2 || back.hits[0] != (hitRef{id(2), 120}) || back.hits[1] != (hitRef{id(1), 90}) {
+		t.Fatalf("read back = %+v", back)
+	}
+	// A pass leaves the pointers alone; dropping a pointer leaves the rest.
+	unpoint(id(2))(&v)
+	dropPass(&v)
+	if string(v.encode()) != fmt.Sprintf("h%s@90", id(1)) || v.empty() {
+		t.Fatalf("after the drops = %q", v.encode())
+	}
+	// unpointRef removes the pointer it names and no other: not a pointer to
+	// the same hit written at another time.
+	unpointRef(hitRef{id(1), 89})(&v)
+	unpointRef(hitRef{id(2), 90})(&v)
+	if string(v.encode()) != fmt.Sprintf("h%s@90", id(1)) {
+		t.Fatalf("after dropping other pointers = %q", v.encode())
+	}
+	if unpointRef(hitRef{id(1), 90})(&v); !v.empty() {
+		t.Fatalf("after dropping the pointer = %q", v.encode())
+	}
+	// The newest maxSegHits pointers are kept; a pointer written again moves up.
+	v = segValue{}
+	for i := 1; i <= maxSegHits+3; i++ {
+		pointTo(id(i), int64(1000+i))(&v)
+	}
+	pointTo(id(4), 2000)(&v)
+	if len(v.hits) != maxSegHits || v.hits[0].id != id(4) || v.hits[1].id != id(maxSegHits+3) || v.hits[maxSegHits-1].id != id(5) {
+		t.Fatalf("kept pointers = %+v", v.hits)
+	}
+	// Merging keeps the newer of each part.
+	a, b := parseSeg([]byte("p50 h"+id(1)+"@60")), parseSeg([]byte("p70 h"+id(1)+"@40 h"+id(2)+"@55"))
+	a.merge(b)
+	if string(a.encode()) != fmt.Sprintf("p70 h%s@60 h%s@55", id(1), id(2)) {
+		t.Fatalf("merged = %q", a.encode())
+	}
+	// Every part expires on its own, the TTL after its write.
+	now := time.Unix(1000, 0)
+	a.prune(now, 942*time.Second) // kept: written after 58
+	if string(a.encode()) != fmt.Sprintf("p70 h%s@60", id(1)) || !a.expires(942*time.Second).Equal(time.Unix(70+942, 0)) {
+		t.Fatalf("pruned = %q, expires %v", a.encode(), a.expires(942*time.Second))
+	}
+	// Values without a write time (the first builds of 0.8.0) and anything
+	// else that does not read are unknown.
+	for _, raw := range []string{"", "p", "h" + id(1), "px", "h" + id(1) + "@", "hzz@5", "x9", "p-4"} {
+		if got := parseSeg([]byte(raw)); !got.empty() {
+			t.Errorf("%q read as %+v", raw, got)
+		}
+	}
+}
+
+// A cached hit is not kept beyond the TTL of its write, an unreadable entry
+// is unknown, and an entry too large for the KV is not stored; the keys of
+// the entry and of its pointers, and the id of a hit set.
+func TestStoredHitCodecAndKeys(t *testing.T) {
+	now := time.Now()
+	hit := storedHit{RequestID: "r", Keys: []string{strings.Repeat("ab", 32)}, Trace: Trace{Final: Hit, Decider: 0}, At: now.Add(-2 * time.Hour).Unix()}
+	raw, _ := json.Marshal(hit)
+	if decodeHit(raw, now, 3*time.Hour) == nil || decodeHit(raw, now, time.Hour) != nil {
+		t.Fatal("expiry of a cached hit")
+	}
+	if decodeHit([]byte("{"), now, time.Hour) != nil || decodeHit([]byte(`{"k":["x"],"t":{"final":"pass"},"at":9999999999}`), now, time.Hour) != nil {
+		t.Fatal("an unreadable or passing entry was accepted")
+	}
+	// A hit is written as its entry and, on every segment, a pointer to it
+	// with the time of the write.
+	id := hitIDOf(hit.Keys)
+	var seg segValue
+	pointTo(id, hit.At)(&seg)
+	if body := encodeHit(&hit); !bytes.Equal(body, raw) || hitKeyOf("e0:1:fp", id) != "h:e0:1:fp:"+id ||
+		segKeyHex("e0:1:fp", hit.Keys[0]) != "s:e0:1:fp:"+hit.Keys[0] || string(seg.encode()) != fmt.Sprintf("h%s@%d", id, hit.At) {
+		t.Fatalf("entry %q = %s, pointer %s", id, body, seg.encode())
+	}
+	hit.Trace.Stages = []StageTrace{{Outcomes: []Outcome{{Reason: strings.Repeat("x", maxHitBytes)}}}}
+	if body := encodeHit(&hit); body != nil {
+		t.Fatalf("an oversized hit was stored: %d bytes", len(body))
+	}
+	// The id does not depend on the order of the segments.
+	a, b := [32]byte{1}, [32]byte{2}
+	if hitID([][32]byte{a, b}) != hitID([][32]byte{b, a}) || hitID([][32]byte{a}) == hitID([][32]byte{a, b}) || hitIDOf([]string{"zz"}) != "" || hitIDOf(nil) != "" {
+		t.Fatal("hit id")
+	}
+}
+
+// The fingerprint covers what decides a verdict and nothing else.
+func TestFingerprint(t *testing.T) {
+	spec := &Spec{SampleRate: 100, TotalTimeoutMs: 5000, Stages: []Stage{{Auditors: []int64{1, 2}, Combine: CombineAtLeast, N: 2}, {Auditors: []int64{3}, Combine: CombineAny, Fallback: true}}}
+	auditors := map[int64]storedAuditor{
+		1: {typ: AuditorOpenAI, channel: 1, config: []byte(`{"thresholds": {"sexual": 0.5}}`)},
+		2: {typ: AuditorTypeSafe, channel: 2, config: []byte(`{}`), defaultSet: true},
+	}
+	channels := map[int64]*liveChannel{
+		1: {ID: 1, Name: "a", Type: ChannelOpenAI, BaseURL: "https://a.example", Key: "k1", Timeout: time.Second},
+		2: {ID: 2, Name: "b", Type: ChannelTypeSafe, BaseURL: "https://b.example", Model: "m", BillingModel: "bm"},
+	}
+	def := []byte(`{"preamble":"p","items":[]}`)
+	base := fingerprint(spec, ScopeAll, auditors, channels, def)
+	if len(base) != 16 || base != fingerprint(spec, ScopeAll, auditors, channels, def) {
+		t.Fatalf("fingerprint = %q", base)
+	}
+	same := func(name string, got string) {
+		t.Helper()
+		if got != base {
+			t.Errorf("%s changed the fingerprint", name)
+		}
+	}
+	differs := func(name string, got string) {
+		t.Helper()
+		if got == base {
+			t.Errorf("%s kept the fingerprint", name)
+		}
+	}
+	s := *spec
+	s.SampleRate, s.TotalTimeoutMs, s.ModelFilter = 10, 9000, ModelFilter{Type: FilterOnly, Models: []string{"x"}}
+	same("sample rate, timeout and model filter", fingerprint(&s, ScopeAll, auditors, channels, def))
+	ch := map[int64]*liveChannel{1: {ID: 1, Name: "renamed", Type: ChannelOpenAI, BaseURL: "https://a.example", Key: "k2", Timeout: time.Minute, BillingModel: "x"}, 2: channels[2]}
+	same("channel name, key, timeout and billing model", fingerprint(spec, ScopeAll, auditors, ch, def))
+
+	s = *spec
+	s.Stages = []Stage{{Auditors: []int64{1, 2}, Combine: CombineAny}, spec.Stages[1]}
+	differs("combine", fingerprint(&s, ScopeAll, auditors, channels, def))
+	s.Stages = []Stage{spec.Stages[0], {Auditors: []int64{3}, Combine: CombineAny}}
+	differs("fallback", fingerprint(&s, ScopeAll, auditors, channels, def))
+	s.Stages = []Stage{{Auditors: []int64{2, 1}, Combine: CombineAtLeast, N: 2}, spec.Stages[1]}
+	differs("auditor order", fingerprint(&s, ScopeAll, auditors, channels, def))
+	a := map[int64]storedAuditor{1: {typ: AuditorOpenAI, channel: 1, config: []byte(`{"thresholds": {"sexual": 0.6}}`)}, 2: auditors[2]}
+	differs("auditor config", fingerprint(spec, ScopeAll, a, channels, def))
+	a = map[int64]storedAuditor{1: auditors[1], 2: auditors[2], 3: {typ: AuditorOpenAI, channel: 1, config: []byte(`{}`)}}
+	differs("a missing auditor that exists", fingerprint(spec, ScopeAll, a, channels, def))
+	ch = map[int64]*liveChannel{1: channels[1], 2: {ID: 2, Type: ChannelTypeSafe, BaseURL: "https://b.example", Model: "m2"}}
+	differs("channel model", fingerprint(spec, ScopeAll, auditors, ch, def))
+	ch = map[int64]*liveChannel{1: {ID: 1, Type: ChannelOpenAI, BaseURL: "https://c.example"}, 2: channels[2]}
+	differs("channel base URL", fingerprint(spec, ScopeAll, auditors, ch, def))
+	differs("an unusable channel", fingerprint(spec, ScopeAll, auditors, map[int64]*liveChannel{2: channels[2]}, def))
+	differs("the default question set", fingerprint(spec, ScopeAll, auditors, channels, []byte(`{"preamble":"q","items":[]}`)))
+	// The audit scope (0.10.0): all hashes as before it existed, so the flows
+	// that keep it keep their cache; a narrower one is another verdict.
+	differs("scope input", fingerprint(spec, ScopeInput, auditors, channels, def))
+	differs("scope tools", fingerprint(spec, ScopeTools, auditors, channels, def))
+	if fingerprint(spec, ScopeInput, auditors, channels, def) == fingerprint(spec, ScopeTools, auditors, channels, def) {
+		t.Error("scopes input and tools share a fingerprint")
+	}
+	// A flow without a scope (NULL) runs and hashes as input since 0.11.1, not as all.
+	if unset := fingerprint(spec, auditScope(nil), auditors, channels, def); unset != fingerprint(spec, ScopeInput, auditors, channels, def) ||
+		unset == fingerprint(spec, ScopeAll, auditors, channels, def) {
+		t.Error("a flow without a scope does not hash as input")
+	}
+	// The default set only matters to the auditors that use it.
+	own := map[int64]storedAuditor{1: auditors[1], 2: {typ: AuditorTypeSafe, channel: 2, config: []byte(`{"questions": {}}`)}}
+	if fingerprint(spec, ScopeAll, own, channels, def) != fingerprint(spec, ScopeAll, own, channels, []byte(`{"preamble":"q","items":[]}`)) {
+		t.Error("the default question set changed the fingerprint of a flow that does not use it")
+	}
+}
+
+// The fingerprint carries the version of the judging defaults in the code,
+// and is the same on every node and in every build of a version: changing
+// what it is made of without a new judgingVersion would leave the nodes of a
+// rolling upgrade with different cache keys for the same configuration.
+func TestFingerprintJudgingVersion(t *testing.T) {
+	spec := &Spec{Stages: []Stage{{Auditors: []int64{1}, Combine: CombineAny}}}
+	auditors := map[int64]storedAuditor{1: {typ: AuditorOpenAI, channel: 1, config: []byte(`{}`)}}
+	channels := map[int64]*liveChannel{1: {ID: 1, Type: ChannelOpenAI, BaseURL: "https://a.example"}}
+	base := fingerprint(spec, ScopeAll, auditors, channels, nil)
+	const version, want = 2, "8049a4172a7adeec"
+	if judgingVersion != version || base != want {
+		t.Fatalf("fingerprint of judging version %d = %s, want %s of version %d: a change of what the fingerprint covers needs a new judgingVersion, and both belong here",
+			judgingVersion, base, want, version)
+	}
+	if base == fingerprintAt(judgingVersion+1, spec, ScopeAll, auditors, channels, nil) {
+		t.Fatal("another judging version kept the fingerprint")
 	}
 }
 

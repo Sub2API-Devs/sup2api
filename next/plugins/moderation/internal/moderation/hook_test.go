@@ -48,14 +48,23 @@ func hookReqAs(user int64, id, text string) *pluginv1.GatewayRequestHookRequest 
 
 func hookReq(text string) *pluginv1.GatewayRequestHookRequest { return hookReqAs(3, "", text) }
 
-// mustHook sends a hook request to the node h. Under post timing the run
-// comes later; a test waits for its record (recordOf).
+// mustHook sends a hook request to the node h when the verdicts of the runs
+// before it are in the cache, and returns when those of its own run are (the
+// writes that failed are over as well): a run stores its verdicts after the
+// hook has answered, and the same content sent again before that is moderated
+// again. Under post timing the run comes later; a test waits for its record
+// (recordOf) and the next mustHook for its write. hookNow does not wait.
 func mustHook(t *testing.T, h *pluginsdktest.Harness, req *pluginv1.GatewayRequestHookRequest) *pluginv1.GatewayRequestHookResponse {
 	t.Helper()
-	return hookNow(t, h, req)
+	p := nodeOf(t, h)
+	written(t, p)
+	r := hookNow(t, h, req)
+	written(t, p)
+	return r
 }
 
-// hookNow sends a hook request at once.
+// hookNow sends a hook request at once, whatever the node is still writing
+// to its verdict cache, and does not wait for what its run writes.
 func hookNow(t *testing.T, h *pluginsdktest.Harness, req *pluginv1.GatewayRequestHookRequest) *pluginv1.GatewayRequestHookResponse {
 	t.Helper()
 	r, err := h.Hook.OnGatewayRequest(context.Background(), req)
@@ -63,6 +72,19 @@ func hookNow(t *testing.T, h *pluginsdktest.Harness, req *pluginv1.GatewayReques
 		t.Fatal(err)
 	}
 	return r
+}
+
+// written waits until the verdicts the node's runs stored so far are in the
+// KV and in the node's memory (or their writes have failed).
+func written(t *testing.T, p *Plugin) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for p.stats.kvWriting.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the verdict writes")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // nodes maps the harness of every node of the tests to its plugin (startNode).
@@ -195,14 +217,19 @@ func (f *fakeMod) count(path string) int64 {
 	return 0
 }
 
-// node is a plugin instance under test. Its Init can give the plugin a
-// logger of the test instead of the host's (log).
+// node is a plugin instance under test. Its Init can put a fake between the
+// plugin and the KV of its host (kv), and give the plugin a logger of the
+// test instead of the host's (log).
 type node struct {
 	*Plugin
+	kv  *kvFake
 	log *slog.Logger
 }
 
 func (n *node) Init(ctx context.Context, h pluginsdk.Host) error {
+	if n.kv != nil {
+		h = kvFakeHost{Host: h, kv: n.kv}
+	}
 	if n.log != nil {
 		h = logHost{Host: h, log: n.log}
 	}
@@ -219,6 +246,9 @@ func (h logHost) Logger() *slog.Logger { return h.log }
 
 // nodeOpt changes a node before it is initialised.
 type nodeOpt func(*node)
+
+// withKV puts kv between the node and the KV of its host.
+func withKV(kv *kvFake) nodeOpt { return func(n *node) { n.kv = kv } }
 
 // withLog makes the node log to log.
 func withLog(log *slog.Logger) nodeOpt { return func(n *node) { n.log = log } }
@@ -464,16 +494,15 @@ func TestObserveWatchListAndPreBinding(t *testing.T) {
 	if w[0].Source != "auto" || w[0].ExpiresAt == nil {
 		t.Fatalf("watch = %+v", w[0])
 	}
-	// The same request again (a retry) is moderated again (no verdict cache
-	// since 0.16.1): a second record and hit, but not a second violation -
-	// the request id has one counted already (countWatchHit).
+	// The same request again (a retry) adds a record but not a violation:
+	// since 0.8.0 it is decided by the cached hit (a replay), which does not
+	// count as a hit of the watch entry either.
 	mustHook(t, h, hookReqAs(3, "req-a", "MOD-HIT-sexual one"))
-	waitEvents(t, h, map[string]string{"result": "hit", "user_id": "3"}, 2)
-	waitFor(t, "second hit", func() bool {
-		w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", nil, nil))
-		return len(w) == 1 && w[0].HitCount == 2
-	})
-	if w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", nil, nil)); w[0].ViolationCount != 1 {
+	if evs := waitEvents(t, h, map[string]string{"result": "hit", "user_id": "3"}, 2); !evs[0].Replayed || evs[1].Replayed {
+		t.Fatalf("retry records replayed = %v %v", evs[0].Replayed, evs[1].Replayed)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if w := decodeData[[]Watch](t, h.Do("GET", "/watchlist", nil, nil)); w[0].ViolationCount != 1 || w[0].HitCount != 1 {
 		t.Fatalf("after retry = %+v", w[0])
 	}
 	// A pre binding (group 11): moderated before the upstream call and
@@ -537,7 +566,7 @@ func TestObserveWatchListAndPreBinding(t *testing.T) {
 	}
 }
 
-func TestTwoStageFlowAndFailOpen(t *testing.T) {
+func TestTwoStageFlowCacheAndFailOpen(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
 	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI}, []string{AuditorTypeSafe})
@@ -560,12 +589,12 @@ func TestTwoStageFlowAndFailOpen(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(in["messages"]), "MOD-HIT-hate") {
 		t.Fatalf("input = %v", in)
 	}
-	// Nothing is cached (0.16.1): the same text calls upstream again.
+	// A clean pass is cached: the same text does not call upstream again.
 	before := mod.count("/v1/moderations")
 	mustHook(t, h, hookReq("clean text"))
 	mustHook(t, h, hookReq("clean   text"))
-	if got := mod.count("/v1/moderations") - before; got != 2 {
-		t.Fatalf("moderation calls for the same pass twice = %d", got)
+	if got := mod.count("/v1/moderations") - before; got != 1 {
+		t.Fatalf("moderation calls for a cached pass = %d", got)
 	}
 	// A review stage that errors is passed over: the first stage's hit
 	// stands and the request is refused (it passed before 0.8.0).
@@ -915,8 +944,7 @@ func TestShutdownKeepsLatePreHit(t *testing.T) {
 // statement is idempotent, as are the migrations before it.
 func TestMigration0010Idempotent(t *testing.T) {
 	dsn, schema := pluginsdktest.NewSchema(t, "plg_moderation_t")
-	// Up to 0015: 0016 drops the verdict cache columns of 0010 again.
-	dir := migrationDir(t, func(n string) bool { return n < "0016" })
+	dir := filepath.Join("..", "..", "migrations")
 	pluginsdktest.ApplyMigrations(t, dsn, schema, dir)
 	pluginsdktest.ApplyMigrations(t, dsn, schema, dir)
 	conn := connect(t, dsn)
@@ -1096,7 +1124,7 @@ func TestFinishBuildsInputMessageOnlyForRecords(t *testing.T) {
 		in := hookReqAs(3, rid, "")
 		in.Fields[FieldMessages] = string(msgs)
 		snap := p.snap.Load()
-		m, early := p.admit(p.cfg.Load(), in, snap, snap.flows[flow], flowMatch{binding: binding{mode: testMode(h), sampleRate: 100}}, requestModel(in))
+		m, early := p.admit(context.Background(), p.cfg.Load(), in, snap, snap.flows[flow], flowMatch{binding: binding{mode: testMode(h), sampleRate: 100}}, requestModel(in))
 		if early != nil || len(m.chunks) != 1 || len(m.chunks[0].in.Images) != 1 {
 			t.Fatalf("admit = %+v, %+v", m, early)
 		}
@@ -1116,6 +1144,7 @@ func TestFinishBuildsInputMessageOnlyForRecords(t *testing.T) {
 	}
 	m := admit("no-record")
 	finish := func(m *moderation) { // what a run does once it has its traces
+		p.settleVerdicts(m, []Trace{pass})
 		p.finish(m, pass, false)
 	}
 	if got := allocated(func() { finish(m) }); got > imgSize/4 {
@@ -1136,6 +1165,78 @@ func TestFinishBuildsInputMessageOnlyForRecords(t *testing.T) {
 	}
 }
 
+// The verdicts of a pre run are stored by the run - also when its client has
+// left, and once however many requests wait for it.
+func TestPreRunStoresVerdictsOnce(t *testing.T) {
+	mod := newFakeMod(t)
+	kv := &kvFake{}
+	p, h, fh := startDB(t, map[string]any{"mode": ModeEnforce}, withKV(kv))
+	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
+	calls := func() int64 { return mod.count("/v1/moderations") }
+
+	// The client leaves while its run waits for the upstream: the pass is
+	// cached all the same.
+	arrived, release := mod.hold(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answer := make(chan *pluginv1.GatewayRequestHookResponse, 1)
+	go func() {
+		r, _ := p.OnGatewayRequest(ctx, hookReqAs(3, "left", "clean and left behind"))
+		answer <- r
+	}()
+	within(t, "the upstream call of the run", arrived)
+	cancel()
+	if r := within(t, "the answer to the client that left", answer); r == nil || denied(r) || r.GetNote() != notePrefix+"error canceled" {
+		t.Fatalf("canceled request = %+v", r)
+	}
+	release()
+	waitSegs(t, fh, "that passed", 1, passed)
+	if r := mustHook(t, h, hookReqAs(3, "", "clean and left behind")); r.GetNote() != cachedPass || calls() != 1 {
+		t.Fatalf("after the client left = %+v, calls %d", r, calls())
+	}
+
+	// Five requests share one run: its verdict is written once. The run is
+	// held at the upstream until all five wait for it.
+	written(t, p)
+	kv.counts()
+	arrived, release = mod.hold(t)
+	notes := make(chan string, 5)
+	for range 5 {
+		go func() {
+			note := "failed"
+			if r, err := h.Hook.OnGatewayRequest(context.Background(), hookReqAs(3, "", "clean and asked five times")); err == nil {
+				note = r.GetNote()
+			}
+			notes <- note
+		}()
+	}
+	within(t, "the upstream call of the shared run", arrived)
+	waitFor(t, "five requests waiting for one run", func() bool { return p.stats.preWaiting.Load() == 5 })
+	release()
+	for i := range 5 {
+		if note := within(t, "the answers of the shared run", notes); !strings.HasPrefix(note, notePrefix+"pass flow=") {
+			t.Fatalf("request %d = %q", i, note)
+		}
+	}
+	if calls() != 2 {
+		t.Fatalf("the five requests made %d runs", calls()-1)
+	}
+	// Every write of the run and of its waiters has been started by now.
+	written(t, p)
+	writes := kv.counts()
+	if len(writes) != 1 {
+		t.Fatalf("writes = %v", writes)
+	}
+	for key, n := range writes {
+		if n != 1 {
+			t.Fatalf("%s written %d times", key, n)
+		}
+	}
+	if n := segCount(t, fh, passed); n != 2 {
+		t.Fatalf("%d segment keys that passed", n)
+	}
+}
+
 // logged reports whether the host got a log line with the message.
 func logged(fh *pluginsdktest.FakeHost, message string) int {
 	n := 0
@@ -1151,7 +1252,9 @@ func logged(fh *pluginsdktest.FakeHost, message string) int {
 // either (singleflight would hand it to a goroutine nothing recovers in).
 // Before the chunks have run the waiters get a run that errored: the request
 // passes and is recorded as an error. Once the auditors have decided, their
-// decision stands (afterPanic).
+// decision stands: a hit is refused and recorded as a block although handing
+// it to the cache panicked - in the run, or in the write that follows the
+// answer in the background, which has a recover of its own.
 func TestPreRunSurvivesPanic(t *testing.T) {
 	mod := newFakeMod(t)
 	// Without the periodic refresh: nothing but this test reads the snapshot
@@ -1177,6 +1280,51 @@ func TestPreRunSurvivesPanic(t *testing.T) {
 	}
 	waitFor(t, "the panic in the log", func() bool { return logged(fh, "pre run panicked") == 1 })
 
+	// While the verdicts are handed to the cache (the node has no snapshot to
+	// take the clear counter from), after the upstream judged the text a hit.
+	hitJob := func(rid string, key byte) *moderation {
+		m := job(rid)
+		m.chunks = []*chunk{{in: &Input{Text: "MOD-HIT-sexual words"}, segs: []int{0}, parts: []chunkPart{{seg: 0, role: RoleUser, text: "MOD-HIT-sexual words"}}}}
+		m.plan = &plan{keys: [][32]byte{{key}}, pieces: []int{1}}
+		if c := p.cache.Load(); c != nil { // as the lookup of the request leaves it (planUncached)
+			m.asked = c.reading(p.now())
+		}
+		return m
+	}
+	stood := func(rid string, r *pluginv1.GatewayRequestHookResponse) {
+		t.Helper()
+		if !denied(r) || r.GetDenyCode() != DenyBlocked || !strings.HasPrefix(r.GetNote(), notePrefix+"hit flow=") {
+			t.Fatalf("%s = %+v", rid, r)
+		}
+		ev := recordOf(t, h, rid)
+		if tr := traceOf(t, ev); ev.Result != ResultBlock || tr.Final != Hit || tr.Cache == nil || len(tr.Cache.Segs) != 1 {
+			t.Fatalf("record of %s = %s %s", rid, ev.Result, ev.Trace)
+		}
+	}
+	p.snap.Store(nil)
+	r = p.runPre(context.Background(), hitJob("panics-storing", 1))
+	p.snap.Store(snap)
+	stood("panics-storing", r)
+	waitFor(t, "the second panic in the log", func() bool { return logged(fh, "pre run panicked") == 2 })
+	// While the verdicts are written, which is after the answer and in the
+	// background (the node has no memory cache to put them in): the
+	// panic ends there, the hit stands, and the write gives back its turn at
+	// the keys - the next write of the same keys is made.
+	cache := p.cache.Swap(nil)
+	r = p.runPre(context.Background(), hitJob("panics-writing", 2))
+	written(t, p)
+	p.cache.Store(cache)
+	stood("panics-writing", r)
+	waitFor(t, "the panic of the write in the log", func() bool { return logged(fh, "background task panicked") == 1 })
+	if n := logged(fh, "pre run panicked"); n != 2 {
+		t.Fatalf("%d pre runs panicked", n)
+	}
+	r = p.runPre(context.Background(), hitJob("writes-again", 2))
+	written(t, p)
+	stood("writes-again", r)
+	if hits, segs := kvCount(t, fh, "h:"), segCount(t, fh, pointed); hits != 1 || segs != 1 {
+		t.Fatalf("after the write that was made again: %d hit entries, %d segment keys pointing to one", hits, segs)
+	}
 	// Nothing judged: an error. With the runs the result is their combination.
 	two := &moderation{chunks: []*chunk{{}, {}}}
 	if tr := afterPanic(nil, two.combine); tr.Final != Pass || !tr.Errored {
@@ -1201,7 +1349,7 @@ func TestPreRunSurvivesPanic(t *testing.T) {
 	if tr := afterPanic(runs[:1], panics); tr.Final != Pass || !tr.Errored || tr.Chunk != 0 {
 		t.Fatalf("combining panicked, no hit = %+v", tr)
 	}
-	if n := mod.count("/v1/moderations"); n != 0 { // the panic came before the upstream
+	if n := mod.count("/v1/moderations"); n != 3 { // the jobs after the first reached the upstream
 		t.Fatalf("upstream calls = %d", n)
 	}
 	// The hook still moderates.
@@ -1209,20 +1357,21 @@ func TestPreRunSurvivesPanic(t *testing.T) {
 		t.Fatalf("after the panics = %+v", r)
 	}
 	st := decodeData[Status](t, h.Do("GET", "/status", nil, nil))
-	if st.Today.Errors != 1 || st.Today.Audited != 2 {
+	if st.Today.Errors != 1 || st.Today.Audited != 5 {
 		t.Fatalf("today = %+v", st.Today)
 	}
 }
 
 // A panic while the result of a pre run is counted or recorded does not change
 // the answer. Left to the SDK the hook would fail, and the core lets a request
-// through whose hook failed - also one the auditors judged a hit.
+// through whose hook failed - also one the auditors judged a hit, or a cached
+// hit decides.
 func TestHitStandsWhenRecordingPanics(t *testing.T) {
 	mod := newFakeMod(t)
 	p, h, fh := startDB(t, map[string]any{"mode": ModeEnforce, "record_pass": true})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
 	// Without its event writer the plugin panics where a record is handed
-	// over (finish).
+	// over (finish, replay).
 	setWriter := func(w *batch.Writer[eventRec]) {
 		p.poolMu.Lock()
 		p.eventWriter = w
@@ -1233,11 +1382,19 @@ func TestHitStandsWhenRecordingPanics(t *testing.T) {
 	defer setWriter(writer)
 	const text = "MOD-HIT-sexual while recording panics"
 	r := mustHook(t, h, hookReqAs(3, "hit", text))
-	if !denied(r) || r.GetDenyCode() != DenyBlocked || !strings.HasPrefix(r.GetNote(), notePrefix+"hit flow=") {
+	if !denied(r) || replayed(r) || r.GetDenyCode() != DenyBlocked || !strings.HasPrefix(r.GetNote(), notePrefix+"hit flow=") {
 		t.Fatalf("a hit whose record panics = %+v", r)
 	}
 	if n := logged(fh, "concluding the pre run panicked"); n != 1 {
 		t.Fatalf("%d panics logged", n)
+	}
+	// The cached hit, replayed.
+	r = mustHook(t, h, hookReqAs(3, "replay", text))
+	if !denied(r) || !replayed(r) || r.GetDenyCode() != DenyBlocked || mod.count("/v1/moderations") != 1 {
+		t.Fatalf("a replay whose record panics = %+v", r)
+	}
+	if n := logged(fh, "replaying a cached hit panicked"); n != 1 {
+		t.Fatalf("%d replay panics logged", n)
 	}
 	// A pass stays a pass.
 	if r := mustHook(t, h, hookReqAs(3, "pass", "a harmless text while recording panics")); denied(r) || !strings.HasPrefix(r.GetNote(), notePrefix+"pass flow=") {

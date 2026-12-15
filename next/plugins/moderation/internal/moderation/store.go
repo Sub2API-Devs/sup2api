@@ -46,6 +46,8 @@ type eventRec struct {
 	LatencyMs        int
 	QueueMs          int
 	KeepUntil        time.Time
+	// Replayed: a cached hit replayed (hook.go replay), not a new violation.
+	Replayed bool
 	// FlowSource and FlowFallback: how the request found its flow
 	// (flowMatch, CONTRACTS §72.17, 0.10.0); NULL when "".
 	FlowSource   string
@@ -176,7 +178,7 @@ func (p *Plugin) retrySuspicious(ctx context.Context, evs []eventRec) int {
 }
 
 // row is the events row of the record. The 0.1 columns it leaves zero
-// (reason, error, llm_model, turns, tokens) are what 0.2 on writes.
+// (reason, error, cached, llm_model, turns, tokens) are what 0.2 on writes.
 func (r *eventRec) row() model.Event {
 	verdict, action := r.legacyColumns()
 	fallbackID, fallbackReason := r.fallbackColumns()
@@ -193,7 +195,7 @@ func (r *eventRec) row() model.Event {
 		Timing: r.Timing, FlowID: r.FlowID, FlowVersion: r.FlowVersion, HighestCategory: r.HighestCategory,
 		HighestScore: r.HighestScore, HitCategories: r.HitCategories, Trace: r.Trace, InputFormat: r.InputFormat,
 		InputMessage: r.InputMessage, InputMessageSize: r.InputMessageSize, ImageCount: r.ImageCount, KeepUntil: &keepUntil,
-		QueueMs: r.QueueMs, Endpoint: r.Endpoint, SessionFp: r.SessionFp,
+		QueueMs: r.QueueMs, Endpoint: r.Endpoint, SessionFp: r.SessionFp, Replayed: r.Replayed,
 		FlowSource: nullIfEmpty(r.FlowSource), FlowFallbackID: fallbackID, FlowFallbackReason: fallbackReason,
 		Level: &mode}
 }
@@ -238,12 +240,14 @@ func (p *Plugin) writeEvents(ctx context.Context, evs []eventRec) ([]int64, erro
 }
 
 // afterWrite applies the watch list (§72.8) to the suspicious records of a
-// written batch.
+// written batch. A replayed cached hit is not a new violation (history sent
+// again would count once per turn): it does not watch the user (new-api
+// escalate.go onSuspicious).
 func (p *Plugin) afterWrite(ctx context.Context, evs []eventRec, ids []int64) {
 	c := p.cfg.Load()
 	watchChanged := false
 	for i, e := range evs {
-		if !e.suspicious() || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
+		if !e.suspicious() || e.Replayed || e.UserID <= 0 || p.isStaff(ctx, e.UserID) {
 			continue
 		}
 		changed, err := p.recordWatchHit(ctx, c, e, ids[i])

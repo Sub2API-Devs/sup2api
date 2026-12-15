@@ -6,17 +6,17 @@ import { NAV_GROUPS } from './nav'
 import { mergeSettings, type PageValues } from './settingsMerge'
 
 const MASK = '******'
-/** Keys removed (0.11.0, 0.16.0, 0.16.1) that settings stored before may still hold. */
+/** Keys removed (0.11.0, 0.16.0) that settings stored before may still hold. */
 const REMOVED = [
   'allowlist_user_ids', 'blocklist_user_ids', 'exempt_user_ids', 'base_url', 'model', 'categories', 'group_ids', 'retention_days', 'on_error', 'analysis_channel_id',
   'cache_ttl_seconds', 'ban_window_hours', 'escalate_violations', 'escalate_window_seconds', 'ban_threshold', 'ban_window_seconds', 'ban_duration_hours',
   'hit_replay', 'cache_entries', 'input_overflow', 'error_text_max_chars', 'record_overturned', 'record_errors', 'record_pass_input_message',
-  'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'jev_default_set', 'verdict_cache_days',
-  'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles'
+  'overturned_retention_days', 'error_retention_days', 'pass_retention_days', 'jev_default_set'
 ]
 /** The keys of the settings page and the watch list's rules (0.16.0), in the order shown. */
 const ORDER = [
   'enabled',
+  'verdict_cache_days',
   'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
   'block_status', 'block_message', 'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
   'fail_policy', 'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret',
@@ -26,7 +26,7 @@ const ORDER = [
 const HIDDEN = ['mode', 'api_key']
 
 describe('the settings', () => {
-  it('are the 24 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
+  it('are the 25 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
     expect(Object.keys(SETTINGS).sort()).toEqual([...ORDER, ...HIDDEN].sort())
     const shown = SECTIONS.flatMap((g) => g.keys)
     expect(new Set(shown).size).toBe(shown.length)
@@ -39,6 +39,7 @@ describe('the settings', () => {
     expect(pages).toEqual(['settings'])
     expect(SECTIONS.map((g) => `${g.page}/${g.id}${g.collapsed ? ' (folded)' : ''}`)).toEqual([
       'settings/master',
+      'settings/cache',
       'settings/input',
       'settings/response',
       'settings/records',
@@ -53,10 +54,12 @@ describe('the settings', () => {
     expect(pageKeys('watch')).toEqual(['auto_watch', 'watch_days'])
   })
 
-  it('drops the keys of the verdict cache and the similarity block removed in 0.16.1 on save', () => {
-    const GONE = ['verdict_cache_days', 'cache_ttl_seconds', 'cache_entries', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles']
-    const stored = { enabled: true, min_chars: 3, ...Object.fromEntries(GONE.map((k) => [k, 0.5])) }
-    expect(currentSettings(stored)).toEqual({ enabled: true, min_chars: 3 })
+  it('drops the keys of the similarity block removed in 0.16.1 on save', () => {
+    const SIM = ['sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles']
+    const stored = { enabled: true, verdict_cache_days: 3, ...Object.fromEntries(SIM.map((k) => [k, 0.5])) }
+    const out = currentSettings(stored)
+    for (const k of SIM) expect(out).not.toHaveProperty(k)
+    expect(out).toMatchObject({ enabled: true, verdict_cache_days: 3 })
   })
 
   it('lists the new key of each retired one, and no longer the removed keys', () => {
@@ -77,6 +80,19 @@ describe('currentSettings', () => {
 
   it('drops the 0.1 API key, masked or not', () => {
     for (const v of [MASK, 'sk-old']) expect(currentSettings({ enabled: true, [LEGACY_KEY]: v })).toEqual({ enabled: true })
+  })
+
+  it('folds cache_ttl_seconds into the cache days never stored: 0 = off, else whole days rounded up, at most 7', () => {
+    const days = (ttl: unknown, s: Record<string, unknown> = {}) => currentSettings({ ...s, cache_ttl_seconds: ttl }).verdict_cache_days
+    expect(days(0)).toBe(0)
+    expect(days(600)).toBe(1)
+    expect(days(86400)).toBe(1)
+    expect(days(86401)).toBe(2)
+    expect(days(604800)).toBe(7)
+    expect(days(604801)).toBe(7)
+    expect(days(86400 * 90)).toBe(7)
+    expect(days(600, { verdict_cache_days: 14 })).toBe(14)
+    expect(days('x')).toBeUndefined()
   })
 
   it('folds mode into enabled never stored, and keeps mode as stored', () => {
@@ -108,7 +124,7 @@ describe('currentSettings', () => {
   })
 
   it('leaves settings already current as they are', () => {
-    const s = { enabled: true, mode: 'observe', min_chars: 3, other_retention_days: 9 }
+    const s = { enabled: true, mode: 'observe', verdict_cache_days: 3, other_retention_days: 9 }
     expect(currentSettings(s)).toEqual(s)
   })
 })
@@ -140,6 +156,7 @@ describe('the save of the settings tab', () => {
   const RETIRED_KEYS = Object.keys(RETIRED)
 
   it('shows the folded values of the retired keys, and defaults for keys never stored', () => {
+    expect(form.verdict_cache_days).toBe(1)
     expect(form.enabled).toBe(true)
     expect(form.other_retention_days).toBe(45)
     expect(form.hit_retention_days).toBe(400)
@@ -151,16 +168,27 @@ describe('the save of the settings tab', () => {
   it('saves the settings brought to the current keys even when nothing was edited', () => {
     const m = save({})
     expect(m.changed).toEqual([])
-    expect(m.values).toEqual({ mode: 'observe', enabled: true, watch_days: 14, notify_webhook_url: MASK, notify_webhook_secret: MASK, hit_retention_days: 400, other_retention_days: 45 })
+    expect(m.values).toEqual({ mode: 'observe', enabled: true, watch_days: 14, notify_webhook_url: MASK, notify_webhook_secret: MASK, verdict_cache_days: 1, hit_retention_days: 400, other_retention_days: 45 })
     // differs from what is stored, so the page PUTs it (SettingsTab save)
     expect(JSON.stringify(m.values)).not.toBe(JSON.stringify(raw))
   })
 
   it('writes the changed keys, leaving every retired and removed key absent', () => {
-    const m = save({ enabled: false, min_chars: 3 })
-    expect(m.changed.sort()).toEqual(['enabled', 'min_chars'])
-    expect(m.values).toEqual({ ...stored, enabled: false, min_chars: 3 })
+    const m = save({ enabled: false, verdict_cache_days: 3 })
+    expect(m.changed.sort()).toEqual(['enabled', 'verdict_cache_days'])
+    expect(m.values).toEqual({ ...stored, enabled: false, verdict_cache_days: 3 })
     for (const k of [...RETIRED_KEYS.filter((k) => k !== 'mode'), ...REMOVED, LEGACY_KEY]) expect(m.values).not.toHaveProperty(k)
+  })
+
+  it('removes cleared cache days: the retired key is gone, so the default applies', () => {
+    const m = save({ verdict_cache_days: null })
+    expect(m.changed).toEqual(['verdict_cache_days'])
+    expect(m.values).not.toHaveProperty('verdict_cache_days')
+    expect(m.values).not.toHaveProperty('cache_ttl_seconds')
+  })
+
+  it('shows a cache turned off by the retired key as 0 days', () => {
+    expect(displayValues(currentSettings({ cache_ttl_seconds: 0 }), ['verdict_cache_days'])).toEqual({ verdict_cache_days: 0 })
   })
 
   it('removes a number left empty, an empty webhook address and a cleared secret, so their defaults apply', () => {
@@ -180,7 +208,7 @@ describe('the defaults', () => {
       enabled: false, fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
       auto_watch: true, watch_days: 30, error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, store_text: true,
       hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
-      max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, input_max_chars: 12000,
+      max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
       input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
       mode: undefined, api_key: ''
     })

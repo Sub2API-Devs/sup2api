@@ -25,8 +25,16 @@ export interface Runtime {
   inflight: number
   calls: number
   errors: number
-  /** failed reads and writes of the flow alert state in the shared KV */
+  cache_hits: number
+  cache_entries: number
+  /** estimated memory of the verdict cache entries of this node, bytes (0.8.0) */
+  cache_bytes?: number
+  /** failed reads and writes of the verdict cache in the shared KV (never fatal: the content is moderated instead) */
   kv_errors?: number
+  /** runs whose verdicts wait to be written to the shared KV right now, in their call or for their turn (0.8.1); a gauge, not a count: it keeps growing while the KV does not answer */
+  kv_writing?: number
+  /** runs since the node started whose verdicts were not cached: a review may have changed the cache since their request asked it, or the memory cache was replaced (0.8.1); their content is moderated again */
+  kv_skipped?: number
   /** calls of the LLM auditors whose images the upstream refused since the node started (Outcome.images_refused) */
   images_refused?: number
   /** image redraws that panicked in the decoder since the node started (the image is skipped, the text is still moderated) */
@@ -34,6 +42,8 @@ export interface Runtime {
   /** auditor calls sent again after a connect failure since the node started (0.11.2) */
   connect_retries?: number
   avg_latency_ms: number
+  /** bumped by POST /verdict-cache/clear; absent before 0.8.0 */
+  cache_epoch?: number
   watched_users: number
   /** call costs that could not be queued for pricing */
   dropped_costs?: number
@@ -82,6 +92,8 @@ export interface ModEvent {
   reviewed_by: number | null
   reviewed_at: string | null
   counted: boolean
+  /** a cached hit applied again without calling the channels (0.8.0); not a new violation */
+  replayed?: boolean
   input_format: string
   text_chars: number
   image_count: number
@@ -97,7 +109,13 @@ export interface ModEvent {
   text_excerpt?: string
   /** per-stage trace (list and detail; null on 0.1 records) */
   trace?: Trace | null
+  /** what decided the record (0.16.0; absent or '' on older records): the exact block cache or the auditors */
+  match?: MatchKind | ''
 }
+
+/** What decided a record (GET /events `match`, filter `match=`). */
+export type MatchKind = 'exact' | 'auditor'
+export const MATCH_KINDS: readonly MatchKind[] = ['exact', 'auditor']
 
 export interface HitCategory {
   category: string
@@ -147,9 +165,25 @@ export interface StageTrace {
   fallback?: boolean
 }
 
+/**
+ * Ties a hit record to the verdict cache (flow.go CacheInfo). key, segs and
+ * fp name the cached hit of the verdict chunk: its id, the segment hashes it
+ * holds and the flow fingerprint it was judged under. hit marks a replayed
+ * cached hit: no auditor ran, the trace is the one of source_request_id.
+ */
+export interface CacheInfo {
+  hit?: boolean
+  /** the request whose verdict is applied again */
+  source_request_id?: string
+  key?: string
+  segs?: string[]
+  fp?: string
+}
+
 /** What of the request was moderated (extract.go InputTrace). */
 export interface InputTrace {
   segments: number
+  cached_segments?: number
   chunks: number
   chunks_total: number
   sampled?: boolean
@@ -175,6 +209,7 @@ export interface Trace {
   /** the other chunks' runs */
   chunks?: Trace[]
   input?: InputTrace | null
+  cache?: CacheInfo | null
 }
 
 /** Another record of the same request (GET /events/:id related[]). */
@@ -406,9 +441,14 @@ export type Granularity = 'hour' | 'day'
 export interface TodayCounts {
   audited: number
   suspicious: number
+  /** replayed cached hits, already counted in suspicious */
+  replayed?: number
   blocked: number
   overturned: number
   errors: number
+  cache_skipped: number
+  /** suspicious requests of today decided by the exact block cache (0.16.0, when the plugin counts them) */
+  exact_hits?: number
   auditor_calls: number
   tokens_in: number
   tokens_out: number
@@ -477,7 +517,10 @@ export interface Status {
 export interface FlowPoint {
   ts: string
   audited: number
+  cache_skipped: number
   hit: number
+  /** replayed cached hits, already counted in hit */
+  replayed?: number
   blocked: number
   overturned: number
   errors: number

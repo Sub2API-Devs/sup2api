@@ -20,8 +20,9 @@ import type { SectionKey } from './nav'
 
 // Overview (new-api content-moderation overview): running state (0.16.0:
 // the master switch, the schemes by how they moderate), today's KPIs
-// (moderated, suspicious, blocked, watch list), the users most in need of
-// attention, AI review, cost, performance,
+// (moderated, suspicious, blocked, watch list; the suspicious count and the
+// blocked one say how many were replayed
+// cached hits), the users most in need of attention, AI review, cost, performance,
 // categories, funnel, trend, health and queues. GET /status (shared with the
 // page header) feeds the page; cards with their own query reload on the
 // shared tick. Refreshes every minute while the tab is shown.
@@ -51,10 +52,14 @@ const kpis = computed(() => {
   if (!s) return []
   const fresh = watchNew(s.watch)
   const d = s.today
+  // the exact block cache hits of 0.16.0, when the plugin counts them
+  const blockedSub = d.exact_hits !== undefined
+    ? `${t('kpi.blockedSub')} · ${t('kpi.blockedKinds', { exact: num(d.exact_hits) })}`
+    : t('kpi.blockedSub')
   return [
     { key: 'audited', icon: 'eyeglass', tone: 'primary' as const, value: num(d.audited), sub: t('kpi.auditedSub') },
-    { key: 'suspicious', icon: 'warning', tone: 'warning' as const, value: num(d.suspicious), sub: t('kpi.suspiciousSub') },
-    { key: 'blocked', icon: 'x', tone: 'danger' as const, value: num(d.blocked), sub: t('kpi.blockedSub') },
+    { key: 'suspicious', icon: 'warning', tone: 'warning' as const, value: num(d.suspicious), sub: d.replayed ? `${t('kpi.suspiciousSub')} · ${t('kpi.replayedSub', { n: num(d.replayed) })}` : t('kpi.suspiciousSub') },
+    { key: 'blocked', icon: 'x', tone: 'danger' as const, value: num(d.blocked), sub: blockedSub },
     { key: 'watching', icon: 'eye', tone: 'info' as const, value: num(s.watch.watching), sub: t('kpi.withNewSub', { n: num(fresh.watching) }) }
   ]
 })

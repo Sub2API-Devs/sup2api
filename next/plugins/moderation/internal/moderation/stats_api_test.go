@@ -27,13 +27,13 @@ func TestStatsAPIs(t *testing.T) {
 	mustHook(t, h, hookReq("MOD-HIT-hate words"))   // overturned by stage 2
 	mustHook(t, h, hookReq("MOD-HIT-sexual words")) // blocked
 	mustHook(t, h, hookReq("clean text"))
-	mustHook(t, h, hookReq("clean text")) // moderated again (no verdict cache)
+	mustHook(t, h, hookReq("clean text")) // pass cache
 	waitEvents(t, h, map[string]string{"result": "block"}, 1)
 	// The watch list is written after the records commit (afterWrite).
 	waitFor(t, "watch entry", func() bool { _, ok := (*p.watch.Load())[3]; return ok })
 
 	st := decodeData[Status](t, h.Do("GET", "/status", map[string]string{"tz_offset_minutes": "480"}, nil))
-	if st.Today.Audited != 4 || st.Today.Suspicious != 1 || st.Today.Blocked != 1 || st.Today.Overturned != 1 {
+	if st.Today.Audited != 4 || st.Today.Suspicious != 1 || st.Today.Blocked != 1 || st.Today.Overturned != 1 || st.Today.CacheSkipped != 1 {
 		t.Fatalf("today = %+v", st.Today)
 	}
 	// The status bar: the master switch and the bindings by mode.
@@ -57,7 +57,7 @@ func TestStatsAPIs(t *testing.T) {
 		t.Fatal(errs)
 	}
 	if len(st.Funnels) != 1 || st.Funnels[0].FlowID != flow || len(st.Funnels[0].Stages) != 2 ||
-		st.Funnels[0].Stages[0].Received != 4 || st.Funnels[0].Stages[1].Received != 2 || st.Funnels[0].Stages[1].Hit != 1 {
+		st.Funnels[0].Stages[0].Received != 3 || st.Funnels[0].Stages[1].Received != 2 || st.Funnels[0].Stages[1].Hit != 1 {
 		t.Fatalf("funnels = %+v", st.Funnels)
 	}
 	// The refused user joined the watch list.
@@ -69,7 +69,7 @@ func TestStatsAPIs(t *testing.T) {
 		t.Fatalf("trend = %+v", tr)
 	}
 	perf := decodeData[PerformanceResult](t, h.Do("GET", "/stats/performance", nil, nil))
-	if perf.Summary.Count != 4 || len(perf.Auditors) != 2 { // every request ran (no verdict cache)
+	if perf.Summary.Count != 3 || len(perf.Auditors) != 2 { // the cached request adds no latency sample
 		t.Fatalf("performance = %+v", perf.Summary)
 	}
 	if resp := h.Do("GET", "/stats/trend", map[string]string{"granularity": "week"}, nil); resp.GetStatus() != 400 {
@@ -84,11 +84,11 @@ func TestStatsAPIs(t *testing.T) {
 		t.Fatalf("flow stats = %+v", flows[0].Stats24h)
 	}
 	auds := decodeData[[]AuditorView](t, h.Do("GET", "/auditors", nil, nil))
-	if auds[0].Today == nil || auds[0].Today.Calls != 4 || auds[0].ChannelName == "" || !auds[0].ChannelEnabled {
+	if auds[0].Today == nil || auds[0].Today.Calls != 3 || auds[0].ChannelName == "" || !auds[0].ChannelEnabled {
 		t.Fatalf("auditor = %+v", auds[0])
 	}
 	chans := decodeData[[]ChannelView](t, h.Do("GET", "/channels", nil, nil))
-	if chans[0].Stats == nil || chans[0].Stats.Calls1h != 4 || len(chans[0].UsedBy) != 1 {
+	if chans[0].Stats == nil || chans[0].Stats.Calls1h != 3 || len(chans[0].UsedBy) != 1 {
 		t.Fatalf("channel = %+v", chans[0])
 	}
 	// The cleanup keeps statistics younger than stats_retention_days.
@@ -130,6 +130,38 @@ func TestStatsAPIs(t *testing.T) {
 	}
 	if st := decodeData[Status](t, h.Do("GET", "/status", nil, nil)); st.Today.Blocked != 2 || st.Today.Errors != 1 {
 		t.Fatalf("today = %+v", st.Today)
+	}
+}
+
+// Replayed hits show in /status and the trend: counted as suspicious (hit)
+// and, of those, as replayed; a refused replay is a refused request without
+// a latency sample.
+func TestStatsCountReplays(t *testing.T) {
+	mod := newFakeMod(t)
+	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
+	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
+	for i := range 3 {
+		if r := mustHook(t, h, hookReq("MOD-HIT-sexual counted")); !denied(r) || strings.Contains(r.GetNote(), "replay") != (i > 0) {
+			t.Fatalf("request %d = %+v", i, r)
+		}
+	}
+	st := decodeData[Status](t, h.Do("GET", "/status", nil, nil))
+	if st.Today.Audited != 3 || st.Today.Suspicious != 3 || st.Today.Replayed != 2 || st.Today.Blocked != 3 || st.Today.AuditorCalls != 1 {
+		t.Fatalf("today = %+v", st.Today)
+	}
+	if len(st.Funnels) != 1 || st.Funnels[0].Suspicious != 3 || st.Funnels[0].Blocked != 3 || st.Funnels[0].Stages[0].Received != 1 {
+		t.Fatalf("funnel = %+v", st.Funnels)
+	}
+	tr := decodeData[TrendResult](t, h.Do("GET", "/stats/trend", map[string]string{"granularity": "hour"}, nil))
+	if len(tr.Flows) != 1 || tr.Flows[0].FlowID != flow || len(tr.Flows[0].Points) != 1 {
+		t.Fatalf("trend = %+v", tr.Flows)
+	}
+	if pt := tr.Flows[0].Points[0]; pt.Audited != 3 || pt.Hit != 3 || pt.Replayed != 2 || pt.Blocked != 3 {
+		t.Fatalf("trend point = %+v", pt)
+	}
+	// The replays are requests of the pre path, without a latency sample.
+	if perf := decodeData[PerformanceResult](t, h.Do("GET", "/stats/performance", nil, nil)); perf.Summary.Count != 1 {
+		t.Fatalf("performance = %+v", perf.Summary)
 	}
 }
 
@@ -688,8 +720,8 @@ func TestAlertStateKeepsItsNamespace(t *testing.T) {
 	p, h, _ := startDB(t, map[string]any{"mode": ModeObserve})
 	flow := setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
 	ctx := context.Background()
-	if alertNamespace != "pass" {
-		t.Fatalf("alert namespace %q", alertNamespace)
+	if alertNamespace != "pass" || alertNamespace == kvNamespace {
+		t.Fatalf("alert namespace %q (verdict cache: %q)", alertNamespace, kvNamespace)
 	}
 	// A 0.7.x node alerted for the flow.
 	if err := p.host.KV().Set(ctx, "pass", alertKey(flow), []byte{1}, time.Hour); err != nil {
@@ -717,5 +749,8 @@ func TestAlertStateKeepsItsNamespace(t *testing.T) {
 	p.setAlerted(ctx, flow, true)
 	if _, found, _ := p.host.KV().Get(ctx, "pass", alertKey(flow)); !found {
 		t.Fatal("alert state not written to the shared namespace")
+	}
+	if _, found, _ := p.host.KV().Get(ctx, kvNamespace, alertKey(flow)); found {
+		t.Fatal("alert state written to the verdict cache namespace")
 	}
 }

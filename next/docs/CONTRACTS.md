@@ -4119,7 +4119,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
    - 名单条目自己的级别优先于默认级别：`mode=enforce` 时，观察级条目的用户只后审。
    - 0.7.2 及以前：`mode=enforce` 时所有人都是 pre，不看条目的级别。
 7. 只有 post 抽样：按输入哈希取模，同一输入结果稳定；比例由流程的 `sample_rate` 决定。
-8. **判定缓存**（0.8.0–0.16.0；**0.16.1 已删除，见 §72.20**；0.6–0.7 是只存通过的片段放行缓存）。规则照 new-api `verdict_cache.go`、`gate.go`，单位按 72.4 换成片段：
+8. **判定缓存**（0.8.0；0.6–0.7 是只存通过的片段放行缓存）。规则照 new-api `verdict_cache.go`、`gate.go`，单位按 72.4 换成片段：
    - **范围**：`e{cache_epoch}:{flow_id}:{fp}`。
      - `cache_epoch` 是清空计数（`config_state.cache_epoch`）。
      - `fp` 是流程的判定指纹（16 位十六进制），由会改变这个流程判定结果的东西算出：各级的 `combine`、`n`、`fallback` 和审核器列表；每个被引用的审核器的类型、渠道和已存的 `config` 原文；该渠道的类型、协议、`base_url`、`model`；用默认题集的审核器再加当前默认题集；以及代码里的常量 `judgingVersion`（默认阈值、提示词模板这类写在代码里的判定默认值变了就加一；内置题集不用加：用默认题集的审核器已经按题集内容算进指纹，0.11.2 换题集时没有加；LLM 审核器默认发图片、默认提示词提到图片之后是 2）。
@@ -4365,7 +4365,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.10 设置（0.12.2 起由插件 `ValidateSettings` 校验；此前是 `forms/settings.schema.json` 的改动）
 
-> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*`、`verdict_cache_days` 在 0.16.1 随相似拦截和判定缓存移除（§72.20）。
+> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*` 在 0.16.1 随相似拦截移除（§72.19）。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
   - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（OVH 自核心 0.1.290、ec2pool 自 0.1.296，部署记录里 active、ready），OVH 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
@@ -4930,7 +4930,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
 
-> **0.16.1 已移除（2026-12-15，讨论串 #56，用户决定），连同精确判决缓存，见 §72.20。** 下文只是 0.16.0 的历史记录。
+> **0.16.1 已移除（2026-12-15，讨论串 #56，用户决定）**：相似拦截整体删除——包 `internal/moderation/sim`、`simblock.go`、请求路径上的匹配与写条目、`sim.changed` 广播、复审纠正、`cleanup` 里的停用集重建（它每天把近 3 天最多 2 万条通过记录全文读进内存，在生产上 OOM）。迁移 0015 的表（`sim_entries`、`sim_negatives`、`sim_stop_shingles`）和列（`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_*`、绑定的 `sim_mode`）保留不删，插件不再读写（模型仍描述它们，供 `db check`），写入只得到列默认值。接口：`GET /events` 的 `match` 只剩 `exact` / `auditor`（筛选同），删 `sim_action`、`sim_conflict`、详情的 `sim`、`sim_source`；`GET/PUT /bindings` 删 `sim_mode`（PUT 带上也忽略）；`GET /status` 删 `sim_enabled`、`schemes.sim_shadow`/`sim_enforce`、`today.sim_*`（`today.exact_hits` 保留）。设置的 `sim_*` 键读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上），控制台保存时丢弃。精确判决缓存（§72.18、`verdict_cache_days`）不受影响。下文只是 0.16.0 的历史记录。
 
 算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
 
@@ -4975,17 +4975,6 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - `GET /events`：列表项（与详情）加 `match`（`exact` 重放 / `similar` 相似拦截 / `auditor`）、`sim_action`（`block` 生效拦截 / `review` 生效档位下的复审带 / `shadow` 影子档位下有判定 / `""`）与布尔 `sim_conflict`；筛选加 `match=exact|similar|auditor`（其他值 400 `enum`）与 `sim_conflict=true|false`。
 - `GET /events/:id`：加 `sim`（即 `trace.sim`，没有时 null）与 `sim_source`（`{event_id, entry_id, text, residual}`：来源记录 id 与原文、条目残差；来源已删除时 `event_id` 为 0、`text` 为 null）。
 - 逐项对照见 `thread33/api-contract.md` 第 11 节。
-
-### 72.20 0.16.1：移除相似拦截与精确判决缓存（2026-12-15，讨论串 #56，用户决定）
-
-起因：0.16.0 的 `cleanup` 任务每天重建相似拦截的停用 shingle 集，把近 3 天最多 2 万条通过记录全文读进内存，生产机 OOM。用户决定相似拦截（§72.19）和精确判决缓存（§72.5 第 8 步，0.8.0 起）一并删除，不再做。
-
-- **请求路径**：绑定匹配 → 抽取、分块（`makePlan`）→ 直接送审核器。不再查、写判定缓存，不再重放命中，不再广播 `verdict.changed`，没有 `cache_epoch`、内存 LRU、KV 读写（宿主权限 `kv` 只剩流程告警状态用，命名空间 `pass` 不变）。同一内容每次都会送审；同一 `request_id` 的重试仍只计一次违规（`countWatchHit`），但对话历史里已命中的内容在新请求里会再次命中、再次计数。
-- **保留的共用部分**：片段的 sha256 键（`segment.key`）仍用于请求内去重、请求哈希（抽样、`text_hash`）和 pre 的 singleflight 键（`runKey`，改为按 `liveFlow` 指针 + 分块哈希）；分块、抽样、记录写入、统计的其余计数不变。`stats_hourly.cache_skipped` 列保留：审核器行用它计"没有可发送的内容"（`skipped_no_text`）；流程行不再写它，概览与趋势的送审数不再加它。
-- **接口**：删 `POST /verdict-cache/clear`；`GET /events` 删 `replayed`、`match` 字段及 `replayed`、`match` 筛选；`trace.cache`、`trace.input.cached_segments` 不再写；`POST /events/review` 删 `cache_synced`；`GET /status` 删 `today.replayed`、`today.exact_hits`、`today.cache_skipped`、`runtime.cache_hits`/`cache_entries`/`cache_bytes`/`kv_writing`/`kv_skipped`/`cache_epoch`，以及 §72.19 的 `sim_*`；趋势点删 `cache_skipped`、`replayed`。
-- **设置**：删 `verdict_cache_days`。已存的 `verdict_cache_days`、`sim_*` 读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上；0.16.x 之后删除）；已退役的 `cache_ttl_seconds`、`cache_entries` 读时忽略。绑定的 `sim_mode` 列保留、只写默认值，`PUT /bindings` 带上也忽略。
-- **迁移 0016（`0016_drop_cache_sim.sql`，幂等，`SET LOCAL lock_timeout = '10s'`）**：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；删 `events.sim_hit`、`sim_conflict`、`replayed`、`cached`（及 0015 的两个部分索引），`stats_hourly.sim_block`、`sim_review`、`sim_shadow`、`sim_conflict`、`replayed`，`config_state.cache_epoch`。**不满足 §36 的“只增不删”**：迁移在各节点切换前执行，仍在运行的 0.16.0 进程写记录（`replayed`、`cached`、`sim_*` 列）、写统计（`replayed`、`sim_*`）、重载配置（`cache_epoch`）和列记录会报错，直到它被 0.16.1 替换；用户明确选择一次删除。测试 `TestMigration0016DropsCacheAndSim`。
-- **`cleanup` 任务**：不再碰相似表；每一步和每个批次循环在任务超时（ctx 结束）时停止。
 
 ## 73. 账号成功率、用量、原始倍率计费与用量限制（2026-10-31，用户要求参照 new-api）
 

@@ -38,16 +38,15 @@ var settingsRules = fieldcheck.Fields{
 	"max_concurrency":          fieldcheck.Integer().Range(1, 256),
 	"queue_size":               fieldcheck.Integer().Range(1, 100000),
 	"ttft_timeout_ms":          fieldcheck.Integer().Range(1000, 60000),
+	"verdict_cache_days":       fieldcheck.Integer().Range(0, 30),
 	"input_max_chars":          fieldcheck.Integer().Range(256, 100000),
 	"input_max_chunks":         fieldcheck.Integer().Range(1, 32),
 	"input_max_images":         fieldcheck.Integer().Range(0, 32),
 	"max_inflight_mb":          fieldcheck.Integer().Range(16, 4096),
 	"min_chars":                fieldcheck.Integer().Range(0, 1000),
-	// The keys of the verdict cache and the similarity block, removed in
-	// 0.16.1: accepted with any value and ignored, so that settings a 0.16.0
-	// console sends still save (the current pages drop them). Remove after
-	// the 0.16.x line.
-	"verdict_cache_days":      fieldcheck.Any(),
+	// The keys of the similarity block, removed in 0.16.1: accepted with any
+	// value and ignored, so that settings a 0.16.0 console sends still save
+	// (the current pages drop them). Remove after the 0.16.x line.
 	"sim_enabled":             fieldcheck.Any(),
 	"sim_block_threshold":     fieldcheck.Any(),
 	"sim_review_threshold":    fieldcheck.Any(),
