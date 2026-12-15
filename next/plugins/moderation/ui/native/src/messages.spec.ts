@@ -16,8 +16,8 @@ const ENUM_GROUPS = [
 const COMPUTED = [
   'auditors.defaultState', 'auditors.diff', 'auditors.restoreConfirm', 'auditors.viewDefault', 'bindings.kind', 'bindings.kindHint', 'cat',
   'channelTypeHint', 'detail.f', 'duration', 'flows.coverage', 'flows.issue', 'flows.role', 'flows.template', 'jev_default_set.items',
-  'flows.legacy', 'kpi', 'match', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'schemes.mode', 'schemes.modeHint', 'schemes.sim', 'schemes.simHint',
-  'scoreLevel', 'sim.action', 'sim.strength',
+  'flows.legacy', 'kpi', 'match', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'schemes.mode', 'schemes.modeHint',
+  'scoreLevel',
   'settingsTab.field', 'settingsTab.option', 'settingsTab.section', 'settingsTab.unit', 'statusLine', 'test.sample', 'todayCost', 'trace', 'userDaily',
   'verdict', 'watchActions.add', 'watchActions.desc', 'watchActions.title', 'watchEdit.defaultExpiry'
 ]

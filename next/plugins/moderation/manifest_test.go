@@ -68,7 +68,7 @@ func TestManifest(t *testing.T) {
 	// hostCompat: the first core of plugin protocol 4, 0.3.0.
 	// UI 4.0: native pages only; the settings pages are written with
 	// useForm, SForm and SSecretInput (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
-	if m.Key != "moderation" || m.Version != "0.16.0" || m.HostCompat != ">=0.3.0 <0.4.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.16.1" || m.HostCompat != ">=0.3.0 <0.4.0" || m.HostUICompat != "^4.0" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}
@@ -270,10 +270,10 @@ func TestValidateSettings(t *testing.T) {
 	for _, e := range resp.GetErrors() {
 		got[e.GetField()] = e.GetCode()
 	}
-	// Retired keys are refused on save (the console drops them), mode aside;
-	// the review threshold must stay below the block threshold.
+	// Retired keys are refused on save (the console drops them), mode and
+	// the keys of the similarity block removed in 0.16.1 aside.
 	want := map[string]string{"mode": "enum", "watch_days": "minimum", "cache_ttl_seconds": "unknown", "jev_default_set": "unknown",
-		"ban_threshold": "unknown", "sim_review_threshold": "range"}
+		"ban_threshold": "unknown"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("errors = %v, want %v", got, want)
 	}

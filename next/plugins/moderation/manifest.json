@@ -9,7 +9,7 @@
     "en": "Moderates gateway requests with flows of auditors (OpenAI moderation, TypeSafe Jev, LLM verdict) bound to the default, groups and accounts. Each binding chooses how: pre (moderated before the upstream call and refused on a hit) or post (sent at once and moderated in the background). Suspicious users join the watch list automatically, which only records them. The cost of every moderation call is shown with the core model prices.",
     "zh": "按默认、分组或账号绑定的审核流程（OpenAI 内容审核、TypeSafe Jev、大模型判定）审核网关请求。每条绑定（审核方案）选择工作方式：前置拦截（先审后发、命中即拒绝）或后置观察（请求立即放行、在后台审核）。可疑用户自动进入观察名单，名单只用于记录和查看。每次审核调用的费用按核心的模型价格展示。"
   },
-  "version": "0.16.0",
+  "version": "0.16.1",
   "publisher": "sub2api",
   "icon": "text:M",
   "runtime": "grpc",

@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SCode, SCopyButton, SDescriptions, SHint, SModal, SSectionTitle, SSpinner, type DescItem } from '@sub2api/ui'
 import ReplayBadge from './ReplayBadge.vue'
 import MatchBadge from './MatchBadge.vue'
-import SimMatchSection from './SimMatchSection.vue'
 import ResultBadge from './ResultBadge.vue'
 import CategoryChips from './CategoryChips.vue'
 import TraceView from './TraceView.vue'
@@ -170,7 +169,7 @@ const fields = computed<DescItem[]>(() => {
       <div class="mod-detail-head">
         <ResultBadge :result="ev.result" />
         <ReplayBadge v-if="ev.replayed" />
-        <MatchBadge :match="ev.match" :sim="ev.sim" />
+        <MatchBadge :match="ev.match" />
         <VerdictBadge :event="ev" />
         <SBadge v-if="ev.timing">{{ enumLabel('timing', ev.timing) }}</SBadge>
         <SBadge v-if="ev.mode && !ev.level_source" :tone="modeTone(ev.mode)">{{ enumLabel('mode', ev.mode) }}</SBadge>
@@ -181,7 +180,13 @@ const fields = computed<DescItem[]>(() => {
       <SAlert v-if="ev.flow_fallback" tone="warning" data-testid="mod-match-fallback">
         {{ t('detail.matchFallbackHint', { id: ev.flow_fallback.flow_id, reason: fallbackReason(ev) }) }}
       </SAlert>
-      <SimMatchSection :ev="ev" @open-event="currentId = $event" />
+      <section v-if="ev.match === 'exact'" class="mod-exact-match" data-testid="mod-exact-match">
+        <SSectionTitle tag="p">{{ t('exactMatch.title') }}</SSectionTitle>
+        <p class="mod-sub">
+          {{ t('exactMatch.hint') }}
+          <template v-if="ev.trace?.cache?.source_request_id">{{ t('exactMatch.source', { id: ev.trace.cache.source_request_id }) }}</template>
+        </p>
+      </section>
       <SAlert v-if="ev.reason" tone="neutral" :icon="false" :title="t('detail.f.reason')"><span class="mod-prewrap">{{ ev.reason }}</span></SAlert>
       <SAlert v-if="ev.error" tone="danger" :title="t('detail.f.error')"><span class="mod-prewrap">{{ ev.error }}</span></SAlert>
 
