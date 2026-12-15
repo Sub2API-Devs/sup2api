@@ -16,10 +16,7 @@ func TestReplacementSettlementDBRetriesFrozenAttempts(t *testing.T) {
 	r.Tokens = core.UsageTokens{Input: 1_000_000}
 	r.CreatedAt = time.Now().Add(-time.Hour)
 	r.Replacement = []core.PricedUsage{{Kind: "fallback", Model: "primary", Price: r.Price, Tokens: core.UsageTokens{Input: 1_000_000}, UsageSemantics: "exclusive", RateMultiplier: decimal.NewFromInt(1), Free: true, BillingReason: "refusal_before_output_free_cyber"}, {Kind: "fallback", Model: "fallback", Price: &core.PriceRule{Expression: `tier("actual",p)`, Mode: "expression"}, Tokens: core.UsageTokens{Input: 1_000_000}, UsageSemantics: "exclusive", RateMultiplier: decimal.NewFromInt(1), BillingReason: "completed_attempt"}}
-	if e := f.bill.Precharge(ctx, r); e != nil {
-		t.Fatal(e)
-	}
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if got := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id='replacement-db'`); got != StatusFailed {
 		t.Fatal(got)

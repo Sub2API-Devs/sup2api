@@ -2,8 +2,6 @@ package billing
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -16,10 +14,10 @@ import (
 // and the lock is held until COMMIT. Every client round trip made while it is
 // held is paid by everyone else queueing for the same user at a distant
 // PostgreSQL (CONTRACTS §63.7). The statements below therefore do a whole
-// ledger change in one statement each, a settlement (release and charge)
-// included, and skip the balance row's creation for a user who has one:
-// ApplyTx and SettleTx are one statement, then the events, then the
-// caller's COMMIT.
+// ledger change in one statement each and skip the balance row's creation
+// for a user who has one: ApplyTx is one statement, then the event, then the
+// caller's COMMIT. A request's usage is billed by billUsageSQL
+// (bill_usage.go), one autocommitted statement.
 //
 // They run through GORM (store.G) on the caller's transaction. The CTE
 // statements keep placeholders that name each parameter once however often
@@ -49,10 +47,8 @@ func ensureBalance(db *gorm.DB, userID int64) error {
 	return err
 }
 
-// The three ledger statements below (applySQL, releaseSQL, settleSQL) are
-// assembled from the fragments that follow, so that a settlement's writes
-// are a release's and a charge's by construction rather than by a copy.
-// The fragments name their parameters ($user, $key ...), and each statement
+// The ledger statements below (applySQL, releaseSQL) are assembled from the
+// fragments that follow. The fragments name their parameters ($user, $key ...), and each statement
 // lists the names in the order of its arguments (store.NewNumbered).
 
 // ledgerInsert starts the INSERT of a ledger row, ledgerInserted ends it: an
@@ -93,54 +89,35 @@ const releaseCTEs = `released AS (
     WHERE NOT EXISTS (SELECT 1 FROM balance_ledger WHERE idempotency_key = $refund_key::varchar)` + ledgerInserted + `
 )`
 
-// releaseColumns are what a statement reports of the release (releaseRow):
-// the refund's row as applied, whether a reservation was deleted and its
-// amount.
+// releaseColumns are what releaseSQL reports (releaseRow): the refund's
+// row as applied, whether a reservation was deleted and its amount.
 const releaseColumns = `COALESCE((SELECT refund_id FROM applied), 0),
        COALESCE((SELECT refund_after FROM applied), 0),
        EXISTS (SELECT 1 FROM released),
        COALESCE((SELECT amount FROM released), 0)`
 
-// The charge fragments take charged, the SQL condition under which the
-// statement makes a charge: "" for one that always does (applySQL).
-
-// ifCharged is cond, preceded by charged when there is one.
-func ifCharged(charged, cond string) string {
-	if charged == "" {
-		return cond
-	}
-	return charged + ` AND ` + cond
-}
-
 // existingCTE is the row of the charge's idempotency key, as the
-// statement's snapshot holds it, when charged.
-func existingCTE(charged string) string {
-	return `existing AS (
+// statement's snapshot holds it.
+const existingCTE = `existing AS (
     SELECT id, balance_after, user_id, delta, kind FROM balance_ledger
-    WHERE ` + ifCharged(charged, `idempotency_key = $key::varchar`) + `
+    WHERE idempotency_key = $key::varchar
 )`
-}
 
-// chargeWanted is the condition under which a statement writes its charge
-// and locks the balance row for it: it makes one, and the key is not taken.
-func chargeWanted(charged string) string {
-	return ifCharged(charged, `NOT EXISTS (SELECT 1 FROM existing)`)
-}
+// chargeWanted is the condition under which applySQL writes its charge and
+// locks the balance row for it: the key is not taken.
+const chargeWanted = `NOT EXISTS (SELECT 1 FROM existing)`
 
 // chargeCTE writes the charge's ledger row when chargeWanted: delta added to
-// base, the balance it applies to, read from the rows of from (locked l
-// among them).
-func chargeCTE(charged, base, from string) string {
-	return `charge AS (
+// the locked balance.
+const chargeCTE = `charge AS (
     ` + ledgerInsert + `
-    SELECT $user::bigint, $delta::numeric, ` + base + ` + $delta::numeric, $kind::text, $ref_type::text,
+    SELECT $user::bigint, $delta::numeric, l.balance + $delta::numeric, $kind::text, $ref_type::text,
         $ref_id::text, $key::varchar, $operator::bigint, NULLIF($plugin::text, ''), $note::text
-    FROM ` + from + `
-    WHERE ` + chargeWanted(charged) + ledgerInserted + `
+    FROM locked l
+    WHERE ` + chargeWanted + ledgerInserted + `
 )`
-}
 
-// chargeColumns are what a statement reports of the charge (applyRow): the
+// chargeColumns are what applySQL reports of the charge (applyRow): the
 // charge's row as applied, whether its key existed before the statement
 // and that row.
 const chargeColumns = `COALESCE((SELECT charge_id FROM applied), 0),
@@ -177,18 +154,15 @@ func presentColumn(lock string) string {
 // Columns: chargeColumns (applyRow) and present. Nothing applied and no
 // existing row means another transaction inserted the key after this
 // statement's snapshot (ON CONFLICT DO NOTHING); the caller re-reads it.
-var applySQL = func() string {
-	lock := chargeWanted("")
-	return `
-WITH ` + existingCTE("") + `, ` + lockedCTE(lock) + `, ` + chargeCTE("", "l.balance", "locked l") + `, applied AS (
+var applySQL = `
+WITH ` + existingCTE + `, ` + lockedCTE(chargeWanted) + `, ` + chargeCTE + `, applied AS (
     UPDATE user_balances SET balance = charge.balance_after, updated_at = now()
     FROM charge
     WHERE user_balances.user_id = $user::bigint
     RETURNING charge.id AS charge_id, charge.balance_after AS charge_after
 )
 SELECT ` + chargeColumns + `,
-       ` + presentColumn(lock)
-}()
+       ` + presentColumn(chargeWanted)
 
 // applyNames name applySQL's arguments: the user, the signed delta, kind,
 // ref_type, ref_id, idempotency key, operator id (NULL), plugin key ("" →
@@ -201,8 +175,8 @@ var applyStmt = store.NewNumbered(applySQL, applyNames...)
 // locked when the request has a reservation, which releaseCTEs delete and
 // refund. Arguments: the request id, the user, the refund's idempotency key
 // and note. Columns: releaseColumns (releaseRow). It reports no presence:
-// prechargeSQL reserves only under the user's balance row, so without the
-// row there is nothing to release.
+// the precharge of an older core reserved only under the user's balance
+// row, so without the row there is nothing to release.
 var releaseSQL = `
 WITH ` + reservationCTE + `, ` + lockedCTE(hasReservation) + `, ` + releaseCTEs + `, applied AS (
     UPDATE user_balances SET balance = refund.balance_after, updated_at = now()
@@ -213,67 +187,6 @@ WITH ` + reservationCTE + `, ` + lockedCTE(hasReservation) + `, ` + releaseCTEs 
 SELECT ` + releaseColumns
 
 var releaseStmt = store.NewNumbered(releaseSQL, "request", "user", "refund_key", "refund_note")
-
-// settleSQL is SettleTx in one statement: releaseSQL for the request's
-// reservation, then applySQL for its charge (when $charge), as one. It
-// replaces the two statements SettleTx ran under the balance lock, which
-// cost a round trip each while the lock was held.
-//
-// Why it is the same as releaseSQL followed by applySQL:
-//   - The writes. The release and the charge are those statements'
-//     fragments (releaseCTEs, chargeCTE), and the lock condition is either
-//     of theirs.
-//   - The lock. The balance row is locked FOR UPDATE once, when either
-//     statement locked it: a reservation is visible (releaseSQL's
-//     condition) or a charge whose key is not (applySQL's). Every write reads
-//     the locked row, so nothing is written before the lock, and the
-//     reservation is deleted under it (USING locked), as before.
-//   - The snapshot. Every CTE sees the statement's snapshot. releaseSQL's
-//     reads are unchanged. applySQL's one read, the charge key (existing),
-//     used to be taken after the release's lock and is now taken before it;
-//     a key that commits in between was "existing" and is now a lost ON
-//     CONFLICT race (charge empty, existing empty), which the caller already
-//     answers with the same row and the same duplicate check
-//     (applyRow.resolve), the way ApplyTx always has.
-//   - The amounts. The charge's balance_after is the refund's balance_after
-//     plus the delta, or the locked balance plus the delta when no refund
-//     was written: the balance applySQL read after releaseSQL's update.
-//     numeric addition is exact, so the values are those two statements
-//     wrote.
-//   - The order. The charge reads the refund's RETURNING row (LEFT JOIN
-//     refund), so the refund is inserted (and takes its id) before the
-//     charge row is formed: ids still ascend refund, charge.
-//   - The balance. A row cannot be updated twice in one statement, so the
-//     two UPDATEs are one (applied), to the charge's balance_after when it
-//     was written, else to the refund's: the value the second of them left.
-//     updated_at = now() is the transaction's time either way. applied
-//     returns both ledger rows, so a row is reported only with its balance
-//     update, as each statement's applied did.
-//
-// Arguments: settleArgs (settleNames). Columns: releaseColumns,
-// chargeColumns and present.
-var settleSQL = func() string {
-	charged := `$charge::boolean`
-	lock := hasReservation + ` OR (` + chargeWanted(charged) + `)`
-	return `
-WITH ` + existingCTE(charged) + `, ` + reservationCTE + `, ` + lockedCTE(lock) + `, ` + releaseCTEs + `, ` +
-		chargeCTE(charged, "COALESCE(r.balance_after, l.balance)", "locked l LEFT JOIN refund r ON true") + `, applied AS (
-    UPDATE user_balances SET balance = COALESCE(c.balance_after, r.balance_after), updated_at = now()
-    FROM (SELECT 1) one LEFT JOIN refund r ON true LEFT JOIN charge c ON true
-    WHERE user_balances.user_id = $user::bigint AND (r.id IS NOT NULL OR c.id IS NOT NULL)
-    RETURNING r.id AS refund_id, r.balance_after AS refund_after, c.id AS charge_id, c.balance_after AS charge_after
-)
-SELECT ` + releaseColumns + `,
-       ` + chargeColumns + `,
-       ` + presentColumn(lock)
-}()
-
-// settleNames name settleSQL's arguments: the user, the request id, the
-// refund's idempotency key and note, whether there is a charge, then the
-// charge's as applyNames has them, without the user.
-var settleNames = append([]string{"user", "request", "refund_key", "refund_note", "charge"}, applyNames[1:]...)
-
-var settleStmt = store.NewNumbered(settleSQL, settleNames...)
 
 // runLedger runs a ledger statement whose last column is present on db
 // with args, scanning the others into dest, and when the statement did not
@@ -294,8 +207,7 @@ func runLedger(db *gorm.DB, st store.Numbered, userID int64, args []any, dest ..
 
 func releaseKey(requestID string) string { return "precharge_release:" + requestID }
 
-// applyRow is what applySQL reports of a change, and settleSQL of its
-// charge (chargeColumns).
+// applyRow is what applySQL reports of a change (chargeColumns).
 type applyRow struct {
 	applied core.LedgerResult // the new ledger row; LedgerID 0 when none was written
 	existed bool              // the key's row was there before the statement
@@ -362,8 +274,8 @@ func checkDuplicate(dup *core.LedgerResult, ch core.LedgerChange) (*core.LedgerR
 	return dup, nil
 }
 
-// releaseRow is what releaseSQL reports of a request's reservation, and
-// settleSQL of its release (releaseColumns).
+// releaseRow is what releaseSQL reports of a request's reservation
+// (releaseColumns).
 type releaseRow struct {
 	refund   core.LedgerResult // the refund's ledger row; LedgerID 0 when none was written
 	released bool              // a reservation was deleted
@@ -414,89 +326,3 @@ func balanceChanged(userID int64, res *core.LedgerResult, delta decimal.Decimal,
 		"user_id": userID, "ledger_id": res.LedgerID, "delta": delta, "balance_after": res.BalanceAfter, "kind": kind,
 	}}
 }
-
-// settleRow is what settleSQL reports.
-type settleRow struct {
-	release releaseRow
-	charge  applyRow
-}
-
-// settleArgs are settleSQL's arguments (settleNames): the release's, then
-// the charge's as applySQL takes them (without the user, already first), or
-// inert values when there is no charge.
-func settleArgs(userID int64, requestID string, charge *core.LedgerChange) []any {
-	args := []any{userID, requestID, releaseKey(requestID), "release request precharge", charge != nil}
-	if charge == nil {
-		return append(args, decimal.Zero, "", "", "", "", (*int64)(nil), "", "")
-	}
-	return append(args, applyArgs(*charge)[1:]...)
-}
-
-// settleLedger runs settleSQL for the request's release and the validated,
-// rounded charge (nil: release only) on db, creating the balance row when
-// the statement reports it missing.
-func settleLedger(db *gorm.DB, userID int64, requestID string, charge *core.LedgerChange) (settleRow, error) {
-	var st settleRow
-	err := runLedger(db, settleStmt, userID, settleArgs(userID, requestID, charge), append(st.release.dest(), st.charge.dest()...)...)
-	return st, err
-}
-
-// SettleTx releases the request's precharge (if any) and applies the final
-// charge (if any) inside the caller's transaction, in one statement under
-// the user's balance lock (settleSQL), then emits the balance.changed events
-// in one call. It returns the charge's result, or the refund's when there is
-// no charge (nil when nothing moved). The caller refreshes the balance cache
-// after committing, as for ApplyTx.
-func (s *Service) SettleTx(ctx context.Context, tx *gorm.DB, userID int64, requestID string, charge *core.LedgerChange) (*core.LedgerResult, error) {
-	if err := store.RequireTx(tx); err != nil {
-		return nil, err
-	}
-	if charge != nil {
-		if err := validateChange(charge); err != nil {
-			return nil, err
-		}
-		charge.Amount = charge.Amount.Round(8)
-		if charge.UserID != userID {
-			return nil, errors.New("settlement charge belongs to another user")
-		}
-	}
-	st, err := settleLedger(store.G(ctx, tx), userID, requestID, charge)
-	if err != nil {
-		return nil, err
-	}
-	refunded, err := st.release.resolve(ctx, tx, releaseKey(requestID))
-	if err != nil {
-		return nil, err
-	}
-	var charged *core.LedgerResult
-	if charge != nil {
-		if charged, err = st.charge.resolve(ctx, tx, *charge); err != nil {
-			return nil, err
-		}
-	}
-	if s.events != nil {
-		var evs []core.Event
-		if refunded != nil && !refunded.Duplicate {
-			evs = append(evs, balanceChanged(userID, refunded, st.release.amount, core.LedgerKindRefund))
-		}
-		if charged != nil && !charged.Duplicate {
-			delta := charge.Amount
-			if !charge.Credit {
-				delta = delta.Neg()
-			}
-			evs = append(evs, balanceChanged(userID, charged, delta, charge.Kind))
-		}
-		if len(evs) > 0 {
-			if err := s.events.Emit(ctx, tx, evs...); err != nil {
-				return nil, fmt.Errorf("emit balance.changed: %w", err)
-			}
-		}
-	}
-	if charge != nil {
-		return charged, nil
-	}
-	return refunded, nil
-}
-
-// isLockTimeout reports PostgreSQL's lock_not_available (lock_timeout hit).
-func isLockTimeout(err error) bool { return store.SQLState(err) == "55P03" }

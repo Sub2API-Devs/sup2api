@@ -25,6 +25,9 @@ type Settings struct {
 	MinBalance          decimal.Decimal `json:"min_balance"`
 	BigCostWarningUSD   decimal.Decimal `json:"big_cost_warning_usd"`
 	OutputReserveTokens int64           `json:"output_reserve_tokens"`
+	// MaxOverdraftPerUser is how far below min_balance admission lets a
+	// user go (CONTRACTS §63.7) when the user has no overdraft_limit of
+	// their own; 0, the default, admits only above min_balance.
 	MaxOverdraftPerUser decimal.Decimal `json:"max_overdraft_per_user"`
 	// ClientDisconnectPolicy is what a request pays when its client hangs up
 	// while the upstream is answering (CONTRACTS §25.8): the pre-charge
@@ -53,7 +56,7 @@ func DefaultSettings() Settings {
 		MinBalance:             decimal.Zero,
 		BigCostWarningUSD:      decimal.NewFromInt(10),
 		OutputReserveTokens:    4000,
-		MaxOverdraftPerUser:    decimal.NewFromInt(5),
+		MaxOverdraftPerUser:    decimal.Zero,
 		ClientDisconnectPolicy: core.DisconnectContinue,
 	}
 }
@@ -170,6 +173,7 @@ func (s *Service) putSettings(c *gin.Context) {
 		PreConsumeTokens       *int64           `json:"pre_consume_tokens"`
 		MinBalance             *decimal.Decimal `json:"min_balance"`
 		BigCostWarningUSD      *decimal.Decimal `json:"big_cost_warning_usd"`
+		MaxOverdraftPerUser    *decimal.Decimal `json:"max_overdraft_per_user"`
 		ClientDisconnectPolicy *string          `json:"client_disconnect_policy"`
 	}
 	if !httpapi.BindJSON(c, &in) {
@@ -194,6 +198,12 @@ func (s *Service) putSettings(c *gin.Context) {
 			fields = append(fields, core.FieldError{Field: "big_cost_warning_usd", Code: "invalid", Message: "must be positive"})
 		}
 		cur.BigCostWarningUSD = *in.BigCostWarningUSD
+	}
+	if in.MaxOverdraftPerUser != nil {
+		if f := core.CheckOverdraftLimit("max_overdraft_per_user", *in.MaxOverdraftPerUser); f != nil {
+			fields = append(fields, *f)
+		}
+		cur.MaxOverdraftPerUser = *in.MaxOverdraftPerUser
 	}
 	if in.ClientDisconnectPolicy != nil {
 		if !validDisconnectPolicy(*in.ClientDisconnectPolicy) {

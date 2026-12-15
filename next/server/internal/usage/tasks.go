@@ -48,7 +48,7 @@ func (s *Service) ReceiveTask(ctx context.Context, requestID string, status int,
 
 // registerTask writes a submitted task with its usage record in one
 // transaction between before and after (CommitExecution's): the usage row,
-// its reserve or settlement, the task and its monitoring. A registration
+// the task and its monitoring; the row is billed after the commit. A registration
 // that cannot be written as it is (malformed, its request already
 // registered, its receipt not matching) is refused
 // (core.ErrExecutionRefused): retrying the same commit changes nothing.
@@ -68,7 +68,7 @@ func (s *Service) registerTask(ctx context.Context, in core.TaskRegistration, be
 		next = deadline
 	}
 	if r.Reservation != nil {
-		r.Reservation.RefID = in.PublicID
+		r.Reservation.RefID, r.Reservation.TaskPublicID = in.PublicID, in.PublicID
 	}
 	_, err := s.insertAtomic(ctx, []*core.UsageRecord{r}, before, func(tx *gorm.DB, ids map[string]int64) error {
 		uid, ok := ids[r.RequestID]
@@ -79,13 +79,14 @@ func (s *Service) registerTask(ctx context.Context, in core.TaskRegistration, be
 			return err
 		}
 		return after(tx)
-	}, true)
+	})
 	return err
 }
 
 // recordTask writes a submitted task in the transaction of its usage row
-// uid: it checks the receipt, inserts the task, links the row's
-// settlement entry and closes the receipt.
+// uid: it checks the receipt, inserts the task and closes the receipt. The
+// row's settlement entry is linked to the task when the row is billed
+// (core.ReservationEntry.TaskPublicID).
 func recordTask(ctx context.Context, tx *gorm.DB, in core.TaskRegistration, uid int64, next, deadline time.Time) error {
 	if err := store.RequireTx(tx); err != nil {
 		return err
@@ -109,9 +110,6 @@ func recordTask(ctx context.Context, tx *gorm.DB, in core.TaskRegistration, uid 
 	if err != nil {
 		return err
 	} // Identity collisions must never overwrite ownership.
-	if err = g.Model(&model.PendingSettlement{}).Where("usage_log_id=?", uid).Update("task_public_id", in.PublicID).Error; err != nil {
-		return err
-	}
 	return receipt(g, r.RequestID).Updates(map[string]any{"state": "registered", "response_body": gorm.Expr("NULL"),
 		"last_error": "", "expires_at": gorm.Expr("LEAST(expires_at,?)", deadline)}).Error
 }

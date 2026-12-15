@@ -42,6 +42,10 @@ type pending struct {
 	Expression string
 	Inputs     pendingInputs
 	Attempts   int
+	// UsageID is the row's id and Reserve its reconcile entry, as a retry
+	// read them (pendingDetail).
+	UsageID int64
+	Reserve *core.ReservationEntry
 }
 
 func fromRecord(rec *core.UsageRecord) *pending {
@@ -125,9 +129,13 @@ type BillingDetail struct {
 	PrimaryCost      *decimal.Decimal `json:"primary_cost,omitempty"`
 	PrimaryListCost  *decimal.Decimal `json:"primary_list_cost,omitempty"`
 	PrimaryTotalCost *decimal.Decimal `json:"primary_total_cost,omitempty"`
-	LedgerID         *int64           `json:"ledger_id,omitempty"`
-	Inputs           pendingInputs    `json:"inputs"`
-	Attempts         int              `json:"attempts"`
+	// LedgerID is the ledger row of a reconcile's correction; a row's own
+	// charge is the ledger row "usage:{request_id}".
+	LedgerID *int64        `json:"ledger_id,omitempty"`
+	Inputs   pendingInputs `json:"inputs"`
+	Attempts int           `json:"attempts"`
+	// Reserve is pendingDetail's, kept when the row is billed.
+	Reserve *core.ReservationEntry `json:"reserve,omitempty"`
 }
 
 // amounts are the three figures of priced usage (CONTRACTS §97): base is its

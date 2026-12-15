@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 )
 
 // offWSPlatform is a platform client of a plugin building upstream
@@ -41,7 +42,7 @@ func TestDeclaredWebSocketWhileItCannotDial(t *testing.T) {
 	require.Equal(t, []string{"extra_protocols[0]:native"}, fieldErrors(fe))
 
 	// Saving an account whose protocols list it.
-	in := input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{"openai.responses_ws"}}}
+	in := input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{"openai.responses_ws"}}}
 	require.Empty(t, in.checkProtocols(ctx, ts, nil))
 
 	// Scheduled on it: not cross, its protocols decide.

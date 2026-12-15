@@ -402,6 +402,7 @@ func (c *call) newRecord() *core.UsageRecord {
 		RequestID:       c.rid,
 		ClientRequestID: c.clientRID,
 		UserID:          p.UserID,
+		OverdraftLimit:  p.OverdraftLimit,
 		APIKeyID:        p.KeyID,
 		GroupID:         p.Group.ID,
 		SegmentID:       p.SegmentID,
