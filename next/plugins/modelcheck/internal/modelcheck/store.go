@@ -145,3 +145,23 @@ func (s store) setError(ctx context.Context, k pairKey, message string) error {
 	return s.with(ctx).Model(&model.Result{}).Where("account_id = ? AND model = ?", k.AccountID, k.Model).
 		Updates(map[string]any{"state": model.StateError, "message": message, "updated_at": gorm.Expr("now()")}).Error
 }
+
+// running lists the pairs in the running state: the queue a batch run
+// works through, by account then model.
+func (s store) running(ctx context.Context) ([]pairKey, error) {
+	var out []pairKey
+	err := s.with(ctx).Model(&model.Result{}).Select("account_id", "model").Where("state = ?", model.StateRunning).
+		Order("account_id, model").Scan(&out).Error
+	return out, err
+}
+
+// setErrors puts pairs in the error state with message, keeping their
+// last verdicts.
+func (s store) setErrors(ctx context.Context, pairs []pair, message string) error {
+	keys := make([][]any, len(pairs))
+	for i, pr := range pairs {
+		keys[i] = []any{pr.AccountID, pr.Model}
+	}
+	return s.with(ctx).Model(&model.Result{}).Where("(account_id, model) IN ?", keys).
+		Updates(map[string]any{"state": model.StateError, "message": message, "updated_at": gorm.Expr("now()")}).Error
+}
