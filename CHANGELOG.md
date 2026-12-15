@@ -8,15 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### moderation 0.16.1（开发中，讨论串 #56）：移除相似度拦截（含每天 04:00 cleanup 停用集重建导致的 OOM），迁移 0016 删除相似度表和列，精确缓存不变
-
-- **删除相似拦截 / 相似缓存整个功能**（CONTRACTS §72.19）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。`cleanup` 其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
-- **迁移 0016 删除相似度对象**（`0016_drop_sim.sql`，`IF EXISTS` 可重复执行，`lock_timeout = 10s`）：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；先删索引 `events_sim_hit_idx`、`events_sim_conflict_idx`，再删列 `events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`。精确缓存相关的 `events.replayed`/`cached`、`config_state.cache_epoch`、`stats_hourly.replayed`/`cache_skipped` 以及绑定的 `sim_mode`（只写默认值）保留。
-- **升级窗口风险（用户 2026-12-15 接受，违反 CONTRACTS §36 只增不删）**：核心在节点切换前执行迁移，之后仍在跑的 0.16.0 进程写记录（`sim_hit`/`sim_conflict`）、写小时统计（`sim_*`）、读记录列表和详情时会因列/表不存在而失败，持续到该节点切换到 0.16.1（正常为准备期内，约两分钟；某节点新版本起不来则一直失败）。请求本身的放行/拒绝不受影响，丢的是这段时间的审核记录和统计。发布注意：低峰发布，确认各节点都切到 0.16.1、没有回退到旧版本；回退 0.16.0 需先手工补回这些列。
-- **旧配置兼容**：已存设置里的 `sim_enabled`、`sim_block_threshold` 等键读时忽略、保存时接受（0.16.0 控制台仍会带上），新控制台保存时丢弃；`PUT /bindings` 带 `sim_mode` 也忽略。
-- **精确判决缓存不变**：`verdict_cache_days`、缓存重放（`match=exact`）、`cache_epoch`、清空缓存、今日 `exact_hits` 与 0.16.0 相同。
-- **控制台**：删去设置页的相似拦截开关与阈值、审核方案的“相似拦截”列与编辑项、总开关旁的相似开关、概览的相似 KPI 与状态行、记录详情的相似命中与文本差异；精确命中的说明保留。
-
 ### 计费去热点（开发中，讨论串 #50）：取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
 
 - **不再预扣**（CONTRACTS §63.7、§165）：准入只读 Valkey 缓存的余额（未命中时 singleflight 读 PostgreSQL），条件 `余额 − 估算 > min_balance − 透支上限`；不写 `request_precharges` 和 `precharge:` 流水。用量行以 `pending` 写入后，由记账 worker 池每条执行一条自动提交的语句扣余额、写流水和事件；兜底 RetryPending 每个节点启动时一次，另由 River 集群任务每分钟一次。线上 user 1 的 503 "billing is busy" 不再出现，余额不足仍是 402。
@@ -56,6 +47,47 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-15
+
+### 核心 0.3.12 上 server 集群与 ec2pool：moderation 0.16.1（`635bd1757`；核心无迁移，插件迁移 0016 删除相似度表和列；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4 秒；网关仍 0.1.141）
+
+- **发布方式**：沿用 0.3.6 发布 moderation 0.16.0 的做法，发核心 0.3.12 = 0.3.11（develop `9f6efbfb1`）+ moderation 0.16.1，内置同步在新核心起来后把 moderation 从 0.16.0 升到 0.16.1（插件 rollout：协调者执行迁移 0016 → 各节点备好新实例 → 切换）。没有用"上传插件包热升级"：server 管理员开了 2FA，上传后的批准要过 step-up；而核心包里的内置插件由核心自动批准，且下一次核心发布本来就会带上 0.16.1。核心二进制只有版本号变化，两台的 `bin/sub2api` 均为 `f5478e40…027832e`、`bin/sub2api-plugin` 均为 `e86e4971…409c726f`（逐字节一致）。
+- **构建**：两台各自本机构建（`thread/56-moderation-0-16-1-04-00-oom` `635bd1757`，GitHub CI / next CI / Security Scan 全部通过；本地全量门禁通过）。与 0.3.11 bundle 逐文件比对只有 `bin/sub2api`、`bin/sub2api-plugin` 和 moderation 包变化，其余 11 个内置包复用 0.3.11 已签名原包；Rust 桥复用 0.3.11 的构建产物。schema 不变（`ff74a74e…6944ee4`），清单 strategy rolling。17 个第一方包 + 线上 codex 0.7.6 离线生产模式校验通过。
+  - server：插件密钥 `sup2api-plugins-2026`，清单 `6d1a4f2f407ad27c29cc70649e046e1bc152d8c0a3d314e0460f289fc666b280`，bundle `48a881683e6908bc69fb8c16b11873bdb9d751627b29bfe76af9a357b3fd3f07`，`moderation-0.16.1.s2plugin` `7d3d2422…`。
+  - ec2pool：插件密钥 `sup2api-ec2pool-2026`，清单 `791d897f4fb5b7192484d2ad18c2faf49ba03be9097421b4386aa4ad89865a4b`，bundle `29c9db842e52285d68185d8ec2fe3b8ea294e01d7a0792dc310b59cc64269a4d`，`moderation-0.16.1.s2plugin` `f086e9c1…`。
+- **server 集群**（北京时间 19:01–19:20）：
+  - 备份 `~/sup2api-managed/backups/core-0.3.12-pre/before-0.3.12-20261215T105648Z.dump`（755,457,028 字节，`pg_restore --list` 944 条，sha256 `cabb1b5b…23492124`）。
+  - 预检 rolling-v1、blockers 为空（expected_revision 629）；计划 `ffbd88aa50c21eb84d9c7bdf404ca723` 19:01:05–19:02:04 先 ccp 后 sup2api-1。`127.0.0.1:3130` 与 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测，全程 200，**中断 0 秒**。
+  - 19:02:28.98 ccp 内置同步发起 moderation 0.16.0 → 0.16.1；19:02:32.35 迁移 `0016_drop_sim.sql` 执行；19:02:33 两节点 0.16.1 实例启动。升级窗口内 ccp 上仍在排空的 0.16.0 进程有 1 次写记录、2 次写小时统计因列已删除失败（19:02:33.35–19:02:40.93，约 7.6 秒，符合预期），放行/拒绝不受影响，之后再无此类日志。
+  - 核验：两节点核心 0.3.12，9 个启用插件 active（moderation 0.16.1，codex 按只升不降仍 0.7.6；modelcheck 0.1.0 在本次升级前已是启用状态，未改动），restarts 0；日志 ERROR 0、panic 0。sim 三张表、`events.sim_hit/sim_conflict`、`stats_hourly.sim_*` 四列及相关 12 个索引都已不存在。审核设置、流程、审核器、渠道、失败策略、codex 设置、计费设置前后一致；绑定只少了 `sim_mode` 字段（预期）。两节点状态接口 config_version 42、enabled、errors 0。
+  - 审核功能：升级后 18 分钟写入 53 条审核记录，`stats_hourly` 正常累加（11 点小时已审 900 次）。
+  - cleanup：手动触发 `POST /plugins/moderation/jobs/cleanup/run`，在 sup2api-1 上 0.53 秒完成（"deleted 754 events and 0 expired watch entries"，不再重建停用集）；插件进程 VmHWM 36.7 MB → 37.2 MB（升级前 0.16.0 进程 VmHWM 6.8 GB）。
+  - 冒烟（临时密钥 186、187 已删除）：分组 9 `/v1/messages` 非流式与流式、分组 19 Gemini，经公网（ccp）和 3130（sup2api-1）各发一次，7/8 返回 200 且已计费；1 个 Gemini 非流式返回 503 no_available_account（上游账号临时不可用，属既有噪声，同组流式和 3130 均成功）。
+  - 流量（19:02–19:20 观察）：150 次请求，网关侧 5xx 0；失败为上游 400 内容过滤 12、流内 overloaded 1、no_account 1，无自动停用。升级前 1 小时成功率 77.94%（主要是上游 400 "Penalty is not enabled"），观察窗口 90.67%。api_key 118（new-api 渠道 392）两个窗口都没有流量。
+- **ec2pool**（北京时间 19:20–19:38）：
+  - 备份 `/opt/sup2api-gw/backups/sup2api-pre-0.3.12-20261215T112028Z.dump`（201,697,730 字节，115 个 TABLE DATA 条目，sha256 `a7c31c2f…f653f91bf0`）。
+  - 预检 primary-first-v1、blockers 为空（expected_revision 64）；计划 `671bb1bafe23fcdb7191ff8d4dd23244`，`/readyz` 在 19:21:03.7 变 503、19:21:07.9 恢复，**中断约 4.0–4.2 秒**（本机与公网一致）。19:21:16.6 内置同步升 moderation，19:21:17.0 迁移 0016 执行，19:21:17.3 0.16.1 启动。
+  - 核验：核心 0.3.12，迁移 134，6 个启用插件 active、restarts 0，日志 ERROR 0、panic 0；sim 表、列、索引都已删除；#37 PG 内存参数（8g / 2GB / 6GB）、失败策略、codex 设置、审核配置（这台未配审核器，记录为 0）、账号协议设置前后一致。
+  - cleanup：手动触发 33 毫秒完成，插件进程 VmRSS 约 41 MB。
+  - 冒烟（临时密钥已删除）：`/v1/responses`、`/v1/chat/completions`、`/v1/messages` 非流式与流式 6 项 200 且已计费，原生 WS 两轮 `WS-SMOKE OK`；零预扣、零 503 billing busy，扣费流水链式闭合。
+  - 流量（19:21–19:38 观察，含冒烟）：671 次请求，成功率 99.55%（升级前 1 小时 98.24%），5xx、429、overloaded、401 都是 0，只有 3 个 499 客户端取消；无自动停用。观察结束时插件进程 VmHWM 约 106 MB。
+- **回退**：
+  - 核心可只读预检回退到 0.3.11（无核心迁移），但插件只升不降，回退核心后 moderation 仍是 0.16.1。
+  - moderation 回到 0.16.0 需要先手工补回迁移 0016 删掉的表和列（按 0015/0014 的定义），再 `POST /api/v1/plugins/moderation/upgrade {"version":"0.16.0"}`（未实测），否则 0.16.0 写记录和统计会失败；相似度数据已删除，不可恢复，只能整库恢复上面的备份（丢失备份后的新写入）。
+  - 首选修复前进。
+- 现场文件：server `~/rel0312/`、`~/sup2api-managed/stage/own-0.3.12/`、worktree `~/sup2api/release-0.3.12`；ec2pool `/opt/sup2api-gw/rel0312/`、`/opt/sup2api-gw/stage/own-0.3.12/`、worktree `/opt/sup2api-gw/src0312`。部署记录见共享目录 `thread56/deploy.md`。
+
+本次发布包含的改动：
+
+### moderation 0.16.1（讨论串 #56）：移除相似度拦截（含每天 04:00 cleanup 停用集重建导致的 OOM），迁移 0016 删除相似度表和列，精确缓存不变
+
+- **删除相似拦截 / 相似缓存整个功能**（CONTRACTS §72.19）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。`cleanup` 其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
+- **迁移 0016 删除相似度对象**（`0016_drop_sim.sql`，`IF EXISTS` 可重复执行，`lock_timeout = 10s`）：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；先删索引 `events_sim_hit_idx`、`events_sim_conflict_idx`，再删列 `events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`。精确缓存相关的 `events.replayed`/`cached`、`config_state.cache_epoch`、`stats_hourly.replayed`/`cache_skipped` 以及绑定的 `sim_mode`（只写默认值）保留。
+- **升级窗口风险（用户 2026-12-15 接受，违反 CONTRACTS §36 只增不删）**：核心在节点切换前执行迁移，之后仍在跑的 0.16.0 进程写记录（`sim_hit`/`sim_conflict`）、写小时统计（`sim_*`）、读记录列表和详情时会因列/表不存在而失败，持续到该节点切换到 0.16.1（正常为准备期内，约两分钟；某节点新版本起不来则一直失败）。请求本身的放行/拒绝不受影响，丢的是这段时间的审核记录和统计。发布注意：低峰发布，确认各节点都切到 0.16.1、没有回退到旧版本；回退 0.16.0 需先手工补回这些列。
+- **旧配置兼容**：已存设置里的 `sim_enabled`、`sim_block_threshold` 等键读时忽略、保存时接受（0.16.0 控制台仍会带上），新控制台保存时丢弃；`PUT /bindings` 带 `sim_mode` 也忽略。
+- **精确判决缓存不变**：`verdict_cache_days`、缓存重放（`match=exact`）、`cache_epoch`、清空缓存、今日 `exact_hits` 与 0.16.0 相同。
+- **控制台**：删去设置页的相似拦截开关与阈值、审核方案的“相似拦截”列与编辑项、总开关旁的相似开关、概览的相似 KPI 与状态行、记录详情的相似命中与文本差异；精确命中的说明保留。
 
 ## 2026-12-10
 
