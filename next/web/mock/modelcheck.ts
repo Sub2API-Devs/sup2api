@@ -82,6 +82,7 @@ let config: any = {
   enabled: true,
   verifier: 'ikale',
   rounds: 3,
+  concurrency: 4,
   schedule_mode: 'every',
   every: '24h',
   cron: '',
