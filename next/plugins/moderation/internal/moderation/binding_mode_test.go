@@ -48,9 +48,9 @@ func TestBindingDecidesHandling(t *testing.T) {
 	}
 }
 
-// PUT /bindings takes mode, sim_mode and sample_rate: defaults for a new
-// binding, kept when absent from an update, validated; the requests follow
-// them at once.
+// PUT /bindings takes mode and sample_rate: defaults for a new binding,
+// kept when absent from an update, validated; the requests follow them at
+// once. The sim_mode of a 0.16.0 console is ignored (removed in 0.16.1).
 func TestBindingModeAPI(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"enabled": true})
@@ -71,29 +71,32 @@ func TestBindingModeAPI(t *testing.T) {
 		return Binding{}
 	}
 	for field, body := range map[string]map[string]any{
-		"mode": {"mode": "enforce"}, "sim_mode": {"sim_mode": "on"}, "sample_rate": {"sample_rate": 101},
+		"mode": {"mode": "enforce"}, "sample_rate": {"sample_rate": 101},
 	} {
 		if resp := put(body); resp.GetStatus() != http.StatusBadRequest || !strings.Contains(string(resp.GetBody()), `"`+field+`"`) {
 			t.Fatalf("invalid %s = %d %s", field, resp.GetStatus(), resp.GetBody())
 		}
 	}
 	decodeData[BindingsView](t, put(map[string]any{}))
-	if b := binding(); b.Mode != BindingPost || b.SimMode != SimOff || b.SampleRate != 100 || b.Kind != BindingGroup {
+	if b := binding(); b.Mode != BindingPost || b.SampleRate != 100 || b.Kind != BindingGroup {
 		t.Fatalf("new binding = %+v", b)
 	}
 	if r := mustHook(t, h, hookReq("MOD-HIT-sexual post")); denied(r) || r.GetNote() != queuedNote {
 		t.Fatalf("post = %+v", r)
 	}
-	decodeData[BindingsView](t, put(map[string]any{"mode": BindingPre, "sim_mode": SimShadow}))
-	if b := binding(); b.Mode != BindingPre || b.SimMode != SimShadow || b.SampleRate != 100 {
+	decodeData[BindingsView](t, put(map[string]any{"mode": BindingPre, "sim_mode": "on"}))
+	if b := binding(); b.Mode != BindingPre || b.SampleRate != 100 {
 		t.Fatalf("pre binding = %+v", b)
+	}
+	if raw := string(h.Do("GET", "/bindings", nil, nil).GetBody()); strings.Contains(raw, "sim_mode") {
+		t.Fatalf("bindings still report sim_mode: %s", raw)
 	}
 	if r := mustHook(t, h, hookReq("MOD-HIT-sexual pre")); !denied(r) {
 		t.Fatalf("pre = %+v", r)
 	}
 	// Post at 0 percent: nothing is moderated; pre ignores the rate.
 	decodeData[BindingsView](t, put(map[string]any{"sample_rate": 0}))
-	if b := binding(); b.Mode != BindingPre || b.SimMode != SimShadow || b.SampleRate != 0 {
+	if b := binding(); b.Mode != BindingPre || b.SampleRate != 0 {
 		t.Fatalf("rate kept the rest = %+v", b)
 	}
 	if r := mustHook(t, h, hookReq("MOD-HIT-sexual pre at 0")); !denied(r) {
