@@ -96,6 +96,18 @@ func (f *sqlFilter) times(req *pluginv1.HTTPRequest) (from, to time.Time) {
 	return from, to
 }
 
+// flag adds "column = true" for the parameter name = true and
+// "column = false" for false (column is NOT NULL).
+func (f *sqlFilter) flag(req *pluginv1.HTTPRequest, name, column string) {
+	switch v := pluginsdk.Query(req, name); v {
+	case "":
+	case "true", "false":
+		f.eq(column, v == "true")
+	default:
+		f.errs = f.errs.Add(name, "enum", name+" must be true or false / "+name+" 取值为 true、false")
+	}
+}
+
 // maxIDList caps the ids of a list parameter.
 const maxIDList = 500
 

@@ -20,23 +20,22 @@ var schemaDefaults = map[string]any{
 	"auto_watch": true, "watch_days": 30, "error_rate_alert_percent": 5, "notify_webhook_url": "",
 	"notify_webhook_secret": "", "record_pass": false, "store_text": true, "hit_retention_days": 180, "other_retention_days": 30,
 	"stats_retention_days": 90, "max_concurrency": 16, "queue_size": 1000, "ttft_timeout_ms": 10000,
-	"input_max_chars": 12000, "input_max_chunks": 8, "input_max_images": 8, "max_inflight_mb": 128, "min_chars": 2,
+	"verdict_cache_days": 7, "input_max_chars": 12000, "input_max_chunks": 8, "input_max_images": 8, "max_inflight_mb": 128, "min_chars": 2,
 }
 
 var schemaIntegers = map[string][2]float64{
 	"block_status": {400, 599}, "watch_days": {1, 365}, "error_rate_alert_percent": {0, 100},
 	"hit_retention_days": {1, 3650}, "other_retention_days": {1, 3650},
 	"stats_retention_days": {7, 3650}, "max_concurrency": {1, 256}, "queue_size": {1, 100000}, "ttft_timeout_ms": {1000, 60000},
-	"input_max_chars": {256, 100000}, "input_max_chunks": {1, 32},
+	"verdict_cache_days": {0, 30}, "input_max_chars": {256, 100000}, "input_max_chunks": {1, 32},
 	"input_max_images": {0, 32}, "max_inflight_mb": {16, 4096}, "min_chars": {0, 1000},
 }
 
 var schemaBools = []string{"enabled", "auto_watch", "record_pass", "store_text"}
 
-// retiredSim are the keys of the verdict cache and the similarity block
-// removed in 0.16.1: accepted with any value (a 0.16.0 console sends them)
-// and ignored.
-var retiredSim = []string{"verdict_cache_days", "sim_enabled", "sim_block_threshold", "sim_review_threshold", "sim_containment",
+// retiredSim are the keys of the similarity block removed in 0.16.1:
+// accepted with any value (a 0.16.0 console sends them) and ignored.
+var retiredSim = []string{"sim_enabled", "sim_block_threshold", "sim_review_threshold", "sim_containment",
 	"sim_confirmed_threshold", "sim_min_shingles"}
 
 // retired016 are the keys 0.16.0 retired; a save with one is refused (the
@@ -78,7 +77,7 @@ func byField(t *testing.T, errs pluginsdk.FieldErrors) map[string]string {
 }
 
 func TestCheckSettingsAcceptsTheDefaults(t *testing.T) {
-	if len(schemaDefaults) != 22 {
+	if len(schemaDefaults) != 23 {
 		t.Fatalf("%d keys", len(schemaDefaults))
 	}
 	if errs := check(t, schemaDefaults); len(errs) > 0 {
@@ -241,7 +240,7 @@ func TestParseSettingsAppliesStoredSettings(t *testing.T) {
 	if err != nil || len(refused) != 3 {
 		t.Fatalf("err %v, refused %v", err, refused)
 	}
-	if !s.Enabled || s.legacyMode != ModeObserve {
+	if s.VerdictCacheDays != 0 || !s.Enabled || s.legacyMode != ModeObserve {
 		t.Fatalf("settings = %+v", s)
 	}
 	if _, _, err := parseSettings([]byte(`[1]`)); err == nil {

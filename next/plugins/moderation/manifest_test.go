@@ -115,6 +115,7 @@ func TestManifest(t *testing.T) {
 		"GET /stats/categories": "moderation:read", "POST /watchlist/:user_id/seen": "moderation:manage", "POST /auditors/try": "moderation:manage",
 		"GET /users/:user_id": "moderation:read", "GET /users": "moderation:read",
 		"GET /bindings": "moderation:read", "PUT /bindings": "moderation:manage", "DELETE /bindings/:group_id/:account_id": "moderation:manage",
+		"POST /verdict-cache/clear": "moderation:manage",
 	} {
 		if routes[route] != perm {
 			t.Errorf("route %s: permission %q, want %q", route, routes[route], perm)
@@ -126,7 +127,7 @@ func TestManifest(t *testing.T) {
 			t.Errorf("route %s is still declared", gone)
 		}
 	}
-	if len(routes) != 46 {
+	if len(routes) != 47 {
 		t.Errorf("routes = %v", routes)
 	}
 	granted := map[string]*manifest.HostPermission{}

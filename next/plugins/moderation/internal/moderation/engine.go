@@ -81,7 +81,8 @@ type EngineResult struct {
 	Calls         int                `json:"calls"`
 	// received lists the images (indexes in Input.Images) the upstream took
 	// in the call the scores come from; an image whose content went under
-	// another index (a duplicate) counts. Only these images were judged. Not
+	// another index (a duplicate) counts. Only these images were judged: the
+	// verdict cache stores nothing about the others (settleVerdicts). Not
 	// part of the stored trace.
 	received []int
 	// refused is the status with which the upstream refused the call that
@@ -380,8 +381,8 @@ var openAIImageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/w
 // one image, not of all of them).
 //
 // The image is a sample: one call judges the usable images of the input, so
-// all of them count as received (owner's decision, 2026-11-10: no further
-// calls for the images that were not drawn).
+// all of them count as received and a pass is cached for each (owner's
+// decision, 2026-11-10: no further calls for the images that were not drawn).
 // Images the API cannot take, and every image when the call fell back to the
 // text alone, were not judged.
 func openAIAudit(ctx context.Context, ch *liveChannel, in *Input) (EngineResult, error) {

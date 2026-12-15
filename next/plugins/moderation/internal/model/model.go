@@ -22,7 +22,8 @@ const Prefix = "plg_moderation__"
 // All lists every model, for sub2api-plugin db.
 func All() []any {
 	return []any{&Event{}, &Block{}, &Unblock{}, &BlockSubject{}, &Channel{}, &Auditor{}, &Flow{}, &FlowVersion{},
-		&FlowGroup{}, &FlowAccount{}, &ConfigState{}, &Watch{}, &WatchEvent{}, &Cost{}, &StatsHourly{}, &UserDaily{}}
+		&FlowGroup{}, &FlowAccount{}, &ConfigState{}, &Watch{}, &WatchEvent{}, &Cost{}, &StatsHourly{}, &UserDaily{},
+		&SimEntry{}, &SimNegative{}, &SimStopShingle{}}
 }
 
 // Event is one moderation record. verdict, action and the other 0.1
@@ -31,7 +32,7 @@ func All() []any {
 type Event struct {
 	ID int64 `gorm:"primaryKey"`
 	// The record's time leads every time-ordered index.
-	CreatedAt          time.Time          `gorm:"not null;default:now();autoCreateTime:false;index:plg_moderation__events_created_at_idx;index:plg_moderation__events_verdict_created_at_idx,priority:2;index:plg_moderation__events_user_created_at_idx,priority:2;index:plg_moderation__events_result_created_at_idx,priority:2;index:plg_moderation__events_session_fp_idx,priority:2,where:session_fp <> ''"`
+	CreatedAt          time.Time          `gorm:"not null;default:now();autoCreateTime:false;index:plg_moderation__events_created_at_idx;index:plg_moderation__events_verdict_created_at_idx,priority:2;index:plg_moderation__events_user_created_at_idx,priority:2;index:plg_moderation__events_result_created_at_idx,priority:2;index:plg_moderation__events_session_fp_idx,priority:2,where:session_fp <> '';index:plg_moderation__events_sim_hit_idx,where:sim_hit;index:plg_moderation__events_sim_conflict_idx,where:sim_conflict"`
 	RequestID          string             `gorm:"not null;default:'';index:plg_moderation__events_request_id_idx"`
 	UserID             int64              `gorm:"not null;default:0;index:plg_moderation__events_user_created_at_idx,priority:1"`
 	APIKeyID           int64              `gorm:"column:api_key_id;not null;default:0"`
@@ -48,6 +49,7 @@ type Event struct {
 	Text               *string            // NULL when store_text is off
 	TextChars          int                `gorm:"type:integer;not null;default:0"`
 	TextHash           string             `gorm:"not null;default:''"`
+	Cached             bool               `gorm:"not null;default:false"`
 	LLMModel           string             `gorm:"column:llm_model;not null;default:''"`
 	Turns              int                `gorm:"type:integer;not null;default:0"`
 	LatencyMs          int                `gorm:"type:integer;not null;default:0"`
@@ -74,11 +76,16 @@ type Event struct {
 	QueueMs            int        `gorm:"type:integer;not null;default:0"`
 	Endpoint           string     `gorm:"not null;default:''"`
 	SessionFp          string     `gorm:"not null;default:'';index:plg_moderation__events_session_fp_idx,priority:1,where:session_fp <> ''"`
+	Replayed           bool       `gorm:"not null;default:false"`
 	FlowSource         *string
 	FlowFallbackID     *int64
 	FlowFallbackReason *string
 	Level              *string
 	LevelSource        *string
+	// SimHit, SimConflict: columns of the similarity block removed in
+	// 0.16.1 (migration 0015 keeps them); always written false, never read.
+	SimHit      bool `gorm:"not null;default:false"`
+	SimConflict bool `gorm:"not null;default:false"`
 }
 
 func (Event) TableName() string { return Prefix + "events" }
@@ -221,6 +228,7 @@ type ConfigState struct {
 	ConfigVersion     int64 `gorm:"not null;default:0"`
 	WatchVersion      int64 `gorm:"not null;default:0"`
 	LegacyConverted   bool  `gorm:"not null;default:false"`
+	CacheEpoch        int64 `gorm:"not null;default:0"`
 	ParityConverted   bool  `gorm:"not null;default:false"`
 	ParityConvertedAt *time.Time
 	ListsImported     bool `gorm:"not null;default:false"`
@@ -314,6 +322,14 @@ type StatsHourly struct {
 	UnpricedCalls  int64             `gorm:"not null;default:0"`
 	UnpricedTokens int64             `gorm:"not null;default:0"`
 	FreeCalls      int64             `gorm:"not null;default:0"`
+	Replayed       int64             `gorm:"not null;default:0"`
+	// SimBlock, SimReview, SimShadow, SimConflict: counters of the
+	// similarity block removed in 0.16.1 (migration 0015 keeps the columns);
+	// never counted nor read.
+	SimBlock    int64 `gorm:"not null;default:0"`
+	SimReview   int64 `gorm:"not null;default:0"`
+	SimShadow   int64 `gorm:"not null;default:0"`
+	SimConflict int64 `gorm:"not null;default:0"`
 }
 
 func (StatsHourly) TableName() string { return Prefix + "stats_hourly" }
@@ -331,3 +347,57 @@ type UserDaily struct {
 }
 
 func (UserDaily) TableName() string { return Prefix + "user_daily" }
+
+// SimEntry, SimNegative and SimStopShingle describe the tables of the
+// similarity block (CONTRACTS §72.19), removed in 0.16.1. Migration 0015
+// keeps the tables, so the models stay for sub2api-plugin db check; the
+// plugin neither reads nor writes them.
+
+// SimEntry is an entry of the retired similarity block.
+type SimEntry struct {
+	ID            int64              `gorm:"primaryKey"`
+	Scope         string             `gorm:"not null;uniqueIndex:plg_moderation__sim_entries_scope_hit_idx,priority:1;index:plg_moderation__sim_entries_scope_updated_idx,priority:1"`
+	HitID         string             `gorm:"not null;uniqueIndex:plg_moderation__sim_entries_scope_hit_idx,priority:2"`
+	EventID       *int64             `gorm:"index:plg_moderation__sim_entries_event_idx"`
+	Residual      string             `gorm:"not null;default:''"`
+	Shingles      []byte             `gorm:"not null"`
+	ResidualCount int                `gorm:"type:integer;not null"`
+	Signature     []byte             `gorm:"not null"`
+	Categories    pgdb.Array[string] `gorm:"type:text[];not null;default:'{}'"`
+	HighestScore  float64            `gorm:"type:double precision;not null;default:0"`
+	Strength      string             `gorm:"not null;default:'auditor';check:plg_moderation__sim_entries_strength_check,strength IN ('auditor', 'confirmed', 'review_only')"`
+	State         string             `gorm:"not null;default:'active';check:plg_moderation__sim_entries_state_check,state IN ('active', 'deleted')"`
+	FpCount       int                `gorm:"type:integer;not null;default:0"`
+	CreatedAt     time.Time          `gorm:"not null;default:now();autoCreateTime:false"`
+	UpdatedAt     time.Time          `gorm:"not null;default:now();autoUpdateTime:false;index:plg_moderation__sim_entries_scope_updated_idx,priority:2"`
+	ExpiresAt     time.Time          `gorm:"not null;index:plg_moderation__sim_entries_expires_idx"`
+	LastHitAt     *time.Time
+}
+
+func (SimEntry) TableName() string { return Prefix + "sim_entries" }
+
+// SimNegative is a false positive of the retired similarity block.
+type SimNegative struct {
+	ID        int64     `gorm:"primaryKey"`
+	Scope     string    `gorm:"not null;index:plg_moderation__sim_negatives_scope_updated_idx,priority:1"`
+	EventID   *int64    `gorm:"index:plg_moderation__sim_negatives_event_idx"`
+	EntryID   *int64    `gorm:""`
+	Residual  string    `gorm:"not null;default:''"`
+	Shingles  []byte    `gorm:"not null"`
+	Signature []byte    `gorm:"not null"`
+	CreatedAt time.Time `gorm:"not null;default:now();autoCreateTime:false"`
+	UpdatedAt time.Time `gorm:"not null;default:now();autoUpdateTime:false;index:plg_moderation__sim_negatives_scope_updated_idx,priority:2"`
+	ExpiresAt time.Time `gorm:"not null;index:plg_moderation__sim_negatives_expires_idx"`
+}
+
+func (SimNegative) TableName() string { return Prefix + "sim_negatives" }
+
+// SimStopShingle is a template shingle of the retired similarity block.
+type SimStopShingle struct {
+	Hash    int64     `gorm:"primaryKey;autoIncrement:false"`
+	Df      int       `gorm:"type:integer;not null"`
+	Source  string    `gorm:"not null;check:plg_moderation__sim_stop_shingles_source_check,source IN ('df', 'seed')"`
+	BuiltAt time.Time `gorm:"not null;default:now();autoCreateTime:false"`
+}
+
+func (SimStopShingle) TableName() string { return Prefix + "sim_stop_shingles" }

@@ -30,10 +30,11 @@ const (
 	llmqTool      = "submit_verdict"
 	// llmReasonRunes caps the reason of an LLM verdict (llm_questions and the
 	// agent auditors alike, clipReason), which is kept in every record trace
-	// Reasons are a sentence or two (the longest of three days of hits: 173
-	// runes); the cap only guards against a runaway model. 2000 runes
-	// (0.11.1, was 500) make an outcome at worst about 6 KB (3 bytes a CJK
-	// rune).
+	// and in a cached hit. Reasons are a sentence or two (the longest of three
+	// days of hits: 173 runes); the cap only guards against a runaway model.
+	// 2000 runes (0.11.1, was 500) make an outcome at worst about 6 KB (3
+	// bytes a CJK rune); a hit larger than maxHitBytes (60 KB) is only not
+	// cached, the moderation is the same.
 	llmReasonRunes = 2000
 )
 

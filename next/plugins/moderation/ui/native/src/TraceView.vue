@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import { SBadge, SHint, SIcon, SSectionTitle, STable, type TableColumn } from '@sub2api/ui'
+import { SAlert, SBadge, SCode, SHint, SIcon, SLink, SSectionTitle, STable, type TableColumn } from '@sub2api/ui'
 import CategoryChips from './CategoryChips.vue'
 import { useCatalog } from './catalog'
 import { categoryLabel, enumLabel, ms, score } from './format'
@@ -12,7 +12,9 @@ import { imagesRefusedNote, outcomeState, stageNumber, stageState, unjudgedStage
 // number in the flow (the trace holds only the stages that ran). A stage
 // that reached no verdict is marked failed (it was passed over, earlier
 // hits stand; on records written before 0.8.0: error), a fallback stage is
-// named 补审. A call whose images the upstream refused is marked with a
+// named 补审. A replayed cached hit says which request its
+// verdict comes from; requestLink makes that request a filter link
+// (show-request). A call whose images the upstream refused is marked with a
 // warning icon (only its text was reviewed). Each cell keeps to one line: the
 // stage result, the question set, the error and the images sent are in
 // tooltips. The reasons are not a column (a table wider than a dialog cut
@@ -21,7 +23,8 @@ import { imagesRefusedNote, outcomeState, stageNumber, stageState, unjudgedStage
 // stage and auditor, the refused-images note, the error and the whole reason
 // (line breaks kept), the same on a desktop, in a dialog and on a phone. The
 // verdict's tooltip carries the error as well.
-const props = defineProps<{ trace: Trace }>()
+const props = defineProps<{ trace: Trace; requestLink?: boolean }>()
+const emit = defineEmits<{ (e: 'show-request', requestId: string): void }>()
 const t = useModHost().t
 const catalog = useCatalog()
 const reasonsId = useId()
@@ -72,10 +75,22 @@ const imagesText = (o: Outcome) => (o.sent_images || o.skipped_images ? t('trace
 
 /** Stages without a verdict and without an auditor call: they have no row, so the head names them. */
 const cutStages = computed(() => unjudgedStages(props.trace))
+
+/** The request a replayed hit took its verdict from ('' when the trace does not name it). */
+const replay = computed(() => (props.trace.cache?.hit ? { source: props.trace.cache.source_request_id || '' } : null))
 </script>
 
 <template>
   <div>
+    <SAlert v-if="replay" tone="info" dense class="mod-replay-note">
+      <template v-if="replay.source">
+        {{ t('replay.from') }}
+        <SLink v-if="requestLink" as="button" :title="t('replay.showSource')" @click="emit('show-request', replay.source)"><SCode inline :text="replay.source" /></SLink>
+        <SCode v-else inline :text="replay.source" />
+        {{ t('replay.fromTail') }}
+      </template>
+      <template v-else>{{ t('replay.noSource') }}</template>
+    </SAlert>
     <div class="mod-trace-head">
       <SBadge v-if="trace.overturned" tone="info">{{ t('trace.overturned') }}</SBadge>
       <SBadge v-if="trace.errored" tone="warning">{{ t('trace.errored') }}</SBadge>

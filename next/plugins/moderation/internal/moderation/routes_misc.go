@@ -67,7 +67,7 @@ func (in testBody) chunks(c *config) ([]*chunk, *pluginv1.HTTPResponse) {
 	for _, u := range in.Images {
 		e.image(RoleUser, imageFromURL(strings.TrimSpace(u)))
 	}
-	pl := buildRequest(e.pieces).makePlan(c.limits)
+	pl := buildRequest(e.pieces).makePlan(c.limits, nil)
 	if len(pl.chunks) == 0 {
 		return nil, pluginsdk.FieldErrorResponse("invalid test input / 测试输入无效",
 			pluginsdk.FieldErrors{}.Add("text", "required", "text or images is required / 请输入要审核的文本或图片"))
@@ -114,7 +114,7 @@ type testSelect struct {
 }
 
 // testModeration runs a flow on {text, images?} or the saved text of a
-// record (testSelect; 0.16.0 took the flow simulation in). Nothing is
+// record (testSelect; 0.16.0 took the flow simulation in). Nothing is cached,
 // recorded or counted.
 func (p *Plugin) testModeration(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	c := p.cfg.Load()
