@@ -42,6 +42,8 @@ type cached struct {
 	// group (nil = none).
 	SegmentID    int64
 	RateOverride *decimal.Decimal
+	// OverdraftLimit is the owner's users.overdraft_limit (nil = default).
+	OverdraftLimit *decimal.Decimal
 }
 
 // Authenticate resolves a raw client key into a principal.
@@ -91,12 +93,13 @@ func (e *cached) principal() *core.APIKeyPrincipal {
 		allow = []string{}
 	}
 	return &core.APIKeyPrincipal{
-		KeyID:        e.KeyID,
-		UserID:       e.UserID,
-		SegmentID:    e.SegmentID,
-		RateOverride: e.RateOverride,
-		KeyLimits:    e.KeyLimits,
-		KeyQuota:     e.KeyQuota,
+		KeyID:          e.KeyID,
+		UserID:         e.UserID,
+		SegmentID:      e.SegmentID,
+		RateOverride:   e.RateOverride,
+		OverdraftLimit: e.OverdraftLimit,
+		KeyLimits:      e.KeyLimits,
+		KeyQuota:       e.KeyQuota,
 		Group: core.GroupInfo{
 			ID:                   e.GroupID,
 			Name:                 e.GroupName,
@@ -120,7 +123,7 @@ const lookupColumns = `k.id, k.user_id, k.status, k.expires_at,
 		COALESCE(g.model_allowlist, '[]'), COALESCE(g.model_filter_mode, 'blacklist'), COALESCE(g.environment, '{}'),
 		COALESCE(` + segment.OpenToKeyOwner + `, false), k.allowed_ips,
 		k.rpm_limit, k.tpm_limit, k.max_concurrency, k.quota_limit, k.quota_used, COALESCE(g.conversion_loss_policy, ''),
-		u.segment_id, sg.rate_override`
+		u.segment_id, sg.rate_override, u.overdraft_limit`
 
 // lookupFrom is lookupQuery's FROM: the joins as one text, which renders
 // as Joins would and allocates less on this path.
@@ -146,7 +149,7 @@ func (s *Service) lookup(ctx context.Context, hash string) (*cached, error) {
 		&e.KeyID, &e.UserID, &e.KeyStatus, &e.ExpiresAt, &e.UserActive,
 		&e.GroupID, &e.GroupName, &e.GroupStatus, &e.RateMultiplier, &allow, &e.ModelFilterMode, &env, &e.GroupAvailable, (*store.Strings)(&e.AllowedIPs),
 		&e.KeyLimits.RPM, &e.KeyLimits.TPM, &e.KeyLimits.Concurrency, &e.KeyQuota.Limit, &e.KeyQuota.Used, &e.GroupLossPolicy,
-		&e.SegmentID, &e.RateOverride)
+		&e.SegmentID, &e.RateOverride, &e.OverdraftLimit)
 	e.ModelAllowlist, e.GroupEnvironment = allow.V, env.V
 	switch {
 	case store.IsNoRows(err):

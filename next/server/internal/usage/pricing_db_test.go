@@ -143,17 +143,18 @@ func TestUnruledRowIsStoredAsBefore(t *testing.T) {
 		rec.Price, rec.SegmentID, rec.RateSource = &price, 12, core.RateSourceGroup
 		return rec
 	}
+	f.svc.process(ctx, []*core.UsageRecord{f.record("plain", true), marked("marked")})
+	f.holdBilling()
 	_, err := f.svc.insert(ctx, []*core.UsageRecord{f.record("plain-pending", true), marked("marked-pending")})
 	require.NoError(t, err)
-	f.svc.process(ctx, []*core.UsageRecord{f.record("plain", true), marked("marked")})
 
 	stored := func(id string) string {
-		return f.scalar(`SELECT (billing_detail - 'ledger_id')::text FROM usage_logs WHERE request_id = $1`, id)
+		return f.scalar(`SELECT billing_detail::text FROM usage_logs WHERE request_id = $1`, id)
 	}
-	const pending = `{"inputs": {"headers": {"anthropic-beta": "fast-mode"}, "semantics": "exclusive"}, "attempts": 0}`
-	require.Equal(t, pending, stored("plain-pending"))
-	require.Equal(t, pending, stored("marked-pending"))
-	require.Equal(t, "pending 0.00000000 null 1.0000", f.moneyColumns("marked-pending"))
+	// A pending row is priced when inserted: billing only moves the money.
+	require.Equal(t, stored("plain"), stored("plain-pending"))
+	require.Equal(t, stored("plain"), stored("marked-pending"))
+	require.Equal(t, "pending 0.70800000 0.70800000 1.0000", f.moneyColumns("marked-pending"))
 
 	require.Equal(t, stored("plain"), stored("marked"))
 	detail := f.billingDetail("marked")
@@ -178,12 +179,13 @@ func TestRetryUsesFrozenPriceRule(t *testing.T) {
 	require.NoError(t, err)
 
 	// One settlement fails, the other never ran (a crash after the insert).
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{scaled})
+	f.holdBilling()
 	_, err = f.svc.insert(ctx, []*core.UsageRecord{custom})
 	require.NoError(t, err)
 	require.Equal(t, "failed 0.00000000 null 1.2000", f.moneyColumns("retry-scale"))
-	require.Equal(t, "pending 0.00000000 null 2.0000", f.moneyColumns("retry-custom"))
+	require.Equal(t, "pending 0.20800000 0.70800000 2.0000", f.moneyColumns("retry-custom"))
 
 	changePricesAfterward(t, f, scaled, custom)
 	time.Sleep(5 * time.Millisecond)
@@ -229,6 +231,7 @@ func TestRetryNeedsHistoryOfCustomPrice(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	before := f.balance()
+	f.holdBilling()
 	_, err := f.svc.insert(ctx, []*core.UsageRecord{f.scaled("lost-scale", "0.5"), f.customPriced("lost-custom")})
 	require.NoError(t, err)
 	f.loseHistory()
@@ -259,6 +262,7 @@ func TestRetryNeedsHistoryOfCustomPriceWithItems(t *testing.T) {
 	rec := f.customPriced("lost-custom-items")
 	rec.Additional = []core.PricedUsage{{Kind: "advisor", Model: "other-model", Price: &core.PriceRule{Expression: `tier("extra",p)`, Mode: "expression"},
 		UsageSemantics: "exclusive", Tokens: core.UsageTokens{Input: 1_000_000}, RateMultiplier: decimal.NewFromInt(1)}}
+	f.holdBilling()
 	_, err := f.svc.insert(ctx, []*core.UsageRecord{rec})
 	require.NoError(t, err)
 	f.loseHistory()

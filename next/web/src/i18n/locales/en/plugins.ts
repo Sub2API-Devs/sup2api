@@ -97,6 +97,7 @@ export default {
     ui_iframe: 'Sandboxed iframe pages',
     authz_read: 'Check users\' core and other plugins\' permissions',
     accounts_auto_state: 'Change account automatic state',
+    accounts_probe: 'Probe account models and auto-disable mismatched accounts',
     lock: 'Cross-node lock',
     fs_data: 'Read and write its data directory',
     db_schema: 'Database tables of its own',
@@ -122,6 +123,7 @@ export default {
   },
 
   hpDesc: {
+    accounts_probe: 'Sends diagnostic prompts to every account on its own native dialogue protocol through its whole forwarding path (proxy, overrides, transport bridge) to check the model that answers; may auto-disable accounts that do not match (and lifts only the disables it set). Probes are not billed and not recorded as account tests.',
     db_schema: 'Create, read and write tables in the core database, named with the prefix plg_<plugin key>__. The plugin connects as a database identity of its own and cannot touch the tables of the core or of other plugins.',
     db_core_read: 'The tables, columns and privileges it asks for; tables of other plugins cannot be asked for.',
     fs_data: 'Read and write files in the data directory the core gives this plugin (on this node only). Without it the plugin can read or write no files at all.',

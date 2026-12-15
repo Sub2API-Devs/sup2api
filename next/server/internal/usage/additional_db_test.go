@@ -18,10 +18,7 @@ func TestAdditionalSettlementDBRetriesFrozenExtra(t *testing.T) {
 	r.Tokens = core.UsageTokens{}
 	r.CreatedAt = time.Now().Add(-time.Hour)
 	r.Additional = []core.PricedUsage{{Kind: "advisor", Model: "other-model", Price: &core.PriceRule{Expression: `tier("extra",p)`, Mode: "expression"}, UsageSemantics: "exclusive", Tokens: core.UsageTokens{Input: 1_000_000}, RateMultiplier: decimal.NewFromInt(1)}}
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if f.ledger.fail.Load() != 0 {
 		t.Fatal("settlement did not reach the failing ledger")
@@ -64,9 +61,6 @@ func TestSettleZeroPrice(t *testing.T) {
 	r := f.record("zero-price", true)
 	r.Price = &core.PriceRule{ID: f.price.ID, Model: f.price.Model, Mode: "visual", Expression: zeroExpr, ExprVersion: 1, ExprHash: hash}
 	before := f.balance()
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if got := f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id='zero-price'`); got != "billed 0.00000000" {
 		t.Fatal(got)
@@ -86,7 +80,7 @@ func TestSettleLegacyUnpricedReplacementFails(t *testing.T) {
 	r.CreatedAt = time.Now().Add(-time.Hour)
 	r.Replacement = []core.PricedUsage{{Kind: "fallback", Model: "other-model", Price: &core.PriceRule{Expression: `tier("x",p)`, Mode: "expression"},
 		UsageSemantics: "exclusive", Tokens: core.UsageTokens{Input: 1000}, RateMultiplier: decimal.NewFromInt(1)}}
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if _, err := f.db.SQL.ExecContext(ctx, `UPDATE usage_logs SET expr_hash = '', price_id = NULL,
 		billing_detail = jsonb_set(billing_detail, '{inputs,replacement,0,Price}', 'null') WHERE request_id = 'legacy-unpriced'`); err != nil {
@@ -109,10 +103,7 @@ func TestPrimaryAmountsSurviveRetry(t *testing.T) {
 	r := f.record("primary-amounts", true)
 	r.CreatedAt = time.Now().Add(-time.Hour)
 	r.Additional = []core.PricedUsage{{Kind: "advisor", Model: "other-model", Price: &core.PriceRule{Expression: `tier("extra",p)`, Mode: "expression"}, UsageSemantics: "exclusive", Tokens: core.UsageTokens{Input: 1_000_000}, RateMultiplier: decimal.NewFromInt(1)}}
-	if err := f.bill.Precharge(ctx, r); err != nil {
-		t.Fatal(err)
-	}
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	f.svc.process(ctx, []*core.UsageRecord{r})
 	if _, err := f.svc.RetryPending(ctx); err != nil {
 		t.Fatal(err)

@@ -36,7 +36,9 @@ func TestStopWaitsForOverflowBeforeConnectionAcquired(t *testing.T) {
 	}
 	s := New(db, f.ledger, f.ledger, nil, Options{QueueSize: 1})
 	s.Submit(f.record("queued", false))
-	s.Submit(f.record("overflow-stop", false))
+	// The overflow persists on its caller's goroutine, which blocks.
+	go s.Submit(f.record("overflow-stop", false))
+	waitFor(t, func() bool { return len(s.overflow) == 1 })
 	done := make(chan struct{})
 	go func() { s.Stop(ctx); close(done) }()
 	select {
@@ -55,5 +57,17 @@ func TestStopWaitsForOverflowBeforeConnectionAcquired(t *testing.T) {
 	}
 	if got := f.scalar(`SELECT count(*) FROM usage_logs WHERE request_id='overflow-stop'`); got != "1" {
 		t.Fatal(got)
+	}
+}
+
+// waitFor polls cond for up to 10 seconds.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

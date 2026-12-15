@@ -1,0 +1,141 @@
+{
+  "apiVersion": 1,
+  "key": "modelcheck",
+  "name": { "en": "Model Verification", "zh": "模型检测" },
+  "description": {
+    "en": "Checks that accounts answer as the model they claim. Only accounts that natively declare and serve an OpenAI, Anthropic or Gemini dialogue protocol are probed, on that protocol, through pluggable verifiers; the first is the Ikale digital fingerprint (Dubias), which shows the most probable model and its probability. Rules pick the accounts and models by group, by chosen accounts of a group or per account; the platform's built-in timer re-checks them periodically, and an account whose fingerprint does not match can be disabled automatically. The account list marks the results.",
+    "zh": "核对账号是否真的是它声称的模型。只检测原生声明并开放 OpenAI、Anthropic 或 Gemini 对话协议的账号，在该协议上经可插拔的验证组件检测；首个组件是 Ikale 数字指纹（Dubias），展示最高概率的模型及其概率。规则可按分组、分组内的特定渠道或单个账号选择账号与模型；平台内置定时器周期巡检，指纹不符的账号可自动停用。账号列表用装饰器标记检测结果。"
+  },
+  "version": "0.1.0",
+  "publisher": "sub2api",
+  "icon": "text:M",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.3.5 <0.4.0",
+  "hostUICompat": "^4.3",
+
+  "capabilities": [
+    { "id": "app.jobs.v1" },
+    { "id": "app.broadcast.v1" },
+    { "id": "http.routes.v1" }
+  ],
+
+  "database": { "migrations": "migrations/" },
+
+  "userPermissions": [
+    {
+      "key": "modelcheck:read",
+      "defaults": { "admin": true, "operator": true },
+      "label": { "en": "View model verification", "zh": "查看模型检测" },
+      "description": { "en": "The configuration, the verifiers and the verification results", "zh": "查看配置、验证组件和检测结果" }
+    },
+    {
+      "key": "modelcheck:manage",
+      "defaults": { "admin": true },
+      "label": { "en": "Manage model verification", "zh": "管理模型检测" },
+      "description": { "en": "Change the configuration and the account overrides, and run verifications", "zh": "修改配置与账号覆盖，发起检测" }
+    }
+  ],
+
+  "routes": [
+    { "method": "GET", "path": "/verifiers", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "GET", "path": "/catalog", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "GET", "path": "/config", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "PUT", "path": "/config", "scope": "admin", "permission": "modelcheck:manage" },
+    { "method": "PUT", "path": "/accounts/override", "scope": "admin", "permission": "modelcheck:manage" },
+    { "method": "GET", "path": "/results", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "GET", "path": "/summary", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "GET", "path": "/mismatched", "scope": "admin", "permission": "modelcheck:read" },
+    { "method": "POST", "path": "/run", "scope": "admin", "permission": "modelcheck:manage" }
+  ],
+
+  "ui": {
+    "menus": [
+      {
+        "id": "modelcheck",
+        "section": "gateway",
+        "label": { "en": "Model Verification", "zh": "模型检测" },
+        "icon": "check",
+        "page": "dashboard",
+        "permission": "modelcheck:read",
+        "order": 270
+      }
+    ],
+    "pages": {
+      "dashboard": { "type": "native", "title": { "en": "Model Verification", "zh": "模型检测" }, "component": "ModelCheckDashboard" }
+    },
+    "accountActions": [
+      {
+        "id": "verify",
+        "label": { "en": "Verify models now", "zh": "立即检测模型" },
+        "icon": "play",
+        "permission": "modelcheck:manage",
+        "route": "POST /run",
+        "bulk": true,
+        "confirm": { "en": "Queue model verification for {n} account(s)?", "zh": "将 {n} 个账号加入模型检测队列？" }
+      }
+    ],
+    "slots": [
+      { "slot": "account.list.toolbar", "component": "ModelCheckMismatchChip", "permission": "modelcheck:read" },
+      { "slot": "account.list.quota", "component": "ModelCheckAccountBadge", "permission": "modelcheck:read" },
+      { "slot": "account.detail.tabs", "component": "ModelCheckAccountTab", "permission": "modelcheck:read" }
+    ],
+    "native": { "entry": "ui/native/entry.js" }
+  },
+
+  "resources": { "memoryMB": 256, "cpu": 0.5, "maxThreads": 64, "maxOpenFiles": 256 },
+
+  "hostPermissions": [
+    {
+      "id": "accounts.probe",
+      "reason": {
+        "en": "List the accounts of every plugin with their native dialogue protocols (no credential), send each the fingerprint challenges on its own native protocol, and disable an account whose fingerprint does not match (or lift that disable once it matches again)",
+        "zh": "列出所有插件的账号及其原生对话协议（不含凭证），在账号自己的原生协议上发送指纹挑战题，并自动停用指纹不符的账号（重新相符后解除）"
+      }
+    },
+    {
+      "id": "net",
+      "scope": { "domains": ["lm.ikale.io", "cdn.jsdmirror.com"] },
+      "reason": {
+        "en": "Download the Ikale fingerprint reference data (about 4 MB, kept in memory and refreshed daily; the mirror is the fallback)",
+        "zh": "下载 Ikale 指纹参考数据（约 4 MB，只保存在内存中，每天刷新；镜像站为备用来源）"
+      }
+    },
+    {
+      "id": "db.schema",
+      "reason": {
+        "en": "Store the configuration and the latest verification result of every account and model",
+        "zh": "保存配置和每个账号、模型的最新检测结果"
+      }
+    },
+    {
+      "id": "jobs",
+      "reason": {
+        "en": "Run the periodic verification on the schedule set in the configuration, and the verifications queued from the console",
+        "zh": "按配置的周期运行巡检，并执行控制台加入队列的检测"
+      }
+    },
+    {
+      "id": "broadcast",
+      "reason": {
+        "en": "Tell the other nodes that the configuration or the results changed",
+        "zh": "通知其他节点配置或检测结果已变化"
+      }
+    },
+    {
+      "id": "routes.admin",
+      "reason": { "en": "Model verification management APIs", "zh": "模型检测管理接口" }
+    },
+    {
+      "id": "ui.menu",
+      "reason": { "en": "Add the \"Model Verification\" menu", "zh": "添加\"模型检测\"菜单" }
+    },
+    {
+      "id": "ui.native",
+      "reason": {
+        "en": "Provide the model verification page, the mismatch chip and the result badge in the account list, and the model verification tab of an account",
+        "zh": "提供模型检测页面，在账号列表中显示指纹不符提示和检测结果徽标，在账号详情中显示模型检测标签页"
+      }
+    }
+  ]
+}

@@ -47,7 +47,7 @@ func BenchmarkHotKeyLookup(b *testing.B) {
 				&e.KeyID, &e.UserID, &e.KeyStatus, &e.ExpiresAt, &e.UserActive,
 				&e.GroupID, &e.GroupName, &e.GroupStatus, &e.RateMultiplier, &e.ModelAllowlist, &e.ModelFilterMode, &e.GroupEnvironment, &e.GroupAvailable, &e.AllowedIPs,
 				&e.KeyLimits.RPM, &e.KeyLimits.TPM, &e.KeyLimits.Concurrency, &e.KeyQuota.Limit, &e.KeyQuota.Used, &e.GroupLossPolicy,
-				&e.SegmentID, &e.RateOverride)
+				&e.SegmentID, &e.RateOverride, &e.OverdraftLimit)
 			e.Found = err == nil
 			return e, err
 		}},

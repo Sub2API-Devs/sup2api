@@ -132,11 +132,14 @@ type ClientDisconnectSource interface {
 	ClientDisconnectPolicy(ctx context.Context) (string, error)
 }
 
-// BalanceGate requires both the cached balance check and atomic precharge;
-// a gateway must never silently run with only the cached check.
+// BalanceGate admits a request on the cached balance (CONTRACTS §63.7):
+// CheckBalance before pricing the request, Precharge with its estimate.
+// Neither writes anything. overdraft is the user's own overdraft limit
+// (APIKeyPrincipal.OverdraftLimit, UsageRecord.OverdraftLimit); nil takes
+// the billing settings' max_overdraft_per_user.
 type BalanceGate interface {
 	RequestPrecharger
-	CheckBalance(ctx context.Context, userID int64) error
+	CheckBalance(ctx context.Context, userID int64, overdraft *decimal.Decimal) error
 }
 
 // QuoteInputs holds the parameters for calculating a price quote.
@@ -190,6 +193,73 @@ type Ledger interface {
 	// ApplyTx applies the change inside the caller's transaction (used by
 	// settlement so the usage row and the ledger row commit together).
 	ApplyTx(ctx context.Context, tx *gorm.DB, ch LedgerChange) (*LedgerResult, error)
+}
+
+// MaxOverdraftLimit caps an overdraft limit, the billing settings' default
+// and a user's own alike.
+var MaxOverdraftLimit = decimal.NewFromInt(1000000)
+
+// CheckOverdraftLimit checks an overdraft limit: 0 to MaxOverdraftLimit, at
+// most 8 decimal places. field names the input in the error.
+func CheckOverdraftLimit(field string, v decimal.Decimal) *FieldError {
+	if v.IsNegative() || v.GreaterThan(MaxOverdraftLimit) || !v.Equal(v.Round(8)) {
+		return &FieldError{Field: field, Code: "invalid", Message: "must be 0 to 1000000, with at most 8 decimal places"}
+	}
+	return nil
+}
+
+// UsageBiller is the billing statement's entry point (billing implements it,
+// usage calls it).
+type UsageBiller interface {
+	// BillUsage marks one pending or failed usage row billed (or reserved)
+	// in one autocommitted statement, which also charges the balance and
+	// writes the ledger row and the events. Applied=false: the row is no
+	// longer pending or failed (idempotent).
+	BillUsage(ctx context.Context, in BillInput) (BillResult, error)
+}
+
+// BillInput is one usage row to bill.
+type BillInput struct {
+	UsageID   int64
+	RequestID string
+	UserID    int64
+	// Reprice is the price to bill the row at (a retry's new one); nil
+	// keeps the row's. Its Detail may be empty: the row's is kept.
+	Reprice *BillPrice
+	// Recorded is the usage.recorded payload.
+	Recorded json.RawMessage
+	// Reserve registers a plugin's estimate for the reconcile loop; nil for
+	// an ordinary row.
+	Reserve *ReservationEntry
+}
+
+// BillPrice is a retry's price of a row.
+type BillPrice struct {
+	Total, Base decimal.Decimal
+	Detail      json.RawMessage
+	Tier, Expr  string
+}
+
+// ReservationEntry is the pending_settlements entry of a reserved row.
+// TaskPublicID links an async task's entry to its task ("" for none).
+type ReservationEntry struct {
+	PluginKey    string    `json:"plugin_key"`
+	RefID        string    `json:"ref_id"`
+	AccountID    *int64    `json:"account_id,omitempty"`
+	NextCheck    time.Time `json:"next_check_at"`
+	Deadline     time.Time `json:"deadline_at"`
+	TaskPublicID string    `json:"task_public_id,omitempty"`
+}
+
+// BillResult is what BillUsage did.
+type BillResult struct {
+	Applied bool
+	// LedgerID is the charge's ledger row, 0 when nothing was charged (a
+	// zero cost, or not applied); Balance is its balance_after.
+	LedgerID int64
+	Balance  decimal.Decimal
+	// Registered says the reserved row's reconcile entry was written.
+	Registered bool
 }
 
 // BalanceCacher refreshes the balance cache. ApplyTx cannot do it itself:
