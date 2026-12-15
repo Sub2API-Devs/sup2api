@@ -36,8 +36,6 @@ export interface ModelCheckConfig {
   verifier: string
   /** Voting rounds per model: 1 (quick) or 3 (standard). */
   rounds: number
-  /** Accounts verified at once across the cluster (1-16); an account's models go one after the other. */
-  concurrency: number
   schedule_mode: ScheduleMode
   /** '6h' | '12h' | '24h' | '168h' while schedule_mode is 'every'. */
   every: string
@@ -371,7 +369,6 @@ export const defaultConfig = (): ModelCheckConfig => ({
   enabled: true,
   verifier: 'ikale',
   rounds: 3,
-  concurrency: 4,
   schedule_mode: 'off',
   every: '24h',
   cron: '',

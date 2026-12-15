@@ -26,7 +26,7 @@ import {
 } from './host'
 
 // The configuration in three cards: the verifier and default strategy
-// (master switch, verifier, rounds, concurrency, the schedule the plugin keeps as a
+// (master switch, verifier, rounds, the schedule the plugin keeps as a
 // platform task, first check on add, automatic disabling of mismatched
 // accounts) saved through the bar below; the group rules and the account
 // overrides, each saved as soon as its dialog or removal is confirmed
@@ -115,11 +115,6 @@ const roundsOptions = computed<SelectOption[]>(() => {
   const cur = draft.value?.rounds
   return cur && cur !== 3 && cur !== 1 ? [...opts, { value: cur, label: t('cfg.roundsN', { n: cur }) }] : opts
 })
-const concurrencyOptions = computed<SelectOption[]>(() => {
-  const cur = draft.value?.concurrency
-  const ns = [1, 2, 4, 8, 16]
-  return (cur && !ns.includes(cur) ? [...ns, cur] : ns).map(n => ({ value: n, label: t('cfg.concurrencyN', { n }) }))
-})
 const scheduleOptions = computed<SelectOption[]>(() => {
   const opts = ['off', ...everyChoices, 'cron'].map(v => ({ value: v, label: t(`cfg.schedule.${v}`) }))
   const cur = draft.value ? scheduleValue(draft.value) : 'off'
@@ -203,9 +198,6 @@ async function removeOverride(id: number) {
         </SSettingRow>
         <SSettingRow :label="t('cfg.strategy.rounds')" :description="t('cfg.strategy.roundsHint')">
           <SSelect v-model="draft.rounds" :options="roundsOptions" :disabled="!manage" :aria-label="t('cfg.strategy.rounds')" />
-        </SSettingRow>
-        <SSettingRow :label="t('cfg.strategy.concurrency')" :description="t('cfg.strategy.concurrencyHint')">
-          <SSelect v-model="draft.concurrency" :options="concurrencyOptions" :disabled="!manage" :aria-label="t('cfg.strategy.concurrency')" />
         </SSettingRow>
         <SSettingRow :label="t('cfg.strategy.schedule')" :description="t('cfg.strategy.scheduleHint')">
           <SSelect v-model="schedule" :options="scheduleOptions" :disabled="!manage" :aria-label="t('cfg.strategy.schedule')" data-testid="mc-schedule" />
