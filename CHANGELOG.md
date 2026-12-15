@@ -8,13 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### moderation 0.16.1（开发中，讨论串 #56）：移除相似拦截，修复每天 04:00 cleanup 的 OOM（无迁移，可滚动）
+### moderation 0.16.1（开发中，讨论串 #56）：移除相似拦截与精确判决缓存，修复每天 04:00 cleanup 的 OOM（迁移 0016 删表删列）
 
-- **删除相似拦截 / 相似缓存整个功能**（CONTRACTS §72.19）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。`cleanup` 其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
-- **旧表保留不读写**：迁移 0015 的 `sim_entries`、`sim_negatives`、`sim_stop_shingles`，`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_*`、绑定的 `sim_mode` 列都不删（不做删表迁移），新写入只得到列默认值。
-- **旧配置兼容**：已存设置里的 `sim_enabled`、`sim_block_threshold` 等键读时忽略、保存时接受（0.16.0 控制台仍会带上），新控制台保存时丢弃；`PUT /bindings` 带 `sim_mode` 也忽略。
-- **保留精确判决缓存**：`verdict_cache_days`、精确命中的记录（`match=exact`）和今日 `exact_hits` 不变。
-- **控制台**：删去设置页的相似拦截开关与阈值、审核方案的“相似拦截”列与编辑项、总开关旁的相似开关、概览的相似 KPI 与状态行、记录详情的相似命中与文本差异；精确命中的说明保留。
+- **删除相似拦截**（CONTRACTS §72.19、§72.20）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。
+- **删除精确判决缓存**（0.8.0 起的 `cache.go`）：KV 与内存 LRU、命中重放、`verdict.changed` 广播、清空计数、`POST /verdict-cache/clear`、设置 `verdict_cache_days`、复审同步缓存。请求路径变为“绑定匹配 → 直接送审核器”：**同一内容每次都送审，审核调用和费用会上升**；对话历史里已命中的内容在每个新请求里都会再次命中并计入违规（同一 `request_id` 的重试仍只计一次）。
+- **迁移 0016**：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；删列 `events.sim_hit`、`sim_conflict`、`replayed`、`cached`，`stats_hourly.sim_block`、`sim_review`、`sim_shadow`、`sim_conflict`、`replayed`，`config_state.cache_epoch`（`SET LOCAL lock_timeout = '10s'`，元数据操作）。`stats_hourly.cache_skipped` 保留（审核器行的“无可送审内容”计数）。**升级窗口风险**：迁移先于节点切换执行，期间仍在跑的 0.16.0 进程写记录、写统计、重载配置会因列不存在而失败，直到该节点切到 0.16.1（正常是准备期内，最长约 2 分钟；某节点新版本起不来就一直持续），见下方发布注意。
+- **旧配置兼容**：已存设置里的 `verdict_cache_days`、`sim_*` 读时忽略、保存时接受（0.16.0 控制台仍会带上），新控制台保存时丢弃；`cache_ttl_seconds`、`cache_entries` 读时忽略；`PUT /bindings` 带 `sim_mode` 也忽略（列保留）。
+- **cleanup**：其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
+- **控制台**：删去相似拦截的设置、方案列、总开关徽章、概览 KPI 与状态行、相似命中详情；删去缓存天数与“清空判定缓存”、记录的“重放”标记与筛选、“命中类型”列与筛选、精确命中说明、趋势提示里的重放数、运行状态里的缓存行。
+- **发布注意**：0016 不是只增迁移。建议在低峰期发布，确认所有节点都能就绪；发布后核对各节点已切到 0.16.1（插件版本页无 `fallback`），再看记录与统计是否恢复写入。
 
 ### 计费去热点（开发中，讨论串 #50）：取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
 

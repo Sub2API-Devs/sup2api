@@ -16,7 +16,7 @@ const ENUM_GROUPS = [
 const COMPUTED = [
   'auditors.defaultState', 'auditors.diff', 'auditors.restoreConfirm', 'auditors.viewDefault', 'bindings.kind', 'bindings.kindHint', 'cat',
   'channelTypeHint', 'detail.f', 'duration', 'flows.coverage', 'flows.issue', 'flows.role', 'flows.template', 'jev_default_set.items',
-  'flows.legacy', 'kpi', 'match', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'schemes.mode', 'schemes.modeHint',
+  'flows.legacy', 'kpi', 'mode', 'nav.desc', 'nav.items', 'perf.tile', 'queue.name', 'schemes.mode', 'schemes.modeHint',
   'scoreLevel',
   'settingsTab.field', 'settingsTab.option', 'settingsTab.section', 'settingsTab.unit', 'statusLine', 'test.sample', 'todayCost', 'trace', 'userDaily',
   'verdict', 'watchActions.add', 'watchActions.desc', 'watchActions.title', 'watchEdit.defaultExpiry'
@@ -56,20 +56,17 @@ describe('messages', () => {
     for (const old of ['treated as a pass', 'Errors always allow', 'errors allow', 'this stage passes', 'its stage allows', 'the stage allows', 'exempt users']) expect(en).not.toContain(old)
   })
 
-  it('names the fallback arrow and the cache counter as 0.8.0 behaves', () => {
+  it('names the fallback arrow as 0.8.0 behaves', () => {
     // a later review stage that passes overturns the hit and ends the run: "pass → fallback" is wrong
     expect(messages.zh.flows.toFallback).not.toContain('通过')
     expect(messages.en.flows.toFallback.toLowerCase()).not.toContain('pass')
-    // hits are cached too (replayed); cache_hits counts requests passed from the cache
-    expect(messages.zh.runtime.cacheHits).not.toContain('通过缓存')
-    expect(messages.en.runtime.cacheHits.toLowerCase()).not.toContain('pass cache')
     for (const lang of [messages.zh, messages.en]) expect(['passAllow', 'passFallback', 'passOverturn'].filter((k) => !(k in lang.flows))).toEqual([])
   })
 
-  // overview/QueueCard.vue: the runtime rows, kv_writing and kv_skipped among
-  // them (0.8.1). Exactly these, so a key no row uses does not come back.
+  // overview/QueueCard.vue: the runtime rows. Exactly these, so a key no row
+  // uses does not come back.
   it('has the texts of the runtime rows of the overview, and no others', () => {
-    const rows = ['flows', 'inflight', 'calls', 'errorsN', 'cacheHits', 'cacheBytes', 'kvErrors', 'kvWriting', 'kvSkipped', 'imagesRefused', 'avgLatency']
+    const rows = ['flows', 'inflight', 'calls', 'errorsN', 'kvErrors', 'imagesRefused', 'avgLatency']
     for (const lang of [messages.zh, messages.en]) expect(Object.keys(lang.runtime).sort()).toEqual([...rows].sort())
   })
 })

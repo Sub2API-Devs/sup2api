@@ -94,7 +94,7 @@ const columns = computed<TableColumn[]>(() => [
       @row-click="emit('open-record', $event.id)"
     >
       <template #cell-created_at="{ row }"><SDateTime :value="row.created_at" mode="time" /></template>
-      <template #cell-result="{ row }"><ResultBadge :result="row.result" :replayed="row.replayed" /></template>
+      <template #cell-result="{ row }"><ResultBadge :result="row.result" /></template>
       <template #cell-verdict="{ row }"><VerdictBadge :event="row" /></template>
       <template #cell-hit_categories="{ row }"><CategoryChips :categories="row.hit_categories" :max="1" /></template>
       <template #cell-text_excerpt="{ row }">

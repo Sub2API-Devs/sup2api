@@ -2,8 +2,6 @@ package moderation
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,12 +16,10 @@ import (
 )
 
 // Broadcast topics: the other nodes reload at once (best effort; every
-// node also polls config_state). verdict.changed carries the cache keys a
-// review changed ({"keys": [...]}): the other nodes drop them from memory.
+// node also polls config_state).
 const (
-	TopicConfigChanged  = "config.changed"
-	TopicWatchChanged   = "watch.changed"
-	TopicVerdictChanged = "verdict.changed"
+	TopicConfigChanged = "config.changed"
+	TopicWatchChanged  = "watch.changed"
 )
 
 // Watch levels (watchlist.level). 0.16.0 neither reads nor changes the
@@ -41,20 +37,14 @@ type liveFlow struct {
 	// once like enabled, not a part of the published version.
 	scope   string
 	timeout time.Duration
-	// fp is the verdict fingerprint (fingerprint): part of the flow's cache
-	// keys.
-	fp string
 }
 
 // snapshot is the immutable configuration the hook reads.
 type snapshot struct {
-	version int64
-	// cacheEpoch counts the clears of the verdict cache; part of every cache
-	// key.
-	cacheEpoch int64
-	channels   map[int64]*liveChannel
-	auditors   map[int64]*liveAuditor
-	flows      map[int64]*liveFlow
+	version  int64
+	channels map[int64]*liveChannel
+	auditors map[int64]*liveAuditor
+	flows    map[int64]*liveFlow
 	// dead maps the flows that are not live to the reason (FallbackDisabled
 	// ...); a flow in neither map is gone.
 	dead map[int64]string
@@ -296,24 +286,6 @@ func (s *snapshot) sendsImages(f *liveFlow) bool {
 	return false
 }
 
-// mixedImages reports whether the flow has both an auditor that takes images
-// and one that does not (the OpenAI auditor always takes them, the others by
-// their image switch). There an auditor that never gets an image can pass
-// what an auditor that got it hit, on every request, which is why there an
-// image that is not cached keeps the cached text of its request in the plan
-// (makePlan).
-func (s *snapshot) mixedImages(f *liveFlow) bool {
-	var with, without bool
-	for _, st := range f.Spec.Stages {
-		for _, id := range st.Auditors {
-			if a := s.auditors[id]; a != nil {
-				with, without = with || a.images, without || !a.images
-			}
-		}
-	}
-	return with && without
-}
-
 // bound reports whether any group or account runs a flow.
 func (s *snapshot) bound() bool {
 	for _, b := range s.byGroup {
@@ -357,10 +329,10 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	}
 	s := emptySnapshot()
 	var st model.ConfigState
-	if err := configState(db).Select("config_version, cache_epoch").Take(&st).Error; err != nil {
+	if err := configState(db).Select("config_version").Take(&st).Error; err != nil {
 		return nil, err
 	}
-	s.version, s.cacheEpoch = st.ConfigVersion, st.CacheEpoch
+	s.version = st.ConfigVersion
 	var chRows []model.Channel
 	err = db.Select("id, type, protocol, name, base_url, api_key_enc, proxy_enc, model, billing_model, timeout_ms").
 		Where("deleted_at IS NULL AND enabled").Find(&chRows).Error
@@ -399,23 +371,17 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	if err := db.Select("id, name, type, channel_id, config").Where("deleted_at IS NULL").Find(&auditors).Error; err != nil {
 		return nil, err
 	}
-	stored := map[int64]storedAuditor{}
 	for _, r := range auditors {
-		row := storedAuditor{typ: r.Type, channel: r.ChannelID, config: r.Config}
 		var cfg AuditorConfig
 		if err := json.Unmarshal(r.Config, &cfg); err != nil {
 			p.log.Warn("moderation: auditor config is invalid", "auditor_id", r.ID, "error", err.Error())
-			stored[r.ID] = row
 			continue
 		}
 		a, err := compileAuditor(r.ID, r.Name, r.Type, r.ChannelID, cfg, s.channels[r.ChannelID], &c.jevDefault)
 		if err != nil {
 			p.log.Warn("moderation: auditor config is invalid", "auditor_id", r.ID, "error", err.Error())
-			stored[r.ID] = row
 			continue
 		}
-		row.defaultSet = (r.Type == AuditorTypeSafe || r.Type == AuditorLLMQuestions) && cfg.Questions == nil
-		stored[r.ID] = row
 		s.auditors[r.ID] = a
 	}
 	// Every flow: the live ones run, the others are why a binding does not
@@ -450,10 +416,6 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 		}
 		s.flows[fid] = f
 	}
-	defaultSet, _ := json.Marshal(c.jevDefault)
-	for _, f := range s.flows {
-		f.fp = fingerprint(f.Spec, f.scope, stored, s.channels, defaultSet)
-	}
 	var groups []model.FlowGroup
 	if err := db.Order("group_id").Find(&groups).Error; err != nil {
 		return nil, err
@@ -470,83 +432,6 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	}
 	p.proxies.retain(proxies)
 	return s, nil
-}
-
-// storedAuditor is an auditor row as the fingerprint reads it. defaultSet:
-// the auditor asks the default question set.
-type storedAuditor struct {
-	typ        string
-	channel    int64
-	config     []byte // the jsonb text, the same on every node
-	defaultSet bool
-}
-
-// judgingVersion stands in the fingerprint for what decides a verdict but
-// lives in the code instead of the stored configuration. Bump it whenever a
-// release changes such a default, so the verdicts cached under the old one
-// are not served under the new one:
-//
-//   - the OpenAI thresholds of the categories an auditor does not set
-//     (DefaultThresholds) and the category list (OpenAICategories);
-//   - the default categories of an llm_verdict auditor (DefaultCategories),
-//     its prompt template and verdict tool (expandPrompt, verdictTool);
-//   - the prompt template of llm_questions and how its answers are read;
-//   - what an auditor without review_images does with images
-//     (AuditorConfig.reviewsImages), and which images an auditor sends;
-//   - how questions are sent and scored (the built-in Jev question set
-//     itself needs no bump: the auditors that use the default set hash its
-//     content, so a new built-in set changes their fingerprints alone, as
-//     in 0.11.2);
-//   - how content is cut into segments and rendered for the auditors, when
-//     the same segment hash would then stand for other text.
-//
-// 2: the LLM auditors send images unless review_images is false, and their
-// default prompts say that the images are judged.
-const judgingVersion = 2
-
-// fingerprint is the verdict fingerprint of a flow (16 hex characters): a
-// hash of everything that decides what the flow answers for given content -
-// the stages (combine, n, fallback, auditors), every auditor (type, channel,
-// stored config), the channel's type, protocol, base URL and model, the
-// default question set of the auditors that use it, judgingVersion for the
-// defaults in the code, and the audit scope unless it is all (0.10.0: a
-// verdict is of the content the scope keeps; all hashes as the 0.9.3
-// fingerprint did. The scope hashed is auditScope's, so since 0.11.1 NULL
-// hashes as input). It is part of the flow's cache keys, so changing
-// any of these makes the cached verdicts of the flow unreachable, while the
-// flow's name, model filter, sample rate and timeout and a channel's name,
-// key, proxy, timeout and billing model leave them in place.
-func fingerprint(spec *Spec, scope string, auditors map[int64]storedAuditor, channels map[int64]*liveChannel, defaultSet []byte) string {
-	return fingerprintAt(judgingVersion, spec, scope, auditors, channels, defaultSet)
-}
-
-// fingerprintAt is fingerprint under a judging version.
-func fingerprintAt(version int, spec *Spec, scope string, auditors map[int64]storedAuditor, channels map[int64]*liveChannel, defaultSet []byte) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "judging %d\n", version)
-	if scope != ScopeAll {
-		fmt.Fprintf(h, "scope %s\n", scope)
-	}
-	for _, st := range spec.Stages {
-		fmt.Fprintf(h, "stage %q %d %t %v\n", st.Combine, st.N, st.Fallback, st.Auditors)
-		for _, id := range st.Auditors {
-			a, ok := auditors[id]
-			if !ok {
-				fmt.Fprintf(h, "auditor %d missing\n", id)
-				continue
-			}
-			fmt.Fprintf(h, "auditor %d %q %d %d:%s\n", id, a.typ, a.channel, len(a.config), a.config)
-			if ch := channels[a.channel]; ch != nil {
-				fmt.Fprintf(h, "channel %q %q %q %q\n", ch.Type, ch.Protocol, ch.BaseURL, ch.Model)
-			} else {
-				fmt.Fprint(h, "channel -\n")
-			}
-			if a.defaultSet {
-				fmt.Fprintf(h, "default %d:%s\n", len(defaultSet), defaultSet)
-			}
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // reloadConfig replaces the snapshot (one reload at a time, never an older

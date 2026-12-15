@@ -307,104 +307,6 @@ type Trace struct {
 	Chunk  int         `json:"chunk,omitempty"`
 	Chunks []Trace     `json:"chunks,omitempty"`
 	Input  *InputTrace `json:"input,omitempty"`
-	// Cache: the hit set of the verdict chunk of a hit (cache.go), and on a
-	// replayed record where the hit came from.
-	Cache *CacheInfo `json:"cache,omitempty"`
-}
-
-// CacheInfo ties a hit record to the verdict cache. Key, Segs and FP name
-// the cached hit of the verdict chunk: its id, the segment hashes it holds
-// and the flow fingerprint it was judged under (the review of the record
-// updates the cache with them, syncReviewed). Hit marks a replayed cached
-// hit: no auditor ran, the trace is the one of SourceRequestID.
-type CacheInfo struct {
-	Hit             bool     `json:"hit,omitempty"`
-	SourceRequestID string   `json:"source_request_id,omitempty"`
-	Key             string   `json:"key,omitempty"`
-	Segs            []string `json:"segs,omitempty"`
-	FP              string   `json:"fp,omitempty"`
-}
-
-// ownRun is the run of the trace's chunk alone, without what belongs to the
-// request it was part of: the form a cached hit keeps (storedHit).
-func (t Trace) ownRun() Trace {
-	t.Chunk, t.Chunks, t.Input, t.Cache, t.InputMessageDropped = 0, nil, nil, nil, ""
-	return t
-}
-
-// receivedImages are the images of the run's input (indexes in Input.Images)
-// that an auditor received in a call that judged (EngineResult.received): the
-// images the run decided something about, whatever it decided. It is the
-// image part of the set of a hit (sentKeys).
-func (t *Trace) receivedImages() map[int]bool {
-	out := map[int]bool{}
-	for _, st := range t.Stages {
-		for _, o := range st.Outcomes {
-			if o.Err != nil || o.Skipped {
-				continue
-			}
-			for _, i := range o.received {
-				out[i] = true
-			}
-		}
-	}
-	return out
-}
-
-// passedImages are the images of the run's input a pass of the run may be
-// stored for. The rule: an image counts when it was received
-// (EngineResult.received) by an auditor whose own outcome is a pass (it
-// judged, and did not hit), in a stage whose result is Pass. An auditor that
-// hit says nothing in favour of what it received, and an auditor that passed
-// without the image said nothing about it.
-//
-// In a run that ends in a pass the stages with the result Pass are exactly
-// the stages the pass rests on (runFlow):
-//
-//   - one stage, any: every judging auditor passed, each counts;
-//   - one stage, all / at_least: the stage passed although some auditors
-//     hit; only the ones that passed count, so an image only the hitting
-//     auditors received is not stored;
-//   - an overturned run (hit, ..., pass): the one stage that overturned. The
-//     stages that hit do not count: the image the first stage received and
-//     hit, and the overturning stage did not get, is not stored;
-//   - a chain that passed in its first judging stage, then the fallback
-//     stages: every one of them ended in Pass (a hit there is the final
-//     hit), each counts - the image needs a passing auditor in one of them;
-//   - a stage that failed or was skipped has no result Pass and adds
-//     nothing (settleVerdicts stores nothing at all for such a run: it is
-//     errored, or has a skipped stage).
-func (t *Trace) passedImages() map[int]bool {
-	out := map[int]bool{}
-	for _, st := range t.Stages {
-		if st.Result != Pass {
-			continue
-		}
-		for _, o := range st.Outcomes {
-			if o.Err != nil || o.Skipped || o.Hit {
-				continue
-			}
-			for _, i := range o.received {
-				out[i] = true
-			}
-		}
-	}
-	return out
-}
-
-// judgedUnpassedImage reports whether the run's input holds an image some
-// auditor received in a call that judged (receivedImages) and no passing
-// auditor did (passedImages): in a run that ends in a pass, an image a hit
-// was decided about while the pass rests on auditors that never got it
-// (settleVerdicts).
-func (t *Trace) judgedUnpassedImage() bool {
-	passed := t.passedImages()
-	for i := range t.receivedImages() {
-		if !passed[i] {
-			return true
-		}
-	}
-	return false
 }
 
 // runs returns the trace's own run and the other chunks' runs.
@@ -621,12 +523,6 @@ func decide(hits, passes, pending, need int) (string, bool) {
 		return Pass, true
 	}
 	return "", false
-}
-
-// stageSkipped reports whether a whole stage of the run was skipped
-// (StageTrace.Skipped): that stage judged nothing.
-func (t *Trace) stageSkipped() bool {
-	return slices.ContainsFunc(t.Stages, func(st StageTrace) bool { return st.Skipped })
 }
 
 // judged reports whether some stage reached a decision (hit or pass): a run

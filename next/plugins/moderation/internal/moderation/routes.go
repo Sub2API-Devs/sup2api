@@ -66,7 +66,6 @@ func (p *Plugin) routes() {
 	p.Handle("GET", "/flows/:id/versions/:version", p.getFlowVersion)
 	p.Handle("POST", "/flows/:id/rollback", p.rollbackFlow)
 	p.Handle("POST", "/test", p.testModeration)
-	p.Handle("POST", "/verdict-cache/clear", p.clearVerdictCache)
 }
 
 func parseID(req *pluginv1.HTTPRequest, name string) (int64, *pluginv1.HTTPResponse) {
@@ -86,7 +85,6 @@ type Runtime struct {
 	Configured    bool   `json:"configured"` // a flow is bound
 	SettingsHash  string `json:"settings_hash"`
 	ConfigVersion int64  `json:"config_version"`
-	CacheEpoch    int64  `json:"cache_epoch"` // clears of the verdict cache
 	Flows         int    `json:"flows"`
 	Auditors      int    `json:"auditors"`
 	QueueLen      int    `json:"queue_len"`
@@ -95,27 +93,11 @@ type Runtime struct {
 	Inflight      int64  `json:"inflight"`
 	Calls         int64  `json:"calls"`
 	Errors        int64  `json:"errors"`
-	CacheHits     int64  `json:"cache_hits"`
-	CacheEntries  int    `json:"cache_entries"`
-	CacheBytes    int64  `json:"cache_bytes"` // estimated memory of the verdict cache entries
 	// KVErrors counts the calls of the host KV that failed (kvFailed), on
-	// this node since it started: the batch calls of the verdict cache
-	// (lookups, writes and review syncs, one per call) and the reads and
-	// writes of the alert state. A call that ended because its caller left
-	// or the node stopped is not among them.
+	// this node since it started: the reads and writes of the alert state.
+	// A call that ended because its caller left or the node stopped is not
+	// among them.
 	KVErrors int64 `json:"kv_errors"`
-	// KVWriting is the number of runs whose verdicts are on their way to the
-	// KV right now, waiting for their turn or writing (storeVerdicts). It is
-	// 0 or close to it while the KV answers; a number that keeps growing
-	// means the KV does not, and nothing new is cached meanwhile.
-	KVWriting int64 `json:"kv_writing"`
-	// KVSkipped counts the runs whose verdicts were not cached because a
-	// review (on this node, or one this node was told of) may have changed
-	// the cache since their request asked it, or because the memory cache
-	// was replaced since (cleared on this node, cache_entries changed), on
-	// this node since it started: their content is moderated again the next
-	// time.
-	KVSkipped int64 `json:"kv_skipped"`
 	// ImagesRefused counts the calls of the LLM auditors whose images the
 	// upstream refused, so that the text alone was reviewed
 	// (Outcome.ImagesRefused), on this node since it started.
@@ -141,11 +123,11 @@ func (p *Plugin) runtimeState() Runtime {
 		avg = p.stats.latencyMsSum.Load() / calls
 	}
 	return Runtime{
-		Enabled: c.Enabled, Configured: s.bound(), SettingsHash: c.settingsHash, ConfigVersion: s.version, CacheEpoch: s.cacheEpoch,
+		Enabled: c.Enabled, Configured: s.bound(), SettingsHash: c.settingsHash, ConfigVersion: s.version,
 		Flows: len(s.flows), Auditors: len(s.auditors), QueueLen: qlen, QueueCap: qcap,
 		Dropped: p.stats.dropped.Load(), Inflight: p.stats.inflight.Load(), Calls: calls,
-		Errors: p.stats.errors.Load(), CacheHits: p.stats.cacheHits.Load(), CacheEntries: p.cache.Load().len(), CacheBytes: p.cache.Load().size(),
-		KVErrors: p.stats.kvErrors.Load(), KVWriting: p.stats.kvWriting.Load(), KVSkipped: p.stats.kvSkipped.Load(), ImagesRefused: p.stats.imagesRefused.Load(), RedrawPanics: jevRedrawPanics.Load(), ConnectRetries: connectRetries.Load(),
+		Errors:   p.stats.errors.Load(),
+		KVErrors: p.stats.kvErrors.Load(), ImagesRefused: p.stats.imagesRefused.Load(), RedrawPanics: jevRedrawPanics.Load(), ConnectRetries: connectRetries.Load(),
 		AvgLatencyMs: avg, WatchedUsers: len(*p.watch.Load()),
 		DroppedCosts: p.hourly.dropped.Load(),
 	}
@@ -186,12 +168,6 @@ type Event struct {
 	LatencyMs        int        `json:"latency_ms"`
 	QueueMs          int        `json:"queue_ms"`
 	KeepUntil        *time.Time `json:"keep_until"`
-	// Replayed: decided by a cached hit (trace.cache), not a new violation.
-	Replayed bool `json:"replayed"`
-	// Match is what decided the record: MatchExact (a replayed cached hit)
-	// or MatchAuditor (0.16.0; the similarity block's "similar" is gone
-	// with it in 0.16.1).
-	Match string `json:"match"`
 	// FlowSource is how the request found its flow (FlowSourceGroup ...);
 	// FlowFallback, with source fallback, the binding that did not apply.
 	// Both are left out on the records of before 0.10.0 (§72.17).
@@ -256,14 +232,8 @@ type UserState struct {
 
 const eventColumns = `id, created_at, request_id, user_id, api_key_id, group_id, model, protocol, endpoint, session_fp, mode, timing, result,
 	flow_id, flow_version, severity, hit_categories, highest_category, highest_score, review_status, reviewed_by, reviewed_at,
-	counted, input_format, text_chars, image_count, input_message_size, latency_ms, queue_ms, keep_until, replayed,
+	counted, input_format, text_chars, image_count, input_message_size, latency_ms, queue_ms, keep_until,
 	verdict, reason, error, llm_model, flow_source, flow_fallback_id, flow_fallback_reason, level, level_source`
-
-// What decided a record (Event.Match).
-const (
-	MatchExact   = "exact"
-	MatchAuditor = "auditor"
-)
 
 // eventOf is the record of a stored row (the columns of eventColumns),
 // normalized.
@@ -273,12 +243,9 @@ func eventOf(m model.Event) Event {
 		FlowID: m.FlowID, FlowVersion: m.FlowVersion, Severity: m.Severity, HitCategories: m.HitCategories, HighestCategory: m.HighestCategory,
 		HighestScore: m.HighestScore, ReviewStatus: m.ReviewStatus, ReviewedBy: m.ReviewedBy, ReviewedAt: m.ReviewedAt, Counted: m.Counted,
 		InputFormat: m.InputFormat, TextChars: m.TextChars, ImageCount: m.ImageCount, InputMessageSize: m.InputMessageSize,
-		LatencyMs: m.LatencyMs, QueueMs: m.QueueMs, KeepUntil: m.KeepUntil, Replayed: m.Replayed, FlowSource: m.FlowSource,
+		LatencyMs: m.LatencyMs, QueueMs: m.QueueMs, KeepUntil: m.KeepUntil, FlowSource: m.FlowSource,
 		fallbackID: m.FlowFallbackID, fallbackReason: m.FlowFallbackReason, Level: m.Level, LevelSource: m.LevelSource,
-		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel, Match: MatchAuditor}
-	if m.Replayed {
-		e.Match = MatchExact
-	}
+		Verdict: m.Verdict, Reason: m.Reason, Error: m.Error, LLMModel: m.LLMModel}
 	e.normalize()
 	return e
 }
@@ -312,16 +279,6 @@ func eventFilter(req *pluginv1.HTTPRequest) *sqlFilter {
 	f.enum(req, "severity", "high", "medium", "low")
 	f.enum(req, "review_status", reviewStatuses...)
 	f.enum(req, "timing", TimingPre, TimingPost)
-	f.flag(req, "replayed", "replayed")
-	switch v := pluginsdk.Query(req, "match"); v {
-	case "":
-	case MatchExact:
-		f.add("replayed")
-	case MatchAuditor:
-		f.add("NOT replayed")
-	default:
-		f.errs = f.errs.Add("match", "enum", "match must be one of exact, auditor / match 取值为 exact、auditor")
-	}
 	f.enum(req, "verdict", VerdictPass, VerdictFlag, VerdictBlock, VerdictError)
 	f.enum(req, "action", ActionAllow, ActionDeny)
 	f.enum(req, "mode", ModeObserve, ModeEnforce)
@@ -628,10 +585,7 @@ var reviewStatuses = []string{ReviewPending, ReviewFalsePositive, ReviewConfirme
 // reviewEvents sets the review status of suspicious records: {ids, status};
 // other records of ids are left alone. Marking a counted record
 // false_positive takes its violation back from the user's current window;
-// undoing it counts it again in the same window (§72.8). The verdict cache
-// follows the review (syncReviewed); cache_synced is the number of records
-// whose cached verdict was updated in the shared KV - fewer than the records
-// with a cached verdict when KV writes failed or the request ended first.
+// undoing it counts it again in the same window (§72.8).
 func (p *Plugin) reviewEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var in struct {
 		IDs    []int64 `json:"ids"`
@@ -712,8 +666,7 @@ func (p *Plugin) reviewEvents(ctx context.Context, req *pluginv1.HTTPRequest) (*
 			return nil, err
 		}
 	}
-	synced := p.syncReviewed(ctx, in.IDs, in.Status)
-	return pluginsdk.DataResponse(map[string]any{"updated": updated, "status": in.Status, "cache_synced": synced}), nil
+	return pluginsdk.DataResponse(map[string]any{"updated": updated, "status": in.Status}), nil
 }
 
 // ---------------------------------------------------------------- blocks
