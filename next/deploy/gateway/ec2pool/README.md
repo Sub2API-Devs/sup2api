@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-12 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.5（全局 Ubuntu `0.177.3` TUI User-Agent），`native_websocket` 打开
+## 现状（2026-12-15 起）：网关托管，单节点，网关 0.1.141、核心 0.3.12（都是本机构建）；codex 0.7.6，moderation 0.16.1，`native_websocket` 打开；modelcheck 0.1.0 已预装未启用
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-14 核心 0.3.11（迁移 0134，primary-first，本机构建；计费去热点与新增内置插件 modelcheck 0.1.0）
+
+- `develop` `9f6efbfb1`，清单 `7405d9cb2b09507bb995ce932baad2346fc83f0c615839492d7bfe31b31e8f31`（bundle `79a177c237b9390f2a70d2ee2ead04eda141276610fa7d473ed9480eae3efa3c`）；`bin/sub2api` 与 server 逐字节一致（`9f5aee70…8f02`），10 个未变内置包复用已签名原包，新构建 `modelcheck 0.1.0`（install-only）与 `codex 0.7.4`（线上保持 `codex 0.7.6`）。升级前核心 0.3.8（revision 62）。发布前 pg_dump 到 `backups/sup2api-pre-0.3.11-20261213T195502Z.dump`（190,120,496 字节，sha256 `e195a700…e906b`）。
+- 预检 primary-first-v1（revision 62 → 64），计划 `38ea517778991a3099b78b97e9ba3ca9`，本机 `18080` 停服约 4.2 秒（03:55:47.3–03:55:51.5 北京），公网 `sslip` 4.4 秒。迁移到 134；6 个启用插件 active（`codex 0.7.6`、`openai 0.7.2` 等），restarts 0，`modelcheck 0.1.0` installed（未启用），ERROR 0、panic 0；失败策略（revision 7）、codex、审核、账号协议设置前后逐字节一致，#37 的 PG 内存参数未变、`sup2api-pg-1` 未重建。HTTP 6 项与双轮原生 WebSocket 冒烟（`WS-SMOKE OK`）全部 200 billed，零预扣、零 `503 billing is busy`，13 条新流水链式闭合；临时密钥已删。
+- 回退：迁移 0134 后预检拒绝直接回退，首选修复前进；其余做法见 CHANGELOG 2026-12-14 一节。
 
 ## 2026-12-12 codex 0.7.5 零停机热升级与全局 Ubuntu `0.177.3` User-Agent 同步
 
