@@ -1086,11 +1086,11 @@ impl SessionPool {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
             };
-            hdr_tm_val
+            body_tm_val
                 .as_ref()
                 .and_then(from_val)
-                .or_else(|| body_tm_val.as_ref().and_then(from_val))
                 .or_else(|| body_cm.and_then(from_val))
+                .or_else(|| hdr_tm_val.as_ref().and_then(from_val))
         };
         let orig_root_turn_id = pick_meta_str("root_turn_id");
         let orig_parent_turn_id = pick_meta_str("parent_turn_id");
@@ -1630,7 +1630,7 @@ where
     Some(to_ascii_json_string(&json_str))
 }
 
-fn to_ascii_json_string(raw: &str) -> String {
+pub(crate) fn to_ascii_json_string(raw: &str) -> String {
     if raw.is_ascii() {
         return raw.to_string();
     }
@@ -2417,5 +2417,46 @@ mod tests {
                 .unwrap();
         assert_eq!(pw_hdr_tm["turn_id"], "");
         assert!(pw_hdr_tm.get("root_turn_id").is_none());
+
+        // Even when a HeaderMap retains stale handshake `x-codex-turn-metadata`
+        // (such as `request_kind: "prewarm"`), a JSON body's own turn metadata
+        // takes precedence and enters `RootTurnPool` cleanly.
+        let t1_id = "0193f2a0-0000-7000-8000-0000000000a1";
+        let t1_tm = format!(
+            r#"{{"session_id":"{orig_thr}","thread_id":"{orig_thr}","turn_id":"{t1_id}","root_turn_id":"{t1_id}","request_kind":"turn"}}"#
+        );
+        let t1_body = serde_json::json!({
+            "type": "response.create",
+            "model": "gpt-6.3-astra",
+            "prompt_cache_key": orig_thr,
+            "client_metadata": {
+                "session_id": orig_thr,
+                "thread_id": orig_thr,
+                "turn_id": t1_id,
+                "root_turn_id": t1_id,
+                "x-codex-turn-metadata": t1_tm
+            }
+        });
+        let t1_out = pool
+            .rewrite_outbound_request(
+                "account:77-pw",
+                &SessionPoolConfig {
+                    pool_size: 4,
+                    ttl: Duration::from_secs(600),
+                    turn_pool_size: 1,
+                    turn_ttl: Duration::from_secs(600),
+                },
+                &mut pw_h,
+                Some(&serde_json::to_vec(&t1_body).unwrap()),
+            )
+            .unwrap();
+        let t1_parsed: Value = serde_json::from_slice(&t1_out).unwrap();
+        let t1_root = t1_parsed["client_metadata"]["root_turn_id"]
+            .as_str()
+            .unwrap();
+        let t1_turn = t1_parsed["client_metadata"]["turn_id"].as_str().unwrap();
+        assert!(!t1_root.is_empty());
+        assert_ne!(t1_root, t1_id);
+        assert_eq!(t1_root, t1_turn);
     }
 }
