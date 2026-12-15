@@ -37,17 +37,17 @@ func TestStatsAPIs(t *testing.T) {
 		t.Fatalf("today = %+v", st.Today)
 	}
 	// The status bar: the master switch and the bindings by mode.
-	if !st.Enabled || st.SimEnabled || st.Schemes != (SchemeCounts{Total: 1, Pre: 1}) {
-		t.Fatalf("status bar = %v %v %+v", st.Enabled, st.SimEnabled, st.Schemes)
+	if !st.Enabled || st.Schemes != (SchemeCounts{Total: 1, Pre: 1}) {
+		t.Fatalf("status bar = %v %+v", st.Enabled, st.Schemes)
 	}
-	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 10, "flow_id": flow, "sim_mode": SimShadow}))
+	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 10, "flow_id": flow}))
 	decodeData[BindingsView](t, h.Do("PUT", "/bindings", nil, map[string]any{"group_id": 11, "flow_id": 0}))
 	for _, mode := range []string{ModeObserve, ModeOff} {
-		if errs := h.Configure(map[string]any{"mode": mode, "record_pass": true, "sim_enabled": true}, nil); len(errs) > 0 {
+		if errs := h.Configure(map[string]any{"mode": mode, "record_pass": true}, nil); len(errs) > 0 {
 			t.Fatal(errs)
 		}
 		got := decodeData[Status](t, h.Do("GET", "/status", nil, nil))
-		if got.Enabled != (mode != ModeOff) || !got.SimEnabled || got.Schemes != (SchemeCounts{Total: 2, Pre: 1, Post: 1, SimShadow: 1}) {
+		if got.Enabled != (mode != ModeOff) || got.Schemes != (SchemeCounts{Total: 2, Pre: 1, Post: 1}) {
 			t.Fatalf("mode %s: status = %v %+v", mode, got.Enabled, got.Schemes)
 		}
 	}

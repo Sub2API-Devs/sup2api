@@ -82,9 +82,8 @@ type Event struct {
 	FlowFallbackReason *string
 	Level              *string
 	LevelSource        *string
-	// SimHit: decided by the similarity block (no auditor ran); SimConflict:
-	// the similarity block found the request close to a blocked one and the
-	// auditors passed it (0.16.0, migration 0015).
+	// SimHit, SimConflict: columns of the similarity block removed in
+	// 0.16.1 (migration 0015 keeps them); always written false, never read.
 	SimHit      bool `gorm:"not null;default:false"`
 	SimConflict bool `gorm:"not null;default:false"`
 }
@@ -191,8 +190,9 @@ func (FlowVersion) TableName() string { return Prefix + "flow_versions" }
 
 // FlowGroup binds a group (0 = the default flow) to a flow (0 = not
 // moderated). Mode decides how its requests are moderated (post | pre),
-// SimMode is the similarity block (off | shadow | enforce) and SampleRate the
-// percent of post requests moderated (0.16.0).
+// SampleRate the percent of post requests moderated (0.16.0). SimMode is the
+// column of the similarity block removed in 0.16.1: kept by migration 0015,
+// only written its default.
 type FlowGroup struct {
 	GroupID    int64  `gorm:"primaryKey;autoIncrement:false"`
 	FlowID     int64  `gorm:"not null;index:plg_moderation__flow_groups_flow_idx"`
@@ -209,7 +209,7 @@ type FlowAccount struct {
 	GroupID   int64 `gorm:"primaryKey;autoIncrement:false;not null;default:0;check:plg_moderation__flow_accounts_group_id_check,group_id >= 0"`
 	AccountID int64 `gorm:"primaryKey;autoIncrement:false;not null;check:plg_moderation__flow_accounts_account_id_check,account_id > 0"`
 	FlowID    int64 `gorm:"not null;check:plg_moderation__flow_accounts_flow_id_check,flow_id >= 0;index:plg_moderation__flow_accounts_flow_idx"`
-	// Mode, SimMode and SampleRate as in FlowGroup (0.16.0).
+	// Mode, SimMode and SampleRate as in FlowGroup.
 	Mode       string `gorm:"not null;default:'post';check:plg_moderation__flow_accounts_mode_check,mode IN ('post', 'pre')"`
 	SimMode    string `gorm:"not null;default:'off';check:plg_moderation__flow_accounts_sim_mode_check,sim_mode IN ('off', 'shadow', 'enforce')"`
 	SampleRate int    `gorm:"type:integer;not null;default:100;check:plg_moderation__flow_accounts_sample_rate_check,sample_rate BETWEEN 0 AND 100"`
@@ -323,10 +323,9 @@ type StatsHourly struct {
 	UnpricedTokens int64             `gorm:"not null;default:0"`
 	FreeCalls      int64             `gorm:"not null;default:0"`
 	Replayed       int64             `gorm:"not null;default:0"`
-	// SimBlock: requests the similarity block blocked (enforce); SimReview:
-	// requests it put in the review band (enforce); SimShadow: requests it
-	// would have blocked or put in the band (shadow); SimConflict: requests
-	// of the band or of shadow the auditors passed (0.16.0).
+	// SimBlock, SimReview, SimShadow, SimConflict: counters of the
+	// similarity block removed in 0.16.1 (migration 0015 keeps the columns);
+	// never counted nor read.
 	SimBlock    int64 `gorm:"not null;default:0"`
 	SimReview   int64 `gorm:"not null;default:0"`
 	SimShadow   int64 `gorm:"not null;default:0"`
@@ -349,10 +348,12 @@ type UserDaily struct {
 
 func (UserDaily) TableName() string { return Prefix + "user_daily" }
 
-// SimEntry is an entry of the similarity block (CONTRACTS §72.19): the
-// residual of a chunk an auditor (or a person) judged a hit, signed for the
-// in-memory LSH index of every node. PostgreSQL is the authority; the nodes
-// load the entries of their scopes and follow updated_at.
+// SimEntry, SimNegative and SimStopShingle describe the tables of the
+// similarity block (CONTRACTS §72.19), removed in 0.16.1. Migration 0015
+// keeps the tables, so the models stay for sub2api-plugin db check; the
+// plugin neither reads nor writes them.
+
+// SimEntry is an entry of the retired similarity block.
 type SimEntry struct {
 	ID            int64              `gorm:"primaryKey"`
 	Scope         string             `gorm:"not null;uniqueIndex:plg_moderation__sim_entries_scope_hit_idx,priority:1;index:plg_moderation__sim_entries_scope_updated_idx,priority:1"`
@@ -375,9 +376,7 @@ type SimEntry struct {
 
 func (SimEntry) TableName() string { return Prefix + "sim_entries" }
 
-// SimNegative is the residual of a similarity block a person marked as a
-// false positive: a request at least as close to it as to the entry is not
-// blocked by similarity.
+// SimNegative is a false positive of the retired similarity block.
 type SimNegative struct {
 	ID        int64     `gorm:"primaryKey"`
 	Scope     string    `gorm:"not null;index:plg_moderation__sim_negatives_scope_updated_idx,priority:1"`
@@ -393,8 +392,7 @@ type SimNegative struct {
 
 func (SimNegative) TableName() string { return Prefix + "sim_negatives" }
 
-// SimStopShingle is a template shingle of the similarity block: rebuilt
-// every day from the passed records and the built-in templates.
+// SimStopShingle is a template shingle of the retired similarity block.
 type SimStopShingle struct {
 	Hash    int64     `gorm:"primaryKey;autoIncrement:false"`
 	Df      int       `gorm:"type:integer;not null"`
