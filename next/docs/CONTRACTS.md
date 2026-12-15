@@ -4365,7 +4365,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.10 设置（0.12.2 起由插件 `ValidateSettings` 校验；此前是 `forms/settings.schema.json` 的改动）
 
-> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。
+> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*` 在 0.16.1 随相似拦截移除（§72.19）。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
   - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（OVH 自核心 0.1.290、ec2pool 自 0.1.296，部署记录里 active、ready），OVH 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
@@ -4929,6 +4929,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 测试：`binding_mode_test.go`（`TestBindingDecidesHandling`、`TestBindingModeAPI`、`TestUpgradeConversions`、`TestUpgradeConversionsObserve`、`TestMigration0014Rolling`）、`stats_api_test.go`（`TestFlowSaveTimeoutAndDelete`、`TestFlowLegacyStages`、`TestStatusWatchingWithNew`）、`watch_staff_test.go`、`settings_check_test.go`、`unit_test.go` `TestRetiredSettings016`；控制台 `settingsForm.spec.ts`、`SettingsTab.spec.ts`、`pickers.spec.ts`。
 
 ### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
+
+> **0.16.1 已移除（2026-12-15，讨论串 #56，用户决定）**：相似拦截整体删除——包 `internal/moderation/sim`、`simblock.go`、请求路径上的匹配与写条目、`sim.changed` 广播、复审纠正、`cleanup` 里的停用集重建（它每天把近 3 天最多 2 万条通过记录全文读进内存，在生产上 OOM）。迁移 0016（`0016_drop_sim.sql`）删除 0015 建的表（`sim_entries`、`sim_negatives`、`sim_stop_shingles`）、`events` 的两个部分索引和列（`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`）；绑定的 `sim_mode` 列保留（只写默认值）。这是对 §36 只增不删的例外（用户接受）：迁移后、节点切换前仍在跑的 0.16.0 进程写记录和统计会失败，直到切换到 0.16.1（请求的放行/拒绝不受影响）。接口：`GET /events` 的 `match` 只剩 `exact` / `auditor`（筛选同），删 `sim_action`、`sim_conflict`、详情的 `sim`、`sim_source`；`GET/PUT /bindings` 删 `sim_mode`（PUT 带上也忽略）；`GET /status` 删 `sim_enabled`、`schemes.sim_shadow`/`sim_enforce`、`today.sim_*`（`today.exact_hits` 保留）。设置的 `sim_*` 键读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上），控制台保存时丢弃。精确判决缓存（§72.18、`verdict_cache_days`、`replayed`/`cached`/`cache_epoch`/`cache_skipped`）不变。下文只是 0.16.0 的历史记录。
 
 算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
 

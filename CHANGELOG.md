@@ -8,6 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### moderation 0.16.1（开发中，讨论串 #56）：移除相似度拦截（含每天 04:00 cleanup 停用集重建导致的 OOM），迁移 0016 删除相似度表和列，精确缓存不变
+
+- **删除相似拦截 / 相似缓存整个功能**（CONTRACTS §72.19）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。`cleanup` 其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
+- **迁移 0016 删除相似度对象**（`0016_drop_sim.sql`，`IF EXISTS` 可重复执行，`lock_timeout = 10s`）：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；先删索引 `events_sim_hit_idx`、`events_sim_conflict_idx`，再删列 `events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`。精确缓存相关的 `events.replayed`/`cached`、`config_state.cache_epoch`、`stats_hourly.replayed`/`cache_skipped` 以及绑定的 `sim_mode`（只写默认值）保留。
+- **升级窗口风险（用户 2026-12-15 接受，违反 CONTRACTS §36 只增不删）**：核心在节点切换前执行迁移，之后仍在跑的 0.16.0 进程写记录（`sim_hit`/`sim_conflict`）、写小时统计（`sim_*`）、读记录列表和详情时会因列/表不存在而失败，持续到该节点切换到 0.16.1（正常为准备期内，约两分钟；某节点新版本起不来则一直失败）。请求本身的放行/拒绝不受影响，丢的是这段时间的审核记录和统计。发布注意：低峰发布，确认各节点都切到 0.16.1、没有回退到旧版本；回退 0.16.0 需先手工补回这些列。
+- **旧配置兼容**：已存设置里的 `sim_enabled`、`sim_block_threshold` 等键读时忽略、保存时接受（0.16.0 控制台仍会带上），新控制台保存时丢弃；`PUT /bindings` 带 `sim_mode` 也忽略。
+- **精确判决缓存不变**：`verdict_cache_days`、缓存重放（`match=exact`）、`cache_epoch`、清空缓存、今日 `exact_hits` 与 0.16.0 相同。
+- **控制台**：删去设置页的相似拦截开关与阈值、审核方案的“相似拦截”列与编辑项、总开关旁的相似开关、概览的相似 KPI 与状态行、记录详情的相似命中与文本差异；精确命中的说明保留。
+
 ### 计费去热点（开发中，讨论串 #50）：取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
 
 - **不再预扣**（CONTRACTS §63.7、§165）：准入只读 Valkey 缓存的余额（未命中时 singleflight 读 PostgreSQL），条件 `余额 − 估算 > min_balance − 透支上限`；不写 `request_precharges` 和 `precharge:` 流水。用量行以 `pending` 写入后，由记账 worker 池每条执行一条自动提交的语句扣余额、写流水和事件；兜底 RetryPending 每个节点启动时一次，另由 River 集群任务每分钟一次。线上 user 1 的 503 "billing is busy" 不再出现，余额不足仍是 402。

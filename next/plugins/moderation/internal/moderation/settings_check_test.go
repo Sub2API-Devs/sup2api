@@ -21,8 +21,6 @@ var schemaDefaults = map[string]any{
 	"notify_webhook_secret": "", "record_pass": false, "store_text": true, "hit_retention_days": 180, "other_retention_days": 30,
 	"stats_retention_days": 90, "max_concurrency": 16, "queue_size": 1000, "ttft_timeout_ms": 10000,
 	"verdict_cache_days": 7, "input_max_chars": 12000, "input_max_chunks": 8, "input_max_images": 8, "max_inflight_mb": 128, "min_chars": 2,
-	"sim_enabled": false, "sim_block_threshold": 0.85, "sim_review_threshold": 0.5, "sim_containment": 0.9, "sim_confirmed_threshold": 0.8,
-	"sim_min_shingles": 30,
 }
 
 var schemaIntegers = map[string][2]float64{
@@ -30,13 +28,15 @@ var schemaIntegers = map[string][2]float64{
 	"hit_retention_days": {1, 3650}, "other_retention_days": {1, 3650},
 	"stats_retention_days": {7, 3650}, "max_concurrency": {1, 256}, "queue_size": {1, 100000}, "ttft_timeout_ms": {1000, 60000},
 	"verdict_cache_days": {0, 30}, "input_max_chars": {256, 100000}, "input_max_chunks": {1, 32},
-	"input_max_images": {0, 32}, "max_inflight_mb": {16, 4096}, "min_chars": {0, 1000}, "sim_min_shingles": {1, 1000},
+	"input_max_images": {0, 32}, "max_inflight_mb": {16, 4096}, "min_chars": {0, 1000},
 }
 
-var schemaBools = []string{"enabled", "auto_watch", "record_pass", "store_text", "sim_enabled"}
+var schemaBools = []string{"enabled", "auto_watch", "record_pass", "store_text"}
 
-// schemaFractions are the number keys between 0 and 1.
-var schemaFractions = []string{"sim_block_threshold", "sim_review_threshold", "sim_containment", "sim_confirmed_threshold"}
+// retiredSim are the keys of the similarity block removed in 0.16.1:
+// accepted with any value (a 0.16.0 console sends them) and ignored.
+var retiredSim = []string{"sim_enabled", "sim_block_threshold", "sim_review_threshold", "sim_containment",
+	"sim_confirmed_threshold", "sim_min_shingles"}
 
 // retired016 are the keys 0.16.0 retired; a save with one is refused (the
 // console drops them), mode aside.
@@ -77,7 +77,7 @@ func byField(t *testing.T, errs pluginsdk.FieldErrors) map[string]string {
 }
 
 func TestCheckSettingsAcceptsTheDefaults(t *testing.T) {
-	if len(schemaDefaults) != 29 {
+	if len(schemaDefaults) != 23 {
 		t.Fatalf("%d keys", len(schemaDefaults))
 	}
 	if errs := check(t, schemaDefaults); len(errs) > 0 {
@@ -131,17 +131,10 @@ func TestCheckSettingsRefusals(t *testing.T) {
 		{"notify_webhook_url", `" https://x"`, "notify_webhook_url", "pattern"},
 		{"notify_webhook_secret", `"` + strings.Repeat("x", 201) + `"`, "notify_webhook_secret", "maxLength"},
 		{"notify_webhook_secret", `true`, "notify_webhook_secret", "type"},
-		// the review band ends below the block threshold
-		{"sim_review_threshold", `0.85`, "sim_review_threshold", "range"},
-		{"sim_block_threshold", `0.4`, "sim_review_threshold", "range"},
 	}
 	for _, k := range retired016 {
 		cases = append(cases, tc{k, `1`, k, "unknown"})
 	}
-	for _, k := range schemaFractions {
-		cases = append(cases, tc{k, `"0.5"`, k, "type"}, tc{k, `1.01`, k, "maximum"})
-	}
-	cases = append(cases, tc{"sim_containment", `-0.1`, "sim_containment", "minimum"})
 	for k, b := range schemaIntegers {
 		cases = append(cases,
 			tc{k, fmt.Sprint(b[0] - 1), k, "minimum"},
@@ -185,7 +178,9 @@ func TestCheckSettingsAcceptsTheBounds(t *testing.T) {
 	m["block_message"] = strings.Repeat("é", 500)
 	m["notify_webhook_url"] = "https://" + strings.Repeat("例", 992)
 	m["notify_webhook_secret"] = strings.Repeat("x", 200)
-	m["sim_block_threshold"], m["sim_review_threshold"], m["sim_containment"], m["sim_confirmed_threshold"] = 1, 0, 0, 1
+	for _, k := range retiredSim {
+		m[k] = "anything"
+	}
 	if errs := check(t, m); len(errs) > 0 {
 		t.Errorf("bounds refused: %v", errs)
 	}
