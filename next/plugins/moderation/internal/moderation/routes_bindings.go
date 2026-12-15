@@ -30,17 +30,16 @@ const (
 // (FallbackDisabled ..., "" when the binding applies) and EffectiveFlowID is
 // the flow a request the binding covers runs, 0 = none (0.10.0): its own
 // flow, or the flow of the wider binding that decides - for an account in
-// any group, that of a group without a binding of its own. Mode, SimMode and
+// any group, that of a group without a binding of its own. Mode and
 // SampleRate are how the requests it covers are moderated (CONTRACTS
-// §72.18): BindingPost or BindingPre, the similarity block (SimOff,
-// SimShadow, SimEnforce; §72.19) and the percent of post requests moderated.
+// §72.18): BindingPost or BindingPre and the percent of post requests
+// moderated.
 type Binding struct {
 	Kind            string `json:"kind"`
 	GroupID         int64  `json:"group_id"`
 	AccountID       int64  `json:"account_id"`
 	FlowID          int64  `json:"flow_id"`
 	Mode            string `json:"mode"`
-	SimMode         string `json:"sim_mode"`
 	SampleRate      int    `json:"sample_rate"`
 	Inactive        bool   `json:"inactive,omitempty"`
 	EffectiveFlowID int64  `json:"effective_flow_id"`
@@ -92,12 +91,12 @@ func (p *Plugin) listBindings(ctx context.Context, _ *pluginv1.HTTPRequest) (*pl
 // applying.
 func loadBindings(db *gorm.DB, snap *snapshot) ([]Binding, error) {
 	var rows []model.FlowAccount
-	both := db.Raw("(?) UNION ALL (?)", db.Model(&model.FlowAccount{}).Select("group_id, account_id, flow_id, mode, sim_mode, sample_rate"),
-		db.Model(&model.FlowGroup{}).Select("group_id, 0 AS account_id, flow_id, mode, sim_mode, sample_rate"))
+	both := db.Raw("(?) UNION ALL (?)", db.Model(&model.FlowAccount{}).Select("group_id, account_id, flow_id, mode, sample_rate"),
+		db.Model(&model.FlowGroup{}).Select("group_id, 0 AS account_id, flow_id, mode, sample_rate"))
 	err := db.Table("(?) AS b", both).Order("b.account_id = 0, b.account_id, b.group_id").Scan(&rows).Error
 	list := make([]Binding, len(rows))
 	for i, r := range rows {
-		b := Binding{GroupID: r.GroupID, AccountID: r.AccountID, FlowID: r.FlowID, Mode: r.Mode, SimMode: r.SimMode, SampleRate: r.SampleRate}
+		b := Binding{GroupID: r.GroupID, AccountID: r.AccountID, FlowID: r.FlowID, Mode: r.Mode, SampleRate: r.SampleRate}
 		b.Kind = bindingKind(b.GroupID, b.AccountID)
 		b.FallbackReason = snap.staleReason(b.FlowID)
 		b.Inactive = b.FallbackReason != ""
@@ -107,15 +106,15 @@ func loadBindings(db *gorm.DB, snap *snapshot) ([]Binding, error) {
 	return list, err
 }
 
-// bindingInput is the body of PUT /bindings. Mode, SimMode and SampleRate,
-// when absent, keep what an existing binding has, and are BindingPost,
-// SimOff and 100 for a new one.
+// bindingInput is the body of PUT /bindings. Mode and SampleRate, when
+// absent, keep what an existing binding has, and are BindingPost and 100 for
+// a new one. The sim_mode of a 0.16.0 console is ignored (the similarity
+// block is removed in 0.16.1).
 type bindingInput struct {
 	GroupID    int64   `json:"group_id"`
 	AccountID  int64   `json:"account_id"`
 	FlowID     int64   `json:"flow_id"`
 	Mode       *string `json:"mode"`
-	SimMode    *string `json:"sim_mode"`
 	SampleRate *int    `json:"sample_rate"`
 	Replace    bool    `json:"replace"`
 }
@@ -134,9 +133,6 @@ func (in bindingInput) check() pluginsdk.FieldErrors {
 	if in.Mode != nil && *in.Mode != BindingPost && *in.Mode != BindingPre {
 		errs = errs.Add("mode", "enum", "mode must be post or pre / 工作方式只能是 post（后置观察）或 pre（前置拦截）")
 	}
-	if in.SimMode != nil && *in.SimMode != SimOff && *in.SimMode != SimShadow && *in.SimMode != SimEnforce {
-		errs = errs.Add("sim_mode", "enum", "sim_mode must be off, shadow or enforce / 相似拦截档位只能是 off、shadow 或 enforce")
-	}
 	if in.SampleRate != nil && (*in.SampleRate < 0 || *in.SampleRate > 100) {
 		errs = errs.Add("sample_rate", "range", "sample_rate must be between 0 and 100 / 抽样比例必须在 0 到 100 之间")
 	}
@@ -144,14 +140,11 @@ func (in bindingInput) check() pluginsdk.FieldErrors {
 }
 
 // assignments are the columns an upsert of the binding sets on an existing
-// row: the flow, and what the body gives of mode, sim_mode and sample_rate.
+// row: the flow, and what the body gives of mode and sample_rate.
 func (in bindingInput) assignments() []string {
 	cols := []string{"flow_id"}
 	if in.Mode != nil {
 		cols = append(cols, "mode")
-	}
-	if in.SimMode != nil {
-		cols = append(cols, "sim_mode")
 	}
 	if in.SampleRate != nil {
 		cols = append(cols, "sample_rate")
@@ -160,7 +153,7 @@ func (in bindingInput) assignments() []string {
 }
 
 // putBinding binds {group_id, account_id} to {flow_id} (0 = not moderated)
-// with mode, sim_mode and sample_rate (bindingInput). A binding that exists
+// with mode and sample_rate (bindingInput). A binding that exists
 // with another flow is a 409 binding_exists unless replace is set. Saving
 // takes effect at once and creates no version.
 func (p *Plugin) putBinding(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
@@ -171,12 +164,9 @@ func (p *Plugin) putBinding(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 	if errs := in.check(); len(errs) > 0 {
 		return pluginsdk.FieldErrorResponse("invalid binding / 绑定无效", errs), nil
 	}
-	mode, simMode, rate := BindingPost, SimOff, 100
+	mode, rate := BindingPost, 100
 	if in.Mode != nil {
 		mode = *in.Mode
-	}
-	if in.SimMode != nil {
-		simMode = *in.SimMode
 	}
 	if in.SampleRate != nil {
 		rate = *in.SampleRate
@@ -205,7 +195,7 @@ func (p *Plugin) putBinding(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		// A map and not the model: GORM writes a zero sample_rate of a
 		// struct as the column default (100).
 		set := clause.AssignmentColumns(in.assignments())
-		row := map[string]any{"group_id": in.GroupID, "flow_id": in.FlowID, "mode": mode, "sim_mode": simMode, "sample_rate": rate}
+		row := map[string]any{"group_id": in.GroupID, "flow_id": in.FlowID, "mode": mode, "sample_rate": rate}
 		if in.AccountID == 0 {
 			return tx.Model(&model.FlowGroup{}).Clauses(clause.OnConflict{Columns: columns("group_id"), DoUpdates: set}).Create(row).Error
 		}
