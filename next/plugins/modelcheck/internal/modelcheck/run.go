@@ -2,14 +2,12 @@ package modelcheck
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -55,25 +53,19 @@ func isAbsent(err error) bool {
 	return c == codes.NotFound || c == codes.Unimplemented
 }
 
-// jobArgs are the arguments of one JobManual run.
-type jobArgs struct {
-	AccountID int64  `json:"account_id"`
-	Model     string `json:"model"`
-}
+// batchKey is the UniqueKey of every JobManual run: a run verifies every
+// pair in the running state, so one waiting run covers whatever is marked
+// meanwhile, and pairs marked while a run goes on join its next pass.
+const batchKey = "batch"
 
-// uniqueKey keeps one waiting run per (account, model).
-func uniqueKey(pr pair) string {
-	k := strconv.FormatInt(pr.AccountID, 10) + ":" + pr.Model
-	if len(k) <= 128 {
-		return k
-	}
-	sum := sha256.Sum256([]byte(k))
-	return hex.EncodeToString(sum[:])
-}
+// softStop is how long before its deadline a run stops starting
+// verifications: it then continues in a new run (ContinueAfter) instead of
+// being cut by the task timeout.
+const softStop = 5 * time.Minute
 
-// enqueue marks the pairs running and queues one JobManual run each; a
-// pair that cannot be queued is put in the error state. It returns how
-// many were queued.
+// enqueue marks the pairs running and queues the JobManual run that
+// verifies them; if it cannot be queued they are put in the error state.
+// It returns how many were queued.
 func (p *Plugin) enqueue(ctx context.Context, s store, pairs []pair) (int, error) {
 	if len(pairs) == 0 {
 		return 0, nil
@@ -81,28 +73,14 @@ func (p *Plugin) enqueue(ctx context.Context, s store, pairs []pair) (int, error
 	if err := s.markRunning(ctx, pairs); err != nil {
 		return 0, err
 	}
-	queued := 0
-	var firstErr error
-	for _, pr := range pairs {
-		err := p.tasks().Enqueue(ctx, JobManual, jobArgs{AccountID: pr.AccountID, Model: pr.Model}, pluginsdk.UniqueKey(uniqueKey(pr)))
-		if err == nil {
-			queued++
-			continue
-		}
-		if firstErr == nil {
-			firstErr = err
-		}
-		if serr := s.setError(ctx, pr.key(), "could not be queued: "+status.Convert(err).Message()); serr != nil {
-			p.log.Warn("modelcheck: record a queueing failure failed", "error", serr.Error())
-		}
+	err := p.tasks().Enqueue(ctx, JobManual, struct{}{}, pluginsdk.UniqueKey(batchKey))
+	if err == nil {
+		return len(pairs), nil
 	}
-	if queued == 0 {
-		return 0, firstErr
+	if serr := s.setErrors(ctx, pairs, "could not be queued: "+status.Convert(err).Message()); serr != nil {
+		p.log.Warn("modelcheck: record a queueing failure failed", "error", serr.Error())
 	}
-	if firstErr != nil {
-		p.log.Warn("modelcheck: some verifications could not be queued", "queued", queued, "of", len(pairs), "error", firstErr.Error())
-	}
-	return queued, nil
+	return 0, err
 }
 
 // runPeriodic queues a verification of every target.
@@ -133,54 +111,183 @@ func (p *Plugin) runPeriodic(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk
 	return pluginsdk.JobResult{Count: n, Message: fmt.Sprintf("queued %d verification(s)", n)}, nil
 }
 
-// runManual verifies the (account, model) of its arguments.
-func (p *Plugin) runManual(ctx context.Context, run pluginsdk.JobRun) (pluginsdk.JobResult, error) {
-	var args jobArgs
-	if err := json.Unmarshal(run.Args, &args); err != nil || args.AccountID <= 0 || args.Model == "" {
-		return pluginsdk.JobResult{Message: "invalid arguments"}, nil
-	}
-	state, err := p.verifyPair(ctx, args.AccountID, args.Model)
+// runManual verifies every pair in the running state, in passes until none
+// is left; the run's arguments are ignored (a 0.1.0 run names one pair,
+// which is running too). Near its deadline it stops and continues in a new
+// run. A verdict that cannot be stored leaves its pair running and fails
+// the run once the rest is done, so the retry verifies only what is left.
+func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.JobResult, error) {
+	s, err := p.store(ctx)
 	if err != nil {
 		return pluginsdk.JobResult{}, err
 	}
-	return pluginsdk.JobResult{Count: 1, Message: fmt.Sprintf("account %d %s: %s", args.AccountID, args.Model, state)}, nil
+	t := &tally{failed: map[pairKey]error{}}
+	stopAt := stopTime(ctx)
+	for {
+		b, err := p.nextBatch(ctx, s, t.failedOn)
+		switch {
+		case err != nil || b == nil:
+			return t.result(), errors.Join(err, t.err())
+		case ctx.Err() != nil:
+			return t.result(), ctx.Err()
+		case due(stopAt):
+			res := t.result()
+			res.ContinueAfter = time.Second
+			return res, nil
+		}
+		p.runBatch(ctx, b, stopAt, t)
+	}
 }
 
-// verifyPair verifies one (account, model) now, stores the verdict and
-// then reconciles the account's automatic state. It returns the state
-// stored; an error means nothing was stored.
-func (p *Plugin) verifyPair(ctx context.Context, accountID int64, modelName string) (string, error) {
-	s, err := p.store(ctx)
+// stopTime is when a run stops starting verifications (zero: never).
+func stopTime(ctx context.Context) time.Time {
+	d, ok := ctx.Deadline()
+	if !ok {
+		return time.Time{}
+	}
+	return d.Add(-softStop)
+}
+
+func due(stopAt time.Time) bool { return !stopAt.IsZero() && !time.Now().Before(stopAt) }
+
+// batch is one pass of a run: the configuration and the account directory,
+// read once, and the running pairs by account.
+type batch struct {
+	s        store
+	cfg      rules.Config
+	cat      *catalog
+	accounts [][]pairKey
+}
+
+// nextBatch reads the running pairs but those skip refuses; nil when none.
+func (p *Plugin) nextBatch(ctx context.Context, s store, skip func(pairKey) bool) (*batch, error) {
+	keys, err := s.running(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	if keys = slices.DeleteFunc(keys, skip); len(keys) == 0 {
+		return nil, nil
 	}
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cat, err := p.catalog(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	k := pairKey{accountID, modelName}
-	acct := cat.byID[accountID]
+	return &batch{s: s, cfg: cfg.Config, cat: cat, accounts: byAccount(keys)}, nil
+}
+
+// byAccount splits keys sorted by account into one slice per account.
+func byAccount(keys []pairKey) [][]pairKey {
+	var out [][]pairKey
+	for i, k := range keys {
+		if i == 0 || k.AccountID != keys[i-1].AccountID {
+			out = append(out, nil)
+		}
+		out[len(out)-1] = append(out[len(out)-1], k)
+	}
+	return out
+}
+
+// runBatch verifies the batch on cfg.Concurrency workers, each taking one
+// account at a time, so an account never has two verifications at once.
+func (p *Plugin) runBatch(ctx context.Context, b *batch, stopAt time.Time, t *tally) {
+	queue := make(chan []pairKey, len(b.accounts))
+	for _, a := range b.accounts {
+		queue <- a
+	}
+	close(queue)
+	var wg sync.WaitGroup
+	for range min(max(b.cfg.Concurrency, 1), len(b.accounts)) {
+		wg.Go(func() {
+			for keys := range queue {
+				p.verifyAccount(ctx, b, keys, stopAt, t)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// verifyAccount verifies the pairs of one account one after the other.
+func (p *Plugin) verifyAccount(ctx context.Context, b *batch, keys []pairKey, stopAt time.Time, t *tally) {
+	for _, k := range keys {
+		if ctx.Err() != nil || due(stopAt) {
+			return
+		}
+		state, err := p.verifyPair(ctx, b, k)
+		if err != nil {
+			p.log.Warn("modelcheck: store a verification failed", "account_id", k.AccountID, "model", k.Model, "error", err.Error())
+		}
+		t.add(k, state, err)
+	}
+}
+
+// tally is what a run did.
+type tally struct {
+	mu     sync.Mutex
+	done   counts
+	failed map[pairKey]error
+}
+
+func (t *tally) add(k pairKey, state string, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err != nil {
+		t.failed[k] = err
+		return
+	}
+	t.done.add(state)
+}
+
+func (t *tally) failedOn(k pairKey) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.failed[k]
+	return ok
+}
+
+func (t *tally) result() pluginsdk.JobResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	c := t.done
+	return pluginsdk.JobResult{Count: c.Total, Message: fmt.Sprintf("verified %d: %d matched, %d mismatched, %d error", c.Total, c.Matched, c.Mismatched, c.Error)}
+}
+
+// err is the failure of the run: verdicts it could not store.
+func (t *tally) err() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	errs := make([]error, 0, len(t.failed))
+	for k, err := range t.failed {
+		errs = append(errs, fmt.Errorf("account %d %s: %w", k.AccountID, k.Model, err))
+	}
+	return errors.Join(errs...)
+}
+
+// verifyPair verifies one (account, model) of the batch now, stores the
+// verdict and then reconciles the account's automatic state. It returns
+// the state stored; an error means nothing was stored.
+func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, error) {
+	acct := b.cat.byID[k.AccountID]
 	var target rules.Target
 	if acct != nil {
-		target = cfg.Config.Target(ruleAccount(acct))
+		target = b.cfg.Target(ruleAccount(acct))
 	}
-	mt, ok := target.Find(modelName)
+	mt, ok := target.Find(k.Model)
 	if !ok {
 		// The configuration or the account changed since it was queued.
-		return model.StateError, s.setError(ctx, k, "no longer verified by the configuration")
+		return model.StateError, b.s.setError(ctx, k, "no longer verified by the configuration")
 	}
-	result := p.verify(ctx, cfg.Config, mt, accountID)
+	result := p.verify(ctx, b.cfg, mt, k.AccountID)
 	// The verdict is stored even when the run's context ends meanwhile.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.saveResult(wctx, result); err != nil {
+	if err := b.s.saveResult(wctx, result); err != nil {
 		return "", err
 	}
-	p.reconcile(wctx, s, cfg.Config, acct, target)
+	p.reconcile(wctx, b.s, b.cfg, acct, target)
 	p.publish(wctx)
 	return result.State, nil
 }
