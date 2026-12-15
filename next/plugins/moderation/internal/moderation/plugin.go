@@ -42,8 +42,6 @@ type Plugin struct {
 
 	agent *agent
 	cache atomic.Pointer[lru]
-	// sim is the similarity index of the node (simblock.go).
-	sim simState
 	// kvMu: this node's changes of verdict cache keys in the KV take turns
 	// (kvLock). A lock is held while its channel holds a value, so that
 	// waiting for one can end with a context.
@@ -161,7 +159,6 @@ func New() *Plugin {
 	p.OnTopic(TopicConfigChanged, p.onBroadcast(p.reloadConfig))
 	p.OnTopic(TopicWatchChanged, p.onBroadcast(p.reloadWatch))
 	p.OnTopic(TopicVerdictChanged, p.onVerdictChanged)
-	p.OnTopic(TopicSimChanged, p.simOnBroadcast())
 	return p
 }
 
@@ -242,7 +239,7 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 			}()
 		}
 	}
-	if !p.configured.Swap(true) || (c.Enabled && (old == nil || !old.Enabled)) || (old != nil && old.SimEnabled != c.SimEnabled) {
+	if !p.configured.Swap(true) || (c.Enabled && (old == nil || !old.Enabled)) {
 		p.kickRefresh()
 	}
 	return nil
