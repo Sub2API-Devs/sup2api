@@ -3,6 +3,7 @@ package modelcheck
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -33,9 +34,8 @@ type fakeTasks struct {
 }
 
 type enqueued struct {
-	id   string
-	args jobArgs
-	key  string
+	id  string
+	key string
 }
 
 func (f *fakeTasks) Sync(context.Context, []pluginsdk.Task) error { panic("Sync is not used") }
@@ -67,7 +67,7 @@ func (f *fakeTasks) Enqueue(_ context.Context, id string, args any, opts ...plug
 	for _, o := range opts {
 		o(req)
 	}
-	f.enqueued = append(f.enqueued, enqueued{id: id, args: args.(jobArgs), key: req.GetUniqueKey()})
+	f.enqueued = append(f.enqueued, enqueued{id: id, key: req.GetUniqueKey()})
 	return nil
 }
 
@@ -132,6 +132,8 @@ func repeat(n int, r []verifier.Ranked) [][]verifier.Ranked {
 type env struct {
 	t     *testing.T
 	h     *pluginsdktest.Harness
+	fh    *pluginsdktest.FakeHost
+	p     *Plugin
 	tasks *fakeTasks
 	ver   *stubVerifier
 
@@ -187,6 +189,7 @@ func newEnv(t *testing.T) *env {
 	}
 	p := New(WithVerifiers(e.ver), WithTasks(func(pluginsdk.Host) pluginsdk.Tasks { return e.tasks }),
 		WithClock(func() time.Time { return time.Unix(1_800_000_000, 0) }))
+	e.p, e.fh = p, fh
 	e.h = pluginsdktest.Start(t, p, pluginsdktest.Options{Host: fh, SDK: []pluginsdk.Option{pluginsdk.WithInfo("modelcheck", "0.1.0")}})
 	return e
 }
@@ -225,22 +228,42 @@ func (e *env) putConfig(mutate func(*rules.Config)) storedConfig {
 	return out
 }
 
-// runQueued runs every enqueued verification through RunJob, as the host
-// does, and returns how many ran.
+// runQueued runs the enqueued batch through RunJob, as the host does, and
+// returns how many verifications it ran.
 func (e *env) runQueued() int {
 	e.t.Helper()
 	runs := e.tasks.take()
+	if len(runs) == 0 {
+		return 0
+	}
 	for _, r := range runs {
-		raw, _ := json.Marshal(r.args)
-		resp, err := e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: r.id, Args: raw, Scope: "cluster", Attempt: 1})
-		if err != nil {
-			e.t.Fatalf("RunJob %s %s: %v", r.id, raw, err)
-		}
-		if resp.GetCount() != 1 {
-			e.t.Fatalf("RunJob %s: %+v", raw, resp)
+		if r.id != JobManual || r.key != batchKey {
+			e.t.Fatalf("enqueued %+v", r)
 		}
 	}
-	return len(runs)
+	resp, err := e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
+	if err != nil || resp.GetContinueAfterMs() != 0 {
+		e.t.Fatalf("RunJob: %+v %v", resp, err)
+	}
+	return int(resp.GetCount())
+}
+
+// running lists the pairs in the running state ("account:model").
+func (e *env) running() string {
+	e.t.Helper()
+	s, err := e.p.store(context.Background())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	keys, err := s.running(context.Background())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = fmt.Sprintf("%d:%s", k.AccountID, k.Model)
+	}
+	return strings.Join(out, " ")
 }
 
 func (e *env) takeStates() []*pluginv1.SetInspectedAccountAutoStateRequest {
@@ -495,9 +518,8 @@ func TestOverridesAndTriggerOnAdd(t *testing.T) {
 		c.TriggerOnAdd = true
 		c.Groups = []rules.GroupRule{{GroupID: 1, Scope: rules.ScopeAll, Models: []string{"gpt-5"}}}
 	})
-	queued := e.tasks.take()
-	if len(queued) != 2 || queued[0].args != (jobArgs{10, "gpt-5"}) || queued[1].args != (jobArgs{20, "gpt-5"}) || queued[0].key != "10:gpt-5" {
-		t.Fatalf("queued on add = %+v", queued)
+	if q := e.tasks.take(); len(q) != 1 || q[0].key != batchKey || e.running() != "10:gpt-5 20:gpt-5" {
+		t.Fatalf("queued on add = %+v, running %s", q, e.running())
 	}
 
 	var ov struct {
@@ -512,8 +534,8 @@ func TestOverridesAndTriggerOnAdd(t *testing.T) {
 		t.Fatalf("exempt: %+v", r)
 	}
 	e.do("PUT", "/accounts/override", nil, overrideBody{AccountID: 20, Mode: rules.ModeCustom, Models: []string{"o3", "gpt-image-2"}}, http.StatusOK, &ov)
-	if q := e.tasks.take(); len(q) != 1 || q[0].args != (jobArgs{20, "o3"}) {
-		t.Fatalf("queued on override = %+v", q)
+	if q := e.tasks.take(); len(q) != 1 || e.running() != "10:gpt-5 20:gpt-5 20:o3" {
+		t.Fatalf("queued on override = %+v, running %s", q, e.running())
 	}
 	if r := e.results(nil); r.Stats.Total != 1 || r.Items[0].Model != "o3" || r.Items[0].Source != rules.SourceAccount {
 		t.Fatalf("custom: %+v", r)
