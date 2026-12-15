@@ -8,11 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### modelcheck 0.2.0（开发中，讨论串 #58）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
-
-- **一次运行检测一批**（CONTRACTS §164.4）：“立即检测”、新纳入首检和定时巡检都只把对象标为“检测中”并入队一个 `manual_verify` 批任务；运行内所有账号同时检测（每个账号一个 goroutine，不限并发度），同一账号的模型逐个检测，每轮只取一次账号目录。原来每个“账号×模型”一个任务，受核心按任务名的租约限制全集群同一时刻只能跑一个（线上 16 个账号一批约 32–37 分钟）；现在一批的耗时约等于最慢那个账号的检测时间（每号 1 个模型时约 1–2 分钟），与账号数无关。
-- 单个对象上游失败只记这一个为失败；结论写库失败时只重试没完成的对象；接近 30 分钟超时时停止开始新检测并自动续跑剩余对象。运行中再点“立即检测”会并入当前批的下一轮。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -26,6 +21,31 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-16
+
+### 核心 0.3.13 上 server 集群：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；双节点 rolling-v1 零中断；网关仍 0.1.141；ec2pool 未升级）
+
+- **代码**：`thread/61/agent/a1` `f55c5de80` = develop `7475649bb`（#58 PR #48 modelcheck 0.2.0，#60 PR #47 codex/codex-cli 0.7.5/0.7.6 源码回到仓库）+ 合入 PR #46（`thread/56-moderation-0-16-1-04-00-oom`：moderation 0.16.1 与 0.3.12 发布记录）+ 合入 PR #45（`thread/51-49-50-server-ec2pool`：0.3.11 发布记录）。核心最后迁移仍是 0134，schema 不变（`ff74a74e…6944ee4`），modelcheck 没有新迁移。
+- **构建**（server 本机，`stage/own-0.3.13/`，worktree `~/sup2api/release-0.3.13`）：`bin/sub2api` `d823cef2…1f02`、`bin/sub2api-plugin` `707f75d2…a761`。10 个版本没变的内置包复用 0.3.12 bundle 原包；内置 codex 由 0.7.4 换成线上正在用的 0.7.6 原包（取自 0.3.10 bundle，`05038a72…`，与库里一致），其 codex-cli `b8f3dd60…` 与两节点线上 helper 逐字节相同（0.3.12 bundle 里 0.7.4 带的 `a2b927e7…` 本来就比线上旧，差异属预期）；只有 `modelcheck-0.2.0.s2plugin`（`67f7a401…`）是新包。与 0.3.12 bundle 比对只有这三处变化，17 个第一方包离线生产模式校验通过。清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7`，strategy rolling。
+- **本地检查**：Go 1.27.5 版本检查；modelcheck、moderation、codex、sdk、sub2api-plugin 模块门禁；next/server（testpg）72 包 ok、0 FAIL、0 SKIP；codex-cli `cargo fmt --check`、`cargo test --locked`（98 passed）、release 构建。
+- **server 集群**（北京时间 02:34–02:57）：
+  - 备份 `~/sup2api-managed/backups/core-0.3.13-pre/before-0.3.13-20261215T181144Z.dump`（766,424,379 字节，`pg_restore --list` 918 条，sha256 `580a4a4e…83969c93`）；另导出失败策略、codex 设置、计费设置、审核器全量 GET、modelcheck 配置（分组 22、每 6 小时）。
+  - 预检 rolling-v1、blockers 为空（expected_revision 631）；计划 `eeb8d978c4aa3311e1de8f7dd28a557e` 02:34:05–02:35:05 先 ccp 后 sup2api-1，3130 与 `api.prophey.ai` 的 `/readyz` 全程 200，**中断 0 秒**。02:35:22 内置同步把 modelcheck 升到 0.2.0，02:35:28 两节点新实例启动（无插件迁移）。
+  - 核验：两节点核心 0.3.13，9 个启用插件 active、restarts 0（modelcheck 0.2.0 仍为启用，codex 0.7.6，moderation 0.16.1）；日志 ERROR 0、panic 0；失败策略、codex 设置、计费设置、审核配置、modelcheck 配置与升级前一致。
+  - codex 冒烟：server 上 16 个 codex 号（#134–#149）在升级前（12-15 22:48）已被管理员停用，没有可用号，HTTP / WS 冒烟跳过；改为确认 codex 0.7.6 包与 helper 哈希升级前后不变、插件 active。
+  - 其他冒烟（临时密钥已删）：分组 9 Claude、分组 19 Gemini 经两节点 7/8 返回 200 且已计费（1 个 Gemini 上游 502）；余额变化等于冒烟费用，无预扣，`503 billing busy` 0。
+  - 观察 02:35–02:57：34 次请求，失败只有 codex 号停用导致的 503 no_account 12 次（升级前 1 小时 27 次）和 Gemini 上游 502 2 次，计费 pending/failed 0，无自动停用；`/readyz` 203 次探测全 200。api_key 118（new-api 渠道 392）升级前后都没有流量，无法对比。
+  - **modelcheck 提速**：分组 22（16 个号、gpt-6.3-astra）一批，0.1.0 定时批（02:00:01–02:33:53）**33.9 分钟** → 0.2.0 手动批（02:36:07–02:39:49）**3.7 分钟**。探测各 144 次，overloaded 比例 59.7% → 50.0%，并发没有让上游过载变多；这些号已停用、没有真实流量，对正常流量无影响。两批结论几乎都是 mismatched（与 #58 已知的判定问题一致）。停用的号仍会被巡检。
+- **回退**：无迁移，可用 0.3.12 清单 `6d1a4f2f…b280` 建 rolling-v1 反向计划（先只读预检）；插件只升不降，核心回退后 modelcheck 仍是 0.2.0。modelcheck 需要回到 0.1.0 时先停用插件或在配置里关掉 `enabled`，或手工 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.1.0"}`（表结构相同，未实测）。
+- 现场文件：server `~/rel0313/`、`~/sup2api-managed/stage/own-0.3.13/`；部署记录见共享目录 `thread61/deploy.md`。
+
+本次发布包含的改动：
+
+### modelcheck 0.2.0（讨论串 #58，PR #48）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
+
+- **一次运行检测一批**（CONTRACTS §164.4）：“立即检测”、新纳入首检和定时巡检都只把对象标为“检测中”并入队一个 `manual_verify` 批任务；运行内所有账号同时检测（每个账号一个 goroutine，不限并发度），同一账号的模型逐个检测，每轮只取一次账号目录。原来每个“账号×模型”一个任务，受核心按任务名的租约限制全集群同一时刻只能跑一个（线上 16 个账号一批约 32–37 分钟）；现在一批的耗时约等于最慢那个账号的检测时间（每号 1 个模型时约 1–2 分钟），与账号数无关。
+- 单个对象上游失败只记这一个为失败；结论写库失败时只重试没完成的对象；接近 30 分钟超时时停止开始新检测并自动续跑剩余对象。运行中再点“立即检测”会并入当前批的下一轮。
 
 ## 2026-12-15
 

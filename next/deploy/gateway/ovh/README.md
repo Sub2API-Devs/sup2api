@@ -12,6 +12,13 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
+2026-12-16 核心 **0.3.13**（在 server 上从 touwaeriol/sup2api `thread/61/agent/a1` `f55c5de80` 构建 = develop `7475649bb` + PR #45、#46 的内容；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包；北京时间 02:34–02:57；无迁移，零停机 `rolling-v1`；网关仍 0.1.141；讨论串 #61）：
+- 备份 `~/sup2api-managed/backups/core-0.3.13-pre/before-0.3.13-20261215T181144Z.dump`（sha256 `580a4a4e…83969c93`）。构建 `stage/own-0.3.13/`：`bin/sub2api` `d823cef2…1f02`，除 modelcheck 0.2.0 外内置包逐字节复用（codex 0.7.6 取自 0.3.10 bundle，与线上一致）。清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7`。
+- 计划 `eeb8d978c4aa3311e1de8f7dd28a557e`（revision 631 起），`/readyz` 中断 0 秒；modelcheck 分组 22 一批 33.9 分钟 → 3.7 分钟。核验与观察见 CHANGELOG 2026-12-16 一节。
+- 回滚：schema 不变，可用 0.3.12 清单 `6d1a4f2f407ad27c29cc70649e046e1bc152d8c0a3d314e0460f289fc666b280` 建 `rolling-v1` 反向计划（插件只升不降）。
+
+2026-12-15 核心 **0.3.12**（moderation 0.16.1，rolling-v1 零中断；详见 CHANGELOG 2026-12-15 一节）。
+
 2026-12-14 核心 **0.3.11**（在 server 上从 touwaeriol/sup2api `develop` `9f6efbfb1` 构建；计费去热点（取消预扣、单语句记账、透支上限）与新增内置插件 modelcheck 0.1.0；北京时间 03:17–03:48；迁移 0134，`primary-first-v1`；网关仍 0.1.141；讨论串 #51）：
 - 升级前两节点核心 `0.3.10`（revision 627）。备份：`~/sup2api-managed/backups/core-0.3.11-pre/before-0.3.11-20261213T191752Z.dump`（496,725,515 字节，`pg_restore --list` 934 条，sha256 `9dcb291f10830706f430ae668c679200453cd0b2f0eec75fb8c22b3709b74db5`）。
 - 构建：`bin/sub2api` sha256 `9f5aee704b9a78f576cc5ff4749c004684100247e1a619d84c43e34c12358f02`、`bin/sub2api-plugin` sha256 `88a05c4927d075e90e329443caa02e02a616f665340218fa9001a808995397e0`（与 ec2pool 逐字节一致）；10 个未变内置包逐字节复用已签名原包，新构建 `modelcheck-0.1.0.s2plugin`（install-only，未启用）与 `codex-0.7.4.s2plugin`（线上已是 `codex 0.7.6`，只升不降保持不变），17 个第一方包及 `codex 0.7.6` 离线校验全部 `HOST-VALIDATE-OK`。清单 `b00238e1edc0fa4b55806b5a3f09b43710093623842c0c4d5e8ea8c895b0500f`（bundle `9ea8f58af661e0c71e8eabc2a052f6bc2217ef89e191ee5461a293491e0fdbb3`），schema `f47a2800…2224` → `ff74a74e…4ee4`。
