@@ -191,21 +191,13 @@ func byAccount(keys []pairKey) [][]pairKey {
 	return out
 }
 
-// runBatch verifies the batch on cfg.Concurrency workers, each taking one
-// account at a time, so an account never has two verifications at once.
+// runBatch verifies every account of the batch at once, each on its own
+// goroutine; an account's models go one after the other, as concurrent
+// probes on one account easily overload it.
 func (p *Plugin) runBatch(ctx context.Context, b *batch, stopAt time.Time, t *tally) {
-	queue := make(chan []pairKey, len(b.accounts))
-	for _, a := range b.accounts {
-		queue <- a
-	}
-	close(queue)
 	var wg sync.WaitGroup
-	for range min(max(b.cfg.Concurrency, 1), len(b.accounts)) {
-		wg.Go(func() {
-			for keys := range queue {
-				p.verifyAccount(ctx, b, keys, stopAt, t)
-			}
-		})
+	for _, keys := range b.accounts {
+		wg.Go(func() { p.verifyAccount(ctx, b, keys, stopAt, t) })
 	}
 	wg.Wait()
 }
