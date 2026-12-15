@@ -13,7 +13,7 @@ func TestDefaultNormalizes(t *testing.T) {
 	if err := c.Normalize(known); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Enabled || c.Verifier != "ikale" || c.Rounds != 3 || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
+	if !c.Enabled || c.Verifier != "ikale" || c.Rounds != 3 || c.Concurrency != DefaultConcurrency || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
 		c.Cron != "" || c.TriggerOnAdd || c.AutoDisableOnMismatch || len(c.Groups) != 0 || len(c.Accounts) != 0 {
 		t.Fatalf("default = %+v", c)
 	}
@@ -27,6 +27,8 @@ func TestNormalizeRefusals(t *testing.T) {
 		"verifier":        {func(c *Config) { c.Verifier = "nope" }, "verifier: unknown"},
 		"rounds high":     {func(c *Config) { c.Rounds = 6 }, "rounds"},
 		"rounds negative": {func(c *Config) { c.Rounds = -1 }, "rounds"},
+		"concurrency":     {func(c *Config) { c.Concurrency = MaxConcurrency + 1 }, "concurrency"},
+		"concurrency neg": {func(c *Config) { c.Concurrency = -1 }, "concurrency"},
 		"schedule":        {func(c *Config) { c.ScheduleMode = "hourly" }, "schedule_mode"},
 		"every short":     {func(c *Config) { c.ScheduleMode, c.Every = ScheduleEvery, "5m" }, "every: must be at least"},
 		"every garbage":   {func(c *Config) { c.ScheduleMode, c.Every = ScheduleEvery, "daily" }, "every: invalid"},
@@ -55,7 +57,7 @@ func TestNormalizeRefusals(t *testing.T) {
 
 func TestNormalizeCleans(t *testing.T) {
 	c := Default()
-	c.Rounds = 0
+	c.Rounds, c.Concurrency = 0, 0
 	c.ScheduleMode, c.Every = ScheduleEvery, " 12h "
 	c.Groups = []GroupRule{
 		{GroupID: 1, Scope: ScopeAll, AccountIDs: []int64{3}, Models: []string{" gpt-5 ", "GPT-5", "", "o3"}},
@@ -69,8 +71,8 @@ func TestNormalizeCleans(t *testing.T) {
 	if err := c.Normalize(known); err != nil {
 		t.Fatal(err)
 	}
-	if c.Rounds != 3 || c.Every != "12h" {
-		t.Errorf("rounds %d every %q", c.Rounds, c.Every)
+	if c.Rounds != 3 || c.Concurrency != DefaultConcurrency || c.Every != "12h" {
+		t.Errorf("rounds %d concurrency %d every %q", c.Rounds, c.Concurrency, c.Every)
 	}
 	if !reflect.DeepEqual(c.Groups[0].Models, []string{"gpt-5", "o3"}) || len(c.Groups[0].AccountIDs) != 0 {
 		t.Errorf("group 0 = %+v", c.Groups[0])

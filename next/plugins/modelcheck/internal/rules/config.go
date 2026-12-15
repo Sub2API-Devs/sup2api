@@ -46,11 +46,18 @@ const (
 // MinEvery is the shortest period of the periodic verification.
 const MinEvery = 10 * time.Minute
 
+// Concurrency bounds: how many accounts one batch verifies at once.
+const (
+	DefaultConcurrency = 4
+	MaxConcurrency     = 16
+)
+
 // Config is the configuration document.
 type Config struct {
 	Enabled               bool                       `json:"enabled"`
 	Verifier              string                     `json:"verifier"`
 	Rounds                int                        `json:"rounds"`
+	Concurrency           int                        `json:"concurrency"`
 	ScheduleMode          string                     `json:"schedule_mode"`
 	Every                 string                     `json:"every"`
 	Cron                  string                     `json:"cron"`
@@ -83,6 +90,7 @@ func Default() Config {
 		Enabled:      true,
 		Verifier:     "ikale",
 		Rounds:       verifier.DefaultRounds,
+		Concurrency:  DefaultConcurrency,
 		ScheduleMode: ScheduleOff,
 		Every:        "24h",
 		Groups:       []GroupRule{},
@@ -106,6 +114,12 @@ func (c *Config) Normalize(known func(string) bool) error {
 	}
 	if c.Rounds < verifier.MinRounds || c.Rounds > verifier.MaxRounds {
 		bad("rounds: must be %d to %d", verifier.MinRounds, verifier.MaxRounds)
+	}
+	if c.Concurrency == 0 {
+		c.Concurrency = DefaultConcurrency
+	}
+	if c.Concurrency < 1 || c.Concurrency > MaxConcurrency {
+		bad("concurrency: must be 1 to %d", MaxConcurrency)
 	}
 	if c.ScheduleMode == "" {
 		c.ScheduleMode = ScheduleOff
