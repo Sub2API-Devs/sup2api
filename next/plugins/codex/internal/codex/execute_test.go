@@ -18,6 +18,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
 // Untrusted inbound client headers never leak upstream: the plugin emits a
@@ -298,7 +299,7 @@ func TestUpstreamTransportNilWithoutExecEnv(t *testing.T) {
 	})
 	initResp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
 		HostBrokerId:   pluginsdktest.HostBrokerID,
-		HostApiVersion: minStateHostAPIVersion,
+		HostApiVersion: protocol.HostAPIVersion,
 		NodeId:         "node-1",
 		BootId:         "boot-1",
 		HostVersion:    "0.1.305",

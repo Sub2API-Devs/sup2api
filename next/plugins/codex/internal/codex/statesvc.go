@@ -47,8 +47,9 @@ const (
 	stateSocketName = "codex-state.sock"
 	// stateNamespace is the KV namespace of the helper's state.
 	stateNamespace = "hs"
-	// minStateHostAPIVersion is the first Host API with KVCompareAndSwap.
-	minStateHostAPIVersion = 12
+	// stateProbeKey is the key Init's compare-and-swap probe names; the
+	// probe only deletes it when it does not exist, so it changes nothing.
+	stateProbeKey = "pool:__probe__"
 	// stateMaxBody bounds a request body: a batch of 512 keys or one 64 KiB
 	// value in base64 is far below it.
 	stateMaxBody = 8 << 20
@@ -85,6 +86,21 @@ type stateStore interface {
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Delete(ctx context.Context, keys []string) error
 	CompareAndSwap(ctx context.Context, key string, req casRequest) (casResult, error)
+}
+
+// probeStateCAS asks the core once for a compare-and-swap that changes
+// nothing: a core without KVCompareAndSwap (ErrKVCASUnsupported) cannot hold
+// the helper's state, and Init fails. Any other error is the store's of the
+// moment, which every request answers with 503 by itself.
+func probeStateCAS(ctx context.Context, kv pluginsdk.KV, log *slog.Logger) error {
+	_, err := hostStateStore{kv: kv}.CompareAndSwap(ctx, stateProbeKey, casRequest{Delete: true})
+	switch {
+	case errors.Is(err, pluginsdk.ErrKVCASUnsupported):
+		return fmt.Errorf("codex: the shared helper state needs the core's KV compare-and-swap: %w", err)
+	case err != nil:
+		log.Warn("codex: shared state probe failed", "error", err.Error())
+	}
+	return nil
 }
 
 // stateService serves a stateStore on a unix socket.

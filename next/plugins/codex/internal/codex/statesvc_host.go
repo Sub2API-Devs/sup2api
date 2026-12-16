@@ -8,8 +8,8 @@ import (
 )
 
 // hostStateStore is the stateStore on the core's plugin KV (namespace
-// stateNamespace); compare-and-swap needs Host API 12
-// (pluginsdk.KVCompareAndSwap).
+// stateNamespace); compare-and-swap is pluginsdk.KVCompareAndSwap
+// (probeStateCAS checks the core has it).
 type hostStateStore struct{ kv pluginsdk.KV }
 
 func (h hostStateStore) GetMany(ctx context.Context, keys []string) ([]pluginsdk.KVValue, error) {

@@ -17,7 +17,6 @@ package codex
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -163,8 +162,8 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	// The helper keeps its per-account state in the core's KV through the
 	// shared state service, which needs compare-and-swap: no fallback to
 	// node-local state.
-	if v := h.Info().HostAPIVersion; v < minStateHostAPIVersion {
-		return fmt.Errorf("codex: the shared helper state needs Host API %d or later, the core has %d", minStateHostAPIVersion, v)
+	if err := probeStateCAS(ctx, h.KV(), p.log); err != nil {
+		return err
 	}
 	if dir := stateSocketDir(); dir != "" {
 		s, err := startStateService(dir, hostStateStore{kv: h.KV()}, p.log)

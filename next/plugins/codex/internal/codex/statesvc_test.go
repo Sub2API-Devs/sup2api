@@ -24,6 +24,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
 // memStateStore is an atomic in-memory stateStore.
@@ -434,16 +435,41 @@ func TestStateServiceStoreErrors(t *testing.T) {
 	}
 }
 
-func TestInitRefusesOldHostAPI(t *testing.T) {
-	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
-	t.Setenv("SUB2API_CODEX_CLI", "")
-	p := newTestPlugin(DefaultEndpoints)
-	h := pluginsdktest.Start(t, p, pluginsdktest.Options{Manifest: testManifest, SDK: []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)}, SkipHandshake: true})
-	resp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
-		HostBrokerId: pluginsdktest.HostBrokerID, HostApiVersion: minStateHostAPIVersion - 1, NodeId: "node-1", BootId: "boot-1", HostVersion: "0.3.13",
-	})
-	if err != nil || resp.GetReady() || !strings.Contains(resp.GetMessage(), "Host API 12") {
-		t.Fatalf("InitHost on Host API 11 = %v %v, want not ready", resp, err)
+// plainKV hides the compare-and-swap of the KV it wraps, like an old core.
+type plainKV struct{ pluginsdk.KV }
+
+// casKV is a KV whose compare-and-swap fails with err.
+type casKV struct {
+	pluginsdk.KV
+	err   error
+	calls int
+	req   pluginsdk.KVCASRequest
+	key   string
+}
+
+func (c *casKV) CompareAndSwap(_ context.Context, ns, key string, req pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error) {
+	c.calls++
+	c.key, c.req = ns+"/"+key, req
+	return pluginsdk.KVCASResult{}, c.err
+}
+
+func TestProbeStateCAS(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.DiscardHandler)
+	if err := probeStateCAS(ctx, plainKV{}, log); !errors.Is(err, pluginsdk.ErrKVCASUnsupported) {
+		t.Fatalf("probe without KVCompareAndSwap = %v, want ErrKVCASUnsupported", err)
+	}
+	ok := &casKV{}
+	if err := probeStateCAS(ctx, ok, log); err != nil || ok.calls != 1 {
+		t.Fatalf("probe = %v after %d calls", err, ok.calls)
+	}
+	// The probe changes nothing: delete only when the key is missing.
+	if ok.key != "hs/pool:__probe__" || ok.req.ExpectFound || !ok.req.Delete || ok.req.Value != nil || ok.req.TTL != 0 {
+		t.Fatalf("probe = %s %+v", ok.key, ok.req)
+	}
+	// A store failure of the moment does not stop Init: requests answer 503.
+	if err := probeStateCAS(ctx, &casKV{err: status.Error(codes.Unavailable, "redis down")}, log); err != nil {
+		t.Fatalf("probe on a failing store = %v, want nil", err)
 	}
 }
 
@@ -455,7 +481,7 @@ func TestInitWithoutHelperStopsStateService(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	h := pluginsdktest.Start(t, p, pluginsdktest.Options{Manifest: testManifest, SDK: []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)}, SkipHandshake: true})
 	resp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
-		HostBrokerId: pluginsdktest.HostBrokerID, HostApiVersion: minStateHostAPIVersion, NodeId: "node-1", BootId: "boot-1", HostVersion: "0.3.14",
+		HostBrokerId: pluginsdktest.HostBrokerID, HostApiVersion: protocol.HostAPIVersion, NodeId: "node-1", BootId: "boot-1", HostVersion: "0.3.14",
 	})
 	if err != nil || !resp.GetReady() {
 		t.Fatalf("InitHost = %v %v", resp, err)
