@@ -111,9 +111,9 @@ type segmentStep struct {
 	rate, source string
 }
 
-// Nothing of a segment is cached: moving the owner to another segment, or
-// changing what the segment gets in the group, shows on the next
-// authentication and in the key list.
+// Moving the owner to another segment, or changing what the segment gets in
+// the group, shows on the next authentication once announced (the segment
+// service does, segment.Service.tx) and in the key list.
 func TestSegmentChangeAppliesAtOnce(t *testing.T) {
 	e := setup(t)
 	vip := e.exec1(`INSERT INTO groups (name, visibility, rate_multiplier) VALUES ('vip', 'restricted', 2) RETURNING id`)

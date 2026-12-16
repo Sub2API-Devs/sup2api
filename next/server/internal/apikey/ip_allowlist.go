@@ -113,6 +113,6 @@ func (s *Service) updateIPAllowlist(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.dropCache(ctx, hash)
+	s.invalidateKeys(ctx, hash)
 	httpapi.OK(c, gin.H{"allowed_ips": entries})
 }

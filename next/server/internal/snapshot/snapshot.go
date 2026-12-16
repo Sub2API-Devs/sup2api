@@ -109,11 +109,30 @@ func (m *Map[K, V]) Get(ctx context.Context, k K) (V, error) {
 	}
 }
 
-// start begins (or joins) the load of e.
+// start begins (or joins) the load of e. A reader that saw e empty or stale
+// may get here after the load it should have joined has finished: when e is
+// still the entry of k and its value is fresh now, that value is the answer
+// and nothing is loaded again (an invalidation replaces the entry, so it
+// always loads).
 func (m *Map[K, V]) start(ctx context.Context, k K, e *entry[V]) <-chan singleflight.Result {
 	return m.flight.DoChan(strconv.FormatUint(e.id, 10), func() (any, error) {
+		if v, ok := m.fresh(k, e); ok {
+			return result[V]{val: v}, nil
+		}
 		return m.read(context.WithoutCancel(ctx), k, e), nil
 	})
+}
+
+// fresh returns the value of e when e is the entry of k and was loaded
+// within the TTL.
+func (m *Map[K, V]) fresh(k K, e *entry[V]) (V, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.entries[k] == e && e.has && time.Since(e.at) < m.ttl {
+		return e.val, true
+	}
+	var zero V
+	return zero, false
 }
 
 // read loads k and keeps the outcome in e unless e was invalidated since.

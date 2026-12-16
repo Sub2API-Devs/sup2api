@@ -474,7 +474,10 @@ func (s *wsSession) sendError(ctx context.Context, e *gwError) {
 // refresh authenticates the session's API key again before a turn, so the
 // turn runs under the key's present state: a key revoked, disabled or
 // refused since the upgrade ends the session, new limits and quota apply at
-// once. A non-zero closeCode ends the session with it; an error without one
+// once. It is served by the node's authentication cache (apikey/cache.go):
+// a turn costs no database read until a change of the key is announced
+// (apikey:changed) or its entry expires, and the turn after that reads the
+// key again. A non-zero closeCode ends the session with it; an error without one
 // fails only this turn (the key store may be back for the next). No usage is
 // recorded for a turn refused here, as for a request that fails to
 // authenticate on HTTP.

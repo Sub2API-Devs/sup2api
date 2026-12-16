@@ -2,7 +2,6 @@ package apikey
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -14,9 +13,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// cached holds one authoritative database read. Authentication and scheduling
-// facts are deliberately not cached: a concurrent revoke must not be undone
-// by a reader refilling a Redis entry after invalidation.
+// cached holds one database read of a key (lookupQuery), kept in the
+// node's authentication cache (cache.go): what is checked of it (usable)
+// is checked again on every request (expiry, client IP), the gateway:use
+// permission is asked of authz every time. A cached row is shared by the
+// requests that read it: nothing may change it.
 type cached struct {
 	Found           bool
 	KeyID           int64
@@ -52,7 +53,7 @@ func (s *Service) Authenticate(ctx context.Context, rawKey string) (*core.APIKey
 	if len(rawKey) != keyLen || !strings.HasPrefix(rawKey, KeyPrefix) {
 		return nil, core.ErrUnauthenticated.WithMessage("invalid api key")
 	}
-	e, err := s.lookup(ctx, HashKey(rawKey))
+	e, err := s.find(ctx, HashKey(rawKey))
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +189,4 @@ func groupError(ctx context.Context, e *cached) error {
 			"API Key 所属分组已不再对当前用户开放"))
 	}
 	return nil
-}
-
-func (s *Service) dropCache(ctx context.Context, hash string) {
-	if s.rdb == nil || hash == "" {
-		return
-	}
-	if err := s.rdb.Del(ctx, cacheKey(hash)).Err(); err != nil {
-		slog.WarnContext(ctx, "apikey: cache drop", "err", err)
-	}
 }
