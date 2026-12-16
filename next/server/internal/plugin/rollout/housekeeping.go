@@ -44,8 +44,9 @@ func (c *Controller) drainAsync(key, version string, inst Instance, stop bool) {
 
 // refreshDraining refreshes the grant snapshots of the instances still
 // draining: their running calls keep using it, so a revocation must reach
-// them too when its broadcast was lost.
-func (c *Controller) refreshDraining(ctx context.Context) {
+// them too when its broadcast was lost. revisions are the plugins'
+// authorization revisions of this pass (a plugin not among them reloads).
+func (c *Controller) refreshDraining(ctx context.Context, revisions map[string]int64) {
 	c.drainMu.Lock()
 	insts := make([]Instance, 0, len(c.drainInst))
 	for inst := range c.drainInst {
@@ -57,19 +58,21 @@ func (c *Controller) refreshDraining(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if err := g.RefreshGrants(ctx); err != nil {
+		if err := g.RefreshGrantsAt(ctx, revisions[inst.Package().Key]); err != nil {
 			c.log.Debug("draining plugin grants refresh failed", "plugin", inst.Package().Key, "err", err)
 		}
 	}
 }
 
-// refreshInstances refreshes the grant snapshots of insts first, then
+// refreshInstances refreshes the grant snapshots of insts (instances of one
+// plugin, whose authorization revision is revision) first, then
 // reconfigures them, so one process slow to acknowledge Configure does not
-// hold back a revocation on the others.
-func refreshInstances(ctx context.Context, insts []Instance, log func(error)) {
+// hold back a revocation on the others. A snapshot loaded at revision is
+// not read again.
+func refreshInstances(ctx context.Context, insts []Instance, revision int64, log func(error)) {
 	for _, inst := range insts {
 		if g, ok := inst.(grantsRefresher); ok {
-			if err := g.RefreshGrants(ctx); err != nil {
+			if err := g.RefreshGrantsAt(ctx, revision); err != nil {
 				log(err)
 			}
 		}

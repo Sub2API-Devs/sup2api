@@ -428,7 +428,7 @@ func (b *boot) publishManaged() {
 		if !b.cl.Registry.Healthy() || !b.sharedAssets.Ready() || !b.builtinReady.Load() {
 			return "", errors.New("node dependencies are not ready")
 		}
-		return approvedPluginsReady(c, b.db, b.reg, b.version)
+		return approvedPluginsReady(c, b.db, b.reg, b.version, &m.grants)
 	}
 	if m.mode == "preparing" {
 		m.mode = "prepared"
