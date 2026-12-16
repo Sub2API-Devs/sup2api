@@ -73,8 +73,9 @@ type Controller struct {
 	again      map[string]bool // key -> restart requested while running
 	stopped    bool
 
-	drainMu  sync.Mutex     // leaf lock (may be taken under mu or slot.mu)
-	draining map[string]int // key@version -> instances still draining
+	drainMu   sync.Mutex            // leaf lock (may be taken under mu or slot.mu)
+	draining  map[string]int        // key@version -> instances still draining
+	drainInst map[Instance]struct{} // the instances still draining
 
 	hub *broadcastHub
 
@@ -122,6 +123,7 @@ func New(o Options) (*Controller, error) {
 		slots:        map[string]*slot{},
 		referenced:   map[string]map[string]bool{},
 		draining:     map[string]int{},
+		drainInst:    map[Instance]struct{}{},
 		restarting:   map[string]bool{},
 		again:        map[string]bool{},
 		coordinating: map[int64]bool{},

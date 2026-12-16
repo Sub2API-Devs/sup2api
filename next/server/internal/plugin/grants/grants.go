@@ -88,10 +88,9 @@ func grantedRows(db *gorm.DB, key, version string, ids []string) *gorm.DB {
 }
 
 // Holds reports whether key@version is granted permission now, with exactly
-// scope unless it is nil: the per-call check behind an instance's cached
-// grants, and the rollout's check of db.schema before migrating. Every
-// HostService call that needs a permission runs it (BenchmarkHotGrantHolds,
-// gormtest/BASELINE.md).
+// scope unless it is nil: the rollout's check of db.schema before
+// migrating. HostService calls do not run it: they read the instance's
+// grant snapshot (grpcruntime fence.go, CONTRACTS §5.7).
 func Holds(ctx context.Context, q *gorm.DB, key, version, permission string, scope []byte) (bool, error) {
 	var one int
 	err := holdsQuery(store.G(ctx, q), key, version, permission, scope).Row().Scan(&one)
