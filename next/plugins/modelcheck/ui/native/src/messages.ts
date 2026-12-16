@@ -14,7 +14,12 @@ const zh = {
   sep: '、',
   // ModelCheckAccountTab: the core reads the detail tab label at plugin.modelcheck.tabs.<component>.
   tabs: { status: '检测结果', config: '检测配置', ModelCheckAccountTab: '模型检测' },
-  state: { matched: '指纹相符', mismatched: '指纹不符', insufficient: '样本不足', pending: '待检测', running: '检测中', error: '失败' },
+  state: { matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测', running: '检测中', error: '失败' },
+  votes: {
+    matched: '相符 {m}/{n}',
+    mismatched: '不符 {m}/{n}',
+    all: '相符 {m} · 不符 {x} · 置信度不足 {l}（共 {n} 轮）'
+  },
   badge: {
     matched: '✓ 指纹 {m}/{t}',
     mismatched: '✗ 指纹 {m}/{t}',
@@ -30,7 +35,7 @@ const zh = {
     queued: '已加入检测队列：{n} 项'
   },
   source: { account: '单账号配置', group: '分组 {name}' },
-  stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', insufficient: '样本不足', pending: '待检测' },
+  stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测' },
   filter: {
     all: '全部',
     group: '分组',
@@ -56,6 +61,8 @@ const zh = {
     },
     top3: 'Top-3：{list}',
     noConfidence: '置信度不可用 · 基于 {n}/{total} 条有效样本',
+    meanHint: '各校准轮概率的平均，仅供参考；结论按各轮计票（每轮第一名置信度不低于 75% 才判定）',
+    reference: '参考库 {v}',
     running: '检测进行中…',
     notRun: '尚未执行首次检测',
     never: '从未'
@@ -73,7 +80,7 @@ const zh = {
       enabled: '启用模型检测',
       enabledHint: '关闭后不再定时检测，也不再自动停用账号；已有结果保留。',
       verifier: '默认验证组件',
-      verifierHint: '在本地计算候选模型的概率分布，给出比例最高的模型及其概率。',
+      verifierHint: '在本地计算候选模型的概率分布。每轮第一名置信度不低于 75% 才判定相符或不符，多数轮一致才得出结论，否则为「置信度不足」（不触发自动停用）。参考库随插件版本内置。',
       rounds: '采样强度',
       roundsHint: '每轮 3 道题；单模型 1 轮约消耗 3k 输出 tokens。',
       schedule: '检测周期（平台内置定时器）',
@@ -156,6 +163,7 @@ const zh = {
   card: {
     title: '指纹核对（{m}/{t} 相符）',
     mismatched: '{n} 个不符',
+    low_confidence: '{n} 个置信度不足',
     insufficient: '{n} 个样本不足',
     top: '最高: {model} ({p})',
     results: '查看检测结果'
@@ -174,6 +182,27 @@ const zh = {
     saved: '已保存本账号配置',
     empty: '本账号没有需要检测的模型',
     emptyExempt: '本账号已豁免，不检测任何模型'
+  },
+  history: {
+    title: '最近检测明细',
+    description: '每个模型保留最近 5 次检测：各轮判定、每道题的回答原文（每条最多 64 KB）、结束原因与检测器诊断。',
+    loadFailed: '加载检测明细失败',
+    empty: '还没有检测明细',
+    round: '第 {n} 轮',
+    vote: { matched: '相符', mismatched: '不符', low_confidence: '置信度不足' },
+    analysis: { scored: '已校准', partial: '仅排名', unscorable: '无法评分', not_model: '不像模型回答' },
+    top: '第一名 {model} {p}',
+    noProbability: '无置信度',
+    sample: '第 {n} 题 · 要求 {count} 个数',
+    attempts: '发送 {n} 次',
+    attempt: '第 {n} 次',
+    accepted: '有效',
+    refused: '无效',
+    parsed: '数字 {p}，至少 {min}',
+    finish: '结束原因 {v}',
+    tokens: 'tokens 输入 {i} / 输出 {o}',
+    answer: '回答原文',
+    truncated: '原文 {n} 字节，只保存前 64 KB'
   }
 }
 
@@ -192,10 +221,16 @@ const en: typeof zh = {
   state: {
     matched: 'Fingerprint matched',
     mismatched: 'Fingerprint mismatched',
+    low_confidence: 'Low confidence',
     insufficient: 'Insufficient samples',
     pending: 'Pending',
     running: 'Checking',
     error: 'Failed'
+  },
+  votes: {
+    matched: 'Matched {m}/{n}',
+    mismatched: 'Mismatched {m}/{n}',
+    all: 'Matched {m} · mismatched {x} · low confidence {l} (of {n} rounds)'
   },
   badge: {
     matched: '✓ Fingerprint {m}/{t}',
@@ -212,7 +247,14 @@ const en: typeof zh = {
     queued: 'Queued for checking: {n}'
   },
   source: { account: 'Account override', group: 'Group {name}' },
-  stats: { total: 'Covered', matched: 'Fingerprint matched', mismatched: 'Fingerprint mismatched', insufficient: 'Insufficient samples', pending: 'Pending' },
+  stats: {
+    total: 'Covered',
+    matched: 'Fingerprint matched',
+    mismatched: 'Fingerprint mismatched',
+    low_confidence: 'Low confidence',
+    insufficient: 'Insufficient samples',
+    pending: 'Pending'
+  },
   filter: {
     all: 'All',
     group: 'Group',
@@ -238,6 +280,8 @@ const en: typeof zh = {
     },
     top3: 'Top-3: {list}',
     noConfidence: 'Confidence unavailable · based on {n}/{total} valid samples',
+    meanHint: 'The mean over the calibrated rounds, for reference; the verdict is the vote of the rounds (a round judges when its top model has 75% or more)',
+    reference: 'Reference data {v}',
     running: 'Checking…',
     notRun: 'Not checked yet',
     never: 'Never'
@@ -255,7 +299,7 @@ const en: typeof zh = {
       enabled: 'Enable model verification',
       enabledHint: 'Off: no scheduled checks and no automatic disabling; existing results are kept.',
       verifier: 'Default verifier',
-      verifierHint: 'Computes the probability of each candidate model locally and gives the most likely one with its probability.',
+      verifierHint: 'Computes the probability of each candidate model locally. A round judges matched or mismatched only when its top model has 75% or more, and a majority of the rounds decides; otherwise the result is “low confidence” (no automatic disable). The reference data is built into the plugin version.',
       rounds: 'Sampling',
       roundsHint: '3 challenges per round; one round of one model takes about 3k output tokens.',
       schedule: 'Schedule (platform task)',
@@ -338,6 +382,7 @@ const en: typeof zh = {
   card: {
     title: 'Fingerprint check ({m}/{t} matched)',
     mismatched: '{n} mismatched',
+    low_confidence: '{n} with low confidence',
     insufficient: '{n} with insufficient samples',
     top: 'Top: {model} ({p})',
     results: 'View results'
@@ -356,6 +401,27 @@ const en: typeof zh = {
     saved: 'Account settings saved',
     empty: 'No model of this account to verify',
     emptyExempt: 'This account is exempt and checks no model'
+  },
+  history: {
+    title: 'Recent verification details',
+    description: 'The last 5 verifications of each model: each round’s decision, every answer (up to 64 KB each), its finish reason and the detector’s diagnostics.',
+    loadFailed: 'Failed to load the details',
+    empty: 'No verification details yet',
+    round: 'Round {n}',
+    vote: { matched: 'Matched', mismatched: 'Mismatched', low_confidence: 'Low confidence' },
+    analysis: { scored: 'Calibrated', partial: 'Ranking only', unscorable: 'Unscorable', not_model: 'Not like a model' },
+    top: 'Top {model} {p}',
+    noProbability: 'no confidence',
+    sample: 'Challenge {n} · {count} numbers asked',
+    attempts: 'Sent {n} times',
+    attempt: 'Send {n}',
+    accepted: 'Valid',
+    refused: 'Invalid',
+    parsed: '{p} numbers, {min} needed',
+    finish: 'Finish reason {v}',
+    tokens: 'Tokens in {i} / out {o}',
+    answer: 'Answer',
+    truncated: '{n} bytes; the first 64 KB are kept'
   }
 }
 
