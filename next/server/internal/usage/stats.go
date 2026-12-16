@@ -255,6 +255,11 @@ func (s *Service) loadOverview(ctx context.Context, tz string, loc *time.Locatio
 		}
 		if of.scoped {
 			inScope(&f, g, of.accounts)
+		} else {
+			// A plugin's request (an account probe, CONTRACTS §163) has no
+			// user (user_id 0): it is no user's usage. The account side keeps
+			// it, as usage the account served.
+			f.And("u.user_id <> 0")
 		}
 		span, err := rollupSpan(ctx, tx, w.last30d, time.Now(), loc)
 		if err != nil {
@@ -269,7 +274,7 @@ func (s *Service) loadOverview(ctx context.Context, tz string, loc *time.Locatio
 				totalsColumns(``, false)+`, `+
 				sumOf(`u.requests`, `u.at >= @last5m`)+`, `+
 				sumOf(`u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens`, `u.at >= @last5m`)+`,
-			count(DISTINCT u.user_id) FILTER (WHERE u.at >= @today)`, map[string]any{
+			count(DISTINCT u.user_id) FILTER (WHERE u.at >= @today AND u.user_id <> 0)`, map[string]any{
 				"today": w.today, "yesterday": w.yesterday, "last5m": w.last5m,
 			}).Row().Scan(targets...); err != nil {
 			return err

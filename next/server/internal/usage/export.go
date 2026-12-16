@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,29 @@ const (
 	exportBatch   = 1000
 )
 
+// userColumn is the English header of the user column.
+const userColumn = "User"
+
+// sourceNames are the console's names of the plugins whose requests the
+// usage records hold (usage_logs.source_plugin), zh then en.
+var sourceNames = map[string][2]string{"modelcheck": {"模型检测", "Model check"}}
+
+// sourceName names source plugin key for an export, "" for a gateway
+// request: its console name, else "plugin:<key>".
+func sourceName(key string, zh bool) string {
+	if key == "" {
+		return ""
+	}
+	n, ok := sourceNames[key]
+	switch {
+	case !ok:
+		return "plugin:" + key
+	case zh:
+		return n[0]
+	}
+	return n[1]
+}
+
 type exportColumn struct {
 	zh, en  string
 	admin   bool // operators only
@@ -44,7 +68,7 @@ var exportColumns = []exportColumn{
 	{"时间", "Time", false, false, func(r *Record, loc *time.Location) string { return r.CreatedAt.In(loc).Format("2006-01-02 15:04:05") }},
 	{"请求 ID", "Request ID", false, false, func(r *Record, _ *time.Location) string { return r.RequestID }},
 	{"客户端请求 ID", "Client request ID", false, false, func(r *Record, _ *time.Location) string { return r.ClientRequestID }},
-	{"用户", "User", true, false, func(r *Record, _ *time.Location) string { return r.UserEmail }},
+	{"用户", userColumn, true, false, func(r *Record, _ *time.Location) string { return r.UserEmail }},
 	{"API 密钥", "API key", false, false, func(r *Record, _ *time.Location) string { return r.APIKeyName }},
 	{"分组", "Group", false, false, func(r *Record, _ *time.Location) string { return r.GroupName }},
 	{"账号 ID", "Account ID", true, true, func(r *Record, _ *time.Location) string {
@@ -199,8 +223,18 @@ func (s *Service) streamExport(c *gin.Context, e csvExport) {
 		httpapi.Fail(c, core.ErrInvalidArgument.WithMessage("lang must be zh or en"))
 		return
 	}
+	// A plugin's request (an account probe) names its source in the user
+	// column, in the header's language.
+	cols := slices.Clone(e.cols)
+	for i := range cols {
+		if cols[i].en == userColumn {
+			cols[i].value = func(r *Record, _ *time.Location) string {
+				return cmp.Or(sourceName(r.SourcePlugin, lang == "zh"), r.UserEmail)
+			}
+		}
+	}
 	// The call chain comes last, in the header's language.
-	cols := append(slices.Clip(e.cols), exportColumn{zh: "调用链路", en: "Call chain", value: func(r *Record, _ *time.Location) string {
+	cols = append(slices.Clip(cols), exportColumn{zh: "调用链路", en: "Call chain", value: func(r *Record, _ *time.Location) string {
 		return attemptChain(r, lang == "zh")
 	}})
 	name := "usage_" + time.Now().In(loc).Format("20060102_150405") + ".csv"

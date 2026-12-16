@@ -2,8 +2,15 @@ package usage
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
@@ -63,4 +70,62 @@ func TestProbeRecordIsFree(t *testing.T) {
 	if n := len(f.get(f.user, "/me/usage", 200)["data"].([]any)); n != 1 {
 		t.Fatalf("me/usage: %d", n)
 	}
+}
+
+// A probe's record is no user's usage: the operator overview (its totals
+// and today's active users) and the summary by user leave it out, and the
+// export names its source in the user column instead of an empty user.
+func TestProbeRecordOutOfUserStats(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now().Add(-time.Minute)
+	gateway := f.record("ov-gw", false)
+	probe := f.record("ov-probe", false)
+	probe.UserID, probe.APIKeyID, probe.GroupID, probe.SourcePlugin = 0, 0, 0, "modelcheck"
+	probe.Success, probe.ErrorType, probe.ErrorMessage = false, "probe_timeout", "the probe did not finish within 5m0s"
+	gateway.CreatedAt, probe.CreatedAt = now, now
+	f.svc.process(t.Context(), []*core.UsageRecord{gateway, probe})
+
+	ov := f.get(f.user, "/usage/overview?tz=UTC", 200)["data"].(map[string]any)
+	require.Equal(t, float64(1), ov["last_5m"].(map[string]any)["requests"])
+	require.Equal(t, float64(1), ov["today"].(map[string]any)["requests"])
+	require.Equal(t, float64(1), ov["users"].(map[string]any)["active_today"])
+
+	rows := f.get(f.user, "/usage/summary?group_by=user&from="+now.Add(-time.Hour).UTC().Format(time.RFC3339), 200)["data"].([]any)
+	require.Len(t, rows, 1)
+	require.Equal(t, strconv.FormatInt(f.user, 10), rows[0].(map[string]any)["key"])
+
+	export := func(lang string) map[string][]string {
+		req := httptest.NewRequest("GET", "/api/v1/usage/export?lang="+lang, nil)
+		req.Header.Set("Authorization", "Bearer "+strconv.FormatInt(f.user, 10))
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		recs, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(w.Body.String(), "\uFEFF"))).ReadAll()
+		require.NoError(t, err)
+		byID := map[string][]string{}
+		for _, r := range recs[1:] {
+			byID[r[1]] = r
+		}
+		return byID
+	}
+	require.Equal(t, "模型检测", export("zh")["ov-probe"][3])
+	en := export("en")
+	require.Equal(t, "Model check", en["ov-probe"][3])
+	require.Equal(t, "u@example.com", en["ov-gw"][3])
+	require.Equal(t, "plugin:other", sourceName("other", true))
+}
+
+// A probe that ran out of time is recorded like any other: failed, its
+// error type probe_timeout, free.
+func TestProbeTimeoutRecord(t *testing.T) {
+	f := newFixture(t)
+	probe := f.record("probe-timeout", false)
+	probe.UserID, probe.APIKeyID, probe.GroupID, probe.SourcePlugin = 0, 0, 0, "modelcheck"
+	probe.Success, probe.StatusCode, probe.ErrorType, probe.ErrorMessage = false, 200, "probe_timeout", "the probe did not finish within 5m0s"
+	probe.Price, probe.PriceHeaders, probe.Tokens = f.price, nil, core.UsageTokens{Input: 1000}
+	f.svc.process(t.Context(), []*core.UsageRecord{probe})
+	row := f.scalar(`SELECT success::text || ' ' || error_type || ' ' || billing_status || ' ' || total_cost::text || ' ' || source_plugin FROM usage_logs WHERE request_id = 'probe-timeout'`)
+	require.Equal(t, "false probe_timeout free 0.00000000 modelcheck", row)
+	rows := f.get(f.user, "/usage?error_type=probe_timeout&source=plugin", 200)["data"].([]any)
+	require.Len(t, rows, 1)
 }
