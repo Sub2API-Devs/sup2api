@@ -333,7 +333,6 @@
 | `lock:plugin:{plugin_key}:{name}` | 同上，但 owner token **由插件生成**（每次 `LockAcquire` 一个新的）；插件经 `HostService.LockAcquire/Renew/Release` 使用，前缀由宿主按调用者强制加上（§27.3）。核心自己的锁名**不得**以 `plugin:` 开头 | C2 |
 | `cooldown:account:{id}` | STRING reason，TTL | A |
 | ~~`stepup:{token}`~~ | 已删除（二次验证取消，§3.3）；旧版本留下的键 5 分钟内自然过期 | A |
-| `apikey:{sha256}` | 历史身份缓存，当前认证不再读取或写入；变更时保留删除旧 key 的兼容清理，每次认证直接读 PG | A |
 | `balance:{user_id}` | STRING 余额缓存 | B |
 | `sticky:{rule}:{group}:{model}:{hash}` | STRING account_id，TTL | G |
 | `sticky:stats:{rule}` | HASH hits/misses/rebinds | G |
@@ -349,7 +348,7 @@
 | `rl:apikey:{id}:rpmb`、`rl:apikey:{id}:tpmb` | HASH API Key 近 60 秒窗口的分段计数，格式同账号（§60.3、§68.3）；API Key 没有会话上限 | A |
 | `slot:account-model:{key}:{id}` | ZSET 账号某个模型列表的并发槽位，格式同 `slot:{kind}:{id}`（§68.2） | D |
 
-广播频道：`plugin:events`、`authz:changed`、`account:changed`、`config:changed`（`core/ports_cluster.go`）。权限版本以 PG `authz_meta` 为准，Redis 不存。`authz:changed` payload：JSON `{"v":授权版本,"p":策略版本?,"u":[用户 id]?}`（0.1.290）：`u` 是只改了这些用户的角色或状态的写入，`p` 是策略写入后的策略版本（§99.4）；不是这个格式的 payload 不当作变化，节点改为读一次版本。`config:changed` payload：代理 `{"type":"proxy","id":N}`，插件配置 `{"type":"config","plugin_key":k}`，系统设置 `{"key":"settings.<分组>"}`（插件可读的分组同时通知各节点的插件进程，§107.3），其余核心缓存 `{"key":k}`（如 `prices`、`price_rules`、`sticky_rules`）。`plugin:events` payload：`{"type":"rollout"|"config","plugin_key","rollout_id"?}`。
+广播频道：`plugin:events`、`authz:changed`、`account:changed`、`config:changed`、`apikey:changed`（`core/ports_cluster.go`；`apikey:changed` 的 payload 是 `core.APIKeyChange`，§167）。权限版本以 PG `authz_meta` 为准，Redis 不存。`authz:changed` payload：JSON `{"v":授权版本,"p":策略版本?,"u":[用户 id]?}`（0.1.290）：`u` 是只改了这些用户的角色或状态的写入，`p` 是策略写入后的策略版本（§99.4）；不是这个格式的 payload 不当作变化，节点改为读一次版本。`config:changed` payload：代理 `{"type":"proxy","id":N}`，插件配置 `{"type":"config","plugin_key":k}`，系统设置 `{"key":"settings.<分组>"}`（插件可读的分组同时通知各节点的插件进程，§107.3），其余核心缓存 `{"key":k}`（如 `prices`、`price_rules`、`sticky_rules`）。`plugin:events` payload：`{"type":"rollout"|"config","plugin_key","rollout_id"?}`。
 
 节点插件状态（`node:plugins:{boot_id}` 每个插件一个 JSON，C2 写、C1 与控制台读）：`{state, serving, standby?, rollout_id?, rollout?, error?, instances:[{version, state, error?, restarts}]}`。`state` 汇总本节点：有进行中的发布时等于 `rollout`（`pending|ready|active|failed`），否则按在服务的实例为 `active|pending|failed`，没有在服务的版本为 `stopped`。
 
@@ -643,8 +642,8 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 | DELETE `/me/api-keys/:id` | `apikey:self:manage` | | 204；只能删自己的 Key（软删除），他人的 Key 返回 404 |
 
 - `PATCH /me/api-keys/:id`（2026-10-26 起）修改自己 Key 的名称、分组、IP 白名单、过期时间与限额，字段见本文 2026-10-26 的说明；分组被删除的 Key 选新分组即恢复。
-- 修改或删除后立即清除该 Key 的 Redis 缓存（`apikey:{sha256}`），网关侧立即生效。
-- 分组可用性按用户分组判断（§97，取代原来按用户逐个分配的 `user_groups`）：分组是公开的（`visibility=public`），或是私有的（`visibility=restricted`）且已授权给 Key 所有者所在的用户分组。创建 / 修改 Key 时的 `group_id` 校验、列表的 `group_status` 和网关鉴权用的是同一个条件（`segment.OpenToUser` / `OpenToKeyOwner`，§97.9）。授权每次请求从库里读，不经缓存：改授权、把用户移到另一个用户分组，下一个请求就生效，已有的 Key 不用重建。
+- 创建、修改、轮换或删除后立即失效该 Key 的鉴权缓存（本节点直接失效，其他节点经 `apikey:changed`，§167），网关侧立即生效。
+- 分组可用性按用户分组判断（§97，取代原来按用户逐个分配的 `user_groups`）：分组是公开的（`visibility=public`），或是私有的（`visibility=restricted`）且已授权给 Key 所有者所在的用户分组。创建 / 修改 Key 时的 `group_id` 校验、列表的 `group_status` 和网关鉴权用的是同一个条件（`segment.OpenToUser` / `OpenToKeyOwner`，§97.9）。授权随鉴权读出并进鉴权缓存，用户分组的每次写入提交后都失效全部 Key 的缓存（§167）：改授权、把用户移到另一个用户分组，下一个请求就生效，已有的 Key 不用重建。
 
 ### 15.2 列表接口的筛选与排序
 
@@ -2667,7 +2666,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 
 **清单。** `Endpoint.Kind` 新增 `websocket`：必须 `GET`、`response.stream` 为 `websocket`、无 `response.nonStream`/`request.stream`/`request.streamPath`/`modelParam`/`modelSource`/`usageSource: plugin`/`task`，模型只从每条消息的 `request.modelPath` 读；`billing: usage` 时需要非空 `usage.sse`，规则按消息 `type` 匹配。新能力 `platform.websocket.v1`（需 `platform.adapter.v1`）表示插件的 `Execute` 能为本平台 WebSocket 协议的每一轮给出 `GET ws(s)://…` 握手和这一轮的消息（§83.6、§112.2）；SDK 在清单声明它时上报该能力。内置 openai 平台新增端点 `GET /v1/responses`，协议 `openai.responses_ws`，用量规则读取 `response.completed`/`response.incomplete`/`response.failed`，粘性规则 `openai-prompt-cache-key` 也匹配该协议。openai 插件 0.3.0 声明该能力，握手带 `OpenAI-Beta: responses_websockets=2026-02-06`（客户端自带版本时保留）。
 
-**会话。** 升级前完成鉴权与连接计数（Redis 并发位 `ws:<key id>`；每个 API Key 的会话数不设上限，转发 V2 收尾起，§112.16；此前集群范围 64 条，第 65 条 429）；排空中的节点不接受新会话。每条能开始一轮的客户端消息（格式检查通过的 `response.create`）在开始之前用握手时的 API Key 与客户端地址重新鉴权一次（与握手同一路径，单次最多 10 s），这一轮按新的 principal 运行（2026-11-12 权限加固 M4）：401/403（密钥被撤销、禁用、过期，用户被禁用，IP 不在白名单）→ 发 `error` 事件并以 **1008** 关闭，客户端不应重连；首轮之后密钥换了分组 → 409 `api_key_group_changed` 并以 **1012** 关闭，客户端应重连；其他鉴权错误（存储暂不可用、超时）只让这一轮失败，会话保留。在这一步被拒的轮次不写使用记录；格式不对的消息直接 400，不触发鉴权；进行中的一轮不被打断，空闲会话不定时复检。每条 `response.create` 是一轮：新请求 ID、模型白名单、钩子、价格与余额、API Key 并发位与限速；首轮按 HTTP 规则调度账号并建立上游连接，握手失败交给插件分类并换号（解除会话粘在失败账号上的绑定）；发布了失败策略（§69）时握手失败与 HTTP 尝试一样由策略决定原账号重试、换号和出口约束：协议升级不算已提交的响应（`retryBlocked` 对 WebSocket 不报 `response_committed`，因为只有握手那一轮会经过失败规划），尝试循环同样经 `policyCandidates` 选候选（`dispatch.go` 与 `websocket.go` 共用 `failOver`）；后续轮次复用同一账号与连接，账号并发位或限额最多等 10 s。每轮消息在钩子与模型映射之后交给插件的 `Execute`，插件交回这一轮的最终消息（首轮的那次调用同时给出握手，§83.6）。只路由到声明了 `platform.websocket.v1` 的插件的原生账号类型，不做协议转换。每轮一条使用记录（`protocol=openai.responses_ws`、`stream=true`）与一次结算，轮次结束即释放 API Key 与账号并发位。带 HTTP 状态的上游 `error` 事件交给插件分类以冷却或禁用账号，连接保持。会话不设空闲超时（2026-11-08 起；此前首条消息 30 s 以 1008、轮间空闲 300 s 以 1000 关闭），保持到客户端断开；核心每 30 s 向客户端与上游各发 ping，30 s 无 pong 即关闭该连接；上游断开只丢掉上游连接，客户端连接保留，下一轮重新调度、建连（2026-11-28 起，§142；此前以 1011 关闭客户端连接）。节点排空时空闲会话立即以 1012 关闭，进行中的一轮最多再等 30 s；核心经 `gateway.Deps.Draining` 观察请求闸门，因为 `http.Server.Shutdown` 不跟踪已升级连接。
+**会话。** 升级前完成鉴权与连接计数（Redis 并发位 `ws:<key id>`；每个 API Key 的会话数不设上限，转发 V2 收尾起，§112.16；此前集群范围 64 条，第 65 条 429）；排空中的节点不接受新会话。每条能开始一轮的客户端消息（格式检查通过的 `response.create`）在开始之前用握手时的 API Key 与客户端地址重新鉴权一次（与握手同一路径，单次最多 10 s；读本节点的鉴权缓存，命中时不查库，Key、所有者、分组的变更提交后缓存立即失效，下一轮就按新状态判断，§167），这一轮按新的 principal 运行（2026-11-12 权限加固 M4）：401/403（密钥被撤销、禁用、过期，用户被禁用，IP 不在白名单）→ 发 `error` 事件并以 **1008** 关闭，客户端不应重连；首轮之后密钥换了分组 → 409 `api_key_group_changed` 并以 **1012** 关闭，客户端应重连；其他鉴权错误（存储暂不可用、超时）只让这一轮失败，会话保留。在这一步被拒的轮次不写使用记录；格式不对的消息直接 400，不触发鉴权；进行中的一轮不被打断，空闲会话不定时复检。每条 `response.create` 是一轮：新请求 ID、模型白名单、钩子、价格与余额、API Key 并发位与限速；首轮按 HTTP 规则调度账号并建立上游连接，握手失败交给插件分类并换号（解除会话粘在失败账号上的绑定）；发布了失败策略（§69）时握手失败与 HTTP 尝试一样由策略决定原账号重试、换号和出口约束：协议升级不算已提交的响应（`retryBlocked` 对 WebSocket 不报 `response_committed`，因为只有握手那一轮会经过失败规划），尝试循环同样经 `policyCandidates` 选候选（`dispatch.go` 与 `websocket.go` 共用 `failOver`）；后续轮次复用同一账号与连接，账号并发位或限额最多等 10 s。每轮消息在钩子与模型映射之后交给插件的 `Execute`，插件交回这一轮的最终消息（首轮的那次调用同时给出握手，§83.6）。只路由到声明了 `platform.websocket.v1` 的插件的原生账号类型，不做协议转换。每轮一条使用记录（`protocol=openai.responses_ws`、`stream=true`）与一次结算，轮次结束即释放 API Key 与账号并发位。带 HTTP 状态的上游 `error` 事件交给插件分类以冷却或禁用账号，连接保持。会话不设空闲超时（2026-11-08 起；此前首条消息 30 s 以 1008、轮间空闲 300 s 以 1000 关闭），保持到客户端断开；核心每 30 s 向客户端与上游各发 ping，30 s 无 pong 即关闭该连接；上游断开只丢掉上游连接，客户端连接保留，下一轮重新调度、建连（2026-11-28 起，§142；此前以 1011 关闭客户端连接）。节点排空时空闲会话立即以 1012 关闭，进行中的一轮最多再等 30 s；核心经 `gateway.Deps.Draining` 观察请求闸门，因为 `http.Server.Shutdown` 不跟踪已升级连接。
 
 > **2026-12-05 更新（讨论串 #26，§154.3、CONVERT-MATRIX §3.5）**：没有 WebSocket 上游的账号类型（插件没有 `platform.websocket.v1` 能力）现在经 **HTTP 桥**服务这个端点：每条 `response.create` 当成一次流式 HTTP 请求（可转换到 chat、Anthropic、Gemini，到 HTTP Responses 是传输直通），回答的 SSE 事件逐条发回；连接内的历史由核心保存，`previous_response_id` 只续接本连接的上一轮。会话的模式由第一轮决定，有可用的原生 WebSocket 账号时仍走本节的原生中继。
 
@@ -6723,7 +6722,7 @@ DDL 以迁移文件为准（`0095_segments.sql`、`0096_usage_base_cost.sql`、`
 
 原则：**标价 = 一条表达式，倍率 = 一个数。** 唯一的算钱入口 `billing.Service.Quote`（`Eval(expression) × RateMultiplier`，先四舍五入到 12 位去掉浮点误差，再进一到 8 位：只会多扣不会少扣，`billing.FinalCost`）和它的入参 `QuoteInputs` 不变；表达式文本不拼接、不改写。给下游同步用的 `GET /key/prices` 是唯一把倍率差折进价格的地方（97.6），本机的预扣、结算都不读它的输出。
 
-**鉴权**（`apikey`，每个请求读库，不经缓存）：读 Key 的那条 SQL（`lookupQuery`）同时读出所有者的用户分组（`users.segment_id`）、账号分组基本倍率、该用户分组在 Key 所属账号分组的授权和用户分组倍率（`segment_groups`，按主键连接）。`APIKeyPrincipal.Group.RateMultiplier` 是账号分组基本倍率，`SegmentID`、`RateOverride` 是用户分组和它的倍率；`Rates()` 给出不含模型的两层 `core.RateLevels`。账号分组是否可用在同一条 SQL 里得出，不可用时照旧回 403 `group_not_allowed`（§15.1）。
+**鉴权**（`apikey`，读库结果进各节点的鉴权缓存，相关写入提交后立即失效，§167）：读 Key 的那条 SQL（`lookupQuery`）同时读出所有者的用户分组（`users.segment_id`）、账号分组基本倍率、该用户分组在 Key 所属账号分组的授权和用户分组倍率（`segment_groups`，按主键连接）。`APIKeyPrincipal.Group.RateMultiplier` 是账号分组基本倍率，`SegmentID`、`RateOverride` 是用户分组和它的倍率；`Rates()` 给出不含模型的两层 `core.RateLevels`。账号分组是否可用在同一条 SQL 里得出，不可用时照旧回 403 `group_not_allowed`（§15.1）。
 
 **标价与模型的倍率**（`billing` 的价格快照）：快照同时载入全局价、`price_rules`、`group_model_rates`、`segment_model_rates`，同一个 TTL、同一个 `config:changed` 失效；同一个失效代次的并发载入合并成一次读库（`singleflight`，载入不随某个请求取消）。
 
@@ -11395,3 +11394,36 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
 - 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销，一次授权查询加一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
 - SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。
+
+## 167. API Key 鉴权的节点缓存与 `apikey:changed` 失效（2026-12-16，讨论串 #66 优化②；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 加 `APIKeyChange`、`APIKeyInvalidator`、`InvalidateAPIKeys`、广播频道 `ChannelAPIKeyChanged`（`apikey:changed`））
+
+此前网关每个请求（WebSocket 每一轮）都同步读一次 `api_keys ⋈ users ⋈ groups ⋈ segment_groups`（`lookupQuery`），远离数据库的节点每次多一个往返。现在这条 SQL 的结果进各节点的进程内缓存，写入方在提交后显式失效（参照 Kong、AWS API Gateway、LiteLLM 的做法，用户 2026-12-16 定）。
+
+**缓存**（`apikey/cache.go`）：
+- 按 `key_hash` 存 `lookupQuery` 读出的整行，有上限的 LRU（65536 条）。缓存的是行，不是结论：过期时间、客户端 IP 白名单、分组状态每个请求照旧判断，`gateway:use` 权限每次照旧问 authz（Casbin 自己的缓存，`authz:changed` 失效）。
+- 保留时间：普通 Key 30 秒；设了额度上限（`quota_limit > 0`）的 Key 2 秒，因为 `quota_used` 随每次记账由触发器累加，记账不广播；查无此 Key 的哈希 5 秒（负缓存，挡住反复用不存在的 Key 打库）。读库出错不缓存。
+- 防回填：失效让缓存的代次（epoch）加一。读库前记下代次，读回来时代次已变就不写进缓存（结果照样交给发起这次读取的请求）。所以失效与读库并发时，撤销前读到的旧行不会被写回。
+- 同一个哈希、同一代次的并发未命中合并成一次读库（`singleflight`）；读库不随某个请求取消，等待的请求各自按自己的上下文放弃。
+
+**失效**（`core.APIKeyInvalidator`，由 `apikey.Service` 实现）：写入提交后调用 `core.InvalidateAPIKeys(ctx, inv, APIKeyChange{...})`，本节点立即删掉对应条目并让代次加一，再在 `apikey:changed` 上广播同一个 `APIKeyChange`（JSON `{"key_hashes":[…],"user_ids":[…]}`，两项都空表示全部 Key）；其他节点收到后同样处理。总线断线重连后（期间的消息丢了）丢掉整个缓存。广播丢失时最坏晚一个保留时间（30 秒，额度 Key 2 秒）生效。
+
+| 写入 | 位置 | 失效范围 |
+|---|---|---|
+| 新建 Key（清掉可能的负缓存） | `apikey.createMine` | 该 Key |
+| 修改 Key：状态（禁用、启用）、分组、过期时间、RPM/TPM/并发、额度上限、重置已用额度、名称 | `apikey.updateMine` | 该 Key |
+| 修改 IP 白名单 | `apikey.updateIPAllowlist` | 该 Key |
+| 轮换 | `apikey.rotate` | 旧哈希与新哈希 |
+| 删除 Key | `apikey.softDelete` | 该 Key |
+| 修改用户：状态（停用、启用）、透支上限等（`PATCH /users/:id`、`RecoverSuperAdmin`） | `iam.UpdateUser` | 该用户的全部 Key |
+| 删除用户（同时软删它的 Key、删个人专属用户分组） | `iam.DeleteUser` | 该用户的全部 Key |
+| 新建、修改账号分组（含随分组写入的用户分组授权与倍率） | `group.save` | 全部 Key |
+| 删除账号分组（Key 移到别的分组或解绑） | `group.delete` | 全部 Key |
+| 用户分组的一切写入：新建、修改（授权、倍率）、删除、加成员、建或撤个人专属 | `segment.Service.tx` | 全部 Key |
+
+- 不需要失效的：角色和权限的变化（`gateway:use` 不在缓存里，每次问 authz）；`last_used_at`（只写不读）；`quota_used` 的累加（靠 2 秒保留时间）；新建用户、新建用户分组时还没有 Key 引用它们的部分。
+- 绕过这些服务直接改库（运维 SQL、测试夹具）的，要自己调用 `InvalidateAPIKeys`，或等保留时间过去。
+- 删掉了从未被写入的 Redis 键 `apikey:{sha256}` 的清理代码（§7 的那一行同时删除），`apikey.New`、`group.New` 不再接收 Redis 客户端。
+
+**WebSocket**：握手鉴权一次；之后每轮的重新鉴权（`gateway/websocket.go` 的 `refresh`）读同一个缓存，命中时不查库。失效到来后，下一轮重新读库，按现有规则拒绝（401/403 以 1008 关闭，换了分组以 1012 关闭）。网关代码没有变化。
+
+**测试**：`apikey/cache_test.go`（命中不查库、未广播的写入到期后生效、额度 Key 2 秒、撤销禁用与停用用户立即拒绝且只失效该用户、跨节点广播与重连、代次防回填、负缓存与新建、singleflight、WebSocket 多轮只读一次且失效后下一轮被拒、LRU 淘汰）；`iam/users_apikeys_test.go`、`segment/keys_test.go`、`group/group_test.go`（各写入点失效）。

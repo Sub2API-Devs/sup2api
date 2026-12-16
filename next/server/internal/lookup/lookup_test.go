@@ -141,7 +141,7 @@ func newFixture(t *testing.T) *fixture {
 	bill := billing.New(f.db, nil, nil, nil, nil)
 	New(f.db, authz, bill).RegisterRoutes(r)
 	// The self-service lists that mine=true is defined by.
-	group.New(f.db, nil, nil, nil, nil, bill).RegisterRoutes(r)
+	group.New(f.db, nil, nil, nil, bill).RegisterRoutes(r)
 	bill.RegisterRoutes(r)
 	f.h = engine
 	return f
