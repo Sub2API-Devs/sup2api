@@ -177,8 +177,8 @@ export const rollbackFlow = (id: number, version: number, expected: number) => a
 
 /** Every binding (GET /bindings); put replaces a binding of another flow only with `replace`. */
 export const fetchBindings = () => api().get<BindingsView>('/bindings')
-/** mode / sim_mode / sample_rate left out keep their value (a new binding: post / off / 100). */
-export const putBinding = (b: Pick<Binding, 'group_id' | 'account_id' | 'flow_id'> & Partial<Pick<Binding, 'mode' | 'sim_mode' | 'sample_rate'>>, replace = false) =>
+/** mode / sample_rate left out keep their value (a new binding: post / 100). */
+export const putBinding = (b: Pick<Binding, 'group_id' | 'account_id' | 'flow_id'> & Partial<Pick<Binding, 'mode' | 'sample_rate'>>, replace = false) =>
   api().put<BindingsView>('/bindings', { ...b, replace })
 export const deleteBinding = (b: Pick<Binding, 'group_id' | 'account_id'>) => api().del<BindingsView>(`/bindings/${b.group_id}/${b.account_id}`)
 

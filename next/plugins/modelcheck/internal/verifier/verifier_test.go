@@ -48,17 +48,28 @@ func p(v float64) *float64 { return &v }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
+func ranked(rs ...[]Ranked) []Round {
+	out := make([]Round, len(rs))
+	for i, r := range rs {
+		out[i] = Round{Ranking: r, ValidSamples: 3}
+		if len(r) > 0 && r[0].Probability == nil {
+			out[i].ValidSamples = 2
+		}
+	}
+	return out
+}
+
 // TestAggregateCalibrated averages the probabilities of the calibrated
 // rounds and orders by them.
 func TestAggregateCalibrated(t *testing.T) {
-	rounds := [][]Ranked{
-		{{Model: "gpt-6-astra", Score: 3, Probability: p(0.9)}, {Model: "gpt-6.1-terra", Score: 2, Probability: p(0.08)}, {Model: "x", Score: 1, Probability: p(0.02)}},
-		{{Model: "gpt-6.1-terra", Score: 3, Probability: p(0.5)}, {Model: "gpt-6-astra", Score: 2, Probability: p(0.4)}, {Model: "x", Score: 1, Probability: p(0.1)}},
+	rounds := ranked(
+		[]Ranked{{Model: "gpt-6-astra", Score: 3, Probability: p(0.9)}, {Model: "gpt-6.1-terra", Score: 2, Probability: p(0.08)}, {Model: "x", Score: 1, Probability: p(0.02)}},
+		[]Ranked{{Model: "gpt-6.1-terra", Score: 3, Probability: p(0.5)}, {Model: "gpt-6-astra", Score: 2, Probability: p(0.4)}, {Model: "x", Score: 1, Probability: p(0.1)}},
 		nil, // a round without a ranking does not count
-		{{Model: "gpt-6-astra", Score: 4, Probability: p(0.95)}, {Model: "y", Score: 1, Probability: p(0.05)}},
-	}
-	v, ok := Aggregate(" GPT-6.1-SOL ", rounds)
-	if !ok || v.RoundsCompleted != 3 || v.ProbabilityStatus != ProbabilityCalibrated {
+		[]Ranked{{Model: "gpt-6-astra", Score: 4, Probability: p(0.95)}, {Model: "y", Score: 1, Probability: p(0.05)}},
+	)
+	v, ok := Aggregate(" GPT-6.1-TERRA ", rounds)
+	if !ok || v.RoundsCompleted != 3 || v.ProbabilityStatus != ProbabilityCalibrated || v.Insufficient || v.ValidSamples != 3 {
 		t.Fatalf("verdict = %+v", v)
 	}
 	if v.TopModel != "gpt-6-astra" || !near(v.TopProbability, 0.75) || v.Matched {
@@ -71,25 +82,51 @@ func TestAggregateCalibrated(t *testing.T) {
 	if v, _ := Aggregate("Gpt-6-Astra", rounds); !v.Matched {
 		t.Fatal("same model, other case, not matched")
 	}
+	// gpt-6-astra and gpt-6.1-sol are one model to the fingerprint.
+	if v, _ := Aggregate(" GPT-6.1-SOL ", rounds); !v.Matched {
+		t.Fatal("equivalent model not matched")
+	}
 }
 
-// TestAggregateUncalibrated votes on the rankings when no round has a
-// probability.
-func TestAggregateUncalibrated(t *testing.T) {
-	rounds := [][]Ranked{
-		{{Model: "a", Score: 2}, {Model: "b", Score: 1}},
-		{{Model: "b", Score: 2}, {Model: "a", Score: 1}},
-		{{Model: "a", Score: 3}, {Model: "b", Score: 1}},
+func TestEquivalent(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"gpt-6-astra", "gpt-6.1-sol", true},
+		{"GPT-6.1-SOL", " gpt-6-astra", true},
+		{"gpt-6-astra", "gpt-6-astra", true},
+		{"gpt-6-astra", "gpt-6.1-terra", false},
+		{"gpt-6.1-sol", "gpt-6-sol", false},
+	} {
+		if got := Equivalent(c.a, c.b); got != c.want {
+			t.Errorf("Equivalent(%q, %q) = %v", c.a, c.b, got)
+		}
 	}
+	// The rules compare names only: equivalence is for verdicts.
+	if SameModel("gpt-6-astra", "gpt-6.1-sol") {
+		t.Error("SameModel follows the equivalence")
+	}
+}
+
+// TestAggregateInsufficient: without a calibrated round the vote orders the
+// candidates, which carry no probability, and nothing is judged.
+func TestAggregateInsufficient(t *testing.T) {
+	rounds := ranked(
+		[]Ranked{{Model: "a", Score: 2}, {Model: "b", Score: 1}},
+		[]Ranked{{Model: "b", Score: 2}, {Model: "a", Score: 1}},
+		[]Ranked{{Model: "a", Score: 3}, {Model: "b", Score: 1}},
+	)
+	rounds[1].ValidSamples = 1
 	v, ok := Aggregate("a", rounds)
-	if !ok || v.ProbabilityStatus != ProbabilityUncalibrated || v.TopModel != "a" || !v.Matched {
+	if !ok || v.ProbabilityStatus != ProbabilityUncalibrated || !v.Insufficient || v.Matched || v.TopModel != "a" ||
+		v.TopProbability != 0 || v.ValidSamples != 2 || v.RoundsCompleted != 3 {
 		t.Fatalf("verdict = %+v", v)
 	}
-	// a: 1 + .5 + 1 = 2.5 votes, b: .5 + 1 + .5 = 2; shares of 4.5.
-	if !near(v.TopProbability, 2.5/4.5) || !near(v.TopCandidates[1].Probability, 2/4.5) {
+	if len(v.TopCandidates) != 2 || v.TopCandidates[1].Model != "b" || v.TopCandidates[0].Probability != 0 || v.TopCandidates[1].Probability != 0 {
 		t.Fatalf("candidates = %+v", v.TopCandidates)
 	}
-	if _, ok := Aggregate("a", [][]Ranked{nil, {}}); ok {
+	if _, ok := Aggregate("a", []Round{{}, {Ranking: []Ranked{}}}); ok {
 		t.Fatal("no ranking aggregated")
 	}
 }

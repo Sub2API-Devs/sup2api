@@ -114,8 +114,11 @@ export const inspectable = (a: CatalogAccount) => a.native_protocols.length > 0
 
 // ------------------------------------------------------------------ results
 
-export type State = 'matched' | 'mismatched' | 'pending' | 'running' | 'error'
-export const states: readonly State[] = ['mismatched', 'matched', 'pending', 'running', 'error']
+export type State = 'matched' | 'mismatched' | 'insufficient' | 'pending' | 'running' | 'error'
+export const states: readonly State[] = ['mismatched', 'matched', 'insufficient', 'pending', 'running', 'error']
+
+/** Answers one verifier round takes; a round with all of them valid gets a calibrated probability. */
+export const SAMPLES_PER_ROUND = 3
 
 export interface Candidate {
   model: string
@@ -139,18 +142,24 @@ export interface Result {
   top_model: string
   /** 0..1 */
   top_probability: number
-  probability_status: 'calibrated' | 'uncalibrated' | ''
+  /** 'reference_calibrated': top_probability is a confidence; otherwise there is none. */
+  probability_status: ProbabilityStatus
   top_candidates: Candidate[]
   rounds_completed: number
+  /** The most valid answers of one round (of SAMPLES_PER_ROUND). */
+  valid_samples: number
   message: string
   /** Unix seconds or RFC 3339; 0 / null = never. */
   checked_at: Timestamp
 }
 
+export type ProbabilityStatus = 'reference_calibrated' | 'uncalibrated' | ''
+
 export interface Stats {
   total: number
   matched: number
   mismatched: number
+  insufficient: number
   pending: number
   running: number
   error: number
@@ -183,7 +192,7 @@ export async function fetchResults(q: ResultsQuery): Promise<ResultsBody> {
   }
 }
 
-export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, pending: 0, running: 0, error: 0 })
+export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, insufficient: 0, pending: 0, running: 0, error: 0 })
 
 export interface RunBody {
   account_ids?: number[]
@@ -229,6 +238,8 @@ export interface SummaryModel {
   state: State | string
   top_model: string
   top_probability: number
+  probability_status?: ProbabilityStatus
+  valid_samples?: number
 }
 
 export interface AccountSummary extends Stats {
@@ -335,13 +346,20 @@ export function errorMessage(e: unknown, fallback: string): string {
 
 /** Badge tone of a result state. */
 export const stateTone = (s: string): Tone =>
-  (({ matched: 'success', mismatched: 'danger', pending: 'gray', running: 'info', error: 'warning' }) as Record<string, Tone>)[s] ?? 'gray'
+  (({ matched: 'success', mismatched: 'danger', insufficient: 'gray', pending: 'gray', running: 'info', error: 'warning' }) as Record<string, Tone>)[s] ?? 'gray'
 
 /** The ✓ / ✗ / ? mark of a state. */
 export const stateMark = (s: string) => (s === 'matched' ? '✓' : s === 'mismatched' ? '✗' : '?')
 
 /** A probability (0..1) in percent with one decimal: "91.2%". */
 export const percent = (p: number) => `${((Number(p) || 0) * 100).toFixed(1)}%`
+
+/** Whether a verdict carries a confidence (a calibrated probability). */
+export const calibrated = (r: { probability_status?: string }) => r.probability_status === 'reference_calibrated'
+
+/** A verdict's confidence: its probability in percent, or "confidence unavailable · based on n/3 valid samples". */
+export const confidence = (r: { probability_status?: string; top_probability: number; valid_samples?: number }) =>
+  calibrated(r) ? percent(r.top_probability) : useMcHost().t('status.noConfidence', { n: r.valid_samples ?? 0, total: SAMPLES_PER_ROUND })
 
 /** "Top-3: a 91.2% · b 6.1% · c 1.9%" body (without the prefix). */
 export const candidatesText = (c: Candidate[] | null | undefined) => (c ?? []).slice(0, 3).map(x => `${x.model} ${percent(x.probability)}`).join(' · ')
