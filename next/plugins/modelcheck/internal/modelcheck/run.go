@@ -15,6 +15,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/rules"
@@ -412,26 +413,20 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 
 // probeTimeoutSeconds is how long one probe may take: the core's default,
 // asked for explicitly so the plugin's budget does not follow the core's.
-const probeTimeoutSeconds = 300
+const probeTimeoutSeconds = protocol.ProbeDefaultTimeout
 
 // probeRequest is the probe of one challenge.
-//
-// TODO(core probe contract): set TimeoutSeconds: probeTimeoutSeconds once
-// ProbeAccountModelRequest has timeout_seconds (0 = the core's default of
-// 300 s, at most 900).
 func probeRequest(accountID int64, model, prompt string) *pluginv1.ProbeAccountModelRequest {
-	return &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: model, Prompt: prompt}
+	return &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: model, Prompt: prompt, TimeoutSeconds: probeTimeoutSeconds}
 }
 
-// answerOf is the answer of a probe, kept in the history.
-//
-// TODO(core probe contract): fill FinishReason, InputTokens and
-// OutputTokens from ProbeAccountModelResponse.finish_reason, input_tokens
-// and output_tokens once the core has them. The core then fails an answer
-// that did not finish normally with incomplete_answer and a probe past its
-// timeout with probe_timeout, both re-sent (verifier.Retryable).
+// answerOf is the answer of a probe, kept in the history: its text, how it
+// ended and its usage. The core fails an answer that did not end normally
+// with incomplete_answer and a probe past its timeout with probe_timeout,
+// both re-sent (verifier.Retryable); their partial text is kept too.
 func answerOf(resp *pluginv1.ProbeAccountModelResponse) verifier.Answer {
-	return verifier.Answer{Text: resp.GetText()}
+	return verifier.Answer{Text: resp.GetText(), FinishReason: resp.GetFinishReason(),
+		InputTokens: resp.GetInputTokens(), OutputTokens: resp.GetOutputTokens()}
 }
 
 // reconcile disables the account when one of its targets does not match

@@ -146,6 +146,12 @@ type UsageRecord struct {
 	UserAgent          string
 	NodeID             string
 	CreatedAt          time.Time // request start; time functions evaluate against it
+	// SourcePlugin is the key of the plugin that made the request outside
+	// the gateway (usage_logs.source_plugin): an account probe's
+	// (AccountProber.ProbeAccountModel, CONTRACTS §163), whose record has no
+	// user, key or group and is never billed; a Price it carries prices the
+	// usage for reference only. "" for a gateway request.
+	SourcePlugin string
 }
 
 // AdditionalUsage is an independently metered component, excluding the main

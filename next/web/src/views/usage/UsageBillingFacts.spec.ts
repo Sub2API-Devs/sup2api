@@ -210,3 +210,14 @@ describe('primary usage and total of a record with items', () => {
     expect(text('usage-components-total')).toBe('主用量 — + 顾问模型 $0.075 = 合计 $0.08076')
   })
 })
+
+describe('a free record priced for reference (an account probe, CONTRACTS §163)', () => {
+  it('shows what its price would have charged, not billed', () => {
+    const u = { ...record({ rate: '1', total: '0' }), billing_status: 'free', total_cost: '0' } as UsageRow
+    u.billing_detail = { ...u.billing_detail, total_cost: '0', reference_cost: '0.00576' }
+    const { w, text } = render(u)
+    expect(text('usage-reference-cost')).toBe('$0.00576')
+    expect(w.text()).toContain('参考费用（不计费）')
+    expect(w.text().replace(/\s+/g, ' ')).toContain('= $0.00576')
+  })
+})

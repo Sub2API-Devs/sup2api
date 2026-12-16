@@ -58,7 +58,18 @@ export default {
     upstream_model: '上游模型',
     upstream_protocol: '上游协议',
     conversion: '协议转换',
-    stream: '响应方式'
+    stream: '响应方式',
+    source: '来源',
+    source_plugin: '来源插件'
+  },
+  // 请求的来源：网关请求，或插件在网关外发起的请求（如账号探测），按插件标识显示名称。
+  source: {
+    gateway: '网关请求',
+    plugin: '插件请求',
+    pluginHint: '{source}发起的请求：不属于任何用户，不计费'
+  },
+  sources: {
+    modelcheck: '模型检测'
   },
   success: {
     ok: '成功',
@@ -87,7 +98,9 @@ export default {
     rate_limited: '限流',
     invalid_request: '请求无效',
     model_availability: '模型暂不可用',
-    usage_unreported: '未上报用量（未计费）'
+    usage_unreported: '未上报用量（未计费）',
+    incomplete_answer: '回答不完整',
+    probe_timeout: '检测超时'
   },
   unreportedHint: '插件没有返回这次请求的用量（或选用了核心的读数而读数为空），因此未计费。',
   cols: {
@@ -180,6 +193,7 @@ export default {
     primaryUsage: '主用量',
     componentsTotal: '合计',
     freeNote: '被钩子拒绝、上游失败且没有用量的请求不计费。',
+    referenceCost: '参考费用（不计费）',
     status: {
       billed: '已结算',
       pending: '待结算',

@@ -253,4 +253,12 @@ describe('usage records layout', () => {
     expect(errorText({ ...row, status_code: 0, error_type: '', error_message: 'boom' })).toBe('boom')
     expect(errorText({ ...row, success: true })).toBe('')
   })
+
+  it('names the plugin a request came from outside the gateway in place of its user (CONTRACTS §163)', () => {
+    i18n.global.locale.value = 'zh'
+    const rows = [{ ...row, id: 2, user_id: 0, source_plugin: 'modelcheck' }, { ...row, id: 3, user_id: 0, source_plugin: 'other_probe' }]
+    const cells = mount(UsageTable, { props: { view: 'all', rows }, global }).findAll('[data-testid="usage-source-plugin"]')
+    expect(cells.map(c => c.text())).toEqual([expect.stringContaining('模型检测'), expect.stringContaining('other_probe')])
+    expect(cells[0].attributes('title')).toContain('不计费')
+  })
 })

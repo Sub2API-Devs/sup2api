@@ -8,13 +8,19 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，只加列，可滚动；插件协议 4、Host API 11 不变）
+
+- **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
+- **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
+- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。账号控制台的“测试”仍不写使用记录。
+
 ### modelcheck 0.3.0（开发中，讨论串 #67）：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`，核心无迁移，可滚动）
 
 - **判定改用官网口径**（CONTRACTS §164.10）：每轮第一名置信度不低于 75% 才算“相符”或“不符”，多数轮相符才相符、多数轮不符才不符，否则记为新状态“置信度不足”。置信度不足和样本不足一样不触发自动停用、也不解除。界面显示各轮计票（如“相符 2/3”）和参考库版本，平均概率只作参考。
 - **回答是否有效跟 SDK 走**：不再照抄 SDK 的数字门槛，改用 SDK 对每条回答的诊断决定是否补发。
 - **检测明细**：每个账号、模型保留最近 5 次检测的每轮判定、每道题的回答原文（每条最多 64 KB）、发送结果与检测器诊断，在账号详情的“模型检测”标签页里折叠查看。
 - **参考库随插件版本固定**：参考库编进插件，不再每天从网上下载，插件不再申请联网权限；同一插件版本的各节点用同一份参考库（本版为 2026-12-14 构建）。
-- 等待核心 probe 契约：单条探测超时 300 秒、结束原因与 tokens 写进明细，要等核心对应字段合入后接线。
+- **接上核心 probe 契约**：每条探测传 `timeout_seconds=300`（`protocol.ProbeDefaultTimeout`），回答的结束原因、输入与输出 token 写进检测明细；没有正常结束（`incomplete_answer`）或超时（`probe_timeout`）的探测按可重试错误补发。核心旧版本会忽略这些字段：探测没有时限，明细里也没有结束原因和 token。
 
 ### modelcheck 0.2.1（开发中，讨论串 #65）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
