@@ -34,6 +34,8 @@ var transientCodes = map[string]bool{
 	"api_error":            true,
 	"transport_error":      true, // nothing, or a cut answer, came back
 	"invalid_answer":       true, // the core could not decode the answer stream (truncated)
+	"incomplete_answer":    true, // the answer did not finish normally (length, content filter, refusal, ...)
+	"probe_timeout":        true, // the probe ran past its timeout
 }
 
 // Retryable reports whether sending the prompt again may succeed: a busy or
@@ -99,10 +101,13 @@ type Retry struct {
 }
 
 // DefaultRetry: a challenge is sent up to 3 times, the re-sends after about
-// 2 s and 5 s. A probe takes 30-50 s (up to 2 min), so three rounds take
-// 2-3 minutes; re-sends start within 4 minutes of the start, which keeps one
-// verification well inside the batch run's soft stop (softStop).
-var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 4 * time.Minute}
+// 2 s and 5 s. A probe waits for the complete answer, up to the plugin's
+// 10-minute limit, and a re-send is bounded by what is left of the budget.
+// The budget is as long as one probe: a challenge that failed fast (busy,
+// cut, too few numbers) is still sent again, one that took the whole limit
+// is not, so re-sends never stretch a verification past one probe's time
+// per round (the batch run's window, runWindow, counts on that).
+var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 10 * time.Minute}
 
 // Start begins the retry budget of one verification.
 func (r Retry) Start(clock Clock) *Retrier {
@@ -114,6 +119,11 @@ type Retrier struct {
 	Retry
 	clock    Clock
 	deadline time.Time
+}
+
+// Left is what is left of the budget, 0 once it is spent.
+func (r *Retrier) Left() time.Duration {
+	return max(r.deadline.Sub(r.clock.Now()), 0)
 }
 
 // Wait waits before re-send n (1 for the first re-send of a challenge) and

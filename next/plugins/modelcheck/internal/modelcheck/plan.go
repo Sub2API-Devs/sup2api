@@ -115,13 +115,14 @@ func stateOf(results map[pairKey]model.Result, k pairKey) string {
 
 // counts are the states of a set of pairs.
 type counts struct {
-	Total        int `json:"total"`
-	Matched      int `json:"matched"`
-	Mismatched   int `json:"mismatched"`
-	Insufficient int `json:"insufficient"`
-	Pending      int `json:"pending"`
-	Running      int `json:"running"`
-	Error        int `json:"error"`
+	Total         int `json:"total"`
+	Matched       int `json:"matched"`
+	Mismatched    int `json:"mismatched"`
+	LowConfidence int `json:"low_confidence"`
+	Insufficient  int `json:"insufficient"`
+	Pending       int `json:"pending"`
+	Running       int `json:"running"`
+	Error         int `json:"error"`
 }
 
 func (c *counts) add(state string) {
@@ -131,6 +132,8 @@ func (c *counts) add(state string) {
 		c.Matched++
 	case model.StateMismatched:
 		c.Mismatched++
+	case model.StateLowConfidence:
+		c.LowConfidence++
 	case model.StateInsufficient:
 		c.Insufficient++
 	case model.StateRunning:

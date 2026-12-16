@@ -236,6 +236,20 @@ describe('shared usage search', () => {
     i18n.global.locale.value = locale
   })
 
+  it('filters operators by where the request came from, a source plugin as a named chip (CONTRACTS §163)', async () => {
+    const locale = i18n.global.locale.value
+    i18n.global.locale.value = 'zh'
+    const w = mount(UsageFilters, { props: { modelValue: { source: 'plugin', source_plugin: 'modelcheck' }, view: 'all' }, global })
+    const select = w.get('[data-testid="filter-source"]')
+    expect(select.findAll('option').map(option => option.text())).toEqual(['来源', '网关请求', '插件请求'])
+    expect(w.get('[data-filter-key="source_plugin"]').text()).toContain('来源插件：模型检测')
+    await select.setValue('1')
+    expect(applied(w)).toMatchObject({ source: 'gateway' })
+    const self = mount(UsageFilters, { props: { view: 'self', modelValue: {} }, global })
+    expect(self.find('[data-testid="filter-source"]').exists()).toBe(false)
+    i18n.global.locale.value = locale
+  })
+
   it('filters operators and users alike by whether the request was retried (CONTRACTS §98)', async () => {
     const locale = i18n.global.locale.value
     i18n.global.locale.value = 'zh'
@@ -372,7 +386,7 @@ describe('shared usage search', () => {
   })
 
   /** Every search field of an operator's request log who may read accounts, failed requests listed. */
-  const ALL_FIELDS = ['model', 'user', 'api_key', 'group', 'request_id', 'account', 'client_ip', 'protocol', 'conversion', 'retried', 'billing_status', 'status_code', 'error_type']
+  const ALL_FIELDS = ['model', 'user', 'api_key', 'group', 'request_id', 'account', 'client_ip', 'protocol', 'conversion', 'source', 'retried', 'billing_status', 'status_code', 'error_type']
 
   it('shows every search field at once with expandAll, no More filters to open, and chips only what has no field', async () => {
     const w = mount(UsageFilters, {

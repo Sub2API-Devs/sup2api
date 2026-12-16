@@ -57,8 +57,9 @@ func TestManifestShape(t *testing.T) {
 	if hp := perms[protocol.ProbePermission]; hp == nil || len(hp.Scope) != 0 {
 		t.Errorf("accounts.probe must be requested without a scope: %+v", hp)
 	}
-	if domains, _ := check.StringList(perms["net"].Scope, "domains"); !slices.Equal(domains, []string{"lm.ikale.io", "cdn.jsdmirror.com"}) {
-		t.Errorf("net domains = %v", domains)
+	// The reference data is built in (0.3.0): the plugin does not go online.
+	if perms["net"] != nil {
+		t.Errorf("net is requested: %+v", perms["net"])
 	}
 	want := map[string]string{
 		"GET /verifiers":         "modelcheck:read",
@@ -69,6 +70,7 @@ func TestManifestShape(t *testing.T) {
 		"GET /results":           "modelcheck:read",
 		"GET /summary":           "modelcheck:read",
 		"GET /mismatched":        "modelcheck:read",
+		"GET /history":           "modelcheck:read",
 		"POST /run":              "modelcheck:manage",
 	}
 	if len(m.Routes) != len(want) {

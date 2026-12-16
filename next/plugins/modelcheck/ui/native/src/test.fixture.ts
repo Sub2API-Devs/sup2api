@@ -48,6 +48,7 @@ export const summary = (matched: number, mismatched: number, total: number, extr
   total,
   matched,
   mismatched,
+  low_confidence: 0,
   insufficient: 0,
   pending: total - matched - mismatched,
   running: 0,
@@ -80,6 +81,8 @@ export const result = (over: Partial<Result>): Result => ({
   ],
   rounds_completed: 3,
   valid_samples: 3,
+  votes: { matched: 0, mismatched: 3, low_confidence: 0 },
+  reference_built_at: '2026-12-14T11:57:33.071Z',
   message: '',
   checked_at: 1_765_000_000,
   ...over
