@@ -72,7 +72,7 @@ func New(opts ...Option) *Plugin {
 		BroadcastMux: pluginsdk.NewBroadcastMux(),
 		log:          slog.Default(),
 		now:          time.Now,
-		verifiers:    verifier.NewRegistry(ikale.New(nil)),
+		verifiers:    verifier.NewRegistry(ikale.New()),
 		tasksOf:      func(h pluginsdk.Host) pluginsdk.Tasks { return h.Tasks() },
 	}
 	for _, o := range opts {

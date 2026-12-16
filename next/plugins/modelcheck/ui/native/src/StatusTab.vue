@@ -84,6 +84,7 @@ const cards = computed(() => [
   { key: '', label: t('stats.total'), value: stats.value.total, tone: 'primary' as const, icon: 'list' },
   { key: 'matched', label: t('stats.matched'), value: stats.value.matched, tone: 'success' as const, icon: 'check' },
   { key: 'mismatched', label: t('stats.mismatched'), value: stats.value.mismatched, tone: 'danger' as const, icon: 'x' },
+  { key: 'low_confidence', label: t('stats.low_confidence'), value: stats.value.low_confidence, tone: 'accent' as const, icon: 'info' },
   { key: 'insufficient', label: t('stats.insufficient'), value: stats.value.insufficient, tone: 'info' as const, icon: 'info' },
   { key: 'pending', label: t('stats.pending'), value: stats.value.pending, tone: 'warning' as const, icon: 'clock' }
 ])
