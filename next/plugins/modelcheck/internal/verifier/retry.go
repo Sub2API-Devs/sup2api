@@ -34,6 +34,8 @@ var transientCodes = map[string]bool{
 	"api_error":            true,
 	"transport_error":      true, // nothing, or a cut answer, came back
 	"invalid_answer":       true, // the core could not decode the answer stream (truncated)
+	"incomplete_answer":    true, // the answer did not finish normally (length, content filter, refusal, ...)
+	"probe_timeout":        true, // the probe ran past its timeout
 }
 
 // Retryable reports whether sending the prompt again may succeed: a busy or

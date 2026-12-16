@@ -114,8 +114,18 @@ export const inspectable = (a: CatalogAccount) => a.native_protocols.length > 0
 
 // ------------------------------------------------------------------ results
 
-export type State = 'matched' | 'mismatched' | 'insufficient' | 'pending' | 'running' | 'error'
-export const states: readonly State[] = ['mismatched', 'matched', 'insufficient', 'pending', 'running', 'error']
+export type State = 'matched' | 'mismatched' | 'low_confidence' | 'insufficient' | 'pending' | 'running' | 'error'
+export const states: readonly State[] = ['mismatched', 'matched', 'low_confidence', 'insufficient', 'pending', 'running', 'error']
+
+/** A round judges only when its top model has at least this calibrated probability (the Ikale site's 75%). */
+export const THRESHOLD = 0.75
+
+/** How the rounds of a verification voted; together they are the rounds run. */
+export interface Votes {
+  matched: number
+  mismatched: number
+  low_confidence: number
+}
 
 /** Answers one verifier round takes; a round with all of them valid gets a calibrated probability. */
 export const SAMPLES_PER_ROUND = 3
@@ -148,6 +158,10 @@ export interface Result {
   rounds_completed: number
   /** The most valid answers of one round (of SAMPLES_PER_ROUND). */
   valid_samples: number
+  /** null for results stored before 0.3.0. */
+  votes: Votes | null
+  /** built_at of the reference data the answers were scored with ('' before 0.3.0). */
+  reference_built_at: string
   message: string
   /** Unix seconds or RFC 3339; 0 / null = never. */
   checked_at: Timestamp
@@ -159,6 +173,7 @@ export interface Stats {
   total: number
   matched: number
   mismatched: number
+  low_confidence: number
   insufficient: number
   pending: number
   running: number
@@ -192,7 +207,7 @@ export async function fetchResults(q: ResultsQuery): Promise<ResultsBody> {
   }
 }
 
-export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, insufficient: 0, pending: 0, running: 0, error: 0 })
+export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, low_confidence: 0, insufficient: 0, pending: 0, running: 0, error: 0 })
 
 export interface RunBody {
   account_ids?: number[]
@@ -231,6 +246,75 @@ export function useRun(reload: () => unknown) {
 /** Row key of a (account, model) result. */
 export const resultKey = (r: { account_id: number; model: string }) => `${r.account_id}|${r.model}`
 
+// ------------------------------------------------------------------ history
+
+/** How the detector read one answer. */
+export interface Diagnostic {
+  parsed_numbers: number
+  minimum_numbers: number
+  accepted: boolean
+  raw_out_of_range_count: number
+}
+
+/** One send of a challenge. */
+export interface Attempt {
+  status?: number
+  error_code?: string
+  error?: string
+  finish_reason?: string
+  input_tokens?: number
+  output_tokens?: number
+  /** The answer, cut to 64 KiB; text_bytes is its full length. */
+  text: string
+  text_bytes: number
+  diagnostic?: Diagnostic
+}
+
+export interface Sample {
+  expected_count: number
+  attempts: Attempt[]
+  /** How the round's analysis read the last answer. */
+  diagnostic?: Diagnostic
+}
+
+export interface RoundTrace {
+  samples: Sample[]
+  /** The detector's decision: scored, partial, unscorable, not_model. */
+  analysis?: string
+  vote: 'matched' | 'mismatched' | 'low_confidence'
+  top_model?: string
+  top_probability?: number
+  valid_samples: number
+  error?: string
+}
+
+export interface HistoryRun {
+  id: number
+  model: string
+  state: State | string
+  reference_built_at: string
+  checked_at: Timestamp
+  summary: {
+    verifier: string
+    protocol: string
+    top_model: string
+    top_probability: number
+    probability_status: ProbabilityStatus
+    top_candidates: Candidate[] | null
+    rounds_completed: number
+    valid_samples: number
+    votes: Votes
+    message: string
+  }
+  rounds: RoundTrace[] | null
+}
+
+/** The last verifications of an account (5 per model), newest first per model. */
+export async function fetchHistory(accountId: number, model?: string): Promise<HistoryRun[]> {
+  const r = await api().get<{ items: HistoryRun[] | null } | null>('/history', { account_id: String(accountId), ...(model ? { model } : {}) })
+  return r?.items ?? []
+}
+
 // ------------------------------------------------------------------ account list decorations
 
 export interface SummaryModel {
@@ -240,6 +324,7 @@ export interface SummaryModel {
   top_probability: number
   probability_status?: ProbabilityStatus
   valid_samples?: number
+  votes?: Votes | null
 }
 
 export interface AccountSummary extends Stats {
@@ -346,7 +431,7 @@ export function errorMessage(e: unknown, fallback: string): string {
 
 /** Badge tone of a result state. */
 export const stateTone = (s: string): Tone =>
-  (({ matched: 'success', mismatched: 'danger', insufficient: 'gray', pending: 'gray', running: 'info', error: 'warning' }) as Record<string, Tone>)[s] ?? 'gray'
+  (({ matched: 'success', mismatched: 'danger', low_confidence: 'purple', insufficient: 'gray', pending: 'gray', running: 'info', error: 'warning' }) as Record<string, Tone>)[s] ?? 'gray'
 
 /** The ✓ / ✗ / ? mark of a state. */
 export const stateMark = (s: string) => (s === 'matched' ? '✓' : s === 'mismatched' ? '✗' : '?')
@@ -360,6 +445,23 @@ export const calibrated = (r: { probability_status?: string }) => r.probability_
 /** A verdict's confidence: its probability in percent, or "confidence unavailable · based on n/3 valid samples". */
 export const confidence = (r: { probability_status?: string; top_probability: number; valid_samples?: number }) =>
   calibrated(r) ? percent(r.top_probability) : useMcHost().t('status.noConfidence', { n: r.valid_samples ?? 0, total: SAMPLES_PER_ROUND })
+
+/**
+ * The vote of the rounds: "matched 2/3" for a matched verdict, "mismatched
+ * 2/3" for a mismatched one, else every count ("matched 1 · mismatched 1 ·
+ * low confidence 1 of 3 rounds"); '' without votes (before 0.3.0).
+ */
+export function votesText(state: string, v: Votes | null | undefined): string {
+  if (!v) return ''
+  const t = useMcHost().t
+  const n = v.matched + v.mismatched + v.low_confidence
+  if (state === 'matched') return t('votes.matched', { m: v.matched, n })
+  if (state === 'mismatched') return t('votes.mismatched', { m: v.mismatched, n })
+  return t('votes.all', { m: v.matched, x: v.mismatched, l: v.low_confidence, n })
+}
+
+/** The date of a reference data built_at ("2026-12-14"), or ''. */
+export const referenceDate = (builtAt: string | null | undefined) => (builtAt ?? '').slice(0, 10)
 
 /** "Top-3: a 91.2% · b 6.1% · c 1.9%" body (without the prefix). */
 export const candidatesText = (c: Candidate[] | null | undefined) => (c ?? []).slice(0, 3).map(x => `${x.model} ${percent(x.probability)}`).join(' · ')

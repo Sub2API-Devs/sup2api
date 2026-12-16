@@ -135,8 +135,37 @@ func (s store) saveResult(ctx context.Context, r model.Result) error {
 	return s.with(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "account_id"}, {Name: "model"}},
 		DoUpdates: clause.AssignmentColumns([]string{"verifier", "protocol", "state", "top_model", "top_probability",
-			"probability_status", "top_candidates", "rounds_completed", "valid_samples", "message", "checked_at", "updated_at"}),
+			"probability_status", "top_candidates", "rounds_completed", "valid_samples", "rounds_planned", "votes_matched",
+			"votes_mismatched", "reference_built_at", "message", "checked_at", "updated_at"}),
 	}).Create(&r).Error
+}
+
+// runRetention is how many verifications of an (account, model) the
+// history keeps.
+const runRetention = 5
+
+// saveRun adds a verification to the history of its pair and drops what is
+// past runRetention. A failed trim leaves an extra run until the next one.
+func (s store) saveRun(ctx context.Context, r model.Run) error {
+	if err := s.with(ctx).Create(&r).Error; err != nil {
+		return err
+	}
+	newest := s.with(ctx).Model(&model.Run{}).Select("id").Where("account_id = ? AND model = ?", r.AccountID, r.Model).
+		Order("id DESC").Limit(runRetention)
+	return s.with(ctx).Where("account_id = ? AND model = ? AND id NOT IN (?)", r.AccountID, r.Model, newest).
+		Delete(&model.Run{}).Error
+}
+
+// runs reads the history of an account, of one model when model is not
+// empty, newest first.
+func (s store) runs(ctx context.Context, accountID int64, modelName string) ([]model.Run, error) {
+	q := s.with(ctx).Where("account_id = ?", accountID)
+	if modelName != "" {
+		q = q.Where("model = ?", modelName)
+	}
+	var out []model.Run
+	err := q.Order("model, id DESC").Find(&out).Error
+	return out, err
 }
 
 // setError puts one pair in the error state with message, keeping its
