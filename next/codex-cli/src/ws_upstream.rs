@@ -166,7 +166,12 @@ impl AccountConns {
         if !taken {
             return Ok(None);
         }
-        let renew = tokio::spawn(Self::renew_loop(Arc::clone(self), skey.clone(), id.clone()));
+        let renew = tokio::spawn(Self::renew_loop(
+            Arc::clone(self),
+            skey.clone(),
+            id.clone(),
+            limit,
+        ));
         Ok(Some(AccountSlot {
             lease: Some(Lease {
                 conns: Arc::clone(self),
@@ -177,13 +182,20 @@ impl AccountConns {
         }))
     }
 
-    async fn renew_loop(self: Arc<Self>, key: String, id: String) {
+    /// Renews the lease `id` every `renew_every`. A lease that expired
+    /// meanwhile (the store was down longer than its TTL) comes back only
+    /// while the account has room under `limit`: other nodes may have taken
+    /// its slot, and the cap holds over this connection.
+    async fn renew_loop(self: Arc<Self>, key: String, id: String, limit: usize) {
         loop {
             tokio::time::sleep(self.renew_every).await;
             let ttl = self.lease_ttl;
             let res = state_backend::update(&*self.backend, &key, Some(ttl), |cur| {
                 let now = state_backend::now_ms();
                 let mut table = LeaseTable::live(cur, now);
+                if !table.0.contains_key(&id) && table.0.len() >= limit {
+                    return (Next::Keep, ());
+                }
                 table.0.insert(id.clone(), now + ttl.as_millis() as u64);
                 (table.next(), ())
             })
@@ -1783,6 +1795,43 @@ mod tests {
         let down = Arc::new(AccountConns::new(Arc::new(state_backend::DownBackend)));
         assert!(down.acquire("account:7", Some(3)).await.is_err());
         assert!(matches!(down.acquire("account:7", None).await, Ok(Some(_))));
+    }
+
+    /// A lease that expired while it could not be renewed does not push the
+    /// account over its cap when the renewals resume: it comes back only
+    /// once there is room.
+    #[tokio::test]
+    async fn expired_lease_renewal_respects_the_cap() {
+        let shared = state_backend::memory();
+        let node = |ttl_ms: u64, renew_ms: u64| {
+            Arc::new(AccountConns {
+                backend: shared.clone(),
+                lease_ttl: Duration::from_millis(ttl_ms),
+                renew_every: Duration::from_millis(renew_ms),
+            })
+        };
+        let (n1, n2) = (node(300, 800), node(60_000, 60_000));
+        let a = n1.acquire("account:9", Some(1)).await.unwrap().unwrap();
+        // a's lease lapses before its first renewal; node 2 takes the slot.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let b = n2.acquire("account:9", Some(1)).await.unwrap().unwrap();
+        // a's renewal (at 800 ms) finds the account full and stays out.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(n2.open("account:9").await, 1);
+        b.release().await;
+        assert_eq!(n2.open("account:9").await, 0);
+        // With room again a later renewal counts a again.
+        let mut back = false;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if n2.open("account:9").await == 1 {
+                back = true;
+                break;
+            }
+        }
+        assert!(back, "a's lease did not come back");
+        a.release().await;
+        assert_eq!(n2.open("account:9").await, 0);
     }
 
     #[test]
