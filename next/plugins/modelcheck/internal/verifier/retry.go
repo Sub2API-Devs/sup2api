@@ -101,12 +101,13 @@ type Retry struct {
 }
 
 // DefaultRetry: a challenge is sent up to 3 times, the re-sends after about
-// 2 s and 5 s. A probe waits for the complete answer, so it takes as long
-// as the account needs to finish it; the plugin bounds each probe (180 s,
-// a re-send also by what is left of the budget). Re-sends start within 4
-// minutes of the start, which keeps one verification well inside the batch
-// run's soft stop (softStop).
-var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 4 * time.Minute}
+// 2 s and 5 s. A probe waits for the complete answer, up to the plugin's
+// 10-minute limit, and a re-send is bounded by what is left of the budget.
+// The budget is as long as one probe: a challenge that failed fast (busy,
+// cut, too few numbers) is still sent again, one that took the whole limit
+// is not, so re-sends never stretch a verification past one probe's time
+// per round (the batch run's window, runWindow, counts on that).
+var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 10 * time.Minute}
 
 // Start begins the retry budget of one verification.
 func (r Retry) Start(clock Clock) *Retrier {

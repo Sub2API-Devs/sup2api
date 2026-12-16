@@ -58,13 +58,19 @@ func isAbsent(err error) bool {
 // meanwhile, and pairs marked while a run goes on join its next pass.
 const batchKey = "batch"
 
-// softStop is how long before its deadline a run stops starting
-// verifications: it then continues in a new run (ContinueAfter) instead of
-// being cut by the task timeout.
-// A verification takes 2-3 minutes, more when it re-sends challenges
-// (verifier.DefaultRetry: re-sends start within 4 minutes, then the rounds
-// left run), so this leaves room for the longest.
-const softStop = 10 * time.Minute
+// runWindow is how long before its deadline a run stops starting
+// verifications of rounds rounds: the longest such a verification takes,
+// so that one started in time is never cut by the run's end. The run then
+// continues in a new run (ContinueAfter) with the pairs left running.
+//
+// Each round's first sends go at once and take at most probeTimeoutMax;
+// re-sends end within the retry budget (verifier.DefaultRetry, as long as
+// one probe), which the first round's sends already use up when they take
+// that long: a verification takes at most rounds × probeTimeoutMax, plus a
+// minute for the waits and the analysis and probeStoreMargin to store it.
+func runWindow(rounds int) time.Duration {
+	return time.Duration(verifier.ClampRounds(rounds))*probeTimeoutMax + time.Minute + probeStoreMargin
+}
 
 // enqueue marks the pairs running and queues the JobManual run that
 // verifies them; if it cannot be queued they are put in the error state.
@@ -125,9 +131,12 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 		return pluginsdk.JobResult{}, err
 	}
 	t := &tally{failed: map[pairKey]error{}}
-	stopAt := stopTime(ctx)
 	for {
 		b, err := p.nextBatch(ctx, s, t.failedOn)
+		var stopAt time.Time
+		if b != nil {
+			stopAt = stopTime(ctx, b.cfg.Rounds)
+		}
 		switch {
 		case err != nil || b == nil:
 			return t.result(), errors.Join(err, t.err())
@@ -142,13 +151,21 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 	}
 }
 
-// stopTime is when a run stops starting verifications (zero: never).
-func stopTime(ctx context.Context) time.Time {
+// stopTime is when a run stops starting verifications of rounds rounds
+// (zero: never).
+func stopTime(ctx context.Context, rounds int) time.Time {
 	d, ok := ctx.Deadline()
 	if !ok {
 		return time.Time{}
 	}
-	return d.Add(-softStop)
+	return d.Add(-runWindow(rounds))
+}
+
+// runEnding reports a run whose end cuts what it is doing: its context is
+// done, or its probes are already bounded by its deadline (probeTimeout).
+func runEnding(ctx context.Context) bool {
+	d, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && time.Until(d) <= probeStoreMargin+5*time.Second
 }
 
 func due(stopAt time.Time) bool { return !stopAt.IsZero() && !time.Now().Before(stopAt) }
@@ -247,6 +264,7 @@ type tally struct {
 	mu      sync.Mutex
 	done    counts
 	skipped int
+	cut     int
 	failed  map[pairKey]error
 }
 
@@ -258,6 +276,8 @@ func (t *tally) add(k pairKey, state string, err error) {
 		t.failed[k] = err
 	case state == stateSkipped:
 		t.skipped++
+	case state == stateCut:
+		t.cut++
 	default:
 		t.done.add(state)
 	}
@@ -279,6 +299,9 @@ func (t *tally) result() pluginsdk.JobResult {
 	if t.skipped > 0 {
 		msg += fmt.Sprintf("; skipped %d of disabled accounts", t.skipped)
 	}
+	if t.cut > 0 {
+		msg += fmt.Sprintf("; %d cut by the run's end, verified again next", t.cut)
+	}
 	return pluginsdk.JobResult{Count: c.Total, Message: msg}
 }
 
@@ -294,8 +317,12 @@ func (t *tally) err() error {
 }
 
 // stateSkipped is what verifyPair returns for a pair of an account that
-// may not be probed (it stores it as an error).
-const stateSkipped = "skipped"
+// may not be probed (it stores it as an error); stateCut for a
+// verification the run's end cut, left running for the next run.
+const (
+	stateSkipped = "skipped"
+	stateCut     = "cut"
+)
 
 // verifyPair verifies one (account, model) of the batch now, stores the
 // verdict and then reconciles the account's automatic state. An account
@@ -320,6 +347,16 @@ func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, e
 	// The verdict is stored even when the run's context ends meanwhile.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if done.result.State == model.StateError && runEnding(ctx) {
+		// Cut by the run's end, not failed: its rounds go into the history
+		// and the pair stays running, verified again by the next run.
+		if done.run != nil {
+			if err := b.s.saveRun(wctx, *done.run); err != nil {
+				p.log.Warn("modelcheck: store the verification's history failed", "account_id", k.AccountID, "model", k.Model, "error", err.Error())
+			}
+		}
+		return stateCut, nil
+	}
 	if err := b.s.saveResult(wctx, done.result); err != nil {
 		return "", err
 	}
@@ -412,8 +449,9 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 }
 
 const (
-	// probeTimeoutMax is how long one probe may take at most.
-	probeTimeoutMax = 180 * time.Second
+	// probeTimeoutMax is how long one probe may take at most (the user's
+	// 10 minutes; the core allows 15).
+	probeTimeoutMax = 10 * time.Minute
 	// probeStoreMargin is the time a probe leaves before the run's
 	// deadline, to store the verdict.
 	probeStoreMargin = 30 * time.Second
