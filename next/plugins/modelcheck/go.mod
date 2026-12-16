@@ -47,3 +47,5 @@ require (
 replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
 
 replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+
+replace github.com/Ikaleio/dubias/sdk/go => ./third_party/lmfpd
