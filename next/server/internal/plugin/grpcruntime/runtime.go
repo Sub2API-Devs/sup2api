@@ -241,6 +241,26 @@ func (r *Runtime) untrackInstance(inst *Instance) {
 	}
 }
 
+// RefreshPlugin refreshes every local instance of plugin key (draining
+// ones included) now: the writer of a grant calls it after the commit, so
+// this node's next Host call already sees the new grants and the calls
+// running under a revoked or changed one are cancelled (fence.go). Other
+// nodes follow on plugin:events or their reconcile pass. Errors are logged:
+// the reconcile loop retries.
+func (r *Runtime) RefreshPlugin(ctx context.Context, key string) {
+	r.mu.Lock()
+	insts := make([]*Instance, 0, len(r.instances[key]))
+	for inst := range r.instances[key] {
+		insts = append(insts, inst)
+	}
+	r.mu.Unlock()
+	for _, inst := range insts {
+		if err := inst.Refresh(ctx); err != nil {
+			r.log.WarnContext(ctx, "plugin refresh after grant change failed", "plugin", key, "version", inst.pkg.Version, "err", err)
+		}
+	}
+}
+
 func New(o Options) (*Runtime, error) {
 	if o.DB == nil || o.Redis == nil || o.Cipher == nil || o.Node == nil || o.Launcher == nil {
 		return nil, errors.New("grpcruntime: DB, Redis, Cipher, Node and Launcher are required")
@@ -358,6 +378,7 @@ type settings struct {
 	egress      string
 	limits      resourceLimits
 	fingerprint string
+	fences      map[string]grantFence // per grant, fence.go
 }
 
 type resourceLimits struct {

@@ -160,6 +160,7 @@ func newInstance(rt *Runtime, pkg *registry.Package, binPath, sum string, st *se
 	for _, c := range pkg.Manifest.Capabilities {
 		i.caps[c.ID] = true
 	}
+	carryFences(nil, st)
 	i.settings.Store(st)
 	rt.trackInstance(i)
 	return i
@@ -614,7 +615,7 @@ func verifySocketInsideRunDir(runDir, sockAddr string) error {
 // own: a receive limit of math.MaxInt32, gRPC's own ceiling for one
 // message, not a limit of ours.
 func hostServerOptions() []grpc.ServerOption {
-	return []grpc.ServerOption{grpc.MaxRecvMsgSize(math.MaxInt32)}
+	return []grpc.ServerOption{grpc.MaxRecvMsgSize(math.MaxInt32), grpc.ChainUnaryInterceptor(fenceUnary)}
 }
 
 // verifyHealth requires a healthy plugin before it is used.
@@ -851,6 +852,9 @@ func (i *Instance) Refresh(ctx context.Context) error {
 	// Host authorization changes (especially revocation) apply immediately;
 	// a plugin cannot delay them by failing Configure. Its acknowledgement is
 	// tracked separately so a transient RPC error is retried on the next pass.
+	// Host calls running under a grant this revokes or changes are cancelled
+	// (carryFences).
+	carryFences(i.settings.Load(), st)
 	i.settings.Store(st)
 	if i.pkg != nil {
 		i.rt.markTransportRequired(i.pkg.Key, i.pkg.Manifest)
