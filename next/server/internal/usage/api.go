@@ -84,6 +84,10 @@ type Record struct {
 	// (anomalies.answer, CONTRACTS §153), else core.AnswerSourcePassthrough.
 	// Hidden from self-service views like upstream_protocol.
 	AnswerSource string `json:"answer_source,omitempty"`
+	// SourcePlugin is the key of the plugin that made the request outside
+	// the gateway (an account probe, CONTRACTS §163), "" for a gateway
+	// request. Such a record has no user and is free.
+	SourcePlugin string `json:"source_plugin"`
 	// StandardCost is the cost at the global price (standardCost). The
 	// export reads it.
 	StandardCost decimal.Decimal `json:"-"`
@@ -167,7 +171,8 @@ const recordColumns = `u.id, u.request_id, u.client_request_id, u.created_at, u.
 	u.cache_creation_tokens, u.cache_creation_1h_tokens, u.image_input_tokens, u.image_output_tokens, u.total_cost, u.rate_multiplier, u.billing_status,
 	u.billing_mode, u.matched_tier, u.latency_ms, u.first_token_ms, u.upload_ms, u.sticky_hit, u.client_ip, u.conversion,
 	CASE WHEN u.attempts > 1 THEN u.anomalies->>'` + core.AnomalyAttempts + `' END,
-	CASE WHEN jsonb_exists(u.anomalies, '` + core.AnomalyAnswer + `') THEN '` + core.AnswerSourcePlugin + `' ELSE '` + core.AnswerSourcePassthrough + `' END, ` + standardCost
+	CASE WHEN jsonb_exists(u.anomalies, '` + core.AnomalyAnswer + `') THEN '` + core.AnswerSourcePlugin + `' ELSE '` + core.AnswerSourcePassthrough + `' END, ` + standardCost + `,
+	u.source_plugin`
 
 const recordJoins = `LEFT JOIN users us ON us.id = u.user_id
 	LEFT JOIN api_keys k ON k.id = u.api_key_id
@@ -182,7 +187,7 @@ func (r *Record) scanTargets() []any {
 		&r.ErrorMessage, &r.Attempts, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens,
 		&r.CacheCreationTokens, &r.CacheCreation1hTokens, &r.ImageInputTokens, &r.ImageOutputTokens, &r.TotalCost, &r.RateMultiplier, &r.BillingStatus,
 		&r.BillingMode, &r.MatchedTier, &r.LatencyMs, &r.FirstTokenMs, &r.UploadMs, &r.StickyHit, &r.ClientIP, (*store.Bytes)(&r.Conversion),
-		(*store.Bytes)(&r.AttemptTrail), &r.AnswerSource, &r.StandardCost}
+		(*store.Bytes)(&r.AttemptTrail), &r.AnswerSource, &r.StandardCost, &r.SourcePlugin}
 }
 
 // recordQuery selects the records f keeps, newest first.
@@ -430,7 +435,8 @@ func parseFilter(c *gin.Context, self *int64, view trailView) (store.Conds, erro
 		}
 	}
 	for _, x := range []struct{ q, col string }{{"model", "u.model"}, {"platform", "u.platform"}, {"billing_status", "u.billing_status"},
-		{"client_request_id", "u.client_request_id"}, {"protocol", "u.protocol"}, {"endpoint", "u.endpoint"}, {"error_type", "u.error_type"}} {
+		{"client_request_id", "u.client_request_id"}, {"protocol", "u.protocol"}, {"endpoint", "u.endpoint"}, {"error_type", "u.error_type"},
+		{"source_plugin", "u.source_plugin"}} {
 		if v := c.Query(x.q); v != "" {
 			f.And(x.col+" = ?", v)
 		}
@@ -462,6 +468,17 @@ func parseFilter(c *gin.Context, self *int64, view trailView) (store.Conds, erro
 		if at != "" {
 			f.And("u.account_type = ?", at)
 		}
+	}
+	// source: "gateway" keeps the gateway's requests, "plugin" those a
+	// plugin made outside it (source_plugin names one).
+	switch c.Query("source") {
+	case "":
+	case "gateway":
+		f.And("u.source_plugin = ''")
+	case "plugin":
+		f.And("u.source_plugin <> ''")
+	default:
+		return nil, core.ErrInvalidArgument.WithMessage("source must be gateway or plugin")
 	}
 	if v := c.Query("retried"); v != "" {
 		retried, err := strconv.ParseBool(v)
@@ -1080,6 +1097,10 @@ func (s *Service) summaryRows(c *gin.Context, f store.Conds, groups groupBys, or
 	}
 	if groupKey == "hour" && end.Sub(from) > maxHourSpan {
 		return nil, core.ErrInvalidArgument.WithMessage("group_by=hour covers at most 31 days")
+	}
+	if groupKey == "user" {
+		// A plugin's request (an account probe, CONTRACTS §163) has no user.
+		f.And("u.user_id <> 0")
 	}
 	sh, spanTZ := summaryShapeOf(groupKey, tz, loc)
 	rollable := summaryRollable(c, groupKey)

@@ -4,6 +4,7 @@ import { logRangeBounds, rangeBounds, type RangeKey } from '@sub2api/ui'
 import type { LocationQuery } from 'vue-router'
 import { entityOf, isEntityId, type EntityKind } from '@/components/entity/entities'
 import { lookupEntities, useEntityNames } from '@/components/entity/lookup'
+import { sourceLabelKey } from './usage'
 import type { UsageView } from './view'
 
 /**
@@ -124,7 +125,7 @@ export interface UsageSearchContext {
 
 /** Parameters the search keeps without a field of its own: set by a link or a table action, shown as removable chips. */
 const HIDDEN = ['group_name', 'success', 'status_code', 'error_type', 'client_request_id', 'platform', 'endpoint', 'stream']
-const ADMIN_HIDDEN = ['plugin_key', 'account_type', 'node_id', 'upstream_model', 'upstream_protocol']
+const ADMIN_HIDDEN = ['plugin_key', 'account_type', 'node_id', 'upstream_model', 'upstream_protocol', 'source_plugin']
 const ACCOUNT_HIDDEN = ['success', 'status_code', 'error_type', 'platform', 'endpoint', 'stream', 'plugin_key', 'account_type']
 
 /**
@@ -145,7 +146,7 @@ export function usageSearchLayout(c: UsageSearchContext) {
     ...(admin && c.accounts ? ['account'] : []),
     'client_ip',
     'protocol',
-    ...(admin ? ['conversion'] : []),
+    ...(admin ? ['conversion', 'source'] : []),
     ...outcome,
     'billing_status',
     ...failure
@@ -194,6 +195,7 @@ export function useUsageSearchLabels(
       conversion: choices('conversion', CONVERSION_FILTERS.map(v => ({ value: v, label: t(conversionFilterLabel(v)) }))),
       success: choices('success', [{ value: 'true', label: t('usage.success.ok') }, { value: 'false', label: t('usage.success.failed') }]),
       retried: choices('retried', [{ value: 'true', label: t('usage.attempts.filterYes') }, { value: 'false', label: t('usage.attempts.filterNo') }]),
+      source: choices('source', [{ value: 'gateway', label: t('usage.source.gateway') }, { value: 'plugin', label: t('usage.source.plugin') }]),
       billing_status: choices('billing_status', ['billed', 'free', 'pending', 'failed'].map(v => ({ value: v, label: t(`usage.billing.status.${v}`) }))),
       stream: choices('stream', [{ value: 'true', label: t('usage.stream') }, { value: 'false', label: t('usage.nonStream') }])
     }
@@ -205,6 +207,7 @@ export function useUsageSearchLabels(
     const kind = ID_PARAM_KINDS[key]
     if (kind) return names.label(kind, value)
     if (key === 'error_type' && te(`usage.errors.${value}`)) return t(`usage.errors.${value}`)
+    if (key === 'source_plugin' && te(sourceLabelKey(value))) return t(sourceLabelKey(value))
     return options.value[key]?.find(o => o.value === value && value !== '')?.label ?? value
   }
   return { label, options, suggestions, valueLabel }

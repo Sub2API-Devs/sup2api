@@ -1151,6 +1151,8 @@ export interface UsageLog {
   conversion?: ConversionTrace | null
   /** Absent on rows recorded before it. */
   answer_source?: AnswerSource | ''
+  /** The key of the plugin that made the request outside the gateway (an account probe, CONTRACTS §163): no user, free; '' for a gateway request. */
+  source_plugin?: string
   endpoint: string
   model: string
   upstream_model?: string

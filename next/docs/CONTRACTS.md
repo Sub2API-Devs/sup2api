@@ -11195,7 +11195,7 @@ codex 全部上游请求：
 
 ### 163.2 `ProbeAccountModel`
 
-请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数。
+请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）、`timeout_seconds`（整条探测的时限，含插件调用、发送和把回答读完；0 取默认 300 秒（`protocol.ProbeDefaultTimeout`），大于 900 截到 900（`ProbeMaxTimeout`），负数拒绝；讨论串 #67 起）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数；时限由 `protocol.ProbeTimeout` 算出。
 
 选协议：账号类型原生声明、账号对该模型原生开放的上述四个协议里，按 `model_protocols` 的顺序取第一个；账号 `models` 不含该模型、或没有这样的协议时返回 `FAILED_PRECONDITION`（核心错误码 `no_native_protocol`），绝不走转换。账号不存在为 `NOT_FOUND`，账号类型的插件未启用为 `UNAVAILABLE`。
 
@@ -11207,9 +11207,37 @@ codex 全部上游请求：
 4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
 5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
 6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
-7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码，拼接文本增量作为 `text`；流里的错误事件作为失败。
+7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的部分：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
 
-非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不写使用记录、不计费、不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；只记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、耗时，不含提示词与回答）。
+**完整回答**（讨论串 #67，用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
+
+| 结束事件（IR `Finish`） | `finish_reason` |
+|---|---|
+| `REASON_STOP` 且上游原词为空、`completed`（Responses）、`stop`（Chat）、`end_turn` / `stop_sequence`（Anthropic）、`STOP`（Gemini） | `stop` |
+| `REASON_STOP` 的其他原词：Anthropic `pause_turn`、Gemini `OTHER` / `FINISH_REASON_UNSPECIFIED` | `other` |
+| `REASON_LENGTH`（Chat `length`、Responses `incomplete` 的 `max_output_tokens`、Anthropic `max_tokens`、Gemini `MAX_TOKENS`） | `length` |
+| `REASON_FILTER` 且原词为 `refusal`（Anthropic） | `refusal` |
+| 其他 `REASON_FILTER`（Chat / Responses `content_filter`、Gemini `SAFETY` 等） | `content_filter` |
+| `REASON_TOOL` | `tool_calls` |
+| `REASON_UNSPECIFIED` | `other` |
+| 没有收到结束事件（流被截断、超时、出错） | `""` |
+
+上游写了不在上表里的结束原因时不放宽：例如 Chat 兼容上游返回非标准的 `finish_reason`（`eos`、`end` 等），Chat 读取器把未知原词记为 `REASON_STOP` 并保留原词，原词不在正常结束的列表里，归一为 `other`，探测按 `incomplete_answer` 失败（用户要求“必须正常结束”，讨论串 #67）。
+
+2xx 且解码成功但 `finish_reason` 不是 `"stop"`：`ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因（没有结束事件时说明回答没有结束），`text`、`finish_reason`、两个 token 数照常返回。
+
+**时限**：超过 `timeout_seconds` 仍没有完整回答时，`ok=false`、`error_code="probe_timeout"`、`error_message` 写明时限，`text` 是已经收到并解码的部分（插件写回答的端点也一样）；时限内完整结束的回答即使时限恰好在之后到达仍按正常结果返回。
+
+非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、结束原因、耗时，不含提示词与回答）。
+
+**使用记录**（讨论串 #67，用户决定：每条 probe 写一条使用记录但不计费）：每次真正开始的探测（请求检查与选协议通过之后，含出口、构建失败和超时）都经 `core.Settler.Submit` 写一行 `usage_logs`，**不扣费**：
+
+- `source_plugin` 为调用插件的 key（迁移 0135 新增列，`varchar(64)`，网关请求为 `''`；`core.UsageRecord.SourcePlugin`）；`user_id`、`api_key_id`、`group_id` 为 0（无外键，不属于任何用户）；`account_id`、`plugin_key` / `plugin_version`（账号类型的插件）、`account_type`、`platform`、`protocol` / `upstream_protocol`（探测协议）、`endpoint`、`model`（客户端模型）、`upstream_model`、`stream`、`status_code`、`success`（= `ok`）、`error_type`（= `error_code`，如 `incomplete_answer`、`probe_timeout`）、`error_message`、token（`usage_semantics` 为 `inclusive`）、`latency_ms`（整条探测）、`created_at`（探测开始）、`request_id`（与 `RequestMeta.request_id` 相同的 `probe-<uuid>`）。
+- `billing_status = 'free'`、`total_cost = 0`、`base_cost` 为 NULL：用户余额与账本、Key 额度（`apikey_quota_track` 只算 `billed`/`reserved`）、账号用量里的费用（`account_usage_*` 同样只算 `billed`/`reserved`）、统计与小时汇总里的费用都不计入；请求数与 token 计入账号用量和按模型等维度的统计（这是账号上游真实发生的用量；概览与按用户汇总除外，见下）。不发 `usage.recorded` 事件。
+- 参考成本：模型有价格时（`core.Pricer.Resolve`，分组 0 即全局价，倍率 1）记录带上价格，`usage` 按与计费相同的 `priceOf` 计算，结果只写进 `billing_detail.reference_cost`（`billing_detail.total_cost` 为 0，`breakdown`、`tier` 等照常）；没有价格或计算失败时没有参考成本。
+- 统计：运营方与用户自己的概览（`/usage/overview`、`/me/usage/overview`：各窗口总量、今日活跃用户）和 `group_by=user` 的汇总按 `user_id <> 0` 排除探测记录（小时汇总也带 `user_id` 维度，照样可用）；账号侧（§103.5）的概览与汇总保留它们；其他维度的运营方汇总照常计入请求数与 token。导出的“用户”列对探测记录写来源名称（`modelcheck` 为“模型检测”/“Model check”，其他为 `plugin:<key>`）。
+- 控制台使用记录接口：列表与详情多 `source_plugin` 字段；`source=gateway|plugin`（其他值 400）按来源筛选、`source_plugin=<key>` 精确筛选（两者都不走小时汇总）。界面在“用户”处显示来源名称（`usage.sources.<key>`，`modelcheck` 为“模型检测”，没有文案时显示 key），管理员筛选的“更多筛选”里有“来源”，计费详情显示“参考费用（不计费）”。
+- 账号控制台的“测试”不经这条路径，仍不写使用记录。
 
 ### 163.3 `SetInspectedAccountAutoState`
 
@@ -11219,7 +11247,7 @@ codex 全部上游请求：
 
 ### 163.4 测试
 
-`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`。
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`；讨论串 #67：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
 
 ## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13，讨论串 #49 块 B、C；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
 
@@ -11312,6 +11340,23 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **等价模型**（`verifier.Equivalent`）：判定相符时，`gpt-6-astra` 与 `gpt-6.1-sol` 视为同一模型，因为指纹区分不了它们，Ikale 官网有说明。等价组表在 `verifier.equivalentModels`。规则里的模型名匹配（`SameModel`）不受影响。
 - **跳过停用账号**：账号目录状态为 `disabled`（管理员停用）或 `error` 的账号，“立即检测”、新纳入首检和定时巡检都不入队。`auto_disabled` 照常检测，这样插件重新相符后才能解除自己加的停用。批任务开始检测每个（账号、模型）前再看一次账号状态：账号目录超过 1 分钟就重读。期间被停用的账号不发探测，该对象记为 `error`（`skipped: the account is disabled`），运行消息里另计 `skipped`。
 - **界面**：状态“样本不足 / Insufficient samples”。结果表、账号详情、账号列表浮层对没有置信度的结论显示“置信度不可用 · 基于 n/3 条有效样本”，不显示百分比、概率条和 Top-3。浮层头部显示“n 个样本不足”。“检测结果”页多一张“样本不足”计数卡。
+
+### 164.10 0.3.0：75% 阈值与各轮计票、置信度不足、检测明细、参考库随插件内置（2026-12-16，讨论串 #67，用户决定见 `.project-files/thread67/discussion.md` §0.1；插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
+
+本节取代 §164.9 里“只要有一轮校准，就按校准概率判定”、§164.5 里只看 `mismatched` / `matched` 的说法和自动停用原因里的 `top match`，其余照旧。
+
+- **判定口径（官网与 CLI 口径）**：每轮由 SDK 单独打分。一轮有校准概率、且第一名概率 **≥ 0.75**（`verifier.Threshold`，Ikale 官网“置信度不足”的分界）才投票：第一名与声称模型等价（`verifier.Equivalent`，`gpt-6-astra` ≡ `gpt-6.1-sol` 仍生效）投“相符”，否则投“不符”；低于 0.75、只有排名（`partial`）或没出排名的轮投“置信度不足”。结论按**配置的轮数取过半数**（3 轮要 2 票，5 轮要 3 票，1 轮要 1 票）：相符票过半为 `matched`，不符票过半为 `mismatched`，否则为新状态 **`low_confidence`**（“置信度不足”）；一轮校准都没有仍为 `insufficient`。`low_confidence` 与 `insufficient` 一样不触发自动停用也不解除，“指纹不符”芯片与 `/mismatched` 不计入。各校准轮概率的平均仍用来排候选（`top_probability`、Top-3），只作参考显示。
+- **有效性跟 SDK**：是否补发不再照抄门槛，改为对单条回答调 `Analyze([]Output{o})`，看 `Diagnostics[0].Accepted`。可补发的错误码加核心 probe 契约的 `incomplete_answer`（回答未正常结束：截断、拒答、内容过滤等）和 `probe_timeout`。
+- **检测明细**：新表 `plg_modelcheck__runs`（`id bigserial`、`account_id`、`model`、`state`、`reference_built_at`、`summary jsonb`、`rounds jsonb`、`checked_at`，索引 `(account_id, model, id)`），每次检测写一行，每个（账号、模型）只留最新 5 行（`runRetention`）。`summary` 是结论（`verifier`、`protocol`、`top_model`、`top_probability`、`probability_status`、`top_candidates`、`rounds_completed`、`valid_samples`、`votes`、`message`）；`rounds` 是每轮的 `vote`、SDK 的 `analysis`（`scored` / `partial` / `unscorable` / `not_model`）、`top_model`、`top_probability`、`valid_samples`、`error`，以及每道题的 `expected_count`、本轮分析的 `diagnostic`，和每次发送（`attempts`）的 `status`、`error_code`、`error`、`finish_reason`、`input_tokens`、`output_tokens`、`text`（回答原文，每条最多 64 KiB，`verifier.MaxStoredText`，按 UTF-8 边界截断）、`text_bytes`（原长）、`diagnostic`（SDK 对这条回答单独的 `parsed_numbers`、`minimum_numbers`、`accepted`、`raw_out_of_range_count`）。检测整体失败（所有轮都没排名）也记明细；配置变更或账号停用导致的跳过不记。
+- **结果表**：迁移 `0003` 给 `plg_modelcheck__results` 加 `rounds_planned`、`votes_matched`、`votes_mismatched`（置信度不足票 = 轮数 − 两者）、`reference_built_at`（打分所用参考库的 `built_at`）。旧行这些列为 0 / 空，接口返回 `votes: null`。
+- **接口**：`GET /results` 的 `stats` 与 `GET /summary` 的计数加 `low_confidence`；结果项加 `votes`（`{matched, mismatched, low_confidence}` 或 `null`）、`reference_built_at`；`/summary` 的 `models[]` 加 `votes`。新增 `GET /history?account_id=<id>&model=<可选>`（read）：`{items: [{id, model, state, reference_built_at, checked_at, summary, rounds}]}`，按模型、再按新到旧；缺 `account_id` 为 400。
+- **参考库随插件内置**：不再运行时从 `@latest` 下载，清单去掉 `net`（`lm.ikale.io`、`cdn.jsdmirror.com`）。插件跑在 Landlock 沙箱里，没有 `fs.data` 时只能读自己的二进制，包里的其他文件读不到（`DESIGN-2026-11-18-PLUGIN-SANDBOX-FS.md` §4），所以参考库用 `go:embed` 编进二进制（`internal/verifier/ikale/refdata`：`bundle.json`、按发布格式 zstd 压缩的 `shared_detector.bin.zst`（约 5.2 MiB）、`version.json` 记 `built_at`、`detector_sha256`、`compressed_sha256`、来源与下载时间）。SDK v0.2.2 只能从本地目录或 URL 加载，所以插件带一个 SDK 的薄 fork（`third_party/lmfpd`：v0.2.2 原样拷贝，只多 `bundle.go` 的 `LoadBundle(bundleJSON, compressedDetector)`，做与下载相同的 schema 检查并校验解压后的 sha256；`go.mod` 用 `replace` 指向它，import 路径不变；说明见该目录 `SUB2API.md`）。检测器在第一次检测时解码一次，之后常驻；模型下拉列表来自内置的 `bundle.json`。更新参考库：在插件目录 `go generate ./internal/verifier/ikale/refdata`（`refdata/update`，可加 `-source <镜像>/`），它下载、用 `LoadBundle` 试加载、重写三个文件，然后升插件版本。同一插件版本的各节点用同一份参考库。
+- **核心 probe 契约**（§163.2）：`answerOf` 把 `ProbeAccountModelResponse.finish_reason`、`input_tokens`、`output_tokens` 连同文本写进明细（未正常结束或超时的部分文本也保留）。每条探测的 `timeout_seconds`（`probeTimeout`）：最多 600 秒（用户定为 10 分钟，核心上限 900）；补发另外不超过补发预算的剩余（`verifier.WithProbeLimit` / `Retrier.Left`，首发不受预算约束，预算用完后剩下各轮的首发照常发）；都不晚于任务 deadline 前 30 秒（留给写结果）；按整秒向上取整，至少 1 秒。核心旧版本没有这些字段时探测不限时、明细里没有结束原因与 tokens。
+- **补发预算与运行窗口**（取代 §164.9 的 4 分钟预算和下面“运行超时仍是 30 分钟、离截止 10 分钟停”）：补发预算（`verifier.DefaultRetry.Budget`）改为 10 分钟，与单条时限相同——很快失败的题（过载、截断、数字不够）仍会补发，用满 10 分钟的题不再补发，所以补发不会让一轮超过一条探测的时间。一次检测最长约 `轮数 × 10 分钟 + 1 分钟`（`runWindow`，再加 30 秒写结果）。任务时限（`taskTimeout`）改为 1 小时（集群任务的上限）；一次运行在离截止不足 `runWindow(轮数)`（3 轮 31.5 分钟，5 轮 51.5 分钟）时不再开始新的检测，等在途的做完后以 `ContinueAfter` 续跑；同一账号后面的模型不开始，保持 running，由续跑的运行接着测。
+- **自动停用的原因**：取各轮里投“不符”的那些轮的第一名，票数最多的模型（票数相同取该模型在这些轮里较高的概率，再相同取先出现的），记在结果的 `mismatch_model`、`mismatch_probability`（迁移 `0004`，旧行为空 / 0；接口在 `votes` 里返回 `mismatch_model`、`mismatch_probability`，没有不符票时省略）。原因写 `modelcheck: fingerprint mismatch on <模型> (detected as <不符票模型> in <不符票数> of <轮数> rounds, <概率>%)`；0.3.0 之前的结果没有这一列，仍写 `top match: <top_model> <top_probability>`。`top_model` 仍是各校准轮平均概率的第一名，界面在它旁边另起一行显示“不符票指向 <模型> <概率>”（结果表、账号浮层）。
+- **检测被中断**：一次检测被运行的结束打断（ctx 已结束，或探测已经被任务截止前 30 秒截短）时，已跑完的轮仍写进明细（状态 `error`、`message` 为 ctx 或超时的错误）；结果不记 `error`，保持 running，由续跑的运行重新检测。按上面的运行窗口，按时开始的检测不会被截断，这只发生在核心升级、插件升级、节点停机等提前结束的情况（ctx 被取消时本次运行以失败结束，running 的对象等下一次排队的运行接着测）。
+- **账号删除**：清单加能力 `app.events.v1`，订阅 `account.deleted`（宿主权限 `events`，`scope.subscribe` 只含它；从 0.2.x 升级时管理员要重新确认授权）。收到后在一个事务里删掉这些账号在 `plg_modelcheck__results` 和 `plg_modelcheck__runs` 里的行并广播刷新；删除失败时整批不确认，由核心重投。账号覆盖、分组规则里的账号 id 不动（下次保存配置时按账号目录处理）。
+- **界面**：状态“置信度不足 / Low confidence”（结果页多一张计数卡、筛选项、账号浮层计数）；结果表、账号详情、账号浮层显示计票（结论为相符时“相符 2/3”，不符时“不符 2/3”，其余列出三种票数）和“参考库 <日期>”；平均概率的提示说明它只作参考。账号详情的“模型检测”标签页下方新增折叠的“最近检测明细”（`HistoryPanel`，首次展开才请求 `/history`，结果重读时跟着重读）：每次检测可展开看每轮的判定、检测器结论与第一名、每道题每次发送的结果、结束原因、有效数字与回答原文（原文再单独折叠，超过 64 KB 时注明原长）。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 

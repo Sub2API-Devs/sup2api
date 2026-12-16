@@ -260,3 +260,12 @@
   gap: 0.5rem;
   margin-left: auto;
 }
+
+/* The recent verification details of the account tab (HistoryPanel). */
+.mc-history { display: flex; flex-direction: column; gap: 8px; }
+.mc-history-run { border: 1px solid rgb(var(--line)); border-radius: 8px; padding: 8px 10px; }
+.mc-history-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mc-history-round { margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgb(var(--line)); }
+.mc-history-sample { margin: 6px 0 0 12px; }
+.mc-history-attempt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-left: 12px; font-size: 12px; }
+.mc-history-text { max-height: 240px; overflow: auto; font-size: 11px; }

@@ -24,10 +24,15 @@ func ListInspectableAccounts(ctx context.Context, h Host) (*pluginv1.ListInspect
 }
 
 // ProbeAccountModel sends one prompt to an account on a model, on a native
-// dialogue protocol of the account, and returns the decoded answer. Nothing
-// is billed, recorded as the account's last test or put on the account. A
-// failed upstream exchange is not an error: it comes back with ok false and
-// the status and reason. The request is checked first (protocol.CheckProbe).
+// dialogue protocol of the account, within timeout_seconds (0: the core's
+// default, protocol.ProbeDefaultTimeout), and returns the decoded answer:
+// ok only for a complete reply that ended normally (finish_reason "stop";
+// otherwise "incomplete_answer", or "probe_timeout" with the text so far),
+// with its usage. The core writes a free usage record whose source is the
+// calling plugin; nothing is billed, recorded as the account's last test or
+// put on the account. A failed upstream exchange is not an error: it comes
+// back with ok false and the status and reason. The request is checked
+// first (protocol.CheckProbe).
 func ProbeAccountModel(ctx context.Context, h Host, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error) {
 	if err := requireHost(h); err != nil {
 		return nil, err

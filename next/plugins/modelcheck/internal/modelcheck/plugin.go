@@ -29,8 +29,10 @@ const (
 	TopicUpdated = "updated"
 )
 
-// taskTimeout bounds one run of either task.
-const taskTimeout = 30 * time.Minute
+// taskTimeout bounds one run of either task: the longest a cluster job may
+// run (manifest.MaxClusterJobTimeoutSec), so that a run starts as many
+// verifications as it can before its window closes (runWindow).
+const taskTimeout = time.Hour
 
 // Plugin implements pluginsdk.HTTP, pluginsdk.JobRunner,
 // pluginsdk.BroadcastHandler and pluginsdk.Initializer.
@@ -72,7 +74,7 @@ func New(opts ...Option) *Plugin {
 		BroadcastMux: pluginsdk.NewBroadcastMux(),
 		log:          slog.Default(),
 		now:          time.Now,
-		verifiers:    verifier.NewRegistry(ikale.New(nil)),
+		verifiers:    verifier.NewRegistry(ikale.New()),
 		tasksOf:      func(h pluginsdk.Host) pluginsdk.Tasks { return h.Tasks() },
 	}
 	for _, o := range opts {

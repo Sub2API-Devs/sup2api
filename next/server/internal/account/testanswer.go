@@ -235,7 +235,7 @@ func (x *answerTestRun) run(ctx context.Context, sess *pluginanswer.Session) {
 		return
 	}
 	// The plugin's answer, in the declared protocol. A test reads a prefix.
-	x.contentType = head.GetContentType()
+	x.contentType, res.Status = head.GetContentType(), int(head.GetStatus())
 	x.answer, err = io.ReadAll(io.LimitReader(sess, x.limit))
 	if err != nil {
 		x.pluginFailed(err)

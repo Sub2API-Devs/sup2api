@@ -1,10 +1,11 @@
 package ikale
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,23 +17,41 @@ import (
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier/ikale/refdata"
 )
 
 func p(v float64) *float64 { return &v }
 
-// analyzer answers the analyses in turn and records the outputs it saw.
+// builtIn is the real detector on the built-in data, decoded once.
+var builtIn = sync.OnceValues(LoadBuiltIn)
+
+func detector(t *testing.T) Analyzer {
+	t.Helper()
+	d, err := builtIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.Analyzer
+}
+
+// analyzer answers the analyses of a round in turn and records the outputs
+// it saw; the real detector reads single answers (diagnose).
 type analyzer struct {
+	real    Analyzer
 	mu      sync.Mutex
 	answers []*lmfpd.Analysis
 	seen    [][]lmfpd.Output
 }
 
 func (a *analyzer) Analyze(outputs []lmfpd.Output, strict bool) (*lmfpd.Analysis, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if strict {
 		return nil, errors.New("strict")
 	}
+	if len(outputs) == 1 {
+		return a.real.Analyze(outputs, strict)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.seen = append(a.seen, outputs)
 	out := a.answers[0]
 	a.answers = a.answers[1:]
@@ -45,9 +64,7 @@ func scored(results ...lmfpd.AnalysisResult) *lmfpd.Analysis {
 }
 
 func fixed(a Analyzer) LoadFunc {
-	return func(context.Context) (*Data, error) {
-		return &Data{Analyzer: a, Models: []string{"gpt-6-astra", "claude-x"}}, nil
-	}
+	return func() (*Data, error) { return &Data{Analyzer: a, BuiltAt: "built"}, nil }
 }
 
 // fakeClock advances by the waits instead of sleeping; probes may advance
@@ -84,9 +101,11 @@ func (c *fakeClock) waits() int {
 	return len(c.sleeps)
 }
 
-// newVerifier is New(fixed(an)) on a fake clock.
-func newVerifier(an Analyzer) (*Verifier, *fakeClock) {
-	v := New(fixed(an))
+// testVerifier verifies with an, the real detector reading single answers,
+// on a fake clock.
+func testVerifier(t *testing.T, an *analyzer) (*Verifier, *fakeClock) {
+	an.real = detector(t)
+	v := newVerifier([]string{"gpt-6-astra", "claude-x"}, fixed(an))
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	v.clock = clock
 	return v, clock
@@ -111,9 +130,9 @@ func TestVerifyRounds(t *testing.T) {
 		{Decision: "not_model", Evidence: lmfpd.Evidence{Reason: "not like a model"}},
 		scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 3, Probability: p(0.8)}, lmfpd.AnalysisResult{Model: "claude-x", Score: 1, Probability: p(0.2)}),
 	}}
-	v, clock := newVerifier(an)
+	v, clock := testVerifier(t, an)
 	var calls, inflight, peak atomic.Int32
-	probe := func(ctx context.Context, prompt string) (string, error) {
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
 		calls.Add(1)
 		n := inflight.Add(1)
 		for {
@@ -125,9 +144,9 @@ func TestVerifyRounds(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		inflight.Add(-1)
 		if prompt == "" {
-			return "", errors.New("empty prompt")
+			return verifier.Answer{}, errors.New("empty prompt")
 		}
-		return answer, nil
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
 	}
 	got, err := v.Verify(context.Background(), "gpt-6-astra", 3, probe)
 	if err != nil {
@@ -136,7 +155,8 @@ func TestVerifyRounds(t *testing.T) {
 	if calls.Load() != 9 || peak.Load() > 3 || clock.waits() != 0 {
 		t.Fatalf("calls %d peak %d waits %d", calls.Load(), peak.Load(), clock.waits())
 	}
-	if !got.Matched || got.TopModel != "gpt-6-astra" || got.RoundsCompleted != 2 || got.ProbabilityStatus != verifier.ProbabilityCalibrated ||
+	if got.Decision != verifier.DecisionMatched || got.Votes != (verifier.Votes{Matched: 2, LowConfidence: 1}) || got.ReferenceVersion != "built" ||
+		got.TopModel != "gpt-6-astra" || got.RoundsCompleted != 2 || got.ProbabilityStatus != verifier.ProbabilityCalibrated ||
 		got.ValidSamples != 3 || !strings.Contains(got.Message, "round 2: not ranked (not_model)") {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -158,12 +178,15 @@ func TestVerifyRounds(t *testing.T) {
 // the round has three valid answers and a calibrated ranking.
 func TestVerifyRetriesToCalibrated(t *testing.T) {
 	an := &analyzer{answers: []*lmfpd.Analysis{scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.97)})}}
-	v, clock := newVerifier(an)
+	v, clock := testVerifier(t, an)
 	var mu sync.Mutex
 	sent, orderOf := map[string]int{}, map[string]int{}
 	var calls, inflight, retryPeak atomic.Int32
-	probe := func(_ context.Context, prompt string) (string, error) {
+	var limits []time.Duration // the budget left each probe was bounded by, -1 for none
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
 		mu.Lock()
+		limit, ok := verifier.ProbeLimit(ctx)
+		limits = append(limits, map[bool]time.Duration{true: limit, false: -1}[ok])
 		if _, ok := orderOf[prompt]; !ok {
 			orderOf[prompt] = len(orderOf) + 1
 		}
@@ -176,23 +199,52 @@ func TestVerifyRetriesToCalibrated(t *testing.T) {
 		}
 		switch {
 		case n == 1 && order == 1:
-			return "", overloaded
+			return verifier.Answer{}, overloaded
 		case n <= 2 && order == 2:
-			return "1, 2, 3", nil // too few numbers, twice
+			return verifier.Answer{Text: "1, 2, 3"}, nil // too few numbers, twice
 		}
-		return answer, nil
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
 	}
 	got, err := v.Verify(context.Background(), "gpt-6.1-sol", 1, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Matched || got.Insufficient || got.ProbabilityStatus != verifier.ProbabilityCalibrated || got.ValidSamples != 3 || got.Message != "" {
+	if got.Decision != verifier.DecisionMatched || got.ProbabilityStatus != verifier.ProbabilityCalibrated || got.ValidSamples != 3 || got.Message != "" {
 		t.Fatalf("verdict = %+v", got)
+	}
+	// The trace keeps every send: the overloaded one, the two short answers
+	// the detector refused, and the answers it accepted.
+	samples := got.Rounds[0].Samples
+	attempts := []int{len(samples[0].Attempts), len(samples[1].Attempts), len(samples[2].Attempts)}
+	slices.Sort(attempts)
+	if !slices.Equal(attempts, []int{1, 2, 3}) || got.Rounds[0].Analysis != "scored" || got.Rounds[0].Vote != verifier.DecisionMatched {
+		t.Fatalf("trace = %+v", got.Rounds[0])
+	}
+	for _, sm := range samples {
+		last := sm.Attempts[len(sm.Attempts)-1]
+		if last.Diagnostic == nil || !last.Diagnostic.Accepted || last.FinishReason != "stop" || sm.ExpectedCount < 292 {
+			t.Fatalf("sample = %+v", sm)
+		}
+		for _, a := range sm.Attempts[:len(sm.Attempts)-1] {
+			if a.ErrorCode == "" && (a.Diagnostic == nil || a.Diagnostic.Accepted || a.Diagnostic.MinimumNumbers < 80 || a.Text != "1, 2, 3") {
+				t.Fatalf("refused attempt = %+v %+v", a, a.Diagnostic)
+			}
+			if a.ErrorCode != "" && (a.ErrorCode != "server_is_overloaded" || a.Status != 200 || a.Diagnostic != nil) {
+				t.Fatalf("failed attempt = %+v", a)
+			}
+		}
+	}
+	// The first sends have no bound; each re-send is bounded by the budget
+	// left, less as the waits go by.
+	if !slices.Equal(limits[:3], []time.Duration{-1, -1, -1}) || slices.ContainsFunc(limits[3:], func(d time.Duration) bool {
+		return d <= 0 || d >= verifier.DefaultRetry.Budget
+	}) {
+		t.Fatalf("probe limits = %v", limits)
 	}
 	if calls.Load() != 6 || retryPeak.Load() != 1 || clock.waits() != 3 {
 		t.Fatalf("calls %d, re-sends at once %d, waits %v", calls.Load(), retryPeak.Load(), clock.sleeps)
 	}
-	if slices.ContainsFunc(an.seen[0], func(o lmfpd.Output) bool { return !valid(o) }) {
+	if slices.ContainsFunc(an.seen[0], func(o lmfpd.Output) bool { return !diagnose(an.real, o).Accepted }) {
 		t.Fatalf("analyzed %+v", an.seen[0])
 	}
 }
@@ -204,13 +256,13 @@ func TestVerifyNeverEnough(t *testing.T) {
 	an := &analyzer{answers: []*lmfpd.Analysis{
 		{Decision: "partial", UsedOutputs: 1, Results: []lmfpd.AnalysisResult{{Model: "gpt-5.6-luna", Score: 1}, {Model: "gpt-6-astra", Score: 0.5}}},
 	}}
-	v, clock := newVerifier(an)
+	v, clock := testVerifier(t, an)
 	var calls atomic.Int32
-	probe := func(context.Context, string) (string, error) {
+	probe := func(context.Context, string) (verifier.Answer, error) {
 		if calls.Add(1) == 1 {
-			return answer, nil
+			return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
 		}
-		return "", overloaded
+		return verifier.Answer{}, overloaded
 	}
 	got, err := v.Verify(context.Background(), "gpt-6-astra", 1, probe)
 	if err != nil {
@@ -219,7 +271,7 @@ func TestVerifyNeverEnough(t *testing.T) {
 	if calls.Load() != 7 || clock.waits() != 4 {
 		t.Fatalf("calls %d waits %d", calls.Load(), clock.waits())
 	}
-	if !got.Insufficient || got.Matched || got.TopModel != "gpt-5.6-luna" || got.TopProbability != 0 || got.ValidSamples != 1 ||
+	if got.Decision != verifier.DecisionInsufficient || got.TopModel != "gpt-5.6-luna" || got.TopProbability != 0 || got.ValidSamples != 1 ||
 		got.ProbabilityStatus != verifier.ProbabilityUncalibrated || !strings.Contains(got.Message, "round 1: 1/3 valid answers: probe failed (HTTP 200 server_is_overloaded)") {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -232,9 +284,12 @@ func TestVerifyNeverEnough(t *testing.T) {
 // the upstream's) is not sent again.
 func TestVerifyNotRetryable(t *testing.T) {
 	for _, failure := range []error{&verifier.ProbeError{StatusCode: 401, Code: "invalid_api_key"}, errors.New("probe: account not found")} {
-		v, clock := newVerifier(&analyzer{})
+		v, clock := testVerifier(t, &analyzer{})
 		var calls atomic.Int32
-		_, err := v.Verify(context.Background(), "m", 2, func(context.Context, string) (string, error) { calls.Add(1); return "", failure })
+		_, err := v.Verify(context.Background(), "m", 2, func(context.Context, string) (verifier.Answer, error) {
+			calls.Add(1)
+			return verifier.Answer{}, failure
+		})
 		if err == nil || !strings.Contains(err.Error(), "round 2: no answer") || calls.Load() != 6 || clock.waits() != 0 {
 			t.Fatalf("%v: err %v, calls %d, waits %d", failure, err, calls.Load(), clock.waits())
 		}
@@ -244,22 +299,26 @@ func TestVerifyNotRetryable(t *testing.T) {
 // TestVerifyRetryBudget: no re-send starts past the budget; the rounds left
 // still run, without re-sends.
 func TestVerifyRetryBudget(t *testing.T) {
-	v, clock := newVerifier(&analyzer{})
+	v, clock := testVerifier(t, &analyzer{})
 	var calls atomic.Int32
-	probe := func(context.Context, string) (string, error) {
+	probe := func(context.Context, string) (verifier.Answer, error) {
 		calls.Add(1)
-		clock.advance(time.Minute)
-		return "", &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
+		clock.advance(3 * time.Minute)
+		return verifier.Answer{}, &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
 	}
 	start := clock.Now()
 	_, err := v.Verify(context.Background(), "m", 2, probe)
-	// Round 1: 3 sends (3 min), one re-send (ends past 4 min); round 2: 3 sends.
-	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 8*time.Minute {
+	// Round 1: 3 sends (9 min), one re-send (ends past the 10-minute
+	// budget); round 2: 3 sends.
+	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 22*time.Minute {
 		t.Fatalf("err %v, calls %d, waits %d", err, calls.Load(), clock.waits())
 	}
 }
 
-func TestValid(t *testing.T) {
+// TestDiagnoseFollowsSDK: whether an answer is re-sent is the detector's
+// call: at least max(80, ceil(0.55 x expected)) numbers in SDK v0.2.2.
+func TestDiagnoseFollowsSDK(t *testing.T) {
+	det := detector(t)
 	short := strings.Join(strings.Split(answer, ", ")[:160], ", ")
 	for _, c := range []struct {
 		text     string
@@ -271,52 +330,39 @@ func TestValid(t *testing.T) {
 		{short, 292, false}, // ceil(292*0.55) = 161
 		{"", 300, false},
 	} {
-		if got := valid(lmfpd.Output{Text: c.text, ExpectedCount: c.expected}); got != c.want {
-			t.Errorf("valid(%d numbers of %d) = %v", len(lmfpd.ParseNumbers(c.text)), c.expected, got)
+		d := diagnose(det, lmfpd.Output{Text: c.text, ExpectedCount: c.expected})
+		if d == nil || d.Accepted != c.want {
+			t.Errorf("diagnose(%d numbers of %d) = %+v", len(lmfpd.ParseNumbers(c.text)), c.expected, d)
 		}
+	}
+	if d := diagnose(det, lmfpd.Output{Text: answer}); d != nil {
+		t.Errorf("no expected count: %+v", d)
 	}
 }
 
-// TestReference loads once, keeps the data for a day, keeps it when a
-// refresh fails and waits before retrying a failed first load.
-func TestReference(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	var loads atomic.Int32
-	fail := false
-	v := New(func(context.Context) (*Data, error) {
-		loads.Add(1)
-		if fail {
-			return nil, errors.New("offline")
-		}
-		return &Data{Models: []string{"m"}}, nil
-	})
-	v.now = func() time.Time { return now }
-	if len(v.Models()) != 0 {
-		t.Fatal("models before a load")
+// TestBuiltInData: the data built into the plugin is the one version.json
+// names, loads, and scores three answers.
+func TestBuiltInData(t *testing.T) {
+	info := refdata.Info()
+	sum := sha256.Sum256(refdata.Detector)
+	if hex.EncodeToString(sum[:]) != info.CompressedSHA256 || len(refdata.Detector) != info.CompressedBytes || info.BuiltAt == "" ||
+		!bytes.Contains(refdata.Bundle, []byte(info.DetectorSHA256)) {
+		t.Fatalf("version.json %+v does not describe the data", info)
 	}
-	for range 2 {
-		if _, err := v.reference(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+	d, err := builtIn()
+	if err != nil || d.BuiltAt != info.BuiltAt {
+		t.Fatalf("load: %v, built_at %q", err, d.BuiltAt)
 	}
-	if loads.Load() != 1 {
-		t.Fatalf("loads = %d", loads.Load())
+	v := New()
+	if models := v.Models(); len(models) < 10 || !slices.Contains(models, "gpt-6-astra") {
+		t.Fatalf("models = %v", models)
 	}
-	now, fail = now.Add(25*time.Hour), true
-	if d, err := v.reference(context.Background()); err != nil || d == nil || loads.Load() != 2 {
-		t.Fatalf("stale refresh: %v %v loads %d", d, err, loads.Load())
+	a, err := d.Analyzer.Analyze([]lmfpd.Output{{Text: answer, ExpectedCount: 332}, {Text: answer, ExpectedCount: 320}, {Text: answer, ExpectedCount: 300}}, false)
+	if err != nil || len(a.Diagnostics) != 3 || !a.Diagnostics[2].Accepted {
+		t.Fatalf("analysis = %+v %v", a, err)
 	}
-
-	cold := New(func(context.Context) (*Data, error) { loads.Add(1); return nil, errors.New("offline") })
-	cold.now = v.now
-	loads.Store(0)
-	for range 2 {
-		if _, err := cold.reference(context.Background()); err == nil {
-			t.Fatal("no data, no error")
-		}
-	}
-	if loads.Load() != 1 {
-		t.Fatalf("retried at once: %d loads", loads.Load())
+	if _, err := lmfpd.LoadBundle(refdata.Bundle, refdata.Detector[:len(refdata.Detector)-1]); err == nil {
+		t.Fatal("a cut detector loaded")
 	}
 }
 
@@ -362,20 +408,23 @@ func TestParseBundleModels(t *testing.T) {
 	}
 }
 
-// TestNoCacheNeverTouchesDisk: the cache path lmfpd.Load gets can be
-// neither read nor created.
-func TestNoCacheNeverTouchesDisk(t *testing.T) {
-	if !strings.HasPrefix(noCache, "/dev/null/") {
-		t.Skip("not a Unix device path")
+// TestVerifyKeepsRoundsWhenCancelled: a run whose context ends between
+// rounds still returns the rounds it ran, with the context's error.
+func TestVerifyKeepsRoundsWhenCancelled(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.97)})}}
+	v, _ := testVerifier(t, an)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int32
+	probe := func(context.Context, string) (verifier.Answer, error) {
+		if calls.Add(1) == 3 {
+			cancel() // the run ends once the first round has its answers
+		}
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
 	}
-	if err := writeProbe(noCache); err == nil {
-		t.Fatal("the cache path is writable")
+	got, err := v.Verify(ctx, "gpt-6-astra", 3, probe)
+	if !errors.Is(err, context.Canceled) || len(got.Rounds) != 1 || got.Rounds[0].Vote != verifier.DecisionMatched ||
+		got.ReferenceVersion != "built" || calls.Load() != 3 {
+		t.Fatalf("verdict = %+v, err %v, calls %d", got, err, calls.Load())
 	}
-}
-
-func writeProbe(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, nil, 0o644)
 }

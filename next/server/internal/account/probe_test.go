@@ -68,6 +68,8 @@ type probeUpstream struct {
 	*httptest.Server
 	mu       sync.Mutex
 	requests []probeRequest
+	// serve, when set, answers an authorized request instead of probeAnswers.
+	serve http.HandlerFunc
 }
 
 func newProbeUpstream(t *testing.T) *probeUpstream {
@@ -81,6 +83,13 @@ func newProbeUpstream(t *testing.T) *probeUpstream {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"code":"invalid_api_key","message":"bad key"}}`))
+			return
+		}
+		u.mu.Lock()
+		serve := u.serve
+		u.mu.Unlock()
+		if serve != nil {
+			serve(w, r)
 			return
 		}
 		a, ok := probeAnswers[r.URL.Path]

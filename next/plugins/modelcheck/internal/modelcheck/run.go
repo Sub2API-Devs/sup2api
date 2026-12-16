@@ -58,13 +58,19 @@ func isAbsent(err error) bool {
 // meanwhile, and pairs marked while a run goes on join its next pass.
 const batchKey = "batch"
 
-// softStop is how long before its deadline a run stops starting
-// verifications: it then continues in a new run (ContinueAfter) instead of
-// being cut by the task timeout.
-// A verification takes 2-3 minutes, more when it re-sends challenges
-// (verifier.DefaultRetry: re-sends start within 4 minutes, then the rounds
-// left run), so this leaves room for the longest.
-const softStop = 10 * time.Minute
+// runWindow is how long before its deadline a run stops starting
+// verifications of rounds rounds: the longest such a verification takes,
+// so that one started in time is never cut by the run's end. The run then
+// continues in a new run (ContinueAfter) with the pairs left running.
+//
+// Each round's first sends go at once and take at most probeTimeoutMax;
+// re-sends end within the retry budget (verifier.DefaultRetry, as long as
+// one probe), which the first round's sends already use up when they take
+// that long: a verification takes at most rounds × probeTimeoutMax, plus a
+// minute for the waits and the analysis and probeStoreMargin to store it.
+func runWindow(rounds int) time.Duration {
+	return time.Duration(verifier.ClampRounds(rounds))*probeTimeoutMax + time.Minute + probeStoreMargin
+}
 
 // enqueue marks the pairs running and queues the JobManual run that
 // verifies them; if it cannot be queued they are put in the error state.
@@ -125,9 +131,12 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 		return pluginsdk.JobResult{}, err
 	}
 	t := &tally{failed: map[pairKey]error{}}
-	stopAt := stopTime(ctx)
 	for {
 		b, err := p.nextBatch(ctx, s, t.failedOn)
+		var stopAt time.Time
+		if b != nil {
+			stopAt = stopTime(ctx, b.cfg.Rounds)
+		}
 		switch {
 		case err != nil || b == nil:
 			return t.result(), errors.Join(err, t.err())
@@ -142,13 +151,21 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 	}
 }
 
-// stopTime is when a run stops starting verifications (zero: never).
-func stopTime(ctx context.Context) time.Time {
+// stopTime is when a run stops starting verifications of rounds rounds
+// (zero: never).
+func stopTime(ctx context.Context, rounds int) time.Time {
 	d, ok := ctx.Deadline()
 	if !ok {
 		return time.Time{}
 	}
-	return d.Add(-softStop)
+	return d.Add(-runWindow(rounds))
+}
+
+// runEnding reports a run whose end cuts what it is doing: its context is
+// done, or its probes are already bounded by its deadline (probeTimeout).
+func runEnding(ctx context.Context) bool {
+	d, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && time.Until(d) <= probeStoreMargin+5*time.Second
 }
 
 func due(stopAt time.Time) bool { return !stopAt.IsZero() && !time.Now().Before(stopAt) }
@@ -247,6 +264,7 @@ type tally struct {
 	mu      sync.Mutex
 	done    counts
 	skipped int
+	cut     int
 	failed  map[pairKey]error
 }
 
@@ -258,6 +276,8 @@ func (t *tally) add(k pairKey, state string, err error) {
 		t.failed[k] = err
 	case state == stateSkipped:
 		t.skipped++
+	case state == stateCut:
+		t.cut++
 	default:
 		t.done.add(state)
 	}
@@ -274,9 +294,13 @@ func (t *tally) result() pluginsdk.JobResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	c := t.done
-	msg := fmt.Sprintf("verified %d: %d matched, %d mismatched, %d insufficient, %d error", c.Total, c.Matched, c.Mismatched, c.Insufficient, c.Error)
+	msg := fmt.Sprintf("verified %d: %d matched, %d mismatched, %d low confidence, %d insufficient, %d error",
+		c.Total, c.Matched, c.Mismatched, c.LowConfidence, c.Insufficient, c.Error)
 	if t.skipped > 0 {
 		msg += fmt.Sprintf("; skipped %d of disabled accounts", t.skipped)
+	}
+	if t.cut > 0 {
+		msg += fmt.Sprintf("; %d cut by the run's end, verified again next", t.cut)
 	}
 	return pluginsdk.JobResult{Count: c.Total, Message: msg}
 }
@@ -293,8 +317,12 @@ func (t *tally) err() error {
 }
 
 // stateSkipped is what verifyPair returns for a pair of an account that
-// may not be probed (it stores it as an error).
-const stateSkipped = "skipped"
+// may not be probed (it stores it as an error); stateCut for a
+// verification the run's end cut, left running for the next run.
+const (
+	stateSkipped = "skipped"
+	stateCut     = "cut"
+)
 
 // verifyPair verifies one (account, model) of the batch now, stores the
 // verdict and then reconciles the account's automatic state. An account
@@ -315,73 +343,165 @@ func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, e
 		// The configuration or the account changed since it was queued.
 		return model.StateError, b.s.setError(ctx, k, "no longer verified by the configuration")
 	}
-	result := p.verify(ctx, b.cfg, mt, k.AccountID)
+	done := p.verify(ctx, b.cfg, mt, k.AccountID)
 	// The verdict is stored even when the run's context ends meanwhile.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := b.s.saveResult(wctx, result); err != nil {
+	if done.result.State == model.StateError && runEnding(ctx) {
+		// Cut by the run's end, not failed: its rounds go into the history
+		// and the pair stays running, verified again by the next run.
+		if done.run != nil {
+			if err := b.s.saveRun(wctx, *done.run); err != nil {
+				p.log.Warn("modelcheck: store the verification's history failed", "account_id", k.AccountID, "model", k.Model, "error", err.Error())
+			}
+		}
+		return stateCut, nil
+	}
+	if err := b.s.saveResult(wctx, done.result); err != nil {
 		return "", err
+	}
+	if done.run != nil {
+		if err := b.s.saveRun(wctx, *done.run); err != nil {
+			p.log.Warn("modelcheck: store the verification's history failed", "account_id", k.AccountID, "model", k.Model, "error", err.Error())
+		}
 	}
 	p.reconcile(wctx, b.s, b.cfg, acct, target)
 	p.publish(wctx)
-	return result.State, nil
+	return done.result.State, nil
 }
 
-// verify runs the verifier of mt on the account and returns the result row.
-func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTarget, accountID int64) model.Result {
+// verification is what verify found: the result row and the run of the
+// history (none when the verifier did not run).
+type verification struct {
+	result model.Result
+	run    *model.Run
+}
+
+// runSummary is the verdict of a run of the history (model.Run.Summary).
+type runSummary struct {
+	Verifier          string               `json:"verifier"`
+	Protocol          string               `json:"protocol"`
+	TopModel          string               `json:"top_model"`
+	TopProbability    float64              `json:"top_probability"`
+	ProbabilityStatus string               `json:"probability_status"`
+	TopCandidates     []verifier.Candidate `json:"top_candidates"`
+	RoundsCompleted   int                  `json:"rounds_completed"`
+	ValidSamples      int                  `json:"valid_samples"`
+	Votes             verifier.Votes       `json:"votes"`
+	Message           string               `json:"message"`
+}
+
+// verify runs the verifier of mt on the account.
+func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTarget, accountID int64) verification {
 	now := p.now().UTC()
 	r := model.Result{AccountID: accountID, Model: mt.Model, Verifier: mt.Verifier, State: model.StateError, CheckedAt: &now}
 	v, err := p.verifiers.Get(mt.Verifier)
 	if err != nil {
 		r.Message = err.Error()
-		return r
+		return verification{result: r}
 	}
+	var mu sync.Mutex // the probes of a round run at once
 	var protocol string
-	probe := func(ctx context.Context, prompt string) (string, error) {
-		resp, err := pluginsdk.ProbeAccountModel(ctx, p.host, &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: mt.Model, Prompt: prompt})
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
+		resp, err := pluginsdk.ProbeAccountModel(ctx, p.host, probeRequest(accountID, mt.Model, prompt, probeTimeout(ctx, time.Now())))
 		if err != nil {
-			return "", fmt.Errorf("probe: %s", status.Convert(err).Message())
+			return verifier.Answer{}, fmt.Errorf("probe: %s", status.Convert(err).Message())
 		}
 		if resp.GetProtocol() != "" {
+			mu.Lock()
 			protocol = resp.GetProtocol()
+			mu.Unlock()
 		}
+		ans := answerOf(resp)
 		if !resp.GetOk() {
-			return "", &verifier.ProbeError{StatusCode: int(resp.GetStatusCode()), Code: resp.GetErrorCode(), Message: resp.GetErrorMessage()}
+			return ans, &verifier.ProbeError{StatusCode: int(resp.GetStatusCode()), Code: resp.GetErrorCode(), Message: resp.GetErrorMessage()}
 		}
-		return resp.GetText(), nil
+		return ans, nil
 	}
 	verdict, err := v.Verify(ctx, mt.Model, cfg.Rounds, probe)
 	r.Protocol = protocol
-	if err != nil {
-		r.Message = err.Error()
-		return r
-	}
-	r.State = verdictState(verdict)
 	r.TopModel, r.TopProbability, r.ProbabilityStatus = verdict.TopModel, verdict.TopProbability, verdict.ProbabilityStatus
 	r.RoundsCompleted, r.ValidSamples, r.Message = verdict.RoundsCompleted, verdict.ValidSamples, verdict.Message
+	r.RoundsPlanned, r.VotesMatched, r.VotesMismatched = verdict.Votes.Rounds(), verdict.Votes.Matched, verdict.Votes.Mismatched
+	r.MismatchModel, r.MismatchProbability = verdict.Votes.MismatchModel, verdict.Votes.MismatchProbability
+	r.ReferenceBuiltAt = verdict.ReferenceVersion
+	if err != nil {
+		r.Message = err.Error()
+	} else {
+		r.State = verdict.Decision
+	}
 	candidates := verdict.TopCandidates
 	if candidates == nil {
 		candidates = []verifier.Candidate{}
 	}
 	r.TopCandidates, _ = json.Marshal(candidates)
-	return r
+	if len(verdict.Rounds) == 0 {
+		return verification{result: r}
+	}
+	summary, _ := json.Marshal(runSummary{
+		Verifier: r.Verifier, Protocol: r.Protocol, TopModel: r.TopModel, TopProbability: r.TopProbability,
+		ProbabilityStatus: r.ProbabilityStatus, TopCandidates: candidates, RoundsCompleted: r.RoundsCompleted,
+		ValidSamples: r.ValidSamples, Votes: verdict.Votes, Message: r.Message,
+	})
+	rounds, _ := json.Marshal(verdict.Rounds)
+	return verification{result: r, run: &model.Run{AccountID: accountID, Model: mt.Model, State: r.State,
+		ReferenceBuiltAt: r.ReferenceBuiltAt, Summary: summary, Rounds: rounds, CheckedAt: now}}
 }
 
-// verdictState is the result state of a verdict: insufficient without a
-// calibrated probability, else matched or mismatched.
-func verdictState(v verifier.Verdict) string {
-	switch {
-	case v.Insufficient:
-		return model.StateInsufficient
-	case v.Matched:
-		return model.StateMatched
+const (
+	// probeTimeoutMax is how long one probe may take at most (the user's
+	// 10 minutes; the core allows 15).
+	probeTimeoutMax = 10 * time.Minute
+	// probeStoreMargin is the time a probe leaves before the run's
+	// deadline, to store the verdict.
+	probeStoreMargin = 30 * time.Second
+)
+
+// probeTimeout is the time limit of a probe sent with ctx at now:
+// probeTimeoutMax, no more than a re-send's share of the retry budget
+// (verifier.ProbeLimit) and no later than probeStoreMargin before the run's
+// deadline.
+func probeTimeout(ctx context.Context, now time.Time) time.Duration {
+	d := probeTimeoutMax
+	if left, ok := verifier.ProbeLimit(ctx); ok {
+		d = min(d, left)
 	}
-	return model.StateMismatched
+	if end, ok := ctx.Deadline(); ok {
+		d = min(d, end.Add(-probeStoreMargin).Sub(now))
+	}
+	return d
+}
+
+// probeRequest is the probe of one challenge within timeout, in whole
+// seconds, at least one (0 would take the core's default).
+func probeRequest(accountID int64, model, prompt string, timeout time.Duration) *pluginv1.ProbeAccountModelRequest {
+	secs := max(int64((timeout+time.Second-1)/time.Second), 1)
+	return &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: model, Prompt: prompt, TimeoutSeconds: secs}
+}
+
+// answerOf is the answer of a probe, kept in the history: its text, how it
+// ended and its usage. The core fails an answer that did not end normally
+// with incomplete_answer and a probe past its timeout with probe_timeout,
+// both re-sent (verifier.Retryable); their partial text is kept too.
+func answerOf(resp *pluginv1.ProbeAccountModelResponse) verifier.Answer {
+	return verifier.Answer{Text: resp.GetText(), FinishReason: resp.GetFinishReason(),
+		InputTokens: resp.GetInputTokens(), OutputTokens: resp.GetOutputTokens()}
+}
+
+// mismatchReason is the reason of the automatic disable for mismatched
+// result r: the model its mismatched rounds named (a result from before
+// 0.3.0 has only its top model).
+func mismatchReason(r model.Result) string {
+	if r.MismatchModel == "" {
+		return fmt.Sprintf("fingerprint mismatch on %s (top match: %s %.1f%%)", r.Model, r.TopModel, r.TopProbability*100)
+	}
+	return fmt.Sprintf("fingerprint mismatch on %s (detected as %s in %d of %d rounds, %.1f%%)",
+		r.Model, r.MismatchModel, r.VotesMismatched, r.RoundsPlanned, r.MismatchProbability*100)
 }
 
 // reconcile disables the account when one of its targets does not match
 // (auto_disable_on_mismatch), and lifts the plugin's own disable once every
-// target matches. An insufficient verdict does neither.
+// target matches. An insufficient or low_confidence verdict does neither.
 func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct *pluginv1.InspectableAccount, target rules.Target) {
 	results, err := s.results(ctx, []int64{acct.GetId()})
 	if err != nil {
@@ -406,7 +526,7 @@ func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct 
 		slices.SortFunc(mismatched, func(a, b model.Result) int { return strings.Compare(a.Model, b.Model) })
 		r := mismatched[0]
 		req.Action = pluginv1.AccountAutomaticState_ACTION_DISABLE
-		req.Reason = fmt.Sprintf("fingerprint mismatch on %s (top match: %s %.1f%%)", r.Model, r.TopModel, r.TopProbability*100)
+		req.Reason = mismatchReason(r)
 	case len(mismatched) == 0 && matched == len(target.Models):
 		req.Action = pluginv1.AccountAutomaticState_ACTION_CLEAR
 	default:
