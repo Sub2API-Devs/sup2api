@@ -143,8 +143,8 @@ type Verifier interface {
 	// prompts through probe and judges the answers against claimedModel.
 	// It re-sends the prompts that failed for a passing reason or got too
 	// few valid answers (within DefaultRetry). An error means no round
-	// produced a ranking; the verdict then still carries ReferenceVersion
-	// and the Rounds that ran.
+	// produced a ranking, or ctx ended before the last round; the verdict
+	// then still carries ReferenceVersion and the Rounds that ran.
 	Verify(ctx context.Context, claimedModel string, rounds int, probe ProbeFunc) (Verdict, error)
 }
 

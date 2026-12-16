@@ -95,6 +95,9 @@ type stubVerifier struct {
 	top          map[string]string
 	insufficient map[string]bool
 	low          map[string]bool
+	// cut ends a verification after its first round, as a run's context
+	// ending does.
+	cut bool
 }
 
 func (s *stubVerifier) ID() string                   { return "ikale" }
@@ -124,6 +127,11 @@ func (s *stubVerifier) Verify(ctx context.Context, claimed string, rounds int, p
 	round := verifier.Round{ValidSamples: 3, Ranking: []verifier.Ranked{{Model: top, Score: 2, Probability: ptr(p)}, {Model: "other", Score: 1, Probability: ptr(1 - p)}}}
 	if insufficient {
 		round = verifier.Round{ValidSamples: 2, Ranking: []verifier.Ranked{{Model: top, Score: 2}, {Model: "other", Score: 1}}}
+	}
+	if s.cut {
+		v, _ := verifier.Aggregate(claimed, []verifier.Round{round})
+		v.ReferenceVersion = "2026-12-14T11:57:33.071Z"
+		return v, context.DeadlineExceeded
 	}
 	v, _ := verifier.Aggregate(claimed, slices.Repeat([]verifier.Round{round}, rounds))
 	v.ReferenceVersion = "2026-12-14T11:57:33.071Z"
