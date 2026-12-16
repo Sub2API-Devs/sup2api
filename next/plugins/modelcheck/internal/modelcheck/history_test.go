@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +147,17 @@ func TestMigrationAddsVotesAndHistory(t *testing.T) {
 	}
 	if runs, err := s.runs(context.Background(), 1, ""); err != nil || len(runs) != 1 || runs[0].ID == 0 {
 		t.Fatalf("runs = %+v %v", runs, err)
+	}
+}
+
+// TestVerifyCutKeepsRounds: a verification cut by the run's context still
+// keeps the rounds it ran in the history, its state error.
+func TestVerifyCutKeepsRounds(t *testing.T) {
+	e := newEnv(t)
+	e.ver.cut = true
+	done := e.p.verify(context.Background(), rules.Config{Rounds: 3}, rules.ModelTarget{Model: "gpt-5", Verifier: "ikale"}, 10)
+	if done.result.State != model.StateError || !strings.Contains(done.result.Message, "deadline") || done.run == nil ||
+		done.run.State != model.StateError || !strings.Contains(string(done.run.Rounds), `"vote":"matched"`) {
+		t.Fatalf("verification = %+v run %+v", done.result, done.run)
 	}
 }

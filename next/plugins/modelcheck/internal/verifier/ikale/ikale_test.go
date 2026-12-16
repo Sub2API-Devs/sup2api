@@ -406,3 +406,24 @@ func TestParseBundleModels(t *testing.T) {
 		t.Fatal("no model")
 	}
 }
+
+// TestVerifyKeepsRoundsWhenCancelled: a run whose context ends between
+// rounds still returns the rounds it ran, with the context's error.
+func TestVerifyKeepsRoundsWhenCancelled(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.97)})}}
+	v, _ := testVerifier(t, an)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int32
+	probe := func(context.Context, string) (verifier.Answer, error) {
+		if calls.Add(1) == 3 {
+			cancel() // the run ends once the first round has its answers
+		}
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
+	}
+	got, err := v.Verify(ctx, "gpt-6-astra", 3, probe)
+	if !errors.Is(err, context.Canceled) || len(got.Rounds) != 1 || got.Rounds[0].Vote != verifier.DecisionMatched ||
+		got.ReferenceVersion != "built" || calls.Load() != 3 {
+		t.Fatalf("verdict = %+v, err %v, calls %d", got, err, calls.Load())
+	}
+}
