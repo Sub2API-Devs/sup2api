@@ -34,6 +34,13 @@ pub const DEFAULT_SERVE_BIND: &str = "127.0.0.1:0";
 /// Prefix of `X-Sub2api-Bridge-Error` when the helper refuses for its own
 /// capacity (CONTRACTS §157.2): the core switches accounts without cooling.
 pub const LOCAL_CAPACITY_PREFIX: &str = "local capacity: ";
+/// Bridge error prefix of a request refused because the account's shared
+/// state is unavailable: the core treats it as a local failure (not the
+/// account's), like `LOCAL_CAPACITY_PREFIX`.
+pub const LOCAL_STATE_PREFIX: &str = "local state: ";
+/// What follows `LOCAL_STATE_PREFIX` in that refusal's bridge error (HTTP
+/// before the request, WebSocket before the handshake).
+const SHARED_STATE_UNAVAILABLE: &str = "codex shared state unavailable";
 /// Concurrent `/ws` relays one bridge process serves (design §6.5).
 pub const MAX_WS_RELAYS: usize = 1024;
 
@@ -431,7 +438,9 @@ pub(crate) fn shared_state_unavailable_response(err: &StateError) -> Response<Bo
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    if let Ok(hv) = HeaderValue::from_str(state_backend::UNAVAILABLE_TYPE) {
+    if let Ok(hv) =
+        HeaderValue::from_str(&format!("{LOCAL_STATE_PREFIX}{SHARED_STATE_UNAVAILABLE}"))
+    {
         resp.headers_mut().insert(HEADER_BRIDGE_ERROR, hv);
     }
     resp
@@ -2535,7 +2544,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             resp.headers().get(HEADER_BRIDGE_ERROR).unwrap(),
-            state_backend::UNAVAILABLE_TYPE
+            "local state: codex shared state unavailable"
         );
         let got: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
         assert_eq!(got, want);
@@ -2569,6 +2578,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers().get(HEADER_BRIDGE_ERROR).unwrap(),
+            "local state: codex shared state unavailable"
+        );
         let got: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
         assert_eq!(got, want);
 
