@@ -8,28 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### modelcheck 0.2.1（开发中，讨论串 #65）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
-
-- **补发凑满 3 条有效回答**（CONTRACTS §164.9）：探测遇到上游过载、限流、5xx 或回答流截断，或者回答的数字不够时，这道题等约 2 s、5 s 后再发，每题最多发 3 次。同一账号的补发逐题进行，不并发。一次检测开始 4 分钟后不再补发。鉴权失败、模型不支持等 4xx 不补发。
-- **样本不足**：每轮都凑不满 3 条有效回答、拿不到校准概率时，结论记为“样本不足”。界面显示“置信度不可用 · 基于 n/3 条有效样本”，不再把约 2.4% 的投票份额当概率显示。样本不足不算不符，不触发自动停用，也不触发解除。迁移把 0.2.0 留下的这类“指纹不符”改为“样本不足”。
-- **gpt-6-astra 与 gpt-6.1-sol 视为同一模型**：指纹区分不了这两个模型，声明其中一个、检出另一个算相符。
-- **跳过停用账号**：手动停用或出错的账号不再入队检测；检测进行中被停用的账号不再发探测。
-
-### 核心：插件 KV 条件写 `KVCompareAndSwap`（开发中，讨论串 #63 块 A；无迁移，可滚动；插件协议 4、Host API 11 不变）
-
-- **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
-- SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
-- 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
-- **传输桥的本机共享状态不可用当作本地失败**（CONTRACTS §157.2、§157.9）：辅助进程以 `local state: ` 开头的 `X-Sub2api-Bridge-Error`（如 codex 的 `local state: codex shared state unavailable`）与 `local capacity: ` 一样，只换号：不冷却、不跑失败策略的账号规则、不计入账号健康度，换号时保留粘性绑定。HTTP 请求路径现在也认这两个前缀（此前只有 WebSocket 握手认 `local capacity: `），传输桥整体不可用（fail-closed）的 HTTP 请求同样按本地失败换号。
-
-### codex 0.7.7（开发中，讨论串 #63 块 B、C）：`sub2api-codex-cli` 的按账号状态跨节点共享（需要核心 0.3.14 的 `KVCompareAndSwap`；无迁移，插件协议 4、Host API 11 不变）
-
-- **一个账号在所有节点上像同一个客户端**：辅助进程原来只在本进程内存里保存的按账号状态，改存在核心的插件 KV（Redis，命名空间 `hs`）里，全集群共用：会话池与轮次池（同一会话在哪个节点上都是同一个 `thread-id`、`session-id`、`prompt_cache_key`；10 分钟窗口内的新根回合 5 个是全集群合计）、Cloudflare 与负载均衡 Cookie（`__cf_bm`、`__oailb` 等白名单 Cookie，一个节点收到的下一次在别的节点也带上；没配代理的账号各节点出口不同，Cookie 仍只在本进程）、`x-codex-turn-state`（30 分钟，工具续接换了节点也能回放；WebSocket 连接内的不共享）、accounts/check 的下次到期时间（只有一个节点去查）、每账号 WebSocket 连接上限（全集群合计，租约 90 秒、每 30 秒续期）。键里只有 SHA-256 摘要，不出现账号、代理或会话的明文。
-- **插件给辅助进程开本机状态服务**：插件在辅助进程的 socket 目录下监听 `codex-state.sock`（0600），把读、写、删、比较后写转成核心的 KV 调用；原子更新用核心 0.3.14 新增的 `HostService.KVCompareAndSwap`（CONTRACTS §166）。`Init` 时探测一次，核心没有这个调用就启动失败，不回退到节点本地状态，所以 `hostCompat` 提到 `>=0.3.14 <0.4.0`：先升核心到 0.3.14，再升 codex 0.7.7。开发版本号改为 `0.3.14-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
-- **存储故障时 fail-closed**：请求前读不到或更新不了共享状态时不发上游，辅助进程回 `X-Sub2api-Bridge-Error: local state: codex shared state unavailable`，核心按本地失败换号（CONTRACTS §157.2、§157.9）：不冷却、不停用账号、不计入账号健康度；响应后的 Cookie、turn_state 写失败只限频告警（不记值）。
-- **出站指纹不变**：不新增出站请求头，`x-sub2api-*` 内部头在 HTTP 和 WebSocket 上都不会发到上游。
-- **测试**：核心新增两节点集成测试 `TestCodexCrossNodeSharedState`（一个 PG、一个 Redis，两个核心各带真插件与 `sub2api-codex-cli`）；e2e 新增 AC46（node-1、node-2 交替同一会话）；mock-upstream 的 Codex HTTP 回答带 `__cf_bm`、`__oailb` 和 `x-codex-turn-state`。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -45,6 +23,59 @@
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-16
+
+### 核心 0.3.14（2026-12-16，仅 server 集群；ec2pool 仍 0.3.13）：codex 0.7.7 跨节点共享状态、modelcheck 0.2.1、请求热路径三项缓存（`e4d0c2b5e`；核心无迁移，modelcheck 插件迁移 0002；server 双节点 rolling-v1 零中断；网关仍 0.1.141）
+
+- **代码**：`thread/66-pr-49-50-51-modelcheck-0-2-1-cod` `e4d0c2b5e`（CI 通过）= develop + PR #50（modelcheck 0.2.1）+ PR #51（核心 `KVCompareAndSwap`、codex 0.7.7）+ 讨论串 #66 的三项热路径优化（`aaee9e9ef`、`afae65067`、`3f5b5c817`、review 修正 `5c17182b6`）。核心最后迁移仍是 0134，schema 不变（`ff74a74e…6944ee4`），三项优化都不带迁移；Host API 11 不变；gateway、grok-cli 没有改动。
+- **构建**（server 本机，`stage/own-0.3.14/`，worktree `~/sup2api/release-0.3.14`，178 秒）：`VERSION=0.3.14`；`bin/sub2api` `889d9b87…5b60`、`bin/sub2api-plugin` `c6b40fa1…9564`。codex-cli 用 cargo 新编（`rust:1-trixie`，`--release --locked`，static TLS 检查通过），sha256 `9e6d0aa6684ab6ff2e0224253884879ad6aa12ea3a2f8b6b6cfd8210f26c6cd8`（副本在共享目录 `thread66/artifacts/`，供 ec2pool 复用）；grok-cli 沿用 `81eef70b…`。10 个版本没变的内置包（anthropic、dynweight、gemini、grok_build、mailer、moderation 0.16.1、newapi、openai 0.7.2、sub2api、typesafe）逐字节复用 0.3.13 bundle 原包；新包只有 `codex-0.7.7.s2plugin`（`f08c541c…2011`，包内 helper 与新编二进制一致）和 `modelcheck-0.2.1.s2plugin`（`aa9043b4…70ef`）。与 0.3.13 bundle 比对只有核心两个二进制、codex 0.7.6→0.7.7、modelcheck 0.2.0→0.2.1 变化，trust.pub 不变（`fcb98208…7b08`，与线上一致），17 个第一方包离线生产模式校验通过。清单 **`faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`**，strategy rolling。构建前 `updater.releases` 没有 0.3.14。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.14-pre/before-0.3.14-20261216T145008Z.dump`（715,348,983 字节，`pg_restore --list` 918 条，sha256 `b2740b18…af8332`；modelcheck 迁移 0002 带不可逆的数据 UPDATE，所以备份）。只读导出失败策略、审核配置、codex 设置、计费设置、modelcheck 配置与结果、`sticky_rules`（只有两条内置 `failover` 规则，没有 `on_failure=stick`）、#134–#149 状态、`pg_stat_user_tables` 与流量基线（共享目录 `thread66/server-pre/`，不含密钥）。
+- **上线**（北京时间 22:52–22:57）：预检 rolling-v1、blockers 为空（expected_revision 633）；计划 `5573752c6f165b6425e46b8271760f86` 22:55:38–22:56:41，先 ccp 后 sup2api-1。3130、`api.prophey.ai`、ccp 本机 3140 的 `/readyz` 每秒探测全程 200，**中断 0 秒**。22:57:00 内置升级把 codex 切到 0.7.7（rollout #349），22:57:15 modelcheck 切到 0.2.1（rollout #350，迁移 `0002_insufficient.sql` 于 22:57:08 执行，14 行 mismatched/uncalibrated 改为 insufficient），全集群统一生效。23:07:52 按用户同意经管理接口重新启用 #134–#149（16 个，原为 12-15 管理员停用）。
+- **核验**：
+  - 两节点核心 0.3.14，9 个启用插件 active、restarts 0（codex 0.7.7、modelcheck 0.2.1，其余不变），两节点都有 `codex.sock` 与 `codex-state.sock`；日志 ERROR 0、panic 0，没有 `codex: shared state probe failed`、`shared state store failed`、`refused by the transport bridge`、`local state`。失败策略、codex 设置、计费设置、名单、modelcheck 配置与升级前一致（moderation 设置在 23:15 由管理员在控制台自行修改，与本次发布无关）。
+  - codex 冒烟（临时密钥分组 22，已删除）：HTTP `/v1/responses` 非流式、流式 200；原生 WS 握手 101，前 4 次遇上游 `server_is_overloaded`（流内错误），第 5 次两轮 completed、第二轮 cached_tokens 2055。
+  - **跨节点共享**：同一 `prompt_cache_key` 先打 ccp（127.0.0.1:3140）再打 sup2api-1（127.0.0.1:3130），第二轮 `sticky_hit=true` 命中同一账号；Valkey 里同一个 `plugin:kv:codex:hs:pool:*` 键序号递增、会话槽位 id 不变、pool 键数不增，`cached_tokens` 2074；反方向同样通过。上线后 pool 键 17 个（= 启用的 codex 号数），WS 期间 `ws:` 租约键 1 个条目、TTL 60–90，断开后释放；Valkey used_memory 10.9M，evicted 0。
+  - Redis 不可用时（按代码，没有实测停 Redis）：辅助进程不发上游，回 `local state: codex shared state unavailable`，核心 WARN `gateway: upstream request refused by the transport bridge`，换号、不冷却、不停号；Redis 整体不可用时核心自身先以 `503 sticky store unavailable` / `account limits unavailable` 失败。
+  - modelcheck 分组 22 手动检测（17 个号约 6 分钟）：结果带 `valid_samples`；matched 1、mismatched 10（均为校准概率，检出 gpt-5.6-luna）、insufficient 6（valid_samples 2/3，显示“置信度不可用”），库里不再有 mismatched + uncalibrated，“未校准 2.4%”不再出现。
+  - 调度（共享目录 `thread66/codex-dispatch-review.md` 的 C-0～C-8）：时钟同步；粘性跨节点一致；没有新增冷却或自动停用，冷却没有串号；529 仍按失败策略 revision 10 同号重试一次后换号（与升级前一致）；`local state`、`local capacity` 0 次。
+  - 延迟：ccp 上 #150 单次尝试的 codex 请求升级前 p50 2333ms、升级后 2157ms，看不出共享状态 KV 的额外开销。
+- **观察**（北京时间 23:22–23:42）：21 次请求全部成功，5xx、429、overloaded、401、499 都是 0，计费 pending/failed 0，无自动停用，`local state` 0 次，日志 ERROR 0。升级前 1 小时 116 次、65.52%，失败全是 Gemini 400（客户端 maxOutputTokens 超限）。api_key 118（new-api 渠道 392）两个窗口都没有流量。
+- **已知事项**：
+  - 授权表后台重读的速率没有下降：`plugin_permission_grants` idx_scan 升级前后都是约 17.3 次/秒（`plugin_staged_grants` seq_scan 约 34.6 次/秒）。Host 调用已经不再查 PG，剩下的来自 rollout reconcile 每 5 秒（及每次广播）给每个实例重读授权快照，0.3.13 起就有；另开讨论串处理。API Key 缓存、配置快照因夜间流量太低，表级计数看不出效果。
+  - modelcheck 的“gpt-6-astra 与 gpt-6.1-sol 视为同一模型”“跳过停用账号”两项代码已上线，但这次检测没有号检出这两个模型、分组 22 也没有停用号，线上暂时没有条件观察到。
+  - #134–#149 已重新启用。这些号上游较慢（单次 7–14 秒）且常遇 529 同号重试，ccp 上 codex 整体延迟 p50 由约 2.3 秒升到约 8 秒；modelcheck 有 10 个被校准判为 gpt-5.6-luna。
+  - 语义变化：codex 每账号的 WS 连接上限、10 分钟 5 个新根回合、会话池槽位变成全集群合计，server 两节点上单账号额度相当于原来按节点算的一半。
+- **回退**：codex 0.7.7 生效后，0.3.13 的反向计划会被预检拦下（`plugin codex@0.7.7 is incompatible with core 0.3.13`）。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.6"}`（未实测，超管需 step-up），两节点确认 0.7.6 active 后立即用 0.3.13 清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7` 建 `rolling-v1` 反向计划（先只读预检）；中间若有 0.3.14 节点重启，内置升级会把 codex 升回 0.7.7。modelcheck 0.2.1 可以留在 0.3.13 上；迁移 0002 改成 insufficient 的行回不去，需要时从备份取 `plg_modelcheck__results`。Redis 里的 `plugin:kv:codex:hs:*` 键 0.7.6 不用，大多带 TTL 自然过期。
+- 现场文件：server `~/rel0314/`、`~/sup2api-managed/stage/own-0.3.14/`；dmit `/root/rel0314/`；部署记录见共享目录 `thread66/deploy-server.md`。
+
+本次发布包含的改动：
+
+### 核心：请求热路径的三项缓存（讨论串 #66；无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **插件授权改为内存快照，撤权加 fence**（CONTRACTS §5.7“授权快照与撤权 fence”）：`HostService` 调用只按插件实例内存里的授权快照判定，不再每次在 PG 里跑一条 `grants.Holds`。授权写入提交后本节点立即刷新快照，同时在 `plugin:events` 上广播，其他节点收到后立即刷新；广播丢失时靠 rollout 每 5 秒的 reconcile 收敛，最坏 5 秒。快照里每条授权带 fence：撤销或改了 scope 的刷新会取消在这条授权下正在执行的 Host 调用（`PERMISSION_DENIED`）。
+- **API Key 鉴权本地缓存**（CONTRACTS §168）：鉴权 SQL 的结果进各节点的进程内 LRU，普通 Key 30 秒、设了额度上限的 Key 2 秒，不存在的 Key 负缓存 5 秒；额度用尽时结算按主键读一次 Key 并立即失效；新建、修改、轮换、删除 Key 和修改用户后在本节点删掉条目并广播 `apikey:changed`，其他节点立即失效。缓存的是行，过期、IP 白名单、分组状态、`gateway:use` 每个请求照旧判断；带代次防回填，同一哈希的并发未命中单飞。
+- **配置快照 stale-while-revalidate，`account:changed` 按 id 失效**（CONTRACTS §167）：网关设置（五行合并为一条查询）、粘性规则、计费设置、价格、代理、账号候选与详情等缓存过期后先返回旧值、后台单飞刷新，请求不再等 PG（节点冷启动后第一次读除外）；载入失败保留旧值。`account:changed` 带 `account_id` / `group_ids`，只失效相关账号和分组的快照，不再清空本节点全部账号快照。
+
+### modelcheck 0.2.1（讨论串 #65，PR #50）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
+
+- **补发凑满 3 条有效回答**（CONTRACTS §164.9）：探测遇到上游过载、限流、5xx 或回答流截断，或者回答的数字不够时，这道题等约 2 s、5 s 后再发，每题最多发 3 次。同一账号的补发逐题进行，不并发。一次检测开始 4 分钟后不再补发。鉴权失败、模型不支持等 4xx 不补发。
+- **样本不足**：每轮都凑不满 3 条有效回答、拿不到校准概率时，结论记为“样本不足”。界面显示“置信度不可用 · 基于 n/3 条有效样本”，不再把约 2.4% 的投票份额当概率显示。样本不足不算不符，不触发自动停用，也不触发解除。迁移把 0.2.0 留下的这类“指纹不符”改为“样本不足”。
+- **gpt-6-astra 与 gpt-6.1-sol 视为同一模型**：指纹区分不了这两个模型，声明其中一个、检出另一个算相符。
+- **跳过停用账号**：手动停用或出错的账号不再入队检测；检测进行中被停用的账号不再发探测。
+
+### 核心：插件 KV 条件写 `KVCompareAndSwap`（讨论串 #63 块 A，PR #51；无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
+- SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
+- 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
+- **传输桥的本机共享状态不可用当作本地失败**（CONTRACTS §157.2、§157.9）：辅助进程以 `local state: ` 开头的 `X-Sub2api-Bridge-Error`（如 codex 的 `local state: codex shared state unavailable`）与 `local capacity: ` 一样，只换号：不冷却、不跑失败策略的账号规则、不计入账号健康度，换号时保留粘性绑定。HTTP 请求路径现在也认这两个前缀（此前只有 WebSocket 握手认 `local capacity: `），传输桥整体不可用（fail-closed）的 HTTP 请求同样按本地失败换号。
+
+### codex 0.7.7（讨论串 #63 块 B、C，PR #51）：`sub2api-codex-cli` 的按账号状态跨节点共享（需要核心 0.3.14 的 `KVCompareAndSwap`；无迁移，插件协议 4、Host API 11 不变）
+
+- **一个账号在所有节点上像同一个客户端**：辅助进程原来只在本进程内存里保存的按账号状态，改存在核心的插件 KV（Redis，命名空间 `hs`）里，全集群共用：会话池与轮次池（同一会话在哪个节点上都是同一个 `thread-id`、`session-id`、`prompt_cache_key`；10 分钟窗口内的新根回合 5 个是全集群合计）、Cloudflare 与负载均衡 Cookie（`__cf_bm`、`__oailb` 等白名单 Cookie，一个节点收到的下一次在别的节点也带上；没配代理的账号各节点出口不同，Cookie 仍只在本进程）、`x-codex-turn-state`（30 分钟，工具续接换了节点也能回放；WebSocket 连接内的不共享）、accounts/check 的下次到期时间（只有一个节点去查）、每账号 WebSocket 连接上限（全集群合计，租约 90 秒、每 30 秒续期）。键里只有 SHA-256 摘要，不出现账号、代理或会话的明文。
+- **插件给辅助进程开本机状态服务**：插件在辅助进程的 socket 目录下监听 `codex-state.sock`（0600），把读、写、删、比较后写转成核心的 KV 调用；原子更新用核心 0.3.14 新增的 `HostService.KVCompareAndSwap`（CONTRACTS §166）。`Init` 时探测一次，核心没有这个调用就启动失败，不回退到节点本地状态，所以 `hostCompat` 提到 `>=0.3.14 <0.4.0`：先升核心到 0.3.14，再升 codex 0.7.7。开发版本号改为 `0.3.14-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+- **存储故障时 fail-closed**：请求前读不到或更新不了共享状态时不发上游，辅助进程回 `X-Sub2api-Bridge-Error: local state: codex shared state unavailable`，核心按本地失败换号（CONTRACTS §157.2、§157.9）：不冷却、不停用账号、不计入账号健康度；响应后的 Cookie、turn_state 写失败只限频告警（不记值）。
+- **出站指纹不变**：不新增出站请求头，`x-sub2api-*` 内部头在 HTTP 和 WebSocket 上都不会发到上游。
+- **测试**：核心新增两节点集成测试 `TestCodexCrossNodeSharedState`（一个 PG、一个 Redis，两个核心各带真插件与 `sub2api-codex-cli`）；e2e 新增 AC46（node-1、node-2 交替同一会话）；mock-upstream 的 Codex HTTP 回答带 `__cf_bm`、`__oailb` 和 `x-codex-turn-state`。
 
 ### 核心 0.3.13 上 server 集群与 ec2pool：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4 秒；网关仍 0.1.141）
 
