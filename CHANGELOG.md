@@ -13,6 +13,7 @@
 - **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
 - SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
 - 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
+- **传输桥的本机共享状态不可用当作本地失败**（CONTRACTS §157.2、§157.9）：辅助进程以 `local state: ` 开头的 `X-Sub2api-Bridge-Error`（如 codex 的 `local state: codex shared state unavailable`）与 `local capacity: ` 一样，只换号：不冷却、不跑失败策略的账号规则、不计入账号健康度，换号时保留粘性绑定。HTTP 请求路径现在也认这两个前缀（此前只有 WebSocket 握手认 `local capacity: `），传输桥整体不可用（fail-closed）的 HTTP 请求同样按本地失败换号。
 
 ### modelcheck 0.2.0（开发中，讨论串 #58）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
 

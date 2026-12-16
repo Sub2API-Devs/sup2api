@@ -10911,6 +10911,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 2. **上游拒绝（上游回了非 101）**：辅助进程回一个普通 HTTP 响应（状态码建议就用上游的），带 `X-Sub2api-Bridge-Resp`（`status` 是上游状态码，`headers` 是上游响应头），响应体是上游的响应体。核心以 `status`、`headers` 为准（不看本机状态码），`gzip`/`zstd` 编码的响应体按 `/http` 的规则解开，交给网关当作握手被拒：配额观测、`ClassifyError` 决定是否换号，与直连拨号被拒相同。
 3. **本机错误（上游没有回答：拨号、代理、TLS、SSRF 拒绝、参数错误等）**：任意状态码（建议 502），带 `X-Sub2api-Bridge-Error: <说明>`，不带 `X-Sub2api-Bridge-Resp`。核心把它当作连接失败（`ClassifyError` 的 `transport_error`）。
    - **本机容量不足**是本机错误的一种：辅助进程因为自己的上限拒绝建连，没有碰上游。codex 辅助进程有两个这样的上限：全局并发中继 1024 条，以及每账号上游连接数（插件设置 `ws_max_connections`，握手内部头 `x-sub2api-codex-ws-max-conns`）。这时回 `503`，`X-Sub2api-Bridge-Error` 的说明**必须以 `local capacity: ` 开头**（含冒号后的空格），例如 `local capacity: websocket connection limit for this account reached (8)`。核心按这个前缀判定为本地失败：只换号，不冷却账号。别的本机错误不得使用这个前缀。
+   - **本机共享状态不可用**是另一种本机错误（2026-12-16，讨论串 #63）：辅助进程的会话池、轮次池、Cookie 等跨节点共享状态存在核心的 KV 里（经插件，§166），读写不了时它 fail-closed，不发上游。这时 `X-Sub2api-Bridge-Error` 的说明**以 `local state: ` 开头**（`core.BridgeLocalStatePrefix`），例如 `local state: codex shared state unavailable`，建议 503。核心对它的处理与 `local capacity: ` 相同（157.9）。两个前缀在 `/http`（普通 HTTP 请求）上同样适用。别的本机错误不得使用这两个前缀。
    - **核心记录这条说明**（2026-12-06，讨论串 #30，核心 0.3.3）：没有上游状态码的失败，`X-Sub2api-Bridge-Error` 的说明（或核心自己的传输错误）写进使用记录的错误信息，走失败策略时也一样；URL 里的用户名密码替换成 `***`。客户端看到的仍是 `upstream request failed`。codex 辅助进程（0.6.1 起）在上游 HTTP、WebSocket 连接失败时同样往 stderr 打一行 `sub2api-codex-cli: <http|websocket> upstream error: <说明>`，不含令牌和请求头，URL 用户信息脱敏。
    - **代理隧道每条报文一次写出**（同上，codex 0.6.1）：辅助进程经代理拨上游时，SOCKS5 的问候、用户名密码子协商、CONNECT 请求，以及 HTTP `CONNECT` 请求，各自一次写出（一个 TCP 段）。有的 SOCKS5 代理只读一次问候，收到不完整的问候就断开（Decodo）；官方 fork 的 `connect_via_proxy` 把问候拆成两次写，所以 codex 辅助进程在它下面垫一层写缓冲（`ws_upstream::tunnel`），只影响到代理这一跳，上游看到的 TLS 和帧层不变。
 
@@ -10974,8 +10975,8 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.9 传输桥的本机拒绝：换号、不冷却
 
-- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。
-- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
+- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。因为跨节点共享状态读写不了而拒绝时（讨论串 #63），说明以 `local state: ` 开头（`core.BridgeLocalStatePrefix`）。两者在 `/ws` 和 `/http` 上都适用。
+- `clitransport` 把这两种前缀（`/ws` 与 `/http` 两条路径，`bridgeLocalError`）和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`；`/http` 上这类拒绝和预写错误一样不报告请求已写出（`WroteRequest`），失败策略不会把它当作结果未知。网关拨号（WebSocket 握手）或发 HTTP 请求（`call.send`，2026-12-16 起；此前 HTTP 路径把它当传输错误交给插件分类）遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
 - codex 插件的 `ClassifyError` 另外认得传输错误里的 `local capacity: `（没有这项处理的核心会把它交给插件）：`ACTION_FAILOVER`、不设账号效果、`local_failure`。它还把 WebSocket 会话错误 `previous_response_not_found`、`websocket_connection_limit_reached`、`websocket_message_too_large` 标成 `local_failure`：不命中管理员的状态码停用规则（§42.1），也不计入健康统计。
 
 ### 157.10 codex 辅助进程的账号检查 `wham/accounts/check`（2026-12-06，讨论串 #27；只涉及 codex 插件与 `sub2api-codex-cli`，核心不变）
