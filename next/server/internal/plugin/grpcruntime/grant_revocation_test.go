@@ -175,3 +175,31 @@ func TestFenceKeepsAnswersOfUnfencedCalls(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// A Configure the plugin is slow to acknowledge (configMu held) does not
+// hold back a revocation: RefreshPlugin publishes the new snapshot before it
+// waits to reconfigure.
+func TestRevocationDoesNotWaitForConfigure(t *testing.T) {
+	h, base, _ := grantEnv(t)
+	ctx := context.Background()
+	h.i.configMu.Lock() // a Configure in flight
+	execSQL(t, base, `UPDATE plugin_permission_grants SET status='revoked' WHERE permission='kv'`)
+	done := make(chan struct{})
+	go func() {
+		h.i.rt.RefreshPlugin(ctx, "pa")
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.i.Grants().Has("kv") {
+		if time.Now().After(deadline) {
+			h.i.configMu.Unlock()
+			t.Fatal("the revocation waited for the Configure in flight")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := h.KVGet(ctx, &pluginv1.KVGetRequest{Namespace: "n", Key: "k"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("call during the Configure: %v", err)
+	}
+	h.i.configMu.Unlock()
+	<-done
+}

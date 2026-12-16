@@ -131,6 +131,9 @@ func (s *Service) bill(ctx context.Context, in core.BillInput) error {
 	if res.LedgerID != 0 {
 		s.ledger.CacheBalance(ctx, in.UserID, res.LedgerID, res.Balance)
 	}
+	if res.Applied && in.CappedKeyID != 0 {
+		s.dropIfExhausted(ctx, in.CappedKeyID)
+	}
 	if res.Applied && in.Reserve != nil && !res.Registered {
 		mctx, cancel := detached(ctx, markTimeout)
 		defer cancel()
@@ -140,6 +143,24 @@ func (s *Service) bill(ctx context.Context, in core.BillInput) error {
 		}
 	}
 	return nil
+}
+
+// SetKeyQuotas sets who drops an API key from the authentication caches
+// once billing reaches its spend cap (apikey.Service); the keys are built
+// after the settler starts. Until then a capped key that ran out is refused
+// when its cached row expires.
+func (s *Service) SetKeyQuotas(w core.APIKeyQuotaWatcher) { s.keyQuotas.Store(&w) }
+
+// dropIfExhausted asks the watcher about the capped key a row was billed
+// to: one read by primary key.
+func (s *Service) dropIfExhausted(ctx context.Context, keyID int64) {
+	w := s.keyQuotas.Load()
+	if w == nil {
+		return
+	}
+	qctx, cancel := detached(ctx, markTimeout)
+	defer cancel()
+	(*w).DropIfExhausted(qctx, keyID)
 }
 
 // detached is ctx without its cancellation, bounded by d: for a write that

@@ -254,9 +254,16 @@ func (r *Runtime) RefreshPlugin(ctx context.Context, key string) {
 		insts = append(insts, inst)
 	}
 	r.mu.Unlock()
+	// Every snapshot first: one process slow to acknowledge Configure does
+	// not hold back the revocation on the others.
 	for _, inst := range insts {
-		if err := inst.Refresh(ctx); err != nil {
+		if err := inst.RefreshGrants(ctx); err != nil {
 			r.log.WarnContext(ctx, "plugin refresh after grant change failed", "plugin", key, "version", inst.pkg.Version, "err", err)
+		}
+	}
+	for _, inst := range insts {
+		if err := inst.Reconfigure(ctx); err != nil {
+			r.log.WarnContext(ctx, "plugin reconfigure after grant change failed", "plugin", key, "version", inst.pkg.Version, "err", err)
 		}
 	}
 }

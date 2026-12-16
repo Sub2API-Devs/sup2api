@@ -13,12 +13,16 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
 // The authentication cache (CONTRACTS §168): each node keeps the rows
 // lookupQuery read, by key hash, in a bounded LRU. A row is kept cacheTTL,
-// quotaTTL when the key has a quota (quota_used grows with every bill), and
-// a hash of no key missTTL. Every write that changes what the row holds
+// quotaTTL when the key has a quota (quota_used grows with every bill; the
+// bill that reaches the cap drops the key at once, DropIfExhausted), and a
+// hash of no key missTTL. Every write that changes what the row holds
 // calls core.InvalidateAPIKeys after its commit: this node drops the keys at
 // once and the others on apikey:changed; a lost message costs at most the
 // TTL, and a bus reconnect drops everything.
@@ -136,14 +140,15 @@ func (c *keyCache) remove(el *list.Element) {
 
 // find is the row of hash: the cached one, or one read (lookup) and cached.
 // The read does not end with ctx, which only stops waiting for it: other
-// callers may share it.
+// callers may share it. It is bounded by snapshot.LoadTimeout instead.
 func (s *Service) find(ctx context.Context, hash string) (*cached, error) {
 	row, epoch, ok := s.cache.get(hash)
 	if ok {
 		return row, nil
 	}
-	base := context.WithoutCancel(ctx)
 	ch := s.cache.reads.DoChan(hash+"@"+strconv.FormatUint(epoch, 10), func() (any, error) {
+		base, cancel := snapshot.Detach(ctx)
+		defer cancel()
 		row, err := s.lookup(base, hash)
 		if err != nil {
 			return nil, err
@@ -188,6 +193,22 @@ func (s *Service) subscribe(bus core.Bus) {
 	if r, ok := bus.(core.BusReconnects); ok {
 		r.OnReconnect(func() { s.cache.drop(core.APIKeyChange{}) })
 	}
+}
+
+// DropIfExhausted implements core.APIKeyQuotaWatcher: one read of the key
+// by its primary key; when its cap is reached (quota_used is what the
+// billing trigger added), InvalidateAPIKeys drops it on every node, so the
+// next request reads quota_used again and is refused.
+func (s *Service) DropIfExhausted(ctx context.Context, keyID int64) {
+	var hashes []string
+	err := store.G(ctx, s.db.Gorm).Model(&model.APIKey{}).
+		Where("id = ? AND quota_limit > 0 AND quota_used >= quota_limit", keyID).
+		Pluck("key_hash", &hashes).Error
+	if err != nil {
+		slog.WarnContext(ctx, "apikey: read quota after billing", "key_id", keyID, "err", err)
+		return
+	}
+	s.invalidateKeys(ctx, hashes...)
 }
 
 // invalidateKeys is InvalidateAPIKeys of the key hashes, those that are set.
