@@ -11214,6 +11214,8 @@ codex 全部上游请求：
 | `REASON_UNSPECIFIED` | `other` |
 | 没有收到结束事件（流被截断、超时、出错） | `""` |
 
+上游写了不在上表里的结束原因时不放宽：例如 Chat 兼容上游返回非标准的 `finish_reason`（`eos`、`end` 等），Chat 读取器把未知原词记为 `REASON_STOP` 并保留原词，原词不在正常结束的列表里，归一为 `other`，探测按 `incomplete_answer` 失败（用户要求“必须正常结束”，讨论串 #67）。
+
 2xx 且解码成功但 `finish_reason` 不是 `"stop"`：`ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因（没有结束事件时说明回答没有结束），`text`、`finish_reason`、两个 token 数照常返回。
 
 **时限**：超过 `timeout_seconds` 仍没有完整回答时，`ok=false`、`error_code="probe_timeout"`、`error_message` 写明时限，`text` 是已经收到并解码的部分（插件写回答的端点也一样）；时限内完整结束的回答即使时限恰好在之后到达仍按正常结果返回。
