@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
 // grantsInst additionally implements grantsRefresher and logs its calls.
@@ -69,5 +72,52 @@ func TestRefreshDrainingRefreshesGrantsUntilDrained(t *testing.T) {
 	c.refreshDraining(context.Background(), nil)
 	if len(log) != 1 {
 		t.Fatalf("a drained instance was refreshed: %v", log)
+	}
+}
+
+// A "config" event (a settings or grant change committed on another node)
+// makes the next reconcile pass reload the plugin's grant snapshots even
+// though the authorization revision did not move; the pass after reads the
+// revision again, and other events force nothing.
+func TestConfigEventReloadsGrantsWhateverTheRevision(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := context.Background()
+	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO plugins (key, name, status, active_version) VALUES ('cfg', '{}', 'enabled', '1.0.0')`); err != nil {
+		t.Fatal(err)
+	}
+	var rev int64
+	if err := db.SQL.QueryRowContext(ctx, `SELECT revision FROM plugin_auth_revisions WHERE plugin_key = 'cfg'`).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var log []string
+	dir := t.TempDir()
+	c := newTestController(t, &stubRuntime{}, nil, dir)
+	c.o.DB = db
+	c.serveForTest(grantsInst{newStub(loadPkg(t, dir, "cfg", "1.0.0")), "a", &mu, &log})
+	pass := func(event string) string {
+		t.Helper()
+		if event != "" {
+			c.onPluginEvent([]byte(event))
+		}
+		mu.Lock()
+		log = nil
+		mu.Unlock()
+		c.Reconcile(ctx)
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(log, ", ")
+	}
+	at := func(r int64) string { return fmt.Sprintf("grants@%d a, configure a", r) }
+	for _, step := range []struct{ event, want string }{
+		{"", at(rev)},
+		{`{"type":"config","plugin_key":"cfg"}`, at(0)},
+		{"", at(rev)},
+		{`{"type":"rollout","plugin_key":"cfg"}`, at(rev)},
+		{`{"type":"config","plugin_key":"other"}`, at(rev)},
+	} {
+		if got := pass(step.event); got != step.want {
+			t.Fatalf("after event %q: calls = %q, want %q", step.event, got, step.want)
+		}
 	}
 }
