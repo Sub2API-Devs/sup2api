@@ -297,10 +297,11 @@ func TestUpstreamTransportNilWithoutExecEnv(t *testing.T) {
 		SkipHandshake: true,
 	})
 	initResp, err := h.Plugin.InitHost(context.Background(), &pluginv1.InitHostRequest{
-		HostBrokerId: pluginsdktest.HostBrokerID,
-		NodeId:       "node-1",
-		BootId:       "boot-1",
-		HostVersion:  "0.1.305",
+		HostBrokerId:   pluginsdktest.HostBrokerID,
+		HostApiVersion: minStateHostAPIVersion,
+		NodeId:         "node-1",
+		BootId:         "boot-1",
+		HostVersion:    "0.1.305",
 	})
 	if err != nil || !initResp.GetReady() {
 		t.Fatalf("InitHost: resp=%v err=%v", initResp, err)
