@@ -73,6 +73,11 @@ type Deps struct {
 	// Environment gives an account probe the global environment layer
 	// (CONTRACTS §163); nil resolves the account's layer alone.
 	Environment core.EnvironmentResolver
+	// Usage takes the free usage record of each account probe, priced for
+	// reference by Pricer at the global price (CONTRACTS §163); nil records
+	// nothing, a nil Pricer no reference cost.
+	Usage  core.Settler
+	Pricer core.Pricer
 }
 
 const (

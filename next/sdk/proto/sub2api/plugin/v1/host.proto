@@ -976,10 +976,20 @@ message ProbeAccountModelRequest {
   // 0 leaves the output limit to the protocol (Anthropic gets the builder's
   // default, the others none); a positive value is capped at 16384.
   int64 max_output_tokens = 4;
+  // The time limit of the whole probe (sending, the plugin's call, reading
+  // the answer to its end): 0 takes the core's default of 300 seconds, a
+  // larger value is capped at 900. A probe that runs out of it answers
+  // ok=false, error_code "probe_timeout", with the text received so far.
+  int64 timeout_seconds = 5;
 }
 
+// Every probe the core sends is written to the usage records, free: source
+// plugin the caller's key, no user, the cost its price would charge kept
+// for reference only; no balance, quota or user's spend is touched.
 message ProbeAccountModelResponse {
-  // The upstream answered 2xx and the reply decoded without an error.
+  // The upstream answered 2xx, the reply decoded without an error and it
+  // ended normally (finish_reason "stop"). A complete reply that ended
+  // otherwise is ok=false, error_code "incomplete_answer".
   bool ok = 1;
   // The native protocol used, e.g. "openai.responses".
   string protocol = 2;
@@ -988,13 +998,26 @@ message ProbeAccountModelResponse {
   string upstream_model = 3;
   // The upstream HTTP status; 0 when nothing came back.
   int32 status_code = 4;
-  // The assistant text of the reply, decoded from the protocol.
+  // The assistant text of the reply, decoded from the protocol; also the
+  // part received of an incomplete reply or one that timed out.
   string text = 5;
   int64 latency_ms = 6;
   // Why the probe failed, when ok is false; never a credential or the
-  // upstream's raw body beyond a short message.
+  // upstream's raw body beyond a short message. Besides the upstream's and
+  // the core's codes: "incomplete_answer" (2xx, decoded, finish_reason not
+  // "stop"; error_message names the reason) and "probe_timeout".
   string error_code = 7;
   string error_message = 8;
+  // Why the reply ended, normalized across protocols: "stop" for a normal
+  // end (Responses completed, Chat stop, Anthropic end_turn or
+  // stop_sequence, Gemini STOP), else "length", "content_filter",
+  // "refusal", "tool_calls" or "other"; "" when no end of the reply was
+  // received (a cut stream, a timeout, an error).
+  string finish_reason = 9;
+  // The usage the reply reports; 0 when it reports none. input_tokens
+  // includes the cached input.
+  int64 input_tokens = 10;
+  int64 output_tokens = 11;
 }
 
 message SetInspectedAccountAutoStateRequest {
