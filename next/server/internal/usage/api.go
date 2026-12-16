@@ -1098,6 +1098,10 @@ func (s *Service) summaryRows(c *gin.Context, f store.Conds, groups groupBys, or
 	if groupKey == "hour" && end.Sub(from) > maxHourSpan {
 		return nil, core.ErrInvalidArgument.WithMessage("group_by=hour covers at most 31 days")
 	}
+	if groupKey == "user" {
+		// A plugin's request (an account probe, CONTRACTS §163) has no user.
+		f.And("u.user_id <> 0")
+	}
 	sh, spanTZ := summaryShapeOf(groupKey, tz, loc)
 	rollable := summaryRollable(c, groupKey)
 	limitArg := c.Query("limit")

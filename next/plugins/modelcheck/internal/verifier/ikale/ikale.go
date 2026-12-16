@@ -97,9 +97,17 @@ func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, 
 	retry := v.retry.Start(v.clock)
 	all := make([]verifier.Round, 0, rounds)
 	var problems []string
+	judge := func() (verifier.Verdict, bool) {
+		verdict, ok := verifier.Aggregate(claimedModel, all)
+		verdict.ReferenceVersion = data.BuiltAt
+		verdict.Message = strings.Join(problems, "; ")
+		return verdict, ok
+	}
 	for i := range rounds {
 		if err := ctx.Err(); err != nil {
-			return verifier.Verdict{ReferenceVersion: data.BuiltAt}, err
+			// The rounds run so far still go into the history.
+			verdict, _ := judge()
+			return verdict, err
 		}
 		r, err := round(ctx, data.Analyzer, probe, retry)
 		if err != nil {
@@ -108,9 +116,7 @@ func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, 
 		}
 		all = append(all, r)
 	}
-	verdict, ok := verifier.Aggregate(claimedModel, all)
-	verdict.ReferenceVersion = data.BuiltAt
-	verdict.Message = strings.Join(problems, "; ")
+	verdict, ok := judge()
 	if !ok {
 		return verdict, errors.New(verdict.Message)
 	}
@@ -169,7 +175,7 @@ func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc, ret
 	wg.Wait()
 	for _, c := range cs {
 		for n := 1; c.resend() && retry.Wait(ctx, n); n++ {
-			c.send(ctx, analyzer, probe)
+			c.send(verifier.WithProbeLimit(ctx, retry.Left()), analyzer, probe)
 		}
 	}
 	r := verifier.Round{Trace: verifier.RoundTrace{Samples: make([]verifier.Sample, len(cs))}}

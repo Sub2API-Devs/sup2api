@@ -182,8 +182,11 @@ func TestVerifyRetriesToCalibrated(t *testing.T) {
 	var mu sync.Mutex
 	sent, orderOf := map[string]int{}, map[string]int{}
 	var calls, inflight, retryPeak atomic.Int32
-	probe := func(_ context.Context, prompt string) (verifier.Answer, error) {
+	var limits []time.Duration // the budget left each probe was bounded by, -1 for none
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
 		mu.Lock()
+		limit, ok := verifier.ProbeLimit(ctx)
+		limits = append(limits, map[bool]time.Duration{true: limit, false: -1}[ok])
 		if _, ok := orderOf[prompt]; !ok {
 			orderOf[prompt] = len(orderOf) + 1
 		}
@@ -230,6 +233,13 @@ func TestVerifyRetriesToCalibrated(t *testing.T) {
 				t.Fatalf("failed attempt = %+v", a)
 			}
 		}
+	}
+	// The first sends have no bound; each re-send is bounded by the budget
+	// left, less as the waits go by.
+	if !slices.Equal(limits[:3], []time.Duration{-1, -1, -1}) || slices.ContainsFunc(limits[3:], func(d time.Duration) bool {
+		return d <= 0 || d >= verifier.DefaultRetry.Budget
+	}) {
+		t.Fatalf("probe limits = %v", limits)
 	}
 	if calls.Load() != 6 || retryPeak.Load() != 1 || clock.waits() != 3 {
 		t.Fatalf("calls %d, re-sends at once %d, waits %v", calls.Load(), retryPeak.Load(), clock.sleeps)
@@ -293,13 +303,14 @@ func TestVerifyRetryBudget(t *testing.T) {
 	var calls atomic.Int32
 	probe := func(context.Context, string) (verifier.Answer, error) {
 		calls.Add(1)
-		clock.advance(time.Minute)
+		clock.advance(3 * time.Minute)
 		return verifier.Answer{}, &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
 	}
 	start := clock.Now()
 	_, err := v.Verify(context.Background(), "m", 2, probe)
-	// Round 1: 3 sends (3 min), one re-send (ends past 4 min); round 2: 3 sends.
-	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 8*time.Minute {
+	// Round 1: 3 sends (9 min), one re-send (ends past the 10-minute
+	// budget); round 2: 3 sends.
+	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 22*time.Minute {
 		t.Fatalf("err %v, calls %d, waits %d", err, calls.Load(), clock.waits())
 	}
 }
@@ -394,5 +405,26 @@ func TestParseBundleModels(t *testing.T) {
 	}
 	if _, err := ParseBundleModels(strings.NewReader(`{"models":[]}`)); err == nil {
 		t.Fatal("no model")
+	}
+}
+
+// TestVerifyKeepsRoundsWhenCancelled: a run whose context ends between
+// rounds still returns the rounds it ran, with the context's error.
+func TestVerifyKeepsRoundsWhenCancelled(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.97)})}}
+	v, _ := testVerifier(t, an)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int32
+	probe := func(context.Context, string) (verifier.Answer, error) {
+		if calls.Add(1) == 3 {
+			cancel() // the run ends once the first round has its answers
+		}
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
+	}
+	got, err := v.Verify(ctx, "gpt-6-astra", 3, probe)
+	if !errors.Is(err, context.Canceled) || len(got.Rounds) != 1 || got.Rounds[0].Vote != verifier.DecisionMatched ||
+		got.ReferenceVersion != "built" || calls.Load() != 3 {
+		t.Fatalf("verdict = %+v, err %v, calls %d", got, err, calls.Load())
 	}
 }

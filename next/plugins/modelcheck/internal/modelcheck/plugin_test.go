@@ -95,6 +95,9 @@ type stubVerifier struct {
 	top          map[string]string
 	insufficient map[string]bool
 	low          map[string]bool
+	// cut ends a verification after its first round, as a run's context
+	// ending does.
+	cut bool
 }
 
 func (s *stubVerifier) ID() string                   { return "ikale" }
@@ -124,6 +127,11 @@ func (s *stubVerifier) Verify(ctx context.Context, claimed string, rounds int, p
 	round := verifier.Round{ValidSamples: 3, Ranking: []verifier.Ranked{{Model: top, Score: 2, Probability: ptr(p)}, {Model: "other", Score: 1, Probability: ptr(1 - p)}}}
 	if insufficient {
 		round = verifier.Round{ValidSamples: 2, Ranking: []verifier.Ranked{{Model: top, Score: 2}, {Model: "other", Score: 1}}}
+	}
+	if s.cut {
+		v, _ := verifier.Aggregate(claimed, []verifier.Round{round})
+		v.ReferenceVersion = "2026-12-14T11:57:33.071Z"
+		return v, context.DeadlineExceeded
 	}
 	v, _ := verifier.Aggregate(claimed, slices.Repeat([]verifier.Round{round}, rounds))
 	v.ReferenceVersion = "2026-12-14T11:57:33.071Z"
@@ -409,6 +417,9 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		sol.Source != rules.SourceGroup || !slices.Equal(sol.SourceGroupIDs, []int64{1}) || sol.AccountName != "alpha" || sol.Verifier != "ikale" {
 		t.Fatalf("gpt-6.1-sol = %+v", sol)
 	}
+	if sol.Votes == nil || sol.Votes.MismatchModel != "gpt-5.6-luna" || sol.Votes.MismatchProbability != 0.92 || sol.Votes.Mismatched != 2 {
+		t.Fatalf("gpt-6.1-sol votes = %+v", sol.Votes)
+	}
 	// 10 gpt-5 ran while gpt-6.1-sol was still running: no change then.
 	states := e.takeStates()
 	if len(states) != 2 {
@@ -419,7 +430,7 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		switch s.GetAction() {
 		case pluginv1.AccountAutomaticState_ACTION_DISABLE:
 			disabled = append(disabled, s.GetAccountId())
-			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-5.6-luna 92.0%)" {
+			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (detected as gpt-5.6-luna in 2 of 2 rounds, 92.0%)" {
 				t.Errorf("reason = %q", s.GetReason())
 			}
 		case pluginv1.AccountAutomaticState_ACTION_CLEAR:
