@@ -221,3 +221,29 @@ func TestMapInvalidateByKeyAndFunc(t *testing.T) {
 	require.False(t, ok)
 	require.EqualValues(t, 3, calls.Load())
 }
+
+// A reader that saw the entry empty but reaches the flight only after the
+// load finished does not load again; one that holds an entry dropped by an
+// invalidation still loads (and never hands out the replaced value).
+func TestLateReaderDoesNotReload(t *testing.T) {
+	src := &source{val: 7}
+	m := NewMap("test", time.Hour, func(ctx context.Context, _ struct{}) (int, error) { return src.load(ctx) })
+	m.mu.Lock()
+	m.seq++
+	late := &entry[int]{id: m.seq} // what the straggler saw: no value yet
+	m.entries[struct{}{}] = late
+	m.mu.Unlock()
+	got, err := m.Get(t.Context(), struct{}{})
+	require.NoError(t, err)
+	require.Equal(t, 7, got)
+
+	r := (<-m.start(t.Context(), struct{}{}, late)).Val.(result[int])
+	require.Equal(t, 7, r.val)
+	require.EqualValues(t, 1, src.calls.Load(), "a late reader joins the finished load")
+
+	m.InvalidateAll()
+	src.set(8, nil)
+	r = (<-m.start(t.Context(), struct{}{}, late)).Val.(result[int])
+	require.Equal(t, 8, r.val, "an invalidated entry loads again")
+	require.EqualValues(t, 2, src.calls.Load())
+}

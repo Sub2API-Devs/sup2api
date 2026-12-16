@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
@@ -20,9 +19,8 @@ import (
 // Service serves the group endpoints.
 type Service struct {
 	db  *store.DB
-	rdb redis.UniversalClient // optional: drops cached API key principals
-	bus core.Bus              // optional: announces membership changes
-	reg core.PluginRegistry   // optional: platforms are [] without it
+	bus core.Bus            // optional: announces membership changes
+	reg core.PluginRegistry // optional: platforms are [] without it
 	// grants clears the scoped grants naming a deleted group (CONTRACTS §21).
 	grants core.ScopeGrantClearer
 	// priced gives the models with a list price in a group (billing).
@@ -36,13 +34,16 @@ type Service struct {
 	// modules own (prices, rates), written in the group's transaction; set
 	// after New, as the modules are built around this one.
 	Parts []core.GroupWritePart
+	// Keys drops the cached authentication of the API keys once a group
+	// write commits (optional; set after New, apikey being built later).
+	Keys core.APIKeyInvalidator
 }
 
-// New builds the group service. rdb, bus and reg may be nil; reg resolves
-// the platforms a group serves from its account types. grants is needed to
+// New builds the group service. bus and reg may be nil; reg resolves the
+// platforms a group serves from its account types. grants is needed to
 // delete groups, priced to list them.
-func New(db *store.DB, rdb redis.UniversalClient, bus core.Bus, reg core.PluginRegistry, grants core.ScopeGrantClearer, priced core.PricedModels) *Service {
-	return &Service{db: db, rdb: rdb, bus: bus, reg: reg, grants: grants, priced: priced}
+func New(db *store.DB, bus core.Bus, reg core.PluginRegistry, grants core.ScopeGrantClearer, priced core.PricedModels) *Service {
+	return &Service{db: db, bus: bus, reg: reg, grants: grants, priced: priced}
 }
 
 // RegisterRoutes mounts the group endpoints.
