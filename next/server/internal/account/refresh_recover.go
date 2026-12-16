@@ -53,7 +53,7 @@ func (s *Service) RecoverCredentials(ctx context.Context, id int64, used json.Ra
 	if step == recoverWithCurrent {
 		// Another node may have saved them: this node's snapshots must not
 		// serve the refused ones while its account:changed is on the way.
-		s.invalidateNode(id)
+		s.invalidateNode(core.AccountChange{AccountID: id, GroupIDs: []int64{}})
 		return true, nil
 	}
 	out, err := s.renew(ctx, t, reasonUnauthorized)

@@ -3,7 +3,6 @@ package billing
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -61,11 +60,6 @@ func DefaultSettings() Settings {
 	}
 }
 
-type settingsSnapshot struct {
-	at time.Time
-	v  Settings
-}
-
 // Settings returns the cached billing settings.
 func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return s.settingsIn(ctx, s.db.Gorm)
@@ -74,23 +68,21 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 // settingsIn is Settings with a cache miss read through q: a caller in a
 // transaction passes it, so that the read takes no second connection. The
 // transaction does not write the settings, so it reads what the pool would.
+//
+// Through the pool it is the cached snapshot (snapshot.Value); a caller in
+// a transaction takes the cached value of any age, and reads through q
+// when there is none rather than waiting for a load on another connection.
 func (s *Service) settingsIn(ctx context.Context, q *gorm.DB) (Settings, error) {
-	s.mu.Lock()
-	snap := s.settings
-	epoch := s.epoch
-	s.mu.Unlock()
-	if snap != nil && time.Since(snap.at) < s.cacheTTL {
-		return snap.v, nil
+	if q != s.db.Gorm {
+		if v, ok := s.settings.Peek(); ok {
+			return v, nil
+		}
+		return loadSettings(ctx, q)
 	}
-	v, err := loadSettings(ctx, q)
+	v, err := s.settings.Get(ctx)
 	if err != nil {
 		return DefaultSettings(), err
 	}
-	s.mu.Lock()
-	if s.epoch == epoch {
-		s.settings = &settingsSnapshot{at: time.Now(), v: v}
-	}
-	s.mu.Unlock()
 	return v, nil
 }
 
