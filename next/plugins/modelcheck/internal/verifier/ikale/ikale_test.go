@@ -303,13 +303,14 @@ func TestVerifyRetryBudget(t *testing.T) {
 	var calls atomic.Int32
 	probe := func(context.Context, string) (verifier.Answer, error) {
 		calls.Add(1)
-		clock.advance(time.Minute)
+		clock.advance(3 * time.Minute)
 		return verifier.Answer{}, &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
 	}
 	start := clock.Now()
 	_, err := v.Verify(context.Background(), "m", 2, probe)
-	// Round 1: 3 sends (3 min), one re-send (ends past 4 min); round 2: 3 sends.
-	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 8*time.Minute {
+	// Round 1: 3 sends (9 min), one re-send (ends past the 10-minute
+	// budget); round 2: 3 sends.
+	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 22*time.Minute {
 		t.Fatalf("err %v, calls %d, waits %d", err, calls.Load(), clock.waits())
 	}
 }

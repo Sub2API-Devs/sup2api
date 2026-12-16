@@ -28,12 +28,12 @@ func TestProbeWire(t *testing.T) {
 	}
 }
 
-// A probe takes at most 180 s, a re-send no more than the retry budget left,
+// A probe takes at most 10 minutes, a re-send no more than the retry budget left,
 // and none runs into the last 30 s before the run's deadline.
 func TestProbeTimeout(t *testing.T) {
 	now := time.Now()
 	bg := context.Background()
-	if d := probeTimeout(bg, now); d != 180*time.Second {
+	if d := probeTimeout(bg, now); d != 10*time.Minute {
 		t.Fatalf("no bound: %s", d)
 	}
 	if d := probeTimeout(verifier.WithProbeLimit(bg, 70*time.Second), now); d != 70*time.Second {
@@ -60,5 +60,21 @@ func TestMismatchReason(t *testing.T) {
 	r.MismatchModel = ""
 	if got := mismatchReason(r); got != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-6-astra 50.0%)" {
 		t.Fatalf("old reason = %q", got)
+	}
+}
+
+// A run stops starting verifications early enough for the longest of them
+// to end before its deadline, and the one-hour task leaves a window to start
+// them in for every number of rounds.
+func TestRunWindow(t *testing.T) {
+	if w := runWindow(3); w != 31*time.Minute+30*time.Second {
+		t.Fatalf("window of 3 rounds = %s", w)
+	}
+	if w := runWindow(verifier.MaxRounds); w >= taskTimeout {
+		t.Fatalf("window of %d rounds = %s, the task has %s", verifier.MaxRounds, w, taskTimeout)
+	}
+	// The window counts on re-sends ending within one probe's time.
+	if verifier.DefaultRetry.Budget > probeTimeoutMax {
+		t.Fatalf("retry budget %s is longer than a probe's %s", verifier.DefaultRetry.Budget, probeTimeoutMax)
 	}
 }
