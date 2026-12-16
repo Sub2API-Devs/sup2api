@@ -110,6 +110,16 @@ func TestClassifyError(t *testing.T) {
 		{name: "helper connection limit", status: 0, action: fail, effect: none, clientStatus: 503, local: true,
 			transport: `failed to WebSocket dial: failed to send handshake request: Get "wss://chatgpt.com/backend-api/codex/responses": local capacity: 4 websocket connections of the account open`,
 			reason:    "connection limit"},
+		// sub2api-codex-cli could not use the shared state store: nothing
+		// went upstream, the account is not to blame.
+		{name: "helper shared state unavailable", status: 503, action: fail, effect: none, clientStatus: 503, local: true,
+			body: `{"error":{"type":"codex_shared_state_unavailable","message":"shared state store unavailable"}}`,
+			code: "codex_shared_state_unavailable", reason: "shared state store unavailable"},
+		{name: "helper shared state unavailable on a WebSocket handshake", status: 0, action: fail, effect: none, clientStatus: 503, local: true,
+			transport: `failed to WebSocket dial: codex_shared_state_unavailable: shared state store unavailable`,
+			code:      "codex_shared_state_unavailable", reason: "shared state store unavailable"},
+		{name: "upstream 503 of another type cools down", status: 503, action: fail, effect: cool,
+			body: `{"error":{"type":"service_unavailable_error","message":"codex_shared_state_unavailable"}}`},
 		{name: "helper global connection limit", status: 0, action: fail, effect: none, clientStatus: 503, local: true,
 			transport: "local capacity: 1024 websocket connections open", reason: "1024"},
 		// The error the ChatGPT backends sent on 2026-11-25: as the core hands
