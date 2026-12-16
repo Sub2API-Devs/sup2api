@@ -192,10 +192,12 @@ func (run *insertRun) insertRows(ctx context.Context, tx *gorm.DB, batch []*core
 		}
 		run.inserted = append(run.inserted, rec)
 		run.ids[rec.RequestID] = id
-		switch b := bills[i]; b.status {
-		case StatusFree:
+		switch b := bills[i]; {
+		case b.status == StatusFree && rec.SourcePlugin == "":
+			// A plugin's request (an account probe) is no user's usage:
+			// nothing is announced.
 			run.free = append(run.free, recordedEvent(fromRecord(rec), decimal.Zero, StatusFree))
-		case StatusPending:
+		case b.status == StatusPending:
 			run.bills = append(run.bills, b.input(id, fromRecord(rec)))
 		}
 	}
@@ -218,7 +220,7 @@ type rowBill struct {
 func (s *Service) rowBillOf(ctx context.Context, rec *core.UsageRecord) rowBill {
 	p := fromRecord(rec)
 	if initialStatus(rec) == StatusFree {
-		return rowBill{status: StatusFree, detail: jsonOr(pendingDetail{Inputs: pendingInputs{Semantics: rec.UsageSemantics}}, "{}")}
+		return rowBill{status: StatusFree, detail: s.freeDetail(ctx, rec, p)}
 	}
 	reserve := s.reservationEntry(ctx, rec)
 	cost, detail, hash, err := s.priceOf(ctx, p)
@@ -230,6 +232,22 @@ func (s *Service) rowBillOf(ctx context.Context, rec *core.UsageRecord) rowBill 
 	detail.Reserve = reserve
 	return rowBill{status: StatusPending, cost: cost, detail: jsonOr(detail, "{}"), tier: trunc(detail.Tier, 100),
 		exprHash: hash, reserve: reserve}
+}
+
+// freeDetail is the billing_detail of free record rec: its usage semantics;
+// for one that carries a price nonetheless (an account probe's, CONTRACTS
+// §163) how that price prices it, the amount in reference_cost only, so that
+// nothing reads it as charged.
+func (s *Service) freeDetail(ctx context.Context, rec *core.UsageRecord, p *pending) []byte {
+	if rec.Price == nil {
+		return jsonOr(pendingDetail{Inputs: pendingInputs{Semantics: rec.UsageSemantics}}, "{}")
+	}
+	cost, detail, _, err := s.priceOf(ctx, p)
+	if err != nil {
+		return jsonOr(pendingDetail{Inputs: p.Inputs, Error: trunc(err.Error(), 1000)}, "{}")
+	}
+	detail.ReferenceCost, detail.TotalCost = &cost.total, decimal.Zero
+	return jsonOr(detail, "{}")
 }
 
 // baseCost is the row's base_cost: NULL until it is priced.
@@ -321,6 +339,7 @@ type usageLogRow struct {
 	Anomalies        store.Bytes `gorm:"column:anomalies"`
 	UploadMs         int         `gorm:"column:upload_ms"`
 	Conversion       store.Bytes `gorm:"column:conversion"`
+	SourcePlugin     string      `gorm:"column:source_plugin"`
 }
 
 func (usageLogRow) TableName() string { return "usage_logs" }
@@ -408,7 +427,7 @@ func newUsageLogRow(rec *core.UsageRecord, b rowBill) usageLogRow {
 		ClientIP: trunc(rec.ClientIP, 64), UserAgent: trunc(rec.UserAgent, 500), NodeID: trunc(rec.NodeID, 100), Created: &created,
 		AccountType: trunc(rec.AccountType, 50), UpstreamProtocol: trunc(rec.UpstreamProtocol, 100), ClientRequestID: trunc(rec.ClientRequestID, 128),
 		SchedDecisions: jsonOr(rec.SchedDecisions, "[]"), PluginDetail: pluginDetailJSON(rec.PluginDetail), Anomalies: anomalies,
-		UploadMs: rec.UploadMs, Conversion: conversionJSON(rec.Conversion),
+		UploadMs: rec.UploadMs, Conversion: conversionJSON(rec.Conversion), SourcePlugin: trunc(rec.SourcePlugin, 64),
 	}
 }
 

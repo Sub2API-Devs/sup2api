@@ -59,7 +59,18 @@ export default {
     upstream_model: 'Upstream model',
     upstream_protocol: 'Upstream protocol',
     conversion: 'Protocol conversion',
-    stream: 'Response mode'
+    stream: 'Response mode',
+    source: 'Source',
+    source_plugin: 'Source plugin'
+  },
+  // Where a request came from: the gateway, or a plugin outside it (an account probe), named by plugin key.
+  source: {
+    gateway: 'Gateway requests',
+    plugin: 'Plugin requests',
+    pluginHint: 'Sent by {source}: belongs to no user, not billed'
+  },
+  sources: {
+    modelcheck: 'Model check'
   },
   success: {
     ok: 'Succeeded',
@@ -88,7 +99,9 @@ export default {
     rate_limited: 'Rate limited',
     invalid_request: 'Invalid request',
     model_availability: 'Model temporarily unavailable',
-    usage_unreported: 'Usage not reported (not billed)'
+    usage_unreported: 'Usage not reported (not billed)',
+    incomplete_answer: 'Incomplete answer',
+    probe_timeout: 'Probe timed out'
   },
   unreportedHint: 'The plugin returned no usage for this request (or chose the host\'s reading and it was empty), so it was not billed.',
   cols: {
@@ -181,6 +194,7 @@ export default {
     primaryUsage: 'Primary usage',
     componentsTotal: 'Total',
     freeNote: 'Requests rejected by hooks or failing upstream without usage are not billed.',
+    referenceCost: 'Reference cost (not billed)',
     status: {
       billed: 'Billed',
       pending: 'Pending',
