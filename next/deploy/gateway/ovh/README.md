@@ -12,6 +12,12 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
+2026-12-16 核心 **0.3.14**（在 server 上从 touwaeriol/sup2api `thread/66-pr-49-50-51-modelcheck-0-2-1-cod` `e4d0c2b5e` 构建；codex 0.7.7 跨节点共享状态（存在共用的 Valkey `plugin:kv:codex:hs:*`）、modelcheck 0.2.1（插件迁移 0002）、请求热路径三项缓存；北京时间 22:46–23:45；核心无迁移，零停机 `rolling-v1`；网关仍 0.1.141；仅 server 集群，ec2pool 仍 0.3.13；讨论串 #66）：
+- 备份 `~/sup2api-managed/backups/core-0.3.14-pre/before-0.3.14-20261216T145008Z.dump`（sha256 `b2740b18…af8332`）。构建 `stage/own-0.3.14/`：`bin/sub2api` `889d9b87…5b60`；codex-cli 用 cargo 新编（`9e6d0aa6…6cd8`，副本在共享目录 `thread66/artifacts/`），除 codex-0.7.7、modelcheck-0.2.1 外内置包逐字节复用 0.3.13 原包。清单 `faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`。
+- 计划 `5573752c6f165b6425e46b8271760f86`（revision 633 起），3130、`api.prophey.ai`、ccp 3140 的 `/readyz` 中断 0 秒；计划完成后内置升级把 codex、modelcheck 全集群统一切到新版本。随后按用户同意重新启用 #134–#149。跨节点共享（同一 pool 键序号递增、槽位不变、cached_tokens > 0）、modelcheck、调度检查与观察见 CHANGELOG 2026-12-16 一节。
+- 核验 codex 共享状态的 Valkey 只读命令：`valkey-cli` 要加 `--tls --sni valkey.prophey.ai`（URL 取自 `docker inspect sup2api-1` 的 `REDIS_URL`；脚本 `~/rel0314/r.sh`、`pools.sh`）。
+- 回滚：codex 0.7.7 生效后 0.3.13 反向计划会被 `PluginCompatibility` 拦下。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.6"}`（未实测），两节点 0.7.6 active 后立即用 0.3.13 清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7` 建 `rolling-v1` 反向计划；modelcheck 迁移 0002 的数据改动不可逆，需要时从上面的备份取回。
+
 2026-12-16 核心 **0.3.13**（在 server 上从 touwaeriol/sup2api `thread/61/agent/a1` `f55c5de80` 构建 = develop `7475649bb` + PR #45、#46 的内容；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包；北京时间 02:34–02:57；无迁移，零停机 `rolling-v1`；网关仍 0.1.141；讨论串 #61）：
 - 备份 `~/sup2api-managed/backups/core-0.3.13-pre/before-0.3.13-20261215T181144Z.dump`（sha256 `580a4a4e…83969c93`）。构建 `stage/own-0.3.13/`：`bin/sub2api` `d823cef2…1f02`，除 modelcheck 0.2.0 外内置包逐字节复用（codex 0.7.6 取自 0.3.10 bundle，与线上一致）。清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7`。
 - 计划 `eeb8d978c4aa3311e1de8f7dd28a557e`（revision 631 起），`/readyz` 中断 0 秒；modelcheck 分组 22 一批 33.9 分钟 → 3.7 分钟。核验与观察见 CHANGELOG 2026-12-16 一节。
