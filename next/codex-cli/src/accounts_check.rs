@@ -164,7 +164,12 @@ impl AccountsCheck {
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .and_then(|s| s.trim().parse::<u64>().ok());
             match due {
-                Some(due) if now < due => (Next::Keep, (false, Duration::from_millis(due - now))),
+                // Another node's clock may run ahead, or the value be bad:
+                // never wait longer than one interval can be.
+                Some(due) if now < due => (
+                    Next::Keep,
+                    (false, Duration::from_millis(due - now).min(MAX_INTERVAL)),
+                ),
                 _ => (
                     Next::Put(next_due.to_string().into_bytes()),
                     (true, interval),
@@ -466,6 +471,26 @@ mod tests {
         assert!(AccountsCheck::claim_shared_via(&down, "acct")
             .await
             .is_err());
+    }
+
+    /// A due time far ahead (a node whose clock runs fast, a bad value)
+    /// makes a node wait one interval at most.
+    #[tokio::test]
+    async fn a_far_due_time_waits_one_interval_at_most() {
+        let shared = state_backend::memory();
+        let far = state_backend::now_ms() + 30 * 24 * 3600 * 1000;
+        shared
+            .set(
+                &state_backend::scoped_key("ac", "acct"),
+                far.to_string().into_bytes(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (sent, wait) = AccountsCheck::claim_shared_via(&*shared, "acct")
+            .await
+            .unwrap();
+        assert!(!sent && wait == MAX_INTERVAL);
     }
 
     #[test]
