@@ -78,14 +78,15 @@ func (s *wsSession) nativeRouteGone() bool {
 	return s.mode == wsNative && s.rt != nil && !s.upstreamOpen() && !core.ServesNatively(s.rt.binding, s.base.ep)
 }
 
-// localTransportFailure fails over an attempt whose handshake the account
-// type's transport bridge refused locally (core.ErrUpstreamTransportLocal:
-// the helper's connection limits, the bridge not serving the upgrade now):
+// localTransportFailure fails over an attempt (an HTTP request or a
+// WebSocket handshake) the account type's transport bridge refused locally
+// (core.ErrUpstreamTransportLocal: the helper's connection limits or shared
+// state, the bridge not serving the upgrade now):
 // nothing reached the upstream and the account is not to blame, so the
 // plugin is not asked, no account is cooled down and, under a failure
 // policy, no account rule runs (pluginUnavailable, planAvailabilityFailure).
-func localTransportFailure(ctx context.Context, cl *call, ref *core.AccountRef, err error) attemptResult {
-	slog.WarnContext(ctx, "gateway: websocket handshake refused by the transport bridge", "request_id", cl.rid, "account", ref.ID, "err", err)
+func localTransportFailure(ctx context.Context, cl *call, accountID int64, err error) attemptResult {
+	slog.WarnContext(ctx, "gateway: upstream request refused by the transport bridge", "request_id", cl.rid, "account", accountID, "err", err)
 	e := pluginUnavailable(core.ErrPluginUnavailable.WithCause(err))
 	e.LocalFailure, e.LocalTransport = true, true
 	cl.rec.ErrorMessage = truncateUTF8(err.Error(), 1000)

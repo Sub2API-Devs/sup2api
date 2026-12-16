@@ -89,10 +89,10 @@ func (rt *RoundTripper) roundTripWebSocket(req *http.Request) (*http.Response, e
 	}
 	if errText := bridgeResp.Header.Get(headerBridgeErr); errText != "" {
 		bErr := errors.New(errText)
-		if strings.HasPrefix(errText, core.BridgeLocalCapacityPrefix) {
-			// The helper's own connection limits, not the upstream nor the
-			// account: nothing was sent (CONTRACTS §157.9).
-			return fail(fmt.Errorf("%w: %s", core.ErrUpstreamTransportLocal, errText))
+		if err := bridgeLocalError(errText); err != nil {
+			// The helper's own connection limits or shared state, not the
+			// upstream nor the account: nothing was sent (CONTRACTS §157.9).
+			return fail(err)
 		}
 		if !isPreWriteBridgeError(errText) {
 			notifyWroteRequest(req.Context(), bErr)

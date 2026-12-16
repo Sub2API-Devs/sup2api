@@ -107,6 +107,22 @@ type HostServiceClient interface {
 	KVGetMany(ctx context.Context, in *KVGetManyRequest, opts ...grpc.CallOption) (*KVGetManyResponse, error)
 	KVSetMany(ctx context.Context, in *KVSetManyRequest, opts ...grpc.CallOption) (*KVSetManyResponse, error)
 	KVDeleteMany(ctx context.Context, in *KVDeleteManyRequest, opts ...grpc.CallOption) (*KVDeleteManyResponse, error)
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
+	//
+	//   - The condition: expect_found=false holds when the key does not exist
+	//     (SETNX); expect_found=true holds when it exists and its value equals
+	//     expect byte for byte.
+	//   - When it holds: delete=true deletes the key (value and ttl_seconds
+	//     are ignored); otherwise value is written with ttl_seconds (0: no
+	//     expiry, which clears an earlier one, as KVSet does).
+	//   - The answer is the key after the call: found and current. When the
+	//     condition does not hold (swapped=false) that is the value that made
+	//     it fail, so the caller does not read it again.
+	//   - Namespace, key, value and ttl rules are those of KVSet; expect is
+	//     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+	KVCompareAndSwap(ctx context.Context, in *KVCompareAndSwapRequest, opts ...grpc.CallOption) (*KVCompareAndSwapResponse, error)
 	// secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
 	// core master key (AES-256-GCM). The ciphertext is bound to the calling
 	// plugin and to `context`, so another plugin, or another row of the same
@@ -470,6 +486,15 @@ func (c *hostServiceClient) KVDeleteMany(ctx context.Context, in *KVDeleteManyRe
 	return out, nil
 }
 
+func (c *hostServiceClient) KVCompareAndSwap(ctx context.Context, in *KVCompareAndSwapRequest, opts ...grpc.CallOption) (*KVCompareAndSwapResponse, error) {
+	out := new(KVCompareAndSwapResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/KVCompareAndSwap", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *hostServiceClient) SecretSeal(ctx context.Context, in *SecretSealRequest, opts ...grpc.CallOption) (*SecretSealResponse, error) {
 	out := new(SecretSealResponse)
 	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/SecretSeal", in, out, opts...)
@@ -793,6 +818,22 @@ type HostServiceServer interface {
 	KVGetMany(context.Context, *KVGetManyRequest) (*KVGetManyResponse, error)
 	KVSetMany(context.Context, *KVSetManyRequest) (*KVSetManyResponse, error)
 	KVDeleteMany(context.Context, *KVDeleteManyRequest) (*KVDeleteManyResponse, error)
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
+	//
+	//   - The condition: expect_found=false holds when the key does not exist
+	//     (SETNX); expect_found=true holds when it exists and its value equals
+	//     expect byte for byte.
+	//   - When it holds: delete=true deletes the key (value and ttl_seconds
+	//     are ignored); otherwise value is written with ttl_seconds (0: no
+	//     expiry, which clears an earlier one, as KVSet does).
+	//   - The answer is the key after the call: found and current. When the
+	//     condition does not hold (swapped=false) that is the value that made
+	//     it fail, so the caller does not read it again.
+	//   - Namespace, key, value and ttl rules are those of KVSet; expect is
+	//     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+	KVCompareAndSwap(context.Context, *KVCompareAndSwapRequest) (*KVCompareAndSwapResponse, error)
 	// secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
 	// core master key (AES-256-GCM). The ciphertext is bound to the calling
 	// plugin and to `context`, so another plugin, or another row of the same
@@ -1044,6 +1085,9 @@ func (UnimplementedHostServiceServer) KVSetMany(context.Context, *KVSetManyReque
 }
 func (UnimplementedHostServiceServer) KVDeleteMany(context.Context, *KVDeleteManyRequest) (*KVDeleteManyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method KVDeleteMany not implemented")
+}
+func (UnimplementedHostServiceServer) KVCompareAndSwap(context.Context, *KVCompareAndSwapRequest) (*KVCompareAndSwapResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method KVCompareAndSwap not implemented")
 }
 func (UnimplementedHostServiceServer) SecretSeal(context.Context, *SecretSealRequest) (*SecretSealResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SecretSeal not implemented")
@@ -1456,6 +1500,24 @@ func _HostService_KVDeleteMany_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HostServiceServer).KVDeleteMany(ctx, req.(*KVDeleteManyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_KVCompareAndSwap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(KVCompareAndSwapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).KVCompareAndSwap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/KVCompareAndSwap",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).KVCompareAndSwap(ctx, req.(*KVCompareAndSwapRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2006,6 +2068,10 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "KVDeleteMany",
 			Handler:    _HostService_KVDeleteMany_Handler,
+		},
+		{
+			MethodName: "KVCompareAndSwap",
+			Handler:    _HostService_KVCompareAndSwap_Handler,
 		},
 		{
 			MethodName: "SecretSeal",

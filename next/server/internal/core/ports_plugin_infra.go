@@ -232,8 +232,9 @@ type UpstreamTransportHandle interface {
 
 // ErrUpstreamTransportLocal is wrapped by the failures of a transport bridge
 // that never reached the upstream and are not the account's: the helper's
-// local capacity is full (its X-Sub2api-Bridge-Error starts with
-// BridgeLocalCapacityPrefix) or the bridge does not serve WebSocket
+// local capacity is full or its local state store is unavailable (its
+// X-Sub2api-Bridge-Error starts with BridgeLocalCapacityPrefix or
+// BridgeLocalStatePrefix) or the bridge does not serve WebSocket
 // upgrades at this moment (CONTRACTS §157.9). The gateway fails such
 // an attempt over to another account without classifying it: no cooldown,
 // no failure-policy account rule, left out of the account's health.
@@ -243,6 +244,13 @@ var ErrUpstreamTransportLocal = errors.New("upstream transport: local failure")
 // refusing an upstream connection because its own connection limits (per
 // account, or in all) are reached (CONTRACTS §157.2).
 const BridgeLocalCapacityPrefix = "local capacity: "
+
+// BridgeLocalStatePrefix starts the X-Sub2api-Bridge-Error of a helper
+// refusing a request because the state it shares with the helpers of the
+// other nodes (session pools, turn pools, cookies) cannot be read or
+// written, e.g. "local state: codex shared state unavailable". It fails
+// closed before anything is sent upstream (CONTRACTS §157.2).
+const BridgeLocalStatePrefix = "local state: "
 
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.

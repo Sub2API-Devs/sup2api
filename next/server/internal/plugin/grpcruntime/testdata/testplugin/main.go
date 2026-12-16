@@ -424,6 +424,11 @@ func kvBatchCall(ctx context.Context, h pluginv1.HostServiceClient, body []byte,
 		Keys []string `json:"keys"`
 		Size int      `json:"size"`
 		TTL  int64    `json:"ttl"`
+		// cas: keys[0] is the key.
+		ExpectFound bool   `json:"expect_found"`
+		Expect      string `json:"expect"`
+		Value       string `json:"value"`
+		Delete      bool   `json:"delete"`
 	}
 	_ = json.Unmarshal(body, &req)
 	var err error
@@ -454,6 +459,12 @@ func kvBatchCall(ctx context.Context, h pluginv1.HostServiceClient, body []byte,
 		}
 	case "delete":
 		_, err = h.KVDeleteMany(ctx, &pluginv1.KVDeleteManyRequest{Namespace: req.NS, Keys: req.Keys})
+	case "cas":
+		var r *pluginv1.KVCompareAndSwapResponse
+		if r, err = h.KVCompareAndSwap(ctx, &pluginv1.KVCompareAndSwapRequest{Namespace: req.NS, Key: req.Keys[0],
+			ExpectFound: req.ExpectFound, Expect: []byte(req.Expect), Value: []byte(req.Value), Delete: req.Delete, TtlSeconds: req.TTL}); err == nil {
+			out["swapped"], out["found"], out["current"] = r.GetSwapped(), r.GetFound(), string(r.GetCurrent())
+		}
 	default:
 		err = status.Error(codes.InvalidArgument, "unknown op")
 	}
