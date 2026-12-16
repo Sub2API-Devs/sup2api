@@ -318,6 +318,9 @@ export function hashColor(text: string): string {
   return HASH_COLORS[Math.abs(h) % HASH_COLORS.length]
 }
 
+/** The i18n key naming the plugin a request came from outside the gateway (UsageLog.source_plugin); a key without one shows as itself. */
+export const sourceLabelKey = (plugin: string) => `usage.sources.${plugin}`
+
 export function billingTone(s: string): 'success' | 'warning' | 'danger' | 'gray' {
   if (s === 'billed') return 'success'
   if (s === 'pending') return 'warning'

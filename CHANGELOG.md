@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，只加列，可滚动；插件协议 4、Host API 11 不变）
+
+- **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
+- **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
+- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。账号控制台的“测试”仍不写使用记录。
+
 ### modelcheck 0.2.1（开发中，讨论串 #65）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
 - **补发凑满 3 条有效回答**（CONTRACTS §164.9）：探测遇到上游过载、限流、5xx 或回答流截断，或者回答的数字不够时，这道题等约 2 s、5 s 后再发，每题最多发 3 次。同一账号的补发逐题进行，不并发。一次检测开始 4 分钟后不再补发。鉴权失败、模型不支持等 4xx 不补发。

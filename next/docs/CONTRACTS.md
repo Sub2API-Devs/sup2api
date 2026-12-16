@@ -11187,7 +11187,7 @@ codex 全部上游请求：
 
 ### 163.2 `ProbeAccountModel`
 
-请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数。
+请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）、`timeout_seconds`（整条探测的时限，含插件调用、发送和把回答读完；0 取默认 300 秒（`protocol.ProbeDefaultTimeout`），大于 900 截到 900（`ProbeMaxTimeout`），负数拒绝；讨论串 #67 起）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数；时限由 `protocol.ProbeTimeout` 算出。
 
 选协议：账号类型原生声明、账号对该模型原生开放的上述四个协议里，按 `model_protocols` 的顺序取第一个；账号 `models` 不含该模型、或没有这样的协议时返回 `FAILED_PRECONDITION`（核心错误码 `no_native_protocol`），绝不走转换。账号不存在为 `NOT_FOUND`，账号类型的插件未启用为 `UNAVAILABLE`。
 
@@ -11199,9 +11199,34 @@ codex 全部上游请求：
 4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
 5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
 6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
-7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码，拼接文本增量作为 `text`；流里的错误事件作为失败。
+7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的部分：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
 
-非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不写使用记录、不计费、不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；只记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、耗时，不含提示词与回答）。
+**完整回答**（讨论串 #67，用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
+
+| 结束事件（IR `Finish`） | `finish_reason` |
+|---|---|
+| `REASON_STOP` 且上游原词为空、`completed`（Responses）、`stop`（Chat）、`end_turn` / `stop_sequence`（Anthropic）、`STOP`（Gemini） | `stop` |
+| `REASON_STOP` 的其他原词：Anthropic `pause_turn`、Gemini `OTHER` / `FINISH_REASON_UNSPECIFIED` | `other` |
+| `REASON_LENGTH`（Chat `length`、Responses `incomplete` 的 `max_output_tokens`、Anthropic `max_tokens`、Gemini `MAX_TOKENS`） | `length` |
+| `REASON_FILTER` 且原词为 `refusal`（Anthropic） | `refusal` |
+| 其他 `REASON_FILTER`（Chat / Responses `content_filter`、Gemini `SAFETY` 等） | `content_filter` |
+| `REASON_TOOL` | `tool_calls` |
+| `REASON_UNSPECIFIED` | `other` |
+| 没有收到结束事件（流被截断、超时、出错） | `""` |
+
+2xx 且解码成功但 `finish_reason` 不是 `"stop"`：`ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因（没有结束事件时说明回答没有结束），`text`、`finish_reason`、两个 token 数照常返回。
+
+**时限**：超过 `timeout_seconds` 仍没有完整回答时，`ok=false`、`error_code="probe_timeout"`、`error_message` 写明时限，`text` 是已经收到并解码的部分（插件写回答的端点也一样）；时限内完整结束的回答即使时限恰好在之后到达仍按正常结果返回。
+
+非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、结束原因、耗时，不含提示词与回答）。
+
+**使用记录**（讨论串 #67，用户决定：每条 probe 写一条使用记录但不计费）：每次真正开始的探测（请求检查与选协议通过之后，含出口、构建失败和超时）都经 `core.Settler.Submit` 写一行 `usage_logs`，**不扣费**：
+
+- `source_plugin` 为调用插件的 key（迁移 0135 新增列，`varchar(64)`，网关请求为 `''`；`core.UsageRecord.SourcePlugin`）；`user_id`、`api_key_id`、`group_id` 为 0（无外键，不属于任何用户）；`account_id`、`plugin_key` / `plugin_version`（账号类型的插件）、`account_type`、`platform`、`protocol` / `upstream_protocol`（探测协议）、`endpoint`、`model`（客户端模型）、`upstream_model`、`stream`、`status_code`、`success`（= `ok`）、`error_type`（= `error_code`，如 `incomplete_answer`、`probe_timeout`）、`error_message`、token（`usage_semantics` 为 `inclusive`）、`latency_ms`（整条探测）、`created_at`（探测开始）、`request_id`（与 `RequestMeta.request_id` 相同的 `probe-<uuid>`）。
+- `billing_status = 'free'`、`total_cost = 0`、`base_cost` 为 NULL：用户余额与账本、Key 额度（`apikey_quota_track` 只算 `billed`/`reserved`）、账号用量里的费用（`account_usage_*` 同样只算 `billed`/`reserved`）、统计与小时汇总里的费用都不计入；请求数与 token 计入账号用量和统计（这是账号上游真实发生的用量）。不发 `usage.recorded` 事件。
+- 参考成本：模型有价格时（`core.Pricer.Resolve`，分组 0 即全局价，倍率 1）记录带上价格，`usage` 按与计费相同的 `priceOf` 计算，结果只写进 `billing_detail.reference_cost`（`billing_detail.total_cost` 为 0，`breakdown`、`tier` 等照常）；没有价格或计算失败时没有参考成本。
+- 控制台使用记录接口：列表与详情多 `source_plugin` 字段；`source=gateway|plugin`（其他值 400）按来源筛选、`source_plugin=<key>` 精确筛选（两者都不走小时汇总）。界面在“用户”处显示来源名称（`usage.sources.<key>`，`modelcheck` 为“模型检测”，没有文案时显示 key），管理员筛选的“更多筛选”里有“来源”，计费详情显示“参考费用（不计费）”。
+- 账号控制台的“测试”不经这条路径，仍不写使用记录。
 
 ### 163.3 `SetInspectedAccountAutoState`
 
@@ -11211,7 +11236,7 @@ codex 全部上游请求：
 
 ### 163.4 测试
 
-`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`。
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`；讨论串 #67：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
 
 ## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13，讨论串 #49 块 B、C；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
 
