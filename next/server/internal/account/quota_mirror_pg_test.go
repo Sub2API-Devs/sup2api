@@ -157,20 +157,16 @@ func TestQuotaMirrorAcrossNodes(t *testing.T) {
 	snaps, err := other.AccountQuotaSnapshots(t.Context(), []int64{id})
 	require.NoError(t, err)
 	require.Nil(t, quotaWindow(snaps[id], "7d_fable"))
-	other.cacheMu.Lock()
-	other.groups[1] = groupSnap{at: time.Now()}
-	epoch := other.epoch
-	other.cacheMu.Unlock()
+	other.groups.Put(1, groupSnap{refs: []core.AccountRef{{ID: id}}})
+	other.groups.Put(2, groupSnap{}) // a group without the account
+	cached := func() bool { _, ok := other.groups.Peek(1); return ok }
 
 	require.NoError(t, e.svc.ApplyAccountQuotaObservation(t.Context(), id, generation,
 		&pluginv1.QuotaResult{Windows: []*pluginv1.QuotaWindow{{Key: "7d_fable", Utilization: 100, Status: "rejected"}}}))
 	snaps, err = other.AccountQuotaSnapshots(t.Context(), []int64{id})
 	require.NoError(t, err)
 	require.Equal(t, "rejected", quotaWindow(snaps[id], "7d_fable").GetStatus())
-	other.cacheMu.Lock()
-	require.Len(t, other.groups, 1, "a quota write keeps the other node's directory snapshots")
-	require.Equal(t, epoch, other.epoch)
-	other.cacheMu.Unlock()
+	require.True(t, cached(), "a quota write keeps the other node's directory snapshots")
 
 	// An account change reaches the other node's directory and mirror.
 	_, err = e.db.SQL.ExecContext(t.Context(), `UPDATE accounts SET credentials_enc=$2 WHERE id=$1`, id, []byte("re-authorized"))
@@ -179,9 +175,9 @@ func TestQuotaMirrorAcrossNodes(t *testing.T) {
 	snaps, err = other.AccountQuotaSnapshots(t.Context(), []int64{id})
 	require.NoError(t, err)
 	require.Greater(t, snaps[id].Generation, generation)
-	other.cacheMu.Lock()
-	require.Empty(t, other.groups)
-	other.cacheMu.Unlock()
+	require.False(t, cached(), "the group holding the account")
+	_, kept := other.groups.Peek(2)
+	require.True(t, kept, "the change names the account's groups: other groups stay")
 }
 
 // TestQuotaMirrorReloadScope: the full reload covers every account not
@@ -236,10 +232,7 @@ func TestQuotaMirrorQuotaWriteKeepsDirectory(t *testing.T) {
 	e := setup(t)
 	id := e.mkRawAccount("anthropic", "apikey", "passive", "sk-good-key-123", true)
 	payloads := e.recordAccountChanges()
-	e.svc.cacheMu.Lock()
-	e.svc.groups[1] = groupSnap{at: time.Now()}
-	epoch := e.svc.epoch
-	e.svc.cacheMu.Unlock()
+	e.svc.groups.Put(1, groupSnap{})
 	e.svc.quota.observe(id, map[string]store.QuotaWindow{"5h": {Utilization: 10}}, time.Now())
 	e.svc.quota.flush(t.Context(), true) // or the recorder's own flush
 	waitUntil(t, "passive write", func() bool { return len(payloads()) == 1 })
@@ -250,8 +243,6 @@ func TestQuotaMirrorQuotaWriteKeepsDirectory(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(payloads()[0]), &m))
 	require.Equal(t, "quota", m["kind"])
 	require.EqualValues(t, id, m["account_id"])
-	e.svc.cacheMu.Lock()
-	defer e.svc.cacheMu.Unlock()
-	require.Len(t, e.svc.groups, 1)
-	require.Equal(t, epoch, e.svc.epoch)
+	_, cached := e.svc.groups.Peek(1)
+	require.True(t, cached)
 }
