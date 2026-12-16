@@ -374,7 +374,8 @@ func votesOf(r model.Result) *verifier.Votes {
 		return nil
 	}
 	return &verifier.Votes{Matched: r.VotesMatched, Mismatched: r.VotesMismatched,
-		LowConfidence: r.RoundsPlanned - r.VotesMatched - r.VotesMismatched}
+		LowConfidence: r.RoundsPlanned - r.VotesMatched - r.VotesMismatched,
+		MismatchModel: r.MismatchModel, MismatchProbability: r.MismatchProbability}
 }
 
 var resultStates = []string{model.StateMatched, model.StateMismatched, model.StateLowConfidence, model.StateInsufficient, StatePending, model.StateRunning, model.StateError}

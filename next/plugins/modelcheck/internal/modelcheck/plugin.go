@@ -29,8 +29,10 @@ const (
 	TopicUpdated = "updated"
 )
 
-// taskTimeout bounds one run of either task.
-const taskTimeout = 30 * time.Minute
+// taskTimeout bounds one run of either task: the longest a cluster job may
+// run (manifest.MaxClusterJobTimeoutSec), so that a run starts as many
+// verifications as it can before its window closes (runWindow).
+const taskTimeout = time.Hour
 
 // Plugin implements pluginsdk.HTTP, pluginsdk.JobRunner,
 // pluginsdk.BroadcastHandler and pluginsdk.Initializer.

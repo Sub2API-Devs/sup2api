@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/rules"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 )
 
 // probeDelay is how long a fake probe takes.
@@ -152,7 +153,7 @@ func TestConfigIgnoresConcurrency(t *testing.T) {
 }
 
 // TestBatchContinuesNearDeadline: a run stops starting verifications
-// softStop before its deadline and continues; the next run verifies only
+// runWindow before its deadline and continues; the next run verifies only
 // what is left (account 101 with three models, one after the other).
 func TestBatchContinuesNearDeadline(t *testing.T) {
 	e := newEnv(t)
@@ -162,7 +163,7 @@ func TestBatchContinuesNearDeadline(t *testing.T) {
 	})
 	e.postRun(nil)
 	e.tasks.take()
-	ctx, cancel := context.WithTimeout(context.Background(), softStop+probeDelay*3/2)
+	ctx, cancel := context.WithTimeout(context.Background(), runWindow(verifier.DefaultRounds)+probeDelay*3/2)
 	defer cancel()
 	resp, err := e.h.App.RunJob(ctx, &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
 	if err != nil || resp.GetContinueAfterMs() <= 0 || resp.GetCount() != 2 {
@@ -174,5 +175,41 @@ func TestBatchContinuesNearDeadline(t *testing.T) {
 	resp, err = e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
 	if err != nil || resp.GetContinueAfterMs() != 0 || resp.GetCount() != 1 || e.running() != "" {
 		t.Fatalf("continued run = %+v %v, running %q", resp, err, e.running())
+	}
+}
+
+// TestCutVerificationContinues: a verification the run's end cuts keeps its
+// rounds in the history but stays running, like the account's models after
+// it, for the next run to verify; nothing is put in the error state.
+func TestCutVerificationContinues(t *testing.T) {
+	e := newEnv(t)
+	newLoad(e, 1)
+	e.putConfig(func(c *rules.Config) {
+		c.Groups = []rules.GroupRule{{GroupID: 9, Scope: rules.ScopeAll, Models: []string{"gpt-5", "o3"}}}
+	})
+	e.postRun(nil)
+	e.tasks.take()
+	ctx := context.Background()
+	s, err := e.p.store(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.p.nextBatch(ctx, s, func(pairKey) bool { return false })
+	if err != nil || b == nil {
+		t.Fatalf("batch %v %v", b, err)
+	}
+	e.ver.cut = true
+	ending, cancel := context.WithTimeout(ctx, 20*time.Second) // probes are bounded by the deadline by now
+	defer cancel()
+	k := b.accounts[0][0]
+	if state, err := e.p.verifyPair(ending, b, k); state != stateCut || err != nil {
+		t.Fatalf("verifyPair = %q %v", state, err)
+	}
+	if got := e.running(); got != "101:gpt-5 101:o3" {
+		t.Fatalf("running %q", got)
+	}
+	runs, err := s.runs(ctx, k.AccountID, k.Model)
+	if err != nil || len(runs) != 1 || runs[0].State != model.StateError {
+		t.Fatalf("history %+v %v", runs, err)
 	}
 }

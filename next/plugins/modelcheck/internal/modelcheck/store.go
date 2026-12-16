@@ -136,7 +136,7 @@ func (s store) saveResult(ctx context.Context, r model.Result) error {
 		Columns: []clause.Column{{Name: "account_id"}, {Name: "model"}},
 		DoUpdates: clause.AssignmentColumns([]string{"verifier", "protocol", "state", "top_model", "top_probability",
 			"probability_status", "top_candidates", "rounds_completed", "valid_samples", "rounds_planned", "votes_matched",
-			"votes_mismatched", "reference_built_at", "message", "checked_at", "updated_at"}),
+			"votes_mismatched", "mismatch_model", "mismatch_probability", "reference_built_at", "message", "checked_at", "updated_at"}),
 	}).Create(&r).Error
 }
 

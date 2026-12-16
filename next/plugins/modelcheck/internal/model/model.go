@@ -60,13 +60,17 @@ type Result struct {
 	ValidSamples int `gorm:"type:integer;not null;default:0"`
 	// RoundsPlanned is how many rounds ran, VotesMatched and
 	// VotesMismatched how many of them judged so.
-	RoundsPlanned    int    `gorm:"type:integer;not null;default:0"`
-	VotesMatched     int    `gorm:"type:integer;not null;default:0"`
-	VotesMismatched  int    `gorm:"type:integer;not null;default:0"`
-	ReferenceBuiltAt string `gorm:"not null;default:''"`
-	Message          string `gorm:"not null;default:''"`
-	CheckedAt        *time.Time
-	UpdatedAt        time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
+	RoundsPlanned   int `gorm:"type:integer;not null;default:0"`
+	VotesMatched    int `gorm:"type:integer;not null;default:0"`
+	VotesMismatched int `gorm:"type:integer;not null;default:0"`
+	// MismatchModel is the model the mismatched rounds named most often,
+	// MismatchProbability its round probability (verifier.Votes).
+	MismatchModel       string  `gorm:"not null;default:''"`
+	MismatchProbability float64 `gorm:"type:double precision;not null;default:0"`
+	ReferenceBuiltAt    string  `gorm:"not null;default:''"`
+	Message             string  `gorm:"not null;default:''"`
+	CheckedAt           *time.Time
+	UpdatedAt           time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
 }
 
 func (Result) TableName() string { return Prefix + "results" }

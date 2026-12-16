@@ -125,6 +125,10 @@ export interface Votes {
   matched: number
   mismatched: number
   low_confidence: number
+  /** The model the mismatched rounds named most often (a tie to the higher round probability); absent without one. */
+  mismatch_model?: string
+  /** That model's round probability, 0..1. */
+  mismatch_probability?: number
 }
 
 /** Answers one verifier round takes; a round with all of them valid gets a calibrated probability. */
@@ -458,6 +462,12 @@ export function votesText(state: string, v: Votes | null | undefined): string {
   if (state === 'matched') return t('votes.matched', { m: v.matched, n })
   if (state === 'mismatched') return t('votes.mismatched', { m: v.mismatched, n })
   return t('votes.all', { m: v.matched, x: v.mismatched, l: v.low_confidence, n })
+}
+
+/** "Mismatched rounds detected X 91.2%": where the mismatched votes point, '' without one. TopModel stays the mean ranking's top. */
+export function mismatchText(v: Votes | null | undefined): string {
+  if (!v?.mismatch_model) return ''
+  return useMcHost().t('votes.mismatchModel', { model: v.mismatch_model, p: percent(v.mismatch_probability ?? 0) })
 }
 
 /** The date of a reference data built_at ("2026-12-14"), or ''. */

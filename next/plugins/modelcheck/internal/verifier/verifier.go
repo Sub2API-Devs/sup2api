@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
@@ -71,6 +72,20 @@ type Answer struct {
 // failed probe too.
 type ProbeFunc func(ctx context.Context, prompt string) (Answer, error)
 
+type probeLimitKey struct{}
+
+// WithProbeLimit bounds the probes sent with ctx to d (a re-send, by what
+// is left of the retry budget); the ProbeFunc reads it (ProbeLimit).
+func WithProbeLimit(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, probeLimitKey{}, d)
+}
+
+// ProbeLimit is the bound WithProbeLimit put on ctx, false without one.
+func ProbeLimit(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(probeLimitKey{}).(time.Duration)
+	return d, ok
+}
+
 // Candidate is one model of a verdict's ranking.
 type Candidate struct {
 	Model       string  `json:"model"`
@@ -84,6 +99,12 @@ type Votes struct {
 	Matched       int `json:"matched"`
 	Mismatched    int `json:"mismatched"`
 	LowConfidence int `json:"low_confidence"`
+	// MismatchModel is the model the mismatched rounds named most often
+	// (their top candidate; a tie goes to the higher round probability),
+	// MismatchProbability that round probability; empty without such a
+	// round. TopModel stays the mean ranking's top.
+	MismatchModel       string  `json:"mismatch_model,omitempty"`
+	MismatchProbability float64 `json:"mismatch_probability,omitempty"`
 }
 
 // Rounds is how many rounds voted.
@@ -122,8 +143,8 @@ type Verifier interface {
 	// prompts through probe and judges the answers against claimedModel.
 	// It re-sends the prompts that failed for a passing reason or got too
 	// few valid answers (within DefaultRetry). An error means no round
-	// produced a ranking; the verdict then still carries ReferenceVersion
-	// and the Rounds that ran.
+	// produced a ranking, or ctx ended before the last round; the verdict
+	// then still carries ReferenceVersion and the Rounds that ran.
 	Verify(ctx context.Context, claimedModel string, rounds int, probe ProbeFunc) (Verdict, error)
 }
 
@@ -245,6 +266,47 @@ func (r Round) Vote(claimedModel string) string {
 	return DecisionMismatched
 }
 
+// mismatchTally counts the top candidates of the mismatched rounds, in
+// order of appearance, with the highest probability each had.
+type mismatchTally []struct {
+	model string
+	votes int
+	prob  float64
+}
+
+func (t *mismatchTally) add(c Ranked) {
+	p := 0.0
+	if c.Probability != nil {
+		p = *c.Probability
+	}
+	for i := range *t {
+		if e := &(*t)[i]; e.model == c.Model {
+			e.votes, e.prob = e.votes+1, max(e.prob, p)
+			return
+		}
+	}
+	*t = append(*t, struct {
+		model string
+		votes int
+		prob  float64
+	}{c.Model, 1, p})
+}
+
+// top is the model with the most votes, a tie to the higher probability,
+// then to the first seen.
+func (t mismatchTally) top() (string, float64) {
+	if len(t) == 0 {
+		return "", 0
+	}
+	best := t[0]
+	for _, e := range t[1:] {
+		if e.votes > best.votes || e.votes == best.votes && e.prob > best.prob {
+			best = e
+		}
+	}
+	return best.model, best.prob
+}
+
 // Aggregate judges claimedModel on rounds, every round the verification
 // ran (the configured number, those that could not rank included), as the
 // Ikale CLI does: each round votes (Round.Vote) and a decision needs a
@@ -266,6 +328,8 @@ func Aggregate(claimedModel string, rounds []Round) (v Verdict, ok bool) {
 		first              int // first appearance, a stable tie-break
 	}
 	byModel := map[string]*acc{}
+	var mismatches mismatchTally
+	defer func() { v.Votes.MismatchModel, v.Votes.MismatchProbability = mismatches.top() }()
 	v = Verdict{Decision: DecisionInsufficient, ProbabilityStatus: ProbabilityUncalibrated, Rounds: make([]RoundTrace, len(rounds))}
 	calibrated := 0
 	for i, round := range rounds {
@@ -276,6 +340,7 @@ func Aggregate(claimedModel string, rounds []Round) (v Verdict, ok bool) {
 			v.Votes.Matched++
 		case DecisionMismatched:
 			v.Votes.Mismatched++
+			mismatches.add(round.Ranking[0])
 		default:
 			v.Votes.LowConfidence++
 		}

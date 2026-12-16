@@ -75,7 +75,7 @@ func TestAggregateCalibrated(t *testing.T) {
 		t.Fatalf("verdict = %+v", v)
 	}
 	// Two of four rounds say gpt-6-astra at 75% or more: not a majority.
-	if v.Decision != DecisionLowConfidence || v.Votes != (Votes{Mismatched: 2, LowConfidence: 2}) {
+	if v.Decision != DecisionLowConfidence || v.Votes != (Votes{Mismatched: 2, LowConfidence: 2, MismatchModel: "gpt-6-astra", MismatchProbability: 0.95}) {
 		t.Fatalf("decision %s votes %+v", v.Decision, v.Votes)
 	}
 	if v.TopModel != "gpt-6-astra" || !near(v.TopProbability, 0.75) {
@@ -142,8 +142,8 @@ func TestAggregateVotes(t *testing.T) {
 	}{
 		{"2 match 1 partial", ranked(match, match, partial), DecisionMatched, Votes{Matched: 2, LowConfidence: 1}},
 		{"2 match 1 failed", ranked(match, nil, match), DecisionMatched, Votes{Matched: 2, LowConfidence: 1}},
-		{"1 match 1 mismatch 1 low", ranked(match, mismatch, low), DecisionLowConfidence, Votes{1, 1, 1}},
-		{"2 mismatch 1 match", ranked(mismatch, match, mismatch), DecisionMismatched, Votes{Matched: 1, Mismatched: 2}},
+		{"1 match 1 mismatch 1 low", ranked(match, mismatch, low), DecisionLowConfidence, Votes{Matched: 1, Mismatched: 1, LowConfidence: 1, MismatchModel: "b", MismatchProbability: 0.8}},
+		{"2 mismatch 1 match", ranked(mismatch, match, mismatch), DecisionMismatched, Votes{Matched: 1, Mismatched: 2, MismatchModel: "b", MismatchProbability: 0.8}},
 		{"1 match 2 failed", ranked(match, nil, nil), DecisionLowConfidence, Votes{Matched: 1, LowConfidence: 2}},
 		{"3 low", ranked(low, low, low), DecisionLowConfidence, Votes{LowConfidence: 3}},
 		{"1 of 1", ranked(match), DecisionMatched, Votes{Matched: 1}},
@@ -155,6 +155,41 @@ func TestAggregateVotes(t *testing.T) {
 		if !ok || v.Decision != c.want || v.Votes != c.votes || len(v.Rounds) != len(c.rounds) || v.Votes.Rounds() != len(c.rounds) {
 			t.Errorf("%s: %s %+v (ok %v)", c.name, v.Decision, v.Votes, ok)
 		}
+	}
+}
+
+// TestMismatchModel: the mismatched rounds name the model with the most
+// votes, a tie going to the higher round probability, whatever the mean
+// ranking's top (TopModel).
+func TestMismatchModel(t *testing.T) {
+	b := func(prob float64) []Ranked {
+		return []Ranked{{Model: "b", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}}
+	}
+	c := func(prob float64) []Ranked {
+		return []Ranked{{Model: "c", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}}
+	}
+	match := []Ranked{{Model: "a", Probability: p(0.99)}}
+	for _, tc := range []struct {
+		name   string
+		rounds []Round
+		model  string
+		prob   float64
+	}{
+		{"most votes", ranked(b(0.8), c(0.99), b(0.76)), "b", 0.8},
+		{"a tie to the higher probability", ranked(b(0.8), c(0.9), match), "c", 0.9},
+		{"no mismatched round", ranked(match, match, match), "", 0},
+	} {
+		v, ok := Aggregate("a", tc.rounds)
+		if !ok || v.Votes.MismatchModel != tc.model || !near(v.Votes.MismatchProbability, tc.prob) {
+			t.Errorf("%s: %+v", tc.name, v.Votes)
+		}
+	}
+	// The mean ranking may put another model first: TopModel keeps it.
+	cb := []Ranked{{Model: "c", Probability: p(0.76)}, {Model: "b", Probability: p(0.24)}}
+	lowB := []Ranked{{Model: "b", Probability: p(0.74)}, {Model: "a", Probability: p(0.26)}}
+	v, _ := Aggregate("a", ranked(cb, cb, lowB, lowB))
+	if v.TopModel != "b" || v.Votes.MismatchModel != "c" || v.Votes.Mismatched != 2 {
+		t.Errorf("top %s mismatch %s", v.TopModel, v.Votes.MismatchModel)
 	}
 }
 
