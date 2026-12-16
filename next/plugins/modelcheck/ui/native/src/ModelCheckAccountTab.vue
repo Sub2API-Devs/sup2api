@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SCard, SDateTime, SField, SHint, SRadioGroup, SRowAction, STable, useAutoRefresh, type SelectOption, type TableColumn } from '@sub2api/ui'
+import HistoryPanel from './HistoryPanel.vue'
 import ModelPicker from './ModelPicker.vue'
 import ProbCell from './ProbCell.vue'
 import {
@@ -27,7 +28,9 @@ import {
 // its models, and an inline panel setting its own models: follow its
 // groups' rules, verify the models ticked, or exempt it (PUT
 // /accounts/override, then everything reloads). Below, each model with its
-// result, the highest-probability model and Top-3, and a rerun.
+// result, the highest-probability model and Top-3, the vote of the rounds,
+// and a rerun; under them the recent verification details (HistoryPanel),
+// read again whenever the results reload.
 const props = defineProps<{ account: { id: number; name?: string } }>()
 const host = useMcHost()
 const t = host.t
@@ -40,6 +43,8 @@ const stats = ref<Stats>(emptyStats())
 const override = ref<AccountOverride | null | undefined>(null)
 const loading = ref(false)
 const error = ref('')
+/** Bumped by every load: an open HistoryPanel reads again. */
+const stamp = ref(0)
 
 async function load() {
   const id = props.account.id
@@ -49,6 +54,7 @@ async function load() {
     if (props.account.id !== id) return
     rows.value = r.items.map(x => ({ ...x, key: resultKey(x) }))
     stats.value = r.stats
+    stamp.value++
     override.value = cfg ? (cfg.config?.accounts?.[String(id)] ?? null) : undefined
     error.value = ''
   } catch (e) {
@@ -163,5 +169,7 @@ const columns = computed<TableColumn[]>(() => [
         <SRowAction :label="t(row.checked_at ? 'run.retest' : 'run.now')" :loading="busy === resultKey(row)" :disabled="row.state === 'running'" @click="runRow(row)" />
       </template>
     </STable>
+
+    <HistoryPanel v-if="stats.total" :account-id="account.id" :stamp="stamp" />
   </div>
 </template>
