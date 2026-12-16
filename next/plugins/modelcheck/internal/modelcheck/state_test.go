@@ -39,7 +39,7 @@ func TestInsufficientJudgesNothing(t *testing.T) {
 	}
 	e.tasks.take()
 	resp, err := e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
-	if err != nil || resp.GetCount() != 1 || resp.GetMessage() != "verified 1: 0 matched, 0 mismatched, 1 insufficient, 0 error" {
+	if err != nil || resp.GetCount() != 1 || resp.GetMessage() != "verified 1: 0 matched, 0 mismatched, 0 low confidence, 1 insufficient, 0 error" {
 		t.Fatalf("run = %+v %v", resp, err)
 	}
 	r := e.results(map[string]string{"state": model.StateInsufficient})

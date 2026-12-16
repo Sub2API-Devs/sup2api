@@ -10,7 +10,7 @@ import (
 
 // All lists every model, for sub2api-plugin db.
 func All() []any {
-	return []any{&Config{}, &Result{}}
+	return []any{&Config{}, &Result{}, &Run{}}
 }
 
 // Prefix starts the name of every table, index and constraint of the
@@ -37,8 +37,11 @@ const (
 	// StateInsufficient: no round had enough valid answers for a
 	// calibrated probability; nothing is judged (no disable, no clear).
 	StateInsufficient = "insufficient"
-	StateRunning      = "running"
-	StateError        = "error"
+	// StateLowConfidence: calibrated rounds, but no majority of the rounds
+	// had a top candidate of at least 75%; nothing is judged either.
+	StateLowConfidence = "low_confidence"
+	StateRunning       = "running"
+	StateError         = "error"
 )
 
 // Result is the latest verification of an (account, model).
@@ -54,10 +57,31 @@ type Result struct {
 	TopCandidates     json.RawMessage `gorm:"type:jsonb;not null;default:'[]'::jsonb"`
 	RoundsCompleted   int             `gorm:"type:integer;not null;default:0"`
 	// ValidSamples is the most valid answers of one round (of 3).
-	ValidSamples int    `gorm:"type:integer;not null;default:0"`
-	Message      string `gorm:"not null;default:''"`
-	CheckedAt    *time.Time
-	UpdatedAt    time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
+	ValidSamples int `gorm:"type:integer;not null;default:0"`
+	// RoundsPlanned is how many rounds ran, VotesMatched and
+	// VotesMismatched how many of them judged so.
+	RoundsPlanned    int    `gorm:"type:integer;not null;default:0"`
+	VotesMatched     int    `gorm:"type:integer;not null;default:0"`
+	VotesMismatched  int    `gorm:"type:integer;not null;default:0"`
+	ReferenceBuiltAt string `gorm:"not null;default:''"`
+	Message          string `gorm:"not null;default:''"`
+	CheckedAt        *time.Time
+	UpdatedAt        time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
 }
 
 func (Result) TableName() string { return Prefix + "results" }
+
+// Run is one past verification of an (account, model): its verdict and
+// what its rounds sent and got. The newest few of a pair are kept.
+type Run struct {
+	ID               int64           `gorm:"primaryKey;index:plg_modelcheck__runs_pair_idx,priority:3"`
+	AccountID        int64           `gorm:"not null;index:plg_modelcheck__runs_pair_idx,priority:1"`
+	Model            string          `gorm:"not null;index:plg_modelcheck__runs_pair_idx,priority:2"`
+	State            string          `gorm:"not null"`
+	ReferenceBuiltAt string          `gorm:"not null;default:''"`
+	Summary          json.RawMessage `gorm:"type:jsonb;not null;default:'{}'::jsonb"`
+	Rounds           json.RawMessage `gorm:"type:jsonb;not null;default:'[]'::jsonb"`
+	CheckedAt        time.Time       `gorm:"not null;default:now();autoCreateTime:false"`
+}
+
+func (Run) TableName() string { return Prefix + "runs" }
