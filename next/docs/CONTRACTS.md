@@ -4365,7 +4365,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 72.10 设置（0.12.2 起由插件 `ValidateSettings` 校验；此前是 `forms/settings.schema.json` 的改动）
 
-> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。
+> **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*` 在 0.16.1 随相似拦截移除（§72.19）。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
   - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（OVH 自核心 0.1.290、ec2pool 自 0.1.296，部署记录里 active、ready），OVH 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
@@ -4929,6 +4929,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 测试：`binding_mode_test.go`（`TestBindingDecidesHandling`、`TestBindingModeAPI`、`TestUpgradeConversions`、`TestUpgradeConversionsObserve`、`TestMigration0014Rolling`）、`stats_api_test.go`（`TestFlowSaveTimeoutAndDelete`、`TestFlowLegacyStages`、`TestStatusWatchingWithNew`）、`watch_staff_test.go`、`settings_check_test.go`、`unit_test.go` `TestRetiredSettings016`；控制台 `settingsForm.spec.ts`、`SettingsTab.spec.ts`、`pickers.spec.ts`。
 
 ### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
+
+> **0.16.1 已移除（2026-12-15，讨论串 #56，用户决定）**：相似拦截整体删除——包 `internal/moderation/sim`、`simblock.go`、请求路径上的匹配与写条目、`sim.changed` 广播、复审纠正、`cleanup` 里的停用集重建（它每天把近 3 天最多 2 万条通过记录全文读进内存，在生产上 OOM）。迁移 0016（`0016_drop_sim.sql`）删除 0015 建的表（`sim_entries`、`sim_negatives`、`sim_stop_shingles`）、`events` 的两个部分索引和列（`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`）；绑定的 `sim_mode` 列保留（只写默认值）。这是对 §36 只增不删的例外（用户接受）：迁移后、节点切换前仍在跑的 0.16.0 进程写记录和统计会失败，直到切换到 0.16.1（请求的放行/拒绝不受影响）。接口：`GET /events` 的 `match` 只剩 `exact` / `auditor`（筛选同），删 `sim_action`、`sim_conflict`、详情的 `sim`、`sim_source`；`GET/PUT /bindings` 删 `sim_mode`（PUT 带上也忽略）；`GET /status` 删 `sim_enabled`、`schemes.sim_shadow`/`sim_enforce`、`today.sim_*`（`today.exact_hits` 保留）。设置的 `sim_*` 键读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上），控制台保存时丢弃。精确判决缓存（§72.18、`verdict_cache_days`、`replayed`/`cached`/`cache_epoch`/`cache_skipped`）不变。下文只是 0.16.0 的历史记录。
 
 算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
 
@@ -11227,7 +11229,7 @@ codex 全部上游请求：
 | 表 | 主键 | 内容 |
 |---|---|---|
 | `plg_modelcheck__configs` | `id`（只有 1） | 配置文档 `config jsonb`、乐观锁 `version`、`updated_at` |
-| `plg_modelcheck__results` | `(account_id, model)` | 每个（账号、模型）的**最新**结论：`verifier`、`protocol`、`state`（`matched` / `mismatched` / `running` / `error`；没有行即“待检测” `pending`）、`top_model`、`top_probability`（0..1）、`probability_status`（`calibrated` / `uncalibrated`）、`top_candidates`（Top-3 `[{model, probability, score}]`）、`rounds_completed`、`message`、`checked_at` |
+| `plg_modelcheck__results` | `(account_id, model)` | 每个（账号、模型）的**最新**结论：`verifier`、`protocol`、`state`（`matched` / `mismatched` / `insufficient`（0.2.1 起，§164.9）/ `running` / `error`；没有行即“待检测” `pending`）、`top_model`、`top_probability`（0..1，只有校准结论才有，其余为 0）、`probability_status`（`reference_calibrated` / `uncalibrated`）、`top_candidates`（Top-3 `[{model, probability, score}]`）、`rounds_completed`、`valid_samples`（0.2.1 起，迁移 `0002_insufficient.sql`：最好的一轮有几条有效回答，满分 3）、`message`、`checked_at` |
 
 核心表不加任何列；规则不再命中的（账号、模型）不显示，它的旧行不参与统计。
 
@@ -11256,12 +11258,12 @@ codex 全部上游请求：
 - 手动检测 `POST /run`（`{account_ids?, group_id?, models?, state?}`，各条件取交集，都不给为全部目标）把命中的（账号、模型）先标为 `running`，再入队**一个**批任务 `manual_verify`（`UniqueKey` 固定为 `batch`），立即返回 `{queued}`，不受控制台请求超时影响；不能入队的记为 `error`。`trigger_on_add` 打开时，保存配置后新纳入的（账号、模型）自动入队一次；定时巡检 `periodic_verify` 同样只标 `running` 并入队一个批任务。
 - 批任务（0.2.0 起）：结果表里 `running` 的行就是待检测队列。一次运行每轮读一次配置和账号目录（`ListInspectableAccounts`），把 `running` 的（账号、模型）按账号分组，**每个账号一个 goroutine 同时检测，不限并发度**；同一账号的模型逐个检测（同号并发容易触发上游过载），所以同一账号同一时刻最多 1 个检测；一轮做完再读 `running`，运行期间新点的“立即检测”并入下一轮，直到没有剩余。任务名租约仍让 `manual_verify` 全集群同时只有一个运行，并发在运行内部。
 - 单个（账号、模型）的上游失败记为 `error`，不影响同批其他对象；只有结论写不进库（或读配置、目录失败）时这个对象保持 `running`，本次运行做完其余对象后返回错误，任务重试只检测剩下的 `running`，不重做已完成的。
-- 运行超时仍是 30 分钟：离截止 5 分钟时不再开始新的检测，等在途的做完后以 `ContinueAfter` 续跑剩余对象。0.1.0 遗留的单对象 `manual_verify` 运行（参数是一个账号和模型）按批任务处理，参数忽略。
+- 运行超时仍是 30 分钟：离截止 10 分钟（0.2.1 起；原为 5 分钟，补发让单次检测可能变长）时不再开始新的检测，等在途的做完后以 `ContinueAfter` 续跑剩余对象。0.1.0 遗留的单对象 `manual_verify` 运行（参数是一个账号和模型）按批任务处理，参数忽略。
 - 每次检测完一个（账号、模型）就写库并广播，其他节点与控制台下次读取即见。
 
 ### 164.5 自动停用
 
-`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`，插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (top match: <最高模型> <概率>%)`；账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。遵守账号与全局的自动停用开关，不覆盖手动停用；开关关闭时不停用，但相符后的解除照常。
+`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`（`insufficient` 不算，见 §164.9），插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (top match: <最高模型> <概率>%)`；账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。遵守账号与全局的自动停用开关，不覆盖手动停用；开关关闭时不停用，但相符后的解除照常。
 
 ### 164.6 管理接口（`/api/v1/p/modelcheck`，全部 `scope: admin`）
 
@@ -11271,12 +11273,12 @@ codex 全部上游请求：
 | `GET /catalog` | read | `{groups: [{id, name}], accounts: [{id, name, plugin_key, type, status, group_ids, native_protocols, inspectable_models}]}` |
 | `GET /config` · `PUT /config` | read · manage | `{version, updated_at, config}`（PUT 另有 `warnings`，如定时任务同步失败） |
 | `PUT /accounts/override` | manage | `{version, updated_at, override, warnings}`（`follow` 时 `override` 为 `null`） |
-| `GET /results?group_id=&account_id=&q=&model=&state=&page=&page_size=` | read | `{stats: {total, matched, mismatched, pending, running, error}, items: [结果], page}`；`stats` 按 `state` 以外的条件统计，`page_size` 最多 200 |
-| `GET /summary?account_ids=1,2` | read | `{accounts: {"<id>": {total, matched, mismatched, pending, running, error, source, checked_at, models: [{model, state, top_model, top_probability}]}}}`，最多 500 个 id；没有受检模型的账号不出现 |
+| `GET /results?group_id=&account_id=&q=&model=&state=&page=&page_size=` | read | `{stats: {total, matched, mismatched, insufficient, pending, running, error}, items: [结果], page}`；`stats` 按 `state` 以外的条件统计，`page_size` 最多 200 |
+| `GET /summary?account_ids=1,2` | read | `{accounts: {"<id>": {total, matched, mismatched, insufficient, pending, running, error, source, checked_at, models: [{model, state, top_model, top_probability, probability_status, valid_samples}]}}}`，最多 500 个 id；没有受检模型的账号不出现 |
 | `GET /mismatched` | read | `{count, account_ids}`（最多 500 个 id，`count` 是全部） |
 | `POST /run` | manage | `{queued}` |
 
-结果项：`account_id`、`account_name`、`plugin_key`、`account_type`、`account_status`、`native_protocol`、`source`、`source_group_ids`、`model`、`verifier`、`state`、`top_model`、`top_probability`、`probability_status`、`top_candidates`、`rounds_completed`、`message`（`error` 的原因）、`checked_at`。时间字段（`checked_at`、`updated_at`）控制台同时接受 unix 秒（0 为从未）与 RFC 3339 字符串（`null` 为从未）。
+结果项：`account_id`、`account_name`、`plugin_key`、`account_type`、`account_status`、`native_protocol`、`source`、`source_group_ids`、`model`、`verifier`、`state`、`top_model`、`top_probability`、`probability_status`、`top_candidates`、`rounds_completed`、`valid_samples`、`message`（`error` 的原因；其他状态下是没凑满 3 条有效回答的轮次的原因）、`checked_at`。时间字段（`checked_at`、`updated_at`）控制台同时接受 unix 秒（0 为从未）与 RFC 3339 字符串（`null` 为从未）。
 
 ### 164.7 原生界面（`ui/native`，入口注册 4 个组件）
 
@@ -11291,7 +11293,17 @@ codex 全部上游请求：
 
 ### 164.8 测试
 
-插件界面：`messages.spec.ts`；`decorations.spec.ts`（`/summary` 一次请求合并多行、`✓ 指纹 3/3`、`✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
+插件界面：`messages.spec.ts`；`decorations.spec.ts`（浮层里样本不足的模型显示“置信度不可用 · 基于 n/3 条有效样本”、不显示百分比；`/summary` 一次请求合并多行、`✓ 指纹 3/3`、`✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、样本不足不显示百分比与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
+
+### 164.9 0.2.1：补发凑满样本、样本不足、等价模型、跳过停用账号（2026-12-16，讨论串 #65；插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
+
+Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × 要求个数⌉)）时才给校准概率，即官网显示的“置信度”。上游过载（`server_is_overloaded`、529）或回答流截断（核心报 `invalid_answer`）时凑不满，SDK 只给排名。0.2.0 把排名的 Borda 票份额（上限 2/(N+1)，N=83 时约 2.4%）当概率显示，并判为 `mismatched`。
+
+- **补发**（`verifier.Retry`、`ikale.round`）：每轮 3 道题仍同时发出。之后按题逐个补发，不并发：失败且可重试，或者回答有效数字不够的题会再发。可重试的失败用 `ProbeAccountModel` 的 `status_code` / `error_code` 判定，插件内是类型化错误 `verifier.ProbeError`：408、429、5xx（含 529），以及 `server_is_overloaded`、`overloaded_error`、`rate_limit_*`、`server_error`、`api_error`、`transport_error`、`invalid_answer`。其他 4xx（鉴权、模型不支持等）和插件到核心的调用错误不补发。参数在 `verifier.DefaultRetry`：每题最多发 3 次，补发前等约 2 s、5 s（指数退避，±20% 抖动）。一次检测从开始算 4 分钟后不再开始补发，剩下的轮次照常发但不补发，用已有回答出结论。
+- **样本不足** `insufficient`：没有任何一轮拿到校准概率时，结论记为 `insufficient`，`top_probability` 为 0，候选不带概率，`valid_samples` 记最好一轮的有效回答数。排名第一的模型只作参考。它不算相符也不算不符：不触发自动停用，也不触发解除；“指纹不符”芯片和 `/mismatched` 不计入。只要有一轮校准，就按校准概率判定相符或不符。迁移 `0002` 加 `valid_samples` 列，并把 0.2.0 留下的 `mismatched` + `uncalibrated` 行改为 `insufficient`（概率与候选清空）。
+- **等价模型**（`verifier.Equivalent`）：判定相符时，`gpt-6-astra` 与 `gpt-6.1-sol` 视为同一模型，因为指纹区分不了它们，Ikale 官网有说明。等价组表在 `verifier.equivalentModels`。规则里的模型名匹配（`SameModel`）不受影响。
+- **跳过停用账号**：账号目录状态为 `disabled`（管理员停用）或 `error` 的账号，“立即检测”、新纳入首检和定时巡检都不入队。`auto_disabled` 照常检测，这样插件重新相符后才能解除自己加的停用。批任务开始检测每个（账号、模型）前再看一次账号状态：账号目录超过 1 分钟就重读。期间被停用的账号不发探测，该对象记为 `error`（`skipped: the account is disabled`），运行消息里另计 `skipped`。
+- **界面**：状态“样本不足 / Insufficient samples”。结果表、账号详情、账号列表浮层对没有置信度的结论显示“置信度不可用 · 基于 n/3 条有效样本”，不显示百分比、概率条和 Top-3。浮层头部显示“n 个样本不足”。“检测结果”页多一张“样本不足”计数卡。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 

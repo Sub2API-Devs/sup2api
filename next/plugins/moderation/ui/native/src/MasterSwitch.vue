@@ -8,15 +8,13 @@ import type { SectionKey } from './nav'
 
 // The master switch (setting `enabled`, 0.16.0) at the top of the schemes
 // page: off, no scheme applies. Those who may edit the settings switch it
-// here (the other settings stay as stored), the others see its state. The
-// similarity block's own switch (sim_enabled) is shown beside it.
+// here (the other settings stay as stored), the others see its state.
 const emit = defineEmits<{ (e: 'go-tab', tab: SectionKey): void }>()
 const host = useModHost()
 const t = host.t
 const status = useStatus()
 const editable = computed(() => canManageSettings())
 const enabled = computed(() => status.data.value?.enabled ?? status.data.value?.runtime.enabled ?? false)
-const sim = computed(() => !!status.data.value?.sim_enabled)
 const busy = ref(false)
 onMounted(() => !status.data.value && status.reload())
 
@@ -42,9 +40,8 @@ async function toggle(on: boolean) {
       <SSwitch v-if="editable" :model-value="enabled" :disabled="busy || !status.data.value" :aria-label="t('schemes.master')" @update:model-value="toggle" />
       <SBadge :tone="enabled ? 'success' : 'gray'" dot>{{ enabled ? t('mode.on') : t('mode.off') }}</SBadge>
       <SHint inline size="xs">{{ t('schemes.masterHint') }}</SHint>
-      <span class="mod-ml-auto mod-inline mod-gap">
-        <SBadge :tone="sim ? 'purple' : 'gray'" size="xs" :title="t('schemes.simSwitchHint')">{{ sim ? t('schemes.simOn') : t('schemes.simOff') }}</SBadge>
-        <SLink v-if="editable" as="button" @click="emit('go-tab', 'settings')">{{ t('settings') }}</SLink>
+      <span v-if="editable" class="mod-ml-auto mod-inline mod-gap">
+        <SLink as="button" @click="emit('go-tab', 'settings')">{{ t('settings') }}</SLink>
       </span>
     </div>
   </SCard>

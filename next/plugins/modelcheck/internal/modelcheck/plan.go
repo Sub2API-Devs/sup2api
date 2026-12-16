@@ -80,6 +80,31 @@ func (e entry) pairs() []pair {
 	return out
 }
 
+// probeable reports whether an account may be probed: one an administrator
+// disabled, or the core put in error, is skipped. An automatic disable is
+// probed still, so that the plugin can lift its own once the account
+// matches again (reconcile).
+func probeable(a *pluginv1.InspectableAccount) bool {
+	s := a.GetStatus()
+	return s != accountDisabled && s != accountError
+}
+
+// Account statuses of the directory (InspectableAccount.status) that are
+// never probed.
+const (
+	accountDisabled = "disabled"
+	accountError    = "error"
+)
+
+// probePairs are the pairs of the entry to queue: none when its account
+// may not be probed.
+func (e entry) probePairs() []pair {
+	if !probeable(e.account) {
+		return nil
+	}
+	return e.pairs()
+}
+
 // stateOf is a pair's state: its result's, pending without one.
 func stateOf(results map[pairKey]model.Result, k pairKey) string {
 	if r, ok := results[k]; ok {
@@ -90,12 +115,13 @@ func stateOf(results map[pairKey]model.Result, k pairKey) string {
 
 // counts are the states of a set of pairs.
 type counts struct {
-	Total      int `json:"total"`
-	Matched    int `json:"matched"`
-	Mismatched int `json:"mismatched"`
-	Pending    int `json:"pending"`
-	Running    int `json:"running"`
-	Error      int `json:"error"`
+	Total        int `json:"total"`
+	Matched      int `json:"matched"`
+	Mismatched   int `json:"mismatched"`
+	Insufficient int `json:"insufficient"`
+	Pending      int `json:"pending"`
+	Running      int `json:"running"`
+	Error        int `json:"error"`
 }
 
 func (c *counts) add(state string) {
@@ -105,6 +131,8 @@ func (c *counts) add(state string) {
 		c.Matched++
 	case model.StateMismatched:
 		c.Mismatched++
+	case model.StateInsufficient:
+		c.Insufficient++
 	case model.StateRunning:
 		c.Running++
 	case model.StateError:
@@ -148,11 +176,12 @@ func (f filter) match(a *pluginv1.InspectableAccount, modelName, state string, w
 	return !withState || f.state == "" || f.state == state
 }
 
-// selectPairs lists the pairs of the plan the filter selects.
+// selectPairs lists the pairs of the plan the filter selects, but those of
+// accounts that may not be probed.
 func selectPairs(entries []entry, results map[pairKey]model.Result, f filter) []pair {
 	var out []pair
 	for _, e := range entries {
-		for _, pr := range e.pairs() {
+		for _, pr := range e.probePairs() {
 			if f.match(e.account, pr.Model, stateOf(results, pr.key()), true) {
 				out = append(out, pr)
 			}
