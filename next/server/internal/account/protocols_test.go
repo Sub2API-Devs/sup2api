@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -742,7 +741,7 @@ func TestGroupSnapshotProtocolRules(t *testing.T) {
 		map[string]any{"models": []any{"gpt-5.6"}, "protocols": []any{"openai.chat"}},
 		map[string]any{"models": []any{"*"}, "protocols": []any{"anthropic.messages"}}}})
 
-	snap, err := readGroupSnap(store.G(ctx, e.db.Gorm), group, time.Now())
+	snap, err := readGroupSnap(store.G(ctx, e.db.Gorm), group)
 	require.NoError(t, err)
 	rules := map[int64]*core.ProtocolRules{}
 	for _, r := range snap.refs {
@@ -943,7 +942,7 @@ func TestAccountRuleOneMovesDeclaredExtras(t *testing.T) {
 		_, ok := acc.ProtocolRules.Serves("claude-sonnet-4-5", "anthropic.messages", false)
 		return ok
 	}
-	e.svc.invalidateNode(id)
+	e.svc.invalidateNode(core.AccountChange{AccountID: id})
 	require.True(t, opened(), "rule two opens it before any save")
 
 	// The console saves its binding as it shows it: protocols without it.

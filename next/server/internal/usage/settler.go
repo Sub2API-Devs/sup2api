@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -123,6 +124,8 @@ type Service struct {
 	overflow chan struct{}
 
 	billing *billPool
+	// keyQuotas is SetKeyQuotas's watcher, nil until set.
+	keyQuotas atomic.Pointer[core.APIKeyQuotaWatcher]
 
 	// Reconcile loop (CONTRACTS §25.4); zero until StartReconcile.
 	rec            *reconciler

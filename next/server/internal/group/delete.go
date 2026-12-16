@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
@@ -31,16 +30,12 @@ func (s *Service) delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var hashes []string
-	err := s.db.Tx(ctx, func(tx *gorm.DB) (err error) {
-		hashes, err = s.deleteGroup(ctx, tx, id, moveTo)
-		return err
-	})
+	err := s.db.Tx(ctx, func(tx *gorm.DB) error { return s.deleteGroup(ctx, tx, id, moveTo) })
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.delKeys(ctx, hashes)
+	core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{})
 	s.announceAccounts(ctx)
 	httpapi.NoContent(c)
 }
@@ -62,22 +57,20 @@ func moveKeysTo(c *gin.Context, id int64) (*int64, bool) {
 }
 
 // deleteGroup deletes group id in tx, moving its keys to moveTo (nil = no
-// group) and clearing the scoped grants naming it. It returns the hashes of
-// the moved keys, whose cached principals are stale once tx commits.
-func (s *Service) deleteGroup(ctx context.Context, tx *gorm.DB, id int64, moveTo *int64) ([]string, error) {
+// group) and clearing the scoped grants naming it.
+func (s *Service) deleteGroup(ctx context.Context, tx *gorm.DB, id int64, moveTo *int64) error {
 	if err := lockForDelete(ctx, tx, id, moveTo); err != nil {
-		return nil, err
+		return err
 	}
-	hashes, err := moveKeys(ctx, tx, id, moveTo)
-	if err != nil {
-		return nil, err
+	if err := moveKeys(ctx, tx, id, moveTo); err != nil {
+		return err
 	}
 	if err := store.G(ctx, tx).Delete(&model.Group{}, id).Error; err != nil {
-		return nil, err
+		return err
 	}
 	uid, _ := core.UserID(ctx)
-	_, err = s.grants.ClearScopeGrants(ctx, tx, uid, core.ScopeRefGroup, []int64{id})
-	return hashes, err
+	_, err := s.grants.ClearScopeGrants(ctx, tx, uid, core.ScopeRefGroup, []int64{id})
+	return err
 }
 
 // lockForDelete locks group id and the move target until tx ends, in id
@@ -106,18 +99,9 @@ func lockForDelete(ctx context.Context, tx *gorm.DB, id int64, moveTo *int64) er
 }
 
 // moveKeys moves every key of group id to moveTo (nil = no group),
-// soft-deleted ones included, and returns their hashes.
-func moveKeys(ctx context.Context, tx *gorm.DB, id int64, moveTo *int64) ([]string, error) {
-	var moved []model.APIKey
-	if err := store.G(ctx, tx).Model(&moved).Clauses(clause.Returning{Columns: []clause.Column{{Name: "key_hash"}}}).
-		Where("group_id = ?", id).Update("group_id", moveTo).Error; err != nil {
-		return nil, err
-	}
-	hashes := make([]string, len(moved))
-	for i, k := range moved {
-		hashes[i] = k.KeyHash
-	}
-	return hashes, nil
+// soft-deleted ones included.
+func moveKeys(ctx context.Context, tx *gorm.DB, id int64, moveTo *int64) error {
+	return store.G(ctx, tx).Model(&model.APIKey{}).Where("group_id = ?", id).Update("group_id", moveTo).Error
 }
 
 func (s *Service) announceAccounts(ctx context.Context) {

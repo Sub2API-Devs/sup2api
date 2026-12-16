@@ -182,7 +182,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		Nodes: b.cl.Registry, Platform: b.cfg.NodePlatform()})
 	b.inst = install.New(install.Deps{Mutations: mutations,
 		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
-		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
+		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Local: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
 		Store: b.mkt, Converters: b.convChoices,
 	}, installOptions(b.cfg, b.version))
 	if err := b.ensureMarket(); err != nil {

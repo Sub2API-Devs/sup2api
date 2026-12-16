@@ -7,9 +7,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
-// Holds runs for every HostService call a plugin instance makes that needs
-// a host permission (hostServer.require), which plugin-backed gateway
-// requests do on their way. Its GORM statement (gorm) is measured next to
+// Holds ran for every HostService call that needed a host permission until
+// the calls moved to the instance's grant snapshot (CONTRACTS §5.7); the
+// rollout still runs it before migrating. Its GORM statement (gorm) is measured next to
 // the hand-written statement it replaced (sql, on database/sql), against a
 // real PostgreSQL (TEST_DATABASE_URL), as recorded in
 // internal/store/gormtest/BASELINE.md:
