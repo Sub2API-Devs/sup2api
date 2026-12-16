@@ -144,6 +144,7 @@ func (c *Controller) Reconcile(ctx context.Context) {
 	}
 	seen := map[string]bool{}
 	var wg sync.WaitGroup
+	wg.Go(func() { c.refreshDraining(ctx) })
 	reports := make([]core.PluginNodeState, len(rows))
 	for idx, p := range rows {
 		seen[p.key] = true
@@ -322,11 +323,11 @@ func (c *Controller) reconcileKey(ctx context.Context, s *slot, p *pluginRow) co
 	}
 	s.mu.Unlock()
 
+	refreshInstances(ctx, running, func(err error) {
+		c.log.Debug("plugin refresh failed", "plugin", p.key, "err", err)
+	})
 	stale := false
 	for idx, inst := range running {
-		if err := inst.Refresh(ctx); err != nil {
-			c.log.Debug("plugin refresh failed", "plugin", p.key, "err", err)
-		}
 		// Resource limits changed but the "resources" broadcast was missed
 		// (or an earlier restart failed): replace the instance now.
 		if la, ok := inst.(limitsAware); ok && retryOK[idx] && la.LimitsStale() {

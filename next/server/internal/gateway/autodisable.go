@@ -90,8 +90,12 @@ func (s AutoDisableSettings) rule(status int, body []byte, transportErr string) 
 }
 
 func loadAutoDisableSettings(ctx context.Context, q *gorm.DB) (AutoDisableSettings, error) {
+	return loadSetting(ctx, q, settingsKeyAutoDisable, decodeAutoDisableSettings)
+}
+
+func decodeAutoDisableSettings(raw []byte) (AutoDisableSettings, error) {
 	v := defaultAutoDisableSettings()
-	err := loadSettingsRow(ctx, q, settingsKeyAutoDisable, &v)
+	err := decodeSetting(raw, &v)
 	return v.compiled(), err
 }
 

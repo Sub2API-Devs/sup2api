@@ -101,6 +101,14 @@ type limitsAware interface {
 	LimitsStale() bool
 }
 
+// grantsRefresher is implemented by instances whose grant snapshot can be
+// refreshed apart from the Configure acknowledgement (grpcruntime.Instance):
+// Refresh is RefreshGrants then Reconfigure.
+type grantsRefresher interface {
+	RefreshGrants(ctx context.Context) error
+	Reconfigure(ctx context.Context) error
+}
+
 // broadcastReceiver is implemented by instances that accept cluster
 // broadcasts (grpcruntime.Instance).
 type broadcastReceiver interface {

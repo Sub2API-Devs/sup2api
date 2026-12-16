@@ -113,7 +113,10 @@ func (c *call) rankOverrides(ctx context.Context, cands []core.AccountRef) map[i
 	for i, rc := range list {
 		ids[i] = rc.AccountId
 	}
-	quota := c.readQuota(ctx, ids, c.g.availabilitySnapshotBudget())
+	// Ranking is advice: it takes the mirrored snapshots as they are, stale
+	// or missing, without waiting for a read (budget 0); the read begun for
+	// stale or absent entries refreshes them in the background.
+	quota := c.readQuota(ctx, ids, 0)
 	for _, rc := range list {
 		rc.Quota = quota.snapshots[rc.AccountId]
 	}

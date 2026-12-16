@@ -283,9 +283,9 @@ func TestKVCompareAndSwapNeedsTheGrant(t *testing.T) {
 	}
 }
 
-// A grant revoked in PostgreSQL stops the next call, before Redis; a held
-// one costs one grant query and one Redis command.
-func TestKVCompareAndSwapChecksTheGrantInPostgres(t *testing.T) {
+// A held grant costs no PostgreSQL statement and one Redis command; a grant
+// revoked in PostgreSQL stops the next call after the refresh, before Redis.
+func TestKVCompareAndSwapReadsTheGrantSnapshot(t *testing.T) {
 	base := testutil.DB(t)
 	ctx := context.Background()
 	if _, err := base.SQL.ExecContext(ctx, `INSERT INTO plugins(key,name,status)VALUES('pa','{}','enabled');INSERT INTO plugin_permission_grants(plugin_key,permission,scope,status,plugin_version,manifest_hash)VALUES('pa','kv','{}','granted','1.0.0','hash')`); err != nil {
@@ -300,8 +300,8 @@ func TestKVCompareAndSwapChecksTheGrantInPostgres(t *testing.T) {
 	if got := cas(t, h, casSwap("n", "k", "v", "w", 0)); got != "true (w)" {
 		t.Fatal(got)
 	}
-	if got := queries.Take(); len(got) != 1 || !strings.Contains(got[0], "plugin_permission_grants") {
-		t.Errorf("PostgreSQL statements = %q, want the one grant check", got)
+	if got := queries.Take(); len(got) != 0 {
+		t.Errorf("PostgreSQL statements = %q, want none", got)
 	}
 	if got := calls.take(); !slices.Equal(got, []string{"evalsha"}) {
 		t.Errorf("Redis commands = %v, want one EVALSHA", got)
@@ -309,6 +309,7 @@ func TestKVCompareAndSwapChecksTheGrantInPostgres(t *testing.T) {
 	if _, err := base.SQL.ExecContext(ctx, `UPDATE plugin_permission_grants SET status='revoked'`); err != nil {
 		t.Fatal(err)
 	}
+	h.i.rt.RefreshPlugin(ctx, "pa")
 	if _, err := h.KVCompareAndSwap(ctx, casSwap("n", "k", "w", "x", 0)); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("revoked grant: %v", err)
 	}

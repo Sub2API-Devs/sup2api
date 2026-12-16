@@ -97,6 +97,9 @@ func (s *Service) save(ctx context.Context, w *groupWrite, put func(tx *gorm.DB)
 	case err != nil:
 		return 0, err
 	}
+	// The group's row and its segments' terms are part of what
+	// authenticating its keys reads.
+	core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{})
 	for _, p := range w.parts {
 		if p.AfterCommit != nil {
 			p.AfterCommit(ctx, id)
@@ -179,7 +182,6 @@ func (s *Service) update(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.dropKeyCache(ctx, id)
 	s.respond(c, id, httpapi.OK)
 }
 

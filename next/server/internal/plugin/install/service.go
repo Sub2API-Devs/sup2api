@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -80,6 +81,10 @@ type Deps struct {
 	// KV deletes a plugin key's KV entries on uninstall or key release with
 	// purge; nil leaves them to expire.
 	KV PluginKVPurger
+	// Local refreshes this node's instances of a plugin after a grant or
+	// settings change commits, before the change is broadcast (Notify); nil
+	// leaves this node to the broadcast like the others.
+	Local PluginRefresher
 	// Packages holds the package bytes; PostgreSQL keeps only their sha256.
 	Packages *blobs.Source
 	// Store tells whether the official store lists a publisher id, which a
@@ -332,9 +337,24 @@ func LoadManifest(ctx context.Context, q *gorm.DB, key, version string) (*manife
 	return &m, nil
 }
 
-// Notify broadcasts a config change for the plugin runtime (best effort).
+// PluginRefresher refreshes the local instances of a plugin from the
+// database now (grpcruntime.Runtime.RefreshPlugin).
+type PluginRefresher interface {
+	RefreshPlugin(ctx context.Context, pluginKey string)
+}
+
+// Notify applies a committed config or grant change of the plugin: a
+// broadcast to the other nodes first (best effort; their reconcile pass
+// catches up when it is lost), then this node's instances, so the change (a
+// revocation above all) holds for this node's next Host call when the
+// request returns. Neither depends on the request staying connected, and a
+// slow local Configure cannot hold back the broadcast.
 func (s *Service) Notify(ctx context.Context, key string) {
+	ctx = context.WithoutCancel(ctx)
 	Notify(ctx, s.d.Bus, key)
+	if s.d.Local != nil {
+		s.d.Local.RefreshPlugin(ctx, key)
+	}
 }
 
 // Notify publishes {"type":"config","plugin_key":key} on plugin:events.
@@ -350,11 +370,18 @@ func NotifyResources(ctx context.Context, bus core.Bus, key string) bool {
 	return publish(ctx, bus, "resources", key)
 }
 
+// publishTimeout bounds one plugin:events publish.
+const publishTimeout = 10 * time.Second
+
 func publish(ctx context.Context, bus core.Bus, typ, key string) bool {
 	if bus == nil {
 		return false
 	}
 	b, _ := json.Marshal(map[string]string{"type": typ, "plugin_key": key})
+	// The change is committed: publish it even when the request that made
+	// it is gone, within a bound of its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
 	if err := bus.Publish(ctx, core.ChannelPluginEvents, b); err != nil {
 		slog.WarnContext(ctx, "publish plugin event", "type", typ, "plugin", key, "err", err)
 		return false
