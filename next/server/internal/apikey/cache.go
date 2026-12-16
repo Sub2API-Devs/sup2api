@@ -15,7 +15,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// The authentication cache (CONTRACTS §7): each node keeps the rows
+// The authentication cache (CONTRACTS §168): each node keeps the rows
 // lookupQuery read, by key hash, in a bounded LRU. A row is kept cacheTTL,
 // quotaTTL when the key has a quota (quota_used grows with every bill), and
 // a hash of no key missTTL. Every write that changes what the row holds
