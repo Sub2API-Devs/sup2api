@@ -1383,4 +1383,136 @@ mod tests {
             capture_request("GET", "/backend-api/other", list, Vec::new(), false).await;
         assert_eq!(names[0], "accept", "{names:?}");
     }
+
+    /// Two helpers on one store (two nodes): the upstream sees the same
+    /// pooled ids from both, node B replays the turn state node A received,
+    /// and no internal `x-sub2api-*` header leaves either.
+    #[tokio::test]
+    async fn two_nodes_send_the_same_ids_and_turn_state_without_internal_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut heads = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break p + 4;
+                    }
+                };
+                let head = String::from_utf8(buf[..head_end].to_vec()).unwrap();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                while buf.len() < head_end + len {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                s.write_all(
+                    b"HTTP/1.1 200 OK\r\nx-codex-turn-state: ts-from-a\r\ncontent-length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+                heads.push((head, buf[head_end..head_end + len].to_vec()));
+            }
+            heads
+        });
+
+        let shared = crate::state_backend::memory();
+        let (node_a, node_b) = (
+            CodexHttpPool::with_backend(shared.clone()),
+            CodexHttpPool::with_backend(shared.clone()),
+        );
+        let conv = "019b0000-0000-7000-8000-00000000abcd";
+        let spec = |extra: &[(&str, &str)]| {
+            let mut headers = vec![
+                ("thread-id".to_string(), conv.to_string()),
+                ("session-id".to_string(), conv.to_string()),
+                ("x-sub2api-codex-pool-size".to_string(), "4".to_string()),
+                (
+                    "x-sub2api-codex-turn-pool-size".to_string(),
+                    "5".to_string(),
+                ),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            HttpRequestSpec {
+                method: "POST".into(),
+                url: format!("http://{addr}/backend-api/codex/responses"),
+                headers,
+                allow_private: true,
+                cookie_scope: Some("account:63".into()),
+                proxy: None,
+                ..HttpRequestSpec::default()
+            }
+        };
+        let user = serde_json::json!({"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"run it"}]});
+        let turn1 = serde_json::json!({"prompt_cache_key": conv, "input": [user]});
+        let cont = serde_json::json!({"prompt_cache_key": conv, "input": [
+            user,
+            {"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c1","output":"ok"}
+        ]});
+
+        let r = node_a
+            .execute(&spec(&[]), Bytes::from(serde_json::to_vec(&turn1).unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        // The turn state is saved off the response path.
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let scan = crate::turn_state::scan_responses_turn(&serde_json::to_vec(&cont).unwrap())
+                .unwrap();
+            let scope = resolve_account_scope(Some("account:63"), None, &spec(&[]).headers);
+            if node_b
+                .turn_states
+                .resolve_for_request(&scope, conv, &scan)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+        }
+        let r = node_b
+            .execute(&spec(&[]), Bytes::from(serde_json::to_vec(&cont).unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let heads = server.await.unwrap();
+        let field = |head: &str, name: &str| {
+            head.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+                .map(str::to_string)
+        };
+        let (h1, b1) = &heads[0];
+        let (h2, b2) = &heads[1];
+        for h in [h1, h2] {
+            assert!(!h.to_ascii_lowercase().contains("x-sub2api"), "{h}");
+        }
+        assert_eq!(field(h1, "thread-id"), field(h2, "thread-id"));
+        assert_eq!(field(h1, "session-id"), field(h2, "session-id"));
+        assert_ne!(field(h1, "thread-id").as_deref(), Some(conv));
+        let pck = |b: &[u8]| {
+            let plain = zstd::stream::decode_all(Cursor::new(b)).unwrap_or_else(|_| b.to_vec());
+            serde_json::from_slice::<serde_json::Value>(&plain)
+                .unwrap_or_else(|e| panic!("{e}: {:?}", String::from_utf8_lossy(&plain)))
+                ["prompt_cache_key"]
+                .clone()
+        };
+        assert_eq!(pck(b1), pck(b2));
+        assert_eq!(field(h1, "x-codex-turn-state"), None);
+        assert_eq!(
+            field(h2, "x-codex-turn-state").as_deref(),
+            Some("ts-from-a")
+        );
+    }
 }

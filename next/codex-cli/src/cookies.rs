@@ -265,7 +265,7 @@ impl ChatGptCookieStore {
             .cloned()
             .collect();
         if let Err(e) = self.set_cookies(scope, &values, url).await {
-            state_backend::warn_write_failed("cookies", &e);
+            state_backend::warn_limited("cookies not saved", &e);
         }
     }
 
@@ -287,7 +287,7 @@ impl ChatGptCookieStore {
             .collect();
         for host in hosts {
             if let Err(e) = self.evict_host(scope, &jar_key(scope, &host)).await {
-                state_backend::warn_write_failed("cookies", &e);
+                state_backend::warn_limited("cookies not saved", &e);
                 return;
             }
         }
@@ -428,6 +428,7 @@ fn parse_allowed_set_cookie(raw: &str) -> Option<CookieUpdate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn filters_cookies_to_trusted_chatgpt_hosts_and_isolates_accounts() {
@@ -678,5 +679,52 @@ mod tests {
                 .unwrap(),
             "__cf_bm=bm_proxy_a_user_1; cf_clearance=clr_proxy_a_user_1"
         );
+    }
+
+    /// Two nodes on one store: node B sends the cookies node A received; an
+    /// account without a proxy keeps its jar on the node that got it.
+    #[tokio::test]
+    async fn jars_are_shared_across_nodes_except_without_a_proxy() {
+        let shared = state_backend::memory();
+        let (a, b) = (
+            ChatGptCookieStore::with_shared(shared.clone()),
+            ChatGptCookieStore::with_shared(shared.clone()),
+        );
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let headers = vec![("chatgpt-account-id".to_string(), "acct".to_string())];
+        let proxied = resolve_account_scope(Some("account:7"), Some("socks5h://p:1"), &headers);
+        let direct = resolve_account_scope(Some("account:7"), None, &headers);
+        let set = [
+            HeaderValue::from_static("__cf_bm=bm1; Max-Age=1800; Path=/"),
+            HeaderValue::from_static("__oailb=lb1; Path=/"),
+        ];
+        a.set_cookies(&proxied, &set, &chatgpt).await.unwrap();
+        a.set_cookies(&direct, &set, &chatgpt).await.unwrap();
+        assert_eq!(
+            b.cookie_header_for_url(&proxied, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1; __oailb=lb1"
+        );
+        assert!(b.cookie_header_for_url(&direct, &chatgpt).await.is_none());
+        assert_eq!(
+            a.cookie_header_for_url(&direct, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1; __oailb=lb1"
+        );
+        // Node B's eviction is seen by node A; the jar key hides the scope.
+        b.evict_routing_affinity(&proxied).await;
+        assert_eq!(
+            a.cookie_header_for_url(&proxied, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1"
+        );
+        let key = jar_key(&proxied, "chatgpt.com");
+        assert!(
+            key.starts_with("ck:") && key.ends_with(":chatgpt.com") && !key.contains("account")
+        );
+        assert!(state_backend::get(&*shared, &key).await.unwrap().is_some());
+        // The store down: a request cannot read the jar.
+        let down = ChatGptCookieStore::with_shared(Arc::new(state_backend::DownBackend));
+        assert!(down
+            .merged_cookie_header_for_url(&proxied, &chatgpt, None)
+            .await
+            .is_err());
     }
 }

@@ -424,10 +424,7 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
 /// The 503 of a request that did not go out because its account's shared
 /// state is unavailable (the plugin classifies it as a platform error).
 pub(crate) fn shared_state_unavailable_response(err: &StateError) -> Response<BoxBody> {
-    eprintln!(
-        "sub2api-codex-cli: request refused: {}",
-        sanitize_bridge_error_ascii(&err.to_string())
-    );
+    state_backend::warn_limited("request refused", err);
     let body = state_backend::unavailable_body();
     let mut resp = Response::new(full_body(body));
     *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
@@ -2456,5 +2453,92 @@ mod tests {
             vec![None, Some("ts-turn-1".to_string()), None],
             "stale inbound turn-state must be stripped on new user turn and evicted after 529"
         );
+    }
+
+    /// The shared store down: a Responses POST and a WebSocket dial are
+    /// refused with the contract's 503 before anything reaches the upstream.
+    #[tokio::test]
+    async fn unavailable_shared_state_fails_closed_with_503() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let token = "test-secret-bridge-token-0123456789";
+        let bridge_addr = spawn_test_bridge_with(BridgeState::new(
+            token.to_string(),
+            CodexHttpPool::with_backend(Arc::new(state_backend::DownBackend)),
+        ))
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let want: serde_json::Value =
+            serde_json::from_str(&state_backend::unavailable_body()).unwrap();
+
+        let spec = HttpRequestSpec {
+            method: "POST".to_string(),
+            url: format!("http://{upstream_addr}/backend-api/codex/responses"),
+            headers: vec![
+                (
+                    "thread-id".to_string(),
+                    "019b0000-0000-7000-8000-000000000001".to_string(),
+                ),
+                ("content-type".to_string(), "application/json".to_string()),
+            ],
+            allow_private: true,
+            cookie_scope: Some("account:1".to_string()),
+            ..Default::default()
+        };
+        let resp = client
+            .post(format!("http://{bridge_addr}/http"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(
+                HEADER_BRIDGE_META,
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()),
+            )
+            .body(r#"{"input":[{"type":"message","role":"user","content":"hi"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers().get(HEADER_BRIDGE_ERROR).unwrap(),
+            state_backend::UNAVAILABLE_TYPE
+        );
+        let got: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+        assert_eq!(got, want);
+
+        let ws_spec = HttpRequestSpec {
+            method: "GET".to_string(),
+            url: format!("ws://{upstream_addr}/backend-api/codex/responses"),
+            headers: vec![
+                (
+                    "thread-id".to_string(),
+                    "019b0000-0000-7000-8000-000000000001".to_string(),
+                ),
+                ("x-sub2api-codex-ws-max-conns".to_string(), "2".to_string()),
+            ],
+            allow_private: true,
+            cookie_scope: Some("account:1".to_string()),
+            ..Default::default()
+        };
+        let resp = client
+            .get(format!("http://{bridge_addr}/ws"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(
+                HEADER_BRIDGE_META,
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ws_spec).unwrap()),
+            )
+            .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let got: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+        assert_eq!(got, want);
+
+        // Nothing was dialed.
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(100), upstream.accept()).await;
+        assert!(accepted.is_err(), "the upstream must not be contacted");
     }
 }

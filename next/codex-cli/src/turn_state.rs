@@ -236,7 +236,7 @@ impl TurnStateStore {
             return;
         };
         if let Err(e) = self.backend.delete(&[key]).await {
-            state_backend::warn_write_failed("turn state", &e);
+            state_backend::warn_limited("turn state not saved", &e);
         }
     }
 
@@ -252,7 +252,7 @@ impl TurnStateStore {
             return;
         };
         if let Err(e) = self.record(key, scan, status, resp_headers).await {
-            state_backend::warn_write_failed("turn state", &e);
+            state_backend::warn_limited("turn state not saved", &e);
         }
     }
 
@@ -446,5 +446,53 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn turn_state_recorded_on_one_node_is_replayed_on_another() {
+        let shared = state_backend::memory();
+        let (a, b) = (
+            TurnStateStore::with_backend(shared.clone()),
+            TurnStateStore::with_backend(shared.clone()),
+        );
+        let mut resp = HeaderMap::new();
+        resp.insert(X_CODEX_TURN_STATE_HEADER, HeaderValue::from_static("ts-a"));
+        let turn = TurnScan {
+            user_anchor: "1:0:u1".into(),
+            is_tool_continuation: false,
+        };
+        let cont = TurnScan {
+            is_tool_continuation: true,
+            ..turn.clone()
+        };
+        a.record_from_response("account:1", "thr", &turn, 200, &resp)
+            .await;
+        assert_eq!(
+            b.resolve_for_request("account:1", "thr", &cont)
+                .await
+                .unwrap()
+                .unwrap(),
+            "ts-a"
+        );
+        // A new user turn on node B clears it for node A too.
+        let next = TurnScan {
+            user_anchor: "2:2:u2".into(),
+            is_tool_continuation: false,
+        };
+        assert!(b
+            .resolve_for_request("account:1", "thr", &next)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(a
+            .resolve_for_request("account:1", "thr", &cont)
+            .await
+            .unwrap()
+            .is_none());
+        let down = TurnStateStore::with_backend(std::sync::Arc::new(state_backend::DownBackend));
+        assert!(down
+            .resolve_for_request("account:1", "thr", &cont)
+            .await
+            .is_err());
     }
 }

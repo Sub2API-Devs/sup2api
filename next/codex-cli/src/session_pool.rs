@@ -1353,7 +1353,7 @@ impl AccountPools {
             .filter(|_| !is_memory_without_root && !is_prewarm);
 
         let (effective_root_turn, effective_parent_turn, effective_turn_id) =
-            if let Some(ref rtp) = rt_pool {
+            if let Some(rtp) = rt_pool {
                 let logical_root = orig_root_turn_id
                     .as_deref()
                     .or(orig_parent_turn_id.as_deref())
@@ -1885,6 +1885,7 @@ pub(crate) fn unique_count(ids: &[String]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::thread;
 
     #[tokio::test]
@@ -2665,5 +2666,188 @@ mod tests {
         assert!(!t1_root.is_empty());
         assert_ne!(t1_root, t1_id);
         assert_eq!(t1_root, t1_turn);
+    }
+
+    /// One user turn of conversation `conv` through `pool`: the pooled
+    /// (thread-id, session-id, prompt_cache_key, root_turn_id, turn_id).
+    async fn node_turn(
+        pool: &SessionPool,
+        cfg: &SessionPoolConfig,
+        conv: &str,
+        turn: &str,
+    ) -> (String, String, String, String, String) {
+        let mut h = HeaderMap::new();
+        h.insert("thread-id", HeaderValue::from_str(conv).unwrap());
+        h.insert("session-id", HeaderValue::from_str(conv).unwrap());
+        h.insert(
+            "x-codex-turn-metadata",
+            HeaderValue::from_str(&format!(
+                r#"{{"session_id":"{conv}","thread_id":"{conv}","root_turn_id":"{turn}","turn_id":"{turn}","request_kind":"turn"}}"#
+            ))
+            .unwrap(),
+        );
+        let body = serde_json::json!({
+            "prompt_cache_key": conv,
+            "client_metadata": {"session_id": conv, "thread_id": conv, "root_turn_id": turn, "turn_id": turn}
+        });
+        let raw = serde_json::to_vec(&body).unwrap();
+        let out = pool
+            .rewrite_outbound_request("account:63|proxy:abc|id:none", cfg, &mut h, Some(&raw))
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        let tm: Value =
+            serde_json::from_str(h.get("x-codex-turn-metadata").unwrap().to_str().unwrap())
+                .unwrap();
+        let hv = |k: &str| h.get(k).unwrap().to_str().unwrap().to_string();
+        (
+            hv("thread-id"),
+            hv("session-id"),
+            parsed["prompt_cache_key"].as_str().unwrap().to_string(),
+            tm["root_turn_id"].as_str().unwrap().to_string(),
+            tm["turn_id"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn two_nodes() -> (SessionPool, SessionPool, SharedBackend) {
+        let shared = state_backend::memory();
+        (
+            SessionPool::with_backend(shared.clone()),
+            SessionPool::with_backend(shared.clone()),
+            shared,
+        )
+    }
+
+    /// Two helpers (two nodes) on one store behave like one process: the same
+    /// conversation gets the same pooled ids on either node, the account
+    /// holds at most 4 session slots, and at most 5 root turns per window.
+    #[tokio::test]
+    async fn two_nodes_share_slots_ids_and_the_root_turn_window() {
+        let (a, b, shared) = two_nodes();
+        let cfg = SessionPoolConfig::default();
+        let conv = "019b0000-0000-7000-8000-00000000c0a1";
+
+        let on_a = node_turn(&a, &cfg, conv, "019b0000-0001-7000-8000-000000000001").await;
+        // The tool continuation of the same turn lands on node B.
+        let on_b = node_turn(&b, &cfg, conv, "019b0000-0001-7000-8000-000000000001").await;
+        assert_eq!(
+            on_a, on_b,
+            "same thread/session/prompt_cache_key/turn ids on both nodes"
+        );
+        assert_ne!(on_a.0, conv, "the id is pooled, not passed through");
+        assert_eq!(on_a.0, on_a.1);
+        assert_eq!(on_a.0, on_a.2);
+
+        // Ten conversations spread over both nodes share 4 slots.
+        let mut threads = Vec::new();
+        for i in 0..10 {
+            let node = if i % 2 == 0 { &a } else { &b };
+            let c = format!("019b0000-0000-7000-8000-0000000c{i:04}");
+            threads.push(
+                node_turn(
+                    node,
+                    &cfg,
+                    &c,
+                    &format!("019b0000-0002-7000-8000-00000000{i:04}"),
+                )
+                .await
+                .0,
+            );
+        }
+        assert!(
+            unique_count(&threads) <= 4,
+            "{} slots",
+            unique_count(&threads)
+        );
+
+        // A fresh account: 8 user turns alternating nodes within the 10 min
+        // window admit exactly 5 root turns (root_turn_id == turn_id).
+        let (a, b, _) = two_nodes();
+        let mut admitted = Vec::new();
+        for i in 0..8 {
+            let node = if i % 2 == 0 { &a } else { &b };
+            let (_, _, _, root, turn) = node_turn(
+                node,
+                &cfg,
+                conv,
+                &format!("019b0000-0003-7000-8000-00000000{i:04}"),
+            )
+            .await;
+            if root == turn {
+                admitted.push(root);
+            }
+        }
+        assert_eq!(admitted.len(), 5);
+        assert_eq!(unique_count(&admitted), 5);
+
+        // The stored value carries no scope in clear and fits the KV limit.
+        let key = state_backend::scoped_key("pool", "account:63|proxy:abc|id:none");
+        let raw = state_backend::get(&*shared, &key).await.unwrap().unwrap();
+        assert!(raw.len() < state_backend::MAX_VALUE_BYTES);
+    }
+
+    /// Both nodes resolving at once (compare-and-swap conflicts) still hand
+    /// out at most 4 slots and agree on every conversation's slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_nodes_never_exceed_the_pool() {
+        let (a, b, _) = two_nodes();
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        let cfg = SessionPoolConfig::default();
+        let mut tasks = Vec::new();
+        for i in 0..24 {
+            let node = if i % 2 == 0 { a.clone() } else { b.clone() };
+            let cfg = cfg.clone();
+            tasks.push(tokio::spawn(async move {
+                let conv = format!("conv-{}", i % 6);
+                let id = node.resolve_id("account:1", &cfg, &conv, None).await;
+                (conv, id)
+            }));
+        }
+        let mut by_conv: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            Default::default();
+        let mut all = Vec::new();
+        for t in tasks {
+            let (conv, id) = t.await.unwrap();
+            by_conv.entry(conv).or_default().insert(id.clone());
+            all.push(id);
+        }
+        assert!(unique_count(&all) <= 4);
+        // Conversations that got their own slot keep it; overflow borrows
+        // may differ, but never beyond the 4 slots.
+        assert!(by_conv.values().all(|ids| ids.len() <= 4));
+    }
+
+    #[tokio::test]
+    async fn routes_are_capped_and_the_state_fits_the_kv_limit() {
+        let (a, _, shared) = two_nodes();
+        let cfg = SessionPoolConfig::default();
+        for i in 0..400 {
+            let conv = format!("019b0000-0000-7000-8000-{i:012}");
+            node_turn(&a, &cfg, &conv, &format!("019b0000-0004-7000-8000-{i:012}")).await;
+        }
+        let key = state_backend::scoped_key("pool", "account:63|proxy:abc|id:none");
+        let raw = state_backend::get(&*shared, &key).await.unwrap().unwrap();
+        assert!(
+            raw.len() < state_backend::MAX_VALUE_BYTES,
+            "{} bytes",
+            raw.len()
+        );
+        let st = PoolState::decode(Some(&raw));
+        assert!(st.session.routes.len() <= MAX_ROUTES_PER_ACCOUNT);
+        assert!(st.turn.routes.len() <= MAX_ROUTES_PER_ACCOUNT);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_store_fails_the_rewrite_and_leaves_headers_alone() {
+        let pool = SessionPool::with_backend(Arc::new(state_backend::DownBackend));
+        let mut h = HeaderMap::new();
+        h.insert("thread-id", HeaderValue::from_static("conv-1"));
+        let before = h.clone();
+        let res = pool
+            .rewrite_outbound_request("account:1", &SessionPoolConfig::default(), &mut h, None)
+            .await;
+        assert!(res.is_err());
+        assert_eq!(h, before);
     }
 }

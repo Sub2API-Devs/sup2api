@@ -190,9 +190,9 @@ pub fn random_u64() -> u64 {
     u64::from_le_bytes(b)
 }
 
-/// Logs a failed write after the response (which does not fail the request)
-/// at most once a minute per kind, never with a value.
-pub fn warn_write_failed(kind: &'static str, err: &StateError) {
+/// Logs a shared state failure at most once a minute per kind (the store
+/// being down must not flood the log), never with a value.
+pub fn warn_limited(kind: &'static str, err: &StateError) {
     static LAST: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
     let mut last = LAST
         .get_or_init(Default::default)
@@ -206,7 +206,7 @@ pub fn warn_write_failed(kind: &'static str, err: &StateError) {
         return;
     }
     last.insert(kind, now);
-    eprintln!("sub2api-codex-cli: warning: {kind} not saved: {err}");
+    eprintln!("sub2api-codex-cli: warning: {kind}: {err}");
 }
 
 /// Runs a fire-and-forget state write when a runtime is around (a stream

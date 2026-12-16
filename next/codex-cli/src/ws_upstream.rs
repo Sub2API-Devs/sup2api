@@ -171,7 +171,7 @@ impl AccountConns {
             })
             .await;
             if let Err(e) = res {
-                state_backend::warn_write_failed("websocket lease", &e);
+                state_backend::warn_limited("websocket lease not updated", &e);
             }
         }
     }
@@ -186,7 +186,7 @@ impl AccountConns {
         })
         .await;
         if let Err(e) = res {
-            state_backend::warn_write_failed("websocket lease", &e);
+            state_backend::warn_limited("websocket lease not updated", &e);
         }
     }
 
