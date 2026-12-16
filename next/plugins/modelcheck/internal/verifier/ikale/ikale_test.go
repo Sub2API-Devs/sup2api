@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,8 +39,9 @@ func (a *analyzer) Analyze(outputs []lmfpd.Output, strict bool) (*lmfpd.Analysis
 	return out, nil
 }
 
+// scored is a calibrated analysis on three valid answers.
 func scored(results ...lmfpd.AnalysisResult) *lmfpd.Analysis {
-	return &lmfpd.Analysis{Decision: "scored", Results: results}
+	return &lmfpd.Analysis{Decision: "scored", UsedOutputs: 3, Results: results}
 }
 
 func fixed(a Analyzer) LoadFunc {
@@ -47,6 +49,59 @@ func fixed(a Analyzer) LoadFunc {
 		return &Data{Analyzer: a, Models: []string{"gpt-6-astra", "claude-x"}}, nil
 	}
 }
+
+// fakeClock advances by the waits instead of sleeping; probes may advance
+// it too (advance).
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	sleeps []time.Duration
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sleeps = append(c.sleeps, d)
+	c.now = c.now.Add(d)
+	return nil
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func (c *fakeClock) waits() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.sleeps)
+}
+
+// newVerifier is New(fixed(an)) on a fake clock.
+func newVerifier(an Analyzer) (*Verifier, *fakeClock) {
+	v := New(fixed(an))
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	v.clock = clock
+	return v, clock
+}
+
+// answer is a valid answer to any challenge: 332 numbers.
+var answer = func() string {
+	nums := make([]string, 332)
+	for i := range nums {
+		nums[i] = strconv.Itoa(i%355 + 1)
+	}
+	return strings.Join(nums, ", ")
+}()
+
+var overloaded = &verifier.ProbeError{StatusCode: 200, Code: "server_is_overloaded", Message: "busy"}
 
 // TestVerifyRounds runs three rounds of three challenges each, at most
 // three at once, and aggregates the rankings.
@@ -56,7 +111,7 @@ func TestVerifyRounds(t *testing.T) {
 		{Decision: "not_model", Evidence: lmfpd.Evidence{Reason: "not like a model"}},
 		scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 3, Probability: p(0.8)}, lmfpd.AnalysisResult{Model: "claude-x", Score: 1, Probability: p(0.2)}),
 	}}
-	v := New(fixed(an))
+	v, clock := newVerifier(an)
 	var calls, inflight, peak atomic.Int32
 	probe := func(ctx context.Context, prompt string) (string, error) {
 		calls.Add(1)
@@ -72,17 +127,17 @@ func TestVerifyRounds(t *testing.T) {
 		if prompt == "" {
 			return "", errors.New("empty prompt")
 		}
-		return "1, 2, 3", nil
+		return answer, nil
 	}
 	got, err := v.Verify(context.Background(), "gpt-6-astra", 3, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 9 || peak.Load() > 3 {
-		t.Fatalf("calls %d peak %d", calls.Load(), peak.Load())
+	if calls.Load() != 9 || peak.Load() > 3 || clock.waits() != 0 {
+		t.Fatalf("calls %d peak %d waits %d", calls.Load(), peak.Load(), clock.waits())
 	}
 	if !got.Matched || got.TopModel != "gpt-6-astra" || got.RoundsCompleted != 2 || got.ProbabilityStatus != verifier.ProbabilityCalibrated ||
-		!strings.Contains(got.Message, "round 2: not ranked (not_model)") {
+		got.ValidSamples != 3 || !strings.Contains(got.Message, "round 2: not ranked (not_model)") {
 		t.Fatalf("verdict = %+v", got)
 	}
 	if d := got.TopProbability - 0.85; d > 1e-9 || d < -1e-9 {
@@ -98,35 +153,127 @@ func TestVerifyRounds(t *testing.T) {
 	}
 }
 
-// TestVerifyFailedProbes: a round whose probes all fail does not rank; a
-// round with a failed probe is analyzed on what answered.
-func TestVerifyFailedProbes(t *testing.T) {
-	an := &analyzer{answers: []*lmfpd.Analysis{
-		{Decision: "partial", Results: []lmfpd.AnalysisResult{{Model: "claude-x", Score: 1}}},
-	}}
-	v := New(fixed(an))
-	var n atomic.Int32
-	probe := func(context.Context, string) (string, error) {
-		if n.Add(1) == 1 {
-			return "4 5 6", nil
+// TestVerifyRetriesToCalibrated: an overloaded probe and an answer with too
+// few numbers are sent again, one after the other, after a backoff, until
+// the round has three valid answers and a calibrated ranking.
+func TestVerifyRetriesToCalibrated(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.97)})}}
+	v, clock := newVerifier(an)
+	var mu sync.Mutex
+	sent, orderOf := map[string]int{}, map[string]int{}
+	var calls, inflight, retryPeak atomic.Int32
+	probe := func(_ context.Context, prompt string) (string, error) {
+		mu.Lock()
+		if _, ok := orderOf[prompt]; !ok {
+			orderOf[prompt] = len(orderOf) + 1
 		}
-		return "", errors.New("HTTP 502")
+		sent[prompt]++
+		n, order := sent[prompt], orderOf[prompt]
+		mu.Unlock()
+		if calls.Add(1) > 3 {
+			retryPeak.Store(max(retryPeak.Load(), inflight.Add(1)))
+			defer inflight.Add(-1)
+		}
+		switch {
+		case n == 1 && order == 1:
+			return "", overloaded
+		case n <= 2 && order == 2:
+			return "1, 2, 3", nil // too few numbers, twice
+		}
+		return answer, nil
 	}
-	got, err := v.Verify(context.Background(), "gpt-6-astra", 2, probe)
+	got, err := v.Verify(context.Background(), "gpt-6.1-sol", 1, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Matched || got.TopModel != "claude-x" || got.ProbabilityStatus != verifier.ProbabilityUncalibrated || got.RoundsCompleted != 1 ||
-		!strings.Contains(got.Message, "round 2: no answer: HTTP 502") {
+	if !got.Matched || got.Insufficient || got.ProbabilityStatus != verifier.ProbabilityCalibrated || got.ValidSamples != 3 || got.Message != "" {
 		t.Fatalf("verdict = %+v", got)
 	}
-	empty := slices.IndexFunc(an.seen[0], func(o lmfpd.Output) bool { return o.Text == "" })
-	if len(an.seen[0]) != 3 || empty < 0 {
+	if calls.Load() != 6 || retryPeak.Load() != 1 || clock.waits() != 3 {
+		t.Fatalf("calls %d, re-sends at once %d, waits %v", calls.Load(), retryPeak.Load(), clock.sleeps)
+	}
+	if slices.ContainsFunc(an.seen[0], func(o lmfpd.Output) bool { return !valid(o) }) {
+		t.Fatalf("analyzed %+v", an.seen[0])
+	}
+}
+
+// TestVerifyNeverEnough: challenges that stay overloaded are sent 3 times
+// each; the round ranks on what answered, with no probability, and the
+// verdict is insufficient.
+func TestVerifyNeverEnough(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{
+		{Decision: "partial", UsedOutputs: 1, Results: []lmfpd.AnalysisResult{{Model: "gpt-5.6-luna", Score: 1}, {Model: "gpt-6-astra", Score: 0.5}}},
+	}}
+	v, clock := newVerifier(an)
+	var calls atomic.Int32
+	probe := func(context.Context, string) (string, error) {
+		if calls.Add(1) == 1 {
+			return answer, nil
+		}
+		return "", overloaded
+	}
+	got, err := v.Verify(context.Background(), "gpt-6-astra", 1, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 7 || clock.waits() != 4 {
+		t.Fatalf("calls %d waits %d", calls.Load(), clock.waits())
+	}
+	if !got.Insufficient || got.Matched || got.TopModel != "gpt-5.6-luna" || got.TopProbability != 0 || got.ValidSamples != 1 ||
+		got.ProbabilityStatus != verifier.ProbabilityUncalibrated || !strings.Contains(got.Message, "round 1: 1/3 valid answers: probe failed (HTTP 200 server_is_overloaded)") {
+		t.Fatalf("verdict = %+v", got)
+	}
+	if empty := slices.IndexFunc(an.seen[0], func(o lmfpd.Output) bool { return o.Text == "" }); len(an.seen[0]) != 3 || empty < 0 {
 		t.Fatalf("outputs = %+v", an.seen[0])
 	}
-	if _, err := v.Verify(context.Background(), "m", 1, func(context.Context, string) (string, error) { return "", errors.New("down") }); err == nil ||
-		!strings.Contains(err.Error(), "down") {
-		t.Fatalf("all failed: %v", err)
+}
+
+// TestVerifyNotRetryable: a refused probe (a 4xx, or a failure that is not
+// the upstream's) is not sent again.
+func TestVerifyNotRetryable(t *testing.T) {
+	for _, failure := range []error{&verifier.ProbeError{StatusCode: 401, Code: "invalid_api_key"}, errors.New("probe: account not found")} {
+		v, clock := newVerifier(&analyzer{})
+		var calls atomic.Int32
+		_, err := v.Verify(context.Background(), "m", 2, func(context.Context, string) (string, error) { calls.Add(1); return "", failure })
+		if err == nil || !strings.Contains(err.Error(), "round 2: no answer") || calls.Load() != 6 || clock.waits() != 0 {
+			t.Fatalf("%v: err %v, calls %d, waits %d", failure, err, calls.Load(), clock.waits())
+		}
+	}
+}
+
+// TestVerifyRetryBudget: no re-send starts past the budget; the rounds left
+// still run, without re-sends.
+func TestVerifyRetryBudget(t *testing.T) {
+	v, clock := newVerifier(&analyzer{})
+	var calls atomic.Int32
+	probe := func(context.Context, string) (string, error) {
+		calls.Add(1)
+		clock.advance(time.Minute)
+		return "", &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
+	}
+	start := clock.Now()
+	_, err := v.Verify(context.Background(), "m", 2, probe)
+	// Round 1: 3 sends (3 min), one re-send (ends past 4 min); round 2: 3 sends.
+	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 8*time.Minute {
+		t.Fatalf("err %v, calls %d, waits %d", err, calls.Load(), clock.waits())
+	}
+}
+
+func TestValid(t *testing.T) {
+	short := strings.Join(strings.Split(answer, ", ")[:160], ", ")
+	for _, c := range []struct {
+		text     string
+		expected int
+		want     bool
+	}{
+		{answer, 332, true},
+		{short, 290, true},  // ceil(290*0.55) = 160
+		{short, 292, false}, // ceil(292*0.55) = 161
+		{"", 300, false},
+	} {
+		if got := valid(lmfpd.Output{Text: c.text, ExpectedCount: c.expected}); got != c.want {
+			t.Errorf("valid(%d numbers of %d) = %v", len(lmfpd.ParseNumbers(c.text)), c.expected, got)
+		}
 	}
 }
 
@@ -197,7 +344,7 @@ func TestLmfpdOffline(t *testing.T) {
 
 func TestRanking(t *testing.T) {
 	r, err := Ranking(scored(lmfpd.AnalysisResult{Model: "a", Score: 1.5, Probability: p(0.7)}))
-	if err != nil || len(r) != 1 || r[0].Model != "a" || *r[0].Probability != 0.7 {
+	if err != nil || len(r.Ranking) != 1 || r.Ranking[0].Model != "a" || *r.Ranking[0].Probability != 0.7 || r.ValidSamples != 3 {
 		t.Fatalf("ranking = %+v %v", r, err)
 	}
 	if _, err := Ranking(&lmfpd.Analysis{Decision: "unscorable"}); err == nil || !strings.Contains(err.Error(), "unscorable") {

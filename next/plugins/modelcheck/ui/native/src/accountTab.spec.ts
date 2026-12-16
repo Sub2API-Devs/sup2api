@@ -15,7 +15,7 @@ function routes(over: { override?: AccountOverride | null } = {}) {
     'GET /catalog': () => ({ groups: [{ id: 1, name: 'codex-pool' }], accounts: [codexAccount(109, 'codex-team-02', ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-luna'])] }),
     'GET /config': () => ({ version: 4, updated_at: 1, config: { ...defaultConfig(), accounts: override ? { '109': override } : {} } }),
     'GET /results': () => ({
-      stats: { total: 2, matched: 1, mismatched: 1, pending: 0, running: 0, error: 0 },
+      stats: { total: 2, matched: 1, mismatched: 1, insufficient: 0, pending: 0, running: 0, error: 0 },
       items: [result({}), result({ model: 'gpt-6.2-astra', state: 'matched', top_model: 'gpt-6.2-astra', top_probability: 0.968, top_candidates: [], checked_at: new Date(Date.now() - 3600_000).toISOString() })],
       page: { page: 1, page_size: 200, total: 2 }
     }),
@@ -50,6 +50,21 @@ describe('ModelCheckAccountTab', () => {
     expect(w.text()).toContain('96.8%')
     // checked_at as unix seconds or as RFC 3339: both read as a time, so both rows offer a recheck.
     expect(w.findAll('button').filter((b) => b.text() === 'Recheck')).toHaveLength(2)
+  })
+
+  it('shows a verdict without a confidence as insufficient samples, with no percentage', async () => {
+    const r = routes()
+    r['GET /results'] = () => ({
+      stats: { total: 1, matched: 0, mismatched: 0, insufficient: 1, pending: 0, running: 0, error: 0 },
+      items: [result({ state: 'insufficient', top_model: 'gpt-5.6-luna', top_probability: 0, probability_status: 'uncalibrated', valid_samples: 2, top_candidates: [{ model: 'gpt-5.6-luna', probability: 0, score: 1 }] })],
+      page: { page: 1, page_size: 200, total: 1 }
+    })
+    const { w } = await mountTab(r)
+    expect(w.text()).toContain('Insufficient samples')
+    expect(w.text()).toContain('gpt-5.6-luna')
+    expect(w.get('[data-testid="mc-no-confidence"]').text()).toBe('Confidence unavailable · based on 2/3 valid samples')
+    expect(w.text()).not.toMatch(/\d%/)
+    expect(w.text()).not.toContain('Top-3')
   })
 
   it('saves the account override inline and reloads', async () => {

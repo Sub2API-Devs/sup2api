@@ -21,7 +21,7 @@ import {
   type Stats
 } from './host'
 
-// Every verified (account, model): four counters (clicking one filters by
+// Every verified (account, model): five counters (clicking one filters by
 // its state), the filters, a run of what is filtered, and the result table
 // with the highest-probability model, its Top-3 candidates and a per-row
 // rerun. `accountId` (the page's ?account=) presets the account filter.
@@ -84,6 +84,7 @@ const cards = computed(() => [
   { key: '', label: t('stats.total'), value: stats.value.total, tone: 'primary' as const, icon: 'list' },
   { key: 'matched', label: t('stats.matched'), value: stats.value.matched, tone: 'success' as const, icon: 'check' },
   { key: 'mismatched', label: t('stats.mismatched'), value: stats.value.mismatched, tone: 'danger' as const, icon: 'x' },
+  { key: 'insufficient', label: t('stats.insufficient'), value: stats.value.insufficient, tone: 'info' as const, icon: 'info' },
   { key: 'pending', label: t('stats.pending'), value: stats.value.pending, tone: 'warning' as const, icon: 'clock' }
 ])
 
