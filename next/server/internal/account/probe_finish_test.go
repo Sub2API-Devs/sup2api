@@ -100,6 +100,8 @@ func TestProbeAccountModelFinishReasons(t *testing.T) {
 		{"chat stop", "application/json", sprintf(chatAnswer, "stop"), chat, "gpt-4o", "stop", "1 2", 5, 3},
 		{"chat length", "application/json", sprintf(chatAnswer, "length"), chat, "gpt-4o", "length", "1 2", 5, 3},
 		{"chat content filter", "application/json", sprintf(chatAnswer, "content_filter"), chat, "gpt-4o", "content_filter", "1 2", 5, 3},
+		// A non-standard end of a Chat upstream is no normal end.
+		{"chat eos", "application/json", sprintf(chatAnswer, "eos"), chat, "gpt-4o", "other", "1 2", 5, 3},
 		{"chat tool calls", "application/json", sprintf(chatAnswer, "tool_calls"), chat, "gpt-4o", "tool_calls", "1 2", 5, 3},
 		{"anthropic end_turn", "application/json", sprintf(anthropicAnswer, "end_turn"), claude, "claude-x", "stop", "1 2", 6, 4},
 		{"anthropic stop_sequence", "application/json", sprintf(anthropicAnswer, "stop_sequence"), claude, "claude-x", "stop", "1 2", 6, 4},
