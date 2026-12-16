@@ -103,3 +103,48 @@ func TestKVBatchRealPluginNeedsTheGrant(t *testing.T) {
 		}
 	}
 }
+
+// TestKVCompareAndSwapRealPlugin: KVCompareAndSwap from a real plugin
+// process, over the broker connection, on (mini)Redis under
+// plugin:kv:{key}:{ns}:{key}; and without the kv grant it is refused.
+func TestKVCompareAndSwapRealPlugin(t *testing.T) {
+	e := setup(t, registrytest.DefaultGrants())
+	inst := e.load(t, e.runtime(t, nil))
+	call := func(fields map[string]any) string {
+		t.Helper()
+		fields["op"], fields["ns"] = "cas", "c"
+		b, _ := json.Marshal(fields)
+		out, err := httpCall(t, inst, &pluginv1.HTTPRequest{Method: "POST", Path: "/kvbatch", Body: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["code"] != "OK" {
+			return fmt.Sprint(out["code"])
+		}
+		return fmt.Sprint(out["swapped"], " ", out["found"], " ", out["current"])
+	}
+	rkey := "plugin:kv:" + e.key + ":c:slot"
+	if got := call(map[string]any{"keys": []string{"slot"}, "value": "a", "ttl": 300}); got != "true true a" {
+		t.Fatalf("create: %s", got)
+	}
+	if v, _ := e.mr.Get(rkey); v != "a" || e.mr.TTL(rkey) != 5*time.Minute {
+		t.Fatalf("redis %s = %q ttl %v", rkey, v, e.mr.TTL(rkey))
+	}
+	if got := call(map[string]any{"keys": []string{"slot"}, "value": "b"}); got != "false true a" {
+		t.Fatalf("create again: %s", got)
+	}
+	if got := call(map[string]any{"keys": []string{"slot"}, "expect_found": true, "expect": "a", "delete": true}); got != "true false " || e.mr.Exists(rkey) {
+		t.Fatalf("delete: %s", got)
+	}
+	if got := call(map[string]any{"keys": []string{"slot"}, "value": "v", "ttl": -1}); got != "InvalidArgument" {
+		t.Fatalf("negative ttl: %s", got)
+	}
+
+	grants := registrytest.DefaultGrants()
+	delete(grants, "kv")
+	e2 := setup(t, grants)
+	inst = e2.load(t, e2.runtime(t, nil))
+	if got := call(map[string]any{"keys": []string{"slot"}, "value": "a"}); got != "PermissionDenied" {
+		t.Fatalf("without the kv grant: %s", got)
+	}
+}

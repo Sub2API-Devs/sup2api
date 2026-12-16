@@ -18,7 +18,8 @@ const TaskProtocolVersion = 1
 // callbacks.
 // 11: plugin protocol 3 (PlatformService.ExecuteStream, ConverterService)
 // and HostService.ListConverterStatus.
-const HostAPIVersion = 11
+// 12: HostService.KVCompareAndSwap.
+const HostAPIVersion = 12
 
 // Plugin package limits, applied by the core (unpack, upload, download), the
 // shell's package store and the pack tool alike: about four times the
