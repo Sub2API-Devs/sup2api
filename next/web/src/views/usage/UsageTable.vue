@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SDateTime, SBadge, SIcon, SIPAddress, STable, STableColumnSettings, useTableColumns, type TableColumn } from '@sub2api/ui'
 import { formatMoney, formatNumber } from '@/utils/format'
+import { useOptionalT } from '@/composables/optionalText'
 import ModelBadge from '@/components/platform/ModelBadge.vue'
 import { brandVars, platformBrand } from '@/components/platform/brands'
 import UsageAccountMark from './UsageAccountMark.vue'
@@ -15,7 +16,7 @@ import UsageTokens from './UsageTokens.vue'
 import UsageConversionBadges from './UsageConversionBadges.vue'
 import UsageAttemptChain from './UsageAttemptChain.vue'
 import UsageRetryBadge from './UsageRetryBadge.vue'
-import { accountLabel, accountPlatform, billingTone, hashColor, type UsageRow } from './usage'
+import { accountLabel, accountPlatform, billingTone, hashColor, sourceLabelKey, type UsageRow } from './usage'
 import { LIST_PRICE_LABEL, type UsageView } from './view'
 
 // The usage list: one row per request, its detail (billing trace, request
@@ -68,7 +69,10 @@ const { visibleColumns, isVisible } = columnState
 defineExpose({ columnState })
 const keyName = (row: UsageRow) => row.api_key_name || (row.api_key_id ? '#' + row.api_key_id : '—')
 const groupName = (row: UsageRow) => row.group_name || (row.group_id ? '#' + row.group_id : '')
-const userName = (row: UsageRow) => row.user_email || row.user_name || '#' + row.user_id
+const tr = useOptionalT()
+/** Who made the request: its user, or the plugin that sent it outside the gateway (an account probe, which has no user). */
+const userName = (row: UsageRow) =>
+  row.source_plugin ? tr(sourceLabelKey(row.source_plugin), undefined, row.source_plugin) : row.user_email || row.user_name || '#' + row.user_id
 /** The account chip takes the colour of the platform the request reached the account on; without one it stays neutral. */
 function accountVars(row: UsageRow) {
   const platform = accountPlatform(row)
@@ -117,7 +121,11 @@ function rate(row: UsageRow) {
         </div>
       </template>
       <template #cell-user="{ row }">
-        <div class="flex min-w-0 items-center gap-2" :title="userName(row)">
+        <div
+          class="flex min-w-0 items-center gap-2"
+          :title="row.source_plugin ? t('usage.source.pluginHint', { source: userName(row) }) : userName(row)"
+          :data-testid="row.source_plugin ? 'usage-source-plugin' : undefined"
+        >
           <span
             class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xxs font-semibold uppercase text-white"
             :class="hashColor(userName(row))"
