@@ -17,6 +17,7 @@ use url::Url;
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::reasoning_cache::{ReasoningCache, ReasoningStreamObserver};
 use crate::session_pool::{SessionPool, SessionPoolConfig};
+use crate::state_backend::{self, Prefetched, SharedBackend, StateBackend, StateError};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -330,6 +331,7 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 /// Strictly uses static vendored OpenSSL (`TlsBackend::NativeDefault`) unless an
 /// explicit custom CA bundle is configured — never falls back to `rustls` on error.
 pub struct CodexHttpPool {
+    state: SharedBackend,
     cookies: Arc<ChatGptCookieStore>,
     turn_states: Arc<TurnStateStore>,
     reasoning_cache: Arc<ReasoningCache>,
@@ -337,19 +339,63 @@ pub struct CodexHttpPool {
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
 }
 
+/// Why a request did not go out (or came back failed).
+#[derive(Debug)]
+pub enum ExecError {
+    /// The account's shared state could not be read or updated: nothing was
+    /// sent upstream.
+    State(StateError),
+    Other(String),
+}
+
+impl From<String> for ExecError {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<StateError> for ExecError {
+    fn from(e: StateError) -> Self {
+        Self::State(e)
+    }
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::State(e) => e.fmt(f),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 impl CodexHttpPool {
+    /// Per-account state in this process only (standalone CLI subcommands).
     pub fn new(cookies: Arc<ChatGptCookieStore>) -> Self {
+        Self::build(state_backend::memory(), cookies)
+    }
+
+    /// Per-account state in `state` (`serve`: the shared store).
+    pub fn with_backend(state: SharedBackend) -> Self {
+        let cookies = Arc::new(ChatGptCookieStore::with_shared(state.clone()));
+        Self::build(state, cookies)
+    }
+
+    fn build(state: SharedBackend, cookies: Arc<ChatGptCookieStore>) -> Self {
         Self {
+            turn_states: Arc::new(TurnStateStore::with_backend(state.clone())),
+            session_pool: Arc::new(SessionPool::with_backend(state.clone())),
+            state,
             cookies,
-            turn_states: Arc::new(TurnStateStore::new()),
             reasoning_cache: Arc::new(ReasoningCache::new()),
-            session_pool: Arc::new(SessionPool::new()),
             clients: RwLock::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn cookies(&self) -> &ChatGptCookieStore {
-        &self.cookies
+    /// Where the per-account state lives (also for the accounts check and
+    /// the WebSocket leases).
+    pub(crate) fn state_backend(&self) -> &SharedBackend {
+        &self.state
     }
 
     pub(crate) fn cookies_arc(&self) -> &Arc<ChatGptCookieStore> {
@@ -494,9 +540,86 @@ impl CodexHttpPool {
         spec: &HttpRequestSpec,
         body: Bytes,
     ) -> Result<reqwest::Response, String> {
+        self.execute_shared(spec, body)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// `execute`, telling a shared state failure (nothing sent) apart.
+    pub async fn execute_shared(
+        &self,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+    ) -> Result<reqwest::Response, ExecError> {
+        let pre = Prefetched::load(self.state.clone(), self.prefetch_keys(spec)).await?;
+        self.execute_via(&pre, spec, body).await
+    }
+
+    /// The shared keys `execute` reads for `spec`: the cookie jar, and for a
+    /// Responses POST the turn state and the pools (fetched in one batch).
+    pub(crate) fn prefetch_keys(&self, spec: &HttpRequestSpec) -> Vec<String> {
+        let mut keys = Vec::new();
+        if spec.ephemeral {
+            return keys;
+        }
+        let Ok(url) = Url::parse(&spec.url) else {
+            return keys;
+        };
+        let proxy = match spec
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                match normalize_proxy_url(raw, spec.allow_private, spec.allow_private_proxy) {
+                    Ok(p) => Some(p),
+                    Err(_) => return keys,
+                }
+            }
+            None => None,
+        };
+        let scope = resolve_account_scope(
+            spec.cookie_scope.as_deref(),
+            proxy.as_deref(),
+            &spec.headers,
+        );
+        keys.extend(self.cookies.prefetch_key(&scope, &url));
+        let is_codex_post =
+            spec.method.trim().eq_ignore_ascii_case("POST") && is_codex_responses_endpoint(&url);
+        if !is_codex_post {
+            return keys;
+        }
+        let mut headers = HeaderMap::new();
+        for (k, v) in &spec.headers {
+            if let (Ok(n), Ok(v)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.append(n, v);
+            }
+        }
+        if let Some(tid) = headers.get(THREAD_ID_HEADER).and_then(|v| v.to_str().ok()) {
+            keys.extend(crate::turn_state::entry_key(&scope, tid));
+        }
+        let cfg = SessionPoolConfig::take_from_headers(&mut headers);
+        if crate::session_pool::pools_in_use(&cfg, &scope, &headers) {
+            keys.push(crate::session_pool::pool_key(&scope));
+        }
+        keys
+    }
+
+    /// `execute` reading the account's state through `state` (a request's
+    /// prefetched view of the store).
+    pub(crate) async fn execute_via(
+        &self,
+        state: &dyn StateBackend,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+    ) -> Result<reqwest::Response, ExecError> {
         let parsed_url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
         if !matches!(parsed_url.scheme(), "http" | "https") {
-            return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()));
+            return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()).into());
         }
         let proxy = match spec
             .proxy
@@ -562,11 +685,14 @@ impl CodexHttpPool {
                 .as_deref()
                 .and_then(|ex| HeaderValue::from_str(ex).ok())
         } else {
-            self.cookies.merged_cookie_header_for_url(
-                &scope,
-                &parsed_url,
-                joined_existing_cookie.as_deref(),
-            )
+            self.cookies
+                .merged_cookie_header_via(
+                    state,
+                    &scope,
+                    &parsed_url,
+                    joined_existing_cookie.as_deref(),
+                )
+                .await?
         };
         if let Some(cookie_hv) = resolved_cookie {
             header_map.insert(header::COOKIE, cookie_hv);
@@ -576,6 +702,16 @@ impl CodexHttpPool {
         // Internal bridge-only session-pool config headers; always popped before
         // sending upstream.
         let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+        // Any other internal header stays here as well: no `x-sub2api-*`
+        // header goes upstream (the WebSocket path drops them the same way).
+        let internal: Vec<HeaderName> = header_map
+            .keys()
+            .filter(|n| n.as_str().starts_with("x-sub2api-"))
+            .cloned()
+            .collect();
+        for name in internal {
+            header_map.remove(&name);
+        }
 
         let is_codex_post =
             !spec.ephemeral && method == Method::POST && is_codex_responses_endpoint(&parsed_url);
@@ -616,7 +752,7 @@ impl CodexHttpPool {
         };
 
         if let Some((ref tid, ref scan)) = turn_tracking {
-            let cached_ts = self.turn_states.resolve_for_request(&scope, tid, scan);
+            let cached_ts = TurnStateStore::resolve_via(state, &scope, tid, scan).await?;
             if !scan.is_tool_continuation {
                 // Starting a fresh real user turn: unconditionally strip any stale
                 // inbound `x-codex-turn-state` header forwarded by a downstream client
@@ -646,12 +782,11 @@ impl CodexHttpPool {
 
         if is_codex_post && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0) {
             let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
-            if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
-                &scope,
-                &pool_cfg,
-                &mut header_map,
-                active_plain,
-            ) {
+            if let Some(pooled_json) = self
+                .session_pool
+                .rewrite_outbound_via(state, &scope, &pool_cfg, &mut header_map, active_plain)
+                .await?
+            {
                 rewritten_plain_json = Some(pooled_json);
             }
         }
@@ -732,20 +867,23 @@ impl CodexHttpPool {
             .map_err(|err| format_reqwest_error(&err))?;
 
         if !spec.ephemeral {
-            self.cookies
-                .record_header_map(&scope, resp.url(), resp.headers());
-            if !resp.status().is_success() && is_codex_post {
-                self.cookies.evict_routing_affinity(&scope);
-            }
-            if let Some((ref tid, ref scan)) = turn_tracking {
-                self.turn_states.record_from_response(
-                    &scope,
-                    tid,
-                    scan,
-                    resp.status().as_u16(),
-                    resp.headers(),
-                );
-            }
+            // Saved off the response path (a failure is only logged).
+            let cookies = self.cookies.clone();
+            let turn_states = self.turn_states.clone();
+            let url = resp.url().clone();
+            let headers = resp.headers().clone();
+            let status = resp.status();
+            state_backend::spawn_background(async move {
+                cookies.record_header_map(&scope, &url, &headers).await;
+                if !status.is_success() && is_codex_post {
+                    cookies.evict_routing_affinity(&scope).await;
+                }
+                if let Some((tid, scan)) = turn_tracking {
+                    turn_states
+                        .record_from_response(&scope, &tid, &scan, status.as_u16(), &headers)
+                        .await;
+                }
+            });
         }
         Ok(resp)
     }
@@ -1318,5 +1456,141 @@ mod tests {
         let (names, _, _) =
             capture_request("GET", "/backend-api/other", list, Vec::new(), false).await;
         assert_eq!(names[0], "accept", "{names:?}");
+    }
+
+    /// Two helpers on one store (two nodes): the upstream sees the same
+    /// pooled ids from both, node B replays the turn state node A received,
+    /// and no internal `x-sub2api-*` header leaves either.
+    #[tokio::test]
+    async fn two_nodes_send_the_same_ids_and_turn_state_without_internal_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut heads = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break p + 4;
+                    }
+                };
+                let head = String::from_utf8(buf[..head_end].to_vec()).unwrap();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                while buf.len() < head_end + len {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                s.write_all(
+                    b"HTTP/1.1 200 OK\r\nx-codex-turn-state: ts-from-a\r\ncontent-length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+                heads.push((head, buf[head_end..head_end + len].to_vec()));
+            }
+            heads
+        });
+
+        let shared = crate::state_backend::memory();
+        let (node_a, node_b) = (
+            CodexHttpPool::with_backend(shared.clone()),
+            CodexHttpPool::with_backend(shared.clone()),
+        );
+        let conv = "019b0000-0000-7000-8000-00000000abcd";
+        let spec = |extra: &[(&str, &str)]| {
+            let mut headers = vec![
+                ("thread-id".to_string(), conv.to_string()),
+                ("session-id".to_string(), conv.to_string()),
+                ("x-sub2api-codex-pool-size".to_string(), "4".to_string()),
+                (
+                    "x-sub2api-codex-turn-pool-size".to_string(),
+                    "5".to_string(),
+                ),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            HttpRequestSpec {
+                method: "POST".into(),
+                url: format!("http://{addr}/backend-api/codex/responses"),
+                headers,
+                allow_private: true,
+                cookie_scope: Some("account:63".into()),
+                proxy: None,
+                ..HttpRequestSpec::default()
+            }
+        };
+        let user = serde_json::json!({"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"run it"}]});
+        let turn1 = serde_json::json!({"prompt_cache_key": conv, "input": [user]});
+        let cont = serde_json::json!({"prompt_cache_key": conv, "input": [
+            user,
+            {"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c1","output":"ok"}
+        ]});
+
+        // An internal header the helper does not know stays here too.
+        let r = node_a
+            .execute(
+                &spec(&[("x-sub2api-codex-future", "1")]),
+                Bytes::from(serde_json::to_vec(&turn1).unwrap()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        // The turn state is saved off the response path.
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let scan = crate::turn_state::scan_responses_turn(&serde_json::to_vec(&cont).unwrap())
+                .unwrap();
+            let scope = resolve_account_scope(Some("account:63"), None, &spec(&[]).headers);
+            if node_b
+                .turn_states
+                .resolve_for_request(&scope, conv, &scan)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+        }
+        let r = node_b
+            .execute(&spec(&[]), Bytes::from(serde_json::to_vec(&cont).unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let heads = server.await.unwrap();
+        let field = |head: &str, name: &str| {
+            head.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+                .map(str::to_string)
+        };
+        let (h1, b1) = &heads[0];
+        let (h2, b2) = &heads[1];
+        for h in [h1, h2] {
+            assert!(!h.to_ascii_lowercase().contains("x-sub2api"), "{h}");
+        }
+        assert_eq!(field(h1, "thread-id"), field(h2, "thread-id"));
+        assert_eq!(field(h1, "session-id"), field(h2, "session-id"));
+        assert_ne!(field(h1, "thread-id").as_deref(), Some(conv));
+        let pck = |b: &[u8]| {
+            let plain = zstd::stream::decode_all(Cursor::new(b)).unwrap_or_else(|_| b.to_vec());
+            serde_json::from_slice::<serde_json::Value>(&plain)
+                .unwrap_or_else(|e| panic!("{e}: {:?}", String::from_utf8_lossy(&plain)))
+                ["prompt_cache_key"]
+                .clone()
+        };
+        assert_eq!(pck(b1), pck(b2));
+        assert_eq!(field(h1, "x-codex-turn-state"), None);
+        assert_eq!(
+            field(h2, "x-codex-turn-state").as_deref(),
+            Some("ts-from-a")
+        );
     }
 }

@@ -101,6 +101,22 @@ service HostService {
   rpc KVGetMany(KVGetManyRequest) returns (KVGetManyResponse);
   rpc KVSetMany(KVSetManyRequest) returns (KVSetManyResponse);
   rpc KVDeleteMany(KVDeleteManyRequest) returns (KVDeleteManyResponse);
+  // kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+  // conditional write of one key, run by a host-owned script. A core
+  // without it answers UNIMPLEMENTED.
+  //
+  //   - The condition: expect_found=false holds when the key does not exist
+  //     (SETNX); expect_found=true holds when it exists and its value equals
+  //     expect byte for byte.
+  //   - When it holds: delete=true deletes the key (value and ttl_seconds
+  //     are ignored); otherwise value is written with ttl_seconds (0: no
+  //     expiry, which clears an earlier one, as KVSet does).
+  //   - The answer is the key after the call: found and current. When the
+  //     condition does not hold (swapped=false) that is the value that made
+  //     it fail, so the caller does not read it again.
+  //   - Namespace, key, value and ttl rules are those of KVSet; expect is
+  //     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+  rpc KVCompareAndSwap(KVCompareAndSwapRequest) returns (KVCompareAndSwapResponse);
 
   // secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
   // core master key (AES-256-GCM). The ciphertext is bound to the calling
@@ -992,4 +1008,24 @@ message SetInspectedAccountAutoStateRequest {
   // ACTION_DISABLE only: 0 disables until cleared or reset, otherwise for
   // this many seconds (at most 366 days).
   int64 duration_seconds = 4;
+}
+
+// KV compare-and-swap (CONTRACTS §166). It stands after the other messages
+// so that the generated code of the existing ones does not move.
+message KVCompareAndSwapRequest {
+  string namespace = 1;
+  string key = 2;
+  bool expect_found = 3;     // false: write only when the key does not exist (SETNX)
+  bytes expect = 4;          // expect_found=true: compared with the current value byte for byte
+  bytes value = 5;           // <= 64 KiB
+  bool delete = 6;           // true: delete the key when the condition holds (value and ttl ignored)
+  int64 ttl_seconds = 7;     // 0 = no expiry; > 0 sets the ttl of the write
+}
+
+message KVCompareAndSwapResponse {
+  bool swapped = 1;
+  // The key after the call; when swapped is false, the value that made the
+  // condition fail.
+  bool found = 2;
+  bytes current = 3;
 }

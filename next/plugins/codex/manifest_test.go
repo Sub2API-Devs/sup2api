@@ -47,9 +47,9 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Plugin protocol 4; the usage refresh after a reset needs
-	// HostService.RefreshAccountQuota, core >= 0.3.5 (CONTRACTS §159).
-	if m.HostCompat != ">=0.3.5 <0.4.0" {
+	// Plugin protocol 4; the helper's shared state needs
+	// HostService.KVCompareAndSwap, core >= 0.3.14 (CONTRACTS §166).
+	if m.HostCompat != ">=0.3.14 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}

@@ -1,11 +1,14 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::RwLock;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use http::{header, HeaderMap, HeaderValue};
 use ring::digest::{digest, SHA256};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-const MAX_SCOPED_HOST_JARS: usize = 4096;
+use crate::state_backend::{self, SharedBackend, StateBackend, StateError, StateResult};
+
 const MAX_COOKIES_PER_HOST: usize = 32;
 const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 
@@ -123,14 +126,118 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 /// Per-account ChatGPT Cloudflare and load-balancer affinity cookie store
 /// aligned with `codex-rs/http-client/src/chatgpt_cloudflare_cookies.rs` and
 /// `chatgpt_routing_affinity.rs`.
-#[derive(Debug, Default)]
+///
+/// A jar (`ck:{sha256(scope)}:{host}`) is shared across nodes, last writer
+/// wins as within one process. A scope without a proxy (`proxy:direct`) keeps
+/// its jar in this process only: each node leaves from its own address, and a
+/// Cloudflare cookie issued to one address must not show up from another.
 pub struct ChatGptCookieStore {
-    by_scope_host: RwLock<HashMap<(String, String), HashMap<String, String>>>,
+    shared: SharedBackend,
+    local: SharedBackend,
+    /// Hosts whose jars an affinity eviction visits: `chatgpt.com` and every
+    /// trusted host this process has seen.
+    hosts: Mutex<BTreeSet<String>>,
+}
+
+const MAX_KNOWN_HOSTS: usize = 64;
+const DEFAULT_HOST: &str = "chatgpt.com";
+
+impl Default for ChatGptCookieStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Longest a cookie is kept (also without `Max-Age`).
+const MAX_COOKIE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Jar(BTreeMap<String, JarCookie>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct JarCookie {
+    #[serde(rename = "v")]
+    value: String,
+    /// Unix milliseconds.
+    #[serde(rename = "e")]
+    expires_ms: u64,
+}
+
+/// One allowed `Set-Cookie`: an empty value deletes the cookie.
+struct CookieUpdate {
+    name: String,
+    value: String,
+    max_age: Option<Duration>,
+}
+
+fn is_direct_scope(scope: &str) -> bool {
+    scope.contains("|proxy:direct|")
+}
+
+fn jar_key(scope: &str, host: &str) -> String {
+    format!("{}:{host}", state_backend::scoped_key("ck", scope))
+}
+
+fn trusted_host(url: &Url) -> Option<String> {
+    ChatGptCookieStore::is_trusted_chatgpt_url(url)
+        .then(|| url.host_str().map(str::to_ascii_lowercase))
+        .flatten()
 }
 
 impl ChatGptCookieStore {
+    fn host_of(&self, url: &Url) -> Option<String> {
+        let host = trusted_host(url)?;
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        if hosts.len() < MAX_KNOWN_HOSTS {
+            hosts.insert(host.clone());
+        }
+        Some(host)
+    }
+}
+
+impl ChatGptCookieStore {
+    /// Jars in this process only (standalone CLI, tests).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_shared(state_backend::memory())
+    }
+
+    pub fn with_shared(shared: SharedBackend) -> Self {
+        Self {
+            shared,
+            local: state_backend::memory(),
+            hosts: Mutex::new(BTreeSet::from([DEFAULT_HOST.to_string()])),
+        }
+    }
+
+    fn backend(&self, scope: &str) -> &dyn StateBackend {
+        self.backend_via(scope, &*self.shared)
+    }
+
+    /// The jar's store: `shared` (this store's own or a request's prefetched
+    /// view of it), or this process for a scope without a proxy.
+    fn backend_via<'a>(
+        &'a self,
+        scope: &str,
+        shared: &'a dyn StateBackend,
+    ) -> &'a dyn StateBackend {
+        if is_direct_scope(scope) {
+            &*self.local
+        } else {
+            shared
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &SharedBackend {
+        &self.shared
+    }
+
+    /// The shared key a request to `url` reads (None: nothing shared to read).
+    pub(crate) fn prefetch_key(&self, scope: &str, url: &Url) -> Option<String> {
+        if is_direct_scope(scope) {
+            return None;
+        }
+        trusted_host(url).map(|host| jar_key(scope, &host))
     }
 
     pub fn is_allowed_cookie_name(name: &str) -> bool {
@@ -151,97 +258,160 @@ impl ChatGptCookieStore {
             || host.ends_with(".chat.openai.com")
     }
 
-    pub fn record_header_map(&self, scope: &str, url: &Url, headers: &HeaderMap) {
-        let mut iter = headers.get_all(header::SET_COOKIE).iter();
-        self.set_cookies(scope, &mut iter, url);
+    async fn load(&self, scope: &str, key: &str) -> StateResult<Jar> {
+        self.load_via(self.backend(scope), key).await
     }
 
-    /// Evicts sticky load-balancer affinity cookies (`__oailb`, `__cflb`) across
-    /// all ChatGPT hosts for `scope` when an upstream worker returns an overload
-    /// or non-2xx error (`529`, `5xx`, `429`), while preserving Cloudflare bot
-    /// protection cookies (`__cf_bm`, `cf_clearance`, `cf_chl_*`).
-    pub fn evict_routing_affinity(&self, scope: &str) {
+    async fn load_via(&self, be: &dyn StateBackend, key: &str) -> StateResult<Jar> {
+        let raw = state_backend::get(be, key).await?;
+        let mut jar: Jar = raw
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let now = state_backend::now_ms();
+        jar.0.retain(|_, c| now < c.expires_ms);
+        Ok(jar)
+    }
+
+    async fn store(&self, scope: &str, key: &str, jar: &Jar) -> StateResult<()> {
+        let be = self.backend(scope);
+        let now = state_backend::now_ms();
+        let Some(last) = jar.0.values().map(|c| c.expires_ms).max() else {
+            return be.delete(&[key.to_string()]).await;
+        };
+        let bytes = serde_json::to_vec(jar).map_err(|_| StateError("encode jar".into()))?;
+        let ttl = Duration::from_millis(last.saturating_sub(now).max(1));
+        be.set(key, bytes, Some(ttl)).await
+    }
+
+    /// Stores the allowed cookies of a response (a failure is only logged:
+    /// the response is already on its way).
+    pub async fn record_header_map(&self, scope: &str, url: &Url, headers: &HeaderMap) {
+        let values: Vec<HeaderValue> = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .cloned()
+            .collect();
+        if let Err(e) = self.set_cookies(scope, &values, url).await {
+            state_backend::warn_limited("cookies not saved", &e);
+        }
+    }
+
+    /// Evicts sticky load-balancer affinity cookies (`__oailb`, `__cflb`)
+    /// across the ChatGPT hosts for `scope` when an upstream worker returns
+    /// an overload or non-2xx error (`529`, `5xx`, `429`), while preserving
+    /// Cloudflare bot protection cookies (`__cf_bm`, `cf_clearance`,
+    /// `cf_chl_*`).
+    pub async fn evict_routing_affinity(&self, scope: &str) {
         if scope.is_empty() {
             return;
         }
-        let Ok(mut guard) = self.by_scope_host.write() else {
-            return;
-        };
-        for ((s, _), jar) in guard.iter_mut() {
-            if s == scope {
-                for name in ROUTING_AFFINITY_COOKIES {
-                    jar.remove(*name);
-                }
+        let hosts: Vec<String> = self
+            .hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        for host in hosts {
+            if let Err(e) = self.evict_host(scope, &jar_key(scope, &host)).await {
+                state_backend::warn_limited("cookies not saved", &e);
+                return;
             }
         }
     }
 
-    pub fn set_cookies(
+    async fn evict_host(&self, scope: &str, key: &str) -> StateResult<()> {
+        let mut jar = self.load(scope, key).await?;
+        if !ROUTING_AFFINITY_COOKIES
+            .iter()
+            .any(|n| jar.0.contains_key(*n))
+        {
+            return Ok(());
+        }
+        for name in ROUTING_AFFINITY_COOKIES {
+            jar.0.remove(*name);
+        }
+        self.store(scope, key, &jar).await
+    }
+
+    pub async fn set_cookies(
         &self,
         scope: &str,
-        cookie_headers: &mut dyn Iterator<Item = &HeaderValue>,
+        cookie_headers: &[HeaderValue],
         url: &Url,
-    ) {
-        if !Self::is_trusted_chatgpt_url(url) {
-            return;
-        }
-        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
-            return;
+    ) -> StateResult<()> {
+        let Some(host) = self.host_of(url) else {
+            return Ok(());
         };
-        let updates: Vec<(String, String)> = cookie_headers
+        let updates: Vec<CookieUpdate> = cookie_headers
+            .iter()
             .filter_map(|hv| hv.to_str().ok())
             .filter_map(parse_allowed_set_cookie)
             .collect();
         if updates.is_empty() {
-            return;
+            return Ok(());
         }
-        let Ok(mut guard) = self.by_scope_host.write() else {
-            return;
-        };
-        let key = (scope.to_string(), host);
-        if !guard.contains_key(&key) && guard.len() >= MAX_SCOPED_HOST_JARS {
-            if let Some(victim) = guard.keys().next().cloned() {
-                guard.remove(&victim);
+        let key = jar_key(scope, &host);
+        let mut jar = self.load(scope, &key).await?;
+        let now = state_backend::now_ms();
+        for u in updates {
+            if u.value.is_empty() {
+                jar.0.remove(&u.name);
+            } else if jar.0.contains_key(&u.name) || jar.0.len() < MAX_COOKIES_PER_HOST {
+                let ttl = u.max_age.unwrap_or(MAX_COOKIE_TTL).min(MAX_COOKIE_TTL);
+                jar.0.insert(
+                    u.name,
+                    JarCookie {
+                        value: u.value,
+                        expires_ms: now.saturating_add(ttl.as_millis() as u64),
+                    },
+                );
             }
         }
-        let jar = guard.entry(key).or_default();
-        for (name, value) in updates {
-            if value.is_empty() {
-                jar.remove(&name);
-            } else if jar.contains_key(&name) || jar.len() < MAX_COOKIES_PER_HOST {
-                jar.insert(name, value);
-            }
-        }
+        self.store(scope, &key, &jar).await
     }
 
     #[cfg(test)]
-    pub fn cookie_header_for_url(&self, scope: &str, url: &Url) -> Option<HeaderValue> {
+    pub async fn cookie_header_for_url(&self, scope: &str, url: &Url) -> Option<HeaderValue> {
         self.merged_cookie_header_for_url(scope, url, None)
+            .await
+            .unwrap()
     }
 
-    pub fn merged_cookie_header_for_url(
+    /// The `Cookie` header for a request: the caller's own cookies, then the
+    /// jar's by name. Fails when the jar cannot be read (the request must not
+    /// go out without the account's cookies).
+    #[cfg(test)]
+    pub async fn merged_cookie_header_for_url(
         &self,
         scope: &str,
         url: &Url,
         existing: Option<&str>,
-    ) -> Option<HeaderValue> {
+    ) -> StateResult<Option<HeaderValue>> {
+        self.merged_cookie_header_via(&*self.shared, scope, url, existing)
+            .await
+    }
+
+    /// `merged_cookie_header_for_url` reading the shared jar through
+    /// `shared` (a request's prefetched view).
+    pub async fn merged_cookie_header_via(
+        &self,
+        shared: &dyn StateBackend,
+        scope: &str,
+        url: &Url,
+        existing: Option<&str>,
+    ) -> StateResult<Option<HeaderValue>> {
         let existing_trimmed = existing.map(str::trim).filter(|s| !s.is_empty());
         let fallback = || existing_trimmed.and_then(|s| HeaderValue::from_str(s).ok());
-        if !Self::is_trusted_chatgpt_url(url) {
-            return fallback();
+        let Some(host) = self.host_of(url) else {
+            return Ok(fallback());
+        };
+        let jar = self
+            .load_via(self.backend_via(scope, shared), &jar_key(scope, &host))
+            .await?;
+        if jar.0.is_empty() {
+            return Ok(fallback());
         }
-        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
-            return fallback();
-        };
-        let Ok(guard) = self.by_scope_host.read() else {
-            return fallback();
-        };
-        let Some(jar) = guard
-            .get(&(scope.to_string(), host))
-            .filter(|j| !j.is_empty())
-        else {
-            return fallback();
-        };
 
         let mut existing_names = HashSet::new();
         let mut joined = String::new();
@@ -252,52 +422,59 @@ impl ChatGptCookieStore {
             joined.push_str(ex.trim_end_matches(';').trim_end());
         }
 
-        let mut keys: Vec<&String> = jar
-            .keys()
-            .filter(|k| !existing_names.contains(k.as_str()))
-            .collect();
-        keys.sort();
-        for k in keys {
+        // BTreeMap: already sorted by name.
+        for (k, c) in jar
+            .0
+            .iter()
+            .filter(|(k, _)| !existing_names.contains(k.as_str()))
+        {
             if !joined.is_empty() {
                 joined.push_str("; ");
             }
             joined.push_str(k);
             joined.push('=');
-            joined.push_str(&jar[k]);
+            joined.push_str(&c.value);
         }
-        HeaderValue::from_str(&joined).ok()
+        Ok(HeaderValue::from_str(&joined).ok())
     }
 }
 
-fn parse_allowed_set_cookie(raw: &str) -> Option<(String, String)> {
+fn parse_allowed_set_cookie(raw: &str) -> Option<CookieUpdate> {
     let mut segments = raw.split(';');
     let (name, value) = segments.next()?.split_once('=')?;
     let name = name.trim();
     if name.is_empty() || !ChatGptCookieStore::is_allowed_cookie_name(name) {
         return None;
     }
-    let expired = segments.any(|attr| {
-        attr.split_once('=')
-            .filter(|(k, _)| k.trim().eq_ignore_ascii_case("max-age"))
-            .and_then(|(_, v)| v.trim().parse::<i64>().ok())
-            .is_some_and(|secs| secs <= 0)
-    });
-    if expired {
-        return Some((name.to_string(), String::new()));
+    let max_age = segments
+        .filter_map(|attr| attr.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("max-age"))
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok());
+    if max_age.is_some_and(|secs| secs <= 0) {
+        return Some(CookieUpdate {
+            name: name.to_string(),
+            value: String::new(),
+            max_age: None,
+        });
     }
     let trimmed_val = value.trim();
     if trimmed_val.len() > MAX_COOKIE_VALUE_BYTES {
         return None;
     }
-    Some((name.to_string(), trimmed_val.to_string()))
+    Some(CookieUpdate {
+        name: name.to_string(),
+        value: trimmed_val.to_string(),
+        max_age: max_age.map(|s| Duration::from_secs(s as u64)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
-    #[test]
-    fn filters_cookies_to_trusted_chatgpt_hosts_and_isolates_accounts() {
+    #[tokio::test]
+    async fn filters_cookies_to_trusted_chatgpt_hosts_and_isolates_accounts() {
         let store = ChatGptCookieStore::new();
         let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
         let api = Url::parse("https://api.openai.com/v1/responses").unwrap();
@@ -328,14 +505,21 @@ mod tests {
             &[("Authorization".to_string(), "Bearer tok-c".to_string())],
         );
 
-        store.set_cookies(&scope_a, &mut headers_a.iter(), &chatgpt);
-        store.set_cookies(&scope_a, &mut headers_a.iter(), &api);
-        store.set_cookies(&scope_b, &mut headers_b.iter(), &chatgpt);
+        store
+            .set_cookies(&scope_a, &headers_a, &chatgpt)
+            .await
+            .unwrap();
+        store.set_cookies(&scope_a, &headers_a, &api).await.unwrap();
+        store
+            .set_cookies(&scope_b, &headers_b, &chatgpt)
+            .await
+            .unwrap();
 
-        assert!(store.cookie_header_for_url(&scope_a, &api).is_none());
+        assert!(store.cookie_header_for_url(&scope_a, &api).await.is_none());
         assert_eq!(
             store
                 .cookie_header_for_url(&scope_a, &chatgpt)
+                .await
                 .unwrap()
                 .to_str()
                 .unwrap(),
@@ -344,29 +528,42 @@ mod tests {
         assert_eq!(
             store
                 .cookie_header_for_url(&scope_b, &chatgpt)
+                .await
                 .unwrap()
                 .to_str()
                 .unwrap(),
             "__cf_bm=bm_acct_b; __oailb=lb_acct_b"
         );
-        assert!(store.cookie_header_for_url(&scope_c, &chatgpt).is_none());
+        assert!(store
+            .cookie_header_for_url(&scope_c, &chatgpt)
+            .await
+            .is_none());
     }
 
-    #[test]
-    fn enforces_per_host_cookie_count_and_value_size_limits() {
+    #[tokio::test]
+    async fn enforces_per_host_cookie_count_and_value_size_limits() {
         let store = ChatGptCookieStore::new();
         let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
 
         let oversize = format!("__cf_bm={}; Path=/", "x".repeat(MAX_COOKIE_VALUE_BYTES + 1));
         let oversize_hv = [HeaderValue::from_str(&oversize).unwrap()];
-        store.set_cookies("acct:1", &mut oversize_hv.iter(), &chatgpt);
-        assert!(store.cookie_header_for_url("acct:1", &chatgpt).is_none());
+        store
+            .set_cookies("acct:1", &oversize_hv, &chatgpt)
+            .await
+            .unwrap();
+        assert!(store
+            .cookie_header_for_url("acct:1", &chatgpt)
+            .await
+            .is_none());
 
         let many: Vec<HeaderValue> = (0..40)
             .map(|i| HeaderValue::from_str(&format!("cf_chl_{i}=v{i}; Path=/")).unwrap())
             .collect();
-        store.set_cookies("acct:1", &mut many.iter(), &chatgpt);
-        let hdr = store.cookie_header_for_url("acct:1", &chatgpt).unwrap();
+        store.set_cookies("acct:1", &many, &chatgpt).await.unwrap();
+        let hdr = store
+            .cookie_header_for_url("acct:1", &chatgpt)
+            .await
+            .unwrap();
         assert_eq!(
             hdr.to_str().unwrap().split("; ").count(),
             MAX_COOKIES_PER_HOST
@@ -374,13 +571,19 @@ mod tests {
 
         // Existing cookie key can still be updated even at capacity.
         let update_hv = [HeaderValue::from_static("cf_chl_0=updated; Path=/")];
-        store.set_cookies("acct:1", &mut update_hv.iter(), &chatgpt);
-        let updated = store.cookie_header_for_url("acct:1", &chatgpt).unwrap();
+        store
+            .set_cookies("acct:1", &update_hv, &chatgpt)
+            .await
+            .unwrap();
+        let updated = store
+            .cookie_header_for_url("acct:1", &chatgpt)
+            .await
+            .unwrap();
         assert!(updated.to_str().unwrap().contains("cf_chl_0=updated"));
     }
 
-    #[test]
-    fn isolates_cookies_on_proxy_or_identity_change_and_preserves_across_token_refresh() {
+    #[tokio::test]
+    async fn isolates_cookies_on_proxy_or_identity_change_and_preserves_across_token_refresh() {
         let store = ChatGptCookieStore::new();
         let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
         let set_cf = [
@@ -405,7 +608,10 @@ mod tests {
             Some("socks5://127.0.0.1:1080"),
             &headers_tok_1,
         );
-        store.set_cookies(&scope_initial, &mut set_cf.iter(), &chatgpt);
+        store
+            .set_cookies(&scope_initial, &set_cf, &chatgpt)
+            .await
+            .unwrap();
 
         // (a) Switching proxy on "account:42" MUST NOT send Proxy A's __cf_bm cookie on Proxy B.
         let scope_proxy_b = resolve_account_scope(
@@ -416,12 +622,14 @@ mod tests {
         assert_ne!(scope_initial, scope_proxy_b);
         assert!(store
             .cookie_header_for_url(&scope_proxy_b, &chatgpt)
+            .await
             .is_none());
 
         let scope_direct = resolve_account_scope(Some("account:42"), None, &headers_tok_1);
         assert_ne!(scope_initial, scope_direct);
         assert!(store
             .cookie_header_for_url(&scope_direct, &chatgpt)
+            .await
             .is_none());
 
         // (b) Changing installation_id (or chatgpt-account-id) on "account:42" MUST NOT send old user's cookies.
@@ -444,6 +652,7 @@ mod tests {
         assert_ne!(scope_initial, scope_new_inst);
         assert!(store
             .cookie_header_for_url(&scope_new_inst, &chatgpt)
+            .await
             .is_none());
 
         let headers_new_acct = vec![
@@ -465,6 +674,7 @@ mod tests {
         assert_ne!(scope_initial, scope_new_acct);
         assert!(store
             .cookie_header_for_url(&scope_new_acct, &chatgpt)
+            .await
             .is_none());
 
         // (c) Rotating Authorization: Bearer <new_access_token> on SAME "account:42", SAME proxy,
@@ -489,6 +699,7 @@ mod tests {
         assert_eq!(
             store
                 .cookie_header_for_url(&scope_rotated_tok, &chatgpt)
+                .await
                 .unwrap()
                 .to_str()
                 .unwrap(),
@@ -497,15 +708,66 @@ mod tests {
 
         // (d) Evicting routing affinity on 529/5xx clears `__oailb` / `__cflb` while keeping `__cf_bm` & `cf_clearance`!
         let set_cflb = [HeaderValue::from_static("__cflb=cflb_worker_9; Path=/")];
-        store.set_cookies(&scope_rotated_tok, &mut set_cflb.iter(), &chatgpt);
-        store.evict_routing_affinity(&scope_rotated_tok);
+        store
+            .set_cookies(&scope_rotated_tok, &set_cflb, &chatgpt)
+            .await
+            .unwrap();
+        store.evict_routing_affinity(&scope_rotated_tok).await;
         assert_eq!(
             store
                 .cookie_header_for_url(&scope_rotated_tok, &chatgpt)
+                .await
                 .unwrap()
                 .to_str()
                 .unwrap(),
             "__cf_bm=bm_proxy_a_user_1; cf_clearance=clr_proxy_a_user_1"
         );
+    }
+
+    /// Two nodes on one store: node B sends the cookies node A received; an
+    /// account without a proxy keeps its jar on the node that got it.
+    #[tokio::test]
+    async fn jars_are_shared_across_nodes_except_without_a_proxy() {
+        let shared = state_backend::memory();
+        let (a, b) = (
+            ChatGptCookieStore::with_shared(shared.clone()),
+            ChatGptCookieStore::with_shared(shared.clone()),
+        );
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let headers = vec![("chatgpt-account-id".to_string(), "acct".to_string())];
+        let proxied = resolve_account_scope(Some("account:7"), Some("socks5h://p:1"), &headers);
+        let direct = resolve_account_scope(Some("account:7"), None, &headers);
+        let set = [
+            HeaderValue::from_static("__cf_bm=bm1; Max-Age=1800; Path=/"),
+            HeaderValue::from_static("__oailb=lb1; Path=/"),
+        ];
+        a.set_cookies(&proxied, &set, &chatgpt).await.unwrap();
+        a.set_cookies(&direct, &set, &chatgpt).await.unwrap();
+        assert_eq!(
+            b.cookie_header_for_url(&proxied, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1; __oailb=lb1"
+        );
+        assert!(b.cookie_header_for_url(&direct, &chatgpt).await.is_none());
+        assert_eq!(
+            a.cookie_header_for_url(&direct, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1; __oailb=lb1"
+        );
+        // Node B's eviction is seen by node A; the jar key hides the scope.
+        b.evict_routing_affinity(&proxied).await;
+        assert_eq!(
+            a.cookie_header_for_url(&proxied, &chatgpt).await.unwrap(),
+            "__cf_bm=bm1"
+        );
+        let key = jar_key(&proxied, "chatgpt.com");
+        assert!(
+            key.starts_with("ck:") && key.ends_with(":chatgpt.com") && !key.contains("account")
+        );
+        assert!(state_backend::get(&*shared, &key).await.unwrap().is_some());
+        // The store down: a request cannot read the jar.
+        let down = ChatGptCookieStore::with_shared(Arc::new(state_backend::DownBackend));
+        assert!(down
+            .merged_cookie_header_for_url(&proxied, &chatgpt, None)
+            .await
+            .is_err());
     }
 }

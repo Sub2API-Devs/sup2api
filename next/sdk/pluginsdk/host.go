@@ -41,7 +41,8 @@ type Host interface {
 	Log(ctx context.Context, level slog.Level, msg string, attrs map[string]string) error
 
 	// KV is a Redis-backed, per-plugin namespaced store (grant "kv"). For
-	// many keys at once use KVGetMany, KVSetMany and KVDeleteMany on it.
+	// many keys at once use KVGetMany, KVSetMany and KVDeleteMany on it; for
+	// an atomic conditional write, KVCompareAndSwap.
 	KV() KV
 
 	// SealSecret encrypts plaintext (<= 64 KiB) with the core master key
@@ -435,7 +436,8 @@ func ledgerResult(r *pluginv1.LedgerChangeResponse, err error) (*LedgerResult, e
 	return &LedgerResult{LedgerID: r.GetLedgerId(), BalanceAfter: r.GetBalanceAfter(), Duplicate: r.GetDuplicate()}, nil
 }
 
-// hostKV is the KV of Host.KV. It also implements KVBatch (kvbatch.go).
+// hostKV is the KV of Host.KV. It also implements KVBatch (kvbatch.go) and
+// KVCAS (kvcas.go).
 type hostKV struct{ c pluginv1.HostServiceClient }
 
 func (k hostKV) Get(ctx context.Context, ns, key string) ([]byte, bool, error) {

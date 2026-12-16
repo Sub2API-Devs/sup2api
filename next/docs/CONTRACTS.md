@@ -337,7 +337,7 @@
 | `balance:{user_id}` | STRING 余额缓存 | B |
 | `sticky:{rule}:{group}:{model}:{hash}` | STRING account_id，TTL | G |
 | `sticky:stats:{rule}` | HASH hits/misses/rebinds | G |
-| `plugin:kv:{plugin_key}:{ns}:{key}` | STRING，可带 TTL。插件经 `HostService.KVGet/KVSet/KVDelete/KVList` 和批量的 `KVGetMany/KVSetMany/KVDeleteMany`（§93）读写，前缀由宿主按调用者强制加上 | C |
+| `plugin:kv:{plugin_key}:{ns}:{key}` | STRING，可带 TTL。插件经 `HostService.KVGet/KVSet/KVDelete/KVList`、批量的 `KVGetMany/KVSetMany/KVDeleteMany`（§93）和条件写 `KVCompareAndSwap`（§166）读写，前缀由宿主按调用者强制加上 | C |
 | `hook:breaker:{plugin}:{hook}` | STRING 熔断截止毫秒时间戳，TTL 30s | G |
 | `hook:stats:{plugin}:{hook}` | HASH 调用/拒绝/超时/错误计数与延迟桶，TTL 7d | G |
 | `hook:statidx:{plugin}` | SET 该插件出现过的钩子 id，TTL 7d | G |
@@ -2467,7 +2467,7 @@ sub2api 按多节点部署设计，**插件的每个实例都跑在每个节点�
 | `Initializer.Init` **每个实例调用一次**：每个节点各一次，进程重启、资源限制变更（§14.3）、升级时新版本 standby 启动都会再调用 | 不要在 `Init` 里做「全集群只该做一次」的事（建表、导数据、发通知）。建表写进 `migrations/*.sql`；一次性工作放进 manifest `jobs[]` 或用 `lock` | `sdk/pluginsdk/interfaces.go`（`Initializer`），`sdk/pluginsdk/serve.go`（`InitHost` 里调用 `Init`） |
 | 周期性工作用 manifest `jobs[]`：**全集群每个触发点执行一次**（锁 + 唯一索引，§27.2），错过的触发点不补跑；节点在插入运行记录后崩溃，这个触发点就没跑完，也不会重试 | 不要在 `Init` 里自己起定时器 goroutine——那会在每个节点各跑一份。任务本身按「可能没跑完」来写（下一个触发点能接着做） | `server/internal/job/job.go`（包注释、`runScheduled`），§11.7 |
 | 按需互斥（「同一素材同时只同步一次」）用宿主权限 `lock` | 用 `Host.Locks().WithLock(ctx, name, ttl, fn)`：`fn` 用传进来的 ctx 干活（丢锁时它被取消，cause 为 `ErrLockLost`），给外层 ctx 一个框住工作的截止时间（续期只活到它结束）。返回 `(false, nil)` = 别的节点正持有，不是错误；**`fn` 成功但中途丢过锁时返回 `(true, ErrLockLost)`**，说明 `fn` 可能和下一个持有者重叠过，不可幂等的部分必须另有数据库保护。自己手写 gRPC 调用时每次 `LockAcquire` 都要新 token（同 token 重抢会删掉自己的锁） | §27.3，`sdk/pluginsdk/lock.go`（`Locks`） |
-| KV 只有 `Get` / `Set` / `Delete` / `List`，以及一次处理多个键的 `KVGetMany` / `KVSetMany` / `KVDeleteMany`（§93，核心 0.1.273 起），**没有 CAS、自增或 SETNX** | 「读 → 改 → 写」在两个节点并发时**会丢更新**。计数、累加、状态机放进自己的 schema（事务 / 条件 UPDATE），或在 `lock` 下做。批量写是原子的（全写或全不写），但它不是条件写，同样解决不了丢更新。一次要读写多个键时用批量调用：每个单键调用各做一次授权复核和一次 Redis 往返，批量调用各只做一次 | `sdk/pluginsdk/host.go`（`KV` 接口），`sdk/pluginsdk/kvbatch.go`（批量调用），`sdk/proto/sub2api/plugin/v1/host.proto` |
+| KV 只有 `Get` / `Set` / `Delete` / `List`，以及一次处理多个键的 `KVGetMany` / `KVSetMany` / `KVDeleteMany`（§93，核心 0.1.273 起），还有单键的条件写 `KVCompareAndSwap`（§166：比较后写入或删除，期望“不存在”时就是 SETNX）；**没有自增** | 「读 → 改 → 写」在两个节点并发时**会丢更新**。计数、槽位租约这类条件更新用 `KVCompareAndSwap` 循环（失败时回答里就是现值，不用再读），或放进自己的 schema（事务 / 条件 UPDATE），或在 `lock` 下做。批量写是原子的（全写或全不写），但它不是条件写，同样解决不了丢更新。一次要读写多个键时用批量调用：每个单键调用各做一次授权复核和一次 Redis 往返，批量调用各只做一次 | `sdk/pluginsdk/host.go`（`KV` 接口），`sdk/pluginsdk/kvbatch.go`（批量调用），`sdk/proto/sub2api/plugin/v1/host.proto` |
 | `Publish` 是 **best effort**：无确认、无顺序、无重放，**发布者所在节点自己收不到** | 缓存失效要「**本节点直接生效 + 广播通知其他节点 + 短周期轮询兜底**」三件都做：只广播，本节点不会失效；只靠广播，丢一条消息某个节点就一直是旧的 | `sdk/pluginsdk/host.go`（`Host.Publish` 注释），`server/internal/plugin/rollout/broadcast.go`（`broadcastHub.handle` 跳过 `SourceBootID` 为本节点的消息），`server/internal/core/ports_cluster.go`（`Bus` 注释「every consumer must also reconcile periodically」），§14.3 |
 | `OnEvents` **至少一次**：确认之前的批次会重投，持锁节点切换时也可能重投 | 按事件 `id` 去重（例如在自己的 schema 里对事件 id 建唯一索引） | `server/internal/event/delivery/delivery.go`（包注释），§11.7 |
 | `MigrateData` 在发布协调者被接管后**可能重复执行** | 必须幂等：重跑一遍得到同样的结果 | `server/internal/plugin/rollout/coordinator.go`（`takeOver`、`migrateData`），§11.7 |
@@ -10913,6 +10913,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 2. **上游拒绝（上游回了非 101）**：辅助进程回一个普通 HTTP 响应（状态码建议就用上游的），带 `X-Sub2api-Bridge-Resp`（`status` 是上游状态码，`headers` 是上游响应头），响应体是上游的响应体。核心以 `status`、`headers` 为准（不看本机状态码），`gzip`/`zstd` 编码的响应体按 `/http` 的规则解开，交给网关当作握手被拒：配额观测、`ClassifyError` 决定是否换号，与直连拨号被拒相同。
 3. **本机错误（上游没有回答：拨号、代理、TLS、SSRF 拒绝、参数错误等）**：任意状态码（建议 502），带 `X-Sub2api-Bridge-Error: <说明>`，不带 `X-Sub2api-Bridge-Resp`。核心把它当作连接失败（`ClassifyError` 的 `transport_error`）。
    - **本机容量不足**是本机错误的一种：辅助进程因为自己的上限拒绝建连，没有碰上游。codex 辅助进程有两个这样的上限：全局并发中继 1024 条，以及每账号上游连接数（插件设置 `ws_max_connections`，握手内部头 `x-sub2api-codex-ws-max-conns`）。这时回 `503`，`X-Sub2api-Bridge-Error` 的说明**必须以 `local capacity: ` 开头**（含冒号后的空格），例如 `local capacity: websocket connection limit for this account reached (8)`。核心按这个前缀判定为本地失败：只换号，不冷却账号。别的本机错误不得使用这个前缀。
+   - **本机共享状态不可用**是另一种本机错误（2026-12-16，讨论串 #63）：辅助进程的会话池、轮次池、Cookie 等跨节点共享状态存在核心的 KV 里（经插件，§166），读写不了时它 fail-closed，不发上游。这时 `X-Sub2api-Bridge-Error` 的说明**以 `local state: ` 开头**（`core.BridgeLocalStatePrefix`），例如 `local state: codex shared state unavailable`，建议 503。核心对它的处理与 `local capacity: ` 相同（157.9）。两个前缀在 `/http`（普通 HTTP 请求）上同样适用。别的本机错误不得使用这两个前缀。
    - **核心记录这条说明**（2026-12-06，讨论串 #30，核心 0.3.3）：没有上游状态码的失败，`X-Sub2api-Bridge-Error` 的说明（或核心自己的传输错误）写进使用记录的错误信息，走失败策略时也一样；URL 里的用户名密码替换成 `***`。客户端看到的仍是 `upstream request failed`。codex 辅助进程（0.6.1 起）在上游 HTTP、WebSocket 连接失败时同样往 stderr 打一行 `sub2api-codex-cli: <http|websocket> upstream error: <说明>`，不含令牌和请求头，URL 用户信息脱敏。
    - **代理隧道每条报文一次写出**（同上，codex 0.6.1）：辅助进程经代理拨上游时，SOCKS5 的问候、用户名密码子协商、CONNECT 请求，以及 HTTP `CONNECT` 请求，各自一次写出（一个 TCP 段）。有的 SOCKS5 代理只读一次问候，收到不完整的问候就断开（Decodo）；官方 fork 的 `connect_via_proxy` 把问候拆成两次写，所以 codex 辅助进程在它下面垫一层写缓冲（`ws_upstream::tunnel`），只影响到代理这一跳，上游看到的 TLS 和帧层不变。
 
@@ -10976,8 +10977,8 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.9 传输桥的本机拒绝：换号、不冷却
 
-- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。
-- `clitransport` 把它和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`。网关拨号遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
+- 辅助进程因为**自己的**连接上限（每账号上限、全局 1024）拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。因为跨节点共享状态读写不了而拒绝时（讨论串 #63），说明以 `local state: ` 开头（`core.BridgeLocalStatePrefix`）。两者在 `/ws` 和 `/http` 上都适用。
+- `clitransport` 把这两种前缀（`/ws` 与 `/http` 两条路径，`bridgeLocalError`）和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`；`/http` 上这类拒绝和预写错误一样不报告请求已写出（`WroteRequest`），失败策略不会把它当作结果未知。网关拨号（WebSocket 握手）或发 HTTP 请求（`call.send`，2026-12-16 起；此前 HTTP 路径把它当传输错误交给插件分类）遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
 - codex 插件的 `ClassifyError` 另外认得传输错误里的 `local capacity: `（没有这项处理的核心会把它交给插件）：`ACTION_FAILOVER`、不设账号效果、`local_failure`。它还把 WebSocket 会话错误 `previous_response_not_found`、`websocket_connection_limit_reached`、`websocket_message_too_large` 标成 `local_failure`：不命中管理员的状态码停用规则（§42.1），也不计入健康统计。
 
 ### 157.10 codex 辅助进程的账号检查 `wham/accounts/check`（2026-12-06，讨论串 #27；只涉及 codex 插件与 `sub2api-codex-cli`，核心不变）
@@ -11319,3 +11320,78 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **配置**：`SUB2API_BILLING_WORKERS`（记账 worker 数，默认 `max(4, SUB2API_PG_MAX_CONNS/2)`，也是记账占用的连接上限）、`SUB2API_BILLING_QUEUE`（记账队列长度，默认 10000；队列满时在插入 worker 里同步执行，形成背压）。两者登记在网关的核心环境白名单里。
 - **滚动升级**：旧核心写下的 `request_precharges` 过期后由 `ReleaseExpiredPrecharges` 退回（最多晚 24 小时），下一个版本用迁移删表、删 `releaseSQL`。新旧核心混跑时旧核心按 `usage:{request_id}` 结算，新核心的状态闸门看到 billed 就跳过，不会重复扣。
 - **压测**：`next/deploy/loadtest/`（`pgbench/hot_full.sql` 测单用户上限、`k6/billing.js` 端到端、`toxiproxy/compose.yml` 注入核心到 PG 的延迟），方法与通过标准见其 `README.md`。
+
+## 166. 插件 KV 条件写 `HostService.KVCompareAndSwap`（2026-12-16，讨论串 #63 块 A，codex 跨节点共享会话池、轮次池等状态需要原子操作；无迁移，可滚动，没有新的宿主权限；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `KVCompareAndSwap`（`KVCompareAndSwapRequest` / `KVCompareAndSwapResponse`），SDK 加 `pluginsdk.KVCompareAndSwap` / `KVCAS` / `KVCASRequest` / `KVCASResult` / `ErrKVCASUnsupported`、`protocol.CheckKVCompareAndSwap`，`pluginsdktest.FakeHost.KVCompareAndSwap`）
+
+KV 原来只有无条件的读写（§27.4、§93），两个节点同时“读 → 改 → 写”会丢更新。本节加一个单键的原子条件写：宿主用自己的 Lua 脚本在 Redis 里一步完成比较和写入（或删除），插件只给参数，仍然不能提交脚本（§93.5）。
+
+### 166.1 调用与消息
+
+```proto
+rpc KVCompareAndSwap(KVCompareAndSwapRequest) returns (KVCompareAndSwapResponse);
+message KVCompareAndSwapRequest {
+  string namespace = 1; string key = 2;
+  bool expect_found = 3;   // false: 只有键不存在时才写（SETNX 语义）
+  bytes expect = 4;        // expect_found=true 时与当前值逐字节比较
+  bytes value = 5;
+  bool delete = 6;         // true: 比较成立时删除键（忽略 value/ttl）
+  int64 ttl_seconds = 7;   // 0 = 不过期；>0 写入时设置 TTL
+}
+message KVCompareAndSwapResponse { bool swapped = 1; bool found = 2; bytes current = 3; }
+```
+
+- **条件**：`expect_found=false` 时键不存在才成立（`expect` 被忽略）；`expect_found=true` 时键存在且值与 `expect` 逐字节相等才成立。空值也是值：存在但为空的键与 `expect_found=true, expect=""` 相等。已过期的键就是不存在。
+- **成立时**：`delete=true` 删除键（`value`、`ttl_seconds` 被忽略，也不校验）；否则写入 `value`，`ttl_seconds` 为 0 时不过期（会清掉原有的过期时间，与 `KVSet` 一样），大于 0 时设置这个过期时间。
+- **回答**是调用之后这个键的状态：`swapped` 是否成立并执行了；`found`、`current` 是现值。写入成功时就是写入的值；删除成功时 `found=false`；**不成立时是让条件失败的那个现值**，调用方据此重试，不用再读一次。
+- Redis 键与其他 KV 调用相同：`plugin:kv:{plugin_key}:{ns}:{key}`，前缀由宿主按调用者加上，别的插件、别的 namespace 碰不到。与 `KVGet` / `KVSet` / 批量调用读写同一份数据，可以混用。
+
+### 166.2 规则、授权与错误
+
+| 项 | 约定 |
+| --- | --- |
+| 授权 | `kv`，与 `KVSet` 相同；每次调用在 PG 里复核一次，在校验参数之前 |
+| namespace、key | 与单键调用相同（`CheckKVNamespace`、`CheckKVKey`） |
+| `expect` | `expect_found=true` 时不超过 64 KiB（`KVMaxValueBytes`），否则 `expect exceeds 65536 bytes` |
+| `value`、`ttl_seconds` | 写入时与 `KVSet` 相同（`CheckKVValue`、`CheckKVTTL`：不超过 64 KiB，0 到 9223372036）；删除时不校验 |
+
+- 规则只写在 `sdk/protocol/kv.go` 的 `CheckKVCompareAndSwap`，宿主、SDK、`pluginsdktest.FakeHost` 都调它，错误信息相同。不合规则回 `INVALID_ARGUMENT`，不访问 Redis。
+- 没有授权或授权已撤销：`PERMISSION_DENIED`；授权查询失败：`UNAVAILABLE`（`cannot verify current plugin grant`）；Redis 失败：`UNAVAILABLE`（`kv unavailable`）。`UNAVAILABLE` 时不知道是否执行了，调用方读一次或按幂等的方式重试。
+
+### 166.3 实现：一次授权复核，一条 `EVALSHA`
+
+- 脚本是核心的包级常量 `grpcruntime/host.go` 的 `kvCASLua`（`redis.NewScript`，服务端没有时 `EVALSHA` 换成一次 `EVAL`）：`KEYS[1]` 是 Redis 键，`ARGV` 依次是 `expect_found`（`"0"`/`"1"`）、`expect`、`delete`（`"0"`/`"1"`）、`value`、`ttl` 秒数。脚本先检查参数个数、标志和 ttl（非负整数），再 `GET`、比较，成立时 `DEL`、`SET` 或 `SET … EX`；回答 `{1}`、`{0}` 或 `{0, 现值}`，写入成功时现值由核心按请求里的值填上，不从 Redis 回传。脚本整体执行，其他命令插不进来，所以比较与写入之间没有别的节点的写入。
+- 单键脚本在单实例和以后的 Redis Cluster 上都合法。
+- Redis 不开持久化（`cluster/locker.go` 的注释），重启后键会丢；用它做槽位、计数时，丢了就是从空开始。
+
+### 166.4 SDK（`sdk/pluginsdk/kvcas.go`）
+
+```go
+type KVCASRequest struct { ExpectFound bool; Expect []byte; Value []byte; Delete bool; TTL time.Duration } // TTL 按整秒向上取整，负数拒绝
+type KVCASResult  struct { Swapped bool; Found bool; Current []byte }
+type KVCAS interface { CompareAndSwap(ctx context.Context, namespace, key string, req KVCASRequest) (KVCASResult, error) }
+func KVCompareAndSwap(ctx context.Context, kv KV, namespace, key string, req KVCASRequest) (KVCASResult, error)
+var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supported by this host")
+```
+
+- 插件调用包级函数，把 `host.KV()` 传进去：`pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, req)`。`KV` 接口没有加方法，已有的实现照常编译。
+- `Host.KV()` 返回的 KV 实现了 `KVCAS`，**不看 Host API 版本，直接调用宿主**（§101.1）；没有这个调用的旧核心回 gRPC `UNIMPLEMENTED`，SDK 把它换成 `ErrKVCASUnsupported`（可以 `errors.Is`），其他错误原样返回。传进来的 KV 没有实现 `KVCAS`（测试替身、包了一层的 KV）时也返回它。**没有非原子的回退**（与 §93.6 的批量调用不同：逐个完成的批量只是慢，条件写换成读再写就不对了）；插件据此 fail-closed。
+- TTL 按整秒**向上**取整后发送（1 ns 到 1 s 发 1，1.5 s 发 2），所以不到一秒的 TTL 也会过期；这与 `KV.Set`、`KVItem` 的截断不同，因为条件写多用于租约，截成 0 会变成永不过期。最大的 `time.Duration` 向上取整后超过 `KVMaxTTLSeconds`，按它发送。负的 TTL 在写入时回 `INVALID_ARGUMENT`；删除时 TTL 和 Value 不发送、不校验；`ExpectFound=false` 时 `Expect` 不发送。
+- SDK 在发送前用 `protocol.CheckKVCompareAndSwap` 校验，不合规则时回核心会回的错误，什么都不发。
+- 典型的自增：先 `KVCASRequest{Value: "1"}`，不成立时用回答里的 `Current` 作 `Expect`、写 `Current+1`，直到 `Swapped`。
+
+### 166.5 测试替身
+
+`pluginsdktest.FakeHost.KVCompareAndSwap` 在替身的锁里完成比较和写入，所以并发调用与宿主一样是原子的；规则用同一个 `CheckKVCompareAndSwap`，过期的键算不存在，`KVCalls()` 计 `"KVCompareAndSwap"`。它没有授权这一层。
+
+### 166.6 版本与发布
+
+- **Host API 不升，仍是 11**，插件协议仍是 4，理由同 §93.7：升版会让 rolling-v1 滚动更新不可用、并要求换网关，而这次只是加一个 RPC。可以滚动上线，网关不换。
+- 没有这个调用的核心（早于第一个带它的核心版本）回 `UNIMPLEMENTED`，SDK 回 `ErrKVCASUnsupported`。用到 `KVCompareAndSwap` 的插件把 `hostCompat` 下限提到第一个带它的核心版本 0.3.14（codex 0.7.7 起为 `>=0.3.14 <0.4.0`）；插件能装在哪些核心上只由 `hostCompat` 决定（§101.1）。
+- 没有迁移，没有新的宿主权限（仍是 `kv`），已授予 `kv` 的插件不需要管理员重新同意。
+
+### 166.7 实现位置与测试
+
+- proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾）；生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
+- 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
+- 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销，一次授权查询加一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
+- SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。

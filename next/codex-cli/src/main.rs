@@ -7,6 +7,7 @@ mod local_gateway;
 mod reasoning_cache;
 mod server;
 mod session_pool;
+mod state_backend;
 mod tls;
 mod turn_state;
 mod wham;

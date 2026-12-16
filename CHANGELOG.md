@@ -15,6 +15,21 @@
 - **gpt-6-astra 与 gpt-6.1-sol 视为同一模型**：指纹区分不了这两个模型，声明其中一个、检出另一个算相符。
 - **跳过停用账号**：手动停用或出错的账号不再入队检测；检测进行中被停用的账号不再发探测。
 
+### 核心：插件 KV 条件写 `KVCompareAndSwap`（开发中，讨论串 #63 块 A；无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
+- SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
+- 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
+- **传输桥的本机共享状态不可用当作本地失败**（CONTRACTS §157.2、§157.9）：辅助进程以 `local state: ` 开头的 `X-Sub2api-Bridge-Error`（如 codex 的 `local state: codex shared state unavailable`）与 `local capacity: ` 一样，只换号：不冷却、不跑失败策略的账号规则、不计入账号健康度，换号时保留粘性绑定。HTTP 请求路径现在也认这两个前缀（此前只有 WebSocket 握手认 `local capacity: `），传输桥整体不可用（fail-closed）的 HTTP 请求同样按本地失败换号。
+
+### codex 0.7.7（开发中，讨论串 #63 块 B、C）：`sub2api-codex-cli` 的按账号状态跨节点共享（需要核心 0.3.14 的 `KVCompareAndSwap`；无迁移，插件协议 4、Host API 11 不变）
+
+- **一个账号在所有节点上像同一个客户端**：辅助进程原来只在本进程内存里保存的按账号状态，改存在核心的插件 KV（Redis，命名空间 `hs`）里，全集群共用：会话池与轮次池（同一会话在哪个节点上都是同一个 `thread-id`、`session-id`、`prompt_cache_key`；10 分钟窗口内的新根回合 5 个是全集群合计）、Cloudflare 与负载均衡 Cookie（`__cf_bm`、`__oailb` 等白名单 Cookie，一个节点收到的下一次在别的节点也带上；没配代理的账号各节点出口不同，Cookie 仍只在本进程）、`x-codex-turn-state`（30 分钟，工具续接换了节点也能回放；WebSocket 连接内的不共享）、accounts/check 的下次到期时间（只有一个节点去查）、每账号 WebSocket 连接上限（全集群合计，租约 90 秒、每 30 秒续期）。键里只有 SHA-256 摘要，不出现账号、代理或会话的明文。
+- **插件给辅助进程开本机状态服务**：插件在辅助进程的 socket 目录下监听 `codex-state.sock`（0600），把读、写、删、比较后写转成核心的 KV 调用；原子更新用核心 0.3.14 新增的 `HostService.KVCompareAndSwap`（CONTRACTS §166）。`Init` 时探测一次，核心没有这个调用就启动失败，不回退到节点本地状态，所以 `hostCompat` 提到 `>=0.3.14 <0.4.0`：先升核心到 0.3.14，再升 codex 0.7.7。开发版本号改为 `0.3.14-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+- **存储故障时 fail-closed**：请求前读不到或更新不了共享状态时不发上游，辅助进程回 `X-Sub2api-Bridge-Error: local state: codex shared state unavailable`，核心按本地失败换号（CONTRACTS §157.2、§157.9）：不冷却、不停用账号、不计入账号健康度；响应后的 Cookie、turn_state 写失败只限频告警（不记值）。
+- **出站指纹不变**：不新增出站请求头，`x-sub2api-*` 内部头在 HTTP 和 WebSocket 上都不会发到上游。
+- **测试**：核心新增两节点集成测试 `TestCodexCrossNodeSharedState`（一个 PG、一个 Redis，两个核心各带真插件与 `sub2api-codex-cli`）；e2e 新增 AC46（node-1、node-2 交替同一会话）；mock-upstream 的 Codex HTTP 回答带 `__cf_bm`、`__oailb` 和 `x-codex-turn-state`。
+
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
