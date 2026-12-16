@@ -362,10 +362,13 @@ type PluginAccountRequester interface {
 //   - ProbeAccountModel sends one prompt to an account on such a protocol
 //     through the account's own forwarding stack (model mapping, overrides,
 //     egress with proxy and transport bridge, the plugin's Execute or
-//     ExecuteStream) and decodes the answer. Nothing is billed or recorded
-//     on the account and no failure policy runs. A model the account does
-//     not serve natively is refused (code "no_native_protocol"); a failed
-//     exchange is not an error: the answer says why.
+//     ExecuteStream), within the request's time limit, and decodes the
+//     answer: ok only for a reply that ended normally. Each probe sent is
+//     a free usage record whose source is pluginKey; nothing is billed or
+//     recorded on the account and no failure policy runs. A model the
+//     account does not serve natively is refused (code
+//     "no_native_protocol"); a failed exchange is not an error: the answer
+//     says why.
 //   - SetInspectedAccountAutoState disables an account automatically with a
 //     reason prefixed "<pluginKey>: " (the account's and the global
 //     auto_disable switches decide, a manual disable stays), or lifts only

@@ -64,6 +64,7 @@ type UsageLog struct {
 	BaseCost              *decimal.Decimal `gorm:"column:base_cost"`                                   // numeric(20,8)
 	ImageInputTokens      int64            `gorm:"column:image_input_tokens;default:(-)"`              // bigint default 0
 	ImageOutputTokens     int64            `gorm:"column:image_output_tokens;default:(-)"`             // bigint default 0
+	SourcePlugin          string           `gorm:"column:source_plugin;default:(-)"`                   // character varying(64) default ''::character varying
 }
 
 // TableName implements gorm's schema.Tabler.

@@ -136,6 +136,10 @@ type BillingDetail struct {
 	Attempts int           `json:"attempts"`
 	// Reserve is pendingDetail's, kept when the row is billed.
 	Reserve *core.ReservationEntry `json:"reserve,omitempty"`
+	// ReferenceCost is what the price would charge a free row that carries
+	// one (an account probe's, CONTRACTS §163), TotalCost then 0: shown,
+	// never charged or counted.
+	ReferenceCost *decimal.Decimal `json:"reference_cost,omitempty"`
 }
 
 // amounts are the three figures of priced usage (CONTRACTS §97): base is its

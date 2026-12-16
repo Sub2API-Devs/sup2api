@@ -7,9 +7,12 @@ package account
 // claim. A probe goes the way of a request on the account: the model
 // mapping, the account's header and parameter overrides, its egress (proxy,
 // SSRF guard, the plugin's transport bridge) and the plugin's Execute or
-// ExecuteStream, with the relay judged as the gateway judges it. Like a
-// console test it changes nothing: no usage record, no billing, no last
-// test, no cooldown, no failure policy.
+// ExecuteStream, with the relay judged as the gateway judges it. A probe
+// has a time limit and is ok only for a reply that ended normally. Like a
+// console test it changes nothing on the account: no last test, no
+// cooldown, no failure policy. Unlike one it leaves a usage record, free
+// and without a user, whose source is the calling plugin: the price of the
+// model, when it has one, prices it for reference only (CONTRACTS §163).
 
 import (
 	"cmp"
@@ -26,6 +29,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/proto"
@@ -47,6 +51,35 @@ var _ core.AccountProber = (*Service)(nil)
 
 // probeMaxAnswer bounds the answer a probe reads.
 const probeMaxAnswer = 512 << 10
+
+// errProbeTimeout is the cause of a probe that ran out of its time limit.
+var errProbeTimeout = errors.New("probe timeout")
+
+// probeStops are the upstream's own words (irv1.Finish.raw) for a normal
+// end of a reply among those the readers end with REASON_STOP: a pause
+// (Anthropic pause_turn) and Gemini's OTHER or unspecified reason are not.
+var probeStops = map[string]bool{"": true, "completed": true, "stop": true, "end_turn": true, "stop_sequence": true, "STOP": true}
+
+// probeFinish is ProbeAccountModelResponse.finish_reason of f, "" without
+// one.
+func probeFinish(f *irv1.Finish) string {
+	switch f.GetReason() {
+	case irv1.Finish_REASON_STOP:
+		if probeStops[f.GetRaw()] {
+			return protocol.ProbeFinishStop
+		}
+	case irv1.Finish_REASON_LENGTH:
+		return "length"
+	case irv1.Finish_REASON_TOOL:
+		return "tool_calls"
+	case irv1.Finish_REASON_FILTER:
+		if f.GetRaw() == "refusal" {
+			return "refusal"
+		}
+		return "content_filter"
+	}
+	return "other"
+}
 
 // errNoNativeProtocol refuses a probe of a model the account does not serve
 // on a native dialogue protocol (gRPC FAILED_PRECONDITION).
@@ -139,11 +172,46 @@ func (s *Service) ProbeAccountModel(ctx context.Context, pluginKey string, in *p
 	if !acc.ServesModel(clientModel) || len(protocols) == 0 {
 		return nil, errNoNativeProtocol.WithDetails(map[string]any{"model": clientModel})
 	}
-	p := &probe{s: s, bt: bt, acc: &acc, model: clientModel, protocol: protocols[0], target: tp.endpoints[protocols[0]]}
-	out := p.run(ctx, a, in)
+	p := &probe{s: s, bt: bt, acc: &acc, model: clientModel, protocol: protocols[0], target: tp.endpoints[protocols[0]],
+		requestID: "probe-" + uuid.NewString(), start: time.Now()}
+	limit := protocol.ProbeTimeout(in)
+	pctx, cancel := context.WithTimeoutCause(ctx, limit, errProbeTimeout)
+	p.run(pctx, a, in)
+	timedOut := errors.Is(context.Cause(pctx), errProbeTimeout)
+	cancel()
+	out := p.response(ctx)
+	if timedOut && !out.GetOk() {
+		out.ErrorCode, out.ErrorMessage = "probe_timeout", fmt.Sprintf("the probe did not finish within %s", limit)
+	}
+	p.record(ctx, pluginKey, out)
 	slog.InfoContext(ctx, "account: probe", "plugin", pluginKey, "account_id", a.ID, "model", clientModel, "protocol", out.GetProtocol(),
-		"ok", out.GetOk(), "status", out.GetStatusCode(), "error_code", out.GetErrorCode(), "latency_ms", out.GetLatencyMs())
+		"ok", out.GetOk(), "status", out.GetStatusCode(), "error_code", out.GetErrorCode(), "finish_reason", out.GetFinishReason(),
+		"latency_ms", out.GetLatencyMs())
 	return out, nil
+}
+
+// record submits the probe's usage record: free, with no user, key or
+// group, its source the calling plugin; the model's global price, when it
+// has one, prices it for reference.
+func (p *probe) record(ctx context.Context, pluginKey string, out *pluginv1.ProbeAccountModelResponse) {
+	s := p.s
+	if s.d.Usage == nil {
+		return
+	}
+	u := p.usage
+	rec := &core.UsageRecord{RequestID: p.requestID, AccountID: &p.acc.ID, PluginKey: p.bt.Plugin.Key, PluginVersion: p.bt.Plugin.Version,
+		Platform: p.target.Platform.Platform, Protocol: p.protocol, UpstreamProtocol: p.protocol, AccountType: p.acc.Type,
+		Endpoint: p.target.Endpoint.Path, Model: p.model, UpstreamModel: out.GetUpstreamModel(), Stream: p.built != nil && p.built.UpstreamStream,
+		StatusCode: int(out.GetStatusCode()), Success: out.GetOk(), ErrorType: out.GetErrorCode(), ErrorMessage: out.GetErrorMessage(),
+		UsageSemantics: "inclusive", Tokens: core.UsageTokens{Input: u.GetInputTokens(), Output: u.GetOutputTokens(), CacheRead: u.GetCacheReadTokens(),
+			CacheCreation: u.GetCacheWrite_5MTokens(), CacheCreation1h: u.GetCacheWrite_1HTokens()},
+		RateMultiplier: decimal.NewFromInt(1), LatencyMs: int(time.Since(p.start).Milliseconds()), CreatedAt: p.start, SourcePlugin: pluginKey}
+	if s.d.Pricer != nil {
+		if price, _, err := s.d.Pricer.Resolve(ctx, core.PriceQuery{Model: p.model}, 0, core.RateLevels{}); err == nil {
+			rec.Price = price
+		}
+	}
+	s.d.Usage.Submit(rec)
 }
 
 // probe is one ProbeAccountModel call on an account.
@@ -164,10 +232,15 @@ type probe struct {
 	x     *answerTestRun
 	// relayed: the plugin's relay waited and went out inside Execute.
 	relayed bool
+	// requestID is the probe's request id (RequestMeta, usage_logs) and
+	// start when it began; usage is the reply's, nil without one.
+	requestID string
+	start     time.Time
+	usage     *irv1.Usage
 }
 
-// run probes the account of row a and reports the answer.
-func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelRequest) *pluginv1.ProbeAccountModelResponse {
+// run probes the account of row a; p.res and p.x hold what came back.
+func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelRequest) {
 	upModel := p.acc.MapModel(p.model)
 	p.res = TestResult{Model: upModel, Protocol: p.protocol, ErrorCode: "invalid_probe_request", ErrorSource: "gateway"}
 	// The probe goes out through the row's proxy; without it nothing is
@@ -176,7 +249,7 @@ func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelR
 	if err != nil {
 		e := core.AsError(err)
 		p.res.Message, p.res.ErrorCode = e.Message, e.Code
-		return p.response(ctx)
+		return
 	}
 	p.x = &answerTestRun{s: p.s, bt: p.bt, eg: eg, res: &p.res, limit: probeMaxAnswer, guard: p.guard}
 	if err := p.request(ctx, in, upModel); err != nil {
@@ -185,7 +258,7 @@ func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelR
 		if errors.As(err, &returned) {
 			p.res.ErrorCode = cmp.Or(returned.Code, "param_override")
 		}
-		return p.response(ctx)
+		return
 	}
 	ep := p.target.Endpoint
 	if plugin, ok := p.bt.Client.(core.AnswerPlugin); ok && p.target.Platform.AnswerOf(ep.ID) == manifest.AnswerPlugin && !ep.PluginUsage() {
@@ -193,7 +266,6 @@ func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelR
 	} else {
 		p.execute(ctx)
 	}
-	return p.response(ctx)
 }
 
 // request builds what the plugin is handed: one user turn of the prompt in
@@ -236,7 +308,7 @@ func (p *probe) request(ctx context.Context, in *pluginv1.ProbeAccountModelReque
 	}
 	p.res.Model = upModel
 	acct := p.acc.PluginAccount(p.target.Definition.ID, p.x.eg.Proxy)
-	meta := &pluginv1.RequestMeta{RequestId: "probe-" + uuid.NewString(), Protocol: p.protocol, ClientProtocol: p.protocol, Model: upModel,
+	meta := &pluginv1.RequestMeta{RequestId: p.requestID, Protocol: p.protocol, ClientProtocol: p.protocol, Model: upModel,
 		Stream: built.UpstreamStream, Environment: p.s.environment(ctx, p.acc), Endpoint: p.target.Endpoint.Path,
 		UpstreamEndpoint: p.target.Endpoint.ID, AccountId: p.acc.ID}
 	if param := p.target.Endpoint.Request.ModelParam; param != "" {
@@ -372,52 +444,66 @@ func (p *probe) exchange(ctx context.Context, req *pluginv1.UpstreamRequest) (re
 	return resp, ""
 }
 
-// response is the probe's answer: the decoded text of a 2xx answer, else
-// why it failed.
+// response is the probe's answer: the decoded text, end and usage of what
+// a 2xx answer delivered, ok only when it ended normally, else why it
+// failed.
 func (p *probe) response(ctx context.Context) *pluginv1.ProbeAccountModelResponse {
 	r := &p.res
 	out := &pluginv1.ProbeAccountModelResponse{Protocol: p.protocol, UpstreamModel: r.Model, StatusCode: int32(r.Status), LatencyMs: r.LatencyMs}
-	if !r.OK {
-		out.ErrorCode, out.ErrorMessage = cmp.Or(r.ErrorCode, "upstream_error"), cmp.Or(r.Reason, r.Message)
-		return out
+	var err error
+	if r.Status >= 200 && r.Status < 300 && p.x != nil {
+		var u *irv1.Usage
+		out.Text, out.FinishReason, u, err = p.decode(ctx)
+		out.InputTokens, out.OutputTokens, p.usage = u.GetInputTokens(), u.GetOutputTokens(), u
 	}
-	text, err := p.decode(ctx)
 	var ue *irconv.UpstreamError
 	switch {
+	case !r.OK:
+		out.ErrorCode, out.ErrorMessage = cmp.Or(r.ErrorCode, "upstream_error"), cmp.Or(r.Reason, r.Message)
 	case errors.As(err, &ue):
 		out.ErrorCode, out.ErrorMessage = cmp.Or(ue.Code, ue.Type, "upstream_error"), ue.Message
 	case err != nil:
 		out.ErrorCode, out.ErrorMessage = "invalid_answer", err.Error()
+	case out.FinishReason == "":
+		out.ErrorCode, out.ErrorMessage = "incomplete_answer", "the answer ended without the end of the reply"
+	case out.FinishReason != protocol.ProbeFinishStop:
+		out.ErrorCode, out.ErrorMessage = "incomplete_answer", "the reply ended with finish reason "+out.FinishReason
 	default:
-		out.Ok, out.Text = true, text
+		out.Ok = true
 	}
 	return out
 }
 
-// decode reads the answer in the probed protocol and returns the text of
-// its assistant reply.
-func (p *probe) decode(ctx context.Context) (string, error) {
+// decode reads the answer received in the probed protocol, as far as it
+// goes: the text of its assistant reply, how the reply ended ("" when it
+// did not), its last usage, and the first error of the answer or its
+// reading.
+func (p *probe) decode(ctx context.Context) (text, finish string, usage *irv1.Usage, err error) {
 	out, _ := irconv.BuiltinOutbound(p.protocol)
 	r, err := out.NewReader(p.irContext(ctx), irconv.ReadOpen{Stream: p.streamed(), Status: p.res.Status, Built: p.built})
 	if err != nil {
-		return "", err
+		return "", "", nil, err
 	}
 	events, err := r.Feed(p.x.answer)
-	if err != nil {
-		return "", err
+	if err == nil {
+		var tail []*irv1.Event
+		tail, err = r.Close()
+		events = append(events, tail...)
 	}
-	tail, err := r.Close()
-	if err != nil {
-		return "", err
-	}
-	var text strings.Builder
-	for _, ev := range append(events, tail...) {
+	var b strings.Builder
+	for _, ev := range events {
 		if e := ev.GetError(); e != nil {
-			return "", &irconv.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Code: e.GetCode(), Message: e.GetMessage()}
+			return b.String(), "", usage, &irconv.UpstreamError{Status: int(e.GetStatus()), Type: e.GetType(), Code: e.GetCode(), Message: e.GetMessage()}
 		}
-		text.WriteString(ev.GetDelta().GetText())
+		b.WriteString(ev.GetDelta().GetText())
+		if u := cmp.Or(ev.GetUsage(), ev.GetStart().GetUsageIn()); u != nil {
+			usage = u
+		}
+		if f := ev.GetFinish(); f != nil {
+			finish = probeFinish(f)
+		}
 	}
-	return text.String(), nil
+	return b.String(), finish, usage, err
 }
 
 // streamed reports an answer that is an event stream: by its content type,
