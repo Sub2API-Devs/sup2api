@@ -21,7 +21,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
 // Deps are the collaborators of the account service.
@@ -86,11 +88,11 @@ type Service struct {
 
 	schemas sync.Map // sha256(extensionsSchema) -> *jsonschema.Schema
 
-	sf       singleflight.Group
-	cacheMu  sync.Mutex
-	epoch    uint64
-	groups   map[int64]groupSnap
-	accounts map[int64]accountSnap
+	// groups and accounts are the directory snapshots (snapshot.Map):
+	// read again in the background every snapshotTTL, dropped by
+	// account:changed (invalidateDirectory).
+	groups   *snapshot.Map[int64, groupSnap]
+	accounts *snapshot.Map[int64, *core.Account] // nil: no live account
 
 	touchMu sync.Mutex
 	touched map[int64]time.Time
@@ -120,16 +122,10 @@ type Service struct {
 }
 
 type groupSnap struct {
-	at   time.Time
 	refs []core.AccountRef
 	// releases holds the release time of each ref under a timed automatic
 	// disable; Candidates skips the ref until then.
 	releases map[int64]time.Time
-}
-
-type accountSnap struct {
-	at  time.Time
-	acc core.Account
 }
 
 var _ core.AccountDirectory = (*Service)(nil)
@@ -137,12 +133,11 @@ var _ core.AccountDirectory = (*Service)(nil)
 // New builds the account service. Call Run to receive account:changed
 // broadcasts, persist last_used_at and write passive quota samples.
 func New(d Deps) *Service {
-	s := &Service{
-		d:        d,
-		groups:   map[int64]groupSnap{},
-		accounts: map[int64]accountSnap{},
-		touched:  map[int64]time.Time{},
-	}
+	s := &Service{d: d, touched: map[int64]time.Time{}}
+	s.groups = snapshot.NewMap("account groups", snapshotTTL, func(ctx context.Context, id int64) (groupSnap, error) {
+		return readGroupSnap(store.G(ctx, s.d.DB.Gorm), id)
+	})
+	s.accounts = snapshot.NewMap("accounts", snapshotTTL, s.readAccount)
 	s.quota = newQuotaRecorder(func(ctx context.Context, id int64, w map[string]store.QuotaWindow) error {
 		if err := s.d.DB.SaveAccountQuota(ctx, id, store.QuotaPassive, w); err != nil {
 			return err
@@ -253,16 +248,18 @@ func (s *Service) watchChanges(ctx context.Context) (cancel func()) {
 	}
 }
 
-// onAccountChanged serves account:changed: the directory snapshots are
-// dropped and the account's (without an id, every account's) mirrored quota
-// snapshot is read again. A written quota snapshot (kind "quota") leaves the
-// directory snapshots alone: they hold no quota data.
+// onAccountChanged serves account:changed: the directory snapshots the
+// change makes outdated are dropped and the account's (without an id, every
+// account's) mirrored quota snapshot is read again. A written quota snapshot
+// (kind "quota") leaves the directory snapshots alone: they hold no quota
+// data.
 func (s *Service) onAccountChanged(payload []byte) {
-	id, kind := core.ParseAccountChanged(payload)
-	if kind != core.AccountChangeQuota {
-		s.invalidate()
+	ch := core.ParseAccountChange(payload)
+	if ch.Kind == core.AccountChangeQuota {
+		s.invalidateQuota(ch.AccountID)
+		return
 	}
-	s.invalidateQuota(id)
+	s.invalidateNode(ch)
 }
 
 // pluginsDelay is when a plugin generation switch invalidates the quota
@@ -287,21 +284,57 @@ func (s *Service) pluginsChanged(ctx context.Context) {
 	})
 }
 
-// invalidate drops every cached snapshot on this node.
+// invalidate drops every cached directory snapshot on this node.
 func (s *Service) invalidate() {
-	s.cacheMu.Lock()
-	s.epoch++
-	s.groups = map[int64]groupSnap{}
-	s.accounts = map[int64]accountSnap{}
-	s.cacheMu.Unlock()
+	s.groups.InvalidateAll()
+	s.accounts.InvalidateAll()
 }
 
-// changed invalidates local caches and tells the other nodes.
+// invalidateDirectory drops the directory snapshots ch makes outdated: the
+// account's, and the snapshots of its groups after the change and of the
+// groups holding it before (every group's when ch does not list them).
+// Without an account id it drops everything.
+func (s *Service) invalidateDirectory(ch core.AccountChange) {
+	if ch.AccountID == 0 {
+		s.invalidate()
+		return
+	}
+	s.accounts.Invalidate(ch.AccountID)
+	if ch.GroupIDs == nil {
+		s.groups.InvalidateAll()
+		return
+	}
+	s.groups.InvalidateFunc(func(id int64, g groupSnap) bool {
+		return slices.Contains(ch.GroupIDs, id) || g.holds(ch.AccountID)
+	})
+}
+
+// changed invalidates local caches and tells the other nodes, naming the
+// account's groups so that they drop only the snapshots it is in.
 func (s *Service) changed(ctx context.Context, id int64) {
-	s.invalidateNode(id)
-	if err := core.PublishAccountChanged(ctx, s.d.Bus, id); err != nil {
+	ch := core.AccountChange{AccountID: id, GroupIDs: s.groupsOf(ctx, id)}
+	s.invalidateNode(ch)
+	if err := core.PublishAccountChange(ctx, s.d.Bus, ch); err != nil {
 		slog.WarnContext(ctx, "account: publish account:changed", "err", err)
 	}
+}
+
+// groupsOf lists the groups of account id, [] for none; nil when they
+// cannot be read (receivers then drop every group's snapshot).
+func (s *Service) groupsOf(ctx context.Context, id int64) []int64 {
+	if s.d.DB == nil {
+		return nil
+	}
+	ids := []int64{}
+	if err := store.G(context.WithoutCancel(ctx), s.d.DB.Gorm).Model(&model.AccountGroup{}).
+		Where("account_id = ?", id).Order("group_id").Pluck("group_id", &ids).Error; err != nil {
+		slog.WarnContext(ctx, "account: read the groups of a changed account", "account_id", id, "err", err)
+		return nil
+	}
+	if ids == nil {
+		ids = []int64{}
+	}
+	return ids
 }
 
 // quotaChanged follows a written quota snapshot of account id: only the
@@ -314,13 +347,13 @@ func (s *Service) quotaChanged(ctx context.Context, id int64) {
 	}
 }
 
-// invalidateNode drops what this node keeps of account id (0: of every
-// account), so the node that changed it does not depend on receiving its
-// own account:changed: the directory snapshots and the mirrored quota
-// snapshot.
-func (s *Service) invalidateNode(id int64) {
-	s.invalidate()
-	s.invalidateQuota(id)
+// invalidateNode drops what this node keeps that ch makes outdated (without
+// an account id, of every account), so the node that changed it does not
+// depend on receiving its own account:changed: the directory snapshots and
+// the mirrored quota snapshot.
+func (s *Service) invalidateNode(ch core.AccountChange) {
+	s.invalidateDirectory(ch)
+	s.invalidateQuota(ch.AccountID)
 }
 
 func (s *Service) gen() core.Generation {

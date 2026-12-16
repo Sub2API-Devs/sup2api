@@ -161,14 +161,30 @@ const (
 	ChannelAPIKeyChanged = "apikey:changed"
 )
 
-// PublishAccountChanged announces on account:changed that account id
-// changed ({"account_id": id}); a nil bus announces nothing. A message
-// without an account id (a bulk change) means every account.
-func PublishAccountChanged(ctx context.Context, bus Bus, id int64) error {
+// AccountChange is an account:changed message.
+type AccountChange struct {
+	// AccountID is the account; 0 (absent) means every account (a bulk
+	// change).
+	AccountID int64 `json:"account_id,omitempty"`
+	// Kind is "" for a change of the account itself, AccountChangeQuota for
+	// a written quota snapshot.
+	Kind string `json:"kind,omitempty"`
+	// GroupIDs are the account's groups after the change, [] for none. nil
+	// (absent: older cores, or a sender that could not read them) says
+	// nothing of the groups, and every group's snapshot is dropped.
+	// Receivers drop the snapshots of these groups and of the groups whose
+	// snapshot holds the account: together they cover the groups it left,
+	// joined or changed in.
+	GroupIDs []int64 `json:"group_ids"`
+}
+
+// PublishAccountChange announces ch on account:changed; a nil bus announces
+// nothing. Older cores read the account id and kind and drop more.
+func PublishAccountChange(ctx context.Context, bus Bus, ch AccountChange) error {
 	if bus == nil {
 		return nil
 	}
-	payload, _ := json.Marshal(map[string]int64{"account_id": id})
+	payload, _ := json.Marshal(ch)
 	return bus.Publish(ctx, ChannelAccountChanged, payload)
 }
 
@@ -192,18 +208,14 @@ func PublishAccountQuotaChanged(ctx context.Context, bus Bus, id int64) error {
 	return bus.Publish(ctx, ChannelAccountChanged, payload)
 }
 
-// ParseAccountChanged reads an account:changed payload: the account id (0
-// when absent or unreadable, meaning every account) and the kind ("" for a
-// change of the account itself).
-func ParseAccountChanged(payload []byte) (id int64, kind string) {
-	var m struct {
-		AccountID int64  `json:"account_id"`
-		Kind      string `json:"kind"`
+// ParseAccountChange reads an account:changed payload; an unreadable one is
+// a change of every account.
+func ParseAccountChange(payload []byte) AccountChange {
+	var ch AccountChange
+	if json.Unmarshal(payload, &ch) != nil || ch.AccountID < 0 {
+		return AccountChange{}
 	}
-	if json.Unmarshal(payload, &m) != nil || m.AccountID < 0 {
-		return 0, ""
-	}
-	return m.AccountID, m.Kind
+	return ch
 }
 
 // BusReconnects is implemented by a Bus that can tell when its subscription

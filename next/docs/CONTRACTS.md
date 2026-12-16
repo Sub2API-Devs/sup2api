@@ -283,6 +283,12 @@
 - 升级同意时，当前授予已覆盖本次范围的宿主权限沿用原授权（`decide` 标 `carried`，审计 `plugin.consent` 的 `decisions[].carried`），请求里列不列都一样，不需要按风险的 `plugin:grant:high`/`plugin:grant:critical`；只有新增、扩大的才按新授予检查。`review.host_permissions[]` 在升级时带 `current_status`、`current_scope`；同意页把这类权限标为“已授予，沿用”，不当作新授予提交（可选的取消勾选即拒绝），缺少 `plugin:grant:critical` 的非超管 admin 不再被已有的 `ui.native` 等授予挡住（2026-11-13 发布前）。
 - **待生效授予**（2026-11-14 0.1.286 候选，迁移 `0098_plugin_staged_grants.sql`）：`plugin_permission_grants` 是激活版本的授予。插件有激活版本（`active_version` 非空，运行中或已禁用）或正在启用某个版本（从未启用过、`enable` 发布准备中，`desired_version`）时，对另一个版本的同意不写这张表，整套决定（该版本申请的每个宿主权限，授予或拒绝）写进 `plugin_staged_grants(plugin_key, version, permission, scope, status, manifest_hash, granted_by, granted_at)`；两者都没有（首次安装、从未启用且没有在启用）时照旧直接写 `plugin_permission_grants`。`DELETE /plugins/:key/grants/:permission` 先锁插件行再改授予行，与同意、发布提交同一顺序。一个版本的实例运行时拿到的授予（`grants.Granted`；HostService 每次调用的复核 `grants.Holds` 同一来源）= 该版本有待生效授予时用它，否则用 `plugin_permission_grants`，再只留该版本 manifest 声明了的宿主权限：旧版本在新版本同意后重启，拿不到新版本才申请的权限，也不受新版本对范围、可选权限的改动影响；此前已写进授予表的别的版本的权限同样被挡掉（声明过滤）。发布提交（`activating`）时把目标版本的待生效授予移入 `plugin_permission_grants`（`grants.Promote`，随后照旧 `ApplyDefaults` 删掉新版本不再申请的）；升级失败或取消（`plugin_rollouts.phase` 为 `failed`/`cancelled`）时删掉目标版本的待生效授予、把该版本退回 `awaiting_consent`（要再升级须重新同意），系统写 `plugin.grants.withdraw` 审计（`detail`：`version`、`reason`（`failed`/`cancelled`）、`permissions`（撤回的已授予权限））；版本没有待生效授予（例如不申请宿主权限）时不撤回、仍是 `approved`。发布前 db.schema 检查、托管就绪检查都按目标/本地版本取授予。`DELETE /plugins/:key/grants/:permission` 同时撤销各版本待生效授予里的同一权限（紧急撤销不会随下次激活回来）。同意的返回 `grants` 是该版本的授予（待生效时即待生效的那套）。“沿用”（`carried`、上传即沿用）始终相对激活版本的授予判断：另一个未激活版本的同意不算已授予。
 - **撤销过的宿主权限不自动恢复**（2026-11-14 0.1.287 候选，无迁移）：`DELETE /plugins/:key/grants/:permission` 撤销的权限，此后的同意（`decide`）不再按“低风险默认授予”给回，也不算沿用；只有同意请求的 `grants` 里显式列出才恢复（低风险不要授予权限，高风险、极高风险照旧按风险要 `plugin:grant:high`/`plugin:grant:critical`）。必需的未列出 400 `consent_required`（`permission %q was revoked and must be granted explicitly`），列在 `denied` 400 `required`（不变）；可选的未列出或列在 `denied` 时记为 `revoked`（不是 `denied`），撤销一直保持到有人显式授予。“撤销过”由 `grants.Revoked` 判断：插件授予表与各版本待生效授予里，该权限最新（`granted_at` 最大，相同时撤销优先）的一行是 `revoked`；所以一次显式授予（写在待生效授予里也算）之后，旧的待生效集合里残留的 `revoked` 不再生效。为让撤销跨版本保留：激活一个不再申请该权限的版本时 `ApplyDefaults` 不删 `revoked` 行（其他照旧删除）；升级失败或取消撤回待生效授予（`grants.Withdraw`）时，集合里 `revoked` 的行在插件授予表没有该权限的行时移入插件授予表。因此插件详情与 `GET /plugins/:key/grants` 可能列出当前版本不再申请、状态为 `revoked` 的权限（不授予任何实例：实例只拿 manifest 声明的、`granted` 的权限）。申请了撤销过的权限的升级包不会上传即沿用（diff 里它算新增），`review.host_permissions[].revoked` 为 `true`（上传返回的 review 与 GET review 都带）；同意页把这类低风险权限从“自动”改为默认不勾选、标“已撤销，勾选才重新授予”，必需的必须勾选才能提交。审计不变：`plugin.consent` 的 `decisions[]` 如实记录 `granted`/`revoked` 与 `carried`。内置插件随镜像升级时系统同意照旧显式授予全部宿主权限（见上面“内置插件”），不受此限。
+- **授权快照与撤权 fence**（2026-12-16，核心 0.3.14，讨论串 #66；无迁移，可滚动；Host API、插件协议不变）：`HostService` 的调用只按插件实例内存里的授权快照判定（`hostServer.require` 读 `settings.grants`），不再每次在 PG 里复核（此前每次调用一条 `grants.Holds` 的 `UNION ALL` 查询，线上每个请求 100 多次）。快照的收敛：
+  - **写入端**：同意、`PUT`/`DELETE /plugins/:key/grants/:permission` 等授权写入提交后，`install.Service.Notify` 先同步刷新本节点该插件的全部实例（`grpcruntime.Runtime.RefreshPlugin`，含排空中的实例），再在 `plugin:events` 广播 `{"type":"config","plugin_key":k}`。接口返回时，本节点的下一次 Host 调用已按新授权判定。
+  - **其他节点**：收到广播后对账（`rollout` 的 reconcile）刷新各实例（`Instance.Refresh`）。广播丢失时，reconcile 每 `ReconcileInterval`（默认 5 秒）照常重读设置与授权（每个实例一次插件行、一次授权查询），所以最坏在一个间隔内收敛。没有新加水位字段，也没有迁移。
+  - **撤权 fence**（`grpcruntime/fence.go`）：快照里每条授权带一个 fence。刷新时授权不变的沿用原 fence；被撤销或 scope 变了（含放宽）的，原 fence 取消，换新的。`HostService` 的 gRPC 拦截器（`fenceUnary`）让 `require` 通过的调用挂在对应授权的 fence 上：fence 取消时，正在进行的调用的 context 被取消，并回 `PERMISSION_DENIED`（`plugin grant revoked or changed`）；先于 fence 完成的调用保留原结果。不需要授权的调用（`RelayUpstream`、`ExecuteHTTP`、`Log` 等）和其他授权下的调用不受影响。核心发起、不经拦截器的调用（`OnObservations` 前的检查）只按快照判定。
+  - **生效口径**：本节点立即生效（新调用按新快照判定，在途调用被取消）；其他节点经 `plugin:events` 立即生效，广播丢失时最坏为兜底对账的间隔（默认 5 秒）。读快照失败（PG 不可用）时保留上一份快照，不再回 `UNAVAILABLE`（`cannot verify current plugin grant` 已删除）。绕过服务直接改授权表（测试夹具、手工 SQL）后，等下一次对账，或发同样的广播。
+  - `grants.Holds` 只剩发布在迁移前对 `db.schema` 的检查使用。测试：`grpcruntime/grant_revocation_test.go`（Host 调用不产生 PG 语句、刷新后下一次调用被拒、撤销与 scope 变更取消在途调用、其他授权的调用不受影响）、`rollout/grant_snapshot_test.go`（真实插件进程：写入端刷新后立即被拒、另一节点改库加广播后被拒、不广播时对账收敛）、`install/local_refresh_test.go`（授权写入在提交后、返回前刷新本节点）。
 - 升级包的宿主权限没有新增或扩大时，上传即沿用原授权（版本直接为 `approved`）；否则进入 `awaiting_consent`，旧版本继续运行。另一个例外（2026-11-13 权限加固期 4 P4C）：新版本新建的插件权限经 `defaults` 或 `inheritFrom` 授予角色时，只要其中有风险不是 `low` 的权限，或授予对象不是内置 `admin`、`operator`、`supplier`（如 `user`、自定义角色），就不沿用，留在 `awaiting_consent` 由人在同意页确认；同意者不能指定的角色（§4“能否指定角色”）上的这些授予挂起待复核（D2，0.1.290起，此前 403），其余照常写入；沿用时上传者不能指定的角色上的授予同样挂起；否则沿用并写 `plugin.consent.auto` 审计（`detail`：`version`、`granted`、`pending: []`、`review_required: false`；每条授予照常有 `authz.sync.grant`）。`review` 增加 `new_role_grants: [RoleGrant]`（不覆盖角色时这次同意会做的授予，按查看者标 `nameable`、`withheld`）与 `role_grants_need_consent`；另有 `needs_db_schema_unconfined`（同意会授予 db.schema 且需要 `plugin:grant:db_schema_unconfined`：节点管理插件数据库、不是官方发布者，与同意时的检查同一函数；理由见 §130.1）和 `user_permissions[].new`（目录里还没有、这次同意才登记的权限；`new_permission_roles` 只对它们生效）（期 4 T82）。`RoleGrant` = `{version?, permission（完整 key）, role, scope（规范后缀，`""` 为全部行）, risk, via: default|override|inherit, needs_consent, nameable（同意者能指定该角色）, withheld（挂起待复核）}`（0.1.290起，去掉 `sensitive`）。同意返回 `ConsentResult` 另含 `withheld: [RoleGrant]`（本次挂起的授予）。操作者同意的 `plugin.consent` 审计另记 `role_grants`（计划）、`pending`（挂起）、`inherit_skipped`；系统与沿用的同意写 `plugin.consent.auto`（`granted`、`pending`、`review_required`、`inherit_skipped`）
 - 内置插件自动升级（系统同意，节点就绪与托管升级提交需要版本 `approved`）同样判断，但需要同意的授予不写入，记在 `plugin.consent.auto` 审计的 `pending` 里（`review_required: true`），其余照常写入；插件列表与详情的 `role_grants_to_review: [RoleGrant]` 列出各版本仍待确认的授予（读 `plugin.consent.auto`、`plugin.consent` 与 `plugin.role_grants.carry`（§4 改名继承）的 `pending`，按 (permission, role, scope) 去重，`risk` 取目录；权限仍是本插件的、存在且不是 removed、当前声明仍接受该范围、角色仍存在且尚未持有该范围，且该版本之后没有 `plugin.role_grants.confirm`/`plugin.role_grants.reject` 审计），由上面的 confirm/reject 处理（两者要求相同资格；只计插件本次安装之后的审计）；继承与默认值一样在同意时按计划算好（§4），激活时才新建的权限不授予任何角色（也不继承）；confirm 经权限目录 `GrantPluginPermission` 写入（带范围，critical 只有超管能确认），`authz.sync.grant` 的 `via` 为 `review`
 - **先授权再安装**（2026-11-23，用户要求：安装、升级前先展示所需权限并确认授权，同意后才安装，取消什么都不留下）：
@@ -348,7 +354,7 @@
 | `rl:apikey:{id}:rpmb`、`rl:apikey:{id}:tpmb` | HASH API Key 近 60 秒窗口的分段计数，格式同账号（§60.3、§68.3）；API Key 没有会话上限 | A |
 | `slot:account-model:{key}:{id}` | ZSET 账号某个模型列表的并发槽位，格式同 `slot:{kind}:{id}`（§68.2） | D |
 
-广播频道：`plugin:events`、`authz:changed`、`account:changed`、`config:changed`、`apikey:changed`（`core/ports_cluster.go`；`apikey:changed` 的 payload 是 `core.APIKeyChange`，§168）。权限版本以 PG `authz_meta` 为准，Redis 不存。`authz:changed` payload：JSON `{"v":授权版本,"p":策略版本?,"u":[用户 id]?}`（0.1.290）：`u` 是只改了这些用户的角色或状态的写入，`p` 是策略写入后的策略版本（§99.4）；不是这个格式的 payload 不当作变化，节点改为读一次版本。`config:changed` payload：代理 `{"type":"proxy","id":N}`，插件配置 `{"type":"config","plugin_key":k}`，系统设置 `{"key":"settings.<分组>"}`（插件可读的分组同时通知各节点的插件进程，§107.3），其余核心缓存 `{"key":k}`（如 `prices`、`price_rules`、`sticky_rules`）。`plugin:events` payload：`{"type":"rollout"|"config","plugin_key","rollout_id"?}`。
+广播频道：`plugin:events`、`authz:changed`、`account:changed`、`config:changed`、`apikey:changed`（`core/ports_cluster.go`；`apikey:changed` 的 payload 是 `core.APIKeyChange`，§168）。权限版本以 PG `authz_meta` 为准，Redis 不存。`authz:changed` payload：JSON `{"v":授权版本,"p":策略版本?,"u":[用户 id]?}`（0.1.290）：`u` 是只改了这些用户的角色或状态的写入，`p` 是策略写入后的策略版本（§99.4）；不是这个格式的 payload 不当作变化，节点改为读一次版本。`config:changed` payload：代理 `{"type":"proxy","id":N}`，插件配置 `{"type":"config","plugin_key":k}`，系统设置 `{"key":"settings.<分组>"}`（插件可读的分组同时通知各节点的插件进程，§107.3），其余核心缓存 `{"key":k}`（如 `prices`、`price_rules`、`sticky_rules`）。`account:changed` payload：账号变更 `{"account_id":N,"group_ids":[变更后所在的分组]}`（0.3.14 起；读不到分组时 `group_ids` 为 `null`），额度写入 `{"account_id":N,"kind":"quota"}`，批量变更不带 `account_id`（如 `{"reason":"group_deleted"}`），见 §167。`plugin:events` payload：`{"type":"rollout"|"config","plugin_key","rollout_id"?}`。
 
 节点插件状态（`node:plugins:{boot_id}` 每个插件一个 JSON，C2 写、C1 与控制台读）：`{state, serving, standby?, rollout_id?, rollout?, error?, instances:[{version, state, error?, restarts}]}`。`state` 汇总本节点：有进行中的发布时等于 `rollout`（`pending|ready|active|failed`），否则按在服务的实例为 `active|pending|failed`，没有在服务的版本为 `stopped`。
 
@@ -715,7 +721,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 
 测试说明：用数据库中保存的设置新建客户端（**禁用状态的代理也能测**），经代理 `GET https://www.google.com/generate_204`（`proxy.Options.ProbeURL` 可配），超时 15 秒。`ok` = 上游状态码 < 400；`status` 为上游状态码（连接失败时为 0）；失败时 `message` 为错误信息或 HTTP 状态行，成功时为空串。测试失败仍返回 HTTP 200。
 
-修改或删除代理后在 `config:changed` 广播 `{"type":"proxy","id":N}`，各节点丢弃缓存的客户端。
+修改或删除代理后在 `config:changed` 广播 `{"type":"proxy","id":N}`，各节点丢弃缓存的客户端，下一次使用时同步重读。没有变更时每个代理每 30 秒（`RecheckInterval`）在后台复查一次，复查期间照旧用缓存的客户端，行没变（`updated_at` 相同）就保留原客户端和它的连接（§167）。
 
 ### 15.5 粘性会话（`gateway/sticky_api.go`、`gateway/sticky.go`、`gateway/settings.go`）
 
@@ -2800,7 +2806,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 
 ### 42.2 设置（`GET/PUT /settings/auto-disable`，`settings:read` / `settings:manage`，网关负责）
 
-存于 `settings` 表 `auto_disable` 行，与网关、粘性设置一起缓存（10 秒 TTL，`config:changed` 立即失效）。
+存于 `settings` 表 `auto_disable` 行，与网关、粘性设置一起缓存（一条语句读入，10 秒后在后台刷新，`config:changed` 立即失效，§167）。
 
 | 字段 | 类型 / 默认 | 说明 |
 |---|---|---|
@@ -3078,7 +3084,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 - `ClassifyErrorResponse.quota` 承载插件确认的配额观测，核心只校验及存储。观测保存使用准入时由核心捕获的 `AccountQuotaSnapshot.generation`，不得信任插件指定的身份代次；重新授权前的迟到拒绝或恢复不能覆盖新身份。revision 已变化的旧查询不能延后更新的复查计划或覆盖失败计数。2026-11-02 起：插件失败放行的账号，准入仍记录核心读到的快照（含 generation），观测照常保存；准入时没有快照的账号（generation 0）不保存观测，HTTP 请求在执行前检查读到快照后补上准入，WebSocket 会话整个连接期间都不保存。执行前检查只在准入与当前两边 generation 都大于 0 且不同（重新授权等换代）时换号；准入用的是旧值或没有快照时，以执行前读到的为准；执行前读不到快照时沿用准入快照、不等待。执行前检查的结论（含换号）不交给故障策略（§69），不冷却、不停用账号。
 - `QuotaWindow.utilization_unknown` 默认为 false，兼容旧插件的数值语义。只有状态、没有数值的 CLI 观测设为 true，且 utilization、used、limit 必须都为 0；这三个默认值不表示真实使用量。API 保留未知标记，界面显示未知而非 0%，后续明确的真实 0 才作为已知数值展示。
 - 可信 CLI 事件明确指出模型专属限额且带未来重置时刻时，CC 插件不附整账号冷却（0.1.112 起没有重置时刻的按普通 429 处理）；未知范围仍采用保守分类，不能只凭请求模型猜测范围。管理员自动禁用规则与人工状态始终独立有效。配额查询与模型准入不发送收费模型探针，不重新引入模型 HTTP/TLS 中继。
-- **快照读取（2026-11-02 起）**：预检与执行前检查读的是每个节点的额度快照内存镜像（`account/quota_mirror.go`），请求路径不查 PG。镜像按账号失效：写额度的节点立即失效本机，其他节点收到 `account:changed` 后失效（额度写入发 `{"account_id":id,"kind":"quota"}`，只失效镜像，不清分组快照；不带 `account_id` 的消息全部失效），总线重连、插件代次切换时全部失效。失效后保留旧值并在后台回填（独立 3 s 时限，不受请求时限影响）；请求遇到旧值最多等 40 ms，之后用旧值（标为旧值，见上一条的执行前检查规则）；没有任何值时等到读快照时限，之后按「快照缺失」放行。数据库出错时旧值最多再用 10 分钟。每 60 s 全量重载一次作为兜底，节点启动时预热。单行无效只跳过这一个账号。§51.3 的 Redis 缓存只服务控制台。
+- **快照读取（2026-11-02 起）**：预检与执行前检查读的是每个节点的额度快照内存镜像（`account/quota_mirror.go`），请求路径不查 PG。镜像按账号失效：写额度的节点立即失效本机，其他节点收到 `account:changed` 后失效（额度写入发 `{"account_id":id,"kind":"quota"}`，只失效镜像，不清分组快照；不带 `account_id` 的消息全部失效），总线重连、插件代次切换时全部失效。失效后保留旧值并在后台回填（独立 3 s 时限，不受请求时限影响）；请求遇到旧值最多等 40 ms，之后用旧值（标为旧值，见上一条的执行前检查规则）；排序扩展点（`RankAccounts`）读镜像不等待，旧值和缺失照原样交给插件，回填在后台进行（§167）；没有任何值时等到读快照时限，之后按「快照缺失」放行。数据库出错时旧值最多再用 10 分钟。每 60 s 全量重载一次作为兜底，节点启动时预热。单行无效只跳过这一个账号。§51.3 的 Redis 缓存只服务控制台。
 - **可观测性（2026-11-02 起）**：有账号被拦或检查失败放行时，使用记录的 `anomalies.availability`（JSON 字符串，与 `failure_policy` 同构）记下结论：`outcome`（`blocked_all`/`partial`/`fail_open`）、候选数、放行数、按原因计数、最早可重试时刻、最多 20 个账号样例（账号、模型、拦截或放行、原因码、重试时刻）及执行前检查的拦截。全部放行时不记。全部候选被拦时 `account_id` 仍为空（它表示服务或尝试过的账号），账号在样例里。日志：全部被拦与失败放行记 WARN，按原因每 60 s 合并一行并带被压掉的条数；部分拦截记 DEBUG。汇总统计不把 `availability` 算作异常。
 
 ## 45. 增长插件 growth：邀请返利与每日签到（已删除）
@@ -6090,7 +6096,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 | `limit_load` | 布尔 | `false` | 基于上限负载调度，见 89.2 |
 | `model_limits` | 布尔 | `false` | 根据模型限速（按模型调度）：流量均衡比较请求模型在各账号上自己的用量；上限负载也算请求模型所在的指定模型限速列表（§68） |
 
-读入网关设置快照（10 秒 TTL，`config:changed` 广播失效）。还不认识 `sessions` 的旧核心读到它时按 `rpm` 调度，它的 `PUT` 拒绝这个值（2026-11-11）。
+读入网关设置快照（10 秒后在后台刷新，`config:changed` 广播立即失效，§167）。还不认识 `sessions` 的旧核心读到它时按 `rpm` 调度，它的 `PUT` 拒绝这个值（2026-11-11）。
 
 均衡策略 `mode` 在 2026-11-12 只剩 `traffic`（之前还有默认的 `default`：按权重随机、不读用量），之后只为旧核心存库和返回；0.1.290 删除这个字段（§101.6）：迁移 0102 把 `mode` 不是 `traffic` 且 `limit_load` 关的行（当时指标和根据模型限速都是置灰的、不是用户选的）改为 `metric = sessions`、`model_limits = false`，再删掉 `mode` 键。核心读入时未知 `metric` 按 `sessions`。
 
@@ -6383,7 +6389,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 核心 0.1.273 之前，插件读写自己的 KV 只能经 `HostService` 的 `KVGet` / `KVSet` / `KVDelete` / `KVList`。每次调用先在 PostgreSQL 复核一次 `kv` 授权（`hostServer.require`），再发一条 Redis 命令。在承载流量的节点上实测，这两步分别是 27 ms 和 23 ms，合计每个键约 50 ms。moderation 0.8.0 的判定缓存一个请求最多读 64 个键，写也是这么多；它 8 个一组并发，200 ms 后放弃，所以在这个节点上大部分缓存没有被查到（0.8.1 改用本节的调用，§72）。
 
-本节加三个 RPC，一次调用处理同一个 namespace 下的多个键：**授权只复核一次，Redis 只往返一次**，开销不再随键数增长。proto 只新增这三个 RPC 和它们的消息，单键调用不变。
+本节加三个 RPC，一次调用处理同一个 namespace 下的多个键：**授权只复核一次，Redis 只往返一次**，开销不再随键数增长（核心 0.3.14 起授权改读内存快照，不再查 PG，§5.7“授权快照与撤权 fence”）。proto 只新增这三个 RPC 和它们的消息，单键调用不变。
 
 版本：这三个 RPC 进了核心 0.1.273 的构建；0.1.273 没有发布，第一个发布的带它们的核心是 0.1.274（2026-11-11，93.7）。下文和代码注释里的"0.1.273"指这个构建起的核心。规则只写一处、单键 `KVSet` 的 TTL 上界、`KVGetMany` 提前拒绝，以及 SDK 拒绝负的 TTL，是之后的整理，属于核心 0.1.275 和随它构建的 SDK（2026-11-11 上线），各处标了"0.1.275"。
 
@@ -6406,7 +6412,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 | 项 | 约定 |
 | --- | --- |
-| 授权 | `kv`，与单键调用相同。每次调用复核一次，在校验参数之前 |
+| 授权 | `kv`，与单键调用相同。每次调用检查一次，在校验参数之前（核心 0.3.14 起读授权快照，§5.7） |
 | namespace | 与单键调用相同（`CheckKVNamespace`）：1 到 64 字节（`KVMaxNamespaceBytes`），不含 `:*?[]\`。没有键时也校验 |
 | key | 与单键调用相同（`CheckKVKey`）：1 到 512 字节（`KVMaxKeyBytes`） |
 | value | 与 `KVSet` 相同（`CheckKVValue`）：不超过 64 KiB（`KVMaxValueBytes`） |
@@ -6420,6 +6426,8 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 - `KVGetMany` 的数据量在读完之后才算得出来：一次调用最坏会让核心从 Redis 读入 512 × 64 KiB = 32 MiB。核心按顺序累计，在让合计超过上限的那个值处拒绝，其余的值不再复制进回答（0.1.275 起；0.1.274 全部复制完才算合计）。
 
 ### 93.3 一次授权复核，一次 Redis 往返
+
+核心 0.3.14 起下表的“一次授权查询”为 0：授权读内存快照（§5.7“授权快照与撤权 fence”）。
 
 | RPC | PostgreSQL | Redis |
 | --- | --- | --- |
@@ -6437,8 +6445,8 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 | 情况 | 状态码 |
 | --- | --- |
-| 没有 `kv` 授权，或授权已在 PG 里撤销、scope 已变 | `PERMISSION_DENIED` |
-| 授权查询失败 | `UNAVAILABLE`（`cannot verify current plugin grant`） |
+| 没有 `kv` 授权，或授权已撤销、scope 已变（核心 0.3.14 起以授权快照为准，§5.7） | `PERMISSION_DENIED` |
+| 授权查询失败（0.3.14 之前；之后不再出现） | `UNAVAILABLE`（`cannot verify current plugin grant`） |
 | namespace、key、value、ttl 不合规则；键数超过 512；`KVSetMany` 的数据量超过 3 MiB | `INVALID_ARGUMENT`，信息指出是哪条规则，逐项的带下标（93.2） |
 | 单键 `KVSet` 的 `ttl_seconds` 为负或超过 9223372036 | `INVALID_ARGUMENT`（`ttl_seconds must be 0..9223372036`）。核心 0.1.275 起；0.1.274 及以前负值的信息是 `ttl_seconds must be >= 0`，过大的值不报错 |
 | `KVGetMany` 读到的值合计超过 3 MiB | `RESOURCE_EXHAUSTED`，调用方减少每次的键数重试 |
@@ -6495,7 +6503,7 @@ type KVBatch interface {
 - proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾，已有消息的生成代码不动）。生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
 - 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVGetMany`、`KVSetMany`、`KVDeleteMany`、`kvSetManyLua`；拼 Redis 键的 `kvPrefix`、`kvKey`、`kvKeys`）。
 - SDK：`sdk/protocol/kv.go`（规则，93.2），`sdk/pluginsdk/kvbatch.go`，`sdk/pluginsdk/host.go`（`KV.Set` 的 TTL），`sdk/pluginsdk/pluginsdktest/kvbatch.go`。
-- 宿主测试 `grpcruntime/host_kv_batch_internal_test.go`：顺序与缺失的键；每项自己的 TTL；一项不合法时什么都不写；键数和数据量上限；两个插件、两个 namespace 之间互不可见；授权（含 PG 里撤销）；每次调用恰好一次授权查询和一条 Redis 命令（pgx tracer 和 go-redis hook 计数）；Redis 不可用；单键 `KVSet` 拒绝会溢出的 TTL（`TestKVSetRefusesATTLThatOverflows`）；脚本在第一次写入之前检查自己的参数（`TestKVSetManyScriptChecksItsArguments`，在 miniredis 上）。`TestKVBatchRealRedis` 在设置了 `TEST_REDIS_URL` 时对真实的 Valkey / Redis 运行（CI 设置；本地跳过）：真实 Lua 引擎上的脚本和它的参数检查、512 个键、真实过期。`grpcruntime/kv_batch_test.go` 用真实插件进程（`testdata/testplugin` 的 `/kvbatch`）走 broker 连接，并验证 4 MiB 的连接上限。
+- 宿主测试 `grpcruntime/host_kv_batch_internal_test.go`：顺序与缺失的键；每项自己的 TTL；一项不合法时什么都不写；键数和数据量上限；两个插件、两个 namespace 之间互不可见；授权（含 PG 里撤销后刷新快照）；每次调用恰好一条 Redis 命令、没有 PG 语句（核心 0.3.14 起；SQL tracer 和 go-redis hook 计数）；Redis 不可用；单键 `KVSet` 拒绝会溢出的 TTL（`TestKVSetRefusesATTLThatOverflows`）；脚本在第一次写入之前检查自己的参数（`TestKVSetManyScriptChecksItsArguments`，在 miniredis 上）。`TestKVBatchRealRedis` 在设置了 `TEST_REDIS_URL` 时对真实的 Valkey / Redis 运行（CI 设置；本地跳过）：真实 Lua 引擎上的脚本和它的参数检查、512 个键、真实过期。`grpcruntime/kv_batch_test.go` 用真实插件进程（`testdata/testplugin` 的 `/kvbatch`）走 broker 连接，并验证 4 MiB 的连接上限。
 - 规则本身的测试在 `sdk/protocol/kv_test.go`（`TestKVEntryRules`、`TestKVBatchRules`：每条规则的边界、校验顺序和错误信息）。
 - SDK 测试 `sdk/pluginsdk/kvbatch_internal_test.go`（一批一次调用；没有批量方法的 `KV` 逐个完成、结果相同；不吞其他错误；规则相同；并发上限；`KV.Set` 拒绝负的 TTL，`TestKVSetRefusesANegativeTTL`）和 `sdk/pluginsdk/pluginsdktest/kvbatch_test.go`（FakeHost 的规则、单键调用同样校验 `TestFakeHostKVSingleCallsFollowTheHostRules`、原子写、经 SDK 的端到端）。
 
@@ -6724,7 +6732,7 @@ DDL 以迁移文件为准（`0095_segments.sql`、`0096_usage_base_cost.sql`、`
 
 **鉴权**（`apikey`，读库结果进各节点的鉴权缓存，相关写入提交后立即失效，§168）：读 Key 的那条 SQL（`lookupQuery`）同时读出所有者的用户分组（`users.segment_id`）、账号分组基本倍率、该用户分组在 Key 所属账号分组的授权和用户分组倍率（`segment_groups`，按主键连接）。`APIKeyPrincipal.Group.RateMultiplier` 是账号分组基本倍率，`SegmentID`、`RateOverride` 是用户分组和它的倍率；`Rates()` 给出不含模型的两层 `core.RateLevels`。账号分组是否可用在同一条 SQL 里得出，不可用时照旧回 403 `group_not_allowed`（§15.1）。
 
-**标价与模型的倍率**（`billing` 的价格快照）：快照同时载入全局价、`price_rules`、`group_model_rates`、`segment_model_rates`，同一个 TTL、同一个 `config:changed` 失效；同一个失效代次的并发载入合并成一次读库（`singleflight`，载入不随某个请求取消）。
+**标价与模型的倍率**（`billing` 的价格快照）：快照同时载入全局价、`price_rules`、`group_model_rates`、`segment_model_rates`，同一个 TTL、同一个 `config:changed` 失效；同一个失效代次的并发载入合并成一次读库（`singleflight`，载入不随某个请求取消）。过了 TTL 先用旧快照、后台载入一次（§167）；失效后的下一个请求等新载入。
 
 - `core.Pricer.Resolve(ctx, PriceQuery{Model, GroupID}, segmentID, levels) (*PriceRule, RateLevels, error)`：一次调用从**同一份快照**取标价和这个模型的倍率层：取 `(账号分组, 模型)` 的模型价格，没有就是全局价，有没有全局价都一样（`priceSnapshot.resolve`）；两者都没有返回 `ErrPriceNotConfigured`（§17.3）；`GroupID` 为 0 只取全局价。返回的 `RateLevels` 是在鉴权给的两层（`levels`）上补上这个模型的模型倍率和用户分组 `segmentID` 的用户分组模型倍率。标价和倍率出自同一份快照，快照在两者之间刷新也不会让一个调用拿到新标价配旧倍率。
 - 生效的倍率只由 `core.RateLevels.Rate()` 选出（97.9）。
@@ -8064,7 +8072,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 
 ### 110.8 性能约束
 
-分组快照缓存在每个节点的内存里（30 秒，账号变更经 `account:changed` 立即失效）；每个请求从快照取候选，对每个候选跑 `ineligibleReason`。本节不给这条路径加任何数据库或 Redis 访问：
+分组快照缓存在每个节点的内存里（30 秒后在后台刷新，账号变更经 `account:changed` 立即失效：只失效这个账号变更前后所在的分组，§167）；每个请求从快照取候选，对每个候选跑 `ineligibleReason`。本节不给这条路径加任何数据库或 Redis 访问：
 
 1. **解析只在建快照时做一次**。`readGroupSnap` 多读三列，`extra_protocols` 为空、`model_protocols` 为 `[]` 时在 SQL 里取成 NULL（`NULLIF`），不传输、不解析。
 2. **`AccountRef` 只多一个指针**。没有配置的账号为 nil；`ProtocolRules` 建好后不再改，快照内共享，请求按值拷贝 `AccountRef` 时只多 8 字节。
@@ -8136,7 +8144,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 ### 111.1 设置
 
 - **字段**：`settings` 表 `gateway` 行的 `max_request_body_mb`（`gateway.GatewaySettings.MaxRequestBodyMB`），单位 MB，整数，默认 128，范围 1–1024。接口仍是 `GET/PUT /settings/gateway`（§14.4）：`PUT` 里不带这个字段就保持原值，超出范围回 400、字段错误 `max_request_body_mb` / `out_of_range`。已存的行里没有这个字段时读作 128，超出范围的值读取时收进范围。
-- **生效**：保存的节点立即丢弃设置缓存并广播 `config:changed`（`settings.gateway`），其他节点收到后重读；没收到广播的节点最迟 10 秒后（设置缓存的有效期）读到新值。只影响之后到达的请求和之后建立的 WebSocket 连接。
+- **生效**：保存的节点立即丢弃设置缓存并广播 `config:changed`（`settings.gateway`），其他节点收到后丢弃缓存，下一个请求同步重读；没收到广播的节点在设置缓存过了 10 秒后由后台刷新读到新值（§167），刷新完成前的请求仍用旧值。只影响之后到达的请求和之后建立的 WebSocket 连接。
 - **控制台**：系统设置 → 网关设置里的“请求体上限”一行（`GatewaySettingsCard.vue`）。“环境变量”页和分组编辑器里不再有它。
 - **插件**：`GetSettings("gateway")` 的 `protocol.GatewaySettings` 多了 `MaxRequestBodyMB`（§107.2），变更通知沿用 `gateway` 分组。
 
@@ -9044,7 +9052,7 @@ ALTER TABLE usage_logs
 账号存在以后，核心代表它发出的每个请求都按账号**当前保存的**代理取 HTTP 客户端，调用方不再自己拿着一个 `proxy_id` 传来传去。账号包以外只有一个入口：`core.AccountDirectory.Egress(ctx, accountID) (core.Egress, error)`，调用方给的是“哪个账号”，返回该账号代理的客户端（没有代理是直连客户端）、`Proxied`（SSRF 检查要用：经代理时本机不解析上游域名，§43.4）和 `Proxy`（§124 起：这个客户端走的代理的 id、地址、用户名和密码，与客户端出自代理服务的同一个缓存条目；直连或拿不到客户端时为 nil）。
 
 - 实现：账号包里只有一个由代理 id 构造出口的函数（`account.Service.proxyEgress`，取代理服务缓存的客户端 `ProxyDirectory.HTTPClient`），两种入口共用：
-  - `Egress(ctx, id)`：读 `Load` 的账号快照，再交给 `proxyEgress`。快照在本节点改账号时立即作废；其他节点收到 `account:changed`（`PATCH /accounts/:id` 广播）时作废，bus 断线重连后也整份作废（重连期间的消息可能丢了）；最长 30 秒（`snapshotTTL`）兜底。快照命中时不查数据库。
+  - `Egress(ctx, id)`：读 `Load` 的账号快照，再交给 `proxyEgress`。快照在本节点改账号时立即作废；其他节点收到 `account:changed`（`PATCH /accounts/:id` 广播）时只作废这个账号的快照（§167），bus 断线重连后整份作废（重连期间的消息可能丢了）；没有消息时 30 秒（`snapshotTTL`）后在后台重读，重读完成前仍用旧快照。快照命中时不查数据库。
   - 账号包里已经握着刚从数据库读出的账号行的路径（账号测试、编辑页“获取模型”（`POST /accounts/:id/models/fetch`）、额度查询、余额、凭证续期、`SendAccountRequest`）直接用这一行的 `proxy_id` 调 `proxyEgress`，不读快照：凭据与代理出自同一行，也不受其他节点丢消息的影响，且不多发查询（`SendAccountRequest` 在读凭据的同一条 SELECT 里带上 `proxy_id`）。
   - 账号的代理只能经账号接口改（代理在用时不能删除，`proxy_in_use`）。代理本身的改动（地址、停用）照旧由代理服务的客户端缓存按 `updated_at` 复查。
 - 语义不变：账号没绑代理就直连（不强制选代理）；代理停用、不存在时报错，**绝不退回直连**。`Proxied` 在拿不到客户端时也照实给出，请求随之失败；拿不到客户端时先报错，不再做 SSRF 检查（不为一个发不出的请求在本机解析域名）。
@@ -11348,15 +11356,17 @@ message KVCompareAndSwapResponse { bool swapped = 1; bool found = 2; bytes curre
 
 | 项 | 约定 |
 | --- | --- |
-| 授权 | `kv`，与 `KVSet` 相同；每次调用在 PG 里复核一次，在校验参数之前 |
+| 授权 | `kv`，与 `KVSet` 相同；每次调用按授权快照检查一次（核心 0.3.14 起不查 PG，§5.7“授权快照与撤权 fence”），在校验参数之前 |
 | namespace、key | 与单键调用相同（`CheckKVNamespace`、`CheckKVKey`） |
 | `expect` | `expect_found=true` 时不超过 64 KiB（`KVMaxValueBytes`），否则 `expect exceeds 65536 bytes` |
 | `value`、`ttl_seconds` | 写入时与 `KVSet` 相同（`CheckKVValue`、`CheckKVTTL`：不超过 64 KiB，0 到 9223372036）；删除时不校验 |
 
 - 规则只写在 `sdk/protocol/kv.go` 的 `CheckKVCompareAndSwap`，宿主、SDK、`pluginsdktest.FakeHost` 都调它，错误信息相同。不合规则回 `INVALID_ARGUMENT`，不访问 Redis。
-- 没有授权或授权已撤销：`PERMISSION_DENIED`；授权查询失败：`UNAVAILABLE`（`cannot verify current plugin grant`）；Redis 失败：`UNAVAILABLE`（`kv unavailable`）。`UNAVAILABLE` 时不知道是否执行了，调用方读一次或按幂等的方式重试。
+- 没有授权或授权已撤销：`PERMISSION_DENIED`（撤销以本节点的授权快照为准，在途调用由 fence 取消，§5.7）；Redis 失败：`UNAVAILABLE`（`kv unavailable`）。`UNAVAILABLE` 时不知道是否执行了，调用方读一次或按幂等的方式重试。
 
-### 166.3 实现：一次授权复核，一条 `EVALSHA`
+### 166.3 实现：一次授权检查，一条 `EVALSHA`
+
+- 授权读内存快照，不查 PG（核心 0.3.14 起，§5.7）。
 
 - 脚本是核心的包级常量 `grpcruntime/host.go` 的 `kvCASLua`（`redis.NewScript`，服务端没有时 `EVALSHA` 换成一次 `EVAL`）：`KEYS[1]` 是 Redis 键，`ARGV` 依次是 `expect_found`（`"0"`/`"1"`）、`expect`、`delete`（`"0"`/`"1"`）、`value`、`ttl` 秒数。脚本先检查参数个数、标志和 ttl（非负整数），再 `GET`、比较，成立时 `DEL`、`SET` 或 `SET … EX`；回答 `{1}`、`{0}` 或 `{0, 现值}`，写入成功时现值由核心按请求里的值填上，不从 Redis 回传。脚本整体执行，其他命令插不进来，所以比较与写入之间没有别的节点的写入。
 - 单键脚本在单实例和以后的 Redis Cluster 上都合法。
@@ -11392,8 +11402,48 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 - proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾）；生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
 - 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
-- 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销，一次授权查询加一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
+- 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销后刷新快照；没有 PG 语句，一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
 - SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。
+
+## 167. 请求路径的配置快照：一条查询全量载入、过期先用旧值后台刷新、单飞；`account:changed` 按账号失效（2026-12-16，讨论串 #66，盘点 `thread66/pg-hotpath.md` 第 6 节第 3–6 条，用户确认的方案；核心 0.3.14；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 的 `PublishAccountChanged(id)` / `ParseAccountChanged` 换成 `AccountChange`、`PublishAccountChange`、`ParseAccountChange`，`account:changed` 加 `group_ids`）
+
+**167.1 问题。** 各类配置缓存过期时，由碰上过期的那个请求同步重读 PG（ccp 到 PG 一次往返约 28ms）：网关设置每 10 秒串行 5 条（约 140ms，没有单飞），粘性规则每 30 秒、计费设置每 60 秒、价格每 60 秒、每个代理每 30 秒、每个分组的候选快照和每个账号的详情每 30 秒；任何非额度的 `account:changed` 还清空本节点全部分组和账号的快照；排序扩展点读额度镜像最多等 40ms（冷启动 500ms）。
+
+**167.2 组件 `internal/snapshot`。** `snapshot.Value[V]`（一个整体载入的值）与 `snapshot.Map[K,V]`（按键的值）：
+
+- 节点第一次读某个键时同步载入，并发的读者合并成一次载入（单飞）；载入脱离读者的 context（读者走了不连累别人），等待的读者仍可随自己的 context 离开。
+- 过了 TTL：立即返回旧值，后台载入一次（stale-while-revalidate）。所以除了节点冷启动后第一次读，请求不再等 PG。
+- 载入失败：保留旧值，`snapshot.ErrorTTL`（2 秒）内不再载入；日志每个缓存每分钟最多一条（带期间没记的次数）。从没载入成功过时，读者拿到错误和失败的载入返回的值，与没有缓存时相同（例如失败策略读不到时请求返回 503）。
+- 失效（`Invalidate`、`InvalidateFunc`、`InvalidateAll`）同步丢掉值：下一次读等新的载入，不会先返回旧值，所以“改完立即生效”不变；失效前开始的载入照常交给等它的读者，但不再存下，失效后的读者也不会并入它。SWR 只用于 TTL 到期。
+- `environment` 的全局层（§74.3）早就是这种写法，仍用自己的实现（失效后载入失败沿用上次的值）。
+
+**167.3 接入。**
+
+| 缓存 | 载入 | TTL | 失效 |
+|---|---|---|---|
+| 网关设置（`failure_policy`、`gateway`、`sticky`、`auto_disable`、`scheduling` 五行） | 一条 `SELECT key, value FROM settings WHERE key = ANY(…)`（原来串行 5 条） | 10 秒 | `config:changed` 任意 key |
+| 粘性规则 | `sticky_rules` 全表 | 30 秒 | `config:changed` |
+| 计费设置 | `billing` 行 | 60 秒 | `config:changed`；事务里的调用方（价格校验）有缓存就用缓存，没有才经事务读，不另占连接 |
+| 价格快照 | 全局价、价格规则、模型倍率 3 条 | 60 秒 | `config:changed` |
+| 代理客户端（每个代理） | `proxies` 一行；`updated_at` 没变时沿用原客户端和连接，不存在的代理也缓存（答 404） | 30 秒（`RecheckInterval`） | `config:changed` `{"type":"proxy","id":N}` |
+| 分组候选快照（每个分组） | 分组的可调度账号 | 30 秒 | `account:changed`，见 167.4 |
+| 账号详情与凭证（每个账号） | 账号一行加解密；不存在的账号也缓存（答 404） | 30 秒 | `account:changed`，见 167.4 |
+
+失败语义与原来相同：网关设置从没读到过时，读失败的那一行及其后各行用默认值，失败策略读不到时请求 503；粘性规则读不到时没有规则；计费设置读不到时返回默认值和错误；价格、代理、账号读不到时返回错误。区别只在读过一次以后：之后的读失败沿用旧值，不再 503 或报错。
+
+**167.4 `account:changed` 按账号失效。** 改账号的节点提交后读一次这个账号现在所在的分组（`account_groups`），本节点和其他节点按同一规则失效：
+
+- 带 `account_id`：删这个账号的详情和凭证快照；删 `group_ids` 里各分组的候选快照（账号加入或仍在的分组），以及快照里含这个账号的分组（账号离开、停用、改了调度字段的分组）。两者合起来覆盖变更前后的所有相关分组，其他分组和账号的快照不动。
+- 带 `account_id` 但没有 `group_ids`（`null` 或缺省：旧核心发的，或读分组失败）：删这个账号的快照和**全部**分组快照。
+- 不带 `account_id`（批量变更：删除分组 `{"reason":"group_deleted"}`、清理插件账号 `{"reason":"plugin_purged",…}`，或读不懂的消息）：全部清空，与原来相同。
+- `kind: "quota"`：只失效额度镜像（§44），不变。
+- 总线重连时整份清空，不变。
+
+滚动升级期间新旧节点混跑：旧节点发的 `{"account_id":N}` 在新节点上按第二条处理（多删分组快照，不会少删）；新节点发的消息旧节点只读 `account_id` 和 `kind`，照旧全部清空。分组成员只在账号的新建、修改、删除，清理插件账号和删除分组时变化，前三者都经 `changed` 带上 `group_ids`，后两者不带 `account_id`。
+
+**167.5 排序读额度镜像不等待。** `RankAccounts` 前读镜像的时限为 0：新鲜的值照用，旧值标为旧值、缺失的按缺失交给插件，镜像为它们发起的读在后台回填（独立 3 s 时限）。可用性预检仍按 §44 最多等 40 ms。排序权重可能晚几十秒反映额度变化，不影响正确性。
+
+**167.6 测试。** `snapshot/snapshot_test.go`（冷启动同步载入、过期返回旧值且后台只载入一次、并发冷读只查一次、失效后下一次读等新值且不并入旧载入、冷启动失败的错误与 `ErrorTTL`、刷新失败保留旧值、按键与按条件失效）；`gateway/settings_cache_test.go`（五行一条语句、SWR、失效后立即读到新值、冷启动读失败 503 语义、读过后失败沿用旧值）；`account/changed_test.go`（带 `group_ids` 只失效相关条目、旧格式与不带 id 的消息）；`account/quota_mirror_pg_test.go` `TestQuotaMirrorAcrossNodes`（跨节点只失效含该账号的分组）；`proxy/proxy_test.go`（直接改库后由后台复查生效）。
 
 ## 168. API Key 鉴权的节点缓存与 `apikey:changed` 失效（2026-12-16，讨论串 #66 优化②；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 加 `APIKeyChange`、`APIKeyInvalidator`、`InvalidateAPIKeys`、广播频道 `ChannelAPIKeyChanged`（`apikey:changed`））
 

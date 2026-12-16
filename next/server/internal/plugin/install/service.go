@@ -80,6 +80,10 @@ type Deps struct {
 	// KV deletes a plugin key's KV entries on uninstall or key release with
 	// purge; nil leaves them to expire.
 	KV PluginKVPurger
+	// Local refreshes this node's instances of a plugin after a grant or
+	// settings change commits, before the change is broadcast (Notify); nil
+	// leaves this node to the broadcast like the others.
+	Local PluginRefresher
 	// Packages holds the package bytes; PostgreSQL keeps only their sha256.
 	Packages *blobs.Source
 	// Store tells whether the official store lists a publisher id, which a
@@ -332,8 +336,21 @@ func LoadManifest(ctx context.Context, q *gorm.DB, key, version string) (*manife
 	return &m, nil
 }
 
-// Notify broadcasts a config change for the plugin runtime (best effort).
+// PluginRefresher refreshes the local instances of a plugin from the
+// database now (grpcruntime.Runtime.RefreshPlugin).
+type PluginRefresher interface {
+	RefreshPlugin(ctx context.Context, pluginKey string)
+}
+
+// Notify applies a committed config or grant change of the plugin: this
+// node's instances first, so the change (a revocation above all) holds for
+// this node's next Host call when the request returns, then a broadcast to
+// the other nodes (best effort; their reconcile pass catches up when it is
+// lost).
 func (s *Service) Notify(ctx context.Context, key string) {
+	if s.d.Local != nil {
+		s.d.Local.RefreshPlugin(ctx, key)
+	}
 	Notify(ctx, s.d.Bus, key)
 }
 
