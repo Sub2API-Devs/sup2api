@@ -702,7 +702,7 @@ func TestCandidatesFilterByType(t *testing.T) {
 		{ID: 3, PluginKey: "anthropic", Type: "oauth"},
 		{ID: 4, PluginKey: "relay", Type: "apikey"},
 	}
-	s.groups[7] = groupSnap{at: time.Now(), refs: refs}
+	s.groups.Put(7, groupSnap{refs: refs})
 	ids := func(types ...core.AccountTypeKey) string {
 		t.Helper()
 		out, err := s.Candidates(context.Background(), 7, types)

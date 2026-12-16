@@ -53,8 +53,12 @@ func (s SchedulingSettings) normalized() SchedulingSettings {
 }
 
 func loadSchedulingSettings(ctx context.Context, q *gorm.DB) (SchedulingSettings, error) {
+	return loadSetting(ctx, q, settingsKeyScheduling, decodeSchedulingSettings)
+}
+
+func decodeSchedulingSettings(raw []byte) (SchedulingSettings, error) {
 	v := defaultSchedulingSettings()
-	err := loadSettingsRow(ctx, q, settingsKeyScheduling, &v)
+	err := decodeSetting(raw, &v)
 	return v.normalized(), err
 }
 

@@ -136,3 +136,35 @@ type RateWindows interface {
 type APIKeyAuthenticator interface {
 	Authenticate(ctx context.Context, rawKey string) (*APIKeyPrincipal, error)
 }
+
+// APIKeyChange names the API keys whose authentication may have changed
+// (ChannelAPIKeyChanged): those of the hashes and of the owners. A change
+// naming neither is every key.
+type APIKeyChange struct {
+	KeyHashes []string `json:"key_hashes,omitempty"`
+	UserIDs   []int64  `json:"user_ids,omitempty"`
+}
+
+// APIKeyInvalidator drops what the nodes keep of API key authentication
+// (apikey.Service): at once on this node, and on the others through
+// ChannelAPIKeyChanged. Call it after the commit of any write that changes
+// what Authenticate reads: the key, its owner, its group, the owner's
+// segment and its terms in the group.
+type APIKeyInvalidator interface {
+	InvalidateAPIKeys(ctx context.Context, c APIKeyChange)
+}
+
+// APIKeyQuotaWatcher drops an API key from the authentication caches once
+// its spend cap is reached (apikey.Service): the biller calls it after it
+// billed a row of a key with a cap, so the key is refused from the next
+// request on, not only when its cached row expires (CONTRACTS §168).
+type APIKeyQuotaWatcher interface {
+	DropIfExhausted(ctx context.Context, keyID int64)
+}
+
+// InvalidateAPIKeys is inv.InvalidateAPIKeys; a nil inv does nothing.
+func InvalidateAPIKeys(ctx context.Context, inv APIKeyInvalidator, c APIKeyChange) {
+	if inv != nil {
+		inv.InvalidateAPIKeys(ctx, c)
+	}
+}

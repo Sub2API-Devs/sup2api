@@ -99,6 +99,8 @@ func (s *Service) UpdateUser(ctx context.Context, actorID, id int64, scope core.
 	if err != nil {
 		return nil, err
 	}
+	// Authenticating the user's keys reads the status and the overdraft limit.
+	core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{UserIDs: []int64{id}})
 	if hash != nil || (in.Status != nil && *in.Status == StatusDisabled) {
 		s.sessionsEnded(ctx, id) // applyUpdateTx ended every session
 	} else {

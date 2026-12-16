@@ -22,7 +22,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 )
 
 // Limits enforced by HostService. The rules of the kv calls (the limits of
@@ -54,21 +53,19 @@ type hostServer struct {
 
 func (h *hostServer) key() string { return h.i.pkg.Key }
 
+// require authorizes a Host call against the instance's grant snapshot,
+// without a database round trip, and ties the call to the grant's fence: a
+// refresh that revokes or changes the grant cancels it (fence.go). The
+// snapshot is refreshed at once on the node that writes a grant, on the
+// other nodes when plugin:events tells them, and by the reconcile loop
+// within its interval when that message is lost (CONTRACTS §5.7).
 func (h *hostServer) require(ctx context.Context, permission string) error {
-	if !h.i.Grants().Has(permission) {
+	st := h.i.settings.Load()
+	if !st.grants.Has(permission) {
 		return status.Errorf(codes.PermissionDenied, "plugin %s has no %q grant", h.i.name(), permission)
 	}
-	// Pub/sub accelerates local convergence but cannot authorize calls made
-	// after an emergency revocation has committed in PG. Also reject a stale
-	// broader scope until the local settings have refreshed.
-	if db := h.i.rt.o.DB; db != nil {
-		allowed, err := grants.Holds(ctx, db.Gorm, h.key(), h.i.pkg.Version, permission, h.i.Grants()[permission])
-		if err != nil {
-			return status.Error(codes.Unavailable, "cannot verify current plugin grant")
-		}
-		if !allowed {
-			return status.Errorf(codes.PermissionDenied, "plugin %s grant %q was revoked or changed", h.i.name(), permission)
-		}
+	if f, ok := st.fence(permission); ok {
+		armGrant(ctx, f)
 	}
 	return nil
 }

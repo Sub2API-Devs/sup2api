@@ -404,6 +404,7 @@ func (c *call) newRecord() *core.UsageRecord {
 		UserID:          p.UserID,
 		OverdraftLimit:  p.OverdraftLimit,
 		APIKeyID:        p.KeyID,
+		KeyCapped:       p.KeyQuota.Limit.IsPositive(),
 		GroupID:         p.Group.ID,
 		SegmentID:       p.SegmentID,
 		RateSource:      source,
