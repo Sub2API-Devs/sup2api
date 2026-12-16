@@ -103,9 +103,11 @@ type limitsAware interface {
 
 // grantsRefresher is implemented by instances whose grant snapshot can be
 // refreshed apart from the Configure acknowledgement (grpcruntime.Instance):
-// Refresh is RefreshGrants then Reconfigure.
+// Refresh is RefreshGrants then Reconfigure. RefreshGrantsAt skips the
+// reload when the snapshot was loaded at the plugin's authorization
+// revision (0 is unknown and always reloads).
 type grantsRefresher interface {
-	RefreshGrants(ctx context.Context) error
+	RefreshGrantsAt(ctx context.Context, revision int64) error
 	Reconfigure(ctx context.Context) error
 }
 

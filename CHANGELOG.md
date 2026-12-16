@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：插件授权兜底轮询改看授权水位（开发中，讨论串 #68；核心迁移 0136，只加不删，新旧核心可以混跑；改库，托管升级按 primary-first-v1 发布；插件协议 4、Host API 11 不变）
+
+- **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。授权写入后的本节点刷新与 `plugin:events` 广播不变，撤权 fence 不变，广播丢失时仍在一个对账间隔内收敛。
+- **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。新旧核心混跑时（例如 primary-first 期间、回退之后）老核心写授权同样递增，老核心自己照旧每轮全量读；回退到老核心时表和触发器留着无害。
+
 ### modelcheck 0.2.1（开发中，讨论串 #65）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
 - **补发凑满 3 条有效回答**（CONTRACTS §164.9）：探测遇到上游过载、限流、5xx 或回答流截断，或者回答的数字不够时，这道题等约 2 s、5 s 后再发，每题最多发 3 次。同一账号的补发逐题进行，不并发。一次检测开始 4 分钟后不再补发。鉴权失败、模型不支持等 4xx 不补发。

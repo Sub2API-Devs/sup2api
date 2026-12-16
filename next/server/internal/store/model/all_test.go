@@ -33,6 +33,7 @@ func All() []any {
 		&PaymentOrder{},
 		&PendingSettlement{},
 		&Permission{},
+		&PluginAuthRevision{},
 		&PluginEgressDomain{},
 		&PluginEgressLog{},
 		&PluginEventCursor{},
